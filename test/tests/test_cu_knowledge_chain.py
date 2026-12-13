@@ -422,6 +422,38 @@ class TheDerivedUnitWithItsRole(ChainCase):
         bad_missing = self.probe(fresh=True)
         self.assertFalse(bad_missing["gate_ok"])
         self.assertIn("在逐点表里没有行：余额刷新 / 保存结果", bad_missing["gate"], bad_missing["gate"])
+        # R5c: review 多行冲突与空依据拦截、ut/testing 无物理 acceptance.yaml 时沿用动态来源
+        base_hooks = (self.root / "doc/extensions/devops/base/hooks").resolve().as_uri()
+        hook_js = (
+            "const base = process.argv[1]; const root = process.argv[2]; const feat = process.argv[3]; const phase = process.argv[4];\n"
+            "const hook = (await import(base + '/' + phase + '/post_check.mjs')).default;\n"
+            "const out = await hook({ phase, feature: feat, projectRoot: root });\n"
+            "process.stdout.write(JSON.stringify(out));\n"
+        )
+        run_hook = lambda ph_name: json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e", hook_js, base_hooks, str(self.root.as_posix()), CU, ph_name],
+            capture_output=True, text=True, encoding="utf-8", check=True, timeout=120,
+        ).stdout).get("message", "")
+        self.variant("review/review-report.md", (
+            "## 知识义务复核\n\n| rule | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
+            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
+            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 不适用 | 不适用 |\n"
+            f"| {PATTERN_REF} | components.HomeModule | HomeRepository.ets | 落实 | 已承载 |\n"
+        ))
+        rev_msg = run_hook("review")
+        self.assertIn("在复核表出现多行且结论冲突", rev_msg, rev_msg)
+        self.assertIn("依据列是空的", rev_msg, rev_msg)
+        acc_file = self.unit / "acceptance.yaml"
+        acc_backup = acc_file.read_bytes()
+        acc_file.unlink()
+        try:
+            self.variant("ut/UT-report.md", "# UT\n")
+            self.variant("testing/plan.md", "# Testing\n")
+            for ph_acc in ("ut", "testing"):
+                msg_acc = run_hook(ph_acc)
+                self.assertNotIn("acceptance.yaml：", msg_acc, (ph_acc, msg_acc))
+        finally:
+            acc_file.write_bytes(acc_backup)
         # Spec 缺结果原义而 Plan 收到：只签「规约承接缺失」这一项；独核输入里本 CU 承担的条目仍在，Plan 作者任务被原生按验收无效拒绝
         acceptance = yaml.safe_load((self.unit / "acceptance.yaml").read_text(encoding="utf-8"))
         kept = [c for c in acceptance["criteria"] if KNOWLEDGE_REF not in (c.get("knowledge_refs") or [])]
@@ -1228,32 +1260,6 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertTrue(plan_nat["verifier"]["ok"], plan_nat)
         self.assertTrue(obs["units"][0]["requirement_binding"]["ok"], obs["units"][0]["requirement_binding"])
 
-        # R5c: review 多行冲突与空依据拦截、ut/testing 无物理 acceptance.yaml 时沿用动态来源、plan 含未决缺口不省略宿主扩展章
-        rev_report = unit / "review" / "review-report.md"
-        rev_report.parent.mkdir(parents=True, exist_ok=True)
-        rev_report.write_text(
-            "## 知识义务复核\n\n| rule | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
-            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
-            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 不适用 | 不适用 |\n"
-            f"| {PATTERN_REF} | components.HomeModule | HomeRepository.ets | 落实 | 已承载 |\n",
-            encoding="utf-8",
-        )
-        rev_msg = run_hook("review")
-        self.assertIn("在复核表出现多行且结论冲突", rev_msg, rev_msg)
-        self.assertIn("依据列是空的", rev_msg, rev_msg)
-        acc_file = unit / "acceptance.yaml"
-        acc_backup = acc_file.read_bytes()
-        acc_file.unlink()
-        try:
-            (unit / "ut").mkdir(parents=True, exist_ok=True)
-            (unit / "testing").mkdir(parents=True, exist_ok=True)
-            (unit / "ut" / "UT-report.md").write_text("# UT\n", encoding="utf-8")
-            (unit / "testing" / "plan.md").write_text("# Testing\n", encoding="utf-8")
-            for ph_acc in ("ut", "testing"):
-                msg_acc = run_hook(ph_acc)
-                self.assertNotIn("acceptance.yaml：", msg_acc, (ph_acc, msg_acc))
-        finally:
-            acc_file.write_bytes(acc_backup)
         for d in ("state", "reports"):
             self.assertEqual([], sorted(p.name for p in (self._master_root / "framework" / "harness" / d).iterdir()),
                              f"本节点写进了母版的 {d} 目录")
