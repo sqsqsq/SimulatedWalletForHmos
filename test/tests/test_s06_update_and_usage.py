@@ -468,8 +468,8 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         self.assertEqual(rid_a1, st_a1["update"]["last_closed"], st_a1["update"])
 
         # A2：以 A1/after 为基准，imported 不重复列出 local:a1-shot.png，AR/story.md diff 基于 A1/after
-        self._confirm_update_inputs(fid_a, env=self.env)
         story_a.write_text(story_a.read_text(encoding="utf-8") + "\nA2 新增说明。\n", encoding="utf-8")
+        self._confirm_update_inputs(fid_a, env=self.env)
         c_pa2, pa2, raw_pa2 = _cli(self.root, "update", "--feature", fid_a, "--action", "prepare", "--result", "documents", env=self.env)
         self.assertEqual((0, True, "changed"), (c_pa2, pa2.get("ok"), pa2.get("comparison")), raw_pa2)
         self.assertFalse(any(i.get("source_id") == "local:a1-shot.png" for i in pa2.get("imported", [])), pa2)

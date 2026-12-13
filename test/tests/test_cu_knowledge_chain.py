@@ -1128,8 +1128,8 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         inc_sha = hashlib.sha256(incomplete_rep.replace("\r\n", "\n").encode("utf-8")).hexdigest()
         ledger_abs.write_text(json.dumps({sub_id: {"sha256": inc_sha, "raw_sha256": inc_sha, "verdict": "FAIL", "complete": False}}), encoding="utf-8")
         repair_stage = (
-            "import * as crypto from 'node:crypto'; import * as fs from 'node:fs'; import * as path from 'node:path';\n"
-            "const se = await import('./scripts/utils/session-execution-handoff.ts');\n"
+            "const crypto = require('node:crypto'); const fs = require('node:fs'); const path = require('node:path');\n"
+            "const se = require('./scripts/utils/session-execution-handoff.ts');\n"
             "const [rootDir, feat, repRel, sub, reqJsonPath, repairedText, preSha] = process.argv.slice(1);\n"
             "const reportsDir = path.dirname(path.resolve(rootDir, repRel));\n"
             "const runDir = se.standaloneVerifierRunDir(reportsDir, sub);\n"

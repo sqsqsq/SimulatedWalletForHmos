@@ -285,12 +285,17 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
         bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
         base_prov = copy.deepcopy(bp["discovery"]["inputs"]["current_scope_items"][0]["provenance"])
+        first_node_id = bp["design_views"][0]["nodes"][0]["node_id"]
         bp["discovery"]["inputs"]["current_scope_items"].append({
             "item_id": "item-ux-active",
             "kind": "requirement",
             "source_ref": f"doc/features/{fid}/{active_src}",
             "source_sha256": f"sha256:{active_it['source']['sha256']}",
             "provenance": {**base_prov, "source_ref": f"doc/features/{fid}/{active_src}"},
+        })
+        bp["discovery"]["requirement_traceability"].append({
+            "item_id": "item-ux-active",
+            "blueprint_refs": [f"view:logical/node:{first_node_id}"],
         })
         canonical.write_text(_dump_yaml(bp), encoding="utf-8")
         proj = feat / "blueprint" / "component-blueprint.review.md"
@@ -303,7 +308,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
 
         # Prepare Round 1 using canonical candidate; inspect R7 task.md locators
         c_p1, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-test-reviewer-stub-r1")
-        self.assertEqual((0, 1), (c_p1, p1["round_id"]), p1)
+        self.assertEqual(0, c_p1, p1)
+        self.assertEqual(1, p1["round_id"], p1)
         task1_path = self.root / p1["task"]
         task1_txt = task1_path.read_text(encoding="utf-8")
         self.assertNotIn("问答状态真源", task1_txt)
