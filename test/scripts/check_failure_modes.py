@@ -2628,9 +2628,25 @@ def main(argv: list[str] | None = None) -> int:
     modes = load_ledger()
 
     if args.list:
-        print(f"{'id':42} {'target':10} {'status':20} checker")
+        # 列表按台账顺序显示实际责任：退役 → 委派给谁 → 脚本检查器。委派项即使留着旧 checker 名也按委派显示；
+        # 只有活跃且由脚本承担的条目缺 checker 才是配置错误，点名 ID 并以非零退出。
+        print(f"{'id':42} {'target':10} {'status':20} 责任")
+        broken: list[str] = []
         for m in modes:
-            print(f"{m['id']:42} {m['target']:10} {m['status']:20} {m['checker']}")
+            who = delegated_to(m)
+            if m.get("status") == "retired":
+                duty = "退役"
+            elif who:
+                duty = f"委派→{who}"
+            elif m.get("checker"):
+                duty = f"脚本 {m['checker']}"
+            else:
+                duty = "配置错误：活跃脚本条目缺 checker"
+                broken.append(str(m.get("id", "（无 id）")))
+            print(f"{m['id']:42} {m['target']:10} {m['status']:20} {duty}")
+        if broken:
+            print(f"台账配置错误：活跃且脚本承担的条目缺 checker：{', '.join(broken)}", file=sys.stderr)
+            return 2
         return 0
 
     extension_root = Path(args.extension_dir)

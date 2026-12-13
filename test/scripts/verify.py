@@ -344,15 +344,20 @@ def plan_affected_changes(changed_paths: list[str], map_path: Path | None = None
 
 
 def _step_result_measurable(step: dict | None) -> bool:
-    """这一步是否跑完并留下可用计数：收集数与通过/失败/跳过/错误之和一致，且 pytest 不是中断退出（退出码 2 等）。
-    有业务失败（退出码 1）仍算跑完；收集中断或计数不可用的结果不当完整结果。"""
+    """这一步是否跑完并留下可用计数。
+    收集数须为正整数；通过/失败/跳过/错误四类里出现的须是整数，未出现的类别按零参加求和
+    （pytest 的正常回执省略零项，不带 skipped / errors 键）；四类之和等于收集数；退出码 0 或 1。
+    不计 subtests。缺收集数、四类计数全缺、计数类型不对、不守恒或中断退出都不算跑完。"""
     if not step:
         return False
     counts = step.get("counts") or {}
     collected = counts.get("collected")
-    parts = [counts.get(k) for k in ("passed", "failed", "skipped", "errors")]
-    return (isinstance(collected, int) and collected > 0 and all(isinstance(p, int) for p in parts)
-            and sum(parts) == collected and step.get("exit_code") in (0, 1))
+    if not isinstance(collected, int) or collected <= 0:
+        return False
+    present = [counts[k] for k in ("passed", "failed", "skipped", "errors") if k in counts]
+    if not present or any(not isinstance(v, int) for v in present):
+        return False
+    return sum(present) == collected and step.get("exit_code") in (0, 1)
 
 
 def _latest_full_denominator(exclude_run: Path | None = None) -> tuple[int | None, str]:

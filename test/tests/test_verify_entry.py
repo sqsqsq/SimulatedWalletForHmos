@@ -4,6 +4,7 @@
 不真跑全量或失效形态。交回通道的共享前态由真实装配准备一次，各步的子进程只在最外层替身执行；
 影响面与对比用例在临时 Git 仓里用真实入口跑出真实摘要。
 """
+import argparse
 import contextlib
 import io
 import json
@@ -245,6 +246,48 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertIn("--durations", affected_argv)
         self.assertEqual(str(verify.TESTS / "test_verify_entry.py"), affected_argv[5], "只写文件名时没落到 test/tests")
         self.assertEqual(["-k", "parallel"], affected_argv[-2:])
+
+        # R5：正常回执省略零项（没有 skipped / errors 键）仍要可计量；缺收集数、四类计数全缺、类型不对、不守恒、中断都不算
+        def full_step(counts: dict, *, exit_code: int = 1, complete: bool = True) -> dict:
+            argv = [sys.executable, "-m", "pytest", "-q", str(verify.TESTS), "-n", "8", "--dist", "loadscope",
+                    "--durations", "10", "--deselect", verify.SECOND_REBUILD]
+            if not complete:
+                for node in verify.HEAVY_CHAINS:
+                    argv += ["--deselect", node]
+            return {"name": "full", "argv": argv, "counts": counts, "exit_code": exit_code, "status": "failed"}
+
+        sparse = full_step({"collected": 87, "passed": 86, "failed": 1, "duration_s": 424.26})
+        self.assertTrue(verify._step_result_measurable(sparse), "稀疏回执（省略零项）应可计量")
+        self.assertTrue(verify._step_result_measurable(full_step({"collected": 87, "passed": 86, "failed": 1, "skipped": 0, "errors": 0})))
+        self.assertTrue(verify._step_result_measurable(full_step({"collected": 87, "passed": 86, "failed": 1, "subtests": 47})),
+                        "subtests 不计入四类之和")
+        for bad in (None, full_step({}), full_step({"collected": 87}), full_step({"collected": 87, "passed": "86", "failed": 1}),
+                    full_step({"collected": 87, "passed": 85, "failed": 1}),
+                    full_step({"collected": 87, "passed": 86, "failed": 1}, exit_code=2)):
+            self.assertFalse(verify._step_result_measurable(bad), bad)
+
+        handback_block = verify._build_selection_block(argparse.Namespace(scenario="handback"), Path("."), [sparse])
+        self.assertEqual((True, True, True, 87, "self"),
+                         (handback_block["selection_complete"], handback_block["measurable"], handback_block["complete"],
+                          handback_block["full_denominator"], handback_block["full_denominator_source"]), handback_block)
+        daily = full_step({"collected": 85, "passed": 84, "failed": 1}, complete=False)
+        daily_block = verify._build_selection_block(argparse.Namespace(scenario="full"), Path("."), [daily])
+        self.assertEqual((False, True, False),
+                         (daily_block["selection_complete"], daily_block["measurable"], daily_block["complete"]), daily_block)
+        self.assertNotEqual("self", daily_block["full_denominator_source"], daily_block)
+
+        # 历史分母只认完整且可计量的组合：按回执顺序回放（无计数、中断、日常、完整）
+        with tempfile.TemporaryDirectory() as td:
+            fake_repo = Path(td)
+            for name, step in (("20261212-054808-handback", sparse),
+                               ("20261212-070000-full", daily),
+                               ("20261212-070500-interrupted", full_step({"collected": 87, "passed": 86, "failed": 1}, exit_code=2)),
+                               ("20261212-071000-nocounts", full_step({}))):
+                run_dir = fake_repo / "output" / "verify" / name
+                run_dir.mkdir(parents=True)
+                (run_dir / "summary.json").write_text(json.dumps({"steps": [step]}), encoding="utf-8")
+            with mock.patch.object(verify, "REPO", fake_repo):
+                self.assertEqual((87, "output/verify/20261212-054808-handback/summary.json"), verify._latest_full_denominator())
 
 
 class AutoAffectedSelectionAndReport(unittest.TestCase):
