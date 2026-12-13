@@ -1059,10 +1059,11 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         # R5a: pre_verifier > 3072 B 仍保持完整对照表指针与 SHA-256 不断链，且读者读指针直达最末条义务
         base_hooks = (root / "doc/extensions/devops/base/hooks").resolve().as_uri()
         ov_path = root / "doc/extensions/devops/base/rules/plan-rules.overlay.yaml"
-        orig_ov = ov_path.read_text(encoding="utf-8")
+        orig_ov_bytes = ov_path.read_bytes()
+        orig_ov = orig_ov_bytes.decode("utf-8")
         try:
             extra_checks = "".join(f"  extra_check_{i:02d}:\n    description: check {i}\n    severity: MAJOR\n" for i in range(60))
-            ov_path.write_text(orig_ov.replace("semantic_checks:\n", f"semantic_checks:\n{extra_checks}", 1), encoding="utf-8")
+            ov_path.write_bytes(orig_ov.replace("semantic_checks:\n", f"semantic_checks:\n{extra_checks}", 1).encode("utf-8"))
             pv_res = subprocess.run(
                 ["node", "--input-type=module", "-e",
                  "const m = (await import(process.argv[1] + '/shared/pre_verifier.mjs')).default;"
@@ -1083,7 +1084,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
             self.assertIn(KNOWLEDGE_REF, tbl_txt)
             self.assertIn("余额刷新 / 保存结果", tbl_txt)
         finally:
-            ov_path.write_text(orig_ov, encoding="utf-8")
+            ov_path.write_bytes(orig_ov_bytes)
 
         # R5b: 真实 plan harness-runner + post_check C08 账本对齐原生 verifier-format-repair（不阻断合法格式修补，仍拦截篡改 / FAIL->PASS / 前缀与损坏账本）
         plan_hook = (
@@ -1142,10 +1143,11 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
             "const postSha = crypto.createHash('sha256').update(Buffer.from(repairedText, 'utf8')).digest('hex');\n"
             "const reqObj = {\n"
             "  schema_version: '1.0', invoke_id: invokeId, purpose: 'verifier_format_repair',\n"
+            "  issued_at: '2026-12-13T00:00:00Z',\n"
             "  context: { projectRoot: rootDir, feature: feat, phase: 'plan-verifier-format-repair', runId: sub, runDir,\n"
             "    owner: { run_id: sub, epoch: 1, owner_id: 'verifier', kind: 'session' },\n"
             "    instruction: 'format repair\\n' + fs.readFileSync(reqJsonPath, 'utf8') },\n"
-            "  write_boundary: { executionRole: 'verifier', verifierResultPath: path.relative(rootDir, draftPath).replace(/\\\\/g, '/') },\n"
+            "  write_boundary: { executionRole: 'verifier', verifierResultPath: path.relative(rootDir, draftPath).replace(/\\\\/g, '/'), immutableInputPaths: [repRel] },\n"
             "  pre_snapshot: { entries: [{ kind: 'file', path: repRel, sha256: preSha }] },\n"
             "};\n"
             "const reqRef = path.join(reqDir, 'request.json');\n"
