@@ -2,6 +2,8 @@
 
 修订 4 · 2026-12-03 · 强化交接档 · 所属批次：`04-批次-全旅程集成回归与RC候选冻结`。对应规格 `R08`–`R10`、`T3`、`T5`（锚点 `A1`–`A6`；`AGENTS.md §5 & §7`）。
 
+**开工裁定（2026-12-04）。** 设计者已核准 S36；用户接受固定包 U1 作为已知限制。现在可执行本卡，门禁齐备后交回签冻结。[本轮裁定](../评审意见/2026-12-04-014917-S46至S48复评与S11开工裁定.md)
+
 ## 1. 必读输入
 
 - [合流树与冻结前置](../00-实施方案.md#执行者当前范围)：01–03 批必修项复评通过，06 批候选相关整改已合入验证，08–10 批取得 S36 设计者核准。07 批单独收口。
@@ -46,12 +48,18 @@
 node extensions/devops/base/skills/story-adaptation/scripts/entries.mjs --project-root demo --action check
 python test/scripts/check_framework_drift.py
 python test/scripts/check_failure_modes.py
-python -m pytest -n auto -o cache_dir=output/scratch/2.0.9-s11/.pytest_cache
+python test/scripts/verify.py full
+python test/scripts/verify.py assembly
+python -m pytest -q test/tools/cli
 python test/scripts/budget_report.py --base 2.0.8 --to HEAD --out output/evidence/2.0.9-rc1-freeze/diff-from-208rc4.md
 python test/scripts/budget_report.py --package 2.0.1-完整适配 --to HEAD --out output/evidence/2.0.9-rc1-freeze/package-report.md
 ```
 
 ## 8. 预期结果
 
-- 上述六条命令全部退出 `0`，证据完整落入 `output/evidence/2.0.9-rc1-freeze/`；
+- 上述验证入口全部退出 `0`，证据完整落入 `output/evidence/2.0.9-rc1-freeze/`；
 - 本步预计产品预算：`G1 / X1`；**完成后必须暂停，交设计者签收冻结候选并等待用户明确授权启动 05 批真实 CLI**。
+
+## 9. 执行者交回位置
+
+在本批的 `实施反馈/YYYY-MM-DD-HHmmss-S11-RC1候选冻结-交回.md` 提交交回，写明候选所在 checkout、分支及完整受测 SHA、实际适配和各门禁原件的位置。若在独立 checkout 实施，把交回文件或其可定位的路径和提交号登记到共享工作区本批的 `实施反馈/`，使设计者从总方案即可找到。遇到阻塞时在同一入口说明最后成功的动作、失败回执及能继续的工作。
