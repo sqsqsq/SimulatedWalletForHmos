@@ -609,7 +609,7 @@ function inspectProjectionCurrent(projectRoot, bpId, bpDoc = null) {
   }
 }
 
-export function inspectLatestBlueprintQuestioning(state) {
+function inspectLatestBlueprintQuestioning(state) {
   const reviews = Array.isArray(state?.reviews) ? state.reviews : [];
   const latestBpQ = [...reviews].reverse().find(r => r.kind === 'blueprint_questioning' && !r.superseded) ?? null;
   if (latestBpQ && !latestBpQ.received) {

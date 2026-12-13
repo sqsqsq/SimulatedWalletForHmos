@@ -18,11 +18,12 @@ const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'te
 const VALID_FEATURE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 
 function contractDeliveryOptions(source = 'local') {
-  try {
-    const raw = JSON.parse(fs.readFileSync(STORY_CONTRACT_FILE, 'utf8'))?.delivery_options;
-    return (Array.isArray(raw) ? raw : [])
-      .filter(o => o && o.id && (!o.remote_only || source === 'system'));
-  } catch { return []; }
+  const parsed = JSON.parse(fs.readFileSync(STORY_CONTRACT_FILE, 'utf8'));
+  const raw = parsed?.delivery_options;
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`合同 ${STORY_CONTRACT_FILE} 缺少有效的 delivery_options 数组`);
+  }
+  return raw.filter(o => o && o.id && (!o.remote_only || source === 'system'));
 }
 
 export function sha256Hex(bufOrText) { return crypto.createHash('sha256').update(bufOrText).digest('hex'); }
