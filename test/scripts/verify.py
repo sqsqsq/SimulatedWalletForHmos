@@ -4,8 +4,10 @@
 
 用法（仓根执行）::
 
-    python test/scripts/verify.py affected <测试文件…> [-k <关键词>]    # 改一处：只跑显式指定的测试
-    python test/scripts/verify.py affected --changed [--base <ref>]     # 改一处：从变更自动选例（工作树或 <ref>..HEAD）
+    python test/scripts/verify.py affected <测试目标…> [-k <关键词>] [--workers N] [--lane L]
+                                                                       # 改一处：按文件或精确 :: 节点跑定向（默认上限 8 worker，可指定附加通道）
+    python test/scripts/verify.py affected --changed [--base <ref>] [--workers N]
+                                                                       # 改一处：从变更自动选例（工作树或 <ref>..HEAD）
     python test/scripts/verify.py full [--workers N]                    # 全量 test/tests（默认 8 worker）
     python test/scripts/verify.py failure-modes                         # 现建装好开发源的模板，跑失效形态
     python test/scripts/verify.py handback                              # 交回前：全量、失效形态、其余离线检查三条通道同时跑
@@ -75,20 +77,48 @@ def pytest_step(name: str, targets: list[str], extra: list[str] | None = None,
     return name, [sys.executable, "-m", "pytest", "-q", "-rs", *targets, *parallel, *(extra or [])]
 
 
-def affected_steps(targets: list[str], keyword: str | None) -> list[tuple[str, list[str]]]:
-    """给的测试文件可以写仓根相对路径，也可以只写 test/tests 下的文件名。"""
-    resolved = []
+MANUAL_LANE_CHOICES = ("failure-modes", "assembly", "cli-tests", "cases")
+
+
+def _resolve_affected_target(raw: str) -> tuple[str, str]:
+    """解析定向测试目标：仅对首个 `::` 左侧做路径解析，保留类、方法与参数化后缀；返回 (传给 pytest 的目标, 归一去重键)。"""
+    file_part, sep, suffix = str(raw).partition("::")
+    path = Path(file_part)
+    if not path.exists() and (TESTS / file_part).exists():
+        path = TESTS / file_part
+    if not path.exists():
+        raise SystemExit(f"[verify] 找不到测试 {raw}（仓根相对路径或 test/tests 下的文件名）")
+    resolved = f"{path}{sep}{suffix}" if sep else str(path)
+    return resolved, _normalize_target_token(resolved)
+
+
+def _resolve_affected_workers(resolved_targets: list[str], workers: int | None = None) -> int:
+    """确定定向跑法的 worker 数：显式传值优先；精确 :: 选例按已知独立文件/类数收窄，其余沿项目离线并发上限。"""
+    if workers is not None:
+        if workers <= 0:
+            raise SystemExit("[verify] --workers 必须为正整数")
+        return workers
+    if resolved_targets and all("::" in t for t in resolved_targets):
+        known_groups = {"::".join(_normalize_target_token(t).split("::")[:2]) for t in resolved_targets}
+        return min(FULL_WORKERS, max(1, len(known_groups)))
+    return FULL_WORKERS
+
+
+def affected_steps(targets: list[str], keyword: str | None,
+                   workers: int | None = None) -> list[tuple[str, list[str]]]:
+    """支持仓根相对路径、test/tests 下文件名及精确 `文件::类::方法[参数]` 节点；自动去重并按已知独立组收窄或复用离线并发上限。"""
+    resolved: list[str] = []
+    seen_keys: set[str] = set()
     for t in targets:
-        path = Path(t)
-        if not path.exists() and (TESTS / t).exists():
-            path = TESTS / t
-        if not path.exists():
-            raise SystemExit(f"[verify] 找不到测试 {t}（仓根相对路径或 test/tests 下的文件名）")
-        resolved.append(str(path))
+        target_str, key = _resolve_affected_target(t)
+        if key not in seen_keys:
+            seen_keys.add(key)
+            resolved.append(target_str)
     extra = ["--durations", "10"]
     if keyword:
         extra.extend(["-k", keyword])
-    return [pytest_step("affected", resolved, extra)]
+    eff_workers = _resolve_affected_workers(resolved, workers)
+    return [pytest_step("affected", resolved, extra, workers=eff_workers)]
 
 
 def full_steps(workers: int | None = None, *, complete: bool = False) -> list[tuple[str, list[str]]]:
@@ -395,26 +425,28 @@ class Shared:
     """父进程这一轮准备的只读前态：路径交给子进程（环境变量），结束时由父进程清掉。"""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self.env: dict[str, str] = {}
         self.template: str | None = None
         self.cleanup: list[Path] = []
 
     def assembly(self, log_dir: Path) -> str:
         """正式装配的模板：与 Case 起跑同一个装配函数，这一轮只装一次；装配前后 demo 的状态记在边界记录旁边。"""
-        if self.template is None:
-            sys.path.insert(0, str(HERE))
-            import run_multi_case  # noqa: PLC0415
+        with self._lock:
+            if self.template is None:
+                sys.path.insert(0, str(HERE))
+                import run_multi_case  # noqa: PLC0415
 
-            before = demo_state()
-            template, workspace = run_multi_case.create_workspace_template(
-                log_dir, f"verify-{log_dir.name}", offline_dev_source=True)
-            (log_dir / "assembly-demo.json").write_text(json.dumps({"before": before, "after": demo_state()},
-                                                                   ensure_ascii=False), encoding="utf-8")
-            self.cleanup.append(workspace)
-            self.template = str(template)
-            self.env.update(STORY_TEST_ASSEMBLY_ROOT=self.template,
-                            STORY_TEST_ASSEMBLY_BOUNDARY=str(log_dir / "workspace-boundary.json"))
-        return self.template
+                before = demo_state()
+                template, workspace = run_multi_case.create_workspace_template(
+                    log_dir, f"verify-{log_dir.name}", offline_dev_source=True)
+                (log_dir / "assembly-demo.json").write_text(json.dumps({"before": before, "after": demo_state()},
+                                                                       ensure_ascii=False), encoding="utf-8")
+                self.cleanup.append(workspace)
+                self.template = str(template)
+                self.env.update(STORY_TEST_ASSEMBLY_ROOT=self.template,
+                                STORY_TEST_ASSEMBLY_BOUNDARY=str(log_dir / "workspace-boundary.json"))
+            return self.template
 
     def installed_package(self) -> None:
         """按原合同（demo 的配置）正式安装开发源的包，worker 只读它。"""
@@ -650,11 +682,28 @@ _STEP_RECORDS: dict[str, dict] = {}
 _STEP_RECORDS_LOCK = threading.Lock()
 
 
+def _workers_configured_from_argv(argv: list[str] | None) -> int | str | None:
+    if not argv or not (len(argv) >= 3 and argv[1] == "-m" and argv[2] == "pytest"):
+        return None
+    i = 3
+    while i < len(argv):
+        tok = str(argv[i])
+        if tok == "-n" and i + 1 < len(argv):
+            val = str(argv[i + 1])
+            return int(val) if val.isdigit() else val
+        if tok == "-p" and i + 1 < len(argv) and str(argv[i + 1]) == "no:xdist":
+            return 1
+        i += 1
+    return None
+
+
 def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
-    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **SHARED.env}
+    with SHARED._lock:
+        shared_env = dict(SHARED.env)
+    env = {**os.environ, "PYTHONIOENCODING": "utf-8", **shared_env}
     is_pytest = len(argv) >= 3 and argv[1] == "-m" and argv[2] == "pytest"
     timing_file: Path | None = None
-    if is_pytest and name in ("full", "affected", "assembly"):
+    if is_pytest and name in ("full", "affected", "assembly", "cli-tests"):
         timing_file = log_dir / f"{name}-classes.json"
         env["STORY_TEST_TIMING_JSON"] = str(timing_file)
 
@@ -688,6 +737,11 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
     slowest = parse_slowest(text) if is_pytest else []
     slowest_classes: list[dict] = []
     test_files: list[str] = []
+    workers_observed: list[str] = []
+    worker_intervals: dict[str, dict] = {}
+    failed_nodes: list[str] = []
+    skipped_nodes: list[str] = []
+    deselected_nodes: list[str] = []
     if timing_file and timing_file.is_file():
         try:
             tdata = json.loads(timing_file.read_text(encoding="utf-8"))
@@ -699,9 +753,16 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
                 _normalize_target_token(r["class"].split("::", 1)[0])
                 for r in all_cls if isinstance(r.get("class"), str) and "::" in r["class"]
             })
+            if isinstance(tdata.get("workers"), dict):
+                worker_intervals = tdata["workers"]
+                workers_observed = sorted(worker_intervals.keys())
+            failed_nodes = list(tdata.get("failed_nodes") or [])
+            skipped_nodes = list(tdata.get("skipped_nodes") or [])
+            deselected_nodes = list(tdata.get("deselected_nodes") or [])
         except (OSError, ValueError):
             pass
 
+    sig = _pytest_argv_signature(argv) if is_pytest else None
     rec = {
         "name": name,
         "argv": argv,
@@ -715,6 +776,13 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
         "timing_file": timing_file.name if timing_file and timing_file.is_file() else None,
         "slowest_classes": slowest_classes,
         "test_files": test_files,
+        "selected_targets": (sig or {}).get("targets", []),
+        "workers_configured": _workers_configured_from_argv(argv),
+        "workers_observed": workers_observed,
+        "worker_intervals": worker_intervals,
+        "failed_nodes": failed_nodes,
+        "skipped_nodes": skipped_nodes,
+        "deselected_nodes": deselected_nodes,
         "peak_rss_mb": peak_mb if peak_mb is not None else "unknown",
         "summary_line": line,
     }
@@ -723,8 +791,9 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
     return name, ok, line
 
 
-def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FULL_WORKERS) -> list[list]:
-    """根据自动影响面计划构造实际要跑的通道。"""
+def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FULL_WORKERS,
+                              *, manual_workers: int | None = None) -> list[list]:
+    """根据影响面计划（自动或手选）构造实际要跑的通道。"""
     template_steps = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d)))
     handback_failure = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d), FAILURE_JOBS))
 
@@ -744,7 +813,7 @@ def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FU
         lanes.append([lambda _: full_steps(workers, complete=True)])
     elif plan.get("selected_files"):
         selected = list(plan["selected_files"])
-        lanes.append([lambda _d, s=selected: affected_steps(s, keyword)])
+        lanes.append([lambda _d, s=selected, mw=manual_workers: affected_steps(s, keyword, workers=mw)])
 
     extras = plan.get("extra_lanes") or []
     if "failure-modes" in extras:
@@ -758,6 +827,34 @@ def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FU
     return lanes
 
 
+def _manual_affected_plan(args: argparse.Namespace) -> dict:
+    """将手选 targets / --lane 去重归一并组装成与 _affected_lanes_from_plan 共用的计划。"""
+    resolved_tokens: list[str] = []
+    seen_targets: set[str] = set()
+    for t in getattr(args, "targets", None) or []:
+        _target_str, norm_key = _resolve_affected_target(t)
+        if norm_key not in seen_targets:
+            seen_targets.add(norm_key)
+            resolved_tokens.append(norm_key)
+    dedup_lanes: list[str] = []
+    for lane in getattr(args, "lanes", None) or []:
+        if lane not in dedup_lanes:
+            dedup_lanes.append(lane)
+    return {
+        "changed_paths": [],
+        "matched_rules": [],
+        "docs_exempt_paths": [],
+        "unknown_paths": [],
+        "invalid_paths": [],
+        "selected_files": resolved_tokens,
+        "extra_lanes": dedup_lanes,
+        "escalated_to": None,
+        "escalation_reasons": [],
+        "docs_only": False,
+        "no_changes": False,
+    }
+
+
 def scenario(args: argparse.Namespace) -> list[list]:
     """场景 → 通道：不同通道同时跑，同一通道里的步骤组先后跑。
 
@@ -765,15 +862,19 @@ def scenario(args: argparse.Namespace) -> list[list]:
     """
     template_steps = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d)))
     handback_failure = named("failure-modes", lambda d: failure_mode_steps(SHARED.assembly(d), FAILURE_JOBS))
-    workers = getattr(args, "workers", None) or FULL_WORKERS
-    if args.scenario == "affected" and getattr(args, "changed", False):
-        plan = getattr(args, "_affected_plan", None)
-        if plan is None:
-            changed_paths, renames = collect_changed_detail(getattr(args, "base", None))
-            plan = plan_affected_changes(changed_paths, renames=renames)
-        return _affected_lanes_from_plan(plan, getattr(args, "keyword", None), workers=workers)
+    explicit_workers = getattr(args, "workers", None)
+    workers = explicit_workers or FULL_WORKERS
+    if args.scenario == "affected":
+        if getattr(args, "changed", False):
+            plan = getattr(args, "_affected_plan", None)
+            if plan is None:
+                changed_paths, renames = collect_changed_detail(getattr(args, "base", None))
+                plan = plan_affected_changes(changed_paths, renames=renames)
+        else:
+            plan = getattr(args, "_manual_plan", None) or _manual_affected_plan(args)
+        return _affected_lanes_from_plan(plan, getattr(args, "keyword", None),
+                                         workers=workers, manual_workers=explicit_workers)
     return {
-        "affected": [[lambda _: affected_steps(args.targets, args.keyword)]],
         "full": [[lambda _: full_steps(workers)]],
         "failure-modes": [[template_steps]],
         "cases": [[lambda _: case_steps()]],
@@ -1309,6 +1410,9 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
             "complete": complete,
         }
     if args.scenario == "affected":
+        manual_plan = getattr(args, "_manual_plan", None) or {}
+        selected_targets = list(manual_plan.get("selected_files") or args.targets)
+        extra_lanes = list(manual_plan.get("extra_lanes") or [])
         selected_count = None
         for r in steps_records:
             if r["name"] == "affected":
@@ -1322,8 +1426,9 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
             "matched_rules": [],
             "docs_exempt_paths": [],
             "unknown_paths": [],
-            "selected_files": list(args.targets),
-            "extra_lanes": [],
+            "selected_files": selected_targets,
+            "selected_targets": selected_targets,
+            "extra_lanes": extra_lanes,
             "escalated_to": None,
             "escalation_reasons": [],
             "docs_only": False,
@@ -1367,6 +1472,24 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
     }
 
 
+def _summary_workers(args: argparse.Namespace, ordered_steps: list[dict]) -> int | str:
+    if args.scenario in ("full", "handback") or (
+        args.scenario == "affected" and getattr(args, "changed", False)
+        and ((getattr(args, "_affected_plan", None) or {}).get("escalated_to") in ("full", "handback"))
+    ):
+        return getattr(args, "workers", None) or FULL_WORKERS
+    for r in ordered_steps:
+        if r.get("name") == "affected" and r.get("workers_configured") is not None:
+            return r["workers_configured"]
+    if args.scenario == "affected":
+        plan = (getattr(args, "_affected_plan", None) if getattr(args, "changed", False)
+                else getattr(args, "_manual_plan", None)) or {}
+        sel = list(plan.get("selected_files") or [])
+        if sel:
+            return _resolve_affected_workers(sel, getattr(args, "workers", None))
+    return getattr(args, "workers", None) or "auto"
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="离线验证的固定入口")
     sub = parser.add_subparsers(dest="scenario", required=True)
@@ -1375,7 +1498,9 @@ def main(argv: list[str] | None = None) -> int:
     affected.add_argument("--changed", action="store_true", help="从 Git 变更自动选例")
     affected.add_argument("--base", dest="base", help="与 --changed 合用：取 <ref> 到 HEAD 的变更")
     affected.add_argument("-k", dest="keyword")
-    affected.add_argument("--workers", type=int, default=None, help="覆盖升级到 full/handback 时的 pytest worker 数")
+    affected.add_argument("--workers", type=int, default=None, help="覆盖定向或升级全量时的 pytest worker 数")
+    affected.add_argument("--lane", action="append", dest="lanes", choices=MANUAL_LANE_CHOICES, default=[],
+                          help="手选附加离线通道（可重复：failure-modes / assembly / cli-tests / cases）")
     full_p = sub.add_parser("full")
     full_p.add_argument("--workers", type=int, default=None, help="覆盖默认 worker 数（如内存紧张时传 --workers 2）")
     for name in ("failure-modes", "handback", "cases", "assembly"):
@@ -1407,13 +1532,17 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit("[verify] --base 只能与 --changed 合用")
         if args.changed and args.targets:
             raise SystemExit("[verify] affected --changed 与显式测试目标互斥，不能同时指定")
-        if not args.changed and not args.targets:
-            raise SystemExit("[verify] affected 需要指定测试目标，或使用 --changed 自动选例")
+        if args.changed and getattr(args, "lanes", None):
+            raise SystemExit("[verify] affected --changed 与 --lane 互斥（--changed 按影响面自动加通道）")
+        if not args.changed and not args.targets and not getattr(args, "lanes", None):
+            raise SystemExit("[verify] affected 需要指定测试目标或 --lane，或使用 --changed 自动选例")
+        if args.workers is not None and args.workers <= 0:
+            raise SystemExit("[verify] --workers 必须为正整数")
         if args.changed:
             changed_paths, renames = collect_changed_detail(args.base)
             args._affected_plan = plan_affected_changes(changed_paths, renames=renames)
         else:
-            affected_steps(args.targets, args.keyword)   # 找不到的测试先报，不建日志目录
+            args._manual_plan = _manual_affected_plan(args)   # 找不到的测试先报，不建日志目录
 
     started_dt = datetime.now()
     log_dir = REPO / "output" / "verify" / f"{started_dt:%Y%m%d-%H%M%S}-{args.scenario}"
@@ -1492,7 +1621,8 @@ def main(argv: list[str] | None = None) -> int:
                 "preparation": prep_info,
                 "steps": not_run_steps,
                 "resources": {
-                    "workers": getattr(args, "workers", None) or (FULL_WORKERS if args.scenario in ("full", "handback") else "auto"),
+                    "workers": _summary_workers(args, not_run_steps),
+                    "workers_observed": [],
                     "peak_rss_mb": "unknown",
                     "peak_rss_source": "not_run",
                 },
@@ -1538,14 +1668,8 @@ def main(argv: list[str] | None = None) -> int:
 
     numeric_rss = [r["peak_rss_mb"] for r in ordered_steps if isinstance(r.get("peak_rss_mb"), (int, float))]
     peak_rss = max(numeric_rss) if numeric_rss else "unknown"
-    workers_used = (
-        getattr(args, "workers", None) or FULL_WORKERS
-        if args.scenario in ("full", "handback") or (
-            args.scenario == "affected" and getattr(args, "changed", False)
-            and (args._affected_plan.get("escalated_to") in ("full", "handback"))
-        )
-        else "auto"
-    )
+    workers_used = _summary_workers(args, ordered_steps)
+    workers_observed = sorted({w for r in ordered_steps for w in (r.get("workers_observed") or [])})
     _write_summary(log_dir, {
         "schema_version": 1,
         "run_id": log_dir.name,
@@ -1562,6 +1686,7 @@ def main(argv: list[str] | None = None) -> int:
         "steps": ordered_steps,
         "resources": {
             "workers": workers_used,
+            "workers_observed": workers_observed,
             "peak_rss_mb": peak_rss,
             "peak_rss_source": "win32_job_object_peak_commit_mb" if numeric_rss else "unknown",
         },

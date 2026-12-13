@@ -475,8 +475,8 @@ python test/scripts/run_multi_case.py finalize `
 
 | 场景 | 命令 | 选择依据 |
 |---|---|---|
-| 定向核验 | `python test/scripts/verify.py affected <测试文件…> [-k <关键词>]` | 知道直接消费者或要定位一条已知故障时选具体文件及过滤条件 |
-| 按改动选例 | `python test/scripts/verify.py affected --changed [--base <ref>]` | 从工作树或指定基线选例。公共合同、装配与未映射路径按[影响映射](config/affected-map.yaml)升级，纯维护文档按映射免选 |
+| 定向核验 | `python test/scripts/verify.py affected <测试目标…> [-k <关键词>] [--workers N] [--lane L]` | 按文件或精确 `::` 节点选例（自动去重），可按需要附带 `failure-modes`/`assembly`/`cli-tests`/`cases` 通道 |
+| 按改动选例 | `python test/scripts/verify.py affected --changed [--base <ref>] [--workers N]` | 从工作树或指定基线选例。公共合同、装配与未映射路径按[影响映射](config/affected-map.yaml)升级，纯维护文档按映射免选 |
 | 日常主套件 | `python test/scripts/verify.py full [--workers N]` | 排除两条按需重链和独立空根装配。完整交回走 handback，不能拿日常结果当同覆盖全量。 |
 | 失效台账 | `python test/scripts/verify.py failure-modes` | 对当前开发源和新装模板核失效形态（§5.4） |
 | 完整离线交回 | `python test/scripts/verify.py handback [--workers N]` | 主套件含两条重链，另跑失效形态、中央 runtime 测试及静态检查。独立空根装配按要求另跑。 |
@@ -484,7 +484,7 @@ python test/scripts/run_multi_case.py finalize `
 | 第二次空装配 | `python test/scripts/verify.py assembly` | 装配逻辑、Framework pin 或装配输入变化时，从另一个空目录重建并核固定身份 |
 | 离线成本对比 | `python test/scripts/verify.py report <目录A> <目录B> [--json]` | 读取两份 `summary.json`，核身份、覆盖、各步墙钟、准备耗时和峰值内存是否可比 |
 
-**同一验证目的只组一次。** 派单或接手时，从受影响行为找到最小的一组真实入口和必要通道。对同一版已就绪的独立用例，所有执行者与复评者将文件一起交 `affected`，用一次 `-k "完整方法名甲 or 完整方法名乙"` 缩小范围，核实实际命中。按影响选例时用 `--changed` 并保留其升级。完整里程碑直接用相应场景。保留类内夹具、同一对象前后状态、装配依赖和资源错峰。独立工作区由装置调度，不按条循环启动，不为并发拆断真实因果链。当前手选仅支持文件与全局 `-k`，默认 `-n auto --dist loadscope`，`--workers` 尚不控制普通定向。
+**同一验证目的只组一次。** 派单或接手时，从受影响行为找到最小的一组真实入口和必要通道。对同一版已就绪的独立用例，所有执行者与复评者将文件或精确 `文件::类::方法` 节点一次交 `affected`（同次 `-k` / `--workers` / `--lane` 均可，节点或目标自动去重），核实实际命中、实际 worker 分派与通道回执。按影响选例时用 `--changed` 并保留其升级，不拿手选截断完整交回门。完整里程碑直接用相应场景。保留类内夹具、同一对象前后状态、装配依赖和资源错峰。独立工作区由装置调度，不按条循环启动，不为并发拆断真实因果链；精确选例默认按已知独立文件/类数收窄 worker，文件级或未知分组默认沿用离线并发上限（`8`），`--workers` 可显式覆盖。
 
 **交回看实际选择。** 在原交回里链接该次 `summary.json` 与所需日志。评审对受测源码、测试及装配身份，核实际节点、执行通道、未执行项及结果，另看必要产物。只有一个相关用例、复现失败、定位共享状态或资源限制时说明实际原因，允许单跑。临时探针只回答现有流程取不到的独有事实，优先直接保留正常运行的原件。零命中、误选或缺证只补受影响部分，不因已有可信证据的历史命令形式重跑。实际 CLI 仍按 §1–2 的授权和隔离规则执行。
 

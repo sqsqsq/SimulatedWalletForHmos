@@ -227,11 +227,26 @@ class TheHandbackRunsInLanes(unittest.TestCase):
             workers_full = latest("full")
             codes.append(verify.main(["affected", "test_verify_entry.py", "-k", "parallel"]))
             affected = latest("affected")
+            codes.append(verify.main([
+                "affected",
+                "test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
+                "test/tests/test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
+                "test_verify_entry.py::AutoAffectedSelectionAndReport::test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename",
+            ]))
+            exact_two_groups = latest("affected")
+            codes.append(verify.main([
+                "affected",
+                "test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
+                "--workers", "4", "--lane", "cli-tests", "--lane", "cli-tests", "--lane", "assembly",
+            ]))
+            explicit_workers_and_lanes = latest("affected")
             before = {p.name for p in (repo_patch / "output" / "verify").iterdir()}
             with self.assertRaises(SystemExit):
-                verify.main(["affected", "no_such_test.py"])
+                verify.main(["affected", "no_such_test.py::MissingCls::test_x"])
+            with self.assertRaises(SystemExit):
+                verify.main(["affected", "test_verify_entry.py", "--workers", "0"])
             self.assertEqual(before, {p.name for p in (repo_patch / "output" / "verify").iterdir()}, "找不到的测试先报，不该建日志目录")
-        self.assertEqual([0, 0, 0], codes)
+        self.assertEqual([0, 0, 0, 0, 0], codes)
         self.assertEqual("full", solo_full["steps"][0]["name"])
         solo = solo_full["steps"][0]["argv"]
         self.assertNotEqual(full, solo, "日常 full 比交回的完整组合少两条重型链")
@@ -242,10 +257,24 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertIn("-n 12 --dist loadscope", " ".join(workers_full["steps"][0]["argv"]))
         affected_argv = affected["steps"][0]["argv"]
         self.assertEqual("affected", affected["steps"][0]["name"])
-        self.assertIn("-n auto --dist loadscope", " ".join(affected_argv))
+        self.assertIn(f"-n {verify.FULL_WORKERS} --dist loadscope", " ".join(affected_argv))
+        self.assertEqual(verify.FULL_WORKERS, affected["resources"]["workers"])
         self.assertIn("--durations", affected_argv)
         self.assertEqual(str(verify.TESTS / "test_verify_entry.py"), affected_argv[5], "只写文件名时没落到 test/tests")
         self.assertEqual(["-k", "parallel"], affected_argv[-2:])
+        exact_argv = exact_two_groups["steps"][0]["argv"]
+        self.assertEqual(2, exact_two_groups["resources"]["workers"], exact_two_groups["resources"])
+        self.assertIn("-n 2 --dist loadscope", " ".join(exact_argv))
+        self.assertEqual([
+            "test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
+            "test_verify_entry.py::AutoAffectedSelectionAndReport::test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename",
+        ], exact_two_groups["selection"]["selected_targets"])
+        exp_step_by_name = {s["name"]: s for s in explicit_workers_and_lanes["steps"]}
+        self.assertEqual(["affected", "assembly", "cli-tests"], sorted(exp_step_by_name))
+        self.assertEqual(4, exp_step_by_name["affected"]["workers_configured"])
+        self.assertEqual(4, explicit_workers_and_lanes["resources"]["workers"])
+        self.assertEqual(["cli-tests", "assembly"], explicit_workers_and_lanes["selection"]["extra_lanes"])
+        self.assertIn("-n 4 --dist loadscope", " ".join(exp_step_by_name["affected"]["argv"]))
 
         # R5：正常回执省略零项（没有 skipped / errors 键）仍要可计量；缺收集数、四类计数全缺、类型不对、不守恒、中断都不算
         def full_step(counts: dict, *, exit_code: int = 1, complete: bool = True) -> dict:
