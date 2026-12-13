@@ -116,9 +116,10 @@ const formatReviewText = (kind, res) => {
       `[story review --prepare] round=${res.round_id ?? '?'} reused=${Boolean(res.reused)}${res.received_blocked ? ' received_blocked=true' : ''} pending_action=${res.pending_action ?? 'receive'}`,
       `  task: ${res.task}`,
       `  reply: ${res.reply} (report_path=${res.report_path ?? 'reply.md'})`,
-      `  provider: ${res.provider ?? 'independent-reviewer'}`,
+      `  provider: ${res.provider ?? '<本轮独立提供者>'}`,
       ...(res.dispatch_prompt ? [`  dispatch_prompt: ${res.dispatch_prompt}`] : []),
       ...(res.receive_command ? [`  receive_command: ${res.receive_command}`] : []),
+      ...(res.admit_command ? [`  admit_command: ${res.admit_command}`] : []),
       ...(res.message ? [`  note: ${res.message}`] : []),
     ];
     return `${lines.join('\n')}\n`;
@@ -332,9 +333,10 @@ async function main() {
         throw new GateError(`非法 --target 值：${targetArg}（应为 blueprint 或 story）`);
       }
       const forceBlueprint = targetArg === 'blueprint'
-        || Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--changed') || flags.has('--full'));
+        || Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--changed') || flags.has('--full'))
+        || (flags.has('--prepare') && flags.has('--new') && Boolean(values.get('--task') || values.get('--completion')) && targetArg !== 'story');
       const forceStory = targetArg === 'story'
-        || (targetArg !== 'blueprint' && Boolean(values.get('--figure') || values.get('--reader') === 'unavailable' || values.get('--mode') || values.get('--reason') || values.get('--executor')));
+        || (!forceBlueprint && targetArg !== 'blueprint' && Boolean(values.get('--figure') || values.get('--reader') === 'unavailable' || values.get('--mode') || values.get('--reason') || values.get('--executor')));
       if (flags.has('--prepare')) {
         if (targetArg === 'blueprint' && values.get('--figure')) {
           throw new GateError('--target blueprint 不能与 --figure 同时使用');
@@ -359,13 +361,17 @@ async function main() {
         emit(prepRes, jsonMode, formatReviewText('bp_prepare', prepRes)); return 0;
       }
       if (flags.has('--receive')) {
-        const taskPath = values.get('--task');
+        const stNow = loadStateForFeature(paths).state;
+        const pendingBpRounds = (stNow?.reviews ?? []).filter(r => r.kind === 'blueprint_questioning' && !r.superseded && !r.received);
+        let taskPath = values.get('--task') || null;
+        if (!taskPath && targetArg === 'blueprint' && pendingBpRounds.length === 1) {
+          taskPath = pendingBpRounds[0].task;
+        }
         if (!taskPath) throw new GateError('review --receive 必须传入 --task <任务md路径>');
         const completionObj = readJsonArg(values.get('--completion'), projectRoot);
         const receiptRaw = values.get('--receipt');
         if (!String(receiptRaw ?? '').trim()) throw new GateError('review --receive 必须传入 --receipt <短回执JSON或文件>');
         const taskNorm = String(taskPath).replace(/\\/g, '/');
-        const stNow = loadStateForFeature(paths).state;
         const matchedStory = targetArg === 'story' || (targetArg !== 'blueprint' && !forceBlueprint && (
           forceStory || taskNorm.includes('/AR/story-src/reviews/')
           || (stNow?.reviews ?? []).some(r => (r.kind === 'story_review' || r.kind === 'figure_review') && taskNorm.endsWith(r.task))
@@ -377,7 +383,11 @@ async function main() {
             receipt: receiptStr, providerId: values.get('--provider') || null, executor: values.get('--executor') || null,
           }), jsonMode); return 0;
         }
-        const provider = String(values.get('--provider') || '').trim();
+        let provider = String(values.get('--provider') || '').trim();
+        if (!provider && targetArg === 'blueprint' && pendingBpRounds.length === 1) {
+          const boundProv = String(pendingBpRounds[0].provider_label ?? '').trim();
+          if (boundProv && boundProv !== 'independent-reviewer') provider = boundProv;
+        }
         if (!provider) throw new GateError('review --receive 必须显式提供 --provider <独立读者标识>');
         const receiptObj = readJsonArg(receiptRaw, projectRoot);
         const recRes = receiveQuestioning(projectRoot, bpId, {

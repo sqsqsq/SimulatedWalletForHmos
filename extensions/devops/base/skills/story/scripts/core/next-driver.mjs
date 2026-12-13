@@ -264,7 +264,10 @@ function deriveStageState(paths, state, opts = {}) {
     if (admission.pending_questioning) {
       return {
         stage: 'S3', outcome: 'action', next: 'review --receive', evidence,
-        ...(q ? { q_task: q.task, q_report: q.report, q_provider: q.provider_label ?? null, q_round: q.round_id } : {}),
+        ...(q ? {
+          q_task: q.task, q_report: q.report, q_provider: q.provider_label ?? null, q_round: q.round_id,
+          q_report_present: Boolean(admission.qState?.report_present),
+        } : {}),
         ...(admission.reason ? { reason: admission.reason } : {}),
       };
     }
@@ -277,12 +280,12 @@ function deriveStageState(paths, state, opts = {}) {
       };
     }
     if (admission.projection_status && admission.projection_status !== 'current') {
-      return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence, reason: admission.reason, ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
+      return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence, ...(q ? { q_round: q.round_id } : {}), reason: admission.reason, ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
     }
     if (admission.pending_admit) {
-      return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence, ...(admission.reason ? { reason: admission.reason } : {}), ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
+      return { stage: 'S3', outcome: 'action', next: 'review --admit', evidence, ...(q ? { q_round: q.round_id, q_task: q.task, q_report: q.report } : {}), ...(admission.reason ? { reason: admission.reason } : {}), ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
     }
-    return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence, ...(admission.reason ? { reason: admission.reason } : {}), ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
+    return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence, ...(q ? { q_round: q.round_id } : {}), ...(admission.reason ? { reason: admission.reason } : {}), ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
   }
   const { curStorySha, identity, rev, regCurrent } = inspectStoryQualificationReadOnly(paths, state, { bpSha, projSha, bpDoc: admission.parsedBp, admission });
   if (!regCurrent) {
@@ -390,6 +393,9 @@ export function readStatus(projectRoot, feature, opts = {}) {
     ...(d.figure_id ? { figure_id: d.figure_id } : {}),
     ...(d.svg_diagnostics ? { svg_diagnostics: d.svg_diagnostics } : {}),
     ...(d.q_task ? { q_task: d.q_task, q_report: d.q_report, q_provider: d.q_provider } : {}),
+    ...(d.q_round !== undefined ? { q_round: d.q_round } : {}),
+    ...(d.q_report_present !== undefined ? { q_report_present: d.q_report_present } : {}),
+    ...(d.questioning_blocked ? { questioning_blocked: true } : {}),
     ...(d.q_merged ? { q_merged: d.q_merged } : {}),
     ...(d.rebuild_command ? { rebuild_command: d.rebuild_command } : {}),
   };
@@ -455,31 +461,38 @@ function buildTaskCard(paths, s, bpCache = null) {
   if (s.stage === 'S3') {
     const cmdS3 = s.rebuild_command ? s.rebuild_command
       : s.next === 'review --receive'
-        ? `${cli} review --feature ${id} --receive --task ${s.q_task || '<任务md路径>'} --provider ${s.q_provider || '<本轮独立提供者>'} --completion '<HOST_COMPLETION_JSON>' --receipt '<RAW_RECEIPT_JSON>'`
+        ? `${cli} review --feature ${id} --target blueprint --receive --task ${s.q_task || '<任务md路径>'} --provider ${s.q_provider || '<本轮独立提供者>'} --completion '<HOST_COMPLETION_JSON>' --receipt '<RAW_RECEIPT_JSON>'`
         : (['review --prepare', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`);
     const s3Inputs = s.next === 'review --receive'
       ? [
-        ...(s.q_task ? [`待收质询任务：${s.q_task}（报告：${s.q_report}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
+        ...(s.q_task ? [`待收质询任务：${s.q_task}（报告：${s.q_report}，盘面报告：${s.q_report_present ? '已落盘待核' : '尚未写入'}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
         `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
         `${paths.materialsRel} 采用版本与有效人答`,
       ]
-      : s.questioning_blocked
+      : s.next === 'review --admit'
         ? [
-          ...(s.failed_report ? [`上轮质询报告：${s.failed_report}`] : []),
-          ...(s.q_merged ? [`上轮累计质询结论：${s.q_merged}`] : []),
-          `${paths.extensionDir}/devops/base/hooks/blueprint/author.md`,
-          `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
-          `${paths.materialsRel} 采用版本与有效人答`,
+          ...(s.q_task ? [`已通过质询任务：${s.q_task}（报告：${s.q_report}）`] : []),
+          `${paths.featureRel}/blueprint/component-blueprint.yaml（与 r${s.q_round ?? '?'} 已收候选一致）`,
         ]
-        : [
-          `原生 /component-design 入口（知识取材命令：\`node ${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --blueprint ${id} --action discovery --audience author\` 与 \`--action design --audience author\`）`,
-          `${paths.extensionDir}/devops/base/hooks/blueprint/author.md`,
-          `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
-          `${paths.materialsRel} 采用版本与有效人答`,
-        ];
+        : s.questioning_blocked
+          ? [
+            ...(s.failed_report ? [`上轮质询报告：${s.failed_report}`] : []),
+            ...(s.q_merged ? [`上轮累计质询结论：${s.q_merged}`] : []),
+            `${paths.extensionDir}/devops/base/hooks/blueprint/author.md`,
+            `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
+            `${paths.materialsRel} 采用版本与有效人答`,
+          ]
+          : [
+            `原生 /component-design 入口（知识取材命令：\`node ${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --blueprint ${id} --action discovery --audience author\` 与 \`--action design --audience author\`）`,
+            `${paths.extensionDir}/devops/base/hooks/blueprint/author.md`,
+            `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
+            `${paths.materialsRel} 采用版本与有效人答`,
+          ];
     const s3Outputs = s.next === 'review --receive'
-      ? ['先按上面待收任务派发独立读者并接收真实回执（含 blocker 也要先 `review --receive`，随后按结果修订或 `--admit`）；仅确已撤回且无有效报告时用 `review --target blueprint --prepare --new --task <p> --completion <j> --reason <说明>` 替代失效轮。']
-      : [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml（写操作四态：明确成功/明确拒绝/部分副作用/结果未知），经 review --prepare/--receive/--admit 独立质询并准入刷新投影（修订轮默认沿上次已收回复按受影响范围复派）。`];
+      ? ['当前已有待收蓝图质询任务（禁止重复派发）；确认已派不再重派，确认未派才按原任务派一次，状态不明先核宿主本次调用；文件出现不等于已终止，无文件也不代表未派；收到真实终止与回执后执行下面的接收命令（含 blocker 也要先 `review --receive`，随后按结果修订或 `--admit`）；仅确已撤回且无合法可收报告（或前件已损坏）时才用 `review --target blueprint --prepare --new --task <p> --completion <j> --reason <说明>` 保留原件替代失效轮。']
+      : s.next === 'review --admit'
+        ? ['工作稿与已通过零阻断的质询候选一致，直接执行正式准入刷新正式蓝图与投影（不重派、不重收）。']
+        : [`生成 ${paths.featureRel}/blueprint/component-blueprint.yaml（写操作四态：明确成功/明确拒绝/部分副作用/结果未知），经 review --prepare/--receive/--admit 独立质询并准入刷新投影（修订轮默认沿上次已收回复按受影响范围复派）。`];
     return renderCard(s.reason ? `S3，${s.reason}`
       : s.next === 'review --admit' ? `S3，本轮蓝图质询已通过且无阻断，执行正式准入并刷新投影。`
         : `S3，完成 ${id} 同根组件蓝图设计、独立质询与准入。`,

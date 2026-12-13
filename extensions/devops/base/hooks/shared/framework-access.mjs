@@ -185,6 +185,14 @@ export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consu
   return out;
 }
 
+/** 按指定蓝图候选对象解析采用来源、契约权威、工程文件与未决缺口，不回退盘面旧正式版。 */
+export function sourcesForBlueprintCandidate(projectRoot, blueprintId, draft, { canonicalPath = null, issues = [] } = {}) {
+  const native = loadNative(projectRoot);
+  const resolvedCanonical = canonicalPath ?? native.module('scripts/utils/component-blueprint-path.ts').componentBlueprintPath(native.root, blueprintId);
+  const bytes = authorityBytes(native, draft);
+  return sourcesOf(native, draft, blueprintId, { issues, bytes, canonicalPath: resolvedCanonical });
+}
+
 /** 蓝图的活动施工单位：原生枚举，去掉被精确取代而退役的；目录取原生身份给出的位置。 */
 function activeUnits(native, projectRoot, blueprintId, reportPhases) {
   const retired = native.module('scripts/utils/component-closure-inputs.ts').retiredChangeUnitIds(native.root, blueprintId);

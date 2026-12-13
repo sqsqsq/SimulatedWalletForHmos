@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, canonicalJson, resolveProjectPaths, reviewAnswersSubset, sha256Hex } from './next-driver.mjs';
-import { GateError, loadStateSafe, nowIso, posix, readJsonStrict } from './gates.mjs';
+import { GateError, isBlueprintWorkingDraftCurrentForRound, loadStateSafe, nowIso, posix, readJsonStrict } from './gates.mjs';
 import { canonicalStoryBytes, figureAssetInfo, formalFigures, switchView } from './figures.mjs';
 import { chapterSpan, pendingChapters, ZONE_BEGIN, ZONE_END } from './story-doc.mjs';
 import { figureReviewTaskV1, storyReviewTaskV1 } from '../../../../hooks/shared/reader-review-task.mjs';
@@ -609,44 +609,93 @@ function inspectProjectionCurrent(projectRoot, bpId, bpDoc = null) {
   }
 }
 
-function inspectLatestBlueprintQuestioning(state) {
+/**
+ * 单一蓝图质询状态判定（供 status/next/admit 共享）：
+ * 联合当前有效轮次与盘面工作稿摘要判定待收、blocker、待准入或工作稿已改需重新准备，消除 next->admit->reject 死循环。
+ */
+export function resolveBlueprintQuestioningState(paths, state, bpSha = null) {
   const reviews = Array.isArray(state?.reviews) ? state.reviews : [];
   const latestBpQ = [...reviews].reverse().find(r => r.kind === 'blueprint_questioning' && !r.superseded) ?? null;
-  if (latestBpQ && !latestBpQ.received) {
+  if (!latestBpQ) {
     return {
-      latestBpQ, pending_questioning: true, questioning_blocked: false, pending_admit: false,
-      reason: `存在待收件的最新蓝图独立质询轮次（r${latestBpQ.round_id}，任务 ${latestBpQ.task}），须先完成 review --receive 与 review --admit`,
+      status: 'none', next_action: 'prepare', latestBpQ: null,
+      pending_questioning: false, questioning_blocked: false, pending_admit: false,
+      report_present: false, provider_label: null, reason: null,
     };
   }
-  if (latestBpQ && (latestBpQ.received?.blocker_count ?? 0) > 0) {
+  const canonicalRel = posix(path.relative(paths.root, paths.blueprintPath));
+  const reportAbs = latestBpQ.report ? path.join(paths.root, ...posix(latestBpQ.report).split('/')) : null;
+  const reportPresent = Boolean(reportAbs && fs.existsSync(reportAbs));
+  const providerLabel = latestBpQ.provider_label ?? null;
+  if (!latestBpQ.received) {
     return {
-      latestBpQ, pending_questioning: false, questioning_blocked: true, pending_admit: false,
-      reason: `最新蓝图质询轮次（r${latestBpQ.round_id}）存在 ${latestBpQ.received.blocker_count} 个阻断项，请退回蓝图设计修改并重派质询；旧正式蓝图与投影保持不变`,
+      status: 'pending_receive', next_action: 'receive', latestBpQ,
+      pending_questioning: true, questioning_blocked: false, pending_admit: false,
+      report_present: reportPresent, provider_label: providerLabel,
+      reason: `存在待收件的最新蓝图独立质询轮次（r${latestBpQ.round_id}，任务 ${latestBpQ.task}），须先核实状态并完成 review --receive（确认已派不再重派）`,
     };
   }
-  const bpAdmittedMatch = !latestBpQ || Boolean(
+  const draftCheck = !latestBpQ.work_draft_path || latestBpQ.work_draft_path === canonicalRel
+    ? isBlueprintWorkingDraftCurrentForRound(paths.root, canonicalRel, latestBpQ)
+    : isBlueprintWorkingDraftCurrentForRound(paths.root, latestBpQ.work_draft_path, latestBpQ);
+  const draftUnchanged = draftCheck.current;
+  if ((latestBpQ.received?.blocker_count ?? 0) > 0) {
+    if (draftUnchanged) {
+      return {
+        status: 'blocked_same_draft', next_action: 'revise', latestBpQ,
+        pending_questioning: false, questioning_blocked: true, pending_admit: false,
+        report_present: reportPresent, provider_label: providerLabel,
+        reason: `最新蓝图质询轮次（r${latestBpQ.round_id}）存在 ${latestBpQ.received.blocker_count} 个阻断项，请按 ${latestBpQ.report} / ${latestBpQ.received?.merged_path ?? ''} 退回蓝图设计修改后再执行 review --prepare`,
+      };
+    }
+    return {
+      status: 'blocked_draft_changed', next_action: 'prepare', latestBpQ,
+      pending_questioning: false, questioning_blocked: false, pending_admit: false,
+      report_present: reportPresent, provider_label: providerLabel,
+      reason: `工作稿相对 r${latestBpQ.round_id}（有 ${latestBpQ.received.blocker_count} 项 blocker）已修订，请执行 review --prepare 发起增量复审`,
+    };
+  }
+  const bpAdmittedMatch = Boolean(
     latestBpQ.received && (latestBpQ.received.blocker_count ?? 0) === 0
+    && state?.blueprint?.admission?.status === 'pass'
     && (state.blueprint?.admitted_task_sha256 ? state.blueprint.admitted_task_sha256 === latestBpQ.task_sha256 : state.blueprint?.task_sha256 === latestBpQ.task_sha256)
     && (!state.blueprint?.admitted_round_id || state.blueprint.admitted_round_id === latestBpQ.round_id)
     && (!state.blueprint?.candidate_sha256 || state.blueprint.candidate_sha256 === latestBpQ.candidate_sha256),
   );
-  if (latestBpQ && !bpAdmittedMatch) {
+  if (!bpAdmittedMatch) {
+    if (!draftUnchanged) {
+      return {
+        status: 'pass_draft_changed', next_action: 'prepare', latestBpQ,
+        pending_questioning: false, questioning_blocked: false, pending_admit: false,
+        report_present: reportPresent, provider_label: providerLabel,
+        reason: `工作稿 ${latestBpQ.work_draft_path || canonicalRel} 在 r${latestBpQ.round_id} 质询通过后已有新修改，须执行 review --prepare 重新定界质询（不进入旧轮 --admit）`,
+      };
+    }
     return {
-      latestBpQ, pending_questioning: false, questioning_blocked: false, pending_admit: true,
-      reason: `最新蓝图质询轮次（r${latestBpQ.round_id}）已通过但尚未准入，请执行 review --admit 刷新正式蓝图与投影`,
+      status: 'pending_admit', next_action: 'admit', latestBpQ,
+      pending_questioning: false, questioning_blocked: false, pending_admit: true,
+      report_present: reportPresent, provider_label: providerLabel,
+      reason: `最新蓝图质询轮次（r${latestBpQ.round_id}）已通过且工作稿未改，请执行 review --admit 刷新正式蓝图与投影`,
     };
   }
-  return { latestBpQ, pending_questioning: false, questioning_blocked: false, pending_admit: false, reason: null };
+  return {
+    status: 'admitted', next_action: null, latestBpQ,
+    pending_questioning: false, questioning_blocked: false, pending_admit: false,
+    report_present: reportPresent, provider_label: providerLabel, reason: null,
+  };
 }
 
 export function isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, projSha, bpDoc = null, preloadedRead = null) {
-  const qState = inspectLatestBlueprintQuestioning(state);
+  const qState = resolveBlueprintQuestioningState(paths, state, bpSha);
   const { latestBpQ } = qState;
-  if (qState.pending_questioning) return { admitted: false, exact: false, latestBpQ, pending_questioning: true, reason: qState.reason };
-  if (qState.questioning_blocked) return { admitted: false, exact: false, latestBpQ, questioning_blocked: true, reason: qState.reason };
-  if (qState.pending_admit) return { admitted: false, exact: false, latestBpQ, pending_admit: true, reason: qState.reason };
+  if (qState.pending_questioning) return { admitted: false, exact: false, latestBpQ, pending_questioning: true, qState, reason: qState.reason };
+  if (qState.questioning_blocked) return { admitted: false, exact: false, latestBpQ, questioning_blocked: true, qState, reason: qState.reason };
+  if (qState.pending_admit) return { admitted: false, exact: false, latestBpQ, pending_admit: true, qState, reason: qState.reason };
+  if (qState.status === 'pass_draft_changed' || qState.status === 'blocked_draft_changed') {
+    return { admitted: false, exact: false, latestBpQ, qState, reason: qState.reason };
+  }
   if (state?.blueprint?.admission?.status !== 'pass' || !bpSha || !projSha) {
-    return { admitted: false, exact: false, latestBpQ };
+    return { admitted: false, exact: false, latestBpQ, qState };
   }
   let currBp = bpDoc;
   if (!currBp && fs.existsSync(paths.blueprintPath)) {
