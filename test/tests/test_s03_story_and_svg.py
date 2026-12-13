@@ -311,6 +311,13 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         ux_docx_item = next(it for it in mat_v1["items"] if it["id"] == "local:ux_screens.docx")
         ux_img_rel = ux_docx_item["assets"][0]["path"]
         ux_orig_rel = ux_docx_item["source"]["path"]
+        # 经真实入口为实际采用的原型图写入带业务条件的说明，核作者侧可读而读者首审任务严禁展开图注
+        c_cap, r_cap, raw_cap = _run_cli(
+            self.root, "import", "--feature", fid,
+            "--caption-image", f"doc/features/{fid}/{shot_rel}",
+            "--caption", "单日消费门限 5/10/20/30 元、面额 20/50/100 元、勾选协议后立即生效",
+        )
+        self.assertEqual((0, True), (c_cap, r_cap.get("ok")), raw_cap)
 
         # prd.md 升版至 v2，但蓝图只采用 v1（v2 留库存）
         (inbox / "prd.md").write_text("# 日限额设置 v2\n\n未采用的新增修订（库存 v2）。\n", encoding="utf-8")
@@ -366,6 +373,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(0, c_s4)
         self.assertEqual("S4", r_s4["stage"])
         self.assertIn("project", r_s4["card"])
+        self.assertIn("单日消费门限 5/10/20/30 元", r_s4["card"])
+        self.assertIn("勾选协议后立即生效", r_s4["card"])
         self.assertNotIn("project 后生成 .mmd", r_s4["card"])
         _export_b01r2("r4-s4-author-card.md", r_s4["card"])
 
@@ -382,7 +391,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertNotIn(("local:ux_screens.docx", 1), adopted_ids_vers, pr_inputs)
         adopted_proto_paths = [u["path"] for u in pr_inputs.get("adoptedPrototypes", [])]
         avail_proto_paths = [u["path"] for u in pr_inputs.get("availablePrototypes", [])]
-        self.assertTrue(any(shot_rel in p for p in adopted_proto_paths), pr_inputs)
+        self.assertTrue(any(shot_rel in p and "单日消费门限 5/10/20/30 元" in u.get("caption", "") for u, p in zip(pr_inputs.get("adoptedPrototypes", []), adopted_proto_paths)), pr_inputs)
         self.assertTrue(any(ux_img_rel in p and u.get("imageOnly") for u, p in zip(pr_inputs.get("adoptedPrototypes", []), adopted_proto_paths)), pr_inputs)
         self.assertTrue(any(unused_rel in p for p in avail_proto_paths), pr_inputs)
         self.assertFalse(any(p.endswith(".docx") for p in avail_proto_paths), pr_inputs)
@@ -402,6 +411,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("采用材料：", r_empty_nxt["card"])
         self.assertIn("local:prd.md@v1", r_empty_nxt["card"])
         self.assertIn("已采用原型图（设计/正文已用）：", r_empty_nxt["card"])
+        self.assertIn("单日消费门限 5/10/20/30 元", r_empty_nxt["card"])
         self.assertIn("可用原型库存（未采用，按需选用）：", r_empty_nxt["card"])
         self.assertIn("蓝图关系图定位：", r_empty_nxt["card"])
         self.assertIn("当前稿已有正式图：", r_empty_nxt["card"])
@@ -562,8 +572,21 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             self.assertEqual(0, c_r, raw_r)
             return rep
 
-        # 合法：同一原件重读可用（再准备一次不重派），且当前可交付
+        # 合法：同一原件重读可用（再准备一次不重派），且首次全文独审任务只给图片定位与 notes 路径，绝不泄露图注业务条件
         rep = story_review("s03-story-1")
+        initial_sr = [r for r in json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["reviews"] if r.get("kind") == "story_review"][-1]
+        initial_sr_task_text = (self.root / initial_sr["task"]).read_text(encoding="utf-8")
+        self.assertIn("`mode`: initial", initial_sr_task_text)
+        self.assertIn(shot_rel, initial_sr_task_text)
+        self.assertIn(ux_img_rel, initial_sr_task_text)
+        self.assertIn("materials.json#notes", initial_sr_task_text)
+        self.assertIn("gap-settle-rule", initial_sr_task_text)
+        self.assertNotIn("单日消费门限 5/10/20/30 元", initial_sr_task_text)
+        self.assertNotIn("勾选协议后立即生效", initial_sr_task_text)
+        self.assertNotIn("confirm_scope", initial_sr_task_text)
+        self.assertNotIn("leak-secret-owner", initial_sr_task_text)
+        self.assertNotIn("SECRET_UNLOCK_DO_NOT_LEAK", initial_sr_task_text)
+        _export_b01r2("r4-reader-task-initial.md", initial_sr_task_text)
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
         c_re, prep_re, raw_re = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
@@ -653,6 +676,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("local:prd.md@v2", sr_task_text)
         self.assertIn("local:ux_screens.docx@v1", sr_task_text)
         self.assertIn("[仅取图，未采用文档正文]", sr_task_text)
+        self.assertIn("materials.json#notes", sr_task_text)
+        self.assertNotIn("单日消费门限 5/10/20/30 元", sr_task_text)
         self.assertIn("state.json#answers", sr_task_text)
         _export_b01r2("r4-reader-task.md", sr_task_text)
 
@@ -693,7 +718,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "  textKey: 'tk-long', contentKey: 'tk-long', reportRel: `doc/features/${fid}/AR/story-src/reviews/text/tk/reply.md`,"
             "  storyBytes: fs.readFileSync(storyPath, 'utf8'), blueprintRev: 1, blueprintSha: 'sha256:00',"
             "  materials: JSON.parse(matsJson).slice(0, 2), inventoryMaterials: JSON.parse(matsJson).slice(2),"
-            "  availablePrototypes: [{ path: `doc/features/${fid}/assets/ux/unused_cand.png`, owner: 'local:unused_cand.png', version: 1, caption: '未采用原型样本' }],"
+            "  adoptedPrototypes: [{ path: `doc/features/${fid}/assets/ux/adopted_cand.png`, owner: 'local:adopted_cand.png', version: 1, caption: '已用图业务说明不得提前泄露' }],"
+            "  availablePrototypes: [{ path: `doc/features/${fid}/assets/ux/unused_cand.png`, owner: 'local:unused_cand.png', version: 1, caption: '连续 3 次扣款失败后自动停用并需重新签约' }],"
             "  answers: [{ id: 'Q-secret', choice: 'confirm_scope', basis16: '0123456789abcdef', reply: 'SECRET_ANSWER_DO_NOT_LEAK' }],"
             "  openDecisions: [{ gap_id: 'GAP-99', owner: 'billing-owner', unlock_condition: 'signed SLA' }],"
             "});"
@@ -705,7 +731,12 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertNotIn("12 KB 裁剪点", long_data["body"])
         self.assertNotIn("SECRET_ANSWER_DO_NOT_LEAK", long_data["body"])
         self.assertIn("item-089.md", long_data["body"])
+        self.assertIn("assets/ux/adopted_cand.png", long_data["body"])
+        self.assertIn("assets/ux/unused_cand.png", long_data["body"])
         self.assertIn("未采用原型库存", long_data["body"])
+        self.assertIn("materials.json#notes", long_data["body"])
+        self.assertNotIn("已用图业务说明不得提前泄露", long_data["body"])
+        self.assertNotIn("连续 3 次扣款失败后自动停用并需重新签约", long_data["body"])
         self.assertIn("GAP-99", long_data["body"])
         self.assertNotIn("billing-owner", long_data["body"])
         self.assertNotIn("signed SLA", long_data["body"])

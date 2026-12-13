@@ -42,6 +42,7 @@ export function storyReviewTaskV1({
   const modeNote = mode === 'initial'
     ? '3. **第三步（通读第 5–10 章并冻结首答后回查）**：通读第 5–10 章与附录并从业务动作反查精确契约，再按下方定位表打开采用材料、会议原件、有效人答与蓝图核对（不预先剧透答案）。'
     : `3. **第三步（通读第 5–10 章并冻结首答后核对变更与前报 \`${mode}\`）**：即使提供前报，仍须对照 \`${rulesRel}\` 与 \`${chaptersRel}\` 全文重核十章，再按下方定位表核对依据，并逐条核销前报 \`${previousReportRel || '（无前报）'}\` 的阻断与开放发现（禁止只核销前报不复核全文）。`;
+  const formatImageLocator = p => `\`${p.path}\`${p.owner ? `（来自 \`${p.owner}\`${p.version != null ? `@v${p.version}` : ''}）` : ''}${p.imageOnly ? ' [仅取图，未采用文档正文]' : ''}`;
   const bodyLines = [
     `# Story 独立人读审查任务（${feature} · 范围以本文件为准，直接写唯一报告文件，禁止把正文贴入聊天）`,
     '',
@@ -62,8 +63,8 @@ export function storyReviewTaskV1({
     `- **蓝图与未决缺口定位**：\`${featRel}/blueprint/component-blueprint.review.md\`、\`${featRel}/blueprint/component-blueprint.yaml\`${openDecisions.length ? `（\`decisions_and_gaps.gaps\` 登记键 ${openDecisions.length} 项：${openDecisions.map(d => `\`${typeof d === 'string' ? d : d.gap_id}\``).join('、')}，首答与第 2–4 章冻结后再回蓝图原件核对负责方、解锁条件与边界）` : '（`decisions_and_gaps.gaps` 无未决项）'}`,
     '- **已采用材料与阅读稿**：',
     ...(materials.length ? materials.map(m => `  - \`${m.id}@v${m.version}\` (${m.kind}): \`${m.sourcePath}\` [${m.sourceSha16}]${m.readingPath ? ` -> \`${m.readingPath}\`` : ''}${m.draftPath ? ` | 定稿 \`${m.draftPath}\`` : ''}${m.evidencePath ? ` | 纠偏 \`${m.evidencePath}\`` : ''}`) : ['  - （未见已采用材料条目）']),
-    ...(adoptedPrototypes.length ? ['- **已采用原型/用图资产**：', ...adoptedPrototypes.map(p => `  - \`${p.path}\`${p.owner ? `（来自 \`${p.owner}\`${p.version != null ? `@v${p.version}` : ''}）` : ''}${p.imageOnly ? ' [仅取图，未采用文档正文]' : ''}${p.caption ? `：${p.caption}` : ''}`)] : []),
-    ...(availablePrototypes.length ? [`- **未采用原型库存（仅在发现疑点或遗漏时回查）**：${availablePrototypes.map(p => `\`${p.path}\`${p.owner ? ` (${p.owner}${p.version != null ? `@v${p.version}` : ''})` : ''}${p.caption ? `「${p.caption}」` : ''}`).join('、')}`] : []),
+    ...(adoptedPrototypes.length ? [`- **已采用原型/用图资产**（首答与第 2–4 章冻结后再查原图及 \`${featRel}/AR/story-src/materials.json#notes\` 说明）：`, ...adoptedPrototypes.map(p => `  - ${formatImageLocator(p)}`)] : []),
+    ...(availablePrototypes.length ? [`- **未采用原型库存**（仅在发现疑点或遗漏时回查原图及 \`${featRel}/AR/story-src/materials.json#notes\` 说明）：${availablePrototypes.map(formatImageLocator).join('、')}`] : []),
     ...(inventoryMaterials.length ? [`- **未采用文档库存（仅在发现疑点或遗漏时回查）**：${inventoryMaterials.map(m => `\`${m.id}@v${m.version}\` (\`${m.sourcePath}\`)`).join('、')}`] : []),
     ...(meetings.length ? meetings.map(m => `- **会议原件定位**：\`${m.rawPath}\`${m.originalPath && m.originalPath !== m.rawPath ? `（源文件 \`${m.originalPath}\`）` : ''}${m.evidencePath ? ` | 阅读纠偏件 \`${m.evidencePath}\`` : ''}（已采纳纠偏 ${Array.isArray(m.adoptedCorrections) ? m.adoptedCorrections.length : 0} 条，首答冻结后按原件与 \`${featRel}/AR/story-src/materials.json\` 回查）${m.refreshPath ? ` | 会议结果 \`${m.refreshPath}\`` : ''}`) : []),
     `- **有效人答定位**：\`${featRel}/AR/story-src/state.json#answers\`（共 ${answers.length} 条${answers.length ? `：${answers.map(a => `\`${a.id}\`[${a.basis16}]`).join('、')}` : ''}，首答与第 2–4 章冻结后再对照原话）`,
@@ -97,6 +98,7 @@ export function figureReviewTaskV1({
   deps = [], assetProblems = [], previousReportRel = null, pngCandidateRel = null, diagramLines = [], neighborLines = [],
 }) {
   const reportName = path.posix.basename(reportRel);
+  const formatImageLocator = p => `\`${p.path}\`${p.owner ? `（来自 \`${p.owner}\`${p.version != null ? `@v${p.version}` : ''}）` : ''}${p.imageOnly ? ' [仅取图，未采用文档正文]' : ''}`;
   const bodyLines = [
     `# Story 单图增强独立复核任务（${feature} · ${figureId} · 禁止派单者与执行者同身份）`,
     '',
