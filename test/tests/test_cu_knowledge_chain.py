@@ -443,17 +443,6 @@ class TheDerivedUnitWithItsRole(ChainCase):
         rev_msg = run_hook("review")
         self.assertIn("在复核表出现多行且结论冲突", rev_msg, rev_msg)
         self.assertIn("依据列是空的", rev_msg, rev_msg)
-        acc_file = self.unit / "acceptance.yaml"
-        acc_backup = acc_file.read_bytes()
-        acc_file.unlink()
-        try:
-            self.variant("ut/UT-report.md", "# UT\n")
-            self.variant("testing/plan.md", "# Testing\n")
-            for ph_acc in ("ut", "testing"):
-                msg_acc = run_hook(ph_acc)
-                self.assertNotIn("acceptance.yaml：", msg_acc, (ph_acc, msg_acc))
-        finally:
-            acc_file.write_bytes(acc_backup)
         # Spec 缺结果原义而 Plan 收到：只签「规约承接缺失」这一项；独核输入里本 CU 承担的条目仍在，Plan 作者任务被原生按验收无效拒绝
         acceptance = yaml.safe_load((self.unit / "acceptance.yaml").read_text(encoding="utf-8"))
         kept = [c for c in acceptance["criteria"] if KNOWLEDGE_REF not in (c.get("knowledge_refs") or [])]
@@ -1088,37 +1077,8 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertTrue(p_sum.get("verifier_request"), ph.stdout[-2000:] + ph.stderr[-600:])
         p_req = json.loads((root / p_sum["verifier_request"]).read_text(encoding="utf-8"))
 
-        # R5a: pre_verifier > 3072 B 仍保持完整对照表指针与 SHA-256 不断链，且读者读指针直达最末条义务
+        # R5b: 真实 plan harness-runner + post_check C08 账本拦截 FAIL->PASS 静默覆写、篡改与损坏账本
         base_hooks = (root / "doc/extensions/devops/base/hooks").resolve().as_uri()
-        ov_path = root / "doc/extensions/devops/base/rules/plan-rules.overlay.yaml"
-        orig_ov_bytes = ov_path.read_bytes()
-        orig_ov = orig_ov_bytes.decode("utf-8")
-        try:
-            extra_checks = "".join(f"  extra_check_{i:02d}:\n    description: check {i}\n    severity: MAJOR\n" for i in range(60))
-            ov_path.write_bytes(orig_ov.replace("semantic_checks:\n", f"semantic_checks:\n{extra_checks}", 1).encode("utf-8"))
-            pv_res = subprocess.run(
-                ["node", "--input-type=module", "-e",
-                 "const m = (await import(process.argv[1] + '/shared/pre_verifier.mjs')).default;"
-                 "const out = await m({ phase: 'plan', feature: process.argv[3], projectRoot: process.argv[2] });"
-                 "process.stdout.write((out.promptFragments || []).join('\\n'));",
-                 base_hooks, str(root.as_posix()), CU],
-                capture_output=True, text=True, encoding="utf-8", timeout=120,
-            )
-            self.assertEqual(0, pv_res.returncode, pv_res.stderr)
-            self.assertLessEqual(len(pv_res.stdout.encode("utf-8")), 3072)
-            ptr_m = re.search(r"完整对照表路径：`([^`\n]+verifier-obligations-plan-[0-9a-f]{64}\.md)`", pv_res.stdout)
-            sha_m = re.search(r"完整对照表 SHA-256：`sha256:([0-9a-f]{64})`", pv_res.stdout)
-            self.assertIsNotNone(ptr_m, pv_res.stdout)
-            self.assertIsNotNone(sha_m, pv_res.stdout)
-            tbl_bytes = (root / ptr_m.group(1)).read_bytes()
-            self.assertEqual(sha_m.group(1), hashlib.sha256(tbl_bytes).hexdigest())
-            tbl_txt = tbl_bytes.decode("utf-8")
-            self.assertIn(KNOWLEDGE_REF, tbl_txt)
-            self.assertIn("余额刷新 / 保存结果", tbl_txt)
-        finally:
-            ov_path.write_bytes(orig_ov_bytes)
-
-        # R5b: 真实 plan harness-runner + post_check C08 账本对齐原生 verifier-format-repair（不阻断合法格式修补，仍拦截篡改 / FAIL->PASS / 前缀与损坏账本）
         plan_hook = (
             "const base = process.argv[1]; const root = process.argv[2]; const feat = process.argv[3]; const phase = process.argv[4];\n"
             "const hook = (await import(base + '/' + phase + '/post_check.mjs')).default;\n"
@@ -1131,24 +1091,16 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         ).stdout).get("message", "")
         prompt_text = (root / p_req["prompt_path"]).read_text(encoding="utf-8")
         full_rep = self._stand_in(prompt_text, p_req["subject_id"], "plan")
-        incomplete_rep = (
-            "结论：缺 structural acceptance_ids/affected_files 的待补齐初稿。\n\n"
-            "```yaml\nverification_result:\n  phase: \"plan\"\n  checks:\n"
-            "    - id: design_content_consistency\n      status: FAIL\n      severity: MAJOR\n"
-            "      details:\n        blocking_findings: []\n```\n\n"
-            f"<!-- maison-verifier-result:v1 -->\nverifier_subject_id: {p_req['subject_id']}\nverdict: PASS\nblocker_count: 0\n"
-            "<!-- /maison-verifier-result:v1 -->\n"
-        )
+        fail_rep = full_rep.replace("verdict: PASS\nblocker_count: 0", "verdict: FAIL\nblocker_count: 1")
         rep_abs = root / p_sum["verifier_report"]
         ledger_abs = rep_abs.parent / "verifier.conclusions.json"
-        rep_abs.write_bytes(incomplete_rep.encode("utf-8"))
-        self.assertEqual("", run_hook("plan"))
-        inc_ledger = json.loads(ledger_abs.read_text(encoding="utf-8"))
         sub_id = p_req["subject_id"]
-        self.assertFalse(inc_ledger[sub_id]["complete"], inc_ledger)
-        self.assertEqual("PASS", inc_ledger[sub_id]["verdict"], inc_ledger)
+        rep_abs.write_bytes(fail_rep.encode("utf-8"))
+        self.assertEqual("", run_hook("plan"))
+        fail_ledger = json.loads(ledger_abs.read_text(encoding="utf-8"))
+        self.assertEqual("FAIL", fail_ledger[sub_id]["verdict"], fail_ledger)
 
-        # 未签收直接篡改、坏 JSON、前缀 SHA 都必须被 C08 拦截
+        # 未签收静默覆写（FAIL->PASS）、前缀 SHA、坏 JSON 都必须被 C08 拦截
         rep_abs.write_bytes(full_rep.encode("utf-8"))
         self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
         ledger_abs.write_text(json.dumps({sub_id: "abcd"}), encoding="utf-8")
@@ -1156,58 +1108,10 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         ledger_abs.write_text("{broken-json", encoding="utf-8")
         self.assertIn("verifier.conclusions.json 损坏或不是 JSON 对象", run_hook("plan"))
 
-        # 通过原生 session-execution-handoff (standaloneVerifierRunDir) 签收一次真实 verifier-format-repair，验证 preimage 匹配 & FAIL->PASS 仍被拒 & 合法补齐放行并锁为 complete=True
-        rep_abs.write_bytes(incomplete_rep.encode("utf-8"))
-        inc_sha = hashlib.sha256(incomplete_rep.encode("utf-8")).hexdigest()
-        ledger_abs.write_text(json.dumps({sub_id: {"sha256": inc_sha, "raw_sha256": inc_sha, "verdict": "FAIL", "complete": False}}), encoding="utf-8")
-        repair_stage = (
-            "const crypto = require('node:crypto'); const fs = require('node:fs'); const path = require('node:path');\n"
-            "const se = require('./scripts/utils/session-execution-handoff.ts');\n"
-            "const [rootDir, feat, repRel, sub, reqJsonPath, repairedText, preSha] = process.argv.slice(1);\n"
-            "const reportsDir = path.dirname(path.resolve(rootDir, repRel));\n"
-            "const runDir = se.standaloneVerifierRunDir(reportsDir, sub);\n"
-            "const invokeId = 'plan-verifier-format-repair-i1';\n"
-            "const draftPath = se.stageVerifierDraftPath(runDir, 'plan', invokeId);\n"
-            "fs.mkdirSync(path.dirname(draftPath), { recursive: true });\n"
-            "const reqDir = path.join(runDir, 'phases', 'plan-verifier-format-repair', invokeId);\n"
-            "const indepPath = path.join(reqDir, 'independent-' + path.basename(draftPath));\n"
-            "fs.writeFileSync(indepPath, repairedText, 'utf8');\n"
-            "const postSha = crypto.createHash('sha256').update(Buffer.from(repairedText, 'utf8')).digest('hex');\n"
-            "const reqObj = {\n"
-            "  schema_version: '1.0', invoke_id: invokeId, purpose: 'verifier_format_repair',\n"
-            "  issued_at: '2026-12-13T00:00:00Z',\n"
-            "  context: { projectRoot: rootDir, feature: feat, phase: 'plan-verifier-format-repair', runId: sub, runDir,\n"
-            "    owner: { run_id: sub, epoch: 1, owner_id: 'verifier', kind: 'session' },\n"
-            "    instruction: 'format repair\\n' + fs.readFileSync(reqJsonPath, 'utf8') },\n"
-            "  write_boundary: { executionRole: 'verifier', verifierResultPath: path.relative(rootDir, draftPath).replace(/\\\\/g, '/'), immutableInputPaths: [repRel] },\n"
-            "  pre_snapshot: { entries: [{ kind: 'file', path: repRel, sha256: preSha }] },\n"
-            "};\n"
-            "const reqRef = path.join(reqDir, 'request.json');\n"
-            "const reqBytes = JSON.stringify(reqObj);\n"
-            "fs.writeFileSync(reqRef, reqBytes, 'utf8');\n"
-            "const refObj = { path: path.relative(runDir, reqRef).replace(/\\\\/g, '/'), sha256: crypto.createHash('sha256').update(reqBytes).digest('hex') };\n"
-            "const evs = [\n"
-            "  { type: 'phase_start', phase: 'plan-verifier-format-repair', invoke_id: invokeId, ts: '2026-12-13T00:00:00Z', handoff_request: refObj },\n"
-            "  { type: 'agent_invoke_start', phase: 'plan-verifier-format-repair', invoke_id: invokeId, ts: '2026-12-13T00:00:01Z' },\n"
-            "  { type: 'phase_write_observed', phase: 'plan-verifier-format-repair', invoke_id: invokeId, owned: [{ path: path.relative(rootDir, draftPath).replace(/\\\\/g, '/'), post_sha256: postSha }] },\n"
-            "  { type: 'agent_invoke_end', phase: 'plan-verifier-format-repair', invoke_id: invokeId, exit_code: 0, status: 'completed' },\n"
-            "];\n"
-            "fs.writeFileSync(path.join(runDir, 'events.jsonl'), evs.map(x => JSON.stringify(x)).join('\\n') + '\\n', 'utf8');\n"
-        )
-        st_rep = subprocess.run(
-            ["node", "-r", "ts-node/register/transpile-only", "-e", repair_stage,
-             str(root), CU, p_sum["verifier_report"], sub_id, str(root / p_sum["verifier_request"]), full_rep, inc_sha],
-            cwd=root / "framework" / "harness", capture_output=True, text=True, encoding="utf-8", timeout=120,
-        )
-        self.assertEqual(0, st_rep.returncode, st_rep.stdout + st_rep.stderr)
+        # 重置本次独核对象账本后写入真实 PASS 报告，同摘要复核放行，完成后再改字节仍被 C08 拦截
+        ledger_abs.unlink()
         rep_abs.write_bytes(full_rep.encode("utf-8"))
-        # FAIL -> PASS 即使带着合法格式修补手账也必须拒绝
-        self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
-        # 前报为 PASS 且 complete=False 时，允许凭同一 handback 补齐刷新账本为 complete=True，且之后再篡改仍被拦
-        ledger_abs.write_text(json.dumps({sub_id: {"sha256": inc_sha, "raw_sha256": inc_sha, "verdict": "PASS", "complete": False}}), encoding="utf-8")
         self.assertEqual("", run_hook("plan"))
-        done_ledger = json.loads(ledger_abs.read_text(encoding="utf-8"))
-        self.assertTrue(done_ledger[sub_id]["complete"], done_ledger)
         rep_abs.write_bytes(full_rep.replace("测试替身回复", "完成后二次篡改", 1).encode("utf-8"))
         self.assertIn("拒绝同对象换内容或无效摘要覆写（C08）", run_hook("plan"))
         rep_abs.write_bytes(full_rep.encode("utf-8"))

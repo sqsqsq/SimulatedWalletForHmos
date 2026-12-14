@@ -924,6 +924,66 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertNotEqual(p_pend_sr["task"], p_new_sr["task"])
         self.assertEqual(old_task_sha, _sha256_bytes(old_task_path.read_bytes()), "旧待收任务原件必须完整保留")
 
+        # R3/R4：修改 AR/story.md 重登后，原 delivery-target（spec_plan）自动失效回退 S5；选 pause 止于暂停且 dispatch 拒入施工
+        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid, env=self.env)[0])
+        self.assertEqual(0, self._receive_story_review(fid, p_new_sr, invocation="inv-f4-sr-recheck")[0])
+        send_fig(fig1, "inv-f4-fig1-recheck")
+        send_fig(fig2, "inv-f4-fig2-recheck")
+        self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+        c_inval, n_inval, raw_inval = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S5", "wait", "delivery-target"), (c_inval, n_inval.get("stage"), n_inval.get("outcome"), n_inval.get("question")), raw_inval)
+        ans_pause = feat / "AR" / "story-src" / "ans-delivery-pause.json"
+        ans_pause.write_text(json.dumps({"id": n_inval["question"], "basis": n_inval["basis"], "choice": "pause", "reply": "暂缓交付"}, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_pause), env=self.env)[0])
+        c_p_nxt, n_p_nxt, raw_p_nxt = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S5", "complete", "pause"), (c_p_nxt, n_p_nxt.get("stage"), n_p_nxt.get("outcome"), n_p_nxt.get("delivery_target")), raw_p_nxt)
+        self.assertEqual(1, _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, env=self.env)[0])
+
+        # R1：无 --provider 派单不放开通配；改 --provider 复用同轮；质询期间工作稿变更时首收/幂等重收/next/文本四处一致路由到 review --prepare
+        bp_r1_draft = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+        bp_r1_draft["updated_at"] = "2026-12-13T01:00:00Z"
+        bp_file.write_text(yaml.safe_dump(bp_r1_draft, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        c_r1_p1, r1_p1, raw_r1_p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", env=self.env)
+        self.assertEqual((0, "independent-reviewer"), (c_r1_p1, r1_p1.get("provider")), raw_r1_p1)
+        c_r1_p2, r1_p2, raw_r1_p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "other-provider", env=self.env)
+        self.assertEqual((0, True, r1_p1["task"]), (c_r1_p2, r1_p2.get("reused"), r1_p2.get("task")), raw_r1_p2)
+        r1_rep = self.root / r1_p1["reply"]
+        r1_rep.parent.mkdir(parents=True, exist_ok=True)
+        r1_items = [{**it, "disposition": "answered_with_evidence"} for it in bp_r1_draft.get("review_summary", {}).get("questioning", {}).get("items", [])]
+        r1_rep.write_text(json.dumps({"items": r1_items}, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        r1_rec = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha256_bytes(r1_rep.read_bytes()), "blocker_count": 0})
+        self.assertEqual(1, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r1_p1["task"],
+            "--completion", json.dumps({"invocation": "inv-r1-wrong", "state": "completed"}),
+            "--receipt", r1_rec, "--provider", "wrong-prov", env=self.env,
+        )[0])
+        bp_r1_draft["updated_at"] = "2026-12-13T02:00:00Z"
+        bp_file.write_text(yaml.safe_dump(bp_r1_draft, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        c_r1_rx1, r1_rx1, raw_r1_rx1 = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r1_p1["task"],
+            "--completion", json.dumps({"invocation": "inv-r1-draft-edit", "state": "completed"}),
+            "--receipt", r1_rec, env=self.env,
+        )
+        self.assertEqual((0, False, "prepare"), (c_r1_rx1, r1_rx1.get("admissible"), r1_rx1.get("next_action")), raw_r1_rx1)
+        self.assertIn("review --feature", r1_rx1.get("next_command", ""))
+        self.assertIn("--prepare", r1_rx1.get("next_command", ""))
+        c_r1_rx2, r1_rx2, raw_r1_rx2 = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r1_p1["task"],
+            "--completion", json.dumps({"invocation": "inv-r1-draft-edit", "state": "completed"}),
+            "--receipt", r1_rec, env=self.env,
+        )
+        self.assertEqual((0, True, False, "prepare"), (c_r1_rx2, r1_rx2.get("idempotent"), r1_rx2.get("admissible"), r1_rx2.get("next_action")), raw_r1_rx2)
+        self.assertEqual(("S3", "review --prepare"), (_run_cli(self.root, "next", "--feature", fid, env=self.env)[1].get("stage"), _run_cli(self.root, "next", "--feature", fid, env=self.env)[1].get("next")))
+        txt_rx = subprocess.run(
+            ["node", str(CLI), "review", "--feature", fid, "--receive", "--task", r1_p1["task"],
+             "--completion", json.dumps({"invocation": "inv-r1-draft-edit", "state": "completed"}), "--receipt", r1_rec, "--project-root", str(self.root)],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", env=self.env, timeout=120,
+        )
+        self.assertEqual(0, txt_rx.returncode, txt_rx.stderr)
+        self.assertIn("admissible=false", txt_rx.stdout)
+        self.assertIn("next_action=prepare", txt_rx.stdout)
+        self.assertIn("--prepare", txt_rx.stdout)
+
         # 5) 行为对照：双判据说明与盲审约束存在于对应规则与阶段指导（不锁死单字排版）
         sw_txt = (DEV_EXT / "base" / "skills" / "story" / "phases" / "story-write.md").read_text(encoding="utf-8")
         rules_txt = (DEV_EXT / "base" / "rules" / "story-reader-rules.yaml").read_text(encoding="utf-8")

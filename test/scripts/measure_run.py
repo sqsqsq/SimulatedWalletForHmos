@@ -1076,6 +1076,8 @@ def _collect_review_lifecycle(calls: list[dict], target_run: Path | None) -> dic
                     reviews_by_task[t_norm] = {
                         "round_id": rev.get("round_id"),
                         "task_sha256": rev.get("task_sha256"),
+                        "report": _writer_path(rev["report"]) if rev.get("report") else None,
+                        "report_sha256": rec.get("report_sha256") if has_rec else None,
                         "superseded": bool(rev.get("superseded")),
                         "disposition": rev.get("disposition"),
                         "received": has_rec,
@@ -1121,7 +1123,26 @@ def _extract_receipt_dicts(text: str) -> list[dict]:
     return out
 
 
-def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict) -> Any:
+def _resolve_preserved_report_file(run_dir: Path | None, rel_path: str | None) -> Path | None:
+    if run_dir is None or not rel_path:
+        return None
+    art = run_dir / "artifact"
+    if not art.is_dir():
+        return None
+    norm = _writer_path(rel_path).lstrip("./")
+    cands = [norm]
+    m = re.match(r"^doc/features/[^/]+/(.+)$", norm)
+    if m:
+        cands.append(m.group(1))
+    for sub in cands:
+        cand = art / sub
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict,
+                           *, run_dir: Path | None = None, rev_info: dict | None = None) -> Any:
     if settled == "unknown":
         return "unknown"
     if not reply.get("reply_received"):
@@ -1131,8 +1152,11 @@ def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict) ->
         actual = row.get("actual_report") or {}
         if actual.get("verified") is True:
             return True
-    expected_report = row.get("expected_report_file")
-    exp_norm = _writer_path(expected_report) if expected_report else None
+    is_q = row.get("role") == "questioning"
+    expected_report = row.get("expected_report_file") or ((rev_info or {}).get("report") if is_q else None)
+    if not expected_report and is_q and row.get("task_path"):
+        expected_report = _writer_path(Path(str(row["task_path"])).parent / "reply.md")
+    exp_norm = _writer_path(expected_report).lstrip("./") if expected_report else None
     exp_base = Path(exp_norm).name if exp_norm else None
     saw_receipt_candidate = False
     for obj in _extract_receipt_dicts(text):
@@ -1145,20 +1169,43 @@ def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict) ->
             continue
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{64}", sha.strip().lower()):
             continue
-        if "status" in obj and obj.get("status") != "ok":
-            continue
-        if "blocker_count" in obj and (
-            isinstance(obj.get("blocker_count"), bool)
-            or not isinstance(obj.get("blocker_count"), int)
-            or obj.get("blocker_count") < 0
-        ):
-            continue
-        if exp_norm:
-            rp_norm = _writer_path(rp)
-            if rp_norm != exp_norm and Path(rp_norm).name != exp_base:
+        sha_norm = sha.strip().lower()
+        # 蓝图质询四字段全部必选；其他角色若有则同样严核
+        if is_q:
+            if obj.get("status") != "ok":
                 continue
+            bc = obj.get("blocker_count")
+            if isinstance(bc, bool) or not isinstance(bc, int) or bc < 0:
+                continue
+        else:
+            if "status" in obj and obj.get("status") != "ok":
+                continue
+            if "blocker_count" in obj and (
+                isinstance(obj.get("blocker_count"), bool)
+                or not isinstance(obj.get("blocker_count"), int)
+                or obj.get("blocker_count") < 0
+            ):
+                continue
+        rp_norm = _writer_path(rp).lstrip("./")
+        if exp_norm:
+            bare_match = ("/" not in rp_norm) and (rp_norm == exp_base)
+            if rp_norm != exp_norm and not bare_match:
+                continue
+        if is_q:
+            disk_file = _resolve_preserved_report_file(run_dir, exp_norm or (rp_norm if "/" in rp_norm else None))
+            if disk_file is not None:
+                try:
+                    actual_sha = hashlib.sha256(disk_file.read_bytes()).hexdigest()
+                except OSError:
+                    actual_sha = None
+                if actual_sha is not None and actual_sha != sha_norm:
+                    continue
+            state_sha = (rev_info or {}).get("report_sha256")
+            if isinstance(state_sha, str) and re.fullmatch(r"[0-9a-f]{64}", state_sha.strip().lower()):
+                if sha_norm != state_sha.strip().lower():
+                    continue
         return True
-    if row.get("role") == "questioning":
+    if is_q:
         return False if (saw_receipt_candidate or text.strip()) else "unknown"
     if row.get("role") == "story_review" and row.get("actual_report"):
         return False
@@ -1334,7 +1381,7 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
     child_reads = _child_sessions(sessions)
     child_counts = _child_totals(child_reads)
     review_lifecycle = _collect_review_lifecycle(calls, target_run)
-    delegations = native_delegations(sessions, child_reads, review_lifecycle=review_lifecycle)
+    delegations = native_delegations(sessions, child_reads, review_lifecycle=review_lifecycle, run_dir=target_run)
 
     # 耗时只报能核实的那几类；区间取并集，交叠部分不重复累加，也不重复扣除。
     tool_intervals = [(_ts_utc(call["start"].get("timestamp")), _ts_utc((call["end"] or {}).get("timestamp")))
@@ -1524,6 +1571,8 @@ BLUEPRINT_FILE_RE = re.compile(r"[\\/]blueprint[\\/]")
 #: S45 退掉旧质询派审头后，改按蓝图质询目录或读者报告原件路径识别委派角色
 QUESTIONING_PATH_RE = re.compile(r"(?:^|[\\/\"'`\s])([^\s\"'`]*blueprint[/\\]questioning[/\\][0-9a-f]{8,}(?:[/\\]r\d+)?[/\\](?:reply\.md|task\.md|candidate\.yaml))")
 STORY_REVIEW_PATH_RE = re.compile(r"(?:^|[\\/\"'`\s])[^\s\"'`]*review-original\.\d+\.md")
+STORY_REVIEW_TASK_RE = re.compile(r"(?:^|[\\/\"'`\s])[^\s\"'`]*AR[/\\]story-src[/\\]reviews[/\\]text[/\\][^\s\"'`/\\]+[/\\](?:task|reply)\.md")
+FIGURE_REVIEW_TASK_RE = re.compile(r"(?:^|[\\/\"'`\s])[^\s\"'`]*AR[/\\]story-src[/\\]reviews[/\\]figures[/\\][^\s\"'`/\\]+[/\\](?:task|reply)\.md")
 
 
 def _long_path(path: Path) -> Path:
@@ -1560,15 +1609,17 @@ def _args(call: dict) -> dict:
 
 
 def _child_role(child: dict) -> str | None:
-    """子会话实际产出了什么：先认蓝图质询目录 reply.md 与 Story 读者报告原件，再认蓝图其余设计产物。"""
+    """子会话实际产出了什么：先认蓝图质询目录 reply.md 与 Story/单图读者报告原件，再认蓝图其余设计产物。"""
     for call in child.get("calls") or []:
         if call.get("name") not in AUTHORING_TOOLS:
             continue
         fpath = str(_args(call).get("file_path") or "")
+        if STORY_REVIEW_PATH_RE.search(fpath) or STORY_REVIEW_TASK_RE.search(fpath):
+            return "story_review"
+        if FIGURE_REVIEW_TASK_RE.search(fpath):
+            return "figure_review"
         if QUESTIONING_PATH_RE.search(fpath) and fpath.replace("\\", "/").endswith("/reply.md"):
             return "questioning"
-        if STORY_REVIEW_PATH_RE.search(fpath):
-            return "story_review"
     for call in child.get("calls") or []:
         if call.get("name") in AUTHORING_TOOLS:
             fpath = str(_args(call).get("file_path") or "")
@@ -2881,9 +2932,18 @@ def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
         return "questioning", "子会话写了蓝图独立质询 reply.md"
     if written == "story_review":
         return "story_review", "子会话写了 Story 独立审查原件"
+    if written == "figure_review":
+        return "figure_review", "子会话写了单图独立复核原件"
     if written == "blueprint_author":
         return "blueprint_author", "子会话写了蓝图设计产物"
-    for call in child.get("calls") or []:
+    calls = child.get("calls") or []
+    for call in calls:
+        raw_args = str(call.get("args") or "")
+        if STORY_REVIEW_PATH_RE.search(raw_args) or STORY_REVIEW_TASK_RE.search(raw_args):
+            return "story_review", "子会话按 Story 审查目录读取/核对任务"
+        if FIGURE_REVIEW_TASK_RE.search(raw_args):
+            return "figure_review", "子会话按单图复核目录读取/核对任务"
+    for call in calls:
         raw_args = str(call.get("args") or "")
         if QUESTIONING_PATH_RE.search(raw_args):
             return "questioning", "子会话按蓝图质询目录读取/核对候选"
@@ -2891,7 +2951,7 @@ def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
 
 
 def native_delegations(sessions: dict, children: dict[Path, dict] | None = None, *,
-                       review_lifecycle: dict | None = None) -> dict:
+                       review_lifecycle: dict | None = None, run_dir: Path | None = None) -> dict:
     """原生会话里的委派与派审：仅真正发出任务才计派发（进度询问不建任务、不占用收尾）；
     区分预期报告路径与可绑定实际报告原件；收尾通知关联不唯一时留 unknown。没有保全原件或无可读取父会话时计未知、不伪造 0。"""
     children = children or {}
@@ -2979,10 +3039,20 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                 basis = "派出去的是产品生成的载体" if role else None
                 if role is None and STAGE_REQUEST_RE.search(raw_args):
                     role, basis = "stage_verifier", "派出去的是原生阶段审查请求"
+                if role is None and (FIGURE_REVIEW_TASK_RE.search(prompt) or FIGURE_REVIEW_TASK_RE.search(raw_args)):
+                    role, basis = "figure_review", "派发参数或载体指向单图复核原件"
+                expected_disp = DISPATCH_REPORT_RE.findall(prompt) if prompt else []
+                disp_is_story = any(not QUESTIONING_PATH_RE.search(p) for p in expected_disp)
+                if role is None and (
+                    CARRIER_KEY_RE.search(prompt)
+                    or STORY_REVIEW_PATH_RE.search(raw_args)
+                    or STORY_REVIEW_TASK_RE.search(prompt)
+                    or STORY_REVIEW_TASK_RE.search(raw_args)
+                    or disp_is_story
+                ):
+                    role, basis = "story_review", "派发参数或载体指向 Story 独立审查原件"
                 if role is None and (QUESTIONING_PATH_RE.search(prompt) or QUESTIONING_PATH_RE.search(raw_args)):
                     role, basis = "questioning", "派发参数或载体指向蓝图独立质询原件"
-                if role is None and (CARRIER_KEY_RE.search(prompt) or DISPATCH_REPORT_RE.search(prompt) or STORY_REVIEW_PATH_RE.search(raw_args)):
-                    role, basis = "story_review", "派发参数或载体指向 Story 独立审查原件"
                 child = _resolve_child_session(children, parent, cid)
                 if role is None:
                     c_role, c_basis = _child_calls_role(child)
@@ -3013,7 +3083,11 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                         if cid:
                             uuid_role[cid] = (prev_role, prev_basis, prev_label)
                 role, basis = _classify_send_message_dispatch(prompt, prev_role, prev_basis)
-                if role is None and QUESTIONING_PATH_RE.search(prompt) and (
+                is_explicit_story = bool(
+                    STORY_REVIEW_TASK_RE.search(prompt) or FIGURE_REVIEW_TASK_RE.search(prompt)
+                    or STORY_REVIEW_PATH_RE.search(prompt) or CARRIER_KEY_RE.search(prompt)
+                )
+                if role is None and not is_explicit_story and QUESTIONING_PATH_RE.search(prompt) and (
                     not PROGRESS_QUERY_RE.search(prompt) or QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(prompt)
                 ):
                     role, basis = "questioning", "经 send_message 续派蓝图独立质询原件"
@@ -3128,22 +3202,27 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                 row["actual_report"] = actual
                 row["report_file"] = actual["report_file"] if actual["verified"] else None
             row["dispatched"] = True
-            row["valid_receipt"] = _closing_valid_receipt(prompt, reply, row["settled"], row)
-            if review_lifecycle is None:
+            if row["role"] != "questioning":
+                row["valid_receipt"] = _closing_valid_receipt(prompt, reply, row["settled"], row, run_dir=run_dir)
+                row["product_received"] = None
+                row["admitted"] = None
+            elif review_lifecycle is None:
+                row["valid_receipt"] = _closing_valid_receipt(prompt, reply, row["settled"], row, run_dir=run_dir)
                 row["product_received"] = "unknown"
                 row["admitted"] = "unknown"
             else:
                 rec_tasks = review_lifecycle.get("received_tasks") or set()
                 reviews_by_task = review_lifecycle.get("reviews_by_task") or {}
-                task_hits: list[str] = []
+                prompt_hits: list[str] = []
                 for p in QUESTIONING_PATH_RE.findall(prompt or ""):
                     norm_p = _writer_path(p)
                     if norm_p.endswith("/reply.md") or norm_p.endswith("/candidate.yaml"):
-                        task_hits.append(_writer_path(Path(norm_p).parent / "task.md"))
+                        prompt_hits.append(_writer_path(Path(norm_p).parent / "task.md"))
                     elif norm_p.endswith("/task.md"):
-                        task_hits.append(norm_p)
-                if expected_report_file:
-                    task_hits.append(_writer_path(Path(expected_report_file).parent / "task.md"))
+                        prompt_hits.append(norm_p)
+                if expected_report_file and QUESTIONING_PATH_RE.search(expected_report_file):
+                    prompt_hits.append(_writer_path(Path(expected_report_file).parent / "task.md"))
+                task_hits = list(prompt_hits)
                 if not task_hits and isinstance(d.get("child"), dict):
                     child_group_len = len(by_cid.get(str(d["cid"] or ""), []))
                     child_hits: list[str] = []
@@ -3170,8 +3249,10 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                 rev_info = reviews_by_task.get(matched_task) if matched_task else None
                 if matched_task:
                     row["task_path"] = matched_task
+                    row["_prompt_task_match"] = matched_task in prompt_hits
                 if rev_info and rev_info.get("round_id") is not None:
                     row["round_id"] = rev_info["round_id"]
+                row["valid_receipt"] = _closing_valid_receipt(prompt, reply, row["settled"], row, run_dir=run_dir, rev_info=rev_info)
 
                 # product_received：只按本轮绑定判断；缺乏可唯一关联到本轮的 task 时，只要跑里有收件就不盲猜 False
                 if rev_info is not None:
@@ -3216,6 +3297,30 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                 else:
                     row["admitted"] = "unknown"
             rows.append(row)
+
+    # 同一轮蓝图质询任务在 state.json 中只有一次签收，严禁多条派发记录重复认领为 product_received=True
+    q_claims: dict[str, list[dict]] = defaultdict(list)
+    for r in rows:
+        if r["role"] == "questioning" and r["product_received"] is True and r.get("task_path"):
+            q_claims[r["task_path"]].append(r)
+    for _tp, contenders in q_claims.items():
+        if len(contenders) > 1:
+            strong = [
+                r for r in contenders
+                if r.get("_prompt_task_match") and r.get("settled") == "finished" and r.get("valid_receipt") is True
+            ]
+            if len(strong) == 1:
+                winner = strong[0]
+                for r in contenders:
+                    if r is not winner:
+                        r["product_received"] = "unknown"
+                        r["admitted"] = "unknown"
+            else:
+                for r in contenders:
+                    r["product_received"] = "unknown"
+                    r["admitted"] = "unknown"
+    for r in rows:
+        r.pop("_prompt_task_match", None)
 
     conclusions = Counter(r["review_conclusion"]["value"] for r in rows if "review_conclusion" in r)
     modes = Counter(r["review_mode"] for r in rows if "review_mode" in r)

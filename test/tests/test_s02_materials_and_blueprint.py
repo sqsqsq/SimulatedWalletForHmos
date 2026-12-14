@@ -260,8 +260,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         (inbox / "RR").mkdir(parents=True, exist_ok=True)
         (inbox / "RR" / "prd.md").write_text("# 产品需求\n\n支持设置余额限额。\n", encoding="utf-8")
         (inbox / "ux-active.png").write_bytes(PNG_1X1 + b"\n<!-- ux-active -->")
+        (inbox / "ux-ref.png").write_bytes(PNG_1X1 + b"\n<!-- ux-ref -->")
         (inbox / "ux-unused.png").write_bytes(PNG_1X1 + b"\n<!-- ux-unused -->")
-        (inbox / ".classify.json").write_text('{"RR/prd.md":"RR","team-a/spec.md":"SR","team-b/spec.md":"SR","ux-active.png":"UX","ux-unused.png":"UX"}', encoding="utf-8")
+        (inbox / ".classify.json").write_text('{"RR/prd.md":"RR","team-a/spec.md":"SR","team-b/spec.md":"SR","ux-active.png":"UX","ux-ref.png":"UX","ux-unused.png":"UX"}', encoding="utf-8")
 
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
@@ -269,6 +270,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         active_it = next(it for it in mat_init["items"] if it.get("id") == "local:ux-active.png")
         active_src = active_it["source"]["path"]
         active_asset = active_it["assets"][0]["path"]
+        ref_asset = next(it["assets"][0]["path"] for it in mat_init["items"] if it.get("id") == "local:ux-ref.png")
         unused_asset = next(it["assets"][0]["path"] for it in mat_init["items"] if it.get("id") == "local:ux-unused.png")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{unused_asset}", "--unused", "废弃草图不进质询")[0])
         _, q1 = _run_cli(self.root, "next", "--feature", fid)
@@ -321,6 +323,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("team-b/spec.md", task1_txt)
         self.assertIn("【当前有效】 `materials-2`", task1_txt)
         self.assertIn("【历史已替换】 `materials-1`", task1_txt)
+        self.assertIn("设计采用图（local:ux-active.png@v1）", task1_txt)
+        self.assertIn("可查附图/参考图（local:ux-ref.png@v1）", task1_txt)
+        self.assertIn(ref_asset, task1_txt)
         self.assertTrue(active_src in task1_txt or active_asset in task1_txt, task1_txt)
         self.assertNotIn(unused_asset, task1_txt)
         self.assertNotIn("ux-unused.png", task1_txt)

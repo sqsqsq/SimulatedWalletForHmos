@@ -386,27 +386,158 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertIn("other-unit/cu-requirement.md", json.loads(p_cu2.stdout)["path"])
             self.assertEqual(0, len(json.loads(p_cu2.stdout)["ux_images"]))
 
-            # R3 S6 原生 CU 推进链：真实 next -> decide --input (spec_plan) -> next -> dispatch（不依赖手工改 state / --overwrite / --freeze-scope）
+            # R3 零 CU / 消费根直跑 check-change-unit.ts 校验（不再依赖消费根不存在的 npm run check:change-unit）
+            chk_cu_cli = subprocess.run(
+                ["npx", "ts-node", "framework/harness/scripts/check-change-unit.ts", "--project-root", ".", "--blueprint", BLUEPRINT, "--readiness", "--json"],
+                cwd=str(root), shell=(os.name == "nt"), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
+            )
+            self.assertEqual(0, chk_cu_cli.returncode, chk_cu_cli.stdout + chk_cu_cli.stderr)
+            self.assertIn(CU, chk_cu_cli.stdout)
+
+            # R3 S6 原生 CU 推进全链：next -> decide --input (spec_plan) -> next(非 0 CU) -> CU1 闭环(harness -> sync-closure) ->
+            # CU2 dispatch -> --prepare-scope -> next/dispatch(--freeze-scope, 不重跑 prepare) -> --freeze-scope -> CU2 闭环 -> S6 complete + openable_artifacts
             _, s5_q, raw_s5 = _cli(root, "next", "--feature", BLUEPRINT)
             self.assertEqual(("S5", "wait", "delivery-target"), (s5_q.get("stage"), s5_q.get("outcome"), s5_q.get("question")), raw_s5)
-            # 存在 delivery-target 待答时禁止 next --delivery 绕过
+            # 存在 delivery-target 待答时禁止 next --delivery 绕过，也禁止 dispatch 进入施工
             self.assertEqual(1, _cli(root, "next", "--delivery", "spec_plan", "--feature", BLUEPRINT)[0])
+            self.assertEqual(1, _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT)[0])
             ans_s6 = bp_dir / "AR" / "story-src" / "ans-s6.json"
             ans_s6.write_text(json.dumps({"id": s5_q["question"], "basis": s5_q["basis"], "choice": "spec_plan", "reply": "推进方案阶段"}, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(0, _cli(root, "decide", "--feature", BLUEPRINT, "--input", str(ans_s6))[0])
-            # CU1 已冻结 plan -> next/dispatch 产出 harness-runner.ts；CU2 未冻结 -> dispatch 产出 goal-mode-entry.ts --prepare-scope（不含 --freeze-scope）
+            # CU1 已冻结 plan -> next/dispatch 产出 harness-runner.ts；卡面准确展示全部活动 CU（禁止 0 CU）；CU2 未冻结 -> dispatch 产出 --prepare-scope（不含 --freeze-scope）
             c_s6, s6_1, raw_s6 = _cli(root, "next", "--feature", BLUEPRINT)
             self.assertEqual((0, "S6", CU, "plan"), (c_s6, s6_1.get("stage"), s6_1.get("current_cu"), s6_1.get("current_phase")), raw_s6)
-            self.assertIn("framework/harness/harness-runner.ts", s6_1.get("next_public_command", ""))
+            self.assertNotIn("0 CU", s6_1.get("card", ""))
+            self.assertIn(CU, s6_1.get("card", ""))
+            self.assertIn(cu2, s6_1.get("card", ""))
+            self.assertIn("framework/harness/harness-runner.ts --phase plan", s6_1.get("next_public_command", ""))
             self.assertNotIn("--freeze-scope", s6_1.get("card", ""))
             c_d1, d1, raw_d1 = _cli(root, "dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
             self.assertEqual((0, "plan"), (c_d1, d1.get("phase")), raw_d1)
-            self.assertIn("framework/harness/harness-runner.ts", d1.get("next_public_command", ""))
+            self.assertIn("framework/harness/harness-runner.ts --phase plan", d1.get("next_public_command", ""))
             c_d2, d2, raw_d2 = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
             self.assertEqual((0, "plan"), (c_d2, d2.get("phase")), raw_d2)
-            self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", d2.get("next_public_command", ""))
-            self.assertNotIn("--freeze-scope", d2.get("next_public_command", ""))
+            prep_cmd_cu2 = d2.get("next_public_command", "")
+            self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", prep_cmd_cu2)
+            self.assertNotIn("--freeze-scope", prep_cmd_cu2)
             self.assertEqual(orig_story, story_file.read_bytes(), "dispatch 不得覆写 AR/story.md")
+
+            def _complete_plan_for_cu(unit_fid: str, unit_slug: str, impl_method: str) -> None:
+                u_dir = bp_dir / unit_slug
+                self.assertEqual(0, _ts(root, "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                                        "--feature", unit_fid, "--phase", "plan").returncode)
+                _write_facts_11(root, u_dir, unit_fid, "plan", established_by="plan", scope_fp=_scope_fingerprint(root, u_dir))
+                c_bytes = (u_dir / "change-unit.yaml").read_bytes()
+                c_doc = yaml.safe_load(c_bytes)
+                impl_r = f"planned:{IMPACT_BASIS}#{impl_method}"
+                test_r = f"planned:02-Feature/WalletMain/src/test/HomeRepository.test.ets#{impl_method}"
+                ctr = yaml.safe_load((u_dir / "contracts.yaml").read_text(encoding="utf-8"))
+                ctr["change_unit"] = {
+                    "change_unit_ref": {"artifact": "change-unit@1", "component_id": c_doc["component_id"], "blueprint_id": c_doc["blueprint_id"],
+                                        "change_unit_id": c_doc["change_unit_id"], "revision": c_doc["revision"],
+                                        "artifact_sha256": "sha256:" + hashlib.sha256(c_bytes).hexdigest()},
+                    "predicate_mappings": [{"predicate_id": x["predicate_id"], "implementation_refs": [impl_r], "test_refs": [test_r]}
+                                           for x in c_doc.get("target_predicates") or []],
+                    "provide_mappings": [{"provide_id": x["provide_id"], "implementation_refs": [impl_r], "test_refs": [test_r]}
+                                         for x in c_doc.get("provides") or []],
+                    "design_ref_mappings": [{"design_ref": r, "implementation_refs": [impl_r], "verification_refs": [test_r]}
+                                            for r in c_doc.get("design_refs") or []],
+                }
+                (u_dir / "contracts.yaml").write_text(yaml.safe_dump(ctr, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                if (u_dir / "use-cases.yaml").is_file():
+                    uc_d = yaml.safe_load((u_dir / "use-cases.yaml").read_text(encoding="utf-8"))
+                    uc_d.update({
+                        "coordinator": "HomeRepository", "ui_bindings": [{"ui": "HomePage", "role": "owner"}],
+                        "use_cases": [{
+                            "id": f"uc-{unit_slug}", "name": unit_slug, "description": "CU 方案", "coordinator": "HomeRepository",
+                            "ui_bindings": [{"ui": "HomePage", "role": "entry", "user_actions": []}],
+                            "state_model": {"phases": ["idle", "ready"]}, "main_flow": [{"step": 1, "action": f"调用 {impl_r}"}],
+                            "exceptions": [{"condition": "失败", "recovery": "保留缓存"}],
+                            "verified_predicates": [x["predicate_id"] for x in c_doc.get("target_predicates") or []],
+                        }],
+                    })
+                    (u_dir / "use-cases.yaml").write_text(yaml.safe_dump(uc_d, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                hr_p = _ts(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", unit_fid)
+                summ_p = json.loads((u_dir / "plan" / "reports" / "summary.json").read_text(encoding="utf-8"))
+                self.assertEqual("PASS", summ_p.get("verdict"), hr_p.stdout[-1500:] + hr_p.stderr[-600:])
+                vreq_p = json.loads((root / summ_p["verifier_request"]).read_text(encoding="utf-8"))
+                # verifier PASS 后，next 精确转入 --sync-closure（不再猜测 --execute-verifier 或重复 harness）
+                _, n_exec, raw_exec = _cli(root, "next", "--feature", BLUEPRINT)
+                self.assertIn("harness-runner.ts --execute-verifier --phase plan", n_exec.get("next_public_command", ""), raw_exec)
+                (root / summ_p["verifier_report"]).write_text(_stand_in_reply((root / vreq_p["prompt_path"]).read_text(encoding="utf-8"), vreq_p["subject_id"]), encoding="utf-8")
+                _, n_close, raw_close = _cli(root, "next", "--feature", BLUEPRINT)
+                self.assertIn("harness-runner.ts --sync-closure --phase plan", n_close.get("next_public_command", ""), raw_close)
+                self.assertEqual(0, _ts(root, "scripts/check-receipt.ts", "--project-root", str(root), "--feature", unit_fid, "--phase", "plan").returncode)
+                cl_p = _ts(root, "harness-runner.ts", "--project-root", str(root), "--sync-closure", "--phase", "plan", "--feature", unit_fid)
+                self.assertEqual(0, cl_p.returncode, cl_p.stdout[-1500:] + cl_p.stderr[-600:])
+
+            # 闭合 CU1 -> next 自动推进到 CU2（dispatch）
+            _complete_plan_for_cu(CU, "balance-refresh", "refreshBalance")
+            c_after_cu1, s6_cu2_disp, raw_cu2_disp = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "dispatch", cu2), (c_after_cu1, s6_cu2_disp.get("stage"), s6_cu2_disp.get("next"), s6_cu2_disp.get("current_cu")), raw_cu2_disp)
+
+            # 执行 CU2 --prepare-scope 写出 feature.yaml 后：next 与 dispatch 均转入 --freeze-scope，绝不死循环回 prepare
+            import shlex  # noqa: PLC0415
+            prep_tokens = shlex.split(prep_cmd_cu2)[3:]
+            p_prep2 = _ts(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"), *prep_tokens)
+            self.assertEqual(0, p_prep2.returncode, p_prep2.stdout + p_prep2.stderr)
+            c_after_prep2, n_frz2, raw_frz2 = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "freeze-scope", cu2), (c_after_prep2, n_frz2.get("stage"), n_frz2.get("next"), n_frz2.get("current_cu")), raw_frz2)
+            self.assertIn("knowledge-task.mjs --project-root . --feature", n_frz2.get("next_public_command", ""))
+            self.assertIn("--freeze-scope", n_frz2.get("next_public_command", ""))
+            self.assertNotIn("--prepare-scope", n_frz2.get("next_public_command", ""))
+            c_d2_frz, d2_frz, raw_d2_frz = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual(0, c_d2_frz, raw_d2_frz)
+            self.assertIn("--freeze-scope", d2_frz.get("next_public_command", ""))
+            self.assertNotIn("--prepare-scope", d2_frz.get("next_public_command", ""))
+
+            # 执行只读冻结 --freeze-scope -> next 推进至 harness-runner --phase plan -> 闭合 CU2 -> next 抵达 S6 complete 并附可打开产物
+            self.assertEqual(0, subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", cu2, "--freeze-scope"],
+                                               cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180).returncode)
+            c_frz_nxt, n_hr2, raw_hr2 = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "harness-runner", cu2, "plan"), (c_frz_nxt, n_hr2.get("stage"), n_hr2.get("next"), n_hr2.get("current_cu"), n_hr2.get("current_phase")), raw_hr2)
+            _complete_plan_for_cu(cu2, "other-unit", "cleanExpiredCache")
+            c_done, s6_done, raw_done = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "complete", "done"), (c_done, s6_done.get("stage"), s6_done.get("outcome"), s6_done.get("next")), raw_done)
+            self.assertTrue(s6_done.get("openable_artifacts"), raw_done)
+            for art_rel in s6_done["openable_artifacts"]:
+                self.assertTrue((root / art_rel).is_file(), art_rel)
+                self.assertIn(art_rel, s6_done.get("card", ""))
+
+            # 空链复用显式 requested_results=[plan.md] 时若缺 plan/plan.md 签名闭环必须拦截；正常 plan 不强迫写 plan.md
+            empty_check = _node(
+                root,
+                "import * as fs from 'node:fs'; import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root, cu1, cu2] = process.argv.slice(1);"
+                "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                "const n = fa.loadNative(root);"
+                "const { recomputeManifestAggregate, loadPhaseEvidenceManifest } = n.module('scripts/utils/phase-evidence-manifest.ts');"
+                "const mkEmpty = (cuFid, slug, reqResults) => {"
+                "  const p = path.join(root, 'doc/features/BP-F2-B001', slug, 'execution-scope.json');"
+                "  const rec = JSON.parse(fs.readFileSync(p, 'utf8'));"
+                "  const man = loadPhaseEvidenceManifest(root, cuFid, 'plan');"
+                "  const agg = recomputeManifestAggregate(man.manifest);"
+                "  rec.execution_scope.phase_chain = [];"
+                "  rec.execution_scope.requested_results = reqResults;"
+                "  for (const ob of rec.execution_scope.obligations) {"
+                "    if (ob.applicability === 'required' && ob.owner_phase === 'plan') {"
+                "      ob.satisfied_by = [{ phase: 'plan', evidence_manifest_aggregate: agg }];"
+                "    }"
+                "  }"
+                "  fs.writeFileSync(p, JSON.stringify(rec, null, 2));"
+                "};"
+                "mkEmpty(cu1, 'balance-refresh', ['plan.md']);"
+                "const badRes = fa.verifyReusedScope(root, cu1);"
+                "mkEmpty(cu2, 'other-unit', ['plan']);"
+                "const okRes = fa.verifyReusedScope(root, cu2);"
+                "process.stdout.write(JSON.stringify({ bad: badRes, ok: okRes }));",
+                str(root), CU, cu2,
+            )
+            self.assertEqual(0, empty_check.returncode, empty_check.stderr)
+            empty_doc = json.loads(empty_check.stdout)
+            self.assertFalse(empty_doc["bad"]["complete"], empty_doc["bad"])
+            self.assertTrue(any("plan/plan.md" in r for r in empty_doc["bad"]["reasons"]), empty_doc["bad"])
+            self.assertTrue(empty_doc["ok"]["complete"], empty_doc["ok"])
 
 
 class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
@@ -1114,8 +1245,16 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("本阶段（`spec`）不在 `phase_chain` 但须交付获准产物（`spec/spec.md`、`acceptance.yaml`）", dual_front)
             self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", dual_front)
 
-            # R3: empty-refs-unit 支持无 --overwrite 的 plan 请求；dispatch 产出原生 scripts/goal-mode-entry.ts 且不含 --freeze-scope
+            # R3: empty-refs-unit 支持无 --overwrite 的 plan 请求；准备前 dispatch 产出 --prepare-scope（不含 --freeze-scope），准备后转入 --freeze-scope
             cli_js = str(root3 / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs")
+            disp_pre = subprocess.run(
+                ["node", cli_js, "dispatch", "--feature", empty_cu_id, "--phase", "plan", "--prepare-only", "--json"],
+                cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, disp_pre.returncode, disp_pre.stdout + disp_pre.stderr)
+            disp_pre_doc = json.loads(disp_pre.stdout)
+            self.assertIn("framework/harness/scripts/goal-mode-entry.ts", disp_pre_doc.get("next_public_command", ""), disp_pre_doc)
+            self.assertNotIn("--freeze-scope", disp_pre_doc.get("next_public_command", ""), disp_pre_doc)
             sp_prep = _ts(
                 root3, "scripts/goal-mode-entry.ts", "--project-root", str(root3), "--framework-root", str(root3 / "framework"),
                 "--feature", empty_cu_id, "--prepare-scope", "--completion-target", "request", "--requested-phases", "plan",
@@ -1129,8 +1268,9 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             )
             self.assertEqual(0, disp_plan.returncode, disp_plan.stdout + disp_plan.stderr)
             disp_doc = json.loads(disp_plan.stdout)
-            self.assertIn("framework/harness/scripts/goal-mode-entry.ts", disp_doc.get("next_public_command", ""), disp_doc)
-            self.assertNotIn("--freeze-scope", disp_doc.get("next_public_command", ""), disp_doc)
+            self.assertIn("knowledge-task.mjs", disp_doc.get("next_public_command", ""), disp_doc)
+            self.assertIn("--freeze-scope", disp_doc.get("next_public_command", ""), disp_doc)
+            self.assertNotIn("--prepare-scope", disp_doc.get("next_public_command", ""), disp_doc)
 
 if __name__ == "__main__":
     unittest.main()

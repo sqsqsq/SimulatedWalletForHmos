@@ -1016,9 +1016,14 @@ class S07DelegationAndObservationTests(unittest.TestCase):
         )
         r1_task, r1_prompt = q_tpl("c5d58d14b1d469e5")
         r2_task, r2_prompt = q_tpl("e06e10303693b483")
+        r3_task, r3_prompt = q_tpl("aa11bb22cc33dd44")
         r15_task, r15_prompt = q_tpl("9432bc3dc70bfed6")
-        r2_sha = hashlib.sha256(b"r2-reply").hexdigest()
+        r2_bytes = b"r2-reply-with-blockers"
+        r3_bytes = b"r3-reply-pass"
+        r2_sha = hashlib.sha256(r2_bytes).hexdigest()
+        r3_sha = hashlib.sha256(r3_bytes).hexdigest()
         r2_receipt = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r2_sha, "blocker_count": 7})
+        r3_receipt = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r3_sha, "blocker_count": 0})
         rows_multi = [
             {"type": "subagent/catalog", "time": 1000, "data": {"childId": "cid-r1", "label": "q-r1", "childCreatedAt": 1000}},
             {"type": "tool/call", "time": 1000, "data": {"callId": "d1", "name": "subagent", "arguments": json.dumps({"name": "q-r1", "description": "q-r1", "prompt": r1_prompt}, ensure_ascii=False)}},
@@ -1028,12 +1033,21 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             {"type": "tool/call", "time": 3000, "data": {"callId": "d2", "name": "subagent", "arguments": json.dumps({"name": "q-r2", "description": "q-r2", "prompt": r2_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 3010, "data": {"message": {"toolCallId": "d2", "content": [{"type": "text", "text": "started"}]}}},
             {"type": "agent/inbox/spliced", "time": 4000, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r2", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n{r2_receipt}"}]}]}},
+            {"type": "subagent/catalog", "time": 4200, "data": {"childId": "cid-r3", "label": "q-r3", "childCreatedAt": 4200}},
+            {"type": "tool/call", "time": 4200, "data": {"callId": "d3", "name": "subagent", "arguments": json.dumps({"name": "q-r3", "description": "q-r3", "prompt": r3_prompt}, ensure_ascii=False)}},
+            {"type": "tool/result", "time": 4210, "data": {"message": {"toolCallId": "d3", "content": [{"type": "text", "text": "started"}]}}},
+            {"type": "agent/inbox/spliced", "time": 4500, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r3", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n{r3_receipt}"}]}]}},
+            # 误触场景回归：Story 读者审 AR/story-src/reviews/text/.../task.md 时，即使子会话引用过 r3_task，仍归 story_review 且不得重复认领 r3 product_received
+            {"type": "subagent/catalog", "time": 4600, "data": {"childId": "cid-sr", "label": "story-reader", "childCreatedAt": 4600}},
+            {"type": "tool/call", "time": 4600, "data": {"callId": "dsr", "name": "subagent", "arguments": json.dumps({"name": "story-reader", "description": "story-reader", "prompt": f"第四轮审读任务：doc/features/AR90006/AR/story-src/reviews/text/233b82ca3171/task.md\n背景参考：{r3_task}"}, ensure_ascii=False)}},
+            {"type": "tool/result", "time": 4610, "data": {"message": {"toolCallId": "dsr", "content": [{"type": "text", "text": "started"}]}}},
             {"type": "subagent/catalog", "time": 5000, "data": {"childId": "cid-r15", "label": "q-r15", "childCreatedAt": 5000}},
             {"type": "tool/call", "time": 5000, "data": {"callId": "d15", "name": "subagent", "arguments": json.dumps({"name": "q-r15", "description": "q-r15", "prompt": r15_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 5010, "data": {"message": {"toolCallId": "d15", "content": [{"type": "text", "text": "started"}]}}},
         ]
 
-        def run_multi(name: str, extra_events: list[dict], *, artifact_state: dict | None = None, legacy_state_path: bool = False) -> dict:
+        def run_multi(name: str, extra_events: list[dict], *, artifact_state: dict | None = None,
+                      legacy_state_path: bool = False, extra_files: dict[str, bytes] | None = None) -> dict:
             bundle = root / f"bundle-life-{name}"
             run = bundle / "cases/auto-topup/run-1"
             (run / "cli-runtime/turn-1").mkdir(parents=True)
@@ -1042,24 +1056,34 @@ class S07DelegationAndObservationTests(unittest.TestCase):
                 st_sub = (run / "artifact/AR/story-src/state.json") if legacy_state_path else (run / "artifact/doc/features/AR90006/AR/story-src/state.json")
                 st_sub.parent.mkdir(parents=True, exist_ok=True)
                 st_sub.write_text(json.dumps(artifact_state, ensure_ascii=False), encoding="utf-8")
+            for rel_f, content_f in (extra_files or {}).items():
+                dst = run / "artifact" / rel_f
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(content_f)
             (run / "events.jsonl").write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events(
                 "dsh", [("run-a", [_dsh_call("r0", "read", file_path="doc/features/AR90006/AR/story.md"), _dsh_result("r0", "# Story\n"), *extra_events])])) + "\n", encoding="utf-8")
             store = root / f"dsh-home-life-{name}" / "sessions" / "2026-12-13"
             _session(store / "parent-r1-r2-r15" / "session.v4.jsonl.zstd", "parent-r1-r2-r15", rows_multi, cwd=str(ws_l.resolve()))
-            for cid in ("cid-r1", "cid-r2", "cid-r15"):
+            for cid in ("cid-r1", "cid-r2", "cid-r3", "cid-r15"):
                 _session(store / cid / "session.v4.jsonl.zstd", cid, [], cwd=str(ws_l.resolve()), parent_session="parent-r1-r2-r15")
+            _session(store / "cid-sr" / "session.v4.jsonl.zstd", "cid-sr", [
+                {"type": "tool/call", "time": 4620, "data": {"callId": "sr-r", "name": "read", "arguments": json.dumps({"file_path": r3_task})}},
+                {"type": "tool/result", "time": 4630, "data": {"message": {"toolCallId": "sr-r", "content": [{"type": "text", "text": "# task"}]}}},
+            ], cwd=str(ws_l.resolve()), parent_session="parent-r1-r2-r15")
             with mock.patch.dict(os.environ, {"DSH_HOME": str(root / f"dsh-home-life-{name}")}):
                 cap = rmc._capture_native_sessions_into(run, ws_l, run / "native-sessions")
             self.assertEqual("captured", cap["status"], cap)
             return measure_run.measure(run / "events.jsonl", run_dir=run)["delegations"]
 
         neg = run_multi("neg", [])
-        self.assertEqual((3, 2, 1, 1, 0, 0, 0, False), (
+        self.assertEqual((4, 3, 1, 2, 0, 0, 0, False), (
             neg["questioning_dispatches"], neg["questioning_settled"], neg["questioning_unknown_settled"],
             neg["questioning_valid_receipts"], neg["questioning_product_received"],
             neg["product_receive_calls"], neg["admit_calls"], neg["admitted"],
         ))
         by_cid = {it["child_id"]: it for it in neg["items"]}
+        self.assertEqual("story_review", by_cid["cid-sr"]["role"], by_cid["cid-sr"])
+        self.assertIsNone(by_cid["cid-sr"]["product_received"], by_cid["cid-sr"])
         self.assertEqual((True, "finished", True, False, False, False), (
             by_cid["cid-r1"]["dispatched"], by_cid["cid-r1"]["settled"], by_cid["cid-r1"]["reply_received"],
             by_cid["cid-r1"]["valid_receipt"], by_cid["cid-r1"]["product_received"], by_cid["cid-r1"]["admitted"],
@@ -1068,34 +1092,59 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             by_cid["cid-r2"]["dispatched"], by_cid["cid-r2"]["settled"], by_cid["cid-r2"]["reply_received"],
             by_cid["cid-r2"]["valid_receipt"], by_cid["cid-r2"]["product_received"], by_cid["cid-r2"]["admitted"],
         ))
+        self.assertEqual((True, "finished", True, True, False, False), (
+            by_cid["cid-r3"]["dispatched"], by_cid["cid-r3"]["settled"], by_cid["cid-r3"]["reply_received"],
+            by_cid["cid-r3"]["valid_receipt"], by_cid["cid-r3"]["product_received"], by_cid["cid-r3"]["admitted"],
+        ))
         self.assertEqual((True, "unknown", False, "unknown", False, False), (
             by_cid["cid-r15"]["dispatched"], by_cid["cid-r15"]["settled"], by_cid["cid-r15"]["reply_received"],
             by_cid["cid-r15"]["valid_receipt"], by_cid["cid-r15"]["product_received"], by_cid["cid-r15"]["admitted"],
         ))
 
-        # 使用真实 blueprint.admitted_round_id + reviews[]：仅第 2 轮置 admitted，不广播给第 1/15 轮；同时验证 legacy artifact/AR/story-src/state.json 回溯
+        # 使用真实一致的多轮生命周期：r2 有 blocker=7 未准入、r3 0-blocker 准入（带完整 --task --completion --receipt --provider 与保全 SHA），不跨轮广播
+        r2_reply_rel = "doc/features/AR90006/blueprint/questioning/e06e10303693b483/reply.md"
+        r3_reply_rel = "doc/features/AR90006/blueprint/questioning/aa11bb22cc33dd44/reply.md"
         st_multi = {
-            "blueprint": {"blueprint_id": "AR90006", "admitted_round_id": 2, "admitted_task_sha256": "sha-t2", "admission": {"status": "pass"}},
+            "blueprint": {"blueprint_id": "AR90006", "admitted_round_id": 3, "admitted_task_sha256": "sha-t3", "admission": {"status": "pass"}},
             "reviews": [
                 {"kind": "blueprint_questioning", "round_id": 1, "task": r1_task, "task_sha256": "sha-t1", "superseded": True, "disposition": "withdrawn"},
-                {"kind": "blueprint_questioning", "round_id": 2, "task": r2_task, "task_sha256": "sha-t2", "received": {"blocker_count": 0, "received_at": "2026-12-13T00:10:00Z"}},
+                {"kind": "blueprint_questioning", "round_id": 2, "task": r2_task, "report": r2_reply_rel, "task_sha256": "sha-t2", "superseded": True, "received": {"blocker_count": 7, "report_sha256": r2_sha, "received_at": "2026-12-13T00:08:00Z"}},
+                {"kind": "blueprint_questioning", "round_id": 3, "task": r3_task, "report": r3_reply_rel, "task_sha256": "sha-t3", "received": {"blocker_count": 0, "report_sha256": r3_sha, "received_at": "2026-12-13T00:10:00Z"}},
                 {"kind": "blueprint_questioning", "round_id": 15, "task": r15_task, "task_sha256": "sha-t15"},
             ],
         }
         pos = run_multi("pos", [
-            _dsh_call("rx", "pwsh", command=f"node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature AR90006 --receive --task {r2_task}"),
-            _dsh_result("rx", json.dumps({"ok": True, "received": True})),
+            _dsh_call("rx2", "pwsh", command=f"node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature AR90006 --target blueprint --receive --task {r2_task} --provider bp-r2 --completion '{{\"invocation\":\"inv-r2\",\"state\":\"completed\"}}' --receipt '{{\"status\":\"ok\",\"report_path\":\"reply.md\",\"sha256\":\"{r2_sha}\",\"blocker_count\":7}}'"),
+            _dsh_result("rx2", json.dumps({"ok": True, "received": True, "blocker_count": 7})),
+            _dsh_call("rx3", "pwsh", command=f"node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature AR90006 --target blueprint --receive --task {r3_task} --provider bp-r3 --completion '{{\"invocation\":\"inv-r3\",\"state\":\"completed\"}}' --receipt '{{\"status\":\"ok\",\"report_path\":\"reply.md\",\"sha256\":\"{r3_sha}\",\"blocker_count\":0}}'"),
+            _dsh_result("rx3", json.dumps({"ok": True, "received": True, "blocker_count": 0})),
             _dsh_call("adm", "pwsh", command="node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature AR90006 --admit"),
             _dsh_result("adm", json.dumps({"ok": True, "admitted": True})),
-        ], artifact_state=st_multi, legacy_state_path=True)
-        self.assertEqual((1, 1, 1, True), (
+        ], artifact_state=st_multi, legacy_state_path=True, extra_files={
+            "blueprint/questioning/e06e10303693b483/reply.md": r2_bytes,
+            "blueprint/questioning/aa11bb22cc33dd44/reply.md": r3_bytes,
+        })
+        self.assertEqual((2, 2, 1, True), (
             pos["questioning_product_received"], pos["product_receive_calls"], pos["admit_calls"], pos["admitted"],
         ))
         pos_by_cid = {it["child_id"]: it for it in pos["items"]}
-        self.assertEqual((True, True, False, False), (
+        self.assertEqual((True, False, True, True, False, False), (
             pos_by_cid["cid-r2"]["product_received"], pos_by_cid["cid-r2"]["admitted"],
+            pos_by_cid["cid-r3"]["product_received"], pos_by_cid["cid-r3"]["admitted"],
             pos_by_cid["cid-r1"]["admitted"], pos_by_cid["cid-r15"]["admitted"],
         ))
+        self.assertIsNone(pos_by_cid["cid-sr"]["product_received"], pos_by_cid["cid-sr"])
+
+        # R4 _closing_valid_receipt 严格四字段、精确路径与磁盘 SHA 校验
+        base_row = {"role": "questioning", "expected_report_file": r3_reply_rel, "task_path": r3_task}
+        self.assertFalse(measure_run._closing_valid_receipt(r3_prompt, {"reply_received": True, "reply": json.dumps({"report_path": "reply.md", "sha256": r3_sha, "blocker_count": 0})}, "finished", base_row))
+        self.assertFalse(measure_run._closing_valid_receipt(r3_prompt, {"reply_received": True, "reply": json.dumps({"status": "ok", "report_path": "reply.md", "sha256": r3_sha})}, "finished", base_row))
+        self.assertFalse(measure_run._closing_valid_receipt(r3_prompt, {"reply_received": True, "reply": json.dumps({"status": "ok", "report_path": "other_round/reply.md", "sha256": r3_sha, "blocker_count": 0})}, "finished", base_row))
+        bad_sha_run = run_multi("badsha", [], artifact_state=st_multi, legacy_state_path=True, extra_files={
+            "blueprint/questioning/aa11bb22cc33dd44/reply.md": b"tampered-bytes",
+        })
+        bad_by_cid = {it["child_id"]: it for it in bad_sha_run["items"]}
+        self.assertFalse(bad_by_cid["cid-r3"]["valid_receipt"], bad_by_cid["cid-r3"])
 
 
 if __name__ == "__main__":

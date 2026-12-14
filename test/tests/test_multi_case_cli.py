@@ -788,10 +788,19 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
 
                 auto_state_path = ws_auto / "doc" / "features" / cases[auto]["feature"] / "AR" / "story-src" / "state.json"
                 auto_state_path.parent.mkdir(parents=True, exist_ok=True)
+                auto_feat = cases[auto]["feature"]
+                auto_story_sha = "sha256:" + hashlib.sha256(b"auto-story-v1").hexdigest()
+                auto_basis = hashlib.sha256(json.dumps({
+                    "feature": auto_feat,
+                    "source": "system",
+                    "story_sha256": auto_story_sha,
+                    "option_ids": [o["id"] for o in end_target._installed_delivery_options(ws_auto)],
+                }, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
                 auto_state_path.write_text(json.dumps({
                     "schema": 1,
-                    "answers": [{"id": "delivery-target", "choice": "spec_plan", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
-                    "delivery": {"target": "spec_plan", "decision": "spec_plan", "phases": ["plan"], "expected_results": []},
+                    "story": {"story_sha256": auto_story_sha},
+                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "spec_plan", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
+                    "delivery": {"target": "spec_plan", "decision": "spec_plan", "basis": auto_basis, "story_sha256": auto_story_sha, "phases": ["plan"], "expected_results": []},
                 }, ensure_ascii=False), encoding="utf-8")
                 closure_prod = _closure(auto, ws_auto, run_auto)
                 self.assertEqual("product_state", closure_prod["delivery_selection"]["source"])
@@ -801,21 +810,33 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                                   closure_prod["authorized_outcome"]["phases"],
                                   closure_prod["authorized_outcome"]["expected_results"]))
 
+                # Story 重登记更新 story_sha256 后，旧 basis/delivery-target 失效并判定为 undetermined（不复用旧 st.delivery）
+                auto_state_path.write_text(json.dumps({
+                    "schema": 1,
+                    "story": {"story_sha256": "sha256:" + hashlib.sha256(b"auto-story-v2").hexdigest()},
+                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "spec_plan", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
+                    "delivery": {"target": "spec_plan", "decision": "spec_plan", "basis": auto_basis, "story_sha256": auto_story_sha, "phases": ["plan"], "expected_results": []},
+                }, ensure_ascii=False), encoding="utf-8")
+                sel_stale = end_target._resolve_delivery_selection(ws_auto, "doc/features", auto_feat, None)
+                self.assertEqual("undetermined", sel_stale["status"], sel_stale)
+
                 # 独立授权归档/恢复只写 publish_state，不覆盖 answers['delivery-target']（pause -> submit/restore 仍保 pause）
                 auto_state_path.write_text(json.dumps({
                     "schema": 1,
-                    "answers": [{"id": "delivery-target", "choice": "pause", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
+                    "story": {"story_sha256": auto_story_sha},
+                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "pause", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
                     "publish_state": {"status": "restored", "restored_archive_id": "arch-1"},
                 }, ensure_ascii=False), encoding="utf-8")
-                sel_pause = end_target._resolve_delivery_selection(ws_auto, "doc/features", cases[auto]["feature"], None)
+                sel_pause = end_target._resolve_delivery_selection(ws_auto, "doc/features", auto_feat, None)
                 self.assertEqual(("determined", "pause", "product_state"),
                                  (sel_pause["status"], sel_pause["option_id"], sel_pause["source"]), sel_pause)
 
                 # 产品登记 pause 与宿主标注 spec_plan 冲突 -> 来源不一致
                 auto_state_path.write_text(json.dumps({
                     "schema": 1,
-                    "answers": [{"id": "delivery-target", "choice": "pause", "options": ["pause", "spec_plan"]}],
-                    "delivery": {"target": "pause", "decision": "pause", "phases": [], "expected_results": []},
+                    "story": {"story_sha256": auto_story_sha},
+                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "pause", "options": ["pause", "spec_plan"]}],
+                    "delivery": {"target": "pause", "decision": "pause", "basis": auto_basis, "story_sha256": auto_story_sha, "phases": [], "expected_results": []},
                 }, ensure_ascii=False), encoding="utf-8")
                 closure_conflict = _closure(auto, ws_auto, run_auto)
                 self.assertTrue(closure_conflict.get("scope_undetermined"))
@@ -830,8 +851,9 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertEqual(0, code, out)
                 auto_state_path.write_text(json.dumps({
                     "schema": 1,
-                    "answers": [{"id": "delivery-target", "choice": "full_impl", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
-                    "delivery": {"target": "full_impl", "decision": "full_impl"},
+                    "story": {"story_sha256": auto_story_sha},
+                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "full_impl", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
+                    "delivery": {"target": "full_impl", "decision": "full_impl", "basis": auto_basis, "story_sha256": auto_story_sha},
                 }, ensure_ascii=False), encoding="utf-8")
                 closure_double = _closure(auto, ws_auto, run_auto)
                 self.assertEqual("pending", closure_double["authorized_outcome"]["status"])
