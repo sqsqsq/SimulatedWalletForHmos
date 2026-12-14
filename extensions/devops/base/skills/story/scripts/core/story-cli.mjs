@@ -130,6 +130,7 @@ const formatReviewText = (kind, res) => {
       `[story review --receive] ok=${Boolean(res.ok)} admissible=${Boolean(res.admissible)} report_blocker_count=${res.report_blocker_count ?? res.blocker_count ?? 0} merged_blocker_count=${res.merged_blocker_count ?? res.blocker_count ?? 0} next_action=${res.next_action ?? (res.blocker_count ? 'revise' : 'admit')}`,
       `  merged_path: ${res.merged_path}`,
       ...(res.next_command ? [`  next_command: ${res.next_command}`] : []),
+      ...(res.note ? [`  note: ${res.note}`] : []),
     ];
     return `${lines.join('\n')}\n`;
   }
@@ -395,7 +396,7 @@ async function main() {
         let provider = String(values.get('--provider') || '').trim();
         if (!provider && targetArg === 'blueprint' && pendingBpRounds.length === 1) {
           const boundProv = String(pendingBpRounds[0].provider_label ?? '').trim();
-          if (boundProv && boundProv !== 'independent-reviewer') provider = boundProv;
+          if (boundProv) provider = boundProv;
         }
         if (!provider) throw new GateError('review --receive 必须显式提供 --provider <独立读者标识>');
         const receiptObj = readJsonArg(receiptRaw, projectRoot);

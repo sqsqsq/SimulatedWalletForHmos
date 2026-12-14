@@ -359,11 +359,25 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
     addLine(clean, `- ${label}：\`${clean}\`（sha256:${sha}）`);
   };
   const srcIndex = sourcesForBlueprintCandidate(projectRoot, blueprintId, draft, { canonicalPath: canonicalFull, issues: upstreamIssues });
-  const citedImagePaths = new Set(
-    [...(srcIndex.sources ?? []), ...(srcIndex.support ?? []), ...(srcIndex.conflicts ?? [])]
-      .map(r => String(r?.path ?? '').split('#')[0].trim())
-      .filter(p => /\.(png|jpe?g|webp|gif|svg)$/i.test(p)),
-  );
+  const citedImagePaths = new Set();
+  const addCitedImage = (raw) => {
+    const clean = posix(String(raw ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    if (clean && /\.(png|jpe?g|webp|gif|svg)$/i.test(clean)) citedImagePaths.add(clean);
+  };
+  for (const r of [...(srcIndex.sources ?? []), ...(srcIndex.support ?? []), ...(srcIndex.conflicts ?? [])]) addCitedImage(r?.path);
+  const walkImages = (node) => {
+    if (!node) return;
+    if (typeof node === 'string') { addCitedImage(node); return; }
+    if (Array.isArray(node)) { for (const x of node) walkImages(x); return; }
+    if (typeof node === 'object') { for (const v of Object.values(node)) walkImages(v); }
+  };
+  walkImages([draft?.design_views, draft?.discovery?.inputs?.current_scope_items, draft?.requirement_traceability]);
+  const isImageCited = (fPath, relInsideFeat) => {
+    const nFull = posix(String(fPath ?? '')).replace(/^\.\//, '');
+    const nRel = posix(String(relInsideFeat ?? '')).replace(/^\.\//, '');
+    return citedImagePaths.has(nFull) || citedImagePaths.has(nRel)
+      || [...citedImagePaths].some(c => nFull.endsWith(`/${c}`) || (nRel && c.endsWith(`/${nRel}`)));
+  };
   for (const it of srcIndex.sources ?? []) addRef(`需求条目 ${it.item_id}（${it.kind ?? 'item'}）`, it.path, it.sha256);
   const reqFiles = srcIndex.requirements?.[0]?.files ?? [];
   const metaNotes = mat?.notes && typeof mat.notes === 'object' ? mat.notes : {};
@@ -371,9 +385,10 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
     const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
     if (f.role === 'image') {
       const relInsideFeat = f.path.startsWith(`${featRel}/`) ? f.path.slice(featRel.length + 1) : f.path;
+      const cited = isImageCited(f.path, relInsideFeat);
       const isUnused = Boolean(metaNotes[rawHex]?.unused);
-      if (isUnused && !citedImagePaths.has(f.path) && !citedImagePaths.has(relInsideFeat)) continue;
-      addRef(`采用图资产（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, rawHex);
+      if (isUnused && !cited) continue;
+      addRef(cited ? `设计采用图（${f.source_id ?? 'image'}@v${f.version ?? 1}）` : `可查附图/参考图（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, rawHex);
       continue;
     }
     const roleLabel = f.kind === 'draft'
@@ -384,7 +399,7 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
     addRef(roleLabel, f.path, rawHex);
   }
   for (const imgRef of citedImagePaths) {
-    if (!seen.has(imgRef)) addRef('设计显式引用图', imgRef);
+    if (!seen.has(imgRef)) addRef('设计采用图（蓝图显式引用）', imgRef);
   }
   for (const af of srcIndex.authorityFiles ?? []) {
     const refs = (af.refs ?? []).map(r => r.ref).slice(0, 3).join('、');
@@ -701,7 +716,7 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
       : [...bq.requiredQuestioningScopes(draft).keys()];
     const contentKey = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort() }));
     const beforeRel = effBefore ? posix(path.isAbsolute(effBefore) ? path.relative(projectRoot, effBefore) : effBefore) : null;
-    const inputFingerprint = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort(), providerLabel, beforeRel, scopeFallbackReason, prevRoundId, prevMergedRel, prevMergedSha, prevReplyRel, prevReplySha, srcLines, ansLines }));
+    const inputFingerprint = sha256Hex(canonicalJson({ candidate_sha256: candSha, selected_scopes: [...selected].sort(), beforeRel, scopeFallbackReason, prevRoundId, prevMergedRel, prevMergedSha, prevReplyRel, prevReplySha, srcLines, ansLines }));
     return { prevRoundId, prevMergedRel, prevMergedSha, prevReplyRel, prevReplySha, scopeFallbackReason, selected, contentKey, beforeRel, inputFingerprint };
   };
   let rebuildReason = null;
@@ -849,9 +864,34 @@ export function receiveQuestioning(projectRoot, blueprintId, { taskPath, complet
   const latestQ = qReviews.at(-1), pending = [...qReviews].reverse().find(r => r.task === taskRel);
   if (!pending) throw new GateError(`state.json 中找不到任务 ${taskRel}`);
   if (pending.superseded || (latestQ && pending !== latestQ)) throw new GateError(`质询任务已过期或被新派单取代（当前最新派单为 ${latestQ?.task ?? '无'}），拒绝接收旧轮任务 ${taskRel}`);
-  if (pending.provider_label && pending.provider_label !== 'independent-reviewer' && normalizedProvider !== pending.provider_label) {
+  if (pending.provider_label && normalizedProvider !== pending.provider_label) {
     throw new GateError(`receive 拒绝：--provider（${normalizedProvider}）与本轮签发独立提供者（${pending.provider_label}）不一致`);
   }
+  const canonicalRel = posix(path.relative(projectRoot, path.join(featureDir, 'blueprint', 'component-blueprint.yaml')));
+  const resolvePostReceiveNext = (blockerCount) => {
+    const draftCheck = !pending.work_draft_path || pending.work_draft_path === canonicalRel
+      ? isBlueprintWorkingDraftCurrentForRound(projectRoot, canonicalRel, pending)
+      : isBlueprintWorkingDraftCurrentForRound(projectRoot, pending.work_draft_path, pending);
+    const draftUnchanged = Boolean(draftCheck.current);
+    if (!draftUnchanged) {
+      return {
+        admissible: false,
+        draft_changed: true,
+        next_action: 'prepare',
+        next_command: `${cli} review --feature ${blueprintId} --prepare`,
+        note: `工作稿 ${pending.work_draft_path || canonicalRel} 在 r${pending.round_id} 质询派发后已有新修改，须重新执行 review --prepare（禁止直接 --admit）`,
+      };
+    }
+    if (blockerCount > 0) {
+      return { admissible: false, draft_changed: false, next_action: 'revise', next_command: null };
+    }
+    return {
+      admissible: true,
+      draft_changed: false,
+      next_action: 'admit',
+      next_command: questioningAdmitCommand(cli, blueprintId),
+    };
+  };
   if (qReviews.some(r => r !== pending && (r.received?.invocation === inv || r.withdrawn?.completion?.invocation === inv))) {
     throw new GateError(`调用信号 ${inv} 已被既有派单受理，禁止跨轮复用旧完成通知`);
   }
@@ -880,10 +920,13 @@ export function receiveQuestioning(projectRoot, blueprintId, { taskPath, complet
       const insp = inspectQuestioningRound(projectRoot, pending, { requireReceived: true });
       if (!insp.ok) throw new GateError(`既有收件记录原件校验失败（${insp.problems.join('；')}），拒绝幂等放行`);
       const mCount = pending.received.merged_blocker_count ?? pending.received.blocker_count;
+      const post = resolvePostReceiveNext(mCount);
       return {
-        ok: true, idempotent: true, received: true, admissible: mCount === 0,
-        next_action: mCount === 0 ? 'admit' : 'revise',
-        next_command: mCount === 0 ? questioningAdmitCommand(cli, blueprintId) : null,
+        ok: true, idempotent: true, received: true, admissible: post.admissible,
+        next_action: post.next_action,
+        next_command: post.next_command,
+        ...(post.draft_changed ? { draft_changed: true } : {}),
+        ...(post.note ? { note: post.note } : {}),
         blockers: pending.received.blocker_refs, blocker_count: mCount,
         report_blocker_count: pending.received.report_blocker_count ?? pending.received.blocker_count,
         merged_blocker_count: mCount,
@@ -926,10 +969,13 @@ export function receiveQuestioning(projectRoot, blueprintId, { taskPath, complet
     blocker_refs: blockers.map(b => b.scope_ref), received_at: nowIso(),
   };
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
+  const post = resolvePostReceiveNext(blockers.length);
   return {
-    ok: true, idempotent: false, received: true, admissible: blockers.length === 0,
-    next_action: blockers.length === 0 ? 'admit' : 'revise',
-    next_command: blockers.length === 0 ? questioningAdmitCommand(cli, blueprintId) : null,
+    ok: true, idempotent: false, received: true, admissible: post.admissible,
+    next_action: post.next_action,
+    next_command: post.next_command,
+    ...(post.draft_changed ? { draft_changed: true } : {}),
+    ...(post.note ? { note: post.note } : {}),
     blockers: pending.received.blocker_refs, blocker_count: blockers.length,
     report_blocker_count: reportBlockers, merged_blocker_count: blockers.length,
     questioning: merged, merged_path: mergedRel, report_sha256: replySha, candidate_sha256: pending.candidate_sha256,
