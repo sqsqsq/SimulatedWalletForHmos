@@ -1,0 +1,158 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 1328" width="940" height="1328" role="img" aria-labelledby="title provenance">
+<title id="title">S09 车钥匙分享流程</title>
+<desc id="provenance">维护侧手绘布局对照，源自 doc/features/ISSUE-206/AR/story.md 中 fig-87e8af78 的 Mermaid。蓝绿色框表示接受方步骤。左右外缘分别呈现发出失败重试与作废后重新发起的原有回路。</desc>
+<style>
+text { font-family: "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; text-anchor: middle; dominant-baseline: central; fill: #172a3c }
+.node text { font-size: 17px; font-weight: 600 }
+.node .shape { stroke-width: 1.5 }
+.main .shape, .decision .shape { fill: #edf3fe; stroke: #5777a8 }
+.exception .shape { fill: #fff5e8; stroke: #a2703a }
+.receiver .shape { fill: #e5f7f2; stroke: #367667 }
+.state .shape { fill: #f1f4f7; stroke: #64758a }
+.edge path { fill: none; stroke: #536478; stroke-width: 1.6; stroke-linejoin: round; marker-end: url(#arrow) }
+.edge text { font-size: 15px; fill: #33465b; paint-order: stroke; stroke: #fff; stroke-width: 8px; stroke-linejoin: round }
+.return path { stroke: #1c6580; stroke-width: 2; marker-end: url(#return-arrow) }
+.return text { fill: #1c6580 }
+</style>
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#536478"/></marker>
+<marker id="return-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="#1c6580"/></marker>
+</defs>
+<rect width="940" height="1328" fill="white"/>
+<g id="edges">
+<g id="edge-A-B" class="edge"><path id="path-A-B" d="M470 72 V94"/>
+</g>
+<g id="edge-B-B1" class="edge"><path id="path-B-B1" d="M397 133 H232 V189"/>
+<text x="232" y="159">未登录或没有该车钥匙</text>
+</g>
+<g id="edge-B-B2" class="edge"><path id="path-B-B2" d="M543 133 H708 V189"/>
+<text x="647" y="133">功能开关关闭</text>
+</g>
+<g id="edge-B-C" class="edge"><path id="path-B-C" d="M470 172 V247"/>
+<text x="470" y="211">可以</text>
+</g>
+<g id="edge-C-D" class="edge"><path id="path-C-D" d="M470 291 V324"/>
+</g>
+<g id="edge-D-E" class="edge"><path id="path-D-E" d="M470 368 V401"/>
+</g>
+<g id="edge-E-E1" class="edge"><path id="path-E-E1" d="M345 423 H207 V482"/>
+<text x="207" y="452">不可分享</text>
+</g>
+<g id="edge-E-F" class="edge"><path id="path-E-F" d="M470 445 V482"/>
+<text x="470" y="464">可分享</text>
+</g>
+<g id="edge-F-G" class="edge"><path id="path-F-G" d="M470 526 V551"/>
+</g>
+<g id="edge-G-G1" class="edge"><path id="path-G-G1" d="M600 593 H725 V657"/>
+<text x="725" y="623">未齐或配额已满</text>
+</g>
+<g id="edge-G-H" class="edge"><path id="path-G-H" d="M470 635 V657"/>
+<text x="506" y="646">可以</text>
+</g>
+<g id="edge-H-I" class="edge"><path id="path-H-I" d="M470 701 V898"/>
+<text x="470" y="793">成功</text>
+</g>
+<g id="edge-H-H1" class="edge"><path id="path-H-H1" d="M388 679 H201 V769"/>
+<text x="201" y="732">明确失败</text>
+</g>
+<g id="edge-H1-C" class="edge return"><path id="path-H1-C" d="M90 792 H32 V269 H384"/>
+</g>
+<g id="edge-H-H2" class="edge"><path id="path-H-H2" d="M552 679 H572 V739 H716 V769"/>
+<text x="649" y="739">结果未知</text>
+</g>
+<g id="edge-H2-I" class="edge"><path id="path-H2-I" d="M716 815 V920 H542"/>
+<text x="716" y="868">重拉确认已建立</text>
+</g>
+<g id="edge-I-N" class="edge"><path id="path-I-N" d="M470 942 V1005"/>
+<text x="470" y="974">推送到达</text>
+</g>
+<g id="edge-N-O" class="edge"><path id="path-N-O" d="M470 1049 V1078"/>
+</g>
+<g id="edge-O-J" class="edge"><path id="path-O-J" d="M470 1122 V1164"/>
+<text x="470" y="1143">添加到钱包</text>
+</g>
+<g id="edge-I-N1" class="edge"><path id="path-I-N1" d="M424 942 V959 H192 V1005"/>
+<text x="192" y="981">推送失败</text>
+</g>
+<g id="edge-I-K" class="edge"><path id="path-I-K" d="M516 942 V959 H752 V1005"/>
+<text x="752" y="981">72 小时未接受</text>
+</g>
+<g id="edge-J-L" class="edge"><path id="path-J-L" d="M419 1208 V1228 H314 V1258"/>
+<text x="314" y="1228">车主撤销</text>
+</g>
+<g id="edge-J-M" class="edge"><path id="path-J-M" d="M521 1208 V1228 H626 V1258"/>
+<text x="626" y="1228">有效期到</text>
+</g>
+<g id="edge-K-C" class="edge return"><path id="path-K-C" d="M857 1027 H915 V269 H556"/>
+<text x="865" y="922">重新发起</text>
+</g>
+</g>
+<g id="nodes">
+<g id="A" class="node main">
+<rect class="shape" x="352" y="28" width="236" height="44" rx="7"/>
+<text x="470" y="50">卡包车钥匙卡片点分享</text></g>
+<g id="B" class="node decision">
+<polygon class="shape" points="470,94 543,133 470,172 397,133"/>
+<text x="470" y="133">能否发起</text></g>
+<g id="B1" class="node exception">
+<rect class="shape" x="128" y="189" width="208" height="44" rx="7"/>
+<text x="232" y="211">显示不可发起原因</text></g>
+<g id="B2" class="node exception">
+<rect class="shape" x="613" y="189" width="190" height="44" rx="7"/>
+<text x="708" y="211">显示暂不可用</text></g>
+<g id="C" class="node main">
+<rect class="shape" x="384" y="247" width="172" height="44" rx="7"/>
+<text x="470" y="269">分享设置</text></g>
+<g id="D" class="node main">
+<rect class="shape" x="384" y="324" width="172" height="44" rx="7"/>
+<text x="470" y="346">选择分享对象</text></g>
+<g id="E" class="node main">
+<rect class="shape" x="345" y="401" width="250" height="44" rx="7"/>
+<text x="470" y="423">查询该对象的可用权限档</text></g>
+<g id="E1" class="node exception">
+<rect class="shape" x="91" y="482" width="232" height="44" rx="7"/>
+<text x="207" y="504">提示换人或稍后再试</text></g>
+<g id="F" class="node main">
+<rect class="shape" x="356" y="482" width="228" height="44" rx="7"/>
+<text x="470" y="504">选择权限与有效期</text></g>
+<g id="G" class="node decision">
+<polygon class="shape" points="470,551 600,593 470,635 340,593"/>
+<text x="470" y="593">三项是否齐且未超额</text></g>
+<g id="G1" class="node exception">
+<rect class="shape" x="611" y="657" width="228" height="44" rx="7"/>
+<text x="725" y="679">不能发出并说明原因</text></g>
+<g id="H" class="node main">
+<rect class="shape" x="388" y="657" width="164" height="44" rx="7"/>
+<text x="470" y="679">发出分享</text></g>
+<g id="H1" class="node exception">
+<rect class="shape" x="90" y="769" width="222" height="46" rx="7"/>
+<text x="201" y="792">提示原因, 可重试</text></g>
+<g id="H2" class="node exception">
+<rect class="shape" x="551" y="769" width="330" height="46" rx="7"/>
+<text x="716" y="792">结果待确认, 可重试或回管理页重拉</text></g>
+<g id="I" class="node state">
+<rect class="shape" x="398" y="898" width="144" height="44" rx="7"/>
+<text x="470" y="920">待接受</text></g>
+<g id="N" class="node receiver">
+<rect class="shape" x="354" y="1005" width="232" height="44" rx="7"/>
+<text x="470" y="1027">接受方收到待接受通知</text></g>
+<g id="O" class="node receiver">
+<rect class="shape" x="399" y="1078" width="142" height="44" rx="7"/>
+<text x="470" y="1100">接受页</text></g>
+<g id="J" class="node state">
+<rect class="shape" x="333" y="1164" width="274" height="44" rx="7"/>
+<text x="470" y="1186">生效, 共享钥匙进入对方钱包</text></g>
+<g id="N1" class="node exception">
+<rect class="shape" x="48" y="1005" width="288" height="44" rx="7"/>
+<text x="192" y="1027">没有端内入口, 72 小时后作废</text></g>
+<g id="K" class="node exception">
+<rect class="shape" x="647" y="1005" width="210" height="44" rx="7"/>
+<text x="752" y="1027">已作废, 可重新发起</text></g>
+<g id="L" class="node state">
+<rect class="shape" x="210" y="1258" width="208" height="44" rx="7"/>
+<text x="314" y="1280">已撤销或撤销中</text></g>
+<g id="M" class="node state">
+<rect class="shape" x="550" y="1258" width="152" height="44" rx="7"/>
+<text x="626" y="1280">已到期</text></g>
+</g>
+</svg>
