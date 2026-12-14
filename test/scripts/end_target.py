@@ -902,10 +902,12 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     elif end_at["kind"] == "phase" and selected_id in ("pause", "design_handoff"):
         missing.append(f"交付选择为「{selection.get('label') or selected_id}」，尚未推进到观察终点 {label(end_at)}")
     elif end_at["kind"] == "phase" and isinstance(selection, dict) and selection.get("status") == "determined":
-        sel_phases = set(selection.get("phases") or [])
-        uncovered = [p for p in phases if p not in sel_phases]
-        if uncovered:
-            missing.append(f"已授权阶段 {list(selection.get('phases') or [])} 尚未覆盖观察终点 {label(end_at)}（缺少 {'、'.join(uncovered)}）")
+        # 修订 15：授权比较只看观察终点阶段是否属于本次已登记的选择，不再用整个负责阶段链减授权列表。
+        # 先行阶段的执行、合法复用、无义务或不适用仍由下面逐 CU 的 unit_phase_state 核，任何真实欠项照常记未到。
+        sel_phases = list(selection.get("phases") or [])
+        if end_at["phase"] not in sel_phases:
+            missing.append(f"已授权阶段 {sel_phases} 尚未覆盖观察终点 {label(end_at)}"
+                           f"（目标阶段 {end_at['phase']} 不属于本次选择）")
     elif end_at["kind"] == "design_handoff" and selected_id == "pause":
         missing.append(f"交付选择为「{selection.get('label') or '暂不推进'}」，尚未推进到观察终点 {label(end_at)}")
     bp = native.get("blueprint") or {}

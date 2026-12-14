@@ -1157,10 +1157,18 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
             "## 4. 页面/界面描述\n\n复用现有首页账户卡片展示区，无新增页面或视觉改动。\n\n"
             "## 5. 业务流程图\n\n"
             "```mermaid\nflowchart LR\n  A[返回首页] --> B{触发刷新 F1}\n  B -->|成功| C[展示最新余额]\n  B -->|失败| D[保留最近余额]\n```\n\n"
-            "## 6. 异常/边界场景处理\n\n- F1 刷新失败时保留最近一次成功余额并提示状态。\n\n"
-            "## 7. 非功能性需求\n\n- 日志与埋点输出遵循脱敏规范。\n\n"
+            "## 6. 异常/边界场景处理\n\n"
+            "| 编号 | 异常场景 | 处理方式 |\n|---|---|---|\n"
+            "| E1 | 余额查询失败 | 保留最近一次成功余额并提示状态 |\n"
+            "| E2 | 查询超时 | 保留最近一次成功余额，返回首页可再次触发查询 |\n"
+            "| E3 | 响应无有效余额 | 继续展示最近一次成功余额并提示状态 |\n\n"
+            "## 7. 非功能性需求\n\n- 日志与埋点输出遵循脱敏规范，刷新日志含原始账户标识的比例为 0%（本夹具约束）。\n\n"
             "## 8. 验收标准\n\n"
-            "- **AC-1** (F1): 返回首页触发余额刷新，账户卡片展示最新余额；失败时保留上次值。\n",
+            "- **AC-1** (F1): 返回首页触发余额刷新，账户卡片展示最新余额；失败时保留上次值。\n\n"
+            "## 宿主扩展治理项\n\n"
+            "### 技术约定\n\n- WalletMain 复用首页卡片与 HomeRepository 查询入口，仅更新卡片余额。\n\n"
+            "### 规约\n\n- 查询失败与无效结果保留上次成功值，日志不记录原始账户标识。\n\n"
+            "### 设计模式\n\n- 刷新依现有首页返回与数据仓协作，保持页面展示与数据查询分别负责。\n",
             encoding="utf-8")
         cls.spec_harness = native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "spec", "--feature", CU)
         s_sum = json.loads((unit / "spec" / "reports" / "summary.json").read_text(encoding="utf-8"))
@@ -1202,23 +1210,10 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         self.assertTrue(disp_doc.get("completion_eligible"), disp_doc)
         self.assertEqual([], disp_doc.get("completion_blocking"), disp_doc)
 
-        dual_ev = {
-            "case": "C-EMPTY-DUAL", "run_id": "run-empty", "segment": "initial",
-            "replies_status": "ok", "initial_request_status": "ok", "evidence_status": "ok",
-            "initial_requests": [{"source": "run.json", "text": f"/story init {BLUEPRINT}"}],
-            "host_delivery_decision": {
-                "status": "determined", "option_id": "spec_plan", "label": "实现方案",
-                "phases": ["spec", "plan"], "expected_results": ["spec.md", "plan.md"],
-                "source": "host_delivery_decision",
-            },
-            "replies": [{"run_id": "run-empty", "turn": 3, "segment": "initial",
-                         "prompt": "交付选择：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进",
-                         "text": "实现方案。", "deliver": []}],
-        }
         self.assertEqual((0, 0), (self.spec_receipt.returncode, self.plan_receipt.returncode))   # 双稿都经原生 check-receipt 正确签收
         usage_before = APlanClosesThroughTheNativeRequest.usage_files(self.root, self.unit)
         ok = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,
-                     start_phase="story", user_choice_evidence=dual_ev)
+                     start_phase="story")
         self.assertTrue(ok["reached"], ok["missing"])
         self.assertEqual({"ok": True, "kind": "local", "missing": []}, ok["delivery"])
         self.assertEqual([], ok["available_next"], "已到终点时 observer 应允许停止")
@@ -1249,7 +1244,7 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         try:
             spec_md.write_text(kept.decode("utf-8") + "\n<!-- drift -->\n", encoding="utf-8")
             bad = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,
-                          start_phase="story", user_choice_evidence=dual_ev)
+                          start_phase="story")
             self.assertFalse(bad["reached"])
             self.assertFalse(bad["units"][0]["phases"]["spec"]["native"]["verifier"]["ok"])
             self.assertEqual(("open", "closed"),
@@ -1262,7 +1257,7 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         try:
             spec_md.unlink()
             gone = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,
-                           start_phase="story", user_choice_evidence=dual_ev)
+                           start_phase="story")
             self.assertFalse(gone["reached"])
             spec_gone, plan_gone = gone["units"][0]["phases"]["spec"], gone["units"][0]["phases"]["plan"]
             self.assertEqual((True, "PASS"), (spec_gone["native"]["completion"]["closure"],

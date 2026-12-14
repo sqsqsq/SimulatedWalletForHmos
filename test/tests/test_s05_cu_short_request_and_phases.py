@@ -504,6 +504,28 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 self.assertTrue((root / art_rel).is_file(), art_rel)
                 self.assertIn(art_rel, s6_done.get("card", ""))
 
+            # R1：同一次产品选择（decide 登记 spec_plan）与逐 CU 证据接正式观察；
+            # 授权到 plan 时不再因「缺少 spec」把已履约结果记成未到终点。
+            import end_target  # noqa: PLC0415
+            observed = end_target.observe(
+                root, "doc/features", BLUEPRINT, {"kind": "phase", "phase": "plan"},
+                case={"blueprint_id": BLUEPRINT}, story_build=STORY_CLI,
+            )
+            comparison = {
+                "product": {key: s6_done.get(key) for key in ("stage", "outcome", "next", "openable_artifacts")},
+                "observer": {key: observed.get(key) for key in ("reached", "missing", "delivery_selection", "authorized_outcome")},
+                "phases": [
+                    {phase: value.get("state") for phase, value in unit.get("phases", {}).items()}
+                    for unit in observed.get("units", [])
+                ],
+            }
+            detail = json.dumps(comparison, ensure_ascii=False)
+            self.assertEqual("met", (observed.get("authorized_outcome") or {}).get("status"), detail)
+            self.assertEqual([], observed.get("missing"), detail)
+            self.assertTrue(observed.get("reached"), detail)
+            self.assertEqual(2, len(comparison["phases"]), detail)
+            self.assertEqual([], [p for p in comparison["phases"] if "open" in p.values()], detail)
+
             # 空链复用显式 requested_results=[plan.md] 时若缺 plan/plan.md 签名闭环必须拦截；正常 plan 不强迫写 plan.md
             es_path = bp_dir / "other-unit" / "execution-scope.json"
             fy_path = bp_dir / "other-unit" / "feature.yaml"

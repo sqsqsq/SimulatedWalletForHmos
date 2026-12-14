@@ -487,7 +487,9 @@ class TestArchive(SystemCase):
         self.assertEqual((0, True), (code, out["ok"]), raw)
         archive = out["archive"]
         self.assertEqual((True, True, True), (archive["archived"], archive["verified"], archive["success"]))
-        self.assertEqual("submit", out["finalized"]["delivery"]["target"])
+        self.assertEqual("submitted", out["finalized"]["publish_state"]["status"])
+        self.assertEqual(ws.manifest_doc()["archive"]["registered_story_sha256"], out["finalized"]["publish_state"]["story_sha256"])
+        self.assertIsNone(out["finalized"]["delivery"])
         items = ws.manifest_doc()["archive"]["items"]
         self.assertEqual({"AR-design.md", "design-review.md"}, set(items))
 
