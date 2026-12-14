@@ -977,13 +977,13 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_r1_rx2, r1_rx2, raw_r1_rx2 = _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", r1_p1["task"],
             "--completion", json.dumps({"invocation": "inv-r1-draft-edit", "state": "completed"}),
-            "--receipt", r1_rec, env=self.env,
+            "--receipt", r1_rec, "--provider", "independent-reviewer", env=self.env,
         )
         self.assertEqual((0, True, False, "prepare"), (c_r1_rx2, r1_rx2.get("idempotent"), r1_rx2.get("admissible"), r1_rx2.get("next_action")), raw_r1_rx2)
         self.assertEqual(("S3", "review --prepare"), (_run_cli(self.root, "next", "--feature", fid, env=self.env)[1].get("stage"), _run_cli(self.root, "next", "--feature", fid, env=self.env)[1].get("next")))
         txt_rx = subprocess.run(
             ["node", str(CLI), "review", "--feature", fid, "--receive", "--task", r1_p1["task"],
-             "--completion", json.dumps({"invocation": "inv-r1-draft-edit", "state": "completed"}), "--receipt", r1_rec, "--project-root", str(self.root)],
+             "--completion", json.dumps({"invocation": "inv-r1-draft-edit", "state": "completed"}), "--receipt", r1_rec, "--provider", "independent-reviewer", "--project-root", str(self.root)],
             cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", env=self.env, timeout=120,
         )
         self.assertEqual(0, txt_rx.returncode, txt_rx.stderr)

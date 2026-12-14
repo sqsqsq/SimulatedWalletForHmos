@@ -505,46 +505,51 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 self.assertIn(art_rel, s6_done.get("card", ""))
 
             # 空链复用显式 requested_results=[plan.md] 时若缺 plan/plan.md 签名闭环必须拦截；正常 plan 不强迫写 plan.md
-            empty_check = _node(
-                root,
-                "import * as fs from 'node:fs'; import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
-                "const [root, bpId, cu2] = process.argv.slice(1);"
-                "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
-                "const n = fa.loadNative(root);"
-                "const { recomputeManifestAggregate, loadPhaseEvidenceManifest } = n.module('scripts/utils/phase-evidence-manifest.ts');"
-                "const p = path.join(root, 'doc/features', bpId, 'other-unit', 'execution-scope.json');"
-                "const orig = fs.readFileSync(p, 'utf8');"
-                "const man = loadPhaseEvidenceManifest(root, cu2, 'plan');"
-                "const agg = recomputeManifestAggregate(man.manifest);"
-                "const mkEmpty = (reqResults) => {"
-                "  const rec = JSON.parse(orig);"
-                "  rec.revisions = [];"
-                "  rec.execution_scope.phase_chain = [];"
-                "  rec.execution_scope.requested_results = reqResults;"
-                "  for (const ob of rec.execution_scope.obligations) {"
-                "    if (ob.applicability === 'required' && ob.owner_phase === 'plan') {"
-                "      ob.satisfied_by = [{ phase: 'plan', evidence_manifest_aggregate: agg }];"
-                "    }"
-                "  }"
-                "  fs.writeFileSync(p, JSON.stringify(rec, null, 2));"
-                "};"
-                "let badRes, okRes;"
-                "try {"
-                "  mkEmpty(['plan.md']);"
-                "  badRes = fa.verifyReusedScope(root, cu2);"
-                "  mkEmpty(['plan']);"
-                "  okRes = fa.verifyReusedScope(root, cu2);"
-                "} finally {"
-                "  fs.writeFileSync(p, orig);"
-                "}"
-                "process.stdout.write(JSON.stringify({ bad: badRes, ok: okRes }));",
-                str(root), BLUEPRINT, cu2,
-            )
-            self.assertEqual(0, empty_check.returncode, empty_check.stderr)
-            empty_doc = json.loads(empty_check.stdout)
-            self.assertFalse(empty_doc["bad"]["complete"], empty_doc["bad"])
-            self.assertTrue(any("plan/plan.md" in r for r in empty_doc["bad"]["reasons"]), empty_doc["bad"])
-            self.assertTrue(empty_doc["ok"]["complete"], empty_doc["ok"])
+            es_path = bp_dir / "other-unit" / "execution-scope.json"
+            fy_path = bp_dir / "other-unit" / "feature.yaml"
+            es_orig = es_path.read_bytes()
+            fy_orig = fy_path.read_bytes() if fy_path.exists() else None
+            try:
+                es_path.unlink(missing_ok=True)
+                fy_path.unlink(missing_ok=True)
+                re_prep = _ts(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"), *prep_tokens)
+                self.assertEqual(0, re_prep.returncode, re_prep.stdout + re_prep.stderr)
+                self.assertEqual(0, subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", cu2, "--freeze-scope"],
+                                                   cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180).returncode)
+                ok_check = _node(
+                    root,
+                    "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                    "const [root, cu2] = process.argv.slice(1);"
+                    "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                    "process.stdout.write(JSON.stringify(fa.verifyReusedScope(root, cu2)));",
+                    str(root), cu2,
+                )
+                self.assertEqual(0, ok_check.returncode, ok_check.stderr)
+                ok_doc = json.loads(ok_check.stdout)
+                self.assertTrue(ok_doc["complete"], ok_doc)
+                self.assertEqual([], ok_doc["phase_chain"], ok_doc)
+
+                es_cur = json.loads(es_path.read_text(encoding="utf-8"))
+                es_cur["execution_scope"]["requested_results"] = ["plan.md"]
+                es_path.write_text(json.dumps(es_cur, ensure_ascii=False, indent=2), encoding="utf-8")
+                bad_check = _node(
+                    root,
+                    "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                    "const [root, cu2] = process.argv.slice(1);"
+                    "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                    "process.stdout.write(JSON.stringify(fa.verifyReusedScope(root, cu2)));",
+                    str(root), cu2,
+                )
+                self.assertEqual(0, bad_check.returncode, bad_check.stderr)
+                bad_doc = json.loads(bad_check.stdout)
+                self.assertFalse(bad_doc["complete"], bad_doc)
+                self.assertTrue(any("plan/plan.md" in r for r in bad_doc["reasons"]), bad_doc)
+            finally:
+                es_path.write_bytes(es_orig)
+                if fy_orig is not None:
+                    fy_path.write_bytes(fy_orig)
+                else:
+                    fy_path.unlink(missing_ok=True)
 
 
 class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
