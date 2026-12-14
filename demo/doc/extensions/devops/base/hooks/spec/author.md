@@ -1,7 +1,7 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
 > **写前入口（三种进入方式；作者不自制卡）**：
-> 1. **经 Story 前台派发的 CU**：由 `story-cli dispatch --feature <FID> --phase spec [--story-feature <AR>]` 单点制备，按本次返回的短请求路径（`cu-requirement.md`，≤3000 B）与 `<cu>/context/cu-obligations-spec.md`（每块 ≤4096 B，含首块及全部续块）直接读取。未冻结时先走原生 `goal-mode-entry.ts --prepare-scope`，写前跑 `fidelity-intent-init.ts --feature <FID> --requirement-file <本次返回的短请求路径>`，按需跑 `prepare-blueprint-design.ts --phase spec` 与唯一 `--freeze-scope`，重读正式绑定再写。
+> 1. **经 Story 前台派发的 CU**：由 `story-cli dispatch --feature <FID> --phase spec [--story-feature <AR>]` 单点制备，按本次返回的短请求路径（`cu-requirement.md`，≤3000 B）与 `<cu>/context/cu-obligations-spec.md`（每块 ≤4096 B，含首块及全部续块）直接读取。未冻结时先按返回的 `next_public_command` 走原生 `framework/harness/scripts/goal-mode-entry.ts --prepare-scope`，写前跑 `fidelity-intent-init.ts --feature <FID> --requirement-file <本次返回的短请求路径>`，按需跑 `prepare-blueprint-design.ts --phase spec`，重读正式绑定再写。
 > 2. **裸原生 CU（含合法无 Story 的 B7）**：直读本次原生绑定原件、`contracts.yaml`/验收与设计来源；需要动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations`（按输出中实际「必读原件」读取，不改 usage 计时）。
 > 3. **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
 > Facts 1.1：`schema_version: "1.1"` 为字符串；范围持有者、互斥身份（Feature 写 `feature` + `frozen_scope_fingerprint`，run 写 `feature` + `run_id`）与 `established_by` 直接读原生归属或 `--read-obligations` 输出（仅记本阶段 delta；工时按闭合时刻自动结算）。
@@ -44,6 +44,9 @@ criteria:
 | 规约 | 逐条写判定、本单位的要求、业务落点与对应验收编号；不适用的写理由 | 蓝图/契约的知识适用判断与本单位义务；`acceptance.yaml` 或原生 resolved acceptance |
 | 设计模式 | 设计判断过的模式的选与不选及理由，本单位承担的角色 | 蓝图的模式适用性事实与角色 |
 | 项目事实复用 | 复用了什么、为什么适用、缺什么 | 蓝图事实与工程来源 |
+| 埋点 | 本单位承担统计点的业务动作、适用结果、本端获知时点、已有覆盖及外部结算边界 | 当前 CU 任务送达的统计点明细、上篇指标知识与外部缺口 |
+
+- 本阶段会收到本 CU 归属的埋点明细、仅挂缺口明细及埋点知识**上篇**（指标定义、统计口径与本端可观察 boundary）；按业务动作与实际适用结果把可观察结果、获知时机与外部结算边界写入验收与上表，不提前编写下篇端侧内码或方法落表。
 
 - 每行回答本单位怎么落实（同一件事只写一处，不把整份蓝图搬进单个施工单位；判断以蓝图为准，要改交设计负责方）。
 - **施工深度贯通例（单一端云/存储/配置承诺）**：入口依赖 `SyncClient`（须先核会话态与配置开关默认/旧版兼容）；按四态展开：明确成功时展示新态并清理本地草稿（禁止重复提交）；明确拒绝时按权威原因保留并提示，允许用户修正重提（禁止吞错假成功）；部分副作用（如远端已写但本地未落或部分成功）写清可见态、允许补偿/对账与禁止覆盖，定好恢复者；结果未知与超时保留草稿并标「结果未知」，允许先查终态后再解锁、禁止同键并发重提；各适用分支写清可见结果与权威出处，正反验收分别归属业务接口与端侧存储负责方。

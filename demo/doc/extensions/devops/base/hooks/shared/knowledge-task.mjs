@@ -116,7 +116,7 @@ function relatedFiles(root, action, judged, spec, kind, knowledge = null, previe
     for (const ref of Array.isArray(c?.knowledge_refs) ? c.knowledge_refs : []) add(ref);
   }
   if (kind === 'cu' && knowledge) {
-    const needHalves = !UPPER_HALF.has(action) && designStatPoints(judged).details.length > 0;
+    const needHalves = designStatPoints(judged).details.length > 0;
     for (const k of knowledge.facts) if (k.form === 'facets' || (needHalves && k.form === 'halves')) files.add(k.file);
   }
   return files;
@@ -351,7 +351,8 @@ function blueprintTask(root, id, action, knowledge) {
     const revRuleRel = relDisplay(root, path.join(baseRoot(root), 'hooks', 'blueprint', 'reviewer.md'));
     const currentAnswers = answerRows(root, id);
     const cliRel = `${relDisplay(root, baseRoot(root))}/skills/story/scripts/core/story-cli.mjs`;
-    const candRawSha = bp.artifactSha256 ?? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, ...bp.canonical_path.split('/')))).digest('hex');
+    const candRawSha = bp.blueprint_ref?.artifact_sha256 ?? bp.artifactSha256
+      ?? crypto.createHash('sha256').update(fs.readFileSync(path.join(root, ...bp.canonical_path.split('/')))).digest('hex');
     const candSha = String(candRawSha).startsWith('sha256:') ? candRawSha : `sha256:${candRawSha}`;
     duties.push(
       `蓝图独立质询唯一派单入口为 \`node ${cliRel} review --prepare --feature ${id}\`（修订轮自动沿最近已收累计真源按受影响范围复派，禁止另起第二套派单或聊天回全文）。`,
@@ -676,7 +677,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
       }
     }
     stageView = { ...(f.spec ?? {}), contracts, acceptance };
-    const statLines = f.identity.kind === 'cu' && action !== 'spec' ? statDelivery(judged, contracts) : [];
+    const statLines = f.identity.kind === 'cu' ? statDelivery(judged, contracts) : [];
     const accLines = ['spec', 'plan'].includes(action) && acceptance ? formatAcceptanceEntries(acceptance) : [];
     hasAcceptance = accLines.length > 0;
     duties.push(...statLines, ...(accLines.length ? ['验收条目（完整字段）：', ...accLines] : []));
@@ -817,13 +818,13 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   const bpDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(kind.blueprintId)).split('/'));
   const loadedUnit = loadCanonicalChangeUnit(n.root, kind.blueprintId, kind.changeUnitId);
   const unit = loadedUnit.changeUnit;
-  const bpRead = readBlueprint(n.root, kind.blueprintId, 'canonical');
-  if (bpRead.status !== 'ok' || !bpRead.blueprint) {
-    stop(`CU ${feature}`, `canonical 蓝图读取失败（${bpRead.status}）`, '设计负责方先准入 canonical 蓝图');
+  const bpRead = readBlueprint(n.root, kind.blueprintId, 'delivery');
+  if (bpRead.status !== 'ok' || !bpRead.blueprint || !bpRead.admitted) {
+    stop(`CU ${feature}`, `canonical 蓝图未通过准入或读取失败（${bpRead.status}）`, '设计负责方先完成 S3 质询并准入 canonical 蓝图');
   }
   const bp = bpRead.blueprint;
   const bpRev = bp.revision;
-  const bpSha = bpRead.artifactSha256 ?? unit.component_blueprint_ref?.artifact_sha256 ?? '';
+  const bpSha = bpRead.blueprint_ref?.artifact_sha256 ?? unit.component_blueprint_ref?.artifact_sha256 ?? '';
 
   // F1/R07 Story 归属：原生 requirement_path 已绑定时以原生绑定为唯一权威，拒绝冲突 --story-feature / 侧挂 --requirement-file / --requirement 覆盖；
   // 仅当原生未绑定时才依次使用显式 --story-feature / --requirement-file，仍严禁凭共享蓝图目录存在 AR/story.md 猜归属
@@ -1002,7 +1003,7 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   const bpOps = f.identity.kind === 'cu' && judged.blueprint ? collectCuOps(judged.blueprint, { id: f.identity.changeUnitId, design_refs: f.design_refs }) : [];
   const contracts = f.spec?.contracts ?? (f.inputs?.contracts?.state === 'resolved' ? f.inputs.contracts.value : null);
   const musts = contracts ? obligationsFromContracts(contracts) : [];
-  const statLines = f.identity.kind === 'cu' && phase !== 'spec' ? statDelivery(judged, contracts) : [];
+  const statLines = f.identity.kind === 'cu' ? statDelivery(judged, contracts) : [];
   const acceptance = f.spec?.acceptance ?? (f.inputs?.acceptance?.state === 'resolved' ? f.inputs.acceptance.value : null);
   const acItems = [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? []), ...(acceptance?.performance ?? [])];
   const acLines = acceptance ? formatAcceptanceEntries(acceptance) : [];

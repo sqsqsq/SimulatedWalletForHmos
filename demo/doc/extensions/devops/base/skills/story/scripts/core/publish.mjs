@@ -9,7 +9,7 @@ import { canonicalStoryBytes, readingWork, switchView } from './figures.mjs';
 import { storyCheck } from './story-check.mjs';
 import { createContext } from './next-driver.mjs';
 import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent, registrationSignature } from './review.mjs';
-import { recordBaseline, recordOwnedAfter } from './update.mjs';
+import { recordOwnedAfter, scanCurrentSources } from './update.mjs';
 
 const ITEMS = {
   'AR-design.md': { local_path: 'AR/story.md', remote_path: 'design.md', published_rel: '.backups/published/story.md' },
@@ -55,6 +55,55 @@ export function registerStory(projectRoot, feature) {
     fs.copyFileSync(paths.blueprintPath, path.join(baseAbs, 'blueprint.yaml'));
     fs.copyFileSync(paths.reviewProjectionPath, path.join(baseAbs, 'blueprint-review.md'));
     if (fs.existsSync(paths.materialsPath)) fs.copyFileSync(paths.materialsPath, path.join(baseAbs, 'materials.json'));
+    const scanned = scanCurrentSources(paths);
+    const baseInFeature = posix(path.relative(paths.featureRoot, baseAbs));
+    const items = scanned.mat?.items ?? [];
+    const fileRefs = {
+      'AR/story.md': `${baseInFeature}/story.md`,
+      'blueprint/component-blueprint.yaml': `${baseInFeature}/blueprint.yaml`,
+      'blueprint/component-blueprint.review.md': `${baseInFeature}/blueprint-review.md`,
+    };
+    for (const [k, sha] of Object.entries(scanned.seen)) {
+      if (k.startsWith('source:')) continue;
+      const rel = k.startsWith('current:') ? k.slice(8) : k;
+      if (rel === 'AR/story.md') continue;
+      const matItem = items.find(i => i.reading?.path === rel);
+      if (matItem && (rel.startsWith('AR/story-src/meetings/') || rel.startsWith('.backups/local/'))) {
+        fileRefs[rel] = rel;
+        continue;
+      }
+      const copyRel = matItem?.copy?.path ?? null;
+      if (copyRel) {
+        const copyAbs = path.join(paths.featureRoot, ...String(copyRel).split('/'));
+        if (fs.existsSync(copyAbs) && sha256Hex(fs.readFileSync(copyAbs)) === sha) {
+          fileRefs[rel] = copyRel;
+          continue;
+        }
+      }
+      const srcAbs = path.join(paths.featureRoot, ...rel.split('/'));
+      if (fs.existsSync(srcAbs) && fs.statSync(srcAbs).isFile()) {
+        const dstRel = `${baseInFeature}/sources/${rel}`;
+        const dstAbs = path.join(paths.featureRoot, ...dstRel.split('/'));
+        fs.mkdirSync(path.dirname(dstAbs), { recursive: true });
+        fs.copyFileSync(srcAbs, dstAbs);
+        fileRefs[rel] = dstRel;
+      }
+    }
+    const sourcesBaseline = {
+      schema: 1,
+      recorded_at: registeredAt,
+      files: scanned.seen,
+      unreadable: scanned.unreadable,
+      sources: items.filter(i => i.kind !== 'answer').map(i => ({
+        source_id: i.id,
+        version: i.version,
+        sha256: i.source?.sha256 ?? null,
+        class: i.class ?? null,
+        dir: i.dir ?? null,
+        ...(i.reading?.path ? { reading_path: i.reading.path } : {}),
+      })),
+      file_refs: fileRefs,
+    };
     const reviewSummary = {
       status: rev.status,
       ...(rev.story_review?.report ? { report: rev.story_review.report, report_sha256: rev.story_review.report_sha256 } : {}),
@@ -65,7 +114,7 @@ export function registerStory(projectRoot, feature) {
       enhance_figures: rev.enhance_figures,
       visual_verification: rev.visual_verification,
     };
-    const manifestDoc = { schema: 1, feature: paths.feature, registration_sha256: regSha, story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha, materials_digest: id.materialsDigest, answers_sha256: id.answersSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, registered_at: registeredAt };
+    const manifestDoc = { schema: 1, feature: paths.feature, registration_sha256: regSha, story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha, materials_digest: id.materialsDigest, answers_sha256: id.answersSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, sources_baseline: sourcesBaseline, registered_at: registeredAt };
     atomicWriteJson(path.join(baseAbs, 'manifest.json'), manifestDoc);
     if (st.story?.baseline?.path) {
       st.story_baselines = Array.isArray(st.story_baselines) ? st.story_baselines : [];
@@ -74,7 +123,6 @@ export function registerStory(projectRoot, feature) {
     st.story = { registration_sha256: regSha, story_sha256: id.storySha, blueprint_revision: id.blueprintRev, blueprint_sha256: id.blueprintSha, projection_sha256: id.projectionSha, materials_digest: id.materialsDigest, answers_sha256: id.answersSha, textKey: rev.textKey, figureAssets: rev.figureAssets, review: reviewSummary, baseline: { path: baseRel, story_sha256: id.storySha, registration_sha256: regSha }, registered_at: registeredAt };
     atomicWriteJson(paths.statePath, st);
     recordOwnedAfter(paths.root, paths.feature);
-    recordBaseline(paths.root, paths.feature);
     return { ok: true, idempotent: false, feature: paths.feature, story: st.story };
   });
 }
@@ -225,9 +273,9 @@ export function finalizeArchive(projectRoot, feature) {
   pub.archive.completed_at = nowIso();
   atomicWriteJson(paths.publishPath, pub);
   const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-  st.delivery = { target: 'submit', decision: 'submit', receipt: `${paths.featureRel}/AR/story-src/publish.json`, archive_id: pub.archive.id, story_sha256: pub.archive.registered_story_sha256, items: Object.keys(pub.archive.items), published_sha256: publishedShaMap, completed_at: pub.archive.completed_at };
+  st.publish_state = { status: 'submitted', receipt: `${paths.featureRel}/AR/story-src/publish.json`, archive_id: pub.archive.id, story_sha256: pub.archive.registered_story_sha256, items: Object.keys(pub.archive.items), published_sha256: publishedShaMap, completed_at: pub.archive.completed_at };
   atomicWriteJson(paths.statePath, st);
-  return { ok: true, feature: paths.feature, archive_id: pub.archive.id, completed_at: pub.archive.completed_at, items: pub.archive.items, delivery: st.delivery };
+  return { ok: true, feature: paths.feature, archive_id: pub.archive.id, completed_at: pub.archive.completed_at, items: pub.archive.items, publish_state: st.publish_state, delivery: st.delivery ?? null };
 }
 
 export function prepareRestore(projectRoot, feature, { archiveId = null, reply = null } = {}) {
@@ -276,7 +324,7 @@ export function finalizeRestore(projectRoot, feature) {
     try { if (fs.existsSync(abs)) fs.unlinkSync(abs); } catch {}
   }
   const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-  st.delivery = { ...(st.delivery ?? {}), target: 'restored', decision: 'restored', restored_archive_id: pub.restore.archive_id, restored_at: pub.restore.completed_at, receipt: `${paths.featureRel}/AR/story-src/publish.json` };
+  st.publish_state = { ...(st.publish_state ?? {}), status: 'restored', restored_archive_id: pub.restore.archive_id, restored_at: pub.restore.completed_at, receipt: `${paths.featureRel}/AR/story-src/publish.json` };
   atomicWriteJson(paths.statePath, st);
-  return { ok: true, feature: paths.feature, archive_id: pub.restore.archive_id, completed_at: pub.restore.completed_at, backup: item.backup };
+  return { ok: true, feature: paths.feature, archive_id: pub.restore.archive_id, completed_at: pub.restore.completed_at, backup: item.backup, publish_state: st.publish_state, delivery: st.delivery ?? null };
 }

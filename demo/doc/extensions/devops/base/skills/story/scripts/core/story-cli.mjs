@@ -4,16 +4,17 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
-  loadStateForFeature, readStatus, readText, resolveProjectPaths, sha256Hex,
+  atomicWriteJson, authorizedDeliveryPlan, canonicalJson, CommandFailure, createContext, driveNext, failResult,
+  frozenActionCommand, loadStateForFeature, nextPendingPhaseForCu, readStatus, readText, resolveAuthorizedDeliveryTarget,
+  resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
   applyMeetingCorrections, captionImage, designSource, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError,
   materializeScope, previewSource, retireSource,
 } from './materials.mjs';
 import {
-  admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, prepareDeliveryGate,
-  prepareMaterialGate, prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
+  admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, loadDeliveryOptions,
+  prepareDeliveryGate, prepareMaterialGate, prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
 } from './gates.mjs';
 import {
   checkStoryReview, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
@@ -30,7 +31,7 @@ import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
 import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
-import { readBlueprint, loadNative } from '../../../../hooks/shared/framework-access.mjs';
+import { inspectScopeCandidate, loadNative, readBlueprint, readFeature, verifyReusedScope } from '../../../../hooks/shared/framework-access.mjs';
 import { prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
@@ -65,7 +66,7 @@ const HELP_GENERAL = [
   '运行 `<命令> --help` 查看单条命令参数。',
 ].join('\n');
 const HELP_BY_CMD = {
-  status: '用法: story-cli status --feature <编号> [--project-root <根>] [--json]\n只读查询当前阶段、来源与等待状态；零写盘、不加载 ts-node。',
+  status: '用法: story-cli status --feature <编号> [--project-root <根>] [--json]\n只读查询当前阶段、来源与等待状态；零写盘。',
   next: '用法: story-cli next --feature <编号> [--delivery submit|pause|implement] [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。',
   import: '用法: story-cli import --feature <编号> [--scope <json>] [--meeting-corrections [--meeting <路径>]] [--retire <key>] [--caption-image <p>] [--preview <p>] [--json]',
   decide: '用法: story-cli decide --feature <编号> --input <json> [--project-root <根>] [--json]\n核验问号与基线摘要后原子写入 state.json。',
@@ -73,15 +74,19 @@ const HELP_BY_CMD = {
   check: '用法: story-cli check --feature <编号> [--draft|--deliver|--outcomes] [--project-root <根>] [--json]',
   view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg|prepare|toggle] [--id <fid>] [--project-root <根>] [--json]',
   review: [
-    '用法: story-cli review --feature <编号> (--prepare|--receive|--check|--admit|--feedback <j>)',
-    '  蓝图质询(S3): --prepare [--candidate <p>] [--new] | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit',
+    '用法: story-cli review --feature <编号> [--target blueprint|story] (--prepare|--receive|--check|--admit|--feedback <j>)',
+    '  蓝图质询(S3): --prepare [--blueprint <id>] [--candidate <p>] [--before <p>] [--changed <csv>] [--full] [--new] [--provider <id>]',
+    '                 (显式替代失效轮: --target blueprint --prepare --new --task <p> --completion <j> --reason <说明>)',
+    '               | --receive --task <p> --completion <j> --receipt <j> --provider <id> | --admit',
     '  Story/图审(S4): --prepare --reader task|unavailable [--figure <fid>] [--new] [--mode continue|replace] [--creator <id>] [--reason <说明>]',
-    '                 | --receive --task <p> --completion <j> --receipt <j> [--executor <id>|--provider <id>] | --check',
+    '               | --receive --task <p> --completion <j> --receipt <j> [--executor <id>|--provider <id>] | --check',
   ].join('\n'),
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
-  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求（≤3000 B）与阶段义务卡（≤4096 B/块），供作者直接读取；普通非 CU Feature 原样分流。',
+  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求（≤3000 B）、阶段义务卡（≤4096 B/块）与可直接运行的下一跳公开调用；不代冻结、不代签；普通非 CU Feature 原样分流。',
 };
+
+HELP_BY_CMD.next = `用法: story-cli next --feature <编号> [--delivery ${loadDeliveryOptions('system').map(o => o.id).join('|')}] [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。`;
 
 function parseArgs(argv) {
   const positionals = [], flags = new Set(), values = new Map();
@@ -98,8 +103,38 @@ function parseArgs(argv) {
 const emit = (payload, jsonMode, text = null) => process.stdout.write(jsonMode || !text ? `${JSON.stringify(payload)}\n` : text);
 const readJsonArg = (raw, root) => {
   const s = String(raw ?? '').trim();
-  if (!s) throw new Error('缺少 JSON 参数或文件路径');
-  return JSON.parse(s.startsWith('{') || s.startsWith('[') ? s : fs.readFileSync(path.isAbsolute(s) ? s : path.resolve(root, s), 'utf8'));
+  if (!s) throw new GateError('缺少 JSON 参数或文件路径');
+  try {
+    return JSON.parse(s.startsWith('{') || s.startsWith('[') ? s : fs.readFileSync(path.isAbsolute(s) ? s : path.resolve(root, s), 'utf8'));
+  } catch (e) {
+    throw new GateError(`JSON 参数无效或文件不可读（${e?.message ?? e}）`);
+  }
+};
+const formatReviewText = (kind, res) => {
+  if (!res || typeof res !== 'object') return null;
+  if (kind === 'bp_prepare') {
+    const lines = [
+      `[story review --prepare] round=${res.round_id ?? '?'} reused=${Boolean(res.reused)}${res.received_blocked ? ' received_blocked=true' : ''} pending_action=${res.pending_action ?? 'receive'}`,
+      `  task: ${res.task}`,
+      `  reply: ${res.reply} (report_path=${res.report_path ?? 'reply.md'})`,
+      `  provider: ${res.provider ?? '<本轮独立提供者>'}`,
+      ...(res.dispatch_prompt ? [`  dispatch_prompt: ${res.dispatch_prompt}`] : []),
+      ...(res.receive_command ? [`  receive_command: ${res.receive_command}`] : []),
+      ...(res.admit_command ? [`  admit_command: ${res.admit_command}`] : []),
+      ...(res.message ? [`  note: ${res.message}`] : []),
+    ];
+    return `${lines.join('\n')}\n`;
+  }
+  if (kind === 'bp_receive') {
+    const lines = [
+      `[story review --receive] ok=${Boolean(res.ok)} admissible=${Boolean(res.admissible)} report_blocker_count=${res.report_blocker_count ?? res.blocker_count ?? 0} merged_blocker_count=${res.merged_blocker_count ?? res.blocker_count ?? 0} next_action=${res.next_action ?? (res.blocker_count ? 'revise' : 'admit')}`,
+      `  merged_path: ${res.merged_path}`,
+      ...(res.next_command ? [`  next_command: ${res.next_command}`] : []),
+      ...(res.note ? [`  note: ${res.note}`] : []),
+    ];
+    return `${lines.join('\n')}\n`;
+  }
+  return null;
 };
 const readJsonSafe = p => { try { return fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : null; } catch { return null; } };
 
@@ -135,8 +170,13 @@ async function main() {
   try {
     const paths = resolveProjectPaths(projectRoot, feature);
     const statusOpts = {
+      _bpCache: {},
       isStoryComplete: (p) => {
-        try { return storyCheck(createContext({ feature: p.feature, projectRoot: p.root }), { registration: false, numbered: true, skipNativeZones: true }).problems.length === 0; } catch { return false; }
+        try {
+          const ctx = createContext({ feature: p.feature, projectRoot: p.root });
+          if (statusOpts._bpCache?.designRead) ctx.designRead = statusOpts._bpCache.designRead;
+          return storyCheck(ctx, { registration: false, numbered: true, skipNativeZones: true }).problems.length === 0;
+        } catch { return false; }
       },
     };
     if (cmd === 'status') {
@@ -149,23 +189,48 @@ async function main() {
       const deliveryChoice = values.get('--delivery');
       if (deliveryChoice) {
         if (res.stage !== 'S5') throw new GateError(`当前处于 ${res.stage}，仅在 S5 登记完成后可用 --delivery`);
-        if (!['submit', 'pause', 'implement'].includes(deliveryChoice)) throw new GateError(`非法 --delivery 值：${deliveryChoice}（应为 submit|pause|implement）`);
-        if (paths.source !== 'system' && deliveryChoice === 'submit') throw new GateError(`${paths.feature} 为本地需求，不适用 submit（可用 pause 或 implement）`);
+        const allOpts = loadDeliveryOptions('system');
+        const allowedOpts = loadDeliveryOptions(paths.source);
+        const picked = allowedOpts.find(o => o.key === deliveryChoice);
+        if (!picked) {
+          const remoteOnly = allOpts.find(o => o.key === deliveryChoice && o.remote_only);
+          if (remoteOnly && paths.source !== 'system') {
+            throw new GateError(`${paths.feature} 为本地需求，不适用 ${deliveryChoice}（可用 ${allowedOpts.map(o => o.key).join('|')}）`);
+          }
+          throw new GateError(`非法 --delivery 值：${deliveryChoice}（应为 ${allowedOpts.map(o => o.key).join('|')}）`);
+        }
         const st = readJsonSafe(paths.statePath);
-        if (st && !st.delivery?.target) {
-          st.delivery = { target: deliveryChoice, decision: deliveryChoice, decided_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z') };
-          if (st.pending_question?.id === 'delivery-target') delete st.pending_question;
+        if (st?.pending_question?.id === 'delivery-target') {
+          throw new GateError('当前存在待答交付去向问题 delivery-target，禁止绕过提问写入交付状态；请由用户真实答复后执行 decide --input');
+        }
+        const existingAuth = st ? resolveAuthorizedDeliveryTarget(paths, st) : { target: '' };
+        if (existingAuth.target) {
+          throw new GateError(`已存在生效交付授权（${existingAuth.target}，来源=${existingAuth.source}），禁止用 --delivery 覆盖原回答`);
+        }
+        if (st) {
+          st.delivery = {
+            target: deliveryChoice,
+            decision: deliveryChoice,
+            phases: picked.phases,
+            expected_results: picked.expected_results,
+            authorization_source: 'cli_delivery_flag',
+            story_sha256: st.story?.story_sha256 ?? null,
+            decided_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+          };
           atomicWriteJson(paths.statePath, st);
+          statusOpts._bpCache = {};
           res = driveNext(projectRoot, feature, statusOpts);
         }
       }
       if (res.ok && res.stage === 'S2' && res.outcome === 'action' && res.next === 'decide') {
         const gaps = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
         prepareMaterialGate(projectRoot, feature, { missing: gaps?.missing ?? [], why: gaps?.why ?? '' });
+        statusOpts._bpCache = {};
         res = driveNext(projectRoot, feature, statusOpts);
       }
       if (res.ok && res.stage === 'S5' && res.outcome === 'action' && res.next === 'decide') {
         prepareDeliveryGate(projectRoot, feature);
+        statusOpts._bpCache = {};
         res = driveNext(projectRoot, feature, statusOpts);
       }
       if (res.ok && !flags.has('--preview') && res.outcome !== 'wait' && ['S1', 'S2', 'S3', 'S4'].includes(res.stage)) {
@@ -208,6 +273,7 @@ async function main() {
         throw new GateError(`当前处于 ${cur.stage}（${cur.reason || `下一步：${cur.next}`}），蓝图尚未准入或尚有待定轮次，禁止执行 project`);
       }
       const ctx = createContext({ feature, projectRoot });
+      if (statusOpts._bpCache?.designRead) ctx.designRead = statusOpts._bpCache.designRead;
       return await runWithView(paths.featureRoot, () => {
         const sc = scaffoldStory(ctx);
         const figures = switchView(ctx.featureRoot, 'prepare');
@@ -272,10 +338,20 @@ async function main() {
       if (values.get('--feedback')) { emit(buildFeedbackEnvelope(projectRoot, bpId, readJsonArg(values.get('--feedback'), projectRoot)), jsonMode); return 0; }
       if (flags.has('--admit')) { emit(admitAndPublishBlueprint(projectRoot, bpId, { candidatePath: values.get('--candidate') || null }), jsonMode); return 0; }
       if (flags.has('--check')) { emit(checkStoryReview(projectRoot, feature), jsonMode); return 0; }
-      const forceBlueprint = Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--changed') || flags.has('--full') || values.get('--target') === 'blueprint');
-      const forceStory = Boolean(values.get('--figure') || values.get('--reader') === 'unavailable' || values.get('--mode') || values.get('--reason') || values.get('--executor') || values.get('--target') === 'story');
+      const targetArg = values.get('--target') || null;
+      if (targetArg && targetArg !== 'blueprint' && targetArg !== 'story') {
+        throw new GateError(`非法 --target 值：${targetArg}（应为 blueprint 或 story）`);
+      }
+      const forceBlueprint = targetArg === 'blueprint'
+        || Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--changed') || flags.has('--full'))
+        || (flags.has('--prepare') && flags.has('--new') && Boolean(values.get('--task') || values.get('--completion')) && targetArg !== 'story');
+      const forceStory = targetArg === 'story'
+        || (!forceBlueprint && targetArg !== 'blueprint' && Boolean(values.get('--figure') || values.get('--reader') === 'unavailable' || values.get('--mode') || values.get('--reason') || values.get('--executor')));
       if (flags.has('--prepare')) {
-        const useStory = forceStory || (!forceBlueprint && readStatus(projectRoot, feature).stage !== 'S3');
+        if (targetArg === 'blueprint' && values.get('--figure')) {
+          throw new GateError('--target blueprint 不能与 --figure 同时使用');
+        }
+        const useStory = targetArg === 'story' || (targetArg !== 'blueprint' && (forceStory || (!forceBlueprint && readStatus(projectRoot, feature, statusOpts).stage !== 'S3')));
         if (useStory) {
           emit(prepareStoryReview(projectRoot, feature, {
             reader: values.get('--reader') || 'task', figureId: values.get('--figure') || null,
@@ -283,32 +359,52 @@ async function main() {
             creator: values.get('--creator') || null, reason: values.get('--reason') || '',
           }), jsonMode); return 0;
         }
-        emit(prepareQuestioning(projectRoot, bpId, {
+        const prepRes = prepareQuestioning(projectRoot, bpId, {
           candidatePath: values.get('--candidate') || null, beforeBlueprintPath: values.get('--before') || null,
           providerLabel: values.get('--provider') || 'independent-reviewer',
-          changedDependencies: values.get('--changed') ? values.get('--changed').split(',').filter(Boolean) : [], forceFull: flags.has('--full'), forceNew: flags.has('--new'),
-        }), jsonMode); return 0;
+          changedDependencies: values.get('--changed') ? values.get('--changed').split(',').filter(Boolean) : [],
+          forceFull: flags.has('--full'), forceNew: flags.has('--new'),
+          taskPath: values.get('--task') || null,
+          completion: values.get('--completion') ? readJsonArg(values.get('--completion'), projectRoot) : null,
+          reason: values.get('--reason') || '',
+        });
+        emit(prepRes, jsonMode, formatReviewText('bp_prepare', prepRes)); return 0;
       }
       if (flags.has('--receive')) {
-        const taskPath = values.get('--task');
-        const taskNorm = String(taskPath ?? '').replace(/\\/g, '/');
         const stNow = loadStateForFeature(paths).state;
-        const matchedStory = !forceBlueprint && (
+        const pendingBpRounds = (stNow?.reviews ?? []).filter(r => r.kind === 'blueprint_questioning' && !r.superseded && !r.received);
+        let taskPath = values.get('--task') || null;
+        if (!taskPath && targetArg === 'blueprint' && pendingBpRounds.length === 1) {
+          taskPath = pendingBpRounds[0].task;
+        }
+        if (!taskPath) throw new GateError('review --receive 必须传入 --task <任务md路径>');
+        const completionObj = readJsonArg(values.get('--completion'), projectRoot);
+        const receiptRaw = values.get('--receipt');
+        if (!String(receiptRaw ?? '').trim()) throw new GateError('review --receive 必须传入 --receipt <短回执JSON或文件>');
+        const taskNorm = String(taskPath).replace(/\\/g, '/');
+        const matchedStory = targetArg === 'story' || (targetArg !== 'blueprint' && !forceBlueprint && (
           forceStory || taskNorm.includes('/AR/story-src/reviews/')
           || (stNow?.reviews ?? []).some(r => (r.kind === 'story_review' || r.kind === 'figure_review') && taskNorm.endsWith(r.task))
-        );
+        ));
         if (matchedStory) {
+          const receiptStr = JSON.stringify(readJsonArg(receiptRaw, projectRoot));
           emit(receiveStoryReview(projectRoot, feature, {
-            taskPath, completion: readJsonArg(values.get('--completion'), projectRoot),
-            receipt: values.get('--receipt'), providerId: values.get('--provider') || null, executor: values.get('--executor') || null,
+            taskPath, completion: completionObj,
+            receipt: receiptStr, providerId: values.get('--provider') || null, executor: values.get('--executor') || null,
           }), jsonMode); return 0;
         }
-        const provider = String(values.get('--provider') || '').trim();
+        let provider = String(values.get('--provider') || '').trim();
+        if (!provider && targetArg === 'blueprint' && pendingBpRounds.length === 1) {
+          const boundProv = String(pendingBpRounds[0].provider_label ?? '').trim();
+          if (boundProv) provider = boundProv;
+        }
         if (!provider) throw new GateError('review --receive 必须显式提供 --provider <独立读者标识>');
-        emit(receiveQuestioning(projectRoot, bpId, {
-          taskPath, completion: readJsonArg(values.get('--completion'), projectRoot),
-          receipt: values.get('--receipt'), providerId: provider,
-        }), jsonMode); return 0;
+        const receiptObj = readJsonArg(receiptRaw, projectRoot);
+        const recRes = receiveQuestioning(projectRoot, bpId, {
+          taskPath, completion: completionObj,
+          receipt: receiptObj, providerId: provider,
+        });
+        emit(recRes, jsonMode, formatReviewText('bp_receive', recRes)); return 0;
       }
     }
     const storyJs = path.resolve(paths.root, ...paths.extensionDir.split('/'), 'devops', 'adapters', 'scripts', 'story.js');
@@ -371,14 +467,15 @@ async function main() {
       return res.ok === false ? 1 : 0;
     }
     if (cmd === 'dispatch') {
-      const phase = values.get('--phase') || 'spec', prepareOnly = flags.has('--prepare-only');
-      const { classifyFeatureId } = loadNative(projectRoot).module('scripts/utils/feature-identity.js');
+      const explicitPhase = values.get('--phase') || null, prepareOnly = flags.has('--prepare-only');
+      const native = loadNative(projectRoot);
+      const { classifyFeatureId } = native.module('scripts/utils/feature-identity.js');
       const featKind = classifyFeatureId(feature);
       if (featKind?.kind !== 'cu') {
         emit({
           ok: true,
           feature,
-          phase,
+          phase: explicitPhase || 'spec',
           kind: featKind?.kind ?? 'feature',
           scope: null,
           scope_owner: null,
@@ -391,38 +488,155 @@ async function main() {
         }, jsonMode);
         return 0;
       }
+      const explicitStoryFeature = values.get('--story-feature') || null;
+      const reqFileArg = values.get('--requirement-file') || null;
+      const reqTextArg = values.get('--requirement') || null;
+      const storyFeatureArg = explicitStoryFeature || (!reqFileArg && !reqTextArg ? (featKind?.blueprintId || null) : null);
+      let parentLoaded = null;
+      let parentAuth = null;
+      if (storyFeatureArg) {
+        const parentPaths = resolveProjectPaths(projectRoot, storyFeatureArg);
+        parentLoaded = loadStateForFeature(parentPaths);
+        if (parentLoaded.ok && parentLoaded.exists && parentLoaded.state) {
+          parentAuth = resolveAuthorizedDeliveryTarget(parentPaths, parentLoaded.state);
+        }
+      }
+      const authPlan = authorizedDeliveryPlan(parentAuth);
+      const preRes = readFeature(projectRoot, feature, explicitPhase || authPlan.phases[0] || 'plan');
+      if (explicitStoryFeature && (!parentLoaded?.exists || !parentAuth?.target || !authPlan.authorized)) {
+        const reason = !parentLoaded?.exists
+          ? `未找到父 Story 状态 ${explicitStoryFeature}/AR/story-src/state.json`
+          : !parentAuth?.target
+            ? `父 Story ${explicitStoryFeature} 尚未确认有效交付去向（target=${parentAuth?.source ?? 'none'}）`
+            : `父 Story ${explicitStoryFeature} 当前授权为「${parentAuth.target}」，未授权施工`;
+        emit(failResult(feature, 'delivery_not_authorized', reason, `先在 ${explicitStoryFeature} 完成交付去向确认（next/decide）后再 dispatch`), true);
+        return 1;
+      }
+      if (!explicitStoryFeature && !reqFileArg && !reqTextArg && storyFeatureArg && parentLoaded?.exists && !authPlan.authorized && preRes?.scope !== 'frozen') {
+        const reason = !parentAuth?.target
+          ? `父 Story ${storyFeatureArg} 尚未确认有效交付去向（target=${parentAuth?.source ?? 'none'}）`
+          : `父 Story ${storyFeatureArg} 当前授权为「${parentAuth.target}」，未授权施工`;
+        emit(failResult(feature, 'delivery_not_authorized', reason, `先在 ${storyFeatureArg} 完成交付去向确认或显式传入 --requirement-file`), true);
+        return 1;
+      }
+      let phase = explicitPhase;
+      if (!phase) {
+        if (preRes?.scope === 'frozen' && Array.isArray(preRes.phase_chain) && preRes.phase_chain.length) {
+          phase = nextPendingPhaseForCu(projectRoot, feature, preRes, authPlan.phases)?.phase ?? preRes.phase_chain[0];
+        } else if (authPlan.authorized && authPlan.phases.length) {
+          phase = authPlan.phases[0];
+        } else {
+          emit(failResult(feature, 'missing_phase', '独立 CU 未获 Story 施工授权时必须显式传入 --phase（或已冻结作用域）', '传入 --phase <spec|plan|...>'), true);
+          return 1;
+        }
+      }
       const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
       const cuReq = prepareCuRequirement(projectRoot, feature, {
         phase,
         uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
         adapter: values.get('--adapter'),
         fidelity: values.get('--fidelity'),
-        storyFeature: values.get('--story-feature'),
-        requirementFile: values.get('--requirement-file'),
-        requirement: values.get('--requirement'),
+        storyFeature: explicitStoryFeature,
+        requirementFile: reqFileArg,
+        requirement: reqTextArg,
         preserveExisting: flags.has('--preserve-existing'),
       });
       const card = writeCuObligationCard(projectRoot, feature, phase, {
         out: values.get('--out') || null,
         cuRequirementPath: cuReq.path,
       });
+      const afterRes = preRes?.scope === 'frozen' ? preRes : readFeature(projectRoot, feature, phase);
+      const reqBasisFile = reqFileArg
+        || (afterRes?.scope === 'frozen' && afterRes?.requirement_path ? afterRes.requirement_path : cuReq.path);
+      const adapterArg = values.get('--adapter') || '<adapter>';
+      let nextPublicCmd = null;
+      let statusCommand = null;
+      let alreadySatisfied = false;
+      let reusedScope = null;
+      let missing = [];
+      let candidateBlocked = false;
+      if (card.scope === 'frozen') {
+        const chain = Array.isArray(afterRes?.phase_chain) ? afterRes.phase_chain : [];
+        if (card.scope_owner === 'run' && afterRes?.run_id) {
+          nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${feature} --run-id ${afterRes.run_id} --adapter ${adapterArg} --run-mode attended --next`;
+          statusCommand = `npx ts-node framework/harness/scripts/goal-status.ts --feature ${feature} --run-id ${afterRes.run_id}`;
+        } else if (!chain.length) {
+          reusedScope = verifyReusedScope(projectRoot, feature, { goalRunId: afterRes?.run_id ?? undefined });
+          if (reusedScope.complete) {
+            alreadySatisfied = true;
+          } else {
+            missing = reusedScope.reasons ?? ['空链复用结果或请求产物缺失'];
+          }
+        } else {
+          const pending = nextPendingPhaseForCu(projectRoot, feature, afterRes, explicitPhase ? [explicitPhase] : authPlan.phases);
+          const dispOk = pending?.disposition?.status === 'ok' && pending.disposition.completion_eligible && !(pending.disposition.completion_blocking?.length);
+          const ev = pending?.evidence;
+          const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
+            && chain.every(ph => {
+              const r = ev.results.find(x => x?.phase === ph);
+              return r && r.verdict === 'fresh';
+            }));
+          if (dispOk && chainFresh) {
+            alreadySatisfied = true;
+          } else {
+            nextPublicCmd = frozenActionCommand(feature, afterRes, pending, projectRoot);
+          }
+        }
+      } else {
+        const reqPhasesArg = values.get('--requested-phases')
+          ? values.get('--requested-phases').split(',').map(s => s.trim()).filter(Boolean)
+          : null;
+        const reqResExplicit = values.get('--requested-results')
+          ? values.get('--requested-results').split(',').map(s => s.trim()).filter(Boolean)
+          : null;
+        const reqPhases = authPlan.authorized ? authPlan.phases : (reqPhasesArg?.length ? reqPhasesArg : [phase]);
+        const compTarget = authPlan.authorized ? authPlan.completionTarget : (values.get('--completion-target') || 'request');
+        const reqResArg = reqResExplicit?.length
+          ? reqResExplicit
+          : (authPlan.authorized ? authPlan.expectedResults : reqPhases);
+        const cand = inspectScopeCandidate(projectRoot, feature, {
+          expectedRequirementPath: reqFileArg || (storyFeatureArg && parentLoaded?.exists ? reqBasisFile : null),
+          expectedPhases: reqPhases,
+          expectedResults: reqResArg,
+          completionTarget: compTarget,
+        });
+        if (cand.exists) {
+          if (cand.matches_authorization && !(cand.unresolved?.length)) {
+            const extDir = resolveProjectPaths(projectRoot, storyFeatureArg || feature).extensionDir;
+            nextPublicCmd = `node ${extDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature ${feature} --freeze-scope`;
+          } else {
+            missing = cand.mismatch_reasons?.length ? cand.mismatch_reasons : ['候选作用域与当前授权或需求不匹配'];
+            nextPublicCmd = null;
+            candidateBlocked = true;
+          }
+        } else {
+          nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --prepare-scope --completion-target ${compTarget} --requested-phases ${reqPhases.join(',')} --requested-results ${(reqResArg.length ? reqResArg : reqPhases).join(',')} --feature ${feature} --requirement-file ${reqBasisFile}`;
+        }
+      }
       let uRes = null;
       if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
-        ok: true,
+        ok: !candidateBlocked,
         feature,
         phase,
         kind: 'cu',
         scope: card.scope,
         scope_owner: card.scope_owner ?? null,
+        run_id: afterRes?.run_id ?? null,
         prepared: true,
         prepare_only: prepareOnly,
+        already_satisfied: alreadySatisfied,
+        ...(parentAuth?.target ? { authorized_target: parentAuth.target } : {}),
         cu_requirement: cuReq,
         files: card.files,
         partCount: card.partCount,
+        next_public_command: nextPublicCmd,
+        ...(statusCommand ? { status_command: statusCommand } : {}),
+        ...(reusedScope ? { reused_scope: reusedScope } : {}),
+        ...(missing.length ? { blocked: true, missing } : {}),
         ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
-      return 0;
+      return candidateBlocked ? 1 : 0;
     }
     void atomicWriteJson;
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);

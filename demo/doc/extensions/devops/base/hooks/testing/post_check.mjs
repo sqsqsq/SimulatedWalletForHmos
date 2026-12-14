@@ -16,7 +16,7 @@ import * as path from 'node:path';
 import { readTextOrNull } from '../shared/paths.mjs';
 import { acceptanceIdRe, knowledgeCriteria, phaseArtifacts } from '../shared/contracts.mjs';
 import { obligationsFromContracts } from '../shared/obligations.mjs';
-import { guard, gate } from '../shared/gate.mjs';
+import { c08ReportProblems, guard, gate } from '../shared/gate.mjs';
 
 /**
  * 实机侧的覆盖证据：测试计划与报告里引用到的 AC。
@@ -53,8 +53,8 @@ function referencedAcceptanceIds(dir) {
 
 export default guard('testing', async (ctx) => {
   const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'testing');
-  // 每个出口都带上原生对本阶段输入报的问题：输入不成立时，本判据不适用或没跑成都不能自报通过
-  const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? [])] });
+  // 每个出口都带上原生对本阶段输入报的问题与 C08 完整性核对：输入不成立时，本判据不适用或没跑成都不能自报通过
+  const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? []), ...(inputs.dir ? c08ReportProblems(ctx.projectRoot, ctx.feature, 'testing') : [])] });
   if (!inputs.dir) return done({});
   const contracts = inputs.contracts;
   if (!contracts) return done({ skipped: [{ what: '验收条目实机覆盖', why: inputs.why }] });
@@ -83,14 +83,14 @@ export default guard('testing', async (ctx) => {
     // 同编号的规约可能来自不同文件：按义务出自的条目（文件 + 编号）认验收
     const entries = byRef.get(ob.sourceRef) ?? [];
     if (!entries.length) {
-      problems.push(`acceptance.yaml：义务 ${rule} 标了 verify: ${ob.verify}，但没有 knowledge_refs 列着 ${ob.sourceRef || '（must 没写 source_ref）'} 的验收条目`
+      problems.push(`${inputs.acceptanceSource}：义务 ${rule} 标了 verify: ${ob.verify}，但没有 knowledge_refs 列着 ${ob.sourceRef || '（must 没写 source_ref）'} 的验收条目`
         + '——门禁按它把验收条目认回义务出自的规约条目，要走查的场景从这些条目取');
       continue;
     }
     for (const c of entries) {
       const id = String(c.id ?? '').trim();
       if (!id) {
-        problems.push(`acceptance.yaml：义务 ${rule} 有一条验收条目没写 id——实机测试计划与报告按验收编号回查`);
+        problems.push(`${inputs.acceptanceSource}：义务 ${rule} 有一条验收条目没写 id——实机测试计划与报告按验收编号回查`);
         continue;
       }
       if (!referenced.has(id)) {

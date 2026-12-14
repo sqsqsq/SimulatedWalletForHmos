@@ -208,7 +208,7 @@ export default guard('plan', async (ctx) => {
       host.problems.push(...hostChapterProblems(narrative.text, {
         file: 'plan.md', anchor: '宿主扩展（可选）', judged,
         acceptance: inputs.acceptance, acceptanceSource: inputs.acceptanceSource,
-        events: hasEvents, allowOmit: canOmit || !hasObligations,
+        events: hasEvents, allowOmit: canOmit,
       }));
       if (unresolvedReasons.length) {
         host.skipped.push({ what: hasObligations ? '宿主扩展（可选）未解析部分' : '宿主扩展（可选）', why: `${unresolvedReasons.join('；')}——不得以空集合判确无义务` });

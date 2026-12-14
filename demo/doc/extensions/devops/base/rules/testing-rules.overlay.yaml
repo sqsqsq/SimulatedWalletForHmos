@@ -21,3 +21,7 @@ semantic_checks:
       **每条裁决给得出回查位置**：指到测试报告里那条可复核证据，或抄它的原文，够支撑判断即可。
       既给不出可回查位置、也没有能支撑判断的原文，或只是把 device_focus 复制一遍的，
       该条按**未裁**处理。
+
+exploration_thresholds:
+  phase_input_snippets_extra:
+    - devops/base/hooks/testing/author.md

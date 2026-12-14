@@ -201,12 +201,11 @@ function committedKeys(projectRoot) {
 }
 
 function extVersion() {
-  for (const p of [path.resolve(BASE_ROOT, '..', 'manifest.yaml'), path.join(BASE_ROOT, 'package-manifest.yaml')]) {
-    try {
-      const m = /^version:\s*"?([^"\s]+)"?/m.exec(fs.readFileSync(p, 'utf8'));
-      if (m) return m[1];
-    } catch {}
-  }
+  const mf = path.resolve(BASE_ROOT, '..', 'manifest.yaml');
+  try {
+    const m = /^version:\s*"?([^"\s]+)"?/m.exec(fs.readFileSync(mf, 'utf8'));
+    if (m) return m[1];
+  } catch {}
   return null;
 }
 
@@ -318,7 +317,7 @@ function tallyUpdate(fr, steps) {
   let rounds = 0, spent = 0, timed = false;
   for (const [, rec] of readUpdateRecords(fr)) {
     const closed = toMoment(rec.closed_at);
-    if (rec.kind === 'story_baseline' || !closed) continue;
+    if (!closed) continue;
     rounds += 1;
     const started = toMoment(rec.started_at);
     const startSec = started ? Math.floor(started.getTime() / 1000) * 1000 : null;
@@ -334,7 +333,7 @@ function tallyUpdate(fr, steps) {
   }
 }
 
-const lastClosedUpdate = fr => [...readUpdateRecords(fr)].reverse().map(([, r]) => r).find(r => r.kind !== 'story_baseline' && toMoment(r.closed_at)) ?? null;
+const lastClosedUpdate = fr => [...readUpdateRecords(fr)].reverse().map(([, r]) => r).find(r => toMoment(r.closed_at)) ?? null;
 const openUpdate = fr => [...readUpdateRecords(fr)].reverse().map(([, r]) => r).find(r => r.status === 'open') ?? null;
 
 function tidyState(st) {

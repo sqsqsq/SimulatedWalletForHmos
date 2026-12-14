@@ -49,10 +49,10 @@
     },
     "constraintsFact": {
       "oneOf": [
-        {"type": "object", "required": ["knowledge_kind", "outcome", "rationale"],
+        {"type": "object", "not": {"required": ["items"]}, "required": ["knowledge_kind", "outcome", "rationale"],
          "properties": {"knowledge_kind": {"const": "constraints"}, "outcome": {"const": "not_applicable"},
                         "rationale": {"$ref": "#/$defs/text"}}},
-        {"type": "object", "required": ["knowledge_kind", "items"],
+        {"type": "object", "not": {"required": ["outcome"]}, "required": ["knowledge_kind", "items"],
          "properties": {"knowledge_kind": {"const": "constraints"},
                         "items": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/constraintItem"}}}}
       ]

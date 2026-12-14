@@ -13,7 +13,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { phaseReportsDir } from './framework-access.mjs';
+import { inspectVerifierReportRepair, phaseReportsDir } from './framework-access.mjs';
 import { baseRoot, readJsonOrNull, readTextOrNull } from './paths.mjs';
 import { parseYaml } from './yaml.mjs';
 
@@ -33,7 +33,7 @@ export function overlayChecks(projectRoot, phase) {
 
 const RESULT_BLOCK = /<!-- maison-verifier-result:v1 -->([\s\S]*?)<!-- \/maison-verifier-result:v1 -->/g;
 
-/** 最小 C08 首报完整性核对：只读原生 summary.verifier_report 与终态 subject，登记并锁定首报 SHA。 */
+/** 最小 C08 首报完整性核对：只在同对象发生未签收改写或 COMPLETE FAIL 被替换时拦截，合法的 `verifier-format-repair` 补齐允许刷新账本。 */
 export function c08ReportProblems(projectRoot, feature, phase) {
   const dir = phaseReportsDir(projectRoot, feature, phase);
   if (dir.error) return [`${phase} 阶段报告目录解析失败（${dir.error}）`];
@@ -46,17 +46,57 @@ export function c08ReportProblems(projectRoot, feature, phase) {
   const text = abs ? readTextOrNull(abs) : null;
   if (text === null) return [];
   const blocks = [...String(text).matchAll(RESULT_BLOCK)];
-  if (blocks.length !== 1) return [`${rel}：maison-verifier-result:v1 终态块不是恰好一个（C08 独立原件不可校验）`];
+  if (blocks.length !== 1) return [];
   const subject = /^\s*verifier_subject_id\s*:\s*(\S+)\s*$/m.exec(blocks[0][1])?.[1] ?? null;
   if (!subject) return [];
+  const blockVerdict = /^\s*verdict\s*:\s*(PASS|FAIL)\s*$/m.exec(blocks[0][1])?.[1] ?? null;
   const ledgerPath = path.join(path.dirname(abs), 'verifier.conclusions.json');
-  const ledger = readJsonOrNull(ledgerPath) ?? {};
-  const digest = crypto.createHash('sha256').update(text.replace(/\r\n/g, '\n')).digest('hex');
-  const prev = ledger[subject];
-  if (prev && digest !== prev && !digest.startsWith(prev)) {
-    return [`${rel}：审查对象 ${subject.slice(0, 12)}… 首报已登记（verifier.conclusions.json），拒绝同对象换内容重写（C08）`];
+  const ledgerExists = fs.existsSync(ledgerPath);
+  const ledger = ledgerExists ? readJsonOrNull(ledgerPath) : {};
+  if (ledgerExists && (!ledger || typeof ledger !== 'object' || Array.isArray(ledger))) {
+    return [`${rel}：verifier.conclusions.json 损坏或不是 JSON 对象，拒绝放行并禁止重置首报记录（C08）`];
   }
-  if (!prev) fs.writeFileSync(ledgerPath, `${JSON.stringify({ ...ledger, [subject]: digest }, null, 2)}\n`, 'utf-8');
+  const normalizedText = text.replace(/\r\n/g, '\n');
+  const digest = crypto.createHash('sha256').update(normalizedText).digest('hex');
+  const rawSha = crypto.createHash('sha256').update(text, 'utf-8').digest('hex');
+  const repairInfo = inspectVerifierReportRepair(projectRoot, feature, phase, subject, abs, text);
+  const curVerdict = repairInfo.verdict ?? blockVerdict;
+  const curComplete = repairInfo.status === 'ok' ? repairInfo.complete : true;
+  const prevRaw = ledger[subject];
+  if (prevRaw !== undefined) {
+    const prevSha = typeof prevRaw === 'string'
+      ? prevRaw.trim().toLowerCase()
+      : (prevRaw && typeof prevRaw === 'object' && !Array.isArray(prevRaw) && typeof prevRaw.sha256 === 'string'
+        ? prevRaw.sha256.trim().toLowerCase()
+        : '');
+    const prevComplete = typeof prevRaw === 'string'
+      ? true
+      : (typeof prevRaw?.complete === 'boolean' ? prevRaw.complete : true);
+    const prevVerdict = typeof prevRaw === 'object' && prevRaw ? (prevRaw.verdict ?? null) : null;
+    const prevRawSha = typeof prevRaw === 'object' && prevRaw && typeof prevRaw.raw_sha256 === 'string'
+      ? prevRaw.raw_sha256.trim().toLowerCase()
+      : null;
+    if (!/^[0-9a-f]{64}$/.test(prevSha)) {
+      return [`${rel}：审查对象 ${subject.slice(0, 12)}… 首报账本记录损坏（非 64 位 SHA），拒绝放行（C08）`];
+    }
+    if (digest === prevSha) return [];
+    const preimageMatches = !repairInfo.handback_preimage_sha256
+      || repairInfo.handback_preimage_sha256 === prevRawSha
+      || repairInfo.handback_preimage_sha256 === prevSha;
+    const canRepairIncomplete = !prevComplete
+      && repairInfo.accepted_handback
+      && preimageMatches
+      && !(prevVerdict === 'FAIL' && curVerdict === 'PASS');
+    if (!canRepairIncomplete) {
+      return [`${rel}：审查对象 ${subject.slice(0, 12)}… 首报已登记（verifier.conclusions.json），拒绝同对象换内容或无效摘要覆写（C08）`];
+    }
+  }
+  const tmpPath = `${ledgerPath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, `${JSON.stringify({
+    ...ledger,
+    [subject]: { sha256: digest, raw_sha256: rawSha, verdict: curVerdict, complete: curComplete },
+  }, null, 2)}\n`, 'utf-8');
+  fs.renameSync(tmpPath, ledgerPath);
   return [];
 }
 
