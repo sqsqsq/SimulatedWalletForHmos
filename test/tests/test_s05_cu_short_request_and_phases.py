@@ -508,12 +508,12 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             empty_check = _node(
                 root,
                 "import * as fs from 'node:fs'; import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
-                "const [root, cu1, cu2] = process.argv.slice(1);"
+                "const [root, bpId, cu1, cu2] = process.argv.slice(1);"
                 "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
                 "const n = fa.loadNative(root);"
                 "const { recomputeManifestAggregate, loadPhaseEvidenceManifest } = n.module('scripts/utils/phase-evidence-manifest.ts');"
                 "const mkEmpty = (cuFid, slug, reqResults) => {"
-                "  const p = path.join(root, 'doc/features/BP-F2-B001', slug, 'execution-scope.json');"
+                "  const p = path.join(root, 'doc/features', bpId, slug, 'execution-scope.json');"
                 "  const rec = JSON.parse(fs.readFileSync(p, 'utf8'));"
                 "  const man = loadPhaseEvidenceManifest(root, cuFid, 'plan');"
                 "  const agg = recomputeManifestAggregate(man.manifest);"
@@ -531,7 +531,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 "mkEmpty(cu2, 'other-unit', ['plan']);"
                 "const okRes = fa.verifyReusedScope(root, cu2);"
                 "process.stdout.write(JSON.stringify({ bad: badRes, ok: okRes }));",
-                str(root), CU, cu2,
+                str(root), BLUEPRINT, CU, cu2,
             )
             self.assertEqual(0, empty_check.returncode, empty_check.stderr)
             empty_doc = json.loads(empty_check.stdout)
@@ -1248,7 +1248,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             # R3: empty-refs-unit 支持无 --overwrite 的 plan 请求；准备前 dispatch 产出 --prepare-scope（不含 --freeze-scope），准备后转入 --freeze-scope
             cli_js = str(root3 / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs")
             disp_pre = subprocess.run(
-                ["node", cli_js, "dispatch", "--feature", empty_cu_id, "--phase", "plan", "--prepare-only", "--json"],
+                ["node", cli_js, "dispatch", "--feature", empty_cu_id, "--phase", "plan", "--requirement-file", REQUIREMENT, "--prepare-only", "--json"],
                 cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertEqual(0, disp_pre.returncode, disp_pre.stdout + disp_pre.stderr)
@@ -1263,7 +1263,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertEqual(0, sp_prep.returncode, sp_prep.stdout + sp_prep.stderr)
             self.assertIn("design-context:candidate", sp_prep.stdout)
             disp_plan = subprocess.run(
-                ["node", cli_js, "dispatch", "--feature", empty_cu_id, "--phase", "plan", "--prepare-only", "--json"],
+                ["node", cli_js, "dispatch", "--feature", empty_cu_id, "--phase", "plan", "--requirement-file", REQUIREMENT, "--prepare-only", "--json"],
                 cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertEqual(0, disp_plan.returncode, disp_plan.stdout + disp_plan.stderr)

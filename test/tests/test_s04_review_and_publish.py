@@ -381,7 +381,11 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((0, True), (c_rp, rp_out.get("restorable")), raw_rp)
         c_rf, rf_wrap, raw_rf = _run_cli(self.root, "publish", "--restore", "--token", "tok-s04", "--feature", fid, env=self.env)
         st_after_rst = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
-        self.assertEqual((0, "restored", True), (c_rf, st_after_rst.get("delivery", {}).get("target"), rf_wrap.get("finalized", {}).get("ok")), raw_rf)
+        self.assertEqual(
+            (0, "restored", "submit", True),
+            (c_rf, st_after_rst.get("publish_state", {}).get("status"), st_after_rst.get("delivery", {}).get("target"), rf_wrap.get("finalized", {}).get("ok")),
+            raw_rf,
+        )
         self.assertEqual(remote_v0.encode("utf-8"), (self.system_dir / fid / "design.md").read_bytes())
         self.assertFalse((feat / ".backups" / "published" / "story.md").exists())
         self.assertFalse((feat / ".backups" / "published" / "design-review.md").exists())
@@ -919,13 +923,13 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_chk_edited, r_chk_edited, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
         self.assertEqual((0, False), (c_chk_edited, r_chk_edited.get("deliverable")), r_chk_edited)
         self.assertIsNone(r_chk_edited.get("pending_story_review"))
+        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid, env=self.env)[0])
         c_new_sr, p_new_sr, raw_new_sr = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
         self.assertEqual((0, False), (c_new_sr, p_new_sr.get("reused")), raw_new_sr)
         self.assertNotEqual(p_pend_sr["task"], p_new_sr["task"])
         self.assertEqual(old_task_sha, _sha256_bytes(old_task_path.read_bytes()), "旧待收任务原件必须完整保留")
 
         # R3/R4：修改 AR/story.md 重登后，原 delivery-target（spec_plan）自动失效回退 S5；选 pause 止于暂停且 dispatch 拒入施工
-        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid, env=self.env)[0])
         self.assertEqual(0, self._receive_story_review(fid, p_new_sr, invocation="inv-f4-sr-recheck")[0])
         send_fig(fig1, "inv-f4-fig1-recheck")
         send_fig(fig2, "inv-f4-fig2-recheck")

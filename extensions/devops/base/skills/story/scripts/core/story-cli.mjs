@@ -554,6 +554,7 @@ async function main() {
       let alreadySatisfied = false;
       let reusedScope = null;
       let missing = [];
+      let candidateBlocked = false;
       if (card.scope === 'frozen') {
         const chain = Array.isArray(afterRes?.phase_chain) ? afterRes.phase_chain : [];
         if (card.scope_owner === 'run' && afterRes?.run_id) {
@@ -606,6 +607,7 @@ async function main() {
           } else {
             missing = cand.mismatch_reasons?.length ? cand.mismatch_reasons : ['候选作用域与当前授权或需求不匹配'];
             nextPublicCmd = null;
+            candidateBlocked = true;
           }
         } else {
           nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --prepare-scope --completion-target ${compTarget} --requested-phases ${reqPhases.join(',')} --requested-results ${(reqResArg.length ? reqResArg : reqPhases).join(',')} --feature ${feature} --requirement-file ${reqBasisFile}`;
@@ -614,7 +616,7 @@ async function main() {
       let uRes = null;
       if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
-        ok: missing.length === 0,
+        ok: !candidateBlocked,
         feature,
         phase,
         kind: 'cu',
@@ -634,7 +636,7 @@ async function main() {
         ...(missing.length ? { blocked: true, missing } : {}),
         ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
-      return missing.length ? 1 : 0;
+      return candidateBlocked ? 1 : 0;
     }
     void atomicWriteJson;
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);

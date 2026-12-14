@@ -378,8 +378,13 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
     return citedImagePaths.has(nFull) || citedImagePaths.has(nRel)
       || [...citedImagePaths].some(c => nFull.endsWith(`/${c}`) || (nRel && c.endsWith(`/${nRel}`)));
   };
-  for (const it of srcIndex.sources ?? []) addRef(`需求条目 ${it.item_id}（${it.kind ?? 'item'}）`, it.path, it.sha256);
   const reqFiles = srcIndex.requirements?.[0]?.files ?? [];
+  const reqImagePaths = new Set(reqFiles.filter(f => f.role === 'image').map(f => posix(String(f.path ?? '')).replace(/^\.\//, '')));
+  for (const it of srcIndex.sources ?? []) {
+    const cleanSrc = posix(String(it.path ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    if (reqImagePaths.has(cleanSrc)) continue;
+    addRef(`需求条目 ${it.item_id}（${it.kind ?? 'item'}）`, it.path, it.sha256);
+  }
   const metaNotes = mat?.notes && typeof mat.notes === 'object' ? mat.notes : {};
   for (const f of reqFiles) {
     const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
@@ -398,8 +403,21 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
         : `${f.source_id}@v${f.version} 阅读稿`;
     addRef(roleLabel, f.path, rawHex);
   }
+  for (const it of mat?.items ?? []) {
+    for (const a of it?.assets ?? []) {
+      const aRel = posix(String(a?.path ?? '')).replace(/^\.\//, '');
+      if (!aRel) continue;
+      const fullPath = aRel.startsWith(`${featRel}/`) ? aRel : `${featRel}/${aRel}`;
+      if (seen.has(fullPath)) continue;
+      const rawHex = String(a?.sha256 ?? '').replace(/^sha256:/, '');
+      const cited = isImageCited(fullPath, aRel);
+      const isUnused = Boolean(it?.unused || metaNotes[rawHex]?.unused);
+      if (isUnused && !cited) continue;
+      addRef(cited ? `设计采用图（${it.id ?? 'image'}@v${it.version ?? 1}）` : `可查附图/参考图（${it.id ?? 'image'}@v${it.version ?? 1}）`, fullPath, rawHex);
+    }
+  }
   for (const imgRef of citedImagePaths) {
-    if (!seen.has(imgRef)) addRef('设计采用图（蓝图显式引用）', imgRef);
+    if (!seen.has(imgRef) && ![...seen].some(s => s.endsWith(`/${imgRef}`))) addRef('设计采用图（蓝图显式引用）', imgRef);
   }
   for (const af of srcIndex.authorityFiles ?? []) {
     const refs = (af.refs ?? []).map(r => r.ref).slice(0, 3).join('、');
