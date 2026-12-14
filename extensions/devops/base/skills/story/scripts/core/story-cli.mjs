@@ -394,7 +394,7 @@ async function main() {
           }), jsonMode); return 0;
         }
         let provider = String(values.get('--provider') || '').trim();
-        if (!provider && pendingBpRounds.length === 1) {
+        if (!provider && targetArg === 'blueprint' && pendingBpRounds.length === 1) {
           const boundProv = String(pendingBpRounds[0].provider_label ?? '').trim();
           if (boundProv) provider = boundProv;
         }

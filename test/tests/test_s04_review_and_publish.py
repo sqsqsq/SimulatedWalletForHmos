@@ -969,7 +969,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_r1_rx1, r1_rx1, raw_r1_rx1 = _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", r1_p1["task"],
             "--completion", json.dumps({"invocation": "inv-r1-draft-edit", "state": "completed"}),
-            "--receipt", r1_rec, env=self.env,
+            "--receipt", r1_rec, "--provider", "independent-reviewer", env=self.env,
         )
         self.assertEqual((0, False, "prepare"), (c_r1_rx1, r1_rx1.get("admissible"), r1_rx1.get("next_action")), raw_r1_rx1)
         self.assertIn("review --feature", r1_rx1.get("next_command", ""))

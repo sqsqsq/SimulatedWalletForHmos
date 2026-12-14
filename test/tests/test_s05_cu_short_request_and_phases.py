@@ -514,13 +514,19 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 fy_path.unlink(missing_ok=True)
                 re_prep = _ts(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"), *prep_tokens)
                 self.assertEqual(0, re_prep.returncode, re_prep.stdout + re_prep.stderr)
-                self.assertEqual(0, subprocess.run(["node", str(root / KT), "--project-root", str(root), "--feature", cu2, "--freeze-scope"],
-                                                   cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180).returncode)
                 ok_check = _node(
                     root,
                     "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
                     "const [root, cu2] = process.argv.slice(1);"
                     "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                    "const n = fa.loadNative(root);"
+                    "const { resolveWorkflowSpec } = n.module('workflow-loader.ts');"
+                    "const { featureScopeCandidateFingerprint, resolveFeatureExecutionScope } = n.module('scripts/utils/feature-track.ts');"
+                    "const { freezeFeatureExecutionScope } = n.module('scripts/utils/feature-execution-scope.ts');"
+                    "const wf = resolveWorkflowSpec(n.root, { frameworkRoot: n.frameworkRoot });"
+                    "const scope = resolveFeatureExecutionScope(n.root, cu2, wf, n.frameworkRoot);"
+                    "const candidateFingerprint = featureScopeCandidateFingerprint(n.root, cu2);"
+                    "freezeFeatureExecutionScope({ projectRoot: n.root, feature: cu2, scope, candidateFingerprint });"
                     "process.stdout.write(JSON.stringify(fa.verifyReusedScope(root, cu2)));",
                     str(root), cu2,
                 )
