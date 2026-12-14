@@ -31,7 +31,7 @@ import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
 import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
-import { loadNative, readBlueprint, readFeature, verifyReusedScope } from '../../../../hooks/shared/framework-access.mjs';
+import { inspectScopeCandidate, loadNative, readBlueprint, readFeature, verifyReusedScope } from '../../../../hooks/shared/framework-access.mjs';
 import { prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
@@ -489,23 +489,44 @@ async function main() {
       }
       const explicitStoryFeature = values.get('--story-feature') || null;
       const reqFileArg = values.get('--requirement-file') || null;
-      const storyFeatureArg = explicitStoryFeature || (!reqFileArg && !values.get('--requirement') ? (featKind?.blueprintId || null) : null);
+      const reqTextArg = values.get('--requirement') || null;
+      const storyFeatureArg = explicitStoryFeature || (!reqFileArg && !reqTextArg ? (featKind?.blueprintId || null) : null);
+      let parentLoaded = null;
       let parentAuth = null;
       if (storyFeatureArg) {
         const parentPaths = resolveProjectPaths(projectRoot, storyFeatureArg);
-        const parentLoaded = loadStateForFeature(parentPaths);
+        parentLoaded = loadStateForFeature(parentPaths);
         if (parentLoaded.ok && parentLoaded.exists && parentLoaded.state) {
           parentAuth = resolveAuthorizedDeliveryTarget(parentPaths, parentLoaded.state);
         }
       }
       const authPlan = authorizedDeliveryPlan(parentAuth);
-      const preRes = readFeature(projectRoot, feature, explicitPhase || authPlan.phases[0] || 'spec');
+      const preRes = readFeature(projectRoot, feature, explicitPhase || authPlan.phases[0] || 'plan');
+      if (explicitStoryFeature && (!parentLoaded?.exists || !parentAuth?.target || !authPlan.authorized)) {
+        const reason = !parentLoaded?.exists
+          ? `未找到父 Story 状态 ${explicitStoryFeature}/AR/story-src/state.json`
+          : !parentAuth?.target
+            ? `父 Story ${explicitStoryFeature} 尚未确认有效交付去向（target=${parentAuth?.source ?? 'none'}）`
+            : `父 Story ${explicitStoryFeature} 当前授权为「${parentAuth.target}」，未授权施工`;
+        emit(failResult(feature, 'delivery_not_authorized', reason, `先在 ${explicitStoryFeature} 完成交付去向确认（next/decide）后再 dispatch`), true);
+        return 1;
+      }
+      if (!explicitStoryFeature && !reqFileArg && !reqTextArg && storyFeatureArg && parentLoaded?.exists && !authPlan.authorized && preRes?.scope !== 'frozen') {
+        const reason = !parentAuth?.target
+          ? `父 Story ${storyFeatureArg} 尚未确认有效交付去向（target=${parentAuth?.source ?? 'none'}）`
+          : `父 Story ${storyFeatureArg} 当前授权为「${parentAuth.target}」，未授权施工`;
+        emit(failResult(feature, 'delivery_not_authorized', reason, `先在 ${storyFeatureArg} 完成交付去向确认或显式传入 --requirement-file`), true);
+        return 1;
+      }
       let phase = explicitPhase;
       if (!phase) {
         if (preRes?.scope === 'frozen' && Array.isArray(preRes.phase_chain) && preRes.phase_chain.length) {
           phase = nextPendingPhaseForCu(projectRoot, feature, preRes, authPlan.phases)?.phase ?? preRes.phase_chain[0];
+        } else if (authPlan.authorized && authPlan.phases.length) {
+          phase = authPlan.phases[0];
         } else {
-          phase = authPlan.phases[0] || 'spec';
+          emit(failResult(feature, 'missing_phase', '独立 CU 未获 Story 施工授权时必须显式传入 --phase（或已冻结作用域）', '传入 --phase <spec|plan|...>'), true);
+          return 1;
         }
       }
       const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
@@ -516,7 +537,7 @@ async function main() {
         fidelity: values.get('--fidelity'),
         storyFeature: explicitStoryFeature,
         requirementFile: reqFileArg,
-        requirement: values.get('--requirement'),
+        requirement: reqTextArg,
         preserveExisting: flags.has('--preserve-existing'),
       });
       const card = writeCuObligationCard(projectRoot, feature, phase, {
@@ -547,24 +568,52 @@ async function main() {
         } else {
           const pending = nextPendingPhaseForCu(projectRoot, feature, afterRes, explicitPhase ? [explicitPhase] : authPlan.phases);
           const dispOk = pending?.disposition?.status === 'ok' && pending.disposition.completion_eligible && !(pending.disposition.completion_blocking?.length);
-          if (dispOk) {
+          const ev = pending?.evidence;
+          const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
+            && chain.every(ph => {
+              const r = ev.results.find(x => x?.phase === ph);
+              return r && r.verdict === 'fresh';
+            }));
+          if (dispOk && chainFresh) {
             alreadySatisfied = true;
           } else {
-            nextPublicCmd = frozenActionCommand(feature, afterRes, pending);
+            nextPublicCmd = frozenActionCommand(feature, afterRes, pending, projectRoot);
           }
         }
       } else {
-        const reqResArg = values.get('--requested-results')
+        const reqPhasesArg = values.get('--requested-phases')
+          ? values.get('--requested-phases').split(',').map(s => s.trim()).filter(Boolean)
+          : null;
+        const reqResExplicit = values.get('--requested-results')
           ? values.get('--requested-results').split(',').map(s => s.trim()).filter(Boolean)
-          : (parentAuth?.target ? authPlan.expectedResults : (phase === 'plan' ? ['plan'] : ['spec', 'plan', 'coding', 'review', 'ut', 'testing']));
-        const compTarget = (parentAuth?.target === 'spec_plan' || (!parentAuth?.target && phase === 'plan')) ? 'request' : 'feature';
-        const reqPhases = parentAuth?.target ? authPlan.phases : (phase === 'plan' ? ['plan'] : ['spec', 'plan', 'coding', 'review', 'ut', 'testing']);
-        nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --prepare-scope --completion-target ${compTarget} --requested-phases ${reqPhases.join(',')} --requested-results ${(reqResArg.length ? reqResArg : reqPhases).join(',')} --feature ${feature} --requirement-file ${reqBasisFile}`;
+          : null;
+        const reqPhases = authPlan.authorized ? authPlan.phases : (reqPhasesArg?.length ? reqPhasesArg : [phase]);
+        const compTarget = authPlan.authorized ? authPlan.completionTarget : (values.get('--completion-target') || 'request');
+        const reqResArg = reqResExplicit?.length
+          ? reqResExplicit
+          : (authPlan.authorized ? authPlan.expectedResults : reqPhases);
+        const cand = inspectScopeCandidate(projectRoot, feature, {
+          expectedRequirementPath: reqFileArg || (storyFeatureArg && parentLoaded?.exists ? reqBasisFile : null),
+          expectedPhases: reqPhases,
+          expectedResults: reqResArg,
+          completionTarget: compTarget,
+        });
+        if (cand.exists) {
+          if (cand.matches_authorization && !(cand.unresolved?.length)) {
+            const extDir = resolveProjectPaths(projectRoot, storyFeatureArg || feature).extensionDir;
+            nextPublicCmd = `node ${extDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature ${feature} --freeze-scope`;
+          } else {
+            missing = cand.mismatch_reasons?.length ? cand.mismatch_reasons : ['候选作用域与当前授权或需求不匹配'];
+            nextPublicCmd = null;
+          }
+        } else {
+          nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --prepare-scope --completion-target ${compTarget} --requested-phases ${reqPhases.join(',')} --requested-results ${(reqResArg.length ? reqResArg : reqPhases).join(',')} --feature ${feature} --requirement-file ${reqBasisFile}`;
+        }
       }
       let uRes = null;
       if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
-        ok: true,
+        ok: missing.length === 0,
         feature,
         phase,
         kind: 'cu',
@@ -584,7 +633,7 @@ async function main() {
         ...(missing.length ? { blocked: true, missing } : {}),
         ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
-      return 0;
+      return missing.length ? 1 : 0;
     }
     void atomicWriteJson;
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);

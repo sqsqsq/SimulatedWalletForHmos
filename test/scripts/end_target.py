@@ -560,15 +560,24 @@ def _resolve_delivery_selection(root: Path, features_dir: str, feature: str,
         if ans_choice and del_target and ans_choice != del_target:
             return fail("product_state", f"来源不一致：产品问答登记「{ans_choice}」与 st.delivery「{del_target}」冲突")
         story_sha = (st.get("story") or {}).get("story_sha256") if isinstance(st.get("story"), dict) else None
-        if prod_ans and prod_ans.get("basis") and story_sha:
-            expected_basis = hashlib.sha256(json.dumps({
+        expected_basis = (
+            hashlib.sha256(json.dumps({
                 "feature": feature,
                 "source": "system" if remote else "local",
                 "story_sha256": story_sha,
                 "option_ids": [o["id"] for o in active],
             }, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
-            if str(prod_ans.get("basis")) != expected_basis:
-                return fail("product_state", f"产品交付问答基线已失效（basis={prod_ans.get('basis')} != {expected_basis}）")
+            if story_sha else None
+        )
+        if prod_ans and prod_ans.get("basis") and expected_basis and str(prod_ans.get("basis")) != expected_basis:
+            return fail("product_state", f"产品交付问答基线已失效（basis={prod_ans.get('basis')} != {expected_basis}）")
+        if prod_del and story_sha:
+            del_sha = prod_del.get("story_sha256")
+            del_basis = prod_del.get("basis")
+            if del_sha and str(del_sha) != str(story_sha):
+                return fail("product_state", f"产品交付登记 story_sha256 已失效（{del_sha} != {story_sha}）")
+            if del_basis and expected_basis and str(del_basis) != expected_basis:
+                return fail("product_state", f"产品交付登记基线已失效（basis={del_basis} != {expected_basis}）")
         prod_choice = ans_choice or del_target
 
     hdd = (user_choice_evidence.get("host_delivery_decision")

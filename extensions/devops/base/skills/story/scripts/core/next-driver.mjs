@@ -9,7 +9,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { featureRoot } from '../../../../hooks/shared/paths.mjs';
-import { currentDisposition, cuProgression, loadNative, phaseEvidence, readBlueprint, readFeature, verifyReusedScope } from '../../../../hooks/shared/framework-access.mjs';
+import {
+  currentDisposition, cuProgression, inspectScopeCandidate, loadNative, phaseActionState, phaseEvidence, readBlueprint,
+  readFeature, resolveFeatureArtifact, verifyReusedScope,
+} from '../../../../hooks/shared/framework-access.mjs';
 import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, summarizeAuthoringInputs } from './review.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -218,21 +221,31 @@ export function resolveAuthorizedDeliveryTarget(paths, state, curStorySha = null
     option_ids: opts.map(o => o.id),
   }));
   const ans = [...(Array.isArray(state?.answers) ? state.answers : [])].reverse().find(a => a?.id === 'delivery-target') ?? null;
-  if (ans?.choice && (!ans.basis || ans.basis === expectedBasis)) {
-    const optMeta = opts.find(o => o.id === ans.choice) ?? null;
-    if (optMeta) {
-      return {
-        target: optMeta.id,
-        optMeta,
-        source: 'answers',
-        basis: ans.basis ?? expectedBasis,
-        answer: ans,
-      };
+  if (ans) {
+    if (ans.basis && ans.basis !== expectedBasis) {
+      // Story 重登记或基线失效后，旧 delivery-target 回答作废，禁止滑落复用旧 st.delivery
+      return { target: '', optMeta: null, source: 'stale_answer', basis: expectedBasis, answer: ans };
     }
+    if (ans.choice) {
+      const optMeta = opts.find(o => o.id === ans.choice) ?? null;
+      const delShaOk = !state?.delivery?.story_sha256 || !effectiveStorySha || state.delivery.story_sha256 === effectiveStorySha;
+      if (optMeta && delShaOk) {
+        return {
+          target: optMeta.id,
+          optMeta,
+          source: 'answers',
+          basis: ans.basis ?? expectedBasis,
+          answer: ans,
+        };
+      }
+    }
+    return { target: '', optMeta: null, source: 'none', basis: expectedBasis, answer: ans };
   }
   const delTarget = state?.delivery?.target;
-  if (delTarget && delTarget !== 'restored' && (!state.delivery?.story_sha256 || !effectiveStorySha || state.delivery.story_sha256 === effectiveStorySha)) {
-    const optMeta = opts.find(o => o.id === delTarget) ?? (delTarget === 'implement' ? { id: 'implement', label: '历史实现', phases: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'], expected_results: [] } : null);
+  const delShaOk = !effectiveStorySha || state?.delivery?.story_sha256 === effectiveStorySha;
+  const delBasisOk = !state?.delivery?.basis || state.delivery.basis === expectedBasis;
+  if (delTarget && delTarget !== 'restored' && delShaOk && delBasisOk) {
+    const optMeta = opts.find(o => o.id === delTarget) ?? (delTarget === 'implement' ? { id: 'implement', label: '历史实现', construction: true, phases: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'], expected_results: [] } : null);
     if (optMeta) {
       return {
         target: optMeta.id,
@@ -247,10 +260,23 @@ export function resolveAuthorizedDeliveryTarget(paths, state, curStorySha = null
 }
 
 export function authorizedDeliveryPlan(auth) {
-  if (!auth?.target) return { phases: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'], completionTarget: 'feature', expectedResults: [] };
-  if (auth.target === 'spec_plan') return { phases: ['plan'], completionTarget: 'request', expectedResults: auth.optMeta?.expected_results?.length ? [...auth.optMeta.expected_results] : ['plan'] };
-  const phases = auth.optMeta?.phases?.length ? [...auth.optMeta.phases] : ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
+  if (!auth?.target || !auth.optMeta?.construction) {
+    return { authorized: false, phases: [], completionTarget: null, expectedResults: [] };
+  }
+  if (auth.target === 'spec_plan') {
+    return {
+      authorized: true,
+      phases: ['plan'],
+      completionTarget: 'request',
+      expectedResults: auth.optMeta?.expected_results?.length ? [...auth.optMeta.expected_results] : ['plan'],
+    };
+  }
+  const phases = auth.optMeta?.phases?.length ? [...auth.optMeta.phases] : [];
+  if (!phases.length) {
+    return { authorized: false, phases: [], completionTarget: null, expectedResults: [] };
+  }
   return {
+    authorized: true,
     phases,
     completionTarget: 'feature',
     expectedResults: auth.optMeta?.expected_results?.length ? [...auth.optMeta.expected_results] : [...phases],
@@ -260,7 +286,10 @@ export function authorizedDeliveryPlan(auth) {
 export function nextPendingPhaseForCu(projectRoot, cuFid, fRes, authorizedPhases) {
   const chain = Array.isArray(fRes?.phase_chain) ? fRes.phase_chain : [];
   if (!chain.length) return null;
-  const fullChain = [...new Set([...(Array.isArray(fRes?.reused_phases) ? fRes.reused_phases : []), ...chain])];
+  const reusedPhases = (Array.isArray(fRes?.reused_phases) ? fRes.reused_phases : [])
+    .map(r => (typeof r === 'string' ? r : r?.phase))
+    .filter(Boolean);
+  const fullChain = [...new Set([...reusedPhases, ...chain])];
   const disp = currentDisposition(projectRoot, cuFid, fullChain);
   const ev = phaseEvidence(projectRoot, cuFid, chain);
   const blocking = disp?.status === 'ok' ? (disp.completion_blocking ?? []) : [];
@@ -271,24 +300,25 @@ export function nextPendingPhaseForCu(projectRoot, cuFid, fRes, authorizedPhases
   if (ev?.status === 'ok' && ev.results) {
     for (const ph of chain) {
       const r = Array.isArray(ev.results) ? ev.results.find(x => x?.phase === ph) : ev.results?.[ph];
-      if (!r || r.verdict !== 'pass') return { phase: ph, disposition: disp, blockingItem: blocking[0] ?? null, evidence: ev };
+      if (!r || r.verdict !== 'fresh') return { phase: ph, disposition: disp, blockingItem: blocking[0] ?? null, evidence: ev };
     }
   }
-  const preferred = authorizedPhases.find(p => chain.includes(p)) ?? chain[0];
+  const preferred = (Array.isArray(authorizedPhases) ? authorizedPhases : []).find(p => chain.includes(p)) ?? chain[0];
   return { phase: preferred, disposition: disp, blockingItem: blocking[0] ?? null, evidence: ev };
 }
 
-export function frozenActionCommand(cuFid, fRes, pending) {
-  if (fRes?.scope_owner === 'run' && fRes?.run_id) {
-    return `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${fRes.run_id} --adapter <adapter> --run-mode attended --next`;
-  }
+export function frozenActionCommand(cuFid, fRes, pending, projectRoot = '.') {
   const ph = pending?.phase || fRes?.phase_chain?.[0] || 'plan';
-  const act = pending?.blockingItem?.action ?? '';
-  if (act === 'execute_verifier' || act === 'run_verifier') {
-    return `npx ts-node framework/harness/harness-runner.ts --phase ${ph} --feature ${cuFid} --execute-verifier`;
+  const st = phaseActionState(projectRoot, cuFid, ph);
+  if (fRes?.scope_owner === 'run' && fRes?.run_id) {
+    const adapter = st.adapter || '<adapter>';
+    return `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${fRes.run_id} --adapter ${adapter} --run-mode attended --next`;
   }
-  if (act === 'sync_closure' || act === 'close_phase') {
-    return `npx ts-node framework/harness/harness-runner.ts --phase ${ph} --feature ${cuFid} --sync-closure`;
+  if (st.summary_verdict === 'PASS' && st.verifier_ok && st.verifier_verdict === 'PASS') {
+    return `npx ts-node framework/harness/harness-runner.ts --sync-closure --phase ${ph} --feature ${cuFid}`;
+  }
+  if (st.summary_verdict === 'PASS' && st.has_verifier_request) {
+    return `npx ts-node framework/harness/harness-runner.ts --execute-verifier --phase ${ph} --feature ${cuFid}${st.adapter ? ` --adapter ${st.adapter}` : ''}`;
   }
   return `npx ts-node framework/harness/harness-runner.ts --phase ${ph} --feature ${cuFid}`;
 }
@@ -333,7 +363,7 @@ export function inspectS6Delivery(paths, state, curStorySha = null) {
       return {
         stage: 'S6', outcome: 'action', next: 'check:change-unit', delivery_target: target,
         owner: 'design', reason: (prog.prep_entry.reasons ?? []).join('；') || '待接受 CU 候选',
-        next_public_command: `npm run check:change-unit -- --project-root . --blueprint ${bpId} --readiness --json`,
+        next_public_command: `npx ts-node framework/harness/scripts/check-change-unit.ts --project-root . --blueprint ${bpId} --readiness --json`,
         progression: prog, evidence,
       };
     }
@@ -354,12 +384,20 @@ export function inspectS6Delivery(paths, state, curStorySha = null) {
     return {
       stage: 'S6', outcome: 'action', next: 'check:change-unit', delivery_target: target,
       owner: 'design',
-      reason: (prog.decision?.reasons ?? prog.prep_entry?.reasons ?? []).join('；') || '当前蓝图尚无已接受活动 CU，先查 check:change-unit --readiness',
-      next_public_command: `npm run check:change-unit -- --project-root . --blueprint ${bpId} --readiness --json`,
+      reason: (prog.decision?.reasons ?? prog.prep_entry?.reasons ?? []).join('；') || '当前蓝图尚无已接受活动 CU，先查 check-change-unit --readiness',
+      next_public_command: `npx ts-node framework/harness/scripts/check-change-unit.ts --project-root . --blueprint ${bpId} --readiness --json`,
       progression: prog, evidence,
     };
   }
-  const { phases: authorizedPhases, completionTarget } = authorizedDeliveryPlan(auth);
+  const plan = authorizedDeliveryPlan(auth);
+  if (!plan.authorized) {
+    return {
+      stage: 'S5', outcome: 'complete', next: 'done', delivery_target: target,
+      reason: `当前授权 ${target} 不启动下游施工`,
+      progression: prog, evidence,
+    };
+  }
+  const { phases: authorizedPhases, completionTarget, expectedResults } = plan;
   const probePhase = authorizedPhases[0] || 'plan';
   const activeRunIdByCu = new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
   const orderedUnits = [...prog.units];
@@ -373,6 +411,18 @@ export function inspectS6Delivery(paths, state, curStorySha = null) {
 
   const cuStates = [];
   let chosen = null;
+  const openableForCu = (cuFid, reqResults = []) => {
+    const candidates = [...new Set([...(Array.isArray(reqResults) ? reqResults : []), 'contracts.yaml', 'plan/plan.md', 'spec/spec.md', 'acceptance.yaml', 'feature.yaml'])];
+    const out = [];
+    for (const item of candidates) {
+      const targetName = item === 'plan' ? 'contracts.yaml' : (item === 'spec' ? 'acceptance.yaml' : item);
+      try {
+        const res = resolveFeatureArtifact(paths.root, cuFid, targetName);
+        if (res?.exists && res.relPath && !out.includes(res.relPath)) out.push(res.relPath);
+      } catch {}
+    }
+    return out;
+  };
   for (const u of orderedUnits) {
     const cuFid = u.feature_id;
     const comp = prog.completion_by_id?.[u.change_unit_id] ?? null;
@@ -382,13 +432,13 @@ export function inspectS6Delivery(paths, state, curStorySha = null) {
       const msg = (fRes?.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || fRes?.error || fRes?.status || 'readFeature 失败';
       cuEntry = { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', reason: `CU ${cuFid} 原生读取失败（${fRes?.status ?? 'invalid'}：${msg}）` };
     } else if (completionTarget === 'feature' && comp?.state === 'VALID') {
-      cuEntry = { ...cuEntry, state: 'satisfied' };
+      cuEntry = { ...cuEntry, state: 'satisfied', openable_artifacts: openableForCu(cuFid, fRes.requested_results ?? []) };
     } else if (fRes.scope === 'frozen') {
       const chain = Array.isArray(fRes.phase_chain) ? fRes.phase_chain : [];
       if (!chain.length) {
         const reused = verifyReusedScope(paths.root, cuFid, { goalRunId: fRes.run_id ?? undefined });
         if (reused.complete) {
-          cuEntry = { ...cuEntry, state: 'satisfied', reused };
+          cuEntry = { ...cuEntry, state: 'satisfied', reused, openable_artifacts: openableForCu(cuFid, reused.requested_results ?? []) };
         } else {
           cuEntry = {
             ...cuEntry,
@@ -399,19 +449,27 @@ export function inspectS6Delivery(paths, state, curStorySha = null) {
       } else {
         const pending = nextPendingPhaseForCu(paths.root, cuFid, fRes, authorizedPhases);
         const disp = pending?.disposition;
-        const dispOk = disp?.status === 'ok' && disp.completion_eligible && !(disp.completion_blocking?.length);
+        const ev = pending?.evidence;
+        const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
+          && chain.every(ph => {
+            const r = ev.results.find(x => x?.phase === ph);
+            return r && r.verdict === 'fresh';
+          }));
+        const dispOk = disp?.status === 'ok' && disp.completion_eligible && !(disp.completion_blocking?.length) && chainFresh;
         const targetPhase = pending?.phase || chain[0];
         const targetRes = targetPhase === probePhase ? fRes : readFeature(paths.root, cuFid, targetPhase);
         if (dispOk) {
-          cuEntry = { ...cuEntry, state: 'satisfied', disposition: disp };
+          cuEntry = { ...cuEntry, state: 'satisfied', disposition: disp, openable_artifacts: openableForCu(cuFid, fRes.requested_results ?? []) };
         } else if (fRes.scope_owner === 'run' || activeRunIdByCu.has(cuFid)) {
           const rid = fRes.run_id || activeRunIdByCu.get(cuFid);
+          const st = phaseActionState(paths.root, cuFid, targetPhase);
+          const adapter = st.adapter || '<adapter>';
           cuEntry = {
             ...cuEntry,
             resolved: targetRes, phase: targetPhase, disposition: disp,
             state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
             scope_owner: 'run', run_id: rid,
-            next_public_command: `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${rid} --adapter <adapter> --run-mode attended --next`,
+            next_public_command: `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${rid} --adapter ${adapter} --run-mode attended --next`,
             status_command: `npx ts-node framework/harness/scripts/goal-status.ts --feature ${cuFid} --run-id ${rid}`,
           };
         } else {
@@ -420,26 +478,53 @@ export function inspectS6Delivery(paths, state, curStorySha = null) {
             resolved: targetRes, phase: targetPhase, disposition: disp,
             state: 'action', outcome: 'action', next: 'harness-runner',
             scope_owner: fRes.scope_owner ?? 'feature',
-            next_public_command: frozenActionCommand(cuFid, targetRes ?? fRes, pending),
+            next_public_command: frozenActionCommand(cuFid, targetRes ?? fRes, pending, paths.root),
             reason: pending?.blockingItem?.detail || `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），待推进 ${targetPhase}`,
           };
         }
       }
     } else if (activeRunIdByCu.has(cuFid)) {
       const rid = activeRunIdByCu.get(cuFid);
+      const st = phaseActionState(paths.root, cuFid, probePhase);
+      const adapter = st.adapter || '<adapter>';
       cuEntry = {
         ...cuEntry,
         state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
         scope_owner: 'run', run_id: rid,
-        next_public_command: `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${rid} --adapter <adapter> --run-mode attended --next`,
+        next_public_command: `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${rid} --adapter ${adapter} --run-mode attended --next`,
         status_command: `npx ts-node framework/harness/scripts/goal-status.ts --feature ${cuFid} --run-id ${rid}`,
       };
     } else if (readyIds.has(cuFid)) {
-      cuEntry = {
-        ...cuEntry,
-        state: 'action', outcome: 'action', next: 'dispatch',
-        next_public_command: `${paths.cliCommand} dispatch --feature ${cuFid} --phase ${probePhase} --story-feature ${paths.feature}`,
-      };
+      const cand = inspectScopeCandidate(paths.root, cuFid, {
+        completionTarget,
+        expectedPhases: authorizedPhases,
+        expectedResults,
+      });
+      if (cand.exists) {
+        if (cand.matches_authorization && !(cand.unresolved?.length)) {
+          cuEntry = {
+            ...cuEntry,
+            candidate: cand,
+            state: 'action', outcome: 'action', next: 'freeze-scope',
+            scope_owner: 'feature',
+            next_public_command: `node ${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature ${cuFid} --freeze-scope`,
+            reason: `CU ${cuFid} 候选作用域已在 feature.yaml 准备就绪，待执行只读冻结（--freeze-scope）`,
+          };
+        } else {
+          cuEntry = {
+            ...cuEntry,
+            candidate: cand,
+            state: 'blocked', outcome: 'blocked', next: 'fix',
+            reason: cand.mismatch_reasons?.join('；') || `CU ${cuFid} 候选作用域未通过当前授权核验`,
+          };
+        }
+      } else {
+        cuEntry = {
+          ...cuEntry,
+          state: 'action', outcome: 'action', next: 'dispatch',
+          next_public_command: `${paths.cliCommand} dispatch --feature ${cuFid} --phase ${probePhase} --story-feature ${paths.feature}`,
+        };
+      }
     } else {
       cuEntry = {
         ...cuEntry,
@@ -452,9 +537,11 @@ export function inspectS6Delivery(paths, state, curStorySha = null) {
   }
 
   if (!chosen) {
+    const artifacts = [...new Set(cuStates.flatMap(c => c.openable_artifacts ?? []))];
     return {
       stage: 'S6', outcome: 'complete', next: 'done', delivery_target: target,
       reason: `全部 ${cuStates.length} 个活动 CU 已按授权（${target}）完成交付与验证`,
+      ...(artifacts.length ? { openable_artifacts: artifacts } : {}),
       cu_states: cuStates, progression: prog, evidence,
     };
   }
@@ -625,12 +712,9 @@ function deriveStageState(paths, state, opts = {}) {
   return inspectS6Delivery(paths, state, curStorySha, opts?._bpCache ?? null);
 }
 
-export function readStatus(projectRoot, feature, opts = {}) {
-  const paths = resolveProjectPaths(projectRoot, feature);
-  const loaded = loadStateForFeature(paths);
-  if (!loaded.ok) return loaded;
-  const d = deriveStageState(paths, loaded.state, opts);
-  return {
+function evaluateStatus(paths, state, opts = {}) {
+  const d = deriveStageState(paths, state, opts);
+  const summary = {
     ok: true, feature: paths.feature, source: paths.source, stage: d.stage, outcome: d.outcome, next: d.next, evidence: d.evidence,
     ...(d.kind === 'human_question' ? {
       kind: 'human_question', question: d.question, basis: d.basis,
@@ -656,8 +740,17 @@ export function readStatus(projectRoot, feature, opts = {}) {
     ...(d.scope_owner ? { scope_owner: d.scope_owner } : {}),
     ...(d.current_run_id ? { current_run_id: d.current_run_id } : {}),
     ...(d.next_public_command ? { next_public_command: d.next_public_command } : {}),
+    ...(d.openable_artifacts ? { openable_artifacts: d.openable_artifacts } : {}),
     ...(d.publish_state ? { publish_state: d.publish_state } : {}),
   };
+  return { derived: d, summary };
+}
+
+export function readStatus(projectRoot, feature, opts = {}) {
+  const paths = resolveProjectPaths(projectRoot, feature);
+  const loaded = loadStateForFeature(paths);
+  if (!loaded.ok) return loaded;
+  return evaluateStatus(paths, loaded.state, opts).summary;
 }
 
 const renderCard = (goal, inputs, outputs, exempt, cmd) =>
@@ -860,10 +953,13 @@ function buildS6TaskCard(paths, s) {
     : ['- 当前蓝图暂无已接受活动 CU（0 CU）'];
 
   if (s.outcome === 'complete') {
+    const artLine = Array.isArray(s.openable_artifacts) && s.openable_artifacts.length
+      ? [`可直接打开查看的交付产物：${s.openable_artifacts.join('、')}`]
+      : ['所有活动 CU 已满足原生授权范围与完成条件，可核对各自归档产出。'];
     return renderCard(
       `S6（${target}），${s.reason || `${id} 全部已授权施工单位已交付完成`}`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...cuLines],
-      ['所有活动 CU 已满足原生授权范围与完成条件，可核对各自归档产出。'],
+      artLine,
       '未授权的后继阶段不启动。',
       `${cli} status --feature ${id} --json`,
     );
@@ -881,9 +977,9 @@ function buildS6TaskCard(paths, s) {
     return renderCard(
       `S6（${target}），${s.reason || `为 ${id} 核对设计交接与活动 CU 准备状态`}`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...cuLines],
-      ['按原生 `check:change-unit` 完成准备门与候选接收；若属合法无 CU 交接止于本门。'],
+      ['按原生 `check-change-unit.ts` 完成准备门与候选接收；若属合法无 CU 交接止于本门。'],
       'design_handoff 止于设计交接，禁止进入阶段创作或编码。',
-      s.next_public_command || `npm run check:change-unit -- --project-root . --blueprint ${id} --readiness --json`,
+      s.next_public_command || `npx ts-node framework/harness/scripts/check-change-unit.ts --project-root . --blueprint ${id} --readiness --json`,
     );
   }
   const cur = s.current_cu_state ?? null;
@@ -905,7 +1001,9 @@ function buildS6TaskCard(paths, s) {
     ? [`CU \`${cuFid}\` 已有活跃 run（run_id=${s.current_run_id}）；沿原生 \`goal-mode-entry.ts --next\` 继续当前 run，禁止跳回 Story 状态。`]
     : fRes?.scope === 'frozen'
       ? [`CU \`${cuFid}\` 已冻结（owner=${fRes.scope_owner ?? 'feature'}，phase_chain=${JSON.stringify(fRes.phase_chain ?? [])}，requested_results=${JSON.stringify(fRes.requested_results ?? [])}）；沿当前原生 \`harness-runner.ts\` 执行 \`${curPhase}\` 后按 \`--execute-verifier\` / \`--sync-closure\` 闭环，该 CU 交齐后再推进下一 CU。`]
-      : [`先运行 \`${cli} dispatch --feature ${cuFid} --phase ${curPhase} --story-feature ${id}\` 制备短请求与阶段义务卡，再按返回的有效 \`next_public_command\`（\`framework/harness/scripts/goal-mode-entry.ts --prepare-scope\`）准备与执行，不得手改 state 或回退全文 AR/story.md。`];
+      : s.next === 'freeze-scope'
+        ? [`CU \`${cuFid}\` 候选作用域已准备就绪（\`feature.yaml\`）；执行下面的只读冻结命令（\`--freeze-scope\`）后进入当前阶段推进，禁止重复 \`--prepare-scope\`。`]
+        : [`先运行 \`${cli} dispatch --feature ${cuFid} --phase ${curPhase} --story-feature ${id}\` 制备短请求与阶段义务卡，再按返回的有效 \`next_public_command\`（\`framework/harness/scripts/goal-mode-entry.ts --prepare-scope\`）准备与执行，不得手改 state 或回退全文 AR/story.md。`];
   return renderCard(
     goalDesc,
     inputs,
@@ -927,16 +1025,18 @@ export function driveNext(projectRoot, feature, opts = {}) {
   const loaded = loadStateForFeature(paths);
   if (!loaded.ok) return loaded;
   let initialized = false;
+  let curState = loaded.state;
   if (!loaded.exists) {
     fs.mkdirSync(paths.inboxDir, { recursive: true });
     fs.mkdirSync(paths.srcDir, { recursive: true });
     if (!fs.existsSync(paths.inboxReadmePath) && fs.existsSync(INBOX_README_TEMPLATE)) fs.copyFileSync(INBOX_README_TEMPLATE, paths.inboxReadmePath);
-    atomicWriteJson(paths.statePath, { schema: 1, feature: paths.feature });
+    curState = { schema: 1, feature: paths.feature };
+    atomicWriteJson(paths.statePath, curState);
     initialized = true;
   }
   const bpCache = { designRead: null, bpDoc: null };
-  const status = readStatus(paths.root, paths.feature, { ...opts, _bpCache: bpCache });
-  return status.ok ? { ...status, initialized, card: buildTaskCard(paths, status, bpCache) } : status;
+  const evaluated = evaluateStatus(paths, curState, { ...opts, _bpCache: bpCache });
+  return { ...evaluated.summary, initialized, card: buildTaskCard(paths, evaluated.derived, bpCache) };
 }
 
 export class CommandFailure extends Error {}

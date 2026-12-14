@@ -107,6 +107,8 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
     st.delivery = {
       target: choice,
       decision: choice,
+      basis,
+      story_sha256: st.story?.story_sha256 ?? null,
       phases: optObj?.phases ?? [],
       expected_results: optObj?.expected_results ?? [],
       decided_at: nowIso(),
