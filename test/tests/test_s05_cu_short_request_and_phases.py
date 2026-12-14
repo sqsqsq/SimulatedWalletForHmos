@@ -508,15 +508,17 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             empty_check = _node(
                 root,
                 "import * as fs from 'node:fs'; import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
-                "const [root, bpId, cu1, cu2] = process.argv.slice(1);"
+                "const [root, bpId, cu2] = process.argv.slice(1);"
                 "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
                 "const n = fa.loadNative(root);"
                 "const { recomputeManifestAggregate, loadPhaseEvidenceManifest } = n.module('scripts/utils/phase-evidence-manifest.ts');"
-                "const mkEmpty = (cuFid, slug, reqResults) => {"
-                "  const p = path.join(root, 'doc/features', bpId, slug, 'execution-scope.json');"
-                "  const rec = JSON.parse(fs.readFileSync(p, 'utf8'));"
-                "  const man = loadPhaseEvidenceManifest(root, cuFid, 'plan');"
-                "  const agg = recomputeManifestAggregate(man.manifest);"
+                "const p = path.join(root, 'doc/features', bpId, 'other-unit', 'execution-scope.json');"
+                "const orig = fs.readFileSync(p, 'utf8');"
+                "const man = loadPhaseEvidenceManifest(root, cu2, 'plan');"
+                "const agg = recomputeManifestAggregate(man.manifest);"
+                "const mkEmpty = (reqResults) => {"
+                "  const rec = JSON.parse(orig);"
+                "  rec.revisions = [];"
                 "  rec.execution_scope.phase_chain = [];"
                 "  rec.execution_scope.requested_results = reqResults;"
                 "  for (const ob of rec.execution_scope.obligations) {"
@@ -526,12 +528,17 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 "  }"
                 "  fs.writeFileSync(p, JSON.stringify(rec, null, 2));"
                 "};"
-                "mkEmpty(cu1, 'balance-refresh', ['plan.md']);"
-                "const badRes = fa.verifyReusedScope(root, cu1);"
-                "mkEmpty(cu2, 'other-unit', ['plan']);"
-                "const okRes = fa.verifyReusedScope(root, cu2);"
+                "let badRes, okRes;"
+                "try {"
+                "  mkEmpty(['plan.md']);"
+                "  badRes = fa.verifyReusedScope(root, cu2);"
+                "  mkEmpty(['plan']);"
+                "  okRes = fa.verifyReusedScope(root, cu2);"
+                "} finally {"
+                "  fs.writeFileSync(p, orig);"
+                "}"
                 "process.stdout.write(JSON.stringify({ bad: badRes, ok: okRes }));",
-                str(root), BLUEPRINT, CU, cu2,
+                str(root), BLUEPRINT, cu2,
             )
             self.assertEqual(0, empty_check.returncode, empty_check.stderr)
             empty_doc = json.loads(empty_check.stdout)

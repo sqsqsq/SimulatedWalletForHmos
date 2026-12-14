@@ -142,7 +142,6 @@ export function prepareDeliveryGate(projectRoot, feature, { explicitDir = null }
   const paths = resolveProjectPaths(projectRoot, feature);
   const featureDir = explicitDir ? path.resolve(explicitDir) : paths.featureRoot;
   const st = loadStateSafe(projectRoot, feature, featureDir);
-  if (st.delivery?.target) return { ok: true, pending: false, delivery: st.delivery };
   const options = loadDeliveryOptions(paths.source).map(o => ({
     key: o.key,
     label: o.display,
@@ -156,6 +155,13 @@ export function prepareDeliveryGate(projectRoot, feature, { explicitDir = null }
     story_sha256: st.story?.story_sha256 ?? null,
     option_ids: options.map(o => o.key),
   }));
+  const curStorySha = st.story?.story_sha256 ?? null;
+  const deliveryCurrent = Boolean(
+    st.delivery?.target
+    && (!curStorySha || st.delivery.story_sha256 === curStorySha)
+    && (!st.delivery.basis || st.delivery.basis === basis),
+  );
+  if (deliveryCurrent) return { ok: true, pending: false, delivery: st.delivery };
   if (st.pending_question?.id === 'delivery-target' && st.pending_question.basis === basis) {
     return { ok: true, pending: true, question: st.pending_question, basis };
   }
@@ -387,15 +393,17 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
   }
   const metaNotes = mat?.notes && typeof mat.notes === 'object' ? mat.notes : {};
   for (const f of reqFiles) {
+    if (f.role !== 'image') continue;
     const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
-    if (f.role === 'image') {
-      const relInsideFeat = f.path.startsWith(`${featRel}/`) ? f.path.slice(featRel.length + 1) : f.path;
-      const cited = isImageCited(f.path, relInsideFeat);
-      const isUnused = Boolean(metaNotes[rawHex]?.unused);
-      if (isUnused && !cited) continue;
-      addRef(cited ? `设计采用图（${f.source_id ?? 'image'}@v${f.version ?? 1}）` : `可查附图/参考图（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, rawHex);
-      continue;
-    }
+    const relInsideFeat = f.path.startsWith(`${featRel}/`) ? f.path.slice(featRel.length + 1) : f.path;
+    const cited = isImageCited(f.path, relInsideFeat);
+    const isUnused = Boolean(metaNotes[rawHex]?.unused);
+    if (isUnused && !cited) continue;
+    addRef(cited ? `设计采用图（${f.source_id ?? 'image'}@v${f.version ?? 1}）` : `可查附图/参考图（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, rawHex);
+  }
+  for (const f of reqFiles) {
+    if (f.role === 'image') continue;
+    const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
     const roleLabel = f.kind === 'draft'
       ? `已采用聚合阅读稿（${f.source_id}@v${f.version}）`
       : f.role === 'original'

@@ -930,7 +930,10 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(old_task_sha, _sha256_bytes(old_task_path.read_bytes()), "旧待收任务原件必须完整保留")
 
         # R3/R4：修改 AR/story.md 重登后，原 delivery-target（spec_plan）自动失效回退 S5；选 pause 止于暂停且 dispatch 拒入施工
-        self.assertEqual(0, self._receive_story_review(fid, p_new_sr, invocation="inv-f4-sr-recheck")[0])
+        self.assertEqual(0, self._receive_story_review(
+            fid, p_new_sr, invocation="inv-f4-sr-recheck",
+            extra_body="- 已逐项核销前报：保护用户资金与限额安全正文已更新，前报无遗留问题。",
+        )[0])
         send_fig(fig1, "inv-f4-fig1-recheck")
         send_fig(fig2, "inv-f4-fig2-recheck")
         self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
