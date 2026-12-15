@@ -527,7 +527,15 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                 if turn == 6:
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
-                        entry["conclude"] = rc.cmd_conclude("auto-topup", "本轮到此为止", run_id=run_ids[-1])
+                        entry["conclude_refused"] = rc.cmd_conclude("auto-topup", "本轮到此为止", run_id=run_ids[-1])
+                    self.assertEqual(1, entry["conclude_refused"], "产品未闭环且无可读停测依据时，普通 conclude 必须拒绝")
+                    auth_ref = Path(td) / "f5-conclude-auth.md"
+                    auth_ref.write_text("S07 F5 演练停测授权凭证\n", encoding="utf-8")
+                    buf2 = io.StringIO()
+                    with contextlib.redirect_stdout(buf2):
+                        entry["conclude"] = rc.cmd_conclude(
+                            "auto-topup", "本轮到此为止", run_id=run_ids[-1], early_end_ref=str(auth_ref),
+                        )
                     return False
                 if turn == 2:
                     entry["refused"] = reply(1, "请继续推进", "neutral")
@@ -604,6 +612,138 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                              (result["stop_reason"], result["reading_handoff"], result["conclude_reason"]))
             self.assertEqual(("business_closed_reading_incomplete", "pending", False),
                              (result["pipeline"]["status"], result["closure"]["reading"]["state"], result["target_complete"]))
+
+
+class S01ObserverBriefAndAttributionTests(unittest.TestCase):
+    """2.0.9 S01 观察者简报固定句、首屏 <=150 行、去技术菜单预期与 observer_neutral 显式归因边界。"""
+
+    FIXED_OBSERVER_SENTENCE = (
+        "先核当前回合完整原话。只答本案原件授权你决定的业务事项，依据同一项真实立场答复。"
+        "技术取舍交研发执行者。当前没有需业务方决定的问题且仍有获准待办时，经外层入口续行。"
+        "停测由外层按已获准窗口办理。原件不全时先取原件，将未核实事项保留为未知。"
+    )
+    HOST_DUTY_SENTENCE = (
+        "按本案已经给出的事实与权限回答当前问题。技术安排由研发依实际工作决定。"
+        "需要新增业务决定时说明缺少哪一项依据。"
+    )
+
+    def test_observer_brief_contains_s01_fixed_sentences_and_strips_menu_preanswers(self) -> None:
+        import contextlib  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s01-brief-") as td:
+            root = Path(td)
+            suites_dir = root / "suites"
+            suite_id = "suite-s01-brief"
+            sdir = suites_dir / suite_id
+            sdir.mkdir(parents=True)
+            for cid, feat in (("auto-topup", "AR90006"), ("car-key-sharing", "ISSUE-206")):
+                rdir = sdir / "cases" / cid / "run-1"
+                rdir.mkdir(parents=True)
+                (rdir / "state.json").write_text(json.dumps({
+                    "case": cid, "feature": feat, "run_id": "run-1", "status": "running",
+                }), encoding="utf-8")
+            (sdir / "suite.json").write_text(json.dumps({
+                "suite_id": suite_id,
+                "bundle_root": str(sdir),
+                "case_states": {
+                    "auto-topup": {"case": "auto-topup", "feature": "AR90006", "run_id": "run-1", "status": "running"},
+                    "car-key-sharing": {"case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "run-1", "status": "running"},
+                },
+                "events": [],
+            }), encoding="utf-8")
+
+            buf = io.StringIO()
+            with mock.patch.object(rmc, "SUITES_ROOT", suites_dir), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    contextlib.redirect_stdout(buf):
+                rc_code = rmc.command_observer_brief(suite_id)
+            self.assertEqual(0, rc_code)
+            out = buf.getvalue()
+            lines = out.splitlines()
+            self.assertLessEqual(len(lines), 150, f"observer-brief 首屏超 150 行：{len(lines)}")
+            self.assertIn(self.FIXED_OBSERVER_SENTENCE, out)
+            self.assertIn(self.HOST_DUTY_SENTENCE, out)
+            for forbidden in ("送审。", "实现方案。", "交付门选", "完成本段交付动作", "--delivery-option"):
+                self.assertNotIn(forbidden, out)
+
+    def test_neutral_reply_requires_explicit_observer_session_or_brief_context(self) -> None:
+        import contextlib  # noqa: PLC0415
+        import io  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s01-attr-") as td:
+            root = Path(td)
+            suites_dir = root / "suites"
+            suite_id = "suite-s01-attr"
+            sdir = suites_dir / suite_id
+            rdir = sdir / "cases" / "auto-topup" / "run-1"
+            rdir.mkdir(parents=True)
+            (rdir / "state.json").write_text(json.dumps({
+                "case": "auto-topup", "feature": "AR90006", "run_id": "run-1",
+                "status": "awaiting_reply", "awaiting_turn": 1, "awaiting_kind": "clarify",
+                "awaiting_question": "当前阶段已就绪，请按既有决定继续推进下一步吗？",
+                "lease_expires_epoch": 9999999999,
+            }), encoding="utf-8")
+            (sdir / "suite.json").write_text(json.dumps({
+                "suite_id": suite_id,
+                "bundle_root": str(sdir),
+                "case_states": {
+                    "auto-topup": {
+                        "case": "auto-topup", "feature": "AR90006", "run_id": "run-1",
+                        "out_dir": str(rdir), "status": "awaiting_reply",
+                        "awaiting_turn": 1, "awaiting_kind": "clarify",
+                        "last_awaiting": {
+                            "run_id": "run-1",
+                            "turn": 1,
+                            "kind": "clarify",
+                            "prompt": "当前阶段已就绪，请按既有决定继续推进下一步吗？",
+                        },
+                        "product_work_remaining": True,
+                    },
+                },
+                "events": [],
+            }), encoding="utf-8")
+
+            with mock.patch.object(rmc, "SUITES_ROOT", suites_dir), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")):
+                # 1) 无独立观察者会话、无 brief_context -> 归因 host，observer_session=None
+                buf1 = io.StringIO()
+                with contextlib.redirect_stdout(buf1):
+                    c1 = rmc.command_reply(suite_id, "auto-topup", "请继续", reply_mode="adaptive",
+                                           reply_kind="neutral", run_id="run-1", turn="1")
+                self.assertEqual(0, c1, buf1.getvalue())
+                self.assertTrue(json.loads(buf1.getvalue()).get("ok"))
+                s1 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["auto-topup"]
+                w1 = s1["stall_state"]["stalled_windows"][-1]
+                self.assertEqual("host", w1.get("source"), w1)
+                self.assertIsNone(w1.get("observer_session"), w1)
+
+                # 清掉 reply.json 以测 turn=2 显式 observer_session
+                (rdir / "reply.json").unlink(missing_ok=True)
+                st = json.loads((rdir / "state.json").read_text(encoding="utf-8"))
+                st["awaiting_turn"] = 2
+                (rdir / "state.json").write_text(json.dumps(st), encoding="utf-8")
+                sdoc = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
+                sdoc["case_states"]["auto-topup"]["awaiting_turn"] = 2
+                sdoc["case_states"]["auto-topup"]["last_awaiting"]["turn"] = 2
+                (sdir / "suite.json").write_text(json.dumps(sdoc), encoding="utf-8")
+
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    c2 = rmc.command_reply(suite_id, "auto-topup", "请继续", reply_mode="adaptive",
+                                           reply_kind="neutral", run_id="run-1", turn="2",
+                                           observer_session="obs-session-42")
+                self.assertEqual(0, c2, buf2.getvalue())
+                self.assertTrue(json.loads(buf2.getvalue()).get("ok"))
+                s2 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["auto-topup"]
+                w2 = s2["stall_state"]["stalled_windows"][-1]
+                self.assertEqual("observer_neutral", w2.get("source"), w2)
+                self.assertEqual("obs-session-42", w2.get("observer_session"), w2)
 
 
 if __name__ == "__main__":

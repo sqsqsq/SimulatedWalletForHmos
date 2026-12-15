@@ -608,19 +608,19 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertIsNotNone(rc._initial_checkpoint_isolation_error(run_dir / "checkpoints", source_run_id="run-seg", suite_record=bad_rec))
 
     def test_s22_command_reply_delivery_decision_cli_reentry_and_closure_views(self) -> None:
-        """S22：真实 host reply CLI → 真实 case runner 子进程——授权只落到宿主指明的那一问，重入不重发、不覆盖；
-        单稿、双稿、typed-only、授权未定与后续提问各按本身合同工作；真实观察者读回授权范围，不拿模拟 PASS 当当前签名。"""
+        """S01/S22：真实 host reply CLI → 真实 case runner 子进程——已退场的交付菜单选项参数在 CLI 拒绝；
+        真实业务立场回复落到指明的那一问且重入不重发/不覆盖、分段隔离；
+        中性观察读产品 story-cli status --json / publish_state / product_work_remaining；
+        strict observation_stop（必须静止+同窗checkpoint+target_closed+可读授权）vs 正常 conclude（须无剩余待办）vs early-end；
+        系统类 update_inputs 前置条件拦截 story:local、放行已送审且远端一致，纯本地 update_inputs 免远端归档；
+        三视图（closure_facts / control_payload / summary）与 gate_phase_ready('archived') 与 6+ 件签名防漏检。"""
+        import hashlib  # noqa: PLC0415
         import io  # noqa: PLC0415
-        import shutil  # noqa: PLC0415
         import subprocess  # noqa: PLC0415
         import time  # noqa: PLC0415
         import run_case as rc  # noqa: PLC0415
 
-        from ext_workspace import DEV_EXT  # noqa: PLC0415
-
-        gate_prompt = "交付门通过，请选择后续目标：送审 / 完整设计交接 / 实现方案 / 完整实现 / 暂不推进"
-        contract = DEV_EXT / "base/skills/story/contracts/story-chapters.json"
-        self.assertTrue(contract.is_file(), "开发源 extensions/devops 没有交付选项合同")
+        gate_prompt = "请确认自动扣款策略与单笔限额。"
         with tempfile.TemporaryDirectory(prefix="s22-cli-") as td:
             root = Path(td)
             out_root = root / "out"
@@ -636,16 +636,15 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             for case_id, info in cases.items():
                 feature = info["feature"]
                 ws = root / "wsroot" / case_id
-                contract_dir = ws / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "contracts"
-                contract_dir.mkdir(parents=True)
-                shutil.copy2(contract, contract_dir / "story-chapters.json")
-                (ws / "doc" / "features" / feature).mkdir(parents=True)
+                (ws / "doc" / "features" / feature / "AR" / "story-src").mkdir(parents=True)
+                (ws / "doc" / "features" / feature / "AR" / "story.md").write_text(f"# {feature}\n", encoding="utf-8")
+                (ws / "doc" / "features" / feature / "AR" / "story-src" / "source-index.json").write_text(
+                    json.dumps({"schema_version": "1.0", "sources": []}), encoding="utf-8")
                 run_dir = bundle / "cases" / case_id / info["run_id"]
                 with mock.patch.dict(os.environ, {
                         rc.run_layout.RUN_BUNDLE_ENV: str(bundle),
                         rc.run_layout.BUNDLE_ALLOWED_ROOT_ENV: str(out_root),
                         rc.run_layout.RUN_CONTROL_ENV: str(controls)}):
-                    # 真实子进程按 active/latest 指针解析 run（不是按 --run-id），指针由正式布局入口写
                     self.assertEqual(run_dir, rc.run_layout.create_run(rc.OUT_ROOT, case_id, info["run_id"])[0])
                 (run_dir / "cli-runtime" / "cr-1").mkdir(parents=True)
                 (run_dir / "cli-runtime" / "cr-1" / "request.json").write_text(
@@ -656,11 +655,11 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 (run_dir / "events.jsonl").write_text(
                     json.dumps({"seq": 1, "type": "text", "timestamp": "2026-12-11T10:00:00Z",
                                 "content": "gate"}) + "\n", encoding="utf-8")
-                (run_dir / "live.jsonl").write_text("", encoding="utf-8")
+                (run_dir / "live.jsonl").write_text('{"event":"run_start"}\n', encoding="utf-8")
                 (run_dir / "runlog.md").write_text("# log\n", encoding="utf-8")
                 (run_dir / "state.json").write_text(json.dumps({
                     "case": case_id, "run_id": info["run_id"], "status": run_multi_case.WAITING_STATUS,
-                    "awaiting_turn": info["turn"], "awaiting_kind": "story_gate", "checkpoint_stage": "initial",
+                    "awaiting_turn": info["turn"], "awaiting_kind": "clarify", "checkpoint_stage": "initial",
                     "awaiting_prompt": gate_prompt, "awaiting_prompt_complete": True,
                     "workspace": str(ws), "lease_expires_epoch": time.time() + 3600,
                 }, ensure_ascii=False), encoding="utf-8")
@@ -668,7 +667,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     "case": case_id, "feature": feature, "run_id": info["run_id"],
                     "status": run_multi_case.WAITING_STATUS, "workspace": str(ws), "out_dir": str(run_dir),
                     "after_initial": "update" if case_id == auto else None,
-                    "end_at": "phase:plan", "effective_end_at": "phase:plan",
+                    "end_at": "story:local" if case_id == auto else "phase:plan",
+                    "effective_end_at": "story:local" if case_id == auto else "phase:plan",
                     "supplements": [], "interaction_script": [], "answered_steps": [],
                 }
             run_multi_case.save_suite(bundle / "suite.json", suite)
@@ -678,6 +678,15 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             run_car = bundle / "cases" / car / cases[car]["run_id"]
             reply_auto = run_auto / "reply.json"
 
+            # 0) 已删除旧交付菜单辅助函数与参数（不再替宿主拼选项）
+            for removed_attr in (
+                "_installed_delivery_options", "_prompt_menu_mismatch",
+                "_resolve_delivery_selection", "_evaluate_authorized_outcome", "_submit_outcome",
+            ):
+                self.assertFalse(hasattr(end_target, removed_attr), f"应已删除 {removed_attr}")
+            for removed_rmc in ("_validate_and_build_delivery_decision", "_normalized_wanted_decision"):
+                self.assertFalse(hasattr(run_multi_case, removed_rmc), f"应已删除 {removed_rmc}")
+
             real_run = subprocess.run
             child_calls: list[dict] = []
 
@@ -685,8 +694,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 child_calls.append({"cmd": [str(part) for part in cmd], "cwd": kwargs.get("cwd")})
                 return real_run(cmd, *args, **kwargs)
 
-            def _cli(*args: str) -> tuple[int, str]:
-                with mock.patch.object(sys, "argv", ["run_multi_case.py", "reply", *args]), \
+            def _cli(subcmd: str, *args: str) -> tuple[int, str]:
+                with mock.patch.object(sys, "argv", ["run_multi_case.py", subcmd, *args]), \
                         mock.patch("sys.stdout", new_callable=io.StringIO) as out:
                     code = run_multi_case.main()
                 return code, out.getvalue()
@@ -705,8 +714,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                         state={"case": case_id, "run_id": cases[case_id]["run_id"], "checkpoint_stage": segment},
                         case_id=case_id)
 
-            def _auto(*extra: str, turn: str = "3", text: str = "我只要 Spec 正文") -> tuple[int, str]:
-                return _cli("--suite-id", suite_id, "--case", auto, "--run-id", cases[auto]["run_id"],
+            def _auto(*extra: str, turn: str = "3", text: str = "单笔限额 300 元") -> tuple[int, str]:
+                return _cli("reply", "--suite-id", suite_id, "--case", auto, "--run-id", cases[auto]["run_id"],
                             "--turn", turn, "--text", text, *extra)
 
             with mock.patch.dict(os.environ, {
@@ -716,234 +725,312 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     mock.patch.object(run_multi_case, "OUT_ROOT", out_root), \
                     mock.patch.object(run_multi_case, "SUITES_ROOT", out_root), \
                     mock.patch.object(run_multi_case.subprocess, "run", side_effect=_spy):
-                # 1) 非法裁定参数与已退场的 --delivery-phases/--delivery-results：在 CLI 入口直接拒绝，不启动子进程
+                # 1) 已退场的 --delivery-* 参数必须在 CLI 入口直接拒绝，零子进程
                 before = len(child_calls)
-                for extra in (
-                    ("--delivery-status", "undetermined"),
-                    ("--delivery-status", "determined", "--delivery-option", "not_in_contract"),
-                ):
-                    code, out = _auto(*extra)
-                    self.assertEqual(1, code, out)
-                    self.assertFalse(json.loads(out)["ok"])
                 for obsolete in (
-                    ("--delivery-status", "determined", "--delivery-option", "spec_plan", "--delivery-phases", "spec"),
-                    ("--delivery-status", "determined", "--delivery-option", "spec_plan", "--delivery-results", "spec.md"),
+                    ("--delivery-status", "determined", "--delivery-option", "spec_plan"),
+                    ("--delivery-status", "undetermined", "--delivery-reason", "pending"),
+                    ("--delivery-phases", "spec"),
+                    ("--delivery-results", "spec.md"),
                 ):
                     with self.assertRaises(SystemExit) as cm:
                         _auto(*obsolete)
                     self.assertNotEqual(0, cm.exception.code)
-                self.assertEqual(before, len(child_calls), "参数不合法或已退参数时不得启动子进程")
+                self.assertEqual(before, len(child_calls), "已退参数时不得启动子进程")
                 self.assertFalse(reply_auto.exists())
 
-                # 2) 实现方案（spec_plan）：阶段/产物完全取合同（["plan"] / []），不得自填覆盖
-                code, out = _auto("--delivery-status", "determined", "--delivery-option", "spec_plan",
-                                  text="实现方案。")
+                # 2) 真实业务回复：启动真实 run_case 子进程、落盘并记入 suite
+                code, out = _auto(text="按周期自动扣款，单笔限额 300 元")
                 self.assertEqual(0, code, out)
                 self.assertEqual(before + 1, len(child_calls))
                 self.assertIn("reply", child_calls[-1]["cmd"])
                 self.assertEqual(str(ws_auto.resolve()), child_calls[-1]["cwd"])
-                self.assertEqual("实现方案。",
+                self.assertEqual("按周期自动扣款，单笔限额 300 元",
                                  json.loads(reply_auto.read_text(encoding="utf-8"))["text"])
 
-                # 3) 重入：同内容同裁定只读返回旧结果、不重发；不同选项或去掉标注都拒绝，不覆盖
+                # 3) 重入：同内容同轮次只读返回 already_sent=True，不重发；不同文本拒绝，不覆盖
                 reply_bytes = reply_auto.read_bytes()
                 before = len(child_calls)
-                code, out = _auto("--delivery-status", "determined", "--delivery-option", "spec_plan",
-                                  text="实现方案。")
+                code, out = _auto(text="按周期自动扣款，单笔限额 300 元")
                 self.assertEqual(0, code, out)
                 self.assertTrue(json.loads(out)["already_sent"])
-                for extra in (("--delivery-status", "determined", "--delivery-option", "full_impl"), ()):
-                    code, out = _auto(*extra, text="实现方案。")
-                    self.assertEqual(1, code, out)
-                    self.assertIn("不覆盖", out)
-                self.assertEqual(before, len(child_calls), "重入与改判都不得重发")
+                code_diff, out_diff = _auto(text="改为单笔限额 500 元")
+                self.assertEqual(1, code_diff, out_diff)
+                self.assertIn("不覆盖", out_diff)
+                self.assertEqual(before, len(child_calls), "重入与改答都不得重发")
                 self.assertEqual(reply_bytes, reply_auto.read_bytes())
 
-                # 4) 后续提问：第二个 gate 照常可答，普通回复不覆盖此前已确立的裁定
-                _set_state(run_auto, awaiting_turn=4, awaiting_kind="question",
-                           awaiting_prompt="是否直接修改共享组件代码？")
-                code, out = _auto(turn="4", text="需要改共享代码时只写方案")
+                # 4) 后续提问与 update 段隔离：无 host_delivery_decision 字段
+                _set_state(run_auto, awaiting_turn=4, awaiting_kind="clarify",
+                           awaiting_prompt="扣款失败后是否立即通知用户？")
+                code, out = _auto(turn="4", text="扣款失败后短信与站内信同时提醒")
                 self.assertEqual(0, code, out)
-                suite_now = run_multi_case.load_suite(suite_id)[1]
-                ev = run_multi_case.segment_user_choice_evidence(suite_now, auto, run_id=cases[auto]["run_id"], segment="initial")
-                hdd = ev["host_delivery_decision"]
-                self.assertEqual(("determined", "spec_plan", ["plan"], [], "3", "实现方案。", gate_prompt),
-                                 (hdd["status"], hdd["option_id"], hdd["phases"], hdd["expected_results"],
-                                  str(hdd["turn"]), hdd["text"], hdd["prompt"]))
-                self.assertEqual([3, 4], [int(row["turn"]) for row in ev["replies"]])
-                self.assertEqual([f"/story init {cases[auto]['feature']}"],
-                                 [row["text"] for row in ev["initial_requests"]])
-                self.assertEqual("ok", ev["evidence_status"])
-
-                # 5) 真实观察者与产品 state.json delivery-target 对齐：
-                #    只有宿主标注、产品 state 尚未登记时不把 host_delivery_decision 当已确认授权（undetermined）；
-                #    写入产品 state.json 同选择后优先取 product_state；一旦与宿主标注冲突，判定来源不一致（undetermined）
-                closure_host_only = _closure(auto, ws_auto, run_auto)
-                self.assertFalse(closure_host_only["target_closed"])
-                self.assertTrue(closure_host_only.get("scope_undetermined"), closure_host_only)
-                self.assertEqual("undetermined", closure_host_only["authorized_outcome"]["status"])
-                self.assertEqual("host_delivery_decision", closure_host_only["delivery_selection"]["source"])
-                self.assertIn("尚未收到并登记交付选择", closure_host_only["delivery_selection"]["reason"])
-                self.assertFalse(closure_host_only["delivery"]["ok"])
-
-                auto_state_path = ws_auto / "doc" / "features" / cases[auto]["feature"] / "AR" / "story-src" / "state.json"
-                auto_state_path.parent.mkdir(parents=True, exist_ok=True)
-                auto_feat = cases[auto]["feature"]
-                auto_story_sha = "sha256:" + hashlib.sha256(b"auto-story-v1").hexdigest()
-                auto_basis = hashlib.sha256(json.dumps({
-                    "feature": auto_feat,
-                    "source": "system",
-                    "story_sha256": auto_story_sha,
-                    "option_ids": [o["id"] for o in end_target._installed_delivery_options(ws_auto)],
-                }, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
-                auto_state_path.write_text(json.dumps({
-                    "schema": 1,
-                    "story": {"story_sha256": auto_story_sha},
-                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "spec_plan", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
-                    "delivery": {"target": "spec_plan", "decision": "spec_plan", "basis": auto_basis, "story_sha256": auto_story_sha, "phases": ["plan"], "expected_results": []},
-                }, ensure_ascii=False), encoding="utf-8")
-                closure_prod = _closure(auto, ws_auto, run_auto)
-                self.assertEqual("product_state", closure_prod["delivery_selection"]["source"])
-                self.assertEqual("spec_plan", closure_prod["delivery_selection"]["option_id"])
-                self.assertEqual(("pending", ["plan"], []),
-                                 (closure_prod["authorized_outcome"]["status"],
-                                  closure_prod["authorized_outcome"]["phases"],
-                                  closure_prod["authorized_outcome"]["expected_results"]))
-
-                # Story 重登记更新 story_sha256 后，旧 basis/delivery-target 失效并判定为 undetermined（不复用旧 st.delivery）
-                auto_state_path.write_text(json.dumps({
-                    "schema": 1,
-                    "story": {"story_sha256": "sha256:" + hashlib.sha256(b"auto-story-v2").hexdigest()},
-                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "spec_plan", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
-                    "delivery": {"target": "spec_plan", "decision": "spec_plan", "basis": auto_basis, "story_sha256": auto_story_sha, "phases": ["plan"], "expected_results": []},
-                }, ensure_ascii=False), encoding="utf-8")
-                sel_stale = end_target._resolve_delivery_selection(ws_auto, "doc/features", auto_feat, None)
-                self.assertEqual("undetermined", sel_stale["status"], sel_stale)
-
-                # 独立授权归档/恢复只写 publish_state，不覆盖 answers['delivery-target']（pause -> submit/restore 仍保 pause）
-                auto_state_path.write_text(json.dumps({
-                    "schema": 1,
-                    "story": {"story_sha256": auto_story_sha},
-                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "pause", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
-                    "publish_state": {"status": "restored", "restored_archive_id": "arch-1"},
-                }, ensure_ascii=False), encoding="utf-8")
-                sel_pause = end_target._resolve_delivery_selection(ws_auto, "doc/features", auto_feat, None)
-                self.assertEqual(("determined", "pause", "product_state"),
-                                 (sel_pause["status"], sel_pause["option_id"], sel_pause["source"]), sel_pause)
-
-                # 产品登记 pause 与宿主标注 spec_plan 冲突 -> 来源不一致
-                auto_state_path.write_text(json.dumps({
-                    "schema": 1,
-                    "story": {"story_sha256": auto_story_sha},
-                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "pause", "options": ["pause", "spec_plan"]}],
-                    "delivery": {"target": "pause", "decision": "pause", "basis": auto_basis, "story_sha256": auto_story_sha, "phases": [], "expected_results": []},
-                }, ensure_ascii=False), encoding="utf-8")
-                closure_conflict = _closure(auto, ws_auto, run_auto)
-                self.assertTrue(closure_conflict.get("scope_undetermined"))
-                self.assertEqual("undetermined", closure_conflict["authorized_outcome"]["status"])
-                self.assertIn("来源不一致", closure_conflict["delivery_selection"]["reason"])
-                auto_state_path.unlink()
-
-                # 6) 完整实现（full_impl）：在新的交付门上选择完整实现并写入产品登记，观察者按合同取全 6 阶段
-                _set_state(run_auto, awaiting_turn=5, awaiting_kind="story_gate", awaiting_prompt=gate_prompt)
-                code, out = _auto("--delivery-status", "determined", "--delivery-option", "full_impl",
-                                  turn="5", text="完整实现")
-                self.assertEqual(0, code, out)
-                auto_state_path.write_text(json.dumps({
-                    "schema": 1,
-                    "story": {"story_sha256": auto_story_sha},
-                    "answers": [{"id": "delivery-target", "basis": auto_basis, "choice": "full_impl", "options": ["submit", "design_handoff", "spec_plan", "full_impl", "pause"]}],
-                    "delivery": {"target": "full_impl", "decision": "full_impl", "basis": auto_basis, "story_sha256": auto_story_sha},
-                }, ensure_ascii=False), encoding="utf-8")
-                closure_double = _closure(auto, ws_auto, run_auto)
-                self.assertEqual("pending", closure_double["authorized_outcome"]["status"])
-                self.assertEqual((["spec", "plan", "coding", "review", "ut", "testing"], [], "完整实现"),
-                                 (closure_double["authorized_outcome"]["phases"],
-                                  closure_double["authorized_outcome"]["expected_results"],
-                                  closure_double["authorized_outcome"]["label"]))
-
-                # 7) 非目标分段隔离：update 段的答复不进 initial 段，initial 段也不借 update 段的请求
-                _set_state(run_auto, awaiting_turn=6, awaiting_kind="question", checkpoint_stage="update",
-                           awaiting_prompt="更新段要不要继续推进？")
-                code, out = _auto(turn="6", text="更新段保持当前授权")
+                _set_state(run_auto, awaiting_turn=6, awaiting_kind="clarify", checkpoint_stage="update",
+                           awaiting_prompt="补充反馈中是否有新的限额要求？")
+                code, out = _auto(turn="6", text="维持单笔 300 元限额不变")
                 self.assertEqual(0, code, out)
                 suite_now = run_multi_case.load_suite(suite_id)[1]
                 init_ev = run_multi_case.segment_user_choice_evidence(suite_now, auto, run_id=cases[auto]["run_id"], segment="initial")
                 upd_ev = run_multi_case.segment_user_choice_evidence(suite_now, auto, run_id=cases[auto]["run_id"], segment="update")
-                self.assertEqual([3, 4, 5], [int(row["turn"]) for row in init_ev["replies"]])
-                self.assertEqual(["spec", "plan", "coding", "review", "ut", "testing"], init_ev["host_delivery_decision"]["phases"])
+                self.assertEqual([3, 4], [int(row["turn"]) for row in init_ev["replies"]])
                 self.assertEqual([6], [int(row["turn"]) for row in upd_ev["replies"]])
-                self.assertEqual([], upd_ev["initial_requests"])
-                self.assertEqual("source_unavailable", upd_ev["initial_request_status"])
+                self.assertNotIn("host_delivery_decision", init_ev)
                 self.assertNotIn("host_delivery_decision", upd_ev)
 
-                # 8) 本地需求：turn 展示两项却登记第三项（车案 turn 4 同构反例）必须标来源不一致；remote_only 的送审不可选；授权未定如实标未定
-                _set_state(run_car, awaiting_turn=2, awaiting_kind="story_gate",
-                           awaiting_prompt="当前本地交付门请选择：完整设计交接 / 暂不推进")
-                code, out = _cli("--suite-id", suite_id, "--case", car, "--run-id", cases[car]["run_id"],
-                                 "--turn", "2", "--text", "实现方案",
-                                 "--delivery-status", "determined", "--delivery-option", "spec_plan")
-                self.assertEqual(0, code, out)
-                closure_turn4_mismatch = _closure(car, ws_car, run_car)
-                self.assertTrue(closure_turn4_mismatch.get("scope_undetermined"))
-                self.assertEqual("undetermined", closure_turn4_mismatch["delivery_selection"]["status"])
-                self.assertIn("来源不一致", closure_turn4_mismatch["delivery_selection"]["reason"])
+                # 5) 真实中性观察：缺 story-cli status 时 product_status.unknown=True -> 即使 target_closed=True 也不算 product_all_work_finished
+                fake_native = {
+                    "blueprint": {"status": "ok", "admitted": True},
+                    "units": [{
+                        "change_unit_id": "cu-car",
+                        "feature_id": cases[car]["feature"],
+                        "design": {"verdict": "constructable", "issues": []},
+                        "scope": {"status": "frozen"},
+                        "phases": {
+                            "spec": {"kind": "executed", "completion": {
+                                "summary": "cu-car spec", "closure": True, "verdict": "PASS",
+                            }},
+                            "plan": {"kind": "executed", "completion": {
+                                "summary": "cu-car plan", "closure": True, "verdict": "PASS",
+                            }},
+                        },
+                    }],
+                }
+                sb_rel = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+                with mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                        mock.patch.object(end_target, "blueprint_of", return_value="bp-car"), \
+                        mock.patch.object(end_target, "observe_native", return_value=fake_native):
+                    with mock.patch.object(end_target, "story_product_status", return_value={
+                        "state": "unknown", "unknown": True, "available": False, "error": "story_cli_not_found",
+                    }):
+                        obs_unk = end_target.observe(ws_car, "doc/features", cases[car]["feature"],
+                                                     {"kind": "phase", "phase": "plan"}, case=None, story_build=sb_rel)
+                        self.assertTrue(obs_unk["reached"])
+                        self.assertTrue(obs_unk["unknown"])
+                        self.assertTrue(obs_unk["product_work_remaining"]["unknown"])
+                    with mock.patch.object(rc, "observe_target", return_value=obs_unk):
+                        closure_unk = _closure(car, ws_car, run_car)
+                        self.assertTrue(closure_unk["target_closed"])
+                        self.assertTrue(closure_unk["unknown"])
+                        ok_u, _, _ = rc._conclude_allowed(rc.read_state(run_car), closure_unk, out_dir=run_car, reason_text="normal")
+                        self.assertFalse(ok_u)
 
-                before = len(child_calls)
-                code, out = _cli("--suite-id", suite_id, "--case", car, "--run-id", cases[car]["run_id"],
-                                 "--turn", "2", "--text", "送审",
-                                 "--delivery-status", "determined", "--delivery-option", "submit")
-                self.assertEqual(1, code, out)
-                self.assertIn("仅适用于系统需求", out)
-                self.assertEqual(before, len(child_calls))
-                _set_state(run_car, awaiting_turn=3, awaiting_kind="story_gate", awaiting_prompt=gate_prompt)
-                code, out = _cli("--suite-id", suite_id, "--case", car, "--run-id", cases[car]["run_id"],
-                                 "--turn", "3", "--text", "还没决定",
-                                 "--delivery-status", "undetermined", "--delivery-reason", "需求方尚未拍板是否要 Plan")
-                self.assertEqual(0, code, out)
-                closure_car = _closure(car, ws_car, run_car)
-                self.assertTrue(closure_car["scope_undetermined"])
-                self.assertEqual("undetermined", closure_car["authorized_outcome"]["status"])
-                self.assertEqual("需求方尚未拍板是否要 Plan", closure_car["authorized_outcome"]["reason"])
-                self.assertEqual(["clarify_delivery_decision"],
-                                 [item["action"] for item in closure_car["available_next"]])
+                    # product_status 报告仍有待办（work_remaining=True）-> product_work_remaining.has_remaining=True，普通 conclude 拒收
+                    with mock.patch.object(end_target, "story_product_status", return_value={
+                        "state": "known", "unknown": False, "available": True,
+                        "stage": "plan", "outcome": "wait", "work_remaining": {"has_remaining": True, "reasons": ["plan_pending"]},
+                        "publish_state": None,
+                    }):
+                        obs_rem = end_target.observe(ws_car, "doc/features", cases[car]["feature"],
+                                                     {"kind": "phase", "phase": "plan"}, case=None, story_build=sb_rel)
+                        self.assertTrue(obs_rem["reached"])
+                        self.assertFalse(obs_rem["unknown"])
+                        self.assertTrue(obs_rem["product_work_remaining"]["has_remaining"])
+                    with mock.patch.object(rc, "observe_target", return_value=obs_rem):
+                        closure_rem = _closure(car, ws_car, run_car)
+                        self.assertTrue(closure_rem["target_closed"])
+                        ok_r, _, _ = rc._conclude_allowed(rc.read_state(run_car), closure_rem, out_dir=run_car, reason_text="normal")
+                        self.assertFalse(ok_r)
 
-                # 9) 真实子进程拒收（第二检查点不收回话）：refused 行不得写入交付裁定
+                # 6) observation_stop 严格同窗门：非静止 / 未达终点 / 无 checkpoint / 换轮或串改 / 缺 auth ref 全部拒绝；全匹配时通过且保留待办与观测引证
+                _set_state(run_car, awaiting_turn=2, awaiting_kind="initial_checkpoint", checkpoint_stage="initial",
+                           status="awaiting_reply", awaiting_prompt="初段检查点就绪",
+                           requested_start_phase="story", requested_end_at={"kind": "phase", "phase": "plan"},
+                           closure=closure_rem)
+                (run_car / "reply.json").unlink(missing_ok=True)
+                (run_car / "resume.json").unlink(missing_ok=True)
+                auth_ref = root / "obs-stop-window.md"
+                auth_ref.write_text("批准 car-key-sharing 在 initial_checkpoint 停测。\n", encoding="utf-8")
+                auth_sha = hashlib.sha256(auth_ref.read_bytes()).hexdigest()
+
+                def fake_cp_and_conclude_invoke(cid, subcmd, *sub_args, suite=None):
+                    buf = io.StringIO()
+                    with mock.patch.object(rc, "_load_case", return_value=(
+                        {"id": cid, "feature": cases[cid]["feature"],
+                         "end_at": {"kind": "phase", "phase": "plan"} if cid == car else {"kind": "story", "delivery": "local"}},
+                        bundle / "cases" / cid / cases[cid]["run_id"],
+                        cases[cid]["feature"],
+                    )), mock.patch("sys.stdout", buf):
+                        if subcmd == "checkpoint":
+                            pt = sub_args[sub_args.index("--point") + 1] if "--point" in sub_args else "initial"
+                            c_rc = rc.cmd_checkpoint(cid, pt)
+                        elif subcmd == "conclude":
+                            reason_v = sub_args[sub_args.index("--reason") + 1]
+                            rid_v = sub_args[sub_args.index("--run-id") + 1] if "--run-id" in sub_args else None
+                            ref_v = sub_args[sub_args.index("--early-end-ref") + 1] if "--early-end-ref" in sub_args else ""
+                            c_rc = rc.cmd_conclude(cid, reason_v, run_id=rid_v, early_end_ref=ref_v)
+                        else:
+                            return 1, {"ok": False}, "", ""
+                    txt = buf.getvalue()
+                    return c_rc, (json.loads(txt) if txt.strip() else None), txt, ""
+
+                with mock.patch.object(rc, "observe_target", return_value=obs_rem), \
+                        mock.patch.object(rc, "REPO_ROOT", ws_car), \
+                        mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
+                        mock.patch.object(rc, "reading_facts", return_value={"state": "complete", "items": []}), \
+                        mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
+                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                        mock.patch.object(run_multi_case, "invoke_case", side_effect=fake_cp_and_conclude_invoke), \
+                        mock.patch.object(rc, "_load_case", return_value=(
+                            {"id": car, "feature": cases[car]["feature"], "end_at": {"kind": "phase", "phase": "plan"}},
+                            run_car, cases[car]["feature"])):
+                    # 6a) 缺同窗 checkpoint -> observation_stop 拒绝
+                    with mock.patch("builtins.print"):
+                        self.assertEqual(1, rc.cmd_conclude(car, "observation_stop", run_id=cases[car]["run_id"],
+                                                           early_end_ref=str(auth_ref)))
+                    # 通过真实 run_multi_case.command_checkpoint 生成并向 suite.json 登记同窗 initial 检查点
+                    with mock.patch("sys.stdout", new_callable=io.StringIO):
+                        self.assertEqual(0, run_multi_case.command_checkpoint(suite_id, car, "initial"))
+                    # 6b) 未授权（缺 --early-end-ref）-> 拒绝
+                    with mock.patch("builtins.print"):
+                        self.assertEqual(1, rc.cmd_conclude(car, "observation_stop", run_id=cases[car]["run_id"]))
+                        # 6c) 存在待取 reply.json（有排队变更）-> 拒绝
+                        (run_car / "reply.json").write_text('{"text":"x"}', encoding="utf-8")
+                        self.assertEqual(1, rc.cmd_conclude(car, "observation_stop", run_id=cases[car]["run_id"],
+                                                           early_end_ref=str(auth_ref)))
+                        (run_car / "reply.json").unlink()
+                        # 6d) 换轮后（turn=3 != checkpoint turn=2）-> 拒绝
+                        _set_state(run_car, awaiting_turn=3)
+                        self.assertEqual(1, rc.cmd_conclude(car, "observation_stop", run_id=cases[car]["run_id"],
+                                                           early_end_ref=str(auth_ref)))
+                        _set_state(run_car, awaiting_turn=2)
+                        # 6e) 目标未到达（target_closed=False）-> 拒绝
+                        obs_open = {**obs_rem, "reached": False, "missing": ["plan 未生成"]}
+                        with mock.patch.object(rc, "observe_target", return_value=obs_open):
+                            self.assertEqual(1, rc.cmd_conclude(car, "observation_stop", run_id=cases[car]["run_id"],
+                                                               early_end_ref=str(auth_ref)))
+                        # 6f) 工作中非静止（status="running"）-> 拒绝
+                        _set_state(run_car, status="running")
+                        self.assertEqual(1, rc.cmd_conclude(car, "observation_stop", run_id=cases[car]["run_id"],
+                                                           early_end_ref=str(auth_ref)))
+                        _set_state(run_car, status="awaiting_reply")
+
+                # 6g) 同窗全部条件匹配 -> 经 rmc.command_conclude 成功，写 conclude.json + observations.jsonl 引证，且保留 product_work_remaining
+                with mock.patch.object(rc, "observe_target", return_value=obs_rem), \
+                        mock.patch.object(rc, "REPO_ROOT", ws_car), \
+                        mock.patch.object(rc, "reading_facts", return_value={"state": "complete", "items": []}), \
+                        mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
+                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                        mock.patch.object(run_multi_case, "invoke_case", side_effect=fake_cp_and_conclude_invoke):
+                    suite_tmp = run_multi_case.load_suite(suite_id)[1]
+                    suite_tmp["case_states"][car]["closure"] = closure_rem
+                    run_multi_case.save_suite(bundle / "suite.json", suite_tmp)
+                    code_obs, out_obs = _cli("conclude", "--suite-id", suite_id, "--case", car,
+                                             "--run-id", cases[car]["run_id"],
+                                             "--reason", "observation_stop",
+                                             "--early-end-ref", str(auth_ref))
+                    self.assertEqual(0, code_obs, out_obs)
+                    obs_payload = json.loads(out_obs)
+                    self.assertTrue(obs_payload["observation_stop"])
+                    self.assertEqual(auth_sha, obs_payload["early_end_ref"]["sha256"])
+                    self.assertEqual("initial", obs_payload["checkpoint_point"])
+                    self.assertTrue(obs_payload["product_work_remaining"]["has_remaining"])
+                    obs_rows = [json.loads(l) for l in (bundle / "cases" / car / "observations.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
+                    hc = [r for r in obs_rows if r.get("kind") == "host_conclude"]
+                    self.assertTrue(hc and hc[-1]["observation_stop"] and hc[-1]["early_end_ref"]["sha256"] == auth_sha, obs_rows)
+                (run_car / rc.CONCLUDE_FILE).unlink(missing_ok=True)
+
+                # 6h) 正常 conclude（work_remaining=False + reading complete）放行；若 reading=pending 仍拒收
+                obs_done = {
+                    **obs_rem,
+                    "product_work_remaining": {"known": True, "unknown": False, "has_remaining": False, "reasons": []},
+                }
+                with mock.patch.object(rc, "observe_target", return_value=obs_done), \
+                        mock.patch.object(rc, "REPO_ROOT", ws_car), \
+                        mock.patch.object(rc, "_load_case", return_value=(
+                            {"id": car, "feature": cases[car]["feature"], "end_at": {"kind": "phase", "phase": "plan"}},
+                            run_car, cases[car]["feature"])), \
+                        mock.patch("builtins.print"):
+                    with mock.patch.object(rc, "reading_facts", return_value={"state": "pending", "why": "draft figure unreviewed"}):
+                        self.assertEqual(1, rc.cmd_conclude(car, "阅读未完尝试收工", run_id=cases[car]["run_id"]))
+                    with mock.patch.object(rc, "reading_facts", return_value={"state": "complete", "items": []}):
+                        self.assertEqual(0, rc.cmd_conclude(car, "全部核验通过", run_id=cases[car]["run_id"]))
+                (run_car / rc.CONCLUDE_FILE).unlink(missing_ok=True)
+
+                # 7) 系统类 update_inputs 前置条件 & gate_phase_ready('archived') 与远端冲突检测
+                ok_pre, missing_pre, meta_pre = rc.check_update_preconditions(auto, cases[auto]["feature"], ws_auto, system_dir=root / "sys-missing")
+                self.assertFalse(ok_pre)
+                self.assertTrue(meta_pre["requires_submitted"])
+                self.assertTrue(missing_pre)
+                # 纯 local_material 更新即使无远端归档也放行
+                ok_loc, _, meta_loc = rc.check_update_preconditions(
+                    "local-case", "ISSUE-999", ws_car,
+                    case={"id": "local-case", "update_inputs": [{"file": "note.md", "kind": "local_material"}]},
+                )
+                self.assertTrue(ok_loc)
+                self.assertFalse(meta_loc["requires_submitted"])
+
+                # 远端缺失 / publish_state 声称 submitted 但远端不同 -> mismatch
+                req_sys = root / "sys-s22"
+                story_bytes = (ws_auto / "doc/features/AR90006/AR/story.md").read_bytes()
+                story_sha = hashlib.sha256(story_bytes).hexdigest()
+                ar_src = ws_auto / "doc/features/AR90006/AR/story-src"
+                (ar_src / "state.json").write_text(json.dumps({
+                    "schema": 1,
+                    "story": {"registered_at": "2026-12-14T10:00:00Z", "story_sha256": story_sha},
+                    "publish_state": {"status": "submitted", "archive_id": "a1", "registered_story_sha256": story_sha},
+                }), encoding="utf-8")
+                (ar_src / "publish.json").write_text(json.dumps({
+                    "schema": 1,
+                    "archive": {"id": "a1", "completed_at": "2026-12-14T10:01:00Z", "registered_story_sha256": story_sha,
+                                "items": {"AR-design.md": {"local_sha256": story_sha, "readback": {"sha256": story_sha}}}},
+                }), encoding="utf-8")
+                (ar_src / "fetched.json").write_text(json.dumps({"delivery_requirements": {"design_reference": False}}), encoding="utf-8")
+                (ws_auto / "doc/features/AR90006/.backups/published").mkdir(parents=True, exist_ok=True)
+                (ws_auto / "doc/features/AR90006/.backups/published/story.md").write_bytes(story_bytes)
+                (req_sys / "AR90006").mkdir(parents=True, exist_ok=True)
+                (req_sys / "AR90006/design.md").write_bytes(b"# stale remote copy\n")
+                mismatch_errs = end_target.story_submitted(ws_auto, "doc/features", "AR90006", req_sys)
+                self.assertTrue(any("mismatch" in e for e in mismatch_errs), mismatch_errs)
+                self.assertFalse(run_multi_case.gate_phase_ready({
+                    "feature": "AR90006", "workspace": str(ws_auto), "requirement_system_dir": str(req_sys),
+                }, "archived"))
+                (req_sys / "AR90006/design.md").write_bytes(story_bytes)
+                self.assertEqual([], end_target.story_submitted(ws_auto, "doc/features", "AR90006", req_sys))
+                self.assertTrue(run_multi_case.gate_phase_ready({
+                    "feature": "AR90006", "workspace": str(ws_auto), "requirement_system_dir": str(req_sys),
+                }, "archived"))
+
+                # 8) 隔离签名无 [:5] 截断盲区：父清理 6 项后再加第 7 项（子会话），签名变化立即重新浮出
+                items_6 = [{"role": "parent", "session_id": "p", "segment": "initial", "kind": "relative_escape",
+                            "line": i, "call_id": f"c{i}", "resolved_path": f"/ext/f{i}", "access": "needs_review", "tool": "pwsh"}
+                           for i in range(1, 7)]
+                sig_6 = rc._pending_isolation_signature("run-iso-1", len(items_6), items_6)
+                items_7 = items_6 + [{"role": "subagent", "session_id": "child-1", "segment": "initial", "kind": "directory_listing_escape",
+                                      "line": 7, "call_id": "c7", "resolved_path": "/ext/dir7", "access": "needs_review", "tool": "pwsh"}]
+                sig_7 = rc._pending_isolation_signature("run-iso-1", len(items_7), items_7)
+                self.assertNotEqual(sig_6, sig_7, "超过 5 项的后续子会话待核项必须改变签名，防止父清理误消")
+
+                # 9) 真实子进程拒收（第二检查点不收回话）：refused 行不得写入已退场交付字段
                 _set_state(run_car, awaiting_turn=9, awaiting_kind="update_checkpoint",
                            awaiting_prompt="第二检查点：评完用 conclude")
-                code, out = _cli("--suite-id", suite_id, "--case", car, "--run-id", cases[car]["run_id"],
-                                 "--turn", "9", "--text", "暂不推进",
-                                 "--delivery-status", "determined", "--delivery-option", "pause")
+                code, out = _cli("reply", "--suite-id", suite_id, "--case", car, "--run-id", cases[car]["run_id"],
+                                 "--turn", "9", "--text", "暂时停在这里")
                 self.assertEqual(1, code, out)
                 self.assertIn("第二检查点", out)
                 rows = [json.loads(line) for line in
                         (bundle / "cases" / car / "observations.jsonl").read_text(encoding="utf-8").splitlines()]
-                refused_rows = [row for row in rows if str(row.get("turn")) == "9"]
+                refused_rows = [row for row in rows if str(row.get("turn")) == "9" and row.get("kind") != "host_conclude"]
                 self.assertEqual(1, len(refused_rows))
                 self.assertEqual("refused", refused_rows[0]["result"])
                 self.assertNotIn("delivery_decision", refused_rows[0])
 
-                # 10) closure_facts / control_payload (poll) / summary 三视图按真实事实分开报告；只在真实 stage cap 才算终态
+                # 10) 三视图分开报告（无 authorized_outcome / authorized_end_at，暴露 product_status / product_work_remaining / publish_state）
                 suite_now = run_multi_case.load_suite(suite_id)[1]
-                suite_now["case_states"][auto]["closure"] = closure_double
-                suite_now["case_states"][car]["closure"] = closure_car
+                suite_now["case_states"][auto]["closure"] = closure_rem
+                suite_now["case_states"][car]["closure"] = closure_rem
                 ctrl = run_multi_case.control_payload(suite_now, read_only=True)
                 auto_ctrl = next(view for view in ctrl["cases"] if view["case"] == auto)
-                self.assertEqual("phase:plan", auto_ctrl["observation_end_at"])
+                self.assertEqual("story:local", auto_ctrl["observation_end_at"])
                 self.assertNotIn("authorized_end_at", auto_ctrl)
-                self.assertFalse(auto_ctrl["closure"]["target_closed"])
-                self.assertEqual("pending", auto_ctrl["closure"]["authorized_outcome"]["status"])
-                self.assertTrue(auto_ctrl["closure"]["available_next"])
-                self.assertEqual(["spec", "plan", "coding", "review", "ut", "testing"],
-                                 auto_ctrl["closure"]["user_choice_evidence"]["host_delivery_decision"]["phases"])
-                car_ctrl = next(view for view in ctrl["cases"] if view["case"] == car)
-                self.assertEqual("undetermined", car_ctrl["closure"]["authorized_outcome"]["status"])
+                self.assertNotIn("authorized_outcome", auto_ctrl["closure"])
+                self.assertTrue(auto_ctrl["closure"]["product_work_remaining"]["has_remaining"])
                 sum_view = run_multi_case.summary(suite_now)
+                self.assertEqual("unknown", sum_view["observer_identity_status"])
+                self.assertIsNone(sum_view["observer_session"])
                 auto_sum = next(view for view in sum_view["cases"] if view["case"] == auto)
-                self.assertFalse(auto_sum["target_closed"])
-                self.assertEqual("pending", auto_sum["authorized_outcome"]["status"])
-                self.assertTrue(auto_sum["available_next"])
-                ok_cap, why_cap = run_multi_case._end_at_allows_source_promotion(suite_now["case_states"][auto])
+                self.assertNotIn("authorized_outcome", auto_sum)
+                self.assertTrue(auto_sum["product_work_remaining"]["has_remaining"])
+                ok_cap, why_cap = run_multi_case._end_at_allows_source_promotion(suite_now["case_states"][car])
                 self.assertFalse(ok_cap)
                 self.assertIn("phase:plan", why_cap)
 

@@ -195,7 +195,7 @@ CLI 宿主按 `config/test.yaml > cli.configurations` 的顺序选，配置条�
 
 **业务答复与观察分开。** 所有 Case 中性推进。按原问、实际立场、投递理由、实投和产品接收逐项核。用户主动提出的真实业务限制仍有效。若某项答法仅为达到测试终点而设，即使写入预备立场、改为编号或被产品成功登记，也属于测试干预。保留实际输入，受影响的行为和耗时仅供诊断。阶段选择、工程工序、文件清单和停止位置均不得从观察目标反推。
 
-装置不自动应答。宿主遵循固定原则：**只回答这一次实际提出且你有权回答的部分；技术改法退回执行者。只在实际授权工作确有缺项时继续；观察目标未命中本身不构成工作授权；用户明确停止或确有外部阻断时，留授权或阻断原件与实际缺项。** `interaction-script.yaml` 记的是需求方在每一关的**立场**和该交出的材料，并按 `segment: update`（缺省 `initial`）隔离初段与续更段立场，宿主按当时情境用自己的话说出那个意思；逐字照抄会在关卡漂移时把后面的话提前送进前面的关卡。每一关三步：
+装置不自动应答。宿主遵循固定原则：**按本案已经给出的事实与权限回答当前问题。技术安排由研发依实际工作决定。需要新增业务决定时说明缺少哪一项依据。** `interaction-script.yaml` 记的是需求方在每一关的**立场**和该交出的材料，并按 `segment: update`（缺省 `initial`）隔离初段与续更段立场，宿主按当时情境用自己的话说出那个意思；逐字照抄会在关卡漂移时把后面的话提前送进前面的关卡。独立观察者首屏固定要求：**先核当前回合完整原话。只答本案原件授权你决定的业务事项，依据同一项真实立场答复。技术取舍交研发执行者。当前没有需业务方决定的问题且仍有获准待办时，经外层入口续行。停测由外层按已获准窗口办理。原件不全时先取原件，将未核实事项保留为未知。** 仅当显式持有独立观察者首屏/上下文时才记录 `observer_neutral`；无独立观察者会话时留空观察者会话身份并归因宿主。每一关三步：
 
 1. 读 `adaptive_reply_requests[]`：worker 按真实事件顺序收齐本轮全部助手 `text` 片段并去重 DSH 整段重放（不按 4000 字截断），原文写进 `prompts/turn-<n>.txt`（`prompt_ref`）并透传 `model_prompt`、`prompt_complete`、`prompt_source`；`question` 只是前 1200 字摘要（`question_truncated` 为真时作答前必读完整全文）。`prompt_complete` 为假（源事件截断且无法从 `cli-runtime` 或父原生会话恢复唯一全文）时，装置拒绝答复与投料，先核原件再继续；合成技术待办单列 `synthetic_notice`，不冒充业务原问。`run_id` 与 `turn` 是这一问的身份，回话原样带回；同时 `poll` 运行纯 Node 5 秒只读探针（`story-cli status --json`）核结构化 `(question, basis)`，分别按 `(segment, question, basis)` 与 `(run_id, segment, turn)` 去重，离开等待态或结构化关卡失效时清窗留史。`candidate_steps` 列出**当前段（`initial` 或实际进入的 `update`）**、等待类型一致且还没答过的全部规划条目，每项有 `id / text / deliver / expected_kind / expected_phase / expected_turn / segment / phase_ready`：`expected_phase`、`expected_turn` 与 `phase_ready` 只作软提示展示，不作候选过滤或硬拒条件；是不是这一问、立场等不等价由宿主读完整问题判断。
    `planned_*` 是首个候选的派生展示，没有候选时为空并在 `plan_note` 写明，按 `answered` 只答所问；`script_cursor` 是第一个未答条目的位置；
@@ -289,7 +289,7 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 
 | kind | 到达的判据（`test/scripts/end_target.py`，只读原生对象） |
 |---|---|
-| `story` | 需求已登记成文，`story-cli.mjs check --deliver --json` 只读确认当前本地交付与既有独审结论有效。`delivery: submitted` 另核当前版本的系统身份、发布记录、已发布副本、远端正文和应交设计参考。附件要求取有效取材回执，缺少可信声明时报告缺证 |
+| `story` | 需求已登记成文，`story-cli.mjs check --deliver --json` 只读确认当前本地交付与既有独审结论有效；驱动器另经只读 `story-cli status --json` 采集 `product_status` / `publish_state` / `product_work_remaining`（不可得时显式标 `unknown`）。`delivery: submitted` 核产品 `publish_state` 与独立远端回读比对（不一致即标失配；缺新投影或未核实时报未核实/缺失，不伪造授权）。附件要求取有效取材回执，缺少可信声明时报告缺证 |
 | `blueprint` | 蓝图已准入，评审投影与这一版有效；不创建 Story、不要求施工单位 |
 | `design_handoff` | 蓝图已准入，至少一个活动施工单位，且每个都被原生判为可施工；不要求施工 |
 | `phase` | 观察各活动 CU 到指定阶段的实际执行、有效复用或不适用证据。Story 起手还核业务交付。当前请求确需正文时核同件签发；不因 Case 想观察 Plan 就推断两份文件、强制执行链或授权改写。测试想观察的内容未出现要列未覆盖，不得算通过。 |
@@ -319,16 +319,20 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 | 看到 | 做什么 |
 |---|---|
 | `target_closed = true`（且未获 `--authorize-update`，或非 `after_initial: update`） | 自动 Case 装置自己停；交互 Case 在 `initial` 检查点固定快照且本段实际业务待办已结后，直接正常 `conclude`（含未授权续更的 `auto-topup`：`after_initial: update` 只描述可续能力，不暴露 `ready_for_update`） |
-| `target_closed = true` 且处于已获 `--authorize-update` 续更的 `initial` 检查点 | 先 `checkpoint --point initial`、只读初评、`promote-checkpoint` 后 `resume-update --authorize-update`（此时正常 `conclude` 会被拒绝；若用户明确放弃续更，必须带 `--early-end-ref`） |
-| `target_closed = false` | 实际欠件在已有授权内继续。实际授权已兑现且提供 `conclude_by_host` 时沿现有 `authorized_conclude_allowed` 正常收工，观察项仍记未覆盖。其余情形遵守原有早停授权，不许用工程指令催促被测模型。 |
+| `target_closed = true` 且处于已获 `--authorize-update` 续更的 `initial` 检查点 | 先 `checkpoint --point initial`、只读初评、`promote-checkpoint` 后 `resume-update --authorize-update`（系统类 `update_inputs` 另须产品 `publish_state` 确认已送审/归档回执，未满足时整批不投并报告所缺回执；正常 `conclude` 会被拒绝；若用户明确放弃续更，必须带 `--early-end-ref`） |
+| `target_closed = false` | 实际欠件在已有授权内继续。禁止把 `target_closed == true` 本身视作“全部业务待办已完成”或把“没有需业务方决定的问题”视作停测；若按已获准观察窗口停测，须先在自然停轮固定同窗 `checkpoint`（匹配 `run_id` / `segment` / `turn` / 等待类型 / `closure` / 快照摘要，且无已排队回复/续跑/其他写入者），再由外层执行 `conclude --reason observation_stop --early-end-ref <原件>`（校验原件并记录引用，同时保留产品剩余待办）；真实提前结束或外部阻断走各自带 `--early-end-ref` 的分支，不得绕过 `observation_stop` 校验，且禁止用工程指令催促被测模型 |
 | 拿不准 | 再 poll 一轮 |
 
 ```powershell
-# 正常收工（要求终点已闭环且无待续初段保活）
+# 正常收工（要求终点已闭环、产品无剩余待办、证据完整且无待续初段保活）
 python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-140000 `
   --case <case-id> --run-id <run> --reason "终点已闭环，本轮结束"
 
-# 有据提前结束 / 放弃续更（必须附可读原件，缺项照实留证）
+# 观察停测（须先在自然停轮固定同窗 checkpoint 并带可读授权原件；保留产品未完成待办）
+python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-140000 `
+  --case <case-id> --run-id <run> --reason observation_stop --early-end-ref <授权原件路径>
+
+# 有据提前结束 / 外部阻断 / 放弃续更（各自原因与有效可读原件）
 python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-140000 `
   --case <case-id> --run-id <run> --early-end-ref <授权或阻断原件路径> --reason "<说明>"
 ```

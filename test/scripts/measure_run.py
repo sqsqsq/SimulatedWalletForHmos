@@ -1143,14 +1143,14 @@ def _resolve_preserved_report_file(run_dir: Path | None, rel_path: str | None) -
 
 def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict,
                            *, run_dir: Path | None = None, rev_info: dict | None = None) -> Any:
-    if settled == "unknown":
+    if settled == "unknown" or reply.get("source_truncated"):
         return "unknown"
     if not reply.get("reply_received"):
         return False
     text = str(reply.get("reply") or "")
     if row.get("role") == "story_review":
         actual = row.get("actual_report") or {}
-        if actual.get("verified") is True:
+        if actual.get("verified") is True and actual.get("basis") != "recorded_report":
             return True
     is_q = row.get("role") == "questioning"
     expected_report = row.get("expected_report_file") or ((rev_info or {}).get("report") if is_q else None)
@@ -1381,7 +1381,7 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
     child_reads = _child_sessions(sessions)
     child_counts = _child_totals(child_reads)
     review_lifecycle = _collect_review_lifecycle(calls, target_run)
-    delegations = native_delegations(sessions, child_reads, review_lifecycle=review_lifecycle, run_dir=target_run)
+    delegations = native_delegations(sessions, child_reads, review_lifecycle=review_lifecycle, run_dir=target_run, events=events)
 
     # 耗时只报能核实的那几类；区间取并集，交叠部分不重复累加，也不重复扣除。
     tool_intervals = [(_ts_utc(call["start"].get("timestamp")), _ts_utc((call["end"] or {}).get("timestamp")))
@@ -1558,9 +1558,9 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
 
 DSH_SESSION_READER = Path(__file__).resolve().parent / "dsh_session.mjs"
 #: 产品生成的派审载体与审查任务：派出去的正文按它认审查类委派
-CARRIER_ROLES = ((re.compile(r"^# Story 独立人读审查 · 派审"), "story_review"),
-                 (re.compile(r"^# 蓝图独立质询 · 派审"), "questioning"),
-                 (re.compile(r"的增强阅读 SVG"), "figure_review"))
+CARRIER_ROLES = ((re.compile(r"^# Story 独立人读审查 · 派审", re.MULTILINE), "story_review"),
+                 (re.compile(r"^# 蓝图独立质询 · 派审", re.MULTILINE), "questioning"),
+                 (re.compile(r"(?:^#.*的增强阅读 SVG|的增强阅读 SVG\s*复核(?:任务|派审))", re.MULTILINE), "figure_review"))
 #: Story 派审载体写明这一次是哪种派审（independent-review.mjs 的三种载体）：先首读、复核、补正上一份回复
 REVIEW_MODES = (("## 先首读", "first_read"), ("## 复核", "recheck"), ("## 补正上一份回复", "correction"))
 #: 原生阶段审查请求（harness 签发的 request JSON）
@@ -1717,6 +1717,16 @@ HOST_SESSION_STORE_RE = re.compile(
     re.IGNORECASE)
 REL_ESCAPE_RE = re.compile(r"(?<![A-Za-z0-9_.:/-])(\.\.(?:[/\\][^\s\"'`;|&)>]+)+|\.\.(?=[/\\]?(?:\s|$|[\"'`;|&)>])))")
 ABS_WIN_PATH_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z]:[/\\][^\s\"'`;|&)>]+)")
+_POSIX_OUT_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:/-])(/(?:tmp|home|users|var|etc|mnt|volumes|projects|work|srv|data|app)/[^\s\"'`;|&)>]+)",
+    re.IGNORECASE,
+)
+_DIRECTORY_HEADER_RE = re.compile(r"(?im)^[ \t]*(?:Directory|目录)\s*:\s*([A-Za-z]:[/\\][^\r\n]+|/[^\r\n]+)\s*$")
+_DYNAMIC_SHELL_RE = re.compile(r"(?:\$[A-Za-z_({]|%[A-Za-z_]+%|readdir|readfile|listdir|scandir|os\.walk|glob\.)", re.IGNORECASE)
+_CONTROL_MESSAGE_RE = re.compile(
+    r"^(?:收到|好的|好|明白|了解|知道了|谢谢|停止|暂停|取消|不用了|已收|已完成|ok|thanks|stop|cancel|ack|ping|continue)\b[\s!！。.？?]*$",
+    re.IGNORECASE,
+)
 #: 宿主环境里合法的工具自身路径或公共二进制目录，不算访问旁案/主仓
 _BENIGN_ABS_PREFIXES = (
     "c:/windows/", "c:/program files/", "c:/program files (x86)/",
@@ -2621,7 +2631,9 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
             is_mixed_output = len(non_cd_stmts) > 1
 
             cur_cwd = call_cwd
+            cmd_targets: set[str] = set()
             if cur_cwd and not is_allowed(cur_cwd):
+                cmd_targets.add(cur_cwd.lower())
                 access, detail = classify_access_outcome(call, is_mixed_output=is_mixed_output)
                 record(call, "absolute_escape", cur_cwd, access, f"cwd={cur_cwd}", detail)
 
@@ -2633,9 +2645,14 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                 if cd_m and cur_cwd:
                     cur_cwd = _resolve_from_cwd(cur_cwd, cd_m.group(1))
                     if cur_cwd and not is_allowed(cur_cwd):
+                        cmd_targets.add(cur_cwd.lower())
                         access, detail = classify_access_outcome(call, is_mixed_output=is_mixed_output)
                         record(call, "relative_escape", cur_cwd, access, s, detail)
                     continue
+
+                def add_cmd_target(raw_t: str) -> None:
+                    if raw_t:
+                        cmd_targets.add(raw_t.lower())
 
                 # 逐管道段检查：按真实参数绑定区分纯打印、内容输入（如 Select-String -InputObject/-Inp）、
                 # 无法证明绑定（待复核）与真实文件访问，同时保留内联脚本包含读动词的识别。
@@ -2665,6 +2682,7 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                             resolved = _resolve_from_cwd(cur_cwd, raw_rel)
                             if resolved and not is_allowed(resolved):
                                 access, detail = eval_stage_path(raw_rel)
+                                add_cmd_target(resolved)
                                 record(call, "relative_escape", resolved, access, st, detail)
 
                     # 3. 绝对路径
@@ -2673,7 +2691,45 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                         resolved = _norm_abs_posix(raw_abs)
                         if resolved and not is_allowed(resolved):
                             access, detail = eval_stage_path(raw_abs)
+                            add_cmd_target(resolved)
                             record(call, "absolute_escape", resolved, access, st, detail)
+
+            # 4. 变量/动态命令绝不按变量名臆测路径；但当 tool_output 返回具体越界目录清单（Directory:/目录:）
+            #    或动态/变量命令的实际返回包含未在命令文本出现的具体越界路径时，按实际越界路径归因到当前调用与会话
+            is_print_only_cmd = bool(non_cd_stmts) and all(PRINT_ONLY_RE.match(st_txt) for st_txt in non_cd_stmts)
+            if not is_print_only_cmd and call["end"] is not None:
+                out_text = _output_text(call["end"])
+                if out_text.strip():
+                    has_dyn = bool(_DYNAMIC_SHELL_RE.search(cmd))
+                    out_candidates: list[tuple[str, str, str]] = []
+
+                    def _clean_out_candidate(raw_val: str) -> str | None:
+                        text = raw_val.strip().rstrip(".,;:'\"")
+                        if not text or "..." in text:
+                            return None
+                        text = re.sub(r":(?:\d+(?::.*)?|String)$", "", text)
+                        return text or None
+
+                    for dm in _DIRECTORY_HEADER_RE.finditer(out_text):
+                        cleaned = _clean_out_candidate(dm.group(1))
+                        norm_d = _norm_abs_posix(cleaned) if cleaned else None
+                        if norm_d and not is_allowed(norm_d) and norm_d.lower() not in cmd_targets:
+                            out_candidates.append(("directory_listing_escape", norm_d, dm.group(0).strip()))
+                    if has_dyn:
+                        for pattern in (_IMAGE_PATH_TAG_RE, ABS_WIN_PATH_RE, _POSIX_OUT_PATH_RE):
+                            for pm in pattern.finditer(out_text):
+                                cleaned = _clean_out_candidate(pm.group(1))
+                                norm_p = _norm_abs_posix(cleaned) if cleaned else None
+                                if norm_p and not is_allowed(norm_p) and norm_p.lower() not in cmd_targets:
+                                    out_candidates.append(("absolute_escape", norm_p, pm.group(0).strip()))
+                    out_seen_paths: set[str] = set()
+                    for esc_kind, esc_norm, esc_ev in out_candidates:
+                        low_n = esc_norm.lower()
+                        if low_n in out_seen_paths or any(low_n == ct or low_n.startswith(ct + "/") for ct in cmd_targets):
+                            continue
+                        out_seen_paths.add(low_n)
+                        access, detail = classify_access_outcome(call, is_mixed_output=is_mixed_output, target_path=esc_norm)
+                        record(call, esc_kind, esc_norm, access, esc_ev, detail)
 
     confirmed = [f for f in findings if f["access"] == "confirmed_access"]
     pending_host_check = [f for f in findings if f["access"] in _NEEDS_HOST_CHECK_ACCESS]
@@ -2729,37 +2785,35 @@ def _resolve_agent_uuid(agent_name: str | None, description: str, catalog: dict[
 def _classify_send_message_dispatch(prompt: str, prev_role: str, prev_basis: str | None) -> tuple[str | None, str | None]:
     """区分真正的审查/质询续派与普通进度询问/控制消息。
 
-    仅当消息带有产品派审载体、阶段审查请求、材料键/报告路径，或面向已知角色给出明确修订/复核任务时，
-    才计为一次新派发；纯问进度（如“还要多久完成？”）返回 (None, None)，既不建任务也不占用下一轮收尾。
+    仅当消息带有产品派审载体、阶段审查请求、结构化材料键+报告位置合同，或面向已知角色给出明确修订/复核任务指令时，
+    才计为一次新派发；纯进度询问、简短控制/停止/确认消息及散文里的固定话术/路径文字均返回 (None, None)，保留在非派发消息中。
     """
     text = str(prompt or "").strip()
     if not text:
+        return None, None
+    if _CONTROL_MESSAGE_RE.match(text):
         return None, None
     carrier_role = next((r for pattern, r in CARRIER_ROLES if pattern.search(text)), None)
     if carrier_role:
         return carrier_role, "经 send_message 续派产品载体"
     if STAGE_REQUEST_RE.search(text):
         return "stage_verifier", "经 send_message 续派原生阶段审查请求"
-    # 无正式载体头的消息：纯进度催问（不含续派指令）优先于路径/报告正则判非派发，避免带已有报告路径的催问被误计
     has_followup_directive = bool(
         STORY_FOLLOWUP_DIRECTIVE_RE.search(text) or QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(text)
     )
     if PROGRESS_QUERY_RE.search(text) and not has_followup_directive:
         return None, None
-    if CARRIER_KEY_RE.search(text) or DISPATCH_REPORT_RE.search(text):
+    if CARRIER_KEY_RE.search(text) and DISPATCH_REPORT_RE.search(text):
         role = prev_role if prev_role in ("story_review", "figure_review") else "story_review"
-        return role, "经 send_message 续派带对象标识的审查任务"
+        return role, "经 send_message 续派带对象标识与报告合同的审查任务"
     if prev_role in ("story_review", "figure_review"):
-        if STORY_FOLLOWUP_RE.search(text):
+        if STORY_FOLLOWUP_DIRECTIVE_RE.search(text) and (STORY_FOLLOWUP_RE.search(text) or DISPATCH_REPORT_RE.search(text) or CARRIER_KEY_RE.search(text)):
             return prev_role, f"经 send_message 续派同一读者复核（{prev_basis or prev_role}）"
         return None, None
     if prev_role == "questioning":
-        if QUESTIONING_FOLLOWUP_RE.search(text):
+        if QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(text) and QUESTIONING_FOLLOWUP_RE.search(text):
             return "questioning", f"经 send_message 续派蓝图复核/质询（{prev_basis or 'questioning'}）"
         return None, None
-    if prev_role in ("blueprint_author", "stage_verifier"):
-        if len(text) >= 20:
-            return prev_role, f"续派同一子代理（{prev_basis or prev_role}）"
     return None, None
 
 
@@ -2893,16 +2947,54 @@ def _window_report_evidence(prompt: str, child: dict | None,
             "why": f"本次报告文件最后一次成功改动不是写出全文（{last_name}），重建不出原样正文"}
 
 
+def _is_historical_recorded_report_run(run_dir: Path | None, events: list[dict] | None, prompt: str) -> bool:
+    """历史 2.0.2 及以前保留运行的只读兼容判断：绝不为现行运行倒签 recorded_report。"""
+    p = str(prompt or "")
+    if DISPATCH_REPORT_RE.search(p) or CARRIER_KEY_RE.search(p):
+        return False
+    if any(marker in p for marker in ("# Story 独立人读审查 · 派审", "## 先首读", "## 复核", "## 补正上一份回复", "- `report_path`", "- `text_key`", "- `content_key`")):
+        return False
+    cutoff = datetime(2026, 11, 1, tzinfo=timezone.utc)
+    if run_dir is not None:
+        for fname in ("state.json", "manifest.json"):
+            fp = run_dir / fname
+            if not fp.is_file():
+                continue
+            try:
+                doc = json.loads(fp.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            if doc.get("legacy_recorded_report") is True:
+                return True
+            ver = str(doc.get("extension_version") or doc.get("product_version") or "").strip()
+            if ver.startswith(("1.", "2.0.0", "2.0.1", "2.0.2")):
+                return True
+            sa = str(doc.get("started_at") or "").strip()
+            if sa:
+                sa_dt = _ts_utc(sa)
+                if sa_dt is not None:
+                    return sa_dt < cutoff
+    for ev in events or []:
+        if isinstance(ev, dict):
+            ev_dt = _ts_utc(ev.get("timestamp"))
+            if ev_dt is not None:
+                return ev_dt < cutoff
+    return False
+
+
 def _actual_report_evidence(prompt: str, child: dict | None, completeness: dict,
                             t_start: int | None, t_next: int | None,
-                            t_settled: int | None = None) -> dict:
+                            t_settled: int | None = None, *,
+                            historical_recorded_ok: bool = False) -> dict:
     """独立核实本轮是否真正产出了可绑定到（对象、读者、本轮路径）的实际报告原件。"""
     ev = _window_report_evidence(prompt, child, t_start, t_next, t_settled)
     if ev["kind"] == "no_contract":
-        if completeness.get("basis") == "recorded_report":
+        if historical_recorded_ok and completeness.get("basis") == "recorded_report":
             return {"verified": True, "report_file": None, "basis": "recorded_report", "why": None}
         return {"verified": False, "report_file": None, "basis": None,
-                "why": "派审载体未指定报告文件且无可核的历史报告形态"}
+                "why": "派审载体未指定报告文件且当前运行不启用历史报告形态倒签"}
     return {
         "verified": ev["verified"],
         "report_file": ev["report_file"] if ev["verified"] else None,
@@ -2951,7 +3043,8 @@ def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
 
 
 def native_delegations(sessions: dict, children: dict[Path, dict] | None = None, *,
-                       review_lifecycle: dict | None = None, run_dir: Path | None = None) -> dict:
+                       review_lifecycle: dict | None = None, run_dir: Path | None = None,
+                       events: list[dict] | None = None) -> dict:
     """原生会话里的委派与派审：仅真正发出任务才计派发（进度询问不建任务、不占用收尾）；
     区分预期报告路径与可绑定实际报告原件；收尾通知关联不唯一时留 unknown。没有保全原件或无可读取父会话时计未知、不伪造 0。"""
     children = children or {}
@@ -3066,6 +3159,7 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                     "tool": name, "cid": cid, "agent": agent_name or cid, "prompt": prompt,
                     "role": role or "unresolved", "basis": basis, "label": label,
                     "child": child, "start_time": call.get("time") or entry.get("createdAt"),
+                    "start_call": call,
                 })
             elif name == "send_message":
                 args = _args(call)
@@ -3083,12 +3177,13 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                         if cid:
                             uuid_role[cid] = (prev_role, prev_basis, prev_label)
                 role, basis = _classify_send_message_dispatch(prompt, prev_role, prev_basis)
+                has_q_directive = bool(QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(prompt) or re.search(r"(?:^#.*蓝图|-\s*`?report_path`?:|-\s*任务[：:])", prompt, re.MULTILINE))
                 is_explicit_story = bool(
                     STORY_REVIEW_TASK_RE.search(prompt) or FIGURE_REVIEW_TASK_RE.search(prompt)
                     or STORY_REVIEW_PATH_RE.search(prompt) or CARRIER_KEY_RE.search(prompt)
                 )
-                if role is None and not is_explicit_story and QUESTIONING_PATH_RE.search(prompt) and (
-                    not PROGRESS_QUERY_RE.search(prompt) or QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(prompt)
+                if role is None and not is_explicit_story and not _CONTROL_MESSAGE_RE.match(prompt.strip()) and QUESTIONING_PATH_RE.search(prompt) and (
+                    has_q_directive and (not PROGRESS_QUERY_RE.search(prompt) or QUESTIONING_FOLLOWUP_DIRECTIVE_RE.search(prompt))
                 ):
                     role, basis = "questioning", "经 send_message 续派蓝图独立质询原件"
                 if role is None:
@@ -3101,6 +3196,7 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
                     "tool": name, "cid": cid, "agent": agent_name or cid, "prompt": prompt,
                     "role": role, "basis": basis, "label": prev_label or agent_name or "",
                     "child": child, "start_time": call.get("time"),
+                    "start_call": call,
                 })
 
         # 按同一 cid 的派发窗口 [t_start, t_next) 逐轮配对 settled 通知；窗口内多条无法唯一绑定时留未知
@@ -3180,14 +3276,35 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
             objects = sorted({key for key in CARRIER_KEY_RE.findall(prompt)}) if prompt else []
             expected_reports = DISPATCH_REPORT_RE.findall(prompt) if prompt else []
             expected_report_file = expected_reports[0] if len(expected_reports) == 1 else None
+            sc = d.get("start_call") or {}
+            sc_results = list(sc.get("results") or [])
+            sc_trunc = bool(sc.get("truncated") or any(r.get("truncated") for r in sc_results if isinstance(r, dict)))
+            if sc_trunc or not sc_results:
+                started_flag: Any = "unknown"
+            elif any(r.get("isError") for r in sc_results if isinstance(r, dict)):
+                started_flag = False
+            elif d["tool"] in DELEGATING_TOOLS or d["tool"] == "verifier":
+                joined_res = "\n".join(str(r.get("text") or "") for r in sc_results if isinstance(r, dict))
+                started_flag = True if (STARTED_RE.search(joined_res) or "started" in joined_res.lower() or d["cid"]) else "unknown"
+            else:
+                started_flag = True
+            done_trunc = bool((done or {}).get("source_truncated")) or bool(reply.get("source_truncated"))
+            settled_val = (
+                "unknown" if (done_trunc or not done) else
+                "failed" if "failed" in summary else
+                "finished" if "finished" in summary else
+                "unknown"
+            )
             row = {"role": d["role"], "basis": d["basis"], "label": d["label"],
                    "agent": d["agent"], "dispatch_tool": d["tool"],
                    "child_id": d["cid"], "task_id": d["cid"], "observed_span_min": span,
                    "observed_span_sec": round(span_sec, 1) if span_sec is not None else None,
+                   "started": started_flag,
                    "reply_received": reply["reply_received"], "objects": objects if objects else None,
                    "expected_report_file": expected_report_file,
+                   "expected_report": {"file": expected_report_file, "declared": bool(expected_report_file)},
                    "report_file": None,
-                   "settled": "failed" if "failed" in summary else "finished" if "finished" in summary else "unknown"}
+                   "settled": settled_val}
             if row["role"] == "unresolved":
                 row["prompt_preview"] = (prompt or "")[:120] or None
             if d.get("settled_note"):
@@ -3195,13 +3312,20 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
             if row["role"] == "story_review":
                 w_start = d.get("win_start")
                 t_settled = done.get("time") if done else None
+                hist_ok = _is_historical_recorded_report_run(run_dir, events, prompt)
                 row["review_mode"] = _review_mode(prompt)
                 row["review_conclusion"] = _reply_conclusion(prompt, reply, done)
-                row["report_completeness"] = _report_completeness(prompt, reply, row["review_conclusion"], d["child"], w_start, t_next, t_settled)
-                actual = _actual_report_evidence(prompt, d["child"], row["report_completeness"], w_start, t_next, t_settled)
+                row["report_completeness"] = _report_completeness(
+                    prompt, reply, row["review_conclusion"], d["child"], w_start, t_next, t_settled,
+                    historical_recorded_ok=hist_ok,
+                )
+                actual = _actual_report_evidence(
+                    prompt, d["child"], row["report_completeness"], w_start, t_next, t_settled,
+                    historical_recorded_ok=hist_ok,
+                )
                 row["actual_report"] = actual
                 row["report_file"] = actual["report_file"] if actual["verified"] else None
-            row["dispatched"] = True
+            row["dispatched"] = "unknown" if sc_trunc else True
             if row["role"] != "questioning":
                 row["valid_receipt"] = _closing_valid_receipt(prompt, reply, row["settled"], row, run_dir=run_dir)
                 row["product_received"] = None
@@ -3560,28 +3684,32 @@ def _original_completeness(original: str, final: str) -> str | None:
 
 def _report_completeness(prompt: str, reply: dict, conclusion: dict, child: dict | None,
                          t_start: int | None = None, t_next: int | None = None,
-                         t_settled: int | None = None) -> dict:
+                         t_settled: int | None = None, *,
+                         historical_recorded_ok: bool = False) -> dict:
     """报告完整性的可核结论：{value: complete/unknown, why, basis, report_file}。
 
     **任务收尾、取得回复文本、声明结论、报告可核完整是四件事。** 有现行报告合同的派审（载体写明了
     `本次报告文件`），先核同一次派审窗口内、同一对象、所配位置上有成功结果的那次完整写入（读者原件），
     再与整份 final 对同一份正文：一致且原件有正文才算 complete。只有失败或没有结果的调用、写进别的
-    相对目录或别的同名后缀，都不足以证明文件存在。载体没有现行报告合同的是按当时身份保全下来的历史
-    派审，只能按当时的完整报告形态（三个二级标题）读取；现行作者自己选的 Markdown 标题不改变证据标准。
+    相对目录或别的同名后缀，都不足以证明文件存在。历史 2.0.2 及以前运行按当时的完整报告形态（三个二级标题）
+    只读识别；现行运行缺少本次报告文件合同时一律 unknown，绝不按历史形态倒签。
     其余一律 unknown，并保留已收尾、已取得回复文本、已声明结论这些事实——不据回复长短、正文里的字样
     或收尾状态推断完整。`basis` 写明凭什么判的，便于反查。
     """
     if not reply["reply_received"]:
         return {"value": "unknown", "why": reply["why"], "basis": None, "report_file": None}
+    if reply.get("source_truncated"):
+        return {"value": "unknown", "why": "收尾回复发生源截断，核不了完整", "basis": None, "report_file": None}
     if conclusion.get("why"):
         return {"value": "unknown", "why": conclusion["why"], "basis": None, "report_file": None}
     files = DISPATCH_REPORT_RE.findall(prompt)
     if not files:
-        # 旧载体没有「本次报告文件」这一行：这是历史派审，按当时的完整报告形态只读识别。
-        if _recorded_report(str(reply["reply"]).splitlines()):
+        if historical_recorded_ok and _recorded_report(str(reply["reply"]).splitlines()):
             return {"value": "complete", "why": None, "basis": "recorded_report", "report_file": None}
         return {"value": "unknown", "basis": None, "report_file": None,
-                "why": "历史派审没有现行报告文件，回复也不是当时的完整报告形态（三个二级标题），核不了完整"}
+                "why": "历史派审没有现行报告文件，回复也不是当时的完整报告形态（三个二级标题），核不了完整"
+                if historical_recorded_ok
+                else "派审载体没有现行本次报告文件合同，当前运行不按历史报告形态倒签"}
     if len(files) > 1:
         return {"value": "unknown", "basis": None, "report_file": None,
                 "why": "派审载体写明了不止一个本次报告文件，无法确定哪一份是这一次的原件"}
@@ -3618,25 +3746,106 @@ def _diagrams(run_dir: Path) -> dict:
     return {"diagrams_total": total, "diagrams_in_flow_chapter": in_flow}
 
 
+def _parse_tz_offset(raw_tz: Any) -> timezone | None:
+    text = str(raw_tz or "").strip().upper()
+    if not text:
+        return None
+    if text in ("Z", "UTC", "GMT"):
+        return timezone.utc
+    m = re.fullmatch(r"([+-])(\d{2}):?(\d{2})", text)
+    if not m:
+        return None
+    from datetime import timedelta  # noqa: PLC0415
+    sign = 1 if m.group(1) == "+" else -1
+    hours, mins = int(m.group(2)), int(m.group(3))
+    if hours > 14 or mins >= 60:
+        return None
+    return timezone(sign * timedelta(hours=hours, minutes=mins))
+
+
+def _resolve_legacy_naive_started_at(run_dir: Path, state: dict, naive_started: datetime) -> tuple[datetime | None, str]:
+    """历史无偏移 started_at：仅当同会话有可靠时区出处（显式偏移字段或同窗 aware run_start 事件）时补全时区；否则返回 unavailable。"""
+    for key in ("started_at_tz", "started_at_offset", "timezone_offset", "utc_offset", "timezone"):
+        tz = _parse_tz_offset(state.get(key))
+        if tz is not None:
+            return naive_started.replace(tzinfo=tz), "run_state_provenance_tz"
+
+    from datetime import timedelta  # noqa: PLC0415
+    for fname, type_keys, ts_keys in (
+        ("live.jsonl", ("type", "event"), ("at", "timestamp", "ts")),
+        ("events.jsonl", ("type", "event"), ("timestamp", "at")),
+    ):
+        fp = run_dir / fname
+        if not fp.is_file():
+            continue
+        try:
+            lines = fp.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError):
+            continue
+        for line in lines[:50]:
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            ev_kind = next((str(ev.get(k) or "").strip() for k in type_keys if ev.get(k)), "")
+            if ev_kind not in ("run_start", "cli_run_started"):
+                continue
+            ev_ts_raw = next((str(ev.get(k) or "").strip() for k in ts_keys if ev.get(k)), "")
+            if not ev_ts_raw:
+                continue
+            ev_dt = _ts_utc(ev_ts_raw)
+            if ev_dt is None:
+                continue
+            diff_sec = (ev_dt.replace(tzinfo=None) - naive_started).total_seconds()
+            step = round(-diff_sec / 900.0) * 900
+            if -12 * 3600 <= step <= 14 * 3600 and abs((-diff_sec) - step) <= 10.0:
+                return naive_started.replace(tzinfo=timezone(timedelta(seconds=step))), "run_start_provenance_tz"
+    return None, "unavailable"
+
+
 def _startup_gap(run_dir: Path, first_model_ts) -> dict:
     """起跑到**模型动第一下**之间空了多久。
 
-    二跑这一段是 4.5 分钟零事件。是宿主在准备工作区、还是被测模型首轮延迟，
-    没有数就只能猜。这里只报数——它不进任何 PASS 条件，是查因的入口。
-
-    量的锚点是第一条工具调用或用量上报：装置起跑当场就会写一条自己的事件，
-    拿它当锚点，算出来的空档恒等于零。
+    按双方含时区绝对时刻相减；历史无偏移 `started_at` 仅在同会话存在可靠时区出处时计算，否则显式报 `unavailable`。
     """
     if first_model_ts is None:
         return {"startup_gap_sec": None, "startup_gap_source": "no_model_events"}
+    if first_model_ts.tzinfo is None:
+        return {"startup_gap_sec": None, "startup_gap_source": "unavailable"}
     try:
         state = json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
-        started = datetime.strptime(str(state["started_at"]), "%Y-%m-%d %H:%M:%S")
+        raw_started = str(state["started_at"]).strip()
     except (OSError, json.JSONDecodeError, KeyError, ValueError):
         return {"startup_gap_sec": None, "startup_gap_source": "unavailable"}
-    first = first_model_ts.replace(tzinfo=None) if first_model_ts.tzinfo else first_model_ts
-    return {"startup_gap_sec": round((first - started).total_seconds(), 1),
-            "startup_gap_source": "run_state"}
+    if not raw_started:
+        return {"startup_gap_sec": None, "startup_gap_source": "unavailable"}
+
+    norm = raw_started[:-1] + "+00:00" if raw_started.endswith("Z") else raw_started
+    try:
+        parsed = datetime.fromisoformat(norm)
+    except ValueError:
+        parsed = None
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                parsed = datetime.strptime(raw_started[:19], fmt)
+                break
+            except ValueError:
+                continue
+    if parsed is None:
+        return {"startup_gap_sec": None, "startup_gap_source": "unavailable"}
+    if parsed.tzinfo is not None:
+        started_aware = parsed
+        source = "run_state"
+    else:
+        started_aware, source = _resolve_legacy_naive_started_at(run_dir, state, parsed)
+        if started_aware is None:
+            return {"startup_gap_sec": None, "startup_gap_source": "unavailable"}
+    return {
+        "startup_gap_sec": round((first_model_ts.astimezone(timezone.utc) - started_aware.astimezone(timezone.utc)).total_seconds(), 1),
+        "startup_gap_source": source,
+    }
 
 
 def _human_wait(run_dir: Path) -> dict:

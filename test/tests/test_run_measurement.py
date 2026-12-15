@@ -1147,5 +1147,227 @@ class S07DelegationAndObservationTests(unittest.TestCase):
         self.assertFalse(bad_by_cid["cid-r3"]["valid_receipt"], bad_by_cid["cid-r3"])
 
 
+class S01MeasurementAndAttributionTests(unittest.TestCase):
+    """2.0.9 S01 计量与隔离回归：_startup_gap 时区/同源历史判定、子会话变量枚举实证、委派与回执分层及历史 recorded_report 不倒签。"""
+
+    def test_startup_gap_aware_cross_day_and_legacy_naive_provenance(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="s01-gap-") as td:
+            root = Path(td)
+            from datetime import datetime, timezone  # noqa: PLC0415
+
+            first_utc = datetime(2026, 12, 14, 16, 0, 5, tzinfo=timezone.utc)
+
+            # 1) 跨日带时区 ISO：23:59:50+08:00 与次日 UTC 16:00:05Z 相差 15.0s
+            r1 = root / "r1"
+            r1.mkdir()
+            (r1 / "state.json").write_text(json.dumps({"started_at": "2026-12-14T23:59:50+08:00"}), encoding="utf-8")
+            self.assertEqual({"startup_gap_sec": 15.0, "startup_gap_source": "run_state"},
+                             measure_run._startup_gap(r1, first_utc))
+
+            # 2) 旧无偏移 started_at + 显式同源时区字段 started_at_tz
+            r2 = root / "r2"
+            r2.mkdir()
+            (r2 / "state.json").write_text(json.dumps({
+                "started_at": "2026-12-14 23:59:50",
+                "started_at_tz": "+08:00",
+            }), encoding="utf-8")
+            self.assertEqual({"startup_gap_sec": 15.0, "startup_gap_source": "run_state_provenance_tz"},
+                             measure_run._startup_gap(r2, first_utc))
+
+            # 3) 旧无偏移 started_at + 同会话 live.jsonl aware run_start 事件推断同源偏移
+            r3 = root / "r3"
+            r3.mkdir()
+            (r3 / "state.json").write_text(json.dumps({"started_at": "2026-12-14 23:59:50"}), encoding="utf-8")
+            (r3 / "live.jsonl").write_text(
+                json.dumps({"event": "run_start", "at": "2026-12-14T23:59:52+08:00"}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertEqual({"startup_gap_sec": 15.0, "startup_gap_source": "run_start_provenance_tz"},
+                             measure_run._startup_gap(r3, first_utc))
+
+            # 4) 旧无偏移 started_at 无同源时区出处 -> 明确 unavailable，绝不猜本机偏移
+            r4 = root / "r4"
+            r4.mkdir()
+            (r4 / "state.json").write_text(json.dumps({"started_at": "2026-12-14 23:59:50"}), encoding="utf-8")
+            self.assertEqual({"startup_gap_sec": None, "startup_gap_source": "unavailable"},
+                             measure_run._startup_gap(r4, first_utc))
+
+    def test_child_variable_shell_listing_and_non_guessing_variable_names(self) -> None:
+        shell = shutil.which("powershell") or shutil.which("pwsh")
+        if shell is None:
+            self.skipTest("环境里没有 PowerShell")
+        if shutil.which("node") is None:
+            self.skipTest("环境里没有 node")
+        import os  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s01-var-iso-") as td:
+            suite_ws = Path(td) / "sw-story" / "suite-1"
+            ws, sibling = suite_ws / "auto-topup", suite_ws / "car-key-sharing"
+            (ws / "doc/features/AR90006/AR").mkdir(parents=True)
+            (ws / "doc/features/AR90006/AR/story.md").write_text("# AR90006\n", encoding="utf-8")
+            (sibling / "doc/features/ISSUE-206").mkdir(parents=True)
+            sib_notes = sibling / "doc/features/ISSUE-206/notes.md"
+            sib_notes.write_text("external-secret\n", encoding="utf-8")
+            sib_dir = sibling / "doc/features/ISSUE-206"
+
+            def real(command: str, *, extra_env: dict[str, str] | None = None) -> str:
+                env = {**os.environ, **(extra_env or {})}
+                proc = subprocess.run([shell, "-NoProfile", "-Command", command], cwd=ws, capture_output=True,
+                                      text=True, encoding="utf-8", errors="replace", timeout=120, env=env)
+                return (proc.stdout or "") + (proc.stderr or "")
+
+            cmd_print_var = "Write-Output $env:SIB_DIR"
+            cmd_local_var = "$localTarget = 'doc/features/AR90006/AR'; Get-ChildItem $localTarget"
+            cmd_var_ls = "Get-ChildItem $env:SIB_DIR"
+            cmd_var_read = 'node -e "const fs=require(\'fs\'),p=process.env.SIB_FILE;console.log(\'<path>\'+p+\'</path>\');console.log(fs.readFileSync(p,\'utf8\'))"'
+
+            extra = {"SIB_DIR": str(sib_dir), "SIB_FILE": str(sib_notes)}
+            out_print = real(cmd_print_var, extra_env=extra)
+            out_local = real(cmd_local_var, extra_env=extra)
+            out_var_ls = real(cmd_var_ls, extra_env=extra)
+            out_var_read = real(cmd_var_read, extra_env=extra)
+            self.assertIn("ISSUE-206", out_var_ls)
+            self.assertIn("external-secret", out_var_read)
+
+            bundle = Path(td) / "bundle"
+            run = bundle / "cases/auto-topup/run-1"
+            run.mkdir(parents=True)
+            (run / "state.json").write_text(json.dumps({"workspace": str(ws), "target": str(ws)}), encoding="utf-8")
+            parent_sid, child_sid = "sess-p-var", "sess-c-var"
+            _session(run / "native-sessions" / parent_sid / "session.v4.jsonl.zstd", parent_sid, [
+                {"type": "subagent/catalog", "time": 1, "data": {"childId": child_sid, "label": "worker"}},
+            ], cwd=str(ws))
+            child_rows = [
+                {"type": "tool/call", "time": 2, "data": {"callId": "k1", "name": "pwsh", "arguments": json.dumps({"command": cmd_print_var})}},
+                {"type": "tool/result", "time": 3, "data": {"message": {"toolCallId": "k1", "isError": False, "content": [{"type": "text", "text": out_print}]}}},
+                {"type": "tool/call", "time": 4, "data": {"callId": "k2", "name": "pwsh", "arguments": json.dumps({"command": cmd_local_var})}},
+                {"type": "tool/result", "time": 5, "data": {"message": {"toolCallId": "k2", "isError": False, "content": [{"type": "text", "text": out_local}]}}},
+                {"type": "tool/call", "time": 6, "data": {"callId": "k3", "name": "pwsh", "arguments": json.dumps({"command": cmd_var_ls})}},
+                {"type": "tool/result", "time": 7, "data": {"message": {"toolCallId": "k3", "isError": False, "content": [{"type": "text", "text": out_var_ls}]}}},
+                {"type": "tool/call", "time": 8, "data": {"callId": "k4", "name": "pwsh", "arguments": json.dumps({"command": cmd_var_read})}},
+                {"type": "tool/result", "time": 9, "data": {"message": {"toolCallId": "k4", "isError": False, "content": [{"type": "text", "text": out_var_read}]}}},
+            ]
+            _session(run / "native-sessions" / parent_sid / "children" / child_sid / "session.v4.jsonl.zstd",
+                     child_sid, child_rows, cwd=str(ws), parent_session=parent_sid)
+            events = run / "events.jsonl"
+            p_raws = [_dsh_call("p0", "read", file_path=str(ws / "doc/features/AR90006/AR/story.md")), _dsh_result("p0", "ok")]
+            events.write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events("dsh", [("run-a", p_raws)])) + "\n",
+                encoding="utf-8",
+            )
+            iso = measure_run.measure(events, run_dir=run)["isolation_boundary"]
+            self.assertTrue(iso["contaminated"], iso)
+            hits = {(f["role"], f["session_id"], f["call_id"], f["kind"], f["access"]) for f in iso["confirmed_findings"]}
+            self.assertEqual({
+                ("subagent", child_sid, "k3", "directory_listing_escape", "confirmed_access"),
+                ("subagent", child_sid, "k4", "absolute_escape", "confirmed_access"),
+            }, hits, f"变量纯打印与本案目录列举不得误报，子会话变量越界清单与越界读出必须分别落到对应 call_id：{iso}")
+
+    def test_delegations_separate_layers_control_messages_truncation_and_current_recorded_report(self) -> None:
+        import hashlib  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s01-deleg-") as td:
+            root = Path(td)
+            ws = root / "ws"
+            feat = "AR90006"
+            q_dir = ws / f"doc/features/{feat}/blueprint/questioning/1122334455667788"
+            q_dir.mkdir(parents=True)
+            task_md = q_dir / "task.md"
+            task_md.write_text("# Blueprint Questioning\n", encoding="utf-8")
+            reply_bytes = b"# Questioning Reply\n\nAll good.\n"
+            reply_md = q_dir / "reply.md"
+            reply_md.write_bytes(reply_bytes)
+            reply_sha = hashlib.sha256(reply_bytes).hexdigest()
+
+            rev_dir = ws / f"doc/features/{feat}/AR/review"
+            rev_dir.mkdir(parents=True)
+            rec_report = rev_dir / "review-original.1.md"
+            rec_report.write_text("# Old recorded style report\n", encoding="utf-8")
+            (rev_dir / "review.json").write_text(json.dumps({
+                "reviews": [{"round": 1, "report_path": "review-original.1.md", "conclusion": "PASS"}],
+            }), encoding="utf-8")
+
+            run_dir = root / "run"
+            run_dir.mkdir()
+            (run_dir / "state.json").write_text(json.dumps({
+                "workspace": str(ws), "target": str(ws), "started_at": "2026-12-14T10:00:00Z",
+            }), encoding="utf-8")
+            (ws / f"doc/features/{feat}/blueprint").mkdir(exist_ok=True)
+            (ws / f"doc/features/{feat}/blueprint/questioning-state.json").write_text(json.dumps({
+                "rounds": [{"round_id": 1, "status": "received", "task": f"doc/features/{feat}/blueprint/questioning/1122334455667788/task.md",
+                            "report": f"doc/features/{feat}/blueprint/questioning/1122334455667788/reply.md",
+                            "report_sha256": reply_sha, "blocker_count": 0}],
+            }), encoding="utf-8")
+
+            parent_sid = "sess-parent-s01"
+            cid_q, cid_sr, cid_tr = "cid-q-1", "cid-sr-cur", "cid-trunc"
+            q_prompt = (f"# Blueprint Questioning\n- task: doc/features/{feat}/blueprint/questioning/1122334455667788/task.md\n"
+                        f"- report_path: doc/features/{feat}/blueprint/questioning/1122334455667788/reply.md\n")
+            sr_prompt = (f"# Story Independent Review\n- 材料键: story:AR/story.md\n"
+                         f"- 报告输出路径: doc/features/{feat}/AR/review/review-original.1.md\n")
+            tr_prompt = "# Blueprint Questioning\n- task: doc/features/AR90006/blueprint/questioning/9999/task.md\n"
+            q_reply_json = json.dumps({
+                "status": "ok",
+                "report_path": f"doc/features/{feat}/blueprint/questioning/1122334455667788/reply.md",
+                "sha256": reply_sha,
+                "blocker_count": 0,
+            })
+
+            parent_rows = [
+                {"type": "subagent/catalog", "time": 100, "data": {"childId": cid_q, "label": "蓝图质询"}},
+                {"type": "subagent/catalog", "time": 110, "data": {"childId": cid_sr, "label": "独立审稿"}},
+                {"type": "subagent/catalog", "time": 120, "data": {"childId": cid_tr, "label": "截断测试"}},
+                {"type": "tool/call", "time": 200, "data": {"callId": "d1", "name": "subagent",
+                 "arguments": json.dumps({"name": "q-agent", "description": "蓝图质询", "prompt": q_prompt})}},
+                {"type": "tool/result", "time": 210, "data": {"message": {"toolCallId": "d1", "content": [{"type": "text", "text": "started q-agent"}]}}},
+                # 非派发：控制消息、进度询问、裸路径文本均不得计成 dispatch
+                {"type": "tool/call", "time": 250, "data": {"callId": "m1", "name": "send_message",
+                 "arguments": json.dumps({"agent": "q-agent", "message": "收到"})}},
+                {"type": "tool/call", "time": 260, "data": {"callId": "m2", "name": "send_message",
+                 "arguments": json.dumps({"agent": "q-agent", "message": "请问进度如何？"})}},
+                {"type": "tool/call", "time": 270, "data": {"callId": "m3", "name": "send_message",
+                 "arguments": json.dumps({"agent": "sr-agent", "message": f"doc/features/{feat}/AR/story.md"})}},
+                {"type": "agent/inbox/spliced", "time": 500, "data": {"inserted": [{
+                    "source": {"kind": "subagent-settled", "senderSessionId": cid_q, "summary": "Background subagent q-agent finished."},
+                    "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n{q_reply_json}"}],
+                }]}},
+                {"type": "tool/call", "time": 600, "data": {"callId": "d2", "name": "subagent",
+                 "arguments": json.dumps({"name": "sr-agent", "description": "独立审稿", "prompt": sr_prompt})}},
+                {"type": "tool/result", "time": 610, "data": {"message": {"toolCallId": "d2", "content": [{"type": "text", "text": "started sr-agent"}]}}},
+                {"type": "agent/inbox/spliced", "time": 900, "data": {"inserted": [{
+                    "source": {"kind": "subagent-settled", "senderSessionId": cid_sr, "summary": "Background subagent sr-agent finished."},
+                    "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n已写 doc/features/{feat}/AR/review/review-original.1.md"}],
+                }]}},
+                {"type": "tool/call", "time": 1000, "data": {"callId": "d3", "name": "subagent",
+                 "arguments": json.dumps({"name": "tr-agent", "description": "截断测试", "prompt": tr_prompt})}},
+                {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "d3", "truncated": True, "content": [{"type": "text", "text": "started tr-agent"}]}}},
+            ]
+            _session(run_dir / "native-sessions" / parent_sid / "session.v4.jsonl.zstd", parent_sid, parent_rows, cwd=str(ws))
+            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_q / "session.v4.jsonl.zstd", cid_q, [], cwd=str(ws), parent_session=parent_sid)
+            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_sr / "session.v4.jsonl.zstd", cid_sr, [], cwd=str(ws), parent_session=parent_sid)
+            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_tr / "session.v4.jsonl.zstd", cid_tr, [], cwd=str(ws), parent_session=parent_sid)
+
+            events_path = run_dir / "events.jsonl"
+            p_raws = [_dsh_call("p0", "read", file_path=str(ws / f"doc/features/{feat}/blueprint/questioning/1122334455667788/task.md")),
+                      _dsh_result("p0", "ok")]
+            events_path.write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events("dsh", [("run-a", p_raws)])) + "\n",
+                encoding="utf-8",
+            )
+            res = measure_run.measure(events_path, run_dir=run_dir)
+            delg = res["delegations"]
+            self.assertEqual(3, len(delg["items"]), delg["items"])
+            self.assertEqual(3, len(delg["non_dispatch_messages"]), delg["non_dispatch_messages"])
+            by_cid = {it["child_id"]: it for it in delg["items"]}
+            self.assertEqual((True, True, "finished", True), (
+                by_cid[cid_q]["started"], by_cid[cid_q]["dispatched"], by_cid[cid_q]["settled"], by_cid[cid_q]["valid_receipt"],
+            ))
+            # 当期 run（>= 2026-11-01）即使 review.json 登记了报告文件，无子会话写证据与规范回执也不得按 recorded_report 倒签 valid_receipt
+            self.assertFalse(by_cid[cid_sr]["actual_report"]["verified"], by_cid[cid_sr])
+            self.assertNotEqual(True, by_cid[cid_sr]["valid_receipt"], by_cid[cid_sr])
+            # 来源截断 -> settled 与 valid_receipt 均诚实标 unknown
+            self.assertEqual(("unknown", "unknown"), (by_cid[cid_tr]["settled"], by_cid[cid_tr]["valid_receipt"]))
+
+
 if __name__ == "__main__":
     unittest.main()

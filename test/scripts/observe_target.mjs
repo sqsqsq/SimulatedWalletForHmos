@@ -353,9 +353,6 @@ if (read.status === 'ok' && read.admitted) {
     }
   }
 
-  const isSubmitOrPause = out.delivery_selection?.status === 'determined'
-    && ['submit', 'pause'].includes(out.delivery_selection.option_id);
-
   function inspectShortCuRequest(unit, relPath, reqBuf) {
     const unitRel = String(unit.path).replace(/\\/g, '/').replace(/\/+$/, '');
     const norm = String(relPath).replace(/\\/g, '/');
@@ -531,7 +528,7 @@ if (read.status === 'ok' && read.admitted) {
     let record = null;
     let events = [];
     let frozenAt = null;
-    if (phases.length || (storyInitiated && !isSubmitOrPause)) {
+    if (phases.length || storyInitiated) {
       try {
         record = readFeatureFrozenScope(native.root, unit.feature_id);
         frozenAt = record?.frozen_at ?? null;
@@ -547,7 +544,7 @@ if (read.status === 'ok' && read.admitted) {
         row.scope = { status: 'frozen', source: source.source, ...(source.run_id ? { run_id: source.run_id } : {}),
           phase_chain: source.scope.phase_chain,
           requested_results: Array.isArray(source.scope.requested_results) ? [...source.scope.requested_results] : [] };
-        if (storyInitiated && !isSubmitOrPause) {
+        if (storyInitiated) {
           row.requirement_binding = verifyUnitRequirementBinding(unit, source, record, events);
           if (!row.requirement_binding.ok) row.issues = row.requirement_binding.issues;
         }
@@ -556,7 +553,7 @@ if (read.status === 'ok' && read.admitted) {
         }
       } else if (!row.scope) {
         row.scope = { status: 'not_frozen' };
-        if (storyInitiated && !isSubmitOrPause && !storyFlowRegistered) {
+        if (storyInitiated && !storyFlowRegistered) {
           row.requirement_binding = {
             ok: false,
             expected_path: expectedStoryRel,
@@ -567,7 +564,7 @@ if (read.status === 'ok' && read.admitted) {
           row.issues = row.requirement_binding.issues;
         }
       }
-    } else if (storyInitiated && !isSubmitOrPause) {
+    } else if (storyInitiated) {
       let hasPreparedBasis = Boolean(source);
       if (!hasPreparedBasis) {
         try {

@@ -456,6 +456,42 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 st_fin["case_states"]["auto-topup"]["status"] = "finished"
                 s_json.write_text(json.dumps(st_fin, ensure_ascii=False, indent=2), encoding="utf-8")
 
+                # 3c-pre) 系统类 update_inputs（auto-topup 含 review-feedback.md）在未完成远端送审前必须拒绝投递，零 Popen/deliver 调用
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_pre_block:
+                    ret_pre_block = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006", authorize_update=True)
+                self.assertEqual(1, ret_pre_block, out_pre_block.getvalue())
+                self.assertIn("前置条件", out_pre_block.getvalue())
+                self.assertEqual([], spawned_cmds)
+
+                # 补齐真实已送审回执与远端一致读回后，才允许进入 resume-update
+                import hashlib  # noqa: PLC0415
+                ar_dir = ws / "doc" / "features" / "AR90006" / "AR"
+                story_bytes = (ar_dir / "story.md").read_bytes()
+                story_sha = hashlib.sha256(story_bytes).hexdigest()
+                (ar_dir / "story-src").mkdir(parents=True, exist_ok=True)
+                (ar_dir / "story-src" / "state.json").write_text(json.dumps({
+                    "schema": 1,
+                    "story": {"registered_at": "2026-12-14T10:00:00Z", "story_sha256": story_sha},
+                    "publish_state": {"status": "submitted", "archive_id": "arch-r5-1", "registered_story_sha256": story_sha},
+                }, ensure_ascii=False), encoding="utf-8")
+                (ar_dir / "story-src" / "publish.json").write_text(json.dumps({
+                    "schema": 1,
+                    "archive": {
+                        "id": "arch-r5-1",
+                        "completed_at": "2026-12-14T10:01:00Z",
+                        "registered_story_sha256": story_sha,
+                        "items": {"AR-design.md": {"local_sha256": story_sha, "readback": {"sha256": story_sha}}},
+                    },
+                }, ensure_ascii=False), encoding="utf-8")
+                (ar_dir / "story-src" / "fetched.json").write_text(json.dumps({
+                    "delivery_requirements": {"design_reference": False},
+                }, ensure_ascii=False), encoding="utf-8")
+                pub_bak = ws / "doc" / "features" / "AR90006" / ".backups" / "published"
+                pub_bak.mkdir(parents=True, exist_ok=True)
+                (pub_bak / "story.md").write_bytes(story_bytes)
+                (req_sys / "AR90006").mkdir(parents=True, exist_ok=True)
+                (req_sys / "AR90006" / "design.md").write_bytes(story_bytes)
+
                 # 3c) 首次 Popen 失败不得覆盖 latest.json 或 suite record.run_id；随后重试沿同一 initial 成功
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_fail:
                     ret_fail = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006", authorize_update=True)

@@ -496,41 +496,116 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
     }
 
 
-def pending_explicit_authorization(facts: dict | None) -> bool:
-    """本段存在已明确裁定但尚未兑现的授权交付（如本地 Story 已成文但获准送审尚无读回）时为 True。"""
+def product_all_work_finished(facts: dict | None) -> tuple[bool, list[str]]:
+    """仅当观察终点闭环、产品状态可知、剩余业务工作明确为零且阅读证据完整/不适用时，才允许无原件正常收工。"""
     if not isinstance(facts, dict):
-        return False
-    sel = facts.get("delivery_selection")
-    auth = facts.get("authorized_outcome")
-    return (
-        isinstance(sel, dict)
-        and sel.get("status") == "determined"
-        and isinstance(auth, dict)
-        and auth.get("status") == "pending"
-    )
+        return False, ["缺少终点闭环与产品状态事实"]
+    reasons: list[str] = []
+    if not bool(facts.get("target_closed")):
+        reasons.extend(list(facts.get("target_missing") or []) or ["观察终点尚未闭环"])
+    pstat = facts.get("product_status")
+    if bool(facts.get("unknown")) or not isinstance(pstat, dict) or pstat.get("state") != "known":
+        err = (pstat.get("error") if isinstance(pstat, dict) else None) or "product_status_unknown"
+        reasons.append(f"产品只读状态不可知（{err}），不能把 target_closed 当作全部业务完成")
+    pwr = facts.get("product_work_remaining")
+    if not isinstance(pwr, dict) or pwr.get("has_remaining") is not False:
+        rem_reasons = list(pwr.get("reasons") or []) if isinstance(pwr, dict) else ["product_work_remaining_missing"]
+        reasons.append(f"产品仍有待办义务或未知待办（{'；'.join(rem_reasons) or 'has_remaining'}）")
+    reading = facts.get("reading")
+    r_state = reading.get("state") if isinstance(reading, dict) else None
+    if r_state not in ("complete", "not_applicable"):
+        r_err = (reading.get("error") or reading.get("why")) if isinstance(reading, dict) else None
+        reasons.append(f"本地阅读证据未完成（state={r_state or 'missing'}{f'：{r_err}' if r_err else ''}）")
+    return not reasons, reasons
 
 
-def authorized_conclude_allowed(facts: dict | None) -> bool:
-    """无待办已明确授权交付且终点已闭环，或已兑现宿主/交付选择授权成果且提供 `conclude_by_host` 时允许正常收工。"""
-    if pending_explicit_authorization(facts):
-        return False
-    if not isinstance(facts, dict):
-        return False
-    if bool(facts.get("target_closed")):
-        return True
-    auth = facts.get("authorized_outcome")
-    if not isinstance(auth, dict) or auth.get("status") != "met":
-        return False
-    return any(
-        isinstance(item, dict) and item.get("action") == "conclude_by_host"
-        for item in (facts.get("available_next") or [])
-    )
+def _verify_observation_stop_window(
+    out_dir: Path | None, state: dict, facts: dict | None, *,
+    current_segment: str, current_turn: int | None, payload: dict | None = None,
+) -> tuple[bool, str, dict[str, Any] | None]:
+    """核验 `conclude --reason observation_stop` 所需全部停测窗口条件：
+    1) 自然静止等待态且无排队 reply / resume 或其他写入者；
+    2) 观察终点 `target_closed` 已闭环；
+    3) 已存在同窗固定且完整的 checkpoint（run_id、segment、turn、awaiting_kind、closure、digest 全一致）。
+    """
+    if out_dir is None:
+        return False, "observation_stop 缺少运行目录，无法核验同窗检查点", None
+    if str(state.get("status") or "") != "awaiting_reply":
+        return False, f"当前不在自然静止等待态（status={state.get('status') or '未知'}），工作中拒绝 observation_stop", None
+    awaiting_kind = str(state.get("awaiting_kind") or "").strip()
+    if awaiting_kind not in ("initial_checkpoint", "update_checkpoint", "story_gate"):
+        return False, f"当前等待类型（{awaiting_kind or '空'}）不支持 observation_stop", None
+    if _long(out_dir / REPLY_FILE).exists() or _long(out_dir / RESUME_FILE).exists():
+        return False, "当前存在待取用回话或续跑请求（存在写入者/排队变更），拒绝 observation_stop", None
+    disk_state = read_state(out_dir)
+    if disk_state:
+        if str(disk_state.get("status") or "") != "awaiting_reply":
+            return False, f"磁盘运行状态已变为 {disk_state.get('status') or '未知'}，非静止等待窗，拒绝 observation_stop", None
+        if str(disk_state.get("run_id") or "") != str(state.get("run_id") or ""):
+            return False, "磁盘 run_id 与内存状态不一致，拒绝 observation_stop", None
+        if disk_state.get("awaiting_turn") != state.get("awaiting_turn") or str(disk_state.get("awaiting_kind") or "") != awaiting_kind:
+            return False, "磁盘等待窗口已漂移，拒绝 observation_stop", None
+    if not isinstance(facts, dict) or not bool(facts.get("target_closed")):
+        return False, "观察终点尚未到达（target_closed 为假），拒绝 observation_stop", None
+    if current_turn is None or int(current_turn) < 1:
+        return False, "当前回合身份缺失，拒绝 observation_stop", None
+    point = "update" if current_segment == "update" else "initial"
+    cp_dir = out_dir / "checkpoints"
+    if not _long(cp_dir / point).is_dir() or not _long(cp_dir / f"{point}.review" / "manifest.json").is_file():
+        return False, f"缺少同窗固定检查点（先 checkpoint --point {point}），拒绝 observation_stop", None
+    cp_check = verify_checkpoint_bundle(cp_dir, point)
+    if not cp_check.get("ok"):
+        return False, f"检查点原件校验失败（{'；'.join(cp_check.get('errors') or [])}），拒绝 observation_stop", None
+    try:
+        cp_manifest = json.loads(_long(cp_dir / f"{point}.review" / "manifest.json").read_text(encoding="utf-8"))
+        cp_state = json.loads(_long(cp_dir / f"{point}.review" / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return False, f"读不出检查点同窗清单或状态（{exc}），拒绝 observation_stop", None
+    if not isinstance(cp_manifest, dict) or not isinstance(cp_state, dict):
+        return False, "检查点评审清单或状态损坏，拒绝 observation_stop", None
+    actual_run = str(state.get("run_id") or "").strip()
+    if str(cp_manifest.get("run_id") or "").strip() != actual_run:
+        return False, f"检查点 run_id（{cp_manifest.get('run_id')}）与当前运行（{actual_run}）不匹配", None
+    if str(cp_manifest.get("segment") or "").strip() != current_segment:
+        return False, f"检查点 segment（{cp_manifest.get('segment')}）与当前段（{current_segment}）不匹配", None
+    try:
+        if cp_manifest.get("turn") is None or int(cp_manifest["turn"]) != int(current_turn):
+            return False, f"检查点回合已换轮（检查点 turn={cp_manifest.get('turn')} ≠ 当前 turn={current_turn}），拒绝 observation_stop", None
+    except (TypeError, ValueError):
+        return False, "检查点 turn 字段无效，拒绝 observation_stop", None
+    if str(cp_state.get("awaiting_kind") or "").strip() != awaiting_kind:
+        return False, f"检查点等待类型（{cp_state.get('awaiting_kind')}）与当前（{awaiting_kind}）不一致", None
+    cp_closure = cp_state.get("closure")
+    if not isinstance(cp_closure, dict):
+        return False, "检查点缺少同窗 closure 证据，拒绝 observation_stop", None
+    if (
+        bool(cp_closure.get("target_closed")) != bool(facts.get("target_closed"))
+        or cp_closure.get("end_at") != facts.get("end_at")
+        or list(cp_closure.get("target_missing") or []) != list(facts.get("target_missing") or [])
+        or cp_closure.get("blueprint_id") != facts.get("blueprint_id")
+    ):
+        return False, "检查点 closure 与当前终点事实不一致，拒绝 observation_stop", None
+    live_digest = cp_check.get("tree_digest")
+    live_rev_sha = cp_check.get("review_manifest_sha256")
+    if not live_digest or cp_manifest.get("tree_digest") != live_digest:
+        return False, "检查点正文树摘要不一致，拒绝 observation_stop", None
+    if isinstance(payload, dict):
+        if payload.get("checkpoint_digest") and payload["checkpoint_digest"] != live_digest:
+            return False, "检查点摘要在收工等待期间发生变化，拒绝 observation_stop", None
+        if payload.get("review_manifest_sha256") and payload["review_manifest_sha256"] != live_rev_sha:
+            return False, "检查点评审包摘要在收工等待期间发生变化，拒绝 observation_stop", None
+    return True, "", {
+        "point": point,
+        "checkpoint_digest": live_digest,
+        "review_manifest_sha256": live_rev_sha,
+    }
 
 
 def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None = None,
                       early_end_ref: Any = None, current_segment: str | None = None,
-                      current_turn: int | None = None) -> tuple[bool, str, list[str]]:
-    """统一入队与全部消费出口的收工判据：严格核 run_id、当前段、非空当前回合、实时闭环/授权成果与早停原件摘要。"""
+                      current_turn: int | None = None, out_dir: Path | None = None,
+                      reason_text: str = "") -> tuple[bool, str, list[str]]:
+    """统一入队与全部消费出口的收工判据：严格区分正常收工、`observation_stop` 停测与有据提前结束/外部阻断。"""
     actual_run = str(state.get("run_id") or "").strip()
     actual_seg = str(current_segment or state.get("checkpoint_stage") or "initial").strip()
     actual_turn = current_turn if current_turn is not None else (
@@ -553,24 +628,46 @@ def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None =
                 return False, f"conclude 请求属于旧回合（turn {expected_turn} ≠ 当前 {actual_turn}），拒绝跨回合生效", []
         except (TypeError, ValueError):
             return False, "conclude 请求的 turn 字段无效", []
+    effective_reason = str(
+        payload.get("reason") if (isinstance(payload, dict) and payload.get("reason") is not None) else reason_text
+    ).strip()
     early_ref = early_end_ref if early_end_ref is not None else (
         payload.get("early_end_ref") if isinstance(payload, dict) else None
     )
+    if effective_reason == "observation_stop":
+        if not isinstance(early_ref, dict) or not str(early_ref.get("path") or "").strip() or not str(early_ref.get("sha256") or "").strip():
+            return False, "observation_stop 必须显式提供 --early-end-ref 授权原件（路径与 sha256），拒绝无原件停测", list((facts or {}).get("target_missing") or [])
+        verified, err = _validate_early_end_ref(str(early_ref.get("path") or ""), expected_sha256=str(early_ref.get("sha256") or ""))
+        if err or verified is None:
+            return False, f"observation_stop 授权原件复核失败（{err}），拒绝收工并保活会话", list((facts or {}).get("target_missing") or [])
+        ok_obs, obs_err, _obs_meta = _verify_observation_stop_window(
+            out_dir, state, facts, current_segment=actual_seg, current_turn=actual_turn, payload=payload,
+        )
+        if not ok_obs:
+            return False, obs_err, list((facts or {}).get("target_missing") or [])
+        pwr_reasons = list(((facts or {}).get("product_work_remaining") or {}).get("reasons") or [])
+        preserved = list(dict.fromkeys([*(list((facts or {}).get("target_missing") or [])), *pwr_reasons]))
+        return True, "", preserved
+
     if early_ref is not None:
+        if not effective_reason:
+            return False, "使用 --early-end-ref 提前结束或外部阻断时必须写明具体 --reason，禁止空原因绕过校验", list((facts or {}).get("target_missing") or [])
         if not isinstance(early_ref, dict) or not str(early_ref.get("path") or "").strip() or not str(early_ref.get("sha256") or "").strip():
             return False, "提前收工缺少完整 --early-end-ref 路径与 sha256 摘要，拒绝生效", list((facts or {}).get("target_missing") or [])
         verified, err = _validate_early_end_ref(str(early_ref.get("path") or ""), expected_sha256=str(early_ref.get("sha256") or ""))
         if err or verified is None:
             return False, f"提前收工原件复核失败（{err}），拒绝收工并保活会话", list((facts or {}).get("target_missing") or [])
         return True, "", list((facts or {}).get("target_missing") or [])
+
     if (
         state.get("awaiting_kind") == "initial_checkpoint"
         and bool(state.get("awaiting_next_segment"))
         and bool(state.get("authorize_update"))
     ):
         return False, "当前处于已授权续更的初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更", []
-    if not authorized_conclude_allowed(facts):
-        return False, "目标终点与已授权交付成果均尚未闭环，拒绝正常 conclude；如确有用户停止授权或外部阻断，请提供 --early-end-ref 原件", list((facts or {}).get("target_missing") or [])
+    finished, block_reasons = product_all_work_finished(facts)
+    if not finished:
+        return False, f"尚有未闭环终点、产品待办或未核状态，拒绝正常 conclude（{'；'.join(block_reasons)}）；如按窗口停测请走 --reason observation_stop --early-end-ref <原件>", block_reasons
     return True, "", []
 
 
@@ -580,7 +677,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                          current_turn: int | None = None) -> dict | None:
     """取走宿主的收工判定（取走即删，同 `pop_pending_reply`）。
 
-    统一复核 run_id、segment、非空 turn、早停原件实时摘要与实时终点闭环；旧段/旧回合/缺身份/原件漂移/重探异常或闭环失效均拒绝并保活。
+    统一复核 run_id、segment、非空 turn、早停/observation_stop 原件实时摘要、同窗检查点与实时终点闭环；旧段/旧回合/缺身份/原件漂移/重探异常或条件失效均拒绝并保活。
     """
     path = out_dir / CONCLUDE_FILE
     try:
@@ -599,7 +696,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                 live_facts = None
         else:
             live_facts = facts
-        if reprobe_error is not None and not payload.get("early_end_ref"):
+        if reprobe_error is not None and (not payload.get("early_end_ref") or payload.get("reason") == "observation_stop"):
             path.unlink(missing_ok=True)
             state["last_conclude_rejected"] = {
                 "at": now_iso(),
@@ -613,6 +710,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
         ok, reason, missing = _conclude_allowed(
             state, live_facts, payload=payload,
             current_segment=current_segment, current_turn=current_turn,
+            out_dir=out_dir,
         )
         if not ok:
             path.unlink(missing_ok=True)
@@ -637,7 +735,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
 
 
 def _apply_concluded(result: dict, state: dict, concluded: dict | None = None, *, default_reason: str = "") -> None:
-    """把实际消费的收工载荷（含授权摘要、轮次/段与重探待核）同步进终态 result 与 state.json。"""
+    """把实际消费的收工载荷（含授权摘要、轮次/段、产品待办与重探待核）同步进终态 result 与 state.json。"""
     payload = (concluded if isinstance(concluded, dict)
                else state.get("concluded") if isinstance(state.get("concluded"), dict) else {})
     reason = str(payload.get("reason") or default_reason or "")
@@ -645,7 +743,9 @@ def _apply_concluded(result: dict, state: dict, concluded: dict | None = None, *
     if payload:
         result["concluded"] = dict(payload)
     for key in ("early_end_ref", "reprobe_error_at_request", "reprobe_error_at_consume",
-                "pending_host_check", "target_missing_at_consume"):
+                "pending_host_check", "target_missing_at_consume",
+                "observation_stop", "checkpoint_point", "checkpoint_digest",
+                "review_manifest_sha256", "product_work_remaining", "product_status"):
         if payload.get(key) is not None:
             result[key] = payload[key]
     if payload.get("turn") is not None:
@@ -660,6 +760,10 @@ def _apply_concluded(result: dict, state: dict, concluded: dict | None = None, *
         reprobe_error_at_consume=payload.get("reprobe_error_at_consume"),
         pending_host_check=payload.get("pending_host_check"),
         target_missing_at_consume=payload.get("target_missing_at_consume"),
+        observation_stop=bool(payload.get("observation_stop")),
+        checkpoint_point=payload.get("checkpoint_point"),
+        checkpoint_digest=payload.get("checkpoint_digest"),
+        product_work_remaining=payload.get("product_work_remaining"),
         concluded_turn=payload.get("turn"),
         concluded_segment=payload.get("segment"),
     )
@@ -944,29 +1048,10 @@ def _collect_segment_initial_requests(run_dir: Path | None, segment: str) -> tup
     return _first_cli_runtime_request()
 
 
-def _validate_delivery_decision_record(dec: Any) -> tuple[bool, str | None]:
-    if not isinstance(dec, dict):
-        return False, "delivery_decision_not_object"
-    status = dec.get("status")
-    if status == "undetermined":
-        if not str(dec.get("reason") or "").strip():
-            return False, "delivery_decision_undetermined_missing_reason"
-        return True, None
-    if status == "determined":
-        if not str(dec.get("option_id") or "").strip():
-            return False, "delivery_decision_missing_option_id"
-        if not isinstance(dec.get("phases"), list) or not all(isinstance(p, str) for p in dec["phases"]):
-            return False, "delivery_decision_invalid_phases"
-        if not isinstance(dec.get("expected_results"), list) or not all(isinstance(r, str) for r in dec["expected_results"]):
-            return False, "delivery_decision_invalid_expected_results"
-        return True, None
-    return False, f"delivery_decision_invalid_status:{status}"
-
-
 def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segment: str = "initial",
                                          case_dir: Path | None = None,
                                          run_dir: Path | None = None) -> dict[str, Any]:
-    """按同案、同 run、同段收集 `result=accepted` 的原问实答、主持交付裁定及真实发出的请求原件；
+    """按同案、同 run、同段收集 `result=accepted` 的原问实答及真实发出的请求原件；
     缺段且不能唯一关联本段或无唯一初始来源时显式标未知，绝不读 `prompts/*.txt`、`last_reply_text` 或 `end_at`。"""
     target_run_id = str(run_id or "").strip()
     target_seg = str(segment or "initial").strip() or "initial"
@@ -974,7 +1059,6 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
     unknown_replies: list[dict[str, Any]] = []
     unknown_reasons: list[str] = []
     replies_status = "source_unavailable"
-    latest_host_decision: dict[str, Any] | None = None
     obs_path = (case_dir / "observations.jsonl") if case_dir is not None else None
     if obs_path is not None and _long(obs_path).is_file() and target_run_id:
         try:
@@ -1021,30 +1105,6 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
                     "text": ev.get("text"),
                     "deliver": list(ev.get("deliver") or []),
                 })
-                dec = ev.get("delivery_decision")
-                if dec is not None:
-                    ok_dec, dec_err = _validate_delivery_decision_record(dec)
-                    if not ok_dec:
-                        replies_status = "unknown"
-                        unknown_reasons.append(f"{dec_err}:turn={ev.get('turn')}")
-                        latest_host_decision = None
-                    else:
-                        dec_status = dec["status"]
-                        dec_reason = str(dec.get("reason") or "").strip()
-                        latest_host_decision = {
-                            "status": dec_status,
-                            "option_id": str(dec["option_id"]).strip() if dec_status == "determined" else None,
-                            "label": (str(dec.get("label")).strip() if dec.get("label") else None) if dec_status == "determined" else None,
-                            "phases": [str(p) for p in dec["phases"]] if dec_status == "determined" else [],
-                            "expected_results": [str(r) for r in dec["expected_results"]] if dec_status == "determined" else [],
-                            **({"reason": dec_reason} if dec_reason else {}),
-                            "source": "host_delivery_decision",
-                            "run_id": target_run_id,
-                            "segment": ev_seg,
-                            "turn": ev.get("turn"),
-                            "prompt": ev.get("prompt"),
-                            "text": ev.get("text"),
-                        }
     else:
         unknown_reasons.append("observations_jsonl_missing" if target_run_id else "run_id_missing")
 
@@ -1060,7 +1120,6 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
         "replies_status": replies_status,
         "initial_request_status": initial_status,
         "evidence_status": evidence_status,
-        **({"host_delivery_decision": latest_host_decision} if latest_host_decision is not None else {}),
         **({"unknown_replies": unknown_replies} if unknown_replies else {}),
         **({"unknown_reasons": unknown_reasons} if unknown_reasons else {}),
     }
@@ -1290,6 +1349,16 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
     beyond = [f"{phase}@{u['change_unit_id']}" for u in seen["units"] for phase in later
               if files_observed(REPO_ROOT / str(u.get("feature_path") or ""), phase)]
     ev_out = seen.get("user_choice_evidence") or user_choice_evidence
+    pstat = seen.get("product_status")
+    if not isinstance(pstat, dict):
+        pstat = {"state": "unknown", "unknown": True, "error": "product_status_missing"}
+    pub_state = seen.get("publish_state")
+    if not isinstance(pub_state, dict):
+        pub_state = {"state": "unknown", "unknown": True, "error": "publish_state_missing"}
+    pwr = seen.get("product_work_remaining")
+    if not isinstance(pwr, dict):
+        pwr = {"known": False, "unknown": True, "has_remaining": None, "reasons": ["product_status_missing"]}
+    prod_unknown = bool(seen.get("unknown")) if "unknown" in seen else (pstat.get("state") == "unknown")
     facts = {
         "end_at": end_target.label(end_at),
         "target_closed": seen["reached"],
@@ -1303,10 +1372,10 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
         **({"delivery": seen["delivery"]} if seen.get("delivery") is not None else {}),
         **({"story_plan_target": True} if seen.get("story_plan_target") else {}),
         **({"user_choice_evidence": ev_out} if ev_out is not None else {}),
-        **({"delivery_selection": seen["delivery_selection"]}
-           if isinstance(seen.get("delivery_selection"), dict) else {}),
-        **({"scope_undetermined": True} if seen.get("scope_undetermined") else {}),
-        "authorized_outcome": seen.get("authorized_outcome"),
+        "product_status": pstat,
+        "publish_state": pub_state,
+        "product_work_remaining": pwr,
+        "unknown": prod_unknown,
         "available_next": list(seen.get("available_next") or []),
         "story_registered": story_registered(feature),
         "beyond_target_evidence": beyond,
@@ -2634,7 +2703,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
              "feature": feature, "pid": os.getpid(), "status": "running",
              "workspace": str(REPO_ROOT),
              "requirement_system_dir": req_sys_dir,
-             "started_at": time.strftime("%Y-%m-%d %H:%M:%S"), "cli_run_id": None,
+             "started_at": now_iso(), "cli_run_id": None,
              "interactive": interactive, "requested_start_phase": start_phase,
              "requested_end_at": end_target.label(end_at),
              "after_initial": after_initial or None,
@@ -2906,7 +2975,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     runlog.event("宿主收工", result["conclude_reason"] or "（未写理由）")
                     feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                     break
-                if facts["target_closed"] and not pending_explicit_authorization(facts) and state.get("checkpoint_stage") != "update":
+                if facts["target_closed"] and state.get("checkpoint_stage") != "update":
                     follow = reading_turn(feature, start_phase == "story", reading_seen, result, interactive=interactive,
                                           can_continue=run.get("status") == "succeeded" and bool(session_id),
                                           ask=reading_reply)
@@ -3251,7 +3320,7 @@ def cmd_start(case_id: str, start_phase_override: str | None = None,
                 "仍是活动指针。先 stop 或排查该 run。")
     out_dir, run_id = run_layout.create_run(OUT_ROOT, case_id)
     state = {"case": case_id, "run_id": run_id, "feature": feature, "pid": None,
-             "status": "starting", "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+             "status": "starting", "started_at": now_iso(),
              "requested_start_phase": start_phase_override,
              "requested_end_at": end_at_override,
              "authorize_update": bool(authorize_update),
@@ -4009,29 +4078,6 @@ def verify_checkpoint_bundle(checkpoints_dir: Path, point: str, *,
                             uce_case = str(uce_doc.get("case") or "").strip()
                             if man_case and uce_case and uce_case != man_case:
                                 errors.append(f"user-choice-evidence.json case（{uce_case}）与 manifest（{man_case}）不一致")
-                            hdd = uce_doc.get("host_delivery_decision")
-                            if hdd is not None:
-                                ok_hdd, hdd_err = _validate_delivery_decision_record(hdd)
-                                if not ok_hdd:
-                                    errors.append(f"user-choice-evidence.json host_delivery_decision 非法：{hdd_err}")
-                                else:
-                                    hdd_rid = str(hdd.get("run_id") or "").strip()
-                                    if uce_rid and hdd_rid != uce_rid:
-                                        errors.append(f"user-choice-evidence.json host_delivery_decision.run_id（{hdd_rid}）与证据（{uce_rid}）不一致")
-                                    hdd_seg = str(hdd.get("segment") or "").strip()
-                                    if uce_seg and hdd_seg != uce_seg:
-                                        errors.append(f"user-choice-evidence.json host_delivery_decision.segment（{hdd_seg}）与证据（{uce_seg}）不一致")
-                                    matched_reply = any(
-                                        isinstance(r, dict)
-                                        and str(r.get("run_id") or "").strip() == hdd_rid
-                                        and str(r.get("segment") or "").strip() == hdd_seg
-                                        and str(r.get("turn")) == str(hdd.get("turn"))
-                                        and r.get("prompt") == hdd.get("prompt")
-                                        and r.get("text") == hdd.get("text")
-                                        for r in (uce_doc.get("replies") or [])
-                                    )
-                                    if not matched_reply:
-                                        errors.append("user-choice-evidence.json host_delivery_decision 未对应同段已接受 replies 中的原问实答")
             for mi in rev_manifest.get("missing_items") or []:
                 if isinstance(mi, dict):
                     pending_items.append({
@@ -4736,6 +4782,28 @@ OPINION_HEAD = "修改意见："
 VERDICTS = ("同意", "需修改", "暂缓")
 
 
+def check_update_preconditions(
+    case_id: str, feature: str, workspace: Path | None = None, *,
+    system_dir: Path | None = None, story_build: str | None = None,
+    case: dict | None = None,
+) -> tuple[bool, list[str], dict[str, Any]]:
+    """更新投料前置守卫：若 case.yaml 的 `update_inputs` 含 `kind: system`，须产品 `publish_state` 与远端读回确证已送审/归档；
+    纯 `local_material` / `review_human_zone` 无需远端归档即可进入 update。"""
+    if case is None:
+        case, _, _ = _load_case_definition(case_id)
+    entries = (case or {}).get("update_inputs") or []
+    sys_entries = [item for item in entries if isinstance(item, dict) and str(item.get("kind") or "local_material").strip() == "system"]
+    if not sys_entries:
+        return True, [], {"requires_submitted": False, "missing": [], "system_entries": []}
+    ws = workspace or REPO_ROOT
+    sys_raw = str(system_dir if system_dir is not None else os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR") or "").strip()
+    sys_path = Path(sys_raw) if sys_raw else None
+    sb = story_build or str((CFG.get("gates") or {}).get("story_build") or "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs")
+    missing = end_target.story_submitted(ws, FEATURES_DIR, feature, sys_path, story_build=sb)
+    names = [str(item.get("file") or item.get("destination") or "system") for item in sys_entries]
+    return not missing, missing, {"requires_submitted": True, "missing": missing, "system_entries": names}
+
+
 def deliver_update_inputs(case_id: str, feature: str, out_dir: Path, review_feedback: Path | None = None,
                           supplements: list[str] | None = None) -> list[dict]:
     """第二段起跑前把变更材料投到位 —— **按它该去的地方投，不是一律丢进收件箱**。
@@ -4745,15 +4813,26 @@ def deliver_update_inputs(case_id: str, feature: str, out_dir: Path, review_feed
     - `local_material`：人手上的新版文档 → 收件箱，与正常补料同一条路；
     - `review_human_zone`：评审人对各议题的表态。静态意见只写结论与意见；落到哪一条议题由宿主读过初段
       Review 后在 `review_feedback` 里按真实 D 身份指定，这里只核它与静态意见、初段 Review 对得上再写；
-    - `system`：需求系统上的正文被改了 → 写进系统目录那一份。
+    - `system`：需求系统上的正文被改了 → 写进系统目录那一份（前置要求产品 `publish_state` 已确认送审/归档回执）。
 
-    **写之前把全部输入（含额外补料）核完**，有一项不成立就一项都不写：先解析出每一份的实际目标，
+    **写之前把前置条件与全部输入（含额外补料）核完**，有一项不成立就一项都不写：先解析出每一份的实际目标，
     不同内容写同一目标整批拒绝，同字节同目标合并成一次写并留来源明细。执行中途 IO 失败时分三类报：
     已投、失败（可能写了一部分，报目标现状）、未执行；已写的不回滚。投放幂等：同一份重复投只是同样的字节、同样的意见。
     **初始那一轮绝不投**。
     """
     case, _, _ = _load_case_definition(case_id)
+    st_out = read_state(out_dir) if out_dir else {}
+    sys_raw = str((st_out or {}).get("requirement_system_dir") or os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR") or "").strip()
+    sys_dir = Path(sys_raw) if sys_raw else None
+    ok_pre, missing_pre, _pre_info = check_update_preconditions(case_id, feature, REPO_ROOT, system_dir=sys_dir, case=case)
     entries = case.get("update_inputs") or []
+    if not ok_pre:
+        planned = [{"file": str(item.get("file") or ""), "kind": str(item.get("kind") or "local_material")}
+                   for item in entries if isinstance(item, dict)]
+        raise UpdateDeliveryError(
+            [], None, planned,
+            f"不满足系统类 update_inputs 前置条件（须先存在已送审/归档回执，不得仅凭 story:local 投递）：{'；'.join(missing_pre)}",
+        )
     source_root = (HERE.parent / "cases" / case_id / "update-inputs").resolve()
     feature_root = REPO_ROOT / FEATURES_DIR / feature
     inbox = (feature_root / "inbox").resolve()
@@ -5570,13 +5649,27 @@ def _system_target(feature: str, item: dict) -> tuple[Path, str]:
 
 
 def _pending_isolation_signature(run_id: str, pending_count: int, pending_items: list[dict[str, Any]]) -> str:
-    """与 run_multi_case 同口径的待核隔离事件摘要，确保宿主核实结论只绑定到当前这批事件。"""
-    sample = [
-        [item.get("line"), item.get("resolved_path"), item.get("access"), item.get("tool")]
-        for item in (pending_items or [])[:5]
-    ]
-    raw = json.dumps({"run_id": str(run_id or ""), "count": int(pending_count or 0), "sample": sample},
-                     ensure_ascii=False, sort_keys=True)
+    """与 run_multi_case 同口径的完整待核隔离事件摘要（不截断前 5 项且绑定 role/session/call/segment），
+    确保父会话 `clear_pending` 绝不误清后续子会话或新增待核项。"""
+    normalized = sorted(
+        [
+            [
+                str(item.get("role") or ""),
+                str(item.get("session_id") or ""),
+                str(item.get("segment") or ""),
+                str(item.get("kind") or ""),
+                item.get("line"),
+                str(item.get("call_id") or ""),
+                str(item.get("resolved_path") or ""),
+                str(item.get("access") or ""),
+                str(item.get("tool") or ""),
+            ]
+            for item in (pending_items or [])
+        ],
+        key=lambda row: json.dumps(row, ensure_ascii=False),
+    )
+    raw = json.dumps({"run_id": str(run_id or ""), "count": max(int(pending_count or 0), len(normalized)),
+                      "items": normalized}, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -5667,7 +5760,7 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
     after_initial = str(state.get("after_initial") or (case or {}).get("after_initial") or "").strip()
     if after_initial != "update":
         print(json.dumps({"ok": False, "error": "这个 Case 没配 after_initial: update，没有第二段："
-                                                "检查点上只能 reply 本段的交付选择或 conclude"}, ensure_ascii=False))
+                                                "检查点上只能按真实问题继续推进或由宿主按窗口 conclude"}, ensure_ascii=False))
         return 1
     initial_tree = out_dir / "checkpoints" / "initial"
     if not initial_tree.is_dir():
@@ -5689,6 +5782,17 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         if iso_err:
             print(json.dumps({"ok": False, "error": iso_err}, ensure_ascii=False))
             return 1
+    sys_raw = str(state.get("requirement_system_dir") or os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR") or "").strip()
+    sys_dir = Path(sys_raw) if sys_raw else None
+    ok_pre, missing_pre, pre_info = check_update_preconditions(case_id, feature, REPO_ROOT, system_dir=sys_dir, case=case)
+    if not ok_pre:
+        print(json.dumps({
+            "ok": False, "case": case_id, "source_run_id": resolved_source_run_id,
+            "error": f"不满足系统类 update_inputs 前置条件（须先存在已送审/归档回执，不得仅凭 story:local 投递）：{'；'.join(missing_pre)}",
+            "missing_submitted": missing_pre,
+            "update_precondition": pre_info,
+        }, ensure_ascii=False))
+        return 1
 
     if same_session:
         try:
@@ -5699,7 +5803,7 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
                               "not_delivered": exc.pending}, ensure_ascii=False))
             return 1
         out_dir.mkdir(parents=True, exist_ok=True)
-        queued_at = time.strftime("%Y-%m-%d %H:%M:%S")
+        queued_at = now_iso()
         (out_dir / RESUME_FILE).write_text(
             json.dumps({"text": text, "at": queued_at, "mode": "same_session"}, ensure_ascii=False),
             encoding="utf-8")
@@ -5767,7 +5871,7 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
         print(json.dumps({"ok": False, "error": exc.error, "delivered": exc.done, "failed": exc.failed,
                           "not_delivered": exc.pending, "source_run_id": resolved_source_run_id}, ensure_ascii=False))
         return 1
-    queued_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    queued_at = now_iso()
     (new_out_dir / RESUME_FILE).write_text(
         json.dumps({
             "text": text, "at": queued_at, "mode": "session_resume",
@@ -5835,9 +5939,11 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
                  early_end_ref: str = "") -> int:
     """宿主判定「本轮到此为止」——**优雅收工，不杀任何进程**。
 
-    - 正常收工（不带 `--early-end-ref`）：要求终点已闭环（或已达 `update_checkpoint`），且不处于
-      配了 `after_initial` 的初段保活等待中；缺项或待续评审时拒绝收工并给出缺项/下一步。
-    - 提前结束或放弃待续：必须显式带 `--early-end-ref <授权或外部确阻原件>`，绑定本 run/段与当前缺项。
+    - 正常收工（不带 `--early-end-ref`，`reason != 'observation_stop'`）：要求终点闭环、产品无剩余待办、状态可知且阅读完整，
+      且不处于配了 `after_initial` 的初段保活等待中；
+    - 观察停测（`--reason observation_stop --early-end-ref <原件>`）：要求自然静止等待、无排队回话/续跑、终点已到达、
+      同窗固定检查点核验通过且 `--early-end-ref` 可读；收工后保留产品剩余待办与缺项；
+    - 有据提前结束 / 外部阻断：必须显式带 `--early-end-ref` 与具体原因，绑定本 run/段与当前缺项。
     """
     case, out_dir, feature = _load_case(case_id)
     state = reconcile_worker_state(out_dir, read_state(out_dir))
@@ -5865,6 +5971,7 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
         print(json.dumps({"ok": False, "error": "当前运行缺少有效回合身份（current_turn/awaiting_turn），拒绝无回合收工",
                           "run_id": state.get("run_id"), "status": status}, ensure_ascii=False))
         return 1
+    clean_reason = (reason or "").strip()
     early_meta: dict | None = None
     if early_end_ref:
         early_meta, err = _validate_early_end_ref(early_end_ref)
@@ -5893,7 +6000,7 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
         except Exception as exc:  # noqa: BLE001
             reprobe_error = str(exc)
             closure = {}
-    if reprobe_error is not None and not early_meta:
+    if reprobe_error is not None and (not early_meta or clean_reason == "observation_stop"):
         print(json.dumps({
             "ok": False,
             "error": f"终点状态实时重探失败，拒绝凭旧缓存 closure 收工并保活当前会话：{reprobe_error}",
@@ -5902,8 +6009,15 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
             "turn": resolved_turn,
         }, ensure_ascii=False))
         return 1
+    current_seg = str(state.get("checkpoint_stage") or "initial").strip()
+    obs_meta: dict[str, Any] | None = None
+    if clean_reason == "observation_stop":
+        _ok_w, _w_err, obs_meta = _verify_observation_stop_window(
+            out_dir, state, closure, current_segment=current_seg, current_turn=resolved_turn,
+        )
     ok_conclude, conclude_err, conclude_missing = _conclude_allowed(
-        state, closure, early_end_ref=early_meta, current_turn=resolved_turn,
+        state, closure, early_end_ref=early_meta, current_segment=current_seg,
+        current_turn=resolved_turn, out_dir=out_dir, reason_text=clean_reason,
     )
     if not ok_conclude:
         out_err = {
@@ -5919,27 +6033,37 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
         return 1
     out_dir.mkdir(parents=True, exist_ok=True)
     record = {
-        "reason": (reason or "").strip(),
+        "reason": clean_reason,
         "run_id": state.get("run_id"),
         "turn": resolved_turn,
-        "segment": state.get("checkpoint_stage") or "initial",
+        "segment": current_seg,
+        "observation_stop": clean_reason == "observation_stop",
         "target_closed_at_request": bool(closure.get("target_closed")),
-        "authorized_outcome_at_request": closure.get("authorized_outcome"),
+        "product_status": closure.get("product_status"),
+        "product_work_remaining": closure.get("product_work_remaining"),
         "target_missing_at_request": list(closure.get("target_missing") or []) + (
             [f"reprobe_unavailable:{reprobe_error}"] if reprobe_error else []
         ),
         **({"reprobe_error_at_request": reprobe_error, "pending_host_check": True} if reprobe_error else {}),
         **({"early_end_ref": early_meta} if early_meta else {}),
-        "at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        **({"checkpoint_point": obs_meta["point"],
+            "checkpoint_digest": obs_meta["checkpoint_digest"],
+            "review_manifest_sha256": obs_meta["review_manifest_sha256"]} if obs_meta else {}),
+        "at": now_iso(),
     }
     (out_dir / CONCLUDE_FILE).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({
         "ok": True, "case": case_id, "run_id": state.get("run_id"),
         "turn": resolved_turn,
         "segment": record["segment"],
-        "reason": (reason or "").strip(),
+        "reason": clean_reason,
+        "observation_stop": record["observation_stop"],
         "early_end": bool(early_meta),
         **({"early_end_ref": early_meta} if early_meta else {}),
+        **({"checkpoint_point": obs_meta["point"],
+            "checkpoint_digest": obs_meta["checkpoint_digest"],
+            "review_manifest_sha256": obs_meta["review_manifest_sha256"]} if obs_meta else {}),
+        "product_work_remaining": record.get("product_work_remaining"),
         "note": "被测会话本轮结束时收工；门禁与阶段结果照常产出，不杀进程",
     }, ensure_ascii=False, indent=2))
     return 0
