@@ -189,7 +189,8 @@ function readPubStrict(paths) {
 function baselineRemoteSha(paths, pub, st, key) {
   const cur = pub?.archive?.items?.[key];
   if (cur?.readback?.sha256 && (!pub.restore?.completed_at || key !== 'AR-design.md')) return normSha64(cur.readback.sha256);
-  if (st.delivery?.target === 'submit' && st.delivery?.published_sha256?.[key]) return normSha64(st.delivery.published_sha256[key]);
+  const ps = st?.publish_state;
+  if (ps?.status === 'submitted' && ps?.published_sha256?.[key]) return normSha64(ps.published_sha256[key]);
   const histDir = path.join(paths.srcDir, 'publish-history');
   if (fs.existsSync(histDir)) {
     for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort().reverse()) {
@@ -275,7 +276,7 @@ export function finalizeArchive(projectRoot, feature) {
   const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
   st.publish_state = { status: 'submitted', receipt: `${paths.featureRel}/AR/story-src/publish.json`, archive_id: pub.archive.id, story_sha256: pub.archive.registered_story_sha256, items: Object.keys(pub.archive.items), published_sha256: publishedShaMap, completed_at: pub.archive.completed_at };
   atomicWriteJson(paths.statePath, st);
-  return { ok: true, feature: paths.feature, archive_id: pub.archive.id, completed_at: pub.archive.completed_at, items: pub.archive.items, publish_state: st.publish_state, delivery: st.delivery ?? null };
+  return { ok: true, feature: paths.feature, archive_id: pub.archive.id, completed_at: pub.archive.completed_at, items: pub.archive.items, publish_state: st.publish_state };
 }
 
 export function prepareRestore(projectRoot, feature, { archiveId = null, reply = null } = {}) {
@@ -326,5 +327,5 @@ export function finalizeRestore(projectRoot, feature) {
   const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
   st.publish_state = { ...(st.publish_state ?? {}), status: 'restored', restored_archive_id: pub.restore.archive_id, restored_at: pub.restore.completed_at, receipt: `${paths.featureRel}/AR/story-src/publish.json` };
   atomicWriteJson(paths.statePath, st);
-  return { ok: true, feature: paths.feature, archive_id: pub.restore.archive_id, completed_at: pub.restore.completed_at, backup: item.backup, publish_state: st.publish_state, delivery: st.delivery ?? null };
+  return { ok: true, feature: paths.feature, archive_id: pub.restore.archive_id, completed_at: pub.restore.completed_at, backup: item.backup, publish_state: st.publish_state };
 }

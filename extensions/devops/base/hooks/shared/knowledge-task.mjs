@@ -581,9 +581,13 @@ function featureTask(root, feature, action, supplied, knowledge) {
     ? `施工单位 \`${f.identity.changeUnitId}\`（蓝图 \`${f.identity.blueprintId}\` revision ${f.blueprint_ref?.revision}）` : '平铺维护 Feature';
   let facts = [];
   let judged = null;
+  let sources = null;
   if (f.identity.kind === 'cu') {
     // 本命令只读一次蓝图、算一次判断：设计对象、承接义务、埋点与关联 Story 都用这一份
     judged = featureKnowledge(root, feature, f.spec?.contracts ?? null);
+    if (['spec', 'plan'].includes(action) && judged?.source_index) {
+      sources = sourceIndex(root, f.identity.blueprintId, { source_index: judged.source_index });
+    }
     // spec / plan 在第 3 块逐条拿到本单位承接的判断；这里给本单位作用域里其余的判断、同因合并后的公共依据与本单位引用的事实，
     // 其余阶段只留本单位义务与待核缺口，不再铺陈无关排除清单
     if (judged.blueprint) {
@@ -686,7 +690,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
     if (f.assurance === 'degraded') gaps.push('原生阶段解析为 degraded：有能力被裁剪，按原生报告核对本阶段可用的输入。');
   }
   return {
-    object: `Feature \`${feature}\`，${kind}，位置 \`${f.feature_path}\``, front, facts, duties, gaps, page: `hooks/${action}/author.md`,
+    object: `Feature \`${feature}\`，${kind}，位置 \`${f.feature_path}\``, sources, front, facts, duties, gaps, page: `hooks/${action}/author.md`,
     preview: f.scope === 'not_frozen', hasAcceptance, related: relatedFiles(root, action, judged, stageView, f.identity.kind, knowledge, f.scope === 'not_frozen'),
     starter: f.identity.kind !== 'cu' && Boolean(judged) && !judged.rows.length && !judged.facts.length,
     cuCompact: f.identity.kind === 'cu',
@@ -937,11 +941,11 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   for (const b of allBoundaries) {
     if (!b?.id || seenBd.has(b.id)) continue;
     seenBd.add(b.id);
-    boundaries.push(`${b.id}:${String(b.boundary ?? b.description ?? '').replace(/\s+/g, ' ').slice(0, 50)}`);
+    boundaries.push(`${b.id}:${String(b.boundary ?? b.description ?? '').replace(/\s+/g, ' ').trim()}`);
   }
   const ops = collectCuOps(bp, unit, skillBundle.selected);
-  const nonGoals = (unit.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').slice(0, 60));
-  const refFiles = (bpRead.source_index?.sources ?? []).map(s => `${s.item_id}:${s.path}`).slice(0, 8);
+  const nonGoals = (unit.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const refFiles = (bpRead.source_index?.sources ?? []).map(s => `${s.item_id}:${s.path}`);
 
   const header = [`# CU 请求：${feature}`, '', `- cu_id: ${unit.change_unit_id ?? unit.id ?? kind.changeUnitId}`, `- blueprint_id: ${kind.blueprintId}`, `- blueprint_revision: ${bpRev}`, `- blueprint_sha256: ${bpSha}`, ...storyLines, `- ux_probe: adapter=${probe.adapter} image_input=${probe.imageInput} supported=${probe.supported} fidelity=${fidelity.effective}`];
   const uxBlock = ['## UX 原型', ...(uxImages.length ? uxImages.flatMap(u => [`- ux_owner: ${u.owner} (${u.behavior})`, `  path: ${u.path}`]) : ['- ux_prototypes: none（本 CU 无适用 UX 原型义务）'])];
@@ -965,7 +969,6 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     bodyText = [...header, '', ...uxBlock, '', '## 义务与明细指针', ...compactBody.map(l => `- ${l}`)].join('\n').trim();
   }
   const finalBytes = Buffer.byteLength(bodyText, 'utf8');
-  if (finalBytes > CU_REQ_LIMIT) stop(`CU ${feature} 短请求`, `必需头部与全部必送 UX 原型路径共 ${finalBytes} B，超出原生上限 ${CU_REQ_LIMIT} B（超额 ${finalBytes - CU_REQ_LIMIT} B）；拒绝静默截断`, '减少无关图片或交设计方确认原型归属后重试');
   const sha = crypto.createHash('sha256').update(bodyText, 'utf8').digest('hex'), primaryAbs = path.join(cuDir, 'cu-requirement.md'), primaryRel = relDisplay(n.root, primaryAbs);
   if (!fs.existsSync(primaryAbs)) {
     fs.mkdirSync(path.dirname(primaryAbs), { recursive: true });
@@ -1077,14 +1080,12 @@ export function writeCuObligationCard(root, feature, phase, opts = {}) {
     });
     let indexLines = extraMeta.map((e, i) => `- 分块${i + 2}: \`${e.rel}\` (${e.sha.slice(0, 12)})`);
     const renderP1 = (idxLns) => `${[...topHead, '## 核心义务', ...firstItems, '## 后续分块索引', ...idxLns, ...tailNav].flatMap(wrap160).join('\n')}\n`;
-    let p1Text = renderP1(indexLines);
-    if (Buffer.byteLength(p1Text, 'utf8') > CARD_CHUNK_LIMIT && extraMeta.length > 2) p1Text = renderP1([`- 续块共 ${extraMeta.length} 个（part2..part${extraMeta.length + 1}），按序打开：${extraMeta.slice(0, 2).map(e => `\`${e.rel}\``).join('、')} 等`]);
+    const p1Text = renderP1(indexLines);
     return { extraMeta, p1Text, p1Bytes: Buffer.byteLength(p1Text, 'utf8') };
   };
   let lo = 1, hi = wrappedObs.length, best = null;
   while (lo <= hi) { const mid = (lo + hi) >> 1, cand = buildLayout(mid); if (cand.p1Bytes <= CARD_CHUNK_LIMIT) { best = cand; lo = mid + 1; } else hi = mid - 1; }
   const chosen = best || buildLayout(0);
-  if (chosen.p1Bytes > CARD_CHUNK_LIMIT || chosen.extraMeta.some(e => e.bytes > CARD_CHUNK_LIMIT)) stop(`CU ${feature}`, `阶段义务卡最终分块仍超出 ${CARD_CHUNK_LIMIT} B`, '精简非核心说明并重试');
   const writtenExtras = chosen.extraMeta.map(e => { fs.writeFileSync(e.abs, e.text, 'utf8'); return { path: e.rel, sha256: e.sha, bytes: e.bytes }; });
   fs.writeFileSync(targetAbs, chosen.p1Text, 'utf8');
   return { ok: true, feature, phase, scope: f.scope, scope_owner: f.scope_owner ?? null, files: [{ path: relDisplay(absRoot, targetAbs), sha256: crypto.createHash('sha256').update(chosen.p1Text, 'utf8').digest('hex'), bytes: chosen.p1Bytes }, ...writtenExtras], partCount: 1 + writtenExtras.length };

@@ -16,18 +16,9 @@ import {
 import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, summarizeAuthoringInputs } from './review.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const STORY_CONTRACT_FILE = path.join(path.resolve(__dirname, '..', '..'), 'contracts', 'story-chapters.json');
 const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'templates', 'inbox-readme.md');
 const VALID_FEATURE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-
-function contractDeliveryOptions(source = 'local') {
-  const parsed = JSON.parse(fs.readFileSync(STORY_CONTRACT_FILE, 'utf8'));
-  const raw = parsed?.delivery_options;
-  if (!Array.isArray(raw) || raw.length === 0) {
-    throw new Error(`合同 ${STORY_CONTRACT_FILE} 缺少有效的 delivery_options 数组`);
-  }
-  return raw.filter(o => o && o.id && (!o.remote_only || source === 'system'));
-}
+const DEFAULT_CU_PHASES = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
 
 export function sha256Hex(bufOrText) { return crypto.createHash('sha256').update(bufOrText).digest('hex'); }
 
@@ -140,7 +131,7 @@ export function materialGateState(paths, state, matData = undefined) {
 export function reviewAnswersSubset(state) {
   return (Array.isArray(state?.answers) ? state.answers : []).filter(
     a => a?.stage !== 'S5' && a?.stage !== 'update' && !String(a?.id ?? '').startsWith('update-materials-')
-      && a?.id !== 'delivery-target' && a?.id !== 'archive-overwrite' && a?.id !== 'restore-overwrite',
+      && a?.id !== 'archive-overwrite' && a?.id !== 'restore-overwrite',
   );
 }
 
@@ -211,78 +202,6 @@ function deriveOpenUpdateState(paths, state, matData, evidence) {
   };
 }
 
-export function resolveAuthorizedDeliveryTarget(paths, state, curStorySha = null) {
-  const opts = contractDeliveryOptions(paths.source);
-  const effectiveStorySha = state?.story?.story_sha256 ?? curStorySha ?? null;
-  const expectedBasis = sha256Hex(canonicalJson({
-    feature: paths.feature,
-    source: paths.source,
-    story_sha256: effectiveStorySha,
-    option_ids: opts.map(o => o.id),
-  }));
-  const ans = [...(Array.isArray(state?.answers) ? state.answers : [])].reverse().find(a => a?.id === 'delivery-target') ?? null;
-  if (ans) {
-    if (ans.basis && ans.basis !== expectedBasis) {
-      // Story 重登记或基线失效后，旧 delivery-target 回答作废，禁止滑落复用旧 st.delivery
-      return { target: '', optMeta: null, source: 'stale_answer', basis: expectedBasis, answer: ans };
-    }
-    if (ans.choice) {
-      const optMeta = opts.find(o => o.id === ans.choice) ?? null;
-      const delShaOk = !state?.delivery?.story_sha256 || !effectiveStorySha || state.delivery.story_sha256 === effectiveStorySha;
-      if (optMeta && delShaOk) {
-        return {
-          target: optMeta.id,
-          optMeta,
-          source: 'answers',
-          basis: ans.basis ?? expectedBasis,
-          answer: ans,
-        };
-      }
-    }
-    return { target: '', optMeta: null, source: 'none', basis: expectedBasis, answer: ans };
-  }
-  const delTarget = state?.delivery?.target;
-  const delShaOk = !effectiveStorySha || state?.delivery?.story_sha256 === effectiveStorySha;
-  const delBasisOk = !state?.delivery?.basis || state.delivery.basis === expectedBasis;
-  if (delTarget && delTarget !== 'restored' && delShaOk && delBasisOk) {
-    const optMeta = opts.find(o => o.id === delTarget) ?? (delTarget === 'implement' ? { id: 'implement', label: '历史实现', construction: true, phases: ['spec', 'plan', 'coding', 'review', 'ut', 'testing'], expected_results: [] } : null);
-    if (optMeta) {
-      return {
-        target: optMeta.id,
-        optMeta,
-        source: state.delivery?.authorization_source || 'delivery',
-        basis: expectedBasis,
-        answer: null,
-      };
-    }
-  }
-  return { target: '', optMeta: null, source: 'none', basis: expectedBasis, answer: ans };
-}
-
-export function authorizedDeliveryPlan(auth) {
-  if (!auth?.target || !auth.optMeta?.construction) {
-    return { authorized: false, phases: [], completionTarget: null, expectedResults: [] };
-  }
-  if (auth.target === 'spec_plan') {
-    return {
-      authorized: true,
-      phases: ['plan'],
-      completionTarget: 'request',
-      expectedResults: auth.optMeta?.expected_results?.length ? [...auth.optMeta.expected_results] : ['plan'],
-    };
-  }
-  const phases = auth.optMeta?.phases?.length ? [...auth.optMeta.phases] : [];
-  if (!phases.length) {
-    return { authorized: false, phases: [], completionTarget: null, expectedResults: [] };
-  }
-  return {
-    authorized: true,
-    phases,
-    completionTarget: 'feature',
-    expectedResults: auth.optMeta?.expected_results?.length ? [...auth.optMeta.expected_results] : [...phases],
-  };
-}
-
 export function nextPendingPhaseForCu(projectRoot, cuFid, fRes, authorizedPhases) {
   const chain = Array.isArray(fRes?.phase_chain) ? fRes.phase_chain : [];
   if (!chain.length) return null;
@@ -324,81 +243,43 @@ export function frozenActionCommand(cuFid, fRes, pending, projectRoot = '.') {
 }
 
 function inspectS6Delivery(paths, state, curStorySha = null) {
+  void curStorySha;
   const evidence = [
     ['AR/story-src/state.json', paths.statePath],
     ['AR/story.md', paths.storyPath],
     ['AR/story-src/publish.json', paths.publishPath],
   ].filter(([, abs]) => fs.existsSync(abs)).map(([rel]) => rel);
-  const auth = resolveAuthorizedDeliveryTarget(paths, state, curStorySha);
-  const target = auth.target;
-  if (!target) return { stage: 'S5', outcome: 'action', next: 'decide', evidence };
-  if (target === 'pause') {
-    return {
-      stage: 'S5', outcome: 'complete', next: 'done', delivery_target: 'pause',
-      ...(state?.publish_state ? { publish_state: state.publish_state } : {}),
-      evidence,
-    };
-  }
-  if (target === 'submit') {
-    const pub = state?.publish_state ?? null;
-    const legacyDone = Boolean(!pub && state?.delivery?.target === 'submit' && state?.delivery?.completed_at && state?.delivery?.story_sha256 === curStorySha);
-    const pubDone = Boolean(pub?.status === 'submitted' && pub?.completed_at && pub?.story_sha256 === curStorySha);
-    if (pubDone || legacyDone) {
-      return { stage: 'S5', outcome: 'complete', next: 'done', delivery_target: 'submit', ...(pub ? { publish_state: pub } : {}), evidence };
-    }
-    return { stage: 'S5', outcome: 'action', next: 'publish --archive', delivery_target: 'submit', ...(pub ? { publish_state: pub } : {}), evidence };
-  }
+  const pubState = state?.publish_state ?? null;
   const bpId = state?.blueprint?.blueprint_id || paths.feature;
   const prog = cuProgression(paths.root, bpId);
   if (prog.status !== 'ok') {
     return {
-      stage: 'S6', outcome: 'blocked', next: 'fix', delivery_target: target,
+      stage: 'S6', outcome: 'blocked', next: 'fix',
       owner: prog.owner || 'design',
       reason: `蓝图 ${bpId} 读取或 CU 准备校验失败（${prog.status}：${prog.error}）`,
-      progression: prog, evidence,
-    };
-  }
-  if (target === 'design_handoff') {
-    if (prog.prep_entry && prog.prep_entry.can_enter === false) {
-      return {
-        stage: 'S6', outcome: 'action', next: 'check:change-unit', delivery_target: target,
-        owner: 'design', reason: (prog.prep_entry.reasons ?? []).join('；') || '待接受 CU 候选',
-        next_public_command: `npx ts-node framework/harness/scripts/check-change-unit.ts --project-root . --blueprint ${bpId} --readiness --json`,
-        progression: prog, evidence,
-      };
-    }
-    return {
-      stage: 'S6', outcome: 'complete', next: 'done', delivery_target: target,
-      reason: prog.units.length ? `设计交接就绪（${prog.units.length} 个活动 CU）` : '当前无活动 CU，止于设计交接',
+      ...(pubState ? { publish_state: pubState } : {}),
       progression: prog, evidence,
     };
   }
   if (prog.corrupt_runs?.length) {
     return {
-      stage: 'S6', outcome: 'blocked', next: 'fix', delivery_target: target,
+      stage: 'S6', outcome: 'blocked', next: 'fix',
       owner: 'host', reason: prog.decision?.reasons?.join('；') || '存在损坏的 goal-run 目录',
+      ...(pubState ? { publish_state: pubState } : {}),
       progression: prog, evidence,
     };
   }
   if (!prog.units.length || prog.decision?.action === 'design_preparation_required') {
     return {
-      stage: 'S6', outcome: 'action', next: 'check:change-unit', delivery_target: target,
+      stage: 'S6', outcome: 'action', next: 'check:change-unit',
       owner: 'design',
       reason: (prog.decision?.reasons ?? prog.prep_entry?.reasons ?? []).join('；') || '当前蓝图尚无已接受活动 CU，先查 check-change-unit --readiness',
       next_public_command: `npx ts-node framework/harness/scripts/check-change-unit.ts --project-root . --blueprint ${bpId} --readiness --json`,
+      ...(pubState ? { publish_state: pubState } : {}),
       progression: prog, evidence,
     };
   }
-  const plan = authorizedDeliveryPlan(auth);
-  if (!plan.authorized) {
-    return {
-      stage: 'S5', outcome: 'complete', next: 'done', delivery_target: target,
-      reason: `当前授权 ${target} 不启动下游施工`,
-      progression: prog, evidence,
-    };
-  }
-  const { phases: authorizedPhases, completionTarget, expectedResults } = plan;
-  const probePhase = authorizedPhases[0] || 'plan';
+  const authorizedPhases = [...DEFAULT_CU_PHASES];
   const activeRunIdByCu = new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
   const orderedUnits = [...prog.units];
   const readyIds = new Set((prog.ready ?? []).map(u => u.feature_id));
@@ -412,7 +293,7 @@ function inspectS6Delivery(paths, state, curStorySha = null) {
   const cuStates = [];
   let chosen = null;
   const openableForCu = (cuFid, reqResults = []) => {
-    const candidates = [...new Set([...(Array.isArray(reqResults) ? reqResults : []), 'contracts.yaml', 'plan/plan.md', 'spec/spec.md', 'acceptance.yaml', 'feature.yaml'])];
+    const candidates = [...new Set(Array.isArray(reqResults) ? reqResults.filter(Boolean) : [])];
     const out = [];
     for (const item of candidates) {
       const targetName = item === 'plan' ? 'contracts.yaml' : (item === 'spec' ? 'acceptance.yaml' : item);
@@ -426,13 +307,17 @@ function inspectS6Delivery(paths, state, curStorySha = null) {
   for (const u of orderedUnits) {
     const cuFid = u.feature_id;
     const comp = prog.completion_by_id?.[u.change_unit_id] ?? null;
+    const cand = inspectScopeCandidate(paths.root, cuFid);
+    const probePhase = cand.exists
+      ? (cand.phase_chain?.[0] || cand.completion_phases?.[0] || authorizedPhases[0] || 'plan')
+      : (authorizedPhases[0] || 'plan');
     const fRes = readFeature(paths.root, cuFid, probePhase);
     let cuEntry = { unit: u, resolved: fRes, completion: comp, state: 'pending', phase: probePhase };
     if (!fRes || fRes.status === 'invalid' || fRes.status === 'stale') {
       const msg = (fRes?.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || fRes?.error || fRes?.status || 'readFeature 失败';
       cuEntry = { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', reason: `CU ${cuFid} 原生读取失败（${fRes?.status ?? 'invalid'}：${msg}）` };
-    } else if (completionTarget === 'feature' && comp?.state === 'VALID') {
-      cuEntry = { ...cuEntry, state: 'satisfied', openable_artifacts: openableForCu(cuFid, fRes.requested_results ?? []) };
+    } else if (comp?.state === 'VALID') {
+      cuEntry = { ...cuEntry, state: 'satisfied', openable_artifacts: openableForCu(cuFid, [...(fRes.requested_results ?? []), ...(comp?.requested_results ?? [])]) };
     } else if (fRes.scope === 'frozen') {
       const chain = Array.isArray(fRes.phase_chain) ? fRes.phase_chain : [];
       if (!chain.length) {
@@ -495,11 +380,6 @@ function inspectS6Delivery(paths, state, curStorySha = null) {
         status_command: `npx ts-node framework/harness/scripts/goal-status.ts --feature ${cuFid} --run-id ${rid}`,
       };
     } else if (readyIds.has(cuFid)) {
-      const cand = inspectScopeCandidate(paths.root, cuFid, {
-        completionTarget,
-        expectedPhases: authorizedPhases,
-        expectedResults,
-      });
       if (cand.exists) {
         if (cand.matches_authorization && !(cand.unresolved?.length)) {
           cuEntry = {
@@ -522,7 +402,7 @@ function inspectS6Delivery(paths, state, curStorySha = null) {
         cuEntry = {
           ...cuEntry,
           state: 'action', outcome: 'action', next: 'dispatch',
-          next_public_command: `${paths.cliCommand} dispatch --feature ${cuFid} --phase ${probePhase} --story-feature ${paths.feature}`,
+          next_public_command: `${paths.cliCommand} dispatch --feature ${cuFid} --story-feature ${paths.feature}`,
         };
       }
     } else {
@@ -539,20 +419,22 @@ function inspectS6Delivery(paths, state, curStorySha = null) {
   if (!chosen) {
     const artifacts = [...new Set(cuStates.flatMap(c => c.openable_artifacts ?? []))];
     return {
-      stage: 'S6', outcome: 'complete', next: 'done', delivery_target: target,
-      reason: `全部 ${cuStates.length} 个活动 CU 已按授权（${target}）完成交付与验证`,
+      stage: 'S6', outcome: 'complete', next: 'done',
+      reason: `全部 ${cuStates.length} 个活动 CU 已完成施工、验证与收尾`,
       ...(artifacts.length ? { openable_artifacts: artifacts } : {}),
+      ...(pubState ? { publish_state: pubState } : {}),
       cu_states: cuStates, progression: prog, evidence,
     };
   }
   return {
-    stage: 'S6', outcome: chosen.outcome, next: chosen.next, delivery_target: target,
+    stage: 'S6', outcome: chosen.outcome, next: chosen.next,
     current_cu: chosen.unit.feature_id, current_phase: chosen.phase,
     scope_owner: chosen.scope_owner ?? chosen.resolved?.scope_owner ?? null,
     current_run_id: chosen.run_id ?? chosen.resolved?.run_id ?? null,
     next_public_command: chosen.next_public_command ?? null,
     ...(chosen.status_command ? { status_command: chosen.status_command } : {}),
     ...(chosen.reason ? { reason: chosen.reason } : {}),
+    ...(pubState ? { publish_state: pubState } : {}),
     current_cu_state: chosen, cu_states: cuStates, progression: prog, evidence,
   };
 }
@@ -734,14 +616,13 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.questioning_blocked ? { questioning_blocked: true } : {}),
     ...(d.q_merged ? { q_merged: d.q_merged } : {}),
     ...(d.rebuild_command ? { rebuild_command: d.rebuild_command } : {}),
-    ...(d.delivery_target ? { delivery_target: d.delivery_target } : {}),
     ...(d.current_cu ? { current_cu: d.current_cu } : {}),
     ...(d.current_phase ? { current_phase: d.current_phase } : {}),
     ...(d.scope_owner ? { scope_owner: d.scope_owner } : {}),
     ...(d.current_run_id ? { current_run_id: d.current_run_id } : {}),
     ...(d.next_public_command ? { next_public_command: d.next_public_command } : {}),
     ...(d.openable_artifacts ? { openable_artifacts: d.openable_artifacts } : {}),
-    ...(d.publish_state ? { publish_state: d.publish_state } : {}),
+    ...(d.publish_state || state?.publish_state ? { publish_state: d.publish_state ?? state.publish_state } : {}),
   };
   return { derived: d, summary };
 }
@@ -778,27 +659,16 @@ function buildTaskCard(paths, s, bpCache = null) {
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
   if (s.stage === 'S5' && s.outcome === 'wait') {
-    if (s.question === 'archive-overwrite' || s.question === 'restore-overwrite') {
-      const actionLabel = s.question === 'archive-overwrite' ? '远端归档覆盖确认' : '远端恢复覆盖确认';
-      const nextFollow = s.question === 'archive-overwrite' ? 'publish --archive' : 'publish --restore';
-      const itemList = (s.conflicts ?? []).map(c => c?.name).filter(Boolean).join('、') || '远端已有版本或审稿改动';
-      const promptOne = String(s.prompt ?? '').replace(/\s+/g, ' ').trim();
-      return renderCard(`S5，等待用户确认 ${id} 的${actionLabel}（${s.question}：overwrite / abort）。`,
-        [`${paths.stateRel} 待答问题（question=${s.question}，basis=${s.basis}，冲突项：${itemList}）`,
-          ...(promptOne ? [`问题原文：${promptOne.slice(0, 240)}`] : [])],
-        [`按用户真实答复将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"overwrite|abort","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide；选 overwrite 后再跑 \`${nextFollow}\`。`],
-        '禁止模型代答或未经确认覆盖远端已有方案/评审稿。',
-        `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
-    }
-    const opts = Array.isArray(s.options) && s.options.length
-      ? s.options
-      : contractDeliveryOptions(paths.source).map(o => ({ key: o.id, label: `${o.label}：${o.desc}` }));
-    const keysLine = opts.map(o => o.key).join(' / ');
-    const optDetails = opts.map(o => `${o.key}=${o.label}`).join('；');
-    return renderCard(`S5，等待用户确认 ${id} 的当前交付去向（${keysLine}）。`,
-      [`${paths.stateRel} 提问（question=${s.question}，basis=${s.basis}）`, `可选去向：${optDetails}`],
-      [`按用户真实回答将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"<选项key>","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide，禁止模型代答。`],
-      `仅允许选择本次实际给出的选项之一（${keysLine}）。`,
+    const isRestore = s.question === 'restore-overwrite';
+    const actionLabel = isRestore ? '远端恢复覆盖确认' : '远端归档覆盖确认';
+    const nextFollow = isRestore ? 'publish --restore' : 'publish --archive';
+    const itemList = (s.conflicts ?? []).map(c => c?.name).filter(Boolean).join('、') || '远端已有版本或审稿改动';
+    const promptOne = String(s.prompt ?? '').replace(/\s+/g, ' ').trim();
+    return renderCard(`S5，等待用户确认 ${id} 的${actionLabel}（${s.question}：overwrite / abort）。`,
+      [`${paths.stateRel} 待答问题（question=${s.question}，basis=${s.basis}，冲突项：${itemList}）`,
+        ...(promptOne ? [`问题原文：${promptOne.slice(0, 240)}`] : [])],
+      [`按用户真实答复将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"overwrite|abort","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide；选 overwrite 后再跑 \`${nextFollow}\`。`],
+      '禁止模型代答或未经确认覆盖远端已有方案/评审稿。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
   if (s.stage === 'S2' && s.next === 'import --scope') {
@@ -941,7 +811,7 @@ function buildTaskCard(paths, s, bpCache = null) {
   }
 function buildS6TaskCard(paths, s) {
   const cli = paths.cliCommand, id = paths.feature;
-  const target = s.delivery_target || '';
+  const routingSentence = '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。';
   const units = Array.isArray(s.progression?.units) ? s.progression.units : [];
   const stateByFid = new Map((s.cu_states ?? []).map(c => [c.unit?.feature_id, c]));
   const cuLines = units.length
@@ -955,30 +825,30 @@ function buildS6TaskCard(paths, s) {
   if (s.outcome === 'complete') {
     const artLine = Array.isArray(s.openable_artifacts) && s.openable_artifacts.length
       ? [`可直接打开查看的交付产物：${s.openable_artifacts.join('、')}`]
-      : ['所有活动 CU 已满足原生授权范围与完成条件，可核对各自归档产出。'];
+      : ['所有活动 CU 已完成施工、验证与收尾，可核对各自归档产出。'];
     return renderCard(
-      `S6（${target}），${s.reason || `${id} 全部已授权施工单位已交付完成`}`,
+      `S6，${s.reason || `${id} 全部活动施工单位已完成施工、验证与收尾`}（${routingSentence}）`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...cuLines],
       artLine,
-      '未授权的后继阶段不启动。',
+      '不越权写远端；远端归档仅由用户主动发起 `/story archive <AR>`。',
       `${cli} status --feature ${id} --json`,
     );
   }
   if (s.outcome === 'blocked') {
     return renderCard(
-      `S6（${target}）阻断：${s.reason || '存在原生阻断，需回责任方处理'}`,
+      `S6 阻断：${s.reason || '存在原生阻断，需回责任方处理'}`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...cuLines],
       [`责任方：${s.owner || 'design'}；须先修复上述原生或复用缺口，不得强行推进施工。`],
       '作用域未通过原生核验时不新建 run，不假报完成。',
       `${cli} status --feature ${id} --json`,
     );
   }
-  if (target === 'design_handoff' || s.next === 'check:change-unit') {
+  if (s.next === 'check:change-unit') {
     return renderCard(
-      `S6（${target}），${s.reason || `为 ${id} 核对设计交接与活动 CU 准备状态`}`,
+      `S6，${s.reason || `为 ${id} 核对设计交接与活动 CU 准备状态`}（${routingSentence}）`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...cuLines],
-      ['按原生 `check-change-unit.ts` 完成准备门与候选接收；若属合法无 CU 交接止于本门。'],
-      'design_handoff 止于设计交接，禁止进入阶段创作或编码。',
+      ['按原生 `check-change-unit.ts` 完成准备门与候选接收；若属合法无 CU 需求止于设计交接，不可造假 CU。'],
+      '无已接受 CU 时止于原生准备核对。',
       s.next_public_command || `npx ts-node framework/harness/scripts/check-change-unit.ts --project-root . --blueprint ${id} --readiness --json`,
     );
   }
@@ -986,13 +856,10 @@ function buildS6TaskCard(paths, s) {
   const cuFid = s.current_cu || '<cuFID>';
   const fRes = cur?.resolved ?? null;
   const curPhase = s.current_phase || 'plan';
-  const nextCmd = s.next_public_command || `${cli} dispatch --feature ${cuFid} --phase ${curPhase} --story-feature ${id}`;
-  const isSpecPlan = target === 'spec_plan';
-  const goalDesc = isSpecPlan
-    ? `S6（spec_plan），按实际授权为 ${id} 的当前 CU \`${cuFid}\` 补齐可交开发的方案（仅请求 plan 能力，不开启编码）。`
-    : `S6（${target}），按实际授权与原生当前义务推进 ${id} 的当前 CU \`${cuFid}\`（当前阶段：${curPhase}）。`;
+  const nextCmd = s.next_public_command || `${cli} dispatch --feature ${cuFid} --story-feature ${id}`;
+  const goalDesc = `S6，${routingSentence} 当前 CU \`${cuFid}\`（当前动作/阶段：${curPhase}）。`;
   const inputs = [
-    `${paths.cliCommand} dispatch --feature ${cuFid} --phase ${curPhase} --story-feature ${id}（单点制备短请求与义务卡）`,
+    `${paths.cliCommand} dispatch --feature ${cuFid} --phase ${curPhase} --story-feature ${id}（制备当前短请求与阶段义务卡）`,
     `${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（裸原生 CU 只读 --read-obligations）`,
     ...(s.status_command ? [`原生 run 状态查询：\`${s.status_command}\``] : []),
     ...cuLines,
@@ -1003,7 +870,7 @@ function buildS6TaskCard(paths, s) {
       ? [`CU \`${cuFid}\` 已冻结（owner=${fRes.scope_owner ?? 'feature'}，phase_chain=${JSON.stringify(fRes.phase_chain ?? [])}，requested_results=${JSON.stringify(fRes.requested_results ?? [])}）；沿当前原生 \`harness-runner.ts\` 执行 \`${curPhase}\` 后按 \`--execute-verifier\` / \`--sync-closure\` 闭环，该 CU 交齐后再推进下一 CU。`]
       : s.next === 'freeze-scope'
         ? [`CU \`${cuFid}\` 候选作用域已准备就绪（\`feature.yaml\`）；执行下面的只读冻结命令（\`--freeze-scope\`）后进入当前阶段推进，禁止重复 \`--prepare-scope\`。`]
-        : [`先运行 \`${cli} dispatch --feature ${cuFid} --phase ${curPhase} --story-feature ${id}\` 制备短请求与阶段义务卡，再按返回的有效 \`next_public_command\`（\`framework/harness/scripts/goal-mode-entry.ts --prepare-scope\`）准备与执行，不得手改 state 或回退全文 AR/story.md。`];
+        : [`先运行 \`${cli} dispatch --feature ${cuFid} --story-feature ${id}\` 制备短请求与阶段义务卡，再按返回的有效 \`next_public_command\`（\`framework/harness/scripts/goal-mode-entry.ts --prepare-scope\`）向原生请求准备作用域并创建 run（由 run 出生冻结），不得手改 state 或回退全文 AR/story.md。`];
   return renderCard(
     goalDesc,
     inputs,

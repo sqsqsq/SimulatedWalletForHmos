@@ -32,17 +32,16 @@ description: /story 需求流程主入口——init 取单、导入并确认材�
 - **S2 读会/取材定界/材料门**：导入、盘点、定界与蓝图来源物化规程见 [rules/inbox_import.md](rules/inbox_import.md)，有会先按 [phases/meeting-read.md](phases/meeting-read.md) 核原句、已决、已决排除、外部约束与未决并只写入 `AR/story-src/doc-refresh.md`；`story-cli decide --input <json>` 记录四字段人答（`id`/`basis`/`choice`/`reply`），再用 `story-cli import --scope <条目.json> --component <组件标识>` 生成蓝图来源物化。
 - **S3 蓝图设计/独立质询**：设计前先核当前激活知识，经原生 `component-design` 写 canonical 蓝图：**「沿一次操作追到真正改变状态的一方。分别确定成功、明确拒绝、部分生效和结果未知时谁知道结果、人能做什么、哪些动作会造成二次伤害、凭什么恢复。把每次写入放到它的责任对象，其他动作引用该决定。」** 外部写挂 `contracts[].operation_outcomes`，原生触发内部写挂 `runtime_data_flows[].mutations[].operation_outcomes`，其余单实体持久写挂 `decisions[].operation_outcomes`（只有 `authority_ref` 不推定写入或 owner；无副作用读取保持可用）。发现口径冲突或须有权人裁决时，集中确认：**「当前哪一步存在两种不同结果，各有什么依据，决定会改变谁的动作？」**（明确外部待定只限受影响动作，不得留到下游首次交接重问）。用 `story-cli review --prepare` 签发 `task.md` 与 `dispatch_prompt` 派独立读者只写 `reply.md` 并回 4 字段短回执，收到真实结束后**先用返回的 `review --receive` 命令收件（含 blocker 也要收进累计结论，未收件不重派；确已撤回且无报告时用 `--target blueprint --prepare --new --task ... --completion ... --reason ...` 替代）**；有 blocker 退回修订并重派，零阻断才运行 `story-cli review --admit` 准入刷新投影。
 - **S4 成文/独立审查/登记**：同一主会话按 [phases/story-write.md](phases/story-write.md) 在 `AR/story.md` 直写十章（从 §1 旧困境→改变→可见结果图起步）与按需同 ID SVG；派独立读者按首章先冻、2–4 逐章后通读 §5–10 盲审，**任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。**（发现首读失效的 `pass` 时，收件带 `--reason "<依据>"` 作废旧通过资格而不覆盖原报告与否决）；确认通过后运行 `story-cli publish --register` 登记正式身份（纯工程绑定变化复用原有效业务审）。
-- **S5 交付选择/归档**：`story-cli check --deliver --json` 通过后，已有明确授权直接推进，未指定时问一次交付选择；系统单选送审走 `archive`。
-- **S6 CU 与阶段闭环**：按原生 CU 候选为每个活动 CU 生成 `≤3000 B` 的 `cu-requirement.md` 与 `<cu>/context/cu-obligations-<phase>.md`，沿原生准备、冻结、作者、Verifier 与 `--sync-closure` 完成授权阶段。
+- **S5 登记分流与主动归档**：`/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。` `story-cli check --deliver --json` 核验当前登记身份；不预设交付选择菜单、不自动归档，远端归档仅由用户主动调用 `/story archive <AR>`（或系统授权）触发。
+- **S6 CU 与阶段闭环**：按原生 CU 候选直接推进已登记请求的施工、验证与收尾，为活动 CU 生成包含完整边界、四态与 UX 原型的 `cu-requirement.md` 与 `<cu>/context/cu-obligations-<phase>.md`，沿原生准备、运行/冻结、作者、Verifier 与 `--sync-closure` 完成真实工作。
 
 ## 停等真值表（表外一律不停）
 
 | 停在哪 | 触发条件 | 记录入口 |
 |---|---|---|
 | 材料关卡 | S2 首次材料确认与补件核对（需求变更走 `/story update`）；`update` 输入核对 | `story-cli decide --feature <编号> --input <json>` |
-| 必要权威问答 | 蓝图质询或原件冲突中仅存在当前用户有权裁决且改变当期承诺的未决项（已知事实、研发取舍与无待定问题不在本入口停留） | `story-cli decide --feature <编号> --input <json>` |
+| 必要权威问答 | 蓝图质询、原件冲突或远端覆盖冲突中仅存在当前有权人裁决且改变当期结果的未决项（已知事实、研发取舍与无待定问题不在本入口停留） | `story-cli decide --feature <编号> --input <json>` |
 | 原生术语 / 视觉配置 | Framework 交互态明确询问术语或视觉 provider 时 | Framework 原生入口 |
-| 交付选择 | `check --deliver` 通过且启动请求未指定后续目标时问一次 | 按选择推进 `archive` / CU / 暂不推进 |
 | 查无此单 / 归档或恢复冲突 | 取单为空或远端在准备后被他人改写 | 说明差异，获确认后重跑 |
 
 ## 需求系统 Token（仅 `AR*` 系统单使用）

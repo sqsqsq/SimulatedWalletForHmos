@@ -2398,8 +2398,8 @@ def r04_flow_status_after_s5(root: Path, ctx: Ctx) -> Outcome:
         if w1.returncode != 0 or w1.stdout != w2.stdout or tree() != settled:
             return Outcome(False, "登记成文之后连查两次 status 结果不一致或产生额外写入")
         w_doc = json.loads(w1.stdout)
-        if w_doc.get("stage") != "S5":
-            return Outcome(False, f"登记成文后 stage={w_doc.get('stage')}，期望 S5")
+        if w_doc.get("stage") != "S6":
+            return Outcome(False, f"登记成文后 stage={w_doc.get('stage')}，期望 S6")
 
         reg2 = cli("publish", "--register")
         reg2_doc = json.loads(reg2.stdout) if reg2.returncode == 0 else {}

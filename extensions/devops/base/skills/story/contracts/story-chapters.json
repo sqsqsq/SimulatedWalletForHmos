@@ -288,12 +288,5 @@
     "名",
     "人",
     "倍"
-  ],
-  "delivery_options": [
-    {"id": "submit", "label": "送审", "desc": "把这份需求送到需求系统，评审人在那里表态", "construction": false, "phases": [], "expected_results": [], "remote_only": true},
-    {"id": "design_handoff", "label": "完整设计交接", "desc": "把已准入的设计准备成可施工的施工单位，不开始施工", "construction": false, "phases": [], "expected_results": []},
-    {"id": "spec_plan", "label": "实现方案", "desc": "沿用已有设计，补齐可交开发的方案，不开始编码", "construction": true, "phases": ["plan"], "expected_results": []},
-    {"id": "full_impl", "label": "完整实现", "desc": "在授权范围内从设计准备一直推进到开发完成", "construction": true, "phases": ["spec", "plan", "coding", "review", "ut", "testing"], "expected_results": []},
-    {"id": "pause", "label": "暂不推进", "desc": "停在这里，之后可以接着做", "construction": false, "phases": [], "expected_results": []}
   ]
 }

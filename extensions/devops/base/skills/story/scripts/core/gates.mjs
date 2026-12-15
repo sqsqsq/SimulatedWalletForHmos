@@ -80,7 +80,7 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
       : st.pending_question?.basis;
   const dup = st.answers.find(a => a.id === id && a.basis === basis && a.choice === choice && a.reply === reply);
   if (dup && (!id.startsWith('materials') || (curBasis && basis === curBasis))) {
-    return { ok: true, idempotent: true, answer: dup, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}), ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
+    return { ok: true, idempotent: true, answer: dup, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}) };
   }
   if (!curBasis || basis !== curBasis) throw new GateError(`问答基线不匹配（传入 ${basis}，当前 ${curBasis ?? '无'}）`);
   const pq = st.pending_question;
@@ -90,8 +90,7 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
   if (allowed.length && !okChoice) throw new GateError(`非法选择「${choice}」`);
   const record = { id, basis, ...(pq.stage ? { stage: pq.stage } : {}), question: pq.question ?? id, options: allowed.map(o => o.key ?? o), choice, reply, received_at: nowIso() };
   st.answers.push(record);
-  const deliveryOpts = id === 'delivery-target' ? loadDeliveryOptions(resolveProjectPaths(projectRoot, feature).source) : [];
-  const optObj = options.find(o => o.key === choice) ?? deliveryOpts.find(o => o.key === choice);
+  const optObj = options.find(o => o.key === choice);
   if (id.startsWith('materials')) st.gate = optObj?.request ? { id, basis, decision: choice, pending_supplement: true } : { id, basis, decision: choice };
   if (pq.stage === 'update' || id.startsWith('update-materials')) {
     st.update = {
@@ -103,81 +102,9 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
       pending_supplement: Boolean(optObj?.request),
     };
   }
-  if (id === 'delivery-target') {
-    st.delivery = {
-      target: choice,
-      decision: choice,
-      basis,
-      story_sha256: st.story?.story_sha256 ?? null,
-      phases: optObj?.phases ?? [],
-      expected_results: optObj?.expected_results ?? [],
-      decided_at: nowIso(),
-    };
-  }
   delete st.pending_question;
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
-  return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}), ...(id === 'delivery-target' ? { delivery: st.delivery ?? null } : {}) };
-}
-
-export function loadDeliveryOptions(source = 'local') {
-  const contract = JSON.parse(fs.readFileSync(CONTRACT_FILE, 'utf-8'));
-  const raw = Array.isArray(contract?.delivery_options) ? contract.delivery_options : [];
-  if (!raw.length) throw new GateError('contracts/story-chapters.json 缺少 delivery_options');
-  return raw
-    .filter(o => o && o.id && (!o.remote_only || source === 'system'))
-    .map(o => ({
-      id: o.id,
-      key: o.id,
-      label: o.label,
-      desc: o.desc,
-      display: `${o.label}：${o.desc}`,
-      construction: Boolean(o.construction),
-      phases: Array.isArray(o.phases) ? [...o.phases] : [],
-      expected_results: Array.isArray(o.expected_results) ? [...o.expected_results] : [],
-      remote_only: Boolean(o.remote_only),
-    }));
-}
-
-export function prepareDeliveryGate(projectRoot, feature, { explicitDir = null } = {}) {
-  const paths = resolveProjectPaths(projectRoot, feature);
-  const featureDir = explicitDir ? path.resolve(explicitDir) : paths.featureRoot;
-  const st = loadStateSafe(projectRoot, feature, featureDir);
-  const options = loadDeliveryOptions(paths.source).map(o => ({
-    key: o.key,
-    label: o.display,
-    construction: o.construction,
-    phases: o.phases,
-    expected_results: o.expected_results,
-  }));
-  const basis = sha256Hex(canonicalJson({
-    feature: paths.feature,
-    source: paths.source,
-    story_sha256: st.story?.story_sha256 ?? null,
-    option_ids: options.map(o => o.key),
-  }));
-  const curStorySha = st.story?.story_sha256 ?? null;
-  const deliveryCurrent = Boolean(
-    st.delivery?.target
-    && (!curStorySha || st.delivery.story_sha256 === curStorySha)
-    && (!st.delivery.basis || st.delivery.basis === basis),
-  );
-  if (deliveryCurrent) return { ok: true, pending: false, delivery: st.delivery };
-  if (st.pending_question?.id === 'delivery-target' && st.pending_question.basis === basis) {
-    return { ok: true, pending: true, question: st.pending_question, basis };
-  }
-  st.pending_question = {
-    id: 'delivery-target',
-    stage: 'S5',
-    basis,
-    question: paths.source === 'system'
-      ? `系统单 ${paths.feature} 已完成成文登记，请选择本次交付去向：${options.map(o => `${o.key}=${o.label}`).join(' / ')}`
-      : `本地单 ${paths.feature} 已完成成文登记，请选择本次交付去向：${options.map(o => `${o.key}=${o.label}`).join(' / ')}`,
-    options,
-    recommended: paths.source === 'system' ? 'submit' : 'pause',
-    created_at: nowIso(),
-  };
-  atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
-  return { ok: true, pending: true, question: st.pending_question, basis };
+  return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}) };
 }
 
 export function buildFeedbackEnvelope(projectRoot, feature, items, { providerId = 'story-cli' } = {}) {

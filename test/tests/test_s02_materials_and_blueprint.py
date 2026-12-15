@@ -217,9 +217,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
 
         ui_asset = next(it["assets"][0]["path"] for it in mat["items"] if it["id"] == "local:ui.png")
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--caption", "主页面截图")[0])
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--unused", "本期仅做后端")[0])
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--used")[0])
+        self.assertEqual(1, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--caption", "主页面截图")[0])
+        self.assertEqual(1, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--unused", "本期仅做后端")[0])
+        self.assertEqual(1, _run_cli(self.root, "import", "--feature", fid, "--caption-image", f"doc/features/{fid}/{ui_asset}", "--used")[0])
         c_ret, ret = _run_cli(self.root, "import", "--feature", fid, "--retire", "b/note.md")
         self.assertEqual((0, True), (c_ret, ret["ok"]), ret)
 

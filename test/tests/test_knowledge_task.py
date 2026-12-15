@@ -471,20 +471,13 @@ def place_unit(root: Path, blueprint: str, ref: dict) -> tuple[Path, str]:
 
 class AdoptedSourcesAreReadThroughOneReader(unittest.TestCase):
     """候选声明的来源与它们所在的材料版本按同一底层读取（原生 resolveCurrentScopeSource 核原字节、片段与声明摘要）：
-    蓝图设计/质询任务交真实来源索引，CU 来源（unitSources）对同一文件得到同样的结论；
-    任一份坏了蓝图任务不给半份，失败不写盘。
+    蓝图设计/质询与 CU 作者任务/短请求准备工作对同一采用文件得到同样的结论；
+    任一份坏了任务不给半份，失败不写盘。
     """
 
     FEATURE = "REQ-DEMO"
     BLUEPRINT = "REQ-DEMO"
     STORY_FIXTURE = REPO_ROOT / "test" / "fixtures" / "failure-modes" / "R01-verdict-echo" / "good"
-    PROBE = """
-const ds = await import(process.argv[1]);
-const [root, feature] = process.argv.slice(2);
-const unit = ds.unitSources(root, feature);
-process.stdout.write(JSON.stringify({
-  unit: { documents: Object.fromEntries(unit.documents), excluded: Object.fromEntries(unit.excluded), problems: unit.problems } }));
-"""
 
     def setUp(self) -> None:
         from designed_fixture import designed_copy  # noqa: PLC0415
@@ -514,17 +507,15 @@ process.stdout.write(JSON.stringify({
                                "--blueprint", self.BLUEPRINT, "--action", action, "--audience", audience],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
 
-    def readers(self) -> dict:
-        module = (self.ext / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs").resolve().as_uri()
-        proc = subprocess.run(["node", "--input-type=module", "-e", self.PROBE, module, str(self.root), self.unit],
+    def cu_task(self, action: str = "spec", audience: str = "author") -> subprocess.CompletedProcess:
+        return subprocess.run(["node", str(self.ext / "base" / "hooks" / "shared" / "knowledge-task.mjs"), "--project-root", str(self.root),
+                               "--feature", self.unit, "--action", action, "--audience", audience],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, proc.returncode, proc.stderr[-800:])
-        return json.loads(proc.stdout)
 
     def index(self) -> dict:
         return json.loads((self.feature_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
 
-    def assert_task_fails(self, *words: str) -> None:
+    def assert_task_fails(self, *words: str, cu_words: tuple[str, ...] | None = None) -> None:
         before = files_under(self.root / "doc")
         for action, audience in (("design", "author"), ("questioning", "reviewer")):
             with self.subTest(action=action):
@@ -532,6 +523,10 @@ process.stdout.write(JSON.stringify({
                 self.assertEqual((1, ""), (proc.returncode, proc.stdout), "来源坏了还交了任务")
                 for word in ("候选采用的来源", *words):
                     self.assertIn(word, proc.stderr)
+        cu_proc = self.cu_task("spec", "author")
+        self.assertEqual((1, ""), (cu_proc.returncode, cu_proc.stdout), "来源坏了还交了 CU 任务")
+        for word in (("候选采用的来源", *words) if cu_words is None else cu_words):
+            self.assertIn(word, cu_proc.stderr)
         self.assertEqual(before, files_under(self.root / "doc"), "失败时写了盘")
 
     def access_status(self) -> int:
@@ -544,7 +539,7 @@ process.stdout.write(JSON.stringify({
         """采用版本下正文、附件、图与 BOM 按原字节在三消费端一致识别，错声明/删改均失败，且仍采用 v1 时不配上 v2。"""
         import design_kit  # noqa: PLC0415
 
-        # 1) 三个读取者（design/author、questioning/reviewer、unitSources）都看到同一份好文件与必读人答
+        # 1) 三个读取者（design/author、questioning/reviewer、CU spec author）都看到同一份好文件与必读人答
         items_by_id = {it["id"]: it for it in self.index()["items"]}
         state_rel = "AR/story-src/state.json"
         for action, audience in (("design", "author"), ("questioning", "reviewer")):
@@ -561,17 +556,35 @@ process.stdout.write(JSON.stringify({
                         self.assertIn(f"`doc/features/{self.FEATURE}/{it['reading']['path']}`（text），sha256:{it['reading']['sha256']}", index)
                 self.assertIn("人答原件（必读", index)
                 self.assertIn(f"`doc/features/{self.FEATURE}/{state_rel}`（answer_record）", index)
-        got = self.readers()
-        self.assertEqual([], got["unit"]["problems"])
-        self.assertEqual((self.root / self.prd).read_text(encoding="utf-8"), got["unit"]["documents"][self.prd])
-        # 候选声明把同一条已采用版本位置写成反斜杠（原生判合法）：施工单位来源的键仍是正斜杠工程路径，内容身份不变
-        text = self.canonical.read_bytes().decode("utf-8")
-        self.assertIn(self.prd, text, "夹具变了，用例要跟着改")
-        self.canonical.write_bytes(text.replace(self.prd, self.prd.replace("/", "\\\\")).encode("utf-8"))
-        back = self.readers()
-        self.assertEqual([], back["unit"]["problems"])
-        self.assertEqual(sorted(got["unit"]["documents"]), sorted(back["unit"]["documents"]))
-        self.canonical.write_bytes(text.encode("utf-8"))
+        cu_ok = self.cu_task("spec", "author")
+        self.assertEqual(0, cu_ok.returncode, cu_ok.stderr[-800:])
+        self.assertIn(f"`{self.prd}`", cu_ok.stdout)
+        # 候选声明把同一条已采用版本位置写成反斜杠（原生判合法）：CU 作者任务仍看到同一采用文件
+        orig_canon_bytes = self.canonical.read_bytes()
+        unit_yaml = self.feature_root / "balance-refresh" / "change-unit.yaml"
+        orig_unit_bytes = unit_yaml.read_bytes()
+        proj_file = self.feature_root / "blueprint" / "component-blueprint.review.md"
+        orig_proj_bytes = proj_file.read_bytes() if proj_file.is_file() else None
+        orig_text = orig_canon_bytes.decode("utf-8")
+        self.assertIn(self.prd, orig_text, "夹具变了，用例要跟着改")
+        try:
+            handed_orig = design_kit.handed_items(self.root, self.FEATURE, self.access)
+            bs_item = lambda it: ({
+                **it,
+                "source_ref": str(it["source_ref"]).replace("/", "\\"),
+                "provenance": {**(it.get("provenance") or {}), "source_ref": str(it["source_ref"]).replace("/", "\\")},
+            } if self.prd in str(it.get("source_ref", "")) else it)
+            back_items = [bs_item(it) for it in handed_orig]
+            design_kit.install_blueprint(self.root, self.FEATURE, self.access, items=back_items)
+            _, self.unit = place_unit(self.root, self.BLUEPRINT, self.blueprint_ref())
+            cu_back = self.cu_task("spec", "author")
+            self.assertEqual(0, cu_back.returncode, cu_back.stderr[-800:])
+            self.assertIn(self.prd, cu_back.stdout.replace("\\", "/"))
+        finally:
+            self.canonical.write_bytes(orig_canon_bytes)
+            unit_yaml.write_bytes(orig_unit_bytes)
+            if orig_proj_bytes is not None:
+                proj_file.write_bytes(orig_proj_bytes)
 
         # 2) 材料版本完整但候选声明（片段或摘要）错：草稿 ok 时任务仍失败且零写盘
         orig_canonical = self.canonical.read_bytes()
@@ -582,21 +595,25 @@ process.stdout.write(JSON.stringify({
                 ("片段解析不了", c_text.replace(self.prd, f"{self.prd}#不存在的片段"), "fragment"),
                 ("摘要不符", c_text.replace(declared, "sha256:" + "0" * 64), "不符")):
             with self.subTest(case=label):
-                self.canonical.write_bytes(changed.encode("utf-8"))
-                self.assertEqual(0, self.access_status(), "草稿读取本身应仍为 ok")
-                self.assert_task_fails(word)
-                self.canonical.write_bytes(orig_canonical)
+                try:
+                    self.canonical.write_bytes(changed.encode("utf-8"))
+                    self.assertEqual(0, self.access_status(), "草稿读取本身应仍为 ok")
+                    self.assert_task_fails(word, cu_words=("component_blueprint_identity_mismatch",))
+                finally:
+                    self.canonical.write_bytes(orig_canonical)
 
         # 3) 被改字节或被删文件在三个消费者均明确失败
         target = self.root / self.prd
         orig_prd = target.read_bytes()
-        for label, change, word in (("字节变了", lambda: target.write_bytes(orig_prd + b"\n"), "不符"),
-                                    ("读不到", target.unlink, "不存在")):
+        for label, change, word, cu_word in (
+                ("字节变了", lambda: target.write_bytes(orig_prd + b"\n"), "不符", "blueprint_current_scope_source_hash_mismatch"),
+                ("读不到", target.unlink, "不存在", "blueprint_current_scope_source_unresolvable")):
             with self.subTest(case=label):
-                change()
-                self.assert_task_fails(self.prd, word)
-                self.assertIn(word, self.readers()["unit"]["excluded"][self.prd])
-                target.write_bytes(orig_prd)
+                try:
+                    change()
+                    self.assert_task_fails(self.prd, word, cu_words=(cu_word,))
+                finally:
+                    target.write_bytes(orig_prd)
 
         # 4) 采用的图与带 BOM 正文按原始字节校验并进入索引
         inbox = self.feature_root / "inbox"
@@ -618,7 +635,10 @@ process.stdout.write(JSON.stringify({
         )
         design_kit.install_blueprint(self.root, self.FEATURE, self.access, items=[*items, {k: v for k, v in picture.items() if k != "authority"}])
         _, self.unit = place_unit(self.root, self.BLUEPRINT, self.blueprint_ref())
-        self.assertEqual([], self.readers()["unit"]["problems"])
+        cu_with_raw = self.cu_task("spec", "author")
+        self.assertEqual(0, cu_with_raw.returncode, cu_with_raw.stderr[-800:])
+        for rel in (flow, notes):
+            self.assertIn(f"`doc/features/{self.FEATURE}/{rel}`", cu_with_raw.stdout, f"{rel} 没进 CU 来源索引")
         index_with_raw = self.task().stdout
         for rel in (flow, notes):
             self.assertIn(f"`doc/features/{self.FEATURE}/{rel}`", index_with_raw, f"{rel} 没进来源索引")
@@ -634,6 +654,9 @@ process.stdout.write(JSON.stringify({
         index_v1 = self.task().stdout.split("## 2.", 1)[0]
         self.assertIn(f"`{self.prd}`", index_v1)
         self.assertNotIn("v2.md", index_v1, "候选配上了没采用的新版本")
+        cu_v1 = self.cu_task("spec", "author").stdout.split("## 2.", 1)[0]
+        self.assertIn(f"`{self.prd}`", cu_v1)
+        self.assertNotIn("v2.md", cu_v1, "CU 作者任务配上了没采用的新版本")
 
 class S06AndS08ScopedKnowledgeAndContinuation(unittest.TestCase):
     """S06/S08：design 承接有效 discovery 判断仅展开新增/变化/争议/适用原文，首次 questioning 保全量（Q3 选 A）；

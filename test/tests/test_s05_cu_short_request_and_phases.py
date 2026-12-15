@@ -394,19 +394,13 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertEqual(0, chk_cu_cli.returncode, chk_cu_cli.stdout + chk_cu_cli.stderr)
             self.assertIn(CU, chk_cu_cli.stdout)
 
-            # R3 S6 原生 CU 推进全链：next -> decide --input (spec_plan) -> next(非 0 CU) -> CU1 闭环(harness -> sync-closure) ->
-            # CU2 dispatch -> --prepare-scope -> next/dispatch(--freeze-scope, 不重跑 prepare) -> --freeze-scope -> CU2 闭环 -> S6 complete + openable_artifacts
-            _, s5_q, raw_s5 = _cli(root, "next", "--feature", BLUEPRINT)
-            self.assertEqual(("S5", "wait", "delivery-target"), (s5_q.get("stage"), s5_q.get("outcome"), s5_q.get("question")), raw_s5)
-            # 存在 delivery-target 待答时禁止 next --delivery 绕过，也禁止 dispatch 进入施工
+            # R3 S6 原生 CU 推进全链：登记后直接进 S6（不再弹窗选 delivery-target，next --delivery 被拒）；
+            # CU1 已冻结 plan -> next/dispatch 产出 harness-runner.ts；CU2 未冻结 -> 默认 feature+非空阶段，显式 --completion-target request --requested-phases plan 时按请求制备
             self.assertEqual(1, _cli(root, "next", "--delivery", "spec_plan", "--feature", BLUEPRINT)[0])
-            self.assertEqual(1, _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT)[0])
-            ans_s6 = bp_dir / "AR" / "story-src" / "ans-s6.json"
-            ans_s6.write_text(json.dumps({"id": s5_q["question"], "basis": s5_q["basis"], "choice": "spec_plan", "reply": "推进方案阶段"}, ensure_ascii=False), encoding="utf-8")
-            self.assertEqual(0, _cli(root, "decide", "--feature", BLUEPRINT, "--input", str(ans_s6))[0])
-            # CU1 已冻结 plan -> next/dispatch 产出 harness-runner.ts；卡面准确展示全部活动 CU（禁止 0 CU）；CU2 未冻结 -> dispatch 产出 --prepare-scope（不含 --freeze-scope）
             c_s6, s6_1, raw_s6 = _cli(root, "next", "--feature", BLUEPRINT)
             self.assertEqual((0, "S6", CU, "plan"), (c_s6, s6_1.get("stage"), s6_1.get("current_cu"), s6_1.get("current_phase")), raw_s6)
+            self.assertNotIn("delivery-target", str(s6_1))
+            self.assertIn("/story init 发起本单开发。", s6_1.get("card", ""))
             self.assertNotIn("0 CU", s6_1.get("card", ""))
             self.assertIn(CU, s6_1.get("card", ""))
             self.assertIn(cu2, s6_1.get("card", ""))
@@ -415,7 +409,11 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             c_d1, d1, raw_d1 = _cli(root, "dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
             self.assertEqual((0, "plan"), (c_d1, d1.get("phase")), raw_d1)
             self.assertIn("framework/harness/harness-runner.ts --phase plan", d1.get("next_public_command", ""))
-            c_d2, d2, raw_d2 = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
+            c_d2_def, d2_def, raw_d2_def = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual(0, c_d2_def, raw_d2_def)
+            self.assertIn("--completion-target feature", d2_def.get("next_public_command", ""))
+            self.assertIn("--requested-phases spec,plan,coding,review,ut,testing", d2_def.get("next_public_command", ""))
+            c_d2, d2, raw_d2 = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--completion-target", "request", "--requested-phases", "plan", "--prepare-only")
             self.assertEqual((0, "plan"), (c_d2, d2.get("phase")), raw_d2)
             prep_cmd_cu2 = d2.get("next_public_command", "")
             self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", prep_cmd_cu2)
@@ -504,8 +502,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 self.assertTrue((root / art_rel).is_file(), art_rel)
                 self.assertIn(art_rel, s6_done.get("card", ""))
 
-            # R1：同一次产品选择（decide 登记 spec_plan）与逐 CU 证据接正式观察；
-            # 授权到 plan 时不再因「缺少 spec」把已履约结果记成未到终点。
+            # R1：同一次产品产物与逐 CU 证据接正式观察（不依赖已退场的 delivery-target / authorized_outcome）
             import end_target  # noqa: PLC0415
             observed = end_target.observe(
                 root, "doc/features", BLUEPRINT, {"kind": "phase", "phase": "plan"},
@@ -513,14 +510,13 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             )
             comparison = {
                 "product": {key: s6_done.get(key) for key in ("stage", "outcome", "next", "openable_artifacts")},
-                "observer": {key: observed.get(key) for key in ("reached", "missing", "delivery_selection", "authorized_outcome")},
+                "observer": {key: observed.get(key) for key in ("reached", "missing", "product_status", "publish_state")},
                 "phases": [
                     {phase: value.get("state") for phase, value in unit.get("phases", {}).items()}
                     for unit in observed.get("units", [])
                 ],
             }
             detail = json.dumps(comparison, ensure_ascii=False)
-            self.assertEqual("met", (observed.get("authorized_outcome") or {}).get("status"), detail)
             self.assertEqual([], observed.get("missing"), detail)
             self.assertTrue(observed.get("reached"), detail)
             self.assertEqual(2, len(comparison["phases"]), detail)
@@ -1076,9 +1072,8 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             mat_doc = json.loads((bp3 / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
             by_src = {Path(it["source"].get("inbox_path") or it["source"]["path"]).name: it for it in mat_doc["items"]}
             unused_asset = by_src["ux-unused.png"]["assets"][0]["path"]
-            self.assertEqual(0, _cli(root3, "import", "--feature", BLUEPRINT, "--caption-image", f"doc/features/{BLUEPRINT}/{unused_asset}", "--unused", "与本次双单元无关")[0])
-            mat_doc = json.loads((bp3 / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-            by_src = {Path(it["source"].get("inbox_path") or it["source"]["path"]).name: it for it in mat_doc["items"]}
+            self.assertEqual(1, _cli(root3, "import", "--feature", BLUEPRINT, "--caption-image", f"doc/features/{BLUEPRINT}/{unused_asset}", "--unused", "与本次双单元无关")[0])
+            self.assertFalse(unused_asset in json.dumps(mat_doc.get("notes", {})))
             _, q1, _ = _cli(root3, "next", "--feature", BLUEPRINT)
             ans = bp3 / "AR" / "story-src" / "ans.json"
             ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
@@ -1311,6 +1306,117 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("knowledge-task.mjs", disp_doc.get("next_public_command", ""), disp_doc)
             self.assertIn("--freeze-scope", disp_doc.get("next_public_command", ""), disp_doc)
             self.assertNotIn("--prepare-scope", disp_doc.get("next_public_command", ""), disp_doc)
+
+    def test_s04_full_capture_multi_chunk_and_ux_behavior_merge(self) -> None:
+        """S04：全量边界/非目标/9+来源进 detail 无前置切片与 3000B 硬拒；义务卡 >2 续块全枚举；resolveCuUxImages 忽略 notes/unused 并合并双操作动作。"""
+        with tempfile.TemporaryDirectory(prefix="s05-s04cap-") as td:
+            root = _private_project(Path(td) / "cap")
+            bp_dir = root / "doc" / "features" / BLUEPRINT
+            inbox = bp_dir / "inbox"
+            (inbox / "RR").mkdir(parents=True, exist_ok=True)
+            (inbox / "RR" / "prd.md").write_text("# 多来源全量捕获测试\n\n支持超限校验与多页操作。\n", encoding="utf-8")
+            (inbox / "ui-shared.png").write_bytes(PNG_1X1 + b"\n<!-- ui-shared -->")
+            (inbox / "ui-legacy-unused.png").write_bytes(PNG_1X1 + b"\n<!-- ui-legacy -->")
+            cls_map = {"RR/prd.md": "RR", "ui-shared.png": "UX", "ui-legacy-unused.png": "UX"}
+            for i in range(1, 10):
+                fname = f"RR/extra-{i:02d}.md"
+                (inbox / fname).write_text(f"# 补充来源 {i}\n\n第 {i} 份需求补充。\n", encoding="utf-8")
+                cls_map[fname] = "RR"
+            (inbox / ".classify.json").write_text(json.dumps(cls_map), encoding="utf-8")
+            self.assertEqual(0, _cli(root, "next", "--feature", BLUEPRINT)[0])
+            self.assertEqual(0, _cli(root, "import", "--feature", BLUEPRINT)[0])
+            mat_path = bp_dir / "AR" / "story-src" / "materials.json"
+            mat_doc = json.loads(mat_path.read_text(encoding="utf-8"))
+            shared_it = next(it for it in mat_doc["items"] if Path(it["source"].get("inbox_path") or it["source"]["path"]).name == "ui-shared.png")
+            legacy_it = next(it for it in mat_doc["items"] if Path(it["source"].get("inbox_path") or it["source"]["path"]).name == "ui-legacy-unused.png")
+            # Even if stale unused/caption fields exist on disk, resolveCuUxImages ignores them completely
+            shared_it["unused"] = "旧失效标记"
+            shared_it["title"] = "旧标题不得当动作"
+            mat_path.write_text(json.dumps(mat_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            _, q1, _ = _cli(root, "next", "--feature", BLUEPRINT)
+            ans = bp_dir / "AR" / "story-src" / "ans.json"
+            ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+            self.assertEqual(0, _cli(root, "decide", "--feature", BLUEPRINT, "--input", str(ans))[0])
+
+            items = design_fixture.handed_items(root, BLUEPRINT, ACCESS)
+            existing_srcs = {it.get("source_ref") for it in items}
+            extra_wanted = [
+                {"item_id": f"extra-{idx:02d}", "kind": "requirement", "source": it["reading"]["path"],
+                 "authority": {"owner": "需求负责人", "formality": "formal_requirement"}}
+                for idx, it in enumerate(mat_doc["items"], 1)
+                if "extra-" in (it.get("source", {}).get("inbox_path") or "")
+                and f"doc/features/{BLUEPRINT}/{it['reading']['path']}" not in existing_srcs
+            ]
+            if extra_wanted:
+                extra_filled = design_fixture.fill_scope_items(bp_dir, root, extra_wanted)
+                items.extend([{k: v for k, v in entry.items() if k != "authority"} for entry in extra_filled])
+            bp_path = bp_dir / "blueprint" / "component-blueprint.yaml"
+            bp_doc = yaml.safe_load(design_fixture.consume_items(bp_path.read_text(encoding="utf-8"), items))
+            dev_view = next(v for v in bp_doc["design_views"] if v["view_id"] == "development")
+            n1 = dev_view["nodes"][0]
+            shared_ref = f"doc/features/{BLUEPRINT}/{shared_it['source']['path']}"
+            n1["provenance"] = {**n1["provenance"], "source_ref": shared_ref}
+            n1["responsibility"] = "入口卡片点击触发余额查询并展示实时金额，超过七十字的长行为描述必须完整保留不可截断"
+            n2 = copy.deepcopy(n1)
+            n2["node_id"] = "wallet-confirm-op"
+            n2["name"] = "二次确认弹窗"
+            n2["responsibility"] = "弹窗二次确认扣款并在结果未知时保留查询等待状态"
+            n2["acceptance"] = {"criteria": [], "boundaries": []}
+            dev_view["nodes"].append(n2)
+            # Make boundary & non_goal exceed old 50/60 char caps and include 10+ sources
+            n1.setdefault("acceptance", {"criteria": [], "boundaries": []}).setdefault("boundaries", []).append({
+                "id": "BD-LONG-1", "priority": "P1", "scenario": "跨日切换边界",
+                "boundary": "BOUNDARY_HEAD_" + ("长边界说明" * 16) + "_TAIL_PRESERVED_999",
+                "handling": "按新自然日重新累计", "expected_behavior": "跨日后不沿用昨日已用额度",
+                "ut_layer": "unit", "ut_focus": "cross-day reset",
+            })
+            bp_path.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            cu_yaml = bp_dir / "balance-refresh" / "change-unit.yaml"
+            cu_obj = yaml.safe_load(cu_yaml.read_text(encoding="utf-8"))
+            cu_obj["non_goals"] = ["NONGOAL_HEAD_" + ("长非目标约束" * 16) + "_NONGOAL_TAIL_888"]
+            new_ref = copy.deepcopy(cu_obj["design_refs"][0])
+            new_ref["target"] = {"kind": "node", "id": "wallet-confirm-op", "view_id": "development"}
+            cu_obj["design_refs"].append(new_ref)
+            cu_yaml.write_text(yaml.safe_dump(cu_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root, bp_path, cu_yaml)
+
+            # Force > 2 chunks of continuation in writeCuObligationCard by adding many long acceptance criteria onto frozen scope or direct contracts
+            # First test prepareCuRequirement full capture & UX behavior merge + multi-ux without 3000B stop
+            prep_p = subprocess.run(
+                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request", "--requirement-file", REQUIREMENT],
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, prep_p.returncode, prep_p.stdout + prep_p.stderr)
+            prep_res = json.loads(prep_p.stdout)
+            detail_path = prep_res.get("detail_path")
+            combined_txt = ((root / detail_path).read_text(encoding="utf-8") if detail_path else "") + "\n" + (root / prep_res["path"]).read_text(encoding="utf-8")
+            self.assertIn("TAIL_PRESERVED_999", combined_txt)
+            self.assertIn("NONGOAL_TAIL_888", combined_txt)
+            self.assertIn("extra-09-v1.md", combined_txt)
+            ux_imgs = prep_res.get("ux_images", [])
+            self.assertTrue(any(shared_it["source"]["path"] in u["path"] for u in ux_imgs), ux_imgs)
+            self.assertFalse(any(legacy_it["source"]["path"] in u["path"] for u in ux_imgs), ux_imgs)
+            merged_beh = next(u["behavior"] for u in ux_imgs if shared_it["source"]["path"] in u["path"])
+            self.assertIn("超过七十字的长行为描述必须完整保留不可截断", merged_beh)
+            self.assertIn("弹窗二次确认扣款并在结果未知时保留查询等待状态", merged_beh)
+            self.assertNotIn("旧标题不得当动作", merged_beh)
+
+            # Enumerate >2 chunks without collapsing after chunk 2
+            unit_dir = bp_dir / "balance-refresh"
+            many_acs = [{"id": f"AC-MANY-{k:02d}", "priority": "P1",
+                         "description": f"多续块全枚举验收第 {k:02d} 项：" + ("详细前置与可见反馈校验" * 8),
+                         "expected_result": "按序保留全部枚举续块索引"} for k in range(1, 35)]
+            (unit_dir / "acceptance.yaml").write_text(yaml.safe_dump({"criteria": many_acs, "boundaries": []}, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            card_p = subprocess.run(
+                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--write-obligations", "--action", "spec"],
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, card_p.returncode, card_p.stdout + card_p.stderr)
+            card_res = json.loads(card_p.stdout)
+            self.assertGreater(card_res["partCount"], 3, card_res)
+            main_card_txt = (root / card_res["files"][0]["path"]).read_text(encoding="utf-8")
+            for p_idx in range(2, card_res["partCount"] + 1):
+                self.assertIn(f"-part{p_idx}.md", main_card_txt)
 
 if __name__ == "__main__":
     unittest.main()

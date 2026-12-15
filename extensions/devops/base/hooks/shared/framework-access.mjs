@@ -1473,24 +1473,6 @@ export function readSourceFiles(projectRoot, entries) {
 }
 
 /**
- * 施工单位关联的需求：先按原生身份认出 CU 与它的蓝图，再取蓝图读取结果的 `source_index`。
- * Story 现在是否当前，由 Story 侧按成文登记判。
- *
- * @param {{blueprint: object, source_index: object}|null} known 本命令已读到的蓝图与它的来源索引（`readBlueprint` 的同名字段），给了就不再读
- */
-export function relatedStories(projectRoot, feature, known = null) {
-  const out = { status: 'ok', sources: [], requirements: [], problems: [] };
-  const who = featureIdentity(projectRoot, feature);
-  if (who.status !== 'ok') return { ...out, status: who.status, problems: (who.issues ?? []).map(i => i.message) };
-  if (who.kind !== 'cu') return out;
-  const read = known ?? readBlueprint(projectRoot, who.blueprintId, 'draft');
-  if (read.status && read.status !== 'ok') {
-    return { ...out, status: read.status, problems: [`蓝图 ${who.blueprintId} 原生读取 ${read.status}——设计负责方处理`] };
-  }
-  return { ...read.source_index, blueprint: read.blueprint };
-}
-
-/**
  * 一个 Feature 此刻的实际实现文件：原生 `diff-scope.implementationFiles` 合并契约预测的引用与有效基线以来的实际源码变更，
  * 只取现存文件；预测只是线索，不是写授权。`baseline` 是同一输入的原生基线结论（基线可得且原生比得出实际变更）：
  * 不可得时集合只剩预测引用，

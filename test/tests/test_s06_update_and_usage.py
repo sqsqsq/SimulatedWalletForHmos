@@ -428,15 +428,12 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         (feat_a / "AR" / "story-src" / "updates" / pa0["update"] / "update-notes.md").write_text(NOTES, encoding="utf-8")
         self.assertEqual(0, _cli(self.root, "update", "--feature", fid_a, "--action", "close", env=self.env)[0])
 
-        # A1：导入新图 a1-shot.png（--unused，无需改 AR/story.md），prepare --result documents 并在不改正文的前提下重审重登 -> no_change_reused: true，且 last_closed 前进为 rid_a1
+        # A1：导入新图 a1-shot.png（无需 --caption-image --unused，也不需改 AR/story.md），prepare --result documents 并在不改正文的前提下重审重登 -> no_change_reused: true，且 last_closed 前进为 rid_a1
         (feat_a / "inbox" / "a1-shot.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 24 + b"a1")
         cls_doc_a["a1-shot.png"] = "UX"
         cls_a.write_text(json.dumps(cls_doc_a), encoding="utf-8")
         self._confirm_update_inputs(fid_a, choice="supplied", env=self.env)
         self.assertEqual(0, _cli(self.root, "import", "--feature", fid_a, env=self.env)[0])
-        mat_a1 = json.loads((feat_a / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        shot_a1 = next(it["assets"][0]["path"] for it in mat_a1["items"] if it.get("id") == "local:a1-shot.png")
-        self.assertEqual(0, _cli(self.root, "import", "--feature", fid_a, "--caption-image", f"doc/features/{fid_a}/{shot_a1}", "--unused", "补充参考图不改正文", env=self.env)[0])
         self._confirm_update_inputs(fid_a, env=self.env)
         c_pa1, pa1, raw_pa1 = _cli(self.root, "update", "--feature", fid_a, "--action", "prepare", "--result", "documents", env=self.env)
         self.assertEqual((0, True), (c_pa1, pa1.get("ok")), raw_pa1)

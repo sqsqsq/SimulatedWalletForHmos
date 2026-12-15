@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import {
-  fenceRanges, FIGURE_MARK, markPairs, normalizeHeading, parseDocument, separateMarks,
+  fenceRanges, FIGURE_MARK, markPairs, separateMarks,
 } from './story-doc.mjs';
 import { imageLinks, markdownLinks } from './story-check.mjs';
 import { joinPosix, readManifest, registeredPaths, relFromFeature } from './materials.mjs';
@@ -386,27 +386,6 @@ export function ensureMermaid(featureRoot) {
   const raw = readOr(path.join(featureRoot, 'AR', 'story.md'));
   if (raw === null || !/<!-- story-(figure|reading):/.test(raw)) return { changed: false, problems: [], notes: [] };
   return switchView(featureRoot, 'mermaid');
-}
-
-export function diagramsOf(text) {
-  const doc = parseDocument(text), seq = new Map(), out = [];
-  for (const fence of doc.fences.filter(f => f.lang === 'mermaid')) {
-    const heading = doc.headings.filter(h => h.level >= 2 && h.level <= 4 && h.at < fence.from).pop();
-    const title = heading?.raw ?? '';
-    const num = title.match(/^(\d+(?:[.．]\d+)*)[.．]?\s*/);
-    const section = num ? num[1].replace(/．/g, '.') : normalizeHeading(title);
-    const body = doc.lines.slice(fence.from + 1, fence.closed ? fence.to : fence.to + 1);
-    const index = (seq.get(section) ?? 0) + 1;
-    seq.set(section, index);
-    out.push({ section, index, title, id: `§${section} #${index}`, at: { from: fence.from + 1, to: fence.to + 1 }, lines: body });
-  }
-  return out;
-}
-
-export function diagramTopic(d) {
-  const nodes = [...d.lines.join('\n').matchAll(/[[({]([^\])}|]{1,20})[\])}]/g)].map(m => m[1].trim()).filter(Boolean);
-  const uniq = [...new Set(nodes)].slice(0, 4);
-  return uniq.length ? `${d.title}：${uniq.join(' → ')}` : d.title;
 }
 
 export function imagesIn(manifest) {

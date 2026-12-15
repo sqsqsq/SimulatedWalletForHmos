@@ -276,18 +276,12 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(0, self._receive_story_review(fid, sp, invocation="inv-sys-rev")[0])
         self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
 
-        # R5：已登记未选交付去向 -> next 弹出 delivery-target；错选被拒，选 submit 后幂等重放仍成立
-        c_dlv_q, dlv_q, raw_dlv_q = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S5", "wait", "human_question", "delivery-target"), (c_dlv_q, dlv_q.get("stage"), dlv_q.get("outcome"), dlv_q.get("kind"), dlv_q.get("question")), raw_dlv_q)
-        self.assertEqual(["submit", "design_handoff", "spec_plan", "full_impl", "pause"], [o["key"] for o in dlv_q["options"]])
-        bad_dlv = feat / "AR" / "story-src" / "ans-dlv-bad.json"
-        bad_dlv.write_text(json.dumps({"id": "delivery-target", "basis": dlv_q["basis"], "choice": "confirm_scope", "reply": "非法选项。"}), encoding="utf-8")
-        self.assertEqual(1, _run_cli(self.root, "decide", "--feature", fid, "--input", str(bad_dlv), env=self.env)[0])
-        ok_dlv = feat / "AR" / "story-src" / "ans-dlv-ok.json"
-        ok_dlv.write_text(json.dumps({"id": "delivery-target", "basis": dlv_q["basis"], "choice": "submit", "reply": "确认提交需求系统归档。"}), encoding="utf-8")
-        c_d1, d1, _ = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ok_dlv), env=self.env)
-        c_d2, d2, _ = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ok_dlv), env=self.env)
-        self.assertEqual((0, False, "submit", 0, True), (c_d1, d1.get("idempotent"), d1.get("delivery", {}).get("target"), c_d2, d2.get("idempotent")))
+        # S04: 登记后不弹出 delivery-target 菜单，直接经 S6 分流；--delivery 已退场被拒，远端归档由用户主动调用 publish --archive
+        self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid, env=self.env)[0])
+        c_dlv_nxt, dlv_nxt, raw_dlv_nxt = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S6"), (c_dlv_nxt, dlv_nxt.get("stage")), raw_dlv_nxt)
+        self.assertNotEqual("delivery-target", dlv_nxt.get("question"))
+        self.assertIn("/story init 发起本单开发。", dlv_nxt.get("card", ""))
 
         # 1. 远端已有 remote_v0（E != B 且 E != L）-> publish --archive --prepare 触发 archive-overwrite 待答问题
         c_conf, conf, raw_conf = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid, env=self.env)
@@ -308,7 +302,8 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((0, True, ["AR-design.md"]), (c_prep1, prep1.get("publishable"), prep1.get("selected")), raw_prep1)
         c_fin1, fin1_wrap, raw_fin1 = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid, env=self.env)
         fin1 = fin1_wrap.get("finalized", {})
-        self.assertEqual((0, "submit"), (c_fin1, fin1.get("delivery", {}).get("target")), raw_fin1)
+        self.assertEqual((0, "submitted"), (c_fin1, fin1.get("publish_state", {}).get("status")), raw_fin1)
+        self.assertEqual((0, "submitted"), (_run_cli(self.root, "status", "--feature", fid, env=self.env)[0], _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("publish_state", {}).get("status")))
         self.assertEqual((True, []), end_target.story_delivery(self.root, "doc/features", fid, "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"))
         self.assertEqual([], end_target.story_submitted(self.root, "doc/features", fid, self.system_dir))
 
@@ -382,8 +377,8 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_rf, rf_wrap, raw_rf = _run_cli(self.root, "publish", "--restore", "--token", "tok-s04", "--feature", fid, env=self.env)
         st_after_rst = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(
-            (0, "restored", "submit", True),
-            (c_rf, st_after_rst.get("publish_state", {}).get("status"), st_after_rst.get("delivery", {}).get("target"), rf_wrap.get("finalized", {}).get("ok")),
+            (0, "restored", True),
+            (c_rf, st_after_rst.get("publish_state", {}).get("status"), rf_wrap.get("finalized", {}).get("ok")),
             raw_rf,
         )
         self.assertEqual(remote_v0.encode("utf-8"), (self.system_dir / fid / "design.md").read_bytes())
@@ -391,14 +386,15 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertFalse((feat / ".backups" / "published" / "design-review.md").exists())
         self.assertNotEqual([], end_target.story_submitted(self.root, "doc/features", fid, self.system_dir))
 
-        # 4. 归档前远端原为 absent 时，无原备份可供恢复（拒绝制造空备份）；测试 next --delivery submit 快捷推进 S5
+        # 4. 归档前远端原为 absent 时，无原备份可供恢复（拒绝制造空备份）；登记后不自动归档，仅用户主动调用 publish --archive 执行远端归档
         fid_abs = "AR90403"
         feat_abs = self._prepare_authored_story(fid_abs, system=True, remote_body=None, absent_remote=True, with_figure_diagram=True)
         _, sp_a, _ = _run_cli(self.root, "review", "--feature", fid_abs, "--prepare", "--reader", "task", env=self.env)
         self.assertEqual(0, self._receive_story_review(fid_abs, sp_a, invocation="inv-abs-rev")[0])
         self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid_abs, env=self.env)[0])
-        c_nd, nd_out, raw_nd = _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid_abs, env=self.env)
-        self.assertEqual((0, "S5", "publish --archive"), (c_nd, nd_out.get("stage"), nd_out.get("next")), raw_nd)
+        c_nd, nd_out, raw_nd = _run_cli(self.root, "next", "--feature", fid_abs, env=self.env)
+        self.assertEqual((0, "S6"), (c_nd, nd_out.get("stage")), raw_nd)
+        self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid_abs, env=self.env)[0])
         c_a2, _, raw_a2 = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_abs, env=self.env)
         self.assertEqual(0, c_a2, raw_a2)
         c_no_bk, _, raw_no_bk = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid_abs, env=self.env)
@@ -780,7 +776,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(0, p_r7.returncode, p_r7.stdout + p_r7.stderr)
 
         # All entrypoints + real CU prepareCuRequirement pass on r7
-        self.assertEqual("S5", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"))
+        self.assertEqual("S6", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"))
         self.assertEqual((0, True, True), (_run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)[0],
                                           _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)[1].get("deliverable"),
                                           _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)[1].get("blueprint_reused")))
@@ -852,31 +848,25 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((0, True, False), (c_pub_r7, pub_r7.get("ok"), pub_r7.get("idempotent")), raw_pub_r7)
         c_pub_r7_2, pub_r7_2, raw_pub_r7_2 = _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)
         self.assertEqual((0, True, True), (c_pub_r7_2, pub_r7_2.get("ok"), pub_r7_2.get("idempotent")), raw_pub_r7_2)
-        self.assertEqual("S5", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"))
+        self.assertEqual("S6", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"))
         self.assertEqual((0, True, True), (_run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[0],
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("deliverable"),
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("registration_current")))
 
-        # R3/S04c: local S5 delivery-target options come from contract;
-        # `next --delivery` blocked while pending delivery-target exists; real `decide --input` advances cleanly to S6
-        c_l5, l5, raw_l5 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S5", "wait", "delivery-target"), (c_l5, l5.get("stage"), l5.get("outcome"), l5.get("question")), raw_l5)
-        self.assertEqual(["design_handoff", "spec_plan", "full_impl", "pause"], [o["key"] for o in l5["options"]])
+        # S04: 本地单已登记后直接经 S6 分流；--delivery 已退场；dispatch --prepare-only 默认给出 --prepare-scope --completion-target feature 与非空阶段
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "implement", "--feature", fid, env=self.env)[0])
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid, env=self.env)[0])
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "spec_plan", "--feature", fid, env=self.env)[0])
-        ans_sp = feat / "AR" / "story-src" / "ans-delivery-sp.json"
-        ans_sp.write_text(json.dumps({"id": l5["question"], "basis": l5["basis"], "choice": "spec_plan", "reply": "选择实现方案"}, ensure_ascii=False), encoding="utf-8")
-        c_dec_sp, _, raw_dec_sp = _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_sp), env=self.env)
-        self.assertEqual(0, c_dec_sp, raw_dec_sp)
         c_sp, n_sp, raw_sp = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S6", "spec_plan"), (c_sp, n_sp.get("stage"), n_sp.get("delivery_target")), raw_sp)
-        sp_card = n_sp["card"]
-        self.assertIn("S6（spec_plan）", sp_card)
-        self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", sp_card)
-        self.assertNotIn("--freeze-scope", sp_card)
-        self.assertNotIn("--phase spec", sp_card)
-        self.assertNotIn("--phase <phase>", sp_card)
+        self.assertEqual((0, "S6"), (c_sp, n_sp.get("stage")), raw_sp)
+        self.assertNotIn("delivery-target", str(n_sp))
+        c_dsp, r_dsp, raw_dsp = _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, "--prepare-only", env=self.env)
+        self.assertEqual(0, c_dsp, raw_dsp)
+        prep_cmd = r_dsp.get("next_public_command", "")
+        self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", prep_cmd)
+        self.assertIn("--completion-target feature", prep_cmd)
+        self.assertIn("--requested-phases spec,plan,coding,review,ut,testing", prep_cmd)
+        self.assertNotIn("--freeze-scope", prep_cmd)
 
         # 4) R6 无死循环动作恢复：
         #    4a) 单图 fail -> next 给可运行命令 `next` + edit_target（带 failed_report 与修订指引，不再把非 CLI 命令写进 next 槽），
@@ -929,22 +919,15 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertNotEqual(p_pend_sr["task"], p_new_sr["task"])
         self.assertEqual(old_task_sha, _sha256_bytes(old_task_path.read_bytes()), "旧待收任务原件必须完整保留")
 
-        # R3/R4：修改 AR/story.md 重登后，原 delivery-target（spec_plan）自动失效回退 S5；选 pause 止于暂停且 dispatch 拒入施工
-        self.assertEqual(0, self._receive_story_review(
-            fid, p_new_sr, invocation="inv-f4-sr-recheck",
-            extra_body="- 已逐项核销前报：保护用户资金与限额安全正文已更新，前报无遗留问题。",
-        )[0])
+        # 未登记新改稿时 dispatch 拒入施工；重登后 next 直接进 S6（不再弹窗选 pause/delivery-target）
+        self.assertEqual(1, _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, env=self.env)[0])
+        self.assertEqual(0, self._receive_story_review(fid, p_new_sr, invocation="inv-f4-sr-recheck")[0])
         send_fig(fig1, "inv-f4-fig1-recheck")
         send_fig(fig2, "inv-f4-fig2-recheck")
         self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
         c_inval, n_inval, raw_inval = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S5", "wait", "delivery-target"), (c_inval, n_inval.get("stage"), n_inval.get("outcome"), n_inval.get("question")), raw_inval)
-        ans_pause = feat / "AR" / "story-src" / "ans-delivery-pause.json"
-        ans_pause.write_text(json.dumps({"id": n_inval["question"], "basis": n_inval["basis"], "choice": "pause", "reply": "暂缓交付"}, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_pause), env=self.env)[0])
-        c_p_nxt, n_p_nxt, raw_p_nxt = _run_cli(self.root, "next", "--feature", fid, env=self.env)
-        self.assertEqual((0, "S5", "complete", "pause"), (c_p_nxt, n_p_nxt.get("stage"), n_p_nxt.get("outcome"), n_p_nxt.get("delivery_target")), raw_p_nxt)
-        self.assertEqual(1, _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, env=self.env)[0])
+        self.assertEqual((0, "S6"), (c_inval, n_inval.get("stage")), raw_inval)
+        self.assertEqual(0, _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, "--prepare-only", env=self.env)[0])
 
         # R1：无 --provider 派单不放开通配；改 --provider 复用同轮；质询期间工作稿变更时首收/幂等重收/next/文本四处一致路由到 review --prepare
         bp_r1_draft = yaml.safe_load(bp_file.read_text(encoding="utf-8"))

@@ -4,17 +4,17 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  atomicWriteJson, authorizedDeliveryPlan, canonicalJson, CommandFailure, createContext, driveNext, failResult,
-  frozenActionCommand, loadStateForFeature, nextPendingPhaseForCu, readStatus, readText, resolveAuthorizedDeliveryTarget,
+  atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
+  frozenActionCommand, loadStateForFeature, nextPendingPhaseForCu, readStatus, readText,
   resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
-  applyMeetingCorrections, captionImage, designSource, importSources, markImageUnused, markImageUsed, MaterialError,
+  applyMeetingCorrections, designSource, importSources, MaterialError,
   materializeScope, previewSource, retireSource,
 } from './materials.mjs';
 import {
-  admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, loadDeliveryOptions,
-  prepareDeliveryGate, prepareMaterialGate, prepareQuestioning, receiveQuestioning,
+  admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError,
+  prepareMaterialGate, prepareQuestioning, receiveQuestioning,
 } from './gates.mjs';
 import {
   checkStoryReview, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
@@ -67,8 +67,8 @@ const HELP_GENERAL = [
 ].join('\n');
 const HELP_BY_CMD = {
   status: '用法: story-cli status --feature <编号> [--project-root <根>] [--json]\n只读查询当前阶段、来源与等待状态；零写盘。',
-  next: '用法: story-cli next --feature <编号> [--delivery submit|pause|implement] [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。',
-  import: '用法: story-cli import --feature <编号> [--scope <json>] [--meeting-corrections [--meeting <路径>]] [--retire <key>] [--caption-image <p>] [--preview <p>] [--json]',
+  next: '用法: story-cli next --feature <编号> [--project-root <根>] [--json]\n首次建骨架与 state.json；/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。',
+  import: '用法: story-cli import --feature <编号> [--scope <json>] [--meeting-corrections [--meeting <路径>]] [--retire <key>] [--preview <p>] [--json]',
   decide: '用法: story-cli decide --feature <编号> --input <json> [--project-root <根>] [--json]\n核验问号与基线摘要后原子写入 state.json。',
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]\n初始化或幂等同步十章 AR/story.md、正式图 .mmd 源、附录机器区与全篇编号。',
   check: '用法: story-cli check --feature <编号> [--draft|--deliver] [--project-root <根>] [--json]',
@@ -83,10 +83,8 @@ const HELP_BY_CMD = {
   ].join('\n'),
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
-  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求（≤3000 B）、阶段义务卡（≤4096 B/块）与可直接运行的下一跳公开调用；不代冻结、不代签；普通非 CU Feature 原样分流。',
+  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--completion-target feature|request] [--requested-phases <p1,p2>] [--requested-results <r1,r2>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求、阶段义务卡与可直接运行的下一跳公开调用；/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。',
 };
-
-HELP_BY_CMD.next = `用法: story-cli next --feature <编号> [--delivery ${loadDeliveryOptions('system').map(o => o.id).join('|')}] [--project-root <根>] [--json]\n首次建骨架与 state.json，并输出当前门的单张五槽短卡。`;
 
 function parseArgs(argv) {
   const positionals = [], flags = new Set(), values = new Map();
@@ -185,51 +183,13 @@ async function main() {
       return res.ok ? 0 : 1;
     }
     if (cmd === 'next') {
-      let res = driveNext(projectRoot, feature, statusOpts);
-      const deliveryChoice = values.get('--delivery');
-      if (deliveryChoice) {
-        if (res.stage !== 'S5') throw new GateError(`当前处于 ${res.stage}，仅在 S5 登记完成后可用 --delivery`);
-        const allOpts = loadDeliveryOptions('system');
-        const allowedOpts = loadDeliveryOptions(paths.source);
-        const picked = allowedOpts.find(o => o.key === deliveryChoice);
-        if (!picked) {
-          const remoteOnly = allOpts.find(o => o.key === deliveryChoice && o.remote_only);
-          if (remoteOnly && paths.source !== 'system') {
-            throw new GateError(`${paths.feature} 为本地需求，不适用 ${deliveryChoice}（可用 ${allowedOpts.map(o => o.key).join('|')}）`);
-          }
-          throw new GateError(`非法 --delivery 值：${deliveryChoice}（应为 ${allowedOpts.map(o => o.key).join('|')}）`);
-        }
-        const st = readJsonSafe(paths.statePath);
-        if (st?.pending_question?.id === 'delivery-target') {
-          throw new GateError('当前存在待答交付去向问题 delivery-target，禁止绕过提问写入交付状态；请由用户真实答复后执行 decide --input');
-        }
-        const existingAuth = st ? resolveAuthorizedDeliveryTarget(paths, st) : { target: '' };
-        if (existingAuth.target) {
-          throw new GateError(`已存在生效交付授权（${existingAuth.target}，来源=${existingAuth.source}），禁止用 --delivery 覆盖原回答`);
-        }
-        if (st) {
-          st.delivery = {
-            target: deliveryChoice,
-            decision: deliveryChoice,
-            phases: picked.phases,
-            expected_results: picked.expected_results,
-            authorization_source: 'cli_delivery_flag',
-            story_sha256: st.story?.story_sha256 ?? null,
-            decided_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
-          };
-          atomicWriteJson(paths.statePath, st);
-          statusOpts._bpCache = {};
-          res = driveNext(projectRoot, feature, statusOpts);
-        }
+      if (flags.has('--delivery') || values.has('--delivery')) {
+        throw new GateError('next 不支持 --delivery 参数：/story init 发起本单开发，登记后按真实依赖继续施工、验证与收尾');
       }
+      let res = driveNext(projectRoot, feature, statusOpts);
       if (res.ok && res.stage === 'S2' && res.outcome === 'action' && res.next === 'decide') {
         const gaps = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
         prepareMaterialGate(projectRoot, feature, { missing: gaps?.missing ?? [], why: gaps?.why ?? '' });
-        statusOpts._bpCache = {};
-        res = driveNext(projectRoot, feature, statusOpts);
-      }
-      if (res.ok && res.stage === 'S5' && res.outcome === 'action' && res.next === 'decide') {
-        prepareDeliveryGate(projectRoot, feature);
         statusOpts._bpCache = {};
         res = driveNext(projectRoot, feature, statusOpts);
       }
@@ -241,12 +201,8 @@ async function main() {
       return res.ok ? 0 : 1;
     }
     if (cmd === 'import') {
-      if (values.get('--caption-image')) {
-        const img = values.get('--caption-image');
-        const out = values.get('--caption') ? captionImage(projectRoot, feature, img, values.get('--caption'))
-          : values.get('--unused') ? markImageUnused(projectRoot, feature, img, values.get('--unused'))
-            : flags.has('--used') ? markImageUsed(projectRoot, feature, img) : (() => { throw new MaterialError('缺 --caption / --unused / --used'); })();
-        emit(out, jsonMode); return 0;
+      if (values.has('--caption-image') || flags.has('--caption-image') || values.has('--caption') || values.has('--unused') || flags.has('--used')) {
+        throw new MaterialError('import 不支持 --caption-image / --caption / --unused / --used 参数：原型行为与范围归属由设计与采用来源体现');
       }
       if (flags.has('--meeting-corrections')) {
         emit(applyMeetingCorrections(projectRoot, feature, { meeting: values.get('--meeting') || null }), jsonMode);
@@ -487,41 +443,33 @@ async function main() {
       const reqTextArg = values.get('--requirement') || null;
       const storyFeatureArg = explicitStoryFeature || (!reqFileArg && !reqTextArg ? (featKind?.blueprintId || null) : null);
       let parentLoaded = null;
-      let parentAuth = null;
       if (storyFeatureArg) {
         const parentPaths = resolveProjectPaths(projectRoot, storyFeatureArg);
         parentLoaded = loadStateForFeature(parentPaths);
-        if (parentLoaded.ok && parentLoaded.exists && parentLoaded.state) {
-          parentAuth = resolveAuthorizedDeliveryTarget(parentPaths, parentLoaded.state);
+        if (explicitStoryFeature && (!parentLoaded.ok || !parentLoaded.exists || !parentLoaded.state?.story?.registered_at)) {
+          const reason = !parentLoaded.ok
+            ? (parentLoaded.error?.observed || `父 Story ${explicitStoryFeature} 状态不可读`)
+            : !parentLoaded.exists
+              ? `未找到父 Story 状态 ${explicitStoryFeature}/AR/story-src/state.json`
+              : `父 Story ${explicitStoryFeature} 尚未完成正式登记`;
+          emit(failResult(feature, 'story_not_registered', reason, `先在 ${explicitStoryFeature} 完成成文审查与 publish --register 后再 dispatch`), true);
+          return 1;
         }
       }
-      const authPlan = authorizedDeliveryPlan(parentAuth);
-      const preRes = readFeature(projectRoot, feature, explicitPhase || authPlan.phases[0] || 'plan');
-      if (explicitStoryFeature && (!parentLoaded?.exists || !parentAuth?.target || !authPlan.authorized)) {
-        const reason = !parentLoaded?.exists
-          ? `未找到父 Story 状态 ${explicitStoryFeature}/AR/story-src/state.json`
-          : !parentAuth?.target
-            ? `父 Story ${explicitStoryFeature} 尚未确认有效交付去向（target=${parentAuth?.source ?? 'none'}）`
-            : `父 Story ${explicitStoryFeature} 当前授权为「${parentAuth.target}」，未授权施工`;
-        emit(failResult(feature, 'delivery_not_authorized', reason, `先在 ${explicitStoryFeature} 完成交付去向确认（next/decide）后再 dispatch`), true);
-        return 1;
-      }
-      if (!explicitStoryFeature && !reqFileArg && !reqTextArg && storyFeatureArg && parentLoaded?.exists && !authPlan.authorized && preRes?.scope !== 'frozen') {
-        const reason = !parentAuth?.target
-          ? `父 Story ${storyFeatureArg} 尚未确认有效交付去向（target=${parentAuth?.source ?? 'none'}）`
-          : `父 Story ${storyFeatureArg} 当前授权为「${parentAuth.target}」，未授权施工`;
-        emit(failResult(feature, 'delivery_not_authorized', reason, `先在 ${storyFeatureArg} 完成交付去向确认或显式传入 --requirement-file`), true);
-        return 1;
-      }
+      const defaultPhases = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
+      const reqPhasesArg = values.get('--requested-phases')
+        ? values.get('--requested-phases').split(',').map(s => s.trim()).filter(Boolean)
+        : null;
+      const reqResExplicit = values.get('--requested-results')
+        ? values.get('--requested-results').split(',').map(s => s.trim()).filter(Boolean)
+        : null;
+      const preRes = readFeature(projectRoot, feature, explicitPhase || reqPhasesArg?.[0] || 'spec');
       let phase = explicitPhase;
       if (!phase) {
         if (preRes?.scope === 'frozen' && Array.isArray(preRes.phase_chain) && preRes.phase_chain.length) {
-          phase = nextPendingPhaseForCu(projectRoot, feature, preRes, authPlan.phases)?.phase ?? preRes.phase_chain[0];
-        } else if (authPlan.authorized && authPlan.phases.length) {
-          phase = authPlan.phases[0];
+          phase = nextPendingPhaseForCu(projectRoot, feature, preRes, defaultPhases)?.phase ?? preRes.phase_chain[0];
         } else {
-          emit(failResult(feature, 'missing_phase', '独立 CU 未获 Story 施工授权时必须显式传入 --phase（或已冻结作用域）', '传入 --phase <spec|plan|...>'), true);
-          return 1;
+          phase = reqPhasesArg?.[0] || defaultPhases[0];
         }
       }
       const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
@@ -562,7 +510,7 @@ async function main() {
             missing = reusedScope.reasons ?? ['空链复用结果或请求产物缺失'];
           }
         } else {
-          const pending = nextPendingPhaseForCu(projectRoot, feature, afterRes, explicitPhase ? [explicitPhase] : authPlan.phases);
+          const pending = nextPendingPhaseForCu(projectRoot, feature, afterRes, explicitPhase ? [explicitPhase] : defaultPhases);
           const dispOk = pending?.disposition?.status === 'ok' && pending.disposition.completion_eligible && !(pending.disposition.completion_blocking?.length);
           const ev = pending?.evidence;
           const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
@@ -577,23 +525,21 @@ async function main() {
           }
         }
       } else {
-        const reqPhasesArg = values.get('--requested-phases')
-          ? values.get('--requested-phases').split(',').map(s => s.trim()).filter(Boolean)
-          : null;
-        const reqResExplicit = values.get('--requested-results')
-          ? values.get('--requested-results').split(',').map(s => s.trim()).filter(Boolean)
-          : null;
-        const reqPhases = authPlan.authorized ? authPlan.phases : (reqPhasesArg?.length ? reqPhasesArg : [phase]);
-        const compTarget = authPlan.authorized ? authPlan.completionTarget : (values.get('--completion-target') || 'request');
-        const reqResArg = reqResExplicit?.length
-          ? reqResExplicit
-          : (authPlan.authorized ? authPlan.expectedResults : reqPhases);
-        const cand = inspectScopeCandidate(projectRoot, feature, {
-          expectedRequirementPath: reqFileArg || (storyFeatureArg && parentLoaded?.exists ? reqBasisFile : null),
-          expectedPhases: reqPhases,
-          expectedResults: reqResArg,
-          completionTarget: compTarget,
-        });
+        const existingCand = inspectScopeCandidate(projectRoot, feature);
+        const explicitCompTarget = values.get('--completion-target') || null;
+        const compTarget = explicitCompTarget || (existingCand.exists ? existingCand.completion_target : null) || 'feature';
+        const reqPhases = reqPhasesArg?.length
+          ? reqPhasesArg
+          : (compTarget === 'request' && explicitPhase ? [explicitPhase] : defaultPhases);
+        const reqResArg = reqResExplicit?.length ? reqResExplicit : reqPhases;
+        const cand = existingCand.exists
+          ? inspectScopeCandidate(projectRoot, feature, {
+            expectedRequirementPath: reqFileArg || (storyFeatureArg && parentLoaded?.exists ? reqBasisFile : null),
+            ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
+            ...(reqResExplicit?.length ? { expectedResults: reqResExplicit } : {}),
+            ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
+          })
+          : existingCand;
         if (cand.exists) {
           if (cand.matches_authorization && !(cand.unresolved?.length)) {
             const extDir = resolveProjectPaths(projectRoot, storyFeatureArg || feature).extensionDir;
@@ -620,7 +566,7 @@ async function main() {
         prepared: true,
         prepare_only: prepareOnly,
         already_satisfied: alreadySatisfied,
-        ...(parentAuth?.target ? { authorized_target: parentAuth.target } : {}),
+        routing: '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。',
         cu_requirement: cuReq,
         files: card.files,
         partCount: card.partCount,
