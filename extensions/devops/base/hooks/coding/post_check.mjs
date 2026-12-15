@@ -2,10 +2,11 @@
  * coding 阶段 post_check（实例扩展）—— 义务在代码里**真的落到了那个实体上**吗。
  *
  * 本阶段的证据是代码本身。机械层只查它判得了、且对已知违规有区分力的几件事：
- *   ① 契约点名的实体（`must` 与 `pattern_roles` 载体），在实际实现文件里在不在（抹掉注释再找：只在注释里出现不算）；
+ *   ① 契约点名的实体，在实际实现文件里在不在（抹掉注释再找：只在注释里出现不算）；
  *   ② 规约自带探针的，对形态匹配的每处落点自动跑——带「阻断：」的形态就是要求，
  *      不过即这处未落实、后果按强制力；不带的只是取证线索，不过记证据缺口；
- *   ③ 注释里不写激活清单里的规约编号——追踪链在契约与验收里，注释只写代码意图。
+ *   ③ 标了模式的角色文件，那个角色在定义文件之外有没有被调用；
+ *   ④ 注释里不写激活清单里的规约编号——追踪链在契约与验收里，注释只写代码意图。
  *
  * **本文件不含任何规则编号、域前缀或来自规约的正则字面**：探针表达式随知识走
  * （规约表的「探针」列），换一套知识这里一个字都不用改。
@@ -25,7 +26,7 @@ import { activeKnowledge } from '../shared/knowledge.mjs';
 import { implementationInputs } from '../shared/framework-access.mjs';
 import { activation, entryOf, knowledgeSource } from '../shared/knowledge-application.mjs';
 import { obligationsFromContracts, patternRolesFromContracts } from '../shared/obligations.mjs';
-import { blankComments, runProbe } from '../shared/probes.mjs';
+import { blankComments, filesForEntity, runProbe } from '../shared/probes.mjs';
 
 
 /** 落点末段标识符：`data_models.A.b` → `b`；`files.dir/X.ext` → `X`。 */
@@ -91,7 +92,7 @@ export default guard('coding', async (ctx) => {
   const unproven = [];
   const code = sources(ctx.projectRoot, present).map(s => ({ ...s, blank: blankComments(s.text) }));
 
-  // ---- 1. 落点实体在代码里存在（注释抹掉之后，含 must 与 pattern_roles 载体）----
+  // ---- 1. 落点实体在代码里存在（注释抹掉之后）----
   for (const ob of obligations) {
     const resolved = resolveEntityRef(contracts, ob.entityPath);
     if (/[/\\]/.test(resolved.tail)) continue;            // 路径类落点同上
@@ -103,19 +104,6 @@ export default guard('coding', async (ctx) => {
     else {
       problems.push(`义务 ${ob.rule} 挂在「${ob.entityPath}」上，代码里找不到「${name}」`
         + '——门禁取 contracts.yaml 落点的末段标识符，在实际实现文件（契约预测的引用加有效基线以来的实际源码变更）里抹掉注释后按整词找');
-    }
-  }
-  for (const pr of roles) {
-    const resolved = resolveEntityRef(contracts, pr.entityPath);
-    if (/[/\\]/.test(resolved.tail)) continue;
-    const name = pr.entity || tailIdentifier(pr.entityPath);
-    if (!name) continue;
-    const re = new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`);
-    if (code.some(s => re.test(s.blank))) continue;
-    if (partial) unproven.push(`模式 ${pr.patternRef} 的角色「${pr.role}」落点「${name}」`);
-    else {
-      problems.push(`模式 ${pr.patternRef} 的角色「${pr.role}」挂在「${pr.entityPath}」上，代码里找不到「${name}」`
-        + '——门禁取 contracts.yaml 承担角色实体的名字，在实际实现文件（契约预测的引用加有效基线以来的实际源码变更）里抹掉注释后按整词找');
     }
   }
 
@@ -152,7 +140,26 @@ export default guard('coding', async (ctx) => {
     }
   }
 
-  // ---- 3. 注释里的规约编号：只扫注释，只认激活清单里的编号；它治习惯，不是落实证明 ----
+  // ---- 3. 模式角色：承担角色的实体在它的实现文件之外被引用 ----
+  for (const pr of roles) {
+    const base = pr.entity;
+    const scope = filesForEntity(present, pr.path ? path.basename(pr.path).replace(/\.[^.]+$/, '') : base);
+    if (!scope.narrowed) {
+      warnings.push(`模式 ${pr.patternRef} 的角色「${pr.role}」（${pr.entityPath}${pr.path ? `，${pr.path}` : ''}）的实现文件还没建，引用可达性未验`);
+      continue;
+    }
+    const r = runProbe(
+      { kind: 'referenced_outside_definition', pattern: '', count: null, raw: 'referenced_outside_definition' },
+      { projectRoot: ctx.projectRoot, files: present, entityName: base, entityKind: 'files' });
+    if (r.ok) continue;
+    if (partial) unproven.push(`模式 ${pr.patternRef} 的角色「${pr.role}」的调用`);
+    else {
+      problems.push(`模式 ${pr.patternRef} 的角色「${pr.role}」（${pr.entityPath}）${r.detail}`
+        + '——门禁在其他实际实现文件里抹掉注释后按整词找这个角色实体的名字；只有定义没有调用，这个模式就只落在了名字上');
+    }
+  }
+
+  // ---- 4. 注释里的规约编号：只扫注释，只认激活清单里的编号；它治习惯，不是落实证明 ----
   const ids = new Set(knowledge.entries.map(e => e.id));
   for (const s of code) {
     const blank = s.blank.split(/\r?\n/);
@@ -167,9 +174,5 @@ export default guard('coding', async (ctx) => {
     });
   }
 
-  const skipped = unproven.map(what => ({ what, why: partial }));
-  if (partial && !unproven.length) {
-    skipped.push({ what: '基线以来的实际源码变更范围', why: partial });
-  }
-  return done({ problems, warnings, skipped });
+  return done({ problems, warnings, skipped: unproven.map(what => ({ what, why: partial })) });
 });

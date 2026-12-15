@@ -15,9 +15,9 @@ description: /story 需求流程主入口——init 取单、导入并确认材�
 | 命令 | 用途与入口 |
 |---|---|
 | `/story init <编号>` | `story-cli next --feature <编号>`；`AR` 单按「需求系统 Token」取单，非 `AR` 走本地（无归档） |
-| `/story archive <AR>` | 按本单已获准的实际选件交付。逐件核当前原件和读回，报告已收、缺项及其影响。发生外改时仅询问该件当次覆盖。(`story-cli publish --feature <AR> --archive`) |
-| `/story restore <AR>` | 核指定正文前像、最近实际改变正文的操作和远端现状。恢复后只签被恢复的正文，未动的附件沿各自当前回执。(`story-cli publish --feature <AR> --restore [--archive-id <id>]`) |
-| `/story update <编号>` | 先从本轮原件证明同件共同底稿，再比较本地稿和人稿。底稿缺证时保住两稿与未决位置。受影响的工程工作交当前原生持有者继续。(`story-cli update --feature <编号> --action inputs\|prepare\|close\|restore`, 见 [phases/update.md](phases/update.md)) |
+| `/story archive <AR>` | 核交付门后用 `story-cli publish --feature <AR> --archive` 上传正文与必交/请求的设计参考并逐件读回 |
+| `/story restore <AR>` | `story-cli publish --feature <AR> --restore` 回退最近一次归档覆盖（只动远端正文，保人改冲突检查） |
+| `/story update <编号>` | `story-cli update --feature <编号> --prepare\|--close\|--restore`，见 [phases/update.md](phases/update.md) |
 | `/story adapt` | 转读 [../story-adaptation/SKILL.md](../story-adaptation/SKILL.md) 完成当前仓安装核验、知识适配与游标登记 |
 | `/story stats` | 转读 [../story-stats/SKILL.md](../story-stats/SKILL.md) 输出本仓使用统计（只读） |
 | `/story feedback [说明]` | 存在 `<ext>/devops/adapters/skills/feedback/SKILL.md` 时按其办理；否则直复「当前环境未配置问题反馈服务」 |
@@ -33,7 +33,7 @@ description: /story 需求流程主入口——init 取单、导入并确认材�
 - **S3 蓝图设计/独立质询**：设计前先核当前激活知识，经原生 `component-design` 写 canonical 蓝图：**「沿一次操作追到真正改变状态的一方。分别确定成功、明确拒绝、部分生效和结果未知时谁知道结果、人能做什么、哪些动作会造成二次伤害、凭什么恢复。把每次写入放到它的责任对象，其他动作引用该决定。」** 外部写挂 `contracts[].operation_outcomes`，原生触发内部写挂 `runtime_data_flows[].mutations[].operation_outcomes`，其余单实体持久写挂 `decisions[].operation_outcomes`（只有 `authority_ref` 不推定写入或 owner；无副作用读取保持可用）。发现口径冲突或须有权人裁决时，集中确认：「当前哪一步存在两种不同结果，各有什么依据，决定会改变谁的动作？」（答复直写蓝图 `decisions_and_gaps.decisions`/`gaps` 与原答出处 `provenance`，不走 `story-cli decide`；明确外部待定只限受影响动作，不得留到下游首次交接重问）。用 `story-cli review --prepare` 签发 `task.md` 与 `dispatch_prompt` 派独立读者只写 `reply.md` 并回 4 字段短回执，收到真实结束后**先用返回的 `review --receive` 命令收件（含 blocker 也要收进累计结论，未收件不重派；确已撤回且无报告时用 `--target blueprint --prepare --new --task ... --completion ... --reason ...` 替代）**；有 blocker 退回修订并重派，零阻断才运行 `story-cli review --admit` 准入刷新投影。
 - **S4 成文/独立审查/登记**：同一主会话按 [phases/story-write.md](phases/story-write.md) 在 `AR/story.md` 直写十章（从 §1 旧困境→改变→可见结果图起步）与按需同 ID SVG；派独立读者按首章先冻、2–4 逐章后通读 §5–10 盲审，**任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。**（发现首读失效的 `pass` 时，收件带 `--reason "<依据>"` 作废旧通过资格而不覆盖原报告与否决）；确认通过后运行 `story-cli publish --register` 登记正式身份（纯工程绑定变化复用原有效业务审）。
 - **S5 登记分流与主动归档**：`/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。` `story-cli check --deliver --json` 核验当前登记身份；不预设交付选择菜单、不自动归档，远端归档仅由用户主动调用 `/story archive <AR>` 触发。
-- **S6 CU 与阶段闭环**：按原生 CU 候选直接推进已登记请求的施工、验证与收尾，为活动 CU 生成包含完整边界、四态与 UX 原型的 `cu-requirement.md` 与 `<cu>/context/cu-obligations-<phase>.md`，沿原生准备、运行/冻结、作者、Verifier 与 `--sync-closure` 完成真实工作。派实际工作前确认本轮起点。收到正式完成结果后，在交付、交回代码或新一轮改写之前，核本次使用记录已随成果写好。（经 Story 前台由 `next` / `dispatch` 接回时自动结算；无 Story 前台承接的裸原生交互由当前交互主会话调用 `usage.mjs --begin --step <阶段>` / `--finalize --phase <阶段>`）。
+- **S6 CU 与阶段闭环**：按原生 CU 候选直接推进已登记请求的施工、验证与收尾，为活动 CU 生成包含完整边界、四态与 UX 原型的 `cu-requirement.md` 与 `<cu>/context/cu-obligations-<phase>.md`，沿原生准备、运行/冻结、作者、Verifier 与 `--sync-closure` 完成真实工作。
 
 ## 停等真值表（表外一律不停）
 

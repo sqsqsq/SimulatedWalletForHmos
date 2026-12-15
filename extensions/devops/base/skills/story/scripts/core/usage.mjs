@@ -8,13 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import {
-  featureDir as resolveFeatureDir,
-  inspectRunPhaseActivities,
-  installedFrameworkVersion,
-  phaseEvidence,
-  phaseReportsDir,
-} from '../../../../hooks/shared/framework-access.mjs';
+import { featureDir as resolveFeatureDir, phaseReportsDir, phaseEvidence } from '../../../../hooks/shared/framework-access.mjs';
 import { featureRoot as configFeatureRoot } from '../../../../hooks/shared/paths.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -24,7 +18,7 @@ const SCHEMA = CONTRACT.schema;
 export const STEPS = CONTRACT.steps;
 const UPDATE = 'story update';
 export const PHASES = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
-const ACTIONS = ['init', 'begin', 'refresh', 'finalize', 'close', 'settle', 'ensure', 'inspect'];
+const ACTIONS = ['init', 'begin', 'refresh', 'finalize', 'close', 'ensure', 'inspect'];
 const NODE_FIELDS = ['ext', 'fw', 'agent', 'model', 'steps'];
 const STAMP_RE = /^\d{8}T\d{6}\.\d{3}Z$/;
 const KEY_RE = /^(.+)-(\d{8}T\d{6}\.\d{3}Z)$/;
@@ -215,6 +209,24 @@ function extVersion() {
   return null;
 }
 
+function fwVersion(projectRoot, feature) {
+  let latest = null;
+  for (const phase of PHASES) {
+    const r = phaseReportsDir(projectRoot, feature, phase);
+    const sp = r.dir ? path.join(r.dir, 'summary.json') : null;
+    if (!sp || !fs.existsSync(sp)) continue;
+    try {
+      const data = JSON.parse(fs.readFileSync(sp, 'utf8').replace(/^\uFEFF/, ''));
+      const gf = typeof data?.gate_fingerprint === 'object' ? data.gate_fingerprint?.fingerprint : data?.gate_fingerprint;
+      if (typeof gf === 'string' && gf.includes(':')) {
+        const mtime = fs.statSync(sp).mtimeMs;
+        if (!latest || mtime >= latest[0]) latest = [mtime, gf.split(':', 1)[0]];
+      }
+    } catch {}
+  }
+  return latest ? latest[1] : null;
+}
+
 function takeInput(fr, node, done) {
   const inFile = path.join(fr, CONTRACT.input_file);
   if (!fs.existsSync(inFile)) return;
@@ -231,129 +243,43 @@ function takeInput(fr, node, done) {
   done.push(() => { try { fs.unlinkSync(inFile); } catch {} });
 }
 
-function inspectPhaseActivitiesSafe(projectRoot, feature) {
-  let activities = null;
-  try {
-    activities = inspectRunPhaseActivities(projectRoot, feature);
-  } catch (e) {
-    throw new UsageError(`${feature} 的原生运行活动读不出（${e?.message ?? e}）`);
-  }
-  return activities;
-}
-
-function phaseActivityFrom(projectRoot, feature, phase, preloaded = null) {
+function phaseClosureMoment(projectRoot, feature, phase) {
   const r = phaseReportsDir(projectRoot, feature, phase);
-  const sp = r.dir ? path.join(r.dir, 'summary.json') : null;
-  if (sp && fs.existsSync(sp)) {
-    try { JSON.parse(fs.readFileSync(sp, 'utf8').replace(/^\uFEFF/, '')); } catch (e) {
-      throw new UsageError(`${sp.replace(/\\/g, '/')} 读不出（${e.message}）：${phase} 的完成判不了`);
-    }
+  if (!r.dir) return null;
+  const sp = path.join(r.dir, 'summary.json');
+  if (!fs.existsSync(sp)) return null;
+  let data;
+  try { data = JSON.parse(fs.readFileSync(sp, 'utf8').replace(/^\uFEFF/, '')); } catch (e) {
+    throw new UsageError(`${sp.replace(/\\/g, '/')} 读不出（${e.message}）：${phase} 的完成判不了`);
   }
-  const activities = preloaded ?? inspectPhaseActivitiesSafe(projectRoot, feature);
-  const act = activities?.phases?.[phase] ?? null;
-  if (act?.invalid_reason && /summary\.json 解析失败/.test(act.invalid_reason)) {
-    throw new UsageError(`${phase} 的 summary 读不出（${act.invalid_reason}）`);
-  }
-  if (activities?.status === 'invalid') {
-    const ev = phaseEvidence(projectRoot, feature, PHASES.slice(0, PHASES.indexOf(phase) + 1));
-    if (ev.status !== 'ok') {
-      throw new UsageError(`${feature} 的 ${phase} 阶段证据有效性读不出：${(ev.issues ?? []).map(i => i.message).join('；')}`);
-    }
-  }
-  return { activities, act };
-}
-
-function phaseClosureMoment(projectRoot, feature, phase, preloaded = null) {
-  const { act } = phaseActivityFrom(projectRoot, feature, phase, preloaded);
-  if (!act || !act.closed || !act.fresh) return null;
-  return toMoment(act.committed_at);
+  const commit = data?.closure_commit;
+  if (data?.closure_status !== 'closed' || !commit || typeof commit !== 'object') return null;
+  if (data.feature && data.feature !== feature) return null;
+  if (data.phase && data.phase !== phase) return null;
+  if (typeof commit.receipt_path === 'string' && commit.receipt_path && !fs.existsSync(path.resolve(projectRoot, commit.receipt_path))) return null;
+  if (typeof commit.evidence_manifest_path === 'string' && commit.evidence_manifest_path && !fs.existsSync(path.resolve(projectRoot, commit.evidence_manifest_path))) return null;
+  const ev = phaseEvidence(projectRoot, feature, PHASES.slice(0, PHASES.indexOf(phase) + 1));
+  if (ev.status !== 'ok') throw new UsageError(`${feature} 的 ${phase} 阶段证据有效性读不出：${(ev.issues ?? []).map(i => i.message).join('；')}`);
+  const row = (ev.results ?? []).find(x => x.phase === phase);
+  if (row?.verdict !== 'fresh') return null;
+  return toMoment(commit.committed_at);
 }
 
 const addSpent = (row, start, end) => ({ ...(row ?? {}), spent: (row?.spent ?? 0) + Math.round((end.getTime() - start.getTime()) / 1000) });
 
-function latestOtherPhaseActivityMs(steps, starts, currentPhase, activities) {
-  let maxMs = 0;
-  for (const p of PHASES) {
-    if (p === currentPhase) continue;
-    if (p in (steps ?? {})) {
-      const cMs = activities?.phases?.[p]?.committed_at_ms;
-      if (typeof cMs === 'number' && Number.isFinite(cMs) && cMs > maxMs) maxMs = cMs;
-    }
-    const s = toMoment(starts?.[p]);
-    if (s && s.getTime() > maxMs) maxMs = s.getTime();
-  }
-  return maxMs;
-}
-
-function maybeUpdateVersions(projectRoot, node, steps, starts, phase, activityMs, fwCandidate, activities) {
-  const otherMax = latestOtherPhaseActivityMs(steps, starts, phase, activities);
-  if (activityMs >= otherMax || !node.ext) {
-    node.ext = extVersion() ?? node.ext;
-  }
-  if (fwCandidate && (activityMs >= otherMax || !node.fw)) {
-    node.fw = fwCandidate;
-  }
-}
-
-function finishRound(projectRoot, feature, phase, node, slot, preloaded = null, action = 'finalize') {
-  const steps = node.steps;
-  const starts = (slot.starts ??= {});
-  const { activities, act } = phaseActivityFrom(projectRoot, feature, phase, preloaded);
-  const closed = act && act.closed && act.fresh ? toMoment(act.committed_at) : null;
-  if (!closed) return { settled: false, note: `${phase} 此刻没有有效闭环`, timingGap: false };
-
-  const closureToken = act?.closure_token ?? null;
-  const hasTokenTrack = Boolean(closureToken && (activities?.run_id || act?.summary_run_id || act?.started));
-  if (hasTokenTrack && slot.closures?.[phase] === closureToken) {
-    return { settled: false, note: null, timingGap: false };
-  }
-
-  const cliStart = toMoment(starts[phase]);
-  if (cliStart && closed.getTime() < cliStart.getTime()) {
-    return {
-      settled: false,
-      note: `${phase} 重新开始之后还没有新的闭环（闭环早于本轮开始），这一轮没有结算，起点保留到闭环后收尾`,
-      timingGap: false,
-    };
-  }
-  if (!cliStart && act?.closure_earlier_than_start) {
-    return {
-      settled: false,
-      note: `${phase} 重新开始之后还没有新的闭环（闭环早于本轮开始），这一轮没有结算，起点保留到闭环后收尾`,
-      timingGap: false,
-    };
-  }
-
-  const nativeStart = !cliStart && act?.started && act.start_ms !== null && !act.ambiguous_multi_phase_start
-    ? new Date(act.start_ms)
-    : null;
-  const start = cliStart ?? nativeStart;
+function finishRound(projectRoot, feature, phase, steps, starts) {
+  const closed = phaseClosureMoment(projectRoot, feature, phase);
+  const start = toMoment(starts[phase]);
+  if (!closed) return `${phase} 此刻没有有效闭环`;
   if (!start) {
-    const newUnconsumedToken = Boolean(hasTokenTrack && slot.closures?.[phase] !== closureToken);
-    if ((phase in steps) && !newUnconsumedToken) {
-      return { settled: false, note: null, timingGap: false };
-    }
-    if (!(phase in steps)) steps[phase] = {};
-    if (hasTokenTrack) (slot.closures ??= {})[phase] = closureToken;
-    maybeUpdateVersions(projectRoot, node, steps, starts, phase, closed.getTime(), act?.fw_version ?? null, activities);
-    const reason = act?.ambiguous_multi_phase_start
-      ? `${phase} 共用一次作者派发无法分清各阶段起点（耗时是缺口）：完成行已记，历史累计不变`
-      : `${phase} 这一轮没有开始记录（工作前没跑 begin）：完成行已记，耗时是缺口`;
-    return { settled: true, note: reason, timingGap: true };
+    if (phase in steps) return null;
+    steps[phase] = {};
+    return `${phase} 这一轮没有开始记录（工作前没跑 begin）：完成行已记，耗时是缺口`;
   }
-
-  if (closed.getTime() < start.getTime()) {
-    return {
-      settled: false,
-      note: `${phase} 重新开始之后还没有新的闭环（闭环早于本轮开始），这一轮没有结算，起点保留到闭环后收尾`,
-      timingGap: false,
-    };
-  }
+  if (closed.getTime() < start.getTime()) return `${phase} 重新开始之后还没有新的闭环（闭环早于本轮开始），这一轮没有结算，起点保留到闭环后收尾`;
   steps[phase] = addSpent(steps[phase], start, closed);
   delete starts[phase];
-  if (hasTokenTrack) (slot.closures ??= {})[phase] = closureToken;
-  maybeUpdateVersions(projectRoot, node, steps, starts, phase, closed.getTime(), act?.fw_version ?? null, activities);
-  return { settled: true, note: null, timingGap: false };
+  return null;
 }
 
 function tallyStory(steps, starts, completedAt) {
@@ -413,7 +339,7 @@ const openUpdate = fr => [...readUpdateRecords(fr)].reverse().map(([, r]) => r).
 function tidyState(st) {
   for (const k of Object.keys(st)) {
     const slot = st[k] && typeof st[k] === 'object' ? st[k] : {};
-    for (const part of ['starts', 'pending', 'closures']) {
+    for (const part of ['starts', 'pending']) {
       if (!slot[part] || !Object.keys(slot[part]).length) delete slot[part];
     }
     if (!Object.keys(slot).length) delete st[k];
@@ -454,7 +380,7 @@ export function dropUpdateStart(featureRoot, feature) {
   });
 }
 
-function applyAction(projectRoot, data, st, action, feature, step, errors, done, notes, storyCompletedAt, meta = {}) {
+function applyAction(projectRoot, data, st, action, feature, step, errors, done, notes, storyCompletedAt) {
   const reqs = data.requirements;
   const allowed = action === 'finalize' ? PHASES : action === 'begin' ? STEPS : null;
   if (!feature || (allowed && !allowed.includes(step))) {
@@ -465,23 +391,11 @@ function applyAction(projectRoot, data, st, action, feature, step, errors, done,
   if (action === 'finalize' && !stamp) {
     throw new UsageError(`${feature} 没有使用记录身份（${CONTRACT.identity_file}）：收尾不新建身份，开始工作时的 begin 会建它`);
   }
-  let preloadedActivities = null;
-  if (action === 'finalize') {
-    preloadedActivities = inspectPhaseActivitiesSafe(projectRoot, feature);
-    if (!phaseClosureMoment(projectRoot, feature, step, preloadedActivities)) {
-      throw new UsageError(`${feature} 的 ${step} 还没有当前有效的原生闭环（summary 没有 closure_commit，或闭环之后证据已不新鲜）：先完成阶段闭环再收尾`);
-    }
-  }
-  if (action === 'settle') {
-    preloadedActivities = inspectPhaseActivitiesSafe(projectRoot, feature);
-    const settleable = PHASES.filter(p => {
-      const a = preloadedActivities?.phases?.[p];
-      return a?.closed && a?.fresh && a?.owner_matches && !a?.latest_failed && !a?.closure_earlier_than_start;
-    });
-    if (!stamp && !settleable.length) return [];
+  if (action === 'finalize' && !phaseClosureMoment(projectRoot, feature, step)) {
+    throw new UsageError(`${feature} 的 ${step} 还没有当前有效的原生闭环（summary 没有 closure_commit，或闭环之后证据已不新鲜）：先完成阶段闭环再收尾`);
   }
   if (!stamp) {
-    if (!['begin', 'init', 'settle'].includes(action)) return [];
+    if (!['begin', 'init'].includes(action)) return [];
     const m = nowDate();
     stamp = m.toISOString().replace(/[-:]/g, '');
     const same = Object.keys(reqs).filter(k => KEY_RE.exec(k)?.[1] === feature);
@@ -507,14 +421,8 @@ function applyAction(projectRoot, data, st, action, feature, step, errors, done,
     const starts = (slot.starts ??= {});
     for (const [s, row] of Object.entries(slot.pending ?? {})) node.steps[s] = row;
     delete slot.pending;
-    if (['init', 'begin'].includes(action) || storyCompletedAt) {
-      node.ext = extVersion() ?? node.ext;
-    }
-    if (action === 'begin' && PHASES.includes(step)) {
-      const hasOtherPhase = Object.keys(node.steps).some(p => p !== step && PHASES.includes(p));
-      const acts = hasOtherPhase ? inspectPhaseActivitiesSafe(projectRoot, feature) : null;
-      maybeUpdateVersions(projectRoot, node, node.steps, starts, step, nowDate().getTime(), installedFrameworkVersion(projectRoot), acts);
-    }
+    node.ext = extVersion();
+    node.fw = fwVersion(projectRoot, feature) ?? node.fw;
     takeInput(fr, node, done);
     tallyUpdate(fr, node.steps);
     if (storyCompletedAt) {
@@ -537,37 +445,13 @@ function applyAction(projectRoot, data, st, action, feature, step, errors, done,
     if (action === 'begin' && !(step === UPDATE && openUpdate(fr))) {
       if (!(step in starts)) starts[step] = iso();
     } else if (action === 'finalize') {
-      const res = finishRound(projectRoot, feature, step, node, slot, preloadedActivities, 'finalize');
-      if (res.note) notes.push(res.note);
-      if (res.timingGap) meta.timingGap = true;
+      const m = finishRound(projectRoot, feature, step, node.steps, starts);
+      if (m) notes.push(m);
     } else if (action === 'close') {
       if (lastClosedUpdate(fr)?.started_at) delete starts[UPDATE];
-      const openPhases = PHASES.filter(x => x in starts);
-      if (openPhases.length) {
-        const acts = inspectPhaseActivitiesSafe(projectRoot, feature);
-        const ready = openPhases
-          .filter(x => phaseClosureMoment(projectRoot, feature, x, acts) !== null)
-          .sort((a, b) => (acts?.phases?.[a]?.committed_at_ms ?? 0) - (acts?.phases?.[b]?.committed_at_ms ?? 0));
-        for (const p of ready) {
-          const res = finishRound(projectRoot, feature, p, node, slot, acts, 'close');
-          if (res.note) notes.push(res.note);
-          if (res.timingGap) meta.timingGap = true;
-        }
-      }
-    } else if (action === 'settle') {
-      const acts = preloadedActivities ?? inspectPhaseActivitiesSafe(projectRoot, feature);
-      const settleList = PHASES
-        .filter(p => {
-          const a = acts?.phases?.[p];
-          return a?.closed && a?.fresh && a?.owner_matches && !a?.latest_failed && !a?.closure_earlier_than_start;
-        })
-        .sort((a, b) => (acts.phases[a].committed_at_ms ?? 0) - (acts.phases[b].committed_at_ms ?? 0));
-      meta.settledPhases = [];
-      for (const p of settleList) {
-        const res = finishRound(projectRoot, feature, p, node, slot, acts, 'settle');
-        if (res.settled) meta.settledPhases.push(p);
-        if (res.note) notes.push(res.note);
-        if (res.timingGap) meta.timingGap = true;
+      for (const p of PHASES.filter(x => x in starts && phaseClosureMoment(projectRoot, feature, x) !== null)) {
+        const m = finishRound(projectRoot, feature, p, node.steps, starts);
+        if (m) notes.push(m);
       }
     }
   } catch (e) {
@@ -602,13 +486,12 @@ export function recordUsage(projectRoot, action, { feature = null, step = null, 
   const stFile = statePathOf(projectRoot);
   let keys = [], data = null;
   const notes = [];
-  const meta = { timingGap: false, settledPhases: [] };
   try {
     withLock(recFile, () => {
       data = loadUsage(recFile);
       const st = loadState(stFile), done = [];
       const beforeStr = JSON.stringify([data, st]), oldReqs = clone(data.requirements);
-      keys = applyAction(path.resolve(projectRoot), data, st, action, feature, step, out.errors, done, notes, storyCompletedAt, meta);
+      keys = applyAction(path.resolve(projectRoot), data, st, action, feature, step, out.errors, done, notes, storyCompletedAt);
       tidyState(st);
       if (JSON.stringify([data, st]) !== beforeStr) {
         for (const k of keys) {
@@ -629,11 +512,7 @@ export function recordUsage(projectRoot, action, { feature = null, step = null, 
         if (!row) out.errors.push(`${CONTRACT.record} 读回没有 ${step} 这一行`);
         out.phase = step;
         out.recorded = row;
-        out.timing_gap = Boolean(meta.timingGap || (row && !('spent' in row)));
-      }
-      if (action === 'settle' && !out.errors.length) {
-        out.settled_phases = meta.settledPhases;
-        out.timing_gap = Boolean(meta.timingGap);
+        out.timing_gap = Boolean(row && !('spent' in row));
       }
       while (done.length) done.shift()();
     });
@@ -674,7 +553,6 @@ if (isMain) {
   let req;
   if (argv.includes('--finalize')) req = { action: 'finalize', feature: opt('--feature'), step: opt('--phase') };
   else if (argv.includes('--begin')) req = { action: 'begin', feature: opt('--feature'), step: opt('--step') };
-  else if (argv.includes('--settle')) req = { action: 'settle', feature: opt('--feature') };
   else if (argv.includes('--ensure')) req = { action: 'ensure' };
   else if (argv.includes('--inspect')) req = { action: 'inspect' };
   else {

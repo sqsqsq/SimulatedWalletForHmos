@@ -212,7 +212,7 @@ export const acceptanceIds = (acceptance) => new Set(Object.values(acceptance ??
   .map(c => c?.id).filter(Boolean).map(String));
 
 /** 验收里能桥接规约的集合：spec 核承接、UT/testing 按承接分派，读的是同一组。 */
-const ACCEPTANCE_SECTIONS = ['criteria', 'boundaries', 'performance'];
+const ACCEPTANCE_SECTIONS = ['criteria', 'boundaries'];
 
 /**
  * 规约条目 → 承接它的**全部**验收条目 —— 各阶段桥接前的唯一入口。

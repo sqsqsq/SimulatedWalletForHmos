@@ -384,11 +384,10 @@ class TheDerivedUnitWithItsRole(ChainCase):
                 + "\n### 设计模式\n\n决策树选中，节点表由 HomeRepository 承担。\n\n### 埋点\n\n" + table)
 
     def test_obligations_and_roles_survive_derivation_and_are_used(self) -> None:
-        # 使用项目上报知识自定列名与显式接口方法，不要求固定「统计点」「责任方法」列名
         self.variant("plan/plan.md", self.plan_md(
-            "| 业务节点 | 适用结果 | 记录方法 | 去重与隐私白名单 |\n|---|---|---|---|\n"
-            "| 余额刷新 | 成功 | interfaces.HomeRepository.refreshBalance | 同次只记一次，仅报结果码 |\n"
-            "| 余额刷新 | 拒绝 | interfaces.HomeRepository.refreshBalance | 记拒绝码，不报敏感字段 |\n"))
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
+            "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.refreshBalance |\n"))
         out = self.probe(fresh=True)
         self.assertEqual([], out["problems"], out["problems"])
         self.assertEqual(KNOWLEDGE_REF, out["must"][0]["source_ref"])
@@ -396,35 +395,34 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertTrue(out["gate_ok"], out["gate"])
         self.assertNotIn("埋点逐统计点落实", out["gate_info"], out["gate_info"])
         self.assertIn(f"| {KNOWLEDGE_REF} |", out["review"], "审查任务没按条目列出实体上的义务")
-        # 埋点原件与 plan.md「宿主扩展（可选）·埋点」原文及逐节点核查任务一起送给作者与独核
+        # 统计点：蓝图明细原样进作者任务；逐点表的两行结果进独核材料的并列表
         self.assertIn("余额刷新埋点", out["author"])
         self.assertIn("余额刷新 / 保存结果", out["author"])
-        self.assertIn("余额刷新埋点", out["review"])
-        self.assertIn("interfaces.HomeRepository.refreshBalance", out["review"])
-        self.assertIn("从每个业务节点走完适用的各个结果，在本次方案中找到谁何时获知、用哪个方法记录、如何避免重记，并检查缺项与错配", out["review"])
-        # 换用另一种列序或纯散文分段描述同样放行（不再因列名固定拦截）
+        self.assertIn("成功 ／ HomeRepository.refreshBalance", out["review"], out["review"][-1500:])
+        self.assertIn("拒绝 ／ HomeRepository.refreshBalance", out["review"])
+        # 合法列序：责任方法列在前仍按列名认，整门仍通过
         self.variant("plan/plan.md", self.plan_md(
-            "| 记录入口 | 口径 | 业务节点 |\n|---|---|---|\n"
-            "| HomeRepository.refreshBalance | 成功/拒绝分支分别记一次 | 余额刷新 / 保存结果 |\n"))
+            "| 责任方法 | 结果 | 统计点 |\n|---|---|---|\n"
+            "| HomeRepository.refreshBalance | 成功 | 余额刷新 / 保存结果 |\n"
+            "| HomeRepository.refreshBalance | 拒绝 | 余额刷新 / 保存结果 |\n"))
         swapped = self.probe(fresh=True)
         self.assertTrue(swapped["gate_ok"], swapped["gate"])
-        # 坏件一：「埋点」小节内容为空（仅有注释）→ 门禁拦截
-        self.variant("plan/plan.md", self.plan_md("<!-- 待补埋点 -->"))
-        empty_sec = self.probe(fresh=True)
-        self.assertFalse(empty_sec["gate_ok"])
-        self.assertIn("内容为空", empty_sec["gate"], empty_sec["gate"])
-        # 坏件二：显式写了无效的 interfaces.<Class>.<method> → 门禁点名
+        # 坏件一：责任方法只回指知识声明、显式「结果」列留空 → 门禁不通过并点名
         self.variant("plan/plan.md", self.plan_md(
-            "| 业务节点 | 记录方法 |\n|---|---|\n| 余额刷新 | interfaces.MissingClass.fakeReport |\n"))
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 成功 | observability.md#OBS-02 |\n"
+            "| 余额刷新 / 保存结果 |  | HomeRepository.refreshBalance |\n"))
         bad_method = self.probe(fresh=True)
         self.assertFalse(bad_method["gate_ok"])
-        self.assertIn("interfaces.MissingClass.fakeReport", bad_method["gate"], bad_method["gate"])
-        # 坏件三：缺少「埋点」小节 → 门禁拦截
-        self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 规约落实\n\n" + RULES + "\n### 设计模式\n\n决策树选中，节点表由 HomeRepository 承担。\n")
+        self.assertIn("在 contracts.yaml 的 interfaces[].methods[] 里找不到", bad_method["gate"], bad_method["gate"])
+        self.assertIn("显式「结果」列为空", bad_method["gate"], bad_method["gate"])
+        # 坏件二：设计里的统计点在逐点表里没有行 → 门禁不通过并点名
+        self.variant("plan/plan.md", self.plan_md(
+            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n| 别的统计点 | 成功 | HomeRepository.refreshBalance |\n"))
         bad_missing = self.probe(fresh=True)
         self.assertFalse(bad_missing["gate_ok"])
-        self.assertIn("埋点", bad_missing["gate"], bad_missing["gate"])
-        # R5c: review 多行冲突与空依据拦截（按完整 source_ref 与 pattern_ref + role + 落点定位）
+        self.assertIn("在逐点表里没有行：余额刷新 / 保存结果", bad_missing["gate"], bad_missing["gate"])
+        # R5c: review 多行冲突与空依据拦截、ut/testing 无物理 acceptance.yaml 时沿用动态来源
         base_hooks = (self.root / "doc/extensions/devops/base/hooks").resolve().as_uri()
         hook_js = (
             "const base = process.argv[1]; const root = process.argv[2]; const feat = process.argv[3]; const phase = process.argv[4];\n"
@@ -437,11 +435,10 @@ class TheDerivedUnitWithItsRole(ChainCase):
             capture_output=True, text=True, encoding="utf-8", check=True, timeout=120,
         ).stdout).get("message", "")
         self.variant("review/review-report.md", (
-            "## 知识义务复核\n\n| source_ref | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
-            f"| {KNOWLEDGE_REF} | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
-            f"| {KNOWLEDGE_REF} | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 不适用 | 不适用 |\n\n"
-            "| pattern_ref | role | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|---|\n"
-            f"| {PATTERN_REF} | 节点表 | interfaces.HomeRepository | HomeRepository.ets | 落实 | 已承载 |\n"
+            "## 知识义务复核\n\n| rule | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
+            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
+            "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 不适用 | 不适用 |\n"
+            f"| {PATTERN_REF} | components.HomeModule | HomeRepository.ets | 落实 | 已承载 |\n"
         ))
         rev_msg = run_hook("review")
         self.assertIn("在复核表出现多行且结论冲突", rev_msg, rev_msg)
@@ -1170,316 +1167,6 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         for d in ("state", "reports"):
             self.assertEqual([], sorted(p.name for p in (self._master_root / "framework" / "harness" / d).iterdir()),
                              f"本节点写进了母版的 {d} 目录")
-
-
-def _run_phase_hook(root: Path, feature: str, phase: str, env: dict[str, str] | None = None) -> dict:
-    base_hooks = (root / "doc/extensions/devops/base/hooks").resolve().as_uri()
-    js = (
-        "const [base, root, feat, phase] = process.argv.slice(1);\n"
-        "const hook = (await import(base + '/' + phase + '/post_check.mjs')).default;\n"
-        "const out = await hook({ phase, feature: feat, projectRoot: root });\n"
-        "process.stdout.write(JSON.stringify(out));\n"
-    )
-    proc = subprocess.run(
-        ["node", "--input-type=module", "-e", js, base_hooks, str(root.as_posix()), feature, phase],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180, env=env,
-    )
-    assert proc.returncode == 0, proc.stderr[-800:]
-    return json.loads(proc.stdout)
-
-
-class S05CodingSingleFileAndBaselineTest(ChainCase):
-    """07 退场对照：同文件真调用与单文件模式协作通过；无有效代码基线如实披露未证实范围；空壳或注释占位在基线就绪时拒绝。"""
-    STEPS = ("materialize",)
-
-    def _write_root_file(self, rel: str, content: str) -> Path:
-        f = self.root / rel
-        before = f.read_bytes() if f.exists() else None
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(content, encoding="utf-8")
-
-        def restore() -> None:
-            if before is not None:
-                f.write_bytes(before)
-            else:
-                f.unlink(missing_ok=True)
-        self.addCleanup(restore)
-        return f
-
-    def test_single_file_collaboration_passes_and_missing_baseline_disclosed(self) -> None:
-        contracts = yaml.safe_load((self.unit / "contracts.yaml").read_text(encoding="utf-8"))
-        impl_rel = contracts["interfaces"][0]["file"]
-        # 1) 同文件内部协作（没有任何跨文件引用），且指定不存在的 git 基线 → 允许单文件协作，并披露基线不可得
-        self._write_root_file(impl_rel, textwrap.dedent("""
-            export class HomeRepository {
-              refreshBalance(): boolean {
-                Logger.info('balance_refresh');
-                return this.runDecisionTree();
-              }
-              private runDecisionTree(): boolean {
-                return true;
-              }
-            }
-        """).lstrip())
-        res_single = _run_phase_hook(self.root, CU, "coding", env={**os.environ, "HARNESS_DIFF_BASE_REF": "missing-baseline-ref"})
-        self.assertTrue(res_single.get("ok"), res_single)
-        joined_info = "\n".join(res_single.get("promptFragments") or [])
-        self.assertIn("有效基线不可得", joined_info, joined_info)
-
-        # 2) 初始化 git 基线后：只有注释占位（未定义真实实体方法）被机械门禁拦截
-        if not (self.root / ".git").exists():
-            subprocess.run(["git", "init"], cwd=self.root, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=self.root, check=True, capture_output=True)
-            subprocess.run(["git", "config", "user.name", "Test"], cwd=self.root, check=True, capture_output=True)
-            (self.root / ".gitignore").write_text("framework/\n", encoding="utf-8")
-            subprocess.run(["git", "add", "doc", ".gitignore"], cwd=self.root, check=True, capture_output=True)
-            subprocess.run(["git", "commit", "-m", "base"], cwd=self.root, check=True, capture_output=True)
-        head_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.root, check=True, capture_output=True, text=True).stdout.strip()
-        env = {**os.environ, "HARNESS_DIFF_BASE_REF": head_sha}
-
-        # 单文件真实现在有效基线下仍通过（不再强制 referenced_outside_definition）
-        res_git_ok = _run_phase_hook(self.root, CU, "coding", env=env)
-        self.assertTrue(res_git_ok.get("ok"), res_git_ok)
-        self.assertNotIn("有效基线不可得", "\n".join(res_git_ok.get("promptFragments") or []))
-
-        # 只在注释/跨文件字符串出现，实体未落入真实代码 → 拦截
-        self._write_root_file(impl_rel, textwrap.dedent("""
-            export class WalletPlaceholder {
-              // HomeRepository.refreshBalance 未接入
-              noop(): string { return "HomeRepository"; }
-            }
-        """).lstrip())
-        res_stub = _run_phase_hook(self.root, CU, "coding", env=env)
-        self.assertFalse(res_stub.get("ok"), res_stub)
-        self.assertIn("代码里找不到「refreshBalance」", res_stub.get("message", ""), res_stub)
-
-
-class S05ReviewIdentityAndRolesTest(ChainCase):
-    """08 复核身份对照：同短号不同来源各自按完整 source_ref + 落点认行；pattern_roles 按完整 pattern_ref + role + 落点认行；保红线阻断与依据检查。"""
-    STEPS = ("materialize",)
-
-    def test_same_short_id_two_sources_and_explicit_pattern_roles(self) -> None:
-        # 注册第二份激活规约文件，带同短号 OBS-02（红线）但来源路径不同
-        second_rel = "constraints/extra-obs.md"
-        second_file = self.root / "doc" / "extensions" / "devops" / "knowledge" / second_rel
-        second_file.write_text(textwrap.dedent("""\
-            ---
-            name: extra-observability
-            kind: constraints
-            form: entries
-            applies_when: 补充可观测约束时读
-            ---
-
-            | 编号 | 约束内容 | 强制力 | 命中条件 | 命中后要给出 | 验证 | 探针 |
-            |---|---|---|---|---|---|---|
-            | OBS-02 | 同短号他源红线要求记录审计事件 | 红线 | 刷新余额失败 | 写明审计落点 | 模型：核审计落点 | 无 |
-        """), encoding="utf-8")
-        self.addCleanup(lambda: second_file.unlink(missing_ok=True))
-
-        k_manifest_path = self.root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
-        before_km = k_manifest_path.read_bytes()
-        km = yaml.safe_load(before_km.decode("utf-8"))
-        km["entries"].append({"path": second_rel, "enabled": True})
-        k_manifest_path.write_text(yaml.safe_dump(km, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        self.addCleanup(lambda: k_manifest_path.write_bytes(before_km))
-
-        second_ref = f"doc/extensions/devops/knowledge/{second_rel}#OBS-02"
-        contracts_path = self.unit / "contracts.yaml"
-        contracts = yaml.safe_load(contracts_path.read_text(encoding="utf-8"))
-        contracts["interfaces"][0]["methods"][0]["must"].append({
-            "text": "记录同短号他源审计事件",
-            "source_ref": second_ref,
-            "verify": "review",
-        })
-        self.variant("contracts.yaml", yaml.safe_dump(contracts, allow_unicode=True, sort_keys=False))
-
-        # 坏件一：只写了一个来源（漏掉同短号 second_ref），pattern_ref 也只出现在散文格而非 pattern_ref+role 列 → 两者均报缺失
-        self.variant("review/review-report.md", (
-            "## 知识义务复核\n\n| source_ref | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
-            f"| {KNOWLEDGE_REF} | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
-            f"| {PATTERN_REF} | interfaces.HomeRepository | HomeRepository.ets | 落实 | 散文提及但缺 role 列 |\n"
-        ))
-        miss = _run_phase_hook(self.root, CU, "review")
-        self.assertFalse(miss.get("ok"), miss)
-        self.assertIn(second_ref, miss.get("message", ""), miss)
-        self.assertIn(f"{PATTERN_REF}#节点表（interfaces.HomeRepository）", miss.get("message", ""), miss)
-
-        # 坏件二：同短号他源（红线）判「未落实」→ 红线阻断
-        self.variant("review/review-report.md", (
-            "## 知识义务复核\n\n| source_ref | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
-            f"| {KNOWLEDGE_REF} | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
-            f"| {second_ref} | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 未落实 | 暂未实现 |\n\n"
-            "| pattern_ref | role | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|---|\n"
-            f"| {PATTERN_REF} | 节点表 | interfaces.HomeRepository | HomeRepository.ets:runDecisionTree | 落实 | 同文件协作调用 |\n"
-        ))
-        red = _run_phase_hook(self.root, CU, "review")
-        self.assertFalse(red.get("ok"), red)
-        self.assertIn("红线未落实即阻断", red.get("message", ""), red)
-
-        # 正件：两条同短号不同 source_ref 各自按完整身份成行，pattern_roles 按 pattern_ref + role + 落点成行 → 通过
-        self.variant("review/review-report.md", (
-            "## 知识义务复核\n\n| source_ref | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
-            f"| {KNOWLEDGE_REF} | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
-            f"| {second_ref} | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记审计 |\n\n"
-            "| pattern_ref | role | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|---|\n"
-            f"| {PATTERN_REF} | 节点表 | interfaces.HomeRepository | HomeRepository.ets:runDecisionTree | 落实 | 同文件分支调用已核实 |\n"
-        ))
-        ok_res = _run_phase_hook(self.root, CU, "review")
-        self.assertTrue(ok_res.get("ok"), ok_res)
-
-
-class S05UtAndTestingLayeringAndNativeQueryTest(ChainCase):
-    """09 原生层级分派与结构查询对照：同源拆 unit/device/both、candidate-only 拒收、缺计划/零映射区分、未带 runId 转交未知披露。"""
-    STEPS = ("materialize",)
-
-    def _write_root_file(self, rel: str, content: str) -> Path:
-        f = self.root / rel
-        before = f.read_bytes() if f.exists() else None
-        made = next((d for d in reversed(f.parents) if not d.exists()), None)
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_text(content, encoding="utf-8")
-
-        def restore() -> None:
-            if before is not None:
-                f.write_bytes(before)
-            else:
-                f.unlink(missing_ok=True)
-                if made is not None and made != self.root:
-                    shutil.rmtree(made, ignore_errors=True)
-        self.addCleanup(restore)
-        return f
-
-    def test_per_ac_layering_ut_testing_controls_and_transfer_unknown(self) -> None:
-        # 1) 契约 must.verify 设 both；同 source_ref 在 acceptance.yaml 拆出 unit / device / both 三条场景
-        contracts = yaml.safe_load((self.unit / "contracts.yaml").read_text(encoding="utf-8"))
-        contracts["interfaces"][0]["methods"][0]["must"][0]["verify"] = "both"
-        self.variant("contracts.yaml", yaml.safe_dump(contracts, allow_unicode=True, sort_keys=False))
-
-        acceptance = yaml.safe_load((self.unit / "acceptance.yaml").read_text(encoding="utf-8"))
-        criteria = [c for c in acceptance["criteria"] if KNOWLEDGE_REF not in (c.get("knowledge_refs") or [])]
-        criteria.extend([
-            {"id": "AC-101", "prd_function": None, "priority": "P1", "description": "单测断言日志落库",
-             "testable": True, "ut_layer": "unit", "ut_focus": "refreshBalance 失败时记录本地日志",
-             "knowledge_refs": [KNOWLEDGE_REF]},
-            {"id": "AC-102", "prd_function": None, "priority": "P1", "description": "真机核日志采集",
-             "testable": True, "ut_layer": "device", "device_focus": "真机断网刷新余额核端侧日志",
-             "knowledge_refs": [KNOWLEDGE_REF]},
-            {"id": "AC-103", "prd_function": None, "priority": "P1", "description": "两侧同核错误码",
-             "testable": True, "ut_layer": "both", "ut_focus": "错误码传递", "device_focus": "页面展示与日志一致",
-             "knowledge_refs": [KNOWLEDGE_REF]},
-        ])
-        self.variant("acceptance.yaml", yaml.safe_dump({**acceptance, "criteria": criteria}, allow_unicode=True, sort_keys=False))
-
-        # 无 UT / 无 Testing 产物时：区分“尚未建立”，不误报零映射
-        ut_empty = _run_phase_hook(self.root, CU, "ut")
-        self.assertTrue(ut_empty.get("ok"), ut_empty)
-        self.assertIn("尚未建立", "\n".join(ut_empty.get("promptFragments") or []))
-        tst_empty = _run_phase_hook(self.root, CU, "testing")
-        self.assertTrue(tst_empty.get("ok"), tst_empty)
-        self.assertIn("还没建", "\n".join(tst_empty.get("promptFragments") or []))
-
-        # 2) UT 产物已建（空白 coverage-evidence.json）→ 报零映射
-        self.variant("ut/reports/coverage-evidence.json", json.dumps({
-            "schema_version": "1.0",
-            "feature": CU,
-            "mappings": [],
-        }, ensure_ascii=False))
-        ut_zero = _run_phase_hook(self.root, CU, "ut")
-        self.assertFalse(ut_zero.get("ok"), ut_zero)
-        self.assertIn("零映射", ut_zero.get("message", ""), ut_zero)
-
-        # 3) UT 仅有未分配 DAG candidate 猜想（无精确 AC tag / 无 use_case）→ 拒收 candidate 并点名
-        pkg_path = contracts["modules"][0]["package_path"]
-        ut_test_rel = f"{pkg_path}/src/ohosTest/ets/test/HomeRepository.test.ets"
-        self.variant("ut/reports/flow-dag/refresh.dag.yaml", yaml.safe_dump({
-            "feature": CU,
-            "linked_acceptance": ["AC-101", "AC-103"],
-            "branches": ["BR-UNIT-ONLY"],
-            "nodes": [{"id": "n1", "type": "branch", "linked_branch": "BR-UNIT-ONLY"}],
-        }, allow_unicode=True, sort_keys=False))
-        self._write_root_file(ut_test_rel, textwrap.dedent("""
-            import { describe, it, expect } from '@ohos/hypium';
-            export default function homeRepoTest() {
-              describe('HomeRepo', () => {
-                it('[BRANCH-BR-UNIT-ONLY] candidate guess without exact AC tag', () => { expect(1).assertEqual(1); });
-                it('[AC-103] covers both layer unit side', () => { expect(1).assertEqual(1); });
-              });
-            }
-        """).lstrip())
-        ut_cand = _run_phase_hook(self.root, CU, "ut")
-        self.assertFalse(ut_cand.get("ok"), ut_cand)
-        self.assertIn("candidate", ut_cand.get("message", ""), ut_cand)
-        self.assertNotIn("AC-102", ut_cand.get("message", ""), "UT 不得索要纯 device 条目")
-
-        # 4) UT 精确覆盖 AC-101 与 AC-103（不覆盖 AC-102）→ UT 门禁通过
-        self._write_root_file(ut_test_rel, textwrap.dedent("""
-            import { describe, it, expect } from '@ohos/hypium';
-            export default function homeRepoTest() {
-              describe('HomeRepo', () => {
-                it('[AC-101] exact unit coverage', () => { expect(1).assertEqual(1); });
-                it('[AC-103] exact both coverage', () => { expect(1).assertEqual(1); });
-              });
-            }
-        """).lstrip())
-        ut_ok = _run_phase_hook(self.root, CU, "ut")
-        self.assertTrue(ut_ok.get("ok"), ut_ok)
-
-        # 5) Testing 有其他文件但缺 test-plan.md → 报 missing plan；建计划但零映射 → 报零映射；只映 AC-102 漏 AC-103 → 报漏项；映全 device+both（不映 AC-101）→ 通过
-        self.variant("testing/device-notes.md", "已做部分真机准备")
-        tst_no_plan = _run_phase_hook(self.root, CU, "testing")
-        self.assertFalse(tst_no_plan.get("ok"), tst_no_plan)
-        self.assertIn("缺少 test-plan.md", tst_no_plan.get("message", ""), tst_no_plan)
-
-        self.variant("testing/test-plan.md", "## 测试用例\n\n| 用例编号 | 关联 AC |\n|---|---|\n")
-        tst_zero = _run_phase_hook(self.root, CU, "testing")
-        self.assertFalse(tst_zero.get("ok"), tst_zero)
-        self.assertIn("零映射", tst_zero.get("message", ""), tst_zero)
-
-        self.variant("testing/test-plan.md", "## 测试用例\n\n| 用例编号 | 关联 AC |\n|---|---|\n| TC-001 | AC-102 |\n")
-        tst_partial = _run_phase_hook(self.root, CU, "testing")
-        self.assertFalse(tst_partial.get("ok"), tst_partial)
-        self.assertIn("AC-103", tst_partial.get("message", ""), tst_partial)
-        self.assertNotIn("AC-101", tst_partial.get("message", ""), "Testing 不得索要纯 unit 条目")
-
-        self.variant("testing/test-plan.md", "## 测试用例\n\n| 用例编号 | 关联 AC |\n|---|---|\n| TC-001 | AC-102 |\n| TC-002 | AC-103 |\n")
-        tst_ok = _run_phase_hook(self.root, CU, "testing")
-        self.assertTrue(tst_ok.get("ok"), tst_ok)
-
-        # 6) must.verify 与 acceptance ut_layer 分层冲突（verify: ut 却只有 device 条目）→ 拦截
-        bad_acc = [c for c in acceptance["criteria"] if KNOWLEDGE_REF not in (c.get("knowledge_refs") or [])]
-        bad_acc.append({"id": "AC-104", "prd_function": None, "priority": "P1", "description": "仅实机",
-                        "testable": True, "ut_layer": "device", "device_focus": "实机", "knowledge_refs": [KNOWLEDGE_REF]})
-        contracts_ut = yaml.safe_load((self.unit / "contracts.yaml").read_text(encoding="utf-8"))
-        contracts_ut["interfaces"][0]["methods"][0]["must"][0]["verify"] = "ut"
-        self.variant("contracts.yaml", yaml.safe_dump(contracts_ut, allow_unicode=True, sort_keys=False))
-        self.variant("acceptance.yaml", yaml.safe_dump({**acceptance, "criteria": bad_acc}, allow_unicode=True, sort_keys=False))
-        mismatch = _run_phase_hook(self.root, CU, "ut")
-        self.assertFalse(mismatch.get("ok"), mismatch)
-        self.assertIn("must.verify 与 acceptance ut_layer 分层不一致", mismatch.get("message", ""), mismatch)
-
-        # 7) Feature 范围已转交 run 但未带 MAISON_GOAL_RUN_ID：utCoverageQuery 必须拒回裸 Feature 并如实披露未知/不可确定权威
-        prepare(self.root, "freeze", requested_results=self.REQUESTED_RESULTS)
-        scope_path = self.unit / "execution-scope.json"
-        scope_doc = json.loads(scope_path.read_text(encoding="utf-8"))
-        scope_doc["transfers"] = [{"run_id": "run-transferred-demo", "scope_fingerprint": "0" * 64}]
-        self.variant("execution-scope.json", json.dumps(scope_doc, ensure_ascii=False, indent=2))
-        access_uri = (self.root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs").resolve().as_uri()
-        q_js = (
-            "const [uri, root, feat] = process.argv.slice(1);\n"
-            "const { utCoverageQuery } = await import(uri);\n"
-            "process.stdout.write(JSON.stringify(utCoverageQuery(root, feat)));\n"
-        )
-        q_proc = subprocess.run(
-            ["node", "--input-type=module", "-e", q_js, access_uri, str(self.root.as_posix()), CU],
-            capture_output=True, text=True, encoding="utf-8", check=True, timeout=120,
-        )
-        q_res = json.loads(q_proc.stdout)
-        self.assertFalse(q_res.get("ok"), q_res)
-        self.assertIn("转交给 run run-transferred-demo", q_res.get("reason", ""), q_res)
-        ut_transferred = _run_phase_hook(self.root, CU, "ut")
-        self.assertFalse(ut_transferred.get("ok"), ut_transferred)
-        self.assertIn("转交给 run run-transferred-demo", ut_transferred.get("message", ""), ut_transferred)
-
 
 if __name__ == "__main__":
     unittest.main()

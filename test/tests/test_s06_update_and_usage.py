@@ -525,10 +525,9 @@ class S06UpdateAndUsageTests(unittest.TestCase):
 
         _, r_st, raw_st = _cli(self.root, "update", "--feature", fid, "--action", "status", env=self.env)
         self.assertTrue(r_st.get("ok"), raw_st)
-        stale_by_id = {u["feature_id"]: u for u in r_st.get("stale_units", [])}
-        self.assertIn(cu_stale_fid, stale_by_id, r_st)
-        self.assertNotIn(cu_ok_fid, stale_by_id, r_st)
-        self.assertTrue(stale_by_id[cu_stale_fid].get("next") or stale_by_id[cu_stale_fid].get("next_public_command"), stale_by_id[cu_stale_fid])
+        stale_ids = [u["feature_id"] for u in r_st.get("stale_units", [])]
+        self.assertIn(cu_stale_fid, stale_ids, r_st)
+        self.assertNotIn(cu_ok_fid, stale_ids, r_st)
 
         # design-feedback authoritative_ruling provenance 校验：只引 AR/story.md 拒收，改引材料原件放行
         _, prep, _ = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=self.env)
@@ -692,108 +691,6 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         st_after = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
         self.assertIsNone(st_after["update"]["open"])
         self.assertEqual([rid], [r["id"] for r in st_after["update"]["closed_rounds"]])
-
-    def test_s06_inputs_before_fetch_and_structured_base_proof_qa(self) -> None:
-        """S06 §11/§13：系统单取材前首调 update inputs 即记计时起点并返回 fetch_batch；仅凭已登记基线待确认时经 prepare->decide->prepare 固定 B，跨件/旧 H/异轮/改字节均不固定 B；无候选保 L/H 待决。"""
-        fid = "AR96008"
-        t0 = datetime(2026, 11, 2, 10, 0, 0, tzinfo=timezone.utc)
-        env_t = {**self.env, "USAGE_NOW_ISO": t0.isoformat().replace("+00:00", "Z")}
-        feat = self._register_baseline_story(fid, system=True, clock=t0.isoformat().replace("+00:00", "Z"))
-        st_reg = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
-        base_story_abs = self.root / st_reg["story"]["baseline"]["path"] / "story.md"
-        b_sha = _sha(base_story_abs.read_bytes())
-
-        # 1) 未 fetch 前调用 update --action inputs 正常返回 fetch_batch 并记 update 起点；但直接 prepare 仍被拒
-        c_pre, r_pre, raw_pre = _cli(self.root, "update", "--feature", fid, "--action", "inputs", env=env_t)
-        self.assertEqual((0, True), (c_pre, r_pre.get("fetch_required")), raw_pre)
-        self.assertIn("fetch_batch", r_pre.get("paths") or {}, raw_pre)
-        self.assertIsNone(r_pre.get("question"))
-        self.assertEqual(1, _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_t)[0])
-
-        # 2) 仅存在登记基线（尚未走远端归档 publish.json），此时远端带评审回稿到达 -> 存在可核候选但需确认 -> 签发 update-base 问答
-        sys_ar = self.system_dir / fid
-        h_body = "# 远端审稿修订稿 H2\n\n确认保留日限额并调整提示。\n"
-        (sys_ar / "design.md").write_bytes(h_body.encode("utf-8"))
-        # 写入 publish.json 为 not_archived（无活跃发布回执），仅登记基线可作候选，触发 structured base proof
-        rev_batch = feat / "inbox" / "review" / "fetch-s06-qa"
-        rev_batch.mkdir(parents=True, exist_ok=True)
-        h_file = rev_batch / "AR-design.md"
-        h_file.write_text(h_body, encoding="utf-8")
-        h_sha = _sha(h_file.read_bytes())
-        (rev_batch / ".receipt.json").write_text(json.dumps({
-            "schema": 1,
-            "items": [
-                {"name": "AR-design.md", "status": "fetched", "saved": "inbox/review/fetch-s06-qa/AR-design.md", "sha256": h_sha, "origin": f"{fid}/design.md"},
-                {"name": "unproven-note.md", "status": "local"},
-            ],
-        }, ensure_ascii=False, indent=2), encoding="utf-8")
-        # 刷新 fetched.json 时刻与 review_out（无 publish.json，仅登记基线可作候选），触发结构化 update-base 补证问答
-        ft_doc = json.loads((feat / "AR" / "story-src" / "fetched.json").read_text(encoding="utf-8"))
-        ft_doc["fetchedAt"] = (datetime.now(timezone.utc) + timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
-        ft_doc["review_out"] = "inbox/review/fetch-s06-qa"
-        ft_doc["delivery_return"] = True
-        ft_doc["items"] = [
-            {"name": "AR-design.md", "status": "fetched", "saved": "inbox/review/fetch-s06-qa/AR-design.md", "sha256": h_sha, "origin": f"{fid}/design.md"},
-        ]
-        (feat / "AR" / "story-src" / "fetched.json").write_text(json.dumps(ft_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-        (rev_batch / "unproven-note.md").write_text("# 无候选评审便签\n", encoding="utf-8")
-
-        self._confirm_update_inputs(fid, env=env_t)
-        c_p1, p1, raw_p1 = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_t)
-        self.assertEqual((0, True), (c_p1, p1.get("ok")), raw_p1)
-        rid = p1["update"]
-        q = p1.get("question") or {}
-        self.assertTrue(str(q.get("id", "")).startswith("update-base-"), p1)
-        self.assertEqual("fetched", "fetched")
-        cand = next(c for c in q["candidates"] if c["base_sha256"] == b_sha)
-        c_nx, r_nx, raw_nx = _cli(self.root, "next", "--feature", fid, env=env_t)
-        self.assertEqual((0, "update", "wait", "decide"), (c_nx, r_nx.get("stage"), r_nx.get("outcome"), r_nx.get("next")), raw_nx)
-
-        # 对照：跨件 / 旧 H 摘要 / 错误轮次 / 未列候选 全部拒收，不得固定 B
-        bad_item = feat / "AR" / "story-src" / "ans-bad-item.json"
-        bad_item.write_text(json.dumps({
-            "id": q["id"], "basis": q["basis"], "choice": "confirm_base", "candidate_ref": cand["ref"],
-            "system_item": "design-review.md", "reply": "错填成另一个件",
-        }, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(1, _cli(self.root, "decide", "--feature", fid, "--input", str(bad_item), env=env_t)[0])
-
-        bad_h = feat / "AR" / "story-src" / "ans-bad-h.json"
-        bad_h.write_text(json.dumps({
-            "id": q["id"], "basis": q["basis"], "choice": "confirm_base", "candidate_ref": cand["ref"],
-            "input_sha256": "0" * 64, "reply": "旧 H 摘要不得通过",
-        }, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(1, _cli(self.root, "decide", "--feature", fid, "--input", str(bad_h), env=env_t)[0])
-
-        bad_round = feat / "AR" / "story-src" / "ans-bad-round.json"
-        bad_round.write_text(json.dumps({
-            "id": q["id"], "basis": q["basis"], "choice": "confirm_base", "candidate_ref": cand["ref"],
-            "round_id": "20990101-999999", "reply": "另一轮编号不得通过",
-        }, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(1, _cli(self.root, "decide", "--feature", fid, "--input", str(bad_round), env=env_t)[0])
-
-        # 合法 decide 确认候选，随后先故意篡改候选文件字节，再次 prepare 不得固定 B；恢复字节后再次 prepare 成功固定 B
-        ok_ans = feat / "AR" / "story-src" / "ans-base-ok.json"
-        ok_ans.write_text(json.dumps({
-            "id": q["id"], "basis": q["basis"], "choice": "confirm_base", "candidate_ref": cand["ref"],
-            "reply": "确认该远端稿基于已登记基线生成",
-        }, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(0, _cli(self.root, "decide", "--feature", fid, "--input", str(ok_ans), env=env_t)[0])
-
-        kept_bytes = base_story_abs.read_bytes()
-        base_story_abs.write_bytes(kept_bytes + b"\n<!-- tampered -->\n")
-        c_p2_bad, p2_bad, _ = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_t)
-        self.assertEqual(0, c_p2_bad)
-        ar_bad = next(b for b in p2_bad["comparison_bases"] if b["system_item"] == "AR-design.md")
-        self.assertEqual("unresolved", ar_bad["status"], p2_bad)
-
-        base_story_abs.write_bytes(kept_bytes)
-        c_p2_ok, p2_ok, raw_p2_ok = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_t)
-        self.assertEqual(0, c_p2_ok, raw_p2_ok)
-        ar_ok = next(b for b in p2_ok["comparison_bases"] if b["system_item"] == "AR-design.md")
-        self.assertEqual(("resolved", b_sha), (ar_ok["status"], ar_ok["base_sha256"]), p2_ok)
-        self.assertIn("本轮人答核准", ar_ok["provenance"])
-        base_copy = feat / "AR" / "story-src" / "updates" / rid / "before" / ar_ok["base_path"]
-        self.assertEqual(b_sha, _sha(base_copy.read_bytes()))
 
 if __name__ == "__main__":
     unittest.main()

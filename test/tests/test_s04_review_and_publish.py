@@ -10,7 +10,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 
@@ -386,9 +385,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         )
         self.assertEqual(remote_v0.encode("utf-8"), (self.system_dir / fid / "design.md").read_bytes())
         self.assertFalse((feat / ".backups" / "published" / "story.md").exists())
-        self.assertTrue((feat / ".backups" / "published" / "design-review.md").exists(), "restore 只撤正文，未动附件应保留")
-        self.assertEqual("restored", st_after_rst["publish_state"]["per_item"]["AR-design.md"]["status"])
-        self.assertEqual("verified", st_after_rst["publish_state"]["per_item"]["design-review.md"]["status"])
+        self.assertFalse((feat / ".backups" / "published" / "design-review.md").exists())
         self.assertNotEqual([], end_target.story_submitted(self.root, "doc/features", fid, self.system_dir))
 
         # 4. 归档前远端原为 absent 时，无原备份可供恢复（拒绝制造空备份）；登记后不自动归档，仅用户主动调用 publish --archive 执行远端归档
@@ -467,48 +464,29 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         att_res = self.system_dir / fid_res / "attachments"
         shutil.rmtree(att_res)
         att_res.write_bytes(b"block-r4")
-        c_p1, p1_out, raw_p1 = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_res, env=self.env)
-        self.assertEqual(1, c_p1, raw_p1)
-        aid1 = p1_out["publish"]["archive_id"]
-        self.assertEqual("partial", p1_out["finalized"]["publish_state"]["status"], p1_out)
-        self.assertEqual("verified", p1_out["finalized"]["publish_state"]["per_item"]["AR-design.md"]["status"], p1_out)
-        self.assertTrue(any(s["item"] == "design-review.md" for s in p1_out["finalized"]["shortfalls"]), p1_out)
-        self.assertFalse((feat_res / ".backups" / "published" / "story.md").exists(), "首次部分成功不得生成正文投影")
-
-        # 半途期间远端 design.md 被他人改写 -> fetch 后恢复归档必须报 archive-overwrite 冲突；确认重发新建 archive_id 并保留 aid1 首次前像与读回
-        edited_mid = "# 半途他人修改\n"
-        (self.system_dir / fid_res / "design.md").write_bytes(edited_mid.encode("utf-8"))
+        self.assertEqual(1, _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
+        # 半途期间远端 design.md 被他人改写 -> fetch 后恢复归档必须报 archive-overwrite 冲突
+        (self.system_dir / fid_res / "design.md").write_bytes("# 半途他人修改\n".encode("utf-8"))
         self.assertEqual(0, self._adapter("fetch", fid_res, "tok-s04", "--out", str(feat_res / "inbox" / "fetch-r4-mid"))[0])
         c_rcf, rcf, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)
         self.assertEqual((1, True), (c_rcf, rcf.get("publish", {}).get("conflict")), rcf)
-        self.assertEqual(["AR-design.md"], [c["name"] for c in rcf["publish"]["conflicts"]], rcf)
         a_c1 = feat_res / "AR" / "story-src" / "ans-c1.json"
         a_c1.write_text(json.dumps({"id": "archive-overwrite", "basis": rcf["publish"]["basis"], "choice": "overwrite", "reply": "确认续传覆盖半途远端修改。"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid_res, "--input", str(a_c1), env=self.env)[0])
         att_res.unlink()
         att_res.mkdir(parents=True, exist_ok=True)
         c_res2, res2, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)
-        aid2 = res2.get("publish", {}).get("archive_id")
-        self.assertEqual((0, False), (c_res2, res2.get("publish", {}).get("resumed")), res2)
-        self.assertNotEqual(aid1, aid2, "重写已读回正文须分配新 archive_id 以保留首次前像与首次读回")
-        time.sleep(1.1)
+        self.assertEqual((0, True), (c_res2, res2.get("publish", {}).get("resumed")), res2)
         self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
-        hist1 = json.loads((feat_res / "AR" / "story-src" / "publish-history" / f"{aid1}.json").read_text(encoding="utf-8"))
-        self.assertEqual(v0_res.encode("utf-8"), (feat_res / hist1["archive"]["items"]["AR-design.md"]["before"]["path"]).read_bytes())
-        pub_res_path = feat_res / "AR" / "story-src" / "publish.json"
-        pub_now = json.loads(pub_res_path.read_text(encoding="utf-8"))
-        self.assertEqual(edited_mid.encode("utf-8"), (feat_res / pub_now["archive"]["items"]["AR-design.md"]["before"]["path"]).read_bytes())
 
-        # 去掉 design_reference_required 后仅正文 --archive --prepare，仍可经显式 --archive-id 恢复到最初覆盖前备份 v0_res（且 pub.archive 不被历史倒换）
+        # 去掉 design_reference_required 后仅正文 --archive --prepare，仍可经 publish-history/*.json 恢复出最初覆盖前备份
         det_res.write_text(json.dumps({**json.loads(det_res.read_text(encoding="utf-8")), "design_reference_required": False}), encoding="utf-8")
         self.assertEqual(0, self._adapter("fetch", fid_res, "tok-s04", "--out", str(feat_res / "inbox" / "fetch-r4-b"))[0])
-        c_res3, res3, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)
-        aid3 = res3["publish"]["archive_id"]
-        c_rhist, rhist, raw_rhist = _run_cli(self.root, "publish", "--restore", "--prepare", "--archive-id", aid1, "--feature", fid_res, env=self.env)
-        self.assertEqual((0, True, aid3, aid1), (c_rhist, rhist.get("prepare", {}).get("restorable"), rhist.get("prepare", {}).get("archive_id"), rhist.get("prepare", {}).get("source_archive_id")), raw_rhist)
+        self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)[0])
+        c_rhist, rhist, raw_rhist = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid_res, env=self.env)
+        self.assertEqual((0, True), (c_rhist, rhist.get("prepare", {}).get("restorable")), raw_rhist)
         self.assertEqual(0, _run_cli(self.root, "publish", "--restore", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
         self.assertEqual(v0_res.encode("utf-8"), (self.system_dir / fid_res / "design.md").read_bytes())
-        self.assertEqual(aid3, json.loads(pub_res_path.read_text(encoding="utf-8"))["archive"]["id"], "restore 不得替换当前 archive 记录")
 
     def test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure(self) -> None:
         """F4：双图均已过单图复核后仅改其一外引依赖，裸 `next` 须先指回被改图复核而不误放 publish --register；未改图与全篇复用，复核收件后才进登记。"""

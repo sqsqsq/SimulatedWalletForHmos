@@ -5,7 +5,8 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
-  loadStateForFeature, previewNext, readStatus, readText, resolveProjectPaths, selectCuAction, sha256Hex,
+  frozenActionCommand, loadStateForFeature, nextPendingPhaseForCu, readStatus, readText,
+  resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
   applyMeetingCorrections, designSource, importSources, MaterialError,
@@ -29,9 +30,9 @@ import { cmdCheck, storyCheck } from './story-check.mjs';
 import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
-import { afterCommand, recordUsage } from './usage.mjs';
-import { loadNative, readBlueprint, readFeature } from '../../../../hooks/shared/framework-access.mjs';
-import { deriveCuScopePlan, prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
+import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
+import { inspectScopeCandidate, loadNative, readBlueprint, readFeature, verifyReusedScope } from '../../../../hooks/shared/framework-access.mjs';
+import { prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
 function runStep(cmd, args, cwd) {
@@ -82,25 +83,20 @@ const HELP_BY_CMD = {
   ].join('\n'),
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
-  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--completion-target feature|request] [--requested-phases <p1,p2>] [--requested-results <r1> [--requested-results <r2>...]] [--adapter <name>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求、阶段义务卡与可直接运行的下一跳公开调用；/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。',
+  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--completion-target feature|request] [--requested-phases <p1,p2>] [--requested-results <r1,r2>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求、阶段义务卡与可直接运行的下一跳公开调用；/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。',
 };
 
 function parseArgs(argv) {
-  const positionals = [], flags = new Set(), values = new Map(), multiValues = new Map();
+  const positionals = [], flags = new Set(), values = new Map();
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--')) {
-        values.set(a, next);
-        if (!multiValues.has(a)) multiValues.set(a, []);
-        multiValues.get(a).push(next);
-        i += 1;
-      } else flags.add(a);
+      if (next !== undefined && !next.startsWith('--')) { values.set(a, next); i += 1; } else flags.add(a);
     } else if (a === '-h') flags.add('--help');
     else positionals.push(a);
   }
-  return { cmd: positionals[0] || null, flags, values, multiValues };
+  return { cmd: positionals[0] || null, flags, values };
 }
 const emit = (payload, jsonMode, text = null) => process.stdout.write(jsonMode || !text ? `${JSON.stringify(payload)}\n` : text);
 const readJsonArg = (raw, root) => {
@@ -158,7 +154,7 @@ async function runWithView(featureRoot, fn) {
 }
 
 async function main() {
-  const { cmd, flags, values, multiValues } = parseArgs(process.argv.slice(2));
+  const { cmd, flags, values } = parseArgs(process.argv.slice(2));
   const jsonMode = flags.has('--json'), projectRoot = path.resolve(values.get('--project-root') || '.'), feature = values.get('--feature') || '';
   if (!cmd || (flags.has('--help') && !COMMANDS.includes(cmd))) { process.stdout.write(`${HELP_GENERAL}\n`); return 0; }
   if (!COMMANDS.includes(cmd)) { emit(failResult('story-cli', 'unknown_command', cmd, `使用 ${COMMANDS.join(' / ')} 之一`), true); return 1; }
@@ -190,11 +186,6 @@ async function main() {
       if (flags.has('--delivery') || values.has('--delivery')) {
         throw new GateError('next 不支持 --delivery 参数：/story init 发起本单开发，登记后按真实依赖继续施工、验证与收尾');
       }
-      if (flags.has('--preview')) {
-        const res = previewNext(projectRoot, feature, statusOpts);
-        emit(res, jsonMode, res.ok ? res.card : null);
-        return res.ok ? 0 : 1;
-      }
       let res = driveNext(projectRoot, feature, statusOpts);
       if (res.ok && res.stage === 'S2' && res.outcome === 'action' && res.next === 'decide') {
         const gaps = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
@@ -202,20 +193,9 @@ async function main() {
         statusOpts._bpCache = {};
         res = driveNext(projectRoot, feature, statusOpts);
       }
-      if (res.ok && res.outcome === 'action'
-        && (['S1', 'S2', 'S3'].includes(res.stage)
-          || (res.stage === 'S4' && !res.figure_id && ['project', 'check'].includes(res.next)))) {
+      if (res.ok && !flags.has('--preview') && res.outcome !== 'wait' && ['S1', 'S2', 'S3', 'S4'].includes(res.stage)) {
         const u = recordUsage(projectRoot, 'begin', { feature, step: 'story' });
         if (!u.ok) res.usage_errors = u.errors;
-      } else if (res.ok && res.stage === 'S6') {
-        const cuIds = [...new Set([
-          ...(statusOpts._bpCache?.cuStates ?? []).map(c => c?.unit?.feature_id).filter(Boolean),
-          ...(res.current_cu ? [res.current_cu] : []),
-        ])];
-        for (const cuFid of cuIds) {
-          const u = recordUsage(projectRoot, 'settle', { feature: cuFid });
-          if (!u.ok) res.usage_errors = [...(res.usage_errors ?? []), ...u.errors];
-        }
       }
       emit(res, jsonMode, res.ok ? res.card : null);
       return res.ok ? 0 : 1;
@@ -382,8 +362,8 @@ async function main() {
     const storyJs = path.resolve(paths.root, ...paths.extensionDir.split('/'), 'devops', 'adapters', 'scripts', 'story.js');
     if (cmd === 'publish') {
       if (flags.has('--register')) {
-        const reg = registerStory(projectRoot, feature, { withDesignReference: flags.has('--with-design-reference') });
-        if (reg.ok && !reg.idempotent) {
+        const reg = registerStory(projectRoot, feature);
+        if (reg.ok) {
           const u = afterCommand(projectRoot, feature, 'story');
           if (!u.ok) reg.usage_errors = u.errors;
         }
@@ -397,21 +377,12 @@ async function main() {
           return prep.publishable ? 0 : 1;
         }
         const tok = fetchAdapterToken(paths, values.get('--token')), arch = runStep(process.execPath, [storyJs, 'archive', feature, tok, '--project-root', projectRoot], projectRoot);
-        let finalized = null, finalizeErr = null;
-        try { finalized = finalizeArchive(projectRoot, feature); } catch (e) { finalizeErr = e.message; }
-        if (arch.status !== 0 || !arch.data?.success || !arch.data?.verified || finalizeErr || !finalized?.ok) {
-          emit({
-            ok: false,
-            feature,
-            step: 'archive',
-            publish: prep,
-            archive: arch.data ?? (arch.stderr || arch.stdout).trim(),
-            ...(finalized ? { finalized } : {}),
-            ...(finalizeErr ? { finalize_error: finalizeErr } : {}),
-          }, jsonMode);
+        if (arch.status !== 0 || !arch.data?.success || !arch.data?.verified) {
+          emit({ ok: false, feature, step: 'archive', publish: prep, archive: arch.data ?? (arch.stderr || arch.stdout).trim() }, jsonMode);
           return arch.status || 1;
         }
-        emit({ ok: true, feature, publish: prep, archive: arch.data, finalized }, jsonMode);
+        const done = finalizeArchive(projectRoot, feature);
+        emit({ ok: true, feature, publish: prep, archive: arch.data, finalized: done }, jsonMode);
         return 0;
       }
       if (flags.has('--restore')) {
@@ -421,21 +392,12 @@ async function main() {
           return prep.restorable ? 0 : 1;
         }
         const tok = fetchAdapterToken(paths, values.get('--token')), rest = runStep(process.execPath, [storyJs, 'restore', feature, tok, '--project-root', projectRoot], projectRoot);
-        let finalized = null, finalizeErr = null;
-        try { finalized = finalizeRestore(projectRoot, feature); } catch (e) { finalizeErr = e.message; }
-        if (rest.status !== 0 || !rest.data?.success || !rest.data?.verified || finalizeErr || !finalized?.ok) {
-          emit({
-            ok: false,
-            feature,
-            step: 'restore',
-            prepare: prep,
-            restore: rest.data ?? (rest.stderr || rest.stdout).trim(),
-            ...(finalized ? { finalized } : {}),
-            ...(finalizeErr ? { finalize_error: finalizeErr } : {}),
-          }, jsonMode);
+        if (rest.status !== 0 || !rest.data?.success || !rest.data?.verified) {
+          emit({ ok: false, feature, step: 'restore', prepare: prep, restore: rest.data ?? (rest.stderr || rest.stdout).trim() }, jsonMode);
           return rest.status || 1;
         }
-        emit({ ok: true, feature, prepare: prep, restore: rest.data, finalized }, jsonMode);
+        const done = finalizeRestore(projectRoot, feature);
+        emit({ ok: true, feature, prepare: prep, restore: rest.data, finalized: done }, jsonMode);
         return 0;
       }
     }
@@ -496,61 +458,27 @@ async function main() {
           return 1;
         }
       }
+      const defaultPhases = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
       const reqPhasesArg = values.get('--requested-phases')
         ? values.get('--requested-phases').split(',').map(s => s.trim()).filter(Boolean)
         : null;
-      const rawReqResults = multiValues.get('--requested-results') ?? null;
-      const reqResExplicit = rawReqResults?.length
-        ? rawReqResults.map(s => s.trim()).filter(Boolean)
+      const reqResExplicit = values.get('--requested-results')
+        ? values.get('--requested-results').split(',').map(s => s.trim()).filter(Boolean)
         : null;
-      const explicitCompTarget = values.get('--completion-target') || null;
-      const adapterArg = values.get('--adapter') || null;
-      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
-      const uxPathsArg = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined;
-
-      const preAction = selectCuAction(projectRoot, feature, {
-        storyFeature: storyFeatureArg,
-        adapter: adapterArg,
-        explicitPhase,
-        requestedPhases: reqPhasesArg,
-        requestedResults: reqResExplicit,
-        completionTarget: explicitCompTarget,
-        requirementFile: reqFileArg,
-        forDispatch: false,
-      });
-
-      let scopePlan = null;
-      if (preAction.resolved?.scope !== 'frozen' && !preAction.candidate?.exists) {
-        scopePlan = deriveCuScopePlan(projectRoot, feature, {
-          completionTarget: explicitCompTarget || 'feature',
-          explicitPhase,
-          requestedPhases: reqPhasesArg,
-          requestedResults: reqResExplicit,
-          uxPaths: uxPathsArg,
-        });
-      }
-
-      const VALID_PHASES = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
+      const preRes = readFeature(projectRoot, feature, explicitPhase || reqPhasesArg?.[0] || 'spec');
       let phase = explicitPhase;
       if (!phase) {
-        if (preAction.resolved?.scope === 'frozen' && Array.isArray(preAction.resolved.phase_chain) && preAction.resolved.phase_chain.length) {
-          phase = preAction.phase || preAction.resolved.phase_chain[0];
-        } else if (preAction.candidate?.exists) {
-          phase = preAction.candidate.phase_chain?.[0] || preAction.candidate.completion_phases?.[0] || 'plan';
-        } else if (reqPhasesArg?.length && VALID_PHASES.includes(reqPhasesArg[0])) {
-          phase = reqPhasesArg[0];
-        } else if (scopePlan?.phases?.length) {
-          phase = scopePlan.phases[0];
+        if (preRes?.scope === 'frozen' && Array.isArray(preRes.phase_chain) && preRes.phase_chain.length) {
+          phase = nextPendingPhaseForCu(projectRoot, feature, preRes, defaultPhases)?.phase ?? preRes.phase_chain[0];
         } else {
-          // 推导失败（缺少真实工作/结果依据）时仍拒绝伪造 6 阶段默认命令，并用 'plan' 探针写短请求/报缺失依据
-          phase = 'plan';
+          phase = reqPhasesArg?.[0] || defaultPhases[0];
         }
       }
-
+      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
       const cuReq = prepareCuRequirement(projectRoot, feature, {
         phase,
-        uxPaths: uxPathsArg,
-        adapter: adapterArg,
+        uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+        adapter: values.get('--adapter'),
         fidelity: values.get('--fidelity'),
         storyFeature: explicitStoryFeature,
         requirementFile: reqFileArg,
@@ -561,53 +489,82 @@ async function main() {
         out: values.get('--out') || null,
         cuRequirementPath: cuReq.path,
       });
-
-      const afterRes = preAction.resolved?.scope === 'frozen' ? preAction.resolved : readFeature(projectRoot, feature, phase);
+      const afterRes = preRes?.scope === 'frozen' ? preRes : readFeature(projectRoot, feature, phase);
       const reqBasisFile = reqFileArg
         || (afterRes?.scope === 'frozen' && afterRes?.requirement_path ? afterRes.requirement_path : cuReq.path);
-      const candCheckOpts = {
-        expectedRequirementPath: reqFileArg || (storyFeatureArg && parentLoaded?.exists ? reqBasisFile : null),
-        ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
-        ...(reqResExplicit?.length ? { expectedResults: reqResExplicit } : {}),
-        ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
-      };
-      if (scopePlan) {
-        scopePlan = deriveCuScopePlan(projectRoot, feature, {
-          completionTarget: explicitCompTarget || 'feature',
-          explicitPhase,
-          requestedPhases: reqPhasesArg,
-          requestedResults: reqResExplicit,
-          uxImages: cuReq.ux_images,
-        });
+      const adapterArg = values.get('--adapter') || '<adapter>';
+      let nextPublicCmd = null;
+      let statusCommand = null;
+      let alreadySatisfied = false;
+      let reusedScope = null;
+      let missing = [];
+      let candidateBlocked = false;
+      if (card.scope === 'frozen') {
+        const chain = Array.isArray(afterRes?.phase_chain) ? afterRes.phase_chain : [];
+        if (card.scope_owner === 'run' && afterRes?.run_id) {
+          nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${feature} --run-id ${afterRes.run_id} --adapter ${adapterArg} --run-mode attended --next`;
+          statusCommand = `npx ts-node framework/harness/scripts/goal-status.ts --feature ${feature} --run-id ${afterRes.run_id}`;
+        } else if (!chain.length) {
+          reusedScope = verifyReusedScope(projectRoot, feature, { goalRunId: afterRes?.run_id ?? undefined });
+          if (reusedScope.complete) {
+            alreadySatisfied = true;
+          } else {
+            missing = reusedScope.reasons ?? ['空链复用结果或请求产物缺失'];
+          }
+        } else {
+          const pending = nextPendingPhaseForCu(projectRoot, feature, afterRes, explicitPhase ? [explicitPhase] : defaultPhases);
+          const dispOk = pending?.disposition?.status === 'ok' && pending.disposition.completion_eligible && !(pending.disposition.completion_blocking?.length);
+          const ev = pending?.evidence;
+          const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
+            && chain.every(ph => {
+              const r = ev.results.find(x => x?.phase === ph);
+              return r && r.verdict === 'fresh';
+            }));
+          if (dispOk && chainFresh) {
+            alreadySatisfied = true;
+          } else {
+            nextPublicCmd = frozenActionCommand(feature, afterRes, pending, projectRoot);
+          }
+        }
+      } else {
+        const existingCand = inspectScopeCandidate(projectRoot, feature);
+        const explicitCompTarget = values.get('--completion-target') || null;
+        const compTarget = explicitCompTarget || (existingCand.exists ? existingCand.completion_target : null) || 'feature';
+        const reqPhases = reqPhasesArg?.length
+          ? reqPhasesArg
+          : (compTarget === 'request' && explicitPhase ? [explicitPhase] : defaultPhases);
+        const reqResArg = reqResExplicit?.length ? reqResExplicit : reqPhases;
+        const cand = existingCand.exists
+          ? inspectScopeCandidate(projectRoot, feature, {
+            expectedRequirementPath: reqFileArg || (storyFeatureArg && parentLoaded?.exists ? reqBasisFile : null),
+            ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
+            ...(reqResExplicit?.length ? { expectedResults: reqResExplicit } : {}),
+            ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
+          })
+          : existingCand;
+        if (cand.exists) {
+          if (cand.matches_authorization && !(cand.unresolved?.length)) {
+            const extDir = resolveProjectPaths(projectRoot, storyFeatureArg || feature).extensionDir;
+            nextPublicCmd = `node ${extDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature ${feature} --freeze-scope`;
+          } else {
+            missing = cand.mismatch_reasons?.length ? cand.mismatch_reasons : ['候选作用域与当前授权或需求不匹配'];
+            nextPublicCmd = null;
+            candidateBlocked = true;
+          }
+        } else {
+          nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --prepare-scope --completion-target ${compTarget} --requested-phases ${reqPhases.join(',')} --requested-results ${(reqResArg.length ? reqResArg : reqPhases).join(',')} --feature ${feature} --requirement-file ${reqBasisFile}`;
+        }
       }
-
-      const action = selectCuAction(projectRoot, feature, {
-        storyFeature: storyFeatureArg,
-        adapter: adapterArg,
-        requirementFile: reqBasisFile,
-        explicitPhase,
-        completionTarget: explicitCompTarget,
-        requestedPhases: reqPhasesArg,
-        requestedResults: reqResExplicit,
-        candCheckOpts,
-        scopePlan: scopePlan ? { ...scopePlan, reqBasisFile } : null,
-        forDispatch: true,
-      });
-
-      const isBlocked = action.state === 'blocked';
-      const candidateOrDerivationFail = isBlocked && card.scope !== 'frozen';
-      const alreadySatisfied = action.state === 'satisfied';
-      const missing = action.missing ?? action.deliverable_gaps ?? (isBlocked && action.reason ? [action.reason] : []);
       let uRes = null;
-      if (!prepareOnly) uRes = recordUsage(projectRoot, 'settle', { feature });
+      if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
-        ok: !candidateOrDerivationFail,
+        ok: !candidateBlocked,
         feature,
         phase,
         kind: 'cu',
         scope: card.scope,
-        scope_owner: action.scope_owner ?? card.scope_owner ?? null,
-        run_id: action.run_id ?? afterRes?.run_id ?? null,
+        scope_owner: card.scope_owner ?? null,
+        run_id: afterRes?.run_id ?? null,
         prepared: true,
         prepare_only: prepareOnly,
         already_satisfied: alreadySatisfied,
@@ -615,16 +572,13 @@ async function main() {
         cu_requirement: cuReq,
         files: card.files,
         partCount: card.partCount,
-        next_public_command: action.next_public_command ?? null,
-        ...(action.status_command ? { status_command: action.status_command } : {}),
-        ...(action.reused ? { reused_scope: action.reused } : {}),
-        ...(action.openable_artifacts?.length ? { openable_artifacts: action.openable_artifacts } : {}),
-        ...(cuReq.ux_gaps?.length ? { ux_gaps: cuReq.ux_gaps } : {}),
-        ...(scopePlan?.basis ? { derived_basis: scopePlan.basis } : {}),
+        next_public_command: nextPublicCmd,
+        ...(statusCommand ? { status_command: statusCommand } : {}),
+        ...(reusedScope ? { reused_scope: reusedScope } : {}),
         ...(missing.length ? { blocked: true, missing } : {}),
         ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
-      return candidateOrDerivationFail ? 1 : 0;
+      return candidateBlocked ? 1 : 0;
     }
     void atomicWriteJson;
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);

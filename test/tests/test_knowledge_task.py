@@ -398,27 +398,13 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
                          "未冻结预览不得向 CU 目录写入任何文件")
         self.assertEqual(before_usage, usage_file.read_bytes() if usage_file.is_file() else None,
                          "未冻结预览不得启动或写入 usage.json")
-        # 核 S05/R12：主作者入口加载真实 author.md（含 CU 请求卡/义务卡/裸原生只读入口与 Facts 1.1 约束），不再包含 --freeze-scope 固定命令行词条
+        # 核 S05 退场后主作者入口 spec & plan author.md 指向 cu-requirement.md / cu-obligations-<phase>.md 与 Facts 1.1 约束
         self.assertFalse((self.root / "doc/extensions/devops/base/skills/story-knowledge/SKILL.md").exists())
         for phase in ("spec", "plan"):
-            author_md = self.root / f"doc/extensions/devops/base/hooks/{phase}/author.md"
-            self.assertTrue(author_md.is_file(), f"缺少真实作者入口 {author_md}")
-            author_top = author_md.read_text(encoding="utf-8").split("## ", 1)[0]
+            author_top = (self.root / f"doc/extensions/devops/base/hooks/{phase}/author.md").read_text(encoding="utf-8").split("## ", 1)[0]
             self.assertNotIn("node -e ", author_top)
-            self.assertNotIn("--freeze-scope", author_top)
-            for token in ("以当前 CU、采用设计与验收绑定确定责任范围", "按本次原生输出要求交事实与结果", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", f"--action {phase}", "--read-obligations"):
+            for token in ("cu-requirement.md", f"cu-obligations-{phase}.md", "--freeze-scope", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", f"--action {phase}"):
                 self.assertIn(token, author_top, (phase, token))
-        # 全 CU（completion_target=feature）未冻结预览：无 --freeze-scope 与 prepare-blueprint-design 固定提示，且 dispatch 返回 --prepare-run 建 run 冻结路径
-        for phase in ("spec", "plan"):
-            gaps_full = self.gaps(phase)
-            self.assertNotIn("--freeze-scope", gaps_full)
-            self.assertNotIn(self.HINT, gaps_full)
-            self.assertIn("--prepare-run", gaps_full)
-        sep_full = self.run_script("../../skills/story/scripts/core/story-cli.mjs", "dispatch", "--feature", CU, "--json")
-        self.assertEqual(0, sep_full.returncode, sep_full.stdout + sep_full.stderr)
-        sep_full_doc = json.loads(sep_full.stdout)
-        self.assertIn("--prepare-run", sep_full_doc.get("next_public_command") or "")
-        self.assertNotIn("--freeze-scope", sep_full_doc.get("next_public_command") or "")
         for phase in ("spec", "plan"):
             ov = yaml.safe_load((self.root / f"doc/extensions/devops/base/rules/{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))
             for cid, cdef in ov["semantic_checks"].items():
@@ -445,45 +431,8 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
                 self.assertNotEqual(0, rej.returncode)
                 self.assertFalse((self.root.parent / "outside.md").exists())
                 self.assertFalse((self.root.parent / "abs-outside.md").exists())
-        # 独立 Feature 写任务（completion_target=request）：先以 --freeze-scope 守卫与阶段投影准备区分于全 CU，
-        # Spec 只物化验收、不碰 Plan 的契约；接续 Plan 只出自己那份且不重写已有验收，dispatch 返回 --freeze-scope
-        self.use()
-        (self.root / IMPACT_BASIS).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO_ROOT / "demo" / IMPACT_BASIS, self.root / IMPACT_BASIS)
-        harness = self.root / "framework" / "harness"
-        prep_req = subprocess.run([
-            "node", str(harness / "node_modules/ts-node/dist/bin.js"), "--transpile-only",
-            "scripts/goal-mode-entry.ts", "--project-root", str(self.root), "--framework-root", str(self.root / "framework"),
-            "--feature", CU, "--prepare-scope", "--completion-target", "request",
-            "--requested-phases", "spec,plan", "--requested-results", "acceptance.yaml", "--requested-results", "contracts.yaml",
-            "--requirement-file", REQUIREMENT, "--impact-behavior-change", "true",
-            "--impact-reason", "独立阶段写任务", "--impact-basis", IMPACT_BASIS,
-        ], cwd=str(harness), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, prep_req.returncode, prep_req.stdout + prep_req.stderr)
-        sep_req = self.run_script("../../skills/story/scripts/core/story-cli.mjs", "dispatch", "--feature", CU, "--json")
-        self.assertEqual(0, sep_req.returncode, sep_req.stdout + sep_req.stderr)
-        self.assertIn("--freeze-scope", json.loads(sep_req.stdout).get("next_public_command") or "")
-        # 独立路径候选冻结前未提前写 execution-scope.json；--freeze-scope 只在该独立 request 路径生效
-        unit = self.root / "doc" / "features" / BLUEPRINT / "balance-refresh"
-        self.assertFalse((unit / "execution-scope.json").exists(), "dispatch 预览不得提前冻结范围")
-        req_fr = self.run_script("knowledge-task.mjs", "--feature", CU, "--freeze-scope")
-        self.assertEqual(0, req_fr.returncode, req_fr.stdout + req_fr.stderr)
-        self.assertEqual("frozen", json.loads(req_fr.stdout)["status"])
-
-        # 未冻结独立 request 候选下，StagePreparation.HINT 仅物化当前阶段投影，不提前越权也不过早消警
-        self.use()
-        (self.root / IMPACT_BASIS).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(REPO_ROOT / "demo" / IMPACT_BASIS, self.root / IMPACT_BASIS)
-        harness2 = self.root / "framework" / "harness"
-        prep_req2 = subprocess.run([
-            "node", str(harness2 / "node_modules/ts-node/dist/bin.js"), "--transpile-only",
-            "scripts/goal-mode-entry.ts", "--project-root", str(self.root), "--framework-root", str(self.root / "framework"),
-            "--feature", CU, "--prepare-scope", "--completion-target", "request",
-            "--requested-phases", "spec,plan", "--requested-results", "acceptance.yaml", "--requested-results", "contracts.yaml",
-            "--requirement-file", REQUIREMENT, "--impact-behavior-change", "true",
-            "--impact-reason", "独立阶段写任务投影准备", "--impact-basis", IMPACT_BASIS,
-        ], cwd=str(harness2), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
-        self.assertEqual(0, prep_req2.returncode, prep_req2.stdout + prep_req2.stderr)
+        # 一次连续的阶段准备（范围仍未冻结）：Spec 只物化验收、不碰 Plan 的契约；接续 Plan 只出自己那份且不重写已有验收
+        self.use("candidate")
         unit = self.root / "doc" / "features" / BLUEPRINT / "balance-refresh"
         self.assertIn(f"{self.HINT} {CU} --phase spec", self.gaps("spec"))
         self.assertEqual(["acceptance.yaml"], self.prepare_phase("spec"))

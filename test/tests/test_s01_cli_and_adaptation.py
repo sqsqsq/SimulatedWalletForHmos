@@ -81,15 +81,14 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             self.assertEqual(r1.stdout, r2.stdout, "连续两次只读 status 输出不一致")
             doc = json.loads(r1.stdout)
             self.assertEqual({"ok": True, "feature": feat, "source": expected_src,
-                              "stage": "S1", "outcome": "action", "work_remaining": True, "next": "next", "evidence": []}, doc)
+                              "stage": "S1", "outcome": "action", "next": "next", "evidence": []}, doc)
         self.assertEqual(before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
                          "help / 只读 status / 参数校验都不应写盘或建 usage")
 
-        # next --preview：S07 §3.1 全程只读、不建目录、不初始化、不记 usage
+        # next --preview：照实建骨架并如实报已初始化，但不记 usage
         r_prev = _run(["node", str(CLI), "next", "--feature", "LOCAL-PREV", "--preview", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, r_prev.returncode)
-        self.assertFalse(json.loads(r_prev.stdout)["initialized"])
-        self.assertFalse((self.root / "doc" / "features" / "LOCAL-PREV").exists(), "next --preview 不得新建需求目录")
+        self.assertTrue(json.loads(r_prev.stdout)["initialized"])
         self.assertFalse(usage_file.exists(), "next --preview 不应私自写 doc/usage.json")
 
         # 旧版 2.x story-flow.json：status 与 next 都明拒、原件与现场零改动；按公开恢复路线清理后 next 可重起
@@ -247,62 +246,16 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
             scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
             r1 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
-            self.assertFalse((leg_k / "from-1x.md").exists(), "已核实同字节迁入的旧原件应被安全清理")
-            self.assertTrue((biz_k / "from-1x.md").is_file(), "迁入目标件应落盘")
+            self.assertEqual((leg_k / "from-1x.md").read_bytes(), (biz_k / "from-1x.md").read_bytes())
             self.assertEqual(target_shared, (biz_k / "shared.md").read_bytes(), "同名已有目标内容必须优先保留")
-            self.assertTrue((leg_k / "shared.md").is_file(), "内容分歧的旧原件必须保留不得删除")
-            self.assertIn("shared.md", r1.stdout)
             self.assertEqual(b"// target story adapter\n", (ad_dir / "story.js").read_bytes())
 
-            # 第二次 --apply 幂等且不重复登记，仍保留分歧原件并披露
+            # 第二次 --apply 幂等且不重复登记
             biz_manifest_before = (ext / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8")
             r2 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
             self.assertIn("幂等重入", r2.stdout)
-            self.assertIn("shared.md", r2.stdout)
-            self.assertTrue((leg_k / "shared.md").is_file())
             self.assertEqual(biz_manifest_before, (ext / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8"))
-
-            # S07：1.x 迁后重入（missing 为空时清理已登记同字节件）、非普通/无关/损坏件保留现场、只读 --status/--check 零写
-            (ext / "knowledge" / "README-1x.txt").write_text("non-knowledge note\n", encoding="utf-8")
-            non_ord_dir = leg_k / "dir-as-doc.md"
-            non_ord_dir.mkdir(parents=True, exist_ok=True)
-            reentry_src = leg_k / "reentry-1x.md"
-            reentry_bytes = b"---\nname: Reentry1x\nkind: facts\nform: facets\napplies_when: \xe9\x87\x8d\xe5\x85\xa5\xe6\xb8\x85\xe7\x90\x86\n---\n\n## \xe9\x9d\xa2\n\n\xe5\x86\x85\xe5\xae\xb9\xe3\x80\x82\n"
-            reentry_src.write_bytes(reentry_bytes)
-            r_pend = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
-            self.assertEqual(1, r_pend.returncode, r_pend.stdout + r_pend.stderr)
-            self.assertTrue(reentry_src.is_file(), "未登记进 manifest.yaml 前不得清理旧原件")
-            self.assertEqual(reentry_bytes, (biz_k / "reentry-1x.md").read_bytes())
-
-            biz_mf_file = ext / "devops" / "knowledge" / "manifest.yaml"
-            biz_mf_file.write_text(
-                biz_mf_file.read_text(encoding="utf-8") + "  - {path: facts/reentry-1x.md, enabled: true}\n",
-                encoding="utf-8",
-            )
-            # 只读 --status 与 --check 零写零删（即使此刻 reentry-1x.md 已可清理）
-            st_ro = json.loads(_run(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
-            self.assertIn("knowledge/facts/reentry-1x.md", st_ro.get("knowledge_migration_cleanable") or [])
-            self.assertIn("knowledge/facts/shared.md", " ".join(st_ro.get("knowledge_migration_divergences") or []))
-            r_chk_ro = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
-            self.assertEqual(0, r_chk_ro.returncode, r_chk_ro.stdout + r_chk_ro.stderr)
-            self.assertTrue(reentry_src.is_file(), "只读 --status/--check 不得删除旧原件")
-
-            r_reclean = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
-            self.assertEqual(0, r_reclean.returncode, r_reclean.stdout + r_reclean.stderr)
-            self.assertFalse(reentry_src.exists(), "missing 为空时重跑 --apply 应清理已核实同字节迁入的原件")
-            self.assertEqual(reentry_bytes, (biz_k / "reentry-1x.md").read_bytes())
-            self.assertTrue((ext / "knowledge" / "README-1x.txt").is_file(), "非知识文件不得删除")
-            self.assertTrue(non_ord_dir.is_dir(), "非普通文件必须保留现场")
-            self.assertTrue((leg_k / "shared.md").is_file(), "分歧原件仍保留")
-
-            # 损坏旧知识停止写入并保留现场
-            bad_leg = leg_k / "corrupt-1x.md"
-            bad_leg.write_text("---\nkind: facts\nform: broken_form\n---\nbad\n", encoding="utf-8")
-            r_bad = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
-            self.assertEqual(2, r_bad.returncode, r_bad.stdout + r_bad.stderr)
-            self.assertTrue(bad_leg.is_file())
-            bad_leg.unlink()
 
             entries_mjs = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
             r_ent = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)

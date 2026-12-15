@@ -249,55 +249,6 @@ class Attribution(GitRepo):
                              "混合提交在第二个需求里没有再计一次整笔")
             self.assertEqual(3, sub["summary"]["commits"])
 
-    def test_settled_final_phase_and_timing_gap_attribution_without_features_dir(self) -> None:
-        """只有 doc/usage.json 与 Git 的纯代码仓：含末阶段 testing 与 timing_gap 节点的跨提交归属与累计统计一致。"""
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp) / "clean-code-repo"
-            repo.mkdir()
-            env = self.env()
-            run_git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, encoding="utf-8", check=True, env=env).stdout  # noqa: E731
-            run_git("init", "-q", "-b", "main")
-            (repo / "framework.config.json").write_text(json.dumps({"project_name": "clean-code-repo"}), encoding="utf-8")
-
-            def commit_files(msg: str, files: dict[str, str]) -> str:
-                for rel, text in files.items():
-                    (repo / rel).parent.mkdir(parents=True, exist_ok=True)
-                    (repo / rel).write_text(text, encoding="utf-8")
-                run_git("add", "-A")
-                run_git("commit", "-q", "-m", msg)
-                return run_git("rev-parse", "HEAD").strip()
-
-            cu_key = "cu-d2FsbGV0AGJhbGFuY2U-20261105T100000.000Z"
-            gap_key = "AR404-20261105T110000.000Z"
-            c_story = commit_files("story", {
-                "doc/usage.json": usage({A: {"ext": "2.0.9", "fw": None, "agent": "opencode", "model": "m-a", "steps": {"story": {"spent": 300}}}}),
-            })
-            c_cu = commit_files("cu final testing", {
-                "src/balance.ets": "export const bal = 1;\n",
-                "doc/usage.json": usage({
-                    A: {"ext": "2.0.9", "fw": None, "agent": "opencode", "model": "m-a", "steps": {"story": {"spent": 300}}},
-                    cu_key: {"ext": "2.0.9", "fw": "3.1.0", "agent": "opencode", "model": "m-a", "steps": {"plan": {"spent": 120}, "testing": {"spent": 150}}},
-                }),
-            })
-            c_gap = commit_files("timing gap completion", {
-                "src/gap.ets": "export const g = 1;\n",
-                "doc/usage.json": usage({
-                    A: {"ext": "2.0.9", "fw": None, "agent": "opencode", "model": "m-a", "steps": {"story": {"spent": 300}}},
-                    cu_key: {"ext": "2.0.9", "fw": "3.1.0", "agent": "opencode", "model": "m-a", "steps": {"plan": {"spent": 120}, "testing": {"spent": 150}}},
-                    gap_key: {"ext": "2.0.9", "fw": "3.1.0", "agent": "opencode", "model": "m-a", "steps": {"plan": {}}},
-                }),
-            })
-            self.assertFalse((repo / "doc" / "features").exists())
-            out = self.collect(repo, subprocess_mode=True)
-            self.assertTrue(out["ok"], out)
-            facts = json.loads(Path(out["facts"]).read_text(encoding="utf-8"))
-            by_key = {r["key"]: r for r in facts["requirements"]}
-            self.assertEqual([c_story], [c["sha"] for c in by_key[A]["commits"]])
-            self.assertEqual([c_cu], [c["sha"] for c in by_key[cu_key]["commits"]])
-            self.assertEqual([c_gap], [c["sha"] for c in by_key[gap_key]["commits"]])
-            self.assertEqual({"completed": 1, "timed": 1, "spent_total": 150}, facts["summary"]["steps"]["testing"])
-            self.assertEqual({"completed": 2, "timed": 1, "spent_total": 120}, facts["summary"]["steps"]["plan"])
-
 
 if __name__ == "__main__":
     unittest.main()
