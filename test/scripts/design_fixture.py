@@ -386,22 +386,28 @@ fs.writeFileSync(file, text.split(bp.source_fingerprint).join(next));
 
 
 def fill_scope_items(feature_root: Path, root: Path, wanted: list[dict]) -> list[dict]:
-    """用 DEV 扩展的 `materials.mjs`（经 `story-cli.mjs import --scope --fill-only`）补齐来源条目，退出 `materials.scope` 依赖（G2）。"""
-    cli = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
+    """直接调用 `materials.mjs:fillScopeItems` 补齐测试夹具所需来源条目（CLI `--fill-only` 分支已按 S02 退场）。"""
+    materials = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs"
+    js = (
+        "import fs from 'node:fs'; import { pathToFileURL } from 'node:url';"
+        "const [modUri, featRoot, root, wantedPath] = process.argv.slice(1);"
+        "const { fillScopeItems } = await import(pathToFileURL(modUri).href);"
+        "const wanted = JSON.parse(fs.readFileSync(wantedPath, 'utf8'));"
+        "process.stdout.write(JSON.stringify(fillScopeItems(featRoot, root, wanted).map(f => f.entry)));"
+    )
     with tempfile.NamedTemporaryFile("w", suffix=".json", encoding="utf-8", delete=False) as tf:
         tf.write(json.dumps(wanted, ensure_ascii=False))
         scope_file = Path(tf.name)
     try:
         proc = subprocess.run(
-            ["node", str(cli), "import", "--feature", feature_root.name, "--project-root", str(root),
-             "--scope", str(scope_file), "--fill-only", "--json"],
+            ["node", "--input-type=module", "-e", js, str(materials), str(feature_root), str(root), str(scope_file)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
     finally:
         scope_file.unlink(missing_ok=True)
     if proc.returncode != 0:
         raise ValueError(proc.stdout or proc.stderr or "fillScopeItems failed")
-    return json.loads(proc.stdout)["items"]
+    return json.loads(proc.stdout)
 
 
 def handed_items(root: Path, feature: str, access: Path) -> list[dict] | None:

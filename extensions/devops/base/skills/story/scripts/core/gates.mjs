@@ -195,14 +195,19 @@ export function validateOperationOutcomes(projectRoot, blueprint) {
   const native = loadNative(projectRoot), lite = native.module('scripts/utils/lite-json-schema.ts');
   const schema = readJsonStrict(KA_SCHEMA_FILE, 'knowledge-application.schema.json');
   const addrIndex = native.module('scripts/utils/blueprint-addressing.ts').stableAddressIndex(blueprint);
-  const problems = [], validArrays = [], validNodes = new Set();
-  for (const [i, c] of (blueprint?.contracts ?? []).entries()) if (c?.operation_outcomes !== undefined) { validNodes.add(c); validArrays.push({ list: c.operation_outcomes, owner: `contract:${c.contract_id}`, loc: `contracts[${i}]` }); }
+  const problems = [], validArrays = [], validNodes = new Set(), contractOps = new Map(), contractById = new Map();
+  for (const [i, c] of (blueprint?.contracts ?? []).entries()) {
+    const info = { contractIndex: i, contractId: c?.contract_id, loc: `contracts[${i}]`, opId: c?.operation?.operation_id ?? null, opSrcRef: String(c?.operation?.source_ref ?? '').split('#')[0].trim() };
+    if (c?.contract_id) contractById.set(`contract:${c.contract_id}`, info);
+    if (info.opId) contractOps.set(info.opId, info);
+    if (c?.operation_outcomes !== undefined) { validNodes.add(c); validArrays.push({ kind: 'contract', list: c.operation_outcomes, owner: `contract:${c.contract_id}`, loc: `contracts[${i}]` }); }
+  }
   const rtView = (blueprint?.design_views ?? []).find(v => v?.view_id === 'runtime') ?? blueprint?.design_views?.runtime;
-  for (const [i, f] of (rtView?.runtime_data_flows ?? []).entries()) for (const [j, m] of (f?.mutations ?? []).entries()) if (m?.operation_outcomes !== undefined) { validNodes.add(m); validArrays.push({ list: m.operation_outcomes, owner: `view:runtime/flow:${f.flow_id}#${m.mutation_id}`, loc: `runtime_data_flows[${i}].mutations[${j}]` }); }
+  for (const [i, f] of (rtView?.runtime_data_flows ?? []).entries()) for (const [j, m] of (f?.mutations ?? []).entries()) if (m?.operation_outcomes !== undefined) { validNodes.add(m); validArrays.push({ kind: 'mutation', list: m.operation_outcomes, mutation: m, flow: f, owner: `view:runtime/flow:${f.flow_id}#${m.mutation_id}`, loc: `runtime_data_flows[${i}].mutations[${j}]` }); }
   for (const [i, d] of (blueprint?.decisions_and_gaps?.decisions ?? []).entries()) if (d?.operation_outcomes !== undefined) {
     const tgt = String(d?.target_ref ?? '');
     if (!/^view:[^/]+\/node:[^/]+$/.test(tgt) || !addrIndex.has(tgt)) problems.push(`decisions[${i}]（${d.decision_id}）：单数 target_ref「${tgt || '缺失'}」须指向存在的 view:<v>/node:<n>`);
-    validNodes.add(d); validArrays.push({ list: d.operation_outcomes, owner: `decision:${d.decision_id}`, loc: `decisions[${i}]` });
+    validNodes.add(d); validArrays.push({ kind: 'decision', list: d.operation_outcomes, owner: `decision:${d.decision_id}`, loc: `decisions[${i}]` });
   }
   const scan = (obj, loc) => {
     if (!obj || typeof obj !== 'object') return;
@@ -214,11 +219,26 @@ export function validateOperationOutcomes(projectRoot, blueprint) {
   };
   scan(blueprint, '$');
   const opOwners = new Map(), forbiddenIndex = new Map();
-  for (const { list, owner, loc } of validArrays) {
+  for (const { kind, list, mutation, flow, owner, loc } of validArrays) {
     for (const v of lite.validateLiteSchema(list, { $ref: '#/$defs/operationOutcomes' }, schema)) problems.push(`${loc}.operation_outcomes ${v.path}：${v.message}`);
     if (!Array.isArray(list)) continue;
     for (const op of list) {
       if (!op?.operation_id) continue;
+      if (kind === 'mutation') {
+        const directContract = contractOps.get(op.operation_id) ?? null;
+        const explicitRefContract = !directContract
+          ? [...(op.source_refs ?? []), ...(mutation?.external_contract_refs ?? []), ...(mutation?.contract_ref ? [mutation.contract_ref] : [])]
+            .map(r => contractById.get(String(r ?? '').trim())
+              ?? (contractOps.size && String(r ?? '').trim()
+                ? [...contractOps.values()].find(ci => ci.opSrcRef && String(r).split('#')[0].trim() === ci.opSrcRef && ci.opId === op.operation_id)
+                : null))
+            .find(Boolean) ?? null
+          : null;
+        const targetContract = directContract ?? explicitRefContract;
+        if (targetContract) {
+          problems.push(`${loc}（${op.operation_id}）：外部契约操作不能挂在 runtime mutation，请迁至 ${targetContract.loc}.operation_outcomes（contract:${targetContract.contractId}）`);
+        }
+      }
       if (opOwners.has(op.operation_id) && opOwners.get(op.operation_id) !== owner) problems.push(`operation_id「${op.operation_id}」被 ${opOwners.get(op.operation_id)} 与 ${owner} 重复登记`);
       opOwners.set(op.operation_id, owner);
       if (op.authority_ref && /^(decision|gap):/.test(op.authority_ref) && !addrIndex.has(op.authority_ref)) problems.push(`${loc}（${op.operation_id}）：authority_ref「${op.authority_ref}」不在蓝图决定/缺口中`);
@@ -253,7 +273,7 @@ function answerFamily(id) {
   return s;
 }
 
-export function normalizeBlueprintCandidate(native, YAML, rawBytes) {
+function normalizeBlueprintCandidate(native, YAML, rawBytes) {
   let rawDraft;
   try { rawDraft = YAML.parse(rawBytes.toString('utf-8')); } catch (err) {
     return { ok: false, error: err };
@@ -331,9 +351,11 @@ function emptyFlowProjectionProblems(reviewMd, draft) {
       return t.length > 0 && !t.startsWith('<a ');
     });
     if (!body.length) {
-      const flow = flows.find(f => String(f?.name ?? f?.flow_id ?? '').trim() === headings[k].title || String(f?.flow_id ?? '').trim() === headings[k].title) ?? flows[k] ?? null;
-      const fid = flow?.flow_id ? `view:runtime/flow:${flow.flow_id}` : `flow:${headings[k].title}`;
-      problems.push(`[review_projection] 评审投影「## 6 关键流程 · ### ${headings[k].title}」内容为空（${fid}）：请在设计中补充有效流程描述、steps/ordered_steps、consumers 或 flow 图，使独立读者能从投影直接读清流程`);
+      const matches = flows.filter(f => String(f?.name ?? f?.flow_id ?? '').trim() === headings[k].title || String(f?.flow_id ?? '').trim() === headings[k].title);
+      const flow = matches.length === 1 ? matches[0] : null;
+      const revTag = draft?.revision != null ? `r${draft.revision}` : '当前候选';
+      const fid = flow?.flow_id ? `view:runtime/flow:${flow.flow_id}` : `投影位置 ## 6 关键流程 · ### ${headings[k].title}（未唯一匹配 flow_id）`;
+      problems.push(`[review_projection] ${revTag} 评审投影「## 6 关键流程 · ### ${headings[k].title}」内容为空（${fid}）：请在设计中补充有效流程描述、steps/ordered_steps、consumers、flow 图或有效读者导引，使独立读者能从投影直接读清流程`);
     }
   }
   return problems;
@@ -391,14 +413,11 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
     if (reqImagePaths.has(cleanSrc)) continue;
     addRef(`需求条目 ${it.item_id}（${it.kind ?? 'item'}）`, it.path, it.sha256);
   }
-  const metaNotes = mat?.notes && typeof mat.notes === 'object' ? mat.notes : {};
   for (const f of reqFiles) {
     if (f.role !== 'image') continue;
     const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
     const relInsideFeat = f.path.startsWith(`${featRel}/`) ? f.path.slice(featRel.length + 1) : f.path;
     const cited = isImageCited(f.path, relInsideFeat);
-    const isUnused = Boolean(metaNotes[rawHex]?.unused);
-    if (isUnused && !cited) continue;
     addRef(cited ? `设计采用图（${f.source_id ?? 'image'}@v${f.version ?? 1}）` : `可查附图/参考图（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, rawHex);
   }
   for (const f of reqFiles) {
@@ -419,8 +438,6 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
       if (seen.has(fullPath)) continue;
       const rawHex = String(a?.sha256 ?? '').replace(/^sha256:/, '');
       const cited = isImageCited(fullPath, aRel);
-      const isUnused = Boolean(it?.unused || metaNotes[rawHex]?.unused);
-      if (isUnused && !cited) continue;
       addRef(cited ? `设计采用图（${it.id ?? 'image'}@v${it.version ?? 1}）` : `可查附图/参考图（${it.id ?? 'image'}@v${it.version ?? 1}）`, fullPath, rawHex);
     }
   }
@@ -441,7 +458,7 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
     addLine(`prob:${prob}`, `- 【来源缺口】${prob}`);
   }
   const docRefreshAbs = path.join(featureDir, 'AR', 'story-src', 'doc-refresh.md');
-  if (fs.existsSync(docRefreshAbs)) addRef('当前会议判断定稿（doc-refresh.md）', `${featRel}/AR/story-src/doc-refresh.md`);
+  if (fs.existsSync(docRefreshAbs)) addRef('当前会议判断与材料排除决定（doc-refresh.md）', `${featRel}/AR/story-src/doc-refresh.md`);
   const stPath = path.join(featureDir, 'AR', 'story-src', 'state.json'), st = readJsonOrNull(stPath), ansLines = [];
   const answers = st?.answers ?? [];
   const lastByFamily = new Map();
@@ -1067,11 +1084,6 @@ export function admitAndPublishBlueprint(projectRoot, blueprintId, { candidatePa
   let reconciliation = { bumped: [], skipped: [] };
   try {
     if (existingCanonSha && fileDigest(canonicalFull) !== existingCanonSha) throw new GateError('持锁后检测到 canonical 已被其他写入方改动，中止发布');
-    if (existingCanon && bumpRevision) {
-      const snap = path.join(featureDir, 'blueprint', '.backups', `component-blueprint.r${oldBp?.revision ?? 0}.yaml`);
-      fs.mkdirSync(path.dirname(snap), { recursive: true });
-      if (!fs.existsSync(snap)) fs.writeFileSync(snap, existingCanon);
-    }
     const tmp = path.join(path.dirname(canonicalFull), `.${path.basename(canonicalFull)}.${process.pid}.tmp`);
     fs.mkdirSync(path.dirname(canonicalFull), { recursive: true });
     fs.writeFileSync(tmp, Buffer.from(YAML.stringify(draft), 'utf-8'));

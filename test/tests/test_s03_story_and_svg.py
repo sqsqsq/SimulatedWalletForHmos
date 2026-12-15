@@ -261,7 +261,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(2, r_none.returncode)
         self.assertIn("--check-svg", r_none.stdout)
 
-        # 7) lite JSON 合同在同一流程里核：原生校验器审计扩展合同零不支持关键字；合法蓝图放行，坏 operation_outcomes 被点名
+        # 7) lite JSON 合同在同一流程里核：原生校验器审计扩展合同零不支持关键字；合法蓝图放行，坏 operation_outcomes 经正式 review --prepare 点名（check --outcomes 已退场）
         audit_js = (
             "import fs from 'node:fs';"
             "const { loadNative } = await import(process.argv[1]);"
@@ -270,18 +270,20 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "process.stdout.write(JSON.stringify(lite.auditSchemaSupport(schema)));"
         )
         self.assertEqual([], json.loads(_run_node(self.root, audit_js, ACCESS.resolve().as_uri(), str(self.root), str(KA_SCHEMA))))
-        c_oc, r_oc, raw_oc = _run_cli(self.root, "check", "--feature", fid, "--outcomes")
-        self.assertEqual((0, True, []), (c_oc, r_oc.get("ok"), r_oc.get("problems")), raw_oc)
         bp_bad = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
         bp_bad["contracts"] = [{"contract_id": "ctr-svg", "owner": "wallet-team", "needed_by": "plan", "operation_outcomes": [{
             "operation_id": "op-svg", "source_refs": ["doc/requirements/wallet-balance-refresh.md#REQ-WALLET-BALANCE-REFRESH"],
             "authority_ref": "decision:balance-refresh-policy",
             "outcomes": [{"kind": "done", "applicability": "applies"}]}]}]
         bp_bad["design_views"][0]["operation_outcomes"] = []
-        bp_file.write_text(yaml.safe_dump(bp_bad, allow_unicode=True, sort_keys=False), encoding="utf-8")
-        c_ob, r_ob, raw_ob = _run_cli(self.root, "check", "--feature", fid, "--outcomes")
+        cand_bad = feat / "blueprint" / "cand-bad-outcomes.yaml"
+        cand_bad.write_text(yaml.safe_dump(bp_bad, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        c_ob, r_ob, raw_ob = _run_cli(
+            self.root, "review", "--prepare", "--feature", fid, "--target", "blueprint",
+            "--candidate", str(cand_bad), "--provider", "offline-outcomes",
+        )
         self.assertEqual(1, c_ob, raw_ob)
-        joined = "\n".join(r_ob["problems"])
+        joined = r_ob.get("error", {}).get("observed", "") if isinstance(r_ob.get("error"), dict) else str(r_ob)
         self.assertIn("非法挂载位置", joined)
         self.assertIn("contracts[0].operation_outcomes", joined)
         self.assertIn("kind", joined)
@@ -311,13 +313,6 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         ux_docx_item = next(it for it in mat_v1["items"] if it["id"] == "local:ux_screens.docx")
         ux_img_rel = ux_docx_item["assets"][0]["path"]
         ux_orig_rel = ux_docx_item["source"]["path"]
-        # 经真实入口为实际采用的原型图写入带业务条件的说明，核作者侧可读而读者首审任务严禁展开图注
-        c_cap, r_cap, raw_cap = _run_cli(
-            self.root, "import", "--feature", fid,
-            "--caption-image", f"doc/features/{fid}/{shot_rel}",
-            "--caption", "单日消费门限 5/10/20/30 元、面额 20/50/100 元、勾选协议后立即生效",
-        )
-        self.assertEqual((0, True), (c_cap, r_cap.get("ok")), raw_cap)
 
         # prd.md 升版至 v2，但蓝图只采用 v1（v2 留库存）
         (inbox / "prd.md").write_text("# 日限额设置 v2\n\n未采用的新增修订（库存 v2）。\n", encoding="utf-8")
@@ -328,7 +323,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
 
-        # Write valid blueprint adopting ONLY v1 + shot.png + ux_screens image leaf (NOT ux_screens.docx text, NOT v2), plus gap with owner/unlock
+        # Write valid blueprint adopting ONLY v1 + shot.png + ux_screens image leaf (NOT ux_screens.docx text, NOT v2),
+        # attaching the UI business conditions to shot.png's blueprint provenance fact (NOT materials.json notes[sha]), plus gap with owner/unlock
         v1_scope_items = [
             {k: v for k, v in entry.items() if k != "authority"}
             for entry in design_fixture.fill_scope_items(
@@ -341,6 +337,9 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             items=v1_scope_items, support=[f"doc/features/{fid}/{shot_rel}", f"doc/features/{fid}/{ux_img_rel}"],
         )
         bp = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+        for fct in bp.get("discovery", {}).get("facts", []):
+            if str((fct.get("provenance") or {}).get("source_ref", "")).endswith(shot_rel):
+                fct["value"] = "单日消费门限 5/10/20/30 元、面额 20/50/100 元、勾选协议后立即生效"
         bp["story_details"] = [{"id": "cfg-1", "kind": "configuration", "title": "日限额开关", "body": "使用配置键 `wallet.limit.dailyEnabled`。", "evidence_refs": ["view:logical/node:wallet-balance"]}]
         bp.setdefault("decisions_and_gaps", {}).setdefault("gaps", []).append({
             "gap_id": "gap-settle-rule", "label": "外部限额对账口径", "owner": "leak-secret-owner",

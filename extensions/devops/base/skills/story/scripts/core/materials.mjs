@@ -765,7 +765,7 @@ function normalizeManifest(m, featureRoot = null) {
   if (!m || typeof m !== 'object' || m.schema !== 1 || !Array.isArray(m.items)) {
     return { schema: m?.schema ?? null, invalidSchema: true, items: null, sources: null, origins: null, materials: null, inbox: null, files: null, drafts: null };
   }
-  const sources = [], origins = [], files = [], byImgSha = new Map(), notes = m.notes ?? {};
+  const sources = [], origins = [], files = [], materials = [];
   for (const it of m.items) {
     const hist = [...(it.history ?? []), it], versions = [];
     for (const h of hist) {
@@ -784,7 +784,9 @@ function normalizeManifest(m, featureRoot = null) {
       const readablePaths = it.adopted?.draft ? [it.adopted.draft] : [...(it.evidence?.path ? [it.evidence.path] : []), ...(it.reading?.path ? [it.reading.path] : [])];
       const imageOnly = !it.reading?.path && !it.adopted?.draft && it.assets?.length === 1 && it.source?.path === it.assets[0]?.path;
       if (!imageOnly) origins.push({ path: it.source?.path ?? it.assets?.[0]?.path ?? '', kind: it.kind, class: it.class, source_id: it.id, version: it.version, sha256: it.source?.sha256 ?? it.sha256, readable_paths: readablePaths, image_paths: (it.assets ?? []).map(a => a.path) });
-      for (const a of it.assets ?? []) { if (!byImgSha.has(a.sha256)) byImgSha.set(a.sha256, new Set()); byImgSha.get(a.sha256).add(a.path); }
+      for (const a of it.assets ?? []) {
+        materials.push({ kind: 'image', source_id: it.id, version: it.version, sha256: a.sha256, paths: [a.path] });
+      }
     }
   }
   for (const [dp, d] of Object.entries(m.drafts ?? {})) {
@@ -792,8 +794,7 @@ function normalizeManifest(m, featureRoot = null) {
     const last = d.versions?.at(-1);
     if (last?.readable?.path) files.push({ path: dp, role: 'text', sha256: last.current_sha256, source_id: `draft:${dp}`, kind: 'draft', version: last.version, components: last.components ?? [], reference: { path: last.readable.path, sha256: last.readable.sha256 } });
   }
-  const materials = [...byImgSha.entries()].map(([sha256, pathsSet]) => ({ kind: 'image', sha256, paths: [...pathsSet].sort(), ...(notes[sha256] ?? {}) }));
-  return { schema: 1, digest: m.digest ?? null, items: m.items, notes, sources, origins, materials, inbox: featureRoot ? scanPendingInbox(featureRoot, m.items) : [], files, drafts: m.drafts ?? {} };
+  return { schema: 1, digest: m.digest ?? null, items: m.items, ...(m.notes ? { notes: m.notes } : {}), sources, origins, materials, inbox: featureRoot ? scanPendingInbox(featureRoot, m.items) : [], files, drafts: m.drafts ?? {} };
 }
 
 export function latestOf(ctx, cls) {
@@ -925,7 +926,6 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     }
   }
   const adoptedFileRels = new Set(reqFiles.map(f => (f?.path ? featRelOf(f.path) : '')).filter(Boolean));
-  const notes = manifest.notes ?? {};
   const draftVersions = Object.values(manifest.drafts ?? {}).flatMap(d => d?.versions ?? []);
   const draftForVersion = (sid, ver) => {
     const comp = `${sid}@${ver}`;
@@ -937,6 +937,56 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
   const docRefreshAbs = path.join(paths.featureRoot, 'AR', 'story-src', 'doc-refresh.md');
   const docRefreshRel = fs.existsSync(docRefreshAbs) ? `${paths.featureRel}/AR/story-src/doc-refresh.md` : null;
 
+  const bp = designRead?.blueprint ?? null;
+  const bpRefNotes = new Map();
+  const nodeNoteByRef = new Map();
+  const addRefNote = (rawRef, text) => {
+    const cleanRef = posix(String(rawRef ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    const t = String(text ?? '').trim();
+    if (!cleanRef || !t || t === '设计按这份材料理解系统约束' || bpRefNotes.has(cleanRef)) return;
+    bpRefNotes.set(cleanRef, t);
+  };
+  const views = Array.isArray(bp?.design_views) ? bp.design_views : Object.values(bp?.design_views ?? {});
+  for (const vw of views) {
+    for (const nd of vw?.nodes ?? []) {
+      const nText = String(nd?.summary || nd?.description || nd?.name || '').trim();
+      if (vw?.view_id && nd?.node_id && nText) nodeNoteByRef.set(`view:${vw.view_id}/node:${nd.node_id}`, nText);
+      addRefNote(nd?.provenance?.source_ref, nText);
+    }
+  }
+  const traceMap = new Map();
+  for (const tr of bp?.discovery?.requirement_traceability ?? []) {
+    if (tr?.item_id && Array.isArray(tr?.blueprint_refs)) traceMap.set(tr.item_id, tr.blueprint_refs);
+  }
+  for (const sc of bp?.discovery?.inputs?.current_scope_items ?? []) {
+    const traceNote = (traceMap.get(sc?.item_id) ?? []).map(ref => nodeNoteByRef.get(ref)).find(Boolean);
+    addRefNote(sc?.source_ref ?? sc?.provenance?.source_ref, sc?.summary || sc?.description || sc?.rationale || traceNote);
+  }
+  for (const fct of bp?.discovery?.facts ?? []) {
+    const val = typeof fct?.value === 'string' ? fct.value : (fct?.value?.summary || fct?.value?.rationale || '');
+    addRefNote(fct?.provenance?.source_ref, val);
+  }
+  const readingNoteFor = (readingRel, relPath) => {
+    const full = `${paths.featureRel}/${posix(relPath)}`;
+    const bpHit = bpRefNotes.get(full) || bpRefNotes.get(posix(relPath));
+    if (bpHit) return bpHit;
+    if (readingRel) {
+      const md = readText(path.join(paths.featureRoot, ...posix(readingRel).split('/')));
+      if (md) {
+        const base = path.posix.basename(relPath);
+        const lines = md.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i += 1) {
+          if (!lines[i].includes(base) && !lines[i].includes(posix(relPath))) continue;
+          const m = /!\[([^\]]*)\]/.exec(lines[i]);
+          if (m && m[1].trim() && m[1].trim() !== base) return m[1].trim();
+          const prev = lines.slice(Math.max(0, i - 1), i).find(l => l.trim() && !l.trim().startsWith('#'));
+          if (prev) return prev.trim();
+        }
+      }
+    }
+    return '';
+  };
+
   const adoptedMaterials = [];
   const inventoryMaterials = [];
   const adoptedPrototypes = [];
@@ -944,7 +994,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
   const meetings = [];
   const seenAdoptedProto = new Set();
   const seenAvailProto = new Set();
-  const protoEntry = (row, srcFlag, imageOnlyFlag) => {
+  const protoEntry = (row, srcFlag, imageOnlyFlag, readingRel = null) => {
     const rel = `${paths.featureRel}/${posix(row.path)}`;
     const abs = path.join(paths.featureRoot, ...posix(row.path).split('/'));
     const sha = fileDigest(abs) || row.sha256 || '';
@@ -954,7 +1004,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
       sha256: sha,
       owner: row.source_id || null,
       version: row.version ?? null,
-      caption: notes[sha]?.caption || '',
+      caption: readingNoteFor(readingRel, row.path),
       imageOnly: imageOnlyFlag,
       source: srcFlag,
     };
@@ -977,25 +1027,25 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
       const isOwnImage = !readingRel && Boolean(origRel && IMG_EXTS.has(path.posix.extname(origRel).toLowerCase()));
       if (isOwnImage) {
         const imgSha = srcSha;
-        if (notes[imgSha]?.unused) continue;
         const usedByBp = blueprintImagePaths.has(origRel) || adoptedUxKeys.has(vk);
         const usedByStory = storyImagePaths.has(origRel);
+        const pRel = `${paths.featureRel}/${origRel}`;
+        const protoKey = `${vk}:${pRel}`;
+        const cap = readingNoteFor(null, origRel);
         if (usedByBp || usedByStory) {
-          const pRel = `${paths.featureRel}/${origRel}`;
-          if (!seenAdoptedProto.has(pRel)) {
-            seenAdoptedProto.add(pRel);
+          if (!seenAdoptedProto.has(protoKey)) {
+            seenAdoptedProto.add(protoKey);
             adoptedPrototypes.push({
               path: pRel, relPath: origRel, sha256: imgSha, owner: s.source_id, version: v.version,
-              caption: notes[imgSha]?.caption || '', imageOnly: false, source: usedByBp ? 'blueprint' : 'story',
+              caption: cap, imageOnly: false, source: usedByBp ? 'blueprint' : 'story',
             });
           }
         } else {
-          const pRel = `${paths.featureRel}/${origRel}`;
-          if (!seenAvailProto.has(pRel)) {
-            seenAvailProto.add(pRel);
+          if (!seenAvailProto.has(protoKey)) {
+            seenAvailProto.add(protoKey);
             availablePrototypes.push({
               path: pRel, relPath: origRel, sha256: imgSha, owner: s.source_id, version: v.version,
-              caption: notes[imgSha]?.caption || '',
+              caption: cap,
             });
           }
         }
@@ -1039,20 +1089,20 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
       for (const aRow of assetRows) {
         if (aRow.source_id !== s.source_id || aRow.version !== v.version) continue;
         const aSha = (fileDigest(path.join(paths.featureRoot, ...posix(aRow.path).split('/'))) || aRow.sha256 || '');
-        if (notes[aSha]?.unused) continue;
         const pRel = `${paths.featureRel}/${posix(aRow.path)}`;
+        const protoKey = `${vk}:${pRel}`;
         const usedBp = blueprintImagePaths.has(aRow.path);
         const usedStory = storyImagePaths.has(aRow.path);
         if (usedBp || usedStory) {
-          if (!seenAdoptedProto.has(pRel)) {
-            seenAdoptedProto.add(pRel);
-            adoptedPrototypes.push(protoEntry(aRow, usedBp ? 'blueprint' : 'story', !isAdopted));
+          if (!seenAdoptedProto.has(protoKey)) {
+            seenAdoptedProto.add(protoKey);
+            adoptedPrototypes.push(protoEntry(aRow, usedBp ? 'blueprint' : 'story', !isAdopted, readingRel));
           }
-        } else if (!seenAvailProto.has(pRel)) {
-          seenAvailProto.add(pRel);
+        } else if (!seenAvailProto.has(protoKey)) {
+          seenAvailProto.add(protoKey);
           availablePrototypes.push({
             path: pRel, relPath: posix(aRow.path), sha256: aSha, owner: s.source_id, version: v.version,
-            caption: notes[aSha]?.caption || '',
+            caption: readingNoteFor(readingRel, aRow.path),
           });
         }
       }
@@ -1062,17 +1112,19 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
   for (const f of reqFiles) {
     if (f?.role !== 'image' || !f?.path) continue;
     const relPath = featRelOf(f.path), fullRel = `${paths.featureRel}/${relPath}`;
-    if (seenAdoptedProto.has(fullRel)) continue;
+    const vk = `${f.source_id ?? ''}@${f.version ?? ''}`;
+    const protoKey = `${vk}:${fullRel}`;
+    if (seenAdoptedProto.has(protoKey) || [...seenAdoptedProto].some(k => k.endsWith(`:${fullRel}`))) continue;
     const sha = fileDigest(path.join(paths.root, ...posix(f.path).split('/'))) || String(f.sha256 ?? '').replace(/^sha256:/, '');
-    if (notes[sha]?.unused) continue;
-    seenAdoptedProto.add(fullRel);
+    seenAdoptedProto.add(protoKey);
     const parentAdopted = Boolean(f.source_id && f.version != null && adoptedDocKeys.has(`${f.source_id}@${f.version}`));
     adoptedPrototypes.push({
       path: fullRel, relPath, sha256: sha, owner: f.source_id ?? null, version: f.version ?? null,
-      caption: notes[sha]?.caption || '', imageOnly: !parentAdopted, source: 'blueprint',
+      caption: readingNoteFor(null, relPath), imageOnly: !parentAdopted, source: 'blueprint',
     });
   }
-  const filteredAvailable = availablePrototypes.filter(a => !seenAdoptedProto.has(a.path));
+  const adoptedPathSet = new Set(adoptedPrototypes.map(a => a.path));
+  const filteredAvailable = availablePrototypes.filter(a => !adoptedPathSet.has(a.path));
   return {
     adoptedMaterials,
     inventoryMaterials,

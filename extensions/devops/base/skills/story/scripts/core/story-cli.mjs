@@ -9,12 +9,12 @@ import {
   resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
-  applyMeetingCorrections, captionImage, designSource, fillScopeItems, importSources, markImageUnused, markImageUsed, MaterialError,
+  applyMeetingCorrections, captionImage, designSource, importSources, markImageUnused, markImageUsed, MaterialError,
   materializeScope, previewSource, retireSource,
 } from './materials.mjs';
 import {
   admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError, loadDeliveryOptions,
-  prepareDeliveryGate, prepareMaterialGate, prepareQuestioning, receiveQuestioning, validateOperationOutcomes,
+  prepareDeliveryGate, prepareMaterialGate, prepareQuestioning, receiveQuestioning,
 } from './gates.mjs';
 import {
   checkStoryReview, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
@@ -71,7 +71,7 @@ const HELP_BY_CMD = {
   import: '用法: story-cli import --feature <编号> [--scope <json>] [--meeting-corrections [--meeting <路径>]] [--retire <key>] [--caption-image <p>] [--preview <p>] [--json]',
   decide: '用法: story-cli decide --feature <编号> --input <json> [--project-root <根>] [--json]\n核验问号与基线摘要后原子写入 state.json。',
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]\n初始化或幂等同步十章 AR/story.md、正式图 .mmd 源、附录机器区与全篇编号。',
-  check: '用法: story-cli check --feature <编号> [--draft|--deliver|--outcomes] [--project-root <根>] [--json]',
+  check: '用法: story-cli check --feature <编号> [--draft|--deliver] [--project-root <根>] [--json]',
   view: '用法: story-cli view --feature <编号> [--status|--mode mermaid|svg|prepare|toggle] [--id <fid>] [--project-root <根>] [--json]',
   review: [
     '用法: story-cli review --feature <编号> [--target blueprint|story] (--prepare|--receive|--check|--admit|--feedback <j>)',
@@ -255,7 +255,6 @@ async function main() {
       if (values.get('--retire')) { emit(retireSource(projectRoot, feature, values.get('--retire')), jsonMode); return 0; }
       if (values.get('--scope')) {
         const wanted = readJsonArg(values.get('--scope'), projectRoot);
-        if (flags.has('--fill-only')) { emit({ ok: true, items: fillScopeItems(paths.featureRoot, projectRoot, wanted).map(f => f.entry) }, jsonMode); return 0; }
         emit(materializeScope(projectRoot, feature, wanted, { blueprintId: values.get('--blueprint') || feature, componentId: values.get('--component') || null }), jsonMode);
         return 0;
       }
@@ -293,12 +292,6 @@ async function main() {
       });
     }
     if (cmd === 'check') {
-      if (flags.has('--outcomes')) {
-        const read = readBlueprint(projectRoot, values.get('--blueprint') || feature, 'draft', feature);
-        if (read.status !== 'ok') throw new GateError(`蓝图 ${feature} 不可读（${read.status}）`);
-        const problems = validateOperationOutcomes(projectRoot, read.blueprint);
-        emit({ ok: problems.length === 0, feature, problems }, true); return problems.length ? 1 : 0;
-      }
       if (flags.has('--deliver') && !flags.has('--draft')) {
         const res = checkDeliverV1(projectRoot, feature);
         const svgActive = svgFigureIds(paths.featureRoot).length > 0;
