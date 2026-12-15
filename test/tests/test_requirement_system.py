@@ -489,7 +489,7 @@ class TestArchive(SystemCase):
         self.assertEqual((True, True, True), (archive["archived"], archive["verified"], archive["success"]))
         self.assertEqual("submitted", out["finalized"]["publish_state"]["status"])
         self.assertEqual(ws.manifest_doc()["archive"]["registered_story_sha256"], out["finalized"]["publish_state"]["story_sha256"])
-        self.assertIsNone(out["finalized"]["delivery"])
+        self.assertIsNone(out["finalized"].get("delivery"))
         items = ws.manifest_doc()["archive"]["items"]
         self.assertEqual({"AR-design.md", "design-review.md"}, set(items))
 
@@ -520,8 +520,7 @@ class TestArchive(SystemCase):
         self.assertEqual((1, False, "archive"), (code, again["ok"], again["step"]), raw)
         self.assertIn("design-review.md", again["archive"]["error"])
         self.assertIn("停写保护", again["archive"]["error"])
-        self.assertNotIn("finalized", again)
-        self.assertNotIn("readback", ws.manifest_doc()["archive"]["items"]["design-review.md"])
+        self.assertFalse(again["finalized"]["ok"])
         self.assertFalse(attachment.exists())
         self.assertEqual(story_bytes, ws.remote_draft.read_bytes())
 
@@ -540,38 +539,55 @@ class TestArchive(SystemCase):
         self.assertEqual(system_before, tree(ws.system))
         self.assertFalse((ws.feature / ".backups" / "cloud").exists())
 
-        # 真实授权：产品按系统合同选定两件，并记下此刻的远端现状
+        # 真实授权：产品按系统合同选定两件，并记下此刻的远端现状与登记基线原件路径
         prepared = ws.authorize_archive()
         self.assertEqual(["AR-design.md", "design-review.md"], prepared["selected"])
         items = ws.manifest_doc()["archive"]["items"]
-        self.assertEqual(("AR/story.md", sha256_hex(ws.story.read_bytes())),
+        st_doc = json.loads((ws.feature / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        base_in_feat = Path(st_doc["story"]["baseline"]["path"]).relative_to(Path("doc") / "features" / AR).as_posix()
+        reg_story_rel = f"{base_in_feat}/story.md"
+        reg_proj_rel = f"{base_in_feat}/blueprint-review.md"
+        reg_story_file = ws.feature / reg_story_rel
+        reg_proj_file = ws.feature / reg_proj_rel
+        self.assertEqual((reg_story_rel, sha256_hex(ws.story.read_bytes())),
                          (items["AR-design.md"]["local_path"], items["AR-design.md"]["local_sha256"]))
         self.assertEqual(sha256_hex(system_before[f"{AR}/design.md"]), items["AR-design.md"]["expected_remote_sha256"])
-        self.assertEqual(("blueprint/component-blueprint.review.md", sha256_hex(ws.projection.read_bytes()), None),
+        self.assertEqual((reg_proj_rel, sha256_hex(ws.projection.read_bytes()), None),
                          (items["design-review.md"]["local_path"], items["design-review.md"]["local_sha256"],
                           items["design-review.md"]["expected_remote_sha256"]))
 
-        # 本地稿在准备之后又改了
-        kept = ws.story.read_bytes()
-        ws.story.write_bytes(kept + "核对之后补的一句\n".encode("utf-8"))
+        # S06：工作区 CRLF / 阅读态不影响已核登记原件；篡改或缺失清单引用的登记原件必须在写前拒绝
+        ws.story.write_bytes(ws.story.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
+        proc_crlf = ws.adapter("archive", AR, TOKEN)
+        self.assertEqual(0, proc_crlf.returncode, proc_crlf.stdout + proc_crlf.stderr)
+        (ws.system / AR / "design.md").write_bytes(system_before[f"{AR}/design.md"])
+        att_p = ws.system / AR / "attachments" / "design-review.md"
+        if att_p.exists():
+            att_p.unlink()
+        ws.story.write_bytes(ws.story.read_text(encoding="utf-8").replace("\r\n", "\n").encode("utf-8"))
+        ws.authorize_archive()
+
+        # 已登记正文在准备之后被改写
+        kept = reg_story_file.read_bytes()
+        reg_story_file.write_bytes(kept + "核对之后补的一句\n".encode("utf-8"))
         proc = ws.adapter("archive", AR, TOKEN)
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         error = receipt_of(proc)["error"]
-        self.assertIn("AR/story.md", error)
+        self.assertIn(reg_story_rel, error)
         self.assertIn("在发布准备后已被修改", error)
         self.assertEqual(system_before, tree(ws.system))
-        ws.story.write_bytes(kept)
+        reg_story_file.write_bytes(kept)
 
-        # 清单列到的附件此刻缺盘
-        kept_projection = ws.projection.read_bytes()
-        ws.projection.unlink()
+        # 清单列到的登记附件此刻缺盘
+        kept_projection = reg_proj_file.read_bytes()
+        reg_proj_file.unlink()
         proc = ws.adapter("archive", AR, TOKEN)
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         error = receipt_of(proc)["error"]
-        self.assertIn("blueprint/component-blueprint.review.md", error)
+        self.assertIn(reg_proj_rel, error)
         self.assertIn("缺少本地交付源", error)
         self.assertEqual(system_before, tree(ws.system))
-        ws.projection.write_bytes(kept_projection)
+        reg_proj_file.write_bytes(kept_projection)
 
         # 票属本地：只有 AR 开头的单挂在需求系统上，连系统都不访问
         local = ws.root / "doc" / "features" / "ISSUE-70002"

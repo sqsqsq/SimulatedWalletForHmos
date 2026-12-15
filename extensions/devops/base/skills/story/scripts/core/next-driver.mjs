@@ -14,6 +14,7 @@ import {
   readFeature, resolveFeatureArtifact, verifyReusedScope,
 } from '../../../../hooks/shared/framework-access.mjs';
 import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, storyReceiveCommand, summarizeAuthoringInputs } from './review.mjs';
+import { derivePublishState } from './publish.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'templates', 'inbox-readme.md');
@@ -430,6 +431,22 @@ function deriveOpenUpdateState(paths, state, matData, evidence) {
     round.pending.push('存在撤回冲突（restore_conflicts），先核对开轮原貌并完成 update --action restore');
     return { stage: 'update', outcome: 'action', next: 'update --restore', update_round: round, evidence };
   }
+  const pq = state?.pending_question;
+  if (pq?.id && pq?.stage === 'update' && pq?.kind === 'base_confirmation' && (!pq.round_id || pq.round_id === rid)) {
+    return {
+      stage: 'update',
+      outcome: 'wait',
+      kind: 'human_question',
+      question: pq.id,
+      basis: pq.basis,
+      ...(pq.question ? { prompt: pq.question } : {}),
+      ...(Array.isArray(pq.candidates) ? { candidates: pq.candidates } : {}),
+      ...(Array.isArray(pq.options) ? { options: pq.options } : {}),
+      next: 'decide',
+      update_round: round,
+      evidence,
+    };
+  }
   if (!rec) {
     round.pending.push(`开轮记录 ${recordRel} 不可读（${recRead.error || '文件缺失'}）`);
     return { stage: 'update', outcome: 'action', next: 'update --status', update_round: round, evidence };
@@ -730,7 +747,14 @@ function inspectS6Delivery(paths, state, curStorySha = null) {
     ['AR/story.md', paths.storyPath],
     ['AR/story-src/publish.json', paths.publishPath],
   ].filter(([, abs]) => fs.existsSync(abs)).map(([rel]) => rel);
-  const pubState = state?.publish_state ?? null;
+  let pubState = null;
+  try {
+    if (state?.story || fs.existsSync(paths.publishPath) || state?.publish_state) {
+      pubState = derivePublishState(paths, state);
+    }
+  } catch (e) {
+    pubState = { status: 'error', error: e.message, receipt: `${paths.featureRel}/AR/story-src/publish.json` };
+  }
   const bpId = state?.blueprint?.blueprint_id || paths.feature;
   const prog = cuProgression(paths.root, bpId);
   if (prog.status !== 'ok') {
@@ -987,12 +1011,21 @@ function evaluateStatus(paths, state, opts = {}) {
     : (d.outcome === 'action' || d.outcome === 'wait' || d.outcome === 'blocked')
       ? true
       : null;
+  let livePubState = d.publish_state ?? null;
+  if (!livePubState && state && (state.story || fs.existsSync(paths.publishPath) || state.publish_state)) {
+    try {
+      livePubState = derivePublishState(paths, state);
+    } catch (e) {
+      livePubState = { status: 'error', error: e.message, receipt: `${paths.featureRel}/AR/story-src/publish.json` };
+    }
+  }
   const summary = {
     ok: true, feature: paths.feature, source: paths.source, stage: d.stage, outcome: d.outcome, work_remaining: workRemaining, next: d.next, evidence: d.evidence,
     ...(d.kind === 'human_question' ? {
       kind: 'human_question', question: d.question, basis: d.basis,
       ...(d.prompt ? { prompt: d.prompt } : {}),
       ...(d.conflicts ? { conflicts: d.conflicts } : {}),
+      ...(d.candidates ? { candidates: d.candidates } : {}),
       ...(d.options ? { options: d.options } : {}),
     } : {}),
     ...(d.update_round ? { update_round: d.update_round } : {}),
@@ -1015,7 +1048,7 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.next_public_command ? { next_public_command: d.next_public_command } : {}),
     ...(d.openable_artifacts ? { openable_artifacts: d.openable_artifacts } : {}),
     ...(d.blocked_cus ? { blocked_cus: d.blocked_cus } : {}),
-    ...(d.publish_state || state?.publish_state ? { publish_state: d.publish_state ?? state.publish_state } : {}),
+    ...(livePubState ? { publish_state: livePubState } : {}),
   };
   return { derived: d, summary };
 }
@@ -1053,11 +1086,14 @@ function buildTaskCard(paths, s, bpCache = null) {
   }
   if (s.stage === 'S5' && s.outcome === 'wait') {
     const isRestore = s.question === 'restore-overwrite';
+    const guidance = isRestore
+      ? '核指定正文前像、最近实际改变正文的操作和远端现状。恢复后只签被恢复的正文，未动的附件沿各自当前回执。'
+      : '按本单已获准的实际选件交付。逐件核当前原件和读回，报告已收、缺项及其影响。发生外改时仅询问该件当次覆盖。';
     const actionLabel = isRestore ? '远端恢复覆盖确认' : '远端归档覆盖确认';
     const nextFollow = isRestore ? 'publish --restore' : 'publish --archive';
     const itemList = (s.conflicts ?? []).map(c => c?.name).filter(Boolean).join('、') || '远端已有版本或审稿改动';
     const promptOne = String(s.prompt ?? '').replace(/\s+/g, ' ').trim();
-    return renderCard(`S5，等待用户确认 ${id} 的${actionLabel}（${s.question}：overwrite / abort）。`,
+    return renderCard(`S5，等待用户确认 ${id} 的${actionLabel}（${s.question}：overwrite / abort）。${guidance}`,
       [`${paths.stateRel} 待答问题（question=${s.question}，basis=${s.basis}，冲突项：${itemList}）`,
         ...(promptOne ? [`问题原文：${promptOne.slice(0, 240)}`] : [])],
       [`按用户真实答复将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"overwrite|abort","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide；选 overwrite 后再跑 \`${nextFollow}\`。`],
@@ -1189,14 +1225,20 @@ function buildTaskCard(paths, s, bpCache = null) {
               : s.next === 'update --status' ? `${cli} update --feature ${id} --action status`
                 : `${cli} update --feature ${id} --action inputs`;
     const r = s.update_round;
+    const updateGuidance = '先从本轮原件证明同件共同底稿，再比较本地稿和人稿。底稿缺证时保住两稿与未决位置。受影响的工程工作交当前原生持有者继续。';
     const goal = r
-      ? (s.next === 'update --restore' ? `update（${r.id}），存在恢复冲突，核对本地与开轮原貌后完成 restore。`
-        : s.next === 'update --close' ? `update（${r.id}），前置合并、不变项表与复核均已就绪，可执行收口（update --action close）。`
-          : `update（${r.id}，终点=${r.requested_result || '待定'}），先查明并处置未完项后再收口（禁止直接 close）。`)
-      : `update，按阶段状态推进 ${id} 的更新接续（${s.next}）。`;
+      ? (s.outcome === 'wait' && s.question?.startsWith('update-base')
+        ? `update（${r.id}），等待确认同件共同底稿 B（${s.question}：confirm_base / no_confirmable_base）。${updateGuidance}`
+        : s.next === 'update --restore' ? `update（${r.id}），存在恢复冲突，核对本地与开轮原貌后完成 restore。`
+          : s.next === 'update --close' ? `update（${r.id}），前置合并、不变项表与复核均已就绪，可执行收口（update --action close）。`
+            : `update（${r.id}，终点=${r.requested_result || '待定'}），先查明并处置未完项后再收口（禁止直接 close）。`)
+      : `update，${updateGuidance}（按阶段状态推进 ${id}：${s.next}）。`;
     const inputs = r
       ? [`${paths.extensionDir}/devops/base/skills/story/phases/update.md（三方合并、不变项表与收口条件）`,
         `${r.record}（本轮记录与 comparison_bases）`, `${r.before}/（开轮只读原貌与共同底稿）`,
+        ...(s.outcome === 'wait' && s.question?.startsWith('update-base')
+          ? [`待确认底稿问答：question=${s.question}，basis=${s.basis}${Array.isArray(s.candidates) ? `，候选 ${s.candidates.length} 项` : ''}`]
+          : []),
         ...(r.notes ? [`${r.notes}（本轮合并笔记）`] : [`${paths.featureRel}/AR/story-src/updates/${r.id}/update-notes.md（待建合并笔记）`])]
       : [`${paths.extensionDir}/devops/base/skills/story/phases/update.md`, paths.stateRel, ...s.evidence.slice(0, 3)];
     const outputs = r?.pending?.length

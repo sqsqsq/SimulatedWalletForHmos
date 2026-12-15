@@ -78,21 +78,76 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
   const curBasis = id.startsWith('materials') ? computeMaterialBasis(featureDir)
     : id.startsWith('update-materials') ? (st.update?.inputs_basis ?? st.pending_question?.basis)
       : st.pending_question?.basis;
-  const dup = st.answers.find(a => a.id === id && a.basis === basis && a.choice === choice && a.reply === reply);
-  if (dup && (!id.startsWith('materials') || (curBasis && basis === curBasis))) {
+  const pq = st.pending_question;
+  const isBaseConfirm = Boolean((pq?.kind === 'base_confirmation' && pq?.id === id) || id.startsWith('update-base'));
+  const dup = st.answers.find(a => a.id === id && a.basis === basis && a.choice === choice && a.reply === reply
+    && (!isBaseConfirm || ((payload?.candidate_ref ?? null) === (a.candidate_ref ?? null))));
+  if (dup && (!id.startsWith('materials') || (curBasis && basis === curBasis)) && !isBaseConfirm) {
     return { ok: true, idempotent: true, answer: dup, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}) };
   }
   if (!curBasis || basis !== curBasis) throw new GateError(`问答基线不匹配（传入 ${basis}，当前 ${curBasis ?? '无'}）`);
-  const pq = st.pending_question;
   if (!pq || pq.id !== id || pq.basis !== basis) throw new GateError(`问答未签发或已失效：传入 id=${id}（当前待答：${pq?.id ?? '无'}）`);
   const allowed = pq.options?.length ? pq.options : options;
   const okChoice = pq.options?.length ? allowed.some(o => (o.key ?? o) === choice) : (allowed.some(o => o.key === choice) || optionKeys.has(choice));
   if (allowed.length && !okChoice) throw new GateError(`非法选择「${choice}」`);
-  const record = { id, basis, ...(pq.stage ? { stage: pq.stage } : {}), question: pq.question ?? id, options: allowed.map(o => o.key ?? o), choice, reply, received_at: nowIso() };
+  let baseExtra = {};
+  if (isBaseConfirm) {
+    if (!pq.round_id || st.update?.open?.id !== pq.round_id) {
+      throw new GateError(`底稿补证问答 ${id} 仅在所属更新轮次 ${pq.round_id ?? '无'} 开启期间有效（当前：${st.update?.open?.id ?? '无'}）`);
+    }
+    const pRound = payload?.round_id ? String(payload.round_id).trim() : null;
+    if (pRound && pRound !== pq.round_id) throw new GateError(`更新轮次不匹配（传入 ${pRound}，当前 ${pq.round_id}）`);
+    const pTarget = payload?.target && typeof payload.target === 'object' ? payload.target : {};
+    const chkItem = pTarget.system_item ?? payload?.system_item;
+    const chkInput = pTarget.input_path ?? payload?.input_path;
+    const chkSha = pTarget.input_sha256 ?? payload?.input_sha256;
+    if (chkItem !== undefined && String(chkItem ?? '') !== String(pq.target?.system_item ?? '')) {
+      throw new GateError(`底稿补证评审件标识不匹配（传入 ${chkItem}，待答 ${pq.target?.system_item ?? '无'}）`);
+    }
+    if (chkInput !== undefined && String(chkInput ?? '') !== String(pq.target?.input_path ?? '')) {
+      throw new GateError(`底稿补证输入路径不匹配（传入 ${chkInput}，待答 ${pq.target?.input_path ?? '无'}）`);
+    }
+    if (chkSha !== undefined && String(chkSha ?? '').toLowerCase() !== String(pq.target?.input_sha256 ?? '').toLowerCase()) {
+      throw new GateError(`底稿补证人稿摘要与当前 H 不匹配（传入 ${chkSha}，当前 ${pq.target?.input_sha256 ?? '无'}）`);
+    }
+    if (choice === 'confirm_base') {
+      const wantRef = String(payload?.candidate_ref ?? '').trim();
+      const wantPath = payload?.base_path ? String(payload.base_path).trim().replace(/\\/g, '/') : '';
+      const wantSha = payload?.base_sha256 ? String(payload.base_sha256).trim().toLowerCase() : '';
+      const cands = Array.isArray(pq.candidates) ? pq.candidates : [];
+      const matches = cands.filter((c) => {
+        if (wantRef && c.ref !== wantRef) return false;
+        if (wantPath && c.base_path !== wantPath) return false;
+        if (wantSha && String(c.base_sha256).toLowerCase() !== wantSha) return false;
+        return Boolean(wantRef || wantPath || wantSha);
+      });
+      if (matches.length !== 1) {
+        throw new GateError(`confirm_base 必须且仅能指向当前问题列出的一条确切候选引用（candidate_ref/base_path/base_sha256；匹配 ${matches.length} 条）`);
+      }
+      const picked = matches[0];
+      baseExtra = {
+        kind: pq.kind,
+        round_id: pq.round_id,
+        target: pq.target,
+        candidate_ref: picked.ref,
+        base_path: picked.base_path,
+        base_sha256: picked.base_sha256,
+        provenance: picked.provenance,
+        ...(picked.receipt_ref ? { receipt_ref: picked.receipt_ref } : {}),
+      };
+    } else {
+      baseExtra = {
+        kind: pq.kind,
+        round_id: pq.round_id,
+        target: pq.target,
+      };
+    }
+  }
+  const record = { id, basis, ...(pq.stage ? { stage: pq.stage } : {}), ...baseExtra, question: pq.question ?? id, options: allowed.map(o => o.key ?? o), choice, reply, received_at: nowIso() };
   st.answers.push(record);
   const optObj = options.find(o => o.key === choice);
   if (id.startsWith('materials')) st.gate = optObj?.request ? { id, basis, decision: choice, pending_supplement: true } : { id, basis, decision: choice };
-  if (pq.stage === 'update' || id.startsWith('update-materials')) {
+  if ((pq.stage === 'update' && !isBaseConfirm) || id.startsWith('update-materials')) {
     st.update = {
       ...(st.update ?? {}),
       stage: 'inputs',

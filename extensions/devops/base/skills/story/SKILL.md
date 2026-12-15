@@ -15,9 +15,9 @@ description: /story 需求流程主入口——init 取单、导入并确认材�
 | 命令 | 用途与入口 |
 |---|---|
 | `/story init <编号>` | `story-cli next --feature <编号>`；`AR` 单按「需求系统 Token」取单，非 `AR` 走本地（无归档） |
-| `/story archive <AR>` | 核交付门后用 `story-cli publish --feature <AR> --archive` 上传正文与必交/请求的设计参考并逐件读回 |
-| `/story restore <AR>` | `story-cli publish --feature <AR> --restore` 回退最近一次归档覆盖（只动远端正文，保人改冲突检查） |
-| `/story update <编号>` | `story-cli update --feature <编号> --prepare\|--close\|--restore`，见 [phases/update.md](phases/update.md) |
+| `/story archive <AR>` | 按本单已获准的实际选件交付。逐件核当前原件和读回，报告已收、缺项及其影响。发生外改时仅询问该件当次覆盖。(`story-cli publish --feature <AR> --archive`) |
+| `/story restore <AR>` | 核指定正文前像、最近实际改变正文的操作和远端现状。恢复后只签被恢复的正文，未动的附件沿各自当前回执。(`story-cli publish --feature <AR> --restore [--archive-id <id>]`) |
+| `/story update <编号>` | 先从本轮原件证明同件共同底稿，再比较本地稿和人稿。底稿缺证时保住两稿与未决位置。受影响的工程工作交当前原生持有者继续。(`story-cli update --feature <编号> --action inputs\|prepare\|close\|restore`, 见 [phases/update.md](phases/update.md)) |
 | `/story adapt` | 转读 [../story-adaptation/SKILL.md](../story-adaptation/SKILL.md) 完成当前仓安装核验、知识适配与游标登记 |
 | `/story stats` | 转读 [../story-stats/SKILL.md](../story-stats/SKILL.md) 输出本仓使用统计（只读） |
 | `/story feedback [说明]` | 存在 `<ext>/devops/adapters/skills/feedback/SKILL.md` 时按其办理；否则直复「当前环境未配置问题反馈服务」 |

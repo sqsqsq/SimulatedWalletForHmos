@@ -366,7 +366,7 @@ async function main() {
     const storyJs = path.resolve(paths.root, ...paths.extensionDir.split('/'), 'devops', 'adapters', 'scripts', 'story.js');
     if (cmd === 'publish') {
       if (flags.has('--register')) {
-        const reg = registerStory(projectRoot, feature);
+        const reg = registerStory(projectRoot, feature, { withDesignReference: flags.has('--with-design-reference') });
         if (reg.ok) {
           const u = afterCommand(projectRoot, feature, 'story');
           if (!u.ok) reg.usage_errors = u.errors;
@@ -381,12 +381,21 @@ async function main() {
           return prep.publishable ? 0 : 1;
         }
         const tok = fetchAdapterToken(paths, values.get('--token')), arch = runStep(process.execPath, [storyJs, 'archive', feature, tok, '--project-root', projectRoot], projectRoot);
-        if (arch.status !== 0 || !arch.data?.success || !arch.data?.verified) {
-          emit({ ok: false, feature, step: 'archive', publish: prep, archive: arch.data ?? (arch.stderr || arch.stdout).trim() }, jsonMode);
+        let finalized = null, finalizeErr = null;
+        try { finalized = finalizeArchive(projectRoot, feature); } catch (e) { finalizeErr = e.message; }
+        if (arch.status !== 0 || !arch.data?.success || !arch.data?.verified || finalizeErr || !finalized?.ok) {
+          emit({
+            ok: false,
+            feature,
+            step: 'archive',
+            publish: prep,
+            archive: arch.data ?? (arch.stderr || arch.stdout).trim(),
+            ...(finalized ? { finalized } : {}),
+            ...(finalizeErr ? { finalize_error: finalizeErr } : {}),
+          }, jsonMode);
           return arch.status || 1;
         }
-        const done = finalizeArchive(projectRoot, feature);
-        emit({ ok: true, feature, publish: prep, archive: arch.data, finalized: done }, jsonMode);
+        emit({ ok: true, feature, publish: prep, archive: arch.data, finalized }, jsonMode);
         return 0;
       }
       if (flags.has('--restore')) {
@@ -396,12 +405,21 @@ async function main() {
           return prep.restorable ? 0 : 1;
         }
         const tok = fetchAdapterToken(paths, values.get('--token')), rest = runStep(process.execPath, [storyJs, 'restore', feature, tok, '--project-root', projectRoot], projectRoot);
-        if (rest.status !== 0 || !rest.data?.success || !rest.data?.verified) {
-          emit({ ok: false, feature, step: 'restore', prepare: prep, restore: rest.data ?? (rest.stderr || rest.stdout).trim() }, jsonMode);
+        let finalized = null, finalizeErr = null;
+        try { finalized = finalizeRestore(projectRoot, feature); } catch (e) { finalizeErr = e.message; }
+        if (rest.status !== 0 || !rest.data?.success || !rest.data?.verified || finalizeErr || !finalized?.ok) {
+          emit({
+            ok: false,
+            feature,
+            step: 'restore',
+            prepare: prep,
+            restore: rest.data ?? (rest.stderr || rest.stdout).trim(),
+            ...(finalized ? { finalized } : {}),
+            ...(finalizeErr ? { finalize_error: finalizeErr } : {}),
+          }, jsonMode);
           return rest.status || 1;
         }
-        const done = finalizeRestore(projectRoot, feature);
-        emit({ ok: true, feature, prepare: prep, restore: rest.data, finalized: done }, jsonMode);
+        emit({ ok: true, feature, prepare: prep, restore: rest.data, finalized }, jsonMode);
         return 0;
       }
     }

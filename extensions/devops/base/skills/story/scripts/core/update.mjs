@@ -8,11 +8,11 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkDeliverV1 } from './publish.mjs';
 import {
-  checkFeedback, currentDisposition, feedbackRelated, phaseEvidence, readBlueprint,
+  checkFeedback, currentDisposition, cuProgression, feedbackRelated, phaseEvidence, readBlueprint,
 } from '../../../../hooks/shared/framework-access.mjs';
 import {
   atomicWriteJson, canonicalJson, driveNext, loadStateForFeature,
-  materialGateState, resolveProjectPaths, sha256Hex, unchangedRows,
+  materialGateState, resolveProjectPaths, selectCuAction, sha256Hex, unchangedRows,
 } from './next-driver.mjs';
 import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent } from './review.mjs';
 import { readJsonStrict, nowIso, posix } from './gates.mjs';
@@ -314,107 +314,407 @@ function collectReviewInputs(paths) {
 const revIdKey = e => JSON.stringify(e.system_item ? ['s', e.system_item, e.sha256 ?? e.status, e.review_credential ?? ''] : e.path ? ['l', e.path, e.sha256 ?? ''] : ['b', e.batch, e.status]);
 const labelReview = rows => rows.map(e => ({ ...e, state: ({ fetched: '已取得', same: '已取得', failed: '失败', absent: '系统上没有', missing: '缺原件', unreadable: '摘要或身份不符', local: '未读' })[e.status] ?? '未读' }));
 
-function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote, incomingPath = null, { allowPublishedAnswer = false } = {}) {
-  const rawSha = normSha64(wantSha), normWant = String(wantPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+const S06_UPDATE_GUIDANCE = '先从本轮原件证明同件共同底稿，再比较本地稿和人稿。底稿缺证时保住两稿与未决位置。受影响的工程工作交当前原生持有者继续。';
+
+function isDisallowedBaseRel(rel, incomingPath = null) {
+  const norm = String(rel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const normIncoming = String(incomingPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-  const isDisallowed = rel => !rel || Object.values(PUBLISHED_LOCAL).includes(rel) || (normIncoming && rel === normIncoming) || rel.startsWith('inbox/') || rel.startsWith('.backups/local/');
-  if (normWant && isDisallowed(normWant)) return null;
-  if (!rawSha && !normWant && !(item in PUBLISHED_LOCAL)) return null;
-  const fr = paths.featureRoot, cand = [];
+  return !norm
+    || Object.values(PUBLISHED_LOCAL).includes(norm)
+    || (normIncoming && norm === normIncoming)
+    || norm.startsWith('inbox/')
+    || norm.startsWith('.backups/local/')
+    || norm.startsWith('.backups/published/')
+    || norm.startsWith('.backups/versions/');
+}
+
+function listOrderedPublishRecs(paths) {
+  const recs = [];
+  const seen = new Set();
   const pub = fs.existsSync(paths.publishPath) ? readJsonStrict(paths.publishPath, paths.publishRel) : null;
-  if (pub?.archive?.items) {
-    const info = pub.archive.items[item];
-    if (info?.published?.path && info.published.sha256) cand.push([path.join(fr, ...info.published.path.split('/')), `已核发布副本（${info.published.path}）`, normSha64(info.published.sha256)]);
-    if ((rawSha || normWant) && info?.before?.path && info.before.sha256) cand.push([path.join(fr, ...info.before.path.split('/')), `覆盖前远端备份（${info.before.path}）`, normSha64(info.before.sha256)]);
+  if (pub?.archive?.id) {
+    recs.push({ rec: pub, receiptRel: paths.publishRel, isCurrent: true });
+    seen.add(pub.archive.id);
   }
-  const seenBases = new Set();
-  for (const b of [...(st.story_baselines ?? []), ...(st.story?.baseline ? [st.story.baseline] : [])].reverse()) {
-    if (!b?.path || seenBases.has(b.path)) continue;
-    seenBases.add(b.path);
-    if (item === 'AR-design.md') {
-      const f = path.join(paths.root, ...b.path.split('/'), 'story.md');
-      if (fs.existsSync(f)) cand.push([f, `已登记基线（${b.path}）`, b.story_sha256]);
-    } else if (item === 'design-review.md') {
-      const f = path.join(paths.root, ...b.path.split('/'), 'blueprint-review.md');
-      if (fs.existsSync(f)) cand.push([f, `已登记基线（${b.path}）`, null]);
+  const histDir = path.join(paths.srcDir, 'publish-history');
+  if (fs.existsSync(histDir)) {
+    for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort().reverse()) {
+      try {
+        const h = readJsonStrict(path.join(histDir, f), `${paths.featureRel}/AR/story-src/publish-history/${f}`);
+        if (h?.archive?.id && !seen.has(h.archive.id)) {
+          recs.push({ rec: h, receiptRel: `${paths.featureRel}/AR/story-src/publish-history/${f}`, isCurrent: false });
+          seen.add(h.archive.id);
+        }
+      } catch {}
     }
   }
-  const pubLocal = PUBLISHED_LOCAL[item];
-  if (pubLocal) {
-    for (const r of [...(st.update?.closed_rounds ?? [])].reverse()) {
-      if (!r?.id) continue;
-      const f = path.join(updatesDir(fr), r.id, 'after', ...pubLocal.split('/'));
-      if (fs.existsSync(f)) cand.push([f, `已收口更新轮次（${r.id}/after/${pubLocal}）`, null]);
+  return recs;
+}
+
+function collectVerifiedBaseCandidates(paths, st, item, incomingPath = null) {
+  const fr = paths.featureRoot;
+  const candidates = [];
+  const seenKey = new Set();
+  const addCandidate = (spec) => {
+    const rel = String(spec.base_path || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    if (!rel) return;
+    const allowPublished = spec.fromVerifiedPublishReceipt && rel.startsWith('.backups/published/');
+    if (!allowPublished && isDisallowedBaseRel(rel, incomingPath)) return;
+    if (allowPublished) {
+      const normInc = String(incomingPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (normInc && rel === normInc) return;
+    }
+    const abs = path.resolve(fr, ...rel.split('/'));
+    if (!abs.startsWith(fr + path.sep) || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) return;
+    const sha = fileSha(abs);
+    if (!sha || (spec.expected_sha && sha !== spec.expected_sha)) return;
+    const key = `${rel}::${sha}`;
+    if (seenKey.has(key)) return;
+    seenKey.add(key);
+    candidates.push({
+      ref: spec.ref,
+      abs,
+      base_path: rel,
+      base_sha256: sha,
+      provenance: spec.provenance,
+      receipt_ref: spec.receipt_ref ?? null,
+      autoActivePublish: Boolean(spec.autoActivePublish),
+      fromClaimMatchOnly: false,
+    });
+  };
+
+  const targetItem = (item in PUBLISHED_LOCAL) ? item : null;
+  if (targetItem) {
+    for (const { rec, receiptRel, isCurrent } of listOrderedPublishRecs(paths)) {
+      const info = rec?.archive?.items?.[targetItem];
+      if (!info) continue;
+      const isRestoredRec = Boolean(rec?.restore?.completed_at && rec.restore.archive_id === rec.archive.id && rec.restore.items?.['AR-design.md']?.readback?.sha256);
+      const rbSha = normSha64(info.readback?.sha256);
+      if (info.published?.path && info.published?.sha256 && rbSha && rbSha === normSha64(info.published.sha256)) {
+        addCandidate({
+          ref: `publish:published:${rec.archive.id}:${targetItem}`,
+          base_path: info.published.path,
+          expected_sha: rbSha,
+          provenance: `已核发布副本（${info.published.path}）`,
+          receipt_ref: receiptRel,
+          fromVerifiedPublishReceipt: true,
+          autoActivePublish: isCurrent && !isRestoredRec && (!rec.archive.registered_story_sha256 || !st.story?.story_sha256 || rec.archive.registered_story_sha256 === st.story.story_sha256),
+        });
+      }
+      if (info.before?.path && info.before?.sha256) {
+        addCandidate({
+          ref: `publish:before:${rec.archive.id}:${targetItem}`,
+          base_path: info.before.path,
+          expected_sha: normSha64(info.before.sha256),
+          provenance: `覆盖前远端备份（${info.before.path}）`,
+          receipt_ref: receiptRel,
+        });
+      }
+    }
+    const seenBases = new Set();
+    for (const b of [...(st.story_baselines ?? []), ...(st.story?.baseline ? [st.story.baseline] : [])].reverse()) {
+      if (!b?.path || seenBases.has(b.path)) continue;
+      seenBases.add(b.path);
+      const bRootAbs = path.join(paths.root, ...b.path.split('/'));
+      const mfAbs = path.join(bRootAbs, 'manifest.json');
+      const mf = fs.existsSync(mfAbs) ? (() => { try { return readJsonStrict(mfAbs, `${b.path}/manifest.json`); } catch { return null; } })() : null;
+      const fileAbs = targetItem === 'AR-design.md' ? path.join(bRootAbs, 'story.md') : path.join(bRootAbs, 'blueprint-review.md');
+      const expSha = targetItem === 'AR-design.md' ? normSha64(mf?.story_sha256 ?? b.story_sha256) : normSha64(mf?.projection_sha256);
+      if (fs.existsSync(fileAbs)) {
+        addCandidate({
+          ref: `baseline:${b.path}:${path.basename(fileAbs)}`,
+          base_path: posix(path.relative(fr, fileAbs)),
+          expected_sha: expSha,
+          provenance: `已登记基线（${b.path}）`,
+          receipt_ref: `${b.path}/manifest.json`,
+        });
+      }
+    }
+    const pubLocal = PUBLISHED_LOCAL[targetItem];
+    if (pubLocal) {
+      for (const r of [...(st.update?.closed_rounds ?? [])].reverse()) {
+        if (!r?.id) continue;
+        const f = path.join(updatesDir(fr), r.id, 'after', ...pubLocal.split('/'));
+        if (fs.existsSync(f)) {
+          addCandidate({
+            ref: `round:${r.id}:after/${pubLocal}`,
+            base_path: posix(path.relative(fr, f)),
+            expected_sha: null,
+            provenance: `已收口更新轮次（${r.id}/after/${pubLocal}）`,
+            receipt_ref: r.record ?? null,
+          });
+        }
+      }
     }
   }
-  for (const [abs, why, regSha] of cand) {
-    if (!abs.startsWith(fr + path.sep) || !fs.existsSync(abs)) continue;
-    const rel = posix(path.relative(fr, abs));
-    if (isDisallowed(rel) || (normWant && rel !== normWant)) continue;
-    const s = fileSha(abs);
-    if (!s || (regSha && s !== regSha) || (rawSha && s !== rawSha)) continue;
-    return [abs, s, srcNote || why];
+  return candidates;
+}
+
+function resolveBaseFile(paths, st, item, wantSha, wantPath, srcNote, incomingPath = null) {
+  const rawSha = normSha64(wantSha);
+  const normWant = String(wantPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (normWant && isDisallowedBaseRel(normWant, incomingPath)) return null;
+  const cands = collectVerifiedBaseCandidates(paths, st, item, incomingPath);
+  if (!cands.length) return null;
+  if (rawSha || normWant) {
+    const matched = cands.filter(c => (!rawSha || c.base_sha256 === rawSha) && (!normWant || c.base_path === normWant));
+    if (matched.length >= 1) return [matched[0].abs, matched[0].base_sha256, srcNote || matched[0].provenance];
+    return null;
   }
-  if (allowPublishedAnswer && rawSha && normWant && normWant.startsWith('.backups/published/')) {
-    const abs = path.resolve(fr, ...normWant.split('/'));
-    const rel = posix(path.relative(fr, abs));
-    if (abs.startsWith(fr + path.sep) && fs.existsSync(abs) && !isDisallowed(rel)) {
-      const s = fileSha(abs);
-      const inAbs = normIncoming ? path.resolve(fr, ...normIncoming.split('/')) : null;
-      const inSha = inAbs && fs.existsSync(inAbs) ? fileSha(inAbs) : null;
-      if (s && s === rawSha && (!inSha || s !== inSha)) return [abs, s, srcNote || '开轮后人答补证（已核 SHA 与目标差异）'];
-    }
+  if (item in PUBLISHED_LOCAL) {
+    const activePub = cands.find(c => c.autoActivePublish);
+    if (activePub) return [activePub.abs, activePub.base_sha256, srcNote || activePub.provenance];
   }
   return null;
 }
 
-function snapshotComparisonBases(paths, st, entries, beforeDir) {
+function baseProofTargetMatch(ansTarget, entry) {
+  if (!ansTarget || typeof ansTarget !== 'object') return false;
+  return (ansTarget.input_path ?? null) === (entry.path ?? null)
+    && (ansTarget.system_item ?? null) === (entry.system_item ?? null)
+    && (ansTarget.input_sha256 ?? null) === (entry.sha256 ?? null);
+}
+
+function evaluateEntryBase(paths, st, rid, entry, rDir, beforeDir, { answers = [] } = {}) {
+  const item = String(entry.system_item ?? '');
+  const hasExplicitClaim = Boolean(entry.base_sha256 || entry.base_path);
+  const cands = (!hasExplicitClaim && (item in PUBLISHED_LOCAL))
+    ? collectVerifiedBaseCandidates(paths, st, item, entry.path)
+    : [];
+
+  const roundAnswers = answers.filter(a => a && a.kind === 'base_confirmation' && (!rid || a.round_id === rid) && baseProofTargetMatch(a.target, entry));
+  const latestAns = roundAnswers.at(-1) ?? null;
+  if (latestAns) {
+    if (latestAns.choice === 'no_confirmable_base') {
+      return {
+        row: {
+          input_path: entry.path ?? null,
+          system_item: entry.system_item ?? null,
+          base_path: null,
+          base_sha256: null,
+          status: 'unresolved',
+          provenance: `经本轮更新人答确认无可确认的共同底稿（保留 L 与 H 原件）`,
+        },
+        candidates: [],
+        answeredNoBase: true,
+      };
+    }
+    if (latestAns.choice === 'confirm_base') {
+      const pool = (item in PUBLISHED_LOCAL) ? collectVerifiedBaseCandidates(paths, st, item, entry.path) : [];
+      const picked = pool.find(c => c.ref === latestAns.candidate_ref && c.base_path === latestAns.base_path && c.base_sha256 === normSha64(latestAns.base_sha256));
+      if (picked) {
+        const rel = `.base/${path.posix.basename(item || String(entry.path || 'base'), path.posix.extname(item || String(entry.path || 'base')))}-${picked.base_sha256.slice(0, 16)}.md`;
+        const dst = path.join(beforeDir, ...rel.split('/'));
+        if (!fs.existsSync(dst) || fileSha(dst) !== picked.base_sha256) copyFileMkdir(picked.abs, dst);
+        return {
+          row: {
+            input_path: entry.path ?? null,
+            system_item: entry.system_item ?? null,
+            base_path: rel,
+            base_sha256: picked.base_sha256,
+            status: 'resolved',
+            provenance: `${latestAns.provenance || picked.provenance}（本轮人答核准：${latestAns.candidate_ref}）`,
+            confirmed_by_answer: latestAns.id,
+          },
+          candidates: [],
+        };
+      }
+      return {
+        row: {
+          input_path: entry.path ?? null,
+          system_item: entry.system_item ?? null,
+          base_path: null,
+          base_sha256: null,
+          status: 'unresolved',
+          provenance: `已答复候选（${latestAns.candidate_ref}）原件或字节在答复后已变化，无法固定共同底稿 B（保留 L 与 H 原件）`,
+        },
+        candidates: cands,
+      };
+    }
+  }
+
+  const hit = resolveBaseFile(paths, st, item, entry.base_sha256, entry.base_path, entry.base_source, entry.path);
+  if (hit) {
+    const rel = `.base/${path.posix.basename(item || String(entry.path || 'base'), path.posix.extname(item || String(entry.path || 'base')))}-${hit[1].slice(0, 16)}.md`;
+    const dst = path.join(beforeDir, ...rel.split('/'));
+    if (!fs.existsSync(dst) || fileSha(dst) !== hit[1]) copyFileMkdir(hit[0], dst);
+    return {
+      row: {
+        input_path: entry.path ?? null,
+        system_item: entry.system_item ?? null,
+        base_path: rel,
+        base_sha256: hit[1],
+        status: 'resolved',
+        provenance: hit[2],
+      },
+      candidates: [],
+    };
+  }
+
+  const unresCands = (!hasExplicitClaim && cands.length) ? cands : [];
+  return {
+    row: {
+      input_path: entry.path ?? null,
+      system_item: entry.system_item ?? null,
+      base_path: null,
+      base_sha256: null,
+      status: 'unresolved',
+      provenance: unresCands.length
+        ? `存在 ${unresCands.length} 份可核候选底稿，待有权者确认与当前 ${entry.path || item} 的共同来源（暂保 L 与 H 原件）`
+        : `未找到 ${entry.base_sha256 ? `${String(entry.base_sha256).slice(0, 12)}…` : (item || entry.path)} 可证明的共同底稿 B（保留 L 与 H 原件）`,
+    },
+    candidates: unresCands,
+  };
+}
+
+function issueBaseProofQuestionIfNeeded(paths, st, rid, reviewInputs, unresolvedWithCandidates) {
+  const pq = st.pending_question;
+  if (pq && pq.kind !== 'base_confirmation') return pq;
+  const pick = unresolvedWithCandidates.find(x => x.candidates.length > 0 && !x.answeredNoBase);
+  if (!pick) {
+    if (pq?.kind === 'base_confirmation') {
+      delete st.pending_question;
+      atomicWriteJson(paths.statePath, st);
+    }
+    return null;
+  }
+  const { entry, candidates } = pick;
+  const target = {
+    system_item: entry.system_item ?? null,
+    input_path: entry.path ?? null,
+    batch: entry.batch ?? null,
+    input_sha256: entry.sha256 ?? null,
+  };
+  const candSummary = candidates.map(c => ({
+    ref: c.ref,
+    base_path: c.base_path,
+    base_sha256: c.base_sha256,
+    provenance: c.provenance,
+    receipt_ref: c.receipt_ref,
+  }));
+  const basis = sha256Hex(canonicalJson({ rid, target, candidates: candSummary }));
+  if (pq?.kind === 'base_confirmation' && pq.round_id === rid && pq.basis === basis) return pq;
+  const nums = [...(st.answers ?? []), pq].map(x => Number(/^update-base-(\d+)$/.exec(x?.id ?? '')?.[1] ?? 0));
+  const nextId = `update-base-${Math.max(0, ...nums) + 1}`;
+  const candText = candSummary.map((c, i) => `[${i + 1}] ${c.ref} (${c.base_path}, sha256=${c.base_sha256.slice(0, 12)})`).join('；');
+  const nextQ = {
+    id: nextId,
+    stage: 'update',
+    kind: 'base_confirmation',
+    round_id: rid,
+    target,
+    candidates: candSummary,
+    basis,
+    question: `${S06_UPDATE_GUIDANCE} 更新轮次 ${rid} 中 ${target.system_item || target.input_path}（批次=${target.batch || 'local'}，H=${String(target.input_sha256 ?? '').slice(0, 12)}）尚待确认共同底稿 B；可选候选：${candText}`,
+    options: [
+      { key: 'confirm_base', label: '确认采用所列候选中指定的共同底稿 B（须带 candidate_ref）' },
+      { key: 'no_confirmable_base', label: '当前无可确认的共同底稿，保留 L 与 H 原件待决' },
+    ],
+    recommended: candSummary.length === 1 ? 'confirm_base' : 'no_confirmable_base',
+    created_at: nowIso(),
+  };
+  st.pending_question = nextQ;
+  atomicWriteJson(paths.statePath, st);
+  return nextQ;
+}
+
+function snapshotComparisonBases(paths, st, rid, entries, rDir, beforeDir) {
   const out = [];
+  const unresolvedWithCandidates = [];
+  const answers = [...(st.answers ?? [])];
   for (const e of entries) {
     const item = String(e.system_item ?? '');
-    if (!((item in PUBLISHED_LOCAL && ['fetched', 'same'].includes(e.status) && e.sha256) || e.base_sha256 || e.base_path)) continue;
-    const hit = resolveBaseFile(paths, st, item, e.base_sha256, e.base_path, e.base_source, e.path);
-    const rel = hit ? `.base/${path.posix.basename(item || String(e.path || 'base'), path.posix.extname(item || String(e.path || 'base')))}-${hit[1].slice(0, 16)}.md` : null;
-    if (hit && rel) {
-      const dst = path.join(beforeDir, ...rel.split('/'));
-      if (!fs.existsSync(dst) || fileSha(dst) !== hit[1]) copyFileMkdir(hit[0], dst);
-    }
-    out.push({
-      input_path: e.path ?? null, system_item: e.system_item ?? null, base_path: rel,
-      base_sha256: hit ? hit[1] : null, status: hit ? 'resolved' : 'unresolved',
-      provenance: hit ? hit[2] : `未找到 ${e.base_sha256 ? `${String(e.base_sha256).slice(0, 12)}…` : item} 可证明的共同底稿 B（保留 L 与 H 原件）`,
-    });
+    const needTrack = (item in PUBLISHED_LOCAL && ['fetched', 'same'].includes(e.status) && e.sha256)
+      || Boolean(e.base_sha256 || e.base_path)
+      || (e.status === 'local' && Boolean(e.sha256));
+    if (!needTrack) continue;
+    const ev = evaluateEntryBase(paths, st, rid, e, rDir, beforeDir, { answers });
+    out.push(ev.row);
+    if (ev.candidates.length) unresolvedWithCandidates.push({ entry: e, candidates: ev.candidates, answeredNoBase: ev.answeredNoBase });
   }
-  return out;
+  const baseQuestion = issueBaseProofQuestionIfNeeded(paths, st, rid, entries, unresolvedWithCandidates);
+  return { comparisonBases: out, baseQuestion };
 }
 
 function collectUnitFacts(paths) {
   if (!fs.existsSync(paths.blueprintPath)) return [];
   const read = readBlueprint(paths.root, paths.feature, 'draft', null, PHASES);
   if (read.status !== 'ok') return [{ blueprint_id: paths.feature, readable: false, why: (read.issues ?? []).map(i => i.message).join('；') || read.status }];
-  return (read.units ?? []).map(u => {
-    const ev = phaseEvidence(paths.root, u.feature_id, PHASES);
-    const evMap = ev.status === 'ok' ? Object.fromEntries((ev.results ?? []).map(r => [r.phase, String(r.verdict)])) : Object.fromEntries(PHASES.map(p => [p, 'unknown']));
-    const phases = (u.phase_reports ?? []).flatMap(r => {
-      if (r.error) return [{ phase: r.phase, readable: false, why: r.error }];
+  const prog = cuProgression(paths.root, paths.feature);
+  const readyIds = new Set((prog.ready ?? []).map(u => u.feature_id));
+  const activeRunIdByCu = new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
+  return (read.units ?? []).map((u) => {
+    const comp = prog.completion_by_id?.[u.change_unit_id] ?? null;
+    const action = selectCuAction(paths.root, u.feature_id, {
+      unit: u,
+      comp,
+      isReady: readyIds.has(u.feature_id),
+      activeRunId: activeRunIdByCu.get(u.feature_id) ?? null,
+      prog,
+      storyFeature: paths.feature,
+      paths,
+      forDispatch: false,
+    });
+    const fRes = action.resolved ?? null;
+    const reusedPhases = (Array.isArray(fRes?.reused_phases) ? fRes.reused_phases : [])
+      .map(r => (typeof r === 'string' ? r : r?.phase))
+      .filter(Boolean);
+    let chain = [];
+    if (fRes?.scope === 'frozen' && Array.isArray(fRes.phase_chain)) {
+      chain = [...new Set([...reusedPhases, ...fRes.phase_chain])];
+    } else if (action.candidate?.exists) {
+      chain = [...new Set([...(action.candidate.phase_chain ?? []), ...(action.candidate.completion_phases ?? [])])];
+    }
+    const openReports = [];
+    for (const r of (u.phase_reports ?? [])) {
+      if (r.error) { openReports.push({ phase: r.phase, readable: false, why: r.error }); continue; }
       const sf = path.join(r.dir, 'summary.json');
-      if (!fs.existsSync(sf)) return [];
+      if (!fs.existsSync(sf)) continue;
       try {
         const d = JSON.parse(fs.readFileSync(sf, 'utf8').replace(/^\uFEFF/, ''));
-        const fresh = evMap[r.phase] ?? 'unknown';
-        return [{ phase: r.phase, readable: true, closure: d.closure_status, verdict: d.verdict, evidence: fresh, current: d.closure_status === 'closed' && fresh === 'fresh' }];
-      } catch (e) { return [{ phase: r.phase, readable: false, why: e.message }]; }
-    });
-    const chain = phases.filter(x => x.readable).map(x => x.phase);
-    const disp = chain.length ? currentDisposition(paths.root, u.feature_id, chain)
-      : { status: 'ok', completion_eligible: null, release_ready: null, completion_blocking: [], release_blocking: [], disclosed: [] };
-    const known = disp.status === 'ok';
-    const curPhases = phases.map(p => {
-      if (!p.readable) return p;
-      const blocking = (disp.completion_blocking ?? []).filter(b => p.phase === b.phase || p.phase === b.owner);
-      return { ...p, blocking, current: Boolean(p.current && known && !blocking.length) };
-    });
-    return { change_unit_id: u.change_unit_id, feature_id: u.feature_id, path: u.path, phases: curPhases, disposition: disp };
+        if (d.closure_status !== 'closed') {
+          openReports.push({ phase: r.phase, readable: true, closure: d.closure_status ?? 'open', verdict: d.verdict ?? null });
+        }
+      } catch (e) {
+        openReports.push({ phase: r.phase, readable: false, why: e.message });
+      }
+    }
+    const checkChain = chain.length ? chain : openReports.filter(o => o.readable !== false).map(o => o.phase);
+    let phases = [];
+    let disp = { status: 'ok', completion_eligible: null, release_ready: null, completion_blocking: [], release_blocking: [], disclosed: [] };
+    if (checkChain.length) {
+      const ev = phaseEvidence(paths.root, u.feature_id, checkChain);
+      const evMap = ev.status === 'ok'
+        ? Object.fromEntries((ev.results ?? []).map(r => [r.phase, String(r.verdict)]))
+        : Object.fromEntries(checkChain.map(p => [p, 'unknown']));
+      disp = currentDisposition(paths.root, u.feature_id, checkChain);
+      const known = disp.status === 'ok';
+      phases = checkChain.map((ph) => {
+        const fresh = evMap[ph] ?? 'unknown';
+        const blocking = (disp.completion_blocking ?? []).filter(b => ph === b.phase || ph === b.owner);
+        const openRep = openReports.find(o => o.phase === ph) ?? null;
+        return {
+          phase: ph,
+          evidence: fresh,
+          ...(openRep ? { report_closure: openRep.closure ?? 'unreadable' } : {}),
+          blocking,
+          current: Boolean(fresh === 'fresh' && known && !blocking.length && !openRep),
+        };
+      });
+    }
+    return {
+      change_unit_id: u.change_unit_id,
+      feature_id: u.feature_id,
+      path: u.path,
+      scope: fRes?.scope ?? null,
+      scope_owner: action.scope_owner ?? fRes?.scope_owner ?? null,
+      action: action.next ?? null,
+      owner: action.owner ?? null,
+      ...(action.next_public_command ? { next_public_command: action.next_public_command } : {}),
+      phases,
+      open_reports: openReports,
+      disposition: disp,
+    };
   });
 }
 
@@ -422,19 +722,31 @@ function findStaleUnits(units) {
   const out = [];
   for (const u of units) {
     if (u.readable === false) { out.push({ blueprint_id: u.blueprint_id, why: u.why, phases: [] }); continue; }
-    const old = (u.phases ?? []).filter(p => p.readable === false || p.closure !== 'closed' || p.evidence !== 'fresh' || (p.blocking?.length ?? 0) > 0);
+    const old = (u.phases ?? []).filter(p => p.evidence !== 'fresh' || (p.blocking?.length ?? 0) > 0 || (p.report_closure && p.report_closure !== 'closed'));
+    const unreadableReps = (u.open_reports ?? []).filter(o => o.readable === false);
     const d = u.disposition ?? {}, listed = new Set((u.phases ?? []).map(p => p.phase));
     const unit = Object.fromEntries([
       ['completion_blocking', (d.completion_blocking ?? []).filter(b => !listed.has(b.phase) && !listed.has(b.owner))],
-      ['release_blocking', d.release_blocking ?? []], ['disclosed', d.disclosed ?? []],
+      ['release_blocking', d.release_blocking ?? []],
+      ['disclosed', d.disclosed ?? []],
     ].filter(([, v]) => v.length));
-    const unknown = d.status === 'unknown' ? (d.why || '处置读不出') : null;
-    if (old.length || Object.keys(unit).length || unknown) {
+    const unknown = d.status !== 'ok' ? (d.why || '处置读不出') : null;
+    if (old.length || unreadableReps.length || Object.keys(unit).length || unknown) {
+      const actionFrom = old[0]?.phase ?? unreadableReps[0]?.phase ?? d.completion_blocking?.[0]?.phase ?? null;
       out.push({
-        change_unit_id: u.change_unit_id, feature_id: u.feature_id,
-        ...(old.length ? { from: old[0].phase } : {}),
-        phases: old.map(p => ({ phase: p.phase, evidence: p.evidence, closure: p.closure, blocking: p.blocking ?? [] })),
-        ...(Object.keys(unit).length ? { unit } : {}), ...(unknown ? { disposition_unknown: unknown } : {}),
+        change_unit_id: u.change_unit_id,
+        feature_id: u.feature_id,
+        ...(actionFrom ? { from: actionFrom } : {}),
+        ...(u.action ? { next: u.action } : {}),
+        ...(u.owner ? { owner: u.owner } : {}),
+        ...(u.scope_owner ? { scope_owner: u.scope_owner } : {}),
+        ...(u.next_public_command ? { next_public_command: u.next_public_command } : {}),
+        phases: [
+          ...old.map(p => ({ phase: p.phase, evidence: p.evidence, ...(p.report_closure ? { closure: p.report_closure } : {}), blocking: p.blocking ?? [] })),
+          ...unreadableReps.map(o => ({ phase: o.phase, readable: false, why: o.why })),
+        ],
+        ...(Object.keys(unit).length ? { unit } : {}),
+        ...(unknown ? { disposition_unknown: unknown } : {}),
       });
     }
   }
@@ -466,52 +778,33 @@ function importedSince(records, mat, regBase = null) {
   return all.filter(s => !prevSet.has(`${s.source_id}@${s.version}`));
 }
 
-function refreshUnresolvedBases(paths, st, rDir, rec) {
-  const bases = rec.comparison_bases ?? [], answers = [...(rec.answers ?? []), ...(st.answers ?? [])];
-  if (!bases.length || !answers.length) return;
+function refreshUnresolvedBases(paths, st, rid, rDir, rec) {
+  const bases = rec.comparison_bases ?? [];
+  const answers = [...(rec.answers ?? []), ...(st.answers ?? [])];
+  if (!bases.length) return null;
+  const beforeDir = path.join(rDir, 'before');
+  const snapMap = new Map((rec.review_inputs ?? []).map(e => [`${e.system_item ?? ''}|${e.path ?? ''}`, e]));
   let changed = false;
+  const unresolvedWithCandidates = [];
   for (const b of bases) {
-    const item = String(b.system_item ?? ''), inp = String(b.input_path ?? '');
-    const others = bases.filter(x => x !== b && x.input_path).map(x => String(x.input_path));
-    const hits = [], rawClaims = new Set();
-    for (const a of answers) {
-      if (!a || typeof a !== 'object') continue;
-      const aInp = String(a.input_path ?? '').trim(), aItem = String(a.system_item ?? '').trim();
-      const qtxt = String(a.question ?? ''), rtxt = String(a.reply ?? a.note ?? '');
-      if (aInp && aInp !== inp) continue;
-      if (!aInp && aItem && aItem !== item) continue;
-      if (!aInp && !aItem) {
-        const scope = (inp && rtxt.includes(inp)) || bases.length > 1 ? rtxt : `${qtxt} ${rtxt}`;
-        if (!(inp && scope.includes(inp)) && !(item && scope.includes(item))) continue;
-        if (others.some(o => scope.includes(o))) continue;
-      }
-      const shas = [...(a.base_sha256 ? [normSha64(a.base_sha256)].filter(Boolean) : []), ...[...rtxt.matchAll(/(?:sha256:)?([0-9a-fA-F]{64})/g)].map(m => m[1].toLowerCase())];
-      const bPaths = [...(a.base_path ? [String(a.base_path).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')] : []), ...[...rtxt.matchAll(/((?:\.backups|AR|inbox)\/[^\s,，。;；)）"'`]+\.md)/g)].map(m => m[1].replace(/\\/g, '/'))].filter(p => p !== inp);
-      const claims = shas.length === 1 && bPaths.length === 1 ? [[shas[0], bPaths[0]]] : [...new Set(shas).values()].map(s => [s, '']).concat([...new Set(bPaths).values()].map(p => ['', p]));
-      const src = `开轮后人答补证（${a.ask_id || 'update'}/${a.item_id || 'reply'}）`;
-      for (const [ws, wp] of claims) {
-        rawClaims.add(`${ws}|${wp}`);
-        const hit = resolveBaseFile(paths, st, item, ws, wp, src, inp, { allowPublishedAnswer: true });
-        if (hit) hits.push(hit);
-      }
-    }
-    if (b.status === 'resolved') {
-      const extra = [...new Set(hits.filter(h => h[1] !== b.base_sha256).map(h => h[1].slice(0, 12)))].sort();
-      if (extra.length) { b.conflict_note = `同轮另收到冲突底稿补证（${extra.join(', ')}），已保留原固定 B（${String(b.base_sha256 ?? '').slice(0, 12)}）未改写`; changed = true; }
-      continue;
-    }
-    const uniq = new Set(hits.map(h => h[1]));
-    if (uniq.size > 1 || (hits.length === 1 && rawClaims.size > 1)) {
-      b.provenance = '同轮补证存在冲突底稿证据，保留 L/H 与 unresolved，待人确认唯一交付底稿 B'; changed = true;
-    } else if (uniq.size === 1) {
-      const [abs, sha, prov] = hits[0];
-      const rel = `.base/${path.posix.basename(item || inp || 'base', path.posix.extname(item || inp || 'base'))}-${sha.slice(0, 16)}.md`;
-      copyFileMkdir(abs, path.join(rDir, 'before', ...rel.split('/')));
-      Object.assign(b, { base_path: rel, base_sha256: sha, status: 'resolved', provenance: prov });
+    if (b.status === 'resolved') continue;
+    const snap = snapMap.get(`${b.system_item ?? ''}|${b.input_path ?? ''}`) ?? {
+      path: b.input_path ?? null,
+      system_item: b.system_item ?? null,
+      sha256: null,
+      status: b.input_path ? 'fetched' : 'local',
+    };
+    const ev = evaluateEntryBase(paths, st, rid, snap, rDir, beforeDir, { answers });
+    if (ev.row.status === 'resolved' || ev.row.provenance !== b.provenance) {
+      Object.assign(b, ev.row);
       changed = true;
+    }
+    if (ev.row.status === 'unresolved' && ev.candidates.length) {
+      unresolvedWithCandidates.push({ entry: snap, candidates: ev.candidates, answeredNoBase: ev.answeredNoBase });
     }
   }
   if (changed) atomicWriteJson(path.join(rDir, 'record.json'), rec);
+  return issueBaseProofQuestionIfNeeded(paths, st, rid, rec.review_inputs ?? [], unresolvedWithCandidates);
 }
 
 function gatherFacts(paths, st, records) {
@@ -563,7 +856,27 @@ export function updateInputs(projectRoot, feature) {
     return { ok: true, comparison: 'resume', update: rid, notes: `${paths.featureRel}/AR/story-src/updates/${rid}/update-notes.md`, paths: buildUpdatePaths(paths), action: `上一次 update（${rid}）还开着：先读它的 update-notes 与 before/ 接着做完或 restore` };
   }
   if (paths.source === 'system' && !fetchedThisRound(paths, st, records)) {
-    throw new UpdateError('系统需求这一轮还没取上游：先调用 adapter fetch 取最新上游到 fetch_batch，再报输入');
+    const facts0 = scanCurrentSources(paths);
+    const closed0 = latestRec(records, 'closed');
+    const regBase0 = closed0 ? null : readRegistrationBaseline(paths, st);
+    return {
+      ok: true,
+      stage: 'inputs',
+      fetch_required: true,
+      confirmed: false,
+      question: null,
+      paths: buildUpdatePaths(paths),
+      changed: [],
+      unreadable: facts0.unreadable,
+      baseline: Boolean(closed0 || regBase0),
+      pending: facts0.pending,
+      superseded_hint: [],
+      imported: importedSince(records, facts0.mat, regBase0),
+      review_inputs: [],
+      review_new: [],
+      upstream: null,
+      action: `系统单这一轮还没取上游：先调用 adapter fetch ${paths.feature} <token> --project-root . --out <paths.fetch_batch> 取最新上游，再重跑 story-cli update --feature ${paths.feature} --action inputs`,
+    };
   }
   const facts = gatherFacts(paths, st, records), basis = computeUpdateInputsBasis(paths, facts);
   const alreadyConfirmed = st.update?.confirmed_basis === basis && !st.update?.pending_supplement;
@@ -617,12 +930,15 @@ export function updatePrepare(projectRoot, feature, { result = null } = {}) {
       rec.requested_result = result;
       atomicWriteJson(path.join(rDir, 'record.json'), rec);
     }
-    refreshUnresolvedBases(paths, st, rDir, rec);
+    const baseQuestion = refreshUnresolvedBases(paths, st, rid, rDir, rec);
     const gap = carryUpdateStart(paths, rid, rec);
     return {
       ok: true, comparison: 'resume', update: rid, requested_result: rec.requested_result,
       notes: `${paths.featureRel}/AR/story-src/updates/${rid}/update-notes.md`,
-      comparison_bases: rec.comparison_bases ?? [], ...(gap ? { usage_error: gap } : {}),
+      comparison_bases: rec.comparison_bases ?? [],
+      ...(baseQuestion ? { question: baseQuestion } : {}),
+      guidance: S06_UPDATE_GUIDANCE,
+      ...(gap ? { usage_error: gap } : {}),
     };
   }
   if (paths.source === 'system' && !fetchedThisRound(paths, st, records)) {
@@ -655,7 +971,7 @@ export function updatePrepare(projectRoot, feature, { result = null } = {}) {
     const src = path.join(paths.featureRoot, ...rel.split('/'));
     if (fs.existsSync(src)) copyFileMkdir(src, path.join(bDir, ...rel.split('/')));
   }
-  const comparisonBases = snapshotComparisonBases(paths, st, facts.review_inputs, bDir);
+  const { comparisonBases, baseQuestion } = snapshotComparisonBases(paths, st, rid, facts.review_inputs, rDir, bDir);
   const prevClosedId = latestRec(records, 'closed')?.[0] ?? null, baseAfter = prevClosedId ? path.join(updatesDir(paths.featureRoot), prevClosedId, 'after') : null;
   const regBase = !prevClosedId ? readRegistrationBaseline(paths, st) : null;
   let diffsWritten = 0;
@@ -704,7 +1020,9 @@ export function updatePrepare(projectRoot, feature, { result = null } = {}) {
   return {
     ok: true, comparison: kind, update: rid, requested_result: result, changed: facts.changed, pending: facts.pending,
     superseded_hint: facts.superseded_hint, imported: facts.imported, review_inputs: labelReview(facts.review_inputs),
-    comparison_bases: comparisonBases, unreadable: facts.unreadable, baseline: facts.diff.complete, diffs: diffsWritten, mirror: beforeRel,
+    comparison_bases: comparisonBases, ...(baseQuestion ? { question: baseQuestion } : {}),
+    unreadable: facts.unreadable, baseline: facts.diff.complete, diffs: diffsWritten, mirror: beforeRel,
+    guidance: S06_UPDATE_GUIDANCE,
     ...(gap ? { usage_error: gap } : {}),
   };
 }
@@ -782,6 +1100,7 @@ export function updateClose(projectRoot, feature) {
   const prevRounds = Array.isArray(st.update?.closed_rounds) ? st.update.closed_rounds.filter(x => x.id !== rid) : [];
   const nextClosed = [...prevRounds, { id: rid, record: recRel, closed_at: closedAt }];
   st.update = { open: null, closed_rounds: nextClosed, last_closed: rid };
+  if (st.pending_question?.stage === 'update') delete st.pending_question;
   atomicWriteJson(paths.statePath, st);
   const uRes = recordUsage(paths.root, 'close', { feature: paths.feature });
   let nextCard = null;
@@ -847,6 +1166,7 @@ export function updateRestore(projectRoot, feature) {
   if (!conflicts.length) {
     const prevClosed = latestRec(records, 'closed')?.[0] ?? null;
     st.update = { open: null, closed_rounds: st.update?.closed_rounds ?? [], last_restored: rid, ...(prevClosed ? { last_closed: prevClosed } : {}) };
+    if (st.pending_question?.stage === 'update') delete st.pending_question;
     atomicWriteJson(paths.statePath, st);
   }
   return { ok: true, update: rid, status: rec.status, restored, removed, conflicts, restore: rec.restore };
