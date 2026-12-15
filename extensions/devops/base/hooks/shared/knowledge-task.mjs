@@ -751,7 +751,8 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
     ? [`按 \`${page}\` 做本动作；知识方面：按第 4 块原文判与本需求相关的每份知识：相关的规约域逐条写适用性，`
       + '适用的把要求落到承担它的设计对象上，不适用写明本需求里使它不适用的条件；出现候选信号的模式写选与不选；已成立的判断直接承接，不重判。']
     : [`按 \`${page}\` 做本动作；先看本 CU 决定、已选义务及影响当前决策的约束原文与有效出处（必须打开读），其余激活库存在遇争议或追溯时按需查。`
-      + '本单位的设计对象碰到了设计里没判过的知识，交设计负责方补判，不在本阶段自定。'];
+      + '本单位的设计对象碰到了设计里没判过的知识，交设计负责方补判，不在本阶段自定。',
+    '派实际工作前确认本轮起点。收到正式完成结果后，在交付、交回代码或新一轮改写之前，核本次使用记录已随成果写好。（经 Story 前台由 next/dispatch 接回自动结算，裸原生主会话按 usage.mjs 记账）。'];
   const review = [`${cuLocateOnly ? '按第 4 块位置与摘要直接打开相关知识原件' : '对照第 4 块原文'}核被审对象：相关知识有没有被判断、判断有没有依据、落点是不是真的承担这件事；`
     + '索引里没送正文的知识也可能被漏判，有疑点按位置读原文，漏判交设计负责方。'
     + `${blueprint ? `审查要求见 \`${page}\`。` : '判据按本阶段审查清单。'}`];
@@ -1334,6 +1335,7 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
           : scopeInfo.kind === 'full_cu_feature'
             ? `- 起跑冻结：npx ts-node framework/harness/scripts/goal-mode-entry.ts --prepare-run --run-mode attended --feature ${feature} --adapter <adapter> --requirement-file ${reqRel || 'doc/features/<cu>/context/cu-requirement.md'}`
             : `- 入口：先运行 story-cli dispatch --feature ${feature} 制备请求并提交作用域`,
+    '- 计时交接：派实际工作前确认本轮起点。收到正式完成结果后，在交付、交回代码或新一轮改写之前，核本次使用记录已随成果写好。',
   ];
   return { f, topHead, obligationItems, tailNav };
 }

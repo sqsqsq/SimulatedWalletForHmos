@@ -481,7 +481,12 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                         "id": "arch-r5-1",
                         "completed_at": "2026-12-14T10:01:00Z",
                         "registered_story_sha256": story_sha,
-                        "items": {"AR-design.md": {"local_sha256": story_sha, "readback": {"sha256": story_sha}}},
+                        "items": {"AR-design.md": {
+                            "local_path": "AR/story.md",
+                            "local_sha256": story_sha,
+                            "published": {"path": ".backups/published/story.md", "sha256": story_sha},
+                            "readback": {"sha256": story_sha},
+                        }},
                     },
                 }, ensure_ascii=False), encoding="utf-8")
                 (ar_dir / "story-src" / "fetched.json").write_text(json.dumps({

@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
-  loadStateForFeature, readStatus, readText, resolveProjectPaths, selectCuAction, sha256Hex,
+  loadStateForFeature, previewNext, readStatus, readText, resolveProjectPaths, selectCuAction, sha256Hex,
 } from './next-driver.mjs';
 import {
   applyMeetingCorrections, designSource, importSources, MaterialError,
@@ -29,7 +29,7 @@ import { cmdCheck, storyCheck } from './story-check.mjs';
 import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
-import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
+import { afterCommand, recordUsage } from './usage.mjs';
 import { loadNative, readBlueprint, readFeature } from '../../../../hooks/shared/framework-access.mjs';
 import { deriveCuScopePlan, prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
@@ -190,6 +190,11 @@ async function main() {
       if (flags.has('--delivery') || values.has('--delivery')) {
         throw new GateError('next 不支持 --delivery 参数：/story init 发起本单开发，登记后按真实依赖继续施工、验证与收尾');
       }
+      if (flags.has('--preview')) {
+        const res = previewNext(projectRoot, feature, statusOpts);
+        emit(res, jsonMode, res.ok ? res.card : null);
+        return res.ok ? 0 : 1;
+      }
       let res = driveNext(projectRoot, feature, statusOpts);
       if (res.ok && res.stage === 'S2' && res.outcome === 'action' && res.next === 'decide') {
         const gaps = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
@@ -197,9 +202,20 @@ async function main() {
         statusOpts._bpCache = {};
         res = driveNext(projectRoot, feature, statusOpts);
       }
-      if (res.ok && !flags.has('--preview') && res.outcome !== 'wait' && ['S1', 'S2', 'S3', 'S4'].includes(res.stage)) {
+      if (res.ok && res.outcome === 'action'
+        && (['S1', 'S2', 'S3'].includes(res.stage)
+          || (res.stage === 'S4' && !res.figure_id && ['project', 'check'].includes(res.next)))) {
         const u = recordUsage(projectRoot, 'begin', { feature, step: 'story' });
         if (!u.ok) res.usage_errors = u.errors;
+      } else if (res.ok && res.stage === 'S6') {
+        const cuIds = [...new Set([
+          ...(statusOpts._bpCache?.cuStates ?? []).map(c => c?.unit?.feature_id).filter(Boolean),
+          ...(res.current_cu ? [res.current_cu] : []),
+        ])];
+        for (const cuFid of cuIds) {
+          const u = recordUsage(projectRoot, 'settle', { feature: cuFid });
+          if (!u.ok) res.usage_errors = [...(res.usage_errors ?? []), ...u.errors];
+        }
       }
       emit(res, jsonMode, res.ok ? res.card : null);
       return res.ok ? 0 : 1;
@@ -367,7 +383,7 @@ async function main() {
     if (cmd === 'publish') {
       if (flags.has('--register')) {
         const reg = registerStory(projectRoot, feature, { withDesignReference: flags.has('--with-design-reference') });
-        if (reg.ok) {
+        if (reg.ok && !reg.idempotent) {
           const u = afterCommand(projectRoot, feature, 'story');
           if (!u.ok) reg.usage_errors = u.errors;
         }
@@ -583,7 +599,7 @@ async function main() {
       const alreadySatisfied = action.state === 'satisfied';
       const missing = action.missing ?? action.deliverable_gaps ?? (isBlocked && action.reason ? [action.reason] : []);
       let uRes = null;
-      if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
+      if (!prepareOnly) uRes = recordUsage(projectRoot, 'settle', { feature });
       emit({
         ok: !candidateOrDerivationFail,
         feature,

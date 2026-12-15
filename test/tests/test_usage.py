@@ -122,7 +122,8 @@ class UsageCase(unittest.TestCase):
             {"phase": phase, "started_at": native(when), "start_commit": "abc"}), encoding="utf-8")
 
     def close_phase(self, phase: str, when: datetime | None, feature: str = "AR1",
-                    gate: str = "3.0.0:e88e81fec381", native_shape: bool = False) -> None:
+                    gate: str = "3.0.0:e88e81fec381", native_shape: bool = False,
+                    run_id: str | None = None, verdict: str = "PASS") -> None:
         """原生 summary 的闭环态。`native_shape` 为真时按原生 summary 的完整形状写：带 phase / feature 身份，
         closure_commit 带 receipt_path 与 evidence_manifest_path（各自指向盘上真实存在的回执与原生证据清单）：
         缺回执即「旧关闭」。"""
@@ -134,7 +135,8 @@ class UsageCase(unittest.TestCase):
             commit["receipt_path"] = receipt_file.relative_to(self.root).as_posix()
             commit["evidence_manifest_path"] = (self.reports(phase, feature) / "phase-evidence-manifest.json").relative_to(self.root).as_posix()
         (self.reports(phase, feature) / "summary.json").write_text(json.dumps({
-            "verdict": "PASS", "closure_status": "closed" if when else "open", "gate_fingerprint": gate,
+            "verdict": verdict, "closure_status": "closed" if when else "open", "gate_fingerprint": gate,
+            **({"run_id": run_id} if run_id else {}),
             **({"phase": phase, "feature": feature} if native_shape else {}),
             **({"closure_commit": commit} if when else {})}), encoding="utf-8")
         if when:
@@ -335,17 +337,32 @@ class Completion(UsageCase):
         self.assertEqual((0, True), (again["code"], again["out"].get("idempotent")), again["raw"])
         self.assertEqual({"spent": 900}, self.steps(feature)["story"])
 
-        # 版本按最后一次活动读取：ext 取真实插件清单；fw 随最后一份阶段 summary 的门禁指纹
+        # 版本按实际开始与已核阶段完成绑定：refresh 不改 fw；晚到的旧闭环与伪改旧报告 mtime 不回拨后续版本
         node = self.node(feature)
         manifest = (DEV_EXT / "manifest.yaml").read_text(encoding="utf-8")
         self.assertIn(f'version: "{node["ext"]}"' if f'version: "{node["ext"]}"' in manifest else f"version: {node['ext']}", manifest)
         self.assertIsNone(node["fw"])
-        self.close_phase("spec", T0 + timedelta(seconds=1000), feature=feature, gate="3.0.0:aaaa")
+        self.close_phase("spec", T0 + timedelta(seconds=1000), feature=feature, gate="3.0.0:aaaa", native_shape=True)
         self.call("refresh", feature=feature)
+        self.assertIsNone(self.node(feature)["fw"], "refresh 不得越权填写或修改 fw 版本")
+        self.at_time("begin", "spec", T0 + timedelta(seconds=960), feature=feature)
+        self.assertEqual("0", str(self.finalize("spec", feature=feature, when=T0 + timedelta(seconds=1010)).returncode))
         self.assertEqual("3.0.0", self.node(feature)["fw"])
-        self.close_phase("plan", T0 + timedelta(seconds=1100), feature=feature, gate="3.1.0:bbbb")
-        self.call("refresh", feature=feature)
+        self.at_time("begin", "plan", T0 + timedelta(seconds=1020), feature=feature)
+        self.close_phase("plan", T0 + timedelta(seconds=1100), feature=feature, gate="3.1.0:bbbb", native_shape=True)
+        self.assertEqual(0, self.finalize("plan", feature=feature, when=T0 + timedelta(seconds=1110)).returncode)
         self.assertEqual("3.1.0", self.node(feature)["fw"])
+        # 人为把旧 spec 报告的 mtime 调大 + 迟到结算更早的 ut 闭环（2.9.0）：fw 仍保持 3.1.0
+        old_sp = self.reports("spec", feature) / "summary.json"
+        future = (datetime.now(timezone.utc) + timedelta(days=5)).timestamp()
+        os.utime(old_sp, (future, future))
+        self.call("refresh", feature=feature)
+        self.assertEqual("3.1.0", self.node(feature)["fw"], "伪改旧报告 mtime 不得篡改最后活动 fw")
+        self.at_time("begin", "ut", T0 + timedelta(seconds=1030), feature=feature)
+        self.close_phase("ut", T0 + timedelta(seconds=1050), feature=feature, gate="2.9.0:old", native_shape=True)
+        self.assertEqual(0, self.finalize("ut", feature=feature, when=T0 + timedelta(seconds=1200)).returncode)
+        self.assertEqual({"spent": 20}, self.steps(feature)["ut"])
+        self.assertEqual("3.1.0", self.node(feature)["fw"], "迟到重读旧闭环不得把后续版本回拨")
 
         # 无开始：另一需求走到可登记，本地运行态丢了（不入库的运行态）→ 登记成功也只记完成行，耗时是缺口
         other = "LOCAL90082"
@@ -360,7 +377,10 @@ class Completion(UsageCase):
         self.git("init", "-q")
         facts = self.facts()
         row = next(r for r in facts["requirements"] if r["key"] == key)
-        self.assertEqual({"story": {"spent": 900}}, row["steps"])
+        self.assertEqual({"spent": 900}, row["steps"]["story"])
+        self.assertEqual({"spent": 40}, row["steps"]["spec"])
+        self.assertEqual({"spent": 80}, row["steps"]["plan"])
+        self.assertEqual({"spent": 20}, row["steps"]["ut"])
         self.assertEqual((node["ext"], "3.1.0"), (row["ext"], row["fw"]))
         self.assertEqual({"completed": 2, "timed": 1, "spent_total": 900}, facts["summary"]["steps"]["story"])
 
@@ -506,6 +526,137 @@ class TheExtensionClosesTheStep(UsageCase):
         self.call("close", None, feature="R4")
         self.call("refresh", feature="R4")
         self.assertEqual({"spent": 120, "rounds": 1}, self.steps("R4")["story update"])
+
+    def _write_goal_run(self, feature: str, run_id: str, phase_chain: list[str], events: list[dict],
+                        requests: dict[str, dict] | None = None, created_at: datetime = T0) -> Path:
+        run_dir = self.fr(feature) / "goal-runs" / run_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "manifest.json").write_text(json.dumps({
+            "schema_version": "1.0",
+            "feature": feature,
+            "run_id": run_id,
+            "report_dir": run_dir.relative_to(self.root).as_posix(),
+            "phase_chain": phase_chain,
+            "created_at": native(created_at),
+        }), encoding="utf-8")
+        lines = [{"type": "run_start", "ts": native(created_at), "run_id": run_id}, *events]
+        (run_dir / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
+        for rel_p, body in (requests or {}).items():
+            req_file = run_dir / rel_p
+            req_file.parent.mkdir(parents=True, exist_ok=True)
+            req_file.write_text(json.dumps(body), encoding="utf-8")
+        return run_dir
+
+    def test_native_run_activity_settlement_guards_and_cross_midnight(self) -> None:
+        # 1) goal-run 原生 work-unit-author 单阶段 + 跨午夜计算 + already_committed 重复消费只计一轮
+        midnight_start = datetime(2026, 10, 21, 23, 59, 0, tzinfo=timezone.utc)
+        midnight_end = datetime(2026, 10, 22, 0, 1, 30, tzinfo=timezone.utc)
+        feat = "RUN-CROSS"
+        run1 = "run-20261021-1"
+        req_rel = "phases/work-unit-author/wua-1/request-e1.json"
+        self._write_goal_run(
+            feat, run1, ["testing"],
+            events=[
+                {"type": "agent_invoke_start", "ts": native(midnight_start), "phase": "work-unit-author", "invoke_id": "wua-1"},
+                {"type": "agent_process_bound", "ts": native(midnight_start), "phase": "work-unit-author",
+                 "invoke_id": "wua-1", "started_at_ms": int(midnight_start.timestamp() * 1000)},
+                {"type": "agent_process_settled", "ts": native(midnight_end - timedelta(seconds=1)), "phase": "work-unit-author",
+                 "invoke_id": "wua-1", "status": "passed", "exit_code": 0},
+                {"type": "phase_verdict", "ts": native(midnight_end), "phase": "testing", "verdict": "PASS"},
+            ],
+            requests={req_rel: {
+                "invoke_id": "wua-1",
+                "write_boundary": {"executionRole": "author", "domains": [{"owner": "testing", "path": "x"}]},
+                "context": {"phase": "work-unit-author", "chain": ["testing"]},
+            }},
+            created_at=midnight_start - timedelta(seconds=10),
+        )
+        self.close_phase("testing", midnight_end, feature=feat, gate="3.1.0:m123", native_shape=True, run_id=run1)
+        s1 = self._run_usage_text("--project-root", str(self.root), "--feature", feat, "--settle", when=midnight_end + timedelta(seconds=20))
+        self.assertEqual(0, s1.returncode, s1.stdout + s1.stderr)
+        res1 = json.loads(s1.stdout)
+        self.assertEqual((True, True, ["testing"], False), (res1["ok"], res1["changed"], res1["settled_phases"], res1["timing_gap"]), res1)
+        self.assertEqual({"spent": 150}, self.steps(feat)["testing"])
+        self.assertEqual("3.1.0", self.node(feat)["fw"])
+        # 同一 closure_commit / already_committed 再次 settle 与 finalize：不重复加秒数
+        s2 = self._run_usage_text("--project-root", str(self.root), "--feature", feat, "--settle", when=midnight_end + timedelta(seconds=40))
+        self.assertEqual((0, False, []), (s2.returncode, json.loads(s2.stdout)["changed"], json.loads(s2.stdout)["settled_phases"]))
+        f2 = self.finalize("testing", feature=feat, when=midnight_end + timedelta(seconds=50))
+        self.assertEqual((0, {"spent": 150}), (f2.returncode, json.loads(f2.stdout)["recorded"]))
+
+        # 2) 共用一次 work-unit-author 派发覆盖多阶段：不得把同一起点复制到每个阶段，记完成行并披露 timing_gap
+        shared_feat = "RUN-SHARED"
+        run2 = "run-20261021-2"
+        self._write_goal_run(
+            shared_feat, run2, ["spec", "plan"],
+            events=[
+                {"type": "agent_invoke_start", "ts": native(T0), "phase": "work-unit-author", "invoke_id": "wua-shared"},
+                {"type": "agent_process_bound", "ts": native(T0), "phase": "work-unit-author",
+                 "invoke_id": "wua-shared", "started_at_ms": int(T0.timestamp() * 1000)},
+                {"type": "agent_process_settled", "ts": native(T0 + timedelta(seconds=90)), "phase": "work-unit-author",
+                 "invoke_id": "wua-shared", "status": "passed", "exit_code": 0},
+            ],
+            requests={"phases/work-unit-author/wua-shared/request-e1.json": {
+                "invoke_id": "wua-shared",
+                "write_boundary": {"executionRole": "author", "domains": [{"owner": "spec", "path": "a"}, {"owner": "plan", "path": "b"}]},
+                "context": {"phase": "work-unit-author", "chain": ["spec", "plan"]},
+            }},
+        )
+        self.close_phase("spec", T0 + timedelta(seconds=60), feature=shared_feat, gate="3.1.0:sp", native_shape=True, run_id=run2)
+        self.close_phase("plan", T0 + timedelta(seconds=100), feature=shared_feat, gate="3.1.0:pl", native_shape=True, run_id=run2)
+        sh = json.loads(self._run_usage_text("--project-root", str(self.root), "--feature", shared_feat, "--settle", when=T0 + timedelta(seconds=110)).stdout)
+        self.assertEqual((True, True, True), (sh["ok"], sh["changed"], sh["timing_gap"]), sh)
+        self.assertEqual({"spec": {}, "plan": {}}, self.steps(shared_feat))
+
+        # 3) verifier / 空派发不算作者开始；旧 owner、latest 失败、闭合早于开始、证据失鲜均不新增工时
+        guard_feat = "RUN-GUARDS"
+        run_cur = "run-cur-2"
+        self._write_goal_run(
+            guard_feat, run_cur, ["spec", "plan", "coding", "review", "ut"],
+            events=[
+                # spec: 仅 verifier + 空派发(skipped) → 不得拿 verifier 时刻计耗时
+                {"type": "agent_invoke_start", "ts": native(T0), "phase": "spec-verifier", "invoke_id": "v-1", "purpose": "questioning"},
+                {"type": "agent_process_bound", "ts": native(T0), "phase": "spec-verifier", "invoke_id": "v-1",
+                 "started_at_ms": int(T0.timestamp() * 1000)},
+                {"type": "agent_invoke_start", "ts": native(T0 + timedelta(seconds=10)), "phase": "spec", "invoke_id": "empty-1"},
+                {"type": "agent_invoke_end", "ts": native(T0 + timedelta(seconds=11)), "phase": "spec", "invoke_id": "empty-1", "skipped": True},
+                # ut: 开始晚于已有旧闭环(T0+500 > T0+200) → 闭合早于开始，不结算
+                {"type": "agent_invoke_start", "ts": native(T0 + timedelta(seconds=500)), "phase": "ut", "invoke_id": "ut-1"},
+                {"type": "agent_process_bound", "ts": native(T0 + timedelta(seconds=500)), "phase": "ut", "invoke_id": "ut-1",
+                 "started_at_ms": int((T0 + timedelta(seconds=500)).timestamp() * 1000)},
+                {"type": "agent_invoke_start", "ts": native(T0 + timedelta(seconds=20)), "phase": "review", "invoke_id": "rev-1"},
+                {"type": "agent_process_bound", "ts": native(T0 + timedelta(seconds=20)), "phase": "review", "invoke_id": "rev-1",
+                 "started_at_ms": int((T0 + timedelta(seconds=20)).timestamp() * 1000)},
+            ],
+            requests={
+                "phases/spec-verifier/v-1/request-e1.json": {
+                    "invoke_id": "v-1", "purpose": "questioning",
+                    "write_boundary": {"executionRole": "verifier"}, "context": {"phase": "spec-verifier"},
+                },
+            },
+        )
+        # plan: 旧 owner run_id；coding: latest FAIL；ut: 闭合早于开始；review: 闭环后证据篡改失鲜；spec: 无作者开始只有闭环
+        self.close_phase("spec", T0 + timedelta(seconds=30), feature=guard_feat, native_shape=True, run_id=run_cur)
+        self.close_phase("plan", T0 + timedelta(seconds=40), feature=guard_feat, native_shape=True, run_id="run-old-1")
+        self.close_phase("coding", T0 + timedelta(seconds=50), feature=guard_feat, native_shape=True, run_id=run_cur, verdict="FAIL")
+        self.close_phase("review", T0 + timedelta(seconds=60), feature=guard_feat, native_shape=True, run_id=run_cur)
+        self.close_phase("ut", T0 + timedelta(seconds=200), feature=guard_feat, native_shape=True, run_id=run_cur)
+        # 破坏 review 的 manifest 使其失鲜 (tampered)
+        pem_rev = self.reports("review", guard_feat) / "phase-evidence-manifest.json"
+        pem_obj = json.loads(pem_rev.read_text(encoding="utf-8"))
+        pem_obj["aggregate_sha256"] = "0" * 64
+        pem_rev.write_text(json.dumps(pem_obj), encoding="utf-8")
+
+        g_res = json.loads(self._run_usage_text("--project-root", str(self.root), "--feature", guard_feat, "--settle", when=T0 + timedelta(seconds=600)).stdout)
+        self.assertEqual((True, ["spec"], True), (g_res["ok"], g_res["settled_phases"], g_res["timing_gap"]), g_res)
+        self.assertEqual({"spec": {}}, self.steps(guard_feat))
+        # 验证显式 finalize 对旧 owner、latest FAIL 与失鲜证据均拒绝
+        for bad_phase in ("plan", "coding", "review"):
+            self.assertNotEqual(0, self.finalize(bad_phase, feature=guard_feat, when=T0 + timedelta(seconds=610)).returncode)
+        ut_fin = self.finalize("ut", feature=guard_feat, when=T0 + timedelta(seconds=620))
+        self.assertNotEqual(0, ut_fin.returncode)
+        self.assertIn("闭环早于本轮开始", json.loads(ut_fin.stdout).get("note") or "")
+        self.assertNotIn("ut", self.steps(guard_feat))
 
 
 class WriteProtection(UsageCase):

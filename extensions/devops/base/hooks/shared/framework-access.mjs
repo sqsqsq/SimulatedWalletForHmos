@@ -918,6 +918,415 @@ export function phaseActionState(projectRoot, feature, phase) {
   };
 }
 
+const ACTIVITY_PHASES = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
+const VERIFIER_PURPOSES = new Set([
+  'questioning',
+  'vision_canary',
+  'verifier_format_repair',
+  'design-repair-questioning',
+  'initial-design-questioning',
+]);
+const VERIFIER_PHASE_RE = /(?:^vision-canary$|^initial-design$|^blueprint-questioning$|^design-repair-questioning$|-verifier$|-verifier-format-repair$)/;
+
+const parseUtcMs = (v) => {
+  if (typeof v !== 'string' || !v.trim() || !/(?:Z|[+-]\d{2}:\d{2})$/i.test(v.trim())) return null;
+  const ms = Date.parse(v);
+  return Number.isFinite(ms) ? ms : null;
+};
+
+const parseGateFrameworkVersion = (gf) => {
+  const raw = typeof gf === 'object' && gf !== null ? gf.fingerprint : gf;
+  if (typeof raw !== 'string' || !raw.includes(':')) return null;
+  const v = raw.split(':', 1)[0].trim();
+  return v || null;
+};
+
+/**
+ * 当前工程已安装 Framework 的真实版本号（只读 `framework/package.json`）。
+ */
+export function installedFrameworkVersion(projectRoot) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(path.resolve(projectRoot), 'framework', 'package.json'), 'utf8'));
+    return typeof pkg?.version === 'string' && pkg.version.trim() ? pkg.version.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function readJsonOptional(filePath) {
+  if (!filePath || !fs.existsSync(filePath)) return { exists: false, data: null, error: null };
+  try {
+    return { exists: true, data: JSON.parse(fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')), error: null };
+  } catch (e) {
+    return { exists: true, data: null, error: e?.message ?? String(e) };
+  }
+}
+
+function isNonAuthorInvocation(rawPhase, purpose, request) {
+  if (!rawPhase) return true;
+  if (request?.write_boundary?.executionRole === 'verifier') return true;
+  if (request?.context?.workInput?.material?.acceptanceReview) return true;
+  if (purpose && VERIFIER_PURPOSES.has(purpose)) return true;
+  if (VERIFIER_PHASE_RE.test(rawPhase)) return true;
+  if ((rawPhase === 'review' || purpose === 'review')
+    && request?.write_boundary?.executionRole && request.write_boundary.executionRole !== 'author') return true;
+  return rawPhase !== 'work-unit-author' && !ACTIVITY_PHASES.includes(rawPhase);
+}
+
+function resolveAuthorTargetPhases(rawPhase, purpose, request, candidateChain, reusedPhases, closedBeforeSet) {
+  if (ACTIVITY_PHASES.includes(rawPhase)) return { phases: [rawPhase], ambiguous: false };
+  if (purpose === 'testing-preparation' || purpose === 'testing-evidence') {
+    return { phases: ['testing'], ambiguous: false };
+  }
+  const domains = Array.isArray(request?.write_boundary?.domains)
+    ? [...new Set(request.write_boundary.domains
+      .filter(d => d?.source !== 'signed work-unit facts input' && ACTIVITY_PHASES.includes(d?.owner))
+      .map(d => d.owner))]
+    : [];
+  const baseChain = (Array.isArray(request?.context?.chain) && request.context.chain.length
+    ? request.context.chain : candidateChain)
+    .filter(p => ACTIVITY_PHASES.includes(p) && !reusedPhases.has(p));
+  const activeChain = baseChain.filter(p => !closedBeforeSet.has(p));
+  const pool = domains.length ? domains : (activeChain.length ? activeChain : baseChain);
+  if (pool.length === 1) return { phases: [pool[0]], ambiguous: false };
+  if (pool.length > 1) return { phases: pool, ambiguous: true };
+  const chainPhase = request?.chain_phase;
+  if (ACTIVITY_PHASES.includes(chainPhase) && !reusedPhases.has(chainPhase)) {
+    return { phases: [chainPhase], ambiguous: false };
+  }
+  return { phases: [], ambiguous: false };
+}
+
+/**
+ * 只读重建当前 Feature / Run 的阶段运行活动事实与闭环凭据。
+ * 复用原生 `listAuthoritativeGoalRuns`、`loadGoalManifestFromRun`、`loadAuthoritativeEvents`、
+ * `readExecutionRequestOriginal`、`loadPhaseEvidenceManifest` 与 `phaseEvidence`：
+ * - 区分真实作者开始与 verifier / `--prepare-scope` / 空派发，不把共派单一时段复制到多阶段；
+ * - 核对当前 owner、verdict、receipt、fresh 状态与当次绑定的 `gate_fingerprint`（不读报告文件 mtime）；
+ * - 为每个阶段输出 `closure_token`，供记账消费端区分未消费的 `already_committed` 与已入账闭环。
+ */
+export function inspectRunPhaseActivities(projectRoot, feature, opts = {}) {
+  const native = loadNative(projectRoot);
+  const issues = [];
+  let parts;
+  try {
+    parts = resolveIdentityParts(native, feature);
+  } catch (e) {
+    return { ...failure('invalid', e), feature, scope_owner: null, run_id: null, runs: [], corrupt_runs: [], phase_chain: null, phases: {} };
+  }
+
+  let authoritativeRuns = { runs: [], corruptRuns: [] };
+  try {
+    authoritativeRuns = native.module('scripts/utils/fidelity-shared.ts')
+      .listAuthoritativeGoalRuns(native.root, feature, parts.featuresDir);
+  } catch (e) {
+    issues.push({ code: 'goal_runs_unreadable', message: String(e?.message ?? e) });
+  }
+  const runs = authoritativeRuns.runs ?? [];
+  const corruptRuns = authoritativeRuns.corruptRuns ?? [];
+
+  let frozenScope = null;
+  let transferRunId = null;
+  try {
+    const fes = native.module('scripts/utils/feature-execution-scope.ts');
+    frozenScope = fes.readFeatureFrozenScope(native.root, feature);
+    transferRunId = frozenScope ? (fes.currentFeatureScopeTransfer(frozenScope)?.run_id ?? null) : null;
+  } catch (e) {
+    issues.push({ code: 'frozen_scope_unreadable', message: String(e?.message ?? e) });
+  }
+
+  const { loadGoalManifestFromRun } = native.module('scripts/utils/goal-manifest.ts');
+  let activeRunId = opts.runId?.trim() || process.env.MAISON_GOAL_RUN_ID?.trim() || transferRunId || null;
+  if (!activeRunId && runs.length > 0 && !frozenScope) {
+    let best = null;
+    for (let idx = 0; idx < runs.length; idx += 1) {
+      const rid = runs[idx];
+      try {
+        const m = loadGoalManifestFromRun(native.root, rid, { feature });
+        const createdMs = parseUtcMs(m?.created_at) ?? 0;
+        if (!best || createdMs > best.createdMs || (createdMs === best.createdMs && idx > best.idx)) {
+          best = { rid, createdMs, idx };
+        }
+      } catch {}
+    }
+    activeRunId = best?.rid ?? runs[runs.length - 1];
+  }
+
+  let resolvedScope = null;
+  try {
+    resolvedScope = native.module('scripts/utils/goal-run-creation.ts')
+      .resolveEffectiveScopeSource(native.root, feature, activeRunId ?? undefined);
+  } catch (e) {
+    issues.push({ code: 'scope_unresolvable', message: String(e?.message ?? e) });
+  }
+
+  const scopeOwner = resolvedScope?.source ?? (activeRunId ? 'run' : null);
+  const effectiveRunId = resolvedScope?.run_id ?? activeRunId ?? null;
+  const phaseChain = Array.isArray(resolvedScope?.scope?.phase_chain) ? [...resolvedScope.scope.phase_chain] : null;
+  const reusedPhases = new Set(Array.isArray(resolvedScope?.scope?.reused_phases) ? resolvedScope.scope.reused_phases : []);
+
+  let manifest = null;
+  let runDir = null;
+  let runEvents = [];
+  if (effectiveRunId) {
+    try {
+      manifest = loadGoalManifestFromRun(native.root, effectiveRunId, { feature });
+      if (manifest?.report_dir) runDir = path.join(native.root, ...String(manifest.report_dir).split('/'));
+    } catch (e) {
+      issues.push({ code: 'run_manifest_unreadable', message: String(e?.message ?? e) });
+    }
+    if (!runDir) runDir = path.join(parts.dir, 'goal-runs', effectiveRunId);
+    const eventsPath = path.join(runDir, 'events.jsonl');
+    if (fs.existsSync(eventsPath)) {
+      try {
+        runEvents = native.module('scripts/utils/goal-runner-phase.ts').loadAuthoritativeEvents(eventsPath);
+      } catch (e) {
+        issues.push({ code: 'run_events_corrupt', message: String(e?.message ?? e) });
+        runEvents = [];
+      }
+    }
+  }
+
+  // 解析同一 run 内各阶段最近一次失效与最近一次判决，并收集作者调用时间线
+  const lastInvalidatedByPhase = Object.fromEntries(ACTIVITY_PHASES.map(p => [p, -1]));
+  const lastFailedVerdictByPhase = Object.fromEntries(ACTIVITY_PHASES.map(p => [p, null]));
+  const closedAtIndexByPhase = new Map();
+  const byInvoke = new Map();
+  for (let idx = 0; idx < runEvents.length; idx += 1) {
+    const ev = runEvents[idx];
+    if (!ev || typeof ev !== 'object') continue;
+    if (ev.type === 'phase_invalidated' && ACTIVITY_PHASES.includes(ev.phase)) {
+      lastInvalidatedByPhase[ev.phase] = idx;
+      closedAtIndexByPhase.delete(ev.phase);
+    } else if (ev.type === 'phase_backtrack_requested' && ACTIVITY_PHASES.includes(ev.to_phase)) {
+      lastInvalidatedByPhase[ev.to_phase] = idx;
+      closedAtIndexByPhase.delete(ev.to_phase);
+    } else if (ev.type === 'phase_verdict' && ACTIVITY_PHASES.includes(ev.phase)) {
+      if (ev.verdict === 'PASS') closedAtIndexByPhase.set(ev.phase, idx);
+      else if (ev.verdict) lastFailedVerdictByPhase[ev.phase] = { index: idx, tsMs: parseUtcMs(ev.ts), verdict: ev.verdict };
+    } else if (ev.type === 'harness_end' && ACTIVITY_PHASES.includes(ev.phase) && ev.verdict === 'PASS') {
+      if (!closedAtIndexByPhase.has(ev.phase)) closedAtIndexByPhase.set(ev.phase, idx);
+    }
+    if (typeof ev.invoke_id === 'string' && ev.invoke_id.trim()) {
+      const id = ev.invoke_id.trim();
+      let rec = byInvoke.get(id);
+      if (!rec) { rec = { invokeId: id, firstIndex: idx, events: [] }; byInvoke.set(id, rec); }
+      rec.events.push({ idx, ev });
+    }
+  }
+
+  const authorByPhase = Object.fromEntries(ACTIVITY_PHASES.map(p => [p, []]));
+  const { readExecutionRequestOriginal, acceptedSessionReport, readHandoffMaterial } =
+    native.module('scripts/utils/session-execution-handoff.ts');
+  const candidateChain = Array.isArray(manifest?.execution_scope?.phase_chain) && manifest.execution_scope.phase_chain.length
+    ? manifest.execution_scope.phase_chain
+    : (Array.isArray(manifest?.phase_chain) && manifest.phase_chain.length ? manifest.phase_chain : (phaseChain ?? []));
+
+  for (const rec of byInvoke.values()) {
+    const evList = rec.events.map(x => x.ev);
+    const invokeStart = evList.find(e => e.type === 'agent_invoke_start');
+    const phaseStart = evList.find(e => e.type === 'phase_start' && (e.driver === 'session' || e.handoff_request));
+    if (!invokeStart && !phaseStart) continue;
+
+    let issued = null;
+    if (runDir) {
+      try { issued = readExecutionRequestOriginal(runDir, rec.invokeId, runEvents); } catch { issued = null; }
+      if (!issued && phaseStart?.handoff_request) {
+        try {
+          issued = {
+            request: readHandoffMaterial(runDir, phaseStart.handoff_request),
+            reference: phaseStart.handoff_request,
+            event: phaseStart,
+          };
+        } catch { issued = null; }
+      }
+    }
+    const req = issued?.request ?? null;
+    const rawPhase = invokeStart?.phase ?? phaseStart?.phase ?? req?.context?.phase ?? null;
+    const invokeEnd = [...evList].reverse().find(e => e.type === 'agent_invoke_end');
+    const purpose = invokeStart?.purpose ?? invokeEnd?.purpose ?? req?.purpose ?? req?.context?.workInput?.material?.purpose ?? null;
+    if (isNonAuthorInvocation(rawPhase, purpose, req)) continue;
+
+    const procBound = evList.find(e => e.type === 'agent_process_bound');
+    const procSettled = [...evList].reverse().find(e => e.type === 'agent_process_settled');
+    const writes = evList.filter(e => e.type === 'phase_write_observed');
+    if (invokeEnd?.skipped === true || invokeEnd?.spawn_error || procSettled?.spawn_error) continue;
+    let hasAccepted = false;
+    if (issued && runDir) {
+      try { hasAccepted = Boolean(acceptedSessionReport(runDir, issued, runEvents)); } catch { hasAccepted = false; }
+    }
+    const hasExecution = Boolean(
+      procBound
+      || (procSettled && !procSettled.spawn_error)
+      || (invokeEnd && !invokeEnd.skipped && !invokeEnd.spawn_error
+        && (invokeEnd.handoff_report || (typeof invokeEnd.duration_ms === 'number' && invokeEnd.duration_ms > 0) || writes.length > 0))
+      || writes.length > 0
+      || hasAccepted,
+    );
+    if (!hasExecution) continue;
+
+    const startMs = (typeof procBound?.started_at_ms === 'number' && Number.isFinite(procBound.started_at_ms) && procBound.started_at_ms > 0)
+      ? procBound.started_at_ms
+      : (parseUtcMs(procBound?.ts) ?? parseUtcMs(invokeStart?.ts) ?? parseUtcMs(phaseStart?.ts) ?? parseUtcMs(req?.issued_at));
+    if (startMs === null) continue;
+
+    const closedBefore = new Set();
+    for (let i = 0; i < rec.firstIndex; i += 1) {
+      const e = runEvents[i];
+      if (!e) continue;
+      if ((e.type === 'phase_verdict' || e.type === 'harness_end') && ACTIVITY_PHASES.includes(e.phase) && e.verdict === 'PASS') {
+        closedBefore.add(e.phase);
+      } else if (e.type === 'phase_invalidated' && ACTIVITY_PHASES.includes(e.phase)) {
+        closedBefore.delete(e.phase);
+      } else if (e.type === 'phase_backtrack_requested' && ACTIVITY_PHASES.includes(e.to_phase)) {
+        closedBefore.delete(e.to_phase);
+      }
+    }
+    const target = resolveAuthorTargetPhases(rawPhase, purpose, req, candidateChain, reusedPhases, closedBefore);
+    for (const p of target.phases) {
+      authorByPhase[p].push({
+        invokeId: rec.invokeId,
+        firstIndex: rec.firstIndex,
+        startMs,
+        startAt: new Date(startMs).toISOString(),
+        ambiguous: target.ambiguous,
+        source: phaseStart && !invokeStart ? 'session_handoff' : 'run_author',
+        failed: Boolean((invokeEnd && invokeEnd.status === 'failed') || (procSettled && procSettled.status === 'failed')),
+      });
+    }
+  }
+
+  const evAll = phaseEvidence(native.root, feature, ACTIVITY_PHASES);
+  if (evAll.status !== 'ok') {
+    issues.push(...(evAll.issues ?? []));
+  }
+  const evByPhase = new Map((evAll.results ?? []).map(r => [r.phase, r]));
+  const { loadPhaseEvidenceManifest } = native.module('scripts/utils/phase-evidence-manifest.ts');
+
+  const phasesOut = {};
+  for (const phase of ACTIVITY_PHASES) {
+    const r = phaseReportsDir(native.root, feature, phase);
+    const sp = r.dir ? path.join(r.dir, 'summary.json') : null;
+    const sumRead = readJsonOptional(sp);
+    const summary = sumRead.data && typeof sumRead.data === 'object' ? sumRead.data : null;
+    const evRow = evByPhase.get(phase) ?? null;
+    const pem = loadPhaseEvidenceManifest(native.root, feature, phase);
+
+    const commit = summary?.closure_commit && typeof summary.closure_commit === 'object' ? summary.closure_commit : null;
+    const receiptPath = typeof commit?.receipt_path === 'string' && commit.receipt_path ? commit.receipt_path : null;
+    const manifestPath = typeof commit?.evidence_manifest_path === 'string' && commit.evidence_manifest_path ? commit.evidence_manifest_path : null;
+    const receiptExists = !receiptPath || fs.existsSync(path.resolve(native.root, receiptPath));
+    const manifestExists = !manifestPath || fs.existsSync(path.resolve(native.root, manifestPath));
+    const committedAt = typeof commit?.committed_at === 'string' ? commit.committed_at : null;
+    const committedAtMs = parseUtcMs(committedAt);
+
+    const summaryRunId = typeof summary?.run_id === 'string' && summary.run_id.trim() ? summary.run_id.trim() : null;
+    const identityMatches = (!summary?.feature || summary.feature === feature)
+      && (!summary?.phase || summary.phase === phase)
+      && (!pem?.manifest?.feature || pem.manifest.feature === feature);
+    const ownerMatches = !reusedPhases.has(phase)
+      && (effectiveRunId ? (!summaryRunId || summaryRunId === effectiveRunId) : !summaryRunId);
+    const verdictOk = !summary?.verdict || summary.verdict === 'PASS';
+    const failEvent = lastFailedVerdictByPhase[phase];
+    const latestFailed = Boolean(
+      !verdictOk
+      || (failEvent && (committedAtMs === null || failEvent.index > (closedAtIndexByPhase.get(phase) ?? -1)
+        || (failEvent.tsMs !== null && committedAtMs !== null && failEvent.tsMs >= committedAtMs))),
+    );
+
+    const fresh = Boolean(evRow?.verdict === 'fresh' && (!pem || pem.integrityOk));
+    const gateFingerprint = (typeof summary?.gate_fingerprint === 'object' ? summary.gate_fingerprint?.fingerprint : summary?.gate_fingerprint)
+      ?? pem?.manifest?.environment?.gate_fingerprint ?? null;
+    const fwVersion = parseGateFrameworkVersion(summary?.gate_fingerprint)
+      ?? (typeof pem?.manifest?.environment?.framework_version === 'string' && pem.manifest.environment.framework_version.trim()
+        ? pem.manifest.environment.framework_version.trim() : null)
+      ?? parseGateFrameworkVersion(pem?.manifest?.environment?.gate_fingerprint);
+
+    const invAfterInvalid = authorByPhase[phase].filter(a => a.firstIndex > lastInvalidatedByPhase[phase]);
+    const validPreClose = committedAtMs !== null ? invAfterInvalid.filter(a => a.startMs <= committedAtMs) : invAfterInvalid;
+    const latestInv = invAfterInvalid[invAfterInvalid.length - 1] ?? null;
+    const closureEarlierThanStart = Boolean(committedAtMs !== null && latestInv && latestInv.startMs > committedAtMs);
+    const ambiguous = validPreClose.some(a => a.ambiguous) && !validPreClose.some(a => !a.ambiguous);
+    const chosenStart = (!ambiguous && validPreClose.length)
+      ? validPreClose.filter(a => !a.ambiguous).reduce((acc, cur) => (cur.startMs < acc.startMs ? cur : acc))
+      : null;
+
+    const closed = Boolean(
+      !sumRead.error
+      && summary?.closure_status === 'closed'
+      && commit
+      && committedAtMs !== null
+      && receiptExists
+      && manifestExists
+      && identityMatches
+      && ownerMatches
+      && !latestFailed,
+    );
+    const alreadyCommitted = Boolean(closed && fresh);
+    const closureToken = closed
+      ? crypto.createHash('sha256').update(JSON.stringify({
+        feature, phase, run_id: summaryRunId, committed_at: committedAt,
+        receipt_path: receiptPath, evidence_manifest_path: manifestPath,
+        manifest_sha256: pem?.fileSha256 ?? null,
+      })).digest('hex').slice(0, 24)
+      : null;
+
+    phasesOut[phase] = {
+      phase,
+      summary_exists: sumRead.exists,
+      verdict: summary?.verdict ?? null,
+      closure_status: summary?.closure_status ?? null,
+      closed,
+      already_committed: alreadyCommitted,
+      fresh,
+      evidence_verdict: evRow?.verdict ?? null,
+      committed_at: committedAt,
+      committed_at_ms: committedAtMs,
+      receipt_path: receiptPath,
+      receipt_exists: receiptExists,
+      evidence_manifest_path: manifestPath,
+      evidence_manifest_exists: manifestExists,
+      manifest_sha256: pem?.fileSha256 ?? null,
+      gate_fingerprint: gateFingerprint,
+      fw_version: fwVersion,
+      summary_run_id: summaryRunId,
+      owner_matches: ownerMatches,
+      reused_phase: reusedPhases.has(phase),
+      latest_failed: latestFailed,
+      closure_earlier_than_start: closureEarlierThanStart,
+      closure_token: closureToken,
+      started: Boolean(chosenStart && !closureEarlierThanStart),
+      start_at: !closureEarlierThanStart && chosenStart ? chosenStart.startAt : null,
+      start_ms: !closureEarlierThanStart && chosenStart ? chosenStart.startMs : null,
+      start_source: !closureEarlierThanStart && chosenStart ? chosenStart.source : null,
+      author_invoke_id: !closureEarlierThanStart && chosenStart ? chosenStart.invokeId : null,
+      ambiguous_multi_phase_start: ambiguous,
+      invalid_reason: sumRead.error
+        ? `summary.json 解析失败：${sumRead.error}`
+        : !identityMatches ? 'summary 或 manifest 的 feature/phase 与当前对象失配'
+          : !ownerMatches ? (reusedPhases.has(phase) ? '阶段来自复用范围' : '闭环属于旧 owner，不属于当前执行持有者')
+            : latestFailed ? '最近一次阶段结果或裁决失败'
+              : closureEarlierThanStart ? '当前运行开始晚于已有闭环'
+                : !receiptExists || !manifestExists ? '闭环声明的回执或证据清单不存在'
+                  : (evRow?.verdict && evRow.verdict !== 'fresh') ? `阶段证据为 ${evRow.verdict}`
+                    : pem && !pem.integrityOk ? `证据清单完整性异常：${(pem.integrityErrors ?? []).join('；')}`
+                      : null,
+    };
+  }
+
+  return {
+    status: issues.length ? 'invalid' : 'ok',
+    feature,
+    scope_owner: scopeOwner,
+    run_id: effectiveRunId,
+    runs,
+    corrupt_runs: corruptRuns,
+    phase_chain: phaseChain,
+    issues,
+    phases: phasesOut,
+  };
+}
+
 /**
  * 独立 Story 审查的视觉裁定：取与需求同根的蓝图（标识就是需求标识）与它采用的本需求来源，按原生纯函数算看图能力与保真路由。
  *
@@ -1948,13 +2357,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       + ' | --action feature-identity --feature <逻辑 id> [--report-phases <阶段,阶段>]'
       + ' | --action phase-evidence --feature <逻辑 id> --phases <有序阶段,阶段>'
       + ' | --action disposition --feature <逻辑 id> --phases <有序阶段,阶段>'
+      + ' | --action run-activities --feature <逻辑 id>'
       + ' | --action story-review-visual --feature <逻辑需求 id>'
       + ' | --action change-unit-revise --blueprint <id>（stdin 给 revisions 数组）';
     const ACTIONS = ['blueprint', 'feature', 'sources', 'feedback', 'feedback-related',
-      'feature-identity', 'phase-evidence', 'disposition', 'story-review-visual', 'change-unit-revise'];
+      'feature-identity', 'phase-evidence', 'disposition', 'run-activities', 'story-review-visual', 'change-unit-revise'];
     if (!root || !ACTIONS.includes(action)) throw new Error(usage);
     if (action === 'change-unit-revise' && !opt('--blueprint')) throw new Error(usage);
-    if (['feature-identity', 'phase-evidence', 'disposition', 'story-review-visual'].includes(action) && !opt('--feature')) throw new Error(usage);
+    if (['feature-identity', 'phase-evidence', 'disposition', 'run-activities', 'story-review-visual'].includes(action) && !opt('--feature')) throw new Error(usage);
     if (['phase-evidence', 'disposition'].includes(action) && !String(opt('--phases') ?? '').trim()) throw new Error(usage);
     if (['feedback', 'feedback-related'].includes(action) && !opt('--blueprint')) throw new Error(usage);
     if (action === 'feedback-related' && !opt('--ref')) throw new Error(usage);
@@ -1980,6 +2390,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
                 : action === 'story-review-visual' ? storyReviewVisual(root, opt('--feature'))
                 : action === 'phase-evidence' ? phaseEvidence(root, opt('--feature'), opt('--phases').split(',').map(s => s.trim()).filter(Boolean))
                 : action === 'disposition' ? currentDisposition(root, opt('--feature'), opt('--phases').split(',').map(s => s.trim()).filter(Boolean))
+                : action === 'run-activities' ? inspectRunPhaseActivities(root, opt('--feature'), { runId: opt('--run-id') })
                   : action === 'change-unit-revise' ? changeUnitRevise(root, opt('--blueprint'), doc)
           : readFeature(root, opt('--feature'), opt('--phase'), { requirement: opt('--requirement'), requirementFile: opt('--requirement-file') });
     const { blueprint, ...status } = out;

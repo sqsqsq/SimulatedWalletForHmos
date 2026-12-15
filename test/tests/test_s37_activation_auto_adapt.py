@@ -258,6 +258,10 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertEqual((dev_ver, "installed"),
                              next((i["version"], i["state"]) for i in d_noen["inspection"]["installations"] if i["ability"] == "devops"))
             self.assertEqual({}, _host_bridges(repo_b), "未启用的插件不该物化宿主入口")
+            entries_b = repo_b / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
+            r_b_chk = _run(["node", str(entries_b), "--project-root", str(repo_b), "--action", "check"], repo_b)
+            self.assertNotEqual(0, r_b_chk.returncode, "未启用未物化前只读 entries.mjs --action check 必须失败")
+            self.assertFalse((repo_b / "doc" / "extensions" / "devops" / ".adapt").exists())
             p_off, d_off = _ext_cli(repo_b, "prepare-skill", "--plugin", "devops", "--skill", "story")
             self.assertNotEqual(0, p_off.returncode, "未启用时 Story 入口仍可打开")
             self.assertIn("未启用", str(d_off.get("issue")))
@@ -304,6 +308,31 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             st_a = json.loads(_run(["node", str(scan_a), "--status", "--target", str(repo_a)], repo_a).stdout)
             _write_valid_review(ext_a, st_a["knowledge"]["digest"], st_a["knowledge"]["files"])
             self.assertEqual(0, _run(["node", str(scan_a), "--mark-adapted", "--target", str(repo_a)], repo_a).returncode)
+            self.assertFalse((ext_a / "knowledge").exists(), "1.x 知识迁入并校验后应安全清理空旧目录")
+            self.assertEqual(0, _run(["node", str(entries_a), "--project-root", str(repo_a), "--action", "check"], repo_a).returncode)
+
+            # S07 --check：不强求 *\n 固定字节而核实质被 Git 忽略且未跟踪，且退出包目录外观扫描（交 S08 装配承担）
+            adapt_gi.write_bytes(b"# local adapt ignore\r\n*\r\n")
+            pkg_probe = ext_a / "devops" / "base" / "skills" / "story" / "scripts" / "_tmp_probe"
+            pkg_probe.mkdir(parents=True)
+            (pkg_probe / "probe.js").write_text("// ok\n", encoding="utf-8")
+            r_chk_flex = _run(["node", str(scan_a), "--check", "--target", str(repo_a)], repo_a)
+            self.assertEqual(0, r_chk_flex.returncode, r_chk_flex.stdout + r_chk_flex.stderr)
+            shutil.rmtree(pkg_probe)
+
+            adapt_gi.write_bytes(b"# unignored\n")
+            r_chk_unign = _run(["node", str(scan_a), "--check", "--target", str(repo_a)], repo_a)
+            self.assertEqual(1, r_chk_unign.returncode, r_chk_unign.stdout + r_chk_unign.stderr)
+            self.assertIn("未被 Git 忽略", r_chk_unign.stderr)
+
+            adapt_gi.write_bytes(b"*\n")
+            tracked_probe = ext_a / "devops" / ".adapt" / "tracked.tmp"
+            tracked_probe.write_bytes(b"tracked\n")
+            self.assertEqual(0, _run(["git", "add", "-f", "doc/extensions/devops/.adapt/tracked.tmp"], repo_a).returncode)
+            r_chk_trk = _run(["node", str(scan_a), "--check", "--target", str(repo_a)], repo_a)
+            self.assertEqual(1, r_chk_trk.returncode, r_chk_trk.stdout + r_chk_trk.stderr)
+            self.assertIn("已跟踪文件", r_chk_trk.stderr)
+            self.assertEqual(0, _run(["git", "rm", "-f", "doc/extensions/devops/.adapt/tracked.tmp"], repo_a).returncode)
 
             # 固定 .adapt/ 测试工作件字节供组 4 升版/停用/卸载保留边界验证
             work_note = ext_a / "devops" / ".adapt" / "work-note.tmp"

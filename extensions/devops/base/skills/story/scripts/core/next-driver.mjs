@@ -1006,6 +1006,7 @@ function deriveStageState(paths, state, opts = {}) {
 
 function evaluateStatus(paths, state, opts = {}) {
   const d = deriveStageState(paths, state, opts);
+  if (opts?._bpCache && Array.isArray(d.cu_states)) opts._bpCache.cuStates = d.cu_states;
   const workRemaining = d.outcome === 'complete'
     ? false
     : (d.outcome === 'action' || d.outcome === 'wait' || d.outcome === 'blocked')
@@ -1249,6 +1250,7 @@ function buildTaskCard(paths, s, bpCache = null) {
 function buildS6TaskCard(paths, s) {
   const cli = paths.cliCommand, id = paths.feature;
   const routingSentence = '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。';
+  const usageHandoffSentence = '派实际工作前确认本轮起点。收到正式完成结果后，在交付、交回代码或新一轮改写之前，核本次使用记录已随成果写好。';
   const units = Array.isArray(s.progression?.units) ? s.progression.units : [];
   const stateByFid = new Map((s.cu_states ?? []).map(c => [c.unit?.feature_id, c]));
   const cuLines = units.length
@@ -1267,7 +1269,7 @@ function buildS6TaskCard(paths, s) {
     return renderCard(
       `S6，${s.reason || `${id} 全部活动施工单位已完成施工、验证与收尾`}（${routingSentence}）`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...cuLines],
-      artLine,
+      [...artLine, usageHandoffSentence],
       '不越权写远端；远端归档仅由用户主动发起 `/story archive <AR>`。',
       `${cli} status --feature ${id} --json`,
     );
@@ -1314,7 +1316,7 @@ function buildS6TaskCard(paths, s) {
   return renderCard(
     goalDesc,
     inputs,
-    outputs,
+    [...outputs, usageHandoffSentence],
     '同源可复用阶段跳过；空链有有效工程结果时直接计完成，缺请求产物时按真实缺口停止交回。',
     nextCmd,
   );
@@ -1343,7 +1345,18 @@ export function driveNext(projectRoot, feature, opts = {}) {
   }
   const bpCache = { designRead: null, bpDoc: null };
   const evaluated = evaluateStatus(paths, curState, { ...opts, _bpCache: bpCache });
+  if (opts?._bpCache && Array.isArray(bpCache.cuStates)) opts._bpCache.cuStates = bpCache.cuStates;
   return { ...evaluated.summary, initialized, card: buildTaskCard(paths, evaluated.derived, bpCache) };
+}
+
+export function previewNext(projectRoot, feature, opts = {}) {
+  const paths = resolveProjectPaths(projectRoot, feature);
+  const loaded = loadStateForFeature(paths);
+  if (!loaded.ok) return loaded;
+  const bpCache = { designRead: null, bpDoc: null };
+  const evaluated = evaluateStatus(paths, loaded.state, { ...opts, _bpCache: bpCache });
+  if (opts?._bpCache && Array.isArray(bpCache.cuStates)) opts._bpCache.cuStates = bpCache.cuStates;
+  return { ...evaluated.summary, preview: true, initialized: false, card: buildTaskCard(paths, evaluated.derived, bpCache) };
 }
 
 export class CommandFailure extends Error {}

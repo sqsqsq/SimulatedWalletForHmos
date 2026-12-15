@@ -236,6 +236,65 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
         self.assertIn("本地需求", p_local.stderr)
         self.assertEqual(before_sha, tree(biz_devops / "adapters"))
 
+        # S07 单布局对接核验：拒绝扩展根 adapters/ 旧占位；可选 feedback 缺件仅披露不阻塞；自定义 extension_dir 与 story-cli 归一化同口径
+        self.assertTrue(st["target"]["adapters"]["feedback"])
+        self.assertEqual("doc/extensions/devops/adapters/skills/feedback/SKILL.md", st["target"]["adapters"]["feedback_path"])
+        self.assertIs(st["target"]["adapters"]["callable_verified"], False)
+        self.assertIn("不等同可调用", p_check.stdout)
+
+        ext_only = self.root / "ext-base-only"
+        pub.pack_external_base(DEV_SOURCE, ext_only)
+        ad_repo = self.root / "biz-single-layout"
+        ad_repo.mkdir()
+        (ad_repo / "framework.config.json").write_text(json.dumps({
+            "project": {"name": "single-layout"},
+            "materialized_adapters": ["opencode"],
+            "paths": {"extension_dir": "custom\\\\ext/", "features_dir": "doc/features"},
+        }, indent=2) + "\n", encoding="utf-8")
+        run_clean(["git", "init"], ad_repo)
+        run_clean(["git", "config", "user.email", "test@example.com"], ad_repo)
+        run_clean(["git", "config", "user.name", "Test"], ad_repo)
+        run_clean(["git", "add", "."], ad_repo)
+        run_clean(["git", "commit", "-m", "init"], ad_repo)
+        link_framework(ad_repo)
+        self.assertEqual(0, run_clean(["node", "-r", REG_TS, EXT_TS, "init", "--project-root", str(ad_repo)], HARNESS).returncode)
+        self.assertEqual(0, run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(ad_repo), "--source", str(ext_only)], HARNESS).returncode)
+        ad_ext = ad_repo / "custom" / "ext"
+        legacy_ad = ad_ext / "adapters" / "scripts"
+        legacy_ad.mkdir(parents=True)
+        (legacy_ad / "story.js").write_text("// legacy placeholder\n", encoding="utf-8")
+        (legacy_ad / "token.js").write_text("// legacy placeholder\n", encoding="utf-8")
+        legacy_fb = ad_ext / "adapters" / "skills" / "feedback"
+        legacy_fb.mkdir(parents=True)
+        (legacy_fb / "SKILL.md").write_text("# legacy feedback\n", encoding="utf-8")
+        ad_scan = ad_ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+        self.assertEqual(0, run_clean(["node", str(ad_scan), "--apply", "--target", str(ad_repo)], ad_repo).returncode)
+        st_leg = json.loads(run_clean(["node", str(ad_scan), "--status", "--target", str(ad_repo)], ad_repo).stdout)
+        self.assertEqual("custom/ext/devops/adapters/scripts", st_leg["target"]["adapters"]["dir"])
+        self.assertEqual("missing", st_leg["target"]["adapters"]["status"])
+        self.assertFalse(st_leg["target"]["adapters"]["story"])
+        self.assertFalse(st_leg["target"]["adapters"]["token"])
+        self.assertFalse(st_leg["target"]["adapters"]["feedback"])
+        self.assertEqual("custom/ext/adapters/", st_leg["target"]["adapters"].get("legacy_placeholder_ignored"))
+        self.assertEqual(1, run_clean(["node", str(ad_scan), "--check", "--target", str(ad_repo)], ad_repo).returncode)
+
+        prod_ad = ad_ext / "devops" / "adapters" / "scripts"
+        prod_ad.mkdir(parents=True)
+        (prod_ad / "story.js").write_text("// prod story\n", encoding="utf-8")
+        st_part = json.loads(run_clean(["node", str(ad_scan), "--status", "--target", str(ad_repo)], ad_repo).stdout)
+        self.assertEqual("partial", st_part["target"]["adapters"]["status"])
+        (ad_ext / "devops" / ".adapt" / "knowledge-review.md").write_text(
+            f"# Review\n\n```yaml\nknowledge_review:\n  digest: {st_part['knowledge']['digest']}\n  files: []\n  blocking: []\n  unreviewed: []\n  executor: test\n```\n",
+            encoding="utf-8",
+        )
+        r_mark_part = run_clean(["node", str(ad_scan), "--mark-adapted", "--target", str(ad_repo)], ad_repo)
+        self.assertEqual(2, r_mark_part.returncode, r_mark_part.stdout + r_mark_part.stderr)
+
+        (prod_ad / "token.js").write_text("// prod token\n", encoding="utf-8")
+        r_chk_ok = run_clean(["node", str(ad_scan), "--check", "--target", str(ad_repo)], ad_repo)
+        self.assertEqual(0, r_chk_ok.returncode, r_chk_ok.stdout + r_chk_ok.stderr)
+        self.assertIn("custom/ext/devops/adapters/skills/feedback/SKILL.md 未配置", r_chk_ok.stdout)
+
         # 坏件对照：带样例、运行态文件、旧 1.x 清单、替身对接或知识样例的发行源在写目标前被拒，内网发行目录不动
         intranet_before = tree(intranet)
         bad_src = self.root / "bad-pack-src"
@@ -326,6 +385,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             migrated = ext / "devops/knowledge" / rel
             self.assertTrue(migrated.is_file(), f"旧知识未迁入：{rel}")
             self.assertEqual(orig_sha, sha256_file(migrated), f"旧知识迁入后正文字节被改写：{rel}")
+        self.assertFalse((ext / "knowledge").exists(), "1.x 同字节全迁后旧原件与空 knowledge/ 目录应清理")
         for n, h in ad_sha.items():
             self.assertEqual(h, sha256_file(biz_adapters / n))
 
@@ -339,7 +399,9 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertNotIn("knowledge_migration_conflicts", st_doc)
         stray_unreg.unlink()
 
-        (ext / "knowledge/facts/new-legacy-s42.md").write_text(
+        (ext / "knowledge/facts").mkdir(parents=True, exist_ok=True)
+        new_leg = ext / "knowledge/facts/new-legacy-s42.md"
+        new_leg.write_text(
             "---\nname: S42New\nkind: facts\nform: facets\napplies_when: S42 待登记检测\n---\n\n## 面一\n\n内容。\n",
             encoding="utf-8",
         )
@@ -347,6 +409,32 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertIn("facts/new-legacy-s42.md", st_pend.get("pending_knowledge_registration") or [])
         self.assertFalse(st_pend["adaptation_complete"])
         self.assertTrue(any(r.startswith("pending_knowledge_registration:") for r in st_pend.get("pending_reasons") or []))
+        self.assertEqual(1, run_clean(["node", str(scan), "--check", "--target", str(repo)], repo).returncode)
+        self.assertTrue(new_leg.is_file(), "只读 --status/--check 不得清理旧知识")
+
+        # 先拷目标待登记（退出 1，仍保旧原件），登记进 manifest.yaml 后重入 --apply（missing 为空）才安全清理并删空目录
+        r_pend_apply = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
+        self.assertEqual(1, r_pend_apply.returncode, r_pend_apply.stdout + r_pend_apply.stderr)
+        self.assertTrue(new_leg.is_file())
+        self.assertTrue((ext / "devops/knowledge/facts/new-legacy-s42.md").is_file())
+        biz_mf.write_text(biz_mf.read_text(encoding="utf-8") + "  - {path: facts/new-legacy-s42.md, enabled: true}\n", encoding="utf-8")
+        r_reentry = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
+        self.assertEqual(0, r_reentry.returncode, r_reentry.stdout + r_reentry.stderr)
+        self.assertFalse((ext / "knowledge").exists(), "登记并重入 --apply 后应安全清理已迁原件及空目录")
+
+        # 同路径内容分歧保护：以目标有效稿为准，保留旧原件且披露分歧
+        (ext / "knowledge/facts").mkdir(parents=True, exist_ok=True)
+        new_leg.write_text(
+            "---\nname: S42New\nkind: facts\nform: facets\napplies_when: S42 分歧测试\n---\n\n## 面一\n\n旧端分歧内容。\n",
+            encoding="utf-8",
+        )
+        st_div = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+        self.assertTrue(st_div.get("knowledge_migration_divergences"), st_div)
+        r_div = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
+        self.assertEqual(0, r_div.returncode, r_div.stdout + r_div.stderr)
+        self.assertTrue(new_leg.is_file(), "内容分歧时不得删除旧原件")
+        self.assertIn("内容。", (ext / "devops/knowledge/facts/new-legacy-s42.md").read_text(encoding="utf-8"))
+        shutil.rmtree(ext / "knowledge")
 
         # 5) 同一来源原生续升至 2.0.9：业务知识清单与对接脚本逐字节保留
         import re as _re
