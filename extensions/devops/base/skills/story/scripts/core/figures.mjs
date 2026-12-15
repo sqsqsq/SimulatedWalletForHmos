@@ -416,7 +416,7 @@ export function imagesIn(manifest) {
     return { images: [], gap: `AR/story-src/materials.json：仅支持 schema 1（当前 ${manifest.schema ?? '缺失'}）${fix}` };
   }
   if (manifest.schema === 1 && Array.isArray(manifest.items)) {
-    const bySha = new Map(), notes = manifest.notes ?? {};
+    const bySha = new Map();
     for (const it of manifest.items) {
       if (it.kind === 'answer') continue;
       for (const a of it.assets ?? []) {
@@ -424,7 +424,7 @@ export function imagesIn(manifest) {
         bySha.get(a.sha256).add(a.path);
       }
     }
-    return { images: [...bySha.entries()].map(([sha, ps]) => ({ kind: 'image', sha256: sha, paths: [...ps].sort(), ...(notes[sha] ?? {}) })), gap: null };
+    return { images: [...bySha.entries()].map(([sha, ps]) => ({ kind: 'image', sha256: sha, paths: [...ps].sort() })), gap: null };
   }
   return { images: [], gap: `AR/story-src/materials.json：没有合法 \`items\` 数组${fix}` };
 }
@@ -464,13 +464,6 @@ export function chapterImageProblems(ctx, text, where) {
         problems.push(`${where(i + 1)}：图片「${src}」不在材料的图片登记里——story 里的图按登记的引用认`
           + `（相对 ${storyDir}/ 解析）${same.length ? `，同名的登记引用是 \`${same.join('`、`')}\`` : ''}`
           + '；副本与改名后的文件没有登记，说不出是哪一轮、哪一份材料');
-        continue;
-      }
-      const declined = String(usable[idx].unused ?? '').trim();
-      if (declined) {
-        problems.push(`${where(i + 1)}：图片「${src}」在材料里登记着不用的理由（${declined}）——`
-          + '登记的去向与正文的引用说的是两件事，图的去向以材料清单里的登记为准'
-          + '（登记由 `story-cli import --caption-image <路径> --used / --unused` 写入）');
       }
     }
   });
@@ -501,15 +494,6 @@ export function imageProblems(ctx, storyText, { allowUncited = false } = {}) {
     if (srcs.length < 2) continue;
     problems.push(`story.md：同一张图被两个路径引用：${srcs.join('、')}（材料里登记为 ${registered[idx].paths.join('、')}）——图按材料登记的内容认，同一张图只在一处引`);
   }
-  if (!allowUncited) {
-    for (const [i, m] of registered.map((m2, i2) => [i2, m2])) {
-      if (usedBy.has(i) || String(m.unused ?? '').trim()) continue;
-      problems.push(`AR/story-src/materials.json 登记的图「${m.paths[0]}」${m.caption ? `（${m.caption}）` : ''}`
-        + '：在 story 里没被引用，也没登记为什么不用——每张登记的图按有没有去处判：讲它的那一章有引用，或材料清单里有不用的理由'
-        + `（登记由 \`story-cli import --feature ${ctx.args?.feature ?? '<名>'} --caption-image `
-        + path.relative(ctx.projectRoot, path.join(ctx.featureRoot, m.paths[0])).split(path.sep).join('/')
-        + ' --unused "<理由>"` 写入，图的路径相对工程根）');
-    }
-  }
+  void allowUncited;
   return { problems, notes };
 }

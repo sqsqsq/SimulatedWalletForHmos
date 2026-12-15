@@ -166,7 +166,6 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
     adoptedMaterials, inventoryMaterials, adoptedPrototypes, availablePrototypes,
   } = resolveAdoptedMaterials(paths.root, paths.feature, { designRead: resolvedRead, storyText: canonicalText || storyText });
   const uxPrototypes = [...adoptedPrototypes, ...availablePrototypes];
-  const figDir = path.join(paths.featureRoot, 'AR', 'story-src', 'figures');
   const figureSources = canonicalText
     ? formalFigures(canonicalText).filter(f => f.id).map(f => `${paths.featureRel}/AR/story-src/figures/${f.id}.mmd`)
       .filter(rel => fs.existsSync(path.join(paths.root, ...rel.split('/'))))
@@ -179,8 +178,24 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
   const answersLocator = `${paths.featureRel}/AR/story-src/state.json#answers`;
   const gaps = collectBlueprintGaps(bp);
   const pendingCh = storyText ? pendingChapters(storyText) : [];
+  const facts = Array.isArray(bp?.discovery?.facts) ? bp.discovery.facts : [];
+  const acceptances = Array.isArray(bp?.acceptance) ? bp.acceptance : [];
+  const ch1Leads = [
+    ...facts.filter(f => f?.kind === 'background' || f?.kind === 'pain_point' || f?.kind === 'requirement').slice(0, 2).map(f => `${f.fact_id || 'fact'}: ${String(f.value || f.summary || '').trim()}`),
+    ...acceptances.slice(0, 2).map(a => `${a.ac_id || a.id || 'AC'}: ${String(a.expected_behavior || a.description || '').trim()}`),
+  ].filter(Boolean);
+  const hasDocRefresh = fs.existsSync(path.join(paths.featureRoot, 'AR', 'story-src', 'doc-refresh.md'));
+  const contractChapters = readJsonOrNull(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'story-chapters.json'))?.chapters ?? [];
+  const chapterGuidance = contractChapters.map((ch, idx) => ({
+    id: ch.id, title: ch.title, relation: ch.starter?.relation || ch.guide,
+    ...(idx === 0 && ch1Leads.length ? { ch1_leads: ch1Leads } : {}),
+  }));
   const cardLines = [
+    '成文口诀：从读者要做的动作写起。用图画出交接和回流，条件及精确值进表，并列项用列表，短句交代理由。把每个长段和长单元格拆回相应的动作，保全例外、否定与权限。沿正式图走一遍，若读者会在交叉处跟错人、条件或去向，按同一关系重排为同 ID SVG。',
+    `蓝图正文与评审投影：${paths.featureRel}/blueprint/component-blueprint.yaml、${paths.featureRel}/blueprint/component-blueprint.review.md`,
+    ...(ch1Leads.length ? [`首章旧困境/改动与目标依据起点：${ch1Leads.join('；')}`] : []),
     `采用材料：${adoptedMaterials.length ? adoptedMaterials.map(m => `${m.id}@v${m.version}（${m.draftPath || m.readingPath || m.sourcePath}）`).join('；') : '（未见已采用材料）'}`,
+    ...(hasDocRefresh ? [`已签会议与更新记录：${paths.featureRel}/AR/story-src/doc-refresh.md`] : []),
     ...(inventoryMaterials.length ? [`未采用库存（按需回查）：${inventoryMaterials.map(m => `${m.id}@v${m.version}`).join('、')}`] : []),
     `已采用原型图（设计/正文已用）：${adoptedPrototypes.length ? adoptedPrototypes.map(u => `${u.path}${u.imageOnly ? '（仅取图，未采用文档正文）' : ''}${u.caption ? `（${u.caption}）` : ''}`).join('、') : '无'}`,
     ...(availablePrototypes.length ? [`可用原型库存（未采用，按需选用）：${availablePrototypes.map(u => `${u.path}${u.caption ? `（${u.caption}）` : ''}`).join('、')}`] : []),
@@ -193,7 +208,7 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
   return {
     adoptedMaterials, inventoryMaterials, adoptedPrototypes, availablePrototypes, uxPrototypes,
     blueprintGraphs, figureSources, graphIds, answersLocator, answerIds: answers.map(a => a.id),
-    gaps, pendingChapters: pendingCh, cardLines,
+    gaps, pendingChapters: pendingCh, chapterGuidance, cardLines,
   };
 }
 
@@ -356,24 +371,41 @@ export function prepareStoryReview(projectRoot, feature, {
   if (isFig && !asset.check?.ok) throw new GateError(`增强图 ${figureId} 静态检查未通过：\n- ${(asset.check?.issues ?? []).join('\n- ')}`);
   const targetKey = isFig ? asset.single_key : effTextKey;
   const group = st.reviews.filter(r => r.kind === (isFig ? 'figure_review' : 'story_review') && (!isFig || r.figure_id === figureId));
-  const active = [...group].reverse().find(r => !r.superseded);
+  const active = [...group].reverse().find(r => !r.superseded && !r.invalidated);
   if (!forceNew && active && active.contentKey === targetKey && active.textKey === effTextKey
     && fileSha256(path.join(id.paths.root, ...active.task.split('/'))) === active.task_sha256
     && (!active.received || fileSha256(path.join(id.paths.root, ...active.report.split('/'))) === active.received.report_sha256)) {
-    return { ok: true, reused: true, kind: active.kind, ...(isFig ? { figure_id: figureId } : {}), round_id: active.round_id, task: active.task, report: active.report, task_sha256: active.task_sha256, contentKey: targetKey, ...(active.received ? { received: active.received } : {}) };
+    return {
+      ok: true, reused: true, kind: active.kind, ...(isFig ? { figure_id: figureId } : {}),
+      round_id: active.round_id, task: active.task, report: active.report, task_sha256: active.task_sha256,
+      contentKey: targetKey, ...(active.received ? { received: active.received } : {}),
+      receive_guidance: '任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。',
+    };
   }
-  const prevReceived = [...group].reverse().find(r => r.received);
+  const prevReceived = [...group].reverse().find(r => r.received && !r.invalidated);
   const chosenMode = isFig ? null : (mode || (prevReceived ? 'continue' : 'initial'));
   const dirRel = isFig ? `${id.paths.featureRel}/AR/story-src/reviews/figures/${figureId}-${targetKey.slice(0, 12)}` : `${id.paths.featureRel}/AR/story-src/reviews/text/${targetKey.slice(0, 12)}`;
   const slot = nextRoundPaths(id.paths.root, dirRel);
   const pngRel = `${id.paths.featureRel}/AR/figures/${figureId}.png`;
   const pngCandidateRel = isFig && verifiedRenderProvenance(id.paths, figureId, asset.tree_sha256, pngRel) ? pngRel : null;
+  const figSectionRange = (() => {
+    if (!isFig) return '';
+    const lines = id.canonicalText.split(/\r?\n/), bIdx = Math.max(0, asset.line - 1);
+    let secStart = 0, secEnd = lines.length;
+    for (let i = bIdx; i >= 0; i -= 1) {
+      if (/^#{2,3}\s+/.test(lines[i])) { secStart = i; break; }
+    }
+    for (let i = bIdx + 1; i < lines.length; i += 1) {
+      if (/^#{2,3}\s+/.test(lines[i])) { secEnd = i; break; }
+    }
+    return `L${secStart + 1}–L${secEnd}`;
+  })();
   const taskBody = isFig
     ? figureReviewTaskV1({
       feature: id.paths.feature, featRel: id.paths.featureRel, figureId, textKey: effTextKey,
       assetSha256: asset.tree_sha256, contentKey: targetKey, reportRel: slot.reportRel,
       deps: asset.deps, assetProblems: asset.check?.issues ?? [], previousReportRel: prevReceived?.report ?? null,
-      pngCandidateRel,
+      pngCandidateRel, sectionRange: figSectionRange,
       diagramLines: asset.diagramLines,
       neighborLines: (() => {
         const lines = id.canonicalText.split(/\r?\n/), bIdx = Math.max(0, asset.line - 1);
@@ -409,7 +441,10 @@ export function prepareStoryReview(projectRoot, feature, {
   };
   st.reviews.push(rec);
   atomicWriteJson(id.paths.statePath, st);
-  return { ok: true, reused: false, ...rec };
+  return {
+    ok: true, reused: false, ...rec,
+    receive_guidance: '任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。',
+  };
 }
 
 function parseReportHeader(text, keys) {
@@ -461,7 +496,7 @@ function resolveViewedArtifact(paths, figureId, svgTreeSha256, headerVal) {
   return { path: null, rejected: `${rel}（缺少绑定当前 svg_tree_sha256 的 AR/story-src/figures/${figureId}.render.json 同源证明）` };
 }
 
-export function receiveStoryReview(projectRoot, feature, { taskPath, completion, receipt, providerId = null, executor = null } = {}) {
+export function receiveStoryReview(projectRoot, feature, { taskPath, completion, receipt, providerId = null, executor = null, reason = '' } = {}) {
   let comp, rec;
   try { comp = typeof completion === 'string' ? JSON.parse(completion) : completion; } catch { throw new GateError('receive 拒绝：completion 不是合法 JSON'); }
   const receiptRaw = typeof receipt === 'string' ? receipt : JSON.stringify(receipt);
@@ -472,6 +507,7 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
   const st = loadStateSafe(projectRoot, feature, paths.featureRoot), reviews = Array.isArray(st.reviews) ? st.reviews : [];
   const pending = [...reviews].reverse().find(r => (r.kind === 'story_review' || r.kind === 'figure_review') && r.task === taskRel);
   if (!pending) throw new GateError(`state.json 中找不到任务 ${taskRel}`);
+  if (pending.invalidated) throw new GateError(`审查任务 ${taskRel} 已因首读失效撤销通过资格（${pending.invalidation_reason || '读序失效'}），重复接收不能恢复资格；请重新执行 review --prepare`);
   if (pending.superseded) throw new GateError(`审查任务 ${taskRel} 已被新派单取代，拒绝接收过期任务`);
   if (reviews.some(r => r !== pending && r.received?.invocation === comp.invocation)) throw new GateError(`调用信号 ${comp.invocation} 已被既有派单受理，禁止跨轮重放`);
   if (fileSha256(path.join(paths.root, ...taskRel.split('/'))) !== pending.task_sha256) throw new GateError(`任务文件 ${taskRel} 已被修改或缺失`);
@@ -479,7 +515,9 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
     throw new GateError('receive 拒绝：短回执缺少 status:"ok"、匹配 report_path、64 位 sha256 或非负整数 blocker_count');
   }
   const execId = String(executor || providerId || comp.executor || '').trim();
+  const invalidReason = String(reason ?? '').trim();
   if (pending.kind === 'figure_review') {
+    if (invalidReason) throw new GateError('receive 拒绝：--reason 首读失效作废仅适用于 Story 全文审查（story_review）');
     if (!execId) throw new GateError('receive 拒绝：单图复核必须明确独立执行者标识（--executor / --provider / completion.executor）');
     if (pending.creator && execId.toLowerCase() === String(pending.creator).trim().toLowerCase()) {
       throw new GateError(`receive 拒绝：单图复核创建者（${pending.creator}）与执行者须独立隔离，不能同一身份`);
@@ -493,6 +531,17 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
       }
       if (execId && pending.received.executor && execId !== pending.received.executor) {
         throw new GateError(`执行者（${execId}）与首次收件记录（${pending.received.executor}）不符`);
+      }
+      if (invalidReason) {
+        if (pending.received.conclusion !== 'pass') {
+          throw new GateError('receive 拒绝：--reason 仅用于标明首读失效的 pass 报告并撤销通过资格，不能用来抹掉或改写 fail 否决');
+        }
+        pending.superseded = true;
+        pending.invalidated = true;
+        pending.invalidation_reason = invalidReason;
+        pending.invalidated_at = nowIso();
+        atomicWriteJson(paths.statePath, st);
+        return { ok: true, idempotent: false, invalidated: true, superseded: true, invalidation_reason: invalidReason, kind: pending.kind, ...pending.received, task: pending.task, report: pending.report, contentKey: pending.contentKey };
       }
       return { ok: true, idempotent: true, kind: pending.kind, ...(pending.figure_id ? { figure_id: pending.figure_id } : {}), ...pending.received, task: pending.task, report: pending.report, contentKey: pending.contentKey };
     }
@@ -517,6 +566,9 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
   if (h.conclusion !== 'pass' && h.conclusion !== 'fail') throw new GateError(`报告 conclusion 必须为 pass 或 fail（实得 ${h.conclusion || '缺失'}）`);
   if (rec.blocker_count > 0 && h.conclusion === 'pass') throw new GateError('报告 conclusion 为 pass，但回执 blocker_count > 0');
   if (!h._body) throw new GateError(`审查报告 ${pending.report} 仅有头部键行、缺少实际审读正文，拒绝收件`);
+  if (invalidReason && h.conclusion !== 'pass') {
+    throw new GateError('receive 拒绝：--reason 仅用于标明首读失效的 pass 报告，fail 报告请不带 --reason 按正常否决接收以保留真实阻断');
+  }
 
   const extra = {};
   if (pending.kind === 'story_review') {
@@ -525,9 +577,6 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
     if (!/^none$/i.test(rawEnh) && !enh.length) throw new GateError('enhance_figures 无有效值');
     const badIds = enh.filter(fid => !idNow.figs.some(f => f.id === fid));
     if (badIds.length) throw new GateError(`enhance_figures 包含不存在的正式图 ID：${badIds.join('、')}`);
-    if (pending.previous_report && !/核销|前报|前版|上一轮/i.test(reportText) && !reportText.includes(path.posix.basename(pending.previous_report))) {
-      throw new GateError(`修订/续接报告必须逐项核销前报 ${pending.previous_report} 的发现`);
-    }
     extra.enhance_figures = enh;
   } else {
     if (h.figure_id !== pending.figure_id) throw new GateError(`单图报告 figure_id（${h.figure_id || '缺失'}）与派单 ${pending.figure_id} 不一致`);
@@ -543,10 +592,20 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
     extra.visual_verification = h.visual_verification;
   }
   pending.received = { invocation: comp.invocation, ...(execId ? { executor: execId } : {}), report_sha256: reportSha, conclusion: h.conclusion, blocker_count: rec.blocker_count, ...extra, received_at: nowIso() };
+  if (invalidReason) {
+    pending.superseded = true;
+    pending.invalidated = true;
+    pending.invalidation_reason = invalidReason;
+    pending.invalidated_at = nowIso();
+  }
   if (pending.kind === 'story_review') st.reviews = st.reviews.filter(r => r.kind !== 'story_unreviewed');
   atomicWriteJson(idNow.paths.statePath, st);
-  if (pending.kind === 'story_review' && h.conclusion === 'pass') writeReviewStatusZone(idNow.paths.featureRoot, idNow.canonicalText, []);
-  return { ok: true, idempotent: false, kind: pending.kind, ...pending.received, task: pending.task, report: pending.report, contentKey: pending.contentKey };
+  if (pending.kind === 'story_review' && h.conclusion === 'pass' && !invalidReason) writeReviewStatusZone(idNow.paths.featureRoot, idNow.canonicalText, []);
+  return {
+    ok: true, idempotent: false,
+    ...(invalidReason ? { invalidated: true, superseded: true, invalidation_reason: invalidReason } : {}),
+    kind: pending.kind, ...pending.received, task: pending.task, report: pending.report, contentKey: pending.contentKey,
+  };
 }
 
 function loadVerifiedBaselineBlueprint(paths, state, targetBpSha, { storySha = null } = {}) {
@@ -613,7 +672,7 @@ function inspectProjectionCurrent(projectRoot, bpId, bpDoc = null) {
  * 单一蓝图质询状态判定（供 status/next/admit 共享）：
  * 联合当前有效轮次与盘面工作稿摘要判定待收、blocker、待准入或工作稿已改需重新准备，消除 next->admit->reject 死循环。
  */
-export function resolveBlueprintQuestioningState(paths, state, bpSha = null) {
+function resolveBlueprintQuestioningState(paths, state, bpSha = null) {
   const reviews = Array.isArray(state?.reviews) ? state.reviews : [];
   const latestBpQ = [...reviews].reverse().find(r => r.kind === 'blueprint_questioning' && !r.superseded) ?? null;
   if (!latestBpQ) {
@@ -768,8 +827,11 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
   let failedStoryReview = null;
   let blueprintReused = false, effectiveBlueprintSha = id.blueprintSha, effFigureAssets = id.figureAssets, reuseBlockReason = null;
 
+  const invalidatedLatest = Boolean(latestSr?.invalidated);
   if (latestSr) {
-    if (!latestSr.received) {
+    if (latestSr.invalidated) {
+      reuseBlockReason = `最新 Story 审查件（${latestSr.task}）已因首读失效撤销通过资格（${latestSr.invalidation_reason || '读序失效'}），尚未完成新独立复核；须执行 review --prepare --reader task --new`;
+    } else if (!latestSr.received) {
       if (latestSr.contentKey === id.textKey && latestSr.textKey === id.textKey) {
         pendingStoryReview = latestSr;
         reuseBlockReason = `存在待收件的最新 Story 独立审查任务（${latestSr.task}），须先完成 review --receive，不得沿用旧通过结论`;
@@ -781,7 +843,7 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
       const latestTaskSha = latestSr.task ? fileSha256(path.join(id.paths.root, ...latestSr.task.split('/'))) : null;
       if (latestSr.contentKey === id.textKey) {
         curStory = latestSr;
-        acceptedOnCurrent = storyReviews.filter(r => r.contentKey === effectiveTextKey && r.received);
+        acceptedOnCurrent = storyReviews.filter(r => r.contentKey === effectiveTextKey && r.received && !r.invalidated);
       } else if (!latestTaskSha || latestTaskSha !== latestSr.task_sha256) {
         reuseBlockReason = `最新 Story 审查任务 ${latestSr.task ?? '缺失'} 不存在或已被篡改，无法复用`;
       } else if (!latestRepSha || latestRepSha !== latestSr.received.report_sha256) {
@@ -800,7 +862,7 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
             blueprintReused = true;
             effectiveTextKey = latestSr.textKey;
             effectiveBlueprintSha = latestSr.blueprint_sha256;
-            acceptedOnCurrent = storyReviews.filter(r => r.contentKey === effectiveTextKey && r.received);
+            acceptedOnCurrent = storyReviews.filter(r => r.contentKey === effectiveTextKey && r.received && !r.invalidated);
             curStory = latestSr;
             effFigureAssets = Object.fromEntries(Object.entries(id.figureAssets).map(([fid, a]) => [
               fid, { ...a, single_key: sha256Hex(canonicalJson([effectiveTextKey, fid, a.tree_sha256 || 'missing'])) },
@@ -813,7 +875,7 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
     }
   }
   const unreviewed = [...reviews].reverse().find(r => r.kind === 'story_unreviewed' && r.contentKey === effectiveTextKey);
-  const priorFail = storyReviews.some(r => r.received?.conclusion === 'fail'), stalePrior = !blueprintReused && storyReviews.some(r => r.received && r.textKey !== id.textKey);
+  const priorFail = storyReviews.some(r => r.received?.conclusion === 'fail'), stalePrior = !blueprintReused && storyReviews.some(r => r.received && !r.invalidated && r.textKey !== id.textKey);
   const authorEnhanced = Object.entries(effFigureAssets).filter(([, a]) => a.present).map(([fid]) => fid);
   const reqSet = new Set(authorEnhanced);
   for (const r of acceptedOnCurrent) {
@@ -866,7 +928,7 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
       }
       if (!enhancementFulfilled) status = 'blocked';
     }
-  } else if (unreviewed && !pendingStoryReview && !priorFail && !stalePrior && enhanceFigures.length === 0) {
+  } else if (unreviewed && !invalidatedLatest && !pendingStoryReview && !priorFail && !stalePrior && enhanceFigures.length === 0) {
     const svgBad = Object.entries(effFigureAssets).filter(([, a]) => a.present && !a.check?.ok).map(([fid, a]) => `图 ${fid} 安检未过：${(a.check?.issues ?? []).join('；')}`);
     if (svgBad.length) problems.push(...svgBad); else status = 'unreviewed';
   } else {

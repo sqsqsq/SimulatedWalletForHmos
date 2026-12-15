@@ -872,9 +872,6 @@ const draftReadables = (set, sid, ver, allowedKeys, adoptedPaths = null) => Obje
   .filter(dv => dv?.readable?.path && (dv.components ?? []).includes(`${sid}@${ver}`) && (adoptedPaths?.has(dv.readable.path) || (dv.components?.length && allowedKeys && dv.components.every(c => allowedKeys.has(c)))))
   .map(dv => dv.readable.path);
 
-export const adoptedUpstreamTexts = ctx => Object.keys(ctx.contract.sources ?? {}).flatMap(cls => adoptedOf(ctx, cls))
-  .map(v => v.readable?.path).filter(Boolean).map(rel => readText(path.join(ctx.featureRoot, ...rel.split('/')))).filter(t => typeof t === 'string');
-
 /**
  * 基于已读取的蓝图 `source_index`（单一权威来源选择）与材料清单，确定性划分本需求已采用材料、未采用库存与原型/用图资产。
  * - 不做 `source_ref` 递归猜测，不做目录级命中，不做全库存兜底；

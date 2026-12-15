@@ -14,7 +14,7 @@ export function norm(s) {
   return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
 }
 
-export const DIAGRAM_LANGS = new Set(['mermaid', 'plantuml', 'puml', 'dot', 'graphviz']);
+const DIAGRAM_LANGS = new Set(['mermaid', 'plantuml', 'puml', 'dot', 'graphviz']);
 const DIAGRAM_SYNTAXES = Object.fromEntries([
   ['flowchart', '流程图', 'graph'], ['sequenceDiagram', '时序图'], ['stateDiagram', '状态图', 'stateDiagram-v2'],
   ['classDiagram', '类图'], ['erDiagram', '实体关系图'], ['journey', '旅程图'], ['gantt', '甘特图'], ['mindmap', '思维导图'],
@@ -194,7 +194,7 @@ export function parseChapter(text) {
       subs: doc.headings.filter(x => x.level === 4 && x.at > h.at && x.at < to).map(x => ({ raw: x.raw, name: x.name, at: x.at })),
     };
   });
-  const tables = doc.tables.map(t => ({ header: t.header.map(c => norm(c.replace(/[`*]/g, ''))), line: t.line }));
+  const tables = doc.tables.map(t => ({ header: t.header.map(c => norm(c.replace(/[`*]/g, ''))), rows: t.rows, line: t.line }));
   return { text: doc.text, lines: doc.lines, fenced: doc.fenced, fences: doc.fences, sections, tables };
 }
 
@@ -328,10 +328,14 @@ export function pendingChapters(storyText) {
 export function isUnwrittenChapter(sectionText, { appendix = false } = {}) {
   if (!pendingMarksIn(sectionText).length) return false;
   const doc = parseDocument(authoredText(sectionText));
+  if (doc.fences.length || doc.tables.some(t => t.rows.length > 0)) return false;
+  const emptyTableLines = new Set();
+  for (const t of doc.tables) { emptyTableLines.add(t.line); emptyTableLines.add(t.line + 1); }
   return doc.lines.every((line, i) => {
     if (doc.fenced.has(i)) return false;
+    if (emptyTableLines.has(i)) return true;
     const stripped = line.trim().replace(/<!--[\s\S]*?-->/g, '').trim();
-    return !stripped || (appendix && /^#{3,4}\s+\S/.test(stripped));
+    return !stripped || /^#{3,4}\s+\S/.test(stripped) || (appendix && /^#{3,4}\s+\S/.test(stripped));
   });
 }
 
@@ -487,11 +491,11 @@ export function projectAppendix(ctx, storyText) {
   if (stale.length) fail(`附录里有本版章节合同不再投影的机器区（${stale.join('、')}），${path.basename(ctx.storyPath)} 未改动：这份 Story 来自旧版本，在旧版本里收口，或用本版重新 \`/story init\` 起单`);
   for (const z of zones) {
     const at0 = zoneSpan(lines, z.zone);
-    if (!z.rows.length) { if (at0) lines = [...lines.slice(0, at0.start), ...lines.slice(at0.end)]; continue; }
-    const block = zoneBlock(z.zone, z.source, z.rows);
     if (at0 && zoneHandEdited(lines, at0)) {
       fail(`附录「${z.zone}」的机器区：盘上内容与起始标记记下的摘要对不上，有人手改过——机器区由 \`story-cli project\` 从 ${z.source} 投影，发现手改就停下不盖；内容以真源为准，这一段连同首尾两行标记不在时投影重新写出`);
     }
+    if (!z.rows.length) { if (at0) lines = [...lines.slice(0, at0.start), ...lines.slice(at0.end)]; continue; }
+    const block = zoneBlock(z.zone, z.source, z.rows);
     count += 1;
     if (at0) { lines = [...lines.slice(0, at0.start), ...block, ...lines.slice(at0.end)]; continue; }
     const doc = parseDocument(lines.join('\n')), { hit } = findByName(doc.headings.filter(h => h.level === 3), z.section);
@@ -501,6 +505,13 @@ export function projectAppendix(ctx, storyText) {
     else lines = [...lines.slice(0, end), ...(z.h4 ? [`#### ${z.h4}`, ''] : []), ...block, '', ...lines.slice(end)];
   }
   return { text: storyText.slice(0, span.start) + separateMarks(lines).join('\n') + storyText.slice(span.end), zones: count };
+}
+
+function starterTableRows(contract, spec) {
+  const raw = String(contract?.named_tables?.[spec] ?? spec ?? '').trim();
+  const cols = raw ? raw.split('|').map(c => c.trim()).filter(Boolean) : [];
+  if (!cols.length) return [];
+  return [`| ${cols.join(' | ')} |`, `|${cols.map(() => '---').join('|')}|`];
 }
 
 export function scaffoldStory(ctx) {
@@ -515,6 +526,14 @@ export function scaffoldStory(ctx) {
         body.push(`### ${name}`, '');
         for (const h4 of def?.h4 ?? []) body.push(`#### ${h4.title}`, '');
       }
+      continue;
+    }
+    if (ch.starter?.relation) body.push(`<!-- 关系起点：${ch.starter.relation} -->`, '');
+    for (const sec of ch.starter?.sections ?? []) {
+      body.push(`### ${sec.title}`, '');
+      if (sec.hint) body.push(`<!-- ${sec.hint} -->`, '');
+      const tbl = sec.table ? starterTableRows(ctx.contract, sec.table) : [];
+      if (tbl.length) body.push(...tbl, '');
     }
   }
   const seeded = projectAppendix(ctx, `${body.join('\n').trimEnd()}\n`).text;

@@ -191,7 +191,7 @@ export function buildFeedbackEnvelope(projectRoot, feature, items, { providerId 
   return { ok: true, envelope, intake };
 }
 
-export function validateOperationOutcomes(projectRoot, blueprint) {
+function validateOperationOutcomes(projectRoot, blueprint) {
   const native = loadNative(projectRoot), lite = native.module('scripts/utils/lite-json-schema.ts');
   const schema = readJsonStrict(KA_SCHEMA_FILE, 'knowledge-application.schema.json');
   const addrIndex = native.module('scripts/utils/blueprint-addressing.ts').stableAddressIndex(blueprint);

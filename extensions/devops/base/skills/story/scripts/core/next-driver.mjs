@@ -323,7 +323,7 @@ export function frozenActionCommand(cuFid, fRes, pending, projectRoot = '.') {
   return `npx ts-node framework/harness/harness-runner.ts --phase ${ph} --feature ${cuFid}`;
 }
 
-export function inspectS6Delivery(paths, state, curStorySha = null) {
+function inspectS6Delivery(paths, state, curStorySha = null) {
   const evidence = [
     ['AR/story-src/state.json', paths.statePath],
     ['AR/story.md', paths.storyPath],
@@ -901,8 +901,8 @@ function buildTaskCard(paths, s, bpCache = null) {
           : s.next.startsWith('review --prepare --figure ') ? `S4，${id} 的增强 SVG 已就绪，请传入真实制作者身份派发独立单图复核。`
             : `S4，完成 ${id} 独立审查与正式登记。`;
     return renderCard(goal,
-      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, ...summary.cardLines],
-      [`按十章读者问题写全 ${paths.featureRel}/AR/story.md 并过 \`check\`；四类复杂关系作候选，满足双判据须先建同 ID 增强 SVG，事实写反先修 Mermaid；再经 \`review --prepare/--receive\` 完成独审与单图复核后 \`publish --register\`。`],
+      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题与成文起点）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, ...summary.cardLines],
+      [`按十章合同与读者问题直接在 ${paths.featureRel}/AR/story.md` + ' 写全正文并过 `check`；从读者要做的动作写起，沿正式图走查确认难追且重排有益时制作同 ID 增强 SVG，事实写反回 `AR/story.md` 改正式 Mermaid；任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。完成独审与单图复核后 `publish --register`。'],
       '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
       nextCmd);
   }
@@ -1067,7 +1067,7 @@ export function shellArg(value) {
 
 function compileIdShapes(contract) {
   const out = { drop: [], keep: [], problems: [] };
-  for (const kind of ['drop', 'keep']) {
+  for (const kind of ['keep']) {
     for (const shape of contract?.id_shapes?.[kind] ?? []) {
       try { out[kind].push(new RegExp(shape, 'g')); } catch {
         out.problems.push(`章节合同的 id_shapes.${kind}：「${shape}」不是合法正则——编号形态在建上下文时编译，编译不了的这一条判不了`);

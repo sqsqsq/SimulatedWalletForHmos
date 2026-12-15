@@ -337,7 +337,7 @@ async function main() {
       }
       const forceBlueprint = targetArg === 'blueprint'
         || Boolean(values.get('--blueprint') || values.get('--candidate') || values.get('--before') || values.get('--changed') || flags.has('--full'))
-        || (flags.has('--prepare') && flags.has('--new') && Boolean(values.get('--task') || values.get('--completion')) && targetArg !== 'story');
+        || (flags.has('--prepare') && flags.has('--new') && Boolean(values.get('--task') || values.get('--completion')) && targetArg !== 'story' && !values.get('--figure') && !values.get('--reader'));
       const forceStory = targetArg === 'story'
         || (!forceBlueprint && targetArg !== 'blueprint' && Boolean(values.get('--figure') || values.get('--reader') === 'unavailable' || values.get('--mode') || values.get('--reason') || values.get('--executor')));
       if (flags.has('--prepare')) {
@@ -376,7 +376,7 @@ async function main() {
         if (!String(receiptRaw ?? '').trim()) throw new GateError('review --receive 必须传入 --receipt <短回执JSON或文件>');
         const taskNorm = String(taskPath).replace(/\\/g, '/');
         const matchedStory = targetArg === 'story' || (targetArg !== 'blueprint' && !forceBlueprint && (
-          forceStory || taskNorm.includes('/AR/story-src/reviews/')
+          forceStory || taskNorm.includes('AR/story-src/reviews/')
           || (stNow?.reviews ?? []).some(r => (r.kind === 'story_review' || r.kind === 'figure_review') && taskNorm.endsWith(r.task))
         ));
         if (matchedStory) {
@@ -384,6 +384,7 @@ async function main() {
           emit(receiveStoryReview(projectRoot, feature, {
             taskPath, completion: completionObj,
             receipt: receiptStr, providerId: values.get('--provider') || null, executor: values.get('--executor') || null,
+            reason: values.get('--reason') || '',
           }), jsonMode); return 0;
         }
         let provider = String(values.get('--provider') || '').trim();

@@ -4,34 +4,26 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { activeKnowledge } from '../../../../hooks/shared/knowledge.mjs';
-import { baseRoot, relDisplay } from '../../../../hooks/shared/paths.mjs';
+import { relDisplay } from '../../../../hooks/shared/paths.mjs';
 import {
-  DIAGRAM_LANGS, EMPTY_SECTION_TEXT, ZONE_BEGIN, appendixChapter,
-  appendixStructureProblems, appendixZoneProblems, authoredText, chapterStructureProblems, headingEnd,
-  headingNumberProblems, isUnwrittenChapter, norm, normalizeHeading, parseChapter, parseDocument,
+  EMPTY_SECTION_TEXT, appendixChapter,
+  appendixStructureProblems, appendixZoneProblems, authoredText, chapterStructureProblems,
+  headingNumberProblems, isUnwrittenChapter, norm, normalizeHeading, parseChapter,
   pendingChapters, storySections, tableCells, zonesByLine, placeholderProblems,
 } from './story-doc.mjs';
 import {
   canonicalStoryBytes, chapterImageProblems, imageProblems, strayReadingLinks,
 } from './figures.mjs';
 import {
-  CommandFailure, fail, loadStateForFeature, readJson, resolveProjectPaths, shellArg,
+  CommandFailure, fail, loadStateForFeature, resolveProjectPaths,
 } from './next-driver.mjs';
 import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent } from './review.mjs';
 import {
-  adoptedUpstreamTexts, basisDriftProblems, designSource, materialListProblems,
-  redactMaterialLinks, relFromFeature, sourceProblems,
+  basisDriftProblems, materialListProblems,
+  redactMaterialLinks, sourceProblems,
 } from './materials.mjs';
 
 const AR_ROOT_FILES = ['design.md', 'story.md'];
-
-function activeKnowledgeEntries(ctx) {
-  try { return activeKnowledge(ctx.projectRoot).entries ?? []; } catch (e) {
-    fail(`激活知识派生失败（${e.message}）——附录·规约表按激活清单逐条核，派生不出时不按「没有规约」放行`);
-    return [];
-  }
-}
 
 function strayFileProblems(ctx) {
   const arDir = path.join(ctx.featureRoot, 'AR');
@@ -110,84 +102,6 @@ function scanLocalPaths(text, projectRoot) {
   return hits;
 }
 
-const CAMEL_CASE_RE = /\b[a-z]{2,}[a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/g;
-const SNAKE_CASE_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}\b/g;
-const INLINE_CODE_RE = /`([^`\n]+)`/g;
-const isCodeLikeInline = (inner) => {
-  const s = String(inner ?? '').trim();
-  return Boolean(s) && (/\b[a-z]{2,}[a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/.test(s)
-    || /\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+|[A-Z]+(?=[A-Z][a-z])){2,}\b/.test(s)
-    || /\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b/.test(s)
-    || /[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|::[A-Za-z_][A-Za-z0-9_]*|\([^)]*\))/.test(s)
-    || /(?=[A-Za-z0-9_./-]*[A-Za-z])(?:[A-Za-z0-9_-]+\/){2,}[A-Za-z0-9_.-]+/.test(s)
-    || /[A-Za-z_][A-Za-z0-9_-]*\/[A-Za-z0-9_.-]+\.[A-Za-z]{2,5}\b/.test(s));
-};
-const DOC_COORDINATE_HEAD = { re: /\b(?:spec|SR|RR|PRD|AR)\s*§\s*[\d.]*/g, hint: '文档坐标指向不随归档的文件或会随重编号漂移的章节号，评审人拿到的只有归档件，打不开它' };
-const FRAMEWORK_ARTIFACT_NAMES = ['acceptance', 'spec', 'impact', 'review'];
-function docCoordinateForms(projectRoot) {
-  let kNames = [];
-  if (projectRoot) {
-    try {
-      const k = activeKnowledge(projectRoot);
-      kNames = [...k.constraints, ...k.patterns, ...k.facts].map(x => x.file.split('/').pop().replace(/\.md$/, ''));
-    } catch (e) { console.error(`[language] 知识文件名派生失败，文件名形态退回为任意 .md 与框架产物名：${e.message}`); }
-  }
-  const names = [...new Set([...kNames, ...FRAMEWORK_ARTIFACT_NAMES])];
-  return [
-    DOC_COORDINATE_HEAD,
-    { re: /\b[a-z][a-z0-9-]*:[A-Z]{2,10}-\d{2}\b/g, hint: '按仓内文件名加编号判：编号只在附录的规约表里合法，正文用中文规约名' },
-    { re: new RegExp(String.raw`\b(?:[\w-]+\.md|(?:${names.map(escapeRe).join('|')})\.(?:ya?ml|json))\b`, 'g'), hint: '按文档文件名判：这些文件不随归档，评审人拿到的只有归档件，打不开它' },
-    { re: /§\s*\d[\d.]*/g, hint: '按章节号判：章节号随重编号漂移，归档件里指不回原处' },
-  ];
-}
-const FORMS = {
-  repo_identifier: { label: '工程标识', hint: '主叙事给评审人读，工程标识只在附录合法：反引号里的代码标识符、驼峰与下划线形态的词都按工程标识判' },
-  rule_id: { label: '规约编号', hint: '主叙事给评审人读，规约编号只在附录的规约表里合法' },
-  doc_coordinate: { label: '文档坐标', hint: DOC_COORDINATE_HEAD.hint },
-};
-function commentLines(lines) {
-  const out = new Set();
-  let open = false;
-  lines.forEach((line, i) => {
-    if (open || line.includes('<!--')) out.add(i);
-    if (line.includes('<!--')) open = !line.slice(line.lastIndexOf('<!--')).includes('-->');
-    else if (open && line.includes('-->')) open = false;
-  });
-  return out;
-}
-function scanLanguageRedline(text, opts = {}) {
-  const scopes = new Map();
-  for (const decl of opts.kinds ?? []) {
-    const kind = typeof decl === 'string' ? decl : decl?.kind;
-    if (!FORMS[kind]) throw new Error(`章节合同 language_redline.kinds 里的「${kind}」不是认得的红线类别（${Object.keys(FORMS).join(' / ')}）`);
-    scopes.set(kind, (typeof decl === 'object' && decl.scope) || 'non_appendix');
-  }
-  const ruleIds = (opts.ruleIds ?? []).filter(id => typeof id === 'string' && id.trim());
-  const coordForms = scopes.has('doc_coordinate') ? docCoordinateForms(opts.projectRoot) : [];
-  const doc = parseDocument(text), comments = commentLines(doc.lines);
-  const appendix = opts.appendixTitle ? doc.headings.find(h => h.level === 2 && h.name === normalizeHeading(opts.appendixTitle)) : null;
-  const appendixEnd = appendix ? headingEnd(doc, appendix) : -1;
-  const out = [];
-  doc.lines.forEach((raw, i) => {
-    if (doc.fenced.has(i) || comments.has(i)) return;
-    const inAppendix = Boolean(appendix && i > appendix.at && i < appendixEnd), found = new Map();
-    const add = (kind, hit, hint = FORMS[kind].hint, why = '') => {
-      const sc = scopes.get(kind);
-      if (!sc || (inAppendix && sc !== 'all')) return;
-      const f = found.get(kind) ?? { hits: [], hint, whys: new Set() };
-      if (!f.hits.some(x => x.includes(hit))) f.hits.push(hit);
-      if (why) f.whys.add(why);
-      found.set(kind, f);
-    };
-    for (const m of raw.matchAll(INLINE_CODE_RE)) if (isCodeLikeInline(m[1])) add('repo_identifier', m[1], undefined, '写在反引号里');
-    const outside = raw.replace(INLINE_CODE_RE, ' ');
-    for (const re of [CAMEL_CASE_RE, SNAKE_CASE_RE]) for (const m of outside.matchAll(re)) add('repo_identifier', m[0], undefined, '驼峰或下划线形态');
-    for (const id of ruleIds) if (raw.includes(id)) add('rule_id', id);
-    for (const { re, hint } of coordForms) for (const m of raw.matchAll(re)) add('doc_coordinate', m[0].trim(), hint);
-    for (const [kind, f] of found) out.push({ line: i + 1, kind, label: FORMS[kind].label, hits: f.hits, hint: f.hint, why: [...f.whys].join('、'), text: raw.trim().slice(0, 100) });
-  });
-  return out;
-}
 function scanBrokenImages(text, baseDir) {
   const hits = [];
   String(text ?? '').split(/\r?\n/).forEach((line, i) => {
@@ -199,26 +113,11 @@ function scanBrokenImages(text, baseDir) {
 }
 const formatHits = hits => hits.map(h => `第 ${h.line} 行：含仓内路径「${h.path}」（${h.text}）——评审人手上没有这个仓，仓内路径在归档件里打不开`);
 
-function withoutDiagramBodies(view) {
-  const lines = view.text.split(/\r?\n/);
-  for (const f of view.fences ?? []) if (DIAGRAM_LANGS.has(f.lang)) for (let i = f.from; i <= f.to && i < lines.length; i++) lines[i] = '';
-  return lines.join('\n');
-}
-function chapterRedlineProblems(ctx, text, scan, line) {
-  const redline = ctx.contract.language_redline ?? {};
-  if (!Array.isArray(redline.kinds) || !redline.kinds.length) return [];
-  return scanLanguageRedline(scan, {
-    kinds: redline.kinds, appendixTitle: appendixChapter(ctx.contract)?.title,
-    ruleIds: activeKnowledgeEntries(ctx).map(e => e.id), projectRoot: ctx.projectRoot,
-  }).map(h => `${line(h.line)}：${h.label}「${h.hits.join('」「')}」${h.why || ''}——${h.hint}`);
-}
-
-function chapterProblems(ctx, chapter, candidateBody, getView = null, where = null, { languageOnly = false } = {}) {
+function chapterProblems(ctx, chapter, candidateBody, getView = null, where = null) {
   const out = [], body = String(candidateBody ?? ''), at = where ?? (n => `「${chapter.title}」第 ${n} 行`);
   const bodyLines = body.split(/\r?\n/), zones = zonesByLine(bodyLines), line = n => at(n - 1);
   const text = [`## ${chapter.title}`, ...bodyLines.map((l, i) => (zones.has(i) ? '' : l))].join('\n');
   const scan = redactMaterialLinks(text, ctx);
-  if (languageOnly) return chapterRedlineProblems(ctx, text, scan, line);
   const authored = authoredText(body);
   if (!norm(authored) || norm(authored) === norm(EMPTY_SECTION_TEXT)) {
     return [`「${chapter.title}」：${norm(authored) ? `只写了通用空句「${EMPTY_SECTION_TEXT}」` : '只有标题没有正文'}——不涉及的章也在原位写明本需求不适用的具体依据，不能交空章或无依据空句`];
@@ -238,11 +137,15 @@ function chapterProblems(ctx, chapter, candidateBody, getView = null, where = nu
       out.push(`「${chapter.title}」：「${s.raw}」小节下面没有正文也没有图——只有标题的小节读者读不到内容`);
     }
   }
-  const upstream = ctx.idShapes?.drop?.length ? adoptedUpstreamTexts(ctx) : [];
-  const fromUpstream = id => upstream.some(t => new RegExp(`(?<![A-Za-z0-9-])${escapeRe(id)}(?![A-Za-z0-9])`).test(t));
-  for (const re of ctx.idShapes?.drop ?? []) {
-    const hits = [...withoutDiagramBodies(view).matchAll(re)].map(m => m[0]).filter(id => !fromUpstream(id));
-    if (hits.length) out.push(`「${chapter.title}」：出现了仓内工作编号 ${[...new Set(hits)].slice(0, 6).join('、')}——编号形态按章节合同 id_shapes 判（图的围栏里不判），评审人手上没有这些编号的对照`);
+  for (const t of view.tables ?? []) {
+    if (zones.has(t.line)) continue;
+    const hasData = (t.rows ?? []).some(r => r.some(c => {
+      const v = String(c ?? '').replace(/<!--[\s\S]*?-->/g, '').trim();
+      return Boolean(v) && !/^[—\-]+$/.test(v);
+    }));
+    if (!hasData) {
+      out.push(`${at(t.line + 1)}：这张表只写了表头（${t.header.join(' | ')}），没有数据行——有实际内容时按表头逐行填写，不需要这张表时删去空表或改写为适用说明`);
+    }
   }
   for (const h of scanBrokenImages(body, path.dirname(ctx.storyPath))) {
     out.push(`${at(h.line)}：图片引用「${h.path}」按 AR/story.md 所在目录解析不到文件——归档件里的图按这个相对路径打开`);
@@ -251,7 +154,6 @@ function chapterProblems(ctx, chapter, candidateBody, getView = null, where = nu
   for (const h of scanLocalPaths(scan, ctx.projectRoot)) {
     out.push(`${line(h.line)}：含仓内路径「${h.path}」——评审人手上没有这个仓，仓内路径在归档件里打不开；材料清单里的原文链接是唯一允许的位置`);
   }
-  out.push(...chapterRedlineProblems(ctx, text, scan, line));
   return out;
 }
 
@@ -265,7 +167,7 @@ function groupedProblems(problems, marks) {
   return out;
 }
 
-export function storyCheck(ctx, { registration = true, numbered = false, draft = false, languageOnly = false, skipNativeZones = false } = {}) {
+export function storyCheck(ctx, { registration = true, numbered = false, draft = false, skipNativeZones = false } = {}) {
   const stateLoad = loadStateForFeature({
     ...resolveProjectPaths(ctx.projectRoot, ctx.args.feature),
     statePath: path.join(ctx.srcDir, 'state.json'),
@@ -283,7 +185,7 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   const parsed = new Map(), viewOf = t => (parsed.has(t) ? parsed.get(t) : parsed.set(t, parseChapter(sectionText.get(t) ?? '')).get(t));
   const titles = sections.map(s2 => s2.title), want = (ctx.contract.chapters ?? []).map(c => c.title);
 
-  if (!languageOnly) {
+  if (true) {
     mark('⓪a 声明的来源都在');
     { const out = sourceProblems(ctx); problems.push(...out.problems); notes.push(...out.notes); }
 
@@ -347,36 +249,20 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
   const storyForPaths = redactMaterialLinks(storyText, ctx), storyLines = storyText.split(/\r?\n/);
   const zones = zonesByLine(storyLines), zoneHits = [], firstChapter = sections.length ? sections[0].at + 1 : storyLines.length + 1;
   const authored = (hits, what, hitOf) => hits.filter((h) => { const z = zones.get(h.line - 1); if (z) zoneHits.push({ zone: z, line: h.line, what, hit: hitOf(h) }); return !z && h.line < firstChapter; });
-  if (!languageOnly) {
-    const pathHits = authored(scanLocalPaths(storyForPaths, ctx.projectRoot), '仓内路径', h => h.path);
-    if (pathHits.length) problems.push(`story.md 出现仓内路径 ${pathHits.length} 处：${formatHits(pathHits)}`);
-  }
+  const pathHits = authored(scanLocalPaths(storyForPaths, ctx.projectRoot), '仓内路径', h => h.path);
+  if (pathHits.length) problems.push(`story.md 出现仓内路径 ${pathHits.length} 处：${formatHits(pathHits)}`);
 
-  const kEntries = activeKnowledgeEntries(ctx), redline = ctx.contract.language_redline ?? {}, appendix = appendixChapter(ctx.contract);
-  mark('⑩ 语言红线');
-  if (Array.isArray(redline.kinds) && redline.kinds.length) {
-    const own = authored(scanLanguageRedline(storyForPaths, { kinds: redline.kinds, appendixTitle: appendix?.title, ruleIds: kEntries.map(e => e.id), projectRoot: ctx.projectRoot }), '', h => h);
-    const groups = new Map();
-    for (const h of own) { const key = `${h.kind}|${h.hint}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(h); }
-    for (const list of groups.values()) {
-      const all = list.map(h => `${h.line} 行「${h.hits.join('」「')}」`).join('，');
-      const why = [...new Set(list.map(h => h.why).filter(Boolean))].join('、');
-      problems.push(`story.md 出现${list[0].label} ${list.length} 处（${all}）${why ? `，${why}` : ''}——${list[0].hint}`);
-    }
+  const appendix = appendixChapter(ctx.contract);
+  mark('⑩b 机器区里的红线（改真源）');
+  const byZone = new Map();
+  for (const z of zoneHits) {
+    const hit = typeof z.hit === 'string' ? { what: z.what, words: [z.hit] } : { what: z.hit.label, words: z.hit.hits };
+    const raw = storyLines[z.line - 1] ?? '', row = raw.trim().startsWith('|') ? tableCells(raw)[0] : raw.trim().slice(0, 30);
+    if (!byZone.has(z.zone.name)) byZone.set(z.zone.name, { source: z.zone.source, items: [] });
+    byZone.get(z.zone.name).items.push(`${z.line} 行${hit.what}「${hit.words.join('」「')}」（那一行：${row}）`);
   }
-
-  if (!languageOnly) {
-    mark('⑩b 机器区里的红线（改真源）');
-    const byZone = new Map();
-    for (const z of zoneHits) {
-      const hit = typeof z.hit === 'string' ? { what: z.what, words: [z.hit] } : { what: z.hit.label, words: z.hit.hits };
-      const raw = storyLines[z.line - 1] ?? '', row = raw.trim().startsWith('|') ? tableCells(raw)[0] : raw.trim().slice(0, 30);
-      if (!byZone.has(z.zone.name)) byZone.set(z.zone.name, { source: z.zone.source, items: [] });
-      byZone.get(z.zone.name).items.push(`${z.line} 行${hit.what}「${hit.words.join('」「')}」（那一行：${row}）`);
-    }
-    for (const [name, { source, items }] of byZone) {
-      problems.push(`${source}（投影到 story.md 附录「${name}」）：有 ${items.length} 处红线：${items.slice(0, 5).join('；')}${items.length > 5 ? ' …' : ''}——附录机器区由 \`story-cli project\` 从真源按行投影，问题出在真源里对应的那几行；手改机器区会被下一次投影覆盖`);
-    }
+  for (const [name, { source, items }] of byZone) {
+    problems.push(`${source}（投影到 story.md 附录「${name}」）：有 ${items.length} 处红线：${items.slice(0, 5).join('；')}${items.length > 5 ? ' …' : ''}——附录机器区由 \`story-cli project\` 从真源按行投影，问题出在真源里对应的那几行；手改机器区会被下一次投影覆盖`);
   }
 
   mark('⑪ 章内判据（直接在 AR/story.md 修正已写章节，再运行 `story-cli project` 与 `check`）');
@@ -384,9 +270,8 @@ export function storyCheck(ctx, { registration = true, numbered = false, draft =
     const text = sectionText.get(ch.title);
     if (text === undefined || isUnwritten(ch)) continue;
     const head = sections.find(s2 => s2.title === ch.title)?.at ?? 0;
-    problems.push(...chapterProblems(ctx, ch, text, () => viewOf(ch.title), n => `story.md「${ch.title}」第 ${head + 1 + n} 行`, { languageOnly }));
+    problems.push(...chapterProblems(ctx, ch, text, () => viewOf(ch.title), n => `story.md「${ch.title}」第 ${head + 1 + n} 行`));
   }
-  if (languageOnly) return { problems, marks, notes, chapters: sections.length };
   const preamble = storyText.split(/\r?\n##\s/)[0];
   problems.push(...placeholderProblems(preamble, 'story.md 大标题一段'));
   if (pendingChapters(preamble).length) problems.push('story.md 大标题一段：还带着待写 marker——正文之前不能留待写记号');

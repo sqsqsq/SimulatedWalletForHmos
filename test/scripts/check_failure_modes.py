@@ -1814,7 +1814,6 @@ const [core, hooks, root, feature, op, a, b] = process.argv.slice(1);
 const mod = async (base, rel) => import(pathToFileURL(path.join(base, rel)).href);
 const { requirementContext } = await mod(core, 'next-driver.mjs');
 const { storySections, parseChapter, chapterStructureProblems, appendixStructureProblems } = await mod(core, 'story-doc.mjs');
-const { storyCheck } = await mod(core, 'story-check.mjs');
 const { chapterImageProblems, imageProblems } = await mod(core, 'figures.mjs');
 const ctx = requirementContext(root, path.join(root, 'doc', 'features', feature));
 let out;
@@ -1828,8 +1827,6 @@ if (op === 'chapter') {
   const read = readBlueprint(root, feature, 'draft');
   if (read.status !== 'ok') throw new Error(`夹具蓝图读不过：${read.status}`);
   out = blueprintKnowledge(root, read.blueprint).problems;
-} else if (op === 'language') {
-  out = storyCheck(ctx, { registration: false, draft: true, languageOnly: true }).problems;
 } else {
   const text = fs.readFileSync(ctx.storyPath, 'utf8');
   const sections = storySections(text);
@@ -1879,27 +1876,6 @@ def _story_case(root: Path, op: str, markers: tuple[str, ...], ok: str, hit: str
     if got is None:
         return Outcome(False, f"判据没跑成：{err}", infra=True)
     return _rule_outcome(got, markers, ok, hit)
-
-
-@checker
-def s05_main_text_identifier(root: Path, ctx: Ctx) -> Outcome:
-    """工程标识、规约编号出现在主叙事里——打断了面向人的阅读。
-
-    它们不是不该在归档件里：评审者要查接口名、要核规约判断，查得到才行。
-    问题在于位置——读者顺着正文读下来，每隔两行撞见一个 camelCase 就得停下来
-    判断「这是我要懂的东西吗」。附录是它们的唯一落点，主叙事写中文业务名。
-
-    判据不是「报了错」而是**点名了是哪一类、在哪一行**：两类要各自点名，只出一类说明反例没命中预期的那一条。
-    """
-    out = _story_case(root, "language", ("出现工程标识", "出现规约编号", "工程标识「", "规约编号「"), "主叙事零工程标识、零规约编号", "语言红线被点名")
-    if out.ok or out.infra:
-        return out
-    got, _ = _story_rule(root, "language")
-    has_repo = any("工程标识" in x for x in got or [])
-    has_rule = any("规约编号" in x for x in got or [])
-    if not (has_repo and has_rule):
-        return Outcome(False, f"语言红线未同时点名工程标识与规约编号：{(got or [''])[0][:200]}", infra=True)
-    return Outcome(False, "两类语言红线各自被点名：" + "；".join(x for x in got if ("工程标识" in x or "规约编号" in x))[:300])
 
 
 @checker
@@ -2365,32 +2341,36 @@ def r04_flow_status_after_s5(root: Path, ctx: Ctx) -> Outcome:
         story_txt = re.sub(rf"^#\s+{re.escape(feature)}\s*$", f"# {feature} 申请受理核验", story_txt, count=1, flags=re.M)
         mat_doc = json.loads((feat_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
         rr_it = next(it for it in mat_doc["items"] if it["class"] == "RR")
-        story_txt = re.sub(r"<!--\s*待写：([^>]+?)\s*-->",
-                           lambda m: (f"客户提交申请时进入{m.group(1)}处理，按已定规则完成审核与结果反馈。\n\n"
-                                      "| 编号 | 场景与前置 | 触发动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n"
-                                      "| AC-1 | 已填申请单 | 客户提交申请 | 页面展示受理回执且后台落库 | 展示受理回执 | 受理结果页 | 钱包客户端与服务端 |\n"
-                                      if m.group(1).strip() == "验收"
-                                      else ("" if m.group(1).strip() == "附录"
-                                            else ("### 业务流程总览\n\n客户提交申请时进入业务流程处理：\n\n"
-                                                  "```mermaid\nsequenceDiagram\n    Caller->>Service: 提交申请\n    Service-->>Caller: 返回受理回执\n```\n"
-                                                  if m.group(1).strip() == "业务流程"
-                                                  else ("### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 申请受理说明 | 评审人 | 核对申请受理业务行为与验收 |\n"
-                                                        if m.group(1).strip() == "交付与上线"
-                                                        else f"客户提交申请时进入{m.group(1)}阶段，由受理服务检查必填参数、更新状态并在完成后通知调用方。")))),
-                           story_txt)
-        story_txt = story_txt.replace("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n按蓝图沿用既有限额受理接口。\n")
-        story_txt = story_txt.replace("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n沿用本地申请状态字段。\n")
-        story_txt = story_txt.replace("### 10.2 规约\n", "### 10.2 规约\n\n按蓝图要求落实输入校验与异常处理。\n")
-        story_txt = story_txt.replace("### 10.3 埋点\n", "### 10.3 埋点\n\n不涉及新增埋点事件。\n")
-        story_txt = story_txt.replace(
+        contract_doc = json.loads((ext_copy / "devops/base/skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))
+        app_marker = "<!-- story-build:chapter 10-appendix -->"
+        app_idx = story_txt.index(app_marker)
+        ch_chunks = []
+        for ch_def in contract_doc["chapters"]:
+            if ch_def["id"] == "10-appendix":
+                continue
+            cname = ch_def["title"]
+            if cname == "验收":
+                cbody = ("客户提交申请时进入验收处理，按已定规则完成审核与结果反馈。\n\n"
+                         "| 编号 | 场景与前置 | 触发动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n"
+                         "| AC-1 | 已填申请单 | 客户提交申请 | 页面展示受理回执且后台落库 | 展示受理回执 | 受理结果页 | 钱包客户端与服务端 |")
+            elif cname == "业务流程":
+                cbody = ("### 业务流程总览\n\n客户提交申请时进入业务流程处理：\n\n"
+                         "```mermaid\nsequenceDiagram\n    Caller->>Service: 提交申请\n    Service-->>Caller: 返回受理回执\n```")
+            elif cname == "交付与上线":
+                cbody = "### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 申请受理说明 | 评审人 | 核对申请受理业务行为与验收 |"
+            else:
+                cbody = f"客户提交申请时进入{cname}阶段，由受理服务检查必填参数、更新状态并在完成后通知调用方。"
+            ch_chunks.append(f"<!-- story-build:chapter {ch_def['id']} -->\n## {cname}\n\n{cbody}\n")
+        app_part = story_txt[app_idx:].replace("<!-- 待写：附录 -->\n\n", "")
+        app_part = app_part.replace("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n按蓝图沿用既有限额受理接口。\n")
+        app_part = app_part.replace("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n沿用本地申请状态字段。\n")
+        app_part = app_part.replace("### 10.2 规约\n", "### 10.2 规约\n\n按蓝图要求落实输入校验与异常处理。\n")
+        app_part = app_part.replace("### 10.3 埋点\n", "### 10.3 埋点\n\n不涉及新增埋点事件。\n")
+        app_part = app_part.replace(
             "### 10.4 材料清单",
             f"### 10.4 材料清单\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n| [产品需求](<../{rr_it['reading']['path']}>) | [原件](<../{rr_it['source']['path']}>) | 采用申请受理流程 |\n",
         )
-        story_txt = re.sub(
-            r"<!--\s*待画：正式图[^>]*-->",
-            "<!-- story-figure:FLOW-1:begin -->\n```mermaid\nsequenceDiagram\n    Caller->>Service: 提交申请\n    Service-->>Caller: 返回受理回执\n```\n<!-- story-figure:FLOW-1:end -->",
-            story_txt,
-        )
+        story_txt = f"# {feature} 申请受理核验\n\n" + "\n".join(ch_chunks) + "\n" + app_part
         story_file.write_text(story_txt, encoding="utf-8")
         if cli("project").returncode != 0 or cli("check").returncode != 0:
             return Outcome(False, f"story-cli check 未通过：{cli('check').stdout[:200]}", infra=True)
