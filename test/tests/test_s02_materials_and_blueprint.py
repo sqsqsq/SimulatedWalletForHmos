@@ -1450,6 +1450,26 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("doc-refresh.md", task_txt)
         self.assertNotIn("meeting-notes.json", task_txt)
 
+    def test_r6_skill_and_author_route_s3_directly_and_archive_user_only(self) -> None:
+        skill_txt = (DEV_EXT / "base" / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
+        author_txt = (DEV_EXT / "base" / "hooks" / "blueprint" / "author.md").read_text(encoding="utf-8")
+
+        self.assertNotIn("（或系统授权）", skill_txt)
+        self.assertIn("/story archive <AR>", skill_txt)
+        self.assertIn("decisions_and_gaps.decisions", skill_txt)
+        self.assertIn("pending_question", skill_txt)
+        self.assertIn("特别简单", skill_txt)
+        self.assertIn("小型", skill_txt)
+
+        truth_rows = [ln for ln in skill_txt.splitlines() if ln.startswith("| 必要权威问答")]
+        self.assertEqual(1, len(truth_rows), skill_txt)
+        self.assertNotIn("story-cli decide", truth_rows[0])
+        self.assertIn("decisions_and_gaps.decisions", truth_rows[0])
+
+        self.assertIn("decisions_and_gaps.decisions", author_txt)
+        self.assertIn("pending_question", author_txt)
+        self.assertIn("不用于 S3 蓝图质询或原件冲突", author_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

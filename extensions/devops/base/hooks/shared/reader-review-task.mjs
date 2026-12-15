@@ -7,8 +7,6 @@ import { fileURLToPath } from 'node:url';
 import { baseRoot, featureRoot, readJsonOrNull, readTextOrNull, relDisplay } from './paths.mjs';
 import { parseYaml } from './yaml.mjs';
 import { storySections } from '../../skills/story/scripts/core/story-doc.mjs';
-import { formalFigures } from '../../skills/story/scripts/core/figures.mjs';
-import { activeKnowledge } from './knowledge.mjs';
 
 const PACKAGE = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const contractOf = () => readJsonOrNull(path.join(PACKAGE, 'skills', 'story', 'contracts', 'story-chapters.json'));
@@ -29,7 +27,7 @@ export function storyReviewTaskV1({
   materials = [], inventoryMaterials = [], adoptedPrototypes = [], availablePrototypes = [],
   answers = [], openDecisions = [], meetings = [],
 }) {
-  const checks = readerChecks(), contract = contractOf(), figs = formalFigures(storyBytes);
+  const checks = readerChecks(), contract = contractOf();
   const secs = storySections(storyBytes), ch1 = secs[0], storyLines = storyBytes.split(/\r?\n/);
   const ch1End = ch1 ? (secs[1]?.at ?? storyLines.length) : Math.min(storyLines.length, 200);
   const ch1Slice = ch1 ? storyLines.slice(ch1.at, ch1End) : storyLines.slice(0, ch1End);
@@ -37,10 +35,10 @@ export function storyReviewTaskV1({
   const ch1Text = ch1Slice.join('\n');
   const chRange = idx => (secs[idx] ? `第 ${idx + 1} 章（L${secs[idx].at + 1}–L${secs[idx + 1]?.at ?? storyLines.length}）` : `第 ${idx + 1} 章（待定位）`);
   const ch1Questions = (contract?.chapters?.[0]?.questions ?? []).map((q, i) => `   - Q1.${i + 1}: ${q}`);
-  const k = activeKnowledge(projectRoot);
-  const knowledge = [...k.facts.map(x => `facts:${x.file}`), ...k.constraints.map(x => `constraints:${x.file}`), ...k.patterns.map(x => `patterns:${x.file}`)];
   const reportName = path.posix.basename(reportRel);
   const instBase = relDisplay(projectRoot, baseRoot(projectRoot));
+  const devopsDir = path.posix.dirname(instBase);
+  const knowledgeManifestRel = `${devopsDir === '.' ? '' : `${devopsDir}/`}knowledge/manifest.yaml`;
   const rulesRel = `${instBase}/rules/story-reader-rules.yaml`, chaptersRel = `${instBase}/skills/story/contracts/story-chapters.json`;
   const hasDocRefresh = fs.existsSync(path.join(featureRoot(projectRoot, feature), 'AR', 'story-src', 'doc-refresh.md'));
   const docRefreshRel = `${featRel}/AR/story-src/doc-refresh.md`;
@@ -80,12 +78,11 @@ export function storyReviewTaskV1({
     `- **材料索引与更新记录（按同版采用关系核源，不预展清单或结论）**：\`${featRel}/AR/story-src/materials.json\`${hasDocRefresh ? `、\`${docRefreshRel}\`` : `（有会议/刷新时见 \`${docRefreshRel}\`）`}`,
     `- **有效人答**：\`${featRel}/AR/story-src/state.json#answers\``,
     ...(previousReportRel ? [`- **上一有效报告定位**：\`${previousReportRel}\``] : []),
-    ...(knowledge.length ? [`- **已启用知识（按需核对）**：${knowledge.join('、')}`] : []),
+    `- **已启用知识清单定位（第三步按需核对）**：\`${knowledgeManifestRel}\`（按 \`entries\` 中 \`status: enabled\` 条目核对；首答与第 2–4 章冻结前禁止翻看）`,
     '',
-    '## 正文正式图与同图增强裁决（随本稿固定；四类复杂关系仅用于发现候选）',
-    ...(figs.length
-      ? figs.map(f => `- \`${f.id}\` (L${f.line}, svg=${fs.existsSync(path.join(featureRoot(projectRoot, feature), 'AR', 'figures', `${f.id}.svg`)) ? 'present' : 'absent'}): 先沿正式图与邻文走查主路径与回路；若有同源可读画面一并核对，仅看 Mermaid 源码时须推演多方回边与交叉误读风险（不得只凭源码断定普通渲染清楚）；事实写反退原作者修 Mermaid，确实难追且重排成同 ID SVG 有明显收益时在 \`enhance_figures:\` 点名，简单图写 \`none\``)
-      : ['- 正文无正式图：报告第 3 行固定写 `enhance_figures: none`。']),
+    '## 正文正式图与同图增强裁决（第三步通读时核对；四类复杂关系仅用于发现候选）',
+    `- 按本篇读取顺序（第 1 章只看上方原文；第 2–4 章与第 5–10 章逐段读 \`${featRel}/AR/story.md\` 内的 \`<!-- story-figure:<ID>:begin -->\` 正式图与邻文，不预列全篇图清单以免泄漏后文）走查主路径与回路。`,
+    `- 若存在 \`${featRel}/AR/figures/<ID>.svg\` 同源可读画面一并核对；仅看 Mermaid 源码时须推演多方回边与交叉误读风险（不得只凭源码断定普通渲染清楚）。事实写反退原作者修 Mermaid；确实难追且重排成同 ID SVG 有明显收益时在报告第 3 行 \`enhance_figures:\` 点名对应图 ID，简单图或全文无正式图时固定写 \`enhance_figures: none\`。`,
     '',
     '## 判据清单（真源：`rules/story-reader-rules.yaml` 完整投影 + 十章合同）',
     ...criteriaLines,

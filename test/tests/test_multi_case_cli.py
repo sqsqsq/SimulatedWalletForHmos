@@ -86,20 +86,53 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
                 self.assertFalse((out_dir / rc.CONCLUDE_FILE).exists())
 
                 ref = root / "early-auth.md"
-                ref.write_text("用户明确授权本案提前收尾\n", encoding="utf-8")
+                ref.write_text(
+                    "---\n"
+                    "stop_kind: user_early_stop\n"
+                    "case: auto-topup\n"
+                    "segment: initial\n"
+                    "---\n"
+                    "用户明确授权本案提前收尾\n",
+                    encoding="utf-8",
+                )
                 self.assertEqual(0, rc.cmd_conclude("auto-topup", "用户授权提前结束",
                                                     run_id="run-1", early_end_ref=str(ref)))
                 self.assertTrue((out_dir / rc.CONCLUDE_FILE).exists())
                 saved = json.loads((out_dir / rc.CONCLUDE_FILE).read_text(encoding="utf-8"))
                 self.assertEqual(str(ref.resolve()), saved["early_end_ref"]["path"])
 
-            # 2) 初段待续（awaiting_next_segment=True）即使 target_closed=True，正常 conclude 仍拒绝
+            # 2) 初段待续且已授权 update（authorize_update=True）时，即使 target_closed=True，
+            #    正常 conclude、observation_stop 与 user_early_stop 均拒绝；仅 abort_update + 匹配原件可解除保活
             (out_dir / rc.CONCLUDE_FILE).unlink()
-            state_closed_init = {**state, "closure": {"target_closed": True, "target_missing": []}}
+            state_closed_init = {
+                **state,
+                "authorize_update": True,
+                "closure": {
+                    "target_closed": True, "target_missing": [],
+                    "product_status": {"state": "known", "unknown": False},
+                    "product_work_remaining": {"has_remaining": False, "known": True, "unknown": False, "reasons": []},
+                },
+            }
             (out_dir / "state.json").write_text(json.dumps(state_closed_init, ensure_ascii=False), encoding="utf-8")
             with mock.patch.object(rc, "_load_case", return_value=(case_cfg, out_dir, "AR90006")), \
                     mock.patch("builtins.print"):
-                self.assertEqual(1, rc.cmd_conclude("auto-topup", "想直接结束"))
+                self.assertEqual(1, rc.cmd_conclude("auto-topup", "想直接结束", run_id="run-1"))
+                self.assertEqual(1, rc.cmd_conclude("auto-topup", "user_early_stop 尝试", run_id="run-1",
+                                                    early_end_ref=str(ref), stop_kind="user_early_stop"))
+                abort_ref = root / "abort-update.md"
+                abort_ref.write_text(
+                    "---\n"
+                    "stop_kind: abort_update\n"
+                    "case: auto-topup\n"
+                    "segment: initial\n"
+                    "---\n"
+                    "宿主明确放弃已授权续更\n",
+                    encoding="utf-8",
+                )
+                self.assertEqual(0, rc.cmd_conclude("auto-topup", "宿主取消续更", run_id="run-1",
+                                                    early_end_ref=str(abort_ref), stop_kind="abort_update"))
+                (out_dir / rc.CONCLUDE_FILE).unlink(missing_ok=True)
+            (out_dir / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
             # 3) cmd_checkpoint 固定 initial.review/ 供 measure_run 在 finalize 前直接只读评测，reply 后连同 .review 一并作废
             with mock.patch.object(rc, "_load_case", return_value=(case_cfg, out_dir, "AR90006")), \
@@ -135,7 +168,16 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
             }
             run_multi_case.save_suite(suite_dir / "suite.json", suite_data)
             stop_ref = root / "stop-car.md"
-            stop_ref.write_text("用户授权仅强停 car-key-sharing\n", encoding="utf-8")
+            stop_ref.write_text(
+                "---\n"
+                "stop_kind: user_early_stop\n"
+                "suite_id: s-stop\n"
+                "case: car-key-sharing\n"
+                "segment: initial\n"
+                "---\n"
+                "用户授权仅强停 car-key-sharing\n",
+                encoding="utf-8",
+            )
             invoked: list[tuple[str, tuple[str, ...]]] = []
 
             def fake_invoke(cid: str, *args: str, suite=None):
@@ -839,7 +881,16 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 (run_car / "reply.json").unlink(missing_ok=True)
                 (run_car / "resume.json").unlink(missing_ok=True)
                 auth_ref = root / "obs-stop-window.md"
-                auth_ref.write_text("批准 car-key-sharing 在 initial_checkpoint 停测。\n", encoding="utf-8")
+                auth_ref.write_text(
+                    "---\n"
+                    "stop_kind: observation_stop\n"
+                    f"suite_id: {suite_id}\n"
+                    f"case: {car}\n"
+                    "segment: initial\n"
+                    "---\n"
+                    "批准 car-key-sharing 在 initial_checkpoint 停测。\n",
+                    encoding="utf-8",
+                )
                 auth_sha = hashlib.sha256(auth_ref.read_bytes()).hexdigest()
 
                 def fake_cp_and_conclude_invoke(cid, subcmd, *sub_args, suite=None):
@@ -857,7 +908,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                             reason_v = sub_args[sub_args.index("--reason") + 1]
                             rid_v = sub_args[sub_args.index("--run-id") + 1] if "--run-id" in sub_args else None
                             ref_v = sub_args[sub_args.index("--early-end-ref") + 1] if "--early-end-ref" in sub_args else ""
-                            c_rc = rc.cmd_conclude(cid, reason_v, run_id=rid_v, early_end_ref=ref_v)
+                            sk_v = sub_args[sub_args.index("--stop-kind") + 1] if "--stop-kind" in sub_args else ""
+                            c_rc = rc.cmd_conclude(cid, reason_v, run_id=rid_v, early_end_ref=ref_v, stop_kind=sk_v)
                         else:
                             return 1, {"ok": False}, "", ""
                     txt = buf.getvalue()
@@ -924,9 +976,25 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     self.assertEqual(auth_sha, obs_payload["early_end_ref"]["sha256"])
                     self.assertEqual("initial", obs_payload["checkpoint_point"])
                     self.assertTrue(obs_payload["product_work_remaining"]["has_remaining"])
+                    suite_after_enq = run_multi_case.load_suite(suite_id)[1]
+                    car_after_enq = suite_after_enq["case_states"][car]
+                    self.assertIn("conclude_requested", car_after_enq)
+                    self.assertNotIn("host_concluded", car_after_enq, "conclude 入队时不得提前写终态 host_concluded")
                     obs_rows = [json.loads(l) for l in (bundle / "cases" / car / "observations.jsonl").read_text(encoding="utf-8").splitlines() if l.strip()]
                     hc = [r for r in obs_rows if r.get("kind") == "host_conclude"]
-                    self.assertTrue(hc and hc[-1]["observation_stop"] and hc[-1]["early_end_ref"]["sha256"] == auth_sha, obs_rows)
+                    self.assertTrue(hc and hc[-1]["status"] == "requested" and hc[-1]["observation_stop"] and hc[-1]["early_end_ref"]["sha256"] == auth_sha, obs_rows)
+                    # worker 消费并写入终态 concluded 后，真实 refresh_record 才把 host_concluded 同步进 suite record
+                car_state_fin = {
+                    **rc.read_state(run_car),
+                    "status": "concluded_by_host",
+                    "concluded": {"reason": "observation_stop", "stop_kind": "observation_stop", "turn": 2, "segment": "initial"},
+                }
+                (run_car / "state.json").write_text(json.dumps(car_state_fin, ensure_ascii=False), encoding="utf-8")
+                with mock.patch.dict(os.environ, {rc.run_layout.RUN_BUNDLE_ENV: str(bundle)}):
+                    refreshed_rec = run_multi_case.refresh_record(dict(car_after_enq))
+                self.assertEqual("concluded_by_host", refreshed_rec["status"])
+                self.assertEqual("observation_stop", refreshed_rec["host_concluded"]["stop_kind"])
+                _set_state(run_car, status="awaiting_reply", concluded=None)
                 (run_car / rc.CONCLUDE_FILE).unlink(missing_ok=True)
 
                 # 6h) 正常 conclude（work_remaining=False + reading complete）放行；若 reading=pending 仍拒收
@@ -1033,6 +1101,179 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 ok_cap, why_cap = run_multi_case._end_at_allows_source_promotion(suite_now["case_states"][car])
                 self.assertFalse(ok_cap)
                 self.assertIn("phase:plan", why_cap)
+
+    def test_r1_r4_product_status_complete_early_end_guard_and_derive_case_action(self) -> None:
+        """R1/R4：status complete + work_remaining=False（即使 next='done' 或观测缺项未关）算完成且允许正常收工；
+        缺 work_remaining / 未提供 CLI 态不得静默退回；start_phase!='story' 无 state.json 不调 story-cli；
+        early_end_ref 拒仓库 README/工作区内文件与类别不符；禁止按 reason 关键词猜类；derive_case_action 核保活与 update_checkpoint。"""
+        import run_case as rc  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="r1r4-") as td:
+            root = Path(td)
+            ws = root / "ws"
+            out_dir = root / "run-1"
+            out_dir.mkdir(parents=True)
+            (ws / "doc/features/AR90006/AR/story-src").mkdir(parents=True)
+            (ws / "doc/features/AR90006/AR/story.md").write_text("# AR90006\n", encoding="utf-8")
+            (ws / "README.md").write_text("---\nstop_kind: user_early_stop\ncase: auto-topup\nsegment: initial\n---\n# fake\n", encoding="utf-8")
+            (out_dir / "state.json").write_text(json.dumps({
+                "run_id": "r1", "case": "auto-topup", "feature": "AR90006",
+                "status": "awaiting_reply", "awaiting_turn": 4, "awaiting_kind": "clarify",
+                "checkpoint_stage": "initial", "workspace": str(ws),
+            }), encoding="utf-8")
+
+            # 1) R1: real story_product_status subprocess 返回 complete + next='done' + work_remaining=False -> has_remaining=False；
+            #    且即便 observe_native 未关（target_closed=False），只要 reading=complete 且 product_status=known，正常收工允许
+            fake_cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+            fake_cli.parent.mkdir(parents=True, exist_ok=True)
+            fake_cli.write_text(
+                "console.log(JSON.stringify({ok:true,feature:'AR90006',stage:'S6',outcome:'complete',next:'done',"
+                "work_remaining:false,publish_state:{state:'submitted',applicable:true,status:'submitted'}}));\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(end_target, "story_delivery", return_value=(False, ["缺失观察项"])), \
+                    mock.patch.object(end_target, "blueprint_of", return_value=None), \
+                    mock.patch.object(end_target, "observe_native", return_value={"blueprint": None, "units": []}):
+                obs = end_target.observe(
+                    ws, "doc/features", "AR90006",
+                    {"kind": "story", "delivery": "local"},
+                    case={"observation": {"required": True}},
+                    story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+                )
+            self.assertFalse(obs["reached"])
+            self.assertFalse(obs["unknown"])
+            self.assertEqual("complete", obs["product_status"]["outcome"])
+            self.assertEqual("done", obs["product_status"]["next"])
+            self.assertFalse(obs["product_work_remaining"]["has_remaining"])
+            self.assertEqual([], obs["product_work_remaining"]["reasons"])
+            closure_complete = {
+                "target_closed": False,
+                "unknown": obs["unknown"],
+                "product_status": obs["product_status"],
+                "product_work_remaining": obs["product_work_remaining"],
+                "reading": {"state": "complete", "items": []},
+            }
+            ok_fin, why_fin = rc.product_all_work_finished(closure_complete)
+            self.assertTrue(ok_fin, why_fin)
+
+            # 无明确 work_remaining 布尔值（或旧别名 remaining_work）-> unknown=True，正常 conclude 必须拒绝
+            with mock.patch.object(end_target, "story_product_status", return_value={
+                "state": "known", "unknown": False, "outcome": "complete", "next": "done", "remaining_work": False,
+            }):
+                _, _, unk_facts, unk_flag = end_target._summarize_product_facts(
+                    ws, "doc/features", "AR90006",
+                    "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+                )
+            self.assertTrue(unk_flag)
+            self.assertTrue(unk_facts["unknown"])
+            self.assertIsNone(unk_facts["has_remaining"])
+            ok_unk, _ = rc.product_all_work_finished({
+                "target_closed": True, "unknown": True,
+                "product_status": {"state": "known", "unknown": False},
+                "product_work_remaining": unk_facts,
+                "reading": {"state": "complete", "items": []},
+            })
+            self.assertFalse(ok_unk)
+
+            # 2) start_phase != 'story' 且无 AR/story-src/state.json 时，observe 不调用 story_product_status
+            with mock.patch.object(end_target, "story_product_status", side_effect=AssertionError("不得调用 story-cli")), \
+                    mock.patch.object(end_target, "blueprint_of", return_value="bp-1"), \
+                    mock.patch.object(end_target, "observe_native", return_value={
+                        "blueprint": {"status": "ok", "admitted": True},
+                        "units": [{
+                            "change_unit_id": "cu-1", "feature_id": "AR90006",
+                            "design": {"verdict": "constructable", "issues": []},
+                            "scope": {"status": "frozen"},
+                            "phases": {"spec": {"kind": "executed", "completion": {"summary": "ok", "closure": True, "verdict": "PASS"}}},
+                        }],
+                    }):
+                obs_spec = end_target.observe(
+                    ws, "doc/features", "AR90006",
+                    {"kind": "phase", "phase": "spec"}, case=None, start_phase="spec",
+                    story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+                )
+            self.assertTrue(obs_spec["reached"])
+            self.assertFalse(obs_spec["unknown"])
+            self.assertFalse(obs_spec["product_work_remaining"]["has_remaining"])
+
+            # story_submitted 带 story_build 且 story_product_status 返回 unknown 时即使 state.json 声称 submitted 也不得静默放行
+            story_sha_r1 = hashlib.sha256((ws / "doc/features/AR90006/AR/story.md").read_bytes()).hexdigest()
+            (ws / "doc/features/AR90006/AR/story-src/state.json").write_text(json.dumps({
+                "schema": 1, "feature": "AR90006",
+                "story": {"registered_at": "2026-12-14T10:00:00Z", "story_sha256": story_sha_r1},
+                "publish_state": {"status": "submitted", "archive_id": "a1", "registered_story_sha256": story_sha_r1},
+            }), encoding="utf-8")
+            (ws / "doc/features/AR90006/AR/story-src/publish.json").write_text(json.dumps({
+                "schema": 1, "archive": {"id": "a1", "registered_story_sha256": story_sha_r1},
+            }), encoding="utf-8")
+            with mock.patch.object(end_target, "story_product_status", return_value={
+                "state": "unknown", "unknown": True, "available": False, "error": "story_cli_not_found",
+            }):
+                sub_errs = end_target.story_submitted(
+                    ws, "doc/features", "AR90006", None,
+                    story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+                )
+            self.assertTrue(any("unknown" in e or "story-cli" in e for e in sub_errs), sub_errs)
+
+            # 3) R4: 工作区内文件、demo 内文件与仓内 README.md 均被 _validate_early_end_ref 拒绝
+            _, err_ws = rc._validate_early_end_ref(
+                str(ws / "README.md"), expected_stop_kind="user_early_stop",
+                expected_case="auto-topup", expected_segment="initial", workspace=ws,
+            )
+            self.assertIsNotNone(err_ws)
+            self.assertIn("工作区", err_ws)
+            _, err_demo = rc._validate_early_end_ref(
+                "demo/README.md", expected_stop_kind="user_early_stop",
+                expected_case="auto-topup", expected_segment="initial", workspace=ws,
+            )
+            self.assertIsNotNone(err_demo)
+            self.assertIn("工作区", err_demo)
+            _, err_repo = rc._validate_early_end_ref(
+                "README.md", expected_stop_kind="user_early_stop",
+                expected_case="auto-topup", expected_segment="initial", workspace=ws,
+            )
+            self.assertIsNotNone(err_repo)
+
+            # 不从 reason 措辞猜 stop_kind；类别错配必拒
+            ext_ref = root / "ext-blocker.md"
+            ext_ref.write_text(
+                "---\n"
+                "stop_kind: external_blocker\n"
+                "case: auto-topup\n"
+                "segment: initial\n"
+                "---\n"
+                "环境网络不可达\n",
+                encoding="utf-8",
+            )
+            ok_mismatch, err_mismatch, _ = rc._conclude_allowed(
+                rc.read_state(out_dir), closure_complete,
+                early_end_ref={"path": str(ext_ref), "sha256": hashlib.sha256(ext_ref.read_bytes()).hexdigest()},
+                out_dir=out_dir, reason_text="外部环境 observation_stop", stop_kind="user_early_stop",
+            )
+            self.assertFalse(ok_mismatch, err_mismatch)
+
+            # 4) derive_case_action: initial_checkpoint 有已授权续更时绝不返回 conclude_normal；update_checkpoint 绝不返回 answer_question
+            act_init_keepalive = run_multi_case.derive_case_action({
+                "status": run_multi_case.WAITING_STATUS,
+                "after_initial": "update", "authorize_update": True, "resumed_update": None,
+                "checkpoints": {"initial": {"digest": "x"}},
+                "last_awaiting": {"kind": "clarify", "turn": 3, "prompt": "waiting"},
+                "closure": closure_complete,
+            })
+            self.assertEqual("answer_question", act_init_keepalive)
+            act_upd_cp = run_multi_case.derive_case_action({
+                "status": run_multi_case.WAITING_STATUS,
+                "after_initial": "update", "authorize_update": True, "resumed_update": {"run_id": "r2"},
+                "checkpoints": {"update": {"digest": "y"}},
+                "last_awaiting": {"kind": "update_checkpoint", "turn": 9},
+                "closure": {
+                    "target_closed": False, "unknown": False,
+                    "product_status": {"state": "known", "unknown": False},
+                    "product_work_remaining": {"has_remaining": True},
+                    "reading": {"state": "pending", "items": []},
+                },
+            })
+            self.assertEqual("await_update_review", act_upd_cp)
 
 
 

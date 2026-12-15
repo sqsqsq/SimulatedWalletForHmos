@@ -13,7 +13,7 @@ import {
   currentDisposition, cuProgression, inspectScopeCandidate, loadNative, phaseActionState, phaseEvidence, readBlueprint,
   readFeature, resolveFeatureArtifact, verifyReusedScope,
 } from '../../../../hooks/shared/framework-access.mjs';
-import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, summarizeAuthoringInputs } from './review.mjs';
+import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, storyReceiveCommand, summarizeAuthoringInputs } from './review.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'templates', 'inbox-readme.md');
@@ -526,12 +526,15 @@ function deriveStageState(paths, state, opts = {}) {
       : !/<!--\s*待写/.test(fs.readFileSync(paths.storyPath, 'utf8'));
     if (!storyComplete) return { stage: 'S4', outcome: 'action', next: 'check', evidence };
     if (rev?.pending_story_review) {
+      const pendingSr = rev.pending_story_review;
       return {
         stage: 'S4',
         outcome: 'action',
         next: 'review --receive',
+        review_task: pendingSr.task,
+        next_public_command: storyReceiveCommand(paths, pendingSr.task, pendingSr.report),
         evidence,
-        reason: `存在待收件的最新 Story 独立审查任务 ${rev.pending_story_review.task}，须先执行 review --receive，不得沿用旧通过结论`,
+        reason: `存在待收件的最新 Story 独立审查任务 ${pendingSr.task}，须先执行 review --receive，不得沿用旧通过结论`,
       };
     }
     if (rev?.failed_story_review) {
@@ -554,6 +557,9 @@ function deriveStageState(paths, state, opts = {}) {
           stage: 'S4',
           outcome: 'action',
           next: 'review --receive',
+          figure_id: needFig,
+          review_task: pendingFig.task,
+          next_public_command: storyReceiveCommand(paths, pendingFig.task, pendingFig.report),
           evidence,
           reason: `单图 ${needFig} 存在待收件独立复核任务 ${pendingFig.task}，须先执行 review --receive`,
         };
@@ -596,8 +602,13 @@ function deriveStageState(paths, state, opts = {}) {
 
 function evaluateStatus(paths, state, opts = {}) {
   const d = deriveStageState(paths, state, opts);
+  const workRemaining = d.outcome === 'complete'
+    ? false
+    : (d.outcome === 'action' || d.outcome === 'wait' || d.outcome === 'blocked')
+      ? true
+      : null;
   const summary = {
-    ok: true, feature: paths.feature, source: paths.source, stage: d.stage, outcome: d.outcome, next: d.next, evidence: d.evidence,
+    ok: true, feature: paths.feature, source: paths.source, stage: d.stage, outcome: d.outcome, work_remaining: workRemaining, next: d.next, evidence: d.evidence,
     ...(d.kind === 'human_question' ? {
       kind: 'human_question', question: d.question, basis: d.basis,
       ...(d.prompt ? { prompt: d.prompt } : {}),
@@ -608,6 +619,7 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.reason ? { reason: d.reason } : {}),
     ...(d.failed_report ? { failed_report: d.failed_report } : {}),
     ...(d.edit_target ? { edit_target: d.edit_target } : {}),
+    ...(d.review_task ? { review_task: d.review_task } : {}),
     ...(d.figure_id ? { figure_id: d.figure_id } : {}),
     ...(d.svg_diagnostics ? { svg_diagnostics: d.svg_diagnostics } : {}),
     ...(d.q_task ? { q_task: d.q_task, q_report: d.q_report, q_provider: d.q_provider } : {}),
@@ -763,7 +775,9 @@ function buildTaskCard(paths, s, bpCache = null) {
     const nextCmd = s.next.startsWith('review --prepare --figure ')
       ? `${cli} ${s.next} --creator <制作者或会话标识> --feature ${id}`
       : s.next === 'review --receive'
-        ? `${cli} review --receive --task <任务md路径> --completion <json> --receipt <json> --feature ${id}`
+        ? (s.next_public_command || (s.review_task
+          ? storyReceiveCommand(paths, s.review_task, 'reply.md')
+          : `${cli} review --receive --feature ${id} --task <实际待收task路径> --completion '{"invocation":"<调用标识>","state":"completed"}' --receipt '{"status":"ok","report_path":"reply.md","sha256":"<64位小写hex>","blocker_count":<整数>}' --executor <独立读者或会话标识>`))
         : `${cli} ${s.next} --feature ${id}`;
     const goal = s.next === 'project' ? `S4，在已准入蓝图上先生成 ${id} 十章骨架。`
       : s.next === 'check' ? `S4，直接在 ${paths.featureRel}/AR/story.md 完成全部十章并过正式 check。`

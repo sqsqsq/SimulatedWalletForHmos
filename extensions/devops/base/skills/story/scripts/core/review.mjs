@@ -153,6 +153,240 @@ function collectBlueprintGaps(bpDoc) {
   }).filter(Boolean);
 }
 
+export function storyReceiveCommand(paths, taskRel, reportRel = 'reply.md') {
+  const repName = path.posix.basename(String(reportRel || 'reply.md'));
+  return `${paths.cliCommand} review --receive --feature ${paths.feature} --task ${taskRel} --completion '{"invocation":"<调用标识>","state":"completed"}' --receipt '{"status":"ok","report_path":"${repName}","sha256":"<64位小写hex>","blocker_count":<整数>}' --executor <独立读者或会话标识>`;
+}
+
+const LEAD_OBJ_SKIP_KEYS = new Set([
+  'sha256', 'task_sha256', 'report_sha256', 'blueprint_sha256', 'projection_sha256', 'revision',
+  'created_at', 'updated_at', 'kind', 'status', 'schema_version', 'severity',
+]);
+
+function safeText(val, maxLen = 140, seen = new Set()) {
+  if (val === null || val === undefined || typeof val === 'boolean') return '';
+  if (typeof val === 'string' || typeof val === 'number') {
+    const s = String(val).replace(/\s+/g, ' ').trim();
+    return maxLen > 0 && s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+  }
+  if (Array.isArray(val)) {
+    const parts = val.map(item => safeText(item, 0, seen)).filter(Boolean);
+    const joined = [...new Set(parts)].join(' / ');
+    return maxLen > 0 && joined.length > maxLen ? `${joined.slice(0, maxLen - 1)}…` : joined;
+  }
+  if (typeof val === 'object') {
+    if (seen.has(val)) return '';
+    seen.add(val);
+    try {
+      const idVal = safeText(
+        val.ac_id ?? val.gap_id ?? val.decision_id ?? val.contract_id ?? val.flow_id ?? val.node_id ?? val.fact_id ?? val.item_id ?? val.id ?? '',
+        48,
+        seen,
+      );
+      const priorityKeys = [
+        'prose', 'text', 'summary', 'title', 'label', 'name', 'statement', 'description',
+        'expected_behavior', 'expected_result', 'visible_result', 'trigger', 'condition', 'when',
+        'known_by', 'owner', 'recovery_owner', 'action', 'recovery_action', 'owner_action',
+        'user_action', 'handling', 'recovery', 'recovery_basis', 'fallback', 'retry', 'compensation',
+        'allowed_actions', 'forbidden_actions', 'prohibited_actions', 'outcomes', 'outcome',
+        'decision', 'rationale', 'reason', 'why', 'what', 'meaning', 'value',
+        'operation', 'operation_id', 'role', 'responsibility', 'target', 'effect', 'boundary',
+      ];
+      const parts = [];
+      for (const k of priorityKeys) {
+        if (val[k] === undefined || val[k] === null) continue;
+        const txt = safeText(val[k], 0, seen);
+        if (txt && !parts.includes(txt)) parts.push(txt);
+        if (parts.length >= 4) break;
+      }
+      if (!parts.length) {
+        for (const [k, v] of Object.entries(val)) {
+          if (LEAD_OBJ_SKIP_KEYS.has(k) || v === undefined || v === null) continue;
+          const txt = safeText(v, 0, seen);
+          if (txt && txt !== idVal) parts.push(`${k}=${txt}`);
+          if (parts.length >= 3) break;
+        }
+      }
+      const body = parts.join('；');
+      const full = idVal && body && !body.startsWith(idVal) ? `${idVal}: ${body}` : (body || idVal);
+      return maxLen > 0 && full.length > maxLen ? `${full.slice(0, maxLen - 1)}…` : full;
+    } finally {
+      seen.delete(val);
+    }
+  }
+  return '';
+}
+
+function collectBlueprintTextItems(items, limit = 3) {
+  const out = [];
+  for (const item of items) {
+    const txt = safeText(item, 140);
+    if (txt && !out.includes(txt)) out.push(txt);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function formatLabeledLead(label, items, limit = 3) {
+  const vals = collectBlueprintTextItems(Array.isArray(items) ? items : [items], limit);
+  return vals.length ? `${label}：${vals.join('；')}` : '';
+}
+
+function collectOperationOutcomeLeads(bp, views, nodes, flows, mutations, contracts, decisions) {
+  const buckets = { unknown: [], partial_effect: [], rejected: [], succeeded: [], other: [] };
+  const addEntry = (ownerLabel, key, val) => {
+    const txt = safeText(val, 140);
+    if (!txt) return;
+    const normKey = String(key || '').toLowerCase();
+    const bucket = normKey.includes('unknown') ? 'unknown'
+      : normKey.includes('partial') ? 'partial_effect'
+        : normKey.includes('reject') || normKey.includes('fail') ? 'rejected'
+          : normKey.includes('succ') ? 'succeeded'
+            : 'other';
+    const prefix = ownerLabel ? `${ownerLabel}[${key}]` : `[${key}]`;
+    const entry = `${prefix} ${txt}`;
+    if (!buckets[bucket].includes(entry)) buckets[bucket].push(entry);
+  };
+  const scanHolder = (holder, fallbackName) => {
+    const oo = holder?.operation_outcomes;
+    if (!oo) return;
+    const ownerLabel = safeText(holder.operation || holder.contract_id || holder.mutation_id || holder.decision_id || holder.flow_id || holder.node_id || holder.title || fallbackName, 40);
+    if (Array.isArray(oo)) {
+      oo.forEach((item, idx) => {
+        if (Array.isArray(item?.outcomes) && item.outcomes.length) {
+          const opName = safeText(item.operation_id || item.operation || ownerLabel, 40);
+          item.outcomes.forEach((sub, sIdx) => {
+            addEntry(opName, safeText(sub?.kind || sub?.state || sub?.status || `state#${sIdx + 1}`, 24), sub);
+          });
+        } else {
+          addEntry(ownerLabel, safeText(item?.kind || item?.state || item?.status || item?.outcome || `state#${idx + 1}`, 24), item);
+        }
+      });
+    } else if (isPlainObj(oo)) {
+      for (const [k, v] of Object.entries(oo)) addEntry(ownerLabel, k, v);
+    }
+  };
+  contracts.forEach(c => scanHolder(c, 'contract'));
+  mutations.forEach(m => scanHolder(m, 'mutation'));
+  decisions.forEach(d => scanHolder(d, 'decision'));
+  flows.forEach(f => scanHolder(f, 'flow'));
+  nodes.forEach(n => scanHolder(n, 'node'));
+  views.forEach(v => scanHolder(v, 'view'));
+  if (bp?.operation_outcomes) scanHolder(bp, 'blueprint');
+  return [...buckets.unknown, ...buckets.partial_effect, ...buckets.rejected, ...buckets.other, ...buckets.succeeded];
+}
+
+function extractBlueprintChapterLeads(bp, contractChapters, ctx) {
+  const rs = isPlainObj(bp?.review_summary) ? bp.review_summary : {};
+  const views = Array.isArray(bp?.design_views) ? bp.design_views : [];
+  const nodes = views.flatMap(v => (Array.isArray(v?.nodes) ? v.nodes : []));
+  const flows = views.flatMap(v => (Array.isArray(v?.runtime_data_flows) ? v.runtime_data_flows : []));
+  const mutations = flows.flatMap(f => (Array.isArray(f?.mutations) ? f.mutations : []));
+  const contracts = Array.isArray(bp?.contracts) ? bp.contracts : [];
+  const relations = Array.isArray(bp?.relations) ? bp.relations : [];
+  const providers = Array.isArray(bp?.providers) ? bp.providers : [];
+  const decisions = Array.isArray(bp?.decisions_and_gaps?.decisions) ? bp.decisions_and_gaps.decisions : [];
+  const storyDetails = Array.isArray(bp?.story_details) ? bp.story_details : [];
+  const dataDomains = Array.isArray(bp?.data_domains) ? bp.data_domains : [];
+  const qualityAttrs = Array.isArray(bp?.quality_attributes) ? bp.quality_attributes : [];
+  const facts = Array.isArray(bp?.discovery?.facts) ? bp.discovery.facts : [];
+  const scopeItems = Array.isArray(bp?.discovery?.inputs?.current_scope_items) ? bp.discovery.inputs.current_scope_items : [];
+  const reqTrace = Array.isArray(bp?.discovery?.requirement_traceability)
+    ? bp.discovery.requirement_traceability
+    : (Array.isArray(bp?.requirement_traceability) ? bp.requirement_traceability : []);
+
+  const acceptanceHolders = [
+    ...nodes.map(n => n?.acceptance).filter(Boolean),
+    ...flows.map(f => f?.acceptance).filter(Boolean),
+    ...views.map(v => v?.acceptance).filter(Boolean),
+  ];
+  const criteria = [
+    ...acceptanceHolders.flatMap(a => (Array.isArray(a?.criteria) ? a.criteria : (a?.criteria ? [a.criteria] : []))),
+    ...(Array.isArray(bp?.acceptance) ? bp.acceptance : []),
+  ];
+  const boundaries = acceptanceHolders.flatMap(a => (Array.isArray(a?.boundaries) ? a.boundaries : (a?.boundaries ? [a.boundaries] : [])));
+  const outcomeLeads = collectOperationOutcomeLeads(bp, views, nodes, flows, mutations, contracts, decisions);
+  const recoveryItems = [
+    ...(bp?.failure_recovery ? (Array.isArray(bp.failure_recovery) ? bp.failure_recovery : [bp.failure_recovery]) : []),
+    ...views.flatMap(v => (Array.isArray(v?.failure_recovery) ? v.failure_recovery : (v?.failure_recovery ? [v.failure_recovery] : []))),
+    ...flows.flatMap(f => (Array.isArray(f?.failure_recovery) ? f.failure_recovery : (f?.failure_recovery ? [f.failure_recovery] : []))),
+    ...nodes.flatMap(n => (Array.isArray(n?.failure_recovery) ? n.failure_recovery : (n?.failure_recovery ? [n.failure_recovery] : []))),
+    ...mutations.flatMap(m => (Array.isArray(m?.failure_recovery) ? m.failure_recovery : (m?.failure_recovery ? [m.failure_recovery] : []))),
+    ...contracts.flatMap(c => (Array.isArray(c?.failure_recovery) ? c.failure_recovery : (c?.failure_recovery ? [c.failure_recovery] : []))),
+  ];
+  const nodeFlowContracts = [...nodes, ...flows].map(x => x?.contracts).filter(isPlainObj);
+  const byChapterId = {
+    '01-background': [
+      formatLabeledLead('背景', [rs.background || rs.positioning || rs.summary || facts[0]], 1),
+      formatLabeledLead('问题', [rs.problem], 1),
+      formatLabeledLead('目标', [rs.goals || rs.title], 2),
+      formatLabeledLead('变更范围', [...(rs.in_scope ? [rs.in_scope] : []), ...scopeItems], 2),
+      formatLabeledLead('最早可见结果', [outcomeLeads[0], rs.summary ? '' : storyDetails[0]], 1),
+      formatLabeledLead('完成边界', [...boundaries, ...criteria], 1),
+    ],
+    '02-users-and-scope': [
+      formatLabeledLead('协作方与提供者', [...providers, ...nodes.map(n => n?.role || n?.actor || n?.title)], 3),
+      formatLabeledLead('纳入范围', [rs.in_scope, ...scopeItems], 2),
+      formatLabeledLead('不纳入边界', [rs.non_goals, ...boundaries], 2),
+    ],
+    '03-journey-or-capabilities': [
+      formatLabeledLead('设计视图与能力', views.map(v => v?.title || v?.summary || v?.view_id), 3),
+      formatLabeledLead('关键旅程与节点', [...views.flatMap(v => v?.journeys ?? []), ...nodes.map(n => n?.title || n?.responsibility || n?.node_id)], 3),
+      formatLabeledLead('业务细节', storyDetails, 2),
+    ],
+    '04-functional-flow': [
+      formatLabeledLead('运行时数据流', flows.map(f => ({ flow_id: f?.flow_id, title: f?.title || f?.summary, trigger: f?.trigger })), 3),
+      formatLabeledLead('状态变更', [...mutations, ...nodeFlowContracts.flatMap(c => c.state_management ?? [])], 3),
+      formatLabeledLead('模块关系', relations, 3),
+    ],
+    '05-interfaces-and-contracts': [
+      formatLabeledLead('外部契约与操作', contracts.map(c => ({ contract_id: c?.contract_id || c?.operation, summary: c?.summary, table_schema: c?.table_schema })), 3),
+      formatLabeledLead('接口与数据模型', [...nodeFlowContracts.flatMap(c => c.interfaces ?? []), ...nodeFlowContracts.flatMap(c => c.data_models ?? []), ...dataDomains], 3),
+      formatLabeledLead('集成点与提供者', [...nodeFlowContracts.flatMap(c => c.integration_points ?? []), ...providers], 2),
+    ],
+    '06-decisions-and-rules': [
+      formatLabeledLead('关键设计裁决', decisions, 3),
+      formatLabeledLead('未决 gap', ctx.gaps.map(g => `${g.gap_id}: ${g.label || g.unlock_condition || g.owner}`), 3),
+      formatLabeledLead('依据事实', facts, 2),
+    ],
+    '07-exceptions': [
+      formatLabeledLead('四态后果与禁止伤害', outcomeLeads, 3),
+      formatLabeledLead('失败恢复与补偿', recoveryItems, 3),
+      formatLabeledLead('错误与幂等边界', [...contracts.flatMap(c => c?.errors ?? []), ...contracts.map(c => c?.idempotency).filter(Boolean)], 2),
+    ],
+    '08-quality-and-acceptance': [
+      formatLabeledLead('验收标准', criteria, 3),
+      formatLabeledLead('完成边界', boundaries, 2),
+      formatLabeledLead('非功能与质量属性', [...contracts.map(c => c?.nfr).filter(Boolean), ...qualityAttrs], 2),
+    ],
+    '09-delivery-and-rollout': [
+      formatLabeledLead('发布与联调安排', [...views.map(v => v?.rollout).filter(Boolean), ...views.map(v => v?.coordination).filter(Boolean)], 2),
+      formatLabeledLead('部件与文件落点', [...nodeFlowContracts.flatMap(c => c.components ?? []), ...nodeFlowContracts.flatMap(c => c.modules ?? []), ...nodeFlowContracts.flatMap(c => c.files ?? [])], 3),
+      formatLabeledLead('依赖与阻塞解锁', [...relations, ...ctx.gaps], 2),
+    ],
+    '10-appendix': [
+      formatLabeledLead('需求追溯', reqTrace, 3),
+      formatLabeledLead('蓝图与材料定位', [
+        ...ctx.blueprintGraphs.map(g => g.graph_id),
+        ...ctx.adoptedMaterials.map(m => `${m.id}@v${m.version}`),
+        ...(ctx.answers.length ? [`${ctx.answersLocator}(${ctx.answers.length})`] : []),
+      ], 3),
+    ],
+  };
+
+  return contractChapters.map((ch, idx) => {
+    const key = byChapterId[ch.id] ? ch.id : Object.keys(byChapterId)[idx];
+    const leads = (key && byChapterId[key] ? byChapterId[key] : []).filter(Boolean);
+    return {
+      id: ch.id,
+      title: ch.title,
+      relation: ch.starter?.relation || ch.guide,
+      leads,
+      ...(idx === 0 && leads.length ? { ch1_leads: leads } : {}),
+    };
+  });
+}
+
 export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead = null) {
   let bp = designRead?.blueprint ?? bpDoc;
   if (!bp && fs.existsSync(paths.blueprintPath)) {
@@ -178,22 +412,20 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
   const answersLocator = `${paths.featureRel}/AR/story-src/state.json#answers`;
   const gaps = collectBlueprintGaps(bp);
   const pendingCh = storyText ? pendingChapters(storyText) : [];
-  const facts = Array.isArray(bp?.discovery?.facts) ? bp.discovery.facts : [];
-  const acceptances = Array.isArray(bp?.acceptance) ? bp.acceptance : [];
-  const ch1Leads = [
-    ...facts.filter(f => f?.kind === 'background' || f?.kind === 'pain_point' || f?.kind === 'requirement').slice(0, 2).map(f => `${f.fact_id || 'fact'}: ${String(f.value || f.summary || '').trim()}`),
-    ...acceptances.slice(0, 2).map(a => `${a.ac_id || a.id || 'AC'}: ${String(a.expected_behavior || a.description || '').trim()}`),
-  ].filter(Boolean);
   const hasDocRefresh = fs.existsSync(path.join(paths.featureRoot, 'AR', 'story-src', 'doc-refresh.md'));
   const contractChapters = readJsonOrNull(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'story-chapters.json'))?.chapters ?? [];
-  const chapterGuidance = contractChapters.map((ch, idx) => ({
-    id: ch.id, title: ch.title, relation: ch.starter?.relation || ch.guide,
-    ...(idx === 0 && ch1Leads.length ? { ch1_leads: ch1Leads } : {}),
-  }));
+  const chapterGuidance = extractBlueprintChapterLeads(bp, contractChapters, {
+    adoptedMaterials, blueprintGraphs, answers, answersLocator, gaps,
+  });
+  const ch1Leads = chapterGuidance[0]?.ch1_leads ?? [];
+  const downstreamLeadLines = chapterGuidance.slice(1)
+    .filter(ch => ch.leads.length)
+    .map(ch => `分章依据起点（${ch.title}）：${ch.leads.join('；')}`);
   const cardLines = [
     '成文口诀：从读者要做的动作写起。用图画出交接和回流，条件及精确值进表，并列项用列表，短句交代理由。把每个长段和长单元格拆回相应的动作，保全例外、否定与权限。沿正式图走一遍，若读者会在交叉处跟错人、条件或去向，按同一关系重排为同 ID SVG。',
     `蓝图正文与评审投影：${paths.featureRel}/blueprint/component-blueprint.yaml、${paths.featureRel}/blueprint/component-blueprint.review.md`,
     ...(ch1Leads.length ? [`首章旧困境/改动与目标依据起点：${ch1Leads.join('；')}`] : []),
+    ...downstreamLeadLines,
     `采用材料：${adoptedMaterials.length ? adoptedMaterials.map(m => `${m.id}@v${m.version}（${m.draftPath || m.readingPath || m.sourcePath}）`).join('；') : '（未见已采用材料）'}`,
     ...(hasDocRefresh ? [`已签会议与更新记录：${paths.featureRel}/AR/story-src/doc-refresh.md`] : []),
     ...(inventoryMaterials.length ? [`未采用库存（按需回查）：${inventoryMaterials.map(m => `${m.id}@v${m.version}`).join('、')}`] : []),
@@ -328,7 +560,7 @@ function nextRoundPaths(projectRoot, baseDirRel) {
 }
 
 export function prepareStoryReview(projectRoot, feature, {
-  reader = 'task', figureId = null, forceNew = false, mode = null, creator = null, reason = '',
+  reader = 'task', figureId = null, forceNew = false, mode = null, creator = null, taskPath = null, completion = null, reason = '',
 } = {}) {
   const id = computeReviewIdentity(projectRoot, feature), st = id.state;
   st.reviews = Array.isArray(st.reviews) ? st.reviews : [];
@@ -372,13 +604,55 @@ export function prepareStoryReview(projectRoot, feature, {
   const targetKey = isFig ? asset.single_key : effTextKey;
   const group = st.reviews.filter(r => r.kind === (isFig ? 'figure_review' : 'story_review') && (!isFig || r.figure_id === figureId));
   const active = [...group].reverse().find(r => !r.superseded && !r.invalidated);
+  if (active && !active.received) {
+    const trimmedReason = String(reason ?? '').trim();
+    const hasWithdrawalArgs = Boolean(taskPath || completion || trimmedReason);
+    if (hasWithdrawalArgs && !forceNew) {
+      throw new GateError('显式替代待收轮次失败：传入 --task / --completion / --reason 时必须同时提供 --new（禁止在未传 --new 时忽略撤回参数）');
+    }
+    if (forceNew) {
+      const pendingRepAbs = active.report ? path.join(id.paths.root, ...active.report.split('/')) : null;
+      const reportExists = Boolean(pendingRepAbs && fs.existsSync(pendingRepAbs));
+      if (!hasWithdrawalArgs) {
+        if (reportExists) {
+          throw new GateError(`存在待收任务 ${active.task} 且报告 ${active.report} 已生成，禁止用 --new 跳过收件；请先执行 ${storyReceiveCommand(id.paths, active.task, active.report)}`);
+        }
+        throw new GateError(`存在待收任务 ${active.task}，禁止无依据 --new 覆盖；请先执行 ${storyReceiveCommand(id.paths, active.task, active.report)}，或确已撤回且无报告时传入 --new --task ${active.task} --completion '{"invocation":"<调用标识>","state":"cancelled"}' --reason <撤回原因>`);
+      }
+      const taskRelArg = taskPath ? posix(path.isAbsolute(taskPath) ? path.relative(id.paths.root, taskPath) : taskPath) : '';
+      if (!taskRelArg || taskRelArg !== active.task) {
+        throw new GateError(`显式替代待收轮次失败：必须传入当前待收任务路径 ${active.task}（实际收到：${taskRelArg || '缺失'}）`);
+      }
+      let compObj = null;
+      try { compObj = typeof completion === 'string' ? JSON.parse(completion) : completion; } catch { compObj = null; }
+      const allowedStates = new Set(['completed', 'cancelled', 'failed', 'aborted']);
+      const inv = String(compObj?.invocation ?? '').trim();
+      if (!compObj || !inv || !allowedStates.has(String(compObj?.state ?? ''))) {
+        throw new GateError('显式替代待收轮次失败：缺少真实有效的宿主调用终止信号 --completion（需含 invocation 与 completed/cancelled/failed/aborted 状态），禁止无依据覆盖待收轮次');
+      }
+      if (st.reviews.some(r => r.received?.invocation === inv || r.withdrawn?.completion?.invocation === inv)) {
+        throw new GateError(`显式替代失败：调用信号 ${inv} 已被既有轮次占用，禁止跨轮复用`);
+      }
+      if (!trimmedReason) {
+        throw new GateError('显式替代待收轮次失败：必须传入 --reason <撤回/失效原因>');
+      }
+      if (reportExists) {
+        throw new GateError(`待收任务 ${active.task} 的报告 ${active.report} 已存在，禁止借撤回跳过收件；请先执行 ${storyReceiveCommand(id.paths, active.task, active.report)}`);
+      }
+      active.superseded = true;
+      active.disposition = 'withdrawn';
+      active.withdrawn = { reason: trimmedReason, completion: compObj, withdrawn_at: nowIso() };
+    }
+  }
   if (!forceNew && active && active.contentKey === targetKey && active.textKey === effTextKey
     && fileSha256(path.join(id.paths.root, ...active.task.split('/'))) === active.task_sha256
     && (!active.received || fileSha256(path.join(id.paths.root, ...active.report.split('/'))) === active.received.report_sha256)) {
     return {
       ok: true, reused: true, kind: active.kind, ...(isFig ? { figure_id: figureId } : {}),
       round_id: active.round_id, task: active.task, report: active.report, task_sha256: active.task_sha256,
-      contentKey: targetKey, ...(active.received ? { received: active.received } : {}),
+      contentKey: targetKey,
+      ...(active.previous_report ? { previous_report: active.previous_report } : {}),
+      ...(active.received ? { received: active.received } : { receive_command: storyReceiveCommand(id.paths, active.task, active.report) }),
       receive_guidance: '任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。',
     };
   }
@@ -437,12 +711,13 @@ export function prepareStoryReview(projectRoot, feature, {
     ...(isFig && qual?.blueprint_reused ? { effective_blueprint_sha256: qual.effective_blueprint_sha256 } : {}),
     projection_sha256: id.projectionSha,
     materials_digest: id.materialsDigest, answers_sha256: id.answersSha,
-    ...(prevReceived && !isFig ? { previous_report: prevReceived.report } : {}), prepared_at: nowIso(),
+    ...(prevReceived ? { previous_report: prevReceived.report } : {}), prepared_at: nowIso(),
   };
   st.reviews.push(rec);
   atomicWriteJson(id.paths.statePath, st);
   return {
     ok: true, reused: false, ...rec,
+    receive_command: storyReceiveCommand(id.paths, slot.taskRel, slot.reportRel),
     receive_guidance: '任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。',
   };
 }
@@ -516,9 +791,11 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
   }
   const execId = String(executor || providerId || comp.executor || '').trim();
   const invalidReason = String(reason ?? '').trim();
+  if (!execId) {
+    throw new GateError(`receive 拒绝：${pending.kind === 'figure_review' ? '单图复核' : 'Story 全文审查'}必须明确独立执行者标识（--executor / --provider / completion.executor）`);
+  }
   if (pending.kind === 'figure_review') {
     if (invalidReason) throw new GateError('receive 拒绝：--reason 首读失效作废仅适用于 Story 全文审查（story_review）');
-    if (!execId) throw new GateError('receive 拒绝：单图复核必须明确独立执行者标识（--executor / --provider / completion.executor）');
     if (pending.creator && execId.toLowerCase() === String(pending.creator).trim().toLowerCase()) {
       throw new GateError(`receive 拒绝：单图复核创建者（${pending.creator}）与执行者须独立隔离，不能同一身份`);
     }

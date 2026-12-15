@@ -463,8 +463,9 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertIn("前置条件", out_pre_block.getvalue())
                 self.assertEqual([], spawned_cmds)
 
-                # 补齐真实已送审回执与远端一致读回后，才允许进入 resume-update
+                # 补齐真实已送审回执与远端一致读回后，才允许进入 resume-update；若安装有 story-cli，未知 CLI 状态亦不得静默回退 state.json
                 import hashlib  # noqa: PLC0415
+                shutil.copytree(ROOT / "extensions" / "devops", ws / "doc" / "extensions" / "devops")
                 ar_dir = ws / "doc" / "features" / "AR90006" / "AR"
                 story_bytes = (ar_dir / "story.md").read_bytes()
                 story_sha = hashlib.sha256(story_bytes).hexdigest()
@@ -491,6 +492,18 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 (pub_bak / "story.md").write_bytes(story_bytes)
                 (req_sys / "AR90006").mkdir(parents=True, exist_ok=True)
                 (req_sys / "AR90006" / "design.md").write_bytes(story_bytes)
+
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_cli_unk:
+                    ret_cli_unk = rmc.command_resume_update(suite_id, "auto-topup", "/story update AR90006", authorize_update=True)
+                self.assertEqual(1, ret_cli_unk, out_cli_unk.getvalue())
+                self.assertIn("前置条件", out_cli_unk.getvalue())
+
+                (ar_dir / "story-src" / "state.json").write_text(json.dumps({
+                    "schema": 1,
+                    "feature": "AR90006",
+                    "story": {"registered_at": "2026-12-14T10:00:00Z", "story_sha256": story_sha},
+                    "publish_state": {"status": "submitted", "archive_id": "arch-r5-1", "registered_story_sha256": story_sha},
+                }, ensure_ascii=False), encoding="utf-8")
 
                 # 3c) 首次 Popen 失败不得覆盖 latest.json 或 suite record.run_id；随后重试沿同一 initial 成功
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_fail:

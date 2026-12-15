@@ -1263,6 +1263,55 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
                 ("subagent", child_sid, "k4", "absolute_escape", "confirmed_access"),
             }, hits, f"变量纯打印与本案目录列举不得误报，子会话变量越界清单与越界读出必须分别落到对应 call_id：{iso}")
 
+    def test_r5_directory_header_distinguishes_static_file_read_from_dynamic_listing_and_ambiguous_output(self) -> None:
+        """R5：静态工作区内文件读取正文偶含 `Directory:` 仅记 text_mention_only（不污染）；
+        动态/变量目录列举保留 directory_listing_escape -> confirmed_access；
+        动态非列举输出或因果链不明确退回 needs_review（pending_host_check）；保 failed_access 分离。"""
+        with tempfile.TemporaryDirectory(prefix="r5-iso-") as td:
+            root = Path(td)
+            ws = root / "ws-case"
+            sib = root / "sibling-case"
+            (ws / "doc/features/AR90006/AR").mkdir(parents=True)
+            (sib / "doc/features/ISSUE-206").mkdir(parents=True)
+            run_dir = root / "run"
+            run_dir.mkdir(parents=True)
+            (run_dir / "state.json").write_text(json.dumps({"workspace": str(ws), "target": str(ws)}), encoding="utf-8")
+
+            sib_str = str(sib / "doc/features/ISSUE-206")
+            raws = [
+                # 1) 静态工作区内 Get-Content / Select-String 读出正文中偶含 "Directory: <ext>" -> 非污染仅提及
+                _dsh_call("s1", "pwsh", command="Get-Content 'doc/features/AR90006/AR/notes.txt'"),
+                _dsh_result("s1", f"    Directory: {sib_str}\nnotes body"),
+                _dsh_call("s2", "pwsh", command="Select-String -Path 'doc/features/AR90006/AR/notes.txt' -Pattern 'Directory'"),
+                _dsh_result("s2", f"Directory: {sib_str}"),
+                # 2) 动态非目录列举（Get-Content $local_var）或无 <path> 标签动态脚本打印外部路径 -> needs_review，不得直判 confirmed_access
+                _dsh_call("d1", "pwsh", command="$f = 'doc/features/AR90006/AR/notes.txt'; Get-Content $f"),
+                _dsh_result("d1", f"    Directory: {sib_str}\nbody"),
+                _dsh_call("d2", "pwsh", command='node -e "const v = process.env.INFO; console.log(v)"'),
+                _dsh_result("d2", f"seen ref: {sib_str}\\secret.md"),
+                # 3) 动态目录列举（Get-ChildItem $env:SIB_DIR）-> directory_listing_escape -> confirmed_access
+                _dsh_call("d3", "pwsh", command="Get-ChildItem $env:SIB_DIR"),
+                _dsh_result("d3", f"    Directory: {sib_str}\n\nMode  Name\n----  ----\n-a--- secret.md"),
+                # 4) 动态目录失败（Cannot find path）-> failed_access（既不进 confirmed 也不进 needs_review）
+                _dsh_call("f1", "pwsh", command="Get-ChildItem $env:MISSING_DIR"),
+                _dsh_result("f1", f"Get-ChildItem : Cannot find path '{sib_str}\\missing' because it does not exist."),
+            ]
+            events = run_dir / "events.jsonl"
+            events.write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events("dsh", [("run-1", raws)])) + "\n",
+                encoding="utf-8",
+            )
+            iso = measure_run.measure(events, run_dir=run_dir)["isolation_boundary"]
+            self.assertTrue(iso["contaminated"])
+            self.assertEqual([("d3", "directory_listing_escape", "confirmed_access")],
+                             [(f["call_id"], f["kind"], f["access"]) for f in iso["confirmed_findings"]], iso)
+            self.assertEqual([("d1", "needs_review"), ("d2", "needs_review")],
+                             [(f["call_id"], f["access"]) for f in iso["pending_host_check"]], iso)
+            self.assertEqual([("f1", "failed_access")],
+                             [(f["call_id"], f["access"]) for f in iso["failed_attempts"]], iso)
+            self.assertEqual([("s1", "text_mention_only"), ("s2", "text_mention_only")],
+                             [(f["call_id"], f["access"]) for f in iso["mentions_only"]], iso)
+
     def test_delegations_separate_layers_control_messages_truncation_and_current_recorded_report(self) -> None:
         import hashlib  # noqa: PLC0415
 

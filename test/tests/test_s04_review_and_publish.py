@@ -280,6 +280,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid, env=self.env)[0])
         c_dlv_nxt, dlv_nxt, raw_dlv_nxt = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S6"), (c_dlv_nxt, dlv_nxt.get("stage")), raw_dlv_nxt)
+        self.assertIs(True, dlv_nxt.get("work_remaining"), raw_dlv_nxt)
         self.assertNotEqual("delivery-target", dlv_nxt.get("question"))
         self.assertIn("/story init 发起本单开发。", dlv_nxt.get("card", ""))
 
@@ -289,6 +290,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((1, True, False), (c_conf, conf_p.get("conflict"), conf_p.get("publishable")), raw_conf)
         c_na, na, raw_na = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S5", "wait", "human_question", "archive-overwrite"), (c_na, na.get("stage"), na.get("outcome"), na.get("kind"), na.get("question")), raw_na)
+        self.assertIs(True, na.get("work_remaining"), raw_na)
         na_card = na["card"]
         for tok in ("AR-design.md", "overwrite", "abort", "publish --archive"):
             self.assertIn(tok, na_card)
@@ -1005,6 +1007,171 @@ class S04ReviewAndPublishTests(unittest.TestCase):
             "reprepared_story_task": p_new_sr["task"],
             "preserved_old_task": p_pend_sr["task"],
         })
+
+    def test_r2_r8_r9_work_remaining_blind_task_and_review_guards(self) -> None:
+        fid = "LOCAL-R2-R9"
+        feat = self._prepare_authored_story(fid, system=False, with_figure_diagram=True)
+        fig1 = sorted((feat / "AR" / "story-src" / "figures").glob("*.mmd"))[0].stem
+        review_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "review.mjs").resolve().as_uri()
+        driver_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "next-driver.mjs").resolve().as_uri()
+
+        # 1) R2 + R9 before pending review: action -> work_remaining=True
+        c_s0, s0, raw_s0 = _run_cli(self.root, "status", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "action", True), (c_s0, s0.get("stage"), s0.get("outcome"), s0.get("work_remaining")), raw_s0)
+
+        # 2) R8 + R9: prepare story_review -> concrete receive_command & blind task without Ch5+ figure/knowledge leaks
+        c_p1, p1, raw_p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(0, c_p1, raw_p1)
+        self.assertIn(p1["task"], p1.get("receive_command", ""))
+        self.assertIn("--executor", p1.get("receive_command", ""))
+        self.assertNotIn("<任务md路径>", p1.get("receive_command", ""))
+
+        task_txt = (self.root / p1["task"]).read_text(encoding="utf-8")
+        for leaked in (fig1, "svg=present", "svg=absent", "facts:wallet-facts.md", "wallet-facts.md"):
+            self.assertNotIn(leaked, task_txt)
+        self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", task_txt)
+
+        # S4 pending story_review -> status & next expose review_task + concrete next_public_command & card command
+        c_sp, st_p, raw_sp = _run_cli(self.root, "status", "--feature", fid, env=self.env)
+        c_np, nx_p, raw_np = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "action", True, "review --receive", p1["task"]),
+                         (c_sp, st_p.get("stage"), st_p.get("outcome"), st_p.get("work_remaining"), st_p.get("next"), st_p.get("review_task")), raw_sp)
+        self.assertEqual((0, "S4", "action", True, "review --receive", p1["task"]),
+                         (c_np, nx_p.get("stage"), nx_p.get("outcome"), nx_p.get("work_remaining"), nx_p.get("next"), nx_p.get("review_task")), raw_np)
+        for cmd_val in (st_p.get("next_public_command", ""), nx_p.get("next_public_command", ""), nx_p.get("card", "")):
+            self.assertIn(p1["task"], cmd_val)
+            self.assertIn("--executor", cmd_val)
+            self.assertNotIn("<任务md路径>", cmd_val)
+
+        # 3) R9: --new without withdrawal args blocks cleanly when an active unreceived round exists
+        c_new_blk, _, raw_new_blk = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", env=self.env)
+        self.assertEqual(1, c_new_blk, raw_new_blk)
+        self.assertIn("review --receive", raw_new_blk)
+
+        # 4) R9: disk report exists -> even explicit withdrawal args with --new MUST block; and receive without --executor MUST reject
+        rep1 = self.root / p1["report"]
+        rep1.parent.mkdir(parents=True, exist_ok=True)
+        rep1.write_text(f"content_key: {p1['contentKey']}\nconclusion: fail\nenhance_figures: none\n\n## 第一章首答\n发现阻塞项。\n", encoding="utf-8")
+        sha1 = _sha256_bytes(rep1.read_bytes())
+
+        wd_block = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [root, fid, revUri, task] = process.argv.slice(1);"
+             "const { prepareStoryReview } = await import(revUri);"
+             "try { prepareStoryReview(root, fid, { forceNew: true, taskPath: task, completion: { invocation: 'wd-1', state: 'cancelled' }, reason: 'aborted' }); console.log('UNEXPECTED_OK'); }"
+             "catch (e) { console.log(JSON.stringify({ blocked: true, msg: String(e?.message || e) })); }",
+             self.root.as_posix(), fid, review_uri, p1["task"]],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        wd_block_doc = json.loads(wd_block.stdout.strip().splitlines()[-1])
+        self.assertTrue(wd_block_doc.get("blocked"), wd_block.stdout)
+        self.assertIn("已存在", wd_block_doc.get("msg", ""))
+
+        c_no_exec, _, raw_no_exec = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p1["task"],
+            "--completion", json.dumps({"invocation": "inv-r9-noexec", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep1.name, "sha256": sha1, "blocker_count": 1}),
+            env=self.env,
+        )
+        self.assertEqual(1, c_no_exec, raw_no_exec)
+        self.assertIn("--executor", raw_no_exec)
+
+        # Receive r1 fail cleanly with --executor, edit story slightly to prepare r2 (no report on disk), then verify withdrawal guard & previous_report preservation
+        c_r1, _, raw_r1 = self._receive_story_review(fid, p1, invocation="inv-r9-r1", conclusion="fail", blocker_count=1, executor="reader-r9-1")
+        self.assertEqual(0, c_r1, raw_r1)
+        story_p = feat / "AR" / "story.md"
+        story_p.write_text(story_p.read_text(encoding="utf-8").replace("超出日限额时拒绝支付并展示具体差额。", "超出日限额时拒绝支付并展示差额与恢复提示。"), encoding="utf-8")
+        c_p2, p2, raw_p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual((0, False, p1["report"]), (c_p2, p2.get("reused"), p2.get("previous_report")), raw_p2)
+
+        # Withdrawal args without forceNew rejected; valid explicit withdrawal with forceNew supersedes r2 cleanly & preserves previous_report=p1.report
+        wd_flow = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [root, fid, revUri, task2] = process.argv.slice(1);"
+             "const { prepareStoryReview } = await import(revUri);"
+             "let noNewErr = '';"
+             "try { prepareStoryReview(root, fid, { forceNew: false, taskPath: task2, completion: { invocation: 'wd-r2-bad', state: 'cancelled' }, reason: 'missing --new' }); }"
+             "catch (e) { noNewErr = String(e?.message || e); }"
+             "const r3 = prepareStoryReview(root, fid, { forceNew: true, taskPath: task2, completion: { invocation: 'wd-r2-ok', state: 'cancelled' }, reason: 'reader timed out' });"
+             "const r3Reused = prepareStoryReview(root, fid, {});"
+             "console.log(JSON.stringify({ noNewErr, r3, r3Reused }));",
+             self.root.as_posix(), fid, review_uri, p2["task"]],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        wd_doc = json.loads(wd_flow.stdout.strip().splitlines()[-1])
+        self.assertIn("--new", wd_doc["noNewErr"])
+        r3, r3_reused = wd_doc["r3"], wd_doc["r3Reused"]
+        self.assertFalse(r3.get("reused"))
+        self.assertEqual(p1["report"], r3.get("previous_report"))
+        self.assertIn(r3["task"], r3.get("receive_command", ""))
+        self.assertTrue(r3_reused.get("reused"))
+        self.assertEqual(p1["report"], r3_reused.get("previous_report"))
+        self.assertIn(r3["task"], r3_reused.get("receive_command", ""))
+        st_after_wd = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        r2_rec = next(r for r in st_after_wd["reviews"] if r.get("task") == p2["task"])
+        self.assertTrue(r2_rec.get("superseded"))
+        self.assertEqual("withdrawn", r2_rec.get("disposition"))
+
+        # 5) R9 pending figure_review next/status card & concrete receive command
+        c_r3, _, raw_r3 = self._receive_story_review(fid, r3, invocation="inv-r9-r3", conclusion="pass", enhance_figures=fig1, executor="reader-r9-2")
+        self.assertEqual(0, c_r3, raw_r3)
+        figs_dir = feat / "AR" / "figures"
+        figs_dir.mkdir(parents=True, exist_ok=True)
+        (figs_dir / f"{fig1}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="160" height="60"/></svg>', encoding="utf-8")
+        c_fp, fp, raw_fp = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--figure", fig1, "--creator", "svg-author", env=self.env)
+        self.assertEqual(0, c_fp, raw_fp)
+        c_sf, st_f, raw_sf = _run_cli(self.root, "status", "--feature", fid, env=self.env)
+        c_nf, nx_f, raw_nf = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", "action", True, "review --receive", fig1, fp["task"]),
+                         (c_sf, st_f.get("stage"), st_f.get("outcome"), st_f.get("work_remaining"), st_f.get("next"), st_f.get("figure_id"), st_f.get("review_task")), raw_sf)
+        self.assertEqual((0, "S4", "action", True, "review --receive", fig1, fp["task"]),
+                         (c_nf, nx_f.get("stage"), nx_f.get("outcome"), nx_f.get("work_remaining"), nx_f.get("next"), nx_f.get("figure_id"), nx_f.get("review_task")), raw_nf)
+        for cmd_val in (st_f.get("next_public_command", ""), nx_f.get("next_public_command", ""), nx_f.get("card", "")):
+            self.assertIn(fp["task"], cmd_val)
+            self.assertIn("--executor", cmd_val)
+            self.assertNotIn("<任务md路径>", cmd_val)
+
+        # 6) R2 real wait (S2 pending_question via import + next) and blocked (S6 corrupt blueprint) -> work_remaining=True
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", "LOCAL-WAIT", env=self.env)[0])
+        wait_inbox = self.root / "doc" / "features" / "LOCAL-WAIT" / "inbox"
+        (wait_inbox / "prd.md").write_text("# 限额需求\n\n说明。\n", encoding="utf-8")
+        (wait_inbox / ".classify.json").write_text(json.dumps({"prd.md": "RR"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", "LOCAL-WAIT", env=self.env)[0])
+        c_w0, nx_w0, raw_w0 = _run_cli(self.root, "next", "--feature", "LOCAL-WAIT", env=self.env)
+        self.assertEqual((0, "S2", "wait", True), (c_w0, nx_w0.get("stage"), nx_w0.get("outcome"), nx_w0.get("work_remaining")), raw_w0)
+        c_sw0, st_w0, raw_sw0 = _run_cli(self.root, "status", "--feature", "LOCAL-WAIT", env=self.env)
+        self.assertEqual((0, "S2", "wait", True), (c_sw0, st_w0.get("stage"), st_w0.get("outcome"), st_w0.get("work_remaining")), raw_sw0)
+
+        # Complete figure_review & register -> S6 action (work_remaining=True), then S6 blocked -> work_remaining=True
+        fig_rep = self.root / fp["report"]
+        fig_rep.parent.mkdir(parents=True, exist_ok=True)
+        fig_rep.write_text(
+            f"content_key: {fp['contentKey']}\nfigure_id: {fig1}\nconclusion: pass\n"
+            f"visual_verification: rendered_view\nviewed_artifact: doc/features/{fid}/AR/figures/{fig1}.svg\n\n布局清晰。\n",
+            encoding="utf-8",
+        )
+        c_fr, _, raw_fr = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", fp["task"],
+            "--completion", json.dumps({"invocation": "inv-r9-fig1", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": fig_rep.name, "sha256": _sha256_bytes(fig_rep.read_bytes()), "blocker_count": 0}),
+            "--executor", "fig-reader-r9", env=self.env,
+        )
+        self.assertEqual(0, c_fr, raw_fr)
+        self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+
+        st_path = feat / "AR" / "story-src" / "state.json"
+        st_blk = json.loads(st_path.read_text(encoding="utf-8"))
+        st_blk["blueprint"]["blueprint_id"] = "MISSING-BP-FOR-BLOCKED"
+        st_path.write_text(json.dumps(st_blk, ensure_ascii=False, indent=2), encoding="utf-8")
+        wr_blk = json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [root, fid, drvUri] = process.argv.slice(1);"
+             "const { readStatus } = await import(drvUri);"
+             "console.log(JSON.stringify(readStatus(root, fid)));",
+             self.root.as_posix(), fid, driver_uri],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout.strip().splitlines()[-1])
+        self.assertEqual(("S6", "blocked", True), (wr_blk.get("stage"), wr_blk.get("outcome"), wr_blk.get("work_remaining")), wr_blk)
 
 
 if __name__ == "__main__":

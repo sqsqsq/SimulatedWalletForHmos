@@ -846,6 +846,328 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         story_file.write_text(story_mod_text, encoding="utf-8")
         self.assertEqual(1, _run_cli(self.root, "project", "--feature", fid)[0], "手改过的机器区在新投影为空时不能静默删掉")
 
+    def test_r7_real_maison_blueprints_ch1_and_recovery_leads(self) -> None:
+        import design_fixture  # noqa: PLC0415
+
+        review_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "review.mjs").resolve().as_uri()
+        driver_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "next-driver.mjs").resolve().as_uri()
+
+        bp_a = {
+            "schema_version": "component-blueprint@1",
+            "blueprint_id": "FT-R7-A",
+            "component_id": "wallet-main",
+            "review_summary": {
+                "title": "自动周期充值开关",
+                "summary": {"prose": "支持用户按阈值开启自动充值并随时停用", "meaning": "自动充值能力"},
+                "background": "余额不足时用户需手动跳出付款页补足金额",
+                "problem": "手动充值导致夜间自动扣费频繁失败",
+                "goals": ["设置低余额阈值后自动触发单次补款"],
+                "in_scope": "阈值配置与单次自动补款",
+                "non_goals": "不支持跨币种透支",
+            },
+            "design_views": [{
+                "view_id": "runtime",
+                "title": "自动补款主视图",
+                "nodes": [{
+                    "node_id": "auto-topup-trigger",
+                    "title": "补款触发器",
+                    "acceptance": {
+                        "criteria": [{"ac_id": "AC-A1", "expected_behavior": "余额低于阈值时仅发起一次补款"}],
+                        "boundaries": ["单日最多自动补款两次"],
+                    },
+                }],
+                "runtime_data_flows": [{
+                    "flow_id": "flow-topup",
+                    "title": "余额不足触发补款流",
+                    "trigger": "余额低于预设阈值",
+                    "failure_recovery": {"condition": "渠道超时未决", "owner": "WalletMain", "action": "保留原单号等待查证，禁止二次发起"},
+                    "mutations": [{
+                        "mutation_id": "mut-topup-state",
+                        "operation_outcomes": {
+                            "unknown": {"known_by": "WalletMain", "user_action": "等待通知", "prohibited_actions": ["重复自动补款"]},
+                        },
+                    }],
+                }],
+            }],
+            "contracts": [{
+                "contract_id": "ct-topup",
+                "operation": "executeAutoTopup",
+                "operation_outcomes": {
+                    "rejected": {"known_by": "客户端", "user_action": "改绑卡后重试"},
+                    "unknown": {"known_by": "对账任务", "recovery_action": "按原单号轮询终态"},
+                },
+            }],
+            "providers": [{"provider_id": "BankChannel", "role": "扣款渠道"}],
+            "relations": [{"from": "WalletMain", "to": "BankChannel", "kind": "calls"}],
+            "decisions_and_gaps": {
+                "decisions": [{"decision_id": "DEC-A1", "summary": "仅支持借记卡自动补款"}],
+                "gaps": [],
+            },
+            "story_details": [{"detail_id": "SD-A1", "summary": "关闭开关后在途单照常核对终态"}],
+            "discovery": {
+                "facts": [{"fact_id": "F-A1", "summary": "现有扣款通道返回异步受理号"}],
+                "inputs": {"current_scope_items": [{"item_id": "SI-A1", "summary": "自动补款阈值与开关"}]},
+                "requirement_traceability": [{"req_id": "REQ-A1", "summary": "自动补款可追踪闭环"}],
+            },
+        }
+        bp_b = {
+            "schema_version": "component-blueprint@1",
+            "blueprint_id": "FT-R7-B",
+            "component_id": "wallet-card",
+            "review_summary": {
+                "title": "副卡单笔消费锁",
+                "summary": "主卡持卡人可即时锁定与解锁副卡消费权限",
+                "background": "副卡持有人线下消费后主卡只能次日查看账单",
+                "problem": "异常消费发生时主卡无法当场止损",
+                "goals": ["主卡一键冻结副卡并即时拦截新增交易"],
+                "in_scope": "副卡即时冻结与解冻",
+            },
+            "design_views": [{
+                "view_id": "runtime",
+                "nodes": [{"node_id": "lock-node", "acceptance": {"boundaries": ["已入账清算交易不回滚"]}}],
+                "runtime_data_flows": [{"flow_id": "flow-lock", "title": "即时锁卡流"}],
+            }],
+            "contracts": [{"contract_id": "ct-lock", "operation": "freezeSubCard", "operation_outcomes": {"succeeded": "页面立即显示已冻结"}}],
+        }
+        bp_a_mut = copy.deepcopy(bp_a)
+        bp_a_mut["design_views"][0]["runtime_data_flows"][0]["failure_recovery"] = {
+            "condition": "连续两次网关超时且渠道对账窗口未关闭",
+            "owner": "WalletOps",
+            "action": "转人工核销单并锁定自动触发器 15 分钟",
+        }
+
+        probe_js = (
+            "const [root, reviewUri, driverUri, aJson, bJson, mutJson] = process.argv.slice(1);"
+            "const { summarizeAuthoringInputs } = await import(reviewUri);"
+            "const { resolveProjectPaths } = await import(driverUri);"
+            "const a = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-R7-A'), { schema: 1, feature: 'FT-R7-A', answers: [] }, JSON.parse(aJson), { status: 'ok', blueprint: JSON.parse(aJson) });"
+            "const b = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-R7-B'), { schema: 1, feature: 'FT-R7-B', answers: [] }, JSON.parse(bJson), { status: 'ok', blueprint: JSON.parse(bJson) });"
+            "const am = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-R7-A'), { schema: 1, feature: 'FT-R7-A', answers: [] }, JSON.parse(mutJson), { status: 'ok', blueprint: JSON.parse(mutJson) });"
+            "console.log(JSON.stringify({ a, b, am }));"
+        )
+        out = json.loads(_run_node(self.root, probe_js, self.root.as_posix(), review_uri, driver_uri,
+                                   json.dumps(bp_a, ensure_ascii=False), json.dumps(bp_b, ensure_ascii=False), json.dumps(bp_a_mut, ensure_ascii=False)))
+        res_a, res_b, res_am = out["a"], out["b"], out["am"]
+        for payload in (res_a, res_b, res_am):
+            self.assertNotIn("[object Object]", json.dumps(payload, ensure_ascii=False))
+            self.assertNotIn("[object Object]", "\n".join(payload["cardLines"]))
+
+        ch1_a = res_a["chapterGuidance"][0]["ch1_leads"]
+        ch1_b = res_b["chapterGuidance"][0]["ch1_leads"]
+        self.assertNotEqual(ch1_a, ch1_b)
+        self.assertIn("夜间自动扣费频繁失败", "\n".join(ch1_a))
+        self.assertIn("单日最多自动补款两次", "\n".join(ch1_a))
+        self.assertIn("异常消费发生时主卡无法当场止损", "\n".join(ch1_b))
+        self.assertIn("首章旧困境/改动与目标依据起点：" + "；".join(ch1_a), res_a["cardLines"])
+
+        ch7_a = next(ch for ch in res_a["chapterGuidance"] if ch["id"] == "07-exceptions")["leads"]
+        ch7_am = next(ch for ch in res_am["chapterGuidance"] if ch["id"] == "07-exceptions")["leads"]
+        self.assertNotEqual(ch7_a, ch7_am)
+        self.assertIn("转人工核销单并锁定自动触发器", "\n".join(ch7_am))
+        self.assertTrue(any("转人工核销单并锁定自动触发器" in ln for ln in res_am["cardLines"]), res_am["cardLines"])
+
+        # CLI parity: real admitted blueprint -> project JSON, project text, and next card consume identical extracted leads & reflect recovery mutation
+        fid = "FT-R7-CLI"
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        feat_r7 = self.root / "doc" / "features" / fid
+        (feat_r7 / "inbox" / "prd.md").write_text("# 自动补款需求\n\n当余额低于阈值时按约定单次补款。\n", encoding="utf-8")
+        (feat_r7 / "inbox" / ".classify.json").write_text(json.dumps({"prd.md": "RR"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, nxt_w, _ = _run_cli(self.root, "next", "--feature", fid)
+        ans_r7 = feat_r7 / "AR" / "story-src" / "ans.json"
+        ans_r7.write_text(json.dumps({"id": nxt_w["question"], "basis": nxt_w["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_r7))[0])
+        c_s3, m_res, raw_s3 = _run_cli(self.root, "status", "--feature", fid)
+        self.assertEqual((0, "S3"), (c_s3, m_res.get("stage")), raw_s3)
+        bp_file = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
+        bp_cli = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+        mat_r7 = json.loads((feat_r7 / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        rr_ref = mat_r7["items"][0]["reading"]["path"]
+        base_dec = copy.deepcopy(bp_cli["decisions_and_gaps"]["decisions"][0])
+        base_dec["decision_id"] = "dec-r7-recovery"
+        v0 = bp_cli["design_views"][0]
+        base_dec["target_ref"] = f"view:{v0['view_id']}/node:{v0['nodes'][0]['node_id']}"
+        base_dec["operation_outcomes"] = [{
+            "operation_id": "opAutoTopup",
+            "authority_ref": "decision:dec-r7-recovery",
+            "source_refs": [f"doc/features/{fid}/{rr_ref}"],
+            "outcomes": [{
+                "kind": k,
+                "applicability": "applies",
+                "visible_result": "显示核对中状态",
+                "allowed_actions": ["等待定时对账"],
+                "forbidden_actions": ["重复自动补款"],
+                "recovery_owner": "WalletRecoveryV1",
+                "authority_source": "decision:dec-r7-recovery",
+            } for k in ("success", "rejected", "partial_side_effect", "unknown_timeout")],
+        }]
+        bp_cli["decisions_and_gaps"]["decisions"].append(base_dec)
+        bp_file.write_text(yaml.safe_dump(bp_cli, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        def _r7_reply(bp_obj: dict, scopes: list[str]) -> str:
+            qs = {it["scope_ref"]: it for it in bp_obj["review_summary"]["questioning"]["items"]}
+            tmpl = copy.deepcopy(next(iter(qs.values())))
+            items = []
+            for ref in scopes:
+                row = copy.deepcopy(qs.get(ref, tmpl))
+                row["scope_ref"] = ref
+                row["disposition"] = "answered_with_evidence"
+                items.append(row)
+            return json.dumps({"items": items}, ensure_ascii=False, indent=2, default=str)
+
+        c_p1, prep1, raw_p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(bp_file), "--provider", "off-r7")
+        self.assertEqual(0, c_p1, raw_p1)
+        rep1 = self.root / prep1["reply"]
+        rep1.parent.mkdir(parents=True, exist_ok=True)
+        rep1.write_text(_r7_reply(bp_cli, prep1["selected_scopes"]), encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive",
+            "--task", prep1["task"],
+            "--completion", json.dumps({"invocation": "inv-r7-1", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep1.name, "sha256": hashlib.sha256(rep1.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--provider", "off-r7",
+        )[0])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep1["candidate"])[0])
+
+        c_pj, pj_json, raw_pj = _run_cli(self.root, "project", "--feature", fid, json_flag=True)
+        self.assertEqual(0, c_pj, raw_pj)
+        c_pt, _, raw_pt = _run_cli(self.root, "project", "--feature", fid, json_flag=False)
+        self.assertEqual(0, c_pt, raw_pt)
+        c_nt, _, raw_nt = _run_cli(self.root, "next", "--feature", fid, json_flag=False)
+        self.assertEqual(0, c_nt, raw_nt)
+        ai1 = pj_json["authoring_inputs"]
+        self.assertTrue(ai1["chapterGuidance"][0]["ch1_leads"], ai1)
+        for line in ai1["cardLines"]:
+            self.assertNotIn("[object Object]", line)
+            self.assertIn(line, raw_pt)
+        self.assertIn(ai1["chapterGuidance"][0]["ch1_leads"][0], raw_nt)
+        self.assertIn("WalletRecoveryV1", raw_nt)
+
+        # Mutate recovery owner in v2 candidate -> re-admit -> verify downstream Ch7 lead changes identically in JSON + text
+        bp_cli2 = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+        bp_cli2["revision"] = int(bp_cli2.get("revision", 1)) + 1
+        for o in bp_cli2["decisions_and_gaps"]["decisions"][-1]["operation_outcomes"][0]["outcomes"]:
+            o["recovery_owner"] = "WalletRecoveryV2-Escalated"
+        cand2 = bp_file.parent / "cand-r7-v2.yaml"
+        cand2.write_text(yaml.safe_dump(bp_cli2, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        c_p2, prep2, raw_p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand2), "--provider", "off-r7")
+        self.assertEqual(0, c_p2, raw_p2)
+        rep2 = self.root / prep2["reply"]
+        rep2.parent.mkdir(parents=True, exist_ok=True)
+        rep2.write_text(_r7_reply(bp_cli2, prep2["selected_scopes"]), encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive",
+            "--task", prep2["task"],
+            "--completion", json.dumps({"invocation": "inv-r7-2", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep2.name, "sha256": hashlib.sha256(rep2.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--provider", "off-r7",
+        )[0])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep2["candidate"])[0])
+        c_pj2, pj2_json, raw_pj2 = _run_cli(self.root, "project", "--feature", fid, json_flag=True)
+        self.assertEqual(0, c_pj2, raw_pj2)
+        c_pt2, _, raw_pt2 = _run_cli(self.root, "project", "--feature", fid, json_flag=False)
+        self.assertEqual(0, c_pt2, raw_pt2)
+        c_nt2, _, raw_nt2 = _run_cli(self.root, "next", "--feature", fid, json_flag=False)
+        self.assertEqual(0, c_nt2, raw_nt2)
+        ch7_2 = next(ch for ch in pj2_json["authoring_inputs"]["chapterGuidance"] if ch["id"] == "07-exceptions")
+        self.assertIn("WalletRecoveryV2-Escalated", "\n".join(ch7_2["leads"]))
+        self.assertIn("WalletRecoveryV2-Escalated", raw_pt2)
+        self.assertIn("WalletRecoveryV2-Escalated", raw_nt2)
+
+    def test_r8_initial_blind_story_review_task_excludes_ch5_figures_and_knowledge_files(self) -> None:
+        k_dir = self.root / "doc" / "extensions" / "devops" / "knowledge"
+        for sub, fname in (
+            ("facts", "wallet-secret-fact.md"),
+            ("constraints", "wallet-secret-rule.md"),
+            ("patterns", "wallet-secret-pattern.md"),
+        ):
+            p = k_dir / sub / fname
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"---\nname: {fname}\nkind: {sub}\nform: prose\napplies_when: always\n---\n\n内容。\n", encoding="utf-8")
+        (k_dir / "manifest.yaml").write_text(
+            "entries:\n"
+            "  - {path: facts/wallet-secret-fact.md, enabled: true}\n"
+            "  - {path: constraints/wallet-secret-rule.md, enabled: true}\n"
+            "  - {path: patterns/wallet-secret-pattern.md, enabled: true}\n",
+            encoding="utf-8",
+        )
+
+        fid = "FT-R8"
+        feat = self.root / "doc" / "features" / fid
+        (feat / "AR" / "figures").mkdir(parents=True, exist_ok=True)
+        (feat / "AR" / "figures" / "fig-ch5-secret-flow.svg").write_text(
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><rect width="100" height="40"/></svg>',
+            encoding="utf-8",
+        )
+        ch_lines = ["# FT-R8 盲审防泄测试", ""]
+        for ch in CONTRACT["chapters"]:
+            cid, title = ch["id"], ch["title"]
+            ch_lines.append(f"<!-- story-build:chapter {cid} -->")
+            ch_lines.append(f"## {title}")
+            ch_lines.append("")
+            if cid == "01-background":
+                ch_lines.append("独一无二首章可见内容：账户冻结后用户无法发起自动续费。")
+            elif cid == "05-interfaces-and-contracts" or title in ("业务流程", "功能说明"):
+                ch_lines.extend([
+                    "<!-- story-figure:fig-ch5-secret-flow:begin -->",
+                    "```mermaid",
+                    "flowchart TD",
+                    "  A[触发] --> B[隐藏后章图]",
+                    "```",
+                    "<!-- story-figure:fig-ch5-secret-flow:end -->",
+                ])
+            else:
+                ch_lines.append(f"{title}正文动作。")
+            ch_lines.append("")
+        story_bytes = "\n".join(ch_lines)
+
+        task_mod_uri = (DEV_EXT / "base" / "hooks" / "shared" / "reader-review-task.mjs").resolve().as_uri()
+        out = json.loads(_run_node(
+            self.root,
+            "const [root, modUri, fid, bytes] = process.argv.slice(1);"
+            "const { storyReviewTaskV1, figureReviewTaskV1 } = await import(modUri);"
+            "const task = storyReviewTaskV1({"
+            "  projectRoot: root, feature: fid, featRel: `doc/features/${fid}`,"
+            "  textKey: 't'.repeat(64), contentKey: 't'.repeat(64),"
+            "  reportRel: `doc/features/${fid}/AR/story-src/reviews/text/t/r1/reply.md`,"
+            "  mode: 'initial', storyBytes: bytes, blueprintRev: 1, blueprintSha: 'b'.repeat(64)"
+            "});"
+            "const figTask = figureReviewTaskV1({"
+            "  feature: fid, featRel: `doc/features/${fid}`, figureId: 'fig-ch5-secret-flow',"
+            "  textKey: 't'.repeat(64), assetSha256: 'a'.repeat(64), contentKey: 'f'.repeat(64),"
+            "  reportRel: `doc/features/${fid}/AR/story-src/reviews/figures/fig-ch5-secret-flow/r1/reply.md`"
+            "});"
+            "console.log(JSON.stringify({ task, figTask }));",
+            self.root.as_posix(), task_mod_uri, fid, story_bytes,
+        ))
+        task_txt, fig_task_txt = out["task"], out["figTask"]
+
+        for leaked in (
+            "fig-ch5-secret-flow",
+            "svg=present",
+            "svg=absent",
+            "facts:wallet-secret-fact.md",
+            "constraints:wallet-secret-rule.md",
+            "patterns:wallet-secret-pattern.md",
+            "wallet-secret-fact.md",
+            "wallet-secret-rule.md",
+            "wallet-secret-pattern.md",
+        ):
+            self.assertNotIn(leaked, task_txt)
+
+        for kept in (
+            "独一无二首章可见内容",
+            "第 2 章（L",
+            "第 10 章（L",
+            "doc/extensions/devops/knowledge/manifest.yaml",
+            "story-figure:<ID>:begin",
+            "不得只凭源码断定普通渲染清楚",
+            "禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”",
+        ):
+            self.assertIn(kept, task_txt)
+
+        self.assertIn("fig-ch5-secret-flow", fig_task_txt)
+        self.assertIn("visual_verification", fig_task_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

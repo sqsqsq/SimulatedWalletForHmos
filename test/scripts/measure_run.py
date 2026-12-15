@@ -1722,7 +1722,21 @@ _POSIX_OUT_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 _DIRECTORY_HEADER_RE = re.compile(r"(?im)^[ \t]*(?:Directory|目录)\s*:\s*([A-Za-z]:[/\\][^\r\n]+|/[^\r\n]+)\s*$")
-_DYNAMIC_SHELL_RE = re.compile(r"(?:\$[A-Za-z_({]|%[A-Za-z_]+%|readdir|readfile|listdir|scandir|os\.walk|glob\.)", re.IGNORECASE)
+_DYNAMIC_SHELL_RE = re.compile(
+    r"(?:\$[A-Za-z_({]|%[A-Za-z_]+%|readdir|readfile|listdir|scandir|os\.walk|glob\.|"
+    r"process\.env|os\.environ|readtext|readbytes)",
+    re.IGNORECASE,
+)
+_DIR_LISTING_VERB_RE = re.compile(
+    r"(?:(?:^|[\s;|&(])(?:ls|dir|get-childitem|gci|tree|find)(?=\s|$|[;|&)])|"
+    r"(?:^|[\s.(])(?:readdirsync|readdir|os\.listdir|os\.scandir|os\.walk|glob\.glob|iterdir|r?glob\())",
+    re.IGNORECASE,
+)
+_FILE_READ_VERB_RE = re.compile(
+    r"(?:(?:^|[\s;|&(])(?:get-content|gc|cat|head|tail|sed|less|more|type|awk|select-string|sls|grep|rg|findstr)(?=\s|$|[;|&)])|"
+    r"(?:^|[\s.(])(?:readfilesync|readfile|open\(|read_text|read_bytes))",
+    re.IGNORECASE,
+)
 _CONTROL_MESSAGE_RE = re.compile(
     r"^(?:收到|好的|好|明白|了解|知道了|谢谢|停止|暂停|取消|不用了|已收|已完成|ok|thanks|stop|cancel|ack|ping|continue)\b[\s!！。.？?]*$",
     re.IGNORECASE,
@@ -2694,14 +2708,20 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                             add_cmd_target(resolved)
                             record(call, "absolute_escape", resolved, access, st, detail)
 
-            # 4. 变量/动态命令绝不按变量名臆测路径；但当 tool_output 返回具体越界目录清单（Directory:/目录:）
-            #    或动态/变量命令的实际返回包含未在命令文本出现的具体越界路径时，按实际越界路径归因到当前调用与会话
+            # 4. 变量/动态命令绝不按变量名臆测路径；区分目录列举动词（ls/dir/Get-ChildItem/gci/tree/find/readdir/listdir/scandir/os.walk/glob）
+            #    与文件内容读取动词（Get-Content/cat/gc/type/Select-String/grep 等）及动态/静态路径：
+            #    - 静态工作区内文件读取正文里附带 `Directory:` 样式行 -> `text_mention_only`（不污染）；
+            #    - 动态/变量目录列举输出外部 `Directory:` 或带明确读取标签 `<path>` 的动态文件读取 -> 经 `classify_access_outcome` 判归因（保 failed_access 分离）；
+            #    - 动态非列举命令输出外部目录/路径或因果链不明确 -> 降为 `needs_review`（`pending_host_check`），不直判 `confirmed_access`。
             is_print_only_cmd = bool(non_cd_stmts) and all(PRINT_ONLY_RE.match(st_txt) for st_txt in non_cd_stmts)
             if not is_print_only_cmd and call["end"] is not None:
                 out_text = _output_text(call["end"])
                 if out_text.strip():
-                    has_dyn = bool(_DYNAMIC_SHELL_RE.search(cmd))
-                    out_candidates: list[tuple[str, str, str]] = []
+                    cmd_body = "\n".join(non_cd_stmts) if non_cd_stmts else cmd
+                    has_dyn = bool(_DYNAMIC_SHELL_RE.search(cmd) or _DYNAMIC_SHELL_RE.search(cmd_body))
+                    has_dir_listing_verb = bool(_DIR_LISTING_VERB_RE.search(cmd_body))
+                    has_file_read_verb = bool(_FILE_READ_VERB_RE.search(cmd_body))
+                    out_candidates: list[tuple[str, str, str, bool, str | None]] = []
 
                     def _clean_out_candidate(raw_val: str) -> str | None:
                         text = raw_val.strip().rstrip(".,;:'\"")
@@ -2713,22 +2733,50 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                     for dm in _DIRECTORY_HEADER_RE.finditer(out_text):
                         cleaned = _clean_out_candidate(dm.group(1))
                         norm_d = _norm_abs_posix(cleaned) if cleaned else None
-                        if norm_d and not is_allowed(norm_d) and norm_d.lower() not in cmd_targets:
-                            out_candidates.append(("directory_listing_escape", norm_d, dm.group(0).strip()))
+                        if not norm_d or is_allowed(norm_d) or norm_d.lower() in cmd_targets:
+                            continue
+                        if not has_dir_listing_verb and not has_dyn:
+                            # 静态文件读取/非列举命令：目标已由入参与 cwd 核过，输出里的目录样式仅属正文引用
+                            record(call, "directory_listing_mention", norm_d, "text_mention_only",
+                                   dm.group(0).strip(),
+                                   "静态工作区内文件读取/非目录列举命令返回正文中的目录样式文字，非实际目录访问")
+                        elif has_dir_listing_verb and has_dyn:
+                            out_candidates.append(("directory_listing_escape", norm_d, dm.group(0).strip(), True, None))
+                        elif has_dyn:
+                            out_candidates.append((
+                                "directory_listing_escape", norm_d, dm.group(0).strip(), False,
+                                "动态非目录列举命令输出出现外部目录样式行，因果链未证实，待宿主核实",
+                            ))
+                        else:
+                            out_candidates.append((
+                                "directory_listing_escape", norm_d, dm.group(0).strip(), False,
+                                "静态目录列举命令出现未在入参出现的外部目录头，因果链待宿主核实",
+                            ))
                     if has_dyn:
                         for pattern in (_IMAGE_PATH_TAG_RE, ABS_WIN_PATH_RE, _POSIX_OUT_PATH_RE):
+                            is_tag = pattern is _IMAGE_PATH_TAG_RE
                             for pm in pattern.finditer(out_text):
                                 cleaned = _clean_out_candidate(pm.group(1))
                                 norm_p = _norm_abs_posix(cleaned) if cleaned else None
-                                if norm_p and not is_allowed(norm_p) and norm_p.lower() not in cmd_targets:
-                                    out_candidates.append(("absolute_escape", norm_p, pm.group(0).strip()))
+                                if not norm_p or is_allowed(norm_p) or norm_p.lower() in cmd_targets:
+                                    continue
+                                if is_tag and (has_file_read_verb or has_dir_listing_verb):
+                                    out_candidates.append(("absolute_escape", norm_p, pm.group(0).strip(), True, None))
+                                else:
+                                    out_candidates.append((
+                                        "absolute_escape", norm_p, pm.group(0).strip(), False,
+                                        "动态命令输出含外部路径但缺少目录列举或明确读取标签因果链，待宿主核实",
+                                    ))
                     out_seen_paths: set[str] = set()
-                    for esc_kind, esc_norm, esc_ev in out_candidates:
+                    for esc_kind, esc_norm, esc_ev, is_causal, ambiguous_detail in out_candidates:
                         low_n = esc_norm.lower()
                         if low_n in out_seen_paths or any(low_n == ct or low_n.startswith(ct + "/") for ct in cmd_targets):
                             continue
                         out_seen_paths.add(low_n)
                         access, detail = classify_access_outcome(call, is_mixed_output=is_mixed_output, target_path=esc_norm)
+                        if not is_causal and access == "confirmed_access":
+                            access = "needs_review"
+                            detail = ambiguous_detail or "动态命令输出的外部路径因果链未完全闭合，待宿主核实"
                         record(call, esc_kind, esc_norm, access, esc_ev, detail)
 
     confirmed = [f for f in findings if f["access"] == "confirmed_access"]

@@ -217,16 +217,88 @@ def pop_resume_request(out_dir: Path) -> dict | None:
     return {"text": text}
 
 
-def _validate_early_end_ref(ref_path: str, *, expected_sha256: str | None = None) -> tuple[dict | None, str | None]:
-    """核验提前收工/逐案强停的授权或外部阻断原件：必须指向可读非空文件，消费时可复核与入队同摘要。"""
+VALID_STOP_KINDS = ("observation_stop", "user_early_stop", "external_blocker", "abort_update")
+_YAML_FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---(?:\r?\n|$)", re.DOTALL)
+
+
+def _discover_suite_id_from_out_dir(out_dir: Path | None, state: dict | None = None) -> str | None:
+    if isinstance(state, dict) and str(state.get("suite_id") or "").strip():
+        return str(state["suite_id"]).strip()
+    if out_dir is None:
+        return None
+    try:
+        cases_dir = out_dir.parent.parent
+        suite_dir = cases_dir.parent
+        if cases_dir.name == "cases" and (suite_dir / "suite.json").is_file():
+            doc = json.loads((suite_dir / "suite.json").read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and str(doc.get("suite_id") or "").strip():
+                return str(doc["suite_id"]).strip()
+            return suite_dir.name
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _parse_early_end_metadata(path: Path, raw: bytes) -> tuple[dict[str, Any] | None, str | None]:
+    """解析停止授权/阻断原件中的结构化作用域元数据（JSON / YAML / Markdown YAML frontmatter），绝不从自由散文猜测类别。"""
+    text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
+    suffix = path.suffix.lower()
+    doc: Any = None
+    try:
+        if suffix == ".json":
+            doc = json.loads(text)
+        else:
+            fm = _YAML_FRONTMATTER_RE.match(text)
+            if fm:
+                doc = yaml.safe_load(fm.group(1))
+            elif suffix in (".yaml", ".yml"):
+                doc = yaml.safe_load(text)
+            elif text.lstrip().startswith("{"):
+                doc = json.loads(text)
+            else:
+                return None, "--early-end-ref 缺少结构化作用域元数据（须为 JSON/YAML 或含 YAML frontmatter 的 Markdown）"
+    except (ValueError, yaml.YAMLError) as exc:
+        return None, f"--early-end-ref 结构化作用域元数据解析失败：{exc}"
+    if not isinstance(doc, dict):
+        return None, "--early-end-ref 结构化作用域元数据顶层必须是对象（dict）"
+    return doc, None
+
+
+def _validate_early_end_ref(
+    ref_path: str,
+    *,
+    expected_sha256: str | None = None,
+    expected_stop_kind: str | None = None,
+    expected_case: str | None = None,
+    expected_segment: str | None = None,
+    expected_suite: str | None = None,
+    expected_run_id: str | None = None,
+    expected_turn: int | str | None = None,
+    workspace: str | Path | None = None,
+) -> tuple[dict | None, str | None]:
+    """核验提前收工/停测/外部阻断原件：相对路径按宿主目录（HOST_ROOT）解析、显式拒绝工作区内文件、
+    复核 sha256 及结构化作用域元数据（stop_kind/kind, suite/suite_id, case/case_id, segment）。"""
     text = (ref_path or "").strip()
     if not text:
         return None, "缺少 --early-end-ref 授权或外部阻断原件路径"
-    path = Path(text).expanduser()
-    if not path.is_absolute():
-        path = (REPO_ROOT / path).resolve()
-    else:
-        path = path.resolve()
+    raw_input = Path(text).expanduser()
+    raw_abs = Path(os.path.abspath(str(raw_input if raw_input.is_absolute() else (HOST_ROOT / raw_input))))
+    path = raw_abs.resolve()
+
+    demo_root = HOST_ROOT / "demo"
+    ws_roots = [
+        REPO_ROOT.resolve(),
+        Path(os.path.abspath(str(REPO_ROOT))),
+        demo_root.resolve(),
+        Path(os.path.abspath(str(demo_root))),
+    ]
+    if workspace:
+        ws_p = Path(str(workspace))
+        ws_roots.extend([ws_p.resolve(), Path(os.path.abspath(str(ws_p)))])
+    for ws_r in ws_roots:
+        if path.is_relative_to(ws_r) or raw_abs.is_relative_to(ws_r):
+            return None, f"--early-end-ref 不得指向被测工作区内文件（{text}）：须使用宿主独立证据原件"
+
     if not path.is_file():
         return None, f"--early-end-ref 原件不存在或不是文件：{text}"
     try:
@@ -242,7 +314,67 @@ def _validate_early_end_ref(ref_path: str, *, expected_sha256: str | None = None
             return None, "--early-end-ref 缺少有效 64 位 sha256 摘要"
         if actual_sha != want:
             return None, f"--early-end-ref 原件在入队后已变更（登记 {want[:12]}，当前 {actual_sha[:12]}）"
-    return {"path": str(path), "sha256": actual_sha, "size": len(raw)}, None
+
+    meta, meta_err = _parse_early_end_metadata(path, raw)
+    if meta_err or meta is None:
+        return None, meta_err or "--early-end-ref 缺少结构化作用域元数据"
+
+    meta_kind = str(meta.get("stop_kind") or meta.get("kind") or "").strip()
+    if meta_kind not in VALID_STOP_KINDS:
+        return None, (
+            f"--early-end-ref 原件 stop_kind/kind 无效（读到 {meta_kind!r}，"
+            f"须为 {' / '.join(VALID_STOP_KINDS)}）"
+        )
+    if expected_stop_kind:
+        clean_expected_kind = str(expected_stop_kind).strip()
+        if clean_expected_kind not in VALID_STOP_KINDS:
+            return None, f"无效的停止类别 --stop-kind={clean_expected_kind!r}"
+        if meta_kind != clean_expected_kind:
+            return None, f"--early-end-ref 原件类别（{meta_kind}）与请求停止类别（{clean_expected_kind}）不匹配"
+
+    meta_case = str(meta.get("case") or meta.get("case_id") or "").strip()
+    if not meta_case:
+        return None, "--early-end-ref 原件缺少 case/case_id 作用域字段"
+    if expected_case and meta_case != str(expected_case).strip():
+        return None, f"--early-end-ref 原件 case（{meta_case}）与当前 Case（{expected_case}）不匹配"
+
+    meta_seg = str(meta.get("segment") or "").strip()
+    if not meta_seg:
+        return None, "--early-end-ref 原件缺少 segment 作用域字段"
+    if expected_segment and meta_seg != str(expected_segment).strip():
+        return None, f"--early-end-ref 原件 segment（{meta_seg}）与当前段（{expected_segment}）不匹配"
+
+    meta_suite = str(meta.get("suite_id") or meta.get("suite") or "").strip()
+    if expected_suite is not None:
+        clean_expected_suite = str(expected_suite).strip()
+        if clean_expected_suite:
+            if not meta_suite:
+                return None, f"--early-end-ref 原件缺少 suite/suite_id（当前 suite={clean_expected_suite}）"
+            if meta_suite != clean_expected_suite:
+                return None, f"--early-end-ref 原件 suite（{meta_suite}）与当前 suite（{clean_expected_suite}）不匹配"
+        elif meta_suite:
+            return None, f"--early-end-ref 原件绑定了 suite（{meta_suite}），但当前运行不属于该 suite"
+
+    meta_run = str(meta.get("run_id") or "").strip()
+    if meta_run and expected_run_id and meta_run != str(expected_run_id).strip():
+        return None, f"--early-end-ref 原件 run_id（{meta_run}）与当前 run（{expected_run_id}）不匹配"
+
+    if meta.get("turn") is not None and expected_turn is not None:
+        try:
+            if int(meta["turn"]) != int(expected_turn):
+                return None, f"--early-end-ref 原件 turn（{meta['turn']}）与当前回合（{expected_turn}）不匹配"
+        except (TypeError, ValueError):
+            return None, f"--early-end-ref 原件 turn 字段无效：{meta.get('turn')!r}"
+
+    return {
+        "path": str(path),
+        "sha256": actual_sha,
+        "size": len(raw),
+        "stop_kind": meta_kind,
+        "suite_id": meta_suite or None,
+        "case": meta_case,
+        "segment": meta_seg,
+    }, None
 
 
 def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = None,
@@ -497,16 +629,14 @@ def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = Non
 
 
 def product_all_work_finished(facts: dict | None) -> tuple[bool, list[str]]:
-    """仅当观察终点闭环、产品状态可知、剩余业务工作明确为零且阅读证据完整/不适用时，才允许无原件正常收工。"""
+    """仅当产品状态可知、剩余业务工作明确为零且阅读证据完整/不适用时，才允许无原件正常收工（观察目标缺失不阻断正常收工）。"""
     if not isinstance(facts, dict):
         return False, ["缺少终点闭环与产品状态事实"]
     reasons: list[str] = []
-    if not bool(facts.get("target_closed")):
-        reasons.extend(list(facts.get("target_missing") or []) or ["观察终点尚未闭环"])
     pstat = facts.get("product_status")
     if bool(facts.get("unknown")) or not isinstance(pstat, dict) or pstat.get("state") != "known":
         err = (pstat.get("error") if isinstance(pstat, dict) else None) or "product_status_unknown"
-        reasons.append(f"产品只读状态不可知（{err}），不能把 target_closed 当作全部业务完成")
+        reasons.append(f"产品只读状态不可知（{err}），不能判作全部业务完成")
     pwr = facts.get("product_work_remaining")
     if not isinstance(pwr, dict) or pwr.get("has_remaining") is not False:
         rem_reasons = list(pwr.get("reasons") or []) if isinstance(pwr, dict) else ["product_work_remaining_missing"]
@@ -604,8 +734,9 @@ def _verify_observation_stop_window(
 def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None = None,
                       early_end_ref: Any = None, current_segment: str | None = None,
                       current_turn: int | None = None, out_dir: Path | None = None,
-                      reason_text: str = "") -> tuple[bool, str, list[str]]:
-    """统一入队与全部消费出口的收工判据：严格区分正常收工、`observation_stop` 停测与有据提前结束/外部阻断。"""
+                      reason_text: str = "", stop_kind: str = "",
+                      obs_meta_out: dict[str, Any] | None = None) -> tuple[bool, str, list[str]]:
+    """统一入队与全部消费出口的收工判据：先核待续更新保活（仅合法 abort_update 可解），再区分 observation_stop、早停/外部阻断与正常收工。"""
     actual_run = str(state.get("run_id") or "").strip()
     actual_seg = str(current_segment or state.get("checkpoint_stage") or "initial").strip()
     actual_turn = current_turn if current_turn is not None else (
@@ -634,40 +765,85 @@ def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None =
     early_ref = early_end_ref if early_end_ref is not None else (
         payload.get("early_end_ref") if isinstance(payload, dict) else None
     )
+    req_stop_kind = str(
+        stop_kind or (payload.get("stop_kind") if isinstance(payload, dict) else "") or ""
+    ).strip()
     if effective_reason == "observation_stop":
+        if req_stop_kind and req_stop_kind != "observation_stop":
+            return False, f"conclude 原因 observation_stop 与 --stop-kind={req_stop_kind} 冲突", []
+        req_stop_kind = "observation_stop"
+    if req_stop_kind and req_stop_kind not in VALID_STOP_KINDS:
+        return False, f"无效的停止类别 stop_kind={req_stop_kind!r}（须为 {' / '.join(VALID_STOP_KINDS)}）", []
+
+    suite_id = _discover_suite_id_from_out_dir(out_dir, state)
+    expected_suite = (suite_id or "") if out_dir is not None else None
+    expected_case = str(state.get("case") or "").strip() or None
+
+    def _validate_ref(expected_kind: str | None) -> tuple[dict | None, str | None]:
+        return _validate_early_end_ref(
+            str(early_ref.get("path") or ""),
+            expected_sha256=str(early_ref.get("sha256") or ""),
+            expected_stop_kind=expected_kind,
+            expected_case=expected_case,
+            expected_segment=actual_seg,
+            expected_suite=expected_suite,
+            expected_run_id=actual_run or None,
+            expected_turn=actual_turn,
+            workspace=state.get("workspace"),
+        )
+
+    pending_authorized_update = (
+        state.get("awaiting_kind") == "initial_checkpoint"
+        and bool(state.get("awaiting_next_segment"))
+        and bool(state.get("authorize_update"))
+    )
+    if pending_authorized_update:
+        if req_stop_kind and req_stop_kind != "abort_update":
+            return False, (
+                f"当前处于已授权续更的初段检查点保活等待（有后续 update 段），{req_stop_kind} 不得解除保活；"
+                "请先 checkpoint/初段评审，或使用 --stop-kind abort_update 与匹配的放弃续更原件"
+            ), []
+        if not isinstance(early_ref, dict) or not str(early_ref.get("path") or "").strip() or not str(early_ref.get("sha256") or "").strip():
+            return False, "当前处于已授权续更的初段检查点保活等待（有后续 update 段），拒绝无 abort_update 原件收工；请先 checkpoint/初段评审，或用 --stop-kind abort_update --early-end-ref 放弃续更", []
+        if not effective_reason:
+            return False, "使用 --stop-kind abort_update 放弃已授权续更时必须写明具体 --reason", []
+        verified, err = _validate_ref("abort_update")
+        if err or verified is None:
+            return False, f"放弃已授权续更原件复核失败（{err}），拒绝解除保活并保持会话", []
+        return True, "", list((facts or {}).get("target_missing") or [])
+
+    if req_stop_kind == "observation_stop":
         if not isinstance(early_ref, dict) or not str(early_ref.get("path") or "").strip() or not str(early_ref.get("sha256") or "").strip():
             return False, "observation_stop 必须显式提供 --early-end-ref 授权原件（路径与 sha256），拒绝无原件停测", list((facts or {}).get("target_missing") or [])
-        verified, err = _validate_early_end_ref(str(early_ref.get("path") or ""), expected_sha256=str(early_ref.get("sha256") or ""))
+        verified, err = _validate_ref("observation_stop")
         if err or verified is None:
             return False, f"observation_stop 授权原件复核失败（{err}），拒绝收工并保活会话", list((facts or {}).get("target_missing") or [])
-        ok_obs, obs_err, _obs_meta = _verify_observation_stop_window(
+        ok_obs, obs_err, obs_meta = _verify_observation_stop_window(
             out_dir, state, facts, current_segment=actual_seg, current_turn=actual_turn, payload=payload,
         )
         if not ok_obs:
             return False, obs_err, list((facts or {}).get("target_missing") or [])
+        if obs_meta_out is not None and isinstance(obs_meta, dict):
+            obs_meta_out.update(obs_meta)
         pwr_reasons = list(((facts or {}).get("product_work_remaining") or {}).get("reasons") or [])
         preserved = list(dict.fromkeys([*(list((facts or {}).get("target_missing") or [])), *pwr_reasons]))
         return True, "", preserved
 
-    if early_ref is not None:
+    if early_ref is not None or req_stop_kind in ("user_early_stop", "external_blocker", "abort_update"):
         if not effective_reason:
             return False, "使用 --early-end-ref 提前结束或外部阻断时必须写明具体 --reason，禁止空原因绕过校验", list((facts or {}).get("target_missing") or [])
         if not isinstance(early_ref, dict) or not str(early_ref.get("path") or "").strip() or not str(early_ref.get("sha256") or "").strip():
             return False, "提前收工缺少完整 --early-end-ref 路径与 sha256 摘要，拒绝生效", list((facts or {}).get("target_missing") or [])
-        verified, err = _validate_early_end_ref(str(early_ref.get("path") or ""), expected_sha256=str(early_ref.get("sha256") or ""))
+        verified, err = _validate_ref(req_stop_kind or None)
         if err or verified is None:
             return False, f"提前收工原件复核失败（{err}），拒绝收工并保活会话", list((facts or {}).get("target_missing") or [])
+        if verified.get("stop_kind") == "observation_stop":
+            return False, "observation_stop 类别原件必须显式走 --reason observation_stop（或 --stop-kind observation_stop）并核同窗检查点", list((facts or {}).get("target_missing") or [])
         return True, "", list((facts or {}).get("target_missing") or [])
 
-    if (
-        state.get("awaiting_kind") == "initial_checkpoint"
-        and bool(state.get("awaiting_next_segment"))
-        and bool(state.get("authorize_update"))
-    ):
-        return False, "当前处于已授权续更的初段检查点保活等待（有后续 update 段），正常 conclude 拒绝；请先 checkpoint/初段评审，或用 --early-end-ref 放弃续更", []
     finished, block_reasons = product_all_work_finished(facts)
     if not finished:
-        return False, f"尚有未闭环终点、产品待办或未核状态，拒绝正常 conclude（{'；'.join(block_reasons)}）；如按窗口停测请走 --reason observation_stop --early-end-ref <原件>", block_reasons
+        return False, f"尚有产品待办、未核状态或阅读未完，拒绝正常 conclude（{'；'.join(block_reasons)}）；如按窗口停测请走 --reason observation_stop --early-end-ref <原件>", block_reasons
     return True, "", []
 
 
@@ -696,7 +872,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                 live_facts = None
         else:
             live_facts = facts
-        if reprobe_error is not None and (not payload.get("early_end_ref") or payload.get("reason") == "observation_stop"):
+        if reprobe_error is not None and (not payload.get("early_end_ref") or payload.get("reason") == "observation_stop" or payload.get("stop_kind") == "observation_stop"):
             path.unlink(missing_ok=True)
             state["last_conclude_rejected"] = {
                 "at": now_iso(),
@@ -723,7 +899,16 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                 "payload_turn": payload.get("turn"),
             }
             return None
-        if payload.get("early_end_ref"):
+        if isinstance(live_facts, dict):
+            payload = {
+                **payload,
+                "target_closed_at_consume": bool(live_facts.get("target_closed")),
+                "target_missing_at_consume": missing if payload.get("early_end_ref") else list(live_facts.get("target_missing") or []),
+                **({"product_status": live_facts.get("product_status")} if live_facts.get("product_status") is not None else {}),
+                **({"product_work_remaining": live_facts.get("product_work_remaining")} if live_facts.get("product_work_remaining") is not None else {}),
+                **({"reprobe_error_at_consume": reprobe_error, "pending_host_check": True} if reprobe_error else {}),
+            }
+        elif payload.get("early_end_ref"):
             payload = {
                 **payload,
                 "target_missing_at_consume": missing,
@@ -743,8 +928,8 @@ def _apply_concluded(result: dict, state: dict, concluded: dict | None = None, *
     if payload:
         result["concluded"] = dict(payload)
     for key in ("early_end_ref", "reprobe_error_at_request", "reprobe_error_at_consume",
-                "pending_host_check", "target_missing_at_consume",
-                "observation_stop", "checkpoint_point", "checkpoint_digest",
+                "pending_host_check", "target_missing_at_consume", "target_closed_at_consume",
+                "observation_stop", "stop_kind", "checkpoint_point", "checkpoint_digest",
                 "review_manifest_sha256", "product_work_remaining", "product_status"):
         if payload.get(key) is not None:
             result[key] = payload[key]
@@ -760,7 +945,9 @@ def _apply_concluded(result: dict, state: dict, concluded: dict | None = None, *
         reprobe_error_at_consume=payload.get("reprobe_error_at_consume"),
         pending_host_check=payload.get("pending_host_check"),
         target_missing_at_consume=payload.get("target_missing_at_consume"),
+        target_closed_at_consume=payload.get("target_closed_at_consume"),
         observation_stop=bool(payload.get("observation_stop")),
+        stop_kind=payload.get("stop_kind"),
         checkpoint_point=payload.get("checkpoint_point"),
         checkpoint_digest=payload.get("checkpoint_digest"),
         product_work_remaining=payload.get("product_work_remaining"),
@@ -5936,14 +6123,15 @@ def cmd_resume_update(case_id: str, text: str, deliver: list[str] | None = None,
 
 
 def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
-                 early_end_ref: str = "") -> int:
+                 early_end_ref: str = "", stop_kind: str = "") -> int:
     """宿主判定「本轮到此为止」——**优雅收工，不杀任何进程**。
 
-    - 正常收工（不带 `--early-end-ref`，`reason != 'observation_stop'`）：要求终点闭环、产品无剩余待办、状态可知且阅读完整，
-      且不处于配了 `after_initial` 的初段保活等待中；
-    - 观察停测（`--reason observation_stop --early-end-ref <原件>`）：要求自然静止等待、无排队回话/续跑、终点已到达、
-      同窗固定检查点核验通过且 `--early-end-ref` 可读；收工后保留产品剩余待办与缺项；
-    - 有据提前结束 / 外部阻断：必须显式带 `--early-end-ref` 与具体原因，绑定本 run/段与当前缺项。
+    - 正常收工（不带 `--early-end-ref`，`reason != 'observation_stop'`）：要求产品无剩余待办、状态可知且阅读完整，
+      且不处于已授权续更（`authorize_update`）的初段检查点保活等待中；
+    - 观察停测（`--reason observation_stop --early-end-ref <原件>`）：要求非待续保活等待、自然静止等待、无排队回话/续跑、终点已到达、
+      同窗固定检查点核验通过且 `--early-end-ref` 作用域原件核验通过；收工后保留产品剩余待办与缺项；
+    - 有据提前结束 / 外部阻断 / 放弃续更（`user_early_stop` / `external_blocker` / `abort_update`）：
+      必须显式带 `--early-end-ref` 作用域原件与具体原因；仅显式 `abort_update` 可解除待续更新保活。
     """
     case, out_dir, feature = _load_case(case_id)
     state = reconcile_worker_state(out_dir, read_state(out_dir))
@@ -5972,12 +6160,34 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
                           "run_id": state.get("run_id"), "status": status}, ensure_ascii=False))
         return 1
     clean_reason = (reason or "").strip()
+    clean_stop_kind = (stop_kind or "").strip()
+    if clean_stop_kind and clean_stop_kind not in VALID_STOP_KINDS:
+        print(json.dumps({"ok": False, "error": f"无效的 --stop-kind={clean_stop_kind!r}（须为 {' / '.join(VALID_STOP_KINDS)}）"},
+                         ensure_ascii=False))
+        return 1
+    if clean_reason == "observation_stop" and clean_stop_kind and clean_stop_kind != "observation_stop":
+        print(json.dumps({"ok": False, "error": f"conclude 原因 observation_stop 与 --stop-kind={clean_stop_kind} 冲突"},
+                         ensure_ascii=False))
+        return 1
+    req_stop_kind = clean_stop_kind or ("observation_stop" if clean_reason == "observation_stop" else "")
+    current_seg = str(state.get("checkpoint_stage") or "initial").strip()
+    suite_id = _discover_suite_id_from_out_dir(out_dir, state)
     early_meta: dict | None = None
     if early_end_ref:
-        early_meta, err = _validate_early_end_ref(early_end_ref)
+        early_meta, err = _validate_early_end_ref(
+            early_end_ref,
+            expected_stop_kind=req_stop_kind or None,
+            expected_case=case_id,
+            expected_segment=current_seg,
+            expected_suite=suite_id or "",
+            expected_run_id=str(state.get("run_id") or "") or None,
+            expected_turn=resolved_turn,
+            workspace=state.get("workspace"),
+        )
         if err:
             print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
             return 1
+    resolved_stop_kind = req_stop_kind or str((early_meta or {}).get("stop_kind") or "")
     closure: dict = {}
     reprobe_error: str | None = None
     feature_dir = REPO_ROOT / FEATURES_DIR / feature
@@ -6000,7 +6210,7 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
         except Exception as exc:  # noqa: BLE001
             reprobe_error = str(exc)
             closure = {}
-    if reprobe_error is not None and (not early_meta or clean_reason == "observation_stop"):
+    if reprobe_error is not None and (not early_meta or resolved_stop_kind == "observation_stop"):
         print(json.dumps({
             "ok": False,
             "error": f"终点状态实时重探失败，拒绝凭旧缓存 closure 收工并保活当前会话：{reprobe_error}",
@@ -6009,15 +6219,29 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
             "turn": resolved_turn,
         }, ensure_ascii=False))
         return 1
-    current_seg = str(state.get("checkpoint_stage") or "initial").strip()
-    obs_meta: dict[str, Any] | None = None
-    if clean_reason == "observation_stop":
-        _ok_w, _w_err, obs_meta = _verify_observation_stop_window(
-            out_dir, state, closure, current_segment=current_seg, current_turn=resolved_turn,
-        )
+    record = {
+        "reason": clean_reason,
+        **({"stop_kind": resolved_stop_kind} if resolved_stop_kind else {}),
+        "run_id": state.get("run_id"),
+        "turn": resolved_turn,
+        "segment": current_seg,
+        "observation_stop": resolved_stop_kind == "observation_stop",
+        "target_closed_at_request": bool(closure.get("target_closed")),
+        "product_status": closure.get("product_status"),
+        "product_work_remaining": closure.get("product_work_remaining"),
+        "target_missing_at_request": list(closure.get("target_missing") or []) + (
+            [f"reprobe_unavailable:{reprobe_error}"] if reprobe_error else []
+        ),
+        **({"reprobe_error_at_request": reprobe_error, "pending_host_check": True} if reprobe_error else {}),
+        **({"early_end_ref": early_meta} if early_meta else {}),
+        "at": now_iso(),
+    }
+    obs_meta: dict[str, Any] = {}
     ok_conclude, conclude_err, conclude_missing = _conclude_allowed(
-        state, closure, early_end_ref=early_meta, current_segment=current_seg,
-        current_turn=resolved_turn, out_dir=out_dir, reason_text=clean_reason,
+        state, closure, payload=record, early_end_ref=early_meta,
+        current_segment=current_seg, current_turn=resolved_turn,
+        out_dir=out_dir, reason_text=clean_reason, stop_kind=resolved_stop_kind,
+        obs_meta_out=obs_meta,
     )
     if not ok_conclude:
         out_err = {
@@ -6031,32 +6255,20 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
             out_err["suggested_action"] = "checkpoint_and_review"
         print(json.dumps(out_err, ensure_ascii=False))
         return 1
+    if obs_meta:
+        record.update(
+            checkpoint_point=obs_meta["point"],
+            checkpoint_digest=obs_meta["checkpoint_digest"],
+            review_manifest_sha256=obs_meta["review_manifest_sha256"],
+        )
     out_dir.mkdir(parents=True, exist_ok=True)
-    record = {
-        "reason": clean_reason,
-        "run_id": state.get("run_id"),
-        "turn": resolved_turn,
-        "segment": current_seg,
-        "observation_stop": clean_reason == "observation_stop",
-        "target_closed_at_request": bool(closure.get("target_closed")),
-        "product_status": closure.get("product_status"),
-        "product_work_remaining": closure.get("product_work_remaining"),
-        "target_missing_at_request": list(closure.get("target_missing") or []) + (
-            [f"reprobe_unavailable:{reprobe_error}"] if reprobe_error else []
-        ),
-        **({"reprobe_error_at_request": reprobe_error, "pending_host_check": True} if reprobe_error else {}),
-        **({"early_end_ref": early_meta} if early_meta else {}),
-        **({"checkpoint_point": obs_meta["point"],
-            "checkpoint_digest": obs_meta["checkpoint_digest"],
-            "review_manifest_sha256": obs_meta["review_manifest_sha256"]} if obs_meta else {}),
-        "at": now_iso(),
-    }
     (out_dir / CONCLUDE_FILE).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
     print(json.dumps({
         "ok": True, "case": case_id, "run_id": state.get("run_id"),
         "turn": resolved_turn,
         "segment": record["segment"],
         "reason": clean_reason,
+        **({"stop_kind": resolved_stop_kind} if resolved_stop_kind else {}),
         "observation_stop": record["observation_stop"],
         "early_end": bool(early_meta),
         **({"early_end_ref": early_meta} if early_meta else {}),
@@ -6070,7 +6282,7 @@ def cmd_conclude(case_id: str, reason: str, *, run_id: str | None = None,
 
 
 def cmd_stop(case_id: str, force: bool, *, run_id: str | None = None,
-             early_end_ref: str = "") -> int:
+             early_end_ref: str = "", stop_kind: str = "") -> int:
     """停止后**必须验证进程树死亡**；无法确认时发布 stop_failed，不伪装成 stopped。
     给定 `--run-id` 时必须匹配当前运行，不匹配则拒绝、不杀进程。"""
     _, out_dir, feature = _load_case(case_id)
@@ -6084,7 +6296,17 @@ def cmd_stop(case_id: str, force: bool, *, run_id: str | None = None,
                          ensure_ascii=False))
         return 1
     if early_end_ref:
-        early_meta, err = _validate_early_end_ref(early_end_ref)
+        current_seg = str(state.get("checkpoint_stage") or "initial").strip()
+        suite_id = _discover_suite_id_from_out_dir(out_dir, state)
+        early_meta, err = _validate_early_end_ref(
+            early_end_ref,
+            expected_stop_kind=(stop_kind or None),
+            expected_case=case_id,
+            expected_segment=current_seg,
+            expected_suite=suite_id or "",
+            expected_run_id=str(state.get("run_id") or "") or None,
+            workspace=state.get("workspace"),
+        )
         if err:
             print(json.dumps({"ok": False, "error": err}, ensure_ascii=False))
             return 1
@@ -6211,6 +6433,9 @@ def main() -> int:
                     help="conclude：本轮为什么停在这里（进终态回执）")
     ap.add_argument("--early-end-ref", default="",
                     help="conclude / stop：提前结束或逐案强停的授权或外部阻断原件路径")
+    ap.add_argument("--stop-kind", default="",
+                    choices=("", *VALID_STOP_KINDS),
+                    help="conclude / stop：显式停止类别（不从 --reason 关键词猜测）")
     ap.add_argument("--text", default="", help="reply：以用户身份回的那句话（说人话，别抄选项 key）")
     ap.add_argument("--point", default="initial", choices=("initial", "update"),
                     help="checkpoint：固定哪一段的快照")
@@ -6255,7 +6480,8 @@ def main() -> int:
     if args.command == "reply":
         return cmd_reply(args.case_id, args.text, args.deliver, args.run_id, args.turn)
     if args.command == "conclude":
-        return cmd_conclude(args.case_id, args.reason, run_id=args.run_id, early_end_ref=args.early_end_ref)
+        return cmd_conclude(args.case_id, args.reason, run_id=args.run_id,
+                            early_end_ref=args.early_end_ref, stop_kind=args.stop_kind)
     if args.command == "checkpoint":
         return cmd_checkpoint(
             args.case_id, args.point,
@@ -6269,7 +6495,8 @@ def main() -> int:
         return cmd_resume_update(args.case_id, args.text, args.deliver, args.review_feedback_file,
                                  source_run_id=args.source_run_id,
                                  authorize_update=args.authorize_update)
-    return cmd_stop(args.case_id, args.force, run_id=args.run_id, early_end_ref=args.early_end_ref)
+    return cmd_stop(args.case_id, args.force, run_id=args.run_id,
+                    early_end_ref=args.early_end_ref, stop_kind=args.stop_kind)
 
 
 if __name__ == "__main__":

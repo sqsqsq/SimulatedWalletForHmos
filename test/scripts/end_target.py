@@ -202,10 +202,6 @@ def story_product_status(root: Path, features_dir: str, feature: str, story_buil
                 "error": str((data or {}).get("error") or "status_not_ok")}
     pending = data.get("pending_question") if isinstance(data.get("pending_question"), dict) else {}
     wr = data.get("work_remaining")
-    if wr is None and "remaining_work" in data:
-        wr = data.get("remaining_work")
-    if wr is None and "remaining_obligations" in data:
-        wr = data.get("remaining_obligations")
     ps = data.get("publish_state") if isinstance(data.get("publish_state"), dict) else None
     return {
         "state": "known",
@@ -215,11 +211,71 @@ def story_product_status(root: Path, features_dir: str, feature: str, story_buil
         "outcome": data.get("outcome"),
         "kind": data.get("kind") or pending.get("kind"),
         "next": data.get("next"),
+        "reason": data.get("reason"),
         "question": data.get("question") or pending.get("id"),
         "basis": data.get("basis") or pending.get("basis"),
+        "reason": data.get("reason"),
         "publish_state": ps,
         "work_remaining": wr,
     }
+
+
+#: 产品 `next-driver.evaluateStatus` 的 `outcome` 是同一处评估给出的工作事实：这几个值表示这一段已经做完。
+PRODUCT_WORK_DONE = frozenset({"complete", "completed", "done", "closed", "idle", "ready", "ok", "pass"})
+#: 这几个值表示还有待执行、待答或受阻的工作。
+PRODUCT_WORK_LEFT = frozenset({"action", "wait", "blocked", "pending", "in_progress", "open", "continue"})
+
+
+def product_work_remaining_fact(status: dict[str, Any] | None) -> dict[str, Any]:
+    """产品同一处评估给出的剩余工作事实：`{known, unknown, has_remaining, reasons, source}`。
+
+    显式 `work_remaining`（及历史别名）优先；没有时只取 `outcome` 这一处评估结论。`next`、`question`、
+    `target_closed`、缺项文案与空摘要都不推出待办：产品做完时 `next` 仍是 `done` 这样的动作名，
+    把它当待办会让「已做完」永远收不了工。读不出明确结论时保留未知，不新增完成词表或别名。
+    """
+    if not isinstance(status, dict) or status.get("state") == "unknown" or status.get("unknown"):
+        err = str((status or {}).get("error") or "product_status_unavailable")
+        return {"known": False, "unknown": True, "has_remaining": None, "reasons": [err],
+                "source": "product_status_unknown"}
+    wr = status.get("work_remaining")
+    reasons: list[str] = []
+    has_remaining: bool | None = None
+    if isinstance(wr, dict):
+        if "has_remaining" in wr:
+            has_remaining = bool(wr["has_remaining"])
+        elif "remaining" in wr:
+            has_remaining = bool(wr["remaining"])
+        elif isinstance(wr.get("items"), list):
+            has_remaining = bool(wr["items"])
+        reasons = [str(x) for x in (wr.get("reasons") or wr.get("items") or []) if str(x).strip()]
+        source = "product_work_remaining"
+    elif isinstance(wr, list):
+        has_remaining = bool(wr)
+        reasons = [str(x) for x in wr if str(x).strip()]
+        source = "product_work_remaining"
+    elif isinstance(wr, bool):
+        has_remaining = wr
+        source = "product_work_remaining"
+    else:
+        outcome = str(status.get("outcome") or "").strip().lower()
+        source = "product_outcome"
+        if outcome in PRODUCT_WORK_DONE:
+            has_remaining = False
+        elif outcome in PRODUCT_WORK_LEFT:
+            has_remaining = True
+            reasons = [f"outcome:{outcome}"]
+        else:
+            return {"known": False, "unknown": True, "has_remaining": None,
+                    "reasons": [f"product_outcome_unknown:{outcome or 'missing'}"],
+                    "source": "product_outcome_missing"}
+    if has_remaining is None:
+        return {"known": False, "unknown": True, "has_remaining": None,
+                "reasons": reasons or ["product_work_remaining_unknown"], "source": source}
+    if has_remaining and not reasons:
+        said = status.get("reason") or status.get("outcome") or status.get("next")
+        reasons = [str(said)] if str(said or "").strip() else []
+    return {"known": True, "unknown": False, "has_remaining": has_remaining,
+            "reasons": reasons, "source": source}
 
 
 def _read_state_publish_projection(root: Path, features_dir: str, feature: str) -> dict[str, Any] | None:
@@ -288,40 +344,29 @@ def _summarize_product_facts(
     wr = pstat.get("work_remaining")
     reasons: list[str] = []
     has_remaining: bool | None = None
-    if isinstance(wr, dict):
-        if "has_remaining" in wr:
-            has_remaining = bool(wr["has_remaining"])
-        elif "remaining" in wr:
-            has_remaining = bool(wr["remaining"])
-        elif isinstance(wr.get("items"), list):
-            has_remaining = bool(wr["items"])
-        reasons = [str(x) for x in (wr.get("reasons") or wr.get("items") or []) if str(x).strip()]
-    elif isinstance(wr, list):
-        has_remaining = bool(wr)
-        reasons = [str(x) for x in wr if str(x).strip()]
-    elif isinstance(wr, bool):
+    if isinstance(wr, bool):
         has_remaining = wr
-        if wr:
-            reasons = [str(pstat.get("next") or pstat.get("question") or "product_work_remaining")]
-    else:
-        outcome = str(pstat.get("outcome") or "").strip().lower()
-        nxt = pstat.get("next")
-        question = pstat.get("question")
-        if outcome == "wait" or bool(question) or bool(nxt) or outcome in ("pending", "in_progress", "blocked", "open", "continue"):
-            has_remaining = True
-            if question:
-                reasons.append(f"pending_question:{question}")
-            if nxt:
-                reasons.append(f"next:{nxt}")
-            if not reasons:
-                reasons.append(f"outcome:{outcome}")
-        elif outcome in ("done", "complete", "completed", "closed", "idle", "ready", "ok", "pass"):
-            has_remaining = False
+    elif isinstance(wr, dict) and isinstance(wr.get("has_remaining"), bool):
+        has_remaining = wr["has_remaining"]
+        if has_remaining is True:
+            reasons = [str(x) for x in (wr.get("reasons") or []) if str(x).strip()]
 
     if has_remaining is None:
         rem_out = {"known": False, "unknown": True, "has_remaining": None,
-                   "reasons": reasons or ["product_work_remaining_unknown"]}
+                   "reasons": ["product_work_remaining_unknown"]}
         return pstat, ps_out, rem_out, True
+
+    if has_remaining is True and not reasons:
+        if pstat.get("question"):
+            reasons.append(f"pending_question:{pstat['question']}")
+        if pstat.get("next"):
+            reasons.append(f"next:{pstat['next']}")
+        if pstat.get("reason"):
+            reasons.append(str(pstat["reason"]))
+        if not reasons:
+            reasons = ["product_work_remaining"]
+    elif has_remaining is False:
+        reasons = []
 
     rem_out = {"known": True, "unknown": False, "has_remaining": has_remaining, "reasons": reasons}
     return pstat, ps_out, rem_out, False
@@ -352,6 +397,11 @@ def story_submitted(
     pstat = product_status
     if pstat is None and story_build:
         pstat = story_product_status(root, features_dir, feature, story_build)
+    if (story_build or pstat is not None) and (
+        not isinstance(pstat, dict) or pstat.get("state") != "known" or bool(pstat.get("unknown"))
+    ):
+        err = (pstat.get("error") if isinstance(pstat, dict) else None) or "story_cli_status_unknown"
+        return [f"story-cli status 返回未知（{err}），无法核实当前版本送审/归档状态（未仅凭 state.json 放行）"]
     cli_ps = (pstat or {}).get("publish_state") if isinstance((pstat or {}).get("publish_state"), dict) and (pstat or {}).get("publish_state") else None
     state_ps = st.get("publish_state") if isinstance(st.get("publish_state"), dict) and st.get("publish_state") else None
     if cli_ps and state_ps:
@@ -589,9 +639,56 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     """
     story_initiated = start_phase == "story"
     story_plan = is_story_to_plan(end_at, start_phase)
-    product_status, publish_state, product_work_remaining, prod_unknown = _summarize_product_facts(
-        root, features_dir, feature, story_build,
-    )
+    state_json_path = root / features_dir / feature / "AR" / "story-src" / "state.json"
+    native_without_story = (start_phase != "story" and not state_json_path.is_file())
+    if native_without_story:
+        product_status: dict[str, Any] = {
+            "state": "unknown", "unknown": True, "available": False, "source": "native_outcome",
+        }
+        publish_state: dict[str, Any] = {"state": "not_applicable", "applicable": False, "status": None}
+        product_work_remaining: dict[str, Any] = {
+            "known": False, "unknown": True, "has_remaining": None, "reasons": ["native_outcome_pending"],
+        }
+        prod_unknown = True
+    else:
+        product_status, publish_state, product_work_remaining, prod_unknown = _summarize_product_facts(
+            root, features_dir, feature, story_build,
+        )
+
+    def _finalize_native_without_story(reached_val: bool, missing_list: list[str], native_doc: dict | None = None) -> None:
+        nonlocal product_status, product_work_remaining, prod_unknown
+        if not native_without_story:
+            return
+        native_probs = list((native_doc or {}).get("problems") or [])
+        if end_at["kind"] == "story" or native_probs:
+            errs = native_probs or ["story_state_missing"]
+            product_status = {
+                "state": "unknown", "unknown": True, "available": False, "source": "native_outcome",
+                "stage": label(end_at), "error": "; ".join(errs),
+            }
+            product_work_remaining = {"known": False, "unknown": True, "has_remaining": None, "reasons": errs}
+            prod_unknown = True
+        elif reached_val:
+            product_status = {
+                "state": "known", "unknown": False, "available": True, "source": "native_outcome",
+                "stage": label(end_at), "outcome": "complete", "next": "done", "work_remaining": False,
+            }
+            product_work_remaining = {"known": True, "unknown": False, "has_remaining": False, "reasons": []}
+            prod_unknown = False
+        else:
+            product_status = {
+                "state": "known", "unknown": False, "available": True, "source": "native_outcome",
+                "stage": label(end_at), "outcome": "action", "next": "continue", "work_remaining": True,
+            }
+            product_work_remaining = {
+                "known": True, "unknown": False, "has_remaining": True, "reasons": list(missing_list),
+            }
+            prod_unknown = False
+        facts["product_status"] = product_status
+        facts["publish_state"] = publish_state
+        facts["product_work_remaining"] = product_work_remaining
+        facts["unknown"] = prod_unknown
+
     facts: dict[str, Any] = {
         "end_at": end_at,
         "reached": False,
@@ -614,6 +711,7 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
             else list(local_missing)
         )
         reached = not missing
+        _finalize_native_without_story(reached, missing)
         nxt = _build_neutral_next(
             end_at, reached=reached, unknown=prod_unknown,
             product_work_remaining=product_work_remaining, ok_story=ok,
@@ -640,6 +738,7 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
             "需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id",
             *story_missing,
         ]
+        _finalize_native_without_story(False, missing)
         facts["missing"] = missing
         facts["available_next"] = _build_neutral_next(
             end_at, reached=False, unknown=prod_unknown, product_work_remaining=product_work_remaining,
@@ -689,6 +788,7 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
             facts["units"].append(row)
     missing.extend(story_missing)
     reached = not missing
+    _finalize_native_without_story(reached, missing, native)
     facts.update(
         reached=reached,
         missing=missing,

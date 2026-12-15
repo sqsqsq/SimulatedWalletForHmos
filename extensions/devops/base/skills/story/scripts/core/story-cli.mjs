@@ -306,6 +306,8 @@ async function main() {
             reader: values.get('--reader') || 'task', figureId: values.get('--figure') || null,
             forceNew: flags.has('--new'), mode: values.get('--mode') || null,
             creator: values.get('--creator') || null, reason: values.get('--reason') || '',
+            taskPath: values.get('--task') || null,
+            completion: values.get('--completion') ? readJsonArg(values.get('--completion'), projectRoot) : null,
           }), jsonMode); return 0;
         }
         const prepRes = prepareQuestioning(projectRoot, bpId, {
