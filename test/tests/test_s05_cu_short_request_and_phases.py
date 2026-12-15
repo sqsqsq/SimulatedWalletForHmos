@@ -221,6 +221,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             bp_init["discovery"]["inputs"]["current_scope_items"].append({
                 "item_id": "item-ux-s05",
                 "kind": "requirement",
+                "summary": "首页余额卡片点击刷新并展示最新余额",
                 "source_ref": f"doc/features/{BLUEPRINT}/{ux_it['source']['path']}",
                 "source_sha256": f"sha256:{ux_it['sha256']}",
                 "provenance": {**bp_init["discovery"]["inputs"]["current_scope_items"][0]["provenance"], "source_ref": f"doc/features/{BLUEPRINT}/{ux_it['source']['path']}"},
@@ -319,26 +320,31 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             cu_res = json.loads(p_cu.stdout)
             req_rel = cu_res["path"]
             req_txt = (root / req_rel).read_text(encoding="utf-8")
-            self.assertLessEqual(cu_res["bytes"], 3000)
+            self.assertEqual([], cu_res.get("ux_gaps", []), cu_res)
             self.assertIn("story_binding: registered", req_txt)
             self.assertIn(f"blueprint_revision: {adm['revision']}", req_txt)
             self.assertTrue(cu_res["ux_images"])
             self.assertTrue(cu_res["ux_images"][0]["path"].endswith(".png"))
 
-            # Verify Maison native image scanner finds the UX PNG inside cu-requirement.md
+            # Verify Maison native resolveRequirementInput + resolveRequirementReferenceImages (and collector) finds exact UX PNG
             scan_p = _node(
                 root,
                 "import * as fs from 'node:fs'; import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
-                "const [root, reqRel] = process.argv.slice(1);"
+                "const [root, cu, reqRel] = process.argv.slice(1);"
                 "const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
                 "const n = loadNative(root);"
+                "const resolved = n.module('scripts/utils/goal-manifest.ts').resolveRequirementInput({ requirementFile: reqRel, projectRoot: n.root });"
+                "const refImgs = n.module('scripts/utils/fidelity-shared.ts').resolveRequirementReferenceImages(n.root, cu, resolved.text, { requirementSourceFiles: resolved.sources });"
                 "const imgs = n.module('scripts/utils/multimodal-probe.ts').collectAuthoritativeImagePaths("
                 "  root, fs.readFileSync(path.join(root, reqRel), 'utf8'), r => path.resolve(root, r));"
-                "process.stdout.write(JSON.stringify(imgs));",
-                str(root), req_rel,
+                "process.stdout.write(JSON.stringify({ imgs, refImgs, sources: resolved.sources }));",
+                str(root), CU, req_rel,
             )
             self.assertEqual(0, scan_p.returncode, scan_p.stderr)
-            self.assertEqual(1, len(json.loads(scan_p.stdout)), scan_p.stdout)
+            scan_doc = json.loads(scan_p.stdout)
+            self.assertEqual(1, len(scan_doc["imgs"]), scan_doc)
+            self.assertEqual(1, len(scan_doc["refImgs"]), scan_doc)
+            self.assertEqual([req_rel], scan_doc["sources"], scan_doc)
 
             # Prepare typed-only scope (contracts.yaml) pointing --requirement-file at cu-requirement.md
             prep = _ts(
@@ -395,7 +401,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertIn(CU, chk_cu_cli.stdout)
 
             # R3 S6 原生 CU 推进全链：登记后直接进 S6（不再弹窗选 delivery-target，next --delivery 被拒）；
-            # CU1 已冻结 plan -> next/dispatch 产出 harness-runner.ts；CU2 未冻结 -> 默认 feature+非空阶段，显式 --completion-target request --requested-phases plan 时按请求制备
+            # CU1 已冻结 plan -> next/dispatch 产出 harness-runner.ts；CU2 无候选用裸 dispatch 报缺参零写盘，传明确参数制备 --prepare-scope
             self.assertEqual(1, _cli(root, "next", "--delivery", "spec_plan", "--feature", BLUEPRINT)[0])
             c_s6, s6_1, raw_s6 = _cli(root, "next", "--feature", BLUEPRINT)
             self.assertEqual((0, "S6", CU, "plan"), (c_s6, s6_1.get("stage"), s6_1.get("current_cu"), s6_1.get("current_phase")), raw_s6)
@@ -409,14 +415,19 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             c_d1, d1, raw_d1 = _cli(root, "dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
             self.assertEqual((0, "plan"), (c_d1, d1.get("phase")), raw_d1)
             self.assertIn("framework/harness/harness-runner.ts --phase plan", d1.get("next_public_command", ""))
-            c_d2_def, d2_def, raw_d2_def = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
-            self.assertEqual(0, c_d2_def, raw_d2_def)
-            self.assertIn("--completion-target feature", d2_def.get("next_public_command", ""))
-            self.assertIn("--requested-phases spec,plan,coding,review,ut,testing", d2_def.get("next_public_command", ""))
-            c_d2, d2, raw_d2 = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--completion-target", "request", "--requested-phases", "plan", "--prepare-only")
+            c_d2_bare, d2_bare, raw_d2_bare = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual((1, True), (c_d2_bare, d2_bare.get("blocked")), raw_d2_bare)
+            self.assertIsNone(d2_bare.get("next_public_command"))
+            c_d2, d2, raw_d2 = _cli(
+                root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
+                "--completion-target", "request", "--requested-phases", "plan",
+                "--requested-results", "contracts.yaml", "--prepare-only",
+            )
             self.assertEqual((0, "plan"), (c_d2, d2.get("phase")), raw_d2)
             prep_cmd_cu2 = d2.get("next_public_command", "")
             self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", prep_cmd_cu2)
+            self.assertIn("--requested-phases plan", prep_cmd_cu2)
+            self.assertIn("--requested-results", prep_cmd_cu2)
             self.assertNotIn("--freeze-scope", prep_cmd_cu2)
             self.assertEqual(orig_story, story_file.read_bytes(), "dispatch 不得覆写 AR/story.md")
 
@@ -719,7 +730,7 @@ class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
             self.assertEqual(0, prep_s2.returncode, prep_s2.stdout + prep_s2.stderr)
             c_d2, disp2, raw_d2 = _cli(
                 root, "dispatch", "--feature", CU, "--phase", "spec",
-                "--requirement-file", REQUIREMENT, "--ux", "",
+                "--requirement-file", REQUIREMENT, "--ux", "", "--preserve-existing",
             )
             self.assertEqual((0, True), (c_d2, disp2.get("prepared")), raw_d2)
             res2 = disp2["cu_requirement"]
@@ -727,7 +738,7 @@ class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
             self.assertEqual(old_req_bytes, old_req_abs.read_bytes(), "旧 <cu>/cu-requirement.md 原字节必须保全")
             self.assertRegex(res2["path"], r"/context/[0-9a-f]{64}/cu-requirement\.md$")
             new_txt = (root / res2["path"]).read_text(encoding="utf-8")
-            self.assertLessEqual(res2["bytes"], 3000)
+            self.assertEqual([], res2.get("ux_gaps", []), res2)
             self.assertIn(f"blueprint_revision: {bp['revision']}", new_txt)
             self.assertIn("AC-002", new_txt)
             spec_card_txt = (root / disp2["files"][0]["path"]).read_text(encoding="utf-8")
@@ -798,7 +809,7 @@ class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
                 (unit_dir / "use-cases.yaml").write_text(yaml.safe_dump(uc_doc2, allow_unicode=True, sort_keys=False), encoding="utf-8")
             c_d3, disp3, raw_d3 = _cli(
                 root, "dispatch", "--feature", CU, "--phase", "plan",
-                "--requirement-file", REQUIREMENT, "--ux", "",
+                "--requirement-file", REQUIREMENT, "--ux", "", "--preserve-existing",
             )
             self.assertEqual((0, True), (c_d3, disp3.get("prepared")), raw_d3)
             self.assertEqual(res2["path"], disp3["cu_requirement"]["path"])
@@ -892,7 +903,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
                 c_d, d_d, raw_d = _cli(root, "dispatch", "--feature", CU, "--phase", ph, "--requirement-file", REQUIREMENT, "--ux", "")
                 self.assertEqual((0, True), (c_d, d_d.get("prepared")), raw_d)
                 req_rel = d_d["cu_requirement"]["path"]
-                self.assertLessEqual(d_d["cu_requirement"]["bytes"], 3000, d_d["cu_requirement"])
+                self.assertEqual([], d_d["cu_requirement"].get("ux_gaps", []), d_d["cu_requirement"])
                 req_txt = (root / req_rel).read_text(encoding="utf-8")
                 self.assertIn("story_binding: none", req_txt)
                 self.assertNotIn("story_sha256:", req_txt)
@@ -909,10 +920,33 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
                     self.assertTrue(any("## 核心义务" in l for l in card.splitlines()[:50]), f_info["path"])
                 dispatched[ph] = d_d
 
-            # 2) 同一独立 CU 再次签发（显式多给一张原型）：走升版路径并保留原路径；裸原生读法仍认原生绑定原件，不被更新的版本劫持
-            extra_png = f"doc/features/{BLUEPRINT}/ux-extra.png"
+            # 2) 未入溯源的 --ux 不合成“CU 显式原型”，返回 ux_gaps 且不给启动命令并保原件不动；纳入蓝图溯源与节点动作后才走版本化保留原路径
+            extra_png = "doc/features/SHARED-UX/ux-extra.png"
+            (root / extra_png).parent.mkdir(parents=True, exist_ok=True)
             (root / extra_png).write_bytes(PNG_1X1 + b"\n<!-- ux-extra -->")
-            c_v, d_v, raw_v = _cli(root, "dispatch", "--feature", CU, "--phase", "spec", "--requirement-file", REQUIREMENT, "--ux", extra_png)
+            orig_primary_bytes = (root / dispatched["spec"]["cu_requirement"]["path"]).read_bytes()
+            c_untraced, d_untraced, raw_untraced = _cli(root, "dispatch", "--feature", CU, "--phase", "spec", "--requirement-file", REQUIREMENT, "--ux", extra_png)
+            self.assertEqual((1, True), (c_untraced, d_untraced.get("blocked")), raw_untraced)
+            self.assertTrue(d_untraced.get("ux_gaps"), d_untraced)
+            self.assertIsNone(d_untraced.get("next_public_command"))
+            self.assertEqual(orig_primary_bytes, (root / dispatched["spec"]["cu_requirement"]["path"]).read_bytes())
+
+            bp_cur = yaml.safe_load(bp_init_p.read_text(encoding="utf-8"))
+            base_prov = copy.deepcopy(bp_cur["discovery"]["inputs"]["current_scope_items"][0]["provenance"])
+            bp_cur["discovery"]["inputs"]["current_scope_items"].append({
+                "item_id": "item-ux-extra",
+                "kind": "requirement",
+                "summary": "额外核定余额卡片点击展示详情弹窗",
+                "source_ref": extra_png,
+                "source_sha256": f"sha256:{hashlib.sha256((root / extra_png).read_bytes()).hexdigest()}",
+                "provenance": {**base_prov, "source_ref": extra_png},
+            })
+            first_node_addr = f"view:{bp_cur['design_views'][0]['view_id']}/node:{bp_cur['design_views'][0]['nodes'][0]['node_id']}"
+            bp_cur["discovery"]["requirement_traceability"].append({"item_id": "item-ux-extra", "blueprint_refs": [first_node_addr]})
+            bp_init_p.write_text(yaml.safe_dump(bp_cur, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root, bp_init_p, unit_dir / "change-unit.yaml")
+
+            c_v, d_v, raw_v = _cli(root, "dispatch", "--feature", CU, "--phase", "spec", "--requirement-file", REQUIREMENT, "--ux", extra_png, "--preserve-existing")
             self.assertEqual((0, True), (c_v, d_v.get("prepared")), raw_v)
             v_req = d_v["cu_requirement"]
             self.assertTrue(v_req.get("versioned"), v_req)
@@ -1085,6 +1119,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             bp_doc["discovery"]["inputs"]["knowledge_context"] = design_fixture.knowledge_context(root3, ACCESS)
             dev_view = bp_doc["design_views"][0]
             node1 = dev_view["nodes"][0]
+            node1["responsibility"] = "首页点击卡片触发余额刷新"
             node1_id = node1["node_id"]
             node2 = copy.deepcopy(node1)
             node2["node_id"] = "wallet-limits"
@@ -1200,15 +1235,24 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
 
             # 两个 CU 都省略 --ux，沿同一外部绑定从公开制备走到原生请求解析：各得专属 + 共享图，不串图
             cu2 = cu_id(BLUEPRINT, "limit-guard")
-            c1, r1_doc, raw1 = _cli(root3, "dispatch", "--feature", CU, "--phase", "spec", "--requirement-file", REQUIREMENT)
-            c2, r2_doc, raw2 = _cli(root3, "dispatch", "--feature", cu2, "--phase", "spec", "--requirement-file", REQUIREMENT)
+            c1, r1_doc, raw1 = _cli(
+                root3, "dispatch", "--feature", CU, "--phase", "spec",
+                "--completion-target", "request", "--requested-phases", "spec", "--requested-results", "spec.md",
+                "--requirement-file", REQUIREMENT,
+            )
+            c2, r2_doc, raw2 = _cli(
+                root3, "dispatch", "--feature", cu2, "--phase", "spec",
+                "--completion-target", "request", "--requested-phases", "spec", "--requested-results", "spec.md",
+                "--requirement-file", REQUIREMENT,
+            )
             self.assertEqual((0, 0), (c1, c2), raw1 + raw2)
             d1, d2 = r1_doc["cu_requirement"], r2_doc["cu_requirement"]
             t1, t2 = (root3 / d1["path"]).read_text(encoding="utf-8"), (root3 / d2["path"]).read_text(encoding="utf-8")
             for t in (t1, t2):
                 self.assertIn("story_binding: none", t)
                 self.assertIn(f"source_origin: {REQUIREMENT}", t)
-            self.assertLessEqual(max(d1["bytes"], d2["bytes"]), 3000)
+            self.assertEqual([], d1.get("ux_gaps", []), d1)
+            self.assertEqual([], d2.get("ux_gaps", []), d2)
             u1_paths = [u["path"] for u in d1["ux_images"]]
             u2_paths = [u["path"] for u in d2["ux_images"]]
             self.assertTrue(any("ux-cu1" in p for p in u1_paths) and any("ux-shared" in p for p in u1_paths), u1_paths)
@@ -1236,7 +1280,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertNotIn("cache_balance", empty_md)
             self.assertNotIn("record_limit_block", empty_md)
 
-            # 空 --ux "" 不屏蔽已定归属；显式 --ux 去重叠加
+            # 空 --ux "" 不屏蔽已定归属；未在蓝图溯源中的 --ux extra_rel 必须返回 ux_gaps 而非合成假动作
             r2_empty = subprocess.run(
                 ["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", ""],
                 cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
@@ -1248,11 +1292,10 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
                 ["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", extra_rel],
                 cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
-            self.assertEqual(0, r2_ext.returncode, r2_ext.stdout + r2_ext.stderr)
+            self.assertEqual(1, r2_ext.returncode, r2_ext.stdout + r2_ext.stderr)
             d2_ext = json.loads(r2_ext.stdout)
-            self.assertEqual(3, len(d2_ext["ux_images"]), d2_ext["ux_images"])
-            self.assertEqual(3, len({u["path"] for u in d2_ext["ux_images"]}), d2_ext["ux_images"])
-            self.assertLessEqual(d2_ext["bytes"], 3000)
+            self.assertTrue(any(g["kind"] == "unadopted_explicit_ux" and extra_rel in g["path"] for g in d2_ext["ux_gaps"]), d2_ext)
+            self.assertFalse(any("CU 显式原型" in str(u) for u in d2_ext.get("ux_images", [])), d2_ext)
 
             # Q3：同一外部绑定下 Plan-only 与双稿两个冻结范围，作者实际收到的 phase_chain / requested_results 按请求区分
             for fid, phases, results in ((CU, "plan", ("plan.md",)), (cu2, "spec,plan", ("spec.md", "plan.md"))):
@@ -1280,21 +1323,26 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("本阶段（`spec`）不在 `phase_chain` 但须交付获准产物（`spec/spec.md`、`acceptance.yaml`）", dual_front)
             self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", dual_front)
 
-            # R3: empty-refs-unit 支持无 --overwrite 的 plan 请求；准备前 dispatch 产出 --prepare-scope（不含 --freeze-scope），准备后转入 --freeze-scope
+            # R3: empty-refs-unit 支持无 --overwrite 的 plan 请求；裸 dispatch 报缺参，给明确请求参数才产出 --prepare-scope（原样执行不补参数），准备后转入 --freeze-scope
             cli_js = str(root3 / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs")
-            disp_pre = subprocess.run(
+            disp_bare = subprocess.run(
                 ["node", cli_js, "dispatch", "--feature", empty_cu_id, "--phase", "plan", "--requirement-file", REQUIREMENT, "--prepare-only", "--json"],
+                cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(1, disp_bare.returncode, disp_bare.stdout + disp_bare.stderr)
+            disp_pre = subprocess.run(
+                ["node", cli_js, "dispatch", "--feature", empty_cu_id, "--phase", "plan",
+                 "--completion-target", "request", "--requested-phases", "plan", "--requested-results", "plan",
+                 "--requirement-file", REQUIREMENT, "--prepare-only", "--json"],
                 cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertEqual(0, disp_pre.returncode, disp_pre.stdout + disp_pre.stderr)
             disp_pre_doc = json.loads(disp_pre.stdout)
-            self.assertIn("framework/harness/scripts/goal-mode-entry.ts", disp_pre_doc.get("next_public_command", ""), disp_pre_doc)
-            self.assertNotIn("--freeze-scope", disp_pre_doc.get("next_public_command", ""), disp_pre_doc)
-            sp_prep = _ts(
-                root3, "scripts/goal-mode-entry.ts", "--project-root", str(root3), "--framework-root", str(root3 / "framework"),
-                "--feature", empty_cu_id, "--prepare-scope", "--completion-target", "request", "--requested-phases", "plan",
-                "--requested-results", "plan", "--requirement-file", REQUIREMENT,
-            )
+            prep_cmd = disp_pre_doc.get("next_public_command", "")
+            self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", prep_cmd, disp_pre_doc)
+            self.assertNotIn("--freeze-scope", prep_cmd, disp_pre_doc)
+            import shlex  # noqa: PLC0415
+            sp_prep = _ts(root3, "scripts/goal-mode-entry.ts", "--project-root", str(root3), "--framework-root", str(root3 / "framework"), *shlex.split(prep_cmd)[3:])
             self.assertEqual(0, sp_prep.returncode, sp_prep.stdout + sp_prep.stderr)
             self.assertIn("design-context:candidate", sp_prep.stdout)
             disp_plan = subprocess.run(
@@ -1394,12 +1442,31 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("NONGOAL_TAIL_888", combined_txt)
             self.assertIn("extra-09-v1.md", combined_txt)
             ux_imgs = prep_res.get("ux_images", [])
-            self.assertTrue(any(shared_it["source"]["path"] in u["path"] for u in ux_imgs), ux_imgs)
+            shared_hits = [u for u in ux_imgs if shared_it["source"]["path"] in u["path"]]
+            self.assertEqual(1, len(shared_hits), ux_imgs)
             self.assertFalse(any(legacy_it["source"]["path"] in u["path"] for u in ux_imgs), ux_imgs)
-            merged_beh = next(u["behavior"] for u in ux_imgs if shared_it["source"]["path"] in u["path"])
+            merged_beh = shared_hits[0]["behavior"]
             self.assertIn("超过七十字的长行为描述必须完整保留不可截断", merged_beh)
             self.assertIn("弹窗二次确认扣款并在结果未知时保留查询等待状态", merged_beh)
             self.assertNotIn("旧标题不得当动作", merged_beh)
+            self.assertEqual(2, len(shared_hits[0].get("occurrences", [])), shared_hits[0])
+
+            # Negative: clear action fields on n2 -> same physical image MUST NOT borrow n1's action, MUST surface missing_action_basis in ux_gaps!
+            bp_gap = yaml.safe_load(bp_path.read_text(encoding="utf-8"))
+            dev_v_gap = next(v for v in bp_gap["design_views"] if v["view_id"] == "development")
+            n2_gap = next(n for n in dev_v_gap["nodes"] if n["node_id"] == "wallet-confirm-op")
+            for k in ("responsibility", "user_action", "behavior", "summary", "description"):
+                n2_gap.pop(k, None)
+            bp_path.write_text(yaml.safe_dump(bp_gap, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root, bp_path, cu_yaml)
+            gap_p = subprocess.run(
+                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request", "--requirement-file", REQUIREMENT],
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(1, gap_p.returncode, gap_p.stdout + gap_p.stderr)
+            gap_res = json.loads(gap_p.stdout)
+            self.assertFalse(gap_res.get("ok"))
+            self.assertTrue(any(g["kind"] == "missing_action_basis" and "wallet-confirm-op" in g.get("ref", "") for g in gap_res.get("ux_gaps", [])), gap_res)
 
             # Enumerate >2 chunks without collapsing after chunk 2
             unit_dir = bp_dir / "balance-refresh"
@@ -1417,6 +1484,266 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             main_card_txt = (root / card_res["files"][0]["path"]).read_text(encoding="utf-8")
             for p_idx in range(2, card_res["partCount"] + 1):
                 self.assertIn(f"-part{p_idx}.md", main_card_txt)
+
+
+class S04ToS05HandoffContractTests(unittest.TestCase):
+    """Revision 10 S04 -> S05 交接与前置代表对照（父运行、原样命令、绑定零改写、UX 完整性、多 CU 独立推进）。"""
+
+    def setUp(self) -> None:
+        if shutil.which("node") is None:
+            self.skipTest("环境缺少 node")
+
+    def _register_real_story(self, root: Path, bp_id: str = BLUEPRINT) -> tuple[dict, str]:
+        bp_dir = root / "doc" / "features" / bp_id
+        inbox = bp_dir / "inbox"
+        (inbox / "RR").mkdir(parents=True, exist_ok=True)
+        (inbox / "RR" / "prd.md").write_text("# 首页余额刷新需求\n\n支持展示最新余额，不含导出功能。\n", encoding="utf-8")
+        (inbox / "ux.png").write_bytes(PNG_1X1)
+        (inbox / ".classify.json").write_text('{"RR/prd.md":"RR","ux.png":"UX"}', encoding="utf-8")
+        self.assertEqual(0, _cli(root, "next", "--feature", bp_id)[0])
+        self.assertEqual(0, _cli(root, "import", "--feature", bp_id)[0])
+        _, q1, _ = _cli(root, "next", "--feature", bp_id)
+        ans = bp_dir / "AR" / "story-src" / "ans.json"
+        ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+        self.assertEqual(0, _cli(root, "decide", "--feature", bp_id, "--input", str(ans))[0])
+
+        cand_src = bp_dir / "blueprint" / "component-blueprint.yaml"
+        items = design_fixture.handed_items(root, bp_id, ACCESS)
+        bp_init = yaml.safe_load(design_fixture.consume_items(cand_src.read_text(encoding="utf-8"), items))
+        bp_init["discovery"]["inputs"]["knowledge_context"] = design_fixture.knowledge_context(root, ACCESS)
+        first_node = f"view:logical/node:{bp_init['design_views'][0]['nodes'][0]['node_id']}"
+        mat_doc = json.loads((bp_dir / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        ux_it = next(it for it in mat_doc["items"] if (it.get("source") or {}).get("inbox_path") == "ux.png")
+        bp_init["discovery"]["inputs"]["current_scope_items"].append({
+            "item_id": "item-ux-s04",
+            "kind": "requirement",
+            "summary": "首页余额卡片展示最新金额",
+            "source_ref": f"doc/features/{bp_id}/{ux_it['source']['path']}",
+            "source_sha256": f"sha256:{ux_it['sha256']}",
+            "provenance": {**bp_init["discovery"]["inputs"]["current_scope_items"][0]["provenance"], "source_ref": f"doc/features/{bp_id}/{ux_it['source']['path']}"},
+        })
+        bp_init["discovery"]["requirement_traceability"].append({"item_id": "item-ux-s04", "blueprint_refs": [first_node]})
+        cand_edit = bp_dir / "blueprint" / "cand-s04.yaml"
+        cand_edit.write_text(yaml.safe_dump(bp_init, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        _sync_bp_and_cu(root, cand_edit, *sorted(bp_dir.glob("*/change-unit.yaml")))
+        c_p, prep, _ = _cli(root, "review", "--feature", bp_id, "--prepare", "--candidate", str(cand_edit), "--provider", "off-s04-bp")
+        self.assertEqual(0, c_p)
+        rep = root / prep["reply"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(json.dumps({"items": [{**it, "disposition": "answered_with_evidence"} for it in bp_init["review_summary"]["questioning"]["items"]]}, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        self.assertEqual(0, _cli(
+            root, "review", "--feature", bp_id, "--receive", "--task", prep["task"],
+            "--completion", json.dumps({"invocation": "inv-bp-s04", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": hashlib.sha256(rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--provider", "off-s04-bp",
+        )[0])
+        self.assertEqual(0, _cli(root, "review", "--feature", bp_id, "--admit", "--candidate", prep["candidate"])[0])
+        self.assertEqual(0, _cli(root, "project", "--feature", bp_id)[0])
+
+        shot_rel = next(a["path"] for it in mat_doc["items"] for a in it.get("assets", []))
+        contract = json.loads((root / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))
+        story_file = bp_dir / "AR" / "story.md"
+        story_txt = story_file.read_text(encoding="utf-8")
+        body_map = {
+            "背景": "用户返回首页查看最新余额，不涉及导出。", "术语": "余额指可用账户金额。",
+            "范围": "覆盖首页余额展示。", "业务方案": "调用查询接口更新卡片。",
+            "业务流程": f"```mermaid\nflowchart TD\n  A[进入首页] --> B[刷新余额]\n```\n\n![原型](../{shot_rel})",
+            "功能说明": "首页显示余额。", "异常与恢复": "查询超时保留上次余额。",
+            "验收": "| 编号 | 条件 | 动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n| AC-001 | 首页 | 返回 | 余额刷新 | 展示最新余额 | 首页卡片 | WalletMain |",
+            "交付与上线": "### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 说明书 | 研发 | 对齐接口 |",
+        }
+        app_pos = story_txt.index("<!-- story-build:chapter 10-appendix -->")
+        chunks = [f"<!-- story-build:chapter {ch['id']} -->\n## {ch['title']}\n\n{body_map[ch['title']]}\n" for ch in contract["chapters"] if ch["id"] != "10-appendix"]
+        app_tail = story_txt[app_pos:].replace("<!-- 待写：附录 -->\n\n", "")
+        app_tail = app_tail.replace("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n沿用余额接口。\n")
+        app_tail = app_tail.replace("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n沿用本地缓存。\n")
+        app_tail = app_tail.replace("### 10.2 规约\n", "### 10.2 规约\n\n无新增。\n")
+        app_tail = app_tail.replace("### 10.3 埋点\n", "### 10.3 埋点\n\n无新增。\n")
+        mat_rows = [f"| [{it.get('title') or it['id']}](<../{it['reading']['path']}>) | [原件](<../{it['source']['path']}>) | 正文 |"
+                    for it in mat_doc["items"] if (it.get("reading") or {}).get("path") and (it.get("source") or {}).get("path")]
+        app_tail = app_tail.replace("### 10.4 材料清单", "\n".join(["### 10.4 材料清单", "", "| 材料 | 来源 | 贡献 |", "|---|---|---|", *mat_rows]))
+        story_file.write_text(f"# {bp_id} 首页余额刷新\n\n" + "\n".join(chunks) + "\n" + app_tail, encoding="utf-8")
+        self.assertEqual(0, _cli(root, "project", "--feature", bp_id)[0])
+        self.assertEqual(0, _cli(root, "review", "--feature", bp_id, "--prepare", "--reader", "unavailable", "--reason", "offline s04")[0])
+        self.assertEqual(0, _cli(root, "publish", "--feature", bp_id, "--register")[0])
+        return mat_doc, shot_rel
+
+    def test_representative_full_feature_verbatim_prepare_scope_birth_reentry_and_parent_run(self) -> None:
+        """代表性全链路：带逗号结果 + 两稿点名 + impact 参数 -> 原样执行 --prepare-scope -> 原样执行 --prepare-run (feature 出生冻结) -> 绑后重入零改写 -> 父 initial_design 运行优先。"""
+        import shlex  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s04-handoff-") as td:
+            root = _private_project(Path(td))
+            self._register_real_story(root)
+
+            # 1) dispatch with comma-containing --requested-results + explicit dual docs + --impact-*
+            c_disp, disp, raw_disp = _cli(
+                root, "dispatch", "--feature", CU, "--story-feature", BLUEPRINT,
+                "--completion-target", "feature",
+                "--requested-phases", "spec,plan,coding",
+                "--requested-results", "交付卡片,含状态",
+                "--requested-results", "spec.md",
+                "--requested-results", "plan.md",
+                "--impact-behavior-change", "true",
+                "--impact-reason", "首页余额卡片新增刷新状态展示",
+                "--impact-basis", IMPACT_BASIS,
+            )
+            self.assertEqual(0, c_disp, raw_disp)
+            prep_cmd = disp.get("next_public_command", "")
+            self.assertIn("scripts/goal-mode-entry.ts --prepare-scope", prep_cmd)
+            self.assertNotIn("--freeze-scope", prep_cmd)
+
+            # Execute returned --prepare-scope command verbatim (ZERO test-side parameter patching!)
+            prep_tokens = shlex.split(prep_cmd)
+            prep_p = _ts(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"), *prep_tokens[3:])
+            self.assertEqual(0, prep_p.returncode, prep_p.stdout + prep_p.stderr)
+            prep_out = json.loads(prep_p.stdout[prep_p.stdout.index("{"):])
+            self.assertEqual("scope_candidate_prepared", prep_out.get("type"))
+            cu_dir = root / "doc" / "features" / BLUEPRINT / "balance-refresh"
+            cand_yaml = yaml.safe_load((cu_dir / "feature.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(["交付卡片,含状态", "spec.md", "plan.md"], cand_yaml["execution_scope"]["request"]["requested_results"])
+            bound_req_path = root / disp["cu_requirement"]["path"]
+            bound_bytes = bound_req_path.read_bytes()
+
+            # 2) Re-read next/status/dispatch -> full feature candidate MUST emit --prepare-run --run-mode attended (NOT --freeze-scope!)
+            c_n1, n1, raw_n1 = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "prepare-run"), (c_n1, n1.get("stage"), n1.get("next")), raw_n1)
+            run_cmd = n1.get("next_public_command", "")
+            self.assertIn("--prepare-run --run-mode attended", run_cmd)
+            self.assertNotIn("--freeze-scope", run_cmd)
+            self.assertNotIn("<adapter>", run_cmd)
+
+            # Re-entry with unrelated question/inventory noise preserves bound cu-requirement.md bytes untouched!
+            (root / "doc" / "features" / BLUEPRINT / "AR" / "story-src" / "extra-inventory.png").write_bytes(PNG_1X1 + b"\n<!-- extra -->")
+            self.assertEqual(0, _cli(root, "status", "--feature", BLUEPRINT)[0])
+            c_d_re, d_re, raw_d_re = _cli(root, "dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual(0, c_d_re, raw_d_re)
+            self.assertEqual(bound_bytes, bound_req_path.read_bytes(), "绑定重入不得改写 cu-requirement.md 原字节")
+            self.assertEqual(run_cmd, d_re.get("next_public_command"))
+
+            # Execute returned --prepare-run --run-mode attended verbatim
+            run_tokens = shlex.split(run_cmd)
+            run_p = _ts(root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"), *run_tokens[3:])
+            self.assertEqual(0, run_p.returncode, run_p.stdout + run_p.stderr)
+            run_out = json.loads(run_p.stdout[run_p.stdout.index("{"):])
+            self.assertEqual("goal_run_prepared", run_out.get("type"), run_out)
+            run_id = run_out["run_id"]
+            manifest_json = json.loads((cu_dir / "goal-runs" / run_id / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(disp["cu_requirement"]["path"], manifest_json["requirement_source_files"][0])
+
+            # 3) After run birth (even before events / when run holds authority), status/next/dispatch point to attended --next cleanly (zero write in status)
+            c_st, st_after, raw_st = _cli(root, "status", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "goal-mode-entry --next", run_id), (c_st, st_after.get("stage"), st_after.get("next"), st_after.get("current_run_id")), raw_st)
+            self.assertIn("--run-mode attended --next", st_after.get("next_public_command", ""))
+            self.assertEqual(bound_bytes, bound_req_path.read_bytes())
+
+            # 4) Parent Feature initial_design run (even with 0 child CU runs) overrides CU dispatch
+            parent_run_id = "20261215-000001-parent"
+            parent_run_dir = root / "doc" / "features" / BLUEPRINT / "goal-runs" / parent_run_id
+            parent_run_dir.mkdir(parents=True, exist_ok=True)
+            parent_manifest = {
+                **{k: v for k, v in manifest_json.items() if k not in {
+                    "phase_chain", "chain_override", "execution_scope", "run_base_sha", "start_phase", "end_phase", "successor_of",
+                }},
+                "run_id": parent_run_id,
+                "feature": BLUEPRINT,
+                "report_dir": f"doc/features/{BLUEPRINT}/goal-runs/{parent_run_id}",
+                "adapter": manifest_json.get("adapter") or "codex",
+                "initial_design": {
+                    "completion_target": "feature",
+                    "requested_phases": ["spec", "plan"],
+                    "requested_results": ["plan.md"],
+                },
+            }
+            (parent_run_dir / "manifest.json").write_text(json.dumps(parent_manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+            (parent_run_dir / "events.jsonl").write_text(
+                json.dumps({"seq": 1, "ts": "2026-12-15T00:00:01Z", "type": "run_start", "feature": BLUEPRINT, "run_id": parent_run_id}, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            c_p_st, p_st, raw_p_st = _cli(root, "status", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "initial_design", parent_run_id), (c_p_st, p_st.get("stage"), p_st.get("scope_owner"), p_st.get("current_run_id")), raw_p_st)
+            self.assertIn(f"--feature {BLUEPRINT} --run-id {parent_run_id}", p_st.get("next_public_command", ""))
+            c_p_d, p_d, raw_p_d = _cli(root, "dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual((0, "initial_design", parent_run_id), (c_p_d, p_d.get("scope_owner"), p_d.get("run_id")), raw_p_d)
+            self.assertFalse(p_d.get("prepared"), p_d)
+
+    def test_ux_parity_negative_controls_and_independent_cu_ordering(self) -> None:
+        """UX 原型负面对照（外件旁图 / ux-reference 空集回退 / 末尾否定完整保留）及多 CU 中 A 受阻而 B 独立就绪优先推进。"""
+        with tempfile.TemporaryDirectory(prefix="s04-ux-order-") as td:
+            root = _private_project(Path(td))
+            bp_dir = root / "doc" / "features" / BLUEPRINT
+            cu_dir = bp_dir / "balance-refresh"
+
+            # 1) Empty UX CU with residual image inside <cu>/ux-reference/ -> native fallback picks it -> ux_gaps MUST reject!
+            ux_ref_dir = cu_dir / "ux-reference"
+            ux_ref_dir.mkdir(parents=True, exist_ok=True)
+            (ux_ref_dir / "residual-fallback.png").write_bytes(PNG_1X1)
+            bp_p = bp_dir / "blueprint" / "component-blueprint.yaml"
+            bp_d = yaml.safe_load(bp_p.read_text(encoding="utf-8"))
+            req_ext_dir = bp_dir / "ext-inputs"
+            req_ext_dir.mkdir(parents=True, exist_ok=True)
+            req_ext = req_ext_dir / "req.md"
+            req_ext.write_text("# 需求\n\n支持余额刷新。唯一限制：绝不向未授权第三方同步余额。\n", encoding="utf-8")
+            req_ext_rel = f"doc/features/{BLUEPRINT}/ext-inputs/req.md"
+            bp_d["discovery"]["inputs"]["knowledge_context"] = design_fixture.knowledge_context(root, ACCESS)
+            bp_p.write_text(yaml.safe_dump(bp_d, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            _sync_bp_and_cu(root, bp_p, cu_dir / "change-unit.yaml")
+
+            p_fallback = subprocess.run(
+                ["node", str(root / KT), "--project-root", str(root), "--feature", CU, "--prepare-cu-request", "--requirement-file", req_ext_rel, "--ux", ""],
+                cwd=str(root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(1, p_fallback.returncode, p_fallback.stdout + p_fallback.stderr)
+            doc_fb = json.loads(p_fallback.stdout)
+            self.assertTrue(any(g["kind"] == "extra_discovered_image" and "residual-fallback.png" in g["path"] for g in doc_fb["ux_gaps"]), doc_fb)
+
+            # Remove ux-reference residual, put sibling png next to external req_ext -> dispatch verify-explicit MUST reject extra sibling!
+            shutil.rmtree(ux_ref_dir)
+            (req_ext_dir / "unadopted-sibling.png").write_bytes(PNG_1X1)
+            c_sib, d_sib, raw_sib = _cli(
+                root, "dispatch", "--feature", CU,
+                "--requested-phases", "plan", "--requested-results", "plan.md",
+                "--requirement-file", req_ext_rel, "--ux", "",
+            )
+            self.assertEqual((1, True), (c_sib, d_sib.get("blocked")), raw_sib)
+            self.assertTrue(any(g["kind"] == "extra_discovered_image" and "unadopted-sibling.png" in g["path"] for g in d_sib.get("ux_gaps", [])), raw_sib)
+            self.assertIsNone(d_sib.get("next_public_command"))
+
+            # Clean sibling & add independent ready `independent-b` (`priority=2`) BEFORE registering Story cleanly:
+            # block A with missing bound requirement -> next picks B while keeping A gap; then set B `requires` on A -> next reports blocked!
+            (req_ext_dir / "unadopted-sibling.png").unlink()
+            cu_b_dir = bp_dir / "independent-b"
+            cu_b_dir.mkdir(parents=True, exist_ok=True)
+            cu_a_yaml = yaml.safe_load((cu_dir / "change-unit.yaml").read_text(encoding="utf-8"))
+            cu_b_yaml = copy.deepcopy(cu_a_yaml)
+            cu_b_yaml["change_unit_id"] = "independent-b"
+            cu_b_yaml["purpose"] = "独立就绪单元 B"
+            cu_b_yaml["priority"] = 2
+            cu_b_yaml["requires"] = []
+            (cu_b_dir / "change-unit.yaml").write_text(yaml.safe_dump(cu_b_yaml, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            self._register_real_story(root)
+            # Block A with a missing bound file candidate so A is blocked while independent B stays ready
+            ghost_req = bp_dir / "ghost-req.md"
+            ghost_req.write_text("# temp\n", encoding="utf-8")
+            self.assertEqual(0, _ts(
+                root, "scripts/goal-mode-entry.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
+                "--feature", CU, "--prepare-scope", "--completion-target", "request", "--requested-phases", "plan",
+                "--requested-results", "plan.md", "--requirement-file", f"doc/features/{BLUEPRINT}/ghost-req.md",
+            ).returncode)
+            ghost_req.unlink()
+            c_multi, n_multi, raw_multi = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "action", cu_id(BLUEPRINT, "independent-b")), (c_multi, n_multi.get("stage"), n_multi.get("outcome"), n_multi.get("current_cu")), raw_multi)
+            # Negative: when B truly depends on blocked A via `requires` (without bumping registered blueprint SHA), next reports blocked!
+            cu_b_dep = yaml.safe_load((cu_b_dir / "change-unit.yaml").read_text(encoding="utf-8"))
+            cu_b_dep["requires"] = [{"require_id": "req-b-on-a", "from_change_unit_id": "balance-refresh", "provide_id": cu_a_yaml["provides"][0]["provide_id"]}]
+            (cu_b_dir / "change-unit.yaml").write_text(yaml.safe_dump(cu_b_dep, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            wr2 = _ts(root, "scripts/check-component-blueprint.ts", "--project-root", str(root), "--blueprint", BLUEPRINT, "--write-review")
+            self.assertEqual(0, wr2.returncode, wr2.stdout + wr2.stderr)
+            self.assertEqual(0, _cli(root, "review", "--feature", BLUEPRINT, "--prepare", "--reader", "unavailable", "--reason", "offline cu requires sync")[0])
+            self.assertEqual(0, _cli(root, "publish", "--feature", BLUEPRINT, "--register")[0])
+            c_dep, n_dep, raw_dep = _cli(root, "next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "blocked"), (c_dep, n_dep.get("stage"), n_dep.get("outcome")), raw_dep)
+
 
 if __name__ == "__main__":
     unittest.main()

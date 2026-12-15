@@ -9,14 +9,14 @@
   模型在流程里问，宿主在那一关按 `interaction-script.yaml` 的立场答；第二段的新稿与回稿由模型自己取得。
 - 诉求不预塞：模型走到关卡时已在几十步之外，预塞测出来的是记忆衰减，与关卡交互无关。
 
-判据在 `../tests/test_multi_scenario_cases.py` 与 `../tests/test_harness.py`。
+判据在 `../tests/test_multi_scenario_cases.py`、`../tests/test_multi_case_cli.py` 与 `../tests/test_s07_observer_and_harness_chain.py`。
 
 ## 终点归驱动器观测
 
 - `run_case.py` 按 `end_at` 观测终点（`test/scripts/end_target.py`），**改终点只改这一行**，写法与回显字段见 TEST §4.1。
-- 业务立场按实际需求设定，观察位置只交外层使用。用相同原问变换观察停点，未停止的共同区间应得到同义业务答复。计划条目与 `OBSERVER-BRIEF.md` 不预设阶段、技术方案、送审选择或覆写偏好；`kind: system` 的 `update_inputs` 仅在产品实际已确认送审/归档回执时才可投递（纯 `local_material` 不受此限）。
-- 正常工程与真实专项请求分开。业务操作和外部写入需要真实依据。需要结束本段时由装置保全并收工。
-- 原生阶段直入的专项样本按其独立任务取证，不能将外层停止位置作为 `continuation_reply` 的工作指令。
+- 业务立场按实际需求设定，观察停点只交外层窗口（`end_at` / `stop --stop-kind observation_stop --early-end-ref <json>`）使用。用相同原问变换观察停点，未停止的共同区间应得到同义业务答复。计划条目与 `OBSERVER-BRIEF.md` 不预设阶段、技术方案、送审选择或覆写偏好；`kind: system` 的 `update_inputs` 仅在产品实际已确认真实交付或回执且本案获准时才可投递。
+- 正常工程与真实专项请求分开。业务操作和外部写入需要真实依据。正常收工须无剩余业务待办且阅读完整且无未完续行；未完结按原因使用外层 `observation_stop` / `user_early_stop` / `external_blocker` / `abort_update` 停点原件（严格 JSON `--early-end-ref`）保全并收工。
+- 原生阶段直入的专项样本按其独立任务取证，不能将外层观察停点作为业务续行工作指令。
 
 ## 材料分三处，按真实体验投放
 

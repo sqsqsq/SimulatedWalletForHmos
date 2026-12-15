@@ -1,7 +1,8 @@
 # plan 阶段 · 扩展要求（写之前读这一页）
 
 > **写前入口（三种进入方式；作者不自制卡）**：
-> 1. **经 Story 前台派发的 CU**：由 `story-cli dispatch --feature <FID> --phase plan [--story-feature <AR>]` 单点制备，按本次返回的短请求路径（`cu-requirement.md`，≤3000 B）与 `<cu>/context/cu-obligations-plan.md`（每块 ≤4096 B，含首块及全部续块）直接读取。按当前 owner 的 `requested_results` / `required_outputs` 分流：仅当获准含 `spec.md` 双稿且尚无同源 fresh Spec 闭合或原生复用时先走 Spec；合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`。已冻结直接读正式绑定（缺 `contracts.yaml`/`use-cases.yaml` 时从绑定设计跑 `prepare-blueprint-design.ts --phase plan` 而不重冻），未冻结先按返回的 `next_public_command` 走 `framework/harness/scripts/goal-mode-entry.ts --prepare-scope`。
+> 先取本阶段原生派发所指的请求、已采用输入和义务，跟完续块，再按当前身份交本阶段实物与验收。
+> 1. **经 Story 前台派发的 CU**：先核父运行与当前持有者，通过 `story-cli dispatch --feature <FID> --phase plan [--story-feature <AR>]` 取本次返回路径与 `<cu>/context/cu-obligations-plan.md`（及全部续块）。按当前 owner 的 `requested_results` / `required_outputs` 分流：仅当获准含 `spec.md` 双稿且尚无同源 fresh Spec 闭合或原生复用时先走 Spec；合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`。已冻结直接读正式绑定（缺 `contracts.yaml`/`use-cases.yaml` 时从绑定设计跑 `prepare-blueprint-design.ts --phase plan` 而不重冻）；未准备候选按 `next_public_command` 走 `goal-mode-entry.ts --prepare-scope`，完整开发由 `--prepare-run --run-mode attended` 出生冻结，独立无 run 请求用 `knowledge-task.mjs --freeze-scope`。
 > 2. **裸原生 CU（含合法无 Story 的 B7）**：直读本次原生绑定原件、当前 CU 原生验收与契约及设计来源；需动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations`（按实际「必读原件」读取，不改 usage 计时）。
 > 3. **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
 > Facts 1.1：`schema_version: "1.1"` 为字符串；互斥身份（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`）与 `established_by`（建基线或仅记本阶段 delta）直接读原生归属。

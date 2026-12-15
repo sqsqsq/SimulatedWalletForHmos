@@ -7,6 +7,7 @@
 | 目录 | 内容与状态 |
 |---|---|
 | [DevOps 能力与架构全景](DevOps能力与架构全景.md) | 需求入口、共同设计、Story、施工、渠道与验收的当前分工，及与 Maison 下一版的衔接条件 |
+| DevOps 目标态与演进 | [1.x 目标态](DevOps目标态与演进/1.x目标态.md) · [2.x 目标态](DevOps目标态与演进/2.x目标态.md) · [全量演进路线](DevOps目标态与演进/全量演进路线.md) |
 | [2026-10-15-Framework与Extension演进](2026-10-15-Framework与Extension演进/README.md) | 演进汇报稿、SVG 与 PNG，复制自 story-1.0 发布资料目录，保留原始快照 |
 | [Maison 共建讨论](2026-10-20-Maison共建讨论/README.md) | 查阅 [08 现行共建方案](2026-10-20-Maison共建讨论/08-Maison共建方案：谁做什么、东西怎么流转、怎么发版.md)及历史材料 |
 

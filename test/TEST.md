@@ -306,43 +306,56 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 
 ### 4.2 何时 `conclude`
 
-装置只报事实，收不收工由宿主判定。每次 poll 的 Case 条目里有 `closure`：
+装置只报两层分离的事实——**实际业务待办**与**观察覆盖位置**，收不收工由宿主判定。每次 `poll` 的 Case 条目里有 `closure`：
 
 | 字段 | 说的是 |
 |---|---|
-| `end_at` / `target_closed` | 本轮终点；按 §4.1 的判据到没到 |
+| `product_work_remaining` / `product_status` | **先算业务**：实际业务是否仍有待办（`has_remaining: true/false/null`，来自 Story `evaluateStatus.work_remaining` 或原生逐件/请求闭合），与 `end_at` 观察停点解耦；换 `end_at` 不改变产品待办、可行动作与续行资格 |
+| `end_at` / `target_closed` | **再算覆盖**：观察停点是否已到（按 §4.1 在同一份业务事实之上切片判 `reached` 与 `target_missing`）；`target_closed = true` 只说明观察停点已覆盖，**不代表产品已无待办** |
 | `target_missing` | 差什么：交付门的原话、蓝图准入与投影、缺施工单位或设计判定、执行范围没冻结、某施工单位某阶段的完成证据、质量结论、物证新鲜度或承接证据 |
 | `blueprint_id` / `units` | 需求关联的蓝图；逐施工单位的身份、设计判定与各负责阶段的结论（`closed` / `reused` / `not_applicable` / `not_in_scope` / `open`）及原生事实 |
-| `story_registered` | 需求成文登记过没有 |
+| `story_registered` / `reading` | 需求成文登记过没有；独立本地阅读资格与完整性（`complete` / `not_applicable` / `incomplete`） |
 | `beyond_target_evidence` | 诊断：终点之后的阶段目录里看得到文件（`<阶段>@<施工单位>`），不认完成 |
 
-| 看到 | 做什么 |
+| 实际状态 | 当前动作与结论 |
 |---|---|
-| `target_closed = true`（且未获 `--authorize-update`，或非 `after_initial: update`） | 自动 Case 装置自己停；交互 Case 在 `initial` 检查点固定快照且本段实际业务待办已结后，直接正常 `conclude`（含未授权续更的 `auto-topup`：`after_initial: update` 只描述可续能力，不暴露 `ready_for_update`） |
-| `target_closed = true` 且处于已获 `--authorize-update` 续更的 `initial` 检查点 | 先 `checkpoint --point initial`、只读初评、`promote-checkpoint` 后 `resume-update --authorize-update`（系统类 `update_inputs` 另须产品 `publish_state` 确认已送审/归档回执，未满足时整批不投并报告所缺回执；正常 `conclude` 会被拒绝；若用户明确放弃续更，必须带 `--early-end-ref`） |
-| `target_closed = false` | 实际欠件在已有授权内继续。禁止把 `target_closed == true` 本身视作“全部业务待办已完成”或把“没有需业务方决定的问题”视作停测；若按已获准观察窗口停测，须先在自然停轮固定同窗 `checkpoint`（匹配 `run_id` / `segment` / `turn` / 等待类型 / `closure` / 快照摘要，且无已排队回复/续跑/其他写入者），再由外层执行 `conclude --reason observation_stop --early-end-ref <原件>`（校验原件并记录引用，同时保留产品剩余待办）；真实提前结束或外部阻断走各自带 `--early-end-ref` 的分支，不得绕过 `observation_stop` 校验，且禁止用工程指令催促被测模型 |
-| 拿不准 | 再 poll 一轮 |
+| Story 本地已登记或 Plan 已签，产品仍有可做业务工作 | `target_closed` 只说明观察已到。在自然静止窗口按原条件固定 `checkpoint`（`target_closed` 仅作停测覆盖条件，不作为业务完结）。有同窗快照与排队操作保护；命中已获准观察停测条件时先保全并经 `observation_stop` 停测，禁止同窗先投中性催办或代答；否则继续本案合法任务 |
+| 已到观察位置，仍有真正业务待答 | 不要求业务方为停测作决定。若按获准停测，未答事项仍在；若继续，仅按本案既有立场回答原问。到达位置不能替代已授权的续更或补料覆盖 |
+| 没有实际业务待办（`product_work_remaining = false`）、阅读完整且无待续更授权 | 允许正常 `conclude`（含已核准送审/完整交付）。若观察停点覆盖本身缺失仍报 `target_missing`（不代签 Plan）；真实外部阻断走 `external_blocker` 有据早停 |
+| 产品状态、真实工作剩余或授权原件无法取得（`unknown`） | 报未知并点名缺的对象，不能正常签完，也不能因缺事实擅自扩大发问或授权 |
+
+`conclude` 仅支持严格 JSON 原件的 `--early-end-ref` 与固定四类 `--stop-kind`：
+
+- `observation_stop`：按已获准观察窗口停测（保留产品未完成待办），**必须**先在自然停轮固定同窗 `checkpoint`（`run_id` / `segment` / `turn` / `awaiting_kind` / 完整 `closure` 与摘要均须匹配，且入队与 worker 消费都必须携带非空一致的 `checkpoint_point`、`checkpoint_digest`、`review_manifest_sha256` 且无已排队回复/续跑/其他写入者）。
+- `user_early_stop`：用户明确要求提前结束本案。
+- `external_blocker`：真实外部环境/前置阻断且无法在当前运行继续。
+- `abort_update`：用户在已获准待续更状态下明确放弃后续更新。
+
+`--early-end-ref` JSON 规范（拒绝 YAML frontmatter、`kind`/`case`/`suite` 别名及散文猜测；原件必须位于被测工作区、`demo/` 与开发仓源码外，通常放在 `output/evidence/<题>/`）：
+
+- 公共必填字段：`stop_kind`、`suite_id`、`case_id`、`segment`、`message`（用户原始指令原文）、`timestamp`、`source`（来源定位）；存在活跃 `run_id` / `turn` 时核对一致。
+- `observation_stop` 额外必填：`end_at`（标准 `end_at` 对象）与布尔 `allow_beyond`；入队与 worker 消费时比较获准目标与实际窗口。若 `end_at` 落在编码前且 `allow_beyond: false`，不得仅凭目标目录没有编码文件证明未启动，必须从原生执行/调用事件证明编码从未在同一调用或后续轮次启动，否则拒绝 `observation_stop` 签名。
 
 ```powershell
-# 正常收工（要求终点已闭环、产品无剩余待办、证据完整且无待续初段保活）
+# 正常收工（要求产品无剩余业务待办、状态可知、阅读完整且无待续初段保活）
 python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-140000 `
-  --case <case-id> --run-id <run> --reason "终点已闭环，本轮结束"
+  --case <case-id> --run-id <run> --reason "实际待办已结且阅读完整，本轮正常收工"
 
-# 观察停测（须先在自然停轮固定同窗 checkpoint 并带可读授权原件；保留产品未完成待办）
+# 观察停测（须先在自然停轮固定同窗 checkpoint 并带严格 JSON 授权原件；保留产品未完成待办）
 python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-140000 `
-  --case <case-id> --run-id <run> --reason observation_stop --early-end-ref <授权原件路径>
+  --case <case-id> --run-id <run> --stop-kind observation_stop --early-end-ref <json原件路径> --reason observation_stop
 
-# 有据提前结束 / 外部阻断 / 放弃续更（各自原因与有效可读原件）
+# 有据提前结束 / 外部阻断 / 放弃续更（各自 stop_kind 与严格 JSON 原件）
 python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-140000 `
-  --case <case-id> --run-id <run> --early-end-ref <授权或阻断原件路径> --reason "<说明>"
+  --case <case-id> --run-id <run> --stop-kind <user_early_stop|external_blocker|abort_update> --early-end-ref <json原件路径> --reason "<说明>"
 ```
 
-`conclude` 在模型这一轮结束时生效：worker 在轮与轮之间再次复核 `run_id`、当前段与最新 `closure`，若普通收工入队后闭环失效则拒绝收工并保活；生效后退出续话循环，门禁照跑、产物齐全。
+`conclude` 在模型这一轮结束时生效：worker 在轮与轮之间再次复核 `run_id`、当前段、最新 `closure` 及检查点双端摘要；若普通收工或观察停测校验失效则立即拒绝并把 `last_conclude_rejected` 落盘；生效后退出续话循环，门禁照跑、产物齐全。
 
-非终态 `story_gate` 经 5 秒纯 Node 状态探针与完整原话确认为无真问且可继续时，同停轮窗口至多入队一次有界中性催办；连续两个无实质变化（按 `state.json` 语义态、阶段与产物摘要判，不计时间戳或日志增长）新停轮后，第 3 个无问无进展停轮派生 `case_action: stalled_no_question` 并停报维护者（保留三轮窗口与摘要）；模型在一轮里陷入循环、无法核真问/进展或长时间无产出（`events_idle_sec` / `stalled`）时，同样按故障向用户报告现象与依据，由用户决定处置（宿主不自行获得停测权限）：
+非终态 `story_gate` 经 5 秒纯 Node 状态探针与完整原话确认为无真问且产品仍有可做工作时，同一 `(run_id, segment, turn)` 窗口先去重（重复投送不累加计数也不重置计数），至多入队一次有界中性催办；跨轮仅认**同一责任对象**的有方向实质解阻/收件（如阻塞消除恢复 `ready`/`constructable`、同 CU 同义务从开项转为 `closed` 或有效 `reused`、新收审查结论、同一发布件首次读回、真实业务问题获答并已接收）才重置连续无进展计数（禁止用任意文件遍历、`ready -> blocked`、新增阻断、仅 `target_closed` 翻真、状态同义改写、阶段数变化或未收首答重置；两类变化并存时指认实际推进对象且不掩盖新增阻断）。连续两个无实质进展新停轮后，第 3 个无问无进展停轮派生 `case_action: stalled_no_question` 并停报维护者（保留三轮窗口与摘要）；模型在一轮里陷入循环、无法核真问/进展或长时间无产出（`events_idle_sec` / `stalled`）时，同样按故障向用户报告现象与依据，由用户决定处置（宿主不自行获得停测权限）：
 
 - 重启这一个 Case：`retry --suite-id <suite> --case <case-id> --reason "<用户同意的理由>"`，走 §2.1 的干净基线链路（attempt+1），其他 Case 不动；
-- 仅强停获准的单个 Case（不碰同批其他 Case 的 worker/session/游标，优先选可保全的 `conclude`，必要时才强停）：`stop --suite-id <suite> --case <case-id> --run-id <run> --early-end-ref <本案强停原件> [--force]`；`--run-id` 不匹配时拒绝且不杀进程；
+- 仅强停获准的单个 Case（不碰同批其他 Case 的 worker/session/游标，优先选可保全的 `conclude`，必要时才强停）：`stop --suite-id <suite> --case <case-id> --run-id <run> --stop-kind <stop_kind> --early-end-ref <严格JSON原件> [--force]`；`--run-id` 或原件不匹配时拒绝且不杀进程；
 - 停掉整个 suite（仅用户明确要求整套停时）：`stop --suite-id <suite> [--force]`，逐个强杀所有活动 Case 的进程树、不跑门禁，之后照常 finalize，终态记 `stopped`。
 
 诊断写进本轮评审意见。

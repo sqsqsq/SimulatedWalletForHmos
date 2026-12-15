@@ -40,6 +40,7 @@ class FigureViewCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name) / "work"
+        self.root.mkdir(parents=True, exist_ok=True)
         self.fr = self.root / "doc" / "features" / FEATURE
         (self.fr / "AR" / "story-src").mkdir(parents=True)
         self.story = self.fr / "AR" / "story.md"
@@ -233,3 +234,125 @@ class TheSourceOwnsTheMeaning(FigureViewCase):
         proc = self.view("mermaid")
         self.assertEqual(1, proc.returncode)
         self.assertIn(f"{fid}.mmd 不在", proc.stdout + proc.stderr)
+
+
+class SingleFigureReviewAndInvalidationParity(FigureViewCase):
+    """S03 L7 & L62：双正式图独立单图复核、改单 SVG 只失效该图、未点名现存 SVG 须补审、点名缺失 SVG 报明确缺件、它图独立替换不牵连完好图。"""
+
+    FLOW_SRC_2 = "flowchart LR\n  S[开始对账] --> E[完成对账]\n"
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name) / "work"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.fr = self.root / "doc" / "features" / FEATURE
+        (self.fr / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
+        (self.fr / "inbox" / "RR" / "prd.md").write_text("# 单图复核需求\n\n核验提交与对账两张图。\n", encoding="utf-8")
+        (self.fr / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        import design_fixture  # noqa: PLC0415
+        design_fixture.prepare_designed(
+            self.root, FEATURE,
+            access=DEV_EXT / "base" / "hooks" / "shared" / "framework-access.mjs",
+            build_script=BUILD, project_must_pass=False,
+        )
+        design_fixture.install_review_mechanism(self.root, DEV_EXT)
+        self.story = self.fr / "AR" / "story.md"
+        self.story.write_text(
+            STORY.replace("### 取消\n\n取消后退款。", "### 取消\n\n取消后退款。\n\n```mermaid\n" + self.FLOW_SRC_2 + "```\n"),
+            encoding="utf-8",
+        )
+
+    def _setup_two_figures(self) -> tuple[str, str]:
+        self.ok("prepare")
+        fid1 = self.fig_id(FLOW_SRC)
+        fid2 = self.fig_id(self.FLOW_SRC_2)
+        self.assertNotEqual(fid1, fid2)
+        return fid1, fid2
+
+    def _pass_story_review(self, enhance_figures: str = "none") -> dict:
+        import hashlib  # noqa: PLC0415
+        prep_proc = self.build("review", "--prepare", "--target", "story", "--reader", "task", "--new", "--json")
+        self.assertEqual(0, prep_proc.returncode, prep_proc.stdout + prep_proc.stderr)
+        prep = json.loads([ln for ln in prep_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        rep = self.root / prep["report"]
+        rep.parent.mkdir(parents=True, exist_ok=True)
+        rep.write_text(
+            f"content_key: {prep['contentKey']}\nconclusion: pass\nenhance_figures: {enhance_figures}\n\n"
+            "## 第一章首答\n\n首章已交代触发与终态。\n\n## 通篇复核\n\n十章逻辑闭合。\n",
+            encoding="utf-8",
+        )
+        inv = f"inv-sr-{prep['round_id']}-{hashlib.sha256(rep.read_bytes()).hexdigest()[:8]}"
+        rec_proc = self.build(
+            "review", "--receive", "--target", "story", "--task", prep["task"],
+            "--completion", json.dumps({"invocation": inv, "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep.name, "sha256": hashlib.sha256(rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "reader-story", "--json",
+        )
+        self.assertEqual(0, rec_proc.returncode, rec_proc.stdout + rec_proc.stderr)
+        return prep
+
+    def _check_review(self) -> dict:
+        chk = self.build("review", "--check", "--json")
+        self.assertEqual(0, chk.returncode, chk.stdout + chk.stderr)
+        return json.loads([ln for ln in chk.stdout.splitlines() if ln.strip().startswith("{")][-1])
+
+    def test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other(self) -> None:
+        fid1, fid2 = self._setup_two_figures()
+        self.put_svg(fid1, svg('<rect x="1" y="1" width="10" height="10"/>'))
+        self.put_svg(fid2, svg('<rect x="2" y="2" width="12" height="12"/>'))
+        self._pass_story_review(f"{fid1},{fid2}")
+        p_f1 = self.make_ready(fid1)
+        p_f2 = self.make_ready(fid2)
+        chk0 = self._check_review()
+        self.assertTrue(chk0["deliverable"], chk0)
+
+        # Swap fig1.svg ONLY -> fig1 invalidated, fig2 remains completely valid and reusable
+        self.put_svg(fid1, svg('<rect x="5" y="5" width="40" height="20"/>'))
+        chk1 = self._check_review()
+        self.assertFalse(chk1["deliverable"], chk1)
+        self.assertEqual([fid1], chk1["pending_figures"])
+        self.assertIn(fid2, chk1["visual_verification"])
+        self.assertNotIn(fid1, chk1["visual_verification"])
+        self.assertNotEqual(p_f1["contentKey"], chk1["figureAssets"][fid1]["single_key"])
+        self.assertEqual(p_f2["contentKey"], chk1["figureAssets"][fid2]["single_key"])
+
+        prep_f2 = self.build("review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--json")
+        self.assertEqual(0, prep_f2.returncode, prep_f2.stdout + prep_f2.stderr)
+        res_f2 = json.loads([ln for ln in prep_f2.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        self.assertTrue(res_f2["reused"], res_f2)
+
+        # Re-review fig1 -> deliverable again without touching fig2
+        self.make_ready(fid1)
+        self.assertTrue(self._check_review()["deliverable"])
+
+        # Independent replacement of fig2 -> preserves fig1 validity
+        self.put_svg(fid2, svg('<rect x="9" y="9" width="30" height="15"/>'))
+        chk2 = self._check_review()
+        self.assertFalse(chk2["deliverable"])
+        self.assertEqual([fid2], chk2["pending_figures"])
+        self.assertIn(fid1, chk2["visual_verification"])
+
+    def test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled(self) -> None:
+        fid1, fid2 = self._setup_two_figures()
+        # Case A: Story passes with enhance_figures: none, while author already created fid1.svg on disk -> un-nominated SVG still requires figure_review
+        self.put_svg(fid1, svg('<rect x="3" y="3" width="20" height="10"/>'))
+        self._pass_story_review("none")
+        chk_unnom = self._check_review()
+        self.assertFalse(chk_unnom["deliverable"], chk_unnom)
+        self.assertIn(fid1, chk_unnom["enhance_figures"])
+        self.assertEqual([fid1], chk_unnom["pending_figures"])
+        self.assertTrue(any(fid1 in m for m in chk_unnom.get("missing_artifacts", [])), chk_unnom)
+
+        # Fulfill fid1 review -> passes
+        self.make_ready(fid1)
+        self.assertTrue(self._check_review()["deliverable"])
+
+        # Case B: Story nominates fid2 in enhance_figures while fid2.svg does NOT exist on disk -> blocks with missing AR/figures/<fid2>.svg
+        self._pass_story_review(fid2)
+        chk_miss = self._check_review()
+        self.assertFalse(chk_miss["deliverable"], chk_miss)
+        self.assertIn(fid2, chk_miss["enhance_figures"])
+        self.assertIn(fid2, chk_miss["pending_figures"])
+        self.assertTrue(any(f"AR/figures/{fid2}.svg" in m for m in chk_miss.get("missing_artifacts", [])), chk_miss)

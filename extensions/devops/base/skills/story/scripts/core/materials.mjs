@@ -557,7 +557,7 @@ export function designSource(ctx) {
   else if (read.consumption?.status !== 'ok') problems.push(`蓝图 ${id} 没有采用本需求的来源：${(read.consumption?.issues ?? []).map(i => i.message).join('；')}`);
   else if (read.projection?.status !== 'valid') problems.push(`蓝图 ${id} 的评审投影 ${read.projection?.path} ${read.projection?.status}`);
   else {
-    Object.assign(out, { blueprint: read.blueprint, ref: read.blueprint_ref, projection: read.projection.path, canonical: read.canonical_path, admitted: read.admitted === true, storyGaps: read.story_gaps ?? [], nativeIssues: (read.issues ?? []).map(i => `${i.code ?? i.id ?? 'issue'}${i.path ? ` @${i.path}` : ''}：${i.message ?? ''}`), adopted: { ...read.source_index, own: read.source_index.requirements[0] ?? null, answers: answers.files } });
+    Object.assign(out, { blueprint: read.blueprint, ref: read.blueprint_ref, projection: read.projection.path, canonical: read.canonical_path, admitted: read.admitted === true, storyGaps: read.story_gaps ?? [], nativeIssues: (read.issues ?? []).map(i => `${i.code ?? i.id ?? 'issue'}${i.path ? ` @${i.path}` : ''}：${i.message ?? ''}`), adopted: { ...read.source_index, own: read.source_index.requirements.find(r => r?.requirement === id) ?? null, answers: answers.files } });
   }
   dsCache.set(ctx, out);
   return out;
@@ -597,121 +597,336 @@ export function basisDriftProblems(ctx) {
   return out;
 }
 
-/** Authoritative CU UX image discovery: per-source & version subset with real design actions, zero unused/caption guesses. */
-export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx) {
+/**
+ * Authoritative CU UX image discovery: resolves adopted subset per occurrence (`owner / version / path / ref / behavior`),
+ * returning `{ images, gaps }` with zero history-version scans, zero behavior merging that hides missing action basis,
+ * and zero `'CU 显式原型'` placeholder synthesis.
+ */
+export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx, opts = {}) {
   const { blueprintRefAddress } = n.module('scripts/utils/change-unit-model.ts');
   const { currentScopeItems, requirementTraceability } = n.module('scripts/utils/blueprint-requirement-traceability.ts');
   const addressed = new Set((unit?.design_refs ?? []).map(r => blueprintRefAddress(r)));
-  const tracedIds = new Set(requirementTraceability(bp).filter(t => (t.blueprint_refs ?? []).some(ref => addressed.has(ref))).map(t => t.item_id));
-  const cuRaw = new Set();
-  const behaviorsByRel = new Map();
+  const traces = requirementTraceability(bp);
+  const tracedIds = new Set(traces.filter(t => (t.blueprint_refs ?? []).some(ref => addressed.has(ref))).map(t => t.item_id));
+  const scopeItems = currentScopeItems(bp);
   const isImg = p => /\.(png|jpe?g|webp|gif)$/i.test(p);
-  const normRef = ref => String(ref ?? '').split('#')[0].replace(/\\/g, '/').trim();
-  const toRel = ref => {
-    const bare = normRef(ref);
-    if (!bare || path.isAbsolute(bare)) return '';
-    return relDisplay(root, path.resolve(root, bare));
+  const splitRef = (ref) => {
+    const s = String(ref ?? '').trim();
+    const idx = s.indexOf('#');
+    const pathPart = (idx >= 0 ? s.slice(0, idx) : s).replace(/\\/g, '/').trim();
+    const anchor = idx >= 0 ? s.slice(idx + 1).trim() : '';
+    return { raw: s, pathPart, anchor };
   };
-  const addRefBehavior = (ref, text) => {
-    const rel = toRel(ref);
-    const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
-    if (!rel || !isImg(rel) || !clean) return;
-    if (!behaviorsByRel.has(rel)) behaviorsByRel.set(rel, []);
-    const list = behaviorsByRel.get(rel);
-    if (!list.includes(clean)) list.push(clean);
+  const toRel = (pathPart) => {
+    const clean = String(pathPart ?? '').replace(/\\/g, '/').trim();
+    if (!clean || path.isAbsolute(clean)) return '';
+    return relDisplay(root, path.resolve(root, clean));
   };
-  const addRef = (ref, behavior = '') => {
-    const bare = normRef(ref);
-    if (!bare) return;
-    cuRaw.add(String(ref).trim());
-    cuRaw.add(bare);
-    addRefBehavior(bare, behavior);
+  const cleanText = v => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const actionFromNode = (t) => {
+    if (!t || typeof t !== 'object') return '';
+    const resps = Array.isArray(t.responsibilities) ? t.responsibilities.join('；') : t.responsibilities;
+    return cleanText(t.responsibility || resps || t.user_action || t.behavior || t.summary || t.description || '');
   };
-  for (const item of currentScopeItems(bp)) {
-    if (tracedIds.has(item.item_id) && item.source_ref) {
-      addRef(item.source_ref, item.summary || item.description || item.title || '');
+  const actionFromItem = (item) => cleanText(item?.user_action || item?.behavior || item?.summary || item?.description || '');
+  const exactFactAction = (rawRef, rel) => {
+    const targetSplit = splitRef(rawRef);
+    const hits = [];
+    for (const fct of bp?.discovery?.facts ?? []) {
+      const fRef = fct?.provenance?.source_ref;
+      if (!fRef) continue;
+      const fSplit = splitRef(fRef);
+      const fRel = toRel(fSplit.pathPart);
+      if (!fRel || fRel !== rel) continue;
+      if (targetSplit.anchor && fSplit.anchor !== targetSplit.anchor) continue;
+      const val = cleanText(typeof fct?.value === 'string' ? fct.value : (fct?.value?.summary || fct?.value?.rationale || fct?.summary || ''));
+      if (val && !hits.includes(val)) hits.push(val);
     }
-  }
-  addRef(unit?.provenance?.source_ref, unit?.purpose || unit?.summary || '');
-  addRef(unit?.source_ref, unit?.purpose || '');
-  for (const entry of selected ?? []) {
-    const t = entry?.target;
-    if (!t || typeof t !== 'object') continue;
-    const actionText = t.responsibility || t.user_action || t.behavior || t.summary || t.description || t.name || '';
-    addRef(t?.provenance?.source_ref, actionText);
-    addRef(t?.source_ref, actionText);
-  }
-  for (const fct of bp?.discovery?.facts ?? []) {
-    const fRef = fct?.provenance?.source_ref;
-    if (!fRef) continue;
-    const rel = toRel(fRef);
-    if (rel && isImg(rel)) addRefBehavior(rel, fct?.value || fct?.summary || '');
-  }
+    return hits.join('；');
+  };
 
-  const cuFilePaths = new Set();
-  for (const raw of [...cuRaw]) {
-    const rel = toRel(raw);
-    if (rel) cuFilePaths.add(rel);
-  }
-
-  const mat = readJsonOrNull(path.join(bpFeatureDir, 'AR', 'story-src', 'materials.json'));
-  const rawList = [], matKnown = new Set();
   const cuIdLabel = unit?.change_unit_id ?? unit?.id ?? 'CU';
-  const pushCandidate = (pathStr, ownerLabel, explicitBehavior = '') => {
-    const rel = relDisplay(root, path.isAbsolute(pathStr) ? pathStr : path.resolve(root, pathStr));
-    const list = [];
-    if (explicitBehavior && String(explicitBehavior).trim()) list.push(String(explicitBehavior).replace(/\s+/g, ' ').trim());
-    for (const b of behaviorsByRel.get(rel) ?? []) if (!list.includes(b)) list.push(b);
-    rawList.push({
-      path: pathStr,
-      owner: ownerLabel || cuIdLabel,
-      behavior: list.join('；') || '已引用原型但当前单元缺少界面动作依据，待回设计补齐',
+  const storyFeature = opts.storyFeature ? String(opts.storyFeature).trim() : null;
+  const bpRead = opts.bpRead ?? null;
+  const adopted = storyFeature
+    ? (opts.adopted ?? resolveAdoptedMaterials(root, storyFeature, { designRead: bpRead }))
+    : null;
+
+  const gaps = [];
+  const rawOccurrences = [];
+  const occSeen = new Set();
+  const pushOccurrence = (rawRef, objRef, behavior, extra = {}) => {
+    const { raw, pathPart, anchor } = splitRef(rawRef);
+    if (!raw || !pathPart) return;
+    const rel = toRel(pathPart);
+    if (!rel) return;
+    if (!isImg(rel)) return;
+    const abs = path.resolve(root, rel);
+    if (rel.startsWith('..') || path.relative(root, abs).startsWith('..')) {
+      throw new MaterialError(`UX 原型路径越出工程根：${raw}`);
+    }
+    const beh = cleanText(behavior);
+    const key = `${rel}#${anchor}::${objRef || ''}::${extra.explicit ? 'explicit' : 'bp'}`;
+    if (occSeen.has(key)) return;
+    occSeen.add(key);
+    rawOccurrences.push({
+      rawRef: raw,
+      path: rel,
+      anchor: anchor || null,
+      ref: objRef || raw,
+      behavior: beh,
+      ...extra,
     });
   };
-  if (mat?.items) {
-    for (const it of mat.items) {
-      if (it?.kind === 'answer') continue;
-      const versions = [...(it?.history ?? []), it];
-      for (const v of versions) {
-        const verTag = v?.version ?? it?.version;
-        const ownerTag = it?.id ? `${it.id}${verTag !== undefined ? `@v${verTag}` : ''}` : cuIdLabel;
-        const itSrc = String(v?.source?.path ?? '').replace(/\\/g, '/');
-        const itSrcRel = itSrc ? relDisplay(root, path.resolve(bpFeatureDir, ...itSrc.split('/'))) : '';
-        const itRootRel = itSrc ? relDisplay(root, path.resolve(root, ...itSrc.split('/'))) : '';
-        const single = (v?.assets ?? []).length === 1 && (v?.kind === 'UX' || it?.kind === 'UX' || isImg(itSrc));
-        const itemHit = Boolean(single && ((it?.id && cuRaw.has(String(it.id))) || (itSrc && cuRaw.has(itSrc)) || (itSrcRel && cuFilePaths.has(itSrcRel)) || (itRootRel && cuFilePaths.has(itRootRel))));
-        for (const a of v?.assets ?? []) {
-          const ap = String(a?.path ?? '').replace(/\\/g, '/');
-          if (!isImg(ap)) continue;
-          const assetRel = relDisplay(root, path.resolve(bpFeatureDir, ...ap.split('/')));
-          matKnown.add(assetRel);
-          if (itemHit || cuRaw.has(ap) || cuRaw.has(assetRel) || cuFilePaths.has(assetRel)) {
-            pushCandidate(assetRel, ownerTag);
-          }
-        }
+
+  // Build selected target action map by blueprintRefAddress so traced currentScopeItems can resolve real node actions.
+  const selectedList = Array.isArray(selected) ? selected : [];
+  const selectedByAddr = new Map();
+  const allViewNodes = [];
+  for (const vw of (Array.isArray(bp?.design_views) ? bp.design_views : Object.values(bp?.design_views ?? {}))) {
+    for (const nd of vw?.nodes ?? []) {
+      if (vw?.view_id && nd?.node_id) {
+        allViewNodes.push({ addr: `view:${vw.view_id}/node:${nd.node_id}`, target: nd });
       }
     }
   }
-  for (const rel of cuFilePaths) {
-    if (isImg(rel) && !matKnown.has(rel)) pushCandidate(rel, cuIdLabel);
+  for (const entry of selectedList) {
+    const t = entry?.target;
+    if (!t || typeof t !== 'object') continue;
+    const addr = entry?.ref ? blueprintRefAddress(entry.ref) : (t?.view_id && t?.node_id ? `view:${t.view_id}/node:${t.node_id}` : '');
+    if (addr) selectedByAddr.set(addr, t);
   }
-  if (Array.isArray(explicitUx)) {
-    for (const u of explicitUx) {
-      if (typeof u === 'string') pushCandidate(u, cuIdLabel, 'CU 显式原型');
-      else if (u?.path) pushCandidate(u.path, u.owner || cuIdLabel, u.behavior || 'CU 显式原型');
+  for (const { addr, target } of allViewNodes) {
+    if (addressed.has(addr) && !selectedByAddr.has(addr)) selectedByAddr.set(addr, target);
+  }
+
+  // 1) blueprintRefAddress -> requirementTraceability -> currentScopeItems
+  const traceByItem = new Map(traces.map(t => [t.item_id, t]));
+  const itemsBySourceRel = new Map();
+  for (const item of scopeItems) {
+    if (item?.source_ref) {
+      const r = toRel(splitRef(item.source_ref).pathPart);
+      if (r && isImg(r)) itemsBySourceRel.set(r, item);
+    }
+    if (!tracedIds.has(item.item_id) || !item.source_ref) continue;
+    const tr = traceByItem.get(item.item_id);
+    const matchingAddrs = (tr?.blueprint_refs ?? []).filter(ref => addressed.has(ref));
+    const itemBeh = actionFromItem(item);
+    const itemRel = toRel(splitRef(item.source_ref).pathPart);
+    if (!itemRel || !isImg(itemRel)) continue;
+    const matchedNodes = matchingAddrs.map(a => ({ addr: a, target: selectedByAddr.get(a) })).filter(x => x.target);
+    const nodeHasOwnSameImg = matchedNodes.some(x => {
+      const nRef = x.target?.provenance?.source_ref || x.target?.source_ref;
+      return nRef && toRel(splitRef(nRef).pathPart) === itemRel;
+    });
+    if (matchedNodes.length && !nodeHasOwnSameImg) {
+      for (const { addr, target } of matchedNodes) {
+        const nodeBeh = actionFromNode(target);
+        const beh = itemBeh || nodeBeh || exactFactAction(item.source_ref, itemRel);
+        pushOccurrence(item.source_ref, addr, beh, { item_id: item.item_id });
+      }
+    } else if (!nodeHasOwnSameImg) {
+      const beh = itemBeh || exactFactAction(item.source_ref, itemRel);
+      pushOccurrence(item.source_ref, matchingAddrs[0] || `item:${item.item_id}`, beh, { item_id: item.item_id });
     }
   }
-  const seen = new Set(), resolved = [];
-  for (const item of rawList) {
-    const norm = String(item?.path ?? '').replace(/\\/g, '/');
-    if (!norm || seen.has(norm)) continue;
-    const abs = path.isAbsolute(norm) ? norm : path.resolve(root, norm), rel = relDisplay(root, abs);
-    if (seen.has(rel)) continue;
-    if (rel.startsWith('..') || !fs.existsSync(abs) || !isImg(rel)) throw new MaterialError(`UX 原型路径无效或盘上缺失：${norm}`);
-    seen.add(norm); seen.add(rel);
-    resolved.push({ path: rel, owner: item.owner || cuIdLabel, behavior: item.behavior });
+
+  // 2) Selected design targets (node / component / flow inside this CU's design_refs)
+  for (const [addr, t] of selectedByAddr.entries()) {
+    const beh = actionFromNode(t);
+    for (const refCandidate of [t?.provenance?.source_ref, t?.source_ref]) {
+      if (!refCandidate) continue;
+      const cRel = toRel(splitRef(refCandidate).pathPart);
+      if (!cRel || !isImg(cRel)) continue;
+      const scopeMatch = itemsBySourceRel.get(cRel);
+      const finalBeh = beh || actionFromItem(scopeMatch) || exactFactAction(refCandidate, cRel);
+      pushOccurrence(refCandidate, addr, finalBeh, { item_id: scopeMatch?.item_id ?? null });
+    }
   }
-  return resolved;
+
+  // 3) CU's own direct provenance/source_ref (only if directly referencing an image)
+  for (const refCandidate of [unit?.provenance?.source_ref, unit?.source_ref]) {
+    if (!refCandidate) continue;
+    const cRel = toRel(splitRef(refCandidate).pathPart);
+    if (!cRel || !isImg(cRel)) continue;
+    const beh = cleanText(unit?.user_action || unit?.behavior || unit?.purpose || '') || exactFactAction(refCandidate, cRel);
+    pushOccurrence(refCandidate, `cu:${cuIdLabel}`, beh);
+  }
+
+  // Build authoritative origin lookup for Story vs non-Story
+  const adoptedProtoByPath = new Map();
+  const adoptedReqFileByPath = new Map();
+  if (storyFeature && adopted) {
+    if (adopted.manifest_error) {
+      gaps.push({
+        kind: 'manifest_error',
+        path: `${relDisplay(root, bpFeatureDir)}/AR/story-src/materials.json`,
+        owner: storyFeature,
+        version: null,
+        ref: 'materials.json',
+        reason: adopted.manifest_error,
+        return_to: 'story',
+      });
+    }
+    for (const g of adopted.adopted_gaps ?? []) {
+      gaps.push({
+        kind: g.kind || 'adopted_materials_gap',
+        path: '',
+        owner: storyFeature,
+        version: null,
+        ref: 'source_index.requirements',
+        reason: g.reason,
+        return_to: g.return_to || 'story',
+      });
+    }
+    for (const p of adopted.adoptedPrototypes ?? []) {
+      const pRel = toRel(p.path);
+      if (!pRel) continue;
+      if (!adoptedProtoByPath.has(pRel)) adoptedProtoByPath.set(pRel, []);
+      adoptedProtoByPath.get(pRel).push(p);
+    }
+    for (const f of adopted.adoptedFiles ?? []) {
+      if (f?.role !== 'image' || !f?.path) continue;
+      const fRel = toRel(f.path);
+      if (!fRel) continue;
+      if (!adoptedReqFileByPath.has(fRel)) adoptedReqFileByPath.set(fRel, []);
+      adoptedReqFileByPath.get(fRel).push(f);
+    }
+  }
+
+  const scopeItemByPath = new Map();
+  for (const item of scopeItems) {
+    if (!item?.source_ref) continue;
+    const sRel = toRel(splitRef(item.source_ref).pathPart);
+    if (sRel && isImg(sRel)) scopeItemByPath.set(sRel, item);
+  }
+
+  // 4) Explicit --ux selections: only select already-adopted/provenance-backed images with real action basis; never invent 'CU 显式原型'
+  if (Array.isArray(explicitUx)) {
+    for (const u of explicitUx) {
+      const uPathRaw = typeof u === 'string' ? u : u?.path;
+      const uOwner = typeof u === 'string' ? null : (u?.owner || null);
+      const uBehavior = typeof u === 'string' ? '' : cleanText(u?.behavior || '');
+      if (!uPathRaw || !String(uPathRaw).trim()) continue;
+      const { pathPart, anchor } = splitRef(uPathRaw);
+      const uRel = toRel(pathPart);
+      if (!uRel || uRel.startsWith('..') || !isImg(uRel)) {
+        throw new MaterialError(`UX 原型路径无效：${uPathRaw}`);
+      }
+      const alreadyMatched = rawOccurrences.some(o => o.path === uRel);
+      const adoptedHits = storyFeature ? (adoptedProtoByPath.get(uRel) ?? adoptedReqFileByPath.get(uRel) ?? []) : [];
+      const bpScopeHit = scopeItemByPath.get(uRel);
+      const adoptedOrigin = adoptedHits[0] ?? null;
+      const hasValidOrigin = storyFeature ? Boolean(adoptedOrigin) : Boolean(bpScopeHit || alreadyMatched);
+      if (!hasValidOrigin) {
+        gaps.push({
+          kind: 'unadopted_explicit_ux',
+          path: uRel,
+          owner: uOwner || storyFeature || cuIdLabel,
+          version: null,
+          ref: anchor ? `${uRel}#${anchor}` : uRel,
+          reason: `显式 --ux 指定的原型未在本单当前采用来源/设计溯源中：${uRel}`,
+          return_to: storyFeature ? 'story' : 'design',
+        });
+        continue;
+      }
+      const fallbackAction = uBehavior
+        || cleanText(adoptedOrigin?.caption)
+        || actionFromItem(bpScopeHit)
+        || exactFactAction(uPathRaw, uRel);
+      if (!alreadyMatched) {
+        pushOccurrence(uPathRaw, 'explicit_ux', fallbackAction, {
+          explicit: true,
+          ownerOverride: uOwner || adoptedOrigin?.owner || null,
+          versionOverride: adoptedOrigin?.version ?? null,
+        });
+      }
+    }
+  }
+
+  // 5) Validate every occurrence individually: origin/version adoption + disk existence + real action basis
+  const validByPath = new Map();
+  for (const occ of rawOccurrences) {
+    const abs = path.resolve(root, occ.path);
+    const adoptedList = storyFeature ? (adoptedProtoByPath.get(occ.path) ?? adoptedReqFileByPath.get(occ.path) ?? []) : [];
+    const adoptedHit = adoptedList[0] ?? null;
+    const ownerBase = occ.ownerOverride || adoptedHit?.owner || (occ.item_id ? `${cuIdLabel}:${occ.item_id}` : cuIdLabel);
+    const version = occ.versionOverride ?? adoptedHit?.version ?? null;
+    const ownerTag = version !== null && version !== undefined && !String(ownerBase).includes('@v')
+      ? `${ownerBase}@v${version}`
+      : ownerBase;
+
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      gaps.push({
+        kind: 'missing_on_disk',
+        path: occ.path,
+        owner: ownerBase,
+        version,
+        ref: occ.ref,
+        reason: `UX 原型原件在盘上缺失：${occ.path}`,
+        return_to: storyFeature ? 'story' : 'design',
+      });
+      continue;
+    }
+
+    if (storyFeature && !adoptedHit) {
+      gaps.push({
+        kind: 'unadopted_or_wrong_source',
+        path: occ.path,
+        owner: ownerBase,
+        version,
+        ref: occ.ref,
+        reason: `UX 原型 ${occ.path} 未列入父 Story ${storyFeature} 当前已采用 source_index.requirements[${storyFeature}]（禁止以库存新版、同字节或未采用出处替代）`,
+        return_to: 'story',
+      });
+      continue;
+    }
+
+    if (!occ.behavior) {
+      gaps.push({
+        kind: 'missing_action_basis',
+        path: occ.path,
+        owner: ownerBase,
+        version,
+        ref: occ.ref,
+        reason: `对象 ${occ.ref} 引用了原型 ${occ.path}，但缺少该对象自身对应的界面动作依据（不能由其他操作或同路径引用代填）`,
+        return_to: 'design',
+      });
+      continue;
+    }
+
+    if (!validByPath.has(occ.path)) {
+      validByPath.set(occ.path, {
+        path: occ.path,
+        owner: ownerTag,
+        version,
+        occurrences: [],
+        behaviors: [],
+      });
+    }
+    const bucket = validByPath.get(occ.path);
+    bucket.occurrences.push({
+      owner: ownerTag,
+      version,
+      path: occ.path,
+      ref: occ.ref,
+      ...(occ.anchor ? { anchor: occ.anchor } : {}),
+      behavior: occ.behavior,
+    });
+    if (!bucket.behaviors.includes(occ.behavior)) bucket.behaviors.push(occ.behavior);
+  }
+
+  const images = [...validByPath.values()]
+    .sort((a, b) => a.path.localeCompare(b.path))
+    .map(b => ({
+      path: b.path,
+      owner: b.owner,
+      version: b.version,
+      behavior: b.behaviors.join('；'),
+      occurrences: b.occurrences,
+    }));
+
+  return { images, gaps };
 }
 
 const relFromStory = rel => path.posix.relative('AR', String(rel ?? '').split(path.sep).join('/'));
@@ -868,13 +1083,42 @@ const draftReadables = (set, sid, ver, allowedKeys, adoptedPaths = null) => Obje
 export function resolveAdoptedMaterials(projectRoot, feature, { designRead = null, storyText = null } = {}) {
   const paths = resolveProjectPaths(projectRoot, feature);
   const manifest = readManifest({ srcDir: path.join(paths.featureRoot, 'AR', 'story-src'), featureRoot: paths.featureRoot });
-  const req = designRead?.source_index?.requirements?.find(r => r.requirement === feature)
-    ?? designRead?.source_index?.requirements?.[0]
-    ?? null;
+  const reqs = Array.isArray(designRead?.source_index?.requirements) ? designRead.source_index.requirements : null;
+  const req = reqs ? (reqs.find(r => r?.requirement === feature) ?? null) : null;
   const reqFiles = Array.isArray(req?.files) ? req.files : [];
   const conflictFiles = Array.isArray(req?.conflictFiles) ? req.conflictFiles : [];
-  if (!manifest || manifest === 'broken' || manifest.invalidSchema) {
-    return { adoptedMaterials: [], inventoryMaterials: [], adoptedPrototypes: [], availablePrototypes: [], adoptedFiles: reqFiles, conflictFiles, meetings: [], manifestDigest: null };
+  const adoptedGaps = [];
+  let manifestError = null;
+  if (manifest === 'broken' || manifest?.invalidSchema) {
+    manifestError = manifest === 'broken'
+      ? `${paths.featureRel}/AR/story-src/materials.json 解析失败（源损坏）`
+      : `${paths.featureRel}/AR/story-src/materials.json schema 无效（仅支持 schema 1）`;
+    adoptedGaps.push({ kind: 'manifest_error', feature, reason: manifestError, return_to: 'story' });
+    return {
+      adoptedMaterials: [], inventoryMaterials: [], adoptedPrototypes: [], availablePrototypes: [],
+      adoptedFiles: reqFiles, conflictFiles, meetings: [], manifestDigest: null,
+      manifest_error: manifestError, adopted_gaps: adoptedGaps,
+    };
+  }
+  if (!manifest) {
+    if (designRead && designRead.status && designRead.status !== 'ok') {
+      adoptedGaps.push({ kind: 'design_source_error', feature, reason: `蓝图来源读取异常：${designRead.status}`, return_to: 'design' });
+    }
+    return {
+      adoptedMaterials: [], inventoryMaterials: [], adoptedPrototypes: [], availablePrototypes: [],
+      adoptedFiles: reqFiles, conflictFiles, meetings: [], manifestDigest: null,
+      adopted_gaps: adoptedGaps,
+    };
+  }
+  if (designRead && designRead.status && designRead.status !== 'ok') {
+    adoptedGaps.push({ kind: 'design_source_error', feature, reason: `蓝图来源读取异常（${designRead.status}），无法核对 ${feature} 采用版本`, return_to: 'design' });
+  } else if (reqs && !req) {
+    adoptedGaps.push({
+      kind: 'missing_requirement_row',
+      feature,
+      reason: `source_index.requirements 中缺少 ${feature} 对应的正式采用行（保留原有材料索引，不以其他需求行冒替）`,
+      return_to: 'design',
+    });
   }
   const relPrefix = `${paths.featureRel}/`;
   const featRelOf = (rawPath) => {
@@ -888,7 +1132,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     const fRel = f?.path ? featRelOf(f.path) : '';
     if (f?.role === 'image') {
       if (fRel) blueprintImagePaths.add(fRel);
-      if (f.source_id && f.version !== undefined && f.version !== null && f.dir !== null) {
+      if (f.source_id && f.version !== undefined && f.version !== null) {
         adoptedUxKeys.add(`${f.source_id}@${f.version}`);
       }
       continue;
@@ -1118,6 +1362,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     conflictFiles,
     meetings,
     manifestDigest: manifest.digest ?? null,
+    adopted_gaps: adoptedGaps,
   };
 }
 

@@ -218,7 +218,9 @@ def pop_resume_request(out_dir: Path) -> dict | None:
 
 
 VALID_STOP_KINDS = ("observation_stop", "user_early_stop", "external_blocker", "abort_update")
-_YAML_FRONTMATTER_RE = re.compile(r"^---\r?\n(.*?)\r?\n---(?:\r?\n|$)", re.DOTALL)
+_EARLY_END_LEGACY_ALIASES = ("kind", "case", "suite")
+_POST_PLAN_PHASES = ("coding", "review", "ut", "testing")
+_CODING_CMD_RE = re.compile(r"(?:--phase(?:=|\s+)|phases[/\\])(coding|review|ut|testing)\b", re.IGNORECASE)
 
 
 def _discover_suite_id_from_out_dir(out_dir: Path | None, state: dict | None = None) -> str | None:
@@ -240,28 +242,33 @@ def _discover_suite_id_from_out_dir(out_dir: Path | None, state: dict | None = N
 
 
 def _parse_early_end_metadata(path: Path, raw: bytes) -> tuple[dict[str, Any] | None, str | None]:
-    """解析停止授权/阻断原件中的结构化作用域元数据（JSON / YAML / Markdown YAML frontmatter），绝不从自由散文猜测类别。"""
-    text = raw.decode("utf-8", errors="replace").lstrip("\ufeff")
-    suffix = path.suffix.lower()
-    doc: Any = None
+    """只解析严格 JSON 停止授权/阻断原件（.json），拒绝 YAML、Markdown frontmatter 与自由散文。"""
+    if path.suffix.lower() != ".json":
+        return None, f"--early-end-ref 原件必须是严格 JSON 文件（.json），拒绝非 JSON 文件（{path.name}）"
     try:
-        if suffix == ".json":
-            doc = json.loads(text)
-        else:
-            fm = _YAML_FRONTMATTER_RE.match(text)
-            if fm:
-                doc = yaml.safe_load(fm.group(1))
-            elif suffix in (".yaml", ".yml"):
-                doc = yaml.safe_load(text)
-            elif text.lstrip().startswith("{"):
-                doc = json.loads(text)
-            else:
-                return None, "--early-end-ref 缺少结构化作用域元数据（须为 JSON/YAML 或含 YAML frontmatter 的 Markdown）"
-    except (ValueError, yaml.YAMLError) as exc:
-        return None, f"--early-end-ref 结构化作用域元数据解析失败：{exc}"
+        text = raw.decode("utf-8", errors="strict").lstrip("\ufeff")
+    except UnicodeDecodeError as exc:
+        return None, f"--early-end-ref 原件 UTF-8 解码失败：{exc}"
+    try:
+        doc = json.loads(text)
+    except ValueError as exc:
+        return None, f"--early-end-ref 严格 JSON 解析失败：{exc}"
     if not isinstance(doc, dict):
-        return None, "--early-end-ref 结构化作用域元数据顶层必须是对象（dict）"
+        return None, "--early-end-ref JSON 顶层必须是对象（dict）"
     return doc, None
+
+
+def _end_at_rank(end_at: dict) -> tuple[int, int]:
+    kind = str(end_at.get("kind") or "")
+    if kind == "story":
+        return (0, 0 if end_at.get("delivery") == "local" else 1)
+    if kind == "blueprint":
+        return (1, 0)
+    if kind == "design_handoff":
+        return (2, 0)
+    if kind == "phase":
+        return (3, end_target.PHASES.index(str(end_at.get("phase"))))
+    raise ValueError(f"未知 end_at.kind：{kind!r}")
 
 
 def _validate_early_end_ref(
@@ -276,8 +283,11 @@ def _validate_early_end_ref(
     expected_turn: int | str | None = None,
     workspace: str | Path | None = None,
 ) -> tuple[dict | None, str | None]:
-    """核验提前收工/停测/外部阻断原件：相对路径按宿主目录（HOST_ROOT）解析、显式拒绝工作区内文件、
-    复核 sha256 及结构化作用域元数据（stop_kind/kind, suite/suite_id, case/case_id, segment）。"""
+    """核验提前收工/停测/外部阻断严格 JSON 原件：
+    - 相对路径按宿主目录（HOST_ROOT）解析、显式拒绝被测工作区/demo/开发仓源码内文件；
+    - 复核 sha256 及规范 JSON 字段（stop_kind / suite_id / case_id / segment / message / timestamp / source），
+      拒绝 kind/case/suite 别名；
+    - 校验 active run_id / turn 对齐；observation_stop 另核标准 end_at 与布尔 allow_beyond。"""
     text = (ref_path or "").strip()
     if not text:
         return None, "缺少 --early-end-ref 授权或外部阻断原件路径"
@@ -317,12 +327,17 @@ def _validate_early_end_ref(
 
     meta, meta_err = _parse_early_end_metadata(path, raw)
     if meta_err or meta is None:
-        return None, meta_err or "--early-end-ref 缺少结构化作用域元数据"
+        return None, meta_err or "--early-end-ref 缺少结构化 JSON 元数据"
 
-    meta_kind = str(meta.get("stop_kind") or meta.get("kind") or "").strip()
+    bad_aliases = [k for k in _EARLY_END_LEGACY_ALIASES if k in meta]
+    if bad_aliases:
+        return None, f"--early-end-ref 原件包含已废弃别名字段（{', '.join(bad_aliases)}），请改用 stop_kind / suite_id / case_id"
+
+    raw_kind = meta.get("stop_kind")
+    meta_kind = raw_kind.strip() if isinstance(raw_kind, str) else ""
     if meta_kind not in VALID_STOP_KINDS:
         return None, (
-            f"--early-end-ref 原件 stop_kind/kind 无效（读到 {meta_kind!r}，"
+            f"--early-end-ref 原件 stop_kind 无效（读到 {raw_kind!r}，"
             f"须为 {' / '.join(VALID_STOP_KINDS)}）"
         )
     if expected_stop_kind:
@@ -332,49 +347,104 @@ def _validate_early_end_ref(
         if meta_kind != clean_expected_kind:
             return None, f"--early-end-ref 原件类别（{meta_kind}）与请求停止类别（{clean_expected_kind}）不匹配"
 
-    meta_case = str(meta.get("case") or meta.get("case_id") or "").strip()
+    raw_case = meta.get("case_id")
+    meta_case = raw_case.strip() if isinstance(raw_case, str) else ""
     if not meta_case:
-        return None, "--early-end-ref 原件缺少 case/case_id 作用域字段"
+        return None, "--early-end-ref 原件缺少必填字段 case_id"
     if expected_case and meta_case != str(expected_case).strip():
-        return None, f"--early-end-ref 原件 case（{meta_case}）与当前 Case（{expected_case}）不匹配"
+        return None, f"--early-end-ref 原件 case_id（{meta_case}）与当前 Case（{expected_case}）不匹配"
 
-    meta_seg = str(meta.get("segment") or "").strip()
+    raw_seg = meta.get("segment")
+    meta_seg = raw_seg.strip() if isinstance(raw_seg, str) else ""
     if not meta_seg:
-        return None, "--early-end-ref 原件缺少 segment 作用域字段"
+        return None, "--early-end-ref 原件缺少必填字段 segment"
     if expected_segment and meta_seg != str(expected_segment).strip():
         return None, f"--early-end-ref 原件 segment（{meta_seg}）与当前段（{expected_segment}）不匹配"
 
-    meta_suite = str(meta.get("suite_id") or meta.get("suite") or "").strip()
+    raw_suite = meta.get("suite_id")
+    meta_suite = raw_suite.strip() if isinstance(raw_suite, str) else ""
+    if not meta_suite:
+        return None, "--early-end-ref 原件缺少必填字段 suite_id"
     if expected_suite is not None:
         clean_expected_suite = str(expected_suite).strip()
         if clean_expected_suite:
-            if not meta_suite:
-                return None, f"--early-end-ref 原件缺少 suite/suite_id（当前 suite={clean_expected_suite}）"
             if meta_suite != clean_expected_suite:
-                return None, f"--early-end-ref 原件 suite（{meta_suite}）与当前 suite（{clean_expected_suite}）不匹配"
-        elif meta_suite:
-            return None, f"--early-end-ref 原件绑定了 suite（{meta_suite}），但当前运行不属于该 suite"
+                return None, f"--early-end-ref 原件 suite_id（{meta_suite}）与当前 suite（{clean_expected_suite}）不匹配"
+        elif meta_suite != "standalone":
+            return None, f"--early-end-ref 原件绑定了 suite_id（{meta_suite}），但当前运行不属于该 suite（独立运行请使用 suite_id=\"standalone\"）"
 
-    meta_run = str(meta.get("run_id") or "").strip()
-    if meta_run and expected_run_id and meta_run != str(expected_run_id).strip():
-        return None, f"--early-end-ref 原件 run_id（{meta_run}）与当前 run（{expected_run_id}）不匹配"
+    raw_msg = meta.get("message")
+    meta_msg = raw_msg.strip() if isinstance(raw_msg, str) else ""
+    if not meta_msg:
+        return None, "--early-end-ref 原件缺少必填字段 message（用户原始指令原文）"
 
-    if meta.get("turn") is not None and expected_turn is not None:
+    raw_ts = meta.get("timestamp")
+    meta_ts = raw_ts.strip() if isinstance(raw_ts, str) else ""
+    if not meta_ts:
+        return None, "--early-end-ref 原件缺少必填字段 timestamp"
+
+    raw_source = meta.get("source")
+    source_ok = (isinstance(raw_source, str) and bool(raw_source.strip())) or (isinstance(raw_source, dict) and bool(raw_source))
+    if not source_ok:
+        return None, "--early-end-ref 原件缺少必填字段 source（来源定位）"
+
+    meta_run: str | None = None
+    if "run_id" in meta and meta["run_id"] is not None:
+        if not isinstance(meta["run_id"], str) or not meta["run_id"].strip():
+            return None, "--early-end-ref 原件 run_id 必须是非空字符串"
+        meta_run = meta["run_id"].strip()
+        if expected_run_id and meta_run != str(expected_run_id).strip():
+            return None, f"--early-end-ref 原件 run_id（{meta_run}）与当前 run（{expected_run_id}）不匹配"
+        if expected_run_id == "":
+            return None, f"--early-end-ref 原件绑定了 run_id（{meta_run}），但当前没有活跃 run_id"
+
+    meta_turn: int | None = None
+    if "turn" in meta and meta["turn"] is not None:
+        if isinstance(meta["turn"], bool):
+            return None, f"--early-end-ref 原件 turn 字段无效：{meta.get('turn')!r}"
         try:
-            if int(meta["turn"]) != int(expected_turn):
-                return None, f"--early-end-ref 原件 turn（{meta['turn']}）与当前回合（{expected_turn}）不匹配"
+            meta_turn = int(meta["turn"])
         except (TypeError, ValueError):
             return None, f"--early-end-ref 原件 turn 字段无效：{meta.get('turn')!r}"
+        if meta_turn < 1:
+            return None, f"--early-end-ref 原件 turn 须为正整数：{meta_turn}"
+        if expected_turn is not None and meta_turn != int(expected_turn):
+            return None, f"--early-end-ref 原件 turn（{meta_turn}）与当前回合（{expected_turn}）不匹配"
 
-    return {
+    obs_end_at: dict | None = None
+    allow_beyond: bool | None = None
+    if meta_kind == "observation_stop":
+        raw_end_at = meta.get("end_at")
+        if not isinstance(raw_end_at, dict):
+            return None, "--early-end-ref 的 observation_stop 原件必须声明标准 end_at 对象（{kind, phase?, delivery?}）"
+        try:
+            obs_end_at = end_target.parse_end_at(raw_end_at, where="--early-end-ref.end_at")
+        except end_target.EndAtError as exc:
+            return None, f"--early-end-ref 的 end_at 无效：{exc}"
+        if not isinstance(meta.get("allow_beyond"), bool):
+            return None, "--early-end-ref 的 observation_stop 原件必须声明布尔字段 allow_beyond"
+        allow_beyond = bool(meta["allow_beyond"])
+
+    out_meta: dict[str, Any] = {
         "path": str(path),
         "sha256": actual_sha,
         "size": len(raw),
         "stop_kind": meta_kind,
-        "suite_id": meta_suite or None,
-        "case": meta_case,
+        "suite_id": meta_suite,
+        "case_id": meta_case,
         "segment": meta_seg,
-    }, None
+        "message": meta_msg,
+        "timestamp": meta_ts,
+        "source": raw_source,
+    }
+    if meta_run:
+        out_meta["run_id"] = meta_run
+    if meta_turn is not None:
+        out_meta["turn"] = meta_turn
+    if obs_end_at is not None:
+        out_meta["end_at"] = obs_end_at
+        out_meta["allow_beyond"] = allow_beyond
+    return out_meta, None
 
 
 def collect_turn_prompt(turn_events: list[dict], *, cli_run_id: str | None = None,
@@ -649,14 +719,113 @@ def product_all_work_finished(facts: dict | None) -> tuple[bool, list[str]]:
     return not reasons, reasons
 
 
+def _verify_coding_not_started_evidence(
+    out_dir: Path, state: dict, facts: dict | None,
+) -> tuple[bool, str]:
+    """当 observation_stop 授权窗口落在 coding 之前且 allow_beyond=false 时，
+    必须以原生/运行时执行与调用时序事件正证 coding 从未启动（禁止仅凭目录无 coding 文件推定）。"""
+    ws_candidates: list[Path] = []
+    seen_ws: set[Path] = set()
+    for cand in (state.get("workspace"), REPO_ROOT):
+        if not cand:
+            continue
+        p = Path(str(cand))
+        try:
+            rp = p.resolve()
+        except OSError:
+            rp = p
+        if rp not in seen_ws:
+            seen_ws.add(rp)
+            ws_candidates.append(p)
+
+    native_ordering_events = 0
+    for ws_p in ws_candidates:
+        feat_root = ws_p / FEATURES_DIR
+        if not feat_root.is_dir():
+            continue
+        for ev_path in sorted(feat_root.glob("**/goal-runs/*/events.jsonl")):
+            try:
+                lines = ev_path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(ev, dict):
+                    continue
+                ev_type = str(ev.get("type") or "").strip()
+                ev_phase = str(ev.get("phase") or "").strip().lower()
+                if ev_phase in _POST_PLAN_PHASES and ev_type in (
+                    "harness_start", "agent_invoke_start", "phase_start", "phase_verdict", "phase_end",
+                    "tool_use", "command",
+                ):
+                    return False, f"原生执行事件 {ev_path.name} 已记录 {ev_phase} 启动/执行（{ev_type}），不能签停在编码前"
+                if ev_type in (
+                    "harness_start", "harness_end", "agent_invoke_start", "agent_invoke_end",
+                    "phase_start", "phase_verdict", "phase_end", "goal_run_created", "run_start", "run_end",
+                ):
+                    native_ordering_events += 1
+
+    runtime_paths: list[Path] = []
+    if (out_dir / "events.jsonl").is_file():
+        runtime_paths.append(out_dir / "events.jsonl")
+    rt_dir = out_dir / "cli-runtime"
+    if rt_dir.is_dir():
+        runtime_paths.extend(sorted(rt_dir.glob("*/events.jsonl")))
+
+    runtime_ordering_events = 0
+    for rpath in runtime_paths:
+        try:
+            lines = rpath.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            ev_kind = str(ev.get("type") or ev.get("event") or "").strip()
+            ev_phase = str(ev.get("phase") or "").strip().lower()
+            if ev_phase in _POST_PLAN_PHASES and ev_kind in (
+                "harness_start", "agent_invoke_start", "phase_start", "phase_verdict", "phase_end",
+                "tool_use", "command",
+            ):
+                return False, f"运行调用事件已记录 {ev_phase} 阶段启动/执行（{ev_kind}），不能签停在编码前"
+            if ev_kind in ("tool_use", "command", "harness_start", "agent_invoke_start"):
+                blob = " ".join(str(ev.get(k) or "") for k in ("command", "cmd", "args", "tool", "tool_name", "input"))
+                m = _CODING_CMD_RE.search(blob)
+                if m:
+                    return False, f"同一次或后续调用事件已触达 {m.group(1).lower()} 阶段调用，不能签停在编码前"
+            if ev_kind in (
+                "turn_start", "turn_end", "awaiting_reply", "awaiting_initial_checkpoint",
+                "result", "text", "tool_use", "tool_result", "command",
+                "harness_start", "harness_end", "agent_invoke_start", "agent_invoke_end",
+                "phase_start", "phase_verdict", "human_reply", "phase_done",
+            ):
+                runtime_ordering_events += 1
+
+    if native_ordering_events == 0 and runtime_ordering_events == 0:
+        return False, "缺少证明编码尚未启动的原生执行或调用时序证据（仅无编码文件不能作为编码未启动证明）"
+    return True, ""
+
+
 def _verify_observation_stop_window(
     out_dir: Path | None, state: dict, facts: dict | None, *,
     current_segment: str, current_turn: int | None, payload: dict | None = None,
+    early_ref: dict | None = None, require_payload_digest: bool = False,
 ) -> tuple[bool, str, dict[str, Any] | None]:
-    """核验 `conclude --reason observation_stop` 所需全部停测窗口条件：
+    """核验 `conclude --stop-kind observation_stop` 所需全部停测窗口条件：
     1) 自然静止等待态且无排队 reply / resume 或其他写入者；
-    2) 观察终点 `target_closed` 已闭环；
-    3) 已存在同窗固定且完整的 checkpoint（run_id、segment、turn、awaiting_kind、closure、digest 全一致）。
+    2) 观察终点 `target_closed` 已闭环，且授权窗口 `end_at`/`allow_beyond` 与实际窗口一致（含编码前时序证明）；
+    3) 已存在同窗固定且完整的 checkpoint（run_id、segment、turn、awaiting_kind、closure 全字段、digest 双端必含且一致）。
     """
     if out_dir is None:
         return False, "observation_stop 缺少运行目录，无法核验同窗检查点", None
@@ -679,6 +848,34 @@ def _verify_observation_stop_window(
         return False, "观察终点尚未到达（target_closed 为假），拒绝 observation_stop", None
     if current_turn is None or int(current_turn) < 1:
         return False, "当前回合身份缺失，拒绝 observation_stop", None
+
+    if isinstance(early_ref, dict):
+        auth_end_raw = early_ref.get("end_at")
+        allow_beyond = early_ref.get("allow_beyond")
+        if not isinstance(auth_end_raw, dict) or not isinstance(allow_beyond, bool):
+            return False, "observation_stop 授权原件缺少有效 end_at 或布尔 allow_beyond，拒绝核窗", None
+        try:
+            auth_end_at = end_target.parse_end_at(auth_end_raw, where="--early-end-ref.end_at")
+            actual_end_at = end_target.parse_end_at(facts.get("end_at"), where="facts.end_at")
+        except end_target.EndAtError as exc:
+            return False, f"observation_stop 比较获准窗口与实际窗口失败：{exc}", None
+        if not allow_beyond:
+            if _end_at_rank(actual_end_at) > _end_at_rank(auth_end_at):
+                return False, (
+                    f"实际运行终点（{end_target.label(actual_end_at)}）越过原件获准窗口（{end_target.label(auth_end_at)}）"
+                    "且 allow_beyond=false，拒绝 observation_stop"
+                ), None
+            beyond_ev = list(facts.get("beyond_target_evidence") or [])
+            if beyond_ev:
+                return False, (
+                    f"当前工作区已出现终点之后阶段产物（{', '.join(beyond_ev)}）且 allow_beyond=false，"
+                    "拒绝 observation_stop"
+                ), None
+            if _end_at_rank(auth_end_at) < (3, end_target.PHASES.index("coding")):
+                ok_not_started, ns_err = _verify_coding_not_started_evidence(out_dir, state, facts)
+                if not ok_not_started:
+                    return False, ns_err, None
+
     point = "update" if current_segment == "update" else "initial"
     cp_dir = out_dir / "checkpoints"
     if not _long(cp_dir / point).is_dir() or not _long(cp_dir / f"{point}.review" / "manifest.json").is_file():
@@ -713,17 +910,36 @@ def _verify_observation_stop_window(
         or cp_closure.get("end_at") != facts.get("end_at")
         or list(cp_closure.get("target_missing") or []) != list(facts.get("target_missing") or [])
         or cp_closure.get("blueprint_id") != facts.get("blueprint_id")
+        or cp_closure.get("product_work_remaining") != facts.get("product_work_remaining")
+        or cp_closure.get("product_status") != facts.get("product_status")
+        or cp_closure.get("reading") != facts.get("reading")
+        or list(cp_closure.get("units") or []) != list(facts.get("units") or [])
     ):
-        return False, "检查点 closure 与当前终点事实不一致，拒绝 observation_stop", None
+        return False, "检查点 closure（含待办/状态/阅读/单元）与当前终点事实不一致，拒绝 observation_stop", None
     live_digest = cp_check.get("tree_digest")
     live_rev_sha = cp_check.get("review_manifest_sha256")
     if not live_digest or cp_manifest.get("tree_digest") != live_digest:
         return False, "检查点正文树摘要不一致，拒绝 observation_stop", None
     if isinstance(payload, dict):
-        if payload.get("checkpoint_digest") and payload["checkpoint_digest"] != live_digest:
-            return False, "检查点摘要在收工等待期间发生变化，拒绝 observation_stop", None
-        if payload.get("review_manifest_sha256") and payload["review_manifest_sha256"] != live_rev_sha:
-            return False, "检查点评审包摘要在收工等待期间发生变化，拒绝 observation_stop", None
+        if require_payload_digest:
+            req_pt = str(payload.get("checkpoint_point") or "").strip()
+            req_dig = str(payload.get("checkpoint_digest") or "").strip()
+            req_rev = str(payload.get("review_manifest_sha256") or "").strip()
+            if not req_pt or not req_dig or not req_rev:
+                return False, "observation_stop 收工载荷缺少必填检查点标识或摘要（checkpoint_point / checkpoint_digest / review_manifest_sha256），拒绝消费", None
+            if req_pt != point:
+                return False, f"检查点 checkpoint_point（{req_pt}）与当前段（{point}）不一致，拒绝 observation_stop", None
+            if req_dig != live_digest:
+                return False, "检查点摘要在收工等待期间发生变化，拒绝 observation_stop", None
+            if req_rev != live_rev_sha:
+                return False, "检查点评审包摘要在收工等待期间发生变化，拒绝 observation_stop", None
+        else:
+            if payload.get("checkpoint_point") and str(payload["checkpoint_point"]).strip() != point:
+                return False, "检查点 checkpoint_point 与当前段不一致，拒绝 observation_stop", None
+            if payload.get("checkpoint_digest") and payload["checkpoint_digest"] != live_digest:
+                return False, "检查点摘要在收工等待期间发生变化，拒绝 observation_stop", None
+            if payload.get("review_manifest_sha256") and payload["review_manifest_sha256"] != live_rev_sha:
+                return False, "检查点评审包摘要在收工等待期间发生变化，拒绝 observation_stop", None
     return True, "", {
         "point": point,
         "checkpoint_digest": live_digest,
@@ -819,7 +1035,9 @@ def _conclude_allowed(state: dict, facts: dict | None, *, payload: dict | None =
         if err or verified is None:
             return False, f"observation_stop 授权原件复核失败（{err}），拒绝收工并保活会话", list((facts or {}).get("target_missing") or [])
         ok_obs, obs_err, obs_meta = _verify_observation_stop_window(
-            out_dir, state, facts, current_segment=actual_seg, current_turn=actual_turn, payload=payload,
+            out_dir, state, facts, current_segment=actual_seg, current_turn=actual_turn,
+            payload=payload, early_ref=verified,
+            require_payload_digest=(obs_meta_out is None and isinstance(payload, dict)),
         )
         if not ok_obs:
             return False, obs_err, list((facts or {}).get("target_missing") or [])
@@ -882,6 +1100,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                 "payload_segment": payload.get("segment"),
                 "payload_turn": payload.get("turn"),
             }
+            write_state(out_dir, state)
             return None
         ok, reason, missing = _conclude_allowed(
             state, live_facts, payload=payload,
@@ -898,6 +1117,7 @@ def pop_conclude_request(out_dir: Path, *, state: dict | None = None,
                 "payload_segment": payload.get("segment"),
                 "payload_turn": payload.get("turn"),
             }
+            write_state(out_dir, state)
             return None
         if isinstance(live_facts, dict):
             payload = {
@@ -1004,12 +1224,15 @@ def wait_for_human_reply(out_dir: Path, feed, runlog, state: dict, *,
             feed.emit("human_reply", turn=turn, text=observe.shorten(text, 300))
             runlog.event("人回话", text[:200])
             return text
+        before_rejected = state.get("last_conclude_rejected")
         if pop_conclude_request(
             out_dir, state=state, facts=state.get("closure"),
             closure_fn=closure_fn, current_turn=turn,
             current_segment=str(state.get("checkpoint_stage") or "initial"),
         ) is not None:
             return None
+        if state.get("last_conclude_rejected") != before_rejected:
+            write_state(out_dir, state)
         if recheck is not None and waited >= READING_RECHECK_SEC * (rechecked + 1):
             rechecked += 1
             facts = recheck()
@@ -1392,12 +1615,15 @@ def wait_for_resume(out_dir: Path, feed, runlog, state: dict, *, turn: int,
             runlog.event("续跑", request["text"][:200])
             feed.emit("resume_update", turn=turn, text=observe.shorten(request["text"], 300))
             return request
+        before_rejected = state.get("last_conclude_rejected")
         if pop_conclude_request(
             out_dir, state=state, facts=state.get("closure"),
             closure_fn=closure_fn, current_turn=turn,
             current_segment=str(state.get("checkpoint_stage") or "initial"),
         ) is not None:
             return None
+        if state.get("last_conclude_rejected") != before_rejected:
+            write_state(out_dir, state)
         time.sleep(1)
         waited += 1
         refresh_worker_lease(out_dir, state, event="awaiting_initial_checkpoint")
@@ -1423,12 +1649,15 @@ def wait_at_update_checkpoint(out_dir: Path, feed, runlog, state: dict, *,
     runlog.event("第二检查点", f"{why}；等宿主固定快照、后评，再 conclude")
     waited = 0
     while True:
+        before_rejected = state.get("last_conclude_rejected")
         concluded = pop_conclude_request(
             out_dir, state=state, facts=state.get("closure"),
             closure_fn=closure_fn, current_segment="update", current_turn=turn,
         )
         if concluded is not None:
             return concluded
+        if state.get("last_conclude_rejected") != before_rejected:
+            write_state(out_dir, state)
         time.sleep(1)
         waited += 1
         refresh_worker_lease(out_dir, state, event="awaiting_update_checkpoint")

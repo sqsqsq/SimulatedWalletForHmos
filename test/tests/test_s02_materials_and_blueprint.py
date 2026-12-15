@@ -338,8 +338,10 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("【当前有效】 `materials-2`", task1_txt)
         self.assertIn("【历史已替换】 `materials-1`", task1_txt)
         self.assertIn("设计采用图（local:ux-active.png@v1）", task1_txt)
-        self.assertIn("可查附图/参考图（local:ux-ref.png@v1）", task1_txt)
-        self.assertIn(ref_asset, task1_txt)
+        self.assertNotIn("可查附图/参考图", task1_txt)
+        self.assertNotIn("local:ux-ref.png", task1_txt)
+        self.assertNotIn(ref_asset, task1_txt)
+        self.assertNotIn("local:ux-unused.png", task1_txt)
         self.assertTrue(active_src in task1_txt or active_asset in task1_txt, task1_txt)
         self.assertIn("doc-refresh.md", task1_txt)
         self.assertFalse((feat / "AR" / "story-src" / "meeting-notes.json").exists())
@@ -768,10 +770,18 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         corr_path.write_text('{"draft": "not yet imported"}', encoding="utf-8")
         c_p2, p2 = _run_cli(self.root, "review", "--feature", sys_id, "--prepare", "--reader", "task")
         self.assertEqual((0, True, p1["task"]), (c_p2, p2.get("reused"), p2.get("task")), p2)
-        # Adopting a new basis updates the reader task identity while preserving blind locator format
+        # Adopting a new basis while p1 is pending: plain prepare refuses silent overwrite; explicit --target story --new withdrawal opens p3 preserving blind locator format
         corr_path.write_text(json.dumps([{"line": target_idx, "original": raw_lines[target_idx - 1], "corrected": raw_lines[target_idx - 1].replace("修订", "复核"), "basis": "参会纪要第2版复核"}], ensure_ascii=False), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", sys_id, "--meeting-corrections", "--meeting", "a/weekly.docx")[0])
-        c_p3, p3 = _run_cli(self.root, "review", "--feature", sys_id, "--prepare", "--reader", "task")
+        c_blk, blk = _run_cli(self.root, "review", "--feature", sys_id, "--prepare", "--reader", "task")
+        self.assertEqual(1, c_blk, blk)
+        self.assertIn(p1["task"], str(blk))
+        c_p3, p3 = _run_cli(
+            self.root, "review", "--feature", sys_id, "--target", "story", "--prepare", "--new",
+            "--task", p1["task"],
+            "--completion", json.dumps({"invocation": "inv-r4-meeting-withdraw", "state": "cancelled"}),
+            "--reason", "meeting corrections updated reading basis",
+        )
         self.assertEqual((0, False), (c_p3, p3.get("reused")), p3)
         self.assertNotEqual(p1["textKey"], p3["textKey"])
         t3_txt = (self.root / p3["task"]).read_text(encoding="utf-8")
@@ -1469,6 +1479,116 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("decisions_and_gaps.decisions", author_txt)
         self.assertIn("pending_question", author_txt)
         self.assertIn("不用于 S3 蓝图质询或原件冲突", author_txt)
+
+    def test_s02_collect_reader_sources_strict_matching_traceability_and_gaps(self) -> None:
+        """S02：strict blueprintId 匹配无 [0] 兜底、坏 materials.json 显式报缺口、discovery.requirement_traceability 引图入单且不扫未采用图、错/未写候选零落盘且只读 status 不变。"""
+        fid = "LOCAL-S02-STRICT"
+        feat = self.root / "doc" / "features" / fid
+        inbox = feat / "inbox"
+        (inbox / "RR").mkdir(parents=True, exist_ok=True)
+        (inbox / "RR" / "prd.md").write_text("# 严格匹配需求\n\n核对图与来源索引。\n", encoding="utf-8")
+        (inbox / "ux-trace.png").write_bytes(PNG_1X1 + b"\n<!-- trace -->")
+        (inbox / "ux-unadopted.png").write_bytes(PNG_1X1 + b"\n<!-- unadopted -->")
+        (inbox / ".classify.json").write_text('{"RR/prd.md":"RR","ux-trace.png":"UX","ux-unadopted.png":"UX"}', encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        mat_path = feat / "AR" / "story-src" / "materials.json"
+        mat_doc = json.loads(mat_path.read_text(encoding="utf-8"))
+        trace_it = next(it for it in mat_doc["items"] if it.get("id") == "local:ux-trace.png")
+        unadopted_it = next(it for it in mat_doc["items"] if it.get("id") == "local:ux-unadopted.png")
+        trace_src = trace_it["source"]["path"]
+        trace_asset = trace_it["assets"][0]["path"]
+        unadopted_asset = unadopted_it["assets"][0]["path"]
+
+        _, q1 = _run_cli(self.root, "next", "--feature", fid)
+        ans = feat / "AR" / "story-src" / "ans.json"
+        ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
+
+        canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
+        bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
+        # Image cited ONLY via discovery.requirement_traceability (not current_scope_items)
+        bp["discovery"]["requirement_traceability"][0]["source_ref"] = f"doc/features/{fid}/{trace_src}"
+        cand = feat / "blueprint" / "cand-trace.yaml"
+        cand.write_text(_dump_yaml(bp), encoding="utf-8")
+
+        # Negative 2: invalid candidate fails with zero write and read-only status unchanged (tested before opening pending round)
+        st_before = (feat / "AR" / "story-src" / "state.json").read_bytes()
+        c_st_before, st_ro_before = _run_cli(self.root, "status", "--feature", fid)
+        bad_cand = feat / "blueprint" / "cand-bad.yaml"
+        bad_cand.write_text(":::\n  [unclosed", encoding="utf-8")
+        c_bad, bad_out = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(bad_cand), "--provider", "off-bad")
+        self.assertEqual(1, c_bad, bad_out)
+        self.assertEqual(st_before, (feat / "AR" / "story-src" / "state.json").read_bytes())
+        c_st_after, st_ro_after = _run_cli(self.root, "status", "--feature", fid)
+        self.assertEqual((c_st_before, st_ro_before.get("stage"), st_ro_before.get("next")),
+                         (c_st_after, st_ro_after.get("stage"), st_ro_after.get("next")))
+
+        c_p1, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand), "--provider", "off-strict-1")
+        self.assertEqual(0, c_p1, p1)
+        t1 = (self.root / p1["task"]).read_text(encoding="utf-8")
+        self.assertIn("设计采用图", t1)
+        self.assertIn(trace_asset, t1)
+        self.assertNotIn("local:ux-unadopted.png", t1)
+        self.assertNotIn(unadopted_asset, t1)
+        self.assertNotIn("可查附图/参考图", t1)
+
+        # Negative 1: swapped adopted version (item points to v99 while inventory only has v1) -> not adopted as v1 & does not leak unadopted
+        cand_swap = feat / "blueprint" / "cand-swap.yaml"
+        bp_swap = copy.deepcopy(bp)
+        bp_swap["discovery"]["requirement_traceability"][0]["source_ref"] = f"doc/features/{fid}/{unadopted_it['source']['path']}@v99"
+        cand_swap.write_text(_dump_yaml(bp_swap), encoding="utf-8")
+        c_p2, p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--new", "--task", p1["task"],
+                            "--completion", json.dumps({"invocation": "inv-s02-wd-1", "state": "cancelled"}),
+                            "--reason", "switch to swap check", "--candidate", str(cand_swap), "--provider", "off-strict-2")
+        self.assertEqual(0, c_p2, p2)
+        t2 = (self.root / p2["task"]).read_text(encoding="utf-8")
+        self.assertNotIn(trace_asset, t2)
+        self.assertNotIn(unadopted_asset, t2)
+
+        # Negative 3: corrupt materials.json surfaces explicit 【来源缺口】 while preserving candidate sources
+        orig_mat_bytes = mat_path.read_bytes()
+        try:
+            mat_path.write_text("{corrupt-json", encoding="utf-8")
+            c_p3, p3 = _run_cli(
+                self.root, "review", "--feature", fid, "--prepare", "--new",
+                "--task", p2["task"],
+                "--completion", json.dumps({"invocation": "inv-s02-wd-2", "state": "cancelled"}),
+                "--reason", "test corrupt materials gap", "--candidate", str(cand), "--provider", "off-strict-3",
+            )
+            self.assertEqual(0, c_p3, p3)
+            t3 = (self.root / p3["task"]).read_text(encoding="utf-8")
+            self.assertIn("【来源缺口】", t3)
+            self.assertTrue("materials.json" in t3 or "材料索引" in t3, t3)
+            self.assertIn("request-main", t3)
+            self.assertIn(trace_asset, t3)
+        finally:
+            mat_path.write_bytes(orig_mat_bytes)
+
+        # Strict resolveAdoptedMaterials: missing own feature row (even with another feature present) & corrupt materials.json
+        # must report adopted_gaps and retain inventoryMaterials instead of falling back to requirements[0] or pretending empty materials
+        mat_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs").resolve().as_uri()
+        probe = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "import * as fs from 'node:fs'; import * as path from 'node:path';"
+             "const [root, fid, matUri] = process.argv.slice(1);"
+             "const { resolveAdoptedMaterials } = await import(matUri);"
+             "const multiRead = { status: 'ok', source_index: { requirements: [{ requirement: 'OTHER-FEATURE', files: [{ source_id: 'local:prd.md', version: 1, role: 'text' }] }], sources: [] } };"
+             "const missingOwn = resolveAdoptedMaterials(root, fid, { designRead: multiRead });"
+             "const matFile = path.join(root, 'doc', 'features', fid, 'AR', 'story-src', 'materials.json');"
+             "const orig = fs.readFileSync(matFile);"
+             "fs.writeFileSync(matFile, '{broken', 'utf8');"
+             "let broken = null; try { broken = resolveAdoptedMaterials(root, fid, { designRead: multiRead }); } finally { fs.writeFileSync(matFile, orig); }"
+             "console.log(JSON.stringify({ missingOwn, broken }));",
+             self.root.as_posix(), fid, mat_uri],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        res_doc = json.loads(probe.stdout.strip().splitlines()[-1])
+        mo = res_doc["missingOwn"]
+        self.assertEqual([], mo["adoptedMaterials"])
+        self.assertTrue(mo["inventoryMaterials"], "缺失本单行时仍须保留原盘库存")
+        self.assertTrue(any(g["kind"] == "missing_requirement_row" for g in mo.get("adopted_gaps", [])), mo)
+        self.assertEqual("manifest_error", res_doc["broken"].get("adopted_gaps", [{}])[0].get("kind"), res_doc["broken"])
 
 
 if __name__ == "__main__":

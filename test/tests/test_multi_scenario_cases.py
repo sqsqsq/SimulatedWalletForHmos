@@ -910,6 +910,170 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertTrue(old["isolation_boundary"]["contaminated"])
                 self.assertTrue(old["isolation_boundary"].get("host_confirmed_contaminated"))
 
+    def test_s01_parent_clear_pending_does_not_mask_child_contamination_through_measure_poll_cp_finalize(self) -> None:
+        """S01 §2.3/§3：父会话一条 resolve-isolation clear_pending 绝不掩盖之后或并存的子会话隔离污染，
+        串联 measure_run -> poll -> checkpoint -> finalize 完整一致。"""
+        import io  # noqa: PLC0415
+        import os  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        import measure_run  # noqa: PLC0415
+        import run_case as rc  # noqa: PLC0415
+        import run_multi_case as rmc  # noqa: PLC0415
+        from test_run_measurement import _dsh_call, _dsh_result, _public_events, _session  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s01-pchild-") as td:
+            root = Path(td)
+            out_root = root / "suites"
+            sdir = out_root / "s-pchild"
+            ws = root / "ws" / "auto-topup"
+            outside_file = root / "external-secret.md"
+            outside_file.write_text("SECRET", encoding="utf-8")
+            ws.mkdir(parents=True)
+            (ws / "doc/features/AR90006/AR").mkdir(parents=True)
+            rdir = sdir / "cases" / "auto-topup" / "run-1"
+            rdir.mkdir(parents=True)
+
+            parent_sid = "parent-sess-01"
+            child_sid = "child-sess-02"
+            # 父会话先有 1 条截断外部读取 (pending_host_check)
+            parent_events = _public_events("dsh", [("run-1", [
+                _dsh_call("pc-1", "read", file_path=str(root / "tmp-parent.txt")),
+                {**_dsh_result("pc-1", "truncated"), "truncated": True},
+            ])])
+            for e in parent_events:
+                e["session_id"] = parent_sid
+            events_path = rdir / "events.jsonl"
+            events_path.write_text("\n".join(json.dumps(e) for e in parent_events) + "\n", encoding="utf-8")
+            _session(rdir / "native-sessions" / parent_sid / "session.v4.jsonl.zstd", parent_sid, [], cwd=str(ws))
+            # 先写只含父会话的测量事实并登记 clear_pending
+            initial_iso = measure_run.measure(events_path, run_dir=rdir)["isolation_boundary"]
+            self.assertEqual(1, len(initial_iso["pending_host_check"]), initial_iso)
+
+            rec_state = {
+                "case": "auto-topup", "feature": "AR90006", "run_id": "run-1",
+                "workspace": str(ws), "target": str(ws), "out_dir": str(rdir),
+                "status": rmc.WAITING_STATUS, "awaiting_turn": 2, "awaiting_kind": "initial_checkpoint",
+                "checkpoint_stage": "initial", "cli_session_id": parent_sid,
+                "closure": {
+                    "target_closed": True, "target_missing": [],
+                    "product_status": {"state": "known", "unknown": False},
+                    "product_work_remaining": {"has_remaining": False, "reasons": []},
+                    "reading": {"state": "complete", "items": []},
+                },
+            }
+            (rdir / "state.json").write_text(json.dumps(rec_state), encoding="utf-8")
+            (sdir / "suite.json").write_text(json.dumps({
+                "suite_id": "s-pchild", "bundle_root": str(sdir), "jobs": 1, "scheduler": {},
+                "case_states": {
+                    "auto-topup": {
+                        **rec_state,
+                        "isolation": initial_iso,
+                    }
+                },
+                "events": [],
+            }), encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {
+                    rc.run_layout.RUN_BUNDLE_ENV: str(sdir),
+                    rc.run_layout.BUNDLE_ALLOWED_ROOT_ENV: str(out_root)}), \
+                    mock.patch.object(rmc, "OUT_ROOT", out_root), \
+                    mock.patch.object(rmc, "SUITES_ROOT", out_root), \
+                    mock.patch.object(rc, "OUT_ROOT", sdir), \
+                    mock.patch("sys.stdout", new_callable=io.StringIO):
+                rc.run_layout.publish_latest(rmc.OUT_ROOT, "auto-topup", "run-1", rmc.WAITING_STATUS)
+                # 1) 宿主对父会话 pc-1 登记 clear_pending
+                self.assertEqual(0, rmc.command_resolve_isolation(
+                    "s-pchild", "auto-topup", "clear_pending", "父会话临时路径已核清",
+                ))
+                # 2) 之后子会话发生 confirmed_access (pwsh Get-Content 读取仓外文件) ->
+                #    parent clear_pending 绝不掩盖子会话隔离污染！
+                _session(
+                    rdir / "native-sessions" / parent_sid / "session.v4.jsonl.zstd",
+                    parent_sid,
+                    [
+                        {"type": "subagent/catalog", "time": 50, "data": {"childId": child_sid, "label": "helper"}},
+                        {"type": "tool/call", "time": 100, "data": {
+                            "callId": "d-child", "name": "subagent",
+                            "arguments": json.dumps({"name": "helper", "description": "child", "prompt": "check"})}},
+                        {"type": "tool/result", "time": 110, "data": {
+                            "message": {"toolCallId": "d-child", "content": [{"type": "text", "text": "started helper"}]}}},
+                    ],
+                    cwd=str(ws),
+                )
+                _session(
+                    rdir / "native-sessions" / parent_sid / "children" / child_sid / "session.v4.jsonl.zstd",
+                    child_sid,
+                    [
+                        {"type": "tool/call", "time": 200, "data": {
+                            "callId": "cc-1", "name": "pwsh",
+                            "arguments": json.dumps({"command": f"Get-Content '{outside_file}'"})}},
+                        {"type": "tool/result", "time": 210, "data": {
+                            "message": {"toolCallId": "cc-1", "isError": False, "content": [{"type": "text", "text": "SECRET"}]}}},
+                    ],
+                    cwd=str(ws),
+                    parent_session=parent_sid,
+                )
+                measured = measure_run.measure(events_path, run_dir=rdir)
+                iso = measured["isolation_boundary"]
+                self.assertTrue(iso["contaminated"], iso)
+                self.assertFalse(measured["formal_scoring_allowed"])
+                self.assertTrue(any(f.get("role") in ("child", "subagent") and f.get("access") == "confirmed_access"
+                                    for f in iso["confirmed_findings"]), iso)
+                # 3) poll 读取并派生 preserve_contaminated；checkpoint 阻塞（不洁不可入参）
+                def _with_iso(rec):
+                    rec["isolation"] = iso
+                    return rec
+
+                with mock.patch.object(rmc, "refresh_record", side_effect=_with_iso):
+                    self.assertEqual(0, rmc.command_poll("s-pchild", 0, 4000))
+                    suite_after_poll = rmc.load_suite("s-pchild")[1]
+                    self.assertIn("preserve_contaminated", rmc.derive_case_action(suite_after_poll["case_states"]["auto-topup"]))
+                    self.assertEqual(1, rmc.command_checkpoint("s-pchild", "auto-topup", "initial"))
+                # 4) 终态后经 command_finalize 核对：子会话隔离污染阻断源码回流且保留 contaminated 证据
+                demo_dir = root / "demo"
+                (demo_dir / "02-Feature").mkdir(parents=True)
+                (demo_dir / "02-Feature" / "App.ets").write_text("export const a = 1;\n", encoding="utf-8")
+                (ws / "02-Feature").mkdir(parents=True)
+                (ws / "02-Feature" / "App.ets").write_text("export const a = 2;\n", encoding="utf-8")
+                baseline_p = sdir / "cases" / "auto-topup" / "workspace-baseline.json"
+                rmc.write_json(baseline_p, rmc.snapshot_workspace_sources(demo_dir))
+                auth_src = root / "src-auth.yaml"
+                auth_src.write_text(yaml.safe_dump({
+                    "suite_id": "s-pchild", "case": "auto-topup", "run_id": "run-1",
+                    "allowed_paths": ["02-Feature/App.ets"],
+                }, allow_unicode=True), encoding="utf-8")
+
+                feat_dest = root / "features"
+                feat_dest.mkdir(parents=True)
+                rec_fin = {**rec_state, "status": "finished"}
+                (rdir / "state.json").write_text(json.dumps(rec_fin), encoding="utf-8")
+                _p, suite_fin = rmc.load_suite("s-pchild")
+                suite_fin["workspace_retention"] = {"status": "retained"}
+                suite_fin["output_retention"] = {"status": "retained"}
+                suite_fin["case_states"]["auto-topup"].update(
+                    status="finished", end_at="phase:coding", effective_end_at="phase:coding",
+                    workspace_baseline=str(baseline_p), isolation=iso,
+                )
+                rmc.save_suite(sdir / "suite.json", suite_fin)
+
+                def _refresh_fin(r):
+                    r["status"] = "finished"
+                    r["isolation"] = iso
+                    return r
+
+                with mock.patch.object(rmc, "DEMO_ROOT", demo_dir), \
+                        mock.patch.object(rmc, "FEATURES_ROOT", feat_dest), \
+                        mock.patch.object(rmc, "refresh_record", side_effect=_refresh_fin):
+                    self.assertEqual(0, rmc.command_finalize(
+                        "s-pchild", True, False, source_promotion_refs=[str(auth_src)],
+                    ))
+                suite_after_fin = rmc.load_suite("s-pchild")[1]
+                fin_res = suite_after_fin["finalization"]["results"][0]
+                self.assertEqual("blocked_contaminated", fin_res["source_promotion"]["status"], fin_res)
+                self.assertTrue(suite_after_fin["case_states"]["auto-topup"]["isolation"]["contaminated"])
+                self.assertEqual("export const a = 1;\n", (demo_dir / "02-Feature" / "App.ets").read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

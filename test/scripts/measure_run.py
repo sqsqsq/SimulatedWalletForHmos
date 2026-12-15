@@ -3890,8 +3890,11 @@ def _startup_gap(run_dir: Path, first_model_ts) -> dict:
         started_aware, source = _resolve_legacy_naive_started_at(run_dir, state, parsed)
         if started_aware is None:
             return {"startup_gap_sec": None, "startup_gap_source": "unavailable"}
+    gap_sec = round((first_model_ts.astimezone(timezone.utc) - started_aware.astimezone(timezone.utc)).total_seconds(), 1)
+    if gap_sec < 0:
+        return {"startup_gap_sec": None, "startup_gap_source": "inverted_clock"}
     return {
-        "startup_gap_sec": round((first_model_ts.astimezone(timezone.utc) - started_aware.astimezone(timezone.utc)).total_seconds(), 1),
+        "startup_gap_sec": gap_sec,
         "startup_gap_source": source,
     }
 

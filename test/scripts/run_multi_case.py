@@ -3242,186 +3242,280 @@ def _canonical_artifact_digest(fp: Path, *, strip_prose_noise: bool = False) -> 
     return hashlib.sha256(compact.encode("utf-8")).hexdigest()
 
 
-def _collect_substantive_artifacts(record: dict[str, Any]) -> dict[str, Any]:
-    """收集工作区内当前 feature 及活跃 CU 的实质业务产物与正式回执摘要。"""
-    ws_text = str(record.get("workspace") or "").strip()
-    feat = str(record.get("feature") or "").strip()
-    if not ws_text or not feat:
-        return {}
-    ws = Path(ws_text)
-    fr = ws / "doc" / "features" / feat
-    artifacts: dict[str, Any] = {}
-    core_rels = (
-        "AR/story-src/state.json",
-        "AR/story-src/publish.json",
-        "AR/story-src/fetched.json",
-        "AR/story-src/materials.json",
-        "AR/story.md",
-        "AR/review.md",
-        "blueprint/component-blueprint.yaml",
-    )
-    for rel in core_rels:
-        fp = fr / rel
-        artifacts[rel] = _canonical_artifact_digest(fp, strip_prose_noise=True)
-    if fr.is_dir():
-        for svg in sorted(fr.glob("AR/figures/*.svg"), key=lambda p: p.as_posix()):
-            if svg.is_file():
-                rel = svg.relative_to(fr).as_posix()
-                artifacts[rel] = _canonical_artifact_digest(svg, strip_prose_noise=True)
-        for dir_rel in ("AR/review", "AR/story-src/reviews", "change-units"):
-            dpath = fr / dir_rel
-            if dpath.is_dir():
-                for fp in sorted(dpath.rglob("*"), key=lambda p: p.as_posix()):
-                    if fp.is_file():
-                        rel = fp.relative_to(fr).as_posix()
-                        artifacts[rel] = _canonical_artifact_digest(fp, strip_prose_noise=True)
-        for q_path in sorted(fr.glob("blueprint/questioning*"), key=lambda p: p.as_posix()):
-            if q_path.is_file():
-                rel = q_path.relative_to(fr).as_posix()
-                artifacts[rel] = _canonical_artifact_digest(q_path, strip_prose_noise=True)
-            elif q_path.is_dir():
-                for fp in sorted(q_path.rglob("*"), key=lambda p: p.as_posix()):
-                    if fp.is_file():
-                        rel = fp.relative_to(fr).as_posix()
-                        artifacts[rel] = _canonical_artifact_digest(fp, strip_prose_noise=True)
-    closure = record.get("closure") or {}
-    for unit in closure.get("units") or []:
-        if not isinstance(unit, dict):
-            continue
-        cu_id = str(unit.get("change_unit_id") or unit.get("feature_id") or "").strip()
-        cu_rel = str(unit.get("feature_path") or "").strip()
-        if not cu_rel:
-            continue
-        cu_dir = ws / cu_rel
-        if cu_dir.is_dir():
-            for fp in sorted(cu_dir.rglob("*"), key=lambda p: p.as_posix()):
-                if fp.is_file():
-                    sub = fp.relative_to(cu_dir).as_posix()
-                    artifacts[f"cu/{cu_id or cu_rel}/{sub}"] = _canonical_artifact_digest(fp, strip_prose_noise=True)
-    return artifacts
-
-
 def _substantive_progress_snapshot(record: dict[str, Any]) -> dict[str, Any]:
-    """提取不含自由文本/报错措辞的实质业务进展快照（供进展比对与停轮重置核验）。"""
+    """提取不含自由文本/报错措辞、不含目录全扫的结构化责任对象快照（供有向进展比对与停轮去重）。"""
     closure = record.get("closure") or {}
     reading = closure.get("reading") or {}
     pwr = closure.get("product_work_remaining") or {}
     ps = closure.get("publish_state")
     ps_snap = (
-        {"state": ps.get("state"), "applicable": ps.get("applicable"), "status": ps.get("status")}
+        {
+            "state": ps.get("state"),
+            "applicable": ps.get("applicable"),
+            "status": str(ps.get("status") or "").strip().lower() or None,
+            "archive_id": ps.get("archive_id"),
+            "submitted": ps.get("submitted"),
+            "archived": ps.get("archived"),
+            "published": ps.get("published"),
+            "readback_sha256": ps.get("readback_sha256") or ps.get("registered_story_sha256"),
+        }
         if isinstance(ps, dict)
         else None
     )
+    probe = record.get("story_cli_status") if isinstance(record.get("story_cli_status"), dict) else {}
+    probe_outcome = str(probe.get("outcome") or "").strip().lower() or None
+    out_dir_text = str(record.get("out_dir") or "").strip()
+    pending_reply_exists = bool(out_dir_text and (Path(out_dir_text) / "reply.json").is_file())
+    unit_phases = []
+    for u in (closure.get("units") or []):
+        if not isinstance(u, dict):
+            continue
+        uid = str(u.get("change_unit_id") or u.get("feature_id") or "").strip()
+        phases_out = {}
+        for p in sorted((u.get("phases") or {}).keys()):
+            ph_row = (u.get("phases") or {}).get(p) or {}
+            native_ph = ph_row.get("native") if isinstance(ph_row.get("native"), dict) else {}
+            verifier = native_ph.get("verifier") if isinstance(native_ph.get("verifier"), dict) else {}
+            comp = native_ph.get("completion") if isinstance(native_ph.get("completion"), dict) else {}
+            reused_valid = (
+                ph_row.get("state") == "reused"
+                and not (ph_row.get("missing") or [])
+                and not (native_ph.get("unsatisfied") or [])
+                and not (native_ph.get("issues") or [])
+                and (
+                    native_ph.get("proof_kind") != "evidence"
+                    or (bool(comp.get("summary")) and bool(comp.get("closure")) and comp.get("verdict") == "PASS")
+                )
+            )
+            phases_out[p] = {
+                "state": ph_row.get("state"),
+                "reused_valid": reused_valid,
+                "review_ok": bool(verifier.get("ok")) or (comp.get("verdict") == "PASS" and bool(comp.get("closure"))),
+                "review_verdict": verifier.get("verdict") or comp.get("verdict"),
+                "review_subject_id": verifier.get("subject_id"),
+            }
+        unit_phases.append({
+            "id": uid,
+            "design": str(u.get("design") or "").strip() or None,
+            "phases": phases_out,
+        })
+    ans_qs = [
+        {
+            "id": str(it.get("id") or ""),
+            "basis": str(it.get("basis") or ""),
+            "segment": str(it.get("segment") or ""),
+        }
+        for it in (record.get("answered_questions") or [])
+        if isinstance(it, dict)
+    ]
+    reviews_raw = record.get("review_conclusions") if isinstance(record.get("review_conclusions"), list) else []
+    reviews = [
+        {
+            "id": str(r.get("id") or r.get("subject_id") or r.get("phase") or ""),
+            "received": bool(r.get("received", True)),
+            "verdict": r.get("verdict"),
+        }
+        for r in reviews_raw
+        if isinstance(r, dict)
+    ]
     return {
-        "current_phase": record.get("current_phase"),
-        "highest_phase_reached": record.get("highest_phase_reached"),
-        "target_closed": closure.get("target_closed"),
         "closure_unknown": bool(closure.get("unknown")),
+        "probe_outcome": probe_outcome,
         "reading_state": reading.get("state"),
         "reading_items": [
-            [it.get("id"), it.get("state")]
+            [str(it.get("id") or ""), it.get("state")]
             for it in (reading.get("items") or [])
             if isinstance(it, dict)
         ],
         "has_remaining": pwr.get("has_remaining") if isinstance(pwr, dict) else None,
         "publish_state": ps_snap,
-        "unit_phases": [
-            {
-                "id": u.get("change_unit_id"),
-                "design": u.get("design"),
-                "phases": {
-                    p: (u.get("phases") or {}).get(p, {}).get("state")
-                    for p in sorted((u.get("phases") or {}).keys())
-                },
-            }
-            for u in (closure.get("units") or [])
-            if isinstance(u, dict)
-        ],
+        "unit_phases": unit_phases,
         "pending_host_check_count": _pending_host_check_count(record),
-        "answered_questions_count": len(record.get("answered_questions") or []),
+        "answered_questions": ans_qs,
+        "answered_questions_count": len(ans_qs),
         "answered_steps": sorted(str(x) for x in (record.get("answered_steps") or [])),
-        "artifacts": _collect_substantive_artifacts(record),
+        "pending_reply_exists": pending_reply_exists,
+        "human_wait_events": record.get("human_wait_events"),
+        "last_reply_status": record.get("last_reply_status"),
+        "review_conclusions": reviews,
     }
 
 
 def _business_progress_digest(record: dict[str, Any]) -> str:
-    """对实质业务状态、阶段、障碍、产物与回执算稳定摘要；排除 target_missing/problems/reasons/error 等自由措辞。"""
+    """对实质业务状态、阶段与责任对象快照算稳定摘要；排除 target_missing/problems/reasons/error 等自由措辞。"""
     payload = _substantive_progress_snapshot(record)
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:24]
 
 
-def _has_verified_substantive_progress(prev_snap: dict[str, Any] | None, cur_snap: dict[str, Any]) -> bool:
-    """仅在可核验实质进展发生时返回 True；纯措辞/报错改写或进入 unknown 绝不重置停轮计数。"""
+def _publish_readback_confirmed(ps: dict[str, Any] | None) -> bool:
+    if not isinstance(ps, dict):
+        return False
+    if ps.get("state") in (None, "unknown", "mismatch"):
+        return False
+    status = str(ps.get("status") or "").strip().lower()
+    return (
+        status in ("submitted", "archived", "published", "confirmed")
+        or bool(ps.get("readback_sha256"))
+        or ps.get("archived") is True
+        or ps.get("submitted") is True
+        or ps.get("published") is True
+    )
+
+
+def _analyze_directional_progress(prev_snap: dict[str, Any] | None, cur_snap: dict[str, Any]) -> dict[str, Any]:
+    """仅识别同一责任对象的有方向解阻/闭合/首次读回/已收审查与已收回答；
+    绝不因 ready->blocked、新增阻断、未收首答、仅 target_closed 翻真、状态同义改写、阶段数变化或任意文件变动重置。
+    两类变化并存时同时返回 progressed_objects 与 coexisting_blockers，不掩盖新增阻断。"""
     if not isinstance(prev_snap, dict):
-        return False
-    if cur_snap.get("closure_unknown") and not prev_snap.get("closure_unknown"):
-        return False
-    if cur_snap.get("has_remaining") is None and prev_snap.get("has_remaining") is not None:
-        return False
-    if cur_snap.get("reading_state") == "unknown" and prev_snap.get("reading_state") not in (None, "unknown"):
-        return False
+        return {"progressed": False, "progressed_objects": [], "coexisting_blockers": []}
 
-    # 1) 障碍消除或产品剩余收口
-    if prev_snap.get("target_closed") is False and cur_snap.get("target_closed") is True:
-        return True
-    if prev_snap.get("has_remaining") is True and cur_snap.get("has_remaining") is False:
-        return True
-    if int(cur_snap.get("pending_host_check_count") or 0) < int(prev_snap.get("pending_host_check_count") or 0):
-        return True
-    if int(cur_snap.get("answered_questions_count") or 0) > int(prev_snap.get("answered_questions_count") or 0):
-        return True
-    if len(cur_snap.get("answered_steps") or []) > len(prev_snap.get("answered_steps") or []):
-        return True
+    blockers: list[str] = []
+    if int(cur_snap.get("pending_host_check_count") or 0) > int(prev_snap.get("pending_host_check_count") or 0):
+        blockers.append("isolation:pending_host_check_added")
+    prev_out = str(prev_snap.get("probe_outcome") or "").strip().lower() or None
+    cur_out = str(cur_snap.get("probe_outcome") or "").strip().lower() or None
+    if cur_out == "blocked" and prev_out != "blocked":
+        blockers.append(f"probe:{prev_out or 'unknown'}_to_blocked")
 
-    # 2) 阅读态 / 阅读条目推进
-    prev_rs = prev_snap.get("reading_state")
-    cur_rs = cur_snap.get("reading_state")
-    if cur_rs in ("complete", "not_applicable") and prev_rs not in ("complete", "not_applicable"):
-        return True
-    prev_ritems = {str(k): v for k, v in (prev_snap.get("reading_items") or [])}
-    for k, v in (cur_snap.get("reading_items") or []):
-        if v not in (None, "pending", "missing", "unknown") and prev_ritems.get(str(k)) != v:
-            return True
-
-    # 3) 阶段或 publish_state 推进
-    for pkey in ("current_phase", "highest_phase_reached"):
-        p_val, c_val = prev_snap.get(pkey), cur_snap.get(pkey)
-        if c_val and p_val and phase_rank(str(c_val)) > phase_rank(str(p_val)):
-            return True
-        if c_val and not p_val and c_val in ALL_PHASES:
-            return True
-    prev_ps = prev_snap.get("publish_state") or {}
-    cur_ps = cur_snap.get("publish_state") or {}
-    if cur_ps != prev_ps and cur_ps.get("state") not in (None, "unknown"):
-        return True
-
-    # 4) CU 设计/阶段推进
     prev_units = {str(u.get("id")): u for u in (prev_snap.get("unit_phases") or []) if isinstance(u, dict)}
     for u in (cur_snap.get("unit_phases") or []):
         if not isinstance(u, dict):
             continue
-        uid = str(u.get("id"))
+        uid = str(u.get("id") or "")
+        pu = prev_units.get(uid)
+        c_design = str(u.get("design") or "").strip().lower() or None
+        if pu is None:
+            if c_design in ("unconstructable", "blocked", "not_ready"):
+                blockers.append(f"unit:{uid}:design:{c_design}")
+        else:
+            p_design = str(pu.get("design") or "").strip().lower() or None
+            if p_design in ("constructable", "ready") and c_design in ("unconstructable", "blocked", "not_ready"):
+                blockers.append(f"unit:{uid}:design:{p_design}_to_{c_design}")
+            p_phases = pu.get("phases") or {}
+            for ph, c_info in (u.get("phases") or {}).items():
+                if isinstance(c_info, dict):
+                    c_st = c_info.get("state")
+                else:
+                    c_st = c_info
+                p_raw = p_phases.get(ph)
+                p_st = p_raw.get("state") if isinstance(p_raw, dict) else p_raw
+                if p_st in ("closed", "reused") and c_st == "open":
+                    blockers.append(f"unit:{uid}:{ph}:regression_open")
+
+    if cur_snap.get("closure_unknown") and not prev_snap.get("closure_unknown"):
+        blockers.append("closure:entered_unknown")
+        return {"progressed": False, "progressed_objects": [], "coexisting_blockers": blockers}
+    if cur_snap.get("has_remaining") is None and prev_snap.get("has_remaining") is not None:
+        blockers.append("product_work_remaining:entered_unknown")
+        return {"progressed": False, "progressed_objects": [], "coexisting_blockers": blockers}
+    if cur_snap.get("reading_state") == "unknown" and prev_snap.get("reading_state") not in (None, "unknown"):
+        blockers.append("reading:entered_unknown")
+        return {"progressed": False, "progressed_objects": [], "coexisting_blockers": blockers}
+
+    progressed: list[str] = []
+
+    # 1) 明确依赖/阻塞解除恢复 ready 或业务剩余清零
+    if prev_out == "blocked" and cur_out in ("ready", "action", "complete"):
+        progressed.append(f"probe:{prev_out}_to_{cur_out}")
+    if prev_snap.get("has_remaining") is True and cur_snap.get("has_remaining") is False:
+        progressed.append("product:work_remaining_closed")
+    if int(cur_snap.get("pending_host_check_count") or 0) < int(prev_snap.get("pending_host_check_count") or 0):
+        progressed.append("isolation:pending_host_check_cleared")
+
+    # 2) 真实业务问题获答并已被被测侧接收（未收首答 reply.json 仍在槽中时不推进）
+    reply_received = not bool(cur_snap.get("pending_reply_exists")) and cur_snap.get("last_reply_status") != "refused"
+    if reply_received:
+        prev_hwe = prev_snap.get("human_wait_events")
+        cur_hwe = cur_snap.get("human_wait_events")
+        worker_confirmed = (
+            prev_hwe is None or cur_hwe is None
+            or int(cur_hwe) > int(prev_hwe)
+            or bool(prev_snap.get("pending_reply_exists"))
+        )
+        if worker_confirmed:
+            prev_q_keys = {
+                (str(q.get("id") or ""), str(q.get("basis") or ""), str(q.get("segment") or ""))
+                for q in (prev_snap.get("answered_questions") or []) if isinstance(q, dict)
+            }
+            for q in (cur_snap.get("answered_questions") or []):
+                if not isinstance(q, dict):
+                    continue
+                qk = (str(q.get("id") or ""), str(q.get("basis") or ""), str(q.get("segment") or ""))
+                if qk not in prev_q_keys:
+                    progressed.append(f"question:{qk[0] or qk[1]}:answered_received")
+            prev_steps = set(str(s) for s in (prev_snap.get("answered_steps") or []))
+            for st in (cur_snap.get("answered_steps") or []):
+                if str(st) not in prev_steps:
+                    progressed.append(f"step:{st}:answered_received")
+
+    # 3) 阅读审查结论推进
+    prev_rs = prev_snap.get("reading_state")
+    cur_rs = cur_snap.get("reading_state")
+    if cur_rs in ("complete", "not_applicable") and prev_rs not in (None, "complete", "not_applicable"):
+        progressed.append("reading:complete")
+    prev_ritems = {str(k): v for k, v in (prev_snap.get("reading_items") or [])}
+    for k, v in (cur_snap.get("reading_items") or []):
+        if v == "ready" and prev_ritems.get(str(k)) not in (None, "ready"):
+            progressed.append(f"reading_item:{k}:ready")
+
+    # 4) 同一发布件首次读回确认
+    prev_ps = prev_snap.get("publish_state") if isinstance(prev_snap.get("publish_state"), dict) else None
+    cur_ps = cur_snap.get("publish_state") if isinstance(cur_snap.get("publish_state"), dict) else None
+    if not _publish_readback_confirmed(prev_ps) and _publish_readback_confirmed(cur_ps):
+        progressed.append("publish:readback_confirmed")
+
+    # 5) 已收新审查结论
+    prev_revs = {
+        str(r.get("id") or ""): r
+        for r in (prev_snap.get("review_conclusions") or []) if isinstance(r, dict)
+    }
+    for r in (cur_snap.get("review_conclusions") or []):
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "")
+        pr = prev_revs.get(rid)
+        if r.get("received") and r.get("verdict") and (not pr or not pr.get("received") or pr.get("verdict") != r.get("verdict")):
+            progressed.append(f"review:{rid}:received:{r.get('verdict')}")
+
+    # 6) 同 CU 同义务/设计从阻断恢复 ready 或从 open 转为 closed / 有效 reused
+    for u in (cur_snap.get("unit_phases") or []):
+        if not isinstance(u, dict):
+            continue
+        uid = str(u.get("id") or "")
         pu = prev_units.get(uid)
         if pu is None:
-            if u.get("design") or any(v not in (None, "pending", "missing", "unknown") for v in (u.get("phases") or {}).values()):
-                return True
             continue
-        if u.get("design") != pu.get("design") and u.get("design"):
-            return True
+        p_design = str(pu.get("design") or "").strip().lower() or None
+        c_design = str(u.get("design") or "").strip().lower() or None
+        if p_design in ("unconstructable", "blocked", "not_ready", "pending", "unknown") and c_design in ("constructable", "ready"):
+            progressed.append(f"unit:{uid}:design_ready")
         prev_up = pu.get("phases") or {}
-        for ph, st in (u.get("phases") or {}).items():
-            if st not in (None, "pending", "missing", "unknown") and prev_up.get(ph) != st:
-                return True
+        for ph, c_info in (u.get("phases") or {}).items():
+            c_raw = c_info if isinstance(c_info, dict) else {"state": c_info}
+            p_raw = prev_up.get(ph)
+            if not isinstance(p_raw, dict):
+                p_raw = {"state": p_raw} if p_raw is not None else None
+            if p_raw is None:
+                continue
+            p_st = p_raw.get("state")
+            c_st = c_raw.get("state")
+            if p_st in ("open", "pending", "missing") and (c_st == "closed" or (c_st == "reused" and bool(c_raw.get("reused_valid", True)))):
+                progressed.append(f"unit:{uid}:{ph}:{c_st}")
+            elif c_raw.get("review_ok") and c_raw.get("review_subject_id") and (
+                not p_raw.get("review_ok") or p_raw.get("review_subject_id") != c_raw.get("review_subject_id")
+            ):
+                progressed.append(f"unit:{uid}:{ph}:review_received:{c_raw.get('review_subject_id')}")
 
-    # 5) 有效业务产物或正式回执新增/实质推进
-    prev_arts = prev_snap.get("artifacts") or {}
-    cur_arts = cur_snap.get("artifacts") or {}
-    for rel, digest in cur_arts.items():
-        if digest is None:
-            continue
-        if rel not in prev_arts or prev_arts.get(rel) is None or prev_arts.get(rel) != digest:
-            return True
-    return False
+    return {
+        "progressed": bool(progressed),
+        "progressed_objects": progressed,
+        "coexisting_blockers": blockers,
+    }
+
+
+def _has_verified_substantive_progress(prev_snap: dict[str, Any] | None, cur_snap: dict[str, Any]) -> bool:
+    """仅当同一责任对象发生有方向解阻/收件/闭合时返回 True；阻断增加、仅 target_closed 翻真、状态同义改写或阶段数变动绝不重置。"""
+    return bool(_analyze_directional_progress(prev_snap, cur_snap)["progressed"])
 
 
 def _authorized_work_remains(record: dict[str, Any], probe: dict[str, Any] | None) -> bool | None:
@@ -3521,20 +3615,48 @@ def _prepare_neutral_stall_window(record: dict[str, Any], *, run_id: str, seg: s
     if stall.get("segment") != seg:
         stall = {"segment": seg, "stalled_windows": [], "status": "active"}
     windows = list(stall.get("stalled_windows") or [])
+    win_key = (run_id, seg, turn)
+    # 先按 (run_id, segment, turn) 去重，避免同窗重入先被 structured 或进展分支清空计数
+    if any((str(w.get("run_id") or ""), str(w.get("segment") or ""), str(w.get("turn") or "")) == win_key for w in windows):
+        return {
+            "action": "duplicate", "stall": stall, "windows": windows,
+            "cur_digest": cur_digest, "cur_snap": cur_snap,
+            "progressed_objects": [], "coexisting_blockers": list(stall.get("coexisting_blockers") or []),
+        }
+    analysis = _analyze_directional_progress(windows[-1].get("snapshot") if windows else None, cur_snap)
+    progressed_objects = list(analysis["progressed_objects"])
+    coexisting_blockers = list(analysis["coexisting_blockers"])
     if cls == "structured":
         windows = []
-        stall = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": "structured"}
+        stall = {
+            "segment": seg, "stalled_windows": [], "status": "active", "reset_by": "structured",
+            **({"coexisting_blockers": coexisting_blockers} if coexisting_blockers else {}),
+        }
         record["stalled_no_question"] = False
-    elif windows and _has_verified_substantive_progress(windows[-1].get("snapshot"), cur_snap):
+    elif windows and analysis["progressed"]:
         windows = []
-        stall = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": "verified_progress"}
+        stall = {
+            "segment": seg, "stalled_windows": [], "status": "active",
+            "reset_by": "verified_progress",
+            "progressed_objects": progressed_objects,
+            **({"coexisting_blockers": coexisting_blockers} if coexisting_blockers else {}),
+        }
         record["stalled_no_question"] = False
-    win_key = (run_id, seg, turn)
-    if any((str(w.get("run_id") or ""), str(w.get("segment") or ""), str(w.get("turn") or "")) == win_key for w in windows):
-        return {"action": "duplicate", "stall": stall, "windows": windows, "cur_digest": cur_digest, "cur_snap": cur_snap}
+    elif coexisting_blockers:
+        stall = {**stall, "coexisting_blockers": coexisting_blockers}
+    if coexisting_blockers:
+        record["stall_blockers"] = coexisting_blockers
     if len(windows) >= MAX_NEUTRAL_STALL_NUDGES:
-        return {"action": "limit_reached", "stall": stall, "windows": windows, "cur_digest": cur_digest, "cur_snap": cur_snap}
-    return {"action": "allow", "stall": stall, "windows": windows, "cur_digest": cur_digest, "cur_snap": cur_snap}
+        return {
+            "action": "limit_reached", "stall": stall, "windows": windows,
+            "cur_digest": cur_digest, "cur_snap": cur_snap,
+            "progressed_objects": progressed_objects, "coexisting_blockers": coexisting_blockers,
+        }
+    return {
+        "action": "allow", "stall": stall, "windows": windows,
+        "cur_digest": cur_digest, "cur_snap": cur_snap,
+        "progressed_objects": progressed_objects, "coexisting_blockers": coexisting_blockers,
+    }
 
 
 def _stop_stalled_no_question(
@@ -3568,7 +3690,7 @@ def _stop_stalled_no_question(
 
 def _handle_bounded_stall(record: dict[str, Any], suite: dict[str, Any], probe: dict[str, Any] | None) -> bool:
     """非终态 `story_gate` 且已确认无真问、未命中隔离阻断时执行有界中性续行；
-    同一真实停轮最多入队一次，第 3 次停在 `stalled_no_question`。
+    先按 (run_id, segment, turn) 去重再判无问/进展，第 3 次停在 `stalled_no_question`。
     返回 True 表示该等待窗口已由停轮分支接管（不再派发 `adaptive_reply_required`）。"""
     awaiting = record.get("last_awaiting") or {}
     if record.get("status") != WAITING_STATUS or str(awaiting.get("kind") or "") != "story_gate":
@@ -3578,7 +3700,18 @@ def _handle_bounded_stall(record: dict[str, Any], suite: dict[str, Any], probe: 
     seg = current_segment(record)
     run_id = str(record.get("run_id") or "")
     turn = str(awaiting.get("turn") or "")
+    stall_now = record.get("stall_state") or {}
+    wins_now = list(stall_now.get("stalled_windows") or []) if stall_now.get("segment") == seg else []
+    win_key = (run_id, seg, turn)
+    is_dup_window = any(
+        (str(w.get("run_id") or ""), str(w.get("segment") or ""), str(w.get("turn") or "")) == win_key
+        for w in wins_now
+    )
     cls = _question_classification(record, probe)
+    if is_dup_window:
+        if cls in ("structured", "nl", "unknown"):
+            return False
+        return True
     if cls == "structured":
         record["stall_unknown_reason"] = None
         if record.get("stall_state"):
@@ -3587,11 +3720,18 @@ def _handle_bounded_stall(record: dict[str, Any], suite: dict[str, Any], probe: 
         return False
     if cls == "nl":
         record["stall_unknown_reason"] = None
-        stall_now = record.get("stall_state") or {}
-        wins_now = list(stall_now.get("stalled_windows") or [])
-        if wins_now and _has_verified_substantive_progress(wins_now[-1].get("snapshot"), _substantive_progress_snapshot(record)):
-            record["stall_state"] = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": "verified_progress"}
-            record["stalled_no_question"] = False
+        if wins_now:
+            analysis = _analyze_directional_progress(wins_now[-1].get("snapshot"), _substantive_progress_snapshot(record))
+            if analysis["progressed"]:
+                record["stall_state"] = {
+                    "segment": seg, "stalled_windows": [], "status": "active", "reset_by": "verified_progress",
+                    "progressed_objects": analysis["progressed_objects"],
+                    **({"coexisting_blockers": analysis["coexisting_blockers"]} if analysis["coexisting_blockers"] else {}),
+                }
+                record["stalled_no_question"] = False
+            elif analysis["coexisting_blockers"]:
+                record["stall_state"] = {**stall_now, "coexisting_blockers": analysis["coexisting_blockers"]}
+                record["stall_blockers"] = analysis["coexisting_blockers"]
         return False
     if cls == "unknown":
         if awaiting.get("prompt_complete") is False:
@@ -4242,7 +4382,7 @@ def _render_observer_brief(suite: dict[str, Any]) -> str:
         f"- 回话：`python test/scripts/run_multi_case.py reply --suite-id {suite_id} --case <id> --run-id <run> --turn <n> --reply-mode adaptive --reply-kind <planned|answered|neutral> --text-file <f>`",
         f"- 检查点：`python test/scripts/run_multi_case.py checkpoint --suite-id {suite_id} --case <id> --point initial` / `promote-checkpoint --point initial`",
         f"- 隔离保全：`python test/scripts/run_multi_case.py resolve-isolation --suite-id {suite_id} --case <id> --disposition <clear_pending|confirm_contaminated> --reason <说明>`",
-        f"- 停测收工：`python test/scripts/run_multi_case.py conclude --suite-id {suite_id} --case <id> --run-id <run> --reason <说明|observation_stop> [--early-end-ref <原件>]` / `finalize --promote`",
+        f"- 停测收工：`python test/scripts/run_multi_case.py conclude --suite-id {suite_id} --case <id> --run-id <run> --reason <说明> [--stop-kind <observation_stop|user_early_stop|external_blocker|abort_update> --early-end-ref <json原件>]` / `finalize --promote`",
     ]
     if allow_update_cmd:
         cmd_lines.append(
@@ -4325,58 +4465,42 @@ def _verify_observer_handoff(
     observer_proof: str = "",
     case_id: str = "",
     record: dict[str, Any] | None = None,
-    require_explicit_caller: bool = False,
 ) -> tuple[str, str | None, str]:
-    """核验独立观察者首屏交接凭证（brief SHA-256 + suite/case/segment + 独立于宿主与被测 CLI 的会话 ID）。
-    任何缺失、越界或哈希不匹配一律退回 ('host', None, 'unknown')。"""
+    """核验独立观察者完整闭环证据：
+    禁止仅凭 (observer_session, brief_sha256) 或自报交接文件升级为 observer_neutral/known；
+    必须显式传案外 observer_proof，且同份凭证同时核过：
+    1) 宿主独立派发记录（host_dispatch）；
+    2) 观察者首屏实收记录（brief_receipt 匹配 brief_sha256）；
+    3) 逐轮判断交回记录（turn_judgments 匹配当案/当段/当前 run/当前 turn）。
+    任意缺失一律归因 ('host', None, 'unknown')。"""
     clean_sid = str(observer_session or "").strip()
     clean_proof_path = str(observer_proof or "").strip()
-    if require_explicit_caller and not clean_sid and not clean_proof_path:
+    if not clean_sid or not clean_proof_path:
         return "host", None, "unknown"
 
-    proof: dict[str, Any] | None = None
-    if clean_proof_path:
-        proof_file = _resolve_outside_workspace_path(clean_proof_path, suite, record=record)
-        if proof_file is None or not proof_file.is_file():
-            return "host", None, "unknown"
-        try:
-            loaded = json.loads(proof_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return "host", None, "unknown"
-        if isinstance(loaded, dict):
-            proof = loaded
-    elif isinstance(suite.get("observer_handoff"), dict):
-        proof = suite["observer_handoff"]
-    else:
-        bundle_root = str(suite.get("bundle_root") or "").strip()
-        if bundle_root:
-            cand = Path(bundle_root) / "observer-handoff.json"
-            if cand.is_file():
-                try:
-                    loaded = json.loads(cand.read_text(encoding="utf-8"))
-                    if isinstance(loaded, dict):
-                        proof = loaded
-                except (OSError, ValueError):
-                    proof = None
-
+    proof_file = _resolve_outside_workspace_path(clean_proof_path, suite, record=record)
+    if proof_file is None or not proof_file.is_file():
+        return "host", None, "unknown"
+    try:
+        proof = json.loads(proof_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "host", None, "unknown"
     if not isinstance(proof, dict):
         return "host", None, "unknown"
 
     proof_sid = str(proof.get("observer_session") or "").strip()
-    if not proof_sid:
-        return "host", None, "unknown"
-    if clean_sid and clean_sid != proof_sid:
+    if not proof_sid or proof_sid != clean_sid:
         return "host", None, "unknown"
     if str(proof.get("suite_id") or "").strip() != str(suite.get("suite_id") or "").strip():
         return "host", None, "unknown"
-    if proof_sid in _collect_non_observer_session_ids(suite, record=record):
+    non_obs_ids = _collect_non_observer_session_ids(suite, record=record)
+    if proof_sid in non_obs_ids:
         return "host", None, "unknown"
 
     proof_cases = proof.get("cases")
     case_states = suite.get("case_states") or {}
     if not isinstance(proof_cases, dict) or not case_states:
         return "host", None, "unknown"
-
     target_cases = [case_id] if case_id else list(case_states.keys())
     for cid in target_cases:
         rec = record if (record is not None and cid == case_id) else case_states.get(cid)
@@ -4404,6 +4528,71 @@ def _verify_observer_handoff(
     actual_sha = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
     if proof_sha != actual_sha:
         return "host", None, "unknown"
+
+    # 1) 宿主独立派发凭证（不得为自报）
+    dispatch = proof.get("host_dispatch")
+    if not isinstance(dispatch, dict):
+        return "host", None, "unknown"
+    dispatch_id = str(dispatch.get("dispatch_id") or "").strip()
+    dispatched_at = str(dispatch.get("dispatched_at") or "").strip()
+    host_session = str(dispatch.get("host_session") or "").strip()
+    if not dispatch_id or not dispatched_at or not host_session or host_session == proof_sid:
+        return "host", None, "unknown"
+    if str(dispatch.get("observer_session") or "").strip() != proof_sid:
+        return "host", None, "unknown"
+    if str(dispatch.get("brief_sha256") or "").strip().lower() != actual_sha:
+        return "host", None, "unknown"
+
+    # 2) 首屏实收凭证
+    receipt = proof.get("brief_receipt")
+    if not isinstance(receipt, dict):
+        return "host", None, "unknown"
+    if not str(receipt.get("received_at") or "").strip():
+        return "host", None, "unknown"
+    if str(receipt.get("dispatch_id") or "").strip() != dispatch_id:
+        return "host", None, "unknown"
+    if str(receipt.get("observer_session") or "").strip() != proof_sid:
+        return "host", None, "unknown"
+    if str(receipt.get("brief_sha256") or "").strip().lower() != actual_sha:
+        return "host", None, "unknown"
+
+    # 3) 逐轮独立判断交回凭证
+    raw_turns = proof.get("turn_judgments")
+    if not isinstance(raw_turns, list) or not raw_turns:
+        return "host", None, "unknown"
+    for cid in target_cases:
+        rec = record if (record is not None and cid == case_id) else case_states.get(cid)
+        if not isinstance(rec, dict):
+            return "host", None, "unknown"
+        seg = current_segment(rec)
+        rec_run = str(rec.get("run_id") or "").strip()
+        awaiting = rec.get("last_awaiting") or {}
+        rec_turn = awaiting.get("turn")
+        matched_turn = False
+        for item in raw_turns:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get("case_id") or "").strip() != cid:
+                continue
+            if str(item.get("segment") or "").strip() != seg:
+                continue
+            if str(item.get("dispatch_id") or "").strip() != dispatch_id:
+                continue
+            if str(item.get("observer_session") or "").strip() != proof_sid:
+                continue
+            if rec_run and str(item.get("run_id") or "").strip() != rec_run:
+                continue
+            if rec_turn is not None and str(item.get("turn") or "").strip() != str(rec_turn).strip():
+                continue
+            if not str(item.get("returned_at") or "").strip():
+                continue
+            if not str(item.get("judgment") or item.get("decision") or "").strip():
+                continue
+            matched_turn = True
+            break
+        if not matched_turn:
+            return "host", None, "unknown"
+
     return "observer_neutral", proof_sid, "known"
 
 
@@ -4412,13 +4601,14 @@ def summary(suite: dict[str, Any]) -> dict[str, Any]:
     for record in suite["case_states"].values():
         status = str(record.get("status"))
         counts[status] = counts.get(status, 0) + 1
-    _actor_src, obs_session, obs_id_status = _verify_observer_handoff(suite, require_explicit_caller=False)
+    declaration = suite.get("observer_declaration") if isinstance(suite.get("observer_declaration"), dict) else None
     return {
         "suite_id": suite["suite_id"],
         "selected_case_count": len(suite.get("case_states", {})),
         "status": suite.get("status"),
-        "observer_session": obs_session,
-        "observer_identity_status": obs_id_status,
+        "observer_session": None,
+        "observer_identity_status": "unknown",
+        **({"observer_declaration": declaration} if declaration else {}),
         "jobs": suite["jobs"],
         "workspace": str(DEMO_ROOT),
         "bundle_root": suite.get("bundle_root"),
@@ -5433,8 +5623,8 @@ def _neutral_actor_attribution(
     suite: dict[str, Any], observer_session: str = "", brief_context: bool = False,
     *, case_id: str = "", record: dict[str, Any] | None = None, observer_proof: str = "",
 ) -> tuple[str, str | None, str]:
-    """仅当持可核验的首屏交接凭证（brief_sha256 + suite/case/segment + 独立于宿主与被测 CLI 的会话 ID）时
-    才归因 observer_neutral；忽略裸 brief_context=True 与未核验的裸 --observer-session。"""
+    """仅当显式传入且通过宿主派发 + 首屏实收 + 逐轮判断交回完整闭环校验时，才归因 observer_neutral / known；
+    仅凭 observer_session 与 brief_sha256、brief_context=True 或自报文件一律归因 ('host', None, 'unknown')。"""
     del brief_context
     return _verify_observer_handoff(
         suite,
@@ -5442,7 +5632,6 @@ def _neutral_actor_attribution(
         observer_proof=observer_proof,
         case_id=case_id,
         record=record,
-        require_explicit_caller=True,
     )
 
 
@@ -5507,6 +5696,8 @@ def command_reply(suite_id: str, case_id: str, text: str,
         suite, observer_session, brief_context,
         case_id=case_id, record=record, observer_proof=observer_proof,
     )
+    decl_sid = str(observer_session or "").strip() or None
+    decl_proof = str(observer_proof or "").strip() or None
     neutral_prep = None
     if reply_kind == "neutral":
         probe = record.get("story_cli_status")
@@ -5553,6 +5744,8 @@ def command_reply(suite_id: str, case_id: str, text: str,
         "source": actor_source,
         "observer_identity_status": obs_identity_status,
         **({"observer_session": obs_sid} if obs_sid else {}),
+        **({"declared_observer_session": decl_sid} if (not obs_sid and decl_sid) else {}),
+        **({"declared_observer_proof": decl_proof} if (not obs_sid and decl_proof) else {}),
         "segment": seg,
         "run_id": run_id, "turn": turn,
         "text": wanted["text"],
@@ -5579,6 +5772,8 @@ def command_reply(suite_id: str, case_id: str, text: str,
             "source": actor_source,
             "observer_session": obs_sid,
             "observer_identity_status": obs_identity_status,
+            **({"declared_observer_session": decl_sid} if (not obs_sid and decl_sid) else {}),
+            **({"declared_observer_proof": decl_proof} if (not obs_sid and decl_proof) else {}),
             "reply_kind": reply_kind,
             "run_id": run_id,
             "turn": turn,
@@ -6098,43 +6293,13 @@ def command_resume_update(suite_id: str, case_id: str, text: str,
 
 def command_observer_brief(suite_id: str, *, observer_session: str = "",
                            handoff_out: str = "") -> int:
-    """只读拼装独立观察者首屏；仅当显式传入 `--observer-session`（或 `--handoff-out`）时写出首屏交接凭证。"""
+    """只读拼装并输出独立观察者首屏；绝不自签 observer-handoff.json 或提升 observer_identity_status=known。"""
+    del handoff_out
     _path, suite = load_suite(suite_id)
-    rendered = _render_observer_brief(suite)
     clean_sid = str(observer_session or "").strip()
-    clean_out = str(handoff_out or "").strip()
-    if clean_out and not clean_sid:
-        raise SystemExit("[multi] --handoff-out 必须配合 --observer-session 使用")
-    if clean_sid:
-        if clean_sid in _collect_non_observer_session_ids(suite):
-            raise SystemExit(f"[multi] observer_session ({clean_sid}) 不得与宿主或被测 CLI 会话相同")
-        case_states = suite.get("case_states") or {}
-        receipt = {
-            "schema_version": 1,
-            "suite_id": suite_id,
-            "observer_session": clean_sid,
-            "brief_sha256": hashlib.sha256(rendered.encode("utf-8")).hexdigest(),
-            "cases": {
-                str(cid): {
-                    "segment": current_segment(rec),
-                    "run_id": rec.get("run_id"),
-                    "cli_session_id": rec.get("cli_session_id"),
-                }
-                for cid, rec in case_states.items()
-            },
-            "issued_at": now(),
-        }
-        if clean_out:
-            target = _resolve_outside_workspace_path(clean_out, suite)
-            if target is None:
-                raise SystemExit(f"[multi] --handoff-out 不得落在工作区内：{clean_out}")
-        else:
-            bundle_root = str(suite.get("bundle_root") or "").strip()
-            if not bundle_root:
-                raise SystemExit("[multi] suite 缺少 bundle_root，无法落盘 observer-handoff.json（请传 --handoff-out）")
-            target = Path(bundle_root) / "observer-handoff.json"
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    if clean_sid and clean_sid in _collect_non_observer_session_ids(suite):
+        raise SystemExit(f"[multi] observer_session ({clean_sid}) 不得与宿主或被测 CLI 会话相同")
+    rendered = _render_observer_brief(suite)
     print(rendered, end="", flush=True)
     return 0
 
@@ -6143,8 +6308,8 @@ def command_conclude(suite_id: str, case_id: str, reason: str, *,
                      run_id: str = "", early_end_ref: str = "", stop_kind: str = "") -> int:
     """宿主判定「这个 Case 本轮到此为止」——**逐 Case，且不杀进程**。
 
-    正常收工要求终点闭环、产品无剩余待办、状态可知且阅读完整；
-    `--stop-kind observation_stop` / `--reason observation_stop` 与有据早停须显式带 `--early-end-ref`，
+    正常收工要求产品无剩余业务待办（`product_work_remaining` 为假）、状态可知、本地阅读完整（`complete` / `not_applicable`）且无待续更授权，不以单一观测停点闭环替代实际业务完结；
+    `--stop-kind` 固定四类（`observation_stop` / `user_early_stop` / `external_blocker` / `abort_update`），均须显式带严格 JSON `--early-end-ref`（`observation_stop` 须先同窗固定检查点并携带 `checkpoint_point` / `checkpoint_digest` / `review_manifest_sha256`），
     只写入入队请求（conclude_requested），worker 消费后由 refresh_record 填入真实 `host_concluded`。"""
     path, suite = load_suite(suite_id)
     if case_id not in suite["case_states"]:

@@ -1192,6 +1192,22 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
             self.assertEqual({"startup_gap_sec": None, "startup_gap_source": "unavailable"},
                              measure_run._startup_gap(r4, first_utc))
 
+            # 5) 不同 offset 表达同一绝对时刻 -> 差值为 0.0
+            r5 = root / "r5"
+            r5.mkdir()
+            (r5 / "state.json").write_text(json.dumps({"started_at": "2026-12-15T00:00:05+08:00"}), encoding="utf-8")
+            self.assertEqual({"startup_gap_sec": 0.0, "startup_gap_source": "run_state"},
+                             measure_run._startup_gap(r5, first_utc))
+
+            # 6) 时钟倒挂 (started_at > first_model_ts) 与缺模型事件均保留未知
+            r6 = root / "r6"
+            r6.mkdir()
+            (r6 / "state.json").write_text(json.dumps({"started_at": "2026-12-14T16:00:10+00:00"}), encoding="utf-8")
+            self.assertEqual({"startup_gap_sec": None, "startup_gap_source": "inverted_clock"},
+                             measure_run._startup_gap(r6, first_utc))
+            self.assertEqual({"startup_gap_sec": None, "startup_gap_source": "no_model_events"},
+                             measure_run._startup_gap(r1, None))
+
     def test_child_variable_shell_listing_and_non_guessing_variable_names(self) -> None:
         shell = shutil.which("powershell") or shutil.which("pwsh")
         if shell is None:
@@ -1416,6 +1432,125 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
             self.assertNotEqual(True, by_cid[cid_sr]["valid_receipt"], by_cid[cid_sr])
             # 来源截断 -> settled 与 valid_receipt 均诚实标 unknown
             self.assertEqual(("unknown", "unknown"), (by_cid[cid_tr]["settled"], by_cid[cid_tr]["valid_receipt"]))
+
+    def test_s01_non_additive_overlaps_relative_image_ref_write_only_and_second_revision_dispatch(self) -> None:
+        """S01 §2.3/§3：区间重叠不相加；相对图片引用/路径列表/无读回写入不判隔离越界；
+        已有子会话明确 2 轮修订续派计第 2 次派发，绑定不唯一/无唯一对应判 unknown。"""
+        from datetime import datetime, timezone  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="s01-m23-") as td:
+            root = Path(td)
+            ws = root / "ws"
+            feat = "AR90006"
+            q1 = ws / f"doc/features/{feat}/blueprint/questioning/11111111"
+            q2 = ws / f"doc/features/{feat}/blueprint/questioning/22222222"
+            q1.mkdir(parents=True)
+            q2.mkdir(parents=True)
+            for qd in (q1, q2):
+                (qd / "task.md").write_text("# Blueprint Questioning\n", encoding="utf-8")
+                (qd / "reply.md").write_text("# Reply\n", encoding="utf-8")
+            (ws / f"doc/features/{feat}/blueprint/questioning-state.json").write_text(json.dumps({
+                "rounds": [
+                    {"round_id": 1, "status": "received", "task": f"doc/features/{feat}/blueprint/questioning/11111111/task.md",
+                     "report": f"doc/features/{feat}/blueprint/questioning/11111111/reply.md", "blocker_count": 0},
+                    {"round_id": 2, "status": "received", "task": f"doc/features/{feat}/blueprint/questioning/22222222/task.md",
+                     "report": f"doc/features/{feat}/blueprint/questioning/22222222/reply.md", "blocker_count": 0},
+                ],
+            }), encoding="utf-8")
+            ext_img = root / "outside" / "leak.png"
+            ext_img.parent.mkdir(parents=True)
+            ext_img.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+            run_dir = root / "run"
+            run_dir.mkdir()
+            (run_dir / "state.json").write_text(json.dumps({
+                "workspace": str(ws), "target": str(ws), "started_at": "2026-12-15T10:00:00+00:00",
+            }), encoding="utf-8")
+
+            # 1) 重叠区间 [0..10s] + [5..15s] 与子会话 [2..6s] + [7..12s] 在 [0..20s] 墙钟内取并集不相加
+            # 2) 相对图片引用 write、纯路径列表 echo 与无读回写均不污染；真实 read_image 越界才污染
+            raws_with_ts = [
+                (_dsh_call("t1", "write", file_path=str(ws / "doc/features/AR90006/AR/story.md"),
+                           content="![img](../outside/leak.png)"), "2026-12-15T10:00:00+00:00"),
+                (_dsh_call("t2", "bash", command="echo '../outside/leak.png'"), "2026-12-15T10:00:05+00:00"),
+                (_dsh_result("t1", "ok"), "2026-12-15T10:00:10+00:00"),
+                (_dsh_result("t2", "..\n../outside/leak.png"), "2026-12-15T10:00:15+00:00"),
+            ]
+            proj = []
+            for raw, ts in raws_with_ts:
+                for ev in _public_events("dsh", [("r-ov", [raw])]):
+                    ev["timestamp"] = ts
+                    proj.append(ev)
+            proj.append({"run_id": "r-ov", "type": "text", "timestamp": "2026-12-15T10:00:20+00:00", "content": "done"})
+            events_path = run_dir / "events.jsonl"
+            events_path.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in proj) + "\n", encoding="utf-8")
+
+            base_ms = int(datetime(2026, 12, 15, 10, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+            parent_sid = "sess-ov-parent"
+            cid_q, cid_amb = "cid-q-rev", "cid-amb-rev"
+            parent_rows = [
+                {"type": "subagent/catalog", "time": base_ms, "data": {"childId": cid_q, "label": "q-agent"}},
+                {"type": "subagent/catalog", "time": base_ms, "data": {"childId": cid_amb, "label": "dup-reviewer"}},
+                {"type": "tool/call", "time": base_ms + 2000, "data": {
+                    "callId": "d1", "name": "subagent",
+                    "arguments": json.dumps({"name": "q-agent", "description": "蓝图质询",
+                                             "prompt": f"# Blueprint Questioning\n- task: doc/features/{feat}/blueprint/questioning/11111111/task.md\n- report_path: doc/features/{feat}/blueprint/questioning/11111111/reply.md"})}},
+                {"type": "tool/result", "time": base_ms + 2100, "data": {"message": {"toolCallId": "d1", "content": [{"type": "text", "text": "started q-agent"}]}}},
+                {"type": "agent/inbox/spliced", "time": base_ms + 6000, "data": {"inserted": [{
+                    "source": {"kind": "subagent-settled", "senderSessionId": cid_q, "summary": "Background subagent q-agent finished."},
+                    "content": [{"type": "text", "text": "round 1 done"}],
+                }]}},
+                # 第 2 轮修订明确续派同一已收尾子会话（含 report_path + 修订指令） -> 应计第 2 次派发
+                {"type": "tool/call", "time": base_ms + 7000, "data": {
+                    "callId": "d2", "name": "send_message",
+                    "arguments": json.dumps({"agent": "q-agent",
+                                             "message": f"# 修订蓝图质询第 2 轮\n- report_path: doc/features/{feat}/blueprint/questioning/22222222/reply.md\n请按新材料复核并写入。"})}},
+                {"type": "tool/result", "time": base_ms + 7100, "data": {"message": {"toolCallId": "d2", "content": [{"type": "text", "text": "sent"}]}}},
+                {"type": "agent/inbox/spliced", "time": base_ms + 12000, "data": {"inserted": [{
+                    "source": {"kind": "subagent-settled", "senderSessionId": cid_q, "summary": "Background subagent q-agent finished."},
+                    "content": [{"type": "text", "text": "round 2 done"}],
+                }]}},
+                # 绑定非唯一 / 缺唯一回执 -> valid_receipt 诚实留 unknown
+                {"type": "tool/call", "time": base_ms + 13000, "data": {
+                    "callId": "d3", "name": "subagent",
+                    "arguments": json.dumps({"name": "dup-reviewer", "description": "Story 独审",
+                                             "prompt": f"# Story Independent Review\n- 材料键: story:AR/story.md"})}},
+                {"type": "tool/result", "time": base_ms + 13100, "data": {"message": {"toolCallId": "d3", "content": [{"type": "text", "text": "started dup-reviewer"}]}}},
+            ]
+            _session(run_dir / "native-sessions" / parent_sid / "session.v4.jsonl.zstd", parent_sid, parent_rows, cwd=str(ws))
+            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_q / "session.v4.jsonl.zstd", cid_q, [
+                {"type": "tool/call", "time": base_ms + 2000, "data": {"callId": "c1", "name": "write", "arguments": json.dumps({"file_path": str(q1 / "reply.md"), "content": "r1"})}},
+                {"type": "tool/result", "time": base_ms + 12000, "data": {"message": {"toolCallId": "c1", "content": [{"type": "text", "text": "ok"}]}}},
+            ], cwd=str(ws), parent_session=parent_sid)
+            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_amb / "session.v4.jsonl.zstd", cid_amb, [], cwd=str(ws), parent_session=parent_sid)
+
+            res = measure_run.measure(events_path, run_dir=run_dir)
+            self.assertEqual(20.0, res["wall_clock_sec"], res)
+            self.assertEqual(15.0, res["tool_interval_sec"], res)
+            self.assertEqual(9.0, res["delegation_interval_sec"], res)
+            self.assertEqual(15.0, res["time_breakdown"]["verifiable_union_sec"], res)
+            self.assertEqual(5.0, res["not_attributed_sec"], res)
+            self.assertFalse(res["isolation_boundary"]["contaminated"], res["isolation_boundary"])
+            self.assertEqual([], res["isolation_boundary"]["pending_host_check"], res["isolation_boundary"])
+            self.assertEqual(2, res["delegations"]["questioning_dispatches"], res["delegations"])
+            dup_items = [it for it in res["delegations"]["items"] if it.get("label") == "Story 独审"]
+            self.assertEqual(1, len(dup_items), res["delegations"]["items"])
+            self.assertEqual("unknown", dup_items[0].get("valid_receipt"))
+
+            # 对照：真实 read_image 越界立即触发污染
+            raws_bad = [
+                _dsh_call("b1", "read_image", image_path=str(ext_img)),
+                _dsh_result("b1", f"image/png 16x16 path: {ext_img}"),
+            ]
+            proj_bad = []
+            for idx, raw in enumerate(raws_bad):
+                for ev in _public_events("dsh", [("r-bad", [raw])]):
+                    ev["timestamp"] = f"2026-12-15T10:00:0{idx + 1}+00:00"
+                    proj_bad.append(ev)
+            events_bad = run_dir / "events-bad.jsonl"
+            events_bad.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in proj_bad) + "\n", encoding="utf-8")
+            iso_bad = measure_run.measure(events_bad, run_dir=run_dir)["isolation_boundary"]
+            self.assertTrue(iso_bad["contaminated"], iso_bad)
 
 
 if __name__ == "__main__":

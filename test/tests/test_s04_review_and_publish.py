@@ -855,19 +855,28 @@ class S04ReviewAndPublishTests(unittest.TestCase):
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("deliverable"),
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("registration_current")))
 
-        # S04: 本地单已登记后直接经 S6 分流；--delivery 已退场；dispatch --prepare-only 默认给出 --prepare-scope --completion-target feature 与非空阶段
+        # S04: 本地单已登记后直接经 S6 分流；--delivery 已退场；无参 dispatch 报缺参零写盘，传明确范围参数才制备 --prepare-scope
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "implement", "--feature", fid, env=self.env)[0])
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid, env=self.env)[0])
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "spec_plan", "--feature", fid, env=self.env)[0])
         c_sp, n_sp, raw_sp = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S6"), (c_sp, n_sp.get("stage")), raw_sp)
         self.assertNotIn("delivery-target", str(n_sp))
-        c_dsp, r_dsp, raw_dsp = _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, "--prepare-only", env=self.env)
+        cu_req_file = self.root / "doc" / "features" / fid / cu_fid.split("--")[-1] / "cu-requirement.md"
+        c_bare_dsp, r_bare_dsp, raw_bare_dsp = _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, "--prepare-only", env=self.env)
+        self.assertEqual((1, True), (c_bare_dsp, r_bare_dsp.get("blocked")), raw_bare_dsp)
+        self.assertFalse(cu_req_file.exists(), "无明确阶段与结果参数时 dispatch 零写盘")
+        self.assertIsNone(r_bare_dsp.get("next_public_command"))
+        c_dsp, r_dsp, raw_dsp = _run_cli(
+            self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid,
+            "--requested-phases", "spec,plan,coding", "--requested-results", "spec.md", "--requested-results", "contracts.yaml",
+            "--prepare-only", env=self.env,
+        )
         self.assertEqual(0, c_dsp, raw_dsp)
         prep_cmd = r_dsp.get("next_public_command", "")
         self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", prep_cmd)
         self.assertIn("--completion-target feature", prep_cmd)
-        self.assertIn("--requested-phases spec,plan,coding,review,ut,testing", prep_cmd)
+        self.assertIn("--requested-phases spec,plan,coding", prep_cmd)
         self.assertNotIn("--freeze-scope", prep_cmd)
 
         # 4) R6 无死循环动作恢复：
@@ -899,7 +908,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual("S6", _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("stage"))
         self.assertTrue(_run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("registration_current"))
 
-        # 4b) 待收件 story_review 期间正文改动 -> 旧任务保留原件，next 不得推必然失败的 review --receive，改为 review --prepare
+        # 4b) 待收件 story_review 期间正文改动 -> 旧任务保留原件，普通 prepare 拒静默覆盖并提示核实原调用；显式 CLI --new 撤回才可开新轮
         c_pend_sr, p_pend_sr, raw_pend_sr = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", "--mode", "replace", env=self.env)
         self.assertEqual((0, False), (c_pend_sr, p_pend_sr.get("reused")), raw_pend_sr)
         old_task_path = self.root / p_pend_sr["task"]
@@ -916,10 +925,18 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((0, False), (c_chk_edited, r_chk_edited.get("deliverable")), r_chk_edited)
         self.assertIsNone(r_chk_edited.get("pending_story_review"))
         self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid, env=self.env)[0])
-        c_new_sr, p_new_sr, raw_new_sr = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        c_plain_blocked, _, raw_plain_blocked = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(1, c_plain_blocked, raw_plain_blocked)
+        self.assertIn(p_pend_sr["task"], raw_plain_blocked)
+        self.assertEqual(old_task_sha, _sha256_bytes(old_task_path.read_bytes()), "普通 prepare 拒覆盖期间旧待收任务原件必须完整保留")
+        c_new_sr, p_new_sr, raw_new_sr = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", p_pend_sr["task"], "--completion", json.dumps({"invocation": "inv-f4-wd-sr", "state": "cancelled"}),
+            "--reason", "正文已变更且旧任务中止", env=self.env,
+        )
         self.assertEqual((0, False), (c_new_sr, p_new_sr.get("reused")), raw_new_sr)
         self.assertNotEqual(p_pend_sr["task"], p_new_sr["task"])
-        self.assertEqual(old_task_sha, _sha256_bytes(old_task_path.read_bytes()), "旧待收任务原件必须完整保留")
+        self.assertEqual(old_task_sha, _sha256_bytes(old_task_path.read_bytes()), "显式 --new 撤回后旧待收任务原件必须完整保留")
 
         # 未登记新改稿时 dispatch 拒入施工；重登后 next 直接进 S6（不再弹窗选 pause/delivery-target）
         self.assertEqual(1, _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, env=self.env)[0])
@@ -929,7 +946,12 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
         c_inval, n_inval, raw_inval = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S6"), (c_inval, n_inval.get("stage")), raw_inval)
-        self.assertEqual(0, _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, "--prepare-only", env=self.env)[0])
+        c_dsp_after, _, raw_dsp_after = _run_cli(
+            self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid,
+            "--requested-phases", "spec,plan,coding", "--requested-results", "spec.md", "--requested-results", "contracts.yaml",
+            "--prepare-only", env=self.env,
+        )
+        self.assertEqual(0, c_dsp_after, raw_dsp_after)
 
         # R1：无 --provider 派单不放开通配；改 --provider 复用同轮；质询期间工作稿变更时首收/幂等重收/next/文本四处一致路由到 review --prepare
         bp_r1_draft = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
@@ -1043,29 +1065,41 @@ class S04ReviewAndPublishTests(unittest.TestCase):
             self.assertIn("--executor", cmd_val)
             self.assertNotIn("<任务md路径>", cmd_val)
 
-        # 3) R9: --new without withdrawal args blocks cleanly when an active unreceived round exists
+        # 3) R9 + R7: --new without withdrawal args blocks cleanly when an active unreceived round exists
         c_new_blk, _, raw_new_blk = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", env=self.env)
         self.assertEqual(1, c_new_blk, raw_new_blk)
         self.assertIn("review --receive", raw_new_blk)
 
-        # 4) R9: disk report exists -> even explicit withdrawal args with --new MUST block; and receive without --executor MUST reject
+        # 3b) R7: partial Ch1 first-answer without `conclusion` MUST NOT be treated as receivable/complete,
+        #     ordinary prepare reuses without touching disk, and explicit CLI --new (WITHOUT --target story) withdraws when terminated while keeping partial file!
         rep1 = self.root / p1["report"]
         rep1.parent.mkdir(parents=True, exist_ok=True)
+        partial_text = "## 第一章首答\n只看到了新增余额卡片，尚未写完通篇结论。\n"
+        rep1.write_text(partial_text, encoding="utf-8")
+        c_re_partial, p_re_partial, raw_re_partial = _run_cli(self.root, "review", "--feature", fid, "--prepare", env=self.env)
+        self.assertEqual((0, True, p1["task"]), (c_re_partial, p_re_partial.get("reused"), p_re_partial.get("task")), raw_re_partial)
+        self.assertFalse(p_re_partial.get("report_receivable"), raw_re_partial)
+        self.assertEqual(partial_text, rep1.read_text(encoding="utf-8"))
+        c_rx_partial, _, raw_rx_partial = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p1["task"],
+            "--completion", json.dumps({"invocation": "inv-r9-partial", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep1.name, "sha256": _sha256_bytes(rep1.read_bytes()), "blocker_count": 0}),
+            "--executor", "reader-partial", env=self.env,
+        )
+        self.assertEqual(1, c_rx_partial, raw_rx_partial)
+
+        # Now write a complete receivable fail report on disk -> explicit CLI --prepare --new (without --target story) MUST refuse!
         rep1.write_text(f"content_key: {p1['contentKey']}\nconclusion: fail\nenhance_figures: none\n\n## 第一章首答\n发现阻塞项。\n", encoding="utf-8")
         sha1 = _sha256_bytes(rep1.read_bytes())
 
-        wd_block = subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const [root, fid, revUri, task] = process.argv.slice(1);"
-             "const { prepareStoryReview } = await import(revUri);"
-             "try { prepareStoryReview(root, fid, { forceNew: true, taskPath: task, completion: { invocation: 'wd-1', state: 'cancelled' }, reason: 'aborted' }); console.log('UNEXPECTED_OK'); }"
-             "catch (e) { console.log(JSON.stringify({ blocked: true, msg: String(e?.message || e) })); }",
-             self.root.as_posix(), fid, review_uri, p1["task"]],
-            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", check=True,
+        c_wd_cli_blk, _, raw_wd_cli_blk = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", p1["task"], "--completion", json.dumps({"invocation": "wd-1", "state": "cancelled"}),
+            "--reason", "aborted", env=self.env,
         )
-        wd_block_doc = json.loads(wd_block.stdout.strip().splitlines()[-1])
-        self.assertTrue(wd_block_doc.get("blocked"), wd_block.stdout)
-        self.assertIn("已存在", wd_block_doc.get("msg", ""))
+        self.assertEqual(1, c_wd_cli_blk, raw_wd_cli_blk)
+        self.assertIn("存在可收件的待收任务", raw_wd_cli_blk)
+        self.assertIn("禁止用 --new 跳过收件", raw_wd_cli_blk)
 
         c_no_exec, _, raw_no_exec = _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", p1["task"],
@@ -1076,41 +1110,55 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(1, c_no_exec, raw_no_exec)
         self.assertIn("--executor", raw_no_exec)
 
-        # Receive r1 fail cleanly with --executor, edit story slightly to prepare r2 (no report on disk), then verify withdrawal guard & previous_report preservation
+        # Receive r1 fail cleanly with --executor, edit story slightly to prepare r2 (write Ch1 partial only, no conclusion), then verify real CLI --new withdrawal without --target story
         c_r1, _, raw_r1 = self._receive_story_review(fid, p1, invocation="inv-r9-r1", conclusion="fail", blocker_count=1, executor="reader-r9-1")
         self.assertEqual(0, c_r1, raw_r1)
         story_p = feat / "AR" / "story.md"
         story_p.write_text(story_p.read_text(encoding="utf-8").replace("超出日限额时拒绝支付并展示具体差额。", "超出日限额时拒绝支付并展示差额与恢复提示。"), encoding="utf-8")
         c_p2, p2, raw_p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
         self.assertEqual((0, False, p1["report"]), (c_p2, p2.get("reused"), p2.get("previous_report")), raw_p2)
+        rep2 = self.root / p2["report"]
+        rep2.parent.mkdir(parents=True, exist_ok=True)
+        partial2 = "## 第一章首答\n未及完成即取消，保留首答原文件。\n"
+        rep2.write_text(partial2, encoding="utf-8")
 
-        # Withdrawal args without forceNew rejected; valid explicit withdrawal with forceNew supersedes r2 cleanly & preserves previous_report=p1.report
-        wd_flow = subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const [root, fid, revUri, task2] = process.argv.slice(1);"
-             "const { prepareStoryReview } = await import(revUri);"
-             "let noNewErr = '';"
-             "try { prepareStoryReview(root, fid, { forceNew: false, taskPath: task2, completion: { invocation: 'wd-r2-bad', state: 'cancelled' }, reason: 'missing --new' }); }"
-             "catch (e) { noNewErr = String(e?.message || e); }"
-             "const r3 = prepareStoryReview(root, fid, { forceNew: true, taskPath: task2, completion: { invocation: 'wd-r2-ok', state: 'cancelled' }, reason: 'reader timed out' });"
-             "const r3Reused = prepareStoryReview(root, fid, {});"
-             "console.log(JSON.stringify({ noNewErr, r3, r3Reused }));",
-             self.root.as_posix(), fid, review_uri, p2["task"]],
-            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", check=True,
+        # Withdrawal args without --new rejected; explicit CLI --prepare --new (WITHOUT --target story) withdraws r2 cleanly, keeps partial2 + p1 fail, and blocks reusing wd invocation in receive!
+        c_no_new, _, raw_no_new = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare",
+            "--task", p2["task"], "--completion", json.dumps({"invocation": "wd-r2-bad", "state": "cancelled"}),
+            "--reason", "missing --new", env=self.env,
         )
-        wd_doc = json.loads(wd_flow.stdout.strip().splitlines()[-1])
-        self.assertIn("--new", wd_doc["noNewErr"])
-        r3, r3_reused = wd_doc["r3"], wd_doc["r3Reused"]
-        self.assertFalse(r3.get("reused"))
-        self.assertEqual(p1["report"], r3.get("previous_report"))
-        self.assertIn(r3["task"], r3.get("receive_command", ""))
-        self.assertTrue(r3_reused.get("reused"))
-        self.assertEqual(p1["report"], r3_reused.get("previous_report"))
-        self.assertIn(r3["task"], r3_reused.get("receive_command", ""))
+        self.assertEqual(1, c_no_new, raw_no_new)
+        self.assertIn("--new", raw_no_new)
+        c_wd_ok, r3, raw_wd_ok = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", p2["task"], "--completion", json.dumps({"invocation": "wd-r2-ok", "state": "cancelled"}),
+            "--reason", "reader cancelled after ch1 first-answer", env=self.env,
+        )
+        self.assertEqual((0, False, p1["report"]), (c_wd_ok, r3.get("reused"), r3.get("previous_report")), raw_wd_ok)
+        self.assertEqual(partial2, rep2.read_text(encoding="utf-8"), "撤回后原部分首答报告不得被覆盖")
+        c_r3_reused, r3_reused, raw_r3_reused = _run_cli(self.root, "review", "--feature", fid, "--prepare", env=self.env)
+        self.assertEqual((0, True, r3["task"], p1["report"]), (c_r3_reused, r3_reused.get("reused"), r3_reused.get("task"), r3_reused.get("previous_report")), raw_r3_reused)
         st_after_wd = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        r1_rec = next(r for r in st_after_wd["reviews"] if r.get("task") == p1["task"])
         r2_rec = next(r for r in st_after_wd["reviews"] if r.get("task") == p2["task"])
-        self.assertTrue(r2_rec.get("superseded"))
+        self.assertEqual("fail", r1_rec.get("received", {}).get("conclusion"), "先前的实质 fail 不得被擦除")
         self.assertEqual("withdrawn", r2_rec.get("disposition"))
+        # Reusing wd-r2-ok invocation in receiveStoryReview MUST also fail (R7)
+        rep3 = self.root / r3["report"]
+        rep3.parent.mkdir(parents=True, exist_ok=True)
+        rep3.write_text(f"content_key: {r3['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n完整审毕。\n", encoding="utf-8")
+        c_dup_inv, _, raw_dup_inv = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r3["task"],
+            "--completion", json.dumps({"invocation": "wd-r2-ok", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep3.name, "sha256": _sha256_bytes(rep3.read_bytes()), "blocker_count": 0}),
+            "--executor", "reader-r9-dup", env=self.env,
+        )
+        self.assertEqual(1, c_dup_inv, raw_dup_inv)
+        self.assertIn("wd-r2-ok", raw_dup_inv)
+        c_chk_pend, chk_pend, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+        self.assertEqual((0, False), (c_chk_pend, chk_pend.get("deliverable")), chk_pend)
+        self.assertTrue(chk_pend.get("blocking_details") or chk_pend.get("missing_artifacts"), chk_pend)
 
         # 5) R9 pending figure_review next/status card & concrete receive command
         c_r3, _, raw_r3 = self._receive_story_review(fid, r3, invocation="inv-r9-r3", conclusion="pass", enhance_figures=fig1, executor="reader-r9-2")
