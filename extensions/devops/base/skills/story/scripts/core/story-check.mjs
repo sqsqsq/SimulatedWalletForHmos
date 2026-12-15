@@ -350,7 +350,7 @@ export async function cmdCheck(ctx, { registering = Boolean(ctx.args.registering
     const svgActive = Boolean(canon && !canon.problems.length && canon.bytes && !fs.readFileSync(ctx.storyPath).equals(canon.bytes));
     const remote = String(ctx.args.feature ?? '').startsWith('AR');
     process.stdout.write(svgActive
-      ? `\n[story-cli check] SVG 阅读视图激活：先 \`story-cli view --mode mermaid\` 再经 \`story-cli dispatch\` / \`next\` 核定当前归属并制备短 CU 请求（${remote ? '系统' : '本地'}需求）。\n`
-      : `\n[story-cli check] 交付门通过（${remote ? '系统' : '本地'}需求）；已有运行或请求先取当前持有者的下一动作，否则经 \`story-cli dispatch\` 制备 \`cu-requirement.md\` 后走原生 \`goal-mode-entry.ts --prepare-scope\`（或相应 \`--prepare-run\` / \`--freeze-scope\`）。\n`);
+      ? `\n[story-cli check] SVG 阅读视图激活：先 \`story-cli view --mode mermaid\` 再跑 \`--deliver\` 制备短 CU 请求（${remote ? '系统' : '本地'}需求）。\n`
+      : `\n[story-cli check] 交付门通过（${remote ? '系统' : '本地'}需求）；按 CU 制备 \`cu-requirement.md\` 后走 \`goal-mode-entry.ts --prepare-scope --requirement-file <cu>/cu-requirement.md\`。\n`);
   }
 }

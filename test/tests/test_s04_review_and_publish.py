@@ -855,28 +855,19 @@ class S04ReviewAndPublishTests(unittest.TestCase):
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("deliverable"),
                                           _run_cli(self.root, "check", "--deliver", "--feature", fid, env=self.env)[1].get("registration_current")))
 
-        # S04: 本地单已登记后直接经 S6 分流；--delivery 已退场；无参 dispatch 报缺参零写盘，传明确范围参数才制备 --prepare-scope
+        # S04: 本地单已登记后直接经 S6 分流；--delivery 已退场；dispatch --prepare-only 默认给出 --prepare-scope --completion-target feature 与非空阶段
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "implement", "--feature", fid, env=self.env)[0])
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "submit", "--feature", fid, env=self.env)[0])
         self.assertEqual(1, _run_cli(self.root, "next", "--delivery", "spec_plan", "--feature", fid, env=self.env)[0])
         c_sp, n_sp, raw_sp = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S6"), (c_sp, n_sp.get("stage")), raw_sp)
         self.assertNotIn("delivery-target", str(n_sp))
-        cu_req_file = self.root / "doc" / "features" / fid / cu_fid.split("--")[-1] / "cu-requirement.md"
-        c_bare_dsp, r_bare_dsp, raw_bare_dsp = _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, "--prepare-only", env=self.env)
-        self.assertEqual((1, True), (c_bare_dsp, r_bare_dsp.get("blocked")), raw_bare_dsp)
-        self.assertFalse(cu_req_file.exists(), "无明确阶段与结果参数时 dispatch 零写盘")
-        self.assertIsNone(r_bare_dsp.get("next_public_command"))
-        c_dsp, r_dsp, raw_dsp = _run_cli(
-            self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid,
-            "--requested-phases", "spec,plan,coding", "--requested-results", "spec.md", "--requested-results", "contracts.yaml",
-            "--prepare-only", env=self.env,
-        )
+        c_dsp, r_dsp, raw_dsp = _run_cli(self.root, "dispatch", "--feature", cu_fid, "--story-feature", fid, "--prepare-only", env=self.env)
         self.assertEqual(0, c_dsp, raw_dsp)
         prep_cmd = r_dsp.get("next_public_command", "")
         self.assertIn("framework/harness/scripts/goal-mode-entry.ts --prepare-scope", prep_cmd)
         self.assertIn("--completion-target feature", prep_cmd)
-        self.assertIn("--requested-phases spec,plan,coding", prep_cmd)
+        self.assertIn("--requested-phases spec,plan,coding,review,ut,testing", prep_cmd)
         self.assertNotIn("--freeze-scope", prep_cmd)
 
         # 4) R6 无死循环动作恢复：

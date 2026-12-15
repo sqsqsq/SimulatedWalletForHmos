@@ -403,19 +403,7 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
         for phase in ("spec", "plan"):
             author_top = (self.root / f"doc/extensions/devops/base/hooks/{phase}/author.md").read_text(encoding="utf-8").split("## ", 1)[0]
             self.assertNotIn("node -e ", author_top)
-            self.assertNotIn("≤3000 B", author_top)
-            self.assertNotIn("≤4096 B", author_top)
-            for token in (
-                "先取本阶段原生派发所指的请求、已采用输入和义务，跟完续块，再按当前身份交本阶段实物与验收。",
-                "story-cli dispatch",
-                "--prepare-run --run-mode attended",
-                "--freeze-scope",
-                'schema_version: "1.1"',
-                "established_by",
-                "frozen_scope_fingerprint",
-                "run_id",
-                f"--action {phase}",
-            ):
+            for token in ("cu-requirement.md", f"cu-obligations-{phase}.md", "--freeze-scope", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", f"--action {phase}"):
                 self.assertIn(token, author_top, (phase, token))
         for phase in ("spec", "plan"):
             ov = yaml.safe_load((self.root / f"doc/extensions/devops/base/rules/{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))

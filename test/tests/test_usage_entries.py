@@ -310,45 +310,25 @@ class TheRealHarnessRecordsUse(unittest.TestCase):
         res = self.stats(env)
         self.assertTrue(res["ok"], res)
         self.assertEqual([], json.loads(Path(res["facts"]).read_text(encoding="utf-8"))["requirements"])
-        # 夹具蓝图带一个真实 change unit：未冻结/缺参数的 bare dispatch 不伪造 6 阶段范围也不记 begin
+        # 夹具蓝图带一个真实 change unit：CU 路径的 prepare-only 预览同样零写
         cu = self.change_unit()
         cu_dir = self.fr / "balance-refresh"
-        bare = self.story_cli("dispatch", "--phase", "coding", "--prepare-only", "--json", feature=cu)
-        self.assertEqual(1, bare.returncode, bare.stdout + bare.stderr)
+        pre = self.story_cli("dispatch", "--phase", "coding", "--prepare-only", "--json", feature=cu)
+        self.assertEqual(0, pre.returncode, pre.stdout + pre.stderr)
+        preview = json.loads(pre.stdout)
+        self.assertEqual((True, True, "cu"), (preview["ok"], preview["prepare_only"], preview["kind"]), preview)
         self.assertFalse((self.fr / ".usage-id").exists())
         self.assertFalse((cu_dir / ".usage-id").exists())
         self.assertFalse((self.root / "doc" / "features" / ".usage-state.json").exists())
         self.assertFalse((self.root / "doc" / "usage.json").exists())
-        # 为该 CU 合法制备并冻结独立 plan 作用域后：prepare-only 零写，正式 dispatch 记产品 begin
-        req_rel = f"doc/features/{self.FEATURE}/req.md"
-        (self.root / req_rel).write_text("# 余额刷新需求\n\n支持 plan 闭环记录验证。\n", encoding="utf-8")
-        prep_scope = subprocess.run(
-            ["npx", "ts-node", "scripts/goal-mode-entry.ts", "--project-root", str(self.root), "--framework-root", str(self.root / "framework"),
-             "--feature", cu, "--prepare-scope", "--completion-target", "request", "--requested-phases", "plan",
-             "--requested-results", "contracts.yaml", "--requirement-file", req_rel],
-            cwd=self.root / "framework" / "harness", shell=(os.name == "nt"),
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
-        )
-        self.assertEqual(0, prep_scope.returncode, prep_scope.stdout + prep_scope.stderr)
-        frz = subprocess.run(
-            ["node", str(self.ext("hooks", "shared", "knowledge-task.mjs")), "--project-root", str(self.root), "--feature", cu, "--freeze-scope"],
-            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180,
-        )
-        self.assertEqual(0, frz.returncode, frz.stdout + frz.stderr)
-        pre = self.story_cli("dispatch", "--phase", "plan", "--prepare-only", "--json", feature=cu)
-        self.assertEqual(0, pre.returncode, pre.stdout + pre.stderr)
-        preview = json.loads(pre.stdout)
-        self.assertEqual((True, True, "cu"), (preview["ok"], preview["prepare_only"], preview["kind"]), preview)
-        self.assertFalse((cu_dir / ".usage-id").exists())
-        self.assertFalse((self.root / "doc" / "usage.json").exists())
-        self.assertFalse((cu_dir / "plan" / "reports" / "script-report.json").exists())
-        # 对照：同一条合法冻结 CU dispatch 不带 --prepare-only 就是派阶段作者，记产品 begin
-        full = self.story_cli("dispatch", "--phase", "plan", "--json", feature=cu)
+        self.assertFalse((cu_dir / "coding" / "reports" / "script-report.json").exists())
+        # 对照：同一条 CU dispatch 不带 --prepare-only 就是派阶段作者，记产品 begin
+        full = self.story_cli("dispatch", "--phase", "coding", "--json", feature=cu)
         self.assertEqual(0, full.returncode, full.stdout + full.stderr)
         self.assertEqual((True, False), (json.loads(full.stdout)["ok"], json.loads(full.stdout)["prepare_only"]))
         cu_key = f"{cu}-{(cu_dir / '.usage-id').read_text(encoding='utf-8').strip()}"
         self.assertEqual({}, usage(self.root)["requirements"][cu_key]["steps"])
-        self.assertEqual(["plan"], list(self.state()[cu_key]["starts"]))
+        self.assertEqual(["coding"], list(self.state()[cu_key]["starts"]))
         # 对照：普通 Feature 实际工作开始才写 begin（记录器 begin + 原任务自报的身份）；没有真实闭环时 finalize 被拒，不写完成
         (self.fr / ".usage-input.json").write_text(json.dumps({"agent": "opencode", "model": "m1"}), encoding="utf-8")
         begun = self.recorder("--begin", "--step", "review")

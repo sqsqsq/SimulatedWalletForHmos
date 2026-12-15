@@ -25,7 +25,7 @@ import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } fr
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { canonicalStoryBytes } from '../../skills/story/scripts/core/figures.mjs';
-import { basisDriftProblems, requiredAnswers, resolveAdoptedMaterials, resolveCuUxImages } from '../../skills/story/scripts/core/materials.mjs';
+import { basisDriftProblems, requiredAnswers, resolveCuUxImages } from '../../skills/story/scripts/core/materials.mjs';
 import { checkDeliverV1 } from '../../skills/story/scripts/core/publish.mjs';
 import { loadStateForFeature, requirementContext, resolveProjectPaths } from '../../skills/story/scripts/core/next-driver.mjs';
 
@@ -803,64 +803,10 @@ function collectCuOps(bp, unit, selected = null) {
   return ops;
 }
 
-const collectCuUxImages = (root, bpFeatureDir, n, bp, unit, selected, explicitUx, opts = {}) => {
-  try {
-    const res = resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx, opts);
-    if (Array.isArray(res)) return { images: res, gaps: [] };
-    return { images: Array.isArray(res?.images) ? res.images : [], gaps: Array.isArray(res?.gaps) ? res.gaps : [] };
-  } catch (e) {
-    stop(`CU ${unit?.change_unit_id ?? unit?.id ?? ''} UX 原型`, e?.message ?? String(e), '设计或取材责任方补齐真实可解析的图片原件');
-  }
+const collectCuUxImages = (root, bpFeatureDir, n, bp, unit, selected, explicitUx) => {
+  try { return resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx); }
+  catch (e) { stop(`CU ${unit?.change_unit_id ?? unit?.id ?? ''} UX 原型`, e?.message ?? String(e), '设计或取材责任方补齐真实可解析的图片原件'); }
 };
-
-export function verifyNativeRequirementUxParity(n, feature, uxImages, { requirementFile = null, requirement = null } = {}) {
-  const { resolveRequirementInput } = n.module('scripts/utils/goal-manifest.ts');
-  const { resolveRequirementReferenceImages } = n.module('scripts/utils/fidelity-shared.ts');
-  const resolved = resolveRequirementInput({
-    ...(requirementFile ? { requirementFile } : {}),
-    ...(requirement ? { requirement } : {}),
-    projectRoot: n.root,
-  });
-  const discoveredAbs = resolveRequirementReferenceImages(
-    n.root,
-    feature,
-    resolved.text,
-    { requirementSourceFiles: resolved.sources },
-  );
-  const normCmp = rel => (process.platform === 'win32' ? String(rel).toLowerCase() : String(rel));
-  const discoveredRels = [...new Set(discoveredAbs.map(abs => relDisplay(n.root, abs)))].sort();
-  const adoptedRels = [...new Set((uxImages ?? []).map(u => String(u?.path ?? '').replace(/\\/g, '/').trim()).filter(Boolean))].sort();
-  const adoptedNorms = new Set(adoptedRels.map(normCmp));
-  const discoveredNorms = new Set(discoveredRels.map(normCmp));
-  const gaps = [];
-  for (const rel of discoveredRels) {
-    if (!adoptedNorms.has(normCmp(rel))) {
-      gaps.push({
-        kind: 'extra_discovered_image',
-        path: rel,
-        owner: feature,
-        version: null,
-        ref: requirementFile || 'requirement',
-        reason: `原生 resolveRequirementReferenceImages 额外发现了未采用图片 ${rel}（可能是同目录旁图、正文目录引用或空集回退扫描 ux-reference/）`,
-        return_to: 'cu_requirement',
-      });
-    }
-  }
-  for (const rel of adoptedRels) {
-    if (!discoveredNorms.has(normCmp(rel))) {
-      gaps.push({
-        kind: 'missing_discovered_image',
-        path: rel,
-        owner: feature,
-        version: null,
-        ref: requirementFile || 'requirement',
-        reason: `最终需求输入未让原生 resolveRequirementReferenceImages 发现已采用 UX 原型 ${rel}`,
-        return_to: 'cu_requirement',
-      });
-    }
-  }
-  return { ok: gaps.length === 0, resolved, discovered_images: discoveredRels, gaps };
-}
 
 export function prepareCuRequirement(root, feature, opts = {}) {
   const absRoot = path.resolve(root);
@@ -884,7 +830,9 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   const bpRev = bp.revision;
   const bpSha = bpRead.blueprint_ref?.artifact_sha256 ?? unit.component_blueprint_ref?.artifact_sha256 ?? '';
 
-  const fResolved = readFeature(n.root, feature, opts.phase || unit.phases?.[0] || 'plan', opts.goalRunId ? { goalRunId: opts.goalRunId } : {});
+  // F1/R07 Story 归属：原生 requirement_path 已绑定时以原生绑定为唯一权威，拒绝冲突 --story-feature / 侧挂 --requirement-file / --requirement 覆盖；
+  // 仅当原生未绑定时才依次使用显式 --story-feature / --requirement-file，仍严禁凭共享蓝图目录存在 AR/story.md 猜归属
+  const fResolved = readFeature(n.root, feature, opts.phase || unit.phases?.[0] || 'plan');
   const nativeBoundRel = fResolved?.requirement_path ?? null;
   const nativeBound = nativeBoundRel ? inspectRequirementBinding(n.root, featuresDir, nativeBoundRel) : null;
   const isStoryMd = abs => Boolean(abs && path.basename(abs) === 'story.md' && path.basename(path.dirname(abs)) === 'AR');
@@ -946,6 +894,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     if (!stLoad.ok || !stLoad.exists) {
       stop(`CU ${feature}`, stLoad.error?.observed || `关联 Story ${storyFeatureId} 状态不可读或尚未初始化`, '先完成 Story S4 审查与 publish --register');
     }
+    const st = stLoad.state;
     const deliv = checkDeliverV1(n.root, storyFeatureId);
     if (!deliv.deliverable || !deliv.registration_current) {
       stop(`CU ${feature}`, `关联 Story ${storyFeatureId} 尚未处于当前有效交付/登记状态：${(deliv.problems ?? []).join('；') || '未通过交付门'}`, '先回 Story S4 完成独立审查/单图复核并通过 story-cli publish --register 登记');
@@ -968,20 +917,20 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     storyLines = ['- story_binding: none', `- source_origin: ${origin}`];
   }
 
-  // R2/Q2 + S04 UX 同一采用关系取图：传同一个 bpRead 与真实父 Story 给 resolveAdoptedMaterials -> resolveCuUxImages
+  // R2/Q2: CU-scoped projection (purpose, design_refs acceptance/boundaries, authoritative UX images)
   const skillBundle = selectBlueprintSkillContent(bp, unit);
-  const adopted = storyFeatureId ? resolveAdoptedMaterials(n.root, storyFeatureId, { designRead: bpRead }) : null;
-  const uxRes = collectCuUxImages(
-    n.root, bpDir, n, bp, unit, skillBundle.selected, opts.uxPaths,
-    { bpRead, storyFeature: storyFeatureId, adopted },
-  );
-  const uxImages = uxRes.images;
-  const uxGaps = [...uxRes.gaps];
-
+  const uxImages = collectCuUxImages(n.root, bpDir, n, bp, unit, skillBundle.selected, opts.uxPaths);
   const { resolveContextAdapterImageInput } = n.module('scripts/utils/multimodal-probe.ts');
   const { resolveFidelityRoutingDecision } = n.module('scripts/utils/fidelity-shared.ts');
   const probe = resolveContextAdapterImageInput(n.root, n.frameworkRoot, opts.adapter);
   const summarySeed = String(unit.purpose || opts.requirement || unit.change_unit_id || kind.changeUnitId).trim();
+  const fidelity = resolveFidelityRoutingDecision({
+    requirementText: summarySeed,
+    capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
+    manifestFidelity: opts.fidelity,
+    executionIdentity: `cu:${feature}`,
+    requirementSha: crypto.createHash('sha256').update(summarySeed, 'utf8').digest('hex'),
+  });
 
   const selAccepts = (skillBundle.selected ?? []).map(s => s?.target?.acceptance).filter(Boolean);
   const allCriteria = [...(skillBundle.acceptance?.criteria ?? []), ...selAccepts.flatMap(a => a?.criteria ?? [])];
@@ -997,154 +946,46 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   const ops = collectCuOps(bp, unit, skillBundle.selected);
   const nonGoals = (unit.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').trim()).filter(Boolean);
   const refFiles = (bpRead.source_index?.sources ?? []).map(s => `${s.item_id}:${s.path}`);
-  const navLines = [
-    '## 来源与人答定位',
-    ...(refFiles.length ? refFiles.map(r => `- ${r}`) : ['- 见蓝图 source_index 与原生输入']),
-    ...(stateAbs && fs.existsSync(stateAbs) ? [`- 人答记录：${relDisplay(n.root, stateAbs)}`] : []),
-  ];
 
-  // UX block keeps each occurrence's owner / ref / behavior while listing each shared physical path once
-  const uxBlock = [
-    '## UX 原型',
-    ...(uxImages.length
-      ? uxImages.flatMap(u => {
-        const occLines = Array.isArray(u.occurrences) && u.occurrences.length > 1
-          ? u.occurrences.map(o => `  - occurrence: ${o.owner} @ ${o.ref}${o.anchor ? `#${o.anchor}` : ''} (${o.behavior})`)
-          : [];
-        return [`- ux_owner: ${u.owner} (${u.behavior})`, ...occLines, `  path: ${u.path}`];
-      })
-      : ['- ux_prototypes: none（本 CU 无适用 UX 原型义务）']),
-  ];
-  const bodyDetails = [
+  const header = [`# CU 请求：${feature}`, '', `- cu_id: ${unit.change_unit_id ?? unit.id ?? kind.changeUnitId}`, `- blueprint_id: ${kind.blueprintId}`, `- blueprint_revision: ${bpRev}`, `- blueprint_sha256: ${bpSha}`, ...storyLines, `- ux_probe: adapter=${probe.adapter} image_input=${probe.imageInput} supported=${probe.supported} fidelity=${fidelity.effective}`];
+  const uxBlock = ['## UX 原型', ...(uxImages.length ? uxImages.flatMap(u => [`- ux_owner: ${u.owner} (${u.behavior})`, `  path: ${u.path}`]) : ['- ux_prototypes: none（本 CU 无适用 UX 原型义务）'])];
+  const fullDetails = [
     '## 目标与边界', `- 目标：${summarySeed.replace(/\s+/g, ' ')}`, `- 非目标：${nonGoals.join('；') || '按蓝图边界不越界扩改'}`,
     `- 承担设计对象：${(unit.design_refs ?? []).map(r => (typeof r === 'string' ? r : `${r?.target?.kind}:${r?.target?.id}`)).join('、') || '（无）'}`,
     `- 验收编号：${acIds.join('、') || '（见蓝图或本 CU spec）'}`, ...(boundaries.length ? [`- 边界条款：${boundaries.join('；')}`] : []), '',
-    '## 写操作四态义务', ...(ops.length ? ops.map(o => `- ${o.owner} / ${o.operation_id}: ${o.summary}`) : ['- 本 CU 无额外外部或持久化四态写操作义务']),
+    '## 写操作四态义务', ...(ops.length ? ops.map(o => `- ${o.owner} / ${o.operation_id}: ${o.summary}`) : ['- 本 CU 无额外外部或持久化四态写操作义务']), '',
+    '## 来源与人答定位', ...(refFiles.length ? refFiles.map(r => `- ${r}`) : ['- 见蓝图 source_index 与原生输入']), ...(stateAbs && fs.existsSync(stateAbs) ? [`- 人答记录：${relDisplay(n.root, stateAbs)}`] : []),
   ];
 
-  const writeDetailFile = (sections) => {
-    const detailText = [`# CU 扩展明细：${feature}`, '', ...sections].join('\n') + '\n';
+  let bodyText = [...header, '', ...uxBlock, '', ...fullDetails].join('\n').trim(), detailRel = null;
+  if (Buffer.byteLength(bodyText, 'utf8') > CU_REQ_LIMIT) {
+    const detailText = [`# CU 扩展明细：${feature}`, '', ...fullDetails].join('\n') + '\n';
     const detailSha = crypto.createHash('sha256').update(detailText, 'utf8').digest('hex');
     const detailAbs = path.join(cuDir, 'context', `cu-detail-${detailSha.slice(0, 12)}.md`);
     fs.mkdirSync(path.dirname(detailAbs), { recursive: true });
     if (!fs.existsSync(detailAbs)) fs.writeFileSync(detailAbs, detailText, 'utf8');
-    return { rel: relDisplay(n.root, detailAbs), sha: detailSha };
-  };
-
-  // Keep pure-navigation source_index listings out of cu-requirement.md main text so directory refs never pull sibling images
-  const headerBase = [`# CU 请求：${feature}`, '', `- cu_id: ${unit.change_unit_id ?? unit.id ?? kind.changeUnitId}`, `- blueprint_id: ${kind.blueprintId}`, `- blueprint_revision: ${bpRev}`, `- blueprint_sha256: ${bpSha}`, ...storyLines];
-  let detailRel = null;
-  let mainSections;
-  const candidateWithInlineDetails = [...headerBase, '', ...uxBlock, '', ...bodyDetails].join('\n').trim();
-  if (Buffer.byteLength(candidateWithInlineDetails, 'utf8') > CU_REQ_LIMIT) {
-    const d = writeDetailFile([...bodyDetails, '', ...navLines]);
-    detailRel = d.rel;
-    const compactBody = [`目标：${summarySeed.replace(/\s+/g, ' ').slice(0, 140)}`, `AC：${acIds.join(',') || '按蓝图'} | 四态：${ops.map(o => `${o.owner}/${o.operation_id}`).join(',') || 'none'}`, `完整边界/四态/材料明细（零删减）：${d.rel} (sha256:${d.sha})`];
-    mainSections = [...uxBlock, '', '## 义务与明细指针', ...compactBody.map(l => `- ${l}`)];
-  } else if (refFiles.length > 0 || (stateAbs && fs.existsSync(stateAbs))) {
-    const d = writeDetailFile(navLines);
-    detailRel = d.rel;
-    mainSections = [...uxBlock, '', ...bodyDetails, '', '## 来源与人答定位', `- 来源与人答导航明细（仅导航，不带目录入主文）：${d.rel} (sha256:${d.sha})`];
-  } else {
-    mainSections = [...uxBlock, '', ...bodyDetails];
+    detailRel = relDisplay(n.root, detailAbs);
+    const compactBody = [`目标：${summarySeed.replace(/\s+/g, ' ').slice(0, 140)}`, `AC：${acIds.join(',') || '按蓝图'} | 四态：${ops.map(o => `${o.owner}/${o.operation_id}`).join(',') || 'none'}`, `完整边界/四态/材料明细（零删减）：${detailRel} (sha256:${detailSha})`];
+    bodyText = [...header, '', ...uxBlock, '', '## 义务与明细指针', ...compactBody.map(l => `- ${l}`)].join('\n').trim();
   }
-
-  // Final text for fidelity & native image discovery (never judge only on summarySeed)
-  const preTextForFidelity = [...headerBase, '', ...mainSections].join('\n').trim();
-  const fidelity = resolveFidelityRoutingDecision({
-    requirementText: preTextForFidelity,
-    capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
-    manifestFidelity: opts.fidelity,
-    executionIdentity: `cu:${feature}`,
-    requirementSha: crypto.createHash('sha256').update(preTextForFidelity, 'utf8').digest('hex'),
-  });
-  const finalHeader = [...headerBase, `- ux_probe: adapter=${probe.adapter} image_input=${probe.imageInput} supported=${probe.supported} fidelity=${fidelity.effective}`];
-  const bodyText = `${[...finalHeader, '', ...mainSections].join('\n').trim()}\n`;
   const finalBytes = Buffer.byteLength(bodyText, 'utf8');
-  const sha = crypto.createHash('sha256').update(bodyText, 'utf8').digest('hex');
-
-  const primaryAbs = path.join(cuDir, 'cu-requirement.md');
-  const primaryRel = relDisplay(n.root, primaryAbs);
-  const normCmp = p => (process.platform === 'win32' ? String(p).toLowerCase() : String(p));
-  const adoptedNormSet = new Set(uxImages.map(u => normCmp(u.path)));
-  const hasUnadoptedSiblingInCuDir = fs.existsSync(cuDir) && fs.readdirSync(cuDir, { withFileTypes: true }).some((ent) => {
-    if (!ent.isFile()) return false;
-    if (!/\.(png|jpe?g|webp)$/i.test(ent.name)) return false;
-    const rel = relDisplay(n.root, path.join(cuDir, ent.name));
-    return !adoptedNormSet.has(normCmp(rel));
-  });
-
-  const existingPrimarySha = fs.existsSync(primaryAbs) ? crypto.createHash('sha256').update(fs.readFileSync(primaryAbs)).digest('hex') : null;
-  const isBound = Boolean(
-    opts.preserveExisting
-    || fResolved?.scope === 'frozen'
-    || fResolved?.run_id
-    || ['execution-scope.json', 'scope-candidate.json', 'facts.md', 'goal-runs'].some(k => fs.existsSync(path.join(cuDir, k))),
-  );
-
-  // If already bound (with different bytes) or primary cuDir has unadopted sibling images, isolate derived request under context/<sha>/
-  let targetAbs = primaryAbs;
-  let targetRel = primaryRel;
-  let versioned = false;
-  let reused = false;
-  let preservedPath = null;
-  let preservedSha256 = null;
-  if (existingPrimarySha === sha) {
-    reused = true;
-  } else if (existingPrimarySha !== null && isBound) {
-    targetAbs = path.join(cuDir, 'context', sha, 'cu-requirement.md');
-    targetRel = relDisplay(n.root, targetAbs);
-    versioned = true;
-    preservedPath = primaryRel;
-    preservedSha256 = existingPrimarySha;
-  } else if (hasUnadoptedSiblingInCuDir && existingPrimarySha === null) {
-    targetAbs = path.join(cuDir, 'context', sha, 'cu-requirement.md');
-    targetRel = relDisplay(n.root, targetAbs);
-    versioned = true;
+  const sha = crypto.createHash('sha256').update(bodyText, 'utf8').digest('hex'), primaryAbs = path.join(cuDir, 'cu-requirement.md'), primaryRel = relDisplay(n.root, primaryAbs);
+  if (!fs.existsSync(primaryAbs)) {
+    fs.mkdirSync(path.dirname(primaryAbs), { recursive: true });
+    fs.writeFileSync(primaryAbs, bodyText, 'utf8');
+    return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
   }
-
-  let wroteFile = false;
-  if (opts.checkOnly !== true) {
-    if (!fs.existsSync(targetAbs) || (!isBound && !versioned && !reused)) {
-      fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
-      fs.writeFileSync(targetAbs, bodyText, 'utf8');
-      wroteFile = true;
-    }
+  const existingSha = crypto.createHash('sha256').update(fs.readFileSync(primaryAbs)).digest('hex');
+  if (existingSha === sha) return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, reused: true, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+  const isBound = Boolean(opts.preserveExisting || ['execution-scope.json', 'scope-candidate.json', 'facts.md', 'goal-runs'].some(k => fs.existsSync(path.join(cuDir, k))));
+  if (!isBound) {
+    fs.writeFileSync(primaryAbs, bodyText, 'utf8');
+    return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
   }
-
-  // Verify final persisted requirement file (or explicit external file when direct-verify requested) using real resolveRequirementInput -> resolveRequirementReferenceImages
-  const nativeInputToVerify = opts.verifyTarget === 'explicit' && opts.requirement
-    ? { requirement: opts.requirement }
-    : opts.verifyTarget === 'explicit' && opts.requirementFile
-      ? { requirementFile: relDisplay(n.root, path.resolve(n.root, opts.requirementFile)) }
-      : { requirementFile: targetRel };
-  const parity = (nativeInputToVerify.requirementFile && !fs.existsSync(path.resolve(n.root, nativeInputToVerify.requirementFile)))
-    ? { ok: true, resolved: { text: bodyText, sources: [] }, discovered_images: [], gaps: [] }
-    : verifyNativeRequirementUxParity(n, feature, uxImages, nativeInputToVerify);
-  uxGaps.push(...parity.gaps);
-
-  // If gaps were detected on a brand-new unattached file we just created, clean up the unattached file unless caller asked to keep
-  if (uxGaps.length > 0 && wroteFile && !versioned && !isBound && opts.keepOnGap !== true) {
-    try { fs.unlinkSync(targetAbs); } catch {}
-  }
-
-  const finalParity = {
-    ok: uxGaps.length === 0,
-    feature,
-    path: targetRel,
-    ...(preservedPath ? { preserved_path: preservedPath, preserved_sha256: preservedSha256 } : {}),
-    sha256: sha,
-    bytes: finalBytes,
-    ...(reused ? { reused: true } : {}),
-    versioned,
-    detail_path: detailRel,
-    ux_images: uxImages,
-    ux_gaps: uxGaps,
-    discovered_images: parity.discovered_images,
-    probe,
-    fidelity,
-  };
-  return finalParity;
+  const revAbs = path.join(cuDir, 'context', sha, 'cu-requirement.md');
+  fs.mkdirSync(path.dirname(revAbs), { recursive: true });
+  if (!fs.existsSync(revAbs)) fs.writeFileSync(revAbs, bodyText, 'utf8');
+  return { ok: true, feature, path: relDisplay(n.root, revAbs), preserved_path: primaryRel, preserved_sha256: existingSha, sha256: sha, bytes: finalBytes, versioned: true, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
 }
 
 function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
@@ -1157,7 +998,7 @@ function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
 
 function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   if (!FEATURE_ACTIONS.includes(phase)) stop(feature, `非法阶段：${phase}`, `应为 ${FEATURE_ACTIONS.join('/')}`);
-  const f = readFeature(absRoot, feature, phase, opts.goalRunId ? { goalRunId: opts.goalRunId } : {});
+  const f = readFeature(absRoot, feature, phase);
   if (f.status !== 'ok') stop(`CU ${feature}`, f.issues.map(i => `${i.code}:${i.message}`).join('；'), '检查原生 Feature/CU 状态');
   loadKnowledge(absRoot);
   const judged = featureKnowledge(absRoot, feature, f.spec?.contracts ?? null);
@@ -1268,11 +1109,9 @@ if (isKtMain) {
         adapter: opt('--adapter'), fidelity: opt('--fidelity'),
         storyFeature: opt('--story-feature'),
         requirementFile: opt('--requirement-file'), requirement: opt('--requirement'),
-        goalRunId: opt('--goal-run-id'),
         preserveExisting: argv.includes('--preserve-existing'),
-        verifyTarget: opt('--verify-target'),
       });
-      process.stdout.write(`${JSON.stringify(res, null, 1)}\n`); process.exit(res.ok === false ? 1 : 0);
+      process.stdout.write(`${JSON.stringify(res, null, 1)}\n`); process.exit(0);
     } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
   }
   if (argv.includes('--read-obligations')) {
