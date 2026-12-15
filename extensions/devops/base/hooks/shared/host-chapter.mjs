@@ -2,18 +2,17 @@
  * 宿主扩展章 —— Framework 模板留给扩展的锚点章（spec「宿主扩展治理项」、plan「宿主扩展（可选）」），
  * 作者在这里讲本单位怎样落实设计里的知识判断。只在本次确有 spec.md / plan.md 时核，只核结构与引用：
  * 这一章在；本单位承接的那几类各有小节；规约小节表里写到的编号是设计判断过的单元；引用的验收编号在 acceptance.yaml 里有；
- * plan 的逐点表在「埋点」小节里。讲得对不对、够不够归独立审查。
+ * plan 承接埋点时「埋点」小节在。讲得对不对、够不够归独立审查。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parseDocument } from '../../skills/story/scripts/core/story-doc.mjs';
 import { acceptanceIdRe, acceptanceIds } from './contracts.mjs';
 import { unitDuties } from './knowledge-application.mjs';
-import { planEventSection, statTableCols } from './stat-points.mjs';
+import { planEventSection } from './stat-points.mjs';
 
 //: 规约单元编号的形态（域前缀-序号），只在规约小节表格的第一列认
 const RULE_ID = /\b[A-Z][A-Z0-9]*-\d+\b/g;
-const POINT_TABLE = ['统计点', '责任方法'];
 
 /**
  * 按原生 `requiredOutputs` 与 `resolveFeatureArtifact` 判定本阶段正文状态（unknown / not_required / missing / ready）。
@@ -65,11 +64,6 @@ export function hostChapterProblems(text, { file, anchor, judged, acceptance = n
     const cited = doc.lines.slice(head.at, end).join('\n').match(acceptanceIdRe()) ?? [];
     for (const id of new Set(cited.filter(x => !ids.has(x)))) {
       problems.push(`${file}「${anchor}」：引用的验收 ${id} 在 ${acceptanceSource} 里没有`);
-    }
-  }
-  if (events && !doc.tables.some(x => within(x.line, home) && statTableCols(x.header, POINT_TABLE))) {
-    for (const t of doc.tables.filter(x => statTableCols(x.header, POINT_TABLE) && !within(x.line, home))) {
-      problems.push(`${file}：第 ${t.line + 1} 行的逐点表不在「${anchor}」的「埋点」小节里——埋点按指标在宿主扩展章落实`);
     }
   }
   return problems;

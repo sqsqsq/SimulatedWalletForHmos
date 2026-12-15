@@ -949,7 +949,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(st_before, st_file.read_bytes(), "预检阻断不应改写 state.json")
         self.assertEqual(q_count_before, len(list((feat / "blueprint" / "questioning").rglob("task.md"))))
 
-        #    6b) R3：Bad ref + valid gap -> MUST STILL reject (not masked by gap); Mixed local + gap without 统计点 -> reject；
+        #    6b) R3：Bad ref + valid gap -> MUST STILL reject (not masked by gap); empty-body detail -> reject (空原件);
+        #        Mixed local + gap with valid paragraph body (no fixed 统计点 table required) -> pass；
         #        纯外部 gap 统计明细无本端点位表时放行派审；无损标题降级仅告警不阻断（预检必须在无待收轮次前态下运行）
         gap_id = "gap-external-settle"
         base_r3 = copy.deepcopy(pub3)
@@ -972,15 +973,32 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(1, c_bg, bg_res)
         self.assertIn("evidence_refs 含无法解析", str(bg_res))
 
+        empty_event = copy.deepcopy(ext_only)
+        empty_event["review_summary"].pop("reader_guide", None)
+        empty_event["story_details"][0]["evidence_refs"] = ["view:logical/node:wallet-balance", f"gap:{gap_id}"]
+        empty_event["story_details"][0]["body"] = "  <!-- only comment -->  "
+        cand_empty = feat / "blueprint" / "cand-empty-event.yaml"
+        cand_empty.write_text(_dump_yaml(empty_event), encoding="utf-8")
+        c_emp, emp_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_empty), "--provider", "offline-r3-empty")
+        self.assertEqual(1, c_emp, emp_res)
+        self.assertIn("空原件", str(emp_res))
+
         mixed_gap = copy.deepcopy(ext_only)
         mixed_gap["review_summary"].pop("reader_guide", None)
         mixed_gap["story_details"][0]["evidence_refs"] = ["view:logical/node:wallet-balance", f"gap:{gap_id}"]
         cand_mix = feat / "blueprint" / "cand-mix-gap.yaml"
         cand_mix.write_text(_dump_yaml(mixed_gap), encoding="utf-8")
+        st_before_mix = st_file.read_bytes()
+        q_dirs_before = {p.name for p in (feat / "blueprint" / "questioning").iterdir()}
         c_mix, mix_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_mix), "--provider", "offline-r3-mix")
-        self.assertEqual(1, c_mix, mix_res)
-        self.assertIn("没有统计点", str(mix_res))
-        self.assertNotIn("reader_guide", str(mix_res))
+        self.assertEqual(0, c_mix, mix_res)
+        self.assertNotIn("没有统计点", str(mix_res))
+        self.assertNotIn("blueprint_reader_guide_stale", str(mix_res))
+        # 还原 state.json 与临时开启的 questioning 轮次，以免阻塞后续 S04b 用例
+        st_file.write_bytes(st_before_mix)
+        for p in (feat / "blueprint" / "questioning").iterdir():
+            if p.name not in q_dirs_before and p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
 
         # S04b: empty flow in review projection blocks before dispatch; constraintsFact oneOf reports concrete branch error
         contracts_dir = feat / "blueprint" / "contracts"

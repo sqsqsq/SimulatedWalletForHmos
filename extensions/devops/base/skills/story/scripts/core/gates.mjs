@@ -490,7 +490,7 @@ function precheckQuestioningDraft(native, projectRoot, draft, canonicalFull) {
       for (const [idx, p] of (stat.problems ?? []).entries()) {
         addProblem(`stat_points|${idx}|${p}`, `[stat_points] ${p}（由设计作者在 ${candRel} 修正）`);
       }
-      for (const d of stat.details ?? []) {
+      for (const d of [...(stat.details ?? []), ...(stat.externalGaps ?? [])]) {
         for (const [idx, p] of (d.problems ?? []).entries()) {
           addProblem(`stat_points:${d.id}|${idx}|${p}`, `[stat_points:${d.id}] ${p}（由设计作者在 ${candRel} 修正）`);
         }

@@ -1695,6 +1695,244 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
   return out;
 }
 
+/**
+ * 原生验收分层分类器（唯一真源：`scripts/utils/acceptance-layering.ts`）。
+ */
+export function utLayerClassifier(projectRoot) {
+  const layering = loadNative(projectRoot).module('scripts/utils/acceptance-layering.ts');
+  return {
+    validLayers: [...(layering.VALID_UT_LAYERS ?? ['unit', 'device', 'both'])],
+    normalizeUtLayer: layering.normalizeUtLayer,
+    isUnitUtLayer: layering.isUnitUtLayer,
+    isDeviceUtLayer: layering.isDeviceUtLayer,
+  };
+}
+
+/**
+ * 只读查询当前 Feature/Run 的 UT 结构覆盖映射（同源复用原生 `check-ut` 入口）。
+ *
+ * 参数只含 `projectRoot` + `feature` 时，先经 `readFeature(projectRoot, feature, 'ut')`
+ * 解析当前范围与 profile；若已转交活动 run 却缺 `MAISON_GOAL_RUN_ID`（或原生解析未就绪），
+ * 立即返回 `{ ok: false, status, reason }`，绝不降级回裸 Feature 或历史文件重建。
+ */
+export function utCoverageQuery(projectRoot, feature) {
+  const f = readFeature(projectRoot, feature, 'ut');
+  if (f.status !== 'ok') {
+    return {
+      ok: false,
+      status: f.status,
+      reason: (f.issues ?? []).map(i => i.message).join('；') || '原生 UT 阶段读取未就绪',
+      casesByAc: {},
+    };
+  }
+  if (!f.spec?.acceptance) {
+    return {
+      ok: false,
+      status: 'missing_acceptance',
+      reason: '原生未返回当前 UT 阶段有效验收（acceptance）',
+      casesByAc: {},
+    };
+  }
+  const native = loadNative(projectRoot);
+  const { loadFrameworkConfig } = native.module('config.ts');
+  const { loadResolvedProfile, isPhaseDisabledByProfile } = native.module('profile-loader.ts');
+  const { isCapabilitySkipped } = native.module('capability-registry.ts');
+  const { tryLoadUtHostImpl, getLastProfileHarnessLoadError } = native.module('profile-host-loader.ts');
+  const { SpecLoader } = native.module('scripts/utils/spec-loader.ts');
+  const ut = native.module('scripts/check-ut.ts');
+  const profile = loadResolvedProfile(native.root, loadFrameworkConfig(native.root), native.frameworkRoot);
+  if (isPhaseDisabledByProfile('ut', profile)
+    || isCapabilitySkipped(profile, 'ut.compile')
+    || isCapabilitySkipped(profile, 'ut.run')) {
+    return {
+      ok: false,
+      status: 'disabled',
+      reason: '当前 profile 禁用或跳过了 UT 阶段或 ut.compile / ut.run 能力',
+      casesByAc: {},
+    };
+  }
+  const host = tryLoadUtHostImpl(profile.profileDir);
+  if (!host) {
+    return {
+      ok: false,
+      status: 'missing_host',
+      reason: getLastProfileHarnessLoadError() ?? '找不到当前 profile 的 UT 读取器（ut-host-impl）',
+      casesByAc: {},
+    };
+  }
+  const loader = new SpecLoader(native.root, undefined, undefined, native.frameworkRoot);
+  const ctx = {
+    projectRoot: native.root,
+    feature,
+    frameworkRoot: native.frameworkRoot,
+    frameworkRel: rel(native.root, native.frameworkRoot),
+    harnessRoot: native.harness,
+    phase: 'ut',
+    resolvedProfile: profile,
+    phaseRule: loader.loadPhaseRule('ut'),
+    featureSpec: {
+      feature,
+      acceptance: f.spec.acceptance,
+      contracts: f.spec.contracts ?? undefined,
+      useCases: f.spec.useCases ?? undefined,
+    },
+  };
+  const runId = f.run_id ?? (process.env.MAISON_GOAL_RUN_ID?.trim() || undefined);
+  const { allUtFiles, targetResolution } = ut.loadUtCoverageTargets(ctx, host, runId);
+  const coverage = ut.inspectCoverageEvidence(ctx);
+  const dags = ut.loadDagFiles(ctx);
+  const hasUtArtifacts = targetResolution.targetCaseView.length > 0 || dags.files.length > 0 || coverage.status !== 'missing';
+  if (targetResolution.mode !== 'cover_feature_change') {
+    return {
+      ok: true,
+      status: 'non_feature_mode',
+      mode: targetResolution.mode,
+      hasUtArtifacts,
+      targetCount: targetResolution.targetCaseView.length,
+      dagCount: dags.files.length,
+      coverageStatus: coverage.status,
+      reason: `当前 UT 工作模式为 ${targetResolution.mode}（非 cover_feature_change，不按 feature AC 分派覆盖映射）`,
+      casesByAc: {},
+    };
+  }
+  if (coverage.status === 'invalid') {
+    return {
+      ok: false,
+      status: 'invalid_coverage',
+      mode: targetResolution.mode,
+      hasUtArtifacts: true,
+      reason: `UT 覆盖映射文件格式错误（${coverage.relPath}）：${(coverage.errors ?? []).join('；')}`,
+      casesByAc: {},
+    };
+  }
+  if (dags.issues?.length) {
+    return {
+      ok: false,
+      status: 'invalid_dags',
+      mode: targetResolution.mode,
+      hasUtArtifacts: true,
+      reason: `UT DAG 文件解析失败：${dags.issues.map(i => `${i.path}: ${i.error}`).join('；')}`,
+      casesByAc: {},
+    };
+  }
+  if (dags.files.some(({ dag }) => dag?.use_case) && !ctx.featureSpec.useCases) {
+    const local = loader.loadFeatureSpec(feature);
+    if (local?.useCases) ctx.featureSpec.useCases = local.useCases;
+  }
+  const resolveCases = ut.readUtAcceptanceCases(ctx, targetResolution.targetCaseView, dags.files, coverage);
+  const casesByAc = {};
+  for (const sec of ['criteria', 'boundaries', 'performance']) {
+    for (const item of (Array.isArray(f.spec.acceptance[sec]) ? f.spec.acceptance[sec] : [])) {
+      const id = String(item?.id ?? '').trim();
+      if (!id) continue;
+      const resolved = resolveCases(item);
+      const exactCases = (resolved.cases ?? []).filter(c => !c.candidate);
+      const candidateCases = (resolved.cases ?? []).filter(c => c.candidate === true);
+      casesByAc[id] = {
+        id,
+        exactCases,
+        candidateCases,
+        required: Boolean(resolved.required),
+        evidenceFiles: resolved.evidenceFiles ?? [],
+      };
+    }
+  }
+  return {
+    ok: true,
+    status: 'ready',
+    mode: targetResolution.mode,
+    hasUtArtifacts,
+    allUtCount: allUtFiles.length,
+    targetCount: targetResolution.targetCaseView.length,
+    dagCount: dags.files.length,
+    coverageStatus: coverage.status,
+    coveragePath: coverage.relPath ?? null,
+    casesByAc,
+  };
+}
+
+/**
+ * 只读查询当前 Feature/Run 的实机 `test-plan.md` 与结构化 TC→AC 映射
+ * （同源复用 `resolveFeatureArtifact` 与 `extractTcAcceptanceRefs`）。不读 `script-report.json`。
+ */
+export function testingPlanQuery(projectRoot, feature) {
+  const f = readFeature(projectRoot, feature, 'testing');
+  if (f.status !== 'ok') {
+    return {
+      ok: false,
+      status: f.status,
+      reason: (f.issues ?? []).map(i => i.message).join('；') || '原生 testing 阶段读取未就绪',
+      planExists: false,
+      hasTestingArtifacts: false,
+      tcRefs: {},
+      acToTcs: {},
+    };
+  }
+  const native = loadNative(projectRoot);
+  const { loadFrameworkConfig, resolveFeatureArtifact } = native.module('config.ts');
+  const { loadResolvedProfile, isPhaseDisabledByProfile } = native.module('profile-loader.ts');
+  const { extractTcAcceptanceRefs } = native.module('scripts/utils/execution-channel-evidence.ts');
+  const profile = loadResolvedProfile(native.root, loadFrameworkConfig(native.root), native.frameworkRoot);
+  if (isPhaseDisabledByProfile('testing', profile)) {
+    return {
+      ok: false,
+      status: 'disabled',
+      reason: '当前 profile 禁用了 testing 阶段',
+      planExists: false,
+      hasTestingArtifacts: false,
+      tcRefs: {},
+      acToTcs: {},
+    };
+  }
+  const planRes = resolveFeatureArtifact(native.root, feature, 'test-plan.md');
+  const dir = featureDir(native.root, feature);
+  const testingDir = dir ? path.join(dir, 'testing') : null;
+  let hasTestingArtifacts = Boolean(planRes?.exists);
+  if (!hasTestingArtifacts && testingDir && fs.existsSync(testingDir)) {
+    const stack = [testingDir];
+    while (stack.length && !hasTestingArtifacts) {
+      const cur = stack.pop();
+      for (const e of fs.readdirSync(cur, { withFileTypes: true })) {
+        if (e.isDirectory()) { stack.push(path.join(cur, e.name)); continue; }
+        if (/\.(md|json|yaml)$/.test(e.name) && e.name !== 'script-report.json') {
+          hasTestingArtifacts = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!planRes?.exists) {
+    return {
+      ok: true,
+      status: hasTestingArtifacts ? 'missing_plan' : 'no_artifacts',
+      planExists: false,
+      planRel: planRes ? rel(native.root, planRes.canonicalPath ?? planRes.actualPath) : null,
+      hasTestingArtifacts,
+      tcRefs: {},
+      acToTcs: {},
+    };
+  }
+  const planText = fs.readFileSync(planRes.actualPath, 'utf8');
+  const tcMap = extractTcAcceptanceRefs(planText);
+  const tcRefs = Object.fromEntries([...tcMap.entries()]);
+  const acToTcs = {};
+  for (const [tc, acs] of tcMap.entries()) {
+    for (const ac of acs) {
+      const key = String(ac).toUpperCase();
+      acToTcs[key] = [...new Set([...(acToTcs[key] ?? []), tc])];
+    }
+  }
+  return {
+    ok: true,
+    status: tcMap.size > 0 ? 'ready' : 'zero_mapping',
+    planExists: true,
+    planRel: rel(native.root, planRes.actualPath),
+    hasTestingArtifacts: true,
+    tcRefs,
+    acToTcs,
+  };
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const argv = process.argv.slice(2);
   const opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };

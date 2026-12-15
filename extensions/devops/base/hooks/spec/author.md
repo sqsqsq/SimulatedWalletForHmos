@@ -1,7 +1,7 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
 > **写前入口（三种进入方式；作者不自制卡）**：
-> 1. **经 Story 前台派发的 CU**：由 `story-cli dispatch --feature <FID> --phase spec [--story-feature <AR>]` 单点制备，按本次返回的短请求路径（`cu-requirement.md`，≤3000 B）与 `<cu>/context/cu-obligations-spec.md`（每块 ≤4096 B，含首块及全部续块）直接读取。未冻结时先按返回的 `next_public_command` 走原生 `framework/harness/scripts/goal-mode-entry.ts --prepare-scope`，写前跑 `fidelity-intent-init.ts --feature <FID> --requirement-file <本次返回的短请求路径>`，按需跑 `prepare-blueprint-design.ts --phase spec`，重读正式绑定再写。
+> 1. **经 Story 前台派发的 CU**：动笔前先打开本次派发所指的原生请求和本阶段义务，跟完续块并打开适用于本动作的原件。以当前 CU、采用设计与验收绑定确定责任范围。按本次原生输出要求交事实与结果。未冻结时先按派发给出的准备入口与原生流程完成范围冻结与绑定，重读正式绑定再写。
 > 2. **裸原生 CU（含合法无 Story 的 B7）**：直读本次原生绑定原件、`contracts.yaml`/验收与设计来源；需要动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations`（按输出中实际「必读原件」读取，不改 usage 计时）。
 > 3. **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
 > Facts 1.1：`schema_version: "1.1"` 为字符串；范围持有者、互斥身份（Feature 写 `feature` + `frozen_scope_fingerprint`，run 写 `feature` + `run_id`）与 `established_by` 直接读原生归属或 `--read-obligations` 输出（仅记本阶段 delta；工时按闭合时刻自动结算）。
@@ -18,8 +18,10 @@ spec 是这个施工单位的需求规格：补清本单位的行为、边界与
 
 施工单位的验收先看蓝图：承担对象带了验收且原生复用或派生时，沿用原生 resolved acceptance 与蓝图可读投影，不虚构不存在的本地 `acceptance.yaml`；仅做有据的局部细化（补条件、补边界场景），已声明的共同内容不改；蓝图没有验收投影的，由你按下面写出物理 `acceptance.yaml`。共同取舍要变的交设计负责方。非施工单位的维护 Feature 照下面写。
 
+按实际采用的每条规约和会改变结果的业务分支写验收。每项写前置、动作、应见和禁止结果、观察位置及负责方。按这项实际结果选择单测、设备、人工或组合，设备与单测分别给观察要点。
+
 本单位承接的每条适用条目（`outcome: applied`；处置以「（评审动作）」开头的不产生代码要求，不建验收），
-`acceptance.yaml` 里至少一条 criteria 写出它要求的可观察行为与验证责任，并用 `knowledge_refs` 列它：
+`acceptance.yaml` 里至少一条 criteria 写出它要求的可观察行为、原生验证层级（`ut_layer`: `unit` / `device` / `both`）与观察要点（`ut_focus` / `device_focus`），并用 `knowledge_refs` 列它：
 
 ```yaml
 criteria:

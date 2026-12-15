@@ -597,121 +597,271 @@ export function basisDriftProblems(ctx) {
   return out;
 }
 
-/** Authoritative CU UX image discovery: per-source & version subset with real design actions, zero unused/caption guesses. */
-export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx) {
+const DEFAULT_OCR_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const KNOWN_NON_OCR_IMAGE_EXTS = new Set(['.gif', '.bmp', '.svg', '.tif', '.tiff', '.ico', '.avif', '.heic']);
+
+/**
+ * Authoritative CU UX image discovery with strict CU/version/#anchor scoping:
+ * - Returns `{ images, gaps }`: one transport entry per file path (`images`), keeping per-occurrence actions separate.
+ * - Drops `title`/`name` fallbacks, cross-version `history` scans, global `discovery.facts`, and synthetic action placeholders.
+ * - Diagnoses unsupported non-OCR extensions and missing-action UX references as explicit gaps.
+ */
+export function resolveCuUxImagesWithGaps(root, bpFeatureDir, n, bp, unit, selected, explicitUx, opts = {}) {
   const { blueprintRefAddress } = n.module('scripts/utils/change-unit-model.ts');
   const { currentScopeItems, requirementTraceability } = n.module('scripts/utils/blueprint-requirement-traceability.ts');
+  let ocrExts = DEFAULT_OCR_IMAGE_EXTS;
+  try {
+    const fidMod = n.module('scripts/utils/fidelity-shared.ts');
+    if (fidMod?.OCR_PRESCAN_IMAGE_EXTENSIONS instanceof Set) ocrExts = fidMod.OCR_PRESCAN_IMAGE_EXTENSIONS;
+  } catch {}
+
+  const extOf = p => path.posix.extname(String(p ?? '').split('#')[0].trim()).toLowerCase();
+  const isOcrImg = p => ocrExts.has(extOf(p));
+  const isKnownImgExt = p => isOcrImg(p) || KNOWN_NON_OCR_IMAGE_EXTS.has(extOf(p));
+  const cleanText = v => String(v ?? '').replace(/\s+/g, ' ').trim();
+  const parseRef = (raw) => {
+    const full = String(raw ?? '').trim().replace(/\\/g, '/');
+    const hashIdx = full.indexOf('#');
+    const baseRaw = (hashIdx >= 0 ? full.slice(0, hashIdx) : full).trim();
+    const anchor = hashIdx >= 0 ? full.slice(hashIdx + 1).trim() : '';
+    const verMatch = /^([^@/\\]+)@v(\d+)$/i.exec(baseRaw);
+    const itemBase = verMatch ? verMatch[1] : baseRaw;
+    const explicitVersion = verMatch ? Number(verMatch[2]) : null;
+    return { full, baseRaw, itemBase, explicitVersion, anchor };
+  };
+  const toRootRel = (base) => {
+    if (!base || path.isAbsolute(base)) return '';
+    const fromRoot = path.resolve(root, base);
+    if (fs.existsSync(fromRoot)) return relDisplay(root, fromRoot);
+    const fromBp = path.resolve(bpFeatureDir, base);
+    if (fs.existsSync(fromBp)) return relDisplay(root, fromBp);
+    if (/[/.\\]/.test(base) && !base.includes('@')) return relDisplay(root, fromRoot);
+    return '';
+  };
+
   const addressed = new Set((unit?.design_refs ?? []).map(r => blueprintRefAddress(r)));
   const tracedIds = new Set(requirementTraceability(bp).filter(t => (t.blueprint_refs ?? []).some(ref => addressed.has(ref))).map(t => t.item_id));
-  const cuRaw = new Set();
-  const behaviorsByRel = new Map();
-  const isImg = p => /\.(png|jpe?g|webp|gif)$/i.test(p);
-  const normRef = ref => String(ref ?? '').split('#')[0].replace(/\\/g, '/').trim();
-  const toRel = ref => {
-    const bare = normRef(ref);
-    if (!bare || path.isAbsolute(bare)) return '';
-    return relDisplay(root, path.resolve(root, bare));
+  const cuIdLabel = unit?.change_unit_id ?? unit?.id ?? 'CU';
+
+  const occurrences = [];
+  const cuExactKeys = new Set();
+  const cuBaseRels = new Set();
+  const addOccurrence = (ref, owner, targetRef, action, extra = {}) => {
+    const parsed = parseRef(ref);
+    if (!parsed.baseRaw) return;
+    const rel = toRootRel(parsed.baseRaw);
+    const occKey = parsed.anchor ? `${rel || parsed.baseRaw}#${parsed.anchor}` : (rel || parsed.baseRaw);
+    cuExactKeys.add(parsed.full);
+    cuExactKeys.add(occKey);
+    if (rel) cuBaseRels.add(rel);
+    occurrences.push({
+      ...parsed,
+      rel,
+      occKey,
+      owner: owner || cuIdLabel,
+      targetRef: targetRef || '',
+      action: cleanText(action),
+      explicitVersion: extra.explicitVersion ?? parsed.explicitVersion,
+      isExplicit: Boolean(extra.isExplicit),
+    });
   };
-  const addRefBehavior = (ref, text) => {
-    const rel = toRel(ref);
-    const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
-    if (!rel || !isImg(rel) || !clean) return;
-    if (!behaviorsByRel.has(rel)) behaviorsByRel.set(rel, []);
-    const list = behaviorsByRel.get(rel);
-    if (!list.includes(clean)) list.push(clean);
-  };
-  const addRef = (ref, behavior = '') => {
-    const bare = normRef(ref);
-    if (!bare) return;
-    cuRaw.add(String(ref).trim());
-    cuRaw.add(bare);
-    addRefBehavior(bare, behavior);
-  };
+
+  // 1. Traced requirement scope items (never fall back to item.title / item.name)
   for (const item of currentScopeItems(bp)) {
     if (tracedIds.has(item.item_id) && item.source_ref) {
-      addRef(item.source_ref, item.summary || item.description || item.title || '');
+      const actionText = item.user_action || item.behavior || item.summary || item.description || '';
+      addOccurrence(item.source_ref, item.item_id, `scope:${item.item_id}`, actionText, {
+        explicitVersion: item.version ?? null,
+      });
     }
   }
-  addRef(unit?.provenance?.source_ref, unit?.purpose || unit?.summary || '');
-  addRef(unit?.source_ref, unit?.purpose || '');
+  // 2. Unit provenance / source_ref (never substitute unit.purpose as an image UI action)
+  const unitOwnAction = unit?.user_action || unit?.behavior || unit?.summary || unit?.description || '';
+  if (unit?.provenance?.source_ref) addOccurrence(unit.provenance.source_ref, cuIdLabel, `unit:${cuIdLabel}`, unitOwnAction);
+  if (unit?.source_ref) addOccurrence(unit.source_ref, cuIdLabel, `unit:${cuIdLabel}`, unitOwnAction);
+
+  // 3. Selected blueprint design objects for this CU (never fall back to target.name / target.title)
   for (const entry of selected ?? []) {
     const t = entry?.target;
     if (!t || typeof t !== 'object') continue;
-    const actionText = t.responsibility || t.user_action || t.behavior || t.summary || t.description || t.name || '';
-    addRef(t?.provenance?.source_ref, actionText);
-    addRef(t?.source_ref, actionText);
+    const actionText = t.responsibility || t.user_action || t.behavior || t.summary || t.description || '';
+    const owner = entry.ref || t.node_id || t.contract_id || t.decision_id || cuIdLabel;
+    if (t?.provenance?.source_ref) addOccurrence(t.provenance.source_ref, owner, entry.ref || owner, actionText);
+    if (t?.source_ref) addOccurrence(t.source_ref, owner, entry.ref || owner, actionText);
   }
+
+  // 4. CU-scoped discovery.facts ONLY: match exact ref/#anchor or addressed design target, never scan global facts
   for (const fct of bp?.discovery?.facts ?? []) {
     const fRef = fct?.provenance?.source_ref;
     if (!fRef) continue;
-    const rel = toRel(fRef);
-    if (rel && isImg(rel)) addRefBehavior(rel, fct?.value || fct?.summary || '');
+    const fp = parseRef(fRef);
+    const fRel = toRootRel(fp.baseRaw);
+    const fKey = fp.anchor ? `${fRel || fp.baseRaw}#${fp.anchor}` : (fRel || fp.baseRaw);
+    const targetHit = Boolean((fct?.subject && addressed.has(fct.subject)) || (fct?.design_ref && addressed.has(fct.design_ref)));
+    const exactHit = cuExactKeys.has(fp.full) || cuExactKeys.has(fKey) || (targetHit && fRel && cuBaseRels.has(fRel));
+    if (!exactHit) continue;
+    const factAction = cleanText(fct?.value || fct?.summary || fct?.description || '');
+    if (!factAction) continue;
+    for (const occ of occurrences) {
+      const sameTarget = occ.full === fp.full
+        || occ.occKey === fKey
+        || (!occ.anchor && !fp.anchor && occ.rel && occ.rel === fRel)
+        || (targetHit && occ.rel && occ.rel === fRel);
+      if (sameTarget && !occ.action) occ.action = factAction;
+    }
   }
 
-  const cuFilePaths = new Set();
-  for (const raw of [...cuRaw]) {
-    const rel = toRel(raw);
-    if (rel) cuFilePaths.add(rel);
+  // 5. Explicit --ux paths (no fake placeholder action text)
+  if (Array.isArray(explicitUx)) {
+    for (const u of explicitUx) {
+      if (typeof u === 'string') addOccurrence(u, cuIdLabel, '--ux', '', { isExplicit: true });
+      else if (u?.path) addOccurrence(u.path, u.owner || cuIdLabel, '--ux', u.behavior || u.action || '', { isExplicit: true });
+    }
   }
 
+  // Resolve ONLY adopted versions in materials.json (never scan stale history or cross-version bare it.id)
   const mat = readJsonOrNull(path.join(bpFeatureDir, 'AR', 'story-src', 'materials.json'));
-  const rawList = [], matKnown = new Set();
-  const cuIdLabel = unit?.change_unit_id ?? unit?.id ?? 'CU';
-  const pushCandidate = (pathStr, ownerLabel, explicitBehavior = '') => {
-    const rel = relDisplay(root, path.isAbsolute(pathStr) ? pathStr : path.resolve(root, pathStr));
-    const list = [];
-    if (explicitBehavior && String(explicitBehavior).trim()) list.push(String(explicitBehavior).replace(/\s+/g, ' ').trim());
-    for (const b of behaviorsByRel.get(rel) ?? []) if (!list.includes(b)) list.push(b);
-    rawList.push({
-      path: pathStr,
-      owner: ownerLabel || cuIdLabel,
-      behavior: list.join('；') || '已引用原型但当前单元缺少界面动作依据，待回设计补齐',
+  const adoptedVersionById = new Map();
+  for (const s of opts.sourceIndex ?? []) {
+    if (s?.item_id) adoptedVersionById.set(String(s.item_id), { version: s.version ?? null, path: s.path ? String(s.path).replace(/\\/g, '/') : null });
+  }
+  const adoptedItems = [];
+  for (const it of mat?.items ?? []) {
+    if (it?.kind === 'answer') continue;
+    const adoptedMeta = adoptedVersionById.get(String(it?.id ?? ''));
+    let chosen = it;
+    if (adoptedMeta && adoptedMeta.version !== null && adoptedMeta.version !== undefined) {
+      const pool = [it, ...(Array.isArray(it?.history) ? it.history : [])];
+      const matchVer = pool.find(v => Number(v?.version) === Number(adoptedMeta.version));
+      if (!matchVer) continue;
+      chosen = matchVer;
+    }
+    const verTag = chosen?.version ?? it?.version;
+    const ownerTag = it?.id ? `${it.id}${verTag !== undefined ? `@v${verTag}` : ''}` : cuIdLabel;
+    const itSrc = String(chosen?.source?.path ?? '').replace(/\\/g, '/');
+    const itSrcRel = itSrc ? relDisplay(root, path.resolve(bpFeatureDir, ...itSrc.split('/'))) : '';
+    const itRootRel = itSrc ? relDisplay(root, path.resolve(root, ...itSrc.split('/'))) : '';
+    const assetPaths = [];
+    for (const a of chosen?.assets ?? []) {
+      const ap = String(a?.path ?? '').replace(/\\/g, '/');
+      if (!ap) continue;
+      const assetRel = relDisplay(root, path.resolve(bpFeatureDir, ...ap.split('/')));
+      assetPaths.push({ raw: ap, rel: assetRel });
+    }
+    adoptedItems.push({
+      id: it?.id ? String(it.id) : null,
+      version: verTag !== undefined ? Number(verTag) : null,
+      kind: chosen?.kind ?? it?.kind ?? null,
+      ownerTag,
+      itSrc,
+      itSrcRel,
+      itRootRel,
+      assetPaths,
     });
+  }
+
+  const byRel = new Map();
+  const gaps = [];
+  const pushOccurrenceForPath = (rawPath, occ) => {
+    const norm = String(rawPath ?? '').replace(/\\/g, '/').trim();
+    if (!norm) return;
+    const abs = path.isAbsolute(norm) ? norm : path.resolve(root, norm);
+    const rel = relDisplay(root, abs);
+    if (rel.startsWith('..') || !fs.existsSync(abs)) {
+      throw new MaterialError(`UX 原型路径无效或盘上缺失：${norm}`);
+    }
+    if (!isOcrImg(rel)) {
+      if (isKnownImgExt(rel)) {
+        const ext = extOf(rel);
+        gaps.push({
+          kind: 'unsupported_extension',
+          path: rel,
+          ext,
+          ref: occ.full || rel,
+          owner: occ.owner || cuIdLabel,
+          message: `UX 原型 \`${rel}\` 扩展名（${ext}）不受原生 OCR/视觉预扫支持（仅支持 ${[...ocrExts].join(', ')}），无法完成视觉识别`,
+        });
+        return;
+      }
+      throw new MaterialError(`UX 原型路径无效或不受支持：${norm}`);
+    }
+    if (!byRel.has(rel)) byRel.set(rel, { rel, owners: [], occurrences: [], actions: [], seenOccKeys: new Set() });
+    const bucket = byRel.get(rel);
+    const ownerLabel = occ.owner || cuIdLabel;
+    if (!bucket.owners.includes(ownerLabel)) bucket.owners.push(ownerLabel);
+    const occSig = `${occ.occKey}|${occ.targetRef}|${occ.action}`;
+    if (!bucket.seenOccKeys.has(occSig)) {
+      bucket.seenOccKeys.add(occSig);
+      bucket.occurrences.push({
+        ref: occ.full || rel,
+        anchor: occ.anchor || null,
+        owner: ownerLabel,
+        target_ref: occ.targetRef || null,
+        action: occ.action || '',
+      });
+    }
+    if (occ.action && !bucket.actions.includes(occ.action)) bucket.actions.push(occ.action);
   };
-  if (mat?.items) {
-    for (const it of mat.items) {
-      if (it?.kind === 'answer') continue;
-      const versions = [...(it?.history ?? []), it];
-      for (const v of versions) {
-        const verTag = v?.version ?? it?.version;
-        const ownerTag = it?.id ? `${it.id}${verTag !== undefined ? `@v${verTag}` : ''}` : cuIdLabel;
-        const itSrc = String(v?.source?.path ?? '').replace(/\\/g, '/');
-        const itSrcRel = itSrc ? relDisplay(root, path.resolve(bpFeatureDir, ...itSrc.split('/'))) : '';
-        const itRootRel = itSrc ? relDisplay(root, path.resolve(root, ...itSrc.split('/'))) : '';
-        const single = (v?.assets ?? []).length === 1 && (v?.kind === 'UX' || it?.kind === 'UX' || isImg(itSrc));
-        const itemHit = Boolean(single && ((it?.id && cuRaw.has(String(it.id))) || (itSrc && cuRaw.has(itSrc)) || (itSrcRel && cuFilePaths.has(itSrcRel)) || (itRootRel && cuFilePaths.has(itRootRel))));
-        for (const a of v?.assets ?? []) {
-          const ap = String(a?.path ?? '').replace(/\\/g, '/');
-          if (!isImg(ap)) continue;
-          const assetRel = relDisplay(root, path.resolve(bpFeatureDir, ...ap.split('/')));
-          matKnown.add(assetRel);
-          if (itemHit || cuRaw.has(ap) || cuRaw.has(assetRel) || cuFilePaths.has(assetRel)) {
-            pushCandidate(assetRel, ownerTag);
-          }
+
+  for (const occ of occurrences) {
+    let matchedViaAdopted = false;
+    for (const adm of adoptedItems) {
+      const versionOk = occ.explicitVersion === null || adm.version === occ.explicitVersion;
+      const singleImg = adm.assetPaths.length === 1 && (adm.kind === 'UX' || isKnownImgExt(adm.itSrc) || isKnownImgExt(adm.assetPaths[0]?.rel));
+      const idMatch = Boolean(singleImg && versionOk && adm.id && occ.itemBase === adm.id);
+      const srcMatch = Boolean(singleImg && ((adm.itSrc && occ.baseRaw === adm.itSrc) || (occ.rel && (occ.rel === adm.itSrcRel || occ.rel === adm.itRootRel))));
+      for (const ap of adm.assetPaths) {
+        const directAssetHit = Boolean(occ.baseRaw === ap.raw || (occ.rel && occ.rel === ap.rel));
+        if (idMatch || srcMatch || directAssetHit) {
+          matchedViaAdopted = true;
+          pushOccurrenceForPath(ap.rel, { ...occ, owner: adm.ownerTag });
         }
       }
     }
-  }
-  for (const rel of cuFilePaths) {
-    if (isImg(rel) && !matKnown.has(rel)) pushCandidate(rel, cuIdLabel);
-  }
-  if (Array.isArray(explicitUx)) {
-    for (const u of explicitUx) {
-      if (typeof u === 'string') pushCandidate(u, cuIdLabel, 'CU 显式原型');
-      else if (u?.path) pushCandidate(u.path, u.owner || cuIdLabel, u.behavior || 'CU 显式原型');
+    if (!matchedViaAdopted && occ.rel && isKnownImgExt(occ.rel)) {
+      pushOccurrenceForPath(occ.rel, occ);
     }
   }
-  const seen = new Set(), resolved = [];
-  for (const item of rawList) {
-    const norm = String(item?.path ?? '').replace(/\\/g, '/');
-    if (!norm || seen.has(norm)) continue;
-    const abs = path.isAbsolute(norm) ? norm : path.resolve(root, norm), rel = relDisplay(root, abs);
-    if (seen.has(rel)) continue;
-    if (rel.startsWith('..') || !fs.existsSync(abs) || !isImg(rel)) throw new MaterialError(`UX 原型路径无效或盘上缺失：${norm}`);
-    seen.add(norm); seen.add(rel);
-    resolved.push({ path: rel, owner: item.owner || cuIdLabel, behavior: item.behavior });
+
+  const images = [];
+  for (const bucket of byRel.values()) {
+    const missingOccs = bucket.occurrences.filter(o => !o.action && o.target_ref !== '--ux');
+    if (bucket.actions.length === 0) {
+      gaps.push({
+        kind: 'missing_action',
+        path: bucket.rel,
+        ref: bucket.occurrences[0]?.ref || bucket.rel,
+        owner: bucket.owners[0] || cuIdLabel,
+        message: `UX 原型 \`${bucket.rel}\` 在本 CU 选中设计对象与采用来源中缺少真实界面动作依据（已禁 title/name 与占位词），请回设计补充交互动作`,
+      });
+    } else if (missingOccs.length > 0) {
+      for (const mo of missingOccs) {
+        gaps.push({
+          kind: 'missing_action',
+          path: bucket.rel,
+          ref: mo.ref,
+          owner: mo.owner,
+          message: `UX 原型 \`${bucket.rel}\` 的出现处（${mo.ref} / ${mo.owner}）缺少界面动作依据，请回设计补充`,
+        });
+      }
+    }
+    images.push({
+      path: bucket.rel,
+      owner: bucket.owners[0] || cuIdLabel,
+      actions: bucket.actions,
+      occurrences: bucket.occurrences,
+      behavior: bucket.actions.join('；'),
+      missing_action: bucket.actions.length === 0,
+    });
   }
-  return resolved;
+  return { images, gaps };
+}
+
+/** Array-returning wrapper attaching non-enumerable `.gaps` for callers needing direct list iteration. */
+export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx, opts = {}) {
+  const { images, gaps } = resolveCuUxImagesWithGaps(root, bpFeatureDir, n, bp, unit, selected, explicitUx, opts);
+  Object.defineProperty(images, 'gaps', { value: gaps, enumerable: false });
+  return images;
 }
 
 const relFromStory = rel => path.posix.relative('AR', String(rel ?? '').split(path.sep).join('/'));

@@ -3,7 +3,7 @@
 > 读者：UT 阶段的作者。时机：动笔前读一遍；门禁报错时回到「门禁会拦什么」。
 
 > **写前入口（三种进入方式；作者不自制卡）**：
-> 1. **经 Story 前台派发的 CU**：读 `story-cli dispatch --feature <FID> --phase ut` 本次返回的短请求路径与 `<cu>/context/cu-obligations-ut.md`（首块及全部续块），不猜固定文件名。
+> 1. **经 Story 前台派发的 CU**：动笔前先打开本次派发所指的原生请求和本阶段义务，跟完续块并打开适用于本动作的原件。以当前 CU、采用设计与验收绑定确定责任范围。按本次原生输出要求交事实与结果。
 > 2. **裸原生 CU（含 B7）**：直读本次原生绑定原件、`contracts.yaml`、验收与设计来源；需动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action ut --read-obligations`（按实际「必读原件」读取）。
 > 3. **普通非 CU Feature**：直读当前原生请求、`contracts.yaml`、验收与原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
 > 闭环跑 `harness-runner.ts --phase ut --feature <FID>`、`--execute-verifier` 与 `--sync-closure`（工时按闭合时刻自动结算）。
@@ -14,22 +14,22 @@
 
 | 文件 | 拿什么 |
 |---|---|
-| `contracts.yaml` | 各实体上的 `must`——`verify` 决定谁来验 |
-| 需求根目录的 `acceptance.yaml` | `knowledge_refs` 列着这条义务出自的规约条目（与 `must.source_ref` 相同）的验收条目，按它的 `ut_focus` 写断言 |
+| `contracts.yaml` | 各实体上的 `must`（`text`、`source_ref` 与 `verify` 分派方向） |
+| 当前绑定的 `acceptance.yaml` 或原生 resolved acceptance | `knowledge_refs` 列着这条义务出自规约条目（与 `must.source_ref` 相同）的验收条目，按每条条目自身的原生 `ut_layer`（`unit` / `both`）与 `ut_focus` 写用例和断言 |
 
 ## 二、产出形态
 
-**`must.verify` 就是分派单源**，不必另找豁免清单：
+从本次验收中读取需要单测的一侧。把每个相关场景落到原生可定位的测试和断言，实测后给同一负责范围的当前执行证据。只能取得场景映射或部分执行时，写出仍缺的场景和证据。
 
-| verify | 本阶段 |
+**按验收条目自身的 `ut_layer` 分派，并与 `must.verify` 保持一致**：
+
+| 验收 `ut_layer` | 本阶段 |
 |---|---|
-| `ut` | 只由 UT 验——**必须覆盖** |
-| `both` | UT 与实机都要——**也必须覆盖** |
-| `device` / `review` | **本阶段不适用**，报「不适用」即可 |
+| `unit` | 只由 UT 验——**必须精确落到当前范围用例并实测** |
+| `both` | UT 与实机各自保留本侧要求——**UT 侧必须覆盖与取证** |
+| `device` / 仅 `review` | **本阶段不适用**，写清另一侧或审查归属即可，不强行造假单测 |
 
-不由 UT 验的条目不必也不应为它硬造用例。
-
-每条义务二选一：**真实证据**（哪个用例覆盖了它）或**显式不适用 + 理由**。不能什么都不写。
+同一 `source_ref` 下多个不同层级的场景各自保留。每个需要单测的场景必须有精确的原生定位（`[AC-N]` 用例标签、明确 `linked_branch`、当前 DAG 或 `ac-coverage.json` 绑定），仅有未分派的 `candidate` 猜想不算覆盖；执行后须给出同一负责范围的当前执行证据，若 `executedUtChecks` 缺 `executionOriginals` 或存在 `unsupported_gap`，须在报告里保留在分母中如实写出仍缺的场景与证据，不得单靠 `ac-coverage.json` 或总 PASS 宣布已实测通过。
 
 ## 三、跑哪条命令
 
@@ -41,11 +41,9 @@ cd framework/harness && npx ts-node harness-runner.ts --phase ut --feature <需�
 
 ## 四、门禁会拦什么
 
-- `verify` 为 `ut` / `both` 的义务在本阶段没有覆盖，也没有说法。
-- 标了 `ut` / `both` 却在 `acceptance.yaml` 里找不到 `knowledge_refs` 列着它出自条目的验收条目
-  ——那样本阶段无从知道该覆盖哪个场景。
-- 用例名对得上而断言不相干——判据是**用例是否真的覆盖了那个场景**，
-  不是用例名里有没有出现该域的词。按验收条目的 `ut_focus` 写断言。
+- `verify` 为 `ut` / `both` 却找不到关联该 `source_ref` 且 `ut_layer` 为 `unit` / `both` 的验收条目；或验收条目的 `ut_layer` 缺失/非法、与 `must.verify` 分层矛盾。
+- UT 产物（目标用例、DAG 或 `ac-coverage.json`）已建，但 `unit` / `both` 验收条目仅有 `candidate` 猜想或零精确映射；已转交 run 却缺 `MAISON_GOAL_RUN_ID` 时，门禁披露范围未知而不从裸 Feature 回落重建。
+- 用例名对得上而断言不相干，或仅给出映射未给出当前范围真实执行证据——判据是**用例是否真的覆盖并实测了那个场景**，按验收条目的 `ut_focus` 写断言与交付证据。
 
 断言对准义务说的可观察行为（产生了什么、何时、几次、带什么值），不对准「调用了某个封装」。
 
