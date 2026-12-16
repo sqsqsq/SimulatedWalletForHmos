@@ -230,6 +230,16 @@ function deriveOpenUpdateState(paths, state, matData, evidence) {
     round.pending.push('存在撤回冲突（restore_conflicts），先核对开轮原貌并完成 update --action restore');
     return { stage: 'update', outcome: 'action', next: 'update --restore', update_round: round, evidence };
   }
+  const pqBase = state?.pending_question;
+  if (pqBase?.id && (pqBase.id.startsWith('update-base-') || pqBase.kind === 'base_confirmation') && pqBase.round_id === round.id) {
+    return {
+      stage: 'update', outcome: 'wait', kind: 'human_question', question: pqBase.id, basis: pqBase.basis,
+      ...(pqBase.question ? { prompt: pqBase.question } : {}),
+      ...(Array.isArray(pqBase.options) ? { options: pqBase.options } : {}),
+      ...(Array.isArray(pqBase.candidates) ? { candidates: pqBase.candidates } : {}),
+      update_round: round, next: 'decide', evidence,
+    };
+  }
   if (!rec) {
     round.pending.push(`开轮记录 ${recordRel} 不可读（${recRead.error || '文件缺失'}）`);
     return { stage: 'update', outcome: 'action', next: 'update --status', update_round: round, evidence };
@@ -719,7 +729,7 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
     ['AR/story.md', paths.storyPath],
     ['AR/story-src/publish.json', paths.publishPath],
   ].filter(([, abs]) => fs.existsSync(abs)).map(([rel]) => rel);
-  const pubState = state?.publish_state ?? null;
+  const pubState = typeof opts?.getPublishState === 'function' ? opts.getPublishState(paths, state) : (opts?.publishState ?? null);
 
   // 1) Check parent Feature initial-design run FIRST via native findInitialDesignRun + projectInitialDesignDelivery
   const parentRun = inspectParentInitialDesignRun(paths, opts);
@@ -1109,14 +1119,19 @@ function deriveStageState(paths, state, opts = {}) {
       stage: 'S5', outcome: 'wait', kind: 'human_question', question: pq.id, basis: pq.basis,
       ...(pq.question ? { prompt: pq.question } : {}),
       ...(Array.isArray(pq.conflicts) ? { conflicts: pq.conflicts } : {}),
+      ...(Array.isArray(pq.selected) ? { selected: pq.selected } : {}),
+      ...(pq.with_design_reference ? { with_design_reference: true } : {}),
+      ...(pq.source_archive_id ? { source_archive_id: pq.source_archive_id } : {}),
+      ...(pq.explicit_archive_id ? { explicit_archive_id: pq.explicit_archive_id } : {}),
       ...(Array.isArray(pq.options) ? { options: pq.options } : {}), next: 'decide', evidence,
     };
   }
-  return inspectS6Delivery(paths, state, curStorySha, opts?._bpCache ?? null);
+  return inspectS6Delivery(paths, state, curStorySha, opts?._bpCache ?? null, opts);
 }
 
 function evaluateStatus(paths, state, opts = {}) {
   const d = deriveStageState(paths, state, opts);
+  const pubState = d.publish_state ?? (typeof opts?.getPublishState === 'function' ? opts.getPublishState(paths, state) : (opts?.publishState ?? null));
   const workRemaining = d.outcome === 'complete'
     ? false
     : (d.outcome === 'action' || d.outcome === 'wait' || d.outcome === 'blocked')
@@ -1164,7 +1179,7 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.status_command ? { status_command: d.status_command } : {}),
     ...(d.next_public_command ? { next_public_command: d.next_public_command } : {}),
     ...(d.openable_artifacts ? { openable_artifacts: d.openable_artifacts } : {}),
-    ...(d.publish_state || state?.publish_state ? { publish_state: d.publish_state ?? state.publish_state } : {}),
+    ...(pubState ? { publish_state: pubState } : {}),
   };
   return { derived: d, summary };
 }
@@ -1211,14 +1226,20 @@ function buildTaskCard(paths, s, bpCache = null) {
   if (s.stage === 'S5' && s.outcome === 'wait') {
     const isRestore = s.question === 'restore-overwrite';
     const actionLabel = isRestore ? '远端恢复覆盖确认' : '远端归档覆盖确认';
-    const nextFollow = isRestore ? 'publish --restore' : 'publish --archive';
-    const itemList = (s.conflicts ?? []).map(c => c?.name).filter(Boolean).join('、') || '远端已有版本或审稿改动';
+    const nextFollow = isRestore
+      ? `publish --restore${s.explicit_archive_id ? ` --archive-id ${s.explicit_archive_id}` : ''}`
+      : `publish --archive${s.with_design_reference ? ' --with-design-reference' : ''}`;
+    const conflictLines = (s.conflicts ?? []).map(c => (
+      `${c.name}（远端 E=${String(c.E ?? 'absent').slice(0, 16)}，基线 B=${String(c.B ?? '无').slice(0, 16)}，目标 L=${String(c.L ?? '').slice(0, 16)}）`
+    ));
+    const itemList = conflictLines.join('；') || '远端已有版本或审稿改动';
     const promptOne = String(s.prompt ?? '').replace(/\s+/g, ' ').trim();
     return renderCard(`S5，等待用户确认 ${id} 的${actionLabel}（${s.question}：overwrite / abort）。`,
-      [`${paths.stateRel} 待答问题（question=${s.question}，basis=${s.basis}，冲突项：${itemList}）`,
-        ...(promptOne ? [`问题原文：${promptOne.slice(0, 240)}`] : [])],
-      [`按用户真实答复将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"overwrite|abort","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide；选 overwrite 后再跑 \`${nextFollow}\`。`],
-      '禁止模型代答或未经确认覆盖远端已有方案/评审稿。',
+      [`${paths.stateRel} 待答问题（question=${s.question}，basis=${s.basis}${s.source_archive_id ? `，前像出处=${s.source_archive_id}` : ''}${s.selected?.length ? `，选件=${s.selected.join('、')}` : ''}）`,
+        `逐件比较：${itemList}`,
+        ...(promptOne ? [`问题原文：${promptOne}`] : [])],
+      [`按用户真实答复将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"overwrite|abort","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide；选 overwrite 后按原选件/目标继续运行 \`${cli} ${nextFollow} --feature ${id}\`（失败后先核已写未核与已核件）。`],
+      '禁止模型代答或未经确认覆盖远端已有方案/评审稿；普通开发未主动请求 /story archive 时不产生远端写入。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
   if (s.stage === 'S2' && s.next === 'inventory') {
@@ -1376,16 +1397,20 @@ function buildTaskCard(paths, s, bpCache = null) {
       '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
       nextCmd);
   }
-  if (s.stage === 'S5' && s.outcome !== 'complete') {
-    const nextCmd = s.next === 'decide' ? `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`
-      : (paths.source === 'system' ? `${cli} publish --archive --feature ${id}` : `${cli} check --deliver --feature ${id} --json`);
-    return renderCard(`S5，处理 ${id} 当前正式 Story 的交付、远端归档或覆盖恢复。`,
-      [`${paths.featureRel}/AR/story.md`, `${paths.stateRel}`, ...(paths.source === 'system' ? [`${paths.fetchedRel}`] : [])],
-      [paths.source === 'system' ? '确认交付去向后运行 `publish --archive`（逐件写回并读回），或按需 `publish --restore`。' : '本地需求确认只读交付门 `check --deliver` 后停在业务交付终点或进入获授权施工。'],
-      '未获远端覆盖授权时停在确认问句；已有局部成功件重试沿同一 archive id 补足。',
-      nextCmd);
-  }
   if (s.stage === 'update') {
+    if (s.outcome === 'wait' && s.question?.startsWith('update-base-')) {
+      const optList = (Array.isArray(s.options) ? s.options : [])
+        .map(o => `\`${o.key ?? o}\`（${o.label ?? ''}）`).join('；');
+      return renderCard(
+        `update（${s.update_round?.id || '?'}），等待有权人确认评审件共同底稿 B（question=${s.question}）。`,
+        [`${paths.stateRel} 待答问题（question=${s.question}，basis=${s.basis}）`,
+          ...(s.prompt ? [`问题原文：${s.prompt}`] : []),
+          ...(optList ? [`可核候选与选项：${optList}`] : [])],
+        [`按用户真实答复写入四字段 JSON 运行 \`decide\`（选具体 candidate_ref 或 \`none\`），随后运行 \`${cli} update --feature ${id} --action prepare --result ${s.update_round?.requested_result || '<materials|documents>'}\` 固定 B。`],
+        '无证明不虚构 B；选 none 保留 L/H 原件为未决。',
+        `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`,
+      );
+    }
     const nxt = s.next === 'decide' ? `${cli} decide --feature ${id} --input <answer.json>`
       : s.next === 'import' ? `${cli} import --feature ${id}`
         : s.next === 'update --prepare' ? `${cli} update --feature ${id} --action prepare --result <materials|documents>`

@@ -217,27 +217,6 @@ def story_product_status(root: Path, features_dir: str, feature: str, story_buil
     }
 
 
-def _read_state_publish_projection(root: Path, features_dir: str, feature: str) -> dict[str, Any] | None:
-    """只读读取 AR/story-src/state.json 的 publish_state 投影；不读 delivery.published_sha256。"""
-    state_path = root / features_dir / feature / "AR" / "story-src" / "state.json"
-    try:
-        st = json.loads(state_path.read_text(encoding="utf-8").lstrip("\ufeff"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(st, dict):
-        return None
-    ps = st.get("publish_state")
-    return dict(ps) if isinstance(ps, dict) and ps else None
-
-
-def _publish_states_conflict(cli_ps: dict[str, Any], state_ps: dict[str, Any]) -> str | None:
-    for key in ("status", "archive_id", "registered_story_sha256", "story_sha256", "restored"):
-        if key in cli_ps and key in state_ps and cli_ps.get(key) is not None and state_ps.get(key) is not None:
-            if cli_ps.get(key) != state_ps.get(key):
-                return f"story-cli status 与 state.json 的 publish_state.{key} 不一致（{cli_ps.get(key)!r} != {state_ps.get(key)!r}）"
-    return None
-
-
 def _publish_state_claims_submitted(ps: dict[str, Any]) -> tuple[bool, str | None]:
     ps_status = str(ps.get("status") or "").strip().lower()
     restored_flag = bool(ps.get("restored")) or ps_status == "restored"
@@ -255,31 +234,21 @@ def _publish_state_claims_submitted(ps: dict[str, Any]) -> tuple[bool, str | Non
 def _summarize_product_facts(
     root: Path, features_dir: str, feature: str, story_build: str | None,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], bool]:
-    """合成只读产品状态、publish_state 投影与剩余工作判断。"""
+    """合成只读产品状态、publish_state 只读投影（仅取自 story-cli status）与剩余工作判断。"""
     pstat = story_product_status(root, features_dir, feature, story_build)
-    state_ps = _read_state_publish_projection(root, features_dir, feature)
     if pstat.get("state") != "known":
         err = str(pstat.get("error") or "product_status_unavailable")
         ps_out: dict[str, Any] = {
             "state": "unknown",
             "unknown": True,
             "error": err,
-            **({"state_file": state_ps} if state_ps else {}),
         }
         rem_out = {"known": False, "unknown": True, "has_remaining": None, "reasons": [err]}
         return pstat, ps_out, rem_out, True
 
     cli_ps = pstat.get("publish_state") if isinstance(pstat.get("publish_state"), dict) and pstat.get("publish_state") else None
-    if cli_ps and state_ps:
-        conflict = _publish_states_conflict(cli_ps, state_ps)
-        if conflict:
-            ps_out = {"state": "mismatch", "unknown": True, "error": conflict, "cli": cli_ps, "state_file": state_ps}
-        else:
-            ps_out = {"state": "known", **cli_ps}
-    elif cli_ps:
+    if cli_ps:
         ps_out = {"state": "known", **cli_ps}
-    elif state_ps:
-        ps_out = {"state": "known", **state_ps}
     else:
         ps_out = {"state": "unverified", "missing": True, "status": None}
 
@@ -344,29 +313,24 @@ def story_submitted(
     ):
         err = (pstat.get("error") if isinstance(pstat, dict) else None) or "story_cli_status_unknown"
         return [f"story-cli status 返回未知（{err}），无法核实当前版本送审/归档状态（未仅凭 state.json 放行）"]
-    cli_ps = (pstat or {}).get("publish_state") if isinstance((pstat or {}).get("publish_state"), dict) and (pstat or {}).get("publish_state") else None
-    state_ps = st.get("publish_state") if isinstance(st.get("publish_state"), dict) and st.get("publish_state") else None
-    if cli_ps and state_ps:
-        conflict = _publish_states_conflict(cli_ps, state_ps)
-        if conflict:
-            return [conflict]
-    ps = cli_ps or state_ps
-    if ps is None:
-        return ["缺少产品发布状态投影（publish_state）：当前版本送审/归档状态未核实"]
-    claims_submitted, ps_reason = _publish_state_claims_submitted(ps)
-    if not claims_submitted:
-        if system_dir is not None:
-            remote_design = system_dir / feature / "design.md"
-            try:
-                if remote_design.is_file() and remote_design.read_bytes() == story_bytes:
-                    return [f"{ps_reason}，但远端需求系统已存在匹配正文（mismatch）"]
-            except OSError:
-                pass
-        return [ps_reason or "产品 publish_state 未确认已送审"]
+    ps = (pstat or {}).get("publish_state") if isinstance((pstat or {}).get("publish_state"), dict) and (pstat or {}).get("publish_state") else None
+    if story_build or pstat is not None:
+        if ps is None:
+            return ["缺少产品发布状态投影（publish_state）：当前版本送审/归档状态未核实"]
+        claims_submitted, ps_reason = _publish_state_claims_submitted(ps)
+        if not claims_submitted:
+            if system_dir is not None:
+                remote_design = system_dir / feature / "design.md"
+                try:
+                    if remote_design.is_file() and remote_design.read_bytes() == story_bytes:
+                        return [f"{ps_reason}，但远端需求系统已存在匹配正文（mismatch）"]
+                except OSError:
+                    pass
+            return [ps_reason or "产品 publish_state 未确认已送审"]
 
-    ps_sha = ps.get("registered_story_sha256") or ps.get("story_sha256")
-    if ps_sha and ps_sha != story_reg["story_sha256"]:
-        return ["产品 publish_state 登记摘要与 state.story 不一致：送审的不是当前这一版"]
+        ps_sha = ps.get("registered_story_sha256") or ps.get("story_sha256")
+        if ps_sha and ps_sha != story_reg["story_sha256"]:
+            return ["产品 publish_state 登记摘要与 state.story 不一致：送审的不是当前这一版"]
 
     try:
         pub = json.loads((ar / "story-src" / "publish.json").read_text(encoding="utf-8").lstrip("\ufeff"))
@@ -379,7 +343,7 @@ def story_submitted(
         return ["产品 publish_state 声称已送审，但 publish.json archive.completed_at 为空：远端未全部读回确认"]
     if arch.get("registered_story_sha256") != story_reg["story_sha256"]:
         return ["publish.json 登记摘要与 state.story 不一致：送审的不是当前这一版"]
-    if ps.get("archive_id") and arch.get("id") and str(ps.get("archive_id")) != str(arch.get("id")):
+    if ps and ps.get("archive_id") and arch.get("id") and str(ps.get("archive_id")) != str(arch.get("id")):
         return [f"产品 publish_state.archive_id（{ps.get('archive_id')}）与 publish.json（{arch.get('id')}）不一致"]
     rest = pub.get("restore")
     if isinstance(rest, dict) and rest.get("completed_at") and rest.get("archive_id") == arch.get("id"):
@@ -388,12 +352,23 @@ def story_submitted(
     if not isinstance(items, dict) or "AR-design.md" not in items:
         return ["publish.json archive.items 缺 Story 正文 AR-design.md：不算送到"]
     design = "design-review.md" in items
-    current: dict[str, bytes] = {"AR-design.md": story_bytes}
+    reg_base = (story_reg.get("baseline") or {}).get("path")
+    reg_story_bytes = story_bytes
+    if reg_base:
+        reg_story_path = root / reg_base / "story.md"
+        if reg_story_path.is_file():
+            reg_story_bytes = reg_story_path.read_bytes()
+    current: dict[str, bytes] = {"AR-design.md": reg_story_bytes}
     if design:
+        reg_proj_path = (root / reg_base / "blueprint-review.md") if reg_base else None
         try:
-            current["design-review.md"] = (feature_root / "blueprint" / "component-blueprint.review.md").read_bytes()
+            current["design-review.md"] = (
+                reg_proj_path.read_bytes()
+                if (reg_proj_path is not None and reg_proj_path.is_file())
+                else (feature_root / "blueprint" / "component-blueprint.review.md").read_bytes()
+            )
         except OSError as exc:
-            return [f"发布记录包含设计参考附件，但读不出 blueprint/component-blueprint.review.md（{exc}）"]
+            return [f"发布记录包含设计参考附件，但读不出登记投影或 blueprint/component-blueprint.review.md（{exc}）"]
 
     missing: list[str] = []
     try:
@@ -413,18 +388,19 @@ def story_submitted(
     published = feature_root / ".backups" / "published"
     for item_key, copy, remote_rel, label in (
         ("AR-design.md", "story.md", "design.md", "Story 正文"),
-        *((("design-review.md", "design-review.md", "attachments/design-review.md", "设计参考附件"),) if design else ()),
+        *((("design-review.md", None, "attachments/design-review.md", "设计参考附件"),) if design else ()),
     ):
         want_sha = _sha256_hex(current[item_key])
         entry = items.get(item_key) or {}
         if entry.get("local_sha256") != want_sha or (entry.get("readback") or {}).get("sha256") != want_sha:
-            missing.append(f"publish.json 中 {item_key} 的本地或读回摘要与当前内容（{want_sha[:16]}）不符")
-        try:
-            same = (published / copy).read_bytes() == current[item_key]
-        except OSError:
-            same = False
-        if not same:
-            missing.append(f"已发布副本 .backups/published/{copy} 不是当前 {label}")
+            missing.append(f"publish.json 中 {item_key} 的本地或读回摘要与当前登记原件（{want_sha[:16]}）不符")
+        if copy is not None:
+            try:
+                same = (published / copy).read_bytes() == current[item_key]
+            except OSError:
+                same = False
+            if not same:
+                missing.append(f"已发布副本 .backups/published/{copy} 不是当前 {label}")
 
     if system_dir is None:
         missing.append("产品 publish_state 声称已送审，但没有独立需求系统（STORY_REQUIREMENT_SYSTEM_DIR 未设）：远端回读缺失（mismatch）")

@@ -94,7 +94,7 @@ function relinkMd(text, mover) {
 const reroot = (txt, fromD, toD) => relinkMd(txt, p => path.posix.relative(toD, path.posix.normalize(path.posix.join(fromD, p))));
 const demote = (md, shift) => md.split(/\r?\n/).map(l => { const m = /^(#{1,6})(\s)/.exec(l); return m ? `${'#'.repeat(Math.min(m[1].length + shift, 6))}${l.slice(m[1].length)}` : l; }).join('\n');
 
-export function scanInbox(inbox) {
+function scanInbox(inbox) {
   if (!fs.existsSync(inbox)) return { sources: [], receipts: {}, classify: {} };
   const receipts = {};
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((e) => {
@@ -1359,4 +1359,42 @@ export function materialListProblems(ctx, storyText) {
   for (const [rel, ats] of rowsOf) if (ats.length > 1) problems.push(`${where}：原件 ${rel} 写在了 ${ats.length} 行（${ats.join('、')}）——一份原件只在它的阅读稿那一行出现`);
   for (const o of set?.origins ?? []) if (!rowsOf.has(o.path)) problems.push(`${where}：少了来源 ${o.path}（阅读稿 ${(o.readable_paths ?? []).join('、')}）——集合按 materials.json 的 origins 核，任务包「材料与来源」一节逐份列着`);
   return { problems, notes };
+}
+
+const SOURCE_PRODUCTS = ['AR/story.md'];
+
+export function listPendingInbox(paths) {
+  const mat = fs.existsSync(paths.materialsPath)
+    ? JSON.parse(fs.readFileSync(paths.materialsPath, 'utf-8').replace(/^\uFEFF/, ''))
+    : { items: [] };
+  const known = new Map();
+  for (const it of mat.items ?? []) {
+    if (it.kind !== 'answer' && it.source?.inbox_path) known.set(it.source.inbox_path, it.source.sha256);
+  }
+  const pending = [];
+  for (const full of scanInbox(paths.inboxDir).sources) {
+    const rel = posix(path.relative(paths.inboxDir, full));
+    const curSha = fs.existsSync(full) && fs.statSync(full).isFile() ? sha256Hex(fs.readFileSync(full)) : null;
+    if (!known.has(rel) || known.get(rel) !== curSha) pending.push(rel);
+  }
+  return { mat, pending };
+}
+
+export function scanCurrentSources(paths) {
+  const seen = {}, unreadable = {};
+  const { mat, pending } = listPendingInbox(paths);
+  const shaOrNull = abs => (fs.existsSync(abs) && fs.statSync(abs).isFile() ? sha256Hex(fs.readFileSync(abs)) : null);
+  for (const it of mat.items ?? []) {
+    if (it.kind !== 'answer' && it.source?.sha256) seen[`source:${it.id}`] = it.source.sha256;
+    if (it.reading?.path && fs.existsSync(path.join(paths.featureRoot, ...it.reading.path.split('/')))) {
+      seen[`current:${it.reading.path}`] = shaOrNull(path.join(paths.featureRoot, ...it.reading.path.split('/')));
+    }
+  }
+  const direct = [...new Set([...Object.keys(mat.drafts ?? {}), 'RR/prd.md', 'SR/design.md', 'AR/design.md', 'AR/story-src/upstream.md', 'assets/ux/README.md'])];
+  for (const rel of [...direct, ...SOURCE_PRODUCTS]) {
+    const abs = path.join(paths.featureRoot, ...rel.split('/'));
+    if (!fs.existsSync(abs)) continue;
+    try { seen[SOURCE_PRODUCTS.includes(rel) ? rel : `current:${rel}`] = shaOrNull(abs); } catch (e) { unreadable[rel] = e.message; }
+  }
+  return { seen, unreadable, mat, pending };
 }

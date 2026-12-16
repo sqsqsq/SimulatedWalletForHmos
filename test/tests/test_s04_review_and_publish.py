@@ -328,8 +328,11 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         att_dir = self.system_dir / fid / "attachments"
         shutil.rmtree(att_dir)
         att_dir.write_bytes(b"block-attachments-write")
-        c_part_fail, _, raw_part = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid, env=self.env)
+        c_part_fail, part_wrap, raw_part = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid, env=self.env)
         self.assertEqual(1, c_part_fail, raw_part)
+        self.assertFalse(part_wrap.get("finalized", {}).get("ok"), raw_part)
+        self.assertEqual(["AR-design.md"], list(part_wrap.get("finalized", {}).get("verified_items", {})))
+        self.assertEqual(["design-review.md"], part_wrap.get("finalized", {}).get("missing_items"), raw_part)
         pub_mid = json.loads(pub_path.read_text(encoding="utf-8"))
         self.assertIsNotNone(pub_mid["archive"]["items"]["AR-design.md"].get("readback"))
         self.assertTrue(pub_mid["archive"]["items"]["design-review.md"].get("error"))
@@ -379,15 +382,58 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((0, True), (c_rp, rp_out.get("restorable")), raw_rp)
         c_rf, rf_wrap, raw_rf = _run_cli(self.root, "publish", "--restore", "--token", "tok-s04", "--feature", fid, env=self.env)
         st_after_rst = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        self.assertNotIn("publish_state", st_after_rst, "state.json 不再落盘 publish_state 投影")
+        c_st_rst, st_cli_rst, raw_st_rst = _run_cli(self.root, "status", "--feature", fid, env=self.env)
         self.assertEqual(
-            (0, "restored", True),
-            (c_rf, st_after_rst.get("publish_state", {}).get("status"), rf_wrap.get("finalized", {}).get("ok")),
-            raw_rf,
+            (0, "restored", True, 0, "restored"),
+            (
+                c_rf,
+                rf_wrap.get("finalized", {}).get("publish_state", {}).get("status"),
+                rf_wrap.get("finalized", {}).get("ok"),
+                c_st_rst,
+                st_cli_rst.get("publish_state", {}).get("status"),
+            ),
+            raw_rf + "\n" + raw_st_rst,
         )
         self.assertEqual(remote_v0.encode("utf-8"), (self.system_dir / fid / "design.md").read_bytes())
         self.assertFalse((feat / ".backups" / "published" / "story.md").exists())
         self.assertFalse((feat / ".backups" / "published" / "design-review.md").exists())
         self.assertNotEqual([], end_target.story_submitted(self.root, "doc/features", fid, self.system_dir))
+
+        # S06 §12.3: 首次恢复后 .backups/published/story.md 已撤销，但归档与恢复时序完整——再 fetch 与第二次恢复准备都不误报缺失副本
+        self.assertEqual(0, self._adapter("fetch", fid, "tok-s04", "--out", str(feat / "inbox" / "fetch-after-rst1"))[0])
+        fetched_after_rst1 = json.loads((feat / "AR" / "story-src" / "fetched.json").read_text(encoding="utf-8"))
+        self.assertNotIn("delivery_return", fetched_after_rst1)
+        c_rp2, rp2_wrap, raw_rp2 = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_rp2, rp2_wrap.get("prepare", {}).get("restorable")), raw_rp2)
+        c_rf2, rf2_wrap, raw_rf2 = _run_cli(self.root, "publish", "--restore", "--token", "tok-s04", "--feature", fid, env=self.env)
+        self.assertEqual((0, True, "restored"), (c_rf2, rf2_wrap.get("ok"), rf2_wrap.get("finalized", {}).get("publish_state", {}).get("status")), raw_rf2)
+
+        # S06 §10.2: 恢复后远端等于本端最新已核读回（E == B，无外部冲突），直接进入归档准备；
+        # 模拟 PUT 已落远端但读回前断线 -> 续传只做零 PUT verify_readback 且保留原 written_at 与 before 备份
+        c_pa_ok, pa_ok_wrap, raw_pa_ok = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid, env=self.env)
+        self.assertEqual((0, True, "write"), (c_pa_ok, pa_ok_wrap.get("publish", {}).get("publishable"), pa_ok_wrap.get("publish", {}).get("items", {}).get("AR-design.md", {}).get("mode")), raw_pa_ok)
+        # 模拟 PUT 已写入远端并记录 written_at + before，但在读回前断线（无 readback、无 completed_at）
+        story_reg_bytes = (feat / "AR" / "story.md").read_bytes()
+        (self.system_dir / fid / "design.md").write_bytes(story_reg_bytes)
+        pub_disc = json.loads(pub_path.read_text(encoding="utf-8"))
+        orig_written_at = "2026-12-16T01:02:03.000Z"
+        pub_disc["archive"]["items"]["AR-design.md"]["written_at"] = orig_written_at
+        pub_disc["archive"]["items"]["AR-design.md"]["before"] = {"path": backup_rel, "sha256": fin1["items"]["AR-design.md"]["before"]["sha256"]}
+        pub_path.write_text(json.dumps(pub_disc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        self.assertEqual(0, self._adapter("fetch", fid, "tok-s04", "--out", str(feat / "inbox" / "fetch-disc"))[0])
+        c_res_disc, res_disc_wrap, raw_res_disc = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_res_disc, res_disc_wrap.get("publish", {}).get("resumed")), raw_res_disc)
+        pub_disc_plan = json.loads(pub_path.read_text(encoding="utf-8"))["archive"]["items"]["AR-design.md"]
+        self.assertEqual(("verify_readback", orig_written_at, backup_rel),
+                         (pub_disc_plan.get("mode"), pub_disc_plan.get("written_at"), pub_disc_plan.get("before", {}).get("path")),
+                         pub_disc_plan)
+        mtime_before = (self.system_dir / fid / "design.md").stat().st_mtime_ns
+        c_fin_disc, fin_disc_wrap, raw_fin_disc = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid, env=self.env)
+        self.assertEqual((0, True), (c_fin_disc, fin_disc_wrap.get("ok")), raw_fin_disc)
+        self.assertEqual(mtime_before, (self.system_dir / fid / "design.md").stat().st_mtime_ns, "断线续传 verify_readback 不得重发 PUT")
+        pub_disc_done = json.loads(pub_path.read_text(encoding="utf-8"))["archive"]["items"]["AR-design.md"]
+        self.assertEqual((orig_written_at, backup_rel), (pub_disc_done.get("written_at"), pub_disc_done.get("before", {}).get("path")), pub_disc_done)
 
         # 4. 归档前远端原为 absent 时，无原备份可供恢复（拒绝制造空备份）；登记后不自动归档，仅用户主动调用 publish --archive 执行远端归档
         fid_abs = "AR90403"
@@ -466,8 +512,11 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         shutil.rmtree(att_res)
         att_res.write_bytes(b"block-r4")
         self.assertEqual(1, _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
-        # 半途期间远端 design.md 被他人改写 -> fetch 后恢复归档必须报 archive-overwrite 冲突
-        (self.system_dir / fid_res / "design.md").write_bytes("# 半途他人修改\n".encode("utf-8"))
+        first_arch_id = json.loads((feat_res / "AR" / "story-src" / "publish.json").read_text(encoding="utf-8"))["archive"]["id"]
+        # 半途期间远端 design.md 被他人改写 -> fetch 后归档必须报 archive-overwrite 冲突；
+        # 确认后因已写件需重新 PUT，必须先归档前次记录再发新 ID（不继承旧 before，备份本次外改稿），且旧 ID 仍可经 publish-history 恢复
+        mid_other = "# 半途他人修改\n"
+        (self.system_dir / fid_res / "design.md").write_bytes(mid_other.encode("utf-8"))
         self.assertEqual(0, self._adapter("fetch", fid_res, "tok-s04", "--out", str(feat_res / "inbox" / "fetch-r4-mid"))[0])
         c_rcf, rcf, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)
         self.assertEqual((1, True), (c_rcf, rcf.get("publish", {}).get("conflict")), rcf)
@@ -477,16 +526,23 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         att_res.unlink()
         att_res.mkdir(parents=True, exist_ok=True)
         c_res2, res2, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)
-        self.assertEqual((0, True), (c_res2, res2.get("publish", {}).get("resumed")), res2)
+        second_arch_id = res2.get("publish", {}).get("archive_id")
+        self.assertEqual((0, False), (c_res2, res2.get("publish", {}).get("resumed")), res2)
+        self.assertNotEqual(first_arch_id, second_arch_id, res2)
         self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
+        second_before = json.loads((feat_res / "AR" / "story-src" / "publish.json").read_text(encoding="utf-8"))["archive"]["items"]["AR-design.md"]["before"]
+        self.assertEqual(mid_other.encode("utf-8"), (feat_res / second_before["path"]).read_bytes(), "新归档必须备份本轮外改稿而非继承首次 before")
 
-        # 去掉 design_reference_required 后仅正文 --archive --prepare，仍可经 publish-history/*.json 恢复出最初覆盖前备份
+        # 去掉 design_reference_required 后仅正文 --archive --prepare：
+        # 默认 restore 指向最近一次实际覆盖（second_arch_id -> mid_other），指定 --archive-id first_arch_id 仍可经 publish-history 恢复最初 v0_res
         det_res.write_text(json.dumps({**json.loads(det_res.read_text(encoding="utf-8")), "design_reference_required": False}), encoding="utf-8")
         self.assertEqual(0, self._adapter("fetch", fid_res, "tok-s04", "--out", str(feat_res / "inbox" / "fetch-r4-b"))[0])
         self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_res, env=self.env)[0])
-        c_rhist, rhist, raw_rhist = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid_res, env=self.env)
-        self.assertEqual((0, True), (c_rhist, rhist.get("prepare", {}).get("restorable")), raw_rhist)
-        self.assertEqual(0, _run_cli(self.root, "publish", "--restore", "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
+        c_rdef, rdef, raw_rdef = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid_res, env=self.env)
+        self.assertEqual((0, True, second_arch_id), (c_rdef, rdef.get("prepare", {}).get("restorable"), rdef.get("prepare", {}).get("source_archive_id")), raw_rdef)
+        c_rhist, rhist, raw_rhist = _run_cli(self.root, "publish", "--restore", "--prepare", "--archive-id", first_arch_id, "--feature", fid_res, env=self.env)
+        self.assertEqual((0, True, first_arch_id), (c_rhist, rhist.get("prepare", {}).get("restorable"), rhist.get("prepare", {}).get("source_archive_id")), raw_rhist)
+        self.assertEqual(0, _run_cli(self.root, "publish", "--restore", "--archive-id", first_arch_id, "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
         self.assertEqual(v0_res.encode("utf-8"), (self.system_dir / fid_res / "design.md").read_bytes())
 
     def test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure(self) -> None:

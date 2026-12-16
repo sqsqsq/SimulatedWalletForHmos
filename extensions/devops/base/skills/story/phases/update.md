@@ -18,16 +18,15 @@
 一次 update 的入口与 init 同构：**先取输入、报告并问补料，人答了再定最终的材料变化**，然后才是增量修订。
 问法、侧车、人签与登记全是 init 第一级关卡那一套，差别只在每次 update 都停一次。
 
-0. **计时随入口自动开始**：运行 `update --action inputs`（或直接开轮的 `update --action prepare`）时由脚本自动记录本轮耗时起点，**不要另找手工计时动作**；这一轮的耗时从真实入轮起算。
-1. **系统需求先取上游**：运行 `node <ext>/devops/adapters/scripts/story.js fetch <编号> <token> --project-root . --out <paths.fetch_batch>`（其中 `<paths.fetch_batch>` 由 `update --feature <编号> --action status` 返回的 `paths.fetch_batch` 给出）。
-   这一轮没取过上游，下一步的报输入会停下并指回这里。本地需求没有上游，跳过这一步。
-2. **报告输入**：
+0. **先调 `inputs` 建起点与核取材**：获准更新后先运行 `story-cli update --feature <编号> --action inputs`（脚本在实际取材前自动记录本轮 `story update` 耗时起点，**不要另找手工计时动作**）。
+1. **系统需求按返回的 `fetch_batch` 取上游**：若本轮尚未取材，上一步 `inputs` 会返回 `needs_fetch: true`、`paths.fetch_batch` 与精确 `fetch` 命令（此时不签发输入确认、不开放 `prepare`）；按其执行 `node <ext>/devops/adapters/scripts/story.js fetch <编号> <token> --project-root . --out <paths.fetch_batch>` 后，重跑 `update --action inputs`。本地需求无上游，直接进入本轮输入确认。
+2. **报告输入与本轮材料确认**：
 
    ```text
    node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs update --feature <编号> --action inputs
    ```
 
-   它只报告当前变化并签发本轮更新输入确认问题（`question` 与 `basis` 写入 `AR/story-src/state.json`，与 S2 初始门和 S5 交付门互不混淆）：哪些上游来源与交付件跟上次已处理的版本不一样、读不到的、来源收件箱里还没导入的件（`pending`）、上次以来新导入的来源版本（`imported`）、最近一次取材的回执（`upstream` 与 `review_inputs`：逐份 `fetched` / `same` / `absent` / `failed`）。
+   它只报告当前变化并签发本轮更新输入确认问题（`question` 与 `basis` 写入 `AR/story-src/state.json`，与 S2 初始门和 S5 交付门互不混淆）：哪些上游来源与交付件跟上次已处理的版本不一样、读不到的、来源收件箱里还没导入的件（`pending`）、上次以来新导入的来源版本（`imported`）、最近一次取材的回执（`upstream` 与 `review_inputs`：逐份 `fetched` / `same` / `absent` / `failed`）。活动轮重进 `inputs` 会返回 `comparison: "resume"` 指向当前轮。
 3. **本轮更新材料确认停一次**：向人报告上游哪几份变了、没变、取不到，本地已有什么，以及评审输入原件状态，把 `inputs` 签发的 `question` 原样摆出，问**这一次要不要补料**，停下等他。
 4. 他放料进 `inbox/` 或答「不补」→ 将包含 `{id, basis, choice, reply}` 的 JSON 传给 `story-cli decide --feature <编号> --input <json>` → 有新件先 `story-cli import --feature <编号>` 导入再重跑一次 `update --action inputs` 并以新 `basis` 完成 `decide`。放在同一位置的改版自动成为同一来源的新版本；换了位置或名字的件是新来源，它是不是取代了某个已有来源由你读了判（`inputs` 的 `superseded_hint` 会列出同类的已有来源），在影响分析里写明。
 5. **比较并开这一轮**：`update --action prepare --result <materials|documents>`。`--result` 照人这次的请求记本轮终点：
@@ -43,7 +42,7 @@
 
 > 先指出本轮每件新证据、意见或改稿相对哪一个实际交付底稿、是否改和谁有权改。用共同底稿分别读当前本地稿与人稿，异处有效修改同时保留，同处分清可合并的表达和互斥的承诺；缺底稿时保全两稿并交代无法裁定的位置。确认原规则、已满足和有据暂缓保原义；有权改版先改共同设计，按影响修 Story、图、验收与施工交接，再让同一独审核当前稿。
 
-1. **取齐并固定共同底稿 B**：按人稿有权说明/可核凭据从发布版本副本（`.backups/published/versions/`）、真实恢复原件或可核实版本库实物定位共同底稿 B 并固定到本轮只读 `before/.base/`（缺 B 时经 update 人答补充凭据，未证实前保留 L 与 H 原件、不补造历史；只有意见无改稿时不虚构第三稿）。
+1. **取齐并固定共同底稿 B**：候选原件仅从本单同件已核发布/登记原件或有同件关系的恢复原件产生，候选可打开只是候选——**只有回执明确指向被评版本，或由有权人经 `state.pending_question`（`update-base-*`）与 `story-cli decide` 确认清单中的可核候选后，再跑 `update --action prepare` 才把该候选固定到本轮只读 `before/.base/`**；H 与同件已实收发布稿逐字相同只说明未改稿，不虚构三方 B；无证明或选 `none` 时保留 L 与 H 原件为未决，不凭目录、同名或原话猜路径。
 2. **相对 B 分别查 B→L 与 B→H**：异段不冲突的两边有效修改同时保留；同段可合并表达合成一处，互斥业务承诺按有效决定与当事人权限裁定，定不下则回蓝图形成 gap，原话与理由留 `update-notes.md`。读者核具体段落、来源与去向，不靠文字相似度判采纳。
 
 ## 一、`prepare` 比出的四种情况
@@ -208,9 +207,8 @@
 
 ## 六、回写需求系统
 
-先把业务结论、可查的差异、未决与验证缺口**展示给人**。update 本身不授权回写：本轮已有对同一单据、同一范围内容的
-送审或 archive 授权（见 SKILL「推进契约」）就沿用，没有就先请人授权；展示之后版本又变了就重新展示一次。
-回写走既有的 `/story archive`，不另建发布路径。
+先把业务结论、可查的差异、未决与验证缺口**展示给人**。`update` 本身不授权回写，普通更新全程零远端写入；只有用户主动发起 `/story archive <AR>` 时才执行远端归档，展示之后版本又变了就重新展示一次。
+回写走既有的 `/story archive <AR>`，不另建发布路径。
 
 外部发布失败时**本地正确的修改留着**，重试之前先看外部有没有被别人改过——
 重试的是发布这一步，不是把整轮理解与成文重做一遍。

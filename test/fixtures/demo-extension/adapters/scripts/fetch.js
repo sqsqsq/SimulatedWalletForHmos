@@ -72,39 +72,62 @@ function publishedBefore(root, reqNo) {
       throw new Error(`${pubRel} 格式或单号与 ${reqNo} 不匹配`);
     }
   }
-  const isRestored = rec => Boolean(
-    rec?.restore?.completed_at
-    && rec.restore.archive_id === rec?.archive?.id
-    && rec.restore.items?.['AR-design.md']?.readback?.sha256,
-  );
-  const isCompletedUnrestored = rec => Boolean(rec?.archive?.completed_at && !isRestored(rec));
-  let completedRec = isCompletedUnrestored(pub) ? pub : null;
-  if (!completedRec && !isRestored(pub)) {
-    const histDir = path.join(root, 'AR', 'story-src', 'publish-history');
-    if (fs.existsSync(histDir)) {
-      for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort().reverse()) {
-        const h = readJsonStrict(root, `AR/story-src/publish-history/${f}`, '读取历史发布回执失败');
-        if (isCompletedUnrestored(h)) { completedRec = h; break; }
-        if (isRestored(h)) break;
-      }
+  const toMs = v => (typeof v === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/i.test(v.trim()) ? Date.parse(v) : NaN);
+  const maxMs = list => {
+    let best = -Infinity;
+    for (const v of list) { const ms = toMs(v); if (!Number.isNaN(ms) && ms > best) best = ms; }
+    return best;
+  };
+  const records = [];
+  if (pub !== null) records.push(pub);
+  const histDir = path.join(root, 'AR', 'story-src', 'publish-history');
+  if (fs.existsSync(histDir)) {
+    for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort()) {
+      const h = readJsonStrict(root, `AR/story-src/publish-history/${f}`, '读取历史发布回执失败');
+      if (h.schema !== 1 || (h.feature && h.feature !== reqNo)) continue;
+      records.push(h);
     }
   }
-  const completedArch = Boolean(completedRec);
-  const arch = pub?.archive ?? completedRec?.archive;
-  const bodyItem = arch?.items?.['AR-design.md'] ?? null;
-  const activeRestored = Boolean(
-    pub?.restore?.completed_at
-    && pub.restore.archive_id === pub?.archive?.id
-    && pub.restore.items?.['AR-design.md']?.readback?.sha256,
-  );
-  if (completedArch && !hasBackup) {
+
+  // 按实际时间戳找出最新一次已读回的正文恢复界；界之前已完成的归档副本义务结束
+  let latestRestoreMs = -Infinity;
+  const restoredArchiveIds = new Set();
+  for (const rec of records) {
+    const r = rec?.restore;
+    const rItem = r?.items?.['AR-design.md'];
+    if (r?.completed_at && rItem?.readback?.sha256) {
+      const ms = maxMs([r.completed_at, rItem.readback.at, rItem.written_at, r.prepared_at]);
+      if (ms > latestRestoreMs) latestRestoreMs = ms;
+      if (r.archive_id) restoredArchiveIds.add(String(r.archive_id));
+    }
+  }
+
+  let completedAfterBoundary = false;
+  let bodyActiveAfterBoundary = false;
+  for (const rec of records) {
+    const arch = rec?.archive;
+    if (!arch) continue;
+    const archId = String(arch.id ?? '');
+    const bItem = arch.items?.['AR-design.md'] ?? null;
+    const archCompleteMs = maxMs([arch.completed_at]);
+    const bodyEventMs = maxMs([bItem?.readback?.at, bItem?.written_at, arch.completed_at]);
+    const isThisRestored = restoredArchiveIds.has(archId) && archCompleteMs <= latestRestoreMs;
+    if (arch.completed_at && !isThisRestored && archCompleteMs > latestRestoreMs) {
+      completedAfterBoundary = true;
+    }
+    const bodyMutatedOrVerified = Boolean(bItem && (bItem.written_at || bItem.readback?.sha256));
+    if (bodyMutatedOrVerified && !isThisRestored && bodyEventMs > latestRestoreMs) {
+      bodyActiveAfterBoundary = true;
+    }
+  }
+
+  if (completedAfterBoundary && !hasBackup) {
     throw new Error(`${pubRel} 已完成归档但 ${backupRel} 缺失：发布身份不完整`);
   }
-  if (hasBackup && !completedArch) {
+  if (hasBackup && !completedAfterBoundary) {
     throw new Error(`${backupRel} 已存在但 ${pubRel} 无未恢复的已完成归档：发布身份冲突`);
   }
-  const writtenOrVerified = Boolean(bodyItem && (bodyItem.written_at || bodyItem.readback?.sha256) && !activeRestored);
-  return { published: completedArch || writtenOrVerified };
+  return { published: completedAfterBoundary || bodyActiveAfterBoundary };
 }
 
 async function fetchUpstream(reqNo, mcpToken, { outDir }) {

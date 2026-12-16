@@ -146,6 +146,7 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         cls_f.write_text(json.dumps(cls, ensure_ascii=False), encoding="utf-8")
 
         self.assertEqual(0, _cli(self.root, "import", "--feature", fid, env=env)[0])
+        design_fixture.write_gaps(feat / "AR" / "story-src")
         _, q1, _ = _cli(self.root, "next", "--feature", fid, env=env)
         ans = feat / "AR" / "story-src" / "ans-s2.json"
         ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认"}), encoding="utf-8")
@@ -285,19 +286,28 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         self.assertEqual(0, c_in_u, raw_in_u)
         self.assertFalse(r_in_u.get("baseline", True), raw_in_u)
 
-        # R3：未 fetch 与未 inputs->decide 时直接 prepare 必须拒收
+        # S06 §11.1：系统单在取材前先调 update inputs：先记 story update 起点并返回 needs_fetch（不发问题、不放 prepare）；
+        # 取材后再调 inputs 正常进入材料门且保留首次起点不被覆盖
         env_u = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=120)).isoformat().replace("+00:00", "Z")}
+        self.assertNotEqual(0, _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_u)[0])
+        c_nf, r_nf, raw_nf = _cli(self.root, "update", "--feature", fid, "--action", "inputs", env=env_u)
+        self.assertEqual((1, False, "fetch_required", True), (c_nf, r_nf.get("ok"), r_nf.get("stage"), r_nf.get("needs_fetch")), raw_nf)
+        self.assertTrue((r_nf.get("paths") or {}).get("fetch_batch"), r_nf)
+        self.assertIsNone(json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8")).get("pending_question"))
         self.assertNotEqual(0, _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_u)[0])
 
         # 第一轮：远端无改动重新取材（same）后跑 update inputs -> decide -> prepare --result materials -> close
         c_f, _, raw_f = self._adapter("fetch", fid, "tok-s06", "--out", str(feat / "inbox" / "fetch-r2"))
         self.assertEqual(0, c_f, raw_f)
-        self._confirm_update_inputs(fid, env=env_u)
+        env_u_after_fetch = {**self.env, "USAGE_NOW_ISO": (t0 + timedelta(seconds=150)).isoformat().replace("+00:00", "Z")}
+        self._confirm_update_inputs(fid, env=env_u_after_fetch)
         self.assertEqual(init_gate_before, json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8")).get("gate"))
 
-        _, r_pr, raw_pr = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_u)
+        _, r_pr, raw_pr = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials", env=env_u_after_fetch)
         self.assertTrue(r_pr.get("ok"), raw_pr)
         rid = r_pr["update"]
+        rec1 = json.loads((feat / "AR" / "story-src" / "updates" / rid / "record.json").read_text(encoding="utf-8"))
+        self.assertEqual((t0 + timedelta(seconds=120)).isoformat().replace("+00:00", ".000Z"), rec1.get("started_at"), "取材后重调 inputs 不得重置首次起点")
         # 缺少 update-notes / 不变项表格行时拒绝 close
         self.assertNotEqual(0, _cli(self.root, "update", "--feature", fid, "--action", "close", env=env_u)[0])
         (feat / "AR" / "story-src" / "updates" / rid / "update-notes.md").write_text("# 无表\n只有文字。\n", encoding="utf-8")
@@ -575,7 +585,8 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         )
         self.assertEqual((0, True), (c_arch, arch_out.get("ok")), arch_raw)
         pub = json.loads((feat / "AR" / "story-src" / "publish.json").read_text(encoding="utf-8"))
-        b_sha = pub["archive"]["items"]["AR-design.md"]["published"]["sha256"]
+        b_sha = pub["archive"]["items"]["AR-design.md"]["readback"]["sha256"]
+        self.assertNotIn("published", pub["archive"]["items"]["AR-design.md"])
         self.assertEqual(b_sha, _sha((feat / ".backups" / "published" / "story.md").read_bytes()))
 
         # 归档后需求系统上出现 H：AR 正文改稿、评审回稿与评审记录附件；设计参考附件读不出来（真实失败件）
@@ -641,13 +652,30 @@ class S06UpdateAndUsageTests(unittest.TestCase):
                                  env={**self.env, "USAGE_NOW_ISO": "2026-11-01T09:05:00Z"})
         self.assertEqual((0, True), (c_pr, prep.get("ok")), raw_p)
         rid = prep["update"]
+        # S06 §11.3-§11.4：回执未明示被评版本时不得自动绑定唯一发布件为 B，先列可核候选并签发 update-base-* 待人确认
         bases = {b["system_item"]: b for b in prep["comparison_bases"]}
-        self.assertEqual(("resolved", b_sha), (bases["AR-design.md"]["status"], bases["AR-design.md"]["base_sha256"]), bases["AR-design.md"])
-        self.assertIn("已核发布副本", bases["AR-design.md"]["provenance"])
+        self.assertEqual("unresolved", bases["AR-design.md"]["status"], bases["AR-design.md"])
+        self.assertIsNone(bases["AR-design.md"]["base_sha256"])
+        cand = next(c for c in bases["AR-design.md"]["candidates"] if c["sha256"] == b_sha and c["kind"] == "archive_original")
         self.assertEqual("unresolved", bases["review.md"]["status"], "禁止把 H（inbox/）自指当成 B")
         self.assertEqual("unresolved", bases["review-feedback.md"]["status"], "禁止采用未登记的 .backups/published/ 副本")
         self.assertIn("保留 L 与 H 原件", bases["review-feedback.md"]["provenance"])
         self.assertNotIn("design-review.md", bases, "读取失败件没有可固定的底稿")
+        bq = prep.get("base_question")
+        self.assertTrue(bq and bq["id"].startswith("update-base-"), prep)
+        c_nb, nb, raw_nb = _cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "update", "wait", bq["id"]), (c_nb, nb.get("stage"), nb.get("outcome"), nb.get("question")), raw_nb)
+        # 经 decide 确认可核候选后再续 prepare，才固定 B 到 before/.base/
+        ans_base = feat / "AR" / "story-src" / "ans-base.json"
+        ans_base.write_text(json.dumps({"id": bq["id"], "basis": bq["basis"], "choice": cand["ref"], "reply": "确认按首次实收发布稿作为共同底稿 B"}), encoding="utf-8")
+        c_db, r_db, raw_db = _cli(self.root, "decide", "--feature", fid, "--input", str(ans_base), env=self.env)
+        self.assertEqual((0, True), (c_db, r_db.get("ok")), raw_db)
+        c_pr2, prep2, raw_p2 = _cli(self.root, "update", "--feature", fid, "--action", "prepare", "--result", "materials",
+                                    env={**self.env, "USAGE_NOW_ISO": "2026-11-01T09:05:00Z"})
+        self.assertEqual((0, True), (c_pr2, prep2.get("ok")), raw_p2)
+        bases2 = {b["system_item"]: b for b in prep2["comparison_bases"]}
+        self.assertEqual(("resolved", b_sha), (bases2["AR-design.md"]["status"], bases2["AR-design.md"]["base_sha256"]), bases2["AR-design.md"])
+        self.assertIn("本轮人答确认共同底稿", bases2["AR-design.md"]["provenance"])
         base_copy = next((feat / "AR" / "story-src" / "updates" / rid / "before" / ".base").glob("AR-design-*.md"))
         self.assertEqual(b_sha, _sha(base_copy.read_bytes()))
         self.assertEqual(h_ar, (rev_dir / "AR-design.md").read_text(encoding="utf-8"), "H 原件留在评审用途区")

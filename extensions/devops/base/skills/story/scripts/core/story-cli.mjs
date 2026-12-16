@@ -20,7 +20,7 @@ import {
   checkStoryReview, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
 } from './review.mjs';
 import {
-  checkDeliverV1, finalizeArchive, finalizeRestore, prepareArchive, prepareRestore, registerStory,
+  checkDeliverV1, derivePublishState, finalizeArchive, finalizeRestore, prepareArchive, prepareRestore, registerStory,
 } from './publish.mjs';
 import { projectAppendix, renumberStory, scaffoldStory } from './story-doc.mjs';
 import {
@@ -183,6 +183,7 @@ async function main() {
     const paths = resolveProjectPaths(projectRoot, feature);
     const statusOpts = {
       _bpCache: {},
+      getPublishState: (p, st) => derivePublishState(p, st),
       isStoryComplete: (p) => {
         try {
           const ctx = createContext({ feature: p.feature, projectRoot: p.root });
@@ -398,11 +399,16 @@ async function main() {
           return prep.publishable ? 0 : 1;
         }
         const tok = fetchAdapterToken(paths, values.get('--token')), arch = runStep(process.execPath, [storyJs, 'archive', feature, tok, '--project-root', projectRoot], projectRoot);
-        if (arch.status !== 0 || !arch.data?.success || !arch.data?.verified) {
-          emit({ ok: false, feature, step: 'archive', publish: prep, archive: arch.data ?? (arch.stderr || arch.stdout).trim() }, jsonMode);
-          return arch.status || 1;
+        let done = null;
+        try { done = finalizeArchive(projectRoot, feature, { prepared: prep }); } catch (e) { done = { ok: false, error: e.message }; }
+        const adapterOk = arch.status === 0 && Boolean(arch.data?.success) && Boolean(arch.data?.verified);
+        if (!adapterOk || !done?.ok) {
+          emit({
+            ok: false, feature, step: adapterOk ? 'finalize' : 'archive',
+            publish: prep, archive: arch.data ?? (arch.stderr || arch.stdout).trim(), finalized: done,
+          }, jsonMode);
+          return !adapterOk ? (arch.status || 1) : 1;
         }
-        const done = finalizeArchive(projectRoot, feature);
         emit({ ok: true, feature, publish: prep, archive: arch.data, finalized: done }, jsonMode);
         return 0;
       }
@@ -413,11 +419,16 @@ async function main() {
           return prep.restorable ? 0 : 1;
         }
         const tok = fetchAdapterToken(paths, values.get('--token')), rest = runStep(process.execPath, [storyJs, 'restore', feature, tok, '--project-root', projectRoot], projectRoot);
-        if (rest.status !== 0 || !rest.data?.success || !rest.data?.verified) {
-          emit({ ok: false, feature, step: 'restore', prepare: prep, restore: rest.data ?? (rest.stderr || rest.stdout).trim() }, jsonMode);
-          return rest.status || 1;
+        let done = null;
+        try { done = finalizeRestore(projectRoot, feature, { prepared: prep }); } catch (e) { done = { ok: false, error: e.message }; }
+        const adapterOk = rest.status === 0 && Boolean(rest.data?.success) && Boolean(rest.data?.verified);
+        if (!adapterOk || !done?.ok) {
+          emit({
+            ok: false, feature, step: adapterOk ? 'finalize' : 'restore',
+            prepare: prep, restore: rest.data ?? (rest.stderr || rest.stdout).trim(), finalized: done,
+          }, jsonMode);
+          return !adapterOk ? (rest.status || 1) : 1;
         }
-        const done = finalizeRestore(projectRoot, feature);
         emit({ ok: true, feature, prepare: prep, restore: rest.data, finalized: done }, jsonMode);
         return 0;
       }
@@ -431,11 +442,6 @@ async function main() {
               : act === 'restore' ? updateRestore(projectRoot, feature)
                 : act === 'feedback' ? updateFeedback(projectRoot, feature, { questioningCandidate: values.get('--questioning-candidate') || null })
                   : (() => { throw new UpdateError(`未知 update 动作：${act}`); })();
-      let uRes = null;
-      if ((act === 'inputs' || act === 'prepare') && res?.ok !== false) {
-        uRes = recordUsage(projectRoot, 'begin', { feature, step: 'story update' });
-      }
-      if (uRes && !uRes.ok) res.usage_errors = [...(res.usage_errors ?? []), ...uRes.errors];
       emit(res, jsonMode || true);
       return res.ok === false ? 1 : 0;
     }

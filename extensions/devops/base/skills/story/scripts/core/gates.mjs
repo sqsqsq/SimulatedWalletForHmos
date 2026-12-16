@@ -80,12 +80,42 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
     : id.startsWith('update-materials') ? (st.update?.inputs_basis ?? st.pending_question?.basis)
       : st.pending_question?.basis;
   const dup = st.answers.find(a => a.id === id && a.basis === basis && a.choice === choice && a.reply === reply);
-  if (dup && (!id.startsWith('materials') || (curBasis && basis === curBasis))) {
+  const dupValid = Boolean(dup)
+    && (!id.startsWith('materials') || (curBasis && basis === curBasis))
+    && (!id.startsWith('update-base') || (st.update?.open?.id && dup.round_id === st.update.open.id));
+  if (dupValid) {
     return { ok: true, idempotent: true, answer: dup, gate: st.gate ?? null, ...(st.update ? { update: st.update } : {}) };
   }
   if (!curBasis || basis !== curBasis) throw new GateError(`问答基线不匹配（传入 ${basis}，当前 ${curBasis ?? '无'}）`);
   const pq = st.pending_question;
   if (!pq || pq.id !== id || pq.basis !== basis) throw new GateError(`问答未签发或已失效：传入 id=${id}（当前待答：${pq?.id ?? '无'}）`);
+  if (id.startsWith('update-base') || pq.kind === 'base_confirmation') {
+    if (!st.update?.open?.id || st.update.open.id !== pq.round_id) {
+      throw new GateError(`共同底稿确认已失效：问题归属更新轮次 ${pq.round_id ?? '缺失'}，当前活动轮为 ${st.update?.open?.id ?? '无'}`);
+    }
+    const allowed = Array.isArray(pq.options) ? pq.options : [];
+    const okChoice = allowed.some(o => (o.key ?? o) === choice);
+    if (!okChoice) throw new GateError(`非法选择「${choice}」（须从本轮候选引用或 none 中选择）`);
+    const cand = (Array.isArray(pq.candidates) ? pq.candidates : []).find(c => c.ref === choice) ?? null;
+    const record = {
+      id, basis, stage: 'update', kind: 'base_confirmation',
+      round_id: pq.round_id,
+      input_path: pq.input_path ?? null,
+      system_item: pq.system_item ?? null,
+      batch: pq.batch ?? null,
+      incoming_sha256: pq.incoming_sha256 ?? null,
+      candidate_ref: choice,
+      candidate_path: cand?.path ?? null,
+      candidate_sha256: cand?.sha256 ?? null,
+      question: pq.question ?? id,
+      options: allowed.map(o => o.key ?? o),
+      choice, reply, received_at: nowIso(),
+    };
+    st.answers.push(record);
+    delete st.pending_question;
+    atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
+    return { ok: true, idempotent: false, answer: record, gate: st.gate ?? null, update: st.update };
+  }
   const allowed = pq.options?.length ? pq.options : options;
   const okChoice = pq.options?.length ? allowed.some(o => (o.key ?? o) === choice) : (allowed.some(o => o.key === choice) || optionKeys.has(choice));
   if (allowed.length && !okChoice) throw new GateError(`非法选择「${choice}」`);
