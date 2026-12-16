@@ -1,21 +1,21 @@
 # testing 阶段 · 扩展要求（写之前读这一页）
 
-> 读者：真机测试阶段的作者。时机：动笔前读一遍；门禁报错时回到「门禁会拦什么」。
+> 读者：承接设备验证职责的工作单元作者。时机：动笔前读一遍；检查报错时回到「门禁会拦什么」。
 
-> **首读指引（`work-unit-author` 统一边界）**：以本次原生派发所指请求、`contracts.yaml`、有效验收与已签义务为准；**本角色只产出实机验收记录与可复核证据，不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
-> - **CU 动态回读本阶段完整义务与命中知识定位**：调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action testing --read-obligations [--run-id <runId>]`（内联需求补传 `--requirement-file` 或 `--requirement`；零写盘、不改工时）。
+> **首读指引（`work-unit-author` 统一边界）**：按本次原生请求、当前写界和适用职责取得义务，打开原件及全部续块。做本次有权承担的设计、实现或测试，按返回的作者检查入口交原件并接回反馈。**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
+> - **CU 动态回读本阶段完整义务与命中知识定位**：受管运行调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action testing --read-obligations --run-id <runId> --attempt-id <attemptId>`（不得与 `--requirement-file` / `--requirement` 混传；零写盘、不改工时）；仅无 run 的独立请求按原生要求补传 `--requirement-file` 或 `--requirement`。
 > - **普通非 CU Feature**：直读当前原生请求、`contracts.yaml`、验收与原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（零写盘、不改工时）。
 
 **契约实体上的 `must` 定本次义务**：plan 已经把每条规约要求挂到扛着它的实体上，本阶段不重新判断适用性、不改选型。要弄清义务背后的方法、语义或项目协议时，查它指回的原知识（`must.source_ref` 指的规约条目、选中的模式、相关项目事实，都在激活清单里）；真实接口以代码为准。契约与知识、代码对不上时回 plan 改，不在本阶段绕过。
 
-**本阶段是最后一道关**——这些约束再往后就没有验证环节了。
+**按当前有效验收的 `device_focus`、原生测试计划与设备门办理，仅在原生授权范围内执行**——不替代其他验证通道，也不越过原生设备门自行操作设备或凭据。
 
 ## 一、读哪几个文件
 
 | 文件 | 拿什么 |
 |---|---|
 | `contracts.yaml` | 各实体上的 `must`——`verify` 决定谁来验 |
-| 需求根目录的 `acceptance.yaml` | `knowledge_refs` 列着这条义务出自的规约条目（与 `must.source_ref` 相同）的验收条目，按它的 `device_focus` 走查 |
+| 当前原生有效验收（resolved acceptance 或原生绑定文件） | `knowledge_refs` 对应本义务出处的验收条目，按实际 AC 的 `device_focus` 组织验证，不虚构本地 `acceptance.yaml` |
 
 ## 二、产出形态
 
@@ -36,7 +36,7 @@
 
 ## 三、交付边界与回交
 
-本角色只产出本阶段实机验证证据（未到达的实机场景如实记待验证与阻塞原因）；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流处置。
+在本次原生授权的设备测试职责与当前写界内交付可复核证据（未到达或无设备/缺授权的场景如实记待验证与阻塞原因）；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，按返回的作者检查入口交原件并接回反馈。
 
 ## 四、门禁会拦什么
 

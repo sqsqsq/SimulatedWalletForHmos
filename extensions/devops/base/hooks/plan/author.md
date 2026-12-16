@@ -1,9 +1,9 @@
 # plan 阶段 · 扩展要求（写之前读这一页）
 
-> **首读指引（`work-unit-author` 统一边界）**：先取本次原生派发所指的请求、已采用输入和义务，按当前 owner 的 `requested_results` / `required_outputs` 交付本阶段实物与验收（合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`）；**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
-> - **CU 动态回读本阶段完整义务与命中知识定位**：调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations [--run-id <runId>]`（原生绑定为内联需求时补传 `--requirement-file` 或 `--requirement`；零写盘、不改工时）；缺 `contracts.yaml`/`use-cases.yaml` 时按需走 `prepare-blueprint-design.ts --phase plan`。
+> **首读指引（`work-unit-author` 统一边界）**：按本次原生请求、当前写界和适用职责取得义务，打开原件及全部续块。做本次有权承担的设计、实现或测试，按返回的作者检查入口交原件并接回反馈（合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`）。**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
+> - **CU 动态回读本阶段完整义务与命中知识定位**：受管运行调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations --run-id <runId> --attempt-id <attemptId>`（不得与 `--requirement-file` / `--requirement` 混传；零写盘、不改工时）；仅无 run 的独立请求按原生要求补传 `--requirement-file` 或 `--requirement`。缺 `contracts.yaml`/`use-cases.yaml` 时按需走 `prepare-blueprint-design.ts --phase plan`。
 > - **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（零写盘、不改工时）。
-> - **Facts 1.1**：`schema_version: "1.1"` 为字符串；互斥身份（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`）与 `established_by`（建基线或仅记本阶段 delta）直接读原生归属。
+> - **Facts 1.1**：`schema_version: "1.1"` 为字符串；互斥身份（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`）与 `established_by`（建基线或仅记本阶段 delta）直接读原生归属或 `--read-obligations` 输出。
 
 设计里的知识判断（CU 蓝图的适用性事实与设计对象上的角色；非 CU 维护 Feature 契约里的 `knowledge_facts`）由你落到契约实体上。
 非 CU 维护 Feature 的契约同时记这一轮的知识输入身份：把当前生效的 `knowledge_context` 原样写在契约顶层。
@@ -71,8 +71,8 @@ interfaces:
 
 ## 五、交付边界与回交
 
-本角色只产出本阶段实物（契约、方案与本阶段可核证据）；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流处置。写完通读 `plan.md` 与契约，找错字、乱码与两处不一致；针对 verifier 的修改分类记入 `plan/notes.md`。
-写 plan 时发现 spec 的现状结论与仓不符：先修正 spec 再继续 plan，不在 plan 里另写一套现状。
+在本次 Plan 职责与当前写界内交付契约、方案与可核证据；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，按返回的作者检查入口交原件并接回反馈。写完通读 `plan.md` 与契约，找错字、乱码与两处不一致；针对反馈的修改分类记入 `plan/notes.md`。
+写 plan 时发现上游 spec 或设计的现状结论与仓不符：写明差异并交回对应输入所有者修订，不在 plan 里自行改写 spec 或另写一套现状。
 
 ## 六、门禁会拦什么
 

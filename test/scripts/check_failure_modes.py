@@ -2294,9 +2294,12 @@ def r04_flow_status_after_s5(root: Path, ctx: Ctx) -> Outcome:
         (feat_root / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
         (feat_root / "inbox" / "RR" / "prd.md").write_text("# 产品需求\n\n幂等测试场景：客户提交申请后系统受理并反馈结果。\n", encoding="utf-8")
         (feat_root / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
-        for sub_args in (["next"], ["import"], ["next"]):
+        for sub_args in (["next"], ["import"]):
             subprocess.run(["node", str(local_cli), *sub_args, "--feature", feature, "--project-root", str(s01_work), "--json"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
+        design_fixture.write_gaps(feat_root / "AR" / "story-src")
+        subprocess.run(["node", str(local_cli), "next", "--feature", feature, "--project-root", str(s01_work), "--json"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
         s02_snap = {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in s01_work.rglob("*") if p.is_file()}
         st_a = subprocess.run(["node", str(local_cli), "status", "--feature", feature, "--project-root", str(s01_work), "--json"],
                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)

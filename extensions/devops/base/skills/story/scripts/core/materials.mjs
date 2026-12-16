@@ -734,22 +734,32 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
       gaps.push({ kind: 'missing_ux_behavior', path: occ.path, ref: occ.ref, object_ref: occ.object_ref, reason: `原型图 ${occ.path}（${occ.object_ref}）缺少真实界面动作依据`, return_to: 'design' });
       continue;
     }
-    const ownerLabel = adopted?.source_id
-      ? `${adopted.source_id}${adopted.version !== null && adopted.version !== undefined ? `@v${adopted.version}` : ''}`
-      : (occ.explicit && occ.object_ref !== 'explicit:--ux' ? occ.object_ref : cuIdLabel);
+    const sourceIdVal = adopted?.source_id || null;
     const versionVal = adopted?.version ?? null;
+    const ownerLabel = sourceIdVal
+      ? `${sourceIdVal}${versionVal !== null && versionVal !== undefined ? `@v${versionVal}` : ''}`
+      : (occ.explicit && occ.object_ref !== 'explicit:--ux' ? occ.object_ref : cuIdLabel);
     let entry = byFile.get(occ.path);
     if (!entry) {
-      entry = { path: occ.path, owner: ownerLabel, version: versionVal, behaviors: [], occurrences: [] };
+      entry = { path: occ.path, owner: ownerLabel, source_id: sourceIdVal, version: versionVal, behaviors: [], occurrences: [] };
       byFile.set(occ.path, entry);
     }
     if (!entry.behaviors.includes(occ.behavior)) entry.behaviors.push(occ.behavior);
-    entry.occurrences.push({ owner: ownerLabel, version: versionVal, ref: occ.ref, object_ref: occ.object_ref, behavior: occ.behavior });
+    entry.occurrences.push({
+      source_id: sourceIdVal,
+      owner: ownerLabel,
+      version: versionVal,
+      path: occ.path,
+      ref: occ.ref,
+      object_ref: occ.object_ref,
+      behavior: occ.behavior,
+    });
   }
 
   const images = [...byFile.values()].map(e => ({
     path: e.path,
     owner: e.owner,
+    ...(e.source_id ? { source_id: e.source_id } : {}),
     ...(e.version !== null ? { version: e.version } : {}),
     behavior: e.behaviors.join('；'),
     occurrences: e.occurrences,

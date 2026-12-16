@@ -20,6 +20,11 @@ const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'te
 const VALID_FEATURE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const S6_ROUTING_SENTENCE = '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。';
 const S6_DECIDE_GUIDANCE = '先从本单目的和验收确定这次实际工作与应交结果。点名的稿件逐件传入，用户可见影响按真实依据提交。已有运行先续原任务。';
+export const LAUNCH_PIN_FLAGS = [
+  '--frontend-request-file', '--frontend-session-id', '--frontend-request-id',
+  '--adapter-model', '--adapter-provider', '--adapter-reasoning', '--adapter-model-config',
+  '--session-ref',
+];
 
 function quoteCliToken(value) {
   const s = String(value ?? '');
@@ -255,15 +260,11 @@ function inspectParentInitialDesignRun(paths, opts = {}) {
   try {
     const native = loadNative(paths.root);
     const { findInitialDesignRun, projectInitialDesignDelivery } = native.module('scripts/utils/initial-design-delivery.ts');
-    let resolvedReq = opts.requirement || undefined;
-    if (!resolvedReq && opts.requirementFile) {
-      const { resolveRequirementInput } = native.module('scripts/utils/goal-manifest.ts');
-      resolvedReq = resolveRequirementInput({ projectRoot: native.root, requirementFile: opts.requirementFile }).text;
-    }
+    const { isRepeatedRequirement, resolveRequirementInput } = native.module('scripts/utils/goal-manifest.ts');
+    // R6.3 Rev16: 先按现有父单持有者定位 run（不以新需求过滤掉既有父单 run A），再对照显式需求/来源判断是否异源
     const manifest = findInitialDesignRun({
       projectRoot: native.root,
       feature: paths.feature,
-      ...(resolvedReq ? { requirement: resolvedReq } : {}),
       ...(opts.runId ? { runId: opts.runId } : {}),
     });
     if (!manifest) return { found: false, manifest: null, projection: null, error: null };
@@ -272,7 +273,37 @@ function inspectParentInitialDesignRun(paths, opts = {}) {
       frameworkRoot: native.frameworkRoot,
       manifest,
     });
-    return { found: true, manifest, projection, error: null };
+    let requirementMismatch = false;
+    const mismatchReasons = [];
+    if (opts.requirement || opts.requirementFile) {
+      let resolvedReq = opts.requirement || undefined;
+      let resolvedSources = [];
+      if (!resolvedReq && opts.requirementFile) {
+        const inp = resolveRequirementInput({ projectRoot: native.root, requirementFile: opts.requirementFile });
+        resolvedReq = inp.text;
+        resolvedSources = Array.isArray(inp.sources) ? inp.sources : [];
+      }
+      if (resolvedReq && manifest.requirement && !isRepeatedRequirement(manifest.requirement, resolvedReq)) {
+        requirementMismatch = true;
+        mismatchReasons.push(`传入的需求正文与父单整单运行 ${manifest.run_id} 绑定的原需求不一致`);
+      }
+      if (opts.requirementFile && Array.isArray(manifest.requirement_sources) && manifest.requirement_sources.length) {
+        const normP = p => path.relative(native.root, path.isAbsolute(p) ? p : path.resolve(native.root, p)).split(path.sep).join('/');
+        const boundSet = new Set(manifest.requirement_sources.map(normP));
+        const reqNorm = normP(opts.requirementFile);
+        const srcNorms = resolvedSources.map(normP);
+        if (!boundSet.has(reqNorm) && !srcNorms.some(s => boundSet.has(s))) {
+          requirementMismatch = true;
+          mismatchReasons.push(`传入的来源文件 ${reqNorm} 不在父单整单运行 ${manifest.run_id} 已绑定来源中（${[...boundSet].join('、')}）`);
+        }
+      }
+    }
+    return {
+      found: true, manifest, projection,
+      requirement_mismatch: requirementMismatch,
+      mismatch_reasons: mismatchReasons,
+      error: null,
+    };
   } catch (e) {
     return { found: false, manifest: null, projection: null, error: String(e?.message ?? e) };
   }
@@ -361,6 +392,81 @@ function openableForCu(paths, cuFid, reqResults = []) {
   return out;
 }
 
+function detectExplicitOwnerMismatch(paths, fRes, comp, candCheck = {}, boundRun = null) {
+  if (!candCheck || !Object.keys(candCheck).length) return [];
+  const reasons = [];
+  const normP = p => path.relative(paths.root, path.isAbsolute(p) ? p : path.resolve(paths.root, p)).split(path.sep).join('/');
+  if (candCheck.expectedRequirementPath) {
+    const expRel = normP(candCheck.expectedRequirementPath);
+    const boundRel = fRes?.requirement_path ? normP(fRes.requirement_path) : null;
+    if (boundRel && expRel !== boundRel) {
+      let sameOrigin = false;
+      try {
+        const boundAbs = path.resolve(paths.root, boundRel);
+        if (fs.existsSync(boundAbs) && fs.statSync(boundAbs).isFile()) {
+          const head = fs.readFileSync(boundAbs, 'utf8').slice(0, 2000);
+          const origM = head.match(/^- (?:source_origin|story_path):\s*(.+)$/m);
+          if (origM && origM[1].trim() !== 'inline-user-request' && normP(origM[1].trim()) === expRel) sameOrigin = true;
+        }
+      } catch {}
+      if (!sameOrigin) {
+        reasons.push(`显式 --requirement-file（${expRel}）与现有持有者绑定来源（${boundRel}）不一致`);
+      }
+    } else if (!boundRel && boundRun?.manifest?.requirement) {
+      try {
+        const native = loadNative(paths.root);
+        const { isRepeatedRequirement, resolveRequirementInput } = native.module('scripts/utils/goal-manifest.ts');
+        const txt = resolveRequirementInput({ projectRoot: native.root, requirementFile: candCheck.expectedRequirementPath }).text;
+        if (!isRepeatedRequirement(boundRun.manifest.requirement, txt)) {
+          reasons.push(`显式 --requirement-file（${expRel}）正文与现有 run 绑定需求不一致`);
+        }
+      } catch {}
+    }
+  }
+  if (candCheck.requirement) {
+    const boundText = boundRun?.manifest?.requirement
+      || (fRes?.requirement_path && fs.existsSync(path.resolve(paths.root, fRes.requirement_path))
+        ? fs.readFileSync(path.resolve(paths.root, fRes.requirement_path), 'utf8')
+        : null);
+    if (boundText) {
+      try {
+        const native = loadNative(paths.root);
+        const { isRepeatedRequirement } = native.module('scripts/utils/goal-manifest.ts');
+        if (!isRepeatedRequirement(boundText, candCheck.requirement)) {
+          reasons.push('显式 --requirement 原文与现有持有者绑定需求不一致');
+        }
+      } catch {}
+    }
+  }
+  if (Array.isArray(candCheck.expectedResults) && candCheck.expectedResults.length) {
+    const existingResults = new Set([
+      ...(Array.isArray(fRes?.requested_results) ? fRes.requested_results : []),
+      ...(Array.isArray(comp?.requested_results) ? comp.requested_results : []),
+    ]);
+    const extraRes = candCheck.expectedResults.filter(r => !existingResults.has(r));
+    const missingRes = [...existingResults].filter(r => !candCheck.expectedResults.includes(r));
+    if (extraRes.length || (existingResults.size > 0 && missingRes.length)) {
+      reasons.push(`显式 --requested-results（${candCheck.expectedResults.join('、')}）与现有持有者目标结果（${[...existingResults].join('、') || '无'}）不一致`);
+    }
+  }
+  if (Array.isArray(candCheck.expectedPhases) && candCheck.expectedPhases.length) {
+    const reusedPh = (Array.isArray(fRes?.reused_phases) ? fRes.reused_phases : []).map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
+    const activePh = Array.isArray(fRes?.phase_chain) ? fRes.phase_chain : [];
+    const existingPhases = new Set([...reusedPh, ...activePh]);
+    if (existingPhases.size > 0) {
+      const sameSet = candCheck.expectedPhases.length === existingPhases.size
+        && candCheck.expectedPhases.every(p => existingPhases.has(p));
+      if (!sameSet) {
+        reasons.push(`显式 --requested-phases（${candCheck.expectedPhases.join(',')}）与现有持有者阶段链（${[...existingPhases].join(',')}）不一致`);
+      }
+    }
+  }
+  if (candCheck.completionTarget && fRes?.completion_target && candCheck.completionTarget !== fRes.completion_target) {
+    reasons.push(`显式 --completion-target（${candCheck.completionTarget}）与现有持有者完成目标（${fRes.completion_target}）不一致`);
+  }
+  return reasons;
+}
+
 function selectActionForCu(paths, bpId, u, prog, opts = {}) {
   const cuFid = u.feature_id;
   const activeRunIdByCu = opts._activeRunIdByCu ?? new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
@@ -408,10 +514,28 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
     const msg = (fRes?.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || fRes?.error || fRes?.status || 'readFeature 失败';
     return { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design', reason: `CU ${cuFid} 原生读取失败（${fRes?.status ?? 'invalid'}：${msg}）` };
   }
+  const ownerMismatchReasons = detectExplicitOwnerMismatch(paths, fRes, comp, opts.candidateCheck, boundRun);
   if (comp?.state === 'VALID') {
+    if (ownerMismatchReasons.length) {
+      return {
+        ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix',
+        owner: fRes.scope_owner === 'run' ? 'run' : 'feature',
+        explicit_change_mismatch: true, mismatch_reasons: ownerMismatchReasons,
+        reason: `CU ${cuFid} 原范围已完成，但本次显式请求与已完成持有者不一致（${ownerMismatchReasons.join('；')}），禁止静默答复已完成；请按新范围重新立项或向持有者发起正式修订`,
+      };
+    }
     return { ...cuEntry, state: 'satisfied', openable_artifacts: openableForCu(paths, cuFid, [...(fRes.requested_results ?? []), ...(comp?.requested_results ?? [])]) };
   }
   if (fRes.scope === 'frozen') {
+    if (ownerMismatchReasons.length) {
+      return {
+        ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix',
+        owner: fRes.scope_owner === 'run' ? 'run' : 'feature',
+        run_id: fRes.run_id ?? effectiveRunId ?? null,
+        explicit_change_mismatch: true, mismatch_reasons: ownerMismatchReasons,
+        reason: `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），但本次显式请求与现有冻结持有者不一致（${ownerMismatchReasons.join('；')}），禁止静默沿用旧范围；请先向原持有者修订或撤换`,
+      };
+    }
     const chain = Array.isArray(fRes.phase_chain) ? fRes.phase_chain : [];
     const runId = fRes.run_id ?? effectiveRunId ?? null;
     if (!chain.length) {
@@ -550,6 +674,18 @@ export function inspectCuDeliveryTarget(projectRoot, parentFeature, cuFid, opts 
   }
   if (parentRun.found) {
     const pr = formatParentRunCommands(parentFeature, parentRun);
+    if (parentRun.requirement_mismatch) {
+      return {
+        ok: false, blocked: true, owner: 'initial_design_run',
+        parent_run_active: true, requirement_mismatch: true,
+        mismatch_reasons: parentRun.mismatch_reasons,
+        parent_run: pr.parent_run,
+        scope_owner: 'initial_design_run', run_id: pr.run_id,
+        next_public_command: null,
+        status_command: pr.status_command,
+        reason: `父单 ${parentFeature} 已有整单原生运行（run_id=${pr.run_id}），但本次显式需求/来源与该运行不一致（${(parentRun.mismatch_reasons ?? []).join('；')}）；须交回父单整单运行持有者修订或收口，禁止绕过父单另开 CU`,
+      };
+    }
     return {
       ok: true, parent_run_active: true,
       parent_run: pr.parent_run,
@@ -1354,10 +1490,11 @@ function buildS6TaskCard(paths, s) {
     );
   }
   if (s.next === 'prepare-run') {
+    const pinHint = LAUNCH_PIN_FLAGS.map(f => `\`${f}\``).join(' / ');
     return renderCard(
       `S6，${routingSentence} CU \`${cuFid}\` 候选作用域已就绪，待以真实宿主绑定创建 attended 运行。`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...(cur?.requirement_path ? [`已绑定请求原件：${cur.requirement_path}`] : []), ...cuLines],
-      [`由当前前台显式传入 \`--adapter\` 与适用的原生启动锁定参数（如 \`--frontend-request-file\` 或 \`--adapter-model\` / \`--adapter-reasoning-effort\`）调用 \`${cli} dispatch --feature ${cuFid} --story-feature ${id} --prepare-only\` 获取可执行 \`--prepare-run --run-mode attended\` 命令。`],
+      [`由当前前台显式传入 \`--adapter\` 与适用的原生启动锁定参数（支持 ${pinHint}）调用 \`${cli} dispatch --feature ${cuFid} --story-feature ${id} --prepare-only\` 获取可执行 \`--prepare-run --run-mode attended\` 命令。`],
       '已有候选不再重制短请求，不凭业务内容推断模型。',
       `${cli} status --feature ${id} --json`,
     );

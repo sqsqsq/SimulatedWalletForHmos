@@ -1,9 +1,9 @@
 # ut 阶段 · 扩展要求（写之前读这一页）
 
-> 读者：UT 阶段的作者。时机：动笔前读一遍；门禁报错时回到「门禁会拦什么」。
+> 读者：承接单测职责的工作单元作者。时机：动笔前读一遍；检查报错时回到「门禁会拦什么」。
 
-> **首读指引（`work-unit-author` 统一边界）**：以本次原生派发所指请求、`contracts.yaml`、有效验收与已签义务为准；**本角色只产出单测用例与执行证据，不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
-> - **CU 动态回读本阶段完整义务与命中知识定位**：调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action ut --read-obligations [--run-id <runId>]`（内联需求补传 `--requirement-file` 或 `--requirement`；零写盘、不改工时）。
+> **首读指引（`work-unit-author` 统一边界）**：按本次原生请求、当前写界和适用职责取得义务，打开原件及全部续块。做本次有权承担的设计、实现或测试，按返回的作者检查入口交原件并接回反馈。**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
+> - **CU 动态回读本阶段完整义务与命中知识定位**：受管运行调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action ut --read-obligations --run-id <runId> --attempt-id <attemptId>`（不得与 `--requirement-file` / `--requirement` 混传；零写盘、不改工时）；仅无 run 的独立请求按原生要求补传 `--requirement-file` 或 `--requirement`。
 > - **普通非 CU Feature**：直读当前原生请求、`contracts.yaml`、验收与原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（零写盘、不改工时）。
 
 **契约实体上的 `must` 定本次义务**：plan 已经把每条规约要求挂到扛着它的实体上，本阶段不重新判断适用性、不改选型。要弄清义务背后的方法、语义或项目协议时，查它指回的原知识（`must.source_ref` 指的规约条目、选中的模式、相关项目事实，都在激活清单里）；真实接口以代码为准。契约与知识、代码对不上时回 plan 改，不在本阶段绕过。
@@ -12,8 +12,8 @@
 
 | 文件 | 拿什么 |
 |---|---|
-| `contracts.yaml` | 各实体上的 `must`——`verify` 决定谁来验 |
-| 需求根目录的 `acceptance.yaml` | `knowledge_refs` 列着这条义务出自的规约条目（与 `must.source_ref` 相同）的验收条目，按它的 `ut_focus` 写断言 |
+| `contracts.yaml` | 各实体上的 `must`——`verify` 与义务身份决定由谁验证 |
+| 当前原生有效验收（resolved acceptance 或原生绑定文件） | `knowledge_refs` 对应本义务出处且适用于本 CU 的验收条目，按实际 AC 的 `ut_layer` / `ut_focus` 安排单测，不虚构本地 `acceptance.yaml` |
 
 ## 二、产出形态
 
@@ -31,12 +31,12 @@
 
 ## 三、交付边界与回交
 
-本角色只产出本阶段单测用例与可核结果证据；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流处置。
+在本次单测职责与当前写界内交付单测用例与可核执行证据；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，按返回的作者检查入口交原件并接回反馈。
 
 ## 四、门禁会拦什么
 
-- `verify` 为 `ut` / `both` 的义务在本阶段没有覆盖，也没有说法。
-- 标了 `ut` / `both` 却在 `acceptance.yaml` 里找不到 `knowledge_refs` 列着它出自条目的验收条目
+- `verify` 为 `ut` / `both` 的义务在本阶段没有真实覆盖，也没有明确说明。
+- 标了 `ut` / `both` 却在当前原生有效验收里找不到对应 `knowledge_refs` 与本 CU 归属的验收条目
   ——那样本阶段无从知道该覆盖哪个场景。
 - 用例名对得上而断言不相干——判据是**用例是否真的覆盖了那个场景**，
   不是用例名里有没有出现该域的词。按验收条目的 `ut_focus` 写断言。

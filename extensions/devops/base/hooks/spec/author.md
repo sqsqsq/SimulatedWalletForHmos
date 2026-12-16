@@ -1,7 +1,7 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
-> **首读指引（`work-unit-author` 统一边界）**：先取本次原生派发所指的请求、已采用输入和义务，按当前身份交付本阶段实物与验收；**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
-> - **CU 动态回读本阶段完整义务与命中知识定位**：调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations [--run-id <runId>]`（原生绑定为内联需求时补传 `--requirement-file` 或 `--requirement`；零写盘、不改工时）；缺设计投影时按需由原生 `prepare-blueprint-design.ts --phase spec` 投影。
+> **首读指引（`work-unit-author` 统一边界）**：按本次原生请求、当前写界和适用职责取得义务，打开原件及全部续块。做本次有权承担的设计、实现或测试，按返回的作者检查入口交原件并接回反馈。**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
+> - **CU 动态回读本阶段完整义务与命中知识定位**：受管运行调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations --run-id <runId> --attempt-id <attemptId>`（不得与 `--requirement-file` / `--requirement` 混传；零写盘、不改工时）；仅无 run 的独立请求按原生要求补传 `--requirement-file` 或 `--requirement`。缺设计投影时按需由原生 `prepare-blueprint-design.ts --phase spec` 投影。
 > - **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（零写盘、不改工时）。
 > - **Facts 1.1**：`schema_version: "1.1"` 为字符串；范围持有者、互斥身份（Feature 写 `feature` + `frozen_scope_fingerprint`，run 写 `feature` + `run_id`）与 `established_by` 直接读原生归属或 `--read-obligations` 输出（仅记本阶段 delta）。
 
@@ -61,7 +61,7 @@ criteria:
 
 ## 交付边界与回交
 
-本角色只产出本阶段实物与本阶段可核证据；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流处置。本单位有设计之外的新增工程事实要写时，取证与结论写法见
+在本次 Spec 职责与当前写界内交付规格、验收与可核证据；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，按返回的作者检查入口交原件并接回反馈。本单位有设计之外的新增工程事实要写时，取证与结论写法见
 [`evidence-rules.md`](../../skills/story/reference/evidence-rules.md)。
 
 ## 门禁会拦什么

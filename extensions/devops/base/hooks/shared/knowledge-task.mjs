@@ -19,13 +19,13 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activation, blueprintKnowledge, entryOf, featureKnowledge, knowledgeContext, knowledgeSource, rolesOf, unitContext,
   unitDuties } from './knowledge-application.mjs';
-import { loadNative, readBlueprint, readFeature, readSourceFiles, resolveFeatureArtifact } from './framework-access.mjs';
+import { inspectScopeCandidate, loadNative, readBlueprint, readFeature, readSourceFiles, resolveFeatureArtifact } from './framework-access.mjs';
 import { activeKnowledge, HALVES, knowledgeRegistrations, selfCheck } from './knowledge.mjs';
 import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } from './obligations.mjs';
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { canonicalStoryBytes } from '../../skills/story/scripts/core/figures.mjs';
-import { basisDriftProblems, requiredAnswers, resolveCuUxImages } from '../../skills/story/scripts/core/materials.mjs';
+import { basisDriftProblems, requiredAnswers, resolveAdoptedMaterials, resolveCuUxImages } from '../../skills/story/scripts/core/materials.mjs';
 import { checkDeliverV1 } from '../../skills/story/scripts/core/publish.mjs';
 import { loadStateForFeature, requirementContext, resolveProjectPaths } from '../../skills/story/scripts/core/next-driver.mjs';
 
@@ -821,7 +821,7 @@ const collectCuUxImages = (root, bpFeatureDir, n, bp, unit, selected, explicitUx
   catch (e) { stop(`CU ${unit?.change_unit_id ?? unit?.id ?? ''} UX 原型`, e?.message ?? String(e), '设计或取材责任方补齐真实可解析的图片原件'); }
 };
 
-export function verifyRequirementImages(projectRoot, feature, { requirementFile = null, requirement = null, expectedImages = [] } = {}) {
+function verifyRequirementImages(projectRoot, feature, { requirementFile = null, requirement = null, expectedImages = [] } = {}) {
   const n = loadNative(projectRoot);
   const { resolveRequirementInput } = n.module('scripts/utils/goal-manifest.ts');
   const { resolveRequirementReferenceImages } = n.module('scripts/utils/fidelity-shared.ts');
@@ -858,6 +858,73 @@ export function verifyRequirementImages(projectRoot, feature, { requirementFile 
     }
   }
   return { reqInput, discovered, gaps };
+}
+
+export function verifyDispatchUxAndImages(projectRoot, feature, {
+  requirementFile = null, requirement = null, uxPaths = undefined, parentFeature = null,
+} = {}) {
+  const absRoot = path.resolve(projectRoot);
+  const n = loadNative(absRoot);
+  const { loadFrameworkConfig } = n.module('config.ts');
+  const featuresDir = loadFrameworkConfig(n.root).paths?.features_dir ?? 'doc/features';
+  const isImg = p => /\.(png|jpe?g|webp|gif)$/i.test(String(p ?? ''));
+  const normRel = p => relDisplay(n.root, path.isAbsolute(p) ? p : path.resolve(n.root, p));
+  const gaps = [];
+  let adoptedSet = null;
+  if (parentFeature) {
+    const matPath = path.join(n.root, ...featuresDir.split('/'), ...String(parentFeature).split('/'), 'AR', 'story-src', 'materials.json');
+    if (fs.existsSync(matPath)) {
+      const bpRead = readBlueprint(n.root, parentFeature, 'delivery');
+      const adoptedRes = resolveAdoptedMaterials(n.root, parentFeature, { designRead: bpRead });
+      if (Array.isArray(adoptedRes.adopted_gaps) && adoptedRes.adopted_gaps.length) {
+        gaps.push(...adoptedRes.adopted_gaps);
+      }
+      adoptedSet = new Set([
+        ...(adoptedRes.adoptedFiles ?? []).filter(f => f?.path && !f.reference).map(f => normRel(f.path)),
+        ...(adoptedRes.adoptedPrototypes ?? []).filter(u => u?.path).map(u => normRel(u.path)),
+      ]);
+    }
+  }
+  const uxList = Array.isArray(uxPaths) ? uxPaths.map(s => String(s ?? '').trim()).filter(Boolean) : [];
+  const uxExpected = [];
+  for (const rawUx of uxList) {
+    const relUx = normRel(rawUx);
+    const absUx = path.resolve(n.root, relUx);
+    if (relUx.startsWith('..') || !fs.existsSync(absUx) || !fs.statSync(absUx).isFile() || !isImg(relUx)) {
+      gaps.push({ kind: 'missing_ux_file', path: relUx, reason: `显式 --ux 原型图盘上缺失或非法：${rawUx}`, return_to: 'story' });
+      continue;
+    }
+    if (adoptedSet && !adoptedSet.has(relUx)) {
+      gaps.push({ kind: 'unadopted_ux_image', path: relUx, reason: `显式 --ux 原型图 ${relUx} 未列入 ${parentFeature} 的已采用版本（不能绕过采用核验）`, return_to: 'design' });
+      continue;
+    }
+    if (!uxExpected.includes(relUx)) uxExpected.push(relUx);
+  }
+  let discovered = [];
+  if (requirementFile || requirement) {
+    const imgRes = verifyRequirementImages(n.root, feature, {
+      requirementFile: requirementFile || null,
+      requirement: requirementFile ? null : (requirement || null),
+      expectedImages: uxPaths !== undefined ? uxExpected : [],
+    });
+    discovered = imgRes.discovered;
+    if (adoptedSet) {
+      for (const p of discovered) {
+        if (!adoptedSet.has(p)) {
+          gaps.push({
+            kind: 'extra_unadopted_image', path: p, return_to: 'story',
+            reason: `原生图片发现多出未采用图片 ${p}（未列入 ${parentFeature} 的已采用版本，可能来自同目录旁图或目录引用）`,
+          });
+        }
+      }
+    }
+    if (uxPaths !== undefined) {
+      for (const g of imgRes.gaps) {
+        if (!gaps.some(x => x.kind === g.kind && x.path === g.path)) gaps.push(g);
+      }
+    }
+  }
+  return { ok: gaps.length === 0, adopted_set: adoptedSet ? [...adoptedSet] : null, ux_expected: uxExpected, discovered, gaps };
 }
 
 export function prepareCuRequirement(root, feature, opts = {}) {
@@ -1011,7 +1078,15 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   });
   const header = [`# CU 请求：${feature}`, '', `- cu_id: ${unit.change_unit_id ?? unit.id ?? kind.changeUnitId}`, `- blueprint_id: ${kind.blueprintId}`, `- blueprint_revision: ${bpRev}`, `- blueprint_sha256: ${bpSha}`, ...storyLines, `- ux_probe: adapter=${probe.adapter} image_input=${probe.imageInput} supported=${probe.supported} fidelity=${preFidelity.effective}`];
   const uxBlock = uxImages.length
-    ? ['## UX 原型', ...uxImages.flatMap(u => [`- ux_owner: ${u.owner} (${u.behavior})`, `  path: ${u.path}`])]
+    ? ['## UX 原型', ...uxImages.flatMap(u => {
+      const occs = Array.isArray(u.occurrences) && u.occurrences.length ? u.occurrences : [{
+        source_id: u.source_id ?? null, owner: u.owner, version: u.version ?? null, path: u.path, ref: u.path, object_ref: u.owner, behavior: u.behavior,
+      }];
+      return [
+        ...occs.map(occ => `- ux_owner: ${occ.owner}${occ.object_ref ? ` | object=${occ.object_ref}` : ''}${occ.ref ? ` | ref=${occ.ref}` : ''} (${occ.behavior})`),
+        `  path: ${u.path}`,
+      ];
+    })]
     : ['## 原型与附件', '- ux_prototypes: none（本 CU 无适用原型义务）'];
   const fullDetails = [
     '## 目标与边界', `- 目标：${summarySeed.replace(/\s+/g, ' ')}`, `- 非目标：${nonGoals.join('；') || '按蓝图边界不越界扩改'}`,
@@ -1020,6 +1095,15 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     '## 写操作四态义务', ...(ops.length ? ops.map(o => `- ${o.owner} / ${o.operation_id}: ${o.summary}`) : ['- 本 CU 无额外外部或持久化四态写操作义务']), '',
     '## 来源与人答定位', ...(refFiles.length ? refFiles.map(r => `- ${r}`) : ['- 见蓝图 source_index 与原生输入']), ...(stateAbs && fs.existsSync(stateAbs) ? [`- 人答记录：${relDisplay(n.root, stateAbs)}`] : []),
   ];
+
+  // R6.2 / R6.3 Rev16: 存在已知 UX/采用缺口时零写盘（不写 cu-detail-*.md 或 cu-requirement.md）
+  if (uxGaps.length) {
+    return {
+      ok: false, feature, path: null, sha256: null, bytes: 0,
+      detail_path: null, ux_images: uxImages, ux_discovered_images: [], ux_gaps: uxGaps,
+      probe, fidelity: preFidelity,
+    };
+  }
 
   let bodyText = [...header, '', ...uxBlock, '', ...fullDetails].join('\n').trim(), detailRel = null;
   if (Buffer.byteLength(bodyText, 'utf8') > CU_REQ_LIMIT) {
@@ -1047,7 +1131,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
       requirementSha: crypto.createHash('sha256').update(verify.reqInput.text, 'utf8').digest('hex'),
     });
     return {
-      ok: true, feature, path: writtenRel, sha256: sha, bytes: finalBytes,
+      ok: allUxGaps.length === 0, feature, path: writtenRel, sha256: sha, bytes: finalBytes,
       detail_path: detailRel, ux_images: uxImages, ux_discovered_images: verify.discovered, ux_gaps: allUxGaps,
       probe, fidelity: finalFidelity, ...extra,
     };
@@ -1065,14 +1149,9 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   }
   const existingSha = crypto.createHash('sha256').update(fs.readFileSync(primaryAbs)).digest('hex');
   if (existingSha === sha) return finalizeResult(primaryRel, { reused: true, versioned: false });
-  const hasNativeCandidate = Boolean(
-    fs.existsSync(path.join(cuDir, 'feature.yaml'))
-    || fs.existsSync(path.join(cuDir, 'execution-scope.json'))
-    || fs.existsSync(path.join(cuDir, 'goal-runs'))
-    || fResolved?.scope === 'frozen'
-    || fResolved?.requirement_path,
-  );
-  const isBound = Boolean(opts.preserveExisting || hasNativeCandidate);
+  // R6.3 Rev16: 凭原生 inspectScopeCandidate / readFeature 判已绑定，不再用文件名或目录存在猜测绑定
+  const nativeCand = inspectScopeCandidate(n.root, feature);
+  const isBound = Boolean(opts.preserveExisting || nativeCand.exists || fResolved?.scope === 'frozen' || fResolved?.requirement_path);
   if (!isBound) {
     fs.writeFileSync(primaryAbs, bodyText, 'utf8');
     return finalizeResult(primaryRel, { versioned: false });
@@ -1083,6 +1162,55 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   return finalizeResult(relDisplay(n.root, revAbs), { preserved_path: primaryRel, preserved_sha256: existingSha, versioned: true });
 }
 
+function resolveRunAttemptExecution(absRoot, f, runId, attemptId = null) {
+  if (!runId) {
+    if (attemptId) stop(`Feature ${f.identity.feature}`, '传入 --attempt-id 时必须同时指定 --run-id', '补传 --run-id <runId> 或按无 run 独立模式去掉 --attempt-id');
+    return null;
+  }
+  const n = loadNative(absRoot);
+  const runDir = path.join(n.root, ...f.feature_path.split('/'), 'goal-runs', runId);
+  if (!fs.existsSync(runDir)) {
+    stop(`run ${runId}`, `找不到 run 目录：${relDisplay(n.root, runDir)}`, '核对 --run-id 是否属于当前 Feature');
+  }
+  let issued = null;
+  try {
+    const { readSessionExecution } = n.module('scripts/utils/session-execution-handoff.ts');
+    issued = readSessionExecution(runDir);
+  } catch (e) {
+    if (attemptId) stop(`run ${runId}`, `读取原生签发执行请求失败：${String(e?.message ?? e)}`, '核对 run 事件日志与当前签发请求');
+    return null;
+  }
+  if (attemptId) {
+    const curAttempt = issued?.request?.context?.attemptId ?? null;
+    if (!issued || curAttempt !== attemptId) {
+      stop(
+        `run ${runId} attempt ${attemptId}`,
+        `--attempt-id ${attemptId} 与 run ${runId} 当前已签发执行身份不符（当前已签发 attempt=${curAttempt || '无'}），拒绝跨 attempt 或伪造 attempt 读取`,
+        '使用原生签发请求中的真实 --run-id 与 --attempt-id 重试',
+      );
+    }
+  }
+  if (!issued?.request) return null;
+  const req = issued.request;
+  const ctx = req.context ?? {};
+  const wb = req.write_boundary ?? null;
+  return {
+    run_id: ctx.runId || runId,
+    attempt_id: ctx.attemptId ?? null,
+    invoke_id: req.invoke_id ?? null,
+    actor: ctx.phase ?? null,
+    purpose: req.purpose || (ctx.phase === 'work-unit-author' ? 'work_unit_author' : 'phase_execute'),
+    applicable_check_families: Array.isArray(ctx.chain) ? [...ctx.chain] : (Array.isArray(f.phase_chain) ? [...f.phase_chain] : []),
+    write_boundary_role: wb?.executionRole ?? null,
+    write_boundary: wb ? {
+      execution_role: wb.executionRole ?? null,
+      ...(Array.isArray(wb.allowedRoots) ? { allowed_roots: wb.allowedRoots } : {}),
+      ...(Array.isArray(wb.allowed_roots) ? { allowed_roots: wb.allowed_roots } : {}),
+    } : null,
+    facts_context_native: ctx.factsContext ?? null,
+  };
+}
+
 function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
   if (opts.cuRequirementPath) return String(opts.cuRequirementPath).replace(/\\/g, '/');
   return f.requirement_path || null;
@@ -1090,6 +1218,9 @@ function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
 
 function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   if (!FEATURE_ACTIONS.includes(phase)) stop(feature, `非法阶段：${phase}`, `应为 ${FEATURE_ACTIONS.join('/')}`);
+  if (opts.attemptId && !opts.runId) {
+    stop(feature, '传入 --attempt-id 时必须同时指定 --run-id', '补传 --run-id <runId> 或按无 run 独立模式去掉 --attempt-id');
+  }
   const supplied = {
     ...(opts.runId ? { goalRunId: opts.runId } : {}),
     ...(opts.requirementFile ? { requirementFile: opts.requirementFile } : {}),
@@ -1097,6 +1228,7 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   };
   const f = readFeature(absRoot, feature, phase, supplied);
   if (f.status !== 'ok') stop(`CU ${feature}`, f.issues.map(i => `${i.code}:${i.message}`).join('；'), '检查原生 Feature/CU 状态');
+  const execCtx = resolveRunAttemptExecution(absRoot, f, opts.runId || null, opts.attemptId || null);
   loadKnowledge(absRoot);
   const judged = featureKnowledge(absRoot, feature, f.spec?.contracts ?? null);
   const { applied, selected } = judged.blueprint ? unitDuties(judged) : { applied: [], selected: [] };
@@ -1109,10 +1241,28 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   const acLines = acceptance ? formatAcceptanceEntries(acceptance) : [];
   const reqExit = f.scope === 'frozen' && Array.isArray(f.required_outputs) ? f.required_outputs.join('、') : '待准备/冻结后定';
   const reqRel = f.identity.kind === 'cu' ? latestBoundCuRequirementRel(absRoot, f, opts) : null;
+  const factsSubject = {
+    schema_version: '1.1',
+    subject: f.run_id
+      ? { feature, run_id: f.run_id }
+      : (f.frozen_scope_fingerprint ? { feature, frozen_scope_fingerprint: f.frozen_scope_fingerprint } : { feature }),
+    scope_owner: f.scope_owner ?? null,
+    established_by: execCtx?.facts_context_native?.first_phase
+      ?? f.facts_context?.expected_establishing
+      ?? f.facts_context?.first_phase
+      ?? null,
+  };
+  const subjectText = f.run_id
+    ? `feature=${feature}, run_id=${f.run_id}`
+    : (f.frozen_scope_fingerprint ? `feature=${feature}, frozen_scope_fingerprint=${f.frozen_scope_fingerprint}` : `feature=${feature}（未冻结）`);
 
   const topHead = [
     `# 阶段义务摘要：${feature} · ${phase}`,
     `- 归属：${feature} | 类型：${f.identity.kind} | scope：${f.scope}${f.scope_owner ? ` (${f.scope_owner})` : ''}${f.run_id ? ` | run_id：${f.run_id}` : ''} | 出口：${reqExit}`,
+    `- Facts 1.1：schema_version="1.1" | ${subjectText} | established_by=${factsSubject.established_by || '待定'}`,
+    ...(execCtx ? [
+      `- 执行上下文：actor=${execCtx.actor || '-'} | purpose=${execCtx.purpose} | attempt_id=${execCtx.attempt_id || '-'} | 检查族=${execCtx.applicable_check_families.join(',') || '-'} | 写界角色=${execCtx.write_boundary_role || '未声明'}`,
+    ] : []),
     `- 统计：适用规约 ${applied.length} 条 | 选中模式 ${selected.length} 个 | 四态 ${bpOps.length} | must ${musts.length} | AC ${acItems.length}`,
   ];
   const obligationItems = [
@@ -1131,17 +1281,21 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
       ? `- 必读原件：${reqRel ? `\`${reqRel}\`` : '本次原生绑定需求（内联原话或当前原生来源）'}`
       : '- 必读原件：当前原生需求 / contracts.yaml',
     `- 必读指引：hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`,
-    '- 交付边界：本角色只按当前原生请求与义务产出本阶段实物；不重派、不自审、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流。',
+    '- 交付边界：按本次原生请求、当前写界和适用职责完成有权承担的设计、实现或测试；不重派、不自审、不代执行 verifier 或关闭阶段，按返回的作者检查入口交原件并接回反馈。',
   ];
-  return { f, reqRel, topHead, obligationItems, tailNav };
+  return { f, reqRel, execCtx, factsSubject, topHead, obligationItems, tailNav };
 }
 
 function renderCuObligationsReadOnly(root, feature, phase, opts = {}) {
-  const absRoot = path.resolve(root), { f, reqRel, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase, opts);
+  const absRoot = path.resolve(root), { f, reqRel, execCtx, factsSubject, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase, opts);
   const lines = [...topHead, '## 核心义务', ...(obligationItems.length ? obligationItems : ['- 本阶段无额外扩展知识义务']), ...tailNav].flatMap(wrap160);
   return {
     ok: true, feature, phase, kind: f.identity.kind, scope: f.scope,
-    scope_owner: f.scope_owner ?? null, run_id: f.run_id ?? null, requirement_path: reqRel ?? null,
+    scope_owner: f.scope_owner ?? null, run_id: f.run_id ?? null,
+    attempt_id: execCtx?.attempt_id ?? null,
+    execution_context: execCtx,
+    facts_subject: factsSubject,
+    requirement_path: reqRel ?? null,
     read_only: true, text: `${lines.join('\n')}\n`,
   };
 }
@@ -1218,12 +1372,13 @@ if (isKtMain) {
   if (argv.includes('--read-obligations')) {
     const action = opt('--action');
     if (!root || !feature || !action || !FEATURE_ACTIONS.includes(action)) {
-      process.stderr.write(`用法：--project-root <根> --feature <FID> --action <${FEATURE_ACTIONS.join('|')}> --read-obligations [--run-id <id>] [--requirement-file <f> | --requirement <原文>] [--json]\n`);
+      process.stderr.write(`用法：--project-root <根> --feature <FID> --action <${FEATURE_ACTIONS.join('|')}> --read-obligations [--run-id <id> [--attempt-id <attemptId>]] [--requirement-file <f> | --requirement <原文>] [--json]\n`);
       process.exit(2);
     }
     try {
       const res = renderCuObligationsReadOnly(absRoot, feature, action, {
         runId: opt('--run-id') || null,
+        attemptId: opt('--attempt-id') || null,
         requirementFile: opt('--requirement-file') || null,
         requirement: opt('--requirement') || null,
       });

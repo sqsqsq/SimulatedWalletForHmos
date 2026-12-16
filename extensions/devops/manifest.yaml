@@ -50,7 +50,7 @@ bindings:
     phase: review
     kind: knowledge
     ref: base/hooks/review/author.md
-    summary: review 阶段自核知识义务落点（独立审查由独立审查者按审查任务执行）
+    summary: review 阶段作者承接知识义务落点自核与反馈回修（独立审查由独立审查者按独立任务执行）
     enabled_by_default: true
     required: true
   ut-author-knowledge:

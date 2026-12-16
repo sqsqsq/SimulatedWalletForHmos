@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
-  inspectCuDeliveryTarget, loadStateForFeature, readStatus, readText,
+  inspectCuDeliveryTarget, LAUNCH_PIN_FLAGS, loadStateForFeature, readStatus, readText,
   resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
@@ -31,8 +31,8 @@ import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
 import { afterCommand, recordUsage } from './usage.mjs';
-import { loadNative, readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
-import { prepareCuRequirement, verifyRequirementImages } from '../../../../hooks/shared/knowledge-task.mjs';
+import { loadNative } from '../../../../hooks/shared/framework-access.mjs';
+import { prepareCuRequirement, verifyDispatchUxAndImages } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
 function runStep(cmd, args, cwd) {
@@ -87,11 +87,6 @@ const HELP_BY_CMD = {
 };
 
 const REPEATABLE_ARGS = new Set(['--requested-results', '--impact-basis']);
-const LAUNCH_PIN_FLAGS = [
-  '--frontend-request-file', '--frontend-session-id', '--frontend-request-id',
-  '--adapter-model', '--adapter-provider', '--adapter-reasoning', '--adapter-model-config',
-  '--session-ref',
-];
 const quoteToken = (v) => {
   const s = String(v ?? '');
   return /^[A-Za-z0-9_./:@+-]+$/.test(s) ? s : JSON.stringify(s);
@@ -533,17 +528,19 @@ async function main() {
       });
 
       if (target.parent_run_active) {
+        const isMismatch = Boolean(target.requirement_mismatch);
         emit({
-          ok: Boolean(target.next_public_command),
+          ok: !isMismatch && Boolean(target.next_public_command),
+          ...(isMismatch ? { blocked: true, owner: 'initial_design_run', requirement_mismatch: true, mismatch_reasons: target.mismatch_reasons ?? [], missing: [target.reason] } : {}),
           feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
           scope: 'frozen', scope_owner: 'initial_design_run', run_id: target.run_id,
           parent_run: { feature: target.parent_run.feature, run_id: target.parent_run.run_id, adapter: target.parent_run.adapter },
           routing: routingSentence,
-          next_public_command: target.next_public_command,
+          next_public_command: isMismatch ? null : target.next_public_command,
           status_command: target.status_command,
           reason: target.reason,
         }, jsonMode);
-        return target.next_public_command ? 0 : 1;
+        return (!isMismatch && target.next_public_command) ? 0 : 1;
       }
 
       if (!target.ok || !target.entry || target.entry.state === 'blocked') {
@@ -551,12 +548,46 @@ async function main() {
         emit({
           ok: false, feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
           blocked: true, owner: target.entry?.owner || target.owner || 'design',
+          ...(target.entry?.explicit_change_mismatch ? { explicit_change_mismatch: true, mismatch_reasons: target.entry.mismatch_reasons } : {}),
           missing, routing: routingSentence, next_public_command: null,
         }, jsonMode);
         return 1;
       }
 
       const entry = target.entry;
+      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
+      const uxListArg = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined;
+      const adoptParent = mustVerifyStoryFeature || parentId || null;
+      const runUnifiedUxCheck = (reqFileForCheck, reqTextForCheck) => verifyDispatchUxAndImages(projectRoot, feature, {
+        requirementFile: reqFileForCheck || null,
+        requirement: reqFileForCheck ? null : (reqTextForCheck || null),
+        uxPaths: uxListArg,
+        parentFeature: adoptParent,
+      });
+
+      // R6.2 Rev16: 候选/既有持有者复用前先统一执行采用与原生图片发现核验（堵住创建候选后绕过 --ux 或同目录旁图核验的缺口）
+      const existingReqFileForCheck = reqFileArg || entry.candidate?.requirement_path || entry.resolved?.requirement_path || null;
+      const needsPreReuseUxCheck = (
+        entry.state === 'satisfied'
+        || entry.next === 'goal-mode-entry --next'
+        || entry.next === 'harness-runner'
+        || entry.next === 'prepare-run'
+        || entry.next === 'freeze-scope'
+      ) && (uxListArg !== undefined || Boolean(existingReqFileForCheck) || Boolean(reqTextArg));
+      if (needsPreReuseUxCheck) {
+        const preUx = runUnifiedUxCheck(existingReqFileForCheck, reqTextArg);
+        if (!preUx.ok) {
+          emit({
+            ok: false, feature, phase: entry.phase || explicitPhase || null, kind: 'cu',
+            prepared: false, prepare_only: prepareOnly, blocked: true,
+            ux_gaps: preUx.gaps,
+            missing: preUx.gaps.map(g => g.reason),
+            routing: routingSentence,
+            next_public_command: null,
+          }, jsonMode);
+          return 1;
+        }
+      }
       // 1) Already satisfied -> zero writes
       if (entry.state === 'satisfied') {
         emit({
@@ -676,50 +707,28 @@ async function main() {
 
       const compTarget = explicitCompTarget || 'feature';
       const phase = explicitPhase || reqPhasesArg[0];
-      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
       let cuReq = null;
       let reqBasisFile = null;
       let uxGaps = [];
-      const checkExplicitUxAdoption = (uxList) => {
-        if (!uxList.length) return [];
-        const adoptParent = mustVerifyStoryFeature || (parentId && fs.existsSync(path.join(projectRoot, 'doc', 'features', parentId, 'AR', 'story-src', 'materials.json')) ? parentId : null);
-        if (!adoptParent) return [];
-        const bpRead = readBlueprint(projectRoot, parentId || adoptParent, 'delivery');
-        const adoptedRes = resolveAdoptedMaterials(projectRoot, adoptParent, { designRead: bpRead });
-        const outGaps = [...(adoptedRes.adopted_gaps ?? [])];
-        const adoptedSet = new Set([
-          ...(adoptedRes.adoptedFiles ?? []).filter(f => f?.path && !f.reference).map(f => path.relative(path.resolve(projectRoot), path.resolve(projectRoot, f.path)).split(path.sep).join('/')),
-          ...(adoptedRes.adoptedPrototypes ?? []).filter(u => u?.path).map(u => path.relative(path.resolve(projectRoot), path.resolve(projectRoot, u.path)).split(path.sep).join('/')),
-        ]);
-        for (const rawUx of uxList) {
-          const relUx = path.relative(path.resolve(projectRoot), path.resolve(projectRoot, rawUx)).split(path.sep).join('/');
-          if (!adoptedSet.has(relUx)) {
-            outGaps.push({ kind: 'unadopted_ux_image', path: relUx, reason: `显式 --ux 原型图 ${relUx} 未列入 ${adoptParent} 的已采用版本（不能绕过采用核验）`, return_to: 'design' });
-          }
-        }
-        return outGaps;
-      };
       if (reqFileArg) {
-        // Explicit requirement file provided -> verify it directly via native image discovery + adoption check (never exempt --ux!)
+        // Explicit requirement file provided -> unified adoption + native image discovery verification
         const absReq = path.isAbsolute(reqFileArg) ? reqFileArg : path.resolve(projectRoot, reqFileArg);
         if (!fs.existsSync(absReq)) {
           emit(failResult(feature, 'requirement_file_missing', `指定的需求原件不存在：${reqFileArg}`, '传入真实存在的 --requirement-file'), true);
           return 1;
         }
         reqBasisFile = path.relative(path.resolve(projectRoot), absReq).split(path.sep).join('/');
-        const uxExpected = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
-        const imgCheck = verifyRequirementImages(projectRoot, feature, { requirementFile: reqBasisFile, expectedImages: uxExpected });
-        uxGaps = [...checkExplicitUxAdoption(uxExpected), ...imgCheck.gaps];
-        cuReq = { ok: true, feature, path: reqBasisFile, ux_images: uxExpected, ux_discovered_images: imgCheck.discovered, ux_gaps: uxGaps, explicit_requirement_file: true };
+        const uxChk = runUnifiedUxCheck(reqBasisFile, null);
+        uxGaps = uxChk.gaps;
+        cuReq = { ok: uxChk.ok, feature, path: reqBasisFile, ux_images: uxChk.ux_expected, ux_discovered_images: uxChk.discovered, ux_gaps: uxGaps, explicit_requirement_file: true };
       } else if (reqTextArg) {
-        const uxExpected = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
-        const imgCheck = verifyRequirementImages(projectRoot, feature, { requirement: reqTextArg, expectedImages: uxExpected });
-        uxGaps = [...checkExplicitUxAdoption(uxExpected), ...imgCheck.gaps];
-        cuReq = { ok: true, feature, path: null, ux_images: uxExpected, ux_discovered_images: imgCheck.discovered, ux_gaps: uxGaps, inline_requirement: true };
+        const uxChk = runUnifiedUxCheck(null, reqTextArg);
+        uxGaps = uxChk.gaps;
+        cuReq = { ok: uxChk.ok, feature, path: null, ux_images: uxChk.ux_expected, ux_discovered_images: uxChk.discovered, ux_gaps: uxGaps, inline_requirement: true };
       } else {
         cuReq = prepareCuRequirement(projectRoot, feature, {
           phase,
-          uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+          uxPaths: uxListArg,
           adapter: values.get('--adapter'),
           fidelity: values.get('--fidelity'),
           storyFeature: explicitStoryFeature,
