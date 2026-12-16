@@ -1,7 +1,7 @@
 # plan 阶段 · 扩展要求（写之前读这一页）
 
-> **首读指引（`work-unit-author` 统一边界）**：按本次原生请求、当前写界和适用职责取得义务，打开原件及全部续块。做本次有权承担的设计、实现或测试，按返回的作者检查入口交原件并接回反馈（合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`）。**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
-> - **CU 动态回读本阶段完整义务与命中知识定位**：受管运行调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations --run-id <runId> --attempt-id <attemptId>`（不得与 `--requirement-file` / `--requirement` 混传；零写盘、不改工时）；仅无 run 的独立请求按原生要求补传 `--requirement-file` 或 `--requirement`。缺 `contracts.yaml`/`use-cases.yaml` 时按需走 `prepare-blueprint-design.ts --phase plan`。
+> **首读指引（`work-unit-author` 统一边界）**：按本次签发所列职责取用义务，只在本次写界内交付；没有相应职责时返回当前签发查看负责方。打开原件及全部续块，做本次有权承担的设计、实现或测试，按返回的作者检查入口交原件并接回反馈（合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`）。**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
+> - **CU 动态回读本阶段完整义务与命中知识定位**：受管运行调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations --run-id <runId> --attempt-id <attemptId>`（不得与 `--requirement-file` / `--requirement` 混传；仅传 `--run-id` 不带 `--attempt-id` 仅返回只读导航；零写盘、不改工时）；仅无 run 的独立请求按原生要求补传 `--requirement-file` 或 `--requirement`。缺 `contracts.yaml`/`use-cases.yaml` 时按需走 `prepare-blueprint-design.ts --phase plan`。
 > - **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（零写盘、不改工时）。
 > - **Facts 1.1**：`schema_version: "1.1"` 为字符串；互斥身份（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`）与 `established_by`（建基线或仅记本阶段 delta）直接读原生归属或 `--read-obligations` 输出。
 

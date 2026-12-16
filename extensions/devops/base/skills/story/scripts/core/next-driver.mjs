@@ -308,15 +308,22 @@ function inspectParentInitialDesignRun(paths, opts = {}) {
         requirementMismatch = true;
         mismatchReasons.push(`传入的需求正文与父单整单运行 ${manifest.run_id} 绑定的原需求不一致`);
       }
-      if (opts.requirementFile && Array.isArray(manifest.requirement_sources) && manifest.requirement_sources.length) {
+      const boundSourceFiles = Array.isArray(manifest.requirement_source_files) ? manifest.requirement_source_files : [];
+      if (opts.requirementFile && boundSourceFiles.length) {
         const normP = p => path.relative(native.root, path.isAbsolute(p) ? p : path.resolve(native.root, p)).split(path.sep).join('/');
-        const boundSet = new Set(manifest.requirement_sources.map(normP));
+        const boundSet = new Set(boundSourceFiles.map(normP));
         const reqNorm = normP(opts.requirementFile);
         const srcNorms = resolvedSources.map(normP);
         if (!boundSet.has(reqNorm) && !srcNorms.some(s => boundSet.has(s))) {
           requirementMismatch = true;
           mismatchReasons.push(`传入的来源文件 ${reqNorm} 不在父单整单运行 ${manifest.run_id} 已绑定来源中（${[...boundSet].join('、')}）`);
         }
+      } else if (opts.requirementFile && !boundSourceFiles.length && manifest.requirement) {
+        requirementMismatch = true;
+        mismatchReasons.push(`父单整单运行 ${manifest.run_id} 绑定的是内联需求（无 requirement_source_files），与显式来源文件 ${opts.requirementFile} 不一致`);
+      } else if (opts.requirement && boundSourceFiles.length) {
+        requirementMismatch = true;
+        mismatchReasons.push(`父单整单运行 ${manifest.run_id} 已绑定来源文件（${boundSourceFiles.join('、')}），与显式内联需求来源不一致`);
       }
     }
     return {
@@ -413,81 +420,6 @@ function openableForCu(paths, cuFid, reqResults = []) {
   return out;
 }
 
-function detectExplicitOwnerMismatch(paths, fRes, comp, candCheck = {}, boundRun = null) {
-  if (!candCheck || !Object.keys(candCheck).length) return [];
-  const reasons = [];
-  const normP = p => path.relative(paths.root, path.isAbsolute(p) ? p : path.resolve(paths.root, p)).split(path.sep).join('/');
-  if (candCheck.expectedRequirementPath) {
-    const expRel = normP(candCheck.expectedRequirementPath);
-    const boundRel = fRes?.requirement_path ? normP(fRes.requirement_path) : null;
-    if (boundRel && expRel !== boundRel) {
-      let sameOrigin = false;
-      try {
-        const boundAbs = path.resolve(paths.root, boundRel);
-        if (fs.existsSync(boundAbs) && fs.statSync(boundAbs).isFile()) {
-          const head = fs.readFileSync(boundAbs, 'utf8').slice(0, 2000);
-          const origM = head.match(/^- (?:source_origin|story_path):\s*(.+)$/m);
-          if (origM && origM[1].trim() !== 'inline-user-request' && normP(origM[1].trim()) === expRel) sameOrigin = true;
-        }
-      } catch {}
-      if (!sameOrigin) {
-        reasons.push(`显式 --requirement-file（${expRel}）与现有持有者绑定来源（${boundRel}）不一致`);
-      }
-    } else if (!boundRel && boundRun?.manifest?.requirement) {
-      try {
-        const native = loadNative(paths.root);
-        const { isRepeatedRequirement, resolveRequirementInput } = native.module('scripts/utils/goal-manifest.ts');
-        const txt = resolveRequirementInput({ projectRoot: native.root, requirementFile: candCheck.expectedRequirementPath }).text;
-        if (!isRepeatedRequirement(boundRun.manifest.requirement, txt)) {
-          reasons.push(`显式 --requirement-file（${expRel}）正文与现有 run 绑定需求不一致`);
-        }
-      } catch {}
-    }
-  }
-  if (candCheck.requirement) {
-    const boundText = boundRun?.manifest?.requirement
-      || (fRes?.requirement_path && fs.existsSync(path.resolve(paths.root, fRes.requirement_path))
-        ? fs.readFileSync(path.resolve(paths.root, fRes.requirement_path), 'utf8')
-        : null);
-    if (boundText) {
-      try {
-        const native = loadNative(paths.root);
-        const { isRepeatedRequirement } = native.module('scripts/utils/goal-manifest.ts');
-        if (!isRepeatedRequirement(boundText, candCheck.requirement)) {
-          reasons.push('显式 --requirement 原文与现有持有者绑定需求不一致');
-        }
-      } catch {}
-    }
-  }
-  if (Array.isArray(candCheck.expectedResults) && candCheck.expectedResults.length) {
-    const existingResults = new Set([
-      ...(Array.isArray(fRes?.requested_results) ? fRes.requested_results : []),
-      ...(Array.isArray(comp?.requested_results) ? comp.requested_results : []),
-    ]);
-    const extraRes = candCheck.expectedResults.filter(r => !existingResults.has(r));
-    const missingRes = [...existingResults].filter(r => !candCheck.expectedResults.includes(r));
-    if (extraRes.length || (existingResults.size > 0 && missingRes.length)) {
-      reasons.push(`显式 --requested-results（${candCheck.expectedResults.join('、')}）与现有持有者目标结果（${[...existingResults].join('、') || '无'}）不一致`);
-    }
-  }
-  if (Array.isArray(candCheck.expectedPhases) && candCheck.expectedPhases.length) {
-    const reusedPh = (Array.isArray(fRes?.reused_phases) ? fRes.reused_phases : []).map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
-    const activePh = Array.isArray(fRes?.phase_chain) ? fRes.phase_chain : [];
-    const existingPhases = new Set([...reusedPh, ...activePh]);
-    if (existingPhases.size > 0) {
-      const sameSet = candCheck.expectedPhases.length === existingPhases.size
-        && candCheck.expectedPhases.every(p => existingPhases.has(p));
-      if (!sameSet) {
-        reasons.push(`显式 --requested-phases（${candCheck.expectedPhases.join(',')}）与现有持有者阶段链（${[...existingPhases].join(',')}）不一致`);
-      }
-    }
-  }
-  if (candCheck.completionTarget && fRes?.completion_target && candCheck.completionTarget !== fRes.completion_target) {
-    reasons.push(`显式 --completion-target（${candCheck.completionTarget}）与现有持有者完成目标（${fRes.completion_target}）不一致`);
-  }
-  return reasons;
-}
-
 function selectActionForCu(paths, bpId, u, prog, opts = {}) {
   const cuFid = u.feature_id;
   const activeRunIdByCu = opts._activeRunIdByCu ?? new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
@@ -521,7 +453,11 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
     }
   }
 
-  const cand = inspectScopeCandidate(paths.root, cuFid, opts.candidateCheck ?? {});
+  const cand = inspectScopeCandidate(paths.root, cuFid, {
+    ...(opts.candidateCheck ?? {}),
+    effectiveRunId: effectiveRunId ?? null,
+    boundRun,
+  });
   const probePhase = opts.explicitPhase
     || (cand.exists ? (cand.phase_chain?.[0] || cand.completion_phases?.[0]) : null)
     || 'plan';
@@ -535,14 +471,21 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
     const msg = (fRes?.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || fRes?.error || fRes?.status || 'readFeature 失败';
     return { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design', reason: `CU ${cuFid} 原生读取失败（${fRes?.status ?? 'invalid'}：${msg}）` };
   }
-  const ownerMismatchReasons = detectExplicitOwnerMismatch(paths, fRes, comp, opts.candidateCheck, boundRun);
+  const ownerMismatchReasons = cand.owner_mismatch_reasons ?? [];
+  const runNavFields = (fRes.scope_owner === 'run' || effectiveRunId) && boundRun?.ok ? {
+    run_id: fRes.run_id ?? effectiveRunId ?? null,
+    status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${cuFid} --run-id ${fRes.run_id ?? effectiveRunId}`,
+    navigation_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${cuFid} --run-id ${fRes.run_id ?? effectiveRunId} --adapter ${quoteCliToken(boundRun.adapter)} --next`,
+  } : {};
   if (comp?.state === 'VALID') {
     if (ownerMismatchReasons.length) {
       return {
-        ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix',
+        ...cuEntry, ...runNavFields, state: 'blocked', outcome: 'blocked', next: 'fix',
         owner: fRes.scope_owner === 'run' ? 'run' : 'feature',
-        explicit_change_mismatch: true, mismatch_reasons: ownerMismatchReasons,
-        reason: `CU ${cuFid} 原范围已完成，但本次显式请求与已完成持有者不一致（${ownerMismatchReasons.join('；')}），禁止静默答复已完成；请按新范围重新立项或向持有者发起正式修订`,
+        explicit_change_mismatch: true,
+        ...(cand.owner_request_unverifiable ? { owner_request_unverifiable: true } : {}),
+        mismatch_reasons: ownerMismatchReasons,
+        reason: `CU ${cuFid} 原范围已完成，但本次显式请求与已完成持有者不一致或无法核证（${ownerMismatchReasons.join('；')}），禁止静默答复已完成；请按新范围重新立项或向持有者发起正式修订`,
       };
     }
     return { ...cuEntry, state: 'satisfied', openable_artifacts: openableForCu(paths, cuFid, [...(fRes.requested_results ?? []), ...(comp?.requested_results ?? [])]) };
@@ -550,11 +493,13 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
   if (fRes.scope === 'frozen') {
     if (ownerMismatchReasons.length) {
       return {
-        ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix',
+        ...cuEntry, ...runNavFields, state: 'blocked', outcome: 'blocked', next: 'fix',
         owner: fRes.scope_owner === 'run' ? 'run' : 'feature',
         run_id: fRes.run_id ?? effectiveRunId ?? null,
-        explicit_change_mismatch: true, mismatch_reasons: ownerMismatchReasons,
-        reason: `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），但本次显式请求与现有冻结持有者不一致（${ownerMismatchReasons.join('；')}），禁止静默沿用旧范围；请先向原持有者修订或撤换`,
+        explicit_change_mismatch: true,
+        ...(cand.owner_request_unverifiable ? { owner_request_unverifiable: true } : {}),
+        mismatch_reasons: ownerMismatchReasons,
+        reason: `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），但本次显式请求与现有冻结持有者不一致或无法核证（${ownerMismatchReasons.join('；')}），禁止静默沿用旧范围；请先沿原持有者导航核查或走原生修订`,
       };
     }
     const chain = Array.isArray(fRes.phase_chain) ? fRes.phase_chain : [];

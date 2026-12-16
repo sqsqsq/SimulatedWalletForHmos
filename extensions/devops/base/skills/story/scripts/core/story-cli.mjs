@@ -555,6 +555,9 @@ async function main() {
           ok: false, feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
           blocked: true, owner: target.entry?.owner || target.owner || 'design',
           ...(target.entry?.explicit_change_mismatch ? { explicit_change_mismatch: true, mismatch_reasons: target.entry.mismatch_reasons } : {}),
+          ...(target.entry?.owner_request_unverifiable ? { owner_request_unverifiable: true } : {}),
+          ...(target.entry?.status_command ? { status_command: target.entry.status_command } : {}),
+          ...(target.entry?.navigation_command ? { navigation_command: target.entry.navigation_command } : {}),
           missing, routing: routingSentence, next_public_command: null,
         }, jsonMode);
         return 1;

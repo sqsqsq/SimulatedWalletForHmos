@@ -695,25 +695,42 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
     addOcc(t?.source_ref, objRef, act);
   }
 
+  const derivedPaths = new Set(occurrences.map(o => o.path));
   if (Array.isArray(explicitUx)) {
+    const explicitNormSet = new Set();
     for (const u of explicitUx) {
       const rawPath = typeof u === 'string' ? u : u?.path;
       const cleanPath = cleanText(rawPath).replace(/\\/g, '/');
       if (!cleanPath) continue;
       const abs = path.isAbsolute(cleanPath) ? cleanPath : path.resolve(root, cleanPath);
       const rel = relDisplay(root, abs);
-      if (rel.startsWith('..') || !fs.existsSync(abs) || !isImg(rel)) {
-        throw new MaterialError(`UX 原型路径无效或盘上缺失：${cleanPath}`);
+      if (rel.startsWith('..') || !fs.existsSync(abs) || !fs.statSync(abs).isFile() || !isImg(rel)) {
+        gaps.push({ kind: 'missing_ux_file', path: rel, ref: cleanPath, object_ref: `cu:${cuIdLabel}`, reason: `显式 --ux 原型图路径无效或盘上缺失：${cleanPath}`, return_to: 'story' });
+        continue;
       }
-      const explicitBeh = typeof u === 'object' && u ? cleanText(u.behavior) : '';
-      const matchedBeh = explicitBeh || (factsByExactRef.get(cleanPath) ?? factsByExactRef.get(rel) ?? []).join('；');
-      occurrences.push({
-        path: rel,
-        ref: cleanPath,
-        object_ref: (typeof u === 'object' && u?.owner) || `explicit:--ux`,
-        behavior: matchedBeh,
-        explicit: true,
-      });
+      explicitNormSet.add(rel);
+      if (!derivedPaths.has(rel)) {
+        gaps.push({
+          kind: 'unmatched_cu_ux_image',
+          path: rel,
+          ref: cleanPath,
+          object_ref: `cu:${cuIdLabel}`,
+          reason: `显式 --ux 原型图 ${rel} 不属于当前 CU（${cuIdLabel}）的蓝图设计关系（禁止借用兄弟单元或凭 --ux 自造归属）`,
+          return_to: 'design',
+        });
+      }
+    }
+    for (const reqPath of derivedPaths) {
+      if (!explicitNormSet.has(reqPath)) {
+        gaps.push({
+          kind: 'missing_cu_ux_image',
+          path: reqPath,
+          ref: reqPath,
+          object_ref: `cu:${cuIdLabel}`,
+          reason: `显式 --ux 遗漏了当前 CU（${cuIdLabel}）蓝图设计关系所需的原型图 ${reqPath}`,
+          return_to: 'story',
+        });
+      }
     }
   }
 

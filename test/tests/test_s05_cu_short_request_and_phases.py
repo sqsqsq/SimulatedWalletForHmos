@@ -505,7 +505,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertIsNone(r_sib.get("next_public_command"), r_sib)
             self.assertTrue(any(g.get("kind") == "extra_unadopted_image" for g in r_sib.get("ux_gaps", [])), r_sib)
 
-            # Negative UX contrast 2 (R6.2): explicit --ux pointing to an unadopted PNG MUST NOT exempt adoption check!
+            # Negative UX contrast 2 (R6.2 Rev18): explicit --ux pointing to an unadopted PNG MUST be rejected by THIS CU's design relation!
             c_unad_ux, r_unad_ux, raw_unad_ux = _cli(
                 issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
                 "--requirement-file", f"doc/features/{BLUEPRINT}/sibling-check/req.md",
@@ -513,7 +513,39 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 "--requested-phases", "coding,review,ut", "--requested-results", "缓存清理生效", "--prepare-only",
             )
             self.assertEqual((1, True), (c_unad_ux, r_unad_ux.get("blocked")), raw_unad_ux)
-            self.assertTrue(any(g.get("kind") == "unadopted_ux_image" for g in r_unad_ux.get("ux_gaps", [])), r_unad_ux)
+            self.assertTrue(any(g.get("kind") == "unmatched_cu_ux_image" for g in r_unad_ux.get("ux_gaps", [])), r_unad_ux)
+
+            # Negative UX contrast 3 (R6.2 Rev18): background CU (cu2) borrowing sibling frontend CU's adopted UX image MUST fail!
+            mat_iss = json.loads((issuance_root / "doc" / "features" / BLUEPRINT / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+            cu1_ux_rel = f"doc/features/{BLUEPRINT}/" + next(
+                it["source"]["path"] for it in mat_iss["items"] if it.get("class") == "UX" or (it.get("source") or {}).get("inbox_path") == "ux.png"
+            )
+            (sib_dir / "req-borrow.md").write_text(f"# 借图测试\n\n![借用兄弟图]({cu1_ux_rel})\n", encoding="utf-8")
+            (sib_dir / "unadopted-sibling.png").unlink(missing_ok=True)
+            c_bor_rf, r_bor_rf, raw_bor_rf = _cli(
+                issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
+                "--requirement-file", f"doc/features/{BLUEPRINT}/sibling-check/req-borrow.md",
+                "--requested-phases", "coding,review,ut", "--requested-results", "缓存清理生效", "--prepare-only",
+            )
+            self.assertEqual((1, True), (c_bor_rf, r_bor_rf.get("blocked")), f"后台 CU 借用兄弟前台单元已采用图必须拦截：{raw_bor_rf}")
+            self.assertTrue(any(g.get("kind") == "extra_unadopted_image" for g in r_bor_rf.get("ux_gaps", [])), r_bor_rf)
+            c_bor_ux, r_bor_ux, raw_bor_ux = _cli(
+                issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
+                "--requirement-file", f"doc/features/{BLUEPRINT}/sibling-check/req.md",
+                "--ux", cu1_ux_rel,
+                "--requested-phases", "coding,review,ut", "--requested-results", "缓存清理生效", "--prepare-only",
+            )
+            self.assertEqual((1, True), (c_bor_ux, r_bor_ux.get("blocked")), f"后台 CU 显式 --ux 借用兄弟前台图必须拦截：{raw_bor_ux}")
+            self.assertTrue(any(g.get("kind") == "unmatched_cu_ux_image" for g in r_bor_ux.get("ux_gaps", [])), r_bor_ux)
+
+            # Negative UX contrast 4 (R6.2 Rev18): frontend CU (CU) passing --requirement-file that OMITS its required UX image (without --ux) MUST fail!
+            c_omit_fe, r_omit_fe, raw_omit_fe = _cli(
+                issuance_root, "dispatch", "--feature", CU, "--story-feature", BLUEPRINT,
+                "--requirement-file", f"doc/features/{BLUEPRINT}/sibling-check/req.md",
+                "--requested-phases", "plan", "--requested-results", "plan.md", "--prepare-only",
+            )
+            self.assertEqual((1, True), (c_omit_fe, r_omit_fe.get("blocked")), f"前台 CU 显式原件漏掉本单元必带图必须拦截：{raw_omit_fe}")
+            self.assertTrue(any(g.get("kind") == "missing_discovered_image" for g in r_omit_fe.get("ux_gaps", [])), r_omit_fe)
             shutil.rmtree(sib_dir)
 
             # Explicit dispatch for other-unit WITHOUT `--ux ""` + comma-containing --requested-results + named plan.md + all-3 impact args
@@ -582,7 +614,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                     "--adapter-model-config", str(codex_cfg),
                 )
                 self.assertEqual((1, True), (c_post_ux, r_post_ux.get("blocked")), f"创建候选后未采用 --ux 仍须阻断：{raw_post_ux}")
-                self.assertTrue(any(g.get("kind") == "unadopted_ux_image" for g in r_post_ux.get("ux_gaps", [])), r_post_ux)
+                self.assertTrue(any(g.get("kind") == "unmatched_cu_ux_image" for g in r_post_ux.get("ux_gaps", [])), r_post_ux)
                 self.assertIsNone(r_post_ux.get("next_public_command"), r_post_ux)
             finally:
                 post_unad_png.unlink(missing_ok=True)
@@ -697,7 +729,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 shutil.copy2(req_json_path, ev_dir / "phase-execute-request.json")
                 (ev_dir / "work-unit-author-instruction.txt").write_text(instr_txt, encoding="utf-8")
 
-            # R7 Rev16: Author reads back real obligations via --read-obligations --run-id --attempt-id (zero writes!)
+            # R7 Rev18: Author reads back real obligations via --read-obligations --run-id --attempt-id (zero writes!)
             cu2_files_before_ro = sorted(p.relative_to(issuance_root).as_posix() for p in (issuance_root / "doc" / "features" / BLUEPRINT / "other-unit").rglob("*") if p.is_file())
             ro_p = subprocess.run(
                 ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
@@ -707,10 +739,14 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             )
             self.assertEqual(0, ro_p.returncode, ro_p.stdout + ro_p.stderr)
             ro_doc = json.loads(ro_p.stdout)
-            self.assertEqual((True, run_id_iso, real_attempt_id, d_iso["cu_requirement"]["path"]),
-                             (ro_doc.get("read_only"), ro_doc.get("run_id"), ro_doc.get("attempt_id"), ro_doc.get("requirement_path")), ro_doc)
-            self.assertEqual("work-unit-author", (ro_doc.get("execution_context") or {}).get("actor"), ro_doc)
-            self.assertEqual(req_payload["context"]["chain"], (ro_doc.get("execution_context") or {}).get("applicable_check_families"), ro_doc)
+            self.assertEqual((True, "signed_preview", run_id_iso, real_attempt_id, d_iso["cu_requirement"]["path"]),
+                             (ro_doc.get("read_only"), ro_doc.get("mode"), ro_doc.get("run_id"), ro_doc.get("attempt_id"), ro_doc.get("requirement_path")), ro_doc)
+            ec = ro_doc.get("execution_context") or {}
+            self.assertEqual("work-unit-author", ec.get("actor"), ro_doc)
+            self.assertEqual("work-unit-author", ec.get("purpose"), f"purpose 须从真实 workInput.material.purpose 读取而非空值：{ro_doc}")
+            self.assertEqual("author", ec.get("write_boundary_role"), ro_doc)
+            self.assertEqual(req_payload["context"]["chain"], ec.get("applicable_check_families"), ro_doc)
+            self.assertTrue((ec.get("request_reference") or {}).get("sha256"), ro_doc)
             self.assertEqual("1.1", (ro_doc.get("facts_subject") or {}).get("schema_version"), ro_doc)
             self.assertEqual({"feature": cu2, "run_id": run_id_iso}, (ro_doc.get("facts_subject") or {}).get("subject"), ro_doc)
             self.assertTrue((ro_doc.get("facts_subject") or {}).get("established_by"), ro_doc)
@@ -720,6 +756,61 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertNotIn("--sync-closure", ro_doc["text"])
             self.assertEqual(cu2_files_before_ro,
                              sorted(p.relative_to(issuance_root).as_posix() for p in (issuance_root / "doc" / "features" / BLUEPRINT / "other-unit").rglob("*") if p.is_file()))
+
+            # R7 Rev18: Out-of-chain --action testing (not in 5-family chain) MUST fail closed!
+            ro_out_chain = subprocess.run(
+                ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                 "--feature", cu2, "--action", "testing", "--read-obligations",
+                 "--run-id", run_id_iso, "--attempt-id", real_attempt_id],
+                cwd=str(issuance_root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertNotEqual(0, ro_out_chain.returncode, "超出本次签发职责链的 --action testing 必须拦截")
+
+            # R7 Rev18: Managed host env (MAISON_GOAL_RUN_ID / MAISON_GOAL_ATTEMPT_PHASE / MAISON_GOAL_ATTEMPT) binds real invocation
+            managed_env = {
+                **os.environ,
+                "MAISON_GOAL_RUN_ID": run_id_iso,
+                "MAISON_GOAL_ATTEMPT_PHASE": "work-unit-author",
+                "MAISON_GOAL_ATTEMPT": real_attempt_id,
+            }
+            for signed_act in req_payload["context"]["chain"]:
+                ro_mg = subprocess.run(
+                    ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                     "--feature", cu2, "--action", signed_act, "--read-obligations", "--json"],
+                    cwd=str(issuance_root), env=managed_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                )
+                self.assertEqual(0, ro_mg.returncode, f"受管环境变量读取链内职责 {signed_act} 应成功：{ro_mg.stdout}{ro_mg.stderr}")
+                mg_doc = json.loads(ro_mg.stdout)
+                self.assertEqual("managed_author", mg_doc.get("mode"), mg_doc)
+                self.assertEqual("work-unit-author", (mg_doc.get("execution_context") or {}).get("purpose"), mg_doc)
+            ro_mg_oob = subprocess.run(
+                ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                 "--feature", cu2, "--action", "testing", "--read-obligations"],
+                cwd=str(issuance_root), env=managed_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertNotEqual(0, ro_mg_oob.returncode, "受管环境下链外 --action testing 必须拦截")
+            ro_mg_conflict = subprocess.run(
+                ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                 "--feature", cu2, "--action", "plan", "--read-obligations", "--attempt-id", "other-attempt"],
+                cwd=str(issuance_root), env=managed_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertNotEqual(0, ro_mg_conflict.returncode, "受管环境下命令行 --attempt-id 与宿主注入冲突必须拦截")
+
+            # R7 Rev18: Passing --run-id ONLY (no --attempt-id and no host env) returns navigation_only WITHOUT fabricating attempt_id or author commands!
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("MAISON_GOAL_")}
+            ro_nav = subprocess.run(
+                ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                 "--feature", cu2, "--action", "plan", "--read-obligations", "--run-id", run_id_iso, "--json"],
+                cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, ro_nav.returncode, ro_nav.stdout + ro_nav.stderr)
+            nav_doc = json.loads(ro_nav.stdout)
+            self.assertEqual(("navigation_only", run_id_iso, None, None),
+                             (nav_doc.get("mode"), nav_doc.get("run_id"), nav_doc.get("attempt_id"), nav_doc.get("execution_context")), nav_doc)
+            self.assertTrue((nav_doc.get("navigation") or {}).get("status_command"), nav_doc)
+            self.assertNotIn("prepare-blueprint-design.ts", nav_doc.get("text", ""), nav_doc)
+            self.assertNotIn("--freeze-scope", nav_doc.get("text", ""), nav_doc)
+
             # R7 Rev16: SAME run_id with WRONG attempt_id MUST fail closed!
             ro_bad_att = subprocess.run(
                 ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
@@ -736,7 +827,7 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 cwd=str(issuance_root), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertNotEqual(0, ro_ovr.returncode, "受管 --run-id 与 --requirement 混传必须 fail closed")
-            self.assertIn("requirement_override", ro_ovr.stderr + ro_ovr.stdout)
+            self.assertIn("混传", ro_ovr.stderr + ro_ovr.stdout)
             # Wrong run_id MUST fail closed (cannot attach old/wrong conclusion)
             ro_bad = subprocess.run(
                 ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
@@ -744,6 +835,57 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 cwd=str(issuance_root), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertNotEqual(0, ro_bad.returncode, "错误 run_id 不得静默回退读取旧/默认结论")
+
+            # R6.3 Rev18: Re-passing the ORIGINAL 5-phase request (spec,plan,coding,review,ut) on active run MUST succeed and continue SAME run!
+            c_same_req, same_req, raw_same_req = _cli(
+                issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
+                "--requested-phases", "spec,plan,coding,review,ut",
+                "--requested-results", "plan.md",
+                "--requested-results", comma_result,
+                "--prepare-only",
+            )
+            self.assertEqual((0, True, "run", run_id_iso),
+                             (c_same_req, same_req.get("reused_binding"), same_req.get("scope_owner"), same_req.get("run_id")),
+                             f"按原五阶段请求重入进行中 run 必须继续原 run：{raw_same_req}")
+
+            # R6.3 Rev18: Dropping `spec` (4-phase derived chain) MUST block as explicit_change_mismatch!
+            c_drop_spec, drop_spec, raw_drop_spec = _cli(
+                issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
+                "--requested-phases", "plan,coding,review,ut",
+                "--requested-results", "plan.md",
+                "--requested-results", comma_result,
+                "--prepare-only",
+            )
+            self.assertEqual((1, True, True), (c_drop_spec, drop_spec.get("blocked"), drop_spec.get("explicit_change_mismatch")),
+                             f"删去 spec 改传四阶段必须拦截：{raw_drop_spec}")
+
+            # R6.3 Rev18: Same bytes copied to a DIFFERENT requirement-file path MUST block!
+            dup_req_rel = f"doc/features/{BLUEPRINT}/other-unit/dup-copy-req.md"
+            (issuance_root / dup_req_rel).write_bytes(cu2_req_bytes_orig)
+            try:
+                c_same_txt, same_txt, raw_same_txt = _cli(
+                    issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
+                    "--requirement-file", dup_req_rel, "--prepare-only",
+                )
+                self.assertEqual((1, True, True), (c_same_txt, same_txt.get("blocked"), same_txt.get("explicit_change_mismatch")),
+                                 f"同文异源 --requirement-file 必须拦截：{raw_same_txt}")
+            finally:
+                (issuance_root / dup_req_rel).unlink(missing_ok=True)
+
+            # R6.3 Rev18: Missing/drifted candidate feature.yaml on active run when explicit requested_phases passed -> owner_request_unverifiable + navigation!
+            cu2_fy = issuance_root / "doc" / "features" / BLUEPRINT / "other-unit" / "feature.yaml"
+            cu2_fy_orig = cu2_fy.read_bytes()
+            try:
+                cu2_fy.unlink()
+                c_unver, unver, raw_unver = _cli(
+                    issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
+                    "--requested-phases", "spec,plan,coding,review,ut", "--prepare-only",
+                )
+                self.assertEqual((1, True, True), (c_unver, unver.get("blocked"), unver.get("owner_request_unverifiable")),
+                                 f"候选缺失时不可核原请求须报 owner_request_unverifiable：{raw_unver}")
+                self.assertTrue(unver.get("status_command") or unver.get("navigation_command"), unver)
+            finally:
+                cu2_fy.write_bytes(cu2_fy_orig)
 
             # R6.3 Rev16: Explicit change (--requested-results) against active/frozen run MUST block instead of silently continuing old run!
             c_act_mm, act_mm, raw_act_mm = _cli(
@@ -823,6 +965,40 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                              (c_diff, diff_res.get("blocked"), diff_res.get("requirement_mismatch"), diff_res.get("owner"), diff_res.get("run_id")),
                              f"不同需求 B 既不得串用父运行 A，也不得绕过父运行 A 另开 CU：{raw_diff}")
             self.assertIsNone(diff_res.get("next_public_command"), raw_diff)
+
+            # R6.3 Rev18: File-backed parent initial design run uses manifest.requirement_source_files (same-text-different-source & inline rejected)
+            root_f = self._clone_registered_workspace(Path(td) / "parent-file")
+            req_f1_rel = f"doc/features/{BLUEPRINT}/req-parent-src.md"
+            req_f2_rel = f"doc/features/{BLUEPRINT}/req-parent-copy.md"
+            req_f_txt = "# 文件来源父运行需求\n\n完成余额刷新与缓存清理。\n"
+            (root_f / req_f1_rel).write_text(req_f_txt, encoding="utf-8")
+            (root_f / req_f2_rel).write_text(req_f_txt, encoding="utf-8")
+            parent_file_run = "20261216-parent-file"
+            p_born_f = _node(
+                root_f,
+                "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root, runId, bpId, reqRel] = process.argv.slice(1);"
+                "const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                "const n = loadNative(root);"
+                "const { buildInitialDesignGoalManifest, resolveRequirementInput } = n.module('scripts/utils/goal-manifest.ts');"
+                "const inp = resolveRequirementInput({ projectRoot: n.root, requirementFile: reqRel });"
+                "const manifest = buildInitialDesignGoalManifest({"
+                "  feature: bpId, run_mode: 'attended', adapter: 'codex', requirement: inp.text, requirement_source_files: inp.sources,"
+                "  initial_design: { completion_target: 'feature', requested_phases: ['spec', 'plan'], requested_results: ['plan.md'] },"
+                "}, { projectRoot: n.root, runId });"
+                "const res = n.module('scripts/utils/goal-run-creation.ts').createGoalRun({"
+                "  projectRoot: n.root, frameworkRoot: n.frameworkRoot, manifest, chain: [],"
+                "});"
+                "process.stdout.write(JSON.stringify(res));",
+                str(root_f), parent_file_run, BLUEPRINT, req_f1_rel,
+            )
+            self.assertEqual(0, p_born_f.returncode, p_born_f.stdout + p_born_f.stderr)
+            c_pf_ok, pf_ok, raw_pf_ok = _cli(root_f, "dispatch", "--feature", cu2, "--requirement-file", req_f1_rel, "--prepare-only")
+            self.assertEqual((0, "initial_design_run", parent_file_run), (c_pf_ok, pf_ok.get("scope_owner"), pf_ok.get("run_id")), raw_pf_ok)
+            c_pf_dup, pf_dup, raw_pf_dup = _cli(root_f, "dispatch", "--feature", cu2, "--requirement-file", req_f2_rel, "--prepare-only")
+            self.assertEqual((1, True, True), (c_pf_dup, pf_dup.get("blocked"), pf_dup.get("requirement_mismatch")), f"文件父运行同文异源必须拦截：{raw_pf_dup}")
+            c_pf_inl, pf_inl, raw_pf_inl = _cli(root_f, "dispatch", "--feature", cu2, "--requirement", req_f_txt, "--prepare-only")
+            self.assertEqual((1, True, True), (c_pf_inl, pf_inl.get("blocked"), pf_inl.get("requirement_mismatch")), f"文件父运行改传内联文本必须拦截：{raw_pf_inl}")
 
     def test_s04_balance_refresh_ux_discovery_and_post_reg_tamper(self) -> None:
         """S04 §4 拆分方法：balance-refresh UX PNG 发现、observe_target exact_bytes、登记后篡改 AR/story.md 拒收与兄弟单元自然零图。"""
@@ -1508,7 +1684,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             )
             self.assertEqual(0, p_bad_ux.returncode, p_bad_ux.stdout + p_bad_ux.stderr)
             bad_ux_req = json.loads(p_bad_ux.stdout)
-            self.assertTrue(any(g.get("kind") == "missing_ux_behavior" for g in bad_ux_req.get("ux_gaps") or []), bad_ux_req)
+            self.assertTrue(any(g.get("kind") in ("unmatched_cu_ux_image", "missing_ux_behavior") for g in bad_ux_req.get("ux_gaps") or []), bad_ux_req)
             self.assertNotIn("CU 显式原型", json.dumps(bad_ux_req.get("ux_images") or [], ensure_ascii=False))
 
             p_v = subprocess.run(
@@ -1852,13 +2028,23 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertEqual(0, r2_empty.returncode, r2_empty.stderr)
             self.assertEqual(sorted(u2_paths), sorted(u["path"] for u in json.loads(r2_empty.stdout)["ux_images"]))
             r2_dedup = subprocess.run(
-                ["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", u2_paths[0]],
+                ["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--prepare-cu-request", "--requirement-file", REQUIREMENT,
+                 "--ux", ",".join([*u2_paths, u2_paths[0]])],
                 cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertEqual(0, r2_dedup.returncode, r2_dedup.stdout + r2_dedup.stderr)
             d2_dedup = json.loads(r2_dedup.stdout)
             self.assertEqual(2, len(d2_dedup["ux_images"]), d2_dedup["ux_images"])
             self.assertEqual(2, len({u["path"] for u in d2_dedup["ux_images"]}), d2_dedup["ux_images"])
+            self.assertEqual([], d2_dedup.get("ux_gaps"), d2_dedup)
+            # Omitting one required UX image in explicit --ux MUST report missing_cu_ux_image!
+            r2_omit = subprocess.run(
+                ["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", u2_paths[0]],
+                cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertEqual(0, r2_omit.returncode, r2_omit.stdout + r2_omit.stderr)
+            d2_omit = json.loads(r2_omit.stdout)
+            self.assertTrue(any(g.get("kind") == "missing_cu_ux_image" for g in d2_omit.get("ux_gaps") or []), d2_omit)
             extra_rel = f"doc/features/{BLUEPRINT}/ux-extra.png"
             r2_ext = subprocess.run(
                 ["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--prepare-cu-request", "--requirement-file", REQUIREMENT, "--ux", extra_rel],
@@ -1866,7 +2052,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             )
             self.assertEqual(0, r2_ext.returncode, r2_ext.stdout + r2_ext.stderr)
             d2_ext = json.loads(r2_ext.stdout)
-            self.assertTrue(any(g.get("kind") in ("unadopted_ux_image", "missing_ux_behavior") for g in d2_ext.get("ux_gaps") or []), d2_ext)
+            self.assertTrue(any(g.get("kind") in ("unmatched_cu_ux_image", "unadopted_ux_image", "missing_ux_behavior") for g in d2_ext.get("ux_gaps") or []), d2_ext)
             self.assertNotIn("CU 显式原型", json.dumps(d2_ext.get("ux_images") or [], ensure_ascii=False))
             self.assertLessEqual(d2_ext["bytes"], 3000)
 
