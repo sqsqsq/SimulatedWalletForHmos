@@ -326,8 +326,55 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             migrated = ext / "devops/knowledge" / rel
             self.assertTrue(migrated.is_file(), f"旧知识未迁入：{rel}")
             self.assertEqual(orig_sha, sha256_file(migrated), f"旧知识迁入后正文字节被改写：{rel}")
+            # S07 §3.1: apply 经目标读回字节一致且 manifest 已登记后逐件清理已迁入旧源
+            self.assertFalse((ext / "knowledge" / rel).exists(), f"已验证迁入的旧源应被清理：{rel}")
+        self.assertIn("已验证并清理已迁入旧源", r_apply.stdout)
         for n, h in ad_sha.items():
             self.assertEqual(h, sha256_file(biz_adapters / n))
+
+        # S07 §3.1: 二次 --apply 幂等零写入
+        r_apply2 = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
+        self.assertEqual(0, r_apply2.returncode, r_apply2.stdout + r_apply2.stderr)
+        self.assertIn("零写入", r_apply2.stdout)
+
+        # S07 §3.1: 同路径目标与旧件内容分歧 -> 保留目标为生效稿、旧件为分歧原件，status/dry-run/apply 均报 conflicts 且不删旧件
+        first_rel = legacy_knowledge[0]
+        div_legacy = ext / "knowledge" / first_rel
+        div_legacy.parent.mkdir(parents=True, exist_ok=True)
+        div_target = ext / "devops/knowledge" / first_rel
+        div_target_orig = div_target.read_bytes()
+        div_legacy.write_bytes(div_target_orig + b"\n<!-- legacy-divergent -->\n")
+        st_div = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+        self.assertTrue(st_div.get("knowledge_migration_conflicts"), st_div)
+        r_div_dry = run_clean(["node", str(scan), "--apply", "--dry-run", "--target", str(repo)], repo)
+        self.assertEqual(2, r_div_dry.returncode, r_div_dry.stdout + r_div_dry.stderr)
+        r_div_apply = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
+        self.assertEqual(2, r_div_apply.returncode, r_div_apply.stdout + r_div_apply.stderr)
+        self.assertEqual(div_target_orig, div_target.read_bytes(), "分歧时不得覆盖目标生效稿")
+        self.assertTrue(div_legacy.is_file(), "分歧时不得删除旧分歧原件")
+        div_legacy.unlink()
+
+        # S07 §3.1: 合法不同语法的 .adapt/.gitignore（带注释与 CRLF）仍被 Git 有效忽略 -> --check 通过，不再强制要求 *\n 精确字节
+        adapt_gi = ext / "devops/.adapt/.gitignore"
+        adapt_gi.write_bytes(b"# custom ignore comment\r\n*\r\n")
+        r_chk_gi = run_clean(["node", str(scan), "--check", "--target", str(repo)], repo)
+        self.assertEqual(0, r_chk_gi.returncode, r_chk_gi.stdout + r_chk_gi.stderr)
+
+        # S07 §3.1: 仅外层旧目录 adapters/scripts/ 存在时，当前 devops/adapters/scripts 仍报 missing（不 fallback）
+        saved_biz_ad = self.root / "saved-biz-ad-check"
+        shutil.copytree(biz_adapters, saved_biz_ad)
+        shutil.rmtree(biz_adapters)
+        leg_ad = ext / "adapters/scripts"
+        leg_ad.mkdir(parents=True, exist_ok=True)
+        (leg_ad / "story.js").write_text("// legacy\n", encoding="utf-8")
+        (leg_ad / "token.js").write_text("// legacy\n", encoding="utf-8")
+        try:
+            st_leg_ad = json.loads(run_clean(["node", str(scan), "--status", "--target", str(repo)], repo).stdout)
+            self.assertEqual("missing", st_leg_ad["target"]["adapters"]["status"], st_leg_ad["target"]["adapters"])
+            self.assertEqual("doc/extensions/devops/adapters/scripts", st_leg_ad["target"]["adapters"]["dir"])
+        finally:
+            shutil.rmtree(ext / "adapters", ignore_errors=True)
+            shutil.copytree(saved_biz_ad, biz_adapters)
 
         # 4) S42 延后目录扫描：已有清单时，目录内未登记的孤立坏 frontmatter 文件不触发全目录分类；外层新增合法旧知识仍报 pending_knowledge_registration
         stray_unreg = ext / "devops/knowledge/unregistered-draft.md"
@@ -339,6 +386,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertNotIn("knowledge_migration_conflicts", st_doc)
         stray_unreg.unlink()
 
+        (ext / "knowledge/facts").mkdir(parents=True, exist_ok=True)
         (ext / "knowledge/facts/new-legacy-s42.md").write_text(
             "---\nname: S42New\nkind: facts\nform: facets\napplies_when: S42 待登记检测\n---\n\n## 面一\n\n内容。\n",
             encoding="utf-8",
@@ -347,6 +395,15 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertIn("facts/new-legacy-s42.md", st_pend.get("pending_knowledge_registration") or [])
         self.assertFalse(st_pend["adaptation_complete"])
         self.assertTrue(any(r.startswith("pending_knowledge_registration:") for r in st_pend.get("pending_reasons") or []))
+        # S07 §3.1: 已复制后补登重入 -> --apply 清理已登记同字节旧源
+        r_pend_apply = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
+        self.assertEqual(1, r_pend_apply.returncode, r_pend_apply.stdout + r_pend_apply.stderr)
+        self.assertTrue((ext / "devops/knowledge/facts/new-legacy-s42.md").is_file())
+        self.assertTrue((ext / "knowledge/facts/new-legacy-s42.md").is_file(), "未登记前不得清旧源")
+        biz_mf.write_text(biz_mf.read_text(encoding="utf-8") + "  - {path: facts/new-legacy-s42.md, enabled: false}\n", encoding="utf-8")
+        r_reg_apply = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
+        self.assertEqual(0, r_reg_apply.returncode, r_reg_apply.stdout + r_reg_apply.stderr)
+        self.assertFalse((ext / "knowledge/facts/new-legacy-s42.md").exists(), "补登后重跑 --apply 应清理同字节旧源")
 
         # 5) 同一来源原生续升至 2.0.9：业务知识清单与对接脚本逐字节保留
         import re as _re

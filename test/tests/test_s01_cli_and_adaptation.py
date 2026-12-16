@@ -204,6 +204,8 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         (ar_inbox / ".classify.json").write_text('{"prd.md":"RR"}\n', encoding="utf-8")
         self.assertEqual(0, _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root).returncode)
         self.assertEqual(0, _run(["node", str(CLI), "import", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root).returncode)
+        import design_fixture  # noqa: PLC0415
+        design_fixture.write_gaps(self.root / "doc" / "features" / "AR90009" / "AR" / "story-src")
         r_s2q = _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root)
         d_s2q = json.loads(r_s2q.stdout)
         self.assertEqual((0, "S2"), (r_s2q.returncode, d_s2q["stage"]), d_s2q)
@@ -256,9 +258,20 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
             shutil.copytree(bak / "devops" / "adapters", ext / "devops" / "adapters", dirs_exist_ok=True)
 
             scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+            from_1x_bytes = (leg_k / "from-1x.md").read_bytes()
+            # S07 §3.1: 同路径目标与旧件内容不同时须报 conflicts，保留目标为生效稿、旧件为分歧原件，不静默放行
+            r_div = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(2, r_div.returncode, r_div.stdout + r_div.stderr)
+            self.assertIn("内容不同", r_div.stderr)
+            self.assertEqual(target_shared, (biz_k / "shared.md").read_bytes(), "同名已有目标内容必须优先保留")
+            self.assertTrue((leg_k / "shared.md").is_file(), "分歧旧件必须保留供人工合入")
+
+            # 人工合入后移除分歧旧件，重跑 --apply：迁入 from-1x.md、读回验证一致且登记后清理已迁旧源
+            (leg_k / "shared.md").unlink()
             r1 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
-            self.assertEqual((leg_k / "from-1x.md").read_bytes(), (biz_k / "from-1x.md").read_bytes())
+            self.assertEqual(from_1x_bytes, (biz_k / "from-1x.md").read_bytes())
+            self.assertFalse((leg_k / "from-1x.md").exists(), "已验证同字节迁入并登记的旧源应清理")
             self.assertEqual(target_shared, (biz_k / "shared.md").read_bytes(), "同名已有目标内容必须优先保留")
             self.assertEqual(b"// target story adapter\n", (ad_dir / "story.js").read_bytes())
 

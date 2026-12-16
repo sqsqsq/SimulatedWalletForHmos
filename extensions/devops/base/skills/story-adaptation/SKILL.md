@@ -17,7 +17,7 @@ description: /story adapt——在已安装 `<ext>/devops/base/` 的业务工程
 | `<ext>/devops/adapters/scripts/story.js`、`token.js` | 业务侧 / 内网发行 | 固定需求系统脚本入口（同组模块随迁），adapt 不覆盖；替身与演示样例不进通用机制包 |
 | `<ext>/devops/adapters/skills/feedback/SKILL.md` | 业务侧 / 环境拥有者 | 可选使用问题反馈 Skill，adapt 不覆盖；缺件不阻塞适配与其他命令 |
 | `<ext>/devops/knowledge/` 与 `manifest.yaml` | 业务目标仓 | 私有业务知识、启停/顺序清单与持久适配游标（`adapted_for`、`reviewed_knowledge_digest`）；首装与升级按 `reference/knowledge-adaptation.md` 与 `reference/knowledge-topics.md` 从目标仓真实文件取证起草或修订 |
-| `<ext>/devops/.adapt/` | 插件本机临时工作目录 | 仅在显式执行 `/story adapt`（含安装后选「现在适配」）需要写临时件时按需创建，并先写入仅含一行 `*` 的 `<ext>/devops/.adapt/.gitignore` 保护忽略，不入 Git；普通 `/story`、只读 `--status`、干净克隆与「稍后」均不创建 |
+| `<ext>/devops/.adapt/` | 插件本机临时工作目录 | 仅在显式执行 `/story adapt`（含安装后选「现在适配」）需要写临时件时按需创建，并确保 `<ext>/devops/.adapt/knowledge-review.md` 被 Git 有效忽略且未被跟踪（缺生效规则时补写 `<ext>/devops/.adapt/.gitignore`）；普通 `/story`、只读 `--status`、干净克隆与「稍后」均不创建 |
 | `<ext>/manifest.yaml` | Framework 宿主根清单 | 由 Framework（`/framework-init` 与 `/extension install`）维护插件注册与启停，不手工改写 |
 | 宿主入口（Skill 跳板、`AGENTS.md`/`CLAUDE.md`） | Framework | 由 Framework 按插件声明物化（仅暴露顶层 `/story`，由 `/story adapt`、`/story stats` 路由），保护其他所有者的有效入口 |
 
