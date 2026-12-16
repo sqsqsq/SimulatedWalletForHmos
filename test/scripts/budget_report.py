@@ -18,7 +18,7 @@
   applicability  base 是否在 to 的 first-parent 链上。不在（例如 base 是合并进来的第二父链）时逐提交序列会混入别的历史：
             endpoint 照算，series/invested/churn/peak 置 null 并列出未执行的检查；包起点不在链上则包统计前置不成立
   control   整版 G 与控制数、各类型实测与台账、包 R 分级与确认、责任项实测与预测
-  review    在途方案的本步估算、改动锚点与首次真实验证节点
+  review    本次按唯一锚点归属的差分、步骤原估与首次真实验证节点，以及本轮起点至当前的累计端点差分
 G 是新增或改写的有效行，X 是删除或被改写的有效行；relocated 是 G 里同文件删掉又原样（忽略首尾空白）加回的行，即移动或改缩进。
 有效行算法与计量范围取 test/tests/test_mechanism_budget.py，这里不另写。
 """
@@ -34,6 +34,7 @@ import re
 import subprocess
 import sys
 import tarfile
+from collections.abc import Iterable
 from functools import cached_property
 from pathlib import Path
 
@@ -55,6 +56,10 @@ BANDS = ((100, "≤100%", "按方案实现并正常评审"),
 
 class ReportError(Exception):
     pass
+
+
+class ActiveReviewError(ReportError):
+    """当前分步复核台账配置有误。"""
 
 
 def git(repo: Path, *args: str, binary: bool = False):
@@ -297,10 +302,47 @@ def resolve(repo: Path, ref: str) -> str:
     return WORKTREE if ref == WORKTREE else git(repo, "rev-parse", "--verify", ref + "^{commit}").strip()
 
 
-def load_ledger(ledger_path: Path) -> dict:
-    ledger = (yaml.safe_load(ledger_path.read_text(encoding="utf-8")) or {}) if ledger_path.is_file() else {}
+def check_review_keys(document: yaml.Node | None, ledger_path: Path) -> None:
+    steps = document
+    for name in ("active_review", "steps"):
+        if not isinstance(steps, yaml.MappingNode):
+            return
+        steps = next((value for key, value in reversed(steps.value) if key.value == name), None)
+    if not isinstance(steps, yaml.MappingNode):
+        return
+    scopes = [("active_review.steps", steps)]
+    scopes.extend((f"active_review.steps.{key.value}", step) for key, step in steps.value
+                  if isinstance(step, yaml.MappingNode))
+    for scope, mapping in scopes:
+        seen = set()
+        for key, _ in mapping.value:
+            if not isinstance(key, yaml.ScalarNode):
+                continue
+            if key.value in seen:
+                raise ActiveReviewError(f"{ledger_path}:{key.start_mark.line + 1} 重复定义 {scope}.{key.value}")
+            seen.add(key.value)
+
+
+def load_ledger(repo: Path, ledger_path: Path) -> dict:
+    if not ledger_path.is_file():
+        return {}
+    loader = yaml.SafeLoader(ledger_path.read_text(encoding="utf-8"))
+    try:
+        document = loader.get_single_node()
+        check_review_keys(document, ledger_path)
+        ledger = loader.construct_document(document) if document is not None else None
+    finally:
+        loader.dispose()
+    ledger = ledger or {}
     if not isinstance(ledger, dict):
         raise ReportError("预算台账顶层须为映射")
+    for step_id, step in (ledger.get("active_review") or {}).get("steps", {}).items():
+        field = f"{ledger_path} 的 active_review.steps.{step_id}.first"
+        first = step.get("first")
+        if not isinstance(first, str) or not first.strip():
+            raise ActiveReviewError(f"{field} 须填写首次验证节点")
+        if not (repo / first.partition("::")[0]).is_file():
+            raise ActiveReviewError(f"{field} 指向不存在的测试文件，{first}")
     return ledger
 
 
@@ -326,8 +368,8 @@ def verification_delta(repo: Path, base_ref: str | None = None) -> dict:
         base, to = verification_endpoints(repo, head, base_ref)
         target = snapshot(repo, to, cache)
         delta = compare(snapshot(repo, base, cache), target, depth=None)
-        active = load_ledger(repo / LEDGER).get("active_review")
-        review = active_step_review(repo, active, base, to, head, delta["files"]) if active else None
+        active = load_ledger(repo, repo / LEDGER).get("active_review")
+        review = active_step_review(repo, active, base, to, head, delta["files"], cache) if active else None
     except (OSError, tarfile.TarError) as exc:
         raise ReportError(f"读取验证计量端点失败：{exc}") from exc
 
@@ -346,12 +388,26 @@ def on_first_parent(repo: Path, base: str, to: str) -> bool:
     return base == tip or base in git(repo, "rev-list", "--first-parent", tip).split()
 
 
-def active_step_review(repo: Path, active: dict, base: str, to: str, tip: str, files: dict) -> dict:
+def review_actual(files: dict, paths: Iterable[str]) -> dict:
+    g, x = 0, 0
+    for path in paths:
+        g += files[path]["G"]
+        x += files[path]["X"]
+    return {"G": g, "X": x, "net": g - x}
+
+
+def active_step_review(repo: Path, active: dict, base: str, to: str, tip: str, files: dict, cache: dict) -> dict:
     """用计量文件的实际路径归因；一次搬迁可能触及新旧两个职责。"""
-    report = {"source": active["source"], "base": base, "to": to, "steps": {}}
     active_base = resolve(repo, str(active["base"]))
-    if not (on_first_parent(repo, active_base, base) and on_first_parent(repo, base, tip)):
-        return {**report, "status": "outside_active_review", "active_base": active_base}
+    report = {"source": active["source"], "base": base, "to": to, "active_base": active_base, "steps": {}}
+    in_scope = on_first_parent(repo, active_base, base) and on_first_parent(repo, base, tip)
+    if active_base != base and (in_scope or on_first_parent(repo, active_base, tip)):
+        cumulative = compare(snapshot(repo, active_base, cache), snapshot(repo, to, cache), depth=None)
+        if cumulative["files"]:
+            g, x = cumulative["total"]["G"], cumulative["total"]["X"]
+            report["cumulative"] = {"base": active_base, "to": to, "G": g, "X": x, "net": g - x}
+    if not in_scope:
+        return {**report, "status": "outside_active_review"}
     if not files:
         return {**report, "status": "no_changes"}
 
@@ -371,54 +427,62 @@ def active_step_review(repo: Path, active: dict, base: str, to: str, tip: str, f
     status = "single_step" if len(anchors) == 1 else "multiple_steps" if anchors else "unmapped"
     for step_id, matched in anchors.items():
         step = active["steps"][step_id]
-        measured = list(files) if status == "single_step" else [path for path in matched if path not in shared]
-        actual = {metric: sum(files[path][metric] for path in measured) for metric in ("G", "X")}
-        actual["net"] = actual["G"] - actual["X"]
+        measured = [path for path in matched if path not in shared]
+        actual = review_actual(files, measured)
         estimate = {metric: step[metric] for metric in ("G", "X")}
         estimate["net"] = [estimate["G"][0] - estimate["X"][1], estimate["G"][1] - estimate["X"][0]]
         row = {"first": step["first"], "matched_paths": matched, "measured_paths": measured,
                "actual": actual, "estimate": estimate}
         if measured:
-            path = max(measured, key=lambda path: files[path]["G"] + files[path]["X"])
-            row["largest_change"] = {"path": path, "G": files[path]["G"], "X": files[path]["X"]}
-        if status == "single_step":
+            largest = max(measured, key=lambda path: files[path]["G"] + files[path]["X"])
+            row["largest_change"] = {"path": largest, "G": files[largest]["G"], "X": files[largest]["X"]}
+        if status == "single_step" and measured:
             row["difference"] = {metric: actual[metric] - min(max(actual[metric], low), high)
                                  for metric, (low, high) in estimate.items()}
         report["steps"][step_id] = row
-    return {**report, "status": status, "unmapped_paths": unmapped, "shared_paths": shared}
+    return {**report, "status": status, "unmapped_paths": unmapped, "shared_paths": shared,
+            "unmapped_actual": review_actual(files, unmapped), "shared_actual": review_actual(files, shared)}
+
+
+def review_count_text(actual: dict) -> str:
+    return f"G{actual['G']}/X{actual['X']}/净{actual['net']:+d}"
 
 
 def step_review_lines(review: dict) -> list[str]:
     status = review["status"]
-    if status in ("outside_active_review", "no_changes", "unmapped"):
-        message = {"outside_active_review": "比较基线不在本轮实施范围内",
-                   "no_changes": "本次无计量变动",
-                   "unmapped": "本次改动未命中步骤锚点"}[status]
-        return [f"分步复核未应用（{review['source']}）：{message}。"]
     to = review["to"] if review["to"] == WORKTREE else review["to"][:8]
-    lines = [f"分步复核（{review['source']}，{review['base'][:8]} → {to}）"]
-    if status == "multiple_steps":
-        lines.append("改动涉及多步。按唯一归属文件分解实测，重叠及未匹配文件留待人工归因。")
-    else:
-        lines.append("单步锚点命中，实测取本次完整计量差分。")
+    lines = []
+    if cumulative := review.get("cumulative"):
+        lines.append(f"本轮累计端点差分（{cumulative['base'][:8]} → {to}）{review_count_text(cumulative)}。")
+    if status in ("outside_active_review", "no_changes"):
+        message = {"outside_active_review": "比较基线不在本轮实施范围内",
+                   "no_changes": "本次无计量变动"}[status]
+        return [*lines, f"分步复核未应用（{review['source']}），{message}。"]
+    lines.append(f"本次分步复核（{review['source']}，{review['base'][:8]} → {to}），步骤实测只计唯一归属文件。")
     for step_id, step in review["steps"].items():
         estimate, actual = step["estimate"], step["actual"]
         ranges = " / ".join(f"{label} {estimate[key][0]}～{estimate[key][1]}"
                             for key, label in (("G", "G"), ("X", "X"), ("net", "净")))
-        measured = (f"实测 G{actual['G']}/X{actual['X']}/净{actual['net']:+d}" if step["measured_paths"]
-                    else "交集内无唯一归属文件")
-        lines.append(f"{step_id} 原估 {ranges}，{measured}。锚点：{', '.join(step['matched_paths'])}。")
+        measured = f"实测 {review_count_text(actual)}" if step["measured_paths"] else "本次无唯一归属文件"
+        lines.append(f"{step_id} 原估 {ranges}，{measured}。命中文件为 {', '.join(step['matched_paths'])}。")
         if "difference" in step:
             d = step["difference"]
             lines.append(f"区间外差额 G{d['G']:+d}/X{d['X']:+d}/净{d['net']:+d}。")
+            if d["G"] > 0:
+                lines.append("唯一归属文件的新增超过原估，沿主要增量文件核实际消费者和既有实现能否复用。")
+            if d["X"] < 0:
+                lines.append("唯一归属文件的退出少于原估，核未归属改动、原职责的消费者和旧入口是否已迁移。")
         if "largest_change" in step:
             largest = step["largest_change"]
             lines.append(f"最大增退来源 extensions/{largest['path']} +{largest['G']} -{largest['X']}。")
-        lines.append(f"首次真实验证：`{step['first']}`。")
+        lines.append(f"首次真实验证用 `{step['first']}`。")
     if review["unmapped_paths"]:
-        lines.append(f"无锚点文件：{', '.join(review['unmapped_paths'])}。")
-    for path, steps in review["shared_paths"].items():
-        lines.append(f"共享锚点 {path}：{', '.join(steps)}。")
+        lines.append(f"未命中文件 {review_count_text(review['unmapped_actual'])}，"
+                     f"涉及 {', '.join(review['unmapped_paths'])}。")
+    if review["shared_paths"]:
+        lines.append(f"多义文件 {review_count_text(review['shared_actual'])}。")
+        for path, steps in review["shared_paths"].items():
+            lines.append(f"{path} 同时匹配 {', '.join(steps)}。")
     return lines
 
 
@@ -596,7 +660,7 @@ def build(repo: Path, ledger_path: Path, base_ref: str | None, to_ref: str, pid:
           depth: int | None, estimate_total: int | None = None) -> dict:
     if estimate_total is not None and estimate_total < 0:
         raise ReportError("--estimate-total 须为非负整数")
-    ledger = load_ledger(ledger_path)
+    ledger = load_ledger(repo, ledger_path)
     default_worktree_review = base_ref is None and to_ref == WORKTREE
     base_ref = base_ref or (ledger.get("release") or {}).get("baseline_ref")
     if not base_ref:
@@ -640,7 +704,7 @@ def build(repo: Path, ledger_path: Path, base_ref: str | None, to_ref: str, pid:
         step_files = (endpoint["files"] if (step_base, step_to) == (base, to)
                       else compare(snapshot(repo, step_base, cache), snapshot(repo, step_to, cache), depth)["files"])
         report["review"] = active_step_review(repo, active, step_base, step_to,
-                                              head if step_to == WORKTREE else step_to, step_files)
+                                              head if step_to == WORKTREE else step_to, step_files, cache)
     if pkg:
         report["package"] = pkg
     report["control"] = control(ledger, base, b, endpoint, peak, pkg, repo, depth)

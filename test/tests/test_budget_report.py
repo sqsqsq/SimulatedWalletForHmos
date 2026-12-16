@@ -56,10 +56,14 @@ class SyntheticHistory(unittest.TestCase):
         cls.c2 = run(root, "rev-parse", "HEAD")
         cls.ledger = root / br.LEDGER
         cls.ledger.parent.mkdir(parents=True)
+        test_dir = root / "test" / "tests"
+        test_dir.mkdir()
+        for name in ("test_a.py", "test_x.py"):
+            (test_dir / name).touch()
         cls.ledger.write_text(yaml.safe_dump({
             "release": {"id": "t", "baseline_ref": cls.base, "control_g": 3},
             "active_review": {"source": "doc/plan/example.md", "base": cls.c1, "steps": {
-                "S02": {"paths": ["hooks/*.mjs"], "G": [1, 2], "X": [0, 2],
+                "S02": {"paths": ["hooks/*.mjs"], "G": [1, 2], "X": [2, 2],
                         "first": "test/tests/test_a.py::TestIssue::test_first"},
                 "S03": {"paths": ["skills/x.md"], "G": [2, 3], "X": [1, 1],
                         "first": "test/tests/test_x.py::TestIssue::test_first"},
@@ -102,15 +106,28 @@ class SyntheticHistory(unittest.TestCase):
         self.assertEqual((self.c1, self.c2, 1), (clean["base"], clean["to"], clean["net"]))
         self.assertEqual((0, {}), (self.zero_delta["net"], self.zero_delta["files"]))
         self.assertEqual("no_changes", self.zero_delta["review"]["status"])
+        self.assertEqual({}, self.zero_delta["review"]["steps"])
+        self.assertEqual({"base": self.c1, "to": br.WORKTREE, "G": 2, "X": 1, "net": 1},
+                         self.zero_delta["review"]["cumulative"])
         self.assertEqual(clean["delivery_sha256"], self.zero_delta["delivery_sha256"])
-        self.assertEqual("single_step", clean["review"]["status"])
-        self.assertEqual(["skills/y.py"], clean["review"]["unmapped_paths"])
-        self.assertEqual({"G": 2, "X": 1, "net": 1}, clean["review"]["steps"]["S02"]["actual"])
+        clean_review = clean["review"]
+        self.assertEqual("single_step", clean_review["status"])
+        self.assertNotIn("cumulative", clean_review)
+        self.assertEqual(["skills/y.py"], clean_review["unmapped_paths"])
+        self.assertEqual({"G": 2, "X": 0, "net": 2}, clean_review["unmapped_actual"])
+        s02 = clean_review["steps"]["S02"]
+        self.assertEqual(["hooks/a.mjs"], s02["matched_paths"])
+        self.assertEqual(["hooks/a.mjs"], s02["measured_paths"])
+        self.assertEqual({"G": 0, "X": 1, "net": -1}, s02["actual"])
+        self.assertIn("唯一归属文件的退出少于原估，核未归属改动、原职责的消费者和旧入口是否已迁移。",
+                      br.step_review_lines(clean_review))
         worktree = br.verification_delta(self.root)
         self.assertEqual((self.c2, br.WORKTREE, 0, 1, ["skills/x.md"]),
                          (worktree["base"], worktree["to"], worktree["net"], worktree["relocated"],
                           list(worktree["files"])))
         self.assertEqual(r["review"], worktree["review"])
+        self.assertEqual({"base": self.c1, "to": br.WORKTREE, "G": 3, "X": 2, "net": 1}, r["review"]["cumulative"])
+        self.assertEqual({"S03"}, set(worktree["review"]["steps"]))
         self.assertEqual(r["identity"]["delivered_files"]["sha256"], worktree["delivery_sha256"])
         self.assertNotEqual(clean["delivery_sha256"], worktree["delivery_sha256"])
         step = worktree["review"]["steps"]["S03"]
@@ -123,10 +140,22 @@ class SyntheticHistory(unittest.TestCase):
         self.assertEqual({"G": 0, "X": 1, "net": -1}, across["steps"]["S02"]["actual"])
         self.assertNotIn("difference", across["steps"]["S02"])
         self.assertEqual(["skills/y.py"], across["unmapped_paths"])
+        overlapping = br.load_ledger(self.root, self.ledger)
+        overlapping["active_review"]["steps"]["S03"]["paths"].append("hooks/a.mjs")
+        with mock.patch.object(br, "load_ledger", return_value=overlapping):
+            shared = br.verification_delta(self.root, self.c1)["review"]
+        self.assertEqual({"hooks/a.mjs": ["S02", "S03"]}, shared["shared_paths"])
+        self.assertEqual({"G": 0, "X": 1, "net": -1}, shared["shared_actual"])
+        self.assertEqual(["hooks/a.mjs"], shared["steps"]["S02"]["matched_paths"])
+        self.assertEqual([], shared["steps"]["S02"]["measured_paths"])
+        self.assertEqual(["skills/x.md"], shared["steps"]["S03"]["measured_paths"])
+        self.assertIn("多义文件 G0/X1/净-1。", br.step_review_lines(shared))
         explicit = br.verification_delta(self.root, self.base)
         self.assertEqual((self.base, br.WORKTREE, 2, e["files"]),
                          (explicit["base"], explicit["to"], explicit["net"], explicit["files"]))
         self.assertEqual("outside_active_review", explicit["review"]["status"])
+        self.assertEqual(r["review"]["cumulative"], explicit["review"]["cumulative"])
+        self.assertEqual({}, explicit["review"]["steps"])
         self.assertEqual((1, 1), (e["by_category"]["hooks_mjs"]["G"], e["by_category"]["hooks_mjs"]["X"]))
         self.assertEqual("added", e["files"]["skills/y.py"]["status"])
         self.assertEqual(1, e["total"]["files_added"])
@@ -164,6 +193,7 @@ class SyntheticHistory(unittest.TestCase):
         self.assertIn("整版 t endpoint G 实测 4，台账控制数 3，差额 +1", md)
         self.assertIn("G1 / X1；series 3 段", md)
         self.assertIn("未提交的计量文件：extensions/skills/x.md", md)
+        self.assertIn(f"本轮累计端点差分（{self.c1[:8]} → {br.WORKTREE}）G3/X2/净+1", md)
         # 分类级对照：同一份报告里每个分类的实测、在途/期末估计与差额都落在对照表上（越估与否按同一行显示，within 只是数据），
         # 生产完整性门只看计量守恒——带着越估数据的报告照常过门。
         for name, row in c["categories"].items():
@@ -218,6 +248,19 @@ class SyntheticHistory(unittest.TestCase):
         signed_md = br.markdown(signed)
         self.assertIn("当前交付已有具名预算裁定", signed_md)
         self.assertIn(f"reviewer 在 {self.c2[:8]} 的裁定依据见 `plan review`", signed_md)
+
+        with self.subTest("重复首节点、重复步骤和首节点文件找不到时定位台账"):
+            text = "active_review:\n  steps:\n    S07:\n      first: test/tests/test_a.py::TestIssue::test_first\n"
+            bad_ledger = self.root / "bad-ledger.yaml"
+            bad_ledger.write_text(text + "      first: test/tests/test_x.py::TestIssue::test_first\n", encoding="utf-8")
+            with self.assertRaisesRegex(br.ActiveReviewError, r"bad-ledger\.yaml:5 重复定义 active_review\.steps\.S07\.first"):
+                br.load_ledger(self.root, bad_ledger)
+            bad_ledger.write_text(text + "    S07:\n      first: test/tests/test_x.py::TestIssue::test_first\n", encoding="utf-8")
+            with self.assertRaisesRegex(br.ActiveReviewError, r"bad-ledger\.yaml:5 重复定义 active_review\.steps\.S07"):
+                br.load_ledger(self.root, bad_ledger)
+            bad_ledger.write_text(text.replace("test_a.py", "test_missing.py"), encoding="utf-8")
+            with self.assertRaisesRegex(br.ActiveReviewError, r"active_review\.steps\.S07\.first.*test/tests/test_missing\.py"):
+                br.load_ledger(self.root, bad_ledger)
 
 
 class PackageConfirmationIdentity(unittest.TestCase):

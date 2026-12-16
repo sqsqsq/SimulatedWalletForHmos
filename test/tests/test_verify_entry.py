@@ -552,78 +552,184 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             sample = repo / "test" / "tests" / "test_selfbuilt_sample.py"
             target = sample.relative_to(repo).as_posix()
             node = target + "::TestStartup::test_sample"
+            nearby = target + "::TestStartup::test_nearby"
             sibling = target + "::TestOther::test_sibling"
+            all_nodes = [node, nearby, sibling]
+            independent = "test/tests/test_verify_entry.py"
+            independent_node = f"{independent}::AutoAffectedSelectionAndReport::{self._testMethodName}"
             broad = ["affected", target, "--lane", "compileall"]
             observed = []
             failure = "first_call()"
+            pytest_error = False
+            lane_exit = 0
 
             def write_body(statement):
-                sample.write_text(f"class TestStartup:\n    def test_sample(self):\n        {statement}\n\n"
+                sample.write_text(f"class TestStartup:\n    def test_sample(self):\n        {statement}\n"
+                                  "    def test_nearby(self):\n        pass\n\n"
                                   "class TestOther:\n    def test_sibling(self):\n        pass\n", encoding="utf-8")
 
             def run_test_or_lane(argv, cwd, env):
                 if argv[1:3] != ["-m", "pytest"]:
-                    observed.append("lane")
+                    if Path(argv[1]).name == "check_failure_modes.py":
+                        observed.append("failure-modes")
+                        return lane_exit, "FAIL 1" if lane_exit else "PASS 1", None
+                    observed.append("compileall")
                     return 0, "", None
                 selected = verify._pytest_argv_signature(argv)["targets"]
-                actual = [node] if selected == [verify._normalize_target_token(node)] else [node, sibling]
+                actual = [n for n in [*all_nodes, independent_node] if any(
+                    verify._normalize_target_token(n) == t or verify._normalize_target_token(n).startswith(t + "::")
+                    for t in selected)]
                 observed.append(actual)
-                failed = [node] if failure else []
+                failed = [node] if failure and node in actual else []
                 Path(env["STORY_TEST_TIMING_JSON"]).write_text(json.dumps({
                     "collected": len(actual), "failed_nodes": failed,
                     "nodes": [{"node": n, "outcome": "failed" if n in failed else "passed"} for n in actual],
                 }), encoding="utf-8")
-                if failure:
-                    return 1, f">    {failure}\n{target}:2: NameError\n1 failed, {len(actual) - 1} passed in 1.0s", None
+                if failed:
+                    result = "error" if pytest_error else "failed"
+                    summary = f"1 {result}, {len(actual) - 1} passed in 1.0s"
+                    return 1, f">    {failure}\n{target}:2: NameError\n{summary}", None
                 return 0, f"{len(actual)} passed in 1.0s", None
 
             write_body(failure)
+            # 自动选例已经生成了候选展示字段。回放只按真实 Git 身份和历史回执裁定复验。
             with chdir(repo), mock.patch.object(verify, "REPO", repo), \
                     mock.patch.object(verify, "TESTS", repo / "test" / "tests"), \
+                    mock.patch.object(verify, "candidate_identity", return_value=summary["candidate"]), \
+                    mock.patch.object(verify, "load_affected_map", return_value=cfg), \
                     mock.patch.object(verify, "_budget_delta", return_value={}) as delta, \
                     mock.patch.object(verify, "prepare_shared") as prepare, \
+                    mock.patch.object(verify.SHARED, "assembly", return_value=str(repo / "shared-template")) as assembly, \
                     mock.patch.object(verify, "_run_with_peak_memory", side_effect=run_test_or_lane):
                 def manual(argv):
                     observed.clear()
+                    assembly.reset_mock()
                     code = verify.main(argv)
                     receipt = max((repo / "output" / "verify").glob("*-affected")) / "summary.json"
                     return code, json.loads(receipt.read_text(encoding="utf-8"))
 
                 self.assertEqual(1, manual(broad)[0])
-                self.assertCountEqual([[node, sibling], "lane"], observed)
+                self.assertCountEqual([all_nodes, "compileall"], observed)
+                written_reason = ["--repeat-reason", "恢复合验"]
                 for failure in ("second_call()", "third_call()"):
                     write_body(failure)
-                    code, receipt = manual(broad)
+                    code, receipt = manual([*broad, *written_reason])
                     self.assertEqual((1, [[node]]), (code, observed))
                     self.assertEqual([target.removeprefix("test/tests/")], receipt["selection"]["retry"]["request"]["targets"])
                     self.assertFalse(receipt["selection"]["requested_coverage_complete"])
                 prepare.reset_mock()
-                code, receipt = manual(broad)
+                code, receipt = manual([*broad, *written_reason])
                 self.assertEqual((2, [], "diagnosis"), (code, observed, receipt["selection"]["retry"]["action"]))
                 prepare.assert_not_called()
 
-                # Milestone records the explicit reason and executes the original coverage.
+                # 修改失败方法后恢复局部验证，实际通过后才能再拿完整回执。
                 failure = ""
-                self.assertEqual(0, manual([*broad, "--repeat-reason", "修复后的完整合验"])[0])
-                self.assertCountEqual([[node, sibling], "lane"], observed)
-                failure = "new_call()"
-                self.assertEqual(1, manual(broad)[0])
-                (sample.parent / "conftest.py").write_text("# shared fixture changed\n", encoding="utf-8")
-                self.assertEqual(1, manual(broad)[0])
-                self.assertCountEqual([[node, sibling], "lane"], observed)
-                failure = ""
+                write_body("pass")
                 code, receipt = manual(broad)
                 self.assertEqual((2, [[node]], False), (code, observed, receipt["selection"]["requested_coverage_complete"]))
                 self.assertEqual("passed", receipt["steps"][0]["status"])
+                self.assertEqual(0, manual(broad)[0])
+                self.assertCountEqual([all_nodes, "compileall"], observed)
+                failure = "new_call()"
+                write_body(failure)
+                self.assertEqual(1, manual(broad)[0])
+                (sample.parent / "conftest.py").write_text("# shared fixture changed\n", encoding="utf-8")
+                self.assertEqual(1, manual(broad)[0])
+                self.assertCountEqual([all_nodes, "compileall"], observed)
+                failure = ""
+                write_body("pass")
 
-                # A single file includes the first node plus other tests. Only executable evidence unblocks it.
-                delta.return_value = {"delivery_sha256": "first-source", "review": {"status": "single_step",
-                                      "steps": {"S04": {"first": node}}}}
-                code, receipt = manual(["affected", target])
-                self.assertEqual((2, [], "first_path"), (code, observed, receipt["selection"]["retry"]["action"]))
+                budget_problem = "步骤 S04 缺少有效首节点"
+                delta.return_value = {"status": "active_review_error", "reason": budget_problem}
+                code, receipt = manual(["affected", target, "--lane", "failure-modes", *written_reason])
+                retry = receipt["selection"]["retry"]
+                self.assertEqual((2, [], "first_path"), (code, observed, retry["action"]))
+                self.assertIn(budget_problem, retry["reason"])
+                assembly.assert_not_called()
+                self.assertEqual(0, manual(["affected", sibling, "--lane", "compileall"])[0])
+                self.assertCountEqual([[sibling], "compileall"], observed)
+
+                # 知识规则的目标已在上面删除，独立文件对照使用目标仍齐全的评审规则。
+                first_steps = {"S02": {"first": node, "measured_paths": ["devops/base/skills/story/scripts/core/review.mjs"]}}
+                delta.return_value = {"to": "worktree", "delivery_sha256": "first-source", "review": {
+                    "status": "single_step", "steps": first_steps,
+                }}
+                code, receipt = manual(["affected", independent])
+                self.assertEqual((0, [[independent_node]], True), (code, observed, receipt["selection"]["requested_coverage_complete"]))
+                # 整文件、单类和漏选首方法的组合均需首测，文字和关键字不能代替通过记录。
+                for selection in ([target, *written_reason], [target, "-k", "sample"],
+                                  [target + "::TestStartup"], [sibling, "--lane", "failure-modes"]):
+                    with self.subTest(selection=selection):
+                        code, receipt = manual(["affected", *selection])
+                        self.assertEqual((2, [], "first_path"), (code, observed, receipt["selection"]["retry"]["action"]))
+                        assembly.assert_not_called()
+                self.assertEqual(0, manual(["affected", sibling])[0])
                 self.assertEqual(0, manual(["affected", node])[0])
                 self.assertEqual(0, manual(["affected", target])[0])
+                self.assertEqual([all_nodes], observed)
+
+                delta.return_value = {"to": "worktree", "delivery_sha256": "two-step-source", "review": {
+                    "status": "multiple_steps", "steps": {**first_steps, "S05": {
+                        "first": sibling, "measured_paths": ["devops/second.mjs"],
+                    }},
+                }}
+                # 两步首方法可以同跑。只过其中一步时，整组仍缺另一步首测。
+                self.assertEqual(0, manual(["affected", node])[0])
+                code, receipt = manual(["affected", target])
+                self.assertEqual((2, [], "first_path"), (code, observed, receipt["selection"]["retry"]["action"]))
+                self.assertEqual(0, manual(["affected", node, sibling])[0])
                 self.assertEqual([[node, sibling]], observed)
+                self.assertEqual(0, manual(["affected", target])[0])
+
+                delta.return_value = {"to": "worktree", "delivery_sha256": "same-failure-mode-source"}
+                combination = [*broad, "--lane", "failure-modes"]
+                unrelated = sample.with_name("test_other_lane_input.py")
+                pytest_error = True
+                failure = "setup_call()"
+                code, receipt = manual(combination)
+                self.assertEqual(1, code)
+                self.assertCountEqual([all_nodes, "failure-modes", "compileall"], observed)
+                self.assertEqual(1, next(s for s in receipt["steps"] if s["name"] == "affected")["counts"]["errors"])
+                original = f"output/verify/{receipt['run_id']}/summary.json"
+                for attempt in range(3):
+                    unrelated.write_text(f"# fixture edit {attempt}\n", encoding="utf-8")
+                    if attempt == 2:
+                        failure = ""
+                    code, receipt = manual([*combination, *written_reason])
+                    self.assertEqual(1 if failure else 2, code)
+                    self.assertCountEqual([all_nodes, "compileall"], observed)
+                    self.assertEqual({"failure-modes": original}, receipt["selection"]["retry"]["deferred_lanes"])
+                    self.assertFalse(receipt["selection"]["requested_coverage_complete"])
+                    self.assertNotIn("failure-modes", [s["name"] for s in receipt["steps"]])
+                    assembly.assert_not_called()
+                code, receipt = manual(combination)
+                self.assertEqual(0, code)
+                self.assertCountEqual([all_nodes, "failure-modes", "compileall"], observed)
+                self.assertTrue(receipt["selection"]["requested_coverage_complete"])
+
+                # 一个新风险足以要求重跑通道，其他条件保持与最近的失败组合相同。
+                tool_input = repo / "test" / "scripts" / "check_failure_modes.py"
+                tool_input.parent.mkdir()
+                invalidators = {"product": knowledge, "tool": tool_input, "fixture": sample.parent / "conftest.py",
+                                "missing-log": None, "failed-lane": None}
+                for case, changed_input in invalidators.items():
+                    with self.subTest(case=case):
+                        request = [*combination, "-k", f"sample_{case}"]
+                        failure = "setup_call()"
+                        lane_exit = int(case == "failed-lane")
+                        code, receipt = manual(request)
+                        self.assertEqual(1, code)
+                        unrelated.write_text(f"# repair alongside {case}\n", encoding="utf-8")
+                        if changed_input is not None:
+                            with changed_input.open("a", encoding="utf-8") as source:
+                                source.write("\n# changed shared input\n")
+                        elif case == "missing-log":
+                            (repo / "output" / "verify" / receipt["run_id"] / "failure-modes.log").unlink()
+                        lane_exit = 0
+                        code, receipt = manual(request)
+                        self.assertEqual(1, code)
+                        self.assertCountEqual([all_nodes, "failure-modes", "compileall"], observed)
+                        self.assertNotIn("deferred_lanes", receipt["selection"]["retry"])
 
 if __name__ == "__main__":
     unittest.main()

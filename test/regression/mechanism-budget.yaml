@@ -36,7 +36,6 @@ active_review:
       G: [12, 35]
       X: [10, 30]
       first: test/tests/test_s01_cli_and_adaptation.py::S01IsolatedInstallAnd1xMigrationTests::test_new_install_1x_migration_conflict_protection_and_reentry
-      first: test/tests/test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial
 
 # 整版控制：endpoint G 对 control_g；baseline_ref 是正式发布提交 P。
 release:
