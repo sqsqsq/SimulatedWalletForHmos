@@ -276,9 +276,7 @@ async function main() {
       if (flags.has('--deliver') && !flags.has('--draft')) {
         const res = checkDeliverV1(projectRoot, feature);
         const svgActive = svgFigureIds(paths.featureRoot).length > 0;
-        const okMsg = svgActive
-          ? `[story check] ${res.feature} 交付资格通过；SVG 阅读视图激活：先 \`story-cli view --mode mermaid\` 再制备短 CU 请求。\n`
-          : `[story check] ${res.feature} 交付资格通过；可按 CU 制备 \`cu-requirement.md\` 后走 \`goal-mode-entry.ts --prepare-scope\`。\n`;
+        const okMsg = `[story check] ${res.feature} 当前 Story 交付资格通过（登记有效${svgActive ? '，当前处于 SVG 阅读视图' : ''}）；下一步请按 \`story-cli next --feature ${res.feature}\` 核当前持有者与后续动作。\n`;
         emit({ ok: true, feature: res.feature, deliverable: res.deliverable, problems: res.problems, registration_current: res.registration_current, ...(res.review_status ? { review_status: res.review_status } : {}) },
           jsonMode, res.deliverable ? okMsg : `[story check] 交付未就绪（${res.problems.length} 项）：\n  - ${res.problems.join('\n  - ')}\n`);
         return res.deliverable ? 0 : 1;

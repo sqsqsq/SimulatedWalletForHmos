@@ -1143,7 +1143,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "doc/extensions/devops/knowledge/manifest.yaml",
             "story-figure:<ID>:begin",
             "不得只凭源码断定普通渲染清楚",
-            "禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”",
+            "每读完一章只记录当章理解（当章明文、合理推断与当章尚不明白之处）",
+            "禁止先看第 5–10 章或用后文替第 2–4 章补答",
         ):
             self.assertIn(kept, task_txt)
 

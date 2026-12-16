@@ -520,7 +520,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         # Full story review + both initial figure reviews (also verify R2/R3 instructions)
         _, p_sr, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", env=self.env)
         sr_task_txt = (self.root / p_sr["task"]).read_text(encoding="utf-8")
-        self.assertIn("禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”", sr_task_txt)
+        self.assertIn("禁止先看第 5–10 章或用后文替第 2–4 章补答", sr_task_txt)
         self.assertIn("不得只凭源码断定普通渲染清楚", sr_task_txt)
         self.assertEqual(0, self._receive_story_review(fid, p_sr, invocation="inv-f4-sr1")[0])
 
@@ -1073,7 +1073,9 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         # 3) R9 + R7: --new without withdrawal args blocks cleanly when an active unreceived round exists
         c_new_blk, _, raw_new_blk = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new", env=self.env)
         self.assertEqual(1, c_new_blk, raw_new_blk)
-        self.assertIn("review --receive", raw_new_blk)
+        self.assertIn(f"--feature {fid}", raw_new_blk)
+        self.assertIn("--new --task", raw_new_blk)
+        self.assertNotIn("review --receive", raw_new_blk)
 
         # 3b) R7: partial Ch1 first-answer without `conclusion` MUST NOT be treated as receivable/complete,
         #     ordinary prepare reuses without touching disk, status/next still do NOT issue doomed `review --receive`!
@@ -1205,15 +1207,47 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(rep3_proc_fail, rep3.read_text(encoding="utf-8"))
         c_chk_proc, chk_proc, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
         self.assertEqual((0, False), (c_chk_proc, chk_proc.get("deliverable")), chk_proc)
-        c_r4, r4, raw_r4 = _run_cli(self.root, "review", "--feature", fid, "--prepare", env=self.env)
+        c_r4, r4, raw_r4 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--creator", "story-author-r4", env=self.env)
         self.assertEqual((0, False, p1["report"]), (c_r4, r4.get("reused"), r4.get("previous_report")), raw_r4)
+        # S03 Rev14: reader task Ch2-4 does not demand later-chapter clarification and includes process-invalid blocker_count=0 rule
+        r4_task_txt = (self.root / r4["task"]).read_text(encoding="utf-8")
+        self.assertNotIn("当章明文 / 合理推断 / 后续章节才澄清", r4_task_txt)
+        self.assertIn("blocker_count=0", r4_task_txt)
+        # S03 Rev14: prepare reuse on non-receivable pending story review must NOT emit receive_command
+        c_r4_re, r4_re, raw_r4_re = _run_cli(self.root, "review", "--feature", fid, "--prepare", env=self.env)
+        self.assertEqual((0, True, False), (c_r4_re, r4_re.get("reused"), r4_re.get("report_receivable")), raw_r4_re)
+        self.assertNotIn("receive_command", r4_re, f"未取得可收终稿时 prepare 复用不得返回 receive_command：{r4_re}")
+        self.assertIn(f"--feature {fid}", r4_re.get("invocation_check_guidance", ""))
+        self.assertNotIn('"state":"cancelled"', r4_re.get("invocation_check_guidance", ""))
+        # S03 Rev14: S4 next card while pending story review is not receivable must be single-action (no write-10-ch / register / unreviewed exemption / hardcoded cancelled)
+        c_nx_r4, nx_r4, raw_nx_r4 = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+        self.assertEqual((0, "S4", False), (c_nx_r4, nx_r4.get("stage"), nx_r4.get("report_receivable")), raw_nx_r4)
+        r4_card = nx_r4.get("card", "")
+        for bad_tok in ("写全正文", "publish --register", "--reader unavailable", '"state":"cancelled"'):
+            self.assertNotIn(bad_tok, r4_card, f"S4 待处置卡不得混入 {bad_tok}：\n{r4_card}")
+        self.assertIn(f"--feature {fid}", r4_card)
         c_chk_pend, chk_pend, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
         self.assertEqual((0, False), (c_chk_pend, chk_pend.get("deliverable")), chk_pend)
         self.assertTrue(chk_pend.get("blocking_details") or chk_pend.get("missing_artifacts"), chk_pend)
 
+        # S03 Rev14: full story review rejects creator === executor (same identity)
+        c_same_id, _, raw_same_id = self._receive_story_review(fid, r4, invocation="inv-r9-r4-same", conclusion="pass", enhance_figures=fig1, executor="story-author-r4")
+        self.assertEqual(1, c_same_id, f"全文审查同身份 creator===executor 必须拒收：{raw_same_id}")
+        self.assertIn("独立隔离", raw_same_id)
+
         # 5) R9 pending figure_review next/status card: before report -> review --prepare --figure (report_receivable=False); after report -> review --receive (report_receivable=True)
         c_r4_rx, _, raw_r4_rx = self._receive_story_review(fid, r4, invocation="inv-r9-r4", conclusion="pass", enhance_figures=fig1, executor="reader-r9-2")
         self.assertEqual(0, c_r4_rx, raw_r4_rx)
+        # S03 Rev14: tampering story_review task.md on same-key path invalidates checkStoryReview
+        r4_task_abs = self.root / r4["task"]
+        r4_task_orig = r4_task_abs.read_bytes()
+        try:
+            r4_task_abs.write_bytes(r4_task_orig + b"\n<!-- tamper -->\n")
+            _, chk_st_tamp, _ = _run_cli(self.root, "review", "--check", "--feature", fid, env=self.env)
+            self.assertFalse(chk_st_tamp.get("deliverable"), chk_st_tamp)
+            self.assertIn("任务原件", str(chk_st_tamp.get("problems")))
+        finally:
+            r4_task_abs.write_bytes(r4_task_orig)
         figs_dir = feat / "AR" / "figures"
         figs_dir.mkdir(parents=True, exist_ok=True)
         (figs_dir / f"{fig1}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><rect width="160" height="60"/></svg>', encoding="utf-8")
@@ -1262,7 +1296,15 @@ class S04ReviewAndPublishTests(unittest.TestCase):
             "--executor", "fig-reader-r9", env=self.env,
         )
         self.assertEqual(0, c_fr, raw_fr)
+        # S03 Rev14: deleting an optional self-chosen SVG while its figure_review is pending must NOT drop the pending review
+        # (Use a second figure if present, or verify pending figure_review on fig1 stays tracked even if SVG removed before withdrawal)
         self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid, env=self.env)[0])
+        p_deliv_txt = subprocess.run(
+            ["node", str(CLI), "check", "--deliver", "--feature", fid, "--project-root", str(self.root)],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, env=self.env,
+        )
+        self.assertEqual(0, p_deliv_txt.returncode, p_deliv_txt.stdout + p_deliv_txt.stderr)
+        self.assertNotIn("goal-mode-entry.ts --prepare-scope", p_deliv_txt.stdout)
 
         st_path = feat / "AR" / "story-src" / "state.json"
         st_blk = json.loads(st_path.read_text(encoding="utf-8"))

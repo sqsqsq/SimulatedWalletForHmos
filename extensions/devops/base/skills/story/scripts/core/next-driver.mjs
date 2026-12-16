@@ -751,6 +751,9 @@ function deriveStageState(paths, state, opts = {}) {
       ? opts.isStoryComplete(paths)
       : !/<!--\s*待写/.test(fs.readFileSync(paths.storyPath, 'utf8'));
     if (!storyComplete) return { stage: 'S4', outcome: 'action', next: 'check', evidence };
+    const s4WithdrawCmd = (task, figId = null) => `${paths.cliCommand} review --feature ${paths.feature} --prepare --target story`
+      + `${figId ? ` --figure ${figId} --creator <制作者或会话标识>` : ''}`
+      + ` --new --task ${task} --completion '{"invocation":"<原调用标识>","state":"<completed|cancelled|failed|aborted>"}' --reason "<事实说明>"`;
     if (rev?.pending_story_review) {
       const pendingSr = rev.pending_story_review;
       if (pendingSr.report_receivable) {
@@ -775,7 +778,7 @@ function deriveStageState(paths, state, opts = {}) {
         review_report: pendingSr.report,
         report_status: pendingSr.report_status || 'missing',
         report_receivable: false,
-        invocation_check_guidance: `原任务 ${pendingSr.task} 尚未产出可收终稿（当前报告状态=${pendingSr.report_status || 'missing'}）：请原派发者先核实原调用是否从未派过、仍在运行或已终止；未派过时按原任务发一次，运行中先等待，确认已终止且无终稿时再用 \`${paths.cliCommand} review --prepare --target story --new --task ${pendingSr.task} --completion '{"invocation":"<原调用标识>","state":"cancelled"}' --reason <事实>\` 替代。`,
+        invocation_check_guidance: `原任务 ${pendingSr.task} 尚未产出可收终稿（当前报告状态=${pendingSr.report_status || 'missing'}）：请原派发者先核实原调用是否从未派过、仍在运行或已终止；未派过时按原任务发一次，运行中先等待，确认已终止且无终稿时再执行 \`${s4WithdrawCmd(pendingSr.task)}\` 显式替代。`,
         evidence,
         reason: `存在待处置的最新 Story 独立审查任务 ${pendingSr.task}（报告 ${pendingSr.report} 状态=${pendingSr.report_status || 'missing'}，尚未取得可收终稿），请先核实原调用状态，不得直接执行必败的 review --receive`,
       };
@@ -791,7 +794,7 @@ function deriveStageState(paths, state, opts = {}) {
         report_status: staleSr.report_status || 'missing',
         report_receivable: false,
         stale_pending_story_review: staleSr,
-        invocation_check_guidance: `旧待收任务 ${staleSr.task} 对应旧稿/旧依据且当前正文或依据已变（报告状态=${staleSr.report_status || 'missing'}）：请先向原派发会话核实该调用是否仍在运行或已终止；确认已终止后再执行 \`${paths.cliCommand} review --prepare --target story --new --task ${staleSr.task} --completion '{"invocation":"<原调用标识>","state":"cancelled"}' --reason <已核实终止与变更原因>\`。`,
+        invocation_check_guidance: `旧待收任务 ${staleSr.task} 对应旧稿/旧依据且当前正文或依据已变（报告状态=${staleSr.report_status || 'missing'}）：请先向原派发会话核实该调用是否仍在运行或已终止；确认已终止后再执行 \`${s4WithdrawCmd(staleSr.task)}\`。`,
         evidence,
         reason: `原待收 Story 独立审查任务 ${staleSr.task} 对应旧稿，正文或依据已变更；请先核实原调用再以 --new 显式撤回替代`,
       };
@@ -822,7 +825,7 @@ function deriveStageState(paths, state, opts = {}) {
           report_status: staleFig.report_status || 'missing',
           report_receivable: false,
           stale_pending_figure_review: staleFig,
-          invocation_check_guidance: `单图 ${needFig} 存在对应旧资产的未收复核任务 ${staleFig.task}（报告状态=${staleFig.report_status || 'missing'}）：请先核实原调用状态；确认已终止且无需收件后执行 \`${paths.cliCommand} review --prepare --target story --figure ${needFig} --creator <制作者或会话标识> --new --task ${staleFig.task} --completion '{"invocation":"<原调用标识>","state":"cancelled"}' --reason <原因>\` 处置，再核验当前资产。`,
+          invocation_check_guidance: `单图 ${needFig} 存在对应旧资产的未收复核任务 ${staleFig.task}（报告状态=${staleFig.report_status || 'missing'}）：请先核实原调用状态；确认已终止且无需收件后执行 \`${s4WithdrawCmd(staleFig.task, needFig)}\` 处置，再核验当前资产。`,
           evidence,
           reason: `单图 ${needFig} 存在对应旧资产的未收复核任务 ${staleFig.task}，须先核实原调用并处置后才能核验或复用当前资产`,
         };
@@ -853,7 +856,7 @@ function deriveStageState(paths, state, opts = {}) {
           review_report: pendingFig.report,
           report_status: pendingFig.report_status || 'missing',
           report_receivable: false,
-          invocation_check_guidance: `单图 ${needFig} 原任务 ${pendingFig.task} 尚未产出可收终稿（报告状态=${pendingFig.report_status || 'missing'}）：请先核实原调用是否未派、运行中或已终止；确认已终止且无终稿时再用 --new --task ${pendingFig.task} --completion ... --reason ... 显式替代。`,
+          invocation_check_guidance: `单图 ${needFig} 原任务 ${pendingFig.task} 尚未产出可收终稿（报告状态=${pendingFig.report_status || 'missing'}）：请先核实原调用是否未派、运行中或已终止；确认已终止且无终稿时再执行 \`${s4WithdrawCmd(pendingFig.task, needFig)}\` 显式替代。`,
           evidence,
           reason: `单图 ${needFig} 存在待处置独立复核任务 ${pendingFig.task}（报告状态=${pendingFig.report_status || 'missing'}，尚未取得可收终稿），请先核实原调用状态`,
         };
@@ -1102,19 +1105,30 @@ function buildTaskCard(paths, s, bpCache = null) {
           ? storyReceiveCommand(paths, s.review_task, s.review_report || 'reply.md')
           : `${cli} review --receive --feature ${id} --task <实际待收task路径> --completion '{"invocation":"<调用标识>","state":"completed"}' --receipt '{"status":"ok","report_path":"reply.md","sha256":"<64位小写hex>","blocker_count":<整数>}' --executor <独立读者或会话标识>`))
         : `${cli} ${s.next} --feature ${id}`;
+    if (s.review_task) {
+      const pendingGoal = s.reason ? `S4，${s.reason}` : `S4，处置待收审查任务 ${s.review_task}。`;
+      const pendingInputs = [
+        `待处置审查任务：${s.review_task}${s.review_report ? `（报告：${s.review_report}${s.report_status ? `，状态=${s.report_status}` : ''}）` : ''}`,
+        ...(s.invocation_check_guidance ? [`调用核实与处置指引：${s.invocation_check_guidance}`] : []),
+      ];
+      const pendingOutputs = s.report_receivable
+        ? ['任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。先保留并接收真实结论。只因阅读过程失效且没有实质否决时，说明依据并重做独读。有实质否决先按原件处理。']
+        : [s.invocation_check_guidance || `原任务 ${s.review_task} 尚未取得可收终稿：先向原派发会话核实原调用是否未派、运行中或已终止，未取得真实终止与完整终稿前不执行 review --receive。`];
+      return renderCard(
+        pendingGoal,
+        pendingInputs,
+        pendingOutputs,
+        '待处置审查任务未收件或未有据撤回前，不覆盖原任务、不重派、不直接登记。',
+        s.report_receivable ? nextCmd : `${cli} status --feature ${id} --json`,
+      );
+    }
     const goal = s.next === 'project' ? `S4，在已准入蓝图上先生成 ${id} 十章骨架。`
       : s.next === 'check' ? `S4，直接在 ${paths.featureRel}/AR/story.md 完成全部十章并过正式 check。`
-        : (s.next === 'review --receive' || s.invocation_check_guidance) && s.reason ? `S4，${s.reason}`
-          : s.next.startsWith('review --prepare --figure ') ? `S4，${id} 的增强 SVG 已就绪，请传入真实制作者身份派发独立单图复核。`
-            : `S4，完成 ${id} 独立审查与正式登记。`;
-    const s4PendingInputs = [
-      ...(s.review_task ? [`待处置审查任务：${s.review_task}${s.review_report ? `（报告：${s.review_report}${s.report_status ? `，状态=${s.report_status}` : ''}）` : ''}`] : []),
-      ...(s.invocation_check_guidance ? [`调用核实与处置指引：${s.invocation_check_guidance}`] : []),
-    ];
+        : s.next.startsWith('review --prepare --figure ') ? `S4，${id} 的增强 SVG 已就绪，请传入真实制作者身份派发独立单图复核。`
+          : `S4，完成 ${id} 独立审查与正式登记。`;
     return renderCard(goal,
-      [...s4PendingInputs, `${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题与成文起点）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, ...summary.cardLines],
+      [`${paths.extensionDir}/devops/base/skills/story/phases/story-write.md`, `${paths.extensionDir}/devops/base/skills/story/contracts/story-chapters.json（十章读者问题与成文起点）`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`, ...summary.cardLines],
       [
-        ...(s.invocation_check_guidance ? [s.invocation_check_guidance] : []),
         `按十章合同与读者问题直接在 ${paths.featureRel}/AR/story.md` + ' 写全正文并过 `check`；从读者要做的动作写起，沿正式图走查确认难追且重排有益时制作同 ID 增强 SVG，事实写反回 `AR/story.md` 改正式 Mermaid；任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。先保留并接收真实结论。只因阅读过程失效且没有实质否决时，说明依据并重做独读。有实质否决先按原件处理。完成独审与单图复核后 `publish --register`。',
       ],
       '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',

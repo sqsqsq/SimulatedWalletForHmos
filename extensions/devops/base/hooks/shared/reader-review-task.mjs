@@ -70,7 +70,7 @@ export function storyReviewTaskV1({
     '## 首读与核查顺序（盲读优先：先限读并写定首答，再按章节顺序核，最后回查依据与完整规则）',
     `1. **第一步（限读下方附上的第 1 章完整原文并冻结首答，暂不开第 2–10 章、规则细则、人答、会议、材料、前报或蓝图）**：只凭现在这章，讲清谁原来遇到什么困难，软件在哪一步增加或改变什么能力，最早看见什么，凭什么知道目标已经达到。把确实还不知道的地方也原样留下。先在本报告 \`${reportRel}\` 写下 \`content_key: ${contentKey}\`（暂不预写 \`conclusion\`）与 \`## 第一章首答\` 并确认写盘成功，再继续取第 2 章（禁止回填或删改首答；若实际提前读到后文或依据使首读失效，须在原报告如实交回失败与影响）：`,
     ...ch1Questions,
-    `2. **第二步（冻结首答后，按第 2–4 章行界依次逐章读取并写当章判断）**：${chRange(1)} → ${chRange(2)} → ${chRange(3)}。每读完一章即记录「当章明文 / 合理推断 / 后续章节才澄清」（**禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”**）。`,
+    `2. **第二步（冻结首答后，按第 2–4 章行界依次逐章读取并写当章判断）**：${chRange(1)} → ${chRange(2)} → ${chRange(3)}。每读完一章只记录当章理解（当章明文、合理推断与当章尚不明白之处），禁止先看第 5–10 章或用后文替第 2–4 章补答；后文造成的理解变化留到第三步通读后的对照处另行记录。`,
     modeNote,
     '',
     `## 本轮唯一首读原文（第 1 章完整内容 · \`${featRel}/AR/story.md\` L${ch1.at + 1}–L${ch1End}）`,
@@ -99,6 +99,7 @@ export function storyReviewTaskV1({
     'conclusion: pass   # 或 fail',
     'enhance_figures: none   # 或逗号分隔的正式图 ID，如 FIG-1,FIG-2',
     '```',
+    '按本次发现的实质阻断计数。只因提前见到答案而失去首读条件时，原答照留，写明过程失效及影响，结论为 fail，实质阻断为零（`blocker_count=0`）。另有稿件错误时逐项指出位置、误读后果与责任，按实计数。',
     `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,
     `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
   ];
@@ -142,6 +143,7 @@ export function figureReviewTaskV1({
     'visual_verification: rendered_view   # 或 source_only',
     `viewed_artifact: ${featRel}/AR/figures/${figureId}.svg   # source_only 时写 none`,
     '```',
+    '按本次发现的实质阻断计数。只因提前见到答案而失去首读条件时，原答照留，写明过程失效及影响，结论为 fail，实质阻断为零（`blocker_count=0`）。另有稿件错误时逐项指出位置、误读后果与责任，按实计数。',
     `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,
     `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
   ];

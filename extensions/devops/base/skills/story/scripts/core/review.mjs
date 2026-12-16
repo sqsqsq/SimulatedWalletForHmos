@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, canonicalJson, resolveProjectPaths, reviewAnswersSubset, sha256Hex } from './next-driver.mjs';
 import { GateError, isBlueprintWorkingDraftCurrentForRound, loadStateSafe, nowIso, posix, readJsonStrict } from './gates.mjs';
-import { canonicalStoryBytes, figureAssetInfo, formalFigures, switchView } from './figures.mjs';
+import { canonicalStoryBytes, evaluateFigureReviewRound, figureAssetInfo, formalFigures, switchView } from './figures.mjs';
 import { chapterSpan, parseDocument, pendingChapters, ZONE_BEGIN, ZONE_END } from './story-doc.mjs';
 import { figureReviewTaskV1, storyReviewTaskV1 } from '../../../../hooks/shared/reader-review-task.mjs';
 import { loadNative, readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
@@ -343,13 +343,26 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
   const contractDoc = readJsonOrNull(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'story-chapters.json'));
   const ch1Leads = buildCh1Leads(bp, canonicalOps, { adoptedMaterials, answers, answersLocator, hasDocRefresh, docRefreshLocator });
   const ch7Leads = buildCh7Leads(bp, canonicalOps);
+  const headingMap = new Map((projectionNav.headings ?? []).map(h => [h.title, h.line]));
   const chapterGuidance = (contractDoc?.chapters ?? []).map((ch) => {
-    const relation = String(ch?.starter?.relation || ch?.guide || '').trim();
+    const baseRel = String(ch?.starter?.relation || ch?.guide || '').trim();
+    const wantSecs = Array.isArray(ch?.starter?.projection_sections) ? ch.starter.projection_sections : [];
+    const presentSecs = wantSecs.filter(t => headingMap.has(t)).map(t => `「${t}」(L${headingMap.get(t)})`);
+    const missingSecs = wantSecs.filter(t => !headingMap.has(t));
+    const secPrefix = !wantSecs.length
+      ? ''
+      : presentSecs.length && missingSecs.length
+        ? `先读原生投影 ${presentSecs.join('、')}（当前投影未呈现「${missingSecs.join('」「')}」，直接查 ${blueprintLocator}），再`
+        : presentSecs.length
+          ? `先读原生投影 ${presentSecs.join('、')}，再`
+          : `当前投影未呈现「${missingSecs.join('」「')}」（直接查 ${blueprintLocator}），`;
+    const relation = `${secPrefix}${baseRel}`;
     const leads = ch.id === '01-background' ? ch1Leads : (ch.id === '07-exceptions' ? ch7Leads : []);
     return {
       id: ch.id,
       title: ch.title,
       relation,
+      ...(wantSecs.length ? { projection_sections_present: presentSecs, projection_sections_missing: missingSecs } : {}),
       ...(ch.id === '01-background' ? { guidance: CH1_PATH_GUIDANCE } : {}),
       leads,
     };
@@ -607,10 +620,14 @@ export function prepareStoryReview(projectRoot, feature, {
       };
     }
 
+    const withdrawCmd = `${id.paths.cliCommand} review --feature ${id.paths.feature} --prepare --target story`
+      + `${isFig ? ` --figure ${figureId} --creator ${String(creator || '').trim() || '<制作者或会话标识>'}` : ''}`
+      + ` --new --task ${activePending.task} --completion '{"invocation":"<原调用标识>","state":"<completed|cancelled|failed|aborted>"}' --reason "<已核实终止原因>"`;
+
     if (!forceNew) {
       if (sameTarget) {
         if (!taskIntact) {
-          throw new GateError(`待收任务 ${activePending.task} 文件已被修改或缺失，拒绝静默覆盖；请先向原派发会话核实该调用是否已结束，再用 --new --task ${activePending.task} --completion '{"invocation":"<原调用标识>","state":"cancelled"}' --reason <原因> 替代`);
+          throw new GateError(`待收任务 ${activePending.task} 文件已被修改或缺失，拒绝静默覆盖；请先向原派发会话核实该调用是否已结束，确认已终止后再执行：${withdrawCmd}`);
         }
         return {
           ok: true, reused: true, kind: activePending.kind, ...(isFig ? { figure_id: figureId } : {}),
@@ -619,26 +636,21 @@ export function prepareStoryReview(projectRoot, feature, {
           report_present: repInsp.exists, report_status: repInsp.status, report_receivable: false,
           ...(repInsp.exists ? { report_note: repInsp.reason } : {}),
           ...(activePending.previous_report ? { previous_report: activePending.previous_report } : {}),
-          receive_command: storyReceiveCommand(id.paths, activePending.task, activePending.report),
-          invocation_check_guidance: '尚未取得可收终稿（含仅有首答尚缺 conclusion）：请原派发者先核实原调用是否从未派过、仍在运行或已终止；确认未派过时按原任务发一次，已运行中先等待，确认已终止且无终稿时再用 --new --task ... --completion ... --reason ... 显式替代。',
+          invocation_check_guidance: `尚未取得可收终稿（报告状态=${repInsp.status}）：请原派发者先核实原调用是否从未派过、仍在运行或已终止；确认未派过时按原任务发一次，已运行中先等待，确认已终止且无终稿时再执行：${withdrawCmd}`,
           receive_guidance: RECEIVE_GUIDANCE,
         };
       }
-      const targetFlag = isFig ? `--target story --figure ${figureId}` : '--target story';
       throw new GateError(
         `存在待处置旧轮次（round=${activePending.round_id ?? '?'}，task=${activePending.task}，report=${activePending.report}，当前报告状态=${repInsp.status}），而${isFig ? `单图 ${figureId}` : '正文或依据'}已变更，禁止静默覆盖或直接新开轮次。`
-        + `请先向原派发会话核实该任务的调用是否仍在运行或已终止；若已终止且确认无需收件，再执行：`
-        + `${id.paths.cliCommand} review --prepare ${targetFlag} --new --task ${activePending.task} --completion '{"invocation":"<原调用标识>","state":"cancelled"}' --reason <已核实终止与变更原因>`,
+        + `请先向原派发会话核实该任务的调用是否仍在运行或已终止；若已终止且确认无需收件，再执行：${withdrawCmd}`,
       );
     }
 
     // forceNew === true and !(sameTarget && repInsp.receivable): Row 3 explicit verified withdrawal
     if (!hasWithdrawalArgs) {
-      const targetFlag = isFig ? `--target story --figure ${figureId}` : '--target story';
       throw new GateError(
         `存在待收任务 ${activePending.task}（报告状态=${repInsp.status}${sameTarget ? '' : '；且对象已变更'}），禁止无依据 --new 覆盖；`
-        + `请先执行 ${storyReceiveCommand(id.paths, activePending.task, activePending.report)}，`
-        + `或确认原调用已终止且无完整终稿可收时传入：--prepare ${targetFlag} --new --task ${activePending.task} --completion '{"invocation":"<调用标识>","state":"cancelled"}' --reason <撤回原因>`,
+        + `请先核实原调用状态，确认已终止且无完整终稿可收时执行：${withdrawCmd}`,
       );
     }
     const taskRelArg = taskPath ? posix(path.isAbsolute(taskPath) ? path.relative(id.paths.root, taskPath) : taskPath) : '';
@@ -892,11 +904,11 @@ export function receiveStoryReview(projectRoot, feature, { taskPath, completion,
   if (!execId) {
     throw new GateError(`receive 拒绝：${pending.kind === 'figure_review' ? '单图复核' : 'Story 全文审查'}必须明确独立执行者标识（--executor / --provider / completion.executor）`);
   }
-  if (pending.kind === 'figure_review') {
-    if (invalidReason) throw new GateError('receive 拒绝：--reason 首读失效作废仅适用于 Story 全文审查（story_review）');
-    if (pending.creator && execId.toLowerCase() === String(pending.creator).trim().toLowerCase()) {
-      throw new GateError(`receive 拒绝：单图复核创建者（${pending.creator}）与执行者须独立隔离，不能同一身份`);
-    }
+  if (pending.creator && execId.toLowerCase() === String(pending.creator).trim().toLowerCase()) {
+    throw new GateError(`receive 拒绝：${pending.kind === 'figure_review' ? '单图复核' : 'Story 全文审查'}创建者（${pending.creator}）与执行者须独立隔离，不能同一身份`);
+  }
+  if (pending.kind === 'figure_review' && invalidReason) {
+    throw new GateError('receive 拒绝：--reason 首读失效作废仅适用于 Story 全文审查（story_review）');
   }
   const reportFull = path.join(paths.root, ...pending.report.split('/'));
   if (pending.received) {
@@ -1273,12 +1285,21 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
   for (const r of acceptedOnCurrent) {
     for (const fid of r.received.enhance_figures ?? []) reqSet.add(fid);
   }
+  for (const r of reviews) {
+    if (r.kind === 'figure_review' && r.figure_id && r.disposition !== 'withdrawn' && !r.received && !r.superseded && !r.invalidated) {
+      reqSet.add(r.figure_id);
+    }
+  }
   const enhanceFigures = [...reqSet].sort();
   let status = 'blocked', enhancementFulfilled = true;
   const visualSummary = {}, pendingFigures = [], pendingFigureReviews = {}, stalePendingFigureReviews = {}, failedFigureReviews = {};
   if (curStory) {
+    const storyTaskSha = curStory.task ? fileSha256(path.join(id.paths.root, ...curStory.task.split('/'))) : null;
     const storyRepSha = curStory.report ? fileSha256(path.join(id.paths.root, ...curStory.report.split('/'))) : null;
-    if (!storyRepSha || storyRepSha !== curStory.received.report_sha256) {
+    if (curStory.task_sha256 && (!storyTaskSha || storyTaskSha !== curStory.task_sha256)) {
+      missingArtifacts.push(`${curStory.task ?? 'story_review task'}（任务原件缺失或被篡改）`);
+      problems.push(`当前版 Story 审查任务原件 ${curStory.task ?? '缺失'} 不存在或已被篡改（请恢复原件或执行 review --prepare --target story --new）`);
+    } else if (!storyRepSha || storyRepSha !== curStory.received.report_sha256) {
       missingArtifacts.push(`${curStory.report ?? 'story_review report'}（报告原件缺失或被篡改）`);
       problems.push(`当前版 Story 审查报告原件 ${curStory.report ?? '缺失'} 不存在或已被篡改（磁盘 SHA 与收件记录不符）`);
     } else if (curStory.received.conclusion !== 'pass' || curStory.received.blocker_count > 0) {
@@ -1294,28 +1315,18 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
       status = 'pass';
       for (const fid of enhanceFigures) {
         const asset = effFigureAssets[fid];
-        const allFidFigs = reviews.filter(r => r.kind === 'figure_review' && r.figure_id === fid && r.disposition !== 'withdrawn');
-        const activePendingFig = [...allFidFigs].reverse().find(r => !r.received && !r.superseded && !r.invalidated) ?? null;
-        const sameKeyFigs = asset
-          ? allFidFigs.filter(r => r.contentKey === asset.single_key && r.textKey === effectiveTextKey)
-          : [];
-        const curFig = sameKeyFigs.at(-1) ?? null;
-        const figRepSha = curFig?.received && curFig.report ? fileSha256(path.join(id.paths.root, ...curFig.report.split('/'))) : null;
-        if (!asset) {
-          enhancementFulfilled = false; pendingFigures.push(fid);
-          missingArtifacts.push(`formal figure ${fid} in AR/story.md`);
-          problems.push(`必做增强图 ${fid} 不再存在于正文正式图`);
-        } else if (!asset.present) {
-          enhancementFulfilled = false; pendingFigures.push(fid);
-          missingArtifacts.push(`${id.paths.featureRel}/AR/figures/${fid}.svg`);
-          problems.push(`必做增强图 ${fid} 缺少 SVG 资产 AR/figures/${fid}.svg`);
-        } else if (!asset.check?.ok) {
-          enhancementFulfilled = false; pendingFigures.push(fid);
-          problems.push(`必做增强图 ${fid} 未通过 SVG 安全检查：${(asset.check?.issues ?? []).join('；')}`);
-        } else if (activePendingFig) {
+        const figEval = evaluateFigureReviewRound(id.paths.root, reviews, {
+          figureId: fid,
+          assetTreeSha: asset?.present ? asset.tree_sha256 : null,
+          sourceSha: asset?.inputs?.source?.sha256 ?? null,
+          effectiveTextKey,
+          singleKey: asset?.present ? asset.single_key : null,
+        });
+        if (figEval.state === 'pending' || figEval.state === 'stale-pending') {
+          const activePendingFig = figEval.round;
           enhancementFulfilled = false; pendingFigures.push(fid);
           const figRepInsp = inspectStoryReportReceivability(id.paths, activePendingFig, id, { isFig: true, figureAssets: effFigureAssets });
-          if (activePendingFig.contentKey === asset.single_key && activePendingFig.textKey === effectiveTextKey) {
+          if (figEval.state === 'pending') {
             pendingFigureReviews[fid] = {
               task: activePendingFig.task,
               report: activePendingFig.report,
@@ -1344,32 +1355,47 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
               report_status: figRepInsp.status,
             };
             missingArtifacts.push(`旧待收单图任务 ${activePendingFig.task}（figure=${fid}, round=${activePendingFig.round_id ?? '?'}，需核实原调用并处置后再核当前资产）`);
-            problems.push(`必做增强图 ${fid} 存在对应旧资产的未收复核任务（${activePendingFig.task}，round=${activePendingFig.round_id ?? '?'}），须先核实原调用并按规程处置后才能核验或复用当前资产`);
+            problems.push(`增强图 ${fid} 存在未收复核任务（${activePendingFig.task}，round=${activePendingFig.round_id ?? '?'}），须先核实原调用并按规程处置后才能核验、撤销或复用当前资产`);
           }
-        } else if (!curFig || curFig.invalidated) {
+        } else if (!asset) {
+          enhancementFulfilled = false; pendingFigures.push(fid);
+          missingArtifacts.push(`formal figure ${fid} in AR/story.md`);
+          problems.push(`必做增强图 ${fid} 不再存在于正文正式图`);
+        } else if (!asset.present) {
+          enhancementFulfilled = false; pendingFigures.push(fid);
+          missingArtifacts.push(`${id.paths.featureRel}/AR/figures/${fid}.svg`);
+          problems.push(`必做增强图 ${fid} 缺少 SVG 资产 AR/figures/${fid}.svg`);
+        } else if (!asset.check?.ok) {
+          enhancementFulfilled = false; pendingFigures.push(fid);
+          problems.push(`必做增强图 ${fid} 未通过 SVG 安全检查：${(asset.check?.issues ?? []).join('；')}`);
+        } else if (figEval.state === 'task-tampered') {
+          enhancementFulfilled = false; pendingFigures.push(fid);
+          missingArtifacts.push(`${figEval.round.task ?? `figure_review:${fid} task`}（任务原件缺失或被篡改）`);
+          problems.push(`必做增强图 ${fid} 复核任务原件 ${figEval.round.task ?? '缺失'} 不存在或已被篡改（请恢复原件或重派单图复核）`);
+        } else if (figEval.state === 'report-tampered') {
+          enhancementFulfilled = false; pendingFigures.push(fid);
+          missingArtifacts.push(`${figEval.round.report ?? `figure_review:${fid} report`}（复核报告缺失或被篡改）`);
+          problems.push(`必做增强图 ${fid} 复核报告原件 ${figEval.round.report ?? '缺失'} 不存在或已被篡改`);
+        } else if (figEval.state === 'failed') {
+          enhancementFulfilled = false; pendingFigures.push(fid);
+          failedFigureReviews[fid] = {
+            task: figEval.round.task,
+            report: figEval.round.report,
+            round_id: figEval.round.round_id,
+            conclusion: figEval.round.received.conclusion,
+            blocker_count: figEval.round.received.blocker_count ?? 0,
+          };
+          problems.push(`必做增强图 ${fid} 复核未通过（conclusion=${figEval.round.received.conclusion}）`);
+        } else if (figEval.state !== 'ready') {
           enhancementFulfilled = false; pendingFigures.push(fid);
           missingArtifacts.push(`figure_review:${fid}（缺少单图独立复核，single_key=${asset.single_key.slice(0, 12)}）`);
           problems.push(`必做增强图 ${fid} 缺少当前资产的独立复核（single_key=${asset.single_key.slice(0, 12)}）`);
-        } else if (!figRepSha || figRepSha !== curFig.received.report_sha256) {
-          enhancementFulfilled = false; pendingFigures.push(fid);
-          missingArtifacts.push(`${curFig.report ?? `figure_review:${fid} report`}（复核报告缺失或被篡改）`);
-          problems.push(`必做增强图 ${fid} 复核报告原件 ${curFig.report ?? '缺失'} 不存在或已被篡改`);
-        } else if (curFig.received.conclusion !== 'pass' || curFig.received.blocker_count > 0) {
-          enhancementFulfilled = false; pendingFigures.push(fid);
-          failedFigureReviews[fid] = {
-            task: curFig.task,
-            report: curFig.report,
-            round_id: curFig.round_id,
-            conclusion: curFig.received.conclusion,
-            blocker_count: curFig.received.blocker_count ?? 0,
-          };
-          problems.push(`必做增强图 ${fid} 复核未通过（conclusion=${curFig.received.conclusion}）`);
         } else {
           visualSummary[fid] = {
-            visual_verification: curFig.received.visual_verification,
-            ...(curFig.received.viewed_artifact ? { viewed_artifact: curFig.received.viewed_artifact } : {}),
-            report: curFig.report,
-            report_sha256: curFig.received.report_sha256,
+            visual_verification: figEval.round.received.visual_verification,
+            ...(figEval.round.received.viewed_artifact ? { viewed_artifact: figEval.round.received.viewed_artifact } : {}),
+            report: figEval.round.report,
+            report_sha256: figEval.round.received.report_sha256,
           };
         }
       }

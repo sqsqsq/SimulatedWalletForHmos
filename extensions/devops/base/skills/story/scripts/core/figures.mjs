@@ -33,7 +33,10 @@ const assetEntry = (featureRoot, rel) => {
 };
 const hasActiveFigureReview = (featureRoot, id) => {
   const st = readJsonOrNull(path.join(featureRoot, 'AR', 'story-src', 'state.json'));
-  return Boolean(Array.isArray(st?.reviews) && st.reviews.some(r => (r?.kind === 'figure_review' || r?.kind === 'figure') && r.figure_id === id && !r.superseded));
+  return Boolean(Array.isArray(st?.reviews) && st.reviews.some(
+    r => (r?.kind === 'figure_review' || r?.kind === 'figure') && r.figure_id === id
+      && r.disposition !== 'withdrawn' && !r.received && !r.superseded && !r.invalidated,
+  ));
 };
 const enhanced = (featureRoot, id) => fs.existsSync(path.join(featureRoot, 'AR', 'figures', `${id}.svg`))
   || hasActiveFigureReview(featureRoot, id);
@@ -98,29 +101,81 @@ function projectRootOf(featureRoot) {
   return d;
 }
 
+export function evaluateFigureReviewRound(
+  projectRoot,
+  reviews,
+  { figureId, assetTreeSha = null, sourceSha = null, effectiveTextKey = null, singleKey = null } = {},
+) {
+  const list = Array.isArray(reviews) ? reviews : [];
+  const group = list.filter(
+    r => (r?.kind === 'figure_review' || r?.kind === 'figure') && r.figure_id === figureId && r.disposition !== 'withdrawn',
+  );
+  const matchesKey = (r) => Boolean(
+    assetTreeSha
+    && (r.asset_sha256 ?? r.figure_sha256) === assetTreeSha
+    && (!r.source_sha256 || !sourceSha || r.source_sha256 === sourceSha)
+    && (!singleKey || r.contentKey === singleKey)
+    && (!effectiveTextKey || r.textKey === effectiveTextKey),
+  );
+  const activePending = [...group].reverse().find(r => !r.received && !r.superseded && !r.invalidated) ?? null;
+  if (activePending) {
+    const sameAsset = matchesKey(activePending);
+    return { state: sameAsset ? 'pending' : 'stale-pending', round: activePending, sameAsset };
+  }
+  const matched = [...group].reverse().find(r => r.received && !r.invalidated && !r.superseded && matchesKey(r)) ?? null;
+  if (matched) {
+    const taskPath = matched.task ? path.join(projectRoot, ...String(matched.task).split('/')) : null;
+    if (matched.task_sha256 && (!taskPath || !fs.existsSync(taskPath) || shaHex(fs.readFileSync(taskPath)) !== matched.task_sha256)) {
+      return { state: 'task-tampered', round: matched };
+    }
+    const repPath = matched.report ? path.join(projectRoot, ...String(matched.report).split('/')) : null;
+    if (!repPath || !fs.existsSync(repPath) || shaHex(fs.readFileSync(repPath)) !== matched.received.report_sha256) {
+      return { state: 'report-tampered', round: matched };
+    }
+    if (matched.received.conclusion !== 'pass' || (matched.received.blocker_count ?? 0) > 0) {
+      return { state: 'failed', round: matched };
+    }
+    if (!['rendered_view', 'source_only'].includes(matched.received.visual_verification)) {
+      return { state: 'incomplete', round: matched };
+    }
+    return { state: 'ready', round: matched, visual_verification: matched.received.visual_verification };
+  }
+  if (group.length > 0) return { state: 'stale', round: group.at(-1) };
+  return { state: 'no-request', round: null };
+}
+
 function stateFigureReviewState(featureRoot, id, info) {
   const st = readJsonOrNull(path.join(featureRoot, 'AR', 'story-src', 'state.json'));
   if (!st || !Array.isArray(st.reviews)) return null;
-  const latest = [...st.reviews].reverse().find(r => (r?.kind === 'figure_review' || r?.kind === 'figure') && r.figure_id === id && !r.superseded);
-  if (!latest) return null;
-  if (!info.ok || !info.tree_sha256 || (latest.asset_sha256 ?? latest.figure_sha256) !== info.tree_sha256
-      || (latest.source_sha256 && latest.source_sha256 !== info.inputs?.source?.sha256)) {
-    return { state: 'stale', reason: `图 ${id} 的图源 .mmd、SVG 或本地引用已变化：重跑 \`story-cli review --prepare --figure ${id} --creator <制作者或会话引用>\`` };
+  const ev = evaluateFigureReviewRound(projectRootOf(featureRoot), st.reviews, {
+    figureId: id,
+    assetTreeSha: info.ok ? info.tree_sha256 : null,
+    sourceSha: info.inputs?.source?.sha256 ?? null,
+  });
+  const r = ev.round;
+  if (ev.state === 'no-request') return null;
+  if (ev.state === 'pending') {
+    return { state: 'no-report', reason: `图 ${id} 已派单 ${r.task}，待独立读者完成后 \`story-cli review --receive\`` };
   }
-  if (!latest.received) {
-    return { state: 'no-report', reason: `图 ${id} 已派单 ${latest.task}，待独立读者完成后 \`story-cli review --receive\`` };
+  if (ev.state === 'stale-pending') {
+    return { state: 'stale', reason: `图 ${id} 存在未收旧复核任务 ${r.task}，须先核实原调用并处置（收件或 \`--new\` 有据替代）后再核当前资产` };
   }
-  const repPath = path.join(projectRootOf(featureRoot), ...String(latest.report || '').split('/'));
-  if (!fs.existsSync(repPath) || shaHex(fs.readFileSync(repPath)) !== latest.received.report_sha256) {
-    return { state: 'invalid', reason: `图 ${id} 的独立报告 ${latest.report} 缺失或被修改` };
+  if (ev.state === 'task-tampered') {
+    return { state: 'invalid', reason: `图 ${id} 的独立复核任务原件 ${r.task} 缺失或被修改（恢复原件或重跑 \`story-cli review --prepare --figure ${id} --creator <制作者>\`）` };
   }
-  if (!['pass', 'warn'].includes(latest.received.conclusion)) {
-    return { state: 'failed', reason: `图 ${id} 独立审查判 ${latest.received.conclusion}（见 ${latest.report}；改视觉回 SVG，改图义回 .mmd）` };
+  if (ev.state === 'report-tampered') {
+    return { state: 'invalid', reason: `图 ${id} 的独立报告 ${r.report} 缺失或被修改` };
   }
-  if (!['rendered_view', 'source_only'].includes(latest.received.visual_verification)) {
+  if (ev.state === 'failed') {
+    return { state: 'failed', reason: `图 ${id} 独立审查判 ${r.received.conclusion}（见 ${r.report}；改视觉回 SVG，改图义回 .mmd）` };
+  }
+  if (ev.state === 'incomplete') {
     return { state: 'incomplete', reason: `图 ${id} 报告缺少 visual_verification（rendered_view|source_only）` };
   }
-  return { state: 'ready', reason: '', visual_verification: latest.received.visual_verification };
+  if (ev.state === 'stale') {
+    return { state: 'stale', reason: `图 ${id} 的图源 .mmd、SVG 或本地引用已变化：重跑 \`story-cli review --prepare --figure ${id} --creator <制作者或会话引用>\`` };
+  }
+  return { state: 'ready', reason: '', visual_verification: ev.visual_verification };
 }
 
 function readingState(featureRoot, id) {

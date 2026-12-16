@@ -338,7 +338,7 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.assertIn(fid1, chk2["visual_verification"])
 
         # S03 §3 three-entry consistency on same figure_id (fid2):
-        # Case 1: A received -> B received -> revert to A => both check & prepare reuse A cleanly
+        # Case 1: A received -> B received -> revert to A => check, prepare AND view --mode svg ALL reuse A cleanly while fid1 stays untouched
         svg_a = svg('<rect x="10" y="10" width="32" height="16"/>')
         svg_b = svg('<rect x="12" y="12" width="36" height="18"/>')
         self.put_svg(fid2, svg_a)
@@ -355,6 +355,28 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         res_reuse_a = json.loads([ln for ln in prep_reuse_a.stdout.splitlines() if ln.strip().startswith("{")][-1])
         self.assertTrue(res_reuse_a.get("reused"), res_reuse_a)
         self.assertEqual(prep_a["task"], res_reuse_a.get("task"))
+        # readingState / view --mode svg shares the same eligibility judgment: switches fid2 to SVG cleanly, leaves fid1 untouched
+        sw_a = self.build("view", "--mode", "svg", "--id", fid2, "--json")
+        self.assertEqual(0, sw_a.returncode, sw_a.stdout + sw_a.stderr)
+        story_after_sw = self.story.read_text(encoding="utf-8")
+        self.assertIn(f"![{fid2}](figures/{fid2}.svg)", story_after_sw)
+        self.assertNotIn(f"![{fid1}](figures/{fid1}.svg)", story_after_sw)
+        self.assertEqual(0, self.build("view", "--mode", "mermaid", "--json").returncode)
+
+        # Tampering with prep_a's task.md bytes invalidates BOTH checkStoryReview AND view --mode status
+        a_task_path = self.root / prep_a["task"]
+        a_task_orig = a_task_path.read_bytes()
+        try:
+            a_task_path.write_bytes(a_task_orig + b"\n<!-- tampered -->\n")
+            chk_tamp = self._check_review()
+            self.assertFalse(chk_tamp["deliverable"], "篡改单图任务原件后不得继续判定可交付")
+            self.assertIn(fid2, chk_tamp["pending_figures"])
+            st_tamp = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+            f2_item = next(it for it in st_tamp["items"] if it["id"] == fid2)
+            self.assertEqual("invalid", f2_item["state"], f2_item)
+        finally:
+            a_task_path.write_bytes(a_task_orig)
+        self.assertTrue(self._check_review()["deliverable"])
 
         # Case 2: A received -> C dispatched (pending, NOT received) -> revert to A => check, status/next, prepare, register ALL block on pending C!
         svg_c = svg('<rect x="14" y="14" width="44" height="22"/>')
@@ -412,6 +434,22 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         )
         self.assertEqual(0, rx_wd.returncode, rx_wd.stdout + rx_wd.stderr)
         self.assertTrue(self._check_review()["deliverable"])
+
+        # Case 3 (R1): deleting an optional self-chosen SVG while its figure_review is pending must NOT drop the pending review
+        (self.fr / "AR" / "figures" / f"{fid1}.svg").unlink(missing_ok=True)
+        (self.fr / "AR" / "figures" / f"{fid2}.svg").unlink(missing_ok=True)
+        self.story.write_text(self.story.read_text(encoding="utf-8") + "\n补充一句正文更新以形成新 textKey。\n", encoding="utf-8")
+        self._pass_story_review("none")
+        self.assertTrue(self._check_review()["deliverable"])
+        svg_opt = svg('<rect x="18" y="18" width="24" height="12"/>')
+        self.put_svg(fid2, svg_opt)
+        prep_opt = json.loads(self.build("review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--json").stdout.strip().splitlines()[-1])
+        (self.fr / "AR" / "figures" / f"{fid2}.svg").unlink()
+        chk_del_opt = self._check_review()
+        self.assertFalse(chk_del_opt["deliverable"], "撤下自选 SVG 不得抹去尚未处置的待收单图复核")
+        self.assertIn(fid2, chk_del_opt.get("stale_pending_figure_reviews", {}), chk_del_opt)
+        self.assertEqual(prep_opt["task"], chk_del_opt["stale_pending_figure_reviews"][fid2]["task"])
+        self.assertEqual(1, self.build("publish", "--register", "--json").returncode)
 
     def test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled(self) -> None:
         fid1, fid2 = self._setup_two_figures()

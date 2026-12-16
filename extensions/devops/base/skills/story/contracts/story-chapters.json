@@ -16,7 +16,8 @@
         "怎样判断达到目标（对象、衡量方式、时间窗与观察条件）"
       ],
       "starter": {
-        "relation": "先读原生投影「背景、目标与边界」与「用户旅程与界面」，再核 canonical review_summary（problem/goals/in_scope）、采用原话、主操作视图/流程与验收，沿同一路径对照旧做法、新改动、最早可见反馈与最终完成",
+        "projection_sections": ["背景、目标与边界", "用户旅程与界面"],
+        "relation": "核 canonical review_summary（problem/goals/in_scope）、采用原话、主操作视图/流程与验收，沿同一路径对照旧做法、新改动、最早可见反馈与最终完成",
         "sections": [
           {"title": "背景与改动", "hint": "先写同一使用者的旧做法与新操作对照，并贴旧/新对比或目标图"},
           {"title": "目标与达标判据", "hint": "仅存在有据量化目标时填表；无数字目标时删表写可观察改善", "table": "对象|衡量方式|目标值|时间窗|观察条件"}
@@ -33,7 +34,8 @@
         "是否存在相邻易混概念；如有，条件、差别、权威来源与行为后果是否已辨析清楚"
       ],
       "starter": {
-        "relation": "先读原生投影「术语」与「数据与存储」，再核 canonical data_domains、contracts、discovery.facts 与 decisions 中的实际对象、状态、时点与计数口径",
+        "projection_sections": ["术语", "数据与存储"],
+        "relation": "核 canonical data_domains、contracts、discovery.facts 与 decisions 中的实际对象、状态、时点与计数口径",
         "sections": [
           {"title": "业务术语与辨析", "hint": "按需列状态图与辨析表，无易混概念或单条术语时可改列表", "table": "术语|在本需求的含义|易混区别|对动作的影响"}
         ]
@@ -50,7 +52,8 @@
         "本期明确排除什么，哪个未决会阻塞开工或交付"
       ],
       "starter": {
-        "relation": "先读原生投影「背景、目标与边界」「施工与上线」与「待补问题」，再核 canonical review_summary（in_scope/non_goals）、当前范围、协作方、gaps 与解锁条件",
+        "projection_sections": ["背景、目标与边界", "施工与上线", "待补问题"],
+        "relation": "核 canonical review_summary（in_scope/non_goals）、当前范围、协作方、gaps 与解锁条件",
         "sections": [
           {"title": "边界与责任交接", "hint": "贴整体与本期边界图，并按实际参与方填写交接表", "table": "结果|本端|协作方|何时接手|未具备时"},
           {"title": "明确排除与待决边界", "hint": "写明排除项、外部约束与阻塞待决"}
@@ -68,7 +71,8 @@
         "整体方案的风险、触发条件与已有控制是什么，并能与业务流程实际分支对上"
       ],
       "starter": {
-        "relation": "从整体方案进入运行流与状态明细，沿同一动作核结果权威和负责方；同步核原生投影「整体方案」「关键取舍」与 canonical relations、runtime_data_flows、decisions",
+        "projection_sections": ["整体方案", "关键取舍"],
+        "relation": "从整体方案进入运行流与状态明细，沿同一动作核结果权威和负责方，同步核 canonical relations、runtime_data_flows、decisions",
         "sections": [
           {"title": "协作与结果权威", "hint": "画跨方交互时序，写清裁决/执行/回执与补偿权威"},
           {"title": "关键决定与风险控制", "hint": "列关键决定、依据/取舍与补偿方", "table": "决定|依据与取舍|风险控制|补偿方"}
@@ -89,7 +93,8 @@
         "diagram": true
       },
       "starter": {
-        "relation": "先读原生投影「用户旅程与界面」与「关键流程」，再核 canonical scenarios/runtime 视图内节点、runtime_data_flows、已生成蓝图关系图与采用原型，沿原生 ID 回查关联验收",
+        "projection_sections": ["用户旅程与界面", "关键流程"],
+        "relation": "核 canonical scenarios/runtime 视图内节点、runtime_data_flows、已生成蓝图关系图与采用原型，沿原生 ID 回查关联验收",
         "sections": [
           {"title": "业务流程总览", "hint": "用总览流程图覆盖主路径与全部分支去向"},
           {"title": "页面交互与流转", "hint": "后台流程时改为调用与状态接回说明，删去不需要的页面表", "table": "页面流转表"}
@@ -106,7 +111,8 @@
         "同一控件/按钮在不同业务状态下如何禁用、校验、计算、触发实际调用并以何者为结果权威"
       ],
       "starter": {
-        "relation": "先读原生投影「整体方案」「关键流程」与「质量与安全」，再核 canonical logical/development 视图节点职责、条件、状态变更、contracts 与 app_lens 边界",
+        "projection_sections": ["整体方案", "关键流程", "质量与安全"],
+        "relation": "核 canonical logical/development 视图节点职责、条件、状态变更、contracts 与 app_lens 边界",
         "sections": [
           {"title": "能力边界与规则", "hint": "按实际能力替换为业务小节名，列状态图与分支条件表", "table": "当前条件与优先级|输入校验|允许动作|禁止动作|结果"}
         ]
@@ -122,6 +128,7 @@
         "未明确外部保证前如何保持待核而不宣称成功，各类情形由谁恢复、依什么权威证明已终结"
       ],
       "starter": {
+        "projection_sections": ["失败与恢复"],
         "relation": "从失败与恢复回到同一操作的四态定义，核部分生效和结果未知的不同选择；按三种合法挂载（contracts、runtime_data_flows.mutations、decisions）核全组 outcomes 与恢复权威",
         "sections": [
           {"title": "异常与恢复矩阵", "hint": "贴恢复状态/时序图，并按适用分支填表", "table": "已生效部分|显示|可做与禁做|请求身份|恢复方与终止凭据"}
@@ -146,7 +153,8 @@
         ]
       },
       "starter": {
-        "relation": "先读原生投影「验收」与「失败与恢复」，再核 canonical 各视图节点 acceptance（criteria/boundaries/performance）与 quality_attributes，保留原始编号、前置、动作、可观察通过条件与验证位置",
+        "projection_sections": ["验收", "失败与恢复"],
+        "relation": "核 canonical 各视图节点 acceptance（criteria/boundaries/performance）与 quality_attributes，保留原始编号、前置、动作、可观察通过条件与验证位置",
         "sections": [
           {"title": "验收条目", "hint": "按主路/边界/专项分节或拆表，每条带编号与可观察通过条件", "table": "编号|前置|动作|应见及禁见|通过条件|观察点|责任与环境"}
         ]
@@ -172,7 +180,8 @@
         ]
       },
       "starter": {
-        "relation": "先读原生投影「施工与上线」与「待补问题」，再核 canonical deployment 视图、rollout/coordination、decisions 与 story_details 中的交付依赖、启停及在途回退",
+        "projection_sections": ["施工与上线", "待补问题"],
+        "relation": "核 canonical deployment 视图、rollout/coordination、decisions 与 story_details 中的交付依赖、启停及在途回退",
         "sections": [
           {"title": "交付物", "hint": "列出交付物、接收人、用途与时点", "table": "交付物|给谁|做什么用|什么时候要"},
           {"title": "启用、存量与回退", "hint": "先画启用依赖顺序图，再按对象写存量与在途回退路径", "table": "对象|启用条件|已发起的工作|回退后可达路径|负责人"}
