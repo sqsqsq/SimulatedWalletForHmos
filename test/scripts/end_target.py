@@ -559,12 +559,24 @@ def _unit_design_and_binding_issues(bp: dict, units: list[dict], blueprint: str,
     return issues
 
 
-def _build_neutral_next(*, unknown: bool, product_work_remaining: dict) -> list[dict[str, str]]:
-    """可行动作只取决于实际业务待办与可知性，与观察停点 `end_at` / `reached` 解耦。"""
+def _build_neutral_next(
+    *,
+    unknown: bool,
+    product_work_remaining: dict,
+    product_status: dict | None = None,
+) -> list[dict[str, str]]:
+    """可行动作只取决于实际业务待办、可执行性与可知性，与观察停点 `end_at` / `reached` 解耦。
+    仅有待办但当前受阻（blocked）或等待业务答复（wait / pending question）时，绝不返回 continue_work。"""
     if unknown:
         return [{"action": "check_product_status", "label": "核实只读 story-cli status --json 与产物投影状态"}]
     if product_work_remaining.get("has_remaining") is False:
         return []
+    if isinstance(product_status, dict):
+        outcome = str(product_status.get("outcome") or "").strip().lower()
+        if outcome == "blocked":
+            return []
+        if outcome == "wait" or product_status.get("question"):
+            return []
     return [{"action": "continue_work", "label": "继续推进未完成项（由产品状态与业务原问决定下一步）"}]
 
 
@@ -637,7 +649,9 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
         )
 
     available_next = _build_neutral_next(
-        unknown=prod_unknown, product_work_remaining=product_work_remaining,
+        unknown=prod_unknown,
+        product_work_remaining=product_work_remaining,
+        product_status=product_status,
     )
     facts: dict[str, Any] = {
         "end_at": end_at,
@@ -707,8 +721,38 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
     elif end_at["kind"] == "blueprint" and bp.get("projection") != "valid":
         missing.append(f"蓝图 {blueprint} 的评审投影{'还没生成' if bp.get('projection') == 'missing' else '与当前这一版对不上'}")
     if end_at["kind"] != "blueprint" and bp.get("admitted"):
+        standalone_scope = native.get("standalone_scope")
         if not native.get("units"):
-            missing.append(f"蓝图 {blueprint} 还没有活动施工单位：设计准备没做完")
+            if (
+                native_without_story
+                and isinstance(standalone_scope, dict)
+                and standalone_scope.get("status") == "frozen"
+            ):
+                st_unit = {
+                    "change_unit_id": standalone_scope.get("feature_id") or feature,
+                    "feature_id": standalone_scope.get("feature_id") or feature,
+                    "scope": standalone_scope,
+                    "phases": standalone_scope.get("phases") or {},
+                }
+                st_phases_out: dict[str, Any] = {}
+                for phase in phases:
+                    state, why = unit_phase_state(phase, st_unit)
+                    st_phases_out[phase] = {
+                        "state": state,
+                        "missing": why,
+                        "native": (standalone_scope.get("phases") or {}).get(phase),
+                    }
+                    if state == "open":
+                        missing.append(f"独立原生请求 {st_unit['feature_id']} 的 {'；'.join(why)}")
+                facts["standalone_scope"] = {
+                    "feature_id": st_unit["feature_id"],
+                    "status": "frozen",
+                    "source": standalone_scope.get("source"),
+                    "run_id": standalone_scope.get("run_id"),
+                    "phases": st_phases_out,
+                }
+            else:
+                missing.append(f"蓝图 {blueprint} 还没有活动施工单位：设计准备没做完")
         for unit in native.get("units") or []:
             row = {"change_unit_id": unit["change_unit_id"], "feature_id": unit["feature_id"],
                    "feature_path": unit.get("feature_path"), "design": unit["design"]["verdict"], "phases": {}}

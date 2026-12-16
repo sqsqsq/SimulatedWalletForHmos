@@ -876,7 +876,8 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                                  (w3_self.get("source"), w3_self.get("observer_session"), w3_self.get("observer_identity_status")), w3_self)
                 self.assertEqual("obs-session-42", s3_self["last_reply_attribution"].get("declared_observer_session"))
 
-                # 完整独立闭环凭证（host_dispatch + brief_receipt + 匹配 turn_judgments）-> 才归因 observer_neutral / known
+                # 即使同一可编辑 JSON 填齐 host_dispatch + brief_receipt + turn_judgments，自动归因仍只给 host / unknown，
+                # 仅留 declared_observer_session / declared_observer_proof 供维护评审独立核对宿主派发与对方会话实收
                 full_proof = root / "verified-observer-proof.json"
                 full_proof.write_text(json.dumps({
                     "schema_version": 1,
@@ -929,8 +930,10 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 self.assertEqual(0, c3, buf3.getvalue())
                 s3 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["auto-topup"]
                 w3 = s3["stall_state"]["stalled_windows"][-1]
-                self.assertEqual(("observer_neutral", "obs-session-42", "known"),
+                self.assertEqual(("host", None, "unknown"),
                                  (w3.get("source"), w3.get("observer_session"), w3.get("observer_identity_status")), w3)
+                self.assertEqual("obs-session-42", s3["last_reply_attribution"].get("declared_observer_session"))
+                self.assertEqual(str(full_proof), s3["last_reply_attribution"].get("declared_observer_proof"))
 
                 # 会话碰撞（与 worker-cli-99 同名）或伪造 SHA-256 -> 拒绝并回退 host / unknown
                 bad_doc = json.loads(full_proof.read_text(encoding="utf-8"))
@@ -1204,11 +1207,13 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 ("constructable->unconstructable", _variant(lambda v: v["closure"]["units"][0].__setitem__("design", "unconstructable"))),
                 ("added_blocker", _variant(lambda v: v.__setitem__("isolation", {"pending_host_check": [{"call_id": "x"}], "pending_host_check_count": 1}))),
                 ("unreceived_first_reply", _variant(lambda v: v["answered_questions"].append({"id": "q1", "basis": "b1", "segment": "initial"}))),
+                ("missing_worker_consume_event", _variant(lambda v: (v["answered_questions"].append({"id": "q2", "basis": "b2", "segment": "initial"}), v.__setitem__("human_wait_events", None)))),
+                ("registered_sha_not_readback", _variant(lambda v: v["closure"].__setitem__("publish_state", {"state": "known", "status": "submitted", "archived": True, "registered_story_sha256": "abc123"}))),
                 ("target_closed_flip", _variant(lambda v: v["closure"].__setitem__("target_closed", True))),
                 ("error_synonym", _variant(lambda v: v["closure"].__setitem__("publish_state", {"state": "unverified", "status": "error", "reason": "remote down"}))),
                 ("phase_count", _variant(lambda v: v.update(current_phase="plan", highest_phase_reached="coding"))),
             ]
-            # 对 unreceived_first_reply 放入未消费 reply.json
+            # 对 unreceived_first_reply 放入未消费 reply.json；missing_worker_consume_event 无 reply.json 且缺 worker 消费事件同样不得重置
             for tag, cand in non_reset_cases:
                 reply_f = out_dir / "reply.json"
                 if tag == "unreceived_first_reply":
@@ -1216,10 +1221,19 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 else:
                     reply_f.unlink(missing_ok=True)
                 self.assertFalse(
-                    rmc._has_verified_substantive_progress(snap0, rmc._substantive_progress_snapshot(cand)),
+                    rmc._analyze_directional_progress(snap0, rmc._substantive_progress_snapshot(cand))["progressed"],
                     f"{tag} 不得触发进展重置",
                 )
             (out_dir / "reply.json").unlink(missing_ok=True)
+            # 对照：真实远端 readback_sha256 与 worker 消费事件递增（human_wait_events 0 -> 1）才触发有向推进
+            readback_ok = _variant(lambda v: v["closure"].__setitem__("publish_state", {"state": "known", "status": "submitted", "readback_sha256": "f" * 64}))
+            self.assertIn("publish:readback_confirmed", rmc._analyze_directional_progress(snap0, rmc._substantive_progress_snapshot(readback_ok))["progressed_objects"])
+            base_with_hwe = _variant(lambda v: v.__setitem__("human_wait_events", 0))
+            consumed_ok = _variant(lambda v: (v.__setitem__("human_wait_events", 1), v["answered_questions"].append({"id": "q1", "basis": "b1", "segment": "initial"})))
+            self.assertIn("question:q1:answered_received", rmc._analyze_directional_progress(
+                rmc._substantive_progress_snapshot(base_with_hwe),
+                rmc._substantive_progress_snapshot(consumed_ok),
+            )["progressed_objects"])
 
             # 3) 有向推进（cu-1 closed）与新增阻断（cu-2 unconstructable）并存 -> 归因推进对象且不掩盖阻断
             rec_co = copy.deepcopy(base_rec)
@@ -1345,7 +1359,16 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 t7_no_ref = rc._validate_early_end_ref("", expected_stop_kind="observation_stop")
                 self.assertIsNotNone(t7_no_ref[1])
 
-                # T8 无新实问：连续两轮中性催办后第 3 窗停止为 stalled_no_question
+                # T8 真实外部阻断（outcome=blocked）：零催办，绝不进入中性续行；
+                rec8_blocked = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["car-key-sharing"]
+                rec8_blocked["stall_state"] = {"segment": "initial", "stalled_windows": [], "status": "active"}
+                rec8_blocked["last_awaiting"] = {"run_id": "run-c", "turn": 8, "kind": "story_gate", "prompt": "", "no_question": True}
+                sdoc8_blk = {"suite_id": "s-car", "bundle_root": str(sdir), "case_states": {"car-key-sharing": rec8_blocked}, "events": []}
+                probe_blocked = {"ok": True, "outcome": "blocked", "work_remaining": True, "reason": "8_open_decisions"}
+                self.assertFalse(rmc._handle_bounded_stall(rec8_blocked, sdoc8_blk, probe_blocked), "T8 真实外部阻断时必须零催办")
+                self.assertEqual([], rec8_blocked["stall_state"]["stalled_windows"])
+
+                # 另给真实有权可做的无问场景（outcome=action, work_remaining=True）：连续两轮中性催办后第 3 窗停止为 stalled_no_question
                 rec8 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["car-key-sharing"]
                 rec8["stall_state"] = {"segment": "initial", "stalled_windows": [], "status": "active"}
                 rec8["last_awaiting"] = {"run_id": "run-c", "turn": 8, "kind": "story_gate", "prompt": "", "no_question": True}

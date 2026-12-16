@@ -723,52 +723,93 @@ def _verify_coding_not_started_evidence(
     out_dir: Path, state: dict, facts: dict | None,
 ) -> tuple[bool, str]:
     """当 observation_stop 授权窗口落在 coding 之前且 allow_beyond=false 时，
-    必须以原生/运行时执行与调用时序事件正证 coding 从未启动（禁止仅凭目录无 coding 文件推定）。"""
-    ws_candidates: list[Path] = []
-    seen_ws: set[Path] = set()
-    for cand in (state.get("workspace"), REPO_ROOT):
-        if not cand:
-            continue
-        p = Path(str(cand))
-        try:
-            rp = p.resolve()
-        except OSError:
-            rp = p
-        if rp not in seen_ws:
-            seen_ws.add(rp)
-            ws_candidates.append(p)
+    必须以当前工作区当前 CU 原生运行与本次调用的真实行动时序事件正证 coding 从未启动：
+    - 绝不扫描 REPO_ROOT 或无关历史 run 目录；
+    - 绝不以普通 text / turn_end / awaiting_reply / result 冒充未编码证明。"""
+    ws_raw = state.get("workspace")
+    if not ws_raw:
+        return False, "缺少当前工作区路径，无法核验编码前原生执行时序证据"
+    ws_p = Path(str(ws_raw))
+    feat_root = ws_p / FEATURES_DIR
+
+    # 仅收集属于当前 feature / facts.units 绑定的原生运行事件路径（不扫 REPO_ROOT，不跨无关历史 run）
+    native_event_paths: list[Path] = []
+    seen_native: set[Path] = set()
+    units = list((facts or {}).get("units") or []) if isinstance(facts, dict) else []
+    feature_name = str(state.get("feature") or "").strip()
+
+    def _add_ev(p: Path) -> None:
+        if p.is_file():
+            try:
+                rp = p.resolve()
+            except OSError:
+                rp = p
+            if rp not in seen_native:
+                seen_native.add(rp)
+                native_event_paths.append(p)
+
+    if feat_root.is_dir():
+        for unit in units:
+            if not isinstance(unit, dict):
+                continue
+            unit_run_id = str(
+                unit.get("run_id")
+                or (unit.get("scope") or {}).get("run_id")
+                or ""
+            ).strip()
+            candidates: list[Path] = []
+            fpath = str(unit.get("feature_path") or "").strip()
+            cid = str(unit.get("change_unit_id") or "").strip()
+            if fpath:
+                candidates.append(ws_p / fpath)
+            if feature_name and cid:
+                candidates.append(feat_root / feature_name / "change-units" / cid)
+                candidates.append(feat_root / feature_name / cid)
+            for udir in candidates:
+                gr_root = udir / "goal-runs"
+                if not gr_root.is_dir():
+                    continue
+                if unit_run_id:
+                    _add_ev(gr_root / unit_run_id / "events.jsonl")
+                else:
+                    # 未绑定单一 run_id 时，仅接受该 CU 下唯一一个原生运行目录，避免误扫历史无关 run
+                    gr_dirs = sorted(d for d in gr_root.iterdir() if d.is_dir() and (d / "events.jsonl").is_file())
+                    if len(gr_dirs) == 1:
+                        _add_ev(gr_dirs[0] / "events.jsonl")
+                    elif len(gr_dirs) > 1:
+                        return False, f"施工单位 {cid or fpath} 下存在多个原生运行目录（{len(gr_dirs)} 个）且未绑定当前 run_id，无法唯一证明本次未启动 coding"
+        # 独立 Feature 绑定 run_id 时同样只看该 run
+        st_scope = (facts or {}).get("standalone_scope") if isinstance(facts, dict) else None
+        if isinstance(st_scope, dict) and st_scope.get("run_id") and feature_name:
+            _add_ev(feat_root / feature_name / "goal-runs" / str(st_scope["run_id"]) / "events.jsonl")
 
     native_ordering_events = 0
-    for ws_p in ws_candidates:
-        feat_root = ws_p / FEATURES_DIR
-        if not feat_root.is_dir():
+    for ev_path in native_event_paths:
+        try:
+            lines = ev_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
             continue
-        for ev_path in sorted(feat_root.glob("**/goal-runs/*/events.jsonl")):
-            try:
-                lines = ev_path.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
+        for line in lines:
+            if not line.strip():
                 continue
-            for line in lines:
-                if not line.strip():
-                    continue
-                try:
-                    ev = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(ev, dict):
-                    continue
-                ev_type = str(ev.get("type") or "").strip()
-                ev_phase = str(ev.get("phase") or "").strip().lower()
-                if ev_phase in _POST_PLAN_PHASES and ev_type in (
-                    "harness_start", "agent_invoke_start", "phase_start", "phase_verdict", "phase_end",
-                    "tool_use", "command",
-                ):
-                    return False, f"原生执行事件 {ev_path.name} 已记录 {ev_phase} 启动/执行（{ev_type}），不能签停在编码前"
-                if ev_type in (
-                    "harness_start", "harness_end", "agent_invoke_start", "agent_invoke_end",
-                    "phase_start", "phase_verdict", "phase_end", "goal_run_created", "run_start", "run_end",
-                ):
-                    native_ordering_events += 1
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            ev_type = str(ev.get("type") or "").strip()
+            ev_phase = str(ev.get("phase") or "").strip().lower()
+            if ev_phase in _POST_PLAN_PHASES and ev_type in (
+                "harness_start", "agent_invoke_start", "phase_start", "phase_verdict", "phase_end",
+                "tool_use", "command",
+            ):
+                return False, f"原生执行事件 {ev_path.name} 已记录 {ev_phase} 启动/执行（{ev_type}），不能签停在编码前"
+            if ev_type in (
+                "harness_start", "harness_end", "agent_invoke_start", "agent_invoke_end",
+                "phase_start", "phase_verdict", "phase_end", "goal_run_created", "run_start", "run_end",
+            ):
+                native_ordering_events += 1
 
     runtime_paths: list[Path] = []
     if (out_dir / "events.jsonl").is_file():
@@ -804,16 +845,16 @@ def _verify_coding_not_started_evidence(
                 m = _CODING_CMD_RE.search(blob)
                 if m:
                     return False, f"同一次或后续调用事件已触达 {m.group(1).lower()} 阶段调用，不能签停在编码前"
+            # 仅真实行动/工具/阶段执行时序事件可作证明；普通 text/turn_end/awaiting_reply/result 绝不充作未编码证据
             if ev_kind in (
-                "turn_start", "turn_end", "awaiting_reply", "awaiting_initial_checkpoint",
-                "result", "text", "tool_use", "tool_result", "command",
+                "tool_use", "tool_result", "command",
                 "harness_start", "harness_end", "agent_invoke_start", "agent_invoke_end",
-                "phase_start", "phase_verdict", "human_reply", "phase_done",
+                "phase_start", "phase_verdict", "phase_end", "phase_done",
             ):
                 runtime_ordering_events += 1
 
     if native_ordering_events == 0 and runtime_ordering_events == 0:
-        return False, "缺少证明编码尚未启动的原生执行或调用时序证据（仅无编码文件不能作为编码未启动证明）"
+        return False, "缺少证明编码尚未启动的原生执行或真实调用行动时序证据（普通 text/turn_end 或无编码文件不能作为编码未启动证明）"
     return True, ""
 
 
@@ -859,6 +900,12 @@ def _verify_observation_stop_window(
             actual_end_at = end_target.parse_end_at(facts.get("end_at"), where="facts.end_at")
         except end_target.EndAtError as exc:
             return False, f"observation_stop 比较获准窗口与实际窗口失败：{exc}", None
+        # 先核下限：无论 allow_beyond 真假，实际配置的观察目标早于授权目标时，不能借配置的 target_closed 放行
+        if _end_at_rank(actual_end_at) < _end_at_rank(auth_end_at):
+            return False, (
+                f"当前运行观察配置（{end_target.label(actual_end_at)}）早于原件获准目标（{end_target.label(auth_end_at)}），"
+                "尚未证明授权目标已达到，拒绝 observation_stop"
+            ), None
         if not allow_beyond:
             if _end_at_rank(actual_end_at) > _end_at_rank(auth_end_at):
                 return False, (

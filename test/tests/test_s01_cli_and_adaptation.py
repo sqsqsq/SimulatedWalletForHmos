@@ -81,7 +81,19 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             self.assertEqual(r1.stdout, r2.stdout, "连续两次只读 status 输出不一致")
             doc = json.loads(r1.stdout)
             self.assertEqual({"ok": True, "feature": feat, "source": expected_src,
-                              "stage": "S1", "outcome": "action", "next": "next", "evidence": []}, doc)
+                              "stage": "S1", "outcome": "action", "work_remaining": True, "next": "next", "evidence": []}, doc)
+            # 同一次只读 status 交业务待办读取：有待办且可执行给 continue_work；仅有待办而已受阻（blocked）绝不给续行
+            import end_target  # noqa: PLC0415
+            self.assertEqual("continue_work", end_target._build_neutral_next(
+                unknown=False,
+                product_work_remaining={"has_remaining": doc["work_remaining"], "reasons": ["s1_open"]},
+                product_status=doc,
+            )[0]["action"])
+            self.assertEqual([], end_target._build_neutral_next(
+                unknown=False,
+                product_work_remaining={"has_remaining": True, "reasons": ["external_blocked"]},
+                product_status={**doc, "outcome": "blocked"},
+            ), "仅有待办而已受阻时不得给出 continue_work 续行")
         self.assertEqual(before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
                          "help / 只读 status / 参数校验都不应写盘或建 usage")
 

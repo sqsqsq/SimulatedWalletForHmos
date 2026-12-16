@@ -3257,7 +3257,7 @@ def _substantive_progress_snapshot(record: dict[str, Any]) -> dict[str, Any]:
             "submitted": ps.get("submitted"),
             "archived": ps.get("archived"),
             "published": ps.get("published"),
-            "readback_sha256": ps.get("readback_sha256") or ps.get("registered_story_sha256"),
+            "readback_sha256": ps.get("readback_sha256") or None,
         }
         if isinstance(ps, dict)
         else None
@@ -3341,25 +3341,14 @@ def _substantive_progress_snapshot(record: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _business_progress_digest(record: dict[str, Any]) -> str:
-    """对实质业务状态、阶段与责任对象快照算稳定摘要；排除 target_missing/problems/reasons/error 等自由措辞。"""
-    payload = _substantive_progress_snapshot(record)
-    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:24]
-
-
 def _publish_readback_confirmed(ps: dict[str, Any] | None) -> bool:
+    """仅当发布状态可核且携带真实远端读回摘要（readback_sha256）时确认已读回；
+    禁止用状态词（submitted/archived/published）、裸布尔或登记摘要代签远端读回。"""
     if not isinstance(ps, dict):
         return False
     if ps.get("state") in (None, "unknown", "mismatch"):
         return False
-    status = str(ps.get("status") or "").strip().lower()
-    return (
-        status in ("submitted", "archived", "published", "confirmed")
-        or bool(ps.get("readback_sha256"))
-        or ps.get("archived") is True
-        or ps.get("submitted") is True
-        or ps.get("published") is True
-    )
+    return bool(str(ps.get("readback_sha256") or "").strip())
 
 
 def _analyze_directional_progress(prev_snap: dict[str, Any] | None, cur_snap: dict[str, Any]) -> dict[str, Any]:
@@ -3422,15 +3411,14 @@ def _analyze_directional_progress(prev_snap: dict[str, Any] | None, cur_snap: di
     if int(cur_snap.get("pending_host_check_count") or 0) < int(prev_snap.get("pending_host_check_count") or 0):
         progressed.append("isolation:pending_host_check_cleared")
 
-    # 2) 真实业务问题获答并已被被测侧接收（未收首答 reply.json 仍在槽中时不推进）
+    # 2) 真实业务问题获答并已被 worker 消费（缺事件、入队或仅 reply.json 消失均不算已收）
     reply_received = not bool(cur_snap.get("pending_reply_exists")) and cur_snap.get("last_reply_status") != "refused"
     if reply_received:
         prev_hwe = prev_snap.get("human_wait_events")
         cur_hwe = cur_snap.get("human_wait_events")
         worker_confirmed = (
-            prev_hwe is None or cur_hwe is None
-            or int(cur_hwe) > int(prev_hwe)
-            or bool(prev_snap.get("pending_reply_exists"))
+            isinstance(prev_hwe, int) and isinstance(cur_hwe, int)
+            and cur_hwe > prev_hwe
         )
         if worker_confirmed:
             prev_q_keys = {
@@ -3511,11 +3499,6 @@ def _analyze_directional_progress(prev_snap: dict[str, Any] | None, cur_snap: di
         "progressed_objects": progressed,
         "coexisting_blockers": blockers,
     }
-
-
-def _has_verified_substantive_progress(prev_snap: dict[str, Any] | None, cur_snap: dict[str, Any]) -> bool:
-    """仅当同一责任对象发生有方向解阻/收件/闭合时返回 True；阻断增加、仅 target_closed 翻真、状态同义改写或阶段数变动绝不重置。"""
-    return bool(_analyze_directional_progress(prev_snap, cur_snap)["progressed"])
 
 
 def _authorized_work_remains(record: dict[str, Any], probe: dict[str, Any] | None) -> bool | None:
@@ -4435,29 +4418,6 @@ def _collect_non_observer_session_ids(
     return known
 
 
-def _resolve_outside_workspace_path(raw_path: str, suite: dict[str, Any], *, record: dict[str, Any] | None = None) -> Path | None:
-    import run_case as rc  # noqa: PLC0415
-    text = str(raw_path or "").strip()
-    if not text:
-        return None
-    raw_in = Path(text).expanduser()
-    raw_abs = Path(os.path.abspath(str(raw_in if raw_in.is_absolute() else (rc.HOST_ROOT / raw_in))))
-    resolved = raw_abs.resolve()
-    ws_roots = [rc.REPO_ROOT.resolve(), Path(os.path.abspath(str(rc.REPO_ROOT))), DEMO_ROOT.resolve()]
-    records = list((suite.get("case_states") or {}).values())
-    if isinstance(record, dict):
-        records.append(record)
-    for rec in records:
-        ws_txt = str((rec or {}).get("workspace") or "").strip()
-        if ws_txt:
-            ws_p = Path(ws_txt)
-            ws_roots.extend([ws_p.resolve(), Path(os.path.abspath(str(ws_p)))])
-    for ws_r in ws_roots:
-        if resolved.is_relative_to(ws_r) or raw_abs.is_relative_to(ws_r):
-            return None
-    return resolved
-
-
 def _verify_observer_handoff(
     suite: dict[str, Any],
     *,
@@ -4466,134 +4426,11 @@ def _verify_observer_handoff(
     case_id: str = "",
     record: dict[str, Any] | None = None,
 ) -> tuple[str, str | None, str]:
-    """核验独立观察者完整闭环证据：
-    禁止仅凭 (observer_session, brief_sha256) 或自报交接文件升级为 observer_neutral/known；
-    必须显式传案外 observer_proof，且同份凭证同时核过：
-    1) 宿主独立派发记录（host_dispatch）；
-    2) 观察者首屏实收记录（brief_receipt 匹配 brief_sha256）；
-    3) 逐轮判断交回记录（turn_judgments 匹配当案/当段/当前 run/当前 turn）。
-    任意缺失一律归因 ('host', None, 'unknown')。"""
-    clean_sid = str(observer_session or "").strip()
-    clean_proof_path = str(observer_proof or "").strip()
-    if not clean_sid or not clean_proof_path:
-        return "host", None, "unknown"
-
-    proof_file = _resolve_outside_workspace_path(clean_proof_path, suite, record=record)
-    if proof_file is None or not proof_file.is_file():
-        return "host", None, "unknown"
-    try:
-        proof = json.loads(proof_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return "host", None, "unknown"
-    if not isinstance(proof, dict):
-        return "host", None, "unknown"
-
-    proof_sid = str(proof.get("observer_session") or "").strip()
-    if not proof_sid or proof_sid != clean_sid:
-        return "host", None, "unknown"
-    if str(proof.get("suite_id") or "").strip() != str(suite.get("suite_id") or "").strip():
-        return "host", None, "unknown"
-    non_obs_ids = _collect_non_observer_session_ids(suite, record=record)
-    if proof_sid in non_obs_ids:
-        return "host", None, "unknown"
-
-    proof_cases = proof.get("cases")
-    case_states = suite.get("case_states") or {}
-    if not isinstance(proof_cases, dict) or not case_states:
-        return "host", None, "unknown"
-    target_cases = [case_id] if case_id else list(case_states.keys())
-    for cid in target_cases:
-        rec = record if (record is not None and cid == case_id) else case_states.get(cid)
-        if not isinstance(rec, dict):
-            return "host", None, "unknown"
-        entry = proof_cases.get(cid)
-        if not isinstance(entry, dict):
-            return "host", None, "unknown"
-        if str(entry.get("segment") or "").strip() != current_segment(rec):
-            return "host", None, "unknown"
-        rec_run = str(rec.get("run_id") or "").strip()
-        entry_run = str(entry.get("run_id") or "").strip()
-        if entry_run and rec_run and entry_run != rec_run:
-            return "host", None, "unknown"
-        if entry.get("cli_session_id") and str(entry.get("cli_session_id")).strip() == proof_sid:
-            return "host", None, "unknown"
-
-    proof_sha = str(proof.get("brief_sha256") or "").strip().lower()
-    if len(proof_sha) != 64 or any(c not in "0123456789abcdef" for c in proof_sha):
-        return "host", None, "unknown"
-    try:
-        rendered = _render_observer_brief(suite)
-    except SystemExit:
-        return "host", None, "unknown"
-    actual_sha = hashlib.sha256(rendered.encode("utf-8")).hexdigest()
-    if proof_sha != actual_sha:
-        return "host", None, "unknown"
-
-    # 1) 宿主独立派发凭证（不得为自报）
-    dispatch = proof.get("host_dispatch")
-    if not isinstance(dispatch, dict):
-        return "host", None, "unknown"
-    dispatch_id = str(dispatch.get("dispatch_id") or "").strip()
-    dispatched_at = str(dispatch.get("dispatched_at") or "").strip()
-    host_session = str(dispatch.get("host_session") or "").strip()
-    if not dispatch_id or not dispatched_at or not host_session or host_session == proof_sid:
-        return "host", None, "unknown"
-    if str(dispatch.get("observer_session") or "").strip() != proof_sid:
-        return "host", None, "unknown"
-    if str(dispatch.get("brief_sha256") or "").strip().lower() != actual_sha:
-        return "host", None, "unknown"
-
-    # 2) 首屏实收凭证
-    receipt = proof.get("brief_receipt")
-    if not isinstance(receipt, dict):
-        return "host", None, "unknown"
-    if not str(receipt.get("received_at") or "").strip():
-        return "host", None, "unknown"
-    if str(receipt.get("dispatch_id") or "").strip() != dispatch_id:
-        return "host", None, "unknown"
-    if str(receipt.get("observer_session") or "").strip() != proof_sid:
-        return "host", None, "unknown"
-    if str(receipt.get("brief_sha256") or "").strip().lower() != actual_sha:
-        return "host", None, "unknown"
-
-    # 3) 逐轮独立判断交回凭证
-    raw_turns = proof.get("turn_judgments")
-    if not isinstance(raw_turns, list) or not raw_turns:
-        return "host", None, "unknown"
-    for cid in target_cases:
-        rec = record if (record is not None and cid == case_id) else case_states.get(cid)
-        if not isinstance(rec, dict):
-            return "host", None, "unknown"
-        seg = current_segment(rec)
-        rec_run = str(rec.get("run_id") or "").strip()
-        awaiting = rec.get("last_awaiting") or {}
-        rec_turn = awaiting.get("turn")
-        matched_turn = False
-        for item in raw_turns:
-            if not isinstance(item, dict):
-                continue
-            if str(item.get("case_id") or "").strip() != cid:
-                continue
-            if str(item.get("segment") or "").strip() != seg:
-                continue
-            if str(item.get("dispatch_id") or "").strip() != dispatch_id:
-                continue
-            if str(item.get("observer_session") or "").strip() != proof_sid:
-                continue
-            if rec_run and str(item.get("run_id") or "").strip() != rec_run:
-                continue
-            if rec_turn is not None and str(item.get("turn") or "").strip() != str(rec_turn).strip():
-                continue
-            if not str(item.get("returned_at") or "").strip():
-                continue
-            if not str(item.get("judgment") or item.get("decision") or "").strip():
-                continue
-            matched_turn = True
-            break
-        if not matched_turn:
-            return "host", None, "unknown"
-
-    return "observer_neutral", proof_sid, "known"
+    """自动归因不凭同一可编辑 JSON（即使填齐 dispatch/receipt/judgment）签发 observer_neutral/known。
+    当前无独立宿主原件读取者，自动记录一律归因 ('host', None, 'unknown')，
+    所传声明会话与案外定位路径仅保留供维护评审人工对照宿主原派发与对方会话实收。"""
+    _ = (suite, observer_session, observer_proof, case_id, record)
+    return "host", None, "unknown"
 
 
 def summary(suite: dict[str, Any]) -> dict[str, Any]:

@@ -295,6 +295,9 @@ scenarios:
   layer: L2
   nodes:
   - test_multi_case_cli.py::S10ControlSurfacePromptSegmentStopAndSourceGuard::test_conclude_gate_single_case_stop_and_checkpoint_review_bundle
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_r1_r4_product_status_complete_early_end_guard_and_derive_case_action
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_strict_json_early_end_ref_rejects_yaml_aliases_and_bad_windows
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_worker_pop_conclude_rejects_drift_missing_digest_queued_reply_and_same_invocation_coding
 - id: S9-2
   stage: S9
   title: 停轮与原样送达
@@ -304,6 +307,9 @@ scenarios:
   nodes:
   - test_s07_observer_and_harness_chain.py::S07ProbeDedupAndStallTests::test_f5_observer_neutral_shares_bounded_stall_limit_and_progress_reset
   - test_s07_observer_and_harness_chain.py::S07ProbeDedupAndStallTests::test_r3_non_empty_stop_turn_prompts_reach_observer_without_keyword_filter
+  - test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_r2_r3_neutral_stall_wording_vs_progress_nl_classification_and_isolation
+  - test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_s01_dual_end_at_invariant_prefix_and_car_t6_t7_t8
+  - test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_s01_stall_dedup_first_non_reset_and_coexisting_blocker
 - id: S10-1
   stage: S10
   title: update 轮
@@ -314,6 +320,7 @@ scenarios:
   - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_material_replacement_superseded_hint_and_multi_cu_stale_feedback
   - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_r4_real_fetch_review_out_dir_h_self_as_b_rejection_unproven_b_and_not_carried
   - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_same_ticket_update_materials_documents_and_no_change_reuse
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_unauthorized_resume_update_zero_delivery
 - id: S11-1
   stage: S11
   title: 归档写入与读回
@@ -378,6 +385,8 @@ scenarios:
   nodes:
   - test_run_measurement.py::GateConclusionsAreCountedByKind::test_gate_conclusions_are_counted_by_kind_and_unknown_when_truncated
   - test_run_measurement.py::S07DelegationAndObservationTests::test_s16_progress_query_with_paths_and_damaged_or_manifest_only_parent_unknown
+  - test_run_measurement.py::S01MeasurementAndAttributionTests::test_delegations_separate_layers_control_messages_truncation_and_current_recorded_report
+  - test_run_measurement.py::S01MeasurementAndAttributionTests::test_s01_non_additive_overlaps_relative_image_ref_write_only_and_second_revision_dispatch
 - id: S13-2
   stage: S13
   title: 隔离与越界归因
@@ -388,6 +397,9 @@ scenarios:
   - test_run_measurement.py::S11ReadImageAndSubagentIsolation::test_segment_attribution_and_legacy_sibling_listing_regression
   - test_run_measurement.py::S11ReadImageAndSubagentIsolation::test_subagent_read_image_isolation_is_attributed_separately
   - test_run_measurement.py::S13NativeBlockerAndWaitOverlapAttribution::test_native_blockers_compound_attribution_and_truncated_partial_evidence
+  - test_run_measurement.py::S01MeasurementAndAttributionTests::test_child_variable_shell_listing_and_non_guessing_variable_names
+  - test_run_measurement.py::S01MeasurementAndAttributionTests::test_r5_directory_header_distinguishes_static_file_read_from_dynamic_listing_and_ambiguous_output
+  - test_run_measurement.py::S01MeasurementAndAttributionTests::test_startup_gap_aware_cross_day_and_legacy_naive_provenance
 - id: S13-3
   stage: S13
   title: 预算报告与签认
@@ -422,6 +434,8 @@ scenarios:
   layer: L1
   nodes:
   - test_s07_observer_and_harness_chain.py::S07ObserverBriefTests::test_observer_brief_two_case_limit_readonly_and_initial_boundary
+  - test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_neutral_reply_requires_explicit_observer_session_or_brief_context
+  - test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_observer_brief_contains_s01_fixed_sentences_and_strips_menu_preanswers
 - id: X2-1
   stage: X2
   title: 越界链接与首读门
@@ -447,6 +461,7 @@ scenarios:
   layer: L2
   nodes:
   - test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s38_host_isolation_flows_through_measure_checkpoint_promote_and_retry
+  - test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s01_parent_clear_pending_does_not_mask_child_contamination_through_measure_poll_cp_finalize
 - id: X3-1
   stage: X3
   title: 知识按登记送达

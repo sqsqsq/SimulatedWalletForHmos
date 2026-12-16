@@ -882,6 +882,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 (run_car / "resume.json").unlink(missing_ok=True)
                 (run_car / "events.jsonl").write_text(
                     json.dumps({"type": "turn_start", "turn": 2}) + "\n"
+                    + json.dumps({"type": "phase_verdict", "phase": "plan", "verdict": "PASS"}) + "\n"
                     + json.dumps({"type": "turn_end", "turn": 2}) + "\n",
                     encoding="utf-8",
                 )
@@ -1529,15 +1530,38 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertIn("last_conclude_rejected", rc.read_state(out_dir))
                 (out_dir / rc.REPLY_FILE).unlink(missing_ok=True)
 
-                # 6) 缺编码前时序事件（即使没有 coding 目录）-> 拒绝
-                (out_dir / "events.jsonl").unlink()
+                # 6) 缺编码前时序事件（即使没有 coding 目录且 events.jsonl 仍有普通 turn_end / text）-> 拒绝
+                (out_dir / "events.jsonl").write_text(
+                    json.dumps({"type": "turn_end", "turn": 2}) + "\n" + json.dumps({"type": "text", "text": "done"}) + "\n",
+                    encoding="utf-8",
+                )
                 gr_ev = ws / "doc/features/ISSUE-206/change-units/cu-1/goal-runs/gr-1/events.jsonl"
                 kept_gr = gr_ev.read_text(encoding="utf-8")
                 gr_ev.unlink()
                 (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps(base_payload), encoding="utf-8")
                 self.assertIsNone(rc.pop_conclude_request(
                     out_dir, state=dict(state), facts=closure, current_segment="initial", current_turn=2,
-                ))
+                ), "仅有普通 turn_end/text 而无真实行动时序事件不得签编码未启动")
+
+                # 6b) 配置 end_at 早于授权 auth_end_at（如配置 story:local、授权 phase:plan）即使 allow_beyond=True 也拒绝
+                early_closure = {**closure, "end_at": {"kind": "story", "delivery": "local"}}
+                early_rev_state = {**state, "closure": early_closure}
+                (rev_dir / "state.json").write_text(json.dumps(early_rev_state), encoding="utf-8")
+                auth_beyond = root / "auth-beyond.json"
+                auth_beyond.write_text(json.dumps({
+                    "stop_kind": "observation_stop", "suite_id": "s-wp", "case_id": "car-key-sharing",
+                    "segment": "initial", "message": "至少到 Plan 再停", "timestamp": "2026-12-15T10:30:00Z",
+                    "source": "user_chat_export", "end_at": {"kind": "phase", "phase": "plan"}, "allow_beyond": True,
+                }), encoding="utf-8")
+                early_payload = {
+                    **base_payload,
+                    "early_end_ref": {"path": str(auth_beyond), "sha256": hashlib.sha256(auth_beyond.read_bytes()).hexdigest()},
+                }
+                (out_dir / rc.CONCLUDE_FILE).write_text(json.dumps(early_payload), encoding="utf-8")
+                self.assertIsNone(rc.pop_conclude_request(
+                    out_dir, state=dict(early_rev_state), facts=early_closure, current_segment="initial", current_turn=2,
+                ), "配置早于授权目标时，即使 allow_beyond=True 也必须拒绝 observation_stop")
+                (rev_dir / "state.json").write_text(json.dumps({**state}), encoding="utf-8")
 
                 # 7) 同一次原生调用已启动 coding（即使无 coding 目录）-> 拒绝
                 gr_ev.write_text(kept_gr + json.dumps({"type": "harness_start", "phase": "coding", "invoke_id": "coding-1"}) + "\n", encoding="utf-8")
@@ -1553,6 +1577,38 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     out_dir, state=dict(state), facts=closure, current_segment="initial", current_turn=2,
                 )
                 self.assertIsNotNone(popped)
+
+                # 9) 无 Story 独立 Feature 具备 standalone_scope 时，observe 按独立范围核算覆盖，不在 units 为空时报缺 CU
+                import end_target  # noqa: PLC0415
+                with mock.patch.object(end_target, "blueprint_of", return_value="bp-standalone"), \
+                        mock.patch.object(end_target, "observe_native", return_value={
+                            "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
+                            "units": [],
+                            "work_remaining": False,
+                            "work_remaining_reasons": [],
+                            "standalone_scope": {
+                                "feature_id": "FEAT-STANDALONE",
+                                "status": "frozen",
+                                "source": "standalone",
+                                "completion_target": "request",
+                                "phase_chain": ["plan"],
+                                "requested_results": [],
+                                "phases": {
+                                    "plan": {
+                                        "kind": "executed",
+                                        "completion": {"summary": True, "closure": True, "verdict": "PASS"},
+                                        "freshness": {"verdict": "fresh"},
+                                    },
+                                },
+                            },
+                        }):
+                    obs_st = end_target.observe(
+                        ws, "doc/features", "FEAT-STANDALONE", {"kind": "phase", "phase": "plan"},
+                        case=None, story_build="cli.mjs", start_phase="plan",
+                    )
+                self.assertTrue(obs_st["reached"], obs_st)
+                self.assertEqual([], obs_st["missing"])
+                self.assertFalse(obs_st["product_work_remaining"]["has_remaining"])
 
     def test_s01_unauthorized_resume_update_zero_delivery(self) -> None:
         """S01：未授权或前置回执未满足时 resume-update 零投递且不写 update.json / resumed_update。"""
