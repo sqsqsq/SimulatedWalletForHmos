@@ -92,7 +92,15 @@ export function decide(projectRoot, feature, input, { featureDir: explicitDir = 
   const record = { id, basis, ...(pq.stage ? { stage: pq.stage } : {}), question: pq.question ?? id, options: allowed.map(o => o.key ?? o), choice, reply, received_at: nowIso() };
   st.answers.push(record);
   const optObj = options.find(o => o.key === choice);
-  if (id.startsWith('materials')) st.gate = optObj?.request ? { id, basis, decision: choice, pending_supplement: true } : { id, basis, decision: choice };
+  if (id.startsWith('materials')) {
+    const matDoc = readJsonStrict(path.join(featureDir, 'AR', 'story-src', 'materials.json'), 'materials.json');
+    const confirmedItems = Array.isArray(matDoc?.items)
+      ? matDoc.items.filter(i => i?.kind !== 'answer').map(i => ({ id: i.id, class: i.class, version: i.version, sha256: i.sha256 }))
+      : [];
+    st.gate = optObj?.request
+      ? { id, basis, decision: choice, pending_supplement: true }
+      : { id, basis, decision: choice, confirmed_items: confirmedItems };
+  }
   if (pq.stage === 'update' || id.startsWith('update-materials')) {
     st.update = {
       ...(st.update ?? {}),
@@ -586,10 +594,11 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
       if (!trimmedReason) {
         throw new GateError('显式替代待收轮次失败：必须传入 --reason <撤回/失效原因>');
       }
+      const pendingInsp = inspectQuestioningRound(projectRoot, active, { requireReceived: false });
       const prevAbs = active.previous_merged_path ? path.join(projectRoot, ...active.previous_merged_path.split('/')) : null;
       const prevBoundOk = !active.previous_merged_path || (Boolean(prevAbs && fs.existsSync(prevAbs)) && fileDigest(prevAbs) === active.previous_merged_sha256);
       const pendingRepAbs = active.report ? path.join(projectRoot, ...active.report.split('/')) : null;
-      if (prevBoundOk && pendingRepAbs && fs.existsSync(pendingRepAbs)) {
+      if (pendingInsp.ok && prevBoundOk && pendingRepAbs && fs.existsSync(pendingRepAbs)) {
         let receivable = false;
         try {
           const parsedRep = bq.parseIndependentQuestioningOutput(fs.readFileSync(pendingRepAbs, 'utf-8'));
@@ -614,7 +623,8 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
         ok: true,
         reused: true,
         reused_pending: true,
-        pending_action: 'receive',
+        pending_action: pendingInsp.ok ? 'receive' : 'recover_or_replace',
+        integrity_ok: pendingInsp.ok,
         round_id: active.round_id,
         task: active.task,
         reply: active.report,
@@ -627,8 +637,12 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
         provider: prov,
         selected_scopes: active.selected_scopes,
         contentKey: active.contentKey,
-        message: '当前存在未收件蓝图质询任务：确认已派不再重派，确认未派才按原任务派一次；完成后用原任务接收回执。',
-        receive_command: questioningReceiveCommand(cli, blueprintId, active, prov),
+        message: pendingInsp.ok
+          ? '当前存在未收件蓝图质询任务：确认已派不再重派，确认未派才按原任务派一次；完成后用原任务接收回执。'
+          : `当前待收质询轮次原件已损坏（${pendingInsp.problems.join('；')}）：先恢复原字节后再接收，或确已终止且无法恢复时使用 --prepare --new 显式替代。`,
+        ...(pendingInsp.ok ? { receive_command: questioningReceiveCommand(cli, blueprintId, active, prov) } : {
+          replace_command: `${cli} review --feature ${blueprintId} --target blueprint --prepare --new --task ${active.task} --completion '<HOST_COMPLETION_JSON>' --reason '<撤回/损坏说明>'`,
+        }),
         ...(pendingInsp.ok ? {} : { warnings: [`待收轮次原件提醒：${pendingInsp.problems.join('；')}`] }),
         ...(active.previous_round_id !== undefined ? { previous_round_id: active.previous_round_id } : {}),
         ...(active.previous_merged_path ? { previous_merged_path: active.previous_merged_path, previous_merged_sha256: active.previous_merged_sha256 } : {}),

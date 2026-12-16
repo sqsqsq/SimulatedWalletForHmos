@@ -9,7 +9,7 @@ import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-applicati
 import { knowledgeRegistrations } from '../../../../hooks/shared/knowledge.mjs';
 import { extensionRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import {
-  atomicWriteJson, canonicalJson, isSystemRequirement, loadStateForFeature, materialGateState,
+  atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, isSystemRequirement, loadStateForFeature, materialGateState,
   readJson, readText, resolveProjectPaths, sha256Hex, SHELL, shellArg,
 } from './next-driver.mjs';
 import { imagesIn } from './figures.mjs';
@@ -238,10 +238,11 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
   for (const k of Object.keys(classify)) if (!keyMap.has(k)) problems.push(`inbox/.classify.json 中的「${k}」不存在`);
   for (const [key, full] of keyMap) {
     const r = receipts[key], cls = r?.role ?? classify[key];
-    if (cls === 'MEETING') continue;
-    const sid = r ? `system:${r.role}:${r.ticket}` : `local:${key}`, prev = manifest.items.find(it => it.id === sid);
-    if (prev && prev.class !== cls) problems.push(`「${key}」已作为 ${prev.class} 导入（${sid}），不可直接改归为 ${cls}`);
-    if (MD_EXTS.has(path.extname(full).toLowerCase())) problems.push(...missingMdImageProblems(key, full, keyMap, manifest.items));
+    const prev = manifest.items.find(it => (r
+      ? it.id === `system:${r.role}:${r.ticket}`
+      : (it.source?.inbox_path === key || it.id === `local:${key}` || it.id === `meeting:${key}`)));
+    if (prev && prev.class !== cls) problems.push(`「${key}」已作为 ${prev.class} 导入（${prev.id}），不可直接改归为 ${cls}`);
+    if (cls !== 'MEETING' && MD_EXTS.has(path.extname(full).toLowerCase())) problems.push(...missingMdImageProblems(key, full, keyMap, manifest.items));
   }
   if (problems.length) throw new MaterialError(problems.join('\n'));
 
@@ -352,7 +353,9 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
   const digestRows = manifest.items.filter(it => it.kind !== 'answer').map(it => (it.kind === 'meeting' ? [it.id, it.source?.sha256] : [it.id, it.source?.sha256, it.reading?.sha256 ?? null, (it.assets ?? []).map(a => a.sha256).sort()])).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   manifest.digest = `sha256:${sha256Hex(canonicalJson(digestRows)).slice(0, 16)}`;
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'materials.json'), manifest);
-  return { ok: true, feature, digest: manifest.digest, imported, reused, meetings, drafts, held, direct };
+  const materialBasis = computeMaterialBasisFromDoc(manifest);
+  const inventoryPath = `${posix(path.relative(path.resolve(projectRoot), featureDir))}/AR/story-src/.material-gaps.json`;
+  return { ok: true, feature, digest: manifest.digest, material_basis: materialBasis, inventory_path: inventoryPath, imported, reused, meetings, drafts, held, direct };
 }
 
 export function previewSource(filePath) {

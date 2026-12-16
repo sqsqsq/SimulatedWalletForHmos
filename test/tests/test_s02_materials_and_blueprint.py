@@ -136,6 +136,10 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(body, encoding="utf-8")
 
+    def _record_inventory(self, feat: Path, basis: str, *, missing: list[str] | None = None, why: str = "", extra: dict | None = None) -> None:
+        doc = {"basis": basis, "missing": list(missing or []), "why": why, **(extra or {})}
+        (feat / "AR" / "story-src" / ".material-gaps.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
+
     def _confirm_local(self, fid: str, files: dict[str, tuple[str, str]]) -> dict:
         feat = self.root / "doc" / "features" / fid
         inbox = feat / "inbox"
@@ -149,6 +153,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
         c_imp, imp = _run_cli(self.root, "import", "--feature", fid)
         self.assertEqual((0, True), (c_imp, imp.get("ok")), imp)
+        self._record_inventory(feat, imp["material_basis"])
         c_q, nxt = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, "human_question"), (c_q, nxt.get("kind")), nxt)
         ans = feat / "AR" / "story-src" / "ans.json"
@@ -223,6 +228,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         c_ret, ret = _run_cli(self.root, "import", "--feature", fid, "--retire", "b/note.md")
         self.assertEqual((0, True), (c_ret, ret["ok"]), ret)
 
+        c_inv0, inv0 = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S2", "inventory"), (c_inv0, inv0.get("stage"), inv0.get("next")), inv0)
+        self._record_inventory(feat, inv0["basis"])
         c3, nxt = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, "wait", "human_question"), (c3, nxt.get("outcome"), nxt.get("kind")), nxt)
         s1_code, s1 = _run_cli(self.root, "status", "--feature", fid)
@@ -233,9 +241,12 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[0])
         self.assertEqual((0, True), _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[::1][:1] + (_run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[1].get("idempotent"),))
 
-        # Per 07-材料入口与异常保护核查: once initial confirmation is done, ordinary init re-import does NOT reopen S2 material gate
+        # R3 Rev15: 替换已确认原件先进入 S2 inventory 报出 changed_sources；主会话核实仅属同义补充并写盘点后保留原确认直达 import --scope
         (inbox / "a" / "note.md").write_text("来自 A 组 v3 补充。\n", encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_imp_inv = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "inventory"), (after_imp_inv["stage"], after_imp_inv["next"]), after_imp_inv)
+        self._record_inventory(feat, after_imp_inv["basis"], extra={"same_business_commitment": True, "confirmed_basis": s1["basis"]})
         _, after_imp = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("S2", "import --scope"), (after_imp["stage"], after_imp["next"]), after_imp)
 
@@ -286,13 +297,16 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             "- 未决项：第三方结算对账周期待运营负责人书面确认。\n",
             encoding="utf-8",
         )
+        _, inv1 = _run_cli(self.root, "next", "--feature", fid)
+        self._record_inventory(feat, inv1["basis"])
         _, q1 = _run_cli(self.root, "next", "--feature", fid)
         # First reply requests supplement, then second reply confirms after updated material
         a1 = feat / "AR" / "story-src" / "a1.json"
         a1.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "supplied", "reply": "先补充 A 组限额修订版。"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(a1))[0])
         (inbox / "team-a" / "spec.md").write_text("# A组限额规约 v2\n\n单笔限额 8000。\n", encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, imp_v2 = _run_cli(self.root, "import", "--feature", fid)
+        self._record_inventory(feat, imp_v2["material_basis"])
         _, q2 = _run_cli(self.root, "next", "--feature", fid)
         a2 = feat / "AR" / "story-src" / "a2.json"
         a2.write_text(json.dumps({"id": q2["question"], "basis": q2["basis"], "choice": "confirm_scope", "reply": "按 v2 确认全部来源，冻结范围。"}), encoding="utf-8")
@@ -540,6 +554,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         (lfeat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", loc)[0])
         _, l_imp = _run_cli(self.root, "import", "--feature", loc)
+        self._record_inventory(lfeat, l_imp["material_basis"])
         _, l_q1 = _run_cli(self.root, "next", "--feature", loc)
         # Unissued question ID rejected
         bad_q = lfeat / "AR" / "story-src" / "bad-q.json"
@@ -561,7 +576,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         # Add new material while waiting -> next issues materials-2 with new basis; replay + advance out of S2 -> S3
         (lfeat / "inbox" / "RR" / "extra.md").write_text("# 补充\n\n新增约束。\n", encoding="utf-8")
         (lfeat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR","RR/extra.md":"RR"}', encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", loc)[0])
+        _, l_imp2 = _run_cli(self.root, "import", "--feature", loc)
+        self._record_inventory(lfeat, l_imp2["material_basis"])
         _, l_q2 = _run_cli(self.root, "next", "--feature", loc)
         self.assertEqual("materials-2", l_q2["question"])
         self.assertNotEqual(l_q1["basis"], l_q2["basis"])
@@ -637,6 +653,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("外部建设对本端的约束", meeting_md)
 
         # System gate confirmation requires --scope -> then S3
+        _, s_inv = _run_cli(self.root, "next", "--feature", sys_id)
+        self._record_inventory(sfeat, s_inv["basis"])
         _, s_q1 = _run_cli(self.root, "next", "--feature", sys_id)
         for fld in ('"id"', '"basis"', '"choice"', '"reply"'):
             self.assertIn(fld, s_q1["card"], s_q1["card"])
@@ -1330,7 +1348,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         (inbox / "spec.md").write_text("# 接口说明\n\nopEmptyFlow 对外写，本端缓存本地记录。\n", encoding="utf-8")
         (inbox / ".classify.json").write_text('{"prd.md":"RR","spec.md":"SR"}', encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, imp_g = _run_cli(self.root, "import", "--feature", fid)
+        self._record_inventory(feat, imp_g["material_basis"])
         _, q = _run_cli(self.root, "next", "--feature", fid)
         ans = feat / "AR" / "story-src" / "ans.json"
         ans.write_text(json.dumps({"id": q["question"], "basis": q["basis"], "choice": "confirm_scope", "reply": "确认"}), encoding="utf-8")
@@ -1504,6 +1523,17 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         trace_asset = trace_it["assets"][0]["path"]
         unadopted_asset = unadopted_it["assets"][0]["path"]
 
+        # R3 Rev15: 未写 .material-gaps.json 时 next 必须返回 S2 inventory（含本轮 basis 与盘点路径，零签发确认题）
+        c_inv, inv_card = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S2", "action", "inventory"), (c_inv, inv_card.get("stage"), inv_card.get("outcome"), inv_card.get("next")), inv_card)
+        self.assertTrue(inv_card.get("basis"), inv_card)
+        self.assertIn(".material-gaps.json", inv_card.get("card", ""))
+        self.assertIn(inv_card["basis"], inv_card.get("card", ""))
+        self.assertIsNone(json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8")).get("pending_question"))
+        # 写入匹配本轮 basis 的盘点记录后，next 才签发真实材料确认题
+        (feat / "AR" / "story-src" / ".material-gaps.json").write_text(
+            json.dumps({"basis": inv_card["basis"], "missing": [], "why": ""}, ensure_ascii=False), encoding="utf-8"
+        )
         _, q1 = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("S2", "wait"), (q1.get("stage"), q1.get("outcome")), q1)
         self.assertTrue(q1.get("card"), q1)
@@ -1516,6 +1546,45 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         ans = feat / "AR" / "story-src" / "ans.json"
         ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
+
+        # R3 Rev15: 确认后新增未用库存图不打回 S2；而修改已确认 PRD 业务承诺必须重入 S2 inventory/decide（不得直接进 S3）
+        (inbox / "extra-unused-inv.png").write_bytes(PNG_1X1 + b"unused")
+        (inbox / ".classify.json").write_text(
+            '{"RR/prd.md":"RR","ux-trace.png":"UX","ux-unadopted.png":"UX","extra-unused-inv.png":"UX"}', encoding="utf-8"
+        )
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_unused = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual("S3", after_unused.get("stage"), f"仅新增未用库存图应保留原确认：{after_unused}")
+        (inbox / "RR" / "prd.md").write_text("# 需求\n\n出货前显示取消按钮并撤回订单。\n", encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_prd_chg = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "inventory"), (after_prd_chg.get("stage"), after_prd_chg.get("next")),
+                         f"已确认 PRD 业务承诺变更后不得直接进 S3：{after_prd_chg}")
+        self.assertTrue(any(c.get("id") == "local:RR/prd.md" for c in (after_prd_chg.get("changed_sources") or [])), after_prd_chg)
+        (feat / "AR" / "story-src" / ".material-gaps.json").write_text(
+            json.dumps({"basis": after_prd_chg["basis"], "missing": [], "why": ""}, ensure_ascii=False), encoding="utf-8"
+        )
+        _, q1b = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "wait"), (q1b.get("stage"), q1b.get("outcome")), q1b)
+        ans.write_text(json.dumps({"id": q1b["question"], "basis": q1b["basis"], "choice": "confirm_scope", "reply": "确认变更后 PRD"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
+
+        # R3 Rev15: 同路径普通 .docx 与 MEETING 互换归类走同一预检阻断
+        _make_docx(inbox / "reclass-check.docx", ["会议或普通文档"])
+        (inbox / ".classify.json").write_text(
+            '{"RR/prd.md":"RR","ux-trace.png":"UX","ux-unadopted.png":"UX","extra-unused-inv.png":"UX","reclass-check.docx":"RR"}', encoding="utf-8"
+        )
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        (inbox / ".classify.json").write_text(
+            '{"RR/prd.md":"RR","ux-trace.png":"UX","ux-unadopted.png":"UX","extra-unused-inv.png":"UX","reclass-check.docx":"MEETING"}', encoding="utf-8"
+        )
+        c_recls, recls_out = _run_cli(self.root, "import", "--feature", fid)
+        self.assertEqual(1, c_recls, f"同路径 RR->MEETING 改类必须被统一预检阻断：{recls_out}")
+        self.assertIn("不可直接改归为 MEETING", str(recls_out))
+        (inbox / ".classify.json").write_text(
+            '{"RR/prd.md":"RR","ux-trace.png":"UX","ux-unadopted.png":"UX","extra-unused-inv.png":"UX","reclass-check.docx":"RR"}', encoding="utf-8"
+        )
+        mat_doc = json.loads(mat_path.read_text(encoding="utf-8"))
 
         canonical = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
         bp = yaml.safe_load(canonical.read_text(encoding="utf-8"))
@@ -1694,14 +1763,41 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertTrue(any("设计采用图" in ln and trace_asset in ln for ln in t_du.splitlines()), t_du)
         self.assertTrue(any("冲突核源" in ln and trace_asset in ln for ln in t_du.splitlines()), t_du)
 
-        # 准入后写前即分流：已采用原件缺盘时，先 next 后直接 project 均阻断并报具体缺因/责任，工作区零新建/改写
+        # 准入前补验 R3 Rev15：完整报告存在但 task.md 损坏时，receive 拒收且 --prepare --new 显式替代可通（不双拒死锁）；恢复原字节则正常 receive
         rep_du = self.root / du_res["reply"]
         rep_du.write_text(self._build_reply(bp_dual, du_res["selected_scopes"], blocker_first=False), encoding="utf-8")
+        task_du_abs = self.root / du_res["task"]
+        orig_task_du = task_du_abs.read_bytes()
+        try:
+            task_du_abs.write_bytes(orig_task_du + b"\n<!-- corrupted -->\n")
+            c_rec_bad, rec_bad = _run_cli(
+                self.root, "review", "--feature", fid, "--receive", "--task", du_res["task"],
+                "--completion", json.dumps({"invocation": "inv-s02-du-corrupt", "state": "completed"}),
+                "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep_du), "blocker_count": 0}),
+                "--provider", "off-strict-5",
+            )
+            self.assertEqual(1, c_rec_bad, f"task.md 损坏时 receive 必须拒收：{rec_bad}")
+            c_re_cor, re_cor = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(dual_cand), "--provider", "off-strict-5")
+            self.assertEqual((0, "recover_or_replace", False), (c_re_cor, re_cor.get("pending_action"), re_cor.get("integrity_ok")), re_cor)
+            self.assertIsNone(re_cor.get("receive_command"), "task.md 损坏时不得继续下发必败的 receive 命令")
+            # 显式替代损坏任务（保留原任务与报告）必须成功，不再与 receive 双拒
+            c_wd_cor, wd_cor = _run_cli(
+                self.root, "review", "--feature", fid, "--prepare", "--new", "--task", du_res["task"],
+                "--completion", json.dumps({"invocation": "inv-s02-du-wd-corrupt", "state": "failed"}),
+                "--reason", "原任务文件盘面损坏无法收件", "--candidate", str(dual_cand), "--provider", "off-strict-5b",
+            )
+            self.assertEqual(0, c_wd_cor, f"task.md 损坏时显式替代必须成功打通：{wd_cor}")
+            du_res = wd_cor
+            rep_du = self.root / du_res["reply"]
+            rep_du.write_text(self._build_reply(bp_dual, du_res["selected_scopes"], blocker_first=False), encoding="utf-8")
+        finally:
+            if task_du_abs.exists():
+                task_du_abs.write_bytes(orig_task_du)
         self.assertEqual(0, _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", du_res["task"],
             "--completion", json.dumps({"invocation": "inv-s02-du-ok", "state": "completed"}),
             "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep_du), "blocker_count": 0}),
-            "--provider", "off-strict-5",
+            "--provider", "off-strict-5b",
         )[0])
         self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", du_res["candidate"])[0])
         adopted_abs = feat / trace_asset

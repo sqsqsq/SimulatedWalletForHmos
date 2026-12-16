@@ -123,15 +123,58 @@ export function computeMaterialBasisFromDoc(mat) {
 export function materialGateState(paths, state, matData = undefined) {
   const mat = matData !== undefined ? matData : readJsonSafe(paths.materialsPath).data;
   const items = Array.isArray(mat?.items) ? mat.items : [];
+  const activeItems = items.filter(i => i?.kind !== 'answer');
   const hasMat = Boolean(mat && mat.schema === 1 && items.length);
   const basis = computeMaterialBasisFromDoc(mat);
   const hasSystem = paths.source === 'system' || items.some(i => i.kind === 'system' || (i.adopted?.components ?? []).some(c => String(c).startsWith('system:')));
   const gate = state?.gate, answers = Array.isArray(state?.answers) ? state.answers : [];
   const sameBasis = Boolean(gate?.basis && (basis === null || gate.basis === basis));
-  const confirmed = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement
+  const invRead = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
+  const invData = invRead.exists && !invRead.error && invRead.data && typeof invRead.data === 'object' && !Array.isArray(invRead.data) ? invRead.data : null;
+  const invState = !invRead.exists ? 'missing'
+    : invRead.error ? 'corrupt'
+      : (!invData || !Array.isArray(invData.missing)) ? 'invalid'
+        : (basis && invData.basis !== basis) ? 'stale' : 'current';
+  const invOk = invState === 'current';
+  const hasValidAnswer = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement
     && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
+  const changedSources = [];
+  const inventoryAdditions = [];
+  let confirmed = false;
+  if (hasValidAnswer) {
+    if (sameBasis) {
+      confirmed = true;
+    } else if (Array.isArray(gate.confirmed_items)) {
+      const curById = new Map(activeItems.map(i => [i.id, i]));
+      const confById = new Map(gate.confirmed_items.map(i => [i.id, i]));
+      for (const prev of gate.confirmed_items) {
+        const cur = curById.get(prev.id);
+        if (!cur) changedSources.push({ id: prev.id, change: 'removed', previous_version: prev.version });
+        else if (cur.version !== prev.version || cur.sha256 !== prev.sha256) {
+          changedSources.push({ id: prev.id, change: 'replaced', previous_version: prev.version, current_version: cur.version });
+        }
+      }
+      for (const cur of activeItems) {
+        if (!confById.has(cur.id)) inventoryAdditions.push({ id: cur.id, class: cur.class, version: cur.version });
+      }
+      if (!changedSources.length) {
+        // 仅新增未用库存且未改变已确认原件，保留原确认（不强行重问）
+        confirmed = true;
+      } else if (invOk && invData.same_business_commitment === true && invData.confirmed_basis === gate.basis) {
+        // 主会话已按本轮盘点确认替换仅属同义补充、未改变业务承诺
+        confirmed = true;
+      }
+    } else {
+      // 兼容旧状态无 confirmed_items：仅已正式登记 Story 时保原确认，其余按依据变化重核
+      confirmed = Boolean(state?.story?.registered_at);
+    }
+  }
   const pendingSupplement = Boolean(!confirmed && sameBasis && gate?.pending_supplement);
-  return { mat, hasMat, basis, hasSystem, pendingSupplement, confirmed };
+  return {
+    mat, hasMat, basis, hasSystem, pendingSupplement, confirmed,
+    invOk, invState, invError: invRead.error ?? null, invData,
+    changedSources, inventoryAdditions,
+  };
 }
 
 export function reviewAnswersSubset(state) {
@@ -718,7 +761,24 @@ function deriveStageState(paths, state, opts = {}) {
   if (gs.pendingSupplement) {
     return { stage: 'S2', outcome: 'wait', next: 'import', evidence, reason: '等待补充材料放入 inbox/ 并执行 import（材料变化后将重新提问确认）' };
   }
-  if (!gs.confirmed) return { stage: 'S2', outcome: 'action', next: 'decide', evidence };
+  if (!gs.confirmed) {
+    const invRel = `${paths.featureRel}/AR/story-src/.material-gaps.json`;
+    if (!gs.invOk) {
+      return {
+        stage: 'S2', outcome: 'action', next: 'inventory',
+        basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
+        ...(gs.invError ? { inventory_error: gs.invError } : {}),
+        ...(gs.changedSources?.length ? { changed_sources: gs.changedSources } : {}),
+        evidence,
+      };
+    }
+    return {
+      stage: 'S2', outcome: 'action', next: 'decide',
+      basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
+      ...(gs.changedSources?.length ? { changed_sources: gs.changedSources } : {}),
+      evidence,
+    };
+  }
   if (gs.hasSystem && !fs.existsSync(paths.materializationPath)) return { stage: 'S2', outcome: 'action', next: 'import --scope', evidence };
   const bpSha = fs.existsSync(paths.blueprintPath) ? `sha256:${sha256Hex(fs.readFileSync(paths.blueprintPath))}` : null;
   const projSha = fs.existsSync(paths.reviewProjectionPath) ? sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) : null;
@@ -954,6 +1014,9 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.questioning_blocked ? { questioning_blocked: true } : {}),
     ...(d.q_merged ? { q_merged: d.q_merged } : {}),
     ...(d.rebuild_command ? { rebuild_command: d.rebuild_command } : {}),
+    ...(d.basis && !d.question ? { basis: d.basis } : {}),
+    ...(d.inventory_state ? { inventory_state: d.inventory_state, inventory_path: d.inventory_path } : {}),
+    ...(d.changed_sources?.length ? { changed_sources: d.changed_sources } : {}),
     ...(d.current_cu ? { current_cu: d.current_cu } : {}),
     ...(d.current_phase ? { current_phase: d.current_phase } : {}),
     ...(d.scope_owner ? { scope_owner: d.scope_owner } : {}),
@@ -1021,6 +1084,27 @@ function buildTaskCard(paths, s, bpCache = null) {
       [`按用户真实答复将四字段 JSON（\`{"id":"${s.question}","basis":"${s.basis}","choice":"overwrite|abort","reply":"<用户逐字原话>"}\`）写入 input JSON 运行 decide；选 overwrite 后再跑 \`${nextFollow}\`。`],
       '禁止模型代答或未经确认覆盖远端已有方案/评审稿。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
+  }
+  if (s.stage === 'S2' && s.next === 'inventory') {
+    const invRel = s.inventory_path || `${paths.featureRel}/AR/story-src/.material-gaps.json`;
+    const changedDesc = (s.changed_sources ?? []).map(c => `${c.id}（${c.change === 'removed' ? `已移除原 v${c.previous_version}` : `v${c.previous_version}→v${c.current_version}`}）`).join('、');
+    const stateDesc = s.inventory_state === 'missing' ? '尚未写出盘点记录'
+      : s.inventory_state === 'stale' ? '盘点记录 basis 已过期'
+        : s.inventory_state === 'corrupt' ? `盘点记录 JSON 损坏（${s.inventory_error || '解析失败'}）`
+          : '盘点记录缺少合法 missing 数组';
+    return renderCard(
+      `S2，先核对 ${id} 本轮已导入材料并写出盘点结果（${stateDesc}；未盘点前不签发确认题）。`,
+      [
+        `${paths.materialsRel} 与对应阅读稿（当前 basis=${s.basis}）`,
+        ...(changedDesc ? [`已确认原件发生变更：${changedDesc}（请核受影响业务承诺）`] : []),
+        `有会议原件先读 ${paths.extensionDir}/devops/base/skills/story/phases/meeting-read.md；材料规程见 ${paths.extensionDir}/devops/base/skills/story/rules/inbox_import.md`,
+      ],
+      [
+        `将本轮盘点 JSON 写入 \`${invRel}\`：\`{"basis":"${s.basis}","missing":[],"why":""}\`（有缺口则填 missing 列表与 why；如已确认原件仅属同义补充且未改业务承诺，可标 \`"same_business_commitment":true,"confirmed_basis":"<原确认basis>"\`）。`,
+      ],
+      '盘点无缺后由 next 按本轮 basis 签发材料确认题；禁止跳过盘点直接确认。',
+      `${cli} next --feature ${id}`,
+    );
   }
   if (s.stage === 'S2' && s.next === 'import --scope') {
     return renderCard(`S2，为系统单 ${id} 生成蓝图来源物化信封。`, [`${paths.materialsRel}（当前材料已确认）`, `${paths.extensionDir}/devops/base/skills/story/rules/inbox_import.md`],

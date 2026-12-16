@@ -207,10 +207,14 @@ async function main() {
       }
       let res = driveNext(projectRoot, feature, statusOpts);
       if (res.ok && res.stage === 'S2' && res.outcome === 'action' && res.next === 'decide') {
-        const gaps = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
-        prepareMaterialGate(projectRoot, feature, { missing: gaps?.missing ?? [], why: gaps?.why ?? '' });
-        statusOpts._bpCache = {};
-        res = driveNext(projectRoot, feature, statusOpts);
+        const gapsPath = path.join(paths.srcDir, '.material-gaps.json');
+        const gaps = readJsonSafe(gapsPath);
+        const curBasis = res.basis || null;
+        if (gaps && typeof gaps === 'object' && !Array.isArray(gaps) && Array.isArray(gaps.missing) && (!curBasis || gaps.basis === curBasis)) {
+          prepareMaterialGate(projectRoot, feature, { missing: gaps.missing, why: gaps.why ?? '' });
+          statusOpts._bpCache = {};
+          res = driveNext(projectRoot, feature, statusOpts);
+        }
       }
       if (res.ok && !flags.has('--preview') && res.outcome !== 'wait' && ['S1', 'S2', 'S3', 'S4'].includes(res.stage)) {
         const u = recordUsage(projectRoot, 'begin', { feature, step: 'story' });
