@@ -260,7 +260,10 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         design_fixture.install_review_mechanism(self.root, DEV_EXT)
         self.story = self.fr / "AR" / "story.md"
         self.story.write_text(
-            STORY.replace("### 取消\n\n取消后退款。", "### 取消\n\n取消后退款。\n\n```mermaid\n" + self.FLOW_SRC_2 + "```\n"),
+            STORY.replace(
+                "## 业务流程\n\n",
+                "<!-- story-build:chapter 01-background -->\n## 背景\n\n核验提交与对账两张图。\n\n<!-- story-build:chapter 05-flow -->\n## 业务流程\n\n",
+            ).replace("### 取消\n\n取消后退款。", "### 取消\n\n取消后退款。\n\n```mermaid\n" + self.FLOW_SRC_2 + "```\n"),
             encoding="utf-8",
         )
 
@@ -333,6 +336,82 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.assertFalse(chk2["deliverable"])
         self.assertEqual([fid2], chk2["pending_figures"])
         self.assertIn(fid1, chk2["visual_verification"])
+
+        # S03 §3 three-entry consistency on same figure_id (fid2):
+        # Case 1: A received -> B received -> revert to A => both check & prepare reuse A cleanly
+        svg_a = svg('<rect x="10" y="10" width="32" height="16"/>')
+        svg_b = svg('<rect x="12" y="12" width="36" height="18"/>')
+        self.put_svg(fid2, svg_a)
+        prep_a = self.make_ready(fid2)
+        self.assertTrue(self._check_review()["deliverable"])
+        self.put_svg(fid2, svg_b)
+        self.make_ready(fid2)
+        self.assertTrue(self._check_review()["deliverable"])
+        self.put_svg(fid2, svg_a)
+        chk_reuse_a = self._check_review()
+        self.assertTrue(chk_reuse_a["deliverable"], chk_reuse_a)
+        prep_reuse_a = self.build("review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--json")
+        self.assertEqual(0, prep_reuse_a.returncode, prep_reuse_a.stdout + prep_reuse_a.stderr)
+        res_reuse_a = json.loads([ln for ln in prep_reuse_a.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        self.assertTrue(res_reuse_a.get("reused"), res_reuse_a)
+        self.assertEqual(prep_a["task"], res_reuse_a.get("task"))
+
+        # Case 2: A received -> C dispatched (pending, NOT received) -> revert to A => check, status/next, prepare, register ALL block on pending C!
+        svg_c = svg('<rect x="14" y="14" width="44" height="22"/>')
+        self.put_svg(fid2, svg_c)
+        prep_c_proc = self.build("review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--json")
+        self.assertEqual(0, prep_c_proc.returncode, prep_c_proc.stdout + prep_c_proc.stderr)
+        prep_c = json.loads([ln for ln in prep_c_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        self.assertFalse(prep_c.get("reused"), prep_c)
+        c_task_bytes = (self.root / prep_c["task"]).read_bytes()
+
+        # Revert disk back to A while C is still pending -> check, readStatus(next-driver), prepare, register ALL block on pending C!
+        self.put_svg(fid2, svg_a)
+        chk_stale = self._check_review()
+        self.assertFalse(chk_stale["deliverable"], chk_stale)
+        self.assertEqual(prep_c["task"], chk_stale.get("stale_pending_figure_reviews", {}).get(fid2, {}).get("task"), chk_stale)
+        drv_out = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [u, r, f] = process.argv.slice(1); const m = await import(u); console.log(JSON.stringify(m.readStatus(r, f)));",
+             (CORE / "next-driver.mjs").as_uri(), str(self.root), FEATURE],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout.strip().splitlines()[-1]
+        st_stale_j = json.loads(drv_out)
+        self.assertEqual(f"review --prepare --figure {fid2}", st_stale_j.get("next"), st_stale_j)
+        self.assertEqual(prep_c["task"], st_stale_j.get("review_task"), st_stale_j)
+        self.assertIs(False, st_stale_j.get("report_receivable"), st_stale_j)
+        self.assertEqual(prep_c["task"], st_stale_j.get("stale_pending_figure_review", {}).get("task"), st_stale_j)
+        prep_plain_blk = self.build("review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--json")
+        self.assertEqual(1, prep_plain_blk.returncode, prep_plain_blk.stdout + prep_plain_blk.stderr)
+        self.assertIn(prep_c["task"], prep_plain_blk.stdout + prep_plain_blk.stderr)
+        self.assertEqual(c_task_bytes, (self.root / prep_c["task"]).read_bytes(), "旧待收单图任务文件不得被覆盖")
+        self.assertEqual(1, self.build("publish", "--register", "--json").returncode)
+
+        # Explicitly withdraw C -> C's task file preserved, new round opened and received -> deliverable restored
+        wd_proc = self.build(
+            "review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--new",
+            "--task", prep_c["task"],
+            "--completion", json.dumps({"invocation": "inv-wd-fig-c", "state": "cancelled"}),
+            "--reason", "reverted fig2 back to A before C completed", "--json",
+        )
+        self.assertEqual(0, wd_proc.returncode, wd_proc.stdout + wd_proc.stderr)
+        self.assertEqual(c_task_bytes, (self.root / prep_c["task"]).read_bytes())
+        wd_j = json.loads([ln for ln in wd_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        import hashlib  # noqa: PLC0415
+        rep_wd = self.root / wd_j["report"]
+        rep_wd.parent.mkdir(parents=True, exist_ok=True)
+        rep_wd.write_text(
+            f"content_key: {wd_j['contentKey']}\nfigure_id: {fid2}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: AR/figures/{fid2}.svg\n\n恢复 A 复核通过。\n",
+            encoding="utf-8",
+        )
+        rx_wd = self.build(
+            "review", "--receive", "--task", wd_j["task"],
+            "--completion", json.dumps({"invocation": "inv-fig-a-after-wd", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_wd.name, "sha256": hashlib.sha256(rep_wd.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "subagent-fig-after-wd", "--json",
+        )
+        self.assertEqual(0, rx_wd.returncode, rx_wd.stdout + rx_wd.stderr)
+        self.assertTrue(self._check_review()["deliverable"])
 
     def test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled(self) -> None:
         fid1, fid2 = self._setup_two_figures()

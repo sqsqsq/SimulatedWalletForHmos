@@ -348,6 +348,41 @@ nodes:
     parallel_risk: 无（仅进程内 sys.path 插入与 run_case.REPO_ROOT 临时打桩）
     note: 删 reading_facts 直调一段；number 只断言退出码，补断言点名图块（否则可能因缺 state 而非坏块失败）
     scenario: S7-2
+  test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other:
+    group: B
+    clauses:
+    - B3
+    - B8
+    - G3
+    stage: S7
+    capability: 正式图、人读图与同 ID 独立审查
+    guard: S03 §2/§3：改单 SVG 仅失效该图、不牵连他图；同 figure_id 下 A→B 待收→回 A 三入口一致阻断；A/B 均已收后回 A 合法复用。
+    entry: story-cli review --prepare/--receive/--check --figure、status、publish --register
+    upstream: 真实 prepare_designed 前态 + 双正式图 story.md + SVG 资产切换
+    consequence: 改 fig1 仅失效 fig1、fig2 保持复用；fig2 A 已收→B 已收→回 A 在 check 与 prepare 一致复用；A 已收→C 待收→回 A 在 check/status/prepare/register 均阻断且撤回保留旧文件。
+    legal_variant: 双图交替与单图版本回切
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 修订 12 S03 合并同图 A/B 三入口一致性验证。
+    scenario: S7-2
+  test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled:
+    group: B
+    clauses:
+    - B3
+    - B8
+    stage: S7
+    capability: 正式图、人读图与同 ID 独立审查
+    guard: S03 §2：未点名但作者已落盘的 SVG 仍须单图复核，正文读者点名但缺 SVG 资产时阻断并报缺件。
+    entry: story-cli review --prepare/--receive/--check
+    upstream: 真实 prepare_designed 前态 + 双正式图 story.md
+    consequence: 未点名现存 SVG 与点名缺失 SVG 均阻断 deliverable 并列出精确 pending_figures 与 missing_artifacts，补齐复核后放行。
+    legal_variant: 作者主动制图与读者点名制图
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 修订 12 S03 登记。
+    scenario: S7-2
   ? test_in_place_adapt_and_distribution.py::S10DistributionAndFrameworkContractTests::test_two_round_intranet_import_preserves_adapters_and_business_install_uses_same_release
   : group: H
     clauses:
@@ -1173,6 +1208,42 @@ nodes:
     parallel_risk: 无
     note: 删 auditSchemaSupport 直调、docx-svg.py 缺文件与无参退出码探针、任务书 `path` (sha256:…) 行格式锁；check --outcomes 一段是另一功能，拆出或删
     scenario: S7-3
+  test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_r7_real_maison_blueprints_ch1_and_recovery_leads:
+    group: B
+    clauses:
+    - B1
+    - B6
+    - G3
+    stage: S7
+    capability: 人读稿工具｜story-cli.mjs → 作者导航与十章成文
+    guard: S03 §1：真实十章 project/next 共用原生投影真实标题导航与十章真 ID，保四态原文、不从 success 推断先后，覆盖一次完成、先受理后完成、仅异常与两独立操作对照。
+    entry: story-cli next/import/decide/review --prepare/--receive/--admit/project/next；summarizeAuthoringInputs
+    upstream: 真实准入 Maison 蓝图与四种合法操作四态变体
+    consequence: project JSON/文本与 next 卡输出一致的原生投影标题行号、十章合同 relation 与四态恢复变更；缺投影时给 canonical YAML 路径不造锚点；首章不混入 unknown_timeout。
+    legal_variant: 一次完成/先受理后完成/仅异常/两独立操作
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 修订 12 S03 退掉旧 R6 大段手造蓝图测试，承接真实十章 project/next 与四态对照。
+    scenario: S7-1
+  test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_r8_initial_blind_story_review_task_excludes_ch5_figures_and_knowledge_files:
+    group: B
+    clauses:
+    - B2
+    - B3
+    - B8
+    stage: S7
+    capability: 人读稿工具｜reader-review-task.mjs → 独立盲审首送
+    guard: S03 §3：首送按 01-background 取首章完整原文与问题、无可靠章界直接报错、不内联完整 YAML 规则且不泄漏后章图与知识文件，第三步给真实路径。
+    entry: reader-review-task.mjs storyReviewTaskV1 / figureReviewTaskV1
+    upstream: 十章合法稿（一步完成与先受理后回查）与缺首章章界反例
+    consequence: 首送完整交付首章且不含后章图名、知识文件名与完整 YAML 规则细则；缺章界抛结构错不截 200 行。
+    legal_variant: 一步完成与先受理后回查两份合法稿
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 修订 12 S03 登记。
+    scenario: S7-1
   ? test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure
   : group: B
     clauses:
@@ -1212,6 +1283,25 @@ nodes:
     parallel_risk: 固定临时目录名 <系统临时目录>/story-framework-under-test/<key>（setUp link_framework）
     note: 保留；两处 next 卡 token 断言（AR-design.md / overwrite / abort / publish --archive、restore）改成核 decide 拒非法选项与归档未执行，「无备份」「停写保护」文案子串改成点名备份项与被拦的写入项
     scenario: S8-2
+  test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_r2_r8_r9_work_remaining_blind_task_and_review_guards:
+    group: B
+    clauses:
+    - B2
+    - B3
+    - B8
+    - G3
+    stage: S7
+    capability: Story 审查与发布｜story-cli.mjs → 独立读者派收与生命周期门
+    guard: S03 §3：首答未终稿与缺报告时不给必败 receive，终稿就绪才切 review --receive；改稿后旧待收拒覆写须显式 --new 撤回；过程失效 fail(blocker_count=0) 与实质 fail(blocker_count>0) 分流。
+    entry: story-cli status/next/review --prepare/--receive/--check/publish --register
+    upstream: 真实十章正文与单图 SVG，覆盖首答取消、终稿可收、同稿未派、稿已实变、过程失效与实质否决
+    consequence: 全部入口共用一次待处置任务判定，不误发必败命令、不覆盖首答原件、不抹掉实质否决、不复用撤回调用号。
+    legal_variant: 全文审查与单图复核双分支
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 修订 12 S03 合并原 test_s03 中重复的 R7 四行表生命周期用例。
+    scenario: S7-1
   ? test_s05_cu_short_request_and_phases.py::S05R1Q2Q3AuthorAndAttributionTests::test_r1_bare_b7_versioned_binding_r07_attribution_q2_ac_and_q3_author_guidance
   : group: G
     clauses:

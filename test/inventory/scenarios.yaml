@@ -256,6 +256,9 @@ scenarios:
   layer: L2
   nodes:
   - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_direct_10_chapter_project_check_and_svg_view_parity
+  - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_r7_real_maison_blueprints_ch1_and_recovery_leads
+  - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_r8_initial_blind_story_review_task_excludes_ch5_figures_and_knowledge_files
+  - test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_r2_r8_r9_work_remaining_blind_task_and_review_guards
 - id: S7-2
   stage: S7
   title: 图的损坏、失鲜与阅读态
@@ -265,6 +268,8 @@ scenarios:
   nodes:
   - test_blueprint_case_closure.py::SvgViewGatingAndCanonicalBytesTests::test_svg_view_stalls_prepare_scope_and_mermaid_restore_matches_native_basis
   - test_figure_view.py::TheSourceOwnsTheMeaning::test_broken_blocks_name_themselves_and_give_the_rebuild_entry
+  - test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other
+  - test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled
   - test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure
 - id: S7-3
   stage: S7

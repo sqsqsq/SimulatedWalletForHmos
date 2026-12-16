@@ -28,13 +28,25 @@ export function storyReviewTaskV1({
   answers = [], openDecisions = [], meetings = [],
 }) {
   const checks = readerChecks(), contract = contractOf();
-  const secs = storySections(storyBytes), ch1 = secs[0], storyLines = storyBytes.split(/\r?\n/);
-  const ch1End = ch1 ? (secs[1]?.at ?? storyLines.length) : Math.min(storyLines.length, 200);
-  const ch1Slice = ch1 ? storyLines.slice(ch1.at, ch1End) : storyLines.slice(0, ch1End);
+  const ch1Contract = (contract?.chapters ?? []).find(c => c.id === '01-background') ?? null;
+  if (!ch1Contract) {
+    throw new Error('skills/story/contracts/story-chapters.json 缺少 01-background 章节定义，无法生成首读任务');
+  }
+  const secs = storySections(storyBytes), storyLines = storyBytes.split(/\r?\n/);
+  const ch1Idx = secs.findIndex(s => s.title === ch1Contract.title);
+  const resolvedCh1Idx = ch1Idx >= 0
+    ? ch1Idx
+    : (secs.length && storyLines.slice(0, secs[0].at).some(l => /<!--\s*story-build:chapter\s+01-background\s*-->/.test(l)) ? 0 : -1);
+  if (resolvedCh1Idx < 0) {
+    throw new Error(`AR/story.md 缺少可靠的第 1 章（01-background / ${ch1Contract.title}）章界，拒绝截取固定行数代替首章；请先修复正文结构并过 check`);
+  }
+  const ch1 = secs[resolvedCh1Idx];
+  const ch1End = secs[resolvedCh1Idx + 1]?.at ?? storyLines.length;
+  const ch1Slice = storyLines.slice(ch1.at, ch1End);
   while (ch1Slice.length && (!ch1Slice[ch1Slice.length - 1].trim() || /^<!--\s*story-build:chapter\b/.test(ch1Slice[ch1Slice.length - 1].trim()))) ch1Slice.pop();
   const ch1Text = ch1Slice.join('\n');
   const chRange = idx => (secs[idx] ? `第 ${idx + 1} 章（L${secs[idx].at + 1}–L${secs[idx + 1]?.at ?? storyLines.length}）` : `第 ${idx + 1} 章（待定位）`);
-  const ch1Questions = (contract?.chapters?.[0]?.questions ?? []).map((q, i) => `   - Q1.${i + 1}: ${q}`);
+  const ch1Questions = (ch1Contract.questions ?? []).map((q, i) => `   - Q1.${i + 1}: ${q}`);
   const reportName = path.posix.basename(reportRel);
   const instBase = relDisplay(projectRoot, baseRoot(projectRoot));
   const devopsDir = path.posix.dirname(instBase);
@@ -43,37 +55,32 @@ export function storyReviewTaskV1({
   const hasDocRefresh = fs.existsSync(path.join(featureRoot(projectRoot, feature), 'AR', 'story-src', 'doc-refresh.md'));
   const docRefreshRel = `${featRel}/AR/story-src/doc-refresh.md`;
   const modeNote = mode === 'initial'
-    ? '3. **第三步（通读第 5–10 章并冻结首答后核源）**：按下方第 5–10 章行界通读后文与附录、从正文动作反查精确契约，再按中性依据定位回查采用材料、有效人答、会议记录与蓝图核对；核源不得丢项，也不得修改已冻结的首答与第 2–4 章判断。'
-    : `3. **第三步（通读第 5–10 章并冻结首答后核对变更与前报 \`${mode}\`）**：通读第 5–10 章与附录并对照 \`${rulesRel}\` 与 \`${chaptersRel}\` 全文重核十章，再按中性依据定位核对依据，并对照 \`previous_report\`（\`${previousReportRel || '无'}\`）逐条核实阻断与开放发现（禁止只核对前报不复核全文）。`;
-  const criteriaLines = checks.flatMap(([id, c]) => [
-    `- **${id}** (${c.severity ?? 'BLOCKER'}):`,
-    ...String(c.description ?? '').trim().split(/\r?\n/).map(l => `  ${l}`),
-    ...(c.ai_prompt_hint ? ['  - 审查细节（YAML 完整判据）：', ...String(c.ai_prompt_hint).trim().split(/\r?\n/).map(l => `    ${l}`)] : []),
-  ]);
+    ? `3. **第三步（通读第 5–10 章并冻结首答后核源与完整判据）**：先按下方真实路径完整读取 \`${rulesRel}\`（全部 ${checks.length} 条语义判据真源）与 \`${chaptersRel}\`（十章合同与章级维度），按第 5–10 章行界通读后文与附录、从正文动作反查精确契约，再按中性依据定位回查采用材料、有效人答、会议记录与蓝图核对；核源不得丢项，也不得修改已冻结的首答与第 2–4 章判断。`
+    : `3. **第三步（通读第 5–10 章并冻结首答后核对变更、完整判据与前报 \`${mode}\`）**：按下方真实路径完整读取 \`${rulesRel}\`（全部 ${checks.length} 条语义判据真源）与 \`${chaptersRel}\`，通读第 5–10 章与附录全文重核十章，再按中性依据定位核对依据，并对照 \`previous_report\`（\`${previousReportRel || '无'}\`）逐条核实阻断与开放发现（禁止只核对前报不复核全文）。`;
   void materials; void inventoryMaterials; void adoptedPrototypes; void availablePrototypes; void answers; void openDecisions; void meetings;
   const bodyLines = [
     `# Story 独立人读审查任务（${feature} · 范围以本文件为准，直接写唯一报告文件，禁止把正文贴入聊天）`,
     '',
     `- \`feature\`: ${feature} | \`mode\`: ${mode} | \`scope\`: full_story（全篇十章人读审查；单图布局/视觉复核由独立的 \`--figure\` 派单承担） | \`blueprint\`: r${blueprintRev} (${String(blueprintSha).slice(0, 20)}…)`,
-    `- \`target\`: \`${featRel}/AR/story.md\` | \`ch1_range\`: L${(ch1?.at ?? 0) + 1}–L${ch1End}`,
+    `- \`target\`: \`${featRel}/AR/story.md\` | \`ch1_range\`: L${ch1.at + 1}–L${ch1End}`,
     `- \`text_key\`: \`${textKey}\``,
     `- \`content_key\`: \`${contentKey}\``,
     `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
     '',
-    '## 首读与核查顺序（盲读优先：先限读并写定首答，再按章节顺序核，最后回查依据）',
-    `1. **第一步（限读下方附上的第 1 章完整原文并冻结首答，暂不开第 2–10 章、人答、会议、材料、前报或蓝图）**：只凭现在这章，讲清谁原来遇到什么困难，软件在哪一步增加或改变什么能力，最早看见什么，凭什么知道目标已经达到。把确实还不知道的地方也原样留下。先在本报告 \`${reportRel}\` 写下 \`content_key: ${contentKey}\`（暂不预写 \`conclusion\`）与 \`## 第一章首答\` 并确认写盘成功，再继续取第 2 章（禁止回填或删改首答；若实际提前读到后文或依据使首读失效，须在原报告如实交回失败与影响）：`,
+    '## 首读与核查顺序（盲读优先：先限读并写定首答，再按章节顺序核，最后回查依据与完整规则）',
+    `1. **第一步（限读下方附上的第 1 章完整原文并冻结首答，暂不开第 2–10 章、规则细则、人答、会议、材料、前报或蓝图）**：只凭现在这章，讲清谁原来遇到什么困难，软件在哪一步增加或改变什么能力，最早看见什么，凭什么知道目标已经达到。把确实还不知道的地方也原样留下。先在本报告 \`${reportRel}\` 写下 \`content_key: ${contentKey}\`（暂不预写 \`conclusion\`）与 \`## 第一章首答\` 并确认写盘成功，再继续取第 2 章（禁止回填或删改首答；若实际提前读到后文或依据使首读失效，须在原报告如实交回失败与影响）：`,
     ...ch1Questions,
     `2. **第二步（冻结首答后，按第 2–4 章行界依次逐章读取并写当章判断）**：${chRange(1)} → ${chRange(2)} → ${chRange(3)}。每读完一章即记录「当章明文 / 合理推断 / 后续章节才澄清」（**禁止读完全篇后用第 5–10 章或附录替第 2–4 章补答充当“当章读清”**）。`,
     modeNote,
     '',
-    `## 本轮唯一首读原文（第 1 章完整内容 · \`${featRel}/AR/story.md\` L${(ch1?.at ?? 0) + 1}–L${ch1End}）`,
+    `## 本轮唯一首读原文（第 1 章完整内容 · \`${featRel}/AR/story.md\` L${ch1.at + 1}–L${ch1End}）`,
     '---',
     ch1Text,
     '---',
     '',
     '## 第三步（首答与第 2–4 章冻结后再查）后续章节与中性依据定位',
-    `- **后续章节行界（\`${featRel}/AR/story.md\`）**：${secs.slice(1).map((_, i) => chRange(i + 1)).join('；') || '（见全文）'}`,
-    `- **规则与章节合同**：\`${rulesRel}\`、\`${chaptersRel}\``,
+    `- **后续章节行界（\`${featRel}/AR/story.md\`）**：${secs.slice(resolvedCh1Idx + 1).map((_, i) => chRange(resolvedCh1Idx + 1 + i)).join('；') || '（见全文）'}`,
+    `- **完整读者判据与章节合同（第三步必读真源，首送不预抄全文）**：\`${rulesRel}\`（全部 ${checks.length} 条语义判据）、\`${chaptersRel}\`（十章合同、边界与章级维度）`,
     `- **蓝图与原生评审投影**：\`${featRel}/blueprint/component-blueprint.review.md\`、\`${featRel}/blueprint/component-blueprint.yaml\``,
     `- **材料索引与更新记录（按同版采用关系核源，不预展清单或结论）**：\`${featRel}/AR/story-src/materials.json\`${hasDocRefresh ? `、\`${docRefreshRel}\`` : `（有会议/刷新时见 \`${docRefreshRel}\`）`}`,
     `- **有效人答**：\`${featRel}/AR/story-src/state.json#answers\``,
@@ -83,10 +90,6 @@ export function storyReviewTaskV1({
     '## 正文正式图与同图增强裁决（第三步通读时核对；四类复杂关系仅用于发现候选）',
     `- 按本篇读取顺序（第 1 章只看上方原文；第 2–4 章与第 5–10 章逐段读 \`${featRel}/AR/story.md\` 内的 \`<!-- story-figure:<ID>:begin -->\` 正式图与邻文，不预列全篇图清单以免泄漏后文）走查主路径与回路。`,
     `- 若存在 \`${featRel}/AR/figures/<ID>.svg\` 同源可读画面一并核对；仅看 Mermaid 源码时须推演多方回边与交叉误读风险（不得只凭源码断定普通渲染清楚）。事实写反退原作者修 Mermaid；确实难追且重排成同 ID SVG 有明显收益时在报告第 3 行 \`enhance_figures:\` 点名对应图 ID，简单图或全文无正式图时固定写 \`enhance_figures: none\`。`,
-    '',
-    '## 判据清单（真源：`rules/story-reader-rules.yaml` 完整投影 + 十章合同）',
-    ...criteriaLines,
-    ...(contract?.verdicts?.chapter_dimensions ? [`- **章级维度**：${contract.verdicts.chapter_dimensions.join('、')}`] : []),
   ];
   const footerLines = [
     '## 报告头与完成回件（只直写 `report_path`，须附实质审读正文）',

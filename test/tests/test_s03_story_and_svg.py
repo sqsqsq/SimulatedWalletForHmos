@@ -596,8 +596,9 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("`mode`: initial", initial_sr_task_text)
         self.assertIn("只凭现在这章，讲清谁原来遇到什么困难", initial_sr_task_text)
         self.assertIn("单日消费限额保护账户安全。", initial_sr_task_text)
-        self.assertIn("阅读质量读法", initial_sr_task_text)
-        self.assertIn("阻断发现", initial_sr_task_text)
+        self.assertIn("rules/story-reader-rules.yaml", initial_sr_task_text)
+        self.assertIn("skills/story/contracts/story-chapters.json", initial_sr_task_text)
+        self.assertNotIn("阅读质量读法", initial_sr_task_text)
         self.assertIn("AR/story-src/materials.json", initial_sr_task_text)
         self.assertIn("AR/story-src/state.json#answers", initial_sr_task_text)
         self.assertNotIn("采用前置校验拦截超限请求", initial_sr_task_text)
@@ -691,7 +692,9 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("盲读优先", sr_task_text)
         self.assertIn("第三步（首答与第 2–4 章冻结后再查）后续章节与中性依据定位", sr_task_text)
         self.assertIn("单日消费限额保护账户安全。", sr_task_text)
-        self.assertIn("阅读质量读法", sr_task_text)
+        self.assertIn("rules/story-reader-rules.yaml", sr_task_text)
+        self.assertIn("skills/story/contracts/story-chapters.json", sr_task_text)
+        self.assertNotIn("阅读质量读法", sr_task_text)
         self.assertNotIn("confirm_scope", sr_task_text)
         self.assertNotIn("gap-settle-rule", sr_task_text)
         self.assertNotIn("leak-secret-owner", sr_task_text)
@@ -754,7 +757,9 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertGreater(long_data["len"], 12288)
         self.assertNotIn("12 KB 裁剪点", long_data["body"])
         self.assertIn("首章业务明细第 199 项", long_data["body"])
-        self.assertIn("合法重现豁免", long_data["body"])
+        self.assertNotIn("合法重现豁免", long_data["body"], "首送任务不得预抄完整 YAML 规则细则")
+        self.assertIn("rules/story-reader-rules.yaml", long_data["body"])
+        self.assertIn("skills/story/contracts/story-chapters.json", long_data["body"])
         self.assertNotIn("SECRET_ANSWER_DO_NOT_LEAK", long_data["body"])
         self.assertNotIn("item-089.md", long_data["body"])
         self.assertNotIn("assets/ux/adopted_cand.png", long_data["body"])
@@ -847,126 +852,15 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(1, _run_cli(self.root, "project", "--feature", fid)[0], "手改过的机器区在新投影为空时不能静默删掉")
 
     def test_r7_real_maison_blueprints_ch1_and_recovery_leads(self) -> None:
+        """S03 §1：真实十章 project/next 共用单次原生投影导航，保十章真 ID、合同 relation 与四态原文；验一次完成、先受理后完成、仅异常记录与两独立 success 互不先后。"""
         import design_fixture  # noqa: PLC0415
 
         review_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "review.mjs").resolve().as_uri()
         driver_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "next-driver.mjs").resolve().as_uri()
+        ch1_guidance_sentence = "沿同一条主路径找到用户第一次能看到的变化，再找到能确认目标达成的依据。两者不同就写清中间还要等什么。若实际一次完成，写出这一次结果。"
+        writing_formula = "从读者要做的动作写起。用图画出交接和回流，条件及精确值进表，并列项用列表，短句交代理由。把每个长段和长单元格拆回相应的动作，保全例外、否定与权限。沿正式图走一遍，若读者会在交叉处跟错人、条件或去向，按同一关系重排为同 ID SVG。"
 
-        bp_a = {
-            "schema_version": "component-blueprint@1",
-            "blueprint_id": "FT-R7-A",
-            "component_id": "wallet-main",
-            "review_summary": {
-                "title": "自动周期充值开关",
-                "summary": {"prose": "支持用户按阈值开启自动充值并随时停用", "meaning": "自动充值能力"},
-                "background": "余额不足时用户需手动跳出付款页补足金额",
-                "problem": "手动充值导致夜间自动扣费频繁失败",
-                "goals": ["设置低余额阈值后自动触发单次补款"],
-                "in_scope": "阈值配置与单次自动补款",
-                "non_goals": "不支持跨币种透支",
-            },
-            "design_views": [{
-                "view_id": "runtime",
-                "title": "自动补款主视图",
-                "nodes": [{
-                    "node_id": "auto-topup-trigger",
-                    "title": "补款触发器",
-                    "acceptance": {
-                        "criteria": [{"ac_id": "AC-A1", "expected_behavior": "余额低于阈值时仅发起一次补款"}],
-                        "boundaries": ["单日最多自动补款两次"],
-                    },
-                }],
-                "runtime_data_flows": [{
-                    "flow_id": "flow-topup",
-                    "title": "余额不足触发补款流",
-                    "trigger": "余额低于预设阈值",
-                    "failure_recovery": {"condition": "渠道超时未决", "owner": "WalletMain", "action": "保留原单号等待查证，禁止二次发起"},
-                    "mutations": [{
-                        "mutation_id": "mut-topup-state",
-                        "operation_outcomes": {
-                            "unknown": {"known_by": "WalletMain", "user_action": "等待通知", "prohibited_actions": ["重复自动补款"]},
-                        },
-                    }],
-                }],
-            }],
-            "contracts": [{
-                "contract_id": "ct-topup",
-                "operation": "executeAutoTopup",
-                "operation_outcomes": {
-                    "rejected": {"known_by": "客户端", "user_action": "改绑卡后重试"},
-                    "unknown": {"known_by": "对账任务", "recovery_action": "按原单号轮询终态"},
-                },
-            }],
-            "providers": [{"provider_id": "BankChannel", "role": "扣款渠道"}],
-            "relations": [{"from": "WalletMain", "to": "BankChannel", "kind": "calls"}],
-            "decisions_and_gaps": {
-                "decisions": [{"decision_id": "DEC-A1", "summary": "仅支持借记卡自动补款"}],
-                "gaps": [],
-            },
-            "story_details": [{"detail_id": "SD-A1", "summary": "关闭开关后在途单照常核对终态"}],
-            "discovery": {
-                "facts": [{"fact_id": "F-A1", "summary": "现有扣款通道返回异步受理号"}],
-                "inputs": {"current_scope_items": [{"item_id": "SI-A1", "summary": "自动补款阈值与开关"}]},
-                "requirement_traceability": [{"req_id": "REQ-A1", "summary": "自动补款可追踪闭环"}],
-            },
-        }
-        bp_b = {
-            "schema_version": "component-blueprint@1",
-            "blueprint_id": "FT-R7-B",
-            "component_id": "wallet-card",
-            "review_summary": {
-                "title": "副卡单笔消费锁",
-                "summary": "主卡持卡人可即时锁定与解锁副卡消费权限",
-                "background": "副卡持有人线下消费后主卡只能次日查看账单",
-                "problem": "异常消费发生时主卡无法当场止损",
-                "goals": ["主卡一键冻结副卡并即时拦截新增交易"],
-                "in_scope": "副卡即时冻结与解冻",
-            },
-            "design_views": [{
-                "view_id": "runtime",
-                "nodes": [{"node_id": "lock-node", "acceptance": {"boundaries": ["已入账清算交易不回滚"]}}],
-                "runtime_data_flows": [{"flow_id": "flow-lock", "title": "即时锁卡流"}],
-            }],
-            "contracts": [{"contract_id": "ct-lock", "operation": "freezeSubCard", "operation_outcomes": {"succeeded": "页面立即显示已冻结"}}],
-        }
-        bp_a_mut = copy.deepcopy(bp_a)
-        bp_a_mut["design_views"][0]["runtime_data_flows"][0]["failure_recovery"] = {
-            "condition": "连续两次网关超时且渠道对账窗口未关闭",
-            "owner": "WalletOps",
-            "action": "转人工核销单并锁定自动触发器 15 分钟",
-        }
-
-        probe_js = (
-            "const [root, reviewUri, driverUri, aJson, bJson, mutJson] = process.argv.slice(1);"
-            "const { summarizeAuthoringInputs } = await import(reviewUri);"
-            "const { resolveProjectPaths } = await import(driverUri);"
-            "const a = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-R7-A'), { schema: 1, feature: 'FT-R7-A', answers: [] }, JSON.parse(aJson), { status: 'ok', blueprint: JSON.parse(aJson) });"
-            "const b = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-R7-B'), { schema: 1, feature: 'FT-R7-B', answers: [] }, JSON.parse(bJson), { status: 'ok', blueprint: JSON.parse(bJson) });"
-            "const am = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-R7-A'), { schema: 1, feature: 'FT-R7-A', answers: [] }, JSON.parse(mutJson), { status: 'ok', blueprint: JSON.parse(mutJson) });"
-            "console.log(JSON.stringify({ a, b, am }));"
-        )
-        out = json.loads(_run_node(self.root, probe_js, self.root.as_posix(), review_uri, driver_uri,
-                                   json.dumps(bp_a, ensure_ascii=False), json.dumps(bp_b, ensure_ascii=False), json.dumps(bp_a_mut, ensure_ascii=False)))
-        res_a, res_b, res_am = out["a"], out["b"], out["am"]
-        for payload in (res_a, res_b, res_am):
-            self.assertNotIn("[object Object]", json.dumps(payload, ensure_ascii=False))
-            self.assertNotIn("[object Object]", "\n".join(payload["cardLines"]))
-
-        ch1_a = res_a["chapterGuidance"][0]["ch1_leads"]
-        ch1_b = res_b["chapterGuidance"][0]["ch1_leads"]
-        self.assertNotEqual(ch1_a, ch1_b)
-        self.assertIn("夜间自动扣费频繁失败", "\n".join(ch1_a))
-        self.assertIn("单日最多自动补款两次", "\n".join(ch1_a))
-        self.assertIn("异常消费发生时主卡无法当场止损", "\n".join(ch1_b))
-        self.assertIn("首章旧困境/改动与目标依据起点：" + "；".join(ch1_a), res_a["cardLines"])
-
-        ch7_a = next(ch for ch in res_a["chapterGuidance"] if ch["id"] == "07-exceptions")["leads"]
-        ch7_am = next(ch for ch in res_am["chapterGuidance"] if ch["id"] == "07-exceptions")["leads"]
-        self.assertNotEqual(ch7_a, ch7_am)
-        self.assertIn("转人工核销单并锁定自动触发器", "\n".join(ch7_am))
-        self.assertTrue(any("转人工核销单并锁定自动触发器" in ln for ln in res_am["cardLines"]), res_am["cardLines"])
-
-        # CLI parity: real admitted blueprint -> project JSON, project text, and next card consume identical extracted leads & reflect recovery mutation
+        # 1) CLI parity: real admitted Maison blueprint -> project JSON, project text, and next card share projection headings + chapterGuidance + Ch7 recovery mutation
         fid = "FT-R7-CLI"
         self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
         feat_r7 = self.root / "doc" / "features" / fid
@@ -977,8 +871,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         ans_r7 = feat_r7 / "AR" / "story-src" / "ans.json"
         ans_r7.write_text(json.dumps({"id": nxt_w["question"], "basis": nxt_w["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_r7))[0])
-        c_s3, m_res, raw_s3 = _run_cli(self.root, "status", "--feature", fid)
-        self.assertEqual((0, "S3"), (c_s3, m_res.get("stage")), raw_s3)
+        self.assertEqual((0, "S3"), (_run_cli(self.root, "status", "--feature", fid)[0], _run_cli(self.root, "status", "--feature", fid)[1].get("stage")))
         bp_file = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
         bp_cli = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
         mat_r7 = json.loads((feat_r7 / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
@@ -999,10 +892,11 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
                 "forbidden_actions": ["重复自动补款"],
                 "recovery_owner": "WalletRecoveryV1",
                 "authority_source": "decision:dec-r7-recovery",
-            } for k in ("success", "rejected", "partial_side_effect", "unknown_timeout")],
+            } for k in ("unknown_timeout", "partial_side_effect", "rejected", "success")],
         }]
         bp_cli["decisions_and_gaps"]["decisions"].append(base_dec)
         bp_file.write_text(yaml.safe_dump(bp_cli, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
         def _r7_reply(bp_obj: dict, scopes: list[str]) -> str:
             qs = {it["scope_ref"]: it for it in bp_obj["review_summary"]["questioning"]["items"]}
             tmpl = copy.deepcopy(next(iter(qs.values())))
@@ -1035,14 +929,22 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c_nt, _, raw_nt = _run_cli(self.root, "next", "--feature", fid, json_flag=False)
         self.assertEqual(0, c_nt, raw_nt)
         ai1 = pj_json["authoring_inputs"]
-        self.assertTrue(ai1["chapterGuidance"][0]["ch1_leads"], ai1)
+        self.assertEqual([c["id"] for c in CONTRACT["chapters"]], [c["id"] for c in ai1["chapterGuidance"]])
+        self.assertNotIn("ch1_leads", ai1["chapterGuidance"][0])
+        self.assertEqual(ch1_guidance_sentence, ai1["author_guidance"]["ch1_first_feedback"])
+        self.assertEqual(writing_formula, ai1["author_guidance"]["authoring_formula"])
+        self.assertEqual("ready", ai1["projection_navigation"]["status"], ai1["projection_navigation"])
+        self.assertTrue(ai1["projection_navigation"]["headings"], ai1["projection_navigation"])
         for line in ai1["cardLines"]:
             self.assertNotIn("[object Object]", line)
             self.assertIn(line, raw_pt)
-        self.assertIn(ai1["chapterGuidance"][0]["ch1_leads"][0], raw_nt)
+        self.assertIn(ch1_guidance_sentence, raw_nt)
         self.assertIn("WalletRecoveryV1", raw_nt)
+        ch7_1 = next(ch for ch in ai1["chapterGuidance"] if ch["id"] == "07-exceptions")
+        op_line_1 = next(ln for ln in ch7_1["leads"] if "opAutoTopup" in ln)
+        self.assertLess(op_line_1.index("success("), op_line_1.index("unknown_timeout("))
 
-        # Mutate recovery owner in v2 candidate -> re-admit -> verify downstream Ch7 lead changes identically in JSON + text
+        # Mutate recovery owner in v2 candidate -> re-admit -> verify Ch7 lead updates across JSON, project text, and next card
         bp_cli2 = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
         bp_cli2["revision"] = int(bp_cli2.get("revision", 1)) + 1
         for o in bp_cli2["decisions_and_gaps"]["decisions"][-1]["operation_outcomes"][0]["outcomes"]:
@@ -1072,6 +974,81 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("WalletRecoveryV2-Escalated", "\n".join(ch7_2["leads"]))
         self.assertIn("WalletRecoveryV2-Escalated", raw_pt2)
         self.assertIn("WalletRecoveryV2-Escalated", raw_nt2)
+
+        # 2) Four canonical operation-outcome contrasts + missing-projection fallback (never fabricating anchors or inferring sequence from `success`)
+        def _op(op_id: str, owner: str, succ: str | None, unk: str) -> dict:
+            return {
+                "operation_id": op_id,
+                "authority_ref": owner,
+                "outcomes": [
+                    {"kind": "unknown_timeout", "applicability": "applies", "visible_result": unk, "recovery_owner": "云侧对账"},
+                    {"kind": "partial_side_effect", "applicability": "not_applicable", "inapplicable_reason": "单步写入"},
+                    {"kind": "rejected", "applicability": "applies", "visible_result": f"{op_id}被拒绝", "recovery_owner": "端侧"},
+                    ({"kind": "success", "applicability": "applies", "visible_result": succ, "recovery_owner": "页面"}
+                     if succ else {"kind": "success", "applicability": "not_applicable", "inapplicable_reason": "仅异常待回查"}),
+                ],
+            }
+
+        bp_variants = {
+            "one_step": {
+                "review_summary": {"problem": "无法即时冻结副卡", "goals": [{"statement": "点击后即时冻结"}], "in_scope": ["副卡冻结"]},
+                "contracts": [{"contract_id": "ct-freeze", "operation_outcomes": [_op("freezeCard", "contract:ct-freeze", "立即显示已冻结", "冻结超时待查")]}],
+            },
+            "accept_then_complete": {
+                "review_summary": {"problem": "分享状态无法跟踪", "goals": [{"statement": "发起后可见待接受并支持接受入卡包"}], "in_scope": ["分享发起与接受"]},
+                "design_views": [{"view_id": "runtime", "runtime_data_flows": [{"flow_id": "share-flow", "title": "分享写链", "mutations": [
+                    {"mutation_id": "m-create", "operation_outcomes": [_op("createShare", "view:runtime/flow:share-flow#m-create", "列表出现待接受条目", "发起超时待核")]},
+                    {"mutation_id": "m-accept", "operation_outcomes": [_op("acceptShare", "view:runtime/flow:share-flow#m-accept", "共享钥匙入卡包", "接受超时待核")]},
+                ]}]}],
+            },
+            "exception_only": {
+                "review_summary": {"problem": "签约回调可能延迟", "goals": ["等待免密签约回执"], "in_scope": ["签约页"]},
+                "design_views": {"scenarios": {"nodes": [{"node_id": "sc-sign", "label": "免密签约"}]},
+                                 "runtime": {"runtime_data_flows": [{"flow_id": "flow-sign", "mutations": [
+                                     {"mutation_id": "m-sign", "operation_outcomes": [_op("createContract", "decision:d-wait", None, "签约结果待确认")]},
+                                 ]}]}},
+            },
+            "two_independent_success": {
+                "review_summary": {"problem": "双开关独立生效", "goals": ["分别控制提醒与额度"], "in_scope": ["提醒开关", "额度开关"]},
+                "contracts": [
+                    {"contract_id": "ct-alert", "operation_outcomes": [_op("toggleAlert", "contract:ct-alert", "提醒开关更新", "提醒超时")]},
+                    {"contract_id": "ct-cap", "operation_outcomes": [_op("updateCap", "contract:ct-cap", "额度生效", "额度超时")]},
+                ],
+            },
+        }
+        probe = json.loads(_run_node(
+            self.root,
+            "const [root, revUri, drvUri, varsJson] = process.argv.slice(1);"
+            "const { summarizeAuthoringInputs } = await import(revUri);"
+            "const { resolveProjectPaths } = await import(drvUri);"
+            "const vars = JSON.parse(varsJson), out = {};"
+            "for (const [k, bp] of Object.entries(vars)) {"
+            "  out[k] = summarizeAuthoringInputs(resolveProjectPaths(root, `FT-VAR-${k}`), { schema: 1, feature: `FT-VAR-${k}`, answers: [] }, bp, { status: 'ok', blueprint: bp });"
+            "}"
+            "console.log(JSON.stringify(out));",
+            self.root.as_posix(), review_uri, driver_uri, json.dumps(bp_variants, ensure_ascii=False),
+        ))
+        for k, res in probe.items():
+            self.assertEqual("unavailable", res["projection_navigation"]["status"], k)
+            self.assertIn("component-blueprint.yaml", res["projection_navigation"]["blueprint_path"])
+            ch1 = next(c for c in res["chapterGuidance"] if c["id"] == "01-background")
+            ch7 = next(c for c in res["chapterGuidance"] if c["id"] == "07-exceptions")
+            ch1_txt = "\n".join(ch1["leads"])
+            ch7_txt = "\n".join(ch7["leads"])
+            self.assertNotIn("unknown_timeout", ch1_txt, k)
+            self.assertNotIn("最早可见反馈：", ch1_txt, "Ch1 不得把所有 success 推定为最早可见反馈")
+            self.assertIn("success(", ch7_txt, k)
+            self.assertIn("unknown_timeout(", ch7_txt, k)
+        # Exception-only never leaks unknown_timeout text into Ch1 and still provides grouped view/flow locators
+        exc_ch1 = "\n".join(next(c for c in probe["exception_only"]["chapterGuidance"] if c["id"] == "01-background")["leads"])
+        self.assertIn("view:scenarios/node:sc-sign", exc_ch1)
+        self.assertIn("view:runtime/flow:flow-sign", exc_ch1)
+        self.assertNotIn("签约结果待确认", exc_ch1)
+        # Two independent success ops keep both ops verbatim without inventing priority between them
+        two_ch7 = "\n".join(next(c for c in probe["two_independent_success"]["chapterGuidance"] if c["id"] == "07-exceptions")["leads"])
+        self.assertIn("toggleAlert", two_ch7)
+        self.assertIn("updateCap", two_ch7)
+        self.assertLess(two_ch7.index("success("), two_ch7.index("unknown_timeout("))
 
     def test_r8_initial_blind_story_review_task_excludes_ch5_figures_and_knowledge_files(self) -> None:
         k_dir = self.root / "doc" / "extensions" / "devops" / "knowledge"
@@ -1105,8 +1082,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             ch_lines.append(f"## {title}")
             ch_lines.append("")
             if cid == "01-background":
-                ch_lines.append("独一无二首章可见内容：账户冻结后用户无法发起自动续费。")
-            elif cid == "05-interfaces-and-contracts" or title in ("业务流程", "功能说明"):
+                ch_lines.append("独一无二首章可见内容：账户冻结后用户无法发起自动续费；点击提交后仅受理，需待云侧回执才算完成。")
+            elif cid == "05-flow":
                 ch_lines.extend([
                     "<!-- story-figure:fig-ch5-secret-flow:begin -->",
                     "```mermaid",
@@ -1119,27 +1096,28 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
                 ch_lines.append(f"{title}正文动作。")
             ch_lines.append("")
         story_bytes = "\n".join(ch_lines)
+        one_step_story = story_bytes.replace("点击提交后仅受理，需待云侧回执才算完成。", "点击冻结按钮后立即生效，无需额外回查。")
+        broken_story = "# 无可靠章界正文\n\n## 其他无关标题\n\n没有背景章节。\n"
 
         task_mod_uri = (DEV_EXT / "base" / "hooks" / "shared" / "reader-review-task.mjs").resolve().as_uri()
         out = json.loads(_run_node(
             self.root,
-            "const [root, modUri, fid, bytes] = process.argv.slice(1);"
+            "const [root, modUri, fid, bytes, oneStep, broken] = process.argv.slice(1);"
             "const { storyReviewTaskV1, figureReviewTaskV1 } = await import(modUri);"
-            "const task = storyReviewTaskV1({"
-            "  projectRoot: root, feature: fid, featRel: `doc/features/${fid}`,"
-            "  textKey: 't'.repeat(64), contentKey: 't'.repeat(64),"
-            "  reportRel: `doc/features/${fid}/AR/story-src/reviews/text/t/r1/reply.md`,"
-            "  mode: 'initial', storyBytes: bytes, blueprintRev: 1, blueprintSha: 'b'.repeat(64)"
-            "});"
+            "const baseArgs = { projectRoot: root, feature: fid, featRel: `doc/features/${fid}`, textKey: 't'.repeat(64), contentKey: 't'.repeat(64), reportRel: `doc/features/${fid}/AR/story-src/reviews/text/t/r1/reply.md`, mode: 'initial', blueprintRev: 1, blueprintSha: 'b'.repeat(64) };"
+            "const task = storyReviewTaskV1({ ...baseArgs, storyBytes: bytes });"
+            "const taskOne = storyReviewTaskV1({ ...baseArgs, storyBytes: oneStep });"
+            "let brokenErr = '';"
+            "try { storyReviewTaskV1({ ...baseArgs, storyBytes: broken }); } catch (e) { brokenErr = String(e.message || e); }"
             "const figTask = figureReviewTaskV1({"
             "  feature: fid, featRel: `doc/features/${fid}`, figureId: 'fig-ch5-secret-flow',"
             "  textKey: 't'.repeat(64), assetSha256: 'a'.repeat(64), contentKey: 'f'.repeat(64),"
             "  reportRel: `doc/features/${fid}/AR/story-src/reviews/figures/fig-ch5-secret-flow/r1/reply.md`"
             "});"
-            "console.log(JSON.stringify({ task, figTask }));",
-            self.root.as_posix(), task_mod_uri, fid, story_bytes,
+            "console.log(JSON.stringify({ task, taskOne, brokenErr, figTask }));",
+            self.root.as_posix(), task_mod_uri, fid, story_bytes, one_step_story, broken_story,
         ))
-        task_txt, fig_task_txt = out["task"], out["figTask"]
+        task_txt, task_one, broken_err, fig_task_txt = out["task"], out["taskOne"], out["brokenErr"], out["figTask"]
 
         for leaked in (
             "fig-ch5-secret-flow",
@@ -1151,13 +1129,17 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "wallet-secret-fact.md",
             "wallet-secret-rule.md",
             "wallet-secret-pattern.md",
+            "合法重现豁免",
         ):
             self.assertNotIn(leaked, task_txt)
 
         for kept in (
             "独一无二首章可见内容",
+            "仅受理，需待云侧回执才算完成",
             "第 2 章（L",
             "第 10 章（L",
+            "rules/story-reader-rules.yaml",
+            "skills/story/contracts/story-chapters.json",
             "doc/extensions/devops/knowledge/manifest.yaml",
             "story-figure:<ID>:begin",
             "不得只凭源码断定普通渲染清楚",
@@ -1165,417 +1147,10 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         ):
             self.assertIn(kept, task_txt)
 
+        self.assertIn("点击冻结按钮后立即生效，无需额外回查。", task_one)
+        self.assertIn("01-background", broken_err, "缺少可靠首章边界时须直接报结构错误，不得截取前 200 行")
         self.assertIn("fig-ch5-secret-flow", fig_task_txt)
         self.assertIn("visual_verification", fig_task_txt)
-
-    def test_r6_canonical_chapter_ids_outcomes_shuffled_invariance_and_guidance_sentences(self) -> None:
-        """R6：十章严格按 story-chapters.json 真 ID 迭代（无错位键/下标兜底），Ch1 仅取 success 或分组不混入 unknown_timeout，Ch7 全量保四态，乱序章与乱序分支结果不变。"""
-        review_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "review.mjs").resolve().as_uri()
-        driver_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "next-driver.mjs").resolve().as_uri()
-
-        ch1_guidance_sentence = "沿同一条主路径找到用户第一次能看到的变化，再找到能确认目标达成的依据。两者不同就写清中间还要等什么。若实际一次完成，写出这一次结果。"
-        writing_formula = "从读者要做的动作写起。用图画出交接和回流，条件及精确值进表，并列项用列表，短句交代理由。把每个长段和长单元格拆回相应的动作，保全例外、否定与权限。沿正式图走一遍，若读者会在交叉处跟错人、条件或去向，按同一关系重排为同 ID SVG。"
-
-        def _full_outcomes(op_id: str, auth_ref: str, succ_vis: str, unk_vis: str) -> dict:
-            return {
-                "operation_id": op_id,
-                "authority_ref": auth_ref,
-                "source_refs": ["doc/features/FT-MAISON/SR/design.md#4"],
-                "outcomes": [
-                    {
-                        "kind": "unknown_timeout",
-                        "applicability": "applies",
-                        "visible_result": unk_vis,
-                        "allowed_actions": ["用同一幂等键重试", "返回管理页重拉"],
-                        "forbidden_actions": ["直接宣告成功", "换新幂等键重发"],
-                        "recovery_owner": "车云与车主",
-                        "authority_source": auth_ref,
-                    },
-                    {
-                        "kind": "partial_side_effect",
-                        "applicability": "applies",
-                        "visible_result": f"{op_id}部分生效待补发凭据",
-                        "allowed_actions": ["重拉关系状态"],
-                        "forbidden_actions": ["忽略待下发状态"],
-                        "recovery_owner": "车云协调者",
-                        "authority_source": auth_ref,
-                    },
-                    {
-                        "kind": "rejected",
-                        "applicability": "applies",
-                        "visible_result": f"{op_id}被车云明确拒绝并提示原因",
-                        "allowed_actions": ["修正参数重新发起"],
-                        "forbidden_actions": ["继续创建本地共享卡片"],
-                        "recovery_owner": "车主端",
-                        "authority_source": auth_ref,
-                    },
-                    {
-                        "kind": "success",
-                        "applicability": "applies",
-                        "visible_result": succ_vis,
-                        "allowed_actions": ["查看列表"],
-                        "forbidden_actions": ["用同一草稿再发一条"],
-                        "recovery_owner": "业务页面",
-                        "authority_source": auth_ref,
-                    },
-                ],
-            }
-
-        bp_car = {
-            "schema_version": "component-blueprint@1",
-            "blueprint_id": "FT-CAR-R6",
-            "component_id": "wallet-main",
-            "review_summary": {
-                "title": "数字车钥匙分享",
-                "background": "一辆车全家用而实体钥匙不足。",
-                "problem": "车主缺少把已有车钥匙临时授予家人的端侧闭环。",
-                "goals": [{"goal_id": "G1", "statement": "三月内分享发起率 >= 15%", "success_measures": ["分子=发起至少一次分享用户数"]}],
-                "in_scope": ["分享设置页与管理页", "接受页与共享钥匙卡片"],
-                "non_goals": ["被分享人再分享给第三人"],
-                "positioning": "钱包端分享交互设计",
-            },
-            "data_domains": [{"data_domain_id": "key-sharing", "label": "车钥匙分享关系", "usage": "关系与草稿", "retention": "草稿最多保留 7 天", "isolation": "按账号隔离"}],
-            "relations": [{"relation_id": "rel-share", "from": "WalletMain", "to": "VehicleCloud", "relation_type": "calls", "owner": "WalletMain"}],
-            "contracts": [{
-                "contract_id": "ct-query-quota",
-                "owner": "车云",
-                "operation": {"operation_id": "queryQuota", "direction": "request", "source_ref": "se.yaml#/quota"},
-                "response_dto": {"fields": [{"field_id": "shareStatus", "type": "enum"}]},
-                "errors": [{"code_source": "沿用车云错误码"}],
-                "idempotency": {"rule": "读接口天然幂等"},
-                "nfr": {"notes": "进入页面各调用一次"},
-                "operation_outcomes": [_full_outcomes("queryQuota", "contract:ct-query-quota", "显示最新剩余配额数字", "配额响应超时暂显示待刷新")],
-            }],
-            "design_views": [
-                {
-                    "view_id": "scenarios",
-                    "nodes": [{"node_id": "sc-share", "label": "车主发起分享", "journey_steps": [{"step": "选对象与有效期"}], "runtime_refs": ["view:runtime/flow:share-write"]}],
-                },
-                {
-                    "view_id": "logical",
-                    "purpose": "表达分享关系与草稿边界",
-                    "current_state": "无分享能力",
-                    "target_state": "支持发起接受与撤销",
-                    "nodes": [{"node_id": "owner-key", "label": "车主钥匙", "must": [{"constraint_id": "K-PRIV-01"}], "verification_refs": ["AC-SHARE-1"]}],
-                },
-                {
-                    "view_id": "runtime",
-                    "runtime_data_flows": [{
-                        "flow_id": "share-write",
-                        "title": "分享写链",
-                        "source_of_truth": "车云分享关系表",
-                        "state_owner": "VehicleCloud",
-                        "triggers": [{"event": "点击发出分享"}],
-                        "mutations": [
-                            {
-                                "mutation_id": "mut-create",
-                                "operation_outcomes": [_full_outcomes("createKeySharing", "contract:ct-create", "管理页出现该条待接受分享，剩余名额减一", "创建结果未知，暂不显示成功")],
-                            },
-                            {
-                                "mutation_id": "mut-accept",
-                                "operation_outcomes": [_full_outcomes("acceptKeySharing", "contract:ct-accept", "共享钥匙进入钱包卡包", "接受结果未知，保持待接受")],
-                            },
-                        ],
-                    }],
-                },
-                {
-                    "view_id": "development",
-                    "nodes": [{
-                        "node_id": "share-page",
-                        "label": "分享设置页",
-                        "module": "WalletMain",
-                        "acceptance": {
-                            "criteria": [{"id": "AC-SHARE-1", "description": "发出成功", "expected_result": "管理页出现待接受条目"}],
-                            "boundaries": [{"id": "BD-SHARE-1", "description": "凭据下发失败", "expected_result": "关系保持待接受"}],
-                        },
-                    }],
-                },
-                {
-                    "view_id": "deployment",
-                    "rollout": [{"order": 1, "unit": "WalletMain", "depends_on": [], "note": "先落页面与模拟仓储"}],
-                    "coordination": [{"counterpart": "车云", "relation": "关系与配额真源"}],
-                    "nodes": [{"node_id": "dep-wallet", "failure_impact": "关闭开关后入口隐藏"}],
-                },
-            ],
-            "app_lens": {"feature_flags": {"summary": "SHARE_ENABLED 默认 false；关闭后已有分享在途不受影响"}},
-            "decisions_and_gaps": {
-                "decisions": [{
-                    "decision_id": "dec-draft-pref",
-                    "kind": "rollback_switch",
-                    "owner": "WalletMain",
-                    "target_ref": "view:development/node:share-page",
-                    "rationale": "开关关闭回退时保在途撤销可读",
-                    "operation_outcomes": [_full_outcomes("saveShareDraft", "decision:dec-draft-pref", "草稿页下次打开恢复原选字段", "本地写入结果未确认，保留输入表单")],
-                }],
-                "gaps": [{"gap_id": "gap-gateway", "owner": "车云工程", "unlock_condition": "提供网关域名与错误码表"}],
-            },
-            "generated_graphs": [{"graph_id": "graph:sequence-create", "path": "doc/features/FT-CAR-R6/blueprint/graphs/seq-create.mmd"}],
-            "discovery": {"requirement_traceability": [{"item_id": "req-share", "source_ref": "RR/prd.md", "blueprint_refs": ["view:runtime/flow:share-write"]}]},
-        }
-
-        bp_topup_obj = {
-            "schema_version": "component-blueprint@1",
-            "blueprint_id": "FT-TOPUP-OBJ",
-            "component_id": "wallet-main",
-            "review_summary": {
-                "title": "交通卡自动充值",
-                "problem": "钱包端缺少自动充值签约入口",
-                "goals": ["签约后云侧按门限扣款"],
-                "in_scope": ["签约页与管理页"],
-                "non_goals": ["端侧不直接发起自动扣款"],
-            },
-            "design_views": {
-                "scenarios": {"nodes": [{"node_id": "sc-signup", "label": "交通卡签约"}]},
-                "runtime": {
-                    "runtime_data_flows": [{
-                        "flow_id": "flow-signup",
-                        "title": "免密签约流",
-                        "mutations": [{
-                            "mutation_id": "mut-pending",
-                            "operation_outcomes": [{
-                                "operation_id": "createAutoTopupContract",
-                                "authority_ref": "decision:dec-wait",
-                                "outcomes": [
-                                    {"kind": "unknown_timeout", "applicability": "applies", "visible_result": "显示签约结果待确认", "allowed_actions": ["稍后刷新"], "forbidden_actions": ["宣称已开启"], "recovery_owner": "交通卡云"},
-                                    {"kind": "success", "applicability": "not_applicable", "inapplicable_reason": "需等待免密回执再确认"},
-                                    {"kind": "rejected", "applicability": "applies", "visible_result": "停留签约页", "allowed_actions": ["重选档位"], "forbidden_actions": ["写入已签约"], "recovery_owner": "端侧"},
-                                    {"kind": "partial_side_effect", "applicability": "not_applicable", "inapplicable_reason": "单步建约"},
-                                ],
-                            }],
-                        }],
-                    }],
-                },
-                "deployment": {"rollout": [{"order": 1, "unit": "WalletMain"}], "coordination": [{"counterpart": "交通卡云", "relation": "签约裁决"}]},
-            },
-            "decisions_and_gaps": {"decisions": [{"decision_id": "dec-wait", "target_ref": "view:runtime/node:n1", "rationale": "未知时不自动重试"}], "gaps": []},
-        }
-
-        # Build shuffled outcomes & reversed chapter order copies
-        bp_car_shuffled = copy.deepcopy(bp_car)
-        bp_car_shuffled["contracts"][0]["operation_outcomes"][0]["outcomes"] = list(reversed(bp_car["contracts"][0]["operation_outcomes"][0]["outcomes"]))
-        for m in bp_car_shuffled["design_views"][2]["runtime_data_flows"][0]["mutations"]:
-            m["operation_outcomes"][0]["outcomes"] = list(reversed(m["operation_outcomes"][0]["outcomes"]))
-        bp_car_shuffled["decisions_and_gaps"]["decisions"][0]["operation_outcomes"][0]["outcomes"] = list(
-            reversed(bp_car["decisions_and_gaps"]["decisions"][0]["operation_outcomes"][0]["outcomes"])
-        )
-        shuffled_chapters = list(reversed(copy.deepcopy(CONTRACT["chapters"])))
-
-        out = json.loads(_run_node(
-            self.root,
-            "const [root, revUri, drvUri, carJ, carShufJ, topupJ, shufChJ] = process.argv.slice(1);"
-            "const { summarizeAuthoringInputs } = await import(revUri);"
-            "const { resolveProjectPaths } = await import(drvUri);"
-            "const st = { schema: 1, feature: 'FT-CAR-R6', answers: [] };"
-            "const a = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-CAR-R6'), st, JSON.parse(carJ), { status: 'ok', blueprint: JSON.parse(carJ) });"
-            "const aShuf = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-CAR-R6'), st, JSON.parse(carShufJ), { status: 'ok', blueprint: JSON.parse(carShufJ) }, { contractChapters: JSON.parse(shufChJ) });"
-            "const b = summarizeAuthoringInputs(resolveProjectPaths(root, 'FT-TOPUP-OBJ'), { schema: 1, feature: 'FT-TOPUP-OBJ', answers: [] }, JSON.parse(topupJ), { status: 'ok', blueprint: JSON.parse(topupJ) });"
-            "console.log(JSON.stringify({ a, aShuf, b }));",
-            self.root.as_posix(), review_uri, driver_uri,
-            json.dumps(bp_car, ensure_ascii=False), json.dumps(bp_car_shuffled, ensure_ascii=False),
-            json.dumps(bp_topup_obj, ensure_ascii=False), json.dumps(shuffled_chapters, ensure_ascii=False),
-        ))
-        res_a, res_shuf, res_b = out["a"], out["aShuf"], out["b"]
-
-        expected_ids = [c["id"] for c in CONTRACT["chapters"]]
-        self.assertEqual(expected_ids, [c["id"] for c in res_a["chapterGuidance"]])
-        self.assertNotIn("02-users-and-scope", json.dumps(res_a, ensure_ascii=False))
-        self.assertNotIn("[object Object]", json.dumps(res_a, ensure_ascii=False) + json.dumps(res_b, ensure_ascii=False))
-
-        # Both guidance sentences in BOTH JSON and cardLines
-        self.assertEqual(ch1_guidance_sentence, res_a["author_guidance"]["ch1_first_feedback"])
-        self.assertEqual(writing_formula, res_a["author_guidance"]["authoring_formula"])
-        ch1_a = next(c for c in res_a["chapterGuidance"] if c["id"] == "01-background")
-        self.assertEqual(ch1_guidance_sentence, ch1_a["guidance"])
-        cards_joined = "\n".join(res_a["cardLines"])
-        self.assertIn(ch1_guidance_sentence, cards_joined)
-        self.assertIn(writing_formula, cards_joined)
-
-        # Ch1 earliest visible feedback uses success ONLY and NEVER unknown_timeout
-        ch1_text = "\n".join(ch1_a["leads"])
-        self.assertIn("管理页出现该条待接受分享，剩余名额减一", ch1_text)
-        self.assertNotIn("unknown_timeout", ch1_text)
-        self.assertNotIn("创建结果未知", ch1_text)
-        self.assertNotIn("配额响应超时", ch1_text)
-        self.assertIn("BD-SHARE-1", ch1_text)
-
-        # Ch1 on auto-topup (object design_views, no applicable success) provides grouped locators without unknown_timeout leak
-        ch1_b = next(c for c in res_b["chapterGuidance"] if c["id"] == "01-background")
-        ch1_b_text = "\n".join(ch1_b["leads"])
-        self.assertIn("view:scenarios/node:sc-signup", ch1_b_text)
-        self.assertIn("view:runtime/flow:flow-signup", ch1_b_text)
-        self.assertNotIn("unknown_timeout", ch1_b_text)
-        self.assertNotIn("显示签约结果待确认", ch1_b_text)
-
-        # Ch7 preserves ALL 4 outcomes verbatim across ALL 4 canonical-mount operations without truncating to 3 or sorting unknown first
-        ch7_a = next(c for c in res_a["chapterGuidance"] if c["id"] == "07-exceptions")
-        ch7_joined = "\n".join(ch7_a["leads"])
-        for needle in (
-            "queryQuota", "createKeySharing", "acceptKeySharing", "saveShareDraft",
-            "success(applies)", "rejected(applies)", "partial_side_effect(applies)", "unknown_timeout(applies)",
-            "管理页出现该条待接受分享", "创建结果未知，暂不显示成功", "saveShareDraft部分生效待补发凭据",
-        ):
-            self.assertIn(needle, ch7_joined)
-        # Canonical order: success before unknown_timeout within the operation group
-        first_op_line = next(ln for ln in ch7_a["leads"] if "createKeySharing" in ln)
-        self.assertLess(first_op_line.index("success("), first_op_line.index("unknown_timeout("))
-
-        # Check domain-appropriate chapter leads (no legacy shifted leads)
-        by_id_a = {c["id"]: c for c in res_a["chapterGuidance"]}
-        self.assertIn("key-sharing", "\n".join(by_id_a["02-terms"]["leads"]))
-        self.assertIn("gap-gateway", "\n".join(by_id_a["03-scope"]["leads"]))
-        self.assertIn("被分享人再分享给第三人", "\n".join(by_id_a["03-scope"]["leads"]))
-        self.assertIn("车云分享关系表", "\n".join(by_id_a["04-solution"]["leads"]))
-        self.assertIn("graph:sequence-create", "\n".join(by_id_a["05-flow"]["leads"]))
-        self.assertIn("SHARE_ENABLED", "\n".join(by_id_a["06-features"]["leads"]))
-        self.assertIn("AC-SHARE-1", "\n".join(by_id_a["08-acceptance"]["leads"]))
-        self.assertIn("WalletMain", "\n".join(by_id_a["09-rollout"]["leads"]))
-        self.assertIn("附录区定位", "\n".join(by_id_a["10-appendix"]["leads"]))
-
-        # Invariance under shuffled story-chapters.json order AND shuffled outcome array order
-        by_id_shuf = {c["id"]: c for c in res_shuf["chapterGuidance"]}
-        self.assertEqual([c["id"] for c in shuffled_chapters], [c["id"] for c in res_shuf["chapterGuidance"]])
-        for cid in expected_ids:
-            self.assertEqual(by_id_a[cid]["leads"], by_id_shuf[cid]["leads"], f"chapter {cid} changed under shuffle")
-            self.assertEqual(by_id_a[cid].get("ch1_leads"), by_id_shuf[cid].get("ch1_leads"))
-            self.assertEqual(by_id_a[cid].get("guidance"), by_id_shuf[cid].get("guidance"))
-        self.assertEqual(sorted(res_a["cardLines"]), sorted(res_shuf["cardLines"]))
-
-    def test_r7_four_row_review_lifecycle_withdrawn_and_blocking_details(self) -> None:
-        """R7 / S03 §3 四行表：首答不计终稿、对象改后普通 prepare 拒覆写并指核调用、--target story --new 显式撤回保留旧文件与历史 fail、withdrawn invocation 跨轮禁重用、checkStoryReview 过滤 withdrawn 并报准确缺失与挂起轮次。"""
-        import design_fixture  # noqa: PLC0415
-
-        fid = "FT-R7-STATE"
-        feat = self.root / "doc" / "features" / fid
-        (feat / "inbox").mkdir(parents=True, exist_ok=True)
-        (feat / "inbox" / "prd.md").write_text("# 限额提示需求\n\n支持单笔超限提示与恢复。\n", encoding="utf-8")
-        (feat / "inbox" / ".classify.json").write_text(json.dumps({"prd.md": "RR"}), encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
-        _, q, _ = _run_cli(self.root, "next", "--feature", fid)
-        ans = feat / "AR" / "story-src" / "ans.json"
-        ans.write_text(json.dumps({"id": q["question"], "basis": q["basis"], "choice": "confirm_scope", "reply": "确认"}), encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
-        bp_file = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=True)
-        bp_obj = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
-        c_bp, prep_bp, raw_bp = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(bp_file), "--provider", "off-s3")
-        self.assertEqual(0, c_bp, raw_bp)
-        bp_rep = self.root / prep_bp["reply"]
-        bp_rep.parent.mkdir(parents=True, exist_ok=True)
-        bp_rep.write_text(json.dumps({"items": [{**it, "disposition": "answered_with_evidence"} for it in bp_obj["review_summary"]["questioning"]["items"]]}, ensure_ascii=False, default=str), encoding="utf-8")
-        self.assertEqual(0, _run_cli(
-            self.root, "review", "--feature", fid, "--receive", "--task", prep_bp["task"],
-            "--completion", json.dumps({"invocation": "inv-r7-s3", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": bp_rep.name, "sha256": hashlib.sha256(bp_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
-            "--provider", "off-s3",
-        )[0])
-        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep_bp["candidate"])[0])
-        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid)[0])
-
-        story_file = feat / "AR" / "story.md"
-        story_txt = story_file.read_text(encoding="utf-8")
-        idx = story_txt.index("<!-- story-build:chapter 10-appendix -->")
-        mat_doc = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        mat_rows = [
-            f"| [{it.get('title') or it['id']}](<../{it['reading']['path']}>) | [原件](<../{it['source']['path']}>) | 已采用 |"
-            for it in mat_doc["items"] if (it.get("reading") or {}).get("path") and (it.get("source") or {}).get("path")
-        ]
-        head_part = re.sub(r"<!--\s*待写[^>]*-->", "已填正式业务动作与边界说明。", story_txt[:idx]).replace("{{待写}}", "已补充正文动作")
-        tail_part = (re.sub(r"<!--\s*待写[^>]*-->\s*", "", story_txt[idx:])
-                     .replace("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n沿用已有接口。\n")
-                     .replace("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n沿用已有字段。\n")
-                     .replace("### 10.2 规约\n", "### 10.2 规约\n\n已核无额外规约。\n")
-                     .replace("### 10.3 埋点\n", "### 10.3 埋点\n\n无新增埋点。\n")
-                     .replace("### 10.4 材料清单", "\n".join(["### 10.4 材料清单", "", "| 材料 | 来源 | 贡献 |", "|---|---|---|", *mat_rows])))
-        story_file.write_text(head_part + tail_part, encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "project", "--feature", fid)[0])
-
-        # Prepare round 1
-        c_p1, p1, raw_p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--target", "story", "--reader", "task")
-        self.assertEqual((0, False), (c_p1, p1.get("reused")), raw_p1)
-        r1_task_abs = self.root / p1["task"]
-        r1_rep_abs = self.root / p1["report"]
-        r1_task_bytes = r1_task_abs.read_bytes()
-
-        # Row 2: partial Ch1 first-answer without conclusion is NOT receivable; same-target prepare reuses without overwriting
-        r1_rep_abs.parent.mkdir(parents=True, exist_ok=True)
-        first_answer = f"content_key: {p1['contentKey']}\n\n## 第一章首答\n\n只看首章看到超限提示，但还不知道恢复入口。\n"
-        r1_rep_abs.write_text(first_answer, encoding="utf-8")
-        c_re1, re1, raw_re1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--target", "story", "--reader", "task")
-        self.assertEqual((0, True, False, "first_answer_only"), (c_re1, re1.get("reused"), re1.get("report_receivable"), re1.get("report_status")), raw_re1)
-        self.assertEqual(r1_task_bytes, r1_task_abs.read_bytes())
-        self.assertEqual(first_answer, r1_rep_abs.read_text(encoding="utf-8"))
-
-        # Row 4 guard: cannot fall back to --reader unavailable while a pending story_review exists
-        c_unav, unav_res, raw_unav = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--target", "story", "--reader", "unavailable", "--reason", "try fallback")
-        self.assertEqual((0, "blocked", "rereview_pending"), (c_unav, unav_res.get("status"), unav_res.get("result")), raw_unav)
-
-        # Row 2: target changed while r1 is pending -> plain prepare REFUSES silent overwrite and gives pending task + verification instructions
-        story_file.write_text(story_file.read_text(encoding="utf-8").replace("已填正式业务动作与边界说明。", "已填正式业务动作与超限恢复说明。"), encoding="utf-8")
-        c_chk_blk, chk_blk, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
-        self.assertEqual((0, False), (c_chk_blk, chk_blk.get("deliverable")), chk_blk)
-        self.assertIsNone(chk_blk.get("pending_story_review"))
-        self.assertEqual(p1["task"], chk_blk.get("stale_pending_story_review", {}).get("task"))
-        self.assertTrue(chk_blk.get("missing_artifacts"), chk_blk)
-
-        c_plain_chg, plain_chg, raw_plain_chg = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--target", "story", "--reader", "task")
-        self.assertEqual(1, c_plain_chg, raw_plain_chg)
-        self.assertIn(p1["task"], raw_plain_chg)
-        self.assertIn("--new", raw_plain_chg)
-        self.assertEqual(first_answer, r1_rep_abs.read_text(encoding="utf-8"))
-
-        # Row 3: explicit --target story --new --task ... --completion ... --reason ... withdraws r1, preserves r1 files & withdrawn provenance, opens r2
-        c_p2, p2, raw_p2 = _run_cli(
-            self.root, "review", "--feature", fid, "--target", "story", "--prepare", "--new",
-            "--task", p1["task"],
-            "--completion", json.dumps({"invocation": "inv-wd-r1", "state": "cancelled"}),
-            "--reason", "reader stopped after ch1 first-answer and story updated",
-        )
-        self.assertEqual((0, False), (c_p2, p2.get("reused")), raw_p2)
-        self.assertEqual(first_answer, r1_rep_abs.read_text(encoding="utf-8"))
-
-        # Reused withdrawn invocation rejected in BOTH receive and subsequent --new withdrawal
-        r2_rep_abs = self.root / p2["report"]
-        r2_rep_abs.parent.mkdir(parents=True, exist_ok=True)
-        r2_fail_body = f"content_key: {p2['contentKey']}\nconclusion: fail\nenhance_figures: none\n\n## 第一章首答与问题\n\n首章缺少恢复依据。\n"
-        r2_rep_abs.write_text(r2_fail_body, encoding="utf-8")
-        c_replay_rx, _, raw_replay_rx = _run_cli(
-            self.root, "review", "--feature", fid, "--target", "story", "--receive",
-            "--task", p2["task"],
-            "--completion", json.dumps({"invocation": "inv-wd-r1", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": r2_rep_abs.name, "sha256": hashlib.sha256(r2_rep_abs.read_bytes()).hexdigest(), "blocker_count": 1}),
-            "--executor", "reader-2",
-        )
-        self.assertEqual(1, c_replay_rx, raw_replay_rx)
-
-        # Row 1: substantive fail report on disk blocks --new replacement until received
-        c_row1_blk, _, raw_row1_blk = _run_cli(
-            self.root, "review", "--feature", fid, "--target", "story", "--prepare", "--new",
-            "--task", p2["task"],
-            "--completion", json.dumps({"invocation": "inv-wd-r2-illegal", "state": "cancelled"}),
-            "--reason", "try skip fail report",
-        )
-        self.assertEqual(1, c_row1_blk, raw_row1_blk)
-        self.assertIn("已存在", raw_row1_blk)
-
-        # Receive r2 fail cleanly -> verify fail verdict & checkStoryReview details
-        self.assertEqual(0, _run_cli(
-            self.root, "review", "--feature", fid, "--target", "story", "--receive",
-            "--task", p2["task"],
-            "--completion", json.dumps({"invocation": "inv-r2-fail", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": r2_rep_abs.name, "sha256": hashlib.sha256(r2_rep_abs.read_bytes()).hexdigest(), "blocker_count": 1}),
-            "--executor", "reader-2",
-        )[0])
-
-        # Edit story & prepare r3 -> verify prior r2 fail verdict is preserved (NOT overwritten with superseded=true) and previous_report == p2["report"]
-        story_file.write_text(story_file.read_text(encoding="utf-8").replace("已填正式业务动作与超限恢复说明。", "首章直写超限后本地拦截并回查状态。"), encoding="utf-8")
-        c_p3, p3, raw_p3 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--target", "story", "--reader", "task")
-        self.assertEqual((0, False, p2["report"]), (c_p3, p3.get("reused"), p3.get("previous_report")), raw_p3)
-        st_doc = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
-        r1_state = next(r for r in st_doc["reviews"] if r.get("task") == p1["task"])
-        r2_state = next(r for r in st_doc["reviews"] if r.get("task") == p2["task"])
-        self.assertEqual("withdrawn", r1_state.get("disposition"))
-        self.assertEqual("fail", r2_state.get("received", {}).get("conclusion"))
-        self.assertFalse(bool(r2_state.get("superseded")), "adding r3 must NOT wipe prior fail verdict via blind superseded=true")
 
 
 if __name__ == "__main__":
