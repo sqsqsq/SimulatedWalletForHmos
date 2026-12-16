@@ -266,21 +266,68 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
             self.assertEqual(target_shared, (biz_k / "shared.md").read_bytes(), "同名已有目标内容必须优先保留")
             self.assertTrue((leg_k / "shared.md").is_file(), "分歧旧件必须保留供人工合入")
 
-            # 人工合入后移除分歧旧件，重跑 --apply：迁入 from-1x.md、读回验证一致且登记后清理已迁旧源
+            # 人工合入后移除分歧旧件，重跑 --apply：迁入 from-1x.md、读回验证一致且登记后清理已迁旧源与空目录
             (leg_k / "shared.md").unlink()
             r1 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
             self.assertEqual(from_1x_bytes, (biz_k / "from-1x.md").read_bytes())
             self.assertFalse((leg_k / "from-1x.md").exists(), "已验证同字节迁入并登记的旧源应清理")
+            self.assertFalse((ext / "knowledge").exists(), "S07 §3.1: 迁空后的旧知识空目录应由 rmdirSync 真实清理")
             self.assertEqual(target_shared, (biz_k / "shared.md").read_bytes(), "同名已有目标内容必须优先保留")
             self.assertEqual(b"// target story adapter\n", (ad_dir / "story.js").read_bytes())
 
+            # S07 §3.1 修订18：已有合法 manifest 下的混合迁移——同一次同时存在
+            # (1) 已登记同字节旧源、(2) 异字节冲突旧源、(3) 未登记合法旧源
+            # 冲突只排除冲突项本身，不短路清理已登记同字节项，也不隐藏待登记 pending！
+            mixed_reg_dir = ext / "knowledge" / "facts"
+            mixed_reg_dir.mkdir(parents=True, exist_ok=True)
+            (mixed_reg_dir / "from-1x.md").write_bytes(from_1x_bytes)  # 已登记同字节
+            (mixed_reg_dir / "shared.md").write_text("---\nname: DiffShared\nkind: facts\nform: facets\napplies_when: 冲突\n---\n\n## 面\n\n冲突稿。\n", encoding="utf-8")
+            unreg_bytes = b"---\nname: UnregNew\nkind: facts\nform: facets\napplies_when: \xe6\x96\xb0\xe5\xa2\x9e\n---\n\n## \xe9\x9d\xa2\n\n\xe6\x9c\xaa\xe7\x99\xbb\xe8\xae\xb0\xe5\x86\x85\xe5\xae\xb9\xe3\x80\x82\n"
+            (mixed_reg_dir / "unreg-new.md").write_bytes(unreg_bytes)
+            r_mix_st = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
+            self.assertEqual(0, r_mix_st.returncode, r_mix_st.stdout + r_mix_st.stderr)
+            st_mix = json.loads(r_mix_st.stdout)
+            self.assertTrue(st_mix.get("knowledge_migration_conflicts"), st_mix)
+            self.assertEqual(["facts/unreg-new.md"], st_mix.get("pending_knowledge_registration"), st_mix)
+
+            r_mix = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(2, r_mix.returncode, r_mix.stdout + r_mix.stderr)
+            self.assertIn("内容不同", r_mix.stderr)
+            self.assertIn("facts/unreg-new.md", r_mix.stderr, "冲突不得屏蔽其余未登记 pending 项")
+            self.assertFalse((mixed_reg_dir / "from-1x.md").exists(), "已登记同字节项不应被其他项冲突短路保留")
+            self.assertTrue((mixed_reg_dir / "shared.md").is_file(), "异字节冲突旧源必须保留")
+            self.assertTrue((mixed_reg_dir / "unreg-new.md").is_file(), "未登记项旧源在登记前必须保留")
+            self.assertEqual(unreg_bytes, (biz_k / "unreg-new.md").read_bytes(), "未登记合法项应独占发布至目标")
+
+            # manifest 损坏时全量保护原件（零删除）
+            biz_manifest_path = ext / "devops" / "knowledge" / "manifest.yaml"
+            biz_manifest_good = biz_manifest_path.read_text(encoding="utf-8")
+            (mixed_reg_dir / "from-1x.md").write_bytes(from_1x_bytes)
+            try:
+                biz_manifest_path.write_text("entries: [\nbroken\n", encoding="utf-8")
+                r_corrupt = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+                self.assertEqual(2, r_corrupt.returncode, r_corrupt.stdout + r_corrupt.stderr)
+                self.assertTrue((mixed_reg_dir / "from-1x.md").is_file(), "manifest 损坏时不得删除任何旧源")
+            finally:
+                biz_manifest_path.write_text(biz_manifest_good, encoding="utf-8")
+
+            # 解决冲突并登记 unreg-new.md 后重跑 --apply -> 全部清理且空目录彻底移除
+            (mixed_reg_dir / "shared.md").unlink()
+            biz_manifest_path.write_text(
+                biz_manifest_good.rstrip() + '\n  - {path: "facts/unreg-new.md", enabled: true}\n',
+                encoding="utf-8",
+            )
+            r_fin = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(0, r_fin.returncode, r_fin.stdout + r_fin.stderr)
+            self.assertFalse((ext / "knowledge").exists(), "全部迁完后旧 knowledge 空目录应清理完毕")
+
             # 第二次 --apply 幂等且不重复登记
-            biz_manifest_before = (ext / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8")
+            biz_manifest_before = biz_manifest_path.read_text(encoding="utf-8")
             r2 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
             self.assertIn("幂等重入", r2.stdout)
-            self.assertEqual(biz_manifest_before, (ext / "devops" / "knowledge" / "manifest.yaml").read_text(encoding="utf-8"))
+            self.assertEqual(biz_manifest_before, biz_manifest_path.read_text(encoding="utf-8"))
 
             entries_mjs = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
             r_ent = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)

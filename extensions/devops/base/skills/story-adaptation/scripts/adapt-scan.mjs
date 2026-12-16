@@ -15,7 +15,7 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeSync,
+  closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, writeSync,
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -472,11 +472,13 @@ function pruneEmptyDirs(startDir, stopDir) {
   const stopReal = existsSync(stopDir) ? realpathSync(stopDir) : resolve(stopDir);
   let cur = startDir;
   while (existsSync(cur)) {
+    const st = lstatSync(cur);
+    if (st.isSymbolicLink() || !st.isDirectory()) break;
     const curReal = realpathSync(cur);
     if (curReal.length < stopReal.length || !curReal.toLowerCase().startsWith(stopReal.toLowerCase())) break;
     try {
       if (readdirSync(cur).length) break;
-      rmSync(cur, { recursive: false, force: false });
+      rmdirSync(cur);
     } catch { break; }
     if (curReal.toLowerCase() === stopReal.toLowerCase()) break;
     cur = dirname(cur);
@@ -489,8 +491,6 @@ function syncBizKnowledgeManifest(dryRun = false) {
   const legacyRoot = join(TDIR, KNOWLEDGE);
   const legacy = scanKnowledgeDocs(legacyRoot);
   const conflicts = [...legacy.bad.map(b => `旧知识格式损坏：knowledge/${b}`)];
-  if (conflicts.length) return { created: false, written: [], reused: [], pending: [], conflicts, cleaned: [] };
-
   const written = [], reused = [], cleaned = [];
   const conflictPaths = new Set();
   const bizRootReal = () => (existsSync(bizRoot) ? realpathSync(bizRoot) : null);
@@ -539,7 +539,7 @@ function syncBizKnowledgeManifest(dryRun = false) {
   };
 
   const cleanupMigratedLegacy = (registeredSet) => {
-    if (dryRun || conflicts.length) return;
+    if (dryRun) return;
     for (const p of legacy.valid) {
       if (conflictPaths.has(p) || !registeredSet.has(p.toLowerCase())) continue;
       const src = join(legacyRoot, ...p.split('/'));
@@ -552,7 +552,10 @@ function syncBizKnowledgeManifest(dryRun = false) {
         rmSync(src, { force: false });
         cleaned.push(`knowledge/${p}`);
         pruneEmptyDirs(dirname(src), legacyRoot);
-      } catch {}
+      } catch (e) {
+        conflicts.push(`knowledge/${p} 清理旧源失败（${e.message}）：保留原件`);
+        conflictPaths.add(p);
+      }
     }
   };
 
@@ -561,19 +564,17 @@ function syncBizKnowledgeManifest(dryRun = false) {
     try { entries = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest).entries; } catch (e) {
       return { created: false, written: [], reused: [], pending: [], conflicts: [e.message], cleaned: [] };
     }
-    const known = new Set(entries.map(e => e.path.toLowerCase()));
     inspectOrPublish(legacy.valid, !dryRun);
-    if (conflicts.length) return { created: false, written, reused, pending: [], conflicts, cleaned: [] };
     let freshEntries = entries;
     if (!dryRun) {
       try { freshEntries = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest).entries; } catch (e) {
-        return { created: false, written, reused, pending: [], conflicts: [e.message], cleaned: [] };
+        return { created: false, written, reused, pending: [], conflicts: [...conflicts, e.message], cleaned: [] };
       }
     }
     const freshKnown = new Set(freshEntries.map(e => e.path.toLowerCase()));
     cleanupMigratedLegacy(freshKnown);
     const pending = legacy.valid.filter(p => !freshKnown.has(p.toLowerCase()) && !conflictPaths.has(p)).sort();
-    return { created: false, written, reused, pending, conflicts: [], cleaned };
+    return { created: false, written, reused, pending, conflicts, cleaned };
   };
 
   // 已有清单直接走登记分支，不扫描整个 devops/knowledge 目录；仅首次缺清单建档时分类目录
@@ -912,12 +913,17 @@ if (mode === '--apply') {
   }
   if (existsSync(MANIFEST_LOCK)) failOnManifestLock();
   const kSync = syncBizKnowledgeManifest(dryRun);
-  if (kSync.conflicts.length) die(`停：业务知识清单或待迁文件存在异常：\n  ${kSync.conflicts.join('\n  ')}\n  清单、旧源与目标原件均已保留，游标未改`, 2);
+  if (kSync.conflicts.length) {
+    if (kSync.cleaned.length) console.error(`[adapt-scan] 已验证并清理已迁入旧源 ${kSync.cleaned.length} 项（${kSync.cleaned.join('、')}）`);
+    if (kSync.pending.length) console.error(`[adapt-scan] 另有 ${kSync.pending.length} 项未登记待迁旧知识：${kSync.pending.join('、')}`);
+    die(`停：业务知识清单或待迁文件存在异常：\n  ${kSync.conflicts.join('\n  ')}\n  冲突项原件均已保留，游标未改`, 2);
+  }
   if (kSync.pending.length) {
     const mRel = `${extDir(TARGET)}/devops/knowledge/manifest.yaml`;
     console.error(`[adapt-scan] 现有业务知识清单 ${mRel} 保持原字节未覆盖，待知识维护者登记 ${kSync.pending.length} 项：`);
     if (kSync.written.length) console.error(`  已独占发布目标正文：${kSync.written.join('、')}`);
     if (kSync.reused.length) console.error(`  已保留现有目标正文：${kSync.reused.join('、')}`);
+    if (kSync.cleaned.length) console.error(`  已清理已登记同字节旧源：${kSync.cleaned.join('、')}`);
     console.error('  请在编辑器打开当前清单，保留你的最新顺序与启停决定后按需追加以下条目，再重跑同一 --apply：');
     kSync.pending.forEach(p => console.error(`    - {path: ${yamlStr(p)}, enabled: true}`));
     process.exit(1);
