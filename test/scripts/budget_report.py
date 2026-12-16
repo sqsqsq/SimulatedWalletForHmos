@@ -295,6 +295,33 @@ def resolve(repo: Path, ref: str) -> str:
     return WORKTREE if ref == WORKTREE else git(repo, "rev-parse", "--verify", ref + "^{commit}").strip()
 
 
+def verification_delta(repo: Path, base_ref: str | None = None) -> dict:
+    """一次离线验证的计量端点，文件键相对 extensions/。
+
+    干净工作树且未显式给基线时用 HEAD 的首父；首父不可用时抛出 ReportError。
+    """
+    cache = {}
+    try:
+        to = WORKTREE
+        if base_ref is not None:
+            base = resolve(repo, base_ref)
+        else:
+            head = resolve(repo, "HEAD")
+            base = head
+            if not git(repo, "status", "--porcelain", "-uall", "--", "extensions"):
+                _, *parents = git(repo, "rev-list", "--parents", "-1", head).split()
+                if not parents:
+                    raise ReportError(f"HEAD {head} 没有可用的首父提交作为验证计量基线")
+                base, to = parents[0], head
+        delta = compare(snapshot(repo, base, cache), snapshot(repo, to, cache), depth=None)
+    except (OSError, tarfile.TarError) as exc:
+        raise ReportError(f"读取验证计量端点失败：{exc}") from exc
+
+    total = delta["total"]
+    return {"base": base, "to": to, "G": total["G"], "X": total["X"],
+            "net": total["G"] - total["X"], "relocated": total["relocated"], "files": delta["files"]}
+
+
 def on_first_parent(repo: Path, base: str, to: str) -> bool:
     """base 是否就是 to 的 first-parent 链上的一点（to 为工作区时取 HEAD）。"""
     tip = resolve(repo, "HEAD") if to == WORKTREE else to

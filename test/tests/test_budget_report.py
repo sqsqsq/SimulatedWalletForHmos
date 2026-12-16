@@ -54,6 +54,8 @@ class SyntheticHistory(unittest.TestCase):
         write(root, "skills/y.py", '"""doc"""\nx = 1\ny = 2\n')
         run(root, "add", "-A"); run(root, "commit", "-qm", "c2")
         cls.c2 = run(root, "rev-parse", "HEAD")
+        cls.clean_delta = br.verification_delta(root)
+        cls.zero_delta = br.verification_delta(root, cls.c2)
         write(root, "skills/x.md", "  row1\nrow2\n")
         cls.ledger = root / "ledger.yaml"
         cls.ledger.write_text(yaml.safe_dump({
@@ -89,6 +91,16 @@ class SyntheticHistory(unittest.TestCase):
         self.assertEqual(7, t["to"]["total"])
         e = r["endpoint"]
         self.assertEqual((4, 2, 1), (e["total"]["G"], e["total"]["X"], e["total"]["relocated"]))
+        clean = self.clean_delta
+        self.assertEqual((self.c1, self.c2, 1), (clean["base"], clean["to"], clean["net"]))
+        self.assertEqual((0, {}), (self.zero_delta["net"], self.zero_delta["files"]))
+        worktree = br.verification_delta(self.root)
+        self.assertEqual((self.c2, br.WORKTREE, 0, 1, ["skills/x.md"]),
+                         (worktree["base"], worktree["to"], worktree["net"], worktree["relocated"],
+                          list(worktree["files"])))
+        explicit = br.verification_delta(self.root, self.base)
+        self.assertEqual((self.base, br.WORKTREE, 2, e["files"]),
+                         (explicit["base"], explicit["to"], explicit["net"], explicit["files"]))
         self.assertEqual((1, 1), (e["by_category"]["hooks_mjs"]["G"], e["by_category"]["hooks_mjs"]["X"]))
         self.assertEqual("added", e["files"]["skills/y.py"]["status"])
         self.assertEqual(1, e["total"]["files_added"])

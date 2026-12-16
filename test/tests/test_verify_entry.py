@@ -5,8 +5,6 @@
 影响面与对比用例在临时 Git 仓里用真实入口跑出真实摘要。
 """
 import argparse
-import contextlib
-import io
 import json
 import os
 import shutil
@@ -14,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
@@ -210,12 +209,39 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertEqual(("failure-modes", "prep_failed"), (lane_summary["steps"][0]["name"], lane_summary["steps"][0]["status"]))
         self.assertIn("准备失败，步骤没有执行", lane_log)
 
+        handback_scope = "test/tests/test_verify_entry.py::TheHandbackRunsInLanes"
+        selection_scope = "test/tests/test_verify_entry.py::AutoAffectedSelectionAndReport"
+        handback_node = handback_scope + "::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them"
+        selection_node = selection_scope + "::test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename"
+        history_order = [selection_scope]
+        affected_runs = []
+
+        def timed_affected(argv, cwd, env):
+            if str(env.get("STORY_TEST_TIMING_JSON", "")).endswith("affected-classes.json"):
+                affected_runs.append(json.loads(env.get("STORY_TEST_SCOPE_ORDER", "[]")))
+                if "-n" in argv and argv[argv.index("-n") + 1] == "2":
+                    Path(env["STORY_TEST_TIMING_JSON"]).write_text(json.dumps({
+                        "collected": 2,
+                        "classes": [{"class": handback_scope, "seconds": 46, "tests": 1},
+                                    {"class": selection_scope, "seconds": 38, "tests": 1}],
+                        "workers": {"gw0": {"start_ts": 100, "end_ts": 138, "nodes": [selection_node]},
+                                    "gw1": {"start_ts": 105, "end_ts": 151, "nodes": [handback_node]}},
+                        "failed_nodes": [handback_node],
+                    }), encoding="utf-8")
+                    return 1, "1 failed, 1 passed in 52.00s", None
+            return no_spawn(argv, cwd, env)
+
         # 单独 full 与 affected 的启动参数由真实入口派发；共享前态与交回走同一个 prepare_shared，已在上面用真实装配验过，这里不重复准备。
         with self.scratch_repo() as repo_patch, \
                 mock.patch.object(verify, "prepare_shared"), \
-                mock.patch.object(verify, "_run_with_peak_memory", side_effect=no_spawn), \
+                mock.patch.object(verify, "_run_with_peak_memory", side_effect=timed_affected), \
+                mock.patch.object(verify, "version", return_value="3.8.0"), \
                 mock.patch("builtins.print"):
             (repo_patch / "extensions").mkdir()
+            inventory = repo_patch / "test" / "inventory" / "node-map.yaml"
+            inventory.parent.mkdir(parents=True)
+            inventory.write_text(json.dumps({"nodes": {handback_node.removeprefix("test/tests/"): {"group": "T"}}}), encoding="utf-8")
+
             def latest(scenario: str) -> dict:
                 dirs = sorted((repo_patch / "output" / "verify").iterdir(), reverse=True)
                 return json.loads((next(d for d in dirs if d.name.endswith(f"-{scenario}")) / "summary.json").read_text(encoding="utf-8"))
@@ -227,13 +253,27 @@ class TheHandbackRunsInLanes(unittest.TestCase):
             workers_full = latest("full")
             codes.append(verify.main(["affected", "test_verify_entry.py", "-k", "parallel"]))
             affected = latest("affected")
+
+            history = repo_patch / "output" / "verify" / "20000101-000000-full"
+            history.mkdir(parents=True)
+            (history / "summary.json").write_text(json.dumps({"scenario": "full", "finished_at": "2000-01-01T00:00:10",
+                "steps": [{"name": "full", "exit_code": 0, "status": "passed", "counts": {"collected": 3, "passed": 3},
+                           "timing_file": "full-classes.json"}]}), encoding="utf-8")
+            other_scope = "test/tests/not_selected.py::TestOther"
+            (history / "full-classes.json").write_text(json.dumps({
+                "classes": [{"class": other_scope, "seconds": 95, "tests": 1},
+                            {"class": selection_scope, "seconds": 72, "tests": 1},
+                            {"class": handback_scope, "seconds": 30, "tests": 1}],
+            }), encoding="utf-8")
+
             codes.append(verify.main([
-                "affected",
-                "test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
-                "test/tests/test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
-                "test_verify_entry.py::AutoAffectedSelectionAndReport::test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename",
+                "affected", handback_node.removeprefix("test/tests/"), handback_scope, selection_node,
             ]))
             exact_two_groups = latest("affected")
+            self.assertEqual(history_order, affected_runs[-1])
+            codes.append(verify.main(["affected", handback_node]))
+            one_group = latest("affected")["steps"][0]
+            self.assertEqual([], affected_runs[-1])
             codes.append(verify.main([
                 "affected",
                 "test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
@@ -247,7 +287,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 verify.main(["affected", "test_verify_entry.py", "--workers", "0"])
             self.assertEqual(before, {p.name for p in (repo_patch / "output" / "verify").iterdir()}, "找不到的测试先报，不该建日志目录")
-        self.assertEqual([0, 0, 0, 0, 0], codes)
+        self.assertEqual([0, 0, 0, 1, 0, 0], codes)
         self.assertEqual("full", solo_full["steps"][0]["name"])
         solo = solo_full["steps"][0]["argv"]
         self.assertNotEqual(full, solo, "日常 full 比交回的完整组合少两条重型链")
@@ -255,6 +295,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
                           "--deselect", verify.HEAVY_CHAINS[1]], solo[-6:])
         self.assertFalse(solo_full["selection"]["selection_complete"], solo_full["selection"])
         self.assertFalse(solo_full["selection"]["measurable"], solo_full["selection"])
+        self.assertEqual("unavailable", solo_full["budget_delta"]["status"])
         self.assertIn("-n 12 --dist loadscope", " ".join(workers_full["steps"][0]["argv"]))
         affected_argv = affected["steps"][0]["argv"]
         self.assertEqual("affected", affected["steps"][0]["name"])
@@ -266,16 +307,48 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         exact_argv = exact_two_groups["steps"][0]["argv"]
         self.assertEqual(2, exact_two_groups["resources"]["workers"], exact_two_groups["resources"])
         self.assertIn("-n 2 --dist loadscope", " ".join(exact_argv))
+        self.assertIn("--no-loadscope-reorder", exact_argv)
+        self.assertNotIn("--no-loadscope-reorder", one_group["argv"])
+        self.assertEqual(1, one_group["workers_configured"])
         self.assertEqual([
-            "test_verify_entry.py::TheHandbackRunsInLanes::test_the_parent_prepares_once_hands_the_paths_down_and_clears_them",
-            "test_verify_entry.py::AutoAffectedSelectionAndReport::test_s16_deleted_test_without_successor_escalates_and_real_git_add_delete_rename",
+            handback_scope.removeprefix("test/tests/"), selection_node.removeprefix("test/tests/"),
         ], exact_two_groups["selection"]["selected_targets"])
+        self.assertEqual(2, exact_two_groups["selection"]["selected_count"])
+        exact_step = exact_two_groups["steps"][0]
+        self.assertEqual(("failed", [handback_node]), (exact_step["status"], exact_step["failed_nodes"]))
+        parallelism = exact_step["parallelism"]
+        self.assertTrue(parallelism["timing_available"])
+        slowest_worker = parallelism["slowest_worker"]
+        self.assertEqual(("gw1", 46, [handback_scope]),
+                         (slowest_worker["id"], slowest_worker["wall_seconds"], slowest_worker["slow_classes"]))
+        self.assertEqual([handback_scope], parallelism["new_slow_classes"])
+        self.assertEqual([selection_node.removeprefix("test/tests/")], exact_step["inventory"]["unmapped_nodes"])
         exp_step_by_name = {s["name"]: s for s in explicit_workers_and_lanes["steps"]}
         self.assertEqual(["affected", "assembly", "cli-tests", "compileall", "node-check", "validate-clis"], sorted(exp_step_by_name))
         self.assertEqual(4, exp_step_by_name["affected"]["workers_configured"])
         self.assertEqual(4, explicit_workers_and_lanes["resources"]["workers"])
         self.assertEqual(["cli-tests", "assembly", "compileall", "validate-clis", "node-check"], explicit_workers_and_lanes["selection"]["extra_lanes"])
         self.assertIn("-n 4 --dist loadscope", " ".join(exp_step_by_name["affected"]["argv"]))
+
+        from conftest import pytest_collection_modifyitems
+
+        # 实际收到的慢类前移。其他组沿 xdist 的按大小派发顺序，同长与组内保持顺序。
+        primary = [selection_scope + "::test_z", selection_scope + "::test_a"]
+        remaining = ["test/tests/new.py::test_z", "test/tests/new.py::test_a"]
+        collected = [SimpleNamespace(nodeid=node) for node in [handback_node, remaining[0], primary[0], remaining[1], primary[1]]]
+        original = collected[:]
+        with mock.patch.dict(os.environ, {"STORY_TEST_SCOPE_ORDER": ""}):
+            pytest_collection_modifyitems(collected)
+        self.assertEqual(original, collected)
+        with mock.patch.dict(os.environ, {"STORY_TEST_SCOPE_ORDER": json.dumps([other_scope])}):
+            pytest_collection_modifyitems(collected)
+        self.assertEqual([remaining[0], primary[0], remaining[1], primary[1], handback_node],
+                         [item.nodeid for item in collected])
+        collected[:] = original
+        order = [selection_scope, handback_scope]
+        with mock.patch.dict(os.environ, {"STORY_TEST_SCOPE_ORDER": json.dumps(order)}):
+            pytest_collection_modifyitems(collected)
+        self.assertEqual([*primary, handback_node, *remaining], [item.nodeid for item in collected])
 
         # R5：正常回执省略零项（没有 skipped / errors 键）仍要可计量；缺收集数、四类计数全缺、类型不对、不守恒、中断都不算
         def full_step(counts: dict, *, exit_code: int = 1, complete: bool = True) -> dict:
@@ -376,7 +449,7 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             commit("base")
 
             # 1) 窄选：改知识读取器，只选知识相关测试集合（含两个消费端），不升级。
-            knowledge.write_text(knowledge.read_text(encoding="utf-8") + "\n// w1-07\n", encoding="utf-8")
+            knowledge.write_text(knowledge.read_text(encoding="utf-8") + "\nexport const budgetProbe = 1;\n", encoding="utf-8")
             commit("knowledge reader")
             summary, code = select()
             sel = summary["selection"]
@@ -388,6 +461,9 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
             self.assertIn("test/tests/test_knowledge_task.py", sel["selected_files"])
             self.assertLess(len(sel["selected_files"]), 15)
             self.assertEqual(["affected"], [s["name"] for s in summary["steps"]])
+            self.assertEqual((1, 0, 1, 0), tuple(summary["budget_delta"][k] for k in ("G", "X", "net", "relocated")))
+            knowledge_delta = summary["budget_delta"]["files"][knowledge.relative_to(repo / "extensions").as_posix()]
+            self.assertEqual(1, knowledge_delta["G"])
             self.assertEqual(sorted(Path(p).name for p in sel["selected_files"]),
                              verify._pytest_argv_signature(summary["steps"][0]["argv"])["targets"])
 

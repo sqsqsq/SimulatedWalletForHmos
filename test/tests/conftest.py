@@ -12,16 +12,19 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
+import sys
 import tempfile
 import time
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 import pytest
 
 _PRELOAD = Path(__file__).with_name("ts_transpile_cache.cjs").resolve()
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 os.environ.setdefault("STORY_TEST_TS_CACHE", str(Path(tempfile.gettempdir()) / "story-ts-transpile-cache-v2"))
 os.environ["NODE_OPTIONS"] = " ".join(filter(None, [os.environ.get("NODE_OPTIONS", ""), f'--require "{_PRELOAD.as_posix()}"']))
 
@@ -39,8 +42,6 @@ _sanitize_inherited_git_config_env()
 
 #: 整轮全量的目标用时（秒）
 SUITE_BUDGET = 120
-#: 一个类在全量并行下的汇总用时上限（秒）：超过它，这个类就开始拖整轮
-CLASS_BUDGET = 45
 
 _spawns = 0
 _real_init = subprocess.Popen.__init__
@@ -66,6 +67,24 @@ _test_start_ts = 0.0
 _node_outcomes: dict[str, str] = {}
 _workers: dict[str, dict] = {}
 _deselected_nodes: list[str] = []
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(items):
+    order = os.environ.get("STORY_TEST_SCOPE_ORDER")
+    if order:
+        scopes = json.loads(order)
+        ranks = {scope: index for index, scope in enumerate(scopes)}
+        # 沿用 xdist loadscope 的组键及默认组大小顺序，优先派发实际收集到的慢组。
+        sizes = Counter(item.nodeid.rsplit("::", 1)[0] for item in items)
+
+        def priority(item):
+            scope = item.nodeid.rsplit("::", 1)[0]
+            if scope in ranks:
+                return 0, ranks[scope]
+            return 1, -sizes[scope]
+
+        items.sort(key=priority)
 
 
 @pytest.hookimpl(tryfirst=True)
@@ -140,7 +159,6 @@ def pytest_terminal_summary(terminalreporter):
     wall = time.time() - _started
     dump = os.environ.get("STORY_TEST_TIMING_JSON")
     if dump:      # 给计时拆分用：墙钟、全部类的合计用时、每条用例的 call 用时、实际 worker 区间与未通过/未执行节点
-        import json  # noqa: PLC0415
         collected = getattr(terminalreporter, "_numcollected", None)
         if not isinstance(collected, int) or collected <= 0:
             collected = sum(n for _, (_, n, _, _) in _classes.items())
@@ -171,6 +189,8 @@ def pytest_terminal_summary(terminalreporter):
             terminalreporter.write_line(f"类合计 {s:6.0f}s  {n:3d} 条  子进程 {p:4d}  {k}")
         for k, v in calls[:5]:
             terminalreporter.write_line(f"节点 call {v:6.1f}s  {k}")
+    from verify import CLASS_BUDGET
+
     slow = sorted(((s, n, p, k) for k, (s, n, p, _h) in _classes.items() if s > CLASS_BUDGET), reverse=True)
     full = len(_classes) > 100
     if not slow and (wall <= SUITE_BUDGET or not full):

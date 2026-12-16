@@ -43,6 +43,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes
 from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 import yaml
@@ -59,6 +60,8 @@ PARALLEL = ["-n", "auto", "--dist", "loadscope"]
 #: 各通道的固定并发上限：全量 worker 数（full 与 handback 同一个）、失效形态进程数（handback 与 full 已错峰串行，可满核并发）、cli 离线测试 worker 数。
 #: 全量 8 个 worker：测试进程内的 node 宿主下 8 worker 比 4 worker 快一倍、内存仍宽裕（2.0.2 F 批实测，用户 2026-11-04 同意固定为 8）
 FULL_WORKERS, FAILURE_JOBS, CLI_WORKERS = 8, 8, 1
+#: 用时复核依据，pytest 计时检测器与这里的排程提示共用。
+CLASS_BUDGET = 45
 #: 第二次从空目录重建：装配专项，只在被测 Framework 登记、本地补丁或模板装配代码变了时跑；full 不选它
 SECOND_REBUILD = "test/tests/test_verifier_chain_in_workspace.py::ASecondEmptyDirectoryRebuildsTheSameCombination"
 #: 两条重型链：各自真实跑完整阶段链。日常 full 不选它们；完整 handback 与升级到 full 的组合照常选。
@@ -92,6 +95,14 @@ def _resolve_affected_target(raw: str) -> tuple[str, str]:
     return resolved, _normalize_target_token(resolved)
 
 
+def _resolved_affected_targets(targets: list[str]) -> dict[str, str]:
+    resolved = {}
+    for raw in targets:
+        path, key = _resolve_affected_target(raw)
+        resolved.setdefault(key, path)
+    return resolved
+
+
 def _resolve_affected_workers(resolved_targets: list[str], workers: int | None = None) -> int:
     """确定定向跑法的 worker 数：显式传值优先；精确 :: 选例按已知独立文件/类数收窄，其余沿项目离线并发上限。"""
     if workers is not None:
@@ -107,13 +118,7 @@ def _resolve_affected_workers(resolved_targets: list[str], workers: int | None =
 def affected_steps(targets: list[str], keyword: str | None,
                    workers: int | None = None) -> list[tuple[str, list[str]]]:
     """支持仓根相对路径、test/tests 下文件名及精确 `文件::类::方法[参数]` 节点；自动去重并按已知独立组收窄或复用离线并发上限。"""
-    resolved: list[str] = []
-    seen_keys: set[str] = set()
-    for t in targets:
-        target_str, key = _resolve_affected_target(t)
-        if key not in seen_keys:
-            seen_keys.add(key)
-            resolved.append(target_str)
+    resolved = list(_resolved_affected_targets(targets).values())
     extra = ["--durations", "10"]
     if keyword:
         extra.extend(["-k", keyword])
@@ -621,8 +626,11 @@ def parse_failure_modes_counts(text: str) -> dict:
 
 def candidate_identity() -> dict:
     def safe_git(args: list[str], *, strip: bool = True) -> str | None:
-        proc = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=REPO, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace")
+        try:
+            proc = subprocess.run(["git", "-c", "core.quotepath=false", *args], cwd=REPO, capture_output=True,
+                                  text=True, encoding="utf-8", errors="replace")
+        except OSError:
+            return None
         if proc.returncode != 0:
             return None
         return proc.stdout.strip() if strip else proc.stdout
@@ -710,11 +718,127 @@ def _workers_configured_from_argv(argv: list[str] | None) -> int | str | None:
     return None
 
 
+def _scope_history(log_dir: Path, sig: dict) -> dict[str, float]:
+    """取最近主套件与其后含相关慢组的最近定向回执。"""
+    history: dict[str, float] = {}
+    have_affected = False
+    try:
+        runs = sorted((p for p in log_dir.parent.iterdir() if p.name < log_dir.name
+                       and p.name.endswith(("-affected", "-full", "-handback"))), reverse=True)
+    except OSError:
+        return history
+
+    def selected(scope: str) -> bool:
+        key = _normalize_target_token(scope)
+        return key not in sig["deselect"] and any(
+            t == "test/tests" or t == key or key.startswith((f"{t}::", f"{t}/"))
+            or t.startswith((f"{key}::", f"{key}["))
+            for t in sig["targets"]
+        )
+
+    for previous in runs:
+        try:
+            if not (previous / "full-classes.json").is_file() and (
+                have_affected or not (previous / "affected-classes.json").is_file()
+            ):
+                continue
+            data = json.loads((previous / "summary.json").read_text(encoding="utf-8"))
+            step = next((s for s in data.get("steps", []) if s.get("name") in ("affected", "full")), None)
+            if not data.get("finished_at") or not _step_result_measurable(step):
+                continue
+            name = step["name"]
+            timing = f"{name}-classes.json"
+            if step.get("timing_file") != timing:
+                continue
+            tdata = json.loads((previous / timing).read_text(encoding="utf-8"))
+            elapsed = {
+                row["class"]: row["seconds"] for row in tdata.get("classes", [])
+                if isinstance(row.get("class"), str) and isinstance(row.get("seconds"), (int, float))
+                and selected(row["class"])
+            }
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+        if name == "affected":
+            have_affected = any(seconds > CLASS_BUDGET for seconds in elapsed.values())
+            if not have_affected:
+                continue
+        for scope, seconds in elapsed.items():
+            history[scope] = max(history.get(scope, 0), seconds)
+        if name == "full":
+            break
+    return history
+
+
+def _loadscope_reorder_supported() -> bool:
+    try:
+        installed = version("pytest-xdist")
+    except PackageNotFoundError:
+        return False
+    major_minor = re.match(r"(\d+)\.(\d+)", installed)
+    return bool(major_minor and tuple(map(int, major_minor.groups())) >= (3, 8))
+
+
+def _parallelism(intervals: dict[str, dict], classes: list[dict], history: dict[str, float],
+                 order: list[str]) -> dict:
+    spans = {
+        worker: row["end_ts"] - row["start_ts"] for worker, row in intervals.items()
+        if isinstance(row.get("start_ts"), (int, float))
+        and isinstance(row.get("end_ts"), (int, float))
+    }
+    slowest_worker = None
+    slow = [row["class"] for row in classes if row["seconds"] > CLASS_BUDGET]
+    if spans:
+        worker = max(spans, key=spans.get)
+        scopes = {"::".join(node.split("::", 2)[:2]) for node in intervals[worker].get("nodes", [])}
+        slowest_worker = {
+            "id": worker, "wall_seconds": round(spans[worker], 2),
+            "slow_classes": [scope for scope in slow if scope in scopes],
+        }
+    return {
+        "timing_available": bool(spans),
+        "slowest_worker": slowest_worker,
+        "single_worker": len(intervals) == 1 if intervals else None,
+        "new_slow_classes": [s for s in slow if history.get(s, 0) <= CLASS_BUDGET] if history else None,
+        "class_budget_s": CLASS_BUDGET,
+        "scope_order": order,
+    }
+
+
+def _test_inventory(worker_intervals: dict[str, dict]) -> dict:
+    executed = {
+        _normalize_target_token(node) for row in worker_intervals.values() for node in row.get("nodes", [])
+        if node.startswith("test/tests/")
+    }
+    if not executed:
+        return {"status": "unavailable", "reason": "缺少本仓测试节点回执", "unmapped_nodes": []}
+    try:
+        path = REPO / "test" / "inventory" / "node-map.yaml"
+        data = yaml.load(path.read_text(encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
+        mapped = {_normalize_target_token(node) for node in data["nodes"]}
+    except (OSError, ValueError, yaml.YAMLError, TypeError, KeyError) as exc:
+        return {"status": "unavailable", "reason": str(exc), "unmapped_nodes": []}
+    return {"status": "checked", "unmapped_nodes": sorted(executed - mapped)}
+
+
 def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
     with SHARED._lock:
         shared_env = dict(SHARED.env)
     env = {**os.environ, "PYTHONIOENCODING": "utf-8", **shared_env}
     is_pytest = len(argv) >= 3 and argv[1] == "-m" and argv[2] == "pytest"
+    sig = _pytest_argv_signature(argv) if is_pytest else None
+    configured = _workers_configured_from_argv(argv)
+    track_cost = is_pytest and name in ("full", "affected")
+    history: dict[str, float] = {}
+    scope_order: list[str] = []
+    env.pop("STORY_TEST_SCOPE_ORDER", None)
+    env.pop("STORY_TEST_TIMING_JSON", None)
+    if track_cost and isinstance(configured, int) and configured > 1 and sig:
+        history = _scope_history(log_dir, sig)
+        order = sorted((s for s in history if history[s] > CLASS_BUDGET), key=lambda s: (-history[s], s))
+        if order and _loadscope_reorder_supported():
+            scope_order = order
+            env["STORY_TEST_SCOPE_ORDER"] = json.dumps(scope_order)
+            argv = [*argv, "--no-loadscope-reorder"]
     timing_file: Path | None = None
     if is_pytest and name in ("full", "affected", "assembly", "cli-tests"):
         timing_file = log_dir / f"{name}-classes.json"
@@ -755,12 +879,16 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
     failed_nodes: list[str] = []
     skipped_nodes: list[str] = []
     deselected_nodes: list[str] = []
+    all_cls: list[dict] = []
     if timing_file and timing_file.is_file():
         try:
             tdata = json.loads(timing_file.read_text(encoding="utf-8"))
             if isinstance(tdata.get("collected"), int) and tdata["collected"] > 0 and "collected" not in counts:
                 counts["collected"] = tdata["collected"]
-            all_cls = tdata.get("classes") or []
+            all_cls = [
+                row for row in tdata.get("classes") or []
+                if isinstance(row.get("class"), str) and isinstance(row.get("seconds"), (int, float))
+            ]
             slowest_classes = all_cls[:10]
             test_files = sorted({
                 _normalize_target_token(r["class"].split("::", 1)[0])
@@ -772,10 +900,9 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
             failed_nodes = list(tdata.get("failed_nodes") or [])
             skipped_nodes = list(tdata.get("skipped_nodes") or [])
             deselected_nodes = list(tdata.get("deselected_nodes") or [])
-        except (OSError, ValueError):
+        except (OSError, ValueError, AttributeError, TypeError):
             pass
 
-    sig = _pytest_argv_signature(argv) if is_pytest else None
     rec = {
         "name": name,
         "argv": argv,
@@ -790,7 +917,7 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
         "slowest_classes": slowest_classes,
         "test_files": test_files,
         "selected_targets": (sig or {}).get("targets", []),
-        "workers_configured": _workers_configured_from_argv(argv),
+        "workers_configured": configured,
         "workers_observed": workers_observed,
         "worker_intervals": worker_intervals,
         "failed_nodes": failed_nodes,
@@ -799,6 +926,27 @@ def run(name: str, argv: list[str], log_dir: Path) -> tuple[str, bool, str]:
         "peak_rss_mb": peak_mb if peak_mb is not None else "unknown",
         "summary_line": line,
     }
+    if track_cost:
+        cost = rec["parallelism"] = _parallelism(worker_intervals, all_cls, history, scope_order)
+        with _PRINT:
+            worker = cost["slowest_worker"]
+            if worker:
+                print(f"  [用时] {name} 实际 {len(workers_observed)} worker（配置 {configured}），"
+                      f"最慢 {worker['id']} {worker['wall_seconds']:.1f}s", flush=True)
+                if worker["slow_classes"]:
+                    print(f"    最慢 worker 的慢组（{len(worker['slow_classes'])} 个）"
+                          + "、".join(worker["slow_classes"]), flush=True)
+            else:
+                print(f"  [用时] {name} 缺少可用 worker 用时回执，查看 {log_file.name}。", flush=True)
+            for scope in cost["new_slow_classes"] or []:
+                print(f"    [新见慢组] {scope}", flush=True)
+    if timing_file and name != "cli-tests":
+        inventory = rec["inventory"] = _test_inventory(worker_intervals)
+        with _PRINT:
+            for node in inventory["unmapped_nodes"]:
+                print(f"  [测试清单未映射] {node}", flush=True)
+            if inventory["status"] == "unavailable" and workers_observed:
+                print(f"  [测试清单不可用] {inventory['reason']}", flush=True)
     with _STEP_RECORDS_LOCK:
         _STEP_RECORDS[name] = rec
     return name, ok, line
@@ -843,13 +991,18 @@ def _affected_lanes_from_plan(plan: dict, keyword: str | None, workers: int = FU
 
 def _manual_affected_plan(args: argparse.Namespace) -> dict:
     """将手选 targets / --lane 去重归一并组装成与 _affected_lanes_from_plan 共用的计划。"""
-    resolved_tokens: list[str] = []
-    seen_targets: set[str] = set()
-    for t in getattr(args, "targets", None) or []:
-        _target_str, norm_key = _resolve_affected_target(t)
-        if norm_key not in seen_targets:
-            seen_targets.add(norm_key)
-            resolved_tokens.append(norm_key)
+    targets = _resolved_affected_targets(getattr(args, "targets", None) or [])
+    resolved_tokens = []
+    for target in targets:
+        file, _, suffix = target.partition("::")
+        node, parametrized, _ = suffix.partition("[")
+        ancestors = [file] if suffix else []
+        parts = node.split("::")
+        ancestors.extend(f"{file}::{'::'.join(parts[:i])}" for i in range(1, len(parts)))
+        if parametrized:
+            ancestors.append(f"{file}::{node}")
+        if not any(parent in targets for parent in ancestors):
+            resolved_tokens.append(target)
     dedup_lanes: list[str] = []
     for lane in getattr(args, "lanes", None) or []:
         if lane not in dedup_lanes:
@@ -1504,6 +1657,30 @@ def _summary_workers(args: argparse.Namespace, ordered_steps: list[dict]) -> int
     return getattr(args, "workers", None) or "auto"
 
 
+def _budget_delta(base: str | None) -> dict:
+    try:
+        from budget_report import verification_delta
+
+        delta = verification_delta(REPO, base)
+    except Exception as exc:  # 计量不可用时，验证仍按自身结果退出。
+        reason = f"{type(exc).__name__}: {exc}"
+        print(f"[预算] 不可用，{reason}", flush=True)
+        return {"status": "unavailable", "reason": reason}
+    print(f"[预算] 增 {delta['G']}，退 {delta['X']}，净 {delta['net']:+d}，搬移 {delta['relocated']}，"
+          f"{delta['base']} → {delta['to']}", flush=True)
+    if base is not None:
+        print("  [范围] --changed --base 的选例截至 HEAD，预算计量截至当前工作树。", flush=True)
+    changes = sorted(delta["files"].items(), key=lambda item: (-item[1]["G"], -item[1]["X"]))
+    for path, row in changes[:3]:
+        if row["G"] or row["X"] or row["relocated"]:
+            print(f"  extensions/{path}  +{row['G']} -{row['X']}，搬移 {row['relocated']}", flush=True)
+    if delta["G"] and not delta["X"]:
+        print("  [复核] 本次有新增且旧内容退出为零，核新增职责的消费者与既有实现。", flush=True)
+    elif delta["G"] or delta["X"]:
+        print("  [复核] 核主要增退是否对应职责变化与旧路径退出。", flush=True)
+    return delta
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="离线验证的固定入口")
     sub = parser.add_subparsers(dest="scenario", required=True)
@@ -1580,8 +1757,11 @@ def main(argv: list[str] | None = None) -> int:
         elif plan.get("no_changes"):
             print("  [免选依据] 未检测到任何变更文件。", flush=True)
 
-    lanes = scenario(args)
     started = time.monotonic()
+    budget = {"budget_delta": _budget_delta(getattr(args, "base", None))} if args.scenario in (
+        "affected", "full", "handback"
+    ) else {}
+    lanes = scenario(args)
     prep_info = {"ok": True, "wall_seconds": 0.0, "error": None, "log": None}
     results: list[tuple[str, bool, str]] = []
     exit_code = 0
@@ -1594,7 +1774,7 @@ def main(argv: list[str] | None = None) -> int:
         except BaseException as exc:  # noqa: BLE001 —— 装配守卫用 SystemExit 中止，同样要记进汇总
             if isinstance(exc, KeyboardInterrupt):
                 raise
-            wall_prep = round(time.monotonic() - started, 2)
+            wall_prep = round(time.monotonic() - prep_started, 2)
             err = f"{type(exc).__name__}: {exc}"
             line = f"[失败] 共享前态（准备，{wall_prep:.0f} 秒）：{err}——各通道没有执行"
             (log_dir / "共享前态.log").write_text(f"{line}\n", encoding="utf-8")
@@ -1627,10 +1807,11 @@ def main(argv: list[str] | None = None) -> int:
                 "argv": list(argv) if argv is not None else sys.argv[1:],
                 "started_at": started_dt.isoformat(timespec="seconds"),
                 "finished_at": datetime.now().isoformat(timespec="seconds"),
-                "wall_seconds": wall_prep,
+                "wall_seconds": round(time.monotonic() - started, 2),
                 "exit_code": exit_code,
                 "ok": False,
                 "candidate": candidate_identity(),
+                **budget,
                 "selection": _build_selection_block(args, log_dir, not_run_steps),
                 "preparation": prep_info,
                 "steps": not_run_steps,
@@ -1695,6 +1876,7 @@ def main(argv: list[str] | None = None) -> int:
         "exit_code": exit_code,
         "ok": exit_code == 0,
         "candidate": candidate_identity(),
+        **budget,
         "selection": _build_selection_block(args, log_dir, ordered_steps),
         "preparation": prep_info,
         "steps": ordered_steps,

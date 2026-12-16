@@ -238,8 +238,8 @@ nodes:
     guard: 包原始基线、R 分档、端点与累计序列同出一份完整报告；签收须具名且可核——缺名、空白名、具名但不可核都不代签。
     entry: ''
     upstream: ''
-    consequence: 真实临时 Git 仓三笔提交加工作区改动与手写台账，经生产入口 br.build 出报告，核包 R=150% 分档、端点与累计序列、缺名与空白名不代签、具名且绑定交付的签认才 confirmed，后果在报告的 review_status 与 markdown；多处以 assertIn 锁报告句子，br.control 那段是直调加手工组装入参
-    legal_variant: 未记录
+    consequence: 真实临时 Git 仓三笔提交加工作区改动与手写台账，经生产入口 br.build 出报告，核包 R=150% 分档、端点与累计序列、缺名与空白名不代签、具名且绑定交付的签认才 confirmed，后果在报告的 review_status 与 markdown；多处以 assertIn 锁报告句子，br.control 那段是直调加手工组装入参 在途、指定基线和已提交的提前差分与同一预算端点逐项核对。
+    legal_variant: 扩展无差额、仅移动和有实质增长均可计量。
     status: 有效
     timing: 快
     parallel_risk: 无
@@ -1688,8 +1688,8 @@ nodes:
     guard: S16 R1：真 Git 增删改名、删除无接替、规则指向缺失测试、窄选、未映射、纯文档与公共装配，都由真实选择器在真实变更上判。
     entry: verify.main(["affected", "--changed", "--base", "HEAD~1"])（verify.py 场景入口本身；_run_with_peak_memory 与 prepare_shared 替掉，只核选择与派发）
     upstream: ''
-    consequence: 临时 Git 仓里真实提交后跑 verify.main(["affected","--changed"])，核知识改动窄选、Framework pin 升级 full 加 assembly、未映射与删除无接替与规则目标缺失升级 handback、纯文档零通道、改名与新增定向选中，都落在 summary.json 的 selection 与派发 argv。
-    legal_variant: 未记录
+    consequence: 临时 Git 仓里真实提交后跑 verify.main(["affected","--changed"])，核知识改动窄选、Framework pin 升级 full 加 assembly、未映射与删除无接替与规则目标缺失升级 handback、纯文档零通道、改名与新增定向选中，都落在 summary.json 的 selection 与派发 argv。 同一次真实仓变更在装配前读取有效行差分，新增不改验证退出状态。
+    legal_variant: 显式基线与未指定基线各按原选例契约读取。
     status: 有效
     timing: 中
     parallel_risk: 无
@@ -1704,8 +1704,8 @@ nodes:
     entry: verify.main(["handback"]) / verify.main(["failure-modes"]) / verify.main(["full"]) / verify.main(["affected", …])（verify.py 的场景入口本身）；真实共享前态经 verify.prepare_shared → run_multi_case.create_workspace_template
       与 publish_to_demo.install_extension；各步子进程只在最外层替掉（verify._run_with_peak_memory）
     upstream: ''
-    consequence: 真实 verify.main(["handback"]) 真实装配一次模板与安装包，三条通道的每一步拿到同一组真实路径且跑时模板、边界记录与安装包在场，summary.json 落盘，跑完后临时路径被清、共享前态复位；父准备失败、装一半失败与单通道准备失败也由真实入口判；只替掉各步子进程，锁了多处报错用字与 argv 片段，并要求 demo 工作区干净。
-    legal_variant: 未记录
+    consequence: 真实 verify.main(["handback"]) 真实装配一次模板与安装包，三条通道的每一步拿到同一组真实路径且跑时模板、边界记录与安装包在场，summary.json 落盘，跑完后临时路径被清、共享前态复位；父准备失败、装一半失败与单通道准备失败也由真实入口判；只替掉各步子进程，锁了多处报错用字与 argv 片段，并要求 demo 工作区干净。 验重叠选择去重、历史慢组优先、单组及失败时的 worker 和未映射节点回执。
+    legal_variant: 无历史时保持原顺序，缺 Git 时测试照常执行。
     status: 有效
     timing: 慢（真实整份模板装配）
     parallel_risk: 无
