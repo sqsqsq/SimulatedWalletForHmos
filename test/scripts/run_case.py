@@ -868,10 +868,13 @@ def _verify_coding_not_started_evidence(
             except (OSError, ValueError):
                 pass
 
-    # 扫描 out_dir/live.jsonl 与 out_dir/events.jsonl：提取 cli_run_started 顺序与当轮及后续事件（旧轮不得充当当轮正证）
+    # 分流扫描 out_dir/live.jsonl 与 out_dir/events.jsonl：
+    # 1) 从 cli_run_started 提取各次调用顺序 cli_start_order 与其自身声明的 turn（跨流不继承“最近一轮”）；
+    # 2) 聚合流各事件仅凭自身 run_id/cli_run_id 或自身 turn 归属；缺归属或与 cli_run_started 矛盾时不得充作正证；
+    # 3) 历史及同窗的 coding/post-plan 否决证据仍全量拦截。
     cli_start_order: dict[str, int] = {}
     cli_start_turn: dict[str, int | None] = {}
-    out_events_parsed: list[tuple[dict[str, Any], int | None]] = []
+    stream_events: list[dict[str, Any]] = []
     for out_ev_file in (out_dir / "live.jsonl", out_dir / "events.jsonl"):
         if not out_ev_file.is_file():
             continue
@@ -879,7 +882,6 @@ def _verify_coding_not_started_evidence(
             out_lines = out_ev_file.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             out_lines = []
-        active_turn: int | None = None
         for line in out_lines:
             if not line.strip():
                 continue
@@ -889,25 +891,60 @@ def _verify_coding_not_started_evidence(
                 continue
             if not isinstance(ev, dict):
                 continue
-            ev_turn = _parse_optional_int(ev.get("turn"))
-            if ev_turn is not None:
-                active_turn = ev_turn
-            eff_turn = ev_turn if ev_turn is not None else active_turn
-            out_events_parsed.append((ev, eff_turn))
+            stream_events.append(ev)
             ev_kind = str(ev.get("type") or ev.get("event") or "").strip()
             if ev_kind == "cli_run_started":
                 crid = str(ev.get("cli_run_id") or "").strip()
-                if crid and crid not in cli_start_order:
-                    cli_start_order[crid] = len(cli_start_order)
-                    cli_start_turn[crid] = eff_turn
+                st_turn = _parse_optional_int(ev.get("turn"))
+                if crid:
+                    if crid not in cli_start_order:
+                        cli_start_order[crid] = len(cli_start_order)
+                        cli_start_turn[crid] = st_turn
+                    elif cli_start_turn.get(crid) is None and st_turn is not None:
+                        cli_start_turn[crid] = st_turn
 
-    if not current_cli_run_id and cli_start_order:
+    state_turn_contradiction = False
+    if current_cli_run_id:
+        mapped_turn = cli_start_turn.get(current_cli_run_id)
+        if current_turn is not None and mapped_turn is not None and mapped_turn != current_turn:
+            state_turn_contradiction = True
+    elif cli_start_order:
         if current_turn is not None:
             matched_ids = [cid for cid, t in cli_start_turn.items() if t == current_turn]
             if matched_ids:
                 current_cli_run_id = matched_ids[-1]
         else:
             current_cli_run_id = list(cli_start_order.keys())[-1]
+
+    cur_order = cli_start_order.get(current_cli_run_id) if current_cli_run_id else None
+
+    def _event_positive_allowed(ev: dict[str, Any]) -> bool:
+        if state_turn_contradiction:
+            return False
+        ev_run_id = str(ev.get("run_id") or ev.get("cli_run_id") or "").strip()
+        ev_turn = _parse_optional_int(ev.get("turn"))
+        if ev_run_id:
+            mapped_ev_turn = cli_start_turn.get(ev_run_id)
+            if mapped_ev_turn is not None and ev_turn is not None and mapped_ev_turn != ev_turn:
+                return False
+            if current_turn is not None:
+                if ev_turn is not None and ev_turn < current_turn:
+                    return False
+                if mapped_ev_turn is not None and mapped_ev_turn < current_turn:
+                    return False
+            if current_cli_run_id:
+                if ev_run_id == current_cli_run_id:
+                    return True
+                ev_order = cli_start_order.get(ev_run_id)
+                if cur_order is not None and ev_order is not None and ev_order > cur_order:
+                    return True
+                return False
+            if current_turn is not None and mapped_ev_turn is not None and mapped_ev_turn >= current_turn:
+                return True
+            return False
+        if ev_turn is not None and current_turn is not None:
+            return ev_turn >= current_turn
+        return False
 
     def _check_runtime_event(ev: dict[str, Any], *, allow_positive: bool) -> tuple[bool, str, int]:
         ev_kind = str(ev.get("type") or ev.get("event") or "").strip()
@@ -939,9 +976,8 @@ def _verify_coding_not_started_evidence(
         return True, "", 0
 
     runtime_ordering_events = 0
-    for ev, eff_turn in out_events_parsed:
-        is_current_or_later = (current_turn is None) or (eff_turn is None) or (eff_turn >= current_turn)
-        ok_ev, err_ev, pos_inc = _check_runtime_event(ev, allow_positive=is_current_or_later)
+    for ev in stream_events:
+        ok_ev, err_ev, pos_inc = _check_runtime_event(ev, allow_positive=_event_positive_allowed(ev))
         if not ok_ev:
             return False, err_ev
         runtime_ordering_events += pos_inc
@@ -949,7 +985,6 @@ def _verify_coding_not_started_evidence(
     rt_dir = out_dir / "cli-runtime"
     if rt_dir.is_dir():
         rt_subdirs = sorted(d for d in rt_dir.iterdir() if d.is_dir() and (d / "events.jsonl").is_file())
-        cur_order = cli_start_order.get(current_cli_run_id) if current_cli_run_id else None
         cur_ts = _cli_runtime_started_ts(rt_dir / current_cli_run_id) if current_cli_run_id else None
 
         for subdir in rt_subdirs:
@@ -973,8 +1008,8 @@ def _verify_coding_not_started_evidence(
                     if et is not None and (max_ev_turn is None or et > max_ev_turn):
                         max_ev_turn = et
 
-            # 判定该 cli-runtime 目录是否属于本次调用或其后续调用（旧轮/未绑定多目录不得提供正证）
-            if current_cli_run_id:
+            # 判定该 cli-runtime 目录是否属于本次调用或其后续调用（旧轮/未绑定多目录/轮次矛盾不得提供正证）
+            if current_cli_run_id and not state_turn_contradiction:
                 is_current = (subdir.name == current_cli_run_id)
                 is_subsequent = False
                 if not is_current:
@@ -989,13 +1024,20 @@ def _verify_coding_not_started_evidence(
                         is_subsequent = True
                     elif current_turn is not None and max_ev_turn is not None and max_ev_turn > current_turn:
                         is_subsequent = True
-                allow_positive = is_current or is_subsequent
+                dir_positive = is_current or is_subsequent
             else:
-                # state 与 events 均未绑定当前 cli_run_id：绝不按目录猜当前调用，仅核编码违规、不认任何目录作正证
-                allow_positive = False
+                # state 与 events 均未绑定当前 cli_run_id 或存在轮次矛盾：仅核编码违规、不认任何目录作正证
+                dir_positive = False
 
             for ev in parsed_lines:
-                ok_ev, err_ev, pos_inc = _check_runtime_event(ev, allow_positive=allow_positive)
+                ev_run_id = str(ev.get("run_id") or ev.get("cli_run_id") or "").strip()
+                ev_turn = _parse_optional_int(ev.get("turn"))
+                ev_positive = dir_positive
+                if ev_positive and ev_run_id and ev_run_id != subdir.name:
+                    ev_positive = False
+                if ev_positive and current_turn is not None and ev_turn is not None and ev_turn < current_turn:
+                    ev_positive = False
+                ok_ev, err_ev, pos_inc = _check_runtime_event(ev, allow_positive=ev_positive)
                 if not ok_ev:
                     return False, err_ev
                 runtime_ordering_events += pos_inc

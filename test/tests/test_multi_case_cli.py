@@ -880,9 +880,12 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                            closure=closure_rem)
                 (run_car / "reply.json").unlink(missing_ok=True)
                 (run_car / "resume.json").unlink(missing_ok=True)
+                (run_car / "live.jsonl").write_text(
+                    json.dumps({"type": "cli_run_started", "cli_run_id": "cr-car-2", "turn": 2}) + "\n",
+                    encoding="utf-8",
+                )
                 (run_car / "events.jsonl").write_text(
-                    json.dumps({"type": "turn_start", "turn": 2}) + "\n"
-                    + json.dumps({"type": "phase_verdict", "phase": "plan", "verdict": "PASS"}) + "\n"
+                    json.dumps({"type": "phase_verdict", "run_id": "cr-car-2", "phase": "plan", "verdict": "PASS"}) + "\n"
                     + json.dumps({"type": "turn_end", "turn": 2}) + "\n",
                     encoding="utf-8",
                 )
@@ -1714,23 +1717,76 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     st_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2}, cf_st,
                 )[0])
 
-                # 10) R5 Rev15：正式 DSH 工具事件形状（type="tool" + tool_input.command）触达 coding 即使同轮已有 plan 事件亦不得放行
-                dsh_out = root / "dsh-tool-out"
-                (dsh_out / "cli-runtime" / "c-cur").mkdir(parents=True)
-                (dsh_out / "events.jsonl").write_text(
-                    json.dumps({"type": "cli_run_started", "cli_run_id": "c-cur", "turn": 2}) + "\n",
+                # 10) R5 Rev17：以真实车案分流事件形状（live.jsonl 的 cli_run_started + events.jsonl 的 run_id 无 turn）核归属：
+                #     ① 仅首轮 run_id 工具事件、第二轮无行动 -> 证据不足拒停；
+                #     ② 缺归属（无 run_id 无 turn）或 run_id/turn 矛盾 -> 证据不足拒停；
+                #     ③ 当轮 run_id 的 plan 工具事件 -> 通过；
+                #     ④ 同窗或历史正式 DSH type="tool" + tool_input.command 触达 coding -> 一律拒停。
+                car_out = root / "car-two-turn-out"
+                car_out.mkdir(parents=True)
+                car_facts = {"units": [], "standalone_scope": None}
+                (car_out / "live.jsonl").write_text(
+                    json.dumps({"seq": 5, "ts": "22:19:32", "type": "cli_run_started", "cli_run_id": "c2d553b54592489f", "turn": 1}) + "\n"
+                    + json.dumps({"seq": 11, "ts": "22:22:53", "type": "cli_run_started", "cli_run_id": "719fca0ad2bb459d", "turn": 2}) + "\n",
                     encoding="utf-8",
                 )
-                (dsh_out / "cli-runtime" / "c-cur" / "events.jsonl").write_text(
-                    json.dumps({"type": "tool", "tool_name": "pwsh", "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase plan"}}) + "\n"
-                    + json.dumps({"type": "tool", "tool_name": "pwsh", "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase coding"}}) + "\n",
+                # 10a) 聚合流只有第一轮 run_id 工具事件（无 turn），第二轮无行动 -> 不得充当第二轮正证
+                (car_out / "events.jsonl").write_text(
+                    json.dumps({"type": "tool", "run_id": "c2d553b54592489f", "tool_name": "pwsh",
+                                "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase plan"}}) + "\n",
+                    encoding="utf-8",
+                )
+                ok_old, msg_old = rc._verify_coding_not_started_evidence(
+                    car_out, {"workspace": str(ws), "feature": "FEAT-CAR", "awaiting_turn": 2}, car_facts,
+                )
+                self.assertFalse(ok_old, f"聚合流旧轮 run_id（无 turn）不得充当第 2 轮正证：{msg_old}")
+                # 10b) 无 run_id 无 turn 的未归属事件 -> 不得充当正证；run_id 与 turn 矛盾 -> 不得充当正证
+                (car_out / "events.jsonl").write_text(
+                    json.dumps({"type": "tool", "tool_name": "pwsh", "tool_input": {"command": "echo read"}}) + "\n"
+                    + json.dumps({"type": "tool", "run_id": "c2d553b54592489f", "turn": 2, "tool_name": "pwsh",
+                                  "tool_input": {"command": "echo mismatch"}}) + "\n",
+                    encoding="utf-8",
+                )
+                self.assertFalse(rc._verify_coding_not_started_evidence(
+                    car_out, {"workspace": str(ws), "feature": "FEAT-CAR", "awaiting_turn": 2}, car_facts,
+                )[0], "无归属事件与 run_id/turn 矛盾事件均不得提供正证")
+                # 10c) 当轮 run_id（无 turn）的正规 plan 工具事件 -> 通过
+                (car_out / "events.jsonl").write_text(
+                    json.dumps({"type": "tool", "run_id": "c2d553b54592489f", "tool_name": "pwsh",
+                                "tool_input": {"command": "echo turn1"}}) + "\n"
+                    + json.dumps({"type": "tool", "run_id": "719fca0ad2bb459d", "tool_name": "pwsh",
+                                  "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase plan"}}) + "\n",
+                    encoding="utf-8",
+                )
+                ok_cur, msg_cur = rc._verify_coding_not_started_evidence(
+                    car_out, {"workspace": str(ws), "feature": "FEAT-CAR", "awaiting_turn": 2}, car_facts,
+                )
+                self.assertTrue(ok_cur, f"当轮 run_id 合法工具事件应通过：{msg_cur}")
+                # 10d) 历史第一轮已触达 coding，即使第二轮有 plan 正证仍拒停
+                (car_out / "events.jsonl").write_text(
+                    json.dumps({"type": "tool", "run_id": "c2d553b54592489f", "tool_name": "pwsh",
+                                "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase coding"}}) + "\n"
+                    + json.dumps({"type": "tool", "run_id": "719fca0ad2bb459d", "tool_name": "pwsh",
+                                  "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase plan"}}) + "\n",
+                    encoding="utf-8",
+                )
+                ok_hist_cod, msg_hist_cod = rc._verify_coding_not_started_evidence(
+                    car_out, {"workspace": str(ws), "feature": "FEAT-CAR", "awaiting_turn": 2}, car_facts,
+                )
+                self.assertFalse(ok_hist_cod, f"历史轮已进入 coding 仍须阻止停在编码前：{msg_hist_cod}")
+                self.assertIn("coding", msg_hist_cod)
+                # 10e) 同窗当轮 DSH type="tool" + tool_input.command 触达 coding -> 拒停
+                (car_out / "events.jsonl").write_text(
+                    json.dumps({"type": "tool", "run_id": "719fca0ad2bb459d", "tool_name": "pwsh",
+                                "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase plan"}}) + "\n"
+                    + json.dumps({"type": "tool", "run_id": "719fca0ad2bb459d", "tool_name": "pwsh",
+                                  "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase coding"}}) + "\n",
                     encoding="utf-8",
                 )
                 ok_dsh, msg_dsh = rc._verify_coding_not_started_evidence(
-                    dsh_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2, "cli_run_id": "c-cur"},
-                    {"units": [], "standalone_scope": {"status": "frozen", "run_id": "gr-st", "phase_chain": ["plan"]}},
+                    car_out, {"workspace": str(ws), "feature": "FEAT-CAR", "awaiting_turn": 2}, car_facts,
                 )
-                self.assertFalse(ok_dsh, f"正式 DSH type=tool + tool_input.command 触达 coding 不得放行：{msg_dsh}")
+                self.assertFalse(ok_dsh, f"同窗正式 DSH type=tool + tool_input.command 触达 coding 不得放行：{msg_dsh}")
                 self.assertIn("coding", msg_dsh)
 
                 # 11) R5 Rev15：直接运行真实 observe_target.mjs（不 mock）：已准入零 CU 正常返回 not_frozen、无蓝图未冻结独立请求不吞错为缺蓝图
