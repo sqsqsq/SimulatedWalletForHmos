@@ -28,7 +28,7 @@ import {
 } from './figures.mjs';
 import { cmdCheck, storyCheck } from './story-check.mjs';
 import {
-  updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
+  recordOwnedAfter, updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
 import { afterCommand, recordUsage } from './usage.mjs';
 import { loadNative } from '../../../../hooks/shared/framework-access.mjs';
@@ -81,7 +81,7 @@ const HELP_BY_CMD = {
     '  Story/图审(S4): --prepare --reader task|unavailable [--figure <fid>] [--new] [--mode continue|replace] [--creator <id>] [--reason <说明>]',
     '               | --receive --task <p> --completion <j> --receipt <j> [--executor <id>|--provider <id>] | --check',
   ].join('\n'),
-  publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
+  publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
   dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>|--requirement <text>] [--completion-target feature|request] [--requested-phases <p1,p2>] [--requested-results <r> (可重复)] [--impact-behavior-change true|false --impact-reason <text> --impact-basis <p> (可重复)] [--adapter <id> ...] [--prepare-only] [--project-root <根>] [--json]\n/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。',
 };
@@ -255,10 +255,15 @@ async function main() {
         const details = adoptedPre.adopted_gaps.map(g => `[${g.kind}|return_to=${g.return_to || 'story'}] ${g.reason}`).join('\n  ');
         throw new GateError(`必要采用来源存在缺口（已阻断，保留原字节零写入）：\n  ${details}`);
       }
-      return await runWithView(paths.featureRoot, () => {
+      const storyBeforeBuf = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath) : null;
+      const storyBeforeSha = storyBeforeBuf ? sha256Hex(storyBeforeBuf) : null;
+      const mirrorWrites = [];
+      let projectRes = null;
+      const exitCode = await runWithView(paths.featureRoot, () => {
         const sc = scaffoldStory(ctx);
         const figures = switchView(ctx.featureRoot, 'prepare');
         if (figures.problems.length) throw new GateError(`正式图建源没有成立：\n  ${figures.problems.join('\n  ')}`);
+        for (const w of figures.writes ?? []) if (w.rel !== 'AR/story.md') mirrorWrites.push(w);
         const story = readText(ctx.storyPath);
         const proj = projectAppendix(ctx, story);
         const renumbered = renumberStory(proj.text, ctx.contract.chapters ?? [], ctx.contract.heading_counters ?? []);
@@ -266,11 +271,22 @@ async function main() {
         const launcher = writeLauncher(ctx.featureRoot, ctx.contract.local_reading_entry);
         const count = figures.counts.mermaid + figures.counts.svg;
         const authoringInputs = summarizeAuthoringInputs(paths, readJsonSafe(paths.statePath), ds?.blueprint ?? null, ds?.read ?? null);
-        emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, authoring_inputs: authoringInputs, ...(launcher ? { note: launcher } : {}) }, jsonMode,
-          `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`
-          + authoringInputs.cardLines.map(ln => `  - ${ln}\n`).join(''));
+        projectRes = { sc, proj, count, authoringInputs, launcher };
         return 0;
       });
+      // §13.2：临时视图切换不算作者改稿；仅在 runWithView finally 还原后按最终持久字节登记真实写点
+      const storyAfterBuf = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath) : null;
+      const storyAfterSha = storyAfterBuf ? sha256Hex(storyAfterBuf) : null;
+      const ownedWrites = [...mirrorWrites];
+      if (storyAfterSha !== storyBeforeSha) {
+        ownedWrites.push({ rel: 'AR/story.md', beforeSha: storyBeforeSha, afterBytes: storyAfterBuf });
+      }
+      if (ownedWrites.length) recordOwnedAfter(projectRoot, feature, ownedWrites);
+      const { sc, proj, count, authoringInputs, launcher } = projectRes;
+      emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, authoring_inputs: authoringInputs, ...(launcher ? { note: launcher } : {}) }, jsonMode,
+        `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`
+        + authoringInputs.cardLines.map(ln => `  - ${ln}\n`).join(''));
+      return exitCode;
     }
     if (cmd === 'check') {
       if (flags.has('--deliver') && !flags.has('--draft')) {
@@ -299,6 +315,10 @@ async function main() {
       }
       const r = switchView(paths.featureRoot, mode, { id });
       if (r.problems.length) throw new GateError(`view --mode ${mode} 没有写任何东西：\n  ${r.problems.join('\n  ')}`);
+      const persistentWrites = mode === 'prepare'
+        ? (r.writes ?? [])
+        : (r.writes ?? []).filter(w => w.rel !== 'AR/story.md');
+      if (persistentWrites.length) recordOwnedAfter(projectRoot, feature, persistentWrites);
       const launcher = mode === 'prepare' ? writeLauncher(paths.featureRoot, (createContext({ feature, projectRoot })).contract?.local_reading_entry) : null;
       emit({ ok: true, feature, mode, ...r, ...(launcher ? { launcher } : {}) }, jsonMode,
         `[story view] ${mode}：${r.changed ? '已改写 AR/story.md' : 'AR/story.md 没有变化'}；正式图 ${r.counts.mermaid + r.counts.svg} 张，其中显示增强 SVG 的 ${r.counts.svg} 张\n`
@@ -393,7 +413,10 @@ async function main() {
         return 0;
       }
       if (flags.has('--archive')) {
-        const prep = prepareArchive(projectRoot, feature, { reply: values.get('--reply') || null, withDesignReference: flags.has('--with-design-reference') });
+        if (values.has('--reply') || flags.has('--reply')) {
+          throw new GateError('publish --archive 不再支持 --reply 旁路解锁覆盖：请按 state.pending_question 通过 story-cli decide --input <json> 正式落答后再重入');
+        }
+        const prep = prepareArchive(projectRoot, feature, { withDesignReference: flags.has('--with-design-reference') });
         if (!prep.publishable || flags.has('--prepare')) {
           emit({ ok: Boolean(prep.publishable), feature, step: 'prepare', publish: prep }, jsonMode);
           return prep.publishable ? 0 : 1;
@@ -413,7 +436,10 @@ async function main() {
         return 0;
       }
       if (flags.has('--restore')) {
-        const prep = prepareRestore(projectRoot, feature, { archiveId: values.get('--archive-id') || null, reply: values.get('--reply') || null });
+        if (values.has('--reply') || flags.has('--reply')) {
+          throw new GateError('publish --restore 不再支持 --reply 旁路解锁覆盖：请按 state.pending_question 通过 story-cli decide --input <json> 正式落答后再重入');
+        }
+        const prep = prepareRestore(projectRoot, feature, { archiveId: values.get('--archive-id') || null });
         if (!prep.restorable || flags.has('--prepare')) {
           emit({ ok: Boolean(prep.restorable), feature, step: 'prepare', prepare: prep }, jsonMode);
           return prep.restorable ? 0 : 1;

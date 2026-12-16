@@ -831,6 +831,19 @@ function deriveStageState(paths, state, opts = {}) {
   const fetched = readJsonSafe(paths.fetchedPath), mat = readJsonSafe(paths.materialsPath);
   if (mat.error) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: `materials.json 解析失败：${mat.error}` };
   if (mat.exists && mat.data && mat.data.schema !== 1) return { stage: 'S2', outcome: 'blocked', next: 'import', evidence, reason: 'AR/story-src/materials.json 为旧版格式，本版不再支持；请在旧版收口或清理旧材料索引后重新 import' };
+  const pqAny = state?.pending_question;
+  if (pqAny?.id && pqAny?.basis && pqAny.stage === 'S5') {
+    return {
+      stage: 'S5', outcome: 'wait', kind: 'human_question', question: pqAny.id, basis: pqAny.basis,
+      ...(pqAny.question ? { prompt: pqAny.question } : {}),
+      ...(Array.isArray(pqAny.conflicts) ? { conflicts: pqAny.conflicts } : {}),
+      ...(Array.isArray(pqAny.selected) ? { selected: pqAny.selected } : {}),
+      ...(pqAny.with_design_reference ? { with_design_reference: true } : {}),
+      ...(pqAny.source_archive_id ? { source_archive_id: pqAny.source_archive_id } : {}),
+      ...(pqAny.explicit_archive_id ? { explicit_archive_id: pqAny.explicit_archive_id } : {}),
+      ...(Array.isArray(pqAny.options) ? { options: pqAny.options } : {}), next: 'decide', evidence,
+    };
+  }
   if (state?.update?.open) return deriveOpenUpdateState(paths, state, mat.data, evidence);
   if (state?.update?.stage === 'inputs') {
     const pqU = state.pending_question;
@@ -1097,18 +1110,6 @@ function deriveStageState(paths, state, opts = {}) {
     }
     return { stage: 'S4', outcome: 'action', next: rev?.deliverable ? 'publish --register' : 'review --prepare', evidence };
   }
-  if (pq?.id && pq?.basis && pq.stage === 'S5') {
-    return {
-      stage: 'S5', outcome: 'wait', kind: 'human_question', question: pq.id, basis: pq.basis,
-      ...(pq.question ? { prompt: pq.question } : {}),
-      ...(Array.isArray(pq.conflicts) ? { conflicts: pq.conflicts } : {}),
-      ...(Array.isArray(pq.selected) ? { selected: pq.selected } : {}),
-      ...(pq.with_design_reference ? { with_design_reference: true } : {}),
-      ...(pq.source_archive_id ? { source_archive_id: pq.source_archive_id } : {}),
-      ...(pq.explicit_archive_id ? { explicit_archive_id: pq.explicit_archive_id } : {}),
-      ...(Array.isArray(pq.options) ? { options: pq.options } : {}), next: 'decide', evidence,
-    };
-  }
   return inspectS6Delivery(paths, state, curStorySha, opts?._bpCache ?? null, opts);
 }
 
@@ -1126,6 +1127,10 @@ function evaluateStatus(paths, state, opts = {}) {
       kind: 'human_question', question: d.question, basis: d.basis,
       ...(d.prompt ? { prompt: d.prompt } : {}),
       ...(d.conflicts ? { conflicts: d.conflicts } : {}),
+      ...(d.selected ? { selected: d.selected } : {}),
+      ...(d.with_design_reference ? { with_design_reference: true } : {}),
+      ...(d.source_archive_id ? { source_archive_id: d.source_archive_id } : {}),
+      ...(d.explicit_archive_id ? { explicit_archive_id: d.explicit_archive_id } : {}),
       ...(d.options ? { options: d.options } : {}),
     } : {}),
     ...(d.update_round ? { update_round: d.update_round } : {}),
@@ -1216,8 +1221,9 @@ function buildTaskCard(paths, s, bpCache = null) {
   if (s.stage === 'S5' && s.outcome === 'wait') {
     const isRestore = s.question === 'restore-overwrite';
     const actionLabel = isRestore ? '远端恢复覆盖确认' : '远端归档覆盖确认';
+    const restoreTargetId = s.source_archive_id || s.explicit_archive_id || null;
     const nextFollow = isRestore
-      ? `publish --restore${s.explicit_archive_id ? ` --archive-id ${s.explicit_archive_id}` : ''}`
+      ? `publish --restore${restoreTargetId ? ` --archive-id ${restoreTargetId}` : ''}`
       : `publish --archive${s.with_design_reference ? ' --with-design-reference' : ''}`;
     const conflictLines = (s.conflicts ?? []).map(c => (
       `${c.name}（远端 E=${String(c.E ?? 'absent').slice(0, 16)}，基线 B=${String(c.B ?? '无').slice(0, 16)}，目标 L=${String(c.L ?? '').slice(0, 16)}）`

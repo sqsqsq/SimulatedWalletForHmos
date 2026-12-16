@@ -269,7 +269,20 @@ function evidenceGap(featureRoot, id) {
 
 export function switchView(featureRoot, mode, { id = '' } = {}) {
   const storyPath = path.join(featureRoot, 'AR', 'story.md');
-  const out = { changed: false, problems: [], notes: [], kept: [], counts: { mermaid: 0, svg: 0 } };
+  const out = { changed: false, problems: [], notes: [], kept: [], counts: { mermaid: 0, svg: 0 }, writes: [] };
+  const writeTracked = (absFile, text) => {
+    const beforeBuf = fs.existsSync(absFile) && fs.statSync(absFile).isFile() ? fs.readFileSync(absFile) : null;
+    const afterBuf = Buffer.from(text, 'utf-8');
+    if (beforeBuf && beforeBuf.equals(afterBuf)) return false;
+    fs.mkdirSync(path.dirname(absFile), { recursive: true });
+    fs.writeFileSync(absFile, afterBuf);
+    out.writes.push({
+      rel: path.relative(featureRoot, absFile).split(path.sep).join('/'),
+      beforeSha: beforeBuf ? shaHex(beforeBuf) : null,
+      afterBytes: afterBuf,
+    });
+    return true;
+  };
   const v = inspect(featureRoot);
   if (v.raw === null) {
     if (mode !== 'mermaid') out.problems.push('AR/story.md 不在：视图作用在成文的 story 上');
@@ -338,8 +351,7 @@ export function switchView(featureRoot, mode, { id = '' } = {}) {
     for (const b of mine) {
       if (syncBlock(b, `${b.id}：正文 Mermaid 已更新，已同步派生镜像 ${b.id}.mmd（旧 SVG 已随源失效，未切换）`)) {
         const [file, text] = writes.pop();
-        fs.mkdirSync(path.dirname(file), { recursive: true });
-        if (readOr(file) !== text) fs.writeFileSync(file, text, 'utf-8');
+        writeTracked(file, text);
       }
     }
     for (const b of mine) {
@@ -354,11 +366,13 @@ export function switchView(featureRoot, mode, { id = '' } = {}) {
   for (const r of replace.sort((a, b) => b.from - a.from)) next.splice(r.from, r.to - r.from + 1, ...r.rows);
   if (mode === 'prepare' || replace.length) next = separateMarks(next);
   for (const [file, text] of writes) {
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    if (readOr(file) !== text) fs.writeFileSync(file, text, 'utf-8');
+    writeTracked(file, text);
   }
   const after = next.join(eol);
-  if (after !== v.raw) { fs.writeFileSync(storyPath, after, 'utf-8'); out.changed = true; }
+  if (after !== v.raw) {
+    writeTracked(storyPath, after);
+    out.changed = true;
+  }
   for (const b of markPairs(next, FIGURE_MARK, '图块').spans) {
     const form = formOf(b);
     if (form) out.counts[form] += 1;

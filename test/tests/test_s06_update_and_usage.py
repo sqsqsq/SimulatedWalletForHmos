@@ -411,6 +411,63 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         self.assertIsNone(st3["update"]["open"])
         self.assertEqual([rid, rid2], [r["id"] for r in st3["update"]["closed_rounds"]], "还原不新增收口轮次")
 
+        # S06 Rev18 R10 & §13.2-3 专项对照：
+        # (1) 登记之后、本轮 update inputs begin 之前的 fetch 必须仍被 inputs 判 needs_fetch（不再先过 inputs 再在 prepare 失败）
+        # (2) 活动 update inputs 阶段若存在 S5 archive-overwrite 待答，status/next 必须先呈现 S5 问题；已有待答不被另一问题覆盖
+        # (3) 真实写点 recordOwnedAfter + 三方 updateRestore：脚本新建 .mmd 镜像可精准撤回；
+        #     若人先直接手改 AR/story.md 再跑 project 与重登，AR/story.md 不会被 project 借机签为 owned_after，restore 保留人改并仅清脚本新建 .mmd
+        fid_r10 = "AR96010"
+        feat_r10 = self._register_baseline_story(fid_r10, system=True)
+        # 在真实壁钟下：登记后立即 fetch（但尚未调 update inputs begin）
+        self.assertEqual(0, self._adapter("fetch", fid_r10, "tok-s06", "--out", str(feat_r10 / "inbox" / "fetch-pre-begin"))[0])
+        # 确保 begin 时刻晚于 pre-begin fetch（墙钟同秒时推进 2 秒 USAGE_NOW_ISO 到未来）
+        future_iso = (datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat().replace("+00:00", "Z")
+        env_future = {**self.env, "USAGE_NOW_ISO": future_iso}
+        c_pre_in, r_pre_in, raw_pre_in = _cli(self.root, "update", "--feature", fid_r10, "--action", "inputs", env=env_future)
+        self.assertEqual((1, False, "fetch_required", True), (c_pre_in, r_pre_in.get("ok"), r_pre_in.get("stage"), r_pre_in.get("needs_fetch")),
+                         f"登记后 begin 前的取材必须先触发 needs_fetch：{raw_pre_in}")
+        self.assertIsNone(json.loads((feat_r10 / "AR" / "story-src" / "state.json").read_text(encoding="utf-8")).get("pending_question"))
+        # 活动 update.stage == inputs 期间若出现 S5 archive-overwrite 待答，next 必须先呈现 S5 问题而非被 update 遮蔽
+        c_r10_arc, r10_arc, raw_r10_arc = _cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_r10, env=self.env)
+        self.assertEqual((1, True), (c_r10_arc, r10_arc.get("publish", {}).get("conflict")), raw_r10_arc)
+        c_r10_nxt, r10_nxt, raw_r10_nxt = _cli(self.root, "next", "--feature", fid_r10, env=self.env)
+        self.assertEqual((0, "S5", "wait", "archive-overwrite"), (c_r10_nxt, r10_nxt.get("stage"), r10_nxt.get("outcome"), r10_nxt.get("question")), raw_r10_nxt)
+
+        # (2) 本地活动更新轮内真实写点 recordOwnedAfter + 三方 updateRestore 对照
+        fid_loc = "LOCAL96010"
+        feat_loc = self._register_baseline_story(fid_loc, system=False)
+        self._confirm_update_inputs(fid_loc, env=self.env)
+        c_ploc, ploc, raw_ploc = _cli(self.root, "update", "--feature", fid_loc, "--action", "prepare", "--result", "documents", env=self.env)
+        self.assertEqual((0, True), (c_ploc, ploc.get("ok")), raw_ploc)
+        rid_loc = ploc["update"]
+        story_loc = feat_loc / "AR" / "story.md"
+        orig_loc_text = story_loc.read_text(encoding="utf-8")
+        mmd_before = {p.name for p in (feat_loc / "AR" / "story-src" / "figures").glob("fig-*.mmd")}
+        # 人直接手改 Story 并新增一张 Mermaid 图，然后跑 project（建新 .mmd 镜像 + 重编号）
+        hand_text = orig_loc_text.replace(
+            "超出日限额时拒绝支付并展示具体差额。",
+            "超出日限额时拒绝支付并展示具体差额。\n\n```mermaid\nflowchart LR\n  M1[触发校验] --> M2[拦截提示]\n```\n\n人工补充说明。",
+        )
+        self.assertNotEqual(orig_loc_text, hand_text)
+        story_loc.write_text(hand_text, encoding="utf-8")
+        c_prj_loc, _, raw_prj_loc = _cli(self.root, "project", "--feature", fid_loc, env=self.env)
+        self.assertEqual(0, c_prj_loc, raw_prj_loc)
+        new_mmds = [p for p in (feat_loc / "AR" / "story-src" / "figures").glob("fig-*.mmd") if p.name not in mmd_before]
+        self.assertEqual(1, len(new_mmds), f"project 应为新增 Mermaid 建 1 份新 .mmd 镜像：{new_mmds}")
+        new_mmd = new_mmds[0]
+        rec_loc = json.loads((feat_loc / "AR" / "story-src" / "updates" / rid_loc / "record.json").read_text(encoding="utf-8"))
+        owned_after = rec_loc.get("owned_after") or {}
+        mmd_rel = new_mmd.relative_to(feat_loc).as_posix()
+        self.assertIn(mmd_rel, owned_after, f"脚本新建的 .mmd 镜像应登记进 owned_after：{rec_loc}")
+        self.assertNotIn("AR/story.md", owned_after, f"先被手改的 AR/story.md 不得借 project 签进 owned_after：{rec_loc}")
+        # 立即 restore：脚本新建的 .mmd 被精准清除，而被手改的 AR/story.md 保留现稿并报冲突
+        c_rloc, rloc, raw_rloc = _cli(self.root, "update", "--feature", fid_loc, "--action", "restore", env=self.env)
+        self.assertEqual((0, "restore_conflicted"), (c_rloc, rloc.get("status")), raw_rloc)
+        self.assertFalse(new_mmd.exists(), "脚本新建且已证的 .mmd 镜像应被三方 restore 清除")
+        self.assertIn(mmd_rel, rloc.get("removed") or [], rloc)
+        self.assertTrue(any(c.get("file") == "AR/story.md" for c in rloc.get("conflicts") or []), rloc)
+        self.assertIn("人工补充说明。", story_loc.read_text(encoding="utf-8"), "人直接手改的 Story 必须被保护")
+
         # R6：A0 -> A1 (仅新增材料、story 不变 -> no_change_reused: true，st.update.last_closed 仍前进为 A1) -> A2（以 A1/after 为基准，不重复报 A1 新材料，diff 从 A1 计算）
         fid_a = "LOCAL96005"
         feat_a = self._register_baseline_story(fid_a, system=False)
@@ -576,11 +633,19 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         误给的未登记发布副本与 H 自指都不被采纳，被拒的 prepare 也不启动用量。"""
         fid = "AR96005"
         feat = self._register_baseline_story(fid, system=True)
-        # 真实归档：只有已登记进 publish.json 的发布副本才是可证明的共同底稿 B
+        # 真实归档：只有已登记进 publish.json 的发布副本才是可证明的共同底稿 B（正式经 decide 落答，不走已退场 --reply）
         _, prep_arch, _ = _cli(self.root, "publish", "--feature", fid, "--archive", "--prepare", env=self.env)
+        ans_arch = feat / "AR" / "story-src" / "ans-arch-r4.json"
+        ans_arch.write_text(json.dumps({
+            "id": "archive-overwrite",
+            "basis": prep_arch["publish"]["basis"],
+            "choice": "overwrite",
+            "reply": "覆盖远端初始草稿建立正式副本 B",
+        }), encoding="utf-8")
+        c_dec_arch, _, raw_dec_arch = _cli(self.root, "decide", "--feature", fid, "--input", str(ans_arch), env=self.env)
+        self.assertEqual(0, c_dec_arch, raw_dec_arch)
         c_arch, arch_out, arch_raw = _cli(
             self.root, "publish", "--feature", fid, "--archive", "--token", "tok-s06",
-            "--reply", json.dumps({"basis": prep_arch["publish"]["basis"], "choice": "overwrite", "reply": "覆盖远端初始草稿建立正式副本 B"}),
             env=self.env,
         )
         self.assertEqual((0, True), (c_arch, arch_out.get("ok")), arch_raw)
@@ -665,6 +730,11 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         self.assertTrue(bq and bq["id"].startswith("update-base-"), prep)
         c_nb, nb, raw_nb = _cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "update", "wait", bq["id"]), (c_nb, nb.get("stage"), nb.get("outcome"), nb.get("question")), raw_nb)
+        # S06 Rev18: 已有不同待答问题（update-base-*）时，publish --archive --prepare 遇冲突必须返回 pending_other_question 且不覆盖原 pending_question
+        c_poq, poq, raw_poq = _cli(self.root, "publish", "--archive", "--prepare", "--feature", fid, env=self.env)
+        self.assertEqual((1, True, True), (c_poq, poq.get("publish", {}).get("conflict"), poq.get("publish", {}).get("pending_other_question")), raw_poq)
+        st_poq = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(bq["id"], st_poq.get("pending_question", {}).get("id"), "冲突问询不得覆盖已有不同 pending_question")
         # 经 decide 确认可核候选后再续 prepare，才固定 B 到 before/.base/
         ans_base = feat / "AR" / "story-src" / "ans-base.json"
         ans_base.write_text(json.dumps({"id": bq["id"], "basis": bq["basis"], "choice": cand["ref"], "reply": "确认按首次实收发布稿作为共同底稿 B"}), encoding="utf-8")

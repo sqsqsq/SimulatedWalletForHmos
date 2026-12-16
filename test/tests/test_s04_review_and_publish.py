@@ -367,10 +367,28 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         c_rc, rc_wrap, raw_rc = _run_cli(self.root, "publish", "--restore", "--prepare", "--feature", fid, env=self.env)
         rc_out = rc_wrap.get("prepare", {})
         self.assertEqual((1, True, False), (c_rc, rc_out.get("conflict"), rc_out.get("restorable")), raw_rc)
+        # S06 Rev18 R9: --reply bypass MUST be rejected on publish --archive and publish --restore!
+        c_rep_rej, _, raw_rep_rej = _run_cli(
+            self.root, "publish", "--archive", "--prepare", "--feature", fid,
+            "--reply", json.dumps({"basis": rc_out["basis"], "choice": "overwrite", "reply": "绕过"}),
+            env=self.env,
+        )
+        self.assertEqual(1, c_rep_rej, f"publish --archive 不得再接受 --reply 旁路：{raw_rep_rej}")
+        self.assertIn("decide", raw_rep_rej)
+        c_rst_rep_rej, _, raw_rst_rep_rej = _run_cli(
+            self.root, "publish", "--restore", "--prepare", "--feature", fid,
+            "--reply", json.dumps({"basis": rc_out["basis"], "choice": "overwrite", "reply": "绕过"}),
+            env=self.env,
+        )
+        self.assertEqual(1, c_rst_rep_rej, f"publish --restore 不得再接受 --reply 旁路：{raw_rst_rep_rej}")
+        self.assertIn("decide", raw_rst_rep_rej)
+
         c_nr, nr, raw_nr = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         self.assertEqual((0, "S5", "wait", "human_question", "restore-overwrite"), (c_nr, nr.get("stage"), nr.get("outcome"), nr.get("kind"), nr.get("question")), raw_nr)
         nr_card = nr["card"]
-        for tok in ("AR-design.md", "overwrite", "abort", "publish --restore"):
+        src_arch_id = rc_out.get("question", {}).get("source_archive_id")
+        self.assertTrue(src_arch_id, rc_out)
+        for tok in ("AR-design.md", "overwrite", "abort", f"publish --restore --archive-id {src_arch_id}"):
             self.assertIn(tok, nr_card)
         self.assertNotIn("submit / pause / implement", nr_card)
         ans_rst = feat / "AR" / "story-src" / "ans-rst.json"
@@ -544,6 +562,83 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual((0, True, first_arch_id), (c_rhist, rhist.get("prepare", {}).get("restorable"), rhist.get("prepare", {}).get("source_archive_id")), raw_rhist)
         self.assertEqual(0, _run_cli(self.root, "publish", "--restore", "--archive-id", first_arch_id, "--token", "tok-s04", "--feature", fid_res, env=self.env)[0])
         self.assertEqual(v0_res.encode("utf-8"), (self.system_dir / fid_res / "design.md").read_bytes())
+
+        # 7. S06 Rev18 R9 对照：
+        # (a) 已确认 written_at 的件在半途时远端 E 退回到原 before -> 确认覆盖后仍必须换新 archive ID 并归档旧记录，旧 ID 仍可恢复；
+        # (b) 登记原件在盘上缺失时 derivePublishState 不得报 submitted（单次资格计算一致给出 missing_items 与 matches_current_registration=False）；
+        # (c) finalizeRestore 必须核对 observed_remote_sha256 与 backup.path
+        fid_r9 = "AR90409"
+        v0_r9 = "# 远端原版 R9\n\n初始远端内容。\n"
+        feat_r9 = self._prepare_authored_story(fid_r9, system=True, remote_body=v0_r9, with_figure_diagram=True)
+        det_r9 = self.system_dir / fid_r9 / "detail.json"
+        det_r9.write_text(json.dumps({**json.loads(det_r9.read_text(encoding="utf-8")), "design_reference_required": True}), encoding="utf-8")
+        self.assertEqual(0, self._adapter("fetch", fid_r9, "tok-s04", "--out", str(feat_r9 / "inbox" / "fetch-r9-0"))[0])
+        _, sp_r9, _ = _run_cli(self.root, "review", "--feature", fid_r9, "--prepare", "--reader", "task", env=self.env)
+        self.assertEqual(0, self._receive_story_review(fid_r9, sp_r9, invocation="inv-r9-rev")[0])
+        self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid_r9, env=self.env)[0])
+        _, q_r9_0, _ = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_r9, env=self.env)
+        a_r9_0 = feat_r9 / "AR" / "story-src" / "ans-r9-0.json"
+        a_r9_0.write_text(json.dumps({"id": "archive-overwrite", "basis": q_r9_0["publish"]["basis"], "choice": "overwrite", "reply": "确认首写"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid_r9, "--input", str(a_r9_0), env=self.env)[0])
+        self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_r9, env=self.env)[0])
+        # 阻断附件让正文 PUT 成功（记 written_at + before）后半途失败
+        att_r9 = self.system_dir / fid_r9 / "attachments"
+        shutil.rmtree(att_r9)
+        att_r9.write_bytes(b"block-r9")
+        self.assertEqual(1, _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_r9, env=self.env)[0])
+        pub_r9_path = feat_r9 / "AR" / "story-src" / "publish.json"
+        pub_r9_1 = json.loads(pub_r9_path.read_text(encoding="utf-8"))
+        id_r9_1 = pub_r9_1["archive"]["id"]
+        # 删掉 readback 模拟 PUT 已确认但读回断联，且远端被外部退回原 v0_r9（E == before）
+        pub_r9_1["archive"]["items"]["AR-design.md"].pop("readback", None)
+        pub_r9_path.write_text(json.dumps(pub_r9_1, ensure_ascii=False, indent=2), encoding="utf-8")
+        (self.system_dir / fid_r9 / "design.md").write_bytes(v0_r9.encode("utf-8"))
+        att_r9.unlink()
+        att_r9.mkdir(parents=True, exist_ok=True)
+        self.assertEqual(0, self._adapter("fetch", fid_r9, "tok-s04", "--out", str(feat_r9 / "inbox" / "fetch-r9-back"))[0])
+        c_r9_cf, r9_cf, raw_r9_cf = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_r9, env=self.env)
+        self.assertEqual((1, True), (c_r9_cf, r9_cf.get("publish", {}).get("conflict")), raw_r9_cf)
+        a_r9_1 = feat_r9 / "AR" / "story-src" / "ans-r9-1.json"
+        a_r9_1.write_text(json.dumps({"id": "archive-overwrite", "basis": r9_cf["publish"]["basis"], "choice": "overwrite", "reply": "确认重发"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid_r9, "--input", str(a_r9_1), env=self.env)[0])
+        c_r9_p2, r9_p2, raw_r9_p2 = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_r9, env=self.env)
+        self.assertEqual((0, False), (c_r9_p2, r9_p2.get("publish", {}).get("resumed")), f"E 退回 before 且旧件有 written_at 时必须换新 ID：{raw_r9_p2}")
+        self.assertNotEqual(id_r9_1, r9_p2.get("publish", {}).get("archive_id"), raw_r9_p2)
+        self.assertTrue(list((feat_r9 / "AR" / "story-src" / "publish-history").glob("*.json")), "换新 ID 前必须把旧记录归档到 publish-history")
+        # 旧 ID 仍可经 publish-history 定位恢复前像，且完成新 ID 归档后验证缺失登记原件不再报 submitted
+        self.assertEqual(0, _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_r9, env=self.env)[0])
+        _, st_r9_ok, raw_r9_ok = _run_cli(self.root, "status", "--feature", fid_r9, env=self.env)
+        self.assertEqual("submitted", (st_r9_ok.get("publish_state") or {}).get("status"), raw_r9_ok)
+        reg_story_orig = self.root / json.loads((feat_r9 / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["story"]["baseline"]["path"] / "story.md"
+        reg_story_saved = reg_story_orig.read_bytes()
+        try:
+            reg_story_orig.unlink()
+            _, st_r9_miss, raw_r9_miss = _run_cli(self.root, "status", "--feature", fid_r9, env=self.env)
+            ps_miss = st_r9_miss.get("publish_state") or {}
+            self.assertNotEqual("submitted", ps_miss.get("status"), f"登记原件缺失不得仍报 submitted：{raw_r9_miss}")
+            self.assertIn("AR-design.md", ps_miss.get("missing_items") or [], ps_miss)
+            self.assertFalse((ps_miss.get("per_item", {}).get("AR-design.md") or {}).get("matches_current_registration"), ps_miss)
+        finally:
+            reg_story_orig.write_bytes(reg_story_saved)
+
+        # (c) finalizeRestore 核验 observed_remote_sha256：准备后 publish.json 中 observed_remote_sha256 被改则拒签
+        self.assertEqual(0, self._adapter("fetch", fid_r9, "tok-s04", "--out", str(feat_r9 / "inbox" / "fetch-r9-rst"))[0])
+        c_rst_p, rst_p, raw_rst_p = _run_cli(self.root, "publish", "--restore", "--prepare", "--archive-id", id_r9_1, "--feature", fid_r9, env=self.env)
+        self.assertEqual((0, True), (c_rst_p, rst_p.get("prepare", {}).get("restorable")), raw_rst_p)
+        pub_mod = (self.root / "doc/extensions/devops/base/skills/story/scripts/core/publish.mjs").resolve().as_uri()
+        p_obs_chk = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             f"const m = await import({json.dumps(pub_mod)});"
+             "const [root, feat, prepJson] = process.argv.slice(1);"
+             "const prep = JSON.parse(prepJson);"
+             "prep.observed_remote_sha256 = '0'.repeat(64);"
+             "try { m.finalizeRestore(root, feat, { prepared: prep }); process.exit(2); }"
+             "catch (e) { process.stdout.write(e.message); }",
+             str(self.root), fid_r9, json.dumps(rst_p["prepare"], ensure_ascii=False)],
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(0, p_obs_chk.returncode, p_obs_chk.stdout + p_obs_chk.stderr)
+        self.assertIn("observed_remote_sha256", p_obs_chk.stdout)
 
     def test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure(self) -> None:
         """F4：双图均已过单图复核后仅改其一外引依赖，裸 `next` 须先指回被改图复核而不误放 publish --register；未改图与全篇复用，复核收件后才进登记。"""

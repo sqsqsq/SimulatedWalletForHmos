@@ -348,12 +348,27 @@ function listVerifiableBaseCandidates(paths, st, item, incomingPath = null) {
     if (!b?.path || seenBases.has(b.path)) continue;
     seenBases.add(b.path);
     const baseName = path.posix.basename(String(b.path).replace(/\\/g, '/'));
+    const baseAbs = path.join(paths.root, ...String(b.path).split('/'));
+    const mfAbs = path.join(baseAbs, 'manifest.json');
+    let mf = null;
+    if (fs.existsSync(mfAbs)) {
+      try { mf = readJsonStrict(mfAbs, `${b.path}/manifest.json`); } catch { mf = null; }
+    }
+    if (!mf || mf.feature !== paths.feature) continue;
+    const refs = mf.sources_baseline?.file_refs ?? {};
     if (item === 'AR-design.md') {
-      const f = path.join(paths.root, ...b.path.split('/'), 'story.md');
-      pushCand(`baseline:${baseName}`, f, b.story_sha256 ?? null, `已登记基线原件（${b.path}/story.md）`, 'registered_baseline');
+      const wantSha = normSha64(mf.story_sha256 ?? b.story_sha256);
+      if (!wantSha) continue;
+      const relRef = refs['AR/story.md'];
+      const f = relRef ? path.resolve(paths.featureRoot, ...String(relRef).split('/')) : path.join(baseAbs, 'story.md');
+      pushCand(`baseline:${baseName}`, f, wantSha, `已登记基线原件（${b.path}/story.md）`, 'registered_baseline');
     } else if (item === 'design-review.md') {
-      const f = path.join(paths.root, ...b.path.split('/'), 'blueprint-review.md');
-      pushCand(`baseline:${baseName}`, f, null, `已登记基线投影（${b.path}/blueprint-review.md）`, 'registered_baseline');
+      // §10/§11.3：按所指历史登记清单的 projection_sha256 严格核验，撤 pushCand(..., null, ...) 免验
+      const wantSha = normSha64(mf.projection_sha256);
+      if (!wantSha) continue;
+      const relRef = refs['blueprint/component-blueprint.review.md'];
+      const f = relRef ? path.resolve(paths.featureRoot, ...String(relRef).split('/')) : path.join(baseAbs, 'blueprint-review.md');
+      pushCand(`baseline:${baseName}`, f, wantSha, `已登记基线投影（${b.path}/blueprint-review.md）`, 'registered_baseline');
     }
   }
   return out;
@@ -660,10 +675,11 @@ export function updateInputs(projectRoot, feature) {
     const [rid] = active;
     return { ok: true, comparison: 'resume', update: rid, notes: `${paths.featureRel}/AR/story-src/updates/${rid}/update-notes.md`, paths: buildUpdatePaths(paths), action: `上一次 update（${rid}）还开着：先读它的 update-notes 与 before/ 接着做完或 restore` };
   }
-  const existingStart = (() => { try { return updateStart(paths.featureRoot, paths.feature); } catch { return null; } })();
-  const hasFreshFetch = paths.source !== 'system' || fetchedThisRound(paths, st, records, existingStart);
+  // §11.1：先记本轮 begin 并读回落盘起点，再让 inputs 与 prepare 共用同一 roundStart 核 fetchedThisRound
   const uRes = recordUsage(paths.root, 'begin', { feature: paths.feature, step: 'story update' });
   const usageErrors = uRes && !uRes.ok ? uRes.errors : null;
+  const roundStart = (() => { try { return updateStart(paths.featureRoot, paths.feature); } catch { return null; } })();
+  const hasFreshFetch = paths.source !== 'system' || fetchedThisRound(paths, st, records, roundStart);
   if (!hasFreshFetch) {
     const uPaths = buildUpdatePaths(paths);
     const fetchCmd = `node ${paths.extensionDir}/devops/adapters/scripts/story.js fetch ${paths.feature} <token> --project-root . --out ${uPaths.fetch_batch}`;
@@ -846,6 +862,57 @@ export function updateStatus(projectRoot, feature) {
   return { ...out, open: null, last_closed: closed?.[0] ?? null };
 }
 
+/**
+ * §13.2 在真实写入处登记本轮可撤件（`owned_after`）：
+ * 仅对已知活动更新轮（status='open'）的可改/可重生件生效；
+ * 写前字节须与该件当前可信基线（已记 `owned_after[rel]` 或开轮 `owned_before[rel]`）一致，
+ * 写后重读盘上实际字节核验相符后才逐件写入 `owned_after`，绝不借投影/重编号给已被直接手改的整份 Story 签所有权。
+ */
+export function recordOwnedAfter(projectRoot, feature, writes = []) {
+  if (!Array.isArray(writes) || !writes.length) return { recorded: [], skipped: [] };
+  const paths = resolveProjectPaths(projectRoot, feature);
+  let records;
+  try { records = listUpdateRecords(paths.featureRoot); } catch { return { recorded: [], skipped: [] }; }
+  const active = latestRec(records, 'open');
+  if (!active) return { recorded: [], skipped: [] };
+  const [rid, rec] = active;
+  const rDir = path.join(updatesDir(paths.featureRoot), rid);
+  const sets = loadContractUpdateFiles();
+  const ownedBefore = rec.owned_before ?? {};
+  const ownedAfter = rec.owned_after && typeof rec.owned_after === 'object' ? { ...rec.owned_after } : {};
+  const recorded = [], skipped = [];
+  let changed = false;
+
+  for (const w of writes) {
+    if (!w || !w.rel) continue;
+    const rel = posix(String(w.rel).replace(/\\/g, '/').replace(/^\/+/, ''));
+    const kind = classifyFile(rel, sets);
+    if (!['editable', 'regenerate'].includes(kind)) { skipped.push({ rel, reason: `protected:${kind}` }); continue; }
+    const abs = path.resolve(paths.featureRoot, ...rel.split('/'));
+    if (!abs.startsWith(path.resolve(paths.featureRoot) + path.sep)) { skipped.push({ rel, reason: 'outside_feature' }); continue; }
+    const beforeSha = w.beforeBytes !== undefined
+      ? (w.beforeBytes === null ? null : sha256Hex(Buffer.isBuffer(w.beforeBytes) ? w.beforeBytes : Buffer.from(String(w.beforeBytes), 'utf8')))
+      : (w.beforeSha ?? null);
+    const expectedAfterSha = w.afterBytes !== undefined
+      ? (w.afterBytes === null ? null : sha256Hex(Buffer.isBuffer(w.afterBytes) ? w.afterBytes : Buffer.from(String(w.afterBytes), 'utf8')))
+      : (w.afterSha ?? null);
+    const diskSha = fileSha(abs);
+    if (diskSha !== expectedAfterSha) { skipped.push({ rel, reason: 'disk_after_mismatch' }); continue; }
+    if (beforeSha === diskSha) { skipped.push({ rel, reason: 'unchanged' }); continue; }
+    const trustedSha = (rel in ownedAfter) ? ownedAfter[rel] : (ownedBefore[rel] ?? null);
+    if (beforeSha !== trustedSha) { skipped.push({ rel, reason: 'prior_unowned_edit' }); continue; }
+    ownedAfter[rel] = diskSha;
+    recorded.push({ rel, before_sha256: beforeSha, after_sha256: diskSha });
+    changed = true;
+  }
+
+  if (changed) {
+    rec.owned_after = ownedAfter;
+    atomicWriteJson(path.join(rDir, 'record.json'), rec);
+  }
+  return { recorded, skipped };
+}
+
 export function updateClose(projectRoot, feature) {
   const paths = resolveProjectPaths(projectRoot, feature);
   const st = ensureInitialized(paths), records = listUpdateRecords(paths.featureRoot);
@@ -882,8 +949,7 @@ export function updateClose(projectRoot, feature) {
       return Boolean(prev?.sha256 && cur.sha256 && prev.sha256 !== cur.sha256);
     }).map(cur => ({ path: cur.path ?? null, system_item: cur.system_item ?? null, status: cur.status, sha256: cur.sha256 ?? null, reason: 'prepare 快照之后才到或发生变更，留在评审用途区供下次 update 处理' })),
   ];
-  const nowOwned = scanOwned(paths.featureRoot);
-  rec.owned_after = Object.fromEntries([...new Set([...Object.keys(before), ...Object.keys(nowOwned)])].sort().map(k => [k, nowOwned[k] ?? null]));
+  // §13.2：收口停止全树扫盘补签 owned_after，保留真实写点逐件登记的 owned_after
   const { seen, unreadable, mat } = scanCurrentSources(paths);
   const kept = keepAfterFiles(paths.featureRoot, seen, path.join(rDir, 'after'));
   const units = collectUnitFacts(paths), stale = findStaleUnits(units);
@@ -960,7 +1026,8 @@ export function updateRestore(projectRoot, feature) {
       file: rel,
       before: was ? `${paths.featureRel}/AR/story-src/updates/${rid}/before/${rel}` : null,
       current: nowSha ? `${snapRel}/${rel}` : null,
-      why: after === null || !(rel in after) ? '本轮没到完成点，改动没有登记的那一版可比' : '本轮完成点之后又改过',
+      in_place: nowSha ? `${paths.featureRel}/${rel}` : null,
+      why: after === null || !(rel in after) ? '缺少本轮可证写入登记（owned_after 未记该件），保留开轮原貌与现稿' : '本轮可证写入之后又被直接改过（现稿与 owned_after 不符），保留开轮原貌与现稿',
     });
   }
   const at = nowIso();

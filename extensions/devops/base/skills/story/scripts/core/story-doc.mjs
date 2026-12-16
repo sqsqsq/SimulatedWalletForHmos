@@ -515,7 +515,7 @@ function starterTableRows(contract, spec) {
 }
 
 export function scaffoldStory(ctx) {
-  if (fs.existsSync(ctx.storyPath)) return { created: false, text: fs.readFileSync(ctx.storyPath, 'utf-8').replace(/^\uFEFF/, '') };
+  if (fs.existsSync(ctx.storyPath)) return { created: false, text: fs.readFileSync(ctx.storyPath, 'utf-8').replace(/^\uFEFF/, ''), writes: [] };
   const title = String(latestOf(ctx, 'AR').find(v => v.kind === 'system')?.origin?.title ?? '').trim();
   const body = [`# ${path.basename(ctx.featureRoot)}${title ? ` ${title}` : ''}`, ''];
   for (const ch of ctx.contract.chapters ?? []) {
@@ -538,8 +538,9 @@ export function scaffoldStory(ctx) {
   }
   const seeded = projectAppendix(ctx, `${body.join('\n').trimEnd()}\n`).text;
   fs.mkdirSync(path.dirname(ctx.storyPath), { recursive: true });
-  fs.writeFileSync(ctx.storyPath, seeded, 'utf-8');
-  return { created: true, text: seeded };
+  const afterBytes = Buffer.from(seeded, 'utf-8');
+  fs.writeFileSync(ctx.storyPath, afterBytes);
+  return { created: true, text: seeded, writes: [{ rel: 'AR/story.md', beforeSha: null, afterBytes }] };
 }
 
 export function appendixStructureProblems(ctx, sections, viewOf) {

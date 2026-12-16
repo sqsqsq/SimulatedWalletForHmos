@@ -67,7 +67,11 @@ async function archiveOne(reqNo, mcpToken) {
     if (current !== null && current !== txt && !item.before) {
       const dir = cloudBackupDir(reqNo);
       fs.mkdirSync(dir, { recursive: true });
-      const bFile = path.join(dir, `${spec.prefix}-${timestamp()}.md`);
+      const baseName = `${spec.prefix}-${timestamp()}`;
+      let bFile = path.join(dir, `${baseName}.md`);
+      for (let i = 2; fs.existsSync(bFile); i += 1) {
+        bFile = path.join(dir, `${baseName}-${i}.md`);
+      }
       fs.writeFileSync(bFile, current, 'utf-8');
       item.before = { path: path.relative(root, bFile).split(path.sep).join('/'), sha256: curSha };
       atomicWriteJson(pubFile, pub);
