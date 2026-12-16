@@ -8,34 +8,34 @@ frozen_commit: "a1026080"
 # 当前实施段的估算与第一条实际验证。仅 paths 中能区分职责的文件用于识别，公共文件不单独认领步骤。
 # 变更职责时随 Plan 同步，签收后移除或换成下一段。历史包、控制分母、审批和发行端点保持原义。
 active_review:
-  base: "4eedfe3e"
+  base: "0eb45ad8"
   source: "doc/plan/2.0.9/2026-12-14-从共同设计到可读交付/00-实施方案.md"
   steps:
     S02:
       paths: [devops/base/skills/story/scripts/core/review.mjs]
-      G: [35, 75]
-      X: [25, 65]
+      G: [45, 95]
+      X: [50, 110]
       first: test/tests/test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_collect_reader_sources_strict_matching_traceability_and_gaps
     S04:
       paths: [devops/base/hooks/shared/knowledge-task.mjs]
-      G: [100, 195]
-      X: [95, 190]
+      G: [95, 175]
+      X: [125, 230]
       first: test/tests/test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial
     S05:
       paths: [devops/base/hooks/shared/obligations.mjs, devops/base/hooks/shared/pre_verifier.mjs, devops/base/hooks/shared/stat-points.mjs, devops/base/hooks/*/post_check.mjs]
-      G: [80, 165]
-      X: [60, 115]
+      G: [35, 85]
+      X: [65, 145]
       first: test/tests/test_neutral_knowledge.py::S05ScenarioDispatchAndNativeStructuralMapping::test_ut_and_testing_dispatch_by_ac_layer_and_use_native_structural_readers
     S06:
       paths: [devops/base/skills/story/scripts/core/publish.mjs, devops/base/skills/story/scripts/core/update.mjs]
-      G: [150, 285]
-      X: [125, 265]
+      G: [55, 125]
+      X: [35, 90]
       first: test/tests/test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_s04_system_publish_conflict_partial_retry_restore_and_end_targets
     S07:
       paths: [devops/base/skills/story-adaptation/scripts/adapt-scan.mjs]
-      G: [12, 35]
-      X: [10, 30]
-      first: test/tests/test_s01_cli_and_adaptation.py::S01IsolatedInstallAnd1xMigrationTests::test_new_install_1x_migration_conflict_protection_and_reentry
+      G: [10, 35]
+      X: [8, 30]
+      first: test/tests/test_s37_activation_auto_adapt.py::S37ActivationAutoAdaptTests::test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable
 
 # 整版控制：endpoint G 对 control_g；baseline_ref 是正式发布提交 P。
 release:
@@ -918,6 +918,14 @@ packages:
         by: "维护设计者 Astra"
         date: "2026-12-16"
         reason: "累计 G42949。保留首读、实收、首次签发和原生结构映射。按修订16复评返修当轮归属、知识分派、覆盖授权与断联续写等实际缺陷。未签工程交接和整批。"
+        source: "doc/plan/2.0.9/2026-12-14-从共同设计到可读交付/01-批次-真实输入与业务成文/评审意见/2026-12-15-081100-第二次膨胀与第一批保留项复评.md"
+      - band: ">150%"
+        at_ref: "0eb45ad866cf8d94e278b39623d9607559212a07"
+        scope: package
+        decision: rework
+        by: "维护设计者 Astra"
+        date: "2026-12-16"
+        reason: "累计 G44070。保留同件签发重入、按轮观察及迁移。原请求依据、三入口、场景分派、可撤件与后续读取发生冲突。按修订18实证定向返修，不按行数裁减。"
         source: "doc/plan/2.0.9/2026-12-14-从共同设计到可读交付/01-批次-真实输入与业务成文/评审意见/2026-12-15-081100-第二次膨胀与第一批保留项复评.md"
 
 requirement:
