@@ -69,6 +69,7 @@ scenarios:
   layer: L2
   nodes:
   - test_knowledge_task.py::AdoptedSourcesAreReadThroughOneReader::test_an_older_adopted_version_is_listed_not_the_newest
+  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_collect_reader_sources_strict_matching_traceability_and_gaps
 - id: S1-3
   stage: S1
   title: 补料与图片链
@@ -103,6 +104,8 @@ scenarios:
   layer: L2
   nodes:
   - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r1_and_r7_same_candidate_admission_and_reader_task
+  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r6_skill_and_author_route_s3_directly_and_archive_user_only
+  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_outcomes_owner_dup_flow_and_doc_refresh
 - id: S2-2
   stage: S2
   title: CU 划分与义务

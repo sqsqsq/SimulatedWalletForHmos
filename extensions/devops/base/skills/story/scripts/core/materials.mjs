@@ -905,6 +905,41 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
       return_to: 'design',
     });
   }
+  for (const prob of designRead?.source_index?.problems ?? []) {
+    const msg = String(prob ?? '').trim();
+    if (msg && !adoptedGaps.some(g => g.reason === msg)) {
+      adoptedGaps.push({ kind: 'source_index_problem', feature, reason: msg, return_to: /materials\.json|材料索引/.test(msg) ? 'story' : 'design' });
+    }
+  }
+  const seenReqFilePaths = new Set();
+  for (const f of reqFiles) {
+    if (!f?.path || f.reference) continue;
+    const normP = posix(f.path);
+    if (seenReqFilePaths.has(normP)) continue;
+    seenReqFilePaths.add(normP);
+    const abs = path.isAbsolute(f.path) ? f.path : path.resolve(paths.root, f.path);
+    const actualSha = fileDigest(abs);
+    if (!actualSha) {
+      adoptedGaps.push({
+        kind: 'missing_adopted_file',
+        feature,
+        path: f.path,
+        reason: `已采用原件缺失：${f.path}（${f.source_id ?? 'source'}@v${f.version ?? '?'}）`,
+        return_to: 'story',
+      });
+      continue;
+    }
+    const wantSha = f.sha256 ? normSha(f.sha256) : '';
+    if (wantSha && actualSha !== wantSha) {
+      adoptedGaps.push({
+        kind: 'adopted_sha_mismatch',
+        feature,
+        path: f.path,
+        reason: `已采用原件摘要不匹配：${f.path}（期望 ${wantSha.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）`,
+        return_to: 'story',
+      });
+    }
+  }
   const relPrefix = `${paths.featureRel}/`;
   const featRelOf = (rawPath) => {
     const p = posix(rawPath).replace(/^\.\//, '');

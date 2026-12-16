@@ -518,8 +518,19 @@ function deriveStageState(paths, state, opts = {}) {
     }
     return { stage: 'S3', outcome: 'action', next: fs.existsSync(paths.blueprintPath) ? 'review --prepare' : 'next', evidence, ...(q ? { q_round: q.round_id } : {}), ...(admission.reason ? { reason: admission.reason } : {}), ...(admission.rebuild_command ? { rebuild_command: admission.rebuild_command } : {}) };
   }
-  const { curStorySha, identity, rev, regCurrent } = inspectStoryQualificationReadOnly(paths, state, { bpSha, projSha, bpDoc: admission.parsedBp, admission });
+  const { curStorySha, identity, rev, regCurrent, adoptedGaps = [] } = inspectStoryQualificationReadOnly(paths, state, { bpSha, projSha, bpDoc: admission.parsedBp, admission });
   if (!regCurrent) {
+    if (adoptedGaps.length) {
+      const firstReturn = adoptedGaps[0]?.return_to || 'story';
+      return {
+        stage: 'S4',
+        outcome: 'blocked',
+        next: firstReturn === 'design' ? 'review --prepare' : 'import',
+        adopted_gaps: adoptedGaps,
+        evidence,
+        reason: `必要采用来源存在缺口（禁止进入 project 写入）：${adoptedGaps.map(g => `${g.reason}（责任=${g.return_to || 'story'}）`).join('；')}`,
+      };
+    }
     if (!fs.existsSync(paths.storyPath)) return { stage: 'S4', outcome: 'action', next: 'project', evidence };
     const storyComplete = typeof opts?.isStoryComplete === 'function'
       ? opts.isStoryComplete(paths)
@@ -617,6 +628,7 @@ function evaluateStatus(paths, state, opts = {}) {
     } : {}),
     ...(d.update_round ? { update_round: d.update_round } : {}),
     ...(d.reason ? { reason: d.reason } : {}),
+    ...(Array.isArray(d.adopted_gaps) && d.adopted_gaps.length ? { adopted_gaps: d.adopted_gaps } : {}),
     ...(d.failed_report ? { failed_report: d.failed_report } : {}),
     ...(d.edit_target ? { edit_target: d.edit_target } : {}),
     ...(d.review_task ? { review_task: d.review_task } : {}),
@@ -736,6 +748,15 @@ function buildTaskCard(paths, s, bpCache = null) {
     cmdS3);
   }
   if (s.stage === 'S4') {
+    if (s.outcome === 'blocked' && Array.isArray(s.adopted_gaps) && s.adopted_gaps.length) {
+      return renderCard(
+        `S4，${s.reason || `${id} 采用来源存在缺口，当前阻断且不写入正文`}`,
+        [`${paths.materialsRel}`, `${paths.featureRel}/blueprint/component-blueprint.yaml`, ...s.adopted_gaps.map(g => `来源缺口（${g.kind}，责任=${g.return_to || 'story'}）：${g.reason}`)],
+        ['按责任位置恢复缺失/损坏原件或补齐本单正式采用行，核实无误后再重新检查进入成文。'],
+        '仅缺备选库存不阻断；本单明确无适用材料可继续。',
+        `${cli} ${s.next || 'import'} --feature ${id}`,
+      );
+    }
     const bpCanonical = `${paths.featureRel}/blueprint/component-blueprint.yaml（未知/部分生效/恢复者四态章节直接核 canonical 字段）`;
     if (s.next.startsWith('make-svg --figure ')) {
       const fid = s.next.slice('make-svg --figure '.length).trim();

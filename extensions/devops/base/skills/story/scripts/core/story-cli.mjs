@@ -10,7 +10,7 @@ import {
 } from './next-driver.mjs';
 import {
   applyMeetingCorrections, designSource, importSources, MaterialError,
-  materializeScope, previewSource, retireSource,
+  materializeScope, previewSource, resolveAdoptedMaterials, retireSource,
 } from './materials.mjs';
 import {
   admitAndPublishBlueprint, buildFeedbackEnvelope, computeMaterialBasis, decide, GateError,
@@ -229,6 +229,13 @@ async function main() {
       }
       const ctx = createContext({ feature, projectRoot });
       if (statusOpts._bpCache?.designRead) ctx.designRead = statusOpts._bpCache.designRead;
+      // 写前即分流：在任何落盘（scaffoldStory / switchView / projectAppendix / renumberStory / writeLauncher）之前核本单采用来源
+      const ds = designSource(ctx);
+      const adoptedPre = resolveAdoptedMaterials(projectRoot, feature, { designRead: ds?.read ?? null });
+      if (adoptedPre.adopted_gaps?.length) {
+        const details = adoptedPre.adopted_gaps.map(g => `[${g.kind}|return_to=${g.return_to || 'story'}] ${g.reason}`).join('\n  ');
+        throw new GateError(`必要采用来源存在缺口（已阻断，保留原字节零写入）：\n  ${details}`);
+      }
       return await runWithView(paths.featureRoot, () => {
         const sc = scaffoldStory(ctx);
         const figures = switchView(ctx.featureRoot, 'prepare');
@@ -239,7 +246,6 @@ async function main() {
         if (renumbered !== story) fs.writeFileSync(ctx.storyPath, renumbered, 'utf8');
         const launcher = writeLauncher(ctx.featureRoot, ctx.contract.local_reading_entry);
         const count = figures.counts.mermaid + figures.counts.svg;
-        const ds = designSource(ctx);
         const authoringInputs = summarizeAuthoringInputs(paths, readJsonSafe(paths.statePath), ds?.blueprint ?? null, ds?.read ?? null);
         emit({ ok: true, feature: paths.feature, created: sc.created, zones: proj.zones, figures: count, authoring_inputs: authoringInputs, ...(launcher ? { note: launcher } : {}) }, jsonMode,
           `[story project] ${sc.created ? '已建十章骨架并' : ''}按真源投影 ${proj.zones} 节（正式图 ${count} 张，编号已对齐）\n`

@@ -803,7 +803,7 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
   const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf-8') : '';
   const canonicalText = storyText ? String(canonicalStoryBytes(paths.featureRoot).text ?? storyText) : '';
   const {
-    adoptedMaterials, inventoryMaterials, adoptedPrototypes, availablePrototypes,
+    adoptedMaterials, inventoryMaterials, adoptedPrototypes, availablePrototypes, adopted_gaps: adoptedGaps = [],
   } = resolveAdoptedMaterials(paths.root, paths.feature, { designRead: resolvedRead, storyText: canonicalText || storyText });
   const uxPrototypes = [...adoptedPrototypes, ...availablePrototypes];
   const figureSources = canonicalText
@@ -840,7 +840,9 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
     `蓝图正文与评审投影：${blueprintLocator}、${projectionLocator}`,
     ...(ch1Leads.length ? [`首章旧困境/改动与目标依据起点：${ch1Leads.join('；')}`] : []),
     ...downstreamLeadLines,
-    `采用材料：${adoptedMaterials.length ? adoptedMaterials.map(m => `${m.id}@v${m.version}（${m.draftPath || m.readingPath || m.sourcePath}）`).join('；') : '（未见已采用材料）'}`,
+    ...(adoptedGaps.length
+      ? [`来源缺口（先回责任位置修复，不得视作无材料）：${adoptedGaps.map(g => `${g.reason}（责任=${g.return_to || 'story'}）`).join('；')}`]
+      : [`采用材料：${adoptedMaterials.length ? adoptedMaterials.map(m => `${m.id}@v${m.version}（${m.draftPath || m.readingPath || m.sourcePath}）`).join('；') : '（本单明确无适用材料）'}`]),
     ...(hasDocRefresh ? [`已签会议与更新记录：${docRefreshLocator}`] : []),
     ...(inventoryMaterials.length ? [`未采用库存（按需回查）：${inventoryMaterials.map(m => `${m.id}@v${m.version}`).join('、')}`] : []),
     `已采用原型图（设计/正文已用）：${adoptedPrototypes.length ? adoptedPrototypes.map(u => `${u.path}${u.imageOnly ? '（仅取图，未采用文档正文）' : ''}${u.caption ? `（${u.caption}）` : ''}`).join('、') : '无'}`,
@@ -1916,5 +1918,9 @@ export function inspectStoryQualificationReadOnly(paths, state, preloaded = null
   } catch (e) {
     if (!(e instanceof GateError)) throw e;
   }
-  return { bpSha, projSha, curStorySha, identity, rev, regCurrent };
+  const adoptedCheck = resolveAdoptedMaterials(paths.root, paths.feature, {
+    designRead: preloaded?.admission?.designRead ?? null,
+    storyText: can?.text ?? null,
+  });
+  return { bpSha, projSha, curStorySha, identity, rev, regCurrent, adoptedGaps: adoptedCheck.adopted_gaps ?? [] };
 }

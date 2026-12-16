@@ -7,6 +7,7 @@ import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-applicati
 import { designStatPoints } from '../../../../hooks/shared/stat-points.mjs';
 import { baseRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import { atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, loadStateForFeature, materialGateState, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
+import { readManifest } from './materials.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONTRACT_FILE = path.join(HERE, '..', '..', 'contracts', 'story-chapters.json');
@@ -299,97 +300,83 @@ const questioningAdmitCommand = (cliCommand, featureId) =>
 
 function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstreamIssues = []) {
   const canonicalFull = path.join(featureDir, 'blueprint', 'component-blueprint.yaml');
-  const matPath = path.join(featureDir, 'AR', 'story-src', 'materials.json');
+  const srcDir = path.join(featureDir, 'AR', 'story-src');
   const featRel = posix(path.relative(projectRoot, featureDir)), srcLines = [], seen = new Set();
   const addLine = (key, line) => {
     if (!key || seen.has(key)) return;
     seen.add(key);
     srcLines.push(line);
   };
-  const addRef = (label, relOrProj, declaredSha = null) => {
-    const clean = String(relOrProj ?? '').split('#')[0].trim();
-    if (!clean || seen.has(clean)) return;
+  const addRef = (group, label, relOrProj, declaredSha = null) => {
+    const clean = posix(String(relOrProj ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    const key = clean ? `${group}::${clean}` : '';
+    if (!key || seen.has(key)) return;
     const abs = path.isAbsolute(clean) ? clean : path.resolve(projectRoot, clean);
     const sha = fileDigest(abs) ?? (declaredSha ? String(declaredSha).replace(/^sha256:/, '') : '缺失');
-    addLine(clean, `- ${label}：\`${clean}\`（sha256:${sha}）`);
+    addLine(key, `- ${label}：\`${clean}\`（sha256:${sha}）`);
   };
+  const manifest = readManifest({ srcDir, featureRoot: featureDir });
   let matIssue = null;
-  if (!fs.existsSync(matPath)) {
+  if (manifest === null) {
     matIssue = `${featRel}/AR/story-src/materials.json 缺失，无法确认本单（${blueprintId}）材料库存与采用版本`;
-  } else {
-    try {
-      const matDoc = JSON.parse(fs.readFileSync(matPath, 'utf-8').replace(/^\uFEFF/, ''));
-      const validIdx = (Array.isArray(matDoc?.files) && Array.isArray(matDoc?.sources))
-        || (matDoc?.schema === 1 && Array.isArray(matDoc?.items));
-      if (!validIdx) {
-        matIssue = `${featRel}/AR/story-src/materials.json 缺少有效材料索引结构（schema=1 items 或 files/sources）`;
-      }
-    } catch (e) {
-      matIssue = `${featRel}/AR/story-src/materials.json 损坏或不可解析（${e?.message ?? e}）`;
-    }
+  } else if (manifest === 'broken') {
+    matIssue = `${featRel}/AR/story-src/materials.json 损坏或不可解析`;
+  } else if (manifest?.invalidSchema) {
+    matIssue = `${featRel}/AR/story-src/materials.json 仅支持 schema 1（当前 ${manifest.schema ?? '缺失'}）`;
   }
   const srcIndex = sourcesForBlueprintCandidate(projectRoot, blueprintId, draft, { canonicalPath: canonicalFull, issues: upstreamIssues });
-  const citedImagePaths = new Set();
-  const addCitedImage = (raw) => {
-    const clean = posix(String(raw ?? '').split('#')[0].trim()).replace(/^\.\//, '');
-    if (clean && /\.(png|jpe?g|webp|gif|svg)$/i.test(clean)) citedImagePaths.add(clean);
-  };
-  for (const r of [...(srcIndex.sources ?? []), ...(srcIndex.support ?? []), ...(srcIndex.conflicts ?? [])]) addCitedImage(r?.path);
-  const walkImages = (node) => {
-    if (!node) return;
-    if (typeof node === 'string') { addCitedImage(node); return; }
-    if (Array.isArray(node)) { for (const x of node) walkImages(x); return; }
-    if (typeof node === 'object') { for (const v of Object.values(node)) walkImages(v); }
-  };
-  walkImages([
-    draft?.design_views,
-    draft?.discovery?.inputs?.current_scope_items,
-    draft?.discovery?.requirement_traceability,
-    draft?.requirement_traceability,
-  ]);
-  const isImageCited = (fPath, relInsideFeat) => {
-    const nFull = posix(String(fPath ?? '')).replace(/^\.\//, '');
-    const nRel = posix(String(relInsideFeat ?? '')).replace(/^\.\//, '');
-    return citedImagePaths.has(nFull) || citedImagePaths.has(nRel)
-      || [...citedImagePaths].some(c => nFull.endsWith(`/${c}`) || (nRel && c.endsWith(`/${nRel}`)));
-  };
   const reqRow = (srcIndex.requirements ?? []).find(r => r?.requirement === blueprintId) ?? null;
   const reqFiles = reqRow?.files ?? [];
-  const reqImagePaths = new Set(reqFiles.filter(f => f.role === 'image').map(f => posix(String(f.path ?? '')).replace(/^\.\//, '')));
+  const reqImagePaths = new Set(reqFiles.filter(f => f?.role === 'image' && f?.path).map(f => posix(String(f.path)).replace(/^\.\//, '')));
+  const isImgPath = p => /\.(png|jpe?g|webp|gif|svg)$/i.test(String(p ?? ''));
   for (const it of srcIndex.sources ?? []) {
-    const cleanSrc = posix(String(it.path ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    const cleanSrc = posix(String(it?.path ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    if (!cleanSrc) continue;
     if (reqImagePaths.has(cleanSrc)) continue;
-    addRef(`需求条目 ${it.item_id}（${it.kind ?? 'item'}）`, it.path, it.sha256);
+    if (isImgPath(cleanSrc)) {
+      addRef('adopted', `设计采用图（蓝图显式引用 ${it.item_id ?? 'source'}）`, cleanSrc, it.sha256);
+    } else {
+      addRef('adopted', `需求条目 ${it.item_id}（${it.kind ?? 'item'}）`, cleanSrc, it.sha256);
+    }
   }
   for (const f of reqFiles) {
-    if (f.role !== 'image') continue;
+    if (f?.role !== 'image' || !f?.path) continue;
     const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
-    const relInsideFeat = f.path.startsWith(`${featRel}/`) ? f.path.slice(featRel.length + 1) : f.path;
-    if (!isImageCited(f.path, relInsideFeat)) continue;
-    addRef(`设计采用图（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, rawHex);
+    addRef('adopted', `设计采用图（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, rawHex);
   }
   for (const f of reqFiles) {
-    if (f.role === 'image') continue;
+    if (f?.role === 'image' || !f?.path) continue;
     const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
     const roleLabel = f.kind === 'draft'
       ? `已采用聚合阅读稿（${f.source_id}@v${f.version}）`
       : f.role === 'original'
         ? `${f.source_id}@v${f.version} 原件`
         : `${f.source_id}@v${f.version} 阅读稿`;
-    addRef(roleLabel, f.path, rawHex);
+    addRef('adopted', roleLabel, f.path, rawHex);
   }
-  for (const imgRef of citedImagePaths) {
-    if (!seen.has(imgRef) && ![...seen].some(s => s.endsWith(`/${imgRef}`))) addRef('设计采用图（蓝图显式引用）', imgRef);
+  if (matIssue && !reqRow) {
+    for (const sup of srcIndex.support ?? []) {
+      const clean = posix(String(sup?.path ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+      if (!clean) continue;
+      const abs = path.isAbsolute(clean) ? clean : path.resolve(projectRoot, clean);
+      if (fileDigest(abs)) addRef('support', `支撑来源（${sup.where ?? 'support'}）`, clean, sup.sha256);
+    }
   }
   for (const af of srcIndex.authorityFiles ?? []) {
     const refs = (af.refs ?? []).map(r => r.ref).slice(0, 3).join('、');
-    addRef(`契约权威（${refs || 'contracts'}）`, af.path, af.sha256);
+    addRef('support', `契约权威（${refs || 'contracts'}）`, af.path, af.sha256);
   }
   for (const pf of srcIndex.projectFiles ?? []) {
-    addRef(`${pf.role === 'design_file' ? '设计记录' : '工程文件'}（${pf.where}）`, pf.path, pf.sha256);
+    addRef('support', `${pf.role === 'design_file' ? '设计记录' : '工程文件'}（${pf.where}）`, pf.path, pf.sha256);
   }
   for (const cf of reqRow?.conflictFiles ?? []) {
-    addRef(`冲突核源（${cf.source_id ?? 'conflict'}@v${cf.version ?? 1}）`, cf.path, cf.sha256);
+    if (cf?.path) addRef('conflict', `冲突核源（${cf.source_id ?? 'conflict'}@v${cf.version ?? 1}）`, cf.path, cf.sha256);
+  }
+  for (const cf of srcIndex.conflicts ?? []) {
+    const clean = posix(String(cf?.path ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    if (!clean) continue;
+    const abs = path.isAbsolute(clean) ? clean : path.resolve(projectRoot, clean);
+    if (fileDigest(abs)) addRef('conflict', `冲突核源（${cf.where ?? 'conflict'}）`, clean, cf.sha256);
   }
   const idxProblems = srcIndex.problems ?? [];
   for (const prob of idxProblems) {
@@ -401,7 +388,7 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
     addLine(`prob:req:${blueprintId}`, `- 【来源缺口】来源索引缺少本单（${blueprintId}）的 requirements 行（禁止回退取其他需求行，也不视作无材料）`);
   }
   const docRefreshAbs = path.join(featureDir, 'AR', 'story-src', 'doc-refresh.md');
-  if (fs.existsSync(docRefreshAbs)) addRef('当前会议判断与材料排除决定（doc-refresh.md）', `${featRel}/AR/story-src/doc-refresh.md`);
+  if (fs.existsSync(docRefreshAbs)) addRef('support', '当前会议判断与材料排除决定（doc-refresh.md）', `${featRel}/AR/story-src/doc-refresh.md`);
   const stPath = path.join(featureDir, 'AR', 'story-src', 'state.json'), st = readJsonOrNull(stPath), ansLines = [];
   const answers = st?.answers ?? [];
   const lastByFamily = new Map();

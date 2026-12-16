@@ -1544,7 +1544,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(0, c_p2, p2)
         t2 = (self.root / p2["task"]).read_text(encoding="utf-8")
         self.assertNotIn(trace_asset, t2)
-        self.assertNotIn(unadopted_asset, t2)
+        self.assertNotIn("设计采用图", t2, "错误版本 @v99 不得按 v1 采用为设计采用图")
+        self.assertIn("【来源缺口】", t2)
+        self.assertIn("@v99", t2)
 
         # Negative 3: corrupt materials.json surfaces explicit 【来源缺口】 while preserving candidate sources
         orig_mat_bytes = mat_path.read_bytes()
@@ -1564,6 +1566,89 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             self.assertIn(trace_asset, t3)
         finally:
             mat_path.write_bytes(orig_mat_bytes)
+
+        # 冲突图单独出现不自动升格为设计采用图；同一物理图既有采用又有冲突时两条用途同时保留
+        prd_it = next(it for it in mat_doc["items"] if it.get("id") == "local:RR/prd.md")
+        prd_reading = prd_it["reading"]["path"]
+        conflict_cand = feat / "blueprint" / "cand-conflict-only.yaml"
+        bp_conf = copy.deepcopy(bp)
+        bp_conf["discovery"]["requirement_traceability"][0]["source_ref"] = f"doc/features/{fid}/{prd_reading}"
+        bp_conf["discovery"]["conflicts"] = [{
+            "conflict_id": "conf-img-1",
+            "topic": "未采用界面稿冲突",
+            "owner": "wallet-team",
+            "sources": [
+                {"source_ref": f"doc/features/{fid}/{prd_reading}"},
+                {"source_ref": f"doc/features/{fid}/{unadopted_it['source']['path']}"},
+            ],
+            "resolution": "以主稿为准",
+        }]
+        conflict_cand.write_text(_dump_yaml(bp_conf), encoding="utf-8")
+        c_cf, cf_res = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", p3["task"],
+            "--completion", json.dumps({"invocation": "inv-s02-wd-3", "state": "cancelled"}),
+            "--reason", "verify conflict-only image does not become adopted",
+            "--candidate", str(conflict_cand), "--provider", "off-strict-4",
+        )
+        self.assertEqual(0, c_cf, cf_res)
+        t_cf = (self.root / cf_res["task"]).read_text(encoding="utf-8")
+        self.assertIn("冲突核源", t_cf)
+        self.assertIn(unadopted_asset, t_cf)
+        self.assertFalse(any("设计采用图" in ln and unadopted_asset in ln for ln in t_cf.splitlines()),
+                         f"冲突图单独出现不得升格为设计采用图：\n{t_cf}")
+
+        dual_cand = feat / "blueprint" / "cand-dual-img.yaml"
+        bp_dual = copy.deepcopy(bp)
+        bp_dual["discovery"]["conflicts"] = [{
+            "conflict_id": "conf-img-dual",
+            "topic": "已采用原型局部文案冲突",
+            "owner": "wallet-team",
+            "sources": [
+                {"source_ref": f"doc/features/{fid}/{prd_reading}"},
+                {"source_ref": f"doc/features/{fid}/{trace_src}"},
+            ],
+            "resolution": "保留双用途核源",
+        }]
+        dual_cand.write_text(_dump_yaml(bp_dual), encoding="utf-8")
+        c_du, du_res = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", cf_res["task"],
+            "--completion", json.dumps({"invocation": "inv-s02-wd-4", "state": "cancelled"}),
+            "--reason", "verify dual-use image keeps both adopted and conflict refs",
+            "--candidate", str(dual_cand), "--provider", "off-strict-5",
+        )
+        self.assertEqual(0, c_du, du_res)
+        t_du = (self.root / du_res["task"]).read_text(encoding="utf-8")
+        self.assertTrue(any("设计采用图" in ln and trace_asset in ln for ln in t_du.splitlines()), t_du)
+        self.assertTrue(any("冲突核源" in ln and trace_asset in ln for ln in t_du.splitlines()), t_du)
+
+        # 准入后写前即分流：已采用原件缺盘时，先 next 后直接 project 均阻断并报具体缺因/责任，工作区零新建/改写
+        rep_du = self.root / du_res["reply"]
+        rep_du.write_text(self._build_reply(bp_dual, du_res["selected_scopes"], blocker_first=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", du_res["task"],
+            "--completion", json.dumps({"invocation": "inv-s02-du-ok", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep_du), "blocker_count": 0}),
+            "--provider", "off-strict-5",
+        )[0])
+        self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", du_res["candidate"])[0])
+        adopted_abs = feat / trace_asset
+        saved_img_bytes = adopted_abs.read_bytes()
+        try:
+            adopted_abs.unlink()
+            files_before = sorted(p.relative_to(feat).as_posix() for p in feat.rglob("*") if p.is_file())
+            c_nx_bad, nx_bad = _run_cli(self.root, "next", "--feature", fid)
+            self.assertEqual((0, "S4", "blocked"), (c_nx_bad, nx_bad.get("stage"), nx_bad.get("outcome")), nx_bad)
+            self.assertTrue(nx_bad.get("adopted_gaps"), nx_bad)
+            c_pr_bad, pr_bad = _run_cli(self.root, "project", "--feature", fid)
+            self.assertEqual(1, c_pr_bad, pr_bad)
+            self.assertIn("missing_adopted_file", str(pr_bad))
+            self.assertFalse((feat / "AR" / "story.md").exists(), "坏源阻断 project 时不得先落盘 AR/story.md")
+            self.assertEqual(files_before, sorted(p.relative_to(feat).as_posix() for p in feat.rglob("*") if p.is_file()),
+                             "坏源阻断 next/project 时工作区文件集合必须保持零变化")
+        finally:
+            adopted_abs.write_bytes(saved_img_bytes)
 
         # Strict resolveAdoptedMaterials: missing own feature row (even with another feature present) & corrupt materials.json
         # must report adopted_gaps and retain inventoryMaterials instead of falling back to requirements[0] or pretending empty materials

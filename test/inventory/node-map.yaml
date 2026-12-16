@@ -1915,3 +1915,57 @@ nodes:
     parallel_risk: 无
     note: S01 保留
     scenario: S9-2
+  ? test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r6_skill_and_author_route_s3_directly_and_archive_user_only
+  : group: A
+    clauses:
+    - A1
+    - C1
+    - F1
+    stage: S2
+    capability: S3 直接路由、B7 入口分流与用户主动归档边界
+    guard: SKILL 与 blueprint author 明确 S3 直接决定/冲突归蓝图、非 AR 轻重分流及仅用户主动 /story archive 归档
+    entry: extensions/devops/base/skills/story/SKILL.md 与 hooks/blueprint/author.md
+    upstream: 开发源真实指令文件
+    consequence: 不再将 S3 蓝图冲突导给通用 decide 或自动归档
+    legal_variant: 系统单主动归档与非 AR 直入
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: S02 保留
+    scenario: S2-1
+  ? test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_collect_reader_sources_strict_matching_traceability_and_gaps
+  : group: A
+    clauses:
+    - A2
+    - A5
+    - A6
+    stage: S1
+    capability: 同单采用、用途分组与写前即分流
+    guard: 严格按单匹配无 [0] 兜底，冲突图不升格为采用图、双用途保留两条，坏源/缺件在 next 与 project 写前阻断且零落盘
+    entry: story-cli review --prepare / next / project 与 resolveAdoptedMaterials
+    upstream: 隔离模板真实导入、候选蓝图、冲突图与双用途图
+    consequence: 质询任务用途分清，坏源阻断写前零写入并指明责任
+    legal_variant: 合法采用与双用途引用
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: S02 保留
+    scenario: S1-2
+  test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_outcomes_owner_dup_flow_and_doc_refresh:
+    group: A
+    clauses:
+    - A4
+    - A8
+    - D2
+    stage: S2
+    capability: 四态归位、重名空流程定位与 doc-refresh 送达
+    guard: 外部操作错挂 mutation 指回 contracts，重名空流程不猜 flows[k]，doc-refresh 替代 meeting-notes 送达质询
+    entry: story-cli review --prepare（真实预检与任务生成）
+    upstream: 隔离模板真实蓝图候选
+    consequence: 错位操作与空流程在派审前被准确拦截，合法本地写放行
+    legal_variant: 合法本地 mutation 与纯读取
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: S02 保留
+    scenario: S2-1
