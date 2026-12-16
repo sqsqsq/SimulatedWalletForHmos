@@ -8,6 +8,7 @@ import { designStatPoints } from '../../../../hooks/shared/stat-points.mjs';
 import { baseRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import { atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, loadStateForFeature, materialGateState, resolveProjectPaths, sha256Hex } from './next-driver.mjs';
 import { readManifest } from './materials.mjs';
+import { resolveBlueprintQuestioningState } from './review.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const CONTRACT_FILE = path.join(HERE, '..', '..', 'contracts', 'story-chapters.json');
@@ -330,7 +331,7 @@ function emptyFlowProjectionProblems(reviewMd, draft) {
 const questioningDispatchPrompt = (rec) =>
   `请按 \`${rec.task}\` 独立质询（只读蓝图候选、采用原件、有效人答与审查投影，只写唯一报告 \`${rec.report}\`）；结束时仅按任务书回件要求返回 4 字段短回执 JSON（\`report_path\` 固定填 \`${path.posix.basename(rec.report)}\`）。`;
 
-const questioningReceiveCommand = (cliCommand, featureId, rec, provider) =>
+export const questioningReceiveCommand = (cliCommand, featureId, rec, provider) =>
   `${cliCommand} review --feature ${featureId} --target blueprint --receive --task ${rec.task} --provider ${provider || rec.provider_label || '<本轮独立提供者>'} --completion '<HOST_COMPLETION_JSON>' --receipt '<RAW_RECEIPT_JSON>'`;
 
 const questioningAdmitCommand = (cliCommand, featureId) =>
@@ -475,7 +476,7 @@ const isPostQuestioningIssue = issue => {
     || p === '$.review_summary.questioning' || p.startsWith('$.review_summary.questioning.');
 };
 
-function inspectQuestioningRound(projectRoot, rec, { requireReceived = false } = {}) {
+export function inspectQuestioningRound(projectRoot, rec, { requireReceived = false } = {}) {
   const problems = [];
   if (!rec) return { ok: false, problems: ['质询轮次记录缺失'], candidateAbs: null, taskAbs: null, reportAbs: null, mergedAbs: null, mergedDoc: null };
   const candAbs = rec.candidate ? path.resolve(projectRoot, ...String(rec.candidate).split('/')) : null;
@@ -598,9 +599,11 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
   const qReviews = (st.reviews ?? []).filter(r => r.kind === 'blueprint_questioning');
   const active = qReviews.at(-1);
 
-  // 先核当前待收轮次，优先于候选变化、预检、--new、--full 与 --before；只有明确给出原任务、真实终止/撤回凭证、理由且盘面无有效可收报告（或前件已损坏不可收）时才允许保留原件替代失效轮
+  // 先核当前待收轮次（统一消费 review.mjs:resolveBlueprintQuestioningState），优先于候选变化、预检、--new、--full 与 --before
+  const paths = resolveProjectPaths(projectRoot, blueprintId);
   let pendingWithdrawal = null;
   if (active && !active.superseded && !active.received) {
+    const qState = resolveBlueprintQuestioningState(paths, st);
     const hasWithdrawalArgs = Boolean(taskPath || completion || String(reason ?? '').trim());
     if (hasWithdrawalArgs && !forceNew) {
       throw new GateError('显式替代待收轮次失败：传入 --task / --completion / --reason 时必须同时提供 --new（禁止在未传 --new 时忽略撤回参数）');
@@ -624,42 +627,24 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
       if (!trimmedReason) {
         throw new GateError('显式替代待收轮次失败：必须传入 --reason <撤回/失效原因>');
       }
-      const pendingInsp = inspectQuestioningRound(projectRoot, active, { requireReceived: false });
-      const prevAbs = active.previous_merged_path ? path.join(projectRoot, ...active.previous_merged_path.split('/')) : null;
-      const prevBoundOk = !active.previous_merged_path || (Boolean(prevAbs && fs.existsSync(prevAbs)) && fileDigest(prevAbs) === active.previous_merged_sha256);
-      const pendingRepAbs = active.report ? path.join(projectRoot, ...active.report.split('/')) : null;
-      if (pendingInsp.ok && prevBoundOk && pendingRepAbs && fs.existsSync(pendingRepAbs)) {
-        let receivable = false;
-        try {
-          const parsedRep = bq.parseIndependentQuestioningOutput(fs.readFileSync(pendingRepAbs, 'utf-8'));
-          const items = Array.isArray(parsedRep?.items) ? parsedRep.items : [];
-          const expectedScopes = Array.isArray(active.selected_scopes) ? active.selected_scopes : [];
-          const parsedRefs = new Set(items.map(i => String(i?.scope_ref ?? '').trim()).filter(Boolean));
-          receivable = items.length > 0
-            && items.every(i => Boolean(String(i?.scope_ref ?? '').trim() && String(i?.disposition ?? '').trim()))
-            && expectedScopes.every(s => parsedRefs.has(s));
-        } catch { receivable = false; }
-        if (receivable) {
-          throw new GateError(`待收任务 ${active.task} 的报告 ${active.report} 已存在且包含可收结论，禁止借撤回跳过收件；请先执行 ${questioningReceiveCommand(cli, blueprintId, active, active.provider_label ?? null)}`);
-        }
+      if (qState.report_receivable) {
+        throw new GateError(`待收任务 ${active.task} 的报告 ${active.report} 已存在且包含可收结论，禁止借撤回跳过收件；请先执行 ${qState.receive_command}`);
       }
       pendingWithdrawal = { reason: trimmedReason, completion: compObj, withdrawn_at: nowIso() };
     } else {
-      const pendingInsp = inspectQuestioningRound(projectRoot, active, { requireReceived: false });
-      const pendingRepAbs = active.report ? path.join(projectRoot, ...active.report.split('/')) : null;
-      const reportPresent = Boolean(pendingRepAbs && fs.existsSync(pendingRepAbs));
       const prov = active.provider_label ?? null;
       return {
         ok: true,
         reused: true,
         reused_pending: true,
-        pending_action: pendingInsp.ok ? 'receive' : 'recover_or_replace',
-        integrity_ok: pendingInsp.ok,
+        pending_action: qState.next_action,
+        integrity_ok: qState.integrity_ok,
         round_id: active.round_id,
         task: active.task,
         reply: active.report,
         report_path: path.posix.basename(active.report),
-        report_present: reportPresent,
+        report_present: qState.report_present,
+        report_receivable: qState.report_receivable,
         candidate: active.candidate,
         review: active.review_projection,
         candidate_sha256: active.candidate_sha256,
@@ -667,13 +652,9 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
         provider: prov,
         selected_scopes: active.selected_scopes,
         contentKey: active.contentKey,
-        message: pendingInsp.ok
-          ? '当前存在未收件蓝图质询任务：确认已派不再重派，确认未派才按原任务派一次；完成后用原任务接收回执。'
-          : `当前待收质询轮次原件已损坏（${pendingInsp.problems.join('；')}）：先恢复原字节后再接收，或确已终止且无法恢复时使用 --prepare --new 显式替代。`,
-        ...(pendingInsp.ok ? { receive_command: questioningReceiveCommand(cli, blueprintId, active, prov) } : {
-          replace_command: `${cli} review --feature ${blueprintId} --target blueprint --prepare --new --task ${active.task} --completion '<HOST_COMPLETION_JSON>' --reason '<撤回/损坏说明>'`,
-        }),
-        ...(pendingInsp.ok ? {} : { warnings: [`待收轮次原件提醒：${pendingInsp.problems.join('；')}`] }),
+        message: qState.reason,
+        ...(qState.next_action === 'receive' ? { receive_command: qState.receive_command } : { replace_command: qState.replace_command }),
+        ...(qState.integrity_ok ? {} : { warnings: [`待收轮次原件提醒：${qState.integrity_problems.join('；')}`] }),
         ...(active.previous_round_id !== undefined ? { previous_round_id: active.previous_round_id } : {}),
         ...(active.previous_merged_path ? { previous_merged_path: active.previous_merged_path, previous_merged_sha256: active.previous_merged_sha256 } : {}),
         ...(active.previous_reply_path ? { previous_reply_path: active.previous_reply_path, previous_reply_sha256: active.previous_reply_sha256 } : {}),
@@ -937,6 +918,12 @@ export function receiveQuestioning(projectRoot, blueprintId, { taskPath, complet
   };
   if (qReviews.some(r => r !== pending && (r.received?.invocation === inv || r.withdrawn?.completion?.invocation === inv))) {
     throw new GateError(`调用信号 ${inv} 已被既有派单受理，禁止跨轮复用旧完成通知`);
+  }
+  if (!pending.received) {
+    const qState = resolveBlueprintQuestioningState(resolveProjectPaths(projectRoot, blueprintId), st);
+    if (qState.latestBpQ === pending && !qState.integrity_ok) {
+      throw new GateError(qState.reason);
+    }
   }
   if (fileDigest(path.join(projectRoot, ...taskRel.split('/'))) !== pending.task_sha256) throw new GateError(`任务文件 ${taskRel} 已被改动`);
   const rawRecReportPath = posix(String(rec.report_path ?? '').trim()).replace(/^\.\//, '');

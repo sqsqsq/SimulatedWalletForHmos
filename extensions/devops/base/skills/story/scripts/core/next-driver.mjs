@@ -144,7 +144,9 @@ export function materialGateState(paths, state, matData = undefined) {
   const hasValidAnswer = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement
     && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
   const changedSources = [];
+  const meetingAdditions = [];
   const inventoryAdditions = [];
+  const INVENTORY_ONLY_CLASSES = new Set(['UX', 'IMAGES']);
   let confirmed = false;
   if (hasValidAnswer) {
     if (sameBasis) {
@@ -154,19 +156,28 @@ export function materialGateState(paths, state, matData = undefined) {
       const confById = new Map(gate.confirmed_items.map(i => [i.id, i]));
       for (const prev of gate.confirmed_items) {
         const cur = curById.get(prev.id);
-        if (!cur) changedSources.push({ id: prev.id, change: 'removed', previous_version: prev.version });
+        if (!cur) changedSources.push({ id: prev.id, class: prev.class ?? null, change: 'removed', previous_version: prev.version });
         else if (cur.version !== prev.version || cur.sha256 !== prev.sha256) {
-          changedSources.push({ id: prev.id, change: 'replaced', previous_version: prev.version, current_version: cur.version });
+          changedSources.push({ id: prev.id, class: cur.class ?? prev.class ?? null, change: 'replaced', previous_version: prev.version, current_version: cur.version });
         }
       }
       for (const cur of activeItems) {
-        if (!confById.has(cur.id)) inventoryAdditions.push({ id: cur.id, class: cur.class, version: cur.version });
+        if (confById.has(cur.id)) continue;
+        const cls = String(cur.class ?? '').toUpperCase();
+        if (cls === 'MEETING') {
+          meetingAdditions.push({ id: cur.id, class: cur.class, version: cur.version, change: 'added_meeting' });
+        } else if (INVENTORY_ONLY_CLASSES.has(cls)) {
+          inventoryAdditions.push({ id: cur.id, class: cur.class, version: cur.version, change: 'added_unadopted_inventory' });
+        } else {
+          changedSources.push({ id: cur.id, class: cur.class ?? null, change: 'added', current_version: cur.version });
+        }
       }
-      if (!changedSources.length) {
-        // 仅新增未用库存且未改变已确认原件，保留原确认（不强行重问）
+      const hasUnreviewedDelta = changedSources.length > 0 || meetingAdditions.length > 0;
+      if (!hasUnreviewedDelta) {
+        // 仅新增未采用、无业务影响的视觉库存且原确认来源均未变，保留原确认（不重复问用户）
         confirmed = true;
       } else if (invOk && invData.same_business_commitment === true && invData.confirmed_basis === gate.basis) {
-        // 主会话已按本轮盘点确认替换仅属同义补充、未改变业务承诺
+        // 主会话已按本轮盘点确认受影响增量未改变业务承诺
         confirmed = true;
       }
     } else {
@@ -178,7 +189,7 @@ export function materialGateState(paths, state, matData = undefined) {
   return {
     mat, hasMat, basis, hasSystem, pendingSupplement, confirmed,
     invOk, invState, invError: invRead.error ?? null, invData,
-    changedSources, inventoryAdditions,
+    changedSources, meetingAdditions, inventoryAdditions,
   };
 }
 
@@ -909,7 +920,19 @@ function deriveStageState(paths, state, opts = {}) {
   }
   if (!gs.confirmed) {
     const invRel = `${paths.featureRel}/AR/story-src/.material-gaps.json`;
+    const docRefreshRel = `${paths.featureRel}/AR/story-src/doc-refresh.md`;
     if (!gs.invOk) {
+      if (gs.meetingAdditions?.length) {
+        return {
+          stage: 'S2', outcome: 'action', next: 'read-meeting',
+          basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
+          doc_refresh_path: docRefreshRel,
+          meeting_additions: gs.meetingAdditions,
+          ...(gs.invError ? { inventory_error: gs.invError } : {}),
+          ...(gs.changedSources?.length ? { changed_sources: gs.changedSources } : {}),
+          evidence,
+        };
+      }
       return {
         stage: 'S2', outcome: 'action', next: 'inventory',
         basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
@@ -921,6 +944,7 @@ function deriveStageState(paths, state, opts = {}) {
     return {
       stage: 'S2', outcome: 'action', next: 'decide',
       basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
+      ...(gs.meetingAdditions?.length ? { meeting_additions: gs.meetingAdditions } : {}),
       ...(gs.changedSources?.length ? { changed_sources: gs.changedSources } : {}),
       evidence,
     };
@@ -935,12 +959,26 @@ function deriveStageState(paths, state, opts = {}) {
   }
   if (!admission.admitted) {
     const q = admission.latestBpQ;
-    if (admission.pending_questioning) {
+    const qState = admission.qState;
+    if (qState?.next_action === 'recover_or_replace') {
       return {
-        stage: 'S3', outcome: 'action', next: 'review --receive', evidence,
+        stage: 'S3', outcome: 'action', next: 'review --prepare --new', evidence,
+        q_action: 'recover_or_replace', q_integrity_ok: false, q_integrity_problems: qState.integrity_problems ?? [],
+        replace_command: qState.replace_command,
         ...(q ? {
           q_task: q.task, q_report: q.report, q_provider: q.provider_label ?? null, q_round: q.round_id,
-          q_report_present: Boolean(admission.qState?.report_present),
+          q_report_present: Boolean(qState.report_present),
+        } : {}),
+        ...(admission.reason ? { reason: admission.reason } : {}),
+      };
+    }
+    if (qState?.next_action === 'receive') {
+      return {
+        stage: 'S3', outcome: 'action', next: 'review --receive', evidence,
+        q_action: 'receive', q_integrity_ok: true, q_report_receivable: Boolean(qState.report_receivable),
+        ...(q ? {
+          q_task: q.task, q_report: q.report, q_provider: q.provider_label ?? null, q_round: q.round_id,
+          q_report_present: Boolean(qState.report_present),
         } : {}),
         ...(admission.reason ? { reason: admission.reason } : {}),
       };
@@ -1162,11 +1200,18 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.q_task ? { q_task: d.q_task, q_report: d.q_report, q_provider: d.q_provider } : {}),
     ...(d.q_round !== undefined ? { q_round: d.q_round } : {}),
     ...(d.q_report_present !== undefined ? { q_report_present: d.q_report_present } : {}),
+    ...(d.q_action ? { q_action: d.q_action } : {}),
+    ...(d.q_integrity_ok !== undefined ? { q_integrity_ok: d.q_integrity_ok } : {}),
+    ...(d.q_integrity_problems?.length ? { q_integrity_problems: d.q_integrity_problems } : {}),
+    ...(d.q_report_receivable !== undefined ? { q_report_receivable: d.q_report_receivable } : {}),
+    ...(d.replace_command ? { replace_command: d.replace_command } : {}),
     ...(d.questioning_blocked ? { questioning_blocked: true } : {}),
     ...(d.q_merged ? { q_merged: d.q_merged } : {}),
     ...(d.rebuild_command ? { rebuild_command: d.rebuild_command } : {}),
     ...(d.basis && !d.question ? { basis: d.basis } : {}),
     ...(d.inventory_state ? { inventory_state: d.inventory_state, inventory_path: d.inventory_path } : {}),
+    ...(d.doc_refresh_path ? { doc_refresh_path: d.doc_refresh_path } : {}),
+    ...(d.meeting_additions?.length ? { meeting_additions: d.meeting_additions } : {}),
     ...(d.changed_sources?.length ? { changed_sources: d.changed_sources } : {}),
     ...(d.current_cu ? { current_cu: d.current_cu } : {}),
     ...(d.current_phase ? { current_phase: d.current_phase } : {}),
@@ -1242,9 +1287,29 @@ function buildTaskCard(paths, s, bpCache = null) {
       '禁止模型代答或未经确认覆盖远端已有方案/评审稿；普通开发未主动请求 /story archive 时不产生远端写入。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
+  if (s.stage === 'S2' && s.next === 'read-meeting') {
+    const invRel = s.inventory_path || `${paths.featureRel}/AR/story-src/.material-gaps.json`;
+    const docRefreshRel = s.doc_refresh_path || `${paths.featureRel}/AR/story-src/doc-refresh.md`;
+    const meetDesc = (s.meeting_additions ?? []).map(m => `${m.id}（v${m.version ?? 1}）`).join('、');
+    const changedDesc = (s.changed_sources ?? []).map(c => `${c.id}（${c.change === 'removed' ? `已移除原 v${c.previous_version}` : c.change === 'added' ? `新增 ${c.class || '业务源'} v${c.current_version ?? 1}` : `v${c.previous_version}→v${c.current_version}`}）`).join('、');
+    return renderCard(
+      `S2，检测到新增会议原件（${meetDesc}）：定界前先按读会规程读原文、更新 doc-refresh.md 并完成本轮盘点。`,
+      [
+        `新增会议原件：${meetDesc}`,
+        ...(changedDesc ? [`同时变动的业务原件：${changedDesc}`] : []),
+        `${paths.extensionDir}/devops/base/skills/story/phases/meeting-read.md`,
+        `${paths.materialsRel} 与对应阅读稿（当前 basis=${s.basis}）`,
+      ],
+      [
+        `读完新增会议原文后更新 \`${docRefreshRel}\`（记清各观点、取消/边界条件与未决），并将本轮盘点 JSON 写入 \`${invRel}\`：\`{"basis":"${s.basis}","missing":[],"why":""}\`（若确认未改变既有业务承诺可标 \`"same_business_commitment":true,"confirmed_basis":"<原确认basis>"\`）。`,
+      ],
+      '新增会议未读清前不沿用旧确认，也不跳过读会直接进入蓝图设计。',
+      `${cli} next --feature ${id}`,
+    );
+  }
   if (s.stage === 'S2' && s.next === 'inventory') {
     const invRel = s.inventory_path || `${paths.featureRel}/AR/story-src/.material-gaps.json`;
-    const changedDesc = (s.changed_sources ?? []).map(c => `${c.id}（${c.change === 'removed' ? `已移除原 v${c.previous_version}` : `v${c.previous_version}→v${c.current_version}`}）`).join('、');
+    const changedDesc = (s.changed_sources ?? []).map(c => `${c.id}（${c.change === 'removed' ? `已移除原 v${c.previous_version}` : c.change === 'added' ? `新增 ${c.class || '业务源'} v${c.current_version ?? 1}` : `v${c.previous_version}→v${c.current_version}`}）`).join('、');
     const stateDesc = s.inventory_state === 'missing' ? '尚未写出盘点记录'
       : s.inventory_state === 'stale' ? '盘点记录 basis 已过期'
         : s.inventory_state === 'corrupt' ? `盘点记录 JSON 损坏（${s.inventory_error || '解析失败'}）`
@@ -1274,12 +1339,19 @@ function buildTaskCard(paths, s, bpCache = null) {
   }
   if (s.stage === 'S3') {
     const cmdS3 = s.rebuild_command ? s.rebuild_command
-      : s.next === 'review --receive'
-        ? `${cli} review --feature ${id} --target blueprint --receive --task ${s.q_task || '<任务md路径>'} --provider ${s.q_provider || '<本轮独立提供者>'} --completion '<HOST_COMPLETION_JSON>' --receipt '<RAW_RECEIPT_JSON>'`
-        : (['review --prepare', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`);
-    const s3Inputs = s.next === 'review --receive'
+      : s.next === 'review --prepare --new' && s.replace_command ? s.replace_command
+        : s.next === 'review --receive'
+          ? `${cli} review --feature ${id} --target blueprint --receive --task ${s.q_task || '<任务md路径>'} --provider ${s.q_provider || '<本轮独立提供者>'} --completion '<HOST_COMPLETION_JSON>' --receipt '<RAW_RECEIPT_JSON>'`
+          : (['review --prepare', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`);
+    const s3Inputs = s.next === 'review --prepare --new'
       ? [
-        ...(s.q_task ? [`待收质询任务：${s.q_task}（报告：${s.q_report}，盘面报告：${s.q_report_present ? '已落盘待核' : '尚未写入'}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
+        ...(s.q_task ? [`已损坏待收质询任务：${s.q_task}（报告：${s.q_report}，盘面报告：${s.q_report_present ? '在盘但任务原件损坏不可直接收件' : '尚未写入'}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
+        ...(Array.isArray(s.q_integrity_problems) ? s.q_integrity_problems.map(p => `原件完整性缺口：${p}`) : []),
+        `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
+      ]
+      : s.next === 'review --receive'
+      ? [
+        ...(s.q_task ? [`待收质询任务：${s.q_task}（报告：${s.q_report}，盘面报告：${s.q_report_present ? (s.q_report_receivable ? '已落盘且结构可收' : '已落盘待核') : '尚未写入'}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
         `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
         `${paths.materialsRel} 采用版本与有效人答`,
       ]
@@ -1302,7 +1374,9 @@ function buildTaskCard(paths, s, bpCache = null) {
             `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
             `${paths.materialsRel} 采用版本与有效人答`,
           ];
-    const s3Outputs = s.next === 'review --receive'
+    const s3Outputs = s.next === 'review --prepare --new'
+      ? ['当前待收质询任务原件已损坏，无法直接执行 review --receive：先恢复原任务/候选/累计原字节再回到收件，或确已终止且无法恢复时执行下方 --prepare --new 命令保留原件并显式替代该失效轮。']
+      : s.next === 'review --receive'
       ? ['当前已有待收蓝图质询任务（禁止重复派发）；确认已派不再重派，确认未派才按原任务派一次，状态不明先核宿主本次调用；文件出现不等于已终止，无文件也不代表未派；收到真实终止与回执后执行下面的接收命令（含 blocker 也要先 `review --receive`，随后按结果修订或 `--admit`）；仅确已撤回且无合法可收报告（或前件已损坏）时才用 `review --target blueprint --prepare --new --task <p> --completion <j> --reason <说明>` 保留原件替代失效轮。']
       : s.next === 'review --admit'
         ? ['工作稿与已通过零阻断的质询候选一致，直接执行正式准入刷新正式蓝图与投影（不重派、不重收）。']
