@@ -1714,6 +1714,52 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     st_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2}, cf_st,
                 )[0])
 
+                # 10) R5 Rev15：正式 DSH 工具事件形状（type="tool" + tool_input.command）触达 coding 即使同轮已有 plan 事件亦不得放行
+                dsh_out = root / "dsh-tool-out"
+                (dsh_out / "cli-runtime" / "c-cur").mkdir(parents=True)
+                (dsh_out / "events.jsonl").write_text(
+                    json.dumps({"type": "cli_run_started", "cli_run_id": "c-cur", "turn": 2}) + "\n",
+                    encoding="utf-8",
+                )
+                (dsh_out / "cli-runtime" / "c-cur" / "events.jsonl").write_text(
+                    json.dumps({"type": "tool", "tool_name": "pwsh", "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase plan"}}) + "\n"
+                    + json.dumps({"type": "tool", "tool_name": "pwsh", "tool_input": {"command": "npx ts-node framework/harness/harness-runner.ts --feature sample --phase coding"}}) + "\n",
+                    encoding="utf-8",
+                )
+                ok_dsh, msg_dsh = rc._verify_coding_not_started_evidence(
+                    dsh_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2, "cli_run_id": "c-cur"},
+                    {"units": [], "standalone_scope": {"status": "frozen", "run_id": "gr-st", "phase_chain": ["plan"]}},
+                )
+                self.assertFalse(ok_dsh, f"正式 DSH type=tool + tool_input.command 触达 coding 不得放行：{msg_dsh}")
+                self.assertIn("coding", msg_dsh)
+
+                # 11) R5 Rev15：直接运行真实 observe_target.mjs（不 mock）：已准入零 CU 正常返回 not_frozen、无蓝图未冻结独立请求不吞错为缺蓝图
+                if shutil.which("node"):
+                    import test_knowledge_task as tkt  # noqa: PLC0415
+                    obs_ws = tkt.make_project(root=root / "obs-real")
+                    # 删去唯一 CU 目录制造“已准入零 CU”现场
+                    cu_dir_rm = obs_ws / "doc" / "features" / tkt.BLUEPRINT / "balance-refresh"
+                    if cu_dir_rm.exists():
+                        shutil.rmtree(cu_dir_rm)
+                    obs_script = Path(__file__).resolve().parents[2] / "test" / "scripts" / "observe_target.mjs"
+                    p_zero = subprocess.run(
+                        ["node", str(obs_script), str(obs_ws), tkt.BLUEPRINT, ""],
+                        cwd=str(obs_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(0, p_zero.returncode, p_zero.stdout + p_zero.stderr)
+                    zero_doc = json.loads(p_zero.stdout)
+                    self.assertEqual("not_frozen", (zero_doc.get("standalone_scope") or {}).get("status"), zero_doc)
+                    self.assertEqual([], zero_doc.get("units"), zero_doc)
+                    # 无蓝图独立未冻结请求直接走同一原生入口，返回 standalone_scope.status=not_frozen 而非伪报 blueprint_missing
+                    p_noblp = subprocess.run(
+                        ["node", str(obs_script), str(obs_ws), "", "plan", "--feature", "standalone-unfrozen"],
+                        cwd=str(obs_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(0, p_noblp.returncode, p_noblp.stdout + p_noblp.stderr)
+                    noblp_doc = json.loads(p_noblp.stdout)
+                    self.assertEqual("not_frozen", (noblp_doc.get("standalone_scope") or {}).get("status"), noblp_doc)
+                    self.assertNotIn("blueprint_missing", noblp_doc.get("work_remaining_reasons") or [], noblp_doc)
+
     def test_s01_unauthorized_resume_update_zero_delivery(self) -> None:
         """S01：未授权或前置回执未满足时 resume-update 零投递且不写 update.json / resumed_update。"""
         with tempfile.TemporaryDirectory(prefix="s01-unauth-upd-") as td:

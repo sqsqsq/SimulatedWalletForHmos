@@ -577,6 +577,7 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                 log.append(entry)
                 entry["poll"] = poll(turn)
                 if turn == 6:
+                    entry["record"] = record()
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
                         entry["conclude_refused"] = rc.cmd_conclude("auto-topup", "本轮到此为止", run_id=run_ids[-1])
@@ -671,14 +672,17 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                 (4, rmc.NEUTRAL_CONTINUATION_TEXT),
                 (5, "限额取 300"),
             ], replies_sent, "同窗只发一次；停报窗口不得再发 neutral")
-            # 恢复：宿主真实答复被受理，停轮态清零，同一次对话继续
+            # 恢复：宿主真实答复入队时绝不提前清窗；待 worker 实收（human_reply + reply_consumed）后进入第 6 轮才清零停滞窗
             self.assertEqual(0, by_turn[5]["answered"][0])
-            recovered = by_turn[5]["record"]
-            self.assertEqual((False, [], "host_reply"),
-                             (recovered["stalled_no_question"], recovered["stall_state"]["stalled_windows"],
-                              recovered["stall_state"]["reset_by"]))
-            self.assertEqual("answered", recovered["host_reply_kinds"][-1])
+            enqueued = by_turn[5]["record"]
+            self.assertEqual(3, len(enqueued["stall_state"]["stalled_windows"]), "仅入队不得提前清空停滞窗")
+            self.assertNotEqual("host_reply", enqueued["stall_state"].get("reset_by"))
+            self.assertEqual("answered", enqueued["host_reply_kinds"][-1])
             self.assertEqual("限额取 300", client.prompts[5], "宿主真实答复没有作为下一轮原话交给同一次对话")
+            recovered = by_turn[6]["record"]
+            self.assertEqual((False, [], "verified_progress"),
+                             (recovered["stalled_no_question"], recovered["stall_state"]["stalled_windows"],
+                              recovered["stall_state"].get("reset_by")))
             # 收工：宿主的 conclude 经真实入口消费，worker 正常收场
             self.assertEqual(0, by_turn[6]["conclude"])
             self.assertEqual(("host_concluded", "host_concluded", "本轮到此为止"),
@@ -1294,6 +1298,39 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 rmc.refresh_record(rec_r4)
                 snap_repeat = rmc._substantive_progress_snapshot(rec_r4)
                 self.assertFalse(rmc._analyze_directional_progress(snap_first, snap_repeat)["progressed"], "重复刷新不得再次重置停轮计数")
+
+            # R4 Rev15 对照：两窗停滞后，仅分类出 structured 问题或 command_reply 入队均不得提前清窗；
+            # 仅在 worker 写出 human_reply + reply_consumed 并 refresh_record 后才清零一次。
+            rec_r4_win = copy.deepcopy(base_rec)
+            rec_r4_win["last_awaiting"] = {"turn": 3, "kind": "story_gate", "prompt_complete": True, "no_question": False}
+            rec_r4_win["story_cli_status"] = {"ok": True, "outcome": "wait", "kind": "clarify", "question": "account-scope", "basis": "scope-object-r1"}
+            rec_r4_win["stall_state"] = {
+                "segment": "initial",
+                "stalled_windows": [
+                    {"run_id": "r1", "segment": "initial", "turn": "1", "action": "neutral_nudge", "snapshot": snap0},
+                    {"run_id": "r1", "segment": "initial", "turn": "2", "action": "neutral_nudge", "snapshot": snap0},
+                ],
+                "status": "active",
+            }
+            suite_r4_win = {"suite_id": "s-r4-win", "bundle_root": str(root), "case_states": {"auto-topup": rec_r4_win}, "events": []}
+            self.assertFalse(rmc._handle_bounded_stall(rec_r4_win, suite_r4_win, rec_r4_win["story_cli_status"]))
+            self.assertEqual(2, len(rec_r4_win["stall_state"]["stalled_windows"]), "仅分类 structured 不得清零已有停滞窗")
+            self.assertNotEqual("structured", rec_r4_win["stall_state"].get("reset_by"))
+            rec_r4_win["answered_questions"] = [{"id": "account-scope", "basis": "scope-object-r1", "segment": "initial", "run_id": "r1", "turn": "3"}]
+            rec_r4_win["answered_human_turns"] = [{"run_id": "r1", "segment": "initial", "turn": "3", "kind": "answered"}]
+            with mock.patch.object(rmc, "run_pointer_state", return_value=st_r4):
+                ev_path.write_text("", encoding="utf-8")
+                rmc.refresh_record(rec_r4_win)
+                self.assertEqual(2, len(rec_r4_win["stall_state"]["stalled_windows"]), "仅入队未消费时 refresh_record 不得清窗")
+                ev_path.write_text(
+                    json.dumps({"event": "human_reply", "turn": 3, "segment": "initial", "text": "仅限本账户。"}) + "\n"
+                    + json.dumps({"event": "reply_consumed", "turn": 3, "segment": "initial", "source": "human"}) + "\n",
+                    encoding="utf-8",
+                )
+                rmc.refresh_record(rec_r4_win)
+                self.assertEqual(([], "verified_progress"),
+                                 (rec_r4_win["stall_state"]["stalled_windows"], rec_r4_win["stall_state"].get("reset_by")),
+                                 "worker 实收后首次 refresh 应清零停滞窗一次")
 
             # 3) 有向推进（cu-1 closed）与新增阻断（cu-2 unconstructable）并存 -> 归因推进对象且不掩盖阻断
             rec_co = copy.deepcopy(base_rec)

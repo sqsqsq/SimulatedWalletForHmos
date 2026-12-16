@@ -2089,52 +2089,53 @@ def events_idle_sec(run_dir: str | None) -> int | None:
         return None
     return max(0, int(time.time() - mtime))
 
-def _scan_worker_consumed_human_replies(ev_file: Path, *, run_id: str) -> list[dict[str, str]]:
-    """从本次 worker 的 events.jsonl 提取真实人类回话并已被 worker 消费的 (run_id, segment, turn) 列表。
+def _scan_worker_consumed_human_replies(*ev_files: Path, run_id: str) -> list[dict[str, str]]:
+    """从本次 worker 的 live.jsonl（主事件流）与 events.jsonl 提取真实人类回话并已被 worker 消费的 (run_id, segment, turn) 列表。
     仅当同一 (segment, turn) 同时存在 human_reply 与非 auto_continue 的 reply_consumed 时才计为实收；
     auto_continue 续话、仅入队（未弹出）与未配对事件绝不计为实收。"""
-    if not ev_file.is_file():
-        return []
-    try:
-        lines = ev_file.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
-        return []
     cur_seg = "initial"
     human_turns: set[tuple[str, str]] = set()
     consumed: list[dict[str, str]] = []
     seen: set[tuple[str, str, str]] = set()
     rid = str(run_id or "").strip()
-    for line in lines:
-        if not line.strip():
+    for ev_file in ev_files:
+        if not ev_file or not ev_file.is_file():
             continue
         try:
-            ev = json.loads(line)
-        except ValueError:
+            lines = ev_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
             continue
-        if not isinstance(ev, dict):
-            continue
-        kind = str(ev.get("event") or ev.get("type") or "").strip()
-        explicit_seg = str(ev.get("segment") or ev.get("checkpoint_stage") or "").strip()
-        if explicit_seg:
-            cur_seg = explicit_seg
-        elif kind in ("update_checkpoint", "resume_update", "update_started"):
-            cur_seg = "update"
-        turn_raw = ev.get("turn")
-        turn_str = str(turn_raw).strip() if turn_raw is not None and str(turn_raw).strip() else ""
-        if not turn_str:
-            continue
-        seg = explicit_seg or cur_seg
-        if kind == "human_reply":
-            human_turns.add((seg, turn_str))
-        elif kind == "reply_consumed":
-            src = str(ev.get("source") or "").strip().lower()
-            if src == "auto_continue":
+        for line in lines:
+            if not line.strip():
                 continue
-            if (seg, turn_str) in human_turns:
-                key = (rid, seg, turn_str)
-                if key not in seen:
-                    seen.add(key)
-                    consumed.append({"run_id": rid, "segment": seg, "turn": turn_str})
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = str(ev.get("event") or ev.get("type") or "").strip()
+            explicit_seg = str(ev.get("segment") or ev.get("checkpoint_stage") or "").strip()
+            if explicit_seg:
+                cur_seg = explicit_seg
+            elif kind in ("update_checkpoint", "resume_update", "update_started"):
+                cur_seg = "update"
+            turn_raw = ev.get("turn")
+            turn_str = str(turn_raw).strip() if turn_raw is not None and str(turn_raw).strip() else ""
+            if not turn_str:
+                continue
+            seg = explicit_seg or cur_seg
+            if kind == "human_reply":
+                human_turns.add((seg, turn_str))
+            elif kind == "reply_consumed":
+                src = str(ev.get("source") or "").strip().lower()
+                if src == "auto_continue":
+                    continue
+                if (seg, turn_str) in human_turns:
+                    key = (rid, seg, turn_str)
+                    if key not in seen:
+                        seen.add(key)
+                        consumed.append({"run_id": rid, "segment": seg, "turn": turn_str})
     return consumed
 
 
@@ -2184,10 +2185,14 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
     run_dir_text = str(state.get("run_dir") or "").strip()
     if run_dir_text:
         run_dir_path = Path(run_dir_text)
+        live_file = run_dir_path / "live.jsonl"
         ev_file = run_dir_path / "events.jsonl"
         current_rid = str(record.get("run_id") or "")
+        if live_file.is_file() or ev_file.is_file():
+            record["consumed_human_replies"] = _scan_worker_consumed_human_replies(
+                live_file, ev_file, run_id=current_rid,
+            )
         if ev_file.is_file():
-            record["consumed_human_replies"] = _scan_worker_consumed_human_replies(ev_file, run_id=current_rid)
             try:
                 _refresh_live_native_sessions(run_dir_path, record)
             except Exception as exc:  # noqa: BLE001
@@ -2263,6 +2268,7 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
             }:
         record["status"] = "provider_rejected"
         record["failure_class"] = "provider_rejected"
+    _reconcile_stall_state_on_refresh(record)
     return record
 
 
@@ -3373,6 +3379,15 @@ def _substantive_progress_snapshot(record: dict[str, Any]) -> dict[str, Any]:
         for it in (record.get("answered_step_turns") or [])
         if isinstance(it, dict)
     ]
+    ans_human_turns = [
+        {
+            "run_id": str(it.get("run_id") or ""),
+            "segment": str(it.get("segment") or ""),
+            "turn": str(it.get("turn") or ""),
+        }
+        for it in (record.get("answered_human_turns") or [])
+        if isinstance(it, dict) and str(it.get("turn") or "").strip()
+    ]
     consumed_replies = sorted(
         {
             (
@@ -3411,6 +3426,7 @@ def _substantive_progress_snapshot(record: dict[str, Any]) -> dict[str, Any]:
         "answered_questions_count": len(ans_qs),
         "answered_steps": sorted(str(x) for x in (record.get("answered_steps") or [])),
         "answered_step_turns": ans_step_turns,
+        "answered_human_turns": ans_human_turns,
         "consumed_human_replies": [list(t) for t in consumed_replies],
         "pending_reply_exists": pending_reply_exists,
         "last_reply_status": record.get("last_reply_status"),
@@ -3532,12 +3548,28 @@ def _analyze_directional_progress(prev_snap: dict[str, Any] | None, cur_snap: di
                 out.add((step_id, r, s, t))
         return out
 
+    def _received_human_turns(snap: dict[str, Any]) -> set[tuple[str, str, str]]:
+        cset = _consumed_set(snap)
+        out: set[tuple[str, str, str]] = set()
+        for it in (snap.get("answered_human_turns") or []):
+            if not isinstance(it, dict):
+                continue
+            r = str(it.get("run_id") or "").strip()
+            s = str(it.get("segment") or "").strip()
+            t = str(it.get("turn") or "").strip()
+            if r and s and t and (r, s, t) in cset:
+                out.add((r, s, t))
+        return out
+
     prev_rec_qs = _received_questions(prev_snap)
     for qk in sorted(_received_questions(cur_snap) - prev_rec_qs):
         progressed.append(f"question:{qk[0] or qk[1]}:answered_received")
     prev_rec_steps = _received_steps(prev_snap)
     for sk in sorted(_received_steps(cur_snap) - prev_rec_steps):
         progressed.append(f"step:{sk[0]}:answered_received")
+    prev_rec_human = _received_human_turns(prev_snap)
+    for hk in sorted(_received_human_turns(cur_snap) - prev_rec_human):
+        progressed.append(f"human_reply:{hk[2]}:answered_received")
 
     # 3) 阅读审查结论推进
     prev_rs = prev_snap.get("reading_state")
@@ -3693,6 +3725,35 @@ def _clear_stale_awaiting(record: dict[str, Any], *, keep_history: bool = True) 
         record["last_reply_status"] = None
 
 
+def _reconcile_stall_state_on_refresh(record: dict[str, Any]) -> None:
+    """在 refresh_record 刷新 worker 实收事件与最新闭包后，仅凭已证实方向进展清零停滞窗一次；
+    仅入队、未消费、分类发现 structured 问题或重复刷新绝不提前清窗。"""
+    stall_now = record.get("stall_state")
+    if not isinstance(stall_now, dict):
+        return
+    seg = current_segment(record)
+    if stall_now.get("segment") != seg:
+        return
+    wins_now = list(stall_now.get("stalled_windows") or [])
+    if not wins_now:
+        return
+    prev_snap = wins_now[-1].get("snapshot")
+    if not isinstance(prev_snap, dict):
+        return
+    analysis = _analyze_directional_progress(prev_snap, _substantive_progress_snapshot(record))
+    if analysis["progressed"]:
+        record["stall_state"] = {
+            "segment": seg, "stalled_windows": [], "status": "active",
+            "reset_by": "verified_progress",
+            "progressed_objects": analysis["progressed_objects"],
+            **({"coexisting_blockers": analysis["coexisting_blockers"]} if analysis["coexisting_blockers"] else {}),
+        }
+        record["stalled_no_question"] = False
+    elif analysis["coexisting_blockers"]:
+        record["stall_state"] = {**stall_now, "coexisting_blockers": analysis["coexisting_blockers"]}
+        record["stall_blockers"] = analysis["coexisting_blockers"]
+
+
 def _prepare_neutral_stall_window(record: dict[str, Any], *, run_id: str, seg: str, turn: str,
                                   cls: str = "no_question") -> dict[str, Any]:
     cur_snap = _substantive_progress_snapshot(record)
@@ -3702,7 +3763,7 @@ def _prepare_neutral_stall_window(record: dict[str, Any], *, run_id: str, seg: s
         stall = {"segment": seg, "stalled_windows": [], "status": "active"}
     windows = list(stall.get("stalled_windows") or [])
     win_key = (run_id, seg, turn)
-    # 先按 (run_id, segment, turn) 去重，避免同窗重入先被 structured 或进展分支清空计数
+    # 先按 (run_id, segment, turn) 去重，避免同窗重入先被进展分支清空计数
     if any((str(w.get("run_id") or ""), str(w.get("segment") or ""), str(w.get("turn") or "")) == win_key for w in windows):
         return {
             "action": "duplicate", "stall": stall, "windows": windows,
@@ -3712,14 +3773,7 @@ def _prepare_neutral_stall_window(record: dict[str, Any], *, run_id: str, seg: s
     analysis = _analyze_directional_progress(windows[-1].get("snapshot") if windows else None, cur_snap)
     progressed_objects = list(analysis["progressed_objects"])
     coexisting_blockers = list(analysis["coexisting_blockers"])
-    if cls == "structured":
-        windows = []
-        stall = {
-            "segment": seg, "stalled_windows": [], "status": "active", "reset_by": "structured",
-            **({"coexisting_blockers": coexisting_blockers} if coexisting_blockers else {}),
-        }
-        record["stalled_no_question"] = False
-    elif windows and analysis["progressed"]:
+    if windows and analysis["progressed"]:
         windows = []
         stall = {
             "segment": seg, "stalled_windows": [], "status": "active",
@@ -3798,13 +3852,7 @@ def _handle_bounded_stall(record: dict[str, Any], suite: dict[str, Any], probe: 
         if cls in ("structured", "nl", "unknown"):
             return False
         return True
-    if cls == "structured":
-        record["stall_unknown_reason"] = None
-        if record.get("stall_state"):
-            record["stall_state"] = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": cls}
-            record["stalled_no_question"] = False
-        return False
-    if cls == "nl":
+    if cls in ("structured", "nl"):
         record["stall_unknown_reason"] = None
         if wins_now:
             analysis = _analyze_directional_progress(wins_now[-1].get("snapshot"), _substantive_progress_snapshot(record))
@@ -5775,9 +5823,17 @@ def command_reply(suite_id: str, case_id: str, text: str,
                     "id": str(q_id), "basis": str(q_basis), "segment": seg,
                     "run_id": run_id, "turn": turn, "at": now(),
                 })
-            if record.get("stall_state"):
-                record["stall_state"] = {"segment": seg, "stalled_windows": [], "status": "active", "reset_by": "host_reply"}
-                record["stalled_no_question"] = False
+            # 仅记录宿主真实回话已入队（run_id/segment/turn），绝不在入队时提前清空停滞窗；
+            # 清窗留待 worker 实收（human_reply + reply_consumed）后由 refresh_record/_analyze_directional_progress 统一判定。
+            if run_id and turn:
+                existing_ht = {
+                    (str(it.get("run_id") or ""), str(it.get("segment") or ""), str(it.get("turn") or ""))
+                    for it in (record.get("answered_human_turns") or []) if isinstance(it, dict)
+                }
+                if (run_id, seg, turn) not in existing_ht:
+                    record.setdefault("answered_human_turns", []).append({
+                        "run_id": run_id, "segment": seg, "turn": turn, "kind": reply_kind, "at": now(),
+                    })
         if steps:
             append_event(suite, "planned_step_covered", case=case_id,
                          steps=wanted["covered_steps"], interaction_index=record["interaction_index"])

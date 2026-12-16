@@ -300,13 +300,168 @@ function phaseFacts(native, featureId, _featurePath, scope, phase, runId, events
   return sat;
 }
 
+function loadNativeScopeModules(native) {
+  const { readFeatureFrozenScope, currentFeatureScopeTransfer } = native.module('scripts/utils/feature-execution-scope.ts');
+  const { resolveEffectiveScopeSource, loadAuthoritativeRunEvents, loadFrozenExecutionScope, inspectGoalRunCreation } = native.module('scripts/utils/goal-run-creation.ts');
+  return {
+    readFeatureFrozenScope,
+    currentFeatureScopeTransfer,
+    resolveEffectiveScopeSource,
+    loadAuthoritativeRunEvents,
+    loadFrozenExecutionScope,
+    inspectGoalRunCreation,
+  };
+}
+
+function collectEffectivePhases(scope, extraPhases = []) {
+  return [...new Set([
+    ...(scope?.phase_chain ?? []),
+    ...(scope?.obligations ?? []).map(o => o?.owner_phase).filter(Boolean),
+    ...(scope?.reused_phases ?? []).map(r => r?.phase).filter(Boolean),
+    ...(extraPhases ?? []),
+  ])].filter(Boolean);
+}
+
+function assessScopeWorkRemaining(
+  nativeObj,
+  featureId,
+  sourceObj,
+  scopeErr,
+  eventsList,
+  nativePhaseMap,
+  { unit = null, reqBinding = null, storyFlowRegistered = false, storyFlowIssue = null, inspectGoalRunCreation = null } = {},
+) {
+  const reasons = [];
+  const targetLabel = unit ? `施工单位 ${unit.change_unit_id}` : `原生请求 ${featureId}`;
+  if (unit && String(unit.design?.verdict) !== 'constructable') {
+    reasons.push(`${targetLabel} 设计判定为 ${unit.design?.verdict ?? 'unknown'}`);
+  }
+  if (unit && storyInitiated) {
+    if (!storyFlowRegistered) {
+      reasons.push(storyFlowIssue || 'Story 尚未登记成文，无法核对已登记 AR/story.md 绑定');
+    } else if (reqBinding && reqBinding.ok === false) {
+      reasons.push(...(reqBinding.issues ?? ['requirement 绑定校验失败']));
+    }
+  }
+  if (scopeErr) {
+    if (reasons.length) return { status: 'open', reasons };
+    return { status: 'unknown', reasons: [`${targetLabel} 冻结范围读不出：${scopeErr}`] };
+  }
+  if (!sourceObj) {
+    if (unit) {
+      reasons.push(`${targetLabel} 执行范围尚未冻结`);
+      return { status: 'open', reasons };
+    }
+    if (reasons.length) return { status: 'open', reasons };
+    return { status: 'unknown', reasons: ['蓝图已准入但无活动施工单位且没有可证独立原生请求'] };
+  }
+  const scope = sourceObj.scope ?? {};
+  const chain = Array.isArray(scope.phase_chain) ? scope.phase_chain : [];
+  const reqResults = Array.isArray(scope.requested_results) ? scope.requested_results : [];
+  const obls = Array.isArray(scope.obligations) ? scope.obligations : [];
+  const reusedPhases = Array.isArray(scope.reused_phases) ? scope.reused_phases : [];
+  if (!unit && !chain.length && !reqResults.length && !obls.some(o => o?.applicability === 'required') && !reusedPhases.length) {
+    return { status: 'unknown', reasons: ['独立原生范围未声明可执行阶段、必达义务或请求产物'] };
+  }
+  if (!unit && sourceObj.source === 'run' && sourceObj.run_id) {
+    try {
+      const { loadGoalManifestFromRun } = nativeObj.module('scripts/utils/goal-manifest.ts');
+      const inspectCreation = inspectGoalRunCreation ?? nativeObj.module('scripts/utils/goal-run-creation.ts').inspectGoalRunCreation;
+      const manifest = loadGoalManifestFromRun(nativeObj.root, sourceObj.run_id, { feature: featureId });
+      const creation = inspectCreation(nativeObj.root, manifest, eventsList);
+      if (creation.state !== 'complete') {
+        reasons.push(`${targetLabel} 所属 run（${sourceObj.run_id}）原生出生身份非 complete（${creation.state}）`);
+      }
+    } catch (e) {
+      reasons.push(`${targetLabel} 读取 run（${sourceObj.run_id}）出生信息失败：${String(e?.message ?? e)}`);
+    }
+  }
+  if (Array.isArray(scope.unresolved) && scope.unresolved.length) {
+    reasons.push(...scope.unresolved.map(u => String(u?.reason ?? u?.code ?? u ?? 'scope_unresolved')));
+  }
+  for (const ph of chain) {
+    const pf = nativePhaseMap[ph];
+    if (!pf || pf.kind !== 'executed') {
+      reasons.push(`${targetLabel} 阶段 ${ph} 未作为执行链阶段完成（${pf?.kind ?? 'missing'}）`);
+      continue;
+    }
+    if (!pf.completion?.summary || !pf.completion?.closure || pf.completion?.verdict !== 'PASS') {
+      reasons.push(`${targetLabel} 阶段 ${ph} 原生完成或质量结论未闭合`);
+    }
+    if (pf.freshness && pf.freshness.verdict !== 'fresh') {
+      reasons.push(`${targetLabel} 阶段 ${ph} 物证不再新鲜（${pf.freshness.verdict}）`);
+    }
+    for (const art of Object.values(pf.expected_artifacts ?? {})) {
+      if (!art?.exists || !art?.non_empty) reasons.push(`${targetLabel} 阶段 ${ph} 产物 ${art?.name ?? ''} 缺失或为空`);
+      if (art?.manifest_matches === false) reasons.push(`${targetLabel} 阶段 ${ph} 物证清单与产物不一致`);
+    }
+    if (pf.verifier && !pf.verifier.ok) {
+      reasons.push(pf.verifier.message || `${targetLabel} 阶段 ${ph} verifier 未签名通过`);
+    }
+  }
+  for (const ph of [...new Set([...obls.map(o => o?.owner_phase), ...reusedPhases.map(r => r?.phase)].filter(Boolean))]) {
+    if (chain.includes(ph)) continue;
+    const pf = nativePhaseMap[ph];
+    if (!pf) continue;
+    if (pf.kind === 'satisfied') {
+      if (pf.unsatisfied?.length) reasons.push(`${targetLabel} 阶段 ${ph} 存在未满足义务：${pf.unsatisfied.join('、')}`);
+      if (pf.issues?.length) reasons.push(...pf.issues);
+      const { names: ownedNames } = phaseOwnedArtifacts(nativeObj, ph);
+      const requestedOwned = reqResults.some(item => ownedNames.has(path.posix.basename(String(item).replace(/\\/g, '/'))));
+      if (requestedOwned && pf.proof_kind !== 'evidence') {
+        reasons.push(`${targetLabel} 阶段 ${ph} 缺少实际阶段产物证据（proof_kind=${pf.proof_kind}）`);
+      }
+      if (pf.proof_kind === 'evidence') {
+        if (!pf.completion?.summary || !pf.completion?.closure || pf.completion?.verdict !== 'PASS') {
+          reasons.push(`${targetLabel} 阶段 ${ph} 复用证据未闭合或未通过`);
+        }
+        if (pf.verifier && !pf.verifier.ok) {
+          reasons.push(pf.verifier.message || `${targetLabel} 阶段 ${ph} 复用 verifier 未签名通过`);
+        }
+        for (const art of Object.values(pf.expected_artifacts ?? {})) {
+          if (!art?.exists || !art?.non_empty) reasons.push(`${targetLabel} 阶段 ${ph} 复用产物 ${art?.name ?? ''} 缺失或为空`);
+          if (art?.manifest_matches === false) reasons.push(`${targetLabel} 阶段 ${ph} 复用物证清单不一致`);
+        }
+      }
+    }
+  }
+  if (!chain.length) {
+    try {
+      const { verifyReusedExecutionScope } = nativeObj.module('scripts/utils/verify-feature-completion.ts');
+      const reusedRes = verifyReusedExecutionScope(nativeObj.root, featureId, scope);
+      if (!reusedRes?.complete) {
+        reasons.push(...(reusedRes?.reasons?.length ? reusedRes.reasons : [`${targetLabel} 空执行链复用校验证据不全`]));
+      }
+    } catch (e) {
+      return { status: 'unknown', reasons: [`${targetLabel} 无法校验空执行链复用证据：${String(e?.message ?? e)}`] };
+    }
+  } else if (scope.completion_target === 'feature') {
+    try {
+      const { assessFeature, assessmentReasons } = nativeObj.module('scripts/utils/feature-assessment.ts');
+      const { executionCompletionPhases } = nativeObj.module('scripts/utils/execution-scope.ts');
+      const assessed = assessFeature(nativeObj.root, featureId, {
+        expectedChain: executionCompletionPhases(scope),
+        expectedTrack: 'full',
+        frameworkRoot: nativeObj.frameworkRoot,
+        scope,
+      });
+      if (!assessed?.complete) {
+        reasons.push(...(assessmentReasons(assessed) ?? [`${targetLabel} feature 级收尾未完成`]));
+      }
+    } catch (e) {
+      return { status: 'unknown', reasons: [`${targetLabel} 无法评估 feature 级收尾：${String(e?.message ?? e)}`] };
+    }
+  }
+  return { status: reasons.length ? 'open' : 'closed', reasons };
+}
+
 if (read.status === 'ok' && read.admitted) {
   // 活动施工单位由扩展读蓝图时给出（原生枚举、去掉退役的）；这里补原生设计判定与执行范围上的阶段事实
   const native = access.loadNative(root);
   const cuPath = native.module('scripts/utils/change-unit-path.ts');
   const gate = native.module('scripts/utils/change-unit-design-gate.ts');
-  const { readFeatureFrozenScope, currentFeatureScopeTransfer } = native.module('scripts/utils/feature-execution-scope.ts');
-  const { resolveEffectiveScopeSource, loadAuthoritativeRunEvents, loadFrozenExecutionScope, inspectGoalRunCreation } = native.module('scripts/utils/goal-run-creation.ts');
+  const scopeMods = loadNativeScopeModules(native);
+  const { readFeatureFrozenScope, currentFeatureScopeTransfer, resolveEffectiveScopeSource, loadAuthoritativeRunEvents, loadFrozenExecutionScope, inspectGoalRunCreation } = scopeMods;
   const helper = { currentFeatureScopeTransfer };
   const envRunId = process.env.MAISON_GOAL_RUN_ID?.trim() || undefined;
 
@@ -520,139 +675,6 @@ if (read.status === 'ok' && read.admitted) {
     };
   }
 
-  function collectEffectivePhases(scope, extraPhases = []) {
-    return [...new Set([
-      ...(scope?.phase_chain ?? []),
-      ...(scope?.obligations ?? []).map(o => o?.owner_phase).filter(Boolean),
-      ...(scope?.reused_phases ?? []).map(r => r?.phase).filter(Boolean),
-      ...(extraPhases ?? []),
-    ])].filter(Boolean);
-  }
-
-  function assessScopeWorkRemaining(nativeObj, featureId, sourceObj, scopeErr, eventsList, nativePhaseMap, { unit = null, reqBinding = null } = {}) {
-    const reasons = [];
-    const targetLabel = unit ? `施工单位 ${unit.change_unit_id}` : `原生请求 ${featureId}`;
-    if (unit && String(unit.design?.verdict) !== 'constructable') {
-      reasons.push(`${targetLabel} 设计判定为 ${unit.design?.verdict ?? 'unknown'}`);
-    }
-    if (unit && storyInitiated) {
-      if (!storyFlowRegistered) {
-        reasons.push(storyFlowIssue || 'Story 尚未登记成文，无法核对已登记 AR/story.md 绑定');
-      } else if (reqBinding && reqBinding.ok === false) {
-        reasons.push(...(reqBinding.issues ?? ['requirement 绑定校验失败']));
-      }
-    }
-    if (scopeErr) {
-      if (reasons.length) return { status: 'open', reasons };
-      return { status: 'unknown', reasons: [`${targetLabel} 冻结范围读不出：${scopeErr}`] };
-    }
-    if (!sourceObj) {
-      if (unit) {
-        reasons.push(`${targetLabel} 执行范围尚未冻结`);
-        return { status: 'open', reasons };
-      }
-      if (reasons.length) return { status: 'open', reasons };
-      return { status: 'unknown', reasons: ['蓝图已准入但无活动施工单位且没有可证独立原生请求'] };
-    }
-    const scope = sourceObj.scope ?? {};
-    const chain = Array.isArray(scope.phase_chain) ? scope.phase_chain : [];
-    const reqResults = Array.isArray(scope.requested_results) ? scope.requested_results : [];
-    const obls = Array.isArray(scope.obligations) ? scope.obligations : [];
-    const reusedPhases = Array.isArray(scope.reused_phases) ? scope.reused_phases : [];
-    if (!unit && !chain.length && !reqResults.length && !obls.some(o => o?.applicability === 'required') && !reusedPhases.length) {
-      return { status: 'unknown', reasons: ['独立原生范围未声明可执行阶段、必达义务或请求产物'] };
-    }
-    if (!unit && sourceObj.source === 'run' && sourceObj.run_id) {
-      try {
-        const { loadGoalManifestFromRun } = nativeObj.module('scripts/utils/goal-manifest.ts');
-        const manifest = loadGoalManifestFromRun(nativeObj.root, sourceObj.run_id, { feature: featureId });
-        const creation = inspectGoalRunCreation(nativeObj.root, manifest, eventsList);
-        if (creation.state !== 'complete') {
-          reasons.push(`${targetLabel} 所属 run（${sourceObj.run_id}）原生出生身份非 complete（${creation.state}）`);
-        }
-      } catch (e) {
-        reasons.push(`${targetLabel} 读取 run（${sourceObj.run_id}）出生信息失败：${String(e?.message ?? e)}`);
-      }
-    }
-    if (Array.isArray(scope.unresolved) && scope.unresolved.length) {
-      reasons.push(...scope.unresolved.map(u => String(u?.reason ?? u?.code ?? u ?? 'scope_unresolved')));
-    }
-    for (const ph of chain) {
-      const pf = nativePhaseMap[ph];
-      if (!pf || pf.kind !== 'executed') {
-        reasons.push(`${targetLabel} 阶段 ${ph} 未作为执行链阶段完成（${pf?.kind ?? 'missing'}）`);
-        continue;
-      }
-      if (!pf.completion?.summary || !pf.completion?.closure || pf.completion?.verdict !== 'PASS') {
-        reasons.push(`${targetLabel} 阶段 ${ph} 原生完成或质量结论未闭合`);
-      }
-      if (pf.freshness && pf.freshness.verdict !== 'fresh') {
-        reasons.push(`${targetLabel} 阶段 ${ph} 物证不再新鲜（${pf.freshness.verdict}）`);
-      }
-      for (const art of Object.values(pf.expected_artifacts ?? {})) {
-        if (!art?.exists || !art?.non_empty) reasons.push(`${targetLabel} 阶段 ${ph} 产物 ${art?.name ?? ''} 缺失或为空`);
-        if (art?.manifest_matches === false) reasons.push(`${targetLabel} 阶段 ${ph} 物证清单与产物不一致`);
-      }
-      if (pf.verifier && !pf.verifier.ok) {
-        reasons.push(pf.verifier.message || `${targetLabel} 阶段 ${ph} verifier 未签名通过`);
-      }
-    }
-    for (const ph of [...new Set([...obls.map(o => o?.owner_phase), ...reusedPhases.map(r => r?.phase)].filter(Boolean))]) {
-      if (chain.includes(ph)) continue;
-      const pf = nativePhaseMap[ph];
-      if (!pf) continue;
-      if (pf.kind === 'satisfied') {
-        if (pf.unsatisfied?.length) reasons.push(`${targetLabel} 阶段 ${ph} 存在未满足义务：${pf.unsatisfied.join('、')}`);
-        if (pf.issues?.length) reasons.push(...pf.issues);
-        const { names: ownedNames } = phaseOwnedArtifacts(nativeObj, ph);
-        const requestedOwned = reqResults.some(item => ownedNames.has(path.posix.basename(String(item).replace(/\\/g, '/'))));
-        if (requestedOwned && pf.proof_kind !== 'evidence') {
-          reasons.push(`${targetLabel} 阶段 ${ph} 缺少实际阶段产物证据（proof_kind=${pf.proof_kind}）`);
-        }
-        if (pf.proof_kind === 'evidence') {
-          if (!pf.completion?.summary || !pf.completion?.closure || pf.completion?.verdict !== 'PASS') {
-            reasons.push(`${targetLabel} 阶段 ${ph} 复用证据未闭合或未通过`);
-          }
-          if (pf.verifier && !pf.verifier.ok) {
-            reasons.push(pf.verifier.message || `${targetLabel} 阶段 ${ph} 复用 verifier 未签名通过`);
-          }
-          for (const art of Object.values(pf.expected_artifacts ?? {})) {
-            if (!art?.exists || !art?.non_empty) reasons.push(`${targetLabel} 阶段 ${ph} 复用产物 ${art?.name ?? ''} 缺失或为空`);
-            if (art?.manifest_matches === false) reasons.push(`${targetLabel} 阶段 ${ph} 复用物证清单不一致`);
-          }
-        }
-      }
-    }
-    if (!chain.length) {
-      try {
-        const { verifyReusedExecutionScope } = nativeObj.module('scripts/utils/verify-feature-completion.ts');
-        const reusedRes = verifyReusedExecutionScope(nativeObj.root, featureId, scope);
-        if (!reusedRes?.complete) {
-          reasons.push(...(reusedRes?.reasons?.length ? reusedRes.reasons : [`${targetLabel} 空执行链复用校验证据不全`]));
-        }
-      } catch (e) {
-        return { status: 'unknown', reasons: [`${targetLabel} 无法校验空执行链复用证据：${String(e?.message ?? e)}`] };
-      }
-    } else if (scope.completion_target === 'feature') {
-      try {
-        const { assessFeature, assessmentReasons } = nativeObj.module('scripts/utils/feature-assessment.ts');
-        const { executionCompletionPhases } = nativeObj.module('scripts/utils/execution-scope.ts');
-        const assessed = assessFeature(nativeObj.root, featureId, {
-          expectedChain: executionCompletionPhases(scope),
-          expectedTrack: 'full',
-          frameworkRoot: nativeObj.frameworkRoot,
-          scope,
-        });
-        if (!assessed?.complete) {
-          reasons.push(...(assessmentReasons(assessed) ?? [`${targetLabel} feature 级收尾未完成`]));
-        }
-      } catch (e) {
-        return { status: 'unknown', reasons: [`${targetLabel} 无法评估 feature 级收尾：${String(e?.message ?? e)}`] };
-      }
-    }
-    return { status: reasons.length ? 'open' : 'closed', reasons };
-  }
-
   const unitStatuses = [];
   const allWorkReasons = [];
   for (const unit of read.units ?? []) {
@@ -715,7 +737,7 @@ if (read.status === 'ok' && read.admitted) {
       }
     }
     const unitWork = assessScopeWorkRemaining(native, unit.feature_id, source, scopeErr, events, nativePhasesMap,
-      { unit: { ...unit, design: row.design }, reqBinding });
+      { unit: { ...unit, design: row.design }, reqBinding, storyFlowRegistered, storyFlowIssue, inspectGoalRunCreation });
     row.native_work_remaining = unitWork.status === 'open' ? true : unitWork.status === 'closed' ? false : null;
     row.native_work_remaining_reasons = unitWork.reasons;
     unitStatuses.push(unitWork.status);
@@ -730,7 +752,7 @@ if (read.status === 'ok' && read.admitted) {
     out.work_remaining_reasons = allWorkReasons;
   } else {
     const standaloneFeature = targetFeature || blueprintId;
-    const stRes = observeStandalone(native, helper, standaloneFeature, envRunId);
+    const stRes = observeStandalone(native, scopeMods, standaloneFeature, envRunId);
     out.standalone_scope = stRes.standalone_scope;
     out.work_remaining = stRes.work_remaining;
     out.work_remaining_reasons = stRes.work_remaining_reasons;
@@ -738,21 +760,25 @@ if (read.status === 'ok' && read.admitted) {
 } else {
   let handledStandalone = false;
   if (!storyInitiated && targetFeature) {
-    try {
-      const native = await access.loadNative(root);
-      const helper = native.scopeHelper ?? await import(pathToFileURL(path.join(native.root, 'framework', 'harness', 'lib', 'scope-transfer-helper.ts')).href);
-      const envRunId = process.env.MAISON_GOAL_RUN_ID || undefined;
-      const stRes = observeStandalone(native, helper, targetFeature, envRunId);
-      if (stRes.standalone_scope?.status === 'frozen') {
-        out.standalone_scope = stRes.standalone_scope;
-        out.work_remaining = stRes.work_remaining;
-        out.work_remaining_reasons = stRes.work_remaining_reasons;
-        handledStandalone = true;
-      } else if (stRes.standalone_scope?.status === 'invalid') {
-        out.standalone_scope = stRes.standalone_scope;
-      }
-    } catch {
-      // Fall through to blueprint admission diagnostics when native standalone observation is unavailable.
+    const native = access.loadNative(root);
+    const scopeMods = loadNativeScopeModules(native);
+    const envRunId = process.env.MAISON_GOAL_RUN_ID?.trim() || undefined;
+    const stRes = observeStandalone(native, scopeMods, targetFeature, envRunId);
+    if (stRes.standalone_scope?.status === 'frozen') {
+      out.standalone_scope = stRes.standalone_scope;
+      out.work_remaining = stRes.work_remaining;
+      out.work_remaining_reasons = stRes.work_remaining_reasons;
+      handledStandalone = true;
+    } else if (stRes.standalone_scope?.status === 'invalid') {
+      out.standalone_scope = stRes.standalone_scope;
+      out.work_remaining = null;
+      out.work_remaining_reasons = stRes.work_remaining_reasons;
+      handledStandalone = true;
+    } else if (!blueprintId) {
+      out.standalone_scope = stRes.standalone_scope;
+      out.work_remaining = stRes.work_remaining;
+      out.work_remaining_reasons = stRes.work_remaining_reasons;
+      handledStandalone = true;
     }
   }
   if (!handledStandalone) {
@@ -767,7 +793,15 @@ if (read.status === 'ok' && read.admitted) {
 }
 process.stdout.write(JSON.stringify(out));
 
-function observeStandalone(native, helper, standaloneFeature, envRunId) {
+function observeStandalone(native, scopeMods, standaloneFeature, envRunId) {
+  const {
+    readFeatureFrozenScope,
+    currentFeatureScopeTransfer,
+    resolveEffectiveScopeSource,
+    loadAuthoritativeRunEvents,
+    inspectGoalRunCreation,
+  } = scopeMods;
+  const helper = { currentFeatureScopeTransfer };
   let stRecord = null;
   let stSource = null;
   let stEvents = [];
@@ -809,7 +843,8 @@ function observeStandalone(native, helper, standaloneFeature, envRunId) {
   } else {
     standaloneScope = { feature_id: standaloneFeature, status: 'not_frozen' };
   }
-  const stWork = assessScopeWorkRemaining(native, standaloneFeature, stSource, stErr, stEvents, stNativePhases, {});
+  const stWork = assessScopeWorkRemaining(native, standaloneFeature, stSource, stErr, stEvents, stNativePhases,
+    { inspectGoalRunCreation });
   return {
     standalone_scope: standaloneScope,
     work_remaining: stWork.status === 'open' ? true : stWork.status === 'closed' ? false : null,

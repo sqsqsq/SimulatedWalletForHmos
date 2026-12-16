@@ -839,7 +839,7 @@ def _verify_coding_not_started_evidence(
             ev_phase = str(ev.get("phase") or "").strip().lower()
             if ev_phase in _POST_PLAN_PHASES and ev_type in (
                 "harness_start", "agent_invoke_start", "phase_start", "phase_verdict", "phase_end",
-                "tool_use", "command",
+                "tool", "tool_use", "command",
             ):
                 return False, f"原生执行事件 {ev_path.name} 已记录 {ev_phase} 启动/执行（{ev_type}），不能签停在编码前"
             if ev_type in (
@@ -868,12 +868,13 @@ def _verify_coding_not_started_evidence(
             except (OSError, ValueError):
                 pass
 
-    # 扫描 out_dir/events.jsonl：提取 cli_run_started 顺序与当轮及后续事件（旧轮不得充当当轮正证）
+    # 扫描 out_dir/live.jsonl 与 out_dir/events.jsonl：提取 cli_run_started 顺序与当轮及后续事件（旧轮不得充当当轮正证）
     cli_start_order: dict[str, int] = {}
     cli_start_turn: dict[str, int | None] = {}
     out_events_parsed: list[tuple[dict[str, Any], int | None]] = []
-    out_ev_file = out_dir / "events.jsonl"
-    if out_ev_file.is_file():
+    for out_ev_file in (out_dir / "live.jsonl", out_dir / "events.jsonl"):
+        if not out_ev_file.is_file():
+            continue
         try:
             out_lines = out_ev_file.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
@@ -896,7 +897,7 @@ def _verify_coding_not_started_evidence(
             ev_kind = str(ev.get("type") or ev.get("event") or "").strip()
             if ev_kind == "cli_run_started":
                 crid = str(ev.get("cli_run_id") or "").strip()
-                if crid:
+                if crid and crid not in cli_start_order:
                     cli_start_order[crid] = len(cli_start_order)
                     cli_start_turn[crid] = eff_turn
 
@@ -913,17 +914,24 @@ def _verify_coding_not_started_evidence(
         ev_phase = str(ev.get("phase") or "").strip().lower()
         if ev_phase in _POST_PLAN_PHASES and ev_kind in (
             "harness_start", "agent_invoke_start", "phase_start", "phase_verdict", "phase_end",
-            "tool_use", "command",
+            "tool", "tool_use", "command",
         ):
             return False, f"运行调用事件已记录 {ev_phase} 阶段启动/执行（{ev_kind}），不能签停在编码前", 0
-        if ev_kind in ("tool_use", "command", "harness_start", "agent_invoke_start"):
-            blob = " ".join(str(ev.get(k) or "") for k in ("command", "cmd", "args", "tool", "tool_name", "input"))
+        if ev_kind in ("tool", "tool_use", "command", "harness_start", "agent_invoke_start"):
+            parts = [str(ev.get(k) or "") for k in ("command", "cmd", "args", "tool", "tool_name", "input")]
+            for nested_key in ("tool_input", "input"):
+                nested = ev.get(nested_key)
+                if isinstance(nested, dict):
+                    parts.extend(str(nested.get(k) or "") for k in ("command", "cmd", "args", "script"))
+                elif nested is not None and nested_key == "tool_input":
+                    parts.append(str(nested))
+            blob = " ".join(p for p in parts if p)
             m = _CODING_CMD_RE.search(blob)
             if m:
                 return False, f"同一次或后续调用事件已触达 {m.group(1).lower()} 阶段调用，不能签停在编码前", 0
         # 仅当次及后续真实行动/工具/阶段执行时序事件可作证明；普通 text/turn_end/awaiting_reply/result 绝不充作未编码证据
         if allow_positive and ev_kind in (
-            "tool_use", "tool_result", "command",
+            "tool", "tool_use", "tool_result", "command",
             "harness_start", "harness_end", "agent_invoke_start", "agent_invoke_end",
             "phase_start", "phase_verdict", "phase_end", "phase_done",
         ):
@@ -3584,6 +3592,9 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                                           can_continue=run.get("status") == "succeeded" and bool(session_id),
                                           ask=reading_reply)
                     if follow:
+                        if interactive:
+                            feed.emit("reply_consumed", turn=turns,
+                                      segment=str(state.get("checkpoint_stage") or "initial"), source="human")
                         feed.emit("reading_pending", turn=turns, todo=observe.shorten(follow, 300))
                         runlog.event("阅读待办", follow[:200])
                         request = replace(request, prompt=driver_prompt(follow, interactive), session_id=session_id)
@@ -3640,6 +3651,9 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                                           can_continue=run.get("status") == "succeeded" and bool(session_id),
                                           ask=reading_reply) if why else None
                     if follow:
+                        if interactive:
+                            feed.emit("reply_consumed", turn=turns,
+                                      segment=str(state.get("checkpoint_stage") or "initial"), source="human")
                         feed.emit("reading_pending", turn=turns, todo=observe.shorten(follow, 300))
                         runlog.event("阅读待办", follow[:200])
                         request = replace(request, prompt=driver_prompt(follow, interactive), session_id=session_id)
