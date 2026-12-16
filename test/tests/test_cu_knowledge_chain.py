@@ -403,7 +403,8 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn("从每个业务节点走完适用的各个结果，在本次方案中找到谁何时获知、用哪个方法记录、如何避免重记，并检查缺项与错配", out["review"])
         self.assertIn("契约模式角色", out["review"])
         self.assertIn("节点表", out["review"])
-        # S05 §2.3：等义异列表头（不写固定「统计点」「责任方法」列名）门禁放行且原文照样送独核
+        # S05 §2.3 & 修订18：等义异列表头（不写固定「统计点」「责任方法」列名）引有效方法时门禁放行且原文照样送独核；
+        # 同一有效契约下，若表内显式引用不存在的方法（无论标准表头或等义表头）仍确定性拦截！
         self.variant("plan/plan.md", self.plan_md(
             "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
             "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
@@ -411,12 +412,18 @@ class TheDerivedUnitWithItsRole(ChainCase):
         renamed = self.probe(fresh=True)
         self.assertTrue(renamed["gate_ok"], renamed["gate"])
         self.assertIn("| 业务节点 | 业务结果 | 落点方法 |", renamed["review"])
+        self.variant("plan/plan.md", self.plan_md(
+            "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 成功 | HomeRepository.nonExistentReport |\n"))
+        bad_method = self.probe(fresh=True)
+        self.assertFalse(bad_method["gate_ok"], bad_method["gate"])
+        self.assertIn("HomeRepository.nonExistentReport", bad_method["gate"])
         # 缺「埋点」小节仍由 host-chapter 拦截
         self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 规约落实\n\n" + RULES + "\n### 设计模式\n\n决策树选中，节点表由 HomeRepository 承担。\n")
         no_event_sec = self.probe(fresh=True)
         self.assertFalse(no_event_sec["gate_ok"])
         self.assertIn("埋点", no_event_sec["gate"], no_event_sec["gate"])
-        # 恢复有效 plan.md，验证 coding 同文件协作、review 复核、UT/Testing 按 ut_layer 分派与原生结构映射
+        # 恢复有效 plan.md，验证 coding 同文件协作、空挂角色确定性拦截、review 复核、UT/Testing 按 ut_layer 分派与原生结构映射
         self.variant("plan/plan.md", self.plan_md(
             "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
             "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"))
@@ -443,7 +450,7 @@ class TheDerivedUnitWithItsRole(ChainCase):
             capture_output=True, text=True, encoding="utf-8", check=True, timeout=120,
         ).stdout
 
-        # S05 07：同文件内模式角色协作不再被 coding 默认 referenced_outside_definition 误拦，角色清单送进 coding 独核
+        # S05 07 & 修订18：同文件内模式角色协作通过，而仅声明从未被引用的空挂角色确定性拦截
         src_file = self.root / "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets"
         src_file.parent.mkdir(parents=True, exist_ok=True)
         src_file.write_text(
@@ -454,9 +461,24 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.addCleanup(lambda: src_file.unlink(missing_ok=True))
         coding_res = run_hook_raw("coding")
         coding_msg = coding_res.get("message", "")
-        self.assertNotIn("只有定义没有调用", coding_msg, coding_res)
+        self.assertNotIn("仅出现 1 次", coding_msg, coding_res)
         self.assertNotIn("节点表", coding_msg, coding_res)
         self.assertNotIn("找不到「refreshBalance」", coding_msg, coding_res)
+
+        # 空挂角色对照：只有定义、同文件与跨文件均零引用 -> coding 确定性拦截（若无有效基线则报未证）
+        src_file.write_text(
+            "export class HomeRepository { refreshBalance(): number { return 1; } }\n",
+            encoding="utf-8",
+        )
+        orphan_res = run_hook_raw("coding")
+        orphan_txt = json.dumps(orphan_res, ensure_ascii=False)
+        self.assertTrue("节点表" in orphan_txt and ("仅出现 1 次" in orphan_txt or "调用或协作" in orphan_txt), orphan_res)
+        # 恢复同文件协作源码
+        src_file.write_text(
+            "export class HomeModule { run(): void { new HomeRepository().refreshBalance(); } }\n"
+            "export class HomeRepository { refreshBalance(): number { return 1; } }\n",
+            encoding="utf-8",
+        )
         coding_pre = run_pre("coding")
         m_ptr = re.search(r"完整对照表路径：`([^`]+)`", coding_pre)
         coding_full = coding_pre + ("\n" + (self.root / m_ptr.group(1)).read_text(encoding="utf-8") if m_ptr else "")

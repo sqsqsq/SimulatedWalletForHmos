@@ -62,14 +62,10 @@ export default guard('testing', async (ctx) => {
     problems.push('testing/test-plan.md：测试计划已建立，但结构化「测试用例」表的「关联 AC」列零映射——门禁复用 Maison 原生 extractTcAcceptanceRefs 读取结构化列，不在散文或报告正文里搜裸编号');
   }
 
-  const reported = new Set();
   for (const w of dispatch.wanted) {
-    const key = `${w.sourceRef}|${w.id}`;
-    if (reported.has(key)) continue;
-    reported.add(key);
     if (!acToTcs.has(w.id)) {
       problems.push(`testing/test-plan.md：义务 ${w.rule}（${w.sourceRef}）的验收条目 ${w.id} 未在结构化「关联 AC」列绑定到任何 TC`
-        + '——门禁复用 Maison 原生 extractTcAcceptanceRefs 读取当前阶段测试计划的「关联 AC」列，散文、备注或旧报告中出现编号不算映射；本阶段是这些约束的最后一道关，漏了就再没有人验');
+        + '——门禁复用 Maison 原生 extractTcAcceptanceRefs 读取当前阶段测试计划的「关联 AC」列，散文、备注或旧报告中出现编号不算映射；请按该条目的实际验证通道在 testing/test-plan.md 中补齐对应 TC 与「关联 AC」绑定并留存待核证据');
     }
   }
 

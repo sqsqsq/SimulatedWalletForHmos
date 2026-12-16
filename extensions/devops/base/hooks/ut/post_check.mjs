@@ -61,11 +61,7 @@ export default guard('ut', async (ctx) => {
   }
   if (mapped.problems.length) problems.push(...mapped.problems);
 
-  const reported = new Set();
   for (const w of dispatch.wanted) {
-    const key = `${w.sourceRef}|${w.id}`;
-    if (reported.has(key)) continue;
-    reported.add(key);
     const hit = mapped.byId[w.id];
     const formal = hit?.formal ?? [];
     const candidates = hit?.candidates ?? [];

@@ -21,15 +21,14 @@ import { activation, entryOf, featureKnowledge, knowledgeAcceptanceProblems, kno
 import { hostChapterProblems, stageNarrative } from '../shared/host-chapter.mjs';
 import { obligationsFromContracts, misplacedMust, patternRolesFromContracts, unidentifiedCarriers, verifyProblem }
   from '../shared/obligations.mjs';
-import { designStatPoints } from '../shared/stat-points.mjs';
-import { phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
+import { designStatPoints, planEventSectionRaw } from '../shared/stat-points.mjs';
+import { entityId, phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
 
 /**
- * 埋点归属与正文交付：保留蓝图归属引用解析（不可解析即阻塞）、空明细校验与外部缺口披露，
- * 撤出按固定列名（统计点/责任方法）与去空白名配对的机械表检查——具体列集与落法由项目知识决定，
- * 原文、当前「埋点」小节、契约方法与验收一并交独立审查核对。
+ * 埋点归属与正文交付：保留蓝图归属引用解析（不可解析即阻塞）、空明细校验、外部缺口披露与可证明的显式责任方法存在性检查
+ * （不限定表头列名、不建别称表，等义表头与无显式方法引用行交独立审查按原文核对）。
  */
-function statProblems(want, narrative, group) {
+function statProblems(want, contracts, narrative, group) {
   // 先聚合全部无法解析的归属问题，绝不被其他明细或跳过分支吞掉
   if (want.problems.length) group.problems.push(...want.problems);
   if (want.state === 'none' || want.state === 'missing') { group.skipped.push({ what: '埋点逐统计点落实', why: want.why }); return; }
@@ -40,6 +39,21 @@ function statProblems(want, narrative, group) {
       : narrative.state === 'missing' ? `${narrative.path} 缺失，plan.md 埋点小节未核`
         : '原生 required_outputs 未要求生成 plan.md；统计点由契约方法说明与验收承载，交独立审查逐结果核';
     group.skipped.push({ what: 'plan.md 埋点小节交付', why });
+    return;
+  }
+  const sec = planEventSectionRaw(narrative.text);
+  if (!sec.present) return;
+  if (sec.bodyEmpty) {
+    group.problems.push(`plan.md 第 ${sec.line} 行「埋点」小节正文为空——本单位承接蓝图埋点明细，须给出实际落点、适用结果与验证方式`);
+    return;
+  }
+  if (!contracts) { group.skipped.push({ what: '埋点显式责任方法存在性', why: '契约读不到' }); return; }
+  const list = (x) => (Array.isArray(x) ? x : []);
+  const declared = new Set(list(contracts.interfaces).flatMap(i => list(i?.methods).map(m => `${entityId('interfaces', i)}.${m?.name}`)));
+  for (const item of sec.explicitMethods) {
+    if (!declared.has(item.ref)) {
+      group.problems.push(`plan.md 第 ${item.line} 行「埋点」小节引用的责任方法 ${item.ref} 在 contracts.yaml 的 interfaces[].methods[] 里找不到——显式接口方法引用必须指向有效契约方法`);
+    }
   }
 }
 
@@ -151,7 +165,7 @@ export default guard('plan', async (ctx) => {
 
   const narrative = stageNarrative(inputs, 'plan.md');
   const statWant = judged ? designStatPoints(judged) : null;
-  if (statWant) statProblems(statWant, narrative, stat);
+  if (statWant) statProblems(statWant, contracts, narrative, stat);
 
   // ---- 宿主扩展章：按 requiredOutputs + 原生 artifact 解析判定正文，再按三态分流检查可选章 ----
   const host = { name: '宿主扩展章', problems: [], skipped: [] };

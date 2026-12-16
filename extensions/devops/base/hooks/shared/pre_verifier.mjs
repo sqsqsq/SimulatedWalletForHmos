@@ -105,15 +105,24 @@ function scenarioDispatchSection(phase, inputs) {
   const obligations = obligationsFromContracts(contracts);
   if (!obligations.length) return [];
   const d = dispatchAcceptanceScenarios(obligations, acceptance, phase, inputs.acceptanceSource);
-  const lines = [`本阶段知识验收场景分派（${phase} 侧，按完整 source_ref 与每条 AC 的 ut_layer 归属，不按短号混并）：`];
+  const lines = [`本阶段知识验收场景分派（${phase} 侧，按完整 source_ref 取验收并集并按每条 AC 的 ut_layer 分侧，不按短号混并、不伪造实体归属）：`];
   if (d.problems.length) lines.push(...d.problems.map(p => `- **分派问题**：${p}`));
   if (d.wanted.length) {
-    lines.push('| 规约来源 | 实体 | 验收编号 | 分派依据 | must.verify |', '|---|---|---|---|---|');
+    lines.push('| 规约来源 | 验收编号 | 场景侧（ut_layer） | 实体责任核对 |', '|---|---|---|---|');
     for (const w of d.wanted) {
-      lines.push(`| ${cell(w.sourceRef)} | ${cell(w.entityPath)} | ${cell(w.id)} | ${cell(w.layer || 'fallback:must.verify')} | ${cell(w.verify)} |`);
+      lines.push(`| ${cell(w.sourceRef)} | ${cell(w.id)} | ${cell(w.layer || 'fallback:must.verify')} | 从本场景的动作和结果核对由哪个实体承担 |`);
     }
   } else {
     lines.push('- 本阶段无分派到此侧的知识验收条目。');
+  }
+  if (d.obligationsBySource?.length) {
+    lines.push('', '各规约来源在契约中的现有实体义务（对照上表场景的动作与结果核对承担实体与验证责任）：',
+      '| 规约来源 | 契约实体 | 义务说明 | must.verify |', '|---|---|---|---|');
+    for (const grp of d.obligationsBySource) {
+      for (const ob of grp.obligations) {
+        lines.push(`| ${cell(grp.sourceRef)} | ${cell(ob.entityPath)} | ${cell(ob.text || '（未写 text）')} | ${cell(ob.verify || '—')} |`);
+      }
+    }
   }
   if (d.skipped.length) {
     lines.push(...d.skipped.map(s => `- 显式不适用（${s.what}）：${s.why}`));

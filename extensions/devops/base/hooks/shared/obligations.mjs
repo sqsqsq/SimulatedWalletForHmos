@@ -106,22 +106,26 @@ export function obligationsFromContracts(contracts) {
   return out;
 }
 
+const NATIVE_UT_LAYERS = new Set(['unit', 'device', 'both']);
+
 /**
- * UT / Testing 共用场景分派：按完整 `sourceRef` 关联验收条目，并按每条 AC 的 `ut_layer` 分派到对应执行侧。
- * - `ut_layer === 'unit'` → 仅 UT 侧；`'device'` → 仅设备侧；`'both'` → 两侧；`'manual'|'review'` → 非自动侧（显式不适用）；
- * - 未填 `ut_layer` 时沿用 `must.verify` 保持兼容；
- * - 明确声明 `must.verify` 与同源 AC 的 `ut_layer` 全部互斥时显式报冲突。
+ * UT / Testing 共用场景分派：对实际义务的各完整 `sourceRef` 取验收并集，
+ * 只遍历该来源的各条 AC 一次，按原生 `ut_layer`（`unit` / `device` / `both`）分侧（保人工 TC 的设备侧要求）。
+ * 来源只能定位到规约时，不把 AC 伪造归给某个实体；仅对缺同源 AC、非原生层级与明确的侧向冲突报错。
  */
 export function dispatchAcceptanceScenarios(obligations, acceptance, side, acceptanceSource = 'acceptance.yaml') {
   const wantVerify = side === 'ut' ? new Set(['ut', 'both']) : new Set(['device', 'both']);
-  const relevant = arr(obligations).filter(ob => wantVerify.has(ob.verify));
-  if (!relevant.length) return { relevant: [], wanted: [], problems: [], skipped: [] };
+  const sideLabel = side === 'ut' ? ' UT ' : '实机';
+  const allObs = arr(obligations);
+  const execObsAll = allObs.filter(ob => ob.verify !== 'review');
+  if (!execObsAll.length) return { relevant: [], wanted: [], problems: [], skipped: [], obligationsBySource: [] };
   if (!acceptance) {
     return {
-      relevant,
+      relevant: execObsAll,
       wanted: [],
-      problems: [`验收拿不到——义务按验收条目分派，没有验收就核不了${side === 'ut' ? ' UT ' : '实机'}覆盖`],
+      problems: [`验收拿不到——义务按验收条目分派，没有验收就核不了${sideLabel}覆盖`],
       skipped: [],
+      obligationsBySource: [],
     };
   }
   const { byRef, problems: accProblems } = knowledgeCriteria(acceptance);
@@ -129,63 +133,85 @@ export function dispatchAcceptanceScenarios(obligations, acceptance, side, accep
   const wantedByKey = new Map();
   const notApplicable = [];
 
-  const appliesToSide = (layer, verify) => {
-    if (layer === 'unit') return side === 'ut';
-    if (layer === 'device') return side === 'testing';
-    if (layer === 'both') return true;
-    if (layer === 'manual' || layer === 'review') return false;
-    return wantVerify.has(verify);
-  };
-
-  for (const ob of relevant) {
-    const rule = String(ob.rule ?? '?');
-    const entries = byRef.get(ob.sourceRef) ?? [];
-    if (!entries.length) {
-      problems.push(`${acceptanceSource}：义务 ${rule}（${ob.entityPath}）标了 verify: ${ob.verify}，但没有 knowledge_refs 列着 ${ob.sourceRef || '（must 没写 source_ref）'} 的验收条目——门禁按完整 source_ref 把验收条目认回义务出自的规约条目`);
+  const groups = new Map();
+  for (const ob of execObsAll) {
+    if (!ob.sourceRef) {
+      if (wantVerify.has(ob.verify)) {
+        problems.push(`${acceptanceSource}：义务 ${ob.rule || '?'}（${ob.entityPath}）标了 verify: ${ob.verify}，但 must 没写 source_ref——门禁按完整 source_ref 把验收条目认回义务出自的规约条目`);
+      }
       continue;
     }
-    let matchedForThisOb = 0;
+    if (!groups.has(ob.sourceRef)) groups.set(ob.sourceRef, []);
+    groups.get(ob.sourceRef).push(ob);
+  }
+
+  const obligationsBySource = [];
+  for (const [sourceRef, srcObs] of groups) {
+    const rule = String(srcObs[0]?.rule ?? (sourceRef.includes('#') ? sourceRef.slice(sourceRef.indexOf('#') + 1) : '?'));
+    obligationsBySource.push({ sourceRef, rule, obligations: srcObs });
+    const entries = byRef.get(sourceRef) ?? [];
+    const sideDemandedObs = srcObs.filter(o => wantVerify.has(o.verify));
+    if (!entries.length) {
+      if (sideDemandedObs.length) {
+        const owners = [...new Set(sideDemandedObs.map(o => o.entityPath).filter(Boolean))].join('、');
+        problems.push(`${acceptanceSource}：规约来源 ${sourceRef}（${owners || rule}）标了需要${sideLabel}验证的 must.verify，但没有 knowledge_refs 列着 ${sourceRef} 的验收条目——门禁按完整 source_ref 把验收条目认回义务出自的规约条目`);
+      }
+      continue;
+    }
+
+    let matchedForSource = 0;
+    const seenIdsInSource = new Set();
     for (const c of entries) {
       const id = String(c?.id ?? '').trim();
       if (!id) {
-        problems.push(`${acceptanceSource}：义务 ${rule} 有一条验收条目没写 id——覆盖映射按验收编号回查`);
+        problems.push(`${acceptanceSource}：来源 ${sourceRef} 有一条验收条目没写 id——覆盖映射按验收编号回查`);
         continue;
       }
+      if (seenIdsInSource.has(id)) continue;
+      seenIdsInSource.add(id);
+
       const layer = String(c?.ut_layer ?? '').trim().toLowerCase();
-      if (!appliesToSide(layer, ob.verify)) {
-        const tag = `${id}(ut_layer=${layer || ob.verify})`;
+      if (layer && !NATIVE_UT_LAYERS.has(layer)) {
+        problems.push(`${acceptanceSource}：来源 ${sourceRef} 的验收条目 ${id} 写了非原生 ut_layer=${layer}（原生合法值为 unit / device / both；人工 TC 仍走 device 层）`);
+        const tag = `${id}(ut_layer=${layer})`;
         if (!notApplicable.includes(tag)) notApplicable.push(tag);
         continue;
       }
-      matchedForThisOb += 1;
-      const key = `${id}\0${ob.sourceRef}`;
-      let row = wantedByKey.get(key);
-      if (!row) {
-        row = {
-          id,
-          item: c,
-          sourceRef: ob.sourceRef,
-          rule,
-          entityPath: ob.entityPath,
-          verify: ob.verify,
-          layer: layer || '',
-          obligations: [],
-        };
-        wantedByKey.set(key, row);
-      } else if (ob.entityPath && !row.entityPath.split('、').includes(ob.entityPath)) {
-        row.entityPath = `${row.entityPath}、${ob.entityPath}`;
+
+      const applies = layer === 'unit' ? side === 'ut'
+        : layer === 'device' ? side === 'testing'
+          : layer === 'both' ? true
+            : sideDemandedObs.length > 0;
+
+      if (!applies) {
+        const tag = `${id}(ut_layer=${layer || '未写'})`;
+        if (!notApplicable.includes(tag)) notApplicable.push(tag);
+        continue;
       }
-      row.obligations.push(ob);
+
+      matchedForSource += 1;
+      const key = `${sourceRef}\0${id}`;
+      wantedByKey.set(key, {
+        id,
+        item: c,
+        sourceRef,
+        rule,
+        layer: layer || '',
+        obligations: srcObs,
+      });
     }
-    if (!matchedForThisOb && entries.length) {
+
+    if (!matchedForSource && sideDemandedObs.length) {
       const layers = entries.map(e => `${e.id || '?'}:${e.ut_layer || '未写'}`).join('、');
-      problems.push(`${acceptanceSource}：义务 ${rule}（${ob.entityPath}）标了 verify: ${ob.verify}，但同源验收条目的 ut_layer 均未分派到${side === 'ut' ? ' UT ' : '实机'}侧（${layers}）——请对齐 must.verify 与验收条目层级`);
+      const owners = [...new Set(sideDemandedObs.map(o => o.entityPath).filter(Boolean))].join('、');
+      problems.push(`${acceptanceSource}：义务 ${rule}（${owners}）标了需要${sideLabel}验证的 must.verify，但同源验收条目的 ut_layer 均未分派到${sideLabel}侧（${layers}）——请对齐 must.verify 与验收条目层级`);
     }
   }
+
   const skipped = notApplicable.length
     ? [{ what: '其他层级验收条目', why: `按每条 AC 的 ut_layer 显式分派到其他侧：${notApplicable.join('、')}` }]
     : [];
-  return { relevant, wanted: [...wantedByKey.values()], problems, skipped };
+  return { relevant: execObsAll, wanted: [...wantedByKey.values()], problems, skipped, obligationsBySource };
 }
 
 /**
