@@ -743,6 +743,19 @@ nodes:
     legal_variant: 未记录
     status: 有效
     timing: 快
+  test_neutral_knowledge.py::S05ScenarioDispatchAndNativeStructuralMapping::test_ut_and_testing_dispatch_by_ac_layer_and_use_native_structural_readers:
+    group: D
+    clauses:
+    - D8
+    stage: X3
+    capability: 知识实体链｜UT/Testing 按 AC ut_layer 分派与原生结构映射
+    guard: S05 09：同一规约按每条 AC 的 ut_layer 分派到 UT/Testing 侧，调用 Maison 原生 readUtAcceptanceCases 与 extractTcAcceptanceRefs 替代目录搜号，并拦截 must.verify 与 ut_layer 冲突
+    entry: ut/post_check.mjs、testing/post_check.mjs 与 pre_verifier.mjs 默认导出直调
+    upstream: 中性知识夹具 Feature，含 unit/device/both 三条同源 AC、结构化与散文 test-plan.md、伪造 ac-coverage.json 与真实 NeutralService.test.ets
+    consequence: 未建 test-plan 显式 skipped、散文裸编号零映射失败、结构化关联 AC 通过、伪造 UT 报告零匹配失败、真实带标测试通过、层级冲突显式报错，且 pre_verifier 正确呈现分派与显式不适用
+    legal_variant: 同规约多场景混用 unit/device/both
+    status: 有效
+    timing: 快
     parallel_risk: 无
     note: 保留主体。独审侧改经 hook-runner；可把清单与知识放进真实 story-cli 走过的需求工作区以补真实上游
     scenario: X3-1

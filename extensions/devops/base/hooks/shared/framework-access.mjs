@@ -1559,6 +1559,118 @@ export function implementationInputs(projectRoot, feature, predicted, modules = 
 }
 
 /**
+ * 原生 UT 结构映射只读读取：沿原生 acceptance-review-strength 同款 `ctx/host/goalRunId` 组法调用
+ * `loadUtCoverageTargets / inspectCoverageEvidence / loadDagFiles / readUtAcceptanceCases`，
+ * 返回指定验收条目的正式映射（`formal`）与候选用例（`candidates`），禁止以目录搜号或聚合报告补出覆盖。
+ */
+export function readUtStructuralMapping(projectRoot, feature, { acceptance, contracts, runId = undefined, items = [] } = {}) {
+  const native = loadNative(projectRoot);
+  try {
+    const { isCapabilitySkipped } = native.module('capability-registry.ts');
+    const { loadFrameworkConfig } = native.module('config.ts');
+    const { loadResolvedProfile } = native.module('profile-loader.ts');
+    const { getLastProfileHarnessLoadError, tryLoadUtHostImpl } = native.module('profile-host-loader.ts');
+    const { SpecLoader } = native.module('scripts/utils/spec-loader.ts');
+    const ut = native.module('scripts/check-ut.ts');
+    const profile = loadResolvedProfile(native.root, loadFrameworkConfig(native.root), native.frameworkRoot);
+    if (profile.phasesDisabled?.has('ut') || isCapabilitySkipped(profile, 'ut.compile') || isCapabilitySkipped(profile, 'ut.run')) {
+      return { status: 'skipped', reason: '当前 profile 已禁用或跳过 UT 检查', problems: [], byId: {} };
+    }
+    const host = tryLoadUtHostImpl(profile.profileDir);
+    if (!host) {
+      return { status: 'unavailable', reason: getLastProfileHarnessLoadError() ?? '找不到当前 profile 的 UT 读取器', problems: [], byId: {} };
+    }
+    const effectiveRunId = resolveEffectiveRunId(runId);
+    const loader = new SpecLoader(native.root, undefined, undefined, native.frameworkRoot);
+    const ctx = {
+      projectRoot: native.root,
+      feature,
+      frameworkRoot: native.frameworkRoot,
+      harnessRoot: native.harness,
+      phase: 'ut',
+      resolvedProfile: profile,
+      frameworkRel: rel(native.root, native.frameworkRoot),
+      phaseRule: loader.loadPhaseRule('ut'),
+      featureSpec: { feature, acceptance, contracts },
+    };
+    const { targetResolution } = ut.loadUtCoverageTargets(ctx, host, effectiveRunId);
+    if (targetResolution.mode !== 'cover_feature_change') {
+      return {
+        status: 'skipped',
+        mode: targetResolution.mode,
+        reason: `原生 UT 目标解析模式为 ${targetResolution.mode}（非 cover_feature_change），本次不按功能变更全量覆核`,
+        problems: [],
+        byId: {},
+      };
+    }
+    const problems = [];
+    const coverage = ut.inspectCoverageEvidence(ctx);
+    if (coverage.status === 'invalid') {
+      problems.push(`原生 UT 覆盖映射无效（${coverage.relPath}）：${(coverage.errors ?? []).join('；')}`);
+    }
+    const dags = ut.loadDagFiles(ctx);
+    if (dags.issues?.length) {
+      for (const issue of dags.issues) {
+        problems.push(`原生 UT DAG 不可解析（${issue.path}）：${issue.error}`);
+      }
+    }
+    if (dags.files.some(({ dag }) => dag?.use_case)) {
+      const { useCases, shape_issues } = loader.loadFeatureSpec(feature);
+      const ucErrors = (shape_issues ?? []).filter(issue => String(issue).includes('use-cases.yaml'));
+      if (ucErrors.length) problems.push(`use-cases.yaml 形状无效：${ucErrors.join('；')}`);
+      else ctx.featureSpec.useCases = useCases;
+    }
+    const resolveCases = ut.readUtAcceptanceCases(ctx, targetResolution.targetCaseView, dags.files, coverage);
+    const byId = {};
+    for (const item of items) {
+      const id = String(item?.id ?? '').trim();
+      if (!id) continue;
+      const got = resolveCases(item);
+      const formal = (got.cases ?? []).filter(c => !c.candidate);
+      const candidates = (got.cases ?? []).filter(c => c.candidate);
+      byId[id] = {
+        formal,
+        candidates,
+        required: Boolean(got.required),
+        evidenceFiles: got.evidenceFiles ?? [],
+      };
+    }
+    return {
+      status: 'ok',
+      mode: targetResolution.mode,
+      coverageStatus: coverage.status,
+      coverageRelPath: coverage.relPath ?? null,
+      targetFileCount: (targetResolution.targetCaseView ?? []).length,
+      problems,
+      byId,
+    };
+  } catch (e) {
+    return { status: 'unavailable', reason: String(e?.message ?? e), problems: [], byId: {} };
+  }
+}
+
+/**
+ * 原生设备测试计划结构化 TC → AC 映射读取：复用 `execution-channel-evidence.ts:extractTcAcceptanceRefs`，
+ * 只读结构化「关联 AC」列，不从用例名、备注或报告散文抽 AC。
+ */
+export function readTestingPlanTcRefs(projectRoot, planMd) {
+  const native = loadNative(projectRoot);
+  const { extractTcAcceptanceRefs } = native.module('scripts/utils/execution-channel-evidence.ts');
+  const tcToAc = extractTcAcceptanceRefs(String(planMd ?? ''));
+  const acToTcs = new Map();
+  for (const [tc, acs] of tcToAc.entries()) {
+    for (const ac of acs) {
+      const key = String(ac ?? '').trim();
+      if (!key) continue;
+      const list = acToTcs.get(key) ?? [];
+      if (!list.includes(tc)) list.push(tc);
+      acToTcs.set(key, list);
+    }
+  }
+  return { tcToAc, acToTcs };
+}
+
+/**
  * 读一个原生 Feature（CU 或平铺维护 Feature）在某阶段的输入：身份与蓝图引用，加上当前阶段的原生只读解析结果。
  *
  * 范围已冻结时，按原生阶段调用的同一顺序组装入口参数、跑阶段解析器：用哪份输入、复用、过期与 invalid 全由原生定，

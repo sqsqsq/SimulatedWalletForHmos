@@ -1,57 +1,21 @@
 /**
- * ut 阶段 post_check（实例扩展）—— 知识义务的用例覆盖。
+ * ut 阶段 post_check（实例扩展）—— 知识义务派生的 UT 场景结构映射核对。
  *
- * **不重复造覆盖判据**：AC 是否被用例覆盖，框架原生的验收覆盖门禁已经在判，而且判得更细
- * （DAG 反查、断言链接）。本 hook 只补它不知道的那一层——**哪些 AC 是知识义务派生的**，
- * 并按义务的 `must.verify` 把「本阶段不适用」显式说出来。
- *
- * `verify` 是义务证据的分派：`ut`/`both` 归 UT，`device` 归实机，`review` 归审查。
- * 标别的就等于说「UT 不适用于这一条」，不另建一份豁免清单（两份清单迟早对不上）。
+ * 按共享分派器 `dispatchAcceptanceScenarios` 从 `must.source_ref` 与 `acceptance.yaml` 的
+ * `knowledge_refs` + 每条 AC 的 `ut_layer` 取出本阶段实际承担的场景，再调用 Maison 原生结构读口
+ * (`readUtStructuralMapping` → `loadUtCoverageTargets / inspectCoverageEvidence / loadDagFiles / readUtAcceptanceCases`)
+ * 区分正式映射、仅候选用例、零映射、原生非覆核模式与读取缺口。
+ * 退出旧版递归文件/报告搜号；仅靠摘要标绿、测试名外散文或别的目标集不构成覆盖。
  *
  * 契约：stdin JSON ctx → stdout JSON result。
  */
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { readTextOrNull } from '../shared/paths.mjs';
-import { acceptanceIdRe, knowledgeCriteria, phaseArtifacts } from '../shared/contracts.mjs';
-import { obligationsFromContracts } from '../shared/obligations.mjs';
+import { phaseArtifacts } from '../shared/contracts.mjs';
+import { readUtStructuralMapping } from '../shared/framework-access.mjs';
+import { dispatchAcceptanceScenarios, obligationsFromContracts } from '../shared/obligations.mjs';
 import { c08ReportProblems, guard, gate } from '../shared/gate.mjs';
 
-/** UT 侧的覆盖证据：覆盖报告 + 用例源码里出现的 AC 标记。 */
-function coveredAcceptanceIds(root) {
-  const ids = new Set();
-
-  const reportPath = path.join(root, 'ut', 'reports', 'ac-coverage.json');
-  const raw = readTextOrNull(reportPath);
-  if (raw !== null) {
-    for (const m of raw.matchAll(acceptanceIdRe())) ids.add(m[0]);
-  }
-
-  // 用例里以 [AC-N] 形态标注的（框架 UT 约定）
-  const utDir = path.join(root, 'ut');
-  const stack = [utDir];
-  while (stack.length) {
-    const dir = stack.pop();
-    let entries;
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const e of entries) {
-      const p = path.join(dir, e.name);
-      if (e.isDirectory()) { stack.push(p); continue; }
-      if (!/\.(ets|ts|js|md|json|yaml)$/.test(e.name)) continue;
-      const text = readTextOrNull(p);
-      if (text === null) continue;
-      for (const m of text.matchAll(acceptanceIdRe())) ids.add(m[0]);
-    }
-  }
-  return ids;
-}
-
 export default guard('ut', async (ctx) => {
-  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'ut');
+  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'ut', ctx.runId);
   // 每个出口都带上原生对本阶段输入报的问题与 C08 完整性核对：输入不成立时，本判据不适用或没跑成都不能自报通过
   const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? []), ...(inputs.dir ? c08ReportProblems(ctx.projectRoot, ctx.feature, 'ut') : [])] });
   if (!inputs.dir) return done({});
@@ -62,38 +26,57 @@ export default guard('ut', async (ctx) => {
     return done({ skipped: [{ what: '验收条目 UT 覆盖', why: '契约里没有 must' }] });
   }
 
-  // 桥接：acceptance.yaml 的 knowledge_refs 把验收条目认回义务出自的规约条目。
-  // 同一规约常有多个验收条目（不同场景），逐条核，不能只看最后一条；
-  // 原生没给出验收时说出原因，不当空集合放行。
   const acceptance = inputs.acceptance;
-  const accError = acceptance ? null : `验收拿不到（${inputs.why}）——义务按验收条目分派，没有验收就核不了覆盖`;
-  const { byRef, problems: accProblems } = knowledgeCriteria(acceptance);
-  const covered = coveredAcceptanceIds(inputs.dir);
-  const problems = accError ? [accError] : [...accProblems];
+  if (!acceptance) {
+    return done({ problems: [`验收拿不到（${inputs.why}）——义务按验收条目分派，没有验收就核不了 UT 场景覆盖`] });
+  }
 
-  for (const ob of obligations) {
-    const rule = String(ob.rule ?? '?');
-    // verify 是四阶段分派的单源：本阶段只管 ut 与 both，其余是显式不适用
-    if (ob.verify !== 'ut' && ob.verify !== 'both') continue;
-    // 同编号的规约可能来自不同文件：按义务出自的条目（文件 + 编号）认验收
-    const entries = byRef.get(ob.sourceRef) ?? [];
-    if (!entries.length) {
-      problems.push(`${inputs.acceptanceSource}：义务 ${rule} 标了 verify: ${ob.verify}，但没有 knowledge_refs 列着 ${ob.sourceRef || '（must 没写 source_ref）'} 的验收条目`
-        + '——门禁按它把验收条目认回义务出自的规约条目，要覆盖的场景从这些条目取');
-      continue;
+  const dispatch = dispatchAcceptanceScenarios(obligations, acceptance, 'ut', inputs.acceptanceSource);
+  const problems = [...dispatch.problems];
+  const warnings = [];
+  const skipped = [...dispatch.skipped];
+
+  if (!dispatch.wanted.length) {
+    if (!problems.length) {
+      skipped.push({ what: '验收条目 UT 结构映射', why: '本单位知识义务无分派到 UT 侧的验收条目（其余条目已按 ut_layer / must.verify 显式分派到设备、人工或审查）' });
     }
-    for (const c of entries) {
-      const id = String(c.id ?? '').trim();
-      if (!id) {
-        problems.push(`${inputs.acceptanceSource}：义务 ${rule} 有一条验收条目没写 id——UT 覆盖证据按验收编号回查`);
-        continue;
-      }
-      if (!covered.has(id)) {
-        problems.push(`ut/：义务 ${rule} 的验收条目 ${id} 在 UT 侧找不到覆盖证据`
-          + `——门禁在 ut/reports/ac-coverage.json 与 ut/ 下的用例文件里找这个编号；verify 是证据分派，按实际验法定，不随检查结果改`);
-      }
+    return done({ problems, warnings, skipped });
+  }
+
+  const uniqueItems = [...new Map(dispatch.wanted.map(w => [w.id, w.item])).values()];
+  const mapped = readUtStructuralMapping(ctx.projectRoot, ctx.feature, {
+    acceptance,
+    contracts,
+    runId: inputs.runId ?? ctx.runId ?? undefined,
+    items: uniqueItems,
+  });
+
+  if (mapped.status === 'skipped') {
+    skipped.push({ what: '验收条目 UT 结构映射', why: mapped.reason });
+    return done({ problems, warnings, skipped });
+  }
+  if (mapped.status === 'unavailable') {
+    skipped.push({ what: '验收条目 UT 结构映射', why: `原生 UT 结构读取不可用（${mapped.reason}）——不以目录搜号替代，交独立审查核查实际用例与执行证据` });
+    return done({ problems, warnings, skipped });
+  }
+  if (mapped.problems.length) problems.push(...mapped.problems);
+
+  const reported = new Set();
+  for (const w of dispatch.wanted) {
+    const key = `${w.sourceRef}|${w.id}`;
+    if (reported.has(key)) continue;
+    reported.add(key);
+    const hit = mapped.byId[w.id];
+    const formal = hit?.formal ?? [];
+    const candidates = hit?.candidates ?? [];
+    if (formal.length > 0) continue;
+    if (candidates.length > 0) {
+      warnings.push(`ut/：义务 ${w.rule}（${w.sourceRef}）的验收条目 ${w.id} 在原生 UT 结构映射中仅匹配到候选用例（${candidates.map(c => `${c.file}::${c.name}`).join('、')}），缺少正式精确映射（[AC-id] 或绑定 use_case 的 DAG 分支）——交独立审查核实断言与归属`);
+    } else {
+      problems.push(`ut/：义务 ${w.rule}（${w.sourceRef}）的验收条目 ${w.id} 在原生 UT 结构映射中零匹配`
+        + '——门禁调用 Maison 原生 readUtAcceptanceCases 核当前责任域测试源码与 DAG/覆盖映射，不再凭目录搜号或摘要文本放行；按实际验法补齐对应测试与映射');
     }
   }
 
-  return done({ problems });
+  return done({ problems, warnings, skipped });
 });

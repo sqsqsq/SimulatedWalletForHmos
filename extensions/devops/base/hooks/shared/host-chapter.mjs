@@ -9,11 +9,10 @@ import * as path from 'node:path';
 import { parseDocument } from '../../skills/story/scripts/core/story-doc.mjs';
 import { acceptanceIdRe, acceptanceIds } from './contracts.mjs';
 import { unitDuties } from './knowledge-application.mjs';
-import { planEventSection, statTableCols } from './stat-points.mjs';
+import { planEventSection } from './stat-points.mjs';
 
 //: 规约单元编号的形态（域前缀-序号），只在规约小节表格的第一列认
 const RULE_ID = /\b[A-Z][A-Z0-9]*-\d+\b/g;
-const POINT_TABLE = ['统计点', '责任方法'];
 
 /**
  * 按原生 `requiredOutputs` 与 `resolveFeatureArtifact` 判定本阶段正文状态（unknown / not_required / missing / ready）。
@@ -65,11 +64,6 @@ export function hostChapterProblems(text, { file, anchor, judged, acceptance = n
     const cited = doc.lines.slice(head.at, end).join('\n').match(acceptanceIdRe()) ?? [];
     for (const id of new Set(cited.filter(x => !ids.has(x)))) {
       problems.push(`${file}「${anchor}」：引用的验收 ${id} 在 ${acceptanceSource} 里没有`);
-    }
-  }
-  if (events && !doc.tables.some(x => within(x.line, home) && statTableCols(x.header, POINT_TABLE))) {
-    for (const t of doc.tables.filter(x => statTableCols(x.header, POINT_TABLE) && !within(x.line, home))) {
-      problems.push(`${file}：第 ${t.line + 1} 行的逐点表不在「${anchor}」的「埋点」小节里——埋点按指标在宿主扩展章落实`);
     }
   }
   return problems;

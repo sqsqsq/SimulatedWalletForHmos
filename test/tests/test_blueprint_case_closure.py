@@ -288,6 +288,7 @@ def register_real_story(root: Path, story_feature: str, blueprint_from: str = BL
             shutil.copy2(root / REQUIREMENT, inbox / "RR" / "prd.md")
             (inbox / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
         cli_ok("import", "--feature", blueprint_from)
+    design_fixture.write_gaps(bp_dir / "AR" / "story-src")
     cli_ok("next", "--feature", blueprint_from)
     nxt = cli_ok("next", "--feature", blueprint_from)
     if nxt.get("stage") == "S2" and nxt.get("question"):

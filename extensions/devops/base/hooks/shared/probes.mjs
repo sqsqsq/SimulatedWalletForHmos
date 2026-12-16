@@ -71,7 +71,7 @@ function readOrNull(abs) {
  * 这次的全部实现文件，并让调用方知道这次是**放宽了范围**——放宽会稀释区分力，
  * 静默放宽等于把恒真探针换了个写法。
  */
-export function filesForEntity(files, entityName) {
+function filesForEntity(files, entityName) {
   const name = String(entityName ?? '').trim();
   if (!name) return { files, narrowed: false };
   const hit = files.filter(rel => path.basename(rel).replace(/\.[^.]+$/, '') === name);

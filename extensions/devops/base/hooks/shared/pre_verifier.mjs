@@ -13,11 +13,11 @@ import { overlayChecks } from './gate.mjs';
 import { activeKnowledge, knowledgeGuide } from './knowledge.mjs';
 import { activation, entryOf, featureKnowledge, knowledgeSource, unitContext } from './knowledge-application.mjs';
 import { knowledgeTaskData } from './knowledge-task.mjs';
-import { obligationsFromContracts } from './obligations.mjs';
+import { dispatchAcceptanceScenarios, obligationsFromContracts, patternRolesFromContracts } from './obligations.mjs';
 import { extensionRoot, featureRoot, relDisplay } from './paths.mjs';
 import { stageNarrative } from './host-chapter.mjs';
 import { ensureMermaid } from '../../skills/story/scripts/core/figures.mjs';
-import { designStatPoints, externalGapLines, formatAcceptanceEntries, formatGapDetail, planStatRows, planStatTableIssues, pointKey, statDelivery, statDetailMeta } from './stat-points.mjs';
+import { designStatPoints, externalGapLines, formatAcceptanceEntries, planEventSectionRaw, statDelivery } from './stat-points.mjs';
 
 /** 知识类判据的命名前缀 —— 只用来决定这一段要不要讲「知识判断在哪份文件里」。 */
 const KNOWLEDGE_CHECK_PREFIX = 'knowledge_';
@@ -59,34 +59,73 @@ function decisionTable(projectRoot, feature, knowledge, inputs) {
 }
 
 /**
- * plan 及之后：每条出现过的规约一行，原条目与契约上挂着它的全部 `must` 并列。
- * 审查判「must 是不是这条规约要求的那件事、是否改变了规约原义」，要对着原文判。
+ * plan 及之后：每条出现过的规约一行，原条目与契约上挂着它的全部 `must` 并列；
+ * 同时列出契约上的全部 `pattern_roles`（完整 pattern_ref、角色、实体路径与实现文件），
+ * 供 coding / review 独立审查沿真实调用、注册与协作核对角色落地。
  */
 function obligationTable(projectRoot, feature, knowledge, inputs) {
   const contracts = inputs.contracts;
   if (!contracts) return [`**契约拿不到**：${inputs.why}——原义与 must 无从并列，未验证。`];
   const musts = obligationsFromContracts(contracts).filter(o => o.sourceRef);
-  if (!musts.length) return ['契约上一条 `must` 都没有。'];
-  // 条目按义务出自的来源找（知识文件 + 编号）：不同文件同编号的规约各成一行
-  const active = activation(projectRoot, knowledge);
-  const groups = new Map();
-  for (const o of musts) groups.set(o.sourceRef, [...(groups.get(o.sourceRef) ?? []), o]);
-  const rows = ['| 条目 | 约束原文 | 命中后要给出 | 附注 | 契约上的 must（实体：要落实成什么 · verify） |',
-    '|---|---|---|---|---|'];
-  for (const [ref, list] of groups) {
-    const e = entryOf(knowledge, knowledgeSource(active, ref));
-    const cells = list.map(o => `${o.entityPath}：${o.text || '（没写 text）'} · ${o.verify || '—'}`);
-    rows.push(`| ${cell(ref)} | ${cell(e?.constraint ?? '（认不回激活规约的条目）')} | ${cell(e?.handling)} | ${cell(e?.note)} `
-      + `| ${cells.map(cell).join('<br>')} |`);
+  const roles = patternRolesFromContracts(contracts);
+  const rows = [];
+  if (!musts.length) {
+    rows.push('契约上一条 `must` 都没有。');
+  } else {
+    // 条目按义务出自的来源找（知识文件 + 编号）：不同文件同编号的规约各成一行
+    const active = activation(projectRoot, knowledge);
+    const groups = new Map();
+    for (const o of musts) groups.set(o.sourceRef, [...(groups.get(o.sourceRef) ?? []), o]);
+    rows.push('| 条目 | 约束原文 | 命中后要给出 | 附注 | 契约上的 must（实体：要落实成什么 · verify） |',
+      '|---|---|---|---|---|');
+    for (const [ref, list] of groups) {
+      const e = entryOf(knowledge, knowledgeSource(active, ref));
+      const cells = list.map(o => `${o.entityPath}：${o.text || '（没写 text）'} · ${o.verify || '—'}`);
+      rows.push(`| ${cell(ref)} | ${cell(e?.constraint ?? '（认不回激活规约的条目）')} | ${cell(e?.handling)} | ${cell(e?.note)} `
+        + `| ${cells.map(cell).join('<br>')} |`);
+    }
+  }
+  if (roles.length) {
+    rows.push('', '契约模式角色（按完整 `pattern_ref`、角色与承担实体核真实调用、注册与协作；同文件有效协作成立，空挂角色或仅无关同名字符串判未落实）：',
+      '| 模式引用 | 角色 | 承担实体 | 预测文件 |',
+      '|---|---|---|---|',
+      ...roles.map(r => `| ${cell(r.patternRef)} | ${cell(r.role)} | ${cell(r.entityPath)} | ${cell(r.path)} |`));
   }
   return rows;
 }
 
 /**
- * plan：蓝图埋点明细的每个统计点与 plan.md 逐点表里同名的全部结果行并列，对不上的两边各自单列。
- * 设计没给统计设计时如实说缺在哪。
+ * ut / testing：与 post_check 共用 `dispatchAcceptanceScenarios` 分派结果，
+ * 按完整 `source_ref` 与每条 AC 的 `ut_layer` 列出本阶段承担的场景及显式不适用说明。
  */
-function statPointTable(projectRoot, feature, inputs) {
+function scenarioDispatchSection(phase, inputs) {
+  const contracts = inputs.contracts;
+  const acceptance = inputs.acceptance;
+  if (!contracts || !acceptance) return [];
+  const obligations = obligationsFromContracts(contracts);
+  if (!obligations.length) return [];
+  const d = dispatchAcceptanceScenarios(obligations, acceptance, phase, inputs.acceptanceSource);
+  const lines = [`本阶段知识验收场景分派（${phase} 侧，按完整 source_ref 与每条 AC 的 ut_layer 归属，不按短号混并）：`];
+  if (d.problems.length) lines.push(...d.problems.map(p => `- **分派问题**：${p}`));
+  if (d.wanted.length) {
+    lines.push('| 规约来源 | 实体 | 验收编号 | 分派依据 | must.verify |', '|---|---|---|---|---|');
+    for (const w of d.wanted) {
+      lines.push(`| ${cell(w.sourceRef)} | ${cell(w.entityPath)} | ${cell(w.id)} | ${cell(w.layer || 'fallback:must.verify')} | ${cell(w.verify)} |`);
+    }
+  } else {
+    lines.push('- 本阶段无分派到此侧的知识验收条目。');
+  }
+  if (d.skipped.length) {
+    lines.push(...d.skipped.map(s => `- 显式不适用（${s.what}）：${s.why}`));
+  }
+  return lines;
+}
+
+/**
+ * plan：把本施工单位的蓝图埋点明细原文、plan.md「埋点」小节原文位置与正文、契约方法说明及关联缺口并列交给独立审查，
+ * 不再按固定表头列名或去空白名称做机械逐行配对。
+ */
+function statReviewSection(projectRoot, feature, inputs) {
   const judged = featureKnowledge(projectRoot, feature, inputs.contracts);
   const design = designStatPoints(judged);
   const unresolvedHead = design.problems.length ? ['**埋点归属解析失败（阻塞，不能当作无埋点义务跳过）**：', ...design.problems.map(p => `- ${p}`), ''] : [];
@@ -97,57 +136,32 @@ function statPointTable(projectRoot, feature, inputs) {
       : [...unresolvedHead, `${design.why}：埋点这一项按本阶段原有要求审，不另立缺口。`];
   }
   if (design.state === 'unresolved') return [...unresolvedHead.slice(0, -1), ...(design.externalGaps?.length ? ['', ...externalGapLines(design.externalGaps)] : [])];
-  if (design.state === 'empty') {
-    return [...unresolvedHead,
-      '**落在本施工单位的埋点明细无「统计点」表（机械层未签通过、未按词句豁免，须独立审查核实适用性）**：核本端观察什么、谁能结算、哪些部分尚未定——若确属外部结算且本端无上报动作，核归属方、条件与未决边界是否与蓝图一致；若本端实际须上报而漏写点位表，判 FAIL 并指回设计负责方补齐。',
-      '', ...statDelivery(judged, inputs.contracts)];
-  }
+  const delivery = statDelivery(judged, inputs.contracts);
   const narrative = stageNarrative(inputs, 'plan.md');
-  if (narrative.state !== 'ready') {
-    const head = narrative.state === 'unknown' ? `**原生输出事实未取得（${narrative.reason}）**：不能按无 \`plan.md\` 豁免，须先取得有效的 \`required_outputs\` 并补核逐点表或契约说明。`
-      : narrative.state === 'missing' ? `**原生 \`required_outputs\` 要求交付 \`${narrative.path}\`，但文件缺失**：不能按无 \`plan.md\` 豁免；补齐 \`${narrative.path}\` 及其逐点表后再审。`
-        : '原生 `required_outputs` 未要求生成 `plan.md`（即使磁盘残留旧 `plan/plan.md` 也不读入）：这一次没有 plan.md：逐点核每个统计点在契约方法说明与验收里有没有写出适用结果与验证方式，缺哪个点名哪个。';
-    return [...unresolvedHead, ...(narrative.state === 'not_required' ? [...statDelivery(judged, inputs.contracts), '', head]
-      : [head, '', ...statDelivery(judged, inputs.contracts)])];
-  }
-  const planText = narrative.text;
-  const extra = [], tableIssues = planStatTableIssues(planText, extra);
-  const plan = planStatRows(planText);
-  const byKey = new Map();
-  for (const r of plan) byKey.set(pointKey(r.point), [...(byKey.get(pointKey(r.point)) ?? []), r]);
-  const consumed = new Set();
-  const shapeIssues = design.details.flatMap(d => d.problems), tableless = design.details.filter(d => !d.rows.length);
-  const gapLines = design.details.filter(d => d.gapDetails?.length).map(d => `- **${d.title}**（${d.id}）关联缺口：${d.gapDetails.map(formatGapDetail).join('；')}`);
-  const shared = new Map();
-  for (const r of plan) if (r.methods.length === 1) { const m = r.methods[0], map = shared.get(m) ?? new Map(); if (!map.has(pointKey(r.point))) map.set(pointKey(r.point), r.point); shared.set(m, map); }
-  const sharedLines = [...shared].filter(([, pts]) => pts.size > 1).map(([m, pts]) => `- 共用责任方法 \`${m}\` 关联多个统计点（${[...pts.values()].join('、')}）：核实各点结果分发与结算责任是否完整可定位，而非笼统单桩`);
-  const rows = [
-    ...unresolvedHead,
-    ...(!planText.trim() ? [`- **\`${narrative.path}\` 为空文件**：原生要求交付但正文为空，不得按无 \`plan.md\` 豁免，全部统计点均视为缺失。`, ''] : []),
-    ...(sharedLines.length ? ['**多点共用同一责任方法（提请独立审查核实逐结果分发与结算）**：', ...sharedLines, ''] : []),
-    ...(shapeIssues.length ? [...shapeIssues.map(i => `- **设计侧埋点缺口**：${i}`), ''] : []),
-    ...(tableIssues.length || extra.length ? [...tableIssues.map(i => `- **表头结构歧义**：${i}`), ...extra, ''] : []),
-    '| 埋点明细 | 设计的这一行 | plan 的结果行 |', '|---|---|---|',
-  ];
-  for (const d of design.details) {
-    for (const r of d.rows) {
-      const key = pointKey(r[0]);
-      const got = byKey.get(key) ?? [];
-      consumed.add(key);
-      rows.push(`| ${cell(d.title)} | ${cell(r.join(' ／ '))} | `
-        + `${got.length ? got.map(x => cell(x.cells.join(' ／ '))).join('<br>') : '（plan 没有这个统计点）'} |`);
+  const planSectionLines = [];
+  if (narrative.state === 'ready') {
+    const rawSec = planEventSectionRaw(narrative.text);
+    if (!narrative.text.trim()) {
+      planSectionLines.push(`- **\`${narrative.path}\` 为空文件**：原生要求交付但正文为空，不得按无 \`plan.md\` 豁免。`);
+    } else if (rawSec.present) {
+      planSectionLines.push(`当前方案「埋点」小节原文（\`${narrative.path}\` 第 ${rawSec.line} 行起，不限列名，按项目知识核实）：`, '', rawSec.text);
+    } else {
+      planSectionLines.push(`- **\`${narrative.path}\` 缺少「宿主扩展（可选）·埋点」小节**：本单位承接埋点明细，须补齐对应小节后复核。`);
     }
+  } else {
+    const head = narrative.state === 'unknown' ? `**原生输出事实未取得（${narrative.reason}）**：不能按无 \`plan.md\` 豁免，须先取得有效的 \`required_outputs\` 并补核埋点小节或契约说明。`
+      : narrative.state === 'missing' ? `**原生 \`required_outputs\` 要求交付 \`${narrative.path}\`，但文件缺失**：不能按无 \`plan.md\` 豁免；补齐 \`${narrative.path}\` 后再审。`
+        : '原生 `required_outputs` 未要求生成 `plan.md`（即使磁盘残留旧 `plan/plan.md` 也不读入）：按契约方法说明与本次验收逐结果核对。';
+    planSectionLines.push(head);
   }
-  for (const [key, got] of byKey) {
-    if (!consumed.has(key)) for (const x of got) rows.push(`| — | （设计没有这个统计点） | ${cell(x.cells.join(' ／ '))} |`);
-  }
-  if (tableless.length) rows.push('', '**并存的无统计点表明细（机械层未签通过，须独立审查核实归属与未决边界）**：', ...tableless.map(d => `- ${statDetailMeta(d)}：${cell(d.body) || '（正文为空）'}`));
-  if (gapLines.length) rows.push('', '**埋点关联缺口（含负责方、解锁条件与影响）**：', ...gapLines);
-  if (design.externalGaps?.length) rows.push('', ...externalGapLines(design.externalGaps));
-  rows.push('', '并列的每一行按读者含 plan 的那一篇知识核：项目规则算得出的字段是不是具体值，'
-    + '每条结果行是否写清责任方法（接口.方法）、何时算一次（尝试去重与迟到/跨日归属）、允许上报的隐私字段白名单（脱敏展示字段不自动可上报）、上报失败隔离、验证责任与有效验收编号，'
-    + '以及那一篇要求的角色在契约里是否都有承载它的实体与方法。');
-  return rows;
+  return [
+    ...unresolvedHead,
+    ...delivery,
+    '',
+    ...planSectionLines,
+    '',
+    '审查任务：从每个业务节点走完适用的各个结果，在本次方案中找到谁何时获知、用哪个方法记录、如何避免重记，并检查缺项与错配。',
+  ];
 }
 
 const VERIFIER_INJECT_LIMIT = 3072;
@@ -166,7 +180,18 @@ function capInjectedFragment(projectRoot, feature, phase, checkIds, checks, sour
   const cuDir = featureDir(projectRoot, feature) || featureRoot(projectRoot, feature);
   const outPath = path.join(cuDir, 'context', `verifier-obligations-${phase}-${fullSha}.md`);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  if (!fs.existsSync(outPath)) fs.writeFileSync(outPath, fullText, 'utf8');
+  let needsWrite = true;
+  if (fs.existsSync(outPath)) {
+    try {
+      const existingSha = crypto.createHash('sha256').update(fs.readFileSync(outPath)).digest('hex');
+      if (existingSha === fullSha) needsWrite = false;
+    } catch { needsWrite = true; }
+  }
+  if (needsWrite) {
+    const tmpPath = `${outPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmpPath, fullText, 'utf8');
+    fs.renameSync(tmpPath, outPath);
+  }
   const rel = relDisplay(projectRoot, outPath);
   const checkRows = checkIds.map(id => `- \`${id}\`（${checks[id]?.severity ?? 'MAJOR'}）`);
   const core = [
@@ -244,7 +269,7 @@ export default async function preVerifier(ctx) {
   }
 
   const knowledgeIds = checkIds.filter(id => id.startsWith(KNOWLEDGE_CHECK_PREFIX));
-  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, phase);
+  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, phase, ctx.runId);
   const fragments = [];
   let knowledge = null;
   let knowledgeGap = '';
@@ -295,7 +320,8 @@ export default async function preVerifier(ctx) {
     ...table,
     '',
     ...(phase === 'plan' ? [
-      '埋点逐统计点并列（按统计点名对齐）：', '', ...statPointTable(ctx.projectRoot, ctx.feature, inputs), ''] : []),
+      '埋点明细与方案原文对照（不限列名，按项目知识逐结果核实）：', '', ...statReviewSection(ctx.projectRoot, ctx.feature, inputs), ''] : []),
+    ...(['ut', 'testing'].includes(phase) ? [...scenarioDispatchSection(phase, inputs), ''] : []),
     ...(phase === 'spec' ? [
       '埋点核对（对照上方统计点明细与上篇指标知识）：核本单位承担统计点的业务动作、适用结果、本端获知时点、已有覆盖与外部结算边界，是否已在验收与「宿主扩展治理项·埋点」写清。', ''] : []),
     ...(['spec', 'plan'].includes(phase) ? [

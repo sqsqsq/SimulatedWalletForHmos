@@ -29,8 +29,8 @@ const ENTITY_KINDS = [
  *   scope: string, requiredOutputs: string[]|null, outputsReason: string|null, acceptanceSource: string,
  *   artifact: (name: string) => object, problems: string[], why: string}} `dir` 是原生身份给出的目录（认不出为 null）；`why` 是某份拿不到时的一句原因
  */
-export function phaseArtifacts(projectRoot, feature, phase) {
-  const f = readFeature(projectRoot, feature, phase);
+export function phaseArtifacts(projectRoot, feature, phase, runId = null) {
+  const f = readFeature(projectRoot, feature, phase, runId ? { goalRunId: runId } : {});
   const problems = (f.issues ?? []).map(i => `原生 ${i.code ?? i.id ?? '问题'}：${i.message ?? ''}`);
   const accSrc = f.inputs?.acceptance;
   const accFromArtifact = accSrc?.state === 'resolved'
@@ -40,6 +40,8 @@ export function phaseArtifacts(projectRoot, feature, phase) {
     dir: featureDir(projectRoot, feature),
     contracts: f.spec?.contracts ?? null, acceptance: f.spec?.acceptance ?? null, useCases: f.spec?.useCases ?? null,
     scope: f.scope ?? 'not_frozen',
+    scopeOwner: f.scope_owner ?? null,
+    runId: f.run_id ?? runId ?? null,
     requiredOutputs: Array.isArray(f.required_outputs) ? f.required_outputs : null,
     outputsReason: f.required_outputs_reason ?? null,
     acceptanceSource: accFromArtifact ? 'acceptance.yaml' : '原生派生验收',

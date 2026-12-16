@@ -363,5 +363,157 @@ class TheRuleTextFollowsTheExtensionDir(_RuleTextHandoverCase):
         self.assertFalse((self.root / "doc" / "extensions").exists(), "读取造出了默认扩展目录")
 
 
+class S05ScenarioDispatchAndNativeStructuralMapping(NeutralKnowledgeCase):
+    """S05 09：同一规约下按每条 AC 的 ut_layer（unit/device/both）分派 + 原生结构映射替代目录搜号。"""
+
+    def _hook_raw(self, phase: str) -> dict:
+        proc = node("--input-type=module", "-e",
+                    f"const hook = (await import({as_url(self.ext / 'devops' / 'base' / 'hooks' / phase / 'post_check.mjs')})).default;"
+                    f"const out = await hook({{ phase: '{phase}', feature: {json.dumps(FEATURE)},"
+                    f" projectRoot: {json.dumps(self.root.as_posix())} }});"
+                    "process.stdout.write(JSON.stringify(out));")
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        return json.loads(proc.stdout or "{}")
+
+    def _run_pre(self, phase: str) -> str:
+        ver = node("--input-type=module", "-e",
+                   f"const m = (await import({as_url(self.ext / 'devops' / 'base' / 'hooks' / 'shared' / 'pre_verifier.mjs')})).default;"
+                   f"const out = await m({{ phase: '{phase}', feature: {json.dumps(FEATURE)},"
+                   f" projectRoot: {json.dumps(self.root.as_posix())} }});"
+                   "process.stdout.write((out.promptFragments ?? []).join('\\n\\n'));")
+        self.assertEqual(0, ver.returncode, ver.stderr)
+        m_ptr = re.search(r"完整对照表路径：`([^`]+)`", ver.stdout)
+        return ver.stdout + ("\n" + (self.root / m_ptr.group(1)).read_text(encoding="utf-8") if m_ptr else "")
+
+    def test_ut_and_testing_dispatch_by_ac_layer_and_use_native_structural_readers(self) -> None:
+        self.write_contracts(
+            "schema_version: '1.0'\n"
+            f"feature: {FEATURE}\n"
+            "modules:\n"
+            "  - name: entry\n"
+            "    package_path: entry\n"
+            "    layer: 01-Entry\n"
+            "    type: hap\n"
+            "interfaces:\n"
+            "  - class: NeutralService\n"
+            "    file: entry/src/main/ets/NeutralService.ets\n"
+            "    methods:\n"
+            "      - name: runFlow\n"
+            "        must:\n"
+            f"{must('NEU-01', 'both')}",
+        )
+        (self.feature_root / "acceptance.yaml").write_text(
+            "schema_version: '1.0'\n"
+            f"feature: {FEATURE}\n"
+            "criteria:\n"
+            "  - id: AC-001\n"
+            "    scenario: 单测场景\n"
+            "    expected: 透传标识\n"
+            "    ut_layer: unit\n"
+            f"    knowledge_refs: ['{REF}#NEU-01']\n"
+            "  - id: AC-002\n"
+            "    scenario: 实机场景\n"
+            "    expected: 页面呈现标识\n"
+            "    ut_layer: device\n"
+            f"    knowledge_refs: ['{REF}#NEU-01']\n"
+            "  - id: AC-003\n"
+            "    scenario: 双侧场景\n"
+            "    expected: 单测与实机均可观察\n"
+            "    ut_layer: both\n"
+            f"    knowledge_refs: ['{REF}#NEU-01']\n",
+            encoding="utf-8",
+        )
+
+        # 1) Testing：未建 test-plan.md → 显式 skipped 且 ok=True
+        t_no_plan = self._hook_raw("testing")
+        self.assertTrue(t_no_plan["ok"], t_no_plan)
+        self.assertIn("testing/test-plan.md 尚未建立", "\n".join(t_no_plan.get("promptFragments") or []), t_no_plan)
+
+        # 2) Testing：散文里裸提 AC-002 / AC-003 而无结构化「关联 AC」列 → 判零映射 FAIL，且不索要 unit 专属 AC-001
+        plan_file = self.feature_root / "testing" / "test-plan.md"
+        plan_file.parent.mkdir(parents=True, exist_ok=True)
+        plan_file.write_text("# 测试计划\n\n散文提到 AC-002 与 AC-003，未建结构化用例表。\n", encoding="utf-8")
+        t_prose = self._hook_raw("testing")
+        self.assertFalse(t_prose["ok"], t_prose)
+        self.assertIn("零映射", t_prose["message"])
+        self.assertIn("AC-002", t_prose["message"])
+        self.assertIn("AC-003", t_prose["message"])
+        self.assertNotIn("验收条目 AC-001", t_prose["message"])
+        self.assertIn("AC-001(ut_layer=unit)", t_prose["message"])
+
+        # 3) Testing：结构化「关联 AC」列绑定 AC-002、AC-003 → 通过，且 pre_verifier 呈现分派与显式不适用
+        plan_file.write_text(
+            "# 测试计划\n\n## 测试用例\n\n"
+            "| 用例编号 | 用例名称 | 关联 AC |\n|---|---|---|\n"
+            "| TC-001 | 实机核对 | AC-002, AC-003 |\n",
+            encoding="utf-8",
+        )
+        t_ok = self._hook_raw("testing")
+        self.assertTrue(t_ok["ok"], t_ok)
+        t_pre = self._run_pre("testing")
+        self.assertIn("AC-002", t_pre)
+        self.assertIn("AC-003", t_pre)
+        self.assertIn("AC-001(ut_layer=unit)", t_pre)
+
+        # 4) UT：在旧报告 ut/reports/ac-coverage.json 伪造 AC-001/AC-003 仍被原生结构读口判零匹配 FAIL，且不索要 device 专属 AC-002
+        cov_file = self.feature_root / "ut" / "reports" / "ac-coverage.json"
+        cov_file.parent.mkdir(parents=True, exist_ok=True)
+        cov_file.write_text(json.dumps({"covered": ["AC-001", "AC-003"]}), encoding="utf-8")
+        ut_fake = self._hook_raw("ut")
+        self.assertFalse(ut_fake["ok"], ut_fake)
+        self.assertIn("AC-001", ut_fake["message"])
+        self.assertIn("AC-003", ut_fake["message"])
+        self.assertIn("原生 UT 结构映射中零匹配", ut_fake["message"])
+        self.assertNotIn("验收条目 AC-002", ut_fake["message"])
+        self.assertIn("AC-002(ut_layer=device)", ut_fake["message"])
+
+        # 5) UT：在模块 src/ohosTest/ets/test 下写入真实带 [AC-001] / [AC-003] 的测试用例 → 原生 readUtAcceptanceCases 识别正式映射并通过
+        ut_src = self.root / "entry" / "src" / "ohosTest" / "ets" / "test" / "NeutralService.test.ets"
+        ut_src.parent.mkdir(parents=True, exist_ok=True)
+        ut_src.write_text(
+            "import { describe, it, expect } from '@ohos/hypium';\n"
+            "export default function neutralTest() {\n"
+            "  describe('NeutralService', () => {\n"
+            "    it('runs flow [AC-001]', 0, () => { expect(1).assertEqual(1); });\n"
+            "    it('runs dual [AC-003]', 0, () => { expect(1).assertEqual(1); });\n"
+            "  });\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        ut_ok = self._hook_raw("ut")
+        self.assertTrue(ut_ok["ok"], ut_ok)
+        ut_pre = self._run_pre("ut")
+        self.assertIn("AC-001", ut_pre)
+        self.assertIn("AC-003", ut_pre)
+        self.assertIn("AC-002(ut_layer=device)", ut_pre)
+
+        # 6) UT 层级冲突：must.verify=ut 但同源 AC 全部 ut_layer=device → 显式报冲突
+        self.write_contracts(
+            "schema_version: '1.0'\n"
+            f"feature: {FEATURE}\n"
+            "interfaces:\n"
+            "  - class: NeutralService\n"
+            "    file: entry/src/main/ets/NeutralService.ets\n"
+            "    methods:\n"
+            "      - name: runFlow\n"
+            "        must:\n"
+            f"{must('NEU-01', 'ut')}",
+        )
+        (self.feature_root / "acceptance.yaml").write_text(
+            "schema_version: '1.0'\n"
+            f"feature: {FEATURE}\n"
+            "criteria:\n"
+            "  - id: AC-002\n"
+            "    scenario: 仅设备\n"
+            "    expected: 实机验证\n"
+            "    ut_layer: device\n"
+            f"    knowledge_refs: ['{REF}#NEU-01']\n",
+            encoding="utf-8",
+        )
+        ut_conflict = self._hook_raw("ut")
+        self.assertFalse(ut_conflict["ok"], ut_conflict)
+        self.assertIn("均未分派到 UT 侧", ut_conflict["message"])
+
+
 if __name__ == "__main__":
     unittest.main()

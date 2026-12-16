@@ -8,8 +8,8 @@
  *      CU 的每条 must 都出自本单位承接的适用条目；
  *   ③ **模式角色**——承担角色的实体带 `pattern_roles`，模式是选中的、角色是模式声明的，本单位承担的角色都有实体承担；
  *   ④ **验收的知识归属**——原生选中验收里的 `knowledge_refs` 对应本单位承接的适用规约；
- *   ⑤ **埋点逐点落实**——蓝图里落在本单位的每个统计点，plan.md 的逐点表里有行，责任方法是契约声明的方法；
- *   ⑥ **宿主扩展章**——plan.md「宿主扩展（可选）」在，承接的规约、选中模式与埋点各有小节，规约编号引得到，逐点表在「埋点」小节里。
+ *   ⑤ **埋点归属与交付核对**——核蓝图里落在本单位的埋点明细归属可解析且内容完整，不再按固定列名匹配 plan.md 逐点表（实际落法交独立审查按原文核）；
+ *   ⑥ **宿主扩展章**——plan.md「宿主扩展（可选）」在，承接的规约、选中模式与埋点各有小节，规约编号引得到。
  *
  * 「义务是不是真的被应用了」「text 写的是不是本需求的设计」是语义判断，归独立审查。
  *
@@ -21,54 +21,25 @@ import { activation, entryOf, featureKnowledge, knowledgeAcceptanceProblems, kno
 import { hostChapterProblems, stageNarrative } from '../shared/host-chapter.mjs';
 import { obligationsFromContracts, misplacedMust, patternRolesFromContracts, unidentifiedCarriers, verifyProblem }
   from '../shared/obligations.mjs';
-import { designStatPoints, planStatRows, planStatTableIssues, pointKey } from '../shared/stat-points.mjs';
-import { entityId, phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
+import { designStatPoints } from '../shared/stat-points.mjs';
+import { phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
 
 /**
- * 埋点逐点落实：蓝图落在本单位的每个统计点在 plan.md 的逐点表里有行，每行的责任方法是契约声明的方法。
- * 区分无蓝图、合法无本单位义务（或归属他方 CU）、纯外部取数、归属引用无法解析（阻塞）与有明细却缺点位表（阻塞）。
+ * 埋点归属与正文交付：保留蓝图归属引用解析（不可解析即阻塞）、空明细校验与外部缺口披露，
+ * 撤出按固定列名（统计点/责任方法）与去空白名配对的机械表检查——具体列集与落法由项目知识决定，
+ * 原文、当前「埋点」小节、契约方法与验收一并交独立审查核对。
  */
-function statProblems(want, contracts, narrative, group) {
+function statProblems(want, narrative, group) {
   // 先聚合全部无法解析的归属问题，绝不被其他明细或跳过分支吞掉
   if (want.problems.length) group.problems.push(...want.problems);
   if (want.state === 'none' || want.state === 'missing') { group.skipped.push({ what: '埋点逐统计点落实', why: want.why }); return; }
   if (want.state === 'unresolved') return;
-  for (const d of want.details) if (!d.lead) group.problems.push(`埋点明细「${d.title}」（${d.id}）缺定义段——由设计负责方在蓝图补齐`);
-  if (want.state === 'empty') { group.skipped.push({ what: '埋点逐统计点落实（无本端统计点表）', why: `落在本施工单位的埋点明细（${want.details.map(d => d.id).join('、')}）无「统计点」表；机械层不按正文词句豁免，已连同原文与关联缺口交独立审查核实本端观察什么、谁能结算及是否缺设计` }); return; }
-  const tableless = want.details.filter(d => !d.rows.length);
-  if (tableless.length) group.skipped.push({ what: '无统计点表的埋点明细（与有效表并存）', why: `明细（${tableless.map(d => d.id).join('、')}）无「统计点」表，机械层未签适用性，已连同原文与关联缺口交独立审查核实` });
+  for (const d of want.details) if (d.problems?.length) group.problems.push(...d.problems);
   if (narrative.state !== 'ready') {
-    const why = narrative.state === 'unknown' ? `输出事实未取得（${narrative.reason}），逐点表未执行`
-      : narrative.state === 'missing' ? `${narrative.path} 缺失，逐点表未执行`
-        : '原生 required_outputs 未要求生成 plan.md；统计点由契约方法说明与验收承载，交独立审查逐点核';
-    group.skipped.push({ what: 'plan.md 逐点表一致性', why });
-    return;
-  }
-  const planText = narrative.text;
-  const tableIssues = planStatTableIssues(planText);
-  if (tableIssues.length) group.problems.push(...tableIssues);
-  const rows = planStatRows(planText);
-  const points = want.details.flatMap(d => d.rows.map(r => r[0]));
-  const have = new Set(rows.map(r => pointKey(r.point)));
-  const missing = [...new Set(points.filter(p => !have.has(pointKey(p))))];
-  if (missing.length && (!tableIssues.length || rows.length)) {
-    group.problems.push(`plan.md：蓝图埋点明细的这些统计点在逐点表里没有行：${missing.join('、')}——逐点表是表头含「统计点」与「责任方法」的表，`
-      + '统计点名去掉空白与标记后按名比对，每个统计点列出适用结果及责任方法，允许多行');
-  }
-  if (!contracts) { group.skipped.push({ what: '责任方法', why: '契约读不到' }); return; }
-  const list = (x) => (Array.isArray(x) ? x : []);
-  const declared = new Set(list(contracts.interfaces).flatMap(i => list(i?.methods).map(m => `${entityId('interfaces', i)}.${m?.name}`)));
-  const seen = new Map();
-  for (const r of rows) {
-    const k = (seen.get(pointKey(r.point)) ?? 0) + 1;
-    seen.set(pointKey(r.point), k);
-    const at = `plan.md 逐点表「${r.point}」第 ${k} 条结果行`;
-    if (r.result === '') group.problems.push(`${at}显式「结果」列为空——逐点表含「结果」列时每行须写清适用的业务结果`);
-    if (!r.methods.length) group.problems.push(`${at}没写责任方法——「责任方法」列按「接口.方法」读，指向 contracts.yaml 里决定这个结果的那个方法`);
-    const unknown = r.methods.filter(m => !declared.has(m));
-    if (unknown.length) {
-      group.problems.push(`${at}的责任方法 ${unknown.join('、')} 在 contracts.yaml 的 interfaces[].methods[] 里找不到——责任方法按「接口.方法」与契约声明的方法比对`);
-    }
+    const why = narrative.state === 'unknown' ? `输出事实未取得（${narrative.reason}），plan.md 埋点小节未核`
+      : narrative.state === 'missing' ? `${narrative.path} 缺失，plan.md 埋点小节未核`
+        : '原生 required_outputs 未要求生成 plan.md；统计点由契约方法说明与验收承载，交独立审查逐结果核';
+    group.skipped.push({ what: 'plan.md 埋点小节交付', why });
   }
 }
 
@@ -82,7 +53,7 @@ export default guard('plan', async (ctx) => {
   const stat = { name: '埋点逐统计点落实', problems: [], skipped: [] };
   const groups = [contract, design, obligation, consistency, pattern, reference, stat];
 
-  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'plan');
+  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'plan', ctx.runId);
   if (!inputs.dir) return gate(ctx, { problems: inputs.problems });
   groups.unshift({ name: '原生对本阶段输入报的问题', problems: inputs.problems, skipped: [] });
 
@@ -180,7 +151,7 @@ export default guard('plan', async (ctx) => {
 
   const narrative = stageNarrative(inputs, 'plan.md');
   const statWant = judged ? designStatPoints(judged) : null;
-  if (statWant) statProblems(statWant, contracts, narrative, stat);
+  if (statWant) statProblems(statWant, narrative, stat);
 
   // ---- 宿主扩展章：按 requiredOutputs + 原生 artifact 解析判定正文，再按三态分流检查可选章 ----
   const host = { name: '宿主扩展章', problems: [], skipped: [] };
@@ -198,8 +169,7 @@ export default guard('plan', async (ctx) => {
     const unresolvedReasons = [
       ...(!knowledge ? ['激活知识派生失败'] : !judged ? ['蓝图读不到'] : []),
       ...(judged?.problems?.length ? ['设计里的知识判断有缺口（见设计判断组）'] : []),
-      ...(statWant?.state === 'unresolved' ? [statWant.why || '埋点明细归属引用未解析']
-        : statWant?.state === 'empty' ? ['落在本单位的埋点明细无统计点表，待独立审查确认'] : []),
+      ...(statWant?.state === 'unresolved' ? [statWant.why || '埋点明细归属引用未解析'] : []),
     ];
     if (!judged) {
       host.skipped.push({ what: '宿主扩展（可选）', why: unresolvedReasons.join('；') });

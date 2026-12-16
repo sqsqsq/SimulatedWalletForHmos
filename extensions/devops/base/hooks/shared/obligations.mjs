@@ -19,7 +19,7 @@
  * 实际在不在设备上执行，由运行证据证明。
  * 探针不在其中——它随规约走，coding 对形态匹配的每处落点自动跑，不是作者为某处落点做的选择。
  */
-import { entityId, resourceEntries } from './contracts.mjs';
+import { entityId, knowledgeCriteria, resourceEntries } from './contracts.mjs';
 
 const VERIFY_KINDS = ['ut', 'device', 'both', 'review'];
 
@@ -104,6 +104,88 @@ export function obligationsFromContracts(contracts) {
     push(e.node, 'resource_keys', e.ref, null);
   }
   return out;
+}
+
+/**
+ * UT / Testing 共用场景分派：按完整 `sourceRef` 关联验收条目，并按每条 AC 的 `ut_layer` 分派到对应执行侧。
+ * - `ut_layer === 'unit'` → 仅 UT 侧；`'device'` → 仅设备侧；`'both'` → 两侧；`'manual'|'review'` → 非自动侧（显式不适用）；
+ * - 未填 `ut_layer` 时沿用 `must.verify` 保持兼容；
+ * - 明确声明 `must.verify` 与同源 AC 的 `ut_layer` 全部互斥时显式报冲突。
+ */
+export function dispatchAcceptanceScenarios(obligations, acceptance, side, acceptanceSource = 'acceptance.yaml') {
+  const wantVerify = side === 'ut' ? new Set(['ut', 'both']) : new Set(['device', 'both']);
+  const relevant = arr(obligations).filter(ob => wantVerify.has(ob.verify));
+  if (!relevant.length) return { relevant: [], wanted: [], problems: [], skipped: [] };
+  if (!acceptance) {
+    return {
+      relevant,
+      wanted: [],
+      problems: [`验收拿不到——义务按验收条目分派，没有验收就核不了${side === 'ut' ? ' UT ' : '实机'}覆盖`],
+      skipped: [],
+    };
+  }
+  const { byRef, problems: accProblems } = knowledgeCriteria(acceptance);
+  const problems = [...accProblems];
+  const wantedByKey = new Map();
+  const notApplicable = [];
+
+  const appliesToSide = (layer, verify) => {
+    if (layer === 'unit') return side === 'ut';
+    if (layer === 'device') return side === 'testing';
+    if (layer === 'both') return true;
+    if (layer === 'manual' || layer === 'review') return false;
+    return wantVerify.has(verify);
+  };
+
+  for (const ob of relevant) {
+    const rule = String(ob.rule ?? '?');
+    const entries = byRef.get(ob.sourceRef) ?? [];
+    if (!entries.length) {
+      problems.push(`${acceptanceSource}：义务 ${rule}（${ob.entityPath}）标了 verify: ${ob.verify}，但没有 knowledge_refs 列着 ${ob.sourceRef || '（must 没写 source_ref）'} 的验收条目——门禁按完整 source_ref 把验收条目认回义务出自的规约条目`);
+      continue;
+    }
+    let matchedForThisOb = 0;
+    for (const c of entries) {
+      const id = String(c?.id ?? '').trim();
+      if (!id) {
+        problems.push(`${acceptanceSource}：义务 ${rule} 有一条验收条目没写 id——覆盖映射按验收编号回查`);
+        continue;
+      }
+      const layer = String(c?.ut_layer ?? '').trim().toLowerCase();
+      if (!appliesToSide(layer, ob.verify)) {
+        const tag = `${id}(ut_layer=${layer || ob.verify})`;
+        if (!notApplicable.includes(tag)) notApplicable.push(tag);
+        continue;
+      }
+      matchedForThisOb += 1;
+      const key = `${id}\0${ob.sourceRef}`;
+      let row = wantedByKey.get(key);
+      if (!row) {
+        row = {
+          id,
+          item: c,
+          sourceRef: ob.sourceRef,
+          rule,
+          entityPath: ob.entityPath,
+          verify: ob.verify,
+          layer: layer || '',
+          obligations: [],
+        };
+        wantedByKey.set(key, row);
+      } else if (ob.entityPath && !row.entityPath.split('、').includes(ob.entityPath)) {
+        row.entityPath = `${row.entityPath}、${ob.entityPath}`;
+      }
+      row.obligations.push(ob);
+    }
+    if (!matchedForThisOb && entries.length) {
+      const layers = entries.map(e => `${e.id || '?'}:${e.ut_layer || '未写'}`).join('、');
+      problems.push(`${acceptanceSource}：义务 ${rule}（${ob.entityPath}）标了 verify: ${ob.verify}，但同源验收条目的 ut_layer 均未分派到${side === 'ut' ? ' UT ' : '实机'}侧（${layers}）——请对齐 must.verify 与验收条目层级`);
+    }
+  }
+  const skipped = notApplicable.length
+    ? [{ what: '其他层级验收条目', why: `按每条 AC 的 ut_layer 显式分派到其他侧：${notApplicable.join('、')}` }]
+    : [];
+  return { relevant, wanted: [...wantedByKey.values()], problems, skipped };
 }
 
 /**

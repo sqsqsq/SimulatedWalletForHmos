@@ -395,34 +395,31 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertTrue(out["gate_ok"], out["gate"])
         self.assertNotIn("埋点逐统计点落实", out["gate_info"], out["gate_info"])
         self.assertIn(f"| {KNOWLEDGE_REF} |", out["review"], "审查任务没按条目列出实体上的义务")
-        # 统计点：蓝图明细原样进作者任务；逐点表的两行结果进独核材料的并列表
+        # 统计点：蓝图明细原样进作者任务；独核收到蓝图明细原文、plan.md「埋点」小节原文、模式角色表与逐结果审查任务
         self.assertIn("余额刷新埋点", out["author"])
         self.assertIn("余额刷新 / 保存结果", out["author"])
-        self.assertIn("成功 ／ HomeRepository.refreshBalance", out["review"], out["review"][-1500:])
-        self.assertIn("拒绝 ／ HomeRepository.refreshBalance", out["review"])
-        # 合法列序：责任方法列在前仍按列名认，整门仍通过
+        self.assertIn("当前方案「埋点」小节原文", out["review"], out["review"][-1500:])
+        self.assertIn("HomeRepository.refreshBalance", out["review"])
+        self.assertIn("从每个业务节点走完适用的各个结果，在本次方案中找到谁何时获知、用哪个方法记录、如何避免重记，并检查缺项与错配", out["review"])
+        self.assertIn("契约模式角色", out["review"])
+        self.assertIn("节点表", out["review"])
+        # S05 §2.3：等义异列表头（不写固定「统计点」「责任方法」列名）门禁放行且原文照样送独核
         self.variant("plan/plan.md", self.plan_md(
-            "| 责任方法 | 结果 | 统计点 |\n|---|---|---|\n"
-            "| HomeRepository.refreshBalance | 成功 | 余额刷新 / 保存结果 |\n"
-            "| HomeRepository.refreshBalance | 拒绝 | 余额刷新 / 保存结果 |\n"))
-        swapped = self.probe(fresh=True)
-        self.assertTrue(swapped["gate_ok"], swapped["gate"])
-        # 坏件一：责任方法只回指知识声明、显式「结果」列留空 → 门禁不通过并点名
+            "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
+            "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.refreshBalance |\n"))
+        renamed = self.probe(fresh=True)
+        self.assertTrue(renamed["gate_ok"], renamed["gate"])
+        self.assertIn("| 业务节点 | 业务结果 | 落点方法 |", renamed["review"])
+        # 缺「埋点」小节仍由 host-chapter 拦截
+        self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 规约落实\n\n" + RULES + "\n### 设计模式\n\n决策树选中，节点表由 HomeRepository 承担。\n")
+        no_event_sec = self.probe(fresh=True)
+        self.assertFalse(no_event_sec["gate_ok"])
+        self.assertIn("埋点", no_event_sec["gate"], no_event_sec["gate"])
+        # 恢复有效 plan.md，验证 coding 同文件协作、review 复核、UT/Testing 按 ut_layer 分派与原生结构映射
         self.variant("plan/plan.md", self.plan_md(
-            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n"
-            "| 余额刷新 / 保存结果 | 成功 | observability.md#OBS-02 |\n"
-            "| 余额刷新 / 保存结果 |  | HomeRepository.refreshBalance |\n"))
-        bad_method = self.probe(fresh=True)
-        self.assertFalse(bad_method["gate_ok"])
-        self.assertIn("在 contracts.yaml 的 interfaces[].methods[] 里找不到", bad_method["gate"], bad_method["gate"])
-        self.assertIn("显式「结果」列为空", bad_method["gate"], bad_method["gate"])
-        # 坏件二：设计里的统计点在逐点表里没有行 → 门禁不通过并点名
-        self.variant("plan/plan.md", self.plan_md(
-            "| 统计点 | 结果 | 责任方法 |\n|---|---|---|\n| 别的统计点 | 成功 | HomeRepository.refreshBalance |\n"))
-        bad_missing = self.probe(fresh=True)
-        self.assertFalse(bad_missing["gate_ok"])
-        self.assertIn("在逐点表里没有行：余额刷新 / 保存结果", bad_missing["gate"], bad_missing["gate"])
-        # R5c: review 多行冲突与空依据拦截、ut/testing 无物理 acceptance.yaml 时沿用动态来源
+            "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"))
         base_hooks = (self.root / "doc/extensions/devops/base/hooks").resolve().as_uri()
         hook_js = (
             "const base = process.argv[1]; const root = process.argv[2]; const feat = process.argv[3]; const phase = process.argv[4];\n"
@@ -430,10 +427,51 @@ class TheDerivedUnitWithItsRole(ChainCase):
             "const out = await hook({ phase, feature: feat, projectRoot: root });\n"
             "process.stdout.write(JSON.stringify(out));\n"
         )
-        run_hook = lambda ph_name: json.loads(subprocess.run(
+        run_hook_raw = lambda ph_name: json.loads(subprocess.run(
             ["node", "--input-type=module", "-e", hook_js, base_hooks, str(self.root.as_posix()), CU, ph_name],
             capture_output=True, text=True, encoding="utf-8", check=True, timeout=120,
-        ).stdout).get("message", "")
+        ).stdout)
+        run_hook = lambda ph_name: run_hook_raw(ph_name).get("message", "")
+        pre_js = (
+            "const base = process.argv[1]; const root = process.argv[2]; const feat = process.argv[3]; const phase = process.argv[4];\n"
+            "const pre = (await import(base + '/shared/pre_verifier.mjs')).default;\n"
+            "const out = await pre({ phase, feature: feat, projectRoot: root });\n"
+            "process.stdout.write((out.promptFragments ?? []).join('\\n'));\n"
+        )
+        run_pre = lambda ph_name: subprocess.run(
+            ["node", "--input-type=module", "-e", pre_js, base_hooks, str(self.root.as_posix()), CU, ph_name],
+            capture_output=True, text=True, encoding="utf-8", check=True, timeout=120,
+        ).stdout
+
+        # S05 07：同文件内模式角色协作不再被 coding 默认 referenced_outside_definition 误拦，角色清单送进 coding 独核
+        src_file = self.root / "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets"
+        src_file.parent.mkdir(parents=True, exist_ok=True)
+        src_file.write_text(
+            "export class HomeModule { run(): void { new HomeRepository().refreshBalance(); } }\n"
+            "export class HomeRepository { refreshBalance(): number { return 1; } }\n",
+            encoding="utf-8",
+        )
+        self.addCleanup(lambda: src_file.unlink(missing_ok=True))
+        coding_res = run_hook_raw("coding")
+        coding_msg = coding_res.get("message", "")
+        self.assertNotIn("只有定义没有调用", coding_msg, coding_res)
+        self.assertNotIn("节点表", coding_msg, coding_res)
+        self.assertNotIn("找不到「refreshBalance」", coding_msg, coding_res)
+        coding_pre = run_pre("coding")
+        m_ptr = re.search(r"完整对照表路径：`([^`]+)`", coding_pre)
+        coding_full = coding_pre + ("\n" + (self.root / m_ptr.group(1)).read_text(encoding="utf-8") if m_ptr else "")
+        self.assertIn("契约模式角色", coding_full)
+        self.assertIn("interfaces.HomeRepository", coding_full)
+        self.assertIn("节点表", coding_full)
+        if m_ptr:
+            # capInjectedFragment 遇同名损坏指针文件须按 SHA 重写而非盲目复用
+            ptr_file = self.root / m_ptr.group(1)
+            good_bytes = ptr_file.read_bytes()
+            ptr_file.write_text("CORRUPTED_STALE_CONTENT", encoding="utf-8")
+            run_pre("coding")
+            self.assertEqual(good_bytes, ptr_file.read_bytes())
+
+        # R5c: review 多行冲突与空依据拦截、ut/testing 无物理 acceptance.yaml 时沿用动态来源
         self.variant("review/review-report.md", (
             "## 知识义务复核\n\n| rule | 落点 | 落实位置 | 结论 | 依据 |\n|---|---|---|---|---|\n"
             "| OBS-02 | interfaces.HomeRepository.refreshBalance | HomeRepository.ets:refreshBalance | 落实 | 已记日志 |\n"
