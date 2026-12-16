@@ -298,94 +298,114 @@ const questioningReceiveCommand = (cliCommand, featureId, rec, provider) =>
 const questioningAdmitCommand = (cliCommand, featureId) =>
   `${cliCommand} review --feature ${featureId} --admit`;
 
-function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstreamIssues = []) {
+function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstreamIssues = [], { sourceIndex = null } = {}) {
   const canonicalFull = path.join(featureDir, 'blueprint', 'component-blueprint.yaml');
   const srcDir = path.join(featureDir, 'AR', 'story-src');
-  const featRel = posix(path.relative(projectRoot, featureDir)), srcLines = [], seen = new Set();
+  const featRel = posix(path.relative(projectRoot, featureDir)), srcLines = [], seen = new Set(), blockingGaps = [];
+  const digestCache = new Map();
+  const getDigest = (clean) => {
+    if (!digestCache.has(clean)) {
+      const abs = path.isAbsolute(clean) ? clean : path.resolve(projectRoot, clean);
+      digestCache.set(clean, fileDigest(abs));
+    }
+    return digestCache.get(clean);
+  };
   const addLine = (key, line) => {
     if (!key || seen.has(key)) return;
     seen.add(key);
     srcLines.push(line);
   };
-  const addRef = (group, label, relOrProj, declaredSha = null) => {
-    const clean = posix(String(relOrProj ?? '').split('#')[0].trim()).replace(/^\.\//, '');
-    const key = clean ? `${group}::${clean}` : '';
+  const addGap = (msg) => {
+    if (!msg || blockingGaps.includes(msg)) return;
+    blockingGaps.push(msg);
+  };
+  const addRef = (group, label, relOrProj, { where = '', required = false } = {}) => {
+    const rawRef = posix(String(relOrProj ?? '').trim()).replace(/^\.\//, '');
+    const clean = rawRef.split('#')[0].trim();
+    const key = clean ? `${group}::${rawRef}::${where}` : '';
     if (!key || seen.has(key)) return;
-    const abs = path.isAbsolute(clean) ? clean : path.resolve(projectRoot, clean);
-    const sha = fileDigest(abs) ?? (declaredSha ? String(declaredSha).replace(/^sha256:/, '') : '缺失');
-    addLine(key, `- ${label}：\`${clean}\`（sha256:${sha}）`);
+    const sha = getDigest(clean);
+    if (!sha) {
+      if (required) addGap(`${label} 引用的文件 ${rawRef} 缺失或不可读（请检查 ${featRel}/AR/story-src/materials.json 或恢复原件路径 ${clean}）`);
+      addLine(key, `- ${label}：\`${rawRef}\`（缺失）`);
+      return;
+    }
+    const loc = where ? `（出处：${where}，sha256:${sha}）` : `（sha256:${sha}）`;
+    addLine(key, `- ${label}：\`${rawRef}\`${loc}`);
   };
   const manifest = readManifest({ srcDir, featureRoot: featureDir });
   let matIssue = null;
-  if (manifest === null) {
-    matIssue = `${featRel}/AR/story-src/materials.json 缺失，无法确认本单（${blueprintId}）材料库存与采用版本`;
-  } else if (manifest === 'broken') {
-    matIssue = `${featRel}/AR/story-src/materials.json 损坏或不可解析`;
+  if (manifest === 'broken') {
+    matIssue = `${featRel}/AR/story-src/materials.json 损坏或不可解析（请修复或重跑 \`story-cli import --feature ${blueprintId}\`）`;
   } else if (manifest?.invalidSchema) {
     matIssue = `${featRel}/AR/story-src/materials.json 仅支持 schema 1（当前 ${manifest.schema ?? '缺失'}）`;
   }
-  const srcIndex = sourcesForBlueprintCandidate(projectRoot, blueprintId, draft, { canonicalPath: canonicalFull, issues: upstreamIssues });
+  const srcIndex = sourceIndex ?? sourcesForBlueprintCandidate(projectRoot, blueprintId, draft, { canonicalPath: canonicalFull, issues: upstreamIssues });
   const reqRow = (srcIndex.requirements ?? []).find(r => r?.requirement === blueprintId) ?? null;
   const reqFiles = reqRow?.files ?? [];
   const reqImagePaths = new Set(reqFiles.filter(f => f?.role === 'image' && f?.path).map(f => posix(String(f.path)).replace(/^\.\//, '')));
   const isImgPath = p => /\.(png|jpe?g|webp|gif|svg)$/i.test(String(p ?? ''));
   for (const it of srcIndex.sources ?? []) {
-    const cleanSrc = posix(String(it?.path ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    const rawSrc = posix(String(it?.path ?? '').trim()).replace(/^\.\//, '');
+    const cleanSrc = rawSrc.split('#')[0].trim();
     if (!cleanSrc) continue;
-    if (reqImagePaths.has(cleanSrc)) continue;
+    if (reqImagePaths.has(cleanSrc) && !rawSrc.includes('#')) continue;
     if (isImgPath(cleanSrc)) {
-      addRef('adopted', `设计采用图（蓝图显式引用 ${it.item_id ?? 'source'}）`, cleanSrc, it.sha256);
+      addRef('adopted', `设计采用图（蓝图显式引用 ${it.item_id ?? 'source'}）`, rawSrc, { where: it.where ?? it.item_id ?? '', required: true });
     } else {
-      addRef('adopted', `需求条目 ${it.item_id}（${it.kind ?? 'item'}）`, cleanSrc, it.sha256);
+      addRef('adopted', `需求条目 ${it.item_id}（${it.kind ?? 'item'}）`, rawSrc, { where: it.where ?? it.item_id ?? '', required: true });
     }
   }
   for (const f of reqFiles) {
     if (f?.role !== 'image' || !f?.path) continue;
-    const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
-    addRef('adopted', `设计采用图（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, rawHex);
+    addRef('adopted', `设计采用图（${f.source_id ?? 'image'}@v${f.version ?? 1}）`, f.path, { required: true });
   }
   for (const f of reqFiles) {
     if (f?.role === 'image' || !f?.path) continue;
-    const rawHex = String(f.sha256 ?? '').replace(/^sha256:/, '');
     const roleLabel = f.kind === 'draft'
       ? `已采用聚合阅读稿（${f.source_id}@v${f.version}）`
       : f.role === 'original'
         ? `${f.source_id}@v${f.version} 原件`
         : `${f.source_id}@v${f.version} 阅读稿`;
-    addRef('adopted', roleLabel, f.path, rawHex);
+    addRef('adopted', roleLabel, f.path, { required: true });
   }
-  if (matIssue && !reqRow) {
-    for (const sup of srcIndex.support ?? []) {
-      const clean = posix(String(sup?.path ?? '').split('#')[0].trim()).replace(/^\.\//, '');
-      if (!clean) continue;
-      const abs = path.isAbsolute(clean) ? clean : path.resolve(projectRoot, clean);
-      if (fileDigest(abs)) addRef('support', `支撑来源（${sup.where ?? 'support'}）`, clean, sup.sha256);
+  for (const sup of srcIndex.support ?? []) {
+    const rawSup = posix(String(sup?.path ?? '').trim()).replace(/^\.\//, '');
+    const clean = rawSup.split('#')[0].trim();
+    if (!clean) continue;
+    const isAdoptedImgOrAnchored = reqImagePaths.has(clean) || rawSup.includes('#');
+    if (isAdoptedImgOrAnchored && getDigest(clean)) {
+      addRef(isImgPath(clean) ? 'adopted' : 'support', `${isImgPath(clean) ? '设计采用图引用' : '支撑来源'}（${sup.where ?? 'support'}）`, rawSup, { where: sup.where ?? '' });
     }
   }
   for (const af of srcIndex.authorityFiles ?? []) {
     const refs = (af.refs ?? []).map(r => r.ref).slice(0, 3).join('、');
-    addRef('support', `契约权威（${refs || 'contracts'}）`, af.path, af.sha256);
+    addRef('support', `契约权威（${refs || 'contracts'}）`, af.path, { required: true });
   }
   for (const pf of srcIndex.projectFiles ?? []) {
-    addRef('support', `${pf.role === 'design_file' ? '设计记录' : '工程文件'}（${pf.where}）`, pf.path, pf.sha256);
+    addRef('support', `${pf.role === 'design_file' ? '设计记录' : '工程文件'}（${pf.where}）`, pf.path, { where: pf.where ?? '' });
   }
   for (const cf of reqRow?.conflictFiles ?? []) {
-    if (cf?.path) addRef('conflict', `冲突核源（${cf.source_id ?? 'conflict'}@v${cf.version ?? 1}）`, cf.path, cf.sha256);
+    if (cf?.path) addRef('conflict', `冲突核源（${cf.source_id ?? 'conflict'}@v${cf.version ?? 1}）`, cf.path, { required: true });
   }
   for (const cf of srcIndex.conflicts ?? []) {
-    const clean = posix(String(cf?.path ?? '').split('#')[0].trim()).replace(/^\.\//, '');
+    const rawCf = posix(String(cf?.path ?? '').trim()).replace(/^\.\//, '');
+    const clean = rawCf.split('#')[0].trim();
     if (!clean) continue;
-    const abs = path.isAbsolute(clean) ? clean : path.resolve(projectRoot, clean);
-    if (fileDigest(abs)) addRef('conflict', `冲突核源（${cf.where ?? 'conflict'}）`, clean, cf.sha256);
+    if (getDigest(clean)) addRef('conflict', `冲突核源（${cf.where ?? 'conflict'}）`, rawCf, { where: cf.where ?? '' });
   }
   const idxProblems = srcIndex.problems ?? [];
   for (const prob of idxProblems) {
+    addGap(prob);
     addLine(`prob:${prob}`, `- 【来源缺口】${prob}`);
   }
-  if (matIssue && !idxProblems.some(p => /materials\.json|材料索引/.test(p))) {
-    addLine(`prob:mat:${blueprintId}`, `- 【来源缺口】${matIssue}`);
-  } else if (!matIssue && !reqRow && !idxProblems.some(p => p.includes(blueprintId) && /requirements|材料索引/.test(p))) {
-    addLine(`prob:req:${blueprintId}`, `- 【来源缺口】来源索引缺少本单（${blueprintId}）的 requirements 行（禁止回退取其他需求行，也不视作无材料）`);
+  if (matIssue) {
+    addGap(matIssue);
+    if (!idxProblems.some(p => /materials\.json|材料索引/.test(p))) addLine(`prob:mat:${blueprintId}`, `- 【来源缺口】${matIssue}`);
+  } else if (manifest && !reqRow && (srcIndex.sources ?? []).length > 0) {
+    const reqGap = `来源索引缺少本单（${blueprintId}）的 requirements 行（禁止回退取其他需求行，也不视作无材料）`;
+    addGap(reqGap);
+    if (!idxProblems.some(p => p.includes(blueprintId) && /requirements|材料索引/.test(p))) addLine(`prob:req:${blueprintId}`, `- 【来源缺口】${reqGap}`);
   }
   const docRefreshAbs = path.join(featureDir, 'AR', 'story-src', 'doc-refresh.md');
   if (fs.existsSync(docRefreshAbs)) addRef('support', '当前会议判断与材料排除决定（doc-refresh.md）', `${featRel}/AR/story-src/doc-refresh.md`);
@@ -404,6 +424,7 @@ function collectReaderSources(projectRoot, featureDir, draft, blueprintId, upstr
   return {
     srcLines: srcLines.length ? srcLines : ['- （未见已导入材料或作用域来源）'],
     ansLines: ansLines.length ? ansLines : ['- （本轮尚无有效人答记录）'],
+    blockingGaps,
   };
 }
 
@@ -540,6 +561,7 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
   const active = qReviews.at(-1);
 
   // 先核当前待收轮次，优先于候选变化、预检、--new、--full 与 --before；只有明确给出原任务、真实终止/撤回凭证、理由且盘面无有效可收报告（或前件已损坏不可收）时才允许保留原件替代失效轮
+  let pendingWithdrawal = null;
   if (active && !active.superseded && !active.received) {
     const hasWithdrawalArgs = Boolean(taskPath || completion || String(reason ?? '').trim());
     if (hasWithdrawalArgs && !forceNew) {
@@ -582,10 +604,7 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
           throw new GateError(`待收任务 ${active.task} 的报告 ${active.report} 已存在且包含可收结论，禁止借撤回跳过收件；请先执行 ${questioningReceiveCommand(cli, blueprintId, active, active.provider_label ?? null)}`);
         }
       }
-      active.superseded = true;
-      active.disposition = 'withdrawn';
-      active.withdrawn = { reason: trimmedReason, completion: compObj, withdrawn_at: nowIso() };
-      atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'state.json'), st);
+      pendingWithdrawal = { reason: trimmedReason, completion: compObj, withdrawn_at: nowIso() };
     } else {
       const pendingInsp = inspectQuestioningRound(projectRoot, active, { requireReceived: false });
       const pendingRepAbs = active.report ? path.join(projectRoot, ...active.report.split('/')) : null;
@@ -639,7 +658,10 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
   }
 
   const candidateRel = `${qDirRel}/candidate.yaml`, reviewRel = `${qDirRel}/review.md`;
-  const { srcLines, ansLines } = collectReaderSources(projectRoot, featureDir, draft, blueprintId, rawUpstreamIssues);
+  const { srcLines, ansLines, blockingGaps } = collectReaderSources(projectRoot, featureDir, draft, blueprintId, rawUpstreamIssues);
+  if (blockingGaps.length) {
+    throw new GateError(`质询派单前必需来源检查发现 ${blockingGaps.length} 项缺口（未生成 task.md / 未改写 state.json）：\n- ${blockingGaps.join('\n- ')}`);
+  }
   const revRuleRel = relDisplay(projectRoot, path.join(baseRoot(projectRoot), 'hooks', 'blueprint', 'reviewer.md'));
   const appliedCount = (bpKnowledge?.rows ?? []).filter(r => r.kind === 'constraints' && r.outcome === 'applied').length;
   const selectedCount = (bpKnowledge?.rows ?? []).filter(r => r.kind === 'patterns' && r.outcome === 'selected').length;
@@ -783,7 +805,7 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
     '## 首读与定向回查顺序',
     `1. 先完整阅读 \`${reviewRel}\`（同版人读评审投影，含变化摘要、依赖及待查线索）。`,
     `2. 先读本仓审查规程 \`${revRuleRel}\`，核写操作四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复责任）及外部/本端职责分界。`,
-    `3. 对照本轮 \`${candidateRel}\`、采用原件与当前有效人答核实业务边界与已知未决（${prevMergedRel ? `修订增量轮：累计真源 \`${prevMergedRel}\`、上轮回复 \`${prevReplyRel}\`，仅复核原生选出的受影响 scopes` : '全范围审查'}）。`,
+    `3. 对照本轮 \`${candidateRel}\`、采用原件与当前有效人答核实业务边界与已知未决（${prevMergedRel ? `修订增量轮：累计真源 \`${prevMergedRel}\`、上轮回复 \`${prevReplyRel}\`，逐项复核原生选出的受影响 scopes；若发现区外可复现的新阻断，按原生阻断记明触发条件、后果与证据一并回报` : '全范围审查'}）。`,
     '4. 定向打开下表具体路径与 SHA-256 对应原件复核，同名异目录文件以精确相对路径与摘要区分。', '',
     '## 本轮采用原件清单', ...srcLines, '',
     '## 本轮有效人答与变更定位', ...ansLines, '',
@@ -793,6 +815,10 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
   fs.writeFileSync(path.join(projectRoot, ...taskRel.split('/')), `${taskText}\n`, 'utf-8');
   const taskSha = sha256Hex(fs.readFileSync(path.join(projectRoot, ...taskRel.split('/'))));
   for (const r of qReviews) r.superseded = true;
+  if (pendingWithdrawal && active) {
+    active.disposition = 'withdrawn';
+    active.withdrawn = pendingWithdrawal;
+  }
   const newRec = {
     kind: 'blueprint_questioning', round_id: roundId, task: taskRel, report: replyRel, candidate: candidateRel, review_projection: reviewRel, candidate_sha256: candSha, work_draft_path: workDraftRel, work_draft_sha256: workDraftSha, provider_label: providerLabel, input_fingerprint: inputFingerprint, selected_scopes: selected, task_sha256: taskSha, contentKey,
     ...(beforeRel ? { before_candidate: beforeRel } : {}),

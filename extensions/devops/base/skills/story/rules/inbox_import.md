@@ -43,7 +43,7 @@
 
 1. **S2a 材料盘点与缺口识别（先问清料够不够）**：
    - 依据 `AR/story-src/materials.json` 与待导入 `inbox/` 盘点实有来源，同类多份合并写类别与件数，逐项看清**正文是否真有实质内容**（「文件在」不等于「内容全」）。
-   - 将本轮缺口结论写入 `AR/story-src/.material-gaps.json`（`{"missing": [...], "why": "..."}`；不缺料时 `"missing": []`），然后运行 `story-cli next --feature <AR>` 触发材料关卡，在对话中一屏向用户汇报导入清单与缺口，等用户回复并把四字段 JSON（`{"id":"<待答id>","basis":"<当前basis>","choice":"<选项key>","reply":"<用户逐字原话>"}`）写入输入文件后执行 `story-cli decide --feature <AR> --input <json>` 落盘。
+   - 将本轮缺口结论写入 `AR/story-src/.material-gaps.json`（`{"basis": "<当前basis>", "missing": [...], "why": "..."}`；不缺料时 `"missing": []`），然后运行 `story-cli next --feature <AR>` 触发材料关卡，在对话中一屏向用户汇报导入清单与缺口，等用户回复并把四字段 JSON（`{"id":"<待答id>","basis":"<当前basis>","choice":"<选项key>","reply":"<用户逐字原话>"}`）写入输入文件后执行 `story-cli decide --feature <AR> --input <json>` 落盘。
 2. **S2b 读会、本部件定界与蓝图来源物化（材料确认后执行）**：
    - 有新会议版本先按 [phases/meeting-read.md](../phases/meeting-read.md) 完成纠偏、逐话题定位分项判断与 `AR/story-src/doc-refresh.md`。
    - 对照激活知识中自述「本部件是谁、职责边界、与谁交互」的那一份（按 `applies_when` 查），逐项核对职责边界与交互方；按优先级定本 AR 当前范围：**AR 标题 > 开发需求预填 > 系统设计关联 AR 分工清单 > 没给分工时按部件在本 SR 下全量（标待确认）**。

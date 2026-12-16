@@ -972,7 +972,15 @@ function buildTaskCard(paths, s, bpCache = null) {
       '暂无新增或取消补件时，须先在收件箱补齐并导入后再重新确认范围。', `${cli} import --feature ${id}`);
   }
   if (s.stage === 'S2' && s.outcome === 'wait') {
-    return renderCard(`S2，等待用户对 ${id} 当前材料范围给出真实答复。`, [`${paths.materialsRel} 与本轮提问（question=${s.question}，basis=${s.basis}）`],
+    const optList = (Array.isArray(s.options) ? s.options : [])
+      .map(o => (typeof o === 'string' ? `\`${o}\`` : `\`${o?.key ?? o?.choice ?? o?.value ?? ''}\`（${o?.label ?? o?.description ?? ''}）`))
+      .filter(Boolean);
+    return renderCard(`S2，等待用户对 ${id} 当前材料范围给出真实答复。`,
+      [
+        `${paths.materialsRel} 与本轮提问（question=${s.question}，basis=${s.basis}）`,
+        ...(s.prompt ? [`本轮原题：${s.prompt}`] : []),
+        ...(optList.length ? [`可选 choice 与说明：${optList.join('；')}`] : []),
+      ],
       ['把四字段 JSON（`{"id":"<question>","basis":"<basis>","choice":"<选项key>","reply":"<用户逐字原话>"}`）写入 input JSON，禁止模型代答或推测。'], '需补充材料时先放进 inbox/ 并重跑 import，不强行确认。',
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }

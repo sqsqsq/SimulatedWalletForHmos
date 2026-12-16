@@ -1380,11 +1380,36 @@ function sourcesOf(native, blueprint, requirement, checked) {
         + `（${versionKey(alias)}）——设计负责方把引用改成这份稳定文件`);
       return null;
     }
+    const named = String(r.provenance?.source_revision ?? '').trim();
+    const explicitMatVer = (() => {
+      const mv = r.provenance?.material_version;
+      if (mv !== undefined && mv !== null && String(mv).trim()) {
+        const cleanVer = String(mv).trim().replace(/^v/i, '');
+        return { source_id: group.length === 1 ? group[0].source_id : null, version: cleanVer, raw: `v${cleanVer}` };
+      }
+      const m = named.match(/^(.+)@v?(\d+)$/i);
+      if (!m) return null;
+      const knownIds = new Set(index.files.map(x => x.source_id).filter(Boolean));
+      return (knownIds.has(m[1]) || group.some(x => x.source_id === m[1]))
+        ? { source_id: m[1], version: m[2], raw: named }
+        : null;
+    })();
+    if (explicitMatVer) {
+      const matched = group.find(x => (!explicitMatVer.source_id || x.source_id === explicitMatVer.source_id) && String(x.version) === explicitMatVer.version);
+      if (!matched) {
+        out.problems.push(`${r.where} 引用的${label} ${file} 声明材料版本 ${explicitMatVer.raw} 与导入记录稳定版本 ${group.map(x => `${x.source_id}@v${x.version}`).join('、')} 不一致——设计负责方改引实际已导入版本或先重新导入`);
+        return null;
+      }
+      if (isImage(group) && !ownImage(group)) {
+        if (!leaves.has(file)) leaves.set(file, leaf([matched]));
+        return null;
+      }
+      return versionKey(matched);
+    }
     if (isImage(group) && !ownImage(group)) {
       if (!leaves.has(file)) leaves.set(file, leaf(group));
       return null;
     }
-    const named = String(r.provenance?.source_revision ?? '');
     const hit = group.length === 1 ? group[0] : group.find(x => `${x.source_id}@v${x.version}` === named);
     if (!hit) {
       out.problems.push(`${r.where} 引用的${label} ${file} 是 ${group.map(versionKey).join('、')} 共用的留存，认不出是哪一版`

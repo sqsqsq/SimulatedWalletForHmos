@@ -1,6 +1,6 @@
 # 会议材料 · 读会作业书
 
-> 读者：读会的主 agent。时机：导入会议材料（`AR/story-src/meetings/<主名>/<版本>/` 已落盘 `original.docx` 与 `raw.md`）后开始读会时读这一页。**若本场原件相对已读版本没有变化，不重做读会。**
+> 读者：读会的主 agent。时机：材料确认后、取材定界前，当导入的会议材料（`AR/story-src/meetings/<主名>/<版本>/` 已落盘 `original.docx` 与 `raw.md`）有新增或变化时读这一页。**若本场原件相对已读版本没有变化，不重做读会。**
 > **内容由你理解**——谁在发言、哪一段是议题、哪句话是结论，脚本不替你划。
 > 你产出两样：纠偏差异（`corrections.json` → `evidence.md`）与当前会议及材料排除结论（直接写入 `AR/story-src/doc-refresh.md`）。
 

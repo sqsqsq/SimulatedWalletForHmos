@@ -308,7 +308,11 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             "summary": "限额设置页主卡：提交前核验单日累计上限",
             "source_ref": f"doc/features/{fid}/{active_src}",
             "source_sha256": f"sha256:{active_it['source']['sha256']}",
-            "provenance": {**base_prov, "source_ref": f"doc/features/{fid}/{active_src}"},
+            "provenance": {
+                **base_prov,
+                "source_ref": f"doc/features/{fid}/{active_src}",
+                "source_revision": f"{active_it['id']}@v{active_it.get('version', 1)}",
+            },
         })
         bp["discovery"]["requirement_traceability"].append({
             "item_id": "item-ux-active",
@@ -1501,6 +1505,14 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         unadopted_asset = unadopted_it["assets"][0]["path"]
 
         _, q1 = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "wait"), (q1.get("stage"), q1.get("outcome")), q1)
+        self.assertTrue(q1.get("card"), q1)
+        for opt in (q1.get("options") or []):
+            key = opt if isinstance(opt, str) else (opt.get("key") or opt.get("choice") or opt.get("value") or "")
+            if key:
+                self.assertIn(key, q1["card"], f"S2 普通 card 输出必须包含可选 choice key {key}：{q1['card']}")
+        if q1.get("prompt"):
+            self.assertIn(q1["prompt"], q1["card"], f"S2 普通 card 输出必须包含本轮原题：{q1['card']}")
         ans = feat / "AR" / "story-src" / "ans.json"
         ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
@@ -1533,39 +1545,98 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertNotIn(unadopted_asset, t1)
         self.assertNotIn("可查附图/参考图", t1)
 
-        # Negative 1: swapped adopted version (item points to v99 while inventory only has v1) -> not adopted as v1 & does not leak unadopted
+        # Negative 1: swapped adopted version (item points to v99 while inventory only has v1) -> zero-write rejection before task creation
         cand_swap = feat / "blueprint" / "cand-swap.yaml"
         bp_swap = copy.deepcopy(bp)
         bp_swap["discovery"]["requirement_traceability"][0]["source_ref"] = f"doc/features/{fid}/{unadopted_it['source']['path']}@v99"
         cand_swap.write_text(_dump_yaml(bp_swap), encoding="utf-8")
+        st_before_swap = (feat / "AR" / "story-src" / "state.json").read_bytes()
+        q_files_before_swap = sorted(p.relative_to(feat).as_posix() for p in (feat / "blueprint" / "questioning").rglob("*") if p.is_file())
         c_p2, p2 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--new", "--task", p1["task"],
                             "--completion", json.dumps({"invocation": "inv-s02-wd-1", "state": "cancelled"}),
                             "--reason", "switch to swap check", "--candidate", str(cand_swap), "--provider", "off-strict-2")
-        self.assertEqual(0, c_p2, p2)
-        t2 = (self.root / p2["task"]).read_text(encoding="utf-8")
-        self.assertNotIn(trace_asset, t2)
-        self.assertNotIn("设计采用图", t2, "错误版本 @v99 不得按 v1 采用为设计采用图")
-        self.assertIn("【来源缺口】", t2)
-        self.assertIn("@v99", t2)
+        self.assertEqual(1, c_p2, f"错版 @v99 必须在派单前零写阻断：{p2}")
+        self.assertIn("@v99", str(p2))
+        self.assertEqual(st_before_swap, (feat / "AR" / "story-src" / "state.json").read_bytes(), "错版阻断不得改写 state.json")
+        self.assertEqual(q_files_before_swap, sorted(p.relative_to(feat).as_posix() for p in (feat / "blueprint" / "questioning").rglob("*") if p.is_file()),
+                         "错版阻断不得生成新 task.md")
 
-        # Negative 3: corrupt materials.json surfaces explicit 【来源缺口】 while preserving candidate sources
+        # Negative 1b: same stable path with declared wrong material version in provenance -> zero-write rejection
+        cand_same_path_badver = feat / "blueprint" / "cand-same-path-badver.yaml"
+        bp_sp_bad = copy.deepcopy(bp)
+        bp_sp_bad["discovery"]["requirement_traceability"][0]["provenance"] = {
+            **(bp_sp_bad["discovery"]["requirement_traceability"][0].get("provenance") or {}),
+            "source_revision": "local:ux-trace.png@v99",
+        }
+        cand_same_path_badver.write_text(_dump_yaml(bp_sp_bad), encoding="utf-8")
+        c_sp_bad, sp_bad = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new", "--task", p1["task"],
+            "--completion", json.dumps({"invocation": "inv-s02-wd-1b", "state": "cancelled"}),
+            "--reason", "same path wrong material version", "--candidate", str(cand_same_path_badver), "--provider", "off-strict-2b",
+        )
+        self.assertEqual(1, c_sp_bad, f"同稳定路径声明错材料版号必须在派单前零写阻断：{sp_bad}")
+        self.assertIn("v99", str(sp_bad))
+        self.assertEqual(st_before_swap, (feat / "AR" / "story-src" / "state.json").read_bytes())
+
+        # Negative 3: corrupt materials.json -> zero-write rejection before task creation; recover valid manifest -> dispatch succeeds
         orig_mat_bytes = mat_path.read_bytes()
         try:
             mat_path.write_text("{corrupt-json", encoding="utf-8")
             c_p3, p3 = _run_cli(
                 self.root, "review", "--feature", fid, "--prepare", "--new",
-                "--task", p2["task"],
+                "--task", p1["task"],
                 "--completion", json.dumps({"invocation": "inv-s02-wd-2", "state": "cancelled"}),
                 "--reason", "test corrupt materials gap", "--candidate", str(cand), "--provider", "off-strict-3",
             )
-            self.assertEqual(0, c_p3, p3)
-            t3 = (self.root / p3["task"]).read_text(encoding="utf-8")
-            self.assertIn("【来源缺口】", t3)
-            self.assertTrue("materials.json" in t3 or "材料索引" in t3, t3)
-            self.assertIn("request-main", t3)
-            self.assertIn(trace_asset, t3)
+            self.assertEqual(1, c_p3, f"损坏 materials.json 必须在派单前零写阻断：{p3}")
+            self.assertTrue("materials.json" in str(p3) or "材料索引" in str(p3), p3)
+            self.assertEqual(st_before_swap, (feat / "AR" / "story-src" / "state.json").read_bytes())
+            self.assertEqual(q_files_before_swap, sorted(p.relative_to(feat).as_posix() for p in (feat / "blueprint" / "questioning").rglob("*") if p.is_file()))
         finally:
             mat_path.write_bytes(orig_mat_bytes)
+
+        # Positive contrast: external revision string (not material version) on same stable path + two distinct objects referencing same physical image
+        cand_ext_rev = feat / "blueprint" / "cand-ext-rev-and-two-actions.yaml"
+        bp_ext = copy.deepcopy(bp)
+        bp_ext["discovery"]["requirement_traceability"][0]["provenance"] = {
+            **(bp_ext["discovery"]["requirement_traceability"][0].get("provenance") or {}),
+            "source_revision": "ext-rev-2026-12",
+        }
+        bp_ext["discovery"]["facts"].append({
+            "fact_id": "fact-img-action-one",
+            "subject": "action-one",
+            "value": "同一原型图用于动作一入口状态",
+            "provenance": {
+                **(bp_ext["discovery"]["facts"][0]["provenance"]),
+                "source_kind": "product_requirement",
+                "source_ref": f"doc/features/{fid}/{trace_src}",
+                "source_revision": "ext-rev-2026-12",
+            },
+        })
+        bp_ext["discovery"]["facts"].append({
+            "fact_id": "fact-img-action-two",
+            "subject": "action-two",
+            "value": "同一原型图用于动作二确认态",
+            "provenance": {
+                **(bp_ext["discovery"]["facts"][0]["provenance"]),
+                "source_kind": "product_requirement",
+                "source_ref": f"doc/features/{fid}/{trace_src}",
+                "source_revision": "ext-rev-2026-12",
+            },
+        })
+        cand_ext_rev.write_text(_dump_yaml(bp_ext), encoding="utf-8")
+        c_ext, ext_res = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", p1["task"],
+            "--completion", json.dumps({"invocation": "inv-s02-wd-ext", "state": "cancelled"}),
+            "--reason", "recover valid source with external revision and two action refs",
+            "--candidate", str(cand_ext_rev), "--provider", "off-strict-3b",
+        )
+        self.assertEqual(0, c_ext, f"恢复有效源、合法外部修订号与同图两动作应可派发：{ext_res}")
+        t_ext = (self.root / ext_res["task"]).read_text(encoding="utf-8")
+        self.assertIn(trace_asset, t_ext)
+        self.assertIn("fact-img-action-one", t_ext, "同一物理图的动作一对象出处不得丢失")
+        self.assertIn("fact-img-action-two", t_ext, "同一物理图的动作二对象出处不得被合并丢失")
 
         # 冲突图单独出现不自动升格为设计采用图；同一物理图既有采用又有冲突时两条用途同时保留
         prd_it = next(it for it in mat_doc["items"] if it.get("id") == "local:RR/prd.md")
@@ -1586,7 +1657,7 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         conflict_cand.write_text(_dump_yaml(bp_conf), encoding="utf-8")
         c_cf, cf_res = _run_cli(
             self.root, "review", "--feature", fid, "--prepare", "--new",
-            "--task", p3["task"],
+            "--task", ext_res["task"],
             "--completion", json.dumps({"invocation": "inv-s02-wd-3", "state": "cancelled"}),
             "--reason", "verify conflict-only image does not become adopted",
             "--candidate", str(conflict_cand), "--provider", "off-strict-4",
