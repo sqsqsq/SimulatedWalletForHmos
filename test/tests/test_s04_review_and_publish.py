@@ -151,6 +151,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
 
         c_imp, r_imp, raw_imp = _run_cli(self.root, "import", "--feature", fid, env=self.env)
         self.assertEqual((0, True), (c_imp, r_imp.get("ok")), raw_imp)
+        design_fixture.write_gaps(feat / "AR" / "story-src")
         _, q1, _ = _run_cli(self.root, "next", "--feature", fid, env=self.env)
         ans = feat / "AR" / "story-src" / "ans-s2.json"
         ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
@@ -1235,6 +1236,50 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(1, c_same_id, f"全文审查同身份 creator===executor 必须拒收：{raw_same_id}")
         self.assertIn("独立隔离", raw_same_id)
 
+        # R2 Rev15: 待收全文审查已有完整终稿但 task.md 被篡改 -> 前台 status/next 不得建议 doomed receive、receive 拒收、恢复原字节后可正常收件，且 --new 可显式撤回
+        r4_rep_abs = self.root / r4["report"]
+        r4_rep_abs.parent.mkdir(parents=True, exist_ok=True)
+        r4_rep_abs.write_text(
+            f"content_key: {r4['contentKey']}\nconclusion: pass\nenhance_figures: {fig1}\n\n## 第一章首答\n\n已核。\n\n## 通篇复核\n\n闭合。\n",
+            encoding="utf-8",
+        )
+        r4_task_abs_pre = self.root / r4["task"]
+        r4_task_orig_pre = r4_task_abs_pre.read_bytes()
+        try:
+            r4_task_abs_pre.write_bytes(r4_task_orig_pre + b"\n<!-- corrupted-task -->\n")
+            c_st_t, st_t, raw_st_t = _run_cli(self.root, "status", "--feature", fid, env=self.env)
+            c_nx_t, nx_t, raw_nx_t = _run_cli(self.root, "next", "--feature", fid, env=self.env)
+            self.assertEqual((0, "S4", "review --prepare", False, "task_tampered_with_report"),
+                             (c_st_t, st_t.get("stage"), st_t.get("next"), st_t.get("report_receivable"), st_t.get("report_status")), raw_st_t)
+            self.assertEqual((0, "S4", "review --prepare", False, "task_tampered_with_report"),
+                             (c_nx_t, nx_t.get("stage"), nx_t.get("next"), nx_t.get("report_receivable"), nx_t.get("report_status")), raw_nx_t)
+            c_rx_t, _, raw_rx_t = self._receive_story_review(fid, r4, invocation="inv-r9-r4-tamp", conclusion="pass", enhance_figures=fig1, executor="reader-r9-tamp")
+            self.assertEqual(1, c_rx_t, f"task.md 篡改时 receive 必须拒收：{raw_rx_t}")
+            # 也验证 --new 在 task.md 损坏且终稿在盘时允许显式撤回重派（不卡死）
+            c_wd_t, wd_t, raw_wd_t = _run_cli(
+                self.root, "review", "--feature", fid, "--prepare", "--creator", "story-author-r4-wd", "--new",
+                "--task", r4["task"],
+                "--completion", json.dumps({"invocation": "inv-r9-r4-wd", "state": "aborted"}),
+                "--reason", "task.md 原件损坏须撤回重派", env=self.env,
+            )
+            self.assertEqual((0, False), (c_wd_t, wd_t.get("reused")), raw_wd_t)
+            r4 = wd_t
+        finally:
+            r4_task_abs_pre.write_bytes(r4_task_orig_pre)
+        # 另验证恢复未受损原字节后 receive 放行（对新轮 r4 做一次篡改->恢复->收件闭环）
+        r4_new_task = self.root / r4["task"]
+        r4_new_orig = r4_new_task.read_bytes()
+        r4_new_rep = self.root / r4["report"]
+        r4_new_rep.parent.mkdir(parents=True, exist_ok=True)
+        r4_new_rep.write_text(
+            f"content_key: {r4['contentKey']}\nconclusion: pass\nenhance_figures: {fig1}\n\n## 第一章首答\n\n已核。\n\n## 通篇复核\n\n闭合。\n",
+            encoding="utf-8",
+        )
+        r4_new_task.write_bytes(r4_new_orig + b"\n<!-- tmp-corrupt -->\n")
+        self.assertEqual(False, _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("report_receivable"))
+        r4_new_task.write_bytes(r4_new_orig)
+        self.assertEqual(True, _run_cli(self.root, "status", "--feature", fid, env=self.env)[1].get("report_receivable"))
+
         # 5) R9 pending figure_review next/status card: before report -> review --prepare --figure (report_receivable=False); after report -> review --receive (report_receivable=True)
         c_r4_rx, _, raw_r4_rx = self._receive_story_review(fid, r4, invocation="inv-r9-r4", conclusion="pass", enhance_figures=fig1, executor="reader-r9-2")
         self.assertEqual(0, c_r4_rx, raw_r4_rx)
@@ -1283,6 +1328,7 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         (wait_inbox / "prd.md").write_text("# 限额需求\n\n说明。\n", encoding="utf-8")
         (wait_inbox / ".classify.json").write_text(json.dumps({"prd.md": "RR"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", "LOCAL-WAIT", env=self.env)[0])
+        design_fixture.write_gaps(self.root / "doc" / "features" / "LOCAL-WAIT" / "AR" / "story-src")
         c_w0, nx_w0, raw_w0 = _run_cli(self.root, "next", "--feature", "LOCAL-WAIT", env=self.env)
         self.assertEqual((0, "S2", "wait", True), (c_w0, nx_w0.get("stage"), nx_w0.get("outcome"), nx_w0.get("work_remaining")), raw_w0)
         c_sw0, st_w0, raw_sw0 = _run_cli(self.root, "status", "--feature", "LOCAL-WAIT", env=self.env)

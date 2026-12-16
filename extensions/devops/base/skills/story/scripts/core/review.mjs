@@ -343,12 +343,22 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
   const contractDoc = readJsonOrNull(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'story-chapters.json'));
   const ch1Leads = buildCh1Leads(bp, canonicalOps, { adoptedMaterials, answers, answersLocator, hasDocRefresh, docRefreshLocator });
   const ch7Leads = buildCh7Leads(bp, canonicalOps);
-  const headingMap = new Map((projectionNav.headings ?? []).map(h => [h.title, h.line]));
+  const stripSecNum = t => String(t ?? '').trim().replace(/^\d+(?:\.\d+)*\s+/, '').trim();
+  const headingMap = new Map();
+  for (const h of projectionNav.headings ?? []) {
+    const raw = String(h.title ?? '').trim();
+    const bare = stripSecNum(raw);
+    if (raw && !headingMap.has(raw)) headingMap.set(raw, { title: raw, line: h.line });
+    if (bare && !headingMap.has(bare)) headingMap.set(bare, { title: raw, line: h.line });
+  }
   const chapterGuidance = (contractDoc?.chapters ?? []).map((ch) => {
     const baseRel = String(ch?.starter?.relation || ch?.guide || '').trim();
     const wantSecs = Array.isArray(ch?.starter?.projection_sections) ? ch.starter.projection_sections : [];
-    const presentSecs = wantSecs.filter(t => headingMap.has(t)).map(t => `「${t}」(L${headingMap.get(t)})`);
-    const missingSecs = wantSecs.filter(t => !headingMap.has(t));
+    const presentSecs = wantSecs.filter(t => headingMap.has(stripSecNum(t)) || headingMap.has(t)).map((t) => {
+      const hit = headingMap.get(t) ?? headingMap.get(stripSecNum(t));
+      return `「${hit.title}」(L${hit.line})`;
+    });
+    const missingSecs = wantSecs.filter(t => !headingMap.has(t) && !headingMap.has(stripSecNum(t)));
     const secPrefix = !wantSecs.length
       ? ''
       : presentSecs.length && missingSecs.length
@@ -577,23 +587,22 @@ export function prepareStoryReview(projectRoot, feature, {
   const idAsset = isFig ? id.figureAssets[figureId] : null;
   const asset = isFig && idAsset ? { ...idAsset, ...(qual.figureAssets[figureId] ?? {}) } : null;
   if (isFig && !asset) throw new GateError(`AR/story.md 中找不到正式图 ${figureId}`);
-  if (isFig && !String(creator ?? '').trim()) throw new GateError('单图独立审查派单须传 --creator <制作者或制作会话引用>，用于隔离校验');
-  if (isFig && !asset.present) throw new GateError(`缺少必做增强资产 ${id.paths.featureRel}/AR/figures/${figureId}.svg`);
-  if (isFig && !asset.check?.ok) throw new GateError(`增强图 ${figureId} 静态检查未通过：\n- ${(asset.check?.issues ?? []).join('\n- ')}`);
-  const targetKey = isFig ? asset.single_key : effTextKey;
+  if (isFig && asset.present && !asset.check?.ok && !forceNew) {
+    throw new GateError(`单图 ${figureId} 的增强 SVG 未通过检查：\n- ${(asset.check?.issues ?? ['未知问题']).join('\n- ')}`);
+  }
+  const targetKey = isFig ? (asset.present ? asset.single_key : null) : effTextKey;
 
   const group = st.reviews.filter(r => r.kind === (isFig ? 'figure_review' : 'story_review') && (!isFig || r.figure_id === figureId));
   const nonWithdrawn = group.filter(r => r.disposition !== 'withdrawn');
   const activePending = [...nonWithdrawn].reverse().find(r => !r.received && !r.superseded && !r.invalidated) ?? null;
 
   if (activePending) {
-    const sameTarget = activePending.contentKey === targetKey && activePending.textKey === effTextKey;
+    const sameTarget = Boolean(targetKey) && activePending.contentKey === targetKey && activePending.textKey === effTextKey;
     const repInsp = inspectStoryReportReceivability(id.paths, activePending, id, {
       isFig,
       figureAssets: isFig ? { [figureId]: asset } : id.figureAssets,
     });
-    const taskAbs = path.join(id.paths.root, ...activePending.task.split('/'));
-    const taskIntact = fileSha256(taskAbs) === activePending.task_sha256;
+    const taskIntact = repInsp.task_intact !== false;
     const trimmedReason = String(reason ?? '').trim();
     const hasWithdrawalArgs = Boolean(taskPath || completion || trimmedReason);
 
@@ -604,9 +613,6 @@ export function prepareStoryReview(projectRoot, feature, {
     if (sameTarget && repInsp.receivable) {
       if (forceNew) {
         throw new GateError(`存在可收件的待收任务 ${activePending.task}（报告 ${activePending.report} 已存在且结论为 ${repInsp.header.conclusion}），禁止用 --new 跳过收件；请先执行 ${storyReceiveCommand(id.paths, activePending.task, activePending.report)}`);
-      }
-      if (!taskIntact) {
-        throw new GateError(`待收任务 ${activePending.task} 文件已被修改或缺失，但完整报告 ${activePending.report} 已存在，禁止静默覆盖`);
       }
       return {
         ok: true, reused: true, kind: activePending.kind, ...(isFig ? { figure_id: figureId } : {}),
@@ -627,7 +633,7 @@ export function prepareStoryReview(projectRoot, feature, {
     if (!forceNew) {
       if (sameTarget) {
         if (!taskIntact) {
-          throw new GateError(`待收任务 ${activePending.task} 文件已被修改或缺失，拒绝静默覆盖；请先向原派发会话核实该调用是否已结束，确认已终止后再执行：${withdrawCmd}`);
+          throw new GateError(`待收任务 ${activePending.task} 文件已被修改或缺失，拒绝静默覆盖；先恢复原字节后再接收，或向原派发会话核实该调用已终止后再执行：${withdrawCmd}`);
         }
         return {
           ok: true, reused: true, kind: activePending.kind, ...(isFig ? { figure_id: figureId } : {}),
@@ -679,7 +685,27 @@ export function prepareStoryReview(projectRoot, feature, {
       target_changed: !sameTarget,
       withdrawn_at: nowIso(),
     };
+    if (isFig && !asset.present) {
+      const mandatorySet = new Set(qual?.mandatory_enhance_figures ?? []);
+      if (!mandatorySet.has(figureId)) {
+        atomicWriteJson(id.paths.statePath, st);
+        return {
+          ok: true,
+          withdrawn_only: true,
+          kind: 'figure_review',
+          figure_id: figureId,
+          round_id: activePending.round_id,
+          task: activePending.task,
+          report: activePending.report,
+          message: `已显式撤回自选图 ${figureId} 的旧轮次（该图当前无必做增强义务，无需恢复 SVG 或另开新轮）`,
+        };
+      }
+    }
   }
+
+  if (isFig && !String(creator ?? '').trim()) throw new GateError('单图独立审查派单须传 --creator <制作者或制作会话引用>，用于隔离校验');
+  if (isFig && !asset.present) throw new GateError(`缺少必做增强资产 ${id.paths.featureRel}/AR/figures/${figureId}.svg`);
+  if (isFig && !asset.check?.ok) throw new GateError(`增强图 ${figureId} 静态检查未通过：\n- ${(asset.check?.issues ?? []).join('\n- ')}`);
 
   const remainingNonWithdrawn = group.filter(r => r.disposition !== 'withdrawn');
   const latestRound = remainingNonWithdrawn.at(-1) ?? null;
@@ -814,14 +840,30 @@ function resolveViewedArtifact(paths, figureId, svgTreeSha256, headerVal) {
 }
 
 function inspectStoryReportReceivability(paths, round, idNow, { isFig = round?.kind === 'figure_review', figureAssets = null } = {}) {
+  const taskRel = round?.task;
+  const taskFull = taskRel ? path.join(paths.root, ...taskRel.split('/')) : null;
+  const taskIntact = !round?.task_sha256 || Boolean(taskFull && fileSha256(taskFull) === round.task_sha256);
   const reportRel = round?.report;
   const reportFull = reportRel ? path.join(paths.root, ...reportRel.split('/')) : null;
   if (!reportRel || !reportFull || !fs.existsSync(reportFull) || !fs.statSync(reportFull).isFile()) {
-    return { exists: false, receivable: false, status: 'missing', reportSha: null, header: null, extra: {}, reason: `找不到审查报告原件：${reportRel || '缺失'}` };
+    return {
+      exists: false, receivable: false, task_intact: taskIntact,
+      status: taskIntact ? 'missing' : 'task_tampered',
+      reportSha: null, header: null, extra: {},
+      reason: taskIntact ? `找不到审查报告原件：${reportRel || '缺失'}` : `任务原件 ${taskRel || '缺失'} 已被改动或缺失（先恢复原字节或显式 --new 替代）`,
+    };
   }
   const reportBytes = fs.readFileSync(reportFull);
   const reportSha = sha256Hex(reportBytes);
   const reportText = reportBytes.toString('utf-8');
+  if (!taskIntact) {
+    const hTampered = parseReportHeader(reportText, ['content_key', 'figure_id', 'conclusion', 'enhance_figures', 'visual_verification', 'viewed_artifact']);
+    return {
+      exists: true, receivable: false, task_intact: false, status: 'task_tampered_with_report',
+      reportSha, reportText, header: hTampered, extra: {},
+      reason: `任务原件 ${taskRel || '缺失'} 已被改动或缺失，无法直接接收报告 ${reportRel}；请先恢复任务原字节后再执行 --receive，或核实原调用已终止后用 --prepare --new 显式替代`,
+    };
+  }
   const h = parseReportHeader(reportText, ['content_key', 'figure_id', 'conclusion', 'enhance_figures', 'visual_verification', 'viewed_artifact']);
   if (!h._body) {
     return { exists: true, receivable: false, status: 'empty_body', reportSha, header: h, extra: {}, reason: `审查报告 ${reportRel} 仅有头部键行、缺少实际审读正文，拒绝收件` };
@@ -871,7 +913,7 @@ function inspectStoryReportReceivability(paths, round, idNow, { isFig = round?.k
     extra.figure_id = round.figure_id;
     extra.visual_verification = h.visual_verification;
   }
-  return { exists: true, receivable: true, status: 'receivable', reportSha, reportText, header: h, extra, reason: '' };
+  return { exists: true, receivable: true, task_intact: true, status: 'receivable', reportSha, reportText, header: h, extra, reason: '' };
 }
 
 export function receiveStoryReview(projectRoot, feature, { taskPath, completion, receipt, providerId = null, executor = null, reason = '' } = {}) {
@@ -1282,9 +1324,14 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
   const stalePrior = !blueprintReused && storyReviews.some(r => r.received && !r.invalidated && r.textKey !== id.textKey);
   const authorEnhanced = Object.entries(effFigureAssets).filter(([, a]) => a.present).map(([fid]) => fid);
   const reqSet = new Set(authorEnhanced);
+  const mandatorySet = new Set();
   for (const r of acceptedOnCurrent) {
-    for (const fid of r.received.enhance_figures ?? []) reqSet.add(fid);
+    for (const fid of r.received.enhance_figures ?? []) {
+      mandatorySet.add(fid);
+      reqSet.add(fid);
+    }
   }
+  const mandatoryEnhanceFigures = [...mandatorySet].sort();
   for (const r of reviews) {
     if (r.kind === 'figure_review' && r.figure_id && r.disposition !== 'withdrawn' && !r.received && !r.superseded && !r.invalidated) {
       reqSet.add(r.figure_id);
@@ -1421,7 +1468,7 @@ export function checkStoryReview(projectRoot, feature, identity = null) {
   return {
     ok: true, deliverable, status, textKey: effectiveTextKey, contentKey: effectiveTextKey,
     blueprint_reused: blueprintReused, effective_blueprint_sha256: effectiveBlueprintSha,
-    enhancement_fulfilled: enhancementFulfilled, enhance_figures: enhanceFigures, pending_figures: pendingFigures,
+    enhancement_fulfilled: enhancementFulfilled, enhance_figures: enhanceFigures, mandatory_enhance_figures: mandatoryEnhanceFigures, pending_figures: pendingFigures,
     ...(Object.keys(pendingFigureReviews).length ? { pending_figure_reviews: pendingFigureReviews } : {}),
     ...(Object.keys(stalePendingFigureReviews).length ? { stale_pending_figure_reviews: stalePendingFigureReviews } : {}),
     ...(Object.keys(failedFigureReviews).length ? { failed_figure_reviews: failedFigureReviews } : {}),

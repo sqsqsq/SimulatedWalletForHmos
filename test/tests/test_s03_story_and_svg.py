@@ -170,6 +170,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(asset.resolve(), (reading.parent / link.group(1)).resolve())
 
         # 3) 过材料门 → 真实 S3 派审/收件/准入 → 投影十章骨架
+        design_fixture.write_gaps(feat / "AR" / "story-src")
         _, nxt, _ = _run_cli(self.root, "next", "--feature", fid)
         ans = feat / "AR" / "story-src" / "ans.json"
         ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
@@ -318,6 +319,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         (inbox / "prd.md").write_text("# 日限额设置 v2\n\n未采用的新增修订（库存 v2）。\n", encoding="utf-8")
         c_imp2, r_imp2, raw_imp2 = _run_cli(self.root, "import", "--feature", fid)
         self.assertEqual(0, c_imp2, f"{r_imp2}\n{raw_imp2}")
+        design_fixture.write_gaps(feat / "AR" / "story-src")
         _, nxt, _ = _run_cli(self.root, "next", "--feature", fid)
         ans = feat / "AR" / "story-src" / "ans.json"
         ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认"}), encoding="utf-8")
@@ -867,6 +869,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         (feat_r7 / "inbox" / "prd.md").write_text("# 自动补款需求\n\n当余额低于阈值时按约定单次补款。\n", encoding="utf-8")
         (feat_r7 / "inbox" / ".classify.json").write_text(json.dumps({"prd.md": "RR"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        design_fixture.write_gaps(feat_r7 / "AR" / "story-src")
         _, nxt_w, _ = _run_cli(self.root, "next", "--feature", fid)
         ans_r7 = feat_r7 / "AR" / "story-src" / "ans.json"
         ans_r7.write_text(json.dumps({"id": nxt_w["question"], "basis": nxt_w["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
@@ -935,6 +938,34 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(writing_formula, ai1["author_guidance"]["authoring_formula"])
         self.assertEqual("ready", ai1["projection_navigation"]["status"], ai1["projection_navigation"])
         self.assertTrue(ai1["projection_navigation"]["headings"], ai1["projection_navigation"])
+        # R1 Rev15: 原生带编号投影标题（如 `5 整体方案` / `12 验收`）须准确命中合同无编号节名，同时真缺失节须明确标出而不误吞
+        ch4_1 = next(ch for ch in ai1["chapterGuidance"] if ch["id"] == "04-solution")
+        ch8_1 = next(ch for ch in ai1["chapterGuidance"] if ch["id"] == "08-acceptance")
+        self.assertTrue(any("整体方案" in r for r in ch4_1.get("projection_sections_present", [])), ch4_1)
+        self.assertTrue(any("验收" in r for r in ch8_1.get("projection_sections_present", [])), ch8_1)
+        self.assertNotIn("整体方案", ch4_1.get("projection_sections_missing", []), ch4_1)
+        self.assertNotIn("验收", ch8_1.get("projection_sections_missing", []), ch8_1)
+        # 构造既有真实带编号节（5 整体方案）又真缺某节（删除 8 关键取舍）的投影对照
+        proj_abs = feat_r7 / "blueprint" / "component-blueprint.review.md"
+        proj_orig = proj_abs.read_text(encoding="utf-8")
+        try:
+            proj_partial = re.sub(r"(?m)^##\s+(?:\d+(?:\.\d+)*\s+)?关键取舍\b.*$", "## 8 其他说明", proj_orig)
+            proj_abs.write_text(proj_partial, encoding="utf-8")
+            r1_chk = json.loads(_run_node(
+                self.root,
+                "const [root, fid, revUri, drvUri] = process.argv.slice(1);"
+                "const { summarizeAuthoringInputs } = await import(revUri);"
+                "const { resolveProjectPaths } = await import(drvUri);"
+                "const res = summarizeAuthoringInputs(resolveProjectPaths(root, fid), {});"
+                "console.log(JSON.stringify(res.chapterGuidance));",
+                self.root.as_posix(), fid, review_uri, driver_uri,
+            ))
+            ch4_partial = next(ch for ch in r1_chk if ch["id"] == "04-solution")
+            self.assertTrue(any("整体方案" in r and "(L" in r for r in ch4_partial.get("projection_sections_present", [])), ch4_partial)
+            self.assertIn("关键取舍", ch4_partial.get("projection_sections_missing", []), ch4_partial)
+            self.assertNotIn("整体方案", ch4_partial.get("projection_sections_missing", []), ch4_partial)
+        finally:
+            proj_abs.write_text(proj_orig, encoding="utf-8")
         for line in ai1["cardLines"]:
             self.assertNotIn("[object Object]", line)
             self.assertIn(line, raw_pt)

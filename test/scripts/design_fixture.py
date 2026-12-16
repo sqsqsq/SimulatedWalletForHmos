@@ -514,11 +514,29 @@ def install_blueprint(root: Path, feature: str, access: Path, *, projection: boo
     return target
 
 
-def write_gaps(src: Path, missing: tuple[str, ...] = (), why: str = "夹具：材料齐了") -> None:
-    """材料关卡的缺口文件：`missing` 为空时推荐「现有材料就是全部」。"""
+def _material_basis(src: Path) -> str | None:
+    mat_path = src / "materials.json"
+    if not mat_path.is_file():
+        return None
+    try:
+        mat = json.loads(mat_path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    if not isinstance(mat, dict) or mat.get("schema") != 1 or not isinstance(mat.get("items"), list):
+        return None
+    adopted = [[i.get("id"), i.get("version"), i.get("sha256")] for i in mat["items"] if isinstance(i, dict) and i.get("kind") != "answer"]
+    payload = json.dumps({"adopted": adopted, "digest": mat.get("digest") or ""}, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def write_gaps(src: Path, missing: tuple[str, ...] = (), why: str = "夹具：材料齐了", basis: str | None = None) -> None:
+    """材料关卡的缺口文件：`missing` 为空时推荐「现有材料就是全部」，默认附带当前材料 `basis`。"""
     src.mkdir(parents=True, exist_ok=True)
-    (src / ".material-gaps.json").write_text(
-        json.dumps({"missing": list(missing), "why": why}, ensure_ascii=False), encoding="utf-8")
+    eff_basis = basis if basis is not None else _material_basis(src)
+    doc: dict[str, object] = {"missing": list(missing), "why": why}
+    if eff_basis:
+        doc["basis"] = eff_basis
+    (src / ".material-gaps.json").write_text(json.dumps(doc, ensure_ascii=False), encoding="utf-8")
 
 
 def answer(flow: Callable[..., dict], gate: str, reply: str, *extra: str) -> dict:
@@ -554,8 +572,8 @@ def walk_to_design(cli: Callable[..., dict], src: Path, access: Path,
     """用 `story-cli` 走完 S1–S2 并交给设计：初始化、导入、材料确认，再放好同根的准入蓝图。"""
     src.mkdir(parents=True, exist_ok=True)
     cli("next")
-    cli("import")
-    write_gaps(src)
+    imp = cli("import")
+    write_gaps(src, basis=imp.get("material_basis"))
     q = cli("next")
     if q.get("question") and q.get("basis"):
         cli("decide", "--id", q["question"], "--basis", q["basis"], "--choice", "confirm_scope", "--reply", "2")

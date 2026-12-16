@@ -449,7 +449,34 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.assertFalse(chk_del_opt["deliverable"], "撤下自选 SVG 不得抹去尚未处置的待收单图复核")
         self.assertIn(fid2, chk_del_opt.get("stale_pending_figure_reviews", {}), chk_del_opt)
         self.assertEqual(prep_opt["task"], chk_del_opt["stale_pending_figure_reviews"][fid2]["task"])
+        drv_opt_blk = json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [u, r, f] = process.argv.slice(1); const m = await import(u); console.log(JSON.stringify(m.readStatus(r, f)));",
+             (CORE / "next-driver.mjs").as_uri(), str(self.root), FEATURE],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout.strip().splitlines()[-1])
+        self.assertEqual(f"review --prepare --figure {fid2}", drv_opt_blk.get("next"), drv_opt_blk)
+        self.assertEqual(prep_opt["task"], drv_opt_blk.get("review_task"), drv_opt_blk)
         self.assertEqual(1, self.build("publish", "--register", "--json").returncode)
+        # R2 Rev15: 主动撤回已删除且无必做义务的自选 SVG 旧轮 -> 仅处置旧轮为 withdrawn，不要求恢复 SVG、不开新轮，前台立刻放行至 publish --register
+        wd_opt_proc = self.build(
+            "review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--new",
+            "--task", prep_opt["task"],
+            "--completion", json.dumps({"invocation": "inv-wd-opt-del", "state": "cancelled"}),
+            "--reason", "主动撤下自选 SVG 不再增强", "--json",
+        )
+        self.assertEqual(0, wd_opt_proc.returncode, wd_opt_proc.stdout + wd_opt_proc.stderr)
+        wd_opt = json.loads([ln for ln in wd_opt_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
+        self.assertTrue(wd_opt.get("withdrawn_only"), wd_opt)
+        self.assertFalse((self.fr / "AR" / "figures" / f"{fid2}.svg").exists())
+        self.assertTrue(self._check_review()["deliverable"], "撤回无义务自选图旧轮后应恢复可交付")
+        drv_opt_ok = json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const [u, r, f] = process.argv.slice(1); const m = await import(u); console.log(JSON.stringify(m.readStatus(r, f)));",
+             (CORE / "next-driver.mjs").as_uri(), str(self.root), FEATURE],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        ).stdout.strip().splitlines()[-1])
+        self.assertEqual("publish --register", drv_opt_ok.get("next"), drv_opt_ok)
 
     def test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled(self) -> None:
         fid1, fid2 = self._setup_two_figures()
