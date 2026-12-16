@@ -32,7 +32,9 @@ handback 与 full 由这里（父进程）在计时开始之后准备一次只�
 from __future__ import annotations
 
 import argparse
+import ast
 import ctypes
+import hashlib
 import json
 import os
 import re
@@ -1022,6 +1024,234 @@ def _manual_affected_plan(args: argparse.Namespace) -> dict:
     }
 
 
+def _affected_history(exclude: Path | None = None):
+    for run_dir in sorted((REPO / "output" / "verify").glob("*-affected"), reverse=True):
+        if run_dir == exclude:
+            continue
+        receipt = run_dir / "summary.json"
+        try:
+            data = json.loads(receipt.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = None
+        yield receipt, data
+        if not data or ("--changed" not in data.get("argv", []) and not data.get("selection", {}).get("retry")):
+            break
+
+
+def _test_body_hashes(source: bytes) -> dict:
+    """分开记测试方法体与模块其余字节。共享夹具、签名和装饰器都在方法体以外。"""
+    tree = ast.parse(source)
+    lines = source.splitlines(keepends=True)
+    outside = lines.copy()
+    bodies = {}
+    for owner in [tree, *(n for n in tree.body if isinstance(n, ast.ClassDef))]:
+        for method in owner.body:
+            if not isinstance(method, (ast.FunctionDef, ast.AsyncFunctionDef)) or not method.name.startswith("test_"):
+                continue
+            first = method.body[0]
+            if first.lineno == method.lineno:  # 单行函数的签名和方法体不可按行独立证明。
+                continue
+            start = min([first.lineno, *(n.lineno for n in getattr(first, "decorator_list", []))]) - 1
+            end = method.end_lineno
+            if lines[first.lineno - 1][:first.col_offset].strip():
+                continue
+            name = f"{owner.name}::{method.name}" if isinstance(owner, ast.ClassDef) else method.name
+            if name in bodies:
+                return {}
+            bodies[name] = hashlib.sha256(b"".join(lines[start:end])).hexdigest()
+            outside[start:end] = [b"test body\n", *([b""] * (end - start - 1))]
+    return {"outside": hashlib.sha256(b"".join(outside)).hexdigest(), "bodies": bodies}
+
+
+def _retry_identity(targets: list[str]) -> dict | None:
+    """Git 固定干净树，读取在途字节及原选集测试文件。demo 只读 Git 报出的改动。"""
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=REPO, stderr=subprocess.DEVNULL)
+
+    try:
+        root = Path(os.fsdecode(git("rev-parse", "--show-toplevel").strip())).resolve()
+        if root != REPO.resolve():
+            return None
+        head = git("rev-parse", "HEAD").decode().strip()
+        dirty = git("diff", "--no-ext-diff", "--name-only", "--no-renames", "-z", "HEAD", "--")
+        untracked = git("ls-files", "--others", "--exclude-standard", "-z")
+        tests = {f"test/tests/{target.split('::', 1)[0]}" for target in targets}
+        if not all(path.endswith(".py") and (REPO / path).is_file() for path in tests):
+            return None
+        exempt = [row["prefix"] for row in load_affected_map().get("docs_exempt", [])]
+        dirty_paths = {os.fsdecode(p) for p in (dirty + untracked).split(b"\0") if p}
+        dirty_paths = {path for path in dirty_paths if not any(_path_matches(path, p) for p in exempt)}
+        files = {}
+        methods = {}
+        for rel in sorted(tests | dirty_paths):
+            path = REPO / rel
+            if path.is_symlink() or path.is_dir():
+                return None
+            body = path.read_bytes() if path.is_file() else None
+            files[rel] = hashlib.sha256(body).hexdigest() if body is not None else None
+            if rel in tests and body is not None:
+                methods[rel] = _test_body_hashes(body)
+        env = {k: v for k, v in os.environ.items() if k.startswith(("STORY_", "PYTEST_", "NODE_", "PYTHON"))
+               or k in ("PATH", "VIRTUAL_ENV")}
+        return {"head": head, "files": files, "dirty": sorted(dirty_paths), "methods": methods, "worktree": str(root),
+                "environment": hashlib.sha256(json.dumps(env, sort_keys=True).encode()).hexdigest()}
+    except (OSError, subprocess.CalledProcessError, SyntaxError, ValueError, SystemExit):
+        return None
+
+
+def _retry_nodes(before: dict, after: dict, failed: list[str]) -> tuple[list[str], str]:
+    if any(before[key] != after[key] for key in ("head", "worktree", "environment")):
+        return [], "候选、工作树或运行环境已变化"
+    changed = {path for path in before["files"].keys() | after["files"].keys()
+               if before["files"].get(path, "clean") != after["files"].get(path, "clean")}
+    if not changed:
+        return failed, "本地留证输入相同，复验上次失败节点"
+    failed_methods = {node.partition("[")[0] for node in failed}
+    rerun = set(failed)
+    for path in changed:
+        old = before["methods"].get(path)
+        new = after["methods"].get(path)
+        if not old or not new or old["outside"] != new["outside"] or old["bodies"].keys() != new["bodies"].keys():
+            return [], "受测内容或共享输入已变化"
+        edited = {f"{path}::{method}" for method in old["bodies"] if old["bodies"][method] != new["bodies"][method]}
+        if not edited or not edited <= failed_methods:
+            return [], "改动涉及上次失败方法以外的内容"
+        rerun = {node for node in rerun if node.partition("[")[0] not in edited} | edited
+    return sorted(rerun), "只改上次失败的测试方法体，复验这些方法及其参数变体"
+
+
+def _failure_sites(receipt: Path, step: dict) -> tuple:
+    if not step.get("log"):
+        return ()
+    try:
+        lines = (receipt.parent / step["log"]).read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ()
+    # 取 pytest 最后一个标出的出错语句及异常类型。动态异常详情和行号都可能随重放改变。
+    return tuple(sorted({(match[1].replace("\\", "/"), match[2], statement)
+                         for statement, match in _pytest_failure_statements(lines)}))
+
+
+def _pytest_failure_statements(lines: list[str]):
+    statement = ""
+    for line in lines:
+        if line.startswith(">"):
+            statement = line[1:].strip()
+        elif statement and (match := re.fullmatch(r"([^\s].*\.py):\d+: ([A-Za-z_][\w.]*)", line)):
+            yield statement, match
+            statement = ""
+
+
+def _manual_retry(args: argparse.Namespace) -> dict:
+    plan = args._manual_plan
+    request = {"targets": sorted(plan["selected_files"]), "lanes": sorted(plan["extra_lanes"]), "keyword": args.keyword}
+    retry = {"request": request, "identity": _retry_identity(request["targets"]) if request["targets"] else None,
+             "action": "original", "reason": args.repeat_reason}
+    if args.repeat_reason or not retry["identity"]:
+        return retry
+
+    previous_attempt = None
+    issues = set()
+    for receipt, data in _affected_history():
+        if not data:  # 中止/未落盘的手选命令无法定位选集，从这里停止复用旧证据。
+            break
+        old = data.get("selection", {}).get("retry", {})
+        if old.get("identity") and any(old["identity"][k] != retry["identity"][k]
+                                       for k in ("head", "worktree", "environment")):
+            break
+        if old.get("request") != request:
+            continue
+        if old.get("action") == "diagnosis":
+            if old.get("identity") == retry["identity"]:
+                retry.update(action="diagnosis", reason=old["reason"], evidence=old["evidence"])
+            break
+        steps = data.get("steps", [])
+        step = next((s for s in steps if s["name"] == "affected"), None)
+        if (data.get("ok") or not old.get("identity") or not _step_result_measurable(step)
+                or any(s is not step and (s.get("status") != "passed" or s.get("exit_code") != 0) for s in steps)):
+            break
+        failed = sorted(set(step.get("failed_nodes") or []))
+        counts = step["counts"]
+        if (not failed or counts.get("errors") or len(failed) != counts.get("failed")
+                or not all("::" in node and node.startswith("test/tests/") for node in failed)):
+            break
+        if previous_attempt is None:
+            nodes, reason = _retry_nodes(old["identity"], retry["identity"], failed)
+            retry.update(reason=reason, evidence=receipt.relative_to(REPO).as_posix())
+            if nodes and (plan["extra_lanes"] or set(map(_normalize_target_token, nodes)) != set(request["targets"])):
+                retry.update(action="failed_methods", targets=nodes)
+        sites = _failure_sites(receipt, step)
+        if not sites:
+            break
+        issue = (tuple(failed), sites)
+        if previous_attempt and issue != previous_attempt[0]:
+            if issue in issues or old["identity"] == previous_attempt[1]:
+                break
+        issues.add(issue)
+        previous_attempt = (issue, old["identity"])
+        if len(issues) == 3:
+            evidence = receipt.relative_to(REPO).as_posix()
+            retry.update(action="diagnosis", evidence=evidence,
+                         reason="同一验证集修正后连续暴露新问题，停下受影响部分交设计者诊断。"
+                                f"从最早失败回执 {evidence} 核对受测对象、环境、夹具及断言。"
+                                "按诊断裁定修复后复验，确需原组合时用 --repeat-reason 写明恢复依据。")
+            break
+    return retry
+
+
+def _first_path_gate(args: argparse.Namespace, delta: dict, log_dir: Path) -> str | None:
+    review = delta.get("review") or {}
+    if (args.repeat_reason or args.keyword or args._manual_retry["action"] != "original"
+            or review.get("status") != "single_step" or not delta.get("delivery_sha256")):
+        return None
+    step = next(iter(review["steps"].values()))
+    first = step.get("first")
+    if not first:
+        return None
+    target = _normalize_target_token(first)
+    plan = args._manual_plan
+    targets = plan["selected_files"]
+    includes_first = any(target == t or target.startswith(t + "::") for t in targets)
+    heavy_lane = {"assembly", "failure-modes", "cases"}.intersection(plan["extra_lanes"])
+    identity = args._manual_retry["identity"]
+    if not includes_first or not identity:
+        return None
+    file = first.partition("::")[0]
+    bodies = identity["methods"].get(file, {}).get("bodies", {})
+    class_groups = {method.rpartition("::")[0] for method in bodies}
+    if len(targets) < 2 and not heavy_lane and ("::" in targets[0] or len(class_groups) < 2):
+        return None
+    for receipt, data in _affected_history(exclude=log_dir):
+        prior = (data or {}).get("budget_delta") or {}
+        if prior.get("delivery_sha256") != delta["delivery_sha256"]:
+            continue
+        previous = data.get("selection", {}).get("retry", {}).get("identity")
+        if (not previous or any(previous[k] != identity[k] for k in ("head", "worktree", "environment"))
+                or previous["files"].get(file) != identity["files"].get(file)):
+            continue
+        if any(previous["files"].get(path, "clean") != identity["files"].get(path, "clean")
+               for path in set(previous["dirty"]) | set(identity["dirty"])):
+            continue
+        checked = next((s for s in data.get("steps", []) if s["name"] == "affected"), None)
+        if not _step_result_measurable(checked) or not checked.get("timing_file"):
+            continue
+        try:
+            timing = json.loads((receipt.parent / checked["timing_file"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        for node in timing.get("nodes", []):
+            if _normalize_target_token(node.get("node")) == target:
+                if node.get("outcome") == "passed" and target not in map(_normalize_target_token, checked.get("failed_nodes") or []):
+                    return None
+                break
+        else:
+            continue
+        break  # 同交付版本该首节点较新的实际失败优先于旧的通过。
+    command = f"python test/scripts/verify.py affected {first}"
+    return (f"当前交付源缺少首路径通过回执。先执行 `{command}`，通过后重跑原组合。"
+            "确需本次完整组合时用 --repeat-reason 写明验收依据。")
+
+
 def scenario(args: argparse.Namespace) -> list[list]:
     """场景 → 通道：不同通道同时跑，同一通道里的步骤组先后跑。
 
@@ -1604,6 +1834,10 @@ def _build_selection_block(args: argparse.Namespace, log_dir: Path, steps_record
             "full_denominator": denom if denom is not None else "unknown",
             "full_denominator_source": denom_src,
             "selected_ratio": ratio if ratio is not None else "unknown",
+            "retry": args._manual_retry,
+            "requested_coverage_complete": (args._manual_retry["action"] == "original"
+                                            and all(s.get("status") == "passed" for s in steps_records)
+                                            and bool(steps_records)),
         }
     selected_count = None
     for r in steps_records:
@@ -1659,7 +1893,7 @@ def _summary_workers(args: argparse.Namespace, ordered_steps: list[dict]) -> int
 
 def _budget_delta(base: str | None) -> dict:
     try:
-        from budget_report import verification_delta
+        from budget_report import step_review_lines, verification_delta
 
         delta = verification_delta(REPO, base)
     except Exception as exc:  # 计量不可用时，验证仍按自身结果退出。
@@ -1678,6 +1912,9 @@ def _budget_delta(base: str | None) -> dict:
         print("  [复核] 本次有新增且旧内容退出为零，核新增职责的消费者与既有实现。", flush=True)
     elif delta["G"] or delta["X"]:
         print("  [复核] 核主要增退是否对应职责变化与旧路径退出。", flush=True)
+    if "review" in delta:
+        for line in step_review_lines(delta["review"]):
+            print(f"  [步骤] {line}", flush=True)
     return delta
 
 
@@ -1690,6 +1927,7 @@ def main(argv: list[str] | None = None) -> int:
     affected.add_argument("--base", dest="base", help="与 --changed 合用：取 <ref> 到 HEAD 的变更")
     affected.add_argument("-k", dest="keyword")
     affected.add_argument("--workers", type=int, default=None, help="覆盖定向或升级全量时的 pytest worker 数")
+    affected.add_argument("--repeat-reason", help="按原手选组执行的具体验收或诊断恢复依据")
     affected.add_argument("--lane", action="append", dest="lanes", choices=MANUAL_LANE_CHOICES, default=[],
                           help="手选附加离线通道（可重复：failure-modes / assembly / cli-tests / cases / compileall / validate-clis / node-check）")
     full_p = sub.add_parser("full")
@@ -1719,6 +1957,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.scenario == "affected":
+        if args.repeat_reason is not None:
+            args.repeat_reason = args.repeat_reason.strip()
+            if not args.repeat_reason or args.changed:
+                raise SystemExit("[verify] --repeat-reason 需要提供具体理由，只用于手选验证")
         if args.base and not args.changed:
             raise SystemExit("[verify] --base 只能与 --changed 合用")
         if args.changed and args.targets:
@@ -1734,9 +1976,13 @@ def main(argv: list[str] | None = None) -> int:
             args._affected_plan = plan_affected_changes(changed_paths, renames=renames)
         else:
             args._manual_plan = _manual_affected_plan(args)   # 找不到的测试先报，不建日志目录
+            args._manual_retry = _manual_retry(args)
 
     started_dt = datetime.now()
-    log_dir = REPO / "output" / "verify" / f"{started_dt:%Y%m%d-%H%M%S}-{args.scenario}"
+    stamp = f"{started_dt:%Y%m%d-%H%M%S}"
+    if args.scenario == "affected" and not args.changed:
+        stamp += f".{started_dt:%f}"
+    log_dir = REPO / "output" / "verify" / f"{stamp}-{args.scenario}"
     log_dir.mkdir(parents=True, exist_ok=True)
     print(f"[verify] {args.scenario}，日志在 {log_dir.relative_to(REPO).as_posix()}", flush=True)
 
@@ -1761,7 +2007,24 @@ def main(argv: list[str] | None = None) -> int:
     budget = {"budget_delta": _budget_delta(getattr(args, "base", None))} if args.scenario in (
         "affected", "full", "handback"
     ) else {}
-    lanes = scenario(args)
+    blocked = False
+    partial = False
+    if args.scenario == "affected" and not args.changed:
+        retry = args._manual_retry
+        first_path = _first_path_gate(args, budget["budget_delta"], log_dir)
+        if first_path:
+            retry.update(action="first_path", reason=first_path)
+        blocked = retry["action"] in ("diagnosis", "first_path")
+        partial = retry["action"] == "failed_methods"
+        if partial:
+            args._manual_plan.update(selected_files=retry["targets"], extra_lanes=[])
+            request = retry["request"]
+            print(f"[verify] 原请求 {' '.join(request['targets'])}，附加通道 {request['lanes']}。", flush=True)
+            print(f"[verify] 本次只跑 {' '.join(retry['targets'])}。{retry['reason']}。依据 {retry['evidence']}。"
+                  "原组合未完成，最终合验可用 --repeat-reason 写明理由。", flush=True)
+        elif retry["reason"]:
+            print(f"[verify] {retry['reason']}", flush=True)
+    lanes = [] if blocked else scenario(args)
     prep_info = {"ok": True, "wall_seconds": 0.0, "error": None, "log": None}
     results: list[tuple[str, bool, str]] = []
     exit_code = 0
@@ -1769,7 +2032,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         try:
             prep_started = time.monotonic()
-            prepare_shared(args if args.scenario == "affected" and getattr(args, "changed", False) else args.scenario, log_dir)
+            if not blocked:
+                prepare_shared(args if args.scenario == "affected" and getattr(args, "changed", False) else args.scenario, log_dir)
             prep_info["wall_seconds"] = round(time.monotonic() - prep_started, 2)
         except BaseException as exc:  # noqa: BLE001 —— 装配守卫用 SystemExit 中止，同样要记进汇总
             if isinstance(exc, KeyboardInterrupt):
@@ -1848,7 +2112,15 @@ def main(argv: list[str] | None = None) -> int:
         SHARED.clear()
 
     wall_total = round(time.monotonic() - started, 2)
-    exit_code = 0 if all(ok for _, ok, _ in results) else 1
+    if all(ok for _, ok, _ in results):
+        exit_code = 2 if blocked or partial else 0
+    else:
+        exit_code = 1
+
+    if args.scenario == "affected" and not args.changed and not blocked:
+        retry = args._manual_retry
+        if retry["identity"] and retry["identity"] != _retry_identity(retry["request"]["targets"]):
+            retry["identity"] = None  # 测试期间输入发生变化，本回执不能作为下一次缩小范围的依据。
 
     ordered_steps: list[dict] = []
     with _STEP_RECORDS_LOCK:

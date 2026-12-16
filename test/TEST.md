@@ -492,7 +492,7 @@ python test/scripts/run_multi_case.py finalize `
 
 | 场景 | 命令 | 选择依据 |
 |---|---|---|
-| 定向核验 | `python test/scripts/verify.py affected <测试目标…> [-k <关键词>] [--workers N] [--lane L]` | 按文件或精确 `::` 节点选例（自动去重），可按需要附带 `failure-modes`/`assembly`/`cli-tests`/`cases` 或静态通道 `compileall`/`validate-clis`/`node-check` |
+| 定向核验 | `python test/scripts/verify.py affected <测试目标…> [-k <关键词>] [--workers N] [--lane L] [--repeat-reason <依据>]` | 按文件或精确 `::` 节点选例（自动去重），可按需要附带 `failure-modes`/`assembly`/`cli-tests`/`cases` 或静态通道 `compileall`/`validate-clis`/`node-check` |
 | 按改动选例 | `python test/scripts/verify.py affected --changed [--base <ref>] [--workers N]` | 从工作树或指定基线选例。公共合同、装配与未映射路径按[影响映射](config/affected-map.yaml)升级，纯维护文档按映射免选 |
 | 日常主套件 | `python test/scripts/verify.py full [--workers N]` | 排除两条按需重链和独立空根装配。完整交回走 handback，不能拿日常结果当同覆盖全量。 |
 | 失效台账 | `python test/scripts/verify.py failure-modes` | 对当前开发源和新装模板核失效形态（§5.4） |
@@ -506,6 +506,12 @@ python test/scripts/run_multi_case.py finalize `
 同一对象已就绪的独立节点一次传给 `affected`，需要的独立通道用同次 `--lane`。手选整文件、同类和具体方法重叠时保覆盖它们的目标。显式选例、按影响升级、完整交回分别按表执行，不能缩减里程碑覆盖。按改动选例时，省略基线取当前工作树，给 `--base` 则选该提交到 HEAD。精确目标按已知独立组数收窄 worker，其余沿原上限 8。保留真实状态前后关系、类夹具、共享装配和内存错峰。
 
 **用实际回执决定复验。** 交回引用原 `summary.json`，核选择范围、执行节点、未映射项和最慢 worker，按[用时预算](tests/README.md#用时预算)查同一 worker 内长类集中与重复准备。缺映射先核独有价值，再补映射或合流，不能以登记本身证明有效。一次失败只复现真实失败节点，修复后将直接受影响的同版验证一次合跑。已通过的入口仅在受测输入、共享依赖、装配或所需断言发生变化，或确需完整验收时重跑。只有一个独立组、诊断、资源限制和中止恢复均可按实际条件单跑，交代原因。保留原始失败回执，临时探针只回答现有流程取不到的事实。实际 CLI 仍按 §1–2 授权。
+
+**手选验证的实际范围。** 装配前使用当前[步骤对照](../doc/release/维护操作.md#41-先看职责再解释差额)和已有 `summary.json`。单步首次验证缺少该交付源首节点通过依据时，同时包含该节点的大组合先返回精确入口。按返回命令核首个消费者，再运行已就绪的组合。共享变更按实际影响重选。跨步、未归属、完整里程碑与自动按改动升级均保留原有判断。
+
+同一手选组合失败后，如果其他通道已过、输入可核且只有原失败测试方法体变化或输入未变，再次提交组合只复验失败方法。改方法体时覆盖该方法的参数变体。共享输入变化或无法证明局部范围时不自动缩小。连续修正又出现新的失败位置时，先定位问题并按 `wyk-forge exec` 交诊断，独立入口照常。工具只认失败节点、异常和报错语句等机械信号，业务归因由维护者核实。
+
+回执的 `selection.retry` 给出原请求、依据及实际处置。装配前停下或仅局部通过时退出 2，查看所给原因和恢复命令。测试执行失败按原失败结果。只有实际执行的节点可交证，`requested_coverage_complete=false` 不能签原组合。需完整复验、实际环境已变或已按诊断裁定恢复时，同一手选命令加 `--repeat-reason "<具体依据>"` 保留原范围并在回执记录。该参数不授予权限。按 `--changed`、`full` 或 `handback` 办理的覆盖不受手选复验缩减。
 
 每步日志及 `summary.json` 在 `output/verify/<时刻>-<场景>/`。报告按实际选择范围记收集、通过、失败、跳过、未执行、准备和墙钟，保留失败步骤退出码。定向、full、handback 与第二装配分别记录，重叠时段按墙钟计。离线用时目标按本次有效方案，例如 2.0.9 第四需求的[约五分钟理想目标](../doc/plan/2.0.9/2026-12-11-DevOps执行架构与全量能力重构/03-全量验收与测试裁定.md)。测试因内存紧张或后台回收中止时按 [AGENTS](../AGENTS.md) 重跑并保留原件。 [预算早期差分](../doc/release/维护操作.md#41-先看职责再解释差额)不会触发另一次测试。
 

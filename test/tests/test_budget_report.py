@@ -54,12 +54,16 @@ class SyntheticHistory(unittest.TestCase):
         write(root, "skills/y.py", '"""doc"""\nx = 1\ny = 2\n')
         run(root, "add", "-A"); run(root, "commit", "-qm", "c2")
         cls.c2 = run(root, "rev-parse", "HEAD")
-        cls.clean_delta = br.verification_delta(root)
-        cls.zero_delta = br.verification_delta(root, cls.c2)
-        write(root, "skills/x.md", "  row1\nrow2\n")
-        cls.ledger = root / "ledger.yaml"
+        cls.ledger = root / br.LEDGER
+        cls.ledger.parent.mkdir(parents=True)
         cls.ledger.write_text(yaml.safe_dump({
             "release": {"id": "t", "baseline_ref": cls.base, "control_g": 3},
+            "active_review": {"source": "doc/plan/example.md", "base": cls.c1, "steps": {
+                "S02": {"paths": ["hooks/*.mjs"], "G": [1, 2], "X": [0, 2],
+                        "first": "test/tests/test_a.py::TestIssue::test_first"},
+                "S03": {"paths": ["skills/x.md"], "G": [2, 3], "X": [1, 1],
+                        "first": "test/tests/test_x.py::TestIssue::test_first"},
+            }},
             "requirement": {"status": "in_progress"},
             "categories": {"hooks_mjs": {"interim_ceiling": 4, "target": 3}},
             "total": {"interim_ceiling": 8, "target": 7},
@@ -73,6 +77,9 @@ class SyntheticHistory(unittest.TestCase):
                 {"id": "p-blank-by", "start_ref": cls.c1, "approved_g": 2,
                  "confirmations": [{"band": "125–150%", "by": "  ", "at": "2026-10-25"}]},
             ]}, allow_unicode=True), encoding="utf-8")
+        cls.clean_delta = br.verification_delta(root)
+        cls.zero_delta = br.verification_delta(root, cls.c2)
+        write(root, "skills/x.md", "  row1\nrow2\n")
         cls.r = br.build(root, cls.ledger, None, br.WORKTREE, "p", None)
 
     @classmethod
@@ -94,13 +101,32 @@ class SyntheticHistory(unittest.TestCase):
         clean = self.clean_delta
         self.assertEqual((self.c1, self.c2, 1), (clean["base"], clean["to"], clean["net"]))
         self.assertEqual((0, {}), (self.zero_delta["net"], self.zero_delta["files"]))
+        self.assertEqual("no_changes", self.zero_delta["review"]["status"])
+        self.assertEqual(clean["delivery_sha256"], self.zero_delta["delivery_sha256"])
+        self.assertEqual("single_step", clean["review"]["status"])
+        self.assertEqual(["skills/y.py"], clean["review"]["unmapped_paths"])
+        self.assertEqual({"G": 2, "X": 1, "net": 1}, clean["review"]["steps"]["S02"]["actual"])
         worktree = br.verification_delta(self.root)
         self.assertEqual((self.c2, br.WORKTREE, 0, 1, ["skills/x.md"]),
                          (worktree["base"], worktree["to"], worktree["net"], worktree["relocated"],
                           list(worktree["files"])))
+        self.assertEqual(r["review"], worktree["review"])
+        self.assertEqual(r["identity"]["delivered_files"]["sha256"], worktree["delivery_sha256"])
+        self.assertNotEqual(clean["delivery_sha256"], worktree["delivery_sha256"])
+        step = worktree["review"]["steps"]["S03"]
+        self.assertEqual({"G": [2, 3], "X": [1, 1], "net": [1, 2]}, step["estimate"])
+        self.assertEqual({"G": -1, "X": 0, "net": -1}, step["difference"])
+        self.assertEqual({"path": "skills/x.md", "G": 1, "X": 1}, step["largest_change"])
+        self.assertIn("`test/tests/test_x.py::TestIssue::test_first`", br.markdown(r))
+        across = br.verification_delta(self.root, self.c1)["review"]
+        self.assertEqual("multiple_steps", across["status"])
+        self.assertEqual({"G": 0, "X": 1, "net": -1}, across["steps"]["S02"]["actual"])
+        self.assertNotIn("difference", across["steps"]["S02"])
+        self.assertEqual(["skills/y.py"], across["unmapped_paths"])
         explicit = br.verification_delta(self.root, self.base)
         self.assertEqual((self.base, br.WORKTREE, 2, e["files"]),
                          (explicit["base"], explicit["to"], explicit["net"], explicit["files"]))
+        self.assertEqual("outside_active_review", explicit["review"]["status"])
         self.assertEqual((1, 1), (e["by_category"]["hooks_mjs"]["G"], e["by_category"]["hooks_mjs"]["X"]))
         self.assertEqual("added", e["files"]["skills/y.py"]["status"])
         self.assertEqual(1, e["total"]["files_added"])

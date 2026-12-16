@@ -547,5 +547,83 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     verify.main(argv)
 
+            from contextlib import chdir
+
+            sample = repo / "test" / "tests" / "test_selfbuilt_sample.py"
+            target = sample.relative_to(repo).as_posix()
+            node = target + "::TestStartup::test_sample"
+            sibling = target + "::TestOther::test_sibling"
+            broad = ["affected", target, "--lane", "compileall"]
+            observed = []
+            failure = "first_call()"
+
+            def write_body(statement):
+                sample.write_text(f"class TestStartup:\n    def test_sample(self):\n        {statement}\n\n"
+                                  "class TestOther:\n    def test_sibling(self):\n        pass\n", encoding="utf-8")
+
+            def run_test_or_lane(argv, cwd, env):
+                if argv[1:3] != ["-m", "pytest"]:
+                    observed.append("lane")
+                    return 0, "", None
+                selected = verify._pytest_argv_signature(argv)["targets"]
+                actual = [node] if selected == [verify._normalize_target_token(node)] else [node, sibling]
+                observed.append(actual)
+                failed = [node] if failure else []
+                Path(env["STORY_TEST_TIMING_JSON"]).write_text(json.dumps({
+                    "collected": len(actual), "failed_nodes": failed,
+                    "nodes": [{"node": n, "outcome": "failed" if n in failed else "passed"} for n in actual],
+                }), encoding="utf-8")
+                if failure:
+                    return 1, f">    {failure}\n{target}:2: NameError\n1 failed, {len(actual) - 1} passed in 1.0s", None
+                return 0, f"{len(actual)} passed in 1.0s", None
+
+            write_body(failure)
+            with chdir(repo), mock.patch.object(verify, "REPO", repo), \
+                    mock.patch.object(verify, "TESTS", repo / "test" / "tests"), \
+                    mock.patch.object(verify, "_budget_delta", return_value={}) as delta, \
+                    mock.patch.object(verify, "prepare_shared") as prepare, \
+                    mock.patch.object(verify, "_run_with_peak_memory", side_effect=run_test_or_lane):
+                def manual(argv):
+                    observed.clear()
+                    code = verify.main(argv)
+                    receipt = max((repo / "output" / "verify").glob("*-affected")) / "summary.json"
+                    return code, json.loads(receipt.read_text(encoding="utf-8"))
+
+                self.assertEqual(1, manual(broad)[0])
+                self.assertCountEqual([[node, sibling], "lane"], observed)
+                for failure in ("second_call()", "third_call()"):
+                    write_body(failure)
+                    code, receipt = manual(broad)
+                    self.assertEqual((1, [[node]]), (code, observed))
+                    self.assertEqual([target.removeprefix("test/tests/")], receipt["selection"]["retry"]["request"]["targets"])
+                    self.assertFalse(receipt["selection"]["requested_coverage_complete"])
+                prepare.reset_mock()
+                code, receipt = manual(broad)
+                self.assertEqual((2, [], "diagnosis"), (code, observed, receipt["selection"]["retry"]["action"]))
+                prepare.assert_not_called()
+
+                # Milestone records the explicit reason and executes the original coverage.
+                failure = ""
+                self.assertEqual(0, manual([*broad, "--repeat-reason", "修复后的完整合验"])[0])
+                self.assertCountEqual([[node, sibling], "lane"], observed)
+                failure = "new_call()"
+                self.assertEqual(1, manual(broad)[0])
+                (sample.parent / "conftest.py").write_text("# shared fixture changed\n", encoding="utf-8")
+                self.assertEqual(1, manual(broad)[0])
+                self.assertCountEqual([[node, sibling], "lane"], observed)
+                failure = ""
+                code, receipt = manual(broad)
+                self.assertEqual((2, [[node]], False), (code, observed, receipt["selection"]["requested_coverage_complete"]))
+                self.assertEqual("passed", receipt["steps"][0]["status"])
+
+                # A single file includes the first node plus other tests. Only executable evidence unblocks it.
+                delta.return_value = {"delivery_sha256": "first-source", "review": {"status": "single_step",
+                                      "steps": {"S04": {"first": node}}}}
+                code, receipt = manual(["affected", target])
+                self.assertEqual((2, [], "first_path"), (code, observed, receipt["selection"]["retry"]["action"]))
+                self.assertEqual(0, manual(["affected", node])[0])
+                self.assertEqual(0, manual(["affected", target])[0])
+                self.assertEqual([[node, sibling]], observed)
+
 if __name__ == "__main__":
     unittest.main()
