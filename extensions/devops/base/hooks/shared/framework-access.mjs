@@ -515,7 +515,7 @@ export function inspectScopeCandidate(projectRoot, feature, {
         }
       }
     }
-    if ((completionTarget ?? resolvedScope.completion_target) === 'request' && Array.isArray(expectedResults) && expectedResults.length) {
+    if (Array.isArray(expectedResults) && expectedResults.length) {
       const missingRes = expectedResults.filter(r => !candReqResults.includes(r));
       if (missingRes.length) {
         mismatchReasons.push(`${rel(native.root, declPath)} 缺少授权请求结果：${missingRes.join(', ')}`);

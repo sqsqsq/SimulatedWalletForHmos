@@ -212,10 +212,15 @@ function inspectParentInitialDesignRun(paths, opts = {}) {
   try {
     const native = loadNative(paths.root);
     const { findInitialDesignRun, projectInitialDesignDelivery } = native.module('scripts/utils/initial-design-delivery.ts');
+    let resolvedReq = opts.requirement || undefined;
+    if (!resolvedReq && opts.requirementFile) {
+      const { resolveRequirementInput } = native.module('scripts/utils/goal-manifest.ts');
+      resolvedReq = resolveRequirementInput({ projectRoot: native.root, requirementFile: opts.requirementFile }).text;
+    }
     const manifest = findInitialDesignRun({
       projectRoot: native.root,
       feature: paths.feature,
-      ...(opts.requirement ? { requirement: opts.requirement } : {}),
+      ...(resolvedReq ? { requirement: resolvedReq } : {}),
       ...(opts.runId ? { runId: opts.runId } : {}),
     });
     if (!manifest) return { found: false, manifest: null, projection: null, error: null };
@@ -228,6 +233,22 @@ function inspectParentInitialDesignRun(paths, opts = {}) {
   } catch (e) {
     return { found: false, manifest: null, projection: null, error: String(e?.message ?? e) };
   }
+}
+
+function formatParentRunCommands(feature, parentRun) {
+  const m = parentRun.manifest;
+  const adapter = String(m?.adapter ?? '').trim();
+  const nextCmd = adapter
+    ? `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${feature} --run-id ${m.run_id} --adapter ${quoteCliToken(adapter)} --next`
+    : null;
+  const statusCmd = `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${feature} --run-id ${m.run_id}`;
+  return {
+    run_id: m.run_id,
+    adapter: adapter || null,
+    parent_run: { feature, run_id: m.run_id, adapter: adapter || null, projection: parentRun.projection },
+    next_public_command: nextCmd,
+    status_command: statusCmd,
+  };
 }
 
 function buildUnitBrief(root, bpId, u, bpRead) {
@@ -299,8 +320,8 @@ function openableForCu(paths, cuFid, reqResults = []) {
 
 function selectActionForCu(paths, bpId, u, prog, opts = {}) {
   const cuFid = u.feature_id;
-  const activeRunIdByCu = new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
-  const readyIds = new Set((prog.ready ?? []).map(x => x.feature_id));
+  const activeRunIdByCu = opts._activeRunIdByCu ?? new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
+  const readyIds = opts._readyIds ?? new Set((prog.ready ?? []).map(x => x.feature_id));
   const comp = prog.completion_by_id?.[u.change_unit_id] ?? null;
   const activeRunId = activeRunIdByCu.get(cuFid) ?? null;
 
@@ -485,18 +506,14 @@ export function inspectCuDeliveryTarget(projectRoot, parentFeature, cuFid, opts 
     return { ok: false, blocked: true, owner: 'host', reason: `父单 ${parentFeature} 原生整单运行检查失败：${parentRun.error}` };
   }
   if (parentRun.found) {
-    const m = parentRun.manifest;
-    const adapter = String(m?.adapter ?? '').trim();
-    const nextCmd = adapter
-      ? `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${parentFeature} --run-id ${m.run_id} --adapter ${quoteCliToken(adapter)} --next`
-      : null;
+    const pr = formatParentRunCommands(parentFeature, parentRun);
     return {
       ok: true, parent_run_active: true,
-      parent_run: { feature: parentFeature, run_id: m.run_id, adapter: adapter || null, projection: parentRun.projection },
-      scope_owner: 'initial_design_run', run_id: m.run_id,
-      next_public_command: nextCmd,
-      status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${parentFeature} --run-id ${m.run_id}`,
-      reason: `父单 ${parentFeature} 已有整单原生运行（run_id=${m.run_id}），先续父单原生入口，不另开 CU 准备`,
+      parent_run: pr.parent_run,
+      scope_owner: 'initial_design_run', run_id: pr.run_id,
+      next_public_command: pr.next_public_command,
+      status_command: pr.status_command,
+      reason: `父单 ${parentFeature} 已有整单原生运行（run_id=${pr.run_id}），先续父单原生入口，不另开 CU 准备`,
     };
   }
   const stLoad = loadStateForFeature(paths);
@@ -536,22 +553,18 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
     };
   }
   if (parentRun.found) {
-    const m = parentRun.manifest;
-    const adapter = String(m?.adapter ?? '').trim();
-    const nextCmd = adapter
-      ? `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${paths.feature} --run-id ${m.run_id} --adapter ${quoteCliToken(adapter)} --next`
-      : null;
+    const pr = formatParentRunCommands(paths.feature, parentRun);
     return {
-      stage: 'S6', outcome: adapter ? 'action' : 'blocked',
-      next: adapter ? 'goal-mode-entry --next' : 'fix',
+      stage: 'S6', outcome: pr.adapter ? 'action' : 'blocked',
+      next: pr.adapter ? 'goal-mode-entry --next' : 'fix',
       scope_owner: 'initial_design_run',
-      current_run_id: m.run_id,
-      parent_run: { feature: paths.feature, run_id: m.run_id, adapter: adapter || null, projection: parentRun.projection },
-      next_public_command: nextCmd,
-      status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${paths.feature} --run-id ${m.run_id}`,
-      reason: adapter
-        ? `父单 ${paths.feature} 已有整单原生运行（run_id=${m.run_id}），先交整单原生入口继续（不另开 CU 准备）`
-        : `父单 ${paths.feature} 整单运行 ${m.run_id} 缺少 adapter 绑定`,
+      current_run_id: pr.run_id,
+      parent_run: pr.parent_run,
+      next_public_command: pr.next_public_command,
+      status_command: pr.status_command,
+      reason: pr.adapter
+        ? `父单 ${paths.feature} 已有整单原生运行（run_id=${pr.run_id}），先交整单原生入口继续（不另开 CU 准备）`
+        : `父单 ${paths.feature} 整单运行 ${pr.run_id} 缺少 adapter 绑定`,
       ...(pubState ? { publish_state: pubState } : {}),
       evidence,
     };
@@ -597,13 +610,22 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
     return Number(a.priority ?? 0) - Number(b.priority ?? 0);
   });
 
-  const cuStates = orderedUnits.map(u => selectActionForCu(paths, bpId, u, prog, opts));
+  const cuOpts = { ...opts, _activeRunIdByCu: activeRunIdByCu, _readyIds: readyIds };
+  const cuStates = [];
+  let chosenAction = null;
+  for (const u of orderedUnits) {
+    const st = selectActionForCu(paths, bpId, u, prog, cuOpts);
+    cuStates.push(st);
+    if (st.state === 'action') {
+      chosenAction = st;
+      break;
+    }
+  }
   const blockedCus = cuStates
     .filter(c => c.state === 'blocked')
     .map(c => ({ feature_id: c.unit.feature_id, owner: c.owner || 'design', reason: c.reason || '受阻' }));
 
   // Prefer active feasible action (active run first, then ready by priority); if A is blocked and independent B is ready, choose B while preserving A's gaps!
-  const chosenAction = cuStates.find(c => c.state === 'action') ?? null;
   if (chosenAction) {
     return {
       stage: 'S6', outcome: chosenAction.outcome, next: chosenAction.next,
@@ -1241,7 +1263,7 @@ function buildS6TaskCard(paths, s) {
       briefLines,
       [
         S6_DECIDE_GUIDANCE,
-        '研发主会话按实际工作与应交结果调用 `story-cli dispatch --feature <CU> --story-feature <父单> --requested-phases <实际动作> --requested-results <逐项结果>`（含适用影响判断时三参齐备）。',
+        `研发主会话按实际工作与逐项应交结果调用 \`${cli} dispatch --feature ${cuFid} --story-feature ${id} --prepare-only --requested-phases <阶段逗号列表> --requested-results <逐项结果>\`（涉及用户可见行为影响判断时一并传入 \`--impact-behavior-change\` / \`--impact-reason\` / \`--impact-basis\`）。`,
       ],
       '已有候选、冻结或运行时不再索取本组首次参数。',
       `${cli} status --feature ${id} --json`,
@@ -1251,7 +1273,7 @@ function buildS6TaskCard(paths, s) {
     return renderCard(
       `S6，${routingSentence} CU \`${cuFid}\` 候选作用域已就绪，待以真实宿主绑定创建 attended 运行。`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...(cur?.requirement_path ? [`已绑定请求原件：${cur.requirement_path}`] : []), ...cuLines],
-      [`由当前前台携真实 \`--adapter\` 与原生启动来源调用 \`${cli} dispatch --feature ${cuFid} --story-feature ${id} --adapter <当前adapter> <原生启动来源参数>\` 获取可执行 \`--prepare-run --run-mode attended\` 命令。`],
+      [`由当前前台显式传入 \`--adapter\` 与适用的原生启动锁定参数（如 \`--frontend-request-file\` 或 \`--adapter-model\` / \`--adapter-reasoning-effort\`）调用 \`${cli} dispatch --feature ${cuFid} --story-feature ${id} --prepare-only\` 获取可执行 \`--prepare-run --run-mode attended\` 命令。`],
       '已有候选不再重制短请求，不凭业务内容推断模型。',
       `${cli} status --feature ${id} --json`,
     );

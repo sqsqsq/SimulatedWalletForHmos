@@ -405,8 +405,9 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
             self.assertNotIn("node -e ", author_top)
             self.assertNotIn("--freeze-scope", author_top)
             self.assertNotIn("--prepare-scope", author_top)
-            self.assertIn("先取本阶段原生派发所指的请求、已采用输入和义务，跟完续块，再按当前身份交本阶段实物与验收。", author_top)
-            for token in ("cu-requirement.md", f"cu-obligations-{phase}.md", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", f"--action {phase}"):
+            self.assertNotIn(f"cu-obligations-{phase}.md", author_top)
+            self.assertIn("work-unit-author", author_top)
+            for token in ('schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", f"--action {phase}", "--read-obligations"):
                 self.assertIn(token, author_top, (phase, token))
         for phase in ("spec", "plan"):
             ov = yaml.safe_load((self.root / f"doc/extensions/devops/base/rules/{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))

@@ -502,21 +502,25 @@ function storyExpression(root, feature, f, judged) {
 }
 
 /** 直接按原生 `readFeature` 返回呈现当前范围持有者、实际 `phase_chain` 与 `facts.md` 归属。 */
-function scopeFrontLines(f, action) {
+function scopeFrontLines(f, action, { audience = 'author' } = {}) {
+  const isAuthor = audience === 'author';
   if (f.scope !== 'frozen') {
     return [
-      '- 当前范围持有者：未冻结（先按预览准备再 `--freeze-scope`，冻结后按原生返回定 `scope_owner` 与身份字段）',
+      `- 当前范围持有者：未冻结（${isAuthor ? '先按预览准备再由范围负责方完成原生冻结，冻结后按原生返回定 `scope_owner` 与身份字段' : '待范围负责方冻结后核对正式身份与绑定'}）`,
       '- 实际 `phase_chain`：未冻结',
-      '- `facts.md` 归属：未冻结（冻结后按原生 `facts_context` 定 `established_by` 与身份字段）',
+      ...(isAuthor ? ['- `facts.md` 归属：未冻结（冻结后按原生 `facts_context` 定 `established_by` 与身份字段）'] : []),
     ];
   }
   const ownerId = f.scope_owner === 'run'
-    ? `\`run\`（\`run_id\`: \`${f.run_id}\`，\`facts.md\` 写 \`feature\` + \`run_id\`，禁写 \`frozen_scope_fingerprint\`）`
-    : `\`feature\`（\`frozen_scope_fingerprint\`: \`${f.frozen_scope_fingerprint}\`，\`facts.md\` 写 \`feature\` + \`frozen_scope_fingerprint\`，禁写 \`run_id\`）`;
+    ? `\`run\`（\`run_id\`: \`${f.run_id}\`${isAuthor ? '，`facts.md` 写 `feature` + `run_id`，禁写 `frozen_scope_fingerprint`' : ''}）`
+    : `\`feature\`（\`frozen_scope_fingerprint\`: \`${f.frozen_scope_fingerprint}\`${isAuthor ? '，`facts.md` 写 `feature` + `frozen_scope_fingerprint`，禁写 `run_id`' : ''}）`;
   const chainText = Array.isArray(f.phase_chain)
     ? (f.phase_chain.length ? f.phase_chain.map(p => `\`${p}\``).join(' → ') : '（空链 []）') : '（未取得）';
   const reqNote = f.requested_results?.length
     ? `；冻结请求 \`requested_results\`：${f.requested_results.map(r => `\`${r}\``).join('、')}` : '';
+  if (!isAuthor) {
+    return [`- 当前范围持有者：${ownerId}`, `- 实际 \`phase_chain\`：${chainText}${reqNote}`];
+  }
   const fc = f.facts_context;
   let factsLine;
   if (!fc) {
@@ -565,15 +569,16 @@ function acceptanceBasis(root, feature, f) {
   return { accSrc, accVal, refs, sourceDesc, isArtifact, loc };
 }
 
-function featureTask(root, feature, action, supplied, knowledge) {
+function featureTask(root, feature, action, supplied, knowledge, audience = 'author') {
+  const isAuthor = audience === 'author';
   const f = readFeature(root, feature, action, supplied);
   if (f.status !== 'ok') {
     stop(`Feature ${feature}（${action} 阶段）`, f.issues.map(i => `${i.code} ${i.message}`).join('；'),
-      f.status === 'stale' ? '设计负责方重新准备该施工单位（蓝图已变）'
-        : f.status === 'missing' ? '调用方按原生身份给出存在的 Feature'
-          : f.issues.some(i => i.code === 'use_cases_invalid') ? '原生权威要求 use-cases.yaml 但投影缺失或无效：交设计负责方补齐并重新准备，不解释为“已复用”'
-            : f.issues.some(i => i.code === 'requirement_text_needed') ? '调用方用 --requirement-file 或 --requirement 给出与范围候选同一份的原始需求正文后重取'
-              : f.issues.some(i => i.code === 'requirement_stale') ? '需求来源在范围冻结后变了：范围负责方按原生修订路径处理，不换一份需求顶上'
+      f.issues.some(i => i.code === 'requirement_stale') ? '需求来源在范围冻结后变了：范围负责方按原生修订路径处理，不换一份需求顶上'
+        : f.issues.some(i => i.code === 'use_cases_invalid') ? '原生权威要求 use-cases.yaml 但投影缺失或无效：交设计负责方补齐并重新准备，不解释为“已复用”'
+          : f.issues.some(i => i.code === 'requirement_text_needed') ? '调用方用 --requirement-file 或 --requirement 给出与范围候选同一份的原始需求正文后重取'
+            : f.status === 'stale' ? '设计负责方重新准备该施工单位（蓝图已变）'
+              : f.status === 'missing' ? '调用方按原生身份给出存在的 Feature'
                 : '产出这份输入的阶段或设计负责方按原生报错修正');
   }
   const gaps = [];
@@ -614,7 +619,7 @@ function featureTask(root, feature, action, supplied, knowledge) {
     if (!facts.length) facts = ['契约里还没有知识的适用性事实（knowledge_facts）。'];
     gaps.push(...judged.problems.map(p => `${p}——维护 Feature 的作者处理。`));
   }
-  const front = [`- 阶段：${action}（${f.scope === 'frozen' ? '范围已冻结' : '未冻结预览'}）`, ...scopeFrontLines(f, action)];
+  const front = [`- 阶段：${action}（${f.scope === 'frozen' ? '范围已冻结' : '未冻结预览'}）`, ...scopeFrontLines(f, action, { audience })];
   const accInfo = f.identity.kind === 'cu' ? acceptanceBasis(root, feature, f) : null;
   if (accInfo) {
     const { accVal, loc } = accInfo;
@@ -632,13 +637,15 @@ function featureTask(root, feature, action, supplied, knowledge) {
     );
   }
   const duties = [];
-  if (f.identity.kind !== 'cu' && action === 'plan') {
+  if (isAuthor && f.identity.kind !== 'cu' && action === 'plan') {
     duties.push('这一轮的知识输入身份，原样写进契约顶层 `knowledge_context`，与 `knowledge_facts` 并列（知识换了重取本任务、按新的一份替换）：', '',
       '```json', JSON.stringify(knowledgeContext(root), null, 2), '```');
   }
   // 本单位相关知识按本阶段实际要落实的契约与验收取：产物写出了取产物，还没写出取原生选中的输入
   let stageView = f.spec;
-  duties.push('沿本次请求获准的终点工作。只到 Plan 时，把组件缺陷及验法写入方案；原生输入缺失或已变，先回负责方取得同一需求的有效输入。没有合法接续身份，保住原件并停在写入前。');
+  if (isAuthor) {
+    duties.push('沿本次请求获准的终点工作。只到 Plan 时，把组件缺陷及验法写入方案；原生输入缺失或已变，先回负责方取得同一需求的有效输入。没有合法接续身份，保住原件并停在写入前。');
+  }
   if (['spec', 'plan'].includes(action)) {
     const carried = carriedDuties(judged, action, knowledge);
     duties.push(...carried.duties);
@@ -646,9 +653,15 @@ function featureTask(root, feature, action, supplied, knowledge) {
   }
   let hasAcceptance = false;
   if (f.scope === 'not_frozen') {
-    duties.push('本阶段的原生选中输入还没有冻结绑定（上方已按蓝图与 CU 身份先送项目事实、适用规约与设计模式；写入真实接口、验收编号或契约实体前须先完成范围绑定），本任务只是预览，不作为正式写入绑定依据。');
-    const prep = stagePreparation(root, f, feature, action);
-    gaps.push(prep?.blocked ?? `执行范围未冻结：已获准开始本阶段的主模型按原生 S6 准备入口${prep ?? ''}完成投影准备与唯一一次 \`--freeze-scope\` 冻结，返回 frozen 或 reused 后重取本任务与义务卡再动笔；原生失败交回责任方。`);
+    duties.push(isAuthor
+      ? '本阶段的原生选中输入还没有冻结绑定（上方已按蓝图与 CU 身份先送项目事实、适用规约与设计模式；写入真实接口、验收编号或契约实体前须先完成范围绑定），本任务只是预览，不作为正式写入绑定依据。'
+      : '本阶段执行范围尚未冻结绑定（只读审查预览，不构成正式冻结结论）。');
+    if (isAuthor) {
+      const prep = stagePreparation(root, f, feature, action);
+      gaps.push(prep?.blocked ?? `执行范围未冻结：待范围负责方按原生准备入口${prep ?? ''}完成投影准备与唯一一次冻结后重取本任务再动笔；原生失败交回责任方。`);
+    } else {
+      gaps.push('执行范围未冻结：待范围负责方完成原生冻结后再做正式独立审查。');
+    }
   } else {
     // 契约与验收：本阶段的产物以原生 SpecLoader 读出的为准；产物还没写出时，按原生选中的输入列义务，并写明它还是输入
     const source = f.inputs.contracts;
@@ -660,11 +673,11 @@ function featureTask(root, feature, action, supplied, knowledge) {
       const origin = source?.binding?.source;
       const from = origin ? `${origin.kind}${origin.artifact ? ` ${origin.artifact}` : origin.provider_id ? ` ${origin.provider_id}` : ''}` : '本阶段产出';
       duties.push(written ? `契约来自 ${from}。`
-        : action === 'plan'
+        : (isAuthor && action === 'plan')
           ? `契约来自 ${from}（原生选中的输入）；本阶段尚未物化 \`contracts.yaml\` 时，可在 \`framework/harness\` 下跑 \`npx ts-node scripts/prepare-blueprint-design.ts --feature ${feature} --phase plan --project-root <工程根>\` 从本次绑定设计物化本阶段产物（不改冻结输入、不重冻），已有合法产物直接使用；下面的义务按选中输入列，写出后以产物为准。`
           : `契约来自 ${from}（原生选中的输入）；本阶段要交的 contracts.yaml 还没写出，下面的义务按选中的输入列，写出后以产物为准。`,
         ...(must.length ? must.map(m => `- \`${m.entityPath}\`：${m.sourceRef} ${m.text}（验证 ${m.verify || '未写'}）`) : ['契约里没有知识义务。']));
-    } else if (action === 'plan' && source?.state === 'absent') {
+    } else if (isAuthor && action === 'plan' && source?.state === 'absent') {
       duties.push('设计没有给本施工单位的机器契约投影：在本阶段的 contracts.yaml 里按承担的设计对象写出契约，'
         + '把上面承接的适用条目落成实体上的 must、本单位的角色落成 pattern_roles；原生按设计权威核对，设计已有的权威内容照它写。');
     } else {
@@ -706,7 +719,7 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
   // 激活知识先读：读不出按知识维护者的缺口报，后面核判断时不再撞同一处；本动作送哪些正文按同一次取得的判断定
   const knowledge = loadKnowledge(root);
   const task = blueprint ? blueprintTask(root, blueprint, action, knowledge)
-    : featureTask(root, feature, action, { requirement, requirementFile }, knowledge);
+    : featureTask(root, feature, action, { requirement, requirementFile }, knowledge, audience);
   const cuLocateOnly = task.cuCompact === true && ['spec', 'plan'].includes(action);
   const { rows, gaps: routing, documents } = knowledgeBlock(root, action, knowledge, task.related ?? null, task.starter === true, task.cuCompact === true, cuLocateOnly);
   task.gaps.push(...routing);
@@ -1052,7 +1065,14 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   }
   const existingSha = crypto.createHash('sha256').update(fs.readFileSync(primaryAbs)).digest('hex');
   if (existingSha === sha) return finalizeResult(primaryRel, { reused: true, versioned: false });
-  const isBound = Boolean(opts.preserveExisting || ['execution-scope.json', 'scope-candidate.json', 'facts.md', 'goal-runs'].some(k => fs.existsSync(path.join(cuDir, k))));
+  const hasNativeCandidate = Boolean(
+    fs.existsSync(path.join(cuDir, 'feature.yaml'))
+    || fs.existsSync(path.join(cuDir, 'execution-scope.json'))
+    || fs.existsSync(path.join(cuDir, 'goal-runs'))
+    || fResolved?.scope === 'frozen'
+    || fResolved?.requirement_path,
+  );
+  const isBound = Boolean(opts.preserveExisting || hasNativeCandidate);
   if (!isBound) {
     fs.writeFileSync(primaryAbs, bodyText, 'utf8');
     return finalizeResult(primaryRel, { versioned: false });
@@ -1065,15 +1085,17 @@ export function prepareCuRequirement(root, feature, opts = {}) {
 
 function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
   if (opts.cuRequirementPath) return String(opts.cuRequirementPath).replace(/\\/g, '/');
-  if (f.requirement_path) return f.requirement_path;
-  const cuDir = path.join(absRoot, ...f.feature_path.split('/'));
-  const primary = path.join(cuDir, 'cu-requirement.md');
-  return fs.existsSync(primary) ? relDisplay(absRoot, primary) : null;
+  return f.requirement_path || null;
 }
 
 function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   if (!FEATURE_ACTIONS.includes(phase)) stop(feature, `非法阶段：${phase}`, `应为 ${FEATURE_ACTIONS.join('/')}`);
-  const f = readFeature(absRoot, feature, phase);
+  const supplied = {
+    ...(opts.runId ? { goalRunId: opts.runId } : {}),
+    ...(opts.requirementFile ? { requirementFile: opts.requirementFile } : {}),
+    ...(opts.requirement ? { requirement: opts.requirement } : {}),
+  };
+  const f = readFeature(absRoot, feature, phase, supplied);
   if (f.status !== 'ok') stop(`CU ${feature}`, f.issues.map(i => `${i.code}:${i.message}`).join('；'), '检查原生 Feature/CU 状态');
   loadKnowledge(absRoot);
   const judged = featureKnowledge(absRoot, feature, f.spec?.contracts ?? null);
@@ -1090,7 +1112,7 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
 
   const topHead = [
     `# 阶段义务摘要：${feature} · ${phase}`,
-    `- 归属：${feature} | 类型：${f.identity.kind} | scope：${f.scope}${f.scope_owner ? ` (${f.scope_owner})` : ''} | 出口：${reqExit}`,
+    `- 归属：${feature} | 类型：${f.identity.kind} | scope：${f.scope}${f.scope_owner ? ` (${f.scope_owner})` : ''}${f.run_id ? ` | run_id：${f.run_id}` : ''} | 出口：${reqExit}`,
     `- 统计：适用规约 ${applied.length} 条 | 选中模式 ${selected.length} 个 | 四态 ${bpOps.length} | must ${musts.length} | AC ${acItems.length}`,
   ];
   const obligationItems = [
@@ -1104,20 +1126,24 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
     ...acLines,
   ];
   const tailNav = [
-    '## 原生输入与闭环命令',
+    '## 原生输入与交付边界',
     f.identity.kind === 'cu'
-      ? `- 必读原件：${reqRel ? `\`${reqRel}\`` : '当前原生需求原件或绑定来源'}`
+      ? `- 必读原件：${reqRel ? `\`${reqRel}\`` : '本次原生绑定需求（内联原话或当前原生来源）'}`
       : '- 必读原件：当前原生需求 / contracts.yaml',
     `- 必读指引：hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`,
-    `- 闭环：npx ts-node harness-runner.ts --phase ${phase} --feature ${feature} [--execute-verifier / --sync-closure]`,
+    '- 交付边界：本角色只按当前原生请求与义务产出本阶段实物；不重派、不自审、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流。',
   ];
-  return { f, topHead, obligationItems, tailNav };
+  return { f, reqRel, topHead, obligationItems, tailNav };
 }
 
-function renderCuObligationsReadOnly(root, feature, phase) {
-  const absRoot = path.resolve(root), { f, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase);
+function renderCuObligationsReadOnly(root, feature, phase, opts = {}) {
+  const absRoot = path.resolve(root), { f, reqRel, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase, opts);
   const lines = [...topHead, '## 核心义务', ...(obligationItems.length ? obligationItems : ['- 本阶段无额外扩展知识义务']), ...tailNav].flatMap(wrap160);
-  return { ok: true, feature, phase, kind: f.identity.kind, scope: f.scope, scope_owner: f.scope_owner ?? null, read_only: true, text: `${lines.join('\n')}\n` };
+  return {
+    ok: true, feature, phase, kind: f.identity.kind, scope: f.scope,
+    scope_owner: f.scope_owner ?? null, run_id: f.run_id ?? null, requirement_path: reqRel ?? null,
+    read_only: true, text: `${lines.join('\n')}\n`,
+  };
 }
 
 function packLinesToLimit(titleLine, lines, maxBytes = CARD_CHUNK_LIMIT) {
@@ -1190,10 +1216,17 @@ if (isKtMain) {
     } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
   }
   if (argv.includes('--read-obligations')) {
-    const action = opt('--action') || 'spec';
-    if (!root || !feature) { process.stderr.write('用法：--project-root <根> --feature <FID> --action <phase> --read-obligations [--json]\n'); process.exit(2); }
+    const action = opt('--action');
+    if (!root || !feature || !action || !FEATURE_ACTIONS.includes(action)) {
+      process.stderr.write(`用法：--project-root <根> --feature <FID> --action <${FEATURE_ACTIONS.join('|')}> --read-obligations [--run-id <id>] [--requirement-file <f> | --requirement <原文>] [--json]\n`);
+      process.exit(2);
+    }
     try {
-      const res = renderCuObligationsReadOnly(absRoot, feature, action);
+      const res = renderCuObligationsReadOnly(absRoot, feature, action, {
+        runId: opt('--run-id') || null,
+        requirementFile: opt('--requirement-file') || null,
+        requirement: opt('--requirement') || null,
+      });
       process.stdout.write(argv.includes('--json') ? `${JSON.stringify(res, null, 1)}\n` : res.text);
       process.exit(0);
     } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }

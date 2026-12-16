@@ -1,15 +1,14 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
-> **首读指引**：先取本阶段原生派发所指的请求、已采用输入和义务，跟完续块，再按当前身份交本阶段实物与验收。
-> 1. **完整开发（已有原生 run / 前台已派发 CU）**：直读本阶段原生派发指向的请求文件（`cu-requirement.md`）、已采用输入与 `<cu>/context/cu-obligations-spec.md`（含首块及全部续块），按当前 run 身份交付本阶段实物与验收；不重新准备范围或由作者额外冻结。
-> 2. **裸原生 CU / 独立 Feature 请求（无 run）**：直读本次原生绑定原件、`contracts.yaml`/验收与设计来源；需要动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations`（按输出中实际「必读原件」读取，不改 usage 计时），按需由原生 `prepare-blueprint-design.ts --phase spec` 投影。
-> 3. **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
-> Facts 1.1：`schema_version: "1.1"` 为字符串；范围持有者、互斥身份（Feature 写 `feature` + `frozen_scope_fingerprint`，run 写 `feature` + `run_id`）与 `established_by` 直接读原生归属或 `--read-obligations` 输出（仅记本阶段 delta；工时按闭合时刻自动结算）。
+> **首读指引（`work-unit-author` 统一边界）**：先取本次原生派发所指的请求、已采用输入和义务，按当前身份交付本阶段实物与验收；**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
+> - **CU 动态回读本阶段完整义务与命中知识定位**：调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations [--run-id <runId>]`（原生绑定为内联需求时补传 `--requirement-file` 或 `--requirement`；零写盘、不改工时）；缺设计投影时按需由原生 `prepare-blueprint-design.ts --phase spec` 投影。
+> - **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（零写盘、不改工时）。
+> - **Facts 1.1**：`schema_version: "1.1"` 为字符串；范围持有者、互斥身份（Feature 写 `feature` + `frozen_scope_fingerprint`，run 写 `feature` + `run_id`）与 `established_by` 直接读原生归属或 `--read-obligations` 输出（仅记本阶段 delta）。
 
 ## 你在写什么
 
 spec 是这个施工单位的需求规格：补清本单位的行为、边界与验收。知识的适用性已经在设计里——CU 在蓝图的适用性事实，
-非 CU 的维护 Feature 在它契约的 `knowledge_facts`。阶段义务卡与当前知识义务列出本单位承接的适用条目与各自的理由、落点；spec 不重判，
+非 CU 的维护 Feature 在它契约的 `knowledge_facts`。当前阶段义务（`--read-obligations` 输出与当前知识义务）列出本单位承接的适用条目与各自的理由、落点；spec 不重判，
 把它们要求的行为与验证责任写进验收。判断站不住（不适用的依据回查不到事实、落点不对）时交设计负责方修订，不在 spec 里改判。
 
 关联 Story 的已定表达（由当期短请求或 `knowledge-task` 给出原件定位与小节摘要，有才有）按定位打开原件读：适用的表达可以复用，与原生设计矛盾时按设计写并报出来，Story 的错交回 Story 作者；在已定表达上补本单位的局部细节是合法细化；共同设计或用户可见承诺要变的，交设计负责方经原生修订，不在本阶段改判。
@@ -29,7 +28,7 @@ criteria:
     knowledge_refs: ["<ext>/devops/knowledge/constraints/<规约文件>.md#RET-01"]
 ```
 
-- `knowledge_refs` 照抄阶段义务卡或适用条目判断列的条目引用（`<知识文件>#<编号>`）：同编号的规约可能来自不同文件，下游按文件与编号一起认。
+- `knowledge_refs` 照抄当前阶段义务或适用条目判断列的条目引用（`<知识文件>#<编号>`）：同编号的规约可能来自不同文件，下游按文件与编号一起认。
 - 一条 criteria 可以承接几条规约；同一规约在不同场景（正常、边界、异常恢复）各写一条 criteria。
 - 验证责任与知识声明的执行体一致：要实机证据的规约，验收写得出实机上怎么判。
 - 编号出现不等于承接：条件与结果说不清、只把规约换句话说一遍，都算没承接。
@@ -60,10 +59,9 @@ criteria:
 - **未决的保持未决**：仍开着的选择，正文只写确定的共同要求，依赖它的行为与验收写成条件，不替人选一边；「占位」「待定」「候选」「先模拟」都不是选边的授权。
 - 写完通读一遍，找错字、乱码与断句。
 
-## 跑哪条命令
+## 交付边界与回交
 
-入口与冻结顺序按页首及本 CU 短请求/义务卡。正式绑定就绪后：
-`cd framework/harness && npx ts-node harness-runner.ts --phase spec --feature <Feature id>`（需执行已签 verifier 时跑 `--execute-verifier --phase spec --feature <Feature id>`，随后 `harness-runner.ts --sync-closure --phase spec --feature <Feature id>` 收口并查同一 owner 的 `disposition`）。本单位有设计之外的新增工程事实要写时，取证与结论写法见
+本角色只产出本阶段实物与本阶段可核证据；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流处置。本单位有设计之外的新增工程事实要写时，取证与结论写法见
 [`evidence-rules.md`](../../skills/story/reference/evidence-rules.md)。
 
 ## 门禁会拦什么
@@ -71,4 +69,4 @@ criteria:
 - 本单位承接的适用条目没有验收条目承接；`knowledge_refs` 列的不是激活规约的条目，或不是本单位承接的适用条目；`knowledge_refs` 不是条目引用列表，或还写着旧的 `knowledge_rule` / `knowledge_decision_id`。
 - 设计里的知识判断本身有缺口（相关域漏判、知识输入已变、落点失效）：交设计负责方。
 - 按 `required_outputs` 交付 `spec.md` 时：没有「宿主扩展治理项」章；本单位承接适用规约或选中模式却缺对应小节；规约小节写到设计没判断过的编号；引用的验收编号在当前验收依据里没有。
-- 同 subject 的 `maison-verifier-result:v1` 首报不可被换内容覆盖（C08）；通用验收结构、章节格式与阶段阻断归 Maison 原生 `check-receipt` 与 `--sync-closure` 核验。
+- 同 subject 的 `maison-verifier-result:v1` 首报不可被换内容覆盖（C08）；通用验收结构、章节格式与阶段阻断由原生独立校验与收口门核验。

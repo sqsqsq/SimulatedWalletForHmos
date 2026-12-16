@@ -2,11 +2,9 @@
 
 > 读者：编码阶段的作者。时机：动笔前读一遍；门禁报错时回到「门禁会拦什么」。
 
-> **写前入口（三种进入方式；作者不自制卡）**：
-> 1. **经 Story 前台派发的 CU**：读 `story-cli dispatch --feature <FID> --phase coding` 本次返回的短请求路径与 `<cu>/context/cu-obligations-coding.md`（首块及全部续块），不猜固定文件名。
-> 2. **裸原生 CU（含 B7）**：直读本次原生绑定原件、`contracts.yaml`/验收与设计来源；需动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action coding --read-obligations`（按实际「必读原件」读取）。
-> 3. **普通非 CU Feature**：直读当前原生请求、`contracts.yaml` 与原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
-> 闭环跑 `harness-runner.ts --phase coding --feature <FID>`、`--execute-verifier` 与 `--sync-closure`（工时按闭合时刻自动结算）。
+> **首读指引（`work-unit-author` 统一边界）**：以本次原生派发所指请求、已采用输入、`contracts.yaml` 与已签义务为准；**本角色只产出代码实现，不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
+> - **CU 动态回读本阶段完整义务与命中知识定位**：调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action coding --read-obligations [--run-id <runId>]`（内联需求补传 `--requirement-file` 或 `--requirement`；零写盘、不改工时）。
+> - **普通非 CU Feature**：直读当前原生请求、`contracts.yaml` 与原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（零写盘、不改工时）。
 
 **契约实体上的 `must` 定本次义务**：plan 已经把每条规约要求挂到扛着它的实体上，本阶段不重新判断适用性、不改选型。要弄清义务背后的方法、语义或项目协议时，查它指回的原知识（`must.source_ref` 指的规约条目、选中的模式、相关项目事实，都在激活清单里）；真实接口以代码为准。契约与知识、代码对不上时回 plan 改，不在本阶段绕过。
 
@@ -32,13 +30,9 @@
 `review` 交 verifier）。落不了地就回 plan 改 `must`。源码里不写规约编号、规约原文或 `must.text` 的复述，
 注释只写这段代码的意图——追踪链是 `acceptance.yaml` 的 `knowledge_refs` → 契约的 `must.source_ref` → UT 用例名里的 `[AC-N]`。
 
-## 三、跑哪条命令
+## 三、交付边界与回交
 
-```
-cd framework/harness && npx ts-node harness-runner.ts --phase coding --feature <需求名>
-```
-
-阶段按原生 `--sync-closure` 闭环确认后，再交付、进下一阶段或提交代码。
+本角色只产出本阶段代码实现与可核代码证据；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流处置。
 
 ## 四、门禁会拦什么
 

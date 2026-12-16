@@ -1,10 +1,9 @@
 # plan 阶段 · 扩展要求（写之前读这一页）
 
-> **首读指引**：先取本阶段原生派发所指的请求、已采用输入和义务，跟完续块，再按当前身份交本阶段实物与验收。
-> 1. **完整开发（已有原生 run / 前台已派发 CU）**：直读本阶段原生派发指向的请求文件（`cu-requirement.md`）、已采用输入与 `<cu>/context/cu-obligations-plan.md`（含首块及全部续块），按当前 owner 的 `requested_results` / `required_outputs` 分流（合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`），不重新准备范围或由作者额外冻结。
-> 2. **裸原生 CU / 独立 Feature 请求（无 run）**：直读本次原生绑定原件、当前 CU 原生验收与契约及设计来源；需动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations`（按实际「必读原件」读取，不改 usage 计时），缺 `contracts.yaml`/`use-cases.yaml` 时按需走 `prepare-blueprint-design.ts --phase plan`。
-> 3. **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
-> Facts 1.1：`schema_version: "1.1"` 为字符串；互斥身份（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`）与 `established_by`（建基线或仅记本阶段 delta）直接读原生归属。
+> **首读指引（`work-unit-author` 统一边界）**：先取本次原生派发所指的请求、已采用输入和义务，按当前 owner 的 `requested_results` / `required_outputs` 交付本阶段实物与验收（合法仅请求 Plan 时直接使用原生已解析的 typed 验收与设计输入，不强补 `spec.md`）；**本角色不重新准备范围、不重新派发、不自办独立审查，也不代执行 verifier 或关闭阶段**。
+> - **CU 动态回读本阶段完整义务与命中知识定位**：调用只读命令 `node <ext>/devops/base/hooks/shared/knowledge-task.mjs --project-root <根> --feature <FID> --action plan --read-obligations [--run-id <runId>]`（原生绑定为内联需求时补传 `--requirement-file` 或 `--requirement`；零写盘、不改工时）；缺 `contracts.yaml`/`use-cases.yaml` 时按需走 `prepare-blueprint-design.ts --phase plan`。
+> - **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（零写盘、不改工时）。
+> - **Facts 1.1**：`schema_version: "1.1"` 为字符串；互斥身份（Feature 用 `feature` + `frozen_scope_fingerprint`，run 用 `feature` + `run_id`）与 `established_by`（建基线或仅记本阶段 delta）直接读原生归属。
 
 设计里的知识判断（CU 蓝图的适用性事实与设计对象上的角色；非 CU 维护 Feature 契约里的 `knowledge_facts`）由你落到契约实体上。
 非 CU 维护 Feature 的契约同时记这一轮的知识输入身份：把当前生效的 `knowledge_context` 原样写在契约顶层。
@@ -14,7 +13,7 @@
 
 | 来源 | 拿什么 |
 |---|---|
-| 阶段义务与当期短请求 | CU 读 `<cu>/context/cu-obligations-plan.md` 中所列的**当期短请求原件路径**与义务项（或裸原生 `--read-obligations` / 原生绑定）、关联 Story 摘要（有才有）、本单位承接规约与模式角色、完整 AC 条目，再按知识定位读命中原件；非 CU 读 `knowledge_facts` 与已送达知识正文 |
+| 阶段义务与当期短请求 | CU 读本次原生派发所指请求原件，并按需经只读 `knowledge-task.mjs --action plan --read-obligations` 读全量义务、关联 Story 绑定摘要（有才有）、本单位承接规约与模式角色、完整 AC 条目，再按知识定位读命中原件；非 CU 读 `knowledge_facts` 与已送达知识正文 |
 | 本施工单位的验收依据（原生 binding 或 resolved acceptance） | 按当前原生绑定读：仅当原生绑定为物理产物时读该绑定文件；原生派生时直接读原生 resolved acceptance / 义务摘要里的 AC 条目与绑定来源，磁盘残留旧文件不得取代当前 binding，**不虚构本地 `acceptance.yaml`** |
 | 蓝图里本单位承担的设计对象与 `story_details` | 专项设计与精确明细（配置、埋点、数据策略）——落到承担它的方法与实体上；埋点明细（`kind: event`）在 plan.md「宿主扩展（可选）」的「埋点」小节用一张逐点表落实：表头维持独立的「统计点」「责任方法」两列，每个统计点每种结果一行，责任方法写契约里的「接口 class.方法 name」，其余列按激活的上报知识写出何时算一次（含尝试去重与迟到/跨日口径）、允许上报的隐私字段白名单（脱敏展示字段须独立核准，超出白名单不得上报）、上报失败隔离（抛错/超时/重投不改业务返回与用户态）、登记负责方、验证责任与有效验收编号（可引原生 resolved acceptance，缺失或无效回蓝图/Spec 补）；这一次没有 plan.md 时，上述内容写进承担它的方法 `description` 与有效验收条目。事件编号、登记文件与一次结算由本单位按上报知识定，工程里还没有登记文件就新建；只有编号须由他方分配而拿不到时，写明受影响的统计点并交设计负责方 |
 
@@ -70,10 +69,9 @@ interfaces:
 
 - **施工深度贯通例（接续 Spec 同承诺）**：复用工程既有 `SyncClient.submit`，缺「按键查终态」接口列缺口交网关负责方；拟建 `SyncCoordinator.commit`（挂 `must`）与 `DraftStore.savePending/clear` 按状态机角色协作管理草稿；参数/开关校验失败在提交前一步可知，端云超时在查证回执一步可知，分别按契约实体与验收编号核单测和失败恢复。
 
-## 五、跑哪条命令
+## 五、交付边界与回交
 
-入口与冻结顺序按页首及本 CU 短请求/义务卡。正式绑定就绪后：
-`cd framework/harness && npx ts-node harness-runner.ts --phase plan --feature <Feature id>`（按原生 NEXT 跑 `--execute-verifier` 后，再跑 `harness-runner.ts --sync-closure --phase plan --feature <Feature id>` 收口并核 `disposition`）。写完通读 `plan.md` 与契约，找错字、乱码与两处不一致；针对 verifier 的修改分类记入 `plan/notes.md`。
+本角色只产出本阶段实物（契约、方案与本阶段可核证据）；不重新准备范围、不重新派发、不自办独立审查、不代执行 verifier 或关闭阶段，完成后交回当前原生工作流处置。写完通读 `plan.md` 与契约，找错字、乱码与两处不一致；针对 verifier 的修改分类记入 `plan/notes.md`。
 写 plan 时发现 spec 的现状结论与仓不符：先修正 spec 再继续 plan，不在 plan 里另写一套现状。
 
 ## 六、门禁会拦什么
@@ -85,4 +83,4 @@ interfaces:
 - 设计里的知识判断本身有缺口（相关域漏判、知识输入已变、落点失效）：交设计负责方。
 - 蓝图埋点明细里的统计点在逐点表里没有行；含显式「结果」列却留空、结果行没写责任方法，或它不是契约声明的方法。
 - 按 `required_outputs` 交付 `plan.md` 时：按第四节三态分流（确有义务却缺章或缺小节即阻断，未解析项保留实因与前置）；规约小节写到设计没判断过的编号；逐点表不在「埋点」小节里。
-- 同 subject 的 `maison-verifier-result:v1` 首报不可被换内容覆盖（C08）；通用用例验收结构、章节格式与阶段阻断归 Maison 原生 `check-receipt` 与 `--sync-closure` 核验。
+- 同 subject 的 `maison-verifier-result:v1` 首报不可被换内容覆盖（C08）；通用用例验收结构、章节格式与阶段阻断由原生独立校验与收口门核验。

@@ -1372,12 +1372,67 @@ nodes:
     guard: 返修后 Story->CU 组合链：蓝图准入 -> Story 复核登记(含 UX PNG) -> CU 短请求与原生图探测 ->
     entry: story-cli next/import/decide/review --prepare/--receive/--admit/project/review --reader/publish --register（命令入口）、knowledge-task.mjs --prepare-cu-request / --freeze-scope、goal-mode-entry.ts --prepare-scope、observe_target.mjs（测试域观测脚本）；另直调 multimodal-probe.ts 的 collectAuthoritativeImagePaths（原生 module 内部一步，L348-360）
     upstream: ''
-    consequence: story-cli 真实走 import/decide/蓝图质询准入/Story 登记，再生成 ≤3000 B 的 CU 短请求、冻结 typed-only 范围，observe_target 核需求绑定为 exact_bytes，篡改 story.md 后绑定转红；文档串声称的「已有 acceptance 缺 spec.md」一段实际没有
+    consequence: story-cli 真实走 import/decide/蓝图质询准入/Story 登记，再走 dispatch -> --prepare-scope -> --prepare-run -> status --next 签发完整 work-unit-author 请求（核零预写 cu-obligations、零提前 usage、零冲突角色指令、--read-obligations --run-id 读回、reviewer 零作者命令、completion_target=feature 产物对照、显式 --ux 未采用拦截与多图重入）；长链按 §4 拆出独立子方法
     legal_variant: 未记录
     status: 有效
-    timing: 慢（>30 秒：十余次 story-cli + goal-mode-entry + 两次 observe）
+    timing: 适中（共享 setUpClass 预登记工作区）
     parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 保留；删掉 collectAuthoritativeImagePaths 直调（图探测改由真实多模态消费入口观察），_sync_bp_and_cu 的 refreshBlueprintFingerprints 直调只作建场
+    note: 修订 14 S04 首条路径节点；原子流拆为 3 个可独立点选方法
+    scenario: S5-5
+  ? test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_parent_initial_design_run_blocks_cu_preparation
+  : group: G
+    clauses:
+    - A8
+    - G1
+    - G3
+    stage: S5
+    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
+    guard: S04 §4 拆分：父 feature 同需求活动 initial-design run 阻塞 CU 制备，不同需求 B 不得串用父 run A
+    entry: story-cli status/dispatch、goal-mode-entry.ts --prepare-scope/--prepare-run（均走命令入口）
+    upstream: 共享 setUpClass 预登记工作区克隆
+    consequence: 同需求活动父 run 归口返回 scope_owner=initial_design_run 且指向父 run；不同需求 B 通过 --requirement-file 传入时不得串用父 run A
+    legal_variant: 不同需求 B 应各自进入自身制备链
+    status: 有效
+    timing: 快（克隆预登记工作区）
+    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
+    note: 修订 14 S04 R6.3 拆分方法
+    scenario: S5-5
+  ? test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_balance_refresh_ux_discovery_and_post_reg_tamper
+  : group: G
+    clauses:
+    - A8
+    - D6
+    - G1
+    - G3
+    stage: S5
+    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
+    guard: S04 §4 拆分：balance-refresh UX PNG 发现、observe_target exact_bytes、登记后篡改 AR/story.md 拒收与兄弟单元自然零图
+    entry: knowledge-task.mjs --prepare-cu-request / --freeze-scope、goal-mode-entry.ts --prepare-scope、observe_target.mjs
+    upstream: 共享 setUpClass 预登记工作区克隆
+    consequence: 已采用 UX PNG 被原生扫描发现，observe_target 核绑定 exact_bytes，登记后篡改 story.md 绑定转红，兄弟单元自然零图
+    legal_variant: 未记录
+    status: 有效
+    timing: 快（克隆预登记工作区）
+    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
+    note: 修订 14 S04 §4 拆分方法
+    scenario: S5-5
+  ? test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_two_cu_independent_freeze_closure_and_empty_chain_guard
+  : group: G
+    clauses:
+    - A8
+    - G1
+    - G3
+    stage: S5
+    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
+    guard: S04 §4 拆分：双 CU 独立冻结、逐单元 plan 收口、next S6 complete 与 end_target 一致、空链缺 plan.md 拦截
+    entry: story-cli next、knowledge-task.mjs --prepare-cu-request/--freeze-scope、goal-mode-entry.ts --prepare-scope、harness-runner.ts、end_target.py
+    upstream: 共享 setUpClass 预登记工作区克隆
+    consequence: 双 CU 各自冻结并逐单元收口 plan 后，story-cli next 汇报 S6 complete 且与 end_target 一致；空链缺 plan.md 时不得提前宣布完成
+    legal_variant: 未记录
+    status: 有效
+    timing: 中等（克隆预登记工作区）
+    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
+    note: 修订 14 S04 §4 拆分方法
     scenario: S5-5
   ? test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_material_replacement_superseded_hint_and_multi_cu_stale_feedback
   : group: E

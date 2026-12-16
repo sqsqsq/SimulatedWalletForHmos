@@ -615,9 +615,8 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
   const cuIdLabel = unit?.change_unit_id ?? unit?.id ?? 'CU';
   const gaps = [];
 
-  // Map blueprint facts by exact source_ref (with anchor and bare path) so each occurrence keeps its real design fact
+  // Map blueprint facts by exact source_ref so each occurrence keeps its real design fact
   const factsByExactRef = new Map();
-  const factsByPath = new Map();
   const pushFact = (map, key, val) => {
     const txt = cleanText(val);
     if (!key || !txt) return;
@@ -630,21 +629,22 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
     if (!rawRef) continue;
     const val = fct?.value || fct?.summary || '';
     pushFact(factsByExactRef, rawRef, val);
-    const rel = toRel(rawRef);
-    if (rel && isImg(rel)) pushFact(factsByPath, rel, val);
   }
   const selectedByAddr = new Map();
   for (const entry of selected ?? []) {
     const addr = entry?.address || (entry?.ref ? blueprintRefAddress(entry.ref) : '');
     if (addr && entry?.target && typeof entry.target === 'object') selectedByAddr.set(addr, entry.target);
   }
-  const actionFromTarget = t => cleanText(t?.responsibility || t?.user_action || t?.behavior || t?.target_state || t?.delta || t?.summary || t?.description || t?.name || '');
+  const actionFromTarget = t => cleanText(t?.responsibility || t?.user_action || t?.behavior || t?.target_state || t?.delta || t?.summary || t?.description || '');
 
   // Authoritative adopted source_index files (ONLY adopted versions when Story/materials exist; never iterate historical versions!)
   const hasMatFile = Boolean(bpFeatureDir && fs.existsSync(path.join(bpFeatureDir, 'AR', 'story-src', 'materials.json')));
   let adoptedByPath = null;
   if ((hasStory || hasMatFile) && parentFeature) {
     const adoptedRes = resolveAdoptedMaterials(root, parentFeature, { designRead: bpRead });
+    if (Array.isArray(adoptedRes.adopted_gaps) && adoptedRes.adopted_gaps.length) {
+      gaps.push(...adoptedRes.adopted_gaps);
+    }
     adoptedByPath = new Map();
     for (const f of adoptedRes.adoptedFiles ?? []) {
       if (!f?.path || f.reference) continue;
@@ -658,7 +658,7 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
     }
   }
 
-  // Collect raw per-occurrence image references (preserving object ref, source ref, and real behavior)
+  // Collect raw per-occurrence image references (preserving object ref, source ref, and real behavior without cross-occurrence borrowing)
   const occurrences = [];
   const occSeen = new Set();
   const addOcc = (rawRef, objectRef, behaviorText) => {
@@ -667,7 +667,7 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
     if (!bare) return;
     const rel = toRel(bare);
     if (!rel || !isImg(rel)) return;
-    const factList = factsByExactRef.get(refStr) ?? factsByPath.get(rel) ?? [];
+    const factList = factsByExactRef.get(refStr) ?? [];
     const beh = cleanText(behaviorText) || factList.join('；');
     const key = `${rel}\0${refStr}\0${objectRef}\0${beh}`;
     if (occSeen.has(key)) return;
@@ -703,8 +703,7 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
         throw new MaterialError(`UX 原型路径无效或盘上缺失：${cleanPath}`);
       }
       const explicitBeh = typeof u === 'object' && u ? cleanText(u.behavior) : '';
-      const existingBeh = occurrences.filter(o => o.path === rel && o.behavior).map(o => o.behavior);
-      const matchedBeh = explicitBeh || (factsByPath.get(rel) ?? []).join('；') || existingBeh.join('；');
+      const matchedBeh = explicitBeh || (factsByExactRef.get(cleanPath) ?? factsByExactRef.get(rel) ?? []).join('；');
       occurrences.push({
         path: rel,
         ref: cleanPath,
@@ -724,7 +723,7 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
       continue;
     }
     const adopted = adoptedByPath ? adoptedByPath.get(occ.path) : null;
-    if (adoptedByPath && !adopted && !occ.explicit) {
+    if (adoptedByPath && !adopted) {
       gaps.push({ kind: 'unadopted_ux_image', path: occ.path, ref: occ.ref, object_ref: occ.object_ref, reason: `原型图 ${occ.path} 未列入本单已采用版本（不得以未采用库存或其他版本替代）`, return_to: 'design' });
       continue;
     }

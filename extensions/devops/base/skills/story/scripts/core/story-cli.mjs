@@ -30,9 +30,9 @@ import { cmdCheck, storyCheck } from './story-check.mjs';
 import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
-import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
+import { afterCommand, recordUsage } from './usage.mjs';
 import { loadNative, readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
-import { prepareCuRequirement, verifyRequirementImages, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
+import { prepareCuRequirement, verifyRequirementImages } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
 function runStep(cmd, args, cwd) {
@@ -461,25 +461,34 @@ async function main() {
         emit(failResult(feature, 'requirement_input_conflict', '--requirement-file 与 --requirement 互斥，不能同时传入', '保留其中一种需求来源后重跑 dispatch'), true);
         return 1;
       }
-      const storyFeatureArg = explicitStoryFeature || (!reqFileArg && !reqTextArg ? (featKind?.blueprintId || null) : null);
-      if (storyFeatureArg) {
-        const parentPaths = resolveProjectPaths(projectRoot, storyFeatureArg);
+      const inferStoryFromReqFile = (reqRel) => {
+        if (!reqRel) return null;
+        const abs = path.isAbsolute(reqRel) ? reqRel : path.resolve(projectRoot, reqRel);
+        if (path.basename(abs) !== 'story.md' || path.basename(path.dirname(abs)) !== 'AR') return null;
+        const featRoot = path.dirname(path.dirname(abs));
+        const featsBase = path.resolve(projectRoot, 'doc', 'features');
+        const relFeat = path.relative(featsBase, featRoot).replace(/\\/g, '/');
+        return relFeat && !relFeat.startsWith('..') && !path.isAbsolute(relFeat) ? relFeat : null;
+      };
+      const reqFileStoryFeature = inferStoryFromReqFile(reqFileArg);
+      const mustVerifyStoryFeature = explicitStoryFeature || reqFileStoryFeature;
+      const storyFeatureArg = mustVerifyStoryFeature || (!reqFileArg && !reqTextArg ? (featKind?.blueprintId || null) : null);
+      if (mustVerifyStoryFeature) {
+        const parentPaths = resolveProjectPaths(projectRoot, mustVerifyStoryFeature);
         const parentLoaded = loadStateForFeature(parentPaths);
-        if (explicitStoryFeature && (!parentLoaded.ok || !parentLoaded.exists || !parentLoaded.state?.story?.registered_at)) {
+        if (!parentLoaded.ok || !parentLoaded.exists || !parentLoaded.state?.story?.registered_at) {
           const reason = !parentLoaded.ok
-            ? (parentLoaded.error?.observed || `父 Story ${explicitStoryFeature} 状态不可读`)
+            ? (parentLoaded.error?.observed || `父 Story ${mustVerifyStoryFeature} 状态不可读`)
             : !parentLoaded.exists
-              ? `未找到父 Story 状态 ${explicitStoryFeature}/AR/story-src/state.json`
-              : `父 Story ${explicitStoryFeature} 尚未完成正式登记`;
-          emit(failResult(feature, 'story_not_registered', reason, `先在 ${explicitStoryFeature} 完成成文审查与 publish --register 后再 dispatch`), true);
+              ? `未找到父 Story 状态 ${mustVerifyStoryFeature}/AR/story-src/state.json`
+              : `父 Story ${mustVerifyStoryFeature} 尚未完成正式登记`;
+          emit(failResult(feature, 'story_not_registered', reason, `先在 ${mustVerifyStoryFeature} 完成成文审查与 publish --register 后再 dispatch`), true);
           return 1;
         }
-        if (explicitStoryFeature) {
-          const deliv = checkDeliverV1(projectRoot, explicitStoryFeature);
-          if (!deliv.deliverable || !deliv.registration_current) {
-            emit(failResult(feature, 'story_not_registered', `父 Story ${explicitStoryFeature} 当前登记已失鲜或不可交付：${(deliv.problems ?? []).join('；')}`, `先在 ${explicitStoryFeature} 完成复核并 publish --register 后再 dispatch`), true);
-            return 1;
-          }
+        const deliv = checkDeliverV1(projectRoot, mustVerifyStoryFeature);
+        if (!deliv.deliverable || !deliv.registration_current) {
+          emit(failResult(feature, 'story_not_registered', `父 Story ${mustVerifyStoryFeature} 当前登记已失鲜或不可交付：${(deliv.problems ?? []).join('；')}`, `先在 ${mustVerifyStoryFeature} 完成复核并 publish --register 后再 dispatch`), true);
+          return 1;
         }
       }
 
@@ -514,6 +523,7 @@ async function main() {
       const target = inspectCuDeliveryTarget(projectRoot, parentId, feature, {
         explicitPhase,
         candidateCheck,
+        ...(reqFileArg ? { requirementFile: reqFileArg } : {}),
         ...(reqTextArg ? { requirement: reqTextArg } : {}),
         noCache: true,
       });
@@ -610,6 +620,10 @@ async function main() {
           }, jsonMode);
           return 0;
         }
+        if (!boundReqPath && !reqTextArg) {
+          emit(failResult(feature, 'inline_requirement_needed', '该候选作用域绑定为内联需求（无 requirement_path），生成 --prepare-run 命令须显式补传与候选一致的 --requirement "<原文>"', '补传原 --requirement "<原文>" 后重跑 dispatch'), true);
+          return 1;
+        }
         const pinArgv = [];
         for (const flag of LAUNCH_PIN_FLAGS) {
           const val = values.get(flag);
@@ -623,7 +637,7 @@ async function main() {
           '--feature', feature,
           '--adapter', adapterArg,
           ...pinArgv,
-          ...(boundReqPath ? ['--requirement-file', boundReqPath] : (reqTextArg ? ['--requirement', reqTextArg] : [])),
+          ...(boundReqPath ? ['--requirement-file', boundReqPath] : ['--requirement', reqTextArg]),
         ];
         const nextPublicCmd = runArgv.map((tok, idx) => (idx < 6 || tok.startsWith('--') ? tok : quoteToken(tok))).join(' ');
         emit({
@@ -662,8 +676,27 @@ async function main() {
       let cuReq = null;
       let reqBasisFile = null;
       let uxGaps = [];
+      const checkExplicitUxAdoption = (uxList) => {
+        if (!uxList.length) return [];
+        const adoptParent = mustVerifyStoryFeature || (parentId && fs.existsSync(path.join(projectRoot, 'doc', 'features', parentId, 'AR', 'story-src', 'materials.json')) ? parentId : null);
+        if (!adoptParent) return [];
+        const bpRead = readBlueprint(projectRoot, parentId || adoptParent, 'delivery');
+        const adoptedRes = resolveAdoptedMaterials(projectRoot, adoptParent, { designRead: bpRead });
+        const outGaps = [...(adoptedRes.adopted_gaps ?? [])];
+        const adoptedSet = new Set([
+          ...(adoptedRes.adoptedFiles ?? []).filter(f => f?.path && !f.reference).map(f => path.relative(path.resolve(projectRoot), path.resolve(projectRoot, f.path)).split(path.sep).join('/')),
+          ...(adoptedRes.adoptedPrototypes ?? []).filter(u => u?.path).map(u => path.relative(path.resolve(projectRoot), path.resolve(projectRoot, u.path)).split(path.sep).join('/')),
+        ]);
+        for (const rawUx of uxList) {
+          const relUx = path.relative(path.resolve(projectRoot), path.resolve(projectRoot, rawUx)).split(path.sep).join('/');
+          if (!adoptedSet.has(relUx)) {
+            outGaps.push({ kind: 'unadopted_ux_image', path: relUx, reason: `显式 --ux 原型图 ${relUx} 未列入 ${adoptParent} 的已采用版本（不能绕过采用核验）`, return_to: 'design' });
+          }
+        }
+        return outGaps;
+      };
       if (reqFileArg) {
-        // Explicit requirement file provided -> verify it directly via native image discovery (never hide sibling images!)
+        // Explicit requirement file provided -> verify it directly via native image discovery + adoption check (never exempt --ux!)
         const absReq = path.isAbsolute(reqFileArg) ? reqFileArg : path.resolve(projectRoot, reqFileArg);
         if (!fs.existsSync(absReq)) {
           emit(failResult(feature, 'requirement_file_missing', `指定的需求原件不存在：${reqFileArg}`, '传入真实存在的 --requirement-file'), true);
@@ -672,12 +705,12 @@ async function main() {
         reqBasisFile = path.relative(path.resolve(projectRoot), absReq).split(path.sep).join('/');
         const uxExpected = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
         const imgCheck = verifyRequirementImages(projectRoot, feature, { requirementFile: reqBasisFile, expectedImages: uxExpected });
-        uxGaps = imgCheck.gaps;
+        uxGaps = [...checkExplicitUxAdoption(uxExpected), ...imgCheck.gaps];
         cuReq = { ok: true, feature, path: reqBasisFile, ux_images: uxExpected, ux_discovered_images: imgCheck.discovered, ux_gaps: uxGaps, explicit_requirement_file: true };
       } else if (reqTextArg) {
         const uxExpected = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
         const imgCheck = verifyRequirementImages(projectRoot, feature, { requirement: reqTextArg, expectedImages: uxExpected });
-        uxGaps = imgCheck.gaps;
+        uxGaps = [...checkExplicitUxAdoption(uxExpected), ...imgCheck.gaps];
         cuReq = { ok: true, feature, path: null, ux_images: uxExpected, ux_discovered_images: imgCheck.discovered, ux_gaps: uxGaps, inline_requirement: true };
       } else {
         cuReq = prepareCuRequirement(projectRoot, feature, {
@@ -705,11 +738,6 @@ async function main() {
         return 1;
       }
 
-      const card = writeCuObligationCard(projectRoot, feature, phase, {
-        out: values.get('--out') || null,
-        cuRequirementPath: reqBasisFile,
-      });
-
       const prepArgv = [
         'npx', 'ts-node', '--transpile-only', '--project', 'framework/harness/tsconfig.json',
         'framework/harness/scripts/goal-mode-entry.ts',
@@ -728,18 +756,14 @@ async function main() {
       ];
       const nextPublicCmd = prepArgv.map((tok, idx) => (idx < 6 || tok.startsWith('--') || tok === reqPhasesArg.join(',') ? tok : quoteToken(tok))).join(' ');
 
-      let uRes = null;
-      if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
         ok: true, feature, phase, kind: 'cu',
-        scope: card.scope, scope_owner: card.scope_owner ?? null, run_id: null,
+        scope: 'not_frozen', scope_owner: null, run_id: null,
         prepared: true, prepare_only: prepareOnly, already_satisfied: false,
         routing: routingSentence,
         cu_requirement: cuReq,
-        files: card.files, partCount: card.partCount,
         next_public_argv: prepArgv,
         next_public_command: nextPublicCmd,
-        ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
       return 0;
     }
