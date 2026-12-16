@@ -597,121 +597,162 @@ export function basisDriftProblems(ctx) {
   return out;
 }
 
-/** Authoritative CU UX image discovery: per-source & version subset with real design actions, zero unused/caption guesses. */
-export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx) {
+/** Authoritative CU UX image discovery: per-adopted-source & version occurrences returning `{ images, gaps }`, never guessing aliases/versions or fabricating UI behavior. */
+export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx, { bpRead = null, parentFeature = null, hasStory = false } = {}) {
   const { blueprintRefAddress } = n.module('scripts/utils/change-unit-model.ts');
   const { currentScopeItems, requirementTraceability } = n.module('scripts/utils/blueprint-requirement-traceability.ts');
   const addressed = new Set((unit?.design_refs ?? []).map(r => blueprintRefAddress(r)));
-  const tracedIds = new Set(requirementTraceability(bp).filter(t => (t.blueprint_refs ?? []).some(ref => addressed.has(ref))).map(t => t.item_id));
-  const cuRaw = new Set();
-  const behaviorsByRel = new Map();
+  const traceRows = requirementTraceability(bp).filter(t => (t.blueprint_refs ?? []).some(ref => addressed.has(ref)));
+  const tracedRefsByItem = new Map(traceRows.map(t => [t.item_id, t.blueprint_refs ?? []]));
   const isImg = p => /\.(png|jpe?g|webp|gif)$/i.test(p);
   const normRef = ref => String(ref ?? '').split('#')[0].replace(/\\/g, '/').trim();
+  const cleanText = v => String(v ?? '').replace(/\s+/g, ' ').trim();
   const toRel = ref => {
     const bare = normRef(ref);
     if (!bare || path.isAbsolute(bare)) return '';
     return relDisplay(root, path.resolve(root, bare));
   };
-  const addRefBehavior = (ref, text) => {
-    const rel = toRel(ref);
-    const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
-    if (!rel || !isImg(rel) || !clean) return;
-    if (!behaviorsByRel.has(rel)) behaviorsByRel.set(rel, []);
-    const list = behaviorsByRel.get(rel);
-    if (!list.includes(clean)) list.push(clean);
+  const cuIdLabel = unit?.change_unit_id ?? unit?.id ?? 'CU';
+  const gaps = [];
+
+  // Map blueprint facts by exact source_ref (with anchor and bare path) so each occurrence keeps its real design fact
+  const factsByExactRef = new Map();
+  const factsByPath = new Map();
+  const pushFact = (map, key, val) => {
+    const txt = cleanText(val);
+    if (!key || !txt) return;
+    const list = map.get(key) ?? [];
+    if (!list.includes(txt)) list.push(txt);
+    map.set(key, list);
   };
-  const addRef = (ref, behavior = '') => {
-    const bare = normRef(ref);
-    if (!bare) return;
-    cuRaw.add(String(ref).trim());
-    cuRaw.add(bare);
-    addRefBehavior(bare, behavior);
-  };
-  for (const item of currentScopeItems(bp)) {
-    if (tracedIds.has(item.item_id) && item.source_ref) {
-      addRef(item.source_ref, item.summary || item.description || item.title || '');
+  for (const fct of bp?.discovery?.facts ?? []) {
+    const rawRef = cleanText(fct?.provenance?.source_ref);
+    if (!rawRef) continue;
+    const val = fct?.value || fct?.summary || '';
+    pushFact(factsByExactRef, rawRef, val);
+    const rel = toRel(rawRef);
+    if (rel && isImg(rel)) pushFact(factsByPath, rel, val);
+  }
+  const selectedByAddr = new Map();
+  for (const entry of selected ?? []) {
+    const addr = entry?.address || (entry?.ref ? blueprintRefAddress(entry.ref) : '');
+    if (addr && entry?.target && typeof entry.target === 'object') selectedByAddr.set(addr, entry.target);
+  }
+  const actionFromTarget = t => cleanText(t?.responsibility || t?.user_action || t?.behavior || t?.target_state || t?.delta || t?.summary || t?.description || t?.name || '');
+
+  // Authoritative adopted source_index files (ONLY adopted versions when Story/materials exist; never iterate historical versions!)
+  const hasMatFile = Boolean(bpFeatureDir && fs.existsSync(path.join(bpFeatureDir, 'AR', 'story-src', 'materials.json')));
+  let adoptedByPath = null;
+  if ((hasStory || hasMatFile) && parentFeature) {
+    const adoptedRes = resolveAdoptedMaterials(root, parentFeature, { designRead: bpRead });
+    adoptedByPath = new Map();
+    for (const f of adoptedRes.adoptedFiles ?? []) {
+      if (!f?.path || f.reference) continue;
+      const pRel = relDisplay(root, path.isAbsolute(f.path) ? f.path : path.resolve(root, f.path));
+      if (!adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { source_id: f.source_id || null, version: f.version ?? null, role: f.role || null, path: pRel });
+    }
+    for (const u of adoptedRes.adoptedPrototypes ?? []) {
+      if (!u?.path) continue;
+      const pRel = relDisplay(root, path.isAbsolute(u.path) ? u.path : path.resolve(root, u.path));
+      if (!adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { source_id: u.owner || null, version: u.version ?? null, role: 'asset', path: pRel });
     }
   }
-  addRef(unit?.provenance?.source_ref, unit?.purpose || unit?.summary || '');
-  addRef(unit?.source_ref, unit?.purpose || '');
+
+  // Collect raw per-occurrence image references (preserving object ref, source ref, and real behavior)
+  const occurrences = [];
+  const occSeen = new Set();
+  const addOcc = (rawRef, objectRef, behaviorText) => {
+    const refStr = cleanText(rawRef);
+    const bare = normRef(refStr);
+    if (!bare) return;
+    const rel = toRel(bare);
+    if (!rel || !isImg(rel)) return;
+    const factList = factsByExactRef.get(refStr) ?? factsByPath.get(rel) ?? [];
+    const beh = cleanText(behaviorText) || factList.join('；');
+    const key = `${rel}\0${refStr}\0${objectRef}\0${beh}`;
+    if (occSeen.has(key)) return;
+    occSeen.add(key);
+    occurrences.push({ path: rel, ref: refStr, object_ref: objectRef, behavior: beh, explicit: false });
+  };
+
+  for (const item of currentScopeItems(bp)) {
+    if (!tracedRefsByItem.has(item.item_id) || !item.source_ref) continue;
+    const tracedTargets = (tracedRefsByItem.get(item.item_id) ?? []).map(a => selectedByAddr.get(a)).filter(Boolean);
+    const tracedBeh = tracedTargets.map(actionFromTarget).filter(Boolean).join('；');
+    addOcc(item.source_ref, `scope_item:${item.item_id}`, cleanText(item.summary || item.description || item.title) || tracedBeh);
+  }
+  addOcc(unit?.provenance?.source_ref, `cu:${cuIdLabel}`, unit?.purpose || unit?.summary || '');
+  addOcc(unit?.source_ref, `cu:${cuIdLabel}`, unit?.purpose || '');
   for (const entry of selected ?? []) {
     const t = entry?.target;
     if (!t || typeof t !== 'object') continue;
-    const actionText = t.responsibility || t.user_action || t.behavior || t.summary || t.description || t.name || '';
-    addRef(t?.provenance?.source_ref, actionText);
-    addRef(t?.source_ref, actionText);
-  }
-  for (const fct of bp?.discovery?.facts ?? []) {
-    const fRef = fct?.provenance?.source_ref;
-    if (!fRef) continue;
-    const rel = toRel(fRef);
-    if (rel && isImg(rel)) addRefBehavior(rel, fct?.value || fct?.summary || '');
+    const act = actionFromTarget(t);
+    const objRef = entry?.address || (entry?.ref ? blueprintRefAddress(entry.ref) : '') || t.node_id || t.id || cuIdLabel;
+    addOcc(t?.provenance?.source_ref, objRef, act);
+    addOcc(t?.source_ref, objRef, act);
   }
 
-  const cuFilePaths = new Set();
-  for (const raw of [...cuRaw]) {
-    const rel = toRel(raw);
-    if (rel) cuFilePaths.add(rel);
-  }
-
-  const mat = readJsonOrNull(path.join(bpFeatureDir, 'AR', 'story-src', 'materials.json'));
-  const rawList = [], matKnown = new Set();
-  const cuIdLabel = unit?.change_unit_id ?? unit?.id ?? 'CU';
-  const pushCandidate = (pathStr, ownerLabel, explicitBehavior = '') => {
-    const rel = relDisplay(root, path.isAbsolute(pathStr) ? pathStr : path.resolve(root, pathStr));
-    const list = [];
-    if (explicitBehavior && String(explicitBehavior).trim()) list.push(String(explicitBehavior).replace(/\s+/g, ' ').trim());
-    for (const b of behaviorsByRel.get(rel) ?? []) if (!list.includes(b)) list.push(b);
-    rawList.push({
-      path: pathStr,
-      owner: ownerLabel || cuIdLabel,
-      behavior: list.join('；') || '已引用原型但当前单元缺少界面动作依据，待回设计补齐',
-    });
-  };
-  if (mat?.items) {
-    for (const it of mat.items) {
-      if (it?.kind === 'answer') continue;
-      const versions = [...(it?.history ?? []), it];
-      for (const v of versions) {
-        const verTag = v?.version ?? it?.version;
-        const ownerTag = it?.id ? `${it.id}${verTag !== undefined ? `@v${verTag}` : ''}` : cuIdLabel;
-        const itSrc = String(v?.source?.path ?? '').replace(/\\/g, '/');
-        const itSrcRel = itSrc ? relDisplay(root, path.resolve(bpFeatureDir, ...itSrc.split('/'))) : '';
-        const itRootRel = itSrc ? relDisplay(root, path.resolve(root, ...itSrc.split('/'))) : '';
-        const single = (v?.assets ?? []).length === 1 && (v?.kind === 'UX' || it?.kind === 'UX' || isImg(itSrc));
-        const itemHit = Boolean(single && ((it?.id && cuRaw.has(String(it.id))) || (itSrc && cuRaw.has(itSrc)) || (itSrcRel && cuFilePaths.has(itSrcRel)) || (itRootRel && cuFilePaths.has(itRootRel))));
-        for (const a of v?.assets ?? []) {
-          const ap = String(a?.path ?? '').replace(/\\/g, '/');
-          if (!isImg(ap)) continue;
-          const assetRel = relDisplay(root, path.resolve(bpFeatureDir, ...ap.split('/')));
-          matKnown.add(assetRel);
-          if (itemHit || cuRaw.has(ap) || cuRaw.has(assetRel) || cuFilePaths.has(assetRel)) {
-            pushCandidate(assetRel, ownerTag);
-          }
-        }
-      }
-    }
-  }
-  for (const rel of cuFilePaths) {
-    if (isImg(rel) && !matKnown.has(rel)) pushCandidate(rel, cuIdLabel);
-  }
   if (Array.isArray(explicitUx)) {
     for (const u of explicitUx) {
-      if (typeof u === 'string') pushCandidate(u, cuIdLabel, 'CU 显式原型');
-      else if (u?.path) pushCandidate(u.path, u.owner || cuIdLabel, u.behavior || 'CU 显式原型');
+      const rawPath = typeof u === 'string' ? u : u?.path;
+      const cleanPath = cleanText(rawPath).replace(/\\/g, '/');
+      if (!cleanPath) continue;
+      const abs = path.isAbsolute(cleanPath) ? cleanPath : path.resolve(root, cleanPath);
+      const rel = relDisplay(root, abs);
+      if (rel.startsWith('..') || !fs.existsSync(abs) || !isImg(rel)) {
+        throw new MaterialError(`UX 原型路径无效或盘上缺失：${cleanPath}`);
+      }
+      const explicitBeh = typeof u === 'object' && u ? cleanText(u.behavior) : '';
+      const existingBeh = occurrences.filter(o => o.path === rel && o.behavior).map(o => o.behavior);
+      const matchedBeh = explicitBeh || (factsByPath.get(rel) ?? []).join('；') || existingBeh.join('；');
+      occurrences.push({
+        path: rel,
+        ref: cleanPath,
+        object_ref: (typeof u === 'object' && u?.owner) || `explicit:--ux`,
+        behavior: matchedBeh,
+        explicit: true,
+      });
     }
   }
-  const seen = new Set(), resolved = [];
-  for (const item of rawList) {
-    const norm = String(item?.path ?? '').replace(/\\/g, '/');
-    if (!norm || seen.has(norm)) continue;
-    const abs = path.isAbsolute(norm) ? norm : path.resolve(root, norm), rel = relDisplay(root, abs);
-    if (seen.has(rel)) continue;
-    if (rel.startsWith('..') || !fs.existsSync(abs) || !isImg(rel)) throw new MaterialError(`UX 原型路径无效或盘上缺失：${norm}`);
-    seen.add(norm); seen.add(rel);
-    resolved.push({ path: rel, owner: item.owner || cuIdLabel, behavior: item.behavior });
+
+  // Validate each occurrence against disk + adopted version + non-empty real UI behavior; group by physical file preserving all behaviors
+  const byFile = new Map();
+  for (const occ of occurrences) {
+    const abs = path.resolve(root, occ.path);
+    if (occ.path.startsWith('..') || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      gaps.push({ kind: 'missing_ux_file', path: occ.path, ref: occ.ref, object_ref: occ.object_ref, reason: `引用的原型图盘上缺失或路径非法：${occ.path}`, return_to: 'story' });
+      continue;
+    }
+    const adopted = adoptedByPath ? adoptedByPath.get(occ.path) : null;
+    if (adoptedByPath && !adopted && !occ.explicit) {
+      gaps.push({ kind: 'unadopted_ux_image', path: occ.path, ref: occ.ref, object_ref: occ.object_ref, reason: `原型图 ${occ.path} 未列入本单已采用版本（不得以未采用库存或其他版本替代）`, return_to: 'design' });
+      continue;
+    }
+    if (!occ.behavior) {
+      gaps.push({ kind: 'missing_ux_behavior', path: occ.path, ref: occ.ref, object_ref: occ.object_ref, reason: `原型图 ${occ.path}（${occ.object_ref}）缺少真实界面动作依据`, return_to: 'design' });
+      continue;
+    }
+    const ownerLabel = adopted?.source_id
+      ? `${adopted.source_id}${adopted.version !== null && adopted.version !== undefined ? `@v${adopted.version}` : ''}`
+      : (occ.explicit && occ.object_ref !== 'explicit:--ux' ? occ.object_ref : cuIdLabel);
+    const versionVal = adopted?.version ?? null;
+    let entry = byFile.get(occ.path);
+    if (!entry) {
+      entry = { path: occ.path, owner: ownerLabel, version: versionVal, behaviors: [], occurrences: [] };
+      byFile.set(occ.path, entry);
+    }
+    if (!entry.behaviors.includes(occ.behavior)) entry.behaviors.push(occ.behavior);
+    entry.occurrences.push({ owner: ownerLabel, version: versionVal, ref: occ.ref, object_ref: occ.object_ref, behavior: occ.behavior });
   }
-  return resolved;
+
+  const images = [...byFile.values()].map(e => ({
+    path: e.path,
+    owner: e.owner,
+    ...(e.version !== null ? { version: e.version } : {}),
+    behavior: e.behaviors.join('；'),
+    occurrences: e.occurrences,
+  }));
+  return { images, gaps };
 }
 
 const relFromStory = rel => path.posix.relative('AR', String(rel ?? '').split(path.sep).join('/'));

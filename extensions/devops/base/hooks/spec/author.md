@@ -1,8 +1,8 @@
 # spec 阶段 · 扩展要求（写之前读这一页）
 
-> **写前入口（三种进入方式；作者不自制卡）**：
-> 1. **经 Story 前台派发的 CU**：由 `story-cli dispatch --feature <FID> --phase spec [--story-feature <AR>]` 单点制备，按本次返回的短请求路径（`cu-requirement.md`，≤3000 B）与 `<cu>/context/cu-obligations-spec.md`（每块 ≤4096 B，含首块及全部续块）直接读取。未冻结时先按返回的 `next_public_command` 走原生 `framework/harness/scripts/goal-mode-entry.ts --prepare-scope`，写前跑 `fidelity-intent-init.ts --feature <FID> --requirement-file <本次返回的短请求路径>`，按需跑 `prepare-blueprint-design.ts --phase spec`，重读正式绑定再写。
-> 2. **裸原生 CU（含合法无 Story 的 B7）**：直读本次原生绑定原件、`contracts.yaml`/验收与设计来源；需要动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations`（按输出中实际「必读原件」读取，不改 usage 计时）。
+> **首读指引**：先取本阶段原生派发所指的请求、已采用输入和义务，跟完续块，再按当前身份交本阶段实物与验收。
+> 1. **完整开发（已有原生 run / 前台已派发 CU）**：直读本阶段原生派发指向的请求文件（`cu-requirement.md`）、已采用输入与 `<cu>/context/cu-obligations-spec.md`（含首块及全部续块），按当前 run 身份交付本阶段实物与验收；不重新准备范围或由作者额外冻结。
+> 2. **裸原生 CU / 独立 Feature 请求（无 run）**：直读本次原生绑定原件、`contracts.yaml`/验收与设计来源；需要动态汇集时调只读 `knowledge-task.mjs --project-root <根> --feature <FID> --action spec --read-obligations`（按输出中实际「必读原件」读取，不改 usage 计时），按需由原生 `prepare-blueprint-design.ts --phase spec` 投影。
 > 3. **普通非 CU Feature**：直读当前原生请求、验收与契约，以及原生装配的 `knowledge_context`/`knowledge_facts` 正文与义务（不改 usage 计时）。
 > Facts 1.1：`schema_version: "1.1"` 为字符串；范围持有者、互斥身份（Feature 写 `feature` + `frozen_scope_fingerprint`，run 写 `feature` + `run_id`）与 `established_by` 直接读原生归属或 `--read-obligations` 输出（仅记本阶段 delta；工时按闭合时刻自动结算）。
 

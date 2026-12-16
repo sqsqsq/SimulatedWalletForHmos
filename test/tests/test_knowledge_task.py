@@ -398,12 +398,15 @@ class BeforeTheScopeIsFrozen(UsageStarts, StagePreparation, FreshProject):
                          "未冻结预览不得向 CU 目录写入任何文件")
         self.assertEqual(before_usage, usage_file.read_bytes() if usage_file.is_file() else None,
                          "未冻结预览不得启动或写入 usage.json")
-        # 核 S05 退场后主作者入口 spec & plan author.md 指向 cu-requirement.md / cu-obligations-<phase>.md 与 Facts 1.1 约束
+        # 核 S04 退场后主作者入口 spec & plan author.md 首读指向原生派发请求/已采用输入/续块与 Facts 1.1 约束，不要求完整开发作者重新准备或额外冻结
         self.assertFalse((self.root / "doc/extensions/devops/base/skills/story-knowledge/SKILL.md").exists())
         for phase in ("spec", "plan"):
             author_top = (self.root / f"doc/extensions/devops/base/hooks/{phase}/author.md").read_text(encoding="utf-8").split("## ", 1)[0]
             self.assertNotIn("node -e ", author_top)
-            for token in ("cu-requirement.md", f"cu-obligations-{phase}.md", "--freeze-scope", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", f"--action {phase}"):
+            self.assertNotIn("--freeze-scope", author_top)
+            self.assertNotIn("--prepare-scope", author_top)
+            self.assertIn("先取本阶段原生派发所指的请求、已采用输入和义务，跟完续块，再按当前身份交本阶段实物与验收。", author_top)
+            for token in ("cu-requirement.md", f"cu-obligations-{phase}.md", 'schema_version: "1.1"', "established_by", "frozen_scope_fingerprint", "run_id", f"--action {phase}"):
                 self.assertIn(token, author_top, (phase, token))
         for phase in ("spec", "plan"):
             ov = yaml.safe_load((self.root / f"doc/extensions/devops/base/rules/{phase}-rules.overlay.yaml").read_text(encoding="utf-8"))

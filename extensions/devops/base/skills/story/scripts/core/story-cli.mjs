@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
   atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
-  frozenActionCommand, loadStateForFeature, nextPendingPhaseForCu, readStatus, readText,
+  inspectCuDeliveryTarget, loadStateForFeature, readStatus, readText,
   resolveProjectPaths, sha256Hex,
 } from './next-driver.mjs';
 import {
@@ -31,8 +31,8 @@ import {
   updateClose, UpdateError, updateFeedback, updateInputs, updatePrepare, updateRestore, updateStatus,
 } from './update.mjs';
 import { afterCommand, recordUsage, STEPS as USAGE_STEPS } from './usage.mjs';
-import { inspectScopeCandidate, loadNative, readBlueprint, readFeature, verifyReusedScope } from '../../../../hooks/shared/framework-access.mjs';
-import { prepareCuRequirement, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
+import { loadNative, readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
+import { prepareCuRequirement, verifyRequirementImages, writeCuObligationCard } from '../../../../hooks/shared/knowledge-task.mjs';
 
 const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
 function runStep(cmd, args, cwd) {
@@ -83,20 +83,39 @@ const HELP_BY_CMD = {
   ].join('\n'),
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--reply <r>] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
-  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>] [--completion-target feature|request] [--requested-phases <p1,p2>] [--requested-results <r1,r2>] [--prepare-only] [--project-root <根>] [--json]\n由前台按当期身份制备当前 CU 短请求、阶段义务卡与可直接运行的下一跳公开调用；/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。',
+  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>|--requirement <text>] [--completion-target feature|request] [--requested-phases <p1,p2>] [--requested-results <r> (可重复)] [--impact-behavior-change true|false --impact-reason <text> --impact-basis <p> (可重复)] [--adapter <id> ...] [--prepare-only] [--project-root <根>] [--json]\n/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。',
+};
+
+const REPEATABLE_ARGS = new Set(['--requested-results', '--impact-basis']);
+const LAUNCH_PIN_FLAGS = [
+  '--frontend-request-file', '--frontend-session-id', '--frontend-request-id',
+  '--adapter-model', '--adapter-provider', '--adapter-reasoning', '--adapter-model-config',
+  '--session-ref',
+];
+const quoteToken = (v) => {
+  const s = String(v ?? '');
+  return /^[A-Za-z0-9_./:@+-]+$/.test(s) ? s : JSON.stringify(s);
 };
 
 function parseArgs(argv) {
-  const positionals = [], flags = new Set(), values = new Map();
+  const positionals = [], flags = new Set(), values = new Map(), multiValues = new Map();
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a.startsWith('--')) {
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--')) { values.set(a, next); i += 1; } else flags.add(a);
+      if (next !== undefined && !next.startsWith('--')) {
+        values.set(a, next);
+        if (REPEATABLE_ARGS.has(a)) {
+          const arr = multiValues.get(a) ?? [];
+          arr.push(next);
+          multiValues.set(a, arr);
+        }
+        i += 1;
+      } else flags.add(a);
     } else if (a === '-h') flags.add('--help');
     else positionals.push(a);
   }
-  return { cmd: positionals[0] || null, flags, values };
+  return { cmd: positionals[0] || null, flags, values, multiValues };
 }
 const emit = (payload, jsonMode, text = null) => process.stdout.write(jsonMode || !text ? `${JSON.stringify(payload)}\n` : text);
 const readJsonArg = (raw, root) => {
@@ -154,7 +173,7 @@ async function runWithView(featureRoot, fn) {
 }
 
 async function main() {
-  const { cmd, flags, values } = parseArgs(process.argv.slice(2));
+  const { cmd, flags, values, multiValues } = parseArgs(process.argv.slice(2));
   const jsonMode = flags.has('--json'), projectRoot = path.resolve(values.get('--project-root') || '.'), feature = values.get('--feature') || '';
   if (!cmd || (flags.has('--help') && !COMMANDS.includes(cmd))) { process.stdout.write(`${HELP_GENERAL}\n`); return 0; }
   if (!COMMANDS.includes(cmd)) { emit(failResult('story-cli', 'unknown_command', cmd, `使用 ${COMMANDS.join(' / ')} 之一`), true); return 1; }
@@ -430,17 +449,9 @@ async function main() {
       const featKind = classifyFeatureId(feature);
       if (featKind?.kind !== 'cu') {
         emit({
-          ok: true,
-          feature,
-          phase: explicitPhase || 'spec',
-          kind: featKind?.kind ?? 'feature',
-          scope: null,
-          scope_owner: null,
-          prepared: false,
-          route: 'plain_feature',
-          cu_requirement: null,
-          files: [],
-          partCount: 0,
+          ok: true, feature, phase: explicitPhase || 'spec', kind: featKind?.kind ?? 'feature',
+          scope: null, scope_owner: null, prepared: false, route: 'plain_feature',
+          cu_requirement: null, files: [], partCount: 0,
           note: '普通非 CU Feature 不经 CU 制备或制卡，直读当前原生请求、验收与契约，以及原生装配的知识正文与义务',
         }, jsonMode);
         return 0;
@@ -448,11 +459,14 @@ async function main() {
       const explicitStoryFeature = values.get('--story-feature') || null;
       const reqFileArg = values.get('--requirement-file') || null;
       const reqTextArg = values.get('--requirement') || null;
+      if (reqFileArg && reqTextArg) {
+        emit(failResult(feature, 'requirement_input_conflict', '--requirement-file 与 --requirement 互斥，不能同时传入', '保留其中一种需求来源后重跑 dispatch'), true);
+        return 1;
+      }
       const storyFeatureArg = explicitStoryFeature || (!reqFileArg && !reqTextArg ? (featKind?.blueprintId || null) : null);
-      let parentLoaded = null;
       if (storyFeatureArg) {
         const parentPaths = resolveProjectPaths(projectRoot, storyFeatureArg);
-        parentLoaded = loadStateForFeature(parentPaths);
+        const parentLoaded = loadStateForFeature(parentPaths);
         if (explicitStoryFeature && (!parentLoaded.ok || !parentLoaded.exists || !parentLoaded.state?.story?.registered_at)) {
           const reason = !parentLoaded.ok
             ? (parentLoaded.error?.observed || `父 Story ${explicitStoryFeature} 状态不可读`)
@@ -462,128 +476,274 @@ async function main() {
           emit(failResult(feature, 'story_not_registered', reason, `先在 ${explicitStoryFeature} 完成成文审查与 publish --register 后再 dispatch`), true);
           return 1;
         }
+        if (explicitStoryFeature) {
+          const deliv = checkDeliverV1(projectRoot, explicitStoryFeature);
+          if (!deliv.deliverable || !deliv.registration_current) {
+            emit(failResult(feature, 'story_not_registered', `父 Story ${explicitStoryFeature} 当前登记已失鲜或不可交付：${(deliv.problems ?? []).join('；')}`, `先在 ${explicitStoryFeature} 完成复核并 publish --register 后再 dispatch`), true);
+            return 1;
+          }
+        }
       }
-      const defaultPhases = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
+
       const reqPhasesArg = values.get('--requested-phases')
         ? values.get('--requested-phases').split(',').map(s => s.trim()).filter(Boolean)
         : null;
-      const reqResExplicit = values.get('--requested-results')
-        ? values.get('--requested-results').split(',').map(s => s.trim()).filter(Boolean)
-        : null;
-      const preRes = readFeature(projectRoot, feature, explicitPhase || reqPhasesArg?.[0] || 'spec');
-      let phase = explicitPhase;
-      if (!phase) {
-        if (preRes?.scope === 'frozen' && Array.isArray(preRes.phase_chain) && preRes.phase_chain.length) {
-          phase = nextPendingPhaseForCu(projectRoot, feature, preRes, defaultPhases)?.phase ?? preRes.phase_chain[0];
-        } else {
-          phase = reqPhasesArg?.[0] || defaultPhases[0];
+      const reqResList = (multiValues.get('--requested-results') ?? []).map(s => String(s)).filter(s => s.length > 0);
+      const impactChange = values.get('--impact-behavior-change') ?? null;
+      const impactReason = values.get('--impact-reason') ?? null;
+      const impactBasisList = (multiValues.get('--impact-basis') ?? []).map(s => String(s)).filter(s => s.length > 0);
+      const hasAnyImpact = Boolean(impactChange !== null || impactReason !== null || impactBasisList.length > 0);
+      if (hasAnyImpact) {
+        if (!['true', 'false'].includes(String(impactChange)) || !String(impactReason ?? '').trim() || !impactBasisList.length) {
+          emit(failResult(feature, 'impact_args_incomplete', '--impact-behavior-change (true|false)、--impact-reason 与至少一个 --impact-basis 必须齐备或全省', '补齐三项影响判断参数或全部省略后重跑 dispatch'), true);
+          return 1;
         }
       }
-      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
-      const cuReq = prepareCuRequirement(projectRoot, feature, {
-        phase,
-        uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
-        adapter: values.get('--adapter'),
-        fidelity: values.get('--fidelity'),
-        storyFeature: explicitStoryFeature,
-        requirementFile: reqFileArg,
-        requirement: reqTextArg,
-        preserveExisting: flags.has('--preserve-existing'),
+
+      const explicitCompTarget = values.get('--completion-target') || null;
+      const parentId = storyFeatureArg || featKind.blueprintId;
+      const routingSentence = '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。';
+      const decisionGuidance = '先从本单目的和验收确定这次实际工作与应交结果。点名的稿件逐件传入，用户可见影响按真实依据提交。已有运行先续原任务。';
+
+      // Check parent run, CU readiness, ownership, and candidate BEFORE any disk write!
+      const candidateCheck = {
+        ...(reqFileArg ? { expectedRequirementPath: reqFileArg } : {}),
+        ...(reqTextArg ? { requirement: reqTextArg } : {}),
+        ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
+        ...(reqResList.length ? { expectedResults: reqResList } : {}),
+        ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
+      };
+      const target = inspectCuDeliveryTarget(projectRoot, parentId, feature, {
+        explicitPhase,
+        candidateCheck,
+        ...(reqTextArg ? { requirement: reqTextArg } : {}),
+        noCache: true,
       });
+
+      if (target.parent_run_active) {
+        emit({
+          ok: Boolean(target.next_public_command),
+          feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
+          scope: 'frozen', scope_owner: 'initial_design_run', run_id: target.run_id,
+          parent_run: { feature: target.parent_run.feature, run_id: target.parent_run.run_id, adapter: target.parent_run.adapter },
+          routing: routingSentence,
+          next_public_command: target.next_public_command,
+          status_command: target.status_command,
+          reason: target.reason,
+        }, jsonMode);
+        return target.next_public_command ? 0 : 1;
+      }
+
+      if (!target.ok || !target.entry || target.entry.state === 'blocked') {
+        const missing = [target.entry?.reason || target.reason || '当前 CU 受阻，无法进入施工'];
+        emit({
+          ok: false, feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
+          blocked: true, owner: target.entry?.owner || target.owner || 'design',
+          missing, routing: routingSentence, next_public_command: null,
+        }, jsonMode);
+        return 1;
+      }
+
+      const entry = target.entry;
+      // 1) Already satisfied -> zero writes
+      if (entry.state === 'satisfied') {
+        emit({
+          ok: true, feature, phase: entry.phase || explicitPhase || null, kind: 'cu',
+          scope: entry.resolved?.scope ?? 'frozen', scope_owner: entry.scope_owner ?? entry.resolved?.scope_owner ?? null,
+          run_id: entry.run_id ?? entry.resolved?.run_id ?? null,
+          prepared: false, prepare_only: prepareOnly, already_satisfied: true,
+          routing: routingSentence,
+          ...(entry.openable_artifacts ? { openable_artifacts: entry.openable_artifacts } : {}),
+          ...(entry.reused ? { reused_scope: entry.reused } : {}),
+          next_public_command: null,
+        }, jsonMode);
+        return 0;
+      }
+
+      // 2) Already frozen or active run -> DO NOT rewrite bound cu-requirement.md; return exact continuation command
+      if (entry.next === 'goal-mode-entry --next' || entry.next === 'harness-runner') {
+        const phase = entry.phase || explicitPhase || 'plan';
+        const boundReqPath = entry.resolved?.requirement_path ?? null;
+        emit({
+          ok: true, feature, phase, kind: 'cu',
+          scope: entry.resolved?.scope ?? 'frozen',
+          scope_owner: entry.scope_owner ?? entry.resolved?.scope_owner ?? null,
+          run_id: entry.run_id ?? entry.resolved?.run_id ?? null,
+          prepared: false, reused_binding: true, prepare_only: prepareOnly, already_satisfied: false,
+          routing: routingSentence,
+          requirement_path: boundReqPath,
+          next_public_command: entry.next_public_command,
+          ...(entry.status_command ? { status_command: entry.status_command } : {}),
+          ...(entry.reason ? { reason: entry.reason } : {}),
+        }, jsonMode);
+        return 0;
+      }
+
+      // 3) Matching candidate already exists (not frozen yet) -> DO NOT rewrite bound cu-requirement.md!
+      if (entry.next === 'prepare-run' || entry.next === 'freeze-scope') {
+        const cand = entry.candidate;
+        const boundReqPath = cand?.requirement_path || reqFileArg || null;
+        if (entry.next === 'freeze-scope') {
+          emit({
+            ok: true, feature, phase: entry.phase || explicitPhase || null, kind: 'cu',
+            scope: 'not_frozen', scope_owner: 'feature', run_id: null,
+            prepared: false, reused_binding: true, prepare_only: prepareOnly, already_satisfied: false,
+            routing: routingSentence,
+            requirement_path: boundReqPath,
+            candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results },
+            next_public_command: entry.next_public_command,
+            reason: entry.reason,
+          }, jsonMode);
+          return 0;
+        }
+        // Full development candidate ready -> build `--prepare-run --run-mode attended` with real --adapter & forwarded launch-pin flags (NEVER `<adapter>`)
+        const adapterArg = String(values.get('--adapter') ?? '').trim();
+        if (!adapterArg) {
+          emit({
+            ok: true, feature, phase: entry.phase || null, kind: 'cu',
+            scope: 'not_frozen', scope_owner: null, run_id: null,
+            prepared: false, reused_binding: true, prepare_only: prepareOnly, already_satisfied: false,
+            needs_launch_adapter: true,
+            routing: routingSentence,
+            requirement_path: boundReqPath,
+            candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results },
+            next_public_command: null,
+            reason: '候选作用域已就绪：请由当前前台显式传入 --adapter <当前adapter> 及适用的原生启动来源参数（如 --frontend-request-file/... 或 --adapter-model/...）获取 --prepare-run 命令',
+          }, jsonMode);
+          return 0;
+        }
+        const pinArgv = [];
+        for (const flag of LAUNCH_PIN_FLAGS) {
+          const val = values.get(flag);
+          if (val !== undefined && String(val).trim() !== '') pinArgv.push(flag, String(val));
+        }
+        const runArgv = [
+          'npx', 'ts-node', '--transpile-only', '--project', 'framework/harness/tsconfig.json',
+          'framework/harness/scripts/goal-mode-entry.ts',
+          '--project-root', '.',
+          '--prepare-run', '--run-mode', 'attended',
+          '--feature', feature,
+          '--adapter', adapterArg,
+          ...pinArgv,
+          ...(boundReqPath ? ['--requirement-file', boundReqPath] : (reqTextArg ? ['--requirement', reqTextArg] : [])),
+        ];
+        const nextPublicCmd = runArgv.map((tok, idx) => (idx < 6 || tok.startsWith('--') ? tok : quoteToken(tok))).join(' ');
+        emit({
+          ok: true, feature, phase: entry.phase || null, kind: 'cu',
+          scope: 'not_frozen', scope_owner: null, run_id: null,
+          prepared: false, reused_binding: true, prepare_only: prepareOnly, already_satisfied: false,
+          routing: routingSentence,
+          requirement_path: boundReqPath,
+          candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results },
+          next_public_argv: runArgv,
+          next_public_command: nextPublicCmd,
+        }, jsonMode);
+        return 0;
+      }
+
+      // 4) True first preparation (ready CU with NO candidate yet) -> require explicit requested_phases & requested_results BEFORE writing anything!
+      if (!reqPhasesArg?.length || !reqResList.length) {
+        emit({
+          ok: false, feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
+          needs_decision: true,
+          unit_brief: entry.unit_brief ?? null,
+          guidance: decisionGuidance,
+          routing: routingSentence,
+          missing: [
+            ...(!reqPhasesArg?.length ? ['缺少 --requested-phases（须由主会话按实际工作明确给出，不默认填充六阶段）'] : []),
+            ...(!reqResList.length ? ['缺少 --requested-results（须由主会话逐项明确给出，不用阶段名代结果）'] : []),
+          ],
+          next_public_command: null,
+        }, jsonMode);
+        return 1;
+      }
+
+      const compTarget = explicitCompTarget || 'feature';
+      const phase = explicitPhase || reqPhasesArg[0];
+      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
+      let cuReq = null;
+      let reqBasisFile = null;
+      let uxGaps = [];
+      if (reqFileArg) {
+        // Explicit requirement file provided -> verify it directly via native image discovery (never hide sibling images!)
+        const absReq = path.isAbsolute(reqFileArg) ? reqFileArg : path.resolve(projectRoot, reqFileArg);
+        if (!fs.existsSync(absReq)) {
+          emit(failResult(feature, 'requirement_file_missing', `指定的需求原件不存在：${reqFileArg}`, '传入真实存在的 --requirement-file'), true);
+          return 1;
+        }
+        reqBasisFile = path.relative(path.resolve(projectRoot), absReq).split(path.sep).join('/');
+        const uxExpected = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+        const imgCheck = verifyRequirementImages(projectRoot, feature, { requirementFile: reqBasisFile, expectedImages: uxExpected });
+        uxGaps = imgCheck.gaps;
+        cuReq = { ok: true, feature, path: reqBasisFile, ux_images: uxExpected, ux_discovered_images: imgCheck.discovered, ux_gaps: uxGaps, explicit_requirement_file: true };
+      } else if (reqTextArg) {
+        const uxExpected = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : [];
+        const imgCheck = verifyRequirementImages(projectRoot, feature, { requirement: reqTextArg, expectedImages: uxExpected });
+        uxGaps = imgCheck.gaps;
+        cuReq = { ok: true, feature, path: null, ux_images: uxExpected, ux_discovered_images: imgCheck.discovered, ux_gaps: uxGaps, inline_requirement: true };
+      } else {
+        cuReq = prepareCuRequirement(projectRoot, feature, {
+          phase,
+          uxPaths: uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined,
+          adapter: values.get('--adapter'),
+          fidelity: values.get('--fidelity'),
+          storyFeature: explicitStoryFeature,
+          preserveExisting: flags.has('--preserve-existing'),
+        });
+        reqBasisFile = cuReq.path;
+        uxGaps = cuReq.ux_gaps ?? [];
+      }
+
+      if (uxGaps.length) {
+        emit({
+          ok: false, feature, phase, kind: 'cu', prepared: Boolean(cuReq?.path && !reqFileArg),
+          prepare_only: prepareOnly, blocked: true,
+          ux_gaps: uxGaps,
+          missing: uxGaps.map(g => g.reason),
+          cu_requirement: cuReq,
+          routing: routingSentence,
+          next_public_command: null,
+        }, jsonMode);
+        return 1;
+      }
+
       const card = writeCuObligationCard(projectRoot, feature, phase, {
         out: values.get('--out') || null,
-        cuRequirementPath: cuReq.path,
+        cuRequirementPath: reqBasisFile,
       });
-      const afterRes = preRes?.scope === 'frozen' ? preRes : readFeature(projectRoot, feature, phase);
-      const reqBasisFile = reqFileArg
-        || (afterRes?.scope === 'frozen' && afterRes?.requirement_path ? afterRes.requirement_path : cuReq.path);
-      const adapterArg = values.get('--adapter') || '<adapter>';
-      let nextPublicCmd = null;
-      let statusCommand = null;
-      let alreadySatisfied = false;
-      let reusedScope = null;
-      let missing = [];
-      let candidateBlocked = false;
-      if (card.scope === 'frozen') {
-        const chain = Array.isArray(afterRes?.phase_chain) ? afterRes.phase_chain : [];
-        if (card.scope_owner === 'run' && afterRes?.run_id) {
-          nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${feature} --run-id ${afterRes.run_id} --adapter ${adapterArg} --run-mode attended --next`;
-          statusCommand = `npx ts-node framework/harness/scripts/goal-status.ts --feature ${feature} --run-id ${afterRes.run_id}`;
-        } else if (!chain.length) {
-          reusedScope = verifyReusedScope(projectRoot, feature, { goalRunId: afterRes?.run_id ?? undefined });
-          if (reusedScope.complete) {
-            alreadySatisfied = true;
-          } else {
-            missing = reusedScope.reasons ?? ['空链复用结果或请求产物缺失'];
-          }
-        } else {
-          const pending = nextPendingPhaseForCu(projectRoot, feature, afterRes, explicitPhase ? [explicitPhase] : defaultPhases);
-          const dispOk = pending?.disposition?.status === 'ok' && pending.disposition.completion_eligible && !(pending.disposition.completion_blocking?.length);
-          const ev = pending?.evidence;
-          const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
-            && chain.every(ph => {
-              const r = ev.results.find(x => x?.phase === ph);
-              return r && r.verdict === 'fresh';
-            }));
-          if (dispOk && chainFresh) {
-            alreadySatisfied = true;
-          } else {
-            nextPublicCmd = frozenActionCommand(feature, afterRes, pending, projectRoot);
-          }
-        }
-      } else {
-        const existingCand = inspectScopeCandidate(projectRoot, feature);
-        const explicitCompTarget = values.get('--completion-target') || null;
-        const compTarget = explicitCompTarget || (existingCand.exists ? existingCand.completion_target : null) || 'feature';
-        const reqPhases = reqPhasesArg?.length
-          ? reqPhasesArg
-          : (compTarget === 'request' && explicitPhase ? [explicitPhase] : defaultPhases);
-        const reqResArg = reqResExplicit?.length ? reqResExplicit : reqPhases;
-        const cand = existingCand.exists
-          ? inspectScopeCandidate(projectRoot, feature, {
-            expectedRequirementPath: reqFileArg || (storyFeatureArg && parentLoaded?.exists ? reqBasisFile : null),
-            ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
-            ...(reqResExplicit?.length ? { expectedResults: reqResExplicit } : {}),
-            ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
-          })
-          : existingCand;
-        if (cand.exists) {
-          if (cand.matches_authorization && !(cand.unresolved?.length)) {
-            const extDir = resolveProjectPaths(projectRoot, storyFeatureArg || feature).extensionDir;
-            nextPublicCmd = `node ${extDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature ${feature} --freeze-scope`;
-          } else {
-            missing = cand.mismatch_reasons?.length ? cand.mismatch_reasons : ['候选作用域与当前授权或需求不匹配'];
-            nextPublicCmd = null;
-            candidateBlocked = true;
-          }
-        } else {
-          nextPublicCmd = `npx ts-node framework/harness/scripts/goal-mode-entry.ts --prepare-scope --completion-target ${compTarget} --requested-phases ${reqPhases.join(',')} --requested-results ${(reqResArg.length ? reqResArg : reqPhases).join(',')} --feature ${feature} --requirement-file ${reqBasisFile}`;
-        }
-      }
+
+      const prepArgv = [
+        'npx', 'ts-node', '--transpile-only', '--project', 'framework/harness/tsconfig.json',
+        'framework/harness/scripts/goal-mode-entry.ts',
+        '--project-root', '.',
+        '--prepare-scope',
+        '--feature', feature,
+        '--completion-target', compTarget,
+        '--requested-phases', reqPhasesArg.join(','),
+        ...reqResList.flatMap(r => ['--requested-results', r]),
+        ...(hasAnyImpact ? [
+          '--impact-behavior-change', String(impactChange),
+          '--impact-reason', String(impactReason),
+          ...impactBasisList.flatMap(b => ['--impact-basis', b]),
+        ] : []),
+        ...(reqBasisFile ? ['--requirement-file', reqBasisFile] : ['--requirement', reqTextArg]),
+      ];
+      const nextPublicCmd = prepArgv.map((tok, idx) => (idx < 6 || tok.startsWith('--') || tok === reqPhasesArg.join(',') ? tok : quoteToken(tok))).join(' ');
+
       let uRes = null;
       if (!prepareOnly && USAGE_STEPS.includes(phase)) uRes = recordUsage(projectRoot, 'begin', { feature, step: phase });
       emit({
-        ok: !candidateBlocked,
-        feature,
-        phase,
-        kind: 'cu',
-        scope: card.scope,
-        scope_owner: card.scope_owner ?? null,
-        run_id: afterRes?.run_id ?? null,
-        prepared: true,
-        prepare_only: prepareOnly,
-        already_satisfied: alreadySatisfied,
-        routing: '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。',
+        ok: true, feature, phase, kind: 'cu',
+        scope: card.scope, scope_owner: card.scope_owner ?? null, run_id: null,
+        prepared: true, prepare_only: prepareOnly, already_satisfied: false,
+        routing: routingSentence,
         cu_requirement: cuReq,
-        files: card.files,
-        partCount: card.partCount,
+        files: card.files, partCount: card.partCount,
+        next_public_argv: prepArgv,
         next_public_command: nextPublicCmd,
-        ...(statusCommand ? { status_command: statusCommand } : {}),
-        ...(reusedScope ? { reused_scope: reusedScope } : {}),
-        ...(missing.length ? { blocked: true, missing } : {}),
         ...(uRes && !uRes.ok ? { usage_errors: uRes.errors } : {}),
       }, jsonMode);
-      return candidateBlocked ? 1 : 0;
+      return 0;
     }
     void atomicWriteJson;
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);

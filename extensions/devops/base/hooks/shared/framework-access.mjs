@@ -416,6 +416,7 @@ export function verifyReusedScope(projectRoot, feature, { goalRunId = undefined 
  */
 export function inspectScopeCandidate(projectRoot, feature, {
   expectedRequirementPath = null,
+  requirement = null,
   expectedPhases = null,
   expectedResults = null,
   completionTarget = null,
@@ -434,6 +435,14 @@ export function inspectScopeCandidate(projectRoot, feature, {
     requirement_path: null,
     mismatch_reasons: [],
   };
+  if (expectedRequirementPath && requirement) {
+    return {
+      ...empty,
+      status: 'invalid',
+      issues: [{ code: 'requirement_input_conflict', message: 'inspectScopeCandidate 的 expectedRequirementPath 与 requirement 互斥，禁止同时传入' }],
+      mismatch_reasons: ['expectedRequirementPath 与 requirement 互斥，禁止同时传入'],
+    };
+  }
   try {
     const { featureTrackDeclPath, resolveFeatureExecutionScope } = native.module('scripts/utils/feature-track.ts');
     const { resolveWorkflowSpec } = native.module('workflow-loader.ts');
@@ -447,9 +456,11 @@ export function inspectScopeCandidate(projectRoot, feature, {
     const binding = reqSpec.requirement_basis ?? null;
     const depPaths = binding ? bindingDepFiles(native, binding, { resolveRel: true }) : [];
     const reqPath = depPaths.length === 1 ? depPaths[0] : null;
-    const reqLookupPath = reqPath || (expectedRequirementPath ? String(expectedRequirementPath) : null);
+    const reqLookupPath = requirement ? null : (reqPath || (expectedRequirementPath ? String(expectedRequirementPath) : null));
     let reqText;
-    if (reqLookupPath && fs.existsSync(path.resolve(native.root, reqLookupPath))) {
+    if (requirement) {
+      reqText = resolveRequirementInput({ requirement: String(requirement), projectRoot: native.root }).text;
+    } else if (reqLookupPath && fs.existsSync(path.resolve(native.root, reqLookupPath))) {
       try {
         reqText = resolveRequirementInput({ requirementFile: reqLookupPath, projectRoot: native.root }).text;
       } catch { reqText = undefined; }
@@ -833,11 +844,27 @@ function featureIdentityReport(projectRoot, feature, phases) {
  * 阶段证据当前有效性：原生 `recomputePhaseEvidenceStaleness` 的逐阶段结论原样返回（verdict、changed_paths、
  * integrity_errors、propagated_from）。不传 run 与 pending owner，不自建失效账本。
  */
-export function phaseEvidence(projectRoot, feature, chain) {
+function resolveEffectiveRunId(explicitRunId) {
+  const explicit = String(explicitRunId ?? '').trim();
+  const envRun = String(process.env.MAISON_GOAL_RUN_ID ?? '').trim();
+  if (explicit && envRun && explicit !== envRun) {
+    throw Object.assign(
+      new Error(`显式传入的 goalRunId（${explicit}）与宿主注入的 MAISON_GOAL_RUN_ID（${envRun}）冲突`),
+      { code: 'run_id_conflict' },
+    );
+  }
+  return explicit || envRun || undefined;
+}
+
+export function phaseEvidence(projectRoot, feature, chain, { goalRunId = undefined } = {}) {
   const native = loadNative(projectRoot);
   try {
+    const runId = resolveEffectiveRunId(goalRunId);
     const results = native.module('scripts/utils/phase-evidence-manifest.ts')
-      .recomputePhaseEvidenceStaleness(native.root, feature, chain, { frameworkRoot: native.frameworkRoot });
+      .recomputePhaseEvidenceStaleness(native.root, feature, chain, {
+        frameworkRoot: native.frameworkRoot,
+        ...(runId ? { runId } : {}),
+      });
     return { status: 'ok', results, issues: [] };
   } catch (e) {
     return failure('invalid', e);
@@ -846,17 +873,18 @@ export function phaseEvidence(projectRoot, feature, chain) {
 
 /**
  * Feature 此刻的当前处置（只读）：通过 `resolveEffectiveScopeSource` 解析生效作用域与 run_id 后调用原生
- * `readCurrentDispositionInput`，保证 request-only / frozen 范围按实际端点与 scope 检查处置，不写任何文件。
+ * `readCurrentDispositionInput`，保证 request-only / frozen 范围按实际端点与 scope 检查处置，不写任何文件，不吞归属错误。
  */
-export function currentDisposition(projectRoot, feature, chain) {
+export function currentDisposition(projectRoot, feature, chain, { goalRunId = undefined } = {}) {
   const native = loadNative(projectRoot);
   try {
-    const goalRunId = process.env.MAISON_GOAL_RUN_ID?.trim() || undefined;
-    let resolvedScope = null;
-    try {
-      resolvedScope = native.module('scripts/utils/goal-run-creation.ts')
-        .resolveEffectiveScopeSource(native.root, feature, goalRunId);
-    } catch { resolvedScope = null; }
+    const runId = resolveEffectiveRunId(goalRunId);
+    const resolvedScope = native.module('scripts/utils/goal-run-creation.ts')
+      .resolveEffectiveScopeSource(native.root, feature, runId);
+    if (runId && !resolvedScope) {
+      return failure('invalid', Object.assign(new Error(`run ${runId} 缺少已冻结出生范围，无法读取处置`), { code: 'run_scope_missing' }));
+    }
+    const effectiveRunId = resolvedScope?.run_id || runId;
     const input = native.module('scripts/utils/verify-feature-completion.ts')
       .readCurrentDispositionInput({
         projectRoot: native.root,
@@ -864,7 +892,7 @@ export function currentDisposition(projectRoot, feature, chain) {
         feature,
         chain,
         ...(resolvedScope?.scope ? { executionScope: resolvedScope.scope } : {}),
-        ...(resolvedScope?.run_id ? { runId: resolvedScope.run_id } : (goalRunId ? { runId: goalRunId } : {})),
+        ...(effectiveRunId ? { runId: effectiveRunId } : {}),
       });
     const got = native.module('scripts/utils/check-disposition.ts').resolveCurrentDisposition(input);
     const row = x => ({ phase: x.phase, id: x.id, action: x.action, affects: x.affects, severity: x.severity,
@@ -1094,6 +1122,9 @@ function refsOf(blueprint) {
   };
   const prov = (list, obj, where, design = false) => put(list, obj?.provenance?.source_ref, where, obj?.provenance ?? null, design);
   prov(support, blueprint, 'provenance');
+  (blueprint?.discovery?.inputs?.current_scope_items ?? []).forEach((it, i) => {
+    put(support, it?.source_ref ?? it?.provenance?.source_ref, `discovery.inputs.current_scope_items[${it?.item_id ?? i}]`, it?.provenance ?? null);
+  });
   (blueprint?.discovery?.facts ?? []).forEach((f, i) => prov(support, f, `discovery.facts[${f?.fact_id ?? i}]`));
   (blueprint?.discovery?.requirement_traceability ?? []).forEach((t, i) => {
     put(support, t?.source_ref ?? t?.provenance?.source_ref, `discovery.requirement_traceability[${t?.item_id ?? i}]`, t?.provenance ?? null);
@@ -1519,9 +1550,11 @@ export function implementationInputs(projectRoot, feature, predicted, modules = 
  * @param {{ requirement?: string, requirementFile?: string }} [supplied] 调用方手里的原始需求正文或文件，只在无 run 的 spec 用
  */
 export function readFeature(projectRoot, feature, phase, supplied = {}) {
-  // 同一次任务里同一个 Feature 同一阶段只解析一次：几个消费者各跑一遍原生解析器，得到的也是同一份
-  const key = supplied.requirement === undefined && supplied.requirementFile === undefined
-    ? `${path.resolve(projectRoot)}\0${feature}\0${phase}\0${process.env.MAISON_GOAL_RUN_ID ?? ''}` : null;
+  // 同一次任务里同一个 Feature 同一阶段同一 run 只解析一次；显式传参或 noCache 跳过缓存
+  let runKey = '';
+  try { runKey = resolveEffectiveRunId(supplied?.goalRunId) ?? ''; } catch { runKey = null; }
+  const key = runKey !== null && !supplied?.noCache && supplied.requirement === undefined && supplied.requirementFile === undefined
+    ? `${path.resolve(projectRoot)}\0${feature}\0${phase}\0${runKey}` : null;
   if (key && features.has(key)) return features.get(key);
   const out = resolveFeature(projectRoot, feature, phase, supplied);
   if (key) features.set(key, out);
@@ -1603,7 +1636,16 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
         required_outputs_reason: `未取得：蓝图或施工单位引用无效（${e?.message ?? e}）` };
     }
   }
-  const goalRunId = process.env.MAISON_GOAL_RUN_ID?.trim() || undefined;
+  let goalRunId;
+  try {
+    goalRunId = resolveEffectiveRunId(supplied?.goalRunId);
+  } catch (e) {
+    return { ...out, ...failure('invalid', e), required_outputs_reason: `未取得：run 身份冲突（${e?.message ?? e}）` };
+  }
+  if (supplied.requirement !== undefined && supplied.requirementFile !== undefined) {
+    return { ...out, status: 'invalid', required_outputs_reason: '未取得：requirement 与 requirementFile 互斥',
+      issues: [{ code: 'requirement_input_conflict', message: 'readFeature 的 requirement 与 requirementFile 互斥，禁止同时传入' }] };
+  }
   if (goalRunId && (supplied.requirement !== undefined || supplied.requirementFile !== undefined)) {
     return { ...out, status: 'invalid', required_outputs_reason: '未取得：run 需求覆盖冲突',
       issues: [{ code: 'requirement_override', message: `run ${goalRunId} 的需求以冻结 manifest 为准，不收调用方给的需求` }] };
@@ -1614,6 +1656,10 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     const resolvedScope = resolveEffectiveScopeSource(native.root, feature, goalRunId);
     out.requirement_path = boundRequirementPath(native, feature, resolvedScope, goalRunId, featuresDir, supplied);
     if (!resolvedScope) {
+      if (goalRunId) {
+        return { ...out, status: 'invalid', required_outputs_reason: `未取得：run ${goalRunId} 缺少已冻结出生范围`,
+          issues: [{ code: 'run_scope_missing', message: `显式 run ${goalRunId} 未找到有效已冻结出生范围` }] };
+      }
       // 范围未冻结：不选本阶段输入，只核本地已有文件的形状——坏形状不能等到冻结后才报
       const local = new SpecLoader(native.root, undefined, undefined, native.frameworkRoot).loadFeatureSpec(feature);
       out.issues.push(...(local.shape_issues ?? []).map(message => ({ code: 'feature_spec_shape', message })));

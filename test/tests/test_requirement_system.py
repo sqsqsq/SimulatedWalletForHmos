@@ -483,14 +483,23 @@ class TestArchive(SystemCase):
             "AR/story.md", "AR/story-src/materials.json", "AR/story-src/fetched.json",
             "blueprint/component-blueprint.yaml", "blueprint/component-blueprint.review.md")}
 
+        # 本地登记阶段不得误写远端系统，仅显式归档才写远端并产出读回
+        self.assertEqual(original, ws.remote_draft.read_bytes())
+
         code, out, raw = ws.cli("publish", "--feature", AR, "--archive", "--token", TOKEN)
         self.assertEqual((0, True), (code, out["ok"]), raw)
         archive = out["archive"]
         self.assertEqual((True, True, True), (archive["archived"], archive["verified"], archive["success"]))
-        self.assertEqual("submitted", out["finalized"]["publish_state"]["status"])
-        self.assertEqual(ws.manifest_doc()["archive"]["registered_story_sha256"], out["finalized"]["publish_state"]["story_sha256"])
-        self.assertIsNone(out["finalized"]["delivery"])
-        items = ws.manifest_doc()["archive"]["items"]
+        finalized = out["finalized"]
+        manifest_arch = ws.manifest_doc()["archive"]
+        self.assertEqual(AR, finalized["feature"])
+        self.assertEqual(manifest_arch["id"], finalized["archive_id"])
+        self.assertEqual(set(manifest_arch["items"]), set(finalized["items"]))
+        self.assertEqual("submitted", finalized["publish_state"]["status"])
+        self.assertEqual(manifest_arch["id"], finalized["publish_state"]["archive_id"])
+        self.assertEqual(manifest_arch["registered_story_sha256"], finalized["publish_state"]["story_sha256"])
+        self.assertNotIn("delivery", finalized)
+        items = manifest_arch["items"]
         self.assertEqual({"AR-design.md", "design-review.md"}, set(items))
 
         # 同一交付包：远端读回的字节、本地原件与发布副本是同一个摘要

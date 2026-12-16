@@ -1321,6 +1321,25 @@ nodes:
     parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
     note: 保留；「双稿时 spec 不在 phase_chain」一段与 S21 节点重复，可删
     scenario: S5-4
+  ? test_s05_cu_short_request_and_phases.py::S05R1Q2Q3AuthorAndAttributionTests::test_s04_full_capture_multi_chunk_and_ux_behavior_merge
+  : group: C
+    clauses:
+    - A8
+    - C2
+    - G1
+    - G3
+    stage: S5
+    capability: 施工授权与阶段｜Story CU 登记到交接的 UX 归并、分块采集与原生续入
+    guard: S04：多处 UX 共享同物理图归并一次并保留全部行为描述、未采用/缺行为/越界图阻断、分块采集完整性、双份指定文档与显式多选续入一致。
+    entry: story-cli next/status/dispatch、knowledge-task.mjs --prepare-cu-request、materials.mjs resolveCuUxImages
+    upstream: 隔离注册工作区与蓝图/材料真实输入
+    consequence: 同物理图多行为合并去重且不编造行为词，未采用或缺失图报 ux_gaps 阻断，合法输入生成完整短请求与多文档交接命令
+    legal_variant: 共享原型图多行为与双份指定文档
+    status: 有效
+    timing: 中
+    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
+    note: 修订 12 S04 登记。
+    scenario: S5-4
   ? test_s05_cu_short_request_and_phases.py::S05StandaloneBlueprintRevisionTests::test_closed_standalone_blueprint_revision_preserves_old_short_req_and_revises_scope
   : group: G
     clauses:

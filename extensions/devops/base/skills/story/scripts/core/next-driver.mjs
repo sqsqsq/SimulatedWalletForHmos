@@ -18,7 +18,13 @@ import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivale
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'templates', 'inbox-readme.md');
 const VALID_FEATURE_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
-const DEFAULT_CU_PHASES = ['spec', 'plan', 'coding', 'review', 'ut', 'testing'];
+const S6_ROUTING_SENTENCE = '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。';
+const S6_DECIDE_GUIDANCE = '先从本单目的和验收确定这次实际工作与应交结果。点名的稿件逐件传入，用户可见影响按真实依据提交。已有运行先续原任务。';
+
+function quoteCliToken(value) {
+  const s = String(value ?? '');
+  return /^[A-Za-z0-9_./:@+-]+$/.test(s) ? s : JSON.stringify(s);
+}
 
 export function sha256Hex(bufOrText) { return crypto.createHash('sha256').update(bufOrText).digest('hex'); }
 
@@ -202,54 +208,356 @@ function deriveOpenUpdateState(paths, state, matData, evidence) {
   };
 }
 
-export function nextPendingPhaseForCu(projectRoot, cuFid, fRes, authorizedPhases) {
-  const chain = Array.isArray(fRes?.phase_chain) ? fRes.phase_chain : [];
-  if (!chain.length) return null;
-  const reusedPhases = (Array.isArray(fRes?.reused_phases) ? fRes.reused_phases : [])
-    .map(r => (typeof r === 'string' ? r : r?.phase))
-    .filter(Boolean);
-  const fullChain = [...new Set([...reusedPhases, ...chain])];
-  const disp = currentDisposition(projectRoot, cuFid, fullChain);
-  const ev = phaseEvidence(projectRoot, cuFid, chain);
-  const blocking = disp?.status === 'ok' ? (disp.completion_blocking ?? []) : [];
-  for (const ph of chain) {
-    const blk = blocking.find(b => b.phase === ph);
-    if (blk) return { phase: ph, disposition: disp, blockingItem: blk, evidence: ev };
+function inspectParentInitialDesignRun(paths, opts = {}) {
+  try {
+    const native = loadNative(paths.root);
+    const { findInitialDesignRun, projectInitialDesignDelivery } = native.module('scripts/utils/initial-design-delivery.ts');
+    const manifest = findInitialDesignRun({
+      projectRoot: native.root,
+      feature: paths.feature,
+      ...(opts.requirement ? { requirement: opts.requirement } : {}),
+      ...(opts.runId ? { runId: opts.runId } : {}),
+    });
+    if (!manifest) return { found: false, manifest: null, projection: null, error: null };
+    const projection = projectInitialDesignDelivery({
+      projectRoot: native.root,
+      frameworkRoot: native.frameworkRoot,
+      manifest,
+    });
+    return { found: true, manifest, projection, error: null };
+  } catch (e) {
+    return { found: false, manifest: null, projection: null, error: String(e?.message ?? e) };
   }
-  if (ev?.status === 'ok' && ev.results) {
-    for (const ph of chain) {
-      const r = Array.isArray(ev.results) ? ev.results.find(x => x?.phase === ph) : ev.results?.[ph];
-      if (!r || r.verdict !== 'fresh') return { phase: ph, disposition: disp, blockingItem: blocking[0] ?? null, evidence: ev };
+}
+
+function buildUnitBrief(root, bpId, u, bpRead) {
+  try {
+    const native = loadNative(root);
+    const { loadCanonicalChangeUnit } = native.module('scripts/utils/change-unit-path.ts');
+    const { selectBlueprintSkillContent } = native.module('scripts/utils/blueprint-skill-projection.ts');
+    const unit = loadCanonicalChangeUnit(native.root, bpId, u.change_unit_id).changeUnit;
+    const bp = bpRead?.blueprint ?? null;
+    const bundle = bp ? selectBlueprintSkillContent(bp, unit) : null;
+    const selAcc = (bundle?.selected ?? []).map(s => s?.target?.acceptance).filter(Boolean);
+    const acIds = [...new Set([
+      ...(bundle?.acceptance?.criteria ?? []),
+      ...(bundle?.acceptance?.boundaries ?? []),
+      ...selAcc.flatMap(a => [...(a?.criteria ?? []), ...(a?.boundaries ?? [])]),
+    ].map(x => x?.id).filter(Boolean))];
+    return {
+      change_unit_id: u.change_unit_id,
+      feature_id: u.feature_id,
+      purpose: unit?.purpose ?? '',
+      non_goals: Array.isArray(unit?.non_goals) ? unit.non_goals : [],
+      touches: (unit?.touches ?? []).map(t => ({
+        owner: t?.owner ?? null,
+        write_refs: Array.isArray(t?.write_refs) ? t.write_refs : [],
+        design_ref: t?.design_ref?.target ? `${t.design_ref.target.kind}:${t.design_ref.target.id}` : null,
+      })),
+      design_refs: (unit?.design_refs ?? []).map(r => (typeof r === 'string' ? r : `${r?.target?.kind}:${r?.target?.id}`)),
+      acceptance_ids: acIds,
+      blueprint_path: bpRead?.canonical_path ?? null,
+    };
+  } catch {
+    return {
+      change_unit_id: u.change_unit_id,
+      feature_id: u.feature_id,
+      purpose: '',
+      non_goals: [],
+      touches: [],
+      design_refs: (u.design_refs ?? []).map(r => (typeof r === 'string' ? r : `${r?.target?.kind}:${r?.target?.id}`)),
+      acceptance_ids: [],
+      blueprint_path: bpRead?.canonical_path ?? null,
+    };
+  }
+}
+
+function loadRunBoundAdapter(root, feature, runId) {
+  try {
+    const native = loadNative(root);
+    const { loadGoalManifestFromRun } = native.module('scripts/utils/goal-manifest.ts');
+    const m = loadGoalManifestFromRun(native.root, runId, { feature });
+    const adapter = String(m?.adapter ?? '').trim();
+    return { ok: Boolean(adapter), adapter: adapter || null, manifest: m, error: adapter ? null : `run ${runId} 的 manifest 缺少 adapter 绑定` };
+  } catch (e) {
+    return { ok: false, adapter: null, manifest: null, error: `run ${runId} manifest 读取失败：${String(e?.message ?? e)}` };
+  }
+}
+
+function openableForCu(paths, cuFid, reqResults = []) {
+  const candidates = [...new Set(Array.isArray(reqResults) ? reqResults.filter(Boolean) : [])];
+  const out = [];
+  for (const item of candidates) {
+    const targetName = item === 'plan' ? 'contracts.yaml' : (item === 'spec' ? 'acceptance.yaml' : item);
+    try {
+      const res = resolveFeatureArtifact(paths.root, cuFid, targetName);
+      if (res?.exists && res.relPath && !out.includes(res.relPath)) out.push(res.relPath);
+    } catch {}
+  }
+  return out;
+}
+
+function selectActionForCu(paths, bpId, u, prog, opts = {}) {
+  const cuFid = u.feature_id;
+  const activeRunIdByCu = new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
+  const readyIds = new Set((prog.ready ?? []).map(x => x.feature_id));
+  const comp = prog.completion_by_id?.[u.change_unit_id] ?? null;
+  const activeRunId = activeRunIdByCu.get(cuFid) ?? null;
+
+  // Check feature-level frozen transfer consistency before reading candidate or phase state
+  let transferRunId = null;
+  try {
+    const native = loadNative(paths.root);
+    const { readFeatureFrozenScope } = native.module('scripts/utils/feature-execution-scope.ts');
+    const frozenRec = readFeatureFrozenScope(native.root, cuFid);
+    const latestTransfer = Array.isArray(frozenRec?.transfers) && frozenRec.transfers.length ? frozenRec.transfers.at(-1) : null;
+    if (latestTransfer?.run_id) transferRunId = String(latestTransfer.run_id);
+  } catch (e) {
+    return { unit: u, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host', reason: `CU ${cuFid} 冻结转交记录不可读：${String(e?.message ?? e)}` };
+  }
+  const effectiveRunId = activeRunId || transferRunId || undefined;
+  if (transferRunId && activeRunId && transferRunId !== activeRunId) {
+    return {
+      unit: u, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host',
+      reason: `CU ${cuFid} 冻结转交指向 run ${transferRunId}，与当前活跃 run ${activeRunId} 冲突`,
+    };
+  }
+  let boundRun = null;
+  if (effectiveRunId) {
+    boundRun = loadRunBoundAdapter(paths.root, cuFid, effectiveRunId);
+    if (!boundRun.ok) {
+      return { unit: u, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host', run_id: effectiveRunId, reason: `CU ${cuFid} ${boundRun.error}` };
     }
   }
-  const preferred = (Array.isArray(authorizedPhases) ? authorizedPhases : []).find(p => chain.includes(p)) ?? chain[0];
-  return { phase: preferred, disposition: disp, blockingItem: blocking[0] ?? null, evidence: ev };
+
+  const cand = inspectScopeCandidate(paths.root, cuFid, opts.candidateCheck ?? {});
+  const probePhase = opts.explicitPhase
+    || (cand.exists ? (cand.phase_chain?.[0] || cand.completion_phases?.[0]) : null)
+    || 'plan';
+  const fRes = readFeature(paths.root, cuFid, probePhase, {
+    ...(effectiveRunId ? { goalRunId: effectiveRunId } : {}),
+    ...(opts.noCache ? { noCache: true } : {}),
+  });
+  let cuEntry = { unit: u, resolved: fRes, completion: comp, candidate: cand, state: 'pending', phase: probePhase };
+
+  if (!fRes || fRes.status === 'invalid' || fRes.status === 'stale') {
+    const msg = (fRes?.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || fRes?.error || fRes?.status || 'readFeature 失败';
+    return { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design', reason: `CU ${cuFid} 原生读取失败（${fRes?.status ?? 'invalid'}：${msg}）` };
+  }
+  if (comp?.state === 'VALID') {
+    return { ...cuEntry, state: 'satisfied', openable_artifacts: openableForCu(paths, cuFid, [...(fRes.requested_results ?? []), ...(comp?.requested_results ?? [])]) };
+  }
+  if (fRes.scope === 'frozen') {
+    const chain = Array.isArray(fRes.phase_chain) ? fRes.phase_chain : [];
+    const runId = fRes.run_id ?? effectiveRunId ?? null;
+    if (!chain.length) {
+      const reused = verifyReusedScope(paths.root, cuFid, { goalRunId: runId ?? undefined });
+      if (reused.complete) {
+        return { ...cuEntry, state: 'satisfied', reused, openable_artifacts: openableForCu(paths, cuFid, reused.requested_results ?? []) };
+      }
+      return {
+        ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design', reused,
+        reason: `CU ${cuFid} 作用域为空链但尚未满足既有复核要求：${(reused.reasons ?? []).join('；') || '缺可用工程结果或请求产物'}`,
+      };
+    }
+    const reusedPhases = (Array.isArray(fRes.reused_phases) ? fRes.reused_phases : [])
+      .map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
+    const fullChain = [...new Set([...reusedPhases, ...chain])];
+    const disp = currentDisposition(paths.root, cuFid, fullChain, { goalRunId: runId ?? undefined });
+    const ev = phaseEvidence(paths.root, cuFid, chain, { goalRunId: runId ?? undefined });
+    if (disp.status !== 'ok') {
+      const msg = (disp.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || disp.status;
+      return { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host', reason: `CU ${cuFid} 当前处置读取失败：${msg}` };
+    }
+    const blocking = disp.completion_blocking ?? [];
+    let targetPhase = null;
+    let blockingItem = null;
+    for (const ph of chain) {
+      const blk = blocking.find(b => b.phase === ph);
+      if (blk) { targetPhase = ph; blockingItem = blk; break; }
+    }
+    if (!targetPhase && ev?.status === 'ok' && Array.isArray(ev.results)) {
+      for (const ph of chain) {
+        const r = ev.results.find(x => x?.phase === ph);
+        if (!r || r.verdict !== 'fresh') { targetPhase = ph; blockingItem = blocking[0] ?? null; break; }
+      }
+    }
+    const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
+      && chain.every(ph => {
+        const r = ev.results.find(x => x?.phase === ph);
+        return r && r.verdict === 'fresh';
+      }));
+    const dispOk = disp.completion_eligible && !(blocking.length) && chainFresh;
+    const chosenPhase = (opts.explicitPhase && chain.includes(opts.explicitPhase)) ? opts.explicitPhase : (targetPhase || chain[0]);
+    const targetRes = chosenPhase === probePhase ? fRes : readFeature(paths.root, cuFid, chosenPhase, { ...(runId ? { goalRunId: runId } : {}), ...(opts.noCache ? { noCache: true } : {}) });
+    if (dispOk) {
+      return { ...cuEntry, resolved: targetRes, phase: chosenPhase, state: 'satisfied', disposition: disp, openable_artifacts: openableForCu(paths, cuFid, fRes.requested_results ?? []) };
+    }
+    if (fRes.scope_owner === 'run' || runId) {
+      const runInfo = boundRun ?? loadRunBoundAdapter(paths.root, cuFid, runId);
+      if (!runInfo.ok) {
+        return { ...cuEntry, resolved: targetRes, phase: chosenPhase, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host', run_id: runId, reason: `CU ${cuFid} ${runInfo.error}` };
+      }
+      return {
+        ...cuEntry, resolved: targetRes, phase: chosenPhase, disposition: disp,
+        state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
+        scope_owner: 'run', run_id: runId, adapter: runInfo.adapter,
+        next_public_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${cuFid} --run-id ${runId} --adapter ${quoteCliToken(runInfo.adapter)} --next`,
+        status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${cuFid} --run-id ${runId}`,
+      };
+    }
+    const st = phaseActionState(paths.root, cuFid, chosenPhase);
+    const cmd = (st.summary_verdict === 'PASS' && st.verifier_ok && st.verifier_verdict === 'PASS')
+      ? `npx ts-node framework/harness/harness-runner.ts --sync-closure --phase ${chosenPhase} --feature ${cuFid}`
+      : (st.summary_verdict === 'PASS' && st.has_verifier_request)
+        ? `npx ts-node framework/harness/harness-runner.ts --execute-verifier --phase ${chosenPhase} --feature ${cuFid}${st.adapter ? ` --adapter ${quoteCliToken(st.adapter)}` : ''}`
+        : `npx ts-node framework/harness/harness-runner.ts --phase ${chosenPhase} --feature ${cuFid}`;
+    return {
+      ...cuEntry, resolved: targetRes, phase: chosenPhase, disposition: disp,
+      state: 'action', outcome: 'action', next: 'harness-runner',
+      scope_owner: fRes.scope_owner ?? 'feature',
+      next_public_command: cmd,
+      reason: blockingItem?.detail || `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），待推进 ${chosenPhase}`,
+    };
+  }
+
+  if (effectiveRunId && boundRun?.ok) {
+    return {
+      ...cuEntry, state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
+      scope_owner: 'run', run_id: effectiveRunId, adapter: boundRun.adapter,
+      next_public_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${cuFid} --run-id ${effectiveRunId} --adapter ${quoteCliToken(boundRun.adapter)} --next`,
+      status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${cuFid} --run-id ${effectiveRunId}`,
+    };
+  }
+
+  if (readyIds.has(cuFid)) {
+    if (cand.exists) {
+      if (cand.matches_authorization && !(cand.unresolved?.length)) {
+        if (cand.completion_target === 'feature' && cand.phase_chain?.length > 0) {
+          return {
+            ...cuEntry, phase: cand.phase_chain[0],
+            state: 'action', outcome: 'action', next: 'prepare-run',
+            scope_owner: null, requirement_path: cand.requirement_path,
+            next_public_command: null,
+            reason: `CU ${cuFid} 完整开发候选（feature.yaml，链=${cand.phase_chain.join(',')}）已匹配就绪；由前台传入真实 --adapter 与启动来源后执行 --prepare-run --run-mode attended 出生运行`,
+          };
+        }
+        if (cand.completion_target === 'request') {
+          return {
+            ...cuEntry, phase: cand.phase_chain?.[0] || probePhase,
+            state: 'action', outcome: 'action', next: 'freeze-scope',
+            scope_owner: 'feature', requirement_path: cand.requirement_path,
+            next_public_command: `node ${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature ${cuFid} --freeze-scope`,
+            reason: `CU ${cuFid} 独立请求候选（completion_target=request）已在 feature.yaml 准备就绪，待执行冻结（--freeze-scope）`,
+          };
+        }
+        return {
+          ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design',
+          reason: `CU ${cuFid} 候选作用域为空链（phase_chain=[]），不能创建运行；请先核对复用证据或修订候选`,
+        };
+      }
+      return {
+        ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design',
+        reason: cand.mismatch_reasons?.join('；') || `CU ${cuFid} 候选作用域未通过当前授权核验`,
+      };
+    }
+    const brief = buildUnitBrief(paths.root, bpId, u, prog.blueprint);
+    return {
+      ...cuEntry, phase: null,
+      state: 'action', outcome: 'action', next: 'prepare-scope-input',
+      unit_brief: brief,
+      guidance: S6_DECIDE_GUIDANCE,
+      next_public_command: null,
+      reason: `CU ${cuFid} 已接收且就绪，尚无候选作用域；${S6_DECIDE_GUIDANCE}`,
+    };
+  }
+
+  return {
+    ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design',
+    reason: (prog.decision?.reasons ?? []).join('；') || `CU ${cuFid} 尚未满足就绪前提`,
+  };
 }
 
-export function frozenActionCommand(cuFid, fRes, pending, projectRoot = '.') {
-  const ph = pending?.phase || fRes?.phase_chain?.[0] || 'plan';
-  const st = phaseActionState(projectRoot, cuFid, ph);
-  if (fRes?.scope_owner === 'run' && fRes?.run_id) {
-    const adapter = st.adapter || '<adapter>';
-    return `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${fRes.run_id} --adapter ${adapter} --run-mode attended --next`;
+export function inspectCuDeliveryTarget(projectRoot, parentFeature, cuFid, opts = {}) {
+  const paths = resolveProjectPaths(projectRoot, parentFeature);
+  const parentRun = inspectParentInitialDesignRun(paths, opts);
+  if (parentRun.error) {
+    return { ok: false, blocked: true, owner: 'host', reason: `父单 ${parentFeature} 原生整单运行检查失败：${parentRun.error}` };
   }
-  if (st.summary_verdict === 'PASS' && st.verifier_ok && st.verifier_verdict === 'PASS') {
-    return `npx ts-node framework/harness/harness-runner.ts --sync-closure --phase ${ph} --feature ${cuFid}`;
+  if (parentRun.found) {
+    const m = parentRun.manifest;
+    const adapter = String(m?.adapter ?? '').trim();
+    const nextCmd = adapter
+      ? `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${parentFeature} --run-id ${m.run_id} --adapter ${quoteCliToken(adapter)} --next`
+      : null;
+    return {
+      ok: true, parent_run_active: true,
+      parent_run: { feature: parentFeature, run_id: m.run_id, adapter: adapter || null, projection: parentRun.projection },
+      scope_owner: 'initial_design_run', run_id: m.run_id,
+      next_public_command: nextCmd,
+      status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${parentFeature} --run-id ${m.run_id}`,
+      reason: `父单 ${parentFeature} 已有整单原生运行（run_id=${m.run_id}），先续父单原生入口，不另开 CU 准备`,
+    };
   }
-  if (st.summary_verdict === 'PASS' && st.has_verifier_request) {
-    return `npx ts-node framework/harness/harness-runner.ts --execute-verifier --phase ${ph} --feature ${cuFid}${st.adapter ? ` --adapter ${st.adapter}` : ''}`;
+  const stLoad = loadStateForFeature(paths);
+  const bpId = stLoad?.state?.blueprint?.blueprint_id || parentFeature;
+  const prog = cuProgression(paths.root, bpId);
+  if (prog.status !== 'ok') {
+    return { ok: false, blocked: true, owner: prog.owner || 'design', reason: `蓝图 ${bpId} 读取或 CU 准备校验失败（${prog.status}：${prog.error}）`, progression: prog };
   }
-  return `npx ts-node framework/harness/harness-runner.ts --phase ${ph} --feature ${cuFid}`;
+  if (prog.corrupt_runs?.length) {
+    return { ok: false, blocked: true, owner: 'host', reason: prog.decision?.reasons?.join('；') || '存在损坏的 goal-run 目录', progression: prog };
+  }
+  const unit = prog.units.find(u => u.feature_id === cuFid || u.change_unit_id === cuFid);
+  if (!unit) {
+    return { ok: false, blocked: true, owner: 'design', reason: `蓝图 ${bpId} 的活动 CU 中找不到 ${cuFid}`, progression: prog };
+  }
+  const entry = selectActionForCu(paths, bpId, unit, prog, opts);
+  return { ok: entry.state !== 'blocked', parent_run_active: false, progression: prog, entry };
 }
 
-function inspectS6Delivery(paths, state, curStorySha = null) {
-  void curStorySha;
+function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, opts = {}) {
+  void curStorySha; void _bpCache;
   const evidence = [
     ['AR/story-src/state.json', paths.statePath],
     ['AR/story.md', paths.storyPath],
     ['AR/story-src/publish.json', paths.publishPath],
   ].filter(([, abs]) => fs.existsSync(abs)).map(([rel]) => rel);
   const pubState = state?.publish_state ?? null;
+
+  // 1) Check parent Feature initial-design run FIRST via native findInitialDesignRun + projectInitialDesignDelivery
+  const parentRun = inspectParentInitialDesignRun(paths, opts);
+  if (parentRun.error) {
+    return {
+      stage: 'S6', outcome: 'blocked', next: 'fix', owner: 'host',
+      reason: `父单 ${paths.feature} 整单运行读取失败：${parentRun.error}`,
+      ...(pubState ? { publish_state: pubState } : {}),
+      evidence,
+    };
+  }
+  if (parentRun.found) {
+    const m = parentRun.manifest;
+    const adapter = String(m?.adapter ?? '').trim();
+    const nextCmd = adapter
+      ? `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${paths.feature} --run-id ${m.run_id} --adapter ${quoteCliToken(adapter)} --next`
+      : null;
+    return {
+      stage: 'S6', outcome: adapter ? 'action' : 'blocked',
+      next: adapter ? 'goal-mode-entry --next' : 'fix',
+      scope_owner: 'initial_design_run',
+      current_run_id: m.run_id,
+      parent_run: { feature: paths.feature, run_id: m.run_id, adapter: adapter || null, projection: parentRun.projection },
+      next_public_command: nextCmd,
+      status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${paths.feature} --run-id ${m.run_id}`,
+      reason: adapter
+        ? `父单 ${paths.feature} 已有整单原生运行（run_id=${m.run_id}），先交整单原生入口继续（不另开 CU 准备）`
+        : `父单 ${paths.feature} 整单运行 ${m.run_id} 缺少 adapter 绑定`,
+      ...(pubState ? { publish_state: pubState } : {}),
+      evidence,
+    };
+  }
+
+  // 2) No parent initial-design run -> consult native cuProgression
   const bpId = state?.blueprint?.blueprint_id || paths.feature;
   const prog = cuProgression(paths.root, bpId);
   if (prog.status !== 'ok') {
@@ -279,163 +587,70 @@ function inspectS6Delivery(paths, state, curStorySha = null) {
       progression: prog, evidence,
     };
   }
-  const authorizedPhases = [...DEFAULT_CU_PHASES];
+
   const activeRunIdByCu = new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
-  const orderedUnits = [...prog.units];
   const readyIds = new Set((prog.ready ?? []).map(u => u.feature_id));
-  orderedUnits.sort((a, b) => {
+  const orderedUnits = [...prog.units].sort((a, b) => {
     const aAct = activeRunIdByCu.has(a.feature_id) ? 0 : (readyIds.has(a.feature_id) ? 1 : 2);
     const bAct = activeRunIdByCu.has(b.feature_id) ? 0 : (readyIds.has(b.feature_id) ? 1 : 2);
     if (aAct !== bAct) return aAct - bAct;
     return Number(a.priority ?? 0) - Number(b.priority ?? 0);
   });
 
-  const cuStates = [];
-  let chosen = null;
-  const openableForCu = (cuFid, reqResults = []) => {
-    const candidates = [...new Set(Array.isArray(reqResults) ? reqResults.filter(Boolean) : [])];
-    const out = [];
-    for (const item of candidates) {
-      const targetName = item === 'plan' ? 'contracts.yaml' : (item === 'spec' ? 'acceptance.yaml' : item);
-      try {
-        const res = resolveFeatureArtifact(paths.root, cuFid, targetName);
-        if (res?.exists && res.relPath && !out.includes(res.relPath)) out.push(res.relPath);
-      } catch {}
-    }
-    return out;
-  };
-  for (const u of orderedUnits) {
-    const cuFid = u.feature_id;
-    const comp = prog.completion_by_id?.[u.change_unit_id] ?? null;
-    const cand = inspectScopeCandidate(paths.root, cuFid);
-    const probePhase = cand.exists
-      ? (cand.phase_chain?.[0] || cand.completion_phases?.[0] || authorizedPhases[0] || 'plan')
-      : (authorizedPhases[0] || 'plan');
-    const fRes = readFeature(paths.root, cuFid, probePhase);
-    let cuEntry = { unit: u, resolved: fRes, completion: comp, state: 'pending', phase: probePhase };
-    if (!fRes || fRes.status === 'invalid' || fRes.status === 'stale') {
-      const msg = (fRes?.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || fRes?.error || fRes?.status || 'readFeature 失败';
-      cuEntry = { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', reason: `CU ${cuFid} 原生读取失败（${fRes?.status ?? 'invalid'}：${msg}）` };
-    } else if (comp?.state === 'VALID') {
-      cuEntry = { ...cuEntry, state: 'satisfied', openable_artifacts: openableForCu(cuFid, [...(fRes.requested_results ?? []), ...(comp?.requested_results ?? [])]) };
-    } else if (fRes.scope === 'frozen') {
-      const chain = Array.isArray(fRes.phase_chain) ? fRes.phase_chain : [];
-      if (!chain.length) {
-        const reused = verifyReusedScope(paths.root, cuFid, { goalRunId: fRes.run_id ?? undefined });
-        if (reused.complete) {
-          cuEntry = { ...cuEntry, state: 'satisfied', reused, openable_artifacts: openableForCu(cuFid, reused.requested_results ?? []) };
-        } else {
-          cuEntry = {
-            ...cuEntry,
-            state: 'blocked', outcome: 'blocked', next: 'fix', reused,
-            reason: `CU ${cuFid} 作用域为空链但尚未满足既有复核要求：${(reused.reasons ?? []).join('；') || '缺可用工程结果或请求产物'}`,
-          };
-        }
-      } else {
-        const pending = nextPendingPhaseForCu(paths.root, cuFid, fRes, authorizedPhases);
-        const disp = pending?.disposition;
-        const ev = pending?.evidence;
-        const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
-          && chain.every(ph => {
-            const r = ev.results.find(x => x?.phase === ph);
-            return r && r.verdict === 'fresh';
-          }));
-        const dispOk = disp?.status === 'ok' && disp.completion_eligible && !(disp.completion_blocking?.length) && chainFresh;
-        const targetPhase = pending?.phase || chain[0];
-        const targetRes = targetPhase === probePhase ? fRes : readFeature(paths.root, cuFid, targetPhase);
-        if (dispOk) {
-          cuEntry = { ...cuEntry, state: 'satisfied', disposition: disp, openable_artifacts: openableForCu(cuFid, fRes.requested_results ?? []) };
-        } else if (fRes.scope_owner === 'run' || activeRunIdByCu.has(cuFid)) {
-          const rid = fRes.run_id || activeRunIdByCu.get(cuFid);
-          const st = phaseActionState(paths.root, cuFid, targetPhase);
-          const adapter = st.adapter || '<adapter>';
-          cuEntry = {
-            ...cuEntry,
-            resolved: targetRes, phase: targetPhase, disposition: disp,
-            state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
-            scope_owner: 'run', run_id: rid,
-            next_public_command: `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${rid} --adapter ${adapter} --run-mode attended --next`,
-            status_command: `npx ts-node framework/harness/scripts/goal-status.ts --feature ${cuFid} --run-id ${rid}`,
-          };
-        } else {
-          cuEntry = {
-            ...cuEntry,
-            resolved: targetRes, phase: targetPhase, disposition: disp,
-            state: 'action', outcome: 'action', next: 'harness-runner',
-            scope_owner: fRes.scope_owner ?? 'feature',
-            next_public_command: frozenActionCommand(cuFid, targetRes ?? fRes, pending, paths.root),
-            reason: pending?.blockingItem?.detail || `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），待推进 ${targetPhase}`,
-          };
-        }
-      }
-    } else if (activeRunIdByCu.has(cuFid)) {
-      const rid = activeRunIdByCu.get(cuFid);
-      const st = phaseActionState(paths.root, cuFid, probePhase);
-      const adapter = st.adapter || '<adapter>';
-      cuEntry = {
-        ...cuEntry,
-        state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
-        scope_owner: 'run', run_id: rid,
-        next_public_command: `npx ts-node framework/harness/scripts/goal-mode-entry.ts --feature ${cuFid} --run-id ${rid} --adapter ${adapter} --run-mode attended --next`,
-        status_command: `npx ts-node framework/harness/scripts/goal-status.ts --feature ${cuFid} --run-id ${rid}`,
-      };
-    } else if (readyIds.has(cuFid)) {
-      if (cand.exists) {
-        if (cand.matches_authorization && !(cand.unresolved?.length)) {
-          cuEntry = {
-            ...cuEntry,
-            candidate: cand,
-            state: 'action', outcome: 'action', next: 'freeze-scope',
-            scope_owner: 'feature',
-            next_public_command: `node ${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs --project-root . --feature ${cuFid} --freeze-scope`,
-            reason: `CU ${cuFid} 候选作用域已在 feature.yaml 准备就绪，待执行只读冻结（--freeze-scope）`,
-          };
-        } else {
-          cuEntry = {
-            ...cuEntry,
-            candidate: cand,
-            state: 'blocked', outcome: 'blocked', next: 'fix',
-            reason: cand.mismatch_reasons?.join('；') || `CU ${cuFid} 候选作用域未通过当前授权核验`,
-          };
-        }
-      } else {
-        cuEntry = {
-          ...cuEntry,
-          state: 'action', outcome: 'action', next: 'dispatch',
-          next_public_command: `${paths.cliCommand} dispatch --feature ${cuFid} --story-feature ${paths.feature}`,
-        };
-      }
-    } else {
-      cuEntry = {
-        ...cuEntry,
-        state: 'blocked', outcome: 'blocked', next: 'fix',
-        reason: (prog.decision?.reasons ?? []).join('；') || `CU ${cuFid} 尚未满足就绪前提`,
-      };
-    }
-    cuStates.push(cuEntry);
-    if (!chosen && cuEntry.state !== 'satisfied') chosen = cuEntry;
+  const cuStates = orderedUnits.map(u => selectActionForCu(paths, bpId, u, prog, opts));
+  const blockedCus = cuStates
+    .filter(c => c.state === 'blocked')
+    .map(c => ({ feature_id: c.unit.feature_id, owner: c.owner || 'design', reason: c.reason || '受阻' }));
+
+  // Prefer active feasible action (active run first, then ready by priority); if A is blocked and independent B is ready, choose B while preserving A's gaps!
+  const chosenAction = cuStates.find(c => c.state === 'action') ?? null;
+  if (chosenAction) {
+    return {
+      stage: 'S6', outcome: chosenAction.outcome, next: chosenAction.next,
+      current_cu: chosenAction.unit.feature_id, current_phase: chosenAction.phase,
+      scope_owner: chosenAction.scope_owner ?? chosenAction.resolved?.scope_owner ?? null,
+      current_run_id: chosenAction.run_id ?? chosenAction.resolved?.run_id ?? null,
+      next_public_command: chosenAction.next_public_command ?? null,
+      ...(chosenAction.status_command ? { status_command: chosenAction.status_command } : {}),
+      ...(chosenAction.unit_brief ? { unit_brief: chosenAction.unit_brief } : {}),
+      ...(chosenAction.guidance ? { guidance: chosenAction.guidance } : {}),
+      ...(chosenAction.reason ? { reason: chosenAction.reason } : {}),
+      ...(blockedCus.length ? { blocked_cus: blockedCus } : {}),
+      ...(pubState ? { publish_state: pubState } : {}),
+      current_cu_state: chosenAction, cu_states: cuStates, progression: prog, evidence,
+    };
   }
 
-  if (!chosen) {
-    const artifacts = [...new Set(cuStates.flatMap(c => c.openable_artifacts ?? []))];
+  if (blockedCus.length) {
+    const firstBlk = cuStates.find(c => c.state === 'blocked');
     return {
-      stage: 'S6', outcome: 'complete', next: 'done',
-      reason: `全部 ${cuStates.length} 个活动 CU 已完成施工、验证与收尾`,
-      ...(artifacts.length ? { openable_artifacts: artifacts } : {}),
+      stage: 'S6', outcome: 'blocked', next: 'fix',
+      owner: firstBlk?.owner || 'design',
+      current_cu: firstBlk?.unit?.feature_id ?? null,
+      current_phase: firstBlk?.phase ?? null,
+      reason: blockedCus.map(b => `${b.feature_id}：${b.reason}`).join('；'),
+      blocked_cus: blockedCus,
+      ...(pubState ? { publish_state: pubState } : {}),
+      current_cu_state: firstBlk, cu_states: cuStates, progression: prog, evidence,
+    };
+  }
+
+  if (!cuStates.length || !cuStates.every(c => c.state === 'satisfied')) {
+    return {
+      stage: 'S6', outcome: 'blocked', next: 'fix', owner: 'design',
+      reason: '未能确认全部活动 CU 均满足完成条件，拒绝按空选择判完成',
       ...(pubState ? { publish_state: pubState } : {}),
       cu_states: cuStates, progression: prog, evidence,
     };
   }
+
+  const artifacts = [...new Set(cuStates.flatMap(c => c.openable_artifacts ?? []))];
   return {
-    stage: 'S6', outcome: chosen.outcome, next: chosen.next,
-    current_cu: chosen.unit.feature_id, current_phase: chosen.phase,
-    scope_owner: chosen.scope_owner ?? chosen.resolved?.scope_owner ?? null,
-    current_run_id: chosen.run_id ?? chosen.resolved?.run_id ?? null,
-    next_public_command: chosen.next_public_command ?? null,
-    ...(chosen.status_command ? { status_command: chosen.status_command } : {}),
-    ...(chosen.reason ? { reason: chosen.reason } : {}),
+    stage: 'S6', outcome: 'complete', next: 'done',
+    reason: `全部 ${cuStates.length} 个活动 CU 已完成施工、验证与收尾`,
+    ...(artifacts.length ? { openable_artifacts: artifacts } : {}),
     ...(pubState ? { publish_state: pubState } : {}),
-    current_cu_state: chosen, cu_states: cuStates, progression: prog, evidence,
+    cu_states: cuStates, progression: prog, evidence,
   };
 }
 
@@ -718,6 +933,11 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.current_phase ? { current_phase: d.current_phase } : {}),
     ...(d.scope_owner ? { scope_owner: d.scope_owner } : {}),
     ...(d.current_run_id ? { current_run_id: d.current_run_id } : {}),
+    ...(d.parent_run ? { parent_run: { feature: d.parent_run.feature, run_id: d.parent_run.run_id, adapter: d.parent_run.adapter } } : {}),
+    ...(d.unit_brief ? { unit_brief: d.unit_brief } : {}),
+    ...(d.guidance ? { guidance: d.guidance } : {}),
+    ...(d.blocked_cus ? { blocked_cus: d.blocked_cus } : {}),
+    ...(d.status_command ? { status_command: d.status_command } : {}),
     ...(d.next_public_command ? { next_public_command: d.next_public_command } : {}),
     ...(d.openable_artifacts ? { openable_artifacts: d.openable_artifacts } : {}),
     ...(d.publish_state || state?.publish_state ? { publish_state: d.publish_state ?? state.publish_state } : {}),
@@ -927,13 +1147,22 @@ function buildTaskCard(paths, s, bpCache = null) {
   }
 function buildS6TaskCard(paths, s) {
   const cli = paths.cliCommand, id = paths.feature;
-  const routingSentence = '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。';
+  const routingSentence = S6_ROUTING_SENTENCE;
+  if (s.parent_run) {
+    return renderCard(
+      `S6，${routingSentence} 父单 \`${id}\` 已有整单原生运行（run_id=${s.parent_run.run_id}）。`,
+      [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...(s.status_command ? [`原生状态查询：\`${s.status_command}\``] : [])],
+      [`已有整单原生运行持有者（run_id=${s.parent_run.run_id}，adapter=${s.parent_run.adapter || '缺失'}）；先按整单原生入口继续，不另开 CU 准备。`],
+      '子运行继承整单请求与 adapter；未建子任务时不投影到各 CU。',
+      s.next_public_command || `${cli} status --feature ${id} --json`,
+    );
+  }
   const units = Array.isArray(s.progression?.units) ? s.progression.units : [];
   const stateByFid = new Map((s.cu_states ?? []).map(c => [c.unit?.feature_id, c]));
   const cuLines = units.length
     ? units.map(u => {
       const st = stateByFid.get(u.feature_id);
-      const tag = st ? ` [${st.state}${st.phase ? `:${st.phase}` : ''}]` : '';
+      const tag = st ? ` [${st.state}${st.phase ? `:${st.phase}` : ''}${st.state === 'blocked' && st.reason ? ` (${st.reason})` : ''}]` : '';
       return `- ${u.feature_id}${tag}`;
     })
     : ['- 当前蓝图暂无已接受活动 CU（0 CU）'];
@@ -969,24 +1198,54 @@ function buildS6TaskCard(paths, s) {
     );
   }
   const cur = s.current_cu_state ?? null;
-  const cuFid = s.current_cu || '<cuFID>';
+  const cuFid = s.current_cu || '';
   const fRes = cur?.resolved ?? null;
-  const curPhase = s.current_phase || 'plan';
-  const nextCmd = s.next_public_command || `${cli} dispatch --feature ${cuFid} --story-feature ${id}`;
-  const goalDesc = `S6，${routingSentence} 当前 CU \`${cuFid}\`（当前动作/阶段：${curPhase}）。`;
+  const curPhase = s.current_phase || '';
+  if (s.next === 'prepare-scope-input') {
+    const b = s.unit_brief ?? {};
+    const briefLines = [
+      `当前就绪 CU：${cuFid}`,
+      ...(b.purpose ? [`目的：${b.purpose}`] : []),
+      ...(b.non_goals?.length ? [`非目标：${b.non_goals.join('；')}`] : []),
+      ...(b.touches?.length ? [`工程触点：${b.touches.flatMap(t => (t.write_refs?.length ? t.write_refs : [t.design_ref || t.owner])).filter(Boolean).join('、')}`] : []),
+      ...(b.design_refs?.length ? [`设计对象：${b.design_refs.join('、')}`] : []),
+      ...(b.acceptance_ids?.length ? [`验收编号：${b.acceptance_ids.join('、')}`] : []),
+      ...(b.blueprint_path ? [`蓝图原件：${b.blueprint_path}`] : []),
+      `${paths.featureRel}/AR/story.md（已登记 Story 原件）`,
+      ...cuLines,
+    ];
+    return renderCard(
+      `S6，${routingSentence} 当前就绪 CU \`${cuFid}\` 尚未准备候选范围。`,
+      briefLines,
+      [
+        S6_DECIDE_GUIDANCE,
+        '研发主会话按实际工作与应交结果调用 `story-cli dispatch --feature <CU> --story-feature <父单> --requested-phases <实际动作> --requested-results <逐项结果>`（含适用影响判断时三参齐备）。',
+      ],
+      '已有候选、冻结或运行时不再索取本组首次参数。',
+      `${cli} status --feature ${id} --json`,
+    );
+  }
+  if (s.next === 'prepare-run') {
+    return renderCard(
+      `S6，${routingSentence} CU \`${cuFid}\` 候选作用域已就绪，待以真实宿主绑定创建 attended 运行。`,
+      [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...(cur?.requirement_path ? [`已绑定请求原件：${cur.requirement_path}`] : []), ...cuLines],
+      [`由当前前台携真实 \`--adapter\` 与原生启动来源调用 \`${cli} dispatch --feature ${cuFid} --story-feature ${id} --adapter <当前adapter> <原生启动来源参数>\` 获取可执行 \`--prepare-run --run-mode attended\` 命令。`],
+      '已有候选不再重制短请求，不凭业务内容推断模型。',
+      `${cli} status --feature ${id} --json`,
+    );
+  }
+  const nextCmd = s.next_public_command || `${cli} status --feature ${id} --json`;
+  const goalDesc = `S6，${routingSentence} 当前 CU \`${cuFid}\`${curPhase ? `（当前动作/阶段：${curPhase}）` : ''}。`;
   const inputs = [
-    `${paths.cliCommand} dispatch --feature ${cuFid} --phase ${curPhase} --story-feature ${id}（制备当前短请求与阶段义务卡）`,
+    ...(cur?.scope_owner === 'run' && s.status_command ? [`原生 run 状态查询：\`${s.status_command}\``] : []),
     `${paths.extensionDir}/devops/base/hooks/shared/knowledge-task.mjs（裸原生 CU 只读 --read-obligations）`,
-    ...(s.status_command ? [`原生 run 状态查询：\`${s.status_command}\``] : []),
     ...cuLines,
   ];
   const outputs = cur?.scope_owner === 'run'
     ? [`CU \`${cuFid}\` 已有活跃 run（run_id=${s.current_run_id}）；沿原生 \`goal-mode-entry.ts --next\` 继续当前 run，禁止跳回 Story 状态。`]
     : fRes?.scope === 'frozen'
       ? [`CU \`${cuFid}\` 已冻结（owner=${fRes.scope_owner ?? 'feature'}，phase_chain=${JSON.stringify(fRes.phase_chain ?? [])}，requested_results=${JSON.stringify(fRes.requested_results ?? [])}）；沿当前原生 \`harness-runner.ts\` 执行 \`${curPhase}\` 后按 \`--execute-verifier\` / \`--sync-closure\` 闭环，该 CU 交齐后再推进下一 CU。`]
-      : s.next === 'freeze-scope'
-        ? [`CU \`${cuFid}\` 候选作用域已准备就绪（\`feature.yaml\`）；执行下面的只读冻结命令（\`--freeze-scope\`）后进入当前阶段推进，禁止重复 \`--prepare-scope\`。`]
-        : [`先运行 \`${cli} dispatch --feature ${cuFid} --story-feature ${id}\` 制备短请求与阶段义务卡，再按返回的有效 \`next_public_command\`（\`framework/harness/scripts/goal-mode-entry.ts --prepare-scope\`）向原生请求准备作用域并创建 run（由 run 出生冻结），不得手改 state 或回退全文 AR/story.md。`];
+      : [`CU \`${cuFid}\` 独立候选已就绪（\`feature.yaml\`）；执行下方冻结命令（\`--freeze-scope\`）后进入当前阶段推进，禁止重复 \`--prepare-scope\`。`];
   return renderCard(
     goalDesc,
     inputs,

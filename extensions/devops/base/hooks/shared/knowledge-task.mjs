@@ -803,10 +803,49 @@ function collectCuOps(bp, unit, selected = null) {
   return ops;
 }
 
-const collectCuUxImages = (root, bpFeatureDir, n, bp, unit, selected, explicitUx) => {
-  try { return resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx); }
+const collectCuUxImages = (root, bpFeatureDir, n, bp, unit, selected, explicitUx, ctx = {}) => {
+  try { return resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx, ctx); }
   catch (e) { stop(`CU ${unit?.change_unit_id ?? unit?.id ?? ''} UX 原型`, e?.message ?? String(e), '设计或取材责任方补齐真实可解析的图片原件'); }
 };
+
+export function verifyRequirementImages(projectRoot, feature, { requirementFile = null, requirement = null, expectedImages = [] } = {}) {
+  const n = loadNative(projectRoot);
+  const { resolveRequirementInput } = n.module('scripts/utils/goal-manifest.ts');
+  const { resolveRequirementReferenceImages } = n.module('scripts/utils/fidelity-shared.ts');
+  const reqInput = resolveRequirementInput({
+    ...(requirementFile ? { requirementFile } : {}),
+    ...(requirement ? { requirement } : {}),
+    projectRoot: n.root,
+  });
+  const discoveredAbs = resolveRequirementReferenceImages(n.root, feature, reqInput.text, {
+    requirementSourceFiles: reqInput.sources,
+  });
+  const discovered = discoveredAbs.map(abs => relDisplay(n.root, abs));
+  const expectedSet = new Set((expectedImages ?? []).map(u => relDisplay(n.root, path.isAbsolute(u.path ?? u) ? (u.path ?? u) : path.resolve(n.root, u.path ?? u))));
+  const discoveredSet = new Set(discovered);
+  const gaps = [];
+  for (const p of discovered) {
+    if (!expectedSet.has(p)) {
+      gaps.push({
+        kind: 'extra_unadopted_image',
+        path: p,
+        reason: `原生图片发现多出未采用图片 ${p}（可能来自目录引用、同目录旁图或空集回退 ux-reference）`,
+        return_to: 'story',
+      });
+    }
+  }
+  for (const p of expectedSet) {
+    if (!discoveredSet.has(p)) {
+      gaps.push({
+        kind: 'missing_discovered_image',
+        path: p,
+        reason: `已采用原型图 ${p} 未进入原生图片发现集合`,
+        return_to: 'story',
+      });
+    }
+  }
+  return { reqInput, discovered, gaps };
+}
 
 export function prepareCuRequirement(root, feature, opts = {}) {
   const absRoot = path.resolve(root);
@@ -919,18 +958,17 @@ export function prepareCuRequirement(root, feature, opts = {}) {
 
   // R2/Q2: CU-scoped projection (purpose, design_refs acceptance/boundaries, authoritative UX images)
   const skillBundle = selectBlueprintSkillContent(bp, unit);
-  const uxImages = collectCuUxImages(n.root, bpDir, n, bp, unit, skillBundle.selected, opts.uxPaths);
+  const uxResolved = collectCuUxImages(n.root, bpDir, n, bp, unit, skillBundle.selected, opts.uxPaths, {
+    bpRead,
+    parentFeature: storyFeatureId || kind.blueprintId,
+    hasStory: Boolean(storyFeatureDir),
+  });
+  const uxImages = uxResolved.images ?? [];
+  const uxGaps = [...(uxResolved.gaps ?? [])];
   const { resolveContextAdapterImageInput } = n.module('scripts/utils/multimodal-probe.ts');
   const { resolveFidelityRoutingDecision } = n.module('scripts/utils/fidelity-shared.ts');
   const probe = resolveContextAdapterImageInput(n.root, n.frameworkRoot, opts.adapter);
   const summarySeed = String(unit.purpose || opts.requirement || unit.change_unit_id || kind.changeUnitId).trim();
-  const fidelity = resolveFidelityRoutingDecision({
-    requirementText: summarySeed,
-    capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
-    manifestFidelity: opts.fidelity,
-    executionIdentity: `cu:${feature}`,
-    requirementSha: crypto.createHash('sha256').update(summarySeed, 'utf8').digest('hex'),
-  });
 
   const selAccepts = (skillBundle.selected ?? []).map(s => s?.target?.acceptance).filter(Boolean);
   const allCriteria = [...(skillBundle.acceptance?.criteria ?? []), ...selAccepts.flatMap(a => a?.criteria ?? [])];
@@ -945,10 +983,23 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   }
   const ops = collectCuOps(bp, unit, skillBundle.selected);
   const nonGoals = (unit.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const refFiles = (bpRead.source_index?.sources ?? []).map(s => `${s.item_id}:${s.path}`);
+  const isImagePath = p => /\.(png|jpe?g|webp|gif)$/i.test(String(p ?? ''));
+  const uxExpectedSet = new Set(uxImages.map(u => u.path));
+  const refFiles = (bpRead.source_index?.sources ?? [])
+    .filter(s => !isImagePath(s.path) || uxExpectedSet.has(relDisplay(n.root, path.resolve(n.root, String(s.path)))))
+    .map(s => `${s.item_id}:${s.path}`);
 
-  const header = [`# CU 请求：${feature}`, '', `- cu_id: ${unit.change_unit_id ?? unit.id ?? kind.changeUnitId}`, `- blueprint_id: ${kind.blueprintId}`, `- blueprint_revision: ${bpRev}`, `- blueprint_sha256: ${bpSha}`, ...storyLines, `- ux_probe: adapter=${probe.adapter} image_input=${probe.imageInput} supported=${probe.supported} fidelity=${fidelity.effective}`];
-  const uxBlock = ['## UX 原型', ...(uxImages.length ? uxImages.flatMap(u => [`- ux_owner: ${u.owner} (${u.behavior})`, `  path: ${u.path}`]) : ['- ux_prototypes: none（本 CU 无适用 UX 原型义务）'])];
+  const preFidelity = resolveFidelityRoutingDecision({
+    requirementText: summarySeed,
+    capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
+    manifestFidelity: opts.fidelity,
+    executionIdentity: `cu:${feature}`,
+    requirementSha: crypto.createHash('sha256').update(summarySeed, 'utf8').digest('hex'),
+  });
+  const header = [`# CU 请求：${feature}`, '', `- cu_id: ${unit.change_unit_id ?? unit.id ?? kind.changeUnitId}`, `- blueprint_id: ${kind.blueprintId}`, `- blueprint_revision: ${bpRev}`, `- blueprint_sha256: ${bpSha}`, ...storyLines, `- ux_probe: adapter=${probe.adapter} image_input=${probe.imageInput} supported=${probe.supported} fidelity=${preFidelity.effective}`];
+  const uxBlock = uxImages.length
+    ? ['## UX 原型', ...uxImages.flatMap(u => [`- ux_owner: ${u.owner} (${u.behavior})`, `  path: ${u.path}`])]
+    : ['## 原型与附件', '- ux_prototypes: none（本 CU 无适用原型义务）'];
   const fullDetails = [
     '## 目标与边界', `- 目标：${summarySeed.replace(/\s+/g, ' ')}`, `- 非目标：${nonGoals.join('；') || '按蓝图边界不越界扩改'}`,
     `- 承担设计对象：${(unit.design_refs ?? []).map(r => (typeof r === 'string' ? r : `${r?.target?.kind}:${r?.target?.id}`)).join('、') || '（无）'}`,
@@ -970,22 +1021,46 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   }
   const finalBytes = Buffer.byteLength(bodyText, 'utf8');
   const sha = crypto.createHash('sha256').update(bodyText, 'utf8').digest('hex'), primaryAbs = path.join(cuDir, 'cu-requirement.md'), primaryRel = relDisplay(n.root, primaryAbs);
+  const cuDirHasSiblingImages = fs.existsSync(cuDir)
+    && fs.readdirSync(cuDir, { withFileTypes: true }).some(e => e.isFile() && isImagePath(e.name));
+  const finalizeResult = (writtenRel, extra = {}) => {
+    const verify = verifyRequirementImages(n.root, feature, { requirementFile: writtenRel, expectedImages: uxImages });
+    const allUxGaps = [...uxGaps, ...verify.gaps];
+    const finalFidelity = resolveFidelityRoutingDecision({
+      requirementText: verify.reqInput.text,
+      capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
+      manifestFidelity: opts.fidelity,
+      executionIdentity: `cu:${feature}`,
+      requirementSha: crypto.createHash('sha256').update(verify.reqInput.text, 'utf8').digest('hex'),
+    });
+    return {
+      ok: true, feature, path: writtenRel, sha256: sha, bytes: finalBytes,
+      detail_path: detailRel, ux_images: uxImages, ux_discovered_images: verify.discovered, ux_gaps: allUxGaps,
+      probe, fidelity: finalFidelity, ...extra,
+    };
+  };
+  if (cuDirHasSiblingImages) {
+    const revAbs = path.join(cuDir, 'context', sha, 'cu-requirement.md');
+    fs.mkdirSync(path.dirname(revAbs), { recursive: true });
+    if (!fs.existsSync(revAbs)) fs.writeFileSync(revAbs, bodyText, 'utf8');
+    return finalizeResult(relDisplay(n.root, revAbs), { versioned: true, avoided_sibling_images: true });
+  }
   if (!fs.existsSync(primaryAbs)) {
     fs.mkdirSync(path.dirname(primaryAbs), { recursive: true });
     fs.writeFileSync(primaryAbs, bodyText, 'utf8');
-    return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+    return finalizeResult(primaryRel, { versioned: false });
   }
   const existingSha = crypto.createHash('sha256').update(fs.readFileSync(primaryAbs)).digest('hex');
-  if (existingSha === sha) return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, reused: true, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+  if (existingSha === sha) return finalizeResult(primaryRel, { reused: true, versioned: false });
   const isBound = Boolean(opts.preserveExisting || ['execution-scope.json', 'scope-candidate.json', 'facts.md', 'goal-runs'].some(k => fs.existsSync(path.join(cuDir, k))));
   if (!isBound) {
     fs.writeFileSync(primaryAbs, bodyText, 'utf8');
-    return { ok: true, feature, path: primaryRel, sha256: sha, bytes: finalBytes, versioned: false, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+    return finalizeResult(primaryRel, { versioned: false });
   }
   const revAbs = path.join(cuDir, 'context', sha, 'cu-requirement.md');
   fs.mkdirSync(path.dirname(revAbs), { recursive: true });
   if (!fs.existsSync(revAbs)) fs.writeFileSync(revAbs, bodyText, 'utf8');
-  return { ok: true, feature, path: relDisplay(n.root, revAbs), preserved_path: primaryRel, preserved_sha256: existingSha, sha256: sha, bytes: finalBytes, versioned: true, detail_path: detailRel, ux_images: uxImages, probe, fidelity };
+  return finalizeResult(relDisplay(n.root, revAbs), { preserved_path: primaryRel, preserved_sha256: existingSha, versioned: true });
 }
 
 function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
