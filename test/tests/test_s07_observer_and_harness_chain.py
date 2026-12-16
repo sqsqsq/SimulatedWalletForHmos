@@ -1213,7 +1213,7 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 ("error_synonym", _variant(lambda v: v["closure"].__setitem__("publish_state", {"state": "unverified", "status": "error", "reason": "remote down"}))),
                 ("phase_count", _variant(lambda v: v.update(current_phase="plan", highest_phase_reached="coding"))),
             ]
-            # 对 unreceived_first_reply 放入未消费 reply.json；missing_worker_consume_event 无 reply.json 且缺 worker 消费事件同样不得重置
+            # 对 unreceived_first_reply 放入未消费 reply.json；missing_worker_consume_event 缺 worker 消费事件同样不得重置
             for tag, cand in non_reset_cases:
                 reply_f = out_dir / "reply.json"
                 if tag == "unreceived_first_reply":
@@ -1225,15 +1225,75 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                     f"{tag} 不得触发进展重置",
                 )
             (out_dir / "reply.json").unlink(missing_ok=True)
-            # 对照：真实远端 readback_sha256 与 worker 消费事件递增（human_wait_events 0 -> 1）才触发有向推进
+            # 对照：真实远端 readback_sha256 才触发有向推进
             readback_ok = _variant(lambda v: v["closure"].__setitem__("publish_state", {"state": "known", "status": "submitted", "readback_sha256": "f" * 64}))
             self.assertIn("publish:readback_confirmed", rmc._analyze_directional_progress(snap0, rmc._substantive_progress_snapshot(readback_ok))["progressed_objects"])
-            base_with_hwe = _variant(lambda v: v.__setitem__("human_wait_events", 0))
-            consumed_ok = _variant(lambda v: (v.__setitem__("human_wait_events", 1), v["answered_questions"].append({"id": "q1", "basis": "b1", "segment": "initial"})))
-            self.assertIn("question:q1:answered_received", rmc._analyze_directional_progress(
-                rmc._substantive_progress_snapshot(base_with_hwe),
-                rmc._substantive_progress_snapshot(consumed_ok),
-            )["progressed_objects"])
+
+            # R4 真实 reply -> refresh_record -> 下一窗链路对照：
+            # 仅入队 / auto_continue reply_consumed / 裸 human_reply / 旧轮消费 / 仅 human_wait_events 递增均不重置；
+            # 仅同 (run_id, segment, turn) 的 human_reply + 非 auto_continue reply_consumed 首次实收才重置，重复刷新不重置。
+            from unittest import mock  # noqa: PLC0415
+            ev_path = out_dir / "events.jsonl"
+            rec_r4 = copy.deepcopy(base_rec)
+            rec_r4["answered_questions"] = [
+                {"id": "q1", "basis": "b1", "segment": "initial", "run_id": "r1", "turn": "2"},
+            ]
+            st_r4 = {"run_id": "r1", "status": rmc.WAITING_STATUS, "run_dir": str(out_dir), "checkpoint_stage": "initial"}
+            with mock.patch.object(rmc, "run_pointer_state", return_value=st_r4):
+                # 1) 仅入队（reply.json 存在，events.jsonl 无消费）+ human_wait_events 递增 -> 不重置
+                (out_dir / "reply.json").write_text('{"text":"答复1"}', encoding="utf-8")
+                ev_path.write_text(json.dumps({"event": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
+                rec_r4["human_wait_events"] = 99
+                rmc.refresh_record(rec_r4)
+                snap_enqueued = rmc._substantive_progress_snapshot(rec_r4)
+                self.assertFalse(rmc._analyze_directional_progress(snap0, snap_enqueued)["progressed"], "仅入队不得认作实收")
+
+                # 2) auto_continue 产生的 reply_consumed（即使同轮）-> 不重置
+                (out_dir / "reply.json").unlink(missing_ok=True)
+                ev_path.write_text(
+                    json.dumps({"event": "reply_consumed", "turn": 2, "segment": "initial", "source": "auto_continue"}) + "\n",
+                    encoding="utf-8",
+                )
+                rmc.refresh_record(rec_r4)
+                snap_auto = rmc._substantive_progress_snapshot(rec_r4)
+                self.assertEqual([], rec_r4["consumed_human_replies"])
+                self.assertFalse(rmc._analyze_directional_progress(snap_enqueued, snap_auto)["progressed"], "自动续话 reply_consumed 不得认作业务实收")
+
+                # 3) 旧轮（turn=1）人类实收不能配对当前 turn=2 的业务问题 -> 不重置
+                ev_path.write_text(
+                    json.dumps({"event": "human_reply", "turn": 1, "segment": "initial", "text": "旧答"}) + "\n"
+                    + json.dumps({"event": "reply_consumed", "turn": 1, "segment": "initial", "source": "human"}) + "\n",
+                    encoding="utf-8",
+                )
+                rmc.refresh_record(rec_r4)
+                snap_old = rmc._substantive_progress_snapshot(rec_r4)
+                self.assertFalse(rmc._analyze_directional_progress(snap_auto, snap_old)["progressed"], "旧轮实收不得配对新轮问题")
+
+                # 4) 仅 human_reply 无 reply_consumed -> 不重置
+                ev_path.write_text(
+                    ev_path.read_text(encoding="utf-8")
+                    + json.dumps({"event": "human_reply", "turn": 2, "segment": "initial", "text": "答复1"}) + "\n",
+                    encoding="utf-8",
+                )
+                rmc.refresh_record(rec_r4)
+                snap_half = rmc._substantive_progress_snapshot(rec_r4)
+                self.assertFalse(rmc._analyze_directional_progress(snap_old, snap_half)["progressed"], "缺少 reply_consumed 不得认作实收")
+
+                # 5) 同 (r1, initial, 2) 补齐非 auto_continue reply_consumed -> 第一次实收触发推进
+                ev_path.write_text(
+                    ev_path.read_text(encoding="utf-8")
+                    + json.dumps({"event": "reply_consumed", "turn": 2, "segment": "initial", "source": "human"}) + "\n",
+                    encoding="utf-8",
+                )
+                rmc.refresh_record(rec_r4)
+                snap_first = rmc._substantive_progress_snapshot(rec_r4)
+                first_res = rmc._analyze_directional_progress(snap_half, snap_first)
+                self.assertIn("question:q1:answered_received", first_res["progressed_objects"])
+
+                # 6) 重复 refresh_record 进入下一窗（无新答复）-> 不再次触发推进
+                rmc.refresh_record(rec_r4)
+                snap_repeat = rmc._substantive_progress_snapshot(rec_r4)
+                self.assertFalse(rmc._analyze_directional_progress(snap_first, snap_repeat)["progressed"], "重复刷新不得再次重置停轮计数")
 
             # 3) 有向推进（cu-1 closed）与新增阻断（cu-2 unconstructable）并存 -> 归因推进对象且不掩盖阻断
             rec_co = copy.deepcopy(base_rec)

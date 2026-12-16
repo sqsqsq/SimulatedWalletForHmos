@@ -582,8 +582,13 @@ def _build_neutral_next(
 
 def _native_business_facts(native: dict | None, *, blueprint: str | None) -> tuple[dict[str, Any], dict[str, Any], bool]:
     """无 Story 原生直入：从原生范围/阶段事实提取业务状态与剩余工作，绝不依赖 `end_at` 或 `reached`。"""
-    if not blueprint or not isinstance(native, dict):
-        err = "blueprint_missing" if not blueprint else "native_facts_unavailable"
+    has_frozen_standalone = (
+        isinstance(native, dict)
+        and isinstance(native.get("standalone_scope"), dict)
+        and native["standalone_scope"].get("status") == "frozen"
+    )
+    if (not blueprint and not has_frozen_standalone) or not isinstance(native, dict):
+        err = "blueprint_missing" if (not blueprint and not has_frozen_standalone) else "native_facts_unavailable"
         return (
             {"state": "unknown", "unknown": True, "available": False, "source": "native_outcome", "error": err},
             {"known": False, "unknown": True, "has_remaining": None, "reasons": [err]},
@@ -614,6 +619,37 @@ def _native_business_facts(native: dict | None, *, blueprint: str | None) -> tup
     )
 
 
+def _evaluate_standalone_scope(
+    standalone_scope: dict[str, Any],
+    feature: str,
+    phases: tuple[str, ...],
+    missing: list[str],
+) -> dict[str, Any]:
+    st_unit = {
+        "change_unit_id": standalone_scope.get("feature_id") or feature,
+        "feature_id": standalone_scope.get("feature_id") or feature,
+        "scope": standalone_scope,
+        "phases": standalone_scope.get("phases") or {},
+    }
+    st_phases_out: dict[str, Any] = {}
+    for phase in phases:
+        state, why = unit_phase_state(phase, st_unit)
+        st_phases_out[phase] = {
+            "state": state,
+            "missing": why,
+            "native": (standalone_scope.get("phases") or {}).get(phase),
+        }
+        if state == "open":
+            missing.append(f"独立原生请求 {st_unit['feature_id']} 的 {'；'.join(why)}")
+    return {
+        "feature_id": st_unit["feature_id"],
+        "status": "frozen",
+        "source": standalone_scope.get("source"),
+        "run_id": standalone_scope.get("run_id"),
+        "phases": st_phases_out,
+    }
+
+
 def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: dict | None,
             story_build: str, start_phase: str = "story", settle: bool = True,
             system_dir: Path | None = None,
@@ -635,9 +671,9 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
 
     if native_without_story:
         publish_state: dict[str, Any] = {"state": "not_applicable", "applicable": False, "status": None}
-        if blueprint:
+        if blueprint or end_at["kind"] != "blueprint":
             prefetched_native = observe_native(
-                root, blueprint, phases, settle=settle,
+                root, blueprint or "", phases, settle=settle,
                 feature=feature, story_initiated=False,
             )
         product_status, product_work_remaining, prod_unknown = _native_business_facts(
@@ -695,6 +731,21 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
             story_missing = [f"当前 Story 交付门未通过：{m}" for m in raw_story_missing]
     facts["blueprint_id"] = blueprint
     if not blueprint:
+        standalone_only = (
+            native_without_story
+            and end_at["kind"] != "blueprint"
+            and isinstance(prefetched_native, dict)
+            and isinstance(prefetched_native.get("standalone_scope"), dict)
+            and prefetched_native["standalone_scope"].get("status") == "frozen"
+        )
+        if standalone_only:
+            missing = list(prefetched_native.get("problems") or [])
+            facts["standalone_scope"] = _evaluate_standalone_scope(
+                prefetched_native["standalone_scope"], feature, phases, missing,
+            )
+            missing.extend(story_missing)
+            facts.update(reached=not missing, missing=missing)
+            return facts
         missing = [
             "需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id",
             *story_missing,
@@ -728,34 +779,23 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
                 and isinstance(standalone_scope, dict)
                 and standalone_scope.get("status") == "frozen"
             ):
-                st_unit = {
-                    "change_unit_id": standalone_scope.get("feature_id") or feature,
-                    "feature_id": standalone_scope.get("feature_id") or feature,
-                    "scope": standalone_scope,
-                    "phases": standalone_scope.get("phases") or {},
-                }
-                st_phases_out: dict[str, Any] = {}
-                for phase in phases:
-                    state, why = unit_phase_state(phase, st_unit)
-                    st_phases_out[phase] = {
-                        "state": state,
-                        "missing": why,
-                        "native": (standalone_scope.get("phases") or {}).get(phase),
-                    }
-                    if state == "open":
-                        missing.append(f"独立原生请求 {st_unit['feature_id']} 的 {'；'.join(why)}")
-                facts["standalone_scope"] = {
-                    "feature_id": st_unit["feature_id"],
-                    "status": "frozen",
-                    "source": standalone_scope.get("source"),
-                    "run_id": standalone_scope.get("run_id"),
-                    "phases": st_phases_out,
-                }
+                facts["standalone_scope"] = _evaluate_standalone_scope(
+                    standalone_scope, feature, phases, missing,
+                )
             else:
                 missing.append(f"蓝图 {blueprint} 还没有活动施工单位：设计准备没做完")
         for unit in native.get("units") or []:
+            scope = unit.get("scope") or {}
+            unit_run_id = str(unit.get("run_id") or scope.get("run_id") or "").strip() or None
             row = {"change_unit_id": unit["change_unit_id"], "feature_id": unit["feature_id"],
-                   "feature_path": unit.get("feature_path"), "design": unit["design"]["verdict"], "phases": {}}
+                   "feature_path": unit.get("feature_path"), "design": unit["design"]["verdict"],
+                   **({"run_id": unit_run_id} if unit_run_id else {}),
+                   **({"scope": {
+                       "status": scope.get("status"),
+                       **({"owner": scope.get("owner")} if scope.get("owner") is not None else {}),
+                       **({"run_id": unit_run_id} if unit_run_id else {}),
+                   }} if scope else {}),
+                   "phases": {}}
             if unit["design"]["verdict"] != "constructable":
                 missing.append(f"施工单位 {unit['change_unit_id']} 设计判定为 {unit['design']['verdict']}"
                                f"（{'、'.join(unit['design']['issues']) or '无细项'}）")
@@ -765,7 +805,6 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
                 if req_binding.get("ok") is False:
                     for msg in req_binding.get("issues") or ["requirement 绑定校验失败"]:
                         missing.append(f"施工单位 {unit['change_unit_id']} 的 {msg}")
-            scope = unit.get("scope") or {}
             if phases and scope.get("status") != "frozen":
                 missing.append(f"施工单位 {unit['change_unit_id']} 的执行范围"
                                f"{'还没冻结' if scope.get('status') == 'not_frozen' else '读不出：' + str(scope.get('detail'))}")

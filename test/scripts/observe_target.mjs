@@ -49,7 +49,9 @@ const issueText = (issues) => (issues ?? []).map(i => `${i.code ?? i.id ?? 'é—®é
 const out = { blueprint_id: blueprintId, blueprint: null, units: [], standalone_scope: null,
   work_remaining: null, work_remaining_reasons: [], problems: [] };
 
-const read = access.readBlueprint(root, blueprintId, 'draft');
+const read = blueprintId
+  ? access.readBlueprint(root, blueprintId, 'draft')
+  : { status: 'missing', admitted: false, projection: null, canonical_path: null, issues: [] };
 out.blueprint = { status: read.status, admitted: Boolean(read.admitted), projection: read.projection?.status ?? null,
   canonical_path: read.canonical_path ?? null, issues: issueText(read.issues) };
 
@@ -728,55 +730,89 @@ if (read.status === 'ok' && read.admitted) {
     out.work_remaining_reasons = allWorkReasons;
   } else {
     const standaloneFeature = targetFeature || blueprintId;
-    let stRecord = null;
-    let stSource = null;
-    let stEvents = [];
-    let stFrozenAt = null;
-    let stErr = null;
-    try {
-      stRecord = readFeatureFrozenScope(native.root, standaloneFeature);
-      stFrozenAt = stRecord?.frozen_at ?? null;
-      const runId = resolveUnitRunId(helper, standaloneFeature, stRecord, envRunId);
-      stSource = resolveEffectiveScopeSource(native.root, standaloneFeature, runId);
-      if (stSource?.run_id) stEvents = loadAuthoritativeRunEvents(native.root, standaloneFeature, stSource.run_id);
-    } catch (e) {
-      stErr = String(e?.message ?? e);
-    }
-    const stNativePhases = {};
-    const stCoveragePhases = {};
-    if (stSource && !stErr) {
-      for (const phase of collectEffectivePhases(stSource.scope, [])) {
-        stNativePhases[phase] = phaseFacts(native, standaloneFeature, standaloneFeature, stSource.scope, phase, stSource.run_id ?? undefined, stEvents, stFrozenAt, []);
-      }
-      for (const phase of collectEffectivePhases(stSource.scope, phases)) {
-        stCoveragePhases[phase] = (!explicitExpectedResults.length && stNativePhases[phase])
-          ? stNativePhases[phase]
-          : phaseFacts(native, standaloneFeature, standaloneFeature, stSource.scope, phase, stSource.run_id ?? undefined, stEvents, stFrozenAt, explicitExpectedResults);
-      }
-      out.standalone_scope = {
-        feature_id: standaloneFeature,
-        status: 'frozen',
-        source: stSource.source,
-        ...(stSource.run_id ? { run_id: stSource.run_id } : {}),
-        completion_target: stSource.scope.completion_target ?? null,
-        phase_chain: stSource.scope.phase_chain,
-        requested_results: Array.isArray(stSource.scope.requested_results) ? [...stSource.scope.requested_results] : [],
-        phases: stCoveragePhases,
-      };
-    } else if (stErr) {
-      out.standalone_scope = { feature_id: standaloneFeature, status: 'invalid', detail: stErr };
-    } else {
-      out.standalone_scope = { feature_id: standaloneFeature, status: 'not_frozen' };
-    }
-    const stWork = assessScopeWorkRemaining(native, standaloneFeature, stSource, stErr, stEvents, stNativePhases, {});
-    out.work_remaining = stWork.status === 'open' ? true : stWork.status === 'closed' ? false : null;
-    out.work_remaining_reasons = stWork.reasons;
+    const stRes = observeStandalone(native, helper, standaloneFeature, envRunId);
+    out.standalone_scope = stRes.standalone_scope;
+    out.work_remaining = stRes.work_remaining;
+    out.work_remaining_reasons = stRes.work_remaining_reasons;
   }
-} else if (read.status === 'ok' && !read.admitted) {
-  out.work_remaining = true;
-  out.work_remaining_reasons = ['blueprint_not_admitted'];
 } else {
-  out.work_remaining = null;
-  out.work_remaining_reasons = out.blueprint?.issues?.length ? out.blueprint.issues : [`blueprint_${read.status ?? 'unknown'}`];
+  let handledStandalone = false;
+  if (!storyInitiated && targetFeature) {
+    try {
+      const native = await access.loadNative(root);
+      const helper = native.scopeHelper ?? await import(pathToFileURL(path.join(native.root, 'framework', 'harness', 'lib', 'scope-transfer-helper.ts')).href);
+      const envRunId = process.env.MAISON_GOAL_RUN_ID || undefined;
+      const stRes = observeStandalone(native, helper, targetFeature, envRunId);
+      if (stRes.standalone_scope?.status === 'frozen') {
+        out.standalone_scope = stRes.standalone_scope;
+        out.work_remaining = stRes.work_remaining;
+        out.work_remaining_reasons = stRes.work_remaining_reasons;
+        handledStandalone = true;
+      } else if (stRes.standalone_scope?.status === 'invalid') {
+        out.standalone_scope = stRes.standalone_scope;
+      }
+    } catch {
+      // Fall through to blueprint admission diagnostics when native standalone observation is unavailable.
+    }
+  }
+  if (!handledStandalone) {
+    if (read.status === 'ok' && !read.admitted) {
+      out.work_remaining = true;
+      out.work_remaining_reasons = ['blueprint_not_admitted'];
+    } else {
+      out.work_remaining = null;
+      out.work_remaining_reasons = out.blueprint?.issues?.length ? out.blueprint.issues : [`blueprint_${read.status ?? 'unknown'}`];
+    }
+  }
 }
 process.stdout.write(JSON.stringify(out));
+
+function observeStandalone(native, helper, standaloneFeature, envRunId) {
+  let stRecord = null;
+  let stSource = null;
+  let stEvents = [];
+  let stFrozenAt = null;
+  let stErr = null;
+  try {
+    stRecord = readFeatureFrozenScope(native.root, standaloneFeature);
+    stFrozenAt = stRecord?.frozen_at ?? null;
+    const runId = resolveUnitRunId(helper, standaloneFeature, stRecord, envRunId);
+    stSource = resolveEffectiveScopeSource(native.root, standaloneFeature, runId);
+    if (stSource?.run_id) stEvents = loadAuthoritativeRunEvents(native.root, standaloneFeature, stSource.run_id);
+  } catch (e) {
+    stErr = String(e?.message ?? e);
+  }
+  const stNativePhases = {};
+  const stCoveragePhases = {};
+  let standaloneScope;
+  if (stSource && !stErr) {
+    for (const phase of collectEffectivePhases(stSource.scope, [])) {
+      stNativePhases[phase] = phaseFacts(native, standaloneFeature, standaloneFeature, stSource.scope, phase, stSource.run_id ?? undefined, stEvents, stFrozenAt, []);
+    }
+    for (const phase of collectEffectivePhases(stSource.scope, phases)) {
+      stCoveragePhases[phase] = (!explicitExpectedResults.length && stNativePhases[phase])
+        ? stNativePhases[phase]
+        : phaseFacts(native, standaloneFeature, standaloneFeature, stSource.scope, phase, stSource.run_id ?? undefined, stEvents, stFrozenAt, explicitExpectedResults);
+    }
+    standaloneScope = {
+      feature_id: standaloneFeature,
+      status: 'frozen',
+      source: stSource.source,
+      ...(stSource.run_id ? { run_id: stSource.run_id } : {}),
+      completion_target: stSource.scope.completion_target ?? null,
+      phase_chain: stSource.scope.phase_chain,
+      requested_results: Array.isArray(stSource.scope.requested_results) ? [...stSource.scope.requested_results] : [],
+      phases: stCoveragePhases,
+    };
+  } else if (stErr) {
+    standaloneScope = { feature_id: standaloneFeature, status: 'invalid', detail: stErr };
+  } else {
+    standaloneScope = { feature_id: standaloneFeature, status: 'not_frozen' };
+  }
+  const stWork = assessScopeWorkRemaining(native, standaloneFeature, stSource, stErr, stEvents, stNativePhases, {});
+  return {
+    standalone_scope: standaloneScope,
+    work_remaining: stWork.status === 'open' ? true : stWork.status === 'closed' ? false : null,
+    work_remaining_reasons: stWork.reasons,
+  };
+}

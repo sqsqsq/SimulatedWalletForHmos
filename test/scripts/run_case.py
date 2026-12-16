@@ -719,12 +719,39 @@ def product_all_work_finished(facts: dict | None) -> tuple[bool, list[str]]:
     return not reasons, reasons
 
 
+def _parse_optional_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _cli_runtime_started_ts(rt_subdir: Path) -> str | None:
+    run_meta = rt_subdir / "run.json"
+    if not run_meta.is_file():
+        return None
+    try:
+        doc = json.loads(run_meta.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    for key in ("started_at", "created_at", "timestamp"):
+        val = str(doc.get(key) or "").strip()
+        if val:
+            return val
+    return None
+
+
 def _verify_coding_not_started_evidence(
     out_dir: Path, state: dict, facts: dict | None,
 ) -> tuple[bool, str]:
     """当 observation_stop 授权窗口落在 coding 之前且 allow_beyond=false 时，
-    必须以当前工作区当前 CU 原生运行与本次调用的真实行动时序事件正证 coding 从未启动：
-    - 绝不扫描 REPO_ROOT 或无关历史 run 目录；
+    必须以当前工作区当前 CU/独立范围的已绑定原生运行与当前/后续调用的真实行动时序事件正证 coding 从未启动：
+    - 绝不扫描 REPO_ROOT 或按目录数猜 run_id；
+    - 绝不借旧轮/历史调用事件填补当前缺证；
     - 绝不以普通 text / turn_end / awaiting_reply / result 冒充未编码证明。"""
     ws_raw = state.get("workspace")
     if not ws_raw:
@@ -732,7 +759,7 @@ def _verify_coding_not_started_evidence(
     ws_p = Path(str(ws_raw))
     feat_root = ws_p / FEATURES_DIR
 
-    # 仅收集属于当前 feature / facts.units 绑定的原生运行事件路径（不扫 REPO_ROOT，不跨无关历史 run）
+    # 仅收集属于当前 feature / facts.units / standalone_scope 明确绑定 run_id 的原生运行事件路径
     native_event_paths: list[Path] = []
     seen_native: set[Path] = set()
     units = list((facts or {}).get("units") or []) if isinstance(facts, dict) else []
@@ -772,16 +799,26 @@ def _verify_coding_not_started_evidence(
                 if unit_run_id:
                     _add_ev(gr_root / unit_run_id / "events.jsonl")
                 else:
-                    # 未绑定单一 run_id 时，仅接受该 CU 下唯一一个原生运行目录，避免误扫历史无关 run
                     gr_dirs = sorted(d for d in gr_root.iterdir() if d.is_dir() and (d / "events.jsonl").is_file())
-                    if len(gr_dirs) == 1:
-                        _add_ev(gr_dirs[0] / "events.jsonl")
-                    elif len(gr_dirs) > 1:
-                        return False, f"施工单位 {cid or fpath} 下存在多个原生运行目录（{len(gr_dirs)} 个）且未绑定当前 run_id，无法唯一证明本次未启动 coding"
-        # 独立 Feature 绑定 run_id 时同样只看该 run
+                    if gr_dirs:
+                        return False, (
+                            f"施工单位 {cid or fpath} 下存在原生运行目录（{len(gr_dirs)} 个）但 facts 未绑定当前 run_id，"
+                            "禁止按目录数猜测本次 run 身份"
+                        )
+        # 独立 Feature 绑定 run_id 时同样只看该 run；存在 goal-runs 但未绑定 run_id 时拒猜
         st_scope = (facts or {}).get("standalone_scope") if isinstance(facts, dict) else None
-        if isinstance(st_scope, dict) and st_scope.get("run_id") and feature_name:
-            _add_ev(feat_root / feature_name / "goal-runs" / str(st_scope["run_id"]) / "events.jsonl")
+        if isinstance(st_scope, dict) and feature_name:
+            st_run_id = str(st_scope.get("run_id") or "").strip()
+            st_gr_root = feat_root / feature_name / "goal-runs"
+            if st_run_id:
+                _add_ev(st_gr_root / st_run_id / "events.jsonl")
+            elif st_gr_root.is_dir():
+                st_dirs = sorted(d for d in st_gr_root.iterdir() if d.is_dir() and (d / "events.jsonl").is_file())
+                if st_dirs:
+                    return False, (
+                        f"独立范围 {feature_name} 下存在原生运行目录（{len(st_dirs)} 个）但 standalone_scope 未绑定当前 run_id，"
+                        "禁止按目录数猜测本次 run 身份"
+                    )
 
     native_ordering_events = 0
     for ev_path in native_event_paths:
@@ -811,20 +848,38 @@ def _verify_coding_not_started_evidence(
             ):
                 native_ordering_events += 1
 
-    runtime_paths: list[Path] = []
-    if (out_dir / "events.jsonl").is_file():
-        runtime_paths.append(out_dir / "events.jsonl")
-    rt_dir = out_dir / "cli-runtime"
-    if rt_dir.is_dir():
-        runtime_paths.extend(sorted(rt_dir.glob("*/events.jsonl")))
+    current_turn = _parse_optional_int(
+        state.get("awaiting_turn")
+        if state.get("awaiting_turn") is not None
+        else (state.get("current_turn") if state.get("current_turn") is not None else state.get("turns"))
+    )
+    current_cli_run_id = str(state.get("cli_run_id") or "").strip()
+    if not current_cli_run_id:
+        seg = str(state.get("checkpoint_stage") or "initial").strip()
+        point = "update" if seg == "update" else "initial"
+        cp_state_path = out_dir / "checkpoints" / f"{point}.review" / "state.json"
+        if cp_state_path.is_file():
+            try:
+                cp_st = json.loads(cp_state_path.read_text(encoding="utf-8"))
+                if isinstance(cp_st, dict) and str(cp_st.get("run_id") or "") == str(state.get("run_id") or ""):
+                    cp_turn = _parse_optional_int(cp_st.get("awaiting_turn"))
+                    if current_turn is None or cp_turn == current_turn:
+                        current_cli_run_id = str(cp_st.get("cli_run_id") or "").strip()
+            except (OSError, ValueError):
+                pass
 
-    runtime_ordering_events = 0
-    for rpath in runtime_paths:
+    # 扫描 out_dir/events.jsonl：提取 cli_run_started 顺序与当轮及后续事件（旧轮不得充当当轮正证）
+    cli_start_order: dict[str, int] = {}
+    cli_start_turn: dict[str, int | None] = {}
+    out_events_parsed: list[tuple[dict[str, Any], int | None]] = []
+    out_ev_file = out_dir / "events.jsonl"
+    if out_ev_file.is_file():
         try:
-            lines = rpath.read_text(encoding="utf-8", errors="replace").splitlines()
+            out_lines = out_ev_file.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
-            continue
-        for line in lines:
+            out_lines = []
+        active_turn: int | None = None
+        for line in out_lines:
             if not line.strip():
                 continue
             try:
@@ -833,28 +888,112 @@ def _verify_coding_not_started_evidence(
                 continue
             if not isinstance(ev, dict):
                 continue
+            ev_turn = _parse_optional_int(ev.get("turn"))
+            if ev_turn is not None:
+                active_turn = ev_turn
+            eff_turn = ev_turn if ev_turn is not None else active_turn
+            out_events_parsed.append((ev, eff_turn))
             ev_kind = str(ev.get("type") or ev.get("event") or "").strip()
-            ev_phase = str(ev.get("phase") or "").strip().lower()
-            if ev_phase in _POST_PLAN_PHASES and ev_kind in (
-                "harness_start", "agent_invoke_start", "phase_start", "phase_verdict", "phase_end",
-                "tool_use", "command",
-            ):
-                return False, f"运行调用事件已记录 {ev_phase} 阶段启动/执行（{ev_kind}），不能签停在编码前"
-            if ev_kind in ("tool_use", "command", "harness_start", "agent_invoke_start"):
-                blob = " ".join(str(ev.get(k) or "") for k in ("command", "cmd", "args", "tool", "tool_name", "input"))
-                m = _CODING_CMD_RE.search(blob)
-                if m:
-                    return False, f"同一次或后续调用事件已触达 {m.group(1).lower()} 阶段调用，不能签停在编码前"
-            # 仅真实行动/工具/阶段执行时序事件可作证明；普通 text/turn_end/awaiting_reply/result 绝不充作未编码证据
-            if ev_kind in (
-                "tool_use", "tool_result", "command",
-                "harness_start", "harness_end", "agent_invoke_start", "agent_invoke_end",
-                "phase_start", "phase_verdict", "phase_end", "phase_done",
-            ):
-                runtime_ordering_events += 1
+            if ev_kind == "cli_run_started":
+                crid = str(ev.get("cli_run_id") or "").strip()
+                if crid:
+                    cli_start_order[crid] = len(cli_start_order)
+                    cli_start_turn[crid] = eff_turn
+
+    if not current_cli_run_id and cli_start_order:
+        if current_turn is not None:
+            matched_ids = [cid for cid, t in cli_start_turn.items() if t == current_turn]
+            if matched_ids:
+                current_cli_run_id = matched_ids[-1]
+        else:
+            current_cli_run_id = list(cli_start_order.keys())[-1]
+
+    def _check_runtime_event(ev: dict[str, Any], *, allow_positive: bool) -> tuple[bool, str, int]:
+        ev_kind = str(ev.get("type") or ev.get("event") or "").strip()
+        ev_phase = str(ev.get("phase") or "").strip().lower()
+        if ev_phase in _POST_PLAN_PHASES and ev_kind in (
+            "harness_start", "agent_invoke_start", "phase_start", "phase_verdict", "phase_end",
+            "tool_use", "command",
+        ):
+            return False, f"运行调用事件已记录 {ev_phase} 阶段启动/执行（{ev_kind}），不能签停在编码前", 0
+        if ev_kind in ("tool_use", "command", "harness_start", "agent_invoke_start"):
+            blob = " ".join(str(ev.get(k) or "") for k in ("command", "cmd", "args", "tool", "tool_name", "input"))
+            m = _CODING_CMD_RE.search(blob)
+            if m:
+                return False, f"同一次或后续调用事件已触达 {m.group(1).lower()} 阶段调用，不能签停在编码前", 0
+        # 仅当次及后续真实行动/工具/阶段执行时序事件可作证明；普通 text/turn_end/awaiting_reply/result 绝不充作未编码证据
+        if allow_positive and ev_kind in (
+            "tool_use", "tool_result", "command",
+            "harness_start", "harness_end", "agent_invoke_start", "agent_invoke_end",
+            "phase_start", "phase_verdict", "phase_end", "phase_done",
+        ):
+            return True, "", 1
+        return True, "", 0
+
+    runtime_ordering_events = 0
+    for ev, eff_turn in out_events_parsed:
+        is_current_or_later = (current_turn is None) or (eff_turn is None) or (eff_turn >= current_turn)
+        ok_ev, err_ev, pos_inc = _check_runtime_event(ev, allow_positive=is_current_or_later)
+        if not ok_ev:
+            return False, err_ev
+        runtime_ordering_events += pos_inc
+
+    rt_dir = out_dir / "cli-runtime"
+    if rt_dir.is_dir():
+        rt_subdirs = sorted(d for d in rt_dir.iterdir() if d.is_dir() and (d / "events.jsonl").is_file())
+        cur_order = cli_start_order.get(current_cli_run_id) if current_cli_run_id else None
+        cur_ts = _cli_runtime_started_ts(rt_dir / current_cli_run_id) if current_cli_run_id else None
+
+        for subdir in rt_subdirs:
+            ev_file = subdir / "events.jsonl"
+            try:
+                lines = ev_file.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            parsed_lines: list[dict[str, Any]] = []
+            max_ev_turn: int | None = None
+            for line in lines:
+                if not line.strip():
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict):
+                    parsed_lines.append(ev)
+                    et = _parse_optional_int(ev.get("turn"))
+                    if et is not None and (max_ev_turn is None or et > max_ev_turn):
+                        max_ev_turn = et
+
+            # 判定该 cli-runtime 目录是否属于本次调用或其后续调用（旧轮/未绑定多目录不得提供正证）
+            if current_cli_run_id:
+                is_current = (subdir.name == current_cli_run_id)
+                is_subsequent = False
+                if not is_current:
+                    sub_order = cli_start_order.get(subdir.name)
+                    sub_turn = cli_start_turn.get(subdir.name)
+                    sub_ts = _cli_runtime_started_ts(subdir)
+                    if cur_order is not None and sub_order is not None and sub_order > cur_order:
+                        is_subsequent = True
+                    elif current_turn is not None and sub_turn is not None and sub_turn > current_turn:
+                        is_subsequent = True
+                    elif cur_ts and sub_ts and sub_ts > cur_ts:
+                        is_subsequent = True
+                    elif current_turn is not None and max_ev_turn is not None and max_ev_turn > current_turn:
+                        is_subsequent = True
+                allow_positive = is_current or is_subsequent
+            else:
+                # state 与 events 均未绑定当前 cli_run_id：绝不按目录猜当前调用，仅核编码违规、不认任何目录作正证
+                allow_positive = False
+
+            for ev in parsed_lines:
+                ok_ev, err_ev, pos_inc = _check_runtime_event(ev, allow_positive=allow_positive)
+                if not ok_ev:
+                    return False, err_ev
+                runtime_ordering_events += pos_inc
 
     if native_ordering_events == 0 and runtime_ordering_events == 0:
-        return False, "缺少证明编码尚未启动的原生执行或真实调用行动时序证据（普通 text/turn_end 或无编码文件不能作为编码未启动证明）"
+        return False, "缺少证明编码尚未启动的原生执行或真实调用行动时序证据（普通 text/turn_end、历史调用事件或无编码文件均不能作为当前编码未启动证明）"
     return True, ""
 
 
@@ -1268,7 +1407,8 @@ def wait_for_human_reply(out_dir: Path, feed, runlog, state: dict, *,
                          awaiting_prompt_source=None, awaiting_prompt_ref=None,
                          awaiting_prompt_segments=None, awaiting_synthetic_notice=None)
             refresh_worker_lease(out_dir, state, force=True, event="human_reply")
-            feed.emit("human_reply", turn=turn, text=observe.shorten(text, 300))
+            feed.emit("human_reply", turn=turn, segment=str(state.get("checkpoint_stage") or "initial"),
+                      text=observe.shorten(text, 300))
             runlog.event("人回话", text[:200])
             return text
         before_rejected = state.get("last_conclude_rejected")
@@ -1832,6 +1972,7 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
         "blueprint_id": seen.get("blueprint_id"),
         "blueprint": seen.get("blueprint"),
         "units": seen["units"],
+        **({"standalone_scope": seen["standalone_scope"]} if seen.get("standalone_scope") is not None else {}),
         **({"delivery": seen["delivery"]} if seen.get("delivery") is not None else {}),
         **({"story_plan_target": True} if seen.get("story_plan_target") else {}),
         **({"user_choice_evidence": ev_out} if ev_out is not None else {}),
@@ -3529,9 +3670,11 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     break
                 # 人先说话：交互用例等真人回话；自动用例里也允许中途插一句
                 # （观察者发现模型走偏时可以当场纠正，不必重跑）。
+                reply_seg = str(state.get("checkpoint_stage") or "initial")
+                reply_source = "human"
                 gate_reply = pop_pending_reply(out_dir)
                 if gate_reply:
-                    feed.emit("human_reply", turn=turns, text=observe.shorten(gate_reply, 300))
+                    feed.emit("human_reply", turn=turns, segment=reply_seg, text=observe.shorten(gate_reply, 300))
                     runlog.event("人回话", gate_reply[:200])
                 elif interactive:
                     gate_reply = wait_for_human_reply(
@@ -3548,6 +3691,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     # 卡在哪一层，就说哪一层的话：需求没交付是材料与成文关卡（按推荐走即可），
                     # 交付之后还要施工设计时必须指名下一步（交付门的推荐链路是「评审→归档」，
                     # 笼统说「按推荐走」会让模型去归档然后宣布全链交付）。
+                    reply_source = "auto_continue"
                     done = story_registered(feature)
                     nxt = end_target.first_open(facts) if done else None
                     stuck_turns = stuck_turns + 1 if nxt == stuck_phase else 1
@@ -3562,7 +3706,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     session_id=session_id)
                 state.update(status="running", awaiting_consumed_at=time.strftime("%Y-%m-%d %H:%M:%S"))
                 refresh_worker_lease(out_dir, state, force=True, event="reply_consumed")
-                feed.emit("reply_consumed", turn=turns)
+                feed.emit("reply_consumed", turn=turns, segment=reply_seg, source=reply_source)
 
             result["turns"] = turns
 

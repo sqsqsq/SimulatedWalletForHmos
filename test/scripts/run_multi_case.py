@@ -2089,6 +2089,55 @@ def events_idle_sec(run_dir: str | None) -> int | None:
         return None
     return max(0, int(time.time() - mtime))
 
+def _scan_worker_consumed_human_replies(ev_file: Path, *, run_id: str) -> list[dict[str, str]]:
+    """从本次 worker 的 events.jsonl 提取真实人类回话并已被 worker 消费的 (run_id, segment, turn) 列表。
+    仅当同一 (segment, turn) 同时存在 human_reply 与非 auto_continue 的 reply_consumed 时才计为实收；
+    auto_continue 续话、仅入队（未弹出）与未配对事件绝不计为实收。"""
+    if not ev_file.is_file():
+        return []
+    try:
+        lines = ev_file.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    cur_seg = "initial"
+    human_turns: set[tuple[str, str]] = set()
+    consumed: list[dict[str, str]] = []
+    seen: set[tuple[str, str, str]] = set()
+    rid = str(run_id or "").strip()
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        kind = str(ev.get("event") or ev.get("type") or "").strip()
+        explicit_seg = str(ev.get("segment") or ev.get("checkpoint_stage") or "").strip()
+        if explicit_seg:
+            cur_seg = explicit_seg
+        elif kind in ("update_checkpoint", "resume_update", "update_started"):
+            cur_seg = "update"
+        turn_raw = ev.get("turn")
+        turn_str = str(turn_raw).strip() if turn_raw is not None and str(turn_raw).strip() else ""
+        if not turn_str:
+            continue
+        seg = explicit_seg or cur_seg
+        if kind == "human_reply":
+            human_turns.add((seg, turn_str))
+        elif kind == "reply_consumed":
+            src = str(ev.get("source") or "").strip().lower()
+            if src == "auto_continue":
+                continue
+            if (seg, turn_str) in human_turns:
+                key = (rid, seg, turn_str)
+                if key not in seen:
+                    seen.add(key)
+                    consumed.append({"run_id": rid, "segment": seg, "turn": turn_str})
+    return consumed
+
+
 def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
     if record.get("retry_finalized") and record.get("status") in {
             "content_policy_rejected", "cli_config_exhausted",
@@ -2138,6 +2187,7 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
         ev_file = run_dir_path / "events.jsonl"
         current_rid = str(record.get("run_id") or "")
         if ev_file.is_file():
+            record["consumed_human_replies"] = _scan_worker_consumed_human_replies(ev_file, run_id=current_rid)
             try:
                 _refresh_live_native_sessions(run_dir_path, record)
             except Exception as exc:  # noqa: BLE001
@@ -2165,6 +2215,9 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
             except Exception:  # noqa: BLE001
                 pass
         else:
+            existing_consumed = record.get("consumed_human_replies") or []
+            if any(isinstance(it, dict) and str(it.get("run_id") or "") != current_rid for it in existing_consumed):
+                record["consumed_human_replies"] = []
             existing_iso = record.get("isolation") or {}
             if existing_iso.get("run_id") != current_rid:
                 record["isolation"] = _effective_isolation(
@@ -3304,10 +3357,33 @@ def _substantive_progress_snapshot(record: dict[str, Any]) -> dict[str, Any]:
             "id": str(it.get("id") or ""),
             "basis": str(it.get("basis") or ""),
             "segment": str(it.get("segment") or ""),
+            "run_id": str(it.get("run_id") or ""),
+            "turn": str(it.get("turn") or ""),
         }
         for it in (record.get("answered_questions") or [])
         if isinstance(it, dict)
     ]
+    ans_step_turns = [
+        {
+            "step": str(it.get("step") or ""),
+            "run_id": str(it.get("run_id") or ""),
+            "segment": str(it.get("segment") or ""),
+            "turn": str(it.get("turn") or ""),
+        }
+        for it in (record.get("answered_step_turns") or [])
+        if isinstance(it, dict)
+    ]
+    consumed_replies = sorted(
+        {
+            (
+                str(it.get("run_id") or ""),
+                str(it.get("segment") or ""),
+                str(it.get("turn") or ""),
+            )
+            for it in (record.get("consumed_human_replies") or [])
+            if isinstance(it, dict) and str(it.get("turn") or "").strip()
+        }
+    )
     reviews_raw = record.get("review_conclusions") if isinstance(record.get("review_conclusions"), list) else []
     reviews = [
         {
@@ -3334,8 +3410,9 @@ def _substantive_progress_snapshot(record: dict[str, Any]) -> dict[str, Any]:
         "answered_questions": ans_qs,
         "answered_questions_count": len(ans_qs),
         "answered_steps": sorted(str(x) for x in (record.get("answered_steps") or [])),
+        "answered_step_turns": ans_step_turns,
+        "consumed_human_replies": [list(t) for t in consumed_replies],
         "pending_reply_exists": pending_reply_exists,
-        "human_wait_events": record.get("human_wait_events"),
         "last_reply_status": record.get("last_reply_status"),
         "review_conclusions": reviews,
     }
@@ -3411,30 +3488,56 @@ def _analyze_directional_progress(prev_snap: dict[str, Any] | None, cur_snap: di
     if int(cur_snap.get("pending_host_check_count") or 0) < int(prev_snap.get("pending_host_check_count") or 0):
         progressed.append("isolation:pending_host_check_cleared")
 
-    # 2) 真实业务问题获答并已被 worker 消费（缺事件、入队或仅 reply.json 消失均不算已收）
-    reply_received = not bool(cur_snap.get("pending_reply_exists")) and cur_snap.get("last_reply_status") != "refused"
-    if reply_received:
-        prev_hwe = prev_snap.get("human_wait_events")
-        cur_hwe = cur_snap.get("human_wait_events")
-        worker_confirmed = (
-            isinstance(prev_hwe, int) and isinstance(cur_hwe, int)
-            and cur_hwe > prev_hwe
-        )
-        if worker_confirmed:
-            prev_q_keys = {
-                (str(q.get("id") or ""), str(q.get("basis") or ""), str(q.get("segment") or ""))
-                for q in (prev_snap.get("answered_questions") or []) if isinstance(q, dict)
-            }
-            for q in (cur_snap.get("answered_questions") or []):
-                if not isinstance(q, dict):
-                    continue
-                qk = (str(q.get("id") or ""), str(q.get("basis") or ""), str(q.get("segment") or ""))
-                if qk not in prev_q_keys:
-                    progressed.append(f"question:{qk[0] or qk[1]}:answered_received")
-            prev_steps = set(str(s) for s in (prev_snap.get("answered_steps") or []))
-            for st in (cur_snap.get("answered_steps") or []):
-                if str(st) not in prev_steps:
-                    progressed.append(f"step:{st}:answered_received")
+    # 2) 真实业务问题获答并已被本次 worker 实收（沿 run_id/segment/turn 与 human_reply + 非 auto_continue reply_consumed 配对，
+    #    仅认该答复第一次实收；仅入队、旧轮、重复刷新、auto_continue 续话均不算）
+    def _consumed_set(snap: dict[str, Any]) -> set[tuple[str, str, str]]:
+        out: set[tuple[str, str, str]] = set()
+        for it in (snap.get("consumed_human_replies") or []):
+            if isinstance(it, (list, tuple)) and len(it) == 3:
+                r, s, t = str(it[0] or "").strip(), str(it[1] or "").strip(), str(it[2] or "").strip()
+                if r and s and t:
+                    out.add((r, s, t))
+            elif isinstance(it, dict):
+                r = str(it.get("run_id") or "").strip()
+                s = str(it.get("segment") or "").strip()
+                t = str(it.get("turn") or "").strip()
+                if r and s and t:
+                    out.add((r, s, t))
+        return out
+
+    def _received_questions(snap: dict[str, Any]) -> set[tuple[str, str, str, str, str]]:
+        cset = _consumed_set(snap)
+        out: set[tuple[str, str, str, str, str]] = set()
+        for q in (snap.get("answered_questions") or []):
+            if not isinstance(q, dict):
+                continue
+            r = str(q.get("run_id") or "").strip()
+            s = str(q.get("segment") or "").strip()
+            t = str(q.get("turn") or "").strip()
+            if r and s and t and (r, s, t) in cset:
+                out.add((str(q.get("id") or ""), str(q.get("basis") or ""), s, r, t))
+        return out
+
+    def _received_steps(snap: dict[str, Any]) -> set[tuple[str, str, str, str]]:
+        cset = _consumed_set(snap)
+        out: set[tuple[str, str, str, str]] = set()
+        for st in (snap.get("answered_step_turns") or []):
+            if not isinstance(st, dict):
+                continue
+            step_id = str(st.get("step") or "").strip()
+            r = str(st.get("run_id") or "").strip()
+            s = str(st.get("segment") or "").strip()
+            t = str(st.get("turn") or "").strip()
+            if step_id and r and s and t and (r, s, t) in cset:
+                out.add((step_id, r, s, t))
+        return out
+
+    prev_rec_qs = _received_questions(prev_snap)
+    for qk in sorted(_received_questions(cur_snap) - prev_rec_qs):
+        progressed.append(f"question:{qk[0] or qk[1]}:answered_received")
+    prev_rec_steps = _received_steps(prev_snap)
+    for sk in sorted(_received_steps(cur_snap) - prev_rec_steps):
+        progressed.append(f"step:{sk[0]}:answered_received")
 
     # 3) 阅读审查结论推进
     prev_rs = prev_snap.get("reading_state")
@@ -5649,6 +5752,19 @@ def command_reply(suite_id: str, case_id: str, text: str,
             record["interaction_state"] = (
                 "adaptive_sent" if reply_mode == "adaptive" else record.get("interaction_state"))
             record_answered(record, steps)
+            if steps:
+                existing_st = {
+                    (str(it.get("step") or ""), str(it.get("run_id") or ""),
+                     str(it.get("segment") or ""), str(it.get("turn") or ""))
+                    for it in (record.get("answered_step_turns") or []) if isinstance(it, dict)
+                }
+                for st in steps:
+                    st_key = (str(st), run_id, seg, turn)
+                    if st_key not in existing_st:
+                        existing_st.add(st_key)
+                        record.setdefault("answered_step_turns", []).append({
+                            "step": str(st), "run_id": run_id, "segment": seg, "turn": turn, "at": now(),
+                        })
             req = record.get("last_adaptive_request") or {}
             q_id = req.get("structured_question_id")
             q_basis = req.get("structured_question_basis")

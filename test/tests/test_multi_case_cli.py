@@ -1426,7 +1426,11 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             closure = {
                 "end_at": "phase:plan", "target_closed": True, "target_missing": [],
                 "blueprint_id": "bp-1",
-                "units": [{"change_unit_id": "cu-1", "design": "constructable", "phases": {"plan": {"state": "closed"}}}],
+                "units": [{
+                    "change_unit_id": "cu-1", "run_id": "gr-1",
+                    "scope": {"status": "frozen", "run_id": "gr-1"},
+                    "design": "constructable", "phases": {"plan": {"state": "closed"}},
+                }],
                 "product_status": {"state": "known", "unknown": False},
                 "product_work_remaining": {"has_remaining": True, "reasons": ["coding_open"]},
                 "reading": {"state": "complete", "items": []},
@@ -1578,11 +1582,95 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 )
                 self.assertIsNotNone(popped)
 
-                # 9) 无 Story 独立 Feature 具备 standalone_scope 时，observe 按独立范围核算覆盖，不在 units 为空时报缺 CU
+                # 8b) R5 时序严检对照：禁止按目录数猜 run_id、旧轮调用不得补当前缺证（observer.json A/B/C）、合法无 run、后续编码启动
+                unbound_closure = {
+                    **closure,
+                    "units": [{"change_unit_id": "cu-1", "design": "constructable", "phases": {"plan": {"state": "closed"}}}],
+                }
+                ok_unbound, err_unbound = rc._verify_coding_not_started_evidence(out_dir, dict(state), unbound_closure)
+                self.assertFalse(ok_unbound, "存在 goal-runs/gr-1 但 facts 未绑定 run_id 时禁止按目录数猜 ID")
+                self.assertIn("run_id", err_unbound)
+
+                # observer.json A / B / C 同位复现（旧轮 previous 有 tool_use，当前 current 仅 turn_end -> 必须拒签）
+                obs_out = root / "obs-proof-out"
+                (obs_out / "cli-runtime" / "current").mkdir(parents=True)
+                (obs_out / "cli-runtime" / "previous").mkdir(parents=True)
+                obs_state_unbound = {"workspace": str(ws), "feature": "proof-feature"}
+                obs_facts = {"units": [{"change_unit_id": "cu-proof", "run_id": "run-current"}]}
+                # A: current=[turn_end], previous=[]
+                (obs_out / "cli-runtime" / "current" / "events.jsonl").write_text(json.dumps({"type": "turn_end"}) + "\n", encoding="utf-8")
+                (obs_out / "cli-runtime" / "previous" / "events.jsonl").write_text("", encoding="utf-8")
+                self.assertFalse(rc._verify_coding_not_started_evidence(obs_out, obs_state_unbound, obs_facts)[0])
+                # B: current=[turn_end], previous=[tool_use]（无论是否绑定 cli_run_id="current"，旧轮均不得补当前缺证）
+                (obs_out / "cli-runtime" / "previous" / "events.jsonl").write_text(
+                    json.dumps({"type": "tool_use", "tool": "read_file"}) + "\n", encoding="utf-8",
+                )
+                self.assertFalse(rc._verify_coding_not_started_evidence(obs_out, obs_state_unbound, obs_facts)[0])
+                self.assertFalse(rc._verify_coding_not_started_evidence(
+                    obs_out, {**obs_state_unbound, "cli_run_id": "current", "awaiting_turn": 2}, obs_facts,
+                )[0])
+                # C: current=[phase_start coding] -> 拒签
+                (obs_out / "cli-runtime" / "current" / "events.jsonl").write_text(
+                    json.dumps({"type": "phase_start", "phase": "coding"}) + "\n", encoding="utf-8",
+                )
+                self.assertFalse(rc._verify_coding_not_started_evidence(
+                    obs_out, {**obs_state_unbound, "cli_run_id": "current", "awaiting_turn": 2}, obs_facts,
+                )[0])
+                # 合法无 run（无 goal-runs 目录，本次绑定 current 有真实 pre-coding tool_use）-> 通过
+                (obs_out / "cli-runtime" / "current" / "events.jsonl").write_text(
+                    json.dumps({"type": "tool_use", "tool": "read_file", "turn": 2}) + "\n", encoding="utf-8",
+                )
+                (obs_out / "cli-runtime" / "previous" / "events.jsonl").write_text(
+                    json.dumps({"type": "tool_use", "tool": "read_file", "turn": 1}) + "\n", encoding="utf-8",
+                )
+                self.assertTrue(rc._verify_coding_not_started_evidence(
+                    obs_out, {**obs_state_unbound, "cli_run_id": "current", "awaiting_turn": 2}, obs_facts,
+                )[0])
+                # 后续调用启动 coding -> 拒签
+                (obs_out / "cli-runtime" / "subsequent").mkdir(parents=True)
+                (obs_out / "cli-runtime" / "subsequent" / "events.jsonl").write_text(
+                    json.dumps({"type": "phase_start", "phase": "coding", "turn": 3}) + "\n", encoding="utf-8",
+                )
+                (obs_out / "events.jsonl").write_text(
+                    json.dumps({"event": "cli_run_started", "cli_run_id": "previous", "turn": 1}) + "\n"
+                    + json.dumps({"event": "cli_run_started", "cli_run_id": "current", "turn": 2}) + "\n"
+                    + json.dumps({"event": "cli_run_started", "cli_run_id": "subsequent", "turn": 3}) + "\n",
+                    encoding="utf-8",
+                )
+                self.assertFalse(rc._verify_coding_not_started_evidence(
+                    obs_out, {**obs_state_unbound, "cli_run_id": "current", "awaiting_turn": 2}, obs_facts,
+                )[0])
+
+                # 9) R5：end_target.observe 保留 unit.run_id / scope.run_id，且无 Story 无蓝图的合法独立 Feature
+                #    直接按 standalone_scope 核算覆盖并随 closure_facts 透传 standalone_scope
                 import end_target  # noqa: PLC0415
-                with mock.patch.object(end_target, "blueprint_of", return_value="bp-standalone"), \
+                with mock.patch.object(end_target, "blueprint_of", return_value="bp-unit"), \
                         mock.patch.object(end_target, "observe_native", return_value={
                             "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
+                            "units": [{
+                                "change_unit_id": "cu-1", "feature_id": "ISSUE-206",
+                                "feature_path": "doc/features/ISSUE-206/change-units/cu-1",
+                                "design": {"verdict": "constructable", "issues": []},
+                                "scope": {"status": "frozen", "owner": "goal-run", "run_id": "gr-unit-9"},
+                                "phases": {"plan": {"kind": "executed", "completion": {"summary": True, "closure": True, "verdict": "PASS"}, "freshness": {"verdict": "fresh"}}},
+                            }],
+                            "work_remaining": True,
+                            "work_remaining_reasons": ["coding_open"],
+                        }):
+                    obs_u = end_target.observe(
+                        ws, "doc/features", "ISSUE-206", {"kind": "phase", "phase": "plan"},
+                        case=None, story_build="cli.mjs", start_phase="plan",
+                    )
+                self.assertTrue(obs_u["reached"], obs_u)
+                self.assertEqual("gr-unit-9", obs_u["units"][0]["run_id"])
+                self.assertEqual("gr-unit-9", obs_u["units"][0]["scope"]["run_id"])
+
+                st_gr = ws / "doc/features/FEAT-STANDALONE/goal-runs/gr-st/events.jsonl"
+                st_gr.parent.mkdir(parents=True, exist_ok=True)
+                st_gr.write_text(json.dumps({"type": "phase_verdict", "phase": "plan", "verdict": "PASS"}) + "\n", encoding="utf-8")
+                with mock.patch.object(end_target, "blueprint_of", return_value=None), \
+                        mock.patch.object(end_target, "observe_native", return_value={
+                            "blueprint": {"status": "missing", "admitted": False, "projection": None, "issues": []},
                             "units": [],
                             "work_remaining": False,
                             "work_remaining_reasons": [],
@@ -1590,6 +1678,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                                 "feature_id": "FEAT-STANDALONE",
                                 "status": "frozen",
                                 "source": "standalone",
+                                "run_id": "gr-st",
                                 "completion_target": "request",
                                 "phase_chain": ["plan"],
                                 "requested_results": [],
@@ -1609,6 +1698,21 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertTrue(obs_st["reached"], obs_st)
                 self.assertEqual([], obs_st["missing"])
                 self.assertFalse(obs_st["product_work_remaining"]["has_remaining"])
+                self.assertEqual("gr-st", obs_st["standalone_scope"]["run_id"])
+                with mock.patch.object(rc, "observe_target", return_value=obs_st), \
+                        mock.patch.object(rc, "REPO_ROOT", ws), \
+                        mock.patch.object(rc, "reading_facts", return_value={"state": "not_applicable", "items": []}):
+                    cf_st = rc.closure_facts(
+                        "FEAT-STANDALONE", "plan", {"kind": "phase", "phase": "plan"}, None,
+                        out_dir=out_dir, state={"feature": "FEAT-STANDALONE", "run_id": "run-st", "workspace": str(ws)},
+                    )
+                self.assertEqual("gr-st", cf_st["standalone_scope"]["run_id"])
+                st_out = root / "standalone-out"
+                st_out.mkdir(parents=True)
+                (st_out / "events.jsonl").write_text(json.dumps({"type": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
+                self.assertTrue(rc._verify_coding_not_started_evidence(
+                    st_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2}, cf_st,
+                )[0])
 
     def test_s01_unauthorized_resume_update_zero_delivery(self) -> None:
         """S01：未授权或前置回执未满足时 resume-update 零投递且不写 update.json / resumed_update。"""
