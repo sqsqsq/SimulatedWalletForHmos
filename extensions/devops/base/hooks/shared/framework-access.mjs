@@ -348,13 +348,23 @@ export function verifyReusedScope(projectRoot, feature, { goalRunId = undefined 
     const reasons = [...(res.reasons ?? [])];
     const chain = Array.isArray(resolvedScope.scope.phase_chain) ? resolvedScope.scope.phase_chain : [];
     const reqResults = Array.isArray(resolvedScope.scope.requested_results) ? resolvedScope.scope.requested_results : [];
+    const reusedPhases = Array.isArray(resolvedScope.scope.reused_phases) ? [...resolvedScope.scope.reused_phases] : [];
+    const reusedProducers = {};
+    for (const r of reusedPhases) {
+      if (!r || typeof r === 'string' || !r.phase) continue;
+      const refs = Array.isArray(r.evidence_refs) ? r.evidence_refs : [];
+      const runRef = refs.find(ref => typeof ref?.run_id === 'string' && ref.run_id.trim());
+      reusedProducers[r.phase] = { run_id: runRef ? runRef.run_id.trim() : null };
+    }
     return {
       status: 'ok',
       complete: Boolean(res.complete) && reasons.length === 0,
       reasons,
       completion_target: resolvedScope.scope.completion_target ?? null,
       phase_chain: [...chain],
-      reused_phases: Array.isArray(resolvedScope.scope.reused_phases) ? [...resolvedScope.scope.reused_phases] : [],
+      reused_phases: reusedPhases,
+      reused_phase_producers: reusedProducers,
+      obligations: Array.isArray(resolvedScope.scope.obligations) ? [...resolvedScope.scope.obligations] : [],
       requested_results: [...reqResults],
       run_id: resolvedScope.run_id ?? null,
       scope_fingerprint: executionScopeFingerprint(resolvedScope.scope),
@@ -362,6 +372,28 @@ export function verifyReusedScope(projectRoot, feature, { goalRunId = undefined 
   } catch (e) {
     return { ...failure('invalid', e), complete: false, reasons: [String(e?.message ?? e)] };
   }
+}
+
+const IMG_PATH_RE = /\.(?:png|jpe?g|webp|gif)$/i;
+const BOUND_IMG_TOKEN_RE = /(?<![A-Za-z0-9_./\\-])([A-Za-z0-9_./\\-]+\.(?:png|jpe?g|webp|gif))(?![A-Za-z0-9_./\\-])/gi;
+const MD_IMG_LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)\)/g;
+
+function extractBoundImagePaths(nativeRoot, boundText, baseDir = null) {
+  const out = new Set();
+  if (!boundText) return out;
+  const addCandidate = (raw) => {
+    const clean = String(raw ?? '').trim().replace(/^['"`<]|['"`>]$/g, '').split(/[?#]/)[0];
+    if (!clean || /^[a-z][a-z0-9+.-]*:/i.test(clean) || !IMG_PATH_RE.test(clean)) return;
+    const normRoot = normRelPath(nativeRoot, clean);
+    if (normRoot) out.add(normRoot);
+    if (baseDir && !path.isAbsolute(clean)) {
+      const fromBase = normRelPath(nativeRoot, path.resolve(baseDir, clean));
+      if (fromBase) out.add(fromBase);
+    }
+  };
+  for (const m of String(boundText).matchAll(MD_IMG_LINK_RE)) addCandidate(m[1]);
+  for (const m of String(boundText).matchAll(BOUND_IMG_TOKEN_RE)) addCandidate(m[1]);
+  return out;
 }
 
 function normRelPath(root, p) {
@@ -485,22 +517,50 @@ export function compareExplicitRequest(projectRoot, ownerLabel, actual, expected
 
   if (explicitUx.length) {
     let boundText = reqText ?? '';
-    if (!boundText && fixedReqRel) {
+    let boundBaseDir = null;
+    if (fixedReqRel) {
       const abs = path.resolve(native.root, fixedReqRel);
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      boundBaseDir = path.dirname(abs);
+      if (!boundText && fs.existsSync(abs) && fs.statSync(abs).isFile()) {
         try { boundText = fs.readFileSync(abs, 'utf8'); } catch {}
       }
     }
-    const boundSet = new Set(sourceFiles);
-    const missingUx = explicitUx.filter(rawUx => {
-      const uxRel = normRelPath(native.root, rawUx);
-      return !(uxRel && boundSet.has(uxRel)) && !(uxRel && boundText && (boundText.includes(uxRel) || boundText.includes(rawUx.replace(/\\/g, '/'))));
-    }).map(rawUx => normRelPath(native.root, rawUx) || rawUx);
-    if (missingUx.length) reasons.push(`显式 --ux（${missingUx.join('、')}）不在 ${ownerLabel} 已绑定来源或需求原件中，禁止静默沿用旧范围`);
+    const boundUxSet = new Set();
+    for (const sf of sourceFiles) if (IMG_PATH_RE.test(sf)) boundUxSet.add(sf);
+    for (const extracted of extractBoundImagePaths(native.root, boundText, boundBaseDir)) boundUxSet.add(extracted);
+    const hasBoundUxEvidence = Boolean(boundText || sourceFiles.length);
+    const expNormList = explicitUx.map(rawUx => ({ raw: rawUx, rel: normRelPath(native.root, rawUx) || rawUx.replace(/\\/g, '/') }));
+    const expNormSet = new Set(expNormList.map(x => x.rel));
+    if (!hasBoundUxEvidence) {
+      unverifiable = true;
+      reasons.push(`${ownerLabel} 缺少可核的已绑定附件或需求原件，无法核实显式 --ux（${expNormList.map(x => x.rel).join('、')}）`);
+    } else {
+      const added = expNormList.filter(x => !boundUxSet.has(x.rel)).map(x => x.rel);
+      const removed = [...boundUxSet].filter(p => !expNormSet.has(p));
+      if (added.length) {
+        reasons.push(`显式 --ux（${added.join('、')}）不在 ${ownerLabel} 已绑定附件集合中，禁止静默沿用旧范围`);
+      }
+      if (removed.length) {
+        reasons.push(`显式 --ux 删减了 ${ownerLabel} 已绑定附件（${removed.join('、')}），禁止静默沿用旧范围`);
+      }
+      if (!added.length && !removed.length) {
+        for (const item of expNormList) {
+          const abs = path.isAbsolute(item.raw) ? item.raw : path.resolve(native.root, item.raw);
+          if (item.rel.startsWith('..') || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+            reasons.push(`显式 --ux 附件原件不存在或不可读：${item.rel}`);
+          }
+        }
+      }
+    }
   }
 
-  if (completionTarget && actual.completionTarget && completionTarget !== actual.completionTarget) {
-    reasons.push(`显式 --completion-target（${completionTarget}）与 ${ownerLabel} 完成目标（${actual.completionTarget}）不一致`);
+  if (completionTarget) {
+    if (!actual.completionTarget) {
+      unverifiable = true;
+      reasons.push(actual.targetUnverifiableMsg || `${ownerLabel} 未记录可核的完成目标（completion_target），无法核实显式 --completion-target（${completionTarget}）`);
+    } else if (completionTarget !== actual.completionTarget) {
+      reasons.push(`显式 --completion-target（${completionTarget}）与 ${ownerLabel} 完成目标（${actual.completionTarget}）不一致`);
+    }
   }
   if (Array.isArray(expectedResults) && expectedResults.length) {
     if (Array.isArray(actual.requestedResults)) {
@@ -1101,9 +1161,17 @@ function readPhaseClosure(projectRoot, feature, phase, { goalRunId = undefined, 
     freshness: null, verifier: null, closed: false, issues: [], ...extra,
   });
   try {
-    const reqRunId = resolveEffectiveRunId(phaseProducer?.run_id ?? goalRunId);
+    const hasExplicitProducerRun = Boolean(phaseProducer && Object.prototype.hasOwnProperty.call(phaseProducer, 'run_id'));
+    const producerRunState = hasExplicitProducerRun
+      ? (phaseProducer.run_id === null ? 'explicit_runless' : 'explicit_run')
+      : (goalRunId ? 'explicit_run' : 'unknown');
+    const reqRunId = producerRunState === 'explicit_runless'
+      ? undefined
+      : (hasExplicitProducerRun ? String(phaseProducer.run_id ?? '').trim() || undefined : resolveEffectiveRunId(goalRunId));
     const resolvedScope = native.module('scripts/utils/goal-run-creation.ts').resolveEffectiveScopeSource(native.root, feature, reqRunId);
-    const owner = resolvedScope?.run_id ? 'run' : (resolvedScope?.scope ? 'feature' : 'none');
+    const owner = producerRunState === 'explicit_runless'
+      ? (resolvedScope?.scope ? 'feature' : 'none')
+      : (resolvedScope?.run_id ? 'run' : (resolvedScope?.scope ? 'feature' : 'none'));
     const runId = owner === 'run' ? (resolvedScope.run_id ?? reqRunId ?? null) : null;
     const scopeFp = resolvedScope?.scope ? native.module('scripts/utils/execution-scope.ts').executionScopeFingerprint(resolvedScope.scope) : null;
 
@@ -1194,7 +1262,7 @@ function readPhaseClosure(projectRoot, feature, phase, { goalRunId = undefined, 
     }
 
     return {
-      status: 'ok', feature, phase, owner, run_id: runId, attempt_id: verifiedAttemptId, scope_fingerprint: scopeFp,
+      status: 'ok', feature, phase, owner, producer_run_state: producerRunState, run_id: runId, attempt_id: verifiedAttemptId, scope_fingerprint: scopeFp,
       summary_path: summaryRel, closure_fingerprint: summaryOk ? summarySha : null,
       committed_at: summaryOk ? (summary.closure_commit?.committed_at ?? null) : null,
       evidence_manifest_path: commitManifestRel || canonicalManifestRel,
@@ -1209,15 +1277,16 @@ function readPhaseClosure(projectRoot, feature, phase, { goalRunId = undefined, 
   }
 }
 
-const STRICT_PATH_LITERAL_RE = /^(?:(?:doc\/|\.\.?\/)\S+|[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\.[A-Za-z0-9]{1,8})$/;
+const EXPLICIT_ARTIFACT_EXT_RE = /^[^\s/\\]+\.(?:md|markdown|ya?ml|json|ts|tsx|js|mjs|cjs|ets|py|sh|svg|png|jpe?g|webp|gif|txt|html|htm|pdf|docx?|xlsx?|csv|xml|log)$/i;
+const EXPLICIT_PATH_ROOT_RE = /^(?:doc\/|\.\.?\/|spec\/|plan\/|coding\/|review\/|ut\/|testing\/|AR\/|blueprint\/)\S+/i;
 
 /**
- * 逐件核验 CU 实际交付实物与对应阶段正式证据（B组）：
- * 按原生产物清单精确匹配文件，撤销斜杠/扩展名对业务短语的一票误判，不自派重跑命令。
+ * 逐件核验 CU 实际交付实物与对应阶段正式证据（R8）：
+ * 按原生产物清单精确匹配文件，中英文明确文件名同判；版本号与业务短语交主会话核意，不以文字形态代判成功或失败。
  */
 export function verifyCuDeliverables(projectRoot, feature, {
   goalRunId = undefined, requestedResults = [], completionTarget = null,
-  phaseChain = [], reusedPhases = [], requiredOutputsByPhase = {}, phaseProducers = {},
+  phaseChain = [], reusedPhases = [], requiredOutputsByPhase = undefined, phaseProducers = {},
 } = {}) {
   const native = loadNative(projectRoot);
   const idInfo = featureIdentity(projectRoot, feature);
@@ -1254,20 +1323,21 @@ export function verifyCuDeliverables(projectRoot, feature, {
   const getClosure = (ph) => {
     if (!closureCache.has(ph)) {
       const prod = phaseProducers?.[ph] ?? null;
-      const effRun = prod && 'run_id' in prod ? prod.run_id : goalRunId;
+      const hasProdRun = Boolean(prod && Object.prototype.hasOwnProperty.call(prod, 'run_id'));
+      const effRun = hasProdRun ? prod.run_id : goalRunId;
       closureCache.set(ph, readPhaseClosure(projectRoot, feature, ph, { goalRunId: effRun ?? undefined, phaseProducer: prod }));
     }
     return closureCache.get(ph);
   };
   const getManifest = (ph) => (manifestCache.has(ph) ? manifestCache.get(ph) : (manifestCache.set(ph, loadPhaseEvidenceManifest(native.root, feature, ph)), manifestCache.get(ph)));
 
-  const targets = [], seenInv = new Set(), businessResults = [], deficits = [], openable = [], verifiedArtifacts = [];
+  const targets = [], seenInv = new Set(), businessResults = [], unclassifiedResults = [], deficits = [], openable = [], verifiedArtifacts = [];
   const addTarget = (rec, request, explicit) => { if (!seenInv.has(rec.invPath)) { seenInv.add(rec.invPath); targets.push({ ...rec, request, explicit }); } };
   const pushDeficit = (request, p, ph, reason) => deficits.push({
     request, path: p, phase: ph, owner: ph || 'design', reason,
   });
 
-  const classifyToken = (raw, explicit) => {
+  const classifyRequestItem = (raw, explicit) => {
     const token = String(raw ?? '').trim().replace(/\\/g, '/');
     if (!token) return;
     if (byInvPath.has(token)) { addTarget(byInvPath.get(token), raw, explicit); return; }
@@ -1288,18 +1358,26 @@ export function verifyCuDeliverables(projectRoot, feature, {
     const baseHits = byBase.get(token) ?? [];
     if (baseHits.length === 1) { addTarget(baseHits[0], raw, explicit); return; }
     if (baseHits.length > 1) { pushDeficit(raw, token, null, `点名文件「${token}」存在歧义，匹配多份登记产物：${baseHits.map(h => h.invPath).join('、')}`); return; }
-    if (STRICT_PATH_LITERAL_RE.test(token)) {
+    const isExplicitFileOrPath = EXPLICIT_PATH_ROOT_RE.test(token) || EXPLICIT_ARTIFACT_EXT_RE.test(token);
+    if (isExplicitFileOrPath) {
       pushDeficit(raw, token, null, `点名文件「${token}」未在当前 Feature（${featureRel ?? feature}）原生产物清单登记或指向其他对象`);
       return;
     }
     businessResults.push(raw);
+    unclassifiedResults.push({ request: raw, reason: '未匹配原生产物清单且非明确文件路径，交原主会话按原请求意图核对，脚本不从文本形态代签业务达成' });
   };
 
-  for (const r of Array.isArray(requestedResults) ? requestedResults : []) classifyToken(r, true);
-  for (const ph of Array.isArray(phaseChain) ? phaseChain : []) {
-    const reqOuts = requiredOutputsByPhase?.[ph];
-    if (Array.isArray(reqOuts)) {
-      for (const outName of reqOuts) classifyToken(outName, false);
+  for (const r of Array.isArray(requestedResults) ? requestedResults : []) classifyRequestItem(r, true);
+  const reusedList = (Array.isArray(reusedPhases) ? reusedPhases : []).map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
+  const allPhases = [...new Set([...(Array.isArray(phaseChain) ? phaseChain : []), ...reusedList])];
+  for (const ph of allPhases) {
+    if (requiredOutputsByPhase && Object.prototype.hasOwnProperty.call(requiredOutputsByPhase, ph)) {
+      const reqOuts = requiredOutputsByPhase[ph];
+      if (reqOuts === null || reqOuts === undefined) {
+        pushDeficit(`${ph}:required_outputs`, `${ph}/required_outputs`, ph, `${ph} 阶段必需产物清单（required_outputs）未取得（null），不得当作空要求跳过`);
+      } else if (Array.isArray(reqOuts)) {
+        for (const outName of reqOuts) classifyRequestItem(outName, false);
+      }
     }
     getClosure(ph);
   }
@@ -1355,9 +1433,11 @@ export function verifyCuDeliverables(projectRoot, feature, {
 
   return {
     ok: deficits.length === 0, completion_target: completionTarget, openable_artifacts: openable,
-    verified_artifacts: verifiedArtifacts, business_results: businessResults, deficits,
+    verified_artifacts: verifiedArtifacts, business_results: businessResults,
+    ...(unclassifiedResults.length ? { unclassified_results: unclassifiedResults, needs_owner_intent_check: true } : {}),
+    deficits,
     phase_closures: phaseClosures, pending_receipt_projections: pendingReceiptProjections,
-    reused_phases: Array.isArray(reusedPhases) ? reusedPhases : [],
+    reused_phases: reusedList,
   };
 }
 

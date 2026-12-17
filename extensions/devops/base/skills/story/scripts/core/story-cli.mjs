@@ -333,6 +333,10 @@ async function main() {
             state: figSt.state,
             reason: figSt.reason,
             ...(figSt.visual_verification ? { visual_verification: figSt.visual_verification } : {}),
+            ...(figSt.visual_benefit_pending ? { visual_benefit_pending: true } : {}),
+            ...(figSt.viewed_artifact ? { viewed_artifact: figSt.viewed_artifact } : {}),
+            ...(figSt.pending_conclusion ? { pending_conclusion: figSt.pending_conclusion } : {}),
+            ...(figSt.unresolved_failed_report ? { unresolved_failed_report: figSt.unresolved_failed_report } : {}),
             ...(figSt.report_present !== undefined ? { report_present: figSt.report_present } : {}),
             ...(figSt.report_receivable !== undefined ? { report_receivable: figSt.report_receivable } : {}),
             ...(figSt.report_status ? { report_status: figSt.report_status } : {}),
@@ -618,14 +622,24 @@ async function main() {
         },
       });
 
-      if (target.parent_run_active) {
+      if (target.parent_run_found) {
         const isMismatch = Boolean(target.requirement_mismatch);
-        const ok = !isMismatch && Boolean(target.next_public_command);
+        const isCompleted = Boolean(target.parent_run_completed);
+        const isHalted = Boolean(target.parent_run_halted);
+        const isObserving = target.outcome === 'wait';
+        const ok = !isMismatch && !isHalted && (isCompleted || isObserving || Boolean(target.next_public_command));
         return emitCu({
           scope: 'frozen', scope_owner: 'initial_design_run', run_id: target.run_id,
-          parent_run: { feature: target.parent_run.feature, run_id: target.parent_run.run_id, adapter: target.parent_run.adapter },
-          next_public_command: isMismatch ? null : target.next_public_command, status_command: target.status_command, reason: target.reason,
+          parent_run: {
+            feature: target.parent_run.feature, run_id: target.parent_run.run_id,
+            adapter: target.parent_run.adapter, transport: target.parent_run.transport, status: target.parent_run.status,
+          },
+          ...(isCompleted ? { already_satisfied: true, completion_target: 'feature' } : {}),
+          ...(isObserving ? { observing: true } : {}),
+          next_public_command: (isMismatch || isCompleted || isHalted || isObserving) ? null : target.next_public_command,
+          status_command: target.status_command, reason: target.reason,
           ...(isMismatch ? { blocked: true, owner: 'initial_design_run', requirement_mismatch: true, mismatch_reasons: target.mismatch_reasons ?? [], missing: [target.reason] } : {}),
+          ...(isHalted ? { blocked: true, owner: 'initial_design_run', halted: true, halt_reason: target.halt_reason ?? null, recovery: target.recovery ?? null, missing: [target.reason] } : {}),
         }, ok ? 0 : 1);
       }
 
@@ -677,16 +691,27 @@ async function main() {
       }
       if (entry.next === 'prepare-run' || entry.next === 'freeze-scope') {
         const cand = entry.candidate;
-        const boundReqPath = cand?.requirement_path || reqFileArg || null;
-        const candMeta = { scope: 'not_frozen', run_id: null, reused_binding: true, already_satisfied: false, requirement_path: boundReqPath, candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results } };
+        const isTransfer = Boolean(entry.needs_run_transfer && entry.resolved?.scope === 'frozen');
+        const boundReqPath = cand?.requirement_path || entry.requirement_path || entry.resolved?.requirement_path || reqFileArg || null;
+        const candMeta = {
+          scope: isTransfer ? 'frozen' : 'not_frozen',
+          run_id: null,
+          reused_binding: true,
+          already_satisfied: false,
+          ...(isTransfer ? { needs_run_transfer: true } : {}),
+          requirement_path: boundReqPath,
+          ...(cand ? { candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results } } : {}),
+        };
         if (entry.next === 'freeze-scope') {
           return emitCu({ phase: entry.phase || explicitPhase || null, scope_owner: 'feature', ...candMeta, next_public_command: entry.next_public_command, reason: entry.reason });
         }
         const adapterArg = String(values.get('--adapter') ?? '').trim();
         if (!adapterArg) {
           return emitCu({
-            phase: entry.phase || null, scope_owner: null, ...candMeta, needs_launch_adapter: true, next_public_command: null,
-            reason: '候选作用域已就绪：请由当前前台显式传入 --adapter <当前adapter> 及适用的原生启动来源参数（如 --frontend-request-file/... 或 --adapter-model/...）获取 --prepare-run 命令',
+            phase: entry.phase || null, scope_owner: isTransfer ? (entry.scope_owner ?? 'feature') : null, ...candMeta, needs_launch_adapter: true, next_public_command: null,
+            reason: isTransfer
+              ? '完整开发范围的独立阶段已齐（goal-runtime-required）：请由当前前台显式传入 --adapter <当前adapter> 及适用的原生启动来源参数获取 --prepare-run 命令以正式承接既有冻结范围'
+              : '候选作用域已就绪：请由当前前台显式传入 --adapter <当前adapter> 及适用的原生启动来源参数（如 --frontend-request-file/... 或 --adapter-model/...）获取 --prepare-run 命令',
           });
         }
         if (!boundReqPath && !reqTextArg) {
@@ -698,7 +723,7 @@ async function main() {
           return val !== undefined && String(val).trim() !== '' ? [flag, String(val)] : [];
         });
         return emitCu({
-          phase: entry.phase || null, scope_owner: null, ...candMeta,
+          phase: entry.phase || null, scope_owner: isTransfer ? (entry.scope_owner ?? 'feature') : null, ...candMeta,
           ...entryArgv(['--prepare-run', '--run-mode', 'attended', '--feature', feature, '--adapter', adapterArg, ...pinArgv, ...(boundReqPath ? ['--requirement-file', boundReqPath] : ['--requirement', reqTextArg])]),
         });
       }

@@ -1276,15 +1276,18 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         self.assertEqual((0, True, True), (c_dsp, dsp_ok.get("ok"), dsp_ok.get("already_satisfied")), dsp_ok)
         self.assertEqual(sorted([spec_rel, plan_rel]), sorted(dsp_ok.get("openable_artifacts") or []), dsp_ok)
 
-        # S06：phaseActionState 不再输出无消费者的 closure_committed；verifyCuDeliverables 拒绝同名不同 CU / 未登记文件并保其余有效件
+        # S06 / R8：phaseActionState 不再输出无消费者的 closure_committed；verifyCuDeliverables 中英文明确文件名同判、
+        # 版本号和业务短语不猜文件、null required_outputs 明确报欠（区别于空数组 []）、explicit_runless 不被 goalRunId 覆盖
         s06_probe = subprocess.run([
             "node", "--input-type=module", "-e",
             "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
             "const [root, cu, bp, unit] = process.argv.slice(1);"
             "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
             "const st = fa.phaseActionState(root, cu, 'spec');"
-            "const cross = fa.verifyCuDeliverables(root, cu, { requestedResults: [`doc/features/${bp}/other-unit/spec/spec.md`, 'spec.md', 'contracts.yaml', '支持新增/编辑', '展示金额（元/笔）'], completionTarget: 'request', phaseChain: [] });"
-            "process.stdout.write(JSON.stringify({ st, cross }));",
+            "const cross = fa.verifyCuDeliverables(root, cu, { requestedResults: [`doc/features/${bp}/other-unit/spec/spec.md`, 'spec.md', 'contracts.yaml', '支持新增/编辑', '展示金额（元/笔）', 'v1.2', '评审说明.md', 'not-present.md'], completionTarget: 'request', phaseChain: [] });"
+            "const nullReq = fa.verifyCuDeliverables(root, cu, { completionTarget: 'request', phaseChain: [], reusedPhases: ['plan'], requiredOutputsByPhase: { plan: null }, phaseProducers: { plan: { run_id: null } }, goalRunId: 'fake-run-should-not-override' });"
+            "const emptyReq = fa.verifyCuDeliverables(root, cu, { completionTarget: 'request', phaseChain: [], reusedPhases: ['plan'], requiredOutputsByPhase: { plan: [] }, phaseProducers: { plan: { run_id: null } }, goalRunId: 'fake-run-should-not-override' });"
+            "process.stdout.write(JSON.stringify({ st, cross, nullReq, emptyReq }));",
             str(self.root), CU, BLUEPRINT, UNIT,
         ], capture_output=True, text=True, encoding="utf-8", timeout=120)
         self.assertEqual(0, s06_probe.returncode, s06_probe.stderr)
@@ -1293,9 +1296,18 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         self.assertFalse(s06_data["cross"]["ok"], s06_data["cross"])
         self.assertIn(spec_rel, s06_data["cross"]["openable_artifacts"], s06_data["cross"])
         self.assertTrue(any("other-unit/spec/spec.md" in d["path"] for d in s06_data["cross"]["deficits"]), s06_data["cross"])
+        self.assertTrue(any(d["request"] == "评审说明.md" for d in s06_data["cross"]["deficits"]), f"中文未登记文件名须与英文同判报欠：{s06_data['cross']}")
+        self.assertTrue(any(d["request"] == "not-present.md" for d in s06_data["cross"]["deficits"]), s06_data["cross"])
+        self.assertIn("v1.2", s06_data["cross"].get("business_results", []), f"版本号 v1.2 不得被误判为文件：{s06_data['cross']}")
+        self.assertFalse(any(d["request"] == "v1.2" for d in s06_data["cross"]["deficits"]), s06_data["cross"])
         self.assertIn("支持新增/编辑", s06_data["cross"].get("business_results", []), s06_data["cross"])
         self.assertIn("展示金额（元/笔）", s06_data["cross"].get("business_results", []), s06_data["cross"])
+        self.assertTrue(s06_data["cross"].get("needs_owner_intent_check"), s06_data["cross"])
         self.assertFalse(any("新增/编辑" in str(d) or "元/笔" in str(d) for d in s06_data["cross"]["deficits"]), s06_data["cross"])
+        self.assertFalse(s06_data["nullReq"]["ok"], f"required_outputs=null 不得视作空要求放行：{s06_data['nullReq']}")
+        self.assertTrue(s06_data["emptyReq"]["ok"], f"required_outputs=[] 明确空数组应放行：{s06_data['emptyReq']}")
+        plan_cl_runless = s06_data["emptyReq"]["phase_closures"]["plan"]
+        self.assertEqual(("feature", "explicit_runless", None), (plan_cl_runless.get("owner"), plan_cl_runless.get("producer_run_state"), plan_cl_runless.get("run_id")), plan_cl_runless)
 
         # S06：原生拒绝未经授权扩阶段（--requested-phases spec,plan,coding）且保留原有双稿不动
         spec_md = self.unit / "spec" / "spec.md"

@@ -867,6 +867,66 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             )
             self.assertNotEqual(0, ro_wo_ret.returncode, "--write-obligations 已退场")
 
+            # R5：同一份签发请求在“已收无后继”且“今日材料失鲜”时回读 -> 必须按 acceptedSessionReport 判为 historical_preview，
+            # 不读取今日知识/契约/验收，且不受今日 readFeature 失鲜阻断
+            run_dir_iso = issuance_root / "doc" / "features" / BLUEPRINT / "other-unit" / "goal-runs" / run_id_iso
+            ev_file_iso = run_dir_iso / "events.jsonl"
+            ev_backup_iso = ev_file_iso.read_bytes()
+            cu_req_abs_iso = issuance_root / d_iso["cu_requirement"]["path"]
+            cu_req_backup_iso = cu_req_abs_iso.read_bytes()
+            try:
+                p_acc = _node(
+                    issuance_root,
+                    "import * as fs from 'node:fs'; import * as path from 'node:path'; import * as crypto from 'node:crypto'; import { pathToFileURL } from 'node:url';"
+                    "const [root, runDir, reqAbs] = process.argv.slice(1);"
+                    "const { loadNative } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                    "const n = loadNative(root);"
+                    "const { readSessionExecution } = n.module('scripts/utils/session-execution-handoff.ts');"
+                    "const issued = readSessionExecution(runDir, reqAbs);"
+                    "const repRel = path.posix.join(path.posix.dirname(issued.reference.path), 'accepted-report.json');"
+                    "const repObj = { report: { status: 'passed', summary: 'done', details: 'ok' }, post_snapshot: null };"
+                    "const repBytes = Buffer.from(JSON.stringify(repObj), 'utf8');"
+                    "fs.writeFileSync(path.join(runDir, ...repRel.split('/')), repBytes);"
+                    "const repSha = crypto.createHash('sha256').update(repBytes).digest('hex');"
+                    "const evLine = JSON.stringify({ type: 'agent_invoke_end', ts: new Date().toISOString(), phase: issued.request.context.phase, invoke_id: issued.request.invoke_id, status: 'passed', exit_code: 0, handoff_report: { path: repRel, sha256: repSha, request_sha256: issued.reference.sha256 } });"
+                    "fs.appendFileSync(path.join(runDir, 'events.jsonl'), evLine + '\\n', 'utf8');",
+                    str(issuance_root), str(run_dir_iso), str(req_json_path),
+                )
+                self.assertEqual(0, p_acc.returncode, p_acc.stdout + p_acc.stderr)
+                # 1) 已收无后继（仍与 latest 同 SHA）-> 必须判 historical_preview，不回填今日 AC-002
+                ro_hist1 = subprocess.run(
+                    ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                     "--feature", cu2, "--action", "plan", "--read-obligations",
+                     "--run-id", run_id_iso, "--request", req_rel_for_ro, "--attempt-id", real_attempt_id, "--json"],
+                    cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                )
+                self.assertEqual(0, ro_hist1.returncode, ro_hist1.stdout + ro_hist1.stderr)
+                h1_doc = json.loads(ro_hist1.stdout)
+                self.assertEqual("historical_preview", h1_doc.get("mode"), f"已收无后继不得误判为当期 signed_preview：{h1_doc}")
+                self.assertIn("历史已收请求不回填当前活跃阶段的知识、契约或验收义务", h1_doc.get("text", ""))
+                self.assertNotIn("AC-002", h1_doc.get("text", ""), "已收无后继历史回读不得回填今日验收义务")
+                self.assertNotIn("在本次写界内交付所需成果", h1_doc.get("text", ""))
+                # 2) 今日需求原件失鲜/缺失 -> 历史已收请求与 navigation_only 仍可读回，不因今日 readFeature 报错阻断
+                cu_req_abs_iso.unlink()
+                ro_hist_stale = subprocess.run(
+                    ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                     "--feature", cu2, "--action", "plan", "--read-obligations",
+                     "--run-id", run_id_iso, "--request", req_rel_for_ro, "--attempt-id", real_attempt_id, "--json"],
+                    cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                )
+                self.assertEqual(0, ro_hist_stale.returncode, f"今日材料失鲜不得阻断历史已收请求回读：{ro_hist_stale.stdout}{ro_hist_stale.stderr}")
+                self.assertEqual("historical_preview", json.loads(ro_hist_stale.stdout).get("mode"))
+                ro_nav_stale = subprocess.run(
+                    ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                     "--feature", cu2, "--action", "plan", "--read-obligations", "--run-id", run_id_iso, "--json"],
+                    cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                )
+                self.assertEqual(0, ro_nav_stale.returncode, f"今日材料失鲜不得阻断只读运行导航：{ro_nav_stale.stdout}{ro_nav_stale.stderr}")
+                self.assertEqual("navigation_only", json.loads(ro_nav_stale.stdout).get("mode"))
+            finally:
+                ev_file_iso.write_bytes(ev_backup_iso)
+                cu_req_abs_iso.write_bytes(cu_req_backup_iso)
+
             # S04 §1: Re-entering active run WITHOUT explicit change continues SAME run, even if a sibling image is dropped later!
             late_sibling = cu2_req_abs.parent / "late-sibling-after-sign.png"
             late_sibling.write_bytes(PNG_1X1 + b"late")
@@ -1027,6 +1087,62 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             # A1：父单存在时显式 --ux 换无关图必须在返回父单前被拦截
             c_pf_ux, pf_ux, raw_pf_ux = _cli(root, "dispatch", "--feature", cu2, "--ux", f"doc/features/{BLUEPRINT}/other-unit/unrelated-parent-ux.png", "--prepare-only")
             self.assertEqual((1, True, True), (c_pf_ux, pf_ux.get("blocked"), pf_ux.get("requirement_mismatch")), f"父单显式换无关图不得静默续旧父单：{raw_pf_ux}")
+
+            # R4：compareExplicitRequest 禁止子串近名误认（design/foo.png.bak 不得匹配 design/foo.png），且缺完成目标时显式 --completion-target 报 unverifiable
+            p_r4 = _node(
+                root,
+                "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root] = process.argv.slice(1);"
+                "const { compareExplicitRequest } = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                "const nearName = compareExplicitRequest(root, 'case', { reqText: '采用 design/foo.png.bak' }, { uxPaths: ['design/foo.png'] });"
+                "const missingTarget = compareExplicitRequest(root, 'case', { reqText: 'ok', completionTarget: null }, { completionTarget: 'request' });"
+                "process.stdout.write(JSON.stringify({ nearName, missingTarget }));",
+                str(root),
+            )
+            self.assertEqual(0, p_r4.returncode, p_r4.stdout + p_r4.stderr)
+            r4_doc = json.loads(p_r4.stdout)
+            self.assertTrue(r4_doc["nearName"]["mismatch"], f"近名 .bak 文本不得冒充 design/foo.png：{r4_doc}")
+            self.assertEqual((True, True), (r4_doc["missingTarget"]["mismatch"], r4_doc["missingTarget"]["unverifiable"]),
+                             f"缺完成目标时显式 --completion-target 不得静默放行：{r4_doc}")
+
+            # R4：同一父单终局（COMPLETED）时，status / next(JSON+card) / dispatch 三个出口全部一致不发续跑命令；后台 transport=process 保只读观察
+            parent_run_dir = root / "doc" / "features" / BLUEPRINT / "goal-runs" / parent_run_id
+            parent_ev = parent_run_dir / "events.jsonl"
+            parent_ev_orig = parent_ev.read_bytes()
+            parent_ctrl = parent_run_dir / "control.json"
+            parent_ctrl_orig = parent_ctrl.read_bytes() if parent_ctrl.is_file() else None
+            try:
+                # 1) 后台运行态（owner.kind=process, state=active）-> 不发 --run-mode attended --next
+                parent_ctrl.write_text(json.dumps({
+                    "schema_version": "1.0", "run_id": parent_run_id, "current_epoch": 1,
+                    "owner": {"kind": "process", "owner_id": "bg-1", "epoch": 1, "state": "active"},
+                }), encoding="utf-8")
+                c_bg_nx, bg_nx, raw_bg_nx = _cli(root, "next", "--feature", BLUEPRINT)
+                self.assertEqual((0, "S6", "wait", None), (c_bg_nx, bg_nx.get("stage"), bg_nx.get("outcome"), bg_nx.get("next_public_command")), raw_bg_nx)
+                self.assertNotIn("--run-mode attended", bg_nx.get("card", ""), raw_bg_nx)
+                c_bg_dsp, bg_dsp, raw_bg_dsp = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
+                self.assertEqual((0, True, None), (c_bg_dsp, bg_dsp.get("observing"), bg_dsp.get("next_public_command")), raw_bg_dsp)
+                # 2) HALTED 态 -> 三个出口均阻断并交恢复依据，不发续跑命令
+                if parent_ctrl_orig is not None:
+                    parent_ctrl.write_bytes(parent_ctrl_orig)
+                else:
+                    parent_ctrl.unlink(missing_ok=True)
+                parent_ev.write_bytes(parent_ev_orig + (json.dumps({
+                    "type": "run_end", "ts": "2026-12-17T00:01:00Z", "status": "HALTED", "halt_reason": "waiting_user_clarification",
+                }) + "\n").encode("utf-8"))
+                c_hl_st, hl_st, raw_hl_st = _cli(root, "status", "--feature", BLUEPRINT)
+                c_hl_nx, hl_nx, raw_hl_nx = _cli(root, "next", "--feature", BLUEPRINT)
+                c_hl_dsp, hl_dsp, raw_hl_dsp = _cli(root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only")
+                self.assertEqual((0, "blocked", None), (c_hl_st, hl_st.get("outcome"), hl_st.get("next_public_command")), raw_hl_st)
+                self.assertEqual((0, "blocked", None), (c_hl_nx, hl_nx.get("outcome"), hl_nx.get("next_public_command")), raw_hl_nx)
+                self.assertNotIn("--run-mode attended", hl_nx.get("card", ""), raw_hl_nx)
+                self.assertEqual((1, True, True, None), (c_hl_dsp, hl_dsp.get("blocked"), hl_dsp.get("halted"), hl_dsp.get("next_public_command")), raw_hl_dsp)
+            finally:
+                parent_ev.write_bytes(parent_ev_orig)
+                if parent_ctrl_orig is not None:
+                    parent_ctrl.write_bytes(parent_ctrl_orig)
+                else:
+                    parent_ctrl.unlink(missing_ok=True)
 
     def test_s04_two_cu_independent_freeze_closure_and_empty_chain_guard(self) -> None:
         """S04 §4 拆分方法：双 CU 独立冻结（含首单元 exact_bytes 与登记后篡改 AR/story.md 拦截）、逐单元 plan 收口及 next S6 complete 与 end_target 一致。"""
