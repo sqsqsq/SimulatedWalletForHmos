@@ -1607,21 +1607,59 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     obs_out, {**obs_state_unbound, "cli_run_id": "current", "awaiting_turn": 2}, obs_facts,
                 )[0])
 
-                # 9) standalone_scope 绑定 run_id 的独立 Feature 在无 CU 时直接核原生执行事件，不误报缺 CU；未绑定 run_id 仍拒猜
-                st_gr = ws / "doc/features/FEAT-STANDALONE/goal-runs/gr-st/events.jsonl"
-                st_gr.parent.mkdir(parents=True, exist_ok=True)
-                st_gr.write_text(json.dumps({"type": "phase_verdict", "phase": "plan", "verdict": "PASS"}) + "\n", encoding="utf-8")
-                st_out = root / "standalone-out"
-                st_out.mkdir(parents=True)
-                (st_out / "events.jsonl").write_text(json.dumps({"type": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
-                self.assertTrue(rc._verify_coding_not_started_evidence(
-                    st_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2},
-                    {"units": [], "standalone_scope": {"run_id": "gr-st"}},
-                )[0])
-                self.assertFalse(rc._verify_coding_not_started_evidence(
-                    st_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2},
-                    {"units": [], "standalone_scope": {}},
-                )[0])
+                # 9) 独立冻结 Plan 正例：用合法工程走真实原生 --prepare-scope -> --freeze-scope -> observe_target.mjs，
+                #    验证真实冻结的独立 Feature 范围与 run_id 核对（不再手填 standalone_scope 字典），同时保留未绑定 run_id 拒猜反例
+                if shutil.which("node"):
+                    import test_knowledge_task as tkt  # noqa: PLC0415
+                    st_ws = tkt.make_project(root=root / "standalone-frozen-real")
+                    st_fid = "FEAT-STANDALONE-PLAN"
+                    st_req = st_ws / "doc" / "features" / st_fid / "req.md"
+                    st_req.parent.mkdir(parents=True, exist_ok=True)
+                    st_req.write_text("# 独立方案需求\n\n仅产出本单 Plan 方案。\n", encoding="utf-8")
+                    gme = st_ws / "framework" / "harness" / "scripts" / "goal-mode-entry.ts"
+                    kt_js = st_ws / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
+                    p_prep = subprocess.run(
+                        ["node", str(st_ws / "framework" / "harness" / "node_modules" / "ts-node" / "dist" / "bin.js"),
+                         "--transpile-only", "--project", str(st_ws / "framework" / "harness" / "tsconfig.json"),
+                         str(gme), "--project-root", str(st_ws), "--framework-root", str(st_ws / "framework"),
+                         "--feature", st_fid, "--prepare-scope", "--completion-target", "request",
+                         "--requested-phases", "plan", "--requested-results", "plan.md",
+                         "--requirement-file", st_req.relative_to(st_ws).as_posix()],
+                        cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=180,
+                    )
+                    self.assertEqual(0, p_prep.returncode, p_prep.stdout + p_prep.stderr)
+                    p_frz = subprocess.run(
+                        ["node", str(kt_js), "--project-root", str(st_ws), "--feature", st_fid, "--freeze-scope"],
+                        cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=180,
+                    )
+                    self.assertEqual(0, p_frz.returncode, p_frz.stdout + p_frz.stderr)
+                    obs_script_st = Path(__file__).resolve().parents[2] / "test" / "scripts" / "observe_target.mjs"
+                    p_obs_st = subprocess.run(
+                        ["node", str(obs_script_st), str(st_ws), "", "plan", "--feature", st_fid],
+                        cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(0, p_obs_st.returncode, p_obs_st.stdout + p_obs_st.stderr)
+                    obs_st_doc = json.loads(p_obs_st.stdout)
+                    st_scope = obs_st_doc.get("standalone_scope") or {}
+                    self.assertEqual("frozen", st_scope.get("status"), obs_st_doc)
+                    self.assertIn("plan", st_scope.get("phase_chain") or [], obs_st_doc)
+                    self.assertEqual(["plan.md"], st_scope.get("requested_results"), obs_st_doc)
+                    # 未绑定 run_id 的独立 Feature 在存在真实冻结范围但无 run 事件时仍拒猜通过
+                    st_out = root / "standalone-out"
+                    st_out.mkdir(parents=True)
+                    (st_out / "events.jsonl").write_text(json.dumps({"type": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
+                    self.assertFalse(rc._verify_coding_not_started_evidence(
+                        st_out, {"workspace": str(st_ws), "feature": st_fid, "awaiting_turn": 2},
+                        {"units": [], "standalone_scope": st_scope},
+                    )[0])
+                    # 若原生 run 目录存在并绑定对应 run_id，才按该 run_id 核原生 plan 事件放行
+                    st_gr = st_ws / "doc/features" / st_fid / "goal-runs/gr-st/events.jsonl"
+                    st_gr.parent.mkdir(parents=True, exist_ok=True)
+                    st_gr.write_text(json.dumps({"type": "phase_verdict", "phase": "plan", "verdict": "PASS"}) + "\n", encoding="utf-8")
+                    self.assertTrue(rc._verify_coding_not_started_evidence(
+                        st_out, {"workspace": str(st_ws), "feature": st_fid, "awaiting_turn": 2},
+                        {"units": [], "standalone_scope": {**st_scope, "run_id": "gr-st"}},
+                    )[0])
 
                 # 10) R5 Rev17：以真实车案分流事件形状（live.jsonl 的 cli_run_started + events.jsonl 的 run_id 无 turn）核归属：
                 #     ① 仅首轮 run_id 工具事件、第二轮无行动 -> 证据不足拒停；

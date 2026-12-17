@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { inspectDevopsExtension } from './entries.mjs';
+import { evaluateDevopsEntries } from './entries.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, comparePackageVersions, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 
@@ -614,8 +614,12 @@ async function followUp() {
   return { since: since ?? '0', installed: PKG_VERSION, items, adapters: adaptersStatus(), check: await knowledgeCheck() };
 }
 
-function evaluateCompletion(f, kMig) {
+function evaluateCompletion(f, kMig, entryEval = null) {
   const pendingReasons = [], nextActions = [];
+  if (entryEval?.problems?.length) {
+    pendingReasons.push(`plugin_entries:${entryEval.problems.length}`);
+    nextActions.push(`修复宿主入口/桥接问题：${entryEval.problems.join('；')}`);
+  }
   if (f.check.status !== 'PASS') {
     pendingReasons.push(`knowledge_check:${f.check.status}`);
     nextActions.push('补齐或修正 devops/knowledge/ 私有知识清单与知识正文并重跑 --check');
@@ -681,18 +685,24 @@ function patchBizManifestFields(rawText, updates) {
   return `${out.join(eol)}${eol}`;
 }
 
-function pluginEntryProblems() {
-  let insp;
-  try { insp = inspectDevopsExtension(TARGET); } catch (e) { return [`宿主入口核不了（${e.message}）`]; }
-  const errs = (insp.manifestErrors ?? []).map(e => e.message ?? String(e));
-  const bridges = (insp.findings ?? [])
-    .filter(f => f.code?.startsWith('extension_bridge_') && f.code !== 'extension_bridge_adapter_unsupported')
-    .map(f => `${f.message}${f.suggestion ? `（${f.suggestion}）` : ''}`);
-  const hasBridge = (insp.rows ?? []).some(r => r.type === 'bridge' && r.ability === 'devops');
-  if (!errs.length && !bridges.length && !hasBridge) {
-    return ['未检测到已物化的 devops 宿主入口桥（请确认 materialized_adapters 并执行 extension.ts materialize）'];
+function evaluatePluginEntries() {
+  try {
+    return evaluateDevopsEntries(TARGET);
+  } catch (e) {
+    return {
+      enabled: false,
+      state: 'error',
+      pending_upgrade: null,
+      present_bridges: [],
+      unsupported: [],
+      problems: [`宿主入口核不了（${e.message}）`],
+      warnings: [],
+    };
   }
-  return [...errs, ...bridges];
+}
+
+function pluginEntryProblems() {
+  return evaluatePluginEntries().problems;
 }
 
 function adaptIgnoreStatus(root = TARGET) {
@@ -852,7 +862,8 @@ async function printFollowUp() {
 if (mode === '--status') {
   const f = await followUp();
   const kMig = pendingKnowledgeState();
-  const evalRes = evaluateCompletion(f, kMig);
+  const entryEval = evaluatePluginEntries();
+  const evalRes = evaluateCompletion(f, kMig, entryEval);
   const out = {
     mode: 'status',
     package: { version: PKG_VERSION },
@@ -864,6 +875,7 @@ if (mode === '--status') {
       adapted_for: TARGET_ADAPTATION.doc.adapted_for ?? null,
       reviewed_knowledge_digest: TARGET_ADAPTATION.doc.reviewed_knowledge_digest ?? null,
     },
+    entries: entryEval,
     history: 'unknown：升级前所装版本与历次已完成的适配读不到，以上次交回为准；items 只按当前游标推导',
     items: f.items,
     knowledge: f.check,
@@ -877,7 +889,7 @@ if (mode === '--status') {
   }
   if (kMig.conflicts.length) out.knowledge_migration_conflicts = kMig.conflicts;
   console.log(JSON.stringify(out, null, 2));
-  process.exit(f.check.status === 'PASS' ? 0 : 1);
+  process.exit(f.check.status === 'PASS' && !entryEval.problems.length ? 0 : 1);
 }
 
 if (mode === '--mark-adapted') {

@@ -18,8 +18,12 @@ export function inspectDevopsExtension(root) {
     .inspectInstanceExtensions(native.root, native.frameworkRoot, { ability: 'devops' });
 }
 
-/** 写后只读核验：经原生纯只读 `inspectInstanceExtensions` 沿原生有效配置定位扩展目录，核 devops 已启用、无待升状态且原生宿主桥全部有效。 */
-function entryCheck(root) {
+/**
+ * 写后只读核验（唯一真源）：经原生纯只读 `inspectInstanceExtensions` 核启用态、待升状态、所有已选宿主桥的 `present` 实态与 findings；
+ * 原生不支持桥接的 adapter 单列为 `unsupported` 不作阻断；两座已选桥缺任一座均进 `problems`。
+ * 供 `entries.mjs --action check` 与 `adapt-scan.mjs`（--status / --check / --mark-adapted）共用。
+ */
+export function evaluateDevopsEntries(root) {
   const native = loadNative(root);
   const inspect = inspectDevopsExtension(native.root);
   const extDir = inspect.extensionRoot;
@@ -27,16 +31,47 @@ function entryCheck(root) {
     const dirErr = (inspect.manifestErrors ?? []).find(e => e.code === 'extension_dir_path')?.message;
     throw new Error(dirErr ?? `未检测到 2.0 插件清单 ${extDir ?? 'doc/extensions'}/devops/manifest.yaml：请由 Framework 原生 extension.ts install 安装正式插件`);
   }
-  const installation = (inspect.installations ?? []).find(item => item.ability === 'devops');
+  const installation = (inspect.installations ?? []).find(item => item.ability === 'devops') ?? null;
+  const manifestProblems = (inspect.manifestErrors ?? []).map(e => `manifest：${e.code} ${e.message}`);
+  const stateProblems = [];
+  if (!installation) {
+    stateProblems.push('未检测到 devops 插件安装');
+  } else {
+    if (installation.pendingUpgrade) stateProblems.push(installation.pendingUpgrade);
+    else if (installation.state !== 'enabled') stateProblems.push(`devops 未处于已启用状态（state=${installation.state}）`);
+    if (installation.activation?.failure) stateProblems.push(installation.activation.failure);
+  }
+  const unsupported = (inspect.findings ?? [])
+    .filter(f => f.code === 'extension_bridge_adapter_unsupported')
+    .map(f => `${f.message}${f.suggestion ? `（${f.suggestion}）` : ''}`);
+  const findingProblems = (inspect.findings ?? [])
+    .filter(f => f.code && f.code !== 'extension_bridge_adapter_unsupported')
+    .map(f => `${f.message}${f.suggestion ? `（${f.suggestion}）` : ''}`);
+  const bridgeRows = (inspect.rows ?? []).filter(r => r.type === 'bridge' && r.ability === 'devops');
+  const presentBridges = bridgeRows.filter(r => r.status === 'present').map(r => r.source);
+  const nonPresentRows = bridgeRows.filter(r => r.status !== 'present');
+  const findingPaths = new Set((inspect.findings ?? []).map(f => f.path).filter(Boolean));
+  const rowProblems = nonPresentRows
+    .filter(r => !findingPaths.has(r.source))
+    .map(r => `扩展 Skill 桥接未就位（status=${r.status}）：${r.source}`);
+  const problems = [...manifestProblems, ...stateProblems, ...findingProblems, ...rowProblems];
+  if (!problems.length && !unsupported.length && !presentBridges.length) {
+    problems.push('未检测到已物化且就位（present）的 devops 宿主入口桥（请确认 materialized_adapters 并执行 extension.ts materialize）');
+  }
   return {
-    problems: [
-      ...(inspect.manifestErrors ?? []).map(e => `manifest：${e.code} ${e.message}`),
-      ...(!installation || installation.state !== 'enabled' || installation.pendingUpgrade
-        ? [installation?.pendingUpgrade ?? 'devops 未处于已启用状态'] : []),
-      ...(inspect.findings ?? []).filter(f => f.code?.startsWith('extension_bridge_')).map(f => f.message),
-    ],
-    warnings: [],
+    enabled: Boolean(installation && installation.state === 'enabled' && !installation.pendingUpgrade),
+    state: installation?.state ?? 'missing',
+    pending_upgrade: installation?.pendingUpgrade ?? null,
+    present_bridges: presentBridges,
+    unsupported,
+    problems,
+    warnings: unsupported,
   };
+}
+
+function entryCheck(root) {
+  const res = evaluateDevopsEntries(root);
+  return { problems: res.problems, warnings: res.warnings };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

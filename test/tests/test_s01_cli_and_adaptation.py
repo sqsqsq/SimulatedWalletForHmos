@@ -174,8 +174,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         self.assertEqual({"schema": 1, "feature": "LOCAL-17"}, json.loads(state_file.read_text(encoding="utf-8")))
         readme_file = self.root / "doc" / "features" / "LOCAL-17" / "inbox" / "README.md"
         self.assertTrue(readme_file.is_file())
-        self.assertTrue(usage_file.is_file(), "S06：有效 next 触发 S1 应写入 doc/usage.json begin")
-        usage_before_status = usage_file.read_bytes()
+        self.assertFalse(usage_file.exists(), "关联项2：仅 next 取卡不得预写 doc/usage.json begin")
         state_bytes, readme_bytes = state_file.read_bytes(), readme_file.read_bytes()
 
         # 重入幂等：不重复初始化，state.json 与收件箱说明原字节不变，同一张卡
@@ -192,7 +191,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         s2 = _run(["node", str(CLI), "status", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(0, s1.returncode)
         self.assertEqual(s1.stdout, s2.stdout)
-        self.assertEqual(usage_before_status, usage_file.read_bytes(), "status 不应修改 doc/usage.json")
+        self.assertFalse(usage_file.exists(), "status 不应新建 doc/usage.json")
         self.assertEqual(state_bytes, state_file.read_bytes(), "status 不应修改 state.json")
 
 
@@ -203,7 +202,9 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         (ar_inbox / "prd.md").write_text("# 需求\n", encoding="utf-8")
         (ar_inbox / ".classify.json").write_text('{"prd.md":"RR"}\n', encoding="utf-8")
         self.assertEqual(0, _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root).returncode)
+        self.assertFalse(usage_file.exists(), "next 取卡不预记 usage")
         self.assertEqual(0, _run(["node", str(CLI), "import", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root).returncode)
+        self.assertTrue(usage_file.is_file(), "import 真实开工取材才写入 doc/usage.json begin")
         import design_fixture  # noqa: PLC0415
         design_fixture.write_gaps(self.root / "doc" / "features" / "AR90009" / "AR" / "story-src")
         r_s2q = _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root)
@@ -332,6 +333,25 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
             entries_mjs = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
             r_ent = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
             self.assertEqual(0, r_ent.returncode, r_ent.stdout + r_ent.stderr)
+
+            # 关联项1：两座已选宿主桥（opencode + claude）只缺一座时，entries check / adapt-scan --status / --check 共享同一原生判定并全部拒绝
+            cfg_path = repo / "framework.config.json"
+            cfg_orig = cfg_path.read_text(encoding="utf-8")
+            try:
+                cfg_two = json.loads(cfg_orig)
+                cfg_two["materialized_adapters"] = ["opencode", "claude"]
+                cfg_path.write_text(json.dumps(cfg_two, indent=2) + "\n", encoding="utf-8")
+                r_ent_miss = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+                self.assertEqual(1, r_ent_miss.returncode, f"两座已选桥缺 claude 桥时 entries check 必须拦截：{r_ent_miss.stdout}{r_ent_miss.stderr}")
+                r_st_miss = _run(["node", str(scan), "--status", "--target", str(repo)], repo)
+                self.assertEqual(1, r_st_miss.returncode, f"缺一座桥时 adapt-scan --status 必须拒报可用：{r_st_miss.stdout}{r_st_miss.stderr}")
+                st_miss_doc = json.loads(r_st_miss.stdout)
+                self.assertFalse(st_miss_doc.get("adaptation_complete"), st_miss_doc)
+                self.assertTrue((st_miss_doc.get("entries") or {}).get("problems"), st_miss_doc)
+                r_chk_miss = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
+                self.assertNotEqual(0, r_chk_miss.returncode, r_chk_miss.stdout + r_chk_miss.stderr)
+            finally:
+                cfg_path.write_text(cfg_orig, encoding="utf-8")
 
 
 if __name__ == "__main__":

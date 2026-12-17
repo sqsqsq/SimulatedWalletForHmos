@@ -850,7 +850,32 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 _path, suite_after_poll = rmc.load_suite(suite_id)
                 rec_after_poll = suite_after_poll["case_states"][a]
                 self.assertTrue(rec_after_poll["isolation"]["contaminated"], rec_after_poll["isolation"])
+                self.assertFalse(rec_after_poll["isolation"].get("host_confirmed_contaminated"), "尚未经宿主确认，须单独验证子会话污染本身")
                 self.assertEqual("preserve_contaminated", rmc.derive_case_action(rec_after_poll))
+
+                # 4b) 关联项3：不叠加宿主 confirm_contaminated 阻断，仅凭子会话污染本身验证检查点回流与最终源码回流均直接拦截，并配合法未污染案 b 对照
+                with self.assertRaises(SystemExit) as child_cp_err:
+                    rmc.command_promote_checkpoint(suite_id, a, "initial")
+                self.assertIn("拒绝回流", str(child_cp_err.exception))
+                self.assertFalse((features_root / cases[a]["feature"]).exists(), "仅子会话污染本身就必须拦截检查点回流")
+                (ws_by_case[a] / "02-Feature" / "WalletMain" / "Demo.ets").write_text("export const v = 99;\n", encoding="utf-8")
+                (root / f"source-auth-child-{a}.yaml").write_text(yaml.safe_dump({
+                    "suite_id": suite_id, "case": a, "run_id": cases[a]["run_id"],
+                    "allowed_paths": ["02-Feature/WalletMain/Demo.ets"]}, allow_unicode=True), encoding="utf-8")
+                solo_state_a = json.loads(json.dumps(rec_after_poll))
+                solo_state_a.update(status="finished", end_at="phase:coding", effective_end_at="phase:coding",
+                                    closure={"target_closed": True, "target_missing": []})
+                with mock.patch.object(rmc, "run_pointer_state", side_effect=lambda cid, rid=None: {
+                        "run_dir": str(suite_dir / "cases" / cid / cases[cid]["run_id"])}):
+                    res_child_only = rmc.promote_case_workspace(
+                        suite_after_poll, solo_state_a, source_promotion_refs=[str(root / f"source-auth-child-{a}.yaml")])
+                self.assertEqual("blocked_contaminated", res_child_only["source_promotion"]["status"],
+                                 f"仅子会话污染本身（无宿主二次确认）就必须拦截最终源码回流：{res_child_only}")
+                self.assertEqual("export const v = 1;\n",
+                                 (demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"),
+                                 "仅子会话污染本身就绝不能向 demo 回灌源码")
+                (ws_by_case[a] / "02-Feature" / "WalletMain" / "Demo.ets").write_text("export const v = 1;\n", encoding="utf-8")
+                shutil.rmtree(features_root / cases[a]["feature"], ignore_errors=True)
 
                 # 5) 宿主确认污染
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_confirm:

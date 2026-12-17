@@ -211,20 +211,27 @@ function extVersion() {
 
 function fwVersion(projectRoot, feature) {
   let latest = null;
-  for (const phase of PHASES) {
+  for (let idx = 0; idx < PHASES.length; idx += 1) {
+    const phase = PHASES[idx];
     const r = phaseReportsDir(projectRoot, feature, phase);
     const sp = r.dir ? path.join(r.dir, 'summary.json') : null;
     if (!sp || !fs.existsSync(sp)) continue;
     try {
       const data = JSON.parse(fs.readFileSync(sp, 'utf8').replace(/^\uFEFF/, ''));
       const gf = typeof data?.gate_fingerprint === 'object' ? data.gate_fingerprint?.fingerprint : data?.gate_fingerprint;
-      if (typeof gf === 'string' && gf.includes(':')) {
-        const mtime = fs.statSync(sp).mtimeMs;
-        if (!latest || mtime >= latest[0]) latest = [mtime, gf.split(':', 1)[0]];
+      const ver = (typeof data?.framework_version === 'string' && data.framework_version.trim())
+        ? data.framework_version.trim()
+        : (typeof gf === 'string' && gf.includes(':') ? gf.split(':', 1)[0] : null);
+      if (!ver) continue;
+      // 按真实闭环提交时刻（退回阶段链顺序）选版，绝不按文件 mtime 挑版本（防止复制旧文件引起版本漂移）
+      const commitAt = toMoment(data?.closure_commit?.committed_at);
+      const commitMs = commitAt ? commitAt.getTime() : -Infinity;
+      if (!latest || commitMs > latest.commitMs || (commitMs === latest.commitMs && idx >= latest.idx)) {
+        latest = { commitMs, idx, ver };
       }
     } catch {}
   }
-  return latest ? latest[1] : null;
+  return latest ? latest.ver : null;
 }
 
 function takeInput(fr, node, done) {
@@ -449,10 +456,6 @@ function applyAction(projectRoot, data, st, action, feature, step, errors, done,
       if (m) notes.push(m);
     } else if (action === 'close') {
       if (lastClosedUpdate(fr)?.started_at) delete starts[UPDATE];
-      for (const p of PHASES.filter(x => x in starts && phaseClosureMoment(projectRoot, feature, x) !== null)) {
-        const m = finishRound(projectRoot, feature, p, node.steps, starts);
-        if (m) notes.push(m);
-      }
     }
   } catch (e) {
     errors.push(e instanceof UsageError ? e.message : String(e?.message ?? e));

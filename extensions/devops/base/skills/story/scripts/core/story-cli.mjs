@@ -219,10 +219,6 @@ async function main() {
           res = driveNext(projectRoot, feature, statusOpts);
         }
       }
-      if (res.ok && !flags.has('--preview') && res.outcome !== 'wait' && ['S1', 'S2', 'S3', 'S4'].includes(res.stage)) {
-        const u = recordUsage(projectRoot, 'begin', { feature, step: 'story' });
-        if (!u.ok) res.usage_errors = u.errors;
-      }
       emit(res, jsonMode, res.ok ? res.card : null);
       return res.ok ? 0 : 1;
     }
@@ -240,7 +236,9 @@ async function main() {
         emit(materializeScope(projectRoot, feature, wanted, { blueprintId: values.get('--blueprint') || feature, componentId: values.get('--component') || null }), jsonMode);
         return 0;
       }
-      emit({ ...importSources(projectRoot, feature), basis: computeMaterialBasis(paths.featureRoot) }, jsonMode);
+      const impRes = importSources(projectRoot, feature);
+      const u = recordUsage(projectRoot, 'begin', { feature, step: 'story' });
+      emit({ ...impRes, basis: computeMaterialBasis(paths.featureRoot), ...(!u.ok ? { usage_errors: u.errors } : {}) }, jsonMode);
       return 0;
     }
     if (cmd === 'decide') {

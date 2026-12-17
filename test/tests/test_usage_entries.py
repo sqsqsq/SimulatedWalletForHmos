@@ -92,9 +92,10 @@ class StoryCommandsRecordUse(unittest.TestCase):
         st0 = self.cli("status", "--json")
         self.assertEqual(0, st0.returncode, st0.stderr)
         self.assertFalse((self.root / "doc" / "usage.json").exists())
-        # next 首次实际进入 S1 开始记录 story begin
+        # next 取卡纯只读不预写 usage；import 真实开工取材才记录 story begin
         nxt = self.cli("next", "--json")
         self.assertEqual(0, nxt.returncode, nxt.stderr)
+        self.assertFalse((self.root / "doc" / "usage.json").exists(), "next 取卡不得预建 usage.json")
         imp = self.cli("import", "--json")
         self.assertEqual(0, imp.returncode, imp.stderr)
         write_gaps(self.src)
@@ -185,11 +186,15 @@ class StoryCommandsRecordUse(unittest.TestCase):
         closed = self.close_round(rid)
         self.assertEqual((True, "closed"), (closed.get("ok"), closed.get("status")), closed)
         row = {"spent": settled(rec["started_at"], self.record(rid)["closed_at"]), "rounds": 1}
+        # 关联项2：update close 只收口 story update，不再顺带结算其他阶段（plan 起点保留，待显式 finalize 结算）
+        self.assertEqual({"story update": row}, self.node()["steps"])
+        self.assertEqual({"story": story_start, "plan": plan_start}, self.state()[key]["starts"])
+        fin_plan = self.recorder({"action": "finalize", "feature": self.FEATURE, "step": "plan"})
+        self.assertTrue(fin_plan.get("ok"), fin_plan)
         plan = {"spent": int(seconds_between(plan_start, committed) + 0.5)}
-        # 只结本轮开始的阶段：plan 有 begin 有闭环，按闭环提交时刻结算；spec 有闭环没 begin，不计
         self.assertEqual({"story update": row, "plan": plan}, self.node()["steps"])
-        self.assertGreaterEqual(plan["spent"], 60, "plan 按收口时刻结算了，不是按闭环提交时刻")
-        # Story 登记计时是另一条路：update close 不结算 Story 起点，登记没成也不写 Story 完成
+        self.assertGreaterEqual(plan["spent"], 60, "plan 按闭环提交时刻结算")
+        # Story 登记计时是另一条路：finalize plan 不结算 Story 起点，登记没成也不写 Story 完成
         self.assertEqual({"story": story_start}, self.state()[key]["starts"])
         reg = self.cli("publish", "--register", "--json")
         self.assertEqual(1, reg.returncode, reg.stdout + reg.stderr)
@@ -310,22 +315,36 @@ class TheRealHarnessRecordsUse(unittest.TestCase):
         res = self.stats(env)
         self.assertTrue(res["ok"], res)
         self.assertEqual([], json.loads(Path(res["facts"]).read_text(encoding="utf-8"))["requirements"])
-        # 夹具蓝图带一个真实 change unit：CU 路径的 prepare-only 预览同样零写
+        # 夹具蓝图带一个真实 change unit：dispatch 缺 --requested-phases/--requested-results 时仅要求决策，且制备/预览均零写 usage（制备不是开工）
         cu = self.change_unit()
         cu_dir = self.fr / "balance-refresh"
+        req_file = self.fr / "cu-req-input.md"
+        req_file.write_text("# 余额刷新需求\n\n仅出设计方案。\n", encoding="utf-8")
         pre = self.story_cli("dispatch", "--phase", "coding", "--prepare-only", "--json", feature=cu)
-        self.assertEqual(0, pre.returncode, pre.stdout + pre.stderr)
+        self.assertEqual(1, pre.returncode, pre.stdout + pre.stderr)
         preview = json.loads(pre.stdout)
-        self.assertEqual((True, True, "cu"), (preview["ok"], preview["prepare_only"], preview["kind"]), preview)
+        self.assertEqual((False, True, "cu"), (preview["ok"], preview.get("needs_decision"), preview["kind"]), preview)
         self.assertFalse((self.fr / ".usage-id").exists())
         self.assertFalse((cu_dir / ".usage-id").exists())
         self.assertFalse((self.root / "doc" / "features" / ".usage-state.json").exists())
         self.assertFalse((self.root / "doc" / "usage.json").exists())
         self.assertFalse((cu_dir / "coding" / "reports" / "script-report.json").exists())
-        # 对照：同一条 CU dispatch 不带 --prepare-only 就是派阶段作者，记产品 begin
-        full = self.story_cli("dispatch", "--phase", "coding", "--json", feature=cu)
-        self.assertEqual(0, full.returncode, full.stdout + full.stderr)
-        self.assertEqual((True, False), (json.loads(full.stdout)["ok"], json.loads(full.stdout)["prepare_only"]))
+        # 合法参数制备 CU 请求同样不预记 usage begin（制备不是开工）
+        prep_ok = self.story_cli(
+            "dispatch", "--requested-phases", "plan", "--requested-results", "plan.md",
+            "--completion-target", "request", "--requirement-file", req_file.relative_to(self.root).as_posix(),
+            "--prepare-only", "--json", feature=cu,
+        )
+        self.assertEqual(0, prep_ok.returncode, prep_ok.stdout + prep_ok.stderr)
+        self.assertFalse((cu_dir / ".usage-id").exists(), "CU dispatch 制备不得预写 .usage-id / begin")
+        self.assertFalse((self.root / "doc" / "usage.json").exists(), "CU dispatch 制备不得预写 usage.json")
+        # 真实开工：显式由阶段工作入口记 CU coding begin（零污染前态）
+        cu_begun = subprocess.run(
+            ["node", str(self.ext("skills", "story", "scripts", "core", "usage.mjs")),
+             "--project-root", str(self.root), "--feature", cu, "--begin", "--step", "coding"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+        self.assertEqual(0, cu_begun.returncode, cu_begun.stdout + cu_begun.stderr)
         cu_key = f"{cu}-{(cu_dir / '.usage-id').read_text(encoding='utf-8').strip()}"
         self.assertEqual({}, usage(self.root)["requirements"][cu_key]["steps"])
         self.assertEqual(["coding"], list(self.state()[cu_key]["starts"]))

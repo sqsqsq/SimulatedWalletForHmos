@@ -291,10 +291,11 @@ class Completion(UsageCase):
                       "--executor", "offline-usage-story-reader", feature=feature)
 
     def walk_to_skeleton(self, feature: str, when: datetime) -> None:
-        """真实 `story-cli` 走到十章骨架：`next` 记本轮 begin、import、材料确认、蓝图准入、project。"""
+        """真实 `story-cli` 走到十章骨架：`next` 仅取卡零写 usage，`import` 真正开工取材才记 story begin，随后材料确认、蓝图准入、project。"""
         self.story_workspace(feature)
         self.story_ok("next", feature=feature, when=when)
-        self.story_ok("import", feature=feature)
+        self.assertFalse((self.fr(feature) / ".usage-id").exists(), "仅 next 取卡不得预记 story begin")
+        self.story_ok("import", feature=feature, when=when)
         design_kit.write_gaps(self.fr(feature) / "AR" / "story-src")
         ask = self.story_ok("next", feature=feature)
         if ask.get("question") and ask.get("basis"):
@@ -346,6 +347,12 @@ class Completion(UsageCase):
         self.close_phase("plan", T0 + timedelta(seconds=1100), feature=feature, gate="3.1.0:bbbb")
         self.call("refresh", feature=feature)
         self.assertEqual("3.1.0", self.node(feature)["fw"])
+        # 复制/修改更早阶段 summary.json 的文件 mtime 到未来，绝不能让 fw 版本倒退回 3.0.0
+        spec_sum = self.fr(feature) / "spec" / "reports" / "summary.json"
+        future_ts = (datetime.now(timezone.utc) + timedelta(hours=2)).timestamp()
+        os.utime(spec_sum, (future_ts, future_ts))
+        self.call("refresh", feature=feature)
+        self.assertEqual("3.1.0", self.node(feature)["fw"], "修改旧阶段 summary.json 的 mtime 不得导致 fw 版本漂移")
 
         # 无开始：另一需求走到可登记，本地运行态丢了（不入库的运行态）→ 登记成功也只记完成行，耗时是缺口
         other = "LOCAL90082"
