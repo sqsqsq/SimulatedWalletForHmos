@@ -248,14 +248,68 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual("confirm_scope", (st_done.get("gate") or {}).get("decision"), st_done)
         self.assertEqual((0, True), _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[::1][:1] + (_run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[1].get("idempotent"),))
 
-        # R3 Rev15: 替换已确认原件先进入 S2 inventory 报出 changed_sources；主会话核实仅属同义补充并写盘点后保留原确认直达 import --scope
+        # S02 §2：材料确认后若存在未读会议 v1，先引导 read-meeting 写入 doc-refresh.md（稳定版本 + 出处），再进入定界
+        _, after_conf = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "read-meeting"), (after_conf["stage"], after_conf["next"]), after_conf)
+        self.assertTrue(any(m.get("stable_ref") == "meeting:meeting1.docx@v1" for m in after_conf.get("pending_meetings") or []), after_conf)
+        self.assertIn("先打开这次新增或换版的会议", after_conf.get("card", ""))
+        doc_refresh = feat / "AR" / "story-src" / "doc-refresh.md"
+        doc_refresh.write_text(
+            "### M1 限额会议判断\n\n"
+            "- 来源：`meeting:meeting1.docx@v1`（raw L1–L2）\n"
+            "- 本端行动：限额上限保持 5000 元。\n"
+            "- 已排除：本期不纳入跨币种换算。\n"
+            "- 外方负责但仍约束本端：风控服务执行拦截，本端展示原因。\n"
+            "- 尚未定：对账导出周期由运营负责人确认。\n",
+            encoding="utf-8",
+        )
+        _, after_meet1 = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "import --scope"), (after_meet1["stage"], after_meet1["next"]), after_meet1)
+
+        # S02 §2：替换已确认原件先进入 S2 inventory 报出 changed_sources；主会话核实仅属同义补充（missing=[] 且有 why）后保留原确认直达 import --scope
         (inbox / "a" / "note.md").write_text("来自 A 组 v3 补充。\n", encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
         _, after_imp_inv = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("S2", "inventory"), (after_imp_inv["stage"], after_imp_inv["next"]), after_imp_inv)
-        self._record_inventory(feat, after_imp_inv["basis"], extra={"same_business_commitment": True, "confirmed_basis": s1["basis"]})
+        self.assertTrue(any(c.get("id") == "local:a/note.md" and c.get("change") == "replaced" for c in after_imp_inv.get("changed_sources") or []), after_imp_inv)
+        self._record_inventory(feat, after_imp_inv["basis"], why="核对 a/note.md v3 与原件语义一致，未改变业务承诺", extra={"same_business_commitment": True, "confirmed_basis": s1["basis"]})
         _, after_imp = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("S2", "import --scope"), (after_imp["stage"], after_imp["next"]), after_imp)
+
+        # S02 §2：新增 UX 不再按类免盘点，未读新条件须先入 inventory；核实同义后可复用原答
+        (inbox / "ui-new.png").write_bytes(PNG_1X1 + b"\n<!-- new-ux-cancel-rule -->")
+        cls_doc = json.loads((inbox / ".classify.json").read_text(encoding="utf-8"))
+        cls_doc["ui-new.png"] = "UX"
+        (inbox / ".classify.json").write_text(json.dumps(cls_doc, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_ux_inv = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "inventory"), (after_ux_inv["stage"], after_ux_inv["next"]), after_ux_inv)
+        self.assertTrue(any(c.get("id") == "local:ui-new.png" and c.get("change") == "added" for c in after_ux_inv.get("changed_sources") or []), after_ux_inv)
+        self._record_inventory(feat, after_ux_inv["basis"], why="核对 ui-new.png 仅属视觉参考图，未改变既有业务承诺", extra={"same_business_commitment": True, "confirmed_basis": s1["basis"]})
+        _, after_ux = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "import --scope"), (after_ux["stage"], after_ux["next"]), after_ux)
+
+        # S02 §2：同路径会议换版（meeting1.docx v2）先报 inventory 变化，确认后再触发 read-meeting（v1 记录不得蒙混 v2）
+        _make_docx(inbox / "meeting1.docx", ["发言人A：限额上限调整为 8000 元，备货后可取消且等待退款期间禁止重发。"], image_name="board.png")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_m2_inv = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "inventory"), (after_m2_inv["stage"], after_m2_inv["next"]), after_m2_inv)
+        self.assertTrue(any(c.get("id") == "meeting:meeting1.docx" and c.get("change") == "replaced" and c.get("current_version") == 2 for c in after_m2_inv.get("changed_sources") or []), after_m2_inv)
+        self._record_inventory(feat, after_m2_inv["basis"], why="会议 v2 已导入，上限与取消口径变化需重新确认范围")
+        _, q_m2 = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("wait", "human_question"), (q_m2.get("outcome"), q_m2.get("kind")), q_m2)
+        ans_m2 = feat / "AR" / "story-src" / "answer-m2.json"
+        ans_m2.write_text(json.dumps({"id": q_m2["question"], "basis": q_m2["basis"], "choice": "confirm_scope", "reply": "确认采用会议 v2 口径。"}, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_m2))[0])
+        _, after_m2_conf = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "read-meeting"), (after_m2_conf["stage"], after_m2_conf["next"]), after_m2_conf)
+        self.assertTrue(any(m.get("stable_ref") == "meeting:meeting1.docx@v2" for m in after_m2_conf.get("pending_meetings") or []), after_m2_conf)
+        doc_refresh.write_text(
+            doc_refresh.read_text(encoding="utf-8") + "\n### M2 会议换版更新\n\n- 来源：`meeting:meeting1.docx@v2`（raw L1）\n- 本端行动：限额上限更新为 8000 元，等待退款期间禁止重发。\n",
+            encoding="utf-8",
+        )
+        _, after_m2_read = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "import --scope"), (after_m2_read["stage"], after_m2_read["next"]), after_m2_read)
 
         scope_file = feat / "scope.json"
         scope_file.write_text(json.dumps([
@@ -265,6 +319,27 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         c_sc, sc = _run_cli(self.root, "import", "--feature", fid, "--scope", str(scope_file), "--component", "WalletMain")
         self.assertEqual((0, True), (c_sc, sc["ok"]), sc)
         self.assertTrue((feat / "blueprint" / "requirement-source-materialization.json").is_file())
+        _, after_sc = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual("S3", after_sc["stage"], after_sc)
+
+        # S02 §2：已物化来源升版后旧物化不得直接进 S3，须回到 import --scope 重做受影响条目
+        (batch / "RR-main.md").write_text("# 钱包限额需求 v2\n\n支持设置日限额并支持备货后取消。\n", encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_rr2_inv = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "inventory"), (after_rr2_inv["stage"], after_rr2_inv["next"]), after_rr2_inv)
+        self._record_inventory(feat, after_rr2_inv["basis"], why="RR-main.md v2 仅细化说明，复用材料确认并重做物化", extra={"same_business_commitment": True, "confirmed_basis": q_m2["basis"]})
+        _, after_rr2_stale = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "import --scope"), (after_rr2_stale["stage"], after_rr2_stale["next"]), after_rr2_stale)
+        self.assertTrue(any(x.get("item_id") == "req-main" and x.get("current_version") == 2 for x in after_rr2_stale.get("stale_scope_items") or []), after_rr2_stale)
+        mat_v2 = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        rr_v2 = next(it for it in mat_v2["items"] if it["id"] == "system:RR:RR1")
+        scope_file.write_text(json.dumps([
+            {"item_id": "req-main", "kind": "requirement", "source": rr_v2["reading"]["path"],
+             "authority": {"owner": "需求负责人", "formality": "formal_requirement"}},
+        ], ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid, "--scope", str(scope_file), "--component", "WalletMain")[0])
+        _, after_sc2 = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual("S3", after_sc2["stage"], after_sc2)
 
     def test_r1_and_r7_same_candidate_admission_and_reader_task(self) -> None:
         """R1 + R7：同名材料 + 换版人答进入 task.md；同一派单候选禁止手改 YAML，拦截无收件/错候选/过期回件/blocker，成功发布含 review_original 且重试幂等。"""
@@ -389,11 +464,14 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertNotIn("旧摘要污染", adopted_active["caption"])
         self.assertEqual("", avail_excluded["caption"])
 
-        # R1/R2: 待收轮次 next 唯一驱动卡不提示重派、使用真实脚本路径并展示 q_round / q_report_present；嵌套 review.md 相对链接全部可解析
+        # S02 §4: 报告未落盘时待执行轮次 next 给原任务与核查原调用指引（不默认给必败 receive），嵌套 review.md 相对链接全部可解析
         _, nx_wait = _run_cli(self.root, "next", "--feature", fid)
-        self.assertEqual(("S3", "review --receive", 1, False), (nx_wait.get("stage"), nx_wait.get("next"), nx_wait.get("q_round"), nx_wait.get("q_report_present")), nx_wait)
-        self.assertIn("确认已派不再重派", nx_wait.get("card", ""))
-        self.assertIn(f"doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs review --feature {fid} --target blueprint --receive", nx_wait.get("card", ""))
+        self.assertEqual(("S3", "review --prepare", "wait_or_dispatch", 1, False, False), (
+            nx_wait.get("stage"), nx_wait.get("next"), nx_wait.get("q_action"),
+            nx_wait.get("q_round"), nx_wait.get("q_report_present"), nx_wait.get("q_report_receivable"),
+        ), nx_wait)
+        self.assertIn(p1["task"], nx_wait.get("card", ""))
+        self.assertTrue(nx_wait.get("invocation_check_guidance"), nx_wait)
         self.assertNotIn("`story-cli review", nx_wait.get("card", ""))
         p1_rev_rel = p1.get("review") or ""
         self.assertTrue(p1_rev_rel.startswith(f"doc/features/{fid}/blueprint/questioning/") and p1_rev_rel.endswith("/review.md"), p1)
@@ -668,6 +746,14 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         s_ans = sfeat / "AR" / "story-src" / "sans.json"
         s_ans.write_text(json.dumps({"id": s_q1["question"], "basis": s_q1["basis"], "choice": "confirm_scope", "reply": "确认系统取材"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", sys_id, "--input", str(s_ans))[0])
+        _, s_need_meet = _run_cli(self.root, "next", "--feature", sys_id)
+        self.assertEqual(("S2", "read-meeting"), (s_need_meet["stage"], s_need_meet["next"]), s_need_meet)
+        self.assertEqual(3, len(s_need_meet.get("pending_meetings") or []), s_need_meet)
+        pending_refs = "、".join(f"`{m['stable_ref']}`" for m in (s_need_meet.get("pending_meetings") or []))
+        (sfeat / "AR" / "story-src" / "doc-refresh.md").write_text(
+            f"### M1 组会结论\n\n- 来源：{pending_refs}（raw L1）\n- 本端行动：三组会议无冲突。\n",
+            encoding="utf-8",
+        )
         _, s_need_sc = _run_cli(self.root, "next", "--feature", sys_id)
         self.assertEqual(("S2", "import --scope"), (s_need_sc["stage"], s_need_sc["next"]), s_need_sc)
         self.assertIn("--scope", s_need_sc["card"])
@@ -873,11 +959,11 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("写操作四态（明确成功 / 明确拒绝 / 部分副作用 / 结果未知与恢复者）", reviewer_guide)
         self.assertNotIn("写操作三态", reviewer_guide)
 
-        # 3) 派审进行中：正常公共命令按当前有效候选路由，不重派、不换任务
+        # 3) 派审进行中（报告尚未落盘）：正常公共命令按 wait_or_dispatch 复用原任务并提示核查原调用，不重派、不发必败 receive
         _, st_in = _run_cli(self.root, "status", "--feature", fid)
-        self.assertEqual(("S3", "review --receive"), (st_in["stage"], st_in["next"]), st_in)
+        self.assertEqual(("S3", "review --prepare", "wait_or_dispatch", False), (st_in["stage"], st_in["next"], st_in.get("q_action"), st_in.get("q_report_receivable")), st_in)
         c_nx, nx_in = _run_cli(self.root, "next", "--feature", fid)
-        self.assertEqual((0, "S3", "review --receive"), (c_nx, nx_in.get("stage"), nx_in.get("next")), nx_in)
+        self.assertEqual((0, "S3", "review --prepare", "wait_or_dispatch", False), (c_nx, nx_in.get("stage"), nx_in.get("next"), nx_in.get("q_action"), nx_in.get("q_report_receivable")), nx_in)
         c_again, p_again = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "offline-rc8-bp-r1")
         self.assertEqual((0, True, p1["task"], 1), (c_again, p_again.get("reused"), p_again.get("task"), p_again.get("round_id")), p_again)
         c_reader, p_reader = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--provider", "offline-rc8-bp-r1")
@@ -1496,46 +1582,63 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         ans.write_text(json.dumps({"id": q1["question"], "basis": q1["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
 
-        # R3 Rev18: 按“新增未采用图 → 新增含取消条件的会议 → 新 RR”逐次调用 import 和 next，区分三个动作；
-        # ① 新增未采用视觉库存图 -> 保留原确认，停在 S3（不重复问用户）
+        # S02 §2: 按“新增未采用图 → 新增含取消条件的会议 → 新 RR”逐次调用 import 和 next，区分三个动作；
+        # ① 新增视觉库存图不再按类豁免，先入 S2 inventory；主会话核实未改业务承诺（same_business_commitment + why）后保留原确认直达 S3（不重复问用户）
         (inbox / "extra-unused-inv.png").write_bytes(PNG_1X1 + b"unused")
         (inbox / ".classify.json").write_text(
             '{"RR/prd.md":"RR","ux-trace.png":"UX","ux-unadopted.png":"UX","extra-unused-inv.png":"UX"}', encoding="utf-8"
         )
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_unused_inv = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "action", "inventory"), (after_unused_inv.get("stage"), after_unused_inv.get("outcome"), after_unused_inv.get("next")),
+                         f"新增 UX 须先经盘点不得按类跳过：{after_unused_inv}")
+        self.assertTrue(any(c.get("id") == "local:extra-unused-inv.png" and c.get("change") == "added" for c in (after_unused_inv.get("changed_sources") or [])), after_unused_inv)
+        (feat / "AR" / "story-src" / ".material-gaps.json").write_text(
+            json.dumps({
+                "basis": after_unused_inv["basis"], "missing": [],
+                "same_business_commitment": True, "confirmed_basis": q1["basis"],
+                "why": "extra-unused-inv.png 经核实仅属备用视觉库存，未改变既有业务承诺",
+            }, ensure_ascii=False), encoding="utf-8"
+        )
         _, after_unused = _run_cli(self.root, "next", "--feature", fid)
-        self.assertEqual("S3", after_unused.get("stage"), f"仅新增未用库存图应保留原确认：{after_unused}")
+        self.assertEqual("S3", after_unused.get("stage"), f"核实同义未采用库存后应保留原确认回到 S3：{after_unused}")
 
-        # ② 新增含取消条件的会议 -> 必须回 S2 read-meeting（要求先读会更新 doc-refresh.md 并盘点，不得直接进 S3）
+        # ② 新增含取消条件的会议 -> 先入 S2 inventory 确认材料，材料确认后再触发 S2 read-meeting（写入稳定版本 meeting:cancel-meeting.docx@v1 后才进 S3）
         _make_docx(inbox / "cancel-meeting.docx", ["评审会议纪要", "取消条件：支付已扣款后禁止前端静默取消，须走退款确认。"])
         (inbox / ".classify.json").write_text(
             '{"RR/prd.md":"RR","ux-trace.png":"UX","ux-unadopted.png":"UX","extra-unused-inv.png":"UX","cancel-meeting.docx":"MEETING"}',
             encoding="utf-8",
         )
         self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_meeting_inv = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "action", "inventory"), (after_meeting_inv.get("stage"), after_meeting_inv.get("outcome"), after_meeting_inv.get("next")),
+                         f"新增业务会议须先经盘点确认：{after_meeting_inv}")
+        self.assertTrue(any(c.get("id") == "meeting:cancel-meeting.docx" and c.get("change") == "added" for c in (after_meeting_inv.get("changed_sources") or [])), after_meeting_inv)
+        (feat / "AR" / "story-src" / ".material-gaps.json").write_text(
+            json.dumps({"basis": after_meeting_inv["basis"], "missing": [], "why": "新增取消条件会议，需确认纳入范围"}, ensure_ascii=False), encoding="utf-8"
+        )
+        _, q_meet = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "wait"), (q_meet.get("stage"), q_meet.get("outcome")), q_meet)
+        ans.write_text(json.dumps({"id": q_meet["question"], "basis": q_meet["basis"], "choice": "confirm_scope", "reply": "确认会议取消条件"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
         _, after_meeting = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("S2", "action", "read-meeting"), (after_meeting.get("stage"), after_meeting.get("outcome"), after_meeting.get("next")),
-                         f"新增业务会议不得直接进 S3：{after_meeting}")
-        self.assertTrue(any(m.get("id") == "meeting:cancel-meeting.docx" for m in (after_meeting.get("meeting_additions") or [])), after_meeting)
+                         f"材料确认后未读会议须进入 read-meeting：{after_meeting}")
+        self.assertTrue(any(m.get("stable_ref") == "meeting:cancel-meeting.docx@v1" for m in (after_meeting.get("pending_meetings") or [])), after_meeting)
         self.assertIn("doc-refresh.md", after_meeting.get("card", ""))
         self.assertIn("meeting-read.md", after_meeting.get("card", ""))
         (feat / "AR" / "story-src" / "doc-refresh.md").write_text(
             "# 会议纪要整理\n\n"
             "### M1/T1 取消条件与同一话题三分法\n\n"
-            "- 取消条件：支付已扣款后须走退款确认（来源 local:cancel-meeting.docx@v1）。\n"
+            "- 取消条件：支付已扣款后须走退款确认（来源 `meeting:cancel-meeting.docx@v1`，raw L1–L2）。\n"
             "- 已决排除：不开放批量导出（产品授权依据：prd.md#L3）。\n"
             "- 他方约束：风控审核外部执行，本端禁止失败直接重试并显示等待中。\n"
             "- 未决项：合作方回调超时间隔待运营补充。\n",
             encoding="utf-8",
         )
         self.assertFalse((feat / "AR" / "story-src" / "meeting-notes.json").exists())
-        (feat / "AR" / "story-src" / ".material-gaps.json").write_text(
-            json.dumps({"basis": after_meeting["basis"], "missing": [], "why": ""}, ensure_ascii=False), encoding="utf-8"
-        )
-        _, q_meet = _run_cli(self.root, "next", "--feature", fid)
-        self.assertEqual(("S2", "wait"), (q_meet.get("stage"), q_meet.get("outcome")), q_meet)
-        ans.write_text(json.dumps({"id": q_meet["question"], "basis": q_meet["basis"], "choice": "confirm_scope", "reply": "确认会议取消条件"}), encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
+        _, after_meet_done = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual("S3", after_meet_done.get("stage"), after_meet_done)
 
         # ③ 新增业务原件 RR -> 必须回 S2 inventory（带 change=added，不得直接进 S3）
         (inbox / "extra-rr.md").write_text("# 补充需求\n\n退款失败后允许 24 小时内人工申诉。\n", encoding="utf-8")
@@ -1590,7 +1693,11 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         _, after_recls_inv = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("S2", "inventory"), (after_recls_inv.get("stage"), after_recls_inv.get("next")), after_recls_inv)
         (feat / "AR" / "story-src" / ".material-gaps.json").write_text(
-            json.dumps({"basis": after_recls_inv["basis"], "missing": [], "why": "", "same_business_commitment": True, "confirmed_basis": q1b["basis"]}, ensure_ascii=False),
+            json.dumps({
+                "basis": after_recls_inv["basis"], "missing": [],
+                "why": "reclass-check.docx 仅作归类回归核对，未改变既有业务承诺",
+                "same_business_commitment": True, "confirmed_basis": q1b["basis"],
+            }, ensure_ascii=False),
             encoding="utf-8",
         )
         mat_doc = json.loads(mat_path.read_text(encoding="utf-8"))
@@ -1777,12 +1884,41 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertTrue(any("设计采用图" in ln and trace_asset in ln for ln in t_du.splitlines()), t_du)
         self.assertTrue(any("冲突核源" in ln and trace_asset in ln for ln in t_du.splitlines()), t_du)
 
-        # 准入前补验 R3 Rev18：统一消费 resolveBlueprintQuestioningState：
+        # 准入前补验 S02 §4：统一消费 resolveBlueprintQuestioningState + inspectQuestioningReportReceivability：
         # ① 完整否决报告存在且 task.md 完好 -> next 给 receive，--prepare --new 拒跳收件；
-        # ② 同一 task.md 损坏 -> next/status 与 prepare 统一返回 recover_or_replace（绝不给必败 receive），receive 拒收；
-        # ③ 恢复 task.md 原字节 -> next 回到 receive；再次损坏 -> --prepare --new 显式替代打通并正常 receive/admit。
+        # ② 坏报告（非法 disposition）违反原生合同 -> status/next/prepare 统一返回 recover_or_replace（q_report_receivable=False），receive 拒收，--prepare --new 不死锁；
+        # ③ 同一 task.md 损坏 -> next/status 与 prepare 统一返回 recover_or_replace（绝不给必败 receive），receive 拒收；
+        # ④ 恢复 task.md 原字节 -> next 回到 receive；再次损坏 -> --prepare --new 显式替代打通并正常 receive/admit。
         rep_du = self.root / du_res["reply"]
+        # ② 坏报告（非法 disposition）：浅校验曾误判可收导致 receive 拒收 + --new 拒替代死锁；现与原生合同一致，给出 recover_or_replace 并可替代
+        bad_rep_items = json.loads(self._build_reply(bp_dual, du_res["selected_scopes"], blocker_first=False))
+        bad_rep_items["items"][0]["disposition"] = "invalid_custom_disposition"
+        rep_du.write_text(json.dumps(bad_rep_items, ensure_ascii=False, indent=2), encoding="utf-8")
+        c_nx_badrep, nx_badrep = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S3", "review --prepare --new", "recover_or_replace", False),
+                         (c_nx_badrep, nx_badrep.get("stage"), nx_badrep.get("next"), nx_badrep.get("q_action"), nx_badrep.get("q_report_receivable")),
+                         f"非法 disposition 报告不得判为可收：{nx_badrep}")
+        c_rec_badrep, rec_badrep = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", du_res["task"],
+            "--completion", json.dumps({"invocation": "inv-s02-du-badrep", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep_du), "blocker_count": 0}),
+            "--provider", "off-strict-5",
+        )
+        self.assertEqual(1, c_rec_badrep, f"非法 disposition 报告必须拒收：{rec_badrep}")
+        c_wd_badrep, wd_badrep = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new", "--task", du_res["task"],
+            "--completion", json.dumps({"invocation": "inv-s02-du-wd-badrep", "state": "failed"}),
+            "--reason", "原报告含非法 disposition 违反原生合同，原调用已终止", "--candidate", str(dual_cand), "--provider", "off-strict-5-fixed",
+        )
+        self.assertEqual(0, c_wd_badrep, f"非法报告导致无法收件时显式 --new 替代不得死锁：{wd_badrep}")
+        du_res = wd_badrep
+        rep_du = self.root / du_res["reply"]
+        # ① 完整否决报告存在且 task.md 完好 -> next 给 receive，--prepare --new 拒跳收件
         rep_du.write_text(self._build_reply(bp_dual, du_res["selected_scopes"], blocker_first=True), encoding="utf-8")
+        c_nx_blk, nx_blk = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S3", "review --receive", "receive", True, True),
+                         (c_nx_blk, nx_blk.get("stage"), nx_blk.get("next"), nx_blk.get("q_action"),
+                          nx_blk.get("q_integrity_ok"), nx_blk.get("q_report_receivable")), nx_blk)
         c_wd_blk, wd_blk = _run_cli(
             self.root, "review", "--feature", fid, "--prepare", "--new", "--task", du_res["task"],
             "--completion", json.dumps({"invocation": "inv-s02-du-skip-blocker", "state": "cancelled"}),
@@ -1803,10 +1939,10 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
                 self.root, "review", "--feature", fid, "--receive", "--task", du_res["task"],
                 "--completion", json.dumps({"invocation": "inv-s02-du-corrupt", "state": "completed"}),
                 "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep_du), "blocker_count": 0}),
-                "--provider", "off-strict-5",
+                "--provider", "off-strict-5-fixed",
             )
             self.assertEqual(1, c_rec_bad, f"task.md 损坏时 receive 必须拒收：{rec_bad}")
-            c_re_cor, re_cor = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(dual_cand), "--provider", "off-strict-5")
+            c_re_cor, re_cor = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(dual_cand), "--provider", "off-strict-5-fixed")
             self.assertEqual((0, "recover_or_replace", False), (c_re_cor, re_cor.get("pending_action"), re_cor.get("integrity_ok")), re_cor)
             self.assertIsNone(re_cor.get("receive_command"), "task.md 损坏时不得继续下发必败的 receive 命令")
             # 恢复原字节 -> next 回到 receive（同一状态机无双份逻辑）

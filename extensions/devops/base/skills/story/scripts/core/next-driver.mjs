@@ -125,6 +125,60 @@ export function computeMaterialBasisFromDoc(mat) {
   return null;
 }
 
+function checkMaterializationFreshness(paths, activeItems) {
+  const mRead = readJsonSafe(paths.materializationPath);
+  if (!mRead.exists || mRead.error || !Array.isArray(mRead.data?.items)) return [];
+  const activeById = new Map(activeItems.map(i => [i.id, i]));
+  const stale = [];
+  for (const item of mRead.data.items) {
+    if (item?.pinned_version === true) continue;
+    const rev = String(item?.provenance?.source_revision ?? '').trim();
+    const m = /^(.+)@v(\d+)$/.exec(rev);
+    if (!m) continue;
+    const [, sid, verStr] = m;
+    const ver = Number(verStr);
+    const cur = activeById.get(sid);
+    if (!cur) {
+      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, change: 'retired_or_removed' });
+    } else if (cur.version !== ver) {
+      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, current_version: cur.version, change: 'version_replaced' });
+    }
+  }
+  return stale;
+}
+
+function collectPendingMeetings(paths, activeItems) {
+  const meetings = activeItems.filter(i => String(i?.class ?? '').toUpperCase() === 'MEETING');
+  if (!meetings.length) return [];
+  const docRefreshPath = path.join(paths.srcDir, 'doc-refresh.md');
+  const docText = fs.existsSync(docRefreshPath) ? fs.readFileSync(docRefreshPath, 'utf8') : '';
+  const hasSubstantiveBody = docText.split(/\r?\n/).some(l => l.trim() && !l.trim().startsWith('#'));
+  const pending = [];
+  for (const it of meetings) {
+    const stableRef = `${it.id}@v${it.version}`;
+    const readingPath = it.reading?.path ?? null;
+    const evidencePath = it.evidence?.path ?? null;
+    const covered = hasSubstantiveBody && (
+      docText.includes(stableRef)
+      || (readingPath && docText.includes(readingPath))
+      || (evidencePath && docText.includes(evidencePath))
+    );
+    if (!covered) {
+      pending.push({
+        id: it.id,
+        class: it.class,
+        version: it.version,
+        stable_ref: stableRef,
+        source_path: it.source?.path ?? null,
+        reading_path: readingPath,
+        evidence_path: evidencePath,
+        change: it.version > 1 ? 'replaced_meeting' : 'added_meeting',
+      });
+    }
+  }
+  return pending;
+}
+
 export function materialGateState(paths, state, matData = undefined) {
   const mat = matData !== undefined ? matData : readJsonSafe(paths.materialsPath).data;
   const items = Array.isArray(mat?.items) ? mat.items : [];
@@ -133,63 +187,66 @@ export function materialGateState(paths, state, matData = undefined) {
   const basis = computeMaterialBasisFromDoc(mat);
   const hasSystem = paths.source === 'system' || items.some(i => i.kind === 'system' || (i.adopted?.components ?? []).some(c => String(c).startsWith('system:')));
   const gate = state?.gate, answers = Array.isArray(state?.answers) ? state.answers : [];
-  const sameBasis = Boolean(gate?.basis && (basis === null || gate.basis === basis));
+  const sameBasis = Boolean(gate?.basis && basis && gate.basis === basis);
   const invRead = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
   const invData = invRead.exists && !invRead.error && invRead.data && typeof invRead.data === 'object' && !Array.isArray(invRead.data) ? invRead.data : null;
   const invState = !invRead.exists ? 'missing'
     : invRead.error ? 'corrupt'
       : (!invData || !Array.isArray(invData.missing)) ? 'invalid'
-        : (basis && invData.basis !== basis) ? 'stale' : 'current';
+        : (!basis || invData.basis !== basis) ? 'stale' : 'current';
   const invOk = invState === 'current';
   const hasValidAnswer = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement
     && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
   const changedSources = [];
-  const meetingAdditions = [];
-  const inventoryAdditions = [];
-  const INVENTORY_ONLY_CLASSES = new Set(['UX', 'IMAGES']);
   let confirmed = false;
   if (hasValidAnswer) {
     if (sameBasis) {
       confirmed = true;
-    } else if (Array.isArray(gate.confirmed_items)) {
-      const curById = new Map(activeItems.map(i => [i.id, i]));
-      const confById = new Map(gate.confirmed_items.map(i => [i.id, i]));
-      for (const prev of gate.confirmed_items) {
-        const cur = curById.get(prev.id);
-        if (!cur) changedSources.push({ id: prev.id, class: prev.class ?? null, change: 'removed', previous_version: prev.version });
-        else if (cur.version !== prev.version || cur.sha256 !== prev.sha256) {
-          changedSources.push({ id: prev.id, class: cur.class ?? prev.class ?? null, change: 'replaced', previous_version: prev.version, current_version: cur.version });
-        }
-      }
-      for (const cur of activeItems) {
-        if (confById.has(cur.id)) continue;
-        const cls = String(cur.class ?? '').toUpperCase();
-        if (cls === 'MEETING') {
-          meetingAdditions.push({ id: cur.id, class: cur.class, version: cur.version, change: 'added_meeting' });
-        } else if (INVENTORY_ONLY_CLASSES.has(cls)) {
-          inventoryAdditions.push({ id: cur.id, class: cur.class, version: cur.version, change: 'added_unadopted_inventory' });
-        } else {
-          changedSources.push({ id: cur.id, class: cur.class ?? null, change: 'added', current_version: cur.version });
-        }
-      }
-      const hasUnreviewedDelta = changedSources.length > 0 || meetingAdditions.length > 0;
-      if (!hasUnreviewedDelta) {
-        // 仅新增未采用、无业务影响的视觉库存且原确认来源均未变，保留原确认（不重复问用户）
-        confirmed = true;
-      } else if (invOk && invData.same_business_commitment === true && invData.confirmed_basis === gate.basis) {
-        // 主会话已按本轮盘点确认受影响增量未改变业务承诺
-        confirmed = true;
-      }
     } else {
-      // 兼容旧状态无 confirmed_items：仅已正式登记 Story 时保原确认，其余按依据变化重核
-      confirmed = Boolean(state?.story?.registered_at);
+      if (Array.isArray(gate.confirmed_items)) {
+        const curById = new Map(activeItems.map(i => [i.id, i]));
+        const confById = new Map(gate.confirmed_items.map(i => [i.id, i]));
+        for (const prev of gate.confirmed_items) {
+          const cur = curById.get(prev.id);
+          if (!cur) {
+            changedSources.push({ id: prev.id, class: prev.class ?? null, change: 'removed', previous_version: prev.version });
+          } else if (cur.version !== prev.version || cur.sha256 !== prev.sha256) {
+            changedSources.push({
+              id: prev.id, class: cur.class ?? prev.class ?? null, change: 'replaced',
+              previous_version: prev.version, current_version: cur.version,
+              source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
+            });
+          } else if (prev.reading_sha256 && cur.reading?.sha256 && cur.reading.sha256 !== prev.reading_sha256) {
+            changedSources.push({
+              id: prev.id, class: cur.class ?? prev.class ?? null, change: 'reading_changed',
+              previous_version: prev.version, current_version: cur.version,
+              source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
+            });
+          }
+        }
+        for (const cur of activeItems) {
+          if (confById.has(cur.id)) continue;
+          changedSources.push({
+            id: cur.id, class: cur.class ?? null, change: 'added',
+            current_version: cur.version,
+            source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
+          });
+        }
+      }
+      if (invOk && invData.same_business_commitment === true && invData.confirmed_basis === gate.basis
+        && invData.missing.length === 0 && String(invData.why ?? '').trim().length > 0) {
+        // 主会话已核实原件增量未改变业务承诺且盘点无缺口，沿用原确认
+        confirmed = true;
+      }
     }
   }
+  const pendingMeetings = confirmed ? collectPendingMeetings(paths, activeItems) : [];
+  const staleScopeItems = (confirmed && hasSystem && !pendingMeetings.length) ? checkMaterializationFreshness(paths, activeItems) : [];
   const pendingSupplement = Boolean(!confirmed && sameBasis && gate?.pending_supplement);
   return {
     mat, hasMat, basis, hasSystem, pendingSupplement, confirmed,
     invOk, invState, invError: invRead.error ?? null, invData,
-    changedSources, meetingAdditions, inventoryAdditions,
+    changedSources, pendingMeetings, meetingAdditions: pendingMeetings, staleScopeItems,
   };
 }
 
@@ -863,6 +920,12 @@ function deriveStageState(paths, state, opts = {}) {
   }
   if (!state) return { stage: 'S1', outcome: 'action', next: 'next', evidence };
   const gs = materialGateState(paths, state, mat.data);
+  if (opts?._s2Cache) {
+    opts._s2Cache.mat = mat.data;
+    opts._s2Cache.state = state;
+    opts._s2Cache.basis = gs.basis;
+    opts._s2Cache.invData = gs.invOk ? gs.invData : null;
+  }
   if (!gs.hasMat) return { stage: 'S1', outcome: 'action', next: (paths.source === 'system' && !fetched.exists) ? 'fetch' : 'import', evidence };
   const pq = state.pending_question;
   if (pq?.id && pq?.basis && pq.stage !== 'S5' && !(pq.id.startsWith('materials') && gs.basis && pq.basis !== gs.basis)) {
@@ -878,19 +941,7 @@ function deriveStageState(paths, state, opts = {}) {
   }
   if (!gs.confirmed) {
     const invRel = `${paths.featureRel}/AR/story-src/.material-gaps.json`;
-    const docRefreshRel = `${paths.featureRel}/AR/story-src/doc-refresh.md`;
     if (!gs.invOk) {
-      if (gs.meetingAdditions?.length) {
-        return {
-          stage: 'S2', outcome: 'action', next: 'read-meeting',
-          basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
-          doc_refresh_path: docRefreshRel,
-          meeting_additions: gs.meetingAdditions,
-          ...(gs.invError ? { inventory_error: gs.invError } : {}),
-          ...(gs.changedSources?.length ? { changed_sources: gs.changedSources } : {}),
-          evidence,
-        };
-      }
       return {
         stage: 'S2', outcome: 'action', next: 'inventory',
         basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
@@ -902,12 +953,30 @@ function deriveStageState(paths, state, opts = {}) {
     return {
       stage: 'S2', outcome: 'action', next: 'decide',
       basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
-      ...(gs.meetingAdditions?.length ? { meeting_additions: gs.meetingAdditions } : {}),
       ...(gs.changedSources?.length ? { changed_sources: gs.changedSources } : {}),
       evidence,
     };
   }
-  if (gs.hasSystem && !fs.existsSync(paths.materializationPath)) return { stage: 'S2', outcome: 'action', next: 'import --scope', evidence };
+  if (gs.pendingMeetings?.length) {
+    const docRefreshRel = `${paths.featureRel}/AR/story-src/doc-refresh.md`;
+    return {
+      stage: 'S2', outcome: 'action', next: 'read-meeting',
+      basis: gs.basis,
+      doc_refresh_path: docRefreshRel,
+      pending_meetings: gs.pendingMeetings,
+      meeting_additions: gs.pendingMeetings,
+      evidence,
+    };
+  }
+  if (gs.hasSystem && (!fs.existsSync(paths.materializationPath) || gs.staleScopeItems?.length)) {
+    return {
+      stage: 'S2', outcome: 'action', next: 'import --scope', evidence,
+      ...(gs.staleScopeItems?.length ? {
+        stale_scope_items: gs.staleScopeItems,
+        reason: `现有来源物化包含已换版或已退役条目（${gs.staleScopeItems.map(x => `${x.item_id}:${x.source_id}@v${x.materialized_version}`).join('、')}），请按当前版本和读会决定重新定界受影响条目`,
+      } : {}),
+    };
+  }
   const bpSha = fs.existsSync(paths.blueprintPath) ? `sha256:${sha256Hex(fs.readFileSync(paths.blueprintPath))}` : null;
   const projSha = fs.existsSync(paths.reviewProjectionPath) ? sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) : null;
   const admission = isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, projSha);
@@ -921,7 +990,8 @@ function deriveStageState(paths, state, opts = {}) {
     if (qState?.next_action === 'recover_or_replace') {
       return {
         stage: 'S3', outcome: 'action', next: 'review --prepare --new', evidence,
-        q_action: 'recover_or_replace', q_integrity_ok: false, q_integrity_problems: qState.integrity_problems ?? [],
+        q_action: 'recover_or_replace', q_integrity_ok: Boolean(qState.integrity_ok), q_integrity_problems: qState.integrity_problems ?? [],
+        q_report_receivable: false,
         replace_command: qState.replace_command,
         ...(q ? {
           q_task: q.task, q_report: q.report, q_provider: q.provider_label ?? null, q_round: q.round_id,
@@ -930,10 +1000,23 @@ function deriveStageState(paths, state, opts = {}) {
         ...(admission.reason ? { reason: admission.reason } : {}),
       };
     }
+    if (qState?.next_action === 'wait_or_dispatch') {
+      return {
+        stage: 'S3', outcome: 'action', next: 'review --prepare', evidence,
+        q_action: 'wait_or_dispatch', q_integrity_ok: true, q_report_receivable: false,
+        replace_command: qState.replace_command,
+        ...(qState.invocation_check_guidance ? { invocation_check_guidance: qState.invocation_check_guidance } : {}),
+        ...(q ? {
+          q_task: q.task, q_report: q.report, q_provider: q.provider_label ?? null, q_round: q.round_id,
+          q_report_present: false,
+        } : {}),
+        ...(admission.reason ? { reason: admission.reason } : {}),
+      };
+    }
     if (qState?.next_action === 'receive') {
       return {
         stage: 'S3', outcome: 'action', next: 'review --receive', evidence,
-        q_action: 'receive', q_integrity_ok: true, q_report_receivable: Boolean(qState.report_receivable),
+        q_action: 'receive', q_integrity_ok: true, q_report_receivable: true,
         ...(q ? {
           q_task: q.task, q_report: q.report, q_provider: q.provider_label ?? null, q_round: q.round_id,
           q_report_present: Boolean(qState.report_present),
@@ -1161,8 +1244,10 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.basis && !d.question ? { basis: d.basis } : {}),
     ...(d.inventory_state ? { inventory_state: d.inventory_state, inventory_path: d.inventory_path } : {}),
     ...(d.doc_refresh_path ? { doc_refresh_path: d.doc_refresh_path } : {}),
+    ...(d.pending_meetings?.length ? { pending_meetings: d.pending_meetings } : {}),
     ...(d.meeting_additions?.length ? { meeting_additions: d.meeting_additions } : {}),
     ...(d.changed_sources?.length ? { changed_sources: d.changed_sources } : {}),
+    ...(d.stale_scope_items?.length ? { stale_scope_items: d.stale_scope_items } : {}),
     ...(d.current_cu ? { current_cu: d.current_cu } : {}),
     ...(d.current_phase ? { current_phase: d.current_phase } : {}),
     ...(d.scope_owner ? { scope_owner: d.scope_owner } : {}),
@@ -1239,22 +1324,28 @@ function buildTaskCard(paths, s, bpCache = null) {
       `${cli} decide --feature ${id} --input ${paths.featureRel}/AR/story-src/answer-input.json`);
   }
   if (s.stage === 'S2' && s.next === 'read-meeting') {
-    const invRel = s.inventory_path || `${paths.featureRel}/AR/story-src/.material-gaps.json`;
     const docRefreshRel = s.doc_refresh_path || `${paths.featureRel}/AR/story-src/doc-refresh.md`;
-    const meetDesc = (s.meeting_additions ?? []).map(m => `${m.id}（v${m.version ?? 1}）`).join('、');
-    const changedDesc = (s.changed_sources ?? []).map(c => `${c.id}（${c.change === 'removed' ? `已移除原 v${c.previous_version}` : c.change === 'added' ? `新增 ${c.class || '业务源'} v${c.current_version ?? 1}` : `v${c.previous_version}→v${c.current_version}`}）`).join('、');
+    const meetings = s.pending_meetings ?? s.meeting_additions ?? [];
+    const meetLines = meetings.map(m => {
+      const ref = m.stable_ref || `${m.id}@v${m.version ?? 1}`;
+      const locs = [
+        m.reading_path ? `raw=${paths.featureRel}/${m.reading_path}` : null,
+        m.evidence_path ? `纠偏依据=${paths.featureRel}/${m.evidence_path}` : null,
+        m.source_path ? `原件=${paths.featureRel}/${m.source_path}` : null,
+      ].filter(Boolean).join('，');
+      return `${ref}${locs ? `（${locs}）` : ''}`;
+    });
     return renderCard(
-      `S2，检测到新增会议原件（${meetDesc}）：定界前先按读会规程读原文、更新 doc-refresh.md 并完成本轮盘点。`,
+      `S2，先打开这次新增或换版的会议。按原话分别写定本端行动、已排除、外方负责但仍约束本端、尚未定四类去向。写完当前版本和出处再定影响范围。`,
       [
-        `新增会议原件：${meetDesc}`,
-        ...(changedDesc ? [`同时变动的业务原件：${changedDesc}`] : []),
-        `${paths.extensionDir}/devops/base/skills/story/phases/meeting-read.md`,
-        `${paths.materialsRel} 与对应阅读稿（当前 basis=${s.basis}）`,
+        ...meetLines.map(ln => `待读会议：${ln}`),
+        `读会规程：${paths.extensionDir}/devops/base/skills/story/phases/meeting-read.md`,
+        `归档去向：${docRefreshRel}`,
       ],
       [
-        `读完新增会议原文后更新 \`${docRefreshRel}\`（记清各观点、取消/边界条件与未决），并将本轮盘点 JSON 写入 \`${invRel}\`：\`{"basis":"${s.basis}","missing":[],"why":""}\`（若确认未改变既有业务承诺可标 \`"same_business_commitment":true,"confirmed_basis":"<原确认basis>"\`）。`,
+        `在 \`${docRefreshRel}\` 保留仍有效的旧判断，更新本次变化的话题并写清当前会议稳定版本（${meetings.map(m => m.stable_ref || `${m.id}@v${m.version ?? 1}`).join('、')}）与 raw 行段出处。`,
       ],
-      '新增会议未读清前不沿用旧确认，也不跳过读会直接进入蓝图设计。',
+      '无新增或换版会议，或当前版本已写入 doc-refresh.md 时直接进入定界，不重复读会。',
       `${cli} next --feature ${id}`,
     );
   }
@@ -1280,9 +1371,17 @@ function buildTaskCard(paths, s, bpCache = null) {
     );
   }
   if (s.stage === 'S2' && s.next === 'import --scope') {
-    return renderCard(`S2，为系统单 ${id} 生成蓝图来源物化信封。`, [`${paths.materialsRel}（当前材料已确认）`, `${paths.extensionDir}/devops/base/skills/story/rules/inbox_import.md`],
-      [`准备条目数组 JSON 并执行原生来源校验，写出 ${paths.featureRel}/blueprint/requirement-source-materialization.json。`],
-      '按本轮采用的系统/补充来源定位需求条目。', `${cli} import --feature ${id} --scope ${paths.featureRel}/AR/story-src/scope-items.json --component <组件标识>`);
+    const staleDesc = (s.stale_scope_items ?? []).map(x => `${x.item_id}（原 ${x.source_id}@v${x.materialized_version}，${x.change === 'retired_or_removed' ? '已退役或移除' : `现为 v${x.current_version}`}）`).join('、');
+    return renderCard(
+      staleDesc ? `S2，重做系统单 ${id} 受换版或退役影响的蓝图来源物化条目（${staleDesc}）。` : `S2，为系统单 ${id} 生成蓝图来源物化信封。`,
+      [
+        `${paths.materialsRel}（当前材料已确认）`,
+        ...(staleDesc ? [`已失效的物化条目：${staleDesc}`] : []),
+        `${paths.extensionDir}/devops/base/skills/story/rules/inbox_import.md`,
+      ],
+      [`保持未失效条目的 ID、原件与权威，按有效决定迁移、补入或排除受影响条目后写出 ${paths.featureRel}/blueprint/requirement-source-materialization.json。`],
+      '确有依据的固定历史版本可继续采用；未采用库存加入不重写物化。',
+      `${cli} import --feature ${id} --scope ${paths.featureRel}/AR/story-src/scope-items.json --component <组件标识>`);
   }
   if (s.stage === 'S2') {
     return renderCard(`S2，完成 ${id} 读会/取材定界、材料确认与蓝图来源物化。`, [`${paths.materialsRel} 及阅读稿；有会议读 phases/meeting-read.md`, `${paths.extensionDir}/devops/base/skills/story/rules/inbox_import.md`],
@@ -1296,10 +1395,16 @@ function buildTaskCard(paths, s, bpCache = null) {
           : (['review --prepare', 'review --admit'].includes(s.next) ? `${cli} ${s.next} --feature ${id}` : `${cli} next --feature ${id}`);
     const s3Inputs = s.next === 'review --prepare --new'
       ? [
-        ...(s.q_task ? [`已损坏待收质询任务：${s.q_task}（报告：${s.q_report}，盘面报告：${s.q_report_present ? '在盘但任务原件损坏不可直接收件' : '尚未写入'}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
-        ...(Array.isArray(s.q_integrity_problems) ? s.q_integrity_problems.map(p => `原件完整性缺口：${p}`) : []),
+        ...(s.q_task ? [`待处置质询任务：${s.q_task}（报告：${s.q_report}，盘面报告：${s.q_report_present ? (s.q_integrity_ok ? '在盘但违反原生报告合同不可直接收件' : '在盘但任务原件损坏不可直接收件') : '尚未写入'}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
+        ...(Array.isArray(s.q_integrity_problems) ? s.q_integrity_problems.map(p => `不匹配项：${p}`) : []),
         `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
       ]
+      : s.q_action === 'wait_or_dispatch'
+        ? [
+          ...(s.q_task ? [`待执行或待回件的质询任务：${s.q_task}（预期报告：${s.q_report}，当前尚未落盘，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),
+          ...(s.invocation_check_guidance ? [s.invocation_check_guidance] : []),
+          `${paths.extensionDir}/devops/base/hooks/blueprint/reviewer.md（独审四态与质询规程）`,
+        ]
       : s.next === 'review --receive'
       ? [
         ...(s.q_task ? [`待收质询任务：${s.q_task}（报告：${s.q_report}，盘面报告：${s.q_report_present ? (s.q_report_receivable ? '已落盘且结构可收' : '已落盘待核') : '尚未写入'}，provider：${s.q_provider || '<本轮独立提供者>'}）`] : []),

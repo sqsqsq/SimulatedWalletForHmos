@@ -183,6 +183,7 @@ async function main() {
     const paths = resolveProjectPaths(projectRoot, feature);
     const statusOpts = {
       _bpCache: {},
+      _s2Cache: {},
       getPublishState: (p, st) => derivePublishState(p, st),
       isStoryComplete: (p) => {
         try {
@@ -203,12 +204,15 @@ async function main() {
       }
       let res = driveNext(projectRoot, feature, statusOpts);
       if (res.ok && res.stage === 'S2' && res.outcome === 'action' && res.next === 'decide') {
-        const gapsPath = path.join(paths.srcDir, '.material-gaps.json');
-        const gaps = readJsonSafe(gapsPath);
-        const curBasis = res.basis || null;
-        if (gaps && typeof gaps === 'object' && !Array.isArray(gaps) && Array.isArray(gaps.missing) && (!curBasis || gaps.basis === curBasis)) {
-          prepareMaterialGate(projectRoot, feature, { missing: gaps.missing, why: gaps.why ?? '' });
+        const invData = statusOpts._s2Cache?.invData;
+        if (invData && Array.isArray(invData.missing)) {
+          prepareMaterialGate(projectRoot, feature, {
+            missing: invData.missing,
+            why: invData.why ?? '',
+            preloaded: statusOpts._s2Cache,
+          });
           statusOpts._bpCache = {};
+          statusOpts._s2Cache = {};
           res = driveNext(projectRoot, feature, statusOpts);
         }
       }

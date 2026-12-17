@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, canonicalJson, resolveProjectPaths, reviewAnswersSubset, sha256Hex } from './next-driver.mjs';
-import { GateError, inspectQuestioningRound, isBlueprintWorkingDraftCurrentForRound, loadStateSafe, nowIso, posix, questioningReceiveCommand, readJsonStrict } from './gates.mjs';
+import { GateError, inspectQuestioningReportReceivability, inspectQuestioningRound, isBlueprintWorkingDraftCurrentForRound, loadStateSafe, nowIso, posix, questioningReceiveCommand, readJsonStrict } from './gates.mjs';
 import { canonicalStoryBytes, evaluateFigureReviewRound, figureAssetInfo, formalFigures, switchView } from './figures.mjs';
 import { chapterSpan, parseDocument, pendingChapters, ZONE_BEGIN, ZONE_END } from './story-doc.mjs';
 import { figureReviewTaskV1, storyReviewTaskV1 } from '../../../../hooks/shared/reader-review-task.mjs';
@@ -1107,19 +1107,6 @@ export function resolveBlueprintQuestioningState(paths, state, bpSha = null) {
     const prevBoundOk = !latestBpQ.previous_merged_path || (Boolean(prevAbs && fs.existsSync(prevAbs)) && fileSha256(prevAbs) === latestBpQ.previous_merged_sha256);
     const integrityProblems = [...insp.problems, ...(!prevBoundOk ? [`前置累计质询真源 ${latestBpQ.previous_merged_path} 缺失或摘要不一致`] : [])];
     const integrityOk = insp.ok && prevBoundOk;
-    let reportReceivable = false;
-    if (integrityOk && reportPresent) {
-      try {
-        const bq = loadNative(paths.root).module('scripts/utils/blueprint-questioning.ts');
-        const parsedRep = bq.parseIndependentQuestioningOutput(fs.readFileSync(reportAbs, 'utf-8'));
-        const items = Array.isArray(parsedRep?.items) ? parsedRep.items : [];
-        const expectedScopes = Array.isArray(latestBpQ.selected_scopes) ? latestBpQ.selected_scopes : [];
-        const parsedRefs = new Set(items.map(i => String(i?.scope_ref ?? '').trim()).filter(Boolean));
-        reportReceivable = items.length > 0
-          && items.every(i => Boolean(String(i?.scope_ref ?? '').trim() && String(i?.disposition ?? '').trim()))
-          && expectedScopes.every(s => parsedRefs.has(s));
-      } catch { reportReceivable = false; }
-    }
     const receiveCommand = questioningReceiveCommand(paths.cliCommand, paths.feature, latestBpQ, providerLabel);
     const replaceCommand = `${paths.cliCommand} review --feature ${paths.feature} --target blueprint --prepare --new --task ${latestBpQ.task} --completion '<HOST_COMPLETION_JSON>' --reason '<撤回/损坏说明>'`;
     if (!integrityOk) {
@@ -1133,14 +1120,38 @@ export function resolveBlueprintQuestioningState(paths, state, bpSha = null) {
         reason: `当前待收质询轮次（r${latestBpQ.round_id}，任务 ${latestBpQ.task}）原件已损坏（${integrityProblems.join('；')}）：先恢复原字节后再接收，或确已终止且无法恢复时使用 --prepare --new 显式替代`,
       };
     }
+    if (!reportPresent) {
+      return {
+        status: 'pending_dispatch', next_action: 'wait_or_dispatch', latestBpQ,
+        integrity_ok: true, integrity_problems: [],
+        questioning_blocked: false, pending_admit: false,
+        report_present: false, report_receivable: false,
+        receive_command: null, replace_command: replaceCommand,
+        invocation_check_guidance: `原质询任务 ${latestBpQ.task} 尚未产生终稿 ${latestBpQ.report}：由原派发者先核实原调用——确定从未派发才派一次；运行中等同一次调用；状态未知沿同一次调用核实；确已终止且无终稿时再执行 \`${replaceCommand}\` 显式替代。`,
+        provider_label: providerLabel,
+        reason: `存在待执行或尚未落盘终稿的蓝图独立质询任务（r${latestBpQ.round_id}，任务 ${latestBpQ.task}，报告 ${latestBpQ.report} 缺失），请先核实原调用状态`,
+      };
+    }
+    const repCheck = inspectQuestioningReportReceivability(paths.root, latestBpQ);
+    if (!repCheck.ok) {
+      return {
+        status: 'pending_invalid_report', next_action: 'recover_or_replace', latestBpQ,
+        integrity_ok: true, integrity_problems: repCheck.problems,
+        questioning_blocked: false, pending_admit: false,
+        report_present: true, report_receivable: false,
+        receive_command: null, replace_command: replaceCommand,
+        provider_label: providerLabel,
+        reason: `质询报告 ${latestBpQ.report}（r${latestBpQ.round_id}）未满足原生报告合同（${repCheck.problems.join('；')}）：请先修复同件报告原件，或确认原调用已终止且无法恢复时执行 --prepare --new 显式替代`,
+      };
+    }
     return {
       status: 'pending_receive', next_action: 'receive', latestBpQ,
       integrity_ok: true, integrity_problems: [],
       questioning_blocked: false, pending_admit: false,
-      report_present: reportPresent, report_receivable: reportReceivable,
+      report_present: true, report_receivable: true,
       receive_command: receiveCommand, replace_command: replaceCommand,
       provider_label: providerLabel,
-      reason: `存在待收件的最新蓝图独立质询轮次（r${latestBpQ.round_id}，任务 ${latestBpQ.task}），须先核实状态并完成 review --receive（确认已派不再重派）`,
+      reason: `存在完整可收件的蓝图独立质询终稿（r${latestBpQ.round_id}，任务 ${latestBpQ.task}，报告 ${latestBpQ.report}），请凭真实终止与短回执执行 review --receive`,
     };
   }
   const draftCheck = !latestBpQ.work_draft_path || latestBpQ.work_draft_path === canonicalRel
@@ -1211,7 +1222,7 @@ export function resolveBlueprintQuestioningState(paths, state, bpSha = null) {
 export function isAdmittedBlueprintCurrentOrEquivalent(paths, state, bpSha, projSha, bpDoc = null, preloadedRead = null) {
   const qState = resolveBlueprintQuestioningState(paths, state, bpSha);
   const { latestBpQ } = qState;
-  if (qState.next_action === 'receive' || qState.next_action === 'recover_or_replace') {
+  if (qState.next_action === 'receive' || qState.next_action === 'recover_or_replace' || qState.next_action === 'wait_or_dispatch') {
     return { admitted: false, exact: false, latestBpQ, qState, reason: qState.reason };
   }
   if (qState.questioning_blocked) return { admitted: false, exact: false, latestBpQ, questioning_blocked: true, qState, reason: qState.reason };
