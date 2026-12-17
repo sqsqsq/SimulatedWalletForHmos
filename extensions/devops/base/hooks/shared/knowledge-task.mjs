@@ -529,17 +529,15 @@ function scopeFrontLines(f, action, { audience = 'author' } = {}) {
     factsLine = `承接已发布基线（\`established_by: ${fc.baseline_established_by}\`；保留基线并追加 \`## phase_delta: ${action}\`）`;
   } else if (fc.first_phase === action) {
     factsLine = `本阶段即原生首阶段（首次建立 \`facts.md\` 写 \`established_by: ${action}\` 与本冻结身份${fc.rebuild_reason ? `；原生提示：${fc.rebuild_reason}` : ''}）`;
-  } else if (!f.phase_chain?.includes(action) && Array.isArray(f.required_outputs) && f.required_outputs.length) {
-    factsLine = `原生 \`first_phase\`=${fc.first_phase ? `\`${fc.first_phase}\`` : '无（空链）'}、当前无已发布基线；本阶段（\`${action}\`）不在 \`phase_chain\` 但须交付获准产物（${f.required_outputs.map(o => `\`${o}\``).join('、')}），先独立闭环时以本冻结身份建 \`facts.md\`（\`established_by: ${action}\`）并发布证据后再转后续阶段承接；原生拒绝则原样交回`;
   } else if (fc.first_phase) {
-    factsLine = `原生 \`first_phase\`=\`${fc.first_phase}\`、当前尚无已发布基线（需先由 \`${fc.first_phase}\` 或已发布前驱建立基线，不得跳过）`;
+    factsLine = `原生 \`first_phase\`=\`${fc.first_phase}\`、当前尚无已发布基线（依当前执行请求内原生 facts 角色与写界办理，不得跳阶段自建基线）`;
   } else {
-    factsLine = '原生未返回 `first_phase` 或已发布基线（缺值不得作建立者）';
+    factsLine = '原生未返回 `first_phase` 或已发布基线（依执行请求内实际 facts 角色与写界办理，缺值不得作建立者）';
   }
   return [`- 当前范围持有者：${ownerId}`, `- 实际 \`phase_chain\`：${chainText}${reqNote}`, `- \`facts.md\` 归属：${factsLine}`];
 }
 
-/** 按原生 `inputs.acceptance` 绑定及真实可达路径呈现本阶段验收来源，不猜测物理文件或固定投影名。 */
+/** 按原生 `inputs.acceptance` 绑定及真实可达路径呈现本阶段验收来源（S04/S05 同源规则），不按解析值或默认文件名猜路径。 */
 function acceptanceBasis(root, feature, f) {
   const accSrc = f.inputs?.acceptance;
   const accVal = f.spec?.acceptance ?? (accSrc?.state === 'resolved' ? accSrc.value ?? null : null);
@@ -550,19 +548,28 @@ function acceptanceBasis(root, feature, f) {
   const isArtifact = accSrc?.state === 'resolved' && src?.kind === 'artifact';
   let loc;
   if (accSrc?.state === 'resolved') {
-    loc = isArtifact
-      ? (refs.length ? refs.map(r => `\`${r}\``).join('、') : `\`${resolveFeatureArtifact(root, feature, 'acceptance.yaml').relPath}\``)
-      : `原生 resolved acceptance（${sourceDesc}，蓝图 \`${f.identity.blueprintId}\`${refs.length ? `，真实来源 ${refs.map(r => `\`${r}\``).join('、')}` : ''}）`;
+    if (isArtifact) {
+      if (refs.length) {
+        loc = refs.map(r => `\`${r}\``).join('、');
+      } else {
+        const localAcc = f.spec?.acceptance ? resolveFeatureArtifact(root, feature, 'acceptance.yaml') : null;
+        loc = localAcc?.exists
+          ? `\`${localAcc.relPath}\``
+          : `原生 artifact 绑定（${sourceDesc}，但绑定未提供真实路径）`;
+      }
+    } else {
+      loc = `原生 resolved acceptance（${sourceDesc}，蓝图 \`${f.blueprint_path || f.identity.blueprintId}\`${refs.length ? `，真实来源 ${refs.map(r => `\`${r}\``).join('、')}` : '，无独立落盘文件'}）`;
+    }
   } else if (f.scope === 'not_frozen') {
     const localAcc = resolveFeatureArtifact(root, feature, 'acceptance.yaml');
-    loc = localAcc.exists ? `未决（执行范围未冻结，当前本地预览 \`${localAcc.relPath}\`）`
-      : f.blueprint_path ? `未决（执行范围未冻结，蓝图 \`${f.blueprint_path}\`）`
-        : '未决（执行范围未冻结，尚无本地或蓝图验收文件）';
+    loc = localAcc.exists ? `未决（执行范围未冻结，只读预览，本地 \`${localAcc.relPath}\`）`
+      : f.blueprint_path ? `未决（执行范围未冻结，只读预览，蓝图 \`${f.blueprint_path}\`）`
+        : '未决（执行范围未冻结，只读预览，尚无本地或蓝图验收文件）';
   } else if (accSrc?.state === 'invalid') {
     loc = `未解析（${accSrc.detail ?? 'invalid'}${refs.length ? `；来源 ${refs.map(r => `\`${r}\``).join('、')}` : ''}）`;
-  } else if (accVal) {
+  } else if (f.spec?.acceptance) {
     const localAcc = resolveFeatureArtifact(root, feature, 'acceptance.yaml');
-    loc = localAcc.exists ? `\`${localAcc.relPath}\`` : `\`${localAcc.canonicalRel}\``;
+    loc = localAcc.exists ? `\`${localAcc.relPath}\`` : `当前阶段已产出验收值（绑定 ${sourceDesc}，无独立本地路径）`;
   } else {
     loc = `缺件（${accSrc?.state ?? 'absent'}${accSrc?.detail ? `：${accSrc.detail}` : ''}）`;
   }
@@ -748,7 +755,7 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
     gaps: [...task.gaps, ...problems.map(p => `知识自检：${p}`)] };
 }
 
-const CU_REQ_LIMIT = 3000, CARD_CHUNK_LIMIT = 4096, CARD_LINE_LIMIT = 160;
+const CU_REQ_LIMIT = 3000, CARD_LINE_LIMIT = 160;
 const wrap160 = (line) => {
   const s = String(line ?? '');
   if (s.length <= CARD_LINE_LIMIT) return [s];
@@ -1162,12 +1169,15 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   return finalizeResult(relDisplay(n.root, revAbs), { preserved_path: primaryRel, preserved_sha256: existingSha, versioned: true });
 }
 
-function extractSignedExecutionContext(issued, runId) {
+function extractSignedExecutionContext(issued, runId, absRoot, runDir) {
   const req = issued.request;
   const ctx = req.context ?? {};
   const wb = req.write_boundary ?? null;
   const materialPurpose = ctx.workInput?.material?.purpose ?? req.purpose ?? null;
   const signedChain = Array.isArray(ctx.chain) ? [...ctx.chain] : [];
+  const refPathRel = issued.reference?.path && runDir
+    ? relDisplay(absRoot, path.resolve(runDir, issued.reference.path))
+    : (issued.reference?.path ?? null);
   return {
     run_id: ctx.runId || runId,
     attempt_id: ctx.attemptId ?? null,
@@ -1181,30 +1191,24 @@ function extractSignedExecutionContext(issued, runId) {
       ...(Array.isArray(wb.allowedRoots) ? { allowed_roots: wb.allowedRoots } : {}),
       ...(Array.isArray(wb.allowed_roots) ? { allowed_roots: wb.allowed_roots } : {}),
     } : null,
-    request_reference: issued.reference ? { path: issued.reference.path, sha256: issued.reference.sha256 } : null,
+    request_reference: issued.reference ? { path: issued.reference.path, project_path: refPathRel, sha256: issued.reference.sha256 } : null,
     facts_context_native: ctx.factsContext ?? null,
   };
 }
 
-function findSignedExecutionForAttempt(n, runDir, feature, runId, attemptId) {
-  const { executionRequestForInvoke } = n.module('scripts/utils/session-execution-handoff.ts');
-  const { loadEventsJsonlStrict } = n.module('scripts/utils/goal-runner-phase.ts');
-  const loaded = loadEventsJsonlStrict(path.join(runDir, 'events.jsonl'));
-  if (loaded.missing) return null;
-  for (const ev of [...(loaded.events ?? [])].reverse()) {
-    if (!['agent_invoke_start', 'phase_start'].includes(ev?.type) || !ev?.invoke_id) continue;
-    let issued = null;
-    try { issued = executionRequestForInvoke(runDir, ev.invoke_id); } catch { issued = null; }
-    const ctx = issued?.request?.context;
-    if (!ctx) continue;
-    if (ctx.runId === runId && ctx.feature === feature && ctx.attemptId === attemptId) {
-      return issued;
-    }
-  }
-  return null;
+function resolveRequestPathInRun(absRoot, runDir, requestPath) {
+  const raw = String(requestPath ?? '').trim();
+  if (!raw) return null;
+  const fromRoot = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(absRoot, raw);
+  const relFromRun = path.relative(runDir, fromRoot);
+  if (!relFromRun.startsWith('..') && !path.isAbsolute(relFromRun)) return fromRoot;
+  const fromRunDir = path.resolve(runDir, raw);
+  const rel2 = path.relative(runDir, fromRunDir);
+  if (!rel2.startsWith('..') && !path.isAbsolute(rel2)) return fromRunDir;
+  return fromRoot;
 }
 
-function resolveRunAttemptExecution(absRoot, f, phase, { runId = null, attemptId = null, env = process.env } = {}) {
+function resolveRunAttemptExecution(absRoot, f, phase, { runId = null, attemptId = null, requestPath = null, env = process.env } = {}) {
   const envRunId = String(env?.MAISON_GOAL_RUN_ID ?? '').trim() || null;
   const envPhase = String(env?.MAISON_GOAL_ATTEMPT_PHASE ?? '').trim() || null;
   const envAttempt = String(env?.MAISON_GOAL_ATTEMPT ?? '').trim() || null;
@@ -1222,8 +1226,8 @@ function resolveRunAttemptExecution(absRoot, f, phase, { runId = null, attemptId
 
   const effRunId = envRunId || runId || null;
   const effAttemptId = envAttempt || attemptId || null;
-  if (effAttemptId && !effRunId) {
-    stop(`Feature ${f.identity.feature}`, '传入 --attempt-id 时必须同时指定 --run-id', '补传 --run-id <runId> 或按无 run 独立模式去掉 --attempt-id');
+  if ((effAttemptId || requestPath) && !effRunId) {
+    stop(`Feature ${f.identity.feature}`, '传入 --attempt-id 或 --request 时必须同时指定 --run-id', '补传 --run-id <runId> 或按无 run 独立模式去掉这些参数');
   }
   if (!effRunId) {
     return { mode: 'standalone', execCtx: null, navigation: null };
@@ -1257,12 +1261,20 @@ function resolveRunAttemptExecution(absRoot, f, phase, { runId = null, attemptId
     if (!issued?.request) {
       stop(`run ${effRunId} invoke ${matched.invoke_id}`, '找不到或读不出对应的已签发执行请求原件', '检查 run 目录下的 handoff 原件');
     }
-    return { mode: 'managed_author', execCtx: extractSignedExecutionContext(issued, effRunId), navigation: null };
+    if (requestPath) {
+      const expectedAbs = path.resolve(matched.run_dir, issued.reference.path);
+      const passedAbs = resolveRequestPathInRun(n.root, matched.run_dir, requestPath);
+      if (!sameProjectPath(n.root, expectedAbs, passedAbs)) {
+        stop(`run ${effRunId} request`, `受管调用传入的 --request（${requestPath}）与当前真实签发原件（${relDisplay(n.root, expectedAbs)}）不一致，禁止跨请求读取`, '省略 --request 或传入当前真实签发原件路径');
+      }
+    }
+    return { mode: 'managed_author', execCtx: extractSignedExecutionContext(issued, effRunId, n.root, matched.run_dir), navigation: null };
   }
 
-  // 2) 主会话只读预览：仅给 --run-id 而无 --attempt-id 时只返回运行层导航，不据 runId 冒认 attempt 或给作者行动
-  if (!effAttemptId) {
+  // 2) 主会话只读：未传 --request 时（即使给了 --run-id / --attempt-id）只返回原生状态导航，不扫 events 倒查 attempt
+  if (!requestPath) {
     const statusCmd = `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${f.identity.feature} --run-id ${effRunId}`;
+    const readCmd = `node ${relDisplay(n.root, fileURLToPath(import.meta.url))} --project-root . --feature ${f.identity.feature} --action ${phase} --read-obligations --run-id ${effRunId} --request <原生 next_command 给出的请求路径>`;
     return {
       mode: 'navigation_only',
       execCtx: null,
@@ -1273,30 +1285,56 @@ function resolveRunAttemptExecution(absRoot, f, phase, { runId = null, attemptId
         scope_owner: f.scope_owner ?? null,
         phase_chain: Array.isArray(f.phase_chain) ? [...f.phase_chain] : [],
         status_command: statusCmd,
-        note: '主会话仅提供 --run-id 而未绑定当次签发原件（--attempt-id），仅返回运行层导航；不声称已验 attempt，也不输出作者行动指令。',
+        read_obligations_command: readCmd,
+        request_source_hint: '从当前原生 `goal-mode-entry --next` 返回的 `phase_execute_request` / `next_command` 取得真实请求路径',
+        note: '主会话未处于受管环境且未传入原生 `--request <请求路径>`，仅返回运行层状态导航；不按 --run-id/--attempt-id 倒查历史，也不输出作者行动指令。',
       },
     };
   }
 
-  // 3) 主会话带 --run-id + --attempt-id：从 events.jsonl 与 executionRequestForInvoke 核同一签发原件、SHA 与适用职责
-  const issued = findSignedExecutionForAttempt(n, runDir, f.identity.feature, effRunId, effAttemptId);
-  if (!issued?.request) {
+  // 3) 主会话带 --run-id + --request：经原生 readSessionExecution(runDir, requestPath) 核真实签发（当前或已正式接收的历史请求）
+  const { readSessionExecution } = n.module('scripts/utils/session-execution-handoff.ts');
+  const resolvedReqAbs = resolveRequestPathInRun(n.root, runDir, requestPath);
+  let issued = null;
+  try {
+    issued = readSessionExecution(runDir, resolvedReqAbs);
+  } catch (e) {
     stop(
-      `run ${effRunId} attempt ${effAttemptId}`,
-      `--attempt-id ${effAttemptId} 在 run ${effRunId} 中找不到匹配的已签发原生执行原件，拒绝跨 attempt 或伪造 attempt 读取`,
-      '使用原生签发原件中的真实 --run-id 与 --attempt-id 重试',
+      `run ${effRunId} request ${requestPath}`,
+      `原生 readSessionExecution 拒绝该请求路径（${String(e?.message ?? e)}）`,
+      '使用当前原生签发或已正式接收历史请求的真实路径，并核对 --run-id',
     );
   }
-  const execCtx = extractSignedExecutionContext(issued, effRunId);
+  if (!issued?.request) {
+    stop(`run ${effRunId} request ${requestPath}`, `在 run ${effRunId} 中找不到对应已签发原件`, '从原生 goal-mode-entry --next 取得当前请求路径后重试');
+  }
+  const ctx = issued.request.context ?? {};
+  if (ctx.feature && ctx.feature !== f.identity.feature) {
+    stop(`run ${effRunId} request`, `请求原件归属 Feature ${ctx.feature} 与传入 --feature ${f.identity.feature} 不一致`, '传入与请求原件一致的 --feature');
+  }
+  if (ctx.runId && ctx.runId !== effRunId) {
+    stop(`run ${effRunId} request`, `请求原件归属 run ${ctx.runId} 与传入 --run-id ${effRunId} 不一致`, '传入与请求原件一致的 --run-id');
+  }
+  if (effAttemptId && ctx.attemptId !== effAttemptId) {
+    stop(`run ${effRunId} attempt ${effAttemptId}`, `传入 --attempt-id（${effAttemptId}）与请求原件 attemptId（${ctx.attemptId || '缺失'}）不一致`, '使用该请求原件中的真实 attemptId 或省略 --attempt-id');
+  }
+  const execCtx = extractSignedExecutionContext(issued, effRunId, n.root, runDir);
   const allowedDuties = execCtx.applicable_check_families;
   if (execCtx.actor !== phase && !allowedDuties.includes(phase)) {
     stop(
-      `run ${effRunId} attempt ${effAttemptId} action ${phase}`,
-      `签发原件（actor=${execCtx.actor || '-'}，attempt=${effAttemptId}，适用职责=${allowedDuties.join(',') || '无'}）不包含 ${phase} 职责；没有相应职责时返回当前签发查看负责方`,
+      `run ${effRunId} action ${phase}`,
+      `签发原件（actor=${execCtx.actor || '-'}，attempt=${execCtx.attempt_id || '-'}，适用职责=${allowedDuties.join(',') || '无'}）不包含 ${phase} 职责；没有相应职责时返回当前签发查看负责方`,
       '按本次签发所列职责取用义务，或返回当前签发查看负责方',
     );
   }
-  return { mode: 'signed_preview', execCtx, navigation: null };
+  let isHistorical = false;
+  try {
+    const latest = readSessionExecution(runDir);
+    if (latest?.reference?.sha256 && issued.reference?.sha256 && latest.reference.sha256 !== issued.reference.sha256) {
+      isHistorical = true;
+    }
+  } catch { isHistorical = false; }
+  return { mode: isHistorical ? 'historical_preview' : 'signed_preview', execCtx, navigation: null };
 }
 
 function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
@@ -1308,14 +1346,14 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   if (!FEATURE_ACTIONS.includes(phase)) stop(feature, `非法阶段：${phase}`, `应为 ${FEATURE_ACTIONS.join('/')}`);
   const envRunId = String(process.env.MAISON_GOAL_RUN_ID ?? '').trim() || null;
   const effRunId = opts.runId || envRunId || null;
-  if (opts.attemptId && !effRunId) {
-    stop(feature, '传入 --attempt-id 时必须同时指定 --run-id', '补传 --run-id <runId> 或按无 run 独立模式去掉 --attempt-id');
+  if ((opts.attemptId || opts.requestPath) && !effRunId) {
+    stop(feature, '传入 --attempt-id 或 --request 时必须同时指定 --run-id', '补传 --run-id <runId> 或按无 run 独立模式去掉这些参数');
   }
   if (opts.requirementFile && opts.requirement) {
     stop(feature, '--requirement-file 与 --requirement 互斥，禁止同时传入', '仅保留其中一项来源输入');
   }
-  if ((effRunId || opts.attemptId) && (opts.requirementFile || opts.requirement)) {
-    stop(feature, '受管 run/attempt 取用不得与 --requirement-file 或 --requirement 混传', '受管运行直接读取 run 绑定原件，去掉外部 --requirement-file / --requirement');
+  if ((effRunId || opts.attemptId || opts.requestPath) && (opts.requirementFile || opts.requirement)) {
+    stop(feature, '受管 run/request 取用不得与 --requirement-file 或 --requirement 混传', '受管运行直接读取 run 绑定原件，去掉外部 --requirement-file / --requirement');
   }
   const supplied = {
     ...(effRunId ? { goalRunId: effRunId } : {}),
@@ -1327,6 +1365,7 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   const { mode, execCtx, navigation } = resolveRunAttemptExecution(absRoot, f, phase, {
     runId: opts.runId || null,
     attemptId: opts.attemptId || null,
+    requestPath: opts.requestPath || null,
   });
   const reqRel = f.identity.kind === 'cu' ? latestBoundCuRequirementRel(absRoot, f, opts) : null;
   const factsSubject = {
@@ -1347,7 +1386,8 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
       `- 当前阶段链：${navigation.phase_chain.join(', ') || '（空链）'}`,
       `- 状态查询：\`${navigation.status_command}\``,
       `- 边界说明：${navigation.note}`,
-      `- 绑定原件查看：传入当次签发原件的 \`--run-id ${navigation.run_id} --attempt-id <attemptId>\` 或在受管调用环境内执行。`,
+      `- 请求路径来源：${navigation.request_source_hint}`,
+      `- 绑定原件只读命令：\`${navigation.read_obligations_command}\``,
     ];
     return { f, reqRel, mode, execCtx: null, navigation, factsSubject, topHead: navLines, obligationItems: [], tailNav: [] };
   }
@@ -1371,7 +1411,8 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
     `- 归属：${feature} | 类型：${f.identity.kind} | scope：${f.scope}${f.scope_owner ? ` (${f.scope_owner})` : ''}${f.run_id ? ` | run_id：${f.run_id}` : ''} | 出口：${reqExit}`,
     `- Facts 1.1：schema_version="1.1" | ${subjectText} | established_by=${factsSubject.established_by || '待定'}`,
     ...(execCtx ? [
-      `- 执行上下文：actor=${execCtx.actor || '-'} | purpose=${execCtx.purpose || '-'} | attempt_id=${execCtx.attempt_id || '-'} | 检查族=${execCtx.applicable_check_families.join(',') || '-'} | 写界角色=${execCtx.write_boundary_role || '未声明'}`,
+      `- 执行上下文：mode=${mode} | actor=${execCtx.actor || '-'} | purpose=${execCtx.purpose || '-'} | attempt_id=${execCtx.attempt_id || '-'} | 检查族=${execCtx.applicable_check_families.join(',') || '-'} | 写界角色=${execCtx.write_boundary_role || '未声明'}`,
+      ...(execCtx.request_reference ? [`- 签发请求原件：\`${execCtx.request_reference.project_path || execCtx.request_reference.path}\`（sha256:${execCtx.request_reference.sha256}）`] : []),
     ] : []),
     `- 统计：适用规约 ${applied.length} 条 | 选中模式 ${selected.length} 个 | 四态 ${bpOps.length} | must ${musts.length} | AC ${acItems.length}`,
   ];
@@ -1391,7 +1432,7 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
       ? `- 必读原件：${reqRel ? `\`${reqRel}\`` : '本次原生绑定需求（内联原话或当前原生来源）'}`
       : '- 必读原件：当前原生需求 / contracts.yaml',
     `- 必读指引：hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`,
-    '- 交付边界：按本次签发所列职责取用义务，只在本次写界内交付。没有相应职责时返回当前签发查看负责方；不重派、不自审、不代执行 verifier 或关闭阶段，按返回的作者检查入口交原件并接回反馈。',
+    '- 角色动作与交付边界：打开当前原生请求、适用义务和它指向的完整明细。在本次写界内交付所需成果，按原生给出的作者检查入口提交原件并处理当次反馈。没有相应职责时返回当前签发查看负责方；不重派、不自审、不代执行 verifier 或关闭阶段。',
   ];
   return { f, reqRel, mode, execCtx, navigation: null, factsSubject, topHead, obligationItems, tailNav };
 }
@@ -1412,52 +1453,6 @@ function renderCuObligationsReadOnly(root, feature, phase, opts = {}) {
     requirement_path: reqRel ?? null,
     read_only: true, text: `${lines.join('\n')}\n`,
   };
-}
-
-function packLinesToLimit(titleLine, lines, maxBytes = CARD_CHUNK_LIMIT) {
-  const titleLines = wrap160(titleLine), chunks = []; let cur = [];
-  for (const rawLine of lines) {
-    const wrapped = wrap160(rawLine);
-    if (cur.length && Buffer.byteLength(`${[...titleLines, ...cur, ...wrapped].join('\n')}\n`, 'utf8') > maxBytes) { chunks.push(cur); cur = [...wrapped]; }
-    else cur.push(...wrapped);
-  }
-  if (cur.length) chunks.push(cur);
-  return chunks;
-}
-
-export function writeCuObligationCard(root, feature, phase, opts = {}) {
-  const absRoot = path.resolve(root), { f, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase, opts);
-  const cuDir = path.join(absRoot, ...f.feature_path.split('/'));
-  const targetAbs = opts.out ? path.resolve(absRoot, opts.out) : path.join(cuDir, 'context', `cu-obligations-${phase}.md`);
-  fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
-  const baseName = path.basename(targetAbs, '.md'), partPrefix = `${baseName}-part`;
-  for (const entry of fs.readdirSync(path.dirname(targetAbs))) if (entry.startsWith(partPrefix) && entry.endsWith('.md')) fs.unlinkSync(path.join(path.dirname(targetAbs), entry));
-
-  const wrappedObs = (obligationItems.length ? obligationItems : ['- 本阶段无额外扩展知识义务']).flatMap(wrap160);
-  const singleText = `${[...topHead, '## 核心义务', ...wrappedObs, ...tailNav].flatMap(wrap160).join('\n')}\n`;
-  if (Buffer.byteLength(singleText, 'utf8') <= CARD_CHUNK_LIMIT) {
-    fs.writeFileSync(targetAbs, singleText, 'utf8');
-    return { ok: true, feature, phase, scope: f.scope, scope_owner: f.scope_owner ?? null, files: [{ path: relDisplay(absRoot, targetAbs), sha256: crypto.createHash('sha256').update(singleText, 'utf8').digest('hex'), bytes: Buffer.byteLength(singleText, 'utf8') }], partCount: 1 };
-  }
-  const buildLayout = (firstCount) => {
-    const firstItems = wrappedObs.slice(0, firstCount), restItems = wrappedObs.slice(firstCount);
-    const extraChunks = restItems.length ? packLinesToLimit(`# 阶段义务分块 99：${feature} · ${phase}`, restItems, CARD_CHUNK_LIMIT - 32) : [];
-    const extraMeta = extraChunks.map((lines, idx) => {
-      const pNo = idx + 2, pAbs = path.join(path.dirname(targetAbs), `${baseName}-part${pNo}.md`);
-      const pText = `${[`# 阶段义务分块 ${pNo}：${feature} · ${phase}`, ...lines].flatMap(wrap160).join('\n')}\n`;
-      return { abs: pAbs, rel: relDisplay(absRoot, pAbs), text: pText, sha: crypto.createHash('sha256').update(pText, 'utf8').digest('hex'), bytes: Buffer.byteLength(pText, 'utf8') };
-    });
-    let indexLines = extraMeta.map((e, i) => `- 分块${i + 2}: \`${e.rel}\` (${e.sha.slice(0, 12)})`);
-    const renderP1 = (idxLns) => `${[...topHead, '## 核心义务', ...firstItems, '## 后续分块索引', ...idxLns, ...tailNav].flatMap(wrap160).join('\n')}\n`;
-    const p1Text = renderP1(indexLines);
-    return { extraMeta, p1Text, p1Bytes: Buffer.byteLength(p1Text, 'utf8') };
-  };
-  let lo = 1, hi = wrappedObs.length, best = null;
-  while (lo <= hi) { const mid = (lo + hi) >> 1, cand = buildLayout(mid); if (cand.p1Bytes <= CARD_CHUNK_LIMIT) { best = cand; lo = mid + 1; } else hi = mid - 1; }
-  const chosen = best || buildLayout(0);
-  const writtenExtras = chosen.extraMeta.map(e => { fs.writeFileSync(e.abs, e.text, 'utf8'); return { path: e.rel, sha256: e.sha, bytes: e.bytes }; });
-  fs.writeFileSync(targetAbs, chosen.p1Text, 'utf8');
-  return { ok: true, feature, phase, scope: f.scope, scope_owner: f.scope_owner ?? null, files: [{ path: relDisplay(absRoot, targetAbs), sha256: crypto.createHash('sha256').update(chosen.p1Text, 'utf8').digest('hex'), bytes: chosen.p1Bytes }, ...writtenExtras], partCount: 1 + writtenExtras.length };
 }
 
 const isKtMain = process.argv[1] && (() => {
@@ -1486,27 +1481,19 @@ if (isKtMain) {
   if (argv.includes('--read-obligations')) {
     const action = opt('--action');
     if (!root || !feature || !action || !FEATURE_ACTIONS.includes(action)) {
-      process.stderr.write(`用法：--project-root <根> --feature <FID> --action <${FEATURE_ACTIONS.join('|')}> --read-obligations [--run-id <id> [--attempt-id <attemptId>]] [--requirement-file <f> | --requirement <原文>] [--json]\n`);
+      process.stderr.write(`用法：--project-root <根> --feature <FID> --action <${FEATURE_ACTIONS.join('|')}> --read-obligations [--run-id <id> [--request <请求路径>] [--attempt-id <attemptId>]] [--requirement-file <f> | --requirement <原文>] [--json]\n`);
       process.exit(2);
     }
     try {
       const res = renderCuObligationsReadOnly(absRoot, feature, action, {
         runId: opt('--run-id') || null,
         attemptId: opt('--attempt-id') || null,
+        requestPath: opt('--request') || null,
         requirementFile: opt('--requirement-file') || null,
         requirement: opt('--requirement') || null,
       });
       process.stdout.write(argv.includes('--json') ? `${JSON.stringify(res, null, 1)}\n` : res.text);
       process.exit(0);
-    } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
-  }
-  if (argv.includes('--write-obligations')) {
-    const action = opt('--action') || 'spec';
-    if (!root || !feature) { process.stderr.write('用法：--project-root <根> --feature <cuFID> --action <phase> --write-obligations [--out <工程内相对路径>]\n'); process.exit(2); }
-    try {
-      const outTarget = outArg ? loadNative(absRoot).module('scripts/utils/project-relative-path.ts').realProjectPath(absRoot, outArg, '--out') : null;
-      const res = writeCuObligationCard(absRoot, feature, action, { out: outTarget ? relDisplay(absRoot, outTarget) : null });
-      process.stdout.write(`${JSON.stringify(res, null, 1)}\n`); process.exit(0);
     } catch (e) { process.stderr.write(`[knowledge-task]\n${e?.message ?? e}\n`); process.exit(e instanceof TaskError ? 1 : 2); }
   }
   if (argv.includes('--freeze-scope')) {

@@ -747,13 +747,15 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                 shutil.copy2(req_json_path, ev_dir / "phase-execute-request.json")
                 (ev_dir / "work-unit-author-instruction.txt").write_text(instr_txt, encoding="utf-8")
 
-            # R7 Rev18: Author reads back real obligations via --read-obligations --run-id --attempt-id (zero writes!)
+            # S04 §3: Author reads back real obligations via --read-obligations --run-id --request (zero writes!)
             cu2_files_before_ro = sorted(p.relative_to(issuance_root).as_posix() for p in (issuance_root / "doc" / "features" / BLUEPRINT / "other-unit").rglob("*") if p.is_file())
+            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("MAISON_GOAL_")}
+            req_rel_for_ro = req_json_path.relative_to(issuance_root).as_posix()
             ro_p = subprocess.run(
                 ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
                  "--feature", cu2, "--action", "plan", "--read-obligations",
-                 "--run-id", run_id_iso, "--attempt-id", real_attempt_id, "--json"],
-                cwd=str(issuance_root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+                 "--run-id", run_id_iso, "--request", req_rel_for_ro, "--attempt-id", real_attempt_id, "--json"],
+                cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertEqual(0, ro_p.returncode, ro_p.stdout + ro_p.stderr)
             ro_doc = json.loads(ro_p.stdout)
@@ -770,21 +772,22 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertTrue((ro_doc.get("facts_subject") or {}).get("established_by"), ro_doc)
             self.assertIn("AC-002", ro_doc["text"], "动态只读义务必须读到最后一条有效验收条目")
             self.assertIn('schema_version="1.1"', ro_doc["text"])
+            self.assertIn("打开当前原生请求、适用义务和它指向的完整明细", ro_doc["text"])
             self.assertNotIn("--execute-verifier", ro_doc["text"], "只读义务尾导航不得要求作者代跑 verifier/closure")
             self.assertNotIn("--sync-closure", ro_doc["text"])
             self.assertEqual(cu2_files_before_ro,
                              sorted(p.relative_to(issuance_root).as_posix() for p in (issuance_root / "doc" / "features" / BLUEPRINT / "other-unit").rglob("*") if p.is_file()))
 
-            # R7 Rev18: Out-of-chain --action testing (not in 5-family chain) MUST fail closed!
+            # S04 §3: Out-of-chain --action testing MUST fail closed!
             ro_out_chain = subprocess.run(
                 ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
                  "--feature", cu2, "--action", "testing", "--read-obligations",
-                 "--run-id", run_id_iso, "--attempt-id", real_attempt_id],
-                cwd=str(issuance_root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+                 "--run-id", run_id_iso, "--request", req_rel_for_ro, "--attempt-id", real_attempt_id],
+                cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertNotEqual(0, ro_out_chain.returncode, "超出本次签发职责链的 --action testing 必须拦截")
 
-            # R7 Rev18: Managed host env (MAISON_GOAL_RUN_ID / MAISON_GOAL_ATTEMPT_PHASE / MAISON_GOAL_ATTEMPT) binds real invocation
+            # S04 §3: Managed host env (MAISON_GOAL_RUN_ID / MAISON_GOAL_ATTEMPT_PHASE / MAISON_GOAL_ATTEMPT) binds real invocation
             managed_env = {
                 **os.environ,
                 "MAISON_GOAL_RUN_ID": run_id_iso,
@@ -814,35 +817,36 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             )
             self.assertNotEqual(0, ro_mg_conflict.returncode, "受管环境下命令行 --attempt-id 与宿主注入冲突必须拦截")
 
-            # R7 Rev18: Passing --run-id ONLY (no --attempt-id and no host env) returns navigation_only WITHOUT fabricating attempt_id or author commands!
-            clean_env = {k: v for k, v in os.environ.items() if not k.startswith("MAISON_GOAL_")}
-            ro_nav = subprocess.run(
-                ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
-                 "--feature", cu2, "--action", "plan", "--read-obligations", "--run-id", run_id_iso, "--json"],
-                cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
-            )
-            self.assertEqual(0, ro_nav.returncode, ro_nav.stdout + ro_nav.stderr)
-            nav_doc = json.loads(ro_nav.stdout)
-            self.assertEqual(("navigation_only", run_id_iso, None, None),
-                             (nav_doc.get("mode"), nav_doc.get("run_id"), nav_doc.get("attempt_id"), nav_doc.get("execution_context")), nav_doc)
-            self.assertTrue((nav_doc.get("navigation") or {}).get("status_command"), nav_doc)
-            self.assertNotIn("prepare-blueprint-design.ts", nav_doc.get("text", ""), nav_doc)
-            self.assertNotIn("--freeze-scope", nav_doc.get("text", ""), nav_doc)
+            # S04 §3: Passing --run-id (with OR without --attempt-id) WITHOUT --request or host env returns navigation_only (no events scan!)
+            for extra_nav_args in ([], ["--attempt-id", real_attempt_id]):
+                ro_nav = subprocess.run(
+                    ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                     "--feature", cu2, "--action", "plan", "--read-obligations", "--run-id", run_id_iso, *extra_nav_args, "--json"],
+                    cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                )
+                self.assertEqual(0, ro_nav.returncode, ro_nav.stdout + ro_nav.stderr)
+                nav_doc = json.loads(ro_nav.stdout)
+                self.assertEqual(("navigation_only", run_id_iso, None, None),
+                                 (nav_doc.get("mode"), nav_doc.get("run_id"), nav_doc.get("attempt_id"), nav_doc.get("execution_context")), nav_doc)
+                self.assertTrue((nav_doc.get("navigation") or {}).get("status_command"), nav_doc)
+                self.assertIn("--request", (nav_doc.get("navigation") or {}).get("read_obligations_command", ""), nav_doc)
+                self.assertNotIn("prepare-blueprint-design.ts", nav_doc.get("text", ""), nav_doc)
+                self.assertNotIn("--freeze-scope", nav_doc.get("text", ""), nav_doc)
 
-            # R7 Rev16: SAME run_id with WRONG attempt_id MUST fail closed!
+            # S04 §3: SAME run_id + --request with WRONG attempt_id MUST fail closed!
             ro_bad_att = subprocess.run(
                 ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
                  "--feature", cu2, "--action", "plan", "--read-obligations",
-                 "--run-id", run_id_iso, "--attempt-id", "wrong-attempt-999"],
-                cwd=str(issuance_root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+                 "--run-id", run_id_iso, "--request", req_rel_for_ro, "--attempt-id", "wrong-attempt-999"],
+                cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
-            self.assertNotEqual(0, ro_bad_att.returncode, "同 run 错 attempt_id 必须 fail closed")
-            # R7 Rev16: Managed --run-id + --requirement override MUST fail closed!
+            self.assertNotEqual(0, ro_bad_att.returncode, "同 run/request 错 attempt_id 必须 fail closed")
+            # S04 §3: Managed --run-id + --requirement override MUST fail closed!
             ro_ovr = subprocess.run(
                 ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
                  "--feature", cu2, "--action", "plan", "--read-obligations",
                  "--run-id", run_id_iso, "--requirement", "非法覆盖原需求"],
-                cwd=str(issuance_root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+                cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertNotEqual(0, ro_ovr.returncode, "受管 --run-id 与 --requirement 混传必须 fail closed")
             self.assertIn("混传", ro_ovr.stderr + ro_ovr.stdout)
@@ -850,32 +854,57 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             ro_bad = subprocess.run(
                 ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
                  "--feature", cu2, "--action", "plan", "--read-obligations", "--run-id", "wrong-run-id-404"],
-                cwd=str(issuance_root), capture_output=True, text=True, encoding="utf-8", timeout=180,
+                cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
             )
             self.assertNotEqual(0, ro_bad.returncode, "错误 run_id 不得静默回退读取旧/默认结论")
+            # S04 §2.3: --write-obligations is retired
+            ro_wo_ret = subprocess.run(
+                ["node", str(issuance_root / KT), "--project-root", str(issuance_root),
+                 "--feature", cu2, "--action", "plan", "--write-obligations"],
+                cwd=str(issuance_root), env=clean_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+            )
+            self.assertNotEqual(0, ro_wo_ret.returncode, "--write-obligations 已退场")
 
-            # R6.3 Rev18: Re-passing the ORIGINAL 5-phase request (spec,plan,coding,review,ut) on active run MUST succeed and continue SAME run!
-            c_same_req, same_req, raw_same_req = _cli(
+            # S04 §1: Re-entering active run WITHOUT explicit change continues SAME run, even if a sibling image is dropped later!
+            late_sibling = cu2_req_abs.parent / "late-sibling-after-sign.png"
+            late_sibling.write_bytes(PNG_1X1 + b"late")
+            try:
+                c_re_plain, re_plain, raw_re_plain = _cli(
+                    issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT, "--prepare-only",
+                )
+                self.assertEqual((0, True, "run", run_id_iso),
+                                 (c_re_plain, re_plain.get("reused_binding"), re_plain.get("scope_owner"), re_plain.get("run_id")),
+                                 f"已签发运行事后新增旁图时无显式变更复读须继续原 run：{raw_re_plain}")
+            finally:
+                late_sibling.unlink(missing_ok=True)
+
+            # S04 §1: Re-passing --requested-phases on active run whose native manifest does not store requested_phases
+            # MUST NOT guess from mutable feature.yaml (sameTarget/sameRes/sameSrc/sameChain removed) -> owner_request_unverifiable + nav!
+            c_re_ph, re_ph, raw_re_ph = _cli(
                 issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
                 "--requested-phases", "spec,plan,coding,review,ut",
                 "--requested-results", "plan.md",
                 "--requested-results", comma_result,
                 "--prepare-only",
             )
-            self.assertEqual((0, True, "run", run_id_iso),
-                             (c_same_req, same_req.get("reused_binding"), same_req.get("scope_owner"), same_req.get("run_id")),
-                             f"按原五阶段请求重入进行中 run 必须继续原 run：{raw_same_req}")
+            self.assertEqual((1, True, True), (c_re_ph, re_ph.get("blocked"), re_ph.get("owner_request_unverifiable")),
+                             f"活动运行原生未保存 requested_phases 时重传须报 owner_request_unverifiable（禁止凭候选反推）：{raw_re_ph}")
+            self.assertTrue(re_ph.get("status_command") or re_ph.get("navigation_command"), re_ph)
 
-            # R6.3 Rev18: Dropping `spec` (4-phase derived chain) MUST block as explicit_change_mismatch!
-            c_drop_spec, drop_spec, raw_drop_spec = _cli(
+            # S04 §1: Explicitly reversing business impact on owned run MUST block and hand back to owner!
+            c_imp_rev, imp_rev, raw_imp_rev = _cli(
                 issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
-                "--requested-phases", "plan,coding,review,ut",
-                "--requested-results", "plan.md",
-                "--requested-results", comma_result,
+                "--impact-behavior-change", "true",
+                "--impact-reason", "反转业务影响判断",
+                "--impact-basis", d_iso["cu_requirement"]["path"],
                 "--prepare-only",
             )
-            self.assertEqual((1, True, True), (c_drop_spec, drop_spec.get("blocked"), drop_spec.get("explicit_change_mismatch")),
-                             f"删去 spec 改传四阶段必须拦截：{raw_drop_spec}")
+            self.assertEqual((1, True, True), (c_imp_rev, imp_rev.get("blocked"), imp_rev.get("explicit_change_mismatch")),
+                             f"显式反转业务影响判断必须交回当前 owner：{raw_imp_rev}")
+
+            # S04 §1: Plain non-CU feature dispatch returns native entry WITHOUT prefilling phase='spec'
+            c_plain, plain_res, raw_plain = _cli(issuance_root, "dispatch", "--feature", "PLAIN-NON-CU")
+            self.assertEqual((0, "plain_feature", None), (c_plain, plain_res.get("route"), plain_res.get("phase")), raw_plain)
 
             # R6.3 Rev18: Same bytes copied to a DIFFERENT requirement-file path MUST block!
             dup_req_rel = f"doc/features/{BLUEPRINT}/other-unit/dup-copy-req.md"
@@ -889,21 +918,6 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
                                  f"同文异源 --requirement-file 必须拦截：{raw_same_txt}")
             finally:
                 (issuance_root / dup_req_rel).unlink(missing_ok=True)
-
-            # R6.3 Rev18: Missing/drifted candidate feature.yaml on active run when explicit requested_phases passed -> owner_request_unverifiable + navigation!
-            cu2_fy = issuance_root / "doc" / "features" / BLUEPRINT / "other-unit" / "feature.yaml"
-            cu2_fy_orig = cu2_fy.read_bytes()
-            try:
-                cu2_fy.unlink()
-                c_unver, unver, raw_unver = _cli(
-                    issuance_root, "dispatch", "--feature", cu2, "--story-feature", BLUEPRINT,
-                    "--requested-phases", "spec,plan,coding,review,ut", "--prepare-only",
-                )
-                self.assertEqual((1, True, True), (c_unver, unver.get("blocked"), unver.get("owner_request_unverifiable")),
-                                 f"候选缺失时不可核原请求须报 owner_request_unverifiable：{raw_unver}")
-                self.assertTrue(unver.get("status_command") or unver.get("navigation_command"), unver)
-            finally:
-                cu2_fy.write_bytes(cu2_fy_orig)
 
             # R6.3 Rev16: Explicit change (--requested-results) against active/frozen run MUST block instead of silently continuing old run!
             c_act_mm, act_mm, raw_act_mm = _cli(
@@ -1006,6 +1020,8 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertEqual((1, True, True), (c_pf_dup, pf_dup.get("blocked"), pf_dup.get("requirement_mismatch")), f"文件父运行同文异源必须拦截：{raw_pf_dup}")
             c_pf_inl, pf_inl, raw_pf_inl = _cli(root, "dispatch", "--feature", cu2, "--requirement", req_f_txt, "--prepare-only")
             self.assertEqual((1, True, True), (c_pf_inl, pf_inl.get("blocked"), pf_inl.get("requirement_mismatch")), f"文件父运行改传内联文本必须拦截：{raw_pf_inl}")
+            c_pf_tgt, pf_tgt, raw_pf_tgt = _cli(root, "dispatch", "--feature", cu2, "--completion-target", "request", "--prepare-only")
+            self.assertEqual((1, True, True), (c_pf_tgt, pf_tgt.get("blocked"), pf_tgt.get("requirement_mismatch")), f"父单显式目标变化必须分流：{raw_pf_tgt}")
 
     def test_s04_two_cu_independent_freeze_closure_and_empty_chain_guard(self) -> None:
         """S04 §4 拆分方法：双 CU 独立冻结（含首单元 exact_bytes 与登记后篡改 AR/story.md 拦截）、逐单元 plan 收口及 next S6 complete 与 end_target 一致。"""
@@ -1332,10 +1348,14 @@ class S05StandaloneBlueprintRevisionTests(unittest.TestCase):
             prep_s2 = _ts(root, "scripts/prepare-blueprint-design.ts", "--project-root", str(root), "--framework-root", str(root / "framework"),
                           "--feature", CU, "--phase", "spec")
             self.assertEqual(0, prep_s2.returncode, prep_s2.stdout + prep_s2.stderr)
-            # S04：依赖/蓝图升版后，dispatch 必须将失鲜交回真实责任方（owner=design），不得重写已绑定旧短请求原件
-            c_d2, disp2, raw_d2 = _cli(
+            # S04：依赖/蓝图升版后，显式换传异源 --requirement-file 交回 feature 持有者；沿原绑定重入则将失鲜交回真实责任方（owner=design），均保全旧短请求原件
+            c_d2_mm, disp2_mm, raw_d2_mm = _cli(
                 root, "dispatch", "--feature", CU, "--phase", "spec",
                 "--requirement-file", REQUIREMENT, "--ux", "",
+            )
+            self.assertEqual((1, True, "feature", True), (c_d2_mm, disp2_mm.get("blocked"), disp2_mm.get("owner"), disp2_mm.get("explicit_change_mismatch")), raw_d2_mm)
+            c_d2, disp2, raw_d2 = _cli(
+                root, "dispatch", "--feature", CU, "--phase", "spec", "--ux", "",
             )
             self.assertEqual((1, True, "design"), (c_d2, disp2.get("blocked"), disp2.get("owner")), raw_d2)
             self.assertEqual(old_req_bytes, old_req_abs.read_bytes(), "依赖变化交回责任方时旧 <cu>/cu-requirement.md 原字节必须保全")
@@ -1986,7 +2006,9 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertEqual(0, dual_spec.returncode, dual_spec.stderr)
             dual_front = dual_spec.stdout.split("## 2.", 1)[0]
             self.assertIn("`phase_chain`：`plan`；冻结请求 `requested_results`：`spec.md`、`plan.md`", dual_front)
-            self.assertIn("本阶段（`spec`）不在 `phase_chain` 但须交付获准产物（`spec/spec.md`、`acceptance.yaml`）", dual_front)
+            self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", dual_front)
+            self.assertIn("依当前执行请求内原生 facts 角色与写界办理", dual_front)
+            self.assertNotIn("先独立闭环时以本冻结身份建", dual_front)
             self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", dual_front)
 
 

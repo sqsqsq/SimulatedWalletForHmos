@@ -527,10 +527,11 @@ async function main() {
       const featKind = classifyFeatureId(feature);
       if (featKind?.kind !== 'cu') {
         emit({
-          ok: true, feature, phase: explicitPhase || 'spec', kind: featKind?.kind ?? 'feature',
+          ok: true, feature, phase: explicitPhase || null, kind: featKind?.kind ?? 'feature',
           scope: null, scope_owner: null, prepared: false, route: 'plain_feature',
           cu_requirement: null, files: [], partCount: 0,
-          note: '普通非 CU Feature 不经 CU 制备或制卡，直读当前原生请求、验收与契约，以及原生装配的知识正文与义务',
+          next_public_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --feature ${feature} --prepare-scope`,
+          note: '普通非 CU Feature 不经 CU 制备或预填阶段，直接沿原生入口与当前请求继续',
         }, jsonMode);
         return 0;
       }
@@ -599,6 +600,7 @@ async function main() {
         ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
         ...(reqResList.length ? { expectedResults: reqResList } : {}),
         ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
+        ...(hasAnyImpact ? { impactBehaviorChange: String(impactChange) === 'true', impactBasis: impactBasisList } : {}),
       };
       const target = inspectCuDeliveryTarget(projectRoot, parentId, feature, {
         explicitPhase,
@@ -649,15 +651,15 @@ async function main() {
         parentFeature: adoptParent,
       });
 
-      // R6.2 Rev16: 候选/既有持有者复用前先统一执行采用与原生图片发现核验（堵住创建候选后绕过 --ux 或同目录旁图核验的缺口）
+      // S04 §2.2: 仅在原生将重新发现附件（prepare-run / freeze-scope）或显式传入 --ux / 新需求输入时核图片；
+      // 已签发复读（goal-mode-entry --next / harness-runner）与已满足结果（satisfied）无显式输入变更时沿原证据放行，不因事后旁图阻断
       const existingReqFileForCheck = reqFileArg || entry.candidate?.requirement_path || entry.resolved?.requirement_path || null;
+      const isReassemblingAttachments = entry.next === 'prepare-run' || entry.next === 'freeze-scope';
+      const hasExplicitInputOverride = uxListArg !== undefined || Boolean(reqFileArg) || Boolean(reqTextArg);
       const needsPreReuseUxCheck = (
-        entry.state === 'satisfied'
-        || entry.next === 'goal-mode-entry --next'
-        || entry.next === 'harness-runner'
-        || entry.next === 'prepare-run'
-        || entry.next === 'freeze-scope'
-      ) && (uxListArg !== undefined || Boolean(existingReqFileForCheck) || Boolean(reqTextArg));
+        (isReassemblingAttachments && (hasExplicitInputOverride || Boolean(existingReqFileForCheck)))
+        || ((entry.state === 'satisfied' || entry.next === 'goal-mode-entry --next' || entry.next === 'harness-runner') && hasExplicitInputOverride)
+      );
       if (needsPreReuseUxCheck) {
         const preUx = runUnifiedUxCheck(existingReqFileForCheck, reqTextArg);
         if (!preUx.ok) {

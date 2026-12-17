@@ -410,9 +410,180 @@ export function verifyReusedScope(projectRoot, feature, { goalRunId = undefined 
   }
 }
 
+function compareBidirectional(label, expected, actual, reasons) {
+  const exp = [...new Set(expected.map(String))];
+  const act = [...new Set(actual.map(String))];
+  const missing = exp.filter(x => !act.includes(x));
+  const extra = act.filter(x => !exp.includes(x));
+  if (missing.length || extra.length) {
+    const parts = [];
+    if (missing.length) parts.push(`缺少 ${missing.join(', ')}`);
+    if (extra.length) parts.push(`多出 ${extra.join(', ')}`);
+    reasons.push(`${label}不一致（显式=${exp.join(',') || '无'}，已定=${act.join(',') || '无'}：${parts.join('；')}）`);
+  }
+}
+
+function compareImpactJudgement(ownerLabel, recordedImpact, { impactBehaviorChange = null, impactBasis = null } = {}, reasons) {
+  if (impactBehaviorChange === null || impactBehaviorChange === undefined) return { unverifiable: false };
+  const expBool = Boolean(impactBehaviorChange);
+  if (!recordedImpact || typeof recordedImpact.user_visible_behavior_change !== 'boolean') {
+    reasons.push(`${ownerLabel} 未记录可核的业务影响判断（request_impact），无法核实显式 --impact-behavior-change=${expBool}`);
+    return { unverifiable: true };
+  }
+  if (recordedImpact.user_visible_behavior_change !== expBool) {
+    reasons.push(`显式 --impact-behavior-change=${expBool} 反转了 ${ownerLabel} 已定影响判断（${recordedImpact.user_visible_behavior_change}）`);
+  }
+  if (Array.isArray(impactBasis) && impactBasis.length) {
+    const recBasis = Array.isArray(recordedImpact.basis)
+      ? recordedImpact.basis.flatMap(b => [
+        ...(typeof b === 'string' ? [b] : []),
+        ...(Array.isArray(b?.source_refs) ? b.source_refs : []),
+        ...(Array.isArray(b?.dependencies) ? b.dependencies.map(d => d?.path).filter(Boolean) : []),
+        ...(b?.path ? [b.path] : []),
+      ]).map(s => String(s).replace(/\\/g, '/').trim()).filter(Boolean)
+      : [];
+    if (recBasis.length) {
+      const expBasis = impactBasis.map(s => String(s).replace(/\\/g, '/').trim()).filter(Boolean);
+      const changed = expBasis.filter(x => !recBasis.some(r => r === x || r.endsWith(`/${x}`) || x.endsWith(`/${r}`)));
+      if (changed.length) {
+        reasons.push(`显式 --impact-basis（${changed.join('、')}）与 ${ownerLabel} 已固定影响依据不一致`);
+      }
+    }
+  }
+  return { unverifiable: false };
+}
+
 /**
- * 只读检查 `<cu>/feature.yaml` 中的候选 `execution_scope`：区分「尚未准备」「已备好待冻结」「与当前授权/需求失配或含 unresolved」。
- * 严格只读，不修改磁盘、不自动冻结范围。
+ * 仅用于已有持有者（已完成 / 已冻结 Feature / 已有 run）的显式同件比对（S04 §1）：
+ * 不解析可变候选 feature.yaml，不从 phase_chain/reused_phases 反推用户点名阶段；
+ * 调用无显式变化时零开销直接放行。
+ */
+export function compareOwnerRequest(projectRoot, feature, {
+  effectiveRunId = null,
+  boundRun = null,
+  boundRequirementPath = null,
+  expectedRequirementPath = null,
+  requirement = null,
+  expectedPhases = null,
+  expectedResults = null,
+  completionTarget = null,
+  impactBehaviorChange = null,
+  impactBasis = null,
+} = {}) {
+  const hasExplicitRequest = Boolean(
+    expectedRequirementPath || requirement
+    || (Array.isArray(expectedPhases) && expectedPhases.length)
+    || (Array.isArray(expectedResults) && expectedResults.length)
+    || completionTarget
+    || (impactBehaviorChange !== null && impactBehaviorChange !== undefined),
+  );
+  if (!hasExplicitRequest) {
+    return { has_explicit_request: false, mismatch: false, unverifiable: false, reasons: [] };
+  }
+  if (expectedRequirementPath && requirement) {
+    return {
+      has_explicit_request: true, mismatch: true, unverifiable: false,
+      reasons: ['expectedRequirementPath 与 requirement 互斥，禁止同时传入'],
+    };
+  }
+  const native = loadNative(projectRoot);
+  const normRel = p => {
+    if (!p) return null;
+    const abs = path.isAbsolute(p) ? p : path.resolve(native.root, String(p));
+    return path.posix.normalize(path.relative(native.root, abs).replace(/\\/g, '/'));
+  };
+  const { isRepeatedRequirement, resolveRequirementInput } = native.module('scripts/utils/goal-manifest.ts');
+  const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
+
+  const reasons = [];
+  let unverifiable = false;
+  let effOwner = null;
+  try { effOwner = resolveEffectiveScopeSource(native.root, feature, effectiveRunId || undefined); } catch { effOwner = null; }
+  const effScope = effOwner?.scope ?? null;
+  const ownerLabel = effectiveRunId ? `run ${effectiveRunId}` : `冻结特征 ${feature}`;
+  const manFiles = Array.isArray(boundRun?.manifest?.requirement_source_files)
+    ? boundRun.manifest.requirement_source_files.map(normRel).filter(Boolean)
+    : [];
+  const fixedReqRel = normRel(boundRequirementPath);
+
+  if (expectedRequirementPath) {
+    const expRel = normRel(expectedRequirementPath);
+    let resolvedInp = null;
+    try { resolvedInp = resolveRequirementInput({ projectRoot: native.root, requirementFile: expectedRequirementPath }); } catch { resolvedInp = null; }
+    if (manFiles.length) {
+      const inpSources = Array.isArray(resolvedInp?.sources) ? resolvedInp.sources.map(normRel).filter(Boolean) : [];
+      if (!manFiles.includes(expRel) && !inpSources.some(s => manFiles.includes(s))) {
+        reasons.push(`显式 --requirement-file（${expRel}）不在 ${ownerLabel} 绑定来源文件中（${manFiles.join('、')}）`);
+      }
+    } else if (fixedReqRel) {
+      if (fixedReqRel !== expRel) {
+        reasons.push(`显式 --requirement-file（${expRel}）与 ${ownerLabel} 绑定原件（${fixedReqRel}）不一致`);
+      }
+    } else if (boundRun?.manifest?.requirement) {
+      unverifiable = true;
+      reasons.push(`${ownerLabel} 绑定了内联需求或缺少 requirement_source_files，无法将显式 --requirement-file（${expRel}）确认为同一来源`);
+    }
+    if (resolvedInp?.text && boundRun?.manifest?.requirement && !isRepeatedRequirement(boundRun.manifest.requirement, resolvedInp.text)) {
+      reasons.push(`显式 --requirement-file（${expRel}）正文与 ${ownerLabel} 已绑定需求不一致`);
+    }
+  }
+
+  if (requirement) {
+    const resolvedInline = resolveRequirementInput({ projectRoot: native.root, requirement: String(requirement) });
+    if (manFiles.length) {
+      reasons.push(`${ownerLabel} 绑定了来源文件（${manFiles.join('、')}），与显式内联 --requirement 来源不一致`);
+    } else if (fixedReqRel) {
+      reasons.push(`${ownerLabel} 绑定了来源文件（${fixedReqRel}），与显式内联 --requirement 来源不一致`);
+    } else if (boundRun?.manifest?.requirement) {
+      if (!isRepeatedRequirement(boundRun.manifest.requirement, resolvedInline.text)) {
+        reasons.push(`显式 --requirement 正文与 ${ownerLabel} 绑定需求不一致`);
+      }
+    } else {
+      unverifiable = true;
+      reasons.push(`${ownerLabel} 未保存可核的原始内联需求正文，无法确认显式 --requirement 与原授权一致`);
+    }
+  }
+
+  if (completionTarget && effScope?.completion_target && completionTarget !== effScope.completion_target) {
+    reasons.push(`显式 --completion-target（${completionTarget}）与 ${ownerLabel} 完成目标（${effScope.completion_target}）不一致`);
+  }
+
+  if (Array.isArray(expectedResults) && expectedResults.length) {
+    if (effScope) {
+      compareBidirectional(`显式 --requested-results 与 ${ownerLabel} 目标结果`, expectedResults, effScope.requested_results ?? [], reasons);
+    } else {
+      unverifiable = true;
+      reasons.push(`${ownerLabel} 缺少生效作用域，无法核实显式 --requested-results`);
+    }
+  }
+
+  const impChk = compareImpactJudgement(ownerLabel, effScope?.request_impact ?? null, { impactBehaviorChange, impactBasis }, reasons);
+  if (impChk.unverifiable) unverifiable = true;
+
+  if (Array.isArray(expectedPhases) && expectedPhases.length) {
+    const nativeReqPhases = Array.isArray(effScope?.requested_phases) && effScope.requested_phases.length
+      ? effScope.requested_phases
+      : null;
+    if (nativeReqPhases) {
+      compareBidirectional(`显式 --requested-phases 与 ${ownerLabel} 原请求阶段`, expectedPhases, nativeReqPhases, reasons);
+    } else {
+      unverifiable = true;
+      reasons.push(`${ownerLabel} 原生冻结记录未保存原始 requested_phases（禁止从可变候选或 phase_chain/reused_phases 反推），无法核实显式 --requested-phases（${expectedPhases.join(',')}）；无显式变化请不重传该字段以续原件，或按原生查询/修订入口处理`);
+    }
+  }
+
+  return {
+    has_explicit_request: true,
+    mismatch: reasons.length > 0,
+    unverifiable,
+    reasons,
+  };
+}
+
+/**
+ * 只读检查 `<cu>/feature.yaml` 中的活跃候选 `execution_scope`（仅用于未归属首次制备分支）：
+ * 区分「尚未准备」「已备好待冻结/出生」「与当前授权/需求失配或含 unresolved」。
+ * 严格只读，不修改磁盘、不自动冻结范围，不用于活动 owner 授权反推。
  */
 export function inspectScopeCandidate(projectRoot, feature, {
   expectedRequirementPath = null,
@@ -420,15 +591,16 @@ export function inspectScopeCandidate(projectRoot, feature, {
   expectedPhases = null,
   expectedResults = null,
   completionTarget = null,
-  effectiveRunId = null,
-  boundRun = null,
+  impactBehaviorChange = null,
+  impactBasis = null,
 } = {}) {
   const native = loadNative(projectRoot);
   const hasExplicitRequest = Boolean(
     expectedRequirementPath || requirement
     || (Array.isArray(expectedPhases) && expectedPhases.length)
     || (Array.isArray(expectedResults) && expectedResults.length)
-    || completionTarget,
+    || completionTarget
+    || (impactBehaviorChange !== null && impactBehaviorChange !== undefined),
   );
   const empty = {
     status: 'ok',
@@ -436,9 +608,6 @@ export function inspectScopeCandidate(projectRoot, feature, {
     valid: false,
     matches_authorization: false,
     has_explicit_request: hasExplicitRequest,
-    owner_request_mismatch: false,
-    owner_request_unverifiable: false,
-    owner_mismatch_reasons: [],
     unresolved: [],
     phase_chain: [],
     reused_phases: [],
@@ -453,8 +622,6 @@ export function inspectScopeCandidate(projectRoot, feature, {
     return {
       ...empty,
       status: 'invalid',
-      owner_request_mismatch: true,
-      owner_mismatch_reasons: [msg],
       issues: [{ code: 'requirement_input_conflict', message: msg }],
       mismatch_reasons: [msg],
     };
@@ -465,25 +632,11 @@ export function inspectScopeCandidate(projectRoot, feature, {
     const abs = path.isAbsolute(p) ? p : path.resolve(native.root, String(p));
     return normPath(path.relative(native.root, abs));
   };
-  const compareBidirectional = (label, expected, actual, reasons) => {
-    const exp = [...new Set(expected.map(String))];
-    const act = [...new Set(actual.map(String))];
-    const missing = exp.filter(x => !act.includes(x));
-    const extra = act.filter(x => !exp.includes(x));
-    if (missing.length || extra.length) {
-      const parts = [];
-      if (missing.length) parts.push(`缺少 ${missing.join(', ')}`);
-      if (extra.length) parts.push(`多出 ${extra.join(', ')}`);
-      reasons.push(`${label}不一致（显式=${exp.join(',') || '无'}，已定=${act.join(',') || '无'}：${parts.join('；')}）`);
-    }
-  };
   try {
-    const { featureTrackDeclPath, resolveFeatureExecutionScope, featureScopeCandidateFingerprint } = native.module('scripts/utils/feature-track.ts');
+    const { featureTrackDeclPath, resolveFeatureExecutionScope } = native.module('scripts/utils/feature-track.ts');
     const { resolveWorkflowSpec } = native.module('workflow-loader.ts');
     const { isRepeatedRequirement, resolveRequirementInput } = native.module('scripts/utils/goal-manifest.ts');
     const { executionCompletionPhases } = native.module('scripts/utils/execution-scope.ts');
-    const { readFeatureFrozenScope } = native.module('scripts/utils/feature-execution-scope.ts');
-    const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
 
     const declPath = featureTrackDeclPath(native.root, feature);
     const hasDecl = fs.existsSync(declPath);
@@ -515,7 +668,6 @@ export function inspectScopeCandidate(projectRoot, feature, {
       }
     }
 
-    // 1) 未冻结候选本身的一致性比较（双向比对 requested_phases / requested_results / completion_target / requirement_basis）
     const candMismatchReasons = [];
     const unresolved = Array.isArray(resolvedScope?.unresolved) ? [...resolvedScope.unresolved] : [];
     if (hasExecScope) {
@@ -549,100 +701,7 @@ export function inspectScopeCandidate(projectRoot, feature, {
         if (Array.isArray(expectedResults) && expectedResults.length) {
           compareBidirectional(`${rel(native.root, declPath)} requested_results`, expectedResults, candReqResults, candMismatchReasons);
         }
-      }
-    }
-
-    // 2) 已冻结 / 已转交 / 已有 run 持有者的唯一请求比对（不从 phase_chain / reused_phases 反推用户点名阶段）
-    const ownerMismatchReasons = [];
-    let ownerUnverifiable = false;
-    let frozenRec = null;
-    try { frozenRec = readFeatureFrozenScope(native.root, feature); } catch { frozenRec = null; }
-    let effOwner = null;
-    try { effOwner = resolveEffectiveScopeSource(native.root, feature, effectiveRunId || undefined); } catch { effOwner = null; }
-    const effScope = effOwner?.scope ?? null;
-
-    if (hasExplicitRequest && (effOwner || frozenRec || boundRun?.manifest)) {
-      const ownerLabel = effectiveRunId ? `run ${effectiveRunId}` : `冻结特征 ${feature}`;
-      let candidateMatchesOwner = false;
-      if (hasExecScope && resolvedScope && !candParseError) {
-        if (frozenRec?.candidate_fingerprint) {
-          try {
-            const curFp = featureScopeCandidateFingerprint(native.root, feature);
-            if (curFp === frozenRec.candidate_fingerprint) {
-              candidateMatchesOwner = true;
-            } else {
-              ownerUnverifiable = true;
-              ownerMismatchReasons.push(`${rel(native.root, declPath)} 候选已相对冻结记录发生漂移（不把可改候选当作新授权）`);
-            }
-          } catch {
-            ownerUnverifiable = true;
-            ownerMismatchReasons.push(`无法核对 ${rel(native.root, declPath)} 与冻结记录的 candidate_fingerprint`);
-          }
-        } else if (effScope) {
-          // 直接从候选出生且无 feature 冻结记录：仅当候选的来源/正文/结果/目标与 run 有效范围一致时才可据其核原请求阶段
-          const sameTarget = !effScope.completion_target || candTarget === effScope.completion_target;
-          const effRes = Array.isArray(effScope.requested_results) ? [...effScope.requested_results].sort() : [];
-          const candResSorted = [...candReqResults].sort();
-          const sameRes = effRes.length === candResSorted.length && effRes.every((x, i) => x === candResSorted[i]);
-          const manFiles = Array.isArray(boundRun?.manifest?.requirement_source_files) ? boundRun.manifest.requirement_source_files.map(normRel) : [];
-          const sameSrc = !manFiles.length || (reqPath && manFiles.includes(normRel(reqPath)));
-          const effChain = Array.isArray(effScope.phase_chain) ? effScope.phase_chain : [];
-          const candChain = Array.isArray(resolvedScope.phase_chain) ? resolvedScope.phase_chain : [];
-          const sameChain = effChain.length === candChain.length && effChain.every((x, i) => x === candChain[i]);
-          if (sameTarget && sameRes && sameSrc && sameChain) {
-            candidateMatchesOwner = true;
-          } else {
-            ownerUnverifiable = true;
-            ownerMismatchReasons.push(`${rel(native.root, declPath)} 与 ${ownerLabel} 当前出生/有效范围不一致，不能凭可改候选确认原请求`);
-          }
-        }
-      }
-
-      if (expectedRequirementPath) {
-        const expRel = normRel(expectedRequirementPath);
-        const manFiles = Array.isArray(boundRun?.manifest?.requirement_source_files) ? boundRun.manifest.requirement_source_files.map(normRel) : [];
-        if (manFiles.length) {
-          if (!manFiles.includes(expRel)) {
-            ownerMismatchReasons.push(`显式 --requirement-file（${expRel}）不在 ${ownerLabel} 绑定来源文件中（${manFiles.join('、')}）`);
-          }
-        } else if (reqPath && candidateMatchesOwner) {
-          if (normRel(reqPath) !== expRel) {
-            ownerMismatchReasons.push(`显式 --requirement-file（${expRel}）与 ${ownerLabel} 绑定原件（${normRel(reqPath)}）不一致`);
-          }
-        } else if (boundRun?.manifest?.requirement) {
-          ownerUnverifiable = true;
-          ownerMismatchReasons.push(`${ownerLabel} 绑定了内联需求或缺少 requirement_source_files，无法将显式 --requirement-file（${expRel}）确认为同一来源`);
-        }
-      }
-
-      if (requirement) {
-        const manFiles = Array.isArray(boundRun?.manifest?.requirement_source_files) ? boundRun.manifest.requirement_source_files.map(normRel) : [];
-        if (manFiles.length) {
-          ownerMismatchReasons.push(`${ownerLabel} 绑定了来源文件（${manFiles.join('、')}），与显式内联 --requirement 来源不一致`);
-        } else if (boundRun?.manifest?.requirement) {
-          if (!isRepeatedRequirement(boundRun.manifest.requirement, String(requirement))) {
-            ownerMismatchReasons.push(`显式 --requirement 正文与 ${ownerLabel} 绑定需求不一致`);
-          }
-        } else if (reqPath && candidateMatchesOwner) {
-          ownerMismatchReasons.push(`${ownerLabel} 绑定了来源文件（${normRel(reqPath)}），与显式内联 --requirement 来源不一致`);
-        }
-      }
-
-      if (completionTarget && effScope?.completion_target && completionTarget !== effScope.completion_target) {
-        ownerMismatchReasons.push(`显式 --completion-target（${completionTarget}）与 ${ownerLabel} 完成目标（${effScope.completion_target}）不一致`);
-      }
-
-      if (Array.isArray(expectedResults) && expectedResults.length && effScope) {
-        compareBidirectional(`显式 --requested-results 与 ${ownerLabel} 目标结果`, expectedResults, effScope.requested_results ?? [], ownerMismatchReasons);
-      }
-
-      if (Array.isArray(expectedPhases) && expectedPhases.length) {
-        if (candidateMatchesOwner && candReqPhases.length) {
-          compareBidirectional(`显式 --requested-phases 与 ${ownerLabel} 原请求阶段`, expectedPhases, candReqPhases, ownerMismatchReasons);
-        } else if (!ownerUnverifiable) {
-          ownerUnverifiable = true;
-          ownerMismatchReasons.push(`${ownerLabel} 缺少可核的原请求阶段记录（native manifest 不存原始阶段列表，禁止从 phase_chain/reused_phases 反推），无法确认显式 --requested-phases（${expectedPhases.join(',')}）与原授权一致`);
-        }
+        compareImpactJudgement(rel(native.root, declPath), resolvedScope.request_impact ?? reqSpec.impact ?? null, { impactBehaviorChange, impactBasis }, candMismatchReasons);
       }
     }
 
@@ -655,9 +714,6 @@ export function inspectScopeCandidate(projectRoot, feature, {
       valid: Boolean(hasExecScope && resolvedScope && !candParseError),
       matches_authorization: Boolean(hasExecScope && resolvedScope && !candParseError && candMismatchReasons.length === 0),
       has_explicit_request: hasExplicitRequest,
-      owner_request_mismatch: ownerMismatchReasons.length > 0,
-      owner_request_unverifiable: ownerUnverifiable,
-      owner_mismatch_reasons: ownerMismatchReasons,
       unresolved,
       phase_chain: Array.isArray(resolvedScope?.phase_chain) ? [...resolvedScope.phase_chain] : [],
       reused_phases: reused,

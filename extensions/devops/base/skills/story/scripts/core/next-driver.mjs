@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { featureRoot } from '../../../../hooks/shared/paths.mjs';
 import {
-  currentDisposition, cuProgression, inspectScopeCandidate, loadNative, phaseActionState, phaseEvidence, readBlueprint,
+  compareOwnerRequest, currentDisposition, cuProgression, inspectScopeCandidate, loadNative, phaseActionState, phaseEvidence, readBlueprint,
   readFeature, resolveFeatureArtifact, verifyReusedScope,
 } from '../../../../hooks/shared/framework-access.mjs';
 import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, storyReceiveCommand, summarizeAuthoringInputs } from './review.mjs';
@@ -383,6 +383,42 @@ function inspectParentInitialDesignRun(paths, opts = {}) {
         mismatchReasons.push(`父单整单运行 ${manifest.run_id} 已绑定来源文件（${boundSourceFiles.join('、')}），与显式内联需求来源不一致`);
       }
     }
+    const candChk = opts.candidateCheck ?? {};
+    const initDesign = manifest.initial_design ?? null;
+    if (candChk.completionTarget && initDesign?.completion_target && candChk.completionTarget !== initDesign.completion_target) {
+      requirementMismatch = true;
+      mismatchReasons.push(`显式 --completion-target（${candChk.completionTarget}）与父单整单运行 ${manifest.run_id} 目标（${initDesign.completion_target}）不一致`);
+    }
+    if (Array.isArray(candChk.expectedPhases) && candChk.expectedPhases.length) {
+      if (Array.isArray(initDesign?.requested_phases)) {
+        const exp = [...new Set(candChk.expectedPhases.map(String))];
+        const act = [...new Set(initDesign.requested_phases.map(String))];
+        if (exp.length !== act.length || exp.some(x => !act.includes(x))) {
+          requirementMismatch = true;
+          mismatchReasons.push(`显式 --requested-phases（${exp.join(',')}）与父单整单运行 ${manifest.run_id} 原请求阶段（${act.join(',')}）不一致`);
+        }
+      } else {
+        requirementMismatch = true;
+        mismatchReasons.push(`父单整单运行 ${manifest.run_id} 未记录可核的 requested_phases，无法核实显式阶段变化`);
+      }
+    }
+    if (Array.isArray(candChk.expectedResults) && candChk.expectedResults.length) {
+      if (Array.isArray(initDesign?.requested_results)) {
+        const exp = [...new Set(candChk.expectedResults.map(String))];
+        const act = [...new Set(initDesign.requested_results.map(String))];
+        if (exp.length !== act.length || exp.some(x => !act.includes(x))) {
+          requirementMismatch = true;
+          mismatchReasons.push(`显式 --requested-results（${exp.join(',')}）与父单整单运行 ${manifest.run_id} 原请求结果（${act.join(',')}）不一致`);
+        }
+      } else {
+        requirementMismatch = true;
+        mismatchReasons.push(`父单整单运行 ${manifest.run_id} 未记录可核的 requested_results，无法核实显式结果变化`);
+      }
+    }
+    if (candChk.impactBehaviorChange !== null && candChk.impactBehaviorChange !== undefined) {
+      requirementMismatch = true;
+      mismatchReasons.push(`父单整单运行 ${manifest.run_id} 未承载可核的 CU 影响判断，显式 --impact-behavior-change=${Boolean(candChk.impactBehaviorChange)} 须交回父单持有者核实或修订`);
+    }
     return {
       found: true, manifest, projection,
       requirement_mismatch: requirementMismatch,
@@ -510,25 +546,27 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
     }
   }
 
-  const cand = inspectScopeCandidate(paths.root, cuFid, {
-    ...(opts.candidateCheck ?? {}),
-    effectiveRunId: effectiveRunId ?? null,
-    boundRun,
-  });
-  const probePhase = opts.explicitPhase
-    || (cand.exists ? (cand.phase_chain?.[0] || cand.completion_phases?.[0]) : null)
-    || 'plan';
+  const probePhase = opts.explicitPhase || 'plan';
   const fRes = readFeature(paths.root, cuFid, probePhase, {
     ...(effectiveRunId ? { goalRunId: effectiveRunId } : {}),
     ...(opts.noCache ? { noCache: true } : {}),
   });
-  let cuEntry = { unit: u, resolved: fRes, completion: comp, candidate: cand, state: 'pending', phase: probePhase };
+  let cuEntry = { unit: u, resolved: fRes, completion: comp, candidate: null, state: 'pending', phase: probePhase };
 
   if (!fRes || fRes.status === 'invalid' || fRes.status === 'stale') {
     const msg = (fRes?.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || fRes?.error || fRes?.status || 'readFeature 失败';
     return { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design', reason: `CU ${cuFid} 原生读取失败（${fRes?.status ?? 'invalid'}：${msg}）` };
   }
-  const ownerMismatchReasons = cand.owner_mismatch_reasons ?? [];
+  const hasOwner = Boolean(comp?.state === 'VALID' || fRes.scope === 'frozen' || effectiveRunId);
+  const ownerCheck = hasOwner
+    ? compareOwnerRequest(paths.root, cuFid, {
+      ...(opts.candidateCheck ?? {}),
+      effectiveRunId: effectiveRunId ?? null,
+      boundRun,
+      boundRequirementPath: fRes.requirement_path ?? null,
+    })
+    : { has_explicit_request: false, mismatch: false, unverifiable: false, reasons: [] };
+  const ownerMismatchReasons = ownerCheck.reasons ?? [];
   const runNavFields = (fRes.scope_owner === 'run' || effectiveRunId) && boundRun?.ok ? {
     run_id: fRes.run_id ?? effectiveRunId ?? null,
     status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${cuFid} --run-id ${fRes.run_id ?? effectiveRunId}`,
@@ -540,7 +578,7 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
         ...cuEntry, ...runNavFields, state: 'blocked', outcome: 'blocked', next: 'fix',
         owner: fRes.scope_owner === 'run' ? 'run' : 'feature',
         explicit_change_mismatch: true,
-        ...(cand.owner_request_unverifiable ? { owner_request_unverifiable: true } : {}),
+        ...(ownerCheck.unverifiable ? { owner_request_unverifiable: true } : {}),
         mismatch_reasons: ownerMismatchReasons,
         reason: `CU ${cuFid} 原范围已完成，但本次显式请求与已完成持有者不一致或无法核证（${ownerMismatchReasons.join('；')}），禁止静默答复已完成；请按新范围重新立项或向持有者发起正式修订`,
       };
@@ -554,7 +592,7 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
         owner: fRes.scope_owner === 'run' ? 'run' : 'feature',
         run_id: fRes.run_id ?? effectiveRunId ?? null,
         explicit_change_mismatch: true,
-        ...(cand.owner_request_unverifiable ? { owner_request_unverifiable: true } : {}),
+        ...(ownerCheck.unverifiable ? { owner_request_unverifiable: true } : {}),
         mismatch_reasons: ownerMismatchReasons,
         reason: `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），但本次显式请求与现有冻结持有者不一致或无法核证（${ownerMismatchReasons.join('；')}），禁止静默沿用旧范围；请先沿原持有者导航核查或走原生修订`,
       };
@@ -633,6 +671,16 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
   }
 
   if (effectiveRunId && boundRun?.ok) {
+    if (ownerMismatchReasons.length) {
+      return {
+        ...cuEntry, ...runNavFields, state: 'blocked', outcome: 'blocked', next: 'fix',
+        owner: 'run', run_id: effectiveRunId,
+        explicit_change_mismatch: true,
+        ...(ownerCheck.unverifiable ? { owner_request_unverifiable: true } : {}),
+        mismatch_reasons: ownerMismatchReasons,
+        reason: `CU ${cuFid} 已有原生运行（run_id=${effectiveRunId}），但本次显式请求与该运行不一致或无法核证（${ownerMismatchReasons.join('；')}），禁止静默沿用旧运行`,
+      };
+    }
     return {
       ...cuEntry, state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
       scope_owner: 'run', run_id: effectiveRunId, adapter: boundRun.adapter,
@@ -642,6 +690,8 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
   }
 
   if (readyIds.has(cuFid)) {
+    const cand = inspectScopeCandidate(paths.root, cuFid, opts.candidateCheck ?? {});
+    cuEntry = { ...cuEntry, candidate: cand };
     if (cand.exists) {
       if (cand.matches_authorization && !(cand.unresolved?.length)) {
         if (cand.completion_target === 'feature' && cand.phase_chain?.length > 0) {
