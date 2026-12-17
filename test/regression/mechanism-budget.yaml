@@ -5,48 +5,8 @@ version: 2
 frozen_at: "2026-09-04"
 frozen_commit: "a1026080"
 
-# 当前实施段的估算与第一条实际验证。仅 paths 中能区分职责的文件用于识别，公共文件不单独认领步骤。
-# 变更职责时随 Plan 同步，签收后移除或换成下一段。历史包、控制分母、审批和发行端点保持原义。
-active_review:
-  base: "c90bb2cd"
-  source: "doc/plan/2.0.9/2026-12-16-DevOps从需求到交付的流程重构/01-批次-主流程与工程交接/2026-12-17-先清理重复实现.md"
-  # 修订 8 只计当前清理。两端按同列 G/X 配对，超差回查责任。修订 6 旧估见 c90bb2cd。
-  steps:
-    清理-父单与状态:
-      paths: [devops/base/skills/story/scripts/core/next-driver.mjs]
-      G: [57, 117]
-      X: [147, 229]
-      first: test/tests/test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_parent_initial_design_run_blocks_cu_preparation
-    清理-派工回件:
-      paths: [devops/base/skills/story/scripts/core/story-cli.mjs]
-      G: [24, 52]
-      X: [51, 83]
-      first: test/tests/test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial
-    清理-阶段取证:
-      paths: [devops/base/hooks/shared/framework-access.mjs]
-      G: [8, 17]
-      X: [11, 18]
-      first: test/tests/test_blueprint_case_closure.py::EmptyChainStandaloneDualBodyClosureTests::test_empty_chain_closes_standalone_spec_and_plan_and_detects_post_closure_drift
-    清理-质询复读:
-      paths: [devops/base/skills/story/scripts/core/gates.mjs]
-      G: [9, 17]
-      X: [34, 40]
-      first: test/tests/test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_rc8_r1_blueprint_review_single_dispatch_incremental_scopes_and_four_states
-    清理-独审投影:
-      paths: [devops/base/skills/story/scripts/core/review.mjs]
-      G: [18, 34]
-      X: [34, 48]
-      first: test/tests/test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other
-    清理-短请求:
-      paths: [devops/base/hooks/shared/knowledge-task.mjs]
-      G: [5, 11]
-      X: [16, 20]
-      first: test/tests/test_s05_cu_short_request_and_phases.py::S05StandaloneBlueprintRevisionTests::test_closed_standalone_blueprint_revision_preserves_old_short_req_and_revises_scope
-    清理-逐件历史:
-      paths: [devops/base/skills/story/scripts/core/publish.mjs]
-      G: [12, 22]
-      X: [28, 36]
-      first: test/tests/test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_s04_system_publish_conflict_partial_retry_restore_and_end_targets
+# 第六需求 Plan 修订 9 撤下独立清理。当前无执行步骤，原 active_review 见 09083e71。
+# 架构取舍见 doc/plan/2.0.9/2026-12-16-DevOps从需求到交付的流程重构/评审意见/2026-12-17-从第四末重定五六需求的实现边界.md。历史分母与控制数不变。
 
 # 整版控制：endpoint G 对 control_g；baseline_ref 是正式发布提交 P。
 release:
