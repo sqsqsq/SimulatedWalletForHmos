@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 
 /** 通过 Framework 原生纯只读 `inspectInstanceExtensions` 取得 devops 安装检查结果（零写副作用）。 */
-export function inspectDevopsExtension(root) {
+function inspectDevopsExtension(root) {
   const native = loadNative(root);
   return native.module('scripts/utils/extension-inspect.ts')
     .inspectInstanceExtensions(native.root, native.frameworkRoot, { ability: 'devops' });
