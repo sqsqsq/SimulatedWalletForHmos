@@ -210,7 +210,6 @@ function changeEntries() {
   return out;
 }
 
-const TARGET_ADAPTATION = targetAdaptation();
 const CHANGE_ENTRIES = changeEntries();
 
 function missingGitignoreLines(root) {
@@ -485,7 +484,7 @@ function pruneEmptyDirs(startDir, stopDir) {
   }
 }
 
-function syncBizKnowledgeManifest(dryRun = false) {
+function syncBizKnowledgeManifest(dryRun = false, preParsedEntries = null) {
   const bizRoot = join(TDIR, 'devops', 'knowledge');
   const bizManifest = join(bizRoot, 'manifest.yaml');
   const legacyRoot = join(TDIR, KNOWLEDGE);
@@ -560,14 +559,22 @@ function syncBizKnowledgeManifest(dryRun = false) {
   };
 
   const handleExisting = () => {
-    let entries;
-    try { entries = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest).entries; } catch (e) {
+    let entries = preParsedEntries;
+    let manifestSha = null;
+    try {
+      manifestSha = sha256Buf(readFileSync(bizManifest));
+      if (!entries) entries = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest).entries;
+    } catch (e) {
       return { created: false, written: [], reused: [], pending: [], conflicts: [e.message], cleaned: [] };
     }
     inspectOrPublish(legacy.valid, !dryRun);
     let freshEntries = entries;
     if (!dryRun) {
-      try { freshEntries = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest).entries; } catch (e) {
+      try {
+        if (sha256Buf(readFileSync(bizManifest)) !== manifestSha) {
+          freshEntries = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest).entries;
+        }
+      } catch (e) {
         return { created: false, written, reused, pending: [], conflicts: [...conflicts, e.message], cleaned: [] };
       }
     }
@@ -596,13 +603,13 @@ function syncBizKnowledgeManifest(dryRun = false) {
   return { created: true, written: [...written, 'devops/knowledge/manifest.yaml'], reused, pending: [], conflicts: [], cleaned };
 }
 
-function pendingKnowledgeState() {
-  const { pending, conflicts } = syncBizKnowledgeManifest(true);
+function pendingKnowledgeState(preParsedEntries = null) {
+  const { pending, conflicts } = syncBizKnowledgeManifest(true, preParsedEntries);
   return { pending, conflicts };
 }
 
-async function followUp() {
-  const since = TARGET_ADAPTATION.doc.adapted_for ?? null;
+async function followUp(adaptation = targetAdaptation()) {
+  const since = adaptation.doc.adapted_for ?? null;
   const items = Object.fromEntries(BLOCKS.map(b => [b, []]));
   for (const e of CHANGE_ENTRIES) {
     if ((since === null || comparePackageVersions(e.version, since) > 0)
@@ -614,7 +621,7 @@ async function followUp() {
   return { since: since ?? '0', installed: PKG_VERSION, items, adapters: adaptersStatus(), check: await knowledgeCheck() };
 }
 
-function evaluateCompletion(f, kMig, entryEval = null) {
+function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdaptation()) {
   const pendingReasons = [], nextActions = [];
   if (entryEval?.problems?.length) {
     pendingReasons.push(`plugin_entries:${entryEval.problems.length}`);
@@ -638,30 +645,41 @@ function evaluateCompletion(f, kMig, entryEval = null) {
     pendingReasons.push(`knowledge_review:${revStatus}`);
     nextActions.push('按 story-adaptation/reference/knowledge-review.md 完成独立知识审查并落盘 devops/.adapt/knowledge-review.md');
   }
-  if (adapterGap(f.adapters)) {
+  const adGap = adapterGap(f.adapters);
+  if (adGap) {
     pendingReasons.push(`adapters:${f.adapters.status}`);
     nextActions.push('补齐 devops/adapters/scripts/{story.js,token.js} 环境对接脚本');
   }
   const hasTopics = Object.values(f.items).some(l => l.length);
+  const adaptedFor = adaptation.doc.adapted_for ?? null;
+  const reviewedDigest = adaptation.doc.reviewed_knowledge_digest ?? null;
+  const knowledgeReady = f.check.status === 'PASS' && !kMig.conflicts.length && !kMig.pending.length && revStatus === 'valid';
+  const canReuseLocalReview = !hasTopics && knowledgeReady && localReviewValid;
   let reuseLocalReview = false;
-  if (TARGET_ADAPTATION.doc.adapted_for !== PKG_VERSION) {
-    reuseLocalReview = !pendingReasons.length && !hasTopics && TARGET_ADAPTATION.doc.adapted_for != null && localReviewValid;
-    pendingReasons.push(`adapted_for:${TARGET_ADAPTATION.doc.adapted_for ?? null}!=${PKG_VERSION}`);
+  if (adaptedFor !== PKG_VERSION) {
+    reuseLocalReview = canReuseLocalReview && adaptedFor != null;
+    pendingReasons.push(`adapted_for:${adaptedFor}!=${PKG_VERSION}`);
+    const otherBlocked = Boolean(entryEval?.problems?.length || adGap);
     nextActions.push(reuseLocalReview
-      ? `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；直接执行 adapt-scan.mjs --check 与 --mark-adapted 更新游标至 ${PKG_VERSION}`
+      ? (otherBlocked
+        ? `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；先解决入口/对接待办，再执行 adapt-scan.mjs --check 与 --mark-adapted 更新游标至 ${PKG_VERSION}`
+        : `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；直接执行 adapt-scan.mjs --check 与 --mark-adapted 更新游标至 ${PKG_VERSION}`)
       : '完成知识审查与对接核验后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标与持久摘要');
-  } else if (f.check.digest && TARGET_ADAPTATION.doc.reviewed_knowledge_digest !== f.check.digest) {
-    reuseLocalReview = !pendingReasons.length && !hasTopics && localReviewValid;
-    pendingReasons.push(`reviewed_knowledge_digest:${TARGET_ADAPTATION.doc.reviewed_knowledge_digest ?? null}!=${f.check.digest}`);
+  } else if (f.check.digest && reviewedDigest !== f.check.digest) {
+    reuseLocalReview = canReuseLocalReview;
+    pendingReasons.push(`reviewed_knowledge_digest:${reviewedDigest}!=${f.check.digest}`);
+    const otherBlocked = Boolean(entryEval?.problems?.length || adGap);
     nextActions.push(reuseLocalReview
-      ? `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；直接执行 adapt-scan.mjs --check 与 --mark-adapted 更新 reviewed_knowledge_digest`
+      ? (otherBlocked
+        ? `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；先解决入口/对接待办，再执行 adapt-scan.mjs --check 与 --mark-adapted 更新 reviewed_knowledge_digest`
+        : `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；直接执行 adapt-scan.mjs --check 与 --mark-adapted 更新 reviewed_knowledge_digest`)
       : '完成当前知识独立审查后执行 adapt-scan.mjs --mark-adapted 更新 reviewed_knowledge_digest');
   }
   if (hasTopics) {
     pendingReasons.push('pending_upgrade_topics');
     nextActions.push('核对晚于当前游标的升级演进主题');
   }
-  return { complete: pendingReasons.length === 0, pendingReasons, nextActions, reuseLocalReview, localReviewValid };
+  return { complete: pendingReasons.length === 0, pendingReasons, nextActions, reuseLocalReview, localReviewValid, knowledgeReady };
 }
 
 function ordinaryFileBuf(f, label, missingMsg = null, code = 1) {
@@ -737,24 +755,29 @@ function ensureAdaptDir() {
   return true;
 }
 
+async function inspectAdaptState({ entryEval = null } = {}) {
+  const adaptation = targetAdaptation();
+  const f = await followUp(adaptation);
+  const kMig = pendingKnowledgeState(adaptation.entries);
+  const entriesEval = entryEval ?? evaluatePluginEntries();
+  const evalRes = evaluateCompletion(f, kMig, entriesEval, adaptation);
+  return { adaptation, f, kMig, entryEval: entriesEval, evalRes };
+}
+
 function failOnManifestLock(lockFile = MANIFEST_LOCK) {
   let info = '';
   try {
     const raw = read(lockFile).trim(), meta = raw.startsWith('{') ? JSON.parse(raw) : { pid: Number(raw) };
     const pid = Number(meta?.pid);
-    let alive = null;
-    if (Number.isInteger(pid) && pid > 0) { try { process.kill(pid, 0); alive = true; } catch (pe) { alive = pe?.code === 'EPERM'; } }
-    info = `（pid=${pid || '未知'}${meta?.startedAt ? `，开始=${meta.startedAt}` : ''}${alive === false ? '，进程已退出，疑似强杀残锁' : alive === true ? '，进程仍在运行' : ''}）`;
+    info = `（pid=${pid || '未知'}${meta?.startedAt ? `，开始=${meta.startedAt}` : ''}）`;
   } catch {}
-  die(`检测到适配写锁 ${rel(TDIR, lockFile)}${info}：已停止写入。确认无编辑器或其他适配进程运行后，删除该锁文件再重跑 --mark-adapted`, 1);
+  die(`检测到适配写锁 ${rel(TDIR, lockFile)}${info}：已停止写入。确认无其他适配进程运行后，删除该锁文件再重跑`, 1);
 }
 
 function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
   const reviewFile = join(TDIR, ...REVIEW_REL.split('/'));
   const preSha = sha256Buf(preManifestBuf), preRevSha = sha256Buf(preReviewBuf);
   const mDir = dirname(BIZ_MANIFEST), mBase = basename(BIZ_MANIFEST);
-  const swapHit = [`.${mBase}.swp`, `.${mBase}.swo`, `.#${mBase}`].find(n => existsSync(join(mDir, n)));
-  if (swapHit) die(`检测到编辑器锁/交换文件 ${swapHit}：已停止写入 ${BIZ_KNOWLEDGE_MANIFEST}，请先保存并关闭编辑器后重跑 --mark-adapted`, 1);
   ensureAdaptDir();
   const lockFile = MANIFEST_LOCK;
   const tag = `${process.pid}.${Date.now()}`;
@@ -768,6 +791,11 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
     lockFd = openSync(lockFile, 'wx');
     writeSync(lockFd, `${JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString(), target: BIZ_KNOWLEDGE_MANIFEST })}\n`, 'utf8');
   } catch (e) {
+    if (lockFd !== null) {
+      try { closeSync(lockFd); } catch {}
+      lockFd = null;
+      try { if (existsSync(lockFile)) rmSync(lockFile, { force: true }); } catch {}
+    }
     if (e?.code === 'EEXIST') failOnManifestLock(lockFile);
     throw e;
   }
@@ -783,7 +811,7 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
   process.once('exit', cleanup);
   try {
     const { curBuf, parsed: fresh } = verifyUnchanged('写前');
-    const fp = pendingKnowledgeState();
+    const fp = pendingKnowledgeState(fresh.entries);
     if (fp.conflicts.length || fp.pending.length) die('写前复核发现新的待登记旧知识或清单冲突：已停止写入', 1);
     if (fresh.adapted_for === PKG_VERSION && fresh.reviewed_knowledge_digest === expectedDigest) return { changed: false };
     const nextBuf = Buffer.from(patchBizManifestFields(curBuf.toString('utf8'), { adapted_for: PKG_VERSION, reviewed_knowledge_digest: expectedDigest }), 'utf8');
@@ -796,7 +824,11 @@ function writeBizManifestCursor(expectedDigest, preManifestBuf, preReviewBuf) {
       fsyncSync(tfd);
     } finally { if (tfd !== null) closeSync(tfd); }
     verifyUnchanged('替换前');
-    renameSync(tmpPath, BIZ_MANIFEST);
+    try {
+      renameSync(tmpPath, BIZ_MANIFEST);
+    } catch (e) {
+      die(`原子替换 ${BIZ_KNOWLEDGE_MANIFEST} 失败（${e?.message ?? e}）：已保留原件并清理临时文件，请排障后重试`, 1);
+    }
     tmpPath = null;
     if (sha256Buf(ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST)) !== nextSha) {
       die(`提交后复核发现 ${BIZ_KNOWLEDGE_MANIFEST} 内容与刚写入的游标不一致：请重新核对后重跑 --status / --mark-adapted`, 1);
@@ -819,20 +851,28 @@ function reviewGap(f) {
 }
 
 async function printFollowUp() {
-  const f = await followUp();
-  const kMig = pendingKnowledgeState();
+  const { adaptation, f, kMig, entryEval, evalRes } = await inspectAdaptState();
   const adGap = adapterGap(f.adapters), rGap = reviewGap(f), kItems = f.items.知识 ?? [], kFiles = f.check.files ?? [];
-  const evalRes = evaluateCompletion(f, kMig);
-  const kState = (evalRes.complete || evalRes.reuseLocalReview) ? '知识可用' : (kFiles.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
+  const hasTopics = Object.values(f.items).some(l => l.length);
+  const kState = (evalRes.knowledgeReady || evalRes.reuseLocalReview) ? '知识可用' : (kFiles.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
   console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / ${kState}（登记 ${kFiles.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${f.adapters.status}`);
   if (!evalRes.complete) {
+    if (entryEval.problems.length) console.log(`[adapt-scan] 宿主入口问题：${entryEval.problems.join('；')}`);
+    if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示：${entryEval.warnings.join('；')}`);
     if (f.check.status !== 'PASS') console.log(`[adapt-scan] 知识加载失败：${f.check.problems.join('；')}`);
     if (kMig.conflicts.length) console.log(`[adapt-scan] 待迁旧知识或清单异常：${kMig.conflicts.join('；')}`);
     if (kMig.pending.length) console.log(`[adapt-scan] 仍有 ${kMig.pending.length} 项合法旧知识未登记（${kMig.pending.join('、')}）：先在 devops/knowledge/manifest.yaml 登记或显式停用，再完成适配`);
     if (rGap) console.log(`[adapt-scan] ${rGap}`);
     if (adGap) console.log(`[adapt-scan] 尚欠对接层：${adGap}`);
+    const cursorMatches = (adaptation.doc.adapted_for ?? null) === PKG_VERSION
+      && (!f.check.digest || (adaptation.doc.reviewed_knowledge_digest ?? null) === f.check.digest);
     if (evalRes.reuseLocalReview) {
-      console.log(`[adapt-scan] 下一步：仅游标或持久摘要待同步（当前 ${f.since} → ${PKG_VERSION}），无晚于游标的演进主题，且本机 ${REVIEW_REL} 与当前知识摘要（${f.check.digest}）一致且有效——直接复用该本机独审报告，无需重审；确认后执行 --check 与 --mark-adapted 更新 adapted_for 与 reviewed_knowledge_digest`);
+      const prefix = entryEval.problems.length || adGap
+        ? `入口或对接尚有待办（${evalRes.nextActions.filter(a => !a.startsWith('复用本机')).join('；')}），`
+        : '';
+      console.log(`[adapt-scan] 下一步：${prefix}游标或持久摘要待同步（当前 ${f.since} → ${PKG_VERSION}），无晚于游标的演进主题，且本机 ${REVIEW_REL} 与当前知识摘要（${f.check.digest}）一致且有效——直接复用该本机独审报告，无需重审；确认后执行 --check 与 --mark-adapted 更新 adapted_for 与 reviewed_knowledge_digest`);
+    } else if (evalRes.knowledgeReady && !hasTopics && cursorMatches) {
+      console.log(`[adapt-scan] 下一步：知识、独审结论与版本游标（${PKG_VERSION}）已就绪，无需重写或重审知识；仅待解决：${evalRes.nextActions.join('；')}`);
     } else {
       const branch = f.since === '0'
         ? (!kFiles.length
@@ -850,16 +890,14 @@ async function printFollowUp() {
     }
   } else {
     console.log(`[adapt-scan] 目标已按包的版本适配，入口、知识与对接（${f.adapters.status}）已核，adapted_for 已为 ${PKG_VERSION}`);
+    if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示（不影响已完成宿主的适配）：${entryEval.warnings.join('；')}`);
   }
-  console.log(`[adapt-scan] 按版本跟进：${JSON.stringify(f)}`);
-  return true;
+  console.log(`[adapt-scan] 按版本跟进：${JSON.stringify({ ...f, entries: entryEval, adaptation_complete: evalRes.complete, pending_reasons: evalRes.pendingReasons })}`);
+  return f.check.status === 'PASS' && !entryEval.problems.length;
 }
 
 if (mode === '--status') {
-  const f = await followUp();
-  const kMig = pendingKnowledgeState();
-  const entryEval = evaluatePluginEntries();
-  const evalRes = evaluateCompletion(f, kMig, entryEval);
+  const { adaptation, f, kMig, entryEval, evalRes } = await inspectAdaptState();
   const out = {
     mode: 'status',
     package: { version: PKG_VERSION },
@@ -868,8 +906,8 @@ if (mode === '--status') {
       name: manifestValue(PKG_MANIFEST_TEXT, 'name'),
       description: manifestValue(PKG_MANIFEST_TEXT, 'description'),
       adapters: f.adapters,
-      adapted_for: TARGET_ADAPTATION.doc.adapted_for ?? null,
-      reviewed_knowledge_digest: TARGET_ADAPTATION.doc.reviewed_knowledge_digest ?? null,
+      adapted_for: adaptation.doc.adapted_for ?? null,
+      reviewed_knowledge_digest: adaptation.doc.reviewed_knowledge_digest ?? null,
     },
     entries: entryEval,
     history: 'unknown：升级前所装版本与历次已完成的适配读不到，以上次交回为准；items 只按当前游标推导',
@@ -890,13 +928,12 @@ if (mode === '--status') {
 
 if (mode === '--mark-adapted') {
   if (existsSync(MANIFEST_LOCK)) failOnManifestLock();
-  const entryProblems = evaluatePluginEntries().problems;
-  if (entryProblems.length) die(`宿主入口核对不符，adapted_for 不写：\n  ${entryProblems.join('\n  ')}`, 2);
+  const entryEval = evaluatePluginEntries();
+  if (entryEval.problems.length) die(`宿主入口核对不符，adapted_for 不写：\n  ${entryEval.problems.join('\n  ')}`, 2);
   const preManifestBuf = ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST, `目标没有 ${BIZ_KNOWLEDGE_MANIFEST}：先 --apply 建立业务知识清单`, 2);
   const preReviewBuf = ordinaryFileBuf(join(TDIR, ...REVIEW_REL.split('/')), REVIEW_REL, `${REVIEW_REL} 不存在：--mark-adapted 每次必须核验当次本机独立审查报告，持久摘要不能替代本机报告`, 2);
-  const f = await followUp();
+  const { f, kMig } = await inspectAdaptState({ entryEval });
   if (f.check.status !== 'PASS') die(`知识不能按当前协议加载，适配还没做完：\n  ${f.check.problems.join('\n  ')}`, 2);
-  const kMig = pendingKnowledgeState();
   if (kMig.conflicts.length) die(`业务知识清单或待迁旧知识存在异常，adapted_for 不写：\n  ${kMig.conflicts.join('\n  ')}`, 2);
   if (kMig.pending.length) {
     die(`仍有 ${kMig.pending.length} 项合法旧知识未在 ${extDir(TARGET)}/devops/knowledge/manifest.yaml 登记（${kMig.pending.join('、')}）：先完成登记（启用后重审）或显式停用，再跑 --mark-adapted，adapted_for 不写`, 2);
@@ -910,6 +947,7 @@ if (mode === '--mark-adapted') {
   const adGap = adapterGap(f.adapters);
   if (adGap) die(`${adGap}；适配未完成，adapted_for 不写`, 2);
   const w = writeBizManifestCursor(f.check.digest, preManifestBuf, preReviewBuf);
+  if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示：${entryEval.warnings.join('；')}`);
   console.log(`[adapt-scan] 目标知识读回与本机独审通过，对接状态 ${f.adapters.status}（${f.adapters.dir}），${w.changed ? '已写入' : '已一致零写入'} ${BIZ_KNOWLEDGE_MANIFEST}（adapted_for=${PKG_VERSION}，reviewed_knowledge_digest=${f.check.digest}）`);
   process.exit(0);
 }
@@ -941,9 +979,8 @@ if (mode === '--apply') {
   const missing = missingGitignoreLines(TARGET);
   if (usageBlockedBy(TARGET).startsWith('.gitignore:')) missing.push(`!/${USAGE.record}`);
   if (appendGitignoreLines(TARGET, missing).length) written.push('.gitignore');
-  const preFollow = await followUp();
-  const preEval = evaluateCompletion(preFollow, pendingKnowledgeState());
-  if ((!preEval.complete || existsSync(join(TDIR, 'devops', '.adapt'))) && ensureAdaptDir()) {
+  const preState = await inspectAdaptState();
+  if ((!preState.evalRes.complete || existsSync(join(TDIR, 'devops', '.adapt'))) && ensureAdaptDir()) {
     written.push('devops/.adapt/.gitignore');
   }
   const usage = await ensureUsage();
@@ -957,9 +994,11 @@ if (mode === '--apply') {
 
 // ── --check ───────────────────────────────────────────────────────────────
 const bad = [];
+const adaptation = targetAdaptation();
 if (!existsSync(BIZ_MANIFEST)) bad.push(`② 目标没有 ${BIZ_KNOWLEDGE_MANIFEST}：跑 --apply 建立业务知识清单`);
-else if (TARGET_ADAPTATION.error) bad.push(`② 业务知识清单不合法：${TARGET_ADAPTATION.error}`);
-for (const p of evaluatePluginEntries().problems) bad.push(`③ 宿主入口：${p}`);
+else if (adaptation.error) bad.push(`② 业务知识清单不合法：${adaptation.error}`);
+const entryEval = evaluatePluginEntries();
+for (const p of entryEval.problems) bad.push(`③ 宿主入口：${p}`);
 for (const line of missingGitignoreLines(TARGET)) bad.push(`④ 工作件没被 .gitignore 挡住：补一行 ${line}`);
 const blocked = usageBlockedBy(TARGET);
 if (blocked) bad.push(`④ 使用记录 ${USAGE.record} 被 ${blocked} 挡住：它归目标，要能随普通 git add 入库`);
@@ -978,7 +1017,7 @@ const u = await usageWriter(BASE_DIR, 'inspect');
 if (!u.ok) bad.push(`④ 使用记录：${(u.errors ?? []).join('；')}——缺了跑 --apply 建立；坏了修好后重验，不重置成空表`);
 const kc = await knowledgeCheck();
 if (kc.status !== 'PASS') bad.push(`⑤ 目标知识不可读：${kc.problems.join('；')}`);
-const kMig = pendingKnowledgeState();
+const kMig = pendingKnowledgeState(adaptation.entries);
 if (kMig.conflicts.length) bad.push(`⑤ 待迁旧知识或业务清单异常：${kMig.conflicts.join('；')}`);
 if (kMig.pending.length) {
   bad.push(`⑤ 仍有 ${kMig.pending.length} 项合法旧知识未在 devops/knowledge/manifest.yaml 登记（${kMig.pending.join('、')}）——完成登记或显式停用后重跑 --apply 与 --check`);
@@ -987,6 +1026,7 @@ const ad = adaptersStatus();
 const adGap = adapterGap(ad);
 if (adGap) bad.push(`⑥ ${adGap}`);
 if (HOOKS_OFF) console.log(HOOKS_OFF);
+if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示：${entryEval.warnings.join('；')}`);
 if (bad.length) {
   console.error(`[adapt-scan] 核对不符 ${bad.length} 处：`);
   bad.forEach(b => console.error(`  ${b}`));

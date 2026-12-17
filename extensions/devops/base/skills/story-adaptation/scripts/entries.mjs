@@ -35,8 +35,10 @@ export function evaluateDevopsEntries(root) {
     ...findings.filter(f => f.code && f.code !== 'extension_bridge_adapter_unsupported').map(fmtFinding),
     ...bridgeRows.filter(r => r.status !== 'present' && !findingPaths.has(r.source)).map(r => `扩展 Skill 桥接未就位（status=${r.status}）：${r.source}`),
   ];
-  if (!problems.length && !unsupported.length && !presentBridges.length) {
-    problems.push('未检测到已物化且就位（present）的 devops 宿主入口桥（请确认 materialized_adapters 并执行 extension.ts materialize）');
+  if (!problems.length && !presentBridges.length) {
+    problems.push(unsupported.length
+      ? `未检测到已物化且就位（present）的 devops 宿主入口桥（没有可用桥，不能完成适配）：${unsupported.join('；')}`
+      : '未检测到已物化且就位（present）的 devops 宿主入口桥（请确认 materialized_adapters 并执行 extension.ts materialize）');
   }
   return {
     enabled: Boolean(inst && inst.state === 'enabled' && !inst.pendingUpgrade),
@@ -51,8 +53,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     if (action === 'plan' || action === 'materialize') throw new Error(`已退出旧 1.x --action ${action}：2.0 宿主入口物化由 Framework 原生 extension.ts install/materialize 承担，本脚本仅保留只读 --action check`);
     if (!root || action !== 'check') throw new Error('用法：--project-root <工程根> --action check');
-    const { problems, warnings } = evaluateDevopsEntries(root);
-    process.stdout.write(`${JSON.stringify({ problems, warnings }, null, 1)}\n`);
+    const { present_bridges, unsupported, problems, warnings } = evaluateDevopsEntries(root);
+    process.stdout.write(`${JSON.stringify({ present_bridges, unsupported, problems, warnings }, null, 1)}\n`);
     process.exitCode = problems.length ? 1 : 0;
   } catch (e) {
     process.stderr.write(`[entries] ${e?.message ?? e}\n`);
