@@ -367,6 +367,15 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.assertEqual(0, chk.returncode, chk.stdout + chk.stderr)
         return json.loads([ln for ln in chk.stdout.splitlines() if ln.strip().startswith("{")][-1])
 
+    def _elig(self) -> dict:
+        out = subprocess.check_output(
+            ["node", "--input-type=module", "-e",
+             "const m = await import(process.argv[1]); console.log(JSON.stringify(m.inspectFigureViewEligibility(process.argv[2], process.argv[3])));",
+             (CORE / "review.mjs").as_uri(), str(self.root), FEATURE],
+            text=True, encoding="utf-8",
+        ).strip()
+        return json.loads(out.splitlines()[-1])
+
     def test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other(self) -> None:
         fid1, fid2 = self._setup_two_figures()
         self.put_svg(fid1, svg('<rect x="1" y="1" width="10" height="10"/>'))
@@ -590,3 +599,246 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.assertIn(fid2, chk_miss["enhance_figures"])
         self.assertIn(fid2, chk_miss["pending_figures"])
         self.assertTrue(any(f"AR/figures/{fid2}.svg" in m for m in chk_miss.get("missing_artifacts", [])), chk_miss)
+
+    def test_r3_rendered_view_replacement_preservation_and_unverifiable_guard(self) -> None:
+        """R3：原图实看后换图（轮次快照与同源 PNG 渲染保留、B 不得替 A 签字、旧 pass 不放行新图、缺证不可用 --new 抹掉实质否决、view 状态区分可收/仅源码/实际画面与 A->B->A）。"""
+        import hashlib  # noqa: PLC0415
+
+        fid1, fid2 = self._setup_two_figures()
+        svg_a = svg('<rect x="1" y="1" width="18" height="10"/>')
+        svg_b = svg('<rect x="2" y="2" width="48" height="24"/>')
+        self.put_svg(fid1, svg_a)
+        self.put_svg(fid2, svg('<rect x="3" y="3" width="14" height="14"/>'))
+        self._pass_story_review(f"{fid1},{fid2}")
+
+        # 0) view --mode status 区分 仅源码(source_only) vs 实际画面(rendered_view) vs 可收(pending-receive)
+        self.make_ready(fid2, verdict="PASS", visual_verification="source_only")
+        st0 = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+        it_f2_src = next(i for i in st0["items"] if i["id"] == fid2)
+        self.assertEqual(("ready", "source_only"), (it_f2_src.get("state"), it_f2_src.get("visual_verification")), it_f2_src)
+        el0_f2 = self._elig()["figures"][fid2]
+        self.assertEqual(("ready", "source_only", True), (el0_f2.get("state"), el0_f2.get("visual_verification"), el0_f2.get("visual_benefit_pending")), el0_f2)
+        self.assertFalse(el0_f2.get("viewed_artifact"))
+
+        # 1) Case A1: 原图 A 实看(rendered_view, AR/figures/fid1.svg)给出实质 fail，收件前原图已被替换成 B ->
+        #    prepare 保存的轮次快照可核同版 A：--new 不可跳过收件；view 显可收；receive 保留 A 历史否决；
+        #    B 的检查显未闭环旧否决报告与归责，B 重派带 previous_report=A.report
+        prep_a_fail = json.loads(self.build("review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--json").stdout.strip().splitlines()[-1])
+        self.assertTrue(prep_a_fail.get("snapshot", {}).get("svg"), prep_a_fail)
+        rep_a_fail = self.root / prep_a_fail["report"]
+        rep_a_fail.parent.mkdir(parents=True, exist_ok=True)
+        rep_a_fail.write_text(
+            f"content_key: {prep_a_fail['contentKey']}\nfigure_id: {fid1}\nconclusion: fail\n"
+            f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{fid1}.svg\n\n"
+            "## 视觉阻断\n\n- 回退箭头穿过主节点造成误读，回图修订布局。\n",
+            encoding="utf-8",
+        )
+        # Swap disk SVG A -> B before receive
+        self.put_svg(fid1, svg_b)
+        proc_skip = self.build(
+            "review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--new",
+            "--task", prep_a_fail["task"],
+            "--completion", json.dumps({"invocation": "inv-skip-a-fail", "state": "cancelled"}),
+            "--reason", "企图用 --new 跳过 A 实看否决", "--json",
+        )
+        self.assertEqual(1, proc_skip.returncode, proc_skip.stdout + proc_skip.stderr)
+        st_pend_a = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+        it_f1_pend = next(i for i in st_pend_a["items"] if i["id"] == fid1)
+        self.assertEqual(("stale", True, True, "receivable"),
+                         (it_f1_pend.get("state"), it_f1_pend.get("report_present"), it_f1_pend.get("report_receivable"), it_f1_pend.get("report_status")),
+                         it_f1_pend)
+        el_pend_a = self._elig()["figures"][fid1]
+        self.assertEqual(("stale", True, True, "fail"),
+                         (el_pend_a.get("state"), el_pend_a.get("report_present"), el_pend_a.get("report_receivable"), el_pend_a.get("pending_conclusion")),
+                         el_pend_a)
+
+        rec_a_fail_proc = self.build(
+            "review", "--receive", "--task", prep_a_fail["task"],
+            "--completion", json.dumps({"invocation": "inv-fig1-a-fail", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_a_fail.name, "sha256": hashlib.sha256(rep_a_fail.read_bytes()).hexdigest(), "blocker_count": 1}),
+            "--executor", "fig-reviewer-a", "--json",
+        )
+        self.assertEqual(0, rec_a_fail_proc.returncode, rec_a_fail_proc.stdout + rec_a_fail_proc.stderr)
+        rec_a_fail = json.loads(rec_a_fail_proc.stdout.strip().splitlines()[-1])
+        self.assertEqual((True, False, "fail"), (rec_a_fail.get("historical_round"), rec_a_fail.get("applies_to_current"), rec_a_fail.get("conclusion")), rec_a_fail)
+        self.assertIn("snapshot/", rec_a_fail.get("viewed_artifact", ""), rec_a_fail)
+
+        chk_after_a_fail = self._check_review()
+        self.assertFalse(chk_after_a_fail["deliverable"], chk_after_a_fail)
+        unres_f1 = chk_after_a_fail.get("unresolved_failed_figure_reviews", {}).get(fid1)
+        self.assertTrue(unres_f1, chk_after_a_fail)
+        self.assertEqual(prep_a_fail["report"], unres_f1.get("report"))
+        self.assertTrue(unres_f1.get("blockers"), unres_f1)
+        self.assertIn(f"AR/figures/{fid1}.svg", unres_f1.get("attribution", ""))
+        self.assertEqual(prep_a_fail["report"], self._elig()["figures"][fid1].get("unresolved_failed_report"))
+
+        # 2) Case A2: 同源 PNG 渲染保留 & 旧 pass 换图后不给 B 签字
+        #    为 B 配 render.json + PNG 实看 pass -> 换回 C，再写 C 的 render.json + PNG 之前先验证 B 的旧 pass 被收为 historical 且不给 C 放行
+        b_info = chk_after_a_fail["figureAssets"][fid1]
+        png_b_path = self.fr / "AR" / "figures" / f"{fid1}.png"
+        png_b_bytes = PNG + b"render-B"
+        png_b_path.write_bytes(png_b_bytes)
+        render_json_path = self.fr / "AR" / "story-src" / "figures" / f"{fid1}.render.json"
+        render_json_path.parent.mkdir(parents=True, exist_ok=True)
+        render_json_path.write_text(json.dumps({
+            "figure_id": fid1,
+            "svg_tree_sha256": b_info["tree_sha256"],
+            "artifact_path": f"AR/figures/{fid1}.png",
+            "artifact_sha256": hashlib.sha256(png_b_bytes).hexdigest(),
+        }), encoding="utf-8")
+        prep_b_png = json.loads(self.build("review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--json").stdout.strip().splitlines()[-1])
+        self.assertEqual(prep_a_fail["report"], prep_b_png.get("previous_report"), prep_b_png)
+        self.assertTrue(prep_b_png.get("snapshot", {}).get("png"), prep_b_png)
+        rep_b_png = self.root / prep_b_png["report"]
+        rep_b_png.parent.mkdir(parents=True, exist_ok=True)
+        rep_b_png.write_text(
+            f"content_key: {prep_b_png['contentKey']}\nfigure_id: {fid1}\nconclusion: pass\n"
+            f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{fid1}.png\n\n## 视觉复核\n\n- 实看 PNG 布局清楚。\n",
+            encoding="utf-8",
+        )
+        # Swap disk SVG & PNG & render.json from B -> C BEFORE receiving B's report!
+        svg_c = svg('<rect x="4" y="4" width="64" height="28"/>')
+        self.put_svg(fid1, svg_c)
+        c_info = self._check_review()["figureAssets"][fid1]
+        png_c_bytes = PNG + b"render-C"
+        png_b_path.write_bytes(png_c_bytes)
+        render_json_path.write_text(json.dumps({
+            "figure_id": fid1,
+            "svg_tree_sha256": c_info["tree_sha256"],
+            "artifact_path": f"AR/figures/{fid1}.png",
+            "artifact_sha256": hashlib.sha256(png_c_bytes).hexdigest(),
+        }), encoding="utf-8")
+        rec_b_png_proc = self.build(
+            "review", "--receive", "--task", prep_b_png["task"],
+            "--completion", json.dumps({"invocation": "inv-fig1-b-png", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_b_png.name, "sha256": hashlib.sha256(rep_b_png.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "fig-reviewer-b", "--json",
+        )
+        self.assertEqual(0, rec_b_png_proc.returncode, rec_b_png_proc.stdout + rec_b_png_proc.stderr)
+        rec_b_png = json.loads(rec_b_png_proc.stdout.strip().splitlines()[-1])
+        self.assertEqual((True, False, "pass"), (rec_b_png.get("historical_round"), rec_b_png.get("applies_to_current"), rec_b_png.get("conclusion")), rec_b_png)
+        self.assertIn("snapshot/", rec_b_png.get("viewed_artifact", ""), rec_b_png)
+        # C MUST NOT inherit B's pass: review --check blocks, view --status is stale, view --mode svg refuses switching C
+        chk_c = self._check_review()
+        self.assertFalse(chk_c["deliverable"], "旧图 B 的通过不能签给新图 C")
+        self.assertIn(fid1, chk_c["pending_figures"])
+        self.assertFalse(chk_c.get("unresolved_failed_figure_reviews", {}).get(fid1), chk_c)
+        self.assertIsNone(self._elig()["figures"][fid1].get("unresolved_failed_report"))
+        st_c = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+        it_c = next(i for i in st_c["items"] if i["id"] == fid1)
+        self.assertTrue(it_c["display_ready"], it_c)
+        self.assertEqual("stale", it_c["state"], it_c)
+        self.build("view", "--mode", "svg", "--id", fid1)
+        self.assertFalse(self.shown(fid1), "未获自身复核的新图 C 不得切换到 SVG 视图")
+
+        # 3) Case A3: 不能证明旧实看（B 替换 A、且报告指向仅含 B 证明的 .png 或缺失同版快照）->
+        #    绝不借 B 给 A 签字；不给实看通过；绝不让实质否决借 --new 消失！
+        # Remove PNG/render.json before preparing C, then report on C claims rendered_view with unverified PNG; then swap C -> D with D's PNG/render.json!
+        png_b_path.unlink(missing_ok=True)
+        render_json_path.unlink(missing_ok=True)
+        prep_c_unver = json.loads(self.build("review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--json").stdout.strip().splitlines()[-1])
+        self.assertFalse(prep_c_unver.get("snapshot", {}).get("png"), prep_c_unver)
+        rep_c_unver = self.root / prep_c_unver["report"]
+        rep_c_unver.parent.mkdir(parents=True, exist_ok=True)
+        rep_c_unver.write_text(
+            f"content_key: {prep_c_unver['contentKey']}\nfigure_id: {fid1}\nconclusion: fail\n"
+            f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{fid1}.png\n\n"
+            "## 视觉阻断\n\n- 原图 C 连线交叉严重，必须重排。\n",
+            encoding="utf-8",
+        )
+        svg_d = svg('<rect x="8" y="8" width="72" height="32"/>')
+        self.put_svg(fid1, svg_d)
+        d_info = self._check_review()["figureAssets"][fid1]
+        png_d_bytes = PNG + b"render-D"
+        png_b_path.write_bytes(png_d_bytes)
+        render_json_path.write_text(json.dumps({
+            "figure_id": fid1,
+            "svg_tree_sha256": d_info["tree_sha256"],
+            "artifact_path": f"AR/figures/{fid1}.png",
+            "artifact_sha256": hashlib.sha256(png_d_bytes).hexdigest(),
+        }), encoding="utf-8")
+        # receive MUST reject borrowing D's PNG/render.json for C!
+        rec_c_bad = self.build(
+            "review", "--receive", "--task", prep_c_unver["task"],
+            "--completion", json.dumps({"invocation": "inv-fig1-c-bad", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_c_unver.name, "sha256": hashlib.sha256(rep_c_unver.read_bytes()).hexdigest(), "blocker_count": 1}),
+            "--executor", "fig-reviewer-c", "--json",
+        )
+        self.assertEqual(1, rec_c_bad.returncode, "换成 D 后绝不能借 D 的渲染证明替 C 签字")
+        self.assertIn("严禁借新图", rec_c_bad.stdout + rec_c_bad.stderr)
+        # --new MUST NOT withdraw/erase C's substantive fail report even though viewed_artifact is invalid_viewed_artifact!
+        wd_c_bad = self.build(
+            "review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--new",
+            "--task", prep_c_unver["task"],
+            "--completion", json.dumps({"invocation": "inv-wd-c-fail", "state": "cancelled"}),
+            "--reason", "企图把原图实看缺证折成可撤回", "--json",
+        )
+        self.assertEqual(1, wd_c_bad.returncode, wd_c_bad.stdout + wd_c_bad.stderr)
+        self.assertIn("不能借 --new 撤回", wd_c_bad.stdout + wd_c_bad.stderr)
+        chk_c_unver = self._check_review()
+        self.assertFalse(chk_c_unver["deliverable"])
+        stale_c = chk_c_unver.get("stale_pending_figure_reviews", {}).get(fid1, {})
+        self.assertEqual((prep_c_unver["report"], "fail", "invalid_viewed_artifact", False),
+                         (stale_c.get("report"), stale_c.get("pending_conclusion"), stale_c.get("report_status"), stale_c.get("report_receivable")),
+                         chk_c_unver)
+        st_c_unver = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+        it_c_unver = next(i for i in st_c_unver["items"] if i["id"] == fid1)
+        self.assertEqual(("stale", "invalid_viewed_artifact", False),
+                         (it_c_unver.get("state"), it_c_unver.get("report_status"), it_c_unver.get("report_receivable")),
+                         it_c_unver)
+
+        # Also verify: missing snapshot on SVG pass report -> receive rejects ("不给实看通过") and --new rejects withdrawing
+        snap_svg_c = self.root / prep_c_unver["snapshot"]["svg"]
+        snap_svg_c.unlink()
+        rep_c_unver.write_text(
+            f"content_key: {prep_c_unver['contentKey']}\nfigure_id: {fid1}\nconclusion: pass\n"
+            f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{fid1}.svg\n\n## 视觉复核\n\n- 声称实看过旧 SVG。\n",
+            encoding="utf-8",
+        )
+        rec_c_nosnap = self.build(
+            "review", "--receive", "--task", prep_c_unver["task"],
+            "--completion", json.dumps({"invocation": "inv-fig1-c-nosnap", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_c_unver.name, "sha256": hashlib.sha256(rep_c_unver.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "fig-reviewer-c", "--json",
+        )
+        self.assertEqual(1, rec_c_nosnap.returncode, "无同版可核原件或快照时不得给实看通过")
+        self.assertEqual(1, self.build(
+            "review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--new",
+            "--task", prep_c_unver["task"],
+            "--completion", json.dumps({"invocation": "inv-wd-c-pass", "state": "cancelled"}),
+            "--reason", "企图撤回无法核实实看的旧报告", "--json",
+        ).returncode)
+
+        # 4) Once original reviewer updates report to source_only (honest recovery when image unreachable), receive succeeds, then D passes rendered_view -> view shows rendered_view + viewed_artifact!
+        rep_c_unver.write_text(
+            f"content_key: {prep_c_unver['contentKey']}\nfigure_id: {fid1}\nconclusion: fail\n"
+            "visual_verification: source_only\nviewed_artifact: none\n\n## 视觉阻断\n\n- 源码分组存在遮挡风险。\n",
+            encoding="utf-8",
+        )
+        self.assertEqual(0, self.build(
+            "review", "--receive", "--task", prep_c_unver["task"],
+            "--completion", json.dumps({"invocation": "inv-fig1-c-src-fail", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_c_unver.name, "sha256": hashlib.sha256(rep_c_unver.read_bytes()).hexdigest(), "blocker_count": 1}),
+            "--executor", "fig-reviewer-c", "--json",
+        ).returncode)
+        self.make_ready(fid1, verdict="PASS", visual_verification="rendered_view", rendered_view=f"AR/figures/{fid1}.png")
+        st_final = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+        it_f1_final = next(i for i in st_final["items"] if i["id"] == fid1)
+        self.assertEqual(("ready", "rendered_view"), (it_f1_final.get("state"), it_f1_final.get("visual_verification")), it_f1_final)
+        el_final_f1 = self._elig()["figures"][fid1]
+        self.assertEqual(("ready", "rendered_view", False, f"doc/features/{FEATURE}/AR/figures/{fid1}.png"),
+                         (el_final_f1.get("state"), el_final_f1.get("visual_verification"), el_final_f1.get("visual_benefit_pending"), el_final_f1.get("viewed_artifact")),
+                         el_final_f1)
+        chk_final = self._check_review()
+        self.assertTrue(chk_final["deliverable"])
+        self.assertEqual(f"doc/features/{FEATURE}/AR/figures/{fid1}.png", chk_final["visual_verification"][fid1].get("viewed_artifact"))
+
+        # A->B->A legal reuse preserved on fid2 (fid2 was ready on source_only, switch to temp X then back to original svg)
+        p_f2_src = next(r for r in json.loads((self.fr / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["reviews"] if r.get("figure_id") == fid2)
+        f2_orig_svg = (self.fr / "AR" / "figures" / f"{fid2}.svg").read_text(encoding="utf-8")
+        self.put_svg(fid2, svg('<rect x="99" y="99" width="12" height="12"/>'))
+        self.assertFalse(self._check_review()["deliverable"])
+        self.put_svg(fid2, f2_orig_svg)
+        self.assertTrue(self._check_review()["deliverable"])
+        prep_f2_re = json.loads(self.build("review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--json").stdout.strip().splitlines()[-1])
+        self.assertEqual((True, p_f2_src["task"]), (prep_f2_re.get("reused"), prep_f2_re.get("task")), prep_f2_re)

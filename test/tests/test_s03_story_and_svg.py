@@ -851,7 +851,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("--new --task", raw_new_blk)
         self.assertNotIn("review --receive", raw_new_blk)
 
-        # 仅有第一章首答（缺 conclusion）不可收件，普通 prepare 复用不改盘，next 保持 review --prepare，receive 拒收
+        # 仅有第一章首答（缺 conclusion）不可收件，普通 prepare 复用不改盘，next 保持 review --prepare，receive 拒收；
+        # 续办引导要求原调用只读自己既有答案追加缺项，且 task.md 保全首章与延迟后章行界但不泄露后文答案
         rep_inv = self.root / pr_inv["report"]
         rep_inv.parent.mkdir(parents=True, exist_ok=True)
         partial_ch1 = f"content_key: {pr_inv['contentKey']}\n\n## 第一章首答\n只看到了单日限额入口，尚未写完通篇结论。\n"
@@ -859,6 +860,14 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c_re_part, p_re_part, raw_re_part = _run_cli(self.root, "review", "--feature", fid, "--prepare")
         self.assertEqual((0, True, pr_inv["task"], False, "first_answer_only"),
                          (c_re_part, p_re_part.get("reused"), p_re_part.get("task"), p_re_part.get("report_receivable"), p_re_part.get("report_status")), raw_re_part)
+        self.assertIn("只读自己的既有答案", p_re_part.get("invocation_check_guidance", ""), p_re_part)
+        self.assertIn("追加缺项", p_re_part.get("invocation_check_guidance", ""), p_re_part)
+        self.assertNotIn("receive_command", p_re_part, p_re_part)
+        pr_inv_task_txt = (self.root / pr_inv["task"]).read_text(encoding="utf-8")
+        self.assertIn("单日消费限额保护账户安全。", pr_inv_task_txt)
+        self.assertIn("只读自己的既有答案", pr_inv_task_txt)
+        self.assertIn("第 2 章（L", pr_inv_task_txt)
+        self.assertNotIn("采用前置校验拦截超限请求", pr_inv_task_txt)
         self.assertEqual(partial_ch1, rep_inv.read_text(encoding="utf-8"))
         c_nx_part, nx_part, raw_nx_part = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, "S4", "review --prepare", False, "first_answer_only"),
@@ -942,6 +951,14 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "--receipt", json.dumps({"status": "ok", "report_path": rep_f1.name, "sha256": sha_f1, "blocker_count": 1}),
             "--executor", "offline-s03-story-reader",
         )[0])
+        # R3: 当前版否决与改稿后未处理否决，在修稿者首次决定前通过 review --check 给出原报告路径、阻断和归责（蓝图 vs 正文）
+        c_chk_f1, chk_f1, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, False), (c_chk_f1, chk_f1.get("deliverable")), chk_f1)
+        fsr1 = chk_f1.get("failed_story_review") or {}
+        self.assertEqual(p_f1["report"], fsr1.get("report"), chk_f1)
+        self.assertTrue(any("缺结果判定" in b for b in fsr1.get("blockers", [])), fsr1)
+        self.assertIn("component-blueprint.yaml", fsr1.get("attribution", ""), fsr1)
+        self.assertIn("AR/story.md", fsr1.get("attribution", ""), fsr1)
         # 2nd fail
         c_p_f2, p_f2, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new")
         self.assertEqual(p_f1["report"], p_f2.get("previous_report"), p_f2)
@@ -958,7 +975,12 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c_p_f3, p_f3, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new")
         self.assertEqual(0, c_p_f3)
         self.assertEqual(p_f2["report"], p_f3.get("previous_report"), p_f3)
-        self.assertIn(p_f2["report"], (self.root / p_f3["task"]).read_text(encoding="utf-8"))
+        p_f3_task_txt = (self.root / p_f3["task"]).read_text(encoding="utf-8")
+        self.assertIn(p_f2["report"], p_f3_task_txt)
+        # 首次盲读者首读段不得接收前报内容或整改答案（只给路径到第三步）
+        p_f3_step1 = p_f3_task_txt.split("## 本轮唯一首读原文")[0]
+        self.assertIn("暂不开第 2–10 章、规则细则、人答、会议、材料、前报或蓝图", p_f3_step1)
+        self.assertNotIn("仍缺终端反馈区分", p_f3_task_txt)
         rep_f3 = self.root / p_f3["report"]
         rep_f3.parent.mkdir(parents=True, exist_ok=True)
         partial2 = "## 第一章首答\n未及完成即取消，保留首答原文件。\n"
@@ -987,6 +1009,14 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         )
         self.assertEqual(1, c_no_new, raw_no_new)
         self.assertIn("--new", raw_no_new)
+        # 没有原终止凭据（缺失 --completion）只能报未证，不得撤回或覆盖首答
+        c_no_comp, _, raw_no_comp = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", p_f3["task"], "--reason", "missing completion credential",
+        )
+        self.assertEqual(1, c_no_comp, raw_no_comp)
+        self.assertIn("终止", raw_no_comp)
+        self.assertEqual(partial2, rep_f3.read_text(encoding="utf-8"))
         c_wd_ok, r3, raw_wd_ok = _run_cli(
             self.root, "review", "--feature", fid, "--prepare", "--new",
             "--task", p_f3["task"], "--completion", json.dumps({"invocation": "wd-s03-r2-ok", "state": "cancelled"}),
@@ -1062,7 +1092,16 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "--executor", "reader-hist-fail",
         )
         self.assertEqual((0, True, False, "fail"), (c_rec_hf, rec_hf.get("historical_round"), rec_hf.get("applies_to_current"), rec_hf.get("conclusion")), raw_rec_hf)
-        # 历史 pass 后改稿：收件成功但不改写当前状态区，当前稿仍不可交付
+        # 历史 fail 收件后，当前新稿尚未复核过，review --check 须在修稿者首次决定前给出未处理原报告路径、阻断和归责
+        c_chk_hf, chk_hf, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, False), (c_chk_hf, chk_hf.get("deliverable")), chk_hf)
+        unres_hf = chk_hf.get("unresolved_failed_story_review") or {}
+        self.assertEqual((r_hf["report"], True, 1), (unres_hf.get("report"), unres_hf.get("historical"), unres_hf.get("blocker_count")), chk_hf)
+        self.assertTrue(any("历史完整否决" in b for b in unres_hf.get("blockers", [])), unres_hf)
+        self.assertIn("component-blueprint.yaml", unres_hf.get("attribution", ""), unres_hf)
+        self.assertIn("AR/story.md", unres_hf.get("attribution", ""), unres_hf)
+        self.assertTrue(any(r_hf["report"] in p and "component-blueprint.yaml" in p for p in chk_hf.get("problems", [])), chk_hf)
+        # 历史 pass 后改稿：收件成功但不改写新稿状态区，当前稿仍不可交付
         c_hp, r_hp, raw_hp = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
         self.assertEqual(0, c_hp, raw_hp)
         rep_hp = self.root / r_hp["report"]
@@ -1071,7 +1110,15 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             f"content_key: {r_hp['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n历史完整通过。\n",
             encoding="utf-8",
         )
-        story_after_hp = orig_story_before_f + "\n<!-- f-hist-edit-2 -->\n"
+        status_zone_marker = (
+            "\n<!-- story-build:begin 审查状态 · 来自 state.json -->\n"
+            "- 审查结论：`rereview_pending`（新稿待独立复核）\n"
+            "<!-- story-build:end -->\n"
+        )
+        story_after_hp = orig_story_before_f.replace(
+            "<!-- story-build:chapter 10-appendix -->",
+            status_zone_marker + "\n<!-- story-build:chapter 10-appendix -->",
+        ) + "\n<!-- f-hist-edit-2 -->\n"
         story_file.write_text(story_after_hp, encoding="utf-8")
         c_rec_hp, rec_hp, raw_rec_hp = _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", r_hp["task"],
@@ -1080,9 +1127,11 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "--executor", "reader-hist-pass",
         )
         self.assertEqual((0, True, False, "pass"), (c_rec_hp, rec_hp.get("historical_round"), rec_hp.get("applies_to_current"), rec_hp.get("conclusion")), raw_rec_hp)
-        self.assertEqual(story_after_hp, story_file.read_text(encoding="utf-8"), "收历史 pass 不得改写当前稿状态区")
+        self.assertEqual(story_after_hp, story_file.read_text(encoding="utf-8"), "收历史 pass 不得改写或清空新稿状态区")
+        self.assertIn("rereview_pending", story_file.read_text(encoding="utf-8"))
         c_chk_hp, chk_hp, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, False), (c_chk_hp, chk_hp.get("deliverable")), f"历史 pass 不得给新稿授通过：{chk_hp}")
+        story_file.write_text(orig_story_before_f + "\n<!-- f-hist-edit-2 -->\n", encoding="utf-8")
         # 原稿随后损坏时仍可保存原轮合法回件且当前稿资格明确 unverified
         c_hd, r_hd, raw_hd = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
         self.assertEqual(0, c_hd, raw_hd)
@@ -1328,6 +1377,52 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         )[0])
         self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", prep1["candidate"])[0])
 
+        def _resolve_blueprint_anchor(locator_str: str) -> object:
+            file_rel, anchor = locator_str.split("#", 1)
+            bp_disk = yaml.safe_load((self.root / file_rel).read_text(encoding="utf-8"))
+            cur: object = bp_disk
+            tokens = [t for t in anchor.split(".") if t]
+            for i_tok, tok in enumerate(tokens):
+                m_arr = re.fullmatch(r"([A-Za-z0-9_]+)\[(.*)\]", tok)
+                if not m_arr:
+                    self.assertIsInstance(cur, dict, f"{locator_str} @ {tok}")
+                    self.assertIn(tok, cur, f"{locator_str} missing {tok}")
+                    cur = cur[tok]
+                    continue
+                key, idx_raw = m_arr.group(1), m_arr.group(2)
+                self.assertIsInstance(cur, dict, f"{locator_str} @ {tok}")
+                self.assertIn(key, cur, f"{locator_str} missing {key}")
+                cur = cur[key]
+                if idx_raw == "":
+                    # e.g. goals[].statement
+                    rest = tokens[i_tok + 1:]
+                    self.assertIsInstance(cur, list, f"{locator_str} @ {tok}")
+                    out_items = []
+                    for elem in cur:
+                        sub = elem
+                        for rt in rest:
+                            self.assertIsInstance(sub, dict, f"{locator_str} @ {rt}")
+                            sub = sub[rt]
+                        out_items.append(sub)
+                    return out_items
+                if idx_raw.isdigit():
+                    idx = int(idx_raw)
+                    self.assertIsInstance(cur, list, f"{locator_str} @ {tok}")
+                    self.assertLess(idx, len(cur), f"{locator_str} index {idx} out of range")
+                    cur = cur[idx]
+                else:
+                    if isinstance(cur, dict):
+                        self.assertIn(idx_raw, cur, f"{locator_str} missing view {idx_raw}")
+                        cur = cur[idx_raw]
+                    elif isinstance(cur, list):
+                        cur = next(v for v in cur if isinstance(v, dict) and v.get("view_id") == idx_raw)
+                    else:
+                        self.fail(f"{locator_str} unexpected container for {tok}: {type(cur)}")
+            return cur
+
+        def _extract_bp_locators(text: str) -> list[str]:
+            return re.findall(r"doc/features/[^\s（），；、)》]+?component-blueprint\.yaml#[A-Za-z0-9_.\[\]]+", text)
+
         c_pj, pj_json, raw_pj = _run_cli(self.root, "project", "--feature", fid, json_flag=True)
         self.assertEqual(0, c_pj, raw_pj)
         c_pt, _, raw_pt = _run_cli(self.root, "project", "--feature", fid, json_flag=False)
@@ -1336,6 +1431,9 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(0, c_nt, raw_nt)
         ai1 = pj_json["authoring_inputs"]
         self.assertEqual([c["id"] for c in CONTRACT["chapters"]], [c["id"] for c in ai1["chapterGuidance"]])
+        for ch_idx, ch_item in enumerate(ai1["chapterGuidance"]):
+            self.assertEqual(CONTRACT["chapters"][ch_idx]["questions"], ch_item.get("questions"), ch_item)
+            self.assertIn(f"#chapters[{ch_idx}].questions", ch_item.get("question_locator", ""))
         self.assertNotIn("ch1_leads", ai1["chapterGuidance"][0])
         self.assertNotIn("projection_navigation", ai1, "E2 退去按投影标题解析的影子导航")
         self.assertNotIn("summary_facts", ai1["chapterGuidance"][0], "E2 退去 Ch1 影子事实副本")
@@ -1343,20 +1441,31 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertTrue(isinstance(ai1["author_guidance"]["authoring_formula"], str) and ai1["author_guidance"]["authoring_formula"].strip())
         self.assertTrue((ai1.get("shared_locators") or {}).get("blueprint", "").endswith("component-blueprint.yaml"), ai1)
         self.assertTrue((ai1.get("shared_locators") or {}).get("review_projection", "").endswith("component-blueprint.review.md"), ai1)
+        self.assertTrue((ai1.get("shared_locators") or {}).get("chapters_contract", "").endswith("story-chapters.json"), ai1)
         for line in ai1["cardLines"]:
             self.assertNotIn("[object Object]", line)
             self.assertIn(line, raw_pt)
+            self.assertIn(line, raw_nt, "project 返回与 next 卡须共用同一组定位")
         self.assertIn(ai1["author_guidance"]["ch1_first_feedback"], raw_nt)
-        self.assertIn("WalletRecoveryV1", raw_nt)
+        # R14: 退出二次业务值转储，不得在卡或定位内联展开 recovery_owner/outcomes 值；改沿返回定位打开蓝图原件核对
+        self.assertNotIn("WalletRecoveryV1", raw_nt)
+        self.assertNotIn("WalletRecoveryV1", raw_pt)
         ch7_1 = next(ch for ch in ai1["chapterGuidance"] if ch["id"] == "07-exceptions")
         self.assertNotIn("leads", ch7_1, "S03 已退出 ch7 leads 摘录链")
         self.assertNotIn("operation_mounts", ch7_1, "E2 退去 Ch7 影子数组副本，改由 canonical_locators 直指真源")
         self.assertNotIn("failure_recoveries", ch7_1, "E2 退去 Ch7 影子数组副本")
         ch7_1_txt = "\n".join(ch7_1["canonical_locators"])
         self.assertIn("opAutoTopup", ch7_1_txt)
-        self.assertIn("WalletRecoveryV1", ch7_1_txt)
+        self.assertIn("decision:dec-r7-recovery", ch7_1_txt)
+        self.assertNotIn("WalletRecoveryV1", ch7_1_txt)
+        self.assertNotIn('"outcomes":', ch7_1_txt)
+        locs_v1 = _extract_bp_locators(ch7_1_txt)
+        self.assertTrue(locs_v1, ch7_1_txt)
+        op_v1_obj = next(_resolve_blueprint_anchor(loc) for loc in locs_v1 if "operation_outcomes" in loc)
+        self.assertEqual("opAutoTopup", op_v1_obj["operation_id"])
+        self.assertTrue(all(o["recovery_owner"] == "WalletRecoveryV1" for o in op_v1_obj["outcomes"]), op_v1_obj)
 
-        # Mutate recovery owner in v2 candidate -> re-admit -> verify Ch7 mount updates across JSON, project text, and next card
+        # Mutate recovery owner in v2 candidate -> re-admit -> verify locator still resolves to updated blueprint value on disk without dumping values into card
         bp_cli2 = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
         bp_cli2["revision"] = int(bp_cli2.get("revision", 1)) + 1
         for o in bp_cli2["decisions_and_gaps"]["decisions"][-1]["operation_outcomes"][0]["outcomes"]:
@@ -1383,11 +1492,15 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c_nt2, _, raw_nt2 = _run_cli(self.root, "next", "--feature", fid, json_flag=False)
         self.assertEqual(0, c_nt2, raw_nt2)
         ch7_2 = next(ch for ch in pj2_json["authoring_inputs"]["chapterGuidance"] if ch["id"] == "07-exceptions")
-        self.assertIn("WalletRecoveryV2-Escalated", "\n".join(ch7_2["canonical_locators"]))
-        self.assertIn("WalletRecoveryV2-Escalated", raw_pt2)
-        self.assertIn("WalletRecoveryV2-Escalated", raw_nt2)
+        ch7_2_txt = "\n".join(ch7_2["canonical_locators"])
+        self.assertNotIn("WalletRecoveryV2-Escalated", ch7_2_txt)
+        self.assertNotIn("WalletRecoveryV2-Escalated", raw_pt2)
+        self.assertNotIn("WalletRecoveryV2-Escalated", raw_nt2)
+        locs_v2 = _extract_bp_locators(ch7_2_txt)
+        op_v2_obj = next(_resolve_blueprint_anchor(loc) for loc in locs_v2 if "operation_outcomes" in loc)
+        self.assertTrue(all(o["recovery_owner"] == "WalletRecoveryV2-Escalated" for o in op_v2_obj["outcomes"]), op_v2_obj)
 
-        # 2) Four canonical operation-outcome contrasts + object-valued authority/recovery/forbidden preservation + missing-projection fallback
+        # 2) 多形态蓝图原件定位验证：沿返回的实际文件路径、对象和锚点定位打开蓝图原件，核对多操作、对象形态、failure_recovery、门限与末项；缺失投影时回同版 canonical YAML 精确锚点
         def _op(op_id: str, owner: str, succ: str | None, unk: str) -> dict:
             return {
                 "operation_id": op_id,
@@ -1411,14 +1524,21 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             },
             "accept_then_complete": {
                 "review_summary": {"problem": "分享状态无法跟踪", "goals": [{"statement": "发起后可见待接受并支持接受入卡包"}], "in_scope": ["分享发起与接受"]},
-                "design_views": [{"view_id": "runtime", "runtime_data_flows": [{"flow_id": "share-flow", "title": "分享写链", "mutations": [
-                    {"mutation_id": "m-create", "operation_outcomes": [_op("createShare", "view:runtime/flow:share-flow#m-create", "列表出现待接受条目", "发起超时待核")]},
-                    {"mutation_id": "m-accept", "operation_outcomes": [_op("acceptShare", "view:runtime/flow:share-flow#m-accept", "共享钥匙入卡包", "接受超时待核")]},
-                ]}]}],
+                "design_views": [{"view_id": "runtime", "runtime_data_flows": [{
+                    "flow_id": "share-flow", "title": "分享写链",
+                    "failure_recovery": {"strategy": "idempotent_poll", "owner": {"service": "share-cloud", "retry_after_sec": 30}},
+                    "mutations": [
+                        {"mutation_id": "m-create", "operation_outcomes": [_op("createShare", "view:runtime/flow:share-flow#m-create", "列表出现待接受条目", "发起超时待核")]},
+                        {"mutation_id": "m-accept", "operation_outcomes": [_op("acceptShare", "view:runtime/flow:share-flow#m-accept", "共享钥匙入卡包", "接受超时待核")]},
+                    ],
+                }]}],
             },
             "exception_only": {
                 "review_summary": {"problem": "签约回调可能延迟", "goals": ["等待免密签约回执"], "in_scope": ["签约页"]},
-                "design_views": {"scenarios": {"nodes": [{"node_id": "sc-sign", "label": "免密签约"}]},
+                "design_views": {"scenarios": {"nodes": [{"node_id": "sc-sign", "label": "免密签约", "acceptance": {"boundaries": [
+                    {"id": "AC-SIGN-BOUND-1", "threshold": "100元/笔"},
+                    {"id": "AC-SIGN-LAST", "threshold": "单日累计上限500元"},
+                ]}}]},
                                  "runtime": {"runtime_data_flows": [{"flow_id": "flow-sign", "mutations": [
                                      {"mutation_id": "m-sign", "operation_outcomes": [_op("createContract", "decision:d-wait", None, "签约结果待确认")]},
                                  ]}]}},
@@ -1427,10 +1547,18 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
                 "review_summary": {"problem": "双开关独立生效", "goals": ["分别控制提醒与额度"], "in_scope": ["提醒开关", "额度开关"]},
                 "contracts": [
                     {"contract_id": "ct-alert", "operation_outcomes": [_op("toggleAlert", "contract:ct-alert", "提醒开关更新", "提醒超时")]},
-                    {"contract_id": "ct-cap", "operation_outcomes": [_op("updateCap", "contract:ct-cap", "额度生效", "额度超时")]},
+                    {"contract_id": "ct-cap", "operation_outcomes": [
+                        _op("updateCap", "contract:ct-cap", "额度生效", "额度超时"),
+                        _op("confirmCapTail", "contract:ct-cap", "末项额度确认生效", "末项超时待查"),
+                    ]},
                 ],
             },
         }
+        for k, bp_obj in bp_variants.items():
+            var_bp_path = self.root / "doc" / "features" / f"FT-VAR-{k}" / "blueprint" / "component-blueprint.yaml"
+            var_bp_path.parent.mkdir(parents=True, exist_ok=True)
+            var_bp_path.write_text(yaml.safe_dump(bp_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
         probe = json.loads(_run_node(
             self.root,
             "const [root, revUri, drvUri, varsJson] = process.argv.slice(1);"
@@ -1438,7 +1566,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "const { resolveProjectPaths } = await import(drvUri);"
             "const vars = JSON.parse(varsJson), out = {};"
             "for (const [k, bp] of Object.entries(vars)) {"
-            "  out[k] = summarizeAuthoringInputs(resolveProjectPaths(root, `FT-VAR-${k}`), { schema: 1, feature: `FT-VAR-${k}`, answers: [] }, bp, { status: 'ok', blueprint: bp });"
+            "  out[k] = summarizeAuthoringInputs(resolveProjectPaths(root, `FT-VAR-${k}`), { schema: 1, feature: `FT-VAR-${k}`, answers: [] }, null, { status: 'ok', blueprint: null });"
             "}"
             "console.log(JSON.stringify(out));",
             self.root.as_posix(), review_uri, driver_uri, json.dumps(bp_variants, ensure_ascii=False),
@@ -1451,24 +1579,57 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             ch7 = next(c for c in res["chapterGuidance"] if c["id"] == "07-exceptions")
             ch1_txt = "\n".join(ch1["canonical_locators"])
             ch7_txt = "\n".join(ch7["canonical_locators"])
+            card_txt = "\n".join(res["cardLines"])
+            # R14: 作者卡与定位中绝不转储问题/目标/范围/outcomes/failure_recovery 值副本
             self.assertNotIn("unknown_timeout", ch1_txt, k)
-            self.assertNotIn("最早可见反馈：", ch1_txt, "Ch1 不得把所有 success 推定为最早可见反馈")
-            self.assertTrue(ch7["canonical_locators"], k)
-            # Object-shaped recovery_owner / authority_source / forbidden_actions must be preserved verbatim in canonical_locators
-            self.assertIn('"team":"cloud-recon"', ch7_txt, k)
-            self.assertIn('"action":"poll_ledger"', ch7_txt, k)
-            self.assertIn('"system":"ledger"', ch7_txt, k)
-            self.assertIn('"action":"resubmit_new_order"', ch7_txt, k)
+            self.assertNotIn("最早可见反馈：", ch1_txt)
+            self.assertNotIn('"team":"cloud-recon"', ch7_txt, k)
+            self.assertNotIn('"action":"poll_ledger"', ch7_txt, k)
+            self.assertNotIn('"system":"ledger"', ch7_txt, k)
+            self.assertNotIn('"action":"resubmit_new_order"', ch7_txt, k)
+            self.assertNotIn("idempotent_poll", ch7_txt, k)
+            self.assertNotIn(bp_variants[k]["review_summary"]["problem"], card_txt, k)
+            self.assertNotIn(bp_variants[k]["review_summary"]["in_scope"][0], card_txt, k)
             self.assertNotIn("[object Object]", ch7_txt, k)
-        # Exception-only never leaks unknown_timeout text into Ch1 and still provides grouped view/flow locators
+            self.assertTrue(ch7["canonical_locators"], k)
+            # 缺投影时仍给精确 #... 锚点（不能只剩文件名），且沿返回定位打开磁盘原件可核对对象形态与末项
+            ch1_locs = _extract_bp_locators(ch1_txt)
+            ch7_locs = _extract_bp_locators(ch7_txt)
+            self.assertTrue(any("#review_summary.problem" in l for l in ch1_locs), ch1_locs)
+            self.assertTrue(any("#review_summary.goals" in l for l in ch1_locs), ch1_locs)
+            self.assertTrue(any("#review_summary.in_scope" in l for l in ch1_locs), ch1_locs)
+            self.assertEqual(bp_variants[k]["review_summary"]["problem"], _resolve_blueprint_anchor(next(l for l in ch1_locs if "#review_summary.problem" in l)))
+            self.assertEqual(bp_variants[k]["review_summary"]["in_scope"], _resolve_blueprint_anchor(next(l for l in ch1_locs if "#review_summary.in_scope" in l)))
+            op_locs = [l for l in ch7_locs if "operation_outcomes" in l]
+            self.assertTrue(op_locs, ch7_locs)
+            for ol in op_locs:
+                resolved_op = _resolve_blueprint_anchor(ol)
+                self.assertEqual("cloud-recon", resolved_op["outcomes"][0]["recovery_owner"]["team"], resolved_op)
+                self.assertEqual("ledger", resolved_op["outcomes"][0]["authority_source"]["system"], resolved_op)
+                self.assertEqual("resubmit_new_order", resolved_op["outcomes"][0]["forbidden_actions"][0]["action"], resolved_op)
+                self.assertIn(resolved_op["outcomes"][-1]["kind"], ("success",), resolved_op)
+
+        # 流恢复定位打开实际 failure_recovery 对象；多操作保留全部操作且不转储值
+        acc_ch7_txt = "\n".join(next(c for c in probe["accept_then_complete"]["chapterGuidance"] if c["id"] == "07-exceptions")["canonical_locators"])
+        fr_loc = next(l for l in _extract_bp_locators(acc_ch7_txt) if l.endswith(".failure_recovery"))
+        self.assertEqual({"strategy": "idempotent_poll", "owner": {"service": "share-cloud", "retry_after_sec": 30}}, _resolve_blueprint_anchor(fr_loc))
+
+        # Exception-only：保留视图/流与门限验收末项定位，打开原件可核阈值与末项；未知结果不泄露到 Ch1
         exc_ch1 = "\n".join(next(c for c in probe["exception_only"]["chapterGuidance"] if c["id"] == "01-background")["canonical_locators"])
         self.assertIn("view:scenarios/node:sc-sign", exc_ch1)
         self.assertIn("view:runtime/flow:flow-sign", exc_ch1)
         self.assertNotIn("签约结果待确认", exc_ch1)
-        # Two independent success ops keep both ops verbatim without inventing priority between them
-        two_locs = "\n".join(next(c for c in probe["two_independent_success"]["chapterGuidance"] if c["id"] == "07-exceptions")["canonical_locators"])
-        self.assertIn("toggleAlert", two_locs)
-        self.assertIn("updateCap", two_locs)
+        exc_ac_locs = [l for l in _extract_bp_locators(exc_ch1) if ".acceptance." in l]
+        self.assertEqual(2, len(exc_ac_locs), exc_ac_locs)
+        self.assertEqual({"id": "AC-SIGN-LAST", "threshold": "单日累计上限500元"}, _resolve_blueprint_anchor(exc_ac_locs[-1]))
+
+        # Two independent success + 末项操作：全部 operation_id/owner 与末项均可沿定位直达蓝图原件且不预设先后
+        two_locs_txt = "\n".join(next(c for c in probe["two_independent_success"]["chapterGuidance"] if c["id"] == "07-exceptions")["canonical_locators"])
+        for expected_op in ("toggleAlert", "updateCap", "confirmCapTail"):
+            self.assertIn(expected_op, two_locs_txt)
+        two_op_locs = [l for l in _extract_bp_locators(two_locs_txt) if "operation_outcomes" in l]
+        self.assertEqual(["toggleAlert", "updateCap", "confirmCapTail"], [_resolve_blueprint_anchor(l)["operation_id"] for l in two_op_locs])
+        self.assertEqual("末项额度确认生效", _resolve_blueprint_anchor(two_op_locs[-1])["outcomes"][-1]["visible_result"])
 
 
 if __name__ == "__main__":
