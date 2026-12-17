@@ -10,42 +10,47 @@ frozen_commit: "a1026080"
 active_review:
   base: "63723cc3"
   source: "doc/plan/2.0.9/2026-12-16-DevOps从需求到交付的流程重构/01-批次-主流程与工程交接/第一批存量清理.md"
-  # 第六需求修订 4 仅清理。按文件归属比较同一步的各组，原功能估算见总方案。
+  # 修订 5 按本次四条交付链拆分文件归属。历史原估与控制数保留，不以差额判失败。
   steps:
-    清理-前台:
-      paths: [devops/base/skills/story/scripts/core/next-driver.mjs, devops/base/skills/story/scripts/core/gates.mjs, devops/base/skills/story/scripts/core/materials.mjs]
-      G: [85, 145]
-      X: [175, 275]
-      first: test/tests/test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_rc8_r1_blueprint_review_single_dispatch_incremental_scopes_and_four_states
-    清理-成文:
-      paths: [devops/base/skills/story/scripts/core/review.mjs, devops/base/skills/story/scripts/core/figures.mjs, devops/base/skills/story/scripts/core/story-doc.mjs, devops/base/skills/story/phases/story-write.md]
-      G: [30, 60]
-      X: [65, 115]
-      first: test/tests/test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_direct_10_chapter_project_check_and_svg_view_parity
-    清理-请求:
-      paths: [devops/base/skills/story/scripts/core/story-cli.mjs, devops/base/hooks/shared/knowledge-task.mjs]
-      G: [25, 50]
-      X: [55, 95]
+    清理-入口选路:
+      paths: [devops/base/skills/story/scripts/core/next-driver.mjs]
+      G: [415, 560]
+      X: [755, 1060]
+      first: test/tests/test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_import_gate_decide_and_materialization_flow
+    清理-入口命令:
+      paths: [devops/base/skills/story/scripts/core/story-cli.mjs]
+      G: [100, 160]
+      X: [170, 270]
       first: test/tests/test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial
-    清理-独核:
-      paths: [devops/base/hooks/shared/pre_verifier.mjs, devops/base/hooks/shared/stat-points.mjs, devops/base/hooks/testing/post_check.mjs]
-      G: [15, 30]
-      X: [35, 60]
-      first: test/tests/test_neutral_knowledge.py::S05ScenarioDispatchAndNativeStructuralMapping::test_ut_and_testing_dispatch_by_ac_layer_and_use_native_structural_readers
-    清理-签收:
+    清理-采用质询:
+      paths: [devops/base/skills/story/scripts/core/materials.mjs, devops/base/skills/story/scripts/core/gates.mjs]
+      G: [250, 370]
+      X: [380, 560]
+      first: test/tests/test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_rc8_r1_blueprint_review_single_dispatch_incremental_scopes_and_four_states
+    清理-成文独读:
+      paths: [devops/base/skills/story/scripts/core/review.mjs, devops/base/skills/story/scripts/core/figures.mjs, devops/base/skills/story/scripts/core/story-doc.mjs, devops/base/skills/story/phases/story-write.md]
+      G: [340, 490]
+      X: [590, 870]
+      first: test/tests/test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_direct_10_chapter_project_check_and_svg_view_parity
+    清理-知识受众:
+      paths: [devops/base/hooks/shared/knowledge-task.mjs, devops/base/hooks/shared/contracts.mjs, devops/base/hooks/shared/obligations.mjs, devops/base/hooks/shared/pre_verifier.mjs, devops/base/hooks/shared/stat-points.mjs, devops/base/hooks/testing/post_check.mjs]
+      G: [180, 260]
+      X: [310, 460]
+      first: test/tests/test_cu_knowledge_chain.py::TheDerivedUnitWithItsRole::test_obligations_and_roles_survive_derivation_and_are_used
+    清理-工程签收:
       paths: [devops/base/hooks/shared/framework-access.mjs]
-      G: [20, 40]
-      X: [35, 65]
+      G: [210, 340]
+      X: [380, 600]
       first: test/tests/test_blueprint_case_closure.py::EmptyChainStandaloneDualBodyClosureTests::test_empty_chain_closes_standalone_spec_and_plan_and_detects_post_closure_drift
     清理-归档:
       paths: [devops/base/skills/story/scripts/core/publish.mjs]
-      G: [32, 58]
-      X: [65, 105]
+      G: [32, 55]
+      X: [52, 95]
       first: test/tests/test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_s04_system_publish_conflict_partial_retry_restore_and_end_targets
     清理-更新:
       paths: [devops/base/skills/story/scripts/core/update.mjs]
-      G: [10, 22]
-      X: [32, 54]
+      G: [25, 65]
+      X: [50, 105]
       first: test/tests/test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_same_ticket_update_materials_documents_and_no_change_reuse
     清理-适配:
       paths: [devops/base/skills/story-adaptation/scripts/adapt-scan.mjs]
