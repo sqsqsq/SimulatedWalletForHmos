@@ -348,8 +348,8 @@ nodes:
     parallel_risk: 无（仅进程内 sys.path 插入与 run_case.REPO_ROOT 临时打桩）
     note: 删 reading_facts 直调一段；number 只断言退出码，补断言点名图块（否则可能因缺 state 而非坏块失败）
     scenario: S7-2
-  test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other:
-    group: B
+  ? test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other
+  : group: B
     clauses:
     - B3
     - B8
@@ -366,8 +366,8 @@ nodes:
     parallel_risk: 无
     note: 修订 12 S03 合并同图 A/B 三入口一致性验证。
     scenario: S7-2
-  test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled:
-    group: B
+  ? test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled
+  : group: B
     clauses:
     - B3
     - B8
@@ -743,8 +743,8 @@ nodes:
     legal_variant: 未记录
     status: 有效
     timing: 快
-  test_neutral_knowledge.py::S05ScenarioDispatchAndNativeStructuralMapping::test_ut_and_testing_dispatch_by_ac_layer_and_use_native_structural_readers:
-    group: D
+  ? test_neutral_knowledge.py::S05ScenarioDispatchAndNativeStructuralMapping::test_ut_and_testing_dispatch_by_ac_layer_and_use_native_structural_readers
+  : group: D
     clauses:
     - D8
     stage: X3
@@ -1239,24 +1239,6 @@ nodes:
     parallel_risk: 无
     note: 修订 12 S03 退掉旧 R6 大段手造蓝图测试，承接真实十章 project/next 与四态对照。
     scenario: S7-1
-  test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_r8_initial_blind_story_review_task_excludes_ch5_figures_and_knowledge_files:
-    group: B
-    clauses:
-    - B2
-    - B3
-    - B8
-    stage: S7
-    capability: 人读稿工具｜reader-review-task.mjs → 独立盲审首送
-    guard: S03 §3：首送按 01-background 取首章完整原文与问题、无可靠章界直接报错、不内联完整 YAML 规则且不泄漏后章图与知识文件，第三步给真实路径。
-    entry: reader-review-task.mjs storyReviewTaskV1 / figureReviewTaskV1
-    upstream: 十章合法稿（一步完成与先受理后回查）与缺首章章界反例
-    consequence: 首送完整交付首章且不含后章图名、知识文件名与完整 YAML 规则细则；缺章界抛结构错不截 200 行。
-    legal_variant: 一步完成与先受理后回查两份合法稿
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: 修订 12 S03 登记。
-    scenario: S7-1
   ? test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure
   : group: B
     clauses:
@@ -1296,25 +1278,6 @@ nodes:
     parallel_risk: 固定临时目录名 <系统临时目录>/story-framework-under-test/<key>（setUp link_framework）
     note: 保留；两处 next 卡 token 断言（AR-design.md / overwrite / abort / publish --archive、restore）改成核 decide 拒非法选项与归档未执行，「无备份」「停写保护」文案子串改成点名备份项与被拦的写入项
     scenario: S8-2
-  test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_r2_r8_r9_work_remaining_blind_task_and_review_guards:
-    group: B
-    clauses:
-    - B2
-    - B3
-    - B8
-    - G3
-    stage: S7
-    capability: Story 审查与发布｜story-cli.mjs → 独立读者派收与生命周期门
-    guard: S03 §3：首答未终稿与缺报告时不给必败 receive，终稿就绪才切 review --receive；改稿后旧待收拒覆写须显式 --new 撤回；过程失效 fail(blocker_count=0) 与实质 fail(blocker_count>0) 分流。
-    entry: story-cli status/next/review --prepare/--receive/--check/publish --register
-    upstream: 真实十章正文与单图 SVG，覆盖首答取消、终稿可收、同稿未派、稿已实变、过程失效与实质否决
-    consequence: 全部入口共用一次待处置任务判定，不误发必败命令、不覆盖首答原件、不抹掉实质否决、不复用撤回调用号。
-    legal_variant: 全文审查与单图复核双分支
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 修订 12 S03 合并原 test_s03 中重复的 R7 四行表生命周期用例。
-    scenario: S7-1
   ? test_s05_cu_short_request_and_phases.py::S05R1Q2Q3AuthorAndAttributionTests::test_r1_bare_b7_versioned_binding_r07_attribution_q2_ac_and_q3_author_guidance
   : group: G
     clauses:
@@ -1333,25 +1296,6 @@ nodes:
     timing: 慢（>30 秒：两个工程、两次 harness-runner 闭环、十余次 dispatch）
     parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
     note: 保留；「双稿时 spec 不在 phase_chain」一段与 S21 节点重复，可删
-    scenario: S5-4
-  ? test_s05_cu_short_request_and_phases.py::S05R1Q2Q3AuthorAndAttributionTests::test_s04_full_capture_multi_chunk_and_ux_behavior_merge
-  : group: C
-    clauses:
-    - A8
-    - C2
-    - G1
-    - G3
-    stage: S5
-    capability: 施工授权与阶段｜Story CU 登记到交接的 UX 归并、分块采集与原生续入
-    guard: S04：多处 UX 共享同物理图归并一次并保留全部行为描述、未采用/缺行为/越界图阻断、分块采集完整性、双份指定文档与显式多选续入一致。
-    entry: story-cli next/status/dispatch、knowledge-task.mjs --prepare-cu-request、materials.mjs resolveCuUxImages
-    upstream: 隔离注册工作区与蓝图/材料真实输入
-    consequence: 同物理图多行为合并去重且不编造行为词，未采用或缺失图报 ux_gaps 阻断，合法输入生成完整短请求与多文档交接命令
-    legal_variant: 共享原型图多行为与双份指定文档
-    status: 有效
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 修订 12 S04 登记。
     scenario: S5-4
   ? test_s05_cu_short_request_and_phases.py::S05StandaloneBlueprintRevisionTests::test_closed_standalone_blueprint_revision_preserves_old_short_req_and_revises_scope
   : group: G
@@ -1409,25 +1353,6 @@ nodes:
     timing: 快（克隆预登记工作区）
     parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
     note: 修订 14 S04 R6.3 拆分方法
-    scenario: S5-5
-  ? test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_balance_refresh_ux_discovery_and_post_reg_tamper
-  : group: G
-    clauses:
-    - A8
-    - D6
-    - G1
-    - G3
-    stage: S5
-    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
-    guard: S04 §4 拆分：balance-refresh UX PNG 发现、observe_target exact_bytes、登记后篡改 AR/story.md 拒收与兄弟单元自然零图
-    entry: knowledge-task.mjs --prepare-cu-request / --freeze-scope、goal-mode-entry.ts --prepare-scope、observe_target.mjs
-    upstream: 共享 setUpClass 预登记工作区克隆
-    consequence: 已采用 UX PNG 被原生扫描发现，observe_target 核绑定 exact_bytes，登记后篡改 story.md 绑定转红，兄弟单元自然零图
-    legal_variant: 未记录
-    status: 有效
-    timing: 快（克隆预登记工作区）
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 修订 14 S04 §4 拆分方法
     scenario: S5-5
   ? test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_two_cu_independent_freeze_closure_and_empty_chain_guard
   : group: G
@@ -1854,40 +1779,6 @@ nodes:
     parallel_risk: 无
     note: S01 保留
     scenario: S9-1
-  ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_strict_json_early_end_ref_rejects_yaml_aliases_and_bad_windows
-  : group: G
-    clauses:
-    - G4
-    - G5
-    stage: S9
-    capability: 停测原件严格 JSON 与窗口校验
-    guard: observation_stop 授权原件须严格 JSON、非工作区内、含必填字段及有效 end_at/allow_beyond
-    entry: run_case._validate_early_end_ref
-    upstream: 隔离目录合法/非法 JSON 与 YAML 原件
-    consequence: 缺字段、别名、工作区内路径、run/turn/end_at/allow_beyond 错配全部拒绝
-    legal_variant: 合法案外严格 JSON 原件
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: S9-1
-  test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_unauthorized_resume_update_zero_delivery:
-    group: E
-    clauses:
-    - E1
-    - G5
-    stage: S10
-    capability: 续更独立授权与零投递保护
-    guard: 未显式授权或前置回执不满足时 resume-update 零投递且不写 update.json
-    entry: run_multi_case.command_resume_update
-    upstream: 隔离 suite 含 initial 检查点但 authorize_update=False
-    consequence: 拒绝续更、零子进程、零投放文件
-    legal_variant: 合法授权续更见 S10-1
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: S10-1
   ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_worker_pop_conclude_rejects_drift_missing_digest_queued_reply_and_same_invocation_coding
   : group: G
     clauses:
@@ -1905,23 +1796,6 @@ nodes:
     parallel_risk: 无
     note: S01 保留
     scenario: S9-1
-  ? test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s01_parent_clear_pending_does_not_mask_child_contamination_through_measure_poll_cp_finalize
-  : group: G
-    clauses:
-    - G4
-    - G5
-    stage: X2
-    capability: 父子会话隔离归因防掩盖
-    guard: 父会话清除一条待核记录不得掩盖子会话越界证据，贯穿 measure/poll/checkpoint/finalize
-    entry: measure_run / run_multi_case resolve-isolation / poll / checkpoint / finalize
-    upstream: 隔离多案运行记录含父待核与子越界事件
-    consequence: 父清除后子越界仍阻断污染段正式评价与续更
-    legal_variant: 无子越界干净段照常通过
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: X2-3
   ? test_run_measurement.py::S01MeasurementAndAttributionTests::test_child_variable_shell_listing_and_non_guessing_variable_names
   : group: G
     clauses:
@@ -1939,57 +1813,6 @@ nodes:
     parallel_risk: 无
     note: S01 保留
     scenario: S13-2
-  ? test_run_measurement.py::S01MeasurementAndAttributionTests::test_delegations_separate_layers_control_messages_truncation_and_current_recorded_report
-  : group: G
-    clauses:
-    - G3
-    - G4
-    stage: S13
-    capability: 派发、控制消息与真实收件分层计量
-    guard: 派发/控制消息/预期报告/实写报告/产品实收分层计数，截断留 unknown
-    entry: measure_run.measure_run
-    upstream: 隔离原生父子会话与产品接收记录
-    consequence: 纯进度询问进 non_dispatch_messages，无产品收件不记实收
-    legal_variant: 完整派发+实写+接收
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: S13-1
-  ? test_run_measurement.py::S01MeasurementAndAttributionTests::test_r5_directory_header_distinguishes_static_file_read_from_dynamic_listing_and_ambiguous_output
-  : group: G
-    clauses:
-    - G4
-    - G5
-    stage: S13
-    capability: 隔离输出区分静态读、动态列举与混合输出
-    guard: 目录头与实际输出区分真实越界读、动态目录列举与无法归属的 needs_review
-    entry: measure_run.scan_isolation_boundary
-    upstream: 隔离事件样本
-    consequence: 精确分类不漏报也不误将纯路径文字判越界
-    legal_variant: 纯打印路径 mentions_only
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: S13-2
-  ? test_run_measurement.py::S01MeasurementAndAttributionTests::test_s01_non_additive_overlaps_relative_image_ref_write_only_and_second_revision_dispatch
-  : group: G
-    clauses:
-    - G4
-    - I8
-    stage: S13
-    capability: 重叠区间不相加、相对图引用不误判与续审派发
-    guard: 并发区间不直接相加，写入内容中相对图片引用不误判越界，实质修订派发正确识别
-    entry: measure_run.measure_run / scan_isolation_boundary
-    upstream: 隔离重叠事件与相对图引用样本
-    consequence: 重叠耗时分别保留来源，相对图引用与只写不误报污染
-    legal_variant: 常规单派发与串行区间
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: S13-1
   test_run_measurement.py::S01MeasurementAndAttributionTests::test_startup_gap_aware_cross_day_and_legacy_naive_provenance:
     group: I
     clauses:
@@ -2024,57 +1847,6 @@ nodes:
     parallel_risk: 无
     note: S01 保留
     scenario: X1-2
-  ? test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_observer_brief_contains_s01_fixed_sentences_and_strips_menu_preanswers
-  : group: G
-    clauses:
-    - G4
-    - G5
-    stage: X1
-    capability: 观察者首屏关键句与去菜单预答
-    guard: observer-brief 含 S01 固定行动句且剥离技术选阶段、归档与覆盖预答
-    entry: run_multi_case.command_observer_brief
-    upstream: 隔离 suite 与两案配置
-    consequence: 150 行内含固定原句且无越权预答
-    legal_variant: 初段与更新段分段渲染
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: X1-2
-  ? test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_r2_r3_neutral_stall_wording_vs_progress_nl_classification_and_isolation
-  : group: G
-    clauses:
-    - G4
-    - G5
-    stage: S9
-    capability: 无问中性续行与非空提示分流
-    guard: 仅措辞变化不重置停轮计数，非空自然语言交主持不自动中性续行，隔离阻断优先
-    entry: run_multi_case._handle_bounded_stall / _question_classification
-    upstream: 隔离 suite 与多种提示/状态输入
-    consequence: 准确区分 structured/nl/no_question/unknown
-    legal_variant: 真实解阻重置计数
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: S9-2
-  ? test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_s01_dual_end_at_invariant_prefix_and_car_t6_t7_t8
-  : group: G
-    clauses:
-    - G4
-    - G5
-    stage: S9
-    capability: 双停点共同前缀不变与 T6/T7/T8 对照
-    guard: 仅换 end_at 不变业务待办与可行动作；T6 技术问转研发、T7 缺原件拒停、T8 受阻零催办与合法无问两催第三停
-    entry: end_target.observe / run_multi_case.derive_case_action / _handle_bounded_stall / command_reply
-    upstream: 隔离两停点与车案 T6/T7/T8 现场
-    consequence: 停点与业务解耦，受阻零催办，合法无问有界停报
-    legal_variant: 正常业务问题按立场作答
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S01 保留
-    scenario: S9-2
   ? test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_s01_stall_dedup_first_non_reset_and_coexisting_blocker
   : group: G
     clauses:
@@ -2092,24 +1864,6 @@ nodes:
     parallel_risk: 无
     note: S01 保留
     scenario: S9-2
-  ? test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r6_skill_and_author_route_s3_directly_and_archive_user_only
-  : group: A
-    clauses:
-    - A1
-    - C1
-    - F1
-    stage: S2
-    capability: S3 直接路由、B7 入口分流与用户主动归档边界
-    guard: SKILL 与 blueprint author 明确 S3 直接决定/冲突归蓝图、非 AR 轻重分流及仅用户主动 /story archive 归档
-    entry: extensions/devops/base/skills/story/SKILL.md 与 hooks/blueprint/author.md
-    upstream: 开发源真实指令文件
-    consequence: 不再将 S3 蓝图冲突导给通用 decide 或自动归档
-    legal_variant: 系统单主动归档与非 AR 直入
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: S02 保留
-    scenario: S2-1
   ? test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_collect_reader_sources_strict_matching_traceability_and_gaps
   : group: A
     clauses:
@@ -2128,21 +1882,3 @@ nodes:
     parallel_risk: 无
     note: S02 保留
     scenario: S1-2
-  test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_outcomes_owner_dup_flow_and_doc_refresh:
-    group: A
-    clauses:
-    - A4
-    - A8
-    - D2
-    stage: S2
-    capability: 四态归位、重名空流程定位与 doc-refresh 送达
-    guard: 外部操作错挂 mutation 指回 contracts，重名空流程不猜 flows[k]，doc-refresh 替代 meeting-notes 送达质询
-    entry: story-cli review --prepare（真实预检与任务生成）
-    upstream: 隔离模板真实蓝图候选
-    consequence: 错位操作与空流程在派审前被准确拦截，合法本地写放行
-    legal_variant: 合法本地 mutation 与纯读取
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: S02 保留
-    scenario: S2-1

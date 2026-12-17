@@ -207,7 +207,11 @@ class SyntheticHistory(unittest.TestCase):
         tight = yaml.safe_load(self.ledger.read_text(encoding="utf-8"))
         tight["categories"]["hooks_mjs"] = {"interim_ceiling": 2, "target": 1}
         tight["total"] = {"interim_ceiling": 6, "target": 5}
-        over = br.control(tight, r["identity"]["base"], br.snapshot(self.root, br.WORKTREE, {}),
+        wt_snap = br.snapshot(self.root, br.WORKTREE, {})
+        with self.assertRaisesRegex(br.ReportError, r"未批量准备有效行.*hooks/a\.mjs"):
+            wt_snap.rows("hooks/a.mjs")
+        br.prepare_js_rows([wt_snap])
+        over = br.control(tight, r["identity"]["base"], wt_snap,
                           r["endpoint"], r["peak"], r["package"], self.root, None)
         self.assertTrue(all(row["within"] for row in c["categories"].values()), "正常台账下各分类都在估计内")
         over_rows = {name: row for name, row in over["categories"].items() if row["within"] is False}
@@ -261,6 +265,33 @@ class SyntheticHistory(unittest.TestCase):
             bad_ledger.write_text(text.replace("test_a.py", "test_missing.py"), encoding="utf-8")
             with self.assertRaisesRegex(br.ActiveReviewError, r"active_review\.steps\.S07\.first.*test/tests/test_missing\.py"):
                 br.load_ledger(self.root, bad_ledger)
+
+        with self.subTest("Acorn 块注释剥离保留字符串与模板中的路径通配符，并对缺包与坏语法报错"):
+            sample_js = (
+                "#!/usr/bin/env node\n"
+                "// 整行注释应退\n"
+                "const pattern = 'docs/**';\n"
+                "/* 中文多行块注释第一行\n"
+                "   块注释第二行 */\n"
+                "const label = `前缀/*模板内非注释*/中文${pattern}`;\n"
+                "const closeToken = '*/'; /* 行尾块注释 */\n"
+                "export const keep = [pattern, label, closeToken];\n"
+            )
+            snap = br.Snapshot("sample", {"hooks/mixed.mjs": sample_js.encode("utf-8")})
+            br.prepare_js_rows([snap])
+            self.assertEqual([
+                "#!/usr/bin/env node",
+                "const pattern = 'docs/**';",
+                "const label = `前缀/*模板内非注释*/中文${pattern}`;",
+                "const closeToken = '*/'; ",
+                "export const keep = [pattern, label, closeToken];",
+            ], snap.rows("hooks/mixed.mjs"))
+            bad_snap = br.Snapshot("broken", {"hooks/bad.mjs": b"const x = (;\n"})
+            with self.assertRaisesRegex(br.ReportError, r"broken:extensions/hooks/bad\.mjs"):
+                br.prepare_js_rows([bad_snap])
+            missing_snap = br.Snapshot("missing-pkg", {"hooks/ok.mjs": b"export const a = 1;\n"})
+            with self.assertRaisesRegex(br.ReportError, r"missing_package"):
+                br.prepare_js_rows([missing_snap], harness_pkg=self.root / "nonexistent" / "package.json")
 
 
 class PackageConfirmationIdentity(unittest.TestCase):

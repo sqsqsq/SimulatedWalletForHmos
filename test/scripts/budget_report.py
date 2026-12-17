@@ -94,9 +94,51 @@ class Snapshot:
     def rows(self, rel: str) -> list[str]:
         if rel not in self._rows:
             data = self.files.get(rel)
-            self._rows[rel] = [] if data is None else meter.effective_rows(
-                Path(rel).suffix, data.decode("utf-8", "replace"))
+            if data is None:
+                self._rows[rel] = []
+            else:
+                suffix = Path(rel).suffix
+                if suffix in meter.JS_SUFFIXES:
+                    raise ReportError(f"快照 {self.label} 的 JS/MJS 文件未批量准备有效行：extensions/{rel}")
+                self._rows[rel] = meter.effective_rows(suffix, data.decode("utf-8", "replace"))
         return self._rows[rel]
+
+
+def prepare_js_rows(snapshots: Iterable[Snapshot], harness_pkg: Path | None = None) -> None:
+    """对一批快照中尚未准备的计量 JS/MJS 源码去重后一次交 Node/Acorn 剥块注释并缓存行表。"""
+    seen_snaps: set[int] = set()
+    unique_texts: list[str] = []
+    targets: dict[str, list[tuple[Snapshot, str]]] = {}
+    for snap in snapshots:
+        sid = id(snap)
+        if sid in seen_snaps:
+            continue
+        seen_snaps.add(sid)
+        for rel in snap.counted():
+            if Path(rel).suffix not in meter.JS_SUFFIXES or rel in snap._rows:
+                continue
+            raw = snap.files.get(rel)
+            if raw is None:
+                snap._rows[rel] = []
+                continue
+            text = raw.decode("utf-8", "replace").replace("\r\n", "\n")
+            if text not in targets:
+                unique_texts.append(text)
+                targets[text] = []
+            targets[text].append((snap, rel))
+    if not unique_texts:
+        return
+    try:
+        stripped = meter.strip_js_block_comments_batch(unique_texts, harness_pkg=harness_pkg)
+    except meter.JsCommentStripError as exc:
+        if exc.kind == "parse_error" and isinstance(exc.index, int) and 0 <= exc.index < len(unique_texts):
+            refs = ", ".join(f"{s.label}:extensions/{r}" for s, r in targets[unique_texts[exc.index]][:5])
+            raise ReportError(f"Acorn 解析 JS/MJS 失败（{refs}）：{exc}") from exc
+        raise ReportError(f"JS/MJS 语法计量不可用（{exc.kind}）：{exc}") from exc
+    for src, clean in zip(unique_texts, stripped):
+        rows = meter.effective_rows(".mjs", clean)
+        for snap, rel in targets[src]:
+            snap._rows[rel] = list(rows)
 
 
 def snapshot(repo: Path, ref: str, cache: dict) -> Snapshot:
@@ -366,9 +408,17 @@ def verification_delta(repo: Path, base_ref: str | None = None) -> dict:
     try:
         head = resolve(repo, "HEAD")
         base, to = verification_endpoints(repo, head, base_ref)
-        target = snapshot(repo, to, cache)
-        delta = compare(snapshot(repo, base, cache), target, depth=None)
         active = load_ledger(repo, repo / LEDGER).get("active_review")
+        base_snap = snapshot(repo, base, cache)
+        target = snapshot(repo, to, cache)
+        snaps = [base_snap, target]
+        if active:
+            active_base = resolve(repo, str(active["base"]))
+            in_scope = on_first_parent(repo, active_base, base) and on_first_parent(repo, base, head)
+            if active_base != base and (in_scope or on_first_parent(repo, active_base, head)):
+                snaps.append(snapshot(repo, active_base, cache))
+        prepare_js_rows(snaps)
+        delta = compare(base_snap, target, depth=None)
         review = active_step_review(repo, active, base, to, head, delta["files"], cache) if active else None
     except (OSError, tarfile.TarError) as exc:
         raise ReportError(f"读取验证计量端点失败：{exc}") from exc
@@ -498,10 +548,11 @@ def chain(repo: Path, base: str, to: str, cache: dict) -> list[str]:
     return refs
 
 
-def series(repo: Path, base: str, to: str, cache: dict, depth: int | None):
+def series(repo: Path, base: str, to: str, cache: dict, depth: int | None,
+           refs: list[str] | None = None):
     points, steps, prev = [], [], snapshot(repo, base, cache)
     points.append({"at": base, **sizes(prev, depth)})
-    for ref in chain(repo, base, to, cache):
+    for ref in (chain(repo, base, to, cache) if refs is None else refs):
         cur = snapshot(repo, ref, cache)
         d = compare(prev, cur, depth)
         subject = "" if ref == WORKTREE else git(repo, "show", "-s", "--format=%s", ref).strip()
@@ -591,7 +642,7 @@ def confirmation_applies(repo: Path, record: dict, bands: tuple, start: str,
 
 
 def package_report(repo: Path, ledger: dict, pid: str, to: str, base: Snapshot, cache: dict,
-                   depth: int | None) -> dict:
+                   depth: int | None, refs: list[str] | None = None) -> dict:
     entry = next((p for p in ledger.get("packages") or [] if p.get("id") == pid), None)
     if entry is None:
         raise ReportError(f"台账 packages 里没有 id={pid}")
@@ -600,11 +651,12 @@ def package_report(repo: Path, ledger: dict, pid: str, to: str, base: Snapshot, 
         raise ReportError(f"包 {pid} 的起点 {start[:8]} 不在当前对象的 first-parent 链上，包累计前置不成立：起点须取本线上的提交")
     scopes = entry.get("scopes") or None
     opening, current = snapshot(repo, start, cache), snapshot(repo, to, cache)
+    pkg_refs = chain(repo, start, to, cache) if refs is None else refs
     end = compare(opening, current, depth, scopes, origin_base=base)
-    steps, inv, _ = series(repo, start, to, cache, depth)
+    steps, inv, _ = series(repo, start, to, cache, depth, refs=pkg_refs)
     check_measurements(sizes(opening, depth), sizes(current, depth), end, inv, label=f"包 {pid} ")
     if scopes:   # 责任项按文件归属，逐段累加
-        inv["by_scope"] = compare_scopes_series(repo, start, to, cache, depth, scopes)
+        inv["by_scope"] = compare_scopes_series(repo, start, to, cache, depth, scopes, refs=pkg_refs)
     approved = entry.get("approved_g")
     actual_g = inv["total"]["G"]
     records = entry.get("confirmations") or []
@@ -646,9 +698,9 @@ def package_report(repo: Path, ledger: dict, pid: str, to: str, base: Snapshot, 
             "churn": churn(inv, end), "series": steps, "control": ctl}
 
 
-def compare_scopes_series(repo, start, to, cache, depth, scopes) -> dict:
+def compare_scopes_series(repo, start, to, cache, depth, scopes, refs: list[str] | None = None) -> dict:
     acc, prev = {}, snapshot(repo, start, cache)
-    for ref in chain(repo, start, to, cache):
+    for ref in (chain(repo, start, to, cache) if refs is None else refs):
         cur = snapshot(repo, ref, cache)
         for k, v in compare(prev, cur, depth, scopes)["by_scope"].items():
             add(acc.setdefault(k, zero()), v)
@@ -667,16 +719,49 @@ def build(repo: Path, ledger_path: Path, base_ref: str | None, to_ref: str, pid:
         raise ReportError("没有 --base，台账也没有 release.baseline_ref")
     cache: dict = {}
     base, to = resolve(repo, str(base_ref)), resolve(repo, to_ref)
-    a, b = snapshot(repo, base, cache), snapshot(repo, to, cache)
-    endpoint = compare(a, b, depth)
+    head = resolve(repo, "HEAD")
     linear = on_first_parent(repo, base, to)
-    steps, inv, peak = series(repo, base, to, cache, depth) if linear else (None, None, None)
+    a, b = snapshot(repo, base, cache), snapshot(repo, to, cache)
+    if to == WORKTREE:
+        snapshot(repo, head, cache)
+    main_refs: list[str] | None = None
+    if linear:
+        main_refs = chain(repo, base, to, cache)
+        for ref in main_refs:
+            snapshot(repo, ref, cache)
+    pkg_refs: list[str] | None = None
+    if pid:
+        entry = next((p for p in ledger.get("packages") or [] if p.get("id") == pid), None)
+        if entry is None:
+            raise ReportError(f"台账 packages 里没有 id={pid}")
+        pkg_start = resolve(repo, str(entry["start_ref"]))
+        if not on_first_parent(repo, pkg_start, to):
+            raise ReportError(f"包 {pid} 的起点 {pkg_start[:8]} 不在当前对象的 first-parent 链上，包累计前置不成立：起点须取本线上的提交")
+        snapshot(repo, pkg_start, cache)
+        pkg_refs = chain(repo, pkg_start, to, cache)
+        for ref in pkg_refs:
+            snapshot(repo, ref, cache)
+    active = ledger.get("active_review")
+    step_pair: tuple[str, str] | None = None
+    if active:
+        step_base, step_to = verification_endpoints(repo, head) if default_worktree_review else (base, to)
+        step_pair = (step_base, step_to)
+        snapshot(repo, step_base, cache)
+        snapshot(repo, step_to, cache)
+        active_base = resolve(repo, str(active["base"]))
+        step_tip = head if step_to == WORKTREE else step_to
+        in_scope = on_first_parent(repo, active_base, step_base) and on_first_parent(repo, step_base, step_tip)
+        if active_base != step_base and (in_scope or on_first_parent(repo, active_base, step_tip)):
+            snapshot(repo, active_base, cache)
+    prepare_js_rows(cache.values())
+
+    endpoint = compare(a, b, depth)
+    steps, inv, peak = series(repo, base, to, cache, depth, refs=main_refs) if linear else (None, None, None)
     applicability = {"first_parent": linear, "reason": None, "not_executed": []}
     if not linear:
         applicability["reason"] = (f"基线 {base[:8]} 不在当前对象的 first-parent 链上：逐提交序列会混入另一条父链的历史，"
                                    "只采用 endpoint")
         applicability["not_executed"] = ["series/invested/churn/peak", "invested 守恒检查", "control 各类型 peak"]
-    head = resolve(repo, "HEAD")
     dirty = []
     if to == WORKTREE:
         h = snapshot(repo, head, cache)
@@ -696,11 +781,11 @@ def build(repo: Path, ledger_path: Path, base_ref: str | None, to_ref: str, pid:
         identity["duplicate_counted"] = dups
     totals = {"base": sizes(a, depth), "to": sizes(b, depth)}
     totals["net"] = totals["to"]["total"] - totals["base"]["total"]
-    pkg = package_report(repo, ledger, pid, to, a, cache, depth) if pid else None
+    pkg = package_report(repo, ledger, pid, to, a, cache, depth, refs=pkg_refs) if pid else None
     report = {"identity": identity, "totals": totals, "endpoint": endpoint, "applicability": applicability,
               "series": steps, "invested": inv, "churn": churn(inv, endpoint) if inv else None, "peak": peak}
-    if active := ledger.get("active_review"):
-        step_base, step_to = verification_endpoints(repo, head) if default_worktree_review else (base, to)
+    if active and step_pair is not None:
+        step_base, step_to = step_pair
         step_files = (endpoint["files"] if (step_base, step_to) == (base, to)
                       else compare(snapshot(repo, step_base, cache), snapshot(repo, step_to, cache), depth)["files"])
         report["review"] = active_step_review(repo, active, step_base, step_to,

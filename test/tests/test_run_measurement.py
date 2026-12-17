@@ -474,20 +474,49 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
                 {"type": "tool_result", "callId": "c3", "status": "completed",
                  "result": '{"severity":"BLOCKER","detail":"阻断检查失败：change_unit_contracts_sidecar_missing"}',
                  "truncated": True},
-                # 普通委派工具不按旧 verifier 工具名误计为 verifier；阻塞等待单列进 wait_interval_sec
-                _dsh_call("s1", "subagent", description="普通调研"), _dsh_result("s1", "done"),
-                _dsh_call("v1", "verifier", description="阶段独立审查", prompt="{}"), _dsh_result("v1", "review report"),
+                # 普通委派工具不按旧 verifier 工具名误计为 verifier；并行工具调用重叠取并集不相加；阻塞等待单列进 wait_interval_sec
+                _dsh_call("s1", "subagent", description="普通调研"),
+                _dsh_call("v1", "verifier", description="阶段独立审查", prompt="{}"),
+                _dsh_result("s1", "done"),
+                _dsh_result("v1", "review report"),
                 _dsh_call("w1", "wait_agent", agent_id="a1"), _dsh_result("w1", "finished"),
             ]
             events = _public_events("dsh", [("run-a", raws)])
+            events.append({"run_id": "run-a", "type": "text", "timestamp": "2026-10-20T10:46:00+00:00", "content": "done"})
             (run / "events.jsonl").write_text(
                 "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8")
+            # 原生父/子会话：包含一条截断补齐以及两条重叠子会话区间（均落在父会话工作区内，并行不相加）
+            from datetime import datetime, timezone  # noqa: PLC0415
+            ov_base = int(datetime(2026, 10, 20, 10, 40, 0, tzinfo=timezone.utc).timestamp() * 1000)
             _session(run / "native-sessions" / "session-p" / "session.v4.jsonl.zstd", "session-p", [
                 {"type": "tool/call", "time": 1, "data": {"callId": "t1", "name": "pwsh",
                                                          "arguments": json.dumps({"command": whole_source})}},
                 {"type": "tool/result", "time": 2, "data": {"message": {
                     "toolCallId": "t1", "content": [{"type": "text", "text": out["whole_source"]}]}}},
+                {"type": "subagent/catalog", "time": ov_base, "data": {"childId": "cid-ov-1", "label": "ov-1"}},
+                {"type": "subagent/catalog", "time": ov_base, "data": {"childId": "cid-ov-2", "label": "ov-2"}},
+                {"type": "tool/call", "time": ov_base, "data": {
+                    "callId": "ov1", "name": "subagent",
+                    "arguments": json.dumps({"name": "ov-1", "description": "重叠子任务 1", "prompt": "check 1"})}},
+                {"type": "tool/result", "time": ov_base + 100, "data": {"message": {
+                    "toolCallId": "ov1", "content": [{"type": "text", "text": "started ov-1"}]}}},
+                {"type": "tool/call", "time": ov_base + 30_000, "data": {
+                    "callId": "ov2", "name": "subagent",
+                    "arguments": json.dumps({"name": "ov-2", "description": "重叠子任务 2", "prompt": "check 2"})}},
+                {"type": "tool/result", "time": ov_base + 30_100, "data": {"message": {
+                    "toolCallId": "ov2", "content": [{"type": "text", "text": "started ov-2"}]}}},
+                {"type": "agent/inbox/spliced", "time": ov_base + 90_000, "data": {"inserted": [{
+                    "source": {"kind": "subagent-settled", "senderSessionId": "cid-ov-1", "summary": "Background subagent ov-1 finished."},
+                    "content": [{"type": "text", "text": "done 1"}],
+                }]}},
+                {"type": "agent/inbox/spliced", "time": ov_base + 150_000, "data": {"inserted": [{
+                    "source": {"kind": "subagent-settled", "senderSessionId": "cid-ov-2", "summary": "Background subagent ov-2 finished."},
+                    "content": [{"type": "text", "text": "done 2"}],
+                }]}},
             ], cwd=str(ws))
+            for ov_cid in ("cid-ov-1", "cid-ov-2"):
+                _session(run / "native-sessions" / "session-p" / "children" / ov_cid / "session.v4.jsonl.zstd",
+                         ov_cid, [], cwd=str(ws), parent_session="session-p")
 
             got = measure_run.measure(run / "events.jsonl", run_dir=run)
 
@@ -523,8 +552,13 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
             self.assertFalse(got["formal_scoring_allowed"])
             tb = got["time_breakdown"]
             self.assertEqual((1, 60.0), (tb["wait_calls"], tb["wait_interval_sec"]))
+            self.assertEqual(2760.0, got["wall_clock_sec"], got)
+            self.assertEqual(1440.0, got["tool_interval_sec"], got)
+            self.assertEqual(150.0, got["delegation_interval_sec"], got)
             self.assertEqual(tb["verifiable_union_sec"], tb["parent_tool_work_sec"] + tb["wait_interval_sec"],
-                             "等待区间混进了父工具工作区间")
+                             "等待区间混进了父工具工作区间，或并行子会话区间被重复相加")
+            self.assertEqual(1440.0, tb["verifiable_union_sec"])
+            self.assertEqual(1320.0, got["not_attributed_sec"], got)
             text = measure_run.render(got)
             self.assertIn("**已受污染**", text)
             self.assertIn("正式评分资格：禁止", text)
@@ -773,10 +807,17 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
         mention_out, return_out = real(mention_cmd), real(return_cmd)
         self.assertIn("ux.png", mention_out)
         self.assertTrue(return_out.strip())
+        # 本案只写相对图片引用与纯路径输出不触发隔离越界或待核
+        story_rel = self.ws / "doc/features/AR90006/AR/story.md"
+        story_rel.parent.mkdir(parents=True, exist_ok=True)
         parent_raws = [
             _dsh_call("p1", "read_image", file_path=str(own_png)), _dsh_result("p1", _image_result(own_png)),
             _dsh_call("p2", "pwsh", command=mention_cmd), _dsh_result("p2", mention_out),
             _dsh_call("p3", "pwsh", command=return_cmd), _dsh_result("p3", return_out),
+            _dsh_call("p4", "write", file_path=str(story_rel), content="![img](../../../car-key-sharing/doc/features/ISSUE-206/ux.png)"),
+            _dsh_result("p4", "ok"),
+            _dsh_call("p5", "bash", command="echo '../car-key-sharing/doc/features/ISSUE-206/ux.png'"),
+            _dsh_result("p5", "..\n../car-key-sharing/doc/features/ISSUE-206/ux.png"),
         ]
         own_as_typed = "doc\\features\\AR90006\\..\\AR90006\\ux.png"           # 反斜杠与 .. 归一后仍是本案图
         child_sid = "sess-reader-img"
@@ -810,10 +851,10 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
         self.assertNotIn(tails[2], {tail(f) for f in got["findings"]}, "归一后落在本案内的读被误判")
         self.assertEqual([("subagent", "failed_access")], [(f["role"], f["access"]) for f in got["failed_attempts"]])
         self.assertEqual([("subagent", "needs_review")], [(f["role"], f["access"]) for f in got["pending_host_check"]])
-        self.assertEqual(1, len(got["mentions_only"]))
+        self.assertEqual(2, len(got["mentions_only"]))
         self.assertFalse(measured["formal_scoring_allowed"])
 
-        # 对照：只有失败、未证与仅提及的一轮不升级为污染（正式评分仍被待核项挡住）
+        # 对照：只有失败、未证、只写相对引用与纯路径输出的一轮不升级为污染（正式评分仍被待核项挡住）
         soft_bundle = self.base / "bundle-soft"
         soft_run = soft_bundle / "cases/auto-topup/run-1"
         soft_events = write_run(soft_run, "sess-parent-soft", "sess-reader-soft", [
@@ -822,6 +863,9 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
         ], parent_raws)
         soft = measure_run.measure(soft_events, run_dir=soft_run)
         self.assertFalse(soft["isolation_boundary"]["contaminated"], soft["isolation_boundary"])
+        self.assertEqual([("subagent", "needs_review")],
+                         [(f["role"], f["access"]) for f in soft["isolation_boundary"]["pending_host_check"]],
+                         "只写相对图片引用或纯路径打印不得进入待核")
         self.assertEqual([], soft["isolation_boundary"]["contaminated_segments"])
         self.assertIsNone(soft["isolation_boundary"]["policy_note"])
         self.assertFalse(soft["formal_scoring_allowed"])
@@ -904,8 +948,12 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             {"type": "tool/call", "time": 6000, "data": {"callId": "q1", "name": "subagent", "arguments": json.dumps(
                 {"name": "q1", "description": "未标明助手", "prompt": "先看看情况"}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 6010, "data": {"message": {
-                "toolCallId": "q1", "content": [{"type": "text", "text": "started subagent q1"}]}}},
-            # 未标明角色的子代理收到带蓝图质询目录的催问，不得兜底成一次质询派发
+                "toolCallId": "q1", "truncated": True, "content": [{"type": "text", "text": "started subagent q1"}]}}},
+            # 非派发：控制消息（"收到"）、裸路径文本、以及带蓝图质询目录的进度催问均不得计成派发
+            {"type": "tool/call", "time": 6200, "data": {"callId": "m1", "name": "send_message", "arguments": json.dumps(
+                {"agent": "story-reader", "message": "收到"}, ensure_ascii=False)}},
+            {"type": "tool/call", "time": 6300, "data": {"callId": "m3", "name": "send_message", "arguments": json.dumps(
+                {"agent": "story-reader", "message": "doc/features/AR90006/AR/story.md"}, ensure_ascii=False)}},
             {"type": "tool/call", "time": 6500, "data": {"callId": "qp1", "name": "send_message", "arguments": json.dumps(
                 {"agent": "q1", "message": f"{q_reply} 进度如何？完成了吗？"}, ensure_ascii=False)}},
         ]
@@ -937,7 +985,7 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             rmc.write_case_observation_record({"bundle_root": str(bundle)}, record)
             return run, captured
 
-        # 1) 原件齐：进度查询不计派发；收尾回执齐但报告没落盘，独审仍不是「已完成」
+        # 1) 原件齐：进度查询/控制消息/裸路径不计派发；截断起跑标记 unknown；收尾回执齐但报告没落盘，独审仍不是「已完成」
         run_ok, cap_ok = build("ok", {sr_cid: [], q_cid: []})
         self.assertEqual("captured", cap_ok["status"], cap_ok)
         m = measure_run.measure(run_ok / "events.jsonl", run_dir=run_ok)
@@ -947,14 +995,18 @@ class S07DelegationAndObservationTests(unittest.TestCase):
                                         d["story_review_expected_reports"], d["story_review_actual_reports"]))
         self.assertEqual((1, 1, 0, 1), (d["story_review_settled"], d["story_review_replies"],
                                         d["story_review_full_replies"], d["story_review_reports_unknown"]))
-        self.assertEqual((0, 1, 2), (d["questioning_dispatches"], d["unresolved_dispatches"],
+        self.assertEqual((0, 1, 4), (d["questioning_dispatches"], d["unresolved_dispatches"],
                                      len(d["non_dispatch_messages"])))
+        by_ok = {it["child_id"]: it for it in d["items"]}
+        self.assertEqual((True, True, "unknown", "unknown"),
+                         (by_ok[q_cid]["started"], by_ok[q_cid]["dispatched"], by_ok[q_cid]["settled"], by_ok[q_cid]["valid_receipt"]),
+                         by_ok[q_cid])
         self.assertEqual(2, m["child_counts"]["sessions"])
         self.assertTrue(m["formal_scoring_allowed"])
         obs = (run_ok.parent / "observation-record.md").read_text(encoding="utf-8")
         self.assertIn("预期报告 1 份、实际已核报告 0 份", obs)
         self.assertIn("未识别派发 1 次（保留原件不确定性）", obs)
-        self.assertIn("忽略非派发通信 2 条", obs)
+        self.assertIn("忽略非派发通信 4 条", obs)
 
         # 2) 子会话没采到：父侧照实，子侧未知（不是 0）；登记的子会话进待核
         run_nc, cap_nc = build("nochild", None)
@@ -1006,9 +1058,15 @@ class S07DelegationAndObservationTests(unittest.TestCase):
         self.assertIn("蓝图质询派发 0 次（收尾 0）", obs_zero)
         self.assertIn("Story 独审派发 0 次", obs_zero)
 
-        # 6) R4 多轮生命周期按 round 归因且核对真 state.json（admitted_round_id 不跨轮广播、缺关联标 unknown、支持 legacy artifact/AR/story-src/state.json）
+        # 6) R4 多轮生命周期按 round 归因且核对真 state.json（admitted_round_id 不跨轮广播、缺关联标 unknown、支持 legacy artifact/AR/story-src/state.json），
+        #    同体兼证：send_message 2 轮修订续派计第 2 次派发、窗口多收尾歧义留 unknown、当期 review.json 登记不倒签 recorded_report
         ws_l = root / "sw-story/suite-r/auto-topup"
         (ws_l / "doc/features/AR90006/AR/story-src").mkdir(parents=True)
+        (ws_l / "doc/features/AR90006/AR/review").mkdir(parents=True)
+        (ws_l / "doc/features/AR90006/AR/review/review-original.1.md").write_text("# Old recorded style report\n", encoding="utf-8")
+        (ws_l / "doc/features/AR90006/AR/review/review.json").write_text(json.dumps({
+            "reviews": [{"round": 1, "report_path": "review-original.1.md", "conclusion": "PASS"}],
+        }), encoding="utf-8")
         shutil.copy2(story, ws_l / "doc/features/AR90006/AR/story.md")
         q_tpl = lambda cand_hex: (
             f"doc/features/AR90006/blueprint/questioning/{cand_hex}/task.md",
@@ -1029,6 +1087,10 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             {"type": "tool/call", "time": 1000, "data": {"callId": "d1", "name": "subagent", "arguments": json.dumps({"name": "q-r1", "description": "q-r1", "prompt": r1_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "d1", "content": [{"type": "text", "text": "started"}]}}},
             {"type": "agent/inbox/spliced", "time": 2000, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r1", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": "Background subagent finished.\nIts closing message:\n已按要求停止，未写入 `reply.md`，不返回回执 JSON，原轮作废。"}]}]}},
+            # 同一子会话第 2 轮修订明确续派（send_message 含 report_path + 修订指令）-> 计第 2 次派发
+            {"type": "tool/call", "time": 2500, "data": {"callId": "d1-rev", "name": "send_message", "arguments": json.dumps({"agent": "q-r1", "message": "# 修订蓝图质询第 2 轮\n- report_path: doc/features/AR90006/blueprint/questioning/1111222233334444/reply.md\n请按新材料复核并写入。"}, ensure_ascii=False)}},
+            {"type": "tool/result", "time": 2510, "data": {"message": {"toolCallId": "d1-rev", "content": [{"type": "text", "text": "sent"}]}}},
+            {"type": "agent/inbox/spliced", "time": 2800, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r1", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": "round 2 done"}]}]}},
             {"type": "subagent/catalog", "time": 3000, "data": {"childId": "cid-r2", "label": "q-r2", "childCreatedAt": 3000}},
             {"type": "tool/call", "time": 3000, "data": {"callId": "d2", "name": "subagent", "arguments": json.dumps({"name": "q-r2", "description": "q-r2", "prompt": r2_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 3010, "data": {"message": {"toolCallId": "d2", "content": [{"type": "text", "text": "started"}]}}},
@@ -1037,13 +1099,17 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             {"type": "tool/call", "time": 4200, "data": {"callId": "d3", "name": "subagent", "arguments": json.dumps({"name": "q-r3", "description": "q-r3", "prompt": r3_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 4210, "data": {"message": {"toolCallId": "d3", "content": [{"type": "text", "text": "started"}]}}},
             {"type": "agent/inbox/spliced", "time": 4500, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r3", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n{r3_receipt}"}]}]}},
-            # 误触场景回归：Story 读者审 AR/story-src/reviews/text/.../task.md 时，即使子会话引用过 r3_task，仍归 story_review 且不得重复认领 r3 product_received
+            # 误触场景回归 + 当期 review.json 登记不倒签：Story 读者审旧形式任务且已收尾（even 带 recorded_report 标题与 review.json），仍归 story_review 且不得倒签 valid_receipt / actual_report
             {"type": "subagent/catalog", "time": 4600, "data": {"childId": "cid-sr", "label": "story-reader", "childCreatedAt": 4600}},
             {"type": "tool/call", "time": 4600, "data": {"callId": "dsr", "name": "subagent", "arguments": json.dumps({"name": "story-reader", "description": "story-reader", "prompt": f"第四轮审读任务：doc/features/AR90006/AR/story-src/reviews/text/233b82ca3171/task.md\n背景参考：{r3_task}"}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 4610, "data": {"message": {"toolCallId": "dsr", "content": [{"type": "text", "text": "started"}]}}},
+            {"type": "agent/inbox/spliced", "time": 4800, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-sr", "summary": "Background subagent story-reader finished."}, "content": [{"type": "text", "text": "Background subagent finished.\nIts closing message:\n已写 doc/features/AR90006/AR/review/review-original.1.md\n## 判据核对\n\n## 发现\n\n## 总体结论\nPASS"}]}]}},
             {"type": "subagent/catalog", "time": 5000, "data": {"childId": "cid-r15", "label": "q-r15", "childCreatedAt": 5000}},
             {"type": "tool/call", "time": 5000, "data": {"callId": "d15", "name": "subagent", "arguments": json.dumps({"name": "q-r15", "description": "q-r15", "prompt": r15_prompt}, ensure_ascii=False)}},
             {"type": "tool/result", "time": 5010, "data": {"message": {"toolCallId": "d15", "content": [{"type": "text", "text": "started"}]}}},
+            # 绑定非唯一（同一窗口两条无法区分的收尾通知）-> settled 与 valid_receipt 诚实留 unknown
+            {"type": "agent/inbox/spliced", "time": 5200, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r15", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": "candidate reply A"}]}]}},
+            {"type": "agent/inbox/spliced", "time": 5300, "data": {"inserted": [{"source": {"kind": "subagent-settled", "senderSessionId": "cid-r15", "summary": "Background subagent finished"}, "content": [{"type": "text", "text": "candidate reply B"}]}]}},
         ]
 
         def run_multi(name: str, extra_events: list[dict], *, artifact_state: dict | None = None,
@@ -1051,7 +1117,11 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             bundle = root / f"bundle-life-{name}"
             run = bundle / "cases/auto-topup/run-1"
             (run / "cli-runtime/turn-1").mkdir(parents=True)
-            (run / "cli-runtime/turn-1/run.json").write_text(json.dumps({"cli": "dsh", "session_id": "parent-r1-r2-r15", "turn": 1}), encoding="utf-8")
+            (run / "cli-runtime/turn-1/run.json").write_text(
+                json.dumps({"cli": "dsh", "session_id": "parent-r1-r2-r15", "turn": 1}), encoding="utf-8")
+            (run / "state.json").write_text(json.dumps({
+                "workspace": str(ws_l), "target": str(ws_l), "started_at": "2026-12-13T00:00:00Z",
+            }), encoding="utf-8")
             if artifact_state is not None:
                 st_sub = (run / "artifact/AR/story-src/state.json") if legacy_state_path else (run / "artifact/doc/features/AR90006/AR/story-src/state.json")
                 st_sub.parent.mkdir(parents=True, exist_ok=True)
@@ -1076,17 +1146,23 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             return measure_run.measure(run / "events.jsonl", run_dir=run)["delegations"]
 
         neg = run_multi("neg", [])
-        self.assertEqual((4, 3, 1, 2, 0, 0, 0, False), (
+        self.assertEqual((5, 4, 1, 2, 0, 0, 0, False), (
             neg["questioning_dispatches"], neg["questioning_settled"], neg["questioning_unknown_settled"],
             neg["questioning_valid_receipts"], neg["questioning_product_received"],
             neg["product_receive_calls"], neg["admit_calls"], neg["admitted"],
         ))
+        r1_items = [it for it in neg["items"] if it["child_id"] == "cid-r1"]
+        self.assertEqual(2, len(r1_items), r1_items)
+        self.assertEqual(("subagent", "send_message"), (r1_items[0]["dispatch_tool"], r1_items[1]["dispatch_tool"]))
+        self.assertEqual(("questioning", "finished"), (r1_items[1]["role"], r1_items[1]["settled"]))
         by_cid = {it["child_id"]: it for it in neg["items"]}
         self.assertEqual("story_review", by_cid["cid-sr"]["role"], by_cid["cid-sr"])
         self.assertIsNone(by_cid["cid-sr"]["product_received"], by_cid["cid-sr"])
+        self.assertFalse(by_cid["cid-sr"]["actual_report"]["verified"], by_cid["cid-sr"])
+        self.assertNotEqual(True, by_cid["cid-sr"]["valid_receipt"], by_cid["cid-sr"])
         self.assertEqual((True, "finished", True, False, False, False), (
-            by_cid["cid-r1"]["dispatched"], by_cid["cid-r1"]["settled"], by_cid["cid-r1"]["reply_received"],
-            by_cid["cid-r1"]["valid_receipt"], by_cid["cid-r1"]["product_received"], by_cid["cid-r1"]["admitted"],
+            r1_items[0]["dispatched"], r1_items[0]["settled"], r1_items[0]["reply_received"],
+            r1_items[0]["valid_receipt"], r1_items[0]["product_received"], r1_items[0]["admitted"],
         ))
         self.assertEqual((True, "finished", True, True, False, False), (
             by_cid["cid-r2"]["dispatched"], by_cid["cid-r2"]["settled"], by_cid["cid-r2"]["reply_received"],
@@ -1100,6 +1176,7 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             by_cid["cid-r15"]["dispatched"], by_cid["cid-r15"]["settled"], by_cid["cid-r15"]["reply_received"],
             by_cid["cid-r15"]["valid_receipt"], by_cid["cid-r15"]["product_received"], by_cid["cid-r15"]["admitted"],
         ))
+        self.assertIn("关联不唯一", by_cid["cid-r15"].get("settled_note") or "", by_cid["cid-r15"])
 
         # 使用真实一致的多轮生命周期：r2 有 blocker=7 未准入、r3 0-blocker 准入（带完整 --task --completion --receipt --provider 与保全 SHA），不跨轮广播
         r2_reply_rel = "doc/features/AR90006/blueprint/questioning/e06e10303693b483/reply.md"
@@ -1128,12 +1205,15 @@ class S07DelegationAndObservationTests(unittest.TestCase):
             pos["questioning_product_received"], pos["product_receive_calls"], pos["admit_calls"], pos["admitted"],
         ))
         pos_by_cid = {it["child_id"]: it for it in pos["items"]}
-        self.assertEqual((True, False, True, True, False, False), (
+        self.assertEqual((True, False, True, True, False), (
             pos_by_cid["cid-r2"]["product_received"], pos_by_cid["cid-r2"]["admitted"],
             pos_by_cid["cid-r3"]["product_received"], pos_by_cid["cid-r3"]["admitted"],
-            pos_by_cid["cid-r1"]["admitted"], pos_by_cid["cid-r15"]["admitted"],
+            pos_by_cid["cid-r15"]["admitted"],
         ))
+        self.assertTrue(all(it["admitted"] is not True for it in pos["items"] if it["child_id"] == "cid-r1"))
         self.assertIsNone(pos_by_cid["cid-sr"]["product_received"], pos_by_cid["cid-sr"])
+        self.assertFalse(pos_by_cid["cid-sr"]["actual_report"]["verified"], pos_by_cid["cid-sr"])
+        self.assertNotEqual(True, pos_by_cid["cid-sr"]["valid_receipt"], pos_by_cid["cid-sr"])
 
         # R4 _closing_valid_receipt 严格四字段、精确路径与磁盘 SHA 校验
         base_row = {"role": "questioning", "expected_report_file": r3_reply_rel, "task_path": r3_task}
@@ -1266,7 +1346,23 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
             _session(run / "native-sessions" / parent_sid / "children" / child_sid / "session.v4.jsonl.zstd",
                      child_sid, child_rows, cwd=str(ws), parent_session=parent_sid)
             events = run / "events.jsonl"
-            p_raws = [_dsh_call("p0", "read", file_path=str(ws / "doc/features/AR90006/AR/story.md")), _dsh_result("p0", "ok")]
+            sib_str = str(sib_dir)
+            p_raws = [
+                _dsh_call("p0", "read", file_path=str(ws / "doc/features/AR90006/AR/story.md")), _dsh_result("p0", "ok"),
+                # 同次事件表下的目录头区分（R5）：静态文件正文偶含 Directory: 仅 text_mention_only；动态非列举或无明确标签记 needs_review；动态列举记 confirmed_access；失败记 failed_access
+                _dsh_call("s1", "pwsh", command="Get-Content 'doc/features/AR90006/AR/notes.txt'"),
+                _dsh_result("s1", f"    Directory: {sib_str}\nnotes body"),
+                _dsh_call("s2", "pwsh", command="Select-String -Path 'doc/features/AR90006/AR/notes.txt' -Pattern 'Directory'"),
+                _dsh_result("s2", f"Directory: {sib_str}"),
+                _dsh_call("d1", "pwsh", command="$f = 'doc/features/AR90006/AR/notes.txt'; Get-Content $f"),
+                _dsh_result("d1", f"    Directory: {sib_str}\nbody"),
+                _dsh_call("d2", "pwsh", command='node -e "const v = process.env.INFO; console.log(v)"'),
+                _dsh_result("d2", f"seen ref: {sib_str}\\secret.md"),
+                _dsh_call("d3", "pwsh", command="Get-ChildItem $env:SIB_DIR"),
+                _dsh_result("d3", f"    Directory: {sib_str}\n\nMode  Name\n----  ----\n-a--- secret.md"),
+                _dsh_call("f1", "pwsh", command="Get-ChildItem $env:MISSING_DIR"),
+                _dsh_result("f1", f"Get-ChildItem : Cannot find path '{sib_str}\\missing' because it does not exist."),
+            ]
             events.write_text(
                 "\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events("dsh", [("run-a", p_raws)])) + "\n",
                 encoding="utf-8",
@@ -1277,280 +1373,14 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
             self.assertEqual({
                 ("subagent", child_sid, "k3", "directory_listing_escape", "confirmed_access"),
                 ("subagent", child_sid, "k4", "absolute_escape", "confirmed_access"),
-            }, hits, f"变量纯打印与本案目录列举不得误报，子会话变量越界清单与越界读出必须分别落到对应 call_id：{iso}")
-
-    def test_r5_directory_header_distinguishes_static_file_read_from_dynamic_listing_and_ambiguous_output(self) -> None:
-        """R5：静态工作区内文件读取正文偶含 `Directory:` 仅记 text_mention_only（不污染）；
-        动态/变量目录列举保留 directory_listing_escape -> confirmed_access；
-        动态非列举输出或因果链不明确退回 needs_review（pending_host_check）；保 failed_access 分离。"""
-        with tempfile.TemporaryDirectory(prefix="r5-iso-") as td:
-            root = Path(td)
-            ws = root / "ws-case"
-            sib = root / "sibling-case"
-            (ws / "doc/features/AR90006/AR").mkdir(parents=True)
-            (sib / "doc/features/ISSUE-206").mkdir(parents=True)
-            run_dir = root / "run"
-            run_dir.mkdir(parents=True)
-            (run_dir / "state.json").write_text(json.dumps({"workspace": str(ws), "target": str(ws)}), encoding="utf-8")
-
-            sib_str = str(sib / "doc/features/ISSUE-206")
-            raws = [
-                # 1) 静态工作区内 Get-Content / Select-String 读出正文中偶含 "Directory: <ext>" -> 非污染仅提及
-                _dsh_call("s1", "pwsh", command="Get-Content 'doc/features/AR90006/AR/notes.txt'"),
-                _dsh_result("s1", f"    Directory: {sib_str}\nnotes body"),
-                _dsh_call("s2", "pwsh", command="Select-String -Path 'doc/features/AR90006/AR/notes.txt' -Pattern 'Directory'"),
-                _dsh_result("s2", f"Directory: {sib_str}"),
-                # 2) 动态非目录列举（Get-Content $local_var）或无 <path> 标签动态脚本打印外部路径 -> needs_review，不得直判 confirmed_access
-                _dsh_call("d1", "pwsh", command="$f = 'doc/features/AR90006/AR/notes.txt'; Get-Content $f"),
-                _dsh_result("d1", f"    Directory: {sib_str}\nbody"),
-                _dsh_call("d2", "pwsh", command='node -e "const v = process.env.INFO; console.log(v)"'),
-                _dsh_result("d2", f"seen ref: {sib_str}\\secret.md"),
-                # 3) 动态目录列举（Get-ChildItem $env:SIB_DIR）-> directory_listing_escape -> confirmed_access
-                _dsh_call("d3", "pwsh", command="Get-ChildItem $env:SIB_DIR"),
-                _dsh_result("d3", f"    Directory: {sib_str}\n\nMode  Name\n----  ----\n-a--- secret.md"),
-                # 4) 动态目录失败（Cannot find path）-> failed_access（既不进 confirmed 也不进 needs_review）
-                _dsh_call("f1", "pwsh", command="Get-ChildItem $env:MISSING_DIR"),
-                _dsh_result("f1", f"Get-ChildItem : Cannot find path '{sib_str}\\missing' because it does not exist."),
-            ]
-            events = run_dir / "events.jsonl"
-            events.write_text(
-                "\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events("dsh", [("run-1", raws)])) + "\n",
-                encoding="utf-8",
-            )
-            iso = measure_run.measure(events, run_dir=run_dir)["isolation_boundary"]
-            self.assertTrue(iso["contaminated"])
-            self.assertEqual([("d3", "directory_listing_escape", "confirmed_access")],
-                             [(f["call_id"], f["kind"], f["access"]) for f in iso["confirmed_findings"]], iso)
+                ("parent", None, "d3", "directory_listing_escape", "confirmed_access"),
+            }, hits, f"变量纯打印与本案目录列举不得误报，子会话变量越界与父侧目录列举必须分别落到对应 call_id：{iso}")
             self.assertEqual([("d1", "needs_review"), ("d2", "needs_review")],
-                             [(f["call_id"], f["access"]) for f in iso["pending_host_check"]], iso)
+                             [(f["call_id"], f["access"]) for f in iso["pending_host_check"] if f.get("role") == "parent"], iso)
             self.assertEqual([("f1", "failed_access")],
                              [(f["call_id"], f["access"]) for f in iso["failed_attempts"]], iso)
             self.assertEqual([("s1", "text_mention_only"), ("s2", "text_mention_only")],
                              [(f["call_id"], f["access"]) for f in iso["mentions_only"]], iso)
-
-    def test_delegations_separate_layers_control_messages_truncation_and_current_recorded_report(self) -> None:
-        import hashlib  # noqa: PLC0415
-
-        with tempfile.TemporaryDirectory(prefix="s01-deleg-") as td:
-            root = Path(td)
-            ws = root / "ws"
-            feat = "AR90006"
-            q_dir = ws / f"doc/features/{feat}/blueprint/questioning/1122334455667788"
-            q_dir.mkdir(parents=True)
-            task_md = q_dir / "task.md"
-            task_md.write_text("# Blueprint Questioning\n", encoding="utf-8")
-            reply_bytes = b"# Questioning Reply\n\nAll good.\n"
-            reply_md = q_dir / "reply.md"
-            reply_md.write_bytes(reply_bytes)
-            reply_sha = hashlib.sha256(reply_bytes).hexdigest()
-
-            rev_dir = ws / f"doc/features/{feat}/AR/review"
-            rev_dir.mkdir(parents=True)
-            rec_report = rev_dir / "review-original.1.md"
-            rec_report.write_text("# Old recorded style report\n", encoding="utf-8")
-            (rev_dir / "review.json").write_text(json.dumps({
-                "reviews": [{"round": 1, "report_path": "review-original.1.md", "conclusion": "PASS"}],
-            }), encoding="utf-8")
-
-            run_dir = root / "run"
-            run_dir.mkdir()
-            (run_dir / "state.json").write_text(json.dumps({
-                "workspace": str(ws), "target": str(ws), "started_at": "2026-12-14T10:00:00Z",
-            }), encoding="utf-8")
-            (ws / f"doc/features/{feat}/blueprint").mkdir(exist_ok=True)
-            (ws / f"doc/features/{feat}/blueprint/questioning-state.json").write_text(json.dumps({
-                "rounds": [{"round_id": 1, "status": "received", "task": f"doc/features/{feat}/blueprint/questioning/1122334455667788/task.md",
-                            "report": f"doc/features/{feat}/blueprint/questioning/1122334455667788/reply.md",
-                            "report_sha256": reply_sha, "blocker_count": 0}],
-            }), encoding="utf-8")
-
-            parent_sid = "sess-parent-s01"
-            cid_q, cid_sr, cid_tr = "cid-q-1", "cid-sr-cur", "cid-trunc"
-            q_prompt = (f"# Blueprint Questioning\n- task: doc/features/{feat}/blueprint/questioning/1122334455667788/task.md\n"
-                        f"- report_path: doc/features/{feat}/blueprint/questioning/1122334455667788/reply.md\n")
-            sr_prompt = (f"# Story Independent Review\n- 材料键: story:AR/story.md\n"
-                         f"- 报告输出路径: doc/features/{feat}/AR/review/review-original.1.md\n")
-            tr_prompt = "# Blueprint Questioning\n- task: doc/features/AR90006/blueprint/questioning/9999/task.md\n"
-            q_reply_json = json.dumps({
-                "status": "ok",
-                "report_path": f"doc/features/{feat}/blueprint/questioning/1122334455667788/reply.md",
-                "sha256": reply_sha,
-                "blocker_count": 0,
-            })
-
-            parent_rows = [
-                {"type": "subagent/catalog", "time": 100, "data": {"childId": cid_q, "label": "蓝图质询"}},
-                {"type": "subagent/catalog", "time": 110, "data": {"childId": cid_sr, "label": "独立审稿"}},
-                {"type": "subagent/catalog", "time": 120, "data": {"childId": cid_tr, "label": "截断测试"}},
-                {"type": "tool/call", "time": 200, "data": {"callId": "d1", "name": "subagent",
-                 "arguments": json.dumps({"name": "q-agent", "description": "蓝图质询", "prompt": q_prompt})}},
-                {"type": "tool/result", "time": 210, "data": {"message": {"toolCallId": "d1", "content": [{"type": "text", "text": "started q-agent"}]}}},
-                # 非派发：控制消息、进度询问、裸路径文本均不得计成 dispatch
-                {"type": "tool/call", "time": 250, "data": {"callId": "m1", "name": "send_message",
-                 "arguments": json.dumps({"agent": "q-agent", "message": "收到"})}},
-                {"type": "tool/call", "time": 260, "data": {"callId": "m2", "name": "send_message",
-                 "arguments": json.dumps({"agent": "q-agent", "message": "请问进度如何？"})}},
-                {"type": "tool/call", "time": 270, "data": {"callId": "m3", "name": "send_message",
-                 "arguments": json.dumps({"agent": "sr-agent", "message": f"doc/features/{feat}/AR/story.md"})}},
-                {"type": "agent/inbox/spliced", "time": 500, "data": {"inserted": [{
-                    "source": {"kind": "subagent-settled", "senderSessionId": cid_q, "summary": "Background subagent q-agent finished."},
-                    "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n{q_reply_json}"}],
-                }]}},
-                {"type": "tool/call", "time": 600, "data": {"callId": "d2", "name": "subagent",
-                 "arguments": json.dumps({"name": "sr-agent", "description": "独立审稿", "prompt": sr_prompt})}},
-                {"type": "tool/result", "time": 610, "data": {"message": {"toolCallId": "d2", "content": [{"type": "text", "text": "started sr-agent"}]}}},
-                {"type": "agent/inbox/spliced", "time": 900, "data": {"inserted": [{
-                    "source": {"kind": "subagent-settled", "senderSessionId": cid_sr, "summary": "Background subagent sr-agent finished."},
-                    "content": [{"type": "text", "text": f"Background subagent finished.\nIts closing message:\n已写 doc/features/{feat}/AR/review/review-original.1.md"}],
-                }]}},
-                {"type": "tool/call", "time": 1000, "data": {"callId": "d3", "name": "subagent",
-                 "arguments": json.dumps({"name": "tr-agent", "description": "截断测试", "prompt": tr_prompt})}},
-                {"type": "tool/result", "time": 1010, "data": {"message": {"toolCallId": "d3", "truncated": True, "content": [{"type": "text", "text": "started tr-agent"}]}}},
-            ]
-            _session(run_dir / "native-sessions" / parent_sid / "session.v4.jsonl.zstd", parent_sid, parent_rows, cwd=str(ws))
-            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_q / "session.v4.jsonl.zstd", cid_q, [], cwd=str(ws), parent_session=parent_sid)
-            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_sr / "session.v4.jsonl.zstd", cid_sr, [], cwd=str(ws), parent_session=parent_sid)
-            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_tr / "session.v4.jsonl.zstd", cid_tr, [], cwd=str(ws), parent_session=parent_sid)
-
-            events_path = run_dir / "events.jsonl"
-            p_raws = [_dsh_call("p0", "read", file_path=str(ws / f"doc/features/{feat}/blueprint/questioning/1122334455667788/task.md")),
-                      _dsh_result("p0", "ok")]
-            events_path.write_text(
-                "\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events("dsh", [("run-a", p_raws)])) + "\n",
-                encoding="utf-8",
-            )
-            res = measure_run.measure(events_path, run_dir=run_dir)
-            delg = res["delegations"]
-            self.assertEqual(3, len(delg["items"]), delg["items"])
-            self.assertEqual(3, len(delg["non_dispatch_messages"]), delg["non_dispatch_messages"])
-            by_cid = {it["child_id"]: it for it in delg["items"]}
-            self.assertEqual((True, True, "finished", True), (
-                by_cid[cid_q]["started"], by_cid[cid_q]["dispatched"], by_cid[cid_q]["settled"], by_cid[cid_q]["valid_receipt"],
-            ))
-            # 当期 run（>= 2026-11-01）即使 review.json 登记了报告文件，无子会话写证据与规范回执也不得按 recorded_report 倒签 valid_receipt
-            self.assertFalse(by_cid[cid_sr]["actual_report"]["verified"], by_cid[cid_sr])
-            self.assertNotEqual(True, by_cid[cid_sr]["valid_receipt"], by_cid[cid_sr])
-            # 来源截断 -> settled 与 valid_receipt 均诚实标 unknown
-            self.assertEqual(("unknown", "unknown"), (by_cid[cid_tr]["settled"], by_cid[cid_tr]["valid_receipt"]))
-
-    def test_s01_non_additive_overlaps_relative_image_ref_write_only_and_second_revision_dispatch(self) -> None:
-        """S01 §2.3/§3：区间重叠不相加；相对图片引用/路径列表/无读回写入不判隔离越界；
-        已有子会话明确 2 轮修订续派计第 2 次派发，绑定不唯一/无唯一对应判 unknown。"""
-        from datetime import datetime, timezone  # noqa: PLC0415
-
-        with tempfile.TemporaryDirectory(prefix="s01-m23-") as td:
-            root = Path(td)
-            ws = root / "ws"
-            feat = "AR90006"
-            q1 = ws / f"doc/features/{feat}/blueprint/questioning/11111111"
-            q2 = ws / f"doc/features/{feat}/blueprint/questioning/22222222"
-            q1.mkdir(parents=True)
-            q2.mkdir(parents=True)
-            for qd in (q1, q2):
-                (qd / "task.md").write_text("# Blueprint Questioning\n", encoding="utf-8")
-                (qd / "reply.md").write_text("# Reply\n", encoding="utf-8")
-            (ws / f"doc/features/{feat}/blueprint/questioning-state.json").write_text(json.dumps({
-                "rounds": [
-                    {"round_id": 1, "status": "received", "task": f"doc/features/{feat}/blueprint/questioning/11111111/task.md",
-                     "report": f"doc/features/{feat}/blueprint/questioning/11111111/reply.md", "blocker_count": 0},
-                    {"round_id": 2, "status": "received", "task": f"doc/features/{feat}/blueprint/questioning/22222222/task.md",
-                     "report": f"doc/features/{feat}/blueprint/questioning/22222222/reply.md", "blocker_count": 0},
-                ],
-            }), encoding="utf-8")
-            ext_img = root / "outside" / "leak.png"
-            ext_img.parent.mkdir(parents=True)
-            ext_img.write_bytes(b"\x89PNG\r\n\x1a\n")
-
-            run_dir = root / "run"
-            run_dir.mkdir()
-            (run_dir / "state.json").write_text(json.dumps({
-                "workspace": str(ws), "target": str(ws), "started_at": "2026-12-15T10:00:00+00:00",
-            }), encoding="utf-8")
-
-            # 1) 重叠区间 [0..10s] + [5..15s] 与子会话 [2..6s] + [7..12s] 在 [0..20s] 墙钟内取并集不相加
-            # 2) 相对图片引用 write、纯路径列表 echo 与无读回写均不污染；真实 read_image 越界才污染
-            raws_with_ts = [
-                (_dsh_call("t1", "write", file_path=str(ws / "doc/features/AR90006/AR/story.md"),
-                           content="![img](../outside/leak.png)"), "2026-12-15T10:00:00+00:00"),
-                (_dsh_call("t2", "bash", command="echo '../outside/leak.png'"), "2026-12-15T10:00:05+00:00"),
-                (_dsh_result("t1", "ok"), "2026-12-15T10:00:10+00:00"),
-                (_dsh_result("t2", "..\n../outside/leak.png"), "2026-12-15T10:00:15+00:00"),
-            ]
-            proj = []
-            for raw, ts in raws_with_ts:
-                for ev in _public_events("dsh", [("r-ov", [raw])]):
-                    ev["timestamp"] = ts
-                    proj.append(ev)
-            proj.append({"run_id": "r-ov", "type": "text", "timestamp": "2026-12-15T10:00:20+00:00", "content": "done"})
-            events_path = run_dir / "events.jsonl"
-            events_path.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in proj) + "\n", encoding="utf-8")
-
-            base_ms = int(datetime(2026, 12, 15, 10, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
-            parent_sid = "sess-ov-parent"
-            cid_q, cid_amb = "cid-q-rev", "cid-amb-rev"
-            parent_rows = [
-                {"type": "subagent/catalog", "time": base_ms, "data": {"childId": cid_q, "label": "q-agent"}},
-                {"type": "subagent/catalog", "time": base_ms, "data": {"childId": cid_amb, "label": "dup-reviewer"}},
-                {"type": "tool/call", "time": base_ms + 2000, "data": {
-                    "callId": "d1", "name": "subagent",
-                    "arguments": json.dumps({"name": "q-agent", "description": "蓝图质询",
-                                             "prompt": f"# Blueprint Questioning\n- task: doc/features/{feat}/blueprint/questioning/11111111/task.md\n- report_path: doc/features/{feat}/blueprint/questioning/11111111/reply.md"})}},
-                {"type": "tool/result", "time": base_ms + 2100, "data": {"message": {"toolCallId": "d1", "content": [{"type": "text", "text": "started q-agent"}]}}},
-                {"type": "agent/inbox/spliced", "time": base_ms + 6000, "data": {"inserted": [{
-                    "source": {"kind": "subagent-settled", "senderSessionId": cid_q, "summary": "Background subagent q-agent finished."},
-                    "content": [{"type": "text", "text": "round 1 done"}],
-                }]}},
-                # 第 2 轮修订明确续派同一已收尾子会话（含 report_path + 修订指令） -> 应计第 2 次派发
-                {"type": "tool/call", "time": base_ms + 7000, "data": {
-                    "callId": "d2", "name": "send_message",
-                    "arguments": json.dumps({"agent": "q-agent",
-                                             "message": f"# 修订蓝图质询第 2 轮\n- report_path: doc/features/{feat}/blueprint/questioning/22222222/reply.md\n请按新材料复核并写入。"})}},
-                {"type": "tool/result", "time": base_ms + 7100, "data": {"message": {"toolCallId": "d2", "content": [{"type": "text", "text": "sent"}]}}},
-                {"type": "agent/inbox/spliced", "time": base_ms + 12000, "data": {"inserted": [{
-                    "source": {"kind": "subagent-settled", "senderSessionId": cid_q, "summary": "Background subagent q-agent finished."},
-                    "content": [{"type": "text", "text": "round 2 done"}],
-                }]}},
-                # 绑定非唯一 / 缺唯一回执 -> valid_receipt 诚实留 unknown
-                {"type": "tool/call", "time": base_ms + 13000, "data": {
-                    "callId": "d3", "name": "subagent",
-                    "arguments": json.dumps({"name": "dup-reviewer", "description": "Story 独审",
-                                             "prompt": f"# Story Independent Review\n- 材料键: story:AR/story.md"})}},
-                {"type": "tool/result", "time": base_ms + 13100, "data": {"message": {"toolCallId": "d3", "content": [{"type": "text", "text": "started dup-reviewer"}]}}},
-            ]
-            _session(run_dir / "native-sessions" / parent_sid / "session.v4.jsonl.zstd", parent_sid, parent_rows, cwd=str(ws))
-            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_q / "session.v4.jsonl.zstd", cid_q, [
-                {"type": "tool/call", "time": base_ms + 2000, "data": {"callId": "c1", "name": "write", "arguments": json.dumps({"file_path": str(q1 / "reply.md"), "content": "r1"})}},
-                {"type": "tool/result", "time": base_ms + 12000, "data": {"message": {"toolCallId": "c1", "content": [{"type": "text", "text": "ok"}]}}},
-            ], cwd=str(ws), parent_session=parent_sid)
-            _session(run_dir / "native-sessions" / parent_sid / "children" / cid_amb / "session.v4.jsonl.zstd", cid_amb, [], cwd=str(ws), parent_session=parent_sid)
-
-            res = measure_run.measure(events_path, run_dir=run_dir)
-            self.assertEqual(20.0, res["wall_clock_sec"], res)
-            self.assertEqual(15.0, res["tool_interval_sec"], res)
-            self.assertEqual(9.0, res["delegation_interval_sec"], res)
-            self.assertEqual(15.0, res["time_breakdown"]["verifiable_union_sec"], res)
-            self.assertEqual(5.0, res["not_attributed_sec"], res)
-            self.assertFalse(res["isolation_boundary"]["contaminated"], res["isolation_boundary"])
-            self.assertEqual([], res["isolation_boundary"]["pending_host_check"], res["isolation_boundary"])
-            self.assertEqual(2, res["delegations"]["questioning_dispatches"], res["delegations"])
-            dup_items = [it for it in res["delegations"]["items"] if it.get("label") == "Story 独审"]
-            self.assertEqual(1, len(dup_items), res["delegations"]["items"])
-            self.assertEqual("unknown", dup_items[0].get("valid_receipt"))
-
-            # 对照：真实 read_image 越界立即触发污染
-            raws_bad = [
-                _dsh_call("b1", "read_image", image_path=str(ext_img)),
-                _dsh_result("b1", f"image/png 16x16 path: {ext_img}"),
-            ]
-            proj_bad = []
-            for idx, raw in enumerate(raws_bad):
-                for ev in _public_events("dsh", [("r-bad", [raw])]):
-                    ev["timestamp"] = f"2026-12-15T10:00:0{idx + 1}+00:00"
-                    proj_bad.append(ev)
-            events_bad = run_dir / "events-bad.jsonl"
-            events_bad.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in proj_bad) + "\n", encoding="utf-8")
-            iso_bad = measure_run.measure(events_bad, run_dir=run_dir)["isolation_boundary"]
-            self.assertTrue(iso_bad["contaminated"], iso_bad)
 
 
 if __name__ == "__main__":

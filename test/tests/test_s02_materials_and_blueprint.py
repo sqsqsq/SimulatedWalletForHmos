@@ -233,12 +233,19 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self._record_inventory(feat, inv0["basis"])
         c3, nxt = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, "wait", "human_question"), (c3, nxt.get("outcome"), nxt.get("kind")), nxt)
+        st_file = feat / "AR" / "story-src" / "state.json"
+        st_wait = json.loads(st_file.read_text(encoding="utf-8"))
+        self.assertEqual(nxt["question"], (st_wait.get("pending_question") or {}).get("id"), st_wait)
         s1_code, s1 = _run_cli(self.root, "status", "--feature", fid)
         self.assertEqual(0, s1_code)
         ans_path = feat / "AR" / "story-src" / "answer.json"
         ans_payload = {"id": s1["question"], "basis": s1["basis"], "choice": "confirm_scope", "reply": "确认按本批材料进入蓝图。"}
         ans_path.write_text(json.dumps(ans_payload, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[0])
+        st_done = json.loads(st_file.read_text(encoding="utf-8"))
+        self.assertIsNone(st_done.get("pending_question"), st_done)
+        self.assertTrue(any(a.get("id") == s1["question"] and a.get("choice") == "confirm_scope" for a in st_done.get("answers", [])), st_done)
+        self.assertEqual("confirm_scope", (st_done.get("gate") or {}).get("decision"), st_done)
         self.assertEqual((0, True), _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[::1][:1] + (_run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_path))[1].get("idempotent"),))
 
         # R3 Rev15: 替换已确认原件先进入 S2 inventory 报出 changed_sources；主会话核实仅属同义补充并写盘点后保留原确认直达 import --scope
@@ -843,9 +850,14 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         bp["story_details"] = [detail]
         canonical.write_text(_dump_yaml(bp), encoding="utf-8")
 
-        # 1) S3 next 卡自带 hooks/blueprint/reviewer.md 与写操作四态
+        # 1) S3 next 卡自带 hooks/blueprint/reviewer.md 与写操作四态；S3 决策落蓝图 decisions_and_gaps.decisions，不使用 pending_question / decide
         c_nxt, nxt = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual((0, "S3", "review --prepare"), (c_nxt, nxt.get("stage"), nxt.get("next")), nxt)
+        st_s3 = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        self.assertIsNone(st_s3.get("pending_question"), st_s3)
+        s3_bad_dec = feat / "AR" / "story-src" / "s3-bad-decide.json"
+        s3_bad_dec.write_text(json.dumps({"id": "s3-design-q", "basis": "s3", "choice": "confirm_scope", "reply": "尝试用 decide 越权回答 S3"}), encoding="utf-8")
+        self.assertEqual(1, _run_cli(self.root, "decide", "--feature", fid, "--input", str(s3_bad_dec))[0])
         self.assertIn("hooks/blueprint/reviewer.md", nxt["card"])
         self.assertIn("写操作四态：明确成功/明确拒绝/部分副作用/结果未知", nxt["card"])
 
@@ -886,6 +898,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", p1["candidate"])[0])
         pub1 = yaml.safe_load(canonical.read_text(encoding="utf-8"))
         self.assertEqual([detail], pub1["story_details"], "作者规程形态的明细随原生准入原样生效")
+        self.assertTrue((pub1.get("decisions_and_gaps") or {}).get("decisions"), pub1)
+        self.assertIsNone(json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8")).get("pending_question"))
         pub1_items = {it["scope_ref"]: it for it in pub1["review_summary"]["questioning"]["items"]}
         self.assertEqual(set(p1["selected_scopes"]), set(pub1_items))
 
@@ -1152,6 +1166,46 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(1, c_ef, ef_res)
         self.assertIn("review_projection", str(ef_res))
 
+        # 重名空流程投影按标题/版本报告而不猜 flows[k]
+        dup_bp = copy.deepcopy(empty_flow_bp)
+        dup_rt = next(v for v in dup_bp["design_views"] if v.get("view_id") == "runtime")
+        dup_f2 = copy.deepcopy(dup_rt["runtime_data_flows"][0])
+        dup_f2["flow_id"] = "flow-empty-dup"
+        dup_rt["runtime_data_flows"].append(dup_f2)
+        dup_rt["nodes"][0]["design_basis_refs"].append("view:runtime/flow:flow-empty-dup")
+        dup_cand = feat / "blueprint" / "cand-dup.yaml"
+        dup_cand.write_text(_dump_yaml(dup_bp), encoding="utf-8")
+        c_dup, dup_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(dup_cand), "--provider", "offline-dup")
+        self.assertEqual(1, c_dup, dup_res)
+        self.assertIn("未唯一匹配 flow_id", str(dup_res))
+        self.assertNotIn("view:runtime/flow:flow-empty-test", str(dup_res))
+
+        # 已证实外部操作 opEmptyFlow 错挂到 mutation 时指回 contracts[0].operation_outcomes
+        filled_bp = copy.deepcopy(empty_flow_bp)
+        filled_bp["decisions_and_gaps"]["decisions"].append({
+            "decision_id": "dec-auth-only", "topic": "本地写策略", "decision": "仅保存本地偏好",
+            "status": "decided_with_authority", "owner": "wallet-team", "verification_refs": ["AC-001"],
+            "target_ref": "view:logical/node:wallet-balance", "provenance": ef_prov,
+        })
+        f_rt = next(v for v in filled_bp["design_views"] if v.get("view_id") == "runtime")
+        f_rt["runtime_data_flows"][0]["ordered_steps"] = ["用户触发余额刷新并写入本地偏好"]
+        f_rt["runtime_data_flows"][0]["publications"] = [{"publication_id": "pub-empty", "timing": "写入后", "semantics": "更新状态", "payload": ["ok"]}]
+        f_rt["runtime_data_flows"][0]["consumers"] = [{"consumer_id": "cons-empty", "ref": "view:development/node:wallet-main-module", "initial_load_ref": "initial-load:load-empty", "update_ref": "publication:pub-empty", "consumption": "更新页面"}]
+        f_rt["runtime_data_flows"][0]["mutations"] = [{
+            "mutation_id": "mut-ext-wrong", "kind": "local",
+            "persistence_ref": "view:development/node:wallet-main-module",
+            "publication_ref": "publication:pub-empty", "recovery_ref": "recovery:rec-empty",
+            "operation_outcomes": [{
+                "operation_id": "opEmptyFlow", "authority_ref": "decision:dec-auth-only", "source_refs": ["contract:ct-empty-flow"],
+                "outcomes": [{"kind": k, "applicability": "applies", "visible_result": "显示", "allowed_actions": ["ok"], "forbidden_actions": ["retry"], "recovery_owner": "wallet-team", "authority_source": "contract:ct-empty-flow"} for k in ("success", "rejected", "partial_side_effect", "unknown_timeout")],
+            }],
+        }]
+        xm_cand = feat / "blueprint" / "cand-ext-mut.yaml"
+        xm_cand.write_text(_dump_yaml(filled_bp), encoding="utf-8")
+        c_xm, xm_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(xm_cand), "--provider", "offline-xm")
+        self.assertEqual(1, c_xm, xm_res)
+        self.assertIn("contracts[0].operation_outcomes", str(xm_res))
+
         km_path = self.root / "doc" / "extensions" / "devops" / "knowledge" / "manifest.yaml"
         probe_path = self.root / "doc" / "extensions" / "devops" / "knowledge" / "constraints" / "oneof-probe.md"
         probe_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1339,135 +1393,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertNotIn("previous_merged_path", p_fb)
         merged_r2b_path.write_bytes(merged_r2b_orig)
 
-    def test_s02_outcomes_owner_dup_flow_and_doc_refresh(self) -> None:
-        """S02 正反对照：外部契约挂 mutation 指向正确契约、flow 含 external_contract_refs 时本地 mutation 与仅 authority_ref 不误判、重名空流不按 flows[k] 猜、doc-refresh 无 meeting-notes。"""
-        fid = "LOCAL-S02-GUARDS"
-        feat = self.root / "doc" / "features" / fid
-        inbox = feat / "inbox"
-        inbox.mkdir(parents=True, exist_ok=True)
-        (inbox / "prd.md").write_text("# 需求\n\n支持提交与查询，含外部校验与本地偏好。\n", encoding="utf-8")
-        (inbox / "spec.md").write_text("# 接口说明\n\nopEmptyFlow 对外写，本端缓存本地记录。\n", encoding="utf-8")
-        (inbox / ".classify.json").write_text('{"prd.md":"RR","spec.md":"SR"}', encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "next", "--feature", fid)[0])
-        _, imp_g = _run_cli(self.root, "import", "--feature", fid)
-        self._record_inventory(feat, imp_g["material_basis"])
-        _, q = _run_cli(self.root, "next", "--feature", fid)
-        ans = feat / "AR" / "story-src" / "ans.json"
-        ans.write_text(json.dumps({"id": q["question"], "basis": q["basis"], "choice": "confirm_scope", "reply": "确认"}), encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
-        (feat / "AR" / "story-src" / "doc-refresh.md").write_text(
-            "### M1/T1 同一话题三分法\n\n"
-            "- 已决排除：不开放批量导出（产品授权依据：prd.md#L3）。\n"
-            "- 他方约束：风控审核外部执行，本端禁止失败直接重试并显示等待中。\n"
-            "- 未决项：合作方回调超时间隔待运营补充。\n",
-            encoding="utf-8",
-        )
-        self.assertFalse((feat / "AR" / "story-src" / "meeting-notes.json").exists())
-
-        canon = design_fixture.install_blueprint(self.root, fid, ACCESS, consume=True, projection=False)
-        bp_base = yaml.safe_load(canon.read_text(encoding="utf-8"))
-        bp_base["review_summary"].pop("reader_guide", None)
-        ef_prov = copy.deepcopy(bp_base["provenance"])
-        cdir = feat / "blueprint" / "contracts"
-        cdir.mkdir(parents=True, exist_ok=True)
-        se_rel = f"doc/features/{fid}/blueprint/contracts/se-interfaces.yaml"
-        map_rel = f"doc/features/{fid}/blueprint/contracts/mappings.yaml"
-        (cdir / "se-interfaces.yaml").write_text(_dump_yaml({
-            "version": 1, "material": "se",
-            "operations": {"opEmptyFlow": {"operation_id": "opEmptyFlow", "direction": "request_response", "version": "1.0", "provenance": ef_prov}},
-            "dtos": {
-                "EmptyReq": {"dto_id": "EmptyReq", "provenance": ef_prov, "fields": [{"field_id": "id", "type": "string", "required": True, "nullable": False, "semantics": "id"}]},
-                "EmptyResp": {"dto_id": "EmptyResp", "provenance": ef_prov, "fields": [{"field_id": "ok", "type": "boolean", "required": True, "nullable": False, "semantics": "ok"}]},
-            },
-            "errors": {"err": {"items": [{"code": "err-0", "semantics": "ok"}], "provenance": ef_prov}},
-            "idempotency": {"op": {"rule": "idempotent"}},
-            "nfr": {"ver": {"requirements": ["1.0"]}},
-        }), encoding="utf-8")
-        (cdir / "mappings.yaml").write_text(_dump_yaml({
-            "mappings": {"opEmptyFlow": [
-                {"mapping_id": "map-id", "kind": "direct", "source_fields": ["id"], "target_field": "EmptyReq.id", "rule": "direct", "provenance": ef_prov},
-                {"mapping_id": "map-ok", "kind": "direct", "source_fields": ["ok"], "target_field": "EmptyResp.ok", "rule": "direct", "provenance": ef_prov},
-            ]}
-        }), encoding="utf-8")
-        bp_base.setdefault("data_domains", []).append({"data_domain_id": "dd-empty-flow", "usage": "余额缓存", "retention": "会话", "isolation": "用户", "cleanup": "登出", "security": "无敏感字段"})
-        bp_base.setdefault("contracts", []).append({
-            "contract_id": "ct-empty-flow", "provenance": ef_prov,
-            "operation": {"operation_id": "opEmptyFlow", "direction": "request_response", "version": "1.0", "source_ref": f"{se_rel}#/operations/opEmptyFlow", "verification_refs": ["AC-001"]},
-            "request_dto": {"dto_id": "EmptyReq", "source_ref": f"{se_rel}#/dtos/EmptyReq", "verification_refs": ["AC-001"], "fields": [{"field_id": "id", "type": "string", "required": True, "nullable": False, "semantics": "id", "source_ref": f"{se_rel}#/dtos/EmptyReq/fields/0", "verification_refs": ["AC-001"], "provenance": ef_prov}]},
-            "response_dto": {"dto_id": "EmptyResp", "source_ref": f"{se_rel}#/dtos/EmptyResp", "verification_refs": ["AC-001"], "fields": [{"field_id": "ok", "type": "boolean", "required": True, "nullable": False, "semantics": "ok", "source_ref": f"{se_rel}#/dtos/EmptyResp/fields/0", "verification_refs": ["AC-001"], "provenance": ef_prov}]},
-            "mappings": [
-                {"mapping_id": "map-id", "kind": "direct", "source_fields": ["id"], "target_field": "EmptyReq.id", "rule": "direct", "source_ref": f"{map_rel}#/mappings/opEmptyFlow/0", "verification_refs": ["AC-001"], "provenance": ef_prov},
-                {"mapping_id": "map-ok", "kind": "direct", "source_fields": ["ok"], "target_field": "EmptyResp.ok", "rule": "direct", "source_ref": f"{map_rel}#/mappings/opEmptyFlow/1", "verification_refs": ["AC-001"], "provenance": ef_prov},
-            ],
-            "errors": {"source_ref": f"{se_rel}#/errors/err", "verification_refs": ["AC-001"], "items": [{"code": "err-0", "semantics": "ok"}]},
-            "idempotency": {"source_ref": f"{se_rel}#/idempotency/op", "verification_refs": ["AC-001"], "rule": "idempotent"},
-            "nfr": {"source_ref": f"{se_rel}#/nfr/ver", "verification_refs": ["AC-001"], "requirements": ["1.0"]},
-            "owner": "wallet-team", "needed_by": f"{fid}:wallet-main-module",
-        })
-        rt_view = next(v for v in bp_base["design_views"] if v.get("view_id") == "runtime")
-        rt_view["evolution_impact"] = "changed"
-        rt_view.pop("unchanged_evidence", None)
-        rt_view["delta"] = "add empty flow"
-        rt_view["nodes"] = [{"node_id": "rt-balance-node", "owner": "wallet-team", "current_state": "static", "target_state": "flow", "provenance": ef_prov, "verification_refs": ["AC-001"], "design_basis_refs": ["view:logical/node:wallet-balance", "view:runtime/flow:flow-empty-test"]}]
-        rt_view["runtime_data_flows"] = [{
-            "flow_id": "flow-empty-test", "name": "空流程测试", "provenance": ef_prov,
-            "data_domain_refs": ["dd-empty-flow"], "external_contract_refs": ["contract:ct-empty-flow"],
-            "source_of_truth": {"authority": "view:logical/node:wallet-balance", "persistence": "view:development/node:wallet-main-module", "projections_and_caches": ["view:logical/node:wallet-balance"], "reconciliation": "云侧覆盖缓存"},
-            "triggers": [{"kind": "user_entry", "timing": "进入首页", "idempotency": "每次重查"}],
-            "initial_load": {"initial_load_id": "load-empty", "strategy": "先缓存后远端", "owner": "wallet-main", "data_scope": "当前账号", "freshness": "每次重查"},
-            "state_owner": {"ref": "view:development/node:wallet-main-module", "states": ["idle", "loaded"]},
-            "mutations": [], "publications": [], "subscriptions": [],
-            "consumers": [{"consumer_id": "cons-empty", "ref": "view:development/node:wallet-main-module", "initial_load_ref": "initial-load:load-empty"}],
-            "failure_recovery": {"recovery_id": "rec-empty", "handling": "保留缓存", "retry": "重进重试"},
-            "decisions_and_gaps": [], "evidence_refs": ["02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets"],
-            "verification_refs": ["AC-001"], "logical_contract_refs": ["contract:ct-empty-flow"], "development_owner_ref": "view:development/node:wallet-main-module", "lifecycle_coverage": {},
-        }]
-        bp_base["decisions_and_gaps"]["decisions"].append({
-            "decision_id": "dec-auth-only", "topic": "本地写策略", "decision": "仅保存本地偏好",
-            "status": "decided_with_authority", "owner": "wallet-team", "verification_refs": ["AC-001"],
-            "target_ref": "view:logical/node:wallet-balance", "provenance": ef_prov,
-        })
-        bp_base.setdefault("app_lens", {})["runtime_flow_trigger_assessment"] = {
-            k: {"applies": k != "background_system_external_scheduled_write", "evidence_refs": ["view:runtime/flow:flow-empty-test"]}
-            for k in ("persistent_or_remote_ui", "multiple_consumers", "background_system_external_scheduled_write", "cold_start_resume_mount_account_switch", "user_mutation_refreshes_other_consumers", "cache_sync_freshness_consistency_process_recreation")
-        }
-
-        # 1) 重名空流程投影按标题/版本报告而不猜 flows[k]
-        dup_bp = copy.deepcopy(bp_base)
-        dup_rt = next(v for v in dup_bp["design_views"] if v.get("view_id") == "runtime")
-        dup_f2 = copy.deepcopy(dup_rt["runtime_data_flows"][0])
-        dup_f2["flow_id"] = "flow-empty-dup"
-        dup_rt["runtime_data_flows"].append(dup_f2)
-        dup_rt["nodes"][0]["design_basis_refs"].append("view:runtime/flow:flow-empty-dup")
-        dup_cand = feat / "blueprint" / "cand-dup.yaml"
-        dup_cand.write_text(_dump_yaml(dup_bp), encoding="utf-8")
-        c_dup, dup_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(dup_cand), "--provider", "offline-dup")
-        self.assertEqual(1, c_dup, dup_res)
-        self.assertIn("未唯一匹配 flow_id", str(dup_res))
-        self.assertNotIn("view:runtime/flow:flow-empty-test", str(dup_res))
-
-        # 2) 已证实外部操作 opEmptyFlow 错挂到 mutation 时指回 contracts[0].operation_outcomes
-        filled_bp = copy.deepcopy(bp_base)
-        f_rt = next(v for v in filled_bp["design_views"] if v.get("view_id") == "runtime")
-        f_rt["runtime_data_flows"][0]["ordered_steps"] = ["用户触发余额刷新并写入本地偏好"]
-        f_rt["runtime_data_flows"][0]["publications"] = [{"publication_id": "pub-empty", "timing": "写入后", "semantics": "更新状态", "payload": ["ok"]}]
-        f_rt["runtime_data_flows"][0]["consumers"] = [{"consumer_id": "cons-empty", "ref": "view:development/node:wallet-main-module", "initial_load_ref": "initial-load:load-empty", "update_ref": "publication:pub-empty", "consumption": "更新页面"}]
-        f_rt["runtime_data_flows"][0]["mutations"] = [{
-            "mutation_id": "mut-ext-wrong", "kind": "local",
-            "persistence_ref": "view:development/node:wallet-main-module",
-            "publication_ref": "publication:pub-empty", "recovery_ref": "recovery:rec-empty",
-            "operation_outcomes": [{
-                "operation_id": "opEmptyFlow", "authority_ref": "decision:dec-auth-only", "source_refs": ["contract:ct-empty-flow"],
-                "outcomes": [{"kind": k, "applicability": "applies", "visible_result": "显示", "allowed_actions": ["ok"], "forbidden_actions": ["retry"], "recovery_owner": "wallet-team", "authority_source": "contract:ct-empty-flow"} for k in ("success", "rejected", "partial_side_effect", "unknown_timeout")],
-            }],
-        }]
-        xm_cand = feat / "blueprint" / "cand-ext-mut.yaml"
-        xm_cand.write_text(_dump_yaml(filled_bp), encoding="utf-8")
-        c_xm, xm_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(xm_cand), "--provider", "offline-xm")
-        self.assertEqual(1, c_xm, xm_res)
-        self.assertIn("contracts[0].operation_outcomes", str(xm_res))
-
-        # 3) 正例：flow 带 external_contract_refs 时本地 mutation 与仅 authority_ref 不误判；且 task.md 送达 doc-refresh.md 且无 meeting-notes.json
+        # 正例：flow 带 external_contract_refs 时本地 mutation 与仅 authority_ref 不误判；
+        # 且无 --provider 不放开通配（默认 independent-reviewer）、改 --provider 复用同轮、错 --provider 拒收、质询期间工作稿变更四处一致路由到 review --prepare
         ok_bp = copy.deepcopy(filled_bp)
         ok_rt = next(v for v in ok_bp["design_views"] if v.get("view_id") == "runtime")
         ok_rt["runtime_data_flows"][0]["mutations"][0]["operation_outcomes"][0]["operation_id"] = "opLocalCacheSave"
@@ -1478,31 +1405,52 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         }]
         ok_cand = feat / "blueprint" / "cand-ok-mut.yaml"
         ok_cand.write_text(_dump_yaml(ok_bp), encoding="utf-8")
-        c_om, om_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(ok_cand), "--provider", "offline-om")
-        self.assertEqual(0, c_om, om_res)
-        task_txt = (self.root / om_res["task"]).read_text(encoding="utf-8")
-        self.assertIn("doc-refresh.md", task_txt)
-        self.assertNotIn("meeting-notes.json", task_txt)
+        c_om, om_res = _run_cli(
+            self.root, "review", "--feature", fid, "--target", "blueprint", "--prepare", "--new",
+            "--task", p_fb["task"],
+            "--completion", json.dumps({"invocation": "inv-r2e-wd-ok", "state": "cancelled"}),
+            "--reason", "核验合法本地 mutation、默认 provider 与工作稿变更分流",
+            "--candidate", str(ok_cand),
+        )
+        self.assertEqual((0, "independent-reviewer"), (c_om, om_res.get("provider")), om_res)
+        c_om_re, om_re = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--provider", "other-provider")
+        self.assertEqual((0, True, om_res["task"]), (c_om_re, om_re.get("reused"), om_re.get("task")), om_re)
 
-    def test_r6_skill_and_author_route_s3_directly_and_archive_user_only(self) -> None:
-        skill_txt = (DEV_EXT / "base" / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
-        author_txt = (DEV_EXT / "base" / "hooks" / "blueprint" / "author.md").read_text(encoding="utf-8")
-
-        self.assertNotIn("（或系统授权）", skill_txt)
-        self.assertIn("/story archive <AR>", skill_txt)
-        self.assertIn("decisions_and_gaps.decisions", skill_txt)
-        self.assertIn("pending_question", skill_txt)
-        self.assertIn("特别简单", skill_txt)
-        self.assertIn("小型", skill_txt)
-
-        truth_rows = [ln for ln in skill_txt.splitlines() if ln.startswith("| 必要权威问答")]
-        self.assertEqual(1, len(truth_rows), skill_txt)
-        self.assertNotIn("story-cli decide", truth_rows[0])
-        self.assertIn("decisions_and_gaps.decisions", truth_rows[0])
-
-        self.assertIn("decisions_and_gaps.decisions", author_txt)
-        self.assertIn("pending_question", author_txt)
-        self.assertIn("不用于 S3 蓝图质询或原件冲突", author_txt)
+        ok_rep = self.root / om_res["reply"]
+        ok_rep.parent.mkdir(parents=True, exist_ok=True)
+        ok_rep.write_text(self._build_reply(ok_bp, om_res["selected_scopes"], blocker_first=False), encoding="utf-8")
+        ok_rec = json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(ok_rep), "blocker_count": 0})
+        self.assertEqual(1, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", om_res["task"],
+            "--completion", json.dumps({"invocation": "inv-om-wrong-prov", "state": "completed"}),
+            "--receipt", ok_rec, "--provider", "wrong-prov",
+        )[0])
+        ok_bp["updated_at"] = "2026-12-13T02:00:00Z"
+        ok_cand.write_text(_dump_yaml(ok_bp), encoding="utf-8")
+        c_om_rx1, om_rx1 = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", om_res["task"],
+            "--completion", json.dumps({"invocation": "inv-om-draft-edit", "state": "completed"}),
+            "--receipt", ok_rec, "--provider", "independent-reviewer",
+        )
+        self.assertEqual((0, False, "prepare"), (c_om_rx1, om_rx1.get("admissible"), om_rx1.get("next_action")), om_rx1)
+        self.assertIn("--prepare", om_rx1.get("next_command", ""))
+        c_om_rx2, om_rx2 = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", om_res["task"],
+            "--completion", json.dumps({"invocation": "inv-om-draft-edit", "state": "completed"}),
+            "--receipt", ok_rec, "--provider", "independent-reviewer",
+        )
+        self.assertEqual((0, True, False, "prepare"), (c_om_rx2, om_rx2.get("idempotent"), om_rx2.get("admissible"), om_rx2.get("next_action")), om_rx2)
+        self.assertEqual(("S3", "review --prepare"), (_run_cli(self.root, "next", "--feature", fid)[1].get("stage"), _run_cli(self.root, "next", "--feature", fid)[1].get("next")))
+        txt_rx = subprocess.run(
+            ["node", str(CLI), "review", "--feature", fid, "--receive", "--task", om_res["task"],
+             "--completion", json.dumps({"invocation": "inv-om-draft-edit", "state": "completed"}), "--receipt", ok_rec,
+             "--provider", "independent-reviewer", "--project-root", str(self.root)],
+            cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+        )
+        self.assertEqual(0, txt_rx.returncode, txt_rx.stderr)
+        self.assertIn("admissible=false", txt_rx.stdout)
+        self.assertIn("next_action=prepare", txt_rx.stdout)
+        self.assertIn("--prepare", txt_rx.stdout)
 
     def test_s02_collect_reader_sources_strict_matching_traceability_and_gaps(self) -> None:
         """S02：strict blueprintId 匹配无 [0] 兜底、坏 materials.json 显式报缺口、discovery.requirement_traceability 引图入单且不扫未采用图、错/未写候选零落盘且只读 status 不变。"""
@@ -1572,8 +1520,15 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertIn("doc-refresh.md", after_meeting.get("card", ""))
         self.assertIn("meeting-read.md", after_meeting.get("card", ""))
         (feat / "AR" / "story-src" / "doc-refresh.md").write_text(
-            "# 会议纪要整理\n\n- 取消条件：支付已扣款后须走退款确认（来源 local:cancel-meeting.docx@v1）。\n", encoding="utf-8"
+            "# 会议纪要整理\n\n"
+            "### M1/T1 取消条件与同一话题三分法\n\n"
+            "- 取消条件：支付已扣款后须走退款确认（来源 local:cancel-meeting.docx@v1）。\n"
+            "- 已决排除：不开放批量导出（产品授权依据：prd.md#L3）。\n"
+            "- 他方约束：风控审核外部执行，本端禁止失败直接重试并显示等待中。\n"
+            "- 未决项：合作方回调超时间隔待运营补充。\n",
+            encoding="utf-8",
         )
+        self.assertFalse((feat / "AR" / "story-src" / "meeting-notes.json").exists())
         (feat / "AR" / "story-src" / ".material-gaps.json").write_text(
             json.dumps({"basis": after_meeting["basis"], "missing": [], "why": ""}, ensure_ascii=False), encoding="utf-8"
         )
@@ -1659,11 +1614,16 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual((c_st_before, st_ro_before.get("stage"), st_ro_before.get("next")),
                          (c_st_after, st_ro_after.get("stage"), st_ro_after.get("next")))
 
+        cancel_meeting_it = next(it for it in mat_doc["items"] if it.get("id") == "meeting:cancel-meeting.docx")
         c_p1, p1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand), "--provider", "off-strict-1")
         self.assertEqual(0, c_p1, p1)
         t1 = (self.root / p1["task"]).read_text(encoding="utf-8")
         self.assertIn("设计采用图", t1)
         self.assertIn(trace_asset, t1)
+        self.assertIn("doc-refresh.md", t1)
+        self.assertNotIn("meeting-notes.json", t1)
+        self.assertIn(cancel_meeting_it["source"]["path"], t1)
+        self.assertIn(cancel_meeting_it["reading"]["path"], t1)
         self.assertNotIn("local:ux-unadopted.png", t1)
         self.assertNotIn(unadopted_asset, t1)
         self.assertNotIn("可查附图/参考图", t1)

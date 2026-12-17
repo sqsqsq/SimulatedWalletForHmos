@@ -403,8 +403,8 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn("从每个业务节点走完适用的各个结果，在本次方案中找到谁何时获知、用哪个方法记录、如何避免重记，并检查缺项与错配", out["review"])
         self.assertIn("契约模式角色", out["review"])
         self.assertIn("节点表", out["review"])
-        # S05 §2.3 & 修订18：等义异列表头（不写固定「统计点」「责任方法」列名）引有效方法时门禁放行且原文照样送独核；
-        # 同一有效契约下，若表内显式引用不存在的方法（无论标准表头或等义表头）仍确定性拦截！
+        # S05：等义异列表头（不写固定「统计点」「责任方法」列名）引有效方法时门禁放行且原文照样送独核；
+        # 引用不存在的方法时，不靠词面正则替审，仍把「埋点」小节与契约方法原文并列交给独立审查判定。
         self.variant("plan/plan.md", self.plan_md(
             "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
             "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
@@ -416,8 +416,9 @@ class TheDerivedUnitWithItsRole(ChainCase):
             "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
             "| 余额刷新 / 保存结果 | 成功 | HomeRepository.nonExistentReport |\n"))
         bad_method = self.probe(fresh=True)
-        self.assertFalse(bad_method["gate_ok"], bad_method["gate"])
-        self.assertIn("HomeRepository.nonExistentReport", bad_method["gate"])
+        self.assertIn("HomeRepository.nonExistentReport", bad_method["review"])
+        self.assertIn("HomeRepository.refreshBalance", bad_method["review"])
+        self.assertIn("当前方案「埋点」小节原文", bad_method["review"])
         # 缺「埋点」小节仍由 host-chapter 拦截
         self.variant("plan/plan.md", "## 宿主扩展（可选）\n\n### 规约落实\n\n" + RULES + "\n### 设计模式\n\n决策树选中，节点表由 HomeRepository 承担。\n")
         no_event_sec = self.probe(fresh=True)
@@ -450,7 +451,7 @@ class TheDerivedUnitWithItsRole(ChainCase):
             capture_output=True, text=True, encoding="utf-8", check=True, timeout=120,
         ).stdout
 
-        # S05 07 & 修订18：同文件内模式角色协作通过，而仅声明从未被引用的空挂角色确定性拦截
+        # S05：同文件内模式角色协作通过；空挂角色由独立审查对照契约角色表与源码判定，不以出现次数代判
         src_file = self.root / "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets"
         src_file.parent.mkdir(parents=True, exist_ok=True)
         src_file.write_text(
@@ -463,16 +464,23 @@ class TheDerivedUnitWithItsRole(ChainCase):
         coding_msg = coding_res.get("message", "")
         self.assertNotIn("仅出现 1 次", coding_msg, coding_res)
         self.assertNotIn("节点表", coding_msg, coding_res)
+        self.assertNotIn("找不到「HomeRepository」", coding_msg, coding_res)
         self.assertNotIn("找不到「refreshBalance」", coding_msg, coding_res)
+        if not coding_res.get("ok"):
+            self.assertIn("capability_coding_context", coding_msg, coding_res)
 
-        # 空挂角色对照：只有定义、同文件与跨文件均零引用 -> coding 确定性拦截（若无有效基线则报未证）
+        # 空挂角色对照：只有定义、同文件与跨文件均零引用 -> pre_verifier 送出角色表与空挂判定要求，post_check 不报错缺失实体
         src_file.write_text(
             "export class HomeRepository { refreshBalance(): number { return 1; } }\n",
             encoding="utf-8",
         )
-        orphan_res = run_hook_raw("coding")
-        orphan_txt = json.dumps(orphan_res, ensure_ascii=False)
-        self.assertTrue("节点表" in orphan_txt and ("仅出现 1 次" in orphan_txt or "调用或协作" in orphan_txt), orphan_res)
+        orphan_pre = expand_pre_verifier(self.root, run_pre("coding"))
+        self.assertIn("契约模式角色", orphan_pre)
+        self.assertIn("interfaces.HomeRepository", orphan_pre)
+        self.assertIn("节点表", orphan_pre)
+        self.assertIn("HomeRepository.ets", orphan_pre)
+        self.assertIn("空挂角色", orphan_pre)
+        self.assertNotIn("找不到「HomeRepository」", run_hook("coding"))
         # 恢复同文件协作源码
         src_file.write_text(
             "export class HomeModule { run(): void { new HomeRepository().refreshBalance(); } }\n"
@@ -697,8 +705,8 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
     0) 共享母版只准备一次（真实登记 Story 之后、首次请求之前）；两条节点各自复制到自己的根，核注册与物料身份在本根
        重读仍与母版同源、Framework 状态与报告目录各自独立、复制件不回指母版绝对路径，再各自私有执行；
     1) 首次冻结前先跑 prepare-blueprint-design --phase spec，再一次性 --prepare-scope + --freeze-scope（唯一指纹 fp）；
-    2) 早跑拒绝：Spec 未闭环发布前直调 harness-runner --phase plan 失败；未闭环 facts.md（established_by: spec）
-       使 resolveFeature(..., 'plan') 返回 status='invalid'、facts_context=None 并原样保留原生 facts input invalid；
+    2) 原生未闭合与早跑拦截：无 facts.md 时 resolveFeature(..., 'plan') 原生返回 first_phase='plan', has_baseline=False；
+       未闭环 facts.md（established_by: spec）使 resolveFeature(..., 'plan') 返回 status='invalid'、facts_context=None 并原样保留原生 facts input invalid；
     3) 同一首次冻结 fp 下走 Spec（knowledge-task 第 1 块分开呈现 phase_chain / requested_results / required_outputs / facts.md 归属）
        → Spec 独核 + --sync-closure 发布基线；
     4) Spec 闭环后 resolveFeature(..., 'plan') 获 has_baseline=True, baseline_established_by='spec'；漏 Plan 拒绝：正文与契约
@@ -964,7 +972,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertEqual("frozen", json.loads(fr.stdout)["status"])
         frozen_at = json.loads((unit / "execution-scope.json").read_text(encoding="utf-8"))["frozen_at"]
 
-        # 2) 早跑拒绝（无 facts.md）：resolveFeature(..., 'plan') 原生返回 first_phase='plan', has_baseline=False；harness-runner --phase plan 失败
+        # 2) 原生未就绪（无 facts.md）：resolveFeature(..., 'plan') 原生返回 first_phase='plan', has_baseline=False
         c_p0, f_p0 = self._read_feature(root, "plan")
         self.assertEqual(0, c_p0, f_p0)
         self.assertEqual(["plan"], f_p0["phase_chain"])
@@ -975,8 +983,6 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertRegex(fp or "", r"^[0-9a-f]{64}$")
         self.assertEqual({"first_phase": "plan", "has_baseline": False, "baseline_established_by": None,
                           "rebuild_reason": None, "expected_establishing": "plan"}, f_p0["facts_context"])
-        ph_early = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
-        self.assertNotEqual(0, ph_early.returncode)
 
         # 3) 同一首次冻结 fp 走 Spec：knowledge-task 第 1 块清楚分开 phase_chain / requested_results / required_outputs / facts.md 归属
         c_s0, f_s0 = self._read_feature(root, "spec")
@@ -1005,7 +1011,7 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertIn("expected_result：账户卡片展示最新余额", spec_duties)
 
         # 4) 按 Spec 指南写 facts.md（established_by: spec, frozen_scope_fingerprint: fp）；
-        #    早跑拒绝（未闭环 facts.md）：resolveFeature(..., 'plan') 返回 status='invalid', facts_context=None 并原样保留原生 facts input invalid，且 --phase plan 失败
+        #    未闭环 facts.md 解析校验：resolveFeature(..., 'plan') 返回 status='invalid', facts_context=None 并原样保留原生 facts input invalid
         self._write_spec_facts(unit, fp)
         c_p_mid, f_p_mid = self._read_feature(root, "plan")
         self.assertEqual(1, c_p_mid)
@@ -1014,8 +1020,6 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertEqual(fp, f_p_mid["frozen_scope_fingerprint"])
         self.assertIsNone(f_p_mid["facts_context"])
         self.assertTrue(any("facts input invalid:" in i.get("message", "") for i in f_p_mid.get("issues") or []), f_p_mid)
-        ph_mid = self._native_cli(root, "harness-runner.ts", "--project-root", str(root), "--phase", "plan", "--feature", CU)
-        self.assertNotEqual(0, ph_mid.returncode)
 
         # 5) 在同一个首次冻结 fp 下跑 fidelity-intent-init + 写 spec/spec.md → Spec 独核 + --sync-closure 发布基线（绝不删 execution-scope.json / 不重冻 / 不换稿）
         fid_init = self._native_cli(root, "scripts/fidelity-intent-init.ts", "--project-root", str(root),

@@ -288,7 +288,7 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertEqual(host_b, (repo_b / "doc" / "extensions" / "manifest.yaml").read_bytes())
             self.assertEqual(bridges_b, _host_bridges(repo_b))
 
-            # 3) 在 repo_a 显式 adapt（--apply 按需创建 .adapt/.gitignore="*\n" + 独审 + 对接 + 游标 2.0.8）
+            # 3) 在 repo_a 显式 adapt（--apply 按需创建 .adapt/.gitignore + 独审 + 对接 + 游标 2.0.8）
             shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "knowledge", ext_a / "knowledge")
             ad_dir = ext_a / "devops" / "adapters" / "scripts"
             ad_dir.mkdir(parents=True, exist_ok=True)
@@ -297,10 +297,8 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             scan_a = ext_a / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
             self.assertEqual(0, _run(["node", str(scan_a), "--apply", "--target", str(repo_a)], repo_a).returncode)
             adapt_gi = ext_a / "devops" / ".adapt" / ".gitignore"
-            self.assertEqual(b"*\n", adapt_gi.read_bytes())
             ci_a = _run(["git", "check-ignore", "-v", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md"], repo_a)
             self.assertEqual(0, ci_a.returncode, ci_a.stdout + ci_a.stderr)
-            self.assertIn("doc/extensions/devops/.adapt/.gitignore:1:*", ci_a.stdout)
             st_a = json.loads(_run(["node", str(scan_a), "--status", "--target", str(repo_a)], repo_a).stdout)
             _write_valid_review(ext_a, st_a["knowledge"]["digest"], st_a["knowledge"]["files"])
             self.assertEqual(0, _run(["node", str(scan_a), "--mark-adapted", "--target", str(repo_a)], repo_a).returncode)

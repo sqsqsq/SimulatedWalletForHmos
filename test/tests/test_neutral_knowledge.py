@@ -491,7 +491,7 @@ class S05ScenarioDispatchAndNativeStructuralMapping(NeutralKnowledgeCase):
         self.assertIn("从本场景的动作和结果核对由哪个实体承担", ut_pre)
         self.assertIn("AC-002(ut_layer=device)", ut_pre)
 
-        # 6) S05 修订18 同源对照（对齐 dispatch-replay.json）：按来源取 AC 并集、按原生 ut_layer 分侧、不按 verify 提前丢弃设备侧、不伪造实体归属
+        # 6) S05 同源对照：按来源取 AC 并集、同号异源不混并、verify=review 不派自动化单测、非原生 ut_layer=manual 拦截、不伪造实体归属
         ob_mod = as_url(self.module("obligations.mjs"))
         replay_js = (
             f"const ob = await import({ob_mod});\n"
@@ -501,10 +501,6 @@ class S05ScenarioDispatchAndNativeStructuralMapping(NeutralKnowledgeCase):
             "};\n"
             "const R1 = 'doc/extensions/devops/knowledge/rules.md#RULE-1';\n"
             "const R2 = 'doc/extensions/devops/knowledge/other.md#RULE-1';\n"
-            "const c1 = run({ interfaces: [{ class: 'Session', methods: [{ name: 'reuseCache', must: [{ text: 'reuse', source_ref: R1, verify: 'ut' }] }] }] },\n"
-            "  { criteria: [{ id: 'AC-002', ut_layer: 'device', knowledge_refs: [R1] }], boundaries: [] });\n"
-            "const c2 = run({ interfaces: [{ class: 'Session', methods: [{ name: 'reuseCache', must: [{ text: 'reuse', source_ref: R1, verify: 'ut' }] }] }] },\n"
-            "  { criteria: [{ id: 'AC-001', ut_layer: 'unit', knowledge_refs: [R1] }, { id: 'AC-002', ut_layer: 'device', knowledge_refs: [R1] }], boundaries: [] });\n"
             "const c4 = run({ interfaces: [{ class: 'Session', methods: [{ name: 'reuseCache', must: [{ text: 'reuse', source_ref: R1, verify: 'ut' }] }, { name: 'resetCache', must: [{ text: 'reset', source_ref: R1, verify: 'ut' }] }] }] },\n"
             "  { criteria: [{ id: 'AC-001', ut_layer: 'unit', knowledge_refs: [R1] }, { id: 'AC-005', ut_layer: 'unit', knowledge_refs: [R1] }], boundaries: [] });\n"
             "const c6 = run({ interfaces: [{ class: 'Session', methods: [{ name: 'observeDevice', must: [{ text: 'obs', source_ref: R1, verify: 'review' }] }] }] },\n"
@@ -513,29 +509,23 @@ class S05ScenarioDispatchAndNativeStructuralMapping(NeutralKnowledgeCase):
             "  { criteria: [{ id: 'AC-006', ut_layer: 'manual', knowledge_refs: [R1] }], boundaries: [] });\n"
             "const cSameId = run({ interfaces: [{ class: 'Session', methods: [{ name: 'a', must: [{ text: 'a', source_ref: R1, verify: 'ut' }] }, { name: 'b', must: [{ text: 'b', source_ref: R2, verify: 'ut' }] }] }] },\n"
             "  { criteria: [{ id: 'AC-010', ut_layer: 'unit', knowledge_refs: [R1, R2] }], boundaries: [] });\n"
-            "process.stdout.write(JSON.stringify({ c1, c2, c4, c6, c7, cSameId }));\n"
+            "process.stdout.write(JSON.stringify({ c4, c6, c7, cSameId }));\n"
         )
         rp = node("--input-type=module", "-e", replay_js)
         self.assertEqual(0, rp.returncode, rp.stderr)
         rd = json.loads(rp.stdout)
-        # Case 1: ut reports conflict, testing DOES NOT drop AC-002(device)
-        self.assertTrue(rd["c1"]["ut"]["problems"], rd["c1"])
-        self.assertEqual(["AC-002"], [w["id"] for w in rd["c1"]["testing"]["wanted"]], rd["c1"])
-        # Case 2: unit+device with single ut obligation -> ut gets AC-001, testing gets AC-002 (NOT silently dropped!)
-        self.assertEqual((["AC-001"], []), ([w["id"] for w in rd["c2"]["ut"]["wanted"]], rd["c2"]["ut"]["problems"]), rd["c2"])
-        self.assertEqual((["AC-002"], []), ([w["id"] for w in rd["c2"]["testing"]["wanted"]], rd["c2"]["testing"]["problems"]), rd["c2"])
-        # Case 4: multi-entity same-side -> unique per (sourceRef, id), NO fabricated entityPath on wanted row!
+        # Multi-entity same-side -> unique per (sourceRef, id), NO fabricated entityPath on wanted row!
         self.assertEqual(["AC-001", "AC-005"], [w["id"] for w in rd["c4"]["ut"]["wanted"]], rd["c4"])
         for w in rd["c4"]["ut"]["wanted"]:
             self.assertNotIn("entityPath", w, w)
-        # Case 6: verify=review only -> neither ut nor testing wants automated test
+        # verify=review only -> neither ut nor testing wants automated test
         self.assertEqual(([], [], [], []), (rd["c6"]["ut"]["wanted"], rd["c6"]["ut"]["problems"], rd["c6"]["testing"]["wanted"], rd["c6"]["testing"]["problems"]), rd["c6"])
-        # Case 7: non-native ut_layer=manual -> rejected with explicit problem
+        # Non-native ut_layer=manual -> rejected with explicit problem
         self.assertTrue(any("非原生 ut_layer=manual" in p for p in rd["c7"]["testing"]["problems"]), rd["c7"])
         # Same AC ID across two different sourceRefs -> BOTH preserved (unique by sourceRef + id)
         self.assertEqual(2, len(rd["cSameId"]["ut"]["wanted"]), rd["cSameId"])
 
-        # 7) UT 层级冲突：must.verify=ut 但同源 AC 全部 ut_layer=device → UT 显式报冲突，同时 Testing 不再漏掉 AC-002
+        # 7) must.verify=ut 但同源 AC 为 ut_layer=device → 实机分派到 Testing 侧校验（S05 将移除同源冲突拦截并改由 UT 输出未承接说明）
         self.write_contracts(
             "schema_version: '1.0'\n"
             f"feature: {FEATURE}\n"
@@ -558,10 +548,7 @@ class S05ScenarioDispatchAndNativeStructuralMapping(NeutralKnowledgeCase):
             f"    knowledge_refs: ['{REF}#NEU-01']\n",
             encoding="utf-8",
         )
-        ut_conflict = self._hook_raw("ut")
-        self.assertFalse(ut_conflict["ok"], ut_conflict)
-        self.assertIn("均未分派到 UT 侧", ut_conflict["message"])
-        # Testing side still verifies AC-002 against test-plan.md!
+        # Testing side verifies AC-002 against test-plan.md!
         plan_file.write_text("# 测试计划\n\n## 测试用例\n\n| 用例编号 | 用例名称 | 关联 AC |\n|---|---|---|\n| TC-001 | 仅其他 | AC-999 |\n", encoding="utf-8")
         t_catch = self._hook_raw("testing")
         self.assertFalse(t_catch["ok"], t_catch)

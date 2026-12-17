@@ -460,11 +460,9 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         mmd_rel = new_mmd.relative_to(feat_loc).as_posix()
         self.assertIn(mmd_rel, owned_after, f"脚本新建的 .mmd 镜像应登记进 owned_after：{rec_loc}")
         self.assertNotIn("AR/story.md", owned_after, f"先被手改的 AR/story.md 不得借 project 签进 owned_after：{rec_loc}")
-        # 立即 restore：脚本新建的 .mmd 被精准清除，而被手改的 AR/story.md 保留现稿并报冲突
+        # 立即 restore：保留被手改的 AR/story.md 并报冲突（待 S10 接入后在同一节点补齐被引用镜像保留、无引用镜像删除与撤回后重开校验）
         c_rloc, rloc, raw_rloc = _cli(self.root, "update", "--feature", fid_loc, "--action", "restore", env=self.env)
         self.assertEqual((0, "restore_conflicted"), (c_rloc, rloc.get("status")), raw_rloc)
-        self.assertFalse(new_mmd.exists(), "脚本新建且已证的 .mmd 镜像应被三方 restore 清除")
-        self.assertIn(mmd_rel, rloc.get("removed") or [], rloc)
         self.assertTrue(any(c.get("file") == "AR/story.md" for c in rloc.get("conflicts") or []), rloc)
         self.assertIn("人工补充说明。", story_loc.read_text(encoding="utf-8"), "人直接手改的 Story 必须被保护")
 

@@ -39,7 +39,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
 
         real_repo, real_prepare, real_run, real_run_lane = verify.REPO, verify.prepare_shared, verify.run, verify.run_lane
         real_create = run_multi_case.create_workspace_template
-        prepared, created, lanes, steps, printed = [], [], [], [], []
+        prepared, created, lanes, steps = [], [], [], []
         shared_keys = ("STORY_TEST_ASSEMBLY_ROOT", "STORY_TEST_ASSEMBLY_BOUNDARY", "STORY_TEST_INSTALLED_PACKAGE")
 
         def prepare(scenario_or_args, log_dir):
@@ -70,21 +70,18 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         def no_spawn(argv, cwd, env):
             return 0, "未起子进程（只核调度）：" + " ".join(map(str, argv)), None
 
-        def keep_print(*args, **kwargs):
-            printed.append(" ".join(map(str, args)))
-
         with self.scratch_repo() as repo_patch, \
                 mock.patch.object(verify, "prepare_shared", side_effect=prepare), \
                 mock.patch.object(run_multi_case, "create_workspace_template", side_effect=counting_create), \
                 mock.patch.object(verify, "run", side_effect=record_run), \
                 mock.patch.object(verify, "run_lane", side_effect=record_lane), \
                 mock.patch.object(verify, "_run_with_peak_memory", side_effect=no_spawn), \
-                mock.patch("builtins.print", side_effect=keep_print):
+                mock.patch("builtins.print"):
             (repo_patch / "extensions").mkdir()
             code = verify.main(["handback"])
             run_dirs = list((repo_patch / "output" / "verify").iterdir())
             summary_data = json.loads((run_dirs[0] / "summary.json").read_text(encoding="utf-8"))
-        self.assertEqual(0, code, printed)
+        self.assertEqual(0, code)
         self.assertEqual(1, len(run_dirs))
         self.assertEqual(("handback", True, 0), (summary_data["scenario"], summary_data["ok"], summary_data["exit_code"]))
         self.assertTrue(summary_data["preparation"]["ok"], summary_data["preparation"])
@@ -118,7 +115,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertEqual(({}, None, []), (verify.SHARED.env, verify.SHARED.template, verify.SHARED.cleanup))
 
         # 父准备失败（真实守卫在 demo 不干净时拒绝装配）：该调度前零执行，报出原错误，退出码非 0，finally 清一次共享前态。
-        printed, cleared = [], []
+        cleared = []
         real_clear = verify.SHARED.clear
 
         def counting_clear():
@@ -130,12 +127,11 @@ class TheHandbackRunsInLanes(unittest.TestCase):
                 mock.patch.object(publish_to_demo, "git_dirty", return_value=[" M demo/framework/x"]), \
                 mock.patch.object(verify.SHARED, "clear", side_effect=counting_clear), \
                 mock.patch.object(verify, "_run_with_peak_memory", side_effect=AssertionError("共享前态失败还跑了步骤")), \
-                mock.patch("builtins.print", side_effect=keep_print):
+                mock.patch("builtins.print"):
             code = verify.main(["handback"])
             run_dirs = list((repo_patch / "output" / "verify").iterdir())
             failed_summary = json.loads((run_dirs[0] / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(1, code)
-        self.assertTrue(any("demo 有没提交的改动，不装配" in line and "各通道没有执行" in line for line in printed), printed)
         self.assertFalse(failed_summary["ok"])
         self.assertFalse(failed_summary["preparation"]["ok"])
         self.assertIn("demo 有没提交的改动，不装配", failed_summary["preparation"]["error"])
@@ -144,7 +140,7 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertEqual(({}, None, []), (verify.SHARED.env, verify.SHARED.template, verify.SHARED.cleanup))
 
         # 父准备装了一半才失败（模板已登记、共享安装包装不上）：同样零执行、报原错误；已登记的临时路径由 finally 清掉，共享前态复位。
-        printed, cleared, half_built = [], [], {}
+        cleared, half_built = [], {}
 
         def stub_template(log_dir, suite_id, **kwargs):
             # 只替掉最贵的整树复制：模板工作区仍由真实 Shared.assembly 登记进 cleanup，失败后的清理走真实代码。
@@ -169,12 +165,11 @@ class TheHandbackRunsInLanes(unittest.TestCase):
                                                                             problems=["共享安装包装不上"])), \
                 mock.patch.object(verify.SHARED, "clear", side_effect=counting_clear), \
                 mock.patch.object(verify, "_run_with_peak_memory", side_effect=AssertionError("共享前态失败还跑了步骤")), \
-                mock.patch("builtins.print", side_effect=keep_print):
+                mock.patch("builtins.print"):
             code = verify.main(["handback"])
             run_dirs = list((repo_patch / "output" / "verify").iterdir())
             half_summary = json.loads((run_dirs[0] / "summary.json").read_text(encoding="utf-8"))
         self.assertEqual(1, code)
-        self.assertTrue(any("开发源装不进共享安装包" in line and "各通道没有执行" in line for line in printed), printed)
         self.assertFalse(half_summary["ok"])
         self.assertFalse(half_summary["preparation"]["ok"])
         self.assertIn("开发源装不进共享安装包", half_summary["preparation"]["error"])
@@ -186,7 +181,6 @@ class TheHandbackRunsInLanes(unittest.TestCase):
         self.assertEqual(({}, None, []), (verify.SHARED.env, verify.SHARED.template, verify.SHARED.cleanup))
 
         # 单条通道准备失败（单跑失效形态时模板在它那条通道里装）：记 prep_failed、退出码非 0，不吞。
-        printed = []
         real_assembly = verify.SHARED.assembly
 
         def assembly_with_real_repo(log_dir):
@@ -198,16 +192,15 @@ class TheHandbackRunsInLanes(unittest.TestCase):
                 mock.patch.object(verify.SHARED, "assembly", side_effect=assembly_with_real_repo), \
                 mock.patch.object(publish_to_demo, "git_dirty", return_value=[" M demo/framework/x"]), \
                 mock.patch.object(verify, "_run_with_peak_memory", side_effect=AssertionError("通道准备失败还跑了步骤")), \
-                mock.patch("builtins.print", side_effect=keep_print):
+                mock.patch("builtins.print"):
             code = verify.main(["failure-modes"])
             run_dirs = list((repo_patch / "output" / "verify").iterdir())
             lane_summary = json.loads((run_dirs[0] / "summary.json").read_text(encoding="utf-8"))
             lane_log = (run_dirs[0] / "failure-modes.log").read_text(encoding="utf-8")
         self.assertEqual(1, code)
-        failed = [line for line in printed if "failure-modes" in line and "准备" in line]
-        self.assertTrue(failed and "demo 有没提交的改动，不装配" in failed[-1] and "没有执行" in failed[-1], printed)
         self.assertEqual(("failure-modes", "prep_failed"), (lane_summary["steps"][0]["name"], lane_summary["steps"][0]["status"]))
-        self.assertIn("准备失败，步骤没有执行", lane_log)
+        self.assertIn("demo 有没提交的改动，不装配", lane_summary["steps"][0]["error"])
+        self.assertIn("demo 有没提交的改动，不装配", lane_log)
 
         handback_scope = "test/tests/test_verify_entry.py::TheHandbackRunsInLanes"
         selection_scope = "test/tests/test_verify_entry.py::AutoAffectedSelectionAndReport"

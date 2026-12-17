@@ -1010,21 +1010,23 @@ class SvgViewGatingAndCanonicalBytesTests(TheStoryIsReviewedRegisteredAndDeliver
         _cli_json("publish", "--register")
         reg_sha = json.loads((self.story.parent / "story-src" / "state.json").read_text(encoding="utf-8"))["story"]["story_sha256"]
 
-        # 1) 切到 SVG 阅读视图：交付门输出只给 view --mode mermaid 前置，暂缓可执行 --prepare-scope 命令
+        # 1) 切到 SVG 阅读视图：交付门明确标示 SVG 阅读视图且引导走 next，不直接发可执行 goal-mode-entry.ts
         self.assertEqual(0, self.run_node("view", "--mode", "svg").returncode)
         svg_deliver = self.check("--deliver")
         self.assertEqual(0, svg_deliver.returncode, svg_deliver.stdout + svg_deliver.stderr)
-        self.assertIn("story-cli view --mode mermaid", svg_deliver.stdout)
+        self.assertIn("当前处于 SVG 阅读视图", svg_deliver.stdout)
+        self.assertIn("story-cli next", svg_deliver.stdout)
         self.assertNotIn("goal-mode-entry.ts", svg_deliver.stdout)
 
-        # 2) 切回 Mermaid：磁盘物理字节 SHA-256 与登记摘要一致，交付门恢复给出 cu-requirement.md + --prepare-scope 指引
+        # 2) 切回 Mermaid：磁盘物理字节 SHA-256 与登记摘要一致，交付门不再标示 SVG 阅读视图
         self.assertEqual(0, self.run_node("view", "--mode", "mermaid").returncode)
         disk_sha = hashlib.sha256(self.story.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
         self.assertEqual(reg_sha, disk_sha)
         ok_deliver = self.check("--deliver")
         self.assertEqual(0, ok_deliver.returncode, ok_deliver.stdout + ok_deliver.stderr)
-        self.assertIn("cu-requirement.md", ok_deliver.stdout)
-        self.assertIn("--prepare-scope", ok_deliver.stdout)
+        self.assertIn("当前 Story 交付资格通过", ok_deliver.stdout)
+        self.assertNotIn("SVG 阅读视图", ok_deliver.stdout)
+        self.assertIn("story-cli next", ok_deliver.stdout)
 
         # 3) 与原生 requirement_basis 摘要一致；真实内容修改触发交付门与原生 binding stale
         tmp2 = Path(self._tmp.name) / "cu_bind"
@@ -1272,6 +1274,49 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
                             gone["missing"])
         finally:
             spec_md.write_bytes(kept)
+
+        # 点名稿 plan/plan.md 签后被改、缺失或缺少独立签名报告 → 整单仍不到，仅 plan 判 open（Spec 仍 closed）
+        plan_md = self.unit / "plan" / "plan.md"
+        kept_plan = plan_md.read_bytes()
+        try:
+            plan_md.write_text(kept_plan.decode("utf-8") + "\n<!-- drift -->\n", encoding="utf-8")
+            p_drift = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,
+                              start_phase="story")
+            self.assertFalse(p_drift["reached"])
+            self.assertFalse(p_drift["units"][0]["phases"]["plan"]["native"]["verifier"]["ok"])
+            self.assertEqual(("closed", "open"),
+                             (p_drift["units"][0]["phases"]["spec"]["state"], p_drift["units"][0]["phases"]["plan"]["state"]))
+            self.assertTrue(any("plan" in m and "不再新鲜" in m for m in p_drift["missing"]), p_drift["missing"])
+        finally:
+            plan_md.write_bytes(kept_plan)
+
+        try:
+            plan_md.unlink()
+            p_gone = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,
+                             start_phase="story")
+            self.assertFalse(p_gone["reached"])
+            sp_pg, pl_pg = p_gone["units"][0]["phases"]["spec"], p_gone["units"][0]["phases"]["plan"]
+            self.assertEqual((False, False), (pl_pg["native"]["expected_artifacts"]["plan.md"]["exists"],
+                                              pl_pg["native"]["expected_artifacts"]["plan.md"]["non_empty"]))
+            self.assertEqual(("closed", "open"), (sp_pg["state"], pl_pg["state"]))
+            self.assertTrue(any("plan 产物" in m and "plan.md" in m and "缺失或为空" in m for m in p_gone["missing"]),
+                            p_gone["missing"])
+        finally:
+            plan_md.write_bytes(kept_plan)
+
+        plan_report = self.root / plan_row["native"]["verifier"]["report"]
+        kept_plan_report = plan_report.read_bytes()
+        try:
+            plan_report.unlink()
+            p_nosig = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,
+                              start_phase="story")
+            self.assertFalse(p_nosig["reached"])
+            sp_ns, pl_ns = p_nosig["units"][0]["phases"]["spec"], p_nosig["units"][0]["phases"]["plan"]
+            self.assertTrue(pl_ns["native"]["expected_artifacts"]["plan.md"]["exists"], pl_ns)
+            self.assertFalse(pl_ns["native"]["verifier"]["ok"], pl_ns)
+            self.assertEqual(("closed", "open"), (sp_ns["state"], pl_ns["state"]))
+        finally:
+            plan_report.write_bytes(kept_plan_report)
 
 if __name__ == "__main__":
     unittest.main()

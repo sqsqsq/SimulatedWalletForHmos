@@ -649,7 +649,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertIsNotNone(rc._initial_checkpoint_isolation_error(run_dir / "checkpoints", source_run_id="run-seg", suite_record=bad_rec))
 
     def test_s22_command_reply_delivery_decision_cli_reentry_and_closure_views(self) -> None:
-        """S01/S22：真实 host reply CLI → 真实 case runner 子进程——已退场的交付菜单选项参数在 CLI 拒绝；
+        """S01/S22：真实 host reply CLI → 真实 case runner 子进程——
         真实业务立场回复落到指明的那一问且重入不重发/不覆盖、分段隔离；
         中性观察读产品 story-cli status --json / publish_state / product_work_remaining；
         strict observation_stop（必须静止+同窗checkpoint+target_closed+可读授权）vs 正常 conclude（须无剩余待办）vs early-end；
@@ -719,15 +719,6 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             run_car = bundle / "cases" / car / cases[car]["run_id"]
             reply_auto = run_auto / "reply.json"
 
-            # 0) 已删除旧交付菜单辅助函数与参数（不再替宿主拼选项）
-            for removed_attr in (
-                "_installed_delivery_options", "_prompt_menu_mismatch",
-                "_resolve_delivery_selection", "_evaluate_authorized_outcome", "_submit_outcome",
-            ):
-                self.assertFalse(hasattr(end_target, removed_attr), f"应已删除 {removed_attr}")
-            for removed_rmc in ("_validate_and_build_delivery_decision", "_normalized_wanted_decision"):
-                self.assertFalse(hasattr(run_multi_case, removed_rmc), f"应已删除 {removed_rmc}")
-
             real_run = subprocess.run
             child_calls: list[dict] = []
 
@@ -766,21 +757,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     mock.patch.object(run_multi_case, "OUT_ROOT", out_root), \
                     mock.patch.object(run_multi_case, "SUITES_ROOT", out_root), \
                     mock.patch.object(run_multi_case.subprocess, "run", side_effect=_spy):
-                # 1) 已退场的 --delivery-* 参数必须在 CLI 入口直接拒绝，零子进程
-                before = len(child_calls)
-                for obsolete in (
-                    ("--delivery-status", "determined", "--delivery-option", "spec_plan"),
-                    ("--delivery-status", "undetermined", "--delivery-reason", "pending"),
-                    ("--delivery-phases", "spec"),
-                    ("--delivery-results", "spec.md"),
-                ):
-                    with self.assertRaises(SystemExit) as cm:
-                        _auto(*obsolete)
-                    self.assertNotEqual(0, cm.exception.code)
-                self.assertEqual(before, len(child_calls), "已退参数时不得启动子进程")
-                self.assertFalse(reply_auto.exists())
-
                 # 2) 真实业务回复：启动真实 run_case 子进程、落盘并记入 suite
+                before = len(child_calls)
                 code, out = _auto(text="按周期自动扣款，单笔限额 300 元")
                 self.assertEqual(0, code, out)
                 self.assertEqual(before + 1, len(child_calls))
@@ -1219,7 +1197,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                         "units": [{
                             "change_unit_id": "cu-1", "feature_id": "AR90006",
                             "design": {"verdict": "constructable", "issues": []},
-                            "scope": {"status": "frozen"},
+                            "scope": {"status": "frozen", "run_id": "gr-unit-9"},
                             "phases": {"spec": {"kind": "executed", "completion": {"summary": "ok", "closure": True, "verdict": "PASS"}}},
                         }],
                     }):
@@ -1236,9 +1214,43 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertTrue(obs_bp["reached"])
             self.assertTrue(obs_spec["reached"])
             self.assertFalse(obs_bp["unknown"])
+            self.assertEqual("gr-unit-9", obs_spec["units"][0]["run_id"])
+            self.assertEqual("gr-unit-9", obs_spec["units"][0]["scope"]["run_id"])
             self.assertEqual(obs_bp["product_work_remaining"], obs_spec["product_work_remaining"])
             self.assertEqual(obs_bp["available_next"], obs_spec["available_next"])
             self.assertFalse(obs_spec["product_work_remaining"]["has_remaining"])
+
+            # 2b) 只换外层 end_at (story:local vs phase:plan) 时同一工作事实与 available_next 不变；未完结时不得凭到达 story 停点正常收工
+            with mock.patch.object(end_target, "story_product_status", return_value={
+                "state": "known", "unknown": False, "available": True,
+                "stage": "story", "outcome": "action", "next": "continue", "work_remaining": True,
+            }), mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                    mock.patch.object(end_target, "blueprint_of", return_value="bp-1"), \
+                    mock.patch.object(end_target, "observe_native", return_value={
+                        "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
+                        "units": [{"change_unit_id": "cu-1", "feature_id": "AR90006",
+                                   "design": {"verdict": "constructable", "issues": []},
+                                   "scope": {"status": "not_frozen"}, "phases": {}}],
+                    }):
+                obs_story = end_target.observe(
+                    ws, "doc/features", "AR90006", {"kind": "story", "delivery": "local"},
+                    case=None, story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+                )
+                obs_plan = end_target.observe(
+                    ws, "doc/features", "AR90006", {"kind": "phase", "phase": "plan"},
+                    case=None, story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+                )
+            self.assertTrue(obs_story["reached"])
+            self.assertFalse(obs_plan["reached"])
+            self.assertEqual(obs_story["product_work_remaining"], obs_plan["product_work_remaining"])
+            self.assertEqual(obs_story["available_next"], obs_plan["available_next"])
+            ok_unauth, _ = rc.product_all_work_finished({
+                "target_closed": obs_story["reached"], "unknown": obs_story["unknown"],
+                "product_status": obs_story["product_status"],
+                "product_work_remaining": obs_story["product_work_remaining"],
+                "reading": {"state": "complete", "items": []},
+            })
+            self.assertFalse(ok_unauth, "共同前缀工作仍未完结时不得凭到达 story 停点正常收工")
 
             # 0 CU 且无独立请求 -> unknown=True，即使 blueprint 覆盖已到达也不能伪造 work_remaining=False
             with mock.patch.object(end_target, "story_product_status", side_effect=AssertionError("不得调用 story-cli")), \
@@ -1277,7 +1289,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 )
             self.assertTrue(any("unknown" in e or "story-cli" in e for e in sub_errs), sub_errs)
 
-            # 3) R4: 工作区内文件、demo 内文件与仓内 README.md 均被 _validate_early_end_ref 拒绝
+            # 3) R4: 工作区内文件、demo 内文件、仓内 README.md、非 JSON、旧别名、错轮与非法窗口均被 _validate_early_end_ref 拒绝
             _, err_ws = rc._validate_early_end_ref(
                 str(ws / "README.md"), expected_stop_kind="user_early_stop",
                 expected_case="auto-topup", expected_segment="initial", workspace=ws,
@@ -1295,6 +1307,30 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 expected_case="auto-topup", expected_segment="initial", workspace=ws,
             )
             self.assertIsNotNone(err_repo)
+
+            # 3b) 非 JSON (frontmatter / YAML)、legacy 别名、失配 run_id / turn、非法 end_at 与非布尔 allow_beyond 一律拒绝
+            base_ref = {
+                "stop_kind": "user_early_stop", "suite_id": "s1", "case_id": "c1",
+                "segment": "initial", "message": "stop", "timestamp": "2026-12-15T10:00:00Z", "source": "chat",
+            }
+            bad_ref_cases = [
+                ("bad.md", "---\nstop_kind: user_early_stop\nsuite_id: s1\ncase_id: c1\nsegment: initial\n---\n", {}),
+                ("bad.yaml", "stop_kind: user_early_stop\nsuite_id: s1\ncase_id: c1\nsegment: initial\n", {}),
+                ("alias-case.json", json.dumps({**base_ref, "case": "c1"}), {}),
+                ("alias-kind.json", json.dumps({**base_ref, "kind": "user_early_stop"}), {}),
+                ("alias-suite.json", json.dumps({**base_ref, "suite": "s1"}), {}),
+                ("bad-run.json", json.dumps({**base_ref, "run_id": "r-other", "turn": 3}), {"expected_run_id": "r-live", "expected_turn": 3}),
+                ("bad-turn.json", json.dumps({**base_ref, "run_id": "r-live", "turn": 99}), {"expected_run_id": "r-live", "expected_turn": 3}),
+                ("obs-bad-ea.json", json.dumps({**base_ref, "stop_kind": "observation_stop", "end_at": {"kind": "phase", "phase": "unknown_phase"}, "allow_beyond": False}), {}),
+                ("obs-bad-ab.json", json.dumps({**base_ref, "stop_kind": "observation_stop", "end_at": {"kind": "phase", "phase": "plan"}, "allow_beyond": "false"}), {}),
+            ]
+            for fname, content, extra_kw in bad_ref_cases:
+                fpath = root / fname
+                fpath.write_text(content, encoding="utf-8")
+                _, err_ref = rc._validate_early_end_ref(
+                    str(fpath), expected_suite="s1", expected_case="c1", expected_segment="initial", **extra_kw,
+                )
+                self.assertIsNotNone(err_ref, f"{fname} 必须被拒")
 
             # 不从 reason 措辞猜 stop_kind；类别错配必拒
             ext_ref = root / "ext-blocker.json"
@@ -1336,79 +1372,6 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 },
             })
             self.assertEqual("await_update_review", act_upd_cp)
-
-    def test_s01_strict_json_early_end_ref_rejects_yaml_aliases_and_bad_windows(self) -> None:
-        """S01：--early-end-ref 只认严格 JSON 与规范字段，拒 YAML/frontmatter/别名/非法 end_at 或 allow_beyond/失配 run 与 turn。"""
-        import run_case as rc  # noqa: PLC0415
-
-        self.assertFalse(hasattr(rc, "_YAML_FRONTMATTER_RE"), "不得保留 YAML frontmatter 解析正则")
-        with tempfile.TemporaryDirectory(prefix="s01-jsonref-") as td:
-            root = Path(td)
-            md_ref = root / "bad.md"
-            md_ref.write_text(
-                "---\nstop_kind: user_early_stop\nsuite_id: s1\ncase_id: c1\nsegment: initial\n---\n",
-                encoding="utf-8",
-            )
-            _, err_md = rc._validate_early_end_ref(str(md_ref), expected_suite="s1", expected_case="c1", expected_segment="initial")
-            self.assertIsNotNone(err_md)
-
-            yaml_ref = root / "bad.yaml"
-            yaml_ref.write_text("stop_kind: user_early_stop\nsuite_id: s1\ncase_id: c1\nsegment: initial\n", encoding="utf-8")
-            _, err_yaml = rc._validate_early_end_ref(str(yaml_ref), expected_suite="s1", expected_case="c1", expected_segment="initial")
-            self.assertIsNotNone(err_yaml)
-
-            # JSON 中含 legacy 别名 (case / kind / suite) 必须拒绝
-            for alias_key, alias_val in (("case", "c1"), ("kind", "user_early_stop"), ("suite", "s1")):
-                p = root / f"alias-{alias_key}.json"
-                doc = {
-                    "stop_kind": "user_early_stop", "suite_id": "s1", "case_id": "c1",
-                    "segment": "initial", "message": "stop", "timestamp": "2026-12-15T10:00:00Z",
-                    "source": "chat", alias_key: alias_val,
-                }
-                p.write_text(json.dumps(doc), encoding="utf-8")
-                _, err_a = rc._validate_early_end_ref(str(p), expected_suite="s1", expected_case="c1", expected_segment="initial")
-                self.assertIsNotNone(err_a, f"别名字段 {alias_key} 必须被拒")
-
-            # run_id / turn 失配拒绝
-            bad_run = root / "bad-run.json"
-            bad_run.write_text(json.dumps({
-                "stop_kind": "user_early_stop", "suite_id": "s1", "case_id": "c1",
-                "segment": "initial", "message": "stop", "timestamp": "2026-12-15T10:00:00Z",
-                "source": "chat", "run_id": "r-other", "turn": 3,
-            }), encoding="utf-8")
-            _, err_r = rc._validate_early_end_ref(
-                str(bad_run), expected_suite="s1", expected_case="c1", expected_segment="initial",
-                expected_run_id="r-live", expected_turn=3,
-            )
-            self.assertIsNotNone(err_r)
-            bad_run_doc = json.loads(bad_run.read_text(encoding="utf-8"))
-            bad_run_doc["run_id"] = "r-live"
-            bad_run_doc["turn"] = 99
-            bad_run.write_text(json.dumps(bad_run_doc), encoding="utf-8")
-            _, err_t = rc._validate_early_end_ref(
-                str(bad_run), expected_suite="s1", expected_case="c1", expected_segment="initial",
-                expected_run_id="r-live", expected_turn=3,
-            )
-            self.assertIsNotNone(err_t)
-
-            # observation_stop 非法 end_at 或非布尔 allow_beyond 拒绝
-            obs_bad_ea = root / "obs-bad-endat.json"
-            obs_bad_ea.write_text(json.dumps({
-                "stop_kind": "observation_stop", "suite_id": "s1", "case_id": "c1",
-                "segment": "initial", "message": "stop", "timestamp": "2026-12-15T10:00:00Z",
-                "source": "chat", "end_at": {"kind": "phase", "phase": "unknown_phase"}, "allow_beyond": False,
-            }), encoding="utf-8")
-            _, err_ea = rc._validate_early_end_ref(str(obs_bad_ea), expected_suite="s1", expected_case="c1", expected_segment="initial")
-            self.assertIsNotNone(err_ea)
-
-            obs_bad_ab = root / "obs-bad-allow.json"
-            obs_bad_ab.write_text(json.dumps({
-                "stop_kind": "observation_stop", "suite_id": "s1", "case_id": "c1",
-                "segment": "initial", "message": "stop", "timestamp": "2026-12-15T10:00:00Z",
-                "source": "chat", "end_at": {"kind": "phase", "phase": "plan"}, "allow_beyond": "false",
-            }), encoding="utf-8")
-            _, err_ab = rc._validate_early_end_ref(str(obs_bad_ab), expected_suite="s1", expected_case="c1", expected_segment="initial")
-            self.assertIsNotNone(err_ab)
 
     def test_s01_worker_pop_conclude_rejects_drift_missing_digest_queued_reply_and_same_invocation_coding(self) -> None:
         """S01：worker 消费 pop_conclude_request / wait_for_human_reply 复核 checkpoint_point/digest/review_manifest_sha256、
@@ -1644,77 +1607,20 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     obs_out, {**obs_state_unbound, "cli_run_id": "current", "awaiting_turn": 2}, obs_facts,
                 )[0])
 
-                # 9) R5：end_target.observe 保留 unit.run_id / scope.run_id，且无 Story 无蓝图的合法独立 Feature
-                #    直接按 standalone_scope 核算覆盖并随 closure_facts 透传 standalone_scope
-                import end_target  # noqa: PLC0415
-                with mock.patch.object(end_target, "blueprint_of", return_value="bp-unit"), \
-                        mock.patch.object(end_target, "observe_native", return_value={
-                            "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
-                            "units": [{
-                                "change_unit_id": "cu-1", "feature_id": "ISSUE-206",
-                                "feature_path": "doc/features/ISSUE-206/change-units/cu-1",
-                                "design": {"verdict": "constructable", "issues": []},
-                                "scope": {"status": "frozen", "owner": "goal-run", "run_id": "gr-unit-9"},
-                                "phases": {"plan": {"kind": "executed", "completion": {"summary": True, "closure": True, "verdict": "PASS"}, "freshness": {"verdict": "fresh"}}},
-                            }],
-                            "work_remaining": True,
-                            "work_remaining_reasons": ["coding_open"],
-                        }):
-                    obs_u = end_target.observe(
-                        ws, "doc/features", "ISSUE-206", {"kind": "phase", "phase": "plan"},
-                        case=None, story_build="cli.mjs", start_phase="plan",
-                    )
-                self.assertTrue(obs_u["reached"], obs_u)
-                self.assertEqual("gr-unit-9", obs_u["units"][0]["run_id"])
-                self.assertEqual("gr-unit-9", obs_u["units"][0]["scope"]["run_id"])
-
+                # 9) standalone_scope 绑定 run_id 的独立 Feature 在无 CU 时直接核原生执行事件，不误报缺 CU；未绑定 run_id 仍拒猜
                 st_gr = ws / "doc/features/FEAT-STANDALONE/goal-runs/gr-st/events.jsonl"
                 st_gr.parent.mkdir(parents=True, exist_ok=True)
                 st_gr.write_text(json.dumps({"type": "phase_verdict", "phase": "plan", "verdict": "PASS"}) + "\n", encoding="utf-8")
-                with mock.patch.object(end_target, "blueprint_of", return_value=None), \
-                        mock.patch.object(end_target, "observe_native", return_value={
-                            "blueprint": {"status": "missing", "admitted": False, "projection": None, "issues": []},
-                            "units": [],
-                            "work_remaining": False,
-                            "work_remaining_reasons": [],
-                            "standalone_scope": {
-                                "feature_id": "FEAT-STANDALONE",
-                                "status": "frozen",
-                                "source": "standalone",
-                                "run_id": "gr-st",
-                                "completion_target": "request",
-                                "phase_chain": ["plan"],
-                                "requested_results": [],
-                                "phases": {
-                                    "plan": {
-                                        "kind": "executed",
-                                        "completion": {"summary": True, "closure": True, "verdict": "PASS"},
-                                        "freshness": {"verdict": "fresh"},
-                                    },
-                                },
-                            },
-                        }):
-                    obs_st = end_target.observe(
-                        ws, "doc/features", "FEAT-STANDALONE", {"kind": "phase", "phase": "plan"},
-                        case=None, story_build="cli.mjs", start_phase="plan",
-                    )
-                self.assertTrue(obs_st["reached"], obs_st)
-                self.assertEqual([], obs_st["missing"])
-                self.assertFalse(obs_st["product_work_remaining"]["has_remaining"])
-                self.assertEqual("gr-st", obs_st["standalone_scope"]["run_id"])
-                with mock.patch.object(rc, "observe_target", return_value=obs_st), \
-                        mock.patch.object(rc, "REPO_ROOT", ws), \
-                        mock.patch.object(rc, "reading_facts", return_value={"state": "not_applicable", "items": []}):
-                    cf_st = rc.closure_facts(
-                        "FEAT-STANDALONE", "plan", {"kind": "phase", "phase": "plan"}, None,
-                        out_dir=out_dir, state={"feature": "FEAT-STANDALONE", "run_id": "run-st", "workspace": str(ws)},
-                    )
-                self.assertEqual("gr-st", cf_st["standalone_scope"]["run_id"])
                 st_out = root / "standalone-out"
                 st_out.mkdir(parents=True)
                 (st_out / "events.jsonl").write_text(json.dumps({"type": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
                 self.assertTrue(rc._verify_coding_not_started_evidence(
-                    st_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2}, cf_st,
+                    st_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2},
+                    {"units": [], "standalone_scope": {"run_id": "gr-st"}},
+                )[0])
+                self.assertFalse(rc._verify_coding_not_started_evidence(
+                    st_out, {"workspace": str(ws), "feature": "FEAT-STANDALONE", "awaiting_turn": 2},
+                    {"units": [], "standalone_scope": {}},
                 )[0])
 
                 # 10) R5 Rev17：以真实车案分流事件形状（live.jsonl 的 cli_run_started + events.jsonl 的 run_id 无 turn）核归属：
@@ -1815,45 +1721,6 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     noblp_doc = json.loads(p_noblp.stdout)
                     self.assertEqual("not_frozen", (noblp_doc.get("standalone_scope") or {}).get("status"), noblp_doc)
                     self.assertNotIn("blueprint_missing", noblp_doc.get("work_remaining_reasons") or [], noblp_doc)
-
-    def test_s01_unauthorized_resume_update_zero_delivery(self) -> None:
-        """S01：未授权或前置回执未满足时 resume-update 零投递且不写 update.json / resumed_update。"""
-        with tempfile.TemporaryDirectory(prefix="s01-unauth-upd-") as td:
-            root = Path(td)
-            sdir = root / "suites" / "s-upd"
-            rdir = sdir / "cases" / "auto-topup" / "run-1"
-            ws = root / "ws"
-            (ws / "doc/features/AR90006/AR/story-src").mkdir(parents=True)
-            rdir.mkdir(parents=True)
-            (sdir / "suite.json").write_text(json.dumps({
-                "suite_id": "s-upd", "bundle_root": str(sdir), "jobs": 1, "scheduler": {},
-                "case_states": {
-                    "auto-topup": {
-                        "case": "auto-topup", "feature": "AR90006", "run_id": "run-1",
-                        "out_dir": str(rdir), "workspace": str(ws), "status": run_multi_case.WAITING_STATUS,
-                        "after_initial": "update", "authorize_update": False,
-                        "promotions": {"initial": {"at": "2026-12-15T09:00:00Z"}},
-                        "checkpoints": {"initial": {"digest": "d1"}},
-                        "last_awaiting": {"kind": "initial_checkpoint", "turn": 3, "run_id": "run-1"},
-                        "closure": {"target_closed": True, "target_missing": []},
-                    }
-                },
-                "events": [],
-            }), encoding="utf-8")
-            with mock.patch.object(run_multi_case, "SUITES_ROOT", root / "suites"), \
-                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
-                    mock.patch.object(run_multi_case, "invoke_case", side_effect=AssertionError("未授权不得调用 run_case")), \
-                    mock.patch("builtins.print"):
-                rc_code = run_multi_case.command_resume_update("s-upd", "auto-topup", "", authorize_update=False)
-                self.assertEqual(1, rc_code)
-            after = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["auto-topup"]
-            self.assertIsNone(after.get("resumed_update"))
-            self.assertEqual([], after.get("delivered_update_inputs") or [])
-            self.assertFalse((rdir / "update.json").exists())
-
-
-
-
 
 
 

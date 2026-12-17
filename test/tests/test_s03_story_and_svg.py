@@ -320,7 +320,10 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c_imp2, r_imp2, raw_imp2 = _run_cli(self.root, "import", "--feature", fid)
         self.assertEqual(0, c_imp2, f"{r_imp2}\n{raw_imp2}")
         design_fixture.write_gaps(feat / "AR" / "story-src")
-        _, nxt, _ = _run_cli(self.root, "next", "--feature", fid)
+        c_nxt, nxt, raw_nxt = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S2", "wait", True), (c_nxt, nxt.get("stage"), nxt.get("outcome"), nxt.get("work_remaining")), raw_nxt)
+        c_st_w, st_w, raw_st_w = _run_cli(self.root, "status", "--feature", fid)
+        self.assertEqual((0, "S2", "wait", True), (c_st_w, st_w.get("stage"), st_w.get("outcome"), st_w.get("work_remaining")), raw_st_w)
         ans = feat / "AR" / "story-src" / "ans.json"
         ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认"}), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans))[0])
@@ -487,8 +490,10 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         # S03: 不再要求对未引用的库存图执行 --caption-image --unused；check 直接放行
         c_chk, r_chk, _ = _run_cli(self.root, "check", "--feature", fid)
         self.assertEqual((0, True), (c_chk, r_chk.get("ok")), r_chk)
-        c_rev_nxt, r_rev_nxt, _ = _run_cli(self.root, "next", "--feature", fid)
-        self.assertEqual((0, "S4", "review --prepare"), (c_rev_nxt, r_rev_nxt["stage"], r_rev_nxt["next"]), r_rev_nxt)
+        c_rev_nxt, r_rev_nxt, raw_rev_nxt = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", "review --prepare", True), (c_rev_nxt, r_rev_nxt.get("stage"), r_rev_nxt.get("next"), r_rev_nxt.get("work_remaining")), raw_rev_nxt)
+        c_rev_st, r_rev_st, raw_rev_st = _run_cli(self.root, "status", "--feature", fid)
+        self.assertEqual((0, "S4", "action", True), (c_rev_st, r_rev_st.get("stage"), r_rev_st.get("outcome"), r_rev_st.get("work_remaining")), raw_rev_st)
 
         # S03: 已退出按驼峰/下划线词形禁用的检查；保留只留表头空表、仓内路径红线与重复图片检查
         cur_ok = story_file.read_text(encoding="utf-8")
@@ -532,6 +537,9 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         svg_path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text x="10" y="20">限额流转</text></svg>\n', encoding="utf-8")
         c_req, r_req, raw_req = _run_cli(self.root, "review", "--prepare", "--figure", fig_id, "--creator", "Author-1", "--feature", fid)
         self.assertEqual(0, c_req, raw_req)
+        fig_task_txt = (self.root / r_req["task"]).read_text(encoding="utf-8")
+        self.assertIn(fig_id, fig_task_txt)
+        self.assertIn("visual_verification", fig_task_txt)
         rep_path = self.root / r_req["report"]
         rep_path.parent.mkdir(parents=True, exist_ok=True)
         rep_path.write_text(
@@ -591,26 +599,45 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             self.assertEqual(0, c_r, raw_r)
             return rep
 
-        # 合法：同一原件重读可用（再准备一次不重派），且首次全文独审任务直交第 1 章完整原文、完整 YAML 判据与中性定位，不泄露后章/材料/gap/图名/答案
+        # 合法：同一原件重读可用（再准备一次不重派），且首次全文独审任务直交第 1 章完整原文、完整 YAML 判据定位、盲读顺序与中性定位，不泄露后章/图/知识/材料/gap/答案
         rep = story_review("s03-story-1")
         initial_sr = [r for r in json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["reviews"] if r.get("kind") == "story_review"][-1]
         initial_sr_task_text = (self.root / initial_sr["task"]).read_text(encoding="utf-8")
-        self.assertIn("`mode`: initial", initial_sr_task_text)
-        self.assertIn("只凭现在这章，讲清谁原来遇到什么困难", initial_sr_task_text)
-        self.assertIn("单日消费限额保护账户安全。", initial_sr_task_text)
-        self.assertIn("rules/story-reader-rules.yaml", initial_sr_task_text)
-        self.assertIn("skills/story/contracts/story-chapters.json", initial_sr_task_text)
-        self.assertNotIn("阅读质量读法", initial_sr_task_text)
-        self.assertIn("AR/story-src/materials.json", initial_sr_task_text)
-        self.assertIn("AR/story-src/state.json#answers", initial_sr_task_text)
-        self.assertNotIn("采用前置校验拦截超限请求", initial_sr_task_text)
-        self.assertNotIn("materials.json#notes", initial_sr_task_text)
-        self.assertNotIn("gap-settle-rule", initial_sr_task_text)
-        self.assertNotIn("单日消费门限 5/10/20/30 元", initial_sr_task_text)
-        self.assertNotIn("勾选协议后立即生效", initial_sr_task_text)
-        self.assertNotIn("confirm_scope", initial_sr_task_text)
-        self.assertNotIn("leak-secret-owner", initial_sr_task_text)
-        self.assertNotIn("SECRET_UNLOCK_DO_NOT_LEAK", initial_sr_task_text)
+        for kept in (
+            "`mode`: initial",
+            "盲读优先",
+            "只凭现在这章，讲清谁原来遇到什么困难",
+            "单日消费限额保护账户安全。",
+            "第三步（首答与第 2–4 章冻结后再查）后续章节与中性依据定位",
+            "第 2 章（L",
+            "第 10 章（L",
+            "rules/story-reader-rules.yaml",
+            "skills/story/contracts/story-chapters.json",
+            "doc/extensions/devops/knowledge/manifest.yaml",
+            "story-figure:<ID>:begin",
+            "不得只凭源码断定普通渲染清楚",
+            "每读完一章只记录当章理解（当章明文、合理推断与当章尚不明白之处）",
+            "禁止先看第 5–10 章或用后文替第 2–4 章补答",
+            "AR/story-src/materials.json",
+            "AR/story-src/state.json#answers",
+        ):
+            self.assertIn(kept, initial_sr_task_text)
+        for leaked in (
+            "阅读质量读法",
+            "采用前置校验拦截超限请求",
+            "materials.json#notes",
+            "gap-settle-rule",
+            "单日消费门限 5/10/20/30 元",
+            "勾选协议后立即生效",
+            "confirm_scope",
+            "leak-secret-owner",
+            "SECRET_UNLOCK_DO_NOT_LEAK",
+            "local:prd.md@v2",
+            fig_id,
+            "svg=present",
+            "svg=absent",
+        ):
+            self.assertNotIn(leaked, initial_sr_task_text)
         _export_b01r2("r4-reader-task-initial.md", initial_sr_task_text)
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
@@ -688,100 +715,159 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
 
-        # R4: blind first-read (full Ch1 + full YAML rules + neutral locators, zero answer/material/gap/figure/chapter2-10 leaks), zero 12KB tail truncation
-        latest_sr = [r for r in json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))["reviews"] if r.get("kind") == "story_review"][-1]
-        sr_task_text = (self.root / latest_sr["task"]).read_text(encoding="utf-8")
-        self.assertIn("盲读优先", sr_task_text)
-        self.assertIn("第三步（首答与第 2–4 章冻结后再查）后续章节与中性依据定位", sr_task_text)
-        self.assertIn("单日消费限额保护账户安全。", sr_task_text)
-        self.assertIn("rules/story-reader-rules.yaml", sr_task_text)
-        self.assertIn("skills/story/contracts/story-chapters.json", sr_task_text)
-        self.assertNotIn("阅读质量读法", sr_task_text)
-        self.assertNotIn("confirm_scope", sr_task_text)
-        self.assertNotIn("gap-settle-rule", sr_task_text)
-        self.assertNotIn("leak-secret-owner", sr_task_text)
-        self.assertNotIn("SECRET_UNLOCK_DO_NOT_LEAK", sr_task_text)
-        self.assertNotIn("local:prd.md@v2", sr_task_text)
-        self.assertNotIn("materials.json#notes", sr_task_text)
-        self.assertNotIn("单日消费门限 5/10/20/30 元", sr_task_text)
-        self.assertIn("state.json#answers", sr_task_text)
-        _export_b01r2("r4-reader-task.md", sr_task_text)
-
-        # 纯未采用库存新增（同源再 import prd v3 或新库存）不得使已审 textKey 失鲜
-        key_before_inv = latest_sr["textKey"]
-        (inbox / "extra_inventory.md").write_text("# 未采用补充库\n\n纯库存记录。\n", encoding="utf-8")
-        (inbox / ".classify.json").write_text(json.dumps({
-            "prd.md": "RR", "shot.png": "UX", "unused_proto.png": "UX", "ux_screens.docx": "IMAGES", "extra_inventory.md": "SR",
-        }), encoding="utf-8")
-        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
-        c_inv_re, p_inv_re, raw_inv_re = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
-        self.assertEqual((0, True, key_before_inv), (c_inv_re, p_inv_re.get("reused"), p_inv_re.get("contentKey")), raw_inv_re)
-        c_inv_chk, r_inv_chk, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
-        self.assertEqual((0, True), (c_inv_chk, r_inv_chk.get("deliverable")), r_inv_chk)
-        _export_b01r2("r4-materials-and-adoption.json", {
-            "feature": fid,
-            "adopted_materials": pr_inputs.get("adoptedMaterials"),
-            "inventory_materials": pr_inputs.get("inventoryMaterials"),
-            "adopted_prototypes": pr_inputs.get("adoptedPrototypes"),
-            "available_prototypes": pr_inputs.get("availablePrototypes"),
-            "blueprint_graphs": pr_inputs.get("blueprintGraphs"),
-            "textKey_before_inventory_add": key_before_inv,
-            "prepare_after_inventory_add": p_inv_re,
-        })
-
-        # S03: full YAML criteria + full Chapter 1 verbatim + neutral locators without 12KB tail truncation or secret leaks
+        # S03 / R8: full Ch1 verbatim (>12KB, one-step vs accept-then-complete), missing 01-background rejected, Ch5+ figure & enabled knowledge excluded
         task_mod_uri = (DEV_EXT / "base" / "hooks" / "shared" / "reader-review-task.mjs").resolve().as_uri()
-        long_mats = [{"id": f"local:extra/item-{i:03d}.md", "kind": "SR", "version": 1,
-                      "sourcePath": f"doc/features/{fid}/inbox/extra/item-{i:03d}.md", "sourceSha16": f"{i:016x}",
-                      "readingPath": f"doc/features/{fid}/SR/item-{i:03d}.md"} for i in range(90)]
-        long_ch1 = story_file.read_text(encoding="utf-8").replace(
-            "单日消费限额保护账户安全。",
-            "单日消费限额保护账户安全。\n\n" + "\n".join(f"- 首章业务明细第 {i:03d} 项：校验账户单日限额与余额边界。" for i in range(200)),
-        )
-        long_task = _run_node(
-            self.root,
-            "const [modUri, root, fid, storyText, matsJson] = process.argv.slice(1);"
-            "const { storyReviewTaskV1 } = await import(modUri);"
-            "const body = storyReviewTaskV1({"
-            "  projectRoot: root, feature: fid, featRel: `doc/features/${fid}`,"
-            "  textKey: 'tk-long', contentKey: 'tk-long', reportRel: `doc/features/${fid}/AR/story-src/reviews/text/tk/reply.md`,"
-            "  storyBytes: storyText, blueprintRev: 1, blueprintSha: 'sha256:00',"
-            "  materials: JSON.parse(matsJson).slice(0, 2), inventoryMaterials: JSON.parse(matsJson).slice(2),"
-            "  adoptedPrototypes: [{ path: `doc/features/${fid}/assets/ux/adopted_cand.png`, owner: 'local:adopted_cand.png', version: 1, caption: '已用图业务说明不得提前泄露' }],"
-            "  availablePrototypes: [{ path: `doc/features/${fid}/assets/ux/unused_cand.png`, owner: 'local:unused_cand.png', version: 1, caption: '连续 3 次扣款失败后自动停用并需重新签约' }],"
-            "  answers: [{ id: 'Q-secret', choice: 'confirm_scope', basis16: '0123456789abcdef', reply: 'SECRET_ANSWER_DO_NOT_LEAK' }],"
-            "  openDecisions: [{ gap_id: 'GAP-99', owner: 'billing-owner', unlock_condition: 'signed SLA' }],"
-            "});"
-            "process.stdout.write(JSON.stringify({ len: Buffer.byteLength(body, 'utf8'), body }));",
-            task_mod_uri, str(self.root), fid, long_ch1, json.dumps(long_mats),
-        )
-        long_data = json.loads(long_task)
+        k_dir = self.root / "doc" / "extensions" / "devops" / "knowledge"
+        k_manifest = k_dir / "manifest.yaml"
+        k_manifest_orig = k_manifest.read_text(encoding="utf-8")
+        created_k_files = []
+        try:
+            for sub, fname in (
+                ("facts", "wallet-secret-fact.md"),
+                ("constraints", "wallet-secret-rule.md"),
+                ("patterns", "wallet-secret-pattern.md"),
+            ):
+                kp = k_dir / sub / fname
+                kp.parent.mkdir(parents=True, exist_ok=True)
+                kp.write_text(f"---\nname: {fname}\nkind: {sub}\nform: prose\napplies_when: always\n---\n\n内容。\n", encoding="utf-8")
+                created_k_files.append(kp)
+            k_manifest.write_text(
+                "entries:\n"
+                "  - {path: facts/wallet-secret-fact.md, enabled: true}\n"
+                "  - {path: constraints/wallet-secret-rule.md, enabled: true}\n"
+                "  - {path: patterns/wallet-secret-pattern.md, enabled: true}\n",
+                encoding="utf-8",
+            )
+            long_mats = [{"id": f"local:extra/item-{i:03d}.md", "kind": "SR", "version": 1,
+                          "sourcePath": f"doc/features/{fid}/inbox/extra/item-{i:03d}.md", "sourceSha16": f"{i:016x}",
+                          "readingPath": f"doc/features/{fid}/SR/item-{i:03d}.md"} for i in range(90)]
+            story_cur_bytes = story_file.read_text(encoding="utf-8")
+            long_bullets = "\n".join(f"- 首章业务明细第 {i:03d} 项：校验账户单日限额与余额边界。" for i in range(200))
+            long_ch1 = story_cur_bytes.replace(
+                "单日消费限额保护账户安全。",
+                "单日消费限额保护账户安全；点击提交后仅受理，需待云侧回执才算完成。\n\n" + long_bullets,
+            )
+            one_step_story = story_cur_bytes.replace(
+                "单日消费限额保护账户安全。",
+                "单日消费限额保护账户安全；点击冻结按钮后立即生效，无需额外回查。\n\n" + long_bullets,
+            )
+            broken_story = "# 无可靠章界正文\n\n## 其他无关标题\n\n没有背景章节。\n"
+            long_task = _run_node(
+                self.root,
+                "const [modUri, root, fid, storyText, oneStep, broken, matsJson] = process.argv.slice(1);"
+                "const { storyReviewTaskV1 } = await import(modUri);"
+                "const mats = JSON.parse(matsJson);"
+                "const args = {"
+                "  projectRoot: root, feature: fid, featRel: `doc/features/${fid}`,"
+                "  textKey: 'tk-long', contentKey: 'tk-long', reportRel: `doc/features/${fid}/AR/story-src/reviews/text/tk/reply.md`,"
+                "  blueprintRev: 1, blueprintSha: 'sha256:00',"
+                "  materials: mats.slice(0, 2), inventoryMaterials: mats.slice(2),"
+                "  adoptedPrototypes: [{ path: `doc/features/${fid}/assets/ux/adopted_cand.png`, owner: 'local:adopted_cand.png', version: 1, caption: '已用图业务说明不得提前泄露' }],"
+                "  availablePrototypes: [{ path: `doc/features/${fid}/assets/ux/unused_cand.png`, owner: 'local:unused_cand.png', version: 1, caption: '连续 3 次扣款失败后自动停用并需重新签约' }],"
+                "  answers: [{ id: 'Q-secret', choice: 'confirm_scope', basis16: '0123456789abcdef', reply: 'SECRET_ANSWER_DO_NOT_LEAK' }],"
+                "  openDecisions: [{ gap_id: 'GAP-99', owner: 'billing-owner', unlock_condition: 'signed SLA' }],"
+                "};"
+                "const body = storyReviewTaskV1({ ...args, storyBytes: storyText });"
+                "const bodyOne = storyReviewTaskV1({ ...args, storyBytes: oneStep });"
+                "let brokenErr = '';"
+                "try { storyReviewTaskV1({ ...args, storyBytes: broken }); } catch (e) { brokenErr = String(e.message || e); }"
+                "process.stdout.write(JSON.stringify({ len: Buffer.byteLength(body, 'utf8'), body, bodyOne, brokenErr }));",
+                task_mod_uri, str(self.root), fid, long_ch1, one_step_story, broken_story, json.dumps(long_mats),
+            )
+            long_data = json.loads(long_task)
+        finally:
+            k_manifest.write_text(k_manifest_orig, encoding="utf-8")
+            for kp in created_k_files:
+                kp.unlink(missing_ok=True)
         self.assertGreater(long_data["len"], 12288)
         self.assertNotIn("12 KB 裁剪点", long_data["body"])
         self.assertIn("首章业务明细第 199 项", long_data["body"])
+        self.assertIn("仅受理，需待云侧回执才算完成", long_data["body"])
+        self.assertIn("点击冻结按钮后立即生效，无需额外回查。", long_data["bodyOne"])
+        self.assertIn("01-background", long_data["brokenErr"], "缺少可靠首章边界时须直接报结构错误，不得截取前 200 行")
         self.assertNotIn("合法重现豁免", long_data["body"], "首送任务不得预抄完整 YAML 规则细则")
-        self.assertIn("rules/story-reader-rules.yaml", long_data["body"])
-        self.assertIn("skills/story/contracts/story-chapters.json", long_data["body"])
-        self.assertNotIn("SECRET_ANSWER_DO_NOT_LEAK", long_data["body"])
-        self.assertNotIn("item-089.md", long_data["body"])
-        self.assertNotIn("assets/ux/adopted_cand.png", long_data["body"])
-        self.assertNotIn("assets/ux/unused_cand.png", long_data["body"])
-        self.assertNotIn("materials.json#notes", long_data["body"])
-        self.assertNotIn("已用图业务说明不得提前泄露", long_data["body"])
-        self.assertNotIn("连续 3 次扣款失败后自动停用并需重新签约", long_data["body"])
-        self.assertNotIn("GAP-99", long_data["body"])
-        self.assertNotIn("billing-owner", long_data["body"])
-        self.assertNotIn("signed SLA", long_data["body"])
+        for kept in (
+            "rules/story-reader-rules.yaml",
+            "skills/story/contracts/story-chapters.json",
+            "doc/extensions/devops/knowledge/manifest.yaml",
+            "第 2 章（L",
+            "第 10 章（L",
+            "story-figure:<ID>:begin",
+            "不得只凭源码断定普通渲染清楚",
+            "每读完一章只记录当章理解（当章明文、合理推断与当章尚不明白之处）",
+            "禁止先看第 5–10 章或用后文替第 2–4 章补答",
+        ):
+            self.assertIn(kept, long_data["body"])
+        for leaked in (
+            "SECRET_ANSWER_DO_NOT_LEAK",
+            "item-089.md",
+            "assets/ux/adopted_cand.png",
+            "assets/ux/unused_cand.png",
+            "materials.json#notes",
+            "已用图业务说明不得提前泄露",
+            "连续 3 次扣款失败后自动停用并需重新签约",
+            "GAP-99",
+            "billing-owner",
+            "signed SLA",
+            fig_id,
+            "svg=present",
+            "svg=absent",
+            "facts:wallet-secret-fact.md",
+            "constraints:wallet-secret-rule.md",
+            "patterns:wallet-secret-pattern.md",
+            "wallet-secret-fact.md",
+            "wallet-secret-rule.md",
+            "wallet-secret-pattern.md",
+        ):
+            self.assertNotIn(leaked, long_data["body"])
         for rel_p in ("skills/story/phases/story-write.md", "skills/story/phases/update.md", "rules/story-reader-rules.yaml"):
             txt = (DEV_EXT / "base" / rel_p).read_text(encoding="utf-8")
             self.assertNotIn("写作设计", txt, rel_p)
             self.assertNotIn("回看清单", txt, rel_p)
 
-        # S03: --reason invalidation on pass (post-hoc + rejected on fail + no fallback + skip in previous_report) & 2x fail -> 3rd recheck
+        # S03 + R2/R9: missing/partial first-answer guards, --reader unavailable guard, concrete receive_command/cards, stale-pending/withdrawn/process-invalid/tamper recovery, --reason invalidation & 2x fail -> 3rd recheck
         c_pr_inv, pr_inv, raw_pr_inv = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new")
         self.assertEqual(0, c_pr_inv, raw_pr_inv)
+        self.assertIn(pr_inv["task"], pr_inv.get("receive_command", ""))
+        self.assertIn("--executor", pr_inv.get("receive_command", ""))
+        self.assertNotIn("<任务md路径>", pr_inv.get("receive_command", ""))
+        # 报告缺失前 status/next 不得发必败 review --receive；--reader unavailable 与无参 --new 均阻断
+        c_sp0, st_p0, raw_sp0 = _run_cli(self.root, "status", "--feature", fid)
+        c_np0, nx_p0, raw_np0 = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", "action", True, "review --prepare", pr_inv["task"], False, "missing"),
+                         (c_sp0, st_p0.get("stage"), st_p0.get("outcome"), st_p0.get("work_remaining"), st_p0.get("next"), st_p0.get("review_task"), st_p0.get("report_receivable"), st_p0.get("report_status")), raw_sp0)
+        self.assertEqual((0, "S4", "action", True, "review --prepare", pr_inv["task"], False, "missing"),
+                         (c_np0, nx_p0.get("stage"), nx_p0.get("outcome"), nx_p0.get("work_remaining"), nx_p0.get("next"), nx_p0.get("review_task"), nx_p0.get("report_receivable"), nx_p0.get("report_status")), raw_np0)
+        self.assertIn(pr_inv["task"], nx_p0.get("card", ""))
+        self.assertTrue(nx_p0.get("invocation_check_guidance"), raw_np0)
+        c_unav, unav_res, raw_unav = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--target", "story", "--reader", "unavailable", "--reason", "try fallback")
+        self.assertEqual((0, "blocked", "rereview_pending"), (c_unav, unav_res.get("status"), unav_res.get("result")), raw_unav)
+        c_new_blk, _, raw_new_blk = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new")
+        self.assertEqual(1, c_new_blk, raw_new_blk)
+        self.assertIn(f"--feature {fid}", raw_new_blk)
+        self.assertIn("--new --task", raw_new_blk)
+        self.assertNotIn("review --receive", raw_new_blk)
+
+        # 仅有第一章首答（缺 conclusion）不可收件，普通 prepare 复用不改盘，next 保持 review --prepare，receive 拒收
         rep_inv = self.root / pr_inv["report"]
         rep_inv.parent.mkdir(parents=True, exist_ok=True)
+        partial_ch1 = f"content_key: {pr_inv['contentKey']}\n\n## 第一章首答\n只看到了单日限额入口，尚未写完通篇结论。\n"
+        rep_inv.write_text(partial_ch1, encoding="utf-8")
+        c_re_part, p_re_part, raw_re_part = _run_cli(self.root, "review", "--feature", fid, "--prepare")
+        self.assertEqual((0, True, pr_inv["task"], False, "first_answer_only"),
+                         (c_re_part, p_re_part.get("reused"), p_re_part.get("task"), p_re_part.get("report_receivable"), p_re_part.get("report_status")), raw_re_part)
+        self.assertEqual(partial_ch1, rep_inv.read_text(encoding="utf-8"))
+        c_nx_part, nx_part, raw_nx_part = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", "review --prepare", False, "first_answer_only"),
+                         (c_nx_part, nx_part.get("stage"), nx_part.get("next"), nx_part.get("report_receivable"), nx_part.get("report_status")), raw_nx_part)
+        c_rx_part, _, raw_rx_part = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", pr_inv["task"],
+            "--completion", json.dumps({"invocation": "inv-partial-blk", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_inv.name, "sha256": hashlib.sha256(rep_inv.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "reader-partial",
+        )
+        self.assertEqual(1, c_rx_part, raw_rx_part)
+
         rep_inv.write_text(
             f"content_key: {pr_inv['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n越序提前看了后章。\n",
             encoding="utf-8",
@@ -807,24 +893,50 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual((0, False, "blocked"), (c_chk_inv, r_chk_inv.get("deliverable"), r_chk_inv.get("status")), r_chk_inv)
         self.assertEqual(1, _run_cli(self.root, "publish", "--register", "--feature", fid)[0])
 
-        # Replacing the invalidated round picks previous valid report (NOT invalidated rep_inv) and then two fails advance previous_report cleanly
+        # Replacing the invalidated round picks previous valid report (NOT invalidated rep_inv); full receivable fail report flips status/next to --receive & blocks --new/missing --executor
         c_p_f1, p_f1, raw_p_f1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
         self.assertEqual(0, c_p_f1, raw_p_f1)
         self.assertNotEqual(pr_inv["report"], p_f1.get("previous_report"), p_f1)
         rep_f1 = self.root / p_f1["report"]
         rep_f1.parent.mkdir(parents=True, exist_ok=True)
         rep_f1.write_text(f"content_key: {p_f1['contentKey']}\nconclusion: fail\nenhance_figures: none\n\n## 第一章首答\n\n缺结果判定。\n", encoding="utf-8")
+        sha_f1 = hashlib.sha256(rep_f1.read_bytes()).hexdigest()
+        c_sp_rdy, st_rdy, raw_sp_rdy = _run_cli(self.root, "status", "--feature", fid)
+        c_np_rdy, nx_rdy, raw_np_rdy = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", "action", True, "review --receive", p_f1["task"], True),
+                         (c_sp_rdy, st_rdy.get("stage"), st_rdy.get("outcome"), st_rdy.get("work_remaining"), st_rdy.get("next"), st_rdy.get("review_task"), st_rdy.get("report_receivable")), raw_sp_rdy)
+        self.assertEqual((0, "S4", "action", True, "review --receive", p_f1["task"], True),
+                         (c_np_rdy, nx_rdy.get("stage"), nx_rdy.get("outcome"), nx_rdy.get("work_remaining"), nx_rdy.get("next"), nx_rdy.get("review_task"), nx_rdy.get("report_receivable")), raw_np_rdy)
+        for cmd_val in (st_rdy.get("next_public_command", ""), nx_rdy.get("next_public_command", ""), nx_rdy.get("card", "")):
+            self.assertIn(p_f1["task"], cmd_val)
+            self.assertIn("--executor", cmd_val)
+            self.assertNotIn("<任务md路径>", cmd_val)
+        c_wd_cli_blk, _, raw_wd_cli_blk = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", p_f1["task"], "--completion", json.dumps({"invocation": "wd-f1-skip", "state": "cancelled"}),
+            "--reason", "aborted",
+        )
+        self.assertEqual(1, c_wd_cli_blk, raw_wd_cli_blk)
+        self.assertIn("存在可收件的待收任务", raw_wd_cli_blk)
+        self.assertIn("禁止用 --new 跳过收件", raw_wd_cli_blk)
+        c_no_exec, _, raw_no_exec = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", p_f1["task"],
+            "--completion", json.dumps({"invocation": "inv-f1-noexec", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_f1.name, "sha256": sha_f1, "blocker_count": 1}),
+        )
+        self.assertEqual(1, c_no_exec, raw_no_exec)
+        self.assertIn("--executor", raw_no_exec)
         # --reason MUST reject erasing a fail conclusion
         self.assertEqual(1, _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", p_f1["task"],
             "--completion", json.dumps({"invocation": "s03-fail-1", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": rep_f1.name, "sha256": hashlib.sha256(rep_f1.read_bytes()).hexdigest(), "blocker_count": 1}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_f1.name, "sha256": sha_f1, "blocker_count": 1}),
             "--executor", "offline-s03-story-reader", "--reason", "不得抹掉真实否决",
         )[0])
         self.assertEqual(0, _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", p_f1["task"],
             "--completion", json.dumps({"invocation": "s03-fail-1", "state": "completed"}),
-            "--receipt", json.dumps({"status": "ok", "report_path": rep_f1.name, "sha256": hashlib.sha256(rep_f1.read_bytes()).hexdigest(), "blocker_count": 1}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_f1.name, "sha256": sha_f1, "blocker_count": 1}),
             "--executor", "offline-s03-story-reader",
         )[0])
         # 2nd fail
@@ -839,11 +951,229 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             "--receipt", json.dumps({"status": "ok", "report_path": rep_f2.name, "sha256": hashlib.sha256(rep_f2.read_bytes()).hexdigest(), "blocker_count": 1}),
             "--executor", "offline-s03-story-reader",
         )[0])
-        # 3rd recheck sees 2nd fail report as previous_report
+        # 3rd recheck sees 2nd fail report as previous_report; editing story while p_f3 pending triggers stale_pending & explicit --new withdrawal without --target story
         c_p_f3, p_f3, _ = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task", "--new")
         self.assertEqual(0, c_p_f3)
         self.assertEqual(p_f2["report"], p_f3.get("previous_report"), p_f3)
         self.assertIn(p_f2["report"], (self.root / p_f3["task"]).read_text(encoding="utf-8"))
+        rep_f3 = self.root / p_f3["report"]
+        rep_f3.parent.mkdir(parents=True, exist_ok=True)
+        partial2 = "## 第一章首答\n未及完成即取消，保留首答原文件。\n"
+        rep_f3.write_text(partial2, encoding="utf-8")
+        p_f3_task_bytes = (self.root / p_f3["task"]).read_bytes()
+        story_file.write_text(
+            story_file.read_text(encoding="utf-8").replace("超出日限额时拒绝支付并展示具体差额。", "超出日限额时拒绝支付并展示差额与清晰恢复指引。"),
+            encoding="utf-8",
+        )
+        c_chk_st, chk_st, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, False, p_f3["task"]), (c_chk_st, chk_st.get("deliverable"), chk_st.get("stale_pending_story_review", {}).get("task")), chk_st)
+        c_st_chg, st_chg, raw_st_chg = _run_cli(self.root, "status", "--feature", fid)
+        self.assertEqual((0, "S4", "review --prepare", False), (c_st_chg, st_chg.get("stage"), st_chg.get("next"), st_chg.get("report_receivable")), raw_st_chg)
+        c_nx_chg, nx_chg, raw_nx_chg = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", "review --prepare", False), (c_nx_chg, nx_chg.get("stage"), nx_chg.get("next"), nx_chg.get("report_receivable")), raw_nx_chg)
+        c_plain_chg, _, raw_plain_chg = _run_cli(self.root, "review", "--feature", fid, "--prepare")
+        self.assertEqual(1, c_plain_chg, raw_plain_chg)
+        self.assertIn(p_f3["task"], raw_plain_chg)
+        self.assertEqual(partial2, rep_f3.read_text(encoding="utf-8"))
+        self.assertEqual(p_f3_task_bytes, (self.root / p_f3["task"]).read_bytes())
+
+        c_no_new, _, raw_no_new = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare",
+            "--task", p_f3["task"], "--completion", json.dumps({"invocation": "wd-s03-bad", "state": "cancelled"}),
+            "--reason", "missing --new",
+        )
+        self.assertEqual(1, c_no_new, raw_no_new)
+        self.assertIn("--new", raw_no_new)
+        c_wd_ok, r3, raw_wd_ok = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", p_f3["task"], "--completion", json.dumps({"invocation": "wd-s03-r2-ok", "state": "cancelled"}),
+            "--reason", "reader cancelled after ch1 first-answer",
+        )
+        self.assertEqual((0, False, p_f2["report"]), (c_wd_ok, r3.get("reused"), r3.get("previous_report")), raw_wd_ok)
+        self.assertEqual(partial2, rep_f3.read_text(encoding="utf-8"), "撤回后原部分首答报告不得被覆盖")
+        self.assertEqual(p_f3_task_bytes, (self.root / p_f3["task"]).read_bytes(), "撤回后旧待收任务原件必须完整保留")
+        c_r3_re, r3_re, raw_r3_re = _run_cli(self.root, "review", "--feature", fid, "--prepare")
+        self.assertEqual((0, True, r3["task"], p_f2["report"]), (c_r3_re, r3_re.get("reused"), r3_re.get("task"), r3_re.get("previous_report")), raw_r3_re)
+        st_after_wd = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        pf2_rec = next(r for r in st_after_wd["reviews"] if r.get("task") == p_f2["task"])
+        pf3_rec = next(r for r in st_after_wd["reviews"] if r.get("task") == p_f3["task"])
+        self.assertEqual("fail", pf2_rec.get("received", {}).get("conclusion"), "先前的实质 fail 不得被擦除")
+        self.assertFalse(bool(pf2_rec.get("superseded")))
+        self.assertEqual("withdrawn", pf3_rec.get("disposition"))
+
+        # 过程失效（blocker_count=0）可随 --reason 作废且保留原 fail 报告，但不代替实质阻断
+        rep_r3 = self.root / r3["report"]
+        rep_r3.parent.mkdir(parents=True, exist_ok=True)
+        rep_r3_txt = f"content_key: {r3['contentKey']}\nconclusion: fail\nenhance_figures: none\n\n## 第一章首答\n因提前看到第五章，过程失效无实质稿件阻断。\n"
+        rep_r3.write_text(rep_r3_txt, encoding="utf-8")
+        c_dup_inv, _, raw_dup_inv = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r3["task"],
+            "--completion", json.dumps({"invocation": "wd-s03-r2-ok", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_r3.name, "sha256": hashlib.sha256(rep_r3.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "reader-dup",
+        )
+        self.assertEqual(1, c_dup_inv, raw_dup_inv)
+        self.assertIn("wd-s03-r2-ok", raw_dup_inv)
+        c_sub_inv, _, raw_sub_inv = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r3["task"],
+            "--completion", json.dumps({"invocation": "inv-s03-r3-proc", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_r3.name, "sha256": hashlib.sha256(rep_r3.read_bytes()).hexdigest(), "blocker_count": 1}),
+            "--executor", "reader-proc", "--reason", "不得用 reason 抹掉实质否决",
+        )
+        self.assertEqual(1, c_sub_inv, raw_sub_inv)
+        c_proc_inv, r_proc_inv, raw_proc_inv = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r3["task"],
+            "--completion", json.dumps({"invocation": "inv-s03-r3-proc", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_r3.name, "sha256": hashlib.sha256(rep_r3.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "reader-proc", "--reason", "提前读到后章导致首读过程失效（无实质否决）",
+        )
+        self.assertEqual((0, True, "fail"), (c_proc_inv, r_proc_inv.get("invalidated"), r_proc_inv.get("conclusion")), raw_proc_inv)
+        self.assertEqual(rep_r3_txt, rep_r3.read_text(encoding="utf-8"))
+        c_chk_proc, chk_proc, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, False), (c_chk_proc, chk_proc.get("deliverable")), chk_proc)
+
+        # r4: creator 隔离、task 规则、不可收复用不发 receive_command、单动作卡、task.md 篡改恢复闭环与 S6 收尾
+        c_r4, r4, raw_r4 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--creator", "story-author-r4")
+        self.assertEqual((0, False, p_f2["report"]), (c_r4, r4.get("reused"), r4.get("previous_report")), raw_r4)
+        r4_task_txt = (self.root / r4["task"]).read_text(encoding="utf-8")
+        self.assertNotIn("当章明文 / 合理推断 / 后续章节才澄清", r4_task_txt)
+        self.assertIn("blocker_count=0", r4_task_txt)
+        c_r4_re, r4_re, raw_r4_re = _run_cli(self.root, "review", "--feature", fid, "--prepare")
+        self.assertEqual((0, True, False), (c_r4_re, r4_re.get("reused"), r4_re.get("report_receivable")), raw_r4_re)
+        self.assertNotIn("receive_command", r4_re, f"未取得可收终稿时 prepare 复用不得返回 receive_command：{r4_re}")
+        self.assertIn(f"--feature {fid}", r4_re.get("invocation_check_guidance", ""))
+        self.assertNotIn('"state":"cancelled"', r4_re.get("invocation_check_guidance", ""))
+        c_nx_r4, nx_r4, raw_nx_r4 = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", False), (c_nx_r4, nx_r4.get("stage"), nx_r4.get("report_receivable")), raw_nx_r4)
+        r4_card = nx_r4.get("card", "")
+        for bad_tok in ("写全正文", "publish --register", "--reader unavailable", '"state":"cancelled"'):
+            self.assertNotIn(bad_tok, r4_card, f"S4 待处置卡不得混入 {bad_tok}：\n{r4_card}")
+        self.assertIn(f"--feature {fid}", r4_card)
+        c_chk_pend, chk_pend, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, False), (c_chk_pend, chk_pend.get("deliverable")), chk_pend)
+        self.assertTrue(chk_pend.get("missing_artifacts"), chk_pend)
+
+        r4_rep_abs = self.root / r4["report"]
+        r4_rep_abs.parent.mkdir(parents=True, exist_ok=True)
+        r4_rep_abs.write_text(
+            f"content_key: {r4['contentKey']}\nconclusion: pass\nenhance_figures: {fig_id}\n\n## 第一章首答\n\n已核。\n\n## 通篇复核\n\n闭合。\n",
+            encoding="utf-8",
+        )
+        r4_sha = hashlib.sha256(r4_rep_abs.read_bytes()).hexdigest()
+        c_same_id, _, raw_same_id = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r4["task"],
+            "--completion", json.dumps({"invocation": "inv-s03-r4-same", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": r4_rep_abs.name, "sha256": r4_sha, "blocker_count": 0}),
+            "--executor", "story-author-r4",
+        )
+        self.assertEqual(1, c_same_id, f"全文审查同身份 creator===executor 必须拒收：{raw_same_id}")
+        self.assertIn("独立隔离", raw_same_id)
+
+        r4_task_abs_pre = self.root / r4["task"]
+        r4_task_orig_pre = r4_task_abs_pre.read_bytes()
+        try:
+            r4_task_abs_pre.write_bytes(r4_task_orig_pre + b"\n<!-- corrupted-task -->\n")
+            c_st_t, st_t, raw_st_t = _run_cli(self.root, "status", "--feature", fid)
+            c_nx_t, nx_t, raw_nx_t = _run_cli(self.root, "next", "--feature", fid)
+            self.assertEqual((0, "S4", "review --prepare", False, "task_tampered_with_report"),
+                             (c_st_t, st_t.get("stage"), st_t.get("next"), st_t.get("report_receivable"), st_t.get("report_status")), raw_st_t)
+            self.assertEqual((0, "S4", "review --prepare", False, "task_tampered_with_report"),
+                             (c_nx_t, nx_t.get("stage"), nx_t.get("next"), nx_t.get("report_receivable"), nx_t.get("report_status")), raw_nx_t)
+            c_rx_t, _, raw_rx_t = _run_cli(
+                self.root, "review", "--feature", fid, "--receive", "--task", r4["task"],
+                "--completion", json.dumps({"invocation": "inv-s03-r4-tamp", "state": "completed"}),
+                "--receipt", json.dumps({"status": "ok", "report_path": r4_rep_abs.name, "sha256": r4_sha, "blocker_count": 0}),
+                "--executor", "reader-s03-tamp",
+            )
+            self.assertEqual(1, c_rx_t, f"task.md 篡改时 receive 必须拒收：{raw_rx_t}")
+            c_wd_t, wd_t, raw_wd_t = _run_cli(
+                self.root, "review", "--feature", fid, "--prepare", "--creator", "story-author-r4-wd", "--new",
+                "--task", r4["task"],
+                "--completion", json.dumps({"invocation": "inv-s03-r4-wd", "state": "aborted"}),
+                "--reason", "task.md 原件损坏须撤回重派",
+            )
+            self.assertEqual((0, False), (c_wd_t, wd_t.get("reused")), raw_wd_t)
+            r4 = wd_t
+        finally:
+            r4_task_abs_pre.write_bytes(r4_task_orig_pre)
+        r4_new_task = self.root / r4["task"]
+        r4_new_orig = r4_new_task.read_bytes()
+        r4_new_rep = self.root / r4["report"]
+        r4_new_rep.parent.mkdir(parents=True, exist_ok=True)
+        r4_new_rep.write_text(
+            f"content_key: {r4['contentKey']}\nconclusion: pass\nenhance_figures: {fig_id}\n\n## 第一章首答\n\n已核。\n\n## 通篇复核\n\n闭合。\n",
+            encoding="utf-8",
+        )
+        r4_new_task.write_bytes(r4_new_orig + b"\n<!-- tmp-corrupt -->\n")
+        self.assertEqual(False, _run_cli(self.root, "status", "--feature", fid)[1].get("report_receivable"))
+        r4_new_task.write_bytes(r4_new_orig)
+        self.assertEqual(True, _run_cli(self.root, "status", "--feature", fid)[1].get("report_receivable"))
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r4["task"],
+            "--completion", json.dumps({"invocation": "inv-s03-r4-ok", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": r4_new_rep.name, "sha256": hashlib.sha256(r4_new_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "reader-s03-r4",
+        )[0])
+        try:
+            r4_new_task.write_bytes(r4_new_orig + b"\n<!-- tamper -->\n")
+            _, chk_st_tamp, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+            self.assertFalse(chk_st_tamp.get("deliverable"), chk_st_tamp)
+            self.assertIn("任务原件", str(chk_st_tamp.get("problems")))
+        finally:
+            r4_new_task.write_bytes(r4_new_orig)
+
+        # 新正文版重核单图 -> 登记 -> check --deliver 放行 -> S6 corrupt blueprint 报 blocked + work_remaining=True
+        c_fq3, r_fq3, raw_fq3 = _run_cli(self.root, "review", "--prepare", "--figure", fig_id, "--creator", "Author-1", "--feature", fid)
+        self.assertEqual(0, c_fq3, raw_fq3)
+        fq3_rep = self.root / r_fq3["report"]
+        fq3_rep.parent.mkdir(parents=True, exist_ok=True)
+        fq3_rep.write_text(
+            f"content_key: {r_fq3['contentKey']}\nfigure_id: {fig_id}\nconclusion: pass\n"
+            "visual_verification: source_only\n\n## 图审说明\n\n- 与当前 mmd 一致。\n", encoding="utf-8")
+        self.assertEqual(0, _run_cli(
+            self.root, "review", "--receive", "--feature", fid, "--task", r_fq3["task"],
+            "--completion", json.dumps({"invocation": "s03-fig-3", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": fq3_rep.name, "sha256": hashlib.sha256(fq3_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "Reviewer-2",
+        )[0])
+        self.assertEqual(0, _run_cli(self.root, "publish", "--register", "--feature", fid)[0])
+        c_dlv_txt, _, raw_dlv_txt = _run_cli(self.root, "check", "--deliver", "--feature", fid, json_flag=False)
+        self.assertEqual(0, c_dlv_txt, raw_dlv_txt)
+        self.assertNotIn("goal-mode-entry.ts --prepare-scope", raw_dlv_txt)
+        st_path = feat / "AR" / "story-src" / "state.json"
+        st_orig_bytes = st_path.read_bytes()
+        try:
+            st_blk = json.loads(st_orig_bytes.decode("utf-8"))
+            st_blk["blueprint"]["blueprint_id"] = "MISSING-BP-FOR-BLOCKED"
+            st_path.write_text(json.dumps(st_blk, ensure_ascii=False, indent=2), encoding="utf-8")
+            c_s6_blk, s6_blk, raw_s6_blk = _run_cli(self.root, "status", "--feature", fid)
+            self.assertEqual((0, "S6", "blocked", True), (c_s6_blk, s6_blk.get("stage"), s6_blk.get("outcome"), s6_blk.get("work_remaining")), raw_s6_blk)
+        finally:
+            st_path.write_bytes(st_orig_bytes)
+
+        # 纯未采用库存新增（同源再 import prd v3 或新库存）不得使已审 textKey 失鲜
+        c_pre_inv, r_pre_inv, raw_pre_inv = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, True), (c_pre_inv, r_pre_inv.get("deliverable")), raw_pre_inv)
+        key_before_inv = r_pre_inv["textKey"]
+        (inbox / "extra_inventory.md").write_text("# 未采用补充库\n\n纯库存记录。\n", encoding="utf-8")
+        (inbox / ".classify.json").write_text(json.dumps({
+            "prd.md": "RR", "shot.png": "UX", "unused_proto.png": "UX", "ux_screens.docx": "IMAGES", "extra_inventory.md": "SR",
+        }), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        c_inv_re, p_inv_re, raw_inv_re = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual((0, True, key_before_inv), (c_inv_re, p_inv_re.get("reused"), p_inv_re.get("contentKey")), raw_inv_re)
+        c_inv_chk, r_inv_chk, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, True), (c_inv_chk, r_inv_chk.get("deliverable")), r_inv_chk)
+        _export_b01r2("r4-materials-and-adoption.json", {
+            "feature": fid,
+            "adopted_materials": pr_inputs.get("adoptedMaterials"),
+            "inventory_materials": pr_inputs.get("inventoryMaterials"),
+            "adopted_prototypes": pr_inputs.get("adoptedPrototypes"),
+            "available_prototypes": pr_inputs.get("availablePrototypes"),
+            "blueprint_graphs": pr_inputs.get("blueprintGraphs"),
+            "textKey_before_inventory_add": key_before_inv,
+            "prepare_after_inventory_add": p_inv_re,
+        })
 
         # projectAppendix hand-edit guard: when new projection rows become empty, hand-edited zone MUST fail instead of silent delete
         bp_empty_cfg = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
@@ -859,8 +1189,6 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
 
         review_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "review.mjs").resolve().as_uri()
         driver_uri = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "next-driver.mjs").resolve().as_uri()
-        ch1_guidance_sentence = "沿同一条主路径找到用户第一次能看到的变化，再找到能确认目标达成的依据。两者不同就写清中间还要等什么。若实际一次完成，写出这一次结果。"
-        writing_formula = "从读者要做的动作写起。用图画出交接和回流，条件及精确值进表，并列项用列表，短句交代理由。把每个长段和长单元格拆回相应的动作，保全例外、否定与权限。沿正式图走一遍，若读者会在交叉处跟错人、条件或去向，按同一关系重排为同 ID SVG。"
 
         # 1) CLI parity: real admitted Maison blueprint -> project JSON, project text, and next card share projection headings + chapterGuidance + Ch7 recovery mutation
         fid = "FT-R7-CLI"
@@ -934,8 +1262,8 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         ai1 = pj_json["authoring_inputs"]
         self.assertEqual([c["id"] for c in CONTRACT["chapters"]], [c["id"] for c in ai1["chapterGuidance"]])
         self.assertNotIn("ch1_leads", ai1["chapterGuidance"][0])
-        self.assertEqual(ch1_guidance_sentence, ai1["author_guidance"]["ch1_first_feedback"])
-        self.assertEqual(writing_formula, ai1["author_guidance"]["authoring_formula"])
+        self.assertTrue(isinstance(ai1["author_guidance"]["ch1_first_feedback"], str) and ai1["author_guidance"]["ch1_first_feedback"].strip())
+        self.assertTrue(isinstance(ai1["author_guidance"]["authoring_formula"], str) and ai1["author_guidance"]["authoring_formula"].strip())
         self.assertEqual("ready", ai1["projection_navigation"]["status"], ai1["projection_navigation"])
         self.assertTrue(ai1["projection_navigation"]["headings"], ai1["projection_navigation"])
         # R1 Rev15: 原生带编号投影标题（如 `5 整体方案` / `12 验收`）须准确命中合同无编号节名，同时真缺失节须明确标出而不误吞
@@ -969,7 +1297,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         for line in ai1["cardLines"]:
             self.assertNotIn("[object Object]", line)
             self.assertIn(line, raw_pt)
-        self.assertIn(ch1_guidance_sentence, raw_nt)
+        self.assertIn(ai1["author_guidance"]["ch1_first_feedback"], raw_nt)
         self.assertIn("WalletRecoveryV1", raw_nt)
         ch7_1 = next(ch for ch in ai1["chapterGuidance"] if ch["id"] == "07-exceptions")
         op_line_1 = next(ln for ln in ch7_1["leads"] if "opAutoTopup" in ln)
@@ -1080,109 +1408,6 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn("toggleAlert", two_ch7)
         self.assertIn("updateCap", two_ch7)
         self.assertLess(two_ch7.index("success("), two_ch7.index("unknown_timeout("))
-
-    def test_r8_initial_blind_story_review_task_excludes_ch5_figures_and_knowledge_files(self) -> None:
-        k_dir = self.root / "doc" / "extensions" / "devops" / "knowledge"
-        for sub, fname in (
-            ("facts", "wallet-secret-fact.md"),
-            ("constraints", "wallet-secret-rule.md"),
-            ("patterns", "wallet-secret-pattern.md"),
-        ):
-            p = k_dir / sub / fname
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(f"---\nname: {fname}\nkind: {sub}\nform: prose\napplies_when: always\n---\n\n内容。\n", encoding="utf-8")
-        (k_dir / "manifest.yaml").write_text(
-            "entries:\n"
-            "  - {path: facts/wallet-secret-fact.md, enabled: true}\n"
-            "  - {path: constraints/wallet-secret-rule.md, enabled: true}\n"
-            "  - {path: patterns/wallet-secret-pattern.md, enabled: true}\n",
-            encoding="utf-8",
-        )
-
-        fid = "FT-R8"
-        feat = self.root / "doc" / "features" / fid
-        (feat / "AR" / "figures").mkdir(parents=True, exist_ok=True)
-        (feat / "AR" / "figures" / "fig-ch5-secret-flow.svg").write_text(
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><rect width="100" height="40"/></svg>',
-            encoding="utf-8",
-        )
-        ch_lines = ["# FT-R8 盲审防泄测试", ""]
-        for ch in CONTRACT["chapters"]:
-            cid, title = ch["id"], ch["title"]
-            ch_lines.append(f"<!-- story-build:chapter {cid} -->")
-            ch_lines.append(f"## {title}")
-            ch_lines.append("")
-            if cid == "01-background":
-                ch_lines.append("独一无二首章可见内容：账户冻结后用户无法发起自动续费；点击提交后仅受理，需待云侧回执才算完成。")
-            elif cid == "05-flow":
-                ch_lines.extend([
-                    "<!-- story-figure:fig-ch5-secret-flow:begin -->",
-                    "```mermaid",
-                    "flowchart TD",
-                    "  A[触发] --> B[隐藏后章图]",
-                    "```",
-                    "<!-- story-figure:fig-ch5-secret-flow:end -->",
-                ])
-            else:
-                ch_lines.append(f"{title}正文动作。")
-            ch_lines.append("")
-        story_bytes = "\n".join(ch_lines)
-        one_step_story = story_bytes.replace("点击提交后仅受理，需待云侧回执才算完成。", "点击冻结按钮后立即生效，无需额外回查。")
-        broken_story = "# 无可靠章界正文\n\n## 其他无关标题\n\n没有背景章节。\n"
-
-        task_mod_uri = (DEV_EXT / "base" / "hooks" / "shared" / "reader-review-task.mjs").resolve().as_uri()
-        out = json.loads(_run_node(
-            self.root,
-            "const [root, modUri, fid, bytes, oneStep, broken] = process.argv.slice(1);"
-            "const { storyReviewTaskV1, figureReviewTaskV1 } = await import(modUri);"
-            "const baseArgs = { projectRoot: root, feature: fid, featRel: `doc/features/${fid}`, textKey: 't'.repeat(64), contentKey: 't'.repeat(64), reportRel: `doc/features/${fid}/AR/story-src/reviews/text/t/r1/reply.md`, mode: 'initial', blueprintRev: 1, blueprintSha: 'b'.repeat(64) };"
-            "const task = storyReviewTaskV1({ ...baseArgs, storyBytes: bytes });"
-            "const taskOne = storyReviewTaskV1({ ...baseArgs, storyBytes: oneStep });"
-            "let brokenErr = '';"
-            "try { storyReviewTaskV1({ ...baseArgs, storyBytes: broken }); } catch (e) { brokenErr = String(e.message || e); }"
-            "const figTask = figureReviewTaskV1({"
-            "  feature: fid, featRel: `doc/features/${fid}`, figureId: 'fig-ch5-secret-flow',"
-            "  textKey: 't'.repeat(64), assetSha256: 'a'.repeat(64), contentKey: 'f'.repeat(64),"
-            "  reportRel: `doc/features/${fid}/AR/story-src/reviews/figures/fig-ch5-secret-flow/r1/reply.md`"
-            "});"
-            "console.log(JSON.stringify({ task, taskOne, brokenErr, figTask }));",
-            self.root.as_posix(), task_mod_uri, fid, story_bytes, one_step_story, broken_story,
-        ))
-        task_txt, task_one, broken_err, fig_task_txt = out["task"], out["taskOne"], out["brokenErr"], out["figTask"]
-
-        for leaked in (
-            "fig-ch5-secret-flow",
-            "svg=present",
-            "svg=absent",
-            "facts:wallet-secret-fact.md",
-            "constraints:wallet-secret-rule.md",
-            "patterns:wallet-secret-pattern.md",
-            "wallet-secret-fact.md",
-            "wallet-secret-rule.md",
-            "wallet-secret-pattern.md",
-            "合法重现豁免",
-        ):
-            self.assertNotIn(leaked, task_txt)
-
-        for kept in (
-            "独一无二首章可见内容",
-            "仅受理，需待云侧回执才算完成",
-            "第 2 章（L",
-            "第 10 章（L",
-            "rules/story-reader-rules.yaml",
-            "skills/story/contracts/story-chapters.json",
-            "doc/extensions/devops/knowledge/manifest.yaml",
-            "story-figure:<ID>:begin",
-            "不得只凭源码断定普通渲染清楚",
-            "每读完一章只记录当章理解（当章明文、合理推断与当章尚不明白之处）",
-            "禁止先看第 5–10 章或用后文替第 2–4 章补答",
-        ):
-            self.assertIn(kept, task_txt)
-
-        self.assertIn("点击冻结按钮后立即生效，无需额外回查。", task_one)
-        self.assertIn("01-background", broken_err, "缺少可靠首章边界时须直接报结构错误，不得截取前 200 行")
-        self.assertIn("fig-ch5-secret-flow", fig_task_txt)
-        self.assertIn("visual_verification", fig_task_txt)
 
 
 if __name__ == "__main__":

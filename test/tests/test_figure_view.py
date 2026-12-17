@@ -9,6 +9,7 @@ SVG 与源对不对、好不好读不在这里——那是独立审查的事。
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 import shutil
@@ -17,6 +18,8 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+import yaml
 
 from ext_workspace import DEV_EXT, DEV_EXT_ROOT, link_harness_yaml
 
@@ -258,14 +261,77 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
             build_script=BUILD, project_must_pass=False,
         )
         design_fixture.install_review_mechanism(self.root, DEV_EXT)
-        self.story = self.fr / "AR" / "story.md"
-        self.story.write_text(
-            STORY.replace(
-                "## 业务流程\n\n",
-                "<!-- story-build:chapter 01-background -->\n## 背景\n\n核验提交与对账两张图。\n\n<!-- story-build:chapter 05-flow -->\n## 业务流程\n\n",
-            ).replace("### 取消\n\n取消后退款。", "### 取消\n\n取消后退款。\n\n```mermaid\n" + self.FLOW_SRC_2 + "```\n"),
-            encoding="utf-8",
+        for rel, body in (
+            ("doc/extensions/manifest.yaml", 'schema_version: "2.0"\nkind: host\nplugins:\n  devops:\n    enabled: true\n'),
+            ("doc/extensions/devops/manifest.yaml", (DEV_EXT / "manifest.yaml").read_text(encoding="utf-8")),
+            ("doc/extensions/devops/knowledge/manifest.yaml", "entries: []\n"),
+        ):
+            p = self.root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+        bp_file = self.fr / "blueprint" / "component-blueprint.yaml"
+        bp_doc = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
+        q_prep = self._cli_json("review", "--prepare", "--candidate", str(bp_file), "--provider", "offline-fig-reviewer")
+        q_rep = self.root / q_prep["reply"]
+        q_rep.parent.mkdir(parents=True, exist_ok=True)
+        q_rep.write_text(json.dumps({"items": [{**it, "disposition": "answered_with_evidence"}
+                                               for it in bp_doc.get("review_summary", {}).get("questioning", {}).get("items", [])]},
+                                    ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        self._cli_json(
+            "review", "--receive", "--task", q_prep["task"],
+            "--completion", json.dumps({"invocation": "inv-fig-bp-1", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": "reply.md",
+                                     "sha256": hashlib.sha256(q_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--provider", "offline-fig-reviewer",
         )
+        self._cli_json("review", "--admit", "--candidate", q_prep["candidate"])
+        self.story = self.fr / "AR" / "story.md"
+        proj0 = self.build("project", "--json")
+        self.assertEqual(0, proj0.returncode, proj0.stdout + proj0.stderr)
+        contract = json.loads((DEV_EXT / "base" / "skills" / "story" / "contracts" / "story-chapters.json").read_text(encoding="utf-8"))
+        scaffold = self.story.read_text(encoding="utf-8")
+        app_start = scaffold.index("<!-- story-build:chapter 10-appendix -->")
+        body_map = {
+            "背景": "核验提交受理与对账双图的触发、最早可见反馈与终态闭环。",
+            "术语": "提交请求与对账流程分别以独立请求号追踪终态。",
+            "范围": "本需求覆盖提交受理与对账流转，不涉及跨币种清算。",
+            "业务方案": "### 方案规则\n\n采用先核日限额、受理后按原请求号对账方案。",
+            "业务流程": f"### 提交与对账流程\n\n看图核对提交与对账去向：\n\n```mermaid\n{FLOW_SRC}```\n\n```mermaid\n{self.FLOW_SRC_2}```\n",
+            "功能说明": "### 限额校验\n\n超出日限额时拒绝支付。",
+            "异常与恢复": "查询无回应时保留原请求号等待确认，禁止重发扣款。",
+            "验收": "### 验收条目\n\n| 编号 | 场景与前置 | 触发动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n| AC-1 | 设置日限额 100 元 | 提交 120 元消费 | 页面明确提示超出日限额且未扣款 | 提示超出日限额且未扣款 | 结果页与余额 | 客户端与服务端 |",
+            "交付与上线": "### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 双图流程说明 | 评审人 | 核对提交流程与对账流转 |",
+        }
+        chunks = [f"<!-- story-build:chapter {ch['id']} -->\n## {ch['title']}\n\n{body_map[ch['title']]}\n"
+                  for ch in contract["chapters"] if ch["id"] != "10-appendix"]
+        mat = json.loads((self.fr / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        mat_rows = [
+            f"| [{it.get('title') or it['id']}](<../{it['reading']['path']}>) | [原件](<../{it['source']['path']}>) | 采用单图复核需求文档 |"
+            for it in mat["items"] if (it.get("reading") or {}).get("path") and (it.get("source") or {}).get("path")
+        ]
+        app_tail = scaffold[app_start:].replace(f"<!-- {contract['pending_mark']}：附录 -->\n\n", "")
+        for heading, content in (
+            ("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n按蓝图沿用既有消费鉴权接口。\n"),
+            ("#### 10.1.2 数据存储\n", "#### 10.1.2 数据存储\n\n沿用账户日限额本地字段。\n"),
+            ("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n沿用账户日限额本地字段。\n"),
+            ("### 10.2 规约\n", "### 10.2 规约\n\n无新增激活规约义务。\n"),
+            ("### 10.3 埋点\n", "### 10.3 埋点\n\n本需求不涉及新增埋点事件。\n"),
+        ):
+            app_tail = app_tail.replace(heading, content)
+        app_tail = app_tail.replace(
+            "### 10.4 材料清单",
+            "\n".join(["### 10.4 材料清单", "", "| 材料 | 来源 | 贡献 |", "|---|---|---|", *mat_rows]),
+        )
+        self.story.write_text(f"# {FEATURE} 单图复核需求\n\n" + "\n".join(chunks) + "\n" + app_tail, encoding="utf-8")
+        proj_proc = self.build("project", "--json")
+        self.assertEqual(0, proj_proc.returncode, proj_proc.stdout + proj_proc.stderr)
+        chk_proc = self.build("check", "--json")
+        self.assertEqual(0, chk_proc.returncode, chk_proc.stdout + chk_proc.stderr)
+
+    def _cli_json(self, command: str, *extra: str) -> dict:
+        proc = self.build(command, *extra, "--json")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        return json.loads([ln for ln in proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
 
     def _setup_two_figures(self) -> tuple[str, str]:
         self.ok("prepare")
@@ -386,23 +452,23 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         prep_c = json.loads([ln for ln in prep_c_proc.stdout.splitlines() if ln.strip().startswith("{")][-1])
         self.assertFalse(prep_c.get("reused"), prep_c)
         c_task_bytes = (self.root / prep_c["task"]).read_bytes()
+        for out_j in (self._cli_json("status"), self._cli_json("next")):
+            self.assertEqual(
+                ("S4", "action", True, f"review --prepare --figure {fid2}", fid2, prep_c["task"], False),
+                (out_j.get("stage"), out_j.get("outcome"), out_j.get("work_remaining"), out_j.get("next"), out_j.get("figure_id"), out_j.get("review_task"), out_j.get("report_receivable")),
+                out_j,
+            )
 
-        # Revert disk back to A while C is still pending -> check, readStatus(next-driver), prepare, register ALL block on pending C!
+        # Revert disk back to A while C is still pending -> check, status, next, prepare, register ALL block on pending C!
         self.put_svg(fid2, svg_a)
         chk_stale = self._check_review()
         self.assertFalse(chk_stale["deliverable"], chk_stale)
         self.assertEqual(prep_c["task"], chk_stale.get("stale_pending_figure_reviews", {}).get(fid2, {}).get("task"), chk_stale)
-        drv_out = subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const [u, r, f] = process.argv.slice(1); const m = await import(u); console.log(JSON.stringify(m.readStatus(r, f)));",
-             (CORE / "next-driver.mjs").as_uri(), str(self.root), FEATURE],
-            capture_output=True, text=True, encoding="utf-8", check=True,
-        ).stdout.strip().splitlines()[-1]
-        st_stale_j = json.loads(drv_out)
-        self.assertEqual(f"review --prepare --figure {fid2}", st_stale_j.get("next"), st_stale_j)
-        self.assertEqual(prep_c["task"], st_stale_j.get("review_task"), st_stale_j)
-        self.assertIs(False, st_stale_j.get("report_receivable"), st_stale_j)
-        self.assertEqual(prep_c["task"], st_stale_j.get("stale_pending_figure_review", {}).get("task"), st_stale_j)
+        for out_stale in (self._cli_json("status"), self._cli_json("next")):
+            self.assertEqual(f"review --prepare --figure {fid2}", out_stale.get("next"), out_stale)
+            self.assertEqual(prep_c["task"], out_stale.get("review_task"), out_stale)
+            self.assertIs(False, out_stale.get("report_receivable"), out_stale)
+            self.assertEqual(prep_c["task"], out_stale.get("stale_pending_figure_review", {}).get("task"), out_stale)
         prep_plain_blk = self.build("review", "--prepare", "--figure", fid2, "--creator", "svg-c", "--json")
         self.assertEqual(1, prep_plain_blk.returncode, prep_plain_blk.stdout + prep_plain_blk.stderr)
         self.assertIn(prep_c["task"], prep_plain_blk.stdout + prep_plain_blk.stderr)
@@ -426,6 +492,17 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
             f"content_key: {wd_j['contentKey']}\nfigure_id: {fid2}\nconclusion: pass\nvisual_verification: rendered_view\nviewed_artifact: AR/figures/{fid2}.svg\n\n恢复 A 复核通过。\n",
             encoding="utf-8",
         )
+        st_fig_rdy, nx_fig_rdy = self._cli_json("status"), self._cli_json("next")
+        for out_rdy in (st_fig_rdy, nx_fig_rdy):
+            self.assertEqual(
+                ("S4", "action", True, "review --receive", fid2, wd_j["task"], True),
+                (out_rdy.get("stage"), out_rdy.get("outcome"), out_rdy.get("work_remaining"), out_rdy.get("next"), out_rdy.get("figure_id"), out_rdy.get("review_task"), out_rdy.get("report_receivable")),
+                out_rdy,
+            )
+        for cmd_val in (st_fig_rdy.get("next_public_command", ""), nx_fig_rdy.get("next_public_command", ""), nx_fig_rdy.get("card", "")):
+            self.assertIn(wd_j["task"], cmd_val)
+            self.assertIn("--executor", cmd_val)
+            self.assertNotIn("<任务md路径>", cmd_val)
         rx_wd = self.build(
             "review", "--receive", "--task", wd_j["task"],
             "--completion", json.dumps({"invocation": "inv-fig-a-after-wd", "state": "completed"}),
@@ -438,7 +515,7 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         # Case 3 (R1): deleting an optional self-chosen SVG while its figure_review is pending must NOT drop the pending review
         (self.fr / "AR" / "figures" / f"{fid1}.svg").unlink(missing_ok=True)
         (self.fr / "AR" / "figures" / f"{fid2}.svg").unlink(missing_ok=True)
-        self.story.write_text(self.story.read_text(encoding="utf-8") + "\n补充一句正文更新以形成新 textKey。\n", encoding="utf-8")
+        self.edit("超出日限额时拒绝支付。", "超出日限额时拒绝支付并展示明确原因。")
         self._pass_story_review("none")
         self.assertTrue(self._check_review()["deliverable"])
         svg_opt = svg('<rect x="18" y="18" width="24" height="12"/>')
@@ -449,14 +526,9 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.assertFalse(chk_del_opt["deliverable"], "撤下自选 SVG 不得抹去尚未处置的待收单图复核")
         self.assertIn(fid2, chk_del_opt.get("stale_pending_figure_reviews", {}), chk_del_opt)
         self.assertEqual(prep_opt["task"], chk_del_opt["stale_pending_figure_reviews"][fid2]["task"])
-        drv_opt_blk = json.loads(subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const [u, r, f] = process.argv.slice(1); const m = await import(u); console.log(JSON.stringify(m.readStatus(r, f)));",
-             (CORE / "next-driver.mjs").as_uri(), str(self.root), FEATURE],
-            capture_output=True, text=True, encoding="utf-8", check=True,
-        ).stdout.strip().splitlines()[-1])
-        self.assertEqual(f"review --prepare --figure {fid2}", drv_opt_blk.get("next"), drv_opt_blk)
-        self.assertEqual(prep_opt["task"], drv_opt_blk.get("review_task"), drv_opt_blk)
+        for out_opt_blk in (self._cli_json("status"), self._cli_json("next")):
+            self.assertEqual(f"review --prepare --figure {fid2}", out_opt_blk.get("next"), out_opt_blk)
+            self.assertEqual(prep_opt["task"], out_opt_blk.get("review_task"), out_opt_blk)
         self.assertEqual(1, self.build("publish", "--register", "--json").returncode)
         # R2 Rev15: 主动撤回已删除且无必做义务的自选 SVG 旧轮 -> 仅处置旧轮为 withdrawn，不要求恢复 SVG、不开新轮，前台立刻放行至 publish --register
         wd_opt_proc = self.build(
@@ -470,13 +542,8 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.assertTrue(wd_opt.get("withdrawn_only"), wd_opt)
         self.assertFalse((self.fr / "AR" / "figures" / f"{fid2}.svg").exists())
         self.assertTrue(self._check_review()["deliverable"], "撤回无义务自选图旧轮后应恢复可交付")
-        drv_opt_ok = json.loads(subprocess.run(
-            ["node", "--input-type=module", "-e",
-             "const [u, r, f] = process.argv.slice(1); const m = await import(u); console.log(JSON.stringify(m.readStatus(r, f)));",
-             (CORE / "next-driver.mjs").as_uri(), str(self.root), FEATURE],
-            capture_output=True, text=True, encoding="utf-8", check=True,
-        ).stdout.strip().splitlines()[-1])
-        self.assertEqual("publish --register", drv_opt_ok.get("next"), drv_opt_ok)
+        for out_opt_ok in (self._cli_json("status"), self._cli_json("next")):
+            self.assertEqual("publish --register", out_opt_ok.get("next"), out_opt_ok)
 
     def test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled(self) -> None:
         fid1, fid2 = self._setup_two_figures()

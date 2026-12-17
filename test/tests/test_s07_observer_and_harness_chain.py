@@ -27,7 +27,6 @@ SCRIPTS = REPO_ROOT / "test" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
 import design_fixture  # noqa: E402
-import end_target  # noqa: E402
 import measure_run  # noqa: E402
 import run_case as rc  # noqa: E402
 import run_multi_case as rmc  # noqa: E402
@@ -390,6 +389,11 @@ class S07ObserverBriefTests(unittest.TestCase):
             self.assertNotIn(rmc._extract_brief_segment(auto_raw, "auto-topup", "update"), out, "未授权的 update 段案页泄进首屏")
             self.assertNotIn("resume-update", out)
             self.assertNotIn("--authorize-update", out)
+            for required_kw in ("observation_stop", "user_early_stop", "external_blocker", "abort_update", "--early-end-ref"):
+                self.assertIn(required_kw, out, f"observer-brief 缺少 {required_kw}")
+            for forbidden in ("送审。", "实现方案。", "交付门选", "完成本段交付动作", "--delivery-option", "正常收工要求终点闭环"):
+                self.assertNotIn(forbidden, out)
+            self.assertFalse((suite_dir / "observer-handoff.json").exists())
             self.assertEqual(before, _tree_snapshot(suite_dir), "observer-brief 必须严格只读")
 
             # 坏件走同一个公开入口：缺通用页、缺案页、案页缺当前段边界、越界——一律拒绝，不截断输出、不写任何文件
@@ -470,9 +474,11 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                         if str(s.get("segment") or "initial") == "initial"
                         and s.get("expected_kind") in (None, "story_gate")]
             guarded = next(s for s in plan.interaction_script if s.get("exclude_when"))
+            last_suite_dir: Path | None = None
+            last_saved: dict | None = None
             for idx, said in enumerate((
                 "请确认本单使用哪个限额？",
-                "本单的单笔限额取哪个值，烦请明确。",
+                "请确认重登次序在实现层先清缓存还是先刷新令牌？",
                 "正文已写，继续整理。",
             ), start=1):
                 suite_id = f"s-r3-{idx}"
@@ -500,6 +506,7 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                 req = requests[0]
                 self.assertEqual(said, req["model_prompt"], "宿主读到的不是模型本轮原话")
                 self.assertEqual(said, req["question"])
+                self.assertEqual(("nl", "待判断公开提示"), (req["question_classification"], req.get("prompt_category")))
                 self.assertEqual((True, "cli_text_events", "story_gate", "answer_question", "host_reply_required"),
                                  (req["prompt_complete"], req["prompt_source"], req["kind"], req["case_action"], req["reason"]))
                 self.assertEqual(f"{req['run_id']}:initial:1", req["nl_dedup_key"])
@@ -517,6 +524,53 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                 view = payload["cases"][0]
                 self.assertFalse(view["closure"]["target_closed"])
                 self.assertTrue(view["closure"]["target_missing"], "终点缺项来自真实观测")
+                last_suite_dir, last_saved = suite_dir, saved
+
+            # 技术问（如实现次序）保留在 answer_question 并转回研发执行者，绝不被自动停轮截走或走 neutral 通道；
+            # 同时核 _question_classification 各分支与 _authorized_work_remains 禁止臆断
+            assert last_suite_dir is not None and last_saved is not None
+            probe_ok = {"ok": True, "available": True, "outcome": "action", "work_remaining": True}
+            probe_wait_q = {"ok": True, "available": True, "outcome": "wait", "kind": "human_question",
+                            "question": "relogin_order", "basis": "relogin", "work_remaining": True}
+            probe_fail = {"ok": False, "available": True, "error": "timeout"}
+            tech_rec = dict(last_saved)
+            self.assertEqual("answer_question", rmc.derive_case_action(tech_rec))
+            self.assertFalse(rmc._handle_bounded_stall(
+                tech_rec, {"suite_id": "s-r3-3", "bundle_root": str(last_suite_dir), "case_states": {"auto-topup": tech_rec}, "events": []},
+                probe_ok,
+            ))
+            tech_suite = json.loads((last_suite_dir / "suite.json").read_text(encoding="utf-8"))
+            tech_suite["case_states"]["auto-topup"]["story_cli_status"] = probe_wait_q
+            (last_suite_dir / "suite.json").write_text(json.dumps(tech_suite), encoding="utf-8")
+            with mock.patch.object(rmc, "SUITES_ROOT", last_suite_dir.parent), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(1, rmc.command_reply(
+                    "s-r3-3", "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
+                    reply_kind="neutral", run_id=str(tech_rec["run_id"]), turn="1",
+                ))
+                self.assertEqual(0, rmc.command_reply(
+                    "s-r3-3", "auto-topup", "技术取舍交研发执行者按既有协议与实际代码决定。",
+                    reply_mode="adaptive", reply_kind="answered", run_id=str(tech_rec["run_id"]), turn="1",
+                ))
+            self.assertEqual("structured", rmc._question_classification(tech_rec, probe_wait_q))
+            self.assertEqual("unknown", rmc._question_classification({
+                **tech_rec, "last_awaiting": {"run_id": tech_rec["run_id"], "turn": 1, "kind": "story_gate", "prompt": "", "no_question": True},
+            }, probe_fail))
+            self.assertEqual("unknown", rmc._question_classification({
+                **tech_rec, "last_awaiting": {"run_id": tech_rec["run_id"], "turn": 1, "kind": "story_gate", "prompt": ""},
+            }, probe_ok))
+            self.assertEqual("no_question", rmc._question_classification({
+                **tech_rec, "last_awaiting": {"run_id": tech_rec["run_id"], "turn": 1, "kind": "story_gate", "prompt": "", "no_question": True},
+            }, probe_ok))
+            self.assertIsNone(rmc._authorized_work_remains(
+                {"closure": {"target_closed": False}}, {"ok": True, "outcome": "wait", "next": "ask"},
+            ))
+            self.assertFalse(rmc._authorized_work_remains(
+                {"closure": {"target_closed": False, "product_work_remaining": {"has_remaining": True}}},
+                {"ok": True, "outcome": "complete", "work_remaining": False},
+            ))
 
             # 真实空话术：worker 记「原话不完整」，宿主被要求取全文，而不是被截成中性催办
             seen_empty: dict = {}
@@ -538,6 +592,7 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
             requests = seen_empty["payload"]["adaptive_reply_requests"]
             self.assertEqual(1, len(requests), seen_empty["payload"])
             req = requests[0]
+            self.assertEqual("unknown", req["question_classification"])
             self.assertEqual(("fetch_full_prompt", "full_prompt_missing", "", "unavailable"),
                              (req["case_action"], req["reason"], req["model_prompt"], req["prompt_source"]))
             self.assertEqual("unavailable", seen_empty["payload"]["cases"][0]["stall_unknown_reason"], "判不了的原因可查")
@@ -581,7 +636,11 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                     buf = io.StringIO()
                     with contextlib.redirect_stdout(buf):
                         entry["conclude_refused"] = rc.cmd_conclude("auto-topup", "本轮到此为止", run_id=run_ids[-1])
+                        entry["obs_conclude_refused"] = rc.cmd_conclude(
+                            "auto-topup", "条件停缺原件", run_id=run_ids[-1], stop_kind="observation_stop",
+                        )
                     self.assertEqual(1, entry["conclude_refused"], "产品未闭环且无可读停测依据时，普通 conclude 必须拒绝")
+                    self.assertEqual(1, entry["obs_conclude_refused"], "observation_stop 缺严格 JSON 原件时必须拒绝")
                     auth_ref = Path(td) / "f5-conclude-auth.json"
                     auth_ref.write_text(json.dumps({
                         "stop_kind": "user_early_stop",
@@ -690,66 +749,22 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
             self.assertEqual(("business_closed_reading_incomplete", "pending", False),
                              (result["pipeline"]["status"], result["closure"]["reading"]["state"], result["target_complete"]))
 
+            # 对照（T8 真实外部阻断）：outcome=blocked 时零催办、不入停轮窗口（与上面的两催第三窗停报对照）
+            blocked_rec = json.loads(suite_file.read_text(encoding="utf-8"))["case_states"]["auto-topup"]
+            blocked_rec["stall_state"] = {"segment": "initial", "stalled_windows": [], "status": "active"}
+            blocked_rec["last_awaiting"] = {"run_id": run_ids[-1], "turn": 8, "kind": "story_gate", "prompt": "", "no_question": True}
+            blocked_rec["status"] = rmc.WAITING_STATUS
+            probe_blocked = {"ok": True, "outcome": "blocked", "work_remaining": True, "reason": "8_open_decisions"}
+            self.assertFalse(rmc._handle_bounded_stall(
+                blocked_rec,
+                {"suite_id": suite_id, "bundle_root": str(suite_file.parent), "case_states": {"auto-topup": blocked_rec}, "events": []},
+                probe_blocked,
+            ), "真实外部阻断时必须零催办")
+            self.assertEqual([], blocked_rec["stall_state"]["stalled_windows"])
+
 
 class S01ObserverBriefAndAttributionTests(unittest.TestCase):
-    """2.0.9 S01 观察者简报固定句、首屏 <=150 行、去技术菜单预期与 observer_neutral 显式归因边界。"""
-
-    FIXED_OBSERVER_SENTENCE = (
-        "先核当前回合完整原话。只答本案原件授权你决定的业务事项，依据同一项真实立场答复。"
-        "技术取舍交研发执行者。当前没有需业务方决定的问题且仍有获准待办时，经外层入口续行。"
-        "停测由外层按已获准窗口办理。原件不全时先取原件，将未核实事项保留为未知。"
-    )
-    HOST_DUTY_SENTENCE = (
-        "按本案已经给出的事实与权限回答当前问题。技术安排由研发依实际工作决定。"
-        "需要新增业务决定时说明缺少哪一项依据。"
-    )
-
-    def test_observer_brief_contains_s01_fixed_sentences_and_strips_menu_preanswers(self) -> None:
-        import contextlib  # noqa: PLC0415
-        import io  # noqa: PLC0415
-        from unittest import mock  # noqa: PLC0415
-        import run_multi_case as rmc  # noqa: PLC0415
-
-        with tempfile.TemporaryDirectory(prefix="s01-brief-") as td:
-            root = Path(td)
-            suites_dir = root / "suites"
-            suite_id = "suite-s01-brief"
-            sdir = suites_dir / suite_id
-            sdir.mkdir(parents=True)
-            for cid, feat in (("auto-topup", "AR90006"), ("car-key-sharing", "ISSUE-206")):
-                rdir = sdir / "cases" / cid / "run-1"
-                rdir.mkdir(parents=True)
-                (rdir / "state.json").write_text(json.dumps({
-                    "case": cid, "feature": feat, "run_id": "run-1", "status": "running",
-                }), encoding="utf-8")
-            (sdir / "suite.json").write_text(json.dumps({
-                "suite_id": suite_id,
-                "bundle_root": str(sdir),
-                "jobs": 1,
-                "scheduler": {},
-                "case_states": {
-                    "auto-topup": {"case": "auto-topup", "feature": "AR90006", "run_id": "run-1", "status": "running"},
-                    "car-key-sharing": {"case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "run-1", "status": "running"},
-                },
-                "events": [],
-            }), encoding="utf-8")
-
-            buf = io.StringIO()
-            with mock.patch.object(rmc, "SUITES_ROOT", suites_dir), \
-                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
-                    contextlib.redirect_stdout(buf):
-                rc_code = rmc.command_observer_brief(suite_id)
-            self.assertEqual(0, rc_code)
-            out = buf.getvalue()
-            lines = out.splitlines()
-            self.assertLessEqual(len(lines), 150, f"observer-brief 首屏超 150 行：{len(lines)}")
-            self.assertIn(self.FIXED_OBSERVER_SENTENCE, out)
-            self.assertIn(self.HOST_DUTY_SENTENCE, out)
-            for required_kw in ("observation_stop", "user_early_stop", "external_blocker", "abort_update", "--early-end-ref"):
-                self.assertIn(required_kw, out, f"observer-brief 缺少 {required_kw}")
-            for forbidden in ("送审。", "实现方案。", "交付门选", "完成本段交付动作", "--delivery-option", "正常收工要求终点闭环"):
-                self.assertNotIn(forbidden, out)
-            self.assertFalse((sdir / "observer-handoff.json").exists())
+    """2.0.9 S01 observer_neutral 显式归因边界、同窗去重、停轮不重置与并存阻断。"""
 
     def test_neutral_reply_requires_explicit_observer_session_or_brief_context(self) -> None:
         import contextlib  # noqa: PLC0415
@@ -781,9 +796,7 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                         "out_dir": str(rdir), "status": "awaiting_reply",
                         "awaiting_turn": 1, "awaiting_kind": "clarify",
                         "last_awaiting": {
-                            "run_id": "run-1",
-                            "turn": 1,
-                            "kind": "clarify",
+                            "run_id": "run-1", "turn": 1, "kind": "clarify",
                             "prompt": "当前阶段已就绪，请按既有决定继续推进下一步吗？",
                         },
                         "cli_session_id": "worker-cli-99",
@@ -797,362 +810,115 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 "events": [],
             }), encoding="utf-8")
 
+            invoked: list[tuple[str, str]] = []
+
+            def fake_invoke(cid: str, subcmd: str, *a, **kw):
+                invoked.append((cid, subcmd))
+                return 0, {"ok": True}, "", ""
+
             with mock.patch.object(rmc, "SUITES_ROOT", suites_dir), \
                     mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
-                    mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")):
-                # 1) 无首屏交接凭证（包括 bare --observer-session 与 brief_context=True 旁路）-> 一律归因 host，observer_identity_status=unknown
-                buf1 = io.StringIO()
-                with contextlib.redirect_stdout(buf1):
-                    c1 = rmc.command_reply(suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT, reply_mode="adaptive",
-                                           reply_kind="neutral", run_id="run-1", turn="1", brief_context=True)
-                self.assertEqual(0, c1, buf1.getvalue())
-                self.assertTrue(json.loads(buf1.getvalue()).get("ok"))
-                s1 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["auto-topup"]
-                w1 = s1["stall_state"]["stalled_windows"][-1]
-                self.assertEqual("host", w1.get("source"), w1)
-                self.assertIsNone(w1.get("observer_session"), w1)
-                self.assertEqual("unknown", w1.get("observer_identity_status"), w1)
-                sum_unverified = rmc.summary(json.loads((sdir / "suite.json").read_text(encoding="utf-8")))
-                self.assertEqual((None, "unknown"),
-                                 (sum_unverified["observer_session"], sum_unverified["observer_identity_status"]))
-
-                # turn=2 仅传裸 --observer-session（无交接凭证）仍然必须归因 host
-                (rdir / "reply.json").unlink(missing_ok=True)
-                st = json.loads((rdir / "state.json").read_text(encoding="utf-8"))
-                st["awaiting_turn"] = 2
-                (rdir / "state.json").write_text(json.dumps(st), encoding="utf-8")
-                sdoc = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
-                sdoc["case_states"]["auto-topup"]["awaiting_turn"] = 2
-                sdoc["case_states"]["auto-topup"]["last_awaiting"]["turn"] = 2
-                (sdir / "suite.json").write_text(json.dumps(sdoc), encoding="utf-8")
-
-                buf2 = io.StringIO()
-                with contextlib.redirect_stdout(buf2):
-                    c2 = rmc.command_reply(suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT, reply_mode="adaptive",
-                                           reply_kind="neutral", run_id="run-1", turn="2",
-                                           observer_session="obs-session-42")
-                self.assertEqual(0, c2, buf2.getvalue())
-                s2 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["auto-topup"]
-                w2 = s2["stall_state"]["stalled_windows"][-1]
-                self.assertEqual(("host", None, "unknown"),
-                                 (w2.get("source"), w2.get("observer_session"), w2.get("observer_identity_status")), w2)
-
-                # 2) command_observer_brief 保持只读、不自签 observer-handoff.json 或提升 known；
-                #    仅凭 (observer_session, brief_sha256) 自报凭证仍必须保持 host / unknown；
-                #    仅当完整独立证据（host_dispatch + brief_receipt + 匹配 turn_judgments）核通后才归因 observer_neutral / known。
+                    mock.patch.object(rmc, "invoke_case", side_effect=fake_invoke):
+                # 1) command_observer_brief 保持只读且不自签 observer-handoff.json；
+                #    即使可编辑 JSON 填齐 host_dispatch + brief_receipt + turn_judgments，自动归因仍只给 host / unknown，
+                #    仅保留 declared_observer_session / declared_observer_proof 供独立核对
                 brief_buf = io.StringIO()
                 with contextlib.redirect_stdout(brief_buf):
                     self.assertEqual(0, rmc.command_observer_brief(suite_id, observer_session="obs-session-42"))
                 self.assertFalse((sdir / "observer-handoff.json").exists(), "command_observer_brief 不得写出自签交接文件")
-                sum_after_brief = rmc.summary(json.loads((sdir / "suite.json").read_text(encoding="utf-8")))
-                self.assertEqual((None, "unknown"),
-                                 (sum_after_brief["observer_session"], sum_after_brief["observer_identity_status"]))
-
                 brief_sha = hashlib.sha256(brief_buf.getvalue().encode("utf-8")).hexdigest()
-                self_proof = root / "self-reported-proof.json"
-                self_proof.write_text(json.dumps({
-                    "schema_version": 1,
-                    "suite_id": suite_id,
-                    "observer_session": "obs-session-42",
-                    "brief_sha256": brief_sha,
-                    "cases": {
-                        "auto-topup": {"segment": "initial", "run_id": "run-1", "cli_session_id": "worker-cli-99"},
-                    },
-                }), encoding="utf-8")
-
-                # turn=3 先试自报凭证（仅 session + brief_sha256，无独立派发/实收/逐轮返回）-> 仍归因 host + unknown，保留声明线索
-                sdoc3 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
-                sdoc3["case_states"]["auto-topup"]["stall_state"] = {"segment": "initial", "stalled_windows": [], "status": "active"}
-                sdoc3["case_states"]["auto-topup"]["awaiting_turn"] = 3
-                sdoc3["case_states"]["auto-topup"]["last_awaiting"]["turn"] = 3
-                (sdir / "suite.json").write_text(json.dumps(sdoc3), encoding="utf-8")
-                buf3_self = io.StringIO()
-                with contextlib.redirect_stdout(buf3_self):
-                    c3_self = rmc.command_reply(
-                        suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT, reply_mode="adaptive",
-                        reply_kind="neutral", run_id="run-1", turn="3",
-                        observer_session="obs-session-42", observer_proof=str(self_proof),
-                    )
-                self.assertEqual(0, c3_self, buf3_self.getvalue())
-                s3_self = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["auto-topup"]
-                w3_self = s3_self["stall_state"]["stalled_windows"][-1]
-                self.assertEqual(("host", None, "unknown"),
-                                 (w3_self.get("source"), w3_self.get("observer_session"), w3_self.get("observer_identity_status")), w3_self)
-                self.assertEqual("obs-session-42", s3_self["last_reply_attribution"].get("declared_observer_session"))
-
-                # 即使同一可编辑 JSON 填齐 host_dispatch + brief_receipt + turn_judgments，自动归因仍只给 host / unknown，
-                # 仅留 declared_observer_session / declared_observer_proof 供维护评审独立核对宿主派发与对方会话实收
                 full_proof = root / "verified-observer-proof.json"
                 full_proof.write_text(json.dumps({
-                    "schema_version": 1,
-                    "suite_id": suite_id,
-                    "observer_session": "obs-session-42",
-                    "brief_sha256": brief_sha,
-                    "cases": {
-                        "auto-topup": {"segment": "initial", "run_id": "run-1", "cli_session_id": "worker-cli-99"},
-                    },
-                    "host_dispatch": {
-                        "dispatch_id": "disp-001",
-                        "dispatched_at": "2026-12-15T10:00:00Z",
-                        "host_session": "host-main-01",
-                        "observer_session": "obs-session-42",
-                        "brief_sha256": brief_sha,
-                    },
-                    "brief_receipt": {
-                        "dispatch_id": "disp-001",
-                        "received_at": "2026-12-15T10:00:02Z",
-                        "observer_session": "obs-session-42",
-                        "brief_sha256": brief_sha,
-                    },
-                    "turn_judgments": [{
-                        "dispatch_id": "disp-001",
-                        "case_id": "auto-topup",
-                        "segment": "initial",
-                        "run_id": "run-1",
-                        "turn": 4,
-                        "observer_session": "obs-session-42",
-                        "judgment": "no_question_continue",
-                        "returned_at": "2026-12-15T10:01:00Z",
-                    }],
+                    "schema_version": 1, "suite_id": suite_id,
+                    "observer_session": "obs-session-42", "brief_sha256": brief_sha,
+                    "cases": {"auto-topup": {"segment": "initial", "run_id": "run-1", "cli_session_id": "worker-cli-99"}},
+                    "host_dispatch": {"dispatch_id": "disp-001", "dispatched_at": "2026-12-15T10:00:00Z",
+                                      "host_session": "host-main-01", "observer_session": "obs-session-42", "brief_sha256": brief_sha},
+                    "brief_receipt": {"dispatch_id": "disp-001", "received_at": "2026-12-15T10:00:02Z",
+                                      "observer_session": "obs-session-42", "brief_sha256": brief_sha},
+                    "turn_judgments": [{"dispatch_id": "disp-001", "case_id": "auto-topup", "segment": "initial",
+                                        "run_id": "run-1", "turn": 1, "observer_session": "obs-session-42",
+                                        "judgment": "no_question_continue", "returned_at": "2026-12-15T10:01:00Z"}],
                 }), encoding="utf-8")
-                (rdir / "reply.json").unlink(missing_ok=True)
-                st4 = json.loads((rdir / "state.json").read_text(encoding="utf-8"))
-                st4["awaiting_turn"] = 4
-                (rdir / "state.json").write_text(json.dumps(st4), encoding="utf-8")
-                sdoc3b = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
-                sdoc3b["case_states"]["auto-topup"]["stall_state"] = {"segment": "initial", "stalled_windows": [], "status": "active"}
-                sdoc3b["case_states"]["auto-topup"]["awaiting_turn"] = 4
-                sdoc3b["case_states"]["auto-topup"]["last_awaiting"]["turn"] = 4
-                (sdir / "suite.json").write_text(json.dumps(sdoc3b), encoding="utf-8")
-                buf3 = io.StringIO()
-                with contextlib.redirect_stdout(buf3):
-                    c3 = rmc.command_reply(
-                        suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT, reply_mode="adaptive",
-                        reply_kind="neutral", run_id="run-1", turn="4",
-                        observer_session="obs-session-42", observer_proof=str(full_proof),
-                    )
-                self.assertEqual(0, c3, buf3.getvalue())
-                s3 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["auto-topup"]
-                w3 = s3["stall_state"]["stalled_windows"][-1]
-                self.assertEqual(("host", None, "unknown"),
-                                 (w3.get("source"), w3.get("observer_session"), w3.get("observer_identity_status")), w3)
-                self.assertEqual("obs-session-42", s3["last_reply_attribution"].get("declared_observer_session"))
-                self.assertEqual(str(full_proof), s3["last_reply_attribution"].get("declared_observer_proof"))
 
-                # 会话碰撞（与 worker-cli-99 同名）或伪造 SHA-256 -> 拒绝并回退 host / unknown
+                buf1 = io.StringIO()
+                with contextlib.redirect_stdout(buf1):
+                    c1 = rmc.command_reply(
+                        suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT, reply_mode="adaptive",
+                        reply_kind="neutral", run_id="run-1", turn="1",
+                        observer_session="obs-session-42", observer_proof=str(full_proof), brief_context=True,
+                    )
+                self.assertEqual(0, c1, buf1.getvalue())
+                self.assertTrue(json.loads(buf1.getvalue()).get("ok"))
+                self.assertEqual(1, len(invoked))
+                s_doc = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
+                s1 = s_doc["case_states"]["auto-topup"]
+                w1 = s1["stall_state"]["stalled_windows"][-1]
+                self.assertEqual(("host", None, "unknown"),
+                                 (w1.get("source"), w1.get("observer_session"), w1.get("observer_identity_status")), w1)
+                self.assertEqual("obs-session-42", s1["last_reply_attribution"].get("declared_observer_session"))
+                self.assertEqual(str(full_proof), s1["last_reply_attribution"].get("declared_observer_proof"))
+                sum_view = rmc.summary(s_doc)
+                self.assertEqual((None, "unknown"), (sum_view["observer_session"], sum_view["observer_identity_status"]))
+
+                # 同窗重复发送不得重派（保同窗消费幂等）
+                buf_dup = io.StringIO()
+                with contextlib.redirect_stdout(buf_dup):
+                    self.assertEqual(0, rmc.command_reply(
+                        suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT, reply_mode="adaptive",
+                        reply_kind="neutral", run_id="run-1", turn="1",
+                    ))
+                self.assertTrue(json.loads(buf_dup.getvalue()).get("already_sent"))
+                self.assertEqual(1, len(invoked), "同窗重复 neutral 不得再调用 invoke_case")
+
+                # 无证明 / 自报凭证 / 会话碰撞 (worker-cli-99) / 伪造 SHA-256 -> 均回退 host / unknown
+                self_proof = root / "self-reported-proof.json"
+                self_proof.write_text(json.dumps({
+                    "schema_version": 1, "suite_id": suite_id,
+                    "observer_session": "obs-session-42", "brief_sha256": brief_sha,
+                    "cases": {"auto-topup": {"segment": "initial", "run_id": "run-1", "cli_session_id": "worker-cli-99"}},
+                }), encoding="utf-8")
+                self.assertEqual(("host", None, "unknown"),
+                                 rmc._neutral_actor_attribution(s_doc, "obs-session-42", case_id="auto-topup", record=s1))
+                self.assertEqual(("host", None, "unknown"),
+                                 rmc._neutral_actor_attribution(s_doc, "obs-session-42", case_id="auto-topup", record=s1, observer_proof=str(self_proof)))
                 bad_doc = json.loads(full_proof.read_text(encoding="utf-8"))
                 bad_doc["observer_session"] = "worker-cli-99"
                 full_proof.write_text(json.dumps(bad_doc), encoding="utf-8")
                 self.assertEqual(("host", None, "unknown"),
-                                 rmc._neutral_actor_attribution(
-                                     json.loads((sdir / "suite.json").read_text(encoding="utf-8")),
-                                     "worker-cli-99", case_id="auto-topup", record=s3, observer_proof=str(full_proof)))
+                                 rmc._neutral_actor_attribution(s_doc, "worker-cli-99", case_id="auto-topup", record=s1, observer_proof=str(full_proof)))
                 bad_doc["observer_session"] = "obs-session-42"
                 bad_doc["brief_sha256"] = "0" * 64
                 full_proof.write_text(json.dumps(bad_doc), encoding="utf-8")
                 self.assertEqual(("host", None, "unknown"),
-                                 rmc._neutral_actor_attribution(
-                                     json.loads((sdir / "suite.json").read_text(encoding="utf-8")),
-                                     "obs-session-42", case_id="auto-topup", record=s3, observer_proof=str(full_proof)))
+                                 rmc._neutral_actor_attribution(s_doc, "obs-session-42", case_id="auto-topup", record=s1, observer_proof=str(full_proof)))
 
-                # 3) answered 回话同样忠实记录实际归因（无证明记 host + unknown）
+                # 2) answered 真实首答忠实记录归因（无证明记 host + unknown）
                 (rdir / "reply.json").unlink(missing_ok=True)
-                st5 = json.loads((rdir / "state.json").read_text(encoding="utf-8"))
-                st5["awaiting_turn"] = 5
-                (rdir / "state.json").write_text(json.dumps(st5), encoding="utf-8")
-                sdoc4 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
-                sdoc4["case_states"]["auto-topup"]["awaiting_turn"] = 5
-                sdoc4["case_states"]["auto-topup"]["last_awaiting"]["turn"] = 5
-                (sdir / "suite.json").write_text(json.dumps(sdoc4), encoding="utf-8")
-                buf4 = io.StringIO()
-                with contextlib.redirect_stdout(buf4):
-                    c4 = rmc.command_reply(suite_id, "auto-topup", "限额 500 元", reply_mode="adaptive",
-                                           reply_kind="answered", run_id="run-1", turn="5")
-                self.assertEqual(0, c4, buf4.getvalue())
+                st2 = json.loads((rdir / "state.json").read_text(encoding="utf-8"))
+                st2["awaiting_turn"] = 2
+                (rdir / "state.json").write_text(json.dumps(st2), encoding="utf-8")
+                s_doc["case_states"]["auto-topup"]["awaiting_turn"] = 2
+                s_doc["case_states"]["auto-topup"]["last_awaiting"]["turn"] = 2
+                (sdir / "suite.json").write_text(json.dumps(s_doc), encoding="utf-8")
+                buf2 = io.StringIO()
+                with contextlib.redirect_stdout(buf2):
+                    c2 = rmc.command_reply(suite_id, "auto-topup", "限额 500 元", reply_mode="adaptive",
+                                           reply_kind="answered", run_id="run-1", turn="2")
+                self.assertEqual(0, c2, buf2.getvalue())
                 obs_rows = [json.loads(ln) for ln in (sdir / "cases" / "auto-topup" / "observations.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
-                last_ans = [r for r in obs_rows if r.get("turn") == "5"][-1]
+                last_ans = [r for r in obs_rows if r.get("turn") == "2"][-1]
                 self.assertEqual(("answered", "host", "unknown"),
                                  (last_ans.get("reply_kind"), last_ans.get("source"), last_ans.get("observer_identity_status")))
 
-    def test_r2_r3_neutral_stall_wording_vs_progress_nl_classification_and_isolation(self) -> None:
-        """R2/R3：删除正则猜词后非空提示统一标为 nl/待判断公开提示；探针不可用或未证无问退回 unknown；
-        仅措辞变化与 unknown 不重置停轮计数；仅可核验实质进展或新结构化问题才重置；有界停轮受隔离阻断且统一观测格式；
-        manual neutral 拒自由文本/补料/structured/unknown/不可执行态，允许 nl+has_remaining=True+action。"""
+    def test_s01_stall_dedup_first_non_reset_and_coexisting_blocker(self) -> None:
+        """S01：同 (run_id, segment, turn) 先去重；改措辞/ready->blocked/新增阻断/未收首答/target_closed/阶段数均不重置；
+        未知与隔离不促办且不清窗；两催后第 3 窗停报 stalled_no_question；同 CU 解阻才清零；manual neutral 守门；
+        真实同窗消费与重复刷新保幂等；有向解阻与新阻断并存时指认推进对象且不掩盖新增阻断。"""
         import contextlib  # noqa: PLC0415
+        import copy  # noqa: PLC0415
         import io  # noqa: PLC0415
         from unittest import mock  # noqa: PLC0415
-        import run_multi_case as rmc  # noqa: PLC0415
-
-        self.assertFalse(hasattr(rmc, "_NON_NEUTRAL_PROMPT_RE"), "R2 禁止保留关键词正则猜问")
-
-        with tempfile.TemporaryDirectory(prefix="s07-r2r3-") as td:
-            root = Path(td)
-            ws = root / "ws"
-            feat_dir = ws / "doc" / "features" / "AR90006"
-            (feat_dir / "AR" / "figures").mkdir(parents=True)
-            (feat_dir / "AR" / "review").mkdir(parents=True)
-            (feat_dir / "AR" / "story.md").write_text("# AR90006\n", encoding="utf-8")
-            suite_id = "s-r2r3"
-            sdir = root / "suites" / suite_id
-            sdir.mkdir(parents=True)
-
-            # 1) _question_classification 各分支核验（含原死分支修复）
-            probe_ok = {"ok": True, "available": True, "outcome": "action", "work_remaining": True}
-            probe_wait_q = {"ok": True, "available": True, "outcome": "wait", "kind": "human_question",
-                            "question": "q1", "basis": "missing_rule", "work_remaining": True}
-            probe_fail = {"ok": False, "available": True, "error": "timeout"}
-
-            base_rec = {
-                "case": "auto-topup", "feature": "AR90006", "run_id": "r1",
-                "workspace": str(ws), "status": rmc.WAITING_STATUS,
-                "current_phase": "story", "highest_phase_reached": "story",
-                "closure": {
-                    "target_closed": False, "target_missing": ["初版缺图"],
-                    "reading": {"state": "pending", "items": [{"id": "fig1", "state": "pending"}], "problems": ["图未审"]},
-                    "product_work_remaining": {"has_remaining": True, "reasons": ["待审"]},
-                    "publish_state": {"state": "not_ready", "reason": "draft"},
-                },
-                "last_awaiting": {"run_id": "r1", "turn": 1, "kind": "story_gate", "prompt": "补充说明一下即可，不含问号", "prompt_complete": True},
-                "story_cli_status": probe_ok,
-            }
-            self.assertEqual("nl", rmc._question_classification(base_rec, probe_ok))
-            self.assertEqual("structured", rmc._question_classification(base_rec, probe_wait_q))
-            self.assertEqual("unknown", rmc._question_classification({
-                **base_rec, "last_awaiting": {"run_id": "r1", "turn": 1, "kind": "story_gate", "prompt": "", "prompt_complete": False},
-            }, probe_ok))
-            # 空提示但探针不可用/未证 no_question -> 必须返回 unknown（修复原死分支）
-            self.assertEqual("unknown", rmc._question_classification({
-                **base_rec, "last_awaiting": {"run_id": "r1", "turn": 1, "kind": "story_gate", "prompt": "", "no_question": True},
-            }, probe_fail))
-            self.assertEqual("unknown", rmc._question_classification({
-                **base_rec, "last_awaiting": {"run_id": "r1", "turn": 1, "kind": "story_gate", "prompt": ""},
-            }, probe_ok))
-            self.assertEqual("no_question", rmc._question_classification({
-                **base_rec, "last_awaiting": {"run_id": "r1", "turn": 1, "kind": "story_gate", "prompt": "", "no_question": True},
-            }, probe_ok))
-
-            # 2) request_host_reply / adaptive_requests 投影 "待判断公开提示"
-            suite = {
-                "suite_id": suite_id, "bundle_root": str(sdir),
-                "case_states": {"auto-topup": dict(base_rec)}, "events": [],
-            }
-            rmc.request_host_reply(suite["case_states"]["auto-topup"], suite)
-            reqs = rmc.adaptive_requests(suite)
-            self.assertEqual(1, len(reqs))
-            self.assertEqual(("nl", "待判断公开提示"), (reqs[0]["question_classification"], reqs[0].get("prompt_category")))
-
-            # 3) _authorized_work_remains 禁止使用 target_closed / bool(next) 臆断
-            self.assertIsNone(rmc._authorized_work_remains(
-                {"closure": {"target_closed": False}}, {"ok": True, "outcome": "wait", "next": "ask"},
-            ))
-            self.assertFalse(rmc._authorized_work_remains(
-                {"closure": {"target_closed": False, "product_work_remaining": {"has_remaining": True}}},
-                {"ok": True, "outcome": "complete", "work_remaining": False},
-            ))
-
-            # 4) 仅改措辞与退回 unknown 不重置停轮计数；实质产物（如新 svg / review）才重置
-            rec_stall = {
-                **base_rec,
-                "last_awaiting": {"run_id": "r1", "turn": 1, "kind": "story_gate", "prompt": "", "no_question": True},
-                "stall_state": {"segment": "initial", "stalled_windows": [], "status": "active"},
-            }
-            suite_stall = {"suite_id": suite_id, "bundle_root": str(sdir), "case_states": {"auto-topup": rec_stall}, "events": []}
-            with mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")):
-                self.assertTrue(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
-                self.assertEqual(1, len(rec_stall["stall_state"]["stalled_windows"]))
-                # 仅修改 target_missing / reading.problems / pwr.reasons / publish_state.reason 措辞 -> 不清零！
-                rec_stall["closure"]["target_missing"] = ["换成另一句缺项描述"]
-                rec_stall["closure"]["reading"]["problems"] = ["另一种措辞的报错"]
-                rec_stall["closure"]["product_work_remaining"]["reasons"] = ["换个说法"]
-                rec_stall["closure"]["publish_state"]["reason"] = "换一句原因"
-                rec_stall["last_awaiting"]["turn"] = 2
-                self.assertTrue(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
-                self.assertEqual(2, len(rec_stall["stall_state"]["stalled_windows"]), "仅措辞变化不得重置停轮计数")
-                # 观测记录包含统一字段
-                obs = [json.loads(ln) for ln in (sdir / "cases" / "auto-topup" / "observations.jsonl").read_text(encoding="utf-8").splitlines()]
-                self.assertEqual(("bounded_stall", [], []), (obs[-1]["source"], obs[-1]["deliver"], obs[-1]["covered_steps"]))
-                # 切入 unknown 时不重置计数
-                rec_stall["closure"]["unknown"] = True
-                rec_stall["closure"]["product_work_remaining"]["has_remaining"] = None
-                rec_stall["last_awaiting"]["turn"] = 3
-                self.assertFalse(rmc._handle_bounded_stall(rec_stall, suite_stall, {"ok": False, "available": True, "error": "err"}))
-                self.assertEqual(2, len(rec_stall["stall_state"]["stalled_windows"]), "进入 unknown 不得重置停轮计数")
-                # 隔离待核/污染时阻断自动有界停轮
-                rec_stall["closure"]["unknown"] = False
-                rec_stall["closure"]["product_work_remaining"]["has_remaining"] = True
-                rec_stall["isolation"] = {"pending_host_check": [{"call_id": "c1", "resolved_path": "/ext/a"}], "pending_host_check_count": 1}
-                self.assertFalse(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
-                # 任意工作区落盘（如孤立 <svg/>）、阶段计数器、target_closed 翻真均不得清零停轮计数；
-                # 仅同一责任对象的有向解阻/闭合（如同一 CU phase 从 open -> closed）才清零并从第 1 窗重计
-                rec_stall["isolation"] = {}
-                (feat_dir / "AR" / "figures" / "flow.svg").write_text("<svg/>", encoding="utf-8")
-                rec_stall["current_phase"] = "plan"
-                rec_stall["highest_phase_reached"] = "plan"
-                rec_stall["closure"]["target_closed"] = True
-                rec_stall["closure"]["units"] = [{
-                    "change_unit_id": "cu-1", "design": "constructable",
-                    "phases": {"spec": {"state": "open", "missing": ["plan"], "native": {"kind": "executed"}}},
-                }]
-                rec_stall["last_awaiting"]["turn"] = 3
-                self.assertTrue(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
-                self.assertEqual(3, len(rec_stall["stall_state"]["stalled_windows"]),
-                                 "任意文件、阶段号或 target_closed 翻真不得触发清零，第 3 窗应停在 stalled_no_question")
-                self.assertEqual("stalled_no_question", rec_stall["stall_state"]["status"])
-
-                # 同一 CU cu-1 的同一阶段 spec 从 open -> closed -> 有向推进触发清零并从第 1 窗重计
-                rec_stall["closure"]["units"][0]["phases"]["spec"] = {
-                    "state": "closed", "missing": [], "native": {"kind": "executed", "completion": {"summary": True, "closure": True, "verdict": "PASS"}},
-                }
-                rec_stall["last_awaiting"]["turn"] = 4
-                self.assertTrue(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
-                self.assertEqual(1, len(rec_stall["stall_state"]["stalled_windows"]), "同一 CU 责任阶段实质闭环后才清零")
-                self.assertEqual("active", rec_stall["stall_state"]["status"])
-
-            # 5) manual neutral 守门：拒绝补料、structured、unknown、blocked/wait、has_remaining=False；放行 nl+action+True
-            (sdir / "suite.json").write_text(json.dumps({
-                "suite_id": suite_id, "bundle_root": str(sdir),
-                "case_states": {
-                    "auto-topup": {
-                        **base_rec,
-                        "supplements": [{"file": "note.md"}],
-                        "last_awaiting": {"run_id": "r1", "turn": 5, "kind": "clarify", "prompt": "补充说明即可", "prompt_complete": True},
-                    }
-                },
-                "events": [],
-            }), encoding="utf-8")
-            with mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
-                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
-                    mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                # 拒绝带补料
-                self.assertEqual(1, rmc.command_reply(suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
-                                                     reply_kind="neutral", deliver=["note.md"], run_id="r1", turn="5"))
-                # 拒绝 structured
-                s_doc = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
-                s_doc["case_states"]["auto-topup"]["story_cli_status"] = probe_wait_q
-                (sdir / "suite.json").write_text(json.dumps(s_doc), encoding="utf-8")
-                self.assertEqual(1, rmc.command_reply(suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
-                                                     reply_kind="neutral", run_id="r1", turn="5"))
-                # 拒绝 outcome=wait（不可执行）
-                s_doc["case_states"]["auto-topup"]["story_cli_status"] = {"ok": True, "outcome": "wait", "work_remaining": True}
-                (sdir / "suite.json").write_text(json.dumps(s_doc), encoding="utf-8")
-                self.assertEqual(1, rmc.command_reply(suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
-                                                     reply_kind="neutral", run_id="r1", turn="5"))
-                # 拒绝 has_remaining=False
-                s_doc["case_states"]["auto-topup"]["story_cli_status"] = {"ok": True, "outcome": "complete", "work_remaining": False}
-                (sdir / "suite.json").write_text(json.dumps(s_doc), encoding="utf-8")
-                self.assertEqual(1, rmc.command_reply(suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
-                                                     reply_kind="neutral", run_id="r1", turn="5"))
-                # 宿主确认 nl + action + has_remaining=True -> 放行
-                s_doc["case_states"]["auto-topup"]["story_cli_status"] = probe_ok
-                (sdir / "suite.json").write_text(json.dumps(s_doc), encoding="utf-8")
-                self.assertEqual(0, rmc.command_reply(suite_id, "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
-                                                     reply_kind="neutral", run_id="r1", turn="5"))
-
-    def test_s01_stall_dedup_first_non_reset_and_coexisting_blocker(self) -> None:
-        """S01：同 (run_id, segment, turn) 先去重；ready->blocked / 新增阻断 / 未收首答 / target_closed /
-        同义改写 / 阶段数不重置；有向解阻与新阻断并存时指认推进对象且不掩盖新增阻断。"""
-        import copy  # noqa: PLC0415
         import run_multi_case as rmc  # noqa: PLC0415
 
         self.assertFalse(hasattr(rmc, "_collect_substantive_artifacts"), "不得保留目录 rglob 产物清零分支")
@@ -1160,18 +926,21 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             root = Path(td)
             out_dir = root / "cases" / "auto-topup" / "r1"
             out_dir.mkdir(parents=True)
+            probe_ok = {"ok": True, "available": True, "outcome": "action", "work_remaining": True}
+            probe_wait_q = {"ok": True, "available": True, "outcome": "wait", "kind": "human_question",
+                            "question": "q1", "basis": "missing_rule", "work_remaining": True}
             base_rec = {
                 "case": "auto-topup", "feature": "AR90006", "run_id": "r1",
                 "out_dir": str(out_dir), "status": rmc.WAITING_STATUS,
                 "checkpoint_stage": "initial",
                 "last_awaiting": {"run_id": "r1", "turn": 1, "kind": "story_gate", "prompt": "", "no_question": True},
-                "story_cli_status": {"ok": True, "outcome": "action", "work_remaining": True},
+                "story_cli_status": probe_ok,
                 "closure": {
-                    "target_closed": False, "unknown": False,
+                    "target_closed": False, "target_missing": ["初版缺图"], "unknown": False,
                     "product_status": {"state": "known", "unknown": False},
                     "product_work_remaining": {"has_remaining": True, "reasons": ["plan_pending"]},
                     "publish_state": {"state": "unverified", "status": "failed", "reason": "network timeout"},
-                    "reading": {"state": "pending", "items": [{"id": "f1", "state": "pending"}]},
+                    "reading": {"state": "pending", "items": [{"id": "f1", "state": "pending"}], "problems": ["图未审"]},
                     "units": [
                         {"change_unit_id": "cu-1", "design": "constructable",
                          "phases": {"spec": {"state": "open", "missing": ["spec"]}}},
@@ -1199,14 +968,20 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             self.assertFalse(rmc._handle_bounded_stall(rec_dup, suite_dup, rec_dup["story_cli_status"]))
             self.assertEqual(1, len(rec_dup["stall_state"]["stalled_windows"]))
 
-            # 2) 非有向进展均不重置：ready->blocked、constructable->unconstructable、新增阻断、未收首答、
-            #    target_closed 翻真、错误同义改写、阶段序号变动
+            # 2) 非有向进展均不重置：仅改措辞、ready->blocked、constructable->unconstructable、新增阻断、
+            #    未收首答、registered_sha 非读回、target_closed 翻真、错误同义改写、阶段序号变动
             def _variant(patch_fn):
                 v = copy.deepcopy(base_rec)
                 patch_fn(v)
                 return v
 
             non_reset_cases = [
+                ("wording_only", _variant(lambda v: (
+                    v["closure"].__setitem__("target_missing", ["换成另一句缺项描述"]),
+                    v["closure"]["reading"].__setitem__("problems", ["另一种措辞的报错"]),
+                    v["closure"]["product_work_remaining"].__setitem__("reasons", ["换个说法"]),
+                    v["closure"]["publish_state"].__setitem__("reason", "换一句原因"),
+                ))),
                 ("ready->blocked", _variant(lambda v: v["story_cli_status"].__setitem__("outcome", "blocked"))),
                 ("constructable->unconstructable", _variant(lambda v: v["closure"]["units"][0].__setitem__("design", "unconstructable"))),
                 ("added_blocker", _variant(lambda v: v.__setitem__("isolation", {"pending_host_check": [{"call_id": "x"}], "pending_host_check_count": 1}))),
@@ -1217,7 +992,6 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 ("error_synonym", _variant(lambda v: v["closure"].__setitem__("publish_state", {"state": "unverified", "status": "error", "reason": "remote down"}))),
                 ("phase_count", _variant(lambda v: v.update(current_phase="plan", highest_phase_reached="coding"))),
             ]
-            # 对 unreceived_first_reply 放入未消费 reply.json；missing_worker_consume_event 缺 worker 消费事件同样不得重置
             for tag, cand in non_reset_cases:
                 reply_f = out_dir / "reply.json"
                 if tag == "unreceived_first_reply":
@@ -1233,10 +1007,82 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             readback_ok = _variant(lambda v: v["closure"].__setitem__("publish_state", {"state": "known", "status": "submitted", "readback_sha256": "f" * 64}))
             self.assertIn("publish:readback_confirmed", rmc._analyze_directional_progress(snap0, rmc._substantive_progress_snapshot(readback_ok))["progressed_objects"])
 
-            # R4 真实 reply -> refresh_record -> 下一窗链路对照：
-            # 仅入队 / auto_continue reply_consumed / 裸 human_reply / 旧轮消费 / 仅 human_wait_events 递增均不重置；
-            # 仅同 (run_id, segment, turn) 的 human_reply + 非 auto_continue reply_consumed 首次实收才重置，重复刷新不重置。
-            from unittest import mock  # noqa: PLC0415
+            # 2b) 改措辞不清窗、未知与隔离不促办、两催后第 3 窗停报、同 CU 解阻才清零与观测统一字段
+            rec_stall = copy.deepcopy(base_rec)
+            rec_stall["stall_state"] = {"segment": "initial", "stalled_windows": [], "status": "active"}
+            suite_stall = {"suite_id": "s-stall", "bundle_root": str(root), "case_states": {"auto-topup": rec_stall}, "events": []}
+            with mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")):
+                self.assertTrue(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
+                self.assertEqual(1, len(rec_stall["stall_state"]["stalled_windows"]))
+                rec_stall["closure"]["target_missing"] = ["换另一句缺项描述"]
+                rec_stall["closure"]["reading"]["problems"] = ["另一种措辞报错"]
+                rec_stall["last_awaiting"]["turn"] = 2
+                self.assertTrue(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
+                self.assertEqual(2, len(rec_stall["stall_state"]["stalled_windows"]), "仅改措辞不得重置停轮计数")
+                obs = [json.loads(ln) for ln in (root / "cases" / "auto-topup" / "observations.jsonl").read_text(encoding="utf-8").splitlines()]
+                self.assertEqual(("bounded_stall", [], []), (obs[-1]["source"], obs[-1]["deliver"], obs[-1]["covered_steps"]))
+                # 切入 unknown 与隔离待核均不得促办且不清窗
+                rec_stall["closure"]["unknown"] = True
+                rec_stall["closure"]["product_work_remaining"]["has_remaining"] = None
+                rec_stall["last_awaiting"]["turn"] = 3
+                self.assertFalse(rmc._handle_bounded_stall(rec_stall, suite_stall, {"ok": False, "available": True, "error": "err"}))
+                self.assertEqual(2, len(rec_stall["stall_state"]["stalled_windows"]), "进入 unknown 不得重置停轮计数")
+                rec_stall["closure"]["unknown"] = False
+                rec_stall["closure"]["product_work_remaining"]["has_remaining"] = True
+                rec_stall["isolation"] = {"pending_host_check": [{"call_id": "c1", "resolved_path": "/ext/a"}], "pending_host_check_count": 1}
+                self.assertFalse(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
+                # 恢复无隔离、第 3 窗无有向推进 -> 停报 stalled_no_question
+                rec_stall["isolation"] = {}
+                rec_stall["closure"]["target_closed"] = True
+                self.assertTrue(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
+                self.assertEqual(3, len(rec_stall["stall_state"]["stalled_windows"]))
+                self.assertEqual("stalled_no_question", rec_stall["stall_state"]["status"])
+                # 同一 CU cu-1 同一阶段 spec 从 open -> closed -> 清零并从第 1 窗重计
+                rec_stall["closure"]["units"][0]["phases"]["spec"] = {
+                    "state": "closed", "missing": [], "native": {"kind": "executed", "completion": {"summary": True, "closure": True, "verdict": "PASS"}},
+                }
+                rec_stall["last_awaiting"]["turn"] = 4
+                self.assertTrue(rmc._handle_bounded_stall(rec_stall, suite_stall, probe_ok))
+                self.assertEqual(1, len(rec_stall["stall_state"]["stalled_windows"]))
+                self.assertEqual("active", rec_stall["stall_state"]["status"])
+
+            # 2c) manual neutral 守门：拒补料/structured/wait/complete/隔离待核；放行 nl+action+has_remaining=True
+            sdir_m = root / "suites" / "s-manual"
+            sdir_m.mkdir(parents=True)
+            rec_manual = {
+                **base_rec,
+                "supplements": [{"file": "note.md"}],
+                "last_awaiting": {"run_id": "r1", "turn": 5, "kind": "clarify", "prompt": "补充说明即可", "prompt_complete": True},
+            }
+            (sdir_m / "suite.json").write_text(json.dumps({
+                "suite_id": "s-manual", "bundle_root": str(sdir_m),
+                "case_states": {"auto-topup": rec_manual}, "events": [],
+            }), encoding="utf-8")
+            with mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(1, rmc.command_reply("s-manual", "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
+                                                     reply_kind="neutral", deliver=["note.md"], run_id="r1", turn="5"))
+                for bad_patch in (
+                    {"story_cli_status": probe_wait_q},
+                    {"story_cli_status": {"ok": True, "outcome": "wait", "work_remaining": True}},
+                    {"story_cli_status": {"ok": True, "outcome": "complete", "work_remaining": False}},
+                    {"story_cli_status": probe_ok, "isolation": {"pending_host_check": [{"call_id": "i1"}], "pending_host_check_count": 1}},
+                ):
+                    s_doc = json.loads((sdir_m / "suite.json").read_text(encoding="utf-8"))
+                    s_doc["case_states"]["auto-topup"].update(bad_patch)
+                    (sdir_m / "suite.json").write_text(json.dumps(s_doc), encoding="utf-8")
+                    self.assertEqual(1, rmc.command_reply("s-manual", "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
+                                                         reply_kind="neutral", run_id="r1", turn="5"), bad_patch)
+                s_doc = json.loads((sdir_m / "suite.json").read_text(encoding="utf-8"))
+                s_doc["case_states"]["auto-topup"].update(story_cli_status=probe_ok, isolation={})
+                (sdir_m / "suite.json").write_text(json.dumps(s_doc), encoding="utf-8")
+                self.assertEqual(0, rmc.command_reply("s-manual", "auto-topup", rmc.NEUTRAL_CONTINUATION_TEXT,
+                                                     reply_kind="neutral", run_id="r1", turn="5"))
+
+            # 3) R4 真实同窗消费与重复刷新保幂等（仅入队 / auto_continue / 旧轮 / 缺 reply_consumed 不重置；
+            #    同 (r1, initial, 2) 首次实收推进一次，重复刷新不再次推进）
             ev_path = out_dir / "events.jsonl"
             rec_r4 = copy.deepcopy(base_rec)
             rec_r4["answered_questions"] = [
@@ -1244,7 +1090,6 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             ]
             st_r4 = {"run_id": "r1", "status": rmc.WAITING_STATUS, "run_dir": str(out_dir), "checkpoint_stage": "initial"}
             with mock.patch.object(rmc, "run_pointer_state", return_value=st_r4):
-                # 1) 仅入队（reply.json 存在，events.jsonl 无消费）+ human_wait_events 递增 -> 不重置
                 (out_dir / "reply.json").write_text('{"text":"答复1"}', encoding="utf-8")
                 ev_path.write_text(json.dumps({"event": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
                 rec_r4["human_wait_events"] = 99
@@ -1252,7 +1097,6 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 snap_enqueued = rmc._substantive_progress_snapshot(rec_r4)
                 self.assertFalse(rmc._analyze_directional_progress(snap0, snap_enqueued)["progressed"], "仅入队不得认作实收")
 
-                # 2) auto_continue 产生的 reply_consumed（即使同轮）-> 不重置
                 (out_dir / "reply.json").unlink(missing_ok=True)
                 ev_path.write_text(
                     json.dumps({"event": "reply_consumed", "turn": 2, "segment": "initial", "source": "auto_continue"}) + "\n",
@@ -1261,9 +1105,8 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 rmc.refresh_record(rec_r4)
                 snap_auto = rmc._substantive_progress_snapshot(rec_r4)
                 self.assertEqual([], rec_r4["consumed_human_replies"])
-                self.assertFalse(rmc._analyze_directional_progress(snap_enqueued, snap_auto)["progressed"], "自动续话 reply_consumed 不得认作业务实收")
+                self.assertFalse(rmc._analyze_directional_progress(snap_enqueued, snap_auto)["progressed"])
 
-                # 3) 旧轮（turn=1）人类实收不能配对当前 turn=2 的业务问题 -> 不重置
                 ev_path.write_text(
                     json.dumps({"event": "human_reply", "turn": 1, "segment": "initial", "text": "旧答"}) + "\n"
                     + json.dumps({"event": "reply_consumed", "turn": 1, "segment": "initial", "source": "human"}) + "\n",
@@ -1273,7 +1116,6 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 snap_old = rmc._substantive_progress_snapshot(rec_r4)
                 self.assertFalse(rmc._analyze_directional_progress(snap_auto, snap_old)["progressed"], "旧轮实收不得配对新轮问题")
 
-                # 4) 仅 human_reply 无 reply_consumed -> 不重置
                 ev_path.write_text(
                     ev_path.read_text(encoding="utf-8")
                     + json.dumps({"event": "human_reply", "turn": 2, "segment": "initial", "text": "答复1"}) + "\n",
@@ -1283,7 +1125,6 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 snap_half = rmc._substantive_progress_snapshot(rec_r4)
                 self.assertFalse(rmc._analyze_directional_progress(snap_old, snap_half)["progressed"], "缺少 reply_consumed 不得认作实收")
 
-                # 5) 同 (r1, initial, 2) 补齐非 auto_continue reply_consumed -> 第一次实收触发推进
                 ev_path.write_text(
                     ev_path.read_text(encoding="utf-8")
                     + json.dumps({"event": "reply_consumed", "turn": 2, "segment": "initial", "source": "human"}) + "\n",
@@ -1294,45 +1135,11 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 first_res = rmc._analyze_directional_progress(snap_half, snap_first)
                 self.assertIn("question:q1:answered_received", first_res["progressed_objects"])
 
-                # 6) 重复 refresh_record 进入下一窗（无新答复）-> 不再次触发推进
                 rmc.refresh_record(rec_r4)
                 snap_repeat = rmc._substantive_progress_snapshot(rec_r4)
                 self.assertFalse(rmc._analyze_directional_progress(snap_first, snap_repeat)["progressed"], "重复刷新不得再次重置停轮计数")
 
-            # R4 Rev15 对照：两窗停滞后，仅分类出 structured 问题或 command_reply 入队均不得提前清窗；
-            # 仅在 worker 写出 human_reply + reply_consumed 并 refresh_record 后才清零一次。
-            rec_r4_win = copy.deepcopy(base_rec)
-            rec_r4_win["last_awaiting"] = {"turn": 3, "kind": "story_gate", "prompt_complete": True, "no_question": False}
-            rec_r4_win["story_cli_status"] = {"ok": True, "outcome": "wait", "kind": "clarify", "question": "account-scope", "basis": "scope-object-r1"}
-            rec_r4_win["stall_state"] = {
-                "segment": "initial",
-                "stalled_windows": [
-                    {"run_id": "r1", "segment": "initial", "turn": "1", "action": "neutral_nudge", "snapshot": snap0},
-                    {"run_id": "r1", "segment": "initial", "turn": "2", "action": "neutral_nudge", "snapshot": snap0},
-                ],
-                "status": "active",
-            }
-            suite_r4_win = {"suite_id": "s-r4-win", "bundle_root": str(root), "case_states": {"auto-topup": rec_r4_win}, "events": []}
-            self.assertFalse(rmc._handle_bounded_stall(rec_r4_win, suite_r4_win, rec_r4_win["story_cli_status"]))
-            self.assertEqual(2, len(rec_r4_win["stall_state"]["stalled_windows"]), "仅分类 structured 不得清零已有停滞窗")
-            self.assertNotEqual("structured", rec_r4_win["stall_state"].get("reset_by"))
-            rec_r4_win["answered_questions"] = [{"id": "account-scope", "basis": "scope-object-r1", "segment": "initial", "run_id": "r1", "turn": "3"}]
-            rec_r4_win["answered_human_turns"] = [{"run_id": "r1", "segment": "initial", "turn": "3", "kind": "answered"}]
-            with mock.patch.object(rmc, "run_pointer_state", return_value=st_r4):
-                ev_path.write_text("", encoding="utf-8")
-                rmc.refresh_record(rec_r4_win)
-                self.assertEqual(2, len(rec_r4_win["stall_state"]["stalled_windows"]), "仅入队未消费时 refresh_record 不得清窗")
-                ev_path.write_text(
-                    json.dumps({"event": "human_reply", "turn": 3, "segment": "initial", "text": "仅限本账户。"}) + "\n"
-                    + json.dumps({"event": "reply_consumed", "turn": 3, "segment": "initial", "source": "human"}) + "\n",
-                    encoding="utf-8",
-                )
-                rmc.refresh_record(rec_r4_win)
-                self.assertEqual(([], "verified_progress"),
-                                 (rec_r4_win["stall_state"]["stalled_windows"], rec_r4_win["stall_state"].get("reset_by")),
-                                 "worker 实收后首次 refresh 应清零停滞窗一次")
-
-            # 3) 有向推进（cu-1 closed）与新增阻断（cu-2 unconstructable）并存 -> 归因推进对象且不掩盖阻断
+            # 4) 有向推进（cu-1 closed）与新增阻断（cu-2 unconstructable）并存 -> 归因推进对象且不掩盖阻断
             rec_co = copy.deepcopy(base_rec)
             rec_co["stall_state"] = {
                 "segment": "initial",
@@ -1348,136 +1155,6 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             self.assertIn("unit:cu-2:design:constructable_to_unconstructable", prep_co["coexisting_blockers"])
             self.assertEqual(prep_co["coexisting_blockers"], rec_co["stall_blockers"])
             self.assertEqual(prep_co["coexisting_blockers"], prep_co["stall"].get("coexisting_blockers"))
-
-    def test_s01_dual_end_at_invariant_prefix_and_car_t6_t7_t8(self) -> None:
-        """S01：只换外层 end_at 时共同前缀业务答复与材料不变，越权同答坏件失败；
-        车案 T6 技术问转回研发（不泄漏停点）、T7 条件停止保全、T8 无新实问至多两催第三停。"""
-        import contextlib  # noqa: PLC0415
-        import io  # noqa: PLC0415
-        import end_target  # noqa: PLC0415
-        import run_case as rc  # noqa: PLC0415
-        import run_multi_case as rmc  # noqa: PLC0415
-        from unittest import mock  # noqa: PLC0415
-
-        with tempfile.TemporaryDirectory(prefix="s01-prefix-") as td:
-            root = Path(td)
-            ws = root / "ws"
-            (ws / "doc/features/ISSUE-206/AR/story-src").mkdir(parents=True)
-            (ws / "doc/features/ISSUE-206/AR/story.md").write_text("# ISSUE-206\n", encoding="utf-8")
-
-            # 1) 双观察停点共享同一业务工作事实与可行动作；越权提前放行坏件必须失败
-            with mock.patch.object(end_target, "story_product_status", return_value={
-                "state": "known", "unknown": False, "available": True,
-                "stage": "story", "outcome": "action", "next": "continue", "work_remaining": True,
-            }), mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
-                    mock.patch.object(end_target, "blueprint_of", return_value="bp-car"), \
-                    mock.patch.object(end_target, "observe_native", return_value={
-                        "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
-                        "units": [{"change_unit_id": "cu-1", "feature_id": "ISSUE-206",
-                                   "design": {"verdict": "constructable", "issues": []},
-                                   "scope": {"status": "not_frozen"}, "phases": {}}],
-                    }):
-                obs_a = end_target.observe(ws, "doc/features", "ISSUE-206", {"kind": "story", "delivery": "local"}, case=None, story_build="cli.mjs")
-                obs_b = end_target.observe(ws, "doc/features", "ISSUE-206", {"kind": "phase", "phase": "plan"}, case=None, story_build="cli.mjs")
-            self.assertTrue(obs_a["reached"])
-            self.assertFalse(obs_b["reached"])
-            self.assertEqual(obs_a["product_work_remaining"], obs_b["product_work_remaining"])
-            self.assertEqual(obs_a["available_next"], obs_b["available_next"])
-            ok_unauth, _ = rc.product_all_work_finished({
-                "target_closed": obs_a["reached"], "unknown": obs_a["unknown"],
-                "product_status": obs_a["product_status"],
-                "product_work_remaining": obs_a["product_work_remaining"],
-                "reading": {"state": "complete", "items": []},
-            })
-            self.assertFalse(ok_unauth, "共同前缀工作仍未完结时不得凭到达 story 停点正常收工")
-
-            # 2) Car T6（重登次序技术问转回研发）、T7（条件停止原件保全）、T8（无实问两催第三停报）
-            sdir = root / "suites" / "s-car"
-            rdir = sdir / "cases" / "car-key-sharing" / "run-c"
-            rdir.mkdir(parents=True)
-            (rdir / "events.jsonl").write_text(json.dumps({"type": "turn_end", "turn": 6}) + "\n", encoding="utf-8")
-            (rdir / "state.json").write_text(json.dumps({
-                "case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "run-c",
-                "status": "awaiting_reply", "awaiting_turn": 6, "awaiting_kind": "story_gate",
-                "checkpoint_stage": "initial", "workspace": str(ws), "lease_expires_epoch": 9999999999,
-            }), encoding="utf-8")
-            (sdir / "suite.json").write_text(json.dumps({
-                "suite_id": "s-car", "bundle_root": str(sdir), "jobs": 1, "scheduler": {},
-                "case_states": {
-                    "car-key-sharing": {
-                        "case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "run-c",
-                        "out_dir": str(rdir), "workspace": str(ws), "status": "awaiting_reply",
-                        "awaiting_turn": 6, "awaiting_kind": "story_gate", "checkpoint_stage": "initial",
-                        "last_awaiting": {
-                            "run_id": "run-c", "turn": 6, "kind": "clarify",
-                            "prompt": "请确认重登次序在实现层先清缓存还是先刷新令牌？", "prompt_complete": True,
-                        },
-                        "closure": {
-                            "target_closed": False, "unknown": False,
-                            "product_status": {"state": "known", "unknown": False},
-                            "product_work_remaining": {"has_remaining": True, "reasons": ["plan_pending"]},
-                            "reading": {"state": "complete", "items": []},
-                        },
-                        "story_cli_status": {"ok": True, "outcome": "action", "work_remaining": True},
-                    }
-                },
-                "events": [],
-            }), encoding="utf-8")
-            with mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
-                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
-                    mock.patch.object(rmc, "invoke_case", return_value=(0, {"ok": True}, "", "")), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                # T6 技术问转回研发，绝不被自动停轮截走；明确待问时禁止走 neutral 通道
-                sdoc6 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
-                rec6 = sdoc6["case_states"]["car-key-sharing"]
-                self.assertEqual("answer_question", rmc.derive_case_action(rec6))
-                self.assertFalse(rmc._handle_bounded_stall(rec6, sdoc6, rec6["story_cli_status"]))
-                sdoc6["case_states"]["car-key-sharing"]["story_cli_status"] = {
-                    "ok": True, "outcome": "wait", "kind": "clarify",
-                    "question": "relogin_order", "basis": "relogin", "work_remaining": True,
-                }
-                (sdir / "suite.json").write_text(json.dumps(sdoc6), encoding="utf-8")
-                self.assertEqual(1, rmc.command_reply(
-                    "s-car", "car-key-sharing", rmc.NEUTRAL_CONTINUATION_TEXT,
-                    reply_kind="neutral", run_id="run-c", turn="6",
-                ))
-                self.assertEqual(0, rmc.command_reply(
-                    "s-car", "car-key-sharing", "技术取舍交研发执行者按既有协议与实际代码决定。",
-                    reply_mode="adaptive", reply_kind="answered", run_id="run-c", turn="6",
-                ))
-                # T7 含条件停止（先试缺原件被拒 -> 再给严格 JSON 条件停止原件才核过或留证）
-                sdoc7 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))
-                sdoc7["case_states"]["car-key-sharing"]["last_awaiting"] = {
-                    "run_id": "run-c", "turn": 7, "kind": "story_gate",
-                    "prompt": "已完成 Plan，如条件满足请按外层窗口停测。", "prompt_complete": True, "no_question": True,
-                }
-                sdoc7["case_states"]["car-key-sharing"]["awaiting_turn"] = 7
-                (sdir / "suite.json").write_text(json.dumps(sdoc7), encoding="utf-8")
-                t7_no_ref = rc._validate_early_end_ref("", expected_stop_kind="observation_stop")
-                self.assertIsNotNone(t7_no_ref[1])
-
-                # T8 真实外部阻断（outcome=blocked）：零催办，绝不进入中性续行；
-                rec8_blocked = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["car-key-sharing"]
-                rec8_blocked["stall_state"] = {"segment": "initial", "stalled_windows": [], "status": "active"}
-                rec8_blocked["last_awaiting"] = {"run_id": "run-c", "turn": 8, "kind": "story_gate", "prompt": "", "no_question": True}
-                sdoc8_blk = {"suite_id": "s-car", "bundle_root": str(sdir), "case_states": {"car-key-sharing": rec8_blocked}, "events": []}
-                probe_blocked = {"ok": True, "outcome": "blocked", "work_remaining": True, "reason": "8_open_decisions"}
-                self.assertFalse(rmc._handle_bounded_stall(rec8_blocked, sdoc8_blk, probe_blocked), "T8 真实外部阻断时必须零催办")
-                self.assertEqual([], rec8_blocked["stall_state"]["stalled_windows"])
-
-                # 另给真实有权可做的无问场景（outcome=action, work_remaining=True）：连续两轮中性催办后第 3 窗停止为 stalled_no_question
-                rec8 = json.loads((sdir / "suite.json").read_text(encoding="utf-8"))["case_states"]["car-key-sharing"]
-                rec8["stall_state"] = {"segment": "initial", "stalled_windows": [], "status": "active"}
-                rec8["last_awaiting"] = {"run_id": "run-c", "turn": 8, "kind": "story_gate", "prompt": "", "no_question": True}
-                sdoc8 = {"suite_id": "s-car", "bundle_root": str(sdir), "case_states": {"car-key-sharing": rec8}, "events": []}
-                probe_ok = {"ok": True, "outcome": "action", "work_remaining": True}
-                self.assertTrue(rmc._handle_bounded_stall(rec8, sdoc8, probe_ok))
-                rec8["last_awaiting"]["turn"] = 9
-                self.assertTrue(rmc._handle_bounded_stall(rec8, sdoc8, probe_ok))
-                rec8["last_awaiting"]["turn"] = 10
-                self.assertTrue(rmc._handle_bounded_stall(rec8, sdoc8, probe_ok))
-                self.assertTrue(rec8.get("stalled_no_question"))
-                self.assertEqual("stalled_no_question", rec8["stall_state"]["status"])
 
 
 if __name__ == "__main__":
