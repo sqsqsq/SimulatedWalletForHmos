@@ -548,12 +548,23 @@ class APlanClosesThroughTheNativeRequest(unittest.TestCase):
         """审查边界的测试替身：判据与严重度照这次真实请求的 prompt 列；不代表业务审查。"""
         native = re.findall(r"^\| ([a-z_]+) \| (BLOCKER|MAJOR|MINOR) \|$",
                             prompt.split("## 七、输出格式", 1)[1].split("### 7.1", 1)[0], re.M)
-        ext_block = ""
-        for marker in ("## 本阶段扩展语义判据", "## 本阶段全部判据（逐条出结论）"):
-            if marker in prompt:
-                ext_block = prompt.split(marker, 1)[1]
-                break
-        ext = re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", ext_block, re.M) if ext_block else []
+        seen = {i for i, _ in native}
+        ext = []
+        if "semantic_checks:" in prompt:
+            cur_cid = None
+            for ln in prompt.split("semantic_checks:", 1)[1].splitlines():
+                if ln and not ln[0].isspace():
+                    break
+                m_id = re.match(r"^  ([a-z][a-z0-9_]*):\s*$", ln)
+                if m_id:
+                    cur_cid = m_id.group(1)
+                elif cur_cid:
+                    m_sev = re.match(r"^    severity:\s*['\"]?(BLOCKER|MAJOR|MINOR)['\"]?\s*$", ln)
+                    if m_sev:
+                        if cur_cid not in seen:
+                            ext.append((cur_cid, m_sev.group(1)))
+                            seen.add(cur_cid)
+                        cur_cid = None
         rows = ["| id | status | severity | 证据 |", "|---|---|---|---|",
                 *[f"| {i} | PASS | {sev} | 测试替身：只核确定性消费 |" for i, sev in native + ext]]
         listed = cls.required_keys(prompt) if keys is None else keys
@@ -1276,15 +1287,16 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         self.assertEqual((0, True, True), (c_dsp, dsp_ok.get("ok"), dsp_ok.get("already_satisfied")), dsp_ok)
         self.assertEqual(sorted([spec_rel, plan_rel]), sorted(dsp_ok.get("openable_artifacts") or []), dsp_ok)
 
-        # S06 / R8：phaseActionState 不再输出无消费者的 closure_committed；verifyCuDeliverables 中英文明确文件名同判、
-        # 版本号和业务短语不猜文件、null required_outputs 明确报欠（区别于空数组 []）、explicit_runless 不被 goalRunId 覆盖
+        # S06 / R8：phaseActionState 不再输出无消费者的 closure_committed；verifyCuDeliverables 只对明确项目路径或原生产物报欠，
+        # 非登记自然语言/无结构绑定短语（含 "请交付 评审说明.md"、"请交付评审说明.md"、"导出格式支持.csv"、"v1.2"）一律归 unclassified_results 交原主会话核意；
+        # 且 4 个前台出口（status / next / card / dispatch）在存在 unclassified_results 时一律不得答复 complete/done/already_satisfied=True
         s06_probe = subprocess.run([
             "node", "--input-type=module", "-e",
             "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
             "const [root, cu, bp, unit] = process.argv.slice(1);"
             "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
             "const st = fa.phaseActionState(root, cu, 'spec');"
-            "const cross = fa.verifyCuDeliverables(root, cu, { requestedResults: [`doc/features/${bp}/other-unit/spec/spec.md`, 'spec.md', 'contracts.yaml', '支持新增/编辑', '展示金额（元/笔）', 'v1.2', '评审说明.md', 'not-present.md'], completionTarget: 'request', phaseChain: [] });"
+            "const cross = fa.verifyCuDeliverables(root, cu, { requestedResults: [`doc/features/${bp}/other-unit/spec/spec.md`, 'spec.md', 'contracts.yaml', '支持新增/编辑', '展示金额（元/笔）', 'v1.2', '请交付 评审说明.md', '请交付评审说明.md', '导出格式支持.csv'], completionTarget: 'request', phaseChain: [] });"
             "const nullReq = fa.verifyCuDeliverables(root, cu, { completionTarget: 'request', phaseChain: [], reusedPhases: ['plan'], requiredOutputsByPhase: { plan: null }, phaseProducers: { plan: { run_id: null } }, goalRunId: 'fake-run-should-not-override' });"
             "const emptyReq = fa.verifyCuDeliverables(root, cu, { completionTarget: 'request', phaseChain: [], reusedPhases: ['plan'], requiredOutputsByPhase: { plan: [] }, phaseProducers: { plan: { run_id: null } }, goalRunId: 'fake-run-should-not-override' });"
             "process.stdout.write(JSON.stringify({ st, cross, nullReq, emptyReq }));",
@@ -1296,18 +1308,65 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         self.assertFalse(s06_data["cross"]["ok"], s06_data["cross"])
         self.assertIn(spec_rel, s06_data["cross"]["openable_artifacts"], s06_data["cross"])
         self.assertTrue(any("other-unit/spec/spec.md" in d["path"] for d in s06_data["cross"]["deficits"]), s06_data["cross"])
-        self.assertTrue(any(d["request"] == "评审说明.md" for d in s06_data["cross"]["deficits"]), f"中文未登记文件名须与英文同判报欠：{s06_data['cross']}")
-        self.assertTrue(any(d["request"] == "not-present.md" for d in s06_data["cross"]["deficits"]), s06_data["cross"])
-        self.assertIn("v1.2", s06_data["cross"].get("business_results", []), f"版本号 v1.2 不得被误判为文件：{s06_data['cross']}")
-        self.assertFalse(any(d["request"] == "v1.2" for d in s06_data["cross"]["deficits"]), s06_data["cross"])
-        self.assertIn("支持新增/编辑", s06_data["cross"].get("business_results", []), s06_data["cross"])
-        self.assertIn("展示金额（元/笔）", s06_data["cross"].get("business_results", []), s06_data["cross"])
+        uncls_reqs = [u["request"] for u in s06_data["cross"].get("unclassified_results", [])]
+        for nl_tok in ("v1.2", "支持新增/编辑", "展示金额（元/笔）", "请交付 评审说明.md", "请交付评审说明.md", "导出格式支持.csv"):
+            self.assertIn(nl_tok, uncls_reqs, f"未登记自然语言短语须统一归入 unclassified_results：{s06_data['cross']}")
+            self.assertFalse(any(d["request"] == nl_tok for d in s06_data["cross"]["deficits"]), s06_data["cross"])
         self.assertTrue(s06_data["cross"].get("needs_owner_intent_check"), s06_data["cross"])
-        self.assertFalse(any("新增/编辑" in str(d) or "元/笔" in str(d) for d in s06_data["cross"]["deficits"]), s06_data["cross"])
         self.assertFalse(s06_data["nullReq"]["ok"], f"required_outputs=null 不得视作空要求放行：{s06_data['nullReq']}")
         self.assertTrue(s06_data["emptyReq"]["ok"], f"required_outputs=[] 明确空数组应放行：{s06_data['emptyReq']}")
         plan_cl_runless = s06_data["emptyReq"]["phase_closures"]["plan"]
         self.assertEqual(("feature", "explicit_runless", None), (plan_cl_runless.get("owner"), plan_cl_runless.get("producer_run_state"), plan_cl_runless.get("run_id")), plan_cl_runless)
+
+        # R8 四出口端到端核验：经原生 --prepare-scope 与 freezeFeatureExecutionScope 冻结含自然语言项 "请交付 评审说明.md" 的空链范围，
+        # status / next / card / dispatch 四出口一律不得返回 complete/done/already_satisfied=True
+        fscope_file = self.unit / "execution-scope.json"
+        fyaml_file = self.unit / "feature.yaml"
+        kept_fscope = fscope_file.read_bytes()
+        kept_fyaml = fyaml_file.read_bytes()
+        try:
+            story_rel_u = f"doc/features/{BLUEPRINT}/{UNIT}/cu-requirement.md"
+            prep_u = native_cli(self.root, "scripts/goal-mode-entry.ts", "--project-root", str(self.root),
+                                "--framework-root", str(self.root / "framework"), "--feature", CU,
+                                "--prepare-scope", "--overwrite", "--completion-target", "request",
+                                "--requested-phases", "spec,plan",
+                                "--requested-results", "spec.md", "--requested-results", "plan.md",
+                                "--requested-results", "请交付 评审说明.md",
+                                "--requirement-file", story_rel_u)
+            self.assertEqual(0, prep_u.returncode, prep_u.stdout[-1200:] + prep_u.stderr[-600:])
+            fscope_file.unlink()
+            fr_u = subprocess.run([
+                "node", "--input-type=module", "-e",
+                "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root, cu] = process.argv.slice(1);"
+                "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                "const n = fa.loadNative(root);"
+                "const { resolveFeatureExecutionScope, featureScopeCandidateFingerprint } = n.module('scripts/utils/feature-track.ts');"
+                "const { resolveWorkflowSpec } = n.module('workflow-loader.ts');"
+                "const { freezeFeatureExecutionScope } = n.module('scripts/utils/feature-execution-scope.ts');"
+                "const wf = resolveWorkflowSpec(n.root, { frameworkRoot: n.frameworkRoot });"
+                "const scope = resolveFeatureExecutionScope(n.root, cu, wf, n.frameworkRoot);"
+                "freezeFeatureExecutionScope({ projectRoot: n.root, feature: cu, scope, candidateFingerprint: featureScopeCandidateFingerprint(n.root, cu) });",
+                str(self.root), CU,
+            ], capture_output=True, text=True, encoding="utf-8", timeout=120)
+            self.assertEqual(0, fr_u.returncode, fr_u.stdout + fr_u.stderr)
+            c_st_u, st_u = run_cli("status", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "action", "review-results", True, True),
+                             (c_st_u, st_u.get("stage"), st_u.get("outcome"), st_u.get("next"), st_u.get("work_remaining"), st_u.get("needs_owner_intent_check")), st_u)
+            self.assertTrue(any(u.get("request") == "请交付 评审说明.md" for u in (st_u.get("unclassified_results") or [])), st_u)
+            c_nx_u, nx_u = run_cli("next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "action", "review-results", True, True),
+                             (c_nx_u, nx_u.get("outcome"), nx_u.get("next"), nx_u.get("work_remaining"), nx_u.get("needs_owner_intent_check")), nx_u)
+            self.assertIn("请交付 评审说明.md", nx_u.get("card", ""), nx_u)
+            self.assertIn("未核实前不答复已完成", nx_u.get("card", ""), nx_u)
+            c_dp_u, dp_u = run_cli("dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual((0, False, False, True),
+                             (c_dp_u, dp_u.get("prepared"), dp_u.get("already_satisfied"), dp_u.get("needs_owner_intent_check")), dp_u)
+            self.assertIsNone(dp_u.get("next_public_command"), dp_u)
+            self.assertTrue(any(u.get("request") == "请交付 评审说明.md" for u in (dp_u.get("unclassified_results") or [])), dp_u)
+        finally:
+            fyaml_file.write_bytes(kept_fyaml)
+            fscope_file.write_bytes(kept_fscope)
 
         # S06：原生拒绝未经授权扩阶段（--requested-phases spec,plan,coding）且保留原有双稿不动
         spec_md = self.unit / "spec" / "spec.md"

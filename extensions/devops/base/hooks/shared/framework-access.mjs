@@ -381,18 +381,22 @@ const MD_IMG_LINK_RE = /!?\[[^\]]*\]\(([^)\s]+)\)/g;
 function extractBoundImagePaths(nativeRoot, boundText, baseDir = null) {
   const out = new Set();
   if (!boundText) return out;
-  const addCandidate = (raw) => {
+  const addCandidate = (raw, allowBaseDir) => {
     const clean = String(raw ?? '').trim().replace(/^['"`<]|['"`>]$/g, '').split(/[?#]/)[0];
     if (!clean || /^[a-z][a-z0-9+.-]*:/i.test(clean) || !IMG_PATH_RE.test(clean)) return;
+    if (allowBaseDir && baseDir && !path.isAbsolute(clean)) {
+      const rootAbs = path.resolve(nativeRoot, clean);
+      const fromBaseAbs = path.resolve(baseDir, clean);
+      const chosen = !fs.existsSync(rootAbs) && fs.existsSync(fromBaseAbs) ? fromBaseAbs : rootAbs;
+      const norm = normRelPath(nativeRoot, chosen);
+      if (norm) out.add(norm);
+      return;
+    }
     const normRoot = normRelPath(nativeRoot, clean);
     if (normRoot) out.add(normRoot);
-    if (baseDir && !path.isAbsolute(clean)) {
-      const fromBase = normRelPath(nativeRoot, path.resolve(baseDir, clean));
-      if (fromBase) out.add(fromBase);
-    }
   };
-  for (const m of String(boundText).matchAll(MD_IMG_LINK_RE)) addCandidate(m[1]);
-  for (const m of String(boundText).matchAll(BOUND_IMG_TOKEN_RE)) addCandidate(m[1]);
+  for (const m of String(boundText).matchAll(MD_IMG_LINK_RE)) addCandidate(m[1], true);
+  for (const m of String(boundText).matchAll(BOUND_IMG_TOKEN_RE)) addCandidate(m[1], false);
   return out;
 }
 
@@ -495,6 +499,9 @@ export function compareExplicitRequest(projectRoot, ownerLabel, actual, expected
         } else if (reqText) {
           unverifiable = true;
           reasons.push(`${ownerLabel} 绑定了内联需求或缺少 requirement_source_files，无法将显式 --requirement-file（${expRel}）确认为同一来源`);
+        } else {
+          unverifiable = true;
+          reasons.push(`${ownerLabel} 未保存可核的需求绑定来源或正文，无法确认显式 --requirement-file（${expRel}）与原授权一致`);
         }
         if (resolvedInp?.text && reqText && !isRepeatedRequirement(reqText, resolvedInp.text)) {
           reasons.push(`显式 --requirement-file（${expRel}）正文与 ${ownerLabel} 已绑定需求不一致`);
@@ -631,10 +638,15 @@ export function compareOwnerRequest(projectRoot, feature, {
   const native = loadNative(projectRoot);
   let effScope = null;
   try { effScope = native.module('scripts/utils/goal-run-creation.ts').resolveEffectiveScopeSource(native.root, feature, effectiveRunId || undefined)?.scope ?? null; } catch { effScope = null; }
+  let resolvedReqPath = boundRequirementPath;
+  if (!resolvedReqPath && effScope?.request?.requirement_basis) {
+    const hits = bindingDepFiles(native, effScope.request.requirement_basis, { resolveRel: true });
+    if (hits.length === 1) resolvedReqPath = hits[0];
+  }
   const ownerLabel = effectiveRunId ? `run ${effectiveRunId}` : `冻结特征 ${feature}`;
   return compareExplicitRequest(projectRoot, ownerLabel, {
     sourceFiles: Array.isArray(boundRun?.manifest?.requirement_source_files) ? boundRun.manifest.requirement_source_files : [],
-    fixedReqPath: boundRequirementPath,
+    fixedReqPath: resolvedReqPath,
     reqText: boundRun?.manifest?.requirement ?? null,
     completionTarget: effScope?.completion_target ?? null,
     requestedPhases: Array.isArray(effScope?.requested_phases) && effScope.requested_phases.length ? effScope.requested_phases : null,
@@ -1277,12 +1289,12 @@ function readPhaseClosure(projectRoot, feature, phase, { goalRunId = undefined, 
   }
 }
 
-const EXPLICIT_ARTIFACT_EXT_RE = /^[^\s/\\]+\.(?:md|markdown|ya?ml|json|ts|tsx|js|mjs|cjs|ets|py|sh|svg|png|jpe?g|webp|gif|txt|html|htm|pdf|docx?|xlsx?|csv|xml|log)$/i;
-const EXPLICIT_PATH_ROOT_RE = /^(?:doc\/|\.\.?\/|spec\/|plan\/|coding\/|review\/|ut\/|testing\/|AR\/|blueprint\/)\S+/i;
+const EXPLICIT_PATH_ROOT_RE = /^(?:doc\/|\.\.?\/|spec\/|plan\/|coding\/|review\/|ut\/|testing\/|AR\/|blueprint\/)\S+$/i;
 
 /**
  * 逐件核验 CU 实际交付实物与对应阶段正式证据（R8）：
- * 按原生产物清单精确匹配文件，中英文明确文件名同判；版本号与业务短语交主会话核意，不以文字形态代判成功或失败。
+ * 按原生产物清单与明确项目路径精确匹配文件；其余未登记的自然语言或无结构绑定短语统一归入 unclassified_results，
+ * 交原主会话按原请求意图核对，脚本不凭后缀猜测或代签达成。
  */
 export function verifyCuDeliverables(projectRoot, feature, {
   goalRunId = undefined, requestedResults = [], completionTarget = null,
@@ -1358,13 +1370,12 @@ export function verifyCuDeliverables(projectRoot, feature, {
     const baseHits = byBase.get(token) ?? [];
     if (baseHits.length === 1) { addTarget(baseHits[0], raw, explicit); return; }
     if (baseHits.length > 1) { pushDeficit(raw, token, null, `点名文件「${token}」存在歧义，匹配多份登记产物：${baseHits.map(h => h.invPath).join('、')}`); return; }
-    const isExplicitFileOrPath = EXPLICIT_PATH_ROOT_RE.test(token) || EXPLICIT_ARTIFACT_EXT_RE.test(token);
-    if (isExplicitFileOrPath) {
-      pushDeficit(raw, token, null, `点名文件「${token}」未在当前 Feature（${featureRel ?? feature}）原生产物清单登记或指向其他对象`);
+    if (EXPLICIT_PATH_ROOT_RE.test(token)) {
+      pushDeficit(raw, token, null, `点名路径「${token}」未在当前 Feature（${featureRel ?? feature}）原生产物清单登记或指向其他对象`);
       return;
     }
     businessResults.push(raw);
-    unclassifiedResults.push({ request: raw, reason: '未匹配原生产物清单且非明确文件路径，交原主会话按原请求意图核对，脚本不从文本形态代签业务达成' });
+    unclassifiedResults.push({ request: raw, reason: '未匹配原生产物清单，交原主会话按原请求意图核对，脚本不从文本形态代签达成或拒收' });
   };
 
   for (const r of Array.isArray(requestedResults) ? requestedResults : []) classifyRequestItem(r, true);
@@ -2233,10 +2244,24 @@ export function readTestingPlanTcRefs(projectRoot, planMd) {
  *
  * @param {{ requirement?: string, requirementFile?: string }} [supplied] 调用方手里的原始需求正文或文件，只在无 run 的 spec 用
  */
+function resolveExplicitRunId(supplied) {
+  const exp = supplied?.explicitRunId;
+  if (exp && typeof exp === 'object') {
+    if (exp.kind === 'runless') return { runId: undefined, cacheKey: 'explicit:runless' };
+    if (exp.kind === 'run') {
+      const rid = String(exp.runId ?? '').trim();
+      if (!rid) throw Object.assign(new Error('explicitRunId.kind=run 缺少非空 runId'), { code: 'run_id_invalid' });
+      return { runId: rid, cacheKey: `explicit:run:${rid}` };
+    }
+  }
+  const rid = resolveEffectiveRunId(supplied?.goalRunId);
+  return { runId: rid, cacheKey: rid ? `env:${rid}` : 'env:' };
+}
+
 export function readFeature(projectRoot, feature, phase, supplied = {}) {
-  // 同一次任务里同一个 Feature 同一阶段同一 run 只解析一次；显式传参或 noCache 跳过缓存
-  let runKey = '';
-  try { runKey = resolveEffectiveRunId(supplied?.goalRunId) ?? ''; } catch { runKey = null; }
+  // 同一次任务里同一个 Feature 同一阶段同一 run 身份只解析一次；显式传参或 noCache 跳过缓存
+  let runKey = null;
+  try { runKey = resolveExplicitRunId(supplied).cacheKey; } catch { runKey = null; }
   const key = runKey !== null && !supplied?.noCache && supplied.requirement === undefined && supplied.requirementFile === undefined
     ? `${path.resolve(projectRoot)}\0${feature}\0${phase}\0${runKey}` : null;
   if (key && features.has(key)) return features.get(key);
@@ -2322,7 +2347,7 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
   }
   let goalRunId;
   try {
-    goalRunId = resolveEffectiveRunId(supplied?.goalRunId);
+    goalRunId = resolveExplicitRunId(supplied).runId;
   } catch (e) {
     return { ...out, ...failure('invalid', e), required_outputs_reason: `未取得：run 身份冲突（${e?.message ?? e}）` };
   }
@@ -2362,6 +2387,11 @@ function resolveFeature(projectRoot, feature, phase, supplied) {
     out.run_id = resolvedScope.run_id ?? goalRunId ?? null;
     const { executionScopeFingerprint } = native.module('scripts/utils/execution-scope.ts');
     out.frozen_scope_fingerprint = !out.run_id && resolvedScope.scope ? executionScopeFingerprint(resolvedScope.scope) : null;
+    if (Array.isArray(out.phase_chain) && out.phase_chain.length === 0
+      && !(out.reused_phases ?? []).some(r => (typeof r === 'string' ? r : r?.phase) === phase)) {
+      out.required_outputs_reason = '空链冻结范围无待执行阶段';
+      return out;
+    }
     const { resolveCapabilityResolutionEntryInput } = native.module('scripts/utils/capability-resolution-entry-input.ts');
     const { resolveCapabilityInputs } = native.module('scripts/utils/capability-resolution.ts');
     const { loadFeatureTrackDecl } = native.module('scripts/utils/feature-track.ts');

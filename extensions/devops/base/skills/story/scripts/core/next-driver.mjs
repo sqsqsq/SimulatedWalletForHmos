@@ -410,7 +410,8 @@ function collectPhaseRequiredOutputs(root, cuFid, phases, { goalRunId = null, ph
       continue;
     }
     const prodRun = phaseProducers?.[ph] && 'run_id' in phaseProducers[ph] ? phaseProducers[ph].run_id : goalRunId;
-    const pr = readFeature(root, cuFid, ph, { ...(prodRun ? { goalRunId: prodRun } : {}), ...(noCache ? { noCache: true } : {}) });
+    const explicitRunId = prodRun ? { kind: 'run', runId: prodRun } : { kind: 'runless' };
+    const pr = readFeature(root, cuFid, ph, { explicitRunId, ...(noCache ? { noCache: true } : {}) });
     out[ph] = Array.isArray(pr?.required_outputs) ? pr.required_outputs : null;
   }
   return out;
@@ -431,6 +432,7 @@ function inspectCuOwnerState(paths, bpId, u, prog, opts = {}) {
   const delivFields = (deliv) => ({
     openable_artifacts: deliv.openable_artifacts, verified_artifacts: deliv.verified_artifacts, phase_closures: deliv.phase_closures,
     ...(deliv.business_results.length ? { business_results: deliv.business_results } : {}),
+    ...(deliv.unclassified_results?.length ? { unclassified_results: deliv.unclassified_results, needs_owner_intent_check: true } : {}),
     ...(deliv.pending_receipt_projections.length ? { pending_receipt_projections: deliv.pending_receipt_projections } : {}),
   });
   const mismatchOut = (base, nav, owner, check, reason) => blocked({ ...base, ...nav }, owner, reason, {
@@ -458,18 +460,18 @@ function inspectCuOwnerState(paths, bpId, u, prog, opts = {}) {
     return blocked({ unit: u }, 'host', `CU ${cuFid} 冻结转交指向 run ${transferRunId}，与当前活跃 run ${activeRunId} 冲突`);
   }
 
-  // 1) 原生 VALID 完成载体（R7：绝不用 active/transfer run 覆盖 feature 载体明确的 null）
+  // 1) 原生 VALID 完成载体（R7：绝不用 active/transfer run 覆盖 feature 载体明确的 null；先核载体有效再核显式请求）
   if (comp?.state === 'VALID') {
     const carrier = inspectCompletedCuCarrier(paths.root, cuFid, comp);
     const completedRunId = carrier.scope_source === 'feature' ? null : (carrier.run_id ?? null);
     const boundRun = completedRunId ? loadRunBoundAdapter(paths.root, cuFid, completedRunId) : null;
     const nav = navFor(completedRunId, boundRun);
-    const ownerCheck = compareOwnerRequest(paths.root, cuFid, { ...(opts.candidateCheck ?? {}), effectiveRunId: completedRunId, boundRun: boundRun?.ok ? boundRun : null, boundRequirementPath: null });
+    if (!carrier.ok) return blocked({ unit: u, completion: comp, ...nav }, 'design', `CU ${cuFid} 完成记录核验未通过：${carrier.reasons.join('；')}`);
+    const ownerCheck = compareOwnerRequest(paths.root, cuFid, { ...(opts.candidateCheck ?? {}), effectiveRunId: completedRunId, boundRun: boundRun?.ok ? boundRun : null });
     if (ownerCheck.mismatch) {
       return mismatchOut({ unit: u, completion: comp }, nav, carrier.scope_source === 'run' ? 'run' : 'feature', ownerCheck,
         `CU ${cuFid} 原范围已完成，但本次显式请求与已完成持有者不一致或无法核证（${ownerCheck.reasons.join('；')}），禁止静默答复已完成`);
     }
-    if (!carrier.ok) return blocked({ unit: u, completion: comp, ...nav }, 'design', `CU ${cuFid} 完成记录核验未通过：${carrier.reasons.join('；')}`);
     const scope = carrier.scope ?? {};
     const chain = Array.isArray(scope.phase_chain) ? scope.phase_chain : Object.keys(carrier.phase_producers);
     const reusedPhases = (scope.reused_phases ?? []).map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
@@ -551,9 +553,16 @@ function inspectCuOwnerState(paths, bpId, u, prog, opts = {}) {
     const targetRes = chosenPhase === probePhase ? fRes : readFeature(paths.root, cuFid, chosenPhase, { ...(opts.noCache ? { noCache: true } : {}) });
     const dispOk = Boolean(disp.completion_eligible && !blocking.length && ev?.status === 'ok' && chain.every(ph => (ev.results ?? []).find(x => x?.phase === ph)?.verdict === 'fresh'));
     if (dispOk && isStandaloneRequest) {
+      const reusedProducers = {};
+      for (const r of Array.isArray(fRes.reused_phases) ? fRes.reused_phases : []) {
+        if (!r || typeof r === 'string' || !r.phase) continue;
+        const runRef = (Array.isArray(r.evidence_refs) ? r.evidence_refs : []).find(ref => typeof ref?.run_id === 'string' && ref.run_id.trim());
+        reusedProducers[r.phase] = { run_id: runRef ? runRef.run_id.trim() : null };
+      }
       const deliv = verifyCuDeliverables(paths.root, cuFid, {
         requestedResults: fRes.requested_results ?? [], completionTarget: 'request', phaseChain: chain, reusedPhases,
-        requiredOutputsByPhase: collectPhaseRequiredOutputs(paths.root, cuFid, [...new Set([...chain, ...reusedPhases])], { cache: { [probePhase]: fRes, [chosenPhase]: targetRes }, noCache: Boolean(opts.noCache) }),
+        requiredOutputsByPhase: collectPhaseRequiredOutputs(paths.root, cuFid, [...new Set([...chain, ...reusedPhases])], { phaseProducers: reusedProducers, cache: { [probePhase]: fRes, [chosenPhase]: targetRes }, noCache: Boolean(opts.noCache) }),
+        phaseProducers: reusedProducers,
       });
       const shared = { resolved: targetRes, phase: chosenPhase, disposition: disp, ...delivFields(deliv) };
       return deliv.ok
@@ -660,12 +669,14 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
     for (const c of list) if (c.phase_closures && Object.keys(c.phase_closures).length) closuresMap[c.unit.feature_id] = c.phase_closures;
     const openable = [...new Set(list.flatMap(c => c.openable_artifacts ?? []))];
     const pendingReceipts = list.flatMap(c => (c.pending_receipt_projections ?? []).map(p => ({ feature_id: c.unit.feature_id, ...p })));
+    const unclassified = list.flatMap(c => (c.unclassified_results ?? []).map(u => ({ feature_id: c.unit.feature_id, ...u })));
     const blockedCus = list.filter(c => c.state === 'blocked').map(c => ({ feature_id: c.unit.feature_id, owner: c.owner || 'design', reason: c.reason || '受阻' }));
     return {
       ...out, cu_states: list,
       ...(openable.length ? { openable_artifacts: openable } : {}),
       ...(Object.keys(closuresMap).length ? { phase_closures: closuresMap } : {}),
       ...(pendingReceipts.length ? { pending_receipt_projections: pendingReceipts } : {}),
+      ...(unclassified.length ? { unclassified_results: unclassified, needs_owner_intent_check: true } : {}),
       ...(blockedCus.length ? { blocked_cus: blockedCus } : {}),
     };
   };
@@ -741,6 +752,12 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
     if (cc.status !== 'closed') {
       return pack({ outcome: 'blocked', next: 'fix', owner: 'design', component_closure: cc, reason: `组件级关闭未通过（verdict=${cc.verdict ?? 'unknown'}）：${(cc.issues ?? []).map(i => i?.message || i?.id).filter(Boolean).join('；')}` }, cuStates, prog);
     }
+    if (cuStates.some(c => c.unclassified_results?.length)) {
+      return pack({
+        outcome: 'action', next: 'review-results', next_public_command: null, completion_target: 'feature', component_closure: cc,
+        reason: `全部 ${cuStates.length} 个活动 CU 的已登记工程产物与组件级关闭已齐备，但存在未匹配原生产物清单的请求项，须由原主会话按原请求意图核对后方可答复已完成`,
+      }, cuStates, prog);
+    }
     return pack({ outcome: 'complete', next: 'done', completion_target: 'feature', component_closure: cc, reason: `全部 ${cuStates.length} 个活动 CU 已完成施工、验证与组件级收尾${cc?.degraded ? '（组件关闭含原生已披露降级）' : ''}` }, cuStates, prog);
   }
 
@@ -763,6 +780,12 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
   if (firstNotSatisfied) return emitBlocked(firstNotSatisfied, cuStates);
   const allRequestTarget = cuStates.length > 0 && cuStates.every(c => c.completion_target === 'request');
   if (allRequestTarget) {
+    if (cuStates.some(c => c.unclassified_results?.length)) {
+      return pack({
+        outcome: 'action', next: 'review-results', next_public_command: null, completion_target: 'request', request_scope_only: true,
+        reason: `当前 ${cuStates.length} 个单元的已登记工程产物已齐备，但存在未匹配原生产物清单的请求项，须由原主会话按原请求意图核对后方可答复已完成`,
+      }, cuStates, prog);
+    }
     return pack({
       outcome: 'complete', next: 'done', completion_target: 'request', request_scope_only: true,
       reason: `当前 ${cuStates.length} 个单元的独立请求（completion_target=request）已按点名范围交齐（不含完整开发与组件级关闭）`,
@@ -845,6 +868,7 @@ function deriveStageState(paths, state, opts = {}) {
       return {
         stage: 'S2', outcome: 'action', next: 'inventory',
         basis: gs.basis, inventory_state: gs.invState, inventory_path: invRel,
+        ...(state.materials_confirmed?.basis ? { confirmed_basis: state.materials_confirmed.basis } : {}),
         ...(gs.invError ? { inventory_error: gs.invError } : {}),
         ...(gs.changedSources?.length ? { changed_sources: gs.changedSources } : {}),
         evidence,
@@ -1029,11 +1053,11 @@ const SUMMARY_TRUTHY_KEYS = [
   'stale_pending_story_review', 'stale_pending_figure_review', 'figure_id', 'svg_diagnostics', 'replace_command',
   'q_merged', 'rebuild_command', 'doc_refresh_path', 'current_cu', 'current_phase', 'scope_owner', 'current_run_id',
   'unit_brief', 'guidance', 'blocked_cus', 'status_command', 'next_public_command', 'openable_artifacts',
-  'phase_closures', 'component_closure', 'completion_target', 'q_action',
+  'phase_closures', 'component_closure', 'completion_target', 'q_action', 'needs_owner_intent_check',
 ];
 const SUMMARY_ARRAY_KEYS = [
   'adopted_gaps', 'q_integrity_problems', 'pending_meetings', 'meeting_additions',
-  'changed_sources', 'stale_scope_items', 'pending_receipt_projections', 'deficits',
+  'changed_sources', 'stale_scope_items', 'pending_receipt_projections', 'deficits', 'unclassified_results',
 ];
 const SUMMARY_DEFINED_KEYS = ['report_status', 'report_receivable', 'q_round', 'q_report_present', 'q_integrity_ok', 'q_report_receivable'];
 
@@ -1090,7 +1114,7 @@ function buildTaskCard(paths, s, bpCache = null) {
   if (s.stage === 'S2' && s.outcome === 'wait' && s.next === 'import') {
     return renderCard(`S2，等待为 ${id} 补充材料后重新导入。`, [`${paths.materialsRel}（当前选择：需补充材料，材料未变化前不重放推进）`],
       [`把新增或修订材料放入 ${paths.featureRel}/inbox/ 并写好 .classify.json 后导入；仅当内容变化时将发出新一轮材料确认问题。`],
-      '暂无新增或取消补件时，须先在收件箱补齐并导入后再重新确认范围。', `${cli} import --feature ${id}`);
+      '若决定取消补件，可直接按当前已有材料发起重新确认，无需先往 inbox/ 放新文件。', `${cli} import --feature ${id}`);
   }
   if (s.stage === 'S2' && s.outcome === 'wait') {
     const optList = (Array.isArray(s.options) ? s.options : [])
@@ -1166,7 +1190,7 @@ function buildTaskCard(paths, s, bpCache = null) {
         `有会议原件先读 ${paths.extensionDir}/devops/base/skills/story/phases/meeting-read.md；材料规程见 ${paths.extensionDir}/devops/base/skills/story/rules/inbox_import.md`,
       ],
       [
-        `将本轮盘点 JSON 写入 \`${invRel}\`：\`{"basis":"${s.basis}","missing":[],"why":""}\`（有缺口则填 missing 列表与 why；如已确认原件仅属同义补充且未改业务承诺，可标 \`"same_business_commitment":true,"confirmed_basis":"<原确认basis>"\`）。`,
+        `将本轮盘点 JSON 写入 \`${invRel}\`：\`{"basis":"${s.basis}","missing":[],"why":"<无缺口可空；有缺口或同义补充时必填非空理由>"}\`${s.confirmed_basis ? `（若已确认原件仅属同义补充且未改业务承诺，填 \`"same_business_commitment":true,"confirmed_basis":"${s.confirmed_basis}"\` 及非空 \`why\`）` : ''}。`,
       ],
       '盘点无缺后由 next 按本轮 basis 签发材料确认题；禁止跳过盘点直接确认。',
       `${cli} next --feature ${id}`,
@@ -1258,21 +1282,21 @@ function buildTaskCard(paths, s, bpCache = null) {
       );
     }
     const bpCanonical = `${paths.featureRel}/blueprint/component-blueprint.yaml（未知/部分生效/恢复者四态章节直接核 canonical 字段）`;
-    if (s.next.startsWith('make-svg --figure ')) {
-      const fid = s.next.slice('make-svg --figure '.length).trim();
-      return renderCard(
-        `S4，正式图 ${fid} 尚缺增强 SVG，先按图源制作 ${fid}.svg（未制图前不得派单图复核）。`,
-        [`${paths.extensionDir}/devops/base/skills/story/reference/svg.md`, `${paths.featureRel}/AR/story-src/figures/${fid}.mmd`, `${paths.featureRel}/AR/story.md`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`],
-        [`依据 ${fid}.mmd 与邻接正文制作 ${paths.featureRel}/AR/figures/${fid}.svg 并通过 \`docx-svg.py --check-svg\`；落盘后再派独立单图复核。`],
-        '若发现图义有误或无需增强，回 AR/story.md 修订正式 Mermaid 并重新成文审查。',
-        `${cli} review --prepare --figure ${fid} --creator <制作者或会话标识> --feature ${id}`,
-      );
-    }
     const vetoLines = [
       ...(s.failed_report ? [`未闭环原否决报告：${s.failed_report}`] : []),
       ...(Array.isArray(s.failure_blockers) && s.failure_blockers.length ? [`原报告阻断：${s.failure_blockers.join('；')}`] : []),
       ...(s.failure_attribution ? [`归责与整改去向：${s.failure_attribution}`] : []),
     ];
+    if (s.next.startsWith('make-svg --figure ')) {
+      const fid = s.next.slice('make-svg --figure '.length).trim();
+      return renderCard(
+        `S4，正式图 ${fid} 尚缺增强 SVG，先按${s.failed_report ? '未闭环原否决报告与' : ''}图源制作 ${fid}.svg（未制图前不得派单图复核）。`,
+        [...vetoLines, `${paths.extensionDir}/devops/base/skills/story/reference/svg.md`, `${paths.featureRel}/AR/story-src/figures/${fid}.mmd`, `${paths.featureRel}/AR/story.md`, bpCanonical, `${paths.featureRel}/blueprint/component-blueprint.review.md（同版蓝图）`],
+        [`依据${s.failed_report ? '原否决报告、' : ''}${fid}.mmd 与邻接正文制作 ${paths.featureRel}/AR/figures/${fid}.svg 并通过 \`docx-svg.py --check-svg\`；落盘后再派独立单图复核。`],
+        '若发现图义有误或无需增强，回 AR/story.md 修订正式 Mermaid 并重新成文审查。',
+        `${cli} review --prepare --figure ${fid} --creator <制作者或会话标识> --feature ${id}`,
+      );
+    }
     if (s.figure_id && s.edit_target === `AR/figures/${s.figure_id}.svg`) {
       const fid = s.figure_id;
       const svgDiags = Array.isArray(s.svg_diagnostics) ? s.svg_diagnostics : [];
@@ -1376,7 +1400,17 @@ function buildS6TaskCard(paths, s) {
   const cli = paths.cliCommand, id = paths.feature, bpRel = `${paths.featureRel}/blueprint/component-blueprint.yaml`;
   const statusCmd = `${cli} status --feature ${id} --json`;
   if (s.parent_run) {
-    if (s.outcome === 'complete') {
+    if (s.next === 'review-results') {
+    const items = (s.unclassified_results ?? []).map(u => `- ${u.feature_id ? `[${u.feature_id}] ` : ''}\`${u.request}\`（${u.reason || '需原主会话按原请求意图核对'}）`);
+    return renderCard(
+      `S6，${s.reason || `${id} 存在未匹配原生产物清单的请求项，须由原主会话核对意图后再决定是否答复已完成`}（${S6_ROUTING_SENTENCE}）`,
+      [bpRel, ...(s.openable_artifacts?.length ? [`已核实的工程产物：${s.openable_artifacts.join('、')}`] : []), ...items, ...cuLines],
+      ['以上请求项不在原生产物清单内，请原主会话核对是否需要对应文件、行为说明或业务验证；未核实前不答复已完成。'],
+      '脚本不凭文本形态代签业务达成或拒收自然语言请求；核实结果归原主会话负责。',
+      statusCmd,
+    );
+  }
+  if (s.outcome === 'complete') {
       return renderCard(
         `S6，${s.reason || `父单 \`${id}\` 整单原生运行（run_id=${s.parent_run.run_id}）已完成终局`}（${S6_ROUTING_SENTENCE}）`,
         [bpRel, ...(s.status_command ? [`原生状态查询：\`${s.status_command}\``] : [])],
@@ -1419,6 +1453,16 @@ function buildS6TaskCard(paths, s) {
     })
     : ['- 当前蓝图暂无已接受活动 CU（0 CU）'];
 
+  if (s.next === 'review-results') {
+    const items = (s.unclassified_results ?? []).map(u => `- ${u.feature_id ? `[${u.feature_id}] ` : ''}\`${u.request}\`（${u.reason || '需原主会话按原请求意图核对'}）`);
+    return renderCard(
+      `S6，${s.reason || `${id} 存在未匹配原生产物清单的请求项，须由原主会话核对意图后再决定是否答复已完成`}（${S6_ROUTING_SENTENCE}）`,
+      [bpRel, ...(s.openable_artifacts?.length ? [`已核实的工程产物：${s.openable_artifacts.join('、')}`] : []), ...items, ...cuLines],
+      ['以上请求项不在原生产物清单内，请原主会话核对是否需要对应文件、行为说明或业务验证；未核实前不答复已完成。'],
+      '脚本不凭文本形态代签业务达成或拒收自然语言请求；核实结果归原主会话负责。',
+      statusCmd,
+    );
+  }
   if (s.outcome === 'complete') {
     const outputs = [
       s.openable_artifacts?.length ? `可直接打开查看的交付产物：${s.openable_artifacts.join('、')}`
@@ -1458,7 +1502,8 @@ function buildS6TaskCard(paths, s) {
       `${paths.featureRel}/AR/story.md（已登记 Story 原件）`, ...cuLines,
     ];
     return renderCard(`S6，${S6_ROUTING_SENTENCE} 当前就绪 CU \`${cuFid}\` 尚未准备候选范围。`, briefLines,
-      [S6_DECIDE_GUIDANCE, `研发主会话按实际工作与逐项应交结果调用 \`${cli} dispatch --feature ${cuFid} --story-feature ${id} --prepare-only --requested-phases <阶段逗号列表> --requested-results <逐项结果>\`（涉及用户可见行为影响判断时一并传入 \`--impact-behavior-change\` / \`--impact-reason\` / \`--impact-basis\`）。`],
+      [S6_DECIDE_GUIDANCE,
+        `常规完整开发调用 \`${cli} dispatch --feature ${cuFid} --story-feature ${id} --prepare-only --completion-target feature --requested-phases <阶段逗号列表> --requested-results <逐项结果>\`；仅交付指定文档/阶段时显式传 \`--completion-target request\`（如 \`--completion-target request --requested-phases plan --requested-results plan.md\`）；涉及用户可见行为影响判断时一并传入 \`--impact-behavior-change\` / \`--impact-reason\` / \`--impact-basis\`。`],
       '已有候选、冻结或运行时不再索取本组首次参数。', statusCmd);
   }
   if (s.next === 'prepare-run') {
@@ -1482,6 +1527,16 @@ function buildS6TaskCard(paths, s) {
 }
 
   if (s.stage === 'S6') return buildS6TaskCard(paths, s);
+  if (s.next === 'review-results') {
+    const items = (s.unclassified_results ?? []).map(u => `- ${u.feature_id ? `[${u.feature_id}] ` : ''}\`${u.request}\`（${u.reason || '需原主会话按原请求意图核对'}）`);
+    return renderCard(
+      `S6，${s.reason || `${id} 存在未匹配原生产物清单的请求项，须由原主会话核对意图后再决定是否答复已完成`}（${S6_ROUTING_SENTENCE}）`,
+      [bpRel, ...(s.openable_artifacts?.length ? [`已核实的工程产物：${s.openable_artifacts.join('、')}`] : []), ...items, ...cuLines],
+      ['以上请求项不在原生产物清单内，请原主会话核对是否需要对应文件、行为说明或业务验证；未核实前不答复已完成。'],
+      '脚本不凭文本形态代签业务达成或拒收自然语言请求；核实结果归原主会话负责。',
+      statusCmd,
+    );
+  }
   if (s.outcome === 'complete') {
     return renderCard(`${id} 已达到当前授权终点（stage=${s.stage}）。`, [s.evidence.join('、') || paths.stateRel], ['交付物与登记/回执已落盘，如需变更走 /story update。'], '未授权后继阶段不启动。', `${cli} status --feature ${id} --json`);
   }

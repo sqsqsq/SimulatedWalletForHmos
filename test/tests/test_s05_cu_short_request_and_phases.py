@@ -201,12 +201,23 @@ def _write_facts_11(root: Path, unit_dir: Path, feature: str, phase: str, *, est
 def _stand_in_reply(prompt: str, subject: str) -> str:
     native = re.findall(r"^\| ([a-z_]+) \| (BLOCKER|MAJOR|MINOR) \|$",
                         prompt.split("## 七、输出格式", 1)[1].split("### 7.1", 1)[0], re.M) if "## 七、输出格式" in prompt else []
-    ext_block = ""
-    for marker in ("## 本阶段扩展语义判据", "## 本阶段全部判据"):
-        if marker in prompt:
-            ext_block = prompt.split(marker, 1)[1]
-            break
-    ext = re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", ext_block, re.M)
+    seen = {i for i, _ in native}
+    ext = []
+    if "semantic_checks:" in prompt:
+        cur_cid = None
+        for ln in prompt.split("semantic_checks:", 1)[1].splitlines():
+            if ln and not ln[0].isspace():
+                break
+            m_id = re.match(r"^  ([a-z][a-z0-9_]*):\s*$", ln)
+            if m_id:
+                cur_cid = m_id.group(1)
+            elif cur_cid:
+                m_sev = re.match(r"^    severity:\s*['\"]?(BLOCKER|MAJOR|MINOR)['\"]?\s*$", ln)
+                if m_sev:
+                    if cur_cid not in seen:
+                        ext.append((cur_cid, m_sev.group(1)))
+                        seen.add(cur_cid)
+                    cur_cid = None
     rows = ["| id | status | severity | 证据 |", "|---|---|---|---|",
             *[f"| {i} | PASS | {sev} | 离线测试替身：已核对应文件与原文 |" for i, sev in native + ext]]
     return (
@@ -2120,6 +2131,31 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertIn("`phase_chain`：`plan`；冻结请求 `requested_results`：`plan.md`", plan_front)
             self.assertIn("- 请求产物：`plan/plan.md`、`contracts.yaml`", plan_front)
             self.assertNotIn("spec/spec.md", plan_front)
+
+            # R4 + R7：空绑定 compareExplicitRequest 必判 unverifiable；嵌套 CU 路径下 path: AppScope/... 不伪造第二张图；
+            # readFeature 传 explicitRunId={kind:'runless'} 不受宿主 MAISON_GOAL_RUN_ID 污染
+            r4_r7_probe = subprocess.run([
+                "node", "--input-type=module", "-e",
+                "import * as fs from 'node:fs'; import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+                "const [root, cu, reqRel] = process.argv.slice(1);"
+                "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+                "const emptyCmp = fa.compareExplicitRequest(root, '冻结特征 test', { sourceFiles: [], fixedReqPath: null, reqText: null }, { expectedRequirementPath: reqRel });"
+                "const nestedImg = path.join(root, 'AppScope/resources/base/media/r4_nested_ux.png');"
+                "fs.mkdirSync(path.dirname(nestedImg), { recursive: true }); fs.writeFileSync(nestedImg, 'png');"
+                "const nestedReq = path.join(root, 'doc/features', 'demo-nested-unit', 'cu-requirement-r4.md');"
+                "fs.mkdirSync(path.dirname(nestedReq), { recursive: true });"
+                "fs.writeFileSync(nestedReq, '# req\\n- path: AppScope/resources/base/media/r4_nested_ux.png\\n', 'utf8');"
+                "const uxCmp = fa.compareExplicitRequest(root, '嵌套CU', { sourceFiles: [], fixedReqPath: path.relative(root, nestedReq).replace(/\\\\/g, '/'), reqText: null }, { uxPaths: ['AppScope/resources/base/media/r4_nested_ux.png'] });"
+                "process.env.MAISON_GOAL_RUN_ID = 'bogus-env-run-id-should-not-leak';"
+                "const rfRunless = fa.readFeature(root, cu, 'plan', { explicitRunId: { kind: 'runless' }, noCache: true });"
+                "process.stdout.write(JSON.stringify({ emptyCmp, uxCmp, rfRunless: { status: rfRunless.status, scope_owner: rfRunless.scope_owner, run_id: rfRunless.run_id } }));",
+                str(root3), CU, REQUIREMENT,
+            ], capture_output=True, text=True, encoding="utf-8", timeout=120)
+            self.assertEqual(0, r4_r7_probe.returncode, r4_r7_probe.stderr)
+            r4_r7 = json.loads(r4_r7_probe.stdout)
+            self.assertEqual((True, True), (r4_r7["emptyCmp"]["mismatch"], r4_r7["emptyCmp"]["unverifiable"]), r4_r7["emptyCmp"])
+            self.assertEqual((False, False), (r4_r7["uxCmp"]["mismatch"], r4_r7["uxCmp"]["unverifiable"]), r4_r7["uxCmp"])
+            self.assertEqual(("ok", "feature", None), (r4_r7["rfRunless"]["status"], r4_r7["rfRunless"]["scope_owner"], r4_r7["rfRunless"]["run_id"]), r4_r7["rfRunless"])
             dual_spec = subprocess.run(["node", str(root3 / KT), "--project-root", str(root3), "--feature", cu2, "--action", "spec", "--audience", "author"],
                                        cwd=str(root3), capture_output=True, text=True, encoding="utf-8", timeout=180)
             self.assertEqual(0, dual_spec.returncode, dual_spec.stderr)

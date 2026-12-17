@@ -652,6 +652,7 @@ async function main() {
         ...(e?.deficits?.length ? { deficits: e.deficits } : {}),
         ...(e?.phase_closures ? { phase_closures: e.phase_closures } : {}),
         ...(e?.pending_receipt_projections?.length ? { pending_receipt_projections: e.pending_receipt_projections } : {}),
+        ...(e?.unclassified_results?.length ? { unclassified_results: e.unclassified_results, needs_owner_intent_check: true } : {}),
       });
       if (!target.ok || !entry || entry.state === 'blocked') {
         return emitCu({
@@ -675,10 +676,12 @@ async function main() {
       }
 
       if (entry.state === 'satisfied') {
+        const hasUnclassified = Boolean(entry.unclassified_results?.length);
         return emitCu({
           phase: entry.phase || explicitPhase || null, scope: entry.resolved?.scope ?? 'frozen',
           scope_owner: entry.scope_owner ?? entry.resolved?.scope_owner ?? null, run_id: entry.run_id ?? entry.resolved?.run_id ?? null,
-          already_satisfied: true, ...sharedEntryFields(entry), ...(entry.reused ? { reused_scope: entry.reused } : {}), next_public_command: null,
+          ...(hasUnclassified ? { prepared: false, already_satisfied: false, reason: '以上请求项不在原生产物清单内，请原主会话核对是否需要对应文件、行为说明或业务验证；未核实前不答复已完成。' } : { already_satisfied: true }),
+          ...sharedEntryFields(entry), ...(entry.reused ? { reused_scope: entry.reused } : {}), next_public_command: null,
         });
       }
       if (entry.next === 'goal-mode-entry --next' || entry.next === 'harness-runner') {

@@ -597,8 +597,22 @@ function collectPendingMeetings(paths, activeItems) {
   for (const it of meetings) {
     const stableRef = `${it.id}@v${it.version}`;
     const readingPath = it.reading?.path ?? null, evidencePath = it.evidence?.path ?? null;
-    const maxLine = countLines(readingPath ? path.join(paths.featureRoot, ...posix(readingPath).split('/')) : null);
-    const hasEvidence = Boolean(evidencePath && fs.existsSync(path.join(paths.featureRoot, ...posix(evidencePath).split('/'))));
+    const rawAbs = readingPath ? path.join(paths.featureRoot, ...posix(readingPath).split('/')) : null;
+    const evAbs = evidencePath ? path.join(paths.featureRoot, ...posix(evidencePath).split('/')) : null;
+    const maxLine = countLines(rawAbs);
+    const evMaxLine = countLines(evAbs);
+    const checkEvidenceIntegrity = () => {
+      if (!evidencePath || !evAbs || !fs.existsSync(evAbs) || !fs.statSync(evAbs).isFile()) {
+        return `${stableRef} 尚未通过 --meeting-corrections 登记有效 evidence.md`;
+      }
+      if (it.evidence?.sha256 && sha256Hex(fs.readFileSync(evAbs)) !== it.evidence.sha256) {
+        return `${evidencePath} 盘面内容与 materials.json 登记摘要不符（禁止绕过 --meeting-corrections 手改 evidence.md）`;
+      }
+      if (it.evidence?.raw_sha256 && rawAbs && fs.existsSync(rawAbs) && sha256Hex(fs.readFileSync(rawAbs)) !== it.evidence.raw_sha256) {
+        return `${readingPath} 已变更，与 ${evidencePath} 登记的 raw_sha256 不符，须重新执行 --meeting-corrections`;
+      }
+      return null;
+    };
     let covered = false, issueReason = maxLine < 1 ? `会议原件 ${readingPath ?? stableRef} 缺失或为空，无法校验行界` : null;
     if (maxLine >= 1) {
       for (const sec of parsedSections) {
@@ -613,7 +627,15 @@ function collectPendingMeetings(paths, activeItems) {
           continue;
         }
         const bad = boundSpans.find(sp => {
-          if (sp.isEvidence && !hasEvidence) { issueReason = `话题「${sec.heading}」引用了 evidence 行界，但 ${stableRef} 尚未通过 --meeting-corrections 登记有效 evidence.md`; return true; }
+          if (sp.isEvidence) {
+            const evErr = checkEvidenceIntegrity();
+            if (evErr) { issueReason = `话题「${sec.heading}」引用的 evidence 无效：${evErr}`; return true; }
+            if (!Number.isInteger(sp.s) || !Number.isInteger(sp.e) || sp.s < 1 || sp.e < sp.s || sp.e > evMaxLine) {
+              issueReason = `话题「${sec.heading}」引用的 evidence 行界 L${sp.s}${sp.hasEnd ? `-L${sp.e}` : ''} 超出 ${evidencePath} 实际行数（1..${evMaxLine}）`;
+              return true;
+            }
+            return false;
+          }
           if (!Number.isInteger(sp.s) || !Number.isInteger(sp.e) || sp.s < 1 || sp.e < sp.s || sp.e > maxLine) { issueReason = `话题「${sec.heading}」引用的行界 L${sp.s}${sp.hasEnd ? `-L${sp.e}` : ''} 超出 ${readingPath} 实际行数（1..${maxLine}）`; return true; }
           return false;
         });

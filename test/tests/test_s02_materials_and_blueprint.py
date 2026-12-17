@@ -892,6 +892,33 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(saved_ev_bytes, ev_path.read_bytes())
         self.assertEqual(saved_mat_bytes, materials_path.read_bytes())
 
+        # R1：doc-refresh.md 引用 evidence.md 行界时，核验 evidence.md 真实 SHA-256、corrections_sha256 与 evidence.md 自身行数
+        doc_refresh_file = sfeat / "AR" / "story-src" / "doc-refresh.md"
+        kept_refresh = doc_refresh_file.read_bytes() if doc_refresh_file.exists() else None
+        ev_line_cnt = len(ev_path.read_text(encoding="utf-8").splitlines())
+        other_meet_secs = "\n".join(
+            f"### 其他会议-{idx}\n- 依据：{it['id']}@v{it['version']}（{it['reading']['path']}:L1）\n- 本端行动：保留现行口径。\n"
+            for idx, it in enumerate(mat1["items"])
+            if it.get("class") == "MEETING" and it["id"] != m1["id"]
+        )
+        doc_refresh_file.write_text(
+            f"# 读会记录\n\n### 限额复核\n- 依据：{m1['id']}@v{m1['version']}（{m1['evidence']['path']}:L1-L{ev_line_cnt}）\n- 本端行动：按纠偏后限额执行。\n\n{other_meet_secs}\n",
+            encoding="utf-8",
+        )
+        c_ev_ok, st_ev_ok = _run_cli(self.root, "status", "--feature", sys_id)
+        self.assertEqual(0, c_ev_ok, st_ev_ok)
+        self.assertNotEqual("read-meeting", st_ev_ok.get("next"), f"合法 evidence 引用应放行：{st_ev_ok}")
+        # 手改盘面 evidence.md（绕过 --meeting-corrections）→ 立即阻断回 read-meeting
+        ev_path.write_text(ev_path.read_text(encoding="utf-8") + "\n篡改未登记行\n", encoding="utf-8")
+        c_ev_tamp, st_ev_tamp = _run_cli(self.root, "status", "--feature", sys_id)
+        self.assertEqual((0, "read-meeting"), (c_ev_tamp, st_ev_tamp.get("next")), f"盘面 evidence.md 被篡改时必须拦截：{st_ev_tamp}")
+        self.assertTrue(any("摘要不符" in str(m.get("reason", "")) for m in (st_ev_tamp.get("pending_meetings") or [])), st_ev_tamp)
+        ev_path.write_bytes(saved_ev_bytes)
+        if kept_refresh is None:
+            doc_refresh_file.unlink(missing_ok=True)
+        else:
+            doc_refresh_file.write_bytes(kept_refresh)
+
         # Unknown meeting rejected; empty [] copies raw.md verbatim
         c_unk, unk_out = _run_cli(self.root, "import", "--feature", sys_id, "--meeting-corrections", "--meeting", "nonexistent.docx")
         self.assertEqual(1, c_unk, unk_out)
