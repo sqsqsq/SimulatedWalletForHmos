@@ -37,23 +37,33 @@ function copyAtomic(srcAbs, dstAbs) {
   return sha256Hex(data);
 }
 
-function archiveHistorySnapshot(paths, pubDoc, tag = null) {
-  if (!pubDoc || typeof pubDoc !== 'object') return null;
+function writeHistoryRecord(paths, kind, opDoc) {
+  if (!opDoc || typeof opDoc !== 'object') return null;
   const histDir = path.join(paths.srcDir, 'publish-history');
   fs.mkdirSync(histDir, { recursive: true });
-  const baseId = String(pubDoc.archive?.id || `pub-${Date.now()}`);
-  const stamp = nowIso().replace(/[-:TZ]/g, '').slice(0, 14);
-  const rawName = tag ? `${baseId}-${tag}-${stamp}` : baseId;
+  const seq = Number.isInteger(opDoc.seq) && opDoc.seq > 0 ? opDoc.seq : 0;
+  const seqTag = String(seq).padStart(4, '0');
+  const opId = String(opDoc.id || `${kind}-${Date.now()}`).replace(/[^A-Za-z0-9._-]/g, '_');
+  const payload = { schema: 1, feature: paths.feature, kind, ...(seq ? { seq } : {}), [kind]: opDoc };
+  const rawName = `${seqTag}-${kind}-${opId}`;
   let candidate = path.join(histDir, `${rawName}.json`);
   let idx = 1;
   while (fs.existsSync(candidate)) {
     const existing = (() => { try { return JSON.stringify(readJsonStrict(candidate, candidate)); } catch { return ''; } })();
-    if (existing === JSON.stringify(pubDoc)) return candidate;
+    if (existing === JSON.stringify(payload)) return candidate;
     idx += 1;
     candidate = path.join(histDir, `${rawName}-${idx}.json`);
   }
-  atomicWriteJson(candidate, pubDoc);
+  atomicWriteJson(candidate, payload);
   return candidate;
+}
+
+function hasSystemArMaterial(paths) {
+  if (!fs.existsSync(paths.materialsPath)) return false;
+  try {
+    const mat = readJsonStrict(paths.materialsPath, paths.materialsRel);
+    return Array.isArray(mat?.items) && mat.items.some(it => it?.kind === 'system' && it?.source?.role === 'AR');
+  } catch { return false; }
 }
 
 /** 读取并核验当前登记 manifest 及登记原件路径/摘要（零切换本地阅读态）。 */
@@ -291,29 +301,17 @@ function verifyOriginalForArchiveItem(paths, archive, key, item) {
   return { verified: false, source_path: candidates[0] ?? null, sha256: wantSha, missing_reason: '登记原件或历史版本文件缺失或字节与 readback 不符' };
 }
 
-function eventOrderMs(timestamps) {
-  let best = -Infinity;
-  for (const t of timestamps) {
-    const ms = toMs(t);
-    if (!Number.isNaN(ms) && ms > best) best = ms;
-  }
-  return best;
-}
-
 /**
- * 统一逐件发布与恢复历史只读读取（S06 §10.2）：
- * 读同单 schema:1 `publish.json` 与 `publish-history/*.json`，按真实时间戳排序，
- * 按 archive ID 合并归档记录，按 `(restore.archive_id, restore.prepared_at)` 区分历次恢复。
+ * 统一逐件发布与恢复历史只读读取（G2）：
+ * 每条归档/恢复操作按唯一身份（`archive.id` / `restore.id`）独立建档，历史文件只记录单一操作（不夹带另一支），
+ * 按单调序号 `seq` 排序（兼容无 `seq` 历史记录时退回文件名与时间戳展示顺序；时间戳不再作为操作身份或合并键）。
  */
 export function readPublishHistory(paths) {
-  const rawRecords = [];
   const curPub = readPubStrict(paths);
-  if (curPub) {
-    if (curPub.feature && curPub.feature !== paths.feature) {
-      throw new GateError(`${paths.featureRel}/AR/story-src/publish.json 单号不匹配（期望 ${paths.feature}，实际 ${curPub.feature}）`);
-    }
-    rawRecords.push({ source: 'current', file: `${paths.featureRel}/AR/story-src/publish.json`, doc: curPub });
+  if (curPub && curPub.feature && curPub.feature !== paths.feature) {
+    throw new GateError(`${paths.featureRel}/AR/story-src/publish.json 单号不匹配（期望 ${paths.feature}，实际 ${curPub.feature}）`);
   }
+  const rawRecords = [];
   const histDir = path.join(paths.srcDir, 'publish-history');
   if (fs.existsSync(histDir)) {
     for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort()) {
@@ -326,113 +324,55 @@ export function readPublishHistory(paths) {
       rawRecords.push({ source: 'history', file: rel, doc: h });
     }
   }
+  if (curPub) {
+    rawRecords.push({ source: 'current', file: `${paths.featureRel}/AR/story-src/publish.json`, doc: curPub });
+  }
 
-  // §10.2：按操作身份严格归并，禁用 scoreItem 与跨操作字段拼凑；同一操作内按真实时间戳取确认写/前像与实际读回
-  const archSnapshotsById = new Map();
-  const restSnapshotsByKey = new Map();
+  let maxSeq = 0;
+  const noteSeq = v => { if (Number.isInteger(v) && v > maxSeq) maxSeq = v; };
+  const archiveById = new Map();
+  const restoreById = new Map();
+  let orderCounter = 0;
+
   for (const r of rawRecords) {
+    noteSeq(r.doc.seq);
     if (r.doc.archive?.id) {
-      const id = String(r.doc.archive.id);
-      if (!archSnapshotsById.has(id)) archSnapshotsById.set(id, []);
-      archSnapshotsById.get(id).push({ arch: r.doc.archive, src: r });
+      const arch = r.doc.archive;
+      noteSeq(arch.seq);
+      const id = String(arch.id);
+      const prev = archiveById.get(id);
+      const seq = Number.isInteger(arch.seq) ? arch.seq : (Number.isInteger(r.doc.seq) ? r.doc.seq : null);
+      const order = ++orderCounter;
+      if (!prev || r.source === 'current' || (seq !== null && (prev._seq === null || seq >= prev._seq))) {
+        archiveById.set(id, { ...arch, _seq: seq, _order: order, _src: r });
+      }
     }
     if (r.doc.restore?.archive_id && r.doc.restore?.prepared_at) {
-      const targetKey = Object.keys(r.doc.restore.items ?? {}).sort().join(',') || 'AR-design.md';
-      const rKey = `${r.doc.restore.archive_id}|${r.doc.restore.prepared_at}|${targetKey}`;
-      if (!restSnapshotsByKey.has(rKey)) restSnapshotsByKey.set(rKey, []);
-      restSnapshotsByKey.get(rKey).push({ rst: r.doc.restore, src: r });
-    }
-  }
-
-  const snapOrder = (aTs, bTs, aSrc, bSrc) => (
-    aTs !== bTs ? aTs - bTs : (aSrc.source === 'current' ? 1 : 0) - (bSrc.source === 'current' ? 1 : 0)
-  );
-  const archSnapTs = (a) => eventOrderMs([
-    a.completed_at,
-    ...Object.values(a.items ?? {}).flatMap(it => [it?.readback?.at, it?.written_at]),
-    a.prepared_at,
-  ]);
-  const rstSnapTs = (r) => eventOrderMs([
-    r.completed_at,
-    ...Object.values(r.items ?? {}).flatMap(it => [it?.readback?.at, it?.written_at]),
-    r.prepared_at,
-  ]);
-
-  const archives = [];
-  for (const [, snaps] of archSnapshotsById) {
-    snaps.sort((a, b) => snapOrder(archSnapTs(a.arch), archSnapTs(b.arch), a.src, b.src));
-    // 若同一 archive.id 出现不同 prepared_at（异常重用），保持各自独立操作不跨次混并
-    const byPrep = new Map();
-    for (const s of snaps) {
-      const pk = String(s.arch.prepared_at ?? '');
-      if (!byPrep.has(pk)) byPrep.set(pk, []);
-      byPrep.get(pk).push(s);
-    }
-    for (const [, group] of byPrep) {
-      const latest = group.at(-1).arch;
-      const allKeys = [...new Set(group.flatMap(g => Object.keys(g.arch.items ?? {})))];
-      const mergedItems = {};
-      for (const k of allKeys) {
-        const variants = group.map(g => g.arch.items?.[k]).filter(Boolean);
-        const latestIt = variants.at(-1);
-        const writeSnaps = variants.filter(it => Boolean(it.written_at))
-          .sort((a, b) => eventOrderMs([a.written_at]) - eventOrderMs([b.written_at]));
-        const readbackSnaps = variants.filter(it => Boolean(normSha64(it.readback?.sha256)))
-          .sort((a, b) => eventOrderMs([a.readback?.at]) - eventOrderMs([b.readback?.at]));
-        const beforeSnap = writeSnaps.find(it => it.before?.path && normSha64(it.before?.sha256))
-          ?? variants.find(it => it.before?.path && normSha64(it.before?.sha256))
-          ?? null;
-        const confirmedWrite = writeSnaps[0] ?? null;
-        const latestRb = readbackSnaps.at(-1) ?? null;
-        const writeMs = confirmedWrite ? eventOrderMs([confirmedWrite.written_at]) : -Infinity;
-        const rbMs = latestRb ? eventOrderMs([latestRb.readback?.at]) : -Infinity;
-        // 仅当最新读回时间不早于更晚未核写时保留该读回；否则不以早读回遮蔽晚写入
-        const keepRb = Boolean(latestRb && (rbMs >= writeMs || !latestIt?.written_at || latestIt.readback?.sha256));
-        mergedItems[k] = {
-          ...latestIt,
-          ...(beforeSnap?.before ? { before: beforeSnap.before } : {}),
-          ...(confirmedWrite?.written_at ? { written_at: confirmedWrite.written_at } : {}),
-          ...(keepRb && latestRb?.readback ? { readback: latestRb.readback } : {}),
-        };
+      const rst = r.doc.restore;
+      noteSeq(rst.seq);
+      // 唯一身份：优先用 restore.id；兼容老记录无 id 时带 source_archive_id + 文件路径，绝不合并同秒不同源的恢复
+      const rid = rst.id
+        ? String(rst.id)
+        : `legacy:${rst.archive_id}|${rst.source_archive_id ?? rst.archive_id}|${rst.prepared_at}|${r.file}`;
+      const prev = restoreById.get(rid);
+      const seq = Number.isInteger(rst.seq) ? rst.seq : (Number.isInteger(r.doc.seq) ? r.doc.seq : null);
+      const order = ++orderCounter;
+      if (!prev || r.source === 'current' || (seq !== null && (prev._seq === null || seq >= prev._seq))) {
+        restoreById.set(rid, { ...rst, _seq: seq, _order: order, _src: r });
       }
-      const completedAt = group.map(g => g.arch.completed_at).filter(Boolean).sort().at(-1) ?? null;
-      archives.push({
-        ...latest,
-        ...(completedAt ? { completed_at: completedAt } : {}),
-        items: mergedItems,
-        _src: group.at(-1).src,
-      });
     }
   }
-  archives.sort((a, b) => eventOrderMs([a.prepared_at, a.completed_at]) - eventOrderMs([b.prepared_at, b.completed_at]));
 
-  const restores = [];
-  for (const [, snaps] of restSnapshotsByKey) {
-    snaps.sort((a, b) => snapOrder(rstSnapTs(a.rst), rstSnapTs(b.rst), a.src, b.src));
-    const latest = snaps.at(-1).rst;
-    const mergedItems = {};
-    for (const k of [...new Set(snaps.flatMap(s => Object.keys(s.rst.items ?? {})))]) {
-      const variants = snaps.map(s => s.rst.items?.[k]).filter(Boolean);
-      const latestIt = variants.at(-1);
-      const writeSnap = variants.filter(it => Boolean(it.written_at))
-        .sort((a, b) => eventOrderMs([a.written_at]) - eventOrderMs([b.written_at]))[0] ?? null;
-      const rbSnap = variants.filter(it => Boolean(normSha64(it.readback?.sha256)))
-        .sort((a, b) => eventOrderMs([a.readback?.at]) - eventOrderMs([b.readback?.at])).at(-1) ?? null;
-      mergedItems[k] = {
-        ...latestIt,
-        ...(writeSnap?.written_at ? { written_at: writeSnap.written_at } : {}),
-        ...(rbSnap?.readback ? { readback: rbSnap.readback } : {}),
-      };
-    }
-    const completedAt = snaps.map(s => s.rst.completed_at).filter(Boolean).sort().at(-1) ?? null;
-    restores.push({
-      ...latest,
-      ...(completedAt ? { completed_at: completedAt } : {}),
-      items: mergedItems,
-      _src: snaps.at(-1).src,
-    });
-  }
-  restores.sort((a, b) => eventOrderMs([a.prepared_at, a.completed_at]) - eventOrderMs([b.prepared_at, b.completed_at]));
+  const compareOp = (a, b) => {
+    const aHas = Number.isInteger(a._seq), bHas = Number.isInteger(b._seq);
+    if (aHas && bHas && a._seq !== b._seq) return a._seq - b._seq;
+    if (aHas !== bHas) return aHas ? 1 : -1;
+    const aMs = toMs(a.prepared_at), bMs = toMs(b.prepared_at);
+    if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) return aMs - bMs;
+    return a._order - b._order;
+  };
+  const archives = [...archiveById.values()].sort(compareOp);
+  const restores = [...restoreById.values()].sort(compareOp);
 
   const perItem = {};
   for (const key of Object.keys(ITEMS)) {
@@ -447,7 +387,6 @@ export function readPublishHistory(paths) {
       const readbackSha = normSha64(it.readback?.sha256);
       const localSha = normSha64(it.local_sha256);
       const beforeSha = normSha64(it.before?.sha256);
-      const ts = eventOrderMs([it.readback?.at, it.written_at, arch.completed_at, arch.prepared_at]);
       if (readbackSha) {
         const orig = verifyOriginalForArchiveItem(paths, arch, key, it);
         const rec = {
@@ -462,7 +401,8 @@ export function readPublishHistory(paths) {
           readback_at: it.readback?.at ?? null,
           completed_at: arch.completed_at ?? null,
           prepared_at: arch.prepared_at ?? null,
-          ts,
+          _seq: arch._seq,
+          _order: arch._order,
           ...orig,
         };
         originals.push(rec);
@@ -476,7 +416,8 @@ export function readPublishHistory(paths) {
           written_at: it.written_at,
           prepared_at: arch.prepared_at ?? null,
           error: it.error ?? null,
-          ts: eventOrderMs([it.written_at, arch.prepared_at]),
+          _seq: arch._seq,
+          _order: arch._order,
         });
       } else if (it.before?.path && beforeSha) {
         unconfirmedWrites.push({
@@ -498,7 +439,8 @@ export function readPublishHistory(paths) {
           prepared_at: arch.prepared_at ?? null,
           before: { path: bRel, sha256: beforeSha, verified: bOk, abs: bOk ? bAbs : null },
           post_sha256: readbackSha ?? localSha,
-          ts: eventOrderMs([it.written_at, it.readback?.at, arch.prepared_at]),
+          _seq: arch._seq,
+          _order: arch._order,
         });
       }
     }
@@ -509,7 +451,6 @@ export function readPublishHistory(paths) {
         if (!it) continue;
         const readbackSha = normSha64(it.readback?.sha256);
         const backupSha = normSha64(it.backup?.sha256);
-        const ts = eventOrderMs([it.readback?.at, it.written_at, rst.completed_at, rst.prepared_at]);
         if (readbackSha) {
           const bRel = it.backup?.path ? posix(String(it.backup.path).replace(/\\/g, '/')) : null;
           const bAbs = bRel ? path.resolve(paths.featureRoot, ...bRel.split('/')) : null;
@@ -518,6 +459,7 @@ export function readPublishHistory(paths) {
           events.push({
             type: 'readback',
             kind: 'restore',
+            restore_id: rst.id ?? null,
             archive_id: rst.archive_id,
             source_archive_id: rst.source_archive_id ?? rst.archive_id,
             sha256: readbackSha,
@@ -529,26 +471,29 @@ export function readPublishHistory(paths) {
             readback_at: it.readback?.at ?? null,
             completed_at: rst.completed_at ?? null,
             prepared_at: rst.prepared_at ?? null,
-            ts,
+            _seq: rst._seq,
+            _order: rst._order,
           });
         } else if (it.written_at) {
           events.push({
             type: 'unverified_write',
             kind: 'restore',
+            restore_id: rst.id ?? null,
             archive_id: rst.archive_id,
             source_archive_id: rst.source_archive_id ?? rst.archive_id,
             post_sha256: backupSha,
             written_at: it.written_at,
             prepared_at: rst.prepared_at ?? null,
             error: it.error ?? null,
-            ts: eventOrderMs([it.written_at, rst.prepared_at]),
+            _seq: rst._seq,
+            _order: rst._order,
           });
         }
       }
     }
 
-    events.sort((a, b) => a.ts - b.ts);
-    restorableOverwrites.sort((a, b) => a.ts - b.ts);
+    events.sort(compareOp);
+    restorableOverwrites.sort(compareOp);
     const readbacks = events.filter(e => e.type === 'readback');
     const latestReadback = readbacks.at(-1) ?? null;
     const latestEvent = events.at(-1) ?? null;
@@ -567,7 +512,7 @@ export function readPublishHistory(paths) {
     };
   }
 
-  return { current: curPub, archives, restores, per_item: perItem };
+  return { current: curPub, next_seq: maxSeq + 1, archives, restores, per_item: perItem };
 }
 
 /**
@@ -777,19 +722,33 @@ export function prepareArchive(projectRoot, feature, { withDesignReference = fal
     const unvPost = itemHist.unverified_write?.post_sha256 ?? null;
 
     if (E === L) {
-      // E==L：零写读回；若是同一未完成归档 PUT 后断联，保留原 before 与 written_at，否则绝不补写 written_at
+      // E==L：零写读回；仅当同一未完成归档确已写过（written_at）时才保留原 before 与 written_at，绝不补写 written_at
       planned[k] = {
         local_path, local_sha256: L, remote_path: meta.remote_path, expected_remote_sha256: E, mode: 'verify_readback',
-        ...(prev?.before ? { before: prev.before } : {}),
+        ...(prev?.written_at && prev?.before ? { before: prev.before } : {}),
         ...(prev?.written_at ? { written_at: prev.written_at } : {}),
       };
       continue;
     }
 
-    // E !== L：若有更晚的未确认 PUT 后像，E 异于该后像时不得退回更早基线免问
-    const matchesKnownRemote = unvPost ? (E === unvPost) : (E === null || E === B);
-    if (E !== null && !matchesKnownRemote) {
-      conflicts.push({ name: k, E, B: unvPost ?? B, L, prior_written_at: itemHist.latest_mutation?.written_at ?? null });
+    // G1：区分「真正首次空白」与「远端已有存在证据但此刻 GET 返回 absent（外部删除）」
+    const priorRemoteSha = unvPost ?? B ?? normSha64(itemHist.unconfirmed_writes.at(-1)?.before?.sha256) ?? normSha64(prev?.before?.sha256) ?? null;
+    const hasPriorRemoteExistence = Boolean(
+      priorRemoteSha
+      || itemHist.latest_mutation
+      || itemHist.events.length
+      || (k === 'AR-design.md' && hasSystemArMaterial(paths)),
+    );
+    const matchesKnownRemote = unvPost ? (E === unvPost) : (E === null ? !hasPriorRemoteExistence : E === B);
+    if (!matchesKnownRemote) {
+      conflicts.push({
+        name: k,
+        E,
+        B: priorRemoteSha,
+        L,
+        prior_written_at: itemHist.latest_mutation?.written_at ?? null,
+        ...(E === null ? { external_deletion: true } : {}),
+      });
     }
     const keepBefore = Boolean(prev?.before?.sha256 && normSha64(prev.before.sha256) === E);
     planned[k] = {
@@ -799,10 +758,13 @@ export function prepareArchive(projectRoot, feature, { withDesignReference = fal
   }
 
   if (conflicts.length) {
+    const hasDeletion = conflicts.some(c => c.external_deletion);
     const blocked = gateConflict(
       paths, st, 'archive-overwrite', conflicts,
-      `需求系统远端 ${conflicts.map(c => c.name).join('、')} 与基线不同（E!=B 且 E!=L），是否按本次摘要确认覆盖？`,
-      ['确认覆盖远端当前差异（绑定本次 E/L 摘要）', '暂不覆盖，保留远端现状'],
+      hasDeletion
+        ? `需求系统远端 ${conflicts.map(c => c.name).join('、')} 先前存在但当前已被外部删除或与基线不同（E!=B 且 E!=L），是否按本次摘要确认重建/覆盖？`
+        : `需求系统远端 ${conflicts.map(c => c.name).join('、')} 与基线不同（E!=B 且 E!=L），是否按本次摘要确认覆盖？`,
+      [hasDeletion ? '确认重建/覆盖远端当前状态（绑定本次 E/L 摘要）' : '确认覆盖远端当前差异（绑定本次 E/L 摘要）', '暂不覆盖，保留远端现状'],
       'publishable',
       {
         action: 'archive',
@@ -816,7 +778,7 @@ export function prepareArchive(projectRoot, feature, { withDesignReference = fal
   }
 
   if (!resuming && existingPub?.archive) {
-    archiveHistorySnapshot(paths, existingPub);
+    writeHistoryRecord(paths, 'archive', existingPub.archive);
   }
   const stamp = nowIso().replace(/[-:TZ]/g, '').slice(0, 14);
   let archiveId = resuming ? prevArch.id : `pub-${stamp}-${reg.story_sha256.slice(0, 8)}`;
@@ -826,8 +788,10 @@ export function prepareArchive(projectRoot, feature, { withDesignReference = fal
     archiveId = `${archiveId}-${idx}`;
   }
   const preparedAt = resuming ? prevArch.prepared_at : nowIso();
+  const archiveSeq = resuming && Number.isInteger(prevArch.seq) ? prevArch.seq : hist.next_seq;
   const nextArchive = {
     id: archiveId,
+    seq: archiveSeq,
     registration_sha256: reg.registration_sha256,
     registration_manifest: reg.manifest_in_feature,
     registered_story_sha256: reg.story_sha256,
@@ -1001,13 +965,23 @@ export function prepareRestore(projectRoot, feature, { archiveId = null } = {}) 
     && E === L,
   );
 
-  // 换目标或前次 restore 已完成/不同时，先归档旧操作快照到 publish-history/
+  // 换目标或前次 restore 已完成/不同时，仅归档被替换的那一条 restore 记录到 publish-history/（不夹带 archive 支）
   if (prevRestore && !resumingReadback) {
-    archiveHistorySnapshot(paths, existingPub, 'restore');
+    writeHistoryRecord(paths, 'restore', prevRestore);
   }
 
   const preparedAt = resumingReadback ? prevRestore.prepared_at : nowIso();
+  const restoreSeq = resumingReadback && Number.isInteger(prevRestore.seq) ? prevRestore.seq : hist.next_seq;
+  const rStamp = preparedAt.replace(/[-:TZ]/g, '').slice(0, 14);
+  let restoreId = resumingReadback && prevRestore.id ? prevRestore.id : `rst-${rStamp}-${String(restoreSeq).padStart(4, '0')}`;
+  if (!resumingReadback && hist.restores.some(r => r.id === restoreId)) {
+    let idx = 2;
+    while (hist.restores.some(r => r.id === `${restoreId}-${idx}`)) idx += 1;
+    restoreId = `${restoreId}-${idx}`;
+  }
   const nextRestore = {
+    id: restoreId,
+    seq: restoreSeq,
     archive_id: curArchive.id,
     source_archive_id: targetEntry.archive_id,
     prepared_at: preparedAt,
@@ -1028,7 +1002,7 @@ export function prepareRestore(projectRoot, feature, { archiveId = null } = {}) 
   }
   return {
     ok: true, restorable: true, resumed: resumingReadback,
-    archive_id: curArchive.id, source_archive_id: targetEntry.archive_id, prepared_at: preparedAt,
+    restore_id: restoreId, archive_id: curArchive.id, source_archive_id: targetEntry.archive_id, prepared_at: preparedAt,
     backup: nextRestore.items['AR-design.md'].backup,
     observed_remote_sha256: E, expected_remote_sha256: B,
     publish_path: `${paths.featureRel}/AR/story-src/publish.json`,
@@ -1040,6 +1014,9 @@ export function finalizeRestore(projectRoot, feature, { prepared = null } = {}) 
   const rst = pub?.restore, item = rst?.items?.['AR-design.md'];
   if (!rst || !item) throw new GateError(`找不到 ${paths.featureRel}/AR/story-src/publish.json 的 restore 记录`);
   if (prepared) {
+    if (prepared.restore_id && rst.id && rst.id !== prepared.restore_id) {
+      throw new GateError(`恢复收尾拒签：restore_id（${rst.id}）与本次准备（${prepared.restore_id}）不一致`);
+    }
     if (prepared.archive_id && rst.archive_id !== prepared.archive_id) {
       throw new GateError(`恢复收尾拒签：archive_id（${rst.archive_id}）与本次准备（${prepared.archive_id}）不一致`);
     }
@@ -1084,6 +1061,7 @@ export function finalizeRestore(projectRoot, feature, { prepared = null } = {}) 
   return {
     ok: !error,
     feature: paths.feature,
+    ...(rst.id ? { restore_id: rst.id } : {}),
     archive_id: rst.archive_id,
     source_archive_id: rst.source_archive_id ?? rst.archive_id,
     ...(error ? { error } : { completed_at: rst.completed_at }),

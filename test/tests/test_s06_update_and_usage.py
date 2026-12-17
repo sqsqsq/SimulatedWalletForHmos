@@ -460,11 +460,22 @@ class S06UpdateAndUsageTests(unittest.TestCase):
         mmd_rel = new_mmd.relative_to(feat_loc).as_posix()
         self.assertIn(mmd_rel, owned_after, f"脚本新建的 .mmd 镜像应登记进 owned_after：{rec_loc}")
         self.assertNotIn("AR/story.md", owned_after, f"先被手改的 AR/story.md 不得借 project 签进 owned_after：{rec_loc}")
-        # 立即 restore：保留被手改的 AR/story.md 并报冲突（待 S10 接入后在同一节点补齐被引用镜像保留、无引用镜像删除与撤回后重开校验）
+        # H2：先算最终保留的 AR/story.md 再撤回图源：保留手改 AR/story.md 且保住仍被引用的新 .mmd；无引用新建 .mmd 干净删除；撤回后可重开、查视图与 project
+        orphan_mmd = feat_loc / "AR" / "story-src" / "figures" / "fig-99.mmd"
+        orphan_mmd.write_text("flowchart LR\n  O1[孤儿] --> O2[清理]\n", encoding="utf-8")
+        rec_loc_path = feat_loc / "AR" / "story-src" / "updates" / rid_loc / "record.json"
+        rec_loc["owned_after"]["AR/story-src/figures/fig-99.mmd"] = _sha(orphan_mmd.read_bytes())
+        rec_loc_path.write_text(json.dumps(rec_loc, ensure_ascii=False, indent=2), encoding="utf-8")
         c_rloc, rloc, raw_rloc = _cli(self.root, "update", "--feature", fid_loc, "--action", "restore", env=self.env)
         self.assertEqual((0, "restore_conflicted"), (c_rloc, rloc.get("status")), raw_rloc)
         self.assertTrue(any(c.get("file") == "AR/story.md" for c in rloc.get("conflicts") or []), rloc)
         self.assertIn("人工补充说明。", story_loc.read_text(encoding="utf-8"), "人直接手改的 Story 必须被保护")
+        self.assertTrue(new_mmd.is_file(), f"H2：仍被保留 AR/story.md 引用的新建图源 {mmd_rel} 绝不得删除：{raw_rloc}")
+        self.assertFalse(orphan_mmd.exists(), f"H2：未被最终正文引用的本轮新建图源 fig-99.mmd 应干净删除：{raw_rloc}")
+        self.assertTrue(any(it.get("file") == mmd_rel and it.get("action") == "preserved_referenced" for it in (rloc.get("restore") or {}).get("items") or []), rloc)
+        # 撤回后验证能正常打开视图状态与重新 project
+        self.assertEqual(0, _cli(self.root, "view", "--status", "--feature", fid_loc, env=self.env)[0])
+        self.assertEqual(0, _cli(self.root, "project", "--feature", fid_loc, env=self.env)[0])
 
         # R6：A0 -> A1 (仅新增材料、story 不变 -> no_change_reused: true，st.update.last_closed 仍前进为 A1) -> A2（以 A1/after 为基准，不重复报 A1 新材料，diff 从 A1 计算）
         fid_a = "LOCAL96005"

@@ -89,15 +89,24 @@ function publishedBefore(root, reqNo) {
     }
   }
 
-  // 按实际时间戳找出最新一次已读回的正文恢复界；界之前已完成的归档副本义务结束
-  let latestRestoreMs = -Infinity;
+  // 按操作单调序号 seq（兼容老记录退回时间戳）找出最新一次已读回的正文恢复界；界之前已完成的归档副本义务结束
+  const opRank = (op, rec, times) => ({
+    seq: Number.isInteger(op?.seq) ? op.seq : (Number.isInteger(rec?.seq) ? rec.seq : null),
+    ms: maxMs(times),
+  });
+  const isAfterBoundary = (opR, boundR) => {
+    if (!boundR) return true;
+    if (opR.seq !== null && boundR.seq !== null) return opR.seq > boundR.seq;
+    return opR.ms > boundR.ms;
+  };
+  let latestRestoreRank = null;
   const restoredArchiveIds = new Set();
   for (const rec of records) {
     const r = rec?.restore;
     const rItem = r?.items?.['AR-design.md'];
     if (r?.completed_at && rItem?.readback?.sha256) {
-      const ms = maxMs([r.completed_at, rItem.readback.at, rItem.written_at, r.prepared_at]);
-      if (ms > latestRestoreMs) latestRestoreMs = ms;
+      const rank = opRank(r, rec, [r.completed_at, rItem.readback.at, rItem.written_at, r.prepared_at]);
+      if (!latestRestoreRank || isAfterBoundary(rank, latestRestoreRank)) latestRestoreRank = rank;
       if (r.archive_id) restoredArchiveIds.add(String(r.archive_id));
     }
   }
@@ -109,14 +118,14 @@ function publishedBefore(root, reqNo) {
     if (!arch) continue;
     const archId = String(arch.id ?? '');
     const bItem = arch.items?.['AR-design.md'] ?? null;
-    const archCompleteMs = maxMs([arch.completed_at]);
-    const bodyEventMs = maxMs([bItem?.readback?.at, bItem?.written_at, arch.completed_at]);
-    const isThisRestored = restoredArchiveIds.has(archId) && archCompleteMs <= latestRestoreMs;
-    if (arch.completed_at && !isThisRestored && archCompleteMs > latestRestoreMs) {
+    const archCompleteRank = opRank(arch, rec, [arch.completed_at]);
+    const bodyEventRank = opRank(arch, rec, [bItem?.readback?.at, bItem?.written_at, arch.completed_at]);
+    const isThisRestored = Boolean(latestRestoreRank && restoredArchiveIds.has(archId) && !isAfterBoundary(archCompleteRank, latestRestoreRank));
+    if (arch.completed_at && !isThisRestored && isAfterBoundary(archCompleteRank, latestRestoreRank)) {
       completedAfterBoundary = true;
     }
     const bodyMutatedOrVerified = Boolean(bItem && (bItem.written_at || bItem.readback?.sha256));
-    if (bodyMutatedOrVerified && !isThisRestored && bodyEventMs > latestRestoreMs) {
+    if (bodyMutatedOrVerified && !isThisRestored && isAfterBoundary(bodyEventRank, latestRestoreRank)) {
       bodyActiveAfterBoundary = true;
     }
   }

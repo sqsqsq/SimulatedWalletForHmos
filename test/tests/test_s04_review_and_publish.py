@@ -648,6 +648,46 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         self.assertEqual(0, p_obs_chk.returncode, p_obs_chk.stdout + p_obs_chk.stderr)
         self.assertIn("observed_remote_sha256", p_obs_chk.stdout)
 
+        # (d) G2：同一秒对不同 source_archive_id 的两次恢复保持各自独立（不按同秒合并），publish-history 单支不互夹，且附件真实状态独立保留
+        id_r9_2 = r9_p2["publish"]["archive_id"]
+        same_sec_env = {**self.env, "USAGE_NOW_ISO": "2026-12-17T08:00:00Z"}
+        self.assertEqual(0, _run_cli(self.root, "publish", "--restore", "--archive-id", id_r9_1, "--token", "tok-s04", "--feature", fid_r9, env=same_sec_env)[0])
+        self.assertEqual(0, self._adapter("fetch", fid_r9, "tok-s04", "--out", str(feat_r9 / "inbox" / "fetch-r9-after-rst1"))[0])
+        self.assertEqual(0, _run_cli(self.root, "publish", "--restore", "--archive-id", id_r9_2, "--token", "tok-s04", "--feature", fid_r9, env=same_sec_env)[0])
+        hist_files = sorted((feat_r9 / "AR" / "story-src" / "publish-history").glob("*.json"))
+        self.assertGreaterEqual(len(hist_files), 2, hist_files)
+        for hf in hist_files:
+            hdoc = json.loads(hf.read_text(encoding="utf-8"))
+            self.assertFalse("archive" in hdoc and "restore" in hdoc, f"G2 历史文件只记单支操作，不得整包双支复制：{hf.name} -> {hdoc}")
+        hist_read = json.loads(subprocess.run(
+            ["node", "--input-type=module", "-e",
+             f"const m = await import({json.dumps(pub_mod)});"
+             f"const d = await import({json.dumps((self.root / 'doc/extensions/devops/base/skills/story/scripts/core/next-driver.mjs').resolve().as_uri())});"
+             "const h = m.readPublishHistory(d.resolveProjectPaths(process.argv[1], process.argv[2]));"
+             "process.stdout.write(JSON.stringify({ restores: h.restores.map(r => ({ id: r.id, src: r.source_archive_id, done: Boolean(r.completed_at) })), ref_latest: h.per_item['design-review.md'].latest_readback?.kind ?? null }));",
+             str(self.root), fid_r9],
+            capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
+        ).stdout)
+        done_restores = [r for r in hist_read["restores"] if r["done"]]
+        self.assertEqual(2, len(done_restores), f"同秒内两次不同源已完成恢复不得合并：{hist_read}")
+        self.assertEqual(len(hist_read["restores"]), len({r["id"] for r in hist_read["restores"]}), hist_read)
+        self.assertEqual({id_r9_1, id_r9_2}, {r["src"] for r in done_restores}, hist_read)
+        self.assertEqual("archive", hist_read["ref_latest"], "正文恢复后附件独立归档状态须保留")
+
+        # (e) G1：已有远端存在证据后远端被外部删除（GET absent）必须触发冲突拦截，不得按首次空白直接 PUT；批准重建后方可归档
+        (self.system_dir / fid_r9 / "design.md").unlink()
+        self.assertEqual(0, self._adapter("fetch", fid_r9, "tok-s04", "--out", str(feat_r9 / "inbox" / "fetch-r9-deleted"))[0])
+        c_del_cf, del_cf, raw_del_cf = _run_cli(self.root, "publish", "--archive", "--prepare", "--feature", fid_r9, env=self.env)
+        self.assertEqual((1, True), (c_del_cf, del_cf.get("publish", {}).get("conflict")), f"G1 远端外部删除必须触发冲突问人：{raw_del_cf}")
+        del_conflicts = del_cf.get("publish", {}).get("conflicts") or []
+        self.assertTrue(any(c.get("name") == "AR-design.md" and c.get("E") is None and c.get("external_deletion") for c in del_conflicts), del_cf)
+        a_r9_del = feat_r9 / "AR" / "story-src" / "ans-r9-del.json"
+        a_r9_del.write_text(json.dumps({"id": "archive-overwrite", "basis": del_cf["publish"]["basis"], "choice": "overwrite", "reply": "确认重建远端正文"}), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid_r9, "--input", str(a_r9_del), env=self.env)[0])
+        c_del_ok, del_ok, raw_del_ok = _run_cli(self.root, "publish", "--archive", "--token", "tok-s04", "--feature", fid_r9, env=self.env)
+        self.assertEqual((0, True), (c_del_ok, del_ok.get("ok")), raw_del_ok)
+        self.assertTrue((self.system_dir / fid_r9 / "design.md").is_file())
+
     def test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure(self) -> None:
         """F4：双图均已过单图复核后仅改其一外引依赖，裸 `next` 须先指回被改图复核而不误放 publish --register；未改图与全篇复用，复核收件后才进登记。"""
         fid = "LOCAL-F4-DEPS"
