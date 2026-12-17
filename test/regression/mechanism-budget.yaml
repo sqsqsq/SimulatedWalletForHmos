@@ -25,7 +25,7 @@ active_review:
       paths: [devops/base/hooks/shared/knowledge-task.mjs]
       G: [145, 245]
       X: [230, 380]
-      first: test/tests/test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial
+      first: test/tests/test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_parent_initial_design_run_blocks_cu_preparation
     S05:
       paths: [devops/base/hooks/shared/obligations.mjs, devops/base/hooks/shared/stat-points.mjs, devops/base/hooks/shared/pre_verifier.mjs, devops/base/hooks/*/post_check.mjs, devops/base/rules/*-rules.overlay.yaml]
       G: [95, 170]
@@ -50,7 +50,7 @@ active_review:
       paths: [devops/base/skills/story/scripts/core/usage.mjs, devops/base/skills/story/reference/usage.md, devops/base/skills/story-stats/*, devops/base/skills/story/contracts/usage.json]
       G: [160, 260]
       X: [115, 210]
-      first: test/tests/test_usage.py::TheExtensionClosesTheStep::test_every_phase_can_be_the_last_one_through_the_cli
+      first: test/tests/test_blueprint_case_closure.py::APlanClosesThroughTheNativeRequest::test_the_formal_run_issues_a_request_and_required_set
 
 # 整版控制：endpoint G 对 control_g；baseline_ref 是正式发布提交 P。
 release:
