@@ -230,9 +230,9 @@ function collectReviewInputs(paths) {
     if (fromItems.length) expected.push(...fromItems);
     else if (Array.isArray(curReceipt?.items) && curReceipt.items.length) expected.push(...curReceipt.items.map(it => ({ ...it, status: it.status ?? 'fetched' })));
   }
+  const regPaths = new Set();
   if (expected.length) {
     const curRel = curBatch ? posix(path.relative(fr, curBatch)) : null;
-    const regPaths = new Set();
     for (const [bDir, payload] of Object.entries(batches)) {
       for (const it of payload.items ?? []) {
         if (typeof it?.saved !== 'string') continue;
@@ -280,25 +280,16 @@ function collectReviewInputs(paths) {
       }
       out.push(entry);
     }
-    if (fs.existsSync(base)) {
-      const walkRev = d => {
-        for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-          const p = path.join(d, e.name);
-          if (e.isDirectory()) walkRev(p);
-          else if (e.name !== '.receipt.json' && !regPaths.has(posix(path.relative(fr, p)))) out.push(localEntry(p));
-        }
-      };
-      walkRev(base);
-    }
-  } else if (fs.existsSync(base)) {
-    const walkLoc = d => {
+  }
+  if (fs.existsSync(base)) {
+    const walk = d => {
       for (const e of fs.readdirSync(d, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
         const p = path.join(d, e.name);
-        if (e.isDirectory()) walkLoc(p);
-        else if (e.name !== '.receipt.json') out.push(localEntry(p));
+        if (e.isDirectory()) walk(p);
+        else if (e.name !== '.receipt.json' && !regPaths.has(posix(path.relative(fr, p)))) out.push(localEntry(p));
       }
     };
-    walkLoc(base);
+    walk(base);
   }
   return out;
 }
@@ -357,20 +348,16 @@ function listVerifiableBaseCandidates(paths, st, item, incomingPath = null) {
     }
     if (!mf || mf.feature !== paths.feature) continue;
     const refs = mf.sources_baseline?.file_refs ?? {};
-    if (item === 'AR-design.md') {
-      const wantSha = normSha64(mf.story_sha256 ?? b.story_sha256);
-      if (!wantSha) continue;
-      const relRef = refs['AR/story.md'];
-      const f = relRef ? path.resolve(paths.featureRoot, ...String(relRef).split('/')) : path.join(baseAbs, 'story.md');
-      pushCand(`baseline:${baseName}`, f, wantSha, `已登记基线原件（${b.path}/story.md）`, 'registered_baseline');
-    } else if (item === 'design-review.md') {
-      // §10/§11.3：按所指历史登记清单的 projection_sha256 严格核验，撤 pushCand(..., null, ...) 免验
-      const wantSha = normSha64(mf.projection_sha256);
-      if (!wantSha) continue;
-      const relRef = refs['blueprint/component-blueprint.review.md'];
-      const f = relRef ? path.resolve(paths.featureRoot, ...String(relRef).split('/')) : path.join(baseAbs, 'blueprint-review.md');
-      pushCand(`baseline:${baseName}`, f, wantSha, `已登记基线投影（${b.path}/blueprint-review.md）`, 'registered_baseline');
-    }
+    const baseSpec = item === 'AR-design.md'
+      ? { sha: mf.story_sha256 ?? b.story_sha256, refKey: 'AR/story.md', fallback: 'story.md', label: '已登记基线原件' }
+      : item === 'design-review.md'
+        ? { sha: mf.projection_sha256, refKey: 'blueprint/component-blueprint.review.md', fallback: 'blueprint-review.md', label: '已登记基线投影' }
+        : null;
+    const wantSha = baseSpec ? normSha64(baseSpec.sha) : null;
+    if (!wantSha) continue;
+    const relRef = refs[baseSpec.refKey];
+    const f = relRef ? path.resolve(paths.featureRoot, ...String(relRef).split('/')) : path.join(baseAbs, baseSpec.fallback);
+    pushCand(`baseline:${baseName}`, f, wantSha, `${baseSpec.label}（${b.path}/${baseSpec.fallback}）`, 'registered_baseline');
   }
   return out;
 }

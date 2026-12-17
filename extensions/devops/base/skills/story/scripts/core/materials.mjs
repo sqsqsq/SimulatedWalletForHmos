@@ -1075,27 +1075,23 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
   const reqFiles = Array.isArray(req?.files) ? req.files : [];
   const conflictFiles = Array.isArray(req?.conflictFiles) ? req.conflictFiles : [];
   const adoptedGaps = [];
-  let manifestError = null;
+  const emptyResult = (extra = {}) => ({
+    adoptedMaterials: [], inventoryMaterials: [], adoptedPrototypes: [], availablePrototypes: [],
+    adoptedFiles: reqFiles, conflictFiles, meetings: [], manifestDigest: null,
+    adopted_gaps: adoptedGaps, ...extra,
+  });
   if (manifest === 'broken' || manifest?.invalidSchema) {
-    manifestError = manifest === 'broken'
+    const manifestError = manifest === 'broken'
       ? `${paths.featureRel}/AR/story-src/materials.json 解析失败（源损坏）`
       : `${paths.featureRel}/AR/story-src/materials.json schema 无效（仅支持 schema 1）`;
     adoptedGaps.push({ kind: 'manifest_error', feature, reason: manifestError, return_to: 'story' });
-    return {
-      adoptedMaterials: [], inventoryMaterials: [], adoptedPrototypes: [], availablePrototypes: [],
-      adoptedFiles: reqFiles, conflictFiles, meetings: [], manifestDigest: null,
-      manifest_error: manifestError, adopted_gaps: adoptedGaps,
-    };
+    return emptyResult({ manifest_error: manifestError });
   }
   if (!manifest) {
     if (designRead && designRead.status && designRead.status !== 'ok') {
       adoptedGaps.push({ kind: 'design_source_error', feature, reason: `蓝图来源读取异常：${designRead.status}`, return_to: 'design' });
     }
-    return {
-      adoptedMaterials: [], inventoryMaterials: [], adoptedPrototypes: [], availablePrototypes: [],
-      adoptedFiles: reqFiles, conflictFiles, meetings: [], manifestDigest: null,
-      adopted_gaps: adoptedGaps,
-    };
+    return emptyResult();
   }
   if (designRead && designRead.status && designRead.status !== 'ok') {
     adoptedGaps.push({ kind: 'design_source_error', feature, reason: `蓝图来源读取异常（${designRead.status}），无法核对 ${feature} 采用版本`, return_to: 'design' });
@@ -1221,27 +1217,23 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     return bpRefNotes.get(full) || bpRefNotes.get(posix(relPath)) || '';
   };
 
-  const adoptedMaterials = [];
-  const inventoryMaterials = [];
-  const adoptedPrototypes = [];
-  const availablePrototypes = [];
-  const meetings = [];
-  const seenAdoptedProto = new Set();
-  const seenAvailProto = new Set();
-  const protoEntry = (row, srcFlag, imageOnlyFlag) => {
-    const rel = `${paths.featureRel}/${posix(row.path)}`;
-    const abs = path.join(paths.featureRoot, ...posix(row.path).split('/'));
-    const sha = fileDigest(abs) || row.sha256 || '';
-    return {
-      path: rel,
-      relPath: posix(row.path),
-      sha256: sha,
-      owner: row.source_id || null,
-      version: row.version ?? null,
-      caption: boundNoteFor(row.path),
-      imageOnly: imageOnlyFlag,
-      source: srcFlag,
-    };
+  const adoptedMaterials = [], inventoryMaterials = [], adoptedPrototypes = [], availablePrototypes = [], meetings = [];
+  const seenAdoptedProto = new Set(), seenAdoptedPaths = new Set(), seenAvailProto = new Set();
+  const recordProto = (rawRel, { owner = null, version = null, fallbackSha = '', absPath = null, used = false, source = 'blueprint', imageOnly = false, dedupByPath = false }) => {
+    const relPath = posix(rawRel), pRel = `${paths.featureRel}/${relPath}`;
+    const protoKey = `${owner ?? ''}@${version ?? ''}:${pRel}`;
+    const resolvedAbs = absPath ?? path.join(paths.featureRoot, ...relPath.split('/'));
+    const sha = fileDigest(resolvedAbs) || String(fallbackSha ?? '').replace(/^sha256:/, '');
+    const base = { path: pRel, relPath, sha256: sha, owner, version, caption: boundNoteFor(relPath) };
+    if (used) {
+      if (seenAdoptedProto.has(protoKey) || (dedupByPath && seenAdoptedPaths.has(pRel))) return;
+      seenAdoptedProto.add(protoKey);
+      seenAdoptedPaths.add(pRel);
+      adoptedPrototypes.push({ ...base, imageOnly, source });
+    } else if (!seenAvailProto.has(protoKey)) {
+      seenAvailProto.add(protoKey);
+      availablePrototypes.push(base);
+    }
   };
 
   for (const s of manifest.sources ?? []) {
@@ -1260,43 +1252,19 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
       const evidenceSha = evRel ? (fileDigest(path.join(paths.featureRoot, ...evRel.split('/'))) || v.evidence?.sha256 || null) : null;
       const isOwnImage = !readingRel && Boolean(origRel && IMG_EXTS.has(path.posix.extname(origRel).toLowerCase()));
       if (isOwnImage) {
-        const imgSha = srcSha;
         const usedByBp = blueprintImagePaths.has(origRel) || adoptedUxKeys.has(vk);
-        const usedByStory = storyImagePaths.has(origRel);
-        const pRel = `${paths.featureRel}/${origRel}`;
-        const protoKey = `${vk}:${pRel}`;
-        const cap = boundNoteFor(origRel);
-        if (usedByBp || usedByStory) {
-          if (!seenAdoptedProto.has(protoKey)) {
-            seenAdoptedProto.add(protoKey);
-            adoptedPrototypes.push({
-              path: pRel, relPath: origRel, sha256: imgSha, owner: s.source_id, version: v.version,
-              caption: cap, imageOnly: false, source: usedByBp ? 'blueprint' : 'story',
-            });
-          }
-        } else {
-          if (!seenAvailProto.has(protoKey)) {
-            seenAvailProto.add(protoKey);
-            availablePrototypes.push({
-              path: pRel, relPath: origRel, sha256: imgSha, owner: s.source_id, version: v.version,
-              caption: cap,
-            });
-          }
-        }
+        recordProto(origRel, {
+          owner: s.source_id, version: v.version, fallbackSha: srcSha, absPath: srcAbs,
+          used: usedByBp || storyImagePaths.has(origRel), source: usedByBp ? 'blueprint' : 'story', imageOnly: false,
+        });
         continue;
       }
 
       const isAdopted = adoptedDocKeys.has(vk);
       const draftPath = isAdopted ? draftForVersion(s.source_id, v.version) : null;
       const entry = {
-        id: s.source_id,
-        kind: s.kind,
-        class: s.class,
-        version: v.version,
-        sourcePath: srcPath,
-        sourceSha: srcSha,
-        sourceSha16: String(srcSha).slice(0, 16),
-        readingPath,
+        id: s.source_id, kind: s.kind, class: s.class, version: v.version,
+        sourcePath: srcPath, sourceSha: srcSha, sourceSha16: String(srcSha).slice(0, 16), readingPath,
         ...(readingSha ? { readingSha } : {}),
         ...(evidencePath ? { evidencePath } : {}),
         ...(evidenceSha ? { evidenceSha } : {}),
@@ -1307,14 +1275,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
         adoptedMaterials.push(entry);
         if (s.kind === 'meeting') {
           const adoptedCorr = Array.isArray(v.evidence?.adopted_corrections) ? v.evidence.adopted_corrections : null;
-          meetings.push({
-            rawPath: readingPath || srcPath,
-            originalPath: srcPath,
-            evidencePath,
-            adoptedCorrections: adoptedCorr,
-            refreshPath: docRefreshRel,
-            version: v.version,
-          });
+          meetings.push({ rawPath: readingPath || srcPath, originalPath: srcPath, evidencePath, adoptedCorrections: adoptedCorr, refreshPath: docRefreshRel, version: v.version });
         }
       } else {
         inventoryMaterials.push(entry);
@@ -1322,48 +1283,29 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
       // 隶属于该文档/会议/IMAGES 版本的嵌套图片资产
       for (const aRow of assetRows) {
         if (aRow.source_id !== s.source_id || aRow.version !== v.version) continue;
-        const aSha = (fileDigest(path.join(paths.featureRoot, ...posix(aRow.path).split('/'))) || aRow.sha256 || '');
-        const pRel = `${paths.featureRel}/${posix(aRow.path)}`;
-        const protoKey = `${vk}:${pRel}`;
         const usedBp = blueprintImagePaths.has(aRow.path);
-        const usedStory = storyImagePaths.has(aRow.path);
-        if (usedBp || usedStory) {
-          if (!seenAdoptedProto.has(protoKey)) {
-            seenAdoptedProto.add(protoKey);
-            adoptedPrototypes.push(protoEntry(aRow, usedBp ? 'blueprint' : 'story', !isAdopted, readingRel));
-          }
-        } else if (!seenAvailProto.has(protoKey)) {
-          seenAvailProto.add(protoKey);
-          availablePrototypes.push({
-            path: pRel, relPath: posix(aRow.path), sha256: aSha, owner: s.source_id, version: v.version,
-            caption: boundNoteFor(aRow.path),
-          });
-        }
+        recordProto(aRow.path, {
+          owner: s.source_id, version: v.version, fallbackSha: aRow.sha256,
+          used: usedBp || storyImagePaths.has(aRow.path), source: usedBp ? 'blueprint' : 'story', imageOnly: !isAdopted,
+        });
       }
     }
   }
   // 兜底：若蓝图直接引用了 `reqFiles` 中的图片叶子但未归入上述遍历（如共享去重 `source_id: null`），也确保纳入 `adoptedPrototypes`
   for (const f of reqFiles) {
     if (f?.role !== 'image' || !f?.path) continue;
-    const relPath = featRelOf(f.path), fullRel = `${paths.featureRel}/${relPath}`;
-    const vk = `${f.source_id ?? ''}@${f.version ?? ''}`;
-    const protoKey = `${vk}:${fullRel}`;
-    if (seenAdoptedProto.has(protoKey) || [...seenAdoptedProto].some(k => k.endsWith(`:${fullRel}`))) continue;
-    const sha = fileDigest(path.join(paths.root, ...posix(f.path).split('/'))) || String(f.sha256 ?? '').replace(/^sha256:/, '');
-    seenAdoptedProto.add(protoKey);
     const parentAdopted = Boolean(f.source_id && f.version != null && adoptedDocKeys.has(`${f.source_id}@${f.version}`));
-    adoptedPrototypes.push({
-      path: fullRel, relPath, sha256: sha, owner: f.source_id ?? null, version: f.version ?? null,
-      caption: boundNoteFor(relPath), imageOnly: !parentAdopted, source: 'blueprint',
+    recordProto(featRelOf(f.path), {
+      owner: f.source_id ?? null, version: f.version ?? null, fallbackSha: f.sha256,
+      absPath: path.join(paths.root, ...posix(f.path).split('/')),
+      used: true, source: 'blueprint', imageOnly: !parentAdopted, dedupByPath: true,
     });
   }
-  const adoptedPathSet = new Set(adoptedPrototypes.map(a => a.path));
-  const filteredAvailable = availablePrototypes.filter(a => !adoptedPathSet.has(a.path));
   return {
     adoptedMaterials,
     inventoryMaterials,
     adoptedPrototypes,
-    availablePrototypes: filteredAvailable,
+    availablePrototypes: availablePrototypes.filter(a => !seenAdoptedPaths.has(a.path)),
     adoptedFiles: reqFiles,
     conflictFiles,
     meetings,

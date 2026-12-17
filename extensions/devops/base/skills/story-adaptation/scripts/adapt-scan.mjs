@@ -701,10 +701,6 @@ function evaluatePluginEntries() {
   }
 }
 
-function pluginEntryProblems() {
-  return evaluatePluginEntries().problems;
-}
-
 function adaptIgnoreStatus(root = TARGET) {
   const ed = extDir(root).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const reviewPath = `${ed}/${REVIEW_REL}`;
@@ -894,7 +890,7 @@ if (mode === '--status') {
 
 if (mode === '--mark-adapted') {
   if (existsSync(MANIFEST_LOCK)) failOnManifestLock();
-  const entryProblems = pluginEntryProblems();
+  const entryProblems = evaluatePluginEntries().problems;
   if (entryProblems.length) die(`宿主入口核对不符，adapted_for 不写：\n  ${entryProblems.join('\n  ')}`, 2);
   const preManifestBuf = ordinaryFileBuf(BIZ_MANIFEST, BIZ_KNOWLEDGE_MANIFEST, `目标没有 ${BIZ_KNOWLEDGE_MANIFEST}：先 --apply 建立业务知识清单`, 2);
   const preReviewBuf = ordinaryFileBuf(join(TDIR, ...REVIEW_REL.split('/')), REVIEW_REL, `${REVIEW_REL} 不存在：--mark-adapted 每次必须核验当次本机独立审查报告，持久摘要不能替代本机报告`, 2);
@@ -963,7 +959,7 @@ if (mode === '--apply') {
 const bad = [];
 if (!existsSync(BIZ_MANIFEST)) bad.push(`② 目标没有 ${BIZ_KNOWLEDGE_MANIFEST}：跑 --apply 建立业务知识清单`);
 else if (TARGET_ADAPTATION.error) bad.push(`② 业务知识清单不合法：${TARGET_ADAPTATION.error}`);
-for (const p of pluginEntryProblems()) bad.push(`③ 宿主入口：${p}`);
+for (const p of evaluatePluginEntries().problems) bad.push(`③ 宿主入口：${p}`);
 for (const line of missingGitignoreLines(TARGET)) bad.push(`④ 工作件没被 .gitignore 挡住：补一行 ${line}`);
 const blocked = usageBlockedBy(TARGET);
 if (blocked) bad.push(`④ 使用记录 ${USAGE.record} 被 ${blocked} 挡住：它归目标，要能随普通 git add 入库`);

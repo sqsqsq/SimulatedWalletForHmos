@@ -770,10 +770,26 @@ function collectCuOps(bp, unit, selected = null) {
   return ops;
 }
 
-const collectCuUxImages = (root, bpFeatureDir, n, bp, unit, selected, explicitUx, ctx = {}) => {
-  try { return resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, explicitUx, ctx); }
-  catch (e) { stop(`CU ${unit?.change_unit_id ?? unit?.id ?? ''} UX 原型`, e?.message ?? String(e), '设计或取材责任方补齐真实可解析的图片原件'); }
-};
+const isImagePath = p => /\.(png|jpe?g|webp|gif)$/i.test(String(p ?? ''));
+const sha256Utf8 = s => crypto.createHash('sha256').update(s, 'utf8').digest('hex');
+
+function loadCuBlueprintContext(n, feature) {
+  const { classifyFeatureId, featureRelativePath } = n.module('scripts/utils/feature-identity.js');
+  const { loadFrameworkConfig } = n.module('config.ts');
+  const featuresDir = loadFrameworkConfig(n.root).paths?.features_dir ?? 'doc/features';
+  const kind = classifyFeatureId(feature);
+  const featDirOf = id => path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(id)).split('/'));
+  if (kind.kind !== 'cu') return { kind, featuresDir, featDirOf };
+  const { loadCanonicalChangeUnit } = n.module('scripts/utils/change-unit-path.ts');
+  const { selectBlueprintSkillContent } = n.module('scripts/utils/blueprint-skill-projection.ts');
+  const bpDir = featDirOf(kind.blueprintId);
+  const cuDir = featDirOf(feature);
+  const unit = loadCanonicalChangeUnit(n.root, kind.blueprintId, kind.changeUnitId).changeUnit;
+  const bpRead = readBlueprint(n.root, kind.blueprintId, 'delivery');
+  const admitted = bpRead.status === 'ok' && Boolean(bpRead.blueprint) && Boolean(bpRead.admitted);
+  const skillBundle = admitted ? selectBlueprintSkillContent(bpRead.blueprint, unit) : null;
+  return { kind, featuresDir, featDirOf, bpDir, cuDir, unit, bpRead, admitted, skillBundle };
+}
 
 function verifyRequirementImages(projectRoot, feature, { requirementFile = null, requirement = null, expectedImages = [] } = {}) {
   const n = loadNative(projectRoot);
@@ -819,34 +835,22 @@ export function verifyDispatchUxAndImages(projectRoot, feature, {
 } = {}) {
   const absRoot = path.resolve(projectRoot);
   const n = loadNative(absRoot);
-  const { classifyFeatureId, featureRelativePath } = n.module('scripts/utils/feature-identity.js');
-  const { loadFrameworkConfig } = n.module('config.ts');
-  const featuresDir = loadFrameworkConfig(n.root).paths?.features_dir ?? 'doc/features';
-  const isImg = p => /\.(png|jpe?g|webp|gif)$/i.test(String(p ?? ''));
   const normRel = p => relDisplay(n.root, path.isAbsolute(p) ? p : path.resolve(n.root, p));
   const gaps = [];
   const pushGap = g => {
     if (!gaps.some(x => x.kind === g.kind && x.path === g.path && x.object_ref === g.object_ref)) gaps.push(g);
   };
-  const kind = classifyFeatureId(feature);
+  const cuCtx = loadCuBlueprintContext(n, feature);
   let expectedImages = [];
 
-  if (kind.kind === 'cu') {
-    const { loadCanonicalChangeUnit } = n.module('scripts/utils/change-unit-path.ts');
-    const { selectBlueprintSkillContent } = n.module('scripts/utils/blueprint-skill-projection.ts');
-    const bpId = kind.blueprintId;
-    const bpDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(bpId)).split('/'));
-    const loadedUnit = loadCanonicalChangeUnit(n.root, bpId, kind.changeUnitId);
-    const unit = loadedUnit.changeUnit;
-    const bpRead = readBlueprint(n.root, bpId, 'delivery');
-    if (bpRead.status !== 'ok' || !bpRead.blueprint || !bpRead.admitted) {
-      pushGap({ kind: 'blueprint_not_admitted', path: bpId, reason: `canonical 蓝图未通过准入或不可读（${bpRead.status}）`, return_to: 'design' });
+  if (cuCtx.kind.kind === 'cu') {
+    if (!cuCtx.admitted) {
+      pushGap({ kind: 'blueprint_not_admitted', path: cuCtx.kind.blueprintId, reason: `canonical 蓝图未通过准入或不可读（${cuCtx.bpRead.status}）`, return_to: 'design' });
       return { ok: false, ux_expected: [], discovered: [], gaps };
     }
-    const bundle = selectBlueprintSkillContent(bpRead.blueprint, unit);
-    const hasStory = fs.existsSync(path.join(bpDir, 'AR', 'story.md'));
-    const uxRes = resolveCuUxImages(n.root, bpDir, n, bpRead.blueprint, unit, bundle.selected ?? [], uxPaths, {
-      bpRead, parentFeature: parentFeature || bpId, hasStory,
+    const hasStory = fs.existsSync(path.join(cuCtx.bpDir, 'AR', 'story.md'));
+    const uxRes = resolveCuUxImages(n.root, cuCtx.bpDir, n, cuCtx.bpRead.blueprint, cuCtx.unit, cuCtx.skillBundle.selected ?? [], uxPaths, {
+      bpRead: cuCtx.bpRead, parentFeature: parentFeature || cuCtx.kind.blueprintId, hasStory,
     });
     for (const g of uxRes.gaps ?? []) pushGap(g);
     expectedImages = uxRes.images ?? [];
@@ -854,7 +858,7 @@ export function verifyDispatchUxAndImages(projectRoot, feature, {
     for (const rawUx of uxPaths.map(s => String(s ?? '').trim()).filter(Boolean)) {
       const relUx = normRel(rawUx);
       const absUx = path.resolve(n.root, relUx);
-      if (relUx.startsWith('..') || !fs.existsSync(absUx) || !fs.statSync(absUx).isFile() || !isImg(relUx)) {
+      if (relUx.startsWith('..') || !fs.existsSync(absUx) || !fs.statSync(absUx).isFile() || !isImagePath(relUx)) {
         pushGap({ kind: 'missing_ux_file', path: relUx, reason: `显式 --ux 原型图盘上缺失或非法：${rawUx}`, return_to: 'story' });
         continue;
       }
@@ -882,21 +886,12 @@ export function verifyDispatchUxAndImages(projectRoot, feature, {
 }
 
 export function prepareCuRequirement(root, feature, opts = {}) {
-  const absRoot = path.resolve(root);
-  const n = loadNative(absRoot);
-  const { classifyFeatureId, featureRelativePath } = n.module('scripts/utils/feature-identity.js');
-  const { loadFrameworkConfig } = n.module('config.ts');
-  const { loadCanonicalChangeUnit } = n.module('scripts/utils/change-unit-path.ts');
-  const { selectBlueprintSkillContent } = n.module('scripts/utils/blueprint-skill-projection.ts');
-  const kind = classifyFeatureId(feature);
+  const n = loadNative(path.resolve(root));
+  const cuCtx = loadCuBlueprintContext(n, feature);
+  const { kind, featuresDir, featDirOf } = cuCtx;
   if (kind.kind !== 'cu') stop(feature, '仅施工单位 CU 生成短 CU 请求（cu-requirement.md）', '调用方确认 Feature ID');
-  const featuresDir = loadFrameworkConfig(n.root).paths?.features_dir ?? 'doc/features';
-  const cuDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(feature)).split('/'));
-  const bpDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(kind.blueprintId)).split('/'));
-  const loadedUnit = loadCanonicalChangeUnit(n.root, kind.blueprintId, kind.changeUnitId);
-  const unit = loadedUnit.changeUnit;
-  const bpRead = readBlueprint(n.root, kind.blueprintId, 'delivery');
-  if (bpRead.status !== 'ok' || !bpRead.blueprint || !bpRead.admitted) {
+  const { cuDir, bpDir, unit, bpRead, admitted, skillBundle } = cuCtx;
+  if (!admitted) {
     stop(`CU ${feature}`, `canonical 蓝图未通过准入或读取失败（${bpRead.status}）`, '设计负责方先完成 S3 质询并准入 canonical 蓝图');
   }
   const bp = bpRead.blueprint;
@@ -945,7 +940,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     nonStoryOrigin = nativeBound.origin || nativeBoundRel;
   } else if (opts.storyFeature) {
     storyFeatureId = opts.storyFeature;
-    storyFeatureDir = path.join(n.root, ...featuresDir.split('/'), ...String(featureRelativePath(opts.storyFeature)).split('/'));
+    storyFeatureDir = featDirOf(opts.storyFeature);
   } else if (reqFileAbs) {
     if (!fs.existsSync(reqFileAbs)) {
       stop(`CU ${feature}`, `指定的无 Story 原件不存在：${relDisplay(n.root, reqFileAbs)}`, '传入真实存在的原件路径');
@@ -967,7 +962,6 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     if (!stLoad.ok || !stLoad.exists) {
       stop(`CU ${feature}`, stLoad.error?.observed || `关联 Story ${storyFeatureId} 状态不可读或尚未初始化`, '先完成 Story S4 审查与 publish --register');
     }
-    const st = stLoad.state;
     const deliv = checkDeliverV1(n.root, storyFeatureId);
     if (!deliv.deliverable || !deliv.registration_current) {
       stop(`CU ${feature}`, `关联 Story ${storyFeatureId} 尚未处于当前有效交付/登记状态：${(deliv.problems ?? []).join('；') || '未通过交付门'}`, '先回 Story S4 完成独立审查/单图复核并通过 story-cli publish --register 登记');
@@ -981,27 +975,34 @@ export function prepareCuRequirement(root, feature, opts = {}) {
       `- story_sha256: ${canonSha}`,
     ];
   } else {
-    const reqFileRel = opts.requirementFile ? relDisplay(n.root, path.resolve(n.root, opts.requirementFile)) : null;
-    if (reqFileRel && !fs.existsSync(path.resolve(n.root, reqFileRel))) {
-      stop(`CU ${feature}`, `指定的无 Story 原件不存在：${reqFileRel}`, '传入真实存在的原件路径');
-    }
-    const origin = nonStoryOrigin || reqFileRel || nativeBoundRel || (bpRead.source_index?.sources?.[0]?.path) || (opts.requirement ? 'inline-user-request' : null);
+    const origin = nonStoryOrigin || nativeBoundRel || (bpRead.source_index?.sources?.[0]?.path) || (opts.requirement ? 'inline-user-request' : null);
     if (!origin) stop(`CU ${feature}`, '无 Story 的合法本地 CU 缺少需求原件或用户原话来源', '通过 --requirement-file 或 --requirement 提供真实来源');
     storyLines = ['- story_binding: none', `- source_origin: ${origin}`];
   }
 
   // R2/Q2: CU-scoped projection (purpose, design_refs acceptance/boundaries, authoritative UX images)
-  const skillBundle = selectBlueprintSkillContent(bp, unit);
-  const uxResolved = collectCuUxImages(n.root, bpDir, n, bp, unit, skillBundle.selected, opts.uxPaths, {
-    bpRead,
-    parentFeature: storyFeatureId || kind.blueprintId,
-    hasStory: Boolean(storyFeatureDir),
-  });
+  let uxResolved;
+  try {
+    uxResolved = resolveCuUxImages(n.root, bpDir, n, bp, unit, skillBundle.selected, opts.uxPaths, {
+      bpRead,
+      parentFeature: storyFeatureId || kind.blueprintId,
+      hasStory: Boolean(storyFeatureDir),
+    });
+  } catch (e) {
+    stop(`CU ${unit?.change_unit_id ?? unit?.id ?? ''} UX 原型`, e?.message ?? String(e), '设计或取材责任方补齐真实可解析的图片原件');
+  }
   const uxImages = uxResolved.images ?? [];
   const uxGaps = [...(uxResolved.gaps ?? [])];
   const { resolveContextAdapterImageInput } = n.module('scripts/utils/multimodal-probe.ts');
   const { resolveFidelityRoutingDecision } = n.module('scripts/utils/fidelity-shared.ts');
   const probe = resolveContextAdapterImageInput(n.root, n.frameworkRoot, opts.adapter);
+  const decideFidelity = text => resolveFidelityRoutingDecision({
+    requirementText: text,
+    capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
+    manifestFidelity: opts.fidelity,
+    executionIdentity: `cu:${feature}`,
+    requirementSha: sha256Utf8(text),
+  });
   const summarySeed = String(unit.purpose || opts.requirement || unit.change_unit_id || kind.changeUnitId).trim();
 
   const selAccepts = (skillBundle.selected ?? []).map(s => s?.target?.acceptance).filter(Boolean);
@@ -1017,19 +1018,12 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   }
   const ops = collectCuOps(bp, unit, skillBundle.selected);
   const nonGoals = (bp?.review_summary?.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').trim()).filter(Boolean);
-  const isImagePath = p => /\.(png|jpe?g|webp|gif)$/i.test(String(p ?? ''));
   const uxExpectedSet = new Set(uxImages.map(u => u.path));
   const refFiles = (bpRead.source_index?.sources ?? [])
     .filter(s => !isImagePath(s.path) || uxExpectedSet.has(relDisplay(n.root, path.resolve(n.root, String(s.path)))))
     .map(s => `${s.item_id}:${s.path}`);
 
-  const preFidelity = resolveFidelityRoutingDecision({
-    requirementText: summarySeed,
-    capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
-    manifestFidelity: opts.fidelity,
-    executionIdentity: `cu:${feature}`,
-    requirementSha: crypto.createHash('sha256').update(summarySeed, 'utf8').digest('hex'),
-  });
+  const preFidelity = decideFidelity(summarySeed);
   const header = [`# CU 请求：${feature}`, '', `- cu_id: ${unit.change_unit_id ?? unit.id ?? kind.changeUnitId}`, `- blueprint_id: ${kind.blueprintId}`, `- blueprint_revision: ${bpRev}`, `- blueprint_sha256: ${bpSha}`, ...storyLines, `- ux_probe: adapter=${probe.adapter} image_input=${probe.imageInput} supported=${probe.supported} fidelity=${preFidelity.effective}`];
   const uxBlock = uxImages.length
     ? ['## UX 原型', ...uxImages.flatMap(u => {
@@ -1062,7 +1056,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
   let bodyText = [...header, '', ...uxBlock, '', ...fullDetails].join('\n').trim(), detailRel = null;
   if (Buffer.byteLength(bodyText, 'utf8') > CU_REQ_LIMIT) {
     const detailText = [`# CU 扩展明细：${feature}`, '', ...fullDetails].join('\n') + '\n';
-    const detailSha = crypto.createHash('sha256').update(detailText, 'utf8').digest('hex');
+    const detailSha = sha256Utf8(detailText);
     const detailAbs = path.join(cuDir, 'context', `cu-detail-${detailSha.slice(0, 12)}.md`);
     fs.mkdirSync(path.dirname(detailAbs), { recursive: true });
     if (!fs.existsSync(detailAbs)) fs.writeFileSync(detailAbs, detailText, 'utf8');
@@ -1071,31 +1065,25 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     bodyText = [...header, '', ...uxBlock, '', '## 义务与明细指针', ...compactBody.map(l => `- ${l}`)].join('\n').trim();
   }
   const finalBytes = Buffer.byteLength(bodyText, 'utf8');
-  const sha = crypto.createHash('sha256').update(bodyText, 'utf8').digest('hex'), primaryAbs = path.join(cuDir, 'cu-requirement.md'), primaryRel = relDisplay(n.root, primaryAbs);
+  const sha = sha256Utf8(bodyText), primaryAbs = path.join(cuDir, 'cu-requirement.md'), primaryRel = relDisplay(n.root, primaryAbs);
   const cuDirHasSiblingImages = fs.existsSync(cuDir)
     && fs.readdirSync(cuDir, { withFileTypes: true }).some(e => e.isFile() && isImagePath(e.name));
   const finalizeResult = (writtenRel, extra = {}) => {
     const verify = verifyRequirementImages(n.root, feature, { requirementFile: writtenRel, expectedImages: uxImages });
     const allUxGaps = [...uxGaps, ...verify.gaps];
-    const finalFidelity = resolveFidelityRoutingDecision({
-      requirementText: verify.reqInput.text,
-      capability: { hasVision: Boolean(probe.supported), ocrAvailable: false },
-      manifestFidelity: opts.fidelity,
-      executionIdentity: `cu:${feature}`,
-      requirementSha: crypto.createHash('sha256').update(verify.reqInput.text, 'utf8').digest('hex'),
-    });
     return {
       ok: allUxGaps.length === 0, feature, path: writtenRel, sha256: sha, bytes: finalBytes,
       detail_path: detailRel, ux_images: uxImages, ux_discovered_images: verify.discovered, ux_gaps: allUxGaps,
-      probe, fidelity: finalFidelity, ...extra,
+      probe, fidelity: decideFidelity(verify.reqInput.text), ...extra,
     };
   };
-  if (cuDirHasSiblingImages) {
+  const writeVersioned = (extra = {}) => {
     const revAbs = path.join(cuDir, 'context', sha, 'cu-requirement.md');
     fs.mkdirSync(path.dirname(revAbs), { recursive: true });
     if (!fs.existsSync(revAbs)) fs.writeFileSync(revAbs, bodyText, 'utf8');
-    return finalizeResult(relDisplay(n.root, revAbs), { versioned: true, avoided_sibling_images: true });
-  }
+    return finalizeResult(relDisplay(n.root, revAbs), { versioned: true, ...extra });
+  };
+  if (cuDirHasSiblingImages) return writeVersioned({ avoided_sibling_images: true });
   if (!fs.existsSync(primaryAbs)) {
     fs.mkdirSync(path.dirname(primaryAbs), { recursive: true });
     fs.writeFileSync(primaryAbs, bodyText, 'utf8');
@@ -1110,10 +1098,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     fs.writeFileSync(primaryAbs, bodyText, 'utf8');
     return finalizeResult(primaryRel, { versioned: false });
   }
-  const revAbs = path.join(cuDir, 'context', sha, 'cu-requirement.md');
-  fs.mkdirSync(path.dirname(revAbs), { recursive: true });
-  if (!fs.existsSync(revAbs)) fs.writeFileSync(revAbs, bodyText, 'utf8');
-  return finalizeResult(relDisplay(n.root, revAbs), { preserved_path: primaryRel, preserved_sha256: existingSha, versioned: true });
+  return writeVersioned({ preserved_path: primaryRel, preserved_sha256: existingSha });
 }
 
 function extractSignedExecutionContext(issued, runId, absRoot, runDir) {
@@ -1173,9 +1158,6 @@ function resolveRunAttemptExecution(absRoot, f, phase, { runId = null, attemptId
 
   const effRunId = envRunId || runId || null;
   const effAttemptId = envAttempt || attemptId || null;
-  if ((effAttemptId || requestPath) && !effRunId) {
-    stop(`Feature ${f.identity.feature}`, '传入 --attempt-id 或 --request 时必须同时指定 --run-id', '补传 --run-id <runId> 或按无 run 独立模式去掉这些参数');
-  }
   if (!effRunId) {
     return { mode: 'standalone', execCtx: null, navigation: null };
   }
