@@ -772,6 +772,8 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertTrue((ro_doc.get("facts_subject") or {}).get("established_by"), ro_doc)
             self.assertIn("AC-002", ro_doc["text"], "动态只读义务必须读到最后一条有效验收条目")
             self.assertIn('schema_version="1.1"', ro_doc["text"])
+            self.assertIn("这是原签发的只读副本。查阅本次依据，不提交、不代办原任务。", ro_doc["text"])
+            self.assertNotIn("在本次写界内交付所需成果", ro_doc["text"], "signed_preview 仅给只读副本边界，不得给作者交付/提交动作指令")
             self.assertIn("打开当前原生请求、适用义务和它指向的完整明细", ro_doc["text"])
             self.assertNotIn("--execute-verifier", ro_doc["text"], "只读义务尾导航不得要求作者代跑 verifier/closure")
             self.assertNotIn("--sync-closure", ro_doc["text"])
@@ -1859,6 +1861,7 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
                     }],
                 },
             ])
+            bp_doc.setdefault("review_summary", {})["non_goals"] = ["NONGOAL_HEAD_" + ("长非目标约束" * 16) + "_NONGOAL_TAIL_888"]
             bp_path.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
             cu1_path = bp3 / "balance-refresh" / "change-unit.yaml"
@@ -1889,7 +1892,6 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             cu3_obj["touches"] = copy.deepcopy(cu1_obj["touches"])
             cu3_path = cu3_dir / "change-unit.yaml"
             cu3_path.write_text(yaml.safe_dump(cu3_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
-            cu1_obj["non_goals"] = ["NONGOAL_HEAD_" + ("长非目标约束" * 16) + "_NONGOAL_TAIL_888"]
             confirm_ref = {**copy.deepcopy(cu1_obj["touches"][0]["design_ref"]), "target": {"kind": "node", "id": "wallet-confirm-op", "view_id": "logical"}}
             cu1_obj["design_refs"].append(confirm_ref)
             cu1_path.write_text(yaml.safe_dump(cu1_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
@@ -1984,8 +1986,6 @@ class S05R1Q2Q3AuthorAndAttributionTests(unittest.TestCase):
             self.assertLessEqual(d2_ext["bytes"], 3000)
 
             # Q3：同一外部绑定下 Plan-only 与双稿两个冻结范围，作者实际收到的 phase_chain / requested_results 按请求区分
-            cu1_obj.pop("non_goals", None)
-            cu1_path.write_text(yaml.safe_dump(cu1_obj, allow_unicode=True, sort_keys=False), encoding="utf-8")
             _sync_bp_and_cu(root3, bp_path, cu1_path)
             for fid, phases, results in ((CU, "plan", ("plan.md",)), (cu2, "spec,plan", ("spec.md", "plan.md"))):
                 prep = _ts(

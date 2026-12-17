@@ -984,15 +984,15 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
       gaps.push(...adoptedRes.adopted_gaps);
     }
     adoptedByPath = new Map();
-    for (const f of adoptedRes.adoptedFiles ?? []) {
-      if (!f?.path || f.reference) continue;
-      const pRel = relDisplay(root, path.isAbsolute(f.path) ? f.path : path.resolve(root, f.path));
-      if (!adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { source_id: f.source_id || null, version: f.version ?? null, role: f.role || null, path: pRel });
-    }
     for (const u of adoptedRes.adoptedPrototypes ?? []) {
       if (!u?.path) continue;
       const pRel = relDisplay(root, path.isAbsolute(u.path) ? u.path : path.resolve(root, u.path));
-      if (!adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { source_id: u.owner || null, version: u.version ?? null, role: 'asset', path: pRel });
+      if (isImg(pRel) && !adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { source_id: u.owner || null, version: u.version ?? null, role: 'asset', path: pRel });
+    }
+    for (const f of adoptedRes.adoptedFiles ?? []) {
+      if (!f?.path || f.reference) continue;
+      const pRel = relDisplay(root, path.isAbsolute(f.path) ? f.path : path.resolve(root, f.path));
+      if (isImg(pRel) && !adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { source_id: f.source_id || null, version: f.version ?? null, role: f.role || null, path: pRel });
     }
   }
 
@@ -1010,7 +1010,7 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
     const key = `${rel}\0${refStr}\0${objectRef}\0${beh}`;
     if (occSeen.has(key)) return;
     occSeen.add(key);
-    occurrences.push({ path: rel, ref: refStr, object_ref: objectRef, behavior: beh, explicit: false });
+    occurrences.push({ path: rel, ref: refStr, object_ref: objectRef, behavior: beh });
   };
 
   for (const item of currentScopeItems(bp)) {
@@ -1090,7 +1090,7 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
     const versionVal = adopted?.version ?? null;
     const ownerLabel = sourceIdVal
       ? `${sourceIdVal}${versionVal !== null && versionVal !== undefined ? `@v${versionVal}` : ''}`
-      : (occ.explicit && occ.object_ref !== 'explicit:--ux' ? occ.object_ref : cuIdLabel);
+      : cuIdLabel;
     let entry = byFile.get(occ.path);
     if (!entry) {
       entry = { path: occ.path, owner: ownerLabel, source_id: sourceIdVal, version: versionVal, behaviors: [], occurrences: [] };
@@ -1396,7 +1396,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
   const addRefNote = (rawRef, text) => {
     const cleanRef = posix(String(rawRef ?? '').split('#')[0].trim()).replace(/^\.\//, '');
     const t = String(text ?? '').trim();
-    if (!cleanRef || !t || t === '设计按这份材料理解系统约束' || bpRefNotes.has(cleanRef)) return;
+    if (!cleanRef || !t || bpRefNotes.has(cleanRef)) return;
     bpRefNotes.set(cleanRef, t);
   };
   const views = Array.isArray(bp?.design_views) ? bp.design_views : Object.values(bp?.design_views ?? {});
@@ -1419,25 +1419,9 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     const val = typeof fct?.value === 'string' ? fct.value : (fct?.value?.summary || fct?.value?.rationale || '');
     addRefNote(fct?.provenance?.source_ref, val);
   }
-  const readingNoteFor = (readingRel, relPath) => {
+  const boundNoteFor = (relPath) => {
     const full = `${paths.featureRel}/${posix(relPath)}`;
-    const bpHit = bpRefNotes.get(full) || bpRefNotes.get(posix(relPath));
-    if (bpHit) return bpHit;
-    if (readingRel) {
-      const md = readText(path.join(paths.featureRoot, ...posix(readingRel).split('/')));
-      if (md) {
-        const base = path.posix.basename(relPath);
-        const lines = md.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i += 1) {
-          if (!lines[i].includes(base) && !lines[i].includes(posix(relPath))) continue;
-          const m = /!\[([^\]]*)\]/.exec(lines[i]);
-          if (m && m[1].trim() && m[1].trim() !== base) return m[1].trim();
-          const prev = lines.slice(Math.max(0, i - 1), i).find(l => l.trim() && !l.trim().startsWith('#'));
-          if (prev) return prev.trim();
-        }
-      }
-    }
-    return '';
+    return bpRefNotes.get(full) || bpRefNotes.get(posix(relPath)) || '';
   };
 
   const adoptedMaterials = [];
@@ -1447,7 +1431,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
   const meetings = [];
   const seenAdoptedProto = new Set();
   const seenAvailProto = new Set();
-  const protoEntry = (row, srcFlag, imageOnlyFlag, readingRel = null) => {
+  const protoEntry = (row, srcFlag, imageOnlyFlag) => {
     const rel = `${paths.featureRel}/${posix(row.path)}`;
     const abs = path.join(paths.featureRoot, ...posix(row.path).split('/'));
     const sha = fileDigest(abs) || row.sha256 || '';
@@ -1457,7 +1441,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
       sha256: sha,
       owner: row.source_id || null,
       version: row.version ?? null,
-      caption: readingNoteFor(readingRel, row.path),
+      caption: boundNoteFor(row.path),
       imageOnly: imageOnlyFlag,
       source: srcFlag,
     };
@@ -1484,7 +1468,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
         const usedByStory = storyImagePaths.has(origRel);
         const pRel = `${paths.featureRel}/${origRel}`;
         const protoKey = `${vk}:${pRel}`;
-        const cap = readingNoteFor(null, origRel);
+        const cap = boundNoteFor(origRel);
         if (usedByBp || usedByStory) {
           if (!seenAdoptedProto.has(protoKey)) {
             seenAdoptedProto.add(protoKey);
@@ -1573,7 +1557,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     const parentAdopted = Boolean(f.source_id && f.version != null && adoptedDocKeys.has(`${f.source_id}@${f.version}`));
     adoptedPrototypes.push({
       path: fullRel, relPath, sha256: sha, owner: f.source_id ?? null, version: f.version ?? null,
-      caption: readingNoteFor(null, relPath), imageOnly: !parentAdopted, source: 'blueprint',
+      caption: boundNoteFor(relPath), imageOnly: !parentAdopted, source: 'blueprint',
     });
   }
   const adoptedPathSet = new Set(adoptedPrototypes.map(a => a.path));

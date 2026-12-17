@@ -22,15 +22,40 @@ import { designStatPoints, externalGapLines, formatAcceptanceEntries, planEventS
 /** 知识类判据的命名前缀 —— 只用来决定这一段要不要讲「知识判断在哪份文件里」。 */
 const KNOWLEDGE_CHECK_PREFIX = 'knowledge_';
 
-/** 本阶段被审的知识判断在哪：判断由蓝图设计形成，spec 核验收承接，plan 冻结成契约上的 must，之后各阶段按它落实与取证。 */
-const SOURCE_OF_TRUTH = {
-  spec: { file: 'acceptance.yaml', what: '本施工单位承接的适用规约条目（蓝图适用性事实里判定适用的）有没有验收条目承接（`knowledge_refs` 列着它）' },
-  plan: { file: 'contracts.yaml', what: '每条承接的适用规约条目挂在哪个实体上（`must`，`source_ref` 指条目）、选中模式的角色由哪个实体承担（`pattern_roles`）' },
-  coding: { file: 'contracts.yaml', what: '契约实体上的每条 `must`，代码里有没有落实' },
-  review: { file: 'contracts.yaml', what: '契约实体上的每条 `must`，复核表里一处落点一行的结论' },
-  ut: { file: 'contracts.yaml', what: '要单测证据的 `must`（`verify: ut / both`）与 `acceptance.yaml` 里桥到规约的验收条目' },
-  testing: { file: 'contracts.yaml', what: '要实机证据的 `must`（`verify: device / both`）与 `acceptance.yaml` 里桥到规约的验收条目' },
-};
+const SUPPORTED_PHASES = new Set(['spec', 'plan', 'coding', 'review', 'ut', 'testing']);
+
+/** 动态构造本阶段被审知识判断对象：对齐原生当前验收来源（绝不把派生验收写死成 acceptance.yaml）与按场景 ut_layer 分侧。 */
+function describeVerifierSubject(phase, inputs = null) {
+  const accDesc = inputs?.acceptanceSource || '当前阶段原生验收来源';
+  if (phase === 'spec') {
+    return {
+      file: accDesc,
+      what: '本施工单位承接的适用规约条目（蓝图适用性事实里判定适用的）有没有验收条目承接（`knowledge_refs` 列着它）',
+    };
+  }
+  if (phase === 'plan') {
+    return {
+      file: 'contracts.yaml',
+      what: '每条承接的适用规约条目挂在哪个实体上（`must`，`source_ref` 指条目）、选中模式的角色由哪个实体承担（`pattern_roles`）',
+    };
+  }
+  if (phase === 'coding') {
+    return { file: 'contracts.yaml', what: '契约实体上的每条 `must`，代码里有没有落实' };
+  }
+  if (phase === 'review') {
+    return { file: 'contracts.yaml', what: '契约实体上的每条 `must`，复核表里一处落点一行的结论' };
+  }
+  if (phase === 'ut') {
+    return {
+      file: `contracts.yaml 与 ${accDesc}`,
+      what: '对照当前契约 `must` 与当前验收中按 `ut_layer` 分派到 UT 侧的场景核对单测证据与实体责任',
+    };
+  }
+  return {
+    file: `contracts.yaml 与 ${accDesc}`,
+    what: '对照当前契约 `must` 与当前验收中按 `ut_layer` 分派到实机侧的场景核对实机证据与实体责任',
+  };
+}
 
 /** 表格一格：竖线转义、换行压成空格，空值写「—」。 */
 const cell = (value) => String(value ?? '').replace(/\|/g, '\\|').replace(/\s*\r?\n\s*/g, ' ').trim() || '—';
@@ -268,8 +293,9 @@ export default async function preVerifier(ctx) {
   }
   const phase = ctx?.phase;
   if (!phase || !ctx?.feature || !ctx?.projectRoot) return {};
-  const source = SOURCE_OF_TRUTH[phase];
-  if (!source) throw new Error(`hooks/shared/pre_verifier.mjs 的 SOURCE_OF_TRUTH 没有阶段「${phase}」——manifest 给哪些阶段登记了 pre_verifier，这张表就按阶段写明被审的知识判断在哪份文件`);
+  if (!SUPPORTED_PHASES.has(phase)) throw new Error(`hooks/shared/pre_verifier.mjs 不支持阶段「${phase}」——manifest 给哪些阶段登记了 pre_verifier，须同步维护阶段被审对象描述`);
+  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, phase, ctx.runId);
+  const source = describeVerifierSubject(phase, inputs);
   const { checks, error } = overlayChecks(ctx.projectRoot, phase);
   const checkIds = Object.keys(checks);
   if (error) {
@@ -280,13 +306,12 @@ export default async function preVerifier(ctx) {
         `无法确定本阶段该产出哪些判据结论：${error}。`,
         '',
         '**这不是「本阶段没有扩展判据」**——请打开本阶段的 overlay 自行确认判据清单，',
-        `再按 \`${source.file}\` 里的判断逐项审查。`,
+        `再按 \`${source.file}\` 里的判断逐项审查（${source.what}）。`,
       ].join('\n')],
     };
   }
 
   const knowledgeIds = checkIds.filter(id => id.startsWith(KNOWLEDGE_CHECK_PREFIX));
-  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, phase, ctx.runId);
   const fragments = [];
   let knowledge = null;
   let knowledgeGap = '';

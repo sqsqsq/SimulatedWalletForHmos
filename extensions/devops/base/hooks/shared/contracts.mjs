@@ -28,7 +28,6 @@ const ENTITY_KINDS = [
 export function describeAcceptanceSource(projectRoot, feature, f) {
   const inputId = f?.phase === 'testing' && f?.inputs?.cases ? 'cases' : 'acceptance';
   const accSrc = f?.inputs?.[inputId] ?? null;
-  const accVal = f?.spec?.acceptance ?? (accSrc?.state === 'resolved' && accSrc.value && !Array.isArray(accSrc.value) ? accSrc.value : null);
   const src = accSrc?.binding?.source ?? null;
   const sourceDesc = src
     ? (src.kind === 'artifact' ? `artifact ${src.artifact ?? inputId}` : `${src.kind} ${src.provider_id ?? inputId}`)
@@ -38,15 +37,20 @@ export function describeAcceptanceSource(projectRoot, feature, f) {
     : (accSrc?.binding?.dependencies ?? []).filter(d => d?.exists && d?.path).map(d => relDisplay(projectRoot, d.path));
   const refs = [...new Set(rawRefs.map(r => String(r).replace(/\\/g, '/')))];
   const isArtifact = accSrc?.state === 'resolved' && src?.kind === 'artifact';
+  const resolvedObj = accSrc?.state === 'resolved' && accSrc.value && typeof accSrc.value === 'object' && !Array.isArray(accSrc.value)
+    ? accSrc.value
+    : null;
+  let accVal = null;
   let label;
   let loc;
   if (accSrc?.state === 'resolved') {
+    accVal = resolvedObj;
     if (isArtifact) {
       if (refs.length) {
         label = refs[0];
         loc = refs.map(r => `\`${r}\``).join('、');
       } else {
-        const localAcc = f?.spec?.acceptance ? resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml') : null;
+        const localAcc = inputId === 'acceptance' && accVal ? resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml') : null;
         label = localAcc?.exists ? localAcc.relPath : `原生 artifact 绑定（${sourceDesc}，未提供真实路径）`;
         loc = localAcc?.exists ? `\`${localAcc.relPath}\`` : `原生 artifact 绑定（${sourceDesc}，但绑定未提供真实路径）`;
       }
@@ -57,7 +61,8 @@ export function describeAcceptanceSource(projectRoot, feature, f) {
     }
   } else if (f?.scope === 'not_frozen') {
     // 独立无运行 Feature 本地只读预览：仅在当前 readFeature 实际读出解析值且原生确认物理路径存在时给本地路径，并显式标明预览身份
-    const localAcc = f?.spec?.acceptance ? resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml') : null;
+    accVal = f?.spec?.acceptance ?? null;
+    const localAcc = accVal ? resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml') : null;
     label = localAcc?.exists ? `未冻结只读预览（本地 ${localAcc.relPath}）`
       : f?.blueprint_path ? `未冻结只读预览（蓝图 ${f.blueprint_path}）`
         : '未冻结只读预览（尚无本地验收文件）';
@@ -65,10 +70,12 @@ export function describeAcceptanceSource(projectRoot, feature, f) {
       : f?.blueprint_path ? `未决（执行范围未冻结，只读预览，蓝图 \`${f.blueprint_path}\`）`
         : '未决（执行范围未冻结，只读预览，尚无本地或蓝图验收文件）';
   } else if (accSrc?.state === 'invalid') {
+    accVal = f?.phase === 'spec' && inputId === 'acceptance' ? (f?.spec?.acceptance ?? null) : null;
     label = `未解析（${inputId}=${accSrc.detail ?? 'invalid'}）`;
     loc = `未解析（${accSrc.detail ?? 'invalid'}${refs.length ? `；来源 ${refs.map(r => `\`${r}\``).join('、')}` : ''}）`;
-  } else if (f?.spec?.acceptance) {
+  } else if (!accSrc && f?.spec?.acceptance) {
     // 本阶段自身产生的本地文件（如 spec 阶段产出 acceptance.yaml）：仅在非派生且原生返回真实存在路径时给路径
+    accVal = f.spec.acceptance;
     const isDerivedVal = String(f.spec.acceptance.source ?? '').startsWith('derive.');
     const localAcc = !isDerivedVal ? resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml') : null;
     label = localAcc?.exists ? localAcc.relPath : `当前阶段验收（${sourceDesc ? `绑定 ${sourceDesc}，` : ''}无独立本地路径）`;
@@ -105,6 +112,8 @@ export function phaseArtifacts(projectRoot, feature, phase, runId = null) {
     requiredOutputs: Array.isArray(f.required_outputs) ? f.required_outputs : null,
     outputsReason: f.required_outputs_reason ?? null,
     acceptanceSource: accInfo.label,
+    acceptanceLoc: accInfo.loc,
+    acceptanceIsArtifact: accInfo.isArtifact,
     acceptanceRefs: accInfo.refs,
     artifact: name => resolveFeatureArtifact(projectRoot, feature, name),
     problems,

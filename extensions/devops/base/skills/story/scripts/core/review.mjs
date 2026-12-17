@@ -165,77 +165,6 @@ const RECEIVE_GUIDANCE = '任务返回后，先用本任务、原始终止回执
 const trimStr = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : '');
 const renderVal = v => (typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : (v === null || v === undefined ? '' : JSON.stringify(v)));
 
-function collectProjectionNavigation(paths, blueprintLocator, projectionLocator) {
-  if (!fs.existsSync(paths.reviewProjectionPath)) {
-    return { status: 'unavailable', path: projectionLocator, blueprint_path: blueprintLocator, headings: [], reason: '原生投影尚未生成，请直接查阅同版 canonical YAML' };
-  }
-  const rawText = fs.readFileSync(paths.reviewProjectionPath, 'utf-8');
-  const lines = rawText.split(/\r?\n/);
-  const doc = parseDocument(rawText);
-  const h2 = (doc.headings ?? []).filter(h => h.level === 2);
-  const headings = h2.map((h, idx) => {
-    const prevLine = h.at > 0 ? String(lines[h.at - 1] ?? '').trim() : '';
-    const anchorMatch = /^<a\s+id="([^"]+)"\s*><\/a>$/.exec(prevLine);
-    const nextStart = h2[idx + 1]?.at ?? lines.length;
-    return {
-      ...(anchorMatch ? { section: anchorMatch[1] } : {}),
-      title: h.raw,
-      name: h.name,
-      line: h.at + 1,
-      end_line: nextStart,
-    };
-  });
-  if (!headings.length) {
-    return { status: 'unavailable', path: projectionLocator, blueprint_path: blueprintLocator, headings: [], reason: '原生投影未呈现二级标题，请直接查阅同版 canonical YAML' };
-  }
-  return { status: 'ready', path: projectionLocator, blueprint_path: blueprintLocator, headings, reason: '' };
-}
-
-function collectOperationMounts(bp) {
-  const mounts = [];
-  const pushList = (list, owner, locPath) => {
-    if (!Array.isArray(list)) return;
-    for (const op of list) {
-      if (!isPlainObj(op) || !op.operation_id) continue;
-      mounts.push({
-        owner,
-        operation_id: String(op.operation_id),
-        path: locPath,
-        ...(op.authority_ref !== undefined ? { authority_ref: op.authority_ref } : {}),
-        ...(Array.isArray(op.source_refs) && op.source_refs.length ? { source_refs: op.source_refs } : {}),
-        outcomes: Array.isArray(op.outcomes) ? op.outcomes : [],
-      });
-    }
-  };
-  for (const [i, c] of (Array.isArray(bp?.contracts) ? bp.contracts : []).entries()) {
-    if (c?.operation_outcomes !== undefined) pushList(c.operation_outcomes, `contract:${c?.contract_id || i}`, `contracts[${i}].operation_outcomes`);
-  }
-  const dv = bp?.design_views;
-  const views = Array.isArray(dv) ? dv.filter(isPlainObj) : (isPlainObj(dv) ? Object.entries(dv).filter(([, v]) => isPlainObj(v)).map(([k, v]) => ({ view_id: v.view_id || k, ...v })) : []);
-  const rtView = views.find(v => v.view_id === 'runtime');
-  for (const [i, f] of (Array.isArray(rtView?.runtime_data_flows) ? rtView.runtime_data_flows : []).entries()) {
-    for (const [j, m] of (Array.isArray(f?.mutations) ? f.mutations : []).entries()) {
-      if (m?.operation_outcomes !== undefined) {
-        pushList(m.operation_outcomes, `view:runtime/flow:${f?.flow_id || i}#${m?.mutation_id || j}`, `design_views[runtime].runtime_data_flows[${i}].mutations[${j}].operation_outcomes`);
-      }
-    }
-  }
-  for (const [i, d] of (Array.isArray(bp?.decisions_and_gaps?.decisions) ? bp.decisions_and_gaps.decisions : []).entries()) {
-    if (d?.operation_outcomes !== undefined) pushList(d.operation_outcomes, `decision:${d?.decision_id || i}`, `decisions_and_gaps.decisions[${i}].operation_outcomes`);
-  }
-  const failureRecoveries = [];
-  for (const [i, f] of (Array.isArray(rtView?.runtime_data_flows) ? rtView.runtime_data_flows : []).entries()) {
-    if (isPlainObj(f?.failure_recovery) && Object.keys(f.failure_recovery).length) {
-      failureRecoveries.push({
-        flow_id: String(f?.flow_id || i),
-        path: `design_views[runtime].runtime_data_flows[${i}].failure_recovery`,
-        failure_recovery: f.failure_recovery,
-      });
-    }
-  }
-  return { views, mounts, failureRecoveries };
-}
-
 export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead = null) {
   let bp = designRead?.blueprint ?? bpDoc;
   if (!bp && fs.existsSync(paths.blueprintPath)) {
@@ -265,18 +194,49 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
   const hasDocRefresh = fs.existsSync(path.join(paths.root, ...docRefreshLocator.split('/')));
   const blueprintLocator = `${paths.featureRel}/blueprint/component-blueprint.yaml`;
   const projectionLocator = `${paths.featureRel}/blueprint/component-blueprint.review.md`;
-  const projectionNav = collectProjectionNavigation(paths, blueprintLocator, projectionLocator);
-  const { views, mounts, failureRecoveries } = collectOperationMounts(bp);
+  const hasProjection = fs.existsSync(paths.reviewProjectionPath);
   const contractDoc = readJsonOrNull(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'story-chapters.json'));
 
-  const rs = isPlainObj(bp?.review_summary) ? bp.review_summary : {};
-  const ch1Facts = {
-    problem: renderVal(rs.problem) || null,
-    goals: (Array.isArray(rs.goals) ? rs.goals : [])
-      .map(g => (typeof g === 'string' ? trimStr(g) : renderVal(g?.statement)))
-      .filter(Boolean),
-    in_scope: Array.isArray(rs.in_scope) ? rs.in_scope.map(renderVal).filter(Boolean) : (renderVal(rs.in_scope) ? [renderVal(rs.in_scope)] : []),
+  const dv = bp?.design_views;
+  const views = Array.isArray(dv) ? dv.filter(isPlainObj) : (isPlainObj(dv) ? Object.entries(dv).filter(([, v]) => isPlainObj(v)).map(([k, v]) => ({ view_id: v.view_id || k, ...v })) : []);
+  const rtView = views.find(v => v.view_id === 'runtime');
+
+  const opRefs = [];
+  const ch7Locators = [];
+  const pushOpList = (list, owner, locPath) => {
+    if (!Array.isArray(list)) return;
+    for (const op of list) {
+      if (!isPlainObj(op) || !op.operation_id) continue;
+      const opId = String(op.operation_id);
+      opRefs.push(`${opId}@${owner}(${locPath})`);
+      const src = Array.isArray(op.source_refs) && op.source_refs.length ? `；source_refs=${op.source_refs.map(renderVal).join(',')}` : '';
+      const auth = op.authority_ref !== undefined ? `；authority_ref=${renderVal(op.authority_ref)}` : '';
+      ch7Locators.push(`${opId}（owner=${owner}，位置=${blueprintLocator}#${locPath}${auth}${src}）：outcomes=${JSON.stringify(Array.isArray(op.outcomes) ? op.outcomes : [])}`);
+    }
   };
+  for (const [i, c] of (Array.isArray(bp?.contracts) ? bp.contracts : []).entries()) {
+    if (c?.operation_outcomes !== undefined) pushOpList(c.operation_outcomes, `contract:${c?.contract_id || i}`, `contracts[${i}].operation_outcomes`);
+  }
+  for (const [i, f] of (Array.isArray(rtView?.runtime_data_flows) ? rtView.runtime_data_flows : []).entries()) {
+    for (const [j, m] of (Array.isArray(f?.mutations) ? f.mutations : []).entries()) {
+      if (m?.operation_outcomes !== undefined) {
+        pushOpList(m.operation_outcomes, `view:runtime/flow:${f?.flow_id || i}#${m?.mutation_id || j}`, `design_views[runtime].runtime_data_flows[${i}].mutations[${j}].operation_outcomes`);
+      }
+    }
+    if (isPlainObj(f?.failure_recovery) && Object.keys(f.failure_recovery).length) {
+      ch7Locators.push(`流恢复（flow=${String(f?.flow_id || i)}，位置=${blueprintLocator}#design_views[runtime].runtime_data_flows[${i}].failure_recovery）：${JSON.stringify(f.failure_recovery)}`);
+    }
+  }
+  for (const [i, d] of (Array.isArray(bp?.decisions_and_gaps?.decisions) ? bp.decisions_and_gaps.decisions : []).entries()) {
+    if (d?.operation_outcomes !== undefined) pushOpList(d.operation_outcomes, `decision:${d?.decision_id || i}`, `decisions_and_gaps.decisions[${i}].operation_outcomes`);
+  }
+
+  const rs = isPlainObj(bp?.review_summary) ? bp.review_summary : {};
+  const problem = renderVal(rs.problem) || null;
+  const goals = (Array.isArray(rs.goals) ? rs.goals : [])
+    .map(g => (typeof g === 'string' ? trimStr(g) : renderVal(g?.statement)))
+    .filter(Boolean);
+  const inScope = Array.isArray(rs.in_scope) ? rs.in_scope.map(renderVal).filter(Boolean) : (renderVal(rs.in_scope) ? [renderVal(rs.in_scope)] : []);
   const ch1ViewLocs = [], ch1FlowLocs = [], ch1AcIds = [];
   for (const v of views) {
     const vid = trimStr(v.view_id);
@@ -298,12 +258,12 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
     }
   }
   const ch1Locators = [
-    ...(ch1Facts.problem ? [`问题（${blueprintLocator}#review_summary.problem）：${ch1Facts.problem}`] : []),
-    ...(ch1Facts.goals.length ? [`目标（${blueprintLocator}#review_summary.goals[].statement）：${ch1Facts.goals.join('；')}`] : []),
-    ...(ch1Facts.in_scope.length ? [`本期范围（${blueprintLocator}#review_summary.in_scope）：${ch1Facts.in_scope.join('；')}`] : []),
+    ...(problem ? [`问题（${blueprintLocator}#review_summary.problem）：${problem}`] : []),
+    ...(goals.length ? [`目标（${blueprintLocator}#review_summary.goals[].statement）：${goals.join('；')}`] : []),
+    ...(inScope.length ? [`本期范围（${blueprintLocator}#review_summary.in_scope）：${inScope.join('；')}`] : []),
     ...(ch1ViewLocs.length ? [`主路径视图定位：${[...new Set(ch1ViewLocs)].join('、')}`] : []),
     ...(ch1FlowLocs.length ? [`运行流定位：${[...new Set(ch1FlowLocs)].join('、')}`] : []),
-    ...(mounts.length ? [`写操作挂载定位（沿当前运行流与验收自行核对最早反馈与终态，不从结果数组顺序推断）：${mounts.map(m => `${m.operation_id}@${m.owner}(${m.path})`).join('、')}`] : []),
+    ...(opRefs.length ? [`写操作挂载定位（沿当前运行流与验收自行核对最早反馈与终态，不从结果数组顺序推断）：${opRefs.join('、')}`] : []),
     ...(ch1AcIds.length ? [`验收编号定位：${[...new Set(ch1AcIds)].join('、')}`] : []),
     ...(() => {
       const srcs = [
@@ -314,56 +274,21 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
       return srcs.length ? [`采用原话与人答定位：${srcs.join('；')}`] : [];
     })(),
   ];
-  const ch7Locators = [
-    ...mounts.map((m) => {
-      const src = m.source_refs?.length ? `；source_refs=${m.source_refs.map(renderVal).join(',')}` : '';
-      const auth = m.authority_ref !== undefined ? `；authority_ref=${renderVal(m.authority_ref)}` : '';
-      return `${m.operation_id}（owner=${m.owner}，位置=${blueprintLocator}#${m.path}${auth}${src}）：outcomes=${JSON.stringify(m.outcomes)}`;
-    }),
-    ...failureRecoveries.map(fr => `流恢复（flow=${fr.flow_id}，位置=${blueprintLocator}#${fr.path}）：${JSON.stringify(fr.failure_recovery)}`),
-  ];
 
-  const stripSecNum = t => String(t ?? '').trim().replace(/^\d+(?:\.\d+)*\s+/, '').trim();
-  const headingMap = new Map();
-  for (const h of projectionNav.headings ?? []) {
-    const raw = String(h.title ?? '').trim();
-    const bare = stripSecNum(raw);
-    const range = h.end_line && h.end_line >= h.line ? `L${h.line}–L${h.end_line}` : `L${h.line}`;
-    const entry = { title: raw, line: h.line, end_line: h.end_line ?? h.line, range, section: h.section ?? null };
-    if (h.section && !headingMap.has(h.section)) headingMap.set(h.section, entry);
-    if (raw && !headingMap.has(raw)) headingMap.set(raw, entry);
-    if (bare && !headingMap.has(bare)) headingMap.set(bare, entry);
-  }
   const chapterGuidance = (contractDoc?.chapters ?? []).map((ch) => {
-    const baseRel = String(ch?.starter?.relation || ch?.guide || '').trim();
-    const wantSecs = Array.isArray(ch?.starter?.projection_sections) ? ch.starter.projection_sections : [];
-    const presentSecs = wantSecs.filter(t => headingMap.has(t) || headingMap.has(stripSecNum(t))).map((t) => {
-      const hit = headingMap.get(t) ?? headingMap.get(stripSecNum(t));
-      return `「${hit.title}」(${hit.range})`;
-    });
-    const missingSecs = wantSecs.filter(t => !headingMap.has(t) && !headingMap.has(stripSecNum(t)));
-    const secPrefix = !wantSecs.length
-      ? ''
-      : presentSecs.length && missingSecs.length
-        ? `先读原生投影 ${presentSecs.join('、')}（当前投影未呈现「${missingSecs.join('」「')}」，直接查 ${blueprintLocator}），再`
-        : presentSecs.length
-          ? `先读原生投影 ${presentSecs.join('、')}，再`
-          : `当前投影未呈现「${missingSecs.join('」「')}」（直接查 ${blueprintLocator}），`;
-    const relation = `${secPrefix}${baseRel}`;
+    const relation = String(ch?.starter?.relation || ch?.guide || '').trim();
     const canonicalLocators = ch.id === '01-background' ? ch1Locators : (ch.id === '07-exceptions' ? ch7Locators : []);
     return {
       id: ch.id,
       title: ch.title,
       relation,
-      ...(wantSecs.length ? { projection_sections_present: presentSecs, projection_sections_missing: missingSecs } : {}),
-      ...(ch.id === '01-background' ? { guidance: CH1_PATH_GUIDANCE, summary_facts: ch1Facts } : {}),
-      ...(ch.id === '07-exceptions' ? { operation_mounts: mounts, failure_recoveries: failureRecoveries } : {}),
+      ...(ch.id === '01-background' ? { guidance: CH1_PATH_GUIDANCE } : {}),
       canonical_locators: canonicalLocators,
     };
   });
-  const projectionLine = projectionNav.status === 'ready'
-    ? `原生投影导航（${projectionLocator}；同版源 ${blueprintLocator}）：${projectionNav.headings.map(h => `${h.title}(L${h.line}–L${h.end_line})`).join('、')}`
-    : `原生投影导航（${projectionNav.reason}；直接查 ${blueprintLocator}）`;
+  const projectionLine = hasProjection
+    ? `设计真源与投影定位：${blueprintLocator}（同版评审投影：${projectionLocator}）`
+    : `设计真源定位：${blueprintLocator}（评审投影尚未生成，直接查 canonical YAML）`;
   const chapterNavLines = chapterGuidance.map(ch => (ch.canonical_locators.length
     ? `分章导航（${ch.id} ${ch.title}）：${ch.relation}｜${ch.canonical_locators.join('；')}`
     : `分章导航（${ch.id} ${ch.title}）：${ch.relation}`));
@@ -392,13 +317,12 @@ export function summarizeAuthoringInputs(paths, state, bpDoc = null, designRead 
     },
     shared_locators: {
       blueprint: blueprintLocator,
-      review_projection: projectionLocator,
+      review_projection: hasProjection ? projectionLocator : null,
       answers: answersLocator,
       doc_refresh: hasDocRefresh ? docRefreshLocator : null,
       graphs: blueprintGraphs,
       figure_sources: figureSources,
     },
-    projection_navigation: projectionNav,
     ...(adoptedGaps.length ? { adopted_gaps: adoptedGaps } : {}),
     adoptedMaterials, inventoryMaterials, adoptedPrototypes, availablePrototypes, uxPrototypes,
     blueprintGraphs, figureSources, graphIds, answersLocator, answerIds: answers.map(a => a.id),

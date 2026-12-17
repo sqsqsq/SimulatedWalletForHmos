@@ -720,25 +720,7 @@ export function knowledgeTaskData(root, { action, audience, blueprint, feature, 
     gaps: [...task.gaps, ...problems.map(p => `知识自检：${p}`)] };
 }
 
-const CU_REQ_LIMIT = 3000, CARD_LINE_LIMIT = 160;
-const wrap160 = (line) => {
-  const s = String(line ?? '');
-  if (s.length <= CARD_LINE_LIMIT) return [s];
-  if (s.startsWith('|')) return [s];
-  const out = [];
-  let rest = s;
-  while (rest.length > CARD_LINE_LIMIT) {
-    let cut = -1;
-    for (let i = CARD_LINE_LIMIT; i >= Math.floor(CARD_LINE_LIMIT / 2); i -= 1) {
-      if ([' ', '、', '，', ',', ';', '；', '|'].includes(rest[i - 1])) { cut = i; break; }
-    }
-    if (cut < 0) cut = CARD_LINE_LIMIT;
-    out.push(rest.slice(0, cut).trimEnd());
-    rest = rest.slice(cut).trimStart();
-  }
-  if (rest) out.push(rest);
-  return out;
-};
+const CU_REQ_LIMIT = 3000;
 
 function collectCuOps(bp, unit, selected = null) {
   const refs = new Set();
@@ -1034,7 +1016,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     boundaries.push(`${b.id}:${String(b.boundary ?? b.description ?? '').replace(/\s+/g, ' ').trim()}`);
   }
   const ops = collectCuOps(bp, unit, skillBundle.selected);
-  const nonGoals = (unit.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const nonGoals = (bp?.review_summary?.non_goals ?? []).map(g => String(g).replace(/\s+/g, ' ').trim()).filter(Boolean);
   const isImagePath = p => /\.(png|jpe?g|webp|gif)$/i.test(String(p ?? ''));
   const uxExpectedSet = new Set(uxImages.map(u => u.path));
   const refFiles = (bpRead.source_index?.sources ?? [])
@@ -1061,7 +1043,7 @@ export function prepareCuRequirement(root, feature, opts = {}) {
     })]
     : ['## 原型与附件', '- ux_prototypes: none（本 CU 无适用原型义务）'];
   const fullDetails = [
-    '## 目标与边界', `- 目标：${summarySeed.replace(/\s+/g, ' ')}`, `- 非目标：${nonGoals.join('；') || '按蓝图边界不越界扩改'}`,
+    '## 目标与边界', `- 目标：${summarySeed.replace(/\s+/g, ' ')}`, `- 蓝图整体非目标：${nonGoals.join('；') || '按蓝图边界不越界扩改'}`,
     `- 承担设计对象：${(unit.design_refs ?? []).map(r => (typeof r === 'string' ? r : `${r?.target?.kind}:${r?.target?.id}`)).join('、') || '（无）'}`,
     `- 验收编号：${acIds.join('、') || '（见蓝图或本 CU spec）'}`, ...(boundaries.length ? [`- 边界条款：${boundaries.join('；')}`] : []), '',
     '## 写操作四态义务', ...(ops.length ? ops.map(o => `- ${o.owner} / ${o.operation_id}: ${o.summary}`) : ['- 本 CU 无额外外部或持久化四态写操作义务']), '',
@@ -1302,10 +1284,7 @@ function resolveRunAttemptExecution(absRoot, f, phase, { runId = null, attemptId
   return { mode: isHistorical ? 'historical_preview' : 'signed_preview', execCtx, navigation: null };
 }
 
-function latestBoundCuRequirementRel(absRoot, f, opts = {}) {
-  if (opts.cuRequirementPath) return String(opts.cuRequirementPath).replace(/\\/g, '/');
-  return f.requirement_path || null;
-}
+const READONLY_COPY_NOTICE = '这是原签发的只读副本。查阅本次依据，不提交、不代办原任务。';
 
 function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   if (!FEATURE_ACTIONS.includes(phase)) stop(feature, `非法阶段：${phase}`, `应为 ${FEATURE_ACTIONS.join('/')}`);
@@ -1332,7 +1311,9 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
     attemptId: opts.attemptId || null,
     requestPath: opts.requestPath || null,
   });
-  const reqRel = f.identity.kind === 'cu' ? latestBoundCuRequirementRel(absRoot, f, opts) : null;
+  const reqRel = f.identity.kind === 'cu'
+    ? (opts.cuRequirementPath ? String(opts.cuRequirementPath).replace(/\\/g, '/') : (f.requirement_path || null))
+    : null;
   const factsSubject = {
     schema_version: '1.1',
     subject: f.run_id
@@ -1356,6 +1337,32 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
     ];
     return { f, reqRel, mode, execCtx: null, navigation, factsSubject, topHead: navLines, obligationItems: [], tailNav: [] };
   }
+
+  const subjectText = f.run_id
+    ? `feature=${feature}, run_id=${f.run_id}`
+    : (f.frozen_scope_fingerprint ? `feature=${feature}, frozen_scope_fingerprint=${f.frozen_scope_fingerprint}` : `feature=${feature}（未冻结）`);
+
+  // 历史已收请求只读副本：绝不把今天活着的当前 Feature 知识/契约/验收回填到历史轮，只输出可从原签发证明的上下文与只读边界
+  if (mode === 'historical_preview') {
+    const histHead = [
+      `# 历史签发只读副本：${feature} · ${phase}`,
+      `- 只读声明：${READONLY_COPY_NOTICE}`,
+      `- 归属：${feature} | 类型：${f.identity.kind} | scope：${f.scope}${f.scope_owner ? ` (${f.scope_owner})` : ''}${f.run_id ? ` | run_id：${f.run_id}` : ''}`,
+      `- Facts 1.1：schema_version="1.1" | ${subjectText} | established_by=${factsSubject.established_by || '待定'}`,
+      `- 执行上下文：mode=${mode} | actor=${execCtx.actor || '-'} | purpose=${execCtx.purpose || '-'} | attempt_id=${execCtx.attempt_id || '-'} | 检查族=${execCtx.applicable_check_families.join(',') || '-'} | 写界角色=${execCtx.write_boundary_role || '未声明'}`,
+      ...(execCtx.request_reference ? [`- 签发请求原件：\`${execCtx.request_reference.project_path || execCtx.request_reference.path}\`（sha256:${execCtx.request_reference.sha256}）`] : []),
+    ];
+    const histItems = [
+      '- 历史已收请求不回填当前活跃阶段的知识、契约或验收义务；请直接查阅上方签发请求原件及当次落盘记录。',
+    ];
+    const histTail = [
+      '## 只读查阅边界',
+      ...(execCtx.request_reference ? [`- 原签发请求：\`${execCtx.request_reference.project_path || execCtx.request_reference.path}\``] : []),
+      `- 只读边界：${READONLY_COPY_NOTICE}`,
+    ];
+    return { f, reqRel, mode, execCtx, navigation: null, factsSubject, topHead: histHead, obligationItems: histItems, tailNav: histTail };
+  }
+
   loadKnowledge(absRoot);
   const judged = featureKnowledge(absRoot, feature, f.spec?.contracts ?? null);
   const { applied, selected } = judged.blueprint ? unitDuties(judged) : { applied: [], selected: [] };
@@ -1363,16 +1370,15 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
   const contracts = f.spec?.contracts ?? (f.inputs?.contracts?.state === 'resolved' ? f.inputs.contracts.value : null);
   const musts = contracts ? obligationsFromContracts(contracts) : [];
   const statLines = f.identity.kind === 'cu' ? statDelivery(judged, contracts) : [];
-  const acceptance = f.spec?.acceptance ?? (f.inputs?.acceptance?.state === 'resolved' ? f.inputs.acceptance.value : null);
+  const acceptance = describeAcceptanceSource(absRoot, feature, f).accVal;
   const acItems = [...(acceptance?.criteria ?? []), ...(acceptance?.boundaries ?? []), ...(acceptance?.performance ?? [])];
   const acLines = acceptance ? formatAcceptanceEntries(acceptance) : [];
   const reqExit = f.scope === 'frozen' && Array.isArray(f.required_outputs) ? f.required_outputs.join('、') : '待准备/冻结后定';
-  const subjectText = f.run_id
-    ? `feature=${feature}, run_id=${f.run_id}`
-    : (f.frozen_scope_fingerprint ? `feature=${feature}, frozen_scope_fingerprint=${f.frozen_scope_fingerprint}` : `feature=${feature}（未冻结）`);
 
+  const isReadonlyPreview = mode === 'signed_preview';
   const topHead = [
-    `# 阶段义务摘要：${feature} · ${phase}`,
+    `# ${isReadonlyPreview ? '原签发只读副本' : '阶段义务摘要'}：${feature} · ${phase}`,
+    ...(isReadonlyPreview ? [`- 只读声明：${READONLY_COPY_NOTICE}`] : []),
     `- 归属：${feature} | 类型：${f.identity.kind} | scope：${f.scope}${f.scope_owner ? ` (${f.scope_owner})` : ''}${f.run_id ? ` | run_id：${f.run_id}` : ''} | 出口：${reqExit}`,
     `- Facts 1.1：schema_version="1.1" | ${subjectText} | established_by=${factsSubject.established_by || '待定'}`,
     ...(execCtx ? [
@@ -1391,22 +1397,31 @@ function buildCuObligationData(absRoot, feature, phase, opts = {}) {
     ...statLines.flatMap(s => String(s ?? '').split(/\r?\n/).filter(l => l.trim()).map(l => (l.trimStart().startsWith('|') ? l : `- [埋点] ${l.trim()}`))),
     ...acLines,
   ];
-  const tailNav = [
-    '## 原生输入与交付边界',
-    f.identity.kind === 'cu'
-      ? `- 必读原件：${reqRel ? `\`${reqRel}\`` : '本次原生绑定需求（内联原话或当前原生来源）'}`
-      : '- 必读原件：当前原生需求 / contracts.yaml',
-    `- 必读指引：hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`,
-    '- 角色动作与交付边界：打开当前原生请求、适用义务和它指向的完整明细。在本次写界内交付所需成果，按原生给出的作者检查入口提交原件并处理当次反馈。没有相应职责时返回当前签发查看负责方；不重派、不自审、不代执行 verifier 或关闭阶段。',
-  ];
+  const tailNav = isReadonlyPreview
+    ? [
+      '## 只读查阅边界',
+      f.identity.kind === 'cu'
+        ? `- 查阅原件：${reqRel ? `\`${reqRel}\`` : '本次原生绑定需求（内联原话或当前原生来源）'}`
+        : '- 查阅原件：当前原生需求 / contracts.yaml',
+      `- 参考指引：hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`,
+      `- 只读边界：打开当前原生请求、适用义务和它指向的完整明细。${READONLY_COPY_NOTICE}`,
+    ]
+    : [
+      '## 原生输入与交付边界',
+      f.identity.kind === 'cu'
+        ? `- 必读原件：${reqRel ? `\`${reqRel}\`` : '本次原生绑定需求（内联原话或当前原生来源）'}`
+        : '- 必读原件：当前原生需求 / contracts.yaml',
+      `- 必读指引：hooks/${phase}/author.md 与命中 devops/knowledge/ 原件`,
+      '- 角色动作与交付边界：打开当前原生请求、适用义务和它指向的完整明细。在本次写界内交付所需成果，按原生给出的作者检查入口提交原件并处理当次反馈。没有相应职责时返回当前签发查看负责方；不重派、不自审、不代执行 verifier 或关闭阶段。',
+    ];
   return { f, reqRel, mode, execCtx, navigation: null, factsSubject, topHead, obligationItems, tailNav };
 }
 
 function renderCuObligationsReadOnly(root, feature, phase, opts = {}) {
   const absRoot = path.resolve(root), { f, reqRel, mode, execCtx, navigation, factsSubject, topHead, obligationItems, tailNav } = buildCuObligationData(absRoot, feature, phase, opts);
   const lines = mode === 'navigation_only'
-    ? topHead.flatMap(wrap160)
-    : [...topHead, '## 核心义务', ...(obligationItems.length ? obligationItems : ['- 本阶段无额外扩展知识义务']), ...tailNav].flatMap(wrap160);
+    ? topHead
+    : [...topHead, '## 核心义务', ...(obligationItems.length ? obligationItems : ['- 本阶段无额外扩展知识义务']), ...tailNav];
   return {
     ok: true, feature, phase, kind: f.identity.kind, scope: f.scope,
     scope_owner: f.scope_owner ?? null, run_id: f.run_id ?? null,

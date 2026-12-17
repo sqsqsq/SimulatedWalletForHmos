@@ -365,11 +365,14 @@ function buildUnitBrief(root, bpId, u, bpRead) {
       ...(bundle?.acceptance?.boundaries ?? []),
       ...selAcc.flatMap(a => [...(a?.criteria ?? []), ...(a?.boundaries ?? [])]),
     ].map(x => x?.id).filter(Boolean))];
+    const bpNonGoals = Array.isArray(bp?.review_summary?.non_goals)
+      ? bp.review_summary.non_goals.map(g => String(g ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean)
+      : [];
     return {
       change_unit_id: u.change_unit_id,
       feature_id: u.feature_id,
       purpose: unit?.purpose ?? '',
-      non_goals: Array.isArray(unit?.non_goals) ? unit.non_goals : [],
+      non_goals: bpNonGoals,
       touches: (unit?.touches ?? []).map(t => ({
         owner: t?.owner ?? null,
         write_refs: Array.isArray(t?.write_refs) ? t.write_refs : [],
