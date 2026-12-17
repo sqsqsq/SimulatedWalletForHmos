@@ -37,22 +37,46 @@ function copyAtomic(srcAbs, dstAbs) {
   return sha256Hex(data);
 }
 
+const normRel = p => posix(String(p ?? '').replace(/\\/g, '/'));
+
+function verifyLocalFile(featureRoot, relPath, wantSha = null) {
+  if (!relPath) return { ok: false, rel: null, abs: null, sha: null, bytes: null };
+  const rel = normRel(relPath);
+  const rootAbs = path.resolve(featureRoot);
+  const abs = path.resolve(rootAbs, ...rel.split('/'));
+  if (!abs.startsWith(rootAbs + path.sep)) return { ok: false, rel, abs, sha: null, bytes: null, escaped: true };
+  const bytes = fileBytes(abs);
+  if (!bytes) return { ok: false, rel, abs, sha: null, bytes: null };
+  const sha = sha256Hex(bytes);
+  return { ok: !wantSha || sha === wantSha, rel, abs, sha, bytes };
+}
+
+function readRemoteSha(paths, fetched, key) {
+  const f = (Array.isArray(fetched.items) ? fetched.items : []).find(x => x?.name === key);
+  if (!f || f.status === 'failed') throw new GateError(`${paths.fetchedRel} 中 ${key} 的远端现状不可用（status=${f?.status ?? 'missing'}）`);
+  const sha = f.status === 'absent' ? null : normSha64(f.sha256);
+  if (f.status !== 'absent' && !sha) throw new GateError(`${paths.fetchedRel} 中 ${key} 缺少 64 位 sha256`);
+  return sha;
+}
+
+function uniqueOpId(baseId, existing) {
+  let id = baseId, idx = 2;
+  while (existing.some(x => x.id === id)) { id = `${baseId}-${idx}`; idx += 1; }
+  return id;
+}
+
 function writeHistoryRecord(paths, kind, opDoc) {
   if (!opDoc || typeof opDoc !== 'object') return null;
   const histDir = path.join(paths.srcDir, 'publish-history');
   fs.mkdirSync(histDir, { recursive: true });
   const seq = Number.isInteger(opDoc.seq) && opDoc.seq > 0 ? opDoc.seq : 0;
-  const seqTag = String(seq).padStart(4, '0');
   const opId = String(opDoc.id || `${kind}-${Date.now()}`).replace(/[^A-Za-z0-9._-]/g, '_');
   const payload = { schema: 1, feature: paths.feature, kind, ...(seq ? { seq } : {}), [kind]: opDoc };
-  const rawName = `${seqTag}-${kind}-${opId}`;
-  let candidate = path.join(histDir, `${rawName}.json`);
-  let idx = 1;
+  const rawName = `${String(seq).padStart(4, '0')}-${kind}-${opId}`;
+  let candidate = path.join(histDir, `${rawName}.json`), idx = 1;
   while (fs.existsSync(candidate)) {
-    const existing = (() => { try { return JSON.stringify(readJsonStrict(candidate, candidate)); } catch { return ''; } })();
-    if (existing === JSON.stringify(payload)) return candidate;
-    idx += 1;
-    candidate = path.join(histDir, `${rawName}-${idx}.json`);
+    try { if (JSON.stringify(readJsonStrict(candidate, candidate)) === JSON.stringify(payload)) return candidate; } catch {}
+    candidate = path.join(histDir, `${rawName}-${++idx}.json`);
   }
   atomicWriteJson(candidate, payload);
   return candidate;
@@ -86,20 +110,13 @@ function readRegistrationManifest(paths, st) {
   const refs = mf.sources_baseline?.file_refs ?? {};
   const manifestRelInFeature = posix(path.relative(paths.featureRoot, mfAbs));
   const resolveRegisteredItem = (itemKey, expectedSha) => {
-    const spec = ITEMS[itemKey];
-    const relInFeature = refs[spec.ref_key] ? posix(String(refs[spec.ref_key]).replace(/\\/g, '/')) : null;
+    const spec = ITEMS[itemKey], relInFeature = refs[spec.ref_key] ? normRel(refs[spec.ref_key]) : null;
     if (!relInFeature) throw new GateError(`${mfRel} 的 sources_baseline.file_refs 缺少 ${spec.ref_key}`);
-    const abs = path.resolve(paths.featureRoot, ...relInFeature.split('/'));
-    if (!abs.startsWith(path.resolve(paths.featureRoot) + path.sep)) {
-      throw new GateError(`${mfRel} 中 ${itemKey} 原件路径越界：${relInFeature}`);
-    }
-    const buf = fileBytes(abs);
-    if (!buf) throw new GateError(`缺少登记原件：${paths.featureRel}/${relInFeature}`);
-    const actualSha = sha256Hex(buf);
-    if (expectedSha && actualSha !== expectedSha) {
-      throw new GateError(`登记原件 ${paths.featureRel}/${relInFeature} 字节摘要（${actualSha}）与登记清单（${expectedSha}）不符`);
-    }
-    return { local_path: relInFeature, local_abs: abs, local_sha256: actualSha, bytes: buf };
+    const f = verifyLocalFile(paths.featureRoot, relInFeature, expectedSha);
+    if (f.escaped) throw new GateError(`${mfRel} 中 ${itemKey} 原件路径越界：${relInFeature}`);
+    if (!f.bytes) throw new GateError(`缺少登记原件：${paths.featureRel}/${relInFeature}`);
+    if (!f.ok) throw new GateError(`登记原件 ${paths.featureRel}/${relInFeature} 字节摘要（${f.sha}）与登记清单（${expectedSha}）不符`);
+    return { local_path: relInFeature, local_abs: f.abs, local_sha256: f.sha, bytes: f.bytes };
   };
   return {
     manifest: mf,
@@ -273,42 +290,27 @@ function verifyOriginalForArchiveItem(paths, archive, key, item) {
   const candidates = [];
   if (archive?.registration_manifest) {
     try {
-      const mfAbs = path.resolve(paths.featureRoot, ...String(archive.registration_manifest).split('/'));
-      if (fs.existsSync(mfAbs)) {
-        const mf = readJsonStrict(mfAbs, archive.registration_manifest);
-        const refRel = mf?.sources_baseline?.file_refs?.[ITEMS[key]?.ref_key];
-        if (refRel) candidates.push(posix(String(refRel).replace(/\\/g, '/')));
+      const mfF = verifyLocalFile(paths.featureRoot, archive.registration_manifest);
+      if (mfF.bytes) {
+        const refRel = readJsonStrict(mfF.abs, archive.registration_manifest)?.sources_baseline?.file_refs?.[ITEMS[key]?.ref_key];
+        if (refRel) candidates.push(normRel(refRel));
       }
     } catch {}
   }
-  if (item?.local_path) candidates.push(posix(String(item.local_path).replace(/\\/g, '/')));
-  if (item?.published?.path) candidates.push(posix(String(item.published.path).replace(/\\/g, '/')));
-  if (archive?.id && ITEMS[key]?.legacy_ver_name) {
-    candidates.push(`.backups/versions/${archive.id}/${ITEMS[key].legacy_ver_name}`);
-  }
-  const seen = new Set();
-  for (const rel of candidates) {
-    if (!rel || seen.has(rel)) continue;
-    seen.add(rel);
-    const abs = path.resolve(paths.featureRoot, ...rel.split('/'));
-    if (!abs.startsWith(path.resolve(paths.featureRoot) + path.sep)) continue;
-    const buf = fileBytes(abs);
-    if (!buf) continue;
-    if (sha256Hex(buf) === wantSha) {
-      return { verified: true, source_path: rel, source_abs: abs, sha256: wantSha, missing_reason: null };
-    }
+  if (item?.local_path) candidates.push(normRel(item.local_path));
+  if (item?.published?.path) candidates.push(normRel(item.published.path));
+  if (archive?.id && ITEMS[key]?.legacy_ver_name) candidates.push(`.backups/versions/${archive.id}/${ITEMS[key].legacy_ver_name}`);
+  for (const rel of new Set(candidates.filter(Boolean))) {
+    const f = verifyLocalFile(paths.featureRoot, rel, wantSha);
+    if (f.ok) return { verified: true, source_path: rel, source_abs: f.abs, sha256: wantSha, missing_reason: null };
   }
   return { verified: false, source_path: candidates[0] ?? null, sha256: wantSha, missing_reason: '登记原件或历史版本文件缺失或字节与 readback 不符' };
 }
 
-/**
- * 统一逐件发布与恢复历史只读读取（G2）：
- * 每条归档/恢复操作按唯一身份（`archive.id` / `restore.id`）独立建档，历史文件只记录单一操作（不夹带另一支），
- * 按单调序号 `seq` 排序（兼容无 `seq` 历史记录时退回文件名与时间戳展示顺序；时间戳不再作为操作身份或合并键）。
- */
+/** 统一逐件发布与恢复历史只读读取（G2）：单操作建档、单调 seq 排序，不以时间戳作操作身份。 */
 export function readPublishHistory(paths) {
   const curPub = readPubStrict(paths);
-  if (curPub && curPub.feature && curPub.feature !== paths.feature) {
+  if (curPub?.feature && curPub.feature !== paths.feature) {
     throw new GateError(`${paths.featureRel}/AR/story-src/publish.json 单号不匹配（期望 ${paths.feature}，实际 ${curPub.feature}）`);
   }
   const rawRecords = [];
@@ -317,49 +319,27 @@ export function readPublishHistory(paths) {
     for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort()) {
       const rel = `${paths.featureRel}/AR/story-src/publish-history/${f}`;
       const h = readJsonStrict(path.join(histDir, f), rel);
-      if (!h || typeof h !== 'object' || Array.isArray(h) || h.schema !== 1) {
-        throw new GateError(`${rel} 须为 schema: 1 对象`);
-      }
-      if (h.feature && h.feature !== paths.feature) continue;
-      rawRecords.push({ source: 'history', file: rel, doc: h });
+      if (!h || typeof h !== 'object' || Array.isArray(h) || h.schema !== 1) throw new GateError(`${rel} 须为 schema: 1 对象`);
+      if (!h.feature || h.feature === paths.feature) rawRecords.push({ source: 'history', file: rel, doc: h });
     }
   }
-  if (curPub) {
-    rawRecords.push({ source: 'current', file: `${paths.featureRel}/AR/story-src/publish.json`, doc: curPub });
-  }
+  if (curPub) rawRecords.push({ source: 'current', file: `${paths.featureRel}/AR/story-src/publish.json`, doc: curPub });
 
-  let maxSeq = 0;
-  const noteSeq = v => { if (Number.isInteger(v) && v > maxSeq) maxSeq = v; };
-  const archiveById = new Map();
-  const restoreById = new Map();
-  let orderCounter = 0;
-
+  let maxSeq = 0, orderCounter = 0;
+  const archiveById = new Map(), restoreById = new Map();
+  const upsert = (map, id, op, docSeq, r) => {
+    const seq = Number.isInteger(op.seq) ? op.seq : (Number.isInteger(docSeq) ? docSeq : null);
+    if (seq !== null && seq > maxSeq) maxSeq = seq;
+    const prev = map.get(id), order = ++orderCounter;
+    if (!prev || r.source === 'current' || (seq !== null && (prev._seq === null || seq >= prev._seq))) map.set(id, { ...op, _seq: seq, _order: order });
+  };
   for (const r of rawRecords) {
-    noteSeq(r.doc.seq);
-    if (r.doc.archive?.id) {
-      const arch = r.doc.archive;
-      noteSeq(arch.seq);
-      const id = String(arch.id);
-      const prev = archiveById.get(id);
-      const seq = Number.isInteger(arch.seq) ? arch.seq : (Number.isInteger(r.doc.seq) ? r.doc.seq : null);
-      const order = ++orderCounter;
-      if (!prev || r.source === 'current' || (seq !== null && (prev._seq === null || seq >= prev._seq))) {
-        archiveById.set(id, { ...arch, _seq: seq, _order: order, _src: r });
-      }
-    }
+    if (Number.isInteger(r.doc.seq) && r.doc.seq > maxSeq) maxSeq = r.doc.seq;
+    if (r.doc.archive?.id) upsert(archiveById, String(r.doc.archive.id), r.doc.archive, r.doc.seq, r);
     if (r.doc.restore?.archive_id && r.doc.restore?.prepared_at) {
       const rst = r.doc.restore;
-      noteSeq(rst.seq);
-      // 唯一身份：优先用 restore.id；兼容老记录无 id 时带 source_archive_id + 文件路径，绝不合并同秒不同源的恢复
-      const rid = rst.id
-        ? String(rst.id)
-        : `legacy:${rst.archive_id}|${rst.source_archive_id ?? rst.archive_id}|${rst.prepared_at}|${r.file}`;
-      const prev = restoreById.get(rid);
-      const seq = Number.isInteger(rst.seq) ? rst.seq : (Number.isInteger(r.doc.seq) ? r.doc.seq : null);
-      const order = ++orderCounter;
-      if (!prev || r.source === 'current' || (seq !== null && (prev._seq === null || seq >= prev._seq))) {
-        restoreById.set(rid, { ...rst, _seq: seq, _order: order, _src: r });
-      }
+      const rid = rst.id ? String(rst.id) : `legacy:${rst.archive_id}|${rst.source_archive_id ?? rst.archive_id}|${rst.prepared_at}|${r.file}`;
+      upsert(restoreById, rid, rst, r.doc.seq, r);
     }
   }
 
@@ -368,289 +348,133 @@ export function readPublishHistory(paths) {
     if (aHas && bHas && a._seq !== b._seq) return a._seq - b._seq;
     if (aHas !== bHas) return aHas ? 1 : -1;
     const aMs = toMs(a.prepared_at), bMs = toMs(b.prepared_at);
-    if (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) return aMs - bMs;
-    return a._order - b._order;
+    return (!Number.isNaN(aMs) && !Number.isNaN(bMs) && aMs !== bMs) ? aMs - bMs : a._order - b._order;
   };
   const archives = [...archiveById.values()].sort(compareOp);
   const restores = [...restoreById.values()].sort(compareOp);
-
   const perItem = {};
-  for (const key of Object.keys(ITEMS)) {
-    const events = [];
-    const originals = [];
-    const restorableOverwrites = [];
-    const unconfirmedWrites = [];
 
+  for (const key of Object.keys(ITEMS)) {
+    const events = [], originals = [], restorableOverwrites = [], unconfirmedWrites = [];
     for (const arch of archives) {
       const it = arch.items?.[key];
       if (!it) continue;
-      const readbackSha = normSha64(it.readback?.sha256);
-      const localSha = normSha64(it.local_sha256);
-      const beforeSha = normSha64(it.before?.sha256);
+      const readbackSha = normSha64(it.readback?.sha256), localSha = normSha64(it.local_sha256), beforeSha = normSha64(it.before?.sha256);
       if (readbackSha) {
-        const orig = verifyOriginalForArchiveItem(paths, arch, key, it);
         const rec = {
-          kind: 'archive',
-          archive_id: arch.id,
-          registration_manifest: arch.registration_manifest ?? null,
-          registration_sha256: arch.registration_sha256 ?? null,
-          registered_story_sha256: arch.registered_story_sha256 ?? null,
-          sha256: readbackSha,
-          local_sha256: localSha,
-          written_at: it.written_at ?? null,
-          readback_at: it.readback?.at ?? null,
-          completed_at: arch.completed_at ?? null,
-          prepared_at: arch.prepared_at ?? null,
-          _seq: arch._seq,
-          _order: arch._order,
-          ...orig,
+          kind: 'archive', archive_id: arch.id, registration_manifest: arch.registration_manifest ?? null,
+          registration_sha256: arch.registration_sha256 ?? null, registered_story_sha256: arch.registered_story_sha256 ?? null,
+          sha256: readbackSha, local_sha256: localSha, written_at: it.written_at ?? null, readback_at: it.readback?.at ?? null,
+          completed_at: arch.completed_at ?? null, prepared_at: arch.prepared_at ?? null, _seq: arch._seq, _order: arch._order,
+          ...verifyOriginalForArchiveItem(paths, arch, key, it),
         };
         originals.push(rec);
         events.push({ type: 'readback', ...rec });
       } else if (it.written_at) {
-        events.push({
-          type: 'unverified_write',
-          kind: 'archive',
-          archive_id: arch.id,
-          post_sha256: localSha,
-          written_at: it.written_at,
-          prepared_at: arch.prepared_at ?? null,
-          error: it.error ?? null,
-          _seq: arch._seq,
-          _order: arch._order,
-        });
+        events.push({ type: 'unverified_write', kind: 'archive', archive_id: arch.id, post_sha256: localSha, written_at: it.written_at, prepared_at: arch.prepared_at ?? null, error: it.error ?? null, _seq: arch._seq, _order: arch._order });
       } else if (it.before?.path && beforeSha) {
-        unconfirmedWrites.push({
-          archive_id: arch.id,
-          prepared_at: arch.prepared_at ?? null,
-          before: it.before,
-          error: it.error ?? null,
-        });
+        unconfirmedWrites.push({ archive_id: arch.id, prepared_at: arch.prepared_at ?? null, before: it.before, error: it.error ?? null });
       }
       if (key === 'AR-design.md' && it.written_at && it.before?.path && beforeSha) {
-        const bRel = posix(String(it.before.path).replace(/\\/g, '/'));
-        const bAbs = path.resolve(paths.featureRoot, ...bRel.split('/'));
-        const bBuf = bAbs.startsWith(path.resolve(paths.featureRoot) + path.sep) ? fileBytes(bAbs) : null;
-        const bOk = Boolean(bBuf && sha256Hex(bBuf) === beforeSha);
+        const bf = verifyLocalFile(paths.featureRoot, it.before.path, beforeSha);
         restorableOverwrites.push({
-          archive_id: arch.id,
-          archive: arch,
-          written_at: it.written_at,
-          prepared_at: arch.prepared_at ?? null,
-          before: { path: bRel, sha256: beforeSha, verified: bOk, abs: bOk ? bAbs : null },
-          post_sha256: readbackSha ?? localSha,
-          _seq: arch._seq,
-          _order: arch._order,
+          archive_id: arch.id, archive: arch, written_at: it.written_at, prepared_at: arch.prepared_at ?? null,
+          before: { path: bf.rel, sha256: beforeSha, verified: bf.ok, abs: bf.ok ? bf.abs : null },
+          post_sha256: readbackSha ?? localSha, _seq: arch._seq, _order: arch._order,
         });
       }
     }
-
     if (key === 'AR-design.md') {
       for (const rst of restores) {
         const it = rst.items?.['AR-design.md'];
         if (!it) continue;
         const readbackSha = normSha64(it.readback?.sha256);
-        const backupSha = normSha64(it.backup?.sha256);
+        const rstMeta = { kind: 'restore', restore_id: rst.id ?? null, archive_id: rst.archive_id, source_archive_id: rst.source_archive_id ?? rst.archive_id, prepared_at: rst.prepared_at ?? null, _seq: rst._seq, _order: rst._order };
         if (readbackSha) {
-          const bRel = it.backup?.path ? posix(String(it.backup.path).replace(/\\/g, '/')) : null;
-          const bAbs = bRel ? path.resolve(paths.featureRoot, ...bRel.split('/')) : null;
-          const bBuf = bAbs && bAbs.startsWith(path.resolve(paths.featureRoot) + path.sep) ? fileBytes(bAbs) : null;
-          const verified = Boolean(bBuf && sha256Hex(bBuf) === readbackSha);
-          events.push({
-            type: 'readback',
-            kind: 'restore',
-            restore_id: rst.id ?? null,
-            archive_id: rst.archive_id,
-            source_archive_id: rst.source_archive_id ?? rst.archive_id,
-            sha256: readbackSha,
-            backup: it.backup,
-            source_path: verified ? bRel : null,
-            source_abs: verified ? bAbs : null,
-            verified,
-            written_at: it.written_at ?? null,
-            readback_at: it.readback?.at ?? null,
-            completed_at: rst.completed_at ?? null,
-            prepared_at: rst.prepared_at ?? null,
-            _seq: rst._seq,
-            _order: rst._order,
-          });
+          const bf = verifyLocalFile(paths.featureRoot, it.backup?.path, readbackSha);
+          events.push({ type: 'readback', ...rstMeta, sha256: readbackSha, backup: it.backup, source_path: bf.ok ? bf.rel : null, source_abs: bf.ok ? bf.abs : null, verified: bf.ok, written_at: it.written_at ?? null, readback_at: it.readback?.at ?? null, completed_at: rst.completed_at ?? null });
         } else if (it.written_at) {
-          events.push({
-            type: 'unverified_write',
-            kind: 'restore',
-            restore_id: rst.id ?? null,
-            archive_id: rst.archive_id,
-            source_archive_id: rst.source_archive_id ?? rst.archive_id,
-            post_sha256: backupSha,
-            written_at: it.written_at,
-            prepared_at: rst.prepared_at ?? null,
-            error: it.error ?? null,
-            _seq: rst._seq,
-            _order: rst._order,
-          });
+          events.push({ type: 'unverified_write', ...rstMeta, post_sha256: normSha64(it.backup?.sha256), written_at: it.written_at, error: it.error ?? null });
         }
       }
     }
-
     events.sort(compareOp);
     restorableOverwrites.sort(compareOp);
-    const readbacks = events.filter(e => e.type === 'readback');
-    const latestReadback = readbacks.at(-1) ?? null;
     const latestEvent = events.at(-1) ?? null;
-    const unverifiedWrite = latestEvent?.type === 'unverified_write' ? latestEvent : null;
-    const mutations = events.filter(e => Boolean(e.written_at));
-    const latestMutation = mutations.at(-1) ?? null;
-
     perItem[key] = {
-      originals,
-      events,
-      latest_readback: latestReadback,
-      unverified_write: unverifiedWrite,
-      latest_mutation: latestMutation,
+      originals, events,
+      latest_readback: events.filter(e => e.type === 'readback').at(-1) ?? null,
+      unverified_write: latestEvent?.type === 'unverified_write' ? latestEvent : null,
+      latest_mutation: events.filter(e => Boolean(e.written_at)).at(-1) ?? null,
       restorable_overwrites: restorableOverwrites,
       unconfirmed_writes: unconfirmedWrites,
     };
   }
-
   return { current: curPub, next_seq: maxSeq + 1, archives, restores, per_item: perItem };
 }
 
-/**
- * 只读推导当前发布状态（S06 §10.6）：
- * 不写 `state.json`，仅从 `publish.json`、`publish-history/`、当前登记与 `fetched.json` 推导。
- */
+/** 只读推导当前发布状态（S06 §10.6）：不写 `state.json`。 */
 export function derivePublishState(projectRootOrPaths, featureOrSt = null) {
-  const paths = typeof projectRootOrPaths === 'string'
-    ? resolveProjectPaths(projectRootOrPaths, featureOrSt)
-    : projectRootOrPaths;
+  const paths = typeof projectRootOrPaths === 'string' ? resolveProjectPaths(projectRootOrPaths, featureOrSt) : projectRootOrPaths;
   if (paths.source !== 'system') return null;
   let st = typeof projectRootOrPaths === 'string' ? null : featureOrSt;
-  if (!st) {
-    try { st = loadStateSafe(paths.root, paths.feature, paths.featureRoot); } catch { st = null; }
-  }
+  if (!st) try { st = loadStateSafe(paths.root, paths.feature, paths.featureRoot); } catch { st = null; }
   let hist;
   try { hist = readPublishHistory(paths); } catch { return null; }
   if (!hist.current && !hist.archives.length && !hist.restores.length) return null;
 
-  const fetched = readFetched(paths, { optional: true });
-  const needRef = Boolean(fetched?.delivery_requirements?.design_reference);
-  const regStorySha = st?.story?.story_sha256 ?? null;
-  const regProjSha = st?.story?.projection_sha256 ?? null;
-  const body = hist.per_item['AR-design.md'];
-  const ref = hist.per_item['design-review.md'];
-  const bodyLatest = body.latest_readback;
-  const refLatest = ref.latest_readback;
-  const bodyUnverified = body.unverified_write;
-  const refUnverified = ref.unverified_write;
-
-  // §10.6：当前资格只算一次，同一逐件判定同时产出 matches_current_registration、missing_items 与整组状态
-  // 缺登记原件（!rec.verified）或缺少预期投影摘要（!wantSha）均不得算 submitted
-  const itemsState = {};
-  const missingItems = [];
+  const needRef = Boolean(readFetched(paths, { optional: true })?.delivery_requirements?.design_reference);
+  const regStorySha = st?.story?.story_sha256 ?? null, regProjSha = st?.story?.projection_sha256 ?? null;
+  const body = hist.per_item['AR-design.md'], ref = hist.per_item['design-review.md'];
+  const itemsState = {}, missingItems = [];
   const evalItem = (k, rec, unv, wantSha, required) => {
-    const qualified = Boolean(
-      wantSha
-      && rec?.kind === 'archive'
-      && rec.sha256 === wantSha
-      && rec.verified === true
-      && !unv,
-    );
+    const qualified = Boolean(wantSha && rec?.kind === 'archive' && rec.sha256 === wantSha && rec.verified === true && !unv);
     if (rec || unv) {
       itemsState[k] = {
-        ...(rec ? {
-          last_verified_kind: rec.kind,
-          archive_id: rec.archive_id,
-          readback_sha256: rec.sha256,
-          readback_at: rec.readback_at,
-          source_path: rec.source_path ?? null,
-          original_verified: Boolean(rec.verified),
-          ...(rec.missing_reason ? { missing_reason: rec.missing_reason } : {}),
-          matches_current_registration: qualified,
-        } : {}),
+        ...(rec ? { last_verified_kind: rec.kind, archive_id: rec.archive_id, readback_sha256: rec.sha256, readback_at: rec.readback_at, source_path: rec.source_path ?? null, original_verified: Boolean(rec.verified), ...(rec.missing_reason ? { missing_reason: rec.missing_reason } : {}), matches_current_registration: qualified } : {}),
         ...(unv ? { unverified_write: { archive_id: unv.archive_id, written_at: unv.written_at, post_sha256: unv.post_sha256, error: unv.error ?? null } } : {}),
       };
     }
     if (required && !qualified) missingItems.push(k);
     return qualified;
   };
-  const bodySubmittedForCurrent = evalItem('AR-design.md', bodyLatest, bodyUnverified, regStorySha, true);
-  const refSubmittedForCurrent = evalItem('design-review.md', refLatest, refUnverified, regProjSha, needRef);
-
+  const bodyOk = evalItem('AR-design.md', body.latest_readback, body.unverified_write, regStorySha, true);
+  const refOk = evalItem('design-review.md', ref.latest_readback, ref.unverified_write, regProjSha, needRef);
   const curArch = hist.current?.archive ?? null;
-  const curArchCompletedForCurrent = Boolean(
-    curArch?.completed_at
-    && regStorySha
-    && curArch.registered_story_sha256 === regStorySha
-    && !(hist.current?.restore?.completed_at && hist.current.restore.archive_id === curArch.id),
-  );
-
-  let status = 'unsubmitted';
-  if (bodyLatest?.kind === 'restore' && !bodyUnverified) {
-    status = 'restored';
-  } else if (bodySubmittedForCurrent && (!needRef || refSubmittedForCurrent) && curArchCompletedForCurrent) {
-    status = 'submitted';
-  } else if (bodyLatest?.kind === 'archive' || refLatest?.kind === 'archive' || bodyUnverified || refUnverified) {
-    status = 'partial';
-  }
-
-  const latestAt = [bodyLatest?.readback_at, refLatest?.readback_at, curArch?.completed_at]
-    .filter(Boolean).sort().at(-1) ?? null;
+  const curArchDone = Boolean(curArch?.completed_at && regStorySha && curArch.registered_story_sha256 === regStorySha && !(hist.current?.restore?.completed_at && hist.current.restore.archive_id === curArch.id));
+  const bodyLatest = body.latest_readback, refLatest = ref.latest_readback;
+  const status = (bodyLatest?.kind === 'restore' && !body.unverified_write) ? 'restored'
+    : (bodyOk && (!needRef || refOk) && curArchDone) ? 'submitted'
+      : (bodyLatest?.kind === 'archive' || refLatest?.kind === 'archive' || body.unverified_write || ref.unverified_write) ? 'partial'
+        : 'unsubmitted';
 
   return {
-    status,
-    receipt: `${paths.featureRel}/AR/story-src/publish.json`,
+    status, receipt: `${paths.featureRel}/AR/story-src/publish.json`,
     archive_id: (status === 'restored' ? bodyLatest?.archive_id : curArch?.id) ?? bodyLatest?.archive_id ?? null,
-    ...(status === 'restored' ? {
-      restored_archive_id: bodyLatest?.archive_id ?? null,
-      source_archive_id: bodyLatest?.source_archive_id ?? bodyLatest?.archive_id ?? null,
-      restored_at: bodyLatest?.completed_at ?? bodyLatest?.readback_at ?? null,
-    } : {}),
+    ...(status === 'restored' ? { restored_archive_id: bodyLatest?.archive_id ?? null, source_archive_id: bodyLatest?.source_archive_id ?? bodyLatest?.archive_id ?? null, restored_at: bodyLatest?.completed_at ?? bodyLatest?.readback_at ?? null } : {}),
     ...(regStorySha ? { story_sha256: regStorySha, registered_story_sha256: regStorySha } : {}),
-    items: Object.keys(itemsState),
-    per_item: itemsState,
-    missing_items: missingItems,
+    items: Object.keys(itemsState), per_item: itemsState, missing_items: missingItems,
     ...(curArch?.completed_at && status === 'submitted' ? { completed_at: curArch.completed_at } : {}),
-    last_verified_at: latestAt,
+    last_verified_at: [bodyLatest?.readback_at, refLatest?.readback_at, curArch?.completed_at].filter(Boolean).sort().at(-1) ?? null,
     observation_basis: 'last_verified_local_receipt',
   };
 }
 
 function gateConflict(paths, st, questionId, conflicts, question, labels, flagKey, extraMeta = {}) {
-  const basisPayload = {
-    feature: paths.feature,
-    action: extraMeta.action ?? questionId,
+  const basis = sha256Hex(canonicalJson({
+    feature: paths.feature, action: extraMeta.action ?? questionId,
     ...(extraMeta.registration_sha256 ? { registration_sha256: extraMeta.registration_sha256 } : {}),
     ...(extraMeta.source_archive_id ? { source_archive_id: extraMeta.source_archive_id } : {}),
     ...(extraMeta.selected ? { selected: extraMeta.selected } : {}),
-    items: conflicts.map(c => ({
-      name: c.name,
-      expected_remote_sha256: c.E,
-      baseline_sha256: c.B ?? null,
-      prior_written_at: c.prior_written_at ?? null,
-      local_sha256: c.L,
-    })),
-  };
-  const basis = sha256Hex(canonicalJson(basisPayload));
-  // §10：仅认正式 decide 落入 state.answers 的有效人答
-  const okAns = Array.isArray(st.answers) && st.answers.some(a => a.id === questionId && a.basis === basis && a.choice === 'overwrite');
-  if (okAns) return null;
-  // 已有不同待答问题时先呈现原问题，不覆盖原 pending_question
+    items: conflicts.map(c => ({ name: c.name, expected_remote_sha256: c.E, baseline_sha256: c.B ?? null, prior_written_at: c.prior_written_at ?? null, local_sha256: c.L })),
+  }));
+  if (Array.isArray(st.answers) && st.answers.some(a => a.id === questionId && a.basis === basis && a.choice === 'overwrite')) return null;
   const existing = st.pending_question;
   if (existing && (existing.id !== questionId || existing.basis !== basis)) {
-    return {
-      ok: false,
-      conflict: true,
-      pending_other_question: true,
-      [flagKey]: false,
-      basis: existing.basis,
-      question: existing,
-      conflicts,
-      reason: `当前已有未答问题 ${existing.id}（stage=${existing.stage ?? '?'}），请先通过 story-cli decide 处置该问题，再重入本次动作`,
-    };
+    return { ok: false, conflict: true, pending_other_question: true, [flagKey]: false, basis: existing.basis, question: existing, conflicts, reason: `当前已有未答问题 ${existing.id}（stage=${existing.stage ?? '?'}），请先通过 story-cli decide 处置该问题，再重入本次动作` };
   }
   st.pending_question = {
-    id: questionId, stage: 'S5', basis, conflicts, question, recommended: 'abort', created_at: nowIso(),
-    ...extraMeta,
+    id: questionId, stage: 'S5', basis, conflicts, question, recommended: 'abort', created_at: nowIso(), ...extraMeta,
     options: [{ key: 'overwrite', label: labels[0] }, { key: 'abort', label: labels[1] }],
   };
   atomicWriteJson(paths.statePath, st);
@@ -666,150 +490,69 @@ export function prepareArchive(projectRoot, feature, { withDesignReference = fal
   let st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
   const fetched = readFetched(paths);
   const selected = ['AR-design.md', ...(fetched.delivery_requirements.design_reference || withDesignReference ? ['design-review.md'] : [])];
-
-  // 若选件含设计参考且当前投影相对旧登记已实变（例如纯工程等价复用），保旧登记并用当前投影签发新版登记
-  if (selected.includes('design-review.md') && fs.existsSync(paths.reviewProjectionPath)) {
-    const curProjSha = sha256Hex(fs.readFileSync(paths.reviewProjectionPath));
-    if (st.story?.projection_sha256 && curProjSha !== st.story.projection_sha256) {
-      registerStory(paths.root, paths.feature, { requireCurrentProjection: true });
-      st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-    }
+  if (selected.includes('design-review.md') && fs.existsSync(paths.reviewProjectionPath)
+    && st.story?.projection_sha256 && sha256Hex(fs.readFileSync(paths.reviewProjectionPath)) !== st.story.projection_sha256) {
+    registerStory(paths.root, paths.feature, { requireCurrentProjection: true });
+    st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
   }
 
-  // 直接从登记清单读正式正文与投影字节（不切换本地阅读态，保留 CRLF/BOM/SVG 视图）
   const reg = readRegistrationManifest(paths, st);
   const localMap = Object.fromEntries(selected.map(k => [k, { ...reg.resolveItem(k), meta: ITEMS[k] }]));
-
-  const hist = readPublishHistory(paths);
-  const existingPub = hist.current;
-  const prevArch = existingPub?.archive ?? null;
+  const remoteByKey = Object.fromEntries(selected.map(k => [k, readRemoteSha(paths, fetched, k)]));
+  const hist = readPublishHistory(paths), existingPub = hist.current, prevArch = existingPub?.archive ?? null;
   const prevKeys = prevArch?.items ? Object.keys(prevArch.items) : [];
-  const sameSelected = prevKeys.length === selected.length && selected.every(k => prevKeys.includes(k));
-  const sameRegistration = Boolean(
-    prevArch
-    && !prevArch.completed_at
-    && prevArch.registered_story_sha256 === reg.story_sha256
+  const sameReg = Boolean(
+    prevArch && !prevArch.completed_at && prevArch.registered_story_sha256 === reg.story_sha256
     && (!prevArch.registration_manifest || prevArch.registration_manifest === reg.manifest_in_feature)
-    && sameSelected
-    && selected.every(k => prevArch.items[k]?.local_sha256 === localMap[k].local_sha256),
+    && prevKeys.length === selected.length && selected.every(k => prevArch.items[k]?.local_sha256 === localMap[k].local_sha256),
   );
-  // 若已有恢复落在该归档上，或某已写件需重新 PUT（E 已异于其 local_sha256 且该件已有 written_at），必须归档旧记录并新发 ID
   const hasRestoreOnPrev = Boolean(prevArch && hist.restores.some(r => r.archive_id === prevArch.id && (r.completed_at || r.items?.['AR-design.md']?.written_at)));
-  const remoteItems = Array.isArray(fetched.items) ? fetched.items : [];
-  const remoteByKey = {};
-  for (const k of selected) {
-    const f = remoteItems.find(x => x?.name === k);
-    if (!f || f.status === 'failed') throw new GateError(`${paths.fetchedRel} 中 ${k} 的远端现状不可用（status=${f?.status ?? 'missing'}）`);
-    const E = f.status === 'absent' ? null : normSha64(f.sha256);
-    if (f.status !== 'absent' && !E) throw new GateError(`${paths.fetchedRel} 中 ${k} 缺少 64 位 sha256`);
-    remoteByKey[k] = E;
-  }
-  // §10.4：只要任一选件需重新 PUT（E !== L）且此前已确认写入（written_at），即使 E 回到 before 也先归档旧记录并新发 ID
-  const needsNewWriteAfterWritten = sameRegistration && selected.some(k => {
-    const p = prevArch.items[k];
-    const E = remoteByKey[k];
-    return Boolean(p?.written_at && E !== localMap[k].local_sha256);
-  });
-  const resuming = Boolean(sameRegistration && !hasRestoreOnPrev && !needsNewWriteAfterWritten);
+  const resuming = Boolean(sameReg && !hasRestoreOnPrev && !selected.some(k => prevArch.items[k]?.written_at && remoteByKey[k] !== localMap[k].local_sha256));
 
   const conflicts = [], planned = {};
   for (const k of selected) {
-    const { local_path, local_sha256: L, meta } = localMap[k];
-    const E = remoteByKey[k];
-    const prev = resuming ? prevArch.items[k] : null;
-    const itemHist = hist.per_item[k];
-    const B = itemHist.latest_readback?.sha256 ?? null;
-    const unvPost = itemHist.unverified_write?.post_sha256 ?? null;
-
+    const { local_path, local_sha256: L, meta } = localMap[k], E = remoteByKey[k];
+    const prev = resuming ? prevArch.items[k] : null, itemHist = hist.per_item[k];
+    const B = itemHist.latest_readback?.sha256 ?? null, unvPost = itemHist.unverified_write?.post_sha256 ?? null;
     if (E === L) {
-      // E==L：零写读回；仅当同一未完成归档确已写过（written_at）时才保留原 before 与 written_at，绝不补写 written_at
-      planned[k] = {
-        local_path, local_sha256: L, remote_path: meta.remote_path, expected_remote_sha256: E, mode: 'verify_readback',
-        ...(prev?.written_at && prev?.before ? { before: prev.before } : {}),
-        ...(prev?.written_at ? { written_at: prev.written_at } : {}),
-      };
+      planned[k] = { local_path, local_sha256: L, remote_path: meta.remote_path, expected_remote_sha256: E, mode: 'verify_readback', ...(prev?.written_at && prev?.before ? { before: prev.before } : {}), ...(prev?.written_at ? { written_at: prev.written_at } : {}) };
       continue;
     }
-
-    // G1：区分「真正首次空白」与「远端已有存在证据但此刻 GET 返回 absent（外部删除）」
     const priorRemoteSha = unvPost ?? B ?? normSha64(itemHist.unconfirmed_writes.at(-1)?.before?.sha256) ?? normSha64(prev?.before?.sha256) ?? null;
-    const hasPriorRemoteExistence = Boolean(
-      priorRemoteSha
-      || itemHist.latest_mutation
-      || itemHist.events.length
-      || (k === 'AR-design.md' && hasSystemArMaterial(paths)),
-    );
-    const matchesKnownRemote = unvPost ? (E === unvPost) : (E === null ? !hasPriorRemoteExistence : E === B);
-    if (!matchesKnownRemote) {
-      conflicts.push({
-        name: k,
-        E,
-        B: priorRemoteSha,
-        L,
-        prior_written_at: itemHist.latest_mutation?.written_at ?? null,
-        ...(E === null ? { external_deletion: true } : {}),
-      });
+    const hasPriorRemote = Boolean(priorRemoteSha || itemHist.latest_mutation || itemHist.events.length || (k === 'AR-design.md' && hasSystemArMaterial(paths)));
+    const matchesKnown = unvPost ? (E === unvPost) : (E === null ? !hasPriorRemote : E === B);
+    if (!matchesKnown) {
+      conflicts.push({ name: k, E, B: priorRemoteSha, L, prior_written_at: itemHist.latest_mutation?.written_at ?? null, ...(E === null ? { external_deletion: true } : {}) });
     }
-    const keepBefore = Boolean(prev?.before?.sha256 && normSha64(prev.before.sha256) === E);
-    planned[k] = {
-      local_path, local_sha256: L, remote_path: meta.remote_path, expected_remote_sha256: E, mode: 'write',
-      ...(keepBefore ? { before: prev.before } : {}),
-    };
+    planned[k] = { local_path, local_sha256: L, remote_path: meta.remote_path, expected_remote_sha256: E, mode: 'write', ...(prev?.before?.sha256 && normSha64(prev.before.sha256) === E ? { before: prev.before } : {}) };
   }
 
   if (conflicts.length) {
-    const hasDeletion = conflicts.some(c => c.external_deletion);
+    const hasDel = conflicts.some(c => c.external_deletion);
     const blocked = gateConflict(
       paths, st, 'archive-overwrite', conflicts,
-      hasDeletion
-        ? `需求系统远端 ${conflicts.map(c => c.name).join('、')} 先前存在但当前已被外部删除或与基线不同（E!=B 且 E!=L），是否按本次摘要确认重建/覆盖？`
+      hasDel ? `需求系统远端 ${conflicts.map(c => c.name).join('、')} 先前存在但当前已被外部删除或与基线不同（E!=B 且 E!=L），是否按本次摘要确认重建/覆盖？`
         : `需求系统远端 ${conflicts.map(c => c.name).join('、')} 与基线不同（E!=B 且 E!=L），是否按本次摘要确认覆盖？`,
-      [hasDeletion ? '确认重建/覆盖远端当前状态（绑定本次 E/L 摘要）' : '确认覆盖远端当前差异（绑定本次 E/L 摘要）', '暂不覆盖，保留远端现状'],
-      'publishable',
-      {
-        action: 'archive',
-        registration_sha256: reg.registration_sha256,
-        registration_manifest: reg.manifest_in_feature,
-        selected,
-        with_design_reference: Boolean(withDesignReference),
-      },
+      [hasDel ? '确认重建/覆盖远端当前状态（绑定本次 E/L 摘要）' : '确认覆盖远端当前差异（绑定本次 E/L 摘要）', '暂不覆盖，保留远端现状'],
+      'publishable', { action: 'archive', registration_sha256: reg.registration_sha256, registration_manifest: reg.manifest_in_feature, selected, with_design_reference: Boolean(withDesignReference) },
     );
     if (blocked) return blocked;
   }
 
-  if (!resuming && existingPub?.archive) {
-    writeHistoryRecord(paths, 'archive', existingPub.archive);
-  }
+  if (!resuming && existingPub?.archive) writeHistoryRecord(paths, 'archive', existingPub.archive);
   const stamp = nowIso().replace(/[-:TZ]/g, '').slice(0, 14);
-  let archiveId = resuming ? prevArch.id : `pub-${stamp}-${reg.story_sha256.slice(0, 8)}`;
-  if (!resuming && hist.archives.some(a => a.id === archiveId)) {
-    let idx = 2;
-    while (hist.archives.some(a => a.id === `${archiveId}-${idx}`)) idx += 1;
-    archiveId = `${archiveId}-${idx}`;
-  }
+  const archiveId = resuming ? prevArch.id : uniqueOpId(`pub-${stamp}-${reg.story_sha256.slice(0, 8)}`, hist.archives);
   const preparedAt = resuming ? prevArch.prepared_at : nowIso();
-  const archiveSeq = resuming && Number.isInteger(prevArch.seq) ? prevArch.seq : hist.next_seq;
   const nextArchive = {
-    id: archiveId,
-    seq: archiveSeq,
-    registration_sha256: reg.registration_sha256,
-    registration_manifest: reg.manifest_in_feature,
-    registered_story_sha256: reg.story_sha256,
-    prepared_at: preparedAt,
-    items: planned,
+    id: archiveId, seq: resuming && Number.isInteger(prevArch.seq) ? prevArch.seq : hist.next_seq,
+    registration_sha256: reg.registration_sha256, registration_manifest: reg.manifest_in_feature, registered_story_sha256: reg.story_sha256,
+    prepared_at: preparedAt, items: planned,
   };
-  atomicWriteJson(paths.publishPath, {
-    schema: 1, feature: paths.feature, archive: nextArchive,
-    ...(resuming && existingPub?.restore ? { restore: existingPub.restore } : {}),
-  });
-  if (st.pending_question?.id === 'archive-overwrite') {
-    delete st.pending_question;
-    atomicWriteJson(paths.statePath, st);
-  }
+  atomicWriteJson(paths.publishPath, { schema: 1, feature: paths.feature, archive: nextArchive, ...(resuming && existingPub?.restore ? { restore: existingPub.restore } : {}) });
+  if (st.pending_question?.id === 'archive-overwrite') { delete st.pending_question; atomicWriteJson(paths.statePath, st); }
   return {
     ok: true, publishable: true, resumed: resuming, archive_id: archiveId, prepared_at: preparedAt,
-    registration_sha256: reg.registration_sha256, registration_manifest: reg.manifest_in_feature,
-    selected,
+    registration_sha256: reg.registration_sha256, registration_manifest: reg.manifest_in_feature, selected,
     items: Object.fromEntries(selected.map(k => [k, { local_path: planned[k].local_path, local_sha256: planned[k].local_sha256, expected_remote_sha256: planned[k].expected_remote_sha256, mode: planned[k].mode }])),
     publish_path: `${paths.featureRel}/AR/story-src/publish.json`,
   };
@@ -820,191 +563,84 @@ export function finalizeArchive(projectRoot, feature, { prepared = null } = {}) 
   if (!pub?.archive?.items) throw new GateError(`找不到 ${paths.featureRel}/AR/story-src/publish.json 的 archive 记录`);
   const arch = pub.archive;
   if (prepared) {
-    if (prepared.archive_id && arch.id !== prepared.archive_id) {
-      throw new GateError(`收尾拒签：publish.json archive.id（${arch.id}）与本次准备（${prepared.archive_id}）不一致`);
-    }
-    if (prepared.registration_manifest && arch.registration_manifest !== prepared.registration_manifest) {
-      throw new GateError(`收尾拒签：publish.json registration_manifest 已变动`);
-    }
+    if (prepared.archive_id && arch.id !== prepared.archive_id) throw new GateError(`收尾拒签：publish.json archive.id（${arch.id}）与本次准备（${prepared.archive_id}）不一致`);
+    if (prepared.registration_manifest && arch.registration_manifest !== prepared.registration_manifest) throw new GateError('收尾拒签：publish.json registration_manifest 已变动');
     const wantKeys = Object.keys(prepared.items ?? {});
-    const gotKeys = Object.keys(arch.items ?? {});
-    if (wantKeys.length && (wantKeys.length !== gotKeys.length || wantKeys.some(k => !arch.items[k]))) {
-      throw new GateError(`收尾拒签：publish.json 选件集合与本次准备不一致`);
-    }
+    if (wantKeys.length && (wantKeys.length !== Object.keys(arch.items).length || wantKeys.some(k => !arch.items[k]))) throw new GateError('收尾拒签：publish.json 选件集合与本次准备不一致');
     for (const [k, exp] of Object.entries(prepared.items ?? {})) {
       const got = arch.items[k];
-      if (!got || got.local_path !== exp.local_path || got.local_sha256 !== exp.local_sha256) {
-        throw new GateError(`收尾拒签：交付项 ${k} 的路径或摘要与本次准备不一致`);
-      }
+      if (!got || got.local_path !== exp.local_path || got.local_sha256 !== exp.local_sha256) throw new GateError(`收尾拒签：交付项 ${k} 的路径或摘要与本次准备不一致`);
     }
   }
-
   const verifiedItems = {}, missingItems = [], itemErrors = {};
   for (const [k, item] of Object.entries(arch.items)) {
-    const srcAbs = path.resolve(paths.featureRoot, ...String(item.local_path ?? '').split('/'));
-    const curBuf = srcAbs.startsWith(path.resolve(paths.featureRoot) + path.sep) ? fileBytes(srcAbs) : null;
-    if (!curBuf || sha256Hex(curBuf) !== item.local_sha256) {
-      itemErrors[k] = `登记原件 ${item.local_path} 缺失或已于归档准备后被改动`;
-      missingItems.push(k);
-      continue;
-    }
-    if (item.error) {
-      itemErrors[k] = item.error;
-      missingItems.push(k);
-      continue;
-    }
-    if (normSha64(item.readback?.sha256) !== item.local_sha256) {
-      itemErrors[k] = '未通过同件读回校验（readback 缺失或摘要不符）';
-      missingItems.push(k);
-      continue;
-    }
-    verifiedItems[k] = {
-      local_path: item.local_path,
-      local_sha256: item.local_sha256,
-      readback_sha256: normSha64(item.readback.sha256),
-      readback_at: item.readback.at ?? null,
-      written_at: item.written_at ?? null,
-    };
+    const f = verifyLocalFile(paths.featureRoot, item.local_path, item.local_sha256);
+    if (!f.ok) { itemErrors[k] = `登记原件 ${item.local_path} 缺失或已于归档准备后被改动`; missingItems.push(k); continue; }
+    if (item.error) { itemErrors[k] = item.error; missingItems.push(k); continue; }
+    if (normSha64(item.readback?.sha256) !== item.local_sha256) { itemErrors[k] = '未通过同件读回校验（readback 缺失或摘要不符）'; missingItems.push(k); continue; }
+    verifiedItems[k] = { local_path: item.local_path, local_sha256: item.local_sha256, readback_sha256: normSha64(item.readback.sha256), readback_at: item.readback.at ?? null, written_at: item.written_at ?? null };
   }
-
   const allVerified = missingItems.length === 0 && Object.keys(verifiedItems).length > 0;
   if (allVerified) {
-    const bodyItem = arch.items['AR-design.md'];
-    if (bodyItem?.local_path) {
-      const bodySrcAbs = path.resolve(paths.featureRoot, ...String(bodyItem.local_path).split('/'));
-      copyAtomic(bodySrcAbs, path.join(paths.featureRoot, '.backups', 'published', 'story.md'));
-    }
+    const bodyPath = arch.items['AR-design.md']?.local_path;
+    if (bodyPath) copyAtomic(path.resolve(paths.featureRoot, ...String(bodyPath).split('/')), path.join(paths.featureRoot, '.backups', 'published', 'story.md'));
     arch.completed_at = nowIso();
     atomicWriteJson(paths.publishPath, pub);
   }
-  const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-  const pubState = derivePublishState(paths, st);
+  const pubState = derivePublishState(paths, loadStateSafe(paths.root, paths.feature, paths.featureRoot));
   return {
-    ok: allVerified,
-    feature: paths.feature,
-    archive_id: arch.id,
-    registration_manifest: arch.registration_manifest ?? null,
-    ...(allVerified ? { completed_at: arch.completed_at } : {}),
-    items: arch.items,
-    verified_items: verifiedItems,
-    missing_items: missingItems,
-    ...(Object.keys(itemErrors).length ? { errors: itemErrors } : {}),
-    publish_state: pubState,
+    ok: allVerified, feature: paths.feature, archive_id: arch.id, registration_manifest: arch.registration_manifest ?? null,
+    ...(allVerified ? { completed_at: arch.completed_at } : {}), items: arch.items, verified_items: verifiedItems,
+    missing_items: missingItems, ...(Object.keys(itemErrors).length ? { errors: itemErrors } : {}), publish_state: pubState,
   };
 }
 
 export function prepareRestore(projectRoot, feature, { archiveId = null } = {}) {
   const paths = resolveProjectPaths(projectRoot, feature);
   if (paths.source !== 'system') throw new GateError(`${paths.feature} 是本地需求：无需求系统远端，不适用恢复`);
-  const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-  const fetched = readFetched(paths);
-  const hist = readPublishHistory(paths);
-  const bodyHist = hist.per_item['AR-design.md'];
-
-  // 1) 目标 before：显式 archiveId 或最近一次已确认实际覆盖（必须有 written_at 与可核 64 位 SHA 备份）
-  let targetEntry = null;
-  if (archiveId) {
-    targetEntry = bodyHist.restorable_overwrites.find(r => r.archive_id === archiveId) ?? null;
-    if (!targetEntry) {
-      const unconf = bodyHist.unconfirmed_writes.find(u => u.archive_id === archiveId);
-      if (unconf) {
-        throw new GateError(`归档 ${archiveId} 仅留有覆盖前备份 ${unconf.before.path} 但无 written_at（写入未确认），不作默认最近覆盖；请先核实远端现状`);
-      }
-      const rawArch = hist.archives.find(a => a.id === archiveId);
-      if (!rawArch) throw new GateError(`找不到归档记录 ${archiveId}，无法定位恢复前像`);
-      throw new GateError(`归档 ${archiveId} 未实际覆盖远端 AR-design.md 或无覆盖前备份（不制造空备份）`);
-    }
-  } else {
-    targetEntry = bodyHist.restorable_overwrites.at(-1) ?? null;
-    if (!targetEntry) {
-      const unconf = bodyHist.unconfirmed_writes.at(-1);
-      if (unconf) {
-        throw new GateError(`最近记录（${unconf.archive_id}）仅留有前像 ${unconf.before.path} 而无 written_at（写入未确认），请先人工核对远端与该前像`);
-      }
-      throw new GateError('本次归档前需求系统上尚无 AR-design.md 原稿或无已确认的覆盖写入，无备份可供还原（不制造空备份）');
-    }
+  const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot), fetched = readFetched(paths);
+  const hist = readPublishHistory(paths), bodyHist = hist.per_item['AR-design.md'];
+  const targetEntry = archiveId ? (bodyHist.restorable_overwrites.find(r => r.archive_id === archiveId) ?? null) : (bodyHist.restorable_overwrites.at(-1) ?? null);
+  if (!targetEntry) {
+    const unconf = archiveId ? bodyHist.unconfirmed_writes.find(u => u.archive_id === archiveId) : bodyHist.unconfirmed_writes.at(-1);
+    if (unconf) throw new GateError(`归档 ${unconf.archive_id} 仅留有覆盖前备份 ${unconf.before.path} 但无 written_at（写入未确认），请先核实远端现状`);
+    if (archiveId && !hist.archives.some(a => a.id === archiveId)) throw new GateError(`找不到归档记录 ${archiveId}，无法定位恢复前像`);
+    throw new GateError(archiveId ? `归档 ${archiveId} 未实际覆盖远端 AR-design.md 或无覆盖前备份（不制造空备份）` : '本次归档前需求系统上尚无 AR-design.md 原稿或无已确认的覆盖写入，无备份可供还原（不制造空备份）');
   }
-  if (!targetEntry.before.verified) {
-    throw new GateError(`恢复备份 ${targetEntry.before.path} 缺失或与记录 SHA（${targetEntry.before.sha256}）不符`);
-  }
+  if (!targetEntry.before.verified) throw new GateError(`恢复备份 ${targetEntry.before.path} 缺失或与记录 SHA（${targetEntry.before.sha256}）不符`);
 
-  // 2) 最近一次真实改变正文的操作后像（归档 PUT 或恢复 PUT；纯 GET 无写入归属）
-  const recentMutationSha = bodyHist.latest_mutation?.post_sha256 ?? bodyHist.latest_mutation?.sha256 ?? targetEntry.post_sha256;
-
-  // 3) 刚 fetch 的当前远端 E
-  const f = (Array.isArray(fetched.items) ? fetched.items : []).find(x => x?.name === 'AR-design.md');
-  if (!f || f.status === 'failed') throw new GateError(`${paths.fetchedRel} 缺少 AR-design.md 远端现状`);
-  const E = f.status === 'absent' ? null : normSha64(f.sha256);
-  if (f.status !== 'absent' && !E) throw new GateError(`${paths.fetchedRel} 中 AR-design.md 缺少 64 位 sha256`);
-
-  const L = targetEntry.before.sha256;
-  const B = recentMutationSha;
+  const E = readRemoteSha(paths, fetched, 'AR-design.md'), L = targetEntry.before.sha256;
+  const B = bodyHist.latest_mutation?.post_sha256 ?? bodyHist.latest_mutation?.sha256 ?? targetEntry.post_sha256;
   if (E !== L && E !== B) {
     const blocked = gateConflict(
       paths, st, 'restore-overwrite', [{ name: 'AR-design.md', E, B, L, prior_written_at: bodyHist.latest_mutation?.written_at ?? null }],
       '远端 AR-design.md 在最近已知写入后已被外部改写（E!=B 且 E!=L），是否仍用所选覆盖前备份覆盖？',
       ['确认用覆盖前备份还原远端（绑定本次目标与 E/L 摘要）', '取消还原，保护远端他人修改'],
-      'restorable',
-      { action: 'restore', source_archive_id: targetEntry.archive_id, explicit_archive_id: archiveId || null },
+      'restorable', { action: 'restore', source_archive_id: targetEntry.archive_id, explicit_archive_id: archiveId || null },
     );
     if (blocked) return blocked;
   }
 
-  const existingPub = hist.current;
-  const curArchive = existingPub?.archive ?? targetEntry.archive;
-  const prevRestore = existingPub?.restore ?? null;
-  const prevItem = prevRestore?.items?.['AR-design.md'] ?? null;
-
-  // 写后断联补读回：同源同备份已 PUT 尚未完成且此刻 E==L，保留原 prepared_at 与 written_at
-  const resumingReadback = Boolean(
-    prevRestore
-    && !prevRestore.completed_at
-    && (prevRestore.source_archive_id ?? prevRestore.archive_id) === targetEntry.archive_id
-    && normSha64(prevItem?.backup?.sha256) === L
-    && prevItem?.written_at
-    && E === L,
+  const existingPub = hist.current, curArchive = existingPub?.archive ?? targetEntry.archive;
+  const prevRestore = existingPub?.restore ?? null, prevItem = prevRestore?.items?.['AR-design.md'] ?? null;
+  const resuming = Boolean(
+    prevRestore && !prevRestore.completed_at && (prevRestore.source_archive_id ?? prevRestore.archive_id) === targetEntry.archive_id
+    && normSha64(prevItem?.backup?.sha256) === L && prevItem?.written_at && E === L,
   );
+  if (prevRestore && !resuming) writeHistoryRecord(paths, 'restore', prevRestore);
 
-  // 换目标或前次 restore 已完成/不同时，仅归档被替换的那一条 restore 记录到 publish-history/（不夹带 archive 支）
-  if (prevRestore && !resumingReadback) {
-    writeHistoryRecord(paths, 'restore', prevRestore);
-  }
-
-  const preparedAt = resumingReadback ? prevRestore.prepared_at : nowIso();
-  const restoreSeq = resumingReadback && Number.isInteger(prevRestore.seq) ? prevRestore.seq : hist.next_seq;
-  const rStamp = preparedAt.replace(/[-:TZ]/g, '').slice(0, 14);
-  let restoreId = resumingReadback && prevRestore.id ? prevRestore.id : `rst-${rStamp}-${String(restoreSeq).padStart(4, '0')}`;
-  if (!resumingReadback && hist.restores.some(r => r.id === restoreId)) {
-    let idx = 2;
-    while (hist.restores.some(r => r.id === `${restoreId}-${idx}`)) idx += 1;
-    restoreId = `${restoreId}-${idx}`;
-  }
+  const preparedAt = resuming ? prevRestore.prepared_at : nowIso();
+  const restoreSeq = resuming && Number.isInteger(prevRestore.seq) ? prevRestore.seq : hist.next_seq;
+  const restoreId = resuming && prevRestore.id ? prevRestore.id : uniqueOpId(`rst-${preparedAt.replace(/[-:TZ]/g, '').slice(0, 14)}-${String(restoreSeq).padStart(4, '0')}`, hist.restores);
   const nextRestore = {
-    id: restoreId,
-    seq: restoreSeq,
-    archive_id: curArchive.id,
-    source_archive_id: targetEntry.archive_id,
-    prepared_at: preparedAt,
-    items: {
-      'AR-design.md': {
-        backup: { path: targetEntry.before.path, sha256: L },
-        expected_remote_sha256: B,
-        observed_remote_sha256: E,
-        ...(resumingReadback ? { written_at: prevItem.written_at } : {}),
-      },
-    },
+    id: restoreId, seq: restoreSeq, archive_id: curArchive.id, source_archive_id: targetEntry.archive_id, prepared_at: preparedAt,
+    items: { 'AR-design.md': { backup: { path: targetEntry.before.path, sha256: L }, expected_remote_sha256: B, observed_remote_sha256: E, ...(resuming ? { written_at: prevItem.written_at } : {}) } },
   };
-  const nextPub = { schema: 1, feature: paths.feature, archive: curArchive, restore: nextRestore };
-  atomicWriteJson(paths.publishPath, nextPub);
-  if (st.pending_question?.id === 'restore-overwrite') {
-    delete st.pending_question;
-    atomicWriteJson(paths.statePath, st);
-  }
+  atomicWriteJson(paths.publishPath, { schema: 1, feature: paths.feature, archive: curArchive, restore: nextRestore });
+  if (st.pending_question?.id === 'restore-overwrite') { delete st.pending_question; atomicWriteJson(paths.statePath, st); }
   return {
-    ok: true, restorable: true, resumed: resumingReadback,
-    restore_id: restoreId, archive_id: curArchive.id, source_archive_id: targetEntry.archive_id, prepared_at: preparedAt,
-    backup: nextRestore.items['AR-design.md'].backup,
-    observed_remote_sha256: E, expected_remote_sha256: B,
+    ok: true, restorable: true, resumed: resuming, restore_id: restoreId, archive_id: curArchive.id, source_archive_id: targetEntry.archive_id,
+    prepared_at: preparedAt, backup: nextRestore.items['AR-design.md'].backup, observed_remote_sha256: E, expected_remote_sha256: B,
     publish_path: `${paths.featureRel}/AR/story-src/publish.json`,
   };
 }
@@ -1014,58 +650,33 @@ export function finalizeRestore(projectRoot, feature, { prepared = null } = {}) 
   const rst = pub?.restore, item = rst?.items?.['AR-design.md'];
   if (!rst || !item) throw new GateError(`找不到 ${paths.featureRel}/AR/story-src/publish.json 的 restore 记录`);
   if (prepared) {
-    if (prepared.restore_id && rst.id && rst.id !== prepared.restore_id) {
-      throw new GateError(`恢复收尾拒签：restore_id（${rst.id}）与本次准备（${prepared.restore_id}）不一致`);
-    }
-    if (prepared.archive_id && rst.archive_id !== prepared.archive_id) {
-      throw new GateError(`恢复收尾拒签：archive_id（${rst.archive_id}）与本次准备（${prepared.archive_id}）不一致`);
-    }
-    if (prepared.source_archive_id && (rst.source_archive_id ?? rst.archive_id) !== prepared.source_archive_id) {
-      throw new GateError(`恢复收尾拒签：source_archive_id 与本次准备不一致`);
-    }
-    if (prepared.prepared_at && rst.prepared_at !== prepared.prepared_at) {
-      throw new GateError(`恢复收尾拒签：prepared_at 与本次准备不一致`);
-    }
-    if (prepared.backup?.path && posix(String(item.backup?.path ?? '').replace(/\\/g, '/')) !== posix(String(prepared.backup.path).replace(/\\/g, '/'))) {
-      throw new GateError(`恢复收尾拒签：备份路径（${item.backup?.path ?? '缺失'}）与本次准备（${prepared.backup.path}）不一致`);
-    }
-    if (prepared.backup?.sha256 && normSha64(item.backup?.sha256) !== normSha64(prepared.backup.sha256)) {
-      throw new GateError(`恢复收尾拒签：备份摘要与本次准备不一致`);
-    }
-    if ('observed_remote_sha256' in prepared) {
-      const expObs = prepared.observed_remote_sha256 === null ? null : normSha64(prepared.observed_remote_sha256);
-      const gotObs = item.observed_remote_sha256 === null ? null : normSha64(item.observed_remote_sha256);
-      if (gotObs !== expObs) {
-        throw new GateError(`恢复收尾拒签：观测远端摘要 observed_remote_sha256（${gotObs ?? 'null'}）与本次准备（${expObs ?? 'null'}）不一致`);
-      }
-    }
+    const checks = [
+      [prepared.restore_id && rst.id && rst.id !== prepared.restore_id, `restore_id（${rst.id}）与本次准备（${prepared.restore_id}）不一致`],
+      [prepared.archive_id && rst.archive_id !== prepared.archive_id, `archive_id（${rst.archive_id}）与本次准备（${prepared.archive_id}）不一致`],
+      [prepared.source_archive_id && (rst.source_archive_id ?? rst.archive_id) !== prepared.source_archive_id, 'source_archive_id 与本次准备不一致'],
+      [prepared.prepared_at && rst.prepared_at !== prepared.prepared_at, 'prepared_at 与本次准备不一致'],
+      [prepared.backup?.path && normRel(item.backup?.path) !== normRel(prepared.backup.path), `备份路径（${item.backup?.path ?? '缺失'}）与本次准备（${prepared.backup?.path}）不一致`],
+      [prepared.backup?.sha256 && normSha64(item.backup?.sha256) !== normSha64(prepared.backup.sha256), '备份摘要与本次准备不一致'],
+      ['observed_remote_sha256' in prepared && (item.observed_remote_sha256 === null ? null : normSha64(item.observed_remote_sha256)) !== (prepared.observed_remote_sha256 === null ? null : normSha64(prepared.observed_remote_sha256)), '观测远端摘要 observed_remote_sha256 与本次准备不一致'],
+    ];
+    const bad = checks.find(([cond]) => cond);
+    if (bad) throw new GateError(`恢复收尾拒签：${bad[1]}`);
   }
   const want = normSha64(item.backup?.sha256), got = normSha64(item.readback?.sha256);
-  const bAbs = item.backup?.path ? path.resolve(paths.featureRoot, ...String(item.backup.path).split('/')) : null;
-  const bBuf = bAbs && bAbs.startsWith(path.resolve(paths.featureRoot) + path.sep) ? fileBytes(bAbs) : null;
-  const bValid = Boolean(bBuf && want && sha256Hex(bBuf) === want);
-
-  let error = null;
-  if (item.error) error = `远端恢复未完成：${item.error}`;
-  else if (!bValid) error = `恢复备份 ${item.backup?.path ?? '缺失'} 缺失或摘要与记录不符`;
-  else if (!got || got !== want) error = `远端恢复读回不一致（readback=${got ?? '缺失'}，期望备份 ${want}）`;
-
+  const bf = verifyLocalFile(paths.featureRoot, item.backup?.path, want);
+  const error = item.error ? `远端恢复未完成：${item.error}`
+    : !want || !bf.ok ? `恢复备份 ${item.backup?.path ?? '缺失'} 缺失或摘要与记录不符`
+      : (!got || got !== want) ? `远端恢复读回不一致（readback=${got ?? '缺失'}，期望备份 ${want}）` : null;
   if (!error) {
     rst.completed_at = nowIso();
     atomicWriteJson(paths.publishPath, pub);
     const storyPub = path.join(paths.featureRoot, '.backups', 'published', 'story.md');
     try { if (fs.existsSync(storyPub)) fs.unlinkSync(storyPub); } catch {}
   }
-  const st = loadStateSafe(paths.root, paths.feature, paths.featureRoot);
-  const pubState = derivePublishState(paths, st);
   return {
-    ok: !error,
-    feature: paths.feature,
-    ...(rst.id ? { restore_id: rst.id } : {}),
-    archive_id: rst.archive_id,
-    source_archive_id: rst.source_archive_id ?? rst.archive_id,
-    ...(error ? { error } : { completed_at: rst.completed_at }),
-    backup: item.backup,
-    publish_state: pubState,
+    ok: !error, feature: paths.feature, ...(rst.id ? { restore_id: rst.id } : {}),
+    archive_id: rst.archive_id, source_archive_id: rst.source_archive_id ?? rst.archive_id,
+    ...(error ? { error } : { completed_at: rst.completed_at }), backup: item.backup,
+    publish_state: derivePublishState(paths, loadStateSafe(paths.root, paths.feature, paths.featureRoot)),
   };
 }

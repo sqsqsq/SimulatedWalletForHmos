@@ -4,9 +4,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  atomicWriteJson, canonicalJson, CommandFailure, createContext, driveNext, failResult,
-  inspectCuDeliveryTarget, LAUNCH_PIN_FLAGS, loadStateForFeature, readStatus, readText,
-  resolveProjectPaths, sha256Hex,
+  canonicalJson, CommandFailure, createContext, driveNext, failResult, inspectCuDeliveryTarget,
+  LAUNCH_PIN_FLAGS, loadStateForFeature, readStatus, readText, resolveProjectPaths,
+  S6_DECIDE_GUIDANCE, S6_ROUTING_SENTENCE, sha256Hex,
 } from './next-driver.mjs';
 import {
   applyMeetingCorrections, designSource, importSources, MaterialError,
@@ -537,15 +537,22 @@ async function main() {
     }
     if (cmd === 'dispatch') {
       const explicitPhase = values.get('--phase') || null, prepareOnly = flags.has('--prepare-only');
-      const native = loadNative(projectRoot);
-      const { classifyFeatureId } = native.module('scripts/utils/feature-identity.js');
-      const featKind = classifyFeatureId(feature);
+      const emitCu = (extra, code = 0) => {
+        emit({ ok: code === 0, feature, kind: 'cu', prepared: false, prepare_only: prepareOnly, routing: S6_ROUTING_SENTENCE, ...extra }, jsonMode);
+        return code;
+      };
+      const entryArgv = (subArgs) => {
+        const argv = ['npx', 'ts-node', '--transpile-only', '--project', 'framework/harness/tsconfig.json', 'framework/harness/scripts/goal-mode-entry.ts', '--project-root', '.', ...subArgs];
+        const cmdStr = argv.map((tok, idx) => (idx < 6 || tok.startsWith('--') || /^[A-Za-z0-9_.,-]+$/.test(tok) ? tok : quoteToken(tok))).join(' ');
+        return { next_public_argv: argv, next_public_command: cmdStr };
+      };
+      const featKind = loadNative(projectRoot).module('scripts/utils/feature-identity.js').classifyFeatureId(feature);
       if (featKind?.kind !== 'cu') {
         emit({
           ok: true, feature, phase: explicitPhase || null, kind: featKind?.kind ?? 'feature',
           scope: null, scope_owner: null, prepared: false, route: 'plain_feature',
           cu_requirement: null, files: [], partCount: 0,
-          next_public_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --feature ${feature} --prepare-scope`,
+          next_public_command: entryArgv(['--feature', feature, '--prepare-scope']).next_public_command,
           note: '普通非 CU Feature 不经 CU 制备或预填阶段，直接沿原生入口与当前请求继续',
         }, jsonMode);
         return 0;
@@ -557,26 +564,20 @@ async function main() {
         emit(failResult(feature, 'requirement_input_conflict', '--requirement-file 与 --requirement 互斥，不能同时传入', '保留其中一种需求来源后重跑 dispatch'), true);
         return 1;
       }
-      const inferStoryFromReqFile = (reqRel) => {
-        if (!reqRel) return null;
-        const abs = path.isAbsolute(reqRel) ? reqRel : path.resolve(projectRoot, reqRel);
+      const reqFileStoryFeature = (() => {
+        if (!reqFileArg) return null;
+        const abs = path.isAbsolute(reqFileArg) ? reqFileArg : path.resolve(projectRoot, reqFileArg);
         if (path.basename(abs) !== 'story.md' || path.basename(path.dirname(abs)) !== 'AR') return null;
-        const featRoot = path.dirname(path.dirname(abs));
-        const featsBase = path.resolve(projectRoot, 'doc', 'features');
-        const relFeat = path.relative(featsBase, featRoot).replace(/\\/g, '/');
+        const relFeat = path.relative(path.resolve(projectRoot, 'doc', 'features'), path.dirname(path.dirname(abs))).replace(/\\/g, '/');
         return relFeat && !relFeat.startsWith('..') && !path.isAbsolute(relFeat) ? relFeat : null;
-      };
-      const reqFileStoryFeature = inferStoryFromReqFile(reqFileArg);
+      })();
       const mustVerifyStoryFeature = explicitStoryFeature || reqFileStoryFeature;
       const storyFeatureArg = mustVerifyStoryFeature || (!reqFileArg && !reqTextArg ? (featKind?.blueprintId || null) : null);
       if (mustVerifyStoryFeature) {
-        const parentPaths = resolveProjectPaths(projectRoot, mustVerifyStoryFeature);
-        const parentLoaded = loadStateForFeature(parentPaths);
+        const parentLoaded = loadStateForFeature(resolveProjectPaths(projectRoot, mustVerifyStoryFeature));
         if (!parentLoaded.ok || !parentLoaded.exists || !parentLoaded.state?.story?.registered_at) {
-          const reason = !parentLoaded.ok
-            ? (parentLoaded.error?.observed || `父 Story ${mustVerifyStoryFeature} 状态不可读`)
-            : !parentLoaded.exists
-              ? `未找到父 Story 状态 ${mustVerifyStoryFeature}/AR/story-src/state.json`
+          const reason = !parentLoaded.ok ? (parentLoaded.error?.observed || `父 Story ${mustVerifyStoryFeature} 状态不可读`)
+            : !parentLoaded.exists ? `未找到父 Story 状态 ${mustVerifyStoryFeature}/AR/story-src/state.json`
               : `父 Story ${mustVerifyStoryFeature} 尚未完成正式登记`;
           emit(failResult(feature, 'story_not_registered', reason, `先在 ${mustVerifyStoryFeature} 完成成文审查与 publish --register 后再 dispatch`), true);
           return 1;
@@ -588,240 +589,133 @@ async function main() {
         }
       }
 
-      const reqPhasesArg = values.get('--requested-phases')
-        ? values.get('--requested-phases').split(',').map(s => s.trim()).filter(Boolean)
-        : null;
-      const reqResList = (multiValues.get('--requested-results') ?? []).map(s => String(s)).filter(s => s.length > 0);
+      const reqPhasesArg = values.get('--requested-phases') ? values.get('--requested-phases').split(',').map(s => s.trim()).filter(Boolean) : null;
+      const reqResList = (multiValues.get('--requested-results') ?? []).map(String).filter(Boolean);
       const impactChange = values.get('--impact-behavior-change') ?? null;
       const impactReason = values.get('--impact-reason') ?? null;
-      const impactBasisList = (multiValues.get('--impact-basis') ?? []).map(s => String(s)).filter(s => s.length > 0);
+      const impactBasisList = (multiValues.get('--impact-basis') ?? []).map(String).filter(Boolean);
       const hasAnyImpact = Boolean(impactChange !== null || impactReason !== null || impactBasisList.length > 0);
-      if (hasAnyImpact) {
-        if (!['true', 'false'].includes(String(impactChange)) || !String(impactReason ?? '').trim() || !impactBasisList.length) {
-          emit(failResult(feature, 'impact_args_incomplete', '--impact-behavior-change (true|false)、--impact-reason 与至少一个 --impact-basis 必须齐备或全省', '补齐三项影响判断参数或全部省略后重跑 dispatch'), true);
-          return 1;
-        }
+      if (hasAnyImpact && (!['true', 'false'].includes(String(impactChange)) || !String(impactReason ?? '').trim() || !impactBasisList.length)) {
+        emit(failResult(feature, 'impact_args_incomplete', '--impact-behavior-change (true|false)、--impact-reason 与至少一个 --impact-basis 必须齐备或全省', '补齐三项影响判断参数或全部省略后重跑 dispatch'), true);
+        return 1;
       }
 
       const explicitCompTarget = values.get('--completion-target') || null;
-      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
-      const uxListArg = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined;
+      const uxListArg = values.has('--ux') ? values.get('--ux').split(',').map(s => s.trim()).filter(Boolean) : undefined;
       const parentId = storyFeatureArg || featKind.blueprintId;
-      const routingSentence = '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。';
-      const decisionGuidance = '先从本单目的和验收确定这次实际工作与应交结果。点名的稿件逐件传入，用户可见影响按真实依据提交。已有运行先续原任务。';
-
-      // Check parent run, CU readiness, ownership, and candidate BEFORE any disk write (including explicit --ux)!
-      const candidateCheck = {
-        ...(reqFileArg ? { expectedRequirementPath: reqFileArg } : {}),
-        ...(reqTextArg ? { requirement: reqTextArg } : {}),
-        ...(uxListArg?.length ? { uxPaths: uxListArg } : {}),
-        ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
-        ...(reqResList.length ? { expectedResults: reqResList } : {}),
-        ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
-        ...(hasAnyImpact ? { impactBehaviorChange: String(impactChange) === 'true', impactBasis: impactBasisList } : {}),
-      };
       const target = inspectCuDeliveryTarget(projectRoot, parentId, feature, {
-        explicitPhase,
-        candidateCheck,
+        explicitPhase, noCache: true,
         ...(reqFileArg ? { requirementFile: reqFileArg } : {}),
         ...(reqTextArg ? { requirement: reqTextArg } : {}),
-        noCache: true,
+        candidateCheck: {
+          ...(reqFileArg ? { expectedRequirementPath: reqFileArg } : {}),
+          ...(reqTextArg ? { requirement: reqTextArg } : {}),
+          ...(uxListArg?.length ? { uxPaths: uxListArg } : {}),
+          ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
+          ...(reqResList.length ? { expectedResults: reqResList } : {}),
+          ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
+          ...(hasAnyImpact ? { impactBehaviorChange: String(impactChange) === 'true', impactBasis: impactBasisList } : {}),
+        },
       });
 
       if (target.parent_run_active) {
         const isMismatch = Boolean(target.requirement_mismatch);
-        emit({
-          ok: !isMismatch && Boolean(target.next_public_command),
-          ...(isMismatch ? { blocked: true, owner: 'initial_design_run', requirement_mismatch: true, mismatch_reasons: target.mismatch_reasons ?? [], missing: [target.reason] } : {}),
-          feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
+        const ok = !isMismatch && Boolean(target.next_public_command);
+        return emitCu({
           scope: 'frozen', scope_owner: 'initial_design_run', run_id: target.run_id,
           parent_run: { feature: target.parent_run.feature, run_id: target.parent_run.run_id, adapter: target.parent_run.adapter },
-          routing: routingSentence,
-          next_public_command: isMismatch ? null : target.next_public_command,
-          status_command: target.status_command,
-          reason: target.reason,
-        }, jsonMode);
-        return (!isMismatch && target.next_public_command) ? 0 : 1;
-      }
-
-      if (!target.ok || !target.entry || target.entry.state === 'blocked') {
-        const missing = [target.entry?.reason || target.reason || '当前 CU 受阻，无法进入施工'];
-        emit({
-          ok: false, feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
-          blocked: true, owner: target.entry?.owner || target.owner || 'design',
-          ...(target.entry?.explicit_change_mismatch ? { explicit_change_mismatch: true, mismatch_reasons: target.entry.mismatch_reasons } : {}),
-          ...(target.entry?.owner_request_unverifiable ? { owner_request_unverifiable: true } : {}),
-          ...(target.entry?.status_command ? { status_command: target.entry.status_command } : {}),
-          ...(target.entry?.navigation_command ? { navigation_command: target.entry.navigation_command } : {}),
-          ...(target.entry?.openable_artifacts?.length ? { openable_artifacts: target.entry.openable_artifacts } : {}),
-          ...(target.entry?.deficits?.length ? { deficits: target.entry.deficits } : {}),
-          ...(target.entry?.phase_closures ? { phase_closures: target.entry.phase_closures } : {}),
-          ...(target.entry?.pending_receipt_projections?.length ? { pending_receipt_projections: target.entry.pending_receipt_projections } : {}),
-          missing, routing: routingSentence, next_public_command: null,
-        }, jsonMode);
-        return 1;
+          next_public_command: isMismatch ? null : target.next_public_command, status_command: target.status_command, reason: target.reason,
+          ...(isMismatch ? { blocked: true, owner: 'initial_design_run', requirement_mismatch: true, mismatch_reasons: target.mismatch_reasons ?? [], missing: [target.reason] } : {}),
+        }, ok ? 0 : 1);
       }
 
       const entry = target.entry;
-      const adoptParent = mustVerifyStoryFeature || parentId || null;
-      const runUnifiedUxCheck = (reqFileForCheck, reqTextForCheck) => verifyDispatchUxAndImages(projectRoot, feature, {
-        requirementFile: reqFileForCheck || null,
-        requirement: reqFileForCheck ? null : (reqTextForCheck || null),
-        uxPaths: uxListArg,
-        parentFeature: adoptParent,
+      const sharedEntryFields = (e) => ({
+        ...(e?.status_command ? { status_command: e.status_command } : {}),
+        ...(e?.navigation_command ? { navigation_command: e.navigation_command } : {}),
+        ...(e?.openable_artifacts?.length ? { openable_artifacts: e.openable_artifacts } : {}),
+        ...(e?.verified_artifacts ? { verified_artifacts: e.verified_artifacts } : {}),
+        ...(e?.deficits?.length ? { deficits: e.deficits } : {}),
+        ...(e?.phase_closures ? { phase_closures: e.phase_closures } : {}),
+        ...(e?.pending_receipt_projections?.length ? { pending_receipt_projections: e.pending_receipt_projections } : {}),
       });
+      if (!target.ok || !entry || entry.state === 'blocked') {
+        return emitCu({
+          blocked: true, owner: entry?.owner || target.owner || 'design', ...sharedEntryFields(entry),
+          ...(entry?.explicit_change_mismatch ? { explicit_change_mismatch: true, mismatch_reasons: entry.mismatch_reasons } : {}),
+          ...(entry?.owner_request_unverifiable ? { owner_request_unverifiable: true } : {}),
+          missing: [entry?.reason || target.reason || '当前 CU 受阻，无法进入施工'], next_public_command: null,
+        }, 1);
+      }
 
-      // A1：仅在即将重新装配附件（prepare-run / freeze-scope）时核对附件与旁图；
-      // 已有持有者（satisfied / goal-mode-entry --next / harness-runner）原样重传已由 compareOwnerRequest 核清绑定，不再因参数出现重扫旁图
-      const existingReqFileForCheck = reqFileArg || entry.candidate?.requirement_path || entry.resolved?.requirement_path || null;
-      const isReassemblingAttachments = entry.next === 'prepare-run' || entry.next === 'freeze-scope';
-      const hasExplicitInputOverride = uxListArg !== undefined || Boolean(reqFileArg) || Boolean(reqTextArg);
-      const needsPreReuseUxCheck = isReassemblingAttachments && (hasExplicitInputOverride || Boolean(existingReqFileForCheck));
-      if (needsPreReuseUxCheck) {
-        const preUx = runUnifiedUxCheck(existingReqFileForCheck, reqTextArg);
+      const runUnifiedUxCheck = (reqFileForCheck, reqTextForCheck) => verifyDispatchUxAndImages(projectRoot, feature, {
+        requirementFile: reqFileForCheck || null, requirement: reqFileForCheck ? null : (reqTextForCheck || null),
+        uxPaths: uxListArg, parentFeature: mustVerifyStoryFeature || parentId || null,
+      });
+      const existingReqFile = reqFileArg || entry.candidate?.requirement_path || entry.resolved?.requirement_path || null;
+      if ((entry.next === 'prepare-run' || entry.next === 'freeze-scope') && (uxListArg !== undefined || reqFileArg || reqTextArg || existingReqFile)) {
+        const preUx = runUnifiedUxCheck(existingReqFile, reqTextArg);
         if (!preUx.ok) {
-          emit({
-            ok: false, feature, phase: entry.phase || explicitPhase || null, kind: 'cu',
-            prepared: false, prepare_only: prepareOnly, blocked: true,
-            ux_gaps: preUx.gaps,
-            missing: preUx.gaps.map(g => g.reason),
-            routing: routingSentence,
-            next_public_command: null,
-          }, jsonMode);
-          return 1;
+          return emitCu({ phase: entry.phase || explicitPhase || null, blocked: true, ux_gaps: preUx.gaps, missing: preUx.gaps.map(g => g.reason), next_public_command: null }, 1);
         }
       }
-      // 1) Already satisfied -> zero writes
+
       if (entry.state === 'satisfied') {
-        emit({
-          ok: true, feature, phase: entry.phase || explicitPhase || null, kind: 'cu',
-          scope: entry.resolved?.scope ?? 'frozen', scope_owner: entry.scope_owner ?? entry.resolved?.scope_owner ?? null,
-          run_id: entry.run_id ?? entry.resolved?.run_id ?? null,
-          prepared: false, prepare_only: prepareOnly, already_satisfied: true,
-          routing: routingSentence,
-          ...(entry.openable_artifacts ? { openable_artifacts: entry.openable_artifacts } : {}),
-          ...(entry.verified_artifacts ? { verified_artifacts: entry.verified_artifacts } : {}),
-          ...(entry.phase_closures ? { phase_closures: entry.phase_closures } : {}),
-          ...(entry.pending_receipt_projections?.length ? { pending_receipt_projections: entry.pending_receipt_projections } : {}),
-          ...(entry.reused ? { reused_scope: entry.reused } : {}),
-          next_public_command: null,
-        }, jsonMode);
-        return 0;
+        return emitCu({
+          phase: entry.phase || explicitPhase || null, scope: entry.resolved?.scope ?? 'frozen',
+          scope_owner: entry.scope_owner ?? entry.resolved?.scope_owner ?? null, run_id: entry.run_id ?? entry.resolved?.run_id ?? null,
+          already_satisfied: true, ...sharedEntryFields(entry), ...(entry.reused ? { reused_scope: entry.reused } : {}), next_public_command: null,
+        });
       }
-
-      // 2) Already frozen or active run -> DO NOT rewrite bound cu-requirement.md; return exact continuation command
       if (entry.next === 'goal-mode-entry --next' || entry.next === 'harness-runner') {
-        const phase = entry.phase || explicitPhase || 'plan';
-        const boundReqPath = entry.resolved?.requirement_path ?? null;
-        emit({
-          ok: true, feature, phase, kind: 'cu',
-          scope: entry.resolved?.scope ?? 'frozen',
-          scope_owner: entry.scope_owner ?? entry.resolved?.scope_owner ?? null,
-          run_id: entry.run_id ?? entry.resolved?.run_id ?? null,
-          prepared: false, reused_binding: true, prepare_only: prepareOnly, already_satisfied: false,
-          routing: routingSentence,
-          requirement_path: boundReqPath,
-          next_public_command: entry.next_public_command,
-          ...(entry.status_command ? { status_command: entry.status_command } : {}),
-          ...(entry.openable_artifacts?.length ? { openable_artifacts: entry.openable_artifacts } : {}),
-          ...(entry.deficits?.length ? { deficits: entry.deficits } : {}),
-          ...(entry.phase_closures ? { phase_closures: entry.phase_closures } : {}),
-          ...(entry.pending_receipt_projections?.length ? { pending_receipt_projections: entry.pending_receipt_projections } : {}),
-          ...(entry.reason ? { reason: entry.reason } : {}),
-        }, jsonMode);
-        return 0;
+        return emitCu({
+          phase: entry.phase || explicitPhase || 'plan', scope: entry.resolved?.scope ?? 'frozen',
+          scope_owner: entry.scope_owner ?? entry.resolved?.scope_owner ?? null, run_id: entry.run_id ?? entry.resolved?.run_id ?? null,
+          reused_binding: true, already_satisfied: false, requirement_path: entry.resolved?.requirement_path ?? null,
+          next_public_command: entry.next_public_command, ...sharedEntryFields(entry), ...(entry.reason ? { reason: entry.reason } : {}),
+        });
       }
-
-      // 3) Matching candidate already exists (not frozen yet) -> DO NOT rewrite bound cu-requirement.md!
       if (entry.next === 'prepare-run' || entry.next === 'freeze-scope') {
         const cand = entry.candidate;
         const boundReqPath = cand?.requirement_path || reqFileArg || null;
+        const candMeta = { scope: 'not_frozen', run_id: null, reused_binding: true, already_satisfied: false, requirement_path: boundReqPath, candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results } };
         if (entry.next === 'freeze-scope') {
-          emit({
-            ok: true, feature, phase: entry.phase || explicitPhase || null, kind: 'cu',
-            scope: 'not_frozen', scope_owner: 'feature', run_id: null,
-            prepared: false, reused_binding: true, prepare_only: prepareOnly, already_satisfied: false,
-            routing: routingSentence,
-            requirement_path: boundReqPath,
-            candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results },
-            next_public_command: entry.next_public_command,
-            reason: entry.reason,
-          }, jsonMode);
-          return 0;
+          return emitCu({ phase: entry.phase || explicitPhase || null, scope_owner: 'feature', ...candMeta, next_public_command: entry.next_public_command, reason: entry.reason });
         }
-        // Full development candidate ready -> build `--prepare-run --run-mode attended` with real --adapter & forwarded launch-pin flags (NEVER `<adapter>`)
         const adapterArg = String(values.get('--adapter') ?? '').trim();
         if (!adapterArg) {
-          emit({
-            ok: true, feature, phase: entry.phase || null, kind: 'cu',
-            scope: 'not_frozen', scope_owner: null, run_id: null,
-            prepared: false, reused_binding: true, prepare_only: prepareOnly, already_satisfied: false,
-            needs_launch_adapter: true,
-            routing: routingSentence,
-            requirement_path: boundReqPath,
-            candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results },
-            next_public_command: null,
+          return emitCu({
+            phase: entry.phase || null, scope_owner: null, ...candMeta, needs_launch_adapter: true, next_public_command: null,
             reason: '候选作用域已就绪：请由当前前台显式传入 --adapter <当前adapter> 及适用的原生启动来源参数（如 --frontend-request-file/... 或 --adapter-model/...）获取 --prepare-run 命令',
-          }, jsonMode);
-          return 0;
+          });
         }
         if (!boundReqPath && !reqTextArg) {
           emit(failResult(feature, 'inline_requirement_needed', '该候选作用域绑定为内联需求（无 requirement_path），生成 --prepare-run 命令须显式补传与候选一致的 --requirement "<原文>"', '补传原 --requirement "<原文>" 后重跑 dispatch'), true);
           return 1;
         }
-        const pinArgv = [];
-        for (const flag of LAUNCH_PIN_FLAGS) {
+        const pinArgv = LAUNCH_PIN_FLAGS.flatMap(flag => {
           const val = values.get(flag);
-          if (val !== undefined && String(val).trim() !== '') pinArgv.push(flag, String(val));
-        }
-        const runArgv = [
-          'npx', 'ts-node', '--transpile-only', '--project', 'framework/harness/tsconfig.json',
-          'framework/harness/scripts/goal-mode-entry.ts',
-          '--project-root', '.',
-          '--prepare-run', '--run-mode', 'attended',
-          '--feature', feature,
-          '--adapter', adapterArg,
-          ...pinArgv,
-          ...(boundReqPath ? ['--requirement-file', boundReqPath] : ['--requirement', reqTextArg]),
-        ];
-        const nextPublicCmd = runArgv.map((tok, idx) => (idx < 6 || tok.startsWith('--') ? tok : quoteToken(tok))).join(' ');
-        emit({
-          ok: true, feature, phase: entry.phase || null, kind: 'cu',
-          scope: 'not_frozen', scope_owner: null, run_id: null,
-          prepared: false, reused_binding: true, prepare_only: prepareOnly, already_satisfied: false,
-          routing: routingSentence,
-          requirement_path: boundReqPath,
-          candidate: { completion_target: cand.completion_target, phase_chain: cand.phase_chain, requested_results: cand.requested_results },
-          next_public_argv: runArgv,
-          next_public_command: nextPublicCmd,
-        }, jsonMode);
-        return 0;
+          return val !== undefined && String(val).trim() !== '' ? [flag, String(val)] : [];
+        });
+        return emitCu({
+          phase: entry.phase || null, scope_owner: null, ...candMeta,
+          ...entryArgv(['--prepare-run', '--run-mode', 'attended', '--feature', feature, '--adapter', adapterArg, ...pinArgv, ...(boundReqPath ? ['--requirement-file', boundReqPath] : ['--requirement', reqTextArg])]),
+        });
       }
 
-      // 4) True first preparation (ready CU with NO candidate yet) -> require explicit requested_phases & requested_results BEFORE writing anything!
       if (!reqPhasesArg?.length || !reqResList.length) {
-        emit({
-          ok: false, feature, kind: 'cu', prepared: false, prepare_only: prepareOnly,
-          needs_decision: true,
-          unit_brief: entry.unit_brief ?? null,
-          guidance: decisionGuidance,
-          routing: routingSentence,
+        return emitCu({
+          needs_decision: true, unit_brief: entry.unit_brief ?? null, guidance: S6_DECIDE_GUIDANCE, next_public_command: null,
           missing: [
             ...(!reqPhasesArg?.length ? ['缺少 --requested-phases（须由主会话按实际工作明确给出，不默认填充六阶段）'] : []),
             ...(!reqResList.length ? ['缺少 --requested-results（须由主会话逐项明确给出，不用阶段名代结果）'] : []),
           ],
-          next_public_command: null,
-        }, jsonMode);
-        return 1;
+        }, 1);
       }
 
-      const compTarget = explicitCompTarget || 'feature';
       const phase = explicitPhase || reqPhasesArg[0];
-      let cuReq = null;
-      let reqBasisFile = null;
-      let uxGaps = [];
+      let cuReq = null, reqBasisFile = null, uxGaps = [];
       if (reqFileArg) {
-        // Explicit requirement file provided -> unified adoption + native image discovery verification
         const absReq = path.isAbsolute(reqFileArg) ? reqFileArg : path.resolve(projectRoot, reqFileArg);
         if (!fs.existsSync(absReq)) {
           emit(failResult(feature, 'requirement_file_missing', `指定的需求原件不存在：${reqFileArg}`, '传入真实存在的 --requirement-file'), true);
@@ -837,60 +731,25 @@ async function main() {
         cuReq = { ok: uxChk.ok, feature, path: null, ux_images: uxChk.ux_expected, ux_discovered_images: uxChk.discovered, ux_gaps: uxGaps, inline_requirement: true };
       } else {
         cuReq = prepareCuRequirement(projectRoot, feature, {
-          phase,
-          uxPaths: uxListArg,
-          adapter: values.get('--adapter'),
-          fidelity: values.get('--fidelity'),
-          storyFeature: explicitStoryFeature,
-          preserveExisting: flags.has('--preserve-existing'),
+          phase, uxPaths: uxListArg, adapter: values.get('--adapter'), fidelity: values.get('--fidelity'),
+          storyFeature: explicitStoryFeature, preserveExisting: flags.has('--preserve-existing'),
         });
         reqBasisFile = cuReq.path;
         uxGaps = cuReq.ux_gaps ?? [];
       }
-
       if (uxGaps.length) {
-        emit({
-          ok: false, feature, phase, kind: 'cu', prepared: Boolean(cuReq?.path && !reqFileArg),
-          prepare_only: prepareOnly, blocked: true,
-          ux_gaps: uxGaps,
-          missing: uxGaps.map(g => g.reason),
-          cu_requirement: cuReq,
-          routing: routingSentence,
-          next_public_command: null,
-        }, jsonMode);
-        return 1;
+        return emitCu({ phase, prepared: Boolean(cuReq?.path && !reqFileArg), blocked: true, ux_gaps: uxGaps, missing: uxGaps.map(g => g.reason), cu_requirement: cuReq, next_public_command: null }, 1);
       }
-
-      const prepArgv = [
-        'npx', 'ts-node', '--transpile-only', '--project', 'framework/harness/tsconfig.json',
-        'framework/harness/scripts/goal-mode-entry.ts',
-        '--project-root', '.',
-        '--prepare-scope',
-        '--feature', feature,
-        '--completion-target', compTarget,
-        '--requested-phases', reqPhasesArg.join(','),
-        ...reqResList.flatMap(r => ['--requested-results', r]),
-        ...(hasAnyImpact ? [
-          '--impact-behavior-change', String(impactChange),
-          '--impact-reason', String(impactReason),
-          ...impactBasisList.flatMap(b => ['--impact-basis', b]),
-        ] : []),
-        ...(reqBasisFile ? ['--requirement-file', reqBasisFile] : ['--requirement', reqTextArg]),
-      ];
-      const nextPublicCmd = prepArgv.map((tok, idx) => (idx < 6 || tok.startsWith('--') || tok === reqPhasesArg.join(',') ? tok : quoteToken(tok))).join(' ');
-
-      emit({
-        ok: true, feature, phase, kind: 'cu',
-        scope: 'not_frozen', scope_owner: null, run_id: null,
-        prepared: true, prepare_only: prepareOnly, already_satisfied: false,
-        routing: routingSentence,
-        cu_requirement: cuReq,
-        next_public_argv: prepArgv,
-        next_public_command: nextPublicCmd,
-      }, jsonMode);
-      return 0;
+      return emitCu({
+        phase, scope: 'not_frozen', scope_owner: null, run_id: null, prepared: true, already_satisfied: false, cu_requirement: cuReq,
+        ...entryArgv([
+          '--prepare-scope', '--feature', feature, '--completion-target', explicitCompTarget || 'feature',
+          '--requested-phases', reqPhasesArg.join(','), ...reqResList.flatMap(r => ['--requested-results', r]),
+          ...(hasAnyImpact ? ['--impact-behavior-change', String(impactChange), '--impact-reason', String(impactReason), ...impactBasisList.flatMap(b => ['--impact-basis', b])] : []),
+          ...(reqBasisFile ? ['--requirement-file', reqBasisFile] : ['--requirement', reqTextArg]),
+        ]),
+      });
     }
-    void atomicWriteJson;
     emit(failResult('story-cli', 'command_not_wired_yet', `${cmd} 需传入对应子动作参数`, `运行 story-cli ${cmd} --help`), true);
     return 1;
   } catch (err) {

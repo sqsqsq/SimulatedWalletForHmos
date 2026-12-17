@@ -427,79 +427,39 @@ function snapshotComparisonBases(paths, st, entries, beforeDir) {
   for (const e of entries) {
     const item = String(e.system_item ?? '');
     if (!((item in PUBLISHED_LOCAL && ['fetched', 'same'].includes(e.status) && e.sha256) || e.base_sha256 || e.base_path)) continue;
-    const res = resolveBaseFile(paths, st, item, {
-      wantSha: e.base_sha256, wantPath: e.base_path, srcNote: e.base_source,
-      incomingPath: e.path, incomingSha: e.sha256,
-    });
-    const hit = res.resolved;
-    const rel = materializeResolvedBase(beforeDir, item, e.path, hit);
+    const res = resolveBaseFile(paths, st, item, { wantSha: e.base_sha256, wantPath: e.base_path, srcNote: e.base_source, incomingPath: e.path, incomingSha: e.sha256 });
+    const hit = res.resolved, unchanged = !hit && res.sameAsPublished;
     const pubCands = res.candidates.map(({ ref, path: p, sha256, label, kind }) => ({ ref, path: p, sha256, label, kind }));
-    const unchanged = !hit && res.sameAsPublished;
     out.push({
-      input_path: e.path ?? null,
-      system_item: e.system_item ?? null,
-      batch: e.batch ?? null,
-      incoming_sha256: e.sha256 ?? null,
-      base_path: rel,
-      base_sha256: hit ? hit[1] : null,
-      ...(hit?.[3] ? { candidate_ref: hit[3] } : {}),
-      status: hit ? 'resolved' : unchanged ? 'unchanged' : 'unresolved',
+      input_path: e.path ?? null, system_item: e.system_item ?? null, batch: e.batch ?? null, incoming_sha256: e.sha256 ?? null,
+      base_path: materializeResolvedBase(beforeDir, item, e.path, hit), base_sha256: hit ? hit[1] : null,
+      ...(hit?.[3] ? { candidate_ref: hit[3] } : {}), status: hit ? 'resolved' : unchanged ? 'unchanged' : 'unresolved',
       candidates: pubCands,
       provenance: hit ? hit[2]
         : unchanged ? 'H 与同件已实收发布稿逐字相同（无改稿，不虚构三方底稿）'
-          : pubCands.length
-            ? `回执未明示被评版本，已检出 ${pubCands.length} 个可核候选，待有权人经 decide 确认唯一共同底稿 B（未证实前保留 L 与 H 原件）`
+          : pubCands.length ? `回执未明示被评版本，已检出 ${pubCands.length} 个可核候选，待有权人经 decide 确认唯一共同底稿 B（未证实前保留 L 与 H 原件）`
             : `未找到 ${e.base_sha256 ? `${String(e.base_sha256).slice(0, 12)}…` : item} 可证明的共同底稿 B（保留 L 与 H 原件）`,
     });
   }
   return out;
 }
 
-/** 为存在可核候选但未证实的评审件签发一个本轮同件 `update-base-*` 问题（不挤占已有有效问题）。 */
 function maybeIssueBaseQuestion(paths, st, rid, rec) {
   if (st.pending_question) return st.pending_question;
-  const bases = Array.isArray(rec.comparison_bases) ? rec.comparison_bases : [];
-  for (const b of bases) {
-    if (b.status !== 'unresolved') continue;
-    const cands = Array.isArray(b.candidates) ? b.candidates : [];
-    if (!cands.length) continue;
-    const declined = (st.answers ?? []).some(a => (
-      a.kind === 'base_confirmation'
-      && a.round_id === rid
-      && (a.input_path ?? null) === (b.input_path ?? null)
-      && (a.incoming_sha256 ?? null) === (b.incoming_sha256 ?? null)
-      && a.candidate_ref === 'none'
-    ));
+  for (const b of rec.comparison_bases ?? []) {
+    if (b.status !== 'unresolved' || !b.candidates?.length) continue;
+    const declined = (st.answers ?? []).some(a => a.kind === 'base_confirmation' && a.round_id === rid && (a.input_path ?? null) === (b.input_path ?? null) && (a.incoming_sha256 ?? null) === (b.incoming_sha256 ?? null) && a.candidate_ref === 'none');
     if (declined) continue;
-    const basis = sha256Hex(canonicalJson({
-      round_id: rid,
-      input_path: b.input_path ?? null,
-      system_item: b.system_item ?? null,
-      batch: b.batch ?? null,
-      incoming_sha256: b.incoming_sha256 ?? null,
-      candidates: cands.map(c => ({ ref: c.ref, path: c.path, sha256: c.sha256 })),
-    }));
-    const nums = [...(st.answers ?? [])].map(x => Number(/^update-base-(\d+)$/.exec(x?.id ?? '')?.[1] ?? 0));
-    const qid = `update-base-${Math.max(0, ...nums) + 1}`;
-    const options = [
-      ...cands.map(c => ({ key: c.ref, label: `${c.label}（sha256:${c.sha256.slice(0, 16)}）` })),
-      { key: 'none', label: '以上都不是本次被评底稿（保留 L 与 H 原件为未决）' },
-    ];
+    const cands = b.candidates;
+    const nums = (st.answers ?? []).map(x => Number(/^update-base-(\d+)$/.exec(x?.id ?? '')?.[1] ?? 0));
     st.pending_question = {
-      id: qid,
-      stage: 'update',
-      kind: 'base_confirmation',
-      round_id: rid,
-      input_path: b.input_path ?? null,
-      system_item: b.system_item ?? null,
-      batch: b.batch ?? null,
-      incoming_sha256: b.incoming_sha256 ?? null,
+      id: `update-base-${Math.max(0, ...nums) + 1}`, stage: 'update', kind: 'base_confirmation', round_id: rid,
+      input_path: b.input_path ?? null, system_item: b.system_item ?? null, batch: b.batch ?? null, incoming_sha256: b.incoming_sha256 ?? null,
       candidates: cands,
-      basis,
+      basis: sha256Hex(canonicalJson({ round_id: rid, input_path: b.input_path ?? null, system_item: b.system_item ?? null, batch: b.batch ?? null, incoming_sha256: b.incoming_sha256 ?? null, candidates: cands.map(c => ({ ref: c.ref, path: c.path, sha256: c.sha256 })) })),
       question: `本轮更新（${rid}）评审件 ${b.system_item || b.input_path}（H sha256:${String(b.incoming_sha256 ?? '').slice(0, 16)}）回执未明示被评版本，请从以下可核候选中确认共同底稿 B，或选 none 保留 L/H 原件`,
-      options,
-      recommended: cands[0].ref,
-      created_at: nowIso(),
+      options: [...cands.map(c => ({ key: c.ref, label: `${c.label}（sha256:${c.sha256.slice(0, 16)}）` })), { key: 'none', label: '以上都不是本次被评底稿（保留 L 与 H 原件为未决）' }],
+      recommended: cands[0].ref, created_at: nowIso(),
     };
     atomicWriteJson(paths.statePath, st);
     return st.pending_question;
@@ -537,42 +497,22 @@ function collectUnitFacts(paths) {
   });
 }
 
-/**
- * H3：把「本轮受影响/已失效需要重跑」的 `stale_units` 与「更新前本就未完成（closure !== closed 但无新增失效/阻塞）」的 `pre_existing_unfinished` 分开报告，
- * 避免纯改措辞或无关改动把更新前本就未收口的 CU 误报成新失效。
- */
+/** H3：分离本轮新失效（stale_units）与更新前本就未完成（pre_existing_unfinished）。 */
 function classifyUnitStatus(units, unitsBefore = null) {
-  const beforeMap = new Map(
-    (Array.isArray(unitsBefore) ? unitsBefore : [])
-      .filter(u => u && u.feature_id)
-      .map(u => [u.feature_id, u]),
-  );
-  const stale = [];
-  const preExistingUnfinished = [];
-  const isPhaseInvalidated = p => p.readable === false || (p.evidence !== 'fresh' && p.evidence !== 'absent') || (p.blocking?.length ?? 0) > 0;
+  const beforeMap = new Map((Array.isArray(unitsBefore) ? unitsBefore : []).filter(u => u?.feature_id).map(u => [u.feature_id, u]));
+  const stale = [], preExistingUnfinished = [];
+  const fmtPhase = p => ({ phase: p.phase, evidence: p.evidence, closure: p.closure, blocking: p.blocking ?? [] });
   for (const u of units) {
     if (u.readable === false) { stale.push({ blueprint_id: u.blueprint_id, why: u.why, phases: [] }); continue; }
-    const prevU = beforeMap.get(u.feature_id) ?? null;
-    const prevPhases = new Map((prevU?.phases ?? []).map(p => [p.phase, p]));
-    const stalePhases = [];
-    const unfinishedPhases = [];
+    const prevPhases = new Map((beforeMap.get(u.feature_id)?.phases ?? []).map(p => [p.phase, p]));
+    const stalePhases = [], unfinishedPhases = [];
     for (const p of u.phases ?? []) {
-      const prevP = prevPhases.get(p.phase) ?? null;
-      if (isPhaseInvalidated(p)) {
-        // 若开轮前就处于非 closed 且与本轮前完全一致（同一 evidence / closure / blocking），归入更新前本就未完成而非本轮新失效
-        const samePreExistingOpen = Boolean(
-          prevP
-          && prevP.readable !== false
-          && prevP.closure !== 'closed'
-          && p.closure !== 'closed'
-          && prevP.evidence === p.evidence
-          && JSON.stringify(prevP.blocking ?? []) === JSON.stringify(p.blocking ?? []),
-        );
-        if (samePreExistingOpen) unfinishedPhases.push(p);
-        else stalePhases.push(p);
-      } else if (p.closure !== 'closed') {
-        unfinishedPhases.push(p);
-      }
+      const prevP = prevPhases.get(p.phase);
+      const invalidated = p.readable === false || (p.evidence !== 'fresh' && p.evidence !== 'absent') || (p.blocking?.length ?? 0) > 0;
+      if (invalidated) {
+        const sameOpen = Boolean(prevP && prevP.readable !== false && prevP.closure !== 'closed' && p.closure !== 'closed' && prevP.evidence === p.evidence && JSON.stringify(prevP.blocking ?? []) === JSON.stringify(p.blocking ?? []));
+        (sameOpen ? unfinishedPhases : stalePhases).push(p);
+      } else if (p.closure !== 'closed') unfinishedPhases.push(p);
     }
     const d = u.disposition ?? {}, listed = new Set((u.phases ?? []).map(p => p.phase));
     const unit = Object.fromEntries([
@@ -581,17 +521,9 @@ function classifyUnitStatus(units, unitsBefore = null) {
     ].filter(([, v]) => v.length));
     const unknown = d.status === 'unknown' ? (d.why || '处置读不出') : null;
     if (stalePhases.length || Object.keys(unit).length || unknown) {
-      stale.push({
-        change_unit_id: u.change_unit_id, feature_id: u.feature_id,
-        ...(stalePhases.length ? { from: stalePhases[0].phase } : {}),
-        phases: stalePhases.map(p => ({ phase: p.phase, evidence: p.evidence, closure: p.closure, blocking: p.blocking ?? [] })),
-        ...(Object.keys(unit).length ? { unit } : {}), ...(unknown ? { disposition_unknown: unknown } : {}),
-      });
+      stale.push({ change_unit_id: u.change_unit_id, feature_id: u.feature_id, ...(stalePhases.length ? { from: stalePhases[0].phase } : {}), phases: stalePhases.map(fmtPhase), ...(Object.keys(unit).length ? { unit } : {}), ...(unknown ? { disposition_unknown: unknown } : {}) });
     } else if (unfinishedPhases.length) {
-      preExistingUnfinished.push({
-        change_unit_id: u.change_unit_id, feature_id: u.feature_id,
-        phases: unfinishedPhases.map(p => ({ phase: p.phase, evidence: p.evidence, closure: p.closure, blocking: p.blocking ?? [] })),
-      });
+      preExistingUnfinished.push({ change_unit_id: u.change_unit_id, feature_id: u.feature_id, phases: unfinishedPhases.map(fmtPhase) });
     }
   }
   return { stale, preExistingUnfinished };
@@ -623,48 +555,29 @@ function importedSince(records, mat, regBase = null) {
 }
 
 function refreshUnresolvedBases(paths, st, rDir, rec) {
-  const bases = rec.comparison_bases ?? [];
-  const answers = (st.answers ?? []).filter(a => a && typeof a === 'object' && a.kind === 'base_confirmation');
-  if (!bases.length) return;
+  const answers = (st.answers ?? []).filter(a => a?.kind === 'base_confirmation');
   let changed = false;
-  for (const b of bases) {
+  for (const b of rec.comparison_bases ?? []) {
+    if (b.status === 'unchanged') continue;
     const item = String(b.system_item ?? ''), inp = String(b.input_path ?? '');
-    const matching = answers.filter(a => (
-      a.round_id === rec.id
-      && (a.input_path ?? null) === (b.input_path ?? null)
-      && (a.system_item ?? null) === (b.system_item ?? null)
-      && (a.incoming_sha256 ?? null) === (b.incoming_sha256 ?? null)
-    ));
+    const matching = answers.filter(a => a.round_id === rec.id && (a.input_path ?? null) === (b.input_path ?? null) && (a.system_item ?? null) === (b.system_item ?? null) && (a.incoming_sha256 ?? null) === (b.incoming_sha256 ?? null) && a.candidate_ref !== 'none');
     if (!matching.length) continue;
     const validHits = [];
     for (const a of matching) {
-      if (a.candidate_ref === 'none') continue;
-      const res = resolveBaseFile(paths, st, item, {
-        incomingPath: inp, incomingSha: b.incoming_sha256, confirmedAnswer: a,
-      });
+      const res = resolveBaseFile(paths, st, item, { incomingPath: inp, incomingSha: b.incoming_sha256, confirmedAnswer: a });
       if (res.resolved) validHits.push(res.resolved);
-      else if (res.driftReason && b.status === 'unresolved') {
-        b.provenance = `${res.driftReason}，保留 L 与 H 原件为 unresolved`;
-        changed = true;
-      }
+      else if (res.driftReason && b.status === 'unresolved') { b.provenance = `${res.driftReason}，保留 L 与 H 原件为 unresolved`; changed = true; }
     }
-    if (b.status === 'unchanged') continue;
     if (b.status === 'resolved') {
       const extra = [...new Set(validHits.filter(h => h[1] !== b.base_sha256).map(h => h[1].slice(0, 12)))].sort();
-      if (extra.length) {
-        b.conflict_note = `同轮另收到冲突底稿确认（${extra.join(', ')}），已保留原固定 B（${String(b.base_sha256 ?? '').slice(0, 12)}）未改写`;
-        changed = true;
-      }
+      if (extra.length) { b.conflict_note = `同轮另收到冲突底稿确认（${extra.join(', ')}），已保留原固定 B（${String(b.base_sha256 ?? '').slice(0, 12)}）未改写`; changed = true; }
       continue;
     }
     const uniqShas = new Set(validHits.map(h => h[1]));
-    if (uniqShas.size > 1) {
-      b.provenance = '同轮底稿确认指向不同候选，保留 L/H 与 unresolved';
-      changed = true;
-    } else if (uniqShas.size === 1) {
+    if (uniqShas.size > 1) { b.provenance = '同轮底稿确认指向不同候选，保留 L/H 与 unresolved'; changed = true; }
+    else if (uniqShas.size === 1) {
       const [, sha, prov, candRef] = validHits[0];
-      const rel = materializeResolvedBase(path.join(rDir, 'before'), item, inp, validHits[0]);
-      Object.assign(b, { base_path: rel, base_sha256: sha, candidate_ref: candRef, status: 'resolved', provenance: prov });
+      Object.assign(b, { base_path: materializeResolvedBase(path.join(rDir, 'before'), item, inp, validHits[0]), base_sha256: sha, candidate_ref: candRef, status: 'resolved', provenance: prov });
       changed = true;
     }
   }
@@ -1046,18 +959,10 @@ export function updateClose(projectRoot, feature) {
 function extractReferencedFigureIds(storyText) {
   const ids = new Set();
   if (!storyText) return ids;
-  for (const f of formalFigures(storyText)) {
-    if (f?.id) ids.add(String(f.id));
-  }
-  // 读图模式下 `<!-- fig:<id> ... -->` 与 `figures/<id>.svg` 引用也一并计入
+  for (const f of formalFigures(storyText)) if (f?.id) ids.add(String(f.id));
   for (const m of String(storyText).matchAll(/<!--\s*fig:([A-Za-z0-9_-]+)/g)) ids.add(m[1]);
   for (const m of String(storyText).matchAll(/figures\/([A-Za-z0-9_-]+)\.(?:svg|mmd)\b/gi)) ids.add(m[1]);
   return ids;
-}
-
-function figureIdFromOwnedPath(rel) {
-  const m = /^(?:AR\/story-src\/figures|AR\/figures)\/([A-Za-z0-9_-]+)\.(?:mmd|svg)$/i.exec(String(rel ?? ''));
-  return m ? m[1] : null;
 }
 
 export function updateRestore(projectRoot, feature) {
@@ -1070,12 +975,10 @@ export function updateRestore(projectRoot, feature) {
   const before = rec.owned_before ?? {}, after = rec.owned_after ?? null, current = scanOwned(paths.featureRoot);
   const keys = [...new Set([...Object.keys(before), ...Object.keys(current), ...(after ? Object.keys(after) : [])])].sort();
   const snapDir = path.join(rDir, `restore-${stamp15()}`), snapRel = `${paths.featureRel}/AR/story-src/updates/${rid}/${path.basename(snapDir)}`;
-  for (const k of keys) {
-    if (current[k] && current[k] !== before[k]) copyFileMkdir(path.join(paths.featureRoot, ...k.split('/')), path.join(snapDir, ...k.split('/')));
-  }
+  for (const k of keys) if (current[k] && current[k] !== before[k]) copyFileMkdir(path.join(paths.featureRoot, ...k.split('/')), path.join(snapDir, ...k.split('/')));
 
-  // H2 两阶段撤回：先判定最终保留的 AR/story.md 及其引用的图 ID，再处置其余文件（绝不删/退回仍被保留正文引用的图源）
-  const canRestoreRel = (rel) => {
+  // H2 两阶段撤回：先判定最终保留的 AR/story.md 及其引用的图 ID，绝不删/退回仍被引用的图源
+  const planFor = (rel) => {
     const was = before[rel] ?? null, nowSha = current[rel] ?? null, afterSha = after ? (after[rel] ?? null) : null;
     if (nowSha === was) return 'already_restored';
     if (after !== null && rel in after && nowSha === afterSha) {
@@ -1085,65 +988,34 @@ export function updateRestore(projectRoot, feature) {
     }
     return 'preserve';
   };
-
-  const storyDecision = canRestoreRel('AR/story.md');
-  const storyBeforeAbs = path.join(bDir, 'AR', 'story.md');
-  const finalStoryText = storyDecision === 'restore'
-    ? (fs.existsSync(storyBeforeAbs) ? fs.readFileSync(storyBeforeAbs, 'utf8') : '')
-    : (fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : '');
-  const keptFigureIds = extractReferencedFigureIds(finalStoryText);
-  const storyPreserved = storyDecision === 'preserve';
+  const storyPlan = planFor('AR/story.md');
+  const storySrc = storyPlan === 'restore' ? path.join(bDir, 'AR', 'story.md') : paths.storyPath;
+  const keptFigures = extractReferencedFigureIds(fs.existsSync(storySrc) ? fs.readFileSync(storySrc, 'utf8') : '');
 
   const items = [], conflicts = [], restored = [], removed = [];
   for (const rel of keys) {
     if (rel === 'AR/story-src/materials.json') continue;
     const was = before[rel] ?? null, nowSha = current[rel] ?? null, afterSha = after ? (after[rel] ?? null) : null;
-    const plan = rel === 'AR/story.md' ? storyDecision : canRestoreRel(rel);
-    if (plan === 'already_restored') {
-      items.push({ file: rel, before_sha256: was, after_sha256: afterSha, observed_sha256: nowSha, action: 'already_restored' });
+    const plan = rel === 'AR/story.md' ? storyPlan : planFor(rel);
+    const pushItem = (action, extra = {}) => items.push({ file: rel, before_sha256: was, after_sha256: afterSha, observed_sha256: nowSha, action, ...extra });
+    if (plan === 'already_restored') { pushItem('already_restored'); continue; }
+    const figId = /^(?:AR\/story-src\/figures|AR\/figures)\/([A-Za-z0-9_-]+)\.(?:mmd|svg)$/i.exec(rel)?.[1] ?? null;
+    if (figId && keptFigures.has(figId) && (plan === 'remove' || (plan === 'restore' && storyPlan === 'preserve'))) {
+      pushItem('preserved_referenced', { reason: plan === 'remove' ? `图源 ${figId} 仍被最终保留的 AR/story.md 引用，保图不删` : `图源 ${figId} 仍被冲突保留的 AR/story.md 引用，保现版不回退旧图源` });
       continue;
-    }
-    const figId = figureIdFromOwnedPath(rel);
-    if (figId && keptFigureIds.has(figId)) {
-      if (plan === 'remove' || (plan === 'restore' && storyPreserved)) {
-        items.push({
-          file: rel, before_sha256: was, after_sha256: afterSha, observed_sha256: nowSha,
-          action: 'preserved_referenced',
-          reason: plan === 'remove'
-            ? `图源 ${figId} 仍被最终保留的 AR/story.md 引用，保图不删`
-            : `图源 ${figId} 仍被冲突保留的 AR/story.md 引用，保现版不回退旧图源`,
-        });
-        continue;
-      }
     }
     const dst = path.join(paths.featureRoot, ...rel.split('/')), src = path.join(bDir, ...rel.split('/'));
-    if (plan === 'remove') {
-      if (fs.existsSync(dst)) fs.unlinkSync(dst);
-      removed.push(rel);
-      items.push({ file: rel, before_sha256: null, after_sha256: afterSha, observed_sha256: nowSha, action: 'restored' });
-      continue;
-    }
-    if (plan === 'restore') {
-      copyFileMkdir(src, dst);
-      restored.push(rel);
-      items.push({ file: rel, before_sha256: was, after_sha256: afterSha, observed_sha256: nowSha, action: 'restored' });
-      continue;
-    }
-    items.push({ file: rel, before_sha256: was, after_sha256: afterSha, observed_sha256: nowSha, action: 'preserved' });
+    if (plan === 'remove') { if (fs.existsSync(dst)) fs.unlinkSync(dst); removed.push(rel); pushItem('restored'); continue; }
+    if (plan === 'restore') { copyFileMkdir(src, dst); restored.push(rel); pushItem('restored'); continue; }
+    pushItem('preserved');
     conflicts.push({
-      file: rel,
-      before: was ? `${paths.featureRel}/AR/story-src/updates/${rid}/before/${rel}` : null,
-      current: nowSha ? `${snapRel}/${rel}` : null,
-      in_place: nowSha ? `${paths.featureRel}/${rel}` : null,
+      file: rel, before: was ? `${paths.featureRel}/AR/story-src/updates/${rid}/before/${rel}` : null,
+      current: nowSha ? `${snapRel}/${rel}` : null, in_place: nowSha ? `${paths.featureRel}/${rel}` : null,
       why: after === null || !(rel in after) ? '缺少本轮可证写入登记（owned_after 未记该件），保留开轮原貌与现稿' : '本轮可证写入之后又被直接改过（现稿与 owned_after 不符），保留开轮原貌与现稿',
     });
   }
   const at = nowIso();
-  rec.status = conflicts.length ? 'restore_conflicted' : 'restored';
-  rec.restored_at = at;
-  rec.restore_conflicts = conflicts;
-  rec.restore_copy = snapRel;
-  rec.restore = { at, items };
+  Object.assign(rec, { status: conflicts.length ? 'restore_conflicted' : 'restored', restored_at: at, restore_conflicts: conflicts, restore_copy: snapRel, restore: { at, items } });
   atomicWriteJson(path.join(rDir, 'record.json'), rec);
   if (!conflicts.length) {
     const prevClosed = latestRec(records, 'closed')?.[0] ?? null;

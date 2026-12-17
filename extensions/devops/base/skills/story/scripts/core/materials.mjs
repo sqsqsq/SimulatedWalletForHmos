@@ -488,60 +488,35 @@ function registeredLookup(manifest) {
   return { byPath, acquired };
 }
 
-function parseDocRefreshSections(docText) {
-  const lines = String(docText ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
-  const sections = [];
-  let cur = null;
-  for (const line of lines) {
-    if (/^###\s+\S/.test(line.trim())) {
-      if (cur) sections.push(cur);
-      cur = { heading: line.trim(), lines: [] };
-    } else if (cur) {
-      cur.lines.push(line);
-    }
-  }
-  if (cur) sections.push(cur);
-  return sections;
-}
-
-function physicalLineCount(absPath) {
-  if (!absPath || !fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) return 0;
-  const raw = fs.readFileSync(absPath, 'utf8');
-  if (!raw) return 0;
-  const trimmed = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
-  return trimmed.length ? trimmed.split(/\r?\n/).length : 0;
-}
-
 const MEETING_LINE_SPAN_RE = /(?:(?:raw|evidence)(?:\.md)?\s*[:：]?\s*|\.md:)(?:L|l)(\d+)(?:\s*[-–—~]\s*(?:L|l)?(\d+))?/g;
 
 function collectPendingMeetings(paths, activeItems) {
   const meetings = activeItems.filter(i => String(i?.class ?? '').toUpperCase() === 'MEETING');
   if (!meetings.length) return [];
-  const docRefreshPath = path.join(paths.srcDir, 'doc-refresh.md');
-  const docText = fs.existsSync(docRefreshPath) ? fs.readFileSync(docRefreshPath, 'utf8') : '';
-  const sections = parseDocRefreshSections(docText);
+  const docPath = path.join(paths.srcDir, 'doc-refresh.md');
+  const sections = [];
+  let cur = null;
+  for (const line of (fs.existsSync(docPath) ? fs.readFileSync(docPath, 'utf8') : '').replace(/^\uFEFF/, '').split(/\r?\n/)) {
+    if (/^###\s+\S/.test(line.trim())) { cur = { heading: line.trim(), lines: [] }; sections.push(cur); }
+    else if (cur) cur.lines.push(line);
+  }
+  const countLines = (abs) => {
+    if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) return 0;
+    const raw = fs.readFileSync(abs, 'utf8').replace(/\n$/, '');
+    return raw.length ? raw.split(/\r?\n/).length : 0;
+  };
   const pending = [];
   for (const it of meetings) {
     const stableRef = `${it.id}@v${it.version}`;
-    const readingPath = it.reading?.path ?? null;
-    const evidencePath = it.evidence?.path ?? null;
-    const rawAbs = readingPath ? path.join(paths.featureRoot, ...posix(readingPath).split('/')) : null;
-    const maxLine = physicalLineCount(rawAbs);
-    const evAbs = evidencePath ? path.join(paths.featureRoot, ...posix(evidencePath).split('/')) : null;
-    const hasRegisteredEvidence = Boolean(evidencePath && evAbs && fs.existsSync(evAbs));
-    let covered = false;
-    let issueReason = null;
-    if (maxLine < 1) {
-      issueReason = `会议原件 ${readingPath ?? stableRef} 缺失或为空，无法校验行界`;
-    } else {
+    const readingPath = it.reading?.path ?? null, evidencePath = it.evidence?.path ?? null;
+    const maxLine = countLines(readingPath ? path.join(paths.featureRoot, ...posix(readingPath).split('/')) : null);
+    const hasEvidence = Boolean(evidencePath && fs.existsSync(path.join(paths.featureRoot, ...posix(evidencePath).split('/'))));
+    let covered = false, issueReason = maxLine < 1 ? `会议原件 ${readingPath ?? stableRef} 缺失或为空，无法校验行界` : null;
+    if (maxLine >= 1) {
       for (const sec of sections) {
-        const nonEmptyLines = sec.lines.map(l => l.trim()).filter(Boolean);
         const body = sec.lines.join('\n');
-        const mentionsMeeting = body.includes(stableRef)
-          || (readingPath && body.includes(readingPath))
-          || (evidencePath && body.includes(evidencePath));
-        if (!mentionsMeeting) continue;
-        if (nonEmptyLines.length < 2) {
+        if (!body.includes(stableRef) && !(readingPath && body.includes(readingPath)) && !(evidencePath && body.includes(evidencePath))) continue;
+        if (sec.lines.filter(l => l.trim()).length < 2) {
           issueReason = `话题「${sec.heading}」仅提及 ${stableRef}，缺少按读会协议写清的判断或排除内容`;
           continue;
         }
@@ -550,39 +525,20 @@ function collectPendingMeetings(paths, activeItems) {
           issueReason = `话题「${sec.heading}」提及 ${stableRef} 但缺少 raw.md / evidence.md 行号出处（如 raw L1–L2 或 raw.md:L1-L2）`;
           continue;
         }
-        let secValid = true;
-        for (const m of matches) {
-          const full = m[0];
-          const start = Number(m[1]);
-          const end = m[2] !== undefined ? Number(m[2]) : start;
-          if (/evidence/i.test(full) && !hasRegisteredEvidence) {
-            issueReason = `话题「${sec.heading}」引用了 evidence 行界，但 ${stableRef} 尚未通过 --meeting-corrections 登记有效 evidence.md`;
-            secValid = false;
-            break;
-          }
-          if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > maxLine) {
-            issueReason = `话题「${sec.heading}」引用的行界 L${start}${m[2] !== undefined ? `-L${end}` : ''} 超出 ${readingPath} 实际行数（1..${maxLine}）`;
-            secValid = false;
-            break;
-          }
-        }
-        if (secValid) {
-          covered = true;
-          break;
-        }
+        const bad = matches.find(m => {
+          const s = Number(m[1]), e = m[2] !== undefined ? Number(m[2]) : s;
+          if (/evidence/i.test(m[0]) && !hasEvidence) { issueReason = `话题「${sec.heading}」引用了 evidence 行界，但 ${stableRef} 尚未通过 --meeting-corrections 登记有效 evidence.md`; return true; }
+          if (!Number.isInteger(s) || !Number.isInteger(e) || s < 1 || e < s || e > maxLine) { issueReason = `话题「${sec.heading}」引用的行界 L${s}${m[2] !== undefined ? `-L${e}` : ''} 超出 ${readingPath} 实际行数（1..${maxLine}）`; return true; }
+          return false;
+        });
+        if (!bad) { covered = true; break; }
       }
     }
     if (!covered) {
       pending.push({
-        id: it.id,
-        class: it.class,
-        version: it.version,
-        stable_ref: stableRef,
-        source_path: it.source?.path ?? null,
-        reading_path: readingPath,
-        evidence_path: evidencePath,
-        change: it.version > 1 ? 'replaced_meeting' : 'added_meeting',
-        ...(issueReason ? { reason: issueReason } : {}),
+        id: it.id, class: it.class, version: it.version, stable_ref: stableRef,
+        source_path: it.source?.path ?? null, reading_path: readingPath, evidence_path: evidencePath,
+        change: it.version > 1 ? 'replaced_meeting' : 'added_meeting', ...(issueReason ? { reason: issueReason } : {}),
       });
     }
   }
@@ -590,76 +546,47 @@ function collectPendingMeetings(paths, activeItems) {
 }
 
 function checkMaterializationFreshness(paths, manifest) {
-  if (!fs.existsSync(paths.materializationPath)) {
-    return { status: 'missing', stale: [], error: null };
-  }
+  if (!fs.existsSync(paths.materializationPath)) return { status: 'missing', stale: [], error: null };
   let doc;
-  try {
-    doc = JSON.parse(fs.readFileSync(paths.materializationPath, 'utf8').replace(/^\uFEFF/, ''));
-  } catch (e) {
-    return { status: 'corrupt', stale: [], error: `requirement-source-materialization.json 解析失败：${e?.message ?? e}` };
-  }
-  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.items)) {
-    return { status: 'corrupt', stale: [], error: 'requirement-source-materialization.json 缺少合法 items 数组' };
-  }
+  try { doc = JSON.parse(fs.readFileSync(paths.materializationPath, 'utf8').replace(/^\uFEFF/, '')); }
+  catch (e) { return { status: 'corrupt', stale: [], error: `requirement-source-materialization.json 解析失败：${e?.message ?? e}` }; }
+  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.items)) return { status: 'corrupt', stale: [], error: 'requirement-source-materialization.json 缺少合法 items 数组' };
+
   const { byPath } = registeredLookup(manifest);
-  const currentBySourceId = new Map();
-  const historyBySourceVer = new Map();
+  const currentBySid = new Map(), historyShas = new Map();
+  const shasOf = (h) => new Set([h.sha256, h.evidence?.sha256, h.reading?.sha256, h.source?.sha256, ...(h.assets ?? []).map(a => a.sha256)].filter(Boolean));
   for (const it of manifest.items ?? []) {
     if (it?.kind === 'answer') continue;
-    const curShas = new Set([it.sha256, it.evidence?.sha256, it.reading?.sha256, it.source?.sha256, ...(it.assets ?? []).map(a => a.sha256)].filter(Boolean));
-    currentBySourceId.set(it.id, { version: it.version, shas: curShas });
-    for (const h of [...(it.history ?? []), it]) {
-      const ver = h.version ?? it.version;
-      const shas = new Set([h.sha256, h.evidence?.sha256, h.reading?.sha256, h.source?.sha256, ...(h.assets ?? []).map(a => a.sha256)].filter(Boolean));
-      historyBySourceVer.set(`${it.id}@v${ver}`, shas);
-    }
+    currentBySid.set(it.id, { version: it.version, shas: shasOf(it) });
+    for (const h of [...(it.history ?? []), it]) historyShas.set(`${it.id}@v${h.version ?? it.version}`, shasOf(h));
   }
   for (const [dp, d] of Object.entries(manifest.drafts ?? {})) {
-    const sid = `draft:${dp}`;
-    const versions = Array.isArray(d?.versions) ? d.versions : [];
-    for (const v of versions) {
-      const shas = new Set([v.current_sha256, v.readable?.sha256].filter(Boolean));
-      historyBySourceVer.set(`${sid}@v${v.version}`, shas);
-    }
+    const sid = `draft:${dp}`, versions = Array.isArray(d?.versions) ? d.versions : [];
+    for (const v of versions) historyShas.set(`${sid}@v${v.version}`, new Set([v.current_sha256, v.readable?.sha256].filter(Boolean)));
     const last = versions.at(-1);
-    if (last) {
-      currentBySourceId.set(sid, { version: last.version, shas: new Set([last.current_sha256, last.readable?.sha256].filter(Boolean)) });
-    }
+    if (last) currentBySid.set(sid, { version: last.version, shas: historyShas.get(`${sid}@v${last.version}`) });
   }
   const featRel = posix(path.relative(path.resolve(paths.root), path.resolve(paths.featureRoot)));
   const stale = [];
   for (const item of doc.items) {
-    const rev = String(item?.provenance?.source_revision ?? '').trim();
     const itemSha = String(item?.source_sha256 ?? '').replace(/^sha256:/, '').trim() || null;
-    const m = /^(.+)@v(\d+)$/.exec(rev);
-    let sid = m ? m[1] : null;
-    let ver = m ? Number(m[2]) : null;
+    const m = /^(.+)@v(\d+)$/.exec(String(item?.provenance?.source_revision ?? '').trim());
+    let sid = m ? m[1] : null, ver = m ? Number(m[2]) : null;
     if (!sid && item?.source_ref) {
       const head = String(item.source_ref).replace(/\\/g, '/').split('#')[0];
-      const rel = head.startsWith(`${featRel}/`) ? head.slice(featRel.length + 1) : head;
-      const rec = byPath.get(rel);
-      if (rec?.source_id && rec?.version) {
-        sid = rec.source_id;
-        ver = rec.version;
-      }
+      const rec = byPath.get(head.startsWith(`${featRel}/`) ? head.slice(featRel.length + 1) : head);
+      if (rec?.source_id && rec?.version) { sid = rec.source_id; ver = rec.version; }
     }
     if (!sid || !ver) continue;
     if (item?.pinned_version === true) {
-      const pinnedShas = historyBySourceVer.get(`${sid}@v${ver}`);
-      if (!pinnedShas || (itemSha && !pinnedShas.has(itemSha))) {
-        stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, change: 'pinned_version_invalid' });
-      }
+      const pinned = historyShas.get(`${sid}@v${ver}`);
+      if (!pinned || (itemSha && !pinned.has(itemSha))) stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, change: 'pinned_version_invalid' });
       continue;
     }
-    const cur = currentBySourceId.get(sid);
-    if (!cur) {
-      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, change: 'retired_or_removed' });
-    } else if (cur.version !== ver) {
-      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, current_version: cur.version, change: 'version_replaced' });
-    } else if (itemSha && !cur.shas.has(itemSha)) {
-      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, current_version: cur.version, change: 'content_replaced' });
-    }
+    const cur = currentBySid.get(sid);
+    if (!cur) stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, change: 'retired_or_removed' });
+    else if (cur.version !== ver) stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, current_version: cur.version, change: 'version_replaced' });
+    else if (itemSha && !cur.shas.has(itemSha)) stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, current_version: cur.version, change: 'content_replaced' });
   }
   return { status: stale.length ? 'stale' : 'current', stale, error: null };
 }
@@ -673,136 +600,78 @@ export function evaluateMaterialReadiness(paths, state, matData = undefined) {
   const hasSystem = paths.source === 'system' || items.some(i => i.kind === 'system' || (i.adopted?.components ?? []).some(c => String(c).startsWith('system:')));
   const gate = state?.gate, answers = Array.isArray(state?.answers) ? state.answers : [];
   const sameBasis = Boolean(gate?.basis && basis && gate.basis === basis);
+
   const invPath = path.join(paths.srcDir, '.material-gaps.json');
-  let invRead = { exists: false, data: null, error: null };
-  if (fs.existsSync(invPath)) {
-    try {
-      invRead = { exists: true, data: JSON.parse(fs.readFileSync(invPath, 'utf8').replace(/^\uFEFF/, '')), error: null };
-    } catch (e) {
-      invRead = { exists: true, data: null, error: String(e?.message ?? e) };
-    }
+  let invData = null, invError = null;
+  const invExists = fs.existsSync(invPath);
+  if (invExists) {
+    try { const parsed = JSON.parse(fs.readFileSync(invPath, 'utf8').replace(/^\uFEFF/, '')); if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) invData = parsed; }
+    catch (e) { invError = String(e?.message ?? e); }
   }
-  const invData = invRead.exists && !invRead.error && invRead.data && typeof invRead.data === 'object' && !Array.isArray(invRead.data) ? invRead.data : null;
-  const invState = !invRead.exists ? 'missing'
-    : invRead.error ? 'corrupt'
-      : (!invData || !Array.isArray(invData.missing)) ? 'invalid'
-        : (!basis || invData.basis !== basis) ? 'stale' : 'current';
+  const invState = !invExists ? 'missing' : invError ? 'corrupt' : !Array.isArray(invData?.missing) ? 'invalid' : (!basis || invData.basis !== basis) ? 'stale' : 'current';
   const invOk = invState === 'current';
-  const hasValidAnswer = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement
-    && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
+  const hasValidAnswer = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
+
   const changedSources = [];
-  let confirmed = false;
-  if (hasValidAnswer) {
-    if (sameBasis) {
-      confirmed = true;
-    } else {
-      if (Array.isArray(gate.confirmed_items)) {
-        const curById = new Map(activeItems.map(i => [i.id, i]));
-        const confById = new Map(gate.confirmed_items.map(i => [i.id, i]));
-        for (const prev of gate.confirmed_items) {
-          const cur = curById.get(prev.id);
-          if (!cur) {
-            changedSources.push({ id: prev.id, class: prev.class ?? null, change: 'removed', previous_version: prev.version });
-          } else if (cur.version !== prev.version || cur.sha256 !== prev.sha256) {
-            changedSources.push({
-              id: prev.id, class: cur.class ?? prev.class ?? null, change: 'replaced',
-              previous_version: prev.version, current_version: cur.version,
-              source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
-            });
-          } else if (prev.reading_sha256 && cur.reading?.sha256 && cur.reading.sha256 !== prev.reading_sha256) {
-            changedSources.push({
-              id: prev.id, class: cur.class ?? prev.class ?? null, change: 'reading_changed',
-              previous_version: prev.version, current_version: cur.version,
-              source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
-            });
-          }
-        }
-        for (const cur of activeItems) {
-          if (confById.has(cur.id)) continue;
+  let confirmed = Boolean(hasValidAnswer && sameBasis);
+  if (hasValidAnswer && !sameBasis) {
+    if (Array.isArray(gate.confirmed_items)) {
+      const curById = new Map(activeItems.map(i => [i.id, i]));
+      const confIds = new Set(gate.confirmed_items.map(i => i.id));
+      for (const prev of gate.confirmed_items) {
+        const cur = curById.get(prev.id);
+        if (!cur) changedSources.push({ id: prev.id, class: prev.class ?? null, change: 'removed', previous_version: prev.version });
+        else if (cur.version !== prev.version || cur.sha256 !== prev.sha256 || (prev.reading_sha256 && cur.reading?.sha256 && cur.reading.sha256 !== prev.reading_sha256)) {
           changedSources.push({
-            id: cur.id, class: cur.class ?? null, change: 'added',
-            current_version: cur.version,
-            source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
+            id: prev.id, class: cur.class ?? prev.class ?? null,
+            change: (cur.version !== prev.version || cur.sha256 !== prev.sha256) ? 'replaced' : 'reading_changed',
+            previous_version: prev.version, current_version: cur.version, source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
           });
         }
       }
-      if (invOk && invData.same_business_commitment === true && invData.confirmed_basis === gate.basis
-        && invData.missing.length === 0 && String(invData.why ?? '').trim().length > 0) {
-        confirmed = true;
+      for (const cur of activeItems) {
+        if (!confIds.has(cur.id)) changedSources.push({ id: cur.id, class: cur.class ?? null, change: 'added', current_version: cur.version, source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null });
       }
     }
+    if (invOk && invData.same_business_commitment === true && invData.confirmed_basis === gate.basis && invData.missing.length === 0 && String(invData.why ?? '').trim()) confirmed = true;
   }
+
   const pq = state?.pending_question;
   const activePendingQuestion = Boolean(pq?.id && pq?.basis && pq.stage !== 'S5' && !(pq.id.startsWith('materials') && basis && pq.basis !== basis));
   const pendingSupplement = Boolean(!confirmed && sameBasis && gate?.pending_supplement);
   const pendingMeetings = (confirmed && !activePendingQuestion) ? collectPendingMeetings(paths, activeItems) : [];
   const matFreshness = (confirmed && !activePendingQuestion && !pendingMeetings.length && hasMat)
-    ? checkMaterializationFreshness(paths, mat)
-    : { status: 'unchecked', stale: [], error: null };
-  const staleScopeItems = hasSystem ? matFreshness.stale : [];
+    ? checkMaterializationFreshness(paths, mat) : { status: 'unchecked', stale: [], error: null };
 
   let scopeBlocker = null;
-  if (!hasMat) {
-    scopeBlocker = { next: 'import', reason: '尚未导入有效材料（AR/story-src/materials.json 缺失或为空），请先执行 import' };
-  } else if (state?.update?.stage === 'inputs') {
-    if (state.pending_question?.id && state.pending_question.stage === 'update') {
-      scopeBlocker = { next: 'decide', reason: `update 阶段存在待用户答复的问题（${state.pending_question.id}），请先执行 decide` };
-    } else if (state.update.pending_supplement) {
-      scopeBlocker = { next: 'import', reason: 'update 阶段等待补充材料放入 inbox/ 并执行 import' };
-    } else if (!(state.update.confirmed_basis && state.update.confirmed_basis === state.update.inputs_basis)) {
-      scopeBlocker = { next: 'update --inputs', reason: 'update 阶段材料尚未确认，请先完成 update --inputs 与 decide' };
-    }
-  } else if (activePendingQuestion) {
-    scopeBlocker = { next: 'decide', reason: `当前存在未答复的人工确认问题（${pq.id}，basis=${pq.basis}），未取得有效答复前禁止写入定界或发起新轮质询；请先执行 decide` };
-  } else if (pendingSupplement) {
-    scopeBlocker = { next: 'import', reason: '当前等待补充材料放入 inbox/ 并执行 import，材料未确认前禁止写入' };
-  } else if (!confirmed) {
+  if (!hasMat) scopeBlocker = { next: 'import', reason: '尚未导入有效材料（AR/story-src/materials.json 缺失或为空），请先执行 import' };
+  else if (state?.update?.stage === 'inputs') {
+    if (pq?.id && pq.stage === 'update') scopeBlocker = { next: 'decide', reason: `update 阶段存在待用户答复的问题（${pq.id}），请先执行 decide` };
+    else if (state.update.pending_supplement) scopeBlocker = { next: 'import', reason: 'update 阶段等待补充材料放入 inbox/ 并执行 import' };
+    else if (!(state.update.confirmed_basis && state.update.confirmed_basis === state.update.inputs_basis)) scopeBlocker = { next: 'update --inputs', reason: 'update 阶段材料尚未确认，请先完成 update --inputs 与 decide' };
+  } else if (activePendingQuestion) scopeBlocker = { next: 'decide', reason: `当前存在未答复的人工确认问题（${pq.id}，basis=${pq.basis}），未取得有效答复前禁止写入定界或发起新轮质询；请先执行 decide` };
+  else if (pendingSupplement) scopeBlocker = { next: 'import', reason: '当前等待补充材料放入 inbox/ 并执行 import，材料未确认前禁止写入' };
+  else if (!confirmed) {
     const nextAction = invOk ? 'decide' : 'inventory';
-    const changeDetail = changedSources.length ? `（变化来源：${changedSources.map(c => `${c.id}:${c.change}`).join('、')}）` : '';
-    scopeBlocker = {
-      next: nextAction,
-      reason: `当前材料范围尚未完成有效确认${changeDetail}（inventory=${invState}），请先完成 ${nextAction === 'inventory' ? '材料盘点与确认' : '材料确认（decide）'}`,
-    };
+    const detail = changedSources.length ? `（变化来源：${changedSources.map(c => `${c.id}:${c.change}`).join('、')}）` : '';
+    scopeBlocker = { next: nextAction, reason: `当前材料范围尚未完成有效确认${detail}（inventory=${invState}），请先完成 ${nextAction === 'inventory' ? '材料盘点与确认' : '材料确认（decide）'}` };
   } else if (pendingMeetings.length) {
-    const details = pendingMeetings.map(m => `${m.stable_ref}${m.reason ? `（${m.reason}）` : ''}`).join('；');
-    scopeBlocker = {
-      next: 'read-meeting',
-      reason: `存在尚未按读会协议记入 AR/story-src/doc-refresh.md 的会议材料：${details}；请先完成读会再继续`,
-    };
+    scopeBlocker = { next: 'read-meeting', reason: `存在尚未按读会协议记入 AR/story-src/doc-refresh.md 的会议材料：${pendingMeetings.map(m => `${m.stable_ref}${m.reason ? `（${m.reason}）` : ''}`).join('；')}；请先完成读会再继续` };
   }
 
   let questioningBlocker = scopeBlocker;
-  if (!questioningBlocker && hasSystem) {
-    if (matFreshness.status === 'missing') {
-      questioningBlocker = { next: 'import --scope', reason: '系统需求尚未生成来源物化（blueprint/requirement-source-materialization.json），请先执行 import --scope' };
-    } else if (matFreshness.status === 'corrupt') {
-      questioningBlocker = { next: 'import --scope', reason: `来源物化文件已损坏（${matFreshness.error}），请先修复或重新执行 import --scope` };
-    } else if (matFreshness.stale.length) {
-      questioningBlocker = {
-        next: 'import --scope',
-        reason: `现有来源物化包含已换版、已改写或已退役条目（${matFreshness.stale.map(x => `${x.item_id}:${x.source_id}@v${x.materialized_version}:${x.change}`).join('、')}），请先执行 import --scope 刷新受影响条目`,
-      };
-    }
-  } else if (!questioningBlocker && !hasSystem && matFreshness.status === 'corrupt') {
-    questioningBlocker = { next: 'import --scope', reason: `来源物化文件已损坏（${matFreshness.error}），请先修复或重新定界` };
-  } else if (!questioningBlocker && !hasSystem && matFreshness.status === 'stale') {
-    questioningBlocker = {
-      next: 'import --scope',
-      reason: `已有来源物化包含已换版或已退役条目（${matFreshness.stale.map(x => `${x.item_id}:${x.source_id}@v${x.materialized_version}:${x.change}`).join('、')}），请先刷新受影响条目`,
-    };
+  if (!questioningBlocker) {
+    if (matFreshness.status === 'corrupt') questioningBlocker = { next: 'import --scope', reason: `来源物化文件已损坏（${matFreshness.error}），请先修复或重新执行 import --scope` };
+    else if (hasSystem && matFreshness.status === 'missing') questioningBlocker = { next: 'import --scope', reason: '系统需求尚未生成来源物化（blueprint/requirement-source-materialization.json），请先执行 import --scope' };
+    else if (matFreshness.stale.length) questioningBlocker = { next: 'import --scope', reason: `现有来源物化包含已换版、已改写或已退役条目（${matFreshness.stale.map(x => `${x.item_id}:${x.source_id}@v${x.materialized_version}:${x.change}`).join('、')}），请先执行 import --scope 刷新受影响条目` };
   }
 
   return {
-    mat, hasMat, basis, hasSystem, pendingSupplement, confirmed,
-    activePendingQuestion,
-    invOk, invState, invError: invRead.error ?? null, invData,
-    changedSources, pendingMeetings, meetingAdditions: pendingMeetings,
-    materializationStatus: matFreshness.status,
-    materializationError: matFreshness.error,
-    staleScopeItems,
-    allStaleScopeItems: matFreshness.stale,
-    scopeBlocker,
-    questioningBlocker,
+    mat, hasMat, basis, hasSystem, pendingSupplement, confirmed, activePendingQuestion,
+    invOk, invState, invError, invData, changedSources, pendingMeetings, meetingAdditions: pendingMeetings,
+    materializationStatus: matFreshness.status, materializationError: matFreshness.error,
+    staleScopeItems: hasSystem ? matFreshness.stale : [], allStaleScopeItems: matFreshness.stale,
+    scopeBlocker, questioningBlocker,
   };
 }
 
@@ -940,136 +809,84 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
   const { blueprintRefAddress } = n.module('scripts/utils/change-unit-model.ts');
   const { currentScopeItems, requirementTraceability } = n.module('scripts/utils/blueprint-requirement-traceability.ts');
   const addressed = new Set((unit?.design_refs ?? []).map(r => blueprintRefAddress(r)));
-  const traceRows = requirementTraceability(bp).filter(t => (t.blueprint_refs ?? []).some(ref => addressed.has(ref)));
-  const tracedRefsByItem = new Map(traceRows.map(t => [t.item_id, t.blueprint_refs ?? []]));
+  const tracedRefsByItem = new Map(requirementTraceability(bp).filter(t => (t.blueprint_refs ?? []).some(ref => addressed.has(ref))).map(t => [t.item_id, t.blueprint_refs ?? []]));
   const isImg = p => /\.(png|jpe?g|webp|gif)$/i.test(p);
-  const normRef = ref => String(ref ?? '').split('#')[0].replace(/\\/g, '/').trim();
   const cleanText = v => String(v ?? '').replace(/\s+/g, ' ').trim();
-  const toRel = ref => {
-    const bare = normRef(ref);
-    if (!bare || path.isAbsolute(bare)) return '';
-    return relDisplay(root, path.resolve(root, bare));
-  };
+  const toRel = ref => { const bare = String(ref ?? '').split('#')[0].replace(/\\/g, '/').trim(); return (!bare || path.isAbsolute(bare)) ? '' : relDisplay(root, path.resolve(root, bare)); };
   const cuIdLabel = unit?.change_unit_id ?? unit?.id ?? 'CU';
-  const gaps = [];
+  const gaps = [], factsByRef = new Map();
 
-  // Map blueprint facts by exact source_ref so each occurrence keeps its real design fact
-  const factsByExactRef = new Map();
-  const pushFact = (map, key, val) => {
-    const txt = cleanText(val);
-    if (!key || !txt) return;
-    const list = map.get(key) ?? [];
-    if (!list.includes(txt)) list.push(txt);
-    map.set(key, list);
-  };
   for (const fct of bp?.discovery?.facts ?? []) {
-    const rawRef = cleanText(fct?.provenance?.source_ref);
-    if (!rawRef) continue;
-    const val = fct?.value || fct?.summary || '';
-    pushFact(factsByExactRef, rawRef, val);
+    const k = cleanText(fct?.provenance?.source_ref), v = cleanText(fct?.value || fct?.summary);
+    if (!k || !v) continue;
+    const list = factsByRef.get(k) ?? [];
+    if (!list.includes(v)) list.push(v);
+    factsByRef.set(k, list);
   }
   const selectedByAddr = new Map();
-  for (const entry of selected ?? []) {
-    const addr = entry?.address || (entry?.ref ? blueprintRefAddress(entry.ref) : '');
-    if (addr && entry?.target && typeof entry.target === 'object') selectedByAddr.set(addr, entry.target);
+  for (const e of selected ?? []) {
+    const addr = e?.address || (e?.ref ? blueprintRefAddress(e.ref) : '');
+    if (addr && e?.target && typeof e.target === 'object') selectedByAddr.set(addr, e.target);
   }
-  const actionFromTarget = t => cleanText(t?.responsibility || t?.user_action || t?.behavior || t?.target_state || t?.delta || t?.summary || t?.description || '');
+  const actionOf = t => cleanText(t?.responsibility || t?.user_action || t?.behavior || t?.target_state || t?.delta || t?.summary || t?.description);
 
-  // Authoritative adopted source_index files (ONLY adopted versions when Story/materials exist; never iterate historical versions!)
-  const hasMatFile = Boolean(bpFeatureDir && fs.existsSync(path.join(bpFeatureDir, 'AR', 'story-src', 'materials.json')));
   let adoptedByPath = null;
-  if ((hasStory || hasMatFile) && parentFeature) {
+  if ((hasStory || Boolean(bpFeatureDir && fs.existsSync(path.join(bpFeatureDir, 'AR', 'story-src', 'materials.json')))) && parentFeature) {
     const adoptedRes = resolveAdoptedMaterials(root, parentFeature, { designRead: bpRead });
-    if (Array.isArray(adoptedRes.adopted_gaps) && adoptedRes.adopted_gaps.length) {
-      gaps.push(...adoptedRes.adopted_gaps);
-    }
+    if (adoptedRes.adopted_gaps?.length) gaps.push(...adoptedRes.adopted_gaps);
     adoptedByPath = new Map();
-    for (const u of adoptedRes.adoptedPrototypes ?? []) {
-      if (!u?.path) continue;
-      const pRel = relDisplay(root, path.isAbsolute(u.path) ? u.path : path.resolve(root, u.path));
-      if (isImg(pRel) && !adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { source_id: u.owner || null, version: u.version ?? null, role: 'asset', path: pRel });
-    }
-    for (const f of adoptedRes.adoptedFiles ?? []) {
-      if (!f?.path || f.reference) continue;
-      const pRel = relDisplay(root, path.isAbsolute(f.path) ? f.path : path.resolve(root, f.path));
-      if (isImg(pRel) && !adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { source_id: f.source_id || null, version: f.version ?? null, role: f.role || null, path: pRel });
-    }
+    const putAdopted = (p, rec) => {
+      if (!p) return;
+      const pRel = relDisplay(root, path.isAbsolute(p) ? p : path.resolve(root, p));
+      if (isImg(pRel) && !adoptedByPath.has(pRel)) adoptedByPath.set(pRel, { ...rec, path: pRel });
+    };
+    for (const u of adoptedRes.adoptedPrototypes ?? []) putAdopted(u?.path, { source_id: u.owner || null, version: u.version ?? null, role: 'asset' });
+    for (const f of adoptedRes.adoptedFiles ?? []) if (!f?.reference) putAdopted(f?.path, { source_id: f.source_id || null, version: f.version ?? null, role: f.role || null });
   }
 
-  // Collect raw per-occurrence image references (preserving object ref, source ref, and real behavior without cross-occurrence borrowing)
-  const occurrences = [];
-  const occSeen = new Set();
+  const occurrences = [], occSeen = new Set();
   const addOcc = (rawRef, objectRef, behaviorText) => {
-    const refStr = cleanText(rawRef);
-    const bare = normRef(refStr);
-    if (!bare) return;
-    const rel = toRel(bare);
+    const refStr = cleanText(rawRef), rel = toRel(refStr);
     if (!rel || !isImg(rel)) return;
-    const factList = factsByExactRef.get(refStr) ?? [];
-    const beh = cleanText(behaviorText) || factList.join('；');
+    const beh = cleanText(behaviorText) || (factsByRef.get(refStr) ?? []).join('；');
     const key = `${rel}\0${refStr}\0${objectRef}\0${beh}`;
-    if (occSeen.has(key)) return;
-    occSeen.add(key);
-    occurrences.push({ path: rel, ref: refStr, object_ref: objectRef, behavior: beh });
+    if (!occSeen.has(key)) { occSeen.add(key); occurrences.push({ path: rel, ref: refStr, object_ref: objectRef, behavior: beh }); }
   };
-
   for (const item of currentScopeItems(bp)) {
     if (!tracedRefsByItem.has(item.item_id) || !item.source_ref) continue;
-    const tracedTargets = (tracedRefsByItem.get(item.item_id) ?? []).map(a => selectedByAddr.get(a)).filter(Boolean);
-    const tracedBeh = tracedTargets.map(actionFromTarget).filter(Boolean).join('；');
+    const tracedBeh = (tracedRefsByItem.get(item.item_id) ?? []).map(a => actionOf(selectedByAddr.get(a))).filter(Boolean).join('；');
     addOcc(item.source_ref, `scope_item:${item.item_id}`, cleanText(item.summary || item.description || item.title) || tracedBeh);
   }
   addOcc(unit?.provenance?.source_ref, `cu:${cuIdLabel}`, unit?.purpose || unit?.summary || '');
   addOcc(unit?.source_ref, `cu:${cuIdLabel}`, unit?.purpose || '');
-  for (const entry of selected ?? []) {
-    const t = entry?.target;
-    if (!t || typeof t !== 'object') continue;
-    const act = actionFromTarget(t);
-    const objRef = entry?.address || (entry?.ref ? blueprintRefAddress(entry.ref) : '') || t.node_id || t.id || cuIdLabel;
-    addOcc(t?.provenance?.source_ref, objRef, act);
-    addOcc(t?.source_ref, objRef, act);
+  for (const e of selected ?? []) {
+    if (!e?.target || typeof e.target !== 'object') continue;
+    const act = actionOf(e.target), objRef = e?.address || (e?.ref ? blueprintRefAddress(e.ref) : '') || e.target.node_id || e.target.id || cuIdLabel;
+    addOcc(e.target?.provenance?.source_ref, objRef, act);
+    addOcc(e.target?.source_ref, objRef, act);
   }
 
   const derivedPaths = new Set(occurrences.map(o => o.path));
   if (Array.isArray(explicitUx)) {
-    const explicitNormSet = new Set();
+    const explicitSet = new Set();
     for (const u of explicitUx) {
-      const rawPath = typeof u === 'string' ? u : u?.path;
-      const cleanPath = cleanText(rawPath).replace(/\\/g, '/');
+      const cleanPath = cleanText(typeof u === 'string' ? u : u?.path).replace(/\\/g, '/');
       if (!cleanPath) continue;
-      const abs = path.isAbsolute(cleanPath) ? cleanPath : path.resolve(root, cleanPath);
-      const rel = relDisplay(root, abs);
+      const abs = path.isAbsolute(cleanPath) ? cleanPath : path.resolve(root, cleanPath), rel = relDisplay(root, abs);
       if (rel.startsWith('..') || !fs.existsSync(abs) || !fs.statSync(abs).isFile() || !isImg(rel)) {
         gaps.push({ kind: 'missing_ux_file', path: rel, ref: cleanPath, object_ref: `cu:${cuIdLabel}`, reason: `显式 --ux 原型图路径无效或盘上缺失：${cleanPath}`, return_to: 'story' });
         continue;
       }
-      explicitNormSet.add(rel);
+      explicitSet.add(rel);
       if (!derivedPaths.has(rel)) {
-        gaps.push({
-          kind: 'unmatched_cu_ux_image',
-          path: rel,
-          ref: cleanPath,
-          object_ref: `cu:${cuIdLabel}`,
-          reason: `显式 --ux 原型图 ${rel} 不属于当前 CU（${cuIdLabel}）的蓝图设计关系（禁止借用兄弟单元或凭 --ux 自造归属）`,
-          return_to: 'design',
-        });
+        gaps.push({ kind: 'unmatched_cu_ux_image', path: rel, ref: cleanPath, object_ref: `cu:${cuIdLabel}`, reason: `显式 --ux 原型图 ${rel} 不属于当前 CU（${cuIdLabel}）的蓝图设计关系（禁止借用兄弟单元或凭 --ux 自造归属）`, return_to: 'design' });
       }
     }
     for (const reqPath of derivedPaths) {
-      if (!explicitNormSet.has(reqPath)) {
-        gaps.push({
-          kind: 'missing_cu_ux_image',
-          path: reqPath,
-          ref: reqPath,
-          object_ref: `cu:${cuIdLabel}`,
-          reason: `显式 --ux 遗漏了当前 CU（${cuIdLabel}）蓝图设计关系所需的原型图 ${reqPath}`,
-          return_to: 'story',
-        });
-      }
+      if (!explicitSet.has(reqPath)) gaps.push({ kind: 'missing_cu_ux_image', path: reqPath, ref: reqPath, object_ref: `cu:${cuIdLabel}`, reason: `显式 --ux 遗漏了当前 CU（${cuIdLabel}）蓝图设计关系所需的原型图 ${reqPath}`, return_to: 'story' });
     }
   }
 
-  // Validate each occurrence against disk + adopted version + non-empty real UI behavior; group by physical file preserving all behaviors
   const byFile = new Map();
   for (const occ of occurrences) {
     const abs = path.resolve(root, occ.path);
@@ -1086,37 +903,17 @@ export function resolveCuUxImages(root, bpFeatureDir, n, bp, unit, selected, exp
       gaps.push({ kind: 'missing_ux_behavior', path: occ.path, ref: occ.ref, object_ref: occ.object_ref, reason: `原型图 ${occ.path}（${occ.object_ref}）缺少真实界面动作依据`, return_to: 'design' });
       continue;
     }
-    const sourceIdVal = adopted?.source_id || null;
-    const versionVal = adopted?.version ?? null;
-    const ownerLabel = sourceIdVal
-      ? `${sourceIdVal}${versionVal !== null && versionVal !== undefined ? `@v${versionVal}` : ''}`
-      : cuIdLabel;
-    let entry = byFile.get(occ.path);
-    if (!entry) {
-      entry = { path: occ.path, owner: ownerLabel, source_id: sourceIdVal, version: versionVal, behaviors: [], occurrences: [] };
-      byFile.set(occ.path, entry);
-    }
+    const sourceId = adopted?.source_id || null, version = adopted?.version ?? null;
+    const owner = sourceId ? `${sourceId}${version !== null ? `@v${version}` : ''}` : cuIdLabel;
+    const entry = byFile.get(occ.path) ?? { path: occ.path, owner, source_id: sourceId, version, behaviors: [], occurrences: [] };
+    if (!byFile.has(occ.path)) byFile.set(occ.path, entry);
     if (!entry.behaviors.includes(occ.behavior)) entry.behaviors.push(occ.behavior);
-    entry.occurrences.push({
-      source_id: sourceIdVal,
-      owner: ownerLabel,
-      version: versionVal,
-      path: occ.path,
-      ref: occ.ref,
-      object_ref: occ.object_ref,
-      behavior: occ.behavior,
-    });
+    entry.occurrences.push({ source_id: sourceId, owner, version, path: occ.path, ref: occ.ref, object_ref: occ.object_ref, behavior: occ.behavior });
   }
-
-  const images = [...byFile.values()].map(e => ({
-    path: e.path,
-    owner: e.owner,
-    ...(e.source_id ? { source_id: e.source_id } : {}),
-    ...(e.version !== null ? { version: e.version } : {}),
-    behavior: e.behaviors.join('；'),
-    occurrences: e.occurrences,
-  }));
-  return { images, gaps };
+  return {
+    images: [...byFile.values()].map(e => ({ path: e.path, owner: e.owner, ...(e.source_id ? { source_id: e.source_id } : {}), ...(e.version !== null ? { version: e.version } : {}), behavior: e.behaviors.join('；'), occurrences: e.occurrences })),
+    gaps,
+  };
 }
 
 const relFromStory = rel => path.posix.relative('AR', String(rel ?? '').split(path.sep).join('/'));
@@ -1539,7 +1336,7 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
           seenAvailProto.add(protoKey);
           availablePrototypes.push({
             path: pRel, relPath: posix(aRow.path), sha256: aSha, owner: s.source_id, version: v.version,
-            caption: readingNoteFor(readingRel, aRow.path),
+            caption: boundNoteFor(aRow.path),
           });
         }
       }

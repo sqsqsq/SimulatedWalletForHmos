@@ -24,37 +24,17 @@ const KNOWLEDGE_CHECK_PREFIX = 'knowledge_';
 
 const SUPPORTED_PHASES = new Set(['spec', 'plan', 'coding', 'review', 'ut', 'testing']);
 
-/** 动态构造本阶段被审知识判断对象：对齐原生当前验收来源（绝不把派生验收写死成 acceptance.yaml）与按场景 ut_layer 分侧。 */
+/** 动态构造本阶段被审知识判断对象：对齐原生当前验收来源与按场景 ut_layer 分侧。 */
 function describeVerifierSubject(phase, inputs = null) {
-  const accDesc = inputs?.acceptanceSource || '当前阶段原生验收来源';
-  if (phase === 'spec') {
-    return {
-      file: accDesc,
-      what: '本施工单位承接的适用规约条目（蓝图适用性事实里判定适用的）有没有验收条目承接（`knowledge_refs` 列着它）',
-    };
-  }
-  if (phase === 'plan') {
-    return {
-      file: 'contracts.yaml',
-      what: '每条承接的适用规约条目挂在哪个实体上（`must`，`source_ref` 指条目）、选中模式的角色由哪个实体承担（`pattern_roles`）',
-    };
-  }
-  if (phase === 'coding') {
-    return { file: 'contracts.yaml', what: '契约实体上的每条 `must`，代码里有没有落实' };
-  }
-  if (phase === 'review') {
-    return { file: 'contracts.yaml', what: '契约实体上的每条 `must`，复核表里一处落点一行的结论' };
-  }
-  if (phase === 'ut') {
-    return {
-      file: `contracts.yaml 与 ${accDesc}`,
-      what: '对照当前契约 `must` 与当前验收中按 `ut_layer` 分派到 UT 侧的场景核对单测证据与实体责任',
-    };
-  }
-  return {
-    file: `contracts.yaml 与 ${accDesc}`,
-    what: '对照当前契约 `must` 与当前验收中按 `ut_layer` 分派到实机侧的场景核对实机证据与实体责任',
+  const acc = inputs?.acceptanceSource || '当前阶段原生验收来源';
+  const map = {
+    spec: { file: acc, what: '本施工单位承接的适用规约条目（蓝图适用性事实里判定适用的）有没有验收条目承接（`knowledge_refs` 列着它）' },
+    plan: { file: 'contracts.yaml', what: '每条承接的适用规约条目挂在哪个实体上（`must`，`source_ref` 指条目）、选中模式的角色由哪个实体承担（`pattern_roles`）' },
+    coding: { file: 'contracts.yaml', what: '契约实体上的每条 `must`，代码里有没有落实' },
+    review: { file: 'contracts.yaml', what: '契约实体上的每条 `must`，复核表里一处落点一行的结论' },
+    ut: { file: `contracts.yaml 与 ${acc}`, what: '对照当前契约 `must` 与当前验收中按 `ut_layer` 分派到 UT 侧的场景核对单测证据与实体责任' },
   };
+  return map[phase] ?? { file: `contracts.yaml 与 ${acc}`, what: '对照当前契约 `must` 与当前验收中按 `ut_layer` 分派到实机侧的场景核对实机证据与实体责任' };
 }
 
 /** 表格一格：竖线转义、换行压成空格，空值写「—」。 */
@@ -219,54 +199,25 @@ function allChecksFragment(checks) {
 function capInjectedFragment(projectRoot, feature, phase, checkIds, checks, source, fullText, summaryLine) {
   if (Buffer.byteLength(fullText, 'utf8') <= VERIFIER_INJECT_LIMIT) return [fullText];
   const fullSha = crypto.createHash('sha256').update(fullText, 'utf8').digest('hex');
-  const cuDir = featureDir(projectRoot, feature) || featureRoot(projectRoot, feature);
-  const outPath = path.join(cuDir, 'context', `verifier-obligations-${phase}-${fullSha}.md`);
+  const outPath = path.join(featureDir(projectRoot, feature) || featureRoot(projectRoot, feature), 'context', `verifier-obligations-${phase}-${fullSha}.md`);
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  let needsWrite = true;
-  if (fs.existsSync(outPath)) {
-    try {
-      const existingSha = crypto.createHash('sha256').update(fs.readFileSync(outPath)).digest('hex');
-      if (existingSha === fullSha) needsWrite = false;
-    } catch { needsWrite = true; }
-  }
-  if (needsWrite) {
+  const sameDisk = fs.existsSync(outPath) && (() => { try { return crypto.createHash('sha256').update(fs.readFileSync(outPath)).digest('hex') === fullSha; } catch { return false; } })();
+  if (!sameDisk) {
     const tmpPath = `${outPath}.${process.pid}.tmp`;
     fs.writeFileSync(tmpPath, fullText, 'utf8');
     fs.renameSync(tmpPath, outPath);
   }
-  const rel = relDisplay(projectRoot, outPath);
-  const checkRows = checkIds.map(id => `- \`${id}\`（${checks[id]?.severity ?? 'MAJOR'}）`);
-  const core = [
-    `## 本阶段扩展语义判据与完整对照表指针（${phase}）`,
-    `- 被审真相：\`${source.file}\`（${source.what}）`,
-    ...checkRows,
-    `- 完整对照表路径：\`${rel}\``,
-    `- 完整对照表 SHA-256：\`sha256:${fullSha}\``,
-    '- **必做**：实际内容超过 3072 B 注入上限，已完整落盘上列文件（零删减）；派发后须先完整读取该文件及所列原件，再按原生 Verifier 合同逐条裁决。',
-  ];
-  const compactCore = [
-    `## 本阶段扩展语义判据与完整对照表指针（${phase}）`,
-    `- 被审真相：\`${source.file}\``,
-    `- 语义判据（${checkIds.length} 项）：${checkIds.join('、')}`,
-    `- 完整对照表路径：\`${rel}\``,
-    `- 完整对照表 SHA-256：\`sha256:${fullSha}\``,
-    '- **必做**：实际内容超出 3072 B 注入上限，已完整落盘上列文件（零删减）；先完整读取该文件及所列原件，再逐条裁决。',
-  ];
-  const withHint = summaryLine ? [...core, `- 义务概况：${summaryLine}`] : core;
-  let text = withHint.join('\n');
-  if (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) text = core.join('\n');
-  if (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) text = compactCore.join('\n');
-  if (Buffer.byteLength(text, 'utf8') > VERIFIER_INJECT_LIMIT) {
-    text = [
-      `## 本阶段扩展语义判据与完整对照表指针（${phase}）`,
-      `- 被审真相：\`${source.file}\``,
-      `- 语义判据：共 ${checkIds.length} 项（详见证对照表及 overlay）`,
-      `- 完整对照表路径：\`${rel}\``,
-      `- 完整对照表 SHA-256：\`sha256:${fullSha}\``,
-      '- **必做**：超出注入上限已完整落盘（零删减），先完整读取该文件再裁决。',
-    ].join('\n');
-  }
-  return [text];
+  const rel = relDisplay(projectRoot, outPath), head = `## 本阶段扩展语义判据与完整对照表指针（${phase}）`;
+  const ptr = [`- 完整对照表路径：\`${rel}\``, `- 完整对照表 SHA-256：\`sha256:${fullSha}\``];
+  const fullTip = '- **必做**：实际内容超过 3072 B 注入上限，已完整落盘上列文件（零删减）；派发后须先完整读取该文件及所列原件，再按原生 Verifier 合同逐条裁决。';
+  const core = [head, `- 被审真相：\`${source.file}\`（${source.what}）`, ...checkIds.map(id => `- \`${id}\`（${checks[id]?.severity ?? 'MAJOR'}）`), ...ptr, fullTip];
+  const variants = [
+    ...(summaryLine ? [[...core, `- 义务概况：${summaryLine}`]] : []),
+    core,
+    [head, `- 被审真相：\`${source.file}\``, `- 语义判据（${checkIds.length} 项）：${checkIds.join('、')}`, ...ptr, fullTip],
+    [head, `- 被审真相：\`${source.file}\``, `- 语义判据：共 ${checkIds.length} 项（详见证对照表及 overlay）`, ...ptr, '- **必做**：超出注入上限已完整落盘（零删减），先完整读取该文件再裁决。'],
+  ].map(v => v.join('\n'));
+  return [variants.find(t => Buffer.byteLength(t, 'utf8') <= VERIFIER_INJECT_LIMIT) ?? variants.at(-1)];
 }
 
 /**
