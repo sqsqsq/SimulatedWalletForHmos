@@ -38,7 +38,7 @@ export default guard('ut', async (ctx) => {
 
   if (!dispatch.wanted.length) {
     if (!problems.length) {
-      skipped.push({ what: '验收条目 UT 结构映射', why: '本单位知识义务无分派到 UT 侧的验收条目（其余条目已按 ut_layer / must.verify 显式分派到设备、人工或审查）' });
+      skipped.push({ what: '验收条目 UT 结构映射', why: '本单位知识义务当前无分派到 UT 侧的验收条目；请仍对照当前契约与他侧/人工分派核实实体责任' });
     }
     return done({ problems, warnings, skipped });
   }

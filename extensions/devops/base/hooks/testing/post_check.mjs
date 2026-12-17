@@ -28,7 +28,7 @@ export default guard('testing', async (ctx) => {
 
   const acceptance = inputs.acceptance;
   if (!acceptance) {
-    return done({ problems: [`验收拿不到（${inputs.why}）——义务按验收条目分派，没有验收就核不了实机场景覆盖`] });
+    return done({ problems: [`验收拿不到（${inputs.acceptanceSource}；${inputs.why}）——义务按验收条目分派，没有验收就核不了实机场景覆盖`] });
   }
 
   const dispatch = dispatchAcceptanceScenarios(obligations, acceptance, 'testing', inputs.acceptanceSource);
@@ -37,7 +37,7 @@ export default guard('testing', async (ctx) => {
 
   if (!dispatch.wanted.length) {
     if (!problems.length) {
-      skipped.push({ what: '验收条目实机结构映射', why: '本单位知识义务无分派到实机侧的验收条目（其余条目已按 ut_layer / must.verify 显式分派到 UT、人工或审查）' });
+      skipped.push({ what: '验收条目实机结构映射', why: '本单位知识义务当前无分派到实机侧的验收条目；请仍对照当前契约与他侧/人工分派核实实体责任' });
     }
     return done({ problems, skipped });
   }

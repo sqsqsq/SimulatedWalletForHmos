@@ -22,11 +22,11 @@ import { hostChapterProblems, stageNarrative } from '../shared/host-chapter.mjs'
 import { obligationsFromContracts, misplacedMust, patternRolesFromContracts, unidentifiedCarriers, verifyProblem }
   from '../shared/obligations.mjs';
 import { designStatPoints, planEventSectionRaw } from '../shared/stat-points.mjs';
-import { entityId, phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
+import { phaseArtifacts, resourceEntries } from '../shared/contracts.mjs';
 
 /**
- * 埋点归属与正文交付：保留蓝图归属引用解析（不可解析即阻塞）、空明细校验、外部缺口披露与可证明的显式责任方法存在性检查
- * （不限定表头列名、不建别称表，等义表头与无显式方法引用行交独立审查按原文核对）。
+ * 埋点归属与正文交付：保留蓝图归属引用解析（不可解析即阻塞）、空明细校验、外部缺口披露与小节原文定位/空节判定；
+ * 不按表头列名或正则提取方法名替审，实际落点方法与各结果结算交给独立审查按原文与契约核对。
  */
 function statProblems(want, contracts, narrative, group) {
   // 先聚合全部无法解析的归属问题，绝不被其他明细或跳过分支吞掉
@@ -45,15 +45,6 @@ function statProblems(want, contracts, narrative, group) {
   if (!sec.present) return;
   if (sec.bodyEmpty) {
     group.problems.push(`plan.md 第 ${sec.line} 行「埋点」小节正文为空——本单位承接蓝图埋点明细，须给出实际落点、适用结果与验证方式`);
-    return;
-  }
-  if (!contracts) { group.skipped.push({ what: '埋点显式责任方法存在性', why: '契约读不到' }); return; }
-  const list = (x) => (Array.isArray(x) ? x : []);
-  const declared = new Set(list(contracts.interfaces).flatMap(i => list(i?.methods).map(m => `${entityId('interfaces', i)}.${m?.name}`)));
-  for (const item of sec.explicitMethods) {
-    if (!declared.has(item.ref)) {
-      group.problems.push(`plan.md 第 ${item.line} 行「埋点」小节引用的责任方法 ${item.ref} 在 contracts.yaml 的 interfaces[].methods[] 里找不到——显式接口方法引用必须指向有效契约方法`);
-    }
   }
 }
 

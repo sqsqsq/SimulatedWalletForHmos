@@ -47,7 +47,7 @@ function reviewTable(text) {
 }
 
 export default guard('review', async (ctx) => {
-  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'review');
+  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'review', ctx.runId);
   // 每个出口都带上原生对本阶段输入报的问题与 C08 完整性核对：输入不成立时，本判据不适用或没跑成都不能自报通过
   const done = (r) => gate(ctx, { ...r, problems: [...inputs.problems, ...(r.problems ?? []), ...(inputs.dir ? c08ReportProblems(ctx.projectRoot, ctx.feature, 'review') : [])] });
   if (!inputs.dir) return done({});

@@ -101,37 +101,11 @@ export const planEventSection = (doc) => {
   return sub ? { from: sub.at, to: doc.headings.find(h => h.at > sub.at)?.at ?? doc.lines.length } : null;
 };
 
-const NON_METHOD_EXTS = new Set([
-  'ets', 'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'md', 'yaml', 'yml', 'json', 'json5',
-  'png', 'jpg', 'jpeg', 'webp', 'gif', 'svg', 'txt', 'xml', 'html', 'css', 'log', 'csv',
-  'pdf', 'docx', 'doc', 'py', 'java', 'kt', 'swift', 'c', 'cpp', 'h', 'hpp', 'sh', 'ps1',
-]);
-const EXPLICIT_METHOD_RE = /(?<![A-Za-z0-9_./-])([A-Z][A-Za-z0-9_$]*)\.([a-z][A-Za-z0-9_$]*)(?:\(\))?(?![A-Za-z0-9_./-])/g;
-
 /** 取出 plan.md「宿主扩展（可选）·埋点」小节原文及起始行号（供独立审查原样对照，不限定表头列名）。 */
 export function planEventSectionRaw(planText) {
   const doc = parseDocument(String(planText ?? '')), sec = planEventSection(doc);
-  if (!sec) return { present: false, line: null, text: '', bodyEmpty: true, explicitMethods: [] };
+  if (!sec) return { present: false, line: null, text: '', bodyEmpty: true };
   const bodyLines = doc.lines.slice(sec.from + 1, sec.to).map(l => l.trim()).filter(l => l && !l.startsWith('<!--'));
   const secText = doc.lines.slice(sec.from, sec.to).join('\n').trim();
-  const explicitMethods = [];
-  const seen = new Set();
-  for (const t of parseDocument(secText).tables) {
-    const lineNo = sec.from + t.line + 1;
-    t.rows.forEach((row, rIdx) => {
-      for (const cell of row) {
-        const cleaned = String(cell ?? '').replace(/[`*]/g, '');
-        for (const m of cleaned.matchAll(EXPLICIT_METHOD_RE)) {
-          if (NON_METHOD_EXTS.has(m[2].toLowerCase())) continue;
-          const ref = `${m[1]}.${m[2]}`;
-          const key = `${lineNo}:${rIdx}:${ref}`;
-          if (!seen.has(key)) {
-            seen.add(key);
-            explicitMethods.push({ ref, line: lineNo + 2 + rIdx });
-          }
-        }
-      }
-    });
-  }
-  return { present: true, line: sec.from + 1, text: secText, bodyEmpty: bodyLines.length === 0, explicitMethods };
+  return { present: true, line: sec.from + 1, text: secText, bodyEmpty: bodyLines.length === 0 };
 }

@@ -94,6 +94,9 @@ function obligationTable(projectRoot, feature, knowledge, inputs) {
   return rows;
 }
 
+const VERIFIER_KEY_RULE = '先核当前签发 subject 和实际受审原件。按本次适用义务判断覆盖，写明实际调用、场景结果、可回查原件及缺证影响。';
+const SCENARIO_DISPATCH_RULE = '逐条读当前验收，以每条场景的验证层和关注点安排验证。对照当前契约核实体责任。同源但关系未明的逐项核实，按需读实际断言和当次证据。两侧皆需的场景分别验收。人工、未运行或受阻的场景说明原件和缺口。';
+
 /**
  * ut / testing：与 post_check 共用 `dispatchAcceptanceScenarios` 分派结果，
  * 按完整 `source_ref` 与每条 AC 的 `ut_layer` 列出本阶段承担的场景及显式不适用说明。
@@ -105,15 +108,20 @@ function scenarioDispatchSection(phase, inputs) {
   const obligations = obligationsFromContracts(contracts);
   if (!obligations.length) return [];
   const d = dispatchAcceptanceScenarios(obligations, acceptance, phase, inputs.acceptanceSource);
-  const lines = [`本阶段知识验收场景分派（${phase} 侧，按完整 source_ref 取验收并集并按每条 AC 的 ut_layer 分侧，不按短号混并、不伪造实体归属）：`];
+  const focusField = phase === 'ut' ? 'ut_focus' : 'device_focus';
+  const lines = [
+    SCENARIO_DISPATCH_RULE,
+    `本阶段知识验收场景分派（${phase} 侧；验收来源：${inputs.acceptanceSource}；按完整 source_ref 取验收并集并按每条 AC 的 ut_layer 分侧，不按短号混并、不伪造实体归属）：`,
+  ];
   if (d.problems.length) lines.push(...d.problems.map(p => `- **分派问题**：${p}`));
   if (d.wanted.length) {
-    lines.push('| 规约来源 | 验收编号 | 场景侧（ut_layer） | 实体责任核对 |', '|---|---|---|---|');
+    lines.push(`| 规约来源 | 验收编号 | 场景侧（ut_layer） | 关注点（${focusField}） | 实体责任核对 |`, '|---|---|---|---|---|');
     for (const w of d.wanted) {
-      lines.push(`| ${cell(w.sourceRef)} | ${cell(w.id)} | ${cell(w.layer || 'fallback:must.verify')} | 从本场景的动作和结果核对由哪个实体承担 |`);
+      const layerText = w.layer || `fallback:${w.fallbackBasis ?? 'must.verify'}（缺 ut_layer，待核实体责任）`;
+      lines.push(`| ${cell(w.sourceRef)} | ${cell(w.id)} | ${cell(layerText)} | ${cell(w.item?.[focusField])} | 从本场景的动作和结果核对由哪个实体承担 |`);
     }
   } else {
-    lines.push('- 本阶段无分派到此侧的知识验收条目。');
+    lines.push('- 本阶段无分派到此侧的知识验收条目（仍须对照下方契约实体义务核实责任去向）。');
   }
   if (d.obligationsBySource?.length) {
     lines.push('', '各规约来源在契约中的现有实体义务（对照上表场景的动作与结果核对承担实体与验证责任）：',
@@ -125,7 +133,7 @@ function scenarioDispatchSection(phase, inputs) {
     }
   }
   if (d.skipped.length) {
-    lines.push(...d.skipped.map(s => `- 显式不适用（${s.what}）：${s.why}`));
+    lines.push(...d.skipped.map(s => `- 显式说明（${s.what}）：${s.why}`));
   }
   return lines;
 }
@@ -242,7 +250,7 @@ function capInjectedFragment(projectRoot, feature, phase, checkIds, checks, sour
  */
 function reviewerKnowledgeData(ctx) {
   try {
-    return { ok: true, ...knowledgeTaskData(ctx.projectRoot, { action: ctx.phase, audience: 'reviewer', feature: ctx.feature }) };
+    return { ok: true, ...knowledgeTaskData(ctx.projectRoot, { action: ctx.phase, audience: 'reviewer', feature: ctx.feature, ...(ctx.runId ? { goalRunId: ctx.runId } : {}) }) };
   } catch (e) {
     return {
       ok: false,
@@ -342,7 +350,7 @@ export default async function preVerifier(ctx) {
         : '激活清单里没有项目事实：取值不对照项目规则核，只核与知识无关的几件事。', ''] : []),
     '**项目知识核对重点**（登记齐不齐、编号在不在册由机械层核过；通用阶段质量与总 verdict 由原生规则裁定）：',
     '',
-    '0. **先独立打开上列原件、蓝图/验收与当前产物**逐项对照核查（不得仅凭作者适用摘要或定位摘要下结论；原生已装配的正文不在此重复粘贴）；',
+    `0. **${VERIFIER_KEY_RULE}** 先独立打开上列原件、蓝图/验收与当前产物逐项对照核查（不得仅凭作者适用摘要或定位摘要下结论；原生已装配的正文不在此重复粘贴）；`,
     '1. **核知识判断落到了本阶段产物**，上表是追溯入口：适用的要求在本阶段产物里落地了吗，落点是不是真的做这件事的实体（借挂、夹带点名）；',
     '   判断本身有问题（不适用的依据回查不到事实、豁免缺理由或补偿）时，指出来交设计负责方，不在本阶段改判；',
     '   项目事实登记的能力复用了吗；选中模式的角色由真实的分支、步骤与实体承担吗。',

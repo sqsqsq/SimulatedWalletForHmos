@@ -21,6 +21,7 @@ import { activation, blueprintKnowledge, entryOf, featureKnowledge, knowledgeCon
   unitDuties } from './knowledge-application.mjs';
 import { inspectScopeCandidate, loadNative, readBlueprint, readFeature, readSourceFiles, resolveFeatureArtifact } from './framework-access.mjs';
 import { activeKnowledge, HALVES, knowledgeRegistrations, selfCheck } from './knowledge.mjs';
+import { describeAcceptanceSource } from './contracts.mjs';
 import { obligationsFromContracts, patternRolesFromContracts, verifyChoices } from './obligations.mjs';
 import { designStatPoints, formatAcceptanceEntries, statDelivery } from './stat-points.mjs';
 import { baseRoot, extensionRoot, featureRoot, relDisplay } from './paths.mjs';
@@ -537,44 +538,8 @@ function scopeFrontLines(f, action, { audience = 'author' } = {}) {
   return [`- 当前范围持有者：${ownerId}`, `- 实际 \`phase_chain\`：${chainText}${reqNote}`, `- \`facts.md\` 归属：${factsLine}`];
 }
 
-/** 按原生 `inputs.acceptance` 绑定及真实可达路径呈现本阶段验收来源（S04/S05 同源规则），不按解析值或默认文件名猜路径。 */
-function acceptanceBasis(root, feature, f) {
-  const accSrc = f.inputs?.acceptance;
-  const accVal = f.spec?.acceptance ?? (accSrc?.state === 'resolved' ? accSrc.value ?? null : null);
-  const refs = accSrc?.binding?.source_refs?.length ? accSrc.binding.source_refs
-    : (accSrc?.binding?.dependencies ?? []).filter(d => d.exists && d.path).map(d => relDisplay(root, d.path));
-  const src = accSrc?.binding?.source;
-  const sourceDesc = src ? `${src.kind}${src.artifact ? ` ${src.artifact}` : src.provider_id ? ` ${src.provider_id}` : ''}` : 'derived';
-  const isArtifact = accSrc?.state === 'resolved' && src?.kind === 'artifact';
-  let loc;
-  if (accSrc?.state === 'resolved') {
-    if (isArtifact) {
-      if (refs.length) {
-        loc = refs.map(r => `\`${r}\``).join('、');
-      } else {
-        const localAcc = f.spec?.acceptance ? resolveFeatureArtifact(root, feature, 'acceptance.yaml') : null;
-        loc = localAcc?.exists
-          ? `\`${localAcc.relPath}\``
-          : `原生 artifact 绑定（${sourceDesc}，但绑定未提供真实路径）`;
-      }
-    } else {
-      loc = `原生 resolved acceptance（${sourceDesc}，蓝图 \`${f.blueprint_path || f.identity.blueprintId}\`${refs.length ? `，真实来源 ${refs.map(r => `\`${r}\``).join('、')}` : '，无独立落盘文件'}）`;
-    }
-  } else if (f.scope === 'not_frozen') {
-    const localAcc = resolveFeatureArtifact(root, feature, 'acceptance.yaml');
-    loc = localAcc.exists ? `未决（执行范围未冻结，只读预览，本地 \`${localAcc.relPath}\`）`
-      : f.blueprint_path ? `未决（执行范围未冻结，只读预览，蓝图 \`${f.blueprint_path}\`）`
-        : '未决（执行范围未冻结，只读预览，尚无本地或蓝图验收文件）';
-  } else if (accSrc?.state === 'invalid') {
-    loc = `未解析（${accSrc.detail ?? 'invalid'}${refs.length ? `；来源 ${refs.map(r => `\`${r}\``).join('、')}` : ''}）`;
-  } else if (f.spec?.acceptance) {
-    const localAcc = resolveFeatureArtifact(root, feature, 'acceptance.yaml');
-    loc = localAcc.exists ? `\`${localAcc.relPath}\`` : `当前阶段已产出验收值（绑定 ${sourceDesc}，无独立本地路径）`;
-  } else {
-    loc = `缺件（${accSrc?.state ?? 'absent'}${accSrc?.detail ? `：${accSrc.detail}` : ''}）`;
-  }
-  return { accSrc, accVal, refs, sourceDesc, isArtifact, loc };
-}
+/** 按原生 `inputs.<id>` 绑定及真实可达路径呈现本阶段验收来源（复用 `contracts.mjs:describeAcceptanceSource` 同源规则）。 */
+const acceptanceBasis = (root, feature, f) => describeAcceptanceSource(root, feature, f);
 
 function featureTask(root, feature, action, supplied, knowledge, audience = 'author') {
   const isAuthor = audience === 'author';
@@ -722,11 +687,11 @@ function featureTask(root, feature, action, supplied, knowledge, audience = 'aut
  * `unreachable` 是本单位相关的知识被登记受众挡在本动作之外（登记与消费者冲突）的那几条，单列出来；
  * Plan 审查的必审集合按 `documents` 取知识、把 `unreachable` 记成缺口，与送进同一份审查请求的任务正文同源。
  */
-export function knowledgeTaskData(root, { action, audience, blueprint, feature, requirement, requirementFile }) {
+export function knowledgeTaskData(root, { action, audience, blueprint, feature, requirement, requirementFile, goalRunId }) {
   // 激活知识先读：读不出按知识维护者的缺口报，后面核判断时不再撞同一处；本动作送哪些正文按同一次取得的判断定
   const knowledge = loadKnowledge(root);
   const task = blueprint ? blueprintTask(root, blueprint, action, knowledge)
-    : featureTask(root, feature, action, { requirement, requirementFile }, knowledge, audience);
+    : featureTask(root, feature, action, { requirement, requirementFile, ...(goalRunId ? { goalRunId } : {}) }, knowledge, audience);
   const cuLocateOnly = task.cuCompact === true && ['spec', 'plan'].includes(action);
   const { rows, gaps: routing, documents } = knowledgeBlock(root, action, knowledge, task.related ?? null, task.starter === true, task.cuCompact === true, cuLocateOnly);
   task.gaps.push(...routing);

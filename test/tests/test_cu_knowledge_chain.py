@@ -403,19 +403,23 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn("从每个业务节点走完适用的各个结果，在本次方案中找到谁何时获知、用哪个方法记录、如何避免重记，并检查缺项与错配", out["review"])
         self.assertIn("契约模式角色", out["review"])
         self.assertIn("节点表", out["review"])
-        # S05：等义异列表头（不写固定「统计点」「责任方法」列名）引有效方法时门禁放行且原文照样送独核；
+        # S05：等义异列表头（不写固定「统计点」「责任方法」列名）与普通字段/辅助调用（Order.status / Date.now()）不误拒且原文照样送独核；
         # 引用不存在的方法时，不靠词面正则替审，仍把「埋点」小节与契约方法原文并列交给独立审查判定。
         self.variant("plan/plan.md", self.plan_md(
-            "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
-            "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance |\n"
-            "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.refreshBalance |\n"))
+            "| 业务节点 | 业务结果 | 落点方法 | 口径说明 |\n|---|---|---|---|\n"
+            "| 余额刷新 / 保存结果 | 成功 | HomeRepository.refreshBalance | 读取 Order.status 并记录 Date.now() |\n"
+            "| 余额刷新 / 保存结果 | 拒绝 | HomeRepository.refreshBalance | 保留拒绝码 |\n"))
         renamed = self.probe(fresh=True)
         self.assertTrue(renamed["gate_ok"], renamed["gate"])
-        self.assertIn("| 业务节点 | 业务结果 | 落点方法 |", renamed["review"])
+        self.assertIn("| 业务节点 | 业务结果 | 落点方法 | 口径说明 |", renamed["review"])
+        self.assertIn("Order.status", renamed["review"])
+        self.assertIn("Date.now()", renamed["review"])
+        self.assertIn("先核当前签发 subject 和实际受审原件。按本次适用义务判断覆盖，写明实际调用、场景结果、可回查原件及缺证影响。", renamed["review"])
         self.variant("plan/plan.md", self.plan_md(
             "| 业务节点 | 业务结果 | 落点方法 |\n|---|---|---|\n"
             "| 余额刷新 / 保存结果 | 成功 | HomeRepository.nonExistentReport |\n"))
         bad_method = self.probe(fresh=True)
+        self.assertTrue(bad_method["gate_ok"], bad_method["gate"])
         self.assertIn("HomeRepository.nonExistentReport", bad_method["review"])
         self.assertIn("HomeRepository.refreshBalance", bad_method["review"])
         self.assertIn("当前方案「埋点」小节原文", bad_method["review"])
@@ -469,9 +473,19 @@ class TheDerivedUnitWithItsRole(ChainCase):
         if not coding_res.get("ok"):
             self.assertIn("capability_coding_context", coding_msg, coding_res)
 
-        # 空挂角色对照：只有定义、同文件与跨文件均零引用 -> pre_verifier 送出角色表与空挂判定要求，post_check 不报错缺失实体
+        # 空挂角色 + 同名字符串 / 单处直接注册对照：
+        # 1) 单处定义（无 @Entry、仅出现 1 次）不再被 coding post_check 按出现次数误拒；
+        # 2) 空挂角色加无关同名字符串（"HomeRepository"）仍由 pre_verifier 送出角色表与空挂判定要求供独核语义裁决。
         src_file.write_text(
             "export class HomeRepository { refreshBalance(): number { return 1; } }\n",
+            encoding="utf-8",
+        )
+        single_hit_msg = run_hook("coding")
+        self.assertNotIn("仅出现 1 次", single_hit_msg)
+        self.assertNotIn("找不到「HomeRepository」", single_hit_msg)
+        src_file.write_text(
+            "export class HomeRepository { refreshBalance(): number { return 1; } }\n"
+            "export class HomeModule { name(): string { return \"HomeRepository\"; } }\n",
             encoding="utf-8",
         )
         orphan_pre = expand_pre_verifier(self.root, run_pre("coding"))
@@ -480,7 +494,9 @@ class TheDerivedUnitWithItsRole(ChainCase):
         self.assertIn("节点表", orphan_pre)
         self.assertIn("HomeRepository.ets", orphan_pre)
         self.assertIn("空挂角色", orphan_pre)
+        self.assertIn("先核当前签发 subject 和实际受审原件。按本次适用义务判断覆盖，写明实际调用、场景结果、可回查原件及缺证影响。", orphan_pre)
         self.assertNotIn("找不到「HomeRepository」", run_hook("coding"))
+        self.assertNotIn("仅出现 1 次", run_hook("coding"))
         # 恢复同文件协作源码
         src_file.write_text(
             "export class HomeModule { run(): void { new HomeRepository().refreshBalance(); } }\n"
@@ -1002,8 +1018,8 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
         self.assertIn(fp, spec_front)
         self.assertIn("- 实际 `phase_chain`：`plan`；冻结请求 `requested_results`：`spec.md`、`plan.md`", spec_front)
         self.assertIn("- 请求产物：`spec/spec.md`、`acceptance.yaml`", spec_front)
-        self.assertIn("原生 `first_phase`=`plan`、当前无已发布基线；本阶段（`spec`）不在 `phase_chain` 但须交付获准产物", spec_front)
-        self.assertIn("先独立闭环时以本冻结身份建 `facts.md`（`established_by: spec`）并发布证据后再转后续阶段承接", spec_front)
+        self.assertIn("原生 `first_phase`=`plan`、当前尚无已发布基线（依当前执行请求内原生 facts 角色与写界办理，不得跳阶段自建基线）", spec_front)
+        self.assertNotIn("先独立闭环时以本冻结身份建 `facts.md`（`established_by: spec`）", spec_front)
         self.assertNotIn("expected_establishing", spec_front)
         spec_duties = spec_kt.stdout.split("## 3. 当前契约与义务", 1)[1].split("## 4.", 1)[0]
         self.assertIn("验收条目（完整字段）：", spec_duties)

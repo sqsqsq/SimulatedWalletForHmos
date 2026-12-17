@@ -142,31 +142,17 @@ export default guard('coding', async (ctx) => {
     }
   }
 
-  // ---- 2.5. 模式角色实体的确定性可证检查：实体存在且非零引用孤立定义（允许同文件有效协作，不强制跨文件）----
+  // ---- 2.5. 模式角色实体的确定性存在性检查（真实调用、注册与协作交独立审查 knowledge_landing_in_code 判定，不按出现次数代判）----
   for (const pr of roles) {
     const entity = String(pr.entity ?? '').trim();
     if (!entity) continue;
     const esc = entity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const wordRe = new RegExp(`\\b${esc}\\b`, 'g');
-    const entryRe = new RegExp(`@Entry\\b[\\s\\S]{0,120}\\b${esc}\\b`);
-    let hits = 0;
-    let isEntry = false;
-    for (const s of code) {
-      const m = s.blank.match(wordRe);
-      if (m) hits += m.length;
-      if (entryRe.test(s.blank)) isEntry = true;
-    }
-    if (hits === 0) {
+    const wordRe = new RegExp(`\\b${esc}\\b`);
+    if (!code.some(s => wordRe.test(s.blank))) {
       if (partial) unproven.push(`模式 ${pr.patternRef} 的角色「${pr.role}」（${pr.entityPath}）的存在性`);
       else {
         problems.push(`模式 ${pr.patternRef} 的角色「${pr.role}」挂在「${pr.entityPath}」上，实际实现代码里找不到「${entity}」`
           + '——门禁在抹掉注释后的实际实现文件里按整词核实体存在性，只在注释里出现不算');
-      }
-    } else if (hits === 1 && !isEntry) {
-      if (partial) unproven.push(`模式 ${pr.patternRef} 的角色「${pr.role}」（${pr.entityPath}）的调用或协作`);
-      else {
-        problems.push(`模式 ${pr.patternRef} 的角色「${pr.role}」（${pr.entityPath}）在全部实际实现代码里仅出现 1 次（仅定义、同文件与跨文件均无任何调用或引用）`
-          + '——允许同文件有效协作，但仅声明从未引用的空挂角色不构成模式落地');
       }
     }
   }

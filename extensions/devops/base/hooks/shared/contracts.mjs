@@ -6,6 +6,7 @@
  */
 import * as fs from 'node:fs';
 import { featureDir, readFeature, resolveFeatureArtifact } from './framework-access.mjs';
+import { relDisplay } from './paths.mjs';
 
 /**
  * 实体引用语法：`<集合>.<实体>[.<成员>]`。
@@ -21,30 +22,90 @@ const ENTITY_KINDS = [
 ];
 
 /**
+ * 按原生 `inputs.<id>.binding.source`（Testing 取 `cases`，其余阶段取 `acceptance`）与真实可达路径
+ * 投影当前阶段的有效验收/用例来源；供 `phaseArtifacts` 与 `knowledge-task.mjs` 共用，不按解析值或默认文件名猜路径。
+ */
+export function describeAcceptanceSource(projectRoot, feature, f) {
+  const inputId = f?.phase === 'testing' && f?.inputs?.cases ? 'cases' : 'acceptance';
+  const accSrc = f?.inputs?.[inputId] ?? null;
+  const accVal = f?.spec?.acceptance ?? (accSrc?.state === 'resolved' && accSrc.value && !Array.isArray(accSrc.value) ? accSrc.value : null);
+  const src = accSrc?.binding?.source ?? null;
+  const sourceDesc = src
+    ? (src.kind === 'artifact' ? `artifact ${src.artifact ?? inputId}` : `${src.kind} ${src.provider_id ?? inputId}`)
+    : null;
+  const rawRefs = Array.isArray(accSrc?.binding?.source_refs) && accSrc.binding.source_refs.length
+    ? accSrc.binding.source_refs.filter(Boolean)
+    : (accSrc?.binding?.dependencies ?? []).filter(d => d?.exists && d?.path).map(d => relDisplay(projectRoot, d.path));
+  const refs = [...new Set(rawRefs.map(r => String(r).replace(/\\/g, '/')))];
+  const isArtifact = accSrc?.state === 'resolved' && src?.kind === 'artifact';
+  let label;
+  let loc;
+  if (accSrc?.state === 'resolved') {
+    if (isArtifact) {
+      if (refs.length) {
+        label = refs[0];
+        loc = refs.map(r => `\`${r}\``).join('、');
+      } else {
+        const localAcc = f?.spec?.acceptance ? resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml') : null;
+        label = localAcc?.exists ? localAcc.relPath : `原生 artifact 绑定（${sourceDesc}，未提供真实路径）`;
+        loc = localAcc?.exists ? `\`${localAcc.relPath}\`` : `原生 artifact 绑定（${sourceDesc}，但绑定未提供真实路径）`;
+      }
+    } else {
+      const bpRef = f?.blueprint_path || f?.identity?.blueprintId || null;
+      label = `原生派生验收（${sourceDesc ?? 'derived'}${f?.blueprint_path ? `，蓝图 ${f.blueprint_path}` : refs.length ? `，来源 ${refs[0]}` : '，无独立落盘路径'}）`;
+      loc = `原生 resolved ${inputId}（${sourceDesc ?? 'derived'}${bpRef ? `，蓝图 \`${bpRef}\`` : ''}${refs.length ? `，真实来源 ${refs.map(r => `\`${r}\``).join('、')}` : '，无独立落盘文件'}）`;
+    }
+  } else if (f?.scope === 'not_frozen') {
+    // 独立无运行 Feature 本地只读预览：仅在当前 readFeature 实际读出解析值且原生确认物理路径存在时给本地路径，并显式标明预览身份
+    const localAcc = f?.spec?.acceptance ? resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml') : null;
+    label = localAcc?.exists ? `未冻结只读预览（本地 ${localAcc.relPath}）`
+      : f?.blueprint_path ? `未冻结只读预览（蓝图 ${f.blueprint_path}）`
+        : '未冻结只读预览（尚无本地验收文件）';
+    loc = localAcc?.exists ? `未决（执行范围未冻结，只读预览，本地 \`${localAcc.relPath}\`）`
+      : f?.blueprint_path ? `未决（执行范围未冻结，只读预览，蓝图 \`${f.blueprint_path}\`）`
+        : '未决（执行范围未冻结，只读预览，尚无本地或蓝图验收文件）';
+  } else if (accSrc?.state === 'invalid') {
+    label = `未解析（${inputId}=${accSrc.detail ?? 'invalid'}）`;
+    loc = `未解析（${accSrc.detail ?? 'invalid'}${refs.length ? `；来源 ${refs.map(r => `\`${r}\``).join('、')}` : ''}）`;
+  } else if (f?.spec?.acceptance) {
+    // 本阶段自身产生的本地文件（如 spec 阶段产出 acceptance.yaml）：仅在非派生且原生返回真实存在路径时给路径
+    const isDerivedVal = String(f.spec.acceptance.source ?? '').startsWith('derive.');
+    const localAcc = !isDerivedVal ? resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml') : null;
+    label = localAcc?.exists ? localAcc.relPath : `当前阶段验收（${sourceDesc ? `绑定 ${sourceDesc}，` : ''}无独立本地路径）`;
+    loc = localAcc?.exists ? `\`${localAcc.relPath}\`` : `当前阶段已产出验收值（${sourceDesc ? `绑定 ${sourceDesc}，` : ''}无独立本地路径）`;
+  } else {
+    label = `缺件（${inputId}=${accSrc?.state ?? 'absent'}${accSrc?.detail ? `：${accSrc.detail}` : ''}）`;
+    loc = `缺件（${accSrc?.state ?? 'absent'}${accSrc?.detail ? `：${accSrc.detail}` : ''}）`;
+  }
+  return { inputId, accSrc, accVal, refs, sourceDesc: sourceDesc ?? 'derived', isArtifact, label, loc };
+}
+
+/**
  * 本阶段要核的契约、验收与用例 —— 原生检查器看到的同一份规格（`readFeature(...).spec`）：
  * 范围冻结后是原生解析器选定的输入加本阶段自己的产出（派生、复用、物化都由原生定），没冻结时是原生按本地文件读出的规格。
  * 扩展不另读 YAML、不按文件有无选来源；原生对这个 Feature 与本阶段输入报的问题（身份、过期、形状、缺必需输入）原样带回。
  *
  * @returns {{dir: string|null, contracts: object|null, acceptance: object|null, useCases: object|null,
- *   scope: string, requiredOutputs: string[]|null, outputsReason: string|null, acceptanceSource: string,
- *   artifact: (name: string) => object, problems: string[], why: string}} `dir` 是原生身份给出的目录（认不出为 null）；`why` 是某份拿不到时的一句原因
+ *   cases: object|null, scope: string, requiredOutputs: string[]|null, outputsReason: string|null,
+ *   acceptanceSource: string, acceptanceRefs: string[], artifact: (name: string) => object, problems: string[], why: string}}
  */
 export function phaseArtifacts(projectRoot, feature, phase, runId = null) {
   const f = readFeature(projectRoot, feature, phase, runId ? { goalRunId: runId } : {});
   const problems = (f.issues ?? []).map(i => `原生 ${i.code ?? i.id ?? '问题'}：${i.message ?? ''}`);
-  const accSrc = f.inputs?.acceptance;
-  const accFromArtifact = accSrc?.state === 'resolved'
-    ? accSrc.binding?.source?.kind === 'artifact'
-    : Boolean(f.spec?.acceptance);
+  const accInfo = describeAcceptanceSource(projectRoot, feature, f);
   return {
     dir: featureDir(projectRoot, feature),
-    contracts: f.spec?.contracts ?? null, acceptance: f.spec?.acceptance ?? null, useCases: f.spec?.useCases ?? null,
+    contracts: f.spec?.contracts ?? null,
+    acceptance: accInfo.accVal,
+    useCases: f.spec?.useCases ?? null,
+    cases: f.inputs?.cases ?? null,
     scope: f.scope ?? 'not_frozen',
     scopeOwner: f.scope_owner ?? null,
     runId: f.run_id ?? runId ?? null,
     requiredOutputs: Array.isArray(f.required_outputs) ? f.required_outputs : null,
     outputsReason: f.required_outputs_reason ?? null,
-    acceptanceSource: accFromArtifact ? 'acceptance.yaml' : '原生派生验收',
+    acceptanceSource: accInfo.label,
+    acceptanceRefs: accInfo.refs,
     artifact: name => resolveFeatureArtifact(projectRoot, feature, name),
     problems,
     why: problems.length ? problems.join('；') : f.scope === 'frozen' ? `原生 ${phase} 阶段解析没有给出这一份` : '本地还没有这一份',

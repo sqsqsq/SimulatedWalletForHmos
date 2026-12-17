@@ -509,23 +509,38 @@ class S05ScenarioDispatchAndNativeStructuralMapping(NeutralKnowledgeCase):
             "  { criteria: [{ id: 'AC-006', ut_layer: 'manual', knowledge_refs: [R1] }], boundaries: [] });\n"
             "const cSameId = run({ interfaces: [{ class: 'Session', methods: [{ name: 'a', must: [{ text: 'a', source_ref: R1, verify: 'ut' }] }, { name: 'b', must: [{ text: 'b', source_ref: R2, verify: 'ut' }] }] }] },\n"
             "  { criteria: [{ id: 'AC-010', ut_layer: 'unit', knowledge_refs: [R1, R2] }], boundaries: [] });\n"
-            "process.stdout.write(JSON.stringify({ c4, c6, c7, cSameId }));\n"
+            "const cOmitted = run({ interfaces: [{ class: 'Session', methods: [{ name: 'a', must: [{ text: 'a', source_ref: R1, verify: 'ut' }] }] }] },\n"
+            "  { criteria: [{ id: 'AC-011', knowledge_refs: [R1] }], boundaries: [] });\n"
+            "const cZeroSide = run({ interfaces: [{ class: 'Session', methods: [{ name: 'a', must: [{ text: 'a', source_ref: R1, verify: 'ut' }] }] }] },\n"
+            "  { criteria: [{ id: 'AC-012', ut_layer: 'device', device_focus: '人工现场核验', knowledge_refs: [R1] }], boundaries: [] });\n"
+            "process.stdout.write(JSON.stringify({ c4, c6, c7, cSameId, cOmitted, cZeroSide }));\n"
         )
         rp = node("--input-type=module", "-e", replay_js)
         self.assertEqual(0, rp.returncode, rp.stderr)
         rd = json.loads(rp.stdout)
-        # Multi-entity same-side -> unique per (sourceRef, id), NO fabricated entityPath on wanted row!
+        # Multi-entity same-side -> unique per (sourceRef, id), NO fabricated entityPath, NO dead relevant/wanted[].obligations!
+        self.assertNotIn("relevant", rd["c4"]["ut"], rd["c4"])
         self.assertEqual(["AC-001", "AC-005"], [w["id"] for w in rd["c4"]["ut"]["wanted"]], rd["c4"])
         for w in rd["c4"]["ut"]["wanted"]:
             self.assertNotIn("entityPath", w, w)
+            self.assertNotIn("obligations", w, w)
         # verify=review only -> neither ut nor testing wants automated test
         self.assertEqual(([], [], [], []), (rd["c6"]["ut"]["wanted"], rd["c6"]["ut"]["problems"], rd["c6"]["testing"]["wanted"], rd["c6"]["testing"]["problems"]), rd["c6"])
         # Non-native ut_layer=manual -> rejected with explicit problem
         self.assertTrue(any("非原生 ut_layer=manual" in p for p in rd["c7"]["testing"]["problems"]), rd["c7"])
         # Same AC ID across two different sourceRefs -> BOTH preserved (unique by sourceRef + id)
         self.assertEqual(2, len(rd["cSameId"]["ut"]["wanted"]), rd["cSameId"])
+        # Omitted ut_layer -> legal fallback to must.verify with explicit fallbackBasis
+        self.assertEqual(["AC-011"], [w["id"] for w in rd["cOmitted"]["ut"]["wanted"]], rd["cOmitted"])
+        self.assertEqual("must.verify", rd["cOmitted"]["ut"]["wanted"][0].get("fallbackBasis"), rd["cOmitted"])
+        # Same-source AC all on device side while must.verify=ut -> NO hard error on UT; explicit zero-dispatched note + obligationsBySource preserved
+        self.assertEqual([], rd["cZeroSide"]["ut"]["wanted"], rd["cZeroSide"])
+        self.assertEqual([], rd["cZeroSide"]["ut"]["problems"], rd["cZeroSide"])
+        self.assertTrue(any("本侧零分派来源" in s["what"] for s in rd["cZeroSide"]["ut"]["skipped"]), rd["cZeroSide"])
+        self.assertEqual(1, len(rd["cZeroSide"]["ut"]["obligationsBySource"]), rd["cZeroSide"])
+        self.assertEqual(["AC-012"], [w["id"] for w in rd["cZeroSide"]["testing"]["wanted"]], rd["cZeroSide"])
 
-        # 7) must.verify=ut 但同源 AC 为 ut_layer=device → 实机分派到 Testing 侧校验（S05 将移除同源冲突拦截并改由 UT 输出未承接说明）
+        # 7) must.verify=ut 但同源 AC 为 ut_layer=device（含人工 TC）→ UT 不判整源硬错而输出未分派与待核实体责任，实机侧在 test-plan.md 核对
         self.write_contracts(
             "schema_version: '1.0'\n"
             f"feature: {FEATURE}\n"
@@ -542,17 +557,33 @@ class S05ScenarioDispatchAndNativeStructuralMapping(NeutralKnowledgeCase):
             f"feature: {FEATURE}\n"
             "criteria:\n"
             "  - id: AC-002\n"
-            "    scenario: 仅设备\n"
-            "    expected: 实机验证\n"
+            "    scenario: 仅设备人工核验\n"
+            "    expected: 实机手动观察到标识\n"
             "    ut_layer: device\n"
+            "    device_focus: 人工现场观察页面呈现\n"
             f"    knowledge_refs: ['{REF}#NEU-01']\n",
             encoding="utf-8",
         )
-        # Testing side verifies AC-002 against test-plan.md!
-        plan_file.write_text("# 测试计划\n\n## 测试用例\n\n| 用例编号 | 用例名称 | 关联 AC |\n|---|---|---|\n| TC-001 | 仅其他 | AC-999 |\n", encoding="utf-8")
+        ut_zero = self._hook_raw("ut")
+        self.assertTrue(ut_zero["ok"], ut_zero)
+        self.assertIn("本侧零分派来源（待核实体责任）", "\n".join(ut_zero.get("promptFragments") or []), ut_zero)
+        ut_zero_pre = self._run_pre("ut")
+        self.assertIn("逐条读当前验收，以每条场景的验证层和关注点安排验证。", ut_zero_pre)
+        self.assertIn("先核当前签发 subject 和实际受审原件。按本次适用义务判断覆盖，写明实际调用、场景结果、可回查原件及缺证影响。", ut_zero_pre)
+        self.assertIn("本侧零分派来源（待核实体责任）", ut_zero_pre)
+        # Testing side verifies AC-002 against test-plan.md (and manual TC stays device layer)!
+        plan_file.write_text("# 测试计划\n\n## 测试用例\n\n| 用例编号 | 用例名称 | 关联 AC | 验证方式 |\n|---|---|---|---|\n| TC-001 | 仅其他 | AC-999 | 人工 |\n", encoding="utf-8")
         t_catch = self._hook_raw("testing")
         self.assertFalse(t_catch["ok"], t_catch)
         self.assertIn("AC-002", t_catch["message"])
+        plan_file.write_text("# 测试计划\n\n## 测试用例\n\n| 用例编号 | 用例名称 | 关联 AC | 验证方式 |\n|---|---|---|---|\n| TC-001 | 人工核验标识 | AC-002 | 人工 |\n", encoding="utf-8")
+        t_manual_ok = self._hook_raw("testing")
+        self.assertTrue(t_manual_ok["ok"], t_manual_ok)
+        # 校验 S05 文案与 overlay 同步：退掉「最后一道关」与「must.verify 就是分派单源」
+        self.assertNotIn("最后一道关", (self.ext / "devops/base/rules/testing-rules.overlay.yaml").read_text(encoding="utf-8"))
+        for ph in ("ut", "testing"):
+            self.assertNotIn("must.verify 就是分派单源", (self.ext / f"devops/base/hooks/{ph}/author.md").read_text(encoding="utf-8"))
+            self.assertIn("逐条读当前验收，以每条场景的验证层和关注点安排验证。", (self.ext / f"devops/base/hooks/{ph}/author.md").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

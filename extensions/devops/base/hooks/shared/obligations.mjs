@@ -111,17 +111,17 @@ const NATIVE_UT_LAYERS = new Set(['unit', 'device', 'both']);
 /**
  * UT / Testing 共用场景分派：对实际义务的各完整 `sourceRef` 取验收并集，
  * 只遍历该来源的各条 AC 一次，按原生 `ut_layer`（`unit` / `device` / `both`）分侧（保人工 TC 的设备侧要求）。
- * 来源只能定位到规约时，不把 AC 伪造归给某个实体；仅对缺同源 AC、非原生层级与明确的侧向冲突报错。
+ * 原生合法省略 `ut_layer` 时按 `must.verify` 回退并标明依据；有同源 AC 而本侧零条时不判整源硬错，
+ * 仅显式记录未分派与待核实体责任，把 `wanted` 与 `obligationsBySource` 交独立审查按实体、动作与结果逐项裁决。
  */
 export function dispatchAcceptanceScenarios(obligations, acceptance, side, acceptanceSource = 'acceptance.yaml') {
   const wantVerify = side === 'ut' ? new Set(['ut', 'both']) : new Set(['device', 'both']);
   const sideLabel = side === 'ut' ? ' UT ' : '实机';
   const allObs = arr(obligations);
   const execObsAll = allObs.filter(ob => ob.verify !== 'review');
-  if (!execObsAll.length) return { relevant: [], wanted: [], problems: [], skipped: [], obligationsBySource: [] };
+  if (!execObsAll.length) return { wanted: [], problems: [], skipped: [], obligationsBySource: [] };
   if (!acceptance) {
     return {
-      relevant: execObsAll,
       wanted: [],
       problems: [`验收拿不到——义务按验收条目分派，没有验收就核不了${sideLabel}覆盖`],
       skipped: [],
@@ -132,6 +132,7 @@ export function dispatchAcceptanceScenarios(obligations, acceptance, side, accep
   const problems = [...accProblems];
   const wantedByKey = new Map();
   const notApplicable = [];
+  const zeroSideNotes = [];
 
   const groups = new Map();
   for (const ob of execObsAll) {
@@ -197,21 +198,25 @@ export function dispatchAcceptanceScenarios(obligations, acceptance, side, accep
         sourceRef,
         rule,
         layer: layer || '',
-        obligations: srcObs,
+        ...(!layer ? { fallbackBasis: 'must.verify' } : {}),
       });
     }
 
     if (!matchedForSource && sideDemandedObs.length) {
       const layers = entries.map(e => `${e.id || '?'}:${e.ut_layer || '未写'}`).join('、');
       const owners = [...new Set(sideDemandedObs.map(o => o.entityPath).filter(Boolean))].join('、');
-      problems.push(`${acceptanceSource}：义务 ${rule}（${owners}）标了需要${sideLabel}验证的 must.verify，但同源验收条目的 ut_layer 均未分派到${sideLabel}侧（${layers}）——请对齐 must.verify 与验收条目层级`);
+      zeroSideNotes.push(`${sourceRef}（待核实体：${owners || rule}；同源 AC 均分派到他侧：${layers}）本侧零条分派，仍须对照当前契约核实实体责任`);
     }
   }
 
-  const skipped = notApplicable.length
-    ? [{ what: '其他层级验收条目', why: `按每条 AC 的 ut_layer 显式分派到其他侧：${notApplicable.join('、')}` }]
-    : [];
-  return { relevant: execObsAll, wanted: [...wantedByKey.values()], problems, skipped, obligationsBySource };
+  const skipped = [];
+  if (notApplicable.length) {
+    skipped.push({ what: '其他层级验收条目', why: `按每条 AC 的 ut_layer 显式分派到其他侧：${notApplicable.join('、')}` });
+  }
+  if (zeroSideNotes.length) {
+    skipped.push({ what: '本侧零分派来源（待核实体责任）', why: zeroSideNotes.join('；') });
+  }
+  return { wanted: [...wantedByKey.values()], problems, skipped, obligationsBySource };
 }
 
 /**

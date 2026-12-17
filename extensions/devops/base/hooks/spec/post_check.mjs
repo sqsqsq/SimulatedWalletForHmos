@@ -23,7 +23,7 @@ export default guard('spec', async (ctx) => {
   const bridge = { name: '验收承接适用规约', problems: [], skipped: [] };
   const groups = [design, bridge];
 
-  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'spec');
+  const inputs = phaseArtifacts(ctx.projectRoot, ctx.feature, 'spec', ctx.runId);
   if (!inputs.dir) return gate(ctx, { problems: inputs.problems });
   groups.unshift({ name: '原生对本阶段输入报的问题', problems: inputs.problems, skipped: [] });
   const acceptance = inputs.acceptance;
