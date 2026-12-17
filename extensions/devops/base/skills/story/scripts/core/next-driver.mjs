@@ -10,7 +10,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { featureRoot } from '../../../../hooks/shared/paths.mjs';
 import {
-  checkComponentClosureReadOnly, compareOwnerRequest, currentDisposition, cuProgression, inspectScopeCandidate, loadNative, phaseActionState, phaseEvidence,
+  checkComponentClosureReadOnly, compareOwnerRequest, currentDisposition, cuProgression, inspectCompletedCuCarrier,
+  inspectScopeCandidate, loadNative, phaseActionState, phaseEvidence,
   readBlueprint, readFeature, verifyCuDeliverables, verifyReusedScope,
 } from '../../../../hooks/shared/framework-access.mjs';
 import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, storyReceiveCommand, summarizeAuthoringInputs } from './review.mjs';
@@ -236,34 +237,58 @@ function inspectParentInitialDesignRun(paths, opts = {}) {
     if (opts.requirement || opts.requirementFile) {
       let resolvedReq = opts.requirement || undefined;
       let resolvedSources = [];
+      let resolveErr = null;
       if (!resolvedReq && opts.requirementFile) {
-        const inp = resolveRequirementInput({ projectRoot: native.root, requirementFile: opts.requirementFile });
-        resolvedReq = inp.text;
-        resolvedSources = Array.isArray(inp.sources) ? inp.sources : [];
-      }
-      if (resolvedReq && manifest.requirement && !isRepeatedRequirement(manifest.requirement, resolvedReq)) {
-        requirementMismatch = true;
-        mismatchReasons.push(`传入的需求正文与父单整单运行 ${manifest.run_id} 绑定的原需求不一致`);
-      }
-      const boundSourceFiles = Array.isArray(manifest.requirement_source_files) ? manifest.requirement_source_files : [];
-      if (opts.requirementFile && boundSourceFiles.length) {
-        const normP = p => path.relative(native.root, path.isAbsolute(p) ? p : path.resolve(native.root, p)).split(path.sep).join('/');
-        const boundSet = new Set(boundSourceFiles.map(normP));
-        const reqNorm = normP(opts.requirementFile);
-        const srcNorms = resolvedSources.map(normP);
-        if (!boundSet.has(reqNorm) && !srcNorms.some(s => boundSet.has(s))) {
-          requirementMismatch = true;
-          mismatchReasons.push(`传入的来源文件 ${reqNorm} 不在父单整单运行 ${manifest.run_id} 已绑定来源中（${[...boundSet].join('、')}）`);
+        try {
+          const inp = resolveRequirementInput({ projectRoot: native.root, requirementFile: opts.requirementFile });
+          resolvedReq = inp.text;
+          resolvedSources = Array.isArray(inp.sources) ? inp.sources : [];
+        } catch (e) {
+          resolveErr = String(e?.message ?? e);
         }
-      } else if (opts.requirementFile && !boundSourceFiles.length && manifest.requirement) {
+      }
+      if (resolveErr) {
         requirementMismatch = true;
-        mismatchReasons.push(`父单整单运行 ${manifest.run_id} 绑定的是内联需求（无 requirement_source_files），与显式来源文件 ${opts.requirementFile} 不一致`);
-      } else if (opts.requirement && boundSourceFiles.length) {
-        requirementMismatch = true;
-        mismatchReasons.push(`父单整单运行 ${manifest.run_id} 已绑定来源文件（${boundSourceFiles.join('、')}），与显式内联需求来源不一致`);
+        mismatchReasons.push(`传入的来源文件 ${opts.requirementFile} 读取失败：${resolveErr}`);
+      } else {
+        if (resolvedReq && manifest.requirement && !isRepeatedRequirement(manifest.requirement, resolvedReq)) {
+          requirementMismatch = true;
+          mismatchReasons.push(`传入的需求正文与父单整单运行 ${manifest.run_id} 绑定的原需求不一致`);
+        }
+        const boundSourceFiles = Array.isArray(manifest.requirement_source_files) ? manifest.requirement_source_files : [];
+        if (opts.requirementFile && boundSourceFiles.length) {
+          const normP = p => path.relative(native.root, path.isAbsolute(p) ? p : path.resolve(native.root, p)).split(path.sep).join('/');
+          const boundSet = new Set(boundSourceFiles.map(normP));
+          const reqNorm = normP(opts.requirementFile);
+          const srcNorms = resolvedSources.map(normP);
+          if (!boundSet.has(reqNorm) && !srcNorms.some(s => boundSet.has(s))) {
+            requirementMismatch = true;
+            mismatchReasons.push(`传入的来源文件 ${reqNorm} 不在父单整单运行 ${manifest.run_id} 已绑定来源中（${[...boundSet].join('、')}）`);
+          }
+        } else if (opts.requirementFile && !boundSourceFiles.length && manifest.requirement) {
+          requirementMismatch = true;
+          mismatchReasons.push(`父单整单运行 ${manifest.run_id} 绑定的是内联需求（无 requirement_source_files），与显式来源文件 ${opts.requirementFile} 不一致`);
+        } else if (opts.requirement && boundSourceFiles.length) {
+          requirementMismatch = true;
+          mismatchReasons.push(`父单整单运行 ${manifest.run_id} 已绑定来源文件（${boundSourceFiles.join('、')}），与显式内联需求来源不一致`);
+        }
       }
     }
     const candChk = opts.candidateCheck ?? {};
+    const explicitUx = Array.isArray(candChk.uxPaths) ? candChk.uxPaths.map(s => String(s ?? '').trim()).filter(Boolean) : [];
+    if (explicitUx.length) {
+      const normP = p => path.posix.normalize(path.relative(native.root, path.isAbsolute(p) ? p : path.resolve(native.root, p)).replace(/\\/g, '/'));
+      const boundSet = new Set((manifest.requirement_source_files ?? []).map(normP));
+      const reqBody = String(manifest.requirement ?? '');
+      const unmatched = explicitUx.filter(rawUx => {
+        const uxNorm = normP(rawUx);
+        return !boundSet.has(uxNorm) && !reqBody.includes(uxNorm) && !reqBody.includes(rawUx.replace(/\\/g, '/'));
+      });
+      if (unmatched.length) {
+        requirementMismatch = true;
+        mismatchReasons.push(`显式 --ux（${unmatched.join('、')}）不在父单整单运行 ${manifest.run_id} 已绑定来源中`);
+      }
+    }
     const initDesign = manifest.initial_design ?? null;
     if (candChk.completionTarget && initDesign?.completion_target && candChk.completionTarget !== initDesign.completion_target) {
       requirementMismatch = true;
@@ -380,80 +405,27 @@ function loadRunBoundAdapter(root, feature, runId) {
   }
 }
 
-function finalizeCuWithDeliverables(paths, cuEntry, {
-  cuFid, fRes, comp = null, reused = null, disp = null, runId = null, boundRun = null,
-  chosenPhase = null, nativeOk = true, nativeReasons = [], requiredOutputsByPhase = {},
-}) {
-  const chain = Array.isArray(fRes?.phase_chain) ? fRes.phase_chain : (Array.isArray(reused?.phase_chain) ? reused.phase_chain : []);
-  const reusedPhases = (Array.isArray(fRes?.reused_phases) ? fRes.reused_phases : (Array.isArray(reused?.reused_phases) ? reused.reused_phases : []))
-    .map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
-  const reqResults = [...new Set([
-    ...(Array.isArray(fRes?.requested_results) ? fRes.requested_results : []),
-    ...(Array.isArray(reused?.requested_results) ? reused.requested_results : []),
-    ...(Array.isArray(comp?.requested_results) ? comp.requested_results : []),
-  ].filter(Boolean))];
-  const completionTarget = fRes?.completion_target ?? reused?.completion_target ?? comp?.completion_target ?? null;
-  const deliv = verifyCuDeliverables(paths.root, cuFid, {
-    goalRunId: runId ?? undefined,
-    requestedResults: reqResults,
-    completionTarget,
-    phaseChain: chain,
-    reusedPhases,
-    requiredOutputsByPhase,
-    boundAdapter: boundRun?.adapter ?? null,
-  });
-  const shared = {
-    ...(chosenPhase ? { phase: chosenPhase } : {}),
-    ...(reused ? { reused } : {}),
-    ...(disp ? { disposition: disp } : {}),
-    openable_artifacts: deliv.openable_artifacts,
-    verified_artifacts: deliv.verified_artifacts,
-    phase_closures: deliv.phase_closures,
-    ...(deliv.business_results.length ? { business_results: deliv.business_results } : {}),
-    ...(deliv.pending_receipt_projections.length ? { pending_receipt_projections: deliv.pending_receipt_projections } : {}),
-  };
-  if (nativeOk && deliv.ok) {
-    return { ...cuEntry, ...shared, state: 'satisfied' };
+function collectPhaseRequiredOutputs(root, cuFid, phases, { goalRunId = null, phaseProducers = {}, cache = {}, noCache = false } = {}) {
+  const out = {};
+  for (const ph of phases) {
+    if (cache[ph] !== undefined) {
+      out[ph] = cache[ph].required_outputs ?? null;
+      continue;
+    }
+    const prodRun = phaseProducers?.[ph] && 'run_id' in phaseProducers[ph] ? phaseProducers[ph].run_id : goalRunId;
+    const pr = readFeature(root, cuFid, ph, { ...(prodRun ? { goalRunId: prodRun } : {}), ...(noCache ? { noCache: true } : {}) });
+    out[ph] = Array.isArray(pr?.required_outputs) ? pr.required_outputs : null;
   }
-  const d0 = deliv.deficits[0] ?? null;
-  const reasons = [
-    ...(nativeOk ? [] : (nativeReasons ?? [])),
-    ...deliv.deficits.map(d => d.reason),
-  ].filter(Boolean);
-  if (nativeOk && d0?.recovery_command && d0?.phase) {
-    return {
-      ...cuEntry, ...shared,
-      phase: d0.phase,
-      state: 'action',
-      outcome: 'action',
-      next: runId ? 'goal-mode-entry --next' : 'harness-runner',
-      scope_owner: fRes?.scope_owner ?? (runId ? 'run' : 'feature'),
-      ...(runId ? { run_id: runId } : {}),
-      next_public_command: d0.recovery_command,
-      deficits: deliv.deficits,
-      reason: reasons.join('；'),
-    };
-  }
-  return {
-    ...cuEntry, ...shared,
-    ...(d0?.phase ? { phase: d0.phase } : {}),
-    state: 'blocked',
-    outcome: 'blocked',
-    next: 'fix',
-    owner: d0?.owner || 'design',
-    ...(deliv.deficits.length ? { deficits: deliv.deficits } : {}),
-    reason: reasons.join('；') || `CU ${cuFid} 尚未满足交付物与阶段闭环核验`,
-  };
+  return out;
 }
 
-function selectActionForCu(paths, bpId, u, prog, opts = {}) {
+function inspectCuOwnerState(paths, bpId, u, prog, opts = {}) {
   const cuFid = u.feature_id;
   const activeRunIdByCu = opts._activeRunIdByCu ?? new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
   const readyIds = opts._readyIds ?? new Set((prog.ready ?? []).map(x => x.feature_id));
   const comp = prog.completion_by_id?.[u.change_unit_id] ?? null;
   const activeRunId = activeRunIdByCu.get(cuFid) ?? null;
 
-  // Check feature-level frozen transfer consistency before reading candidate or phase state
   let transferRunId = null;
   try {
     const native = loadNative(paths.root);
@@ -464,13 +436,82 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
   } catch (e) {
     return { unit: u, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host', reason: `CU ${cuFid} 冻结转交记录不可读：${String(e?.message ?? e)}` };
   }
-  const effectiveRunId = activeRunId || transferRunId || undefined;
   if (transferRunId && activeRunId && transferRunId !== activeRunId) {
     return {
       unit: u, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host',
       reason: `CU ${cuFid} 冻结转交指向 run ${transferRunId}，与当前活跃 run ${activeRunId} 冲突`,
     };
   }
+
+  // 1) 原生 VALID 完成载体（已结束运行不在 active_runs 时，沿 inspectCompletionRecord 取得真实 run_id、scope 与每阶段生产者）
+  if (comp?.state === 'VALID') {
+    const carrier = inspectCompletedCuCarrier(paths.root, cuFid, comp);
+    const completedRunId = carrier.run_id ?? activeRunId ?? transferRunId ?? null;
+    const boundRun = completedRunId ? loadRunBoundAdapter(paths.root, cuFid, completedRunId) : null;
+    const ownerCheck = compareOwnerRequest(paths.root, cuFid, {
+      ...(opts.candidateCheck ?? {}),
+      effectiveRunId: completedRunId,
+      boundRun: boundRun?.ok ? boundRun : null,
+      boundRequirementPath: null,
+    });
+    const navFields = completedRunId && boundRun?.ok ? {
+      run_id: completedRunId,
+      status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${cuFid} --run-id ${completedRunId}`,
+      navigation_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${cuFid} --run-id ${completedRunId} --adapter ${quoteCliToken(boundRun.adapter)} --next`,
+    } : {};
+    if (ownerCheck.mismatch) {
+      return {
+        unit: u, completion: comp, ...navFields, state: 'blocked', outcome: 'blocked', next: 'fix',
+        owner: carrier.scope_source === 'run' ? 'run' : 'feature',
+        explicit_change_mismatch: true,
+        ...(ownerCheck.unverifiable ? { owner_request_unverifiable: true } : {}),
+        mismatch_reasons: ownerCheck.reasons,
+        reason: `CU ${cuFid} 原范围已完成，但本次显式请求与已完成持有者不一致或无法核证（${ownerCheck.reasons.join('；')}），禁止静默答复已完成`,
+      };
+    }
+    if (!carrier.ok) {
+      return {
+        unit: u, completion: comp, ...navFields, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design',
+        reason: `CU ${cuFid} 完成记录核验未通过：${carrier.reasons.join('；')}`,
+      };
+    }
+    const scope = carrier.scope ?? {};
+    const chain = Array.isArray(scope.phase_chain) ? scope.phase_chain : Object.keys(carrier.phase_producers);
+    const reusedPhases = (Array.isArray(scope.reused_phases) ? scope.reused_phases : [])
+      .map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
+    const reqOutputsByPhase = collectPhaseRequiredOutputs(paths.root, cuFid, chain, {
+      goalRunId: completedRunId, phaseProducers: carrier.phase_producers, noCache: Boolean(opts.noCache),
+    });
+    const deliv = verifyCuDeliverables(paths.root, cuFid, {
+      goalRunId: completedRunId ?? undefined,
+      requestedResults: Array.isArray(scope.requested_results) ? scope.requested_results : [],
+      completionTarget: scope.completion_target ?? 'feature',
+      phaseChain: chain,
+      reusedPhases,
+      requiredOutputsByPhase: reqOutputsByPhase,
+      phaseProducers: carrier.phase_producers,
+    });
+    const baseOut = {
+      unit: u, completion: comp,
+      resolved: { scope: 'frozen', scope_owner: carrier.scope_source ?? (completedRunId ? 'run' : 'feature'), run_id: completedRunId, completion_target: scope.completion_target ?? 'feature' },
+      scope_owner: carrier.scope_source ?? (completedRunId ? 'run' : 'feature'),
+      run_id: completedRunId,
+      openable_artifacts: deliv.openable_artifacts,
+      verified_artifacts: deliv.verified_artifacts,
+      phase_closures: deliv.phase_closures,
+      ...(deliv.business_results.length ? { business_results: deliv.business_results } : {}),
+      ...(deliv.pending_receipt_projections.length ? { pending_receipt_projections: deliv.pending_receipt_projections } : {}),
+    };
+    if (deliv.ok) return { ...baseOut, state: 'satisfied', completion_target: scope.completion_target ?? 'feature' };
+    return {
+      ...baseOut, phase: deliv.deficits[0]?.phase ?? null, state: 'blocked', outcome: 'blocked', next: 'fix',
+      owner: deliv.deficits[0]?.owner || 'design',
+      deficits: deliv.deficits,
+      reason: deliv.deficits.map(d => d.reason).join('；'),
+    };
+  }
+
+  const effectiveRunId = activeRunId || transferRunId || undefined;
   let boundRun = null;
   if (effectiveRunId) {
     boundRun = loadRunBoundAdapter(paths.root, cuFid, effectiveRunId);
@@ -490,7 +531,7 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
     const msg = (fRes?.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || fRes?.error || fRes?.status || 'readFeature 失败';
     return { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'design', reason: `CU ${cuFid} 原生读取失败（${fRes?.status ?? 'invalid'}：${msg}）` };
   }
-  const hasOwner = Boolean(comp?.state === 'VALID' || fRes.scope === 'frozen' || effectiveRunId);
+  const hasOwner = Boolean(fRes.scope === 'frozen' || effectiveRunId);
   const ownerCheck = hasOwner
     ? compareOwnerRequest(paths.root, cuFid, {
       ...(opts.candidateCheck ?? {}),
@@ -505,21 +546,7 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
     status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${cuFid} --run-id ${fRes.run_id ?? effectiveRunId}`,
     navigation_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${cuFid} --run-id ${fRes.run_id ?? effectiveRunId} --adapter ${quoteCliToken(boundRun.adapter)} --next`,
   } : {};
-  if (comp?.state === 'VALID') {
-    if (ownerMismatchReasons.length) {
-      return {
-        ...cuEntry, ...runNavFields, state: 'blocked', outcome: 'blocked', next: 'fix',
-        owner: fRes.scope_owner === 'run' ? 'run' : 'feature',
-        explicit_change_mismatch: true,
-        ...(ownerCheck.unverifiable ? { owner_request_unverifiable: true } : {}),
-        mismatch_reasons: ownerMismatchReasons,
-        reason: `CU ${cuFid} 原范围已完成，但本次显式请求与已完成持有者不一致或无法核证（${ownerMismatchReasons.join('；')}），禁止静默答复已完成；请按新范围重新立项或向持有者发起正式修订`,
-      };
-    }
-    return finalizeCuWithDeliverables(paths, cuEntry, {
-      cuFid, fRes, comp, runId: fRes.run_id ?? effectiveRunId ?? null, boundRun, nativeOk: true,
-    });
-  }
+
   if (fRes.scope === 'frozen') {
     if (ownerMismatchReasons.length) {
       return {
@@ -529,70 +556,94 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
         explicit_change_mismatch: true,
         ...(ownerCheck.unverifiable ? { owner_request_unverifiable: true } : {}),
         mismatch_reasons: ownerMismatchReasons,
-        reason: `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），但本次显式请求与现有冻结持有者不一致或无法核证（${ownerMismatchReasons.join('；')}），禁止静默沿用旧范围；请先沿原持有者导航核查或走原生修订`,
+        reason: `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），但本次显式请求与现有冻结持有者不一致或无法核证（${ownerMismatchReasons.join('；')}），禁止静默沿用旧范围`,
       };
     }
     const chain = Array.isArray(fRes.phase_chain) ? fRes.phase_chain : [];
     const runId = fRes.run_id ?? effectiveRunId ?? null;
+    const isStandaloneRequest = fRes.completion_target === 'request';
     if (!chain.length) {
       const reused = verifyReusedScope(paths.root, cuFid, { goalRunId: runId ?? undefined });
-      return finalizeCuWithDeliverables(paths, cuEntry, {
-        cuFid, fRes, reused, runId, boundRun,
-        nativeOk: Boolean(reused.complete),
-        nativeReasons: reused.complete ? [] : (reused.reasons?.length ? reused.reasons : ['作用域为空链但尚未满足原生复用义务']),
+      const reusedPhases = (Array.isArray(reused.reused_phases) ? reused.reused_phases : [])
+        .map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
+      const deliv = verifyCuDeliverables(paths.root, cuFid, {
+        goalRunId: runId ?? undefined,
+        requestedResults: reused.requested_results ?? fRes.requested_results ?? [],
+        completionTarget: reused.completion_target ?? fRes.completion_target ?? 'request',
+        phaseChain: [],
+        reusedPhases,
       });
+      const shared = {
+        reused, openable_artifacts: deliv.openable_artifacts, verified_artifacts: deliv.verified_artifacts,
+        phase_closures: deliv.phase_closures,
+        ...(deliv.business_results.length ? { business_results: deliv.business_results } : {}),
+        ...(deliv.pending_receipt_projections.length ? { pending_receipt_projections: deliv.pending_receipt_projections } : {}),
+      };
+      if (reused.complete && deliv.ok) {
+        return { ...cuEntry, ...shared, state: 'satisfied', completion_target: reused.completion_target ?? fRes.completion_target ?? 'request', request_scope_only: isStandaloneRequest };
+      }
+      const reasons = [...(reused.complete ? [] : (reused.reasons?.length ? reused.reasons : ['作用域为空链但尚未满足原生复用义务'])), ...deliv.deficits.map(d => d.reason)];
+      return { ...cuEntry, ...shared, phase: deliv.deficits[0]?.phase ?? null, state: 'blocked', outcome: 'blocked', next: 'fix', owner: deliv.deficits[0]?.owner || 'design', deficits: deliv.deficits, reason: reasons.join('；') };
     }
+    // 有活跃 run 时直接交还原生 goal-mode-entry --next，不再由本地二次排阶段
+    if (fRes.scope_owner === 'run' || runId) {
+      const runInfo = boundRun ?? loadRunBoundAdapter(paths.root, cuFid, runId);
+      if (!runInfo.ok) {
+        return { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host', run_id: runId, reason: `CU ${cuFid} ${runInfo.error}` };
+      }
+      return {
+        ...cuEntry, phase: opts.explicitPhase && chain.includes(opts.explicitPhase) ? opts.explicitPhase : chain[0],
+        state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
+        scope_owner: 'run', run_id: runId, adapter: runInfo.adapter,
+        next_public_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${cuFid} --run-id ${runId} --adapter ${quoteCliToken(runInfo.adapter)} --next`,
+        status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${cuFid} --run-id ${runId}`,
+      };
+    }
+    // 独立 Feature 冻结载体（无 run）：读取原生 disposition 与证据保鲜，决定当前阶段动作或独立请求完工
     const reusedPhases = (Array.isArray(fRes.reused_phases) ? fRes.reused_phases : [])
       .map(r => (typeof r === 'string' ? r : r?.phase)).filter(Boolean);
     const fullChain = [...new Set([...reusedPhases, ...chain])];
-    const disp = currentDisposition(paths.root, cuFid, fullChain, { goalRunId: runId ?? undefined });
-    const ev = phaseEvidence(paths.root, cuFid, chain, { goalRunId: runId ?? undefined });
+    const disp = currentDisposition(paths.root, cuFid, fullChain);
+    const ev = phaseEvidence(paths.root, cuFid, chain);
     if (disp.status !== 'ok') {
       const msg = (disp.issues ?? []).map(i => i?.message).filter(Boolean).join('；') || disp.status;
       return { ...cuEntry, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host', reason: `CU ${cuFid} 当前处置读取失败：${msg}` };
     }
     const blocking = disp.completion_blocking ?? [];
-    let targetPhase = null;
-    let blockingItem = null;
-    for (const ph of chain) {
-      const blk = blocking.find(b => b.phase === ph);
-      if (blk) { targetPhase = ph; blockingItem = blk; break; }
-    }
-    if (!targetPhase && ev?.status === 'ok' && Array.isArray(ev.results)) {
-      for (const ph of chain) {
-        const r = ev.results.find(x => x?.phase === ph);
-        if (!r || r.verdict !== 'fresh') { targetPhase = ph; blockingItem = blocking[0] ?? null; break; }
-      }
-    }
-    const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results)
-      && chain.every(ph => {
-        const r = ev.results.find(x => x?.phase === ph);
-        return r && r.verdict === 'fresh';
-      }));
-    const dispOk = disp.completion_eligible && !(blocking.length) && chainFresh;
+    const targetPhase = chain.find(ph => blocking.some(b => b.phase === ph))
+      ?? chain.find(ph => {
+        const r = (ev?.results ?? []).find(x => x?.phase === ph);
+        return !r || r.verdict !== 'fresh';
+      })
+      ?? null;
+    const blockingItem = targetPhase ? (blocking.find(b => b.phase === targetPhase) ?? blocking[0] ?? null) : null;
     const chosenPhase = (opts.explicitPhase && chain.includes(opts.explicitPhase)) ? opts.explicitPhase : (targetPhase || chain[0]);
-    const targetRes = chosenPhase === probePhase ? fRes : readFeature(paths.root, cuFid, chosenPhase, { ...(runId ? { goalRunId: runId } : {}), ...(opts.noCache ? { noCache: true } : {}) });
-    if (dispOk) {
-      const reqOutputsByPhase = {};
-      for (const ph of chain) {
-        const pr = ph === probePhase ? fRes : (ph === chosenPhase ? targetRes : readFeature(paths.root, cuFid, ph, { ...(runId ? { goalRunId: runId } : {}), ...(opts.noCache ? { noCache: true } : {}) }));
-        if (Array.isArray(pr?.required_outputs)) reqOutputsByPhase[ph] = pr.required_outputs;
-      }
-      return finalizeCuWithDeliverables(paths, { ...cuEntry, resolved: targetRes }, {
-        cuFid, fRes, disp, runId, boundRun, chosenPhase, nativeOk: true, requiredOutputsByPhase: reqOutputsByPhase,
+    const targetRes = chosenPhase === probePhase ? fRes : readFeature(paths.root, cuFid, chosenPhase, { ...(opts.noCache ? { noCache: true } : {}) });
+    const chainFresh = Boolean(ev?.status === 'ok' && Array.isArray(ev.results) && chain.every(ph => ev.results.find(x => x?.phase === ph)?.verdict === 'fresh'));
+    const dispOk = disp.completion_eligible && !blocking.length && chainFresh;
+    if (dispOk && isStandaloneRequest) {
+      const reqOutputsByPhase = collectPhaseRequiredOutputs(paths.root, cuFid, chain, {
+        cache: { [probePhase]: fRes, [chosenPhase]: targetRes }, noCache: Boolean(opts.noCache),
       });
-    }
-    if (fRes.scope_owner === 'run' || runId) {
-      const runInfo = boundRun ?? loadRunBoundAdapter(paths.root, cuFid, runId);
-      if (!runInfo.ok) {
-        return { ...cuEntry, resolved: targetRes, phase: chosenPhase, state: 'blocked', outcome: 'blocked', next: 'fix', owner: 'host', run_id: runId, reason: `CU ${cuFid} ${runInfo.error}` };
-      }
+      const deliv = verifyCuDeliverables(paths.root, cuFid, {
+        requestedResults: fRes.requested_results ?? [],
+        completionTarget: 'request',
+        phaseChain: chain,
+        reusedPhases,
+        requiredOutputsByPhase: reqOutputsByPhase,
+      });
+      const shared = {
+        resolved: targetRes, phase: chosenPhase, disposition: disp,
+        openable_artifacts: deliv.openable_artifacts, verified_artifacts: deliv.verified_artifacts,
+        phase_closures: deliv.phase_closures,
+        ...(deliv.business_results.length ? { business_results: deliv.business_results } : {}),
+        ...(deliv.pending_receipt_projections.length ? { pending_receipt_projections: deliv.pending_receipt_projections } : {}),
+      };
+      if (deliv.ok) return { ...cuEntry, ...shared, state: 'satisfied', completion_target: 'request', request_scope_only: true };
       return {
-        ...cuEntry, resolved: targetRes, phase: chosenPhase, disposition: disp,
-        state: 'action', outcome: 'action', next: 'goal-mode-entry --next',
-        scope_owner: 'run', run_id: runId, adapter: runInfo.adapter,
-        next_public_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${cuFid} --run-id ${runId} --adapter ${quoteCliToken(runInfo.adapter)} --next`,
-        status_command: `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-status.ts --project-root . --feature ${cuFid} --run-id ${runId}`,
+        ...cuEntry, ...shared, phase: deliv.deficits[0]?.phase ?? chosenPhase, state: 'blocked', outcome: 'blocked', next: 'fix',
+        owner: deliv.deficits[0]?.owner || 'design', deficits: deliv.deficits,
+        reason: deliv.deficits.map(d => d.reason).join('；'),
       };
     }
     const st = phaseActionState(paths.root, cuFid, chosenPhase);
@@ -606,7 +657,9 @@ function selectActionForCu(paths, bpId, u, prog, opts = {}) {
       state: 'action', outcome: 'action', next: 'harness-runner',
       scope_owner: fRes.scope_owner ?? 'feature',
       next_public_command: cmd,
-      reason: blockingItem?.detail || `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），待推进 ${chosenPhase}`,
+      reason: blockingItem?.detail || (dispOk && !isStandaloneRequest
+        ? `CU ${cuFid} 完整开发范围尚无原生 VALID feature-completion 凭证，不得仅凭局部阶段新鲜判整单完成`
+        : `CU ${cuFid} 已冻结（owner=${fRes.scope_owner ?? 'feature'}），待推进 ${chosenPhase}`),
     };
   }
 
@@ -721,7 +774,7 @@ export function inspectCuDeliveryTarget(projectRoot, parentFeature, cuFid, opts 
   if (!unit) {
     return { ok: false, blocked: true, owner: 'design', reason: `蓝图 ${bpId} 的活动 CU 中找不到 ${cuFid}`, progression: prog };
   }
-  const entry = selectActionForCu(paths, bpId, unit, prog, opts);
+  const entry = inspectCuOwnerState(paths, bpId, unit, prog, opts);
   return { ok: entry.state !== 'blocked', parent_run_active: false, progression: prog, entry };
 }
 
@@ -734,7 +787,7 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
   ].filter(([, abs]) => fs.existsSync(abs)).map(([rel]) => rel);
   const pubState = typeof opts?.getPublishState === 'function' ? opts.getPublishState(paths, state) : (opts?.publishState ?? null);
 
-  // 1) Check parent Feature initial-design run FIRST via native findInitialDesignRun + projectInitialDesignDelivery
+  // 1) 父单整单原生运行优先（消费 projectInitialDesignDelivery）
   const parentRun = inspectParentInitialDesignRun(paths, opts);
   if (parentRun.error) {
     return {
@@ -783,7 +836,7 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
     };
   }
 
-  // 2) No parent initial-design run -> consult native cuProgression
+  // 2) 无父单：直接消费 Maison 原生 cuProgression（deriveChangeUnitProgressionDecision），撤本地二次排序
   const bpId = state?.blueprint?.blueprint_id || paths.feature;
   const prog = cuProgression(paths.root, bpId);
   if (prog.status !== 'ok') {
@@ -795,15 +848,17 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
       progression: prog, evidence,
     };
   }
-  if (prog.corrupt_runs?.length) {
+  const decisionAction = prog.decision?.action ?? 'blocked';
+  if (prog.corrupt_runs?.length || decisionAction === 'blocked') {
     return {
       stage: 'S6', outcome: 'blocked', next: 'fix',
-      owner: 'host', reason: prog.decision?.reasons?.join('；') || '存在损坏的 goal-run 目录',
+      owner: prog.corrupt_runs?.length ? 'host' : 'design',
+      reason: prog.decision?.reasons?.join('；') || '原生进度推进受阻，无就绪 CU',
       ...(pubState ? { publish_state: pubState } : {}),
       progression: prog, evidence,
     };
   }
-  if (!prog.units.length || prog.decision?.action === 'design_preparation_required') {
+  if (!prog.units.length || decisionAction === 'design_preparation_required') {
     return {
       stage: 'S6', outcome: 'action', next: 'check:change-unit',
       owner: 'design',
@@ -816,101 +871,84 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
 
   const activeRunIdByCu = new Map((prog.active_runs ?? []).map(r => [r.featureId, r.runId]));
   const readyIds = new Set((prog.ready ?? []).map(u => u.feature_id));
-  const orderedUnits = [...prog.units].sort((a, b) => {
-    const aAct = activeRunIdByCu.has(a.feature_id) ? 0 : (readyIds.has(a.feature_id) ? 1 : 2);
-    const bAct = activeRunIdByCu.has(b.feature_id) ? 0 : (readyIds.has(b.feature_id) ? 1 : 2);
-    if (aAct !== bAct) return aAct - bAct;
-    return Number(a.priority ?? 0) - Number(b.priority ?? 0);
-  });
-
   const cuOpts = { ...opts, _activeRunIdByCu: activeRunIdByCu, _readyIds: readyIds };
-  const cuStates = [];
-  let chosenAction = null;
-  for (const u of orderedUnits) {
-    const st = selectActionForCu(paths, bpId, u, prog, cuOpts);
-    cuStates.push(st);
-    if (st.state === 'action') {
-      chosenAction = st;
-      break;
-    }
-  }
-  const blockedCus = cuStates
-    .filter(c => c.state === 'blocked')
-    .map(c => ({ feature_id: c.unit.feature_id, owner: c.owner || 'design', reason: c.reason || '受阻' }));
+  const unitByFid = new Map(prog.units.map(u => [u.feature_id, u]));
 
-  const collectClosures = (list) => {
-    const out = {};
+  const summarizeCuStates = (list) => {
+    const closuresMap = {};
     for (const c of list) {
-      if (c.phase_closures && Object.keys(c.phase_closures).length) out[c.unit.feature_id] = c.phase_closures;
+      if (c.phase_closures && Object.keys(c.phase_closures).length) closuresMap[c.unit.feature_id] = c.phase_closures;
     }
-    return out;
-  };
-  const collectPendingReceipts = (list) => list.flatMap(c => (c.pending_receipt_projections ?? []).map(p => ({ feature_id: c.unit.feature_id, ...p })));
-  const validArtifacts = [...new Set(cuStates.flatMap(c => c.openable_artifacts ?? []))];
-  const closuresMap = collectClosures(cuStates);
-  const pendingReceipts = collectPendingReceipts(cuStates);
-
-  // Prefer active feasible action (active run first, then ready by priority); if A is blocked and independent B is ready, choose B while preserving A's gaps!
-  if (chosenAction) {
     return {
-      stage: 'S6', outcome: chosenAction.outcome, next: chosenAction.next,
-      current_cu: chosenAction.unit.feature_id, current_phase: chosenAction.phase,
-      scope_owner: chosenAction.scope_owner ?? chosenAction.resolved?.scope_owner ?? null,
-      current_run_id: chosenAction.run_id ?? chosenAction.resolved?.run_id ?? null,
-      next_public_command: chosenAction.next_public_command ?? null,
-      ...(chosenAction.status_command ? { status_command: chosenAction.status_command } : {}),
-      ...(chosenAction.unit_brief ? { unit_brief: chosenAction.unit_brief } : {}),
-      ...(chosenAction.guidance ? { guidance: chosenAction.guidance } : {}),
-      ...(chosenAction.reason ? { reason: chosenAction.reason } : {}),
-      ...(chosenAction.deficits?.length ? { deficits: chosenAction.deficits } : {}),
-      ...(validArtifacts.length ? { openable_artifacts: validArtifacts } : {}),
+      openable: [...new Set(list.flatMap(c => c.openable_artifacts ?? []))],
+      closuresMap,
+      pendingReceipts: list.flatMap(c => (c.pending_receipt_projections ?? []).map(p => ({ feature_id: c.unit.feature_id, ...p }))),
+      blockedCus: list.filter(c => c.state === 'blocked').map(c => ({ feature_id: c.unit.feature_id, owner: c.owner || 'design', reason: c.reason || '受阻' })),
+    };
+  };
+
+  const emitAction = (chosen, list) => {
+    const { openable, closuresMap, pendingReceipts, blockedCus } = summarizeCuStates(list);
+    return {
+      stage: 'S6', outcome: chosen.outcome, next: chosen.next,
+      current_cu: chosen.unit.feature_id, current_phase: chosen.phase,
+      scope_owner: chosen.scope_owner ?? chosen.resolved?.scope_owner ?? null,
+      current_run_id: chosen.run_id ?? chosen.resolved?.run_id ?? null,
+      next_public_command: chosen.next_public_command ?? null,
+      ...(chosen.status_command ? { status_command: chosen.status_command } : {}),
+      ...(chosen.unit_brief ? { unit_brief: chosen.unit_brief } : {}),
+      ...(chosen.guidance ? { guidance: chosen.guidance } : {}),
+      ...(chosen.reason ? { reason: chosen.reason } : {}),
+      ...(chosen.deficits?.length ? { deficits: chosen.deficits } : {}),
+      ...(openable.length ? { openable_artifacts: openable } : {}),
       ...(Object.keys(closuresMap).length ? { phase_closures: closuresMap } : {}),
       ...(pendingReceipts.length ? { pending_receipt_projections: pendingReceipts } : {}),
       ...(blockedCus.length ? { blocked_cus: blockedCus } : {}),
       ...(pubState ? { publish_state: pubState } : {}),
-      current_cu_state: chosenAction, cu_states: cuStates, progression: prog, evidence,
+      current_cu_state: chosen, cu_states: list, progression: prog, evidence,
     };
-  }
+  };
 
-  if (blockedCus.length) {
-    const firstBlk = cuStates.find(c => c.state === 'blocked');
-    const allDeficits = cuStates.flatMap(c => (c.deficits ?? []).map(d => ({ feature_id: c.unit.feature_id, ...d })));
+  const emitBlocked = (firstBlk, list) => {
+    const { openable, closuresMap, pendingReceipts, blockedCus } = summarizeCuStates(list);
+    const allDeficits = list.flatMap(c => (c.deficits ?? []).map(d => ({ feature_id: c.unit.feature_id, ...d })));
     return {
       stage: 'S6', outcome: 'blocked', next: 'fix',
       owner: firstBlk?.owner || 'design',
       current_cu: firstBlk?.unit?.feature_id ?? null,
       current_phase: firstBlk?.phase ?? null,
-      reason: blockedCus.map(b => `${b.feature_id}：${b.reason}`).join('；'),
+      reason: blockedCus.map(b => `${b.feature_id}：${b.reason}`).join('；') || firstBlk?.reason || '当前 CU 受阻',
       blocked_cus: blockedCus,
       ...(allDeficits.length ? { deficits: allDeficits } : {}),
-      ...(validArtifacts.length ? { openable_artifacts: validArtifacts } : {}),
+      ...(openable.length ? { openable_artifacts: openable } : {}),
       ...(Object.keys(closuresMap).length ? { phase_closures: closuresMap } : {}),
       ...(pendingReceipts.length ? { pending_receipt_projections: pendingReceipts } : {}),
       ...(pubState ? { publish_state: pubState } : {}),
-      current_cu_state: firstBlk, cu_states: cuStates, progression: prog, evidence,
+      current_cu_state: firstBlk, cu_states: list, progression: prog, evidence,
     };
+  };
+
+  // 2a) 原生要求续办唯一活跃运行：绝不跳过活跃运行改选其他 CU
+  if (decisionAction === 'resume_active' && prog.decision?.active_run?.featureId) {
+    const activeUnit = unitByFid.get(prog.decision.active_run.featureId) ?? prog.units[0];
+    const st = inspectCuOwnerState(paths, bpId, activeUnit, prog, cuOpts);
+    return st.state === 'action' ? emitAction(st, [st]) : emitBlocked(st, [st]);
   }
 
-  if (!cuStates.length || !cuStates.every(c => c.state === 'satisfied')) {
-    return {
-      stage: 'S6', outcome: 'blocked', next: 'fix', owner: 'design',
-      reason: '未能确认全部活动 CU 均满足完成条件，拒绝按空选择判完成',
-      ...(pubState ? { publish_state: pubState } : {}),
-      cu_states: cuStates, progression: prog, evidence,
-    };
-  }
-
-  const needsComponentClosure = cuStates.some(c => (c.resolved?.completion_target ?? c.reused?.completion_target ?? c.completion?.completion_target) === 'feature');
-  let componentClosure = null;
-  if (needsComponentClosure) {
-    componentClosure = checkComponentClosureReadOnly(paths.root, bpId);
+  // 2b) 原生确认全部 CU 完成（allCompleted === true）-> 逐单元核实完成原件与点名产物 -> 组件关闭
+  if (decisionAction === 'ready_for_component_closure' && prog.all_completed) {
+    const cuStates = prog.units.map(u => inspectCuOwnerState(paths, bpId, u, prog, cuOpts));
+    const firstBlk = cuStates.find(c => c.state !== 'satisfied');
+    if (firstBlk) return emitBlocked(firstBlk, cuStates);
+    const { openable, closuresMap, pendingReceipts } = summarizeCuStates(cuStates);
+    const componentClosure = checkComponentClosureReadOnly(paths.root, bpId);
     if (componentClosure.status === 'needs_write') {
       return {
         stage: 'S6', outcome: 'action', next: 'check-component-closure',
         next_public_command: componentClosure.write_command,
         component_closure: componentClosure,
-        reason: `全部 ${cuStates.length} 个活动 CU 已就绪，需由有权主会话执行原生组件级关闭投影（check-component-closure.ts --write）`,
-        ...(validArtifacts.length ? { openable_artifacts: validArtifacts } : {}),
+        reason: `全部 ${cuStates.length} 个活动 CU 已达原生 VALID 完成，需由有权主会话执行原生组件级关闭投影（check-component-closure.ts --write）`,
+        ...(openable.length ? { openable_artifacts: openable } : {}),
         ...(Object.keys(closuresMap).length ? { phase_closures: closuresMap } : {}),
         ...(pendingReceipts.length ? { pending_receipt_projections: pendingReceipts } : {}),
         ...(pubState ? { publish_state: pubState } : {}),
@@ -922,22 +960,54 @@ function inspectS6Delivery(paths, state, curStorySha = null, _bpCache = null, op
         stage: 'S6', outcome: 'blocked', next: 'fix', owner: 'design',
         component_closure: componentClosure,
         reason: `组件级关闭未通过（verdict=${componentClosure.verdict ?? 'unknown'}）：${(componentClosure.issues ?? []).map(i => i?.message || i?.id).filter(Boolean).join('；')}`,
-        ...(validArtifacts.length ? { openable_artifacts: validArtifacts } : {}),
+        ...(openable.length ? { openable_artifacts: openable } : {}),
         ...(Object.keys(closuresMap).length ? { phase_closures: closuresMap } : {}),
         ...(pendingReceipts.length ? { pending_receipt_projections: pendingReceipts } : {}),
         ...(pubState ? { publish_state: pubState } : {}),
         cu_states: cuStates, progression: prog, evidence,
       };
     }
+    return {
+      stage: 'S6', outcome: 'complete', next: 'done',
+      completion_target: 'feature',
+      reason: `全部 ${cuStates.length} 个活动 CU 已完成施工、验证与组件级收尾${componentClosure?.degraded ? '（组件关闭含原生已披露降级）' : ''}`,
+      ...(openable.length ? { openable_artifacts: openable } : {}),
+      ...(Object.keys(closuresMap).length ? { phase_closures: closuresMap } : {}),
+      ...(pendingReceipts.length ? { pending_receipt_projections: pendingReceipts } : {}),
+      component_closure: componentClosure,
+      ...(pubState ? { publish_state: pubState } : {}),
+      cu_states: cuStates, progression: prog, evidence,
+    };
   }
 
+  // 2c) 原生 select_one：沿 Maison 选出的 CU 办理；仅当某 CU 已满足独立 request 范围（无 feature completion）时顺次核查剩余原生 ready CU
+  const selectedFid = prog.decision?.selected?.feature_id ?? null;
+  const readyOrder = [
+    ...(selectedFid && unitByFid.has(selectedFid) ? [unitByFid.get(selectedFid)] : []),
+    ...(prog.ready ?? []).map(r => unitByFid.get(r.feature_id)).filter(u => u && u.feature_id !== selectedFid),
+  ];
+  const cuStates = [];
+  for (const u of readyOrder) {
+    const st = inspectCuOwnerState(paths, bpId, u, prog, cuOpts);
+    cuStates.push(st);
+    if (st.state === 'action') return emitAction(st, cuStates);
+    if (st.state === 'blocked') return emitBlocked(st, cuStates);
+    // st.state === 'satisfied' on a standalone request (completion_target === 'request') -> continue checking next native ready unit
+  }
+  // 全部原生 ready CU 均满足独立请求（completion_target=request），且剩余单元若存在均为已 VALID
+  const remainingUnits = prog.units.filter(u => !cuStates.some(c => c.unit.feature_id === u.feature_id));
+  for (const u of remainingUnits) cuStates.push(inspectCuOwnerState(paths, bpId, u, prog, cuOpts));
+  const firstNotSatisfied = cuStates.find(c => c.state !== 'satisfied');
+  if (firstNotSatisfied) return emitBlocked(firstNotSatisfied, cuStates);
+  const { openable, closuresMap, pendingReceipts } = summarizeCuStates(cuStates);
   return {
     stage: 'S6', outcome: 'complete', next: 'done',
-    reason: `全部 ${cuStates.length} 个活动 CU 已完成施工、验证与收尾${componentClosure?.degraded ? '（组件关闭含原生已披露降级）' : ''}`,
-    ...(validArtifacts.length ? { openable_artifacts: validArtifacts } : {}),
+    completion_target: 'request',
+    request_scope_only: true,
+    reason: `当前 ${cuStates.length} 个单元的独立请求（completion_target=request）已按点名范围交齐（不含完整开发与组件级关闭）`,
+    ...(openable.length ? { openable_artifacts: openable } : {}),
     ...(Object.keys(closuresMap).length ? { phase_closures: closuresMap } : {}),
     ...(pendingReceipts.length ? { pending_receipt_projections: pendingReceipts } : {}),
-    ...(componentClosure ? { component_closure: componentClosure } : {}),
     ...(pubState ? { publish_state: pubState } : {}),
     cu_states: cuStates, progression: prog, evidence,
   };
@@ -1364,6 +1434,8 @@ function evaluateStatus(paths, state, opts = {}) {
     ...(d.pending_receipt_projections?.length ? { pending_receipt_projections: d.pending_receipt_projections } : {}),
     ...(d.deficits?.length ? { deficits: d.deficits } : {}),
     ...(d.component_closure ? { component_closure: d.component_closure } : {}),
+    ...(d.completion_target ? { completion_target: d.completion_target } : {}),
+    ...(d.request_scope_only ? { request_scope_only: true } : {}),
     ...(pubState ? { publish_state: pubState } : {}),
   };
   return { derived: d, summary };
@@ -1694,7 +1766,7 @@ function buildS6TaskCard(paths, s) {
   if (s.outcome === 'complete') {
     const artLine = Array.isArray(s.openable_artifacts) && s.openable_artifacts.length
       ? [`可直接打开查看的交付产物：${s.openable_artifacts.join('、')}`]
-      : ['所有活动 CU 已完成施工、验证与收尾，可核对各自归档产出。'];
+      : [s.request_scope_only ? '独立请求已按点名范围交齐。' : '所有活动 CU 已完成施工、验证与组件级收尾，可核对各自归档产出。'];
     const recLine = Array.isArray(s.pending_receipt_projections) && s.pending_receipt_projections.length
       ? [`人读回执投影待补（不撤销已提交原生闭环）：${s.pending_receipt_projections.map(p => `${p.phase}:${p.receipt_path}（${p.status}）`).join('、')}`]
       : [];
@@ -1702,7 +1774,7 @@ function buildS6TaskCard(paths, s) {
       ? [`组件级关闭：${s.component_closure.verdict}（${s.component_closure.canonical_path}）`]
       : [];
     return renderCard(
-      `S6，${s.reason || `${id} 全部活动施工单位已完成施工、验证与收尾`}（${routingSentence}）`,
+      `S6，${s.reason || (s.request_scope_only ? `${id} 独立请求已完成点名范围交付` : `${id} 全部活动施工单位已完成施工、验证与收尾`)}（${routingSentence}）`,
       [`${paths.featureRel}/blueprint/component-blueprint.yaml`, ...cuLines],
       [...artLine, ...compLine, ...recLine],
       '不越权写远端；远端归档仅由用户主动发起 `/story archive <AR>`。',

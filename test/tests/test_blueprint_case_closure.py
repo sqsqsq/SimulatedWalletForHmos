@@ -1251,6 +1251,9 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
 
         c_nxt, nxt_ok = run_cli("next", "--feature", BLUEPRINT)
         self.assertEqual((0, "S6", "complete", "done"), (c_nxt, nxt_ok.get("stage"), nxt_ok.get("outcome"), nxt_ok.get("next")), nxt_ok)
+        self.assertTrue(nxt_ok.get("request_scope_only"), f"独立 request 不得冒签全开发完成：{nxt_ok}")
+        self.assertEqual("request", nxt_ok.get("completion_target"), nxt_ok)
+        self.assertNotIn("全部 1 个活动 CU 已完成施工、验证与收尾", nxt_ok.get("reason", ""), nxt_ok)
         spec_rel = f"doc/features/{BLUEPRINT}/{UNIT}/spec/spec.md"
         plan_rel = f"doc/features/{BLUEPRINT}/{UNIT}/plan/plan.md"
         self.assertIn(spec_rel, nxt_ok.get("openable_artifacts") or [], nxt_ok)
@@ -1261,7 +1264,8 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         for ph_name, cl in (("spec", spec_cl), ("plan", plan_cl)):
             self.assertTrue(cl.get("closed"), (ph_name, cl))
             self.assertEqual(("feature", None, None), (cl.get("owner"), cl.get("run_id"), cl.get("attempt_id")), cl)
-            self.assertTrue(cl.get("scope_fingerprint") and cl.get("committed_at") and cl.get("framework_version"), cl)
+            self.assertTrue(cl.get("scope_fingerprint") and cl.get("committed_at"), cl)
+            self.assertEqual("3.1.0", cl.get("framework_version"), f"framework_version 须取真实框架版本而非 harness 1.0.0：{cl}")
             sum_sha = hashlib.sha256((self.unit / ph_name / "reports" / "summary.json").read_bytes()).hexdigest()
             self.assertEqual(sum_sha, cl.get("closure_fingerprint"), cl)
             self.assertEqual("passed", cl.get("receipt_status"), cl)
@@ -1279,7 +1283,7 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
             "const [root, cu, bp, unit] = process.argv.slice(1);"
             "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
             "const st = fa.phaseActionState(root, cu, 'spec');"
-            "const cross = fa.verifyCuDeliverables(root, cu, { requestedResults: [`doc/features/${bp}/other-unit/spec/spec.md`, 'spec.md', 'contracts.yaml'], completionTarget: 'request', phaseChain: [] });"
+            "const cross = fa.verifyCuDeliverables(root, cu, { requestedResults: [`doc/features/${bp}/other-unit/spec/spec.md`, 'spec.md', 'contracts.yaml', '支持新增/编辑', '展示金额（元/笔）'], completionTarget: 'request', phaseChain: [] });"
             "process.stdout.write(JSON.stringify({ st, cross }));",
             str(self.root), CU, BLUEPRINT, UNIT,
         ], capture_output=True, text=True, encoding="utf-8", timeout=120)
@@ -1289,6 +1293,9 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         self.assertFalse(s06_data["cross"]["ok"], s06_data["cross"])
         self.assertIn(spec_rel, s06_data["cross"]["openable_artifacts"], s06_data["cross"])
         self.assertTrue(any("other-unit/spec/spec.md" in d["path"] for d in s06_data["cross"]["deficits"]), s06_data["cross"])
+        self.assertIn("支持新增/编辑", s06_data["cross"].get("business_results", []), s06_data["cross"])
+        self.assertIn("展示金额（元/笔）", s06_data["cross"].get("business_results", []), s06_data["cross"])
+        self.assertFalse(any("新增/编辑" in str(d) or "元/笔" in str(d) for d in s06_data["cross"]["deficits"]), s06_data["cross"])
 
         # S06：原生拒绝未经授权扩阶段（--requested-phases spec,plan,coding）且保留原有双稿不动
         spec_md = self.unit / "spec" / "spec.md"
@@ -1328,8 +1335,8 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         try:
             spec_md.write_text(kept.decode("utf-8") + "\n<!-- drift -->\n", encoding="utf-8")
             c_dr, nxt_dr = run_cli("next", "--feature", BLUEPRINT)
-            self.assertEqual((0, "S6", "action", "harness-runner", "spec"), (c_dr, nxt_dr.get("stage"), nxt_dr.get("outcome"), nxt_dr.get("next"), nxt_dr.get("current_phase")), nxt_dr)
-            self.assertIn("--phase spec", nxt_dr.get("next_public_command") or "", nxt_dr)
+            self.assertEqual((0, "S6", "blocked", "fix", "spec"), (c_dr, nxt_dr.get("stage"), nxt_dr.get("outcome"), nxt_dr.get("next"), nxt_dr.get("current_phase")), nxt_dr)
+            self.assertIsNone(nxt_dr.get("next_public_command"), f"verifyCuDeliverables 已撤自派重跑命令：{nxt_dr}")
             self.assertEqual([plan_rel], nxt_dr.get("openable_artifacts"), nxt_dr)
             self.assertTrue(any(d.get("phase") == "spec" and d.get("path") == spec_rel for d in (nxt_dr.get("deficits") or [])), nxt_dr)
             self.assertFalse(nxt_dr["phase_closures"][CU]["spec"]["closed"])
@@ -1348,7 +1355,7 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         try:
             spec_md.unlink()
             c_gn, nxt_gn = run_cli("next", "--feature", BLUEPRINT)
-            self.assertEqual((0, "S6", "action", "spec"), (c_gn, nxt_gn.get("stage"), nxt_gn.get("outcome"), nxt_gn.get("current_phase")), nxt_gn)
+            self.assertEqual((0, "S6", "blocked", "fix", "spec"), (c_gn, nxt_gn.get("stage"), nxt_gn.get("outcome"), nxt_gn.get("next"), nxt_gn.get("current_phase")), nxt_gn)
             self.assertEqual([plan_rel], nxt_gn.get("openable_artifacts"), nxt_gn)
             self.assertTrue(any(d.get("phase") == "spec" and d.get("path") == spec_rel for d in (nxt_gn.get("deficits") or [])), nxt_gn)
             gone = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,

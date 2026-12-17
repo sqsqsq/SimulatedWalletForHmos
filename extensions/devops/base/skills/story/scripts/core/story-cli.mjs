@@ -606,14 +606,17 @@ async function main() {
       }
 
       const explicitCompTarget = values.get('--completion-target') || null;
+      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
+      const uxListArg = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined;
       const parentId = storyFeatureArg || featKind.blueprintId;
       const routingSentence = '/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。';
       const decisionGuidance = '先从本单目的和验收确定这次实际工作与应交结果。点名的稿件逐件传入，用户可见影响按真实依据提交。已有运行先续原任务。';
 
-      // Check parent run, CU readiness, ownership, and candidate BEFORE any disk write!
+      // Check parent run, CU readiness, ownership, and candidate BEFORE any disk write (including explicit --ux)!
       const candidateCheck = {
         ...(reqFileArg ? { expectedRequirementPath: reqFileArg } : {}),
         ...(reqTextArg ? { requirement: reqTextArg } : {}),
+        ...(uxListArg?.length ? { uxPaths: uxListArg } : {}),
         ...(reqPhasesArg?.length ? { expectedPhases: reqPhasesArg } : {}),
         ...(reqResList.length ? { expectedResults: reqResList } : {}),
         ...(explicitCompTarget ? { completionTarget: explicitCompTarget } : {}),
@@ -662,8 +665,6 @@ async function main() {
       }
 
       const entry = target.entry;
-      const uxRaw = values.has('--ux') ? values.get('--ux') : undefined;
-      const uxListArg = uxRaw !== undefined ? uxRaw.split(',').map(s => s.trim()).filter(Boolean) : undefined;
       const adoptParent = mustVerifyStoryFeature || parentId || null;
       const runUnifiedUxCheck = (reqFileForCheck, reqTextForCheck) => verifyDispatchUxAndImages(projectRoot, feature, {
         requirementFile: reqFileForCheck || null,
@@ -672,15 +673,12 @@ async function main() {
         parentFeature: adoptParent,
       });
 
-      // S04 §2.2: 仅在原生将重新发现附件（prepare-run / freeze-scope）或显式传入 --ux / 新需求输入时核图片；
-      // 已签发复读（goal-mode-entry --next / harness-runner）与已满足结果（satisfied）无显式输入变更时沿原证据放行，不因事后旁图阻断
+      // A1：仅在即将重新装配附件（prepare-run / freeze-scope）时核对附件与旁图；
+      // 已有持有者（satisfied / goal-mode-entry --next / harness-runner）原样重传已由 compareOwnerRequest 核清绑定，不再因参数出现重扫旁图
       const existingReqFileForCheck = reqFileArg || entry.candidate?.requirement_path || entry.resolved?.requirement_path || null;
       const isReassemblingAttachments = entry.next === 'prepare-run' || entry.next === 'freeze-scope';
       const hasExplicitInputOverride = uxListArg !== undefined || Boolean(reqFileArg) || Boolean(reqTextArg);
-      const needsPreReuseUxCheck = (
-        (isReassemblingAttachments && (hasExplicitInputOverride || Boolean(existingReqFileForCheck)))
-        || ((entry.state === 'satisfied' || entry.next === 'goal-mode-entry --next' || entry.next === 'harness-runner') && hasExplicitInputOverride)
-      );
+      const needsPreReuseUxCheck = isReassemblingAttachments && (hasExplicitInputOverride || Boolean(existingReqFileForCheck));
       if (needsPreReuseUxCheck) {
         const preUx = runUnifiedUxCheck(existingReqFileForCheck, reqTextArg);
         if (!preUx.ok) {

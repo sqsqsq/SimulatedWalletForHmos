@@ -1022,6 +1022,9 @@ class S05StoryToCuCombinedChainTests(unittest.TestCase):
             self.assertEqual((1, True, True), (c_pf_inl, pf_inl.get("blocked"), pf_inl.get("requirement_mismatch")), f"文件父运行改传内联文本必须拦截：{raw_pf_inl}")
             c_pf_tgt, pf_tgt, raw_pf_tgt = _cli(root, "dispatch", "--feature", cu2, "--completion-target", "request", "--prepare-only")
             self.assertEqual((1, True, True), (c_pf_tgt, pf_tgt.get("blocked"), pf_tgt.get("requirement_mismatch")), f"父单显式目标变化必须分流：{raw_pf_tgt}")
+            # A1：父单存在时显式 --ux 换无关图必须在返回父单前被拦截
+            c_pf_ux, pf_ux, raw_pf_ux = _cli(root, "dispatch", "--feature", cu2, "--ux", f"doc/features/{BLUEPRINT}/other-unit/unrelated-parent-ux.png", "--prepare-only")
+            self.assertEqual((1, True, True), (c_pf_ux, pf_ux.get("blocked"), pf_ux.get("requirement_mismatch")), f"父单显式换无关图不得静默续旧父单：{raw_pf_ux}")
 
     def test_s04_two_cu_independent_freeze_closure_and_empty_chain_guard(self) -> None:
         """S04 §4 拆分方法：双 CU 独立冻结（含首单元 exact_bytes 与登记后篡改 AR/story.md 拦截）、逐单元 plan 收口及 next S6 complete 与 end_target 一致。"""
