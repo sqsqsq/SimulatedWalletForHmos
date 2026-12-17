@@ -1119,7 +1119,7 @@ function parseReceiptFrontmatter(native, raw) {
  * 从 canonical summary、phaseEvidenceManifestPath + loadPhaseEvidenceManifest、manifest.outputs 精确 summary 绑定、
  * 同归属 freshness 与适用 verifier 证据核定正式闭环；独立核验 2.x 人读回执（缺回执或投影失配不撤销已提交闭环与时间）。
  */
-export function readPhaseClosure(projectRoot, feature, phase, { goalRunId = undefined, attemptId = undefined } = {}) {
+function readPhaseClosure(projectRoot, feature, phase, { goalRunId = undefined, attemptId = undefined } = {}) {
   const native = loadNative(projectRoot);
   const emptyClosure = (extra) => ({
     status: 'invalid', feature, phase, owner: 'none', run_id: null, attempt_id: null, scope_fingerprint: null,

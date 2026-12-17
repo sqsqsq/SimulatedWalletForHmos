@@ -528,7 +528,7 @@ const selectReviewGroup = (reviews, kind, figureId = null) => (Array.isArray(rev
 );
 const latestActivePending = group => [...group].reverse().find(r => !r.received && !r.superseded && !r.invalidated) ?? null;
 
-export function evaluateFigureReviewRound(
+function evaluateFigureReviewRound(
   projectRoot,
   reviews,
   { figureId, assetTreeSha = null, sourceSha = null, effectiveTextKey = null, singleKey = null } = {},

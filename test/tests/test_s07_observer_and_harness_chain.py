@@ -137,14 +137,56 @@ def _register_figures(root: Path, fid: str) -> None:
         raise AssertionError(f"story-cli view --mode prepare 失败：{proc.stdout}{proc.stderr}")
 
 
+def _cli_json(root: Path, *args: str) -> dict:
+    proc = subprocess.run(["node", str(_story_cli(root)), *args, "--project-root", str(root), "--json"],
+                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+    if proc.returncode != 0:
+        raise AssertionError(f"story-cli {args} 失败：{proc.stdout}{proc.stderr}")
+    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip().startswith("{")]
+    return json.loads(lines[-1]) if lines else {}
+
+
 def _reading_workspace(td: Path, fid: str = "AR90006") -> tuple[Path, str]:
-    """真实消费工程：装开发源扩展，真实 story-cli 登记正式图；作者草稿 SVG 已放上但还没派独立复核，
+    """真实消费工程：装开发源扩展与已准入蓝图，真实 story-cli 登记正式图；作者草稿 SVG 已放上但还没派独立复核，
     产品自判本地阅读未完成。返回（工程根, 正式图 ID）。"""
+    import yaml  # noqa: PLC0415
+    import design_fixture  # noqa: PLC0415
     root = td / "proj"
     link_framework(root)
-    shutil.copytree(DEV_EXT_ROOT, root / "doc" / "extensions")
+    shutil.copytree(DEV_EXT_ROOT, root / "doc" / "extensions", dirs_exist_ok=True)
     feat = root / "doc" / "features" / fid
-    (feat / "AR" / "story-src").mkdir(parents=True)
+    (feat / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
+    (feat / "inbox" / "RR" / "prd.md").write_text("# 自动充值\n\n余额不足时按日限额自动充值。\n", encoding="utf-8")
+    (feat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
+    _cli_json(root, "import", "--feature", fid)
+    design_fixture.write_gaps(feat / "AR" / "story-src")
+    nxt = _cli_json(root, "next", "--feature", fid)
+    if nxt.get("stage") == "S2" and nxt.get("question"):
+        ans = feat / "AR" / "story-src" / "_reading-ans.json"
+        ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
+        _cli_json(root, "decide", "--feature", fid, "--input", str(ans))
+    access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
+    bp_yaml = design_fixture.install_blueprint(root, fid, access)
+    cand = feat / "blueprint" / "_cand-reading.yaml"
+    bp_doc = yaml.safe_load(bp_yaml.read_text(encoding="utf-8"))
+    bp_doc.setdefault("discovery", {}).setdefault("inputs", {})["knowledge_context"] = design_fixture.knowledge_context(root, access)
+    cand.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+    bp_prep = _cli_json(root, "review", "--feature", fid, "--prepare", "--candidate", str(cand), "--provider", "offline-reading-bp")
+    q_doc = yaml.safe_load(cand.read_text(encoding="utf-8"))
+    bp_rep = root / bp_prep["reply"]
+    bp_rep.parent.mkdir(parents=True, exist_ok=True)
+    bp_rep.write_text(json.dumps({
+        "items": [{**it, "disposition": "answered_with_evidence"}
+                  for it in (q_doc.get("review_summary", {}).get("questioning", {}).get("items") or [])],
+    }, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    _cli_json(root, "review", "--feature", fid, "--receive", "--task", bp_prep["task"],
+              "--completion", json.dumps({"invocation": "bp-reading-1", "state": "completed"}),
+              "--receipt", json.dumps({"status": "ok", "report_path": "reply.md",
+                                       "sha256": hashlib.sha256(bp_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+              "--provider", "offline-reading-bp")
+    _cli_json(root, "review", "--feature", fid, "--admit", "--candidate", bp_prep["candidate"])
+    cand.unlink(missing_ok=True)
+
     (feat / "AR" / "story.md").write_text(_STORY_TEXT, encoding="utf-8")
     _register_figures(root, fid)
     marks = re.findall(r"<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->",
@@ -164,44 +206,9 @@ def _add_second_figure(root: Path, fid: str = "AR90006") -> None:
 
 
 def _complete_first_figure_review_and_add_second(root: Path, first_fig: str, fid: str = "AR90006") -> str:
-    """F5 专用：完成第一张正式图的独立复核（no-request -> ready）并新增第二张带草稿 SVG 的图（no-request），
-    使产品保持本地阅读未完成同时在第一张责任图上产生可核验有向进展。"""
+    """F5 专用：先新增第二张带草稿 SVG 的图（no-request），再经真实 story-cli review --prepare/--receive
+    完成第一张正式图在当前正文下的独立复核（no-request -> ready），使产品保持本地阅读未完成同时产生可核验有向进展。"""
     feat = root / "doc" / "features" / fid
-    figures_js = root / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "figures.mjs"
-    info_proc = subprocess.run(
-        ["node", "-e",
-         "import { pathToFileURL } from 'node:url'; "
-         "const m = await import(pathToFileURL(process.argv[1]).href); "
-         "console.log(JSON.stringify(m.figureAssetInfo(process.argv[2], process.argv[3])));",
-         str(figures_js), str(feat), first_fig],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
-    )
-    if info_proc.returncode != 0:
-        raise AssertionError(f"读取图资产摘要失败：{info_proc.stderr}")
-    asset = json.loads(info_proc.stdout)
-    rep_rel = f"doc/features/{fid}/AR/review/fig-{first_fig}.md"
-    rep_path = root / rep_rel
-    rep_path.parent.mkdir(parents=True, exist_ok=True)
-    rep_bytes = b"# Figure Review PASS\n\nconclusion: pass\nvisual_verification: rendered_view\n"
-    rep_path.write_bytes(rep_bytes)
-    rep_sha = hashlib.sha256(rep_bytes).hexdigest()
-    st_path = feat / "AR" / "story-src" / "state.json"
-    st = json.loads(st_path.read_text(encoding="utf-8")) if st_path.is_file() else {"schema": 1, "feature": fid}
-    st.setdefault("reviews", []).append({
-        "kind": "figure_review",
-        "figure_id": first_fig,
-        "asset_sha256": asset["tree_sha256"],
-        "source_sha256": asset["inputs"]["source"]["sha256"],
-        "task": f"doc/features/{fid}/AR/review/fig-{first_fig}-task.md",
-        "report": rep_rel,
-        "received": {
-            "report_sha256": rep_sha,
-            "conclusion": "pass",
-            "visual_verification": "rendered_view",
-        },
-    })
-    st_path.write_text(json.dumps(st, ensure_ascii=False, indent=2), encoding="utf-8")
-
     before = set(re.findall(r"<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->",
                             (feat / "AR" / "story.md").read_text(encoding="utf-8")))
     _add_second_figure(root, fid)
@@ -212,6 +219,20 @@ def _complete_first_figure_review_and_add_second(root: Path, first_fig: str, fid
         raise AssertionError(f"新增第二张正式图异常：before={before}, after={after}")
     second_fig = added[0]
     (feat / "AR" / "figures" / f"{second_fig}.svg").write_text(_SVG_DRAFT, encoding="utf-8")
+
+    f_prep = _cli_json(root, "review", "--feature", fid, "--prepare", "--figure", first_fig, "--creator", "svg-author-1")
+    f_rep = root / f_prep["report"]
+    f_rep.parent.mkdir(parents=True, exist_ok=True)
+    f_rep.write_text(
+        f"content_key: {f_prep['contentKey']}\nfigure_id: {first_fig}\nconclusion: pass\n"
+        f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{first_fig}.svg\n\n## 图审说明\n\n已核。\n",
+        encoding="utf-8",
+    )
+    _cli_json(root, "review", "--feature", fid, "--receive", "--task", f_prep["task"],
+              "--completion", json.dumps({"invocation": "fig-f5-1", "state": "completed"}),
+              "--receipt", json.dumps({"status": "ok", "report_path": f_rep.name,
+                                       "sha256": hashlib.sha256(f_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
+              "--executor", "svg-reviewer-1")
     return second_fig
 
 
