@@ -1241,11 +1241,99 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         self.assertNotEqual(spec_row["native"]["verifier"]["subject_id"], plan_row["native"]["verifier"]["subject_id"],
                             "两份正文的独立签名必须各是各签发的那一份")
 
-        # 续改旧稿：闭环后改写 spec/spec.md → 立即检测到材料与物证失效，已结束的 Plan 照旧复用
+        # S06：从同一 Feature 的真实 check-receipt 与两份 subject 跟到前台逐件结果（next / dispatch / phase-closure）
+        cli_path = self.root / STORY_BUILD
+        def run_cli(*args: str) -> tuple[int, dict]:
+            p = subprocess.run(["node", str(cli_path), *args, "--project-root", str(self.root), "--json"],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
+            lines = [ln.strip() for ln in (p.stdout or "").splitlines() if ln.strip().startswith("{")]
+            return p.returncode, (json.loads(lines[-1]) if lines else {"raw": p.stdout + p.stderr})
+
+        c_nxt, nxt_ok = run_cli("next", "--feature", BLUEPRINT)
+        self.assertEqual((0, "S6", "complete", "done"), (c_nxt, nxt_ok.get("stage"), nxt_ok.get("outcome"), nxt_ok.get("next")), nxt_ok)
+        spec_rel = f"doc/features/{BLUEPRINT}/{UNIT}/spec/spec.md"
+        plan_rel = f"doc/features/{BLUEPRINT}/{UNIT}/plan/plan.md"
+        self.assertIn(spec_rel, nxt_ok.get("openable_artifacts") or [], nxt_ok)
+        self.assertIn(plan_rel, nxt_ok.get("openable_artifacts") or [], nxt_ok)
+        self.assertNotIn("pending_receipt_projections", nxt_ok, nxt_ok)
+        closures = (nxt_ok.get("phase_closures") or {}).get(CU) or {}
+        spec_cl, plan_cl = closures.get("spec") or {}, closures.get("plan") or {}
+        for ph_name, cl in (("spec", spec_cl), ("plan", plan_cl)):
+            self.assertTrue(cl.get("closed"), (ph_name, cl))
+            self.assertEqual(("feature", None, None), (cl.get("owner"), cl.get("run_id"), cl.get("attempt_id")), cl)
+            self.assertTrue(cl.get("scope_fingerprint") and cl.get("committed_at") and cl.get("framework_version"), cl)
+            sum_sha = hashlib.sha256((self.unit / ph_name / "reports" / "summary.json").read_bytes()).hexdigest()
+            self.assertEqual(sum_sha, cl.get("closure_fingerprint"), cl)
+            self.assertEqual("passed", cl.get("receipt_status"), cl)
+            self.assertEqual(("matched", True), (cl.get("receipt_check", {}).get("status"), cl.get("receipt_check", {}).get("matches_closure")), cl)
+        self.assertNotEqual(spec_cl["verifier"]["subject_id"], plan_cl["verifier"]["subject_id"])
+
+        c_dsp, dsp_ok = run_cli("dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
+        self.assertEqual((0, True, True), (c_dsp, dsp_ok.get("ok"), dsp_ok.get("already_satisfied")), dsp_ok)
+        self.assertEqual(sorted([spec_rel, plan_rel]), sorted(dsp_ok.get("openable_artifacts") or []), dsp_ok)
+
+        # S06：phaseActionState 不再输出无消费者的 closure_committed；verifyCuDeliverables 拒绝同名不同 CU / 未登记文件并保其余有效件
+        s06_probe = subprocess.run([
+            "node", "--input-type=module", "-e",
+            "import * as path from 'node:path'; import { pathToFileURL } from 'node:url';"
+            "const [root, cu, bp, unit] = process.argv.slice(1);"
+            "const fa = await import(pathToFileURL(path.join(root, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs')).href);"
+            "const st = fa.phaseActionState(root, cu, 'spec');"
+            "const cross = fa.verifyCuDeliverables(root, cu, { requestedResults: [`doc/features/${bp}/other-unit/spec/spec.md`, 'spec.md', 'contracts.yaml'], completionTarget: 'request', phaseChain: [] });"
+            "process.stdout.write(JSON.stringify({ st, cross }));",
+            str(self.root), CU, BLUEPRINT, UNIT,
+        ], capture_output=True, text=True, encoding="utf-8", timeout=120)
+        self.assertEqual(0, s06_probe.returncode, s06_probe.stderr)
+        s06_data = json.loads(s06_probe.stdout)
+        self.assertNotIn("closure_committed", s06_data["st"], s06_data["st"])
+        self.assertFalse(s06_data["cross"]["ok"], s06_data["cross"])
+        self.assertIn(spec_rel, s06_data["cross"]["openable_artifacts"], s06_data["cross"])
+        self.assertTrue(any("other-unit/spec/spec.md" in d["path"] for d in s06_data["cross"]["deficits"]), s06_data["cross"])
+
+        # S06：原生拒绝未经授权扩阶段（--requested-phases spec,plan,coding）且保留原有双稿不动
         spec_md = self.unit / "spec" / "spec.md"
+        plan_md = self.unit / "plan" / "plan.md"
         kept = spec_md.read_bytes()
+        kept_plan = plan_md.read_bytes()
+        c_exp, exp_blk = run_cli("dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--requested-phases", "spec,plan,coding", "--prepare-only")
+        self.assertEqual((1, True, True), (c_exp, exp_blk.get("blocked"), exp_blk.get("explicit_change_mismatch")), exp_blk)
+        self.assertEqual((kept, kept_plan), (spec_md.read_bytes(), plan_md.read_bytes()))
+
+        # S06：仅去掉人读回执（或遇旧格式回执）→ 保持正式闭环与 committed_at，不撤双稿，并向 S11 报回执投影待补
+        spec_receipt_file = self.root / spec_cl["receipt_path"]
+        kept_receipt = spec_receipt_file.read_bytes()
+        try:
+            spec_receipt_file.unlink()
+            c_nr, nxt_nr = run_cli("next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "complete", "done"), (c_nr, nxt_nr.get("stage"), nxt_nr.get("outcome"), nxt_nr.get("next")), nxt_nr)
+            self.assertEqual(sorted([spec_rel, plan_rel]), sorted(nxt_nr.get("openable_artifacts") or []), nxt_nr)
+            nr_spec = nxt_nr["phase_closures"][CU]["spec"]
+            self.assertTrue(nr_spec["closed"], nr_spec)
+            self.assertEqual((spec_cl["committed_at"], spec_cl["closure_fingerprint"]), (nr_spec["committed_at"], nr_spec["closure_fingerprint"]))
+            self.assertEqual("missing", nr_spec["receipt_check"]["status"], nr_spec)
+            self.assertTrue(any(p["phase"] == "spec" and p["status"] == "missing" for p in (nxt_nr.get("pending_receipt_projections") or [])), nxt_nr)
+            c_dnr, dsp_nr = run_cli("dispatch", "--feature", CU, "--story-feature", BLUEPRINT, "--prepare-only")
+            self.assertEqual((0, True), (c_dnr, dsp_nr.get("already_satisfied")), dsp_nr)
+            self.assertTrue(any(p["phase"] == "spec" for p in (dsp_nr.get("pending_receipt_projections") or [])), dsp_nr)
+            # 旧格式回执受固定版保护（不覆盖、保闭环、交缺证）
+            spec_receipt_file.write_text("# legacy receipt without 2.x header\n", encoding="utf-8")
+            c_leg, nxt_leg = run_cli("next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "complete", "done"), (c_leg, nxt_leg.get("outcome"), nxt_leg.get("next")), nxt_leg)
+            leg_rc = nxt_leg["phase_closures"][CU]["spec"]["receipt_check"]
+            self.assertEqual(("legacy_protected", True), (leg_rc.get("status"), leg_rc.get("legacy_protected")), leg_rc)
+        finally:
+            spec_receipt_file.write_bytes(kept_receipt)
+
+        # 续改旧稿：闭环后改写 spec/spec.md → 立即检测到材料与物证失效，前台仅将 spec 标为待补，已结束的 Plan 照旧保留在 openable_artifacts
         try:
             spec_md.write_text(kept.decode("utf-8") + "\n<!-- drift -->\n", encoding="utf-8")
+            c_dr, nxt_dr = run_cli("next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "action", "harness-runner", "spec"), (c_dr, nxt_dr.get("stage"), nxt_dr.get("outcome"), nxt_dr.get("next"), nxt_dr.get("current_phase")), nxt_dr)
+            self.assertIn("--phase spec", nxt_dr.get("next_public_command") or "", nxt_dr)
+            self.assertEqual([plan_rel], nxt_dr.get("openable_artifacts"), nxt_dr)
+            self.assertTrue(any(d.get("phase") == "spec" and d.get("path") == spec_rel for d in (nxt_dr.get("deficits") or [])), nxt_dr)
+            self.assertFalse(nxt_dr["phase_closures"][CU]["spec"]["closed"])
+            self.assertTrue(nxt_dr["phase_closures"][CU]["plan"]["closed"])
             bad = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,
                           start_phase="story")
             self.assertFalse(bad["reached"])
@@ -1256,9 +1344,13 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
         finally:
             spec_md.write_bytes(kept)
 
-        # 负例：略去 Spec 正文 → 两个阶段的机器回执都还是 PASS，整单仍不到，并点名缺的是 spec.md
+        # 负例：略去 Spec 正文 → 两个阶段的机器回执都还是 PASS，整单仍不到，并点名缺的是 spec.md（前台保 plan.md 有效）
         try:
             spec_md.unlink()
+            c_gn, nxt_gn = run_cli("next", "--feature", BLUEPRINT)
+            self.assertEqual((0, "S6", "action", "spec"), (c_gn, nxt_gn.get("stage"), nxt_gn.get("outcome"), nxt_gn.get("current_phase")), nxt_gn)
+            self.assertEqual([plan_rel], nxt_gn.get("openable_artifacts"), nxt_gn)
+            self.assertTrue(any(d.get("phase") == "spec" and d.get("path") == spec_rel for d in (nxt_gn.get("deficits") or [])), nxt_gn)
             gone = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,
                            start_phase="story")
             self.assertFalse(gone["reached"])
@@ -1276,8 +1368,6 @@ class EmptyChainStandaloneDualBodyClosureTests(unittest.TestCase):
             spec_md.write_bytes(kept)
 
         # 点名稿 plan/plan.md 签后被改、缺失或缺少独立签名报告 → 整单仍不到，仅 plan 判 open（Spec 仍 closed）
-        plan_md = self.unit / "plan" / "plan.md"
-        kept_plan = plan_md.read_bytes()
         try:
             plan_md.write_text(kept_plan.decode("utf-8") + "\n<!-- drift -->\n", encoding="utf-8")
             p_drift = observe(self.root, {"kind": "phase", "phase": "plan"}, feature=BLUEPRINT, blueprint=BLUEPRINT,

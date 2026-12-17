@@ -635,6 +635,10 @@ async function main() {
           ...(target.entry?.owner_request_unverifiable ? { owner_request_unverifiable: true } : {}),
           ...(target.entry?.status_command ? { status_command: target.entry.status_command } : {}),
           ...(target.entry?.navigation_command ? { navigation_command: target.entry.navigation_command } : {}),
+          ...(target.entry?.openable_artifacts?.length ? { openable_artifacts: target.entry.openable_artifacts } : {}),
+          ...(target.entry?.deficits?.length ? { deficits: target.entry.deficits } : {}),
+          ...(target.entry?.phase_closures ? { phase_closures: target.entry.phase_closures } : {}),
+          ...(target.entry?.pending_receipt_projections?.length ? { pending_receipt_projections: target.entry.pending_receipt_projections } : {}),
           missing, routing: routingSentence, next_public_command: null,
         }, jsonMode);
         return 1;
@@ -683,6 +687,9 @@ async function main() {
           prepared: false, prepare_only: prepareOnly, already_satisfied: true,
           routing: routingSentence,
           ...(entry.openable_artifacts ? { openable_artifacts: entry.openable_artifacts } : {}),
+          ...(entry.verified_artifacts ? { verified_artifacts: entry.verified_artifacts } : {}),
+          ...(entry.phase_closures ? { phase_closures: entry.phase_closures } : {}),
+          ...(entry.pending_receipt_projections?.length ? { pending_receipt_projections: entry.pending_receipt_projections } : {}),
           ...(entry.reused ? { reused_scope: entry.reused } : {}),
           next_public_command: null,
         }, jsonMode);
@@ -703,6 +710,10 @@ async function main() {
           requirement_path: boundReqPath,
           next_public_command: entry.next_public_command,
           ...(entry.status_command ? { status_command: entry.status_command } : {}),
+          ...(entry.openable_artifacts?.length ? { openable_artifacts: entry.openable_artifacts } : {}),
+          ...(entry.deficits?.length ? { deficits: entry.deficits } : {}),
+          ...(entry.phase_closures ? { phase_closures: entry.phase_closures } : {}),
+          ...(entry.pending_receipt_projections?.length ? { pending_receipt_projections: entry.pending_receipt_projections } : {}),
           ...(entry.reason ? { reason: entry.reason } : {}),
         }, jsonMode);
         return 0;

@@ -333,12 +333,13 @@ export function cuProgression(projectRoot, blueprintId) {
   }
 }
 
-/** 复用空链作用域只读校验：复用原生 `verifyReusedExecutionScope`；若空链范围显式请求了具体文档产物（如 `spec.md`、`plan.md`），同时核对磁盘原件与对应阶段签名闭环，防止未闭环即放行。 */
+/** 复用空链作用域只读校验：只保留原生 `resolveEffectiveScopeSource` + `verifyReusedExecutionScope` 义务结果，具体实物与闭环交 `verifyCuDeliverables` 统一核验。 */
 export function verifyReusedScope(projectRoot, feature, { goalRunId = undefined } = {}) {
   const native = loadNative(projectRoot);
   try {
     const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
     const { verifyReusedExecutionScope } = native.module('scripts/utils/verify-feature-completion.ts');
+    const { executionScopeFingerprint } = native.module('scripts/utils/execution-scope.ts');
     const resolvedScope = resolveEffectiveScopeSource(native.root, feature, goalRunId);
     if (!resolvedScope?.scope) {
       return { status: 'not_frozen', complete: false, reasons: ['范围尚未冻结'], scope: null, run_id: resolvedScope?.run_id ?? null };
@@ -347,54 +348,6 @@ export function verifyReusedScope(projectRoot, feature, { goalRunId = undefined 
     const reasons = [...(res.reasons ?? [])];
     const chain = Array.isArray(resolvedScope.scope.phase_chain) ? resolvedScope.scope.phase_chain : [];
     const reqResults = Array.isArray(resolvedScope.scope.requested_results) ? resolvedScope.scope.requested_results : [];
-    if (!chain.length && reqResults.length) {
-      const { loadArtifactInventory } = native.module('scripts/utils/skill-contract.ts');
-      const { loadPhaseEvidenceManifest, recomputePhaseEvidenceStaleness } = native.module('scripts/utils/phase-evidence-manifest.ts');
-      const cfg = native.module('config.ts');
-      const inventory = loadArtifactInventory(native.frameworkRoot);
-      const invPaths = new Set();
-      for (const entry of inventory.artifacts ?? []) {
-        for (const p of entry.paths ?? []) invPaths.add(p);
-      }
-      const reqSet = new Set(reqResults.map(x => String(x ?? '').trim()).filter(Boolean));
-      const ownerOfDoc = (docPath) => {
-        if (docPath.startsWith('spec/') || docPath === 'acceptance.yaml') return 'spec';
-        if (docPath.startsWith('plan/') || docPath === 'contracts.yaml' || docPath === 'use-cases.yaml') return 'plan';
-        if (docPath.startsWith('review/')) return 'review';
-        if (docPath.startsWith('ut/')) return 'ut';
-        if (docPath.startsWith('testing/')) return 'testing';
-        if (docPath.startsWith('coding/')) return 'coding';
-        return null;
-      };
-      for (const invPath of invPaths) {
-        const base = path.posix.basename(invPath);
-        if (!reqSet.has(invPath) && !reqSet.has(base)) continue;
-        // 明确请求具体清单文件时，必须磁盘存在且对应阶段签名闭环新鲜且包含该输出
-        const resolved = cfg.resolveFeatureArtifact(native.root, feature, invPath);
-        if (!resolved?.exists) {
-          reasons.push(`显式请求的产物 ${invPath} 不存在于磁盘（${rel(native.root, resolved.actualPath)}）`);
-          continue;
-        }
-        const owner = ownerOfDoc(invPath);
-        if (!owner) continue;
-        const loaded = loadPhaseEvidenceManifest(native.root, feature, owner);
-        if (!loaded || !loaded.integrityOk) {
-          reasons.push(`显式请求的产物 ${invPath} 缺少有效的 ${owner} 阶段签名闭环（phase-evidence-manifest.json）`);
-          continue;
-        }
-        const stale = recomputePhaseEvidenceStaleness(native.root, feature, [owner], { frameworkRoot: native.frameworkRoot })?.[0];
-        if (!stale || stale.verdict !== 'fresh') {
-          reasons.push(`显式请求的产物 ${invPath} 所属 ${owner} 阶段闭环未保鲜（verdict=${stale?.verdict ?? 'unknown'}）`);
-          continue;
-        }
-        const targetRel = rel(native.root, resolved.actualPath);
-        const outputs = Array.isArray(loaded.manifest?.outputs) ? loaded.manifest.outputs : [];
-        const covered = outputs.some(o => o?.exists === true && (o.path === targetRel || o.path?.endsWith(`/${invPath}`)));
-        if (!covered) {
-          reasons.push(`显式请求的产物 ${invPath} 未被 ${owner} 阶段闭环证据收录`);
-        }
-      }
-    }
     return {
       status: 'ok',
       complete: Boolean(res.complete) && reasons.length === 0,
@@ -404,6 +357,7 @@ export function verifyReusedScope(projectRoot, feature, { goalRunId = undefined 
       reused_phases: Array.isArray(resolvedScope.scope.reused_phases) ? [...resolvedScope.scope.reused_phases] : [],
       requested_results: [...reqResults],
       run_id: resolvedScope.run_id ?? null,
+      scope_fingerprint: executionScopeFingerprint(resolvedScope.scope),
     };
   } catch (e) {
     return { ...failure('invalid', e), complete: false, reasons: [String(e?.message ?? e)] };
@@ -1098,7 +1052,8 @@ export function currentDisposition(projectRoot, feature, chain, { goalRunId = un
 }
 
 /**
- * 只读读取单阶段当前实际产物/审查/闭环状态与已配置 adapter，供 `next`/`dispatch` 决定精确下一步公开命令行。
+ * 只读读取单阶段当前实际产物/审查状态与已配置 adapter，供 `next`/`dispatch` 决定精确下一步公开命令行。
+ * 正式阶段闭环判定已收口到 `readPhaseClosure`，此处不再输出旧 `closure_committed`。
  */
 export function phaseActionState(projectRoot, feature, phase) {
   const native = loadNative(projectRoot);
@@ -1110,7 +1065,7 @@ export function phaseActionState(projectRoot, feature, phase) {
   } catch { adapter = null; }
   const dir = phaseReportsDir(projectRoot, feature, phase);
   if (dir.error) {
-    return { summary_verdict: null, has_verifier_request: false, verifier_ok: false, verifier_verdict: null, closure_committed: false, adapter };
+    return { summary_verdict: null, has_verifier_request: false, verifier_ok: false, verifier_verdict: null, adapter };
   }
   let summary = null;
   try {
@@ -1133,9 +1088,411 @@ export function phaseActionState(projectRoot, feature, phase) {
     has_verifier_request: hasRequest,
     verifier_ok: verifierOk,
     verifier_verdict: verifierVerdict,
-    closure_committed: Boolean(summary?.closure || fs.existsSync(path.join(dir.dir, 'phase-evidence-manifest.json'))),
     adapter,
   };
+}
+
+function frameworkVersionOf(native) {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(native.harness, 'package.json'), 'utf8'));
+    if (pkg?.version) return String(pkg.version);
+  } catch {}
+  try {
+    const cfg = native.module('config.ts').loadFrameworkConfig(native.root);
+    if (cfg?.framework_version) return String(cfg.framework_version);
+  } catch {}
+  return null;
+}
+
+function parseReceiptFrontmatter(native, raw) {
+  const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(raw ?? ''));
+  if (!m) return null;
+  try {
+    return native.require('yaml').parse(m[1]) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 统一只读阶段闭环投影（S06 §1）：
+ * 从 canonical summary、phaseEvidenceManifestPath + loadPhaseEvidenceManifest、manifest.outputs 精确 summary 绑定、
+ * 同归属 freshness 与适用 verifier 证据核定正式闭环；独立核验 2.x 人读回执（缺回执或投影失配不撤销已提交闭环与时间）。
+ */
+export function readPhaseClosure(projectRoot, feature, phase, { goalRunId = undefined, attemptId = undefined } = {}) {
+  const native = loadNative(projectRoot);
+  const emptyClosure = (extra) => ({
+    status: 'invalid', feature, phase, owner: 'none', run_id: null, attempt_id: null, scope_fingerprint: null,
+    summary_path: null, closure_fingerprint: null, committed_at: null, evidence_manifest_path: null,
+    framework_version: null, receipt_path: null, receipt_status: null,
+    receipt_check: { status: 'unverified', path: null, matches_closure: false, legacy_protected: false, reason: '' },
+    freshness: null, verifier: null, closed: false, issues: [], recovery_action: null, ...extra,
+  });
+  try {
+    const reqRunId = resolveEffectiveRunId(goalRunId);
+    const { resolveEffectiveScopeSource } = native.module('scripts/utils/goal-run-creation.ts');
+    const { executionScopeFingerprint } = native.module('scripts/utils/execution-scope.ts');
+    const { phaseEvidenceManifestPath, loadPhaseEvidenceManifest, recomputePhaseEvidenceStaleness } = native.module('scripts/utils/phase-evidence-manifest.ts');
+    const { loadVerifierEvidenceForSubject } = native.module('scripts/utils/verifier-evidence.ts');
+    const { resolveReceiptFilePath } = native.module('config.ts');
+    const { collectReceiptProjectionFacts } = native.module('scripts/utils/receipt-scaffold.ts');
+
+    const resolvedScope = resolveEffectiveScopeSource(native.root, feature, reqRunId);
+    const owner = resolvedScope?.run_id ? 'run' : (resolvedScope?.scope ? 'feature' : 'none');
+    const runId = owner === 'run' ? (resolvedScope.run_id ?? reqRunId ?? null) : null;
+    const verifiedAttemptId = owner === 'run' && attemptId ? String(attemptId).trim() : null;
+    const scopeFp = resolvedScope?.scope ? executionScopeFingerprint(resolvedScope.scope) : null;
+    const fwVer = frameworkVersionOf(native);
+
+    const dir = phaseReportsDir(projectRoot, feature, phase);
+    if (dir.error) {
+      return emptyClosure({
+        owner, run_id: runId, attempt_id: verifiedAttemptId, scope_fingerprint: scopeFp, framework_version: fwVer,
+        receipt_check: { status: 'unverified', path: null, matches_closure: false, legacy_protected: false, reason: dir.error },
+        issues: [dir.error],
+      });
+    }
+
+    const summaryAbs = path.join(dir.dir, 'summary.json');
+    const summaryRel = rel(native.root, summaryAbs);
+    const canonicalManifestRel = rel(native.root, phaseEvidenceManifestPath(native.root, feature, phase));
+    const canonicalReceiptAbs = resolveReceiptFilePath(native.root, feature, phase).path;
+    const canonicalReceiptRel = rel(native.root, canonicalReceiptAbs);
+
+    const issues = [];
+    let summary = null;
+    let summarySha = null;
+    if (fs.existsSync(summaryAbs)) {
+      try {
+        const bytes = fs.readFileSync(summaryAbs);
+        summarySha = crypto.createHash('sha256').update(bytes).digest('hex');
+        summary = JSON.parse(bytes.toString('utf8'));
+      } catch (e) { issues.push(`${phase} summary.json 解析失败：${String(e?.message ?? e)}`); }
+    } else {
+      issues.push(`${phase} 缺少 canonical summary.json（${summaryRel}）`);
+    }
+
+    const verdictOk = summary?.verdict === 'PASS';
+    const closedStatusOk = summary?.closure_status === 'closed';
+    const commitSchemaOk = summary?.closure_commit?.schema_version === '1.0';
+    if (summary) {
+      if (!verdictOk) issues.push(`${phase} summary verdict=${String(summary.verdict ?? '缺失')}（须 PASS）`);
+      if (!closedStatusOk) issues.push(`${phase} summary closure_status=${String(summary.closure_status ?? 'open')}（未闭环）`);
+      if (!commitSchemaOk) issues.push(`${phase} summary closure_commit.schema_version=${String(summary.closure_commit?.schema_version ?? '缺失')}（须 1.0）`);
+    }
+    const summaryOk = Boolean(summary && verdictOk && closedStatusOk && commitSchemaOk);
+    const commitManifestRel = summary?.closure_commit?.evidence_manifest_path ? String(summary.closure_commit.evidence_manifest_path).replace(/\\/g, '/') : null;
+    const manifestPathMatches = Boolean(commitManifestRel && commitManifestRel === canonicalManifestRel);
+    if (summaryOk && !manifestPathMatches) {
+      issues.push(`${phase} closure_commit.evidence_manifest_path（${commitManifestRel ?? '缺失'}）与规范路径（${canonicalManifestRel}）不一致`);
+    }
+
+    const loadedManifest = loadPhaseEvidenceManifest(native.root, feature, phase);
+    const manifestIntegrityOk = Boolean(loadedManifest?.integrityOk && loadedManifest.manifest?.feature === feature && loadedManifest.manifest?.phase === phase);
+    if (!loadedManifest) issues.push(`${phase} 缺少阶段物证清单（${canonicalManifestRel}）`);
+    else if (!manifestIntegrityOk) issues.push(`${phase} 阶段物证清单完整性或对象归属校验失败`);
+    const outputs = Array.isArray(loadedManifest?.manifest?.outputs) ? loadedManifest.manifest.outputs : [];
+    const summaryBound = Boolean(manifestIntegrityOk && summarySha && outputs.some(o => o?.path === summaryRel && o?.exists === true && o?.sha256 === summarySha));
+    if (manifestIntegrityOk && summarySha && !summaryBound) {
+      issues.push(`${phase} 阶段物证清单 outputs 未精确绑定当前 summary.json（${summaryRel}）及其原字节 SHA-256`);
+    }
+
+    const freshness = recomputePhaseEvidenceStaleness(native.root, feature, [phase], {
+      frameworkRoot: native.frameworkRoot, ...(runId ? { runId } : {}),
+    })?.[0] ?? null;
+    const freshnessOk = freshness?.verdict === 'fresh';
+    if (!freshnessOk) {
+      const changed = Array.isArray(freshness?.changed_paths) && freshness.changed_paths.length ? `（变更：${freshness.changed_paths.slice(0, 5).join('、')}）` : '';
+      issues.push(`${phase} 阶段证据未保鲜（verdict=${freshness?.verdict ?? 'unknown'}）${changed}`);
+    }
+
+    const subjectId = summary?.verifier_subject_id || summary?.verifier_closure?.reviewed_subject_id || null;
+    const hasVerifierRequest = Boolean(summary?.verifier_request || (subjectId && fs.existsSync(path.join(dir.dir, `verifier.request.${subjectId}.json`))));
+    let verifier = { required: Boolean(subjectId || hasVerifierRequest), subject_id: subjectId, ok: !subjectId && !hasVerifierRequest, verdict: null, report_path: null, blocker_count: null };
+    if (subjectId) {
+      try {
+        const ev = loadVerifierEvidenceForSubject(native.root, feature, phase, subjectId, { frameworkRoot: native.frameworkRoot });
+        const vVerdict = ev?.ok ? (ev.evidence?.verdict ?? null) : null;
+        const vOk = Boolean(ev?.ok && ['PASS', 'PASS_WITH_DEGRADATION'].includes(vVerdict));
+        verifier = { required: true, subject_id: subjectId, ok: vOk, verdict: vVerdict, report_path: ev?.ok ? (ev.evidence?.md_path_rel ?? null) : null, blocker_count: ev?.ok ? (ev.evidence?.blocker_count ?? null) : null };
+        if (!vOk) issues.push(`${phase} 独立审查证据无效或未通过（subject=${subjectId}，verdict=${vVerdict ?? 'missing'}）`);
+      } catch (e) {
+        verifier = { required: true, subject_id: subjectId, ok: false, verdict: null, report_path: null, blocker_count: null };
+        issues.push(`${phase} 独立审查证据读取失败：${String(e?.message ?? e)}`);
+      }
+    }
+
+    // 人读回执核对（只交回匹配/缺失/不符/旧格式受保护，绝不撤销原生已提交闭环与 committed_at）
+    const commitReceiptRel = summary?.closure_commit?.receipt_path ? String(summary.closure_commit.receipt_path).replace(/\\/g, '/') : null;
+    let receiptCheck;
+    if (!fs.existsSync(canonicalReceiptAbs)) {
+      receiptCheck = { status: 'missing', path: canonicalReceiptRel, matches_closure: false, legacy_protected: false, mismatches: [], reason: '缺少人读回执投影文件（原生已提交闭环及其时间继续有效，交有权者沿原路径补投，不重跑作者或验证）' };
+    } else {
+      const rawReceipt = fs.readFileSync(canonicalReceiptAbs, 'utf8');
+      if (!/^receipt_schema:\s*"?2\.[01]"?/m.test(rawReceipt)) {
+        receiptCheck = { status: 'legacy_protected', path: canonicalReceiptRel, matches_closure: false, legacy_protected: true, mismatches: [], reason: '现有回执为旧格式，受固定版 Maison 保护不覆写（phase-closure-finalizer.ts），保留 S11 缺证提示' };
+      } else {
+        const fm = parseReceiptFrontmatter(native, rawReceipt);
+        // 显式传入已证 attemptId（独立 Feature 传空串），防止 collectReceiptProjectionFacts 从旧回执自证 attempt
+        const expected = collectReceiptProjectionFacts(native.root, feature, phase, { frameworkRoot: native.frameworkRoot, attemptId: verifiedAttemptId ?? '' });
+        const mismatches = [];
+        if (!fm || typeof fm !== 'object') {
+          mismatches.push('回执 2.x 头 YAML 无法解析');
+        } else {
+          if (commitReceiptRel && commitReceiptRel !== canonicalReceiptRel) mismatches.push(`summary.closure_commit.receipt_path(${commitReceiptRel}) 与规范路径(${canonicalReceiptRel}) 不一致`);
+          if (String(fm.feature ?? '') !== feature) mismatches.push(`回执 feature(${String(fm.feature ?? '')}) 与当前对象(${feature}) 不符`);
+          if (String(fm.phase ?? '') !== phase) mismatches.push(`回执 phase(${String(fm.phase ?? '')}) 与当前阶段(${phase}) 不符`);
+          if (owner === 'run' && verifiedAttemptId && String(fm.claimed_attempt_id ?? '') !== verifiedAttemptId) mismatches.push(`回执 claimed_attempt_id(${String(fm.claimed_attempt_id ?? '')}) 与已证 attempt(${verifiedAttemptId}) 不符`);
+          if (owner === 'feature' && String(fm.claimed_attempt_id ?? '').trim() !== '') mismatches.push(`独立 Feature 回执不应声明 claimed_attempt_id(${String(fm.claimed_attempt_id)})`);
+          if (expected.verifier?.report_path) {
+            if (String(fm.verifier?.report_path ?? '') !== expected.verifier.report_path) mismatches.push(`回执 verifier.report_path(${String(fm.verifier?.report_path ?? '')}) 与本次签发(${expected.verifier.report_path}) 不符`);
+            if (String(fm.verifier?.verdict ?? '') !== expected.verifier.verdict) mismatches.push(`回执 verifier.verdict(${String(fm.verifier?.verdict ?? '')}) 与本次裁决(${expected.verifier.verdict}) 不符`);
+          }
+        }
+        receiptCheck = mismatches.length === 0
+          ? { status: 'matched', path: canonicalReceiptRel, matches_closure: true, legacy_protected: false, mismatches: [] }
+          : { status: 'mismatch', path: canonicalReceiptRel, matches_closure: false, legacy_protected: false, mismatches, reason: mismatches.join('；') };
+      }
+    }
+
+    const closed = Boolean(summaryOk && manifestPathMatches && summaryBound && freshnessOk && verifier.ok);
+    const recoveryAction = closed ? null
+      : (owner === 'run' && runId) ? 'goal-mode-entry --next'
+        : (freshnessOk && verdictOk && verifier.ok) ? 'harness-runner --sync-closure'
+          : (verdictOk && hasVerifierRequest && !verifier.ok) ? 'harness-runner --execute-verifier'
+            : 'harness-runner --phase';
+
+    return {
+      status: 'ok', feature, phase, owner, run_id: runId, attempt_id: verifiedAttemptId, scope_fingerprint: scopeFp,
+      summary_path: summaryRel, closure_fingerprint: summaryOk ? summarySha : null,
+      committed_at: summaryOk ? (summary.closure_commit?.committed_at ?? null) : null,
+      evidence_manifest_path: commitManifestRel || canonicalManifestRel,
+      framework_version: summary?.framework_version ?? fwVer,
+      receipt_path: commitReceiptRel || canonicalReceiptRel, receipt_status: summary?.receipt_status ?? null,
+      receipt_check: receiptCheck,
+      freshness: freshness ? { verdict: freshness.verdict, changed_paths: freshness.changed_paths ?? [], integrity_errors: freshness.integrity_errors ?? [], propagated_from: freshness.propagated_from ?? null } : null,
+      verifier, closed, issues, recovery_action: recoveryAction,
+    };
+  } catch (e) {
+    return emptyClosure({
+      ...failure('invalid', e),
+      receipt_check: { status: 'unverified', path: null, matches_closure: false, legacy_protected: false, reason: String(e?.message ?? e) },
+      issues: [String(e?.message ?? e)],
+    });
+  }
+}
+
+const EXPLICIT_FILE_EXT_RE = /\.(?:md|yaml|yml|json|json5|ets|ts|tsx|js|mjs|cjs|txt|csv|svg|png|jpg|jpeg|pdf|html)$/i;
+
+/**
+ * 逐件核验 CU 实际交付实物与对应阶段正式闭环（S06 §2）：
+ * 按 `phaseContractIndex(loadFeatureContracts(...))` 与 `loadArtifactInventory(...)` 对接点名文件与结构产物，
+ * 用当前 Feature `resolveFeatureArtifact`、责任阶段 `readPhaseClosure`、manifest.outputs 精确项目相对规范路径及
+ * `evidenceEntryMatchesCurrentFile` 核实每一件；缺件或漂移只标受影响件，保其余有效成果。
+ */
+export function verifyCuDeliverables(projectRoot, feature, {
+  goalRunId = undefined, attemptId = undefined, requestedResults = [], completionTarget = null,
+  phaseChain = [], reusedPhases = [], requiredOutputsByPhase = {}, boundAdapter = null,
+} = {}) {
+  const native = loadNative(projectRoot);
+  const idInfo = featureIdentity(projectRoot, feature);
+  const featureRel = idInfo?.dir ? rel(native.root, idInfo.dir) : null;
+  const { loadFeatureContracts, phaseContractIndex, loadArtifactInventory } = native.module('scripts/utils/skill-contract.ts');
+  const { loadPhaseEvidenceManifest, evidenceEntryMatchesCurrentFile } = native.module('scripts/utils/phase-evidence-manifest.ts');
+  const cfg = native.module('config.ts');
+
+  const pIndex = phaseContractIndex(loadFeatureContracts(native.frameworkRoot));
+  const phaseByArtifact = new Map();
+  for (const [ph, entry] of pIndex.entries()) {
+    for (const prod of entry?.phase?.produces ?? []) if (prod?.artifact) phaseByArtifact.set(prod.artifact, ph);
+  }
+  const byInvPath = new Map(), byBase = new Map();
+  for (const art of loadArtifactInventory(native.frameworkRoot).artifacts ?? []) {
+    const ownerPhase = phaseByArtifact.get(art.id) ?? null;
+    for (const invPath of art.paths ?? []) {
+      const rec = { artifactId: art.id, invPath, ownerPhase };
+      byInvPath.set(invPath, rec);
+      const base = path.posix.basename(invPath);
+      byBase.set(base, [...(byBase.get(base) ?? []), rec]);
+    }
+  }
+  const receiptByPath = new Map();
+  for (const ph of pIndex.keys()) {
+    try {
+      const rp = rel(native.root, cfg.resolveReceiptFilePath(native.root, feature, ph).path);
+      receiptByPath.set(rp, ph);
+      if (featureRel && rp.startsWith(`${featureRel}/`)) receiptByPath.set(rp.slice(featureRel.length + 1), ph);
+    } catch {}
+  }
+
+  const closureCache = new Map(), manifestCache = new Map();
+  const getClosure = (ph) => (closureCache.has(ph) ? closureCache.get(ph) : (closureCache.set(ph, readPhaseClosure(projectRoot, feature, ph, { goalRunId, attemptId })), closureCache.get(ph)));
+  const getManifest = (ph) => (manifestCache.has(ph) ? manifestCache.get(ph) : (manifestCache.set(ph, loadPhaseEvidenceManifest(native.root, feature, ph)), manifestCache.get(ph)));
+
+  const buildRecoveryCmd = (ph, closure) => {
+    if (!ph) return null;
+    if (closure?.owner === 'run' && closure?.run_id) {
+      return boundAdapter ? `npx ts-node --transpile-only --project framework/harness/tsconfig.json framework/harness/scripts/goal-mode-entry.ts --project-root . --run-mode attended --feature ${feature} --run-id ${closure.run_id} --adapter ${boundAdapter} --next` : null;
+    }
+    if (closure?.owner !== 'feature') return null;
+    if (closure.recovery_action === 'harness-runner --sync-closure') return `npx ts-node framework/harness/harness-runner.ts --sync-closure --phase ${ph} --feature ${feature}`;
+    if (closure.recovery_action === 'harness-runner --execute-verifier') {
+      const st = phaseActionState(projectRoot, feature, ph);
+      return `npx ts-node framework/harness/harness-runner.ts --execute-verifier --phase ${ph} --feature ${feature}${st.adapter ? ` --adapter ${st.adapter}` : ''}`;
+    }
+    return `npx ts-node framework/harness/harness-runner.ts --phase ${ph} --feature ${feature}`;
+  };
+
+  const targets = [], seenInv = new Set(), businessResults = [], deficits = [], openable = [], verifiedArtifacts = [];
+  const addTarget = (rec, request, explicit) => { if (!seenInv.has(rec.invPath)) { seenInv.add(rec.invPath); targets.push({ ...rec, request, explicit }); } };
+  const pushDeficit = (request, p, ph, reason, closure = null, action = null, cmd = undefined) => deficits.push({
+    request, path: p, phase: ph, owner: ph || 'design', reason,
+    recovery_action: action ?? closure?.recovery_action ?? null,
+    recovery_command: cmd !== undefined ? cmd : buildRecoveryCmd(ph, closure),
+  });
+
+  const classifyToken = (raw, explicit) => {
+    const token = String(raw ?? '').trim().replace(/\\/g, '/');
+    if (!token) return;
+    if (byInvPath.has(token)) { addTarget(byInvPath.get(token), raw, explicit); return; }
+    if (featureRel && token.startsWith(`${featureRel}/`)) {
+      const sub = token.slice(featureRel.length + 1);
+      if (byInvPath.has(sub)) { addTarget(byInvPath.get(sub), raw, explicit); return; }
+    }
+    if (receiptByPath.has(token)) {
+      const ph = receiptByPath.get(token), cl = getClosure(ph);
+      if (cl.receipt_check?.matches_closure && cl.closed) {
+        if (!openable.includes(cl.receipt_check.path)) openable.push(cl.receipt_check.path);
+        verifiedArtifacts.push({ request: raw, path: cl.receipt_check.path, artifact_id: 'phase-receipt', phase: ph, sha256: null, closure_fingerprint: cl.closure_fingerprint, committed_at: cl.committed_at });
+      } else {
+        const cmd = cl.closed ? `npx ts-node framework/harness/harness-runner.ts --sync-closure --phase ${ph} --feature ${feature}` : buildRecoveryCmd(ph, cl);
+        pushDeficit(raw, cl.receipt_check?.path ?? token, ph, cl.receipt_check?.reason || `${ph} 人读回执未就绪或与已核闭环不符`, cl, cl.closed ? 'receipt_projection' : cl.recovery_action, cmd);
+      }
+      return;
+    }
+    const baseHits = byBase.get(token) ?? [];
+    if (baseHits.length === 1) { addTarget(baseHits[0], raw, explicit); return; }
+    if (baseHits.length > 1) { pushDeficit(raw, token, null, `点名文件「${token}」存在歧义，匹配多份登记产物：${baseHits.map(h => h.invPath).join('、')}`, null, null, null); return; }
+    if (token.includes('/') || EXPLICIT_FILE_EXT_RE.test(token)) {
+      pushDeficit(raw, token, null, `点名文件「${token}」未在当前 Feature（${featureRel ?? feature}）原生产物清单登记或指向其他对象`, null, null, null);
+      return;
+    }
+    businessResults.push(raw);
+  };
+
+  for (const r of Array.isArray(requestedResults) ? requestedResults : []) classifyToken(r, true);
+  for (const ph of Array.isArray(phaseChain) ? phaseChain : []) {
+    for (const outName of Array.isArray(requiredOutputsByPhase?.[ph]) ? requiredOutputsByPhase[ph] : []) classifyToken(outName, false);
+    getClosure(ph);
+  }
+
+  for (const t of targets) {
+    const resolved = resolveFeatureArtifact(projectRoot, feature, t.invPath);
+    const expectedRel = featureRel ? `${featureRel}/${t.invPath}` : resolved.relPath;
+    const ownerPhase = t.ownerPhase;
+    const closure = ownerPhase ? getClosure(ownerPhase) : null;
+    if (!resolved?.relPath || resolved.relPath !== expectedRel) {
+      pushDeficit(t.request, expectedRel, ownerPhase, `产物路径 ${resolved?.relPath ?? t.invPath} 不属于当前 Feature 规范位置 ${expectedRel}`, closure);
+      continue;
+    }
+    if (!resolved.exists) {
+      pushDeficit(t.request, expectedRel, ownerPhase, `请求产物 ${expectedRel} 不存在于磁盘`, closure, closure?.recovery_action ?? 'harness-runner --phase');
+      continue;
+    }
+    if (!closure || !closure.closed) {
+      pushDeficit(t.request, expectedRel, ownerPhase, `产物 ${expectedRel} 所属 ${ownerPhase} 阶段尚未形成有效新鲜闭环：${(closure?.issues ?? ['无闭环信息']).join('；')}`, closure, closure?.recovery_action ?? 'harness-runner --phase');
+      continue;
+    }
+    const loadedM = getManifest(ownerPhase);
+    const outputs = Array.isArray(loadedM?.manifest?.outputs) ? loadedM.manifest.outputs : [];
+    const inputs = Array.isArray(loadedM?.manifest?.inputs) ? loadedM.manifest.inputs : [];
+    const matchedEntry = outputs.find(o => o?.path === expectedRel && o?.exists === true)
+      ?? (t.artifactId === 'review-report@1' ? inputs.find(i => i?.path === expectedRel && i?.exists === true) : null);
+    if (!matchedEntry) {
+      pushDeficit(t.request, expectedRel, ownerPhase, `产物 ${expectedRel} 未在 ${ownerPhase} 阶段物证清单 outputs 中以精确项目相对规范路径登记`, closure, 'harness-runner --phase');
+      continue;
+    }
+    if (!evidenceEntryMatchesCurrentFile(native.root, matchedEntry, feature)) {
+      pushDeficit(t.request, expectedRel, ownerPhase, `产物 ${expectedRel} 当前文件内容与 ${ownerPhase} 阶段已签物证清单登记值不一致`, closure, 'harness-runner --phase');
+      continue;
+    }
+    if (!openable.includes(expectedRel)) openable.push(expectedRel);
+    verifiedArtifacts.push({
+      request: t.request, path: expectedRel, artifact_id: t.artifactId, phase: ownerPhase,
+      sha256: matchedEntry.sha256 ?? null, closure_fingerprint: closure.closure_fingerprint, committed_at: closure.committed_at,
+    });
+  }
+
+  const phaseClosures = {}, pendingReceiptProjections = [];
+  for (const [ph, cl] of closureCache.entries()) {
+    phaseClosures[ph] = cl;
+    if (cl.closed && cl.receipt_check && !cl.receipt_check.matches_closure) {
+      pendingReceiptProjections.push({
+        phase: ph, receipt_path: cl.receipt_check.path, status: cl.receipt_check.status,
+        legacy_protected: Boolean(cl.receipt_check.legacy_protected),
+        reason: cl.receipt_check.reason || '人读回执待补投或与已核闭环不符',
+      });
+    }
+  }
+
+  return {
+    ok: deficits.length === 0, completion_target: completionTarget, openable_artifacts: openable,
+    verified_artifacts: verifiedArtifacts, business_results: businessResults, deficits,
+    phase_closures: phaseClosures, pending_receipt_projections: pendingReceiptProjections,
+    reused_phases: Array.isArray(reusedPhases) ? reusedPhases : [],
+  };
+}
+
+/**
+ * 组件级关闭只读判定（S06 §3）：无父运行且需组件级验收时复用原生 `check-component-closure.ts` 与 `component-closure-validator.ts`。
+ * 缺或失鲜且可写时交有权主会话带 `--write` 写入；保原生已披露降级。
+ */
+export function checkComponentClosureReadOnly(projectRoot, blueprintId) {
+  const native = loadNative(projectRoot);
+  const writeCmd = `npx ts-node framework/harness/scripts/check-component-closure.ts --project-root . --blueprint ${blueprintId} --write --json`;
+  const readCmd = `npx ts-node framework/harness/scripts/check-component-closure.ts --project-root . --blueprint ${blueprintId} --json`;
+  const okVerdict = (v) => v === 'PASS' || v === 'PASS_WITH_DEGRADATION';
+  const formatEval = (checked, ev, fallbackErr = null) => {
+    const evBlockers = (ev?.issues ?? []).filter(i => i?.severity === 'BLOCKER');
+    const canWrite = !evBlockers.length && okVerdict(ev?.closure?.verdict);
+    const verdict = checked?.closure?.verdict ?? ev?.closure?.verdict ?? null;
+    const issues = checked
+      ? (canWrite ? (checked.issues ?? []) : (evBlockers.length ? ev.issues : (checked.issues ?? [])))
+      : (canWrite ? [{ id: 'component_closure_missing', severity: 'INFO', path: '$', message: String(fallbackErr?.message ?? fallbackErr) }]
+        : (ev?.issues ?? [{ id: 'component_closure_blocked', severity: 'BLOCKER', path: '$', message: String(fallbackErr?.message ?? fallbackErr) }]));
+    return {
+      status: canWrite ? 'needs_write' : 'blocked', verdict, degraded: (ev?.closure?.verdict ?? verdict) === 'PASS_WITH_DEGRADATION',
+      canonical_path: checked ? rel(native.root, checked.canonicalPath) : null, artifact_sha256: checked?.artifactSha256 ?? null,
+      component_id: checked?.closure?.component_id ?? ev?.closure?.component_id ?? null, blueprint_id: blueprintId,
+      issues, writable: canWrite, read_command: readCmd, write_command: canWrite ? writeCmd : null,
+    };
+  };
+  try {
+    const { checkCanonicalComponentClosure } = native.module('scripts/check-component-closure.ts');
+    const { evaluateComponentClosure } = native.module('scripts/utils/component-closure-validator.ts');
+    try {
+      const checked = checkCanonicalComponentClosure(native.root, blueprintId);
+      const blockers = (checked.issues ?? []).filter(i => i?.severity === 'BLOCKER');
+      if (!blockers.length && okVerdict(checked.closure?.verdict)) {
+        return {
+          status: 'closed', verdict: checked.closure.verdict, degraded: checked.closure.verdict === 'PASS_WITH_DEGRADATION',
+          canonical_path: rel(native.root, checked.canonicalPath), artifact_sha256: checked.artifactSha256,
+          component_id: checked.closure.component_id ?? null, blueprint_id: checked.closure.blueprint_id ?? blueprintId,
+          issues: checked.issues ?? [], writable: false, read_command: readCmd, write_command: null,
+        };
+      }
+      return formatEval(checked, evaluateComponentClosure(native.root, blueprintId));
+    } catch (missingErr) {
+      return formatEval(null, evaluateComponentClosure(native.root, blueprintId), missingErr);
+    }
+  } catch (e) {
+    return {
+      status: 'blocked', verdict: null, degraded: false, canonical_path: null, artifact_sha256: null,
+      component_id: null, blueprint_id: blueprintId,
+      issues: [{ id: 'component_closure_check_failed', severity: 'BLOCKER', path: '$', message: String(e?.message ?? e) }],
+      writable: false, read_command: readCmd, write_command: null,
+    };
+  }
 }
 
 /**
@@ -2087,14 +2444,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       + ' | --action feedback-related --blueprint <id> --ref <反馈文件>（stdin 给 feedback_id 列表）'
       + ' | --action feature-identity --feature <逻辑 id> [--report-phases <阶段,阶段>]'
       + ' | --action phase-evidence --feature <逻辑 id> --phases <有序阶段,阶段>'
+      + ' | --action phase-closure --feature <逻辑 id> --phase <阶段> [--run-id <runId>] [--attempt-id <attemptId>]'
       + ' | --action disposition --feature <逻辑 id> --phases <有序阶段,阶段>'
       + ' | --action story-review-visual --feature <逻辑需求 id>'
       + ' | --action change-unit-revise --blueprint <id>（stdin 给 revisions 数组）';
     const ACTIONS = ['blueprint', 'feature', 'sources', 'feedback', 'feedback-related',
-      'feature-identity', 'phase-evidence', 'disposition', 'story-review-visual', 'change-unit-revise'];
+      'feature-identity', 'phase-evidence', 'phase-closure', 'disposition', 'story-review-visual', 'change-unit-revise'];
     if (!root || !ACTIONS.includes(action)) throw new Error(usage);
     if (action === 'change-unit-revise' && !opt('--blueprint')) throw new Error(usage);
-    if (['feature-identity', 'phase-evidence', 'disposition', 'story-review-visual'].includes(action) && !opt('--feature')) throw new Error(usage);
+    if (['feature-identity', 'phase-evidence', 'phase-closure', 'disposition', 'story-review-visual'].includes(action) && !opt('--feature')) throw new Error(usage);
+    if (action === 'phase-closure' && !opt('--phase')) throw new Error(usage);
     if (['phase-evidence', 'disposition'].includes(action) && !String(opt('--phases') ?? '').trim()) throw new Error(usage);
     if (['feedback', 'feedback-related'].includes(action) && !opt('--blueprint')) throw new Error(usage);
     if (action === 'feedback-related' && !opt('--ref')) throw new Error(usage);
@@ -2119,6 +2478,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
               : action === 'feature-identity' ? featureIdentityReport(root, opt('--feature'), phases)
                 : action === 'story-review-visual' ? storyReviewVisual(root, opt('--feature'))
                 : action === 'phase-evidence' ? phaseEvidence(root, opt('--feature'), opt('--phases').split(',').map(s => s.trim()).filter(Boolean))
+                : action === 'phase-closure' ? readPhaseClosure(root, opt('--feature'), opt('--phase'), { goalRunId: opt('--run-id'), attemptId: opt('--attempt-id') })
                 : action === 'disposition' ? currentDisposition(root, opt('--feature'), opt('--phases').split(',').map(s => s.trim()).filter(Boolean))
                   : action === 'change-unit-revise' ? changeUnitRevise(root, opt('--blueprint'), doc)
           : readFeature(root, opt('--feature'), opt('--phase'), { requirement: opt('--requirement'), requirementFile: opt('--requirement-file') });
