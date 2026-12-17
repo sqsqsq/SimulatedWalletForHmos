@@ -1,6 +1,6 @@
 # Story Extension 维护开发术语
 
-本表给维护者统一概念，适用对象是基于 Framework 开发的 Extension。具体职责约束见 [AGENTS §2—3](AGENTS.md#2-产品定位与所有权)，行为与接口见有效 Spec/Plan。Framework 拥有的概念以[测试固定发布件](test/config/framework-under-test.json)中的原生合同为准。本表留在维护仓。
+本表给维护者统一概念，适用对象是基于 Framework 开发的 Extension。具体职责约束见 [工作入口与所有权](AGENTS.md#1-工作入口与所有权)及[产品设计不变量](AGENTS.md#3-产品设计不变量)，行为与接口见有效 Spec/Plan。Framework 拥有的概念以[测试固定发布件](test/config/framework-under-test.json)中的原生合同为准。本表留在维护仓。
 
 ## 产品与维护对象
 

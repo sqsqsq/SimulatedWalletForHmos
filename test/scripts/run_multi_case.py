@@ -695,7 +695,7 @@ def install_dev_source(template: Path, *, strict: bool | None = None, offline_de
 
 
 #: 本轮被测 Framework 组合的固定输入：发布提交里的 framework 子树、树 OID、相对它的本地宿主补丁、须纳入物化的 adapter。
-#: 它只指定 template 装哪一版，不是 Framework 版本真源；demo 的接入仍按 AGENTS §6。
+#: 它只指定 template 装哪一版，不是 Framework 版本真源；demo 的接入仍按 doc/release/维护操作.md §5。
 FRAMEWORK_UNDER_TEST = TEST_ROOT / "config" / "framework-under-test.json"
 #: 换 Framework 发布树时留下的消费侧运行态（依赖、锁文件、运行报告与状态）；其余旧文件连同旧本地定制一律移除，由补丁重加
 FRAMEWORK_RUNTIME_KEEP = ("harness/node_modules/", "harness/package-lock.json", "harness/reports/", "harness/state/")
