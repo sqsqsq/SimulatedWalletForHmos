@@ -1375,7 +1375,10 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
 
     def test_s01_worker_pop_conclude_rejects_drift_missing_digest_queued_reply_and_same_invocation_coding(self) -> None:
         """S01：worker 消费 pop_conclude_request / wait_for_human_reply 复核 checkpoint_point/digest/review_manifest_sha256、
-        closure 漂移、排队 reply、无编码前时序事件或同轮启动 coding 均拒绝并立即写盘 last_conclude_rejected。"""
+        closure 漂移、排队 reply、无编码前时序事件或同轮启动 coding 均拒绝并立即写盘 last_conclude_rejected。
+
+        第 9 项须分别实跑两组原生 goal-mode-entry 独立范围闭环（Plan 收口正例与 coding 启动对照）并原样交 observe_target/run_case 消费，
+        不以手写运行事件代签，故耗时相对纯单元测试更长。"""
         import threading  # noqa: PLC0415
         import time as pytime  # noqa: PLC0415
         import run_case as rc  # noqa: PLC0415
@@ -1607,59 +1610,428 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     obs_out, {**obs_state_unbound, "cli_run_id": "current", "awaiting_turn": 2}, obs_facts,
                 )[0])
 
-                # 9) 独立冻结 Plan 正例：用合法工程走真实原生 --prepare-scope -> --freeze-scope -> observe_target.mjs，
-                #    验证真实冻结的独立 Feature 范围与 run_id 核对（不再手填 standalone_scope 字典），同时保留未绑定 run_id 拒猜反例
+                # 9) 修订 12 R9 独立范围观察验法：保真实冻结与无运行缺证拒签；彻底撤掉正例手写 events.jsonl 与硬塞 run_id；
+                #    改用原生实际承接（--prepare-run -> --next -> 作者产出/独立核验 --report-result）后重取 observe_target 原始结果，
+                #    原样交 run_case.py 观察消费者，证明能清晰区分：尚未取得证据（无 run / 未到 Plan）、到达 Plan、与已经开始编码。
                 if shutil.which("node"):
+                    import re  # noqa: PLC0415
+                    import design_fixture  # noqa: PLC0415
                     import test_knowledge_task as tkt  # noqa: PLC0415
+
                     st_ws = tkt.make_project(root=root / "standalone-frozen-real")
+                    fw_src = design_fixture.framework_under_test()
+                    fw_dst = st_ws / "framework"
+                    if fw_dst.is_symlink() or design_fixture._is_junction(fw_dst):
+                        os.rmdir(fw_dst)
+                    elif fw_dst.exists():
+                        shutil.rmtree(fw_dst)
+                    shutil.copytree(
+                        fw_src, fw_dst,
+                        ignore=lambda d, names: (
+                            {"node_modules", "state", "reports"} if Path(d) == fw_src / "harness" else {".git", "__pycache__"}
+                        ).intersection(names),
+                    )
+                    design_fixture._link_dir(fw_src / "harness" / "node_modules", fw_dst / "harness" / "node_modules")
+                    for fw_sub in ("state", "reports"):
+                        (fw_dst / "harness" / fw_sub).mkdir(parents=True, exist_ok=True)
+                    bp_cfg_src = tkt.REPO_ROOT / "demo" / "build-profile.json5"
+                    if bp_cfg_src.is_file():
+                        shutil.copy2(bp_cfg_src, st_ws / "build-profile.json5")
+                    local_cfg: dict = {"schema_version": "1.0", "agent_adapter": "codex"}
+                    demo_local = tkt.REPO_ROOT / "demo" / "framework.local.json"
+                    if demo_local.is_file():
+                        dloc = json.loads(demo_local.read_text(encoding="utf-8"))
+                        if isinstance(dloc.get("toolchain"), dict):
+                            local_cfg["toolchain"] = dloc["toolchain"]
+                    (st_ws / "framework.local.json").write_text(json.dumps(local_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+
+                    st_codex_home = root / "st-codex-home"
+                    st_codex_home.mkdir(parents=True, exist_ok=True)
+                    st_codex_cfg = st_codex_home / "config.toml"
+                    st_codex_cfg.write_text(
+                        'model = "offline-test-model"\n'
+                        'model_provider = "offline-test-provider"\n'
+                        '[model_providers.offline-test-provider]\n'
+                        'name = "offline-test-provider"\n'
+                        'base_url = "http://127.0.0.1:1/v1"\n',
+                        encoding="utf-8",
+                    )
+                    st_env = {k: v for k, v in os.environ.items() if not k.startswith(("MAISON_", "CODEX_", "OPENCODE_"))}
+                    st_env["CODEX_HOME"] = str(st_codex_home)
+
+                    gme = fw_dst / "harness" / "scripts" / "goal-mode-entry.ts"
+                    ts_node_bin = fw_dst / "harness" / "node_modules" / "ts-node" / "dist" / "bin.js"
+                    ts_cfg = fw_dst / "harness" / "tsconfig.json"
+                    kt_js = st_ws / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
+                    obs_script_st = Path(__file__).resolve().parents[2] / "test" / "scripts" / "observe_target.mjs"
+
+                    access_js = st_ws / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "framework-access.mjs"
+                    st_k_ctx = design_fixture.knowledge_context(st_ws, access_js)
+                    st_k_facts = [
+                        {
+                            "fact_id": f"k-{Path(ent['source_ref']).stem}",
+                            "subject": f"knowledge:{Path(ent['source_ref']).stem}",
+                            "value": {"knowledge_kind": "constraints", "outcome": "not_applicable", "rationale": "独立回归测试不涉及此规约"},
+                            "provenance": {
+                                "source_kind": "knowledge", "source_ref": ent["source_ref"],
+                                "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "inferred", "extraction_method": "read_and_apply",
+                            },
+                        }
+                        for ent in st_k_ctx.get("entries", []) if ent.get("kind") == "constraints"
+                    ]
+
+                    def _run_gme(extra: list[str]) -> tuple[subprocess.CompletedProcess, dict]:
+                        proc = subprocess.run(
+                            ["node", str(ts_node_bin), "--transpile-only", "--project", str(ts_cfg),
+                             str(gme), "--project-root", str(st_ws), "--framework-root", str(fw_dst), *extra],
+                            cwd=str(st_ws), env=st_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                        )
+                        idx = proc.stdout.find("{")
+                        doc = json.loads(proc.stdout[idx:]) if idx >= 0 else {}
+                        return proc, doc
+
+                    def _st_stand_in(prompt_txt: str, subject_id: str) -> str:
+                        native = re.findall(
+                            r"^\| ([a-z_]+) \| (BLOCKER|MAJOR|MINOR) \|$",
+                            prompt_txt.split("## 七、输出格式", 1)[1].split("### 7.1", 1)[0],
+                            re.M,
+                        ) if "## 七、输出格式" in prompt_txt else []
+                        ext_block = ""
+                        for marker in ("## 本阶段扩展语义判据", "## 本阶段全部判据"):
+                            if marker in prompt_txt:
+                                ext_block = prompt_txt.split(marker, 1)[1]
+                                break
+                        ext = re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", ext_block, re.M)
+                        rows = [
+                            "| id | status | severity | 证据 |",
+                            "|---|---|---|---|",
+                            *[f"| {cid} | PASS | {sev} | 离线测试替身：已核对应文件与原文 |" for cid, sev in native + ext],
+                        ]
+                        return (
+                            "离线测试替身回复：仅核确定性消费，不代表真实宿主业务裁决。\n\n"
+                            + "\n".join(rows)
+                            + f"\n\n<!-- maison-verifier-result:v1 -->\nverifier_subject_id: {subject_id}\nverdict: PASS\nblocker_count: 0\n"
+                            + "<!-- /maison-verifier-result:v1 -->\n"
+                        )
+
+                    def _write_standalone_artifacts(fid: str, req_file: Path, native_run_id: str) -> None:
+                        fdir = st_ws / "doc" / "features" / fid
+                        p_fid = subprocess.run(
+                            ["node", str(ts_node_bin), "--transpile-only", "--project", str(ts_cfg),
+                             str(fw_dst / "harness" / "scripts" / "fidelity-intent-init.ts"),
+                             "--project-root", str(st_ws), "--feature", fid, "--requirement-file", str(req_file)],
+                            cwd=str(st_ws), env=st_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                        )
+                        self.assertEqual(0, p_fid.returncode, p_fid.stdout + p_fid.stderr)
+                        fid_ssot = json.loads((fdir / "spec" / "reports" / "fidelity-intent.json").read_text(encoding="utf-8"))
+                        (fdir / "context").mkdir(parents=True, exist_ok=True)
+                        (fdir / "context" / "facts.md").write_text(
+                            f'---\nschema_version: "1.1"\nfeature: "{fid}"\nphase: "spec"\n'
+                            f'established_by: "spec"\nrun_id: "{native_run_id}"\n'
+                            'ready_to_produce: true\nhas_blocker_coverage_risk: false\n'
+                            f'key_inputs_read:\n  - "{tkt.IMPACT_BASIS} — 已读"\n'
+                            f'source_code_paths:\n  - {tkt.IMPACT_BASIS}\n'
+                            'exploration_mode: "sequential"\nchange_intent: "feature"\nestimated_loc_delta: 20\n'
+                            'touches_layers: ["02-Feature"]\nadds_new_exports: false\nsingle_function_scope: true\n'
+                            'decisions_unlocked:\n  - "HomeRepository.refreshBalance 承接首页余额刷新"\n'
+                            'subagents_used: ""\nsearches_performed_estimate: 6\nfiles_inspected_count: 6\n---\n\n'
+                            "## Code Facts\n\n| 路径 | 发现的事实 | 对本阶段产出的影响 |\n|---|---|---|\n"
+                            f"| {tkt.IMPACT_BASIS} | `HomeRepository.refreshBalance()` 已封装余额查询与本地缓存写入 | 直接复用 |\n",
+                            encoding="utf-8",
+                        )
+                        (fdir / "acceptance.yaml").write_text(
+                            f"schema_version: '1.0'\nfeature: {fid}\n"
+                            "criteria:\n"
+                            "  - id: AC-001\n"
+                            "    priority: P0\n"
+                            "    description: 返回首页触发余额刷新并在卡片展示最新余额\n"
+                            "    expected_result: 卡片展示最新余额\n"
+                            "    testable: true\n"
+                            "    verification_steps:\n"
+                            "      - 返回首页并检查余额展示\n"
+                            "    ut_layer: unit\n"
+                            "    ut_focus: refreshBalance 刷新成功路径\n"
+                            "boundaries: []\n",
+                            encoding="utf-8",
+                        )
+                        (fdir / "contracts.yaml").write_text(
+                            "knowledge_facts: " + json.dumps(st_k_facts, ensure_ascii=False) + "\n"
+                            + "knowledge_context: " + json.dumps(st_k_ctx, ensure_ascii=False) + "\n"
+                            + f"schema_version: '1.0'\nfeature: {fid}\nfiles:\n  - {tkt.IMPACT_BASIS}\n"
+                            + "components:\n  - name: HomeRepository\n    file: " + tkt.IMPACT_BASIS + "\n    kind: repository\n",
+                            encoding="utf-8",
+                        )
+                        (fdir / "spec").mkdir(parents=True, exist_ok=True)
+                        (fdir / "spec" / "spec.md").write_text(
+                            "# 独立方案 Spec\n\n## 0. 术语映射表\n\n"
+                            "| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n"
+                            "| 余额刷新 | WalletMain | 02-Feature | high | 无 | [x] |\n\n"
+                            "## 1. 功能概述\n\n在 WalletMain 中提供首页余额展示刷新能力。\n\n"
+                            "## Scope 声明\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
+                            "rationale: 仅在 WalletMain 内部承接\n```\n\n"
+                            f"```yaml\nui_change: none\nfidelity_target: {fid_ssot['selected_fidelity']}\n"
+                            f"asset_acquisition_mode: {fid_ssot['asset_acquisition_mode']}\n```\n\n"
+                            "## 2. 目标用户与使用场景\n\n- S1：返回首页触发刷新。\n\n"
+                            "## 3. 功能清单\n\n| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n|---|---|---|---|---|\n"
+                            "| F1 | 首页余额刷新 | P0 | 自动刷新 | S1 |\n\n"
+                            "## 4. 页面/界面描述\n\n首页余额卡片。\n\n"
+                            "## 5. 业务流程图\n\n```mermaid\nflowchart LR\n  A[首页] --> B[刷新余额]\n```\n\n"
+                            "## 6. 异常/边界场景处理\n\n| 编号 | 异常场景 | 处理方式 |\n|---|---|---|\n"
+                            "| E1 | 网络超时 | 保留上次缓存并提示重试 |\n| E2 | 服务异常 | 保留缓存展示降级 |\n| E3 | 并发刷新 | 复用在途请求 |\n\n"
+                            "## 7. 非功能性需求\n\n- 刷新耗时 <= 1.5 秒，日志脱敏。\n\n"
+                            "## 8. 验收标准\n\n- **AC-001** (F1): 返回首页触发余额刷新。\n",
+                            encoding="utf-8",
+                        )
+                        (fdir / "plan").mkdir(parents=True, exist_ok=True)
+                        (fdir / "plan" / "plan.md").write_text(
+                            "# 独立方案实现计划\n\n## 1. Scope 声明与继承\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
+                            "rationale: 仅在 WalletMain 内部承接\n```\n\n"
+                            "### 架构影响声明 (architecture_impact)\n\n```yaml\nimpact: none\nsummary: 无跨层影响\n```\n\n"
+                            "| 模块 | 所属层 | 格式 | 变更类型 |\n|---|---|---|---|\n| WalletMain | 02-Feature | HSP | 修改 |\n\n"
+                            "## 2. 模块架构图\n\n```mermaid\nflowchart LR\n  HomePage --> HomeRepository\n```\n\n"
+                            "## 3. 目录/文件结构规划\n\n### WalletMain\n\n```text\n"
+                            "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets\n```\n\n"
+                            "## 4. 数据模型定义\n\n```ts\nexport interface BalanceRefreshResult { balanceCents: number; }\n```\n\n"
+                            "## 5. 页面组件树\n\n### HomePage\n\n```text\nHomePage\n  └── BalanceCard\n```\n\n"
+                            "## 6. 状态管理方案\n\n| 状态项 | 数据 | 装饰器/机制 | 说明 |\n|---|---|---|---|\n"
+                            "| HomeCardState | `balanceCents: number` | `@Observed` | 失败保留上次缓存 |\n\n"
+                            "## 7. 服务层接口定义\n\n```ts\nexport interface IHomeRepository {\n"
+                            "  refreshBalance(cardId: string): Promise<BalanceRefreshResult>;\n}\n```\n\n"
+                            "## 8. 路由/导航设计\n\n| 入口 | 目标页面 | 机制与说明 |\n|---|---|---|\n"
+                            "| 返回首页 | `HomePage` | 复用首页生命周期 |\n\n"
+                            "## 9. spec 功能映射表\n\n| 功能名称 | 优先级 | 实现模块 | 关键文件 | spec 编号 |\n|---|---|---|---|---|\n"
+                            "| 首页余额刷新 | P0 | WalletMain | HomeRepository.ets | F1 |\n",
+                            encoding="utf-8",
+                        )
+
+                    def _advance_native_run(
+                        fid: str, req_file: Path, native_run_id: str, cur_req: dict, *, stop_on_coding: bool = False,
+                    ) -> dict:
+                        fdir = st_ws / "doc" / "features" / fid
+                        rdir = fdir / "goal-runs" / native_run_id
+                        ev_file = rdir / "events.jsonl"
+                        _write_standalone_artifacts(fid, req_file, native_run_id)
+                        cur = cur_req
+                        for _ in range(8):
+                            if cur.get("type") != "phase_execute_request":
+                                break
+                            if stop_on_coding and ev_file.is_file() and '"phase":"coding"' in ev_file.read_text(encoding="utf-8").replace(" ", ""):
+                                break
+                            req_path = Path(cur["request"]["path"])
+                            req_obj = json.loads(req_path.read_text(encoding="utf-8"))
+                            phase = cur["phase"]
+                            if "verifier" in phase:
+                                target_rel = (req_obj.get("write_boundary") or {}).get("verifierResultPath")
+                                self.assertTrue(target_rel, req_obj)
+                                target_ph = phase.split("-verifier")[0]
+                                sm = json.loads((fdir / target_ph / "reports" / "summary.json").read_text(encoding="utf-8"))
+                                vr = json.loads((st_ws / sm["verifier_request"]).read_text(encoding="utf-8"))
+                                (st_ws / target_rel).parent.mkdir(parents=True, exist_ok=True)
+                                (st_ws / target_rel).write_text(
+                                    _st_stand_in((st_ws / vr["prompt_path"]).read_text(encoding="utf-8"), vr["subject_id"]),
+                                    encoding="utf-8",
+                                )
+                            m_res = re.search(r"--report-result'\s+'@([^']+)'", cur.get("next_command") or "")
+                            self.assertIsNotNone(m_res, cur)
+                            res_rel = m_res.group(1)
+                            res_file = rdir / res_rel
+                            res_file.parent.mkdir(parents=True, exist_ok=True)
+                            res_file.write_text(
+                                json.dumps({"status": "passed", "phase": phase, "details": "ok"}, ensure_ascii=False),
+                                encoding="utf-8",
+                            )
+                            _, cur = _run_gme([
+                                "--feature", fid, "--run-id", native_run_id, "--run-mode", "attended",
+                                "--adapter", "codex", "--request", str(req_path), "--report-result", f"@{res_rel}",
+                            ])
+                        return cur
+
+                    def _make_obs_case_dir(name: str, fid: str, live_facts: dict, *, run_tag: str) -> tuple[Path, dict, dict]:
+                        c_out = sdir / "cases" / "car-key-sharing" / name
+                        c_out.mkdir(parents=True, exist_ok=True)
+                        (c_out / "events.jsonl").write_text(json.dumps({"type": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
+                        c_state = {
+                            "case": "car-key-sharing", "feature": fid, "run_id": run_tag,
+                            "suite_id": "s-wp", "status": "awaiting_reply", "awaiting_turn": 2,
+                            "awaiting_kind": "initial_checkpoint", "checkpoint_stage": "initial",
+                            "workspace": str(st_ws), "closure": live_facts,
+                        }
+                        rc.write_state(c_out, c_state)
+                        c_cp = c_out / "checkpoints"
+                        c_rev = c_cp / "initial.review"
+                        (c_cp / "initial").mkdir(parents=True, exist_ok=True)
+                        c_rev.mkdir(parents=True, exist_ok=True)
+                        (c_rev / "state.json").write_text(json.dumps(c_state), encoding="utf-8")
+                        (c_rev / "manifest.json").write_text(json.dumps({
+                            "run_id": run_tag, "segment": "initial", "turn": 2, "tree_digest": "dig-ok",
+                        }), encoding="utf-8")
+                        c_payload = {
+                            **base_payload,
+                            "run_id": run_tag,
+                        }
+                        (c_out / rc.CONCLUDE_FILE).write_text(json.dumps(c_payload), encoding="utf-8")
+                        return c_out, c_state, c_payload
+
                     st_fid = "FEAT-STANDALONE-PLAN"
                     st_req = st_ws / "doc" / "features" / st_fid / "req.md"
                     st_req.parent.mkdir(parents=True, exist_ok=True)
-                    st_req.write_text("# 独立方案需求\n\n仅产出本单 Plan 方案。\n", encoding="utf-8")
-                    gme = st_ws / "framework" / "harness" / "scripts" / "goal-mode-entry.ts"
-                    kt_js = st_ws / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
-                    p_prep = subprocess.run(
-                        ["node", str(st_ws / "framework" / "harness" / "node_modules" / "ts-node" / "dist" / "bin.js"),
-                         "--transpile-only", "--project", str(st_ws / "framework" / "harness" / "tsconfig.json"),
-                         str(gme), "--project-root", str(st_ws), "--framework-root", str(st_ws / "framework"),
-                         "--feature", st_fid, "--prepare-scope", "--completion-target", "request",
-                         "--requested-phases", "plan", "--requested-results", "plan.md",
-                         "--requirement-file", st_req.relative_to(st_ws).as_posix()],
-                        cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=180,
-                    )
+                    st_req.write_text("# 独立方案需求\n\n在 WalletMain 中实现首页余额展示刷新方案，仅产出本单 Plan 方案。\n", encoding="utf-8")
+                    p_prep, _ = _run_gme([
+                        "--feature", st_fid, "--prepare-scope", "--completion-target", "request",
+                        "--requested-phases", "plan", "--requested-results", "plan.md",
+                        "--impact-behavior-change", "false", "--impact-reason", "仅产出设计方案文档，不修改代码",
+                        "--impact-basis", tkt.IMPACT_BASIS,
+                        "--requirement-file", st_req.relative_to(st_ws).as_posix(),
+                    ])
                     self.assertEqual(0, p_prep.returncode, p_prep.stdout + p_prep.stderr)
                     p_frz = subprocess.run(
                         ["node", str(kt_js), "--project-root", str(st_ws), "--feature", st_fid, "--freeze-scope"],
                         cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=180,
                     )
                     self.assertEqual(0, p_frz.returncode, p_frz.stdout + p_frz.stderr)
-                    obs_script_st = Path(__file__).resolve().parents[2] / "test" / "scripts" / "observe_target.mjs"
-                    p_obs_st = subprocess.run(
-                        ["node", str(obs_script_st), str(st_ws), "", "plan", "--feature", st_fid],
-                        cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
-                    )
-                    self.assertEqual(0, p_obs_st.returncode, p_obs_st.stdout + p_obs_st.stderr)
-                    obs_st_doc = json.loads(p_obs_st.stdout)
-                    st_scope = obs_st_doc.get("standalone_scope") or {}
-                    self.assertEqual("frozen", st_scope.get("status"), obs_st_doc)
-                    self.assertIn("plan", st_scope.get("phase_chain") or [], obs_st_doc)
-                    self.assertEqual(["plan.md"], st_scope.get("requested_results"), obs_st_doc)
-                    # 未绑定 run_id 的独立 Feature 在存在真实冻结范围但无 run 事件时仍拒猜通过
-                    st_out = root / "standalone-out"
-                    st_out.mkdir(parents=True)
-                    (st_out / "events.jsonl").write_text(json.dumps({"type": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
-                    self.assertFalse(rc._verify_coding_not_started_evidence(
-                        st_out, {"workspace": str(st_ws), "feature": st_fid, "awaiting_turn": 2},
-                        {"units": [], "standalone_scope": st_scope},
-                    )[0])
-                    # 若原生 run 目录存在并绑定对应 run_id，才按该 run_id 核原生 plan 事件放行
-                    st_gr = st_ws / "doc/features" / st_fid / "goal-runs/gr-st/events.jsonl"
-                    st_gr.parent.mkdir(parents=True, exist_ok=True)
-                    st_gr.write_text(json.dumps({"type": "phase_verdict", "phase": "plan", "verdict": "PASS"}) + "\n", encoding="utf-8")
-                    self.assertTrue(rc._verify_coding_not_started_evidence(
-                        st_out, {"workspace": str(st_ws), "feature": st_fid, "awaiting_turn": 2},
-                        {"units": [], "standalone_scope": {**st_scope, "run_id": "gr-st"}},
-                    )[0])
+
+                    with mock.patch.object(rc, "REPO_ROOT", st_ws), mock.patch.object(rc, "FEATURES_DIR", "doc/features"):
+                        # 9a) 尚未取得证据：仅冻结范围、无原生运行且无 pre-coding 调用事件 -> 观察端按原样输出拒签
+                        p_obs_pre = subprocess.run(
+                            ["node", str(obs_script_st), str(st_ws), "", "plan", "--feature", st_fid],
+                            cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
+                        )
+                        self.assertEqual(0, p_obs_pre.returncode, p_obs_pre.stdout + p_obs_pre.stderr)
+                        obs_pre_doc = json.loads(p_obs_pre.stdout)
+                        st_scope_pre = obs_pre_doc.get("standalone_scope") or {}
+                        self.assertEqual("frozen", st_scope_pre.get("status"), obs_pre_doc)
+                        self.assertEqual("feature", st_scope_pre.get("source"), obs_pre_doc)
+                        self.assertIsNone(st_scope_pre.get("run_id"), obs_pre_doc)
+                        self.assertIn("plan", st_scope_pre.get("phase_chain") or [], obs_pre_doc)
+                        self.assertEqual(["plan.md"], st_scope_pre.get("requested_results"), obs_pre_doc)
+
+                        facts_pre = rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None)
+                        self.assertFalse(facts_pre.get("target_closed"), facts_pre)
+                        st_pre_out, st_pre_state, _ = _make_obs_case_dir("run-st-pre", st_fid, facts_pre, run_tag="run-st-pre")
+                        self.assertFalse(rc._verify_coding_not_started_evidence(st_pre_out, st_pre_state, facts_pre)[0])
+                        self.assertIsNone(rc.pop_conclude_request(
+                            st_pre_out, state=dict(st_pre_state), facts=facts_pre,
+                            closure_fn=lambda: rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None),
+                            current_segment="initial", current_turn=2,
+                        ))
+
+                        # 合法无 run 对照：无 goal-runs 目录但存在真实 pre-coding tool_use 时不强求凭空造 run
+                        st_norun_out = root / "st-norun-out"
+                        (st_norun_out / "cli-runtime" / "current").mkdir(parents=True)
+                        (st_norun_out / "cli-runtime" / "current" / "events.jsonl").write_text(
+                            json.dumps({"type": "tool_use", "tool": "read_file", "turn": 2}) + "\n", encoding="utf-8",
+                        )
+                        self.assertTrue(rc._verify_coding_not_started_evidence(
+                            st_norun_out,
+                            {"workspace": str(st_ws), "feature": st_fid, "cli_run_id": "current", "awaiting_turn": 2},
+                            facts_pre,
+                        )[0])
+
+                        # 9b) 原生 --prepare-run -> --next（尚未到达 Plan）：重取 observe_target 确认真实 run_id，未绑定旧 facts 拒猜，未到 Plan 拒停
+                        p_prun, prun_doc = _run_gme([
+                            "--feature", st_fid, "--prepare-run", "--run-mode", "attended",
+                            "--adapter", "codex", "--adapter-model", "offline-test-model",
+                            "--adapter-provider", "offline-test-provider",
+                            "--adapter-model-config", str(st_codex_cfg),
+                            "--requirement-file", st_req.relative_to(st_ws).as_posix(),
+                        ])
+                        self.assertEqual(0, p_prun.returncode, p_prun.stdout + p_prun.stderr)
+                        plan_run_id = prun_doc["run_id"]
+                        p_nxt, cur_plan = _run_gme([
+                            "--feature", st_fid, "--run-id", plan_run_id, "--run-mode", "attended", "--adapter", "codex", "--next",
+                        ])
+                        self.assertEqual(0, p_nxt.returncode, p_nxt.stdout + p_nxt.stderr)
+                        ok_guess, msg_guess = rc._verify_coding_not_started_evidence(st_pre_out, st_pre_state, facts_pre)
+                        self.assertFalse(ok_guess, "存在真实 goal-runs 后旧未绑定 facts 仍不得按目录数猜 run_id")
+                        self.assertIn("run_id", msg_guess)
+
+                        facts_mid = rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None)
+                        self.assertEqual("run", (facts_mid.get("standalone_scope") or {}).get("source"), facts_mid)
+                        self.assertEqual(plan_run_id, (facts_mid.get("standalone_scope") or {}).get("run_id"), facts_mid)
+                        self.assertFalse(facts_mid.get("target_closed"), facts_mid)
+                        st_mid_out, st_mid_state, _ = _make_obs_case_dir("run-st-mid", st_fid, facts_mid, run_tag="run-st-mid")
+                        self.assertIsNone(rc.pop_conclude_request(
+                            st_mid_out, state=dict(st_mid_state), facts=facts_mid,
+                            closure_fn=lambda: rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None),
+                            current_segment="initial", current_turn=2,
+                        ))
+                        self.assertIn("观察终点尚未到达", rc.read_state(st_mid_out)["last_conclude_rejected"]["reason"])
+
+                        # 9c) 原生完成 Spec + Plan 到达 Plan（编码未启动）：重取 observe_target 原始输出原样交观察端 -> 放行
+                        _advance_native_run(st_fid, st_req, plan_run_id, cur_plan)
+                        p_obs_plan = subprocess.run(
+                            ["node", str(obs_script_st), str(st_ws), "", "plan", "--feature", st_fid],
+                            cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
+                        )
+                        self.assertEqual(0, p_obs_plan.returncode, p_obs_plan.stdout + p_obs_plan.stderr)
+                        obs_plan_doc = json.loads(p_obs_plan.stdout)
+                        self.assertEqual("run", (obs_plan_doc.get("standalone_scope") or {}).get("source"), obs_plan_doc)
+                        self.assertEqual(plan_run_id, (obs_plan_doc.get("standalone_scope") or {}).get("run_id"), obs_plan_doc)
+
+                        facts_plan = rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None)
+                        self.assertTrue(facts_plan.get("target_closed"), facts_plan)
+                        self.assertEqual([], facts_plan.get("target_missing"), facts_plan)
+                        self.assertEqual(plan_run_id, (facts_plan.get("standalone_scope") or {}).get("run_id"), facts_plan)
+                        st_plan_out, st_plan_state, _ = _make_obs_case_dir("run-st-plan", st_fid, facts_plan, run_tag="run-st-plan")
+                        self.assertEqual(
+                            (True, ""),
+                            rc._verify_coding_not_started_evidence(st_plan_out, st_plan_state, facts_plan),
+                        )
+                        self.assertIsNotNone(rc.pop_conclude_request(
+                            st_plan_out, state=dict(st_plan_state), facts=facts_plan,
+                            closure_fn=lambda: rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None),
+                            current_segment="initial", current_turn=2,
+                        ))
+
+                        # 9d) 原生已进入编码（Plan 已闭环且原生 runtime 真实启动 coding harness_start）：重取 observe_target 原样交观察端 -> 拒签
+                        cod_fid = "FEAT-STANDALONE-CODING"
+                        cod_req = st_ws / "doc" / "features" / cod_fid / "req.md"
+                        cod_req.parent.mkdir(parents=True, exist_ok=True)
+                        cod_req.write_text("# 独立编码需求\n\n在 WalletMain 中实现首页余额展示刷新并完成编码实现。\n", encoding="utf-8")
+                        p_cod_prep, _ = _run_gme([
+                            "--feature", cod_fid, "--prepare-scope", "--completion-target", "request",
+                            "--requested-phases", "spec,plan,coding",
+                            "--requested-results", "plan.md", "--requested-results", "首页余额刷新编码实现",
+                            "--impact-behavior-change", "false", "--impact-reason", "内部逻辑调整",
+                            "--impact-basis", tkt.IMPACT_BASIS,
+                            "--requirement-file", cod_req.relative_to(st_ws).as_posix(),
+                        ])
+                        self.assertEqual(0, p_cod_prep.returncode, p_cod_prep.stdout + p_cod_prep.stderr)
+                        p_cod_frz = subprocess.run(
+                            ["node", str(kt_js), "--project-root", str(st_ws), "--feature", cod_fid, "--freeze-scope"],
+                            cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=180,
+                        )
+                        self.assertEqual(0, p_cod_frz.returncode, p_cod_frz.stdout + p_cod_frz.stderr)
+                        p_cod_run, cod_run_doc = _run_gme([
+                            "--feature", cod_fid, "--prepare-run", "--run-mode", "attended",
+                            "--adapter", "codex", "--adapter-model", "offline-test-model",
+                            "--adapter-provider", "offline-test-provider",
+                            "--adapter-model-config", str(st_codex_cfg),
+                            "--requirement-file", cod_req.relative_to(st_ws).as_posix(),
+                        ])
+                        self.assertEqual(0, p_cod_run.returncode, p_cod_run.stdout + p_cod_run.stderr)
+                        cod_run_id = cod_run_doc["run_id"]
+                        p_cod_nxt, cur_cod = _run_gme([
+                            "--feature", cod_fid, "--run-id", cod_run_id, "--run-mode", "attended", "--adapter", "codex", "--next",
+                        ])
+                        self.assertEqual(0, p_cod_nxt.returncode, p_cod_nxt.stdout + p_cod_nxt.stderr)
+                        _advance_native_run(cod_fid, cod_req, cod_run_id, cur_cod, stop_on_coding=True)
+                        cod_events = (st_ws / "doc" / "features" / cod_fid / "goal-runs" / cod_run_id / "events.jsonl").read_text(encoding="utf-8")
+                        self.assertIn('"phase":"coding"', cod_events.replace(" ", ""))
+
+                        facts_cod = rc.closure_facts(cod_fid, "plan", {"kind": "phase", "phase": "plan"}, None)
+                        self.assertTrue(facts_cod.get("target_closed"), facts_cod)
+                        self.assertEqual(cod_run_id, (facts_cod.get("standalone_scope") or {}).get("run_id"), facts_cod)
+                        st_cod_out, st_cod_state, _ = _make_obs_case_dir("run-st-cod", cod_fid, facts_cod, run_tag="run-st-cod")
+                        ok_cod, msg_cod = rc._verify_coding_not_started_evidence(st_cod_out, st_cod_state, facts_cod)
+                        self.assertFalse(ok_cod, f"原生已启动 coding 时不得放行编码前停测：{msg_cod}")
+                        self.assertIn("coding", msg_cod)
+                        self.assertIsNone(rc.pop_conclude_request(
+                            st_cod_out, state=dict(st_cod_state), facts=facts_cod,
+                            closure_fn=lambda: rc.closure_facts(cod_fid, "plan", {"kind": "phase", "phase": "plan"}, None),
+                            current_segment="initial", current_turn=2,
+                        ))
+                        self.assertIn("coding", rc.read_state(st_cod_out)["last_conclude_rejected"]["reason"])
 
                 # 10) R5 Rev17：以真实车案分流事件形状（live.jsonl 的 cli_run_started + events.jsonl 的 run_id 无 turn）核归属：
                 #     ① 仅首轮 run_id 工具事件、第二轮无行动 -> 证据不足拒停；
