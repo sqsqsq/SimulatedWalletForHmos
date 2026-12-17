@@ -481,6 +481,20 @@ const isPostQuestioningIssue = issue => {
     || p === '$.review_summary.questioning' || p.startsWith('$.review_summary.questioning.');
 };
 
+const materialPathsFor = (projectRoot, blueprintId, explicitDir = null) => {
+  const paths = resolveProjectPaths(projectRoot, blueprintId);
+  if (!explicitDir) return paths;
+  const featureDir = path.resolve(explicitDir);
+  return {
+    ...paths,
+    featureRoot: featureDir,
+    srcDir: path.join(featureDir, 'AR', 'story-src'),
+    materialsPath: path.join(featureDir, 'AR', 'story-src', 'materials.json'),
+    materializationPath: path.join(featureDir, 'blueprint', 'requirement-source-materialization.json'),
+    statePath: path.join(featureDir, 'AR', 'story-src', 'state.json'),
+  };
+};
+
 export function inspectQuestioningRound(projectRoot, rec, { requireReceived = false } = {}) {
   const problems = [];
   if (!rec) return { ok: false, problems: ['质询轮次记录缺失'], candidateAbs: null, taskAbs: null, reportAbs: null, mergedAbs: null, mergedDoc: null };
@@ -493,7 +507,8 @@ export function inspectQuestioningRound(projectRoot, rec, { requireReceived = fa
   const reviewProjAbs = rec.review_projection ? path.resolve(projectRoot, ...String(rec.review_projection).split('/')) : null;
   if (rec.review_projection) {
     if (!reviewProjAbs || !fs.existsSync(reviewProjAbs)) problems.push(`评审投影 ${rec.review_projection} 不存在`);
-    else if (rec.review_projection_sha256 && fileDigest(reviewProjAbs) !== rec.review_projection_sha256) {
+    else if (!rec.review_projection_sha256) problems.push(`评审投影 ${rec.review_projection} 缺少签发摘要（review_projection_sha256），无法核验同件字节完整`);
+    else if (fileDigest(reviewProjAbs) !== rec.review_projection_sha256) {
       problems.push(`评审投影 ${rec.review_projection} 盘面摘要与签发记录不一致`);
     }
   }
@@ -754,17 +769,7 @@ export function prepareQuestioning(projectRoot, blueprintId, { candidatePath = n
   }
 
   // 仅在准备新轮或复用已收件轮次前，核本单材料准入与系统来源物化（免 Story 原生工作若无 materials.json 不误拦）
-  const matPaths = explicitDir
-    ? {
-      ...paths,
-      featureRoot: featureDir,
-      srcDir: path.join(featureDir, 'AR', 'story-src'),
-      materialsPath: path.join(featureDir, 'AR', 'story-src', 'materials.json'),
-      materializationPath: path.join(featureDir, 'blueprint', 'requirement-source-materialization.json'),
-      statePath: path.join(featureDir, 'AR', 'story-src', 'state.json'),
-    }
-    : paths;
-  const matReadiness = evaluateMaterialReadiness(matPaths, st);
+  const matReadiness = evaluateMaterialReadiness(materialPathsFor(projectRoot, blueprintId, explicitDir), st);
   if (matReadiness.hasMat && matReadiness.questioningBlocker) {
     throw new GateError(`蓝图质询准备前材料准入未满足（已阻断，零写入）：${matReadiness.questioningBlocker.reason}`);
   }
@@ -1093,6 +1098,12 @@ export function admitAndPublishBlueprint(projectRoot, blueprintId, { candidatePa
   if (st.blueprint?.candidate_sha256 === candSha && st.blueprint?.task_sha256 === latestQ.task_sha256 && st.blueprint?.report_sha256 === latestQ.received.report_sha256
     && curCanonSha && st.blueprint.artifact_sha256 === `sha256:${curCanonSha}` && curProjSha && st.blueprint.projection_sha256 === curProjSha) {
     return { ok: true, idempotent: true, revision: st.blueprint.revision, artifact_sha256: st.blueprint.artifact_sha256, admission: st.blueprint.admission, projection: { path: posix(path.relative(projectRoot, projFull)), status: 'unchanged' }, reconciliation: st.blueprint.reconciliation, units: st.blueprint.units };
+  }
+
+  // R1：即将写入正式蓝图或投影前，使用与 next/prepare 同一材料决定核当前来源与未读会议；未满足时零正式写入
+  const matReadiness = evaluateMaterialReadiness(materialPathsFor(projectRoot, blueprintId, explicitDir), st);
+  if (matReadiness.hasMat && matReadiness.questioningBlocker) {
+    throw new GateError(`蓝图正式准入前材料依据未满足（已阻断，零正式写入；下一步=${matReadiness.questioningBlocker.next}）：${matReadiness.questioningBlocker.reason}`);
   }
 
   const draft = YAML.parse(fs.readFileSync(candFull, 'utf-8'));

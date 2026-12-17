@@ -488,7 +488,8 @@ function registeredLookup(manifest) {
   return { byPath, acquired };
 }
 
-const MEETING_LINE_SPAN_RE = /(?:(?:raw|evidence)(?:\.md)?\s*[:：]?\s*|\.md:)(?:L|l)(\d+)(?:\s*[-–—~]\s*(?:L|l)?(\d+))?/g;
+const MEETING_CITE_RE = /(?:([^\s`'"()（），,;；\[\]:：]+\.md)\s*[:：]\s*|(raw|evidence)(?:\.md)?\s*[:：]?\s*)(?:L|l)(\d+)(?:\s*[-–—~]\s*(?:L|l)?(\d+))?/g;
+const escRe = s => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 function collectPendingMeetings(paths, activeItems) {
   const meetings = activeItems.filter(i => String(i?.class ?? '').toUpperCase() === 'MEETING');
@@ -505,6 +506,93 @@ function collectPendingMeetings(paths, activeItems) {
     const raw = fs.readFileSync(abs, 'utf8').replace(/\n$/, '');
     return raw.length ? raw.split(/\r?\n/).length : 0;
   };
+  const featPrefix = paths.featureRel ? `${posix(paths.featureRel)}/` : '';
+  const normDocRel = p => {
+    const clean = posix(String(p ?? '').trim()).replace(/^\.\//, '');
+    return featPrefix && clean.startsWith(featPrefix) ? clean.slice(featPrefix.length) : clean;
+  };
+
+  // 构建所有会议版本（含历史版本）的精确识别令牌，避免跨会议、跨版本借用行号出处
+  const allSources = [];
+  const pathToSource = new Map();
+  const seenSourceKeys = new Set();
+  for (const it of meetings) {
+    for (const h of [...(it.history ?? []), it]) {
+      const ver = h.version ?? it.version;
+      const key = `${it.id}@v${ver}`;
+      if (seenSourceKeys.has(key)) continue;
+      seenSourceKeys.add(key);
+      const readingPath = h.reading?.path ? normDocRel(h.reading.path) : null;
+      const evidencePath = h.evidence?.path ? normDocRel(h.evidence.path) : null;
+      const src = {
+        key,
+        readingPath,
+        evidencePath,
+        refRe: new RegExp(`(?<![A-Za-z0-9_.:-])${escRe(key)}(?![0-9A-Za-z_.-])`, 'g'),
+        readRe: readingPath ? new RegExp(`(?<![A-Za-z0-9_./-])${escRe(readingPath)}(?![0-9A-Za-z_./-])`, 'g') : null,
+        evRe: evidencePath ? new RegExp(`(?<![A-Za-z0-9_./-])${escRe(evidencePath)}(?![0-9A-Za-z_./-])`, 'g') : null,
+      };
+      allSources.push(src);
+      if (readingPath) pathToSource.set(readingPath, { key, isEvidence: false });
+      if (evidencePath) pathToSource.set(evidencePath, { key, isEvidence: true });
+    }
+  }
+  const findLineRefs = (line) => {
+    const hits = [];
+    for (const src of allSources) {
+      for (const re of [src.refRe, src.readRe, src.evRe]) {
+        if (!re) continue;
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(line))) hits.push({ key: src.key, index: m.index, end: m.index + m[0].length });
+      }
+    }
+    hits.sort((a, b) => a.index - b.index || b.end - a.end);
+    return hits;
+  };
+
+  // 逐节解析每条行号出处绑定到的唯一会议版本：
+  // 1) 显式路径（<path.md>:L..）只绑定到该路径对应的会议版本；
+  // 2) 简写（raw/evidence L..）优先绑定同行前邻唯一来源（或同行唯一来源）；
+  // 3) 若同行未指名来源，仅在整节仅涉及单一会议版本时绑定该唯一来源，多源同节禁止借证。
+  const parsedSections = sections.map((sec) => {
+    const nonEmptyCount = sec.lines.filter(l => l.trim()).length;
+    const lineInfos = sec.lines.map(line => ({ line, refs: findLineRefs(line) }));
+    const mentioned = new Set(lineInfos.flatMap(li => li.refs.map(r => r.key)));
+    const spansByKey = new Map();
+    const pushSpan = (key, span) => {
+      if (!spansByKey.has(key)) spansByKey.set(key, []);
+      spansByKey.get(key).push(span);
+    };
+    const soleSectionKey = mentioned.size === 1 ? [...mentioned][0] : null;
+    for (const { line, refs } of lineInfos) {
+      const lineKeys = [...new Set(refs.map(r => r.key))];
+      let prevSpanEnd = 0;
+      MEETING_CITE_RE.lastIndex = 0;
+      let m;
+      while ((m = MEETING_CITE_RE.exec(line))) {
+        const rawPath = m[1] ? normDocRel(m[1]) : null;
+        const bareWord = m[2] ? m[2].toLowerCase() : null;
+        const isBareName = !rawPath || (!rawPath.includes('/') && (rawPath.toLowerCase() === 'raw.md' || rawPath.toLowerCase() === 'evidence.md'));
+        const s = Number(m[3]), e = m[4] !== undefined ? Number(m[4]) : s;
+        let targetKey = null, isEvidence = false;
+        if (!isBareName) {
+          const hit = pathToSource.get(rawPath);
+          if (hit) { targetKey = hit.key; isEvidence = hit.isEvidence; }
+        } else {
+          isEvidence = (bareWord ?? rawPath ?? '').toLowerCase().startsWith('evidence');
+          const beforeKeys = [...new Set(refs.filter(r => r.index >= prevSpanEnd && r.end <= m.index).map(r => r.key))];
+          if (beforeKeys.length === 1) targetKey = beforeKeys[0];
+          else if (beforeKeys.length === 0 && lineKeys.length === 1) targetKey = lineKeys[0];
+          else if (lineKeys.length === 0 && soleSectionKey) targetKey = soleSectionKey;
+        }
+        prevSpanEnd = m.index + m[0].length;
+        if (targetKey) pushSpan(targetKey, { s, e, hasEnd: m[4] !== undefined, isEvidence });
+      }
+    }
+    return { heading: sec.heading, nonEmptyCount, mentioned, spansByKey };
+  });
+
   const pending = [];
   for (const it of meetings) {
     const stableRef = `${it.id}@v${it.version}`;
@@ -513,22 +601,20 @@ function collectPendingMeetings(paths, activeItems) {
     const hasEvidence = Boolean(evidencePath && fs.existsSync(path.join(paths.featureRoot, ...posix(evidencePath).split('/'))));
     let covered = false, issueReason = maxLine < 1 ? `会议原件 ${readingPath ?? stableRef} 缺失或为空，无法校验行界` : null;
     if (maxLine >= 1) {
-      for (const sec of sections) {
-        const body = sec.lines.join('\n');
-        if (!body.includes(stableRef) && !(readingPath && body.includes(readingPath)) && !(evidencePath && body.includes(evidencePath))) continue;
-        if (sec.lines.filter(l => l.trim()).length < 2) {
+      for (const sec of parsedSections) {
+        if (!sec.mentioned.has(stableRef)) continue;
+        if (sec.nonEmptyCount < 2) {
           issueReason = `话题「${sec.heading}」仅提及 ${stableRef}，缺少按读会协议写清的判断或排除内容`;
           continue;
         }
-        const matches = [...body.matchAll(MEETING_LINE_SPAN_RE)];
-        if (!matches.length) {
-          issueReason = `话题「${sec.heading}」提及 ${stableRef} 但缺少 raw.md / evidence.md 行号出处（如 raw L1–L2 或 raw.md:L1-L2）`;
+        const boundSpans = sec.spansByKey.get(stableRef) ?? [];
+        if (!boundSpans.length) {
+          issueReason = `话题「${sec.heading}」提及 ${stableRef} 但缺少绑定到该会议原件的行号出处（同话题多源须逐项写清各自出处，不能借用其他会议行号）`;
           continue;
         }
-        const bad = matches.find(m => {
-          const s = Number(m[1]), e = m[2] !== undefined ? Number(m[2]) : s;
-          if (/evidence/i.test(m[0]) && !hasEvidence) { issueReason = `话题「${sec.heading}」引用了 evidence 行界，但 ${stableRef} 尚未通过 --meeting-corrections 登记有效 evidence.md`; return true; }
-          if (!Number.isInteger(s) || !Number.isInteger(e) || s < 1 || e < s || e > maxLine) { issueReason = `话题「${sec.heading}」引用的行界 L${s}${m[2] !== undefined ? `-L${e}` : ''} 超出 ${readingPath} 实际行数（1..${maxLine}）`; return true; }
+        const bad = boundSpans.find(sp => {
+          if (sp.isEvidence && !hasEvidence) { issueReason = `话题「${sec.heading}」引用了 evidence 行界，但 ${stableRef} 尚未通过 --meeting-corrections 登记有效 evidence.md`; return true; }
+          if (!Number.isInteger(sp.s) || !Number.isInteger(sp.e) || sp.s < 1 || sp.e < sp.s || sp.e > maxLine) { issueReason = `话题「${sec.heading}」引用的行界 L${sp.s}${sp.hasEnd ? `-L${sp.e}` : ''} 超出 ${readingPath} 实际行数（1..${maxLine}）`; return true; }
           return false;
         });
         if (!bad) { covered = true; break; }

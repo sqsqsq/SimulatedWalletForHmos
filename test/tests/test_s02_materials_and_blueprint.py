@@ -333,8 +333,45 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         _, after_m2_conf = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("S2", "read-meeting"), (after_m2_conf["stage"], after_m2_conf["next"]), after_m2_conf)
         self.assertTrue(any(m.get("stable_ref") == "meeting:meeting1.docx@v2" for m in after_m2_conf.get("pending_meetings") or []), after_m2_conf)
+
+        # R1：同话题多源禁止跨会议借用行号出处（同题借证 / 分题 / 两份各有原段三向对照）
+        _make_docx(inbox / "meeting2.docx", ["发言人B：补充退款通知模板约束。", "发言人B：需保留失败原因透传。"])
+        cls_doc2 = json.loads((inbox / ".classify.json").read_text(encoding="utf-8"))
+        cls_doc2["meeting2.docx"] = "MEETING"
+        (inbox / ".classify.json").write_text(json.dumps(cls_doc2, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
+        _, after_m3_inv = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "inventory"), (after_m3_inv["stage"], after_m3_inv["next"]), after_m3_inv)
+        self._record_inventory(feat, after_m3_inv["basis"], why="新增第二场会议 meeting2.docx，同题对照读会出处绑定", extra={"same_business_commitment": True, "confirmed_basis": q_m2["basis"]})
+        base_refresh = doc_refresh.read_text(encoding="utf-8")
+        # 1) 同题借证：同一话题仅提及 meeting1@v2，只有 meeting2@v1 有 raw.md:L1-L2 -> meeting1@v2 仍须待读
         doc_refresh.write_text(
-            doc_refresh.read_text(encoding="utf-8") + "\n### M2 会议换版更新\n\n- 来源：`meeting:meeting1.docx@v2`（raw L1）\n- 本端行动：限额上限更新为 8000 元，等待退款期间禁止重发。\n",
+            base_refresh
+            + "\n### M2 跨会同题\n\n"
+            + "- `meeting:meeting1.docx@v2` 被提及\n"
+            + "- `meeting:meeting2.docx@v1` 讨论判断 raw.md:L1-L2\n",
+            encoding="utf-8",
+        )
+        _, borrow_res = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "read-meeting"), (borrow_res["stage"], borrow_res["next"]), borrow_res)
+        self.assertEqual(["meeting:meeting1.docx@v2"], [m["stable_ref"] for m in borrow_res.get("pending_meetings") or []],
+                         f"同题多源不得借用 meeting2 行号放行 meeting1@v2：{borrow_res}")
+        # 2) 分题：两场会拆开写，meeting1@v2 仍缺行号 -> 仅待 meeting1@v2
+        doc_refresh.write_text(
+            base_refresh
+            + "\n### M2 话题甲\n\n- `meeting:meeting1.docx@v2` 被提及\n"
+            + "\n### M2 话题乙\n\n- `meeting:meeting2.docx@v1`\n- 讨论判断 raw.md:L1-L2\n",
+            encoding="utf-8",
+        )
+        _, split_res = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "read-meeting"), (split_res["stage"], split_res["next"]), split_res)
+        self.assertEqual(["meeting:meeting1.docx@v2"], [m["stable_ref"] for m in split_res.get("pending_meetings") or []], split_res)
+        # 3) 两份各有原段：同一话题下逐项绑定各自出处 -> 两份均放行
+        doc_refresh.write_text(
+            base_refresh
+            + "\n### M2 跨会同题\n\n"
+            + "- `meeting:meeting1.docx@v2` 限额上限更新为 8000 元，等待退款期间禁止重发（raw.md:L1）\n"
+            + "- `meeting:meeting2.docx@v1` 补充退款通知模板与失败原因透传（raw.md:L1-L2）\n",
             encoding="utf-8",
         )
         _, after_m2_read = _run_cli(self.root, "next", "--feature", fid)
@@ -787,9 +824,9 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         _, s_need_meet = _run_cli(self.root, "next", "--feature", sys_id)
         self.assertEqual(("S2", "read-meeting"), (s_need_meet["stage"], s_need_meet["next"]), s_need_meet)
         self.assertEqual(3, len(s_need_meet.get("pending_meetings") or []), s_need_meet)
-        pending_refs = "、".join(f"`{m['stable_ref']}`" for m in (s_need_meet.get("pending_meetings") or []))
+        pending_lines = "\n".join(f"- 来源：`{m['stable_ref']}`（{m['reading_path']}:L1）" for m in (s_need_meet.get("pending_meetings") or []))
         (sfeat / "AR" / "story-src" / "doc-refresh.md").write_text(
-            f"### M1 组会结论\n\n- 来源：{pending_refs}（raw L1）\n- 本端行动：三组会议无冲突。\n",
+            f"### M1 组会结论\n\n{pending_lines}\n- 本端行动：三组会议无冲突。\n",
             encoding="utf-8",
         )
         _, s_need_sc = _run_cli(self.root, "next", "--feature", sys_id)
@@ -2005,6 +2042,27 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             self.assertEqual((0, "recover_or_replace", False), (c_rev_bad, rev_bad.get("pending_action"), rev_bad.get("integrity_ok")),
                              f"只改签发 review.md 后不得仍报完整：{rev_bad}")
             rev_du_abs.write_bytes(orig_rev_du)
+            # R2：无当轮投影摘要（review_projection_sha256 缺失）时不得凭文件存在宣称同件完整
+            st_path_du = feat / "AR" / "story-src" / "state.json"
+            orig_st_du = st_path_du.read_bytes()
+            st_no_sha = json.loads(orig_st_du.decode("utf-8"))
+            for rv in st_no_sha.get("reviews") or []:
+                if rv.get("task") == du_res["task"]:
+                    rv.pop("review_projection_sha256", None)
+            st_path_du.write_text(json.dumps(st_no_sha, ensure_ascii=False, indent=2), encoding="utf-8")
+            try:
+                c_nosha, nosha_res = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(dual_cand), "--provider", "off-strict-5-fixed")
+                self.assertEqual((0, "recover_or_replace", False), (c_nosha, nosha_res.get("pending_action"), nosha_res.get("integrity_ok")),
+                                 f"缺 review_projection_sha256 时不得凭文件存在报完整：{nosha_res}")
+                txt_nosha = subprocess.run(
+                    ["node", str(CLI), "review", "--project-root", str(self.root), "--feature", fid, "--prepare", "--candidate", str(dual_cand), "--provider", "off-strict-5-fixed"],
+                    cwd=str(self.root), capture_output=True, text=True, encoding="utf-8",
+                )
+                self.assertEqual(0, txt_nosha.returncode, txt_nosha.stderr)
+                self.assertIn("pending_action=recover_or_replace", txt_nosha.stdout)
+                self.assertIn(du_res["task"], txt_nosha.stdout)
+            finally:
+                st_path_du.write_bytes(orig_st_du)
             c_nx_recov, nx_recov = _run_cli(self.root, "next", "--feature", fid)
             self.assertEqual((0, "S3", "review --receive", "receive", True, True),
                              (c_nx_recov, nx_recov.get("stage"), nx_recov.get("next"), nx_recov.get("q_action"),
@@ -2026,12 +2084,45 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         finally:
             if task_du_abs.exists():
                 task_du_abs.write_bytes(orig_task_du)
+        # R1：旧轮已签发后新增影响当期决定的会议 -> 原轮合法回件仍可收，但直调 admit 必须阻断且零正式写入；补齐确认与读会后才可准入
+        late_inbox = feat / "inbox"
+        late_inbox.mkdir(parents=True, exist_ok=True)
+        _make_docx(late_inbox / "late-meeting.docx", ["发言人C：补充异常恢复超时口径。", "发言人C：超时后保留原单等待人工确认。"])
+        cls_late = late_inbox / ".classify.json"
+        cls_late_doc = json.loads(cls_late.read_text(encoding="utf-8")) if cls_late.is_file() else {}
+        cls_late_doc["late-meeting.docx"] = "MEETING"
+        cls_late.write_text(json.dumps(cls_late_doc, ensure_ascii=False), encoding="utf-8")
+        self.assertEqual(0, _run_cli(self.root, "import", "--feature", fid)[0])
         self.assertEqual(0, _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", du_res["task"],
             "--completion", json.dumps({"invocation": "inv-s02-du-ok", "state": "completed"}),
             "--receipt", json.dumps({"status": "ok", "report_path": "reply.md", "sha256": _sha(rep_du), "blocker_count": 0}),
             "--provider", "off-strict-5b",
-        )[0])
+        )[0], "新增会议不影响接收已签发旧轮的合法报告")
+        canon_bp_abs = feat / "blueprint" / "component-blueprint.yaml"
+        proj_bp_abs = feat / "blueprint" / "component-blueprint.review.md"
+        canon_before_late = canon_bp_abs.read_bytes() if canon_bp_abs.is_file() else None
+        proj_before_late = proj_bp_abs.read_bytes() if proj_bp_abs.is_file() else None
+        c_adm_blk, adm_blk = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", du_res["candidate"])
+        self.assertEqual(1, c_adm_blk, f"存在未确认/未读新会议时直调 admit 必须阻断：{adm_blk}")
+        self.assertEqual(canon_before_late, canon_bp_abs.read_bytes() if canon_bp_abs.is_file() else None, "admit 被新会议阻断时不得改写正式蓝图")
+        self.assertEqual(proj_before_late, proj_bp_abs.read_bytes() if proj_bp_abs.is_file() else None, "admit 被新会议阻断时不得改写正式投影")
+        # 处理新会议依据（确认 + 读会）后，admit 才允许正式写入
+        _, nx_late_inv = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "inventory"), (nx_late_inv["stage"], nx_late_inv["next"]), nx_late_inv)
+        st_late_cur = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
+        prev_gate_basis = (st_late_cur.get("gate") or {}).get("basis")
+        self._record_inventory(feat, nx_late_inv["basis"], why="新增迟到会议 late-meeting.docx 补充超时恢复口径，沿用原确认基线进入读会", extra={"same_business_commitment": True, "confirmed_basis": prev_gate_basis})
+        _, nx_late_rm = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "read-meeting"), (nx_late_rm["stage"], nx_late_rm["next"]), nx_late_rm)
+        c_adm_rm, adm_rm = _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", du_res["candidate"])
+        self.assertEqual(1, c_adm_rm, f"会议尚未读会时直调 admit 仍必须阻断：{adm_rm}")
+        doc_ref_late = feat / "AR" / "story-src" / "doc-refresh.md"
+        prev_ref_txt = doc_ref_late.read_text(encoding="utf-8") if doc_ref_late.is_file() else ""
+        doc_ref_late.write_text(
+            prev_ref_txt + "\n### M-Late 超时恢复口径\n\n- 来源：`meeting:late-meeting.docx@v1`（raw.md:L1-L2）\n- 本端行动：超时后保留原单等待人工确认。\n",
+            encoding="utf-8",
+        )
         self.assertEqual(0, _run_cli(self.root, "review", "--feature", fid, "--admit", "--candidate", du_res["candidate"])[0])
         adopted_abs = feat / trace_asset
         saved_img_bytes = adopted_abs.read_bytes()
