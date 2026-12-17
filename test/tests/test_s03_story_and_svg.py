@@ -229,8 +229,10 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertEqual(0, c_req, raw_req)
         self.assertEqual(deps, {d["path"]: d["sha256"] for d in req["asset_deps"]}, req)
         task_txt = (self.root / req["task"]).read_text(encoding="utf-8")
+        snap_dir = req.get("snapshot", {}).get("dir", "")
+        self.assertTrue(snap_dir, req)
         for rel, sha in deps.items():
-            self.assertIn(f"`{rel}` (sha256:{sha})", task_txt)
+            self.assertIn(f"`{snap_dir}/{rel}` (sha256:{sha})", task_txt)
 
         # 5) 坏 SVG（viewBox 宽为 0、引用逃出 AR/、嵌套 SVG 不是合法 XML）：真实派单入口拒绝并点名，不改状态、不派新单
         state_file = feat / "AR" / "story-src" / "state.json"

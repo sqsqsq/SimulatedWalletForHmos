@@ -862,8 +862,9 @@ export function prepareStoryReview(projectRoot, feature, {
     taskBody = figureReviewTaskV1({
       feature: id.paths.feature, featRel: id.paths.featureRel, figureId, textKey: effTextKey,
       assetSha256: asset.tree_sha256, contentKey: targetKey, reportRel: slot.reportRel,
-      deps: asset.deps, assetProblems: asset.check?.issues ?? [], previousReportRel: prevReceived?.report ?? null,
-      pngCandidateRel, sectionRange: `L${secStart + 1}–L${secEnd}`, diagramLines: asset.diagramLines,
+      svgRel: snapshotMeta?.svg ?? `${id.paths.featureRel}/AR/figures/${figureId}.svg`,
+      deps: snapshotMeta?.deps ?? asset.deps, assetProblems: asset.check?.issues ?? [], previousReportRel: prevReceived?.report ?? null,
+      pngCandidateRel: snapshotMeta?.png ?? pngCandidateRel, sectionRange: `L${secStart + 1}–L${secEnd}`, diagramLines: asset.diagramLines,
       neighborLines: [...fmt(Math.max(0, bIdx - 6), bIdx), `...（正式图 ${figureId}：L${bIdx + 1}–L${eIdx + 1}）...`, ...fmt(eIdx + 1, eIdx + 7)],
     });
   } else {
@@ -919,33 +920,14 @@ function findVerifiedRenderProvenance(paths, figureId, svgTreeSha256, candidateR
   if (!svgTreeSha256) return { ok: false, mismatchSha: null };
   const clean = posix(candidateRel).replace(/^\.\//, '');
   const metaAbsList = [];
-  const figSrcDir = path.join(paths.srcDir, 'figures');
-  const mainMeta = path.join(figSrcDir, `${figureId}.render.json`);
-  if (fs.existsSync(mainMeta)) metaAbsList.push(mainMeta);
-  if (fs.existsSync(figSrcDir)) {
-    for (const f of fs.readdirSync(figSrcDir)) {
-      if (f.startsWith(`${figureId}.`) && f.endsWith('.render.json') && f !== `${figureId}.render.json`) {
-        metaAbsList.push(path.join(figSrcDir, f));
-      }
-    }
-  }
-  if (round?.task) {
-    const roundDirAbs = path.join(paths.root, ...posix(path.posix.dirname(round.task)).split('/'));
-    if (fs.existsSync(roundDirAbs)) {
-      for (const f of fs.readdirSync(roundDirAbs)) {
-        if (f.endsWith('.render.json')) metaAbsList.push(path.join(roundDirAbs, f));
-      }
-    }
-  }
   if (round?.snapshot?.render_meta) {
     const snapMetaAbs = path.join(paths.root, ...posix(round.snapshot.render_meta).split('/'));
     if (fs.existsSync(snapMetaAbs)) metaAbsList.push(snapMetaAbs);
   }
+  const mainMeta = path.join(paths.srcDir, 'figures', `${figureId}.render.json`);
+  if (fs.existsSync(mainMeta)) metaAbsList.push(mainMeta);
   let mismatchSha = null;
-  const seen = new Set();
-  for (const metaAbs of metaAbsList) {
-    if (seen.has(metaAbs)) continue;
-    seen.add(metaAbs);
+  for (const metaAbs of new Set(metaAbsList)) {
     try {
       const meta = JSON.parse(fs.readFileSync(metaAbs, 'utf8'));
       if (meta?.figure_id !== figureId) continue;
@@ -956,16 +938,13 @@ function findVerifiedRenderProvenance(paths, figureId, svgTreeSha256, candidateR
       const expectedRel = posix(meta?.artifact_path ?? '').replace(/^\.\//, '');
       const expectedClean = expectedRel.startsWith('AR/') ? `${paths.featureRel}/${expectedRel}` : expectedRel;
       if (!expectedClean || !/^[0-9a-f]{64}$/.test(String(meta?.artifact_sha256 ?? ''))) continue;
+      if (round?.snapshot?.png && clean === posix(round.snapshot.png) && round.snapshot.png_sha256 === meta.artifact_sha256) {
+        const snapPngAbs = path.join(paths.root, ...clean.split('/'));
+        if (fileSha256(snapPngAbs) === meta.artifact_sha256) return { ok: true, path: clean, verified_via: 'round_snapshot_png' };
+      }
       if (expectedClean === clean) {
         const abs = path.join(paths.root, ...clean.split('/'));
         if (fileSha256(abs) === meta.artifact_sha256) return { ok: true, path: clean, verified_via: 'render_provenance' };
-      }
-      if (round?.snapshot?.png && round?.snapshot?.png_sha256 === meta.artifact_sha256
-        && (clean === posix(round.snapshot.png) || clean === `${paths.featureRel}/AR/figures/${figureId}.png`)) {
-        const snapPngAbs = path.join(paths.root, ...posix(round.snapshot.png).split('/'));
-        if (fileSha256(snapPngAbs) === meta.artifact_sha256) {
-          return { ok: true, path: posix(round.snapshot.png), verified_via: 'round_snapshot_png' };
-        }
       }
     } catch {}
   }
@@ -997,16 +976,13 @@ function resolveViewedArtifact(paths, round, headerVal) {
     if (rel !== liveRel && (!snapSvgRel || rel !== snapSvgRel)) {
       return { path: null, rejected: `${rel}（非本轮签发图 ${figureId}.svg 或其轮次快照原件）` };
     }
-    const verifySnapshot = () => {
-      if (!snapSvgRel) return false;
+    if (rel === snapSvgRel) {
       const snapAbs = path.join(paths.root, ...snapSvgRel.split('/'));
       const snapSha = round.snapshot.svg_sha256 || expectedSvgSha;
-      if (!fs.existsSync(snapAbs) || !fs.statSync(snapAbs).isFile()) return false;
-      if (snapSha && fileSha256(snapAbs) !== snapSha) return false;
-      return allDepsMatchSha(paths.root, round.snapshot.deps ?? []);
-    };
-    if (rel === snapSvgRel) {
-      return verifySnapshot()
+      const ok = fs.existsSync(snapAbs) && fs.statSync(snapAbs).isFile()
+        && (!snapSha || fileSha256(snapAbs) === snapSha)
+        && allDepsMatchSha(paths.root, round.snapshot.deps ?? []);
+      return ok
         ? { path: snapSvgRel, verified_via: 'round_snapshot', rejected: null }
         : { path: null, rejected: `${rel}（轮次快照 SVG 或依赖字节与签发摘要不符，无法证明该轮实看原图）` };
     }
@@ -1016,10 +992,7 @@ function resolveViewedArtifact(paths, round, headerVal) {
       && allDepsMatchSha(paths.featureRoot, expectedDeps)) {
       return { path: liveRel, verified_via: 'live_svg', rejected: null };
     }
-    if (verifySnapshot()) {
-      return { path: snapSvgRel, original_path: liveRel, verified_via: 'round_snapshot', rejected: null };
-    }
-    return { path: null, rejected: `${rel}（原版 SVG 或依赖已变更/缺失，且无同版可核快照，无法证明该轮实看原图；绝不借今日图代证）` };
+    return { path: null, rejected: `${rel}（活动路径 SVG 或依赖已变更/缺失，与本轮签发摘要不符；禁止静默改指快照或借新图代证，请按本轮签发快照路径核实）` };
   }
 
   const prov = findVerifiedRenderProvenance(paths, figureId, svgTreeSha256, rel, round);
@@ -1028,7 +1001,7 @@ function resolveViewedArtifact(paths, round, headerVal) {
     path: null,
     rejected: prov.mismatchSha
       ? `${rel}（渲染证明绑定的 svg_tree_sha256=${String(prov.mismatchSha).slice(0, 12)} 与本轮签发 ${String(svgTreeSha256 || '').slice(0, 12)} 不符，严禁借新图或它版渲染替旧轮签字）`
-      : `${rel}（缺少绑定签发时 svg_tree_sha256 的 AR/story-src/figures/${figureId}.render.json 或轮次快照同源证明）`,
+      : `${rel}（缺少绑定签发时 svg_tree_sha256 的轮次快照或 AR/story-src/figures/${figureId}.render.json 同源证明）`,
   };
 }
 

@@ -188,14 +188,6 @@ function statReviewSection(projectRoot, feature, inputs) {
 
 const VERIFIER_INJECT_LIMIT = 3072;
 
-function allChecksFragment(checks) {
-  const rows = Object.entries(checks).map(([id, c]) => {
-    const first = String(c?.description ?? '').replace(/\s+/g, ' ').trim().split(/(?<=[。；])/)[0];
-    return `- \`${id}\`（${c?.severity ?? '未定级'}）：${first}`;
-  });
-  return ['## 本阶段扩展语义判据（按原生 Verifier 合同逐条出结论）', '', ...rows].join('\n');
-}
-
 function capInjectedFragment(projectRoot, feature, phase, checkIds, checks, source, fullText, summaryLine) {
   if (Buffer.byteLength(fullText, 'utf8') <= VERIFIER_INJECT_LIMIT) return [fullText];
   const fullSha = crypto.createHash('sha256').update(fullText, 'utf8').digest('hex');
@@ -276,20 +268,16 @@ export default async function preVerifier(ctx) {
       : phase === 'spec' ? decisionTable(ctx.projectRoot, ctx.feature, knowledge, inputs)
         : obligationTable(ctx.projectRoot, ctx.feature, knowledge, inputs);
 
-  const checkLine = allChecksFragment(checks);
   const task = reviewerKnowledgeData(ctx);
   const taskText = task.text;
   const taskOk = task.ok === true;
   const hasAcceptanceInTask = task.hasAcceptance === true;
   if (!knowledgeIds.length) {
-    const fullPlain = [checkLine, '', taskText].join('\n');
-    return { promptFragments: capInjectedFragment(ctx.projectRoot, ctx.feature, phase, checkIds, checks, source, fullPlain, '本阶段无 knowledge_* 扩展判据') };
+    return { promptFragments: capInjectedFragment(ctx.projectRoot, ctx.feature, phase, checkIds, checks, source, taskText, '本阶段无 knowledge_* 扩展判据') };
   }
 
   const protocolPath = relDisplay(ctx.projectRoot, path.join(extensionRoot(ctx.projectRoot), 'devops', 'base', 'skills', 'story', 'reference', 'knowledge', 'protocol.md'));
   const body = [
-    checkLine,
-    '',
     taskText,
     '',
     '## 实例扩展知识判据',

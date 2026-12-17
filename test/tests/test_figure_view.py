@@ -599,8 +599,11 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.assertIn(fid2, chk_miss["enhance_figures"])
         self.assertIn(fid2, chk_miss["pending_figures"])
         self.assertTrue(any(f"AR/figures/{fid2}.svg" in m for m in chk_miss.get("missing_artifacts", [])), chk_miss)
+        # 接续核验 R3：轮次快照直接交付、不静默换路径、同源渲染保留、缺证不可借 --new 抹掉实质否决与 A->B->A 复用
+        self.setUp()
+        self._assert_r3_rendered_view_replacement_preservation_and_unverifiable_guard()
 
-    def test_r3_rendered_view_replacement_preservation_and_unverifiable_guard(self) -> None:
+    def _assert_r3_rendered_view_replacement_preservation_and_unverifiable_guard(self) -> None:
         """R3：原图实看后换图（轮次快照与同源 PNG 渲染保留、B 不得替 A 签字、旧 pass 不放行新图、缺证不可用 --new 抹掉实质否决、view 状态区分可收/仅源码/实际画面与 A->B->A）。"""
         import hashlib  # noqa: PLC0415
 
@@ -624,17 +627,34 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         #    prepare 保存的轮次快照可核同版 A：--new 不可跳过收件；view 显可收；receive 保留 A 历史否决；
         #    B 的检查显未闭环旧否决报告与归责，B 重派带 previous_report=A.report
         prep_a_fail = json.loads(self.build("review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--json").stdout.strip().splitlines()[-1])
-        self.assertTrue(prep_a_fail.get("snapshot", {}).get("svg"), prep_a_fail)
+        snap_a_svg = prep_a_fail.get("snapshot", {}).get("svg", "")
+        self.assertTrue(snap_a_svg, prep_a_fail)
+        task_a_txt = (self.root / prep_a_fail["task"]).read_text(encoding="utf-8")
+        self.assertIn(snap_a_svg, task_a_txt, "单图任务书须直接交付本轮冻结快照 SVG，不送可变活动路径")
         rep_a_fail = self.root / prep_a_fail["report"]
         rep_a_fail.parent.mkdir(parents=True, exist_ok=True)
+        # 先验证：活动路径已换 B 后，报告若误填活动路径 AR/figures/<fid1>.svg 必须严格拒绝（绝不静默改指快照）
+        self.put_svg(fid1, svg_b)
         rep_a_fail.write_text(
             f"content_key: {prep_a_fail['contentKey']}\nfigure_id: {fid1}\nconclusion: fail\n"
             f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{fid1}.svg\n\n"
             "## 视觉阻断\n\n- 回退箭头穿过主节点造成误读，回图修订布局。\n",
             encoding="utf-8",
         )
-        # Swap disk SVG A -> B before receive
-        self.put_svg(fid1, svg_b)
+        rec_a_stale_live = self.build(
+            "review", "--receive", "--task", prep_a_fail["task"],
+            "--completion", json.dumps({"invocation": "inv-fig1-a-stale-live", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_a_fail.name, "sha256": hashlib.sha256(rep_a_fail.read_bytes()).hexdigest(), "blocker_count": 1}),
+            "--executor", "fig-reviewer-a", "--json",
+        )
+        self.assertEqual(1, rec_a_stale_live.returncode, "活动路径已换图时禁止静默把活动路径换成快照收件")
+        # 报告按任务书交付的冻结快照路径填写 -> 严格核对快照字节通过，且 --new 不可跳过收件
+        rep_a_fail.write_text(
+            f"content_key: {prep_a_fail['contentKey']}\nfigure_id: {fid1}\nconclusion: fail\n"
+            f"visual_verification: rendered_view\nviewed_artifact: {snap_a_svg}\n\n"
+            "## 视觉阻断\n\n- 回退箭头穿过主节点造成误读，回图修订布局。\n",
+            encoding="utf-8",
+        )
         proc_skip = self.build(
             "review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--new",
             "--task", prep_a_fail["task"],
@@ -688,12 +708,14 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         }), encoding="utf-8")
         prep_b_png = json.loads(self.build("review", "--prepare", "--figure", fid1, "--creator", "svg-c", "--json").stdout.strip().splitlines()[-1])
         self.assertEqual(prep_a_fail["report"], prep_b_png.get("previous_report"), prep_b_png)
-        self.assertTrue(prep_b_png.get("snapshot", {}).get("png"), prep_b_png)
+        snap_b_png = prep_b_png.get("snapshot", {}).get("png", "")
+        self.assertTrue(snap_b_png, prep_b_png)
+        self.assertIn(snap_b_png, (self.root / prep_b_png["task"]).read_text(encoding="utf-8"))
         rep_b_png = self.root / prep_b_png["report"]
         rep_b_png.parent.mkdir(parents=True, exist_ok=True)
         rep_b_png.write_text(
             f"content_key: {prep_b_png['contentKey']}\nfigure_id: {fid1}\nconclusion: pass\n"
-            f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{fid1}.png\n\n## 视觉复核\n\n- 实看 PNG 布局清楚。\n",
+            f"visual_verification: rendered_view\nviewed_artifact: {snap_b_png}\n\n## 视觉复核\n\n- 实看 PNG 布局清楚。\n",
             encoding="utf-8",
         )
         # Swap disk SVG & PNG & render.json from B -> C BEFORE receiving B's report!

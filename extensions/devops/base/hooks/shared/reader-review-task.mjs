@@ -82,8 +82,8 @@ export function storyReviewTaskV1({
     `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
     '',
     '## 首读与核查顺序（盲读优先：先区分首次读与原调用续办，再按章节顺序核，最后回查依据与完整规则）',
-    `0. **先区分首次读还是原调用续办**：先查看本轮报告文件 \`${reportRel}\` 是否已有本调用此前写下的 \`## 第一章首答\` 或后续章节记录。若尚无既有记录，从第一步首次限读开始；若原调用已有既有记录，**只读自己的既有答案，禁止提前翻看未读后章**：「保留已经写下的判断，从第一项尚未完成的阅读继续。只在原报告追加。」严禁重写或覆盖已写下的 \`## 第一章首答\`。`,
-    `1. **第一步（首次读时限读下方附上的第 1 章完整原文并冻结首答，暂不开第 2–10 章、规则细则、人答、会议、材料、前报或蓝图）**：只凭现在这章，说清谁原来遇到什么困难，软件在哪一步带来什么能力或改变，最早看见什么，凭什么知道目标已经达到。把当前还不知道的地方原样留下。先在本报告 \`${reportRel}\` 写下 \`content_key: ${contentKey}\`（暂不预写 \`conclusion\`）与 \`## 第一章首答\` 并确认写盘成功，再继续取第 2 章（禁止回填或删改首答；若实际提前读到后文或依据使首读失效，须在原报告如实交回失败与影响）：`,
+    `0. **先区分首次读还是原调用续办**：先查看本轮报告文件 \`${reportRel}\` 是否已有本调用此前写下的 \`## 第一章首答\` 或后续章节记录。若尚无既有记录，从第一步首次限读开始；若原调用已有既有记录，**只读自己的既有答案，禁止提前翻看未读后章**：「保留已经写下的判断，从第一项尚未完成的阅读继续。只在原报告追加。」全篇审完后仅回填顶部第 2–3 行预留槽位（\`conclusion:\` 与 \`enhance_figures:\`），严禁重写或删改已写下的 \`## 第一章首答\`。`,
+    `1. **第一步（首次读时限读下方附上的第 1 章完整原文并冻结首答，暂不开第 2–10 章、规则细则、人答、会议、材料、前报或蓝图）**：只凭现在这章，说清谁原来遇到什么困难，软件在哪一步带来什么能力或改变，最早看见什么，凭什么知道目标已经达到。把当前还不知道的地方原样留下。先在本报告 \`${reportRel}\` 顶部预留三行键槽（第 1 行写 \`content_key: ${contentKey}\`，第 2 行 \`conclusion:\` 与第 3 行 \`enhance_figures:\` 保持留空待全篇审完后回填），空一行后写下 \`## 第一章首答\` 并确认写盘成功，再继续取第 2 章（禁止回填或删改首答；若实际提前读到后文或依据使首读失效，须在原报告如实交回失败与影响）：`,
     ...ch1Questions,
     `2. **第二步（冻结首答后，按第 2–4 章行界依次逐章读取并写当章判断）**：${chRange(1)} → ${chRange(2)} → ${chRange(3)}。每读完一章只记录当章理解（当章明文、合理推断与当章尚不明白之处），禁止先看第 5–10 章或用后文替第 2–4 章补答；后文造成的理解变化留到第三步通读后的对照处另行记录。`,
     modeNote,
@@ -124,9 +124,11 @@ export function storyReviewTaskV1({
 
 export function figureReviewTaskV1({
   feature, featRel, figureId, textKey, assetSha256, contentKey, reportRel,
-  deps = [], assetProblems = [], previousReportRel = null, pngCandidateRel = null, diagramLines = [], neighborLines = [], sectionRange = '',
+  svgRel = null, deps = [], assetProblems = [], previousReportRel = null, pngCandidateRel = null, diagramLines = [], neighborLines = [], sectionRange = '',
 }) {
   const reportName = path.posix.basename(reportRel);
+  const frozenSvgRel = svgRel || `${featRel}/AR/figures/${figureId}.svg`;
+  const defaultViewedRel = pngCandidateRel || frozenSvgRel;
   const bodyLines = [
     `# Story 单图增强独立复核任务（${feature} · ${figureId} · 禁止派单者与执行者同身份）`,
     '',
@@ -136,18 +138,18 @@ export function figureReviewTaskV1({
     `- \`content_key\`: \`${contentKey}\``,
     `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
     '',
-    '## 必核对象与同源资产',
-    `- SVG 增强资产：\`${featRel}/AR/figures/${figureId}.svg\``,
-    ...(pngCandidateRel ? [`- 同源 PNG 渲染件：\`${pngCandidateRel}\`（优先使用读图工具实看）`] : []),
-    ...(deps.length ? deps.map(d => `- 本地引用资产：\`${d.path}\` (sha256:${d.sha256})`) : ['- 本地引用资产：无']),
+    '## 必核对象与本轮冻结快照资产（只读本轮快照，不回读活动目录可变原件）',
+    `- SVG 增强快照：\`${frozenSvgRel}\``,
+    ...(pngCandidateRel ? [`- 同源 PNG 渲染快照：\`${pngCandidateRel}\`（优先使用读图工具实看）`] : []),
+    ...(deps.length ? deps.map(d => `- 本地引用资产快照：\`${d.path}\` (sha256:${d.sha256})`) : ['- 本地引用资产：无']),
     `- 邻接正文与所在节定位：\`${featRel}/AR/story.md\`${sectionRange ? `（${sectionRange}）` : ''}（对照正式 Mermaid 核业务关系、节点分支与异常语义是否完全一致）`,
     ...(assetProblems.length ? [`- 当前静态/安检问题：${assetProblems.join('；')}`] : []),
     ...(neighborLines.length ? ['', '### 邻接正文摘录', ...neighborLines] : []),
     ...(diagramLines.length ? ['', '### 正式 Mermaid 正本', '```mermaid', ...diagramLines, '```'] : []),
     '',
     '## 视觉核验分级要求（二选一，严禁虚构视觉结论）',
-    '1. **能看到该版渲染图时**（宿主读图工具可直接打开 SVG 或同源 PNG 渲染图）：实看布局、连线箭头、标注遮挡与阅读收益，填写 `visual_verification: rendered_view` 与实际看到的 `viewed_artifact:` 路径，并在正文写明实看图面事实。',
-    '2. **图面不可达时**（如当前宿主 `read_image` 拒接 `.svg` 且无可用渲染 PNG）：完整核对 SVG XML/viewBox/源码结构、坐标分区排布及与 Mermaid 和邻接正文的业务语义一致性，填写 `visual_verification: source_only`、`viewed_artifact: none`，写明尝试过的路径、不可达原因、源码核对依据及「视觉收益待证」。',
+    '1. **能看到该版渲染图时**（宿主读图工具可直接打开本轮冻结 SVG 快照或同源 PNG 渲染快照）：实看布局、连线箭头、标注遮挡与阅读收益，填写 `visual_verification: rendered_view` 与实际看到的本轮快照 `viewed_artifact:` 路径，并在正文写明实看图面事实。',
+    '2. **图面不可达时**（如当前宿主 `read_image` 拒接 `.svg` 且无可用渲染快照）：完整核对本轮快照 SVG XML/viewBox/源码结构、坐标分区排布及与 Mermaid 和邻接正文的业务语义一致性，填写 `visual_verification: source_only`、`viewed_artifact: none`，写明尝试过的路径、不可达原因、源码核对依据及「视觉收益待证」。',
   ];
   const footerLines = [
     '## 报告头与完成回件（只直写 `report_path`，须附实质复核正文）',
@@ -157,7 +159,7 @@ export function figureReviewTaskV1({
     `figure_id: ${figureId}`,
     'conclusion: pass   # 或 fail',
     'visual_verification: rendered_view   # 或 source_only',
-    `viewed_artifact: ${featRel}/AR/figures/${figureId}.svg   # source_only 时写 none`,
+    `viewed_artifact: ${defaultViewedRel}   # source_only 时写 none`,
     '```',
     '按本次发现的实质阻断计数。只因提前见到答案而失去首读条件时，原答照留，写明过程失效及影响，结论为 fail，实质阻断为零（`blocker_count=0`）。另有稿件错误时逐项指出位置、误读后果与责任，按实计数。',
     `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,

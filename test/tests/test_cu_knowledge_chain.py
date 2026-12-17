@@ -761,26 +761,26 @@ class S21PartialChainRegisteredStoryDualBodyTests(unittest.TestCase):
     def _stand_in(prompt: str, subject: str, phase: str) -> str:
         native = re.findall(r"^\| ([a-z_]+) \| (BLOCKER|MAJOR|MINOR) \|$",
                             prompt.split("## 七、输出格式", 1)[1].split("### 7.1", 1)[0], re.M)
-        ext_block = ""
-        for marker in ("## 本阶段扩展语义判据", "## 本阶段全部判据（逐条出结论）"):
-            if marker in prompt:
-                ext_block = prompt.split(marker, 1)[1]
-                break
-        ext = re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", ext_block, re.M) if ext_block else []
+        seen = {i for i, _ in native}
+        ext = []
+        if "semantic_checks:" in prompt:
+            cur_cid = None
+            for ln in prompt.split("semantic_checks:", 1)[1].splitlines():
+                if ln and not ln[0].isspace():
+                    break
+                m_id = re.match(r"^  ([a-z][a-z0-9_]*):\s*$", ln)
+                if m_id:
+                    cur_cid = m_id.group(1)
+                elif cur_cid:
+                    m_sev = re.match(r"^    severity:\s*['\"]?(BLOCKER|MAJOR|MINOR)['\"]?\s*$", ln)
+                    if m_sev:
+                        if cur_cid not in seen:
+                            ext.append((cur_cid, m_sev.group(1)))
+                            seen.add(cur_cid)
+                        cur_cid = None
         rows = ["| id | status | severity | 证据 |", "|---|---|---|---|",
                 *[f"| {i} | PASS | {sev} | 测试替身：只核确定性消费 |" for i, sev in native + ext]]
-        listed = []
-        if "的必审输入（报告的 examined_inputs 按这张表逐项声明）" in prompt:
-            table = prompt.split("的必审输入（报告的 examined_inputs 按这张表逐项声明）", 1)[1].split("\n\n上面每一项", 1)[0]
-            listed = re.findall(r"^- (?:原生输入 )?`([^`]+)`", table, re.M)
-        yaml_block = (
-            f"```yaml\nverification_result:\n  phase: \"{phase}\"\n  checks:\n    - id: knowledge_obligation_substance\n"
-            "      status: PASS\n      severity: BLOCKER\n      details:\n        blocking_findings: []\n        advisories: []\n"
-            "        examined_inputs:\n" + "".join(f"          - {k}\n" for k in listed) + "        unreviewed: []\n```\n\n"
-            if ext and phase == "plan" else ""
-        )
         return ("测试替身回复：只用于验证原生请求、收口与观测的确定性消费，不是业务审查结论。\n\n" + "\n".join(rows) + "\n\n"
-                + yaml_block
                 + f"<!-- maison-verifier-result:v1 -->\nverifier_subject_id: {subject}\nverdict: PASS\nblocker_count: 0\n"
                 + "<!-- /maison-verifier-result:v1 -->\n")
 

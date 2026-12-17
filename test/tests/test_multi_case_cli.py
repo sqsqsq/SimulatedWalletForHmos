@@ -1696,12 +1696,23 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                             prompt_txt.split("## 七、输出格式", 1)[1].split("### 7.1", 1)[0],
                             re.M,
                         ) if "## 七、输出格式" in prompt_txt else []
-                        ext_block = ""
-                        for marker in ("## 本阶段扩展语义判据", "## 本阶段全部判据"):
-                            if marker in prompt_txt:
-                                ext_block = prompt_txt.split(marker, 1)[1]
-                                break
-                        ext = re.findall(r"^- `([a-z_]+)`（(BLOCKER|MAJOR|MINOR)）", ext_block, re.M)
+                        seen = {i for i, _ in native}
+                        ext = []
+                        if "semantic_checks:" in prompt_txt:
+                            cur_cid = None
+                            for ln in prompt_txt.split("semantic_checks:", 1)[1].splitlines():
+                                if ln and not ln[0].isspace():
+                                    break
+                                m_id = re.match(r"^  ([a-z][a-z0-9_]*):\s*$", ln)
+                                if m_id:
+                                    cur_cid = m_id.group(1)
+                                elif cur_cid:
+                                    m_sev = re.match(r"^    severity:\s*['\"]?(BLOCKER|MAJOR|MINOR)['\"]?\s*$", ln)
+                                    if m_sev:
+                                        if cur_cid not in seen:
+                                            ext.append((cur_cid, m_sev.group(1)))
+                                            seen.add(cur_cid)
+                                        cur_cid = None
                         rows = [
                             "| id | status | severity | 证据 |",
                             "|---|---|---|---|",

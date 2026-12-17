@@ -38,9 +38,9 @@
    把 `.mmd` 改个后缀不是 SVG，Mermaid 文本也不是增强。
 2. **结构检查**：`python <ext>/devops/base/skills/story/scripts/core/docx-svg.py --check-svg AR/figures/<ID>.svg --id <ID>`。
    它只核 XML、根元素、viewBox、文件名与引用（href 与样式里的 `url(...)`、`@import`，递归跟进），不判可读。
-3. **派发单图独立复核任务**：`story-cli review --feature <FID> --prepare --reader task --figure <ID> --creator <制作者或会话引用>` 绑定该图 `.mmd`、SVG 树摘要、`textKey` 与 `single_key` 生成单图审查任务（`.render.json` 核验同源的渲染 PNG 存在时才随任务给出）。
+3. **派发单图独立复核任务**：`story-cli review --feature <FID> --prepare --reader task --figure <ID> --creator <制作者或会话引用>` 冻结本轮 SVG、依赖与同源渲染快照（`.render.json` 核验同源的渲染 PNG 存在时一并冻结），绑定 `.mmd`、SVG 树摘要、`textKey` 与 `single_key` 并在任务书直接交付本轮快照路径。
 4. **独立审查与收件**：交给宿主隔离的独立审查执行体（**制作者 `creator` 与签收 `executor` 必须隔离**），直接写出唯一指派的报告文件并返回四字段短回执 JSON，主会话调用 `story-cli review --feature <FID> --receive --task <task> --completion <json> --receipt <json> --executor <独立执行者标识>` 收件：
-   - **能实看该版图面时**（直接查看当前 `AR/figures/<ID>.svg`，或经 `AR/story-src/figures/<ID>.render.json` 绑定同版 `svg_tree_sha256` 的渲染图）：填 `visual_verification: rendered_view` 与实际所看 `viewed_artifact:` 路径；同名但无同源证明的图片不得签作 `rendered_view`。
+   - **能实看该版图面时**（直接查看任务书交付的本轮冻结 SVG 快照，或同源绑定渲染 PNG 快照）：填 `visual_verification: rendered_view` 与实际所看的本轮快照 `viewed_artifact:` 路径；收件只按声明路径精确核对同版摘要，不做静默换路径，同名但无同源证明的图片不得签作 `rendered_view`。
    - **宿主无法看图时**（如 `read_image` 不支持 `.svg` 且无同源绑定渲染图）：对照 `.mmd` 与邻接正文完整核对 SVG 源码结构、分区排布及业务语义一致性，如实填 `visual_verification: source_only`、`viewed_artifact: none`，写明不可达原因与「视觉收益待证」，可凭此解锁登记并在支持实看的环境补证。
    - **收件失败**：不手改 `state.json` 或替写报告，修好调用后按同任务重收，或 `--new` 另派新轮。
 5. **切换与重登**：单图复核通过后即可执行 `story-cli publish --register --feature <FID>`（或本地切换 `story-cli view --mode svg --feature <FID>`）；若只改动 `AR/figures/<ID>.svg` 或其依赖而不改正文，仅重做该图单图审并重新 `publish --register`（保留上一版 `baselines/registered-.../` 底稿目录）。
