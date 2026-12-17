@@ -560,6 +560,29 @@ class SingleFigureReviewAndInvalidationParity(FigureViewCase):
         self.make_ready(fid1)
         self.assertTrue(self._check_review()["deliverable"])
 
+        # S03 §4: Story text changes while fid1.svg bytes stay unchanged -> view --status reports display_ready=True
+        # AND review state="stale" (NOT "ready"), matching review --check!
+        self.edit("超出日限额时拒绝支付。", "超出日限额时拒绝支付并给出明确超限说明。")
+        chk_after_edit = self._check_review()
+        self.assertFalse(chk_after_edit["deliverable"], chk_after_edit)
+        st_after_edit = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+        self.assertFalse(st_after_edit["complete"], st_after_edit)
+        self.assertEqual("blocked", st_after_edit["story_review_status"], st_after_edit)
+        f1_after_edit = next(it for it in st_after_edit["items"] if it["id"] == fid1)
+        self.assertTrue(f1_after_edit["display_ready"], f1_after_edit)
+        self.assertEqual("stale", f1_after_edit["state"], f1_after_edit)
+        # Even after Story v2 passes review, unchanged fid1.svg still needs single_key re-review for v2 textKey
+        self._pass_story_review("none")
+        st_after_v2_story = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+        f1_v2 = next(it for it in st_after_v2_story["items"] if it["id"] == fid1)
+        self.assertTrue(f1_v2["display_ready"], f1_v2)
+        self.assertEqual("stale", f1_v2["state"], f1_v2)
+        self.assertFalse(self._check_review()["deliverable"])
+        self.make_ready(fid1)
+        st_v2_ok = json.loads(self.build("view", "--mode", "status", "--json").stdout.strip().splitlines()[-1])
+        self.assertTrue(st_v2_ok["complete"], st_v2_ok)
+        self.assertTrue(st_v2_ok["review_eligible"], st_v2_ok)
+
         # Case B: Story nominates fid2 in enhance_figures while fid2.svg does NOT exist on disk -> blocks with missing AR/figures/<fid2>.svg
         self._pass_story_review(fid2)
         chk_miss = self._check_review()

@@ -1524,7 +1524,7 @@ function buildTaskCard(paths, s, bpCache = null) {
       [
         `按十章合同与读者问题直接在 ${paths.featureRel}/AR/story.md` + ' 写全正文并过 `check`；从读者要做的动作写起，沿正式图走查确认难追且重排有益时制作同 ID 增强 SVG，事实写反回 `AR/story.md` 改正式 Mermaid；任务返回后，先用本任务、原始终止回执和报告接收结论，再按报告决定改哪里。否决也交回。先保留并接收真实结论。只因阅读过程失效且没有实质否决时，说明依据并重做独读。有实质否决先按原件处理。完成独审与单图复核后 `publish --register`。',
       ],
-      '清楚简单的图直接保留 Mermaid，无需写豁免；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
+      '能追清的正式图直接保留 Mermaid；无独立读者时可用 `review --prepare --reader unavailable --reason ...` 披露首稿。',
       nextCmd);
   }
   if (s.stage === 'update') {

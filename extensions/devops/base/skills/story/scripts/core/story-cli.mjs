@@ -17,7 +17,7 @@ import {
   prepareMaterialGate, prepareQuestioning, receiveQuestioning,
 } from './gates.mjs';
 import {
-  checkStoryReview, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
+  checkStoryReview, inspectFigureViewEligibility, prepareStoryReview, receiveStoryReview, summarizeAuthoringInputs,
 } from './review.mjs';
 import {
   checkDeliverV1, derivePublishState, finalizeArchive, finalizeRestore, prepareArchive, prepareRestore, registerStory,
@@ -312,12 +312,57 @@ async function main() {
       if (mode === 'status') {
         const loaded = loadStateForFeature(paths);
         if (!loaded.ok) { emit(loaded, true); return 1; }
-        const work = readingWork(paths.featureRoot);
-        emit({ ok: true, feature: paths.feature, ...work, basis_digest: sha256Hex(canonicalJson({ feature: paths.feature, state: loaded.state ?? null })) }, jsonMode || flags.has('--status'),
-          `${JSON.stringify(work, null, 2)}\n`);
+        const elig = inspectFigureViewEligibility(projectRoot, feature);
+        const work = readingWork(paths.featureRoot, undefined, { extraFigureIds: new Set(elig.enhance_figures ?? []) });
+        const items = work.items.map((it) => {
+          if (!it.display_ready) return it;
+          if (!elig.available) {
+            return {
+              ...it,
+              state: 'review_unconfirmed',
+              reason: `本地 SVG 资产可显示，但当前正文或蓝图依据尚不可确认本稿审查资格（${elig.reason}）`,
+            };
+          }
+          const figSt = elig.figures[it.id] ?? {
+            state: 'no-request',
+            reason: `图 ${it.id} 已有增强 SVG，尚未派单独立复核：请执行 \`story-cli review --prepare --figure ${it.id} --creator <制作者或会话引用>\``,
+          };
+          return {
+            ...it,
+            state: figSt.state,
+            reason: figSt.reason,
+            ...(figSt.visual_verification ? { visual_verification: figSt.visual_verification } : {}),
+          };
+        });
+        const complete = !work.problems.length && items.every(i => i.state === 'ready');
+        const rows = [...work.problems, ...items.filter(i => i.state !== 'ready').map(i => `${i.id}：${i.reason}`)];
+        const merged = {
+          ...work,
+          items,
+          complete,
+          next: complete ? null : `做完已开始的同图增强：${rows.join('；')}——按 \`reference/svg.md\` 依同 ID 的 .mmd 补齐并经 \`story-cli review --prepare/--receive --figure <ID> --creator <制作者或会话引用>\` 通过后 \`view --mode svg\``,
+          story_review_status: elig.story_review_status,
+          review_eligible: Boolean(elig.available && elig.deliverable),
+          ...(elig.available ? {} : { review_unconfirmed_reason: elig.reason }),
+        };
+        emit({ ok: true, feature: paths.feature, ...merged, basis_digest: sha256Hex(canonicalJson({ feature: paths.feature, state: loaded.state ?? null })) }, jsonMode || flags.has('--status'),
+          `${JSON.stringify(merged, null, 2)}\n`);
         return 0;
       }
-      const r = switchView(paths.featureRoot, mode, { id });
+      const figureEligibility = (mode === 'svg' || mode === 'toggle')
+        ? (() => {
+          const elig = inspectFigureViewEligibility(projectRoot, feature);
+          return (fid) => {
+            if (!elig.available) {
+              return { state: 'review_unconfirmed', reason: `当前正文或蓝图依据尚不可确认本稿审查资格（${elig.reason}）` };
+            }
+            const figSt = elig.figures[fid];
+            if (!figSt) return { state: 'no-request', reason: `图 ${fid} 尚未派单独立复核：请执行 \`story-cli review --prepare --figure ${fid} --creator <制作者或会话引用>\`` };
+            return figSt.state === 'ready' ? null : figSt;
+          };
+        })()
+        : null;
+      const r = switchView(paths.featureRoot, mode, { id, figureEligibility });
       if (r.problems.length) throw new GateError(`view --mode ${mode} 没有写任何东西：\n  ${r.problems.join('\n  ')}`);
       const persistentWrites = mode === 'prepare'
         ? (r.writes ?? [])

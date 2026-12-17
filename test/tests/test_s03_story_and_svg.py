@@ -606,7 +606,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         for kept in (
             "`mode`: initial",
             "盲读优先",
-            "只凭现在这章，讲清谁原来遇到什么困难",
+            "只凭现在这章，说清谁原来遇到什么困难",
             "单日消费限额保护账户安全。",
             "第三步（首答与第 2–4 章冻结后再查）后续章节与中性依据定位",
             "第 2 章（L",
@@ -641,6 +641,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         _export_b01r2("r4-reader-task-initial.md", initial_sr_task_text)
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
+        self.assertNotIn("blocking_details", r, "S03 已退出 blocking_details 镜像")
         c_re, prep_re, raw_re = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
         self.assertEqual(0, c_re, raw_re)
         self.assertTrue(prep_re.get("reused"), prep_re)
@@ -653,6 +654,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         story_review("s03-story-2", force_new=True)
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
+        self.assertNotIn("blocking_details", r, "S03 已退出 blocking_details 镜像")
         # 坏件：实际设计原件经真实修订准入后变了，§10 机器区还是旧投影 → 旧稿不能继续冒当前投影
         bp_now = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
         detail = next(d for d in bp_now["story_details"] if d["id"] == "cfg-1")
@@ -714,6 +716,7 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         story_review("s03-story-3", force_new=True)
         c, r, raw = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, True), (c, r.get("deliverable")), raw)
+        self.assertNotIn("blocking_details", r, "S03 已退出 blocking_details 镜像")
 
         # S03 / R8: full Ch1 verbatim (>12KB, one-step vs accept-then-complete), missing 01-background rejected, Ch5+ figure & enabled knowledge excluded
         task_mod_uri = (DEV_EXT / "base" / "hooks" / "shared" / "reader-review-task.mjs").resolve().as_uri()
@@ -1300,10 +1303,12 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         self.assertIn(ai1["author_guidance"]["ch1_first_feedback"], raw_nt)
         self.assertIn("WalletRecoveryV1", raw_nt)
         ch7_1 = next(ch for ch in ai1["chapterGuidance"] if ch["id"] == "07-exceptions")
-        op_line_1 = next(ln for ln in ch7_1["leads"] if "opAutoTopup" in ln)
-        self.assertLess(op_line_1.index("success("), op_line_1.index("unknown_timeout("))
+        self.assertNotIn("leads", ch7_1, "S03 已退出 ch7 leads 摘录链")
+        op_mount_1 = next(m for m in ch7_1["operation_mounts"] if m["operation_id"] == "opAutoTopup")
+        self.assertIn("outcomes", op_mount_1)
+        self.assertTrue(any(o.get("recovery_owner") == "WalletRecoveryV1" for o in op_mount_1["outcomes"]), op_mount_1)
 
-        # Mutate recovery owner in v2 candidate -> re-admit -> verify Ch7 lead updates across JSON, project text, and next card
+        # Mutate recovery owner in v2 candidate -> re-admit -> verify Ch7 mount updates across JSON, project text, and next card
         bp_cli2 = yaml.safe_load(bp_file.read_text(encoding="utf-8"))
         bp_cli2["revision"] = int(bp_cli2.get("revision", 1)) + 1
         for o in bp_cli2["decisions_and_gaps"]["decisions"][-1]["operation_outcomes"][0]["outcomes"]:
@@ -1330,17 +1335,20 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c_nt2, _, raw_nt2 = _run_cli(self.root, "next", "--feature", fid, json_flag=False)
         self.assertEqual(0, c_nt2, raw_nt2)
         ch7_2 = next(ch for ch in pj2_json["authoring_inputs"]["chapterGuidance"] if ch["id"] == "07-exceptions")
-        self.assertIn("WalletRecoveryV2-Escalated", "\n".join(ch7_2["leads"]))
+        self.assertIn("WalletRecoveryV2-Escalated", "\n".join(ch7_2["canonical_locators"]))
         self.assertIn("WalletRecoveryV2-Escalated", raw_pt2)
         self.assertIn("WalletRecoveryV2-Escalated", raw_nt2)
 
-        # 2) Four canonical operation-outcome contrasts + missing-projection fallback (never fabricating anchors or inferring sequence from `success`)
+        # 2) Four canonical operation-outcome contrasts + object-valued authority/recovery/forbidden preservation + missing-projection fallback
         def _op(op_id: str, owner: str, succ: str | None, unk: str) -> dict:
             return {
                 "operation_id": op_id,
                 "authority_ref": owner,
                 "outcomes": [
-                    {"kind": "unknown_timeout", "applicability": "applies", "visible_result": unk, "recovery_owner": "云侧对账"},
+                    {"kind": "unknown_timeout", "applicability": "applies", "visible_result": unk,
+                     "recovery_owner": {"team": "cloud-recon", "action": "poll_ledger"},
+                     "authority_source": {"system": "ledger", "field": "tx_status"},
+                     "forbidden_actions": [{"action": "resubmit_new_order", "why": "prevent double charge"}]},
                     {"kind": "partial_side_effect", "applicability": "not_applicable", "inapplicable_reason": "单步写入"},
                     {"kind": "rejected", "applicability": "applies", "visible_result": f"{op_id}被拒绝", "recovery_owner": "端侧"},
                     ({"kind": "success", "applicability": "applies", "visible_result": succ, "recovery_owner": "页面"}
@@ -1392,22 +1400,26 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
             self.assertIn("component-blueprint.yaml", res["projection_navigation"]["blueprint_path"])
             ch1 = next(c for c in res["chapterGuidance"] if c["id"] == "01-background")
             ch7 = next(c for c in res["chapterGuidance"] if c["id"] == "07-exceptions")
-            ch1_txt = "\n".join(ch1["leads"])
-            ch7_txt = "\n".join(ch7["leads"])
+            ch1_txt = "\n".join(ch1["canonical_locators"])
+            ch7_txt = "\n".join(ch7["canonical_locators"])
             self.assertNotIn("unknown_timeout", ch1_txt, k)
             self.assertNotIn("最早可见反馈：", ch1_txt, "Ch1 不得把所有 success 推定为最早可见反馈")
-            self.assertIn("success(", ch7_txt, k)
-            self.assertIn("unknown_timeout(", ch7_txt, k)
+            self.assertTrue(ch7["operation_mounts"], k)
+            # Object-shaped recovery_owner / authority_source / forbidden_actions must be preserved verbatim (not dropped by strVal)
+            unk = next(o for o in ch7["operation_mounts"][0]["outcomes"] if o["kind"] == "unknown_timeout")
+            self.assertEqual({"team": "cloud-recon", "action": "poll_ledger"}, unk["recovery_owner"], unk)
+            self.assertEqual({"system": "ledger", "field": "tx_status"}, unk["authority_source"], unk)
+            self.assertEqual([{"action": "resubmit_new_order", "why": "prevent double charge"}], unk["forbidden_actions"], unk)
+            self.assertIn("poll_ledger", ch7_txt, k)
+            self.assertNotIn("[object Object]", ch7_txt, k)
         # Exception-only never leaks unknown_timeout text into Ch1 and still provides grouped view/flow locators
-        exc_ch1 = "\n".join(next(c for c in probe["exception_only"]["chapterGuidance"] if c["id"] == "01-background")["leads"])
+        exc_ch1 = "\n".join(next(c for c in probe["exception_only"]["chapterGuidance"] if c["id"] == "01-background")["canonical_locators"])
         self.assertIn("view:scenarios/node:sc-sign", exc_ch1)
         self.assertIn("view:runtime/flow:flow-sign", exc_ch1)
         self.assertNotIn("签约结果待确认", exc_ch1)
         # Two independent success ops keep both ops verbatim without inventing priority between them
-        two_ch7 = "\n".join(next(c for c in probe["two_independent_success"]["chapterGuidance"] if c["id"] == "07-exceptions")["leads"])
-        self.assertIn("toggleAlert", two_ch7)
-        self.assertIn("updateCap", two_ch7)
-        self.assertLess(two_ch7.index("success("), two_ch7.index("unknown_timeout("))
+        two_mounts = next(c for c in probe["two_independent_success"]["chapterGuidance"] if c["id"] == "07-exceptions")["operation_mounts"]
+        self.assertEqual(["toggleAlert", "updateCap"], [m["operation_id"] for m in two_mounts])
 
 
 if __name__ == "__main__":

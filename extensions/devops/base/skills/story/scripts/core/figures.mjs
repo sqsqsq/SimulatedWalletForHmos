@@ -11,8 +11,6 @@ import {
 } from './story-doc.mjs';
 import { imageLinks, markdownLinks } from './story-check.mjs';
 import { joinPosix, readManifest, registeredPaths, relFromFeature } from './materials.mjs';
-import { shellArg } from './next-driver.mjs';
-import { baseRoot, readJsonOrNull } from '../../../../hooks/shared/paths.mjs';
 
 function runPython(script, args = []) {
   for (const py of (process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'])) {
@@ -31,15 +29,8 @@ const srcPath = (featureRoot, id) => path.join(featureRoot, 'AR', 'story-src', '
 const assetEntry = (featureRoot, rel) => {
   try { return { path: rel, sha256: shaHex(fs.readFileSync(path.join(featureRoot, ...rel.split('/')))) }; } catch { return null; }
 };
-const hasActiveFigureReview = (featureRoot, id) => {
-  const st = readJsonOrNull(path.join(featureRoot, 'AR', 'story-src', 'state.json'));
-  return Boolean(Array.isArray(st?.reviews) && st.reviews.some(
-    r => (r?.kind === 'figure_review' || r?.kind === 'figure') && r.figure_id === id
-      && r.disposition !== 'withdrawn' && !r.received && !r.superseded && !r.invalidated,
-  ));
-};
-const enhanced = (featureRoot, id) => fs.existsSync(path.join(featureRoot, 'AR', 'figures', `${id}.svg`))
-  || hasActiveFigureReview(featureRoot, id);
+const enhanced = (featureRoot, id, extraIds = null) => fs.existsSync(path.join(featureRoot, 'AR', 'figures', `${id}.svg`))
+  || Boolean(extraIds?.has?.(id));
 const mermaidBody = src => ['```mermaid', ...src.replace(/\r?\n$/, '').split(/\r?\n/), '```'];
 const checkedSvg = new Map();
 
@@ -88,101 +79,6 @@ export function figureAssetInfo(featureRoot, id) {
     svg_sha256: svg?.sha256 ?? null,
     deps: sortedDeps,
     tree_sha256: treeSha,
-  };
-}
-
-function projectRootOf(featureRoot) {
-  let d = path.resolve(featureRoot);
-  while (!fs.existsSync(path.join(d, 'framework.config.json'))) {
-    const u = path.dirname(d);
-    if (u === d) return path.resolve(featureRoot, '..', '..', '..');
-    d = u;
-  }
-  return d;
-}
-
-export function evaluateFigureReviewRound(
-  projectRoot,
-  reviews,
-  { figureId, assetTreeSha = null, sourceSha = null, effectiveTextKey = null, singleKey = null } = {},
-) {
-  const list = Array.isArray(reviews) ? reviews : [];
-  const group = list.filter(
-    r => (r?.kind === 'figure_review' || r?.kind === 'figure') && r.figure_id === figureId && r.disposition !== 'withdrawn',
-  );
-  const matchesKey = (r) => Boolean(
-    assetTreeSha
-    && (r.asset_sha256 ?? r.figure_sha256) === assetTreeSha
-    && (!r.source_sha256 || !sourceSha || r.source_sha256 === sourceSha)
-    && (!singleKey || r.contentKey === singleKey)
-    && (!effectiveTextKey || r.textKey === effectiveTextKey),
-  );
-  const activePending = [...group].reverse().find(r => !r.received && !r.superseded && !r.invalidated) ?? null;
-  if (activePending) {
-    const sameAsset = matchesKey(activePending);
-    return { state: sameAsset ? 'pending' : 'stale-pending', round: activePending, sameAsset };
-  }
-  const matched = [...group].reverse().find(r => r.received && !r.invalidated && !r.superseded && matchesKey(r)) ?? null;
-  if (matched) {
-    const taskPath = matched.task ? path.join(projectRoot, ...String(matched.task).split('/')) : null;
-    if (matched.task_sha256 && (!taskPath || !fs.existsSync(taskPath) || shaHex(fs.readFileSync(taskPath)) !== matched.task_sha256)) {
-      return { state: 'task-tampered', round: matched };
-    }
-    const repPath = matched.report ? path.join(projectRoot, ...String(matched.report).split('/')) : null;
-    if (!repPath || !fs.existsSync(repPath) || shaHex(fs.readFileSync(repPath)) !== matched.received.report_sha256) {
-      return { state: 'report-tampered', round: matched };
-    }
-    if (matched.received.conclusion !== 'pass' || (matched.received.blocker_count ?? 0) > 0) {
-      return { state: 'failed', round: matched };
-    }
-    if (!['rendered_view', 'source_only'].includes(matched.received.visual_verification)) {
-      return { state: 'incomplete', round: matched };
-    }
-    return { state: 'ready', round: matched, visual_verification: matched.received.visual_verification };
-  }
-  if (group.length > 0) return { state: 'stale', round: group.at(-1) };
-  return { state: 'no-request', round: null };
-}
-
-function stateFigureReviewState(featureRoot, id, info) {
-  const st = readJsonOrNull(path.join(featureRoot, 'AR', 'story-src', 'state.json'));
-  if (!st || !Array.isArray(st.reviews)) return null;
-  const ev = evaluateFigureReviewRound(projectRootOf(featureRoot), st.reviews, {
-    figureId: id,
-    assetTreeSha: info.ok ? info.tree_sha256 : null,
-    sourceSha: info.inputs?.source?.sha256 ?? null,
-  });
-  const r = ev.round;
-  if (ev.state === 'no-request') return null;
-  if (ev.state === 'pending') {
-    return { state: 'no-report', reason: `图 ${id} 已派单 ${r.task}，待独立读者完成后 \`story-cli review --receive\`` };
-  }
-  if (ev.state === 'stale-pending') {
-    return { state: 'stale', reason: `图 ${id} 存在未收旧复核任务 ${r.task}，须先核实原调用并处置（收件或 \`--new\` 有据替代）后再核当前资产` };
-  }
-  if (ev.state === 'task-tampered') {
-    return { state: 'invalid', reason: `图 ${id} 的独立复核任务原件 ${r.task} 缺失或被修改（恢复原件或重跑 \`story-cli review --prepare --figure ${id} --creator <制作者>\`）` };
-  }
-  if (ev.state === 'report-tampered') {
-    return { state: 'invalid', reason: `图 ${id} 的独立报告 ${r.report} 缺失或被修改` };
-  }
-  if (ev.state === 'failed') {
-    return { state: 'failed', reason: `图 ${id} 独立审查判 ${r.received.conclusion}（见 ${r.report}；改视觉回 SVG，改图义回 .mmd）` };
-  }
-  if (ev.state === 'incomplete') {
-    return { state: 'incomplete', reason: `图 ${id} 报告缺少 visual_verification（rendered_view|source_only）` };
-  }
-  if (ev.state === 'stale') {
-    return { state: 'stale', reason: `图 ${id} 的图源 .mmd、SVG 或本地引用已变化：重跑 \`story-cli review --prepare --figure ${id} --creator <制作者或会话引用>\`` };
-  }
-  return { state: 'ready', reason: '', visual_verification: ev.visual_verification };
-}
-
-function readingState(featureRoot, id) {
-  const info = figureAssetInfo(featureRoot, id);
-  return stateFigureReviewState(featureRoot, id, info) ?? {
-    state: 'no-request',
-    reason: `图 ${id} 已有增强 SVG，尚未派单独立复核：请执行 \`story-cli review --prepare --figure ${id} --creator <制作者或会话引用>\``,
   };
 }
 
@@ -262,12 +158,7 @@ function svgGap(featureRoot, id) {
   } : null;
 }
 
-function evidenceGap(featureRoot, id) {
-  const r = svgGap(featureRoot, id) ?? readingState(featureRoot, id);
-  return r.state === 'ready' ? null : r;
-}
-
-export function switchView(featureRoot, mode, { id = '' } = {}) {
+export function switchView(featureRoot, mode, { id = '', figureEligibility = null } = {}) {
   const storyPath = path.join(featureRoot, 'AR', 'story.md');
   const out = { changed: false, problems: [], notes: [], kept: [], counts: { mermaid: 0, svg: 0 }, writes: [] };
   const writeTracked = (absFile, text) => {
@@ -296,7 +187,7 @@ export function switchView(featureRoot, mode, { id = '' } = {}) {
   if (out.problems.length) return out;
   if (mode === 'toggle') {
     if (!v.blocks.length) return { ...out, notes: ['story 里没有正式图：不需要 SVG'] };
-    return switchView(featureRoot, v.blocks.some(b => b.form === 'svg' && (!id || b.id === id)) ? 'mermaid' : 'svg', { id });
+    return switchView(featureRoot, v.blocks.some(b => b.form === 'svg' && (!id || b.id === id)) ? 'mermaid' : 'svg', { id, figureEligibility });
   }
 
   let next = [...v.lines];
@@ -356,7 +247,7 @@ export function switchView(featureRoot, mode, { id = '' } = {}) {
     }
     for (const b of mine) {
       if (b.form !== 'svg' && !enhanced(featureRoot, b.id)) continue;
-      const gap = evidenceGap(featureRoot, b.id);
+      const gap = svgGap(featureRoot, b.id) ?? (typeof figureEligibility === 'function' ? figureEligibility(b.id) : null);
       if (!gap) { if (b.form !== 'svg') body(b, [refLine(b.id)]); continue; }
       out.kept.push({ id: b.id, reason: gap.reason });
       out.notes.push(`${b.id}：${gap.reason}${b.form === 'svg' ? '，已收回 Mermaid' : '，保持 Mermaid'}`);
@@ -380,22 +271,30 @@ export function switchView(featureRoot, mode, { id = '' } = {}) {
   return out;
 }
 
-export function readingWork(featureRoot, rawOverride = undefined) {
+export function readingWork(featureRoot, rawOverride = undefined, { extraFigureIds = null } = {}) {
   const v = inspect(featureRoot, rawOverride);
   if (v.raw === null) return { applicable: false, complete: true, items: [], figures: [], active_svg_ids: [], problems: [], next: null };
   const problems = [...v.problems, ...v.blocks.filter(b => b.problem).map(b => b.problem)];
   const figures = v.blocks.map(b => ({ id: b.id, form: b.form, line: b.from + 1 }));
   const activeSvgIds = figures.filter(f => f.form === 'svg').map(f => f.id);
   if (!v.blocks.length && !problems.length) return { applicable: false, complete: true, items: [], figures: [], active_svg_ids: [], problems: [], next: null };
-  const items = v.blocks.filter(b => enhanced(featureRoot, b.id)).map((b) => {
-    const gap = b.problem ? { state: 'blocked', reason: '图块结构或源有问题，先修（见 problems）' } : evidenceGap(featureRoot, b.id);
-    return { id: b.id, line: b.from + 1, form: b.form, state: gap?.state ?? 'ready', reason: gap?.reason ?? '' };
+  const items = v.blocks.filter(b => enhanced(featureRoot, b.id, extraFigureIds)).map((b) => {
+    const gap = b.problem ? { state: 'blocked', reason: '图块结构或源有问题，先修（见 problems）' } : svgGap(featureRoot, b.id);
+    return {
+      id: b.id,
+      line: b.from + 1,
+      form: b.form,
+      display_ready: !gap,
+      display_state: gap?.state ?? 'ready',
+      state: gap?.state ?? 'ready',
+      reason: gap?.reason ?? '',
+    };
   });
   const complete = !problems.length && items.every(i => i.state === 'ready');
   const rows = [...problems, ...items.filter(i => i.state !== 'ready').map(i => `${i.id}：${i.reason}`)];
   return {
     applicable: true, complete, items, figures, active_svg_ids: activeSvgIds, problems,
-    next: complete ? null : `做完已开始的同图增强：${rows.join('；')}——按 \`reference/svg.md\` 依同 ID 的 .mmd 补齐并经 \`story-cli review --prepare/--receive --figure <ID> --creator <制作者或会话引用>\` 通过后 \`view --mode svg\``,
+    next: complete ? null : `先修齐正式图源与 SVG 资产：${rows.join('；')}`,
   };
 }
 

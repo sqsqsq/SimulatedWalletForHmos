@@ -844,8 +844,8 @@ class S04ReviewAndPublishTests(unittest.TestCase):
              str(self.root), cu_fid, fid, kt_uri],
             cwd=str(self.root), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
         )
-        self.assertEqual(("S3", "review --receive"), (st_pend_bp.get("stage"), st_pend_bp.get("next")), st_pend_bp)
-        self.assertEqual(("S3", "review --receive"), (nxt_pend_bp.get("stage"), nxt_pend_bp.get("next")), nxt_pend_bp)
+        self.assertEqual(("S3", "review --prepare", "wait_or_dispatch"), (st_pend_bp.get("stage"), st_pend_bp.get("next"), st_pend_bp.get("q_action")), st_pend_bp)
+        self.assertEqual(("S3", "review --prepare", "wait_or_dispatch"), (nxt_pend_bp.get("stage"), nxt_pend_bp.get("next"), nxt_pend_bp.get("q_action")), nxt_pend_bp)
         self.assertEqual((1, 1, False), (c_rchk_bp, c_pub_bp, del_pend_bp.get("deliverable")), del_pend_bp)
         self.assertNotEqual(0, p_kt_pend.returncode, p_kt_pend.stdout + p_kt_pend.stderr)
 
@@ -853,6 +853,8 @@ class S04ReviewAndPublishTests(unittest.TestCase):
         bp_indep_rep.parent.mkdir(parents=True, exist_ok=True)
         bp_indep_items = [{**it, "disposition": "answered_with_evidence"} for it in bp_indep.get("review_summary", {}).get("questioning", {}).get("items", [])]
         bp_indep_rep.write_text(json.dumps({"items": bp_indep_items}, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        st_pend_ready = _run_cli(self.root, "status", "--feature", fid, env=self.env)[1]
+        self.assertEqual(("S3", "review --receive"), (st_pend_ready.get("stage"), st_pend_ready.get("next")), st_pend_ready)
         self.assertEqual(0, _run_cli(
             self.root, "review", "--feature", fid, "--receive", "--task", bp_p["task"],
             "--completion", json.dumps({"invocation": "inv-r5-bp", "state": "completed"}),

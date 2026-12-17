@@ -24,8 +24,6 @@ function readerChecks() {
 export function storyReviewTaskV1({
   projectRoot, feature, featRel, textKey, contentKey, reportRel,
   mode = 'initial', previousReportRel = null, storyBytes, blueprintRev, blueprintSha,
-  materials = [], inventoryMaterials = [], adoptedPrototypes = [], availablePrototypes = [],
-  answers = [], openDecisions = [], meetings = [],
 }) {
   const checks = readerChecks(), contract = contractOf();
   const ch1Contract = (contract?.chapters ?? []).find(c => c.id === '01-background') ?? null;
@@ -57,7 +55,23 @@ export function storyReviewTaskV1({
   const modeNote = mode === 'initial'
     ? `3. **第三步（通读第 5–10 章并冻结首答后核源与完整判据）**：先按下方真实路径完整读取 \`${rulesRel}\`（全部 ${checks.length} 条语义判据真源）与 \`${chaptersRel}\`（十章合同与章级维度），按第 5–10 章行界通读后文与附录、从正文动作反查精确契约，再按中性依据定位回查采用材料、有效人答、会议记录与蓝图核对；核源不得丢项，也不得修改已冻结的首答与第 2–4 章判断。`
     : `3. **第三步（通读第 5–10 章并冻结首答后核对变更、完整判据与前报 \`${mode}\`）**：按下方真实路径完整读取 \`${rulesRel}\`（全部 ${checks.length} 条语义判据真源）与 \`${chaptersRel}\`，通读第 5–10 章与附录全文重核十章，再按中性依据定位核对依据，并对照 \`previous_report\`（\`${previousReportRel || '无'}\`）逐条核实阻断与开放发现（禁止只核对前报不复核全文）。`;
-  void materials; void inventoryMaterials; void adoptedPrototypes; void availablePrototypes; void answers; void openDecisions; void meetings;
+  const ch1Refs = [];
+  for (const line of ch1Slice) {
+    const figM = /^<!--\s*story-figure:([A-Za-z0-9][\w-]*):begin\s*-->$/.exec(line.trim());
+    if (figM) {
+      const svgRel = `${featRel}/AR/figures/${figM[1]}.svg`;
+      if (fs.existsSync(path.join(projectRoot, ...svgRel.split('/')))) ch1Refs.push(`- 首章正式图同源增强件：\`${svgRel}\``);
+    }
+    for (const imgM of line.matchAll(/!\[[^\]]*\]\((?:<([^>]+)>|([^)\s]+))\)/g)) {
+      const target = String(imgM[1] || imgM[2] || '').trim();
+      if (!target || /^https?:\/\//i.test(target)) continue;
+      const resolved = path.posix.normalize(path.posix.join(`${featRel}/AR`, target));
+      if (!resolved.startsWith('..') && fs.existsSync(path.join(projectRoot, ...resolved.split('/')))) {
+        ch1Refs.push(`- 首章附图原件：\`${resolved}\``);
+      }
+    }
+  }
+  const ch1UniqueRefs = [...new Set(ch1Refs)];
   const bodyLines = [
     `# Story 独立人读审查任务（${feature} · 范围以本文件为准，直接写唯一报告文件，禁止把正文贴入聊天）`,
     '',
@@ -68,12 +82,13 @@ export function storyReviewTaskV1({
     `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
     '',
     '## 首读与核查顺序（盲读优先：先限读并写定首答，再按章节顺序核，最后回查依据与完整规则）',
-    `1. **第一步（限读下方附上的第 1 章完整原文并冻结首答，暂不开第 2–10 章、规则细则、人答、会议、材料、前报或蓝图）**：只凭现在这章，讲清谁原来遇到什么困难，软件在哪一步增加或改变什么能力，最早看见什么，凭什么知道目标已经达到。把确实还不知道的地方也原样留下。先在本报告 \`${reportRel}\` 写下 \`content_key: ${contentKey}\`（暂不预写 \`conclusion\`）与 \`## 第一章首答\` 并确认写盘成功，再继续取第 2 章（禁止回填或删改首答；若实际提前读到后文或依据使首读失效，须在原报告如实交回失败与影响）：`,
+    `1. **第一步（限读下方附上的第 1 章完整原文并冻结首答，暂不开第 2–10 章、规则细则、人答、会议、材料、前报或蓝图）**：只凭现在这章，说清谁原来遇到什么困难，软件在哪一步带来什么能力或改变，最早看见什么，凭什么知道目标已经达到。把当前还不知道的地方原样留下。先在本报告 \`${reportRel}\` 写下 \`content_key: ${contentKey}\`（暂不预写 \`conclusion\`）与 \`## 第一章首答\` 并确认写盘成功，再继续取第 2 章（禁止回填或删改首答；若实际提前读到后文或依据使首读失效，须在原报告如实交回失败与影响）：`,
     ...ch1Questions,
     `2. **第二步（冻结首答后，按第 2–4 章行界依次逐章读取并写当章判断）**：${chRange(1)} → ${chRange(2)} → ${chRange(3)}。每读完一章只记录当章理解（当章明文、合理推断与当章尚不明白之处），禁止先看第 5–10 章或用后文替第 2–4 章补答；后文造成的理解变化留到第三步通读后的对照处另行记录。`,
     modeNote,
     '',
     `## 本轮唯一首读原文（第 1 章完整内容 · \`${featRel}/AR/story.md\` L${ch1.at + 1}–L${ch1End}）`,
+    ...(ch1UniqueRefs.length ? ['', '首章实际引用的可读图表原件（仅限本章，禁止预读后章或全图清单）：', ...ch1UniqueRefs, ''] : []),
     '---',
     ch1Text,
     '---',
@@ -87,9 +102,9 @@ export function storyReviewTaskV1({
     ...(previousReportRel ? [`- **上一有效报告定位**：\`${previousReportRel}\``] : []),
     `- **已启用知识清单定位（第三步按需核对）**：\`${knowledgeManifestRel}\`（按 \`entries\` 中 \`status: enabled\` 条目核对；首答与第 2–4 章冻结前禁止翻看）`,
     '',
-    '## 正文正式图与同图增强裁决（第三步通读时核对；四类复杂关系仅用于发现候选）',
+    '## 正文正式图与同图增强裁决（第三步通读时核对）',
     `- 按本篇读取顺序（第 1 章只看上方原文；第 2–4 章与第 5–10 章逐段读 \`${featRel}/AR/story.md\` 内的 \`<!-- story-figure:<ID>:begin -->\` 正式图与邻文，不预列全篇图清单以免泄漏后文）走查主路径与回路。`,
-    `- 若存在 \`${featRel}/AR/figures/<ID>.svg\` 同源可读画面一并核对；仅看 Mermaid 源码时须推演多方回边与交叉误读风险（不得只凭源码断定普通渲染清楚）。事实写反退原作者修 Mermaid；确实难追且重排成同 ID SVG 有明显收益时在报告第 3 行 \`enhance_figures:\` 点名对应图 ID，简单图或全文无正式图时固定写 \`enhance_figures: none\`。`,
+    `- 结合每张正式图与邻文分辨三类情形：① 漏关系或图义写反，退原作者先修正文正式 Mermaid；② 图义完整且能追清的正式图直接保留 Mermaid（不以图型、节点数或“可能拥挤”触发转换）；③ 业务义项齐全而走错边、看漏回流或混淆权限导致排布难追时（若有 \`${featRel}/AR/figures/<ID>.svg\` 同源可读画面一并核对；仅看 Mermaid 源码时须推演多方回边与交叉误读风险，不得只凭源码断定普通渲染清楚），在报告第 3 行 \`enhance_figures:\` 点名对应正式图 ID 并附位置与误读风险；无需增强或全文无正式图时固定写 \`enhance_figures: none\`。`,
   ];
   const footerLines = [
     '## 报告头与完成回件（只直写 `report_path`，须附实质审读正文）',

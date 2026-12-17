@@ -17,7 +17,7 @@
       ],
       "starter": {
         "projection_sections": ["背景、目标与边界", "用户旅程与界面"],
-        "relation": "核 canonical review_summary（problem/goals/in_scope）、采用原话、主操作视图/流程与验收，沿同一路径对照旧做法、新改动、最早可见反馈与最终完成",
+        "relation": "核 canonical review_summary（problem/goals/in_scope）、采用原话、主路径视图/运行流与验收，沿同一路径对照旧做法、新改动、最早可见反馈与最终完成",
         "sections": [
           {"title": "背景与改动", "hint": "先写同一使用者的旧做法与新操作对照，并贴旧/新对比或目标图"},
           {"title": "目标与达标判据", "hint": "仅存在有据量化目标时填表；无数字目标时删表写可观察改善", "table": "对象|衡量方式|目标值|时间窗|观察条件"}
@@ -35,7 +35,7 @@
       ],
       "starter": {
         "projection_sections": ["术语", "数据与存储"],
-        "relation": "核 canonical data_domains、contracts、discovery.facts 与 decisions 中的实际对象、状态、时点与计数口径",
+        "relation": "核 canonical discovery.facts（term:*）、data_domains、contracts 与 decisions 中的业务对象、主体、状态、时点与计数口径",
         "sections": [
           {"title": "业务术语与辨析", "hint": "按需列状态图与辨析表，无易混概念或单条术语时可改列表", "table": "术语|在本需求的含义|易混区别|对动作的影响"}
         ]
@@ -53,7 +53,7 @@
       ],
       "starter": {
         "projection_sections": ["背景、目标与边界", "施工与上线", "待补问题"],
-        "relation": "核 canonical review_summary（in_scope/non_goals）、当前范围、协作方、gaps 与解锁条件",
+        "relation": "核 canonical review_summary（in_scope/non_goals）、deployment.coordination、协作方交出物、明确排除与 decisions_and_gaps.gaps 解锁条件",
         "sections": [
           {"title": "边界与责任交接", "hint": "贴整体与本期边界图，并按实际参与方填写交接表", "table": "结果|本端|协作方|何时接手|未具备时"},
           {"title": "明确排除与待决边界", "hint": "写明排除项、外部约束与阻塞待决"}
@@ -72,7 +72,7 @@
       ],
       "starter": {
         "projection_sections": ["整体方案", "关键取舍"],
-        "relation": "从整体方案进入运行流与状态明细，沿同一动作核结果权威和负责方，同步核 canonical relations、runtime_data_flows、decisions",
+        "relation": "沿跨方时序核裁决、执行、回执与补偿权威，并核 canonical relations、runtime_data_flows 与 decisions_and_gaps.decisions 选型依据及风险控制",
         "sections": [
           {"title": "协作与结果权威", "hint": "画跨方交互时序，写清裁决/执行/回执与补偿权威"},
           {"title": "关键决定与风险控制", "hint": "列关键决定、依据/取舍与补偿方", "table": "决定|依据与取舍|风险控制|补偿方"}
@@ -129,7 +129,7 @@
       ],
       "starter": {
         "projection_sections": ["失败与恢复"],
-        "relation": "从失败与恢复回到同一操作的四态定义，核部分生效和结果未知的不同选择；按三种合法挂载（contracts、runtime_data_flows.mutations、decisions）核全组 outcomes 与恢复权威",
+        "relation": "核三类合法挂载（contracts[].operation_outcomes、runtime_data_flows[].mutations[].operation_outcomes、decisions_and_gaps.decisions[].operation_outcomes）的 owner、operation_id 与全分支原结构及 failure_recovery，区分拒绝、部分生效、未知、未就绪、中断与续办",
         "sections": [
           {"title": "异常与恢复矩阵", "hint": "贴恢复状态/时序图，并按适用分支填表", "table": "已生效部分|显示|可做与禁做|请求身份|恢复方与终止凭据"}
         ]
