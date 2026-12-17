@@ -335,6 +335,10 @@ async function main() {
             state: figSt.state,
             reason: figSt.reason,
             ...(figSt.visual_verification ? { visual_verification: figSt.visual_verification } : {}),
+            ...(figSt.report_present !== undefined ? { report_present: figSt.report_present } : {}),
+            ...(figSt.report_receivable !== undefined ? { report_receivable: figSt.report_receivable } : {}),
+            ...(figSt.report_status ? { report_status: figSt.report_status } : {}),
+            ...(figSt.receive_command ? { receive_command: figSt.receive_command } : {}),
           };
         });
         const complete = !work.problems.length && items.every(i => i.state === 'ready');
@@ -426,11 +430,21 @@ async function main() {
         const completionObj = readJsonArg(values.get('--completion'), projectRoot);
         const receiptRaw = values.get('--receipt');
         if (!String(receiptRaw ?? '').trim()) throw new GateError('review --receive 必须传入 --receipt <短回执JSON或文件>');
-        const taskNorm = String(taskPath).replace(/\\/g, '/');
-        const matchedStory = targetArg === 'story' || (targetArg !== 'blueprint' && !forceBlueprint && (
-          forceStory || taskNorm.includes('AR/story-src/reviews/')
-          || (stNow?.reviews ?? []).some(r => (r.kind === 'story_review' || r.kind === 'figure_review') && taskNorm.endsWith(r.task))
-        ));
+        const taskRelNorm = (path.isAbsolute(taskPath) ? path.relative(projectRoot, taskPath) : String(taskPath)).replace(/\\/g, '/').replace(/^\.\//, '');
+        const registeredRound = [...(stNow?.reviews ?? [])].reverse().find(r => r?.task === taskRelNorm) ?? null;
+        if (registeredRound) {
+          const isRegisteredBp = registeredRound.kind === 'blueprint_questioning';
+          const isRegisteredStory = registeredRound.kind === 'story_review' || registeredRound.kind === 'figure_review';
+          if (targetArg === 'story' && isRegisteredBp) {
+            throw new GateError(`--target story 与已登记任务 ${taskRelNorm} 的类型（blueprint_questioning）冲突`);
+          }
+          if (targetArg === 'blueprint' && isRegisteredStory) {
+            throw new GateError(`--target blueprint 与已登记任务 ${taskRelNorm} 的类型（${registeredRound.kind}）冲突`);
+          }
+        }
+        const matchedStory = registeredRound
+          ? (registeredRound.kind === 'story_review' || registeredRound.kind === 'figure_review')
+          : (targetArg === 'story' || (targetArg !== 'blueprint' && !forceBlueprint && forceStory));
         if (matchedStory) {
           const receiptStr = JSON.stringify(readJsonArg(receiptRaw, projectRoot));
           emit(receiveStoryReview(projectRoot, feature, {

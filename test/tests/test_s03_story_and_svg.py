@@ -1035,12 +1035,84 @@ class S03DirectStoryAndSvgTests(unittest.TestCase):
         c_chk_proc, chk_proc, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
         self.assertEqual((0, False), (c_chk_proc, chk_proc.get("deliverable")), chk_proc)
 
+        # F组：原轮已有完整否决/通过且终止凭据齐全、随后改稿或原稿损坏 -> --new 不可跳过收件，原轮可收，旧 pass 不得授当前通过
+        c_hf, r_hf, raw_hf = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual(0, c_hf, raw_hf)
+        rep_hf = self.root / r_hf["report"]
+        rep_hf.parent.mkdir(parents=True, exist_ok=True)
+        rep_hf.write_text(
+            f"content_key: {r_hf['contentKey']}\nconclusion: fail\nenhance_figures: none\n\n## 第一章首答\n\n历史完整否决。\n",
+            encoding="utf-8",
+        )
+        orig_story_before_f = story_file.read_text(encoding="utf-8")
+        story_file.write_text(orig_story_before_f + "\n<!-- f-hist-edit-1 -->\n", encoding="utf-8")
+        c_hf_skip, _, raw_hf_skip = _run_cli(
+            self.root, "review", "--feature", fid, "--prepare", "--new",
+            "--task", r_hf["task"], "--completion", json.dumps({"invocation": "wd-hf-skip", "state": "completed"}),
+            "--reason", "企图跳过改稿前完整否决",
+        )
+        self.assertEqual(1, c_hf_skip, f"改稿前已有完整否决时 --new 不得跳过收件：{raw_hf_skip}")
+        c_nx_hf, nx_hf, _ = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual((0, "S4", "review --receive", True),
+                         (c_nx_hf, nx_hf.get("stage"), nx_hf.get("next"), nx_hf.get("report_receivable")), nx_hf)
+        c_rec_hf, rec_hf, raw_rec_hf = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r_hf["task"],
+            "--completion", json.dumps({"invocation": "inv-f-hist-fail", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_hf.name, "sha256": hashlib.sha256(rep_hf.read_bytes()).hexdigest(), "blocker_count": 1}),
+            "--executor", "reader-hist-fail",
+        )
+        self.assertEqual((0, True, False, "fail"), (c_rec_hf, rec_hf.get("historical_round"), rec_hf.get("applies_to_current"), rec_hf.get("conclusion")), raw_rec_hf)
+        # 历史 pass 后改稿：收件成功但不改写当前状态区，当前稿仍不可交付
+        c_hp, r_hp, raw_hp = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual(0, c_hp, raw_hp)
+        rep_hp = self.root / r_hp["report"]
+        rep_hp.parent.mkdir(parents=True, exist_ok=True)
+        rep_hp.write_text(
+            f"content_key: {r_hp['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n\n历史完整通过。\n",
+            encoding="utf-8",
+        )
+        story_after_hp = orig_story_before_f + "\n<!-- f-hist-edit-2 -->\n"
+        story_file.write_text(story_after_hp, encoding="utf-8")
+        c_rec_hp, rec_hp, raw_rec_hp = _run_cli(
+            self.root, "review", "--feature", fid, "--receive", "--task", r_hp["task"],
+            "--completion", json.dumps({"invocation": "inv-f-hist-pass", "state": "completed"}),
+            "--receipt", json.dumps({"status": "ok", "report_path": rep_hp.name, "sha256": hashlib.sha256(rep_hp.read_bytes()).hexdigest(), "blocker_count": 0}),
+            "--executor", "reader-hist-pass",
+        )
+        self.assertEqual((0, True, False, "pass"), (c_rec_hp, rec_hp.get("historical_round"), rec_hp.get("applies_to_current"), rec_hp.get("conclusion")), raw_rec_hp)
+        self.assertEqual(story_after_hp, story_file.read_text(encoding="utf-8"), "收历史 pass 不得改写当前稿状态区")
+        c_chk_hp, chk_hp, _ = _run_cli(self.root, "review", "--check", "--feature", fid)
+        self.assertEqual((0, False), (c_chk_hp, chk_hp.get("deliverable")), f"历史 pass 不得给新稿授通过：{chk_hp}")
+        # 原稿随后损坏时仍可保存原轮合法回件且当前稿资格明确 unverified
+        c_hd, r_hd, raw_hd = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--reader", "task")
+        self.assertEqual(0, c_hd, raw_hd)
+        rep_hd = self.root / r_hd["report"]
+        rep_hd.parent.mkdir(parents=True, exist_ok=True)
+        rep_hd.write_text(
+            f"content_key: {r_hd['contentKey']}\nconclusion: fail\nenhance_figures: none\n\n## 第一章首答\n\n坏稿前完整否决。\n",
+            encoding="utf-8",
+        )
+        story_file.unlink()
+        try:
+            c_rec_hd, rec_hd, raw_rec_hd = _run_cli(
+                self.root, "review", "--feature", fid, "--receive", "--task", r_hd["task"],
+                "--completion", json.dumps({"invocation": "inv-f-hist-damaged", "state": "completed"}),
+                "--receipt", json.dumps({"status": "ok", "report_path": rep_hd.name, "sha256": hashlib.sha256(rep_hd.read_bytes()).hexdigest(), "blocker_count": 1}),
+                "--executor", "reader-hist-damaged",
+            )
+            self.assertEqual((0, True, False, "unverified"),
+                             (c_rec_hd, rec_hd.get("historical_round"), rec_hd.get("applies_to_current"), rec_hd.get("current_qualification")),
+                             raw_rec_hd)
+        finally:
+            story_file.write_text(orig_story_before_f, encoding="utf-8")
+
         # r4: creator 隔离、task 规则、不可收复用不发 receive_command、单动作卡、task.md 篡改恢复闭环与 S6 收尾
         c_r4, r4, raw_r4 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--creator", "story-author-r4")
-        self.assertEqual((0, False, p_f2["report"]), (c_r4, r4.get("reused"), r4.get("previous_report")), raw_r4)
+        self.assertEqual((0, False, r_hd["report"]), (c_r4, r4.get("reused"), r4.get("previous_report")), raw_r4)
         r4_task_txt = (self.root / r4["task"]).read_text(encoding="utf-8")
         self.assertNotIn("当章明文 / 合理推断 / 后续章节才澄清", r4_task_txt)
         self.assertIn("blocker_count=0", r4_task_txt)
+        self.assertIn("保留已经写下的判断，从第一项尚未完成的阅读继续。只在原报告追加。", r4_task_txt)
         c_r4_re, r4_re, raw_r4_re = _run_cli(self.root, "review", "--feature", fid, "--prepare")
         self.assertEqual((0, True, False), (c_r4_re, r4_re.get("reused"), r4_re.get("report_receivable")), raw_r4_re)
         self.assertNotIn("receive_command", r4_re, f"未取得可收终稿时 prepare 复用不得返回 receive_command：{r4_re}")

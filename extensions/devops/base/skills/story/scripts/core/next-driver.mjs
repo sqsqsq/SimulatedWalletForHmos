@@ -1162,6 +1162,21 @@ function deriveStageState(paths, state, opts = {}) {
     }
     if (rev?.stale_pending_story_review) {
       const staleSr = rev.stale_pending_story_review;
+      if (staleSr.report_receivable) {
+        return {
+          stage: 'S4',
+          outcome: 'action',
+          next: 'review --receive',
+          review_task: staleSr.task,
+          review_report: staleSr.report,
+          report_status: staleSr.report_status,
+          report_receivable: true,
+          stale_pending_story_review: staleSr,
+          next_public_command: storyReceiveCommand(paths, staleSr.task, staleSr.report),
+          evidence,
+          reason: `旧待收 Story 独立审查任务 ${staleSr.task} 已有完整可收终稿（正文或依据已变更），须先执行 review --receive 保存原结论，再对当前稿 --prepare`,
+        };
+      }
       return {
         stage: 'S4',
         outcome: 'action',
@@ -1192,6 +1207,22 @@ function deriveStageState(paths, state, opts = {}) {
       const needFig = rev.pending_figures[0];
       const staleFig = rev.stale_pending_figure_reviews?.[needFig];
       if (staleFig) {
+        if (staleFig.report_receivable) {
+          return {
+            stage: 'S4',
+            outcome: 'action',
+            next: 'review --receive',
+            figure_id: needFig,
+            review_task: staleFig.task,
+            review_report: staleFig.report,
+            report_status: staleFig.report_status,
+            report_receivable: true,
+            stale_pending_figure_review: staleFig,
+            next_public_command: storyReceiveCommand(paths, staleFig.task, staleFig.report),
+            evidence,
+            reason: `单图 ${needFig} 存在已可收件的旧复核任务 ${staleFig.task}，须先执行 review --receive 保存原结论后再核当前资产`,
+          };
+        }
         return {
           stage: 'S4',
           outcome: 'action',
