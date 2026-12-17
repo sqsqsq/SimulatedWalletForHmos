@@ -254,6 +254,22 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertTrue(any(m.get("stable_ref") == "meeting:meeting1.docx@v1" for m in after_conf.get("pending_meetings") or []), after_conf)
         self.assertIn("先打开这次新增或换版的会议", after_conf.get("card", ""))
         doc_refresh = feat / "AR" / "story-src" / "doc-refresh.md"
+        # D2 反例1：仅写版本号/路径而无 raw/evidence 行界出处，不得放行
+        doc_refresh.write_text(
+            "### 第一版会议\n\n备货前允许取消。\n\n待核：meeting:meeting1.docx@v1，仍未读取新版，不得沿用旧决定。\n",
+            encoding="utf-8",
+        )
+        _, still_unread = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "read-meeting"), (still_unread["stage"], still_unread["next"]),
+                         f"缺行界出处的未读笔记不得通过 read-meeting：{still_unread}")
+        # D2 反例2：行界越界不得放行
+        doc_refresh.write_text(
+            "### M1 越界测试\n\n- 来源：`meeting:meeting1.docx@v1`（raw L1-L999）\n- 本端行动：限额上限保持 5000 元。\n",
+            encoding="utf-8",
+        )
+        _, oob_meet = _run_cli(self.root, "next", "--feature", fid)
+        self.assertEqual(("S2", "read-meeting"), (oob_meet["stage"], oob_meet["next"]),
+                         f"行界越界不得通过 read-meeting：{oob_meet}")
         doc_refresh.write_text(
             "### M1 限额会议判断\n\n"
             "- 来源：`meeting:meeting1.docx@v1`（raw L1–L2）\n"
@@ -298,6 +314,19 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self._record_inventory(feat, after_m2_inv["basis"], why="会议 v2 已导入，上限与取消口径变化需重新确认范围")
         _, q_m2 = _run_cli(self.root, "next", "--feature", fid)
         self.assertEqual(("wait", "human_question"), (q_m2.get("outcome"), q_m2.get("kind")), q_m2)
+        # D1：等待材料确认期间，直接调用 import --scope 与 review --prepare 均须阻断且零写入
+        probe_scope = feat / "probe-blocked-scope.json"
+        probe_scope.write_text(json.dumps([
+            {"item_id": "req-blocked", "kind": "requirement", "source": ids["system:RR:RR1"]["reading"]["path"],
+             "authority": {"owner": "需求负责人", "formality": "formal_requirement"}},
+        ], ensure_ascii=False), encoding="utf-8")
+        st_before_block = st_file.read_bytes()
+        c_bl_sc, bl_sc = _run_cli(self.root, "import", "--feature", fid, "--scope", str(probe_scope), "--component", "WalletMain")
+        self.assertEqual(1, c_bl_sc, f"等待材料答复时直调 import --scope 必须被拒：{bl_sc}")
+        self.assertFalse((feat / "blueprint" / "requirement-source-materialization.json").exists(), "被拒后不得落盘 materialization")
+        c_bl_pr, bl_pr = _run_cli(self.root, "review", "--feature", fid, "--target", "blueprint", "--prepare", "--provider", "blocked-prov")
+        self.assertEqual(1, c_bl_pr, f"等待材料答复时直调 review --prepare 必须被拒：{bl_pr}")
+        self.assertEqual(st_before_block, st_file.read_bytes(), "材料未确认阻断直调时 state.json 必须零写入")
         ans_m2 = feat / "AR" / "story-src" / "answer-m2.json"
         ans_m2.write_text(json.dumps({"id": q_m2["question"], "basis": q_m2["basis"], "choice": "confirm_scope", "reply": "确认采用会议 v2 口径。"}, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(0, _run_cli(self.root, "decide", "--feature", fid, "--input", str(ans_m2))[0])
@@ -312,15 +341,24 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         self.assertEqual(("S2", "import --scope"), (after_m2_read["stage"], after_m2_read["next"]), after_m2_read)
 
         scope_file = feat / "scope.json"
-        scope_file.write_text(json.dumps([
+        # D2 反向校验：同时物化聚合稿（draft:RR/prd.md@vN）不得被误报为 retired_or_removed
+        mat_now_d2 = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+        draft_rr_path = (mat_now_d2.get("drafts") or {}).get("RR/prd.md", {}).get("versions", [{}])[-1].get("readable", {}).get("path")
+        scope_payload = [
             {"item_id": "req-main", "kind": "requirement", "source": ids["system:RR:RR1"]["reading"]["path"],
              "authority": {"owner": "需求负责人", "formality": "formal_requirement"}},
-        ], ensure_ascii=False), encoding="utf-8")
+        ]
+        if draft_rr_path:
+            scope_payload.append({
+                "item_id": "req-draft", "kind": "requirement", "source": draft_rr_path,
+                "authority": {"owner": "需求负责人", "formality": "formal_requirement"},
+            })
+        scope_file.write_text(json.dumps(scope_payload, ensure_ascii=False), encoding="utf-8")
         c_sc, sc = _run_cli(self.root, "import", "--feature", fid, "--scope", str(scope_file), "--component", "WalletMain")
         self.assertEqual((0, True), (c_sc, sc["ok"]), sc)
         self.assertTrue((feat / "blueprint" / "requirement-source-materialization.json").is_file())
         _, after_sc = _run_cli(self.root, "next", "--feature", fid)
-        self.assertEqual("S3", after_sc["stage"], after_sc)
+        self.assertEqual("S3", after_sc["stage"], f"有效聚合稿不得误报 retired_or_removed：{after_sc}")
 
         # S02 §2：已物化来源升版后旧物化不得直接进 S3，须回到 import --scope 重做受影响条目
         (batch / "RR-main.md").write_text("# 钱包限额需求 v2\n\n支持设置日限额并支持备货后取消。\n", encoding="utf-8")
@@ -1344,11 +1382,16 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
         c_ext, p_ext = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_ext), "--provider", "offline-r3-ext")
         self.assertEqual((0, True), (c_ext, p_ext.get("ok")), p_ext)
         self.assertTrue(any("blueprint_reader_guide_heading_demoted" in w for w in p_ext.get("warnings", [])), p_ext)
-        # Pending-first check while p_ext is unreceived: changing candidate, --new, --full all preserve p_ext
+        # D3：首签尚无报告时动作应为 wait_or_dispatch，不发 receive_command；给出原派词与替代命令
+        self.assertEqual("wait_or_dispatch", p_ext.get("pending_action"), p_ext)
         self.assertTrue(p_ext.get("dispatch_prompt"))
-        self.assertIn(p_ext["task"], p_ext.get("receive_command", ""))
+        self.assertIsNone(p_ext.get("receive_command"), f"首签无回件不得要求先收件：{p_ext}")
+        self.assertIn(p_ext["task"], p_ext.get("replace_command", ""))
         c_pf1, pf1 = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(cand_bad_gap), "--new", "--full", "--provider", "offline-r3-ext")
-        self.assertEqual((0, True, True, p_ext["task"]), (c_pf1, pf1.get("reused"), pf1.get("reused_pending"), pf1.get("task")), pf1)
+        self.assertEqual((0, True, True, p_ext["task"], "wait_or_dispatch"),
+                         (c_pf1, pf1.get("reused"), pf1.get("reused_pending"), pf1.get("task"), pf1.get("pending_action")), pf1)
+        self.assertTrue(pf1.get("dispatch_prompt"), pf1)
+        self.assertIsNone(pf1.get("receive_command"), pf1)
 
         # R3 事实口径核验：仅挂 gap 的明细不机械推断“纯外部/无端侧义务”，只报事实缺口与责任/解锁信息
         stat_uri = (DEV_EXT / "base" / "hooks" / "shared" / "stat-points.mjs").resolve().as_uri()
@@ -1945,14 +1988,29 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
             c_re_cor, re_cor = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(dual_cand), "--provider", "off-strict-5-fixed")
             self.assertEqual((0, "recover_or_replace", False), (c_re_cor, re_cor.get("pending_action"), re_cor.get("integrity_ok")), re_cor)
             self.assertIsNone(re_cor.get("receive_command"), "task.md 损坏时不得继续下发必败的 receive 命令")
-            # 恢复原字节 -> next 回到 receive（同一状态机无双份逻辑）
+            # D3：普通文本回件与 JSON 保持同参数恢复指令
+            txt_cor = subprocess.run(
+                ["node", str(CLI), "review", "--project-root", str(self.root), "--feature", fid, "--prepare", "--candidate", str(dual_cand), "--provider", "off-strict-5-fixed"],
+                cwd=str(self.root), capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(0, txt_cor.returncode, txt_cor.stderr)
+            self.assertIn("pending_action=recover_or_replace", txt_cor.stdout)
+            self.assertIn("replace_command:", txt_cor.stdout)
+            # 恢复 task.md 后，D4：只篡改签发 review.md 投影也必须拦截复读与收件，恢复原字节后回到 receive
             task_du_abs.write_bytes(orig_task_du)
+            rev_du_abs = self.root / du_res["review"]
+            orig_rev_du = rev_du_abs.read_bytes()
+            rev_du_abs.write_bytes(orig_rev_du + b"\n<!-- altered-projection -->\n")
+            c_rev_bad, rev_bad = _run_cli(self.root, "review", "--feature", fid, "--prepare", "--candidate", str(dual_cand), "--provider", "off-strict-5-fixed")
+            self.assertEqual((0, "recover_or_replace", False), (c_rev_bad, rev_bad.get("pending_action"), rev_bad.get("integrity_ok")),
+                             f"只改签发 review.md 后不得仍报完整：{rev_bad}")
+            rev_du_abs.write_bytes(orig_rev_du)
             c_nx_recov, nx_recov = _run_cli(self.root, "next", "--feature", fid)
             self.assertEqual((0, "S3", "review --receive", "receive", True, True),
                              (c_nx_recov, nx_recov.get("stage"), nx_recov.get("next"), nx_recov.get("q_action"),
                               nx_recov.get("q_integrity_ok"), nx_recov.get("q_report_receivable")),
-                             f"task.md 原字节恢复后 next 须回到 receive：{nx_recov}")
-            # 再次损坏 -> 显式替代损坏任务（保留原任务与报告）必须成功
+                             f"原字节恢复后 next 须回到 receive：{nx_recov}")
+            # 再次损坏 -> 显式替代损坏任务（保留原任务、原投影与报告），D4：同候选第二轮独立 review.md 不覆写旧轮
             task_du_abs.write_bytes(orig_task_du + b"\n<!-- corrupted -->\n")
             c_wd_cor, wd_cor = _run_cli(
                 self.root, "review", "--feature", fid, "--prepare", "--new", "--task", du_res["task"],
@@ -1960,6 +2018,8 @@ class S02MaterialsAndBlueprintTests(unittest.TestCase):
                 "--reason", "原任务文件盘面损坏无法收件", "--candidate", str(dual_cand), "--provider", "off-strict-5b",
             )
             self.assertEqual(0, c_wd_cor, f"task.md 损坏时显式替代必须成功打通：{wd_cor}")
+            self.assertNotEqual(du_res["review"], wd_cor["review"], f"同候选第二轮须有独立 review.md：{wd_cor}")
+            self.assertEqual(orig_rev_du, rev_du_abs.read_bytes(), "同候选第二轮不得覆写旧轮 review.md")
             du_res = wd_cor
             rep_du = self.root / du_res["reply"]
             rep_du.write_text(self._build_reply(bp_dual, du_res["selected_scopes"], blocker_first=False), encoding="utf-8")

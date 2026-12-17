@@ -9,7 +9,7 @@ import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-applicati
 import { knowledgeRegistrations } from '../../../../hooks/shared/knowledge.mjs';
 import { extensionRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import {
-  atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, isSystemRequirement, loadStateForFeature, materialGateState,
+  atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, isSystemRequirement, loadStateForFeature,
   readJson, readText, resolveProjectPaths, sha256Hex, SHELL, shellArg,
 } from './next-driver.mjs';
 import { imagesIn } from './figures.mjs';
@@ -488,6 +488,324 @@ function registeredLookup(manifest) {
   return { byPath, acquired };
 }
 
+function parseDocRefreshSections(docText) {
+  const lines = String(docText ?? '').replace(/^\uFEFF/, '').split(/\r?\n/);
+  const sections = [];
+  let cur = null;
+  for (const line of lines) {
+    if (/^###\s+\S/.test(line.trim())) {
+      if (cur) sections.push(cur);
+      cur = { heading: line.trim(), lines: [] };
+    } else if (cur) {
+      cur.lines.push(line);
+    }
+  }
+  if (cur) sections.push(cur);
+  return sections;
+}
+
+function physicalLineCount(absPath) {
+  if (!absPath || !fs.existsSync(absPath) || !fs.statSync(absPath).isFile()) return 0;
+  const raw = fs.readFileSync(absPath, 'utf8');
+  if (!raw) return 0;
+  const trimmed = raw.endsWith('\n') ? raw.slice(0, -1) : raw;
+  return trimmed.length ? trimmed.split(/\r?\n/).length : 0;
+}
+
+const MEETING_LINE_SPAN_RE = /(?:(?:raw|evidence)(?:\.md)?\s*[:：]?\s*|\.md:)(?:L|l)(\d+)(?:\s*[-–—~]\s*(?:L|l)?(\d+))?/g;
+
+function collectPendingMeetings(paths, activeItems) {
+  const meetings = activeItems.filter(i => String(i?.class ?? '').toUpperCase() === 'MEETING');
+  if (!meetings.length) return [];
+  const docRefreshPath = path.join(paths.srcDir, 'doc-refresh.md');
+  const docText = fs.existsSync(docRefreshPath) ? fs.readFileSync(docRefreshPath, 'utf8') : '';
+  const sections = parseDocRefreshSections(docText);
+  const pending = [];
+  for (const it of meetings) {
+    const stableRef = `${it.id}@v${it.version}`;
+    const readingPath = it.reading?.path ?? null;
+    const evidencePath = it.evidence?.path ?? null;
+    const rawAbs = readingPath ? path.join(paths.featureRoot, ...posix(readingPath).split('/')) : null;
+    const maxLine = physicalLineCount(rawAbs);
+    const evAbs = evidencePath ? path.join(paths.featureRoot, ...posix(evidencePath).split('/')) : null;
+    const hasRegisteredEvidence = Boolean(evidencePath && evAbs && fs.existsSync(evAbs));
+    let covered = false;
+    let issueReason = null;
+    if (maxLine < 1) {
+      issueReason = `会议原件 ${readingPath ?? stableRef} 缺失或为空，无法校验行界`;
+    } else {
+      for (const sec of sections) {
+        const nonEmptyLines = sec.lines.map(l => l.trim()).filter(Boolean);
+        const body = sec.lines.join('\n');
+        const mentionsMeeting = body.includes(stableRef)
+          || (readingPath && body.includes(readingPath))
+          || (evidencePath && body.includes(evidencePath));
+        if (!mentionsMeeting) continue;
+        if (nonEmptyLines.length < 2) {
+          issueReason = `话题「${sec.heading}」仅提及 ${stableRef}，缺少按读会协议写清的判断或排除内容`;
+          continue;
+        }
+        const matches = [...body.matchAll(MEETING_LINE_SPAN_RE)];
+        if (!matches.length) {
+          issueReason = `话题「${sec.heading}」提及 ${stableRef} 但缺少 raw.md / evidence.md 行号出处（如 raw L1–L2 或 raw.md:L1-L2）`;
+          continue;
+        }
+        let secValid = true;
+        for (const m of matches) {
+          const full = m[0];
+          const start = Number(m[1]);
+          const end = m[2] !== undefined ? Number(m[2]) : start;
+          if (/evidence/i.test(full) && !hasRegisteredEvidence) {
+            issueReason = `话题「${sec.heading}」引用了 evidence 行界，但 ${stableRef} 尚未通过 --meeting-corrections 登记有效 evidence.md`;
+            secValid = false;
+            break;
+          }
+          if (!Number.isInteger(start) || !Number.isInteger(end) || start < 1 || end < start || end > maxLine) {
+            issueReason = `话题「${sec.heading}」引用的行界 L${start}${m[2] !== undefined ? `-L${end}` : ''} 超出 ${readingPath} 实际行数（1..${maxLine}）`;
+            secValid = false;
+            break;
+          }
+        }
+        if (secValid) {
+          covered = true;
+          break;
+        }
+      }
+    }
+    if (!covered) {
+      pending.push({
+        id: it.id,
+        class: it.class,
+        version: it.version,
+        stable_ref: stableRef,
+        source_path: it.source?.path ?? null,
+        reading_path: readingPath,
+        evidence_path: evidencePath,
+        change: it.version > 1 ? 'replaced_meeting' : 'added_meeting',
+        ...(issueReason ? { reason: issueReason } : {}),
+      });
+    }
+  }
+  return pending;
+}
+
+function checkMaterializationFreshness(paths, manifest) {
+  if (!fs.existsSync(paths.materializationPath)) {
+    return { status: 'missing', stale: [], error: null };
+  }
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(paths.materializationPath, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (e) {
+    return { status: 'corrupt', stale: [], error: `requirement-source-materialization.json 解析失败：${e?.message ?? e}` };
+  }
+  if (!doc || typeof doc !== 'object' || !Array.isArray(doc.items)) {
+    return { status: 'corrupt', stale: [], error: 'requirement-source-materialization.json 缺少合法 items 数组' };
+  }
+  const { byPath } = registeredLookup(manifest);
+  const currentBySourceId = new Map();
+  const historyBySourceVer = new Map();
+  for (const it of manifest.items ?? []) {
+    if (it?.kind === 'answer') continue;
+    const curShas = new Set([it.sha256, it.evidence?.sha256, it.reading?.sha256, it.source?.sha256, ...(it.assets ?? []).map(a => a.sha256)].filter(Boolean));
+    currentBySourceId.set(it.id, { version: it.version, shas: curShas });
+    for (const h of [...(it.history ?? []), it]) {
+      const ver = h.version ?? it.version;
+      const shas = new Set([h.sha256, h.evidence?.sha256, h.reading?.sha256, h.source?.sha256, ...(h.assets ?? []).map(a => a.sha256)].filter(Boolean));
+      historyBySourceVer.set(`${it.id}@v${ver}`, shas);
+    }
+  }
+  for (const [dp, d] of Object.entries(manifest.drafts ?? {})) {
+    const sid = `draft:${dp}`;
+    const versions = Array.isArray(d?.versions) ? d.versions : [];
+    for (const v of versions) {
+      const shas = new Set([v.current_sha256, v.readable?.sha256].filter(Boolean));
+      historyBySourceVer.set(`${sid}@v${v.version}`, shas);
+    }
+    const last = versions.at(-1);
+    if (last) {
+      currentBySourceId.set(sid, { version: last.version, shas: new Set([last.current_sha256, last.readable?.sha256].filter(Boolean)) });
+    }
+  }
+  const featRel = posix(path.relative(path.resolve(paths.root), path.resolve(paths.featureRoot)));
+  const stale = [];
+  for (const item of doc.items) {
+    const rev = String(item?.provenance?.source_revision ?? '').trim();
+    const itemSha = String(item?.source_sha256 ?? '').replace(/^sha256:/, '').trim() || null;
+    const m = /^(.+)@v(\d+)$/.exec(rev);
+    let sid = m ? m[1] : null;
+    let ver = m ? Number(m[2]) : null;
+    if (!sid && item?.source_ref) {
+      const head = String(item.source_ref).replace(/\\/g, '/').split('#')[0];
+      const rel = head.startsWith(`${featRel}/`) ? head.slice(featRel.length + 1) : head;
+      const rec = byPath.get(rel);
+      if (rec?.source_id && rec?.version) {
+        sid = rec.source_id;
+        ver = rec.version;
+      }
+    }
+    if (!sid || !ver) continue;
+    if (item?.pinned_version === true) {
+      const pinnedShas = historyBySourceVer.get(`${sid}@v${ver}`);
+      if (!pinnedShas || (itemSha && !pinnedShas.has(itemSha))) {
+        stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, change: 'pinned_version_invalid' });
+      }
+      continue;
+    }
+    const cur = currentBySourceId.get(sid);
+    if (!cur) {
+      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, change: 'retired_or_removed' });
+    } else if (cur.version !== ver) {
+      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, current_version: cur.version, change: 'version_replaced' });
+    } else if (itemSha && !cur.shas.has(itemSha)) {
+      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, current_version: cur.version, change: 'content_replaced' });
+    }
+  }
+  return { status: stale.length ? 'stale' : 'current', stale, error: null };
+}
+
+export function evaluateMaterialReadiness(paths, state, matData = undefined) {
+  const mat = matData !== undefined ? matData : readJsonOrNull(paths.materialsPath);
+  const items = Array.isArray(mat?.items) ? mat.items : [];
+  const activeItems = items.filter(i => i?.kind !== 'answer');
+  const hasMat = Boolean(mat && mat.schema === 1 && items.length);
+  const basis = computeMaterialBasisFromDoc(mat);
+  const hasSystem = paths.source === 'system' || items.some(i => i.kind === 'system' || (i.adopted?.components ?? []).some(c => String(c).startsWith('system:')));
+  const gate = state?.gate, answers = Array.isArray(state?.answers) ? state.answers : [];
+  const sameBasis = Boolean(gate?.basis && basis && gate.basis === basis);
+  const invPath = path.join(paths.srcDir, '.material-gaps.json');
+  let invRead = { exists: false, data: null, error: null };
+  if (fs.existsSync(invPath)) {
+    try {
+      invRead = { exists: true, data: JSON.parse(fs.readFileSync(invPath, 'utf8').replace(/^\uFEFF/, '')), error: null };
+    } catch (e) {
+      invRead = { exists: true, data: null, error: String(e?.message ?? e) };
+    }
+  }
+  const invData = invRead.exists && !invRead.error && invRead.data && typeof invRead.data === 'object' && !Array.isArray(invRead.data) ? invRead.data : null;
+  const invState = !invRead.exists ? 'missing'
+    : invRead.error ? 'corrupt'
+      : (!invData || !Array.isArray(invData.missing)) ? 'invalid'
+        : (!basis || invData.basis !== basis) ? 'stale' : 'current';
+  const invOk = invState === 'current';
+  const hasValidAnswer = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement
+    && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
+  const changedSources = [];
+  let confirmed = false;
+  if (hasValidAnswer) {
+    if (sameBasis) {
+      confirmed = true;
+    } else {
+      if (Array.isArray(gate.confirmed_items)) {
+        const curById = new Map(activeItems.map(i => [i.id, i]));
+        const confById = new Map(gate.confirmed_items.map(i => [i.id, i]));
+        for (const prev of gate.confirmed_items) {
+          const cur = curById.get(prev.id);
+          if (!cur) {
+            changedSources.push({ id: prev.id, class: prev.class ?? null, change: 'removed', previous_version: prev.version });
+          } else if (cur.version !== prev.version || cur.sha256 !== prev.sha256) {
+            changedSources.push({
+              id: prev.id, class: cur.class ?? prev.class ?? null, change: 'replaced',
+              previous_version: prev.version, current_version: cur.version,
+              source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
+            });
+          } else if (prev.reading_sha256 && cur.reading?.sha256 && cur.reading.sha256 !== prev.reading_sha256) {
+            changedSources.push({
+              id: prev.id, class: cur.class ?? prev.class ?? null, change: 'reading_changed',
+              previous_version: prev.version, current_version: cur.version,
+              source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
+            });
+          }
+        }
+        for (const cur of activeItems) {
+          if (confById.has(cur.id)) continue;
+          changedSources.push({
+            id: cur.id, class: cur.class ?? null, change: 'added',
+            current_version: cur.version,
+            source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
+          });
+        }
+      }
+      if (invOk && invData.same_business_commitment === true && invData.confirmed_basis === gate.basis
+        && invData.missing.length === 0 && String(invData.why ?? '').trim().length > 0) {
+        confirmed = true;
+      }
+    }
+  }
+  const pq = state?.pending_question;
+  const activePendingQuestion = Boolean(pq?.id && pq?.basis && pq.stage !== 'S5' && !(pq.id.startsWith('materials') && basis && pq.basis !== basis));
+  const pendingSupplement = Boolean(!confirmed && sameBasis && gate?.pending_supplement);
+  const pendingMeetings = (confirmed && !activePendingQuestion) ? collectPendingMeetings(paths, activeItems) : [];
+  const matFreshness = (confirmed && !activePendingQuestion && !pendingMeetings.length && hasMat)
+    ? checkMaterializationFreshness(paths, mat)
+    : { status: 'unchecked', stale: [], error: null };
+  const staleScopeItems = hasSystem ? matFreshness.stale : [];
+
+  let scopeBlocker = null;
+  if (!hasMat) {
+    scopeBlocker = { next: 'import', reason: '尚未导入有效材料（AR/story-src/materials.json 缺失或为空），请先执行 import' };
+  } else if (state?.update?.stage === 'inputs') {
+    if (state.pending_question?.id && state.pending_question.stage === 'update') {
+      scopeBlocker = { next: 'decide', reason: `update 阶段存在待用户答复的问题（${state.pending_question.id}），请先执行 decide` };
+    } else if (state.update.pending_supplement) {
+      scopeBlocker = { next: 'import', reason: 'update 阶段等待补充材料放入 inbox/ 并执行 import' };
+    } else if (!(state.update.confirmed_basis && state.update.confirmed_basis === state.update.inputs_basis)) {
+      scopeBlocker = { next: 'update --inputs', reason: 'update 阶段材料尚未确认，请先完成 update --inputs 与 decide' };
+    }
+  } else if (activePendingQuestion) {
+    scopeBlocker = { next: 'decide', reason: `当前存在未答复的人工确认问题（${pq.id}，basis=${pq.basis}），未取得有效答复前禁止写入定界或发起新轮质询；请先执行 decide` };
+  } else if (pendingSupplement) {
+    scopeBlocker = { next: 'import', reason: '当前等待补充材料放入 inbox/ 并执行 import，材料未确认前禁止写入' };
+  } else if (!confirmed) {
+    const nextAction = invOk ? 'decide' : 'inventory';
+    const changeDetail = changedSources.length ? `（变化来源：${changedSources.map(c => `${c.id}:${c.change}`).join('、')}）` : '';
+    scopeBlocker = {
+      next: nextAction,
+      reason: `当前材料范围尚未完成有效确认${changeDetail}（inventory=${invState}），请先完成 ${nextAction === 'inventory' ? '材料盘点与确认' : '材料确认（decide）'}`,
+    };
+  } else if (pendingMeetings.length) {
+    const details = pendingMeetings.map(m => `${m.stable_ref}${m.reason ? `（${m.reason}）` : ''}`).join('；');
+    scopeBlocker = {
+      next: 'read-meeting',
+      reason: `存在尚未按读会协议记入 AR/story-src/doc-refresh.md 的会议材料：${details}；请先完成读会再继续`,
+    };
+  }
+
+  let questioningBlocker = scopeBlocker;
+  if (!questioningBlocker && hasSystem) {
+    if (matFreshness.status === 'missing') {
+      questioningBlocker = { next: 'import --scope', reason: '系统需求尚未生成来源物化（blueprint/requirement-source-materialization.json），请先执行 import --scope' };
+    } else if (matFreshness.status === 'corrupt') {
+      questioningBlocker = { next: 'import --scope', reason: `来源物化文件已损坏（${matFreshness.error}），请先修复或重新执行 import --scope` };
+    } else if (matFreshness.stale.length) {
+      questioningBlocker = {
+        next: 'import --scope',
+        reason: `现有来源物化包含已换版、已改写或已退役条目（${matFreshness.stale.map(x => `${x.item_id}:${x.source_id}@v${x.materialized_version}:${x.change}`).join('、')}），请先执行 import --scope 刷新受影响条目`,
+      };
+    }
+  } else if (!questioningBlocker && !hasSystem && matFreshness.status === 'corrupt') {
+    questioningBlocker = { next: 'import --scope', reason: `来源物化文件已损坏（${matFreshness.error}），请先修复或重新定界` };
+  } else if (!questioningBlocker && !hasSystem && matFreshness.status === 'stale') {
+    questioningBlocker = {
+      next: 'import --scope',
+      reason: `已有来源物化包含已换版或已退役条目（${matFreshness.stale.map(x => `${x.item_id}:${x.source_id}@v${x.materialized_version}:${x.change}`).join('、')}），请先刷新受影响条目`,
+    };
+  }
+
+  return {
+    mat, hasMat, basis, hasSystem, pendingSupplement, confirmed,
+    activePendingQuestion,
+    invOk, invState, invError: invRead.error ?? null, invData,
+    changedSources, pendingMeetings, meetingAdditions: pendingMeetings,
+    materializationStatus: matFreshness.status,
+    materializationError: matFreshness.error,
+    staleScopeItems,
+    allStaleScopeItems: matFreshness.stale,
+    scopeBlocker,
+    questioningBlocker,
+  };
+}
+
 export function fillScopeItems(featureDir, projectRoot, wanted) {
   const manifest = readMaterialManifest(featureDir);
   if (!manifest) throw new MaterialError('AR/story-src/materials.json 不存在，先导入材料');
@@ -507,6 +825,7 @@ export function fillScopeItems(featureDir, projectRoot, wanted) {
     const sourceKind = rec.kind === 'answer' ? 'human_statement' : rec.kind === 'meeting' ? 'meeting_record' : rec.role === 'image' ? 'requirement_image' : (rec.kind === 'draft' || rec.role === 'text') ? 'requirement_reading' : 'requirement_material';
     const entry = {
       item_id: item.item_id, kind: item.kind, source_ref: sourceRef, source_sha256: `sha256:${rec.sha256}`,
+      ...(item.pinned_version === true ? { pinned_version: true } : {}),
       provenance: { source_kind: sourceKind, source_ref: sourceRef, ...(rec.source_id && rec.version ? { source_revision: `${rec.source_id}@v${rec.version}` } : {}), observed_at: String(acquired.get(`${rec.source_id}@${rec.version}`) || rec.acquired_at || nowIso()), evidence_strength: 'observed', extraction_method: rec.kind === 'answer' ? 'recorded_user_reply' : 'imported_file_observation' },
       authority: { owner: String(item.authority.owner).trim(), formality: item.authority.formality },
     };
@@ -516,9 +835,25 @@ export function fillScopeItems(featureDir, projectRoot, wanted) {
 
 export function materializeScope(projectRoot, feature, wanted, { blueprintId = feature, componentId = null, featureDir: explicitDir = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
+  const manifest = readMaterialManifest(featureDir);
+  if (!manifest) throw new MaterialError('AR/story-src/materials.json 不存在，先导入材料');
   const filled = fillScopeItems(featureDir, projectRoot, wanted), items = filled.map(f => f.entry);
   const hasSystem = filled.some(({ row }) => row.kind === 'system' || (row.components ?? []).some(c => String(c).startsWith('system:')));
   if (!hasSystem && !componentId) return { ok: true, current_scope_items: items };
+  const paths = resolveProjectPaths(projectRoot, feature);
+  if (explicitDir) {
+    paths.featureRoot = featureDir;
+    paths.srcDir = path.join(featureDir, 'AR', 'story-src');
+    paths.materialsPath = path.join(paths.srcDir, 'materials.json');
+    paths.materializationPath = path.join(featureDir, 'blueprint', 'requirement-source-materialization.json');
+    paths.statePath = path.join(paths.srcDir, 'state.json');
+  }
+  const stRes = loadStateSafe(projectRoot, feature, featureDir);
+  if (!stRes.ok) throw new MaterialError(`${stRes.error?.path ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || 'state.json 无法读取'}`);
+  const readiness = evaluateMaterialReadiness(paths, stRes.state, manifest);
+  if (readiness.scopeBlocker) {
+    throw new MaterialError(`定界前材料准入未满足（已阻断，零写入）：${readiness.scopeBlocker.reason}`);
+  }
   const seams = loadNative(projectRoot).module('scripts/utils/blueprint-host-seams.ts');
   const bpFile = path.join(featureDir, 'blueprint', 'component-blueprint.yaml');
   const owner = fs.existsSync(bpFile) ? (/^component_id:\s*["']?([^"'\s#]+)/m.exec(fs.readFileSync(bpFile, 'utf-8'))?.[1] ?? null) : null;

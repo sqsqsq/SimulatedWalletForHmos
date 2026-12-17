@@ -14,6 +14,7 @@ import {
   readBlueprint, readFeature, verifyCuDeliverables, verifyReusedScope,
 } from '../../../../hooks/shared/framework-access.mjs';
 import { inspectStoryQualificationReadOnly, isAdmittedBlueprintCurrentOrEquivalent, storyReceiveCommand, summarizeAuthoringInputs } from './review.mjs';
+import { evaluateMaterialReadiness } from './materials.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const INBOX_README_TEMPLATE = path.join(path.resolve(__dirname, '..', '..'), 'templates', 'inbox-readme.md');
@@ -125,129 +126,8 @@ export function computeMaterialBasisFromDoc(mat) {
   return null;
 }
 
-function checkMaterializationFreshness(paths, activeItems) {
-  const mRead = readJsonSafe(paths.materializationPath);
-  if (!mRead.exists || mRead.error || !Array.isArray(mRead.data?.items)) return [];
-  const activeById = new Map(activeItems.map(i => [i.id, i]));
-  const stale = [];
-  for (const item of mRead.data.items) {
-    if (item?.pinned_version === true) continue;
-    const rev = String(item?.provenance?.source_revision ?? '').trim();
-    const m = /^(.+)@v(\d+)$/.exec(rev);
-    if (!m) continue;
-    const [, sid, verStr] = m;
-    const ver = Number(verStr);
-    const cur = activeById.get(sid);
-    if (!cur) {
-      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, change: 'retired_or_removed' });
-    } else if (cur.version !== ver) {
-      stale.push({ item_id: item.item_id, source_id: sid, materialized_version: ver, current_version: cur.version, change: 'version_replaced' });
-    }
-  }
-  return stale;
-}
-
-function collectPendingMeetings(paths, activeItems) {
-  const meetings = activeItems.filter(i => String(i?.class ?? '').toUpperCase() === 'MEETING');
-  if (!meetings.length) return [];
-  const docRefreshPath = path.join(paths.srcDir, 'doc-refresh.md');
-  const docText = fs.existsSync(docRefreshPath) ? fs.readFileSync(docRefreshPath, 'utf8') : '';
-  const hasSubstantiveBody = docText.split(/\r?\n/).some(l => l.trim() && !l.trim().startsWith('#'));
-  const pending = [];
-  for (const it of meetings) {
-    const stableRef = `${it.id}@v${it.version}`;
-    const readingPath = it.reading?.path ?? null;
-    const evidencePath = it.evidence?.path ?? null;
-    const covered = hasSubstantiveBody && (
-      docText.includes(stableRef)
-      || (readingPath && docText.includes(readingPath))
-      || (evidencePath && docText.includes(evidencePath))
-    );
-    if (!covered) {
-      pending.push({
-        id: it.id,
-        class: it.class,
-        version: it.version,
-        stable_ref: stableRef,
-        source_path: it.source?.path ?? null,
-        reading_path: readingPath,
-        evidence_path: evidencePath,
-        change: it.version > 1 ? 'replaced_meeting' : 'added_meeting',
-      });
-    }
-  }
-  return pending;
-}
-
 export function materialGateState(paths, state, matData = undefined) {
-  const mat = matData !== undefined ? matData : readJsonSafe(paths.materialsPath).data;
-  const items = Array.isArray(mat?.items) ? mat.items : [];
-  const activeItems = items.filter(i => i?.kind !== 'answer');
-  const hasMat = Boolean(mat && mat.schema === 1 && items.length);
-  const basis = computeMaterialBasisFromDoc(mat);
-  const hasSystem = paths.source === 'system' || items.some(i => i.kind === 'system' || (i.adopted?.components ?? []).some(c => String(c).startsWith('system:')));
-  const gate = state?.gate, answers = Array.isArray(state?.answers) ? state.answers : [];
-  const sameBasis = Boolean(gate?.basis && basis && gate.basis === basis);
-  const invRead = readJsonSafe(path.join(paths.srcDir, '.material-gaps.json'));
-  const invData = invRead.exists && !invRead.error && invRead.data && typeof invRead.data === 'object' && !Array.isArray(invRead.data) ? invRead.data : null;
-  const invState = !invRead.exists ? 'missing'
-    : invRead.error ? 'corrupt'
-      : (!invData || !Array.isArray(invData.missing)) ? 'invalid'
-        : (!basis || invData.basis !== basis) ? 'stale' : 'current';
-  const invOk = invState === 'current';
-  const hasValidAnswer = Boolean(gate?.id && gate?.decision && !gate?.pending_supplement
-    && answers.some(a => a.id === gate.id && a.basis === gate.basis && a.choice === gate.decision));
-  const changedSources = [];
-  let confirmed = false;
-  if (hasValidAnswer) {
-    if (sameBasis) {
-      confirmed = true;
-    } else {
-      if (Array.isArray(gate.confirmed_items)) {
-        const curById = new Map(activeItems.map(i => [i.id, i]));
-        const confById = new Map(gate.confirmed_items.map(i => [i.id, i]));
-        for (const prev of gate.confirmed_items) {
-          const cur = curById.get(prev.id);
-          if (!cur) {
-            changedSources.push({ id: prev.id, class: prev.class ?? null, change: 'removed', previous_version: prev.version });
-          } else if (cur.version !== prev.version || cur.sha256 !== prev.sha256) {
-            changedSources.push({
-              id: prev.id, class: cur.class ?? prev.class ?? null, change: 'replaced',
-              previous_version: prev.version, current_version: cur.version,
-              source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
-            });
-          } else if (prev.reading_sha256 && cur.reading?.sha256 && cur.reading.sha256 !== prev.reading_sha256) {
-            changedSources.push({
-              id: prev.id, class: cur.class ?? prev.class ?? null, change: 'reading_changed',
-              previous_version: prev.version, current_version: cur.version,
-              source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
-            });
-          }
-        }
-        for (const cur of activeItems) {
-          if (confById.has(cur.id)) continue;
-          changedSources.push({
-            id: cur.id, class: cur.class ?? null, change: 'added',
-            current_version: cur.version,
-            source_path: cur.source?.path ?? null, reading_path: cur.reading?.path ?? null,
-          });
-        }
-      }
-      if (invOk && invData.same_business_commitment === true && invData.confirmed_basis === gate.basis
-        && invData.missing.length === 0 && String(invData.why ?? '').trim().length > 0) {
-        // 主会话已核实原件增量未改变业务承诺且盘点无缺口，沿用原确认
-        confirmed = true;
-      }
-    }
-  }
-  const pendingMeetings = confirmed ? collectPendingMeetings(paths, activeItems) : [];
-  const staleScopeItems = (confirmed && hasSystem && !pendingMeetings.length) ? checkMaterializationFreshness(paths, activeItems) : [];
-  const pendingSupplement = Boolean(!confirmed && sameBasis && gate?.pending_supplement);
-  return {
-    mat, hasMat, basis, hasSystem, pendingSupplement, confirmed,
-    invOk, invState, invError: invRead.error ?? null, invData,
-    changedSources, pendingMeetings, meetingAdditions: pendingMeetings, staleScopeItems,
-  };
+  return evaluateMaterialReadiness(paths, state, matData);
 }
 
 export function reviewAnswersSubset(state) {
@@ -1153,12 +1033,17 @@ function deriveStageState(paths, state, opts = {}) {
       evidence,
     };
   }
-  if (gs.hasSystem && (!fs.existsSync(paths.materializationPath) || gs.staleScopeItems?.length)) {
+  if (gs.materializationStatus === 'corrupt' || (gs.hasSystem && (gs.materializationStatus === 'missing' || gs.staleScopeItems?.length)) || (!gs.hasSystem && gs.allStaleScopeItems?.length)) {
+    const staleList = gs.hasSystem ? (gs.staleScopeItems ?? []) : (gs.allStaleScopeItems ?? []);
     return {
       stage: 'S2', outcome: 'action', next: 'import --scope', evidence,
-      ...(gs.staleScopeItems?.length ? {
-        stale_scope_items: gs.staleScopeItems,
-        reason: `现有来源物化包含已换版或已退役条目（${gs.staleScopeItems.map(x => `${x.item_id}:${x.source_id}@v${x.materialized_version}`).join('、')}），请按当前版本和读会决定重新定界受影响条目`,
+      materialization_status: gs.materializationStatus,
+      ...(gs.materializationError ? {
+        materialization_error: gs.materializationError,
+        reason: `来源物化文件已损坏（${gs.materializationError}），请修复或重新执行 import --scope`,
+      } : staleList.length ? {
+        stale_scope_items: staleList,
+        reason: `现有来源物化包含已换版或已退役条目（${staleList.map(x => `${x.item_id}:${x.source_id}@v${x.materialized_version}`).join('、')}），请按当前版本和读会决定重新定界受影响条目`,
       } : {}),
     };
   }

@@ -126,13 +126,16 @@ const formatReviewText = (kind, res) => {
   if (!res || typeof res !== 'object') return null;
   if (kind === 'bp_prepare') {
     const lines = [
-      `[story review --prepare] round=${res.round_id ?? '?'} reused=${Boolean(res.reused)}${res.received_blocked ? ' received_blocked=true' : ''} pending_action=${res.pending_action ?? 'receive'}`,
+      `[story review --prepare] round=${res.round_id ?? '?'} reused=${Boolean(res.reused)}${res.received_blocked ? ' received_blocked=true' : ''} pending_action=${res.pending_action ?? 'unknown'}`,
       `  task: ${res.task}`,
       `  reply: ${res.reply} (report_path=${res.report_path ?? 'reply.md'})`,
       `  provider: ${res.provider ?? '<本轮独立提供者>'}`,
       ...(res.dispatch_prompt ? [`  dispatch_prompt: ${res.dispatch_prompt}`] : []),
       ...(res.receive_command ? [`  receive_command: ${res.receive_command}`] : []),
+      ...(res.replace_command ? [`  replace_command: ${res.replace_command}`] : []),
       ...(res.admit_command ? [`  admit_command: ${res.admit_command}`] : []),
+      ...(res.invocation_check_guidance ? [`  guidance: ${res.invocation_check_guidance}`] : []),
+      ...(Array.isArray(res.warnings) ? res.warnings.map(w => `  warning: ${w}`) : []),
       ...(res.message ? [`  note: ${res.message}`] : []),
     ];
     return `${lines.join('\n')}\n`;
