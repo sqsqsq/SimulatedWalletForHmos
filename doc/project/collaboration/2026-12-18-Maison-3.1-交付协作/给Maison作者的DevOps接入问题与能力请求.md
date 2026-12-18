@@ -1,51 +1,70 @@
-# Maison 3.1 接入协商｜业务稿的生成、独审与交付
+# Maison 3.1 与 DevOps 的交付协作请求
 
 Maison 团队好，
 
-用户说“开发这张单”时，我们希望沿用 Maison 的受理、分档、设计、开发和验证。内网部分需求还须交一份给业务人员阅读的 `AR/story.md`。它依据同一份需求和已确认的决定成文，不给工程新增要求。
+我们希望用户只说一次“开发 AR-123”，就能沿 Maison 的正常流程完成开发和验证，并按企业要求拿到一份本地 `AR/story.md`。只有用户明确要求归档时，DevOps 才把这份稿件上传到需求系统。
 
-核对 [3.1 发布分支的构建记录](https://github.com/sqsqsq/agent-maison/blob/68b14434dbf1522a627d4366bd5caa24e67bf7d4/RELEASE-NOTES-v3.1.0.md)后，我们在构建源 `8a754522` 找到三处需要协调的地方。若已有公开入口，请给出调用位置和最小示例。文末另有一个关于图源写入范围的问题。
+Maison 负责受理、分档、正式设计与质询、施工、独立核验和交付调度。DevOps 负责企业成文规则、项目知识、写稿和审稿方法、取材及平台脚本。业务 Story 写给人看，与工程实现共用正式依据，不产生新的工程要求。`component-blueprint.review.md` 继续由 Maison 维护。
 
-## 1. 在决定跳过写作之前，调用已启用的写作提供方
+我们依据 [Br_release_3.1.0 的发布记录](https://github.com/sqsqsq/agent-maison/blob/68b14434dbf1522a627d4366bd5caa24e67bf7d4/RELEASE-NOTES-v3.1.0.md)核对了构建源 `8a754522`。下文链接均指这份构建。前三项请求涉及成文决定、微型路径和独审调度。最后两项想确认现有接口怎样处理关联文件与用户指定的稿件。若已有公开路径，给一个最小调用示例就能帮助我们接入。
 
-同样是小型开发，用户都没点名要文稿。内网单需要交本地 Story，本地需求则可能免写。业务规则由 DevOps 维护。我们希望用户一次提出开发请求就能办完。
+## 1　让提供方决定本单是否需要 Story
 
-[当前协调器](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L298-L320)在没有交付意图或 `publication=none` 时直接跳过，随后才选择绑定。[现有写作知识和回传动作](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/docs/evolution/extension-protocol-v1.md#L187-L203)在作者获派或回传时才有用，无法影响此前的选择。
+同样是小型开发，用户都没有提写稿。内网单 AR-123 必须交本地 Story，另一份本地小改动可免写。内网编号与规模的对照只在 DevOps 维护。Maison 只需要把原需求标识、实际规模和用户对文稿的原意交给所选提供方。拆成几个施工单元都只判断原需求。
 
-**希望在原需求标识和实际规模确定后，先确定提供方，再询问是否成文。** 能否复用[现有选择逻辑](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L105-L115)，有外部来源时按来源插件选择，本地请求按项目已启用的唯一适用提供方选择？这一步只为确定本地成文需求，不执行回传。
+[前门](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/docs/operations/project-entry.md#L9-L19)已经能在受理时选择 `publication=local`。这可以处理一开始就明确要本地稿的请求。难点是首次指认来源时，可能还没取到材料、也没确定规模。若当时按未提写稿选了 `none`，有三处影响。
 
-请传入原单号或本地需求标识、实际规模和用户对文稿的原意。拆分施工单元后仍按原需求判断。DevOps 负责解释成文规则，返回应写本地稿或免写。没有提写稿与明确排除写稿要能区分。若明确要求与企业规则冲突，DevOps 说明冲突，沿原请求澄清，Maison 无需内置企业规则。调用失败也不能推定免写。外部发送另核原请求授权。
+- [同一用户消息](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/request-intake.ts#L212-L219)受理后不能用不同的解释再提交一次。
+- [受管入口](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/goal-phase-runtime.ts#L2786-L2791)先取得交付计划，`none` 在[收尾选择](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/goal-phase-runtime.ts#L894-L896)就不会挂写作调用。
+- 即使到达[交付协调器](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L298-L320)，无意图或 `none` 也先跳过，之后才选择写作绑定。作者指引来不及改变这个决定。
 
-联验时用两份同为小型、未提写稿的开发请求。两份都调用提供方，按各自答复只生成其中一份本地稿，均不上传。只取材料的请求到取件为止。
+**请确认能否把用户原意和提供方的本地交付决定分开。** 在原单和规模可用、最终跳过或派写之前，沿[已有绑定选择](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L105-L115)找到本单提供方。外部单按本次来源，本地请求按已启用的适用提供方。直接办理和受管流程消费同一结果。不要求用户再补一句“写 Story”，不改写原消息，不让本地写作决定产生外写权。
 
-## 2. 让无蓝图的微型需求也能交本地稿
+只取材料继续用 `source_only`，到取件即止。用户没提写稿时由插件按本单规则判断。用户明确要稿时写本地稿。若用户明确不要稿却与企业必交要求冲突，DevOps 指出分歧，沿原请求澄清。请保留这几种原意，避免用一个 `none` 代表它们。
 
-有些改动只需改一处文案，工程上适合微型路径，企业流程仍要求交稿。[当前受管入口](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/goal-phase-runtime.ts#L3154-L3173)在微型需求要求 Story 时等待用户改为小型设计或撤回交付要求。[成文依据](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L165-L206)也依赖蓝图和绑定内容。只取消等待仍缺作者输入。
+**联验。** 两个同为小型的请求“开发 AR-123”和“修复本地 ISSUE-206”都调用提供方，前者成文，后者可免。将本地请求换成中型，按插件答复交稿。均不上传。“只拉取 AR-123 的材料”只取件。
 
-**希望保留微型工程路径，由 Maison 选择适合的写作时机。** 只要在本单正式交付前，作者能取得本次已确认的原要求、补充决定、改动对象和可验证的预期，就能据实成文。输入可直接引用已有材料，无需为写稿生成空蓝图、施工单元或验收编号。
+## 2　微型需求不升档也能交付
 
-联验时对同一个微型改动分别返回应写与免写。两次都按微型深度办理，只有前者取得本地稿。
+“开发 AR-124，把现有提示中的错字改掉”可能只需直接改动。它仍须交稿。当前有两条路径需要分别确认。
 
-## 3. 在成稿交付前组织独立审查，并把问题交回有权修改的人
+- [特别简单的直接路径](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/docs/operations/project-entry.md#L73-L79)可以直接修改，未必经过受管设计交付。
+- [受管路径](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/goal-phase-runtime.ts#L3154-L3173)在微型要求 Story 时等待升级或撤回。[作者依据](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L165-L206)又从蓝图取得。即使取消等待，输入仍不完整。
 
-设计质询完成时，业务稿还没有写出。即使正式设计正确，成稿也可能把“等服务端补写”写成“用户重新下单”。[当前协调器](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L401-L438)核对写入范围、非空正文与输入版本后，可以返回本地成功或准备回传。回传动作覆盖不到只交本地稿的请求。
+**请由 Maison 选择写作时机。** 在正式交付前，让作者取得本单已核的用户要求、补充决定、改动对象、可验证预期和正文写权。保持实际规模，无需空蓝图、空施工单元或假验收编号。
 
-在本地复用[零施工单元的正式设计用例](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/tests/unit/design-publication.unit.test.ts#L822-L885)时，模拟作者只写标题和换行，协调器就返回了 `local`。这个用例没有连接真实需求系统。
+另请确认用户随后明确要求“把 AR-124 归档”时，怎样指认无蓝图的本单依据。当前[归档载荷](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L24-L49)中的设计类型只有 `compact` 和 `full`。DevOps 不应自行伪造这两个类型。
 
-**希望复用 Maison 的独立执行、收件和返修调度能力。** 对启用此项审查的提供方，在作者交回后、本地正式签收或首次外写之前，安排独立角色执行插件提供的审查任务，接收与本版正文和依据对应的结论。
+**联验。** 分别核直接办理和受管路径的微型需求。应写时取得本地稿，工程规模保持微型。再单独授权一份归档，只有该单进入平台脚本。
 
-- DevOps 负责审查方法、业务材料、判据和问题定位。Maison 无需理解章节、阅读顺序或业务规则。
-- 审查通过才交付。未完成时接续原任务。否决时保留完整意见，表达问题回写作者，依据问题回原设计责任方。修订后按新版本核验。
-- 同一稿件、依据和审查范围未变时沿用有效结果。已收的否决不能因换稿而丢失，旧稿通过也不能替新稿签收。
+## 3　成稿后、正式交付前接收独立判断
 
-联验时让正式设计明确禁止重复下单，稿件却允许用户再下一单。读者应能指出错误和后果。核对原作者是否拿到意见、错误版本是否同时被挡在本地签收和远端写入之前、改正后能否沿原请求继续。
+设计质询通过时，Story 还没有写出。即使设计明确“已扣款，等服务方补写”，稿件仍可能误写“再次下单”。[当前协调器](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L401-L438)校验写界、文件摘要和输入稳定性后即可返回本地结果，或进入外写。回传脚本无法覆盖只交本地稿的情况。
 
-## 另请确认图源处理和正文归档的边界
+我们复用[零施工单元的原生用例](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/tests/unit/design-publication.unit.test.ts#L822-L885)做过隔离对照。模拟作者只写标题和换行就能取得 `local`。它只能证明文件交回，未涉及真实平台和真实作者。
 
-我们比对了两份同标 3.1.0 的构建。早期 `70249c20` 的旧插件由主会话和多个脚本分别产出正文、图源、回执和备份。[12 月 4 日加入专用写作者](https://github.com/sqsqsq/agent-maison/commit/be85e562612249f080e31693fc9b8e598c01c291)后，[当前写界](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L261-L278)只授权本次指定的那份 Markdown。我们理解它限制的是这次写作调用，既有图源等文件可以在需求目录中由其他获权动作维护。
+**请复用原有独立执行和收件能力。** 对启用独审的项目，作者交回后、正式本地签收和首次外写之前，安排独立角色执行插件提供的读稿任务。同一轮只需接一份完整意见。正文、实际引用图、采用依据和审查范围一起确定结论的适用版本。
 
-**请指出处理关联图源的实际入口。** 正文可直接内嵌 Mermaid。需要同图 SVG 或单独可编辑图源时，插件可由哪个执行者在何时生成，并让读者拿到对应版本？若能沿现有入口完成，请给出最小示例，无需放开整个目录。
+- 通过且对象未变可沿用。未完成时续原任务，已有否决先收件再修。
+- 文字或图义错误交回作者。正式依据错误交还设计责任方。修订后按新稿核验，旧结论不能放行新稿。
+- 章节、材料读序和业务反例由 DevOps 自己维护。无需框架按章派发、解锁或记分。
 
-归档由脚本把获准的本地正文上传到需求系统。设计质询和设计评审稿由 Maison 负责。仅在平台要求另附已有设计参考时，我们还需确认[单正文读回](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L239-L246)以外的附件结果由哪一方接收。评审意见由 DevOps 当作需求变化处理。
+**联验。** 在上述用例让独立读者否决错稿。核本地正式成功和首次外写均未发生，原作者能取得完整意见。修正后同一请求可继续，同版查询不重复派发。
 
-以上三项能力如需改造，请分别说明建议的接入位置和可联验的行为。我们会按你们提供的接口接入，在插件侧完成企业规则、写作与审查方法、取材和更新。
+## 4　请确认关联图源与必交附件的处理位置
+
+[专用写作授权](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L261-L278)仅匹配指定正文。我们会将普通 Mermaid 留在正文里。确需独立 SVG 或可编辑图源时，请指出哪个已有动作能在作者写作窗口之外取得明确的资源写权，并让独立读者拿到同一版图文。无需放开整个需求目录。
+
+常规归档只上传本地 Story。若平台另行要求设计参考，我们会使用 Maison 已生成的同版设计评审稿。当前[回执比较](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L239-L246)验证单份正文。设计稿摘要能认回版本，不能证明附件送达。**正文已写、必交附件失败时，DevOps 能否自行保留逐件结果，沿同一归档调用只补附件，等必交件齐全才回正式成功？** 请说明怎样续办。我们不要求 Maison 另建附件台账。
+
+## 5　请确认怎样归档用户指定的已有稿件
+
+用户可能先让写作模型改好一段话，再要求“把 AR-123 现在这份稿归档”。[当前重派条件](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L401-L424)在正文与原记录摘要不同时会重新派作者。我们希望先按本单依据核当前稿及独审结论，再上传用户指定版本。请指出获权修订后更新稿件身份、沿原请求复核和归档的入口。普通改稿由作者处理，不要求新增人工审批流程。
+
+还请确认显式命令 `/story archive AR-123` 的支持方式。[当前原话核验](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/request-intake.ts#L138-L148)要求同单号及未被引用的“归档”或“送审”。只有英文命令的原始消息不满足这项文字条件。若已有支持显式命令的入口，请给出例子。我们不会将原命令改写成另一条用户消息。询问用法、引用、否定及异单都不能触发写入。
+
+## DevOps 自己负责的部分
+
+我们会改清单和各角色指引，把原规格与方案内容接到正式蓝图、施工单元和真实验收。业务评审意见、材料更新走 `story update`。`archive` 先把即将覆盖的旧正文备份到本地再上传。`restore` 将那份备份传回原单。它与归档结果未知时的只读查询 `recover_only` 分开。长任务的组织、同单纠错、知识应用和使用记录先用已有能力落实，不请求新增阶段或独立调度器。
+
+请按 1–5 项回复已有的公开入口和最小示例。若需要改造，请指出由哪一方改、什么结果可以联验。
