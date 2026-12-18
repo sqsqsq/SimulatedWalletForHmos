@@ -29,7 +29,7 @@ flowchart TD
     class T,C source
 ```
 
-例如“审了几轮仍漏掉异常”。从[目标 B](doc/DevOps设计目标.md#goal-b) 和 [G](doc/DevOps设计目标.md#goal-g)核读者与作者各要做成什么。在[架构](doc/DevOps能力与架构全景.md#谁能退回哪一件)分清设计、稿件和工程各归谁改。按[软件实现](doc/project/maintenance/软件实现设计/03-模型任务装配与审查纠错.md#成稿怎么审)查哪份原件在何时交给谁、否决是否送回。最后用[标准](doc/DevOps评价标准.md#怎样评价模型流程与交互)区分首稿漏报与改稿新错。
+例如“审了几轮仍漏掉异常”。从[目标 B](doc/DevOps设计目标.md#goal-b) 和 [G](doc/DevOps设计目标.md#goal-g)核读者与作者各要做成什么。在[架构](doc/DevOps能力与架构全景.md#谁能退回哪一件)分清设计、稿件和工程各归谁改。按[软件实现](doc/project/maintenance/软件实现设计/模型任务设计.md#成稿怎么审)查哪份原件在何时交给谁、否决是否送回。最后用[标准](doc/DevOps评价标准.md#怎样评价模型流程与交互)区分首稿漏报与改稿新错。
 
 只改装配就更新实现设计，改了责任边界同时改全景。用户期望有变，先修目标，再复核标准和两层设计。测试规程负责取证，不能以已有用例反推应交范围。
 
@@ -37,8 +37,8 @@ flowchart TD
 |---|---|
 | 设计目标 | [功能、产物与消费模型行为](doc/DevOps设计目标.md) |
 | 架构设计 | [DevOps 能力与架构全景](doc/DevOps能力与架构全景.md) · [放大总图](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) |
-| 软件实现设计 | [主设计与分层](doc/DevOps软件实现设计.md) · [一次请求的文件调用表](doc/DevOps软件实现设计.md#从请求到交回的文件调用表) · [规格和实施方案怎样进到 CU](doc/DevOps软件实现设计.md#规格和实施方案怎样进到-cu) |
-| 实现附录 | [01 从产物查脚本](doc/project/maintenance/软件实现设计/01-业务流程与交付文件.md) · [02 从绑定查接收者](doc/project/maintenance/软件实现设计/02-插件装配与知识文件.md) · [03 从误判查指令和同单纠正](doc/project/maintenance/软件实现设计/03-模型任务装配与审查纠错.md) |
+| 软件实现设计 | [目标目录](doc/DevOps软件实现设计.md#目标目录) · [分层与业务对象](doc/DevOps软件实现设计.md#运行结构) · [按流程查接口](doc/DevOps软件实现设计.md#从请求到交回的文件调用表) · [模型任务详设](doc/project/maintenance/软件实现设计/模型任务设计.md) |
+| 知识怎样进入需求和工程 | [规格与方案的实际载体](doc/DevOps软件实现设计.md#规格和实施方案怎样进到-cu) · [看到、理解、应用、传递](doc/DevOps软件实现设计.md#同一条知识如何穿过各角色) |
 | 评价标准 | [Story 十章](doc/DevOps评价标准.md#b2-完整业务与用户旅程) · [Spec 和 Plan](doc/DevOps评价标准.md#四工程规格与实施方案的内容标准) · [图文与阅读质量](doc/DevOps评价标准.md#图文与阅读质量) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) |
 | 当前做到哪里，有哪些实际限制 | [版本规划](doc/spec/版本规划.md) · [发布记录](doc/release/) · [诊断](doc/diagnosis/) |
 | 为什么作出这些选择 | [演进记录](doc/EVOLUTION.md) · [维护经验](doc/LESSONS.md) · [历史归档](doc/archive/README.md) |
