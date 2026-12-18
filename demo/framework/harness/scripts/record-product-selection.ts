@@ -29,7 +29,6 @@ import { readExistingConfigFromDisk } from './utils/config-builder';
 import {
   loadLocalConfig,
   updateLocalConfig,
-  writeLocalConfig,
   type FrameworkLocalConfig,
 } from './utils/framework-local-config';
 import { probeDeclaredProducts } from './utils/hvigor-runner';
@@ -74,7 +73,6 @@ export interface RecordProductSelectionResult {
 export interface RecordProductSelectionDeps {
   atomicWriteFile?: (target: string, body: string) => void;
   updateLocalConfig?: (root: string, updater: (cur: FrameworkLocalConfig) => FrameworkLocalConfig) => void;
-  writeLocalConfig?: (root: string, config: FrameworkLocalConfig) => void;
   readAfterWrite?: (
     root: string,
   ) => { cfgPreferredProduct: unknown; localConfirmedValue: unknown };
@@ -90,10 +88,11 @@ function defaultReadAfterWrite(root: string): { cfgPreferredProduct: unknown; lo
 }
 
 function restoreLocalSnapshot(root: string, priorLocalText: string | null): void {
+  const file = path.join(root, 'framework.local.json');
   if (priorLocalText !== null) {
-    writeLocalConfig(root, JSON.parse(priorLocalText) as FrameworkLocalConfig);
+    atomicWriteFile(file, priorLocalText);
   } else {
-    fs.rmSync(path.join(root, 'framework.local.json'), { force: true });
+    fs.rmSync(file, { force: true });
   }
 }
 
@@ -169,7 +168,6 @@ export function recordProductSelection(
 
   const doAtomicWriteFile = deps.atomicWriteFile ?? atomicWriteFile;
   const doUpdateLocalConfig = deps.updateLocalConfig ?? updateLocalConfig;
-  const doWriteLocalConfig = deps.writeLocalConfig ?? writeLocalConfig;
   const doReadAfterWrite = deps.readAfterWrite ?? defaultReadAfterWrite;
 
   // ③ 两阶段写入 + 失败回滚（fail-closed）
@@ -201,16 +199,15 @@ export function recordProductSelection(
 
   // ④ 一致性复核：config 与 local 的值必须逐字等于目标值；失败则恢复两份快照并抛错
   //    （review P1：不一致时不得以"已落盘"+0 退出）。
-  const recheck = doReadAfterWrite(projectRoot);
-  const configMatchesLocal = recheck.cfgPreferredProduct === value && recheck.localConfirmedValue === value;
-  if (!configMatchesLocal) {
+  try {
+    const recheck = doReadAfterWrite(projectRoot);
+    if (recheck.cfgPreferredProduct !== value || recheck.localConfirmedValue !== value) {
+      throw new Error(`config.preferredProduct=${String(recheck.cfgPreferredProduct ?? '(缺失)')}, ` +
+        `local.confirmed.value=${String(recheck.localConfirmedValue ?? '(缺失)')}，期望均为 "${value}"`);
+    }
+  } catch (error) {
     try {
-      // 恢复 config（原文）与 local（原内容/原本不存在则删除）
-      if (priorLocalText !== null) {
-        doWriteLocalConfig(projectRoot, JSON.parse(priorLocalText) as FrameworkLocalConfig);
-      } else {
-        fs.rmSync(path.join(projectRoot, 'framework.local.json'), { force: true });
-      }
+      restoreLocalSnapshot(projectRoot, priorLocalText);
       doAtomicWriteFile(cfgPath, priorConfigText);
     } catch (rollbackErr) {
       throw new Error(
@@ -220,10 +217,7 @@ export function recordProductSelection(
     }
     clearFrameworkConfigCache();
     throw new Error(
-      `[record-product-selection] 双写一致性复核失败：config.preferredProduct=${String(
-        recheck.cfgPreferredProduct ?? '(缺失)',
-      )}, local.confirmed.value=${String(recheck.localConfirmedValue ?? '(缺失)')}，` +
-        `期望均为 "${value}"。已恢复两份快照，请重试。`,
+      `[record-product-selection] 双写一致性复核失败：${(error as Error).message}。已恢复两份快照，请重试。`,
     );
   }
 
@@ -231,7 +225,7 @@ export function recordProductSelection(
     product: value,
     configPath: cfgPath,
     localPath: path.join(projectRoot, 'framework.local.json'),
-    configMatchesLocal,
+    configMatchesLocal: true,
   };
 }
 

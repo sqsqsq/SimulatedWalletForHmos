@@ -201,8 +201,14 @@ function verifyManagedWrite({ projectRoot, filePath }) {
         const physical = path.resolve(fs.realpathSync(parent), path.relative(parent, target));
         const logicalTarget = path.resolve(boundary.projectRoot, path.relative(projectRoot, target));
         const physicalTarget = path.resolve(boundary.projectRoot, path.relative(physicalRoot, physical));
-        if (workUnitAuthority.workUnitMayWritePath(boundary, logicalTarget, request.snapshot_options)
-          && workUnitAuthority.workUnitMayWritePath(boundary, physicalTarget, request.snapshot_options)) return;
+        const allowed = file => {
+          const relative = path.relative(boundary.projectRoot, file).replace(/\\/g, '/');
+          const same = value => process.platform === 'win32' ? value.toLowerCase() === relative.toLowerCase() : value === relative;
+          const isNew = request.snapshot_options?.wholeProject && Array.isArray(request.pre_snapshot?.entries)
+            ? !request.pre_snapshot.entries.some(entry => same(entry.path)) : !fs.lstatSync(file, { throwIfNoEntry: false });
+          return workUnitAuthority.workUnitWriteDisposition(boundary, file, request.snapshot_options, isNew) !== 'denied';
+        };
+        if (allowed(logicalTarget) && allowed(physicalTarget)) return;
         reason = `目标超出本调用签发写权：${filePath}`;
       }
     }

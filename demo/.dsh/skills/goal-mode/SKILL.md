@@ -1,6 +1,6 @@
 ---
 name: goal-mode
-description: 目标模式薄入口；原始需求与初始设计由共同 runtime 受管，会话 next/report 或后台运输
+description: 通过会话 next/report 或后台推进原请求和正式 Change Unit 的共同施工、独立核验与恢复
 ---
 
 # 跳板文件

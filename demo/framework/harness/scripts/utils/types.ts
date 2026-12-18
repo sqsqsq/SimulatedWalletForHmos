@@ -37,7 +37,6 @@ export function adapterModelBinding(pin?: { adapter?: string; value: string; sou
 // Harness 公共类型定义
 // ============================================================================
 
-import type { RefElementEntry } from './fidelity-shared';
 import type { CapabilityResolution } from './capability-resolution';
 
 /**
@@ -747,7 +746,7 @@ export interface HarnessRunSummary {
   /** plan 07a41ec6 T7：沿用既往 PASS 闭环时在场；当前 subject 自身已验真时缺席 */
   verifier_closure?: VerifierClosureRecord;
   script_report: string;
-  merged_report: string;
+  merged_report?: string;
   /** verifier 能力 enabled 时才装配（1.3 起为条件字段）。 */
   ai_prompt?: string;
   summary_json: string;
@@ -927,17 +926,11 @@ export type CapabilityKey =
   | 'coding.compile'
   | 'coding.deps_install'
   | 'coding.lint'
-  | 'coding.visual_parity'
   | 'ut.compile'
   | 'ut.run'
   | 'device_test.run'
   | 'device_test.build'
   | 'device_test.install'
-  | 'device_test.visual_diff'
-  | 'spec.visual_handoff'
-  | 'spec.ui_spec'
-  | 'spec.asset_acquisition'
-  | 'plan.visual_parity';
 
 export type PersonalPrerequisiteId = 'agent_adapter' | 'deveco_toolchain';
 
@@ -989,6 +982,8 @@ export interface ExtensionBinding {
   absPath?: string;
   action?: ExtensionMcpAction;
   summary?: string;
+  /** 相对本需求目录的归档正文路径。 */
+  document?: string;
   enabled: boolean;
   selected: boolean;
   localOutput?: true;
@@ -1124,98 +1119,12 @@ export interface FeatureCheckContext {
   featureSpec: FeatureSpec;
   /** init 阶段专用：CLI --adapter 透传值（其他阶段为 undefined） */
   adapter?: string;
-  /**
-   * spec：Visual Handoff 脚本守门档位（framework.config.json → spec.visual_handoff_enforcement，**opt-in**）。
-   * 未设置（整个 `spec` 段缺失或未配置 enforcement）时 check-spec 对「缺失 ui_change 块」静默。
-   */
-  visualHandoffEnforcement?: 'strict' | 'warn' | 'reachable' | 'off';
-  /** spec：`spec.visual_sources`（opt-in）；未设置则为 undefined */
-  specVisualSources?: {
-    external_roots?: Record<string, string>;
-    allow_absolute_paths?: boolean;
-    allow_network_paths?: boolean;
-  };
   /** paths.docs_committed；默认语义见 framework.config.template.json */
   docsCommitted?: boolean;
-  /** CLI `--skip-visual-handoff`：跳过 Visual Handoff 相关脚本检查 */
-  skipVisualHandoff?: boolean;
   /** testing CLI `--report-reconcile-only`：只读既有执行产物并重算报告/门禁 */
   reportReconcileOnly?: boolean;
   /** plan 07a41ec6 T6：testing 专属——忽略同执行键复用，强制真机真跑 */
   forceDevice?: boolean;
-  /** spec：ui-spec 脚本守门档位（framework.config.json → spec.ui_spec_enforcement，opt-in） */
-  uiSpecEnforcement?: 'strict' | 'warn' | 'reachable' | 'off';
-  /** CLI `--skip-ui-spec`：跳过 ui-spec 相关脚本检查 */
-  skipUiSpec?: boolean;
-  /** coding：visual parity 脚本守门档位（framework.config.json → coding.visual_parity_enforcement） */
-  visualParityEnforcement?: 'strict' | 'warn' | 'reachable' | 'off';
-  /** CLI `--skip-visual-parity`：跳过 visual parity 脚本检查 */
-  skipVisualParity?: boolean;
-  /** 来自 spec Visual Handoff yaml 块，经能力钳制后的**有效**档位；默认 semantic_layout */
-  fidelityTarget?: 'pixel_1to1' | 'semantic_layout' | 'reference_only';
-  /**
-   * E2（多模态降级阶梯 plan d4a8f3c6）：钳制前的**原始声明**档位（未钳制，用户/spec 意图）；
-   * 未钳制时与 fidelityTarget 相同。供 ratchet 回升 + fidelity_target_intent_nudge 判"是否
-   * 合法钳制"（能力钳制的合法降级 vs agent 擅自降级）区分用。
-   */
-  declaredFidelityTarget?: 'pixel_1to1' | 'semantic_layout' | 'reference_only';
-  /** fidelityTarget 是否因能力钳制而偏离 declaredFidelityTarget */
-  fidelityClamped?: boolean;
-  /** 钳制原因（fidelityClamped=true 时有值） */
-  fidelityClampReason?: 'no_vision_ocr_available' | 'no_vision_no_ocr';
-  /** 验收严格度（plan f6b2d9a4 三轴之一；SSOT=fidelity-intent.json）——缺省 best_effort。
-   * 裁决类逻辑（severity 抬升/人确认/completion 封顶）读 isHardPixelContract。 */
-  acceptanceStrictness?: 'best_effort' | 'hard';
-  /** 本 invocation 中 spec.asset_acquisition provider 是否确认执行（v7 P1-2：
-   * 盲档 crop 免 c3 的可执行判据——skip/throw 时磁盘旧报告不构成豁免）。 */
-  assetAcquisitionProviderRan?: boolean;
-  /** 来自 fidelity-intent SSOT（首产）或 spec Visual Handoff yaml 投影；默认 approximate */
-  assetAcquisitionMode?: 'approximate' | 'auto_crop' | 'user_dir';
-  /** pixel_1to1 联动后的有效素材模式 */
-  effectiveAssetAcquisitionMode?: 'approximate' | 'auto_crop' | 'user_dir';
-  /** spec Visual Handoff fidelity_deferrals 解析结果 */
-  fidelityDeferrals?: Array<{
-    element_id: string;
-    reason?: string;
-    human_signed?: boolean;
-    signed_by?: string;
-    signed_at?: string;
-  }>;
-  /**
-   * capture-completeness 分母（同 run 内存 manifest）。
-   * structured 派生与磁盘 VL 条目合并后由 checkStructuredRefElements 注入；
-   * 优先于只读 ref-elements.yaml，避免 verify 路径写盘。
-   */
-  refElementsManifest?: RefElementEntry[];
-  /** refElementsManifest 溯源说明（报告/details 用） */
-  refElementsManifestDetail?: string;
-  /**
-   * t4（plan f3a8c6d2）：视觉熔断资格的**唯一裁决**（同 run 内存传递，不落盘、
-   * 不进 summary/schema）。
-   *
-   * 单点产出：`captureVisualDiff` 按穷举矩阵裁决；capture 未运行的路径由 check-testing
-   * 在派发 visual diff 前补 `CAPTURE_NOT_RUN_ELIGIBILITY`——**结构上不可能漏**，
-   * 因为"ctx 上没有值"就等于"没跑过 capture"，无需再去反推不完整的失败分类。
-   * 单点消费：visual-diff-check 用它同时约束 `fingerprintable`（熔断资格闸）与
-   * `actionable_residual`，不再维持多个可能互相矛盾的字段。
-   *
-   * 未设置（undefined）= 非 device 采集路径（如单测直调 checkVisualDiff）→ 既有行为不变。
-   * 形状见 profiles/hmos-app/harness/visual-diff-capture.ts 的 `VisualFuseEligibility`
-   *（core 不反向依赖 profile 类型，此处按结构声明）。
-   */
-  visualFuseEligibility?: {
-    eligible: boolean;
-    actionableMissingIds: string[];
-    reason: string;
-  };
-  /** adapter 是否声明 multimodal（M3）；不支持则上下文注入降级 */
-  adapterMultimodal?: boolean;
-  /** adapter 图片输入能力分级（M3）；none | tool_read | native_attach */
-  adapterImageInput?: 'none' | 'tool_read' | 'native_attach';
-  /** 实际采用的图片输入能力来源，供检查报告披露。 */
-  adapterImageInputSource?: string;
-  /** 保真钳制所用能力来源；无冻结快照时可由更严格的执行身份判据决定。 */
-  fidelityClampVisionSource?: string;
   /** project profile（framework/profiles）。缺配置时由 config 归一为 hmos-app */
   resolvedProfile: HarnessResolvedProfile;
   /** framework 资产根（standalone = projectRoot；consumer = projectRoot/framework） */

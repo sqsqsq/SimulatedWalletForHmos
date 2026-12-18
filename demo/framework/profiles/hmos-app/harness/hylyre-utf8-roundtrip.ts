@@ -1,6 +1,5 @@
 // ============================================================================
 // hylyre-utf8-roundtrip.ts — 中文 selector 全链路 UTF-8 round-trip doctor
-// （visual-capability-truth S2 / P0-B；openspec visual-diff delta）
 // ----------------------------------------------------------------------------
 // 走**真实链路**而非 echo stdout：Node 写含中文 by_text 的 steps JSON（UTF-8）→
 // hylyre 自己的 loader `load_steps_json_array` 解析 → 提取 selector predicate →

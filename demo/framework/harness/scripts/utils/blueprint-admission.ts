@@ -34,7 +34,7 @@ export function currentBlueprintSliceId(blueprint: BlueprintRecord): string | un
 export function deriveBlueprintAdmission(blueprint: BlueprintRecord, upstreamIssues: BlueprintIssue[] = []): DerivedBlueprintAdmission {
   const sliceId = currentBlueprintSliceId(blueprint);
   const blockerIds = upstreamIssues.filter(item => item.severity === 'BLOCKER').map(item => item.id);
-  const rootQuestionsComplete = !blockerIds.some(id => id.startsWith('app_lens_') || id.startsWith('blueprint_questioning_'));
+  const rootQuestionsComplete = !blockerIds.some(id => id.startsWith('app_lens_'));
   const contractsReady = asRecords(blueprint.contracts).length > 0
     && !blockerIds.some(id => id.startsWith('blueprint_contract_'));
   const designRefsReady = !blockerIds.some(id =>
@@ -72,7 +72,7 @@ export function validateBlueprintAdmission(
   if (!admission) return [issue('blueprint_admission_missing', '$.review_summary.admission', '缺少分层准入结果。')];
   const derived = deriveBlueprintAdmission(blueprint, upstreamIssues);
   if (admission.root_questions_complete !== derived.root_questions_complete) {
-    out.push(issue('blueprint_admission_self_asserted', '$.review_summary.admission.root_questions_complete', `root_questions_complete 必须由实际 App lens/质询覆盖派生为 ${derived.root_questions_complete}。`));
+    out.push(issue('blueprint_admission_self_asserted', '$.review_summary.admission.root_questions_complete', `root_questions_complete 必须由实际 App lens 检查派生为 ${derived.root_questions_complete}。`));
   }
   const currentSlice = asRecord(admission.current_slice);
   if (!currentSlice || !nonEmptyString(currentSlice.slice_id)) {

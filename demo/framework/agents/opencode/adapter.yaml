@@ -29,9 +29,7 @@ user_confirmation:
   interaction_renderer_rule: templates/rules/interaction-renderer.md
 
 # opencode run stdin headless 无确认读图能力（按实测定档 none）
-image_input: none
 
-# 视觉委托（plan ab072691）：本 adapter 可作**只读视觉 provider**。
 # 只读手段=结构化权限声明把 edit/bash 等非只读工具置 deny（配合全局 pure 档）；
 # **绝不复用** goal headless 的 --dangerously-skip-permissions argv。
 # 运行时 argv SSOT：harness/scripts/utils/visual-provider-invoke.ts。
@@ -43,12 +41,6 @@ image_input: none
 #   `events_json` 终稿信封形状即由本轮真实样本钉死：NDJSON `{type,timestamp,sessionID,part}`，
 #   正文取 `type==='text'` 行的 `part.text`、终止锚点 `type==='step_finish'`、见 `type==='error'`
 #   即判无终稿（实测 401/403 两类 API 错误均在此被挡为 invalid，不会伪造正文）。
-visual_provider:
-  readonly_invoke: permission_deny_non_read
-  image_transport: native_image_flag
-  stdout_envelope: events_json
-  model_replay: '-m'
-
 goal_capability:
   # 会话完整交付共用 goal-mode-entry --next / --report-result，命令退出后按请求原件执行。
   # 隔离字段名仅历史兼容；作者使用本单元专用上下文，不能回主会话施工，必需核验仍真实独立。

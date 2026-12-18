@@ -3,9 +3,12 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import {
   assertFencedOwner,
+  quiesceRunOwner,
+  readRunControl,
   type RunFenceToken,
   type RunOwnerKind,
 } from './goal-run-control';
+import { loadGoalCapability, routeGoalCapability } from './goal-adapter-capability';
 
 export const HANDOFF_REQUEST_NAME = 'handoff-request.json';
 
@@ -176,7 +179,7 @@ export function consumeHandoffAtBoundary(
   runDir: string,
   token: RunFenceToken,
   nowMs: number = Date.now(),
-  options: ReadHandoffRequestOptions = {},
+  options: ReadHandoffRequestOptions & { rejectTarget?: (kind: RunOwnerKind) => string | undefined } = {},
 ): ConsumeHandoffResult {
   assertFencedOwner(runDir, token, 'handoff_poll');
   const request = readHandoffRequest(runDir, { ...options, now_ms: options.now_ms ?? nowMs });
@@ -186,6 +189,7 @@ export function consumeHandoffAtBoundary(
   if (request.run_id !== token.run_id) reason = 'wrong_run';
   else if (request.from_epoch !== token.epoch) reason = 'stale_epoch';
   else if (new Date(request.expires_at).getTime() <= nowMs) reason = 'expired';
+  else reason = options.rejectTarget?.(request.target_owner_kind) ?? null;
   if (reason) {
     const rejected: GoalHandoffRequestV1 = {
       ...request,
@@ -212,7 +216,7 @@ export function acceptConsumedHandoff(
 ): GoalHandoffRequestV1 | null {
   assertFencedOwner(runDir, token, 'handoff_accept');
   const request = readHandoffRequest(runDir);
-  if (!request || request.status === 'accepted') return null;
+  if (!request || request.run_id !== token.run_id || request.status === 'accepted') return null;
   if (request.status !== 'consumed' || request.target_owner_kind !== ownerKind) return null;
   if (token.epoch !== request.from_epoch + 1) {
     atomicWrite(mailboxPath(runDir), {
@@ -230,4 +234,50 @@ export function acceptConsumedHandoff(
   };
   atomicWrite(mailboxPath(runDir), accepted);
   return accepted;
+}
+
+
+type EmitHandoff = (event: Record<string, unknown>) => void;
+
+function mailboxOptions(emit: EmitHandoff): ReadHandoffRequestOptions {
+  return { on_quarantined: ({ original_file, quarantined_file, reason }) =>
+    emit({ type: 'handoff_mailbox_quarantined', original_file, quarantined_file, reason }) };
+}
+
+/** Do not spend the transferred epoch on a non-target transport. */
+export function waitingForOtherHandoffOwner(runDir: string, runId: string, kind: RunOwnerKind): boolean {
+  const request = readHandoffRequest(runDir);
+  return request?.status === 'consumed' && request.run_id === runId && request.target_owner_kind !== kind
+    && readRunControl(runDir, runId)?.current_epoch === request.from_epoch;
+}
+
+export function acceptRuntimeHandoff(runDir: string, token: RunFenceToken, kind: RunOwnerKind, emit: EmitHandoff): boolean {
+  const request = readHandoffRequest(runDir, mailboxOptions(emit));
+  if (request?.status !== 'consumed') return true;
+  const accepted = acceptConsumedHandoff(runDir, token, kind);
+  if (!accepted) {
+    quiesceRunOwner(runDir, token);
+    return false;
+  }
+  emit({ type: 'handoff_accepted', request_id: accepted.request_id, from_epoch: accepted.from_epoch, epoch: token.epoch, owner_kind: kind });
+  return true;
+}
+
+/** Only call after real handback/settlement or before issuing the next operation. */
+export function yieldRuntimeHandoff(runDir: string, token: RunFenceToken, frameworkRoot: string, adapter: string, emit: EmitHandoff): boolean {
+  const control = readRunControl(runDir, token.run_id);
+  const result = consumeHandoffAtBoundary(runDir, token, Date.now(), { ...mailboxOptions(emit), rejectTarget: kind => {
+    if (kind === control?.owner?.kind) return 'same_owner_kind';
+    const route = routeGoalCapability(loadGoalCapability(frameworkRoot, adapter), kind === 'process' ? 'unattended' : 'attended',
+      { requireHandoff: true, unattendedPreflightOk: true });
+    return route.kind === 'halt' ? route.reason : undefined;
+  } });
+  if (result.kind === 'rejected') {
+    emit({ type: 'handoff_rejected', request_id: result.request.request_id, from_epoch: result.request.from_epoch, reason: result.reason });
+  }
+  if (result.kind !== 'consumed') return false;
+  emit({ type: 'handoff_requested', request_id: result.request.request_id, from_epoch: result.request.from_epoch,
+    target_owner_kind: result.request.target_owner_kind });
+  quiesceRunOwner(runDir, token);
+  return true;
 }

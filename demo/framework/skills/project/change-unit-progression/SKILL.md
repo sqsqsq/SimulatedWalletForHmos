@@ -12,7 +12,7 @@ Use this Skill when a blueprint has an admitted canonical artifact. Canonical `c
 | 段 | 入口前提 | 出口 |
 |---|---|---|
 | **设计准备段** | admitted blueprint；**canonical CU 数量为 0 合法** | decomposition provider 提临时候选 → consumer validator 校验后**原子**写出 1..N canonical CU → design gate/readiness。停在 selector 之前，不启动 Goal Mode |
-| **施工段** | admitted blueprint **且 ≥1 canonical CU** | selector 选一个 ready CU → `goal-mode-entry --prepare-scope` 生成范围候选（**在任何产品源码改动之前**；主 Agent 只给完成终点、请求结果、明确的请求动作、影响判断及其来源路径；绑定与指纹由机器算；该入口**只生成候选、不冻结范围**，新完整交付在 run 出生时冻结，旧无 run 有效范围先正式转交）→ 同一 GoalPhaseRuntime 单并发推进（会话 next/report、无人值守 detached） → `ready_for_component_closure` |
+| **施工段** | admitted blueprint **且 ≥1 canonical CU** | 运行器从原请求、当前蓝图和 canonical CU 现算施工输入，选择适用的 ready CU。用同一 Goal 请求推进（会话 next/report、后台 detached），直到进入部件组合验收。 |
 
 设计准备段的入口放宽**不传导到施工段**：没有 canonical CU 时，selector 不选择、施工不启动；`design_preparation_required` 表示仍需设计准备，不是原始请求完成。正式完整交付已由同一 Goal runtime 受管时，runtime 继续派发设计职责，真实准入后才交 P2。直接设计调用仍停在 readiness，不能自行启动施工。
 

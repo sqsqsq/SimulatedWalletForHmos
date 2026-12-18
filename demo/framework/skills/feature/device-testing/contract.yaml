@@ -24,4 +24,4 @@ phases:
     produces:
       - { artifact: test-plan@1 }
       - { artifact: test-report@1 }
-    verifies: { check: check-testing.ts }
+    verifies: { check: check-device-request.ts }

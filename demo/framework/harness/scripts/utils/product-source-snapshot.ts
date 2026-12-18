@@ -19,7 +19,7 @@
 //
 // 实现约束（v23 冻结）：递归用 lstat，**不跟随 symlink/junction**（防 Windows junction
 // 循环或逃出预期范围——symlink 记录其自身身份，不进目标）；路径稳定排序后哈希；
-// **配置声明的产品层目录缺失/不可枚举 = 快照失败**（消费点必须 fail-closed，不得调 agent）。
+// 个别缺失层与空目录一样贡献零条目；全部缺失、已有根类型错误或不可读取时快照失败。
 //
 // 与 worktree-digest.ts 的 computeProductWorktreeDigest 职责分离不变：那边是轻量 stale
 // 检测（16 hex、二进制不可见），本模块是密码学级身份（64 hex、按文件原始字节）。
@@ -172,7 +172,7 @@ function sentinel(sha: string, reason: string | null): ProductSourceSnapshotDeta
  *
  * fail-closed 语义：
  * - 产品层未声明 → `no-layers`；
- * - **配置声明的产品层目录缺失或不可枚举 → `unverifiable`**（快照失败；调用方不得调 agent）；
+ * - 所有声明层都缺失，或已有根类型错误、不可枚举、不可读取 → `unverifiable`；
  * - SSOT/根配置文件**不存在是合法态**（新 feature 可能还没写 contracts.yaml）——不存在
  *   就不进快照，之后"凭空出现"会作为新增条目被 diff 捕获。
  */
@@ -185,14 +185,29 @@ export function computeProductSourceSnapshotDetail(
 
   const entries: Array<{ path: string; kind: SnapshotEntryKind; sha256: string }> = [];
 
-  // ① 产品源码层：目录缺失/不可枚举 = 快照失败（这是配置声明过的保护范围）
+  // ① Git 不保存空目录。每次快照仍遍历完整声明，以便捕获后来新增或删除的文件。
+  let hasLayer = false;
   for (const dir of layerDirs) {
     const abs = path.join(projectRoot, dir);
-    if (!fs.existsSync(abs)) {
-      return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `配置声明的产品层目录不存在：${dir}`);
+    let layer: fs.Stats;
+    try {
+      layer = fs.lstatSync(abs);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `lstat 失败：${dir}（${(error as Error).message}）`);
     }
+    if (layer.isSymbolicLink()) {
+      // Check the target type without walking it. collectRoot still records only the link.
+      try { layer = fs.statSync(abs); }
+      catch (error) { return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `产品层链接目标不可访问：${dir}（${(error as Error).message}）`); }
+    }
+    if (!layer.isDirectory()) return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `配置声明的产品层路径不是目录：${dir}`);
     const fail = collectRoot(projectRoot, abs, entries);
     if (fail) return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, fail.reason);
+    hasLayer = true;
+  }
+  if (!hasLayer) {
+    return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `配置声明的产品层目录全部不存在：${layerDirs.join('、')}`);
   }
 
   // ② 需求 SSOT（有 feature 时）：canonical 与 legacy 两个候选路径都看——agent 写哪个都算。

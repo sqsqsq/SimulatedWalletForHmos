@@ -12,6 +12,9 @@ import type {
 import { normalizeCapabilityKey } from './scripts/utils/capability-alias';
 import * as path from 'path';
 import { CheckExecutionError } from './scripts/utils/check-execution';
+import { loadFrameworkConfig } from './config';
+import { loadResolvedProfile } from './profile-loader';
+import type { HylyreResetIdentity } from './scripts/utils/derived-hylyre-plan';
 
 export function getCapability(
   resolved: HarnessResolvedProfile,
@@ -34,33 +37,6 @@ export function isDepsInstallExecutable(resolved: HarnessResolvedProfile): boole
   const provider = c.provider?.trim();
   return Boolean(provider && provider !== 'none');
 }
-
-export function isSpecVisualHandoffSkipped(resolved: HarnessResolvedProfile): boolean {
-  return isCapabilitySkipped(resolved, 'spec.visual_handoff');
-}
-
-export function isSpecUiSpecSkipped(resolved: HarnessResolvedProfile): boolean {
-  return isCapabilitySkipped(resolved, 'spec.ui_spec');
-}
-
-export function isSpecAssetAcquisitionSkipped(resolved: HarnessResolvedProfile): boolean {
-  return isCapabilitySkipped(resolved, 'spec.asset_acquisition');
-}
-
-export function isCodingVisualParitySkipped(resolved: HarnessResolvedProfile): boolean {
-  return isCapabilitySkipped(resolved, 'coding.visual_parity');
-}
-
-export function isPlanVisualParitySkipped(resolved: HarnessResolvedProfile): boolean {
-  return isCapabilitySkipped(resolved, 'plan.visual_parity');
-}
-
-export function isDeviceVisualDiffSkipped(resolved: HarnessResolvedProfile): boolean {
-  return isCapabilitySkipped(resolved, 'device_test.visual_diff');
-}
-
-/** @deprecated v2.3 起改用 `isSpecVisualHandoffSkipped` */
-export const isPrdVisualHandoffSkipped = isSpecVisualHandoffSkipped;
 
 type ProviderModule = Record<string, unknown>;
 
@@ -86,12 +62,6 @@ const PROVIDER_MODULE_BY_ID: Record<string, string> = {
   hdc: 'device-test',
   hdc_app: 'device-test-install',
   hylyre: 'device-test-run',
-  script: 'spec-visual-handoff',
-  script_ui_spec: 'spec-ui-spec',
-  script_visual_parity: 'coding-visual-parity',
-  script_visual_parity_plan: 'plan-visual-parity',
-  script_asset_acquisition: 'spec-asset-acquisition',
-  hylyre_visual_diff: 'device-test-visual-diff',
 };
 
 function requireCapabilityProvider(
@@ -225,6 +195,55 @@ export function dispatchRequestTargetProbe(
     ...(Array.isArray(result?.caseFiles) ? { caseFiles: strings(result.caseFiles) } : {}) };
 }
 
+function requestTestProvider(resolved: HarnessResolvedProfile, key: 'ut.run' | 'device_test.run') {
+  const capability = getCapability(resolved, key);
+  if (!capability?.provider?.trim() || capability.provider === 'none' || isCapabilitySkipped(resolved, key)) return;
+  const mod = requireCapabilityProvider(resolved, key);
+  const meta = (mod as ProviderModule & { provider?: ProviderMetadata }).provider;
+  if ((!meta || meta.exports.includes('runRequestTests')) && typeof mod.runRequestTests === 'function') {
+    return mod.runRequestTests as (ctx: CheckContext<'request'>) => unknown;
+  }
+}
+
+export function supportsRequestDeviceTests(resolved: HarnessResolvedProfile): boolean {
+  try { return !!requestTestProvider(resolved, 'device_test.run'); } catch { return false; }
+}
+
+/** Optional request execution detail from the selected provider, never from the test plan. */
+function requestDeviceCaseStart(resolved: HarnessResolvedProfile): { separateCases: boolean; guidance: string } | undefined {
+  try {
+    const read = requireProviderFunction<() => { separateCases: boolean; guidance: string }>(
+      resolved, 'device_test.run', 'readRequestDeviceCaseStart',
+    );
+    return read();
+  } catch { return undefined; }
+}
+
+export function requestDeviceCaseStartGuidance(resolved: HarnessResolvedProfile): string | undefined {
+  return requestDeviceCaseStart(resolved)?.guidance;
+}
+
+export function runsRequestCasesSeparately(projectRoot: string, frameworkRoot?: string): boolean {
+  if (!frameworkRoot) return false;
+  try {
+    const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
+    return requestDeviceCaseStart(profile)?.separateCases === true;
+  } catch { return false; }
+}
+
+export function readRequestDeviceResetIdentity(projectRoot: string, frameworkRoot: string, installedBundle?: string | null): HylyreResetIdentity | null {
+  if (installedBundle === null) return null;
+  try {
+    const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
+    const read = requireProviderFunction<(root: string, bundle?: string) => HylyreResetIdentity | null>(
+      profile, 'device_test.run', 'readRequestDeviceResetIdentity',
+    );
+    return read(projectRoot, installedBundle);
+  } catch {
+    return null;
+  }
+}
+
 /** Request transport on the same installed test capability; no caller-supplied commands. */
 export function dispatchRequestTests(ctx: CheckContext<'request'>): unknown | Promise<unknown> {
   const key = ctx.phase === 'ut' ? 'ut.run' : 'device_test.run';
@@ -234,13 +253,8 @@ export function dispatchRequestTests(ctx: CheckContext<'request'>): unknown | Pr
     failure_kind: 'capability_missing', blocking_class: 'externalBlocked',
     suggestion: '请 profile 维护者补齐本次专项执行能力后重新发起请求；保留已有有效产物。',
   }); };
-  const capability = getCapability(ctx.resolvedProfile, key);
-  if (!capability?.provider?.trim() || capability.provider === 'none' || isCapabilitySkipped(ctx.resolvedProfile, key)) return unavailable(`request requires unavailable capability ${key}`);
-  const mod = requireCapabilityProvider(ctx.resolvedProfile, key);
-  const meta = (mod as ProviderModule & { provider?: ProviderMetadata }).provider;
-  if (meta && !meta.exports.includes('runRequestTests') || typeof mod.runRequestTests !== 'function') return unavailable(`provider for ${key} does not support runRequestTests`);
-  const fn = mod.runRequestTests as (ctx: CheckContext<'request'>) => unknown;
-  return fn(ctx);
+  const provider = requestTestProvider(ctx.resolvedProfile, key);
+  return provider ? provider(ctx) : unavailable(`request requires an available ${key} provider supporting runRequestTests`);
 }
 
 export function probeUtRunDevices(ctx: CheckContext): any {
@@ -290,252 +304,11 @@ export function looksLikeUtCompileCommandMismatch(ctx: CheckContext, log: string
   return fn(log);
 }
 
-export function dispatchSpecVisualHandoff(ctx: CheckContext, specMarkdown: string): CheckResult[] {
-  const fn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.visual_handoff',
-    'checkVisualHandoff',
-  );
-  const govFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.visual_handoff',
-    'checkFidelityGovernance',
-  );
-  const snapFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.visual_handoff',
-    'checkFidelitySnapshotPromise',
-  );
-  // plan b3d7e5a1 T5：参考图/viewport 尺寸兼容性前置门（兼容时零结果，不改 check 集合）。
-  const viewportFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.visual_handoff',
-    'checkReferenceViewportSpec',
-  );
-  const structFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.visual_handoff',
-    'checkStructuredRefElements',
-  );
-  const lockConflictFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.visual_handoff',
-    'checkAuthoritativeRefLockConflicts',
-  );
-  // checkStructuredRefElements 注入 ctx.refElementsManifest；须在本 dispatch 完成后再跑 dispatchSpecUiSpec
-  // （capture-completeness 同 run 优先读内存 manifest，调序则退化为只读磁盘 ref-elements.yaml）。
-  return [
-    ...fn(ctx, specMarkdown),
-    ...govFn(ctx, specMarkdown),
-    ...snapFn(ctx, specMarkdown),
-    ...viewportFn(ctx, specMarkdown),
-    ...structFn(ctx, specMarkdown),
-    ...lockConflictFn(ctx, specMarkdown),
-  ];
-}
-
-export function dispatchSpecUiSpec(ctx: CheckContext, specMarkdown: string): CheckResult[] {
-  const fn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.ui_spec',
-    'checkUiSpecStructure',
-  );
-  const gateFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.ui_spec',
-    'checkUiSpecFidelityGate',
-  );
-  const captureFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.ui_spec',
-    'checkCaptureCompleteness',
-  );
-  const styleFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.ui_spec',
-    'checkCaptureStyleFields',
-  );
-  // P0-A（plan f2d8c4a6）：bbox 坐标语义门禁——orientation 预检 + OCR 词框交叉校验，系统性转置 BLOCKER。
-  const bboxSemanticFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.ui_spec',
-    'checkUiSpecBboxSemantic',
-  );
-  // P0-D（plan f2d8c4a6）：外部完整性对照（真分母=原图 OCR 全文）+ 结构声明 lint。
-  const externalAuditFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.ui_spec',
-    'checkCaptureExternalAudit',
-  );
-  const structureLintFn = requireProviderFunction<(c: CheckContext, p: string) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.ui_spec',
-    'checkUiSpecStructureLint',
-  );
-  // 消费 dispatchSpecVisualHandoff 注入的 ctx.refElementsManifest（structured 第二刀）；须在其之后派发。
-  return [
-    ...fn(ctx, specMarkdown),
-    ...gateFn(ctx, specMarkdown),
-    ...captureFn(ctx, specMarkdown),
-    ...styleFn(ctx, specMarkdown),
-    ...bboxSemanticFn(ctx, specMarkdown),
-    ...externalAuditFn(ctx, specMarkdown),
-    ...structureLintFn(ctx, specMarkdown),
-  ];
-}
-
-export function dispatchSpecAssetAcquisition(ctx: CheckContext): CheckResult[] {
-  const fn = requireProviderFunction<(c: CheckContext) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.asset_acquisition',
-    'checkAssetAcquisition',
-  );
-  const manifestFn = requireProviderFunction<(c: CheckContext) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.asset_acquisition',
-    'checkAssetManifest',
-  );
-  // P0-B（plan f2d8c4a6）：裁剪产物验真——acquisition 裁完之后跑（新裁/已存在一律重验，无"已存在"豁免）。
-  const cropValidationFn = requireProviderFunction<(c: CheckContext) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'spec.asset_acquisition',
-    'checkAssetCropValidation',
-  );
-  return [...fn(ctx), ...manifestFn(ctx), ...cropValidationFn(ctx)];
-}
-
-export function dispatchCodingVisualParity(ctx: CheckContext): CheckResult[] {
-  const fn = requireProviderFunction<(c: CheckContext) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'coding.visual_parity',
-    'checkVisualParity',
-  );
-  return fn(ctx);
-}
-
-export function dispatchPlanVisualParity(ctx: CheckContext): CheckResult[] {
-  const fn = requireProviderFunction<(c: CheckContext) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'plan.visual_parity',
-    'checkVisualParityCoverage',
-  );
-  return fn(ctx);
-}
-
-export function dispatchDeviceVisualDiff(ctx: CheckContext): CheckResult[] {
-  const fn = requireProviderFunction<(c: CheckContext) => CheckResult[]>(
-    ctx.resolvedProfile,
-    'device_test.visual_diff',
-    'checkVisualDiff',
-  );
-  return [...fn(ctx)];
-}
-
-/**
- * plan ab072691 t5①：只读视觉 provider 的逐屏评审（capture 之后、严格 dispatch 之前）。
- *
- * **可选能力**：profile 未导出该函数时返回 null，调用方按「本轮无 provider 评审」处理——
- * 与 provider 不可用同一条 fail-open 出口，不抛错、不阻断。
- */
-export function resolveVisualProviderReview(
-  ctx: CheckContext,
-): ((c: CheckContext, opts: { frameworkRoot: string }) => Promise<unknown>) | null {
-  try {
-    return requireProviderFunction<(c: CheckContext, o: { frameworkRoot: string }) => Promise<unknown>>(
-      ctx.resolvedProfile,
-      'device_test.visual_diff',
-      'runVisualProviderReview',
-    );
-  } catch {
-    return null;
-  }
-}
-
-/**
- * plan ab072691 t5⑤（返修）：与 provider 判定**无关**的确定性红线（改判脚本物证 / json
- * 结构）。fail-open 路径跳过的只应是「依赖 provider 判定的 pending/candidate 分支」，
- * 这些确定性侦测器必须照跑。profile 未提供实现时返回空数组（不因缺实现而阻断）。
- */
-export function dispatchVisualDiffDeterministicOnly(ctx: CheckContext): CheckResult[] {
-  try {
-    const fn = requireProviderFunction<(c: CheckContext) => CheckResult[]>(
-      ctx.resolvedProfile,
-      'device_test.visual_diff',
-      'checkVisualDiffDeterministicOnly',
-    );
-    return [...fn(ctx)];
-  } catch {
-    return [];
-  }
-}
-
-/** @deprecated v2.3 起改用 `dispatchSpecVisualHandoff` */
-export const dispatchPrdVisualHandoff = dispatchSpecVisualHandoff;
-
-export function dispatchDeviceTestBuild(
-  ctx: CheckContext,
-  options: Record<string, unknown>,
-): unknown {
-  const fn = requireProviderFunction(ctx.resolvedProfile, 'device_test.build', 'runDeviceTestAppBuild');
-  return fn(options);
-}
-
 export function dispatchDeviceTestInstall(
   ctx: Pick<CheckContext, 'resolvedProfile'>,
   options: Record<string, unknown>,
 ): unknown {
   const fn = requireProviderFunction(ctx.resolvedProfile, 'device_test.install', 'installDeviceTestApp');
-  return fn(options);
-}
-
-export function dispatchDeviceTestEnsureReady(
-  ctx: CheckContext,
-  options: Record<string, unknown>,
-): unknown {
-  const fn = requireProviderFunction(ctx.resolvedProfile, 'device_test.run', 'ensureHylyreReady');
-  return fn(options);
-}
-
-/** Resolve native CaseResult.steps[] versus the bounded legacy bridge before execution. */
-export function probeDeviceTestEvidenceCapability(
-  ctx: CheckContext,
-  options: Record<string, unknown>,
-): unknown {
-  const fn = requireProviderFunction(
-    ctx.resolvedProfile,
-    'device_test.run',
-    'probeHylyreEvidenceCapability',
-  );
-  return fn(options);
-}
-
-/** Read-only goal preflight for native/legacy evidence capability. */
-export function preflightDeviceTestEvidenceCapability(
-  resolved: HarnessResolvedProfile,
-  projectRoot: string,
-): unknown {
-  const fn = requireProviderFunction(
-    resolved,
-    'device_test.run',
-    'preflightHylyreEvidenceCapability',
-  );
-  return fn({ projectRoot });
-}
-
-export function dispatchDeviceTestRun(
-  ctx: CheckContext,
-  options: Record<string, unknown>,
-): unknown {
-  const fn = requireProviderFunction(ctx.resolvedProfile, 'device_test.run', 'runHylyreDeviceTest');
-  return fn(options);
-}
-
-/** d9e4b7c1 T2：goal 正式 gate 的 device-test-evidence 合成（写入由 check-testing 协调层执行） */
-export function dispatchDeviceTestEvidenceCompose(
-  ctx: CheckContext,
-  options: Record<string, unknown>,
-): unknown {
-  const fn = requireProviderFunction(ctx.resolvedProfile, 'device_test.run', 'composeDeviceTestEvidence');
   return fn(options);
 }
 

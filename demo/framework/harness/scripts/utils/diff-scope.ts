@@ -166,7 +166,7 @@ export function projectImplementationModules(projectRoot: string,
 export function resolveImplementationScope(projectRoot: string, feature: string,
   hints: Array<{ name?: string; package_path?: string }> = [], runId?: string, originalRequirement?: string) {
   const modules = projectImplementationModules(projectRoot, hints);
-  const { collectCurrentRequirementText } = require('./fidelity-shared') as typeof import('./fidelity-shared');
+  const { collectCurrentRequirementText } = require('./request-intake') as typeof import('./request-intake');
   const requirement = originalRequirement ?? collectCurrentRequirementText(projectRoot, feature,
     loadFrameworkConfig(projectRoot).paths?.features_dir ?? 'doc/features', runId);
   const explicit = parseScope(requirement).scope;
@@ -230,14 +230,6 @@ export function implementationReviewReferences(projectRoot: string, feature: str
     }
   } catch { /* Existing report and input readers still diagnose missing review evidence. */ }
   return [...references].sort();
-}
-
-export function featureReviewCoverageDisclosure(projectRoot: string, feature: string): string {
-  const { resolveFeatureArtifact } = require('../../config') as typeof import('../../config');
-  let report = '';
-  try { report = fs.readFileSync(resolveFeatureArtifact(projectRoot, feature, 'review-report.md').actualPath, 'utf8'); }
-  catch { /* No readable coverage was declared. */ }
-  return reviewCoverageDisclosure(projectRoot, [], report);
 }
 
 export function reviewCoverageDisclosure(projectRoot: string, reviewedPaths: readonly string[], reviewReport?: string): string {

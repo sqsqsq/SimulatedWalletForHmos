@@ -194,7 +194,7 @@ surveyed 过的 5 个层级方案：
 | --------------------- | ----------------------------------------------------- | ------------------------------------------------------- |
 | `trace.schema.json`   | 每次 AI 跑动产出结构化日志，反映痛点                  | `framework/harness/trace/trace.schema.json`             |
 | `gap-notes.template.md` | 人类给 AI 痛点填空模板                              | `framework/harness/trace/gap-notes.template.md`         |
-| 阶段 verifier          | 由独立上下文核实阶段材料                                 | `framework/harness/prompts/verify-*.md` 与签发的 request       |
+| 独立核验方             | 从原始来源核对当前候选的实际行为                         | 运行器签发的工作单元请求、用户来源和真实检查原件              |
 | 沙盒试金石            | 正反用例，复现事故和验证修复                          | `doc/features/*-litmus/`                                |
 
 ---

@@ -5,6 +5,13 @@
       read-only:
         sandbox: read-only
         approval: never
+- id: sandbox-policy
+  config:
+    mode: read-only
+    workspaceRoot: !!js process.cwd()
+- id: approval
+  config:
+    policy: never
 - id: credentials
   disabled: false
 - id: authorization
@@ -18,11 +25,12 @@
     write: false
     edit: false
     applyPatch: false
-- id: compaction-basic
-  config:
-    auto: false
 - id: tool-executor-native
   disabled: false
+- id: tool-registry-native
+  disabled: false
+- id: hmr
+  disabled: true
 - id: tool-plugin-manager
   disabled: true
 - id: tool-working-directory
@@ -42,18 +50,28 @@
 - id: plan-mode
   disabled: true
 - id: tool-subagent-control
-  disabled: true
+  disabled: false
+  config:
+    interrupt: false
 - id: tool-subagent
-  disabled: true
+  disabled: false
+  config:
+    provider: spawn
+    toolName: subagent
+    modelSelection: false
+    modelDiscovery: false
 - id: tool-subagent-fork
-  disabled: true
+  disabled: false
+  config:
+    provider: fork
+    toolName: subagent_fork
+    modelSelection: false
+    modelDiscovery: false
 - id: workflow-ptc
   disabled: true
 - id: tool-workflow
   disabled: true
 - id: ptc-runtime
-  disabled: true
-- id: tool-todo
   disabled: true
 - id: tool-goal
   disabled: true
@@ -63,7 +81,7 @@
   disabled: true
 - id: tool-executor-ptc
   disabled: true
-- id: image-offload
+- id: tool-registry-ptc
   disabled: true
 - id: agent-default-model
   config:

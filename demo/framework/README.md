@@ -6,9 +6,10 @@
 
 ## 能做什么
 
+本版已实现工程编译、局部审查、补测和实机验证入口。四类自然语言请求尚未在本次正式包的真实宿主中完整验收，各客户端能否自动命中对应入口需按本次请求确认。完整应用交付、多端及多 CU 全面验证尚未达成。操作见[项目入口](docs/operations/project-entry.md)，职责和验证边界见[执行架构](docs/architecture.md#2-总图与执行循环)。
+
 - **架构可配置**：外层/内层模块依赖、路径根目录等由实例根的 `framework.config.json` 声明，harness 从配置读取，不绑死某一种层数或层名。
-- **按义务执行**：新请求默认 [obligation-driven](workflows/obligation-driven.workflow.yaml)，按请求终点、真实输入与未满足义务冻结阶段范围。项目维护和专项 review/UT/testing 独立结束；完整交付统一由 `GoalPhaseRuntime` 驱动：会话使用 `goal-mode-entry --next / --report-result` 一步一交接，无人值守使用 detached 运输。隔离能力只决定阶段上下文安排，必需独立核验仍须真实独立。旧无 run 范围正式转交后续作，旧完成原件只读。已有设计可复用，不强制补齐物理文档。旧运行见 [迁移说明](MIGRATION.md)。
-- **框架升级兼容（compat）**：存量 feature 遇新版本 BLOCKER 时，可在 `doc/features/<feature>/compat.yaml` 做**可过期**临时降级；推荐用 `cd framework/harness && npm run backfill:context` 正规化。详见 [docs/evolution/compat-protocol-v1.md](docs/evolution/compat-protocol-v1.md) 与 [MIGRATION.md §v2.6](MIGRATION.md)。
+- **按请求确定执行路径**。以下说明完整交付流程的现行入口。特别简单的修改直接用框架工具验证。进入设计的需求交付同版机器蓝图和八章人读稿。原请求和真实 CU 共用施工循环，由独立方对照原始承诺在当前候选上取证。反例和关闭条件交给本单元的原生作者。有人在场时用 `goal-mode-entry --next` 领取请求，实际运行返回的 `execute_command`，交回后按 `next_command` 继续。只有已签请求已在外部实际执行并取得原始结果，才用 `--report-result` 提交该结果。无人值守用 `goal-runner --detach`。专项 review、UT、testing 各按其请求终点结束。[升级后的旧需求处理](MIGRATION.md)
 - **多 agent 入口**：通过 `framework/agents/<adapter>/` 插件，把同一套 Skill 按所选客户端约定暴露出来（slash、跳板、全局说明文件等）；**产品与路径对照仅限** [agents/README.md](agents/README.md)。
 - **工程类型 profile（project_profile）**：与 adapter 正交，声明在实例根 `framework.config.json` 的 `project_profile`（默认 `hmos-app`）。每套模板位于 [profiles/](profiles/README.md)，可禁用整阶段 harness 或声明能力档位。
 
@@ -50,7 +51,7 @@
 
 本 framework 通过 **`project_profile`** 区分宿主能力（默认多为 `hmos-app`）；具体 profile 含义见 [文档：profiles](profiles/README.md)。
 
-从 Maison 发布渠道取得已校验的 `framework-<semver>.zip`，在目标工程根解压，得到 `<repo-root>/framework/`。不要从目录名或宿主 Git 状态推断其它部署形态。
+从 Maison 发布渠道取得同批 `framework-<semver>.zip` 与 `framework-<semver>.manifest.json`，核对 ZIP 摘要、包内 manifest 摘要及来源提交。新接入或升级均将 ZIP 解压到工程根（ZIP 自带顶层 `framework/`）；升级先备份并移出旧 `framework/`，再执行 framework-init UPDATE。版本号相同也按此更新。[同版本身份核对](MIGRATION.md#同版本更新及身份核对)
 
 然后在当前工程所使用的 **AI coding agent** 里触发 **Framework 初始化**（见下一节）。初始化会在**实例根**写出配置与文档骨架，不会把宿主 add/stage/commit 作为 Maison 前置条件。
 
@@ -65,7 +66,7 @@
 
 初始化会（在用户确认后）写出 `framework.config.json`、`doc/` 骨架、由各 adapter 声明的实例根入口与路由文件等。**具体文件名与目录**只对齐「当前选中的 `adapter_name`」，一覧见 [agents/README.md](agents/README.md)。完成后应按 Skill 指引跑 harness：**按需** `--phase extensions`、`--phase init --adapter <name>`（接入/升级时）、以及全局 `catalog` / `glossary` / `docs` 校验骨架与文档清单。
 
-**`framework.config.json` 中与 spec 阶段相关的旋钮（opt-in `spec` 段）**：模板默认**不写** `spec` 段；按需手工追加 **`spec.visual_handoff_enforcement`** 等。选型含义见 [skills/project/framework-init/prompts/spec-harness-options.md](skills/project/framework-init/prompts/spec-harness-options.md)；spec 正文写法见 [skills/feature/spec/reference/visual-handoff.md](skills/feature/spec/reference/visual-handoff.md)。
+只做设计用 `component-design`，完整交付流程用 `goal-mode`，本版尚未取得完整应用交付验收。工程编译及已知局部实现用 `coding`，审查、业务 UT 和真机分别用 `code-review`、`business-ut` 和 `device-testing`。框架升级后从原始来源发起新需求。[项目入口](docs/operations/project-entry.md)
 
 **重要**：未跑完 `framework-init` 前，不要执行 catalog-bootstrap … device-testing phase skills；各 Skill 正文开头也写了此前置声明。
 
@@ -126,21 +127,22 @@
 协议结构见 [framework/agents/adapter-schema.yaml](agents/adapter-schema.yaml)。
 
 DeepSeek Harness 的物化入口与 Goal/headless 使用前提见
-[Goal runbook](docs/operations/goal-mode-runbook.md#deepseek-harnessdsh)。
+[Goal 运行手册](docs/operations/goal-mode-runbook.md#deepseek-harnessdsh)，包括受管执行、获准图片资源处理与本地模型配置。
 
 ---
 
 ## Harness 常用命令
 
-在实例仓库中，于 `framework/harness` 目录执行（具体 phase 与 `--feature` 以各 Skill 为准）。**首次进入前**（包括新克隆、换机器、CI）需先安装 npm 依赖——`framework/harness/` 的 `node_modules/` 与 `package-lock.json` 均不随框架分发（内网 registry 与外网不同，lock 文件本地生成更稳）：
+在实例仓库中，于 `framework/harness` 目录运行项目全局检查。**首次进入前**（包括新克隆、换机器、CI）需先安装 npm 依赖——`framework/harness/` 的 `node_modules/` 与 `package-lock.json` 均不随框架分发（内网 registry 与外网不同，lock 文件本地生成更稳）：
 
 ```bash
 cd framework/harness
 npm install                   # 仅首次或 package.json 变更后执行（Tier_1 详见 framework/skills/reference/host-harness-readiness.md）
-npx ts-node harness-runner.ts --phase <phase> [--feature <feature-name>]
+npx ts-node harness-runner.ts --list
+npx ts-node harness-runner.ts --phase <项目检查>
 ```
 
-初始化时由 framework-init S3（`harness-install` 任务）自动完成 `npm install`，此处仅作手动说明。
+初始化时由 framework-init S3（`harness-install` 任务）自动完成 `npm install`，此处仅作手动说明。工程编译可用 `npm run compile`；具名 review、UT、testing 按 [专项执行手册](docs/operations/request-harness.md) 指定本次请求、目标与权限。
 
 **Framework 自身回归**。源码仓每轮开发、plan 收口和发布在仓根执行 `npm test`，完成一次 typecheck，并行运行所有 unit、profile、有效 fixture 和根工具测试。单例上限 30 秒，整轮上限 30 分钟。契约 fixture 分列在 [hmos-app](profiles/hmos-app/harness/tests/fixtures) 与 [generic](profiles/generic/harness/tests/fixtures)。本地可用 `npm test -- --filter <套件名>` 排错，筛选不写全量证明。消费者发布件的 `npm test` 仍运行 `check:global`。
 

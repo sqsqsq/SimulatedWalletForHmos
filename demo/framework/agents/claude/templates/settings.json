@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
-  "_comment_top": "弱模型工作流强制门 / Layer 3 合作式拦截。Stop hook 在主 agent 即将结束消息时执行，校验当前阶段是否闭环（CLAUDE.md §5.1 四条件）；PreToolUse hook 拦截发布件 framework/ 的编辑类写入。它只覆盖 Write/Edit/MultiEdit/NotebookEdit；shell、脚本与场外进程不在射程，也没有事后 Git/hash detector 兜底。真正隔离须由 task sandbox / 只读挂载 / 受限 OS token 提供。",
+  "_comment_top": "Stop hook 读取已绑定原 Goal 的当前交付结论与续接命令。PreToolUse hook 拦截 Write、Edit、MultiEdit、NotebookEdit 对 framework/ 发布目录的写入。进程级写隔离由执行环境提供。",
   "hooks": {
     "PreToolUse": [
       {

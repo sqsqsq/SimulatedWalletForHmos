@@ -28,7 +28,6 @@ user_confirmation:
   interaction_renderer_rule: templates/rules/interaction-renderer.md
 
 # goal 宿主之一；chrys run headless 无确认读图能力（按实测定档 none）
-image_input: none
 
 goal_capability:
   # 会话完整交付共用 goal-mode-entry --next / --report-result，命令退出后按请求原件执行。

@@ -7,11 +7,19 @@
 
 与 [`hylyre-planned-step-keys.ts`](../../../../../harness/scripts/utils/hylyre-planned-step-keys.ts) 同步：
 
-`touch` · `input` · `swipe` · `scroll` · **`scroll_to`** · `back` · `home` · `stop_app` · `clear_app` · `wait` · `wait_for` · `wait_gone` · `wait_idle` · `assert_toast` · `start_app` · `drag` · `slide` · `fling` · `pinch_in` · `pinch_out` · `two_finger_swipe` · `multi_finger_touch` · `gesture` · `press_key` · `press_combination_key` · `get_component_property` · `shell` · `clear_text` · `move_cursor` · `set_checked` · `current_app` · `has_app` · `recent_tasks`（正式派生：`stop_app`/`start_app` 仅允许作为 case 首部恰好一组复位前奏 `stop_app→start_app`，bundle/page_name 逐字取 derive hint 的 reset_preamble 字段；即席 harness **禁止** steps 内 `start_app`）
+`touch` · `input` · `swipe` · `scroll` · **`scroll_to`** · `back` · `home` · `stop_app` · `clear_app` · `wait` · `wait_for` · `wait_gone` · `wait_idle` · `assert_toast` · `start_app` · `drag` · `slide` · `fling` · `pinch_in` · `pinch_out` · `two_finger_swipe` · `multi_finger_touch` · `gesture` · `press_key` · `press_combination_key` · `get_component_property` · `shell` · `clear_text` · `move_cursor` · `set_checked` · `current_app` · `has_app` · `recent_tasks`。
+
+根键清单说明 Hylyre 支持的语法。实际执行受原请求授权约束。工作单元自查和独立核验的设备计划会拒绝 `shell`、`clear_app` 和 `uninstall`。
+
+即席 steps-file 由入口启动应用，步骤中禁止 `start_app`。具名测试需要复位时，可在用例第 1、2 步写唯一一组直接根键 `stop_app`、`start_app`。两步的 `bundle` 和启动的 `page_name` 必须与框架预启身份一致。首步单写 `start_app` 时，预检会一并指出配对、身份和参数问题中实际存在的各项，并给出已解析的 `bundle` 和 `page_name`。身份无法从宿主配置或已有记录核实时，省略复位前奏。
+
+`start_app` 只接受 `bundle`、`page_name`、`params`、`wait_time`，含其他字段的用例会被预检拒绝。`wait_time` 可省略，默认 1 秒。`params` 可省略或填空字符串。非空时只允许一组 `--ps 键 值`，键为 1–64 个 ASCII 字母、数字或下划线且首字符为字母或下划线，值为 1–64 个 ASCII 字母、数字、下划线或连字符。两处分隔各用一个空格。
 
 **禁止作为步骤根键的 CLI 名**：`dump_ui` / `dump-ui` / `page_save` / `screenshot` 等（见 `FORBIDDEN_STEP_ROOT_KEYS`）。
 
-**与 visual_diff QA 的区分**：`device_test.visual_diff` 截图采集是 **device-testing 阶段级 QA/门禁动作**（harness 在 `device_test.run` 层通过 `captureVisualDiff` 直接发起），**不是** test-plan 派生步骤的根键。禁止在派生 `test-plan.md` 步骤 JSON 里写 `"screenshot": …` 根键；visual_diff 须走 SKILL Step 4.6 + harness 采集入口，不与 `FORBIDDEN_STEP_ROOT_KEYS` 冲突。
+具名请求保存每例用例结束时的截图、控件树和文字。有操作时，还取末次操作前的 `before-*` 原件，在 `script-report.json` 记录已取得的两屏路径和可比较事实。前屏可能保留更早动作后的状态。两屏以外的时点需要该步骤的实际观察。失败边界已有原件时可查对应步骤。步骤使用注册的设备操作和原生断言。
+
+工作单元内联的 `device_plan` 按例校验可执行性。某例被拒时，按该编号一次收到已知原因。工具回传区分动作执行、等待条件成立和业务结果，索引列出已存原件及其时点。没有原生断言的用例也能提供画面和操作记录。使用当前候选上已有的有效原件，仅重选仍缺证的用例。引用具名计划或用例输入时，沿原绑定核验。
 
 ## 富选择器（Hylyre 0.2+ · touch / wait_for / input 块内）
 
@@ -107,7 +115,7 @@
 
 ## Hylyre 0.6.0 常用设备操作
 
-本版新增18个直接根键；touch仍沿用同一根键。Maison只消费上游注册与既有STEP lint，参数合法性由Hylyre共享预检负责，不在TypeScript复制第二套驱动参数协议。18个新增根键的示例进入标准/即席derive hint的同一step_shape_catalog，touch双击/长按形态为补充示例；替换示例id、坐标为当前页面真实目标。共享目录不提供stop_app/clear_app/start_app占位示例；正式复位前奏只取derive hint的reset_preamble（含同源身份），不得自行拼接。
+18 个新增原生键的示例进入即席提示的 `step_shape_catalog`。双击、长按和其它操作的 selector 按本次实际界面填写。具名请求按相同的原生字段检验传入步骤。
 
 ```json
 {"touch":{"by_id":"item","mode":"double"}}
@@ -136,7 +144,7 @@
 - drag显式press_time要求设备API>=20且能力可核实；本机SDK无法兑现小于1.5秒的按住时长时blocked，不忽略参数。speed与drag_time不能同时显式给。slide仅duration映射slide_time，默认0.3秒，不接受speed。
 - fling方向与swipe一样不区分大小写，distance=1–100（默认50）；speed仅fast/normal/slow（默认fast）。pinch方向仅diagonal/horizontal；scale分别(0,1)/(1,2)，dead_zone_ratio若给则(0,0.5)。two_finger_swipe默认0.5秒；multi_finger_touch要求2–4点、默认0.1秒；gesture每指至少两点、默认speed=2000，整条一次注入，不用串行slide替代。
 - press_key.key是精确KeyCode名称或非负整数；组合键2–3个不同键，一次同时按下。HMOS或无法确认三键能力时blocked，不能丢第三键。clear_text原生清空真实输入控件；move_cursor对当前焦点移动，不自动点击重置光标。
-- 属性首批id/text/key/type/enabled/focused/clickable/scrollable/checked/checkable；缺属性不是false/空文本。布尔读取将bool或字符串true/false归一；布尔查询facts.value在trace中保留bool，文本值及target.text仍脱敏。get_component_property/current_app/has_app及Shell均是action事实，不能增加断言覆盖；前三个纯查询不计正式STEP-SETUP准备动作，首个断言前仍须有同case的准备/导航动作。set_checked有读前/必要时点击一次/复读结果，可作为普通步骤执行，但不能作为Maison P0 checkpoint绑定动作，也不代替独立业务断言。缺真实观测的fake查询、状态设置和Shell保持blocked。
+- 属性首批id/text/key/type/enabled/focused/clickable/scrollable/checked/checkable；缺属性不是false/空文本。布尔读取将bool或字符串true/false归一；布尔查询facts.value在trace中保留bool，文本值及target.text仍脱敏。get_component_property/current_app/has_app及Shell均是action事实，不能增加断言覆盖。首个断言可以观察启动页或设备当前页。需要其他页面时，在本用例内导航并确认到达。初始断言失败后，独立方对照同案图树判断是否形成反例。无法确认目标页时保留缺证。set_checked有读前/必要时点击一次/复读结果，可作为普通步骤执行，但不能作为Maison P0 checkpoint绑定动作，也不代替独立业务断言。缺真实观测的fake查询、状态设置和Shell保持blocked。
 - wait_for/wait_gone新增checked/checkable/focused过滤，与已有clickable/enabled/scrollable一样精确匹配true/false。**兼容变化**：显式false过去被忽略的调用应移除该字段；字符串布尔须改成JSON布尔。含新增三状态（含嵌套）的等待使用实际匹配文本节点，其它旧rich等待继续升父；组件读写和新手势area始终定位实际匹配节点。
 - wait_gone只证明完整谓词零匹配，目标消失也成立，不等于目标仍存在且checked=false。需要后者用wait_for checked=false。合法非负index在等待完整谓词零匹配时按presence/absence处理；有候选但index越界仍报错，动作定位索引规则不变。唯一控件无需冗余index:0。缺属性不可观测不会让absence假通过。
 - shell.command原文允许引号、分号、中文、管道和转义换行，timeout默认60秒。设备固定到当前选择/session的serial；stdout与设备exit_code、transport_exit_code分开，非零/超时均失败，stderr不可独立获取时null/false，不重试动作。命令只在当前任务授权范围内执行。Markdown表格的管道按标准写\|（或JSON \u007c），JSON内部中英文分号/转义换行不能拆步或改写。

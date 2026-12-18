@@ -11,7 +11,9 @@ import {
   issue,
   nonEmptyString,
 } from './component-blueprint-model';
-import { validateProvenanceRecord } from './blueprint-provenance';
+import { resolveBlueprintPointer, stableAddressIndex } from './blueprint-addressing';
+import { hasAuthoritativeBlueprintSource, isOwnBlueprintSource } from './blueprint-provenance';
+import { realProjectPath } from './project-relative-path';
 
 export interface BlueprintContractValidationContext {
   projectRoot?: string;
@@ -26,19 +28,9 @@ class AuthoritySourceError extends Error {
 
 function resolveJsonPointer(document: unknown, pointer: string): unknown {
   if (pointer === '' || pointer === '/') return document;
-  if (!pointer.startsWith('/')) throw new AuthoritySourceError('blueprint_contract_authority_source_invalid', `fragment 必须是 JSON Pointer：#${pointer}`);
-  let current = document;
-  for (const encoded of pointer.slice(1).split('/')) {
-    const key = encoded.replace(/~1/g, '/').replace(/~0/g, '~');
-    if (!asRecord(current) && !Array.isArray(current)) {
-      throw new AuthoritySourceError('blueprint_contract_authority_source_invalid', `JSON Pointer 无法继续解析：#${pointer}`);
-    }
-    current = (current as BlueprintRecord)[key];
-    if (current === undefined) {
-      throw new AuthoritySourceError('blueprint_contract_authority_source_invalid', `JSON Pointer 不存在：#${pointer}`);
-    }
-  }
-  return current;
+  const resolved = resolveBlueprintPointer(document, pointer);
+  if (!resolved) throw new AuthoritySourceError('blueprint_contract_authority_source_invalid', `JSON Pointer 无法解析：#${pointer}`);
+  return resolved.value;
 }
 
 function loadAuthoritySource(sourceRef: string, context: BlueprintContractValidationContext): unknown {
@@ -52,9 +44,9 @@ function loadAuthoritySource(sourceRef: string, context: BlueprintContractValida
     throw new AuthoritySourceError('blueprint_contract_authority_source_invalid', `source_ref 必须是项目内相对文件：${sourceRef}`);
   }
   const projectRoot = path.resolve(context.projectRoot);
-  const absolute = path.resolve(projectRoot, rel);
-  const relative = path.relative(projectRoot, absolute);
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+  let absolute: string;
+  try { absolute = realProjectPath(projectRoot, rel, 'external contract source'); }
+  catch {
     throw new AuthoritySourceError('blueprint_contract_authority_source_invalid', `source_ref 越出项目根：${sourceRef}`);
   }
   const cache = context.sourceCache ?? (context.sourceCache = new Map<string, unknown>());
@@ -109,12 +101,31 @@ function dtoFields(dto: BlueprintRecord | undefined): Set<string> {
   return new Set(asRecords(dto?.fields).map(field => getId(field, 'field_id', 'name')).filter((id): id is string => Boolean(id)));
 }
 
-function validateSourcedSection(section: unknown, atPath: string, label: string): BlueprintIssue[] {
+function validateSourcedSection(section: unknown, atPath: string, label: string, external: boolean): BlueprintIssue[] {
   const record = asRecord(section);
-  if (!record || !nonEmptyString(record.source_ref) || asStrings(record.verification_refs).length === 0) {
-    return [issue('blueprint_contract_semantics_incomplete', atPath, `${label} 必须有 source_ref 与 verification_refs。`)];
+  if (!record || external && !nonEmptyString(record.source_ref) || asStrings(record.verification_refs).length === 0
+    || !Object.keys(comparable(record) as BlueprintRecord).length) {
+    return [issue('blueprint_contract_semantics_incomplete', atPath, `${label} 必须有实际语义、verification_refs${external ? ' 与外部权威 source_ref' : ''}。`)];
   }
   return [];
+}
+
+function authoritySections(contract: BlueprintRecord): BlueprintRecord[] {
+  const request = asRecord(contract.request_dto), response = asRecord(contract.response_dto);
+  return [asRecord(contract.operation), request, response, ...asRecords(request?.fields), ...asRecords(response?.fields),
+    ...asRecords(contract.mappings), asRecord(contract.errors), asRecord(contract.idempotency), asRecord(contract.nfr)]
+    .filter((row): row is BlueprintRecord => !!row);
+}
+
+function hasLocalContractOwner(blueprint: BlueprintRecord, contract: BlueprintRecord, flows: BlueprintRecord[]): boolean {
+  if (!hasAuthoritativeBlueprintSource(contract) || !nonEmptyString(contract.owner)) return false;
+  const address = `contract:${String(contract.contract_id)}`;
+  const proof = asRecord(contract.provenance)!;
+  if (proof.source_kind === 'external_contract') return false;
+  let owners: ReturnType<typeof stableAddressIndex>;
+  try { owners = stableAddressIndex(blueprint); } catch { return false; }
+  const candidates = [proof.source_ref, ...flows.filter(flow => asStrings(flow.logical_contract_refs).includes(address)).map(flow => flow.development_owner_ref)];
+  return candidates.some(ref => nonEmptyString(ref) && /^view:[^/]+\/node:|^decision:/.test(ref) && owners.get(ref)?.owner === contract.owner);
 }
 
 export function validateBlueprintContracts(
@@ -123,6 +134,11 @@ export function validateBlueprintContracts(
 ): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const seen = new Set<string>();
+  const flowLocations = asRecords(blueprint.design_views).flatMap((view, viewIndex) =>
+    asRecords(view.runtime_data_flows).map((flow, flowIndex) => ({
+      flow, path: `$.design_views[${viewIndex}].runtime_data_flows[${flowIndex}].external_contract_refs`,
+    })));
+  const flows = flowLocations.map(location => location.flow);
   asRecords(blueprint.contracts).forEach((contract, index) => {
     const base = `$.contracts[${index}]`;
     const contractId = getId(contract, 'contract_id');
@@ -130,29 +146,49 @@ export function validateBlueprintContracts(
     else if (seen.has(contractId)) out.push(issue('blueprint_contract_id_duplicate', `${base}.contract_id`, `contract_id=${contractId} 重复。`));
     else seen.add(contractId);
 
+    const address = `contract:${String(contract.contract_id)}`;
+    const externalUses = flowLocations.filter(({ flow }) => asStrings(flow.external_contract_refs).includes(address));
+    const sectionSources = authoritySections(contract).map(section => section.source_ref).filter(nonEmptyString);
+    const selfSources = new Set(sectionSources.filter(ref => isOwnBlueprintSource(ref, blueprint, context.projectRoot)));
+    const localAuthority = sectionSources.every(ref => selfSources.has(ref)) && hasLocalContractOwner(blueprint, contract, flows);
+    const external = externalUses.length > 0 || !localAuthority;
+    const misplaced = Boolean(contractId && localAuthority && selfSources.size && externalUses.length);
+    if (misplaced) {
+      for (const { flow, path } of externalUses) {
+        out.push(issue('blueprint_contract_authority_source_invalid', path,
+          `运行流 ${String(flow.flow_id)} 的 external_contract_refs 将 ${address} 列为外部，但本部件有对应责任方，已填分节来源均回指当前蓝图。请核对契约实际边界。确为本部件自有时，仅在 logical_contract_refs 引用它，从本流 external_contract_refs 移除这一项，无真实外部项时保留 []。确有外部权威时保留外部声明，并逐段引用真实、可比对的权威 source_ref。`));
+      }
+    }
+    const compare = (section: unknown, sourceRef: unknown, location: string): void => {
+      if (!external) return;
+      if (nonEmptyString(sourceRef) && selfSources.has(sourceRef)) {
+        if (!misplaced) out.push(issue('blueprint_contract_authority_source_invalid', location, '外部契约必须引用实际外部权威；当前蓝图文件不能为自身作证。'));
+        return;
+      }
+      compareAuthoritySection(section, sourceRef, location, context, out);
+    };
     const operation = asRecord(contract.operation);
-    for (const field of ['operation_id', 'direction', 'version', 'source_ref']) {
+    for (const field of ['operation_id', 'direction', 'version', ...(external ? ['source_ref'] : [])]) {
       if (!nonEmptyString(operation?.[field])) out.push(issue('blueprint_contract_operation_incomplete', `${base}.operation.${field}`, `operation.${field} 必填。`));
     }
     if (asStrings(operation?.verification_refs).length === 0) {
       out.push(issue('blueprint_contract_verification_missing', `${base}.operation.verification_refs`, 'operation 必须有 verification_refs。'));
     }
-    compareAuthoritySection(operation, operation?.source_ref, `${base}.operation`, context, out);
+    compare(operation, operation?.source_ref, `${base}.operation`);
 
     const request = asRecord(contract.request_dto);
     const response = asRecord(contract.response_dto);
     for (const [name, dto] of [['request_dto', request], ['response_dto', response]] as const) {
-      if (!dto || !nonEmptyString(dto.dto_id) || !nonEmptyString(dto.source_ref) || asStrings(dto.verification_refs).length === 0) {
-        out.push(issue('blueprint_contract_dto_incomplete', `${base}.${name}`, `${name} 必须包含 dto_id/source_ref/verification_refs。`));
+      if (!dto || !nonEmptyString(dto.dto_id) || external && !nonEmptyString(dto.source_ref) || asStrings(dto.verification_refs).length === 0) {
+        out.push(issue('blueprint_contract_dto_incomplete', `${base}.${name}`, `${name} 必须包含 dto_id 和 verification_refs${external ? ' 及外部权威 source_ref' : ''}。`));
       }
       asRecords(dto?.fields).forEach((field, fieldIndex) => {
-        for (const key of ['field_id', 'type', 'semantics', 'source_ref']) {
+        for (const key of ['field_id', 'type', 'semantics', ...(external ? ['source_ref'] : [])]) {
           if (!nonEmptyString(field[key])) out.push(issue('blueprint_contract_field_incomplete', `${base}.${name}.fields[${fieldIndex}].${key}`, `权威 DTO 字段缺 ${key}。`));
         }
-        out.push(...validateProvenanceRecord(field.provenance, `${base}.${name}.fields[${fieldIndex}].provenance`));
-        compareAuthoritySection(field, field.source_ref, `${base}.${name}.fields[${fieldIndex}]`, context, out);
+        compare(field, field.source_ref, `${base}.${name}.fields[${fieldIndex}]`);
       });
-      compareAuthoritySection(dto, dto?.source_ref, `${base}.${name}`, context, out);
+      compare(dto, dto?.source_ref, `${base}.${name}`);
     }
 
     const requestFields = dtoFields(request);
@@ -169,7 +205,7 @@ export function validateBlueprintContracts(
     }
     mappings.forEach((mapping, mappingIndex) => {
       const mappingBase = `${base}.mappings[${mappingIndex}]`;
-      for (const field of ['mapping_id', 'target_field', 'rule', 'source_ref']) {
+      for (const field of ['mapping_id', 'target_field', 'rule', ...(external ? ['source_ref'] : [])]) {
         if (!nonEmptyString(mapping[field])) out.push(issue('blueprint_contract_mapping_incomplete', `${mappingBase}.${field}`, `mapping.${field} 必填。`));
       }
       const kind = String(mapping.kind ?? 'direct');
@@ -188,11 +224,10 @@ export function validateBlueprintContracts(
           out.push(issue('blueprint_contract_mapping_conflict', mappingBase, `mapping 把 nullable wire 字段 ${sourceField} 当作必有值。`));
         }
       }
-      out.push(...validateProvenanceRecord(mapping.provenance, `${mappingBase}.provenance`));
       if (asStrings(mapping.verification_refs).length === 0) {
         out.push(issue('blueprint_contract_verification_missing', `${mappingBase}.verification_refs`, 'mapping 必须有 verification_refs。'));
       }
-      compareAuthoritySection(mapping, mapping.source_ref, mappingBase, context, out);
+      compare(mapping, mapping.source_ref, mappingBase);
     });
     const mappedWireFields = new Set(mappings.flatMap(mapping => asStrings(mapping.source_fields)));
     for (const [fieldId, field] of fieldRecords) {
@@ -200,12 +235,10 @@ export function validateBlueprintContracts(
         out.push(issue('blueprint_contract_mapping_missing', `${base}.mappings`, `当前切片需要的 wire 字段 ${fieldId} 没有显式 mapping/drop。`));
       }
     }
-    out.push(...validateSourcedSection(contract.errors, `${base}.errors`, 'error semantics'));
-    out.push(...validateSourcedSection(contract.idempotency, `${base}.idempotency`, 'idempotency'));
-    out.push(...validateSourcedSection(contract.nfr, `${base}.nfr`, 'NFR'));
-    compareAuthoritySection(contract.errors, asRecord(contract.errors)?.source_ref, `${base}.errors`, context, out);
-    compareAuthoritySection(contract.idempotency, asRecord(contract.idempotency)?.source_ref, `${base}.idempotency`, context, out);
-    compareAuthoritySection(contract.nfr, asRecord(contract.nfr)?.source_ref, `${base}.nfr`, context, out);
+    for (const [key, label] of [['errors', 'error semantics'], ['idempotency', 'idempotency'], ['nfr', 'NFR']]) {
+      out.push(...validateSourcedSection(contract[key], `${base}.${key}`, label, external));
+      compare(contract[key], asRecord(contract[key])?.source_ref, `${base}.${key}`);
+    }
     for (const field of ['owner', 'needed_by']) {
       if (!nonEmptyString(contract[field])) out.push(issue('blueprint_contract_semantics_incomplete', `${base}.${field}`, `契约链缺 ${field}。`));
     }

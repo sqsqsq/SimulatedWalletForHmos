@@ -11,7 +11,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 
 // ---------------------------------------------------------------------------
 // plan e7c2a4d8 T3b：drift fingerprint 规范化（人工裁决替代未实现的内容分类器）。

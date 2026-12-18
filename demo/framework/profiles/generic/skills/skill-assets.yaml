@@ -14,24 +14,8 @@ assets:
 
   catalog-bootstrap:
     examples_domain_mapping: examples-domain-mapping.md
-    examples_wallet_domain: examples-domain-mapping.md
     module_card_template: templates/module-card-template.yaml
     glossary_term_template: templates/glossary-term-template.yaml
-
-  spec:
-    spec_template: templates/spec-template.md
-    prd_template: templates/spec-template.md
-    example_spec: examples/example-spec.md
-    example_prd: examples/example-spec.md
-    examples_spec_mapping: examples-spec-mapping.md
-
-  plan:
-    plan_template: templates/plan-template.md
-    design_template: templates/plan-template.md
-    api_spec_template: templates/api-spec.md
-    data_model_template: templates/data-model.md
-    example_plan: examples/example-plan.md
-    example_design: examples/example-plan.md
 
   coding:
     coding_standards: templates/coding-standards.md
@@ -55,11 +39,8 @@ assets:
     characterization_template: templates/characterization-template.md
     format_contract: templates/format-contract.md
     quick_plan_template: templates/quick-plan-template.yaml
-    context_extraction_protocol: templates/context-extraction-protocol.md
     sample_flow_dir: examples/sample-flow
     sample_flow_use_cases: examples/sample-flow/use-cases.yaml
-    card_opening_dir: examples/sample-flow
-    card_opening_use_cases: examples/sample-flow/use-cases.yaml
 
   device-testing:
     test_plan_template: templates/test-plan-template.md

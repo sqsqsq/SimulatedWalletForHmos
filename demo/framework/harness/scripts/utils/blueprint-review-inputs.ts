@@ -11,7 +11,6 @@ import { inspectRetirement } from './component-closure-inputs';
 import { ComponentClosureIssue } from './component-closure-model';
 import { identityNeutralDigest, IdentityNeutralDigestReaders } from './identity-neutral-digest';
 import { asRecord, asRecords } from './component-blueprint-model';
-import { collectReviewQuestioning, ReviewQuestioning } from './blueprint-review-questioning';
 
 export interface ReviewChangeUnit {
   id: string;
@@ -32,8 +31,7 @@ export interface BlueprintReviewInputs {
   units: ReviewChangeUnit[];
   sourceGaps: string[];
   closureExists: boolean;
-  sourceRootRelative?: string;
-  questioning?: ReviewQuestioning;
+  canonicalBytes?: Buffer;
 }
 
 /** 展示逐项容错；严格枚举消费者继续使用 enumerateCanonicalChangeUnits。 */
@@ -115,13 +113,13 @@ export function collectBlueprintReviewInputs(projectRoot: string, loaded: Return
   }
   const hasSourceErrors = retirementIssues.length > 0 || units.some(item => item.errors.length > 0);
   return { units, sourceGaps, hasSourceErrors, closureExists: fs.existsSync(loaded.canonicalPath.replace('component-blueprint.yaml', 'component-closure.md')),
-    questioning: collectReviewQuestioning(projectRoot, loaded.blueprint, loaded.canonicalPath, units.map(item => item.canonicalPath)),
-    sourceRootRelative: path.relative(path.dirname(loaded.canonicalPath), projectRoot).replace(/\\/g, '/') };
+    canonicalBytes: loaded.bytes,
+  };
 }
 
 /** 当前有效集合；null 摘要不充当稳定身份。历史 CU 的内容仍由全文比对覆盖。 */
 export function reviewChangeUnitBindings(inputs: BlueprintReviewInputs): BlueprintRecord[] {
-  return inputs.units.filter(item => !item.retiredBy).map(item => ({
+  return inputs.units.filter(item => item.binding === 'bound' && !item.retiredBy).map(item => ({
     change_unit_id: item.id,
     binding: item.binding,
     ...(item.digest ? { identity_neutral_digest: item.digest } : {}),

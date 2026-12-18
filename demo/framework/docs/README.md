@@ -32,8 +32,7 @@ framework/docs/
 │   ├── code-review.md         (待写)
 │   ├── business-ut.md         ★ 已写
 │   ├── device-testing.md      (待写)
-│   ├── phase6-keyword-allowlist.md   ← Phase 6 关键词验收：有意保留命中项（与脚本口径一致）
-│   └── phase6-keyword-pattern.regex ← 单行字面供 `rg -f`；勿手改，除非你同步改 allowlist §4
+│   └── phase6-keyword-pattern.regex ← 单行字面供 `rg -f`；勿手改，除非你同步改 allowlist `4
 │
 ├── concepts/                  ← 跨 Skill 的核心理念
 │   ├── README.md

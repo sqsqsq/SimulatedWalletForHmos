@@ -1,6 +1,7 @@
 import { stableAddressIndex } from './blueprint-addressing';
 import { asRecord, asRecords, issue, nonEmptyString, type BlueprintIssue, type BlueprintRecord } from './component-blueprint-model';
 import { stableJson } from './blueprint-discovery';
+import { hasAuthoritativeBlueprintSource } from './blueprint-provenance';
 import type { DesignAuthorityLocation } from './blueprint-skill-projection';
 
 interface BlueprintMethod {
@@ -41,7 +42,7 @@ export function blueprintMethodProjection(blueprint: BlueprintRecord) {
         owner: String(api.class),
         file: api.file,
         method,
-        authoritative: asRecord(target.provenance)?.evidence_strength === 'authoritative',
+        authoritative: hasAuthoritativeBlueprintSource(target),
         location: location(address, `contracts.interfaces[${apiIndex}].methods[${methodIndex}]`),
       }])));
   const methods = declared.filter(method => method.authoritative && nonEmptyString(method.method.return));

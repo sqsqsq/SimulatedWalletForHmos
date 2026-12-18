@@ -47,7 +47,7 @@ import {
   PendingMigrationEntry,
 } from './utils/config-field-merger';
 import { loadLocalConfig } from './utils/framework-local-config';
-import { computeHooksConfigUpsert, computeHooksConfigRemoval, extractNodeScriptPath } from './utils/hooks-config-upsert';
+import { computeHooksConfigFileUpsert, computeHooksConfigRemoval, extractNodeScriptPath } from './utils/hooks-config-upsert';
 import { PhaseChecker, CheckContext, CheckResult } from './utils/types';
 import {
   buildFrameworkIdentityResult,
@@ -793,14 +793,13 @@ function loadAdapter(adapter: string): AdapterDescriptor {
     desc.templateFiles.push({
       targetRel: cfg.settings_file.target_path,
       templateRel: toPosix(path.join('agents', adapter, cfg.settings_file.template_path)),
-      kind: 'verbatim',
+      kind: cfg.hooks?.template_dir && cfg.hooks?.target_dir ? 'structured_upsert' : 'verbatim',
       origin: 'settings_file',
       update_policy: parseUpdatePolicy(cfg.settings_file.update_policy),
     });
   }
 
-  // G1b（plan e8f5a2c7）：hooks_config——宿主共享 JSON（如 .cursor/hooks.json）的结构化
-  // upsert 物化；与 settings_file 的 verbatim 整文件覆盖本质不同，绝不吞宿主自有条目。
+  // hooks_config 走同一结构化合并路径，供直接注册发布件脚本的 adapter 使用。
   const hooksConfig = (cfg as Record<string, unknown>).hooks_config as
     | { template_path?: string; target_path?: string; update_policy?: string }
     | undefined;
@@ -1091,9 +1090,9 @@ function strategyText(line: number, status: InspectionStatus): string {
       POPULATED: 'S2 init.task_decision → S3 ensure-config / merge',
     },
     2: {
-      MISSING: 'S3 materialize-entry-file',
+      MISSING: 'S3 materialize-adapter-file:<入口路径>',
       EMPTY: '保留现有文件（不重写）',
-      POPULATED: 'S2 init.task_decision → S3 materialize-entry-file',
+      POPULATED: 'S2 init.task_decision → S3 materialize-adapter-file:<入口路径>',
     },
     3: {
       MISSING: 'S3 materialize-adapter-file / 拷贝',
@@ -1414,7 +1413,7 @@ function inspect03(env: InspectorEnv): Inspection[] {
   for (const f of adapter.templateFiles) {
     const tplAbs = path.join(FRAMEWORK_ROOT, f.templateRel);
     const tgAbs = path.join(env.projectRoot, f.targetRel);
-    const tgBuf = safeReadBuffer(tgAbs);
+    const tgBuf = f.kind === 'structured_upsert' ? null : safeReadBuffer(tgAbs);
 
     if (f.kind === 'materialized' && f.skillDir) {
       let expectedBuf: Buffer;
@@ -1473,11 +1472,12 @@ function inspect03(env: InspectorEnv): Inspection[] {
 
     const tplBuf = safeReadBuffer(tplAbs);
     if (tplBuf === null) {
+      const existing = f.kind === 'structured_upsert' ? safeReadBuffer(tgAbs) : tgBuf;
       fileRows.push({
         f,
         status: 'POPULATED',
         hash_template: null,
-        hash_target: tgBuf !== null ? sha256(tgBuf) : null,
+        hash_target: existing !== null ? sha256(existing) : null,
         diff_summary: `模板缺失或不可读：${f.templateRel}`,
         diagnosis: `模板 ${f.templateRel} 读取失败`,
       });
@@ -1488,35 +1488,33 @@ function inspect03(env: InspectorEnv): Inspection[] {
     // "不一致"——判据改为「upsert(现状) 是否已收敛」：unchanged=同步（EMPTY）；
     // created/updated=待 reconcile（MISSING/POPULATED）；invalid_json=宿主文件损坏（照报）。
     if (f.kind === 'structured_upsert') {
-      const upsert = computeHooksConfigUpsert(
-        tgBuf === null ? null : tgBuf.toString('utf-8'),
-        tplBuf.toString('utf-8'),
-        env.projectRoot,
-      );
+      const upsert = computeHooksConfigFileUpsert(tgAbs, tplBuf.toString('utf-8'), env.projectRoot);
+      const hashTarget = upsert.existing === null ? null : sha256(upsert.existing);
       if (upsert.status === 'unchanged') {
+        const eolOnly = upsert.existing !== null && compareTextArtifact(tplBuf, upsert.existing).kind === 'eol_only';
         fileRows.push({
           f,
           status: 'EMPTY',
           hash_template: sha256(tplBuf),
-          hash_target: sha256(tgBuf!),
-          diff_summary: 'no diff（自有条目已收敛，宿主其余条目不参与比对）',
-          diagnosis: `hooks_config 自有条目与模板一致：${f.targetRel}`,
+          hash_target: hashTarget,
+          diff_summary: eolOnly ? eolOnlyDiffSummary() : 'no diff（自有条目已收敛，宿主其余条目不参与比对）',
+          diagnosis: eolOnly ? `与源模板仅换行符不同（已忽略）：${f.targetRel}` : `hooks_config 自有条目与模板一致：${f.targetRel}`,
         });
-      } else if (upsert.status === 'invalid_json') {
+      } else if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
         fileRows.push({
           f,
           status: 'POPULATED',
           hash_template: sha256(tplBuf),
-          hash_target: tgBuf !== null ? sha256(tgBuf) : null,
-          diff_summary: `宿主 hooks 配置 JSON 非法（不覆盖）：${upsert.note ?? ''}`,
-          diagnosis: `${f.targetRel} 非法 JSON——请人工修复，framework 不整文件重写宿主共享配置`,
+          hash_target: hashTarget,
+          diff_summary: upsert.note ?? upsert.status,
+          diagnosis: `${f.targetRel} 不可安全合并`,
         });
       } else {
         fileRows.push({
           f,
-          status: tgBuf === null ? 'MISSING' : 'POPULATED',
+          status: upsert.status === 'created' ? 'MISSING' : 'POPULATED',
           hash_template: sha256(tplBuf),
-          hash_target: tgBuf !== null ? sha256(tgBuf) : null,
+          hash_target: hashTarget,
           diff_summary: `hooks_config 自有条目待 reconcile（${upsert.status}）`,
           diagnosis: `${f.targetRel} 的 framework 自有 hook 条目缺失/过期（结构化 upsert 将只增改自有条目）`,
         });
@@ -1566,6 +1564,10 @@ function inspect03(env: InspectorEnv): Inspection[] {
     const aggTplHash = sha256(tplHashAll.join('\n'));
     const aggTgHash = sha256(tgHashAll.join('\n'));
     const eolOnly = fileRows.filter(r => r.diff_summary === eolOnlyDiffSummary()).length;
+    const hasSharedHooks = fileRows.some(r => r.f.kind === 'structured_upsert');
+    const diagnosis = hasSharedHooks
+      ? `全部 ${fileRows.length} 个模板文件已对齐，共享 Hook 配置按 Maison 自有注册比对`
+      : `全部 ${fileRows.length} 个模板文件与源${eolOnly === 0 ? '字节相等' : '内容相同'}`;
     return [{
       index: 3,
       target_path: `<adapter ${adapter.name} templates>`,
@@ -1575,9 +1577,7 @@ function inspect03(env: InspectorEnv): Inspection[] {
       hash_target: aggTgHash,
       diff_summary: eolOnly === 0 ? 'no diff' : eolOnlyDiffSummary(),
       planned_strategy: strategyText(3, 'EMPTY'),
-      diagnosis: eolOnly === 0
-        ? `全部 ${fileRows.length} 个模板文件与源字节相等`
-        : `全部 ${fileRows.length} 个模板文件与源内容相同，其中 ${eolOnly} 个仅换行符不同，已忽略`,
+      diagnosis: eolOnly === 0 ? diagnosis : `${diagnosis}，其中 ${eolOnly} 个仅换行符不同，已忽略`,
       update_policy: null,
     }];
   }
@@ -2023,12 +2023,7 @@ function applyInitMechanismSync(
     // 条目（ownership key=command），第三方条目/顶层/未知字段保留；目标 JSON 非法阻断提示、
     // 绝不整文件覆盖（也不备份重写——那等于覆盖）。
     if (f.kind === 'structured_upsert') {
-      const existingBuf = safeReadBuffer(tgAbs);
-      const upsert = computeHooksConfigUpsert(
-        existingBuf === null ? null : existingBuf.toString('utf-8'),
-        tplBuf.toString('utf-8'),
-        projectRoot,
-      );
+      const upsert = computeHooksConfigFileUpsert(tgAbs, tplBuf.toString('utf-8'), projectRoot);
       if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
         // 第七轮 codex P1-2：blocked 须可见传播（不再记 unchanged 静默）——effect: 'blocked'
         // 进 telemetry，checker 侧 hooks_config_target_compatible 检查同判据产 BLOCKER。
@@ -2401,9 +2396,8 @@ const checker: PhaseChecker = {
         for (const f of structuredFiles) {
           const tplBuf = safeReadBuffer(path.join(FRAMEWORK_ROOT, f.templateRel));
           if (tplBuf === null) continue; // 模板缺失归 template_files_resolvable
-          const tgBuf = safeReadBuffer(path.join(ctx.projectRoot, f.targetRel));
-          const upsert = computeHooksConfigUpsert(
-            tgBuf === null ? null : tgBuf.toString('utf-8'),
+          const upsert = computeHooksConfigFileUpsert(
+            path.join(ctx.projectRoot, f.targetRel),
             tplBuf.toString('utf-8'),
             ctx.projectRoot,
           );

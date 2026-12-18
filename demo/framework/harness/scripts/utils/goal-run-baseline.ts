@@ -1,11 +1,10 @@
 import { loadFrameworkConfig } from '../../config';
 import { loadGoalManifestFromRun, type GoalManifest } from './goal-manifest';
 import { inspectGoalRunCreation } from './goal-run-creation';
-import { readCodingBase } from './pass-snapshot';
 import type { GoalRunEvent } from './goal-runner-phase';
 
 export type GoalRunBaseline =
-  | { available: true; baseSha: string; source: 'run_base_sha' | 'legacy_coding_base_sha' }
+  | { available: true; baseSha: string; source: 'run_base_sha' }
   | { available: false; reason: string };
 
 /** Goal-mode diff baseline SSOT. Modern runs never fall back to env or legacy coding-base files. */
@@ -42,25 +41,8 @@ export function resolveGoalRunBaseline(
     }
     return { available: true, baseSha: resolved.baseSha, source: 'run_base_sha' };
   }
-  if (creation.state !== 'legacy') {
-    return {
-      available: false,
-      reason:
-        creation.state === 'creation_incomplete'
-          ? `CREATION_INCOMPLETE：${creation.reason}`
-          : 'goal run 出生记录缺失',
-    };
-  }
-
-  const legacy = readCodingBase(projectRoot, feature, runId);
-  if (legacy.status === 'ok' && legacy.body) {
-    return { available: true, baseSha: legacy.body.base_sha, source: 'legacy_coding_base_sha' };
-  }
   return {
     available: false,
-    reason:
-      legacy.status === 'invalid'
-        ? 'legacy coding-base 记录损坏/上下文不匹配'
-        : 'legacy run 无可信 coding-base 记录',
+    reason: creation.state === 'creation_incomplete' ? `CREATION_INCOMPLETE：${creation.reason}` : 'goal run 出生记录缺失',
   };
 }

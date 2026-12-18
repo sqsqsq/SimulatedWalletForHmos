@@ -18,7 +18,4 @@ phases:
       # UT owns new/changed tests and assertions; coding's finite compatibility permission
       # preserves existing cases/assertions and never signs test PASS.
       - { kind: source, id: ut_source_and_dag }
-      - { artifact: testability-audit@1 }
-      - { artifact: mock-plan@1 }
-      - { artifact: coverage-evidence@1 }
     verifies: { check: check-ut.ts }

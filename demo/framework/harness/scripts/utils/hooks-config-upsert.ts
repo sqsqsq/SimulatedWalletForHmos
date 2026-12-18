@@ -1,5 +1,5 @@
 // ============================================================================
-// hooks-config-upsert.ts — Cursor/Codex 宿主 hooks.json 结构化 upsert
+// hooks-config-upsert.ts — 宿主共享 Hook 注册表结构化 upsert
 // ============================================================================
 // 第四轮 P1 钉死：.cursor/hooks.json 是宿主原生共享配置（团队可能已有格式化/审计/安全
 // hooks）——绝不 verbatim 整文件覆盖；只对 framework 自有条目做结构化 upsert。
@@ -8,6 +8,8 @@
 // Codex 项目绝对前缀可变，按已解析的完整脚本尾段归属；脚本本身改名仍走迁移清单。
 // 卸载删全部 owned/legacy 条目、保留
 // 第三方条目与容器。
+
+import * as fs from 'fs';
 
 export interface HooksConfigEntry {
   command: string;
@@ -34,6 +36,26 @@ export interface UpsertResult {
   /** status ∈ created|updated 时为写盘内容；unchanged 时为现有内容；invalid_json/invalid_schema 无 */
   nextText?: string;
   note?: string;
+}
+
+/** Read shared JSON without treating unreadable existing content as a missing file. */
+export function computeHooksConfigFileUpsert(file: string, desiredText: string, projectRoot: string): UpsertResult & { existing: Buffer | null } {
+  let existing: Buffer | null;
+  try {
+    existing = fs.readFileSync(file);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || fs.lstatSync(file, { throwIfNoEntry: false })) {
+      return { status: 'invalid_json', note: '无法读取宿主 Hook 配置', existing: null };
+    }
+    existing = null;
+  }
+  let text: string | null;
+  try {
+    text = existing === null ? null : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(existing);
+  } catch {
+    return { status: 'invalid_json', note: '宿主 Hook 配置不是有效的 UTF-8', existing };
+  }
+  return { ...computeHooksConfigUpsert(text, desiredText, projectRoot), existing };
 }
 
 function parseDoc(text: string): HooksConfigDoc | null {

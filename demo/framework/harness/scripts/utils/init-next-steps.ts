@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { loadFrameworkConfig, relComponentIndex, relConventions } from '../../config';
+import { relComponentIndex, relConventions } from '../../config';
 import {
   probeModuleGraphReadiness as probeModuleGraphReadinessByCatalogState,
   type ModuleGraphReadiness,
@@ -34,7 +34,6 @@ import {
 import { loadSkillsIndex } from './resolve-skill-path';
 import { resolveMaterializedBuiltinSkillEntryRel } from './instance-skill-bridge';
 import { isClaudeKernelAdapter } from './types';
-import { profileHasDesignLens } from './blueprint-provider-boundary';
 
 export type InitNextStepSource = 'index' | 'harness';
 
@@ -431,10 +430,7 @@ function evaluateIndexSteps(ctx: InitNextStepsContext): InitNextStep[] {
         out.push(indexStepToInitNextStep(def, moduleGraph.module));
       }
     } else if (step.when === 'design_entry_ready') {
-      if (
-        catalog.state === 'ready' &&
-        profileHasDesignLens(loadFrameworkConfig(ctx.projectRoot).project_profile.name)
-      ) {
+      if (catalog.state === 'ready') {
         const next = indexStepToInitNextStep(def);
         next.message += `\n${describeDesignKnowledgeAssets(ctx.projectRoot)}`;
         out.push(next);

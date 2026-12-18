@@ -27,7 +27,7 @@ rules:
 
 
 # codeagent 的 .cac/settings.json：注册 Stop / PreToolUse hook，
-# 「弱模型工作流强制门」Layer 3 物理拦截入口（与 claude 同构）。原样拷贝，不做占位符替换。
+# 结构化合并 Maison 自有注册，保留宿主其他配置及客户端原生变量。
 # 与 claude 版差异仅三处：无 $schema、路径 .cac/、变量 ${CODEAGENT3_PROJECT_DIR}
 #（2026-07-29 宿主实证：hook 进程注入该变量且 ${...} 占位符可展开）。
 settings_file:
@@ -61,7 +61,6 @@ user_confirmation:
   interaction_renderer_rule: ../claude/templates/rules/interaction-renderer.md
 
 # 内核同 claude：Read 工具可读 sidecar 图片（交互/headless 均 tool_read）
-image_input: tool_read
 
 goal_capability:
   # 会话完整交付共用 goal-mode-entry --next / --report-result，命令退出后按请求原件执行。

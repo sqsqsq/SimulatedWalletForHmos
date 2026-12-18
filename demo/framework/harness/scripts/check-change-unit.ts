@@ -60,14 +60,14 @@ function main(): void {
     if (args.precheck) {
       const result = inspectChangeUnitCandidateBatch({ projectRoot: path.resolve(args['project-root']!), blueprintId: args.blueprint,
         draftPath: args.draft, candidatesPath: args.candidates, pendingDecomposition: args['pending-decomposition'] });
-      const status = result.ready_for_questioning ? 'READY_FOR_QUESTIONING' : 'REPAIR';
+      const status = result.ready ? 'READY' : 'REPAIR';
       if (args.json) console.log(JSON.stringify({ status, ...result }, null, 2));
       else {
-        console.log(result.ready_for_questioning ? '机器预检已就绪，正式准入仍需真实独立质询及原接收。' : '机器预检需要原责任方修复：');
+        console.log(result.ready ? '机器预检已就绪，正式接收时复核当前绑定。' : '机器预检需要原责任方修复：');
         for (const issue of result.issues) console.log(`  [${issue.owner}] ${issue.code}: ${issue.message}`);
         for (const issue of result.decomposition_followup ?? []) console.log(`  [decompose] ${issue.code}: ${issue.message}`);
       }
-      process.exitCode = result.ready_for_questioning ? 0 : 1;
+      process.exitCode = result.ready ? 0 : 1;
       return;
     }
     if (preparation) {
@@ -99,7 +99,7 @@ function main(): void {
         payload = { status: ready ? 'PASS' : 'FAIL', accepted, acceptanceReview, readiness,
           inventory: enumerateCanonicalChangeUnits(projectRoot, args.blueprint).map(row => ({ change_unit_id: String(row.changeUnit.change_unit_id), feature_id: deriveChangeUnitFeatureId(args.blueprint!, String(row.changeUnit.change_unit_id)), canonical_path: row.canonicalPath })),
           ready_ids: ready ? readySet?.ready.map(unit => unit.change_unit_id) ?? [] : [],
-          next: (ready ? '仅 ready_ids 可执行；inventory 只列 canonical 身份（含退役）；同一主 Agent 按 change-unit-progression 的 ready-set/selector 继续范围准备与 Goal；本命令未启动施工。' : '保留已接受 CU；修复所列 readiness 问题或等待竞争解除后运行 --readiness。')
+          next: (ready ? '仅 ready_ids 可执行。沿原请求的 Goal 继续；运行器根据实际依赖选择工作单元。' : '保留已接受 CU；修复所列 readiness 问题或等待竞争解除后运行 --readiness。')
             + (acceptanceReview?.status === 'failed' || readiness.reviewDocument?.status === 'failed'
               ? ' 文档物化失败单独报告；按 acceptanceReview/readiness.reviewDocument 的 rebuildCommand 独立重建，不重复接受、不改变施工 readiness。' : ''),
           retry_command: retry, side_effects: 'readiness 复用既有蓝图指针调和与人读文档物化，并非纯只读。' };

@@ -141,9 +141,9 @@ function readWaitView(input: WaitReadInput): WaitView {
     return { manifest: execution.manifest, events: execution.events,
       observation: { feature: snapshot.feature, run_id: snapshot.run_id, status: snapshot.status, complete: snapshot.complete,
         event_count: snapshot.event_count, stopped: snapshot.status !== 'RUNNING',
-        attention: snapshot.status === 'HALTED' || !!expired, snapshot,
+        attention: snapshot.status === 'HALTED' || snapshot.status === 'INTERRUPTED' || !!expired, snapshot,
         ...(expired ? { detail: '当前 session 租约已过期；报告原因，再经原入口接回同一任务。' }
-          : snapshot.halt_reason ? { detail: snapshot.halt_reason } : {}) } };
+          : snapshot.halt_reason ?? snapshot.interruption ? { detail: snapshot.halt_reason ?? snapshot.interruption } : {}) } };
   }
   if (activeChild?.run_id) manifest = loadGoalRunManifestFromRun(input.projectRoot, activeChild.run_id,
     { feature: activeChild.feature, featuresDir: input.featuresDir });

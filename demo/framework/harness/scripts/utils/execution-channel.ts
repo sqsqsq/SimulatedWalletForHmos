@@ -16,6 +16,7 @@
 
 import { getSectionContent, extractTables, type MdTable } from './markdown-parser';
 import { normalizeCapabilityKey } from './capability-alias';
+import { deviceTestCaseIds } from './device-test-case-kernel';
 
 export type ExecutionChannelKind = 'hylyre' | 'visual' | 'manual' | 'provider';
 
@@ -109,10 +110,10 @@ export function extractExecutionChannels(planMd: string): ExecutionChannelTable 
   const rows: ExecutionChannelRow[] = [];
   for (const row of table.rows) {
     const tcRaw = (idCol >= 0 ? row[idCol] : row[0] || '').trim();
-    const matched = tcRaw.match(/TC-\d+/i);
-    if (!matched) continue;
+    const id = deviceTestCaseIds(tcRaw)[0];
+    if (!id) continue;
     const raw = channelCol >= 0 ? (row[channelCol] ?? '').trim() : '';
-    rows.push({ tc_id: matched[0].toUpperCase(), raw, channel: parseExecutionChannel(raw) });
+    rows.push({ tc_id: id, raw, channel: parseExecutionChannel(raw) });
   }
   return { column_declared: channelCol >= 0, rows };
 }

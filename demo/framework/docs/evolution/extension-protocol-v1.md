@@ -78,7 +78,7 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `schema_version` | 是 | — | 宿主清单协议版本。 |
 | `kind` | 是 | — | 标记顶层安装登记。 |
 | `plugins` | 是 | — | 每个键对应同名插件目录。仅登记的包参与运行。 |
-| `plugins.<插件ID>.source` | 是 | — | 用于核对重装与升级的本地来源身份。 |
+| `plugins.<插件ID>.source` | 是 | — | 安装来源记录。带清单导入包的目录仅供查看，首装或新版清单提交时更新。裸 Skill 使用 `bare-skill:<插件ID>` 标记。 |
 | `plugins.<插件ID>.enabled` | 是 | — | 宿主的整包开关。 |
 | `plugins.<插件ID>.bindings` | 是 | — | 宿主对各绑定的开关。重装保留已有选择。 |
 | `plugins.<插件ID>.files` | 是 | — | 受管导入文件的插件相对路径与 SHA-256。退出时用于核对所有权。 |
@@ -119,8 +119,9 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | `bindings.<绑定ID>.at` | 是 | — | 使用时点表中已发布且带版本的 ID。 |
 | `bindings.<绑定ID>.phase` | Feature 和 harness 时点必填，项目时点省略 | — | 使用当前 workflow 中的有效阶段。 |
 | `bindings.<绑定ID>.kind` | 是 | — | 按时点选择知识或动作。 |
-| `bindings.<绑定ID>.ref` | 是 | — | 知识和 lifecycle hook 填插件根相对路径。作者 Skill 或 checker MCP 贡献填对应 ID。 |
+| `bindings.<绑定ID>.ref` | 是 | — | 知识、lifecycle hook 及设计取材和归档动作填插件根相对路径。设计取材和归档脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。 |
 | `bindings.<绑定ID>.summary` | 可选 | — | 显示在知识索引中的摘要。 |
+| `bindings.<绑定ID>.document` | 仅 component-design.after_design_completion@1 的 action 必填 | — | 归档动作声明的单一 Markdown 正文路径，相对本需求目录。其他绑定不可声明。 |
 | `bindings.<绑定ID>.enabled_by_default` | 可选 | `false` | 插件首装并启用时采用的绑定开关。 |
 | `bindings.<绑定ID>.required` | 可选 | `false` | 选中后资源不可用时，在实际消费者处报告依赖缺口。 |
 | `activation` | 可选 | — | 由提供方定义准备、显式启用和退出的步骤。 |
@@ -146,10 +147,12 @@ description: 在允许写入的蓝图目录中记录设计前核对结果。
 | 时点 ID | 实际触发时刻 | 范围与阶段 | 消费者 | 资源 |
 | --- | --- | --- | --- | --- |
 | `project.entry@1` | 物化项目入口时生成供项目维护者和作者阅读的随仓知识索引。 | 项目，省略 `phase` | AGENTS.md / CLAUDE.md | `knowledge_file` |
-| `feature.before_phase_work@1` | Feature 作者动笔前准备输入，已声明 MCP 的产物随后由原 harness 检查。 | Feature，填有效 `phase` | Feature 作者 / harness checker | `knowledge_file`、`skill`、`mcp` |
-| `feature.before_phase_verify@1` | 普通 Feature checker 运行前，由原 harness 检查 MCP 的声明产物。 | Feature，填有效 `phase` | Feature harness checker | `mcp` |
-| `feature.after_phase_verify_before_close@1` | Feature 检查后、收口前，由原 receipt gate 检查 MCP 的声明产物。 | Feature，填有效 `phase` | check-receipt | `mcp` |
+| `feature.before_phase_work@1` | 作者动笔前接收适用的知识、Skill 和已登记动作。 | Feature，填有效 `phase` | 工作单元作者 / 具名请求准备 | `knowledge_file`、`skill`、`mcp` |
+| `feature.before_phase_verify@1` | 旧检查前登记，仅供检视。 | 已退役，登记仅供检视 | extension inspect | `mcp` |
+| `feature.after_phase_verify_before_close@1` | 旧收口登记，仅供检视。当前独立核验使用工作单元的实际原件。 | 已退役，登记仅供检视 | extension inspect | `mcp` |
+| `component-design.before_source_binding@1` | 原生设计前门核实本请求单据与来源选择后，在首次选择设计深度及绑定来源之前准备材料。 | 项目，省略 `phase` | component-design 统一前门（直接或受管入口） | `hook_script` |
 | `component-design.before_discovery@1` | 绑定蓝图、需求来源和写入范围后，P1 事实发现与首次设计写作前。 | 项目，省略 `phase` | component-design 作者（直接或受管入口） | `knowledge_file`、`skill` |
+| `component-design.after_design_completion@1` | 本单要求故事稿或归档时，在短设计正式绑定或完整设计准入后交付。 | 项目，省略 `phase` | `knowledge_file`：受限的 Story 写作作者；`hook_script`：设计交付协调器核权后调用 | `knowledge_file`、`hook_script` |
 | `harness.pre_phase@1` | 普通检查分支开始时，阶段状态写为 running 之后。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.pre_check@1` | 普通检查开始时，在 checker 及其扩展产物检查之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
 | `harness.post_check@1` | 阶段 checker 结束后，违规分类之前。 | harness，填有效 `phase` | `hook_markdown`：本轮实际组装的 verifier 提示；`hook_script`：harness checker（脚本结果）；本轮实际组装的 verifier 提示（片段） | `hook_markdown`、`hook_script` |
@@ -181,21 +184,64 @@ extension-result: {"ability":"design-notes","binding":"note","status":"generated
 
 `ability` 与 `binding` 使用本次发放的 ID。`status` 使用 `read`、`reused`、`generated`、`skipped` 或 `failed`。`artifacts` 填确已使用或生成的宿主根相对路径，无产物填写 `[]`。`reason` 说明实际动作、业务结果或具体缺口。准备输出列出本次已发放的输入，原签发请求及实际交回提供消费证据。由 checker 消费的贡献使用原 checker 报告。
 
+### 设计单据与 Story 的脚本接口
+
+通过 `/extension install <本地包目录>` 登记。取材提供方用 `component-design.before_source_binding@1` 声明一条 action。交付提供方用 `component-design.after_design_completion@1` 声明一条 knowledge 和一条 action。回传 action 的 `document` 指向本需求目录内唯一的正文 Markdown，例如 `AR/story.md`。知识指向包内 Markdown 写作说明，可链接包内模板。两类 action 的 `ref` 必须指向包内普通 `.mjs`，仅按当前真实时点执行，宿主不得覆盖成其他时点。现有 `component-design.before_discovery@1` 仍在来源与写集绑定后向设计作者提供原有知识和适用动作。
+
+脚本通过默认导出接收标准输入的 JSON 对象，可以异步返回一个 JSON 对象。脚本工作目录为插件根，子进程继承宿主环境变量，并由 runner 设置 `MAISON_EXTENSION_ROOT` 为插件根。凭据由宿主设施提供。stdout 由 runner 写单个结果，脚本日志、原始异常与凭据不可进入结果、项目材料和回执。
+
+Maison 为每次取材或归档脚本子进程设置 30 分钟（1,800,000 毫秒）的防挂死兜底。原请求有更早的绝对截止时以该截止为准，收到取消时中止脚本。默认兜底到期时返回 `waiting`，原因为 `action_timeout`。扩展宜为每次网络请求设置独立超时，远端平台不可达或缺少所需条件时，及时返回 `waiting`、脱敏的 `reason` 和 `unlock_condition` 并退出，由 Maison 从原请求恢复。管理器在脚本执行期间保留本包资源，脚本退出后可继续清理或升级。
+
+| 时点 | 输入 | 成功结果 |
+|---|---|---|
+| 取材 | `project_root`、`plugin_id`、`locator`、`request_ref`、`blueprint_id`、`component_id`、`material_dir` | `{status:"success", materialization, material_sources, remote_baseline?}`。清单及材料位于指定批次目录，辅助材料缺失可返回 `missing_materials: [{kind, reason}]`。远端写前基线用 `{revision, sha256}` |
+| 回传 | `project_root`、`feature_dir`、`locator`、`blueprint_id`、`component_id`、`request_file`、`design`、`document`、`baseline`、`receipt_path`、`recover_only` | `{status:"success", receipt}`，其中 `receipt` 指向指定路径的脱敏读回回执 |
+
+除 `project_root` 外，所有传输路径相对宿主项目。物化条目中的 `source_sha256` 沿物化 schema 使用 `sha256:<64 hex>`，脚本归档往来的摘要使用 64 位小写十六进制。回传片段 `design` 带 `kind`（`compact` 或 `full`）、`revision`、`sha256`，完整设计另带 `review_sha256`；`document` 带 `path` 和 `sha256`。回执原样关联 `locator`、`blueprint_id`、`component_id`、`request_file`、`design`、`document`、`baseline`，并带已核实的 `readback: {revision, sha256}`。读回摘要与本次正文摘要一致才算完成。
+
+失败返回 `{status:"waiting"|"failed", reason, unlock_condition}`，`reason` 用短错误码。回传先核实际远端版本，保存备份后条件写，再读回。收到 `recover_only:true` 时仅查询之前的操作，已写成则补本地回执，确认未写返回 `reason:"not_written"`，远端版本冲突返回 `reason:"version_conflict"`、脱敏的解除条件及当前 `remote_version: {revision, sha256}`。Maison 用本单单号和这组读回事实显示可复制的覆盖确认语。恢复查询只使用此前已登记的正文摘要，当前稿变化不影响该查询。
+
+安装及检视反映声明和绑定选择。取材必须由本请求校验来源，归档必须从本次协调器和回执核对读回。完整运行与原生入口示例见 [宿主适配指南](../operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
+
 ## 4. 生命周期里谁执行，怎样退出？
 
 | 宿主管理命令 | 实际效果 |
 | --- | --- |
-| `install <本地目录> [插件ID]` | 校验来源包并导入同名插件目录。首装按提供方默认选择启用，裸 Skill 首装公布手动入口。加 `--no-enable` 暂缓启用。 |
+| `install <本地目录> [插件ID]` | 校验来源包，首装、重装或升级同名插件。首装按提供方默认选择启用，加 `--no-enable` 暂缓启用。裸 Skill 首装公布手动入口。 |
 | `enable <插件ID> [绑定ID]` | 整包启用按步骤确认效果，再公布入口和选定绑定。指定绑定时保存单条选择，整包关闭时需另行启用整包。 |
 | `disable <插件ID> [绑定ID]` | 停止目标的新投递。整包撤下手动入口并按逆序退出，单条保留其他选择及共用依赖。 |
-| `install <同一来源>` | 同版本、同内容复用并保留选择。同版本来源内容变化时先由提供方升版。升版先预检和退出旧效果，再替换并按原整包开关启用，新绑定等待宿主选择。 |
 | `uninstall <插件ID>` | 停止新投递并退出，按归属和指纹清理受管副本及入口。宿主改写、自有来源及已交付业务产物保留。 |
 | `materialize [--overwrite <项目相对路径>]…` | 按项目已接入的 adapter 刷新入口。仅覆盖维护者明确指定且通过预检的冲突文件。 |
 | `inspect [插件ID]` | 查看团队选择、磁盘就绪、按插件归属的桥及提示、在途占用和请求证据。此操作可清理已删除包的本地残留。 |
 
-受管作者仍占用原签发资源时，停用、卸载或升级返回请求 ID 和待清理状态，原资源保留到交回。交回后重试回执中的原命令。安装新版记录提交前的替换失败会尝试恢复旧版，提交后启用失败时保留新版并报告原因。
+停用、卸载、替换或重新准备资源时，按插件 ID 核对受管蓝图或 CU 作者的有效在途请求。单独操作绑定时还按绑定 ID 核对。签发中的来源记录保留供追溯，已有资源路径的占用检查继续生效。有效请求仍占用时，管理命令列出请求 ID 和可重试的原命令，原资源保留到交回。升级等待回执的 JSON 可读取 `mutation.requestIds` 和 `mutation.outcomes[].pending.command`。例如从 B 安装时，在途请求交回后重试回执中指向 B 的安装命令。
 
-安装在写入前校验实际生效的清单和文件集合，导入与就地登记采用同一规则。`node_modules`、`.npm-cache` 和 `scope: local` 输出中的文件无法作为随包 Skill 入口。格式、ID、路径越界或入口缺失等问题会定位到提供方清单，附可得的 Skill ID 和声明路径，并以非零状态返回。先修好这些声明再重试。同版本且已有安装副本时，来源内容变化沿用提供方升版规则。宿主不支持的绑定时点仍按绑定单独诊断。
+### 从任意本地目录重装或升级导入包
+
+安装归属按插件 ID 和安装方式核对。带清单导入包、扩展根下已有自有包的就地登记、裸 Skill 是三种安装方式。同一 ID 想切换方式，须先卸载。就地修改自有包后可重新登记。同一裸 Skill 可从新目录更新，保留宿主已补充的生效清单。
+
+带清单导入包可从新版所在目录直接安装。提供方可以在导入内容相同的情况下沿用原版本。若改变内容，须更换版本字符串。正式发布建议递增，调试可用 `1.0.1-dev.1`。版本字符串只比较是否相同，因此可安装更低版本或仅改变预发布后缀的版本。来自不同提供方、使用同一名称的带清单导入包也遵守以上规则。
+
+同版本、同导入内容时保留宿主清单和 `source`，缺失的受管文件可用来包补回。安装已完整时返回 `changed: false`，宿主清单逐字节保持一致。同版本内容变化时拒绝安装，请提供方更换版本号。
+
+版本变化时先预检和核对宿主改写，暂停新投递并等待旧请求交回，退出旧效果后再替换。升级保留整包启停、仍存在的绑定开关及其时点覆盖，新绑定默认关闭。宿主登记中的仓内来源为项目相对路径，仓外来源为绝对路径。首装或新版清单提交时写入此次来源，等待、拒绝和提交前的失败保留原值。成功升级且来源变化时，文本、JSON 和 `/extension` 回执均列出旧来源、新来源、旧版本及新版本。用户指定目录执行安装即为对该次安装的授权。
+
+安装在写入前校验实际生效的清单和文件集合，导入与就地登记采用同一规则。若来包仍匹配导入指纹而宿主改写过包清单，按将保留的宿主清单核对 Skill。`node_modules`、`.npm-cache` 和 `scope: local` 输出中的文件无法作为随包 Skill 入口。格式、ID、路径越界或入口缺失等问题会定位到实际生效的清单，附可得的 Skill ID 和声明路径，并以非零状态返回。宿主不支持的绑定时点仍按绑定单独诊断。
+
+### 处理待升级
+
+当暂存 `manifest.yaml` 的 SHA-256 等于宿主登记的 `files["manifest.yaml"]`，升级已提交。无论替换备份是否仍在，插件准备、阶段与作者输入、入口物化和 `inspect` 都按已安装版本处理。下次 `enable`、`disable`、`uninstall` 或通过预检的 `install` 会先清理剩余暂存和备份，再执行原操作。可直接使用本次所需的合规包安装。若新版已登记而备份清理报占用，管理入口会按已登记版本刷新 Skill 薄入口并报告原清理错误，待占用解除后可再次执行管理操作。
+
+升级尚未提交时，`disable` 和 `uninstall` 会提示先完成恢复或取消。通过 `install` 提供对应的包，管理回执按是否已生成替换备份给出操作。
+
+| 现场 | 操作与结果 |
+| --- | --- |
+| 只有暂存，来包版本与已装不同 | 安装希望换用的版本，替换原暂存后继续升级及在途等待。来包可与暂存包同版本异内容。更换暂存中断后，重复安装可继续。 |
+| 只有暂存，来包与已装版本和导入内容均相同 | 装回当前版本的同一份包，清除暂存并恢复原有入口和选择，原来源保留。原版已退出的准备效果按需恢复，整包原先停用时继续停用。文件和效果已就绪时可在请求交回前取消，补文件或重新准备时仍检查占用。 |
+| 只有暂存，来包与已装同版本但内容变化，或来包预检失败 | 安装拒绝，原暂存、登记和已装文件保留。 |
+| 已有替换备份 | 从可用目录提供与暂存完全相同的待升级包。恢复前核对 ID、版本、完整的导入文件集合和内容。少文件或内容变化都会拒绝并保留现场，待取得相同的包后重试。 |
+
+新版登记提交前的替换失败会尝试恢复旧版。提交后启用失败时保留新版并报告原因。
 
 ### 按文件处理同名入口
 
@@ -211,7 +257,9 @@ npm --prefix framework/harness run extension -- materialize --overwrite .dsh/ski
 
 ### 逐 clone 的本地准备
 
-把可重建的专属文件声明为 `scope: local`。以下示例将指南原文移入 `skills/design-notes/material.md`，生成格式为 JSON 的指南，把示例 `guide` 绑定的 `ref` 同步改为 `knowledge/index.json`。
+仅在插件功能需要准备步骤或启用效果时声明 `activation`。静态包和只需维护 `.gitignore` 的包均省略该字段。`scope: local` 仅用于运行所需、可重建的本机产物。每次重建会先清空该步声明的 `outputs`，人工资料和还未处理完的文件应放在这些路径之外。
+
+以下示例将指南原文移入 `skills/design-notes/material.md`，生成格式为 JSON 的指南，把示例 `guide` 绑定的 `ref` 同步改为 `knowledge/index.json`。
 
 ```yaml
 activation:
@@ -249,7 +297,7 @@ writeFileSync(join(root, 'knowledge/index.json'), JSON.stringify({
 
 维护者通过安装和启用入口授权成品包。命令运行前会展示步骤，JSON 模式将预告写到 stderr。涉及共享文件、非文件或项目级效果时，用 `scope: repo`，提供就绪检查以及只撤销当前实例效果的可重复 `undo`。包内输出用 `outputs`，扩展根外的项目相对输出用 `project_outputs`。这些效果由维护者显式执行和退出。脚本可用 `MAISON_EXTENSION_PROJECT_ROOT` 和 `MAISON_EXTENSION_INSTANCE_ID` 定位其宿主及实例。由裸 Skill 描述提议的命令需先展示参数、工作目录、产物及退出方式，得到对具体提议的确认后写入清单并启用。
 
-提交宿主登记、插件清单、源文件、锁文件、共享产物和扩展根 `.gitignore`。管理入口维护忽略文件的框架段，宿主可保留自己的规则。已跟踪文件、来源和宿主手工资料受保护。其他 clone 拉到整包停用后，下次正式准备会撤下无在途占用的受管本地产物。插件被删除后，本地产物仍受忽略。已删除包只剩可识别的受管忽略文件时，下次管理操作（含查看）或正式准备请求会清理目录并报告结果。含跟踪文件、手工资料、宿主改写或有效在途引用的目录保留。
+提交宿主登记、插件清单、源文件、锁文件、共享产物和扩展根 `.gitignore`。管理入口维护忽略文件的框架段，宿主可保留自己的规则。已跟踪文件、来源和宿主手工资料受保护。其他 clone 拉到整包停用后，下次正式准备会撤下无在途占用的受管本地产物。插件被删除后，本地产物仍受忽略。已删除包只剩可识别的受管忽略文件时，下次管理操作（含查看）或正式准备请求会清理目录并报告结果。合法安装同名插件时，也可先清理符合上述条件的本机残留再导入，结果列在回执的 `cleaned` 中。含跟踪文件、手工资料、宿主改写或有效在途引用的目录保留。
 
 ## 5. 怎么自己验证？
 
@@ -275,6 +323,6 @@ npm run check:component-blueprint -- --project-root "<宿主根>" --blueprint de
 
 ## 版本与存量接入
 
-框架 3.1.0 使用按包的 `schema_version: "2.0"`，宿主和插件分别用 `kind: host` 与 `kind: plugin`。扩展清单、workflow DAG 和 lifecycle hooks 的版本各自演进。3.0.0 的平铺 1.0 以及早期内测布局按 [迁移说明](../../MIGRATION.md) 手工接入。采用 2.0 旧数组格式的内测包由提供方改为路径映射并升版，宿主从同一来源升级。旧数组裸 Skill 重装会保留现有清单和入口并提示先卸载再安装。
+框架 3.1.0 使用按包的 `schema_version: "2.0"`，宿主和插件分别用 `kind: host` 与 `kind: plugin`。扩展清单、workflow DAG 和 lifecycle hooks 的版本各自演进。已登记绝对来源路径的 2.0 导入包可以直接从新目录升级。3.0.0 的平铺 1.0 以及早期内测布局按 [迁移说明](../../MIGRATION.md) 手工接入。采用 2.0 旧数组格式的内测包由提供方改为路径映射并更换版本，宿主从新版所在目录升级。旧数组裸 Skill 重装会保留现有清单和入口并提示先卸载再安装。
 
 [管理 Skill](../../skills/project/extension/SKILL.md) · [扩展概念](../concepts/extensibility.md)

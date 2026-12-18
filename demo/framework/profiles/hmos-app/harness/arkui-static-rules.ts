@@ -244,7 +244,7 @@ export function detectClipOverlapRisks(content: string, filePath: string): strin
   return [...new Set(hits)];
 }
 
-/** a1：Swiper/Grid 裁切 + 叠帧 + Image 压 Text 重叠（低置信 WARN，以 device visual-diff 为准） */
+/** a1：Swiper/Grid 裁切 + 叠帧 + Image 压 Text 重叠（低置信 WARN，以当前候选的实际界面为准） */
 export function checkArkuiClipOverlapRisk(ctx: CheckContext, analyses: FileAnalysis[]): CheckResult[] {
   const id = 'arkui_clip_overlap_risk';
   const hits: string[] = [];
@@ -272,7 +272,7 @@ export function checkArkuiClipOverlapRisk(ctx: CheckContext, analyses: FileAnaly
     description: ruleDesc(ctx, id),
     severity: 'MAJOR',
     status: 'WARN',
-    details: ['【低置信启发式·以 device visual-diff 为准】', ...uniq.slice(0, 15)].join('\n'),
+    details: ['【低置信启发式·以当前候选的实际界面为准】', ...uniq.slice(0, 15)].join('\n'),
     affected_files: [...new Set(uniq.map(h => h.split(':')[0]!))],
     suggestion:
       '确认 Swiper/Grid 高度容纳子项(含 label)、单 banner 设 .displayCount(1)、Image 覆盖区父设 .clip(true)；豁免：// arkui-lint:allow arkui_clip_overlap_risk',

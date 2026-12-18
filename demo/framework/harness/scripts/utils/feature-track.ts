@@ -1,36 +1,25 @@
 import type { IdentityNeutralDigestReaders } from './identity-neutral-digest';
 import { executionCompletionPhases } from './execution-scope';
-import { readRepairDependencyContext } from './repair-responsibility';
-import { phaseCompletionProblems, isBlockingCheck } from './check-disposition';
-import { resolveExecutionScope, readScopeRevisionUserControl, applyScopeUserControl, assertRevisionKeepsRequiredObligations, executionScopeFingerprint, effectiveScopeView, scopeProofHistory, phaseEvidenceIsCurrent, scopeRevisionInvalidations, authorizedScopePhases, acceptsDefinitionInputProof, EXECUTION_SOURCE_KINDS, OBLIGATION_PROVIDERS, type ScopeHistoryEvent, type ScopeEvidenceRef, type ScopeImpactJudgement, type ExecutionScope, type ExecutionScopeInput, type ResolvedScopeFacts } from './execution-scope';
+import { resolveExecutionScope, executionScopeFingerprint, EXECUTION_SOURCE_KINDS, OBLIGATION_PROVIDERS, type ScopeImpactJudgement, type ExecutionScope, type ExecutionScopeInput, type ResolvedScopeFacts } from './execution-scope';
 import { createHash } from 'crypto';
 import * as path from 'path';
 import type { WorkflowSpec } from '../../workflow-loader';
 import type { AcceptanceSpec, ContractsSpec } from './types';
-import { artifactBindingMatches, readBoundInput, DEPENDENCY_ONLY_PROVIDER_IDS, type InputBinding } from './capability-resolution';
+import { readBoundInput, DEPENDENCY_ONLY_PROVIDER_IDS, type InputBinding } from './capability-resolution';
 import { inferLegacyProjectRoot, isInsideProjectRoot, resolveDependencyPath } from './project-relative-path';
-import { loadEffectiveExecutionScope, resolveEffectiveScopeSource } from './goal-run-creation';
 import { loadFeatureContracts, contractFingerprint } from './skill-contract';
-import { loadPhaseEvidenceManifest, recomputePhaseEvidenceStaleness, sha256File } from './phase-evidence-manifest';
 import { deviceTestEvidencePath } from './device-test-evidence-shared';
-import { authoritativeContentDrift, compareAuthoritativeContent, deriveBlueprintSkillInput, describeAuthoritativeDrift, projectionContentEqual } from './blueprint-skill-projection';
+import { authoritativeContentDrift, describeAuthoritativeDrift, projectionContentEqual } from './blueprint-skill-projection';
 import { hasNewSourcedFact } from './execution-scope';
-import { resolveWorkflowSpec } from '../../workflow-loader';
 import { inferRepoLayout } from '../../repo-layout';
-import { SpecLoader } from './spec-loader';
-import { featureRelativePath } from './feature-identity';
-import type { FidelityTarget } from './fidelity-shared';
-import { acceptedChangeUnitPlannedOutputPaths, validateChangeUnitFeatureProjection } from './change-unit-feature-projection';
-import { deriveChangeUnitFeatureId, loadCanonicalChangeUnit, parseChangeUnitFeatureId } from './change-unit-path';
+import { acceptedChangeUnitPlannedOutputPaths } from './change-unit-feature-projection';
+import { deriveChangeUnitFeatureId } from './change-unit-path';
 import { loadCanonicalBlueprint } from './component-blueprint-path';
-import { readExecutionRequestOriginal, readHandoffMaterial } from './session-execution-handoff';
-import { repairCandidateCanReviseScope, scopeRepairReason, SCOPE_REVISION_FACT_KIND, type RepairCandidate } from './repair-candidates';
 import { asRecord, asRecords } from './component-blueprint-model';
 import { resolveBlueprintTarget } from './blueprint-addressing';
 import { normalizeContractFilePath, resolveContractFileReferences, selectContractReferencePaths } from './contract-reference-closure';
 import { isUiComponent } from './component-assets';
 import { isUiSensitiveFile } from './ui-scope-gate';
-import type { GoalRunEvent } from './goal-runner-phase';
 import type { ChangeUnitArtifact } from './change-unit-model';
 // ============================================================================
 // feature-track.ts — feature.yaml 的 track 声明读取（C1 feature-track，plan d4a7c1e8）
@@ -41,8 +30,7 @@ import type { ChangeUnitArtifact } from './change-unit-model';
 
 import * as fs from 'fs';
 import * as YAML from 'yaml';
-import { featureArtifactPath, featureFilePath, featurePhaseReportsDir, relFeaturesDir, resolveFeatureArtifact } from '../../config';
-import type { FeatureCompletion } from './verify-feature-completion';
+import { featureArtifactPath, featurePhaseReportsDir } from '../../config';
 import { resolveFeatureTrack, type FeatureTrackDecl } from './runtime-policy';
 
 export const FEATURE_DECL_FILENAME = 'feature.yaml';
@@ -127,7 +115,7 @@ export function featureRequirementBinding(projectRoot: string, feature: string):
 }
 
 /** Only fresh 1.2 runs read the candidate; resume never consults this mutable file. */
-export function resolveFeatureExecutionScope(projectRoot: string, feature: string, workflow: WorkflowSpec, frameworkRoot?: string, requirement?: string, manifestFidelity?: FidelityTarget): ExecutionScope | undefined {
+export function resolveFeatureExecutionScope(projectRoot: string, feature: string, workflow: WorkflowSpec, frameworkRoot?: string, requirement?: string): ExecutionScope | undefined {
   if (workflow.schema_version !== '1.2') return undefined;
   const raw = YAML.parse(fs.readFileSync(featureTrackDeclPath(projectRoot, feature), 'utf8')) as { execution_scope?: ExecutionScopeInput };
   if (!raw?.execution_scope) throw new Error('[execution-scope] workflow 1.2 缺少运行前范围输入');
@@ -142,7 +130,7 @@ export function resolveFeatureExecutionScope(projectRoot: string, feature: strin
   // D0.1「不采信自报」扩到两个定义类 kind：候选里的 design-context / acceptance-context
   // 一律按来源重算，否则手写一条 unknown 就能伪造缺口、顶掉 §4.1.3 子情形 (a) 的 fail-closed。
   recomputeDefinitionFacts(raw.execution_scope, ctx, workflow);
-  const factsContext = { ...ctx, requirement: requirement?.trim() || undefined, manifestFidelity };
+  const factsContext = { ...ctx, requirement: requirement?.trim() || undefined };
   const facts = resolveChangeUnitImpactFacts(raw.execution_scope, factsContext);
   return resolveExecutionScope(
     raw.execution_scope,
@@ -155,69 +143,20 @@ export function resolveFeatureExecutionScope(projectRoot: string, feature: strin
   );
 }
 
-/**
- * plan b2d7f4e9 §3.2：successor 出生按当前输入重生成的候选（`buildFeatureScopeCandidate`，由
- * `resolveSuccessorExecutionScope` 在内存里生成、不写回 feature.yaml）走同一个 resolver、同一套核验：
- *  ① 候选里失效的满足依据（含定义类的输入绑定）**剔除而不是整份拒绝**——失效即该义务未覆盖、责任阶段重做；
- *  ② 按当前输入先解析一次得本次义务；每条 required 义务取上一份**可信**完成记录里其责任阶段的证据引用作
- *     `satisfied_by`，核验走 `collectResolvedScopeFacts` 的阶段证据检查（`executionScopeEvidenceIssues`），核不过即剔除；
- *  ③ 评估入口 `assessFeature` 对这份范围判 uncovered 的义务（CU 绑定失配、阶段结果失效等证据检查看不见的）撤回复用。
- * 结果：无满足依据的 required 义务的责任阶段进 `phase_chain`，其余进 `reused_phases`。
- * 已知上限：出生只排「此刻」uncovered 的阶段；上游重跑后下游证据才失效的，由完成判定暴露、再起 successor。
- */
 export function resolveWithPriorEvidence(
   input: ExecutionScopeInput,
   workflow: WorkflowSpec,
-  ctx: { projectRoot: string; feature: string; frameworkRoot: string; requirement?: string; requirementSha?: string; manifestFidelity?: FidelityTarget },
+  ctx: { projectRoot: string; feature: string; frameworkRoot: string; requirement?: string; requirementSha?: string },
 ): ExecutionScope {
   const { projectRoot, feature, frameworkRoot } = ctx;
-  /* eslint-disable @typescript-eslint/no-require-imports */
-  const { assessFeature } = require('./feature-assessment') as typeof import('./feature-assessment');
-  const { resolveChangeUnitExpectedExecution } = require('./change-unit-completion') as typeof import('./change-unit-completion');
-  const { FEATURE_COMPLETION_FILENAME } = require('./verify-feature-completion') as typeof import('./verify-feature-completion');
-  /* eslint-enable @typescript-eslint/no-require-imports */
-  const resolve = (): ExecutionScope => {
-    let facts = collectResolvedScopeFacts(input, ctx);
-    const stale = facts.satisfied_by.filter(entry => !entry.ok);
-    if (stale.length) {
-      for (const fact of input.facts) {
-        const drop = stale.filter(entry => entry.obligation_id === fact.id).map(entry => entry.ref_index);
-        if (!drop.length || !fact.satisfied_by) continue;
-        const kept = fact.satisfied_by.filter((_, index) => !drop.includes(index));
-        if (kept.length) fact.satisfied_by = kept; else delete fact.satisfied_by;
-      }
-      facts = collectResolvedScopeFacts(input, ctx);
-    }
-    return resolveExecutionScope(input, workflow, readScopeAcceptance(projectRoot, input, { feature, frameworkRoot }), facts);
-  };
-  const expected = resolveChangeUnitExpectedExecution(projectRoot, feature, false, frameworkRoot);
-  const first = resolve();
-  if (assessFeature(projectRoot, feature, { ...expected, frameworkRoot }).record.state === 'ok') {
-    const projection = JSON.parse(fs.readFileSync(featureFilePath(projectRoot, feature, FEATURE_COMPLETION_FILENAME), 'utf8')) as { original_path: string };
-    const original = JSON.parse(fs.readFileSync(path.join(projectRoot, projection.original_path), 'utf8')) as FeatureCompletion;
-    const proofs = new Map(original.phases.filter(item => item.evidence_manifest_aggregate).map(item => [item.phase,
-      { phase: item.phase, ...(item.run_id ? { run_id: item.run_id } : {}), evidence_manifest_aggregate: item.evidence_manifest_aggregate! }]));
-    for (const obligation of first.obligations) {
-      const proof = proofs.get(obligation.owner_phase);
-      if (obligation.applicability !== 'required' || obligation.satisfied_by?.length || !proof) continue;
-      const fact = input.facts.find(item => item.id === obligation.id);
-      if (fact) fact.satisfied_by = [proof];
-      else {
-        const { owner_phase: _owner, ...rest } = structuredClone(obligation);
-        input.facts.push({ ...rest, satisfied_by: [proof] });
-      }
-    }
+  const facts = collectResolvedScopeFacts(input, ctx);
+  for (const fact of input.facts) {
+    const retained = fact.satisfied_by?.filter((_, refIndex) =>
+      facts.satisfied_by.some(result => result.obligation_id === fact.id && result.ref_index === refIndex && result.ok));
+    if (retained?.length) fact.satisfied_by = retained;
+    else delete fact.satisfied_by;
   }
-  let scope = resolve();
-  // 覆盖按本次最终需求判：需求变了，按旧需求闭环的阶段结果 requirement lineage 即 stale → 撤回复用、责任阶段入链。
-  const uncovered = new Set(assessFeature(projectRoot, feature, { ...expected, frameworkRoot, scope, ...(ctx.requirementSha ? { requirementSha: ctx.requirementSha } : {}) })
-    .obligations.filter(item => item.status === 'uncovered').map(item => item.id));
-  const withdrawn = input.facts.filter(fact => fact.satisfied_by?.length && uncovered.has(fact.id));
-  if (withdrawn.length) {
-    for (const fact of withdrawn) delete fact.satisfied_by;
-    scope = resolve();
-  }
-  return scope;
+  return resolveExecutionScope(input, workflow, readScopeAcceptance(projectRoot, input, { feature, frameworkRoot }), collectResolvedScopeFacts(input, ctx));
 }
 
 // ---------------------------------------------------------------------------
@@ -327,9 +266,6 @@ function verifySatisfiedByBinding(projectRoot: string, frameworkRoot: string, fe
  * runtime revision — one fact vocabulary for all four.
  */
 type ScopeFactsContext = { projectRoot: string; feature: string; frameworkRoot: string; currentRunId?: string; requirement?: string | null;
-    manifestFidelity?: FidelityTarget;
-    /** requested_results may support the existing UI heuristic, but is not a fidelity requirement. */
-    requirementIsFallback?: boolean;
     /** Identifies an authorized prior judgment. A negative CU judgment can renew only its own non-UI source bytes. */
     impactInherited?: boolean; currentPhasePass?: string };
 
@@ -341,46 +277,6 @@ export function collectResolvedScopeFacts(input: ExecutionScopeInput, ctx: Scope
     return inferLegacyProjectRoot(projectRoot, loadFrozenExecutionScope(projectRoot, feature, ctx.currentRunId));
   })() : undefined);
   const relDep = (dep: { path: string }): string => relPosix(projectRoot, resolveDependencyPath(projectRoot, dep.path, legacyRoot));
-  /* eslint-disable @typescript-eslint/no-require-imports */
-  const { loadFidelityIntentSsotState, resolveUiRelevanceForRun, dereferenceRequirementDocs, resolveFidelityRoutingDecision, computeRequirementShaFromText } = require('./fidelity-shared') as typeof import('./fidelity-shared');
-  const { uiSpecAbsPath, loadUiSpecFile } = require('./ui-spec-shared') as typeof import('./ui-spec-shared');
-  const { executionScopeEvidenceIssues } = require('./verify-feature-completion') as typeof import('./verify-feature-completion');
-  /* eslint-enable @typescript-eslint/no-require-imports */
-
-  const ssot = loadFidelityIntentSsotState(projectRoot, feature);
-  const fidelity: ResolvedScopeFacts['fidelity'] = {
-    state: ssot.state === 'valid' ? 'valid' : ssot.state === 'corrupt' ? 'corrupt' : 'missing',
-    ...(ssot.state === 'valid' ? { selected_fidelity: ssot.doc.selected_fidelity } : {}),
-    // "Does the request/blueprint carry a visual requirement?" uses the SAME function
-    // goal-preflight and goal-runner already share (`resolveUiRelevanceForRun`), precisely so a
-    // third reading never appears: spec.md present => its `ui_change` field decides
-    // (UI_CHANGE_REQUIRES_UI_SPEC); spec.md absent => fall back to the requirement-text
-    // heuristic `detectUiRelevantRequirement`.
-    // `requirement` source per call site — see each caller's comment.
-    visual_requested: resolveUiRelevanceForRun(projectRoot, feature, ctx.requirement ?? null),
-    // Existing single read point for the visual acceptance artifact (`ui-spec-shared.ts`), so a
-    // `pixel_1to1` decision without it becomes a spec-owned definition gap instead of silently
-    // leaving the visual duty undefined.
-    // plan e7a2c4f1 §3.4（G30）：判据是"在场**且可读**"，不是 `fs.existsSync`。一份坏掉/空的
-    // ui-spec.yaml 让视觉义务的**定义**悬空，与文件缺失同类——沿同一条 definition-gap 出口
-    // （`execution-scope.ts` 的 `acceptance-definition:visual`，applicability=unknown，spec 可
-    // 执行去填），不降成 WARN、不新开出口。解析复用既有唯一 loader（含形状归一化）。
-    visual_acceptance_present: loadUiSpecFile(uiSpecAbsPath(projectRoot, feature)) !== null,
-  };
-  if (ssot.state === 'missing' && ctx.requirement?.trim() && !ctx.requirementIsFallback) {
-    const featuresDirRel = relFeaturesDir(projectRoot);
-    const deref = dereferenceRequirementDocs(projectRoot, ctx.requirement, {
-      featuresDirRel, excludePrefixes: [`${featuresDirRel}/${featureRelativePath(feature)}/`],
-    });
-    const manifest = ctx.currentRunId
-      ? (require('./goal-manifest') as typeof import('./goal-manifest')).loadGoalManifestFromRun(projectRoot, ctx.currentRunId, { feature }) : undefined;
-    // Only selected is consumed; capability/defer and signing remain the runtime preflight's job.
-    const routing = resolveFidelityRoutingDecision({ requirementText: deref.combined, manifestFidelity: ctx.manifestFidelity ?? manifest?.fidelity,
-      capability: { hasVision: false, ocrAvailable: false }, executionIdentity: ctx.currentRunId ?? `phase:${feature}:spec`,
-      requirementSha: computeRequirementShaFromText(projectRoot, feature, ctx.requirement, featuresDirRel) ?? '',
-    });
-    Object.assign(fidelity, { state: 'valid', selected_fidelity: routing.selected });
-  }
 
   // Target sets the impact relevance check runs against (§4.1.3). Paths stay project-relative.
   const derivePaths = (predicate: (fact: ExecutionScopeInput['facts'][number]) => boolean): string[] => [...new Set(input.facts.filter(predicate)
@@ -430,7 +326,7 @@ export function collectResolvedScopeFacts(input: ExecutionScopeInput, ctx: Scope
         && verifyBasisBinding(projectRoot, frameworkRoot, feature, binding, true, ctx.requirement, legacyRoot).ok
         && (nonUi ??= nonUiCuWriteSet(projectRoot, contracts, allowed))) {
       // Bind the same files to their current bytes. An external observation in the same binding must still match.
-      const current = candidateBinding({ projectRoot, frameworkRoot, feature }, 'plan', 'codebase', paths);
+      const current = candidateBinding({ projectRoot, frameworkRoot, feature }, 'coding', 'codebase', paths);
       const observations = new Map(current?.dependencies.map(dep => [relDep(dep), dep]));
       if (current?.source.kind === 'derive' && current.source.provider_id === 'derive.codebase'
           && observations.size === paths.length && binding.dependencies.every((old, i) => {
@@ -487,21 +383,10 @@ export function collectResolvedScopeFacts(input: ExecutionScopeInput, ctx: Scope
         satisfied_by.push({ obligation_id: fact.id, ref_index, ...verdict });
         return;
       }
-      // Phase evidence reuse: reuse the completion-side checker so the freeze-time and the
-      // verify-time rules are literally the same function.
-      const probe = { ...structuredClone(fact), owner_phase: ref.phase, satisfied_by: [ref] };
-      // 单义务探针可能只剩源码路径，不能再从它自己猜旧工程根；继承本次完整输入已核出的根。
-      for (const binding of probe.basis) for (const dependency of binding.dependencies) {
-        dependency.path = resolveDependencyPath(projectRoot, dependency.path, legacyRoot);
-      }
-      const issues = executionScopeEvidenceIssues(projectRoot, feature, {
-        schema_version: '1.0', completion_target: input.request.completion_target, requested_results: [...input.request.requested_results],
-        obligations: [probe], phase_chain: [], reused_phases: [], unresolved: [], policy_fingerprint: '0'.repeat(64),
-      } as ExecutionScope, new Set([fact.id]), ctx.currentRunId, undefined, frameworkRoot, ctx.currentPhasePass);
-      satisfied_by.push({ obligation_id: fact.id, ref_index, ok: issues.length === 0, detail: issues.join('; ') || `${ref.phase}@${ref.run_id}: evidence verified` });
+      satisfied_by.push({ obligation_id: fact.id, ref_index, ok: false, detail: '旧阶段证据不证明当前工作单元完成' });
     });
   }
-  return { fidelity, impact_basis, basis, satisfied_by, targets, impact_targets_available: allowed.size > 0,
+  return { impact_basis, basis, satisfied_by, targets, impact_targets_available: allowed.size > 0,
     // A definition gap delays relevance. Keep the verified original judgment so the owner can
     // check it again when targets exist; the resolver keeps device work unresolved meanwhile.
     ...(inheritedCuNegative && (!impact_basis.length || impact_basis.some(entry => !entry.ok || (allowed.size > 0 && !entry.related)))
@@ -562,7 +447,7 @@ export function resolveChangeUnitImpactFacts(input: ExecutionScopeInput, ctx: Sc
   const { projectRoot, frameworkRoot, feature } = ctx;
   const constructionContext = { projectRoot, frameworkRoot, feature };
   try {
-    const source = candidateInput(constructionContext, 'plan', 'contracts');
+    const source = candidateInput(constructionContext, 'coding', 'contracts');
     if (!source) return unavailable;
     const contracts = source.value as ContractsSpec;
     if (authorityGapOf(ctx, 'contracts', source) || !contracts.change_unit) return unavailable;
@@ -588,7 +473,7 @@ export function resolveChangeUnitImpactFacts(input: ExecutionScopeInput, ctx: Sc
       }).sort();
     }
   } catch { return unavailable; } // The existing scope/plan checks own invalid construction inputs.
-  const binding = paths.length ? candidateBinding(constructionContext, 'plan', 'codebase', paths) : undefined;
+  const binding = paths.length ? candidateBinding(constructionContext, 'coding', 'codebase', paths) : undefined;
   if (!binding || (priorScope && (binding.dependencies.length !== paths.length || binding.dependencies.some(dep => !dep.exists)))) return unavailable;
   const rebound = { ...impact, basis: [binding] };
   const next = collectResolvedScopeFacts({ ...input, request: { ...input.request, impact: rebound } }, { ...ctx, impactInherited: false });
@@ -694,7 +579,7 @@ function deriveDefinitionContext(
 } {
   const contractsIssue: { detail?: string } = {};
   const acceptanceIssue: { detail?: string } = {};
-  const contractsInput = candidateInput(ctx, 'plan', 'contracts', [], contractsIssue);
+  const contractsInput = candidateInput(ctx, 'coding', 'contracts', [], contractsIssue);
   const acceptanceInput = candidateInput(ctx, 'ut', 'acceptance', [], acceptanceIssue);
   const contracts = contractsInput?.binding;
   const acceptance = acceptanceInput?.binding;
@@ -706,7 +591,7 @@ function deriveDefinitionContext(
   const existingWriteSet = writeSet.filter(file => {
     try { return fs.statSync(path.resolve(ctx.projectRoot, file)).isFile(); } catch { return false; }
   });
-  const writeSetBinding = existingWriteSet.length ? candidateBinding(ctx, 'plan', 'codebase', existingWriteSet) : undefined;
+  const writeSetBinding = existingWriteSet.length ? candidateBinding(ctx, 'coding', 'codebase', existingWriteSet) : undefined;
   return {
     contracts, acceptance, writeSet, writeSetBinding, wantsImplementation,
     designAvailable: !!contracts,
@@ -735,7 +620,7 @@ function authorityGapOf(
     : undefined;
   if (drift || kind !== 'contracts' || !needsConstruction || !ctx.feature.startsWith('cu-')) return drift;
   const { resolveChangeUnitConstructionInputs } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
-  const candidate = resolveChangeUnitConstructionInputs(ctx.projectRoot, ctx.feature, ctx.frameworkRoot, input.value as ContractsSpec);
+  const candidate = resolveChangeUnitConstructionInputs(ctx.projectRoot, ctx.feature, ctx.frameworkRoot);
   if (candidate.gap) return candidate.gap;
   return undefined; // The shared candidate reader already checked the same projection.
 }
@@ -877,18 +762,12 @@ function artifactAcceptanceBindings(facts: ExecutionScopeInput['facts']): InputB
   return facts.flatMap(fact => fact.basis).filter(binding => binding.source.kind === 'artifact' && binding.source.artifact === 'acceptance@1');
 }
 
-export function hasStaleContractsScopeProof(ctx: { projectRoot: string; frameworkRoot: string; feature: string }, previous: ExecutionScope): boolean {
-  const legacyRoot = inferLegacyProjectRoot(ctx.projectRoot, previous);
-  return previous.obligations.some(fact => fact.kind === 'design-context' && fact.satisfied_by?.some(ref => 'input_id' in ref
-    && !verifySatisfiedByBinding(ctx.projectRoot, ctx.frameworkRoot, ctx.feature, fact.owner_phase, ref, legacyRoot).ok));
-}
-
-/** A proposal from an unrelated correction must not launder a changed acceptance file. */
+/** Validate the proposed binding and report whether applying it requires the current acceptance handback. */
 export function assertScopeAcceptanceRevision(ctx: { projectRoot: string; frameworkRoot: string; feature: string },
-  previous: ExecutionScope, next: ExecutionScope, owned: ExecutionScopeInput | undefined, checkedSpec?: ExecutionScopeInput): void {
-  if (!ctx.feature.startsWith('cu-')) return;
+  previous: ExecutionScope, next: ExecutionScope, owned: ExecutionScopeInput | undefined, checkedSpec?: ExecutionScopeInput): boolean {
+  if (!ctx.feature.startsWith('cu-')) return false;
   const before = artifactAcceptanceBindings(previous.obligations)[0];
-  if (!before) return;
+  if (!before) return false;
   const after = artifactAcceptanceBindings(next.obligations)[0];
   const legacyRoot = inferLegacyProjectRoot(ctx.projectRoot, previous);
   const admitted = owned && artifactAcceptanceBindings(owned.facts)[0];
@@ -901,119 +780,16 @@ export function assertScopeAcceptanceRevision(ctx: { projectRoot: string; framew
       throw new Error('[execution-scope] spec 的验收提案与当前 CU 已签发交回的验收绑定不一致，责任方 spec');
     }
   }
-  if (after && before.content_fingerprint === after.content_fingerprint) return;
-  if (after && admitted && matchesAdmitted(after)) return;
+  if (after && before.content_fingerprint === after.content_fingerprint) return false;
+  if (after && admitted && matchesAdmitted(after)) return true;
   try {
     readBoundInput({ ...ctx, phase: 'spec', track: 'full' }, before, legacyRoot);
   } catch {
     throw new Error('[execution-scope] 验收内容变化缺少当前 CU 已签发责任方的适用交回');
   }
+  return false;
 }
 
-/** An author can add structural evidence anchors. Replacing an approved value requires the current design authority. */
-function keepsAcceptanceCommitments(previous: AcceptanceSpec, current: unknown, authority: unknown): boolean {
-  const old = asRecord(previous), next = asRecord(current), approved = asRecord(authority);
-  if (!old || !next || !approved || compareAuthoritativeContent(approved, next).state !== 'aligned') return false;
-  const keepsFields = (before: Record<string, unknown>, after: Record<string, unknown>, basis: Record<string, unknown>, additions: string[]): boolean => {
-    const tier = after.ut_layer !== before.ut_layer && after.ut_layer === basis.ut_layer ? after.ut_layer : undefined;
-    return [...new Set([...Object.keys(before), ...Object.keys(after)])].every(field => projectionContentEqual(before[field], after[field])
-      || after[field] !== undefined && (before[field] === undefined && additions.includes(field)
-        || basis[field] !== undefined && projectionContentEqual(basis[field], after[field]))
-      || after[field] === undefined && basis[field] === undefined && (tier === 'unit' && field === 'device_focus' || tier === 'device' && field === 'ut_focus'));
-  };
-  const definitions = ['criteria', 'boundaries', 'performance'];
-  const metadata = (doc: Record<string, unknown>) => Object.fromEntries(Object.entries(doc).filter(([field]) => field !== 'source' && !definitions.includes(field)));
-  if (!keepsFields(metadata(old), metadata(next), metadata(approved), ['flows'])) return false;
-  for (const field of definitions) {
-    const rows = asRecords(next[field]);
-    const byId = new Map(rows.map(row => [row.id, row]));
-    if (byId.size !== rows.length) return false;
-    const declared = new Map(asRecords(approved[field]).map(row => [row.id, row]));
-    for (const before of asRecords(old[field])) {
-      const after = byId.get(before.id);
-      if (!after || before.priority !== after.priority
-        || !keepsFields(before, after, declared.get(before.id) ?? {}, ['checkpoint', 'requirement_ref'])) return false;
-      byId.delete(before.id);
-    }
-    if ([...byId.keys()].some(id => !declared.has(id))) return false;
-  }
-  return true;
-}
-
-/** Reparse the current acceptance against the CU's original design authority, then let the scope writer re-sign. */
-export function refreshOwnedAcceptanceScopeInput(ctx: { projectRoot: string; frameworkRoot: string; feature: string; requirement?: string; runId: string; runDir: string },
-  previous: ExecutionScope, events: readonly GoalRunEvent[]): ExecutionScopeInput | undefined {
-  if (!ctx.feature.startsWith('cu-')) return undefined;
-  const prior = artifactAcceptanceBindings(previous.obligations)[0];
-  if (!prior) return undefined;
-  const { projectRoot, frameworkRoot, feature, runDir } = ctx;
-  const legacyRoot = inferLegacyProjectRoot(projectRoot, previous);
-  const acceptance = resolveFeatureArtifact(projectRoot, feature, 'acceptance.yaml');
-  if (!acceptance.exists) return undefined;
-  const file = acceptance.actualPath;
-  const before = prior.dependencies.find(dep => dep.role === 'artifact' && resolveDependencyPath(projectRoot, dep.path, legacyRoot) === file)?.sha256;
-  const after = sha256File(file);
-  if (!before || !after || before === after) return undefined;
-  const current = candidateInput(ctx, 'ut', 'acceptance');
-  if (!current || !projectionContentEqual(current.binding.source, prior.source)
-    || !current.binding.dependencies.some(dep => dep.path === file && dep.sha256 === after)) return undefined;
-  try {
-    const { blueprintId, changeUnitId } = parseChangeUnitFeatureId(feature);
-    const blueprint = loadCanonicalBlueprint(projectRoot, blueprintId);
-    const unit = loadCanonicalChangeUnit(projectRoot, blueprintId, changeUnitId);
-    const designInputs = prior.dependencies.filter(dep => {
-      const absolute = resolveDependencyPath(projectRoot, dep.path, legacyRoot);
-      return (absolute === blueprint.canonicalPath || absolute === unit.canonicalPath) && sha256File(absolute) !== dep.sha256;
-    });
-    if (designInputs.length) {
-      const designEvents = events.filter(event => event.type === 'design_authority_repair') as Array<GoalRunEvent & {
-        blueprint_id?: string; stage?: string; new_revision?: number; outcome?: string; failed_step?: string; signature?: string;
-        handoff_context?: import('./session-execution-handoff').HandoffReference;
-      }>;
-      const publication = [...designEvents].reverse().find(event => event.blueprint_id === blueprintId
-        && event.stage === 'published' && event.new_revision === blueprint.blueprint.revision
-        && (event.outcome === 'recovered' || event.failed_step === 'probe'));
-      const attempt = publication && designEvents.slice(0, designEvents.indexOf(publication)).reverse().find(event =>
-        event.signature === publication.signature && event.stage === 'attempted' && event.handoff_context);
-      if (!attempt?.handoff_context || sha256File(path.join(runDir, 'design-repair/component-blueprint.yaml')) !== sha256File(blueprint.canonicalPath)) return undefined;
-      const previousDesign = readHandoffMaterial<{ baseline: string; cu?: string }>(runDir, attempt.handoff_context);
-      if (designInputs.some(dep => {
-        const bytes = resolveDependencyPath(projectRoot, dep.path, legacyRoot) === blueprint.canonicalPath ? previousDesign.baseline : previousDesign.cu;
-        return !bytes || createHash('sha256').update(Buffer.from(bytes, 'base64')).digest('hex') !== dep.sha256;
-      })) return undefined;
-    }
-    const authority = deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, 'acceptance');
-    if (authority.state !== 'resolved') return undefined;
-    let priorAcceptance = authority.value as AcceptanceSpec;
-    let foundOriginal = false;
-    for (const event of events) {
-      if (event.type !== 'agent_invoke_start' || !event.invoke_id) continue;
-      try {
-        const original = readExecutionRequestOriginal(runDir, event.invoke_id, events)?.request;
-        if (original?.context.feature !== feature || original.context.runId !== ctx.runId || !original.acceptance_preimage) continue;
-        const bytes = Buffer.from(original.acceptance_preimage, 'base64');
-        if (createHash('sha256').update(bytes).digest('hex') !== before) continue;
-        const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, {
-          context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] },
-          phase: 'spec', values: {}, artifacts: { 'acceptance@1': YAML.parse(bytes.toString('utf8')) },
-        });
-        if (!parsed.acceptance || parsed.shape_issues?.length || !artifactBindingMatches(ctx, prior, parsed.acceptance)) return undefined;
-        priorAcceptance = parsed.acceptance;
-        foundOriginal = true;
-        break;
-      } catch { /* Historical writer material is optional when the original canonical design is still bound. */ }
-    }
-    if ((!foundOriginal && designInputs.length && !artifactBindingMatches(ctx, prior, priorAcceptance))
-      || !keepsAcceptanceCommitments(priorAcceptance, current.value, authority.value) || sha256File(file) !== after) return undefined;
-    const facts = structuredClone(previous.obligations);
-    for (const fact of facts) {
-      if (!artifactAcceptanceBindings([fact]).length) continue;
-      fact.basis = fact.basis.map(binding => binding.source.kind === 'artifact' && binding.source.artifact === 'acceptance@1' ? current.binding : binding);
-      delete fact.satisfied_by;
-    }
-    return scopeWithRefreshedBindings(previous, facts);
-  } catch { return undefined; }
-}
 
 /**
  * 生成 feature.yaml 的 execution_scope 候选，并用**同一个** resolver 投影结果。
@@ -1029,7 +805,7 @@ export function prepareFeatureScopeCandidate(input: PrepareScopeCandidateInput):
   // 同一个 resolver、同一份已解析事实——投影出来的就是冻结时会得到的结果。
   const scope = resolveExecutionScope(candidate, resolveWorkflowSpecForCandidate(projectRoot, frameworkRoot),
     readScopeAcceptance(projectRoot, candidate, { feature, frameworkRoot }),
-    collectResolvedScopeFacts(candidate, { projectRoot, feature, frameworkRoot, requirement: input.requirement?.trim() || input.requestedResults.join('\n'), requirementIsFallback: !input.requirement?.trim() }));
+    collectResolvedScopeFacts(candidate, { projectRoot, feature, frameworkRoot, requirement: input.requirement?.trim() || input.requestedResults.join('\n') }));
 
   const abs = featureTrackDeclPath(projectRoot, feature);
   const existing = fs.existsSync(abs) ? (YAML.parse(fs.readFileSync(abs, 'utf-8')) as Record<string, unknown> | null) ?? {} : {};
@@ -1069,7 +845,7 @@ export function buildFeatureScopeCandidate(input: Omit<PrepareScopeCandidateInpu
   // provenance：**始终**生成需求绑定——它是「这份候选为哪句需求而算」的机器凭据，
   // 不只在缺产物时才有意义。缺设计 / 验收时它同时充当那两条缺口事实的来源。
   const requirementText = input.requirement?.trim() || input.requestedResults.join('\n');
-  const requirementBinding = candidateBinding({ ...ctx, requirement: requirementText, requirementSourceFiles: input.requirementSourceFiles }, 'spec', 'requirement');
+  const requirementBinding = candidateBinding({ ...ctx, requirement: requirementText, requirementSourceFiles: input.requirementSourceFiles }, 'coding', 'requirement');
   if (!requirementBinding) throw new Error('[prepare-scope] 需求无法经 derive.requirement 解析为绑定——候选缺少 provenance，不生成');
   const gapBasis = [requirementBinding];
   const facts: ExecutionScopeInput['facts'] = [];
@@ -1102,7 +878,7 @@ export function buildFeatureScopeCandidate(input: Omit<PrepareScopeCandidateInpu
   } else if (wantsImplementation && implementationBasis) {
     facts.push({ id: 'implementation:request', kind: 'implementation', applicability: 'required', reason: '本次请求包含改代码', basis: [implementationBasis] });
   }
-  const impactBasis = input.impact?.basisPaths.length ? candidateBinding(ctx, 'plan', 'codebase', input.impact.basisPaths) : undefined;
+  const impactBasis = input.impact?.basisPaths.length ? candidateBinding(ctx, 'coding', 'codebase', input.impact.basisPaths) : undefined;
   if (input.impact && !impactBasis) throw new Error('[prepare-scope] --impact-basis 无法解析为项目内绑定（影响判断必须有可核验来源）');
   const candidate: ExecutionScopeInput = {
     request: {
@@ -1173,137 +949,6 @@ function explainScope(scope: ExecutionScope): string {
   return parts.join('；') + '。';
 }
 
-/**
- * D0.2 的机器体检：`--requested-phases` 缺席时，机器只呈现**既有阶段证据检查**的事实
- * （证据完整性 / 新鲜度 / 阶段 summary 的裁决与闭环态），不猜请求动作。
- */
-export function featureScopePhaseHealth(
-  projectRoot: string,
-  frameworkRoot: string,
-  feature: string,
-): Array<{ phase: string; evidence_ok: boolean; freshness: string; verdict: string | null; closure_status: string | null }> {
-  const workflow = resolveWorkflowSpec(projectRoot, { frameworkRoot });
-  const phases = workflow.artifacts.filter(artifact => artifact.scope === 'feature').map(artifact => artifact.id);
-  return phases.map(phase => {
-    const evidence = loadPhaseEvidenceManifest(projectRoot, feature, phase);
-    const fresh = recomputePhaseEvidenceStaleness(projectRoot, feature, [phase], { frameworkRoot })[0];
-    let verdict: string | null = null;
-    let closure: string | null = null;
-    try {
-      const summaryPath = path.join(featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot), 'summary.json');
-      if (fs.existsSync(summaryPath)) {
-        const summary = JSON.parse(fs.readFileSync(summaryPath, 'utf-8')) as { verdict?: string; closure_status?: string };
-        verdict = summary.verdict ?? null;
-        closure = summary.closure_status ?? null;
-      }
-    } catch { /* 读不出就是读不出，如实报 null */ }
-    return { phase, evidence_ok: evidence?.integrityOk === true, freshness: fresh?.verdict ?? 'unresolved', verdict, closure_status: closure };
-  });
-}
-
-/**
- * 范围修订**提案校验的唯一实现**——run 路径（goal runtime）与 feature 路径（无 run 收尾）
- * 都调它，不各写一套（批次 3 第一轮阻断 6）。
- *
- * 它做的每一件事都来自 D2.3 / §4.1.0，顺序与原 runtime 内联实现逐行一致：
- *  ① 一次只允许一个提案（同一份报告里两条即拒）；
- *  ② 请求边界（completion_target / requested_results）不可改；
- *  ③ 已完成阶段的既有满足证明按当前证据补齐，**被主动撤销的不补**；
- *  ④ impact：`null` 即错、缺省即继承、修正必须自带新来源；
- *  ⑤ 定义类事实按来源重算（只收紧）、`satisfied_by` 失效项剔除后重解析；
- *  ⑥ 结果与当前有效范围**完全相同** → no-op（返回 null）；不同 → 必须站在新来源上，否则抛错。
- *
- * 载体差异只有一处：`currentRunId`（run 载体有、feature 载体没有）——它只影响
- * 「本轮新产生的阶段闭环证据算不算新事实」与补证明时写不写 run 身份，**不放宽任何判据**。
- */
-export function readScopeProofHistory(input: {
-  projectRoot: string; frameworkRoot: string; feature: string; workflow: WorkflowSpec; previous: ExecutionScope;
-  currentRunId?: string; currentPhasePass?: string; returnedCheck?: Parameters<typeof scopeProofHistory>[6];
-}) {
-  const { projectRoot, frameworkRoot, feature } = input;
-  const { loadFrozenExecutionScope, loadAuthoritativeRunEvents } = require('./goal-run-creation') as typeof import('./goal-run-creation');
-  const { readFeatureFrozenScope } = require('./feature-execution-scope') as typeof import('./feature-execution-scope');
-  const record = input.currentRunId ? undefined : readFeatureFrozenScope(projectRoot, feature);
-  const birth = input.currentRunId ? loadFrozenExecutionScope(projectRoot, feature, input.currentRunId) ?? input.previous : record?.execution_scope ?? input.previous;
-  const events: ScopeHistoryEvent[] = input.currentRunId ? loadAuthoritativeRunEvents(projectRoot, feature, input.currentRunId) : record?.revisions ?? [];
-  if (input.currentPhasePass) events.push({ type: 'phase_verdict', phase: input.currentPhasePass, verdict: 'PASS', action: 'advance' });
-  const order = [...new Set([...(input.workflow.auto_chain ?? []), ...input.workflow.artifacts.map(a => a.id)])];
-  const dependencies = readRepairDependencyContext(projectRoot, feature, input.workflow, input.previous, frameworkRoot);
-  const history = scopeProofHistory(birth, events, order, undefined, input.workflow, dependencies, input.returnedCheck);
-  return { birth, events, dependencies, history };
-}
-
-export function resolveCurrentScopeView(input: {
-  projectRoot: string; frameworkRoot: string; feature: string; workflow: WorkflowSpec; previous: ExecutionScope;
-  currentRunId?: string; completedPhases?: ReadonlySet<string>; currentPhase?: string; reopen?: string; authorityReaders?: IdentityNeutralDigestReaders;
-  currentResults?: import('./verify-feature-completion').CleanPassOptions['currentResults'];
-}): ExecutionScope {
-  input = { ...input, authorityReaders: input.authorityReaders
-    ?? (require('./identity-neutral-digest') as typeof import('./identity-neutral-digest')).createIdentityNeutralDigestReaders() };
-  const { projectRoot, frameworkRoot, feature } = input;
-  const currentPhasePass = input.currentPhase && input.completedPhases?.has(input.currentPhase) ? input.currentPhase : undefined;
-  const { birth, events, dependencies, history } = readScopeProofHistory({ ...input, currentPhasePass });
-  const proofs = new Map<string, ScopeEvidenceRef>();
-  const stale = new Set<string>();
-  const { resolveCompletionDisposition, applicableCheckFamilies, executionScopeEvidenceFindings, resolvePhaseRunIds,
-    currentScopeProofRunId } = require('./verify-feature-completion') as typeof import('./verify-feature-completion');
-  const scopeFindings = input.currentRunId ? executionScopeEvidenceFindings(projectRoot, feature, input.previous,
-    undefined, input.currentRunId, undefined, frameworkRoot, currentPhasePass, input.authorityReaders, input.workflow, history) : undefined;
-  const disposition = resolveCompletionDisposition({ projectRoot, feature, chain: applicableCheckFamilies(input.previous),
-    workflow: input.workflow, executionScope: input.previous, frameworkRoot, runId: input.currentRunId,
-    pendingOwnerPhase: input.currentPhase, authorityReaders: input.authorityReaders, currentResults: input.currentResults, scopeFindings });
-  const actualResults = [...new Set(input.previous.obligations.filter(obligation => obligation.applicability !== 'not_applicable')
-    .map(obligation => obligation.owner_phase))].filter(phase => !!loadPhaseEvidenceManifest(projectRoot, feature, phase));
-  const candidates = new Set([...history.passed, ...input.completedPhases ?? [], ...input.previous.reused_phases.map(p => p.phase), ...actualResults]);
-  const invalidProofIds = new Set(scopeFindings?.filter(finding => finding.class === 'evidence').map(finding => finding.obligation_id));
-  const priorRefs = input.previous.obligations.flatMap(obligation => (obligation.satisfied_by ?? [])
-    .filter((ref): ref is ScopeEvidenceRef => !('input_id' in ref)).map(ref => ({ ref, obligationId: obligation.id })));
-  const newProofs = new Map<string, string>();
-  for (const phase of candidates) {
-    const evidence = loadPhaseEvidenceManifest(projectRoot, feature, phase);
-    // 新发现交真实责任方处理；它不等于来源阶段的证明字节已经过期。
-    const fresh = evidence?.integrityOk && !phaseCompletionProblems(disposition, [phase]).some(problem =>
-      !problem.id.startsWith('open_finding:') || (problem.owner ?? problem.phase) === phase);
-    if (!fresh) { stale.add(phase); continue; }
-    const eligible = phaseEvidenceIsCurrent({ fresh: !!fresh, generatedAt: evidence?.manifest.generated_at,
-      invalidatedAt: history.invalidatedAt.get(phase) });
-    if (eligible !== true || !evidence) continue;
-    const aggregate = evidence.manifest.aggregate_sha256;
-    if (!input.currentRunId) { proofs.set(phase, { phase, evidence_manifest_aggregate: aggregate }); continue; }
-    const recorded = priorRefs.filter(({ ref }) => ref.phase === phase && ref.evidence_manifest_aggregate === aggregate);
-    if (!recorded.length) newProofs.set(phase, aggregate);
-    else if (recorded.some(({ obligationId }) => invalidProofIds.has(obligationId))) stale.add(phase);
-    else proofs.set(phase, recorded[0].ref);
-  }
-  if (input.currentRunId && newProofs.size) {
-    const producerRuns: Record<string, string | null> = {};
-    try { Object.assign(producerRuns, resolvePhaseRunIds(projectRoot, feature, [...newProofs.keys()]).runIds); }
-    catch {
-      // A malformed invocation can invalidate one phase while other producers remain verifiable.
-      for (const phase of newProofs.keys()) {
-        try { Object.assign(producerRuns, resolvePhaseRunIds(projectRoot, feature, [phase]).runIds); }
-        catch { producerRuns[phase] = null; }
-      }
-    }
-    for (const [phase, aggregate] of newProofs) {
-      const observed = producerRuns[phase];
-      const producer = observed === undefined ? currentScopeProofRunId(projectRoot, feature, phase, input.currentRunId, events) : observed;
-      if (producer) proofs.set(phase, { phase, run_id: producer, evidence_manifest_aggregate: aggregate });
-      else stale.add(phase);
-    }
-  }
-  const definitionProofs = new Map<string, readonly InputBinding[]>();
-  const legacyRoot = inferLegacyProjectRoot(projectRoot, input.previous);
-  for (const [id, refs] of history.definitionProofs) {
-    const obligation = input.previous.obligations.find(item => item.id === id);
-    if (!obligation || !refs.every(ref => verifySatisfiedByBinding(projectRoot, frameworkRoot, feature, obligation.owner_phase, ref, legacyRoot, input.authorityReaders).ok)) continue;
-    if (phaseCompletionProblems(disposition, [obligation.owner_phase]).some(problem =>
-      !problem.id.startsWith('open_finding:') || (problem.owner ?? problem.phase) === obligation.owner_phase)) continue;
-    definitionProofs.set(id, refs);
-  }
-  return effectiveScopeView({ birth, events, workflow: input.workflow, proofs, definitionProofs, stalePhases: [...stale], reopen: input.reopen, inputOwners: dependencies.inputOwners, inputEdges: dependencies.inputEdges });
-}
-
 function relocateScopeBindings(projectRoot: string, facts: ExecutionScopeInput['facts'], impact: ExecutionScope['request_impact'], legacyRoot?: string): void {
   const relocate = (binding: InputBinding): void => {
     for (const dependency of binding.dependencies) dependency.path = resolveDependencyPath(projectRoot, dependency.path, legacyRoot);
@@ -1321,190 +966,4 @@ function scopeAtProjectRoot(projectRoot: string, scope: ExecutionScope, legacyRo
   const copy = structuredClone(scope);
   relocateScopeBindings(projectRoot, copy.obligations, copy.request_impact, legacyRoot);
   return copy;
-}
-
-function repeatsOpenRepairScope(previous: ExecutionScope, resolved: ExecutionScope, candidates: readonly RepairCandidate[]): boolean {
-  const { obligations: prior, ...signedFields } = previous;
-  const { obligations: next, ...resolvedFields } = resolved;
-  if (executionScopeFingerprint(signedFields) !== executionScopeFingerprint(resolvedFields) || prior.length !== next.length) return false;
-  const byId = new Map(next.map(obligation => [obligation.id, obligation]));
-  if (byId.size !== next.length || new Set(prior.map(obligation => obligation.id)).size !== prior.length) return false;
-  const movable = new Set<string>();
-  for (const before of prior) {
-    const after = byId.get(before.id);
-    if (!after) return false;
-    const current = before.applicability === 'required' && !before.satisfied_by?.length && before.basis.length
-      ? candidates.filter(candidate => before.id === `${before.kind}:${candidate.id}`) : [];
-    const reason = current.some(candidate => after.reason === scopeRepairReason(before.owner_phase, candidate)) ? before.reason : after.reason;
-    if (executionScopeFingerprint(before) !== executionScopeFingerprint({ ...after, reason })) return false;
-    // The definition finding's codebase binding records what triggered the repair.
-    // Keep authority-bearing bindings and ordered execution targets in their original positions.
-    if (current.length && (before.kind === SCOPE_REVISION_FACT_KIND.spec || before.kind === SCOPE_REVISION_FACT_KIND.plan)
-      && before.basis.every(binding => binding.input_id === 'codebase' && binding.source.kind === 'derive'
-        && binding.source.provider_id === 'derive.codebase' && binding.dependencies.every(dependency => dependency.role === 'derive'))) movable.add(before.id);
-  }
-  return prior.every((before, index) => {
-    const after = next[index];
-    return before.id === after.id || movable.has(before.id) && movable.has(after.id)
-      && before.owner_phase === after.owner_phase && before.kind === after.kind;
-  });
-}
-
-export function resolveScopeRevisionProposal(input: {
-  projectRoot: string;
-  frameworkRoot: string;
-  feature: string;
-  workflow: WorkflowSpec;
-  proposals: readonly ExecutionScopeInput[];
-  previous: ExecutionScope;
-  /**
-   * 请求动作的**授权边界＝出生／冻结链**（不是 `previous.phase_chain`——后者是已应用修订后的
-   * 有效链，会随义务被满足而缩短甚至变空，拿它当边界会把「同一份合法提案再收一次尾」判成越权）。
-   * `ExecutionScope` 没有 `requested_phases` 字段，故由调用方把冻结那一份链传进来。
-   */
-  authorizedPhases: readonly string[];
-  repairCandidates?: readonly RepairCandidate[];
-  completedPhases?: ReadonlySet<string>;
-  currentPhase?: string;
-  currentRunId?: string;
-  requirement?: string;
-  currentResults?: import('./verify-feature-completion').CleanPassOptions['currentResults'];
-}): { scope: ExecutionScope; input: ExecutionScopeInput } | null {
-  if (input.proposals.length > 1) throw new Error('[execution-scope] multiple revision proposals');
-  if (!input.proposals.length) return null;
-  const { projectRoot, frameworkRoot, feature, workflow, previous } = input;
-  const proposal = structuredClone(input.proposals[0]) as ExecutionScopeInput;
-  const { loadFrozenExecutionScope } = require('./goal-run-creation') as typeof import('./goal-run-creation');
-  const { readFeatureFrozenScope } = require('./feature-execution-scope') as typeof import('./feature-execution-scope');
-  const featureRecord = input.currentRunId ? undefined : readFeatureFrozenScope(projectRoot, feature);
-  const birth = input.currentRunId ? loadFrozenExecutionScope(projectRoot, feature, input.currentRunId) : featureRecord?.execution_scope;
-  const legacyRoot = inferLegacyProjectRoot(projectRoot, previous) ?? inferLegacyProjectRoot(projectRoot, birth);
-  // Resolve copied dependencies against the current checkout before re-reading their evidence.
-  relocateScopeBindings(projectRoot, proposal.facts, proposal.request.impact, legacyRoot);
-  const comparison = scopeAtProjectRoot(projectRoot, previous, legacyRoot);
-  const priorImpact = comparison.request_impact;
-  proposal.contract_fingerprints = loadFeatureContracts(frameworkRoot).map(contractFingerprint);
-  proposal.control_edges ??= structuredClone(previous.control_edges);
-  if (proposal.request.completion_target !== previous.completion_target
-    || JSON.stringify(proposal.request.requested_results) !== JSON.stringify(previous.requested_results)) {
-    throw new Error('[execution-scope] revision changes request boundary');
-  }
-  // plan a9f3c7d2 第二笔：request 终点是单职责请求——修订只能关闭本阶段的定义缺口，
-  // **不得把新阶段塞进请求动作**。边界取**冻结授权链**（见 `authorizedPhases` 注释）。
-  if (proposal.request.requested_phases.some(phase => !authorizedScopePhases(birth ?? previous, workflow).includes(phase))) {
-    throw new Error('[execution-scope] request-scope revision cannot add phases');
-  }
-  const progress = resolveCurrentScopeView(input);
-  const { loadAuthoritativeRunEvents } = require('./goal-run-creation') as typeof import('./goal-run-creation');
-  const runEvents = input.currentRunId ? loadAuthoritativeRunEvents(projectRoot, feature, input.currentRunId) : [];
-  const control = readScopeRevisionUserControl(previous, proposal, input.currentRunId ? {
-    projectRoot, feature, runId: input.currentRunId, events: runEvents, completedPhases: input.completedPhases,
-    failedPhases: new Set((input.currentResults ?? []).filter(result => result.checks.some(check => isBlockingCheck(check)
-      && !['externalBlocked', 'framework_internal'].includes(check.blocking_class ?? ''))).map(result => result.phase)),
-  } : undefined);
-  if (control.source) proposal.request.user_control = control.source;
-  else delete proposal.request.user_control;
-  const repairFactIds = new Set(proposal.facts.filter(fact => (input.repairCandidates ?? []).some(candidate => fact.id.endsWith(`:${candidate.id}`))).map(fact => fact.id));
-  for (const obligation of previous.obligations) {
-    if (obligation.applicability !== 'required') continue;
-    if (control.allowedSubtractions.has(obligation.id)) {
-      const declared = proposal.facts.find(fact => fact.id === obligation.id && fact.kind === obligation.kind);
-      if (declared) declared.applicability = obligation.applicability;
-      else proposal.facts.push(structuredClone(obligation));
-      continue;
-    }
-    const existing = proposal.facts.find(fact => fact.id === obligation.id);
-    const effective = progress.obligations.find(item => item.id === obligation.id)!;
-    if (!existing) proposal.facts.push(structuredClone(effective));
-    else if (acceptsDefinitionInputProof(existing.kind) && existing.satisfied_by?.length && existing.satisfied_by.every(ref => 'input_id' in ref)) {
-      // The owner supplied a definition binding; the common binding validator below judges it.
-    }
-    else if (repairFactIds.has(existing.id) && !existing.satisfied_by?.length) {
-      // A current trusted finding reopens its owner even if the last recorded scope predates its PASS.
-    }
-    else if (!obligation.satisfied_by?.length || existing.satisfied_by?.length
-      || existing.kind === obligation.kind && existing.applicability === obligation.applicability
-        && executionScopeFingerprint(existing.basis) === executionScopeFingerprint(obligation.basis)) {
-      if (effective.satisfied_by?.length) existing.satisfied_by = structuredClone(effective.satisfied_by);
-      else delete existing.satisfied_by;
-    }
-  }
-  const order = [...new Set([...(workflow.auto_chain ?? []), ...workflow.artifacts.map(a => a.id)])];
-  const nextDuties = proposal.facts.map(fact => ({ ...fact, owner_phase: workflow.artifacts.find(a => (OBLIGATION_PROVIDERS[a.obligation_provider_id ?? ''] ?? []).includes(fact.kind))?.id ?? '' }));
-  const revoked = new Set(scopeRevisionInvalidations(progress, { obligations: nextDuties }, order, undefined, workflow, readRepairDependencyContext(projectRoot, feature, workflow, progress, frameworkRoot)));
-  for (const fact of proposal.facts) if (revoked.has(nextDuties.find(o => o.id === fact.id)!.owner_phase)) delete fact.satisfied_by;
-  if (proposal.request.impact === null) throw new Error('[execution-scope] 影响判断为 null——请给出判断或不要携带该字段');
-  if (proposal.request.impact === undefined) proposal.request.impact = structuredClone(priorImpact);
-  // A stored pre-revision check can still carry the original request judgment after we have rebound it.
-  const birthImpact = birth?.request_impact && scopeAtProjectRoot(projectRoot, birth, legacyRoot).request_impact;
-  if (feature.startsWith('cu-') && proposal.request.impact && birthImpact
-    && executionScopeFingerprint(proposal.request.impact) === executionScopeFingerprint(birthImpact)) {
-    proposal.request.impact = structuredClone(priorImpact);
-  }
-  const impactInherited = proposal.request.impact === undefined
-    || (priorImpact !== undefined
-      && executionScopeFingerprint(proposal.request.impact) === executionScopeFingerprint(priorImpact));
-  if (!impactInherited && !(proposal.request.impact?.basis ?? []).some(binding => !previous.obligations.some(obligation => obligation.basis.some(prior => executionScopeFingerprint(prior) === executionScopeFingerprint(binding)))
-    && !(priorImpact?.basis ?? []).some(prior => executionScopeFingerprint(prior) === executionScopeFingerprint(binding)))) {
-    throw new Error('[execution-scope] impact correction requires its own new sourced basis');
-  }
-  const currentPhasePass = input.currentPhase && input.completedPhases?.has(input.currentPhase) ? input.currentPhase : undefined;
-  const ctx = { projectRoot, feature, frameworkRoot, ...(input.currentRunId ? { currentRunId: input.currentRunId } : {}), ...(input.requirement ? { requirement: input.requirement } : {}), impactInherited, currentPhasePass };
-  recomputeDefinitionFacts(proposal, { projectRoot, feature, frameworkRoot }, workflow, true);
-  const formerImpact = proposal.request.impact;
-  let facts = resolveChangeUnitImpactFacts(proposal, ctx, impactInherited);
-  if (!formerImpact && !birth?.request_impact && feature.startsWith('cu-') && input.currentRunId && currentPhasePass === 'plan'
-    && previous.obligations.some(fact => fact.kind === 'design-context' && !fact.satisfied_by?.length)
-    && proposal.facts.some(fact => fact.kind === 'design-context' && fact.satisfied_by?.some(ref => 'input_id' in ref && ref.input_id === 'contracts'))
-    && !runEvents.some(event => event.type === 'scope_revised' && asRecord(asRecord(event)?.execution_scope)?.request_impact)) {
-    const { loadGoalManifestFromRun } = require('./goal-manifest') as typeof import('./goal-manifest');
-    let inherited: ExecutionScope | undefined;
-    try {
-      const successor = loadGoalManifestFromRun(projectRoot, input.currentRunId, { feature });
-      const source = successor.successor_of && loadGoalManifestFromRun(projectRoot, successor.successor_of, { feature });
-      if (source && source.requirement === successor.requirement) inherited = loadEffectiveExecutionScope(projectRoot, feature, source.run_id, frameworkRoot);
-    } catch { /* An unavailable historical judgment must not stop the current owner from re-signing. */ }
-    if (inherited?.request_impact?.user_visible_behavior_change === true) {
-      // Re-signing contracts can make the exact original basis available again within this successor.
-      const retry = { ...proposal, request: { ...proposal.request, impact: structuredClone(inherited.request_impact) } };
-      const rebound = resolveChangeUnitImpactFacts(retry, { ...ctx, impactInherited: false }, true, inherited);
-      if (!rebound.inherited_impact_unusable) {
-        proposal.request.impact = retry.request.impact;
-        facts = rebound;
-      }
-    }
-  }
-  const impactRebound = formerImpact !== proposal.request.impact;
-  const stale = facts.satisfied_by.filter(entry => !entry.ok
-    && !('input_id' in (proposal.facts.find(fact => fact.id === entry.obligation_id)?.satisfied_by?.[entry.ref_index] ?? { input_id: '' })));
-  if (stale.length) {
-    for (const fact of proposal.facts) {
-      const drop = stale.filter(entry => entry.obligation_id === fact.id).map(entry => entry.ref_index);
-      if (!drop.length || !fact.satisfied_by) continue;
-      const kept = fact.satisfied_by.filter((_, index) => !drop.includes(index));
-      if (kept.length) fact.satisfied_by = kept; else delete fact.satisfied_by;
-    }
-    facts = collectResolvedScopeFacts(proposal, impactRebound ? { ...ctx, impactInherited: false } : ctx);
-  }
-  const resolved = applyScopeUserControl(resolveExecutionScope(proposal, workflow, readScopeAcceptance(projectRoot, proposal, { feature, frameworkRoot }), facts), workflow, control);
-  assertRevisionKeepsRequiredObligations(previous, resolved, control.allowedSubtractions);
-  if (resolved.phase_chain.some(phase => !authorizedScopePhases(birth ?? previous, workflow).includes(phase))) throw new Error('[execution-scope] request-scope revision cannot add phases');
-  // A fresh qualified owner proof must be recorded even when this proposal already
-  // describes the live progress view. Only the recorded scope is the no-op baseline.
-  if (executionScopeFingerprint(resolved) === executionScopeFingerprint(previous)) return null;
-  const confirmedRepair = input.repairCandidates?.some(candidate => {
-    const fact = proposal.facts.find(item => repairFactIds.has(item.id) && item.id.endsWith(':' + candidate.id) && item.applicability === 'required');
-    return (candidate.files.length > 0 || candidate.category === 'coding') && !!fact?.basis.length && !previous.obligations.some(item => item.id === fact.id);
-  });
-  const reopened = proposal.facts.some(fact => repairFactIds.has(fact.id)
-    && !fact.satisfied_by?.length && progress.obligations.some(prior => prior.id === fact.id && prior.satisfied_by?.length));
-  // A current trusted finding is new knowledge; its unchanged product file need not be rewritten to earn recovery.
-  if (!control.newSource && !impactRebound && !facts.inherited_impact_unusable && !hasNewSourcedFact(comparison, proposal.facts, input.currentRunId ?? '') && !confirmedRepair && !reopened
-    && !previous.obligations.some(prior => prior.satisfied_by?.length && !progress.obligations.find(o => o.id === prior.id)?.satisfied_by?.length)) {
-    const current = (input.repairCandidates ?? []).filter(candidate => repairCandidateCanReviseScope(candidate)
-      && (!input.currentPhase || candidate.source_phase === input.currentPhase));
-    if (repeatsOpenRepairScope(comparison, resolved, current)) return null;
-    throw new Error('[execution-scope] revision requires new sourced facts');
-  }
-  return { scope: resolved, input: proposal };
 }

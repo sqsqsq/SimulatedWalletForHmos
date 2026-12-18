@@ -36,7 +36,7 @@ import {
   buildFeatureScopeCandidate, featureScopeCandidateFingerprint, featureTrackDeclPath, resolveFeatureExecutionScope, resolveWithPriorEvidence,
 } from './feature-track';
 import { inferRepoLayout } from '../../repo-layout';
-import { computeRequirementShaFromText, type FidelityTarget } from './fidelity-shared';
+import { computeRequirementShaFromText } from './request-intake';
 import { resolveWorkflowSpec, type WorkflowSpec } from '../../workflow-loader';
 import type { CheckResult } from './types';
 
@@ -443,7 +443,7 @@ export function detectLiveFeatureLock(projectRoot: string, feature: string, opts
 }
 
 /**
- * 所有**无 run 入口**（普通 phase、`--sync-closure`、`--report-reconcile-only`）共用的锁前置。
+ * 未绑定运行的写入路径共用同一目标锁。
  * 返回 null 表示可以继续；返回一条 BLOCKER 表示本次调用说不清权威——报错、不选边。
  */
 export function featureAuthorityLockBlocker(projectRoot: string, feature: string, runId?: string, opts?: FeaturePathOptions): CheckResult | null {
@@ -463,148 +463,6 @@ export function featureAuthorityLockBlocker(projectRoot: string, feature: string
 }
 
 /**
- * D1.2 首次冻结 / 每次核对的唯一入口（harness-runner 在 capability 解析**之前**调用）。
- *
- * 顺序按 §3 问题 12 第 3 步：**先**做锁的读取检查，再谈冻结或选择 feature 权威。
- *  - 有显式 run 身份 → run 是权威，一行不写（D1.3 第一行）；
- *  - 无身份但发现活着的 `.feature.lock` → 明确报错，不选边、不静默走 feature 载体（D1.3 第三行）；
- *  - 无记录 → 按候选冻结；有记录 → 只核对候选指纹，**不重算、不沿用**。
- */
-export function ensureFeatureExecutionScopeFrozen(input: {
-  projectRoot: string;
-  frameworkRoot: string;
-  feature: string;
-  featuresDirAbs?: string;
-  runId?: string;
-}): { status: 'run-authority' | 'frozen' | 'reused' | 'not-applicable'; record?: FeatureFrozenScope; checks: CheckResult[] } {
-  const { projectRoot, feature } = input;
-  const opts = input.featuresDirAbs ? { featuresDirAbs: input.featuresDirAbs } : undefined;
-  if (input.runId?.trim()) return { status: 'run-authority', checks: [] };
-
-  const fail = (details: string, suggestion: string): { status: 'not-applicable'; checks: CheckResult[] } => ({
-    status: 'not-applicable',
-    checks: [{
-      id: 'execution_scope_frozen', category: 'structure', severity: 'BLOCKER', status: 'FAIL',
-      description: 'feature 级冻结范围可用且与候选一致',
-      details,
-      affected_files: [
-        relPosix(projectRoot, featureTrackDeclPath(projectRoot, feature)),
-        relPosix(projectRoot, featureFrozenScopePath(projectRoot, feature, opts)),
-      ],
-      suggestion,
-    }],
-  });
-
-  const lockBlocker = featureAuthorityLockBlocker(projectRoot, feature, input.runId, opts);
-  if (lockBlocker) return { status: 'not-applicable', checks: [lockBlocker] };
-
-  let workflow;
-  try {
-    workflow = resolveWorkflowSpec(projectRoot, { frameworkRoot: input.frameworkRoot });
-  } catch (error) {
-    return fail(`无法解析 workflow：${(error as Error).message}`, '修复 framework.config.json 的 active_workflow 后重试。');
-  }
-  if (workflow.schema_version !== '1.2') return { status: 'not-applicable', checks: [] };
-
-  let existing: FeatureFrozenScope | null;
-  try {
-    existing = readFeatureFrozenScope(projectRoot, feature, opts);
-  } catch (error) {
-    return fail((error as Error).message, '冻结记录由机器写入：不要手改；损坏时走既有 correction 路径重建（harness-runner --correction-init）。');
-  }
-
-  let candidateFingerprint: string;
-  try {
-    candidateFingerprint = featureScopeCandidateFingerprint(projectRoot, feature);
-  } catch (error) {
-    // 候选缺失 / 不可解析：沿用现状 BLOCKER，不回落 track。
-    return fail((error as Error).message, '先用 goal-mode-entry --prepare-scope 生成范围候选，再跑阶段。');
-  }
-
-  if (existing) {
-    const transferred = currentFeatureScopeTransfer(existing);
-    if (transferred) {
-      return fail(
-        `feature 范围已转交给 run ${transferred.run_id}，本次调用却没有 run 身份 | source=${relPosix(projectRoot, featureFrozenScopePath(projectRoot, feature, opts))}`,
-        '带上该 run 的身份再跑（--goal-run-id），或按既有 correction / successor 路径开新 run。',
-      );
-    }
-    if (existing.candidate_fingerprint !== candidateFingerprint) {
-      return fail(
-        `候选已变更而冻结范围未经修订 | candidate_fingerprint=${candidateFingerprint.slice(0, 16)} frozen_candidate_fingerprint=${existing.candidate_fingerprint.slice(0, 16)} source=${relPosix(projectRoot, featureFrozenScopePath(projectRoot, feature, opts))}`,
-        '候选已变更而冻结范围未经修订：走既有 stale/correction 路径（harness-runner --correction-init）；不要手改冻结记录。',
-      );
-    }
-    return { status: 'reused', record: existing, checks: [] };
-  }
-
-  // D1.3 第三行（第二轮阻断 2）：既无 run 身份、也无冻结记录，**却已有阶段报告 / 证据** ——
-  // 说明这个 feature 之前由别的权威跑过（历史 run 或遗留报告）。此时首次冻结会把那些产物
-  // 静默归属到一份新的 feature 载体上。不选边：明确报错，指向 correction 或显式 run 身份。
-  const existingPhases = phasesWithExistingEvidence(projectRoot, feature, workflow, input.frameworkRoot);
-  if (existingPhases.length) {
-    return fail(
-      `没有 run 身份、也没有 feature 冻结记录，但该 feature 已有阶段产物：${existingPhases.join(', ')}——无法确定这些产物属于哪个权威`,
-      '带上原 run 的身份（--goal-run-id <run_id>）继续，或走既有 correction 路径（harness-runner --correction-init）重新确立权威；不会把既有阶段产物默认归给一份新冻结记录。',
-    );
-  }
-
-  let scope;
-  try {
-    scope = resolveFeatureExecutionScope(projectRoot, feature, workflow, input.frameworkRoot);
-  } catch (error) {
-    return fail((error as Error).message, '按报错修正 feature.yaml 的候选（或用 goal-mode-entry --prepare-scope 重新生成）后重试。');
-  }
-  if (!scope) return { status: 'not-applicable', checks: [] };
-  try {
-    const record = freezeFeatureExecutionScope({ projectRoot, feature, scope, candidateFingerprint, featuresDirAbs: input.featuresDirAbs });
-    return { status: 'frozen', record, checks: [] };
-  } catch (error) {
-    return fail((error as Error).message, '冻结记录由机器写入：不要手改；损坏时走既有 correction 路径重建。');
-  }
-}
-
-/** Apply a closed definition revision through the existing Feature writer; runtime owns full delivery. */
-export function applyFeatureScopeRevisionsThenMaybeComplete(input: {
-  projectRoot: string;
-  frameworkRoot: string;
-  feature: string;
-  phase: string;
-  workflowTrack: string;
-  runId?: string;
-  completedPhases?: ReadonlySet<string>;
-}): { revisionApplied: boolean; completionPath?: string; skippedReason?: string } {
-  if (input.runId?.trim()) return { revisionApplied: false, skippedReason: 'run-authority' };
-  const record = readFeatureFrozenScope(input.projectRoot, input.feature);
-  if (!record) return { revisionApplied: false, skippedReason: 'no-frozen-record' };
-  if (currentFeatureScopeTransfer(record)) return { revisionApplied: false, skippedReason: 'transferred' };
-  const previous = featureEffectiveScope(record);
-  if (input.phase === 'spec' || input.phase === 'plan') {
-    const { readReusableCheckResult } = require('./verify-feature-completion') as typeof import('./verify-feature-completion');
-    const original = readReusableCheckResult({ ...input, phase: input.phase });
-    const summary = original?.summary as { verdict?: unknown; closure_status?: unknown } | undefined;
-    const proposals = (original?.checks as readonly CheckResult[] | undefined)?.filter(check => check.id === 'design_scope_facts' && check.status === 'PASS')
-      .flatMap(check => check.scope_revision_input ? [check.scope_revision_input] : []) ?? [];
-    if (summary?.verdict === 'PASS' && summary.closure_status === 'closed' && proposals.length) {
-      const { resolveScopeRevisionProposal } = require('./feature-track') as typeof import('./feature-track');
-      const { authorizedScopePhases } = require('./execution-scope') as typeof import('./execution-scope');
-      const workflow = resolveWorkflowSpec(input.projectRoot, { frameworkRoot: input.frameworkRoot });
-      const revision = resolveScopeRevisionProposal({ ...input, workflow, previous, proposals,
-        authorizedPhases: authorizedScopePhases(record.execution_scope, workflow), currentPhase: input.phase,
-        completedPhases: new Set([...(input.completedPhases ?? []), input.phase]) });
-      if (revision) {
-        appendFeatureScopeRevision({ ...input, nextScope: revision.scope, revisionInput: revision.input,
-          expectedPreviousFingerprint: executionScopeFingerprint(previous),
-          trigger: { phase: input.phase, check_id: 'design_scope_facts' } });
-        return { revisionApplied: true };
-      }
-    }
-  }
-  return { revisionApplied: false, skippedReason: previous.completion_target === 'feature'
-    ? 'goal-runtime-required' : 'request-terminal' };
-}
-
-/**
  * D1.3 出生范围的**唯一**取法——两个出生入口（`--prepare-run` 与 fresh/detached runtime）
  * 原位换成它，不新增第三条路径：
  *  · 有 feature 冻结记录（且未转交）→ 返回它的**有效**范围（出生段 + 已应用 revisions），
@@ -617,7 +475,6 @@ export function resolveBirthExecutionScope(
   workflow: WorkflowSpec,
   frameworkRoot?: string,
   requirement?: string,
-  manifestFidelity?: FidelityTarget,
 ): { scope: ExecutionScope | undefined; source: 'feature-record' | 'candidate' } {
   if (workflow.schema_version === '1.2') {
     const record = readFeatureFrozenScope(projectRoot, feature);
@@ -638,7 +495,7 @@ export function resolveBirthExecutionScope(
       return { scope: featureEffectiveScope(record), source: 'feature-record' };
     }
   }
-  return { scope: resolveFeatureExecutionScope(projectRoot, feature, workflow, frameworkRoot, requirement, manifestFidelity), source: 'candidate' };
+  return { scope: resolveFeatureExecutionScope(projectRoot, feature, workflow, frameworkRoot, requirement), source: 'candidate' };
 }
 
 /**
@@ -658,7 +515,6 @@ export function resolveSuccessorExecutionScope(
   frameworkRoot: string | undefined,
   requirement: string | undefined,
   sourceRunId: string,
-  manifestFidelity?: FidelityTarget,
 ): ExecutionScope | undefined {
   if (workflow.schema_version !== '1.2') return undefined;
   const record = readFeatureFrozenScope(projectRoot, feature);
@@ -693,37 +549,9 @@ export function resolveSuccessorExecutionScope(
   });
   // 需求血缘按 manifest.requirement 原文算（与 computeRunRequirementSha 同口径，不 trim）：需求未变即与源 run 相同、复用不受影响。
   return resolveWithPriorEvidence(candidate, workflow, {
-    projectRoot, feature, frameworkRoot: root, requirement: requirement?.trim() || undefined, manifestFidelity,
+    projectRoot, feature, frameworkRoot: root, requirement: requirement?.trim() || undefined,
     ...(requirement?.trim() ? { requirementSha: computeRequirementShaFromText(projectRoot, feature, requirement) } : {}),
   });
-}
-
-/**
- * 已有阶段产物的阶段清单——复用**既有**的阶段证据与 summary 读取器，不新造扫描规则。
- * 只要 summary 或 evidence manifest 任一在场，就算「这个阶段跑过」。
- */
-function phasesWithExistingEvidence(projectRoot: string, feature: string, workflow: WorkflowSpec, frameworkRoot?: string): string[] {
-  /* eslint-disable @typescript-eslint/no-require-imports */
-  const { loadPhaseEvidenceManifest } = require('./phase-evidence-manifest') as typeof import('./phase-evidence-manifest');
-  const { featurePhaseReportsDir } = require('../../config') as typeof import('../../config');
-  /* eslint-enable @typescript-eslint/no-require-imports */
-  const out: string[] = [];
-  for (const artifact of workflow.artifacts) {
-    if (artifact.scope !== 'feature') continue;
-    const phase = artifact.id;
-    let hasReport = false;
-    try {
-      const dir = featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot);
-      // 第五轮阻断 5：`script-report.json` 由 harness 在 summary / evidence **之前**写
-      //（`report-generator.ts` 的 generateScriptReport）——进程在那之后崩溃时，只剩它在场。
-      // 漏查它就会把已经跑过的阶段静默归入一份新冻结记录。
-      hasReport = fs.existsSync(path.join(dir, 'summary.json')) || fs.existsSync(path.join(dir, 'script-report.json'));
-    } catch { hasReport = false; }
-    let hasEvidence = false;
-    try { hasEvidence = !!loadPhaseEvidenceManifest(projectRoot, feature, phase); } catch { hasEvidence = false; }
-    if (hasReport || hasEvidence) out.push(phase);
-  }
-  return out;
 }
 
 /**
@@ -733,12 +561,12 @@ function phasesWithExistingEvidence(projectRoot: string, feature: string, workfl
  */
 export function resolveBirthScopeForManifest(
   projectRoot: string,
-  manifest: { feature: string; requirement?: string; execution_scope?: unknown; fidelity?: FidelityTarget },
+  manifest: { feature: string; requirement?: string; execution_scope?: unknown },
   workflow: WorkflowSpec,
   frameworkRoot?: string,
 ): ExecutionScope | undefined {
   if (workflow.schema_version !== '1.2') return manifest.execution_scope ? validateExecutionScope(manifest.execution_scope) : undefined;
-  const resolved = resolveBirthExecutionScope(projectRoot, manifest.feature, workflow, frameworkRoot, manifest.requirement, manifest.fidelity);
+  const resolved = resolveBirthExecutionScope(projectRoot, manifest.feature, workflow, frameworkRoot, manifest.requirement);
   if (resolved.source === 'feature-record') return resolved.scope;
   return manifest.execution_scope ? validateExecutionScope(manifest.execution_scope) : resolved.scope;
 }

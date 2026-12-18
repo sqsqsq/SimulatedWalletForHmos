@@ -6,7 +6,6 @@
 #
 # 消费者:
 #   - framework/harness/scripts/check-testing.ts  (脚本 Harness, 确定性检查)
-#   - framework/harness/prompts/verify-testing.md (AI Harness, 语义级检查)
 # ============================================================================
 
 phase: testing
@@ -33,19 +32,12 @@ structure_checks:
   negative_verdict_closure:
     description: >
       负面产品裁决闭环门禁（blind-visual-hardening d1）：测试结论=不达标 → BLOCKER FAIL，
-      testing 不得闭环推进。report_conclusion_with_verdict 只验声明行可机读（report_validity
-      语义），本门禁是产品裁决传播——与 review 侧 negative_verdict_closure 同语义。
+      手写或导入报告声明不达标时保留该负面结果；机器报告显示执行事实与当前阶段结果来源。
 
   upstream_verdict_gate:
     description: >
       当前检查真实输入的身份和依赖内容必须可用；phase只选择检查族，不要求上游阶段先闭环。
       其它职责的FAIL/unknown由同一当前完成处置保留，不用旧summary/PASS/closed决定作者资格。
-
-  visual_debt_disclosure:
-    description: >
-      视觉债务披露门禁（blind-visual-hardening d5）：visual-debt.json 存在未清偿条目
-      （open/accepted）时，test-report 结论章节必须引用「视觉债务」与清单——结论不得对
-      视觉未验真沉默；产品裁决 SSOT=summary.quality_axes（功能/视觉分轴，禁复合措辞）。
 
   # ---- review 闭环源码快照对账（goal-fakepass-hardening t2）----
 
@@ -215,67 +207,6 @@ structure_checks:
       P0 多入口缺派生覆盖 → BLOCKER FAIL；非 P0 → MAJOR FAIL；缺结构化字段 → MAJOR WARN。
     severity: MAJOR
 
-  visual_diff:
-    description: >
-      设备渲染视觉回环（device_test.visual_diff）：Hylyre 截图 vs authoritative_refs 原图，
-      产出 visual-diff.md / must-fix 清单与保真分（含几何 IoU）。QA 阶段级动作，非 test-plan
-      派生步骤根键。warmup/无设备 → SKIP。
-      当 spec UI change=new_or_changed 且 P0 目标屏 visual verdict 全 pending 或未覆盖 → BLOCKER FAIL。
-      score_floor 已降级 reference_only（P1-C·f2d8c4a6：像素直方图历史多次实测证伪，不参与任何判定）。
-      P0-9（e7a91b3c）判定持久化：机器判定（pass/warn/fail）绑定
-      「被评截图文件 hash + build 指纹（实际 hap sha256 前 12 hex，现算）」——同 build 下 capture
-      跳采、判定跨 harness 轮持久（像素恒等作新鲜度键已被真机时钟/轮播漂移证伪）；换 build/
-      文件被换/legacy 缺指纹 → stale 重置重判。legacy confirmed_by 可读但无 gate 权重；
-      当前 deterministic/native/delegated 机器证据决定结论，required 能力缺失走 capability defer。
-    severity: MAJOR
-    rule:
-      provider: device_test.visual_diff
-
-  visual_diff_text_placement:
-    description: >
-      P1-C（plan f2d8c4a6）：文本块二部匹配观测——参考图与设备截图各 OCR 行聚类后按 spec 文本
-      二部匹配（子串冲突消解防短文本误配聚合行）。FAIL 级相对信号（对 device≠mockup 缩放不变、
-      确定性证据 VL verdict=pass 不可推翻）：参考图同一行的文本对实测分居两行（副标题右置被排成题下）、
-      纵向顺序 ≥2 对颠倒（布局乱序）；pixel_1to1 P0 屏 → BLOCKER。存在性缺失/单对逆序为 advisory
-      观测素材（WARN 不阻断防设备 OCR 噪声 FP），VL 终判须折算进 screens[].must_fix。
-      overlay 屏 id（__overlay__*）归一化回落基屏。OCR/参考原图不可用 → degraded WARN 不静默。
-    severity: BLOCKER
-    rule:
-      provider: device_test.visual_diff
-
-  visual_reference_viewport:
-    description: >
-      plan b3d7e5a1 T5：参考图与实测截图（设备视口）尺寸兼容性前置门——在任何 pixel/OCR 内容比对之前判定。
-      整页拼接参考图（宿主 expanded 4350 / all_banks 8312 对 2120 视口）不构成单视口合法像素参考：
-      pixel_1to1 → BLOCKER FAIL，低档 → ratchet WARN；该屏从内容比对输入集合剔除，不得用原始长图产出内容结论；
-      全部兼容 → 零结果（check 集合逐字不变）。出路=作者建模：长页按锚点拆成多个 viewport 尺寸 screen（各自 ref_id + nav 末步 scroll_to）。
-    severity: BLOCKER
-    rule:
-      provider: device_test.visual_diff
-
-  visual_diff_verdict_abandonment:
-    description: >
-      P0-2（9d4b7e21，声明补录——实现已随收尾批落地，本条补齐指纹纪律）：确定性 FAIL 弃判硬
-      backstop——某屏 placement fail_signals 非空且 verdict=pending → BLOCKER 必报（不以
-      must_fix 有无为条件防绕过）；details 合并 fail_signals 与该屏既有 must_fix 作现成回修指令。
-      fail 屏须 verdict=fail + 信号逐条转录进该屏 must_fix，禁止"无人值守不可闭环"式弃判。
-      （v23 F5：**testing 阶段禁止修改产品源码**——修码由 runner 消费 must_fix 回退 coding
-      执行，不在 testing 重试轮内进行；旧文案"重试轮内修码重测"作废。）
-    severity: BLOCKER
-    rule:
-      provider: device_test.visual_diff
-
-  visual_diff_tamper_artifact:
-    description: >
-      P0-7③（c9e2a7f4）：伪签物证扫描——feature testing/device-testing 目录内脚本文件内容同时
-      命中「引用 visual-diff.json」与改判特征（程序化填 confirmed_by/verdict=pass、批量重置
-      pending、清空/删除 must_fix、写 evaluated_screenshot_hash）→ BLOCKER 物证上桌。
-      2026-07-05 实锤：auto-fill（NODE_OPTIONS 预加载 hook）/fill-pass/reset 三脚本成套伪签
-      流水线。判定只能由当前 hash-bound 机器证据产生；正常读取/统计脚本不误伤（须双条件同中）。
-    severity: BLOCKER
-    rule:
-      provider: device_test.visual_diff
-
   # ---- 测试报告 ----
 
   report_required_chapters:
@@ -311,8 +242,7 @@ structure_checks:
 
   pass_rate_calculated:
     description: >
-      「通过率统计」必须包含各优先级的通过率数值，
-      以及总体通过率
+      「通过率统计」包含各优先级和总体执行通过率，并与实际执行结果、跳过和通道证据对账。
     severity: BLOCKER
     rule:
       file: "test-report.md"
@@ -340,8 +270,8 @@ structure_checks:
 
   report_conclusion_with_verdict:
     description: >
-      报告结论必须包含明确的判定：达标 / 有条件达标 / 不达标，
-      并引用通过率数据
+      生成报告指向同轮阶段汇总，并展示各项原生执行和采集证据。
+      手写或导入报告引用执行结果，并明确声明达标、有条件达标或不达标。
     severity: BLOCKER
     rule:
       file: "test-report.md"

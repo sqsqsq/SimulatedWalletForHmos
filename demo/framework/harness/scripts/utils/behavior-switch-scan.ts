@@ -12,7 +12,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { collectProductSourceFiles, discoverProductSourceRoots } from './closure-attestation';
+import { collectProductSourceFiles, discoverProductSourceRoots } from './product-source-files';
 
 /** 开关命名黑名单（窄扫描，codex 建议维持不扩） */
 export const BEHAVIOR_SWITCH_NAME_RE =

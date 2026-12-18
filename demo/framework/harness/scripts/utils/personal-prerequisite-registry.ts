@@ -20,7 +20,6 @@ export const KNOWN_CAPABILITY_KEYS: readonly CapabilityKey[] = [
   'device_test.run',
   'device_test.build',
   'device_test.install',
-  'spec.visual_handoff',
 ] as const;
 
 const KNOWN_CAPABILITY_KEY_SET = new Set<string>(KNOWN_CAPABILITY_KEYS);

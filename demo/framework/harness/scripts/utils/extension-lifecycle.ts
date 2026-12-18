@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'crypto';
+import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { isDeepStrictEqual } from 'util';
@@ -6,7 +6,7 @@ import * as YAML from 'yaml';
 
 import { loadFrameworkConfig } from '../../config';
 import {
-  EXTENSION_LOCAL_DIRECTORIES, isExtensionLocalPath, loadInstanceExtensions, readExtensionTimings,
+  EXTENSION_LOCAL_DIRECTORIES, isExtensionLocalPath, loadInstanceExtensions, parseExtensionRegistration, readExtensionTimings,
   resolveExtensionSkills, validateExtensionManifestRoot,
 } from '../../extension-loader';
 import { harnessRootFromLayout, inferRepoLayout } from '../../repo-layout';
@@ -38,6 +38,8 @@ interface PluginSelection {
   files: Record<string, string>;
   in_place?: true;
 }
+
+type ActivationPlugin = Pick<ExtensionPlugin, 'id' | 'version' | 'rootDir' | 'source' | 'files'>;
 
 interface InstallFile {
   bytes: Buffer;
@@ -330,6 +332,11 @@ function assertInstallSkills(
   }
 }
 
+function installationKind(id: string, source: string, inPlace: boolean): 'in-place' | 'bare' | 'package' {
+  if (inPlace) return 'in-place';
+  return source === 'bare-skill:' + id ? 'bare' : 'package';
+}
+
 function sourceForInstall(options: ChangeOptions, root: string, registrations: Data): InstallSource {
   if (!options.source) throw new Error('用法：install <本地目录> [插件ID]');
   const { projectRoot } = options;
@@ -355,7 +362,7 @@ function sourceForInstall(options: ChangeOptions, root: string, registrations: D
     }
     bareId = name;
     const previous = mapping(own(registrations, bareId));
-    if (previous.source === 'bare-skill:' + bareId) {
+    if (previous.source === 'bare-skill:' + bareId && previous.in_place !== true) {
       retainedRoot = ordinaryPath(root, bareId, '已安装裸 Skill');
       retainedFiles = mapping(previous.files);
       manifestPath = ordinaryFile(retainedRoot, MANIFEST);
@@ -374,11 +381,16 @@ function sourceForInstall(options: ChangeOptions, root: string, registrations: D
   if (bareId !== undefined && id !== bareId) throw new Error(`已登记裸 Skill ${bareId} 的清单 name 不匹配：${manifestPath}`);
   const source = bare ? 'bare-skill:' + id
     : isInsideProjectRoot(projectRoot, sourceRoot) ? relativeExtensionPath(projectRoot, sourceRoot) : sourceRoot;
-  const steps = raw.activation === undefined ? [] : parseExtensionActivation(id, raw.activation);
   if (options.ability && options.ability !== id) throw new Error(`来源没有插件：${options.ability}`);
   const inPlace = sourceRoot === path.join(root, id);
+  const previous = mapping(own(registrations, id));
+  if (typeof previous.source === 'string'
+    && installationKind(id, previous.source, previous.in_place === true) !== installationKind(id, source, inPlace)) {
+    throw new Error(`插件 ${id} 已按另一种安装方式登记（${previous.source}），请先卸载再安装`);
+  }
   if (!inPlace && isInsideProjectRoot(root, sourceRoot)) throw new Error('安装来源位于其他插件或扩展管理目录');
   if (inPlace && bare) throw new Error('原地插件须提供包清单');
+  const steps = raw.activation === undefined ? [] : parseExtensionActivation(id, raw.activation);
   const files = new Map([[MANIFEST, manifest]]);
   const unreadable = new Map<string, Error>();
   const scan = (directory: string): void => {
@@ -413,9 +425,8 @@ function sourceForInstall(options: ChangeOptions, root: string, registrations: D
   }, retainedRoot !== undefined);
   if (unreadable.size) throw unreadable.values().next().value;
   if (!bare) {
-    const previous = mapping(own(registrations, id));
     const prior = own(mapping(previous.files), MANIFEST);
-    if (!inPlace && previous.source === source && typeof prior === 'string'
+    if (!inPlace && typeof prior === 'string'
       && extensionFingerprintMatcher(sourceRoot)(MANIFEST, manifest.bytes, prior, manifest.sha256)) {
       const installedRoot = ordinaryPath(root, id, '已安装插件');
       const installedPath = ordinaryFile(installedRoot, MANIFEST);
@@ -450,30 +461,71 @@ function stagedRoot(root: string, id: string): string {
   return ordinaryPath(root, `${UPGRADES}/${id}`, '待升级插件');
 }
 
+function isCommittedUpgrade(stage: string, registeredManifestHash: unknown): boolean {
+  if (typeof registeredManifestHash !== 'string') return false;
+  try {
+    return readInstallFile(ordinaryFile(stage, MANIFEST))?.sha256 === registeredManifestHash;
+  } catch {
+    return false;
+  }
+}
+
+function pendingUpgradeReason(root: string, id: string, registeredManifestHash: unknown, installedVersion?: string): string | undefined {
+  const stage = stagedRoot(root, id);
+  const backup = fs.existsSync(backupRoot(root, id));
+  if (!backup && !fs.existsSync(stage)) return;
+  if (isCommittedUpgrade(stage, registeredManifestHash)) return;
+  let version = '';
+  try {
+    const raw = manifestData(readManifest(stage));
+    if (installedVersion && raw.kind === 'plugin' && raw.name === id && typeof raw.version === 'string') {
+      version = `（${installedVersion} → ${raw.version}）`;
+    }
+  } catch { /* The stage remains pending while its files are being replaced. */ }
+  const next = backup ? '请安装与原暂存完全相同的待升级包恢复'
+    : '可安装另一版本续升，或装回当前版本的相同包取消';
+  return `插件 ${id} 的升级待完成${version}，${next}`;
+}
+
 export function pendingExtensionUpgrades(bundle: ExtensionBundle): Map<string, string> {
   const pending = new Map<string, string>();
   if (!bundle.rootDir) return pending;
   for (const plugin of Object.values(bundle.plugins)) {
     try {
-      const stage = stagedRoot(bundle.rootDir, plugin.id);
-      if (!fs.existsSync(stage)) continue;
-      const raw = manifestData(readManifest(stage));
-      const stagedHash = readInstallFile(ordinaryFile(stage, MANIFEST))?.sha256;
-      if (raw.kind !== 'plugin' || raw.name !== plugin.id || typeof raw.version !== 'string'
-        || !stagedHash || stagedHash === plugin.files[MANIFEST]) continue;
-      pending.set(plugin.id, `插件 ${plugin.id} 的升级待完成（${plugin.version} → ${raw.version}），请重试原 install`);
-    } catch { /* Damaged working copies cannot establish an accepted upgrade. */ }
+      const reason = pendingUpgradeReason(bundle.rootDir, plugin.id, plugin.files[MANIFEST], plugin.version);
+      if (reason) pending.set(plugin.id, reason);
+    } catch { /* Unusable paths are diagnosed when management opens them. */ }
   }
   return pending;
 }
 
-function saveStage(root: string, incoming: InstallSource): void {
+function saveStage(root: string, incoming: InstallSource, requireMatch = false): void {
   const target = stagedRoot(root, incoming.id);
-  if (fs.existsSync(target)) {
-    const staged = manifestData(readManifest(target));
-    if (staged.name === incoming.id && staged.version === incoming.version
-      && [...incoming.files].every(([relative, file]) => readInstallFile(ordinaryFile(target, relative))?.sha256 === file.sha256)) return;
-    throw new Error(`插件 ${incoming.id} 已有不同的待升级来源，保留原暂存副本`);
+  const exists = fs.existsSync(target);
+  function matchesStage(): boolean {
+    let count = 0;
+    const matches = (directory: string): boolean => fs.readdirSync(path.join(target, directory), { withFileTypes: true }).every(entry => {
+      const relative = path.posix.join(directory, entry.name);
+      if (entry.isDirectory()) return matches(relative);
+      const file = incoming.files.get(relative);
+      if (!entry.isFile() || !file) return false;
+      count++;
+      return readInstallFile(ordinaryFile(target, relative))?.sha256 === file.sha256;
+    });
+    return matches('') && count === incoming.files.size;
+  }
+  if (exists && matchesStage()) return;
+  if (requireMatch) throw new Error(`插件 ${incoming.id} 请安装与原暂存完全相同的待升级包恢复，保留原暂存及备份`);
+  if (exists) {
+    // Keep the stage and its previous manifest visible until the new files are in place.
+    for (const entry of fs.readdirSync(target)) {
+      if (entry !== MANIFEST) fs.rmSync(path.join(target, entry), { recursive: true });
+    }
+    for (const [relative, file] of incoming.files) {
+      if (relative !== MANIFEST) writeExtensionFileAtomic(ordinaryFile(target, relative), file.bytes, true);
+    }
+    writeExtensionFileAtomic(ordinaryFile(target, MANIFEST), incoming.files.get(MANIFEST)!.bytes);
+    return;
   }
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const temporary = fs.mkdtempSync(path.join(path.dirname(target), '.incomplete-'));
@@ -507,17 +559,25 @@ function clearUpgrade(root: string, id: string): void {
   fs.rmSync(stagedRoot(root, id), { recursive: true, force: true });
 }
 
+function clearCommittedUpgrade(root: string, id: string, refreshEntries?: () => void): void {
+  try {
+    clearUpgrade(root, id);
+  } catch (error) {
+    try {
+      refreshEntries?.();
+    } catch (refreshError) {
+      throw new Error(`${(error as Error).message}；刷新入口失败：${(refreshError as Error).message}`);
+    }
+    throw error;
+  }
+}
+
 function recoverInterruptedReplacement(
   root: string, incoming: InstallSource, previous: PluginSelection, observe?: ObserveExtensionWrite,
 ): void {
   const backup = backupRoot(root, incoming.id);
   if (!fs.existsSync(backup)) return;
-  saveStage(root, incoming);
-  const candidateManifest = incoming.files.get(MANIFEST);
-  if (candidateManifest?.sha256 === previous.files[MANIFEST]) {
-    clearUpgrade(root, incoming.id);
-    return;
-  }
+  saveStage(root, incoming, true);
   const target = ordinaryPath(root, incoming.id, '中断的插件替换');
   const changes: Replacement[] = [];
   for (const [relative, candidate] of incoming.files) {
@@ -543,8 +603,18 @@ function recoverInterruptedReplacement(
   applyChanges(target, changes, () => fs.rmSync(backup, { recursive: true }), observe);
 }
 
+function selectionWithMissingManifest(registered: unknown, target: string, incoming: InstallSource): (PluginSelection & ActivationPlugin) | undefined {
+  if (fs.existsSync(ordinaryFile(target, MANIFEST))) return;
+  const prior = parseExtensionRegistration(registered, target);
+  const manifest = incoming.files.get(MANIFEST)!;
+  const expected = prior.files[MANIFEST];
+  if (expected && extensionFingerprintMatcher(incoming.sourceRoot)(MANIFEST, manifest.bytes, expected, manifest.sha256)) {
+    return { ...prior, id: incoming.id, version: incoming.version, rootDir: target };
+  }
+}
+
 export function extensionActivationContext(
-  projectRoot: string, plugin: ExtensionPlugin, options: Pick<ChangeOptions, 'observeWrite' | 'preview'> = {},
+  projectRoot: string, plugin: ActivationPlugin, options: Pick<ChangeOptions, 'observeWrite' | 'preview'> = {},
 ): ExtensionActivationContext {
   const files = { ...plugin.files };
   if (plugin.source.startsWith('bare-skill:')) delete files[MANIFEST];
@@ -565,7 +635,7 @@ function cleanupDisabled(projectRoot: string, bundle: ExtensionBundle): Extensio
   for (const { plugin, steps } of disabledLocalPlugins(bundle)) {
     const relative = relativeExtensionPath(projectRoot, plugin.rootDir);
     try {
-      const request = extensionRequestsUsingAbility(projectRoot, plugin.id, plugin.source);
+      const request = extensionRequestsUsingAbility(projectRoot, plugin.id);
       const usage = extensionRequestsUsingResources(projectRoot, [relative], true);
       if (request.requestIds.length || usage.requestIds.length) throw new Error('在途请求仍占用，保留停用插件本地产物');
       removeDisabledExtensionOutputs(extensionActivationContext(projectRoot, plugin), steps);
@@ -606,7 +676,7 @@ export function prepareExtensionPlugins(
         const steps = own(bundle.activations, id);
         if (!plugin?.enabled || !steps?.length || excluded.has(id)) continue;
         const ready = runExtensionActivation(extensionActivationContext(projectRoot, plugin), steps, 'local', () => {
-          const requests = extensionRequestsUsingAbility(projectRoot, id, plugin.source);
+          const requests = extensionRequestsUsingAbility(projectRoot, id);
           const usage = extensionRequestsUsingResources(projectRoot, [relativeExtensionPath(projectRoot, plugin.rootDir)], true);
           if (requests.requestIds.length || usage.requestIds.length) throw new Error('有在途请求使用本插件，保留现有本地产物');
         });
@@ -638,6 +708,7 @@ export interface ExtensionLifecycleResult {
   }>;
   requestIds?: string[];
   inactiveRequests?: InactiveExtensionRequest[];
+  upgrade?: { previousSource: string; newSource: string; previousVersion: string; newVersion: string };
 }
 
 interface ChangeOptions {
@@ -651,7 +722,7 @@ interface ChangeOptions {
   phase?: string;
   observeWrite?: ObserveExtensionWrite;
   preview?: (notice: ExtensionActivationPreview) => void;
-  closeEntries?: () => void;
+  refreshEntries?: () => void;
   reportDeletedCleanup?: (cleaned: ExtensionCleanupEntry[]) => void;
 }
 
@@ -738,8 +809,8 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     if (replacements.length) result.changed = true;
   }
 
-  function pending(plugin: ExtensionPlugin, selectedBinding?: string): boolean {
-    const exact = extensionRequestsUsingAbility(projectRoot, plugin.id, plugin.source, selectedBinding);
+  function pending(plugin: Pick<ActivationPlugin, 'id' | 'rootDir'>, selectedBinding?: string): boolean {
+    const exact = extensionRequestsUsingAbility(projectRoot, plugin.id, selectedBinding);
     const paths = selectedBinding ? undefined : extensionRequestsUsingResources(projectRoot,
       [relativeExtensionPath(projectRoot, plugin.rootDir)], true);
     const requestIds = [...new Set([...exact.requestIds, ...paths?.requestIds ?? []])].sort();
@@ -753,7 +824,7 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     return true;
   }
 
-  function stop(plugin: ExtensionPlugin, steps: readonly ExtensionActivationStep[]): boolean {
+  function stop(plugin: ActivationPlugin, steps: readonly ExtensionActivationStep[]): boolean {
     if (!steps.length) return true;
     const outcome = undoExtensionActivation(extensionActivationContext(projectRoot, plugin, { observeWrite, preview: options.preview }), steps);
     if (!outcome.failure) return true;
@@ -761,13 +832,13 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     return false;
   }
 
-  function start(plugin: ExtensionPlugin, steps: readonly ExtensionActivationStep[]): ExtensionActivationResult | undefined {
+  function start(plugin: ActivationPlugin, steps: readonly ExtensionActivationStep[], canRebuild?: () => void): ExtensionActivationResult | undefined {
     if (!steps.length) return;
     return runExtensionActivation(extensionActivationContext(projectRoot, plugin, { observeWrite, preview: options.preview }), steps, 'management',
-      () => {
-        const usage = extensionRequestsUsingAbility(projectRoot, plugin.id, plugin.source);
+      canRebuild ?? (() => {
+        const usage = extensionRequestsUsingAbility(projectRoot, plugin.id);
         if (usage.requestIds.length) throw new Error(`有在途请求使用本插件：${usage.requestIds.join(', ')}`);
-      });
+      }));
   }
 
   function retain(dir: string, file: string, reason: string): void {
@@ -775,34 +846,40 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
   }
 
   const incoming = action === 'install' ? sourceForInstall(options, root, registrations) : undefined;
+  const id = incoming?.id ?? options.ability;
+  if (!id || !TOKEN.test(id)) throw new Error(`用法：${action} <插件ID>${action === 'uninstall' ? '' : ' [绑定ID]'}`);
+  if (binding && !BINDING_ID.test(binding)) throw new Error(`绑定 ID 无效：${binding}`);
   if (incoming && options.reportDeletedCleanup && hasDeletedPluginCandidates(bundle)) {
     options.reportDeletedCleanup(cleanupDeleted(projectRoot, bundle, observeWrite));
   }
-  const id = incoming?.id ?? options.ability;
-  if (!id || !TOKEN.test(id)) throw new Error(`用法：${action} <插件ID>${action === 'uninstall' ? '' : ' [绑定ID]'}`);
   const registered = own(registrations, id);
-  if (incoming && registered && fs.existsSync(backupRoot(root, id))) {
-    const prior = registered as unknown as PluginSelection;
-    if (prior.source !== incoming.source) throw new Error(`插件 ${id} 已来自 ${prior.source}，请用同一来源恢复`);
-    recoverInterruptedReplacement(root, incoming, prior, observeWrite);
+  const target = ordinaryPath(root, id, '插件安装目录');
+  result.abilities.push(id);
+  const registeredManifestHash = own(mapping(mapping(registered).files), MANIFEST);
+  if (registered !== undefined && isCommittedUpgrade(stagedRoot(root, id), registeredManifestHash)) {
+    clearCommittedUpgrade(root, id, options.refreshEntries);
+  }
+  if (incoming && registered !== undefined && fs.existsSync(backupRoot(root, id))) {
+    recoverInterruptedReplacement(root, incoming, parseExtensionRegistration(registered, target), observeWrite);
     bundle = load();
   }
-  const previous = own(bundle.plugins, id);
-  const previousSteps = own(bundle.activations, id) ?? [];
-  const pendingUpgrade = pendingExtensionUpgrades(bundle).get(id);
-  const target = ordinaryPath(root, id, '插件安装目录');
+  const incomingKind = incoming && installationKind(id, incoming.source, incoming.inPlace);
+  const installed = own(bundle.plugins, id);
+  const previous = installed ?? (incoming && incomingKind === 'package' && registered !== undefined
+    ? selectionWithMissingManifest(registered, target, incoming) : undefined);
+  const previousSteps = own(bundle.activations, id) ?? (installed ? undefined : incoming?.steps) ?? [];
+  if (!incoming && registered !== undefined) {
+    const pendingUpgrade = pendingUpgradeReason(root, id, registeredManifestHash, previous?.version);
+    if (pendingUpgrade) throw new Error(pendingUpgrade);
+  }
   if (!previous && registered !== undefined) throw new Error(`已登记插件 ${id} 的包清单或目录不可用，保留原文件与选择`);
-  if (binding && !BINDING_ID.test(binding)) throw new Error(`绑定 ID 无效：${binding}`);
-  result.abilities.push(id);
 
   if (incoming) {
-    if (previous && (previous.source !== incoming.source || Boolean(previous.in_place) !== incoming.inPlace)) {
-      throw new Error(`插件 ${id} 已来自 ${previous.source}，请保留原来源或先卸载归属`);
-    }
     if (!previous && !incoming.inPlace && fs.existsSync(target)) throw new Error(`已有插件目录无本次安装归属，保留：${target}`);
     const upgrade = previous !== undefined && previous.version !== incoming.version && !incoming.inPlace;
-    if (pendingUpgrade && !upgrade) throw new Error(pendingUpgrade);
-    const bare = incoming.source.startsWith('bare-skill:');
+    const sameVersion = previous !== undefined && !upgrade && incomingKind === 'package';
+    const cancelUpgrade = sameVersion && fs.existsSync(stagedRoot(root, id));
+    const bare = incomingKind === 'bare';
     const sourceMatches = extensionFingerprintMatcher(incoming.sourceRoot);
     const installedMatches = extensionFingerprintMatcher(target);
     const hashes = incoming.inPlace ? {} : Object.fromEntries([...incoming.files].map(([relative, file]) => {
@@ -810,24 +887,26 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
       return [relative, !bare && prior && sourceMatches(relative, file.bytes, prior, file.sha256) ? prior : file.sha256];
     }));
     if (bare && previous) hashes[MANIFEST] = previous.files[MANIFEST];
-    if (previous && !upgrade && !incoming.inPlace && !bare && !isDeepStrictEqual(previous.files, hashes)) {
-      throw new Error(`插件 ${id} 同源同版本的来源内容已变化，请提供方先升版（${incoming.version}）`);
+    if (sameVersion && !isDeepStrictEqual(previous.files, hashes)) {
+      throw new Error(`插件 ${id} 同版本 ${incoming.version} 的来源内容已变化，请提供方更换版本号`);
     }
     const selection: PluginSelection = {
-      source: incoming.source, enabled: previous?.enabled ?? !options.noEnable,
+      source: sameVersion ? previous.source : incoming.source, enabled: previous?.enabled ?? !options.noEnable,
       bindings: { ...previous?.bindings }, files: hashes,
       ...(previous?.binding_overrides ? { binding_overrides: previous.binding_overrides } : {}),
       ...(incoming.inPlace ? { in_place: true } : {}),
     };
-    for (const [bindingId, value] of Object.entries(incoming.defaults)) {
-      if (own(selection.bindings, bindingId) === undefined) selection.bindings[bindingId] = !previous && value;
-    }
-    for (const bindingId of Object.keys(selection.bindings)) {
-      if (own(incoming.defaults, bindingId) !== undefined) continue;
-      delete selection.bindings[bindingId];
-      if (selection.binding_overrides) {
-        selection.binding_overrides = { ...selection.binding_overrides };
-        delete selection.binding_overrides[bindingId];
+    if (!sameVersion) {
+      for (const [bindingId, value] of Object.entries(incoming.defaults)) {
+        if (own(selection.bindings, bindingId) === undefined) selection.bindings[bindingId] = !previous && value;
+      }
+      for (const bindingId of Object.keys(selection.bindings)) {
+        if (own(incoming.defaults, bindingId) !== undefined) continue;
+        delete selection.bindings[bindingId];
+        if (selection.binding_overrides) {
+          selection.binding_overrides = { ...selection.binding_overrides };
+          delete selection.binding_overrides[bindingId];
+        }
       }
     }
 
@@ -848,33 +927,41 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
       }
     }
     const candidate = doc.clone();
-    writePluginSelection(candidate, id, selection);
+    if (!sameVersion) writePluginSelection(candidate, id, selection);
 
     if (upgrade) {
       saveStage(root, incoming);
-      options.closeEntries?.();
+      options.refreshEntries?.();
       if (pending(previous)) return result;
       if (!stop(previous, previousSteps)) return result;
       backupReplacements(root, id, replacements);
     } else if (previous && replacements.length && pending(previous)) return result;
 
     let activated: ExtensionActivationResult | undefined;
-    const synthetic: ExtensionPlugin = { id, version: incoming.version, rootDir: target,
-      manifestPath: path.join(target, MANIFEST), ...selection, skills: [], mcpActions: {}, capabilities: {},
-      phaseRuleOverlayPaths: {}, skillAssetAbsPaths: {} };
+    const plugin = sameVersion ? previous : { id, version: incoming.version, rootDir: target, ...selection };
+    const steps = sameVersion ? previousSteps : incoming.steps;
     try {
-      if (maintainExtensionIgnore(root, [[id, incoming.steps, [...incoming.files.keys()]]], observeWrite)) result.changed = true;
+      if (maintainExtensionIgnore(root, [[id, steps, [...incoming.files.keys()]]], observeWrite)) result.changed = true;
       applyChanges(target, replacements, () => {
-        activated = selection.enabled && !bare ? start(synthetic, incoming.steps) : undefined;
-        if (activated?.failure && upgrade) throw new Error(activated.failure);
+        activated = selection.enabled && !bare ? start(plugin, steps, cancelUpgrade ? () => {
+          if (pending(previous)) throw new Error('有在途请求使用本插件');
+        } : undefined) : undefined;
+        if (activated?.failure && (upgrade || cancelUpgrade)) throw new Error(activated.failure);
         if (activated?.failure) {
           selection.enabled = false;
           writePluginSelection(candidate, id, selection);
         }
-        save(candidate);
+        if (!sameVersion || activated?.failure) save(candidate);
       }, observeWrite);
     } catch (error) {
-      if (!upgrade || error instanceof ExtensionReplacementRecoveryError) throw error;
+      if (error instanceof ExtensionReplacementRecoveryError) throw error;
+      if (cancelUpgrade && activated?.failure) {
+        if (!result.requestIds?.length) {
+          result.outcomes.push({ ability: id, state: 'failed', reason: activated.failure, activation: activated });
+        }
+        return result;
+      }
+      if (!upgrade) throw error;
       maintainExtensionIgnore(root, [[id, previousSteps, Object.keys(previous.files)]], observeWrite);
       clearUpgrade(root, id);
       const restored = previous.enabled ? start(previous, previousSteps) : undefined;
@@ -883,7 +970,13 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
       ].filter(Boolean).join('；'), activation: activated });
       return result;
     }
-    if (upgrade) clearUpgrade(root, id);
+    if (upgrade) clearCommittedUpgrade(root, id, options.refreshEntries);
+    else if (cancelUpgrade) clearUpgrade(root, id);
+    if (cancelUpgrade) result.changed = true;
+    if (upgrade && previous.source !== incoming.source) {
+      result.upgrade = { previousSource: previous.source, newSource: incoming.source,
+        previousVersion: previous.version, newVersion: incoming.version };
+    }
     addChanges(replacements);
     const incompatibleBindings = load().bindings.filter(row => row.ability === id && row.issue)
       .map(row => ({ id: row.id, issue: row.issue! }));
@@ -896,7 +989,6 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
     if (action === 'uninstall') return result;
     throw new Error(`宿主未登记插件：${id}`);
   }
-  if (pendingUpgrade) throw new Error(pendingUpgrade);
   const selection = { ...(registered as unknown as PluginSelection) };
   const declared = mapping(manifestData(readManifest(previous.rootDir)).bindings);
   const chosen = bundle.bindings.find(row => row.ability === id && row.id === binding);
@@ -905,9 +997,10 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
   if (action === 'enable') {
     if (binding) {
       selection.bindings = { ...selection.bindings, [binding]: true };
+      const timingId = at?.trim() ?? chosen?.at;
+      const timing = timingId && readExtensionTimings(frameworkRoot).get(timingId);
+      if (timing && timing.retired) throw new Error(`绑定 ${id}.${binding} 的时点不可用：${timingId ?? '未声明'}`);
       if (at !== undefined || phase !== undefined) {
-        const timingId = at?.trim() ?? chosen?.at;
-        const timing = timingId && readExtensionTimings(frameworkRoot).get(timingId);
         if (!timing) throw new Error(`绑定 ${id}.${binding} 的时点不可用：${timingId ?? '未声明'}`);
         const chosenPhase = phase?.trim() ?? (timing.scope === 'project' ? undefined : chosen?.phase);
         if (timing.scope === 'project' ? chosenPhase : !chosenPhase) throw new Error(`绑定 ${id}.${binding} 的生效阶段不可用`);
@@ -937,7 +1030,7 @@ export function changeExtension(action: ExtensionMutation, options: ChangeOption
   else selection.enabled = false;
   writePluginSelection(doc, id, selection);
   save();
-  options.closeEntries?.();
+  options.refreshEntries?.();
   if (pending(previous, binding)) return result;
   if (!binding && !stop(previous, previousSteps)) return result;
   if (action === 'disable') {

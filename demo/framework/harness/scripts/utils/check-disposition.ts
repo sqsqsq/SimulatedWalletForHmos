@@ -50,6 +50,9 @@ export const DISPOSITION_TABLE: readonly DispositionEntry[] = [
   { match: { id: 'coding_existing_test_preserved' }, protects: 'product_truth',
     basis: 'c2f7a91e §5.3.1；179a73 兼容修补需保留旧用例和断言',
     consequence: 'coding 可通过删改测试或新增跳过掩盖回归；无法确认原件时不得授有限写权' },
+  { match: { id: 'review_context_source_files' }, protects: 'result_basis', owner: 'coding',
+    basis: '9b57a63d R1：审查所需实现源码缺失，交声明源码的实际修改方恢复',
+    consequence: '独立审查无法恢复其只读源码，已授权的实现修复无法派发' },
   { match: { id: 'visual_diff_layout_invariants' }, protects: 'product_truth',
     basis: '6fd6c8c1 §2：S0原生布局A1适用性回放；既有T8命中在当前绑定、同交互surface下为确定性硬缺陷，soft档与复用不改变产品资格',
     consequence: '真实重叠或越界会仅因视觉档位/本轮未重采而降为WARN，已知坏产品可被普通完成；既有visual_diff聚合与coding返修须继续阻断' },
@@ -166,6 +169,7 @@ export function withDispositionTableForTest<T>(table: readonly DispositionEntry[
 /** 处置函数与谓词只读这三个字段；CheckResult、summary blocker、verifier 资格输入都满足。 */
 export interface DispositionCheck {
   id: string;
+  source?: string;
   status: string;
   severity?: string;
   structured?: unknown;
@@ -180,19 +184,6 @@ export interface DispositionCheck {
   details?: string;
   /** Read-action projection of a verified independent response; never a checker-authored PASS. */
   verification?: { verdict: 'confirmed' | 'refuted' | 'unclear'; evidence?: string };
-}
-
-/** PASS and advisory WARN both need the visual producer's explicit evidence qualification. */
-export function visualGateAllowsEvidence(gate: Pick<DispositionCheck, 'id' | 'status' | 'severity' | 'structured'> | null | undefined): boolean {
-  if (gate?.id !== 'visual_diff' || (gate.status !== 'PASS' && gate.status !== 'WARN')) return false;
-  const payload = gate.structured as { kind?: string; channel_evidence_usable?: unknown } | undefined;
-  return payload?.kind === 'visual_diff' && payload.channel_evidence_usable === true;
-}
-
-/** The testing comparison is the evidence source; capture/reuse and debt disclosure are supporting checks. */
-export function testingVisualEvidenceGap<T extends Pick<DispositionCheck, 'id' | 'status' | 'structured'>>(checks: readonly T[]): T | undefined {
-  const gate = [...checks].reverse().find(check => check.id === 'visual_diff');
-  return gate && !visualGateAllowsEvidence(gate) ? gate : undefined;
 }
 
 export type CheckDisposition =
@@ -309,8 +300,6 @@ export interface CurrentDispositionPhaseFact {
   axes?: Readonly<Record<string, CurrentDispositionAxisFact>>;
   /** summary 的发布投影（用于防单独篡改：READY 与真实非 PASS 轴矛盾）。 */
   releaseReadiness?: string | null;
-  /** summary 的完成标签（DEBT_PIPELINE_ERROR = 债务治理链自身失败）。 */
-  completionStatus?: string | null;
   /** 证据新鲜度（fresh / missing / stale / tampered；null=不适用）。 */
   lineage?: 'fresh' | 'missing' | 'stale' | 'tampered' | null;
   lineageDetail?: string;
@@ -318,8 +307,6 @@ export interface CurrentDispositionPhaseFact {
   lineagePropagatedFrom?: string;
   /** review 闭环 attestation 是否在场（null=不适用）。 */
   attestationPresent?: boolean | null;
-  /** 视觉/资源债务开放条数（只在 testing 投影 release 影响）。 */
-  openDebt?: number;
   /** 已核实且仍未处置、归属于本阶段的发现（原候选/责任链输出，不是原始问题表行）。 */
   openFindings?: ReadonlyArray<{ id: string; detail: string; owner?: string; source_phase?: string; verificationRequired?: boolean; affects?: CurrentProblemAffects; files?: readonly string[]; evidence?: readonly string[]; item_fingerprint?: string }>;
 }
@@ -451,15 +438,17 @@ export function resolveCurrentDisposition(input: CurrentDispositionInput): Curre
         });
         continue;
       }
+      const reviewContext = phaseName === 'review' && check.blocking_class === 'review_context'
+        && (check.id === 'conclusion_with_verdict' || check.source === 'review_required_findings');
       push({
         phase: phaseName,
         id: check.id,
         action: protects === 'capability_gap' || check.failure_kind === 'device_blocked' || check.blocking_class === 'externalBlocked' ? 'wait'
-          : check.verificationRequired || check.failure_kind === 'framework_bug' || check.blocking_class === 'framework_internal' ? 'verify' : 'repair',
+          : reviewContext || check.verificationRequired || check.failure_kind === 'framework_bug' || check.blocking_class === 'framework_internal' ? 'verify' : 'repair',
         affects: 'completion',
         severity: 'BLOCKER',
         detail: `阻断检查失败：${check.id}${check.failure_kind ? `（failure_kind=${check.failure_kind}）` : ''}${check.details ? `：${check.details}` : ''}`,
-        ...(check.repair_owner ? { owner: check.repair_owner } : protects === 'capability_gap' ? { owner: 'external' }
+        ...(check.repair_owner ? { owner: check.repair_owner } : reviewContext ? { owner: 'review' } : protects === 'capability_gap' ? { owner: 'external' }
           : check.failure_kind === 'framework_bug' || check.blocking_class === 'framework_internal' ? { owner: 'framework' } : {}),
         ...(check.affected_files?.length ? { files: check.affected_files } : {}),
         ...(check.evidence?.length ? { evidence: check.evidence } : {}),
@@ -467,13 +456,6 @@ export function resolveCurrentDisposition(input: CurrentDispositionInput): Curre
     }
     for (const [axisId, axis] of Object.entries(phase.axes ?? {})) {
       if (!axis.applicable || !axis.required_for_release) continue;
-      // A closed report from an earlier writer may have counted capture or disclosure as the comparison.
-      if (phaseName === 'testing' && axisId === 'visual' && axis.verdict === 'PASS') {
-        const gap = testingVisualEvidenceGap(currentChecks);
-        if (gap) push({ phase: phaseName, id: 'quality_axis_verified', action: 'disclose', affects: 'release', severity: 'MAJOR',
-          detail: `visual 轴缺可用于发布的实际对照（${gap.id}=${gap.status}）${gap.details ? `：${gap.details}` : ''}`,
-          ...(gap.affected_files?.length ? { files: gap.affected_files } : {}) });
-      }
       if (axis.verdict === 'PASS' || axis.verdict === 'NOT_APPLICABLE') continue;
       const knownNegative = currentChecks.filter(check => check.status === 'FAIL' && axis.source_checks?.includes(check.id));
       if (axis.verdict === 'FAIL' && knownNegative.length && knownNegative.every(check =>
@@ -510,12 +492,6 @@ export function resolveCurrentDisposition(input: CurrentDispositionInput): Curre
         detail: 'release_readiness=READY 与非 PASS 必需轴矛盾（投影被篡改/派生缺陷）',
       });
     }
-    if (phase.completionStatus === 'DEBT_PIPELINE_ERROR') {
-      push({
-        phase: phaseName, id: 'debt_pipeline_healthy', action: 'verify', owner: 'framework', affects: 'completion', severity: 'BLOCKER',
-        detail: '视觉债务管线故障（DEBT_PIPELINE_ERROR）——治理链自身失败不得干净完成，修复环境后重跑',
-      });
-    }
     if (phase.lineage && phase.lineage !== 'fresh') {
       pushPublication({
         phase: phaseName, id: 'lineage_fresh', action: 'verify', affects: 'completion', severity: 'BLOCKER',
@@ -523,12 +499,6 @@ export function resolveCurrentDisposition(input: CurrentDispositionInput): Curre
           ? '缺 phase-evidence-manifest（旧版产物/未闭环）'
           : `closure 后证据变更：${phase.lineageDetail ?? phase.lineage}`,
         ...(phase.lineagePropagatedFrom ? { propagated_from: phase.lineagePropagatedFrom } : {}),
-      });
-    }
-    if ((phase.openDebt ?? 0) > 0) {
-      push({
-        phase: phaseName, id: 'visual_debt_open', action: 'disclose', affects: 'release', severity: 'MAJOR',
-        detail: `${phase.openDebt} 条视觉/资源债务未清偿——披露并保留 release BLOCKED，不据此重排作者阶段`,
       });
     }
     for (const finding of phase.openFindings ?? []) {

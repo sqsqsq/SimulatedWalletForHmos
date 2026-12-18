@@ -1,24 +1,38 @@
 # Goal Mode 运行手册
 
-同一原请求持续到其真实终点。执行由一个协调器选择当前可做工作；原始请求、root/CU/request 的专用作者、真实检查和独立核验共用现有 run/owner/request 原件。有人/无人只改变运输和呈现。
+同一原请求持续到其真实终点。正式施工负责人决定授权内怎么推进，协调器发送受管工具及独立核验请求、交回原件并计算完成。原始请求、root/CU/request 的专用作者、真实检查和独立核验共用现有 run/owner/request 原件。有人在场可由前台统筹，业务写权和完成判定沿原请求执行。
 
 ## 入口与原件
 
 使用 [统一入口](project-entry.md) 和 [Goal Mode 操作命令](../../skills/reference/goal-mode-operations.md)。在实例 framework/harness 运行原 goal-mode-entry / goal-runner，不创建第二运行器或状态库。请求范围、已签发 execution_scope、现有输入绑定与原完成终点不因新会话重新选择。
 
-有人执行领取原 request 后读取原件，使用 execute_command，经原 --report-result 交回；观察/中断也使用原返回命令。无人执行 --detach，消费返回 startup 的有界启动确认：alive_timeout 保留 child 并报告尚未就绪，早退保留 detach.log，不等另一个心跳来制造健康结论。--attach-created、--resume、manifest、--run-id 必须指向同一 run。
+有人在场时领取原 request 后读取原件、执行返回的 `execute_command`，交回后按 `next_command` 接续。已签请求在外部实际执行并取得原始结果时，才用 `--report-result` 提交；观察和中断沿返回的原命令。无人执行 --detach，消费返回 startup 的有界启动确认：alive_timeout 保留 child 并报告尚未就绪，早退保留 detach.log，不等另一个心跳来制造健康结论。--attach-created、--resume、manifest、--run-id 必须指向同一 run。
 
 新完整正式请求先按原始需求进入受管设计；canonical CU 尚不存在时不造平面 Feature/scope。初始设计、真实独立质询、正式发布、CU readiness、所有适用 CU 与原部件终点由同一 root 协调器持续处理。设计 ready、select_one 或子 run 出生均不是交付。
 
 从宿主 `framework/harness` 调用 `npx ts-node scripts/goal-runner.ts --project-root <宿主根> --feature <原请求id> --requirement-file doc/requirements/request.md --adapter <当前adapter> --dry-run` 可先看同一入口的下一步、范围与已知缺口。需求路径相对宿主根；fresh 完整交付不要求先有 feature.yaml。dry-run 不签发设计、不创建真实 run、不启动模型或子进程；确认入口后沿原授权去掉 `--dry-run` 进入同一 runtime。
 
+### 只核验
+
+两种只核验都用 `--completion-target verification`。独立方从原用户来源判断所选对象的实际满足、反例或缺证，交回原件与可观察关闭条件。运行器不派施工作者，也不自动返修。
+
+- **核验源码候选**。可核对源码并运行原授权覆盖的检查。需要构建并覆盖安装应用时，原用户须明确授权这两项动作并点名应用包，受权设备须能够唯一核定。首次签发加 `--verify-built-candidate-with-install`，核准后以同一候选的构建、实际装机和设备原件取证。仅选择 compile、UT 或 testing，或仅有包名和设备，都不足以授权覆盖。
+- **只做设备 UT**。原用户明确要求设备 UT 并授权本候选在同一应用包和设备上的安装时，可用 `--requested-phases ut --verify-built-candidate-with-install`。按工程 profile 运行获准的构建及设备 UT。仅本机 UT 不触发设备操作，用户只授权主应用时设备 UT 保留缺证。
+- **核验设备已装对象**。按原授权绑定实际设备及已装包，保留当前安装。UI 用例和设备 UT 都不得以换包来补证。源码候选缺安装授权、绑定不确定、已有授权相抵，或用例必须替换已装对象才能执行时，保留该项缺证，继续其余适用检查。装载源码候选的设备 UT 需要原请求明确要求该项检查并授权覆盖同一应用包。授权仅限主应用或禁止附装时，该设备 UT 记缺证。覆盖安装不授予卸载或清数据。
+
+操作样例见 [Goal Mode 只核验命令](../../skills/reference/goal-mode-operations.md#只核验的启动命令)。只需运行具名专项时，使用 [request CLI](request-harness.md)。
+
+在 Goal 中，负责人自查和独立选证都沿已有获准范围核对本次明确选择的单测文件。越界文件会被拒收，可改选；合法子集照常运行。未指定文件时沿用适用的默认目标。终判前给独立方原文点名的文件及原句，并列本候选可核实跑和未确认实跑的文件。纯文字里的必跑或排除要求由独立方结合这些事实判断，Goal 完成读口不逐文件保证纯文字要求。需要精确执行一份具名清单时，用单阶段专项的 `--test-target`。
+
+文件目标、测试写入、设备用例、测试计划、阶段请求文件和专项报告目录的命令行参数只用于具名专项。Goal 新建及续跑不接受这组参数。续跑沿用原签发的范围和原件。
+
 ## 当前差额与反馈
 
 readCurrentDispositionInput 组装当前适用义务、真实工具结果和独立发现，resolveCurrentDisposition 是唯一处置。assess、NEXT、report、status、progress 与 Feature/CU/component/release 消费同一结果；瞬时 currentResults/disposition 可在本次调用透传，不另存第二完成状态。
 
-作者负责本单元授权内的设计细化、实现与测试输入；spec/plan/coding/review/UT/testing 是方法和检查族，不是六个独立作者排队。检查沿原作者 request/owner/fence 执行，保原工具实际身份。正式报告/截图/独核/完成原件由原 producer 发布，作者不能自签。
+正式施工由专用作者承担负责人职责，自行安排授权内的设计细化、实现、测试和调查。可请求当前候选的全部或局部独立核验，对已满足项给出有据异议，并按交回的实际结果决定后续。检查沿原请求及写权执行，正式报告、截图与独立判词由各自的实际产生者交回。[作者交回字段](../../skills/project/goal-mode/SKILL.md#唯一协调循环)
 
-首次适用反馈包含全部当时可判定问题。一个读取故障或环境缺口不遮住已有真实 repair；错误原文保留并成为 verify/wait 缺口。当前 unknown 不变时自然 WAITING、无新调用；具体 producer/对象条件恢复后只补受影响工具或独核，验证出的真实 must_fix 交原作者。
+有效结论、当前差距、原件位置和实际失败原因回到原负责人。一个读取故障或环境缺口只影响相关结果。负责人可以继续获准的工作，或在取得新依据后继续调查；无法推进时保留具体未完项和解除条件。交验覆盖适用的全部承诺，并复用当前仍有效的证据。
 
 独核读取前次公开结论、真实 diff/依赖、当前源与完整拒修原文。作者拒修是论据而非结案；新拒修补入实际材料并更换 subject，不重跑无影响工具/作者，旧请求保留。相同有效材料复用原独核，变化材料不得借历史 PASS。
 
@@ -26,7 +40,7 @@ readCurrentDispositionInput 组装当前适用义务、真实工具结果和独�
 
 设备执行使用最低 Hylyre 0.5.0，正式 trace schema 为 `0.4-p0`，`result_protocol` 为 `hylyre.step-outcome/1`。StepResult 从 `outcome.status` 读取状态；失败原因读取嵌套的 `outcome.failure`、`outcome.cause`、`outcome.reason`，选择器请求与实际解析分别读取 `selector.request`、`selector.resolution`。保留原 trace 与截图，不能把平面字段或工具退出码替代步骤验收。
 
-已有 testing trace/plan/timing/meta 只需重算报告时，使用 `harness-runner --phase testing --feature <feature> --report-reconcile-only`。原 producer 读取真实执行原件并重建报告门禁，不调用设备/provider/视觉/lifecycle hook，不要求作者先写顶层 `test-report.md`；缺执行原件仍保留缺口。
+已有同候选真机原件时，独立方按实际动作时点读回[执行及证据](../../skills/reference/device-testing-workflow-detail.md#执行及证据)，优先补取缺失观察。具名真机报告沿其原 `--request-file` 定位。
 
 普通重发先接原 active run。真实 no_progress_guard 表示可比验证已完成且验收无改善；旧重复报告、元数据变化、同条件重入不能购买新窗口。明确继续沿原 force-resume/force-takeover 与授权/owner/写保护处理；原未完用户截止不重置。
 
@@ -46,13 +60,25 @@ DSH `invoke_end.usage` 只合计本次调用原生 step_end，按 session/turn/s
 
 Feature/CU 需要适用义务和正式完成原件；部件还需其装配及正式 closure 原件，release 使用同一事实的发布条件。全部 CU 完成或 evaluate 条件绿不代签 component：原机器 writer 正式写出、重读校验后才可使用。普通完成与发布就绪分开，未知保持未知。
 
+**需求首页与结果位置。** 结果按实际被验的需求或 CU 落在 `<需求>[/<CU>]/<步骤>/reports/<执行>/`，步骤取 compile、ut、testing、review：Goal 工具用 `<run_id>-<invoke_id>`，具名专项用 `request-<id>`，点名的即席用 `adhoc-<时间>`。结果落盘后重建需求根的 `README.md`，列设计与作者预计安排、单结果作者交回的施工中派生调整（逐条注明来自哪次交回；可核实的已生效单结果蓝图修订同步相应生成稿，前像不匹配或无法同步时保留原稿并报告）、各 run 的状态和停止原因、逐执行的方式／是否实跑／结果／受测身份及用例行（本次没有用例选到的验收记“本次未测”，不算失败）、独立结论（承诺满足／反例／缺证计数，通读缺陷与建议计数）。首页只作导航，不是完成依据；整页每次重建，手改会被覆盖。报告树与首页不计入候选身份，同级测试源码、计划和断言仍计入；profile 认定为每次构建按模板重写的生成文件不计入，内容不符模板的同名文件照算。被 Git 忽略的文件只在单需求按 Git 口径列出的产品层清单和作者改动两处不计入；需求下的测试输入目录和 CU 声明的写入范围整体计入，不按 Git 忽略过滤；项目不是 Git 仓库或 Git 不可用时不做这项过滤。
+
+**交付报告与独立调用失败。** 每次 Goal 交回同时写 `goal-report.json` 与同源 `goal-report.md`。独立预期、设计对照或候选核验调用失败且尚未恢复时，状态文字、两份报告和首页给出同一句第一手原因：角色、invoke_id、退出码、调用诊断原文，以及设计稿是否已交回、施工作者是否已启动。
+
+**主会话接手与即席归属。** 框架自身故障使正式路径走不通时，按 [Goal Skill](../../skills/project/goal-mode/SKILL.md) 的接手条件处理：接手者不能签独立验收，结果落到需求目录并注明“未经独立核验”，原正式 run 保持未完成。`npm run adhoc-device-test -- … --owner-feature <已有需求或 CU>` 写进该单元 `testing/reports/adhoc-<时间>/` 并刷新首页；不点名仍进 `_adhoc`，运行器不猜当前需求。即席结果供诊断。正式判词引用与受测对象绑定且已登记的原件。
+
 ## Adapter 与现场边界
 
 Codex、Claude、DSH 只准确续接本单元原生ID；会话不存在或权限改变时重建专用上下文并披露。独核不继承作者SID。DSH使用真实headless profile/路由凭据，框架不复制秘密，不假定工具shell透传凭据。设备/PIN/安装/截图都沿原 device gate。
 
+本次请求明确只授权受管执行时，在原始 manifest 的 `unattended` 中设置 `managed_execution_only: true`。仅已验证的 DSH 后台组合支持这一授权。负责人仍可编辑、读取、检索和协作，项目检查通过现有受管工具提交。该会话不提供普通终端或即席命令。设备就绪和策略内恢复由受管入口处理。应用安装、设备 UT 和应用级真机检查各受原授权约束，检查失败不授予设备维护权限。未选择受管执行时，负责人可在原授权内沿用本地命令和即席自查。
+
+DSH 受管调用及其原生助手按本次授权读取工程、参考图、项目指引和已公开原件。普通搜索保留项目导航，私密配置、其它运行的控制资料和未经授权的根外路径不会随搜索或自动指引进入会话。读写模式、审批和会话续接沿原有配置。项目构建与测试仍会执行获准的工程代码。
+
+受管单元作者有正式产品写域且取得已签发的用户 PNG/JPEG 原图时，可用原生 `crop_image` 按原始像素坐标裁切，可选缩放，保存 PNG 到获准产品路径。替换既有 PNG 时须提供匹配当前文件的摘要。独立方保持只读，该工具也不能用来改写原图或范围外文件。
+
 ## DeepSeek Harness（dsh）
 
-独立视觉使用已冻结的 `visual_provider_pin`，包含准确 provider、完整 model ID、来源和适用推理设置，沿公共模型回放与原生请求核对。先加载该模型来源，最后加载发布件内 `visual-readonly-patch.yaml`；开发继续使用 `headless-patch.yaml`，两种用途不共享权限档位。视觉固定 `read-only/never`，关闭写入、shell、PTC、子 agent/workflow、插件管理及工程入口/技能加载，最终工具面只保留必要读取；同时关闭图片卸载和自动摘要，超限如实失败。
+独立方沿本次获准的原生模型与只读上下文读取原始参考图和用例截图。需要截图而当前能力无法打开时，仅把该项报告为缺证。
 
 DSH 视觉只采信退出 0 的最后一条完整 `final.text`，不要求额外的 turn_end；每张本次图片均须有 `read_image` 调用及其成功结果，能力错误、漏图和残缺终稿沿现有 unavailable/invalid 返回。身份回显、图片哈希、逐屏载荷与工作区变化继续走现有校验。
 
@@ -60,4 +86,4 @@ DSH 视觉只采信退出 0 的最后一条完整 `final.text`，不要求额外
 
 目标模型的图像/上下文上限未在本次可见非秘密元数据中声明，记为未知；不静默卸载图片或切换模型。凭据仅由 DSH 自己解析；本轮按用户约束未读取、复制或哈希凭据文件，因此未验证其前后哈希。DSH 正常会话、附件和日志会落盘，不宣称进程零写入。模型/认证不可用时如实披露，保留开发能力，不伪造视觉通过。实测详情见开发验收记录，不能扩称宿主业务已交付。
 
-本手册描述开发实现；P3仍以开发定向/整合验收记录为准，P4真实联合宿主/设备验收 pending。历史CLI探针只证明其实际覆盖的启动/运输/会话能力，不证明业务交付。
+以上操作按当前适配器及实际工具能力执行。历史 CLI 验证仅对应当时的启动、运输与会话环境；实际产品交付见本次独立判词和对应候选原件。

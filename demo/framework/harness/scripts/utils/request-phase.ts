@@ -6,13 +6,14 @@ import { loadResolvedProfile, loadPhaseRuleWithOverlays } from '../../profile-lo
 import { prepareExplicitRequest, requestProtectedPaths, type PreparedRequest } from './capability-resolution-entry-input';
 import * as crypto from 'crypto';
 import { resolveRequestInputs, readBoundInput } from './capability-resolution';
+import { loadFeatureContracts, phaseContractIndex } from './skill-contract';
 import { SpecLoader } from './spec-loader';
 import { preparePhaseExtensionInputs } from './extension-runtime';
 import { assembleKnowledge, renderKnowledge } from './knowledge-context';
 import { checkFactsArtifact } from './context-facts';
 import { generateRequestScriptReport } from './report-generator';
 import { resolveCurrentDisposition, isRequiredCheckGap } from './check-disposition';
-import { readCurrentDispositionInput } from './verify-feature-completion';
+import { readCurrentDispositionInput } from './current-disposition-input';
 import type { AcceptanceSpec, CheckResult, HarnessResolvedProfile, PhaseChecker, RequestCheckContext } from './types';
 import { collectUnitScopeIds } from './acceptance-layering';
 import { dispatchRequestTests, dispatchRequestTargetProbe, isCapabilitySkipped } from '../../capability-registry';
@@ -21,7 +22,7 @@ import { classifyUtExpectations, extractUtItBlocks, type UtExpectationScan } fro
 import { ensurePersonalSetup } from './personal-setup-gate';
 import { executeCheckAsync, CheckExecutionError } from './check-execution';
 import { prepareAutomaticRequest, prepareDesignVerificationRequest, materializeAutomaticFacts, automaticRequestChecks, requestTestingScope, retainRequestFailures } from './automatic-request';
-import { resolveManagedGoalInvocation } from './managed-goal-invocation';
+import { activeManagedAuthor, resolveManagedGoalInvocation } from './managed-goal-invocation';
 import { readRequestExecutionInputs } from './request-execution-inputs';
 
 export async function checkRequestTests(ctx: RequestCheckContext): Promise<CheckResult[]> {
@@ -55,7 +56,9 @@ export async function checkRequestTests(ctx: RequestCheckContext): Promise<Check
     for (const file of result.evidence_paths) {
       const absolute = path.resolve(ctx.reportDir, file);
       const real = fs.realpathSync(absolute);
-      if (!isInsideProjectRoot(fs.realpathSync(ctx.projectRoot), real) || protectedPaths.some(dir => isInsideProjectRoot(dir, real)) || !fs.statSync(real).isFile()) return withExpectation([requestFailure('request_test_evidence_invalid', 'provider evidence must be in an isolated host report directory')], result);
+      // The request's own report directory passed the prepare-time boundary; evidence there is its own output.
+      const ownReport = isInsideProjectRoot(fs.realpathSync(ctx.reportDir), real);
+      if (!isInsideProjectRoot(fs.realpathSync(ctx.projectRoot), real) || !ownReport && protectedPaths.some(dir => isInsideProjectRoot(dir, real)) || !fs.statSync(real).isFile()) return withExpectation([requestFailure('request_test_evidence_invalid', 'provider evidence must be in an isolated host report directory')], result);
       evidence.push({ path: path.relative(ctx.projectRoot, real).replace(/\\/g, '/'), sha256: crypto.createHash('sha256').update(fs.readFileSync(real)).digest('hex') });
     }
     const gap = result.checks.find(check => isRequiredCheckGap(check));
@@ -87,16 +90,17 @@ function requestDeviceAcceptanceChecks(items: ReturnType<typeof requestTestingSc
     const passed = covered.length > 0 && covered.every(({ check }) => check.status === 'PASS');
     const details = covered.length
       ? `${item.id} (${item.ut_layer}) 关联 ${covered.map(({ row, check }) => `${row.tc_id}=${check.status}`).join(', ')}`
-      : `${item.id} (${item.ut_layer}) 缺少已核的设备用例原生证据${blocked ? `，${blocked.details}` : ''}`;
-    const status = failed ? 'FAIL' : passed ? 'PASS' : blocked ? 'SKIP' : 'FAIL';
+      : `${item.id} (${item.ut_layer}) 本次未测：没有关联的设备用例`;
+    // An acceptance no case selected this time is untested here, not failed (plan 0dad87e7 §3.4).
+    const status = failed ? 'FAIL' : passed ? 'PASS' : !covered.length ? 'WARN' : blocked ? 'SKIP' : 'FAIL';
     return {
       ...requestFailure('request_device_acceptance', details), status, description: '短蓝图逐条设备验收',
-      ...(blocked && !failed && !passed ? { failure_kind: blocked.failure_kind, blocking_class: blocked.blocking_class, actionability: blocked.actionability } : {}),
+      ...(blocked && covered.length && !failed && !passed ? { failure_kind: blocked.failure_kind, blocking_class: blocked.blocking_class, actionability: blocked.actionability } : {}),
       structured: { acceptance_id: item.id, ut_layer: item.ut_layer, expected_result: item.expected_result,
         verification_steps: item.verification_steps,
         cases: covered.map(({ row, check }) => ({ tc_id: row.tc_id, status: check.status, expected: row.expected, evidence_paths: check.affected_files })) },
       affected_files: [...new Set(covered.flatMap(({ check }) => check.affected_files ?? []))],
-      suggestion: passed ? undefined : blocked?.suggestion ?? '按当前短蓝图的操作和可观察预期补齐关联 TC，执行正式 testing 并读取原生证据。',
+      suggestion: passed || !covered.length ? undefined : blocked?.suggestion ?? '按当前短蓝图的操作和可观察预期补齐关联 TC，执行正式 testing 并读取原生证据。',
     };
   });
 }
@@ -114,6 +118,7 @@ interface ExpectationScanState {
   unregisteredAuthorized: string[];
   unregisteredReadonly: number;
   identifiedTotal: number;
+  missingSources: string[];
 }
 
 /** R2 补齐方法：逐字进 suggestion——宿主 agent 拿到的就是这几句。 */
@@ -136,7 +141,7 @@ function scanRequestExpectations(ctx: RequestCheckContext): ExpectationScanState
   const authorizedSet = new Set(ctx.request.allowed_test_writes);
   const state: ExpectationScanState = {
     authorized: [], readonly: [], rows: [], blocking: [], warnings: [],
-    sourcedPath: 0, sourcedTag: 0, characterization: 0, unregisteredAuthorized: [], unregisteredReadonly: 0, identifiedTotal: 0,
+    sourcedPath: 0, sourcedTag: 0, characterization: 0, unregisteredAuthorized: [], unregisteredReadonly: 0, identifiedTotal: 0, missingSources: [],
   };
   const projectRoot = fs.realpathSync(ctx.projectRoot);
   const blueprint = ctx.request.blueprint;
@@ -209,12 +214,13 @@ function scanRequestExpectations(ctx: RequestCheckContext): ExpectationScanState
     }
   }
   if (blueprint) for (const id of unitIds) if (!covered.has(id)) {
+    state.missingSources.push(id);
     state.blocking.push(`当前蓝图验收 ${id} 没有对应来源断言；characterization 或仅标签不能替代请求验收`);
   }
   return state;
 }
 
-/** 第二道对账（需要 provider 结果）与最终结论。 */
+/** 第二道对账（需要 provider 结果）。只作导航：不出 FAIL，不进结论与退出码（plan 0dad87e7 §3.4）。 */
 function finalizeExpectationCheck(state: ExpectationScanState, result?: RequestProviderResult): CheckResult {
   const blocking = [...state.blocking];
   const warnings = [...state.warnings];
@@ -233,18 +239,19 @@ function finalizeExpectationCheck(state: ExpectationScanState, result?: RequestP
   if (!executed) lines.push('本次用例未执行，登记数不代表通过数（逐用例归属不可得）。');
   else if (result!.failed !== 0) lines.push('本次存在失败用例，登记数不代表通过数（逐用例归属不可得）。');
   else if (result!.total === state.identifiedTotal) lines.push('本次全部用例实际执行通过。');
-  if (blocking.length) lines.push(...blocking.map(item => `BLOCKER: ${item}`));
-  if (warnings.length) lines.push(...warnings.map(item => `WARN: ${item}`));
-  const status: CheckResult['status'] = blocking.length ? 'FAIL' : warnings.length ? 'WARN' : 'PASS';
+  if (state.missingSources.length) lines.push(`缺来源断言的验收：${state.missingSources.join('、')}`);
+  lines.push(...[...blocking, ...warnings].map(item => `提示: ${item}`));
+  const status: CheckResult['status'] = blocking.length || warnings.length ? 'WARN' : 'PASS';
   return {
     id: 'request_expectation_source',
     category: 'structure',
-    severity: 'BLOCKER',
+    // Navigation only (plan 0dad87e7 §3.4): it never fails, so it does not claim to block.
+    severity: 'MINOR',
     status,
     description: '预期来源登记',
     details: lines.join('\n'),
     affected_files: [...new Set(state.rows.map(row => row.file))],
-    structured: { expectation_classes: state.rows },
+    structured: { expectation_classes: state.rows, missing_sources: state.missingSources },
     ...(status === 'PASS' ? {} : { suggestion: [...EXPECTATION_FIX_HINTS, ...(blocking.concat(warnings).some(item => item.includes('对账不等')) ? [EXPECTATION_LAYOUT_HINT] : [])].join('；') }),
   };
 }
@@ -269,17 +276,39 @@ export function requestFailure(id: string, details: string): CheckResult {
   return { id, category: 'structure', severity: 'BLOCKER', status: 'FAIL', description: '专项请求未满足执行条件', details, suggestion: '修正本次目标/输入后重新准备；provider 不支持时交框架/profile 维护者处理，不改写门禁或伪造成功。' };
 }
 export function checkRequestInputs(ctx: RequestCheckContext): CheckResult[] {
-  const failures = Object.entries(ctx.resolvedInputs.values).filter(([, value]) => value.state !== 'resolved').map(([id, value]) => requestFailure('request_input_unresolved', `${id}: ${value.state === 'resolved' ? '' : value.detail}`));
-  return [...failures, ...checkFactsArtifact(ctx.projectRoot, undefined, ctx.phase, { request: ctx.request, resolvedInputs: ctx.resolvedInputs, factsContext: ctx.factsContext, frameworkRoot: ctx.frameworkRoot, profileName: ctx.resolvedProfile.name, phaseRule: ctx.phaseRule })];
+  // An input the bound design brought in implicitly, read only by capabilities the skill contract prunes when it is
+  // missing, does not stop the request (plan 0dad87e7); a named input, an unreadable one or one nothing declares still fails.
+  const capabilities = phaseContractIndex(loadFeatureContracts(ctx.frameworkRoot)).get(ctx.phase)?.phase.capabilities ?? [];
+  const pruned = (id: string) => {
+    const readers = capabilities.filter(capability => capability.inputs.includes(id));
+    return ctx.request.inputs[id] === undefined && readers.length > 0 && readers.every(capability => capability.on_missing === 'prune') ? readers : undefined;
+  };
+  const failures = Object.entries(ctx.resolvedInputs.values).filter(([, value]) => value.state !== 'resolved').map(([id, value]) => {
+    const detail = value.state === 'resolved' ? '' : value.detail;
+    const readers = value.state === 'absent' ? pruned(id) : undefined;
+    return readers ? { id: 'request_input_pruned', category: 'structure' as const, severity: 'MINOR' as const, status: 'WARN' as const,
+      description: '缺少的增强输入不参与本次执行', details: `${id}: ${detail}；${readers.map(capability => capability.id).join('、')} 因此不参与` }
+      : requestFailure('request_input_unresolved', `${id}: ${detail}`);
+  });
+  return ctx.request.managed_tool || ctx.request.author_check ? failures : [...failures, ...checkFactsArtifact(ctx.projectRoot, undefined, ctx.phase, {
+    request: ctx.request, resolvedInputs: ctx.resolvedInputs, factsContext: ctx.factsContext, frameworkRoot: ctx.frameworkRoot,
+    profileName: ctx.resolvedProfile.name, phaseRule: ctx.phaseRule,
+  })];
 }
 
-export async function runExplicitRequest(options: { projectRoot: string; frameworkRoot: string; args: Record<string, unknown> }): Promise<number> {
+export async function runExplicitRequest(options: { projectRoot: string; frameworkRoot: string; args: Record<string, unknown>;
+  onPrepared?: (result: Omit<PreparedRequest, 'sourceContents'> & Record<string, unknown>) => void }): Promise<number> {
   options = { ...options, projectRoot: fs.realpathSync(options.projectRoot), frameworkRoot: fs.realpathSync(options.frameworkRoot) };
   const args = { ...options.args };
+  for (const key of ['feature', 'f', 'goal-run-id', 'goal-attempt-id', 'goal-owner-id', 'goal-owner-epoch', 'run-id', 'attach-created', 'resume', 'manifest', 'sync-closure', 'revalidate', 'report-reconcile-only']) if (args[key] !== undefined && args[key] !== false) throw new Error(`request cannot be combined with --${key}`);
+  // The current construction author may run UT on its own tests through this entry (plan 0dad87e7 §6.1); the managed
+  // author check names it, and its result serves only its own iteration.
+  const author = args.phase === 'ut' && !process.env.MAISON_WORK_UNIT_TOOL && process.env.MAISON_GOAL_ATTEMPT_PHASE === 'work-unit-author'
+    ? activeManagedAuthor({ projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot }) : undefined;
   if (typeof args['request-file'] === 'string') {
     const file = require('./project-relative-path').realProjectPath(options.projectRoot, args['request-file'], 'request-file');
     if (JSON.parse(fs.readFileSync(file, 'utf8')).phase === 'component-design') {
-      const continued = prepareDesignVerificationRequest(options.projectRoot, options.frameworkRoot, args);
+      const continued = prepareDesignVerificationRequest(options.projectRoot, options.frameworkRoot, args, author);
       args['request-file'] = continued.requestFile; args['report-dir'] = continued.reportDir;
     }
   }
@@ -288,13 +317,12 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
     args['request-file'] = automatic.requestFile; args['report-dir'] = automatic.reportDir;
   }
   if (typeof args['request-file'] !== 'string' || typeof args['report-dir'] !== 'string') throw new Error('--request-file and --report-dir must be supplied together');
-  for (const key of ['feature', 'f', 'goal-run-id', 'goal-attempt-id', 'goal-owner-id', 'goal-owner-epoch', 'run-id', 'attach-created', 'resume', 'manifest', 'sync-closure', 'revalidate', 'report-reconcile-only']) if (args[key] !== undefined && args[key] !== false) throw new Error(`request cannot be combined with --${key}`);
   const managed = resolveManagedGoalInvocation({ projectRoot: options.projectRoot, phase: String(args.phase ?? '') });
   const forceDevice = Boolean(args['force-device']) && !managed;
   const saved: Record<string, string | undefined> = {};
   for (const key of Object.keys(process.env)) if (/^MAISON_(GOAL_|FEATURE|CURRENT_PHASE|PHASE_|RUN_ID|ORCHESTRATION)/i.test(key)) { saved[key] = process.env[key]; delete process.env[key]; }
   try {
-    const parseOptions = { projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot, phase: String(args.phase ?? ''), requestFile: args['request-file'], reportDir: args['report-dir'], allowPlannedTargets: args['prepare-request'] === true };
+    const parseOptions = { projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot, phase: String(args.phase ?? ''), requestFile: args['request-file'], reportDir: args['report-dir'], allowPlannedTargets: args['prepare-request'] === true, authorCheck: !!author };
     let prepared = prepareExplicitRequest(parseOptions);
     let resolvedInputs = ['testing', 'review'].includes(prepared.phase) ? resolveRequestInputs(options.projectRoot, options.frameworkRoot, prepared) : undefined;
     materializeAutomaticFacts(prepared, options.projectRoot, resolvedInputs);
@@ -314,7 +342,7 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
     const acceptance = prepared.blueprint ? resolvedInputs?.artifacts?.['acceptance@1'] as AcceptanceSpec | undefined : undefined;
     const device = acceptance && requestTestingScope(options.projectRoot, prepared.intake_context && { ...prepared.intake_context, targets: prepared.targets.files }, acceptance, prepared.blueprint!.acceptance_ids, prepared.baseline);
     const testingExcluded = prepared.phase === 'testing' && (prepared.intake_context?.control.exempt || prepared.intake_context?.control.excluded.includes('testing'));
-    const notApplicable = testingExcluded || prepared.phase === 'testing' && device && !device.required;
+    const notApplicable = testingExcluded || prepared.phase === 'testing' && device && !device.required && !prepared.managed_tool?.devicePlan;
     if (args['prepare-request']) {
       const { sourceContents: _contents, ...output } = prepared;
       const knowledge = assembleKnowledge({ projectRoot: options.projectRoot, frameworkRoot: options.frameworkRoot,
@@ -328,10 +356,13 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
         contracts: resolvedInputs?.artifacts?.['contracts@1'],
         instructions: '以用户原话、已核更正及附件为依据，逐项审核当前蓝图的操作条件、预期行为、验收层级、契约与实际依赖。写入 review_report 的「原请求验收对照」表，列为「验收项 | 原用户依据 | 当前承诺 | 结论 | 差异」。按条引用真实原文，结论填保持或差异；报告描述具体丢失、弱化或新增的要求，原要求未完整保留时拒绝通过。',
       } : undefined;
-      console.log(JSON.stringify({ ...output, ...(review ? { request_review: review } : {}), knowledge: { ...knowledge, instructions: renderKnowledge(knowledge) },
+      const result = { ...output, ...(review ? { request_review: review } : {}), knowledge: { ...knowledge, instructions: renderKnowledge(knowledge) },
         ...(prepared.phase === 'testing' && device ? { device_acceptance: device.items, ...(device.required ? { next: '对照 device_acceptance 的操作和预期准备 inputs.test_plan，用「关联 AC」列关联原验收，然后沿本请求正式执行 testing。' } : {}) } : {}),
         ...(notApplicable ? { applicability: 'not_applicable', reason: testingExcluded ? '原用户明确排除设备验证' : '无适用的设备验收或内容影响验证' } : {}),
-        gaps: notApplicable ? [] : [...output.gaps, ...requestCapabilityGaps(profile, options.projectRoot, prepared)] }, null, 2)); return 0;
+        gaps: notApplicable ? [] : [...output.gaps, ...requestCapabilityGaps(profile, options.projectRoot, prepared)] };
+      if (options.onPrepared) options.onPrepared(result);
+      else console.log(JSON.stringify(result, null, 2));
+      return 0;
     }
     if (notApplicable) {
       console.log(JSON.stringify({ subject: 'request', request_sha256: prepared.request_sha256, phase: prepared.phase, applicability: 'not_applicable',
@@ -383,6 +414,8 @@ export async function runExplicitRequest(options: { projectRoot: string; framewo
     retainRequestFailures(ctx.reportDir, prepared.request_sha256);
     if (prepared.phase === 'testing' && device) checks.push(...requestDeviceAcceptanceChecks(device.items, checks));
     const result = generateRequestScriptReport(ctx, checks);
+    (require('./requirement-home') as typeof import('./requirement-home')).refreshRequirementHome(ctx.projectRoot,
+      prepared.managed_tool?.changeUnitFeature ?? prepared.blueprint?.ref.blueprint_id);
     console.log(JSON.stringify({ subject: 'request', request_sha256: prepared.request_sha256, verdict: result.verdict, report: result.reportPath, ...(result.reviewCoverage ? { review_coverage: result.reviewCoverage } : {}) }));
     return result.verdict === 'PASS' ? 0 : 1;
   } finally { for (const [key, value] of Object.entries(saved)) process.env[key] = value; }

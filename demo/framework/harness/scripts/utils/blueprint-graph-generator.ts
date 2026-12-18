@@ -181,39 +181,65 @@ export function generateMermaidModuleDependencyGraph(contracts: BlueprintRecord,
   return { content: lines.join('\n') + '\n', edges };
 }
 
+export function authoredBlueprintGraphs(blueprint: BlueprintRecord): BlueprintRecord[] {
+  return asRecords(blueprint.generated_graphs);
+}
+
+export function blueprintGraphWithoutLabel(graph: BlueprintRecord): BlueprintRecord {
+  const { label: _label, ...content } = graph;
+  return content;
+}
+
+function authoredMermaidProblem(content: string): string | undefined {
+  const body = content.trimStart().replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+  const lines = body.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('%%'));
+  const header = lines[0] ?? '';
+  const flowchart = /^(?:flowchart|graph)(?:\s|$)/.test(header);
+  const sequence = /^sequenceDiagram(?:\s|$)/.test(header);
+  if (flowchart && !/^(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)(?:\s|;|$)/.test(header)) return '流程图首行缺少有效方向。';
+  if (!flowchart && !sequence && !/^(?:stateDiagram(?:-v2)?|classDiagram|erDiagram|journey)(?:\s|$)/.test(header)) {
+    return '首行没有可识别的 Mermaid 图类型。';
+  }
+  if (!flowchart && !sequence) return undefined;
+  if (flowchart && /-->\s*;?$/.test(lines.at(-1) ?? '')) return '流程图最后一条箭头缺少目标节点。';
+  const blockStart = flowchart ? /^subgraph(?:\s|$)/ : /^(?:alt|opt|loop|par|critical|break|rect|box)(?:\s|$)/;
+  let depth = 0;
+  for (const line of lines.slice(1)) {
+    if (blockStart.test(line)) depth++;
+    if (/^end\s*;?$/.test(line) && --depth < 0) return '图中 end 没有对应的分组或分支。';
+  }
+  return depth ? '图中分组或分支没有闭合，缺少 end。' : undefined;
+}
+
 export function inspectGeneratedBlueprintGraphs(blueprint: BlueprintRecord): { issues: BlueprintIssue[]; graphIssues: ReadonlyMap<BlueprintRecord, BlueprintIssue[]> } {
-  const out: BlueprintIssue[] = [];
-  const graphs = asRecords(blueprint.generated_graphs);
+  const graphs = authoredBlueprintGraphs(blueprint);
   const graphIssues = new Map<BlueprintRecord, BlueprintIssue[]>();
   let addresses: Map<string, BlueprintRecord>;
   try {
     addresses = stableAddressIndex(blueprint);
   } catch (error) {
-    const issues = [issue('blueprint_graph_address_index_invalid', '$.generated_graphs', (error as Error).message)];
+    const issues = [issue('blueprint_graph_address_index_invalid', '$.generated_graphs', (error as Error).message, 'WARN')];
     return { issues, graphIssues: new Map(graphs.map(graph => [graph, issues])) };
   }
-  graphs.forEach((graph, index) => {
-    const issues: BlueprintIssue[] = [];
-    graphIssues.set(graph, issues);
+  for (const [index, graph] of graphs.entries()) {
     const base = `$.generated_graphs[${index}]`;
-    const presentationOnly = graph.relation_refs === undefined || (Array.isArray(graph.relation_refs) && graph.relation_refs.length === 0);
-    const severity = presentationOnly || (typeof graph.content === 'string' && /^sequenceDiagram\b/.test(graph.content.trimStart())) ? 'WARN' : 'BLOCKER';
+    const issues: BlueprintIssue[] = [];
+    const warn = (id: string, at: string, message: string) => issues.push(issue(id, at, message, 'WARN'));
+    graphIssues.set(graph, issues);
     if (graph.format !== 'mermaid' || !nonEmptyString(graph.content)) {
-      issues.push(issue('blueprint_generated_graph_shape_invalid', base, '生成图必须声明 format=mermaid 和 content。', severity));
-      out.push(...issues);
-      return;
+      warn('blueprint_generated_graph_shape_invalid', base, '生成图缺少 Mermaid 格式或图源。');
+      continue;
     }
-    const parseError = parseMermaidSubset(graph.content);
-    if (parseError) issues.push(issue('blueprint_generated_graph_parse_failed', `${base}.content`, parseError, severity));
+    const error = authoredMermaidProblem(graph.content);
+    if (error) warn('blueprint_generated_graph_parse_failed', `${base}.content`, error);
     for (const ref of asStrings(graph.node_refs)) {
-      if (!addresses.has(ref)) issues.push(issue('blueprint_generated_graph_ref_missing', base, `生成图引用无法落地：${ref}。`, severity));
+      if (!addresses.has(ref)) warn('blueprint_generated_graph_ref_missing', base, `生成图引用无法落地：${ref}。`);
     }
     for (const ref of asStrings(graph.relation_refs)) {
-      if (!ref.startsWith('relation:') || !addresses.has(ref)) issues.push(issue('blueprint_generated_graph_ref_missing', base, `生成图关系引用无法落地：${ref}。`, severity));
+      if (!ref.startsWith('relation:') || !addresses.has(ref)) warn('blueprint_generated_graph_ref_missing', base, `生成图关系引用无法落地：${ref}。`);
     }
-    out.push(...issues);
-  });
-  return { issues: out, graphIssues };
+  }
+  return { issues: [...graphIssues.values()].flat(), graphIssues };
 }
 
 export function validateGeneratedBlueprintGraphs(blueprint: BlueprintRecord): BlueprintIssue[] {

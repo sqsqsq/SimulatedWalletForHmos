@@ -10,7 +10,7 @@ catalog_allowed_module_formats:
 detect:
   signature_files: []
 
-# 不参与 coding / ut / device 编译类门禁；仅跑 spec/plan/review/catalog/glossary 等文档向阶段
+# 通用设计、源码审查与项目检查可直接执行。需要编译、UT 或真机时由宿主提供实际能力。
 phases_disabled:
   - coding
   - ut
@@ -25,11 +25,5 @@ capabilities:
   device_test.run: { provider: none, severity: SKIP }
   device_test.build: { provider: none, severity: SKIP }
   device_test.install: { provider: none, severity: SKIP }
-  spec.visual_handoff: { provider: none, severity: SKIP }
-  spec.ui_spec: { provider: none, severity: SKIP }
-  spec.asset_acquisition: { provider: none, severity: SKIP }
-  plan.visual_parity: { provider: none, severity: SKIP }
-  coding.visual_parity: { provider: none, severity: SKIP }
-  device_test.visual_diff: { provider: none, severity: SKIP }
 
 personal_prerequisites: {}

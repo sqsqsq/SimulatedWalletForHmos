@@ -2,10 +2,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import * as YAML from 'yaml';
-import { resolveFeatureArtifact, loadFrameworkConfig, featureFilePath, catalogPath, type ArchitectureDsl } from '../../config';
+import { resolveFeatureArtifact, loadFrameworkConfig, featureFilePath, type ArchitectureDsl } from '../../config';
 import { loadWorkflowSpec } from '../../workflow-loader';
-import { loadResolvedProfile } from '../../profile-loader';
-import { tryLoadUtSourceRootResolver } from '../../profile-host-loader';
 import { loadEffectiveExecutionScope, resolveEffectiveScopeSource } from './goal-run-creation';
 import { resolveExecutionScope, findSubtractedRequiredObligations, readScopeRevisionUserControl, applyScopeUserControl, type ExecutionScope, type ExecutionScopeInput } from './execution-scope';
 import { readScopeAcceptance, collectResolvedScopeFacts, resolveChangeUnitImpactFacts, recomputeDefinitionFacts, featureTrackDeclPath } from './feature-track';
@@ -13,29 +11,30 @@ import { loadGoalManifestFromRun } from './goal-manifest';
 import { asRecord, asRecords, asStrings, getId, issue, type BlueprintIssue, type BlueprintRecord } from './component-blueprint-model';
 import { resolveBlueprintTarget, stableAddressIndex } from './blueprint-addressing';
 import type { ComponentBlueprintRef } from './component-blueprint-model';
-import type { ChangeUnitArtifact } from './change-unit-model';
-import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBlueprintRef, resolveComponentBlueprintRefFromLoaded, resolveBlueprintCandidateRefFromLoaded, validateComponentBlueprintRefShape } from './component-blueprint-path';
+import type { ChangeUnitArtifact, StoredChangeUnitConstructionMapping } from './change-unit-model';
+import { componentBlueprintPath, currentComponentBlueprintRef, loadCanonicalBlueprint, resolveComponentBlueprintRef, resolveComponentBlueprintRefFromLoaded, resolveBlueprintCandidateRefFromLoaded, validateComponentBlueprintRefShape } from './component-blueprint-path';
 import { parseChangeUnitFeatureId, loadCanonicalChangeUnit, asChangeUnitArtifact, changeUnitPath, BLUEPRINT_REF_STALE_ISSUE } from './change-unit-path';
 import { validateChangeUnitDesign } from './change-unit-design-gate';
 import { blueprintRefAddress } from './change-unit-model';
 import { currentScopeItems, requirementTraceability, resolveCurrentScopeSource } from './blueprint-requirement-traceability';
 import { validateChangeUnit } from './change-unit-validator';
-import { checkChangeUnitFeatureProjection, validateChangeUnitFeatureProjection, changeUnitMappingIssues, deriveModifiableModules } from './change-unit-feature-projection';
-import { projectImplementationModules } from './diff-scope';
-import { loadCatalog } from './catalog-parser';
+import { checkChangeUnitFeatureProjection, validateChangeUnitFeatureProjection, changeUnitMappingIssues } from './change-unit-feature-projection';
+import { completeModuleFields, resolveCuConstructionModules } from './cu-construction-modules';
 import { projectComponentSelections, resolveComponentSelectionProjection } from './component-selection-check';
 import { resolveContractFileReferences, findUnplannedContractFileReferences, CONTRACT_FILE_REFERENCE_FIELDS } from './contract-reference-closure';
 import { acceptanceLinkedUseCaseFailure, acceptanceUnitDeviceFocusConflict, checkAcceptanceContent, checkAcceptanceUtLayerComplete, checkAcceptanceDeviceFocusPresent, checkAcceptanceLinkedUseCases, extractAcceptanceIdRefs } from './check-acceptance';
-import { isInsideProjectRoot, existingProjectPathSpelling, inferLegacyProjectRoot, resolveDependencyPath } from './project-relative-path';
+import { isInsideProjectRoot, existingProjectPathSpelling, inferLegacyProjectRoot, realProjectPath, resolveDependencyPath } from './project-relative-path';
+import { blueprintEvidencePath, blueprintSourceReferences, hasAuthoritativeBlueprintSource, isDeclaredBlueprintFile, isOwnBlueprintSource } from './blueprint-provenance';
 import { evaluateAcceptanceFlowStructure, isP0DeviceInteractive, projectAcceptanceFlows, type AcceptanceCriterion } from './p0-semantic-gates';
 import { SpecLoader, normalizeUseCasePortCalls } from './spec-loader';
 import { inspectTypedConstructionContent } from './design-content-checks';
-import { checkUseCaseSpecSchema } from '../check-ut';
+import { checkUseCaseSpecSchema } from './design-content-checks';
 import type { AcceptanceSpec, CheckContext, CheckResult, ContractsSpec } from './types';
 import { readBoundInput, type ResolutionDependency, type InputBinding } from './capability-resolution';
 import { resolveCheckDisposition } from './check-disposition';
 import { createIdentityNeutralDigestReaders, identityNeutralDigest, type IdentityNeutralDigestReaders } from './identity-neutral-digest';
-import { classifyGoalRunsDir } from './fidelity-shared';
+import { checkRequirementQuote } from './request-intake';
+import { classifyGoalRunsDir } from './goal-runner-phase';
 import { ArtifactSchemaError, resolveArtifactContent } from './artifact-content';
 import { blueprintMethodProjection, isBlueprintMethodRef, type BlueprintMethodIssue } from './blueprint-method-projection';
 
@@ -43,129 +42,83 @@ export type BlueprintProjectionKind = 'acceptance' | 'contracts';
 /** Author-produced temporary mapping; canonical identity is filled by the accepting writer. */
 export type ChangeUnitConstructionMapping = Omit<NonNullable<ContractsSpec['change_unit']>, 'change_unit_ref'>;
 
-/** Deterministic copies never replace an authored value, including an explicit invalid one. */
-function completeModuleFields(module: BlueprintRecord, inferred: BlueprintRecord): void {
-  for (const field of ['name', 'layer', 'format', 'change_type', 'package_path']) {
-    if (module[field] === undefined && inferred[field] !== undefined) module[field] = inferred[field];
-  }
+function compactConstructionMapping(raw: unknown, cu: ChangeUnitArtifact, sharedDesign = false): StoredChangeUnitConstructionMapping {
+  const source = asRecord(raw);
+  if (!source) return {};
+  const keys = ['predicate_mappings', 'provide_mappings', 'design_ref_mappings'] as const;
+  const compact = Object.fromEntries(keys.filter(key => source[key] !== undefined).map(key => [key, structuredClone(source[key])]));
+  if (!Array.isArray(compact.design_ref_mappings)) return compact as StoredChangeUnitConstructionMapping;
+  compact.design_ref_mappings = compact.design_ref_mappings.flatMap((value: unknown) => {
+    const row = asRecord(value);
+    if (!row) return [value]; // The shared typed content validator reports malformed rows.
+    const ref = asRecord(row.design_ref);
+    if (!ref || ref.artifact && (ref.blueprint_id !== cu.blueprint_id || ref.component_id !== cu.component_id)) {
+      throw new Error('施工映射指向其它蓝图或缺少设计目标。');
+    }
+    const target = ref.target ?? ref;
+    if (!cu.design_refs.some(item => canonical(item.target) === canonical(target))) {
+      if (sharedDesign) return [];
+      throw new Error('施工映射指向本单元未选择的设计目标。');
+    }
+    return [{ ...row, design_ref: target }];
+  });
+  return compact as StoredChangeUnitConstructionMapping;
 }
 
-/** Complete module metadata only where frozen construction paths identify an authorized real module. */
-function completeConstructionModules(projectRoot: string, frameworkRoot: string, contracts: BlueprintRecord, cu: ChangeUnitArtifact,
-  resolveRef: typeof resolveComponentBlueprintRef, depend: (file: string) => void): void {
-  const originalModules = contracts.modules;
-  if (originalModules !== undefined && !Array.isArray(originalModules)) return; // The original schema reports malformed declarations.
-  const declared = asRecords(originalModules);
-  const files = new Set(resolveContractFileReferences(projectRoot, contracts as unknown as ContractsSpec).planned_files);
-  for (const rows of Object.values(asRecord(contracts.change_unit) ?? {})) for (const row of asRecords(rows)) {
-    for (const key of ['implementation_refs', 'test_refs', 'verification_refs']) for (const ref of asStrings(row[key])) {
-      files.add(ref.replace(/^planned:/, '').split('#')[0]);
-    }
-  }
-  const modules = projectImplementationModules(projectRoot).filter(module =>
-    [...files].some(file => file.startsWith(module.package_path + '/')));
-  if (!modules.length) return; // Flat software inputs have no module contract to manufacture.
-  const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
-  const utRoots = (tryLoadUtSourceRootResolver(profile.profileDir)?.(projectRoot, modules) ?? [])
-    .map(root => path.relative(projectRoot, root).replace(/\\/g, '/') + '/');
-  if (![...files].some(file => utRoots.some(root => file.startsWith(root)))) return;
-  const allowed = new Set(deriveModifiableModules(projectRoot, cu, resolveRef));
-  const catalog = loadCatalog(projectRoot);
-  depend(catalogPath(projectRoot));
-  const additions: BlueprintRecord[] = [];
-  for (const name of new Set(modules.map(module => module.name))) {
-    if (!allowed.has(name)) continue; // The existing CU write-domain check owns unauthorized paths.
-    const candidates = modules.filter(module => module.name === name);
-    const current = declared.filter(module => module.name === name
-      || module.name === undefined && candidates.some(candidate => module.package_path === candidate.package_path));
-    const cards = catalog.ok ? catalog.catalog.modules.filter(module => module.name === name) : [];
-    const missing = (why: string): never => { throw new BlueprintContentError('authority_construction_content_incomplete',
-      `plan: contracts.modules 的 ${name} 无法确定：${why}；原契约写方须在同次候选补明 name/layer/format/change_type/package_path，保持本 CU 的已授权文件范围。`); };
-    if (candidates.length !== 1 || current.length > 1 || cards.length > 1) missing(`模块归属不唯一（${candidates.map(module => module.package_path).join(', ')}）`);
-    const module = candidates[0], existing = current[0], card = cards[0];
-    if (existing && existing.package_path !== undefined && existing.package_path !== module.package_path) missing(`已有 package_path=${String(existing.package_path)} 与冻结路径所在 ${module.package_path} 错配；不得静默覆盖`);
-    if (existing) {
-      if (card && (existing.layer !== undefined && existing.layer !== card.layer
-        || existing.format !== undefined && card.format && String(existing.format).toUpperCase() !== card.format.toUpperCase())) missing('已有声明与当前模块画像不一致；由原写方核对');
-      completeModuleFields(existing, { name, layer: card?.layer, format: card?.format, change_type: 'modify', package_path: module.package_path });
-      continue;
-    }
-    if (!card?.layer || !card.format) missing(`缺少当前模块画像的 layer/format（实际路径 ${module.package_path}）`);
-    if (!module.package_path.startsWith(card.layer + '/')) missing(`模块画像 layer=${card.layer} 与实际路径 ${module.package_path} 不一致`);
-    additions.push({ name, layer: card.layer, format: card.format, change_type: 'modify', package_path: module.package_path });
-  }
-  if (additions.length) contracts.modules = [...(originalModules ?? []), ...additions];
-}
-
-function constructionMapping(projectRoot: string, feature: string, cu: ChangeUnitArtifact,
-  sha: string, selected: BlueprintContentTarget[], authored?: ChangeUnitConstructionMapping, refresh?: ProjectionRefresh): ContractsSpec['change_unit'] | undefined {
-  const existing = resolveFeatureArtifact(projectRoot, feature, 'contracts.yaml');
-  const stageArtifact = existing.exists ? asRecord(YAML.parse(fs.readFileSync(existing.actualPath, 'utf8'))) : undefined;
-  const stage = asRecord(stageArtifact?.change_unit);
-  const explicit = selected.map(item => asRecord(asRecord(item.target.contracts)?.change_unit)).filter((item): item is BlueprintRecord => {
-    if (!item) return false;
-    const identity = asRecord(item.change_unit_ref);
-    if (identity && (identity.change_unit_id !== cu.change_unit_id || identity.blueprint_id !== cu.blueprint_id
-      || identity.artifact_sha256 !== sha || identity.revision !== cu.revision)) return false;
+function declaredConstructionMappings(cu: ChangeUnitArtifact, selected: BlueprintContentTarget[]): StoredChangeUnitConstructionMapping[] {
+  const explicit = selected.flatMap(({ target }) => {
+    const mapping = asRecord(asRecord(target.contracts)?.change_unit);
+    if (!mapping) return [];
+    const identity = asRecord(mapping.change_unit_ref);
+    if (identity && (identity.change_unit_id !== cu.change_unit_id || identity.blueprint_id !== cu.blueprint_id)) return [];
     const matches = (key: 'predicate' | 'provide', expected: string[]): boolean => {
-      const actual = asRecords(item[`${key}_mappings`]).map(row => row[`${key}_id`]);
+      const actual = asRecords(mapping[`${key}_mappings`]).map(row => row[`${key}_id`]);
       return actual.length === expected.length && expected.every(id => actual.includes(id));
     };
-    return matches('predicate', cu.target_predicates.map(row => row.predicate_id)) && matches('provide', cu.provides.map(row => row.provide_id));
+    return matches('predicate', cu.target_predicates.map(row => row.predicate_id))
+      && matches('provide', cu.provides.map(row => row.provide_id)) ? [compactConstructionMapping(mapping, cu, true)] : [];
   });
-  const unique = [...new Map(explicit.map(item => [canonical(item), item])).values()];
-  if (!authored && !stage && unique.length > 1) throw new Error('设计来源含多个不同 CU 映射，原作者须在同次候选明确本 CU 的实际落点');
-  const stageRef = asRecord(stage?.change_unit_ref);
-  const currentStage = stageRef?.artifact_sha256 === sha && stageRef.revision === cu.revision && stageRef.change_unit_id === cu.change_unit_id;
-  const raw = authored ?? (currentStage || refresh ? stage : undefined) ?? unique[0] ?? stage;
-  if (!raw) return undefined;
-  const ref = { artifact: 'change-unit@1' as const, component_id: cu.component_id, blueprint_id: cu.blueprint_id,
-    change_unit_id: cu.change_unit_id, revision: cu.revision, artifact_sha256: sha };
-  const result = structuredClone(raw) as BlueprintRecord;
-  const mapDesignRef = (previous: BlueprintRecord | undefined, prior: ProjectionRefresh): ComponentBlueprintRef | undefined =>
-    previous?.blueprint_id === cu.blueprint_id && previous.component_id === cu.component_id && previous.artifact_sha256 === prior.blueprintSha
-      ? cu.design_refs.find(candidate => canonical(candidate.target) === canonical(previous.target)) : undefined;
-  const stamp = typeof stageArtifact?.source === 'string' && /^derive\.blueprint-contracts:(sha256:[a-f0-9]{64}):(sha256:[a-f0-9]{64})$/.exec(stageArtifact.source);
-  if (!refresh && !authored && !currentStage && raw === stage && stamp && stageArtifact?.feature === feature
-    && stageRef?.artifact === 'change-unit@1' && stageRef.blueprint_id === cu.blueprint_id && stageRef.change_unit_id === cu.change_unit_id
-    && stageRef.component_id === cu.component_id && stageRef.artifact_sha256 === stamp[1]
-    && typeof stageRef.revision === 'number' && stageRef.revision < cu.revision) {
-    const prior = { changeUnitSha: stamp[1], blueprintSha: stamp[2] };
-    // The owner's current design projection can carry forward the same addresses; persisted stage output still needs its own proof or re-signing.
-    if (asRecords(result.design_ref_mappings).every(row => mapDesignRef(asRecord(row.design_ref), prior))) refresh = prior;
+  return [...new Map(explicit.map(item => [canonical(item), item])).values()];
+}
+
+/** Keep candidate mappings that the selected canonical design cannot reproduce. */
+export function retainChangeUnitConstructionMapping(cu: ChangeUnitArtifact, blueprint: BlueprintRecord,
+  authored?: ChangeUnitConstructionMapping): void {
+  const mapping = authored ?? cu.construction_mapping;
+  if (!mapping) return;
+  const declared = declaredConstructionMappings(cu, selectBlueprintSkillContent(blueprint, cu).selected);
+  const compact = compactConstructionMapping(mapping, cu);
+  const retained = Object.fromEntries(Object.entries(compact).filter(([key, value]) => declared.length !== 1
+    || canonical(declared[0][key as keyof ChangeUnitConstructionMapping]) !== canonical(value)));
+  if (Object.keys(retained).length) cu.construction_mapping = retained;
+  else delete cu.construction_mapping;
+}
+
+function constructionMapping(cu: ChangeUnitArtifact, sha: string, selected: BlueprintContentTarget[],
+  authored?: ChangeUnitConstructionMapping): ContractsSpec['change_unit'] | undefined {
+  const declared = declaredConstructionMappings(cu, selected);
+  const stored = authored ?? cu.construction_mapping;
+  if (declared.length > 1 && !stored) throw new Error('设计来源含多个 CU 映射，原作者须明确本单元的实际落点。');
+  if (!stored && !declared.length) return undefined;
+  const raw: BlueprintRecord = { ...(declared.length === 1 ? declared[0] : {}), ...compactConstructionMapping(stored, cu) };
+  for (const row of asRecords(raw.design_ref_mappings)) {
+    row.design_ref = structuredClone(cu.design_refs.find(ref => canonical(ref.target) === canonical(row.design_ref)));
   }
-  if (refresh && raw === stage && asRecord(result.change_unit_ref)?.artifact_sha256 === refresh.changeUnitSha) {
-    result.change_unit_ref = ref;
-    for (const mapping of asRecords(result.design_ref_mappings)) {
-      const current = mapDesignRef(asRecord(mapping.design_ref), refresh);
-      if (current) mapping.design_ref = structuredClone(current);
-    }
-  }
-  if (raw !== stage || authored) for (const mapping of asRecords(result.design_ref_mappings)) {
-    const target = asRecord(mapping.design_ref);
-    if (target && !target.artifact) {
-      const matches = cu.design_refs.filter(ref => canonical(ref.target) === canonical(target));
-      if (matches.length === 1) mapping.design_ref = structuredClone(matches[0]);
-    }
-  }
-  // Reused canonical mappings retain their identity and are checked by the original validator.
-  return { ...result, change_unit_ref: authored ? ref : (result.change_unit_ref ?? ref) } as ContractsSpec['change_unit'];
+  return { ...raw, change_unit_ref: { artifact: 'change-unit@1', component_id: cu.component_id, blueprint_id: cu.blueprint_id,
+    change_unit_id: cu.change_unit_id, revision: cu.revision, artifact_sha256: sha } } as ContractsSpec['change_unit'];
 }
 
 /** Read-only construction inputs shared by readiness, scope preparation and the original writer. */
-export function resolveChangeUnitConstructionInputs(projectRoot: string, feature: string, frameworkRoot: string, effectiveContracts?: ContractsSpec): {
+export function resolveChangeUnitConstructionInputs(projectRoot: string, feature: string, frameworkRoot: string): {
   contracts?: ContractsSpec; acceptance?: AcceptanceSpec; useCasesPresent: boolean; gap?: string;
 } {
   const projected = deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, 'contracts');
-  if (projected.state === 'invalid' || projected.state !== 'resolved' && !effectiveContracts) return { useCasesPresent: false, gap: projected.detail ?? '设计未给出可消费的施工映射' };
-  // A real plan artifact may supply decisions the blueprint deliberately leaves to plan.
-  // Its caller already resolved this value through P1; do not replace it with an incomplete prediction.
-  const stage = effectiveContracts ? new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature) : undefined;
-  const contracts = effectiveContracts ?? projected.value as ContractsSpec;
-  const acceptance = stage?.acceptance ?? projected.artifacts?.['acceptance@1'] as AcceptanceSpec | undefined;
-  const useCasesPresent = !!(stage?.useCases ?? projected.artifacts?.['use-cases@1']);
-  const validation = validateChangeUnitFeatureProjection(projectRoot, feature, contracts, acceptance, useCasesPresent, 'plan');
-  if (validation.issues.length) return { useCasesPresent, gap: validation.issues.map(issue => issue.message).join('；') };
+  if (projected.state !== 'resolved') return { useCasesPresent: false, gap: projected.detail ?? '设计未给出可消费的施工映射' };
+  const contracts = projected.value as ContractsSpec;
+  const acceptance = projected.artifacts?.['acceptance@1'] as AcceptanceSpec | undefined;
+  const useCasesPresent = !!projected.artifacts?.['use-cases@1'];
+  // The projection has already validated the current targets and mapping using its in-memory CU.
+  if (!contracts.change_unit) return { useCasesPresent, gap: '当前 CU 缺少可消费的施工映射。' };
   return { contracts, acceptance, useCasesPresent };
 }
 /** plan 9c3d7e1a §3：invalid 的结构化原因——取自 validateChangeUnit 的 issue code，不解析 detail 文本。 */
@@ -315,115 +268,7 @@ function canonical(value: unknown): string {
 }
 export function projectionContentEqual(left: unknown, right: unknown): boolean { return canonical(left) === canonical(right); }
 
-/**
- * CU 指针原位升版时的旧来源身份（`changeUnitSha` / `blueprintSha`），只由调和 writer 传入。
- * 匹配来源戳只是刷新候选；完整 contracts 冻结绑定证明等价后仅改身份，合法阶段补充保持原字节。
- */
-export interface ProjectionRefresh { changeUnitSha: string; blueprintSha: string }
-/** `materializeBlueprintSkillInputs` 写出的三份派生文件。 */
 export const BLUEPRINT_PROJECTION_FILES: Readonly<Record<string, string>> = { 'acceptance@1': 'acceptance.yaml', 'contracts@1': 'contracts.yaml', 'use-cases@1': 'use-cases.yaml' };
-function hasPreBumpStamp(artifact: string, existing: unknown, refresh: ProjectionRefresh): boolean {
-  const record = asRecord(existing);
-  const kind = artifact === 'acceptance@1' ? 'acceptance' : 'contracts';
-  if (record?.source !== `derive.blueprint-${kind}:${refresh.changeUnitSha}:${refresh.blueprintSha}`) return false;
-  const mapping = asRecord(record.change_unit);
-  return artifact !== 'contracts@1' || !mapping || asRecord(mapping.change_unit_ref)?.artifact_sha256 === refresh.changeUnitSha;
-}
-
-function repointProjectionText(text: string, source: string, cu: ChangeUnitArtifact, cuSha: string, refresh: ProjectionRefresh): string {
-  const doc = YAML.parseDocument(text);
-  const edits: Array<{ node: YAML.Scalar; value: unknown }> = [];
-  const edit = (map: YAML.YAMLMap, values: Record<string, unknown>): void => {
-    for (const [key, value] of Object.entries(values)) {
-      const node = map.get(key, true);
-      if (!YAML.isScalar(node) || !node.range) throw new Error(`来源身份 ${key} 无法原位更新`);
-      edits.push({ node, value });
-    }
-  };
-  if (!YAML.isMap(doc.contents)) throw new Error('派生产物须为 map');
-  edit(doc.contents, { source });
-  YAML.visit(doc, { Map: (_key, map) => {
-    if (map.get('artifact') === 'component-blueprint@1' && map.get('blueprint_id') === cu.blueprint_id && map.get('artifact_sha256') === refresh.blueprintSha) {
-      edit(map, { revision: cu.component_blueprint_ref.revision, source_fingerprint: cu.component_blueprint_ref.source_fingerprint, artifact_sha256: cu.component_blueprint_ref.artifact_sha256 });
-    }
-    if (map.get('artifact') === 'change-unit@1' && map.get('blueprint_id') === cu.blueprint_id && map.get('change_unit_id') === cu.change_unit_id && map.get('artifact_sha256') === refresh.changeUnitSha) {
-      edit(map, { revision: cu.revision, artifact_sha256: cuSha });
-    }
-  } });
-  let next = text;
-  for (const { node, value } of edits.sort((a, b) => b.node.range![0] - a.node.range![0])) {
-    const scalar = node.type === 'QUOTE_DOUBLE' ? JSON.stringify(String(value)) : node.type === 'QUOTE_SINGLE' ? `'${String(value).replace(/'/g, "''")}'` : String(value);
-    next = next.slice(0, node.range![0]) + scalar + next.slice(node.range![1]);
-  }
-  return next;
-}
-
-/** 原输入绑定须经同一 reader 证明业务值相等；机械身份更新不要求旧 raw SHA 再次命中。 */
-function recordedArtifactFingerprints(projectRoot: string, feature: string, artifact: string, file: string,
-  frameworkRoot: string, authorityReaders: IdentityNeutralDigestReaders): string[] {
-  const runIds = classifyGoalRunsDir(featureFilePath(projectRoot, feature, 'goal-runs')).runs;
-  const fingerprints = new Set<string>();
-  for (const runId of [undefined, ...runIds]) {
-    let scope: ExecutionScope | undefined;
-    try { scope = resolveEffectiveScopeSource(projectRoot, feature, runId)?.scope; } catch { continue; }
-    for (const binding of (scope?.obligations ?? []).flatMap(row => [...row.basis, ...(row.satisfied_by ?? [])])) {
-      if (!('input_id' in binding) || binding.source.kind !== 'artifact' || binding.source.artifact !== artifact) continue;
-      if (!binding.dependencies.some(dep => path.resolve(projectRoot, dep.path) === path.resolve(file) && dep.exists)) continue;
-      try {
-        readBoundInput({ projectRoot, frameworkRoot, feature, phase: '', track: 'full', authorityReaders }, binding, inferLegacyProjectRoot(projectRoot, scope));
-        fingerprints.add(binding.content_fingerprint);
-      } catch { /* 原绑定的内容、来源、依赖存在性或 role 不成立，不能取得机械刷新资格。 */ }
-    }
-  }
-  try {
-    const candidate = asRecord(asRecord(YAML.parse(fs.readFileSync(featureTrackDeclPath(projectRoot, feature), 'utf8')))?.execution_scope);
-    for (const record of asRecords(candidate?.facts).flatMap(row => [...asRecords(row.basis), ...asRecords(row.satisfied_by)])) {
-      try {
-        const binding = record as unknown as InputBinding;
-        if (typeof binding.input_id !== 'string' || binding.source.kind !== 'artifact' || binding.source.artifact !== artifact) continue;
-        if (!binding.source_refs.some(ref => path.resolve(projectRoot, ref) === path.resolve(file))) continue;
-        if (!binding.dependencies.some(dep => dep.role === 'artifact' && path.resolve(projectRoot, dep.path) === path.resolve(file)
-          && dep.exists)) continue;
-        readBoundInput({ projectRoot, frameworkRoot, feature, phase: '', track: 'full', authorityReaders }, binding);
-        fingerprints.add(binding.content_fingerprint);
-      } catch { /* 缺原完整绑定或当前原件已变，不取得机械刷新依据。 */ }
-    }
-  } catch { /* 未保存候选时仍只消费原冻结依据。 */ }
-  return [...fingerprints];
-}
-
-export function recordedArtifactContentEquivalent(projectRoot: string, feature: string, artifact: string, file: string, next: unknown, frameworkRoot = path.resolve(__dirname, '../../..')): boolean {
-  const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature,
-    { context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] }, phase: '', values: {}, artifacts: { [artifact]: next } });
-  if (parsed.shape_issues?.length) return false;
-  const value = artifact === 'contracts@1' ? parsed.contracts : artifact === 'acceptance@1' ? parsed.acceptance : parsed.useCases;
-  const readers = createIdentityNeutralDigestReaders();
-  const readArtifact = readers.readArtifact;
-  if (!readArtifact) return false;
-  // The writer already computed this identity-only candidate from the existing artifact.
-  // Reuse the public binding reader's full dependency and typed-content contract before publishing it.
-  readers.readArtifact = candidate => path.resolve(candidate) === path.resolve(file) ? next : readArtifact(candidate);
-  const neutral = identityNeutralDigest(projectRoot, artifact, value, readers);
-  return !!neutral && recordedArtifactFingerprints(projectRoot, feature, artifact, file, frameworkRoot, readers).includes(neutral);
-}
-/**
- * 升版前只读核对既有派生文件的来源戳：
- *  - `'none'`：没有任何文件带 `derive.blueprint-` 来源戳——不是本 writer 的产物（手写 / 阶段产出），不刷新也不覆盖；
- *  - `'stamped'`：全部既有文件的来源戳都指向升版前身份，可交刷新 writer；
- *  - 文件名数组：部分带戳、或戳不指向升版前身份——不能证明是机器投影。
- */
-export function inspectProjectionStamps(projectRoot: string, feature: string, refresh: ProjectionRefresh): 'none' | 'stamped' | string[] {
-  const existing = Object.entries(BLUEPRINT_PROJECTION_FILES).flatMap(([artifact, name]) => {
-    const location = resolveFeatureArtifact(projectRoot, feature, name);
-    if (!location.exists) return [];
-    let doc: unknown;
-    try { doc = YAML.parse(fs.readFileSync(location.actualPath, 'utf8')); } catch { doc = undefined; }
-    return [{ artifact, name, doc }];
-  });
-  if (!existing.some(({ doc }) => String(asRecord(doc)?.source ?? '').startsWith('derive.blueprint-'))) return 'none';
-  const mismatched = existing.filter(({ artifact, doc }) => !hasPreBumpStamp(artifact, doc, refresh)).map(({ name }) => name);
-  return mismatched.length ? mismatched : 'stamped';
-}
 
 /** 投影合并与 A1 对齐共用的记录身份（plan c4e7a9b2 §3.1）：`[module, file, holder, id ?? name ?? class ?? data]`。 */
 export function projectionRowIdentity(row: unknown): string | undefined {
@@ -501,7 +346,7 @@ export function blueprintDeclaredAcceptanceIssues(projectRoot: string, feature: 
       linked_branch: typeof row.linked_branch === 'string' ? row.linked_branch : undefined }, id => useCases.get(id));
     if (failure) descriptions.add(failure);
   }
-  const p0 = evaluateAcceptanceFlowStructure(projectRoot, feature, {
+  const p0 = evaluateAcceptanceFlowStructure(projectRoot, {
     criteria: [...new Map(criteria.filter(row => typeof row.id === 'string' && typeof row.ut_layer === 'string')
       .map(row => [canonical(row), row])).values()],
     flows: Object.fromEntries([...chains].filter(([id]) => !ambiguousChains.has(id))),
@@ -518,9 +363,8 @@ function deriveAcceptanceRequirementRef(projectRoot: string, row: BlueprintRecor
   const [source] = sources;
   const [file] = source.split('#', 1);
   const known = resolveCurrentScopeSource(projectRoot, source);
-  const text = known.bytes.toString('utf8').replace(/\r\n/g, '\n');
   const description = typeof row.description === 'string' ? row.description.trim().replace(/\r\n/g, '\n') : '';
-  if (description && text.includes(description)) return { source_path: file, snippet: description };
+  if (checkRequirementQuote(description, known.bytes.toString('utf8')) === 'ok') return { source_path: file, snippet: description };
 }
 
 function projectAcceptanceStructure(projectRoot: string, blueprint: BlueprintRecord, selected: readonly BlueprintContentLocation[],
@@ -548,6 +392,13 @@ export function mergeBlueprintTargetContent(selected: readonly BlueprintContentL
   const parts = selected.filter(({ target }) => target[field] !== undefined);
   if (!parts.length) return undefined;
   const locate = (part: BlueprintContentLocation, at: string = field): DesignAuthorityLocation => ({ blueprint_id: part.ref.blueprint_id, target: part.ref.target, field: at });
+  const conflictLocations = (key: string, rowId?: string): DesignAuthorityLocation[] => parts.flatMap(part => {
+    const record = asRecord(part.target[field]);
+    if (!record || !Object.prototype.hasOwnProperty.call(record, key) || !hasAuthoritativeBlueprintSource(part.target)) return [];
+    const value = record[key];
+    if (rowId && (!Array.isArray(value) || !value.some(row => projectionRowIdentity(row) === rowId))) return [];
+    return [locate(part, `${field}.${key}`)];
+  });
   const result: BlueprintRecord = {};
   let failed = false;
   const reject = (error: BlueprintContentError): void => {
@@ -555,15 +406,14 @@ export function mergeBlueprintTargetContent(selected: readonly BlueprintContentL
     failed = true; onError(error);
   };
   for (const part of parts) {
-    if (asRecord(part.target.provenance)?.evidence_strength !== 'authoritative') {
+    if (!hasAuthoritativeBlueprintSource(part.target)) {
       reject(new BlueprintContentError('authority_target_provenance_missing', `component-design: ${part.ref.target.id} 缺获准来源`, [locate(part)]));
       continue;
     }
     const record = asRecord(part.target[field]);
     if (!record) {
       const prose = typeof part.target[field] === 'string' && !!(part.target[field] as string).trim();
-      const locations = selected.flatMap(item => (['acceptance', 'contracts', 'use_cases'] as const).flatMap(key => typeof item.target[key] === 'string' && !!(item.target[key] as string).trim() ? [locate(item, key)] : []));
-      reject(new BlueprintContentError(prose ? 'authority_content_not_machine_structure' : 'authority_content_missing', `${field} 必须是机器结构；文本需交责任 Skill 澄清`, prose ? locations : [locate(part)]));
+      reject(new BlueprintContentError(prose ? 'authority_content_not_machine_structure' : 'authority_content_missing', `${field} 必须是机器结构；文本需交责任 Skill 澄清`, [locate(part)]));
       continue;
     }
     for (const [key, value] of Object.entries(record)) {
@@ -575,29 +425,35 @@ export function mergeBlueprintTargetContent(selected: readonly BlueprintContentL
           if (rows.some(old => canonical(old) === canonical(item))) continue;
           const id = projectionRowIdentity(item);
           if (id && rows.some(old => projectionRowIdentity(old) === id)) {
-            reject(new BlueprintContentError('authority_content_conflict', `component-design/外部 owner: ${field}.${key} 同一标识 ${id} 内容冲突`, parts.map(item => locate(item, `${field}.${key}`))));
+            reject(new BlueprintContentError('authority_content_conflict', `component-design/外部 owner: ${field}.${key} 同一标识 ${id} 内容冲突`, conflictLocations(key, id)));
             continue;
           }
           rows.push(structuredClone(item));
         }
-      } else if (canonical(result[key]) !== canonical(value)) reject(new BlueprintContentError('authority_content_conflict', `component-design/外部 owner: ${field}.${key} 存在冲突`, parts.map(item => locate(item, `${field}.${key}`))));
+      } else if (canonical(result[key]) !== canonical(value)) reject(new BlueprintContentError('authority_content_conflict', `component-design/外部 owner: ${field}.${key} 存在冲突`, conflictLocations(key)));
     }
   }
   return failed ? undefined : result;
 }
 
 /** Request designs share typed content with CU projection, without inventing a CU or canonical identity. */
-export function selectBlueprintRequestContent(blueprint: BlueprintRecord): { selected: BlueprintContentLocation[]; acceptance?: BlueprintRecord; contracts?: BlueprintRecord; useCases?: BlueprintRecord } {
-  const methods = blueprintMethodProjection(blueprint);
-  const selected: BlueprintContentLocation[] = asRecords(blueprint.design_views).filter(view => view.view_id === 'development')
-    .flatMap(view => asRecords(view.nodes).filter(node => node.acceptance !== undefined || node.contracts !== undefined || node.use_cases !== undefined)
-      .map(node => {
-        const ref = { blueprint_id: String(blueprint.blueprint_id ?? ''), target: { kind: 'node' as const, view_id: 'development', id: String(getId(node, 'node_id') ?? '') } };
-        const target = structuredClone(node);
-        methods.expand(target, blueprintRefAddress(ref), methodContentError);
-        return { ref, target };
-      }));
-  return { selected, acceptance: mergeBlueprintTargetContent(selected, 'acceptance'), contracts: mergeBlueprintTargetContent(selected, 'contracts'), useCases: mergeBlueprintTargetContent(selected, 'use_cases') };
+export function selectBlueprintRequestContent(blueprint: BlueprintRecord, onError?: (error: unknown) => void): { selected: BlueprintContentLocation[]; acceptance?: BlueprintRecord; contracts?: BlueprintRecord; useCases?: BlueprintRecord } {
+  const attempt = <T>(read: () => T): T | undefined => {
+    try { return read(); } catch (error) { if (!onError) throw error; onError(error); return undefined; }
+  };
+  const methods = attempt(() => blueprintMethodProjection(blueprint));
+  // Typed content sits on the design target that owns it (acceptance on scenario/logical nodes or runtime flows, contracts on development nodes); a request without CUs reads every such target.
+  const selected: BlueprintContentLocation[] = asRecords(blueprint.design_views).flatMap(view => [
+    ...asRecords(view.nodes).map(row => ({ kind: 'node' as const, id: getId(row, 'node_id'), row })),
+    ...asRecords(view.runtime_data_flows).map(row => ({ kind: 'flow' as const, id: getId(row, 'flow_id'), row })),
+  ].filter(({ row }) => row.acceptance !== undefined || row.contracts !== undefined || row.use_cases !== undefined)
+    .map(({ kind, id, row }) => {
+      const ref = { blueprint_id: String(blueprint.blueprint_id ?? ''), target: { kind, view_id: String(view.view_id ?? ''), id: String(id ?? '') } };
+      const target = structuredClone(row);
+      methods?.expand(target, blueprintRefAddress(ref), issue => { attempt(() => methodContentError(issue)); });
+      return { ref, target };
+    }));
+  return { selected, acceptance: mergeBlueprintTargetContent(selected, 'acceptance', onError), contracts: mergeBlueprintTargetContent(selected, 'contracts', onError), useCases: mergeBlueprintTargetContent(selected, 'use_cases', onError) };
 }
 
 /** Request subject consumes the same typed design; only the canonical CU branch needs design_refs. */
@@ -609,11 +465,22 @@ export function deriveRequestBlueprintSkillInput(projectRoot: string, request: i
     const { prepareDesignRequest } = require('./automatic-request') as typeof import('./automatic-request');
     const source = prepareDesignRequest({ projectRoot, frameworkRoot, blueprintId: request.blueprint.ref.blueprint_id,
       requestFile: path.relative(projectRoot, request.origin_request), readonly: true });
-    if (!source.intake || source.originGap) throw new Error(`request design source unverified: ${source.originGap ?? 'native intake missing'}`);
-    const resolved = resolveComponentBlueprintRef(projectRoot, request.blueprint.ref, undefined,
-      { requestIntake: source.intake, requestSourceItems: source.currentScopeItems });
+    // A managed tool or the author's own check reads only its acceptance, contracts and identity, as its preparation did
+    // (plan 0dad87e7 §3.2b); design problems unrelated to them do not decide whether it runs. Either may come from a Goal
+    // started without a native session, which has no intake.
+    const narrow = !!request.managed_tool || !!request.author_check;
+    if (!source.intake && !narrow || source.originGap) throw new Error(`request design source unverified: ${source.originGap ?? 'native intake missing'}`);
+    const resolved = narrow
+      ? resolveComponentBlueprintRefFromLoaded(loadCanonicalBlueprint(projectRoot, request.blueprint.ref.blueprint_id), request.blueprint.ref)
+      : resolveComponentBlueprintRef(projectRoot, request.blueprint.ref, undefined,
+        { requestIntake: source.intake, requestSourceItems: source.currentScopeItems });
     for (const file of [resolved.canonicalPath, ...blueprintSourceRefFiles(projectRoot, resolved.blueprint)]) dependencies.push({ path: file, exists: fs.existsSync(file), sha256: fs.existsSync(file) ? digest(file) : null, role: 'artifact' });
-    const selected = selectBlueprintRequestContent(resolved.blueprint);
+    const feature = request.managed_tool?.changeUnitFeature;
+    const unit = feature ? parseChangeUnitFeatureId(feature) : undefined;
+    const onError = narrow ? toolReadError : undefined;
+    const selected = unit ? selectBlueprintSkillContent(resolved.blueprint,
+      asChangeUnitArtifact(loadCanonicalChangeUnit(projectRoot, unit.blueprintId, unit.changeUnitId).changeUnit), onError)
+      : selectBlueprintRequestContent(resolved.blueprint, onError);
     const acceptance = selected.acceptance && structuredClone(selected.acceptance);
     if (acceptance) {
       const criteria = asRecords(acceptance.criteria);
@@ -715,21 +582,21 @@ export function selectBlueprintSkillContent(blueprint: BlueprintRecord, cu: Chan
  *（绝对路径，按出现顺序去重）。投影的依赖记录与无人值守修复的保护集合共用这一份解析。
  */
 export function blueprintSourceRefFiles(projectRoot: string, blueprint: unknown, includeMissing = false, includeRef?: (ref: string) => boolean): string[] {
-  const files: string[] = [];
-  const visit = (value: unknown): void => {
-    if (!value || typeof value !== 'object') return;
-    for (const [key, child] of Object.entries(value)) {
-      if (key === 'source_ref' && typeof child === 'string') {
-        if (includeRef && !includeRef(child)) continue;
-        if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(child) && !/^[A-Za-z]:[\\/]/.test(child)) continue;
-        const file = path.resolve(projectRoot, child.split('#')[0]);
-        const actual = existingProjectPathSpelling(projectRoot, file);
-        if (!files.includes(file) && (includeMissing || isInsideProjectRoot(projectRoot, file) && actual && fs.statSync(actual).isFile())) files.push(file);
-      } else visit(child);
-    }
-  };
-  visit(blueprint);
-  return files;
+  const files = new Set<string>();
+  for (const { ref, field } of blueprintSourceReferences(blueprint, projectRoot)) {
+    if (includeRef && !includeRef(ref) || isOwnBlueprintSource(ref, asRecord(blueprint) ?? {}, projectRoot)) continue;
+    const locator = blueprintEvidencePath(ref);
+    if (!locator || path.win32.isAbsolute(locator) && !path.isAbsolute(locator)) continue;
+    const file = path.resolve(projectRoot, locator);
+    if (!isInsideProjectRoot(projectRoot, file) || path.resolve(projectRoot) === file || files.has(file)) continue;
+    const actual = existingProjectPathSpelling(projectRoot, file);
+    if (!actual && (!includeMissing || !isDeclaredBlueprintFile(locator, field))) continue;
+    try {
+      const safe = realProjectPath(projectRoot, path.relative(projectRoot, actual ?? file), 'blueprint source');
+      if (includeMissing || actual && fs.statSync(safe).isFile()) files.add(actual ?? file);
+    } catch { /* Keep out-of-project links outside the design read boundary. */ }
+  }
+  return [...files];
 }
 
 /**
@@ -738,14 +605,16 @@ export function blueprintSourceRefFiles(projectRoot: string, blueprint: unknown,
  * 不拿待比较的 use-cases.yaml 反向判定设计权威是否有效。
  */
 export function deriveBlueprintSkillInput(projectRoot: string, feature: string, frameworkRoot: string, kind: BlueprintProjectionKind, authorityReaders?: IdentityNeutralDigestReaders,
-  candidateArchitecture?: ArchitectureDsl, authoredMapping?: ChangeUnitConstructionMapping, refreshMapping?: ProjectionRefresh): BlueprintSkillProjection {
+  candidateArchitecture?: ArchitectureDsl, authoredMapping?: ChangeUnitConstructionMapping, candidateBinding = false): BlueprintSkillProjection {
   const dependencies: ResolutionDependency[] = [];
   const depend = (file: string): void => {
+    if (dependencies.some(dep => dep.path === file)) return;
     const actual = existingProjectPathSpelling(projectRoot, file);
     if (actual && path.relative(projectRoot, actual) !== path.relative(projectRoot, file)) {
       throw new BlueprintContentError('authority_projection_shape_invalid', `已有文件大小写不一致：${path.relative(projectRoot, file)}；实际路径：${path.relative(projectRoot, actual)}`);
     }
-    if (!dependencies.some(dep => dep.path === file)) dependencies.push({ path: file, exists: fs.existsSync(file), sha256: fs.existsSync(file) ? digest(file) : null, role: 'artifact' });
+    const exists = fs.existsSync(file);
+    dependencies.push({ path: file, exists, sha256: exists ? digest(file) : null, role: 'artifact' });
   };
   if (!feature.startsWith('cu-')) return { state: 'absent', dependencies, detail: 'blueprint projection requires canonical CU context' };
   let reason: DesignAuthorityInvalidReason = 'other';
@@ -754,11 +623,10 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
   const locations: DesignAuthorityLocation[] = [];
   const failures: NonNullable<BlueprintSkillProjection['failures']> = [];
   const fail = (failed: string | string[], message: string, at: DesignAuthorityLocation[] = [], candidateOwned = false): void => {
-    for (const code of [failed].flat()) if (!codes.includes(code)) codes.push(code);
-    if (!messages.includes(message)) {
-      messages.push(message);
-      failures.push({ codes: [failed].flat(), detail: message, locations: at, ...(candidateOwned ? { candidateOwned } : {}) });
-    }
+    const failure = { codes: [failed].flat(), detail: message, locations: at, ...(candidateOwned ? { candidateOwned } : {}) };
+    for (const code of failure.codes) if (!codes.includes(code)) codes.push(code);
+    if (!messages.includes(message)) messages.push(message);
+    if (!failures.some(old => canonical(old) === canonical(failure))) failures.push(failure);
     for (const location of at) if (!locations.some(old => canonical(old) === canonical(location))) locations.push(location);
   };
   const recordError = (error: unknown): void => {
@@ -773,16 +641,25 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     ...(locations.length ? { locations } : {}) });
   const sources = new Map<string, ReturnType<typeof loadCanonicalBlueprint>>();
   const checkedSources = new Set<string>();
-  const resolveRef: typeof resolveComponentBlueprintRef = (root, ref) => {
+  const readSource = (root: string, ref: unknown) => {
     const identity = validateComponentBlueprintRefShape(ref);
     const key = componentBlueprintPath(root, identity.blueprint_id);
     depend(key);
-    if (authorityReaders?.blueprint) return authorityReaders.blueprint(root, ref);
     let source = sources.get(key);
     if (!source) { source = loadCanonicalBlueprint(root, identity.blueprint_id); sources.set(key, source); }
-    if (checkedSources.has(key)) return resolveComponentBlueprintRefFromLoaded(source, ref);
+    return { key, source, identity: candidateBinding ? identity : currentComponentBlueprintRef(source, identity) };
+  };
+  const resolveRef: typeof resolveComponentBlueprintRef = (root, ref) => {
+    if (candidateBinding && authorityReaders?.blueprint) {
+      const identity = validateComponentBlueprintRefShape(ref);
+      depend(componentBlueprintPath(root, identity.blueprint_id));
+      return authorityReaders.blueprint(root, identity);
+    }
+    const { key, source, identity } = readSource(root, ref);
+    if (authorityReaders?.blueprint) return authorityReaders.blueprint(root, identity);
+    if (checkedSources.has(key)) return resolveComponentBlueprintRefFromLoaded(source, identity);
     try {
-      const resolved = resolveComponentBlueprintRef(root, ref, source);
+      const resolved = resolveComponentBlueprintRef(root, identity, source);
       checkedSources.add(key);
       return resolved;
     }
@@ -791,7 +668,7 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
       recordError(error);
       checkedSources.add(key);
       // Invalid admission cannot authorize a write, but exact identity still permits independent diagnostics.
-      return resolveComponentBlueprintRefFromLoaded(source, ref);
+      return resolveComponentBlueprintRefFromLoaded(source, identity);
     }
   };
   try {
@@ -799,8 +676,13 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     depend(changeUnitPath(projectRoot, identity.blueprintId, identity.changeUnitId));
     const loaded = (authorityReaders?.loadChangeUnit ?? loadCanonicalChangeUnit)(projectRoot, identity.blueprintId, identity.changeUnitId);
     depend(loaded.canonicalPath);
-    const cu = asChangeUnitArtifact(loaded.changeUnit);
-    const cuIssues = (authorityReaders?.changeUnitIssues ? authorityReaders.changeUnitIssues(projectRoot, loaded) : validateChangeUnit(loaded.changeUnit, { projectRoot, canonicalPath: loaded.canonicalPath, resolveBlueprintRef: resolveRef })).filter(issue => issue.severity === 'BLOCKER');
+    const currentUnit = candidateBinding ? loaded.changeUnit : structuredClone(loaded.changeUnit);
+    if (!candidateBinding) {
+      const { blueprintIdentityPointers } = require('./change-unit-blueprint-identity') as typeof import('./change-unit-blueprint-identity');
+      for (const pointer of blueprintIdentityPointers(currentUnit)) if (pointer) Object.assign(pointer, readSource(projectRoot, pointer).identity);
+    }
+    const cu = asChangeUnitArtifact(currentUnit);
+    const cuIssues = (authorityReaders?.changeUnitIssues ? authorityReaders.changeUnitIssues(projectRoot, { ...loaded, changeUnit: currentUnit }) : validateChangeUnit(currentUnit, { projectRoot, canonicalPath: loaded.canonicalPath, resolveBlueprintRef: resolveRef })).filter(issue => issue.severity === 'BLOCKER');
     if (cuIssues.length) {
       if (cuIssues.every(issue => issue.id === BLUEPRINT_REF_STALE_ISSUE)) reason = 'blueprint_ref_stale';
       fail(cuIssues.map(issue => issue.id), 'component-design: ' + cuIssues.map(issue => issue.message).join('; '));
@@ -808,25 +690,19 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     const parent = resolveRef(projectRoot, cu.component_blueprint_ref);
     depend(parent.canonicalPath);
     for (const file of blueprintSourceRefFiles(projectRoot, parent.blueprint)) depend(file);
-    const design = validateChangeUnitDesign(projectRoot, loaded.changeUnit, { resolveBlueprintRef: resolveRef });
+    const design = validateChangeUnitDesign(projectRoot, currentUnit, { resolveBlueprintRef: resolveRef });
     for (const issue of design.issues) fail(issue.id, `component-design: ${issue.message}`, issue.authority ? [issue.authority] : []);
     const usableRefs = cu.design_refs.filter(ref => attempt(() => { depend(resolveRef(projectRoot, ref).canonicalPath); return true; }));
     const bundle = selectBlueprintSkillContent(parent.blueprint, { ...cu, design_refs: usableRefs }, recordError);
     const selected = bundle.selected;
     if (bundle.contracts) {
-      const mapping = attempt(() => constructionMapping(projectRoot, feature, cu, loaded.artifactSha256, selected, authoredMapping, refreshMapping));
+      const mapping = attempt(() => constructionMapping(cu, loaded.artifactSha256, selected, authoredMapping));
       if (mapping) bundle.contracts.change_unit = mapping;
-      attempt(() => completeConstructionModules(projectRoot, frameworkRoot, bundle.contracts!, cu, resolveRef, depend));
     }
     const source = `derive.blueprint-${kind}:${loaded.artifactSha256}:${cu.component_blueprint_ref.artifact_sha256}`;
     const acceptance = bundle.acceptance;
-    const staged = kind === 'contracts' ? resolveFeatureArtifact(projectRoot, feature, 'contracts.yaml') : undefined;
-    const stagedContracts = staged?.exists && !authoredMapping
-      ? asRecord(YAML.parse(fs.readFileSync(staged.actualPath, 'utf8'))) : undefined;
-    const stageMapping = asRecord(stagedContracts?.change_unit);
     const componentProjection = kind === 'contracts' && bundle.contracts
-      ? attempt(() => resolveComponentSelectionProjection(projectRoot, bundle.contracts as unknown as ContractsSpec, cu, resolveRef,
-        stageMapping ? asRecords(stagedContracts?.components) as unknown as ContractsSpec['components'] : [])) : undefined;
+      ? attempt(() => resolveComponentSelectionProjection(projectRoot, bundle.contracts as unknown as ContractsSpec, cu, resolveRef)) : undefined;
     const construction = componentProjection?.contracts as unknown as BlueprintRecord | undefined;
     const useCases = bundle.useCases;
     for (const [field, value] of [['acceptance', acceptance], ['contracts', bundle.contracts], ['use_cases', useCases]] as const) {
@@ -843,7 +719,9 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     }
     if (useCases) { useCases.feature = feature; useCases.source = `derive.blueprint-contracts:${loaded.artifactSha256}:${cu.component_blueprint_ref.artifact_sha256}`; }
     const artifacts: Record<string, unknown> = { ...(acceptance ? { 'acceptance@1': acceptance } : {}), ...(construction ? { 'contracts@1': construction } : {}), ...(useCases ? { 'use-cases@1': useCases } : {}) };
-    const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, { context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] }, phase: 'plan', values: {}, artifacts });
+    const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, {
+      context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] }, phase: 'plan', values: {}, artifacts,
+    }, contracts => attempt(() => resolveCuConstructionModules(projectRoot, frameworkRoot, contracts, cu, resolveRef, depend)));
     for (const issue of parsed.shape_issues ?? []) {
       fail('authority_projection_shape_invalid', issue, [], !!authoredMapping && issue.includes('$.change_unit'));
     }
@@ -866,19 +744,18 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
         ...(attempt(() => checkAcceptanceUtLayerComplete(ctx, (_c, _s, id) => id)) ?? []),
         ...(attempt(() => checkAcceptanceDeviceFocusPresent(ctx, (_c, _s, id) => id)) ?? []),
         ...(attempt(() => checkAcceptanceLinkedUseCases(ctx)) ?? []),
-        ...(attempt(() => evaluateAcceptanceFlowStructure(projectRoot, feature, parsed.acceptance!, 'declared')) ?? []),
+        ...(attempt(() => evaluateAcceptanceFlowStructure(projectRoot, parsed.acceptance!, 'declared')) ?? []),
       ].filter(check => check.status === 'FAIL');
       if (failures.length) fail('authority_acceptance_content_invalid', 'spec: ' + failures.map(check => check.details).join('; '));
     }
     if (construction) {
       const contracts = parsed.contracts!;
-      if (contracts.change_unit && (authoredMapping || !stageMapping)) {
+      if (contracts.change_unit) {
         const mappingIssues = changeUnitMappingIssues(projectRoot, contracts.change_unit as unknown as BlueprintRecord, cu, 'plan');
         if (mappingIssues.length) fail(mappingIssues.map(issue => issue.id), 'plan/component-design: ' + mappingIssues.map(issue => issue.message).join('; '));
       }
       for (const finding of componentProjection?.findings ?? []) {
         const blueprintOwned = finding.route === 'reconcile_blueprint';
-        if (!blueprintOwned && !authoredMapping && stageMapping) continue;
         const locations: DesignAuthorityLocation[] = [];
         const node = /^view:development\/node:(.+)$/.exec(finding.targetAddress ?? '');
         if (blueprintOwned && node) locations.push({ blueprint_id: cu.blueprint_id,
@@ -947,7 +824,7 @@ export function deriveBlueprintCandidateSkillInput(projectRoot: string, feature:
   readers.blueprint = (_root, value) => resolveBlueprintCandidateRefFromLoaded(originalBlueprint, candidate.blueprint, value);
   readers.changeUnitIssues = (root, loaded) => validateChangeUnit(loaded.changeUnit,
     { projectRoot: root, canonicalPath: loaded.canonicalPath, resolveBlueprintRef: readers.blueprint });
-  return deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, kind, readers, candidate.architecture, candidate.constructionMapping);
+  return deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, kind, readers, candidate.architecture, candidate.constructionMapping, true);
 }
 
 export interface AuthoritativeDriftItem { id: string; field: string; expected: unknown; actual: unknown }
@@ -1099,12 +976,6 @@ export function describeAuthoritativeDrift(drift: AuthoritativeContentDrift, kin
   return `手写${kind === 'acceptance' ? '验收' : '设计'}与当前设计权威不一致：${drift.items.map(driftLabel).join(', ')}`;
 }
 
-/** A recoverable preparation finding; filesystem/programming errors retain their original type. */
-export class BlueprintProjectionPreparationError extends Error {
-  constructor(readonly owner: 'spec' | 'plan' | 'external', readonly artifacts: string[],
-    readonly reason: 'conflict' | 'stale' | 'invalid', message: string, readonly projection?: BlueprintSkillProjection) { super(message); }
-}
-
 /** 责任阶段门（spec → acceptance / plan → contracts）：BLOCKER `authoritative_content_aligned`。不适用时不出行。 */
 /** Read-only resources and already-authorized omissions remain plan work, not design changes. */
 export function designWriteSetExpansion(projectRoot: string, expected: ContractsSpec, actual: ContractsSpec): string[] {
@@ -1141,115 +1012,6 @@ export function checkAuthoritativeContentAligned(ctx: CheckContext, kind: Bluepr
  * `refresh`（只由 CU 指针原位升版传入）：来源戳匹配且原完整 contracts 冻结绑定证明等价时才改身份；
  * 无安全刷新依据时复核依赖后保留整个 Feature，返回空写集，由阶段 owner 重建。写出中途失败仍回滚本次已写文件。
  */
-export function materializeBlueprintSkillInputs(projectRoot: string, feature: string, frameworkRoot: string, refresh?: ProjectionRefresh, phase?: 'spec' | 'plan', authoredMapping?: ChangeUnitConstructionMapping): string[] {
-  const acceptance = phase === 'plan' ? undefined : deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, 'acceptance');
-  const contracts = phase === 'spec' ? undefined : deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, 'contracts', undefined, undefined, authoredMapping, refresh);
-  const projections = [acceptance, contracts].filter((result): result is BlueprintSkillProjection => !!result);
-  const verifyDependencies = (): void => {
-    for (const dep of projections.flatMap(result => result.dependencies)) if (fs.existsSync(dep.path) !== dep.exists || (dep.exists && digest(dep.path) !== dep.sha256)) throw new BlueprintProjectionPreparationError('external', [dep.path], 'stale', 'blueprint projection stale; return to design owner');
-  };
-  const preserveStageFiles = (): string[] => { verifyDependencies(); return []; };
-  for (const result of projections) if (result.state !== 'resolved') {
-    if (refresh) return preserveStageFiles();
-    if (phase && result.state === 'absent') return preserveStageFiles();
-    throw new BlueprintProjectionPreparationError('external', [], 'invalid', result.detail ?? 'blueprint projection invalid', result);
-  }
-  const artifacts: Record<string, unknown> = {
-    ...(contracts?.artifacts?.['contracts@1'] ? { 'contracts@1': contracts.artifacts['contracts@1'] } : {}),
-    ...(contracts?.artifacts?.['use-cases@1'] ? { 'use-cases@1': contracts.artifacts['use-cases@1'] } : {}),
-    ...(acceptance ? { 'acceptance@1': acceptance.value } : {}),
-  };
-  if (!refresh && contracts?.state === 'resolved' && (contracts.value as ContractsSpec).change_unit) {
-    const actual = validateChangeUnitFeatureProjection(projectRoot, feature, contracts.value as ContractsSpec,
-      contracts.artifacts?.['acceptance@1'] as AcceptanceSpec | undefined, !!contracts.artifacts?.['use-cases@1'], 'plan');
-    if (actual.issues.length) throw new BlueprintProjectionPreparationError('external', [], 'invalid', actual.issues.map(issue => issue.message).join('; '), {
-      state: 'invalid', dependencies: contracts.dependencies, codes: actual.issues.flatMap(issue => issue.codes ?? [issue.id]),
-      detail: actual.issues.map(issue => issue.message).join('; '),
-    });
-  }
-  if (refresh) {
-    const identity = parseChangeUnitFeatureId(feature);
-    const loaded = loadCanonicalChangeUnit(projectRoot, identity.blueprintId, identity.changeUnitId);
-    const location = resolveFeatureArtifact(projectRoot, feature, 'contracts.yaml');
-    const previous = location.exists ? fs.readFileSync(location.actualPath, 'utf8') : '';
-    const record = previous ? asRecord(YAML.parse(previous)) : undefined;
-    const ref = asRecord(asRecord(record?.change_unit)?.change_unit_ref);
-    const next = previous && ref?.artifact_sha256 === refresh.changeUnitSha
-      ? YAML.parse(repointProjectionText(previous, String(asRecord(contracts?.value)?.source), asChangeUnitArtifact(loaded.changeUnit), loaded.artifactSha256, refresh))
-      : undefined;
-    if (!next || !recordedArtifactContentEquivalent(projectRoot, feature, 'contracts@1', location.actualPath, next, frameworkRoot)) return preserveStageFiles();
-  }
-  const names = BLUEPRINT_PROJECTION_FILES;
-  const writes: Array<{ file: string; text: string; previous?: Buffer }> = [];
-  for (const [artifact, value] of Object.entries(artifacts)) {
-    const location = resolveFeatureArtifact(projectRoot, feature, names[artifact]);
-    if (location.exists) {
-      const previous = fs.readFileSync(location.actualPath);
-      const existing = YAML.parse(previous.toString('utf8'));
-      const normalized = resolveArtifactContent(artifact, existing, { frameworkRoot });
-      if (canonical(normalized.value) === canonical(value)) continue;
-      if (!refresh) {
-        const oldContracts = artifact === 'contracts@1' ? normalized.value as ContractsSpec : undefined;
-        const oldMappingValid = !oldContracts || !validateChangeUnitFeatureProjection(projectRoot, feature, oldContracts,
-          contracts?.artifacts?.['acceptance@1'] as AcceptanceSpec | undefined, !!contracts?.artifacts?.['use-cases@1'], 'plan').issues.length;
-        if (artifact === 'contracts@1' && authoredMapping && !oldMappingValid && !normalized.issues.length
-          && compareAuthoritativeContent(value, normalized.value).state === 'aligned') {
-          const next = { ...existing, change_unit: (value as ContractsSpec).change_unit };
-          const parsed = resolveArtifactContent(artifact, next, { frameworkRoot });
-          if (parsed.issues.length) throw new BlueprintProjectionPreparationError('external', [location.actualPath], 'invalid', '作者映射合并后契约结构无效');
-          const checked = validateChangeUnitFeatureProjection(projectRoot, feature, parsed.value as ContractsSpec,
-            contracts?.artifacts?.['acceptance@1'] as AcceptanceSpec | undefined, !!contracts?.artifacts?.['use-cases@1'], 'plan');
-          if (checked.issues.length) throw new BlueprintProjectionPreparationError('external', [location.actualPath], 'invalid', checked.issues.map(issue => issue.message).join('; '));
-          writes.push({ file: location.actualPath, text: YAML.stringify(next), previous }); continue;
-        }
-        if (!normalized.issues.length && compareAuthoritativeContent(value, normalized.value).state === 'aligned'
-          && oldMappingValid
-          && (!String(asRecord(existing)?.source ?? '').startsWith('derive.blueprint-') || asRecord(existing)?.source === asRecord(value)?.source)) continue;
-        const owner = artifact === 'acceptance@1' ? 'spec' : 'plan';
-        throw new BlueprintProjectionPreparationError(owner, [location.actualPath], 'conflict', `${owner}: 既有 ${names[artifact]} 与投影冲突，不覆盖人工决策；由原 ${owner} owner 对照 authoritative_content_aligned 核对，设计内容有误则交设计 owner`);
-      }
-      if (!hasPreBumpStamp(artifact, existing, refresh)) return preserveStageFiles();
-      const identity = parseChangeUnitFeatureId(feature);
-      const loaded = loadCanonicalChangeUnit(projectRoot, identity.blueprintId, identity.changeUnitId);
-      const nextText = repointProjectionText(previous.toString('utf8'), String(asRecord(value)?.source), asChangeUnitArtifact(loaded.changeUnit), loaded.artifactSha256, refresh);
-      const next = resolveArtifactContent(artifact, YAML.parse(nextText), { frameworkRoot }).value;
-      const unchanged = canonical(next) === canonical(value)
-        || recordedArtifactContentEquivalent(projectRoot, feature, artifact, location.actualPath, next, frameworkRoot);
-      if (!unchanged || normalized.issues.length || compareAuthoritativeContent(value, next).state !== 'aligned') return preserveStageFiles();
-      writes.push({ file: location.actualPath, text: nextText, previous });
-    } else writes.push({ file: location.canonicalPath, text: YAML.stringify(value) });
-  }
-  verifyDependencies();
-  const done: typeof writes = [];
-  try {
-    for (const write of writes) {
-      fs.mkdirSync(path.dirname(write.file), { recursive: true });
-      if (!write.previous && fs.existsSync(write.file)) throw new Error(`plan: ${write.file} 已存在，不覆盖`);
-      // temp → rename：写到一半失败只留临时文件，被覆盖的旧文件保持原字节（与 completion 原件同一写法）。
-      const tmp = `${write.file}.tmp-${process.pid}`;
-      try {
-        fs.writeFileSync(tmp, write.text);
-        fs.renameSync(tmp, write.file);
-      } catch (error) {
-        fs.rmSync(tmp, { force: true });
-        throw error;
-      }
-      done.push(write);
-    }
-  } catch (error) {
-    for (const write of done) if (write.previous) fs.writeFileSync(write.file, write.previous); else fs.rmSync(write.file, { force: true });
-    throw error;
-  }
-  return writes.map(write => write.file);
-}
-
-// ---------------------------------------------------------------------------
-// plan 9c3d7e1a §5.0：设计 owner 阻断的 B1 / B2 分类——唯一一张表。goal 运行时的停机说明、探针
-// design_authority_projectable 与无人值守 B1 接手（§5.5）共用；不解析 detail 文本，只按 issue code 判。
-//   B1 = 在既有授权内、依据明确：code 本身就证明有原内容或唯一的替代目标可依，改正不需要新的设计决定。
-//   B2 = 需要新的产品选择、扩大范围或缺少事实；混合原因码（形状错误本身不证明可依据既有权威恢复）一律归 B2。
-// 未列入的 code 默认 B2。`needs` 是停机说明里"缺什么"的那句话。
-// ---------------------------------------------------------------------------
 export type DesignRepairClass = 'B1' | 'B2';
 type DesignArtifactKind = 'blueprint' | 'change_unit';
 const DESIGN_AUTHORITY_CLASS_ROWS: ReadonlyArray<readonly [DesignRepairClass, DesignArtifactKind, string, readonly string[]]> = [
@@ -1326,10 +1088,42 @@ export interface DesignAuthorityFinding {
   needs: string[];
   /** B1 原因码的位置（投影抛错点经检查的 structured 通道带出）；无人值守修复只许改这些位置。 */
   locations?: DesignAuthorityLocation[];
+  /** A signed refusal and recheck keep the original repair group when routed to design. */
+  refusal?: { fingerprint: string; phase: string; owner: string; files: string[]; originals: string[]; evidence: string };
 }
 
 /** 重跑结果：`unevaluable` 非空 = 这道门此刻重评不了（输入解析失败 / 门的对象不在），调用方不得据此认为阻断已消除。 */
 export interface DesignAuthorityDiagnosis { findings: DesignAuthorityFinding[]; unevaluable?: string }
+
+function blueprintObjectPath(value: unknown, target: BlueprintRecord): Array<string | number> | undefined {
+  if (value === target) return [];
+  if (!value || typeof value !== 'object') return undefined;
+  for (const [key, child] of Object.entries(value)) {
+    const rest = blueprintObjectPath(child, target);
+    if (rest) return [Array.isArray(value) ? Number(key) : key, ...rest];
+  }
+  return undefined;
+}
+
+/** Map an existing machine location to the same concrete field that Review cites. */
+export function blueprintAuthorityLocationLines(file: string, location: DesignAuthorityLocation): [number, number] | undefined {
+  try {
+    const lineCounter = new YAML.LineCounter();
+    const doc = YAML.parseDocument(fs.readFileSync(file, 'utf8'), { lineCounter });
+    if (doc.errors.length) return undefined;
+    const blueprint = doc.toJS() as BlueprintRecord;
+    const target = resolveBlueprintTarget(blueprint, location.target as ComponentBlueprintRef['target']);
+    const objectPath = blueprintObjectPath(blueprint, target);
+    if (!objectPath) return undefined;
+    const fieldPath = [...objectPath, ...location.field.split('.')];
+    const field = doc.getIn(fieldPath, true);
+    const parent = doc.getIn(fieldPath.slice(0, -1), true);
+    const key = YAML.isMap(parent) ? parent.items.find(item => YAML.isScalar(item.key) && item.key.value === fieldPath.at(-1))?.key : undefined;
+    if (!YAML.isNode(field) || !field.range) return undefined;
+    const start = YAML.isNode(key) && key.range ? key.range[0] : field.range[0];
+    return [lineCounter.linePos(start).line, lineCounter.linePos(Math.max(start, field.range[1] - 1)).line];
+  } catch { return undefined; }
+}
 
 /** Read the authority producer before a construction scope exists; absent content remains downstream work. */
 export function diagnoseBlueprintSkillAuthority(projectRoot: string, frameworkRoot: string, feature: string,
@@ -1339,75 +1133,59 @@ export function diagnoseBlueprintSkillAuthority(projectRoot: string, frameworkRo
   const relative = (file: string): string => path.relative(projectRoot, file).replace(/\\/g, '/');
   const paths = { blueprint: relative(componentBlueprintPath(projectRoot, identity.blueprintId)),
     change_unit: relative(changeUnitPath(projectRoot, identity.blueprintId, identity.changeUnitId)) };
-  return { findings: kinds.flatMap(kind => {
+  const findings = kinds.flatMap(kind => {
     const projected = deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, kind);
     // Missing construction decisions remain executable plan work. Only invalid declared
     // design content belongs to the design-author repair path.
     if (projected.state !== 'invalid') return [];
-    const codes = projected.codes ?? [];
-    const verdict = classifyDesignAuthorityCodes(codes);
-    return [{ check: 'authoritative_content_aligned', codes, class: verdict.class,
-      artifacts: verdict.artifacts.map(artifact => paths[artifact]),
-      basis: `${kind}: ${projected.detail ?? '设计权威投影不可用'}\n来源：${projected.dependencies.map(dependency => relative(dependency.path)).join('、')}`,
-      needs: verdict.needs, ...(projected.locations ? { locations: projected.locations } : {}) }];
-  }) };
+    const sources = projected.dependencies.map(dependency => relative(dependency.path)).join('、');
+    const describe = (codes: string[], detail: string, locations?: DesignAuthorityLocation[]): DesignAuthorityFinding => {
+      const verdict = classifyDesignAuthorityCodes(codes);
+      return { check: 'authoritative_content_aligned', codes, class: verdict.class,
+        artifacts: verdict.artifacts.map(artifact => paths[artifact]), basis: `${detail}\n来源：${sources}`,
+        needs: verdict.needs, ...(locations?.length ? { locations } : {}) };
+    };
+    const failures = projected.failures ?? [];
+    const located = failures.filter(failure => failure.locations.length);
+    if (!located.length) return [describe(projected.codes ?? [], `${kind}: ${projected.detail ?? '设计权威投影不可用'}`, projected.locations)];
+    const unlocated = failures.filter(failure => !failure.locations.length && failure.codes.length);
+    return [
+      ...located.map(failure => describe(failure.codes, failure.detail, failure.locations)),
+      ...(unlocated.length ? [describe([...new Set(unlocated.flatMap(failure => failure.codes))],
+        `${kind}: ${unlocated.map(failure => failure.detail).join('\n')}`)] : []),
+    ];
+  });
+  return { findings: [...new Map(findings.map(finding => [canonical(finding), finding])).values()] };
+}
+
+export function diagnoseDesignAuthority(projectRoot: string, frameworkRoot: string, feature: string,
+  _phase: string, _runId?: string): DesignAuthorityDiagnosis {
+  return diagnoseBlueprintSkillAuthority(projectRoot, frameworkRoot, feature);
+}
+
+/** A conflict located only in typed content the tools do not read (use cases) does not stop them; any other still throws. */
+function toolReadError(error: unknown): void {
+  if (!(error instanceof BlueprintContentError) || !error.locations.length
+    || error.locations.some(location => !String(location.field ?? '').startsWith('use_cases'))) throw error;
 }
 
 /**
- * 只读重跑某阶段的设计权威门（spec → A1 验收；其余阶段 → CU 施工投影，plan 另含 A1 契约），返回其中责任在设计 owner 的阻断
- *（`repair_owner='external'` 且带 `structured.kind='design_authority'`）。停机说明的分类 / 简报与探针共用。
- * 输入走生产检查同一条解析路径（harness-runner：`resolveCapabilityResolutionEntryInput` → `resolveCapabilityInputs` →
- * `SpecLoader.loadFeatureSpec(feature, inputs)`），所以只来自派生输入的施工契约也看得到。只有一处不同：不带 run 冻结的期望绑定
- *——这里问的是"按当前输入这道门还拦不拦"，冻结绑定是否仍有效由 `staleFrozenBindings` 另判。
+ * What a managed tool and the request write boundary actually read from the design: acceptance ids, contracts.files,
+ * the containers that hold them and the identity fields. A whole-design validation is not their precondition
+ * (plan 0dad87e7 §3.2b/c); a read failure still throws.
  */
-export function diagnoseDesignAuthority(projectRoot: string, frameworkRoot: string, feature: string, phase: string, runId?: string): DesignAuthorityDiagnosis {
-  const { readVerifiedPhaseDesignFindings } = require('./repair-candidates') as typeof import('./repair-candidates');
-  const verifiedFindings = readVerifiedPhaseDesignFindings(projectRoot, frameworkRoot, feature, phase, runId);
-  const cuGate = ['plan', 'change', 'coding', 'review', 'ut'].includes(phase);
-  if (phase !== 'spec' && !cuGate) return { findings: verifiedFindings };
-  const authority = diagnoseBlueprintSkillAuthority(projectRoot, frameworkRoot, feature,
-    phase === 'spec' ? ['acceptance'] : phase === 'plan' ? ['acceptance', 'contracts'] : ['contracts']);
-  const fallbackFindings = [...verifiedFindings, ...authority.findings];
-  let featureSpec: CheckContext['featureSpec'];
-  try {
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    const { resolveCapabilityResolutionEntryInput } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
-    const { resolveCapabilityInputs } = require('./capability-resolution') as typeof import('./capability-resolution');
-    const { resolveFeatureTrack } = require('./runtime-policy') as typeof import('./runtime-policy');
-    const { loadFeatureTrackDecl } = require('./feature-track') as typeof import('./feature-track');
-    const { relFeaturesDir } = require('../../config') as typeof import('../../config');
-    /* eslint-enable @typescript-eslint/no-require-imports */
-    const entry = resolveCapabilityResolutionEntryInput({ purpose: 'design-authority-probe', frameworkRoot, projectRoot, feature, phase, featuresDir: relFeaturesDir(projectRoot), ...(runId ? { goalRunId: runId } : {}) });
-    const { expected_bindings: _frozen, ...inputContext } = entry.inputContext ?? ({} as NonNullable<typeof entry.inputContext>);
-    const resolution = resolveCapabilityInputs({
-      purpose: 'design-authority-probe', frameworkRoot, projectRoot, feature, phase, track: resolveFeatureTrack(loadFeatureTrackDecl(projectRoot, feature)),
-      ...entry, ...(entry.inputContext ? { inputContext } : {}),
-    });
-    featureSpec = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, resolution.inputs);
-  } catch (error) {
-    return fallbackFindings.length ? { findings: fallbackFindings } : { findings: [], unevaluable: `${phase} 的输入按生产路径解析失败：${(error as Error).message}` };
+export function readBlueprintToolContent(blueprint: BlueprintRecord, cu?: ChangeUnitArtifact): { acceptance?: BlueprintRecord; contractFiles: string[] } {
+  for (const key of ['component_id', 'source_fingerprint'] as const) {
+    if (typeof blueprint[key] !== 'string' || !blueprint[key]) throw new Error(`蓝图身份字段 ${key} 不可读`);
   }
-  // 门的对象不在（解析不出 acceptance / contracts）时，门会按"不适用"空转——那不是阻断消除了，是重评不了。
-  if (phase === 'spec' ? !featureSpec.acceptance : feature.startsWith('cu-') && !featureSpec.contracts) {
-    return fallbackFindings.length ? { findings: fallbackFindings } : { findings: [], unevaluable: `${phase} 的 ${phase === 'spec' ? 'acceptance' : 'contracts'} 按当前输入解析不出来，设计权威门无法重评` };
+  if (!Number.isInteger(Number(blueprint.revision))) throw new Error('蓝图 revision 不可读');
+  const selected = cu ? selectBlueprintSkillContent(blueprint, cu, toolReadError) : selectBlueprintRequestContent(blueprint, toolReadError);
+  const criteria = selected.acceptance?.criteria;
+  const ids = Array.isArray(criteria) ? criteria.map(item => asRecord(item)?.id) : [];
+  if (criteria !== undefined && (!Array.isArray(criteria) || ids.some(id => typeof id !== 'string' || !id) || new Set(ids).size !== ids.length)) {
+    throw new Error('验收条目编号不可读或重复');
   }
-  const ctx = { projectRoot, frameworkRoot, feature, phase, phaseRule: {}, featureSpec } as unknown as CheckContext;
-  const checks = phase === 'spec' ? checkAuthoritativeContentAligned(ctx, 'acceptance') : checkChangeUnitFeatureProjection(ctx, phase as 'plan');
-  const rel = (file: string): string => path.relative(projectRoot, file).replace(/\\/g, '/');
-  const paths = (() => {
-    try {
-      const identity = parseChangeUnitFeatureId(feature);
-      return { blueprint: rel(componentBlueprintPath(projectRoot, identity.blueprintId)), change_unit: rel(changeUnitPath(projectRoot, identity.blueprintId, identity.changeUnitId)) };
-    } catch { return { blueprint: '(canonical 蓝图)', change_unit: '(canonical Change Unit)' }; }
-  })();
-  const findings = [...verifiedFindings, ...checks.flatMap(check => {
-    const structured = asRecord(check.structured);
-    if (check.status !== 'FAIL' || check.repair_owner !== 'external' || structured?.kind !== 'design_authority') return [];
-    const codes = Array.isArray(structured.codes) ? structured.codes.map(String) : [];
-    const verdict = classifyDesignAuthorityCodes(codes);
-    const locations = Array.isArray(structured.locations) ? structured.locations as DesignAuthorityLocation[] : undefined;
-    return [{ check: check.id, codes, class: verdict.class, artifacts: verdict.artifacts.map(kind => paths[kind]), basis: check.details, needs: verdict.needs, ...(locations ? { locations } : {}) }];
-  })];
-  const represented = new Set(findings.flatMap(finding => finding.codes));
-  return { findings: [...findings, ...authority.findings.filter(finding => !finding.codes.length || finding.codes.some(code => !represented.has(code)))] };
+  const files = selected.contracts?.files;
+  if (files !== undefined && (!Array.isArray(files) || files.some(file => typeof file !== 'string'))) throw new Error('contracts.files 不可读');
+  return { acceptance: selected.acceptance, contractFiles: (files as string[] | undefined) ?? [] };
 }

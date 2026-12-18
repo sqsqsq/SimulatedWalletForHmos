@@ -30,6 +30,7 @@ export interface ExtensionInspectRow {
   bindingId?: string;
   at?: string;
   phase?: string;
+  document?: string;
   packageSource?: string;
 }
 
@@ -106,7 +107,7 @@ export function inspectInstanceExtensions(
     if (options.ability && options.ability !== ability) continue;
     const { source, version, enabled } = installation;
     const steps = bundle.activations[ability] ?? [];
-    const use = !enabled ? extensionRequestsUsingAbility(projectRoot, ability, source) : undefined;
+    const use = !enabled ? extensionRequestsUsingAbility(projectRoot, ability) : undefined;
     const pendingCleanup = use?.requestIds.length ? use : undefined;
     const pendingUpgrade = upgrades.get(ability);
     const activation = enabled && !pendingUpgrade && steps.length
@@ -152,11 +153,13 @@ export function inspectInstanceExtensions(
     const resource = binding.absPath ? rel(projectRoot, binding.absPath) : binding.ref;
     const where = [binding.phase, binding.at, binding.timingDescription].filter(Boolean).join(' · ');
     rows.push({
-      type: binding.kind === 'knowledge' ? 'knowledge' : binding.resource?.startsWith('hook_') ? 'hook' : 'binding',
+      type: binding.kind === 'knowledge' ? 'knowledge' : binding.hookEvent && binding.resource?.startsWith('hook_')
+        ? 'hook' : binding.resource === 'hook_script' ? 'design_action' : 'binding',
       source: [identity, resource].filter(Boolean).join(' · '), timing: where || '时点未声明',
       consumer: binding.consumer ?? '无已识别消费者', state: scheduled ? 'scheduled' : 'available',
       status: scheduled ? 'declared' : `未启用：${readiness ?? binding.reason ?? `工具 ${action?.tool} 当前不可见（agent 自报）`}`,
       ability: binding.ability, bindingId: binding.id, at: binding.at, phase: binding.phase, packageSource: binding.source,
+      ...(binding.document ? { document: binding.document } : {}),
     });
   }
   for (const [plugin, action] of Object.values(effective.plugins).flatMap(plugin => Object.values(plugin.mcpActions).map(action => [plugin.id, action] as const))) {
@@ -259,7 +262,7 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
     ...inspection.rows.map(row => {
       const source = row.pluginId && row.skillId && row.skillPath
         ? `${row.source} · ${row.pluginId}/${row.skillId}（${row.skillPath}）` : row.source;
-      return `| ${row.type} | ${source} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
+      return `| ${row.type} | ${source}${row.document ? ` · 正文 ${row.document}` : ''} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
     }),
   );
   if (inspection.rows.length === 0) lines.push('| — | — | — | — | — | empty |');

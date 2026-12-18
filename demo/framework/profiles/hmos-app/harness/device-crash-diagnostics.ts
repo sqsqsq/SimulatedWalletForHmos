@@ -10,7 +10,7 @@
 // 本轮崩溃（或反之）。现在改为无时钟依赖的集合差：
 //   导航前 `snapshotFaultlogSet()` 记文件名集合 → 失败后重列 →
 //   **新增 ∧ 文件名含当前 bundle** 才判 crash_suspected。
-// 诊断结论**直接**作为回修信号（ActionableDefect source='crash'），不绕任何指标契约。
+// 诊断结论按当前设备工具原件供定位（source='crash'），不绕任何指标契约。
 // ============================================================================
 
 import * as fs from 'fs';
@@ -114,7 +114,7 @@ export function diagnoseNavigationFailure(
  * 把诊断结果归档到 `<reportsDir>/crash-diagnostics/<id>.json`。
  *
  * 归档路径是 feature 共享的、跨 run 会残留——**必须写 run_id**，消费侧
- * （goal-runner collectActionableDefects）只认本 run 的归档；无 run_id 的旧格式按过期处理。
+ * 只把本次设备工具的归档当作本轮观察。
  */
 export function archiveTimeoutDiagnosis(
   reportsDir: string,

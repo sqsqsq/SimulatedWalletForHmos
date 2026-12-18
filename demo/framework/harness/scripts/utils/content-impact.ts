@@ -5,7 +5,7 @@ import { execFileSync } from 'child_process';
 import { diffChangedFilesWithStatus } from './git-diff';
 import { extractExportSurface } from './ast-analyzer';
 import { parseJson5 } from '../../../profiles/hmos-app/harness/har-export-resolve';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import type { RequestIntake } from './request-intake';
 
 export interface ContentImpact {

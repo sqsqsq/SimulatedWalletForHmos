@@ -133,32 +133,6 @@ entries:
         label: "跳过 — 本轮不写入 DevEco 安装路径"
         portable: "2=跳过"
 
-  - id: setup.visual_provider
-    skill: "_personal_setup"
-    class: enum
-    ssot_anchor: "user-confirmation-ux.md §3.2"
-    skill_step: "S4 只读视觉 provider（主模型无视觉且本轮涉 UI 时）"
-    portable_menu: "1=从支持列表选一个 provider 2=保持未配置"
-    notes: >-
-      plan ab072691（delegated 视觉委托）。provider 是**只读**第二 endpoint：只看图产结构化
-      评审，物理上不写工程；正式产物唯一写者仍是主模型。**支持列表现算自 adapter catalog**
-      （agents/<adapter>/adapter.yaml 的 visual_provider 完整声明）——本条目与任何文档都
-      不得另写一份名单。选定后由 init-orchestrate `record-visual-provider` 机器写入
-      framework.local.json（agent 不手写 JSON）。
-      选项 1 需要两个值：从支持列表里选中的 adapter，以及该 endpoint 的模型标识
-      （与 `--adapter-model` 同性质的 endpoint id，框架不做模型名白名单，只校验
-      非空/≤128/无控制字符）。选了不受支持的 adapter → 任务 failed 并列出支持项，
-      请重选或保持未配置；框架**不自动改选**、**不在多个 provider 之间 fallback**。
-      保持未配置不写 framework.local.json，也不产生质量授权；严格视觉需求由后续
-      requirement/capability 门禁诚实 defer，非 strict 需求按既有 advisory 策略继续。
-    options:
-      - value: from_supported
-        label: "从支持列表选择 — 编号对应 adapter catalog 派生的 provider 支持项"
-        portable: "1=从支持列表选"
-      - value: skip
-        label: "保持未配置 — 不记录视觉 provider，不产生质量授权"
-        portable: "2=保持未配置"
-
   - id: setup.device_policy
     skill: "_personal_setup"
     class: enum
@@ -459,14 +433,14 @@ entries:
     ssot_anchor: "user-confirmation-ux.md §3.4"
     skill_step: "component-design 第 2 步 / spec Step 1.5（非 CU-bound）"
     portable_menu: "1=全部确认high行 2=逐行确认 3=逐行修改"
-    artifact: "蓝图 discovery.facts term:<术语>（extraction_method: user_confirmed）；非 CU-bound：spec 术语映射表 [x] 列"
+    artifact: "蓝图 decisions_and_gaps.decisions 中相应的 terminology_mapping 决定（extraction_method: user_confirmed）；非 CU-bound：spec 术语映射表 [x] 列"
     harness: check-component-blueprint terminology_facts_confirmed
-    notes: "正式需求在 /component-design 一次确认（headless 记 headless_assumed、入 must-review、不回写 glossary）；CU-bound spec 术语映射表只投影不再问人。非 CU-bound 平铺 Feature 仍在 spec Step 1.5 确认并写回 spec.md 术语映射表 [x]（check-spec terminology_mapping_table）。"
+    notes: "精确命中在使用处引用 glossary 词条。需消歧时由 /component-design 确认，headless 记 headless_assumed、入 must-review、不回写 glossary。CU-bound spec 投影真实确认状态。非 CU-bound 平铺 Feature 仍在 spec Step 1.5 确认并写回术语映射表 [x]（check-spec terminology_mapping_table）。"
     options:
       - value: all_confirm
-        label: "全部确认 — 所有行写回蓝图 term: 事实 user_confirmed（非 CU-bound：spec [x]），继续后续步骤"
+        label: "全部确认 — 采用精确命中的词条（非 CU-bound：spec [x]），继续后续步骤"
         portable: "1=全部确认 high 行"
-        side_effect: "写回蓝图 term: 事实 extraction_method: user_confirmed（非 CU-bound：spec 术语映射表 [x] 列）"
+        side_effect: "在实际使用处引用精确命中的词条（非 CU-bound：spec 术语映射表 [x] 列）"
       - value: row_by_row
         label: "逐行确认 — 逐条确认，有问题可修改"
         portable: "2=逐行确认"
@@ -475,9 +449,9 @@ entries:
         portable: "3=逐行修改"
     matrix_options:
       - value: confirm_row
-        label: "确认该行 — 写回本行 term: 事实 user_confirmed（非 CU-bound：本行 [x]）"
+        label: "确认该行 — 写回对应术语选择的 user_confirmed（非 CU-bound：本行 [x]）"
         portable: "1=确认该行"
-        side_effect: "写回蓝图本行 term: 事实 extraction_method: user_confirmed（非 CU-bound：spec 术语映射表本行 [x]）"
+        side_effect: "写回相应 terminology_mapping 决定的 extraction_method: user_confirmed（非 CU-bound：spec 术语映射表本行 [x]）"
       - value: edit_row
         label: "改映射 — 修改本行权威模块或消歧"
         portable: "2=改映射"
@@ -825,7 +799,7 @@ entries:
     ssot_anchor: "user-confirmation-ux.md §3.2"
     skill_step: "需要完整设计时的真实路由语义缺口（component-design/spec 共用，统一前门分类不单独询问）"
     portable_menu: "1=正式需求 2=非正式维护 3=信息不足"
-    notes: "现行外框消费 project-entry.md 唯一规则和真实用户覆盖；原正式性标签不强制完整蓝图。先复用已有依据，只在影响正确交付且无法据证解决的真实语义缺口使用本确认点；不为分类格式或 unknown 本身停等。特别简单不建蓝图，小型同协议短设计、无CU/独立质询/独立评审，完整设计及已有CU保留原准入路径。本条保留原选项作路由澄清兼容，不产生新档位、状态或机器票据。"
+    notes: "现行外框消费 project-entry.md 唯一规则和真实用户覆盖。外部材料保留上游 unspecified，原用户明确指定用本单设计即确认本次用途。复用已有依据后，仅会影响范围或交付且无法查证的语义缺口使用本确认点。特别简单不建蓝图，小型使用同协议短设计，完整设计及已有 CU 沿原准入路径。"
     options:
       - value: formal_requirement
         label: "正式需求 — 回 /component-design 建立部件演进蓝图后再施工"

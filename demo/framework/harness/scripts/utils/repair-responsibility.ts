@@ -1,3 +1,4 @@
+import * as ts from 'typescript';
 import type { IdentityNeutralDigestReaders } from './identity-neutral-digest';
 // ============================================================================
 // repair-responsibility.ts — original producer contracts and repair decisions
@@ -31,20 +32,13 @@ import {
 } from './skill-contract';
 import { SpecLoader } from './spec-loader';
 import { tryLoadDiffExcludeTestPathRegexes, tryLoadUtSourceRootResolver } from '../../profile-host-loader';
-import type { ContractsSpec, HarnessResolvedProfile, HarnessRunSummary } from './types';
-import type { EvidenceEntry } from './phase-evidence-manifest';
+import type { ContractsSpec, HarnessResolvedProfile } from './types';
 import type { CorrectionCategory } from './correction-routing';
 import type { ExecutionScope } from './execution-scope';
 import type { WorkflowSpec } from '../../workflow-loader';
 import type { RepairEvidenceRef } from './repair-candidates';
 import type { CurrentDisposition, CurrentDispositionProblem } from './check-disposition';
 import { extractUtItBlocks } from './ut-it-blocks';
-import { COVERAGE_EVIDENCE_ARTIFACT, coverageEvidenceInventoryPath, ephemeralFlowDagDir } from './coverage-evidence';
-
-export const COVERAGE_EVIDENCE_PRODUCER = `contract:ut.produces(${COVERAGE_EVIDENCE_ARTIFACT})`;
-const UT_DAG_OUTPUT = 'ut_source_and_dag';
-const UT_DAG_PRODUCER = `contract:ut.produces(${UT_DAG_OUTPUT})`;
-import * as ts from 'typescript';
 
 /** The profile's existing UT ownership also determines when planned files are due. */
 export function partitionConstructionFiles(projectRoot: string, profileDir: string,
@@ -89,6 +83,11 @@ export interface PhaseWriteBoundaryResolution {
   verifierResultPath?: string;
   immutableInputPaths?: string[];
   extensionControlRoot?: string;
+  observedWritePaths?: string[];
+  excludedWritePaths?: string[];
+  observeNewPaths?: boolean;
+  /** An unrestricted single-result author may leave incidental changes outside other requirements. */
+  unrestrictedDelivery?: { requirementsRoot: string; currentRequirement: string };
 }
 
 export interface ResolvePhaseWriteBoundaryOptions {
@@ -121,18 +120,7 @@ export interface ResolvePhaseWriteBoundaryOptions {
 export function workUnitWriteDomains(domains: readonly PhaseWriteDomain[], scope?: ExecutionScope): PhaseWriteDomain[] {
   const sourceOwners = new Set(scope?.obligations.filter(obligation => obligation.applicability === 'required'
     && (obligation.kind === 'implementation' || obligation.kind === 'unit-evidence')).map(obligation => obligation.owner_phase) ?? []);
-  const ownsUtEvidence = scope?.obligations.some(obligation => obligation.applicability === 'required'
-    && obligation.kind === 'unit-evidence' && obligation.owner_phase === 'ut');
-  return domains.filter(domain => (domain.kind !== 'source' || sourceOwners.has(domain.owner))
-    && ((domain.source !== COVERAGE_EVIDENCE_PRODUCER && domain.source !== UT_DAG_PRODUCER) || ownsUtEvidence));
-}
-
-/** Existing completion writer locations; only the current run original is inspected. */
-export function workUnitProtectedRecordPaths(projectRoot: string, feature: string, runDir?: string): string[] {
-  const { FEATURE_COMPLETION_FILENAME } = require('./verify-feature-completion') as typeof import('./verify-feature-completion');
-  return [featureFilePath(projectRoot, feature, FEATURE_COMPLETION_FILENAME),
-    ...(runDir ? [path.resolve(projectRoot, runDir, FEATURE_COMPLETION_FILENAME)] : [])]
-    .map(file => normalizeResponsibilityPath(projectRoot, file));
+  return domains.filter(domain => domain.kind !== 'source' || sourceOwners.has(domain.owner));
 }
 
 export function workUnitExtensionControlRoot(projectRoot: string): string {
@@ -140,9 +128,14 @@ export function workUnitExtensionControlRoot(projectRoot: string): string {
 }
 
 /** Write permission is a view of the unit's actual inputs/outputs, never its current method. */
-export const { workUnitMayWritePath } = require('../../../agents/shared/work-unit-write-authority.cjs') as {
+export const { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, agentInstructionFiles, isAgentInstructionPath, workUnitMayWritePath, workUnitWriteDisposition } = require('../../../agents/shared/work-unit-write-authority.cjs') as {
+  CONSTRUCTION_PRODUCT_DOMAIN_SOURCE: string;
+  agentInstructionFiles: readonly string[];
+  isAgentInstructionPath(candidate: string): boolean;
   workUnitMayWritePath(resolution: PhaseWriteBoundaryResolution, candidate: string,
     options?: { ownedPrefixes?: readonly string[]; includeFiles?: readonly string[] }): boolean;
+  workUnitWriteDisposition(resolution: PhaseWriteBoundaryResolution, candidate: string,
+    options?: { ownedPrefixes?: readonly string[]; includeFiles?: readonly string[] }, isNew?: boolean): 'allowed' | 'observed' | 'denied';
 };
 
 function toPosix(value: string): string {
@@ -275,10 +268,7 @@ export function readRepairResponsibilityContracts(
           diagnostics.push(`artifact ${output.artifact} produced by ${phase} is absent from inventory`);
           continue;
         }
-        const mapping = output.artifact === COVERAGE_EVIDENCE_ARTIFACT;
-        const coveragePath = mapping ? coverageEvidenceInventoryPath(registered.paths) : undefined;
-        const paths = mapping ? (coveragePath ? artifactReadCandidatePaths(options.projectRoot, options.feature, coveragePath) : [])
-          : registered.paths.flatMap(registeredPath => artifactCandidatePaths(options.projectRoot, options.feature, registeredPath));
+        const paths = registered.paths.flatMap(registeredPath => artifactCandidatePaths(options.projectRoot, options.feature, registeredPath));
         for (const candidate of paths) {
           addDomain(domains, seen, options.projectRoot, {
             owner: phase,
@@ -326,12 +316,6 @@ export function readRepairResponsibilityContracts(
     phaseSet.has('ut') &&
     active('ut') &&
     utContract?.produces.some((o) => o.kind === 'source') === true;
-  if (utProducesSource && utContract?.produces.some(output => output.kind === 'source' && output.id === UT_DAG_OUTPUT)) {
-    addDomain(domains, seen, options.projectRoot, {
-      owner: 'ut', kind: 'artifact', match: 'prefix',
-      path: ephemeralFlowDagDir(options.projectRoot, options.feature), source: UT_DAG_PRODUCER,
-    });
-  }
   const utRoots = options.resolveUtSourceRoots
     ? options.resolveUtSourceRoots(options.projectRoot, codingScope.modules)
     : (tryLoadUtSourceRootResolver(options.profileDir)?.(options.projectRoot, codingScope.modules) ?? []);
@@ -366,6 +350,7 @@ export function readRepairResponsibilityContracts(
   // Existing testing boundary includes phase diagnostics/captures beyond the two
   // narrative artifacts registered in the inventory.
   if (phaseSet.has('testing')) {
+    const reserved = featurePhaseReportsDir(options.projectRoot, options.feature, 'testing', options.frameworkRoot);
     for (const dir of [
       receiptDirPath(options.projectRoot, options.feature, 'testing'),
       featureFilePath(options.projectRoot, options.feature, 'device-testing'),
@@ -375,7 +360,8 @@ export function readRepairResponsibilityContracts(
         kind: 'phase_workspace',
         match: 'prefix',
         path: dir,
-        source: 'existing testing-write-boundary',
+        source: 'testing inputs and scripts',
+        excludedPrefixes: [reserved, featureFilePath(options.projectRoot, options.feature, 'device-testing/device-screenshots')],
       });
     }
   }
@@ -391,12 +377,10 @@ export function readRepairResponsibilityContracts(
 
   const immutableInputPaths = new Set<string>();
   if (options.executionRole) {
-    for (const file of workUnitProtectedRecordPaths(options.projectRoot, options.feature,
-      options.runId ? featureFilePath(options.projectRoot, options.feature, `goal-runs/${options.runId}`) : undefined)) immutableInputPaths.add(file);
     const { resolveEffectiveScopeSource } = require('./goal-run-creation') as typeof import('./goal-run-creation');
     const scope = options.executionScope ?? resolveEffectiveScopeSource(options.projectRoot, options.feature, options.runId)?.scope;
     const { resolveDependencyPath, inferLegacyProjectRoot } = require('./project-relative-path') as typeof import('./project-relative-path');
-    const { collectRequirementSsotPaths } = require('./fidelity-shared') as typeof import('./fidelity-shared');
+    const { collectRequirementSsotPaths } = require('./request-intake') as typeof import('./request-intake');
     for (const file of collectRequirementSsotPaths(options.projectRoot, options.feature, relFeaturesDir(options.projectRoot), { runId: options.runId })) {
       try { immutableInputPaths.add(normalizeResponsibilityPath(options.projectRoot, file)); }
       catch { /* Project-external original inputs remain outside this write boundary. */ }
@@ -530,8 +514,11 @@ export function independentArtifactRepairs(input: RepairResponsibilityContext & 
     const task = tasks.get(file) ?? { owner: owners[0], file, problems: [] };
     task.problems.push(problem); tasks.set(file, task);
   }
+  const directIndependentCheck = (problem: CurrentDispositionProblem) => problem.action === 'verify'
+    && (problem.id.startsWith('open_finding:') || problem.id === 'conclusion_with_verdict' && problem.owner === 'review')
+    && problem.owner === (problem.source_phase ?? problem.phase);
   const recheckFamilies = new Set([...(input.recheckFamilies ?? []), ...input.currentDisposition.completionBlocking
-    .filter(problem => problem.action === 'verify' && problem.id.startsWith('open_finding:') && problem.owner === (problem.source_phase ?? problem.phase))
+    .filter(directIndependentCheck)
     .map(problem => problem.owner!)]);
   const testStrength = input.currentDisposition.completionBlocking.filter(problem => problem.id === 'coding_existing_test_preserved' && problem.action === 'verify')
     .filter(problem => {
@@ -548,7 +535,7 @@ export function independentArtifactRepairs(input: RepairResponsibilityContext & 
     const outputs = context.contracts.domains.filter(domain => domain.owner === owner && domain.kind === 'artifact' && domain.match === 'exact');
     const ownArtifacts = new Set(outputs.map(domain => path.resolve(context.projectRoot!, domain.path)));
     const problems = input.currentDisposition.completionBlocking.filter(problem => owner === 'review' && testStrength.includes(problem) || (problem.source_phase ?? problem.phase) === owner
-      && (problem.action === 'repair' || problem.id.startsWith('open_finding:'))
+      && (problem.action === 'repair' || directIndependentCheck(problem))
       && (input.recheckFamilies?.includes(owner) || problem.action === 'verify' && problem.owner === owner)
       && (!problem.files?.length || problem.id.startsWith('open_finding:') || problem.files.some(file => ownArtifacts.has(path.resolve(context.projectRoot!, file))))
       && problem.owner !== 'framework' && !problem.id.startsWith('capability_'));
@@ -568,7 +555,6 @@ export function factsRepairResponsibility(input: RepairResponsibilityContext): R
   try {
     const { resolveFactsAbsPath } = require('./context-facts') as typeof import('./context-facts');
     const { parseContextExploration } = require('./context-exploration') as typeof import('./context-exploration');
-    const { loadPhaseEvidenceManifest, evidenceEntryMatchesCurrentFile } = require('./phase-evidence-manifest') as typeof import('./phase-evidence-manifest');
     const file = resolveFactsAbsPath(input.projectRoot, input.feature);
     const relative = normalizeResponsibilityPath(input.projectRoot, file);
     const { fm, error } = parseContextExploration(fs.readFileSync(file, 'utf8'));
@@ -580,12 +566,7 @@ export function factsRepairResponsibility(input: RepairResponsibilityContext): R
         && event.facts_context?.baseline && 'feature' in event.facts_context.subject && event.facts_context.subject.feature === input.feature)?.facts_context;
       owner = context?.baseline?.established_by;
     }
-    const declared = (fm as Record<string, unknown>).established_by;
-    if (!owner && typeof declared === 'string') {
-      const evidence = loadPhaseEvidenceManifest(input.projectRoot, input.feature, declared);
-      if (evidence?.integrityOk && [...evidence.manifest.inputs, ...evidence.manifest.outputs].some(entry => entry.path === relative
-        && entry.facts_phase === declared && evidenceEntryMatchesCurrentFile(input.projectRoot!, entry, input.feature!, input.authorityReaders))) owner = declared;
-    }
+
     return owner ? resolveRepairResponsibility({ ...input, target: { files: [relative], factsOwner: owner } }) : null;
   } catch { return null; }
 }
@@ -775,18 +756,6 @@ export function compareExistingTestPreservation(before: string | undefined, afte
   return { preserved, reason: preserved ? '既有用例定义与断言原样保留，未新增测试、断言或跳过声明' : '用例定义、断言或跳过声明发生变化；需独立核验当前授权验收与断言强度' };
 }
 
-function recordedUtClosureStatus(projectRoot: string, feature: string, outputs: readonly EvidenceEntry[]): HarnessRunSummary['closure_status'] {
-  try {
-    const summaryPath = path.join(featurePhaseReportsDir(projectRoot, feature, 'ut'), 'summary.json');
-    const binding = outputs.find(entry => path.resolve(projectRoot, entry.path) === summaryPath);
-    if (!binding?.sha256) return undefined;
-    const bytes = fs.readFileSync(summaryPath);
-    if (crypto.createHash('sha256').update(bytes).digest('hex') !== binding.sha256) return undefined;
-    const summary = JSON.parse(bytes.toString('utf8')) as HarnessRunSummary;
-    return summary?.feature === feature && summary.phase === 'ut' ? summary.closure_status : undefined;
-  } catch { return undefined; }
-}
-
 /** Re-read the selected historical test when old assertion preservation is at issue. */
 type TestPreservationInput = { projectRoot: string; feature: string; file: string; runId?: string; readGoalBaseline?: RepairResponsibilityContext['readGoalBaseline'] };
 
@@ -799,23 +768,8 @@ export function codingTestPreservation(input: TestPreservationInput): { preserve
     input = { ...input, file };
   } catch (error) { return { preserved: false, reason: `测试引用不在当前工程内：${(error as Error).message}` }; }
   const { readFileAtRef, resolveEffectiveDiffBaseline } = require('./git-diff') as typeof import('./git-diff');
-  const { loadPhaseEvidenceManifest, sha256File } = require('./phase-evidence-manifest') as typeof import('./phase-evidence-manifest');
-  const evidence = loadPhaseEvidenceManifest(input.projectRoot, input.feature, 'ut');
-  const recorded = evidence?.integrityOk && [...evidence.manifest.outputs, ...evidence.manifest.inputs]
-    .find(entry => entry.path === input.file && entry.exists && entry.sha256);
-  const current = sha256File(path.resolve(input.projectRoot, input.file));
   const baseline = input.readGoalBaseline?.() ?? resolveEffectiveDiffBaseline(input.projectRoot, input.feature, input.runId);
   const original = baseline.available ? readFileAtRef(input.projectRoot, baseline.baseSha, input.file) : null;
-  // An open UT result only records the tested input bytes.
-  if (recorded && evidence?.integrityOk && (!original || recorded.sha256 !== current)) {
-    const closure = recordedUtClosureStatus(input.projectRoot, input.feature, evidence.manifest.outputs);
-    if (closure === 'closed' && recorded.sha256 === current && !original) {
-      return { preserved: true, reason: '当前测试字节与已核验的 UT 原件一致' };
-    }
-    if (closure !== 'open' && (!original || crypto.createHash('sha256').update(original).digest('hex') !== recorded.sha256)) {
-      return { preserved: false, reason: '缺少与原 UT 报告绑定匹配的测试文本，既有断言保持待独立核验' };
-    }
-  }
   if (!baseline.available) return { preserved: false, reason: baseline.reason };
   const before = original ? { beforeText: original.toString('utf8') } : {};
   let after: string;
@@ -874,54 +828,3 @@ export function hasImplementationTypeCompatibilityChange(input: TestPreservation
   }
   return false;
 }
-
-/** Actual consumed inputs supply dependency facts; closure bookkeeping is not another semantic prerequisite. */
-export function readRepairDependencyContext(projectRoot: string, feature: string, workflow: WorkflowSpec,
-  scope: ExecutionScope, frameworkRoot: string) {
-  const { OBLIGATION_PROVIDERS, acceptsDefinitionInputProof, scopeDependencyEdges } = require('./execution-scope') as typeof import('./execution-scope');
-  const { loadPhaseEvidenceManifest } = require('./phase-evidence-manifest') as typeof import('./phase-evidence-manifest');
-  const inventory = loadArtifactInventory(frameworkRoot);
-  const contracts = phaseContractIndex(loadFeatureContracts(frameworkRoot));
-  const inputOwners = new Map<string, string>();
-  const inputEdges: Array<{ before: string; after: string }> = [];
-  const declaredEdges = scopeDependencyEdges(scope, workflow);
-  const isDownstream = (consumer: string, owner: string): boolean => {
-    const reached = new Set([consumer]);
-    for (let changed = true; changed;) {
-      changed = false;
-      for (const edge of declaredEdges) if (reached.has(edge.before) && !reached.has(edge.after)) { reached.add(edge.after); changed = true; }
-    }
-    return reached.has(owner);
-  };
-  for (const phase of workflow.artifacts.filter(artifact => artifact.scope === 'feature')) {
-    const definitionConsumer = (OBLIGATION_PROVIDERS[phase.obligation_provider_id ?? ''] ?? []).some(acceptsDefinitionInputProof);
-    const evidence = loadPhaseEvidenceManifest(projectRoot, feature, phase.id);
-    if (!evidence?.integrityOk) continue;
-    for (const entry of evidence.manifest.inputs) {
-      if (entry.facts_phase) continue;
-      const candidateOwners = [...contracts].filter(([, contract]) => contract.phase.produces.some(output => inventory.artifacts.find(artifact => artifact.id === output.artifact)?.paths
-        .some(file => artifactCandidatePaths(projectRoot, feature, file).some(candidate => path.resolve(candidate) === path.resolve(projectRoot, entry.path))))).map(([owner]) => owner);
-      const ownerPhase = entry.owner_phase ?? (candidateOwners.length === 1 ? candidateOwners[0] : undefined);
-      if (!ownerPhase || ownerPhase === phase.id) continue;
-      if (isDownstream(phase.id, ownerPhase)) continue;
-      const owner = contracts.get(ownerPhase)?.phase;
-      if (!owner) continue;
-      // Reading an existing downstream-owned file does not require that future phase
-      // to finish first. Explicit contract/control dependencies remain authoritative.
-      const sourceConsumed = !definitionConsumer && scope.obligations.filter(obligation => obligation.owner_phase === phase.id)
-        .some(obligation => obligation.basis.some(binding => binding.source.kind === 'derive' && binding.dependencies.some(dependency => {
-          const { resolveDependencyPath, inferLegacyProjectRoot } = require('./project-relative-path') as typeof import('./project-relative-path');
-          return path.resolve(resolveDependencyPath(projectRoot, dependency.path, inferLegacyProjectRoot(projectRoot, scope))) === path.resolve(projectRoot, entry.path);
-        })));
-      const actualOutput = owner.produces.some(output => output.kind === 'source' && sourceConsumed || inventory.artifacts.find(artifact => artifact.id === output.artifact)?.paths
-        .some(file => artifactCandidatePaths(projectRoot, feature, file).some(candidate => path.resolve(candidate) === path.resolve(projectRoot, entry.path))));
-      if (!actualOutput) continue;
-      // Source write attribution is not a global read prerequisite (spec/plan research
-      // existing code before coding executes). Only that concrete consumer gets its edge.
-      if (candidateOwners.includes(ownerPhase)) for (const key of [entry.path, path.resolve(projectRoot, entry.path), path.resolve(projectRoot, entry.path).replace(/\\/g, '/')]) inputOwners.set(key, ownerPhase);
-      if (!inputEdges.some(edge => edge.before === ownerPhase && edge.after === phase.id)) inputEdges.push({ before: ownerPhase, after: phase.id });
-    }
-  }
-  return { workflow, scope, inputOwners, inputEdges };
-}
-

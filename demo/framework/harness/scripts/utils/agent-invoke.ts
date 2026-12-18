@@ -8,6 +8,7 @@ import { execFile, spawn, type ChildProcess } from 'child_process';
 import crossSpawn from 'cross-spawn';
 import { loadFrameworkConfig } from '../../config';
 import type { UnattendedContract } from './goal-manifest';
+import { readOpaqueRequestBuildInputs } from './request-execution-inputs';
 import type { GoalCapabilitySpec } from './goal-adapter-capability';
 import {
   formatHeadlessBinaryIssue,
@@ -16,6 +17,7 @@ import {
   shouldUseCrossSpawn,
   type ResolvedHeadlessBinary,
 } from './headless-binary-resolve';
+import { codexTerminalFailureStatus } from './goal-headless-sentinel';
 import { MAISON_GOAL_HEADLESS_ENV, MAISON_GOAL_MODEL_PIN_ENV, applyGoalModelPinEnv } from './phase-state';
 import { deleteEnvKeyCaseInsensitive, sanitizeSpawnEnv, stripTrustAnchorEnv } from './process-integrity';
 import { createDshUsageCapture, deriveInvokeUsage, type AgentInvokeUsage, type UsageCaptureMethod } from './usage-capture';
@@ -308,6 +310,8 @@ export interface HeadlessInvokePlan {
   decodeStdout?: (raw: string) => string | null;
   /** Native readonly intent set by the visual plan builder, not a generic verifier request. */
   readonlyInvocation?: true;
+  /** Native DSH composition selected by the original request's signed authorization. */
+  managedExecutionOnly?: true;
   /** Projection of the responsibility's frozen pin, never an independent selection. */
   modelBinding?: string;
   argv: string[];
@@ -351,6 +355,8 @@ export function withProviderSession(plan: HeadlessInvokePlan, providerSessionId?
     argv.push('--resume', providerSessionId);
   } else if (plan.adapterName === 'deepseek-harness') {
     argv.push('--session-id', providerSessionId);
+    // The default preset only seeds new sessions. Reapply the current boundary on native adoption.
+    if (plan.readonlyInvocation && !plan.managedExecutionOnly) argv.push('--permission-mode', 'read-only', '--approval-policy', 'never');
   } else if (plan.adapterName === 'opencode') {
     argv.push('--session', providerSessionId);
   } else {
@@ -383,14 +389,19 @@ export function withFrozenModelArguments(plan: HeadlessInvokePlan): HeadlessInvo
   return { ...plan, argv };
 }
 
+export function supportsProviderSessionResume(adapterName: string): boolean {
+  return ['codex', 'claude', 'deepseek-harness', 'opencode'].includes(adapterName);
+}
+
 export function providerSessionRebuildReason(adapterName: string, options: {
   previousAuthorization?: UnattendedContract;
   authorization?: UnattendedContract;
   instructionsChanged?: boolean;
 }): string | undefined {
-  if (!['codex', 'claude', 'deepseek-harness', 'opencode'].includes(adapterName)) return 'provider_session_resume_unsupported';
+  if (!supportsProviderSessionResume(adapterName)) return 'provider_session_resume_unsupported';
   const key = (value: UnattendedContract | undefined): string => JSON.stringify(value && {
     write_mode: value.write_mode, approval_mode: value.approval_mode,
+    ...(value.managed_execution_only === true ? { managed_execution_only: true } : {}),
     ...(value.allowed_tools === undefined ? {} : { allowed_tools: [...value.allowed_tools].sort() }),
   });
   if (key(options.previousAuthorization) !== key(options.authorization)) return 'provider_session_authorization_changed';
@@ -398,14 +409,26 @@ export function providerSessionRebuildReason(adapterName: string, options: {
   return undefined;
 }
 
-/** Exact provider failures sampled by P1; authentication and service failures never match. */
+export const DSH_CONTEXT_WINDOW_REBUILD_REASON = 'provider_session_context_window_exceeded';
+
+export function isRecoverableProviderSessionReason(reason: unknown): boolean {
+  return reason === 'provider_session_not_found' || reason === 'provider_session_id_conflict'
+    || reason === 'provider_session_resume_not_accepted' || reason === DSH_CONTEXT_WINDOW_REBUILD_REASON;
+}
+
+/** Exact native provider failures; authentication and service failures never match. */
 export function providerSessionUnavailableReason(
-  adapterName: string | undefined, id: string, stdout: string, stderr: string,
+  adapterName: string | undefined, id: string, stdout: string, stderr: string, observedSessionId?: string,
 ): string | undefined {
   if (adapterName === 'codex' && stderr.split(/\r?\n/).some(line => line.trim()
     === `Error: thread/resume: thread/resume failed: no rollout found for thread id ${id} (code -32600)`)) {
     return 'provider_session_not_found';
   }
+  if (adapterName === 'deepseek-harness' && observedSessionId && observedSessionId !== id) return undefined;
+  // The stream scanner saw the initial envelope even when bounded stdout retains only the end.
+  let dshSession = observedSessionId === id;
+  let dshFinal = false;
+  let dshOverflow = false;
   for (const line of stdout.split(/\r?\n/)) {
     const record = parseEnvelopeLine(line);
     if (adapterName === 'claude' && record?.type === 'result' && record.is_error === true
@@ -416,13 +439,39 @@ export function providerSessionUnavailableReason(
       && record.message === `session "${id}" does not exist; omit --session-id to start a new Session`) {
       return 'provider_session_not_found';
     }
+    if (adapterName !== 'deepseek-harness') continue;
+    if (record?.type === 'session') {
+      if (record.sessionId !== id) return undefined;
+      dshSession = true;
+    }
+    const terminal = record?.reason as { kind?: unknown; error?: { code?: unknown } } | undefined;
+    if (record?.type === 'final') {
+      if (dshFinal) return undefined;
+      dshFinal = true;
+      dshOverflow = record.sessionId === id && terminal?.kind === 'error' && terminal.error?.code === 'CONTEXT_WINDOW_EXCEEDED'
+        && typeof record.text === 'string' && !record.text.trim();
+    }
   }
+  if (dshSession && dshOverflow) return DSH_CONTEXT_WINDOW_REBUILD_REASON;
   return undefined;
 }
 
+export function supportsNativeReadonlyInvocation(adapter?: string): boolean {
+  return adapter === 'codex' || adapter === 'claude' || adapter === 'deepseek-harness';
+}
+
 export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: AgentInvokeOptions): HeadlessInvokePlan {
-  const readonly = options.readonlyInvocation === true && ['codex', 'claude'].includes(plan.adapterName ?? '')
-    || plan.adapterName === 'deepseek-harness' && plan.readonlyInvocation === true;
+  const managed = options.authorization?.managed_execution_only === true;
+  if (managed && plan.adapterName !== 'deepseek-harness') {
+    throw new Error('provider_authorization_unsupported: 受管执行限定需要已验证的 DSH 后台组合');
+  }
+  const readonly = plan.adapterName === 'deepseek-harness' ? plan.readonlyInvocation === true
+    : options.readonlyInvocation === true && supportsNativeReadonlyInvocation(plan.adapterName);
+  if (plan.adapterName && !readonly) {
+    const support = assertAdapterHeadlessFullPermission(plan.adapterName);
+    if (!support.ok) throw new Error(support.reason);
+  }
+  if (options.readonlyInvocation && !readonly) throw new Error(`provider_authorization_unsupported: ${plan.adapterName ?? 'custom'} readonly invocation`);
   if (!options.authorization && !readonly) return plan;
   const argv = [...plan.argv];
   const authority = options.authorization;
@@ -456,11 +505,26 @@ export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: A
   } else if (plan.adapterName === 'deepseek-harness') {
     const patch = path.resolve(__dirname, '../../../agents/deepseek-harness/visual-readonly-patch.yaml');
     const lastPatch = argv.lastIndexOf('--patch');
-    if (readonly && (lastPatch < 0 || path.resolve(argv[lastPatch + 1] ?? '') !== patch)) {
+    const json = argv.indexOf('--json');
+    if (readonly && (lastPatch < 0 || json >= 0 && lastPatch >= json || path.resolve(argv[lastPatch + 1] ?? '') !== patch
+      || argv.slice(lastPatch + 2, json < 0 ? undefined : json).some(argument => argument.startsWith('--patch=')))) {
       throw new Error('provider_authorization_unsupported: deepseek-harness visual readonly patch must be last');
     }
-    if (!readonly && !fullAccess || authority?.allowed_tools !== undefined) {
+    if ((readonly || managed) && argv.some(argument => /^--(?:session-id|permission-mode|approval-policy|add-dir)(?:=|$)/.test(argument))) {
+      throw new Error(`provider_authorization_unsupported: deepseek-harness ${readonly ? 'readonly' : 'managed'} invocation owns session and permission options`);
+    }
+    if (!readonly && !fullAccess && !managed || authority?.allowed_tools !== undefined) {
       throw new Error('provider_authorization_unsupported: deepseek-harness requires a verified permission patch');
+    }
+    if (managed) {
+      if (argv[1] !== '--profile' || argv[2] !== 'headless' || json !== argv.length - 1) {
+        throw new Error('provider_authorization_unsupported: 受管执行限定需要标准 DSH headless 启动参数');
+      }
+      argv.splice(json, 0,
+        ...(!readonly ? ['--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-author-patch.yaml')] : []),
+        '--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-read-patch.yaml'));
+      argv.push('--permission-mode', readonly ? 'read-only' : 'workspace-write', '--approval-policy', 'never');
+      return { ...plan, argv, managedExecutionOnly: true };
     }
   } else if (readonly || !fullAccess || authority?.allowed_tools !== undefined) {
     throw new Error(`provider_authorization_unsupported: ${plan.adapterName ?? 'custom'}`);
@@ -1218,6 +1282,7 @@ export function buildAgentSpawnEnv(
   extraEnv?: Record<string, string>,
   adapterName?: string,
   readonlyInvocation = false,
+  managedExecutionOnly = false,
 ): NodeJS.ProcessEnv {
   const merged: NodeJS.ProcessEnv = { ...baseEnv };
   // d9e4b7c1 T1（v12 P2 泛化）：extraEnv 每个键先清大小写变体再写唯一键——父环境存在
@@ -1234,7 +1299,7 @@ export function buildAgentSpawnEnv(
   if (adapterName === 'deepseek-harness') {
     // 本次用途决定权限；父 shell 和 extraEnv 的残留不能改变档位。
     deleteEnvKeyCaseInsensitive(merged, 'DSH_PERMISSION_MODE');
-    merged.DSH_PERMISSION_MODE = readonlyInvocation ? 'read-only' : 'danger-full-access';
+    merged.DSH_PERMISSION_MODE = readonlyInvocation ? 'read-only' : managedExecutionOnly ? 'workspace-write' : 'danger-full-access';
   }
   // plan d7f3a9c4 t3：model pin 只随 extraEnv 显式带入——无 pin（extraEnv 缺键/空值）时显式
   // 清理父环境残留（含大小写变体），不得让陈旧 pin 漏入 agent 子进程冒充"已钉"。走共享
@@ -1307,7 +1372,7 @@ export function spawnHeadlessChild(
     return spawn(invocation.file, invocation.args, {
       cwd,
       // shim 字面设置同样经过清洗；runner 显式上下文优先，不能在清洗后回带信任锚。
-      env: buildAgentSpawnEnv(process.env, { ...resolved.env, ...opts.extraEnv }, plan.adapterName, plan.readonlyInvocation === true),
+      env: buildAgentSpawnEnv(process.env, { ...resolved.env, ...opts.extraEnv }, plan.adapterName, plan.readonlyInvocation === true, plan.managedExecutionOnly === true),
       stdio,
       shell: false as const,
       windowsHide: true,
@@ -1319,7 +1384,7 @@ export function spawnHeadlessChild(
     // P0-7①：agent 子进程剥离 NODE_OPTIONS 预加载注入（防经 agent 环境二次传导进工具链）。
     // t10（codex 六轮 P0-2）：信任锚材料不进 agent env。
     // b7e4d2a9 Todo3：合并后统一 strip + HEADLESS 最后定档（见 buildAgentSpawnEnv）。
-    env: buildAgentSpawnEnv(process.env, opts.extraEnv, plan.adapterName, plan.readonlyInvocation === true),
+    env: buildAgentSpawnEnv(process.env, opts.extraEnv, plan.adapterName, plan.readonlyInvocation === true, plan.managedExecutionOnly === true),
     stdio,
     detached: !isWin,
     shell: false as const,
@@ -1391,7 +1456,7 @@ async function spawnHeadlessAsync(
   opts: AgentInvokeOptions,
 ): Promise<AgentInvokeResult> {
   const started = Date.now();
-  const nativeModelEnv = buildAgentSpawnEnv(process.env, opts.extraEnv, plan.adapterName, plan.readonlyInvocation === true);
+  const nativeModelEnv = buildAgentSpawnEnv(process.env, opts.extraEnv, plan.adapterName, plan.readonlyInvocation === true, plan.managedExecutionOnly === true);
   let codexAfterBytes = 0;
   try {
     const previous = plan.adapterName === 'codex' && opts.providerSessionId ? nativeCodexSessionFile(opts.providerSessionId, nativeModelEnv) : undefined;
@@ -1862,7 +1927,8 @@ export async function invokeAgentHeadless(
   if (plan.adapterName) {
     try {
       const pin = parseAdapterModelBinding(plan.adapterName, plan.modelBinding);
-      assertModelReplay(pin, cwd, buildAgentSpawnEnv(process.env, opts?.extraEnv, plan.adapterName, plan.readonlyInvocation === true), invokeDeadline);
+      assertModelReplay(pin, cwd, buildAgentSpawnEnv(process.env, opts?.extraEnv, plan.adapterName, plan.readonlyInvocation === true,
+        plan.managedExecutionOnly === true), invokeDeadline);
       plan = withFrozenModelArguments(plan);
       opts = { ...opts, extraEnv: { ...opts?.extraEnv, [MAISON_GOAL_MODEL_PIN_ENV]: plan.modelBinding! } };
       if (['claude', 'codeagent'].includes(pin.adapter) && pin.provider) {
@@ -1885,7 +1951,19 @@ export async function invokeAgentHeadless(
       }
       if (pin.adapter === 'deepseek-harness') {
         opts.extraEnv!.DSH_HOME = dshModelHome(pin);
-        const failure = verifyDshModelConfig(plan.argv, pin, buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, plan.readonlyInvocation === true), cwd, invokeDeadline, plan.readonlyInvocation === true);
+        const readonly = plan.readonlyInvocation === true;
+        const managed = plan.managedExecutionOnly === true;
+        if (managed) {
+          try {
+            deleteEnvKeyCaseInsensitive(opts.extraEnv!, 'MAISON_DSH_OPAQUE_INPUTS');
+            opts.extraEnv!.MAISON_DSH_OPAQUE_INPUTS = JSON.stringify(
+              readOpaqueRequestBuildInputs(cwd, path.resolve(__dirname, '../../..')));
+          } catch {
+            throw new Error('provider_authorization_unsupported: 未能核对本项目的受管 DSH 私密输入范围；未启动模型请求');
+          }
+        }
+        const failure = verifyDshModelConfig(plan.argv, pin,
+          buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, readonly, managed), cwd, invokeDeadline, readonly, managed);
         if (failure) throw new Error(failure);
       } else if (plan.resolvedBinary && ['codex', 'claude', 'codeagent', 'cursor'].includes(pin.adapter)) {
         const failure = await verifyNativeModelCatalogue(plan.argv[0], pin, buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, plan.readonlyInvocation === true), cwd, invokeDeadline, opts.signal);
@@ -1904,14 +1982,143 @@ export async function invokeAgentHeadless(
   const result = await spawnHeadlessAsync(plan, cwd, { ...opts, ...(Number.isFinite(invokeDeadline)
     ? { deadlineMs: invokeDeadline, timeoutMs: Math.max(1, invokeDeadline - Date.now()) } : {}) });
   if (opts?.readonlyInvocation || plan.readonlyInvocation) {
-    result.readonly_enforced = ['codex', 'claude'].includes(plan.adapterName ?? '')
-      || plan.adapterName === 'deepseek-harness' && plan.readonlyInvocation === true;
+    result.readonly_enforced = plan.adapterName === 'deepseek-harness' ? plan.readonlyInvocation === true
+      : opts?.readonlyInvocation === true && supportsNativeReadonlyInvocation(plan.adapterName);
     if (!result.readonly_enforced) result.readonly_diagnostic =
       '当前 adapter 未强制原生只读；调用方须以既有调用前后快照核对实际写入，不能据此签发通过。';
   }
   if (opts?.providerSessionId && result.exitCode !== 0 && !result.completion_observed && !result.model_binding_mismatch) {
-    const reason = providerSessionUnavailableReason(plan.adapterName, opts.providerSessionId, result.stdout, result.stderr);
-    if (reason) result.nativeSessionRebuildReason = reason;
+    const reason = providerSessionUnavailableReason(plan.adapterName, opts.providerSessionId, result.stdout, result.stderr, result.provider_session_id);
+    if (reason && (reason !== DSH_CONTEXT_WINDOW_REBUILD_REASON || !result.timed_out && !result.interrupted)) result.nativeSessionRebuildReason = reason;
   }
   return result;
+}
+
+/** 硬失败分类所需的最小 invoke 事实（AgentInvokeResult 子集 + spawn_error）。 */
+export interface InvokeHardCliFailureFacts {
+  exitCode: number;
+  timed_out?: boolean;
+  silent_killed?: boolean;
+  skipped?: boolean;
+  stdout: string;
+  stderr: string;
+  spawn_error?: { code?: string; message: string };
+  /**
+   * codex `turn.failed` / 顶层 `error` 事件的**解析后**正文（agent-invoke 边界产出）。
+   * stdout 里同一信封是 JSON 字符串转义形态（`\"status\":400`），签名只能在这里命中。
+   */
+  terminal_error_excerpt?: string;
+}
+
+/**
+ * CLI/config 参数不兼容的 stderr 显式枚举签名（plan ④ 正则纪律）：
+ *  - 行首锚定（`^`）——`^error:` / `^Usage:` 单独出现会误判认证/额度/模型服务错误；
+ *  - 只认签名关键字本身，`Usage:` 仅作辅助特征、**不能单独触发**；
+ *  - 逐行限长（防 10KB 长行回溯灾难），禁 `[^\n]*` 前缀，禁全文 stringify。
+ */
+const HARD_CLI_STDERR_SIGNATURES: ReadonlyArray<RegExp> = [
+  // error: unknown argument '--foo' / error: unexpected argument '--foo' found / error: unrecognized option '--foo'
+  // `^[ \t]*` 只放行行首空白缩进（仍锚定行首，不是任意前缀——禁 `[^\n]*`）。
+  /^[ \t]*(?:error:\s*)?(?:unknown argument|unexpected argument|unrecognized option)/i,
+  // error: Error loading config ... / Error loading config: ...
+  /^[ \t]*(?:error:\s*)?Error loading config/i,
+];
+
+/** stderr 单行参与签名匹配的最大长度（超过即截断——只保留行首签名区）。 */
+const HARD_CLI_LINE_CAP = 1024;
+
+/**
+ * plan c4e8a1f7 T1a：已恢复的 Codex 结构化模型兼容 400 信封精确签名（脱敏 fixture）：
+ *   {"type":"error","status":400,"error":{"type":"invalid_request_error",
+ *    "message":"The 'gpt-5.6-luna' model requires a newer version of Codex. ..."}}
+ * 判据=签名键值同时在场（stdout/stderr 皆扫）。生产判据**不维护 model→CLI 版本静态表**；
+ * 只对实际调用返回的精确结构化永久错误 fail-fast，普通非零退出仍走原行为。
+ */
+const CODEX_400_ENVELOPE_SIGNATURES: ReadonlyArray<RegExp> = [
+  /"type"\s*:\s*"error"/,
+  /"status"\s*:\s*400/,
+  /"type"\s*:\s*"invalid_request_error"/,
+];
+
+/**
+ * 400 信封内的永久错误措辞 → 定性文案。每条对应一份宿主实采样本，不做泛化：
+ *  - requires a newer version of Codex：c4e8a1f7 事故（CLI 过旧）；
+ *  - model is not supported：2026-09-26 宿主 run 0457a6（`~/.codex/config.toml` 默认
+ *    模型在 ChatGPT 账号下不可用，run 未钉 --adapter-model）。
+ */
+const CODEX_400_PERMANENT_KINDS: ReadonlyArray<{ re: RegExp; label: string }> = [
+  {
+    re: /requires a newer version of Codex/i,
+    label: 'Codex 模型兼容硬错误：当前 Codex CLI 版本过低，模型要求更新版本（status=400 + invalid_request_error + requires a newer version of Codex）——升级 Codex CLI 后重跑，非内容失败。',
+  },
+  {
+    re: /model is not supported/i,
+    label: 'Codex 模型不可用硬错误：本次生效的模型（--adapter-model 钉值，未钉时为 adapter 用户配置的默认模型）不被当前 Codex 账号/CLI 支持（status=400 + invalid_request_error + model is not supported）——用 --adapter-model <可用模型> 钉一个可用模型后重跑，非内容失败。',
+  },
+];
+
+function matchCodex400Permanent(allOutput: string): { label: string; line: string } | null {
+  // 防御：只扫前 64KB（真实 400 信封体很小，签名在头部）。
+  const bounded = allOutput.length > HARD_CLI_LINE_CAP * 64
+    ? allOutput.slice(0, HARD_CLI_LINE_CAP * 64)
+    : allOutput;
+  if (!CODEX_400_ENVELOPE_SIGNATURES.every((re) => re.test(bounded))) return null;
+  for (const kind of CODEX_400_PERMANENT_KINDS) {
+    if (!kind.re.test(bounded)) continue;
+    const line = bounded.split(/\r?\n/).find((l) => kind.re.test(l.slice(0, HARD_CLI_LINE_CAP))) ?? '';
+    return { label: kind.label, line: line.trim().slice(0, 500) };
+  }
+  return null;
+}
+
+/** 400 信封 + 实采措辞表的命中（resolveInvokeHardCliFailure ③ 与 isModelUnsupportedFailure 共用同一判定）。 */
+function codexModel400Hit(facts: InvokeHardCliFailureFacts): { label: string; line: string } | null {
+  return matchCodex400Permanent(`${facts.terminal_error_excerpt ?? ''}\n${facts.stderr}\n${facts.stdout}`);
+}
+
+export function resolveInvokeHardCliFailure(
+  facts: InvokeHardCliFailureFacts,
+): string | null {
+  if (facts.skipped) return null;
+  if (facts.timed_out || facts.silent_killed) return null;
+  // ① child spawn race / guardian 建立失败：结构化事实在场即硬失败（不靠 stderr 猜）。
+  if (facts.spawn_error) {
+    const isGuardian =
+      facts.spawn_error.code === 'maison_guardian_containment_failed' ||
+      (facts.stderr || '').includes('[maison-guardian]');
+    return isGuardian
+      ? `guardian containment 建立失败（${facts.spawn_error.message}）`
+      : `child spawn error（${facts.spawn_error.code ?? 'spawn'}）：${facts.spawn_error.message}`;
+  }
+  // ③ Codex 结构化模型兼容 400（先于②判——它是 CLI 兼容类硬错误，run 必停机）。
+  // 解析后的 terminal 正文排最前：stdout 里的同一信封是转义形态，签名命不中。
+  if (facts.exitCode !== 0) {
+    if (facts.stderr.split(/\r?\n/).some(line => /^dsh: MISSING_CREDENTIAL:/.test(line))) {
+      return 'DSH 缺少凭据（MISSING_CREDENTIAL）：请在同一 DSH_HOME 的 DSH 模型设置中保存所选模型来源要求的密钥后重跑；'
+        + '也可配置到启动 Goal 的环境或 DSH_HOME/.env 后重跑。保存凭据优先于环境；'
+        + 'DSH 工具 shell 会过滤 KEY 类变量，不能假设主会话环境凭据会继承。不要输出密钥；这是外部配置错误，不是内容失败。';
+    }
+    const hit = codexModel400Hit(facts);
+    if (hit) return hit.line ? `${hit.label}原文：${hit.line}` : hit.label;
+    // plan 4e6fb3b6 §4：同一信封的 401/403（认证失败/无权限）同属外部硬失败——重试同一调用不会变；
+    // 只认 turn.failed 终态段（terminal 契约），429/5xx 归瞬时（goal-headless-sentinel），400 仍走上面。
+    // 没有真实 401/403 样本：按 400 真实信封形状加状态码识别，形态不同则落回既有路径。
+    const status = codexTerminalFailureStatus(facts.terminal_error_excerpt);
+    if (status === 401 || status === 403) {
+      return `Codex 认证/权限硬错误（status=${status}）：当前 Codex 登录状态或账号权限不允许本次调用——`
+        + `重新登录或换有权限的账号后重跑，非内容失败。原文：${facts.terminal_error_excerpt!.slice(0, 500)}`;
+    }
+  }
+  // ② CLI/config 参数不兼容——必要条件缺一不可。
+  if (facts.exitCode === 0) return null;
+  const lines = facts.stderr.split(/\r?\n/);
+  for (const line of lines) {
+    const capped = line.slice(0, HARD_CLI_LINE_CAP);
+    for (const sig of HARD_CLI_STDERR_SIGNATURES) {
+      if (sig.test(capped)) {
+        return `CLI/config 参数不兼容：${capped.trim().slice(0, 300)}`;
+      }
+    }
+  }
+  return null;
 }

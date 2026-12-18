@@ -116,7 +116,7 @@ export interface GitDiffOpts {
  *  · 无 run、显式值但 rev-parse 不通过 → `available:false`，只有这一种才 FAIL。
  */
 export type EffectiveDiffBaseline =
-  | { available: true; baseSha: string; source: 'run_base_sha' | 'legacy_coding_base_sha' | 'working_tree' }
+  | { available: true; baseSha: string; source: 'run_base_sha' | 'working_tree' }
   | { available: false; reason: string };
 
 export function resolveEffectiveDiffBaseline(projectRoot: string, feature: string, runId?: string): EffectiveDiffBaseline {

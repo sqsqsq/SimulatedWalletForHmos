@@ -3,6 +3,7 @@ import type { ChangeUnitArtifact } from './change-unit-model';
 import { ownersForAddress } from './change-unit-addressing';
 import { isApplicableView, isChangedView, nodeDeclaresChange } from './blueprint-views';
 import { currentScopeItems, requirementTraceability } from './blueprint-requirement-traceability';
+import { blueprintSourceRefs } from './blueprint-provenance';
 import { ClosureEvidenceLevel, ClosureRequirementInput, compareCodePoint, stableSortStrings } from './component-closure-model';
 
 export interface BlueprintDesignObligationInputs {
@@ -85,7 +86,7 @@ function addBlueprintObligations(
       const owners = ownersForAddress(inputs.currentUnits.map(unit => unit.changeUnit), address);
       const construction = viewChanged && (changedNode(node) || owners.length > 0);
       out.push(obligation(`blueprint-node:${viewId}:${nodeId}`, construction ? 'blueprint_target_node' : 'blueprint_current_fact', {
-        source_refs: nonEmptyString(asRecord(node.provenance)?.source_ref) ? [String(asRecord(node.provenance)?.source_ref)] : [],
+        source_refs: blueprintSourceRefs(node),
         blueprint_refs: [address],
         owner_hint_change_unit_ids: owners,
         evidence_level: construction ? 'unit_contract' : 'fact',
@@ -222,6 +223,7 @@ function addBlueprintObligations(
   }
   const decisionsAndGaps = asRecord(blueprint.decisions_and_gaps);
   for (const decision of asRecords(decisionsAndGaps?.decisions)) {
+    if (decision.kind === 'terminology_mapping') continue;
     const id = getId(decision, 'decision_id');
     if (!id) continue;
     const address = `decision:${id}`;
@@ -269,7 +271,7 @@ function addBlueprintObligations(
     const required = currentIds.has(neededBy) || neededBy === 'component-closure';
     out.push(obligation(`gap:${id}`, 'knowledge_gap', {
       required,
-      source_refs: nonEmptyString(asRecord(gap.provenance)?.source_ref) ? [String(asRecord(gap.provenance)?.source_ref)] : [],
+      source_refs: blueprintSourceRefs(gap),
       evidence_level: 'manual_risk',
       mapping_kind: 'fact',
       mapping_id: id,

@@ -103,6 +103,6 @@ flowchart LR
 
 ## 7. 相关文档
 
-- [business-ut.md](../skills/feature/business-ut.md)
+- [business-ut.md](../skills/business-ut.md)
 - [device-testing profile addendum](../../profiles/hmos-app/skills/device-testing/profile-addendum.md)
 - [compat-protocol-v1.md](../evolution/compat-protocol-v1.md)

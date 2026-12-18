@@ -17,17 +17,41 @@
 
 原 SID 只从该调用真实结构化流取得：Codex exec resume <准确ID>、Claude --resume <准确ID>、DSH --session-id <准确ID>。不猜 latest/last，不把 root/CU 或独核串入同一原生上下文。SID 缺失/失效或权限改变时，用当前原请求、输入、成果与反馈重建本单元专用上下文并披露，不能回主会话代施工。
 
+### 只核验的启动命令
+
+`--completion-target verification` 只交独立核验结论。反例保留原件和关闭条件，运行器不派施工作者或自动返修。选 `review`、`ut` 或 `testing` 只指定检查方法。源码审查和 UT 按实际源码及已获准的检查取证。
+
+**保留设备上的已装应用。** 用户原请求应明确只核验已装对象，提供包名、设备限制、要做的动作和应观察的结果。例如 `设备核验授权：保留现有安装`、`应用包名：com.example.app`、`设备序列号：LAB-EXAMPLE-01`。以下命令核验原授权设备上的已装对象。
+
+```sh
+npx ts-node scripts/goal-mode-entry.ts --prepare-run --run-mode attended --project-root "<宿主根>" --feature verify-installed --requirement-file doc/requirements/verify-installed.md --adapter "<当前adapter>" --completion-target verification --requested-phases testing
+```
+
+**核验源码候选并获准覆盖安装。** 用户须在原请求正文明确授权构建与覆盖安装，并说明应用包、设备限制、要做的动作和应观察的结果。一种写法是 `设备核验授权：构建并覆盖安装当前候选`，另列 `应用包名：com.example.app`、`设备序列号：LAB-EXAMPLE-01`。设备必须按原请求和既有设备策略唯一核定。作者或核验者的转述和附件说明不能提供该授权。确认真实授权后，首次签发用以下命令。
+
+```sh
+npx ts-node scripts/goal-mode-entry.ts --prepare-run --run-mode attended --project-root "<宿主根>" --feature verify-source --requirement-file doc/requirements/verify-source.md --adapter "<当前adapter>" --completion-target verification --requested-phases testing --verify-built-candidate-with-install
+```
+
+明确获准的源码真机核验会按既有构建工具准备同一候选。参数、检查组合、包名和设备标识各自都不能授予覆盖。存在相抵限制、对象无法绑定或必要权限缺失时保留相应缺证。已装对象的 UI 或 UT 需要替换安装才能运行时同样报告缺证。仅在原请求同时明确要求设备 UT 和授权覆盖同一应用包时，才可装载该候选的测试模块。若授权仅限主应用或禁止附装，则该设备 UT 记缺证。覆盖安装也不授予卸载或清数据。
+
+只要求设备 UT 时，上述源码核验命令用 `--requested-phases ut`。工程确需设备且原文已授权用同一包和设备执行该 UT 时，运行器会安排本候选的构建和设备 UT。本机 UT 沿本机工具执行。
+
+有人在场时使用返回的 `--next` 领取。有明确无人值守授权时，首次启动把同一请求、核验范围与适用参数交给 `goal-runner.ts --detach`。续接用原 run 的 `--next` 或 `--resume`，读取原签发授权。
+
 ## 停机后继续
 
 收到 `attention` 时先报告原因；仅当 `WAITING_EXTERNAL` / `STALLED` 的返回提示确认同机运行器仍存活且可续等，才在同一主会话用返回游标执行 `--after <cursor>` 续等原请求。`changed` 时先读新状态，尚在运行时用新返回的游标执行 `--after <cursor>` 续等，不签交付完成。
 
 重新发起原请求会先读原 active run、当前范围和真实结果。未知条件未变时保持同一等待，不新增作者、工具、run 或事件；实际 producer/对象/授权条件恢复后重新接入原 run，只补受影响部分。不能把 meta mtime、时间经过或取消终态当业务改善。
 
+原运行因外部条件停机时，先按停因核实恢复事实。例如通过 `device-policy.ts --check --json` 和 HDC 核对原授权设备与策略。确认原授权和截止仍有效、原调用已结束且没有未核实进程后，用 `goal-runner.ts --feature <原请求> --resume <原run> --force-resume` 显式补取尚未执行的证据，沿用原权限和截止。请求取消或时限到期时查看保留结果，缺授权时交原授权方，进程未结或不明时先观察并对账。
+
 真实 no_progress_guard 的相同差额保持暂停；明确继续使用原入口的 --force-resume 或受管会话 --force-takeover，仍须真实授权、原生停止确认、owner/fencing、写保护和原用户截止。已完成交付的新需求或明确重新交付按现 successor/范围修订契约处理，不用新目录洗掉失败。
 
 run-control.json 的 epoch、原 request、invoke_id、accepted report 与进程绑定仍是原恢复依据。只对精确 owner/PID/root 中断；不能碰其它任务、伪写 native end 或把未确认 quiesce 算结束。手工改 events、正式报告、manifest 身份或证据不构成恢复。
 
-前台持原 run、请求和游标等待，看到 `FAIL` 只等候或汇报。产品、契约、测试和证据由各自有写权的受管请求处理。签发到绑定、绑定到交回的差异供责任方核对，缺可信快照或出现冲突时保留原件并报告改动时段。快照不指认具体写者。
+前台持原 run、请求和游标观察，可统筹当前工作、转交用户补充和授权，并按返回的续接命令承接交回。产品、契约、测试和证据由各自有写权的受管请求处理。签发到绑定、绑定到交回的差异供责任方核对，缺可信快照或出现冲突时保留原件并报告改动时段。快照不指认具体写者。
 
 ## 活性与工具期限
 
@@ -49,7 +73,7 @@ run-control.json 的 epoch、原 request、invoke_id、accepted report 与进程
 
 显式选择通过 manifest 的 `adapter_model_pin: {adapter,value,provider?,reasoning_effort?,config_source?,route_identity?}` 或 `--adapter-model <完整ID> --adapter-provider <路由> [--adapter-reasoning <设置>] [--adapter-model-config <原生配置路径>]` 转交。模型 ID 中的斜杠保持原样。DSH 无显式模型参数时，从前台 agent shell 的 `DSH_SESSION_ID/DSH_HOME/DSH_PROFILE_DIR` 自动定位准确会话，复用启动时最后一个 `request/header` 及实际 profile 的 `cordis.patch.yml`；不要求人工猜测 seq，不默认取 desktop。三个 `--frontend-request-*` 参数保留为覆盖手段，原生配置来源须准确；Codex 请求 ID 为 turn_id。缺准确来源时保全等待，不从 lastUsed、最近会话、模型自称或后台默认值补齐。
 
-DSH 非秘密来源声明摘要保存在既有 pin 的 `route_identity`，最终 dump-config 必须与它一致；同路径 endpoint 改变也不可静默接受。补绑在锁内重读 manifest，既有截止时间等身份漂移须先处置；本次只授权模型字段。历史替代来源不授权新调用。独立视觉 CLI 可使用 `--visual-provider/--visual-reasoning/--visual-model-config`，缺省仅继承已授权的同 adapter 视觉配置；观察 sidecar 与评审回执按完整绑定复用，保留原调用身份。
+DSH 非秘密来源声明摘要保存在既有 pin 的 `route_identity`，最终 dump-config 必须与它一致；同路径 endpoint 改变也不可静默接受。补绑在锁内重读 manifest，既有截止时间等身份漂移须先处置；本次只授权模型字段。历史替代来源不授权新调用。
 
 DSH 内置 `deepseek-official/deepseek-account` 未在 profile 声明时，以实际 DSH 版本、provider、model 和生效的非秘密 endpoint 计算同一 pin 的路由身份；原生选择、版本与请求核对仍生效。profile 自定义路由继续核对来源声明。detach 子进程保留父进程已经捕获的 pin，当前配置只供核对，不重新授权 endpoint。视觉新建/接回统一裁决，显式改选可在同一锁内与主 pin 一起更新；OpenCode 的前台导出配置目录是来源定位参数，不是要求重复型号的改选参数。
 

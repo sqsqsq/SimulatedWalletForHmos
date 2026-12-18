@@ -7,10 +7,12 @@
  * Dump only:  --bundle <id> --dump-ui-only [--dump-ui-out <path>]
  * Observe:    --bundle <id> --steps "…" --observe-ui  (touch-only NL auto-run + dump + summarize)
  * Diagnose:   add --install-current-build (build the current working tree + force-install, before any other
- *             device step) and/or --measure-screen <screen_id> --feature <f> (screenshot + layout + measure the
- *             ui-spec elements of that screen; ui-spec read-only). Usable alone or with dump / observe / execute.
- *             All outputs stay under doc/features/_adhoc/testing/reports/ — diagnosis, not acceptance evidence
- *             (plan a2f7c9e4 §3.6).
+ *             device step). Usable alone or with dump / observe / execute.
+ *             Outputs go under doc/features/_adhoc/testing/reports/ unless --owner-feature names the requirement
+ *             or CU they belong to (plan 4688c97d §6).
+ * Ownership:  --owner-feature <existing requirement or CU> writes into that unit's testing/reports/adhoc-<ts>/ and
+ *             refreshes its home page. Nothing guesses the owner; unnamed runs stay in _adhoc. Whether a result is
+ *             accepted is decided by the independent verifier from its package identity, steps and assertions.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -29,12 +31,9 @@ import {
 } from '../../profiles/hmos-app/harness/app-snapshot-warmup';
 import { listSnapshotPages, isCacheLayoutMismatch, listSnapshotPageJsonPaths } from './utils/app-snapshot-cache-hint';
 import { ensureHypiumWorkDir } from '../../profiles/hmos-app/harness/device-test-hypium-workdir';
-import { featurePhaseReportsDir, loadFrameworkConfig } from '../config';
-import {
-  buildHylyreLayoutDumpFn,
-  buildHylyreVisualDiffScreenshotFn,
-} from '../../profiles/hmos-app/harness/visual-diff-hylyre-screenshot';
-import { installCurrentBuildForAdhoc, measureAdhocScreen } from './utils/adhoc-repair-diagnosis';
+import { featureDir, featurePhaseReportsDir } from '../config';
+import { refreshRequirementHome } from './utils/requirement-home';
+import { installCurrentBuildForAdhoc } from './utils/adhoc-repair-diagnosis';
 import { detectRepoLayout } from '../repo-layout';
 import {
   lintHylyrePlanMarkdown,
@@ -81,8 +80,8 @@ const argv = minimist(process.argv.slice(2), {
     'project-root',
     'p',
     'dump-ui-out',
-    'measure-screen',
     'feature',
+    'owner-feature',
   ],
   boolean: [
     'install-current-build',
@@ -134,7 +133,7 @@ function emitCacheLayoutStderr(cacheAbs: string, bundleId: string): void {
 
 function hylyreDirForRun(projectRoot: string): string {
   const ts = timestampSlug();
-  const dir = adhocHylyreRunDir(projectRoot, ts);
+  const dir = ownerFeature ? path.join(reportsBase, 'hylyre') : adhocHylyreRunDir(projectRoot, ts);
   fs.mkdirSync(dir, { recursive: true });
   return dir;
 }
@@ -205,8 +204,7 @@ const useNormalize = argv['no-normalize'] !== true;
 const dumpUiOutArg = (argv['dump-ui-out'] || '').trim();
 // plan a2f7c9e4 §3.6：返修局部诊断——装当前工作树的构建 / 量测某屏（产物只落 _adhoc）
 const installCurrentBuild = argv['install-current-build'] === true;
-const measureScreenId = (argv['measure-screen'] || '').trim();
-const measureFeature = (argv.feature || '').trim();
+const ownerFeature = (argv['owner-feature'] || '').trim();
 // 设备目标**只在门之后**读（c7d2a9e4 D1）：此前这里顶层读 env，而即席链从未起过门，
 // 于是 env 恒空、恢复桥"不对未知设备动手"整体跳过——登记好的凭据永远用不上。
 const continueSession = argv['continue-session'] === true;
@@ -215,20 +213,24 @@ const coldRestart = !continueSession && !process.argv.includes('--no-cold-restar
 
 if (!bundle) {
   console.error(
-    '用法: npm run adhoc-device-test -- --bundle <id> (--steps "…" | --plan <path> | --steps-file <path> | --dump-ui-only | --observe-ui) [--install-current-build] [--measure-screen <screen_id> --feature <f>]',
+    '用法: npm run adhoc-device-test -- --bundle <id> (--steps "…" | --plan <path> | --steps-file <path> | --dump-ui-only | --observe-ui) [--install-current-build] [--owner-feature <所属需求或 CU>]',
   );
   process.exit(2);
 }
-if (measureScreenId && !measureFeature) {
-  console.error('--measure-screen 需要 --feature <ui-spec 所属 feature>（只读其 ui-spec，产物仍落 _adhoc）');
+if (ownerFeature && (ownerFeature === ADHOC_FEATURE || !fs.existsSync(featureDir(projectRoot, ownerFeature)))) {
+  console.error(`--owner-feature 须是已有需求或 CU：${ownerFeature}`);
   process.exit(2);
 }
-/** 只碰设备、不跑步骤的模式：当前屏 dump / 只装当前构建 / 只量测 */
+/** 设备专项：抓控件树或安装当前构建 */
 const deviceOnly =
-  dumpUiOnly || (!stepsRaw && !planPathArg && !stepsFileArg && !observeUi && (installCurrentBuild || Boolean(measureScreenId)));
+  dumpUiOnly || (!stepsRaw && !planPathArg && !stepsFileArg && !observeUi && installCurrentBuild);
 
 const appSnapshotCacheAbs = resolveAppSnapshotCacheAbs(projectRoot);
-const reportsBase = featurePhaseReportsDir(projectRoot, ADHOC_FEATURE, 'testing', ADHOC_FRAMEWORK_ROOT);
+// A named owner gets one execution directory per run, so its logs and metas never mix with another execution.
+const reportsBase = ownerFeature
+  ? path.join(featurePhaseReportsDir(projectRoot, ownerFeature, 'testing', ADHOC_FRAMEWORK_ROOT), `adhoc-${timestampSlug()}`)
+  : featurePhaseReportsDir(projectRoot, ADHOC_FEATURE, 'testing', ADHOC_FRAMEWORK_ROOT);
+if (ownerFeature) process.on('exit', () => refreshRequirementHome(projectRoot, ownerFeature));
 const logPath = path.join(reportsBase, 'device-test-run.log');
 
 // 门与设备操作都要 await：本文件是顶层脚本，commonjs/ES2020 无顶层 await，
@@ -251,33 +253,10 @@ void (async (): Promise<void> => {
     console.error(`ADHOC_INSTALLED_HAP=${installed.hapPath}`);
     console.error(`ADHOC_HAP_SHA256_FULL=${installed.hapSha256Full ?? ''}`);
   };
-  /** 截图 + 布局 + 量测当前屏；全部写进 _adhoc 下的新目录 */
-  const measureCurrent = (pythonPath: string, deviceSn: string | undefined): boolean => {
-    if (!measureScreenId) return true;
-    logAdhocPhase('measure_screen');
-    const outDir = path.join(reportsBase, `measure-${timestampSlug()}`);
-    const capture = { pythonPath, hypiumWorkDir: ensureHypiumWorkDir(reportsBase), deviceSn, logPath };
-    const measured = measureAdhocScreen({
-      projectRoot,
-      feature: measureFeature,
-      screenId: measureScreenId,
-      outDir,
-      screenshot: buildHylyreVisualDiffScreenshotFn(capture),
-      layoutDump: buildHylyreLayoutDumpFn(capture),
-      deviceSn,
-      specVisualSources: loadFrameworkConfig(projectRoot).spec?.visual_sources,
-      log: line => console.log(line),
-    });
-    console.error(`ADHOC_MEASURE_DIR=${outDir}`);
-    if (!measured.ok) console.error(measured.reason);
-    return measured.ok;
-  };
-
-  // --- device-only modes: dump-ui-only / install-current-build / measure-screen ---
   if (deviceOnly) {
     logAdhocPhase(dumpUiOnly ? 'dump_ui_only' : 'device_diagnosis');
     // 只装当前构建不需要 hylyre（出包走 hvigor、装机走 hdc），不为它跑 ensure
-    const ready = dumpUiOnly || measureScreenId
+    const ready = dumpUiOnly
       ? ensureHylyreReady({
         projectRoot,
         harnessRoot: HARNESS_ROOT,
@@ -330,7 +309,6 @@ void (async (): Promise<void> => {
       const summary = runSummarizeDump(dump.outPath);
       if (summary) console.log(summary);
     }
-    if (!measureCurrent(ready?.pythonPath ?? '', deviceSn)) process.exit(1);
     process.exit(0);
   }
 
@@ -674,7 +652,6 @@ void (async (): Promise<void> => {
     }
   }
   // 步骤跑到位后再量测（跑失败就不在错屏上量）
-  const measuredOk = run.ok ? measureCurrent(ready.pythonPath, deviceSn) : true;
 
   if (!trace) {
     writeAdhocTracePlaceholder(traceOutPath, {
@@ -713,7 +690,7 @@ void (async (): Promise<void> => {
   console.log(
     JSON.stringify(
       {
-        ok: run.ok && !warmupDegraded && measuredOk,
+        ok: run.ok && !warmupDegraded,
         observe_ui: observeUi,
         skip_page_save: effectiveSkipPageSaveFinal,
         bundle,
@@ -728,7 +705,7 @@ void (async (): Promise<void> => {
   );
 
   printAdhocAnchors(anchors);
-  process.exit(run.ok && measuredOk ? 0 : 1);
+  process.exit(run.ok ? 0 : 1);
 })().catch((err: unknown) => {
   console.error((err as Error).stack ?? String(err));
   process.exit(1);

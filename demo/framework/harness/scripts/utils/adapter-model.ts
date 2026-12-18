@@ -6,8 +6,8 @@ import * as YAML from 'yaml';
 import crossSpawn from 'cross-spawn';
 import { parseEnv } from 'node:util';
 import { createHash } from 'crypto';
+import { pathToFileURL } from 'node:url';
 import { resolveHeadlessBinary } from './headless-binary-resolve';
-import type { ProviderRef } from './types';
 import { normalizeAdapterModelPin, type AdapterModelPin } from './goal-manifest';
 
 /** Value projection used by dispatch, native sessions, env and capability evidence. */
@@ -102,8 +102,10 @@ export function parseDshConfiguration(text: string): any[] {
   if (!Array.isArray(value)) throw modelSelectionWait('DSH 配置不是原生 entry list');
   return value;
 }
-export function dshEntries(entries: any[]): any[] {
-  return entries.flatMap(entry => [entry, ...(entry.group && Array.isArray(entry.config) ? dshEntries(entry.config) : [])]);
+export function dshEntries(entries: any[], activeOnly = false): any[] {
+  return entries.flatMap(entry => activeOnly && entry.disabled === true ? [] : [
+    entry, ...(entry.group && Array.isArray(entry.config) ? dshEntries(entry.config, activeOnly) : []),
+  ]);
 }
 export function dshModelSource(pin: AdapterModelPin, env: NodeJS.ProcessEnv = process.env): string {
   if (pin.config_source) return pin.config_source;
@@ -322,21 +324,16 @@ export function readFrontendModelRequest(input: { adapter: string; projectRoot: 
 
 /** Reuse the manifest conversion and existing request/report lifecycle for task-authorized changes. */
 export function rebindTaskModel<T extends import('./goal-manifest').GoalRunManifest>(manifest: T, pin: AdapterModelPin | undefined,
-  projectRoot: string, override: boolean, visualPin?: ProviderRef): T {
+  projectRoot: string, override: boolean): T {
   const choose = (current: T) => {
     const model = pin && !(pin.source === 'frontend' && current.adapter_model_pin) ? pin : current.adapter_model_pin;
-    const visual = (require('./goal-manifest-cli') as typeof import('./goal-manifest-cli')).resolveFinalVisualProviderPin({
-      cliRef: visualPin, manifestPin: current.visual_provider_pin, isResume: true, hasManifestFlag: false, isSuccessor: false, overrideManifest: override });
-    if (!visual.ok) throw modelSelectionWait(visual.message);
     const fields: string[] = [];
     if (adapterModelBinding(model) !== adapterModelBinding(current.adapter_model_pin)) {
       if (current.adapter_model_pin && !override) throw modelSelectionWait('任务模型改选需要 --override-manifest 授权');
       if (model?.adapter !== current.adapter) throw modelSelectionWait('模型绑定 adapter 与原任务不同');
       fields.push('adapter_model_pin');
     }
-    if (visual.pin?.adapter !== current.visual_provider_pin?.adapter
-      || adapterModelBinding(visual.pin && { ...visual.pin, value: visual.pin.model }) !== adapterModelBinding(current.visual_provider_pin && { ...current.visual_provider_pin, value: current.visual_provider_pin.model })) fields.push('visual_provider_pin');
-    return { model, visual: visual.pin, fields };
+    return { model, fields };
   };
   if (!choose(manifest).fields.length) return manifest;
   const runDir = path.resolve(projectRoot, manifest.report_dir);
@@ -379,8 +376,7 @@ export function rebindTaskModel<T extends import('./goal-manifest').GoalRunManif
       details: '任务模型已授权变更；此旧绑定请求尚未执行，保留事实后按新绑定重新签发。' }, emit });
     owners.releaseRunOwner(runDir, issued.request.context.owner);
   }
-  const result = { ...manifest, ...(selected.fields.includes('adapter_model_pin') ? { adapter_model_pin: model } : {}),
-    ...(selected.fields.includes('visual_provider_pin') ? { visual_provider_pin: selected.visual } : {}) };
+  const result = { ...manifest, adapter_model_pin: model };
   contract.writeGoalManifest(result, projectRoot);
   emit({ type: 'manifest_identity_rebase', to_fields: contract.computeManifestIdentityFields(result), changed_fields: selected.fields, authorized_by: override ? '--override-manifest' : 'task_model_selection' });
   return result;
@@ -432,7 +428,10 @@ function claudeModelConfig(adapter: string, env: NodeJS.ProcessEnv): string {
   return path.join(home, 'settings.json');
 }
 
-function claudeStageFrontendPin(argv: Record<string, any>, projectRoot: string, env: NodeJS.ProcessEnv): AdapterModelPin | undefined {
+type PublicationInvocation = { blueprintId: string; requestFile: string };
+
+function claudeStageFrontendPin(argv: Record<string, any>, projectRoot: string, env: NodeJS.ProcessEnv,
+  publication?: PublicationInvocation): AdapterModelPin | undefined {
   const sessionId = argv['frontend-session-id'] ?? env.CLAUDE_CODE_SESSION_ID;
   if (!sessionId) return undefined;
   if (env.CLAUDE_CODE_SESSION_ID && env.CLAUDE_CODE_SESSION_ID !== sessionId) throw modelSelectionWait('Claude 工具 shell 与前台 session ID 冲突');
@@ -445,9 +444,16 @@ function claudeStageFrontendPin(argv: Record<string, any>, projectRoot: string, 
   const root = rows.find(row => row.sessionId === sessionId && typeof row.cwd === 'string' && !row.isSidechain && !row.agentId)?.cwd;
   if (!root || !nativeRequest.samePath(root, projectRoot)) throw modelSelectionWait('Claude 前台原件不属于准确主 session / 项目');
   const target = (command: unknown): boolean => {
-    if (typeof command !== 'string' || !/(?:^|\s)--execute-verifier(?:\s|$)/.test(command)) return false;
-    const flag = (key: string) => new RegExp(`(?:^|\\s)--${key}\\s+["']?([^\\s"']+)`).exec(command)?.[1];
-    return flag('phase') === argv.phase && flag('feature') === argv.feature;
+    if (typeof command !== 'string') return false;
+    const flag = (key: string) => {
+      const match = new RegExp(`(?:^|\\s)--${key}(?:\\s+|=)(?:"([^"]*)"|'([^']*)'|([^\\s"';&|]+))`).exec(command);
+      return match?.[1] ?? match?.[2] ?? match?.[3];
+    };
+    if (!publication) return /(?:^|\s)--execute-verifier(?:\s|$)/.test(command) && flag('phase') === argv.phase && flag('feature') === argv.feature;
+    const request = flag('request-file');
+    return /(?:^|\s)(?:check:component-blueprint|(?:[^\s]*[\\/])?check-component-blueprint\.ts)(?:\s|$)/.test(command)
+      && /(?:^|\s)--deliver-publication(?:\s|$)/.test(command) && flag('blueprint') === publication.blueprintId
+      && !!request && nativeRequest.samePath(path.resolve(projectRoot, request), publication.requestFile);
   };
   const requested = argv['frontend-request-id'];
   const calls = new Map<string, any>();
@@ -530,7 +536,8 @@ function openCodeStageFrontendPin(argv: Record<string, any>, projectRoot: string
 }
 
 /** Resolve only a first dispatch. A previous invocation's binding remains authoritative. */
-export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: string, projectRoot: string, frozen?: AdapterModelPin): AdapterModelPin | undefined {
+function launchStandaloneModelPin(argv: Record<string, any>, adapter: string, projectRoot: string, frozen?: AdapterModelPin,
+  publication?: PublicationInvocation): AdapterModelPin | undefined {
   if (frozen) {
     if (frozen.adapter !== adapter) throw modelSelectionWait('已冻结模型的 adapter 与本阶段执行者不一致');
     return frozen;
@@ -539,7 +546,7 @@ export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: 
   const explicit = argv['adapter-model'] !== undefined;
   const supplied = ['adapter-provider', 'adapter-reasoning'].some(key => argv[key] !== undefined);
   if (supplied && !explicit) throw modelSelectionWait('显式路由或推理改选须提供正式模型 ID');
-  if (adapter === 'claude' && !explicit) return claudeStageFrontendPin(argv, projectRoot, env);
+  if (adapter === 'claude' && !explicit) return claudeStageFrontendPin(argv, projectRoot, env, publication);
   if (['claude', 'codeagent'].includes(adapter) && explicit) {
     const config = path.resolve(projectRoot, argv['adapter-model-config'] ?? claudeModelConfig(adapter, env));
     return launchModelPin({ ...argv, 'frontend-request-file': undefined, 'adapter-model-config': config,
@@ -554,6 +561,28 @@ export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: 
     if (adapter === 'opencode' && !explicit) return openCodeStageFrontendPin(argv, projectRoot, env);
   }
   return freezeModelPin(launchModelPin(argv, adapter, projectRoot), projectRoot);
+}
+
+export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: string, projectRoot: string, frozen?: AdapterModelPin): AdapterModelPin | undefined {
+  return launchStandaloneModelPin(argv, adapter, projectRoot, frozen);
+}
+
+/** An issued independent context retains its route across resume and local config changes. */
+export function independentVerifierSelection(projectRoot: string, manifest: import('./goal-manifest').GoalRunManifest,
+  prior?: { adapter: string; adapterModel?: string }): { adapter: string; pin?: AdapterModelPin } {
+  if (prior) return { adapter: prior.adapter, pin: parseAdapterModelBinding(prior.adapter, prior.adapterModel) };
+  const { loadLocalConfig } = require('./framework-local-config') as typeof import('./framework-local-config');
+  const configured = loadLocalConfig(projectRoot)?.independent_verifier;
+  if (!configured) return { adapter: manifest.adapter ?? 'generic', pin: manifest.adapter_model_pin };
+  const pin = freezeModelPin(normalizeAdapterModelPin(configured), projectRoot);
+  if (!pin) throw modelSelectionWait('独立核验配置缺少真实模型身份');
+  assertModelReplay(pin, projectRoot, process.env, manifest.user_deadline_at ? Date.parse(manifest.user_deadline_at) : Infinity);
+  return { adapter: pin.adapter, pin: launchStageVerifierModelPin({}, pin.adapter, projectRoot, pin) };
+}
+
+export function launchDesignPublicationModelPin(argv: Record<string, any>, adapter: string, projectRoot: string,
+  publication: PublicationInvocation, frozen?: AdapterModelPin): AdapterModelPin | undefined {
+  return launchStandaloneModelPin(argv, adapter, projectRoot, frozen, publication);
 }
 
 export function assertModelReplay(pin?: AdapterModelPin, cwd = process.cwd(), env = process.env, deadline = Infinity): asserts pin is AdapterModelPin {
@@ -689,14 +718,113 @@ export function modelMismatchInEvents(adapter: string, binding: string | undefin
   return undefined;
 }
 
+// Alternate entry IDs can introduce the same native action surfaces from user config.
+const DSH_READONLY_ACTION_PLUGINS = /^@deepseek-ai\/dsh-(?:tool-(?:bash|pwsh|terminal|jobs|workflow|web|exec-host|goal|schedule|document|workspace-dependencies|str-replace-editor|executor-ptc|registry-ptc)(?:-persistent)?|workflow-ptc|ptc-runtime(?:-node)?|plugin-manager\/tools|mcp-(?:client|manager|resources)|computer-use)(?:\/|$)/;
+
+function verifyDshReadonlyConfig(entries: ReturnType<typeof dshEntries>): string | undefined {
+  const permission = entries.find(row => row.id === 'permission');
+  const preset = permission?.config?.presets?.['read-only'];
+  if (permission?.config?.defaultPreset !== 'read-only'
+    || preset?.sandbox !== 'read-only' || preset?.approval !== 'never') return 'DSH 视觉只读权限补丁未生效';
+
+  if (entries.find(row => row.id === 'sandbox-policy')?.config?.mode !== 'read-only'
+    || entries.find(row => row.id === 'approval')?.config?.policy !== 'never') return 'DSH 最终 sandbox/approval 设置与只读边界不同';
+
+  const unsafe = entries.find(row => DSH_READONLY_ACTION_PLUGINS.test(row.name)
+    || row.name === '@deepseek-ai/dsh-tool-fs' && (row.config?.write !== false || row.config?.edit !== false || row.config?.applyPatch !== false));
+  if (unsafe) return `DSH 只读调用发现启用的原生操作入口 ${unsafe.id}，未启动模型请求`;
+
+  const unsafeDelegation = entries.find(row => row.name === '@deepseek-ai/dsh-tool-subagent' && (
+    !['spawn', 'fork'].includes(row.config?.provider) || row.config?.agentOptions !== undefined
+    || row.config?.agentPreset !== undefined || row.config?.allowedAgentPresets !== undefined
+    || ![undefined, false].includes(row.config?.modelSelection) || ![undefined, false].includes(row.config?.modelDiscovery)
+  ));
+  if (unsafeDelegation) return `DSH 只读调用发现可改写子会话作用域或模型的入口 ${unsafeDelegation.id}，未启动模型请求`;
+  return undefined;
+}
+
+const DSH_MANAGED_NATIVE_TOOLS = new Set([
+  'tool-fs', 'tool-fs-search', 'tool-registry-native', 'tool-executor-native', 'tool-subagent', 'tool-subagent-control',
+  'tool-agent-team', 'tool-todo', 'tool-skill', 'tool-call-timeout-policy',
+]);
+
+const dshManagedReadScopeModule = (): string =>
+  pathToFileURL(path.resolve(__dirname, '../../../agents/deepseek-harness/managed-read-scope.cjs')).href;
+
+function verifyDshManagedConfig(entries: ReturnType<typeof dshEntries>, cwd: string, readonly: boolean): string | undefined {
+  const refuse = (reason: string) => `provider_authorization_unsupported: DSH 受管执行限定${reason}；未启动模型请求`;
+  const native = '@deepseek-ai/dsh-';
+  const required = {
+    permission: 'permission-presets', 'sandbox-policy': 'sandbox-policy', approval: 'user-approval',
+    'fs-sandbox': 'fs-sandbox', 'tool-fs': 'tool-fs', 'tool-fs-search': 'tool-fs-search', 'tool-registry-native': 'tool-registry-native',
+  };
+  for (const [id, plugin] of Object.entries(required)) {
+    const matches = entries.filter(row => row.id === id || row.name === native + plugin);
+    if (matches.length !== 1 || matches[0].id !== id || matches[0].name !== native + plugin) {
+      return refuse(`缺少唯一原生组件 ${id}`);
+    }
+  }
+  const mode = readonly ? 'read-only' : 'workspace-write';
+  const permission = entries.find(row => row.id === 'permission')!.config;
+  const preset = permission?.presets?.[mode];
+  const policy = entries.find(row => row.id === 'sandbox-policy')!.config;
+  const workspace = policy?.workspaceRoot;
+  if (permission?.defaultPreset !== mode || Object.keys(permission?.presets ?? {}).length !== 1
+    || preset?.sandbox !== mode || preset?.approval !== 'never' || policy?.mode !== mode
+    || !(workspace?.__jsExpr === 'process.cwd()' || typeof workspace === 'string' && path.resolve(workspace) === path.resolve(cwd))
+    || policy?.additionalWritableRoots !== undefined && (!Array.isArray(policy.additionalWritableRoots) || policy.additionalWritableRoots.length)
+    || entries.find(row => row.id === 'approval')?.config?.policy !== 'never') return refuse('的工作区或审批设置与签发不符');
+  const fsTools = entries.find(row => row.id === 'tool-fs')!.config;
+  if (fsTools?.read !== true || fsTools?.readImage !== true
+    || ['write', 'edit', 'applyPatch'].some(key => fsTools?.[key] !== !readonly)) return refuse('的原生文件工具与签发不符');
+  const scopes = entries.filter(row => row.id === 'maison-managed-read-scope');
+  const runner = entries.filter(row => row.id === 'headless-runner' || row.name === native + 'headless');
+  const module = dshManagedReadScopeModule();
+  const skills = entries.filter(row => row.id === 'skill-filesystem' || row.name === native + 'skill-filesystem');
+  if (scopes.length !== 1 || scopes[0].name !== module
+    || runner.length !== 1 || runner[0].name !== native + 'headless'
+    || JSON.stringify(runner[0].inject) !== '["headlessStartup","maisonManagedReadScope"]') {
+    return refuse('缺少发布件内已绑定的原生读取范围');
+  }
+  if (skills.length > 1 || skills.some(row => row.id !== 'skill-filesystem' || row.name !== native + 'skill-filesystem'
+    || row.config?.includeDefaultRoots !== false || row.config?.bundledSkillDir !== undefined
+    || JSON.stringify(row.config?.customSkillDirs) !== '[".dsh/skills",".agents/skills"]')
+    || entries.some(row => row.name === native + 'upstream-skills')) {
+    return refuse('的技能来源超出本次项目范围');
+  }
+  const source = entries.find(row => {
+    if (row === scopes[0]) return false;
+    if (row.group && Array.isArray(row.config) && row.name === undefined) return false;
+    if (row.name === '@deepseek-ai/cordis-plugin-timer') return false;
+    if (typeof row.name !== 'string' || !row.name.startsWith(native)) return true;
+    const plugin = row.name.slice(native.length);
+    if (DSH_READONLY_ACTION_PLUGINS.test(row.name)
+      || /^(?:hmr|mcp-|exec-host|fs-exec-host|agent-preset$|agent-preset\/|workflow-|ptc-|terminal-|computer-use|cua-|app-cast|subagent-(?!spawn-in-process$|fork-in-process$))/u.test(plugin)) return true;
+    return plugin.startsWith('tool-') && !DSH_MANAGED_NATIVE_TOOLS.has(plugin);
+  });
+  if (source) return refuse('包含未获准的原生或外部工具组件');
+  const delegation = entries.filter(row => row.name === native + 'tool-subagent').some(row => {
+    const provider = row.config?.provider;
+    return !['spawn', 'fork'].includes(provider)
+      || entries.filter(entry => entry.name === `${native}subagent-${provider}-in-process`
+        && entry.config?.providerName === provider).length !== 1
+      || row.config?.agentOptions !== undefined || row.config?.agentPreset !== undefined || row.config?.allowedAgentPresets !== undefined
+      || ![undefined, false].includes(row.config?.modelSelection) || ![undefined, false].includes(row.config?.modelDiscovery);
+  });
+  if (delegation) return refuse('包含可另选子会话执行组合的委派');
+  return undefined;
+}
+
 /** Final native composition, after authorization/resume transforms; never a credential precheck. */
-export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: NodeJS.ProcessEnv, cwd: string, deadline = Infinity, readonlyInvocation = false): string | undefined {
+export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: NodeJS.ProcessEnv, cwd: string, deadline = Infinity,
+  readonlyInvocation = false, managedExecutionOnly = false): string | undefined {
   assertModelReplay(pin, cwd, env, deadline);
-  const args = argv.slice(1).filter(arg => arg !== '--json');
-  const sid = args.indexOf('--session-id'); if (sid >= 0) args.splice(sid, 2);
+  // The first inner-app option ends the launcher's profile and patch arguments.
+  const appArgs = argv.findIndex(arg => arg === '--json' || arg === '--session-id');
+  const args = argv.slice(1, appArgs < 0 ? undefined : appArgs);
   const config = readNativeModelMetadata(argv[0], [...args, '--dump-config'], env, cwd, deadline);
   try {
-    const entries = dshEntries(parseDshConfiguration(config));
+    const entries = dshEntries(parseDshConfiguration(config), readonlyInvocation || managedExecutionOnly);
     const selection = entries.find(row => row.id === 'agent-default-model')?.config;
     const expected = { provider: pin.provider, model: pin.value, reasoningEffort: pin.reasoning_effort };
     const expr = (key: string) => `JSON.parse(process.env.MAISON_GOAL_MODEL_PIN).${key}`;
@@ -715,11 +843,9 @@ export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: 
       for (const key of ['contextWindow', 'input']) if (JSON.stringify(model?.[key]) !== JSON.stringify(source.model[key])) return `DSH 模型来源 ${key} 不一致`;
       if (!model) return 'DSH 模型来源未生效';
     }
-    const permission = entries.find(row => row.id === 'permission')?.config;
-    if (readonlyInvocation) {
-      const preset = permission?.presets?.['read-only'];
-      if (permission?.defaultPreset !== 'read-only' || preset?.sandbox !== 'read-only' || preset?.approval !== 'never') return 'DSH 视觉只读权限补丁未生效';
-    } else if (permission?.defaultPreset !== 'danger-full-access') return 'DSH 框架权限补丁未生效';
+    if (managedExecutionOnly) return verifyDshManagedConfig(entries, cwd, readonlyInvocation);
+    if (readonlyInvocation) return verifyDshReadonlyConfig(entries);
+    if (entries.find(row => row.id === 'permission')?.config?.defaultPreset !== 'danger-full-access') return 'DSH 框架权限补丁未生效';
   } catch { return 'DSH 最终配置无法与前台模型来源精确核对'; }
   return undefined;
 }

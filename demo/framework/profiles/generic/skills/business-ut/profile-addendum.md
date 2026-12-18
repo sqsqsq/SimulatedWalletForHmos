@@ -1,10 +1,3 @@
-# `generic` · Skill `business-ut` profile addendum
+# generic 的业务 UT
 
-`generic` 通常**禁用 UT 阶段Harness**（无 `ohosTest`、无 hvigor 装机用例）。本 Skill 的流程与模板仍可作为**文档化 UT 策略**参考，但不要求生成可执行的 `.test.ets` 或 Hypium 产物。
-
-- **`acceptance.yaml` > `device_focus`**：按 AC/BD 的 `ut_layer∈{device,both}` 声明真机可观察要点；device-testing 据此派生 test-plan。已废弃 `device-testing-todo.md`。
-- 需要 **Hypium / hdc / 编译 HAP** 时，应切换至 `hmos-app`（或等价端侧 profile）并阅读其 `profile-addendum` 与 `profiles/hmos-app/skills/business-ut/` 资产。
-
-## Context Exploration Gate（profile 补充）
-
-未启用 Hypium 时，`context-exploration.md` 仍须覆盖 acceptance/spec/plan/contracts 与计划中的 device 待验项；自动化 UT 相关目录可标为 N/A。
+先读真实业务入口、现有测试、用户预期和实际能执行的工具。用例设计直接交付测试方案与可观察预期。需要写或执行时，沿[具名 UT](../../../../skills/reference/business-ut-workflow-detail.md#具名-ut-执行)准备实际载体。若当前 profile 只提供设计方法，报告缺少可执行能力及未验证范围。

@@ -9,7 +9,7 @@ import {
   issue,
   nonEmptyString,
 } from './component-blueprint-model';
-import { isUiComponent, isBlueprintUiTarget, blueprintUiComponents, blueprintComponentDecisions, selectionShapeIssues, readComponentIndex, componentDependencyAllowed, resolveAdmittedModules, AdmittedModules } from './component-assets';
+import { isUiComponent, isBlueprintUiTarget, blueprintUiComponents, blueprintComponentDecisions, blueprintTargetComponents, selectionShapeIssues, readComponentIndex, readComponentCatalog, componentDependencyAllowed, resolveAdmittedModules, AdmittedModules } from './component-assets';
 import { relComponentIndex, relComponentCatalog, loadArchitectureDsl, type ArchitectureDsl } from '../../config';
 import { isChangedView } from './blueprint-views';
 
@@ -91,16 +91,30 @@ export function validateEvolutionDecisions(blueprint: BlueprintRecord, projectRo
     const nodeId = /^view:development\/node:(.+)$/.exec(String(decision.target_ref))?.[1];
     const node = asRecords(development?.nodes).find(n => n.node_id === nodeId);
     if (!nodeId || !node || !isBlueprintUiTarget(node)) out.push(issue('blueprint_asset_target_invalid', `${base}.target_ref`, '选型必须指向既有 development UI 节点或承载 UI 施工契约的节点。'));
+    else {
+      const components = blueprintTargetComponents(node, message => out.push(issue('blueprint_asset_target_invalid', `${base}.target_ref`, message)));
+      if (!components.length) out.push(issue('blueprint_asset_target_invalid', `${base}.target_ref`, 'UI 选型目标必须声明实际 file/name；已发现页面与选中写集分别记录。'));
+    }
     if (development?.evolution_impact === 'verified_unchanged') out.push(issue('blueprint_view_unchanged_masks_change', base, 'verified_unchanged development 不得产生选型决策。'));
     if (asStrings(decision.verification_refs).length === 0 || !nonEmptyString(decision.owner)) out.push(issue('blueprint_asset_selection_invalid', base, '选型必须有 owner 与 verification_refs。'));
     if (projectRoot) {
       if (!index) out.push(issue('blueprint_asset_index_missing', base, '索引不可用，不得伪造选型。'));
-      const source = String(asRecord(decision.provenance)?.source_ref ?? '');
-      const sourceFile = [relComponentIndex(projectRoot), relComponentCatalog(projectRoot)].find(p => source === p || source.startsWith(`${p}#`));
-      if (!sourceFile) out.push(issue('blueprint_asset_source_invalid', `${base}.provenance.source_ref`, 'provenance 必须指向配置的 index/catalog 证据；component_ref 才是选中 ID。'));
+      const indexFile = relComponentIndex(projectRoot), catalogFile = relComponentCatalog(projectRoot);
+      const sources = [decision.source_ref, ...asStrings(decision.verification_refs)].filter(nonEmptyString);
+      const source = sources.find(ref => [indexFile, catalogFile].includes(ref.split('#')[0]));
+      const sourceFile = source?.split('#')[0];
+      const fragment = source?.includes('#') ? source.slice(source.indexOf('#') + 1) : undefined;
+      if (!sourceFile || fragment && fragment !== decision.component_ref && fragment !== 'components') {
+        out.push(issue('blueprint_asset_source_invalid', `${base}.verification_refs`, '选型依据须定位配置的 index/catalog 及实际条目；component_ref 标识所选资产。'));
+      }
       else {
-        try { fs.readFileSync(path.join(projectRoot, sourceFile), 'utf8'); }
-        catch { out.push(issue('blueprint_asset_source_unreadable', `${base}.provenance.source_ref`, `选型实际引用的证据文件不可读：${sourceFile}`)); }
+        try {
+          fs.readFileSync(path.join(projectRoot, sourceFile));
+          if (sourceFile === catalogFile && decision.component_ref !== undefined
+            && !readComponentCatalog(projectRoot).components.some(card => card.id === decision.component_ref)) {
+            out.push(issue('blueprint_asset_source_invalid', `${base}.verification_refs`, '所引用的 catalog 没有该资产条目。'));
+          }
+        } catch { out.push(issue('blueprint_asset_source_unreadable', `${base}.verification_refs`, `选型实际引用的证据文件不可读：${sourceFile}`)); }
       }
       const asset = index?.components.find(c => c.id === decision.component_ref);
       if (decision.component_ref !== undefined && !asset) out.push(issue('blueprint_asset_ref_missing', `${base}.component_ref`, 'component_ref 不在索引内。'));
@@ -112,8 +126,8 @@ export function validateEvolutionDecisions(blueprint: BlueprintRecord, projectRo
     }
   }
   if (index && development?.evolution_impact === 'changed') {
-    for (const component of blueprintUiComponents(blueprint, projectRoot)) {
-      const candidates = blueprintComponentDecisions(blueprint, component, projectRoot);
+    for (const component of blueprintUiComponents(blueprint)) {
+      const candidates = blueprintComponentDecisions(blueprint, component);
       if (candidates.length !== 1) out.push(issue('blueprint_asset_selection_missing', '$.decisions_and_gaps.decisions',
         `${component.file}#${component.name} 必须对应一个明确的选型决定（当前 ${candidates.length}）；可由所属节点的一条决定覆盖多个组件。`));
       else {

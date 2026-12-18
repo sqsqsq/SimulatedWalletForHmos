@@ -4,6 +4,10 @@ import { collectDeviceScopeP0P1 } from './acceptance-layering';
 
 export type DeviceCaseMode = 'acceptance' | 'adhoc';
 
+export function deviceTestCaseIds(value: string): string[] {
+  return (value.match(/\bTC-[A-Z0-9]+\b(?!-)/gi) ?? []).map(id => id.toUpperCase());
+}
+
 export interface NormalizedDeviceTestCase {
   id: string;
   name: string;

@@ -11,7 +11,6 @@ import {
 import { blueprintRefAddress } from './change-unit-model';
 import { ResolvedComponentClosureInputs } from './component-closure-inputs';
 import { compareCodePoint, stableSortStrings } from './component-closure-model';
-import { readCompletedFeatureDesign } from './change-unit-completion';
 import { splitProjectEvidenceRef } from './component-closure-evidence';
 
 function addChangeUnitObligations(inputs: ResolvedComponentClosureInputs, out: ComponentClosureObligation[]): void {
@@ -92,13 +91,12 @@ function addChangeUnitObligations(inputs: ResolvedComponentClosureInputs, out: C
 }
 
 function addFeatureObligations(
-  projectRoot: string,
   inputs: ResolvedComponentClosureInputs,
   out: ComponentClosureObligation[],
 ): void {
   for (const unit of inputs.currentUnits) {
     const featureId = unit.input.feature_id;
-    const { spec } = readCompletedFeatureDesign(projectRoot, featureId, unit.completionObservation);
+    const spec = unit.featureSpec;
     for (const item of [...(spec.acceptance?.criteria ?? []), ...(spec.acceptance?.boundaries ?? [])]) {
       const id = String(item.id ?? '');
       if (!id) continue;
@@ -177,12 +175,11 @@ function addFeatureObligations(
 }
 
 export function deriveComponentClosureObligations(
-  projectRoot: string,
   inputs: ResolvedComponentClosureInputs,
 ): ComponentClosureObligation[] {
   const out = deriveBlueprintDesignObligations(inputs, inputs.manifest.requirements);
   addChangeUnitObligations(inputs, out);
-  addFeatureObligations(projectRoot, inputs, out);
+  addFeatureObligations(inputs, out);
   const unique = new Map<string, ComponentClosureObligation>();
   for (const item of out) unique.set(item.obligation_id, item);
   return [...unique.values()].sort((a, b) => compareCodePoint(a.obligation_id, b.obligation_id));

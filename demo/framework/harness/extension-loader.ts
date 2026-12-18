@@ -29,7 +29,13 @@ const SAFE_ID = /^[a-z][a-z0-9_-]*$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const SAFE_SKILL = /^[a-zA-Z0-9_-]+$/;
 export const EXTENSION_LOCAL_DIRECTORIES: readonly string[] = ['node_modules', '.npm-cache'];
+export const DESIGN_SOURCE_TIMING = 'component-design.before_source_binding@1';
+export const DESIGN_PUBLICATION_TIMING = 'component-design.after_design_completion@1';
 const FRAMEWORK_ROOT = path.resolve(__dirname, '..');
+
+function isDesignPlatformTiming(at: string): boolean {
+  return at === DESIGN_SOURCE_TIMING || at === DESIGN_PUBLICATION_TIMING;
+}
 
 type TimingResource = NonNullable<ExtensionBinding['resource']>;
 export interface ExtensionTiming {
@@ -40,6 +46,7 @@ export interface ExtensionTiming {
   consumer?: string;
   consumers?: Partial<Record<TimingResource, string>>;
   event?: string;
+  retired?: true;
 }
 
 export function readExtensionTimings(frameworkRoot = FRAMEWORK_ROOT): Map<string, ExtensionTiming> {
@@ -57,10 +64,10 @@ export function readExtensionTimings(frameworkRoot = FRAMEWORK_ROOT): Map<string
   const timings = new Map<string, ExtensionTiming>();
   const register = (timing: ExtensionTiming) => {
     if (!timing || typeof timing.id !== 'string' || !/^[a-z][a-z0-9_.-]*@[1-9]\d*$/.test(timing.id)
-      || timings.has(timing.id) || typeof timing.description !== 'string' || !timing.description.trim()
+      || timings.has(timing.id) || timing.retired !== undefined && timing.retired !== true || typeof timing.description !== 'string' || !timing.description.trim()
       || !['project', 'feature', 'harness'].includes(timing.scope) || !Array.isArray(timing.resources)
       || !timing.resources.length || timing.resources.some(resource => !resourceTypes.has(resource)
-        || (timing.event ? typeof timing.consumers?.[resource] !== 'string' : typeof timing.consumer !== 'string'))) throw invalid();
+        || typeof (timing.consumers?.[resource] ?? timing.consumer) !== 'string')) throw invalid();
     timings.set(timing.id, timing);
   };
   for (const hook of schema.hook_events) {
@@ -213,7 +220,7 @@ function readManifest(bundle: ExtensionBundle, root: string, kind: 'host' | 'plu
 
 type Registration = Pick<ExtensionPlugin, 'source' | 'enabled' | 'bindings' | 'files' | 'binding_overrides' | 'in_place'>;
 
-function registration(raw: unknown, pluginRoot: string): Registration {
+export function parseExtensionRegistration(raw: unknown, pluginRoot: string): Registration {
   if (!isRecord(raw) || unknownKeys(raw, ['source', 'enabled', 'bindings', 'binding_overrides', 'files', 'in_place']).length
     || !optionalString(raw.source) || typeof raw.enabled !== 'boolean' || !isRecord(raw.bindings) || !isRecord(raw.files)
     || raw.binding_overrides !== undefined && !isRecord(raw.binding_overrides) || raw.in_place !== undefined && raw.in_place !== true
@@ -264,7 +271,7 @@ export function loadInstanceExtensions(projectRoot: string, extensionDirRel?: st
     try {
       if (!SAFE_ID.test(id)) throw new Error('插件 ID 须为小写 slug');
       const pluginRoot = path.join(root, id);
-      const selected = registration(selection, pluginRoot);
+      const selected = parseExtensionRegistration(selection, pluginRoot);
       if (!fs.lstatSync(pluginRoot, { throwIfNoEntry: false })?.isDirectory()) throw new Error('已登记插件缺少独立目录');
       const raw = readManifest(bundle, pluginRoot, 'plugin', undefined, id);
       if (raw) readPlugin(bundle, context, pluginRoot, id, raw, selected, options?.excludedPlugins?.get(id));
@@ -303,6 +310,9 @@ function bindingResource(timing: ExtensionTiming | undefined, binding: Extension
   }
   if (binding.kind === 'knowledge') return 'knowledge_file';
   if (binding.kind !== 'action') return undefined;
+  if (timing && isDesignPlatformTiming(timing.id)) {
+    return path.extname(binding.ref) === '.mjs' ? 'hook_script' : undefined;
+  }
   if (isRecord(actions) && has(actions, binding.ref)
     || timing?.resources.includes('mcp') && !timing.resources.includes('skill')) return 'mcp';
   return 'skill';
@@ -407,6 +417,7 @@ function readPlugin(
     const ref = optionalString(data.ref) ?? '';
     const kind = data.kind === 'knowledge' || data.kind === 'action' ? data.kind : undefined;
     const summary = optionalString(data.summary);
+    const document = optionalString(data.document);
     const selected = selection.enabled && own(selection.bindings, bindingId) === true;
     const binding: ExtensionBinding = { source: selection.source, ability: id, id: bindingId, at, phase, ref, kind, summary, rootDir, selected, enabled: false };
     const overrides = selection.binding_overrides;
@@ -422,7 +433,7 @@ function readPlugin(
     const resource = binding.resource = bindingResource(context.timings.get(at), binding, provides.mcp_actions);
     binding.hookEvent = timing?.event;
     binding.timingDescription = timing?.description;
-    binding.consumer = timing?.event && resource ? timing.consumers?.[resource] : timing?.consumer;
+    binding.consumer = (resource && timing?.consumers?.[resource]) || timing?.consumer;
     const action = resource === 'mcp' ? own(plugin.mcpActions, ref) : undefined;
     const declaredAction = resource === 'mcp' && isRecord(provides.mcp_actions) ? own(provides.mcp_actions, ref) : undefined;
     binding.action = action;
@@ -434,13 +445,24 @@ function readPlugin(
     let code = 'extension_binding_invalid';
     try {
       if (!SAFE_ID.test(bindingId) || !at || !kind || !ref
-        || unknownKeys(data, ['at', 'kind', 'ref', 'phase', 'enabled_by_default', 'required', 'summary']).length
+        || unknownKeys(data, ['at', 'kind', 'ref', 'phase', 'enabled_by_default', 'required', 'summary', 'document']).length
         || data.phase !== undefined && !phase || data.summary !== undefined && (!summary || kind !== 'knowledge')
         || data.required !== undefined && typeof data.required !== 'boolean'
         || data.enabled_by_default !== undefined && typeof data.enabled_by_default !== 'boolean') {
         throw new Error('绑定须含合法 ID、at、kind、ref 和适用的 phase');
       }
       if (override !== undefined && !binding.override) throw new Error('宿主时点覆盖须含 at 和适用的 phase');
+      if (at !== binding.at && (isDesignPlatformTiming(at) || isDesignPlatformTiming(binding.at))) {
+        throw new Error('设计取材和归档绑定只能由各自的原时点消费');
+      }
+      if (at === DESIGN_PUBLICATION_TIMING && kind === 'action') {
+        if (!document || !/\.md$/i.test(document) || document.includes(':')) {
+          throw new Error('归档动作须声明需求目录相对的 Markdown 正文 document');
+        }
+        binding.document = path.posix.normalize(validateProjectRelativePath(context.projectRoot, document, 'document'));
+      } else if (data.document !== undefined) {
+        throw new Error('仅设计完成后的归档动作可声明 document');
+      }
       if (!timing) {
         code = 'extension_binding_unknown_timing';
         throw new Error(`未知时点或版本：${binding.at}`);
@@ -456,8 +478,15 @@ function readPlugin(
         binding.absPath = plugin.skills.find(item => item.skillId === ref)?.absPath;
         if (!binding.absPath) throw new Error(`缺少已声明的 Skill：${ref}`);
       } else {
-        binding.absPath = safeResolve(rootDir, ref);
+        const platformTiming = isDesignPlatformTiming(binding.at);
+        if (platformTiming && kind === 'knowledge' && !/\.md$/i.test(ref)) {
+          throw new Error('归档知识须引用包内的 Markdown 写作说明');
+        }
+        binding.absPath = platformTiming ? ordinaryFile(rootDir, ref) : safeResolve(rootDir, ref);
         const declaredOutput = relativeRef(binding.absPath);
+        if (platformTiming && (fs.lstatSync(binding.absPath, { throwIfNoEntry: false })?.nlink ?? 0) > 1) {
+          throw new Error('设计取材和归档资源不接受硬链接');
+        }
         if (isExtensionActivationOutput(localSteps, declaredOutput)) binding.localOutput = true;
         if (binding.at === 'project.entry@1' && binding.localOutput) throw new Error('项目入口索引只能引用随仓知识');
         if (!fs.statSync(binding.absPath, { throwIfNoEntry: false })?.isFile()) {
@@ -469,7 +498,8 @@ function readPlugin(
       binding.issue = (err as Error).message;
       error(override !== undefined ? 'installation_binding_override' : code, `${bindingId} (${binding.at})：${binding.issue}`, binding);
     }
-    binding.reason = unavailable ?? binding.issue ?? (!selected ? '绑定未启用'
+    binding.reason = unavailable ?? binding.issue ?? (timing?.retired ? '时点已退役，仅供检视'
+      : !selected ? '绑定未启用'
       : binding.hookEvent && !context.hooksEnabled ? 'lifecycle_hooks_enabled 已关闭'
       : binding.pendingGenerated ? '引用文件待准备步骤生成' : undefined);
     binding.enabled = !binding.reason;

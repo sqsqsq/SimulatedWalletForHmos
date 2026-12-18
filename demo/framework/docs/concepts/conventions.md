@@ -72,8 +72,8 @@ gate_ref: coding/inter_module_dependency
 
 ## 5. 消费与维护
 
-1. `/component-design` 在文件存在时读全文，只把真正适用的 id 以既有蓝图
-   `discovery.facts`/provenance 引用；不增加 conventions 专用蓝图字段。
+1. `/component-design` 在文件存在时读全文，在实际采用惯例的设计条目中用 `verification_refs`
+   引用配置路径和真实标题 ID，例如 `doc/conventions.md#repository-fields`。
 2. CU plan 在 `contracts.conventions_applied` 声明 id 与预计落位。
 3. code review 独立读取全文，对全部 id 输出覆盖台账并打开适用条目的范例。
 4. review 遇到重复意见只能建议升格；写入仍回到 `/conventions-bootstrap` 的逐条确认流程。

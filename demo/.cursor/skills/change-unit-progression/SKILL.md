@@ -1,6 +1,6 @@
 ---
 name: change-unit-progression
-description: Change Unit 设计消费、ready/blocker 派生与单并发 Goal Mode 连续推进
+description: 从当前投影与实际依赖选择正式 Change Unit，经共同施工循环交付
 ---
 
 > **BLOCKER — Personal setup**：`check-personal-setup.ts --json --ensure`（见 [personal-setup-gate](../../../framework/skills/reference/personal-setup-gate.md)）。

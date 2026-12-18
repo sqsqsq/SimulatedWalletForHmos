@@ -3,6 +3,6 @@ $id: "agentmaison://artifact/test-plan@1"
 title: Device test plan
 x-artifact-id: test-plan@1
 x-version: 1
-x-authority: "Narrative shape only; semantic gates remain specs/phase-rules/testing-rules.yaml and check-testing.ts."
+x-authority: "Narrative shape for this artifact. Named device requests validate their selected executable plan and native tool results."
 type: string
 minLength: 1

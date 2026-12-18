@@ -245,7 +245,7 @@ function precedingInvocationFailure(runs: ExecutionKeyRunView[], latest: Executi
 
 /**
  * B08 D1（plan 9b2d5e7c）：一条执行键记录的**身份判据**——同键、成功、trace 在盘、执行事实
- * 冻结件齐。decideReuse 与 goal 侧的复用证据采信（validateDeviceTestEvidenceBinding）共用
+ * 冻结件齐。具名请求与即席工具使用同一执行键原件解析。
  * 这一个函数，采信不得比复用更严：派生组缺 / `timing_complete=false` **不是**拒绝理由
  * （decideReuse 对它走重建通道）。`label` 只进人读原因（decideReuse 传 dirStamp）。
  */

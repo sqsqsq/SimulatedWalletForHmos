@@ -1,7 +1,6 @@
 /**
  * Ad-hoc derive hint payload (schema 4) — mechanical hints only; no Hylyre JSON generation.
  */
-import { buildNavigationHintForCase } from './test-plan-derive-hint';
 import {
   appSnapshotCacheAbsFor,
   buildSelectorHints,
@@ -20,6 +19,7 @@ import {
   STEP_SHAPE_CATALOG,
   WAIT_FIELD_TIMING_REF,
   buildMinimalTouchExample,
+  buildNavigationHintForCase,
   classifyNavigationSteps,
   classifyObservationSteps,
   hasObservationIntent,
@@ -49,18 +49,6 @@ export function buildAdhocDerivePayload(
   const steps_file_minimal_example = buildMinimalTouchExample(navigation_steps);
   const has_observation = hasObservationIntent(stepsRaw, natural_steps);
 
-  const navRow = {
-    tc_id: normalizedCase?.id ?? 'TC-001',
-    name: normalizedCase?.name ?? 'adhoc flow',
-    precondition: '已启动 app',
-    steps_natural_language: stepsRaw,
-    expected: normalizedCase?.expected ?? '',
-    priority: normalizedCase?.priority ?? 'P0',
-    ac_ref: normalizedCase?.source_ref ?? 'ad-hoc',
-    // adhoc 链不经顶层 test-plan 的通道声明；它本来就只走 Hylyre 执行入口。
-    execution_channel: 'hylyre',
-  };
-
   return {
     schema: 4,
     mode: 'adhoc',
@@ -72,7 +60,7 @@ export function buildAdhocDerivePayload(
     observation_steps,
     navigation_steps,
     has_observation,
-    navigation_hint: buildNavigationHintForCase(navRow),
+    navigation_hint: buildNavigationHintForCase({ precondition: '已启动 app', expected: normalizedCase?.expected ?? '' }),
     snapshot_cache_empty,
     cache_layout_expected: CACHE_LAYOUT_EXPECTED,
     cache_layout_mismatch,

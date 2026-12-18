@@ -19,6 +19,7 @@ import {
 import { ChangeUnitCarryForwardVerdict, evaluateChangeUnitCarryForward } from './change-unit-reconciliation';
 import { blockerChangeUnitIssues, validateChangeUnit } from './change-unit-validator';
 import { retiredChangeUnitIds } from './component-closure-inputs';
+import { readCurrentWorkUnitOwnedRuns } from './work-unit-completion';
 
 export interface ChangeUnitReadyProjection {
   changeUnit: ChangeUnitArtifact;
@@ -88,6 +89,7 @@ export function deriveChangeUnitReadySet(
   const validUnits = units.filter(unit => (artifactIssuesByUnit.get(unit)?.length ?? 0) === 0);
   const completionById = new Map<string, ChangeUnitCompletionObservation>();
   const carryForwardById = new Map<string, ChangeUnitCarryForwardVerdict>();
+  const ownedRuns = options.completion?.ownedRuns ?? readCurrentWorkUnitOwnedRuns(projectRoot, blueprintId);
   for (const unit of units) {
     const artifactIssues = artifactIssuesByUnit.get(unit) ?? [];
     if (artifactIssues.length > 0) {
@@ -103,7 +105,7 @@ export function deriveChangeUnitReadySet(
       carryForwardById.set(unit.change_unit_id, { allowed: false, reasons: ['canonical CU invalid'] });
       continue;
     }
-    const completion = observeChangeUnitCompletion(projectRoot, unit, options.completion);
+    const completion = observeChangeUnitCompletion(projectRoot, unit, { ...options.completion, ownedRuns });
     completionById.set(unit.change_unit_id, completion);
     carryForwardById.set(
       unit.change_unit_id,

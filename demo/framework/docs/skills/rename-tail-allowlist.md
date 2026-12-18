@@ -24,7 +24,7 @@ node scripts/rename-tail-inventory.mjs --fail-on-non-allowlisted
 | # | 类别 | 典型路径 / 说明 |
 |---|------|----------------|
 | 1 | 兼容 alias 实现 | `harness/scripts/utils/phase-alias.ts`、`capability-alias.ts`、`phase-transition-policy.ts`、`compat-loader.ts` |
-| 2 | npm script alias | `harness/package.json` 的 `check:prd` / `check:design`（见 [`harness/README.md`](../../harness/README.md)） |
+| 2 | 历史 npm 改名记录 | 旧别名记录仅供阅读迁移历史。当前入口见 [harness 命令](../../harness/README.md) |
 | 3 | 测试 fixtures / 单测 | `harness/tests/**`、`profiles/**/harness/tests/**` |
 | 4 | 历史迁移脚本 | 根 `scripts/migrate-*`、`phase-rename-*`、`fix-unit-test-phases.mjs` 等（dev-only，不进 zip） |
 | 5 | MIGRATION / RELEASE-NOTES / evolution 兼容叙事 | 破坏性叙事或维护同步中的 legacy `prd`/`design` 说明（含 `docs/evolution/extension-protocol-v1.md`、`extension-e2e-acceptance.md`） |

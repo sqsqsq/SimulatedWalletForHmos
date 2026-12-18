@@ -324,7 +324,12 @@ async function main(): Promise<number> {
     }
   }
   const decide = (): { events: Array<Record<string, unknown>>; recordEvents: Array<Record<string, unknown>>; decision: SupervisorDecision } => {
-    const actual = original ? resolveOriginalDeliveryExecution(projectRoot, original) : null;
+    let actual: ReturnType<typeof resolveOriginalDeliveryExecution> | null = null;
+    try { actual = original ? resolveOriginalDeliveryExecution(projectRoot, original) : null; }
+    catch (error) {
+      if (!(error instanceof Error) || !error.message.startsWith('[goal-run-control]')) throw error;
+      return { events: [], recordEvents: [], decision: { action: 'no_op', reason: `原交付写者身份不可核实：${error.message}` } };
+    }
     const execution = actual ? { runId: actual.manifest.run_id, reportDir: actual.manifest.report_dir, runDir: actual.runDir, feature: actual.manifest.feature } : { ...run, feature: resumeFeature };
     const events = loadAuthoritativeEvents(path.join(execution.runDir, 'events.jsonl')) as unknown as Array<Record<string, unknown>>;
     const recordEvents = execution.runDir === run.runDir ? events : loadAuthoritativeEvents(run.eventsPath) as unknown as Array<Record<string, unknown>>;

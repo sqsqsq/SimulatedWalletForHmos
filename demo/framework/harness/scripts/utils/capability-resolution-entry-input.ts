@@ -4,9 +4,9 @@ import type { IdentityNeutralDigestReaders } from './identity-neutral-digest';
 // ============================================================================
 
 import type { PhaseInputContext } from './capability-resolution';
-import { isExecutionSourceBasis, executionCompletionPhases } from './execution-scope';
+import { isExecutionSourceBasis, executionCompletionPhases, type ExecutionScope } from './execution-scope';
 import type { FactsInvocationContext } from './context-facts';
-import { loadGoalManifestFromRun, resolveRequirementInput } from './goal-manifest';
+import { loadGoalManifestFromRun, resolveRequirementInput, parseUserDeadlineAt } from './goal-manifest';
 import { featureRequirementBinding } from './feature-track';
 import type { WorkflowSpec } from '../../workflow-loader';
 import * as fs from 'fs';
@@ -15,16 +15,15 @@ import { resolveEffectiveScopeSource, eventsWithScopeRevocations } from './goal-
 import { loadAuthoritativeEvents } from './goal-runner-phase';
 import { executionScopeFingerprint } from './execution-scope';
 import { loadFeatureContracts, phaseContractIndex, loadArtifactInventory, phaseOwnsDesignOutput } from './skill-contract';
-import { COVERAGE_EVIDENCE_ARTIFACT, coverageEvidenceInventoryPath } from './coverage-evidence';
 import { resolveFactsAbsPath, factsBaselineFingerprint } from './context-facts';
 import { assertFactsSourceReadable, parseContextExploration } from './context-exploration';
-import { evidenceEntryMatchesCurrentFile, loadPhaseEvidenceManifest, sha256File } from './phase-evidence-manifest';
+import { sha256File } from './evidence-bytes';
 import { loadFrameworkConfig, resolveFeatureArtifact, relFeaturesDir } from '../../config';
 import { featuresDirPath, enumerateFeatures, featureFilePath, receiptDirPath, featurePhaseReportsDir } from '../../config';
 import { validateProjectRelativePath, isInsideProjectRoot, inferLegacyProjectRoot, resolveDependencyPath } from './project-relative-path';
 import { execFileSync } from 'child_process';
 import * as crypto from 'crypto';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { readBoundInput, readRunBoundContracts, projectSourceFileBinding } from './capability-resolution';
 import { loadResolvedProfile } from '../../profile-loader';
 import { dispatchRequestTargetProbe } from '../../capability-registry';
@@ -34,14 +33,15 @@ import { findUnclosedGuardianBounds } from './goal-containment-reconcile';
 import { resolvePhaseWriteBoundary, resolvePhasePathOwnership } from './phase-write-boundary';
 import { workUnitMayWritePath } from './repair-responsibility';
 import { invocationCompleted } from './invocation-completion';
-import { deriveBlueprintSkillInput } from './blueprint-skill-projection';
 import { compareRequestContent, readRequestRevision } from './content-impact';
 import { computeGateFingerprint } from './gate-fingerprint';
 import type { CheckResult } from './types';
 import type { InputBinding } from './capability-resolution';
-import { readRequestExecutionInputs, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
+import type { SessionExecutionRequest } from './session-execution-handoff';
+import { readRequestExecutionInputs, rebuildableSource, type RequestBuildArtifact, type RequestExecutionInputs } from './request-execution-inputs';
 
-/** Revision-trigger kinds: historical evidence for why a revision happened, never a current target. */
+const DEVICE_EVIDENCE_BASIS_KINDS = new Set(['device-evidence', 'visual-evidence']);
+/** Definition triggers record the reason for a revision, without supplying current targets. */
 const REVISION_TRIGGER_KINDS = new Set(['design-decision', 'acceptance-definition']);
 
 export interface PreparedRequestInput {
@@ -67,6 +67,11 @@ export interface PreparedRequestInput {
   requirement_sources?: string[];
   origin_request?: string;
   blueprint?: { ref: import('./component-blueprint-model').ComponentBlueprintRef; acceptance_ids: string[] };
+  managed_tool?: { changeUnitFeature?: string; compileReport?: string; verifyExisting?: true; verificationOnly?: true;
+    installedTarget?: import('./request-intake').InstalledVerificationTarget; sourceInstallTarget?: import('./request-intake').SourceInstallTarget;
+    devicePlan?: { path: string; sha256: string } };
+  /** The current construction author's own UT run (plan 0dad87e7 §6.1); never independent evidence. */
+  author_check?: true;
 }
 export type PreparedRequest = Omit<PreparedRequestInput, 'phase'> & { phase: 'review' | 'ut' | 'testing' };
 
@@ -99,29 +104,36 @@ export function requestProtectedPaths(root: string, frameworkRoot: string): stri
   });
 }
 
-export function prepareRequestInput(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean }): PreparedRequestInput {
+export function prepareRequestInput(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean; authorCheck?: boolean }): PreparedRequestInput {
   const root = fs.realpathSync(options.projectRoot);
   const requestFile = realRequestPath(root, options.requestFile, 'request-file');
   const raw = JSON.parse(fs.readFileSync(requestFile, 'utf8')) as Record<string, unknown>;
   const object = (value: unknown, label: string): Record<string, unknown> => { if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`); return value as Record<string, unknown>; };
   const keys = (value: Record<string, unknown>, allowed: string[], label: string): void => { for (const key of Object.keys(value)) if (!allowed.includes(key)) throw new Error(`${label}: unknown field ${key}`); };
-  object(raw, 'request'); keys(raw, ['schema_version', 'phase', 'requested_result', 'targets', 'baseline', 'inputs', 'allowed_test_writes', 'intake_context', 'origin_gap', 'requirement_sources', 'origin_request', 'blueprint', 'design_target'], 'request');
+  object(raw, 'request'); keys(raw, ['schema_version', 'phase', 'requested_result', 'targets', 'baseline', 'inputs', 'allowed_test_writes', 'intake_context', 'origin_gap', 'requirement_sources', 'origin_request', 'blueprint', 'design_target', 'external_source', 'user_deadline_at'], 'request');
   if (raw.origin_gap !== undefined && (typeof raw.origin_gap !== 'string' || !raw.origin_gap.trim() || raw.intake_context !== undefined)) throw new Error('origin_gap只表示无法定位原生来源的局部请求');
   let intake: import('./request-intake').RequestIntake | undefined;
   let submitted: import('./request-intake').RequestIntake | undefined;
   let originGap = raw.origin_gap as string | undefined;
+  const design = options.phase === 'component-design';
+  const originalDesign = design && typeof raw.origin_request === 'string'
+    ? (require('./automatic-request') as typeof import('./automatic-request')).readDesignGoalOrigin(root, raw.origin_request) : undefined;
   if (raw.intake_context !== undefined) {
     submitted = object(raw.intake_context, 'intake_context') as unknown as import('./request-intake').RequestIntake;
     const { readRequestIntake } = require('./request-intake') as typeof import('./request-intake');
     try {
       intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: submitted.session_ref,
-        explicitTargets: submitted.explicit_targets, previous: submitted });
+        explicitTargets: submitted.explicit_targets, previous: submitted, relatedUserAllowed: originalDesign?.relatedUserAllowed });
     } catch (error) {
       if (!/ENOENT|暂不可读|没有可读原件定位|不在已配置客户端的原生存储内|项目身份|定位的真实 user/i.test(String(error))) throw error;
       originGap = `原生用户原件暂不可用：${String(error)}`;
     }
   }
-  const design = options.phase === 'component-design';
+  if (!design && raw.user_deadline_at !== undefined) throw new Error('user_deadline_at belongs to the original component design request');
+  const userDeadlineAt = parseUserDeadlineAt(raw.user_deadline_at);
+  if (!design && raw.external_source !== undefined) throw new Error('external_source belongs to the original component design request');
+  const externalSource = raw.external_source === undefined ? undefined
+    : (require('./design-source-acquisition') as typeof import('./design-source-acquisition')).readExternalDesignSource(raw.external_source);
   if (raw.design_target !== undefined) {
     if (!design || typeof raw.design_target !== 'string') throw new Error('design_target requires a project-relative component design path');
     realRequestPath(root, raw.design_target, 'design_target');
@@ -158,22 +170,36 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   let originRequest: string | undefined;
   let originBlueprint: PreparedRequestInput['blueprint'];
   let directOrigin = false;
+  let fullOrigin = false;
   let goalBacked = false;
+  let managed: ReturnType<typeof import('./automatic-request').readDesignVerificationRequest> | undefined;
   if (raw.origin_request !== undefined) {
     if (typeof raw.origin_request !== 'string') throw new Error('origin_request must locate the original request');
     originRequest = realRequestPath(root, raw.origin_request, 'origin_request');
     if (originRequest === requestFile) throw new Error('origin_request cannot refer to itself');
     if (design) {
-      const { readDesignGoalOrigin, applyDesignGoalControl, resumeAcceptedDesignIntake } = require('./automatic-request') as typeof import('./automatic-request');
-      const origin = readDesignGoalOrigin(root, path.relative(root, originRequest));
+      const { applyDesignGoalControl, resumeAcceptedDesignIntake } = require('./automatic-request') as typeof import('./automatic-request');
+      const origin = originalDesign!;
       goalBacked = true;
       if (raw.requested_result !== origin.manifest.requirement) throw new Error('design request must retain the original Goal requirement');
       if (intake) intake = applyDesignGoalControl(intake, origin.controls);
       else if ((intake = resumeAcceptedDesignIntake(root, submitted, origin))) originGap = undefined;
     } else {
       const origin = prepareRequestInput({ ...options, phase: 'component-design', requestFile: path.relative(root, originRequest), reportDir: path.relative(root, path.dirname(originRequest)) });
+      if (process.env.MAISON_WORK_UNIT_TOOL) {
+        const { readDesignVerificationRequest } = require('./automatic-request') as typeof import('./automatic-request');
+        managed = readDesignVerificationRequest(root, options.frameworkRoot, path.relative(root, originRequest), { phase: options.phase, reportDir: options.reportDir });
+      }
       directOrigin = origin.intake_context?.policy.blueprint === 'none';
       originBlueprint = directOrigin ? undefined : origin.blueprint;
+      // Managed tools already resolved their original binding above, including verification without a design.
+      // Other full designs resolve the canonical binding, including an author's own check without intake.
+      if (!managed?.managed && !originBlueprint && (origin.intake_context ? origin.intake_context.policy.blueprint === 'full' : !origin.origin_gap && !!options.authorCheck)
+        && origin.origin_request) {
+        fullOrigin = true;
+        const { readDesignGoalOrigin, currentDesignBinding } = require('./automatic-request') as typeof import('./automatic-request');
+        originBlueprint = currentDesignBinding(root, readDesignGoalOrigin(root, path.relative(root, origin.origin_request)).manifest.feature).binding;
+      }
       if (origin.origin_request && !intake && origin.intake_context
         && origin.intake_context.session_id === submitted?.session_id && origin.intake_context.user.id === submitted?.user?.id
         && origin.intake_context.user.text === submitted.user.text) {
@@ -183,7 +209,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
       if (origin.intake_context && (!intake || origin.intake_context.session_id !== intake.session_id || origin.intake_context.user.id !== intake.user.id)) {
         throw new Error('verification request must retain the original design user');
       }
-      if (!origin.intake_context) originGap ??= origin.origin_gap ?? '原用户请求尚未核实';
+      if (!origin.intake_context && !managed?.managed && !fullOrigin) originGap ??= origin.origin_gap ?? '原用户请求尚未核实';
       if (origin.origin_request) {
         const { readDesignGoalOrigin, applyDesignGoalControl } = require('./automatic-request') as typeof import('./automatic-request');
         if (intake) intake = applyDesignGoalControl(intake, readDesignGoalOrigin(root, path.relative(root, origin.origin_request)).controls);
@@ -200,20 +226,35 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     if (!Array.isArray(record.acceptance_ids) || record.acceptance_ids.some(value => typeof value !== 'string' || !value.trim()) || new Set(record.acceptance_ids).size !== record.acceptance_ids.length) throw new Error('blueprint acceptance_ids must be unique stable IDs');
     blueprint = { ref, acceptance_ids: record.acceptance_ids as string[] };
   }
-  if (originRequest && !design && !blueprint && !directOrigin) throw new Error('a design-backed verification request needs its current blueprint binding');
-  if (originRequest && !design && JSON.stringify(blueprint) !== JSON.stringify(originBlueprint)) {
+  const signedTool = managed?.managed;
+  const verificationOnly = signedTool && (require('./initial-design-delivery') as typeof import('./initial-design-delivery')).initialDesignVerificationOnly(signedTool.origin);
+  if (originRequest && !design && !blueprint && !directOrigin && !verificationOnly) throw new Error('a design-backed verification request needs its current blueprint binding');
+  if (signedTool) {
+    const tests = new Set(signedTool.tests);
+    if (allowed.length || stableStringify(blueprint) !== stableStringify(managed?.binding)
+      || stableStringify(legacyDeclaredTargets.tests) !== stableStringify(signedTool.tests)
+      || stableStringify(legacyDeclaredTargets.files) !== stableStringify(signedTool.targets.filter(file => !tests.has(file)))) {
+      throw new Error('专项请求须保留本次受管工具签发的验收、实际目标和写界。');
+    }
+    requestedTargets.files = legacyDeclaredTargets.files;
+    requestedTargets.tests = legacyDeclaredTargets.tests;
+  } else if (originRequest && !design && JSON.stringify(blueprint) !== JSON.stringify(originBlueprint)) {
     const candidateReview = options.phase === 'review' && blueprint && originBlueprint
       && blueprint.ref.blueprint_id === originBlueprint.ref.blueprint_id && blueprint.ref.component_id === originBlueprint.ref.component_id
       && blueprint.ref.revision >= originBlueprint.ref.revision
       && stableStringify(blueprint.acceptance_ids) === stableStringify(originBlueprint.acceptance_ids);
-    if (!candidateReview) throw new Error('verification blueprint and acceptance IDs must retain the original design binding');
+    // A work unit of a full design checks its own share of the current design's acceptance.
+    const unitShare = fullOrigin && blueprint && originBlueprint && stableStringify(blueprint.ref) === stableStringify(originBlueprint.ref)
+      && blueprint.acceptance_ids.every(id => originBlueprint!.acceptance_ids.includes(id));
+    if (!candidateReview && !unitShare) throw new Error('verification blueprint and acceptance IDs must retain the original design binding');
   }
-  if (blueprint) {
+  // A small design's own files join its check; a full design's check, like a managed tool's, keeps the targets it names.
+  if (blueprint && !managed?.managed && !fullOrigin) {
     const { loadCanonicalBlueprint } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
-    const { selectBlueprintRequestContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+    const { readBlueprintToolContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
     const current = loadCanonicalBlueprint(root, blueprint.ref.blueprint_id);
     if (current.artifactSha256 === blueprint.ref.artifact_sha256) {
-      const files = list(selectBlueprintRequestContent(current.blueprint).contracts?.files ?? [], 'blueprint contracts.files');
+      const files = readBlueprintToolContent(current.blueprint).contractFiles;
       requestedTargets.files = [...new Set([...requestedTargets.files, ...files.filter(file => !testSet.has(file))])].sort();
     }
   }
@@ -242,12 +283,16 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   inspectReportLinks(reportDir);
   const overlap = (left: string, right: string): boolean => isInsideProjectRoot(left, right) || isInsideProjectRoot(right, left);
   const protectedDirs = requestProtectedPaths(root, options.frameworkRoot);
+  // A design-bound step may write only inside its own requirement's step reports (plan 4688c97d §6).
+  const { isSignedToolReportDir, ownedStepReportDir } = require('./standalone-report-dir') as typeof import('./standalone-report-dir');
+  const ownedStep = ownedStepReportDir(root, reportDir, blueprint?.ref.blueprint_id, options.phase) || isSignedToolReportDir(root, reportDir, options.phase);
   for (const forbidden of protectedDirs) {
     const actual = fs.existsSync(forbidden) ? fs.realpathSync(forbidden) : path.resolve(forbidden);
-    if (overlap(reportDir, actual)) throw new Error(`report-dir overlaps protected directory: ${actual}`);
+    if (overlap(reportDir, actual) && !managed?.managed && !ownedStep) throw new Error(`report-dir overlaps protected directory: ${actual}`);
     if (allowed.some(file => isInsideProjectRoot(actual, realRequestPath(root, file, 'test write')))) throw new Error('test write overlaps a protected directory');
   }
-  for (const file of [...((submitted || originGap) && requestFile === path.join(reportDir, 'request.json') ? [] : [requestFile]), ...boundTargets.map(file => realRequestPath(root, file, 'target'))]) if (overlap(reportDir, file)) throw new Error('report-dir overlaps request/source target');
+  const ownAutomaticFile = (submitted || originGap || design && goalBacked || fullOrigin || managed?.managed) && requestFile === path.join(reportDir, 'request.json');
+  for (const file of [...(ownAutomaticFile ? [] : [requestFile]), ...boundTargets.map(file => realRequestPath(root, file, 'target'))]) if (overlap(reportDir, file)) throw new Error('report-dir overlaps request/source target');
   const catalog = design ? undefined : phaseContractIndex(loadFeatureContracts(options.frameworkRoot)).get(options.phase)?.phase;
   if (!design && !catalog) throw new Error('active phase has no request input contract');
   const inputsRaw = object(raw.inputs ?? {}, 'inputs');
@@ -257,6 +302,12 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     if (typeof value !== 'string') throw new Error(`inputs.${id} must be a project-relative file`);
     if (id !== 'review_report' && id !== 'cases' && !catalog?.inputs.find(input => input.id === id)?.sources.some(source => source.kind === 'artifact')) throw new Error(`inputs.${id} is derived from targets; it has no file parser`);
     inputs[id] = realRequestPath(root, value, `inputs.${id}`);
+  }
+  const devicePlan = options.phase === 'testing' ? signedTool?.devicePlan : undefined;
+  const preparingPlan = !!blueprint && options.allowPlannedTargets && !devicePlan;
+  if (options.phase === 'testing' && signedTool && !preparingPlan && (!devicePlan || !inputs.test_plan
+    || path.relative(path.resolve(root, devicePlan.path), inputs.test_plan) !== '')) {
+    throw new Error('受管真机测试计划须匹配同次签发的输入原件。');
   }
   if (options.phase === 'review') {
     inputs.review_report ??= path.join(reportDir, 'review-report.md');
@@ -284,6 +335,8 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   const bindings: PreparedRequest['bindings'] = [];
   const sourceContents: PreparedRequest['sourceContents'] = [];
   const historicalReview = options.phase === 'review' && baseline.head !== 'WORKTREE';
+  const rebuildable = signedTool && (options.phase === 'ut' || options.phase === 'testing') && baseline.head === 'WORKTREE'
+    ? rebuildableSource(root, options.frameworkRoot) : undefined;
   for (const file of boundTargets) {
     const absolute = realRequestPath(root, file, 'target');
     const exists = fs.existsSync(absolute);
@@ -298,10 +351,12 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
       if (committed && options.phase !== 'review' && !bytes?.equals(committed)) throw new Error(`test target differs from selected head: ${file}`);
       if (historicalReview) bytes = committed;
     }
+    const hash = bytes === undefined ? null : crypto.createHash('sha256').update(bytes).digest('hex');
+    if (hash && !requestedTargets.tests.includes(file) && !registrations.includes(file) && rebuildable?.(file, hash)) continue;
     const before = entry && comparison?.baseSha ? readRequestRevision(root, comparison.baseSha, entry.oldPath ?? file)?.toString('utf8') ?? '' : undefined;
     const content = bytes?.toString('utf8') ?? (deleted ? '' : undefined);
     if (content !== undefined) sourceContents.push({ path: file, content, ...(before !== undefined ? { before } : {}) });
-    bindings.push({ path: file, exists: bytes !== undefined, sha256: bytes === undefined ? null : crypto.createHash('sha256').update(bytes).digest('hex') });
+    bindings.push({ path: file, exists: bytes !== undefined, sha256: hash });
   }
   const inputBindings = Object.entries(inputs).filter(([id]) => id !== 'review_report').map(([id, file]) => {
     const exists = fs.existsSync(file); if (exists && !fs.statSync(file).isFile()) throw new Error(`input is not a file: ${id}`);
@@ -314,6 +369,8 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
     targets: requestedTargets, baseline, inputs: Object.fromEntries(Object.entries(inputs).map(([id, file]) => [id, path.relative(root, file).replace(/\\/g, '/')])),
     allowed_test_writes: allowed,
     ...(requirementSources.length ? { requirement_sources: requirementSources.map(file => ({ path: file, sha256: crypto.createHash('sha256').update(fs.readFileSync(realRequestPath(root, file.split('#')[0], 'requirement source'))).digest('hex') })) } : {}),
+    ...(externalSource ? { external_source: externalSource } : {}),
+    ...(userDeadlineAt ? { user_deadline_at: userDeadlineAt } : {}),
     ...(originRequest ? { origin_request: path.relative(root, originRequest).replace(/\\/g, '/') } : {}), ...(blueprint ? { blueprint } : {}) };
   const hash = (request: object, paths: string[]) => crypto.createHash('sha256').update(stableStringify({
     request, bindings: bindings.filter(binding => paths.includes(binding.path) && !allowed.includes(binding.path)), inputBindings,
@@ -354,14 +411,20 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   const gaps = [...[...(!design ? [factsPath] : []), ...Object.values(inputs)].filter(file => !fs.existsSync(file)).map(file => path.relative(root, file).replace(/\\/g, '/')), ...bindings.filter(binding => !binding.exists && !design).map(binding => binding.path)];
   gaps.push(...(probe?.gaps ?? []));
   if (options.phase === 'ut' && !targets.tests.length) gaps.push('targets.tests');
-  if (options.phase === 'testing' && !blueprint && !inputs.cases) gaps.push('inputs.cases');
+  if (options.phase === 'testing' && !blueprint && !inputs.cases && !devicePlan) gaps.push('inputs.cases');
   if (options.phase === 'testing' && blueprint && !inputs.test_plan) gaps.push('inputs.test_plan');
   if (fs.existsSync(factsPath) && (parseContextExploration(fs.readFileSync(factsPath, 'utf8')).fm as Record<string, unknown>).request_sha256 !== request_sha256) gaps.push(path.relative(root, factsPath).replace(/\\/g, '/'));
-  return { schema_version: '1.0', phase: options.phase as PreparedRequestInput['phase'], requested_result: raw.requested_result.trim(), request_sha256, ...(legacy_request_sha256 ? { legacy_request_sha256 } : {}), ...(comparisonGap ? { comparison_gap: comparisonGap } : {}), requestFile, reportDir, factsPath, targets, ...(registrations.length ? { test_registrations: registrations } : {}), baseline, inputs, allowed_test_writes: allowed, bindings, sourceContents, gaps, requirement_sources: requirementSources, ...(originRequest ? { origin_request: originRequest } : {}), ...(blueprint ? { blueprint } : {}), ...(intake ? { intake_context: intake } : {}), ...(originGap ? { origin_gap: originGap } : {}) };
+  return { schema_version: '1.0', phase: options.phase as PreparedRequestInput['phase'], requested_result: raw.requested_result.trim(), request_sha256, ...(legacy_request_sha256 ? { legacy_request_sha256 } : {}), ...(comparisonGap ? { comparison_gap: comparisonGap } : {}), requestFile, reportDir, factsPath, targets, ...(registrations.length ? { test_registrations: registrations } : {}), baseline, inputs, allowed_test_writes: allowed, bindings, sourceContents, gaps, requirement_sources: requirementSources, ...(originRequest ? { origin_request: originRequest } : {}), ...(blueprint ? { blueprint } : {}), ...(intake ? { intake_context: intake } : {}), ...(originGap ? { origin_gap: originGap } : {}),
+    ...(signedTool ? { managed_tool: { changeUnitFeature: signedTool.changeUnitFeature, compileReport: signedTool.compileReport,
+      ...(devicePlan ? { devicePlan } : {}),
+      ...(verificationOnly ? { verificationOnly: true as const,
+        ...(signedTool.sourceInstallTarget ? { sourceInstallTarget: signedTool.sourceInstallTarget }
+          : { verifyExisting: true as const, installedTarget: signedTool.installedTarget }) } : {}) } } : {}),
+    ...(options.authorCheck && !signedTool ? { author_check: true as const } : {}) };
 }
 
 /** Existing capability entry keeps its phase contract; design preparation uses the same parser core. */
-export function prepareExplicitRequest(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean }): PreparedRequest {
+export function prepareExplicitRequest(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean; authorCheck?: boolean }): PreparedRequest {
   const prepared = prepareRequestInput(options);
   if (prepared.phase === 'component-design') throw new Error('component-design is checked by check:component-blueprint, not a verification phase');
   return prepared as PreparedRequest;
@@ -459,7 +522,8 @@ type FactsInvocationLookup = {
 };
 
 /** Formal-tool observation against its signed author; it never changes the author's research. */
-export function loadFormalFactsObservation(options: FactsInvocationLookup, returned = false): {
+export function loadFormalFactsObservation(options: FactsInvocationLookup, returned = false,
+  onAuthor?: (request: SessionExecutionRequest) => void): {
   context: FactsInvocationContext; sources: Map<string, { sha256: string; written: boolean }>;
 } | undefined {
   try {
@@ -514,6 +578,7 @@ export function loadFormalFactsObservation(options: FactsInvocationLookup, retur
     const anchor = records.find(record => record.original.context.attemptId === options.attemptId && record.completed
       && record.original.context.chain.includes(options.phase));
     if (!anchor || returned && anchor.start.phase !== 'work-unit-author') return undefined;
+    onAuthor?.(anchor.original);
     if (anchor.start.phase === 'work-unit-author' && !anchor.original.context.factsContext?.baseline) {
       return completedFactsBaselineFromHistory({ ...options,
         featuresDir: options.featuresDir ?? relFeaturesDir(options.projectRoot), goalAttemptId: options.attemptId },
@@ -535,8 +600,9 @@ export function loadFormalFactsObservation(options: FactsInvocationLookup, retur
 }
 
 /** Same-attempt runtime admission, never reconstructed from authored facts or a label invocation. */
-export function loadFactsInvocationContext(options: FactsInvocationLookup): FactsInvocationContext | undefined {
-  const formal = loadFormalFactsObservation(options);
+export function loadFactsInvocationContext(options: FactsInvocationLookup,
+  onAuthor?: (request: SessionExecutionRequest) => void): FactsInvocationContext | undefined {
+  const formal = loadFormalFactsObservation(options, false, onAuthor);
   if (formal) return formal.context;
   if (!options.attemptId) return undefined;
   const manifest = loadGoalManifestFromRun(options.projectRoot, options.runId, { feature: options.feature, featuresDir: options.featuresDir });
@@ -547,6 +613,7 @@ export function loadFactsInvocationContext(options: FactsInvocationLookup): Fact
   const runDir = path.resolve(options.projectRoot, manifest.report_dir);
   let actorInvokeId = `${actorPhase}-${options.attemptId}`;
   let actorOwner: import('./goal-run-control').RunFenceToken | undefined;
+  let signedActor: SessionExecutionRequest | undefined;
   if (actorPhase !== options.phase) {
     const { executionRequestForInvoke, sessionExecutionDeadlineMs } = require('./session-execution-handoff') as typeof import('./session-execution-handoff');
     const { assertFencedOwner } = require('./goal-run-control') as typeof import('./goal-run-control');
@@ -561,6 +628,7 @@ export function loadFactsInvocationContext(options: FactsInvocationLookup): Fact
     actorOwner = request.context.owner;
     assertFencedOwner(runDir, actorOwner, 'check_family_facts');
     actorInvokeId = request.invoke_id;
+    signedActor = request;
   }
   if (!scope || actorPhase === options.phase && !executionCompletionPhases(scope).includes(actorPhase)) return undefined;
   const events = eventsWithScopeRevocations(manifest.execution_scope,
@@ -572,6 +640,7 @@ export function loadFactsInvocationContext(options: FactsInvocationLookup): Fact
     || (actorOwner && event.type === 'agent_invoke_end' && event.invoke_id === actorInvokeId)
     || (event.type === 'phase_backtrack_requested' && Array.isArray((event as { invalidated_phases?: string[] }).invalidated_phases)
       && (event as { invalidated_phases: string[] }).invalidated_phases.includes(actorPhase)))) return undefined;
+  if (signedActor) onAuthor?.(signedActor);
   const context = events[index].facts_context;
   if (!context || !('run_id' in context.subject) || context.subject.feature !== options.feature || context.subject.run_id !== options.runId
     || typeof context.first_phase !== 'string' || !Array.isArray(context.source_paths)) return undefined;
@@ -664,13 +733,16 @@ export function loadSuccessorFactsBaseline(options: CapabilityResolutionEntryInp
   } catch { return undefined; }
 }
 
+function applicableCheckFamilies(scope: ExecutionScope): string[] {
+  return [...new Set(scope.obligations.filter(obligation => obligation.applicability !== 'not_applicable').map(obligation => obligation.owner_phase))];
+}
+
 /** A completed, identity-bound invocation supplies research context after its process is released. */
 export function loadCompletedFactsObservation(options: CapabilityResolutionEntryInputOptions, runId: string, frameworkRoot: string,
   carryUnchangedBaseline = false): ReturnType<typeof loadFormalFactsObservation> {
   if (!/^i\d+$/.test(options.goalAttemptId ?? '')) return undefined;
   const manifest = loadGoalManifestFromRun(options.projectRoot, runId, { feature: options.feature, featuresDir: options.featuresDir });
   const scope = resolveEffectiveScopeSource(options.projectRoot, options.feature, runId)?.scope;
-  const { applicableCheckFamilies } = require('./verify-feature-completion') as typeof import('./verify-feature-completion');
   if (!scope || !applicableCheckFamilies(scope).includes(options.phase)) return undefined;
   const events = eventsWithScopeRevocations(manifest.execution_scope,
     loadAuthoritativeEvents(path.resolve(options.projectRoot, manifest.report_dir, 'events.jsonl')), undefined, { projectRoot: options.projectRoot, feature: options.feature, runId });
@@ -759,6 +831,10 @@ export function resolveFeaturePhaseCapabilityInput(
   const { text, sources: requirementSourceFiles } = resolveRequirementInput(explicit
     ? { projectRoot, ...explicit } : { projectRoot, requirementFile: sources[0] });
   if (!text?.trim()) throw new Error('spec 阶段缺少原始需求正文');
+  if (binding.dependencies.length && requirementSourceFiles.some(file =>
+    !sources.some(source => path.relative(source, path.resolve(projectRoot, file)) === ''))) {
+    throw new Error('input binding stale: --requirement-file 必须指向已冻结的原始需求文件。');
+  }
   readBoundInput({
     frameworkRoot: frameworkRoot ?? path.resolve(__dirname, '../../..'), projectRoot, feature, phase: 'spec', track: 'full',
     requirement: text,
@@ -823,13 +899,15 @@ export function resolveCapabilityResolutionEntryInput(
       if (indexed?.contract.schema_version !== '1.1') throw new Error('execution scope requires phase contract 1.1');
       const unitAuthor = options.purpose === 'work-unit-author';
       const inputContracts = unitAuthor
-        ? (require('./verify-feature-completion') as typeof import('./verify-feature-completion')).applicableCheckFamilies(scope)
+        ? applicableCheckFamilies(scope)
           .flatMap(family => { const contract = contractIndex.get(family); return contract?.contract.schema_version === '1.1' ? [contract] : []; })
         : [indexed];
       const consumes = (providerId: string): boolean => inputContracts.some(contract => contract.phase.inputs
         .some(input => input.sources.some(source => source.kind === 'derive' && source.provider_id === providerId)));
       const expectedBindings = scope.obligations.flatMap(obligation => [
-        ...obligation.basis.filter(binding => !binding.dependencies.length || !binding.dependencies.every(dep => isExecutionSourceBasis(options.projectRoot, scope, obligation, dep, goalRunId))),
+        ...obligation.basis.filter(binding => (!DEVICE_EVIDENCE_BASIS_KINDS.has(obligation.kind)
+          || binding.source.kind !== 'derive' || binding.source.provider_id !== 'derive.codebase')
+          && (!binding.dependencies.length || !binding.dependencies.every(dep => isExecutionSourceBasis(options.projectRoot, scope, obligation, dep, goalRunId)))),
         ...(obligation.satisfied_by ?? []).filter(ref => 'input_id' in ref),
       ]);
       const researchPaths = new Set<string>();
@@ -843,17 +921,30 @@ export function resolveCapabilityResolutionEntryInput(
         return absolute !== factsPath && (absolute !== testingNotes && !isInsideProjectRoot(testingReports, absolute)
           || requirementSourceFiles?.some(file => path.resolve(options.projectRoot, file) === absolute) === true);
       };
-      // §5.1.1a R-target collection: a `design-decision` / `acceptance-definition` derive basis is
-      // the historical file that TRIGGERED a revision, not a current target of any phase. Collecting
-      // it here re-enters it into `factsContext.source_paths` / `testTargets` and the phase evidence,
-      // so withdrawing that edit would make the responsible phase stale again (review B4). Every
-      // other kind's derive basis stays — those ARE the current review / UT / implementation targets.
+      // With no construction duty, Testing can still read the product targets selected by its frozen basis.
+      // The same basis cannot turn a report or capture workspace into product code.
+      let protectedDevicePaths: string[] | undefined;
+      const isDeviceProductTarget = (source: string): boolean => {
+        if (!isInsideProjectRoot(options.projectRoot, path.resolve(options.projectRoot, source))
+          || isInsideProjectRoot(path.resolve(options.projectRoot, options.featuresDir), path.resolve(options.projectRoot, source))) return false;
+        const projectRoot = fs.realpathSync(options.projectRoot);
+        const actual = realRequestPath(projectRoot, source, 'testing product target');
+        protectedDevicePaths ??= requestProtectedPaths(projectRoot, frameworkRoot)
+          .filter(directory => path.relative(projectRoot, directory) !== '');
+        return !protectedDevicePaths.some(directory => isInsideProjectRoot(directory, actual));
+      };
+      const legacyRoot = inferLegacyProjectRoot(options.projectRoot, scope);
       const sourcePaths = [...new Set(scope.obligations
         .filter(obligation => !REVISION_TRIGGER_KINDS.has(obligation.kind))
-        .flatMap(obligation => obligation.basis.flatMap(binding => binding.dependencies
-          .filter(dep => dep.role === 'derive' && dep.exists)
-          .map(dep => path.relative(options.projectRoot, resolveDependencyPath(options.projectRoot, dep.path, inferLegacyProjectRoot(options.projectRoot, scope))).replace(/\\/g, '/'))
-          .filter(isResearchInput))))];
+        .flatMap(obligation => obligation.basis.flatMap(binding => {
+          const deviceBasis = DEVICE_EVIDENCE_BASIS_KINDS.has(obligation.kind);
+          if (deviceBasis && (obligation.kind !== 'device-evidence' || obligation.applicability !== 'required'
+            || binding.input_id !== 'tested_code' || binding.source.kind !== 'derive' || binding.source.provider_id !== 'derive.codebase')) return [];
+          return binding.dependencies
+            .filter(dep => dep.role === 'derive' && dep.exists)
+            .map(dep => path.relative(options.projectRoot, resolveDependencyPath(options.projectRoot, dep.path, legacyRoot)).replace(/\\/g, '/'))
+            .filter(source => isResearchInput(source) && (!deviceBasis || isDeviceProductTarget(source)));
+        })))];
       const factsContext: FactsInvocationContext = {
         // G3：facts 身份位按载体二分——run 载体绑 run_id，feature 载体绑 feature（指纹在 facts 侧校验）。
         subject: goalRunId ? { feature: options.feature, run_id: goalRunId } : { feature: options.feature },
@@ -864,9 +955,12 @@ export function resolveCapabilityResolutionEntryInput(
       const factsLookup = { projectRoot: options.projectRoot, frameworkRoot, feature: options.feature,
         phase: options.phase, runId: goalRunId, attemptId: options.goalAttemptId, featuresDir: options.featuresDir, authorityReaders: options.authorityReaders };
       // A scope revision can revoke a phase proof while the same signed CU author still supplies its next formal check.
-      const returned = goalRunId && options.purpose === 'bound-verifier' ? loadFormalFactsObservation({ ...factsLookup, runId: goalRunId }, true) : undefined;
+      let signedAuthor: SessionExecutionRequest | undefined;
+      const onAuthor = (request: SessionExecutionRequest) => { signedAuthor = request; };
+      const returned = goalRunId && options.purpose === 'bound-verifier'
+        ? loadFormalFactsObservation({ ...factsLookup, runId: goalRunId }, true, onAuthor) : undefined;
       const admitted = goalRunId && options.purpose !== 'design-authority-probe'
-        ? returned?.context ?? loadFactsInvocationContext({ ...factsLookup, runId: goalRunId })
+        ? returned?.context ?? loadFactsInvocationContext({ ...factsLookup, runId: goalRunId }, onAuthor)
           ?? loadCompletedFactsBaseline(options, goalRunId, frameworkRoot)
         : undefined;
       let factsRebuildReason: string | undefined;
@@ -878,18 +972,11 @@ export function resolveCapabilityResolutionEntryInput(
         const scopeMatches = goalRunId
           ? record.run_id === goalRunId && record.frozen_scope_fingerprint === undefined
           : record.run_id === undefined && record.frozen_scope_fingerprint === executionScopeFingerprint(scope);
-        const legacy = fm.schema_version === '1.0' && typeof establishing === 'string'
-          && loadPhaseEvidenceManifest(options.projectRoot, options.feature, establishing)?.integrityOk
-          && goalRunId && admitted?.baseline?.fingerprint === factsBaselineFingerprint(raw);
         const successor = goalRunId && loadSuccessorFactsBaseline(options, goalRunId, frameworkRoot);
-        const original = typeof establishing === 'string' ? loadPhaseEvidenceManifest(options.projectRoot, options.feature, establishing) : null;
-        const publishedFacts = original?.integrityOk && original.manifest.outputs.some(output =>
-          path.resolve(options.projectRoot, output.path) === factsPath
-          && evidenceEntryMatchesCurrentFile(options.projectRoot, output, options.feature, options.authorityReaders));
         const expectedEstablishing = successor ? successor.baseline?.established_by
-          : admitted?.baseline?.established_by ?? (publishedFacts ? establishing : factsContext.first_phase);
+          : admitted?.baseline?.established_by ?? factsContext.first_phase;
         if (error || fm.feature !== options.feature || record.request_sha256 !== undefined
-          || typeof establishing !== 'string' || establishing !== expectedEstablishing || !scopeMatches && !legacy && !successor) {
+          || typeof establishing !== 'string' || establishing !== expectedEstablishing || !scopeMatches && !successor) {
           const owner = resolveFactsRebuildOwner({ ...options, goalRunId }, record, factsContext.first_phase);
           factsContext.first_phase = owner;
           factsRebuildReason = `facts input invalid: 核对本请求和可读依据后由 ${owner} 重新建立事实（${error ?? 'subject'}）`;
@@ -898,7 +985,7 @@ export function resolveCapabilityResolutionEntryInput(
           const declared = Array.isArray(fm.source_code_paths) ? fm.source_code_paths.filter((source): source is string => typeof source === 'string') : [];
           const sources = readCurrentFactsSources(options.projectRoot, declared);
           for (const source of sources.keys()) if (isResearchInput(source)) researchPaths.add(source);
-          if (options.phase !== establishing || !!admitted?.baseline || successor || legacy || publishedFacts) {
+          if (options.phase !== establishing || !!admitted?.baseline || successor) {
             factsContext.baseline = { established_by: establishing, fingerprint: factsBaselineFingerprint(raw),
               dependencies: [...sources].map(([source, state]) => ({ path: path.resolve(options.projectRoot, source), exists: true, sha256: state.sha256, role: 'derive' })) };
           }
@@ -906,7 +993,6 @@ export function resolveCapabilityResolutionEntryInput(
       }
       let contractFiles: string[] = [];
       let contractModules: Array<{ name: string; package_path: string }> = [];
-      let observedConstruction = false;
       const producesContracts = indexed.phase.produces.some(output => output.artifact === 'contracts@1');
       const currentContracts = new SpecLoader(options.projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(options.feature).contracts;
       try {
@@ -921,20 +1007,7 @@ export function resolveCapabilityResolutionEntryInput(
         }
         contractFiles = (contracts.files ?? []).map(file => validateProjectRelativePath(options.projectRoot, file, 'contracts.files'));
         contractModules = (contracts.modules ?? []).map(module => ({ name: module.name, package_path: module.package_path }));
-        observedConstruction = ['spec', 'plan'].includes(options.phase);
-      } catch {
-        // Research may observe admitted construction targets before plan signs the binding.
-        // This assigns evidence responsibility, not coding write permission.
-        if (['spec', 'plan'].includes(options.phase)) {
-          const projected = deriveBlueprintSkillInput(options.projectRoot, options.feature, frameworkRoot, 'contracts', options.authorityReaders);
-          if (projected.state === 'resolved' && projected.value) {
-            const contracts = projected.value as unknown as import('./types').ContractsSpec;
-            contractFiles = (contracts.files ?? []).map(file => validateProjectRelativePath(options.projectRoot, file, 'contracts.files'));
-            contractModules = (contracts.modules ?? []).map(module => ({ name: module.name, package_path: module.package_path }));
-            observedConstruction = true;
-          }
-        }
-      }
+      } catch { /* Without current contracts, scope uses the recognized project inputs below. */ }
       if (contractModules.length === 0 && currentContracts) {
         contractModules = (currentContracts.modules ?? []).map(module => ({ name: module.name, package_path: module.package_path }));
       }
@@ -987,7 +1060,6 @@ export function resolveCapabilityResolutionEntryInput(
         owner === options.phase
         || (phaseIndex >= 0 && scope.phase_chain.indexOf(owner) > phaseIndex)
         || producesContracts
-        || (['spec', 'plan'].includes(options.phase) && scope.obligations.some(obligation => obligation.owner_phase === owner && obligation.applicability === 'required'))
         // 观察期（出生链只有 spec/plan）：owner 阶段**还没进链**，`indexOf` 恒为 -1，上面三条
         // 全不成立 → 研究源码一个 owner 都盖不上，coding 一改就把 spec/plan 判 stale
         // （plan b5c1e9d7 §2 C）。资格只取冻结范围自己的字段，两个条件缺一不可：
@@ -1001,33 +1073,9 @@ export function resolveCapabilityResolutionEntryInput(
           && !obligation.satisfied_by?.length))
       ));
       const inventory = loadArtifactInventory(frameworkRoot);
-      const originalOwner = !!admitted || authority?.source === 'feature';
-      const ownsDesignOutput = (binding: import('./capability-resolution').InputBinding): boolean =>
-        phaseOwnsDesignOutput(indexed.phase.produces, scope, options.phase, binding)
-        || originalOwner && binding.dependencies.some(dependency => {
-          const file = resolveDependencyPath(options.projectRoot, dependency.path, inferLegacyProjectRoot(options.projectRoot, scope));
-          return isInsideProjectRoot(options.projectRoot, file) && sha256File(file) !== dependency.sha256;
-        }) && phaseOwnsDesignOutput(indexed.phase.produces,
-          { obligations: scope.obligations.map(obligation => ({ ...obligation, satisfied_by: [] })) }, options.phase, binding);
-      const projectedUseCases = options.phase === 'plan'
-        ? deriveBlueprintSkillInput(options.projectRoot, options.feature, frameworkRoot, 'contracts', options.authorityReaders).artifacts?.['use-cases@1']
-        : undefined;
-      const requiredOutputs = indexed.phase.produces.flatMap(output => {
-        const paths = inventory.artifacts.find(artifact => artifact.id === output.artifact)?.paths ?? [];
-        if (output.artifact !== COVERAGE_EVIDENCE_ARTIFACT) return paths;
-        const mapping = coverageEvidenceInventoryPath(paths);
-        return mapping && resolveFeatureArtifact(options.projectRoot, options.feature, mapping,
-          { featuresDirAbs: path.resolve(options.projectRoot, options.featuresDir) }).exists ? [mapping] : [];
-      }).filter(name => {
-        const base = path.basename(name);
-        if (options.phase === 'coding' && base === 'upstream-issues.md') return false;
-        if (options.phase === 'ut' && base === 'mock-plan.yaml') return resolveFeatureArtifact(options.projectRoot, options.feature, name).exists;
-        if (!['spec', 'plan'].includes(options.phase)) return true;
-        if (base === 'spec.md' || base === 'plan.md') return scope.requested_results.includes(name) || scope.requested_results.includes(base);
-        if (base === 'use-cases.yaml') return !!projectedUseCases || resolveFeatureArtifact(options.projectRoot, options.feature, name).exists;
-        if (['ui-spec.yaml', 'ref-elements.yaml', 'asset-manifest.yaml', 'visual-parity.yaml'].includes(base)) return scope.obligations.some(obligation => obligation.kind === 'visual-evidence' && obligation.applicability === 'required');
-        return true;
-      });
+      const ownsDesignOutput = (binding: InputBinding): boolean => phaseOwnsDesignOutput(indexed.phase.produces, scope, options.phase, binding);
+      const requiredOutputs = indexed.phase.produces.flatMap(output =>
+        inventory.artifacts.find(artifact => artifact.id === output.artifact)?.paths ?? []);
       const obligations: PhaseInputContext['obligations'] = {};
       for (const obligation of scope.obligations) {
         const previous = obligations[obligation.kind];
@@ -1056,8 +1104,7 @@ export function resolveCapabilityResolutionEntryInput(
       const inCodeWriteBoundary = (file: string): boolean => {
         try {
           if (codeBoundary === undefined) {
-            const boundary = resolveFactsWriteBoundary({ projectRoot: options.projectRoot, frameworkRoot, feature: options.feature, runId: goalRunId, phase: options.phase, authorityReaders: options.authorityReaders }, scope,
-              observedConstruction ? contractModules : undefined);
+            const boundary = resolveFactsWriteBoundary({ projectRoot: options.projectRoot, frameworkRoot, feature: options.feature, runId: goalRunId, phase: options.phase, authorityReaders: options.authorityReaders }, scope);
             codeBoundary = boundary.unresolvedSourcePhases.includes(codeOwner!) ? null : boundary;
           }
           const granted = codeBoundary && resolvePhasePathOwnership(codeBoundary, file);

@@ -41,7 +41,7 @@ async function readStdin() {
 
 const PROJECT_ROOT_MARKERS = [
   ['framework', 'agents', 'shared', 'guard-framework-write-core.mjs'],
-  ['framework', 'harness', 'scripts', 'check-receipt.ts'],
+  ['framework', 'harness', 'scripts', 'assess.ts'],
 ];
 
 function hasProjectRootMarker(root) {

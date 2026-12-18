@@ -8,18 +8,18 @@ import { loadResolvedProfile } from '../profile-loader';
 import { tryLoadProfileCodingHost, type ProjectCompileResult } from '../profile-host-loader';
 import { detectRepoLayout, resolveProbeFrameworkRoot } from '../repo-layout';
 import { ensurePersonalSetup } from './utils/personal-setup-gate';
-import { standaloneReportDir } from './utils/standalone-report-dir';
+import { designRequestOwner, namedStepReportDir, standaloneReportDir } from './utils/standalone-report-dir';
 import { intakeIdentity, readRequestIntake, resolveRequestSessionReference, requestTargetFingerprint, type RequestIntake } from './utils/request-intake';
 import { compareRequestContent, deriveContentImpact } from './utils/content-impact';
 import { readDesignVerificationRequest, requestTestingScope } from './utils/automatic-request';
 import { selectBlueprintRequestContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
-import { checkArchitectureFiles } from './check-coding';
+import { checkArchitectureFiles } from './utils/architecture-checks';
 import { SpecLoader } from './utils/spec-loader';
 import { loadPhaseRuleWithOverlays } from '../profile-loader';
 import { isBlockingCheck, isRequiredCheckGap } from './utils/check-disposition';
 import { realProjectPath } from './utils/project-relative-path';
-import { readRequestCompileHap, readRequestExecutionInputs, type RequestBuildArtifact, type RequestExecutionInputs } from './utils/request-execution-inputs';
+import { readRequestCompileHap, readRequestExecutionInputs } from './utils/request-execution-inputs';
 import { computeGateFingerprint } from './utils/gate-fingerprint';
 
 export function runCompile(options: { projectRoot: string; reportDir?: string; frameworkRoot?: string; sessionRef?: string; requestFile?: string; targets?: string[]; architectureOnly?: boolean }): ProjectCompileResult & { reportDir: string; intake?: RequestIntake; intakeGap?: string; contentImpact?: ReturnType<typeof deriveContentImpact>; next?: string[]; architectureAnalyzed: number } {
@@ -37,7 +37,7 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   let design: ReturnType<typeof readDesignVerificationRequest> | undefined;
   if (options.requestFile) {
     if (options.sessionRef) throw new Error('编译的 --request-file 已绑定原生来源');
-    design = readDesignVerificationRequest(projectRoot, frameworkRoot, options.requestFile, { targets: options.targets, compile: !options.architectureOnly });
+    design = readDesignVerificationRequest(projectRoot, frameworkRoot, options.requestFile, { targets: options.targets, compile: !options.architectureOnly, reportDir: options.reportDir });
     intake = design.intake;
     intakeGap = design.source.originGap;
   } else {
@@ -53,24 +53,29 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
       }
     } catch (error) { intakeGap = String(error); }
   }
-  const files = ([...new Set([...(design?.targets ?? intake?.targets ?? []), ...(options.targets ?? [])])]).map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, 'architecture target')).replace(/\\/g, '/'));
+  const files = ([...new Set([...(design?.targets ?? intake?.targets ?? []), ...(design?.managed ? [] : options.targets ?? [])])]).map(file => path.relative(projectRoot, realProjectPath(projectRoot, file, 'architecture target')).replace(/\\/g, '/'));
   const requestFile = design && path.relative(projectRoot, design.file).replace(/\\/g, '/');
   const contentFingerprint = requestTargetFingerprint(projectRoot, files);
-  const architectureAnalyzed = files.filter(file => /\.(?:ets|[cm]?[jt]sx?)$/.test(file) && fs.existsSync(path.resolve(projectRoot, file)) && fs.statSync(path.resolve(projectRoot, file)).isFile()).length;
+  const comparison = compareRequestContent(projectRoot, design?.baseline);
+  // A managed tool judges the architecture of what this candidate changed against its request baseline; untouched code
+  // keeps what it had, such as the whole released layer an author that changed nothing hands over (plan 0dad87e7).
+  const changed = design?.managed && comparison.executed ? new Set(comparison.entries.map(entry => entry.path)) : undefined;
+  const architectureFiles = changed ? files.filter(file => changed.has(file)) : files;
+  const architectureAnalyzed = architectureFiles.filter(file => /\.(?:ets|[cm]?[jt]sx?)$/.test(file) && fs.existsSync(path.resolve(projectRoot, file)) && fs.statSync(path.resolve(projectRoot, file)).isFile()).length;
   if (intake?.control.excluded.includes(options.architectureOnly ? 'architecture' : 'compile')) throw new Error('用户已明确排除此能力；本次未执行');
   const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
-  const reportDir = standaloneReportDir(projectRoot, frameworkRoot, options.reportDir ?? (design
-    ? path.relative(projectRoot, path.join(design.source.reportDir, options.architectureOnly ? 'architecture' : 'compile')).replace(/\\/g, '/')
-    : `doc/reports/compile/${stamp}`));
+  // A managed execution writes into its own request's step directory, already pinned to the signed execution.
+  const step = options.architectureOnly ? 'architecture' : 'compile';
+  const reportDir = design?.managed ? realProjectPath(projectRoot, options.reportDir!, 'report-dir') : standaloneReportDir(projectRoot, frameworkRoot, options.reportDir ?? (design
+    ? path.relative(projectRoot, namedStepReportDir(projectRoot, design.file, step)).replace(/\\/g, '/')
+    : `doc/reports/compile/${stamp}`), { feature: design ? designRequestOwner(design.file) : undefined, phase: step });
   const reportPath = path.join(reportDir, 'compile-report.json');
-  let priorCompile: { execution_inputs?: RequestExecutionInputs; execution_artifact?: RequestBuildArtifact } | undefined;
   if (fs.existsSync(reportPath)) {
     const previous = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
     const prior = previous.intake_context;
     const ownedLegacy = requestFile && prior && intake && prior.session_id === intake.session_id && prior.user?.id === intake.user.id
       && (path.resolve(reportDir, '..', 'request.json') === design!.file);
     if (previous.request_file !== requestFile && !ownedLegacy) throw new Error('编译报告目录属于另一请求');
-    priorCompile = previous;
   }
   const setup = ensurePersonalSetup(projectRoot, {
     requiredPrerequisites: new Set(options.architectureOnly ? [] : resolvedProfile.personalPrerequisites?.['coding.compile'] ?? []),
@@ -80,11 +85,10 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   const context = { projectRoot, frameworkRoot, harnessRoot: path.join(frameworkRoot, 'harness'), resolvedProfile, reportDir };
   const boundExecution = Boolean(requestFile && !options.architectureOnly);
   const executionInputs = boundExecution ? readRequestExecutionInputs(projectRoot, frameworkRoot, 'compile', files) : undefined;
-  const beforePackage = executionInputs && readRequestCompileHap(projectRoot, resolvedProfile.profileDir);
   const result: ProjectCompileResult = options.architectureOnly ? { checks: [], execution: { executed: false } } : host!.compileProject!(context);
-  if (files.length && !intake?.control.excluded.includes('architecture')) {
+  if (architectureFiles.length && !intake?.control.excluded.includes('architecture')) {
     const phaseRule = loadPhaseRuleWithOverlays('coding', new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadPhaseRule('coding'), resolvedProfile);
-    result.checks.push(...checkArchitectureFiles(projectRoot, files, phaseRule), ...(host?.checkProjectArchitecture?.({ ...context, files, phaseRule }) ?? []));
+    result.checks.push(...checkArchitectureFiles(projectRoot, architectureFiles, phaseRule), ...(host?.checkProjectArchitecture?.({ ...context, files: architectureFiles, phaseRule }) ?? []));
   }
   if (options.architectureOnly && !files.length) throw new Error('架构检查需要本请求实际文件或显式 --target，不签空集通过');
   if (requestTargetFingerprint(projectRoot, files) !== contentFingerprint) {
@@ -98,16 +102,15 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
       ? `实际编译期间所用模块或构建输入发生变化：${executionInputs.scope.join('、')}`
       : '本次实际编译已记录，模块或构建输入尚未核实'));
   }
-  const checkedPackage = executionInputs && result.execution?.executed && result.execution.exitCode === 0
+  // The profile decides whether the current package matches these inputs (stale packages included). An incremental build
+  // that finds the package already current leaves its bytes unchanged; that is still this compile's package (plan 0dad87e7).
+  const executionArtifact = executionInputs && result.execution?.executed && result.execution.exitCode === 0
     && !result.checks.some(check => isBlockingCheck(check) || isRequiredCheckGap(check))
     ? readRequestCompileHap(projectRoot, resolvedProfile.profileDir) : null;
-  const executionArtifact = checkedPackage && (checkedPackage.sha256 !== beforePackage?.sha256
-    || priorCompile?.execution_inputs?.sha256 === executionInputs?.sha256
-      && priorCompile?.execution_artifact?.sha256 === checkedPackage.sha256) ? checkedPackage : null;
   if (intake) intake = { ...intake, targets: files, content_fingerprint: contentFingerprint };
-  const comparison = compareRequestContent(projectRoot, design?.baseline);
   const contentImpact = intake ? deriveContentImpact(projectRoot, intake, design?.baseline, comparison) : undefined;
-  const acceptance = design?.blueprint && selectBlueprintRequestContent(design.blueprint).acceptance as unknown as AcceptanceSpec | undefined;
+  const acceptance = design?.managed ? design.acceptance
+    : design?.blueprint && selectBlueprintRequestContent(design.blueprint).acceptance as unknown as AcceptanceSpec | undefined;
   const device = acceptance && requestTestingScope(projectRoot, intake, acceptance, design!.binding!.acceptance_ids, design?.baseline);
   const families = new Set(contentImpact?.filter(impact => !impact.excluded_by_user).map(impact => impact.verification_family));
   if (device?.required) families.add('testing');

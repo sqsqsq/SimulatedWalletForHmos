@@ -38,7 +38,6 @@ import type { ExecutionScope } from './execution-scope';
 import { executionScopeFingerprint, executionCompletionPhases } from './execution-scope';
 import { reduceRunState } from './run-state-reducer';
 import { externalWaitingProbe } from './goal-supervisor';
-import { loadReviewClosureAttestation } from './closure-attestation';
 
 /**
  * D2: a legal revision of a frozen scope, appended to the SAME run's events.jsonl.
@@ -196,16 +195,8 @@ export function resolveEffectiveScopeSource(
   return { scope: featureEffectiveScope(record), source: 'feature', run_id: null };
 }
 
-export function loadEffectiveExecutionScope(projectRoot: string, feature: string, runId?: string, providedFrameworkRoot?: string, pendingOwnerPhase?: string, authorityReaders?: IdentityNeutralDigestReaders): ExecutionScope | undefined {
-  const recorded = resolveEffectiveScopeSource(projectRoot, feature, runId)?.scope;
-  if (!recorded || !runId) return recorded;
-  const { resolveWorkflowSpec, workflowForExistingRun } = require('../../workflow-loader') as typeof import('../../workflow-loader');
-  const { resolveProbeFrameworkRoot } = require('../../repo-layout') as typeof import('../../repo-layout');
-  const { resolveCurrentScopeView } = require('./feature-track') as typeof import('./feature-track');
-  const frameworkRoot = providedFrameworkRoot ?? resolveProbeFrameworkRoot(projectRoot, path.resolve(__dirname, '../..'));
-  const manifest = loadGoalManifestFromRun(projectRoot, runId, { feature });
-  return resolveCurrentScopeView({ projectRoot, frameworkRoot, feature,
-    workflow: workflowForExistingRun(resolveWorkflowSpec(projectRoot, { frameworkRoot }), manifest, frameworkRoot, projectRoot), previous: recorded, currentRunId: runId, currentPhase: pendingOwnerPhase, authorityReaders });
+export function loadEffectiveExecutionScope(projectRoot: string, feature: string, runId?: string, _providedFrameworkRoot?: string, _pendingOwnerPhase?: string, _authorityReaders?: IdentityNeutralDigestReaders): ExecutionScope | undefined {
+  return resolveEffectiveScopeSource(projectRoot, feature, runId)?.scope;
 }
 
 /**
@@ -464,21 +455,13 @@ export function currentFileHash(projectRoot: string, rel: string): string | null
   }
 }
 
-/** 现有来源读取共用；回退消费者可限定旧窗口，绝不以当前覆盖的attestation替代。 */
+/** 读取实际调用观察到的写入；恢复可限定原调用窗口。 */
 export function readRecordedRelatedHashes(
   projectRoot: string, feature: string, related: ReadonlySet<string>, events: readonly GoalRunEvent[],
   window?: { startMs?: number; endMs: number; runId: string },
 ): Map<string, string | null> {
   const isRelated = (rel: string): boolean => related.has(rel) || [...related].some(dir => rel.startsWith(`${dir}/`));
   const baseline = new Map<string, string | null>();
-  const attestation = loadReviewClosureAttestation(projectRoot, feature);
-  const at = Date.parse(attestation?.generated_at ?? '');
-  if (!window || (Number.isFinite(at) && at >= (window.startMs ?? -Infinity) && at <= window.endMs && attestation?.run_identity?.run_id === window.runId)) {
-    for (const entry of attestation?.inventory.files ?? []) {
-      const rel = normalizeRelatedPath(projectRoot, entry.path);
-      if (rel && isRelated(rel) && /^[0-9a-f]{64}$/i.test(entry.sha256)) baseline.set(rel, entry.sha256.toLowerCase());
-    }
-  }
   for (const event of events) {
     if (event.type !== 'phase_write_observed') continue;
     const ts = Date.parse(event.ts ?? '');
@@ -758,19 +741,12 @@ export function resolveDeliveryCycleBoundary(input: {
   seedTargets: readonly string[]; currentEvents?: readonly GoalRunEvent[];
 }): string | undefined {
   try {
-    /* eslint-disable @typescript-eslint/no-require-imports */
-    const { assessFeature } = require('./feature-assessment') as typeof import('./feature-assessment');
-    const { resolveChangeUnitExpectedExecution } = require('./change-unit-completion') as typeof import('./change-unit-completion');
-    /* eslint-enable @typescript-eslint/no-require-imports */
-    const record = assessFeature(input.projectRoot, input.feature, {
-      ...resolveChangeUnitExpectedExecution(input.projectRoot, input.feature, false, input.frameworkRoot), frameworkRoot: input.frameworkRoot,
-    }).record;
-    if (record.state !== 'ok' || !record.run_id) return undefined;
     const ancestors = readSupersededAncestorRuns({
       projectRoot: input.projectRoot, featuresDir: input.featuresDir, feature: input.feature,
       seedTargets: input.seedTargets, currentEvents: input.currentEvents ?? [],
     });
-    return ancestors.some(run => run.run_id === record.run_id) ? record.run_id : undefined;
+    const { readWorkUnitCompletion } = require('./work-unit-completion') as typeof import('./work-unit-completion');
+    return ancestors.reverse().find(run => readWorkUnitCompletion(input.projectRoot, input.feature, run.run_id)?.completionEligible)?.run_id;
   } catch (error) {
     console.warn(`[goal-runner] 既有完成周期边界尚不可确认：${(error as Error).message}`);
     return undefined;
@@ -1243,9 +1219,7 @@ export function inspectGoalRunCreationFiles(
       ? { state: 'creation_incomplete', reason: issue }
       : { state: 'complete', event: created[0] as unknown as RunCreatedEvent };
   }
-  const firstRunStart = loaded.events.find(event => event.type === 'run_start');
-  if (firstRunStart) return { state: 'legacy', firstRunStart };
-  return { state: 'creation_incomplete', reason: 'manifest 已存在但缺少 run_created/run_start 出生事件' };
+  return { state: 'creation_incomplete', reason: 'manifest 已存在但缺少 run_created 出生事件' };
 }
 
 export function assertGoalRunAttachable(
@@ -1260,4 +1234,57 @@ export function assertGoalRunAttachable(
     throw new Error('[goal-run-creation] CREATION_INCOMPLETE: manifest 不在 canonical run 路径');
   }
   return inspection;
+}
+
+export interface AuthoritativeGoalRuns {
+  /** 权威 run 目录名（有 manifest.json；按名排序） */
+  runs: string[];
+  corruptRuns: Array<{ runId: string; reason: string }>;
+}
+
+/** 绝对路径口径（verify-feature-completion 等经 featureFilePath 解析目录的消费面）。 */
+export function classifyGoalRunsDir(runsDir: string): AuthoritativeGoalRuns {
+  const out: AuthoritativeGoalRuns = { runs: [], corruptRuns: [] };
+  if (!fs.existsSync(runsDir)) return out;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(runsDir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const ent of entries) {
+    if (!ent.isDirectory()) continue;
+    // 结构名（.dry 等点前缀目录）不入权威也不入 corrupt——目录名即隔离边界。
+    if (ent.name.startsWith('.')) continue;
+    const dir = path.join(runsDir, ent.name);
+    const manifestPath = path.join(dir, 'manifest.json');
+    if (fs.existsSync(manifestPath)) {
+      const creation = inspectGoalRunCreationFiles(
+        manifestPath,
+        path.join(dir, 'events.jsonl'),
+      );
+      if (creation.state === 'complete' || creation.state === 'legacy') {
+        out.runs.push(ent.name);
+      } else {
+        out.corruptRuns.push({
+          runId: ent.name,
+          reason: `CREATION_INCOMPLETE：${creation.state === 'creation_incomplete' ? creation.reason : '出生记录缺失'}`,
+        });
+      }
+      continue;
+    }
+    const started =
+      fs.existsSync(path.join(dir, 'events.jsonl')) ||
+      fs.existsSync(path.join(dir, 'progress.json')) ||
+      fs.existsSync(path.join(dir, 'phases'));
+    if (started) {
+      out.corruptRuns.push({
+        runId: ent.name,
+        reason: '目录已有 events/progress/phases 证据但 manifest.json 缺失——曾启动的 run 被破坏',
+      });
+    }
+    // else：bootstrap-only 残留（仅 detach.log/lock）→ 静默排除。
+  }
+  out.runs.sort((a, b) => a.localeCompare(b));
+  return out;
 }

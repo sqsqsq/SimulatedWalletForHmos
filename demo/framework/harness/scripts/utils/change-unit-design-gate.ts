@@ -15,6 +15,7 @@ import { resolveComponentBlueprintRef, resolveComponentBlueprintRefFromLoaded, l
 import { asChangeUnitArtifact, createChangeUnitRef, enumerateCanonicalChangeUnits } from './change-unit-path';
 import { deriveBlueprintDesignObligations } from './component-blueprint-obligations';
 import { stableJson } from './blueprint-discovery';
+import { hasAuthoritativeBlueprintSource } from './blueprint-provenance';
 import type { ComponentClosureIssue } from './component-closure-model';
 import { stableAddressIndex } from './blueprint-addressing';
 import { blueprintComponentDecisions } from './component-assets';
@@ -147,11 +148,6 @@ function dispositionBlocks(record: BlueprintRecord): boolean {
     || record.disposition === 'open_decision'
     || record.disposition === 'blocker'
     || record.knowledge_state === 'unknown';
-}
-
-function contractIsAdmitted(record: BlueprintRecord): boolean {
-  const provenance = asRecord(record.provenance);
-  return provenance?.evidence_strength === 'authoritative';
 }
 
 export function deriveClosure(blueprint: BlueprintRecord, roots: string[], projectRoot: string): Set<string> {
@@ -293,7 +289,7 @@ export function validateChangeUnitDesign(
       if (ref) issue.authority = { blueprint_id: ref.blueprint_id, target: ref.target, field: '' };
       issues.push(issue);
     }
-    if (address.startsWith('contract:') && !contractIsAdmitted(record)) {
+    if (address.startsWith('contract:') && !hasAuthoritativeBlueprintSource(record)) {
       const issue = changeUnitIssue(
         'change_unit_contract_not_admitted',
         `$.design_refs[${address}]`,

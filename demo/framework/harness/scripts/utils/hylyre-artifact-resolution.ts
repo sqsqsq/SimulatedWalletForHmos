@@ -24,6 +24,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { ArtifactRefV1 } from './hylyre-result-protocol';
+import { readImageDimensions } from './read-image-evidence';
 
 export type ArtifactResolution =
   | { ok: true; absolutePath: string; sha256: string }
@@ -151,4 +152,12 @@ export function evaluateFailureBoundary(input: FailureBoundaryInput): FailureBou
     kind: 'violated',
     detail: 'device-session 内的 selector/assertion 根失败缺 failure-boundary screen artifact，且未如实记录 capture unavailable',
   };
+}
+
+/** A PNG registered as a project-relative tool original for its native case. */
+export function resolveToolScreenshot(projectRoot: string, ref: Pick<ArtifactRefV1, 'path' | 'sha256'>): string | undefined {
+  const original = resolveArtifact(path.join(projectRoot, 'tool-original'), { ...ref, kind: 'screenshot' });
+  if (!original.ok) return;
+  const dims = readImageDimensions(original.absolutePath);
+  return dims?.format === 'png' && dims.w && dims.h ? original.absolutePath : undefined;
 }

@@ -16,7 +16,7 @@ runtime 在现有 preInvokeWriteSnap 后、解析/提示/Agent 前准备本阶�
 
 本批在 checks 项新增可选 `acceptance_ids`/`affected_files`；其余原 checks 和 issue-verification 字段复用。旧合法报告缺字段时保留原发现，回原独立 verifier 批量补核；建议显式用 `acceptance_ids: []`，不静默丢弃实质问题。
 
-spec/plan 的实质问题直接来自当前 verifier 的 `verification_result.checks`；明确验收 ID、真实目标与当前证据后，由同次独立 issue-verification 核实。报告不进入自身 material，证据按当前材料已登记的原文或 identity-neutral 摘要语义绑定；仅身份变化不误废弃已核问题，真实目标/预期变化仍失效，不另设摘要账本。原有拒修账本/goal brief 回送理由，历史确认不能覆盖未读的新理由。具名 Page 方法定位不等于 UT 可执行，真实 unit/both 义务仍须由实际入口与执行证据兑现。
+spec/plan 的实质问题直接来自当前 verifier 的 `verification_result.checks`。明确验收 ID、真实目标和当前证据后，由同份独立交回中的 `issue-verification` 按唯一 check ID 核实。`evidence` 定位修复对象并说明当前事实与裁决依据。报告不进入自身 material。问题在另一产物时，按本轮签发的当前来源和问题校验，证据文件仍按已登记的原件或 identity-neutral 摘要校验。仅身份变化不误废弃已核问题，同号问题的真实内容或预期变化会使旧裁决失效。原有拒修账本和 goal brief 回送理由，历史确认不能覆盖未读的新理由。具名 Page 方法定位不等于 UT 可执行，真实 unit/both 义务仍须由实际入口与执行证据兑现。
 
 ## 输入与 capability
 
@@ -99,7 +99,7 @@ P1 调用上下文、阶段指令、assess、完成验证和 CU expected executi
 | coding | files/modules/interfaces/state_management、验收、use_cases、视觉契约 | SpecLoader、check-coding、verify-coding | 当前 contracts/验收与源码；required 缺失 blocked | 首次写入前 facts 与真实授权；不要求本次新 plan/spec | binding、源码和写集；P1/P4，投影 P3 |
 | review | diff/源码、对照契约、plan、验收、ui-spec | SpecLoader、check-review、verify-review | 真实审查目标；可选设计增强缺失诚实降级 | 已有代码可独立审查；review-report 是本阶段输出 | 输入 binding 与审查证据；P1/P4 |
 | ut | criteria/boundaries/ut_layer、use_cases/branches、目标符号、contracts | SpecLoader、check-ut、verify-ut | 有效验收或专项明确目标；不能从代码猜预期 | 必需单元证据；mock/确认等真实控制保留 | 目标与覆盖证据；P1/P5 |
-| testing | 用例意图、分层、contracts、review-report、设备/视觉目标 | SpecLoader、check-testing、verify-testing | 有效验收或 adhoc cases；必要输入缺失 blocked | 有设备义务才执行；构建/安装等操作先后保持 | 来源与实际设备输出；P1/P5 |
+| testing | 本次请求用例、可执行计划与实际装机目标 | check-device-request、profile 设备工具 | 执行前核用例和授权；缺必要输入留缺口 | 按授权验证当前候选或指定已装对象 | 原生步骤、报告和同用例观察 |
 | 全局知识 | catalog/glossary/Graph/conventions/extension | 各 project checker、profile 与 collectContextFiles | 既有各自真源；optional 缺失不强造 bootstrap | 只完成请求的知识责任 | 实际引用；P6 |
 | 首 Skill facts | Code Facts/source_code_paths、ready/risk | context-facts、context-exploration、exploration-strategy | 当前调用 subject 与目标、真实调查；缺/坏 blocked | 写主产物前必须建立或承接 | facts 与来源；P1 内核，P2/P6 派发 |
 | 后继 facts/恢复 | 基线、phase_delta、来源新鲜度 | context-facts、goal-checkpoint | 显式 baseline；旧字段缺失不当零义务 | 保留原建立身份，只补当前增量 | 原基线 + 当前源；P1/P2 |
@@ -122,15 +122,12 @@ P1 调用上下文、阶段指令、assess、完成验证和 CU expected executi
 | review | plan | plan@1 → derive.test-targets | capability_review_design_context / prune |
 | review | contracts | contracts@1 | capability_review_design_context / prune |
 | review | acceptance | acceptance@1 | capability_review_acceptance_context / prune |
-| review | ui_spec | ui-spec@1 | capability_review_visual_context / prune |
 | coding | codebase | derive.codebase | capability_coding_full_context / fail |
 | coding | plan | plan@1 | capability_coding_full_context / fail |
 | coding | contracts | contracts@1 | capability_coding_full_context / fail |
 | coding | acceptance | acceptance@1 | capability_coding_full_context / fail |
 | coding | spec | spec@1 | capability_coding_spec_context / prune |
 | coding | use_cases | use-cases@1 | capability_coding_spec_context / prune |
-| coding | ui_spec | ui-spec@1 | capability_coding_visual_context / prune |
-| coding | visual_parity | visual-parity@1 | capability_coding_visual_context / prune |
 | testing | cases | acceptance@1 → derive.adhoc-cases | capability_testing_cases / fail |
 | testing | tested_code | derive.codebase | capability_testing_code_context / fail |
 | testing | spec | spec@1 | capability_testing_design_context / prune |
@@ -141,23 +138,15 @@ P1 调用上下文、阶段指令、assess、完成验证和 CU expected executi
 | plan | spec | spec@1 | capability_plan_context / fail |
 | plan | acceptance | acceptance@1 | capability_plan_context / fail |
 | plan | codebase | derive.codebase | capability_plan_context / fail |
-| plan | ui_spec | ui-spec@1 | capability_plan_visual_context / prune |
 | spec | requirement | derive.requirement | capability_spec_requirement / fail |
 | spec | codebase | derive.codebase | capability_spec_codebase / prune |
-| spec | visual_reference | derive.visual-reference | capability_spec_visual_reference / fail |
 
 
 ### `derive.requirement` 来源表（plan c8e5b3f1 t1）
 
 `derive.requirement` 是 spec 阶段 `capability_spec_requirement` 的唯一来源，按序尝试三段；前一段 `absent` 才落入下一段：
 
-| 顺序 | 来源 | 判据 | resolved 依赖绑定 |
-|---|---|---|---|
-| ① | goal manifest | `options.requirement` 非空（goal 模式经 `MAISON_GOAL_RUN_ID` 注入） | 空（goal 需求由 manifest 身份与 closure 独立绑定） |
-| ② | fidelity-intent SSOT | `state==='valid'` ∧ `requirement_provenance==='explicit_cli'` ∧ `execution_identity === phase:<feature>:spec`（不跨身份导入历史 goal 残留） | 只绑 `spec/reports/fidelity-intent.json`（真实 path + sha256） |
-| ③ | `change.md`（legacy） | 文件存在 | `change.md` path + sha256 |
-
-**不解锁**：`intent_fallback` provenance、缺 `requirement_provenance` 字段的旧版 SSOT（legacy 兼容、不判 corrupt）、`state==='corrupt'`（按 absent 继续，不升 invalid）、SSOT 身份与当前阶段不符、feature 根宽泛文本（README/笔记/`spec.md`）——这些都不是权威需求来源。三段全无时 input 为 `absent`、capability 因 `on_missing: fail` 变 `blocked`，`detail` 会列出已尝试来源与两条修复路径（goal 模式经 manifest；手动模式带需求文本重跑 Step 1 的 `fidelity-intent-init --requirement(-file)`）。
+需求正文以原请求提供的文本与附件为准。缺所需输入时报告具体缺口。
 
 ## 一次性报告、保证等级与新鲜度
 

@@ -21,7 +21,7 @@ import type { CheckResult, Phase } from './types';
 import type { CapabilityResolutionReport } from './capability-resolution';
 import { resolveVerdictFromChecks } from './report-generator';
 import { validateRepairCandidatesShape } from './repair-candidates';
-import { isBlockingCheck, isRequiredCheckGap, resolveCheckDisposition, testingVisualEvidenceGap } from './check-disposition';
+import { isBlockingCheck, isRequiredCheckGap, resolveCheckDisposition } from './check-disposition';
 
 export type AxisId = 'functional' | 'visual' | 'asset' | 'evidence';
 export const AXIS_IDS: readonly AxisId[] = ['functional', 'visual', 'asset', 'evidence'];
@@ -83,15 +83,10 @@ export function projectAxisRequiredForRelease(axis: AxisId, applicable: boolean)
 
 // ---------------------------------------------------------------------------
 // check id → 轴 映射（显式前缀表；匹配顺序 asset → visual → evidence → functional 兜底）
-// 注：visual_parity_unverified_crop 是素材验真门禁（'visual_' 前缀但语义属 asset），
-//     故 asset 表先匹配。
 // ---------------------------------------------------------------------------
 
 const ASSET_PREFIXES = [
   'asset_',
-  'visual_parity_unverified_crop',
-  'blind_crop_prohibition',
-  'placeholder_',
 ];
 const VISUAL_PREFIXES = [
   'visual_',
@@ -279,8 +274,8 @@ export function deriveQualityAxes(
     } else if (b.externalFails.length > 0) {
       verdict = 'UNVERIFIED';
       resolution = { class: 'external_dependency', owner: 'external', retry_phase: phase };
-    } else if (b.executed === 0 || (phase === 'testing' && id === 'visual' && testingVisualEvidenceGap(checks))) {
-      // 缺实际执行或适用视觉未取得合格对照时保留 UNVERIFIED。
+    } else if (b.executed === 0) {
+      // 没有实际检查结果时保留 UNVERIFIED。
       verdict = 'UNVERIFIED';
       resolution = { class: 'needs_fix', owner: 'agent', retry_phase: phase };
     } else {

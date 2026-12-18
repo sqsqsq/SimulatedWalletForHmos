@@ -25,7 +25,6 @@ const CHECK_ID_ALIASES: Readonly<Record<string, string>> = {
   prd_file_exists: 'spec_file_exists',
   prd_p0_coverage: 'spec_p0_coverage',
   prd_p1_coverage: 'spec_p1_coverage',
-  prd_visual_handoff: 'spec_visual_handoff',
   design_file_exists: 'plan_file_exists',
   prd_mapping_table: 'spec_mapping_table',
   design_to_architecture: 'plan_to_architecture',

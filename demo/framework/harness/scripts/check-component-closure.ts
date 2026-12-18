@@ -42,15 +42,10 @@ export function checkCanonicalComponentClosure(
   const loaded = loadCanonicalComponentClosure(projectRoot, blueprintId);
   const validated = validateComponentClosure(loaded.closure, projectRoot, blueprintId, options);
   const issues = [...validated.issues];
-  const reviewPath = componentClosureReviewPath(projectRoot, blueprintId);
-  const expectedReview = renderComponentClosureMarkdown(loaded.closure, loaded.artifactSha256);
-  if (!fs.existsSync(reviewPath) || fs.readFileSync(reviewPath, 'utf8') !== expectedReview) {
-    issues.push(closureIssue('component_closure_review_projection_stale', reviewPath, 'component-closure.md 必须从当前 canonical YAML 原样确定性生成。'));
-  }
   if (loaded.closure.verdict !== 'PASS' && loaded.closure.verdict !== 'PASS_WITH_DEGRADATION') {
     issues.push(closureIssue('component_closure_not_closed', '$.verdict', `当前 Component verdict=${loaded.closure.verdict}。`));
   }
-  return { ...loaded, issues };
+  return { ...loaded, issues, currentDisposition: validated.currentDisposition };
 }
 
 export function writeCanonicalComponentClosure(
@@ -95,6 +90,7 @@ function main(): void {
         blueprint_id: result.closure.blueprint_id,
         write: args.write,
         issues: result.issues,
+        current_disposition: result.currentDisposition,
       }, null, 2));
     } else if (failed) {
       console.error(`❌ Component closure FAIL (${result.issues.length} issues)`);

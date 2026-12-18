@@ -39,7 +39,10 @@ export function detectInstallDowngrade(
   );
 }
 
-export function diagnoseInstallBlocking(projectRoot: string): InstallBlockingDiagnosis {
+export function diagnoseInstallBlocking(projectRoot: string, target?: { bundle: string; device: string }): InstallBlockingDiagnosis {
+  if (target && process.env.HARNESS_HDC_TARGET !== target.device) {
+    return { kind: 'needsConfirmation', details: '实际 UT 设备与本次装机授权不符。' };
+  }
   const probe = probeDevices();
   if (!probe.hdcPresent) {
     return {
@@ -51,7 +54,7 @@ export function diagnoseInstallBlocking(projectRoot: string): InstallBlockingDia
       deviceAvailable: false,
     };
   }
-  if (!probe.available) {
+  if (!probe.available || target && !probe.targets.includes(target.device)) {
     return {
       kind: 'externalBlocked',
       details: `无在线设备或模拟器（hdc list targets 为空：${probe.raw || '(空)'}）`,
@@ -73,8 +76,11 @@ export function diagnoseInstallBlocking(projectRoot: string): InstallBlockingDia
       deviceAvailable: true,
     };
   }
+  if (target && candidate.bundleName !== target.bundle) {
+    return { kind: 'needsConfirmation', details: '当前工程 bundle 与本次装机授权不符。' };
+  }
 
-  const bmDump = runHdcShellBmDump(candidate.bundleName);
+  const bmDump = target ? runHdcShellBmDump(target.bundle, undefined, target.device) : runHdcShellBmDump(candidate.bundleName);
   const installedParse = parseInstalledBundleVersionFromDump(bmDump.output);
   const devVc = installedParse.versionCode;
   const candVc = candidate.versionCode;

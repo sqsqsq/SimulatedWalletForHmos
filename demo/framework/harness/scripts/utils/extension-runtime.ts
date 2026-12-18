@@ -16,25 +16,23 @@ import {
 } from '../check-component-blueprint';
 import { MATERIALIZATION_ARTIFACT, REVIEW_FEEDBACK_ARTIFACT } from './blueprint-host-seams';
 import { ExtensionWriteBusyError, pendingExtensionUpgrades, prepareExtensionPlugins, withExtensionWrite } from './extension-lifecycle';
-import { FEATURE_AUTHOR_AT, FEATURE_VERIFY_AT, FEATURE_CLOSE_AT, extensionResourceSha256 } from './knowledge-context';
+import { FEATURE_AUTHOR_AT, extensionResourceSha256 } from './knowledge-context';
 
-type ExtensionUse = 'author' | 'check' | 'close' | 'standalone';
+type ExtensionUse = 'author' | 'check' | 'standalone';
 
 export function preparePhaseExtensionInputs(
   projectRoot: string, frameworkRoot: string, phases: readonly string[], use: ExtensionUse,
 ): ExtensionBundle {
-  const timings = use === 'author' ? [FEATURE_AUTHOR_AT] : use === 'close' ? [FEATURE_CLOSE_AT]
-    : use === 'check' ? [FEATURE_AUTHOR_AT, FEATURE_VERIFY_AT, FEATURE_CLOSE_AT] : [];
   const prepared = prepareExtensionPlugins(projectRoot, frameworkRoot, bundle => {
     const selected = new Set(bundle.bindings.filter(binding => binding.selected && !binding.issue
       && binding.phase && phases.includes(binding.phase)
-      && (timings.includes(binding.at) || use === 'check' && binding.hookEvent && !binding.reason?.includes('lifecycle_hooks_enabled')))
+      && (use !== 'standalone' && binding.at === FEATURE_AUTHOR_AT || use === 'check' && binding.hookEvent && !binding.reason?.includes('lifecycle_hooks_enabled')))
       .map(binding => binding.ability));
     for (const plugin of Object.values(bundle.plugins)) {
       if (!plugin.enabled) continue;
       if (phases.some(phase =>
         (use === 'check' || use === 'standalone') && plugin.phaseRuleOverlayPaths[phase] !== undefined
-        || phase === 'ut' && use !== 'close' && plugin.skillAssetAbsPaths['business-ut'] !== undefined
+        || phase === 'ut' && plugin.skillAssetAbsPaths['business-ut'] !== undefined
         || phase === 'docs' && use === 'check' && Object.keys(plugin.skillAssetAbsPaths).length > 0
         || use !== 'author' && Object.keys(plugin.capabilities).some(key => (key.startsWith(phase + '.') || phase === 'testing' && key.startsWith('device_test.'))))) {
         selected.add(plugin.id);

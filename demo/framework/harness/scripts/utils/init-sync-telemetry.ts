@@ -55,7 +55,6 @@ export function buildOwnedByTaskSet(plan: InitTaskPlan): Set<string> {
   const owned = new Set<string>();
   for (const task of plan.tasks) {
     if (
-      task.id === 'materialize-entry-file' ||
       task.id.startsWith('materialize-adapter-file:') ||
       task.id.startsWith('sync-auto-overwrite:')
     ) {

@@ -43,7 +43,7 @@ import {
   type GoalRunStatus,
 } from './phase-transition-policy';
 import { normalizePhaseId } from './phase-alias';
-import { resolveCompletionDisposition } from './verify-feature-completion';
+import { assessFeature } from './feature-assessment';
 import { renderCurrentDisposition, type CurrentDisposition } from './check-disposition';
 import type { WorkflowSpec } from '../../workflow-loader';
 import { reduceRunState, type RecoveryDiagnostic } from './run-state-reducer';
@@ -930,8 +930,7 @@ export function projectGoalProgress(input: ProjectProgressInput): GoalProgressSn
   const grantedTimeout = activeHarness?.effective_timeout_ms ?? activeHarness?.timeout_ms ?? invocation?.start.effective_timeout_ms;
   const phaseTimeoutMs = typeof grantedTimeout === 'number' && Number.isFinite(grantedTimeout) && grantedTimeout > 0 ? grantedTimeout : Infinity;
   const currentDisposition = input.currentDisposition === undefined
-    ? resolveCompletionDisposition({ projectRoot, frameworkRoot: input.frameworkRoot,
-      feature: manifest.feature, chain, runId: manifest.run_id, workflow }) : input.currentDisposition;
+    ? assessFeature(projectRoot, manifest.feature, { runId: manifest.run_id }).currentDisposition : input.currentDisposition;
 
   const outputStat = getAgentOutputStat(projectRoot, reportDir, currentPhase, invocation);
 
@@ -965,6 +964,11 @@ export function projectGoalProgress(input: ProjectProgressInput): GoalProgressSn
     status = lastRunEnd.status as ProgressRunStatus;
     const endReason = (lastRunEnd as { reason?: unknown }).reason;
     statusReason = typeof lastRunEnd.halt_reason === 'string' ? lastRunEnd.halt_reason : typeof endReason === 'string' ? endReason : null;
+    if (currentDisposition && 'workUnitResults' in currentDisposition && !currentDisposition.completionEligible
+      && ['COMPLETED', 'CHAIN_SLICE_COMPLETED'].includes(status)) {
+      status = 'PARTIAL';
+      statusReason = currentDisposition.reasons[0] ?? null;
+    }
   } else if (liveness.state === 'ORPHAN_SUSPECTED') {
     status = 'UNKNOWN';
     statusReason = 'feature_lock_orphan_suspected';

@@ -2,6 +2,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { createHash } from 'crypto';
 import YAML from 'yaml';
 
 import type { FrameworkConfig } from '../../config';
@@ -40,6 +41,26 @@ export const LEGACY_SKILL_BRIDGE_IDS = [
 
 export type LegacySkillBridgeId = (typeof LEGACY_SKILL_BRIDGE_IDS)[number];
 
+// LF-normalized hashes of the old verbatim templates. The filenames are also useful to hosts.
+const RETIRED_TEMPLATE_HASHES: Record<string, Record<string, string>> = {
+  claude: {
+    spec: 'b89feee41f3e84373a511ca1ccc9c0041eab847e339ee319479a191f3e2fc81c',
+    plan: '1e4653805b56b4b7f1c9d131d5927901c0eb408dc819bf05a2122b63e582acf3',
+  },
+  codeagent: {
+    spec: '5050e7f26000a2e2aa7fabd5eee639129f9eb282e9e9a26cd54c3c8515e79e10',
+    plan: '6fc7e2f48731b465ed3eec165091a13be2f05bf63490cf8232d865819b9294fd',
+  },
+  cursor: {
+    spec: '755609c8752eed36923b448589c58eba5c81c71f40ccd5e78957db7647c3fb54',
+    plan: 'cd6e1aef3b3fede155d5d567b9e3ae1bb60a7b9882673d62ea99159ae65c5d5c',
+  },
+  shared: {
+    spec: '19f05a6133cd48b6713d59dfcec0f3013f9bb2ac8de58d764f994dea471e6c67',
+    plan: 'acfe8a17eaef7874a29deae0aa5a02f820d788aa206bae6da38d8ac768363ccd',
+  },
+};
+
 export interface BackupSession {
   stamp: string;
   backupRelDir?: string;
@@ -57,6 +78,7 @@ export interface LegacySkillBridgePath {
   adapter: string;
   relPosix: string;
   legacyId: string;
+  templateHash?: string;
 }
 
 export interface LegacySkillBridgePresence {
@@ -168,9 +190,24 @@ export function collectLegacySkillBridgePaths(
         seenPaths.add(relPosix);
         out.push({ adapter, relPosix, legacyId });
       }
+      const bridge = target.suffix === '/';
+      for (const [legacyId, templateHash] of Object.entries(RETIRED_TEMPLATE_HASHES[bridge ? 'shared' : adapter] ?? {})) {
+        const relPosix = toPosix(`${target.dir}/${legacyId}${bridge ? '/SKILL.md' : '.md'}`);
+        if (seenPaths.has(relPosix)) continue;
+        seenPaths.add(relPosix);
+        out.push({ adapter, relPosix, legacyId, templateHash });
+      }
     }
   }
   return out;
+}
+
+function matchesLegacyArtifact(entry: LegacySkillBridgePath, absPath: string): boolean {
+  if (!fs.existsSync(absPath)) return false;
+  if (!entry.templateHash) return true;
+  if (!fs.lstatSync(absPath).isFile()) return false;
+  const text = fs.readFileSync(absPath, 'utf8').replace(/\r\n/g, '\n');
+  return createHash('sha256').update(text).digest('hex') === entry.templateHash;
 }
 
 export function detectLegacySkillBridgePresence(
@@ -197,7 +234,7 @@ export function detectLegacySkillBridgePresence(
       skipped.push({ relPosix: entry.relPosix, reason: (e as Error).message });
       continue;
     }
-    if (!fs.existsSync(absPath)) continue;
+    if (!matchesLegacyArtifact(entry, absPath)) continue;
     count++;
     if (samples.length < 5) samples.push(entry.relPosix);
   }
@@ -222,7 +259,7 @@ export function applyLegacySkillBridgeCleanup(
 
   for (const entry of collectLegacySkillBridgePaths(opts)) {
     const absPath = assertSafeProjectRelativePath(opts.projectRoot, entry.relPosix);
-    if (!fs.existsSync(absPath)) continue;
+    if (!matchesLegacyArtifact(entry, absPath)) continue;
 
     if (session) {
       backupRelDir = ensureBackupDir(opts.projectRoot, session);

@@ -96,12 +96,6 @@ export interface ScopeImpactJudgement {
  * so "no source given" can never prune a duty.
  */
 export interface ResolvedScopeFacts {
-  /** Fidelity SSOT state plus whether the request/blueprint carries a visual requirement at all. */
-  /** No binding: the SSOT is a derivation source, not a P1-resolvable input, so it never enters an obligation basis. */
-  /** `visual_acceptance_present`: does the feature already carry the visual acceptance artifact
-   *  (`spec/ui-spec.yaml`, read through the existing `uiSpecAbsPath`)? A `pixel_1to1` decision
-   *  without it is a spec-owned definition gap, not a reason to drop the visual duty. */
-  fidelity: { state: 'missing' | 'corrupt' | 'valid'; selected_fidelity?: string; visual_requested: boolean; visual_acceptance_present?: boolean };
   /** Per-basis verdict for `request.impact.basis`: `ok` = binding verified, `related` = intersects the real targets. */
   impact_basis: Array<{ input_id: string; ok: boolean; related: boolean; detail: string }>;
   /** A historical CU negative judgment lost its authority to prune device work. */
@@ -148,7 +142,7 @@ export const OBLIGATION_PROVIDERS: Readonly<Record<string, readonly string[]>> =
   'obligations.coding': ['implementation'],
   'obligations.review': ['code-review'],
   'obligations.ut': ['unit-evidence'],
-  'obligations.testing': ['device-evidence', 'visual-evidence'],
+  'obligations.testing': ['device-evidence'],
   'obligations.project': ['project-result'],
 };
 
@@ -161,7 +155,7 @@ export function executionScopeFingerprint(value: unknown): string {
 /** A scoped no-op is not a test PASS; legacy callers have no scope and use their old path. */
 export function hasNoTestingObligation(scope: ExecutionScope): boolean {
   if (scope.unresolved.length || scope.phase_chain.includes('testing')) return false;
-  const obligations = scope.obligations.filter(item => item.owner_phase === 'testing' || ['device-evidence', 'visual-evidence'].includes(item.kind));
+  const obligations = scope.obligations.filter(item => item.owner_phase === 'testing' || ['device-evidence'].includes(item.kind));
   return obligations.every(item => item.applicability === 'not_applicable')
     && (scope.completion_target === 'request' || obligations.some(item => item.kind === 'device-evidence'));
 }
@@ -182,7 +176,7 @@ export function findSubtractedRequiredObligations(previous: ExecutionScope, next
     .map(old => old.id);
 }
 
-const SCOPE_CONTROL_FAMILIES: Readonly<Record<string, string>> = { 'code-review': 'review', 'unit-evidence': 'ut', 'device-evidence': 'testing', 'visual-evidence': 'testing' };
+const SCOPE_CONTROL_FAMILIES: Readonly<Record<string, string>> = { 'code-review': 'review', 'unit-evidence': 'ut', 'device-evidence': 'testing' };
 
 export interface ScopeUserControlSource {
   session_ref: string; feature: string; run_id: string;
@@ -364,7 +358,7 @@ export function assertRevisionKeepsRequiredObligations(previous: ExecutionScope,
  * The last two (§5.1.1a) are revision triggers: the file a rejected proposal reverts.
  */
 export const EXECUTION_SOURCE_KINDS: ReadonlySet<string> = new Set([
-  'implementation', 'code-review', 'unit-evidence', 'device-evidence', 'visual-evidence',
+  'implementation', 'code-review', 'unit-evidence', 'device-evidence',
   'design-decision', 'acceptance-definition',
 ]);
 
@@ -416,9 +410,7 @@ export function validateExecutionScope(value: unknown): ExecutionScope {
 const DERIVED_EVIDENCE_KINDS: ReadonlyArray<{ kind: string; provider: string }> = Object.freeze([
   { kind: 'unit-evidence', provider: 'obligations.ut' },
   { kind: 'device-evidence', provider: 'obligations.testing' },
-  { kind: 'visual-evidence', provider: 'obligations.testing' },
 ]);
-
 /** One pure resolver shared by interactive entry and Goal birth. Execution results are not inputs. */
 export function resolveExecutionScope(input: ExecutionScopeInput, workflow: WorkflowSpec, acceptance?: { value: AcceptanceSpec; binding: InputBinding }, resolved?: ResolvedScopeFacts): ExecutionScope {
   const projectRequest = input.request.completion_target === 'request' && input.request.requested_phases.length > 0
@@ -452,24 +444,9 @@ export function resolveExecutionScope(input: ExecutionScopeInput, workflow: Work
       basis: [acceptance.binding],
     };
   };
-  // visual never derives from acceptance layering; its single source is the fidelity SSOT.
-  const deriveVisual = (): { source: string; applicability: ObligationApplicability; reason: string; basis: InputBinding[] } => {
-    const basis: InputBinding[] = [];
-    if (!resolved) return { source: 'fidelity', applicability: 'unknown', reason: 'fidelity 定档来源未解析', basis };
-    const { state, selected_fidelity: selected, visual_requested: requested } = resolved.fidelity;
-    if (state === 'corrupt') return { source: 'fidelity', applicability: 'unknown', reason: 'fidelity ssot corrupt', basis };
-    if (state === 'missing') {
-      return requested
-        ? { source: 'fidelity', applicability: 'unknown', reason: '请求含视觉要求而定档尚未完成', basis }
-        : { source: 'fidelity', applicability: 'not_applicable', reason: 'fidelity 未定档且请求无视觉要求', basis };
-    }
-    return selected === 'pixel_1to1'
-      ? { source: 'fidelity', applicability: 'required', reason: 'fidelity ssot: pixel_1to1', basis }
-      : { source: 'fidelity', applicability: 'not_applicable', reason: `fidelity ssot: selected_fidelity=${selected}`, basis };
-  };
   const derivations = new Map<string, { source: string; applicability: ObligationApplicability; reason: string; basis: InputBinding[] }>();
   for (const { kind } of DERIVED_EVIDENCE_KINDS) {
-    derivations.set(kind, kind === 'visual-evidence' ? deriveVisual() : deriveFromAcceptance(kind as 'unit-evidence' | 'device-evidence'));
+    derivations.set(kind, deriveFromAcceptance(kind as 'unit-evidence' | 'device-evidence'));
   }
   // Which kinds count as a *definition* gap comes from the provider registry — one source of
   // truth, so `acceptance-definition` / `design-decision` are covered without a second literal list.
@@ -529,14 +506,13 @@ export function resolveExecutionScope(input: ExecutionScopeInput, workflow: Work
     // The impact judgement only gates *pruning*. An acceptance layer that really demands device
     // verification stays `required` regardless — letting a missing impact downgrade it would be
     // exactly the wash D0.1 exists to stop.
-    const visualRequired = derivations.get('visual-evidence')!.applicability === 'required';
     derivations.set('device-evidence', usableImpact === undefined
       ? device.applicability === 'not_applicable'
         ? { ...device, applicability: 'unknown', reason: missingImpactReason }
         : device
       : usableImpact.user_visible_behavior_change
         ? { ...device, applicability: 'required', reason: '影响判断：存在用户可见行为变化' }
-        : device.applicability === 'not_applicable' && !visualRequired
+        : device.applicability === 'not_applicable'
           ? { ...device, reason: '影响判断：无用户可见行为变化' }
           : device);
   }
@@ -561,30 +537,15 @@ export function resolveExecutionScope(input: ExecutionScopeInput, workflow: Work
     // No candidate fact of this kind: *creating* one is governed by the pre-existing rules, not by
     // the override rule. Inventing an `unknown` fact for an explicitly requested phase would let
     // the definition-gap pass prune the very phase the user asked for.
-    const hasRealSource = kind === 'visual-evidence' ? resolved !== undefined : acceptance !== undefined;
+    const hasRealSource = acceptance !== undefined;
     const phaseRequested = workflow.artifacts.some(a => a.obligation_provider_id === provider && request.requested_phases.includes(a.id));
     if (hasRealSource) {
       const fact = { id: `${kind}:${derivation.source}`, kind, applicability: derivation.applicability, reason: derivation.reason, basis: [...derivation.basis] };
       const markerAt = input.facts.findIndex(item => item.kind === kind);
       if (markerAt < 0) input.facts.push(fact); else input.facts.splice(markerAt, 0, fact);
-    } else if (request.completion_target === 'feature' && kind !== 'visual-evidence' && !phaseRequested) {
+    } else if (request.completion_target === 'feature' && !phaseRequested) {
       input.facts.push({ id: `${kind}:pending`, kind, applicability: 'unknown', reason: '验证责任尚缺验收或影响依据', basis: [] });
     }
-  }
-  // A `pixel_1to1` decision with no visual acceptance artifact is a DEFINITION gap owned by spec:
-  // the visual duty stays `required`, and spec becomes executable to fill the gap (scheme A below).
-  // The gap is DERIVED, both ways: it is opened while the artifact is missing and removed once it
-  // exists. Only stopping to re-add it would leave an inherited `unknown` blocking every later
-  // phase forever, because a revision carries the previous obligations forward (review B5).
-  if (resolved && resolved.fidelity.visual_acceptance_present !== undefined) {
-    const missing = resolved.fidelity.visual_acceptance_present === false
-      && input.facts.some(fact => fact.kind === 'visual-evidence' && fact.applicability === 'required')
-      && workflow.artifacts.some(a => a.obligation_provider_id === 'obligations.spec');
-    const gap = { id: 'acceptance-definition:visual', kind: 'acceptance-definition', applicability: 'unknown' as const, reason: 'pixel_1to1 定档缺视觉验收条目', basis: [] };
-    const declared = input.facts.find(fact => fact.id === gap.id);
-    if (missing && declared) Object.assign(declared, gap);
-    else if (missing) input.facts.push(gap);
-    else if (declared) input.facts.splice(input.facts.indexOf(declared), 1);
   }
   if (resolved) {
     for (const entry of resolved.basis) {

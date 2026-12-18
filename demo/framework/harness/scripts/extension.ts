@@ -8,12 +8,13 @@ import * as YAML from 'yaml';
 import { loadFrameworkConfigWithSources } from '../config';
 import { loadInstanceExtensions } from '../extension-loader';
 import { detectRepoLayout } from '../repo-layout';
-import { bridgeMaterializeCommand, materializedExtensionAdapters, planInstanceSkillBridgeWrites } from './utils/instance-skill-bridge';
+import { bridgeMaterializeCommand, materializedExtensionAdapters, planInstanceSkillBridgeWrites, quoteExtensionShellArgument } from './utils/instance-skill-bridge';
 import { formatExtensionInspection, inspectInstanceExtensions } from './utils/extension-inspect';
 import { inspectExtensionRequest, recordExtensionManagementWrites } from './utils/extension-requests';
 import {
   assertExtensionHostWritable, assertExtensionTargetProtocol, changeExtension, cleanupDeletedExtensionPlugins, extensionLocation,
   maintainExtensionIgnore, pendingExtensionUpgrades, preflightExtensionInstall, prepareExtensionPlugins, targetExtensionFrameworkRoot, withExtensionWrite,
+  type ExtensionLifecycleResult,
 } from './utils/extension-lifecycle';
 import { extensionTrackedTextEol, ordinaryFile, relativeExtensionPath, writeExtensionFileAtomic, type ObserveExtensionWrite } from './utils/extension-files';
 import { assertNoUnreplacedPlaceholders, buildAgentsTemplateVars, renderAgentsTemplate } from './utils/template-renderer';
@@ -214,7 +215,7 @@ function main(): void {
   if (action === 'install' && !fs.existsSync(extensionLocation(projectRoot, frameworkDir).root)) preflightExtensionInstall(changeOptions);
   let cleaned = action === 'install' || overwrite.length ? [] : cleanupDeletedExtensionPlugins(projectRoot, frameworkDir);
   const inspectOptions = { toolVisibility: toolVisibility(values['tool-visible'], values['tool-missing']), ability };
-  let mutation: Record<string, unknown> | undefined;
+  let mutation: (Record<string, unknown> & Pick<ExtensionLifecycleResult, 'upgrade'> & { retryCommand?: string }) | undefined;
   if (action === 'init') mutation = withExtensionWrite(projectRoot, frameworkDir, () => ({ filesWritten: initExtension(projectRoot, frameworkDir) }));
   if (action === 'materialize') {
     mutation = withExtensionWrite(projectRoot, frameworkDir, () => materializeExtensions(projectRoot, frameworkDir, undefined, undefined, overwrite));
@@ -230,7 +231,7 @@ function main(): void {
       const result = changeExtension(action, {
         ...changeOptions, observeWrite,
         ...(action === 'install' ? { reportDeletedCleanup: (entries: typeof cleaned) => { cleaned = entries; } } : {}),
-        closeEntries: () => {
+        refreshEntries: () => {
           closedMaterializations.push(materializeExtensions(projectRoot, frameworkDir, priorSections, observeWrite));
         },
       });
@@ -240,9 +241,13 @@ function main(): void {
       const message = pending && (action === 'install' ? '等待已有请求交回后重试安装。'
         : action === 'enable' ? '等待资源占用解除后重试启用。'
           : '已停止新调度。资源仍被受管请求占用，交回后请重试原命令。');
+      const installRetry = action === 'install' && result.outcomes.find(item => item.pending)?.pending;
+      const retryCommand = installRetry && ['npm', '--silent', '--prefix', path.join(frameworkDir, 'harness'), 'run', 'extension', '--',
+        ...installRetry.command, '--project-root', projectRoot, ...(values.json ? ['--json'] : [])].map(quoteExtensionShellArgument).join(' ');
       return {
         ...result,
         ...(message ? { message, occupancyScope: '受管蓝图和 CU 作者的原签发。直接交互会话沿用非受管边界。' } : {}),
+        ...(retryCommand ? { retryCommand } : {}),
         ...(closedMaterializations.length ? { closedMaterializations } : {}),
         ...(result.changed || !pending && !failed
           ? { materialization: materializeExtensions(projectRoot, frameworkDir, priorSections, observeWrite) } : {}),
@@ -254,7 +259,13 @@ function main(): void {
   if (values.json) process.stdout.write(`${JSON.stringify({ action, cleaned, mutation, inspection, request }, null, 2)}\n`);
   else {
     if (cleaned.length) process.stdout.write(`${JSON.stringify({ cleaned }, null, 2)}\n\n`);
-    if (mutation) process.stdout.write(`${JSON.stringify(mutation, null, 2)}\n\n`);
+    if (mutation) {
+      const { upgrade, retryCommand, ...details } = mutation;
+      process.stdout.write(`${JSON.stringify(details, null, 2)}\n`);
+      if (upgrade) process.stdout.write(`插件升级 ${upgrade.previousVersion}（${upgrade.previousSource}） → ${upgrade.newVersion}（${upgrade.newSource}）\n`);
+      if (retryCommand) process.stdout.write(`重试命令 ${retryCommand}\n`);
+      process.stdout.write('\n');
+    }
     process.stdout.write(`${formatExtensionInspection(inspection)}\n`);
     if (request) process.stdout.write(`\n${JSON.stringify(request, null, 2)}\n`);
   }

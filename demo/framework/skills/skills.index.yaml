@@ -72,7 +72,7 @@ skills:
     source_rel: project/component-design
     order: 4
     description: >
-      创建或继续部件设计（Story Design）：按请求与已有产物继续，完整交接至 CU readiness，局部操作按需结束
+      按原请求来源创建或继续部件设计（Story Design），交付同版机器蓝图与八章稿，各按请求终点交回
     init_next_steps:
       - step_id: design-entry
         when: design_entry_ready
@@ -88,21 +88,21 @@ skills:
     source_rel: project/change-unit-progression
     order: 6
     description: >
-      Change Unit 设计消费、ready/blocker 派生与单并发 Goal Mode 连续推进
+      从当前投影与实际依赖选择正式 Change Unit，经共同施工循环交付
 
   - id: component-closure
     scope: project
     source_rel: project/component-closure
     order: 7
     description: >
-      从蓝图、Change Unit、Feature completion 与现有证据机械派生 Component closure
+      根据蓝图、Change Unit 当前处置及实际组合证据核部件完成
 
   - id: goal-mode
     scope: project
     source_rel: project/goal-mode
     order: 8
     description: >
-      目标模式薄入口；原始需求与初始设计由共同 runtime 受管，会话 next/report 或后台运输
+      通过会话 next/report 或后台推进原请求和正式 Change Unit 的共同施工、独立核验与恢复
     init_next_steps:
       - step_id: goal-optional
         when: always_optional
@@ -122,44 +122,20 @@ skills:
       从本地安装、启用、停用、卸载或检视实例扩展。支持同义自然语言
 
 
-  - id: spec
-    scope: feature
-    source_rel: feature/spec
-    order: 11
-    description: >
-      spec 撰写
-    init_next_steps:
-      - step_id: feature-first-phase
-        when: feature_ready
-        kind: optional
-        priority: 40
-        workflow_artifact: spec
-        invoke:
-          neutral: "Feature Spec（存量平铺 Feature / 非正式维护动作）"
-          command_id: spec
-
-  - id: plan
-    scope: feature
-    source_rel: feature/plan
-    order: 20
-    description: >
-      按已有输入补齐施工设计；叙述文档按请求提供
-    init_next_steps:
-      - step_id: feature-plan-phase
-        when: feature_ready
-        kind: optional
-        priority: 35
-        workflow_artifact: plan
-        invoke:
-          neutral: "Feature Plan（存量平铺 Feature / 非正式维护动作）"
-          command_id: plan
-
   - id: coding
     scope: feature
     source_rel: feature/coding
     order: 30
     description: >
       实现或修复代码，或只编译当前工程。只编译无需需求号，按请求终点停止。
+    init_next_steps:
+      - step_id: coding-request
+        when: always_optional
+        kind: optional
+        priority: 91
+        invoke:
+          neutral: "局部实现、修复或编译"
+          command_id: coding
 
   - id: code-review
     scope: feature
@@ -167,6 +143,14 @@ skills:
     order: 40
     description: >
       审查当前 diff、提交或指定文件的代码质量；无需 Feature，默认只审不改。
+    init_next_steps:
+      - step_id: code-review-request
+        when: always_optional
+        kind: optional
+        priority: 92
+        invoke:
+          neutral: "按指定范围审查代码"
+          command_id: code-review
 
   - id: business-ut
     scope: feature
@@ -174,6 +158,14 @@ skills:
     order: 50
     description: >
       为指定函数或本地新改代码补充、修复或运行 UT；无需需求号，写测试前确认载体。
+    init_next_steps:
+      - step_id: business-ut-request
+        when: always_optional
+        kind: optional
+        priority: 93
+        invoke:
+          neutral: "运行或维护业务单测"
+          command_id: business-ut
 
   - id: device-testing
     scope: feature
@@ -181,3 +173,11 @@ skills:
     order: 60
     description: >
       设计测试用例、验证修复、即席跑机，以及解锁手机 / 唤醒设备；无需 Feature，只设计时不跑机。
+    init_next_steps:
+      - step_id: device-testing-request
+        when: always_optional
+        kind: optional
+        priority: 94
+        invoke:
+          neutral: "执行指定真机测试"
+          command_id: device-testing

@@ -30,9 +30,7 @@ user_confirmation:
   interaction_renderer_rule: templates/rules/interaction-renderer.md
 
 # codex exec 读图能力待实测；默认定档 none
-image_input: none
 
-# 视觉委托（plan ab072691）：本 adapter 可作**只读视觉 provider**。
 # 只读手段=exec 的只读沙箱档位；**绝不复用** goal headless 的 danger-full-access argv。
 # stdout 信封复用 e6 已验证的 turn JSONL 终态契约（completion 成立且无 terminal failure
 # 才投影正文）。运行时 argv SSOT：harness/scripts/utils/visual-provider-invoke.ts。
@@ -42,12 +40,6 @@ image_input: none
 #   （唯一偏差是 `0`→`O` 同形字，非视觉盲区）；turn_jsonl 正文投影成立；
 #   invoke 前后 `git status --porcelain` 逐字节一致；usage 由既有 invokeAgentHeadless 回填
 #   （capture=stdout_json confidence=measured）。
-visual_provider:
-  readonly_invoke: read_only_sandbox
-  image_transport: native_image_flag
-  stdout_envelope: turn_jsonl
-  model_replay: '--model'
-
 goal_capability:
   # 两运输交同一工作单元请求；隔离声明表示真实专用执行上下文能力。
   # exec resume 使用本 run 调用事件流中的准确 thread_id，禁止选择最近会话。
@@ -105,7 +97,7 @@ deprecated_artifacts:
 notes: |
   - 与 generic 类似，但 bundle 默认落 `.codex/skills`；非标路径须编辑 framework.config.json。
   - native /goal 第一版仅 metadata + 条件模板占位；闭环裁决由 goal-runner + harness 承担。
-  - Stop hook（check-phase-completion）**不做**（plan 7b2e9d4c D5）：goal 主路径是 codex exec，闭环由 harness + check-receipt 判；复检触发＝宿主出现一次 codex 交互会话把未闭环阶段报成完成的事故。
+  - Codex 的 Goal 使用原生 exec 与同一工作单元完成读口；原请求完成由独立证据判断。
   - 写守卫通过 hooks_config 结构化 upsert 注册原生 PreToolUse Edit|Write matcher；apply_patch 的 command 补丁目标交共享 framework/入口规则。物化时用既有项目根上下文生成带引号的绝对脚本路径，支持子目录会话及非Git工程；不覆盖宿主其它 handler，也不增加 Stop/完成能力。
   - Desktop 包26.1106.6628.0/runtime0.167.0-alpha.4.1已实际验证项目层与准确hook信任后的技术探针：exec封装内canonical apply_patch/Bash命中、拒绝→真读→恢复、framework靶仍拒。该证据只证明原生协议能力，生产共享守卫及自动request/compile的Desktop验收须单列，不用技术探针代签。
   - 项目与具体hook须由原生客户端信任；不自动绕过或写全局信任。缺原件/不完整历史由共享reader准确降级，Shell与其它未覆盖工具仍是明确盲区。

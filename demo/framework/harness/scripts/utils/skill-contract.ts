@@ -40,7 +40,6 @@ export const DERIVE_PROVIDER_IDS = [
   'derive.requirement',
   'derive.test-targets',
   'derive.adhoc-cases',
-  'derive.visual-reference',
   'derive.blueprint-acceptance',
   'derive.blueprint-contracts',
 ] as const;
@@ -50,7 +49,6 @@ export const DERIVE_PROVIDER_TYPES: Readonly<Record<DeriveProviderId, string>> =
   'derive.requirement': 'requirement-text',
   'derive.test-targets': 'source-targets',
   'derive.adhoc-cases': 'device-cases',
-  'derive.visual-reference': 'reference-images',
   'derive.blueprint-acceptance': 'acceptance@1',
   'derive.blueprint-contracts': 'contracts@1',
 };
@@ -58,7 +56,6 @@ export const DERIVE_PROVIDER_TYPES: Readonly<Record<DeriveProviderId, string>> =
 export const APPLICABILITY_PROVIDER_IDS = [
   'applicability.always',
   'applicability.ui',
-  'applicability.pixel_fidelity',
 ] as const;
 export type ApplicabilityProviderId = typeof APPLICABILITY_PROVIDER_IDS[number];
 
@@ -279,7 +276,7 @@ function validatePhase(raw: unknown, label: string, modern = false): PhaseContra
 
   assertRecord(raw.verifies, `${label}.verifies`);
   assertString(raw.verifies.check, `${label}.verifies.check`);
-  if (!/^check-[a-z-]+\.ts$/.test(raw.verifies.check)) {
+  if (!/^(?:check-[a-z-]+|compile)\.ts$/.test(raw.verifies.check)) {
     throw new Error(`[skill-contract] ${label}.verifies.check 格式非法`);
   }
   const verifyKeys = Object.keys(raw.verifies);

@@ -93,10 +93,68 @@ interface BuildProfile {
   app?: { products?: Array<{ name?: string; signingConfig?: string }>; signingConfigs?: SigningConfig[] };
 }
 
+const opaqueNames = ['.ohpmrc', '.npmrc', '.netrc', '.envrc', '.env', 'local.properties'];
+const opaqueSuffixes = ['p12', 'pfx', 'jks', 'jceks', 'bks', 'key', 'keystore', 'pkcs12', 'pkcs8', 'pem'];
+
 function opaqueFilename(file: string): boolean {
   const name = path.basename(file).toLowerCase();
-  return ['.ohpmrc', '.npmrc', '.netrc', '.envrc', 'local.properties'].includes(name) || /^\.env(?:\.|$)/.test(name) ||
-    /\.(?:p12|pfx|jks|jceks|bks|key|keystore|pkcs12|pkcs8|pem)$/.test(name);
+  return opaqueNames.includes(name) || name.startsWith('.env.') ||
+    opaqueSuffixes.some(ext => name.endsWith('.' + ext));
+}
+
+function readBuildProfile(file: string, root: string, opaqueConfig: (file: string) => void, opaqueStore: (file: string) => void): BuildProfile {
+  const profile = parseProductJson5(fs.readFileSync(file, 'utf8')) as BuildProfile;
+  for (const owner of [profile, profile.app]) {
+    if (!owner?.signingConfigs) continue;
+    owner.signingConfigs = owner.signingConfigs.map(config => {
+      const { name, type, material } = config;
+      if (material && OPAQUE_SIGNING_FIELDS.some(key => key in material)) opaqueConfig(file);
+      if (typeof material?.storeFile === 'string' && material.storeFile && !/[$%]/.test(material.storeFile)) {
+        const store = path.resolve(root, material.storeFile);
+        opaqueStore(store);
+        if (fs.existsSync(store)) opaqueStore(fs.realpathSync(store));
+      }
+      if ((name !== undefined && typeof name !== 'string') || (type !== undefined && typeof type !== 'string') ||
+          Object.keys(config).some(key => !['name', 'type', 'material'].includes(key)) ||
+          Object.keys(material ?? {}).some(key => !PUBLIC_SIGNING_FIELDS.includes(key) && !OPAQUE_SIGNING_FIELDS.includes(key))) {
+        throw new Error('Signing configuration identity unavailable');
+      }
+      if (!material) return { name, type };
+      if ('storeFile' in material && (typeof material.storeFile !== 'string' || !material.storeFile || /[$%]/.test(material.storeFile))) {
+        throw new Error('Opaque store location unavailable');
+      }
+      return { name, type, material: Object.fromEntries(PUBLIC_SIGNING_FIELDS
+        .filter(key => typeof material[key] === 'string').map(key => [key, material[key]])) };
+    });
+  }
+  return profile;
+}
+
+/** Reuse build input opacity without returning config contents or opening stores. */
+export function opaqueRequestBuildInputs(projectRoot: string): { patterns: string[]; files: string[] } {
+  const root = fs.realpathSync(projectRoot);
+  const files = new Set<string>();
+  const keep = (file: string) => {
+    if (isInsideProjectRoot(root, file)) files.add(path.relative(root, file).replace(/\\/g, '/'));
+  };
+  const profiles = [path.join(root, 'build-profile.json5')];
+  if (fs.existsSync(profiles[0]) && isInsideProjectRoot(root, fs.realpathSync(profiles[0]))) {
+    profiles.push(...listBuildProfileModules(root).map(module => path.resolve(root, module.srcPath, 'build-profile.json5')));
+  }
+  for (const file of new Set(profiles)) {
+    if (!isInsideProjectRoot(root, file)) continue;
+    if (!fs.existsSync(file)) continue;
+    const actual = fs.realpathSync(file);
+    if (!isInsideProjectRoot(root, actual) || opaqueFilename(file) || opaqueFilename(actual) || !fs.statSync(actual).isFile()) {
+      keep(file);
+      continue;
+    }
+    const opaque = (name: string) => { keep(name); keep(actual); };
+    try { readBuildProfile(actual, root, opaque, keep); }
+    catch { opaque(file); }
+    if (files.has(path.relative(root, actual).replace(/\\/g, '/'))) keep(file);
+  }
+  return { patterns: [...opaqueNames, '.env.*', ...opaqueSuffixes.map(ext => '*.' + ext)], files: [...files].sort() };
 }
 
 function opaqueFileState(file: string): string {
@@ -131,33 +189,9 @@ export function snapshotDeviceTestBuildInputs(projectRoot: string, product: stri
 
     function readProfile(file: string): BuildProfile {
       if (opaque(file) || !fs.lstatSync(file).isFile()) throw new Error('Build profile identity unavailable');
-      const profile = parseProductJson5(fs.readFileSync(file, 'utf8')) as BuildProfile;
-      for (const owner of [profile, profile.app]) {
-        if (!owner?.signingConfigs) continue;
-        owner.signingConfigs = owner.signingConfigs.map(config => {
-          const { name, type, material } = config;
-          if ((name !== undefined && typeof name !== 'string') || (type !== undefined && typeof type !== 'string') ||
-              Object.keys(config).some(key => !['name', 'type', 'material'].includes(key)) ||
-              Object.keys(material ?? {}).some(key => !PUBLIC_SIGNING_FIELDS.includes(key) && !OPAQUE_SIGNING_FIELDS.includes(key))) {
-            throw new Error('Signing configuration identity unavailable');
-          }
-          if (!material) return { name, type };
-          if ('storeFile' in material) {
-            if (typeof material.storeFile !== 'string' || !material.storeFile || /[$%]/.test(material.storeFile)) {
-              throw new Error('Opaque store location unavailable');
-            }
-            const store = path.resolve(root, material.storeFile);
-            opaqueStores.add(fileKey(store));
-            if (fs.existsSync(store)) opaqueStores.add(fileKey(fs.realpathSync(store)));
-          }
-          if (OPAQUE_SIGNING_FIELDS.some(key => key in material)) {
-            files.set(`signing-config-state:${path.relative(root, file)}`, opaqueFileState(file));
-          }
-          return { name, type, material: Object.fromEntries(PUBLIC_SIGNING_FIELDS
-            .filter(key => typeof material[key] === 'string').map(key => [key, material[key]])) };
-        });
-      }
-      return profile;
+      return readBuildProfile(file, root, config => {
+        files.set('signing-config-state:' + path.relative(root, config), opaqueFileState(config));
+      }, store => opaqueStores.add(fileKey(store)));
     }
 
     // Register declared store paths before traversing module directories, including extensionless stores.

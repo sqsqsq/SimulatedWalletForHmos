@@ -1,0 +1,12 @@
+# Applied after the role permission patch, only for a signed managed DSH request.
+- id: headless-runner
+  inject: [headlessStartup, maisonManagedReadScope]
+- id: skill-filesystem
+  config:
+    includeDefaultRoots: false
+    customSkillDirs: ['.dsh/skills', '.agents/skills']
+- id: upstream-skills
+  disabled: true
+- insert:
+    - id: maison-managed-read-scope
+      name: './managed-read-scope.cjs'

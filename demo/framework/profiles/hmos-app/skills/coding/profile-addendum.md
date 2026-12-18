@@ -23,17 +23,14 @@
 - **真实编译 / UT / 真机**相关能力由 `framework/profiles/hmos-app/profile.yaml` → `capabilities` 与 `phase-rules-overlays` 声明；脚本层见 `framework/harness/capability-registry.ts`。
 - **hvigor / hdc** 实现位于 `framework/profiles/hmos-app/harness/`（`framework/harness/scripts/utils/*-runner` 为 re-export shim）。
 - 写 `.ets` 文件前，先按变更类型阅读 `arkts-pitfalls.md` 相关条目；尤其关注 `@State` 初始化、`$r()` 资源引用、`ForEach keyGenerator`、`Router vs NavPathStack`、HAR `Index.ets` 导出。
-- 模块配置与依赖通常落在 `build-profile.json5` / `oh-package.json5` / `module.json5`；新增 HAP/HAR/HSP 或调整依赖时必须与 `contracts.yaml`、`doc/architecture.md` 和 `framework.config.json` 对齐。
+- 模块配置与依赖通常落在 `build-profile.json5` / `oh-package.json5` / `module.json5`；新增 HAP/HAR/HSP 或调整依赖时必须与 当前设计、`doc/architecture.md` 和 `framework.config.json` 对齐。
 - 跨模块导出入口文件名由 `architecture.cross_module_exports_file` 声明（以 `framework.config.json` 为准，默认 `index.ets`）；**物理路径**以各模块 `oh-package.json5` → `main` 为准，不固定为 `src/main/ets/`。
 
-## ArkUI 视觉 parity（ui-spec → 资源）
+## ArkUI 资源与控件
 
-- **色值 token**：ui-spec `tokens.*.value` → `$r('app.color.<snake_key>')`（`brand.cmb` → `brand_cmb`）
-- **媒体资产**：ui-spec `assets[].key` → `$r('app.media.<key>')`。**物理落地**：`acquisition: crop` 非 placeholder 的资产，须把 `resolved_path`（`doc/.../spec/assets/<key>.<ext>` 真裁图）**复制**进引用模块 `<module>/src/main/resources/base/media/<key>.<ext>`；**禁** 1×1/纯色占位冒充、**禁** 工程根 `media/` 目录。`contracts.resource_keys[].path` 仅作契约记录、**不是** ArkUI 渲染解析路径（解析恒为模块 `resources/base/media`）。门禁：`visual_parity_asset_materialized`（pixel_1to1→BLOCKER 校验真图）；`$r()` 资源引用合法性以真实编译（`coding_compile`）为唯一真源。
-- **素材=原子叶子视觉，禁双渲染（round5 P0-A/P0-C 承重）**：`assets` 的图**只作原子插画/单图标的叶子 `Image`**。**绝不**把"整段界面"裁成一张背景大图再贴——卡包区标题/副标题/「添加管理卡片」按钮、空态"暂无非本机卡片"文案、更多服务标题/副标题、底部 tab（首页·我的，含图标）一律**真实 ArkUI 组件**渲染，**不得依赖大图里烤的那份**。若发现某 asset 图内含标题/按钮/文案/tab（整段），说明它是坏的大图：停下按 P0-A 回退重裁成原子插画，**不得**"贴大图 + 又搭真实组件"（会双渲染/烤字，正是 CardGuideSection 卡包区两遍、ManageNonLocalSheet 空态文字两遍、PromoSwiper 灰盒+叠字的根因）。品牌/彩色图标（银行卡/交通卡/门禁/证件/宫格/tab）用 `$r('app.media.<icon_key>')` 真图，**禁** `sys.symbol.*` 冒充（门禁 `visual_parity_icon_substitution` BLOCKER；确需系统单色图标才用 `sys.symbol`）。
-- **文案**：ui-spec 节点 `text` 逐字落入 `resources/base/element/string.json`
-- 脚本守门：`coding.visual_parity`（含 `visual_parity_asset_baked_text` 烤字门禁 / `visual_parity_icon_substitution` 图标替代门禁）+ `static_fidelity_score`（ΔE / 文案 / 资产 / 结构）
-
+- 色值和文案使用工程约定的颜色和字符串资源。需要的媒体文件放在引用模块的 `src/main/resources/base/media/`，由 ArkUI 的 `$r('app.media.<key>')` 引用。以真实编译核对资源路径和引用。
+- 用真实可见的 ArkUI 控件呈现需要阅读或操作的内容。插画和图标按设计与用户来源复用，界面中的标题、按钮、标签和条目由组件渲染。
+- 核对用户指定的参考图及当前蓝图。缺素材或无法现场核实时，说明影响的具体页面或控件。
 
 编码前探索须覆盖：**`build-profile.json5` / `oh-package.json5` / 涉及模块的 `module.json5`**；**页面注册**（`main_pages.json`、`route_map.json` 等，以工程实际为准）、**资源目录**（`src/main/resources`）与 **各 HAR/HSP 库模块 oh-package `main` 指向的导出入口文件**（或 DSL 声明的 `cross_module_exports_file`）中与本轮改动相关的条目。真实工程 layout 以 oh-package main 为准；虚拟工程示例中的 `src/main/ets/` 仅为一种合法布局。
 
@@ -59,7 +56,7 @@ showToast, Toast 等 Toast 辅助函数
 
 - 产品壳（如 `Phone`）中的 `Navigation` 需注册各功能模块的 **`NavDestination`** 页面。
 - 使用系统路由表时，在对应模块 `resources/base/profile/` 下维护 **`route_map.json`**。
-- 新增页面须同步 **`main_pages.json`**、字符串 / 颜色等资源，与设计 `contracts.yaml` 一致。
+- 新增页面须同步 **`main_pages.json`**、字符串 / 颜色等资源，与当前设计一致。
 
 ### 示例（仅在 hmos-app 下）
 

@@ -13,9 +13,6 @@
 // trust 命名空间的现役住户只有 per-run GC 与既有 vision trust 入口；本文件的现役职责
 // 只有 per-run 场外 trust 状态回收（deleteRunTrustState——场外数据 = 活跃/可恢复 run 的
 // 临时恢复区，成功封卷或明确 supersede 即删；含历史 run 遗留的 pass-snapshots 目录）。
-// coding-base.json reader/writer 仅为「run_created 不在场」的旧时代迁移兼容：生产
-// producer 已归零，现代 run 结构上不可达；物理删除由 3.1.0 deferred plan 承接，不能
-// 再把它描述为活跃基线机制或 trust 命名空间住户。
 //
 // 【场外状态红线（plan b7e4d2a9）】场外数据 = 活跃/可恢复 run 的临时恢复区，**不是
 // 历史档案库**：per-run 状态只在 run 活跃或可恢复期间存在，成功封卷或明确 supersede
@@ -28,7 +25,6 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { createHash } from 'crypto';
-import { spawnSync } from 'child_process';
 
 // ---------------------------------------------------------------------------
 // trust-state 根（per-run GC 与 vision trust 入口的共享约定；
@@ -50,17 +46,6 @@ export function projectIdentityHash(projectRoot: string): string {
 
 function safeFeatureName(feature: string): string {
   return feature.replace(/[^\w.-]/g, '_');
-}
-
-/** coding 基线锚（c4e8b1d3 G1-1）：run 命名空间下的独立文件。 */
-export function codingBasePath(projectRoot: string, feature: string, runId: string): string {
-  return path.join(
-    goalTrustRootDir(),
-    projectIdentityHash(projectRoot),
-    safeFeatureName(feature),
-    runId,
-    'coding-base.json',
-  );
 }
 
 // ---------------------------------------------------------------------------
@@ -177,100 +162,3 @@ export function deleteRunTrustState(input: {
 
 // ---------------------------------------------------------------------------
 // coding 基线锚（c4e8b1d3 G1-1：pre-coding 锚定）
-// ---------------------------------------------------------------------------
-// runner 在**首次 coding agent invoke 前**记录当时的 git HEAD（agent 尚未动码）。
-// write-once：同 run 已有合法记录即复用（resume 不得重新取 HEAD——那会把 agent
-// 已 commit 的越界文件洗出 diff 基线）。harness 侧 ui_diff_within_declared_files
-// 以此为 diff baseRef；缺失/损坏 → 门禁 fail-closed BLOCKER。
-
-export interface CodingBaseBody {
-  kind: 'coding_base';
-  schema_version: '1.0';
-  project_identity_hash: string;
-  feature: string;
-  run_id: string;
-  base_sha: string;
-  recorded_at: string;
-}
-
-function isValidCodingBaseShape(b: Record<string, unknown>): boolean {
-  return (
-    typeof b.project_identity_hash === 'string' &&
-    typeof b.feature === 'string' &&
-    typeof b.run_id === 'string' &&
-    typeof b.base_sha === 'string' && /^[0-9a-f]{40}$/.test(b.base_sha as string) &&
-    typeof b.recorded_at === 'string'
-  );
-}
-
-export function readCodingBase(
-  projectRoot: string,
-  feature: string,
-  runId: string,
-): { body: CodingBaseBody | null; status: 'ok' | 'invalid' | 'absent' } {
-  const p = codingBasePath(projectRoot, feature, runId);
-  if (!fs.existsSync(p)) return { body: null, status: 'absent' };
-  try {
-    const body = JSON.parse(fs.readFileSync(p, 'utf-8')) as CodingBaseBody;
-    if (body.kind !== 'coding_base' || body.schema_version !== '1.0') {
-      return { body: null, status: 'invalid' };
-    }
-    if (!isValidCodingBaseShape(body as unknown as Record<string, unknown>)) {
-      return { body: null, status: 'invalid' };
-    }
-    if (
-      body.project_identity_hash !== projectIdentityHash(projectRoot) ||
-      body.feature !== feature ||
-      body.run_id !== runId
-    ) {
-      return { body: null, status: 'invalid' }; // 跨 project/feature/run 重放
-    }
-    return { body: body as CodingBaseBody, status: 'ok' };
-  } catch {
-    return { body: null, status: 'invalid' };
-  }
-}
-
-/** 当前 git HEAD（40-hex）；非 git 仓库/失败 → null。供 runner 锚定 coding_base 用。 */
-export function resolveGitHeadSha(projectRoot: string): string | null {
-  const r = spawnSync('git', ['rev-parse', 'HEAD'], {
-    windowsHide: true,
-    cwd: projectRoot, encoding: 'utf-8', shell: false,
-  });
-  if (r.status !== 0) return null;
-  const sha = (r.stdout ?? '').trim();
-  return /^[0-9a-f]{40}$/.test(sha) ? sha : null;
-}
-
-export type CodingBaseRecordOutcome =
-  | { kind: 'recorded'; body: CodingBaseBody }
-  | { kind: 'reused'; body: CodingBaseBody }
-  | { kind: 'invalid_existing' };
-
-export function recordCodingBase(input: {
-  projectRoot: string;
-  feature: string;
-  runId: string;
-  baseSha: string;
-}): CodingBaseRecordOutcome {
-  const { projectRoot, feature, runId, baseSha } = input;
-  const existing = readCodingBase(projectRoot, feature, runId);
-  if (existing.body && existing.status === 'ok') {
-    return { kind: 'reused', body: existing.body }; // write-once：resume 复用原 SHA
-  }
-  if (existing.status === 'invalid') {
-    // 损坏/不匹配的既有记录不覆盖洗白——保留现场，调用方与门禁侧 fail-closed
-    return { kind: 'invalid_existing' };
-  }
-  const body: CodingBaseBody = {
-    kind: 'coding_base',
-    schema_version: '1.0',
-    project_identity_hash: projectIdentityHash(projectRoot),
-    feature,
-    run_id: runId,
-    base_sha: baseSha,
-    recorded_at: new Date().toISOString(),
-  };
-  writeJsonAtomic(codingBasePath(projectRoot, feature, runId), body);
-  return { kind: 'recorded', body };
-}

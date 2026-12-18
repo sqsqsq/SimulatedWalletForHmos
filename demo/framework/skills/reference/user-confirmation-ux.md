@@ -54,6 +54,8 @@
 …
 ```
 
+`design.formality_routing` 先读原用户用途和已验证的材料。原用户明确说用本单做设计时沿该用途，保留上游 `unspecified`。仅向用户确认仍影响范围或交付的实际缺口。
+
 ### 3.3 Matrix 子菜单（逐层 / 逐行）
 
 ```text
@@ -66,7 +68,7 @@
 
 ### 3.4 Artifact + portable（registry: `spec.terminology`）
 
-对话 gate 后 **必须写回** artifact；口头 OK 无效。先按 [统一前门](../../docs/operations/project-entry.md) 核适用外框；以下为进入完整蓝图/CU 路径后的术语确认，不为特别简单额外建蓝图或制造确认。适用设计在 `/component-design` 确认，写回蓝图 `discovery.facts` 的 `term:<术语>` 事实（`provenance.extraction_method: user_confirmed`，由 `check-component-blueprint terminology_facts_confirmed` 校验）；CU-bound spec 的术语映射表只投影蓝图、不再用本确认点。spec 只在非 CU-bound（存量平铺 Feature）使用本确认点，写回 spec `## 0. 术语映射表` 的 `[x]` 列。
+对话 gate 后 **必须写回** artifact；口头 OK 无效。先按 [统一前门](../../docs/operations/project-entry.md) 核适用外框；以下为进入完整蓝图/CU 路径后的术语确认，不为特别简单额外建蓝图或制造确认。适用设计在 `/component-design` 确认，写回蓝图的 `terminology_mapping` 决定（`extraction_method: user_confirmed`，由 `check-component-blueprint terminology_facts_confirmed` 校验）；CU-bound spec 的术语映射表只投影蓝图、不再用本确认点。spec 只在非 CU-bound（存量平铺 Feature）使用本确认点，写回 spec `## 0. 术语映射表` 的 `[x]` 列。
 
 ```text
 1. 全部确认 confidence=high 的行（写回蓝图 term: 事实 user_confirmed；非 CU-bound：spec [x]）
@@ -124,7 +126,7 @@ S1 **`InitTaskPlan.adapter_catalog[]`** 为唯一程序化候选源；registry `
 | `init.intra_layer_deps` | 全部维持 / 调整 / 讨论 | `1`/`2`/`3` | 每层 `按默认` 或具体 enum |
 | `init.task_decision` | 覆盖 / 保留 | `1`/`2` | overwrite / keep |
 | `catalog.staging` | y / e / s / q | `1`/`2`/`3`/`4` | 同左 |
-| `spec.terminology` | 全部 high / 逐行 / 修改 | `1`/`2`/`3` | 蓝图 `term:` 事实 `user_confirmed`（非 CU-bound：spec 表 `[x]`） |
+| `spec.terminology` | 全部 high / 逐行 / 修改 | `1`/`2`/`3` | 蓝图 `terminology_mapping` 决定的 `user_confirmed`（非 CU-bound：spec 表 `[x]`） |
 
 完整列表见 [confirmation-registry.yaml](./confirmation-registry.yaml)。
 
@@ -153,11 +155,11 @@ S1 **`InitTaskPlan.adapter_catalog[]`** 为唯一程序化候选源；registry `
 - ❌ 仅展示 Markdown 表让用户逐行打字，无 gate/enum
 - ❌ widget 可用却仅给表格
 - ❌ widget option 的 label/description **自造路径**或未逐字引用 registry `options`（如 `init.materialized_adapters` → [confirmation-registry.yaml](./confirmation-registry.yaml)）
-- ❌ 聊天 OK 但未写回 artifact（spec `[x]`、gap-notes）
+- ❌ 确认后遗漏对应配置或当前授权记录
 - ❌ freeform 提议未展示正文只要用户回 `1`
 - ❌ 多题并存时接受裸 `y` / `好`（init/setup 编排须 registry 编号；见 §3 gate/enum）
 - ❌ 用检查PASS扩大原请求范围，或对已授权完整交付按phase重复确认/轮流派作者（见§8）
-- ❌ 把 `phase-completion-receipt.md` / trace / 「可进入 Skill N」当作下一阶段授权
+- ❌ 用检查或报告的通过结论扩大用户授权
 - ❌ **已获原目标内自动决议授权** 时仍为同项 stop 问用户（触发 `headless_interaction_required` 或等价行为）——见 §9
 
 ---
@@ -174,14 +176,14 @@ S1 **`InitTaskPlan.adapter_catalog[]`** 为唯一程序化候选源；registry `
 | `artifact_checkbox` | 自动写回 artifact（如 spec `[x]`），继续产出正文 | 见 §9.2 |
 | `freeform_approval` | **保守默认**：`plan.scope_expansion` → 拒绝扩展 | 记录被推迟请求 |
 
-阶段**间**闸门（`*.ok_to_*` / `phase.next_step` / `spec.freeze`）由 `goal_mode` transition policy 裁决，本节不重复。
+适用动作由原请求、当前工作单元和既有授权确定。
 
 ### 9.2 `artifact_checkbox`（`spec.terminology` 等）置信度分级
 
 - **glossary 命中**（含 aliases）：**逐字采用** glossary 的 `canonical_module`，**不许自行改判** → 标 `high`、自动 `[x]`、**不入** must-review。
 - **新术语（非 glossary 命中）**：强制 `medium`/`low` → 自动 `[x]` 但 **必入 must-review**；标 `high` 须有 glossary 背书（`check-spec` 对假 high 出 WARN）。
 - **medium / low**：按确定性默认继续；兼容写入 legacy `must_review` 审计标记，goal-report **顶部**逐条列出（术语、模块、置信度、易混项），但不暂停 run、不阻止完成，也不改变机器门禁。
-- **蓝图术语事实（`/component-design`）**：headless 自动继续的术语事实记 `provenance.extraction_method: headless_assumed` 并入 must-review（`terminology_facts_confirmed` 报 WARN、不停步）；**不得**记成 `user_confirmed`，**不**回写 glossary（不出现 `user-approved`），留给人工复核后再确认与回写。glossary 精确命中的 `high` 仍按第一条直确认。
+- **蓝图术语事实（`/component-design`）**：headless 自动继续的术语决定记 `extraction_method: headless_assumed` 并入 must-review（`terminology_facts_confirmed` 报 WARN、不停步）；**不得**记成 `user_confirmed`，**不**回写 glossary（不出现 `user-approved`），留给人工复核后再确认与回写。glossary 精确命中的 `high` 仍按第一条直确认。
 
 ### 9.3 留痕契约（goal-fakepass-hardening：JSONL 为机器 SSOT）
 
@@ -191,8 +193,7 @@ S1 **`InitTaskPlan.adapter_catalog[]`** 为唯一程序化候选源；registry `
 {"decision_id":"<唯一>","run_id":"<run id>","phase":"<phase>","gate_id":"<registry id>","class":"<gate|enum|matrix|artifact_checkbox|freeform>","decision":"<决议内容，或 n/a: 理由>","must_review":true,"source":"agent","ts":"<ISO 8601>"}
 ```
 
-- 账本只留痕，不拥有阶段闭环否决权（check-receipt 的账本校验已退役）；返修候选的拒修记录
-  （`gate_id=repair_candidate:<指纹>`）由 goal 运行时从账本回放消费。
+- 账本用于回看记录中的自动假设和真实决定。独立核验按当前候选和可复核原件判断。
 - `headless-assumptions.md` 降级为**人读投影**（可选）；旧 md-only 现场兼容读取时表格行
   **保守全量**计入待复核（事故教训：行内正则 vs 表格错配曾让待审清单静默消失）。
 - **账本 ≠ 授权**：自动决议账本只记录普通输入、假设与审计 provenance，不能降低任何硬门禁。

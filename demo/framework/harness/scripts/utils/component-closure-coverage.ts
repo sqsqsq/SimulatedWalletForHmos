@@ -1,4 +1,3 @@
-import { SpecLoader } from './spec-loader';
 import { asRecord, asRecords, asStrings } from './component-blueprint-model';
 import { blueprintRefAddress } from './change-unit-model';
 import { ComponentClosureObligation } from './component-closure-obligations';
@@ -32,11 +31,11 @@ function mappingEvidence(owner: string, record: Record<string, unknown>): Mappin
   };
 }
 
-function loadMappings(projectRoot: string, inputs: ResolvedComponentClosureInputs): Map<string, UnitMappings> {
+function loadMappings(inputs: ResolvedComponentClosureInputs): Map<string, UnitMappings> {
   const out = new Map<string, UnitMappings>();
   for (const unit of inputs.currentUnits) {
     const featureId = unit.input.feature_id;
-    const contracts = new SpecLoader(projectRoot).loadFeatureSpec(featureId).contracts;
+    const { contracts } = unit.featureSpec;
     const section = asRecord(contracts?.change_unit);
     const byPredicate = new Map<string, MappingEvidence>();
     for (const record of asRecords(section?.predicate_mappings)) {
@@ -83,7 +82,7 @@ export function deriveComponentClosureCoverage(
   inputs: ResolvedComponentClosureInputs,
   obligations: ComponentClosureObligation[],
 ): ComponentClosureCoverageRow[] {
-  const mappings = loadMappings(projectRoot, inputs);
+  const mappings = loadMappings(inputs);
   const unitById = new Map(inputs.currentUnits.map(unit => [unit.changeUnit.change_unit_id, unit]));
   const featureById = new Map(inputs.manifest.features.map(feature => [feature.feature_id, feature]));
   return obligations.map(item => {

@@ -1,6 +1,6 @@
 ---
 name: component-closure
-description: 从蓝图、Change Unit、Feature completion 与现有证据机械派生 Component closure
+description: 根据蓝图、Change Unit 当前处置及实际组合证据核部件完成
 ---
 
 > **BLOCKER — Personal setup**：`check-personal-setup.ts --json --ensure`（见 [personal-setup-gate](../../../framework/skills/reference/personal-setup-gate.md)）。

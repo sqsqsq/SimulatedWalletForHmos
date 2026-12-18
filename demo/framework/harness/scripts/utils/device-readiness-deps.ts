@@ -778,23 +778,23 @@ export function resolveUnlockCredentialRef(projectRoot: string): string | null {
  * attempt 冻结约束被绕过。
  *
  * 判据：gate 跑过就一定注入 `MAISON_DEVICE_ATTEMPT_FROZEN=1`。
- *   - 已冻结 + 有 ref  → 用这个 ref（不重读配置）
- *   - 已冻结 + 无 ref  → 本 attempt 明确**未授权**，返回 null，绝不回落
- *   - 未冻结（普通模式，没有 gate）→ 按当前配置解析，与 goal 模式能力保持一致
+ *   - 已冻结且有目标 → 只用本 attempt 的 ref，无 ref 不回落
+ *   - 只选目标且尚未就绪 → 目标和会话齐全时沿用已选授权，仍须过就绪门
+ *   - 普通模式 → 只读当前配置，忽略没有 attempt 上下文的继承引用
  */
-export function resolveAttemptCredentialRef(projectRoot: string): string | null {
-  const frozen = process.env.MAISON_DEVICE_CREDENTIAL_REF?.trim();
-  if (frozen) return frozen;
-  if (process.env.MAISON_DEVICE_ATTEMPT_FROZEN === '1') return null;
-  // Select-only has frozen permission, while its readiness gate is still pending.
-  if (process.env.MAISON_DEVICE_ATTEMPT_FROZEN === '0'
-    && process.env.HARNESS_HDC_TARGET?.trim() && process.env.MAISON_DEVICE_SESSION_ID?.trim()) return null;
+export function resolveAttemptCredentialRef(projectRoot: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const attempt = env.MAISON_DEVICE_ATTEMPT_FROZEN;
+  const target = env.HARNESS_HDC_TARGET?.trim();
+  if (attempt === '1') return target ? env.MAISON_DEVICE_CREDENTIAL_REF?.trim() || null : null;
+  if (attempt === '0') {
+    return target && env.MAISON_DEVICE_SESSION_ID?.trim() ? env.MAISON_DEVICE_CREDENTIAL_REF?.trim() || null : null;
+  }
   return resolveUnlockCredentialRef(projectRoot);
 }
 
-export function buildDeviceReadinessInput(projectRoot: string): DeviceReadinessInput {
+export function buildDeviceReadinessInput(projectRoot: string, env: NodeJS.ProcessEnv = process.env): DeviceReadinessInput {
   const emulatorProfile = resolveEmulatorProfile(projectRoot);
-  const unlockRef = resolveAttemptCredentialRef(projectRoot);
+  const unlockRef = resolveAttemptCredentialRef(projectRoot, env);
   const deps: DeviceReadinessDeps = {
     listTargets: listHdcTargets,
     isLocked: probeScreenLocked,

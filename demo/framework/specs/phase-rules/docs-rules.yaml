@@ -91,7 +91,7 @@ structure_checks:
   entry_template_budget:
     description: >
       templates/AGENTS.md.template（实例根入口模板）不得超过 120 行，
-      且须含 请求终点路由表、修正三问、红线清单三项骨架内容；
+      且须含请求终点路由、正式执行与续接、真实授权、在途更正和红线清单；
       行为细则须由 framework 内 skills/reference/ 承载。
     severity: BLOCKER
     rule:
@@ -99,8 +99,10 @@ structure_checks:
       required_markers:
         - "请求终点"
         - "完整实现交付"
-        - "execution_scope"
-        - "修正三问"
+        - "execute_command"
+        - "next_command"
+        - "真实授权"
+        - "在途请求的更正"
         - "红线清单"
 
 # --------------------------------------------------------------------------

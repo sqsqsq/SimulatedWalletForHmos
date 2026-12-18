@@ -25,7 +25,7 @@ function readStdin() {
 // 项目根解析（plan c7a9e2f4 T2：厂商无关加固，三 hook 同款）
 // --------------------------------------------------------------------------
 // 候选序：env(claude → codeagent3) → import.meta.url 自锚 → payload.cwd → process.cwd()，
-// 取首个含 hooks 真实依赖标记（guard-core / check-receipt 任一）的候选。
+// 取首个含 hooks 真实依赖标记（guard-core / assess 任一）的候选。
 // 自锚排在 payload.cwd 前：hook 物理位于 <root>/.claude|.cac/hooks/，比会话 cwd 权威——
 // 宿主实证（2026-07-29）payload.cwd 与 process.cwd() 都随会话 cd 漂移。
 // 全不中：回落原兜底序（env → payload.cwd → cwd）首个非空值，fail-open 语义不变；
@@ -33,7 +33,7 @@ function readStdin() {
 
 const PROJECT_ROOT_MARKERS = [
   ['framework', 'agents', 'shared', 'guard-framework-write-core.mjs'],
-  ['framework', 'harness', 'scripts', 'check-receipt.ts'],
+  ['framework', 'harness', 'scripts', 'assess.ts'],
 ];
 
 function hasProjectRootMarker(root) {

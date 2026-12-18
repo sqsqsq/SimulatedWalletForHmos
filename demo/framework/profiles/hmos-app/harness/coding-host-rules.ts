@@ -1,6 +1,8 @@
+import { tryParseCuFeatureId } from '../../../harness/scripts/utils/feature-identity';
 import { implementationFiles, projectImplementationModules } from '../../../harness/scripts/utils/diff-scope';
 // hmos-app / ArkTS 宿主：coding 阶段结构/追溯中与工具链绑定的规则（根 check-coding 仅编排）。
 
+import { createHash } from 'node:crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { CheckContext, CheckResult, ContractsSpec } from '../../../harness/scripts/utils/types';
@@ -8,7 +10,8 @@ import { CHECK_NOT_APPLICABLE_MARKER } from '../../../harness/scripts/utils/type
 import { AstAnalyzer, type FileAnalysis } from '../../../harness/scripts/utils/ast-analyzer';
 import { diffChangedFiles, diffChangedFilesWithStatus, resolveEffectiveDiffBaseline, readFileAtRef } from '../../../harness/scripts/utils/git-diff';
 import type { ProfileCodingHost, ProjectCompileContext, ProjectCompileResult } from '../../../harness/profile-host-loader';
-import { loadFrameworkConfig, resolveFeatureArtifact } from '../../../harness/config';
+import { loadFrameworkConfig } from '../../../harness/config';
+import { realProjectPath } from '../../../harness/scripts/utils/project-relative-path';
 import {
   isCapabilitySkipped,
   isDepsInstallExecutable,
@@ -37,9 +40,7 @@ import {
 
 import { runArkuiStaticRules } from './arkui-static-rules';
 import { blockerFail } from '../../../harness/scripts/utils/check-result-factory';
-import { classifyGeneratedSourceChange } from './generated-source-classifier';
-import { resolveDeviceTestProduct, resolveDeviceTestBuildMode } from './testing-build-conventions';
-import { TEST_REPORT_GENERATED_MARKER } from './test-report-writer';
+import { isRebuildableHarBuildProfile } from './generated-source-classifier';
 import {
   resolveContractFileReferences,
   selectContractReferencePaths,
@@ -1204,7 +1205,7 @@ function buildCompileFailDetails(
 /** profile 侧：真实编译闭环 + 失败归因 + 依赖自动安装（原根目录 checkCodingHvigorBuild）。 */
 function checkCodingCompile(ctx: CheckContext): CheckResult[] {
   const contracts = ctx.featureSpec.contracts;
-  const modules = actualConstructionModules(ctx);
+  const modules = constructionModules(ctx);
   if (modules.length === 0 && !isCapabilitySkipped(ctx.resolvedProfile, 'coding.compile')) {
     const desc =
       ruleDesc(ctx, 'structure_checks', 'coding_compile') ||
@@ -1403,8 +1404,10 @@ export function compileProject(ctx: ProjectCompileContext): ProjectCompileResult
   }), execution: res };
 }
 
-function actualConstructionModules(ctx: CheckContext): ContractsSpec['modules'] {
+function constructionModules(ctx: CheckContext): ContractsSpec['modules'] {
   const contracts = ctx.featureSpec.contracts;
+  // The bound CU contract already includes the owners of its frozen construction files.
+  if (tryParseCuFeatureId(ctx.feature)) return contracts?.modules ?? [];
   const files = implementationFiles(ctx.projectRoot, ctx.feature, contracts, process.env.MAISON_GOAL_RUN_ID?.trim());
   return projectImplementationModules(ctx.projectRoot, contracts?.modules)
     .filter(module => contracts?.modules?.some(hint => hint.package_path === module.package_path)
@@ -1422,7 +1425,7 @@ function actualConstructionModules(ctx: CheckContext): ContractsSpec['modules'] 
 
 function runStructureChecks(ctx: CheckContext, analyses: FileAnalysis[]): CheckResult[] {
   if (ctx.featureSpec.contracts) ctx = { ...ctx, featureSpec: { ...ctx.featureSpec,
-    contracts: { ...ctx.featureSpec.contracts, modules: actualConstructionModules(ctx) } } };
+    contracts: { ...ctx.featureSpec.contracts, modules: constructionModules(ctx) } } };
   const out: CheckResult[] = [];
   out.push(...checkNoHardcodedStrings(ctx, analyses));
   // resource_integrity 已退役：资源合法性唯一真源=coding_compile 真实构建
@@ -1582,17 +1585,18 @@ async function checkCodingLint(ctx: CheckContext): Promise<CheckResult[]> {
 
 export const profileCodingHost: ProfileCodingHost = {
   sourceFileSuffixes: ['.ets'],
-  isGeneratedArtifact(projectRoot, file, feature) {
-    if (path.basename(file) === 'test-report.md') {
-      const report = resolveFeatureArtifact(projectRoot, feature, 'test-report.md').actualPath;
-      return path.resolve(projectRoot, file) === report && fs.existsSync(report)
-        && fs.readFileSync(report, 'utf8').startsWith(TEST_REPORT_GENERATED_MARKER);
-    }
-    if (!file.endsWith('/BuildProfile.ets')) return false;
+  isRebuildableSourceWrite(projectRoot, file, postSha256) {
+    if (path.posix.basename(file) !== 'BuildProfile.ets') return false;
     try {
-      return classifyGeneratedSourceChange(projectRoot, { path: file, how: 'modified' }, {
-        product: resolveDeviceTestProduct(projectRoot), buildMode: resolveDeviceTestBuildMode(),
-      }).kind === 'generated_legit';
+      const modulePath = path.posix.dirname(file);
+      const absolute = realProjectPath(projectRoot, file, 'author generated source');
+      if (path.relative(path.resolve(fs.realpathSync(projectRoot), file), absolute) !== ''
+        || !fs.lstatSync(absolute).isFile()) return false;
+      const bytes = fs.readFileSync(absolute);
+      if (createHash('sha256').update(bytes).digest('hex') !== postSha256) return false;
+      const { product, candidates } = resolveProductSelection({ projectRoot, purpose: 'ut' });
+      return product !== null && candidates.includes(product)
+        && isRebuildableHarBuildProfile(projectRoot, modulePath, bytes.toString('utf8'), product);
     } catch { return false; }
   },
   runStructureChecks,

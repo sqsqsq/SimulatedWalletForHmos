@@ -44,6 +44,7 @@ import { isLibraryFormat, parseJson5, SDK_RESERVED_SCOPE } from './har-export-re
 import type {
   HdcFailureDiagnosis,
   OhosTestSignDiagnosis,
+  OnDeviceUtOptions,
   OnDeviceUtRunResult,
 } from './hdc-runner';
 import { inferRepoLayout, harnessRootFromLayout } from '../../../harness/repo-layout';
@@ -167,7 +168,8 @@ export interface HypiumTestResult {
   passed: number;
   failed: number;
   skipped: number;
-  failures: Array<{ suite: string; test: string; message: string }>;
+  native_summary?: { total: number; failure: number; error: number; passed: number; skipped?: number };
+  failures: Array<{ suite: string; test: string; message: string; status_code?: number; stream?: string }>;
   passed_tests?: Array<{ suite: string; test: string }>;
 }
 
@@ -2385,6 +2387,7 @@ export function runHvigorTest(
      * 缺席时行为逐字不变（check-exit 直调等无 collector 路径）。
      */
     prebuild?: HvigorRunResult;
+    sourceInstall?: OnDeviceUtOptions['sourceInstall'];
   },
 ): HvigorRunResult {
   const t0 = Date.now();
@@ -2428,7 +2431,7 @@ export function runHvigorTest(
     };
   }
   // 装机前诊断：版本降级 / 设备可用性（与 testing 侧 device-install-diag 共用逻辑）
-  const installDiag = diagnoseInstallBlocking(opts.projectRoot);
+  const installDiag = diagnoseInstallBlocking(opts.projectRoot, opts.sourceInstall);
   writeUtInstallDiagJson(
     opts.projectRoot,
     opts.feature,
@@ -2467,6 +2470,7 @@ export function runHvigorTest(
     feature: opts.feature,
     reportDir: opts.reportDir,
     testClasses: opts.testClasses,
+    sourceInstall: opts.sourceInstall,
     phase: opts.phase,
     srcModuleName: opts.moduleName,
     srcPath: opts.moduleSrcPath,

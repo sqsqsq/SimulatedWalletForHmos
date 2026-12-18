@@ -12,7 +12,6 @@ import {
   nonEmptyString,
 } from './component-blueprint-model';
 import { validateLiteSchema } from './lite-json-schema';
-import { validateProvenanceRecord } from './blueprint-provenance';
 import { isChangedView } from './blueprint-views';
 
 const TRIGGER_CONDITIONS = [
@@ -75,7 +74,7 @@ function loadRuntimeSchema(): Record<string, unknown> {
   return JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', '..', 'schemas', 'runtime-data-flow.schema.json'), 'utf8')) as Record<string, unknown>;
 }
 
-export function validateRuntimeDataFlows(blueprint: BlueprintRecord): BlueprintIssue[] {
+export function validateRuntimeDataFlows(blueprint: BlueprintRecord, requireAppLens = true): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const runtime = asRecords(blueprint.design_views).find(view => view.view_id === 'runtime');
   const flows = asRecords(runtime?.runtime_data_flows);
@@ -87,7 +86,7 @@ export function validateRuntimeDataFlows(blueprint: BlueprintRecord): BlueprintI
   // 本次演进不触碰运行时数据闭环——其"不变"由 blueprint-views 的 unchanged_evidence 与
   // 掩盖变化检测负责，不在此重复要求逐条触发裁决或 not_applicable disposition。
   const runtimeChanged = runtime ? isChangedView(runtime) : false;
-  if (runtimeChanged) {
+  if (runtimeChanged && requireAppLens) {
     let triggered = false;
     for (const condition of TRIGGER_CONDITIONS) {
       const entry = asRecord(assessment?.[condition]);
@@ -118,7 +117,6 @@ export function validateRuntimeDataFlows(blueprint: BlueprintRecord): BlueprintI
     const flowId = getId(flow, 'flow_id');
     if (flowId && seen.has(flowId)) out.push(issue('runtime_flow_id_duplicate', `${base}.flow_id`, `flow_id=${flowId} 重复。`));
     if (flowId) seen.add(flowId);
-    out.push(...validateProvenanceRecord(flow.provenance, `${base}.provenance`));
     for (const field of [
       'data_domain_refs',
       'triggers',

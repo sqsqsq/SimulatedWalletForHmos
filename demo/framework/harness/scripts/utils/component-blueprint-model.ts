@@ -10,6 +10,7 @@ export interface BlueprintIssue {
   severity: BlueprintSeverity;
   path: string;
   message: string;
+  evidence?: string[];
 }
 
 export type BlueprintRecord = Record<string, unknown>;
@@ -111,7 +112,7 @@ export function uniqueStrings(values: string[]): string[] {
 }
 
 /** Schema-owned machine fields are excluded; business provenance remains part of the design. */
-export function blueprintAuthorContent(blueprint: BlueprintRecord, includeQuestioning = false, progressOnly = false): BlueprintRecord {
+export function blueprintAuthorContent(blueprint: BlueprintRecord, progressOnly = false): BlueprintRecord {
   const copy = structuredClone(blueprint);
   const strip = (record: BlueprintRecord | undefined, properties: Record<string, any>): void => {
     if (!record) return;
@@ -123,15 +124,9 @@ export function blueprintAuthorContent(blueprint: BlueprintRecord, includeQuesti
   strip(asRecord(copy.discovery), BLUEPRINT_SCHEMA.properties.discovery.properties);
   const review = asRecord(copy.review_summary);
   strip(review, BLUEPRINT_SCHEMA.properties.review_summary.properties);
-  if (review) {
-    if (!includeQuestioning) delete review.questioning;
-    else {
-      const questioning = asRecord(review.questioning);
-      strip(questioning, BLUEPRINT_SCHEMA.$defs.questioning.properties);
-      for (const item of asRecords(questioning?.items)) strip(item, BLUEPRINT_SCHEMA.$defs.questioningItem.properties);
-    }
-    if (!Object.keys(review).length) delete copy.review_summary;
-  }
+  if (review) delete review.reader_guide;
+  if (review && !Object.keys(review).length) delete copy.review_summary;
+  for (const graph of asRecords(copy.generated_graphs)) delete graph.label;
   {
     const visit = (value: unknown): void => {
       if (Array.isArray(value)) { value.forEach(visit); return; }
@@ -150,5 +145,5 @@ export function blueprintAuthorContent(blueprint: BlueprintRecord, includeQuesti
 
 export function renderBlueprintFieldResponsibilities(): string {
   const fields = BLUEPRINT_SCHEMA.properties;
-  return `机器维护技术编号、${Object.keys(fields).filter(key => fields[key].readOnly).join('、')}、discovery.source_fingerprint、review_summary.admission整块及质询身份外壳/question_id。作者负责适用性、业务scope/gap、契约、设计取舍、验收和业务provenance；Q只交实质items，不自报调用事实。`;
+  return `机器维护技术编号、${Object.keys(fields).filter(key => fields[key].readOnly).join('、')}及review_summary内的准入和质询原件定位。作者负责适用性、业务scope/gap、契约、设计取舍、验收和实际依据。质询方交回独立答卷的实质items。`;
 }

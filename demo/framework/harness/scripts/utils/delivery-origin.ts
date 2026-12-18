@@ -3,10 +3,14 @@ import * as path from 'path';
 import { relFeaturesDir, featureFilePath } from '../../config';
 import { loadGoalRunManifestFromRun, isInitialDesignManifest, computeManifestIdentityFields, type GoalManifest, type GoalRunManifest, type InitialDesignGoalManifest } from './goal-manifest';
 import { enumerateCanonicalChangeUnits, deriveChangeUnitFeatureId, parseChangeUnitFeatureId, loadCanonicalChangeUnit } from './change-unit-path';
-import { loadEventsJsonlStrict, partitionExecutionSessions, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
+import { loadCanonicalBlueprint } from './component-blueprint-path';
+import { asRecord, asRecords } from './component-blueprint-model';
+import { stableStringify } from './evidence-bytes';
+import { filterAuthoritativeEvents, loadEventsJsonlStrict, partitionExecutionSessions, resolveEffectiveRunEnd, type GoalRunEvent } from './goal-runner-phase';
 import { readRunControl } from './goal-run-control';
 import { isPidAlive } from './goal-run-lock';
-import { readSessionExecution, acceptedSessionReport } from './session-execution-handoff';
+import { readSessionExecution, acceptedSessionReport, readHandoffMaterial, type HandoffReference } from './session-execution-handoff';
+import type { DesignRepairBriefLike } from './design-repair-unattended';
 
 export interface DeliveryRunFacts { manifest: GoalRunManifest; events: GoalRunEvent[] }
 export interface DeliveryExternalWait { runId: string; endedAt: string; eventIndex: number }
@@ -14,6 +18,82 @@ export interface DeliveryExecutionFacts extends DeliveryRunFacts {
   runDir: string;
   control: ReturnType<typeof readRunControl>;
   request: ReturnType<typeof readSessionExecution>;
+}
+
+export function deliveryDesignHalt(events: GoalRunEvent[], end = resolveEffectiveRunEnd(events)) {
+  if (end?.status !== 'HALTED' || end.halt_reason !== 'execution_scope_unresolved') return undefined;
+  const closedAt = events.indexOf(end);
+  for (let eventIndex = closedAt - 1; eventIndex >= 0; eventIndex--) {
+    const halt = events[eventIndex];
+    if (halt.type === 'run_start' || halt.type === 'run_end') return undefined;
+    if (halt.type !== 'phase_halt') continue;
+    const brief = (halt as GoalRunEvent & { design_authority?: DesignRepairBriefLike }).design_authority;
+    return brief?.items?.length ? { halt, eventIndex, brief } : undefined;
+  }
+}
+
+/** Parent outcomes belong to the child stop recorded in the parent's existing transaction original. */
+export function readChildDesignRepairResults(projectRoot: string, child: GoalManifest, runs?: readonly DeliveryRunFacts[]): Array<{
+  runDir: string; events: GoalRunEvent[]; result: GoalRunEvent; halt: GoalRunEvent; brief: DesignRepairBriefLike;
+}> {
+  const root = runs ? null : originalDeliveryForManifest(projectRoot, child);
+  if (!root && !runs) return [];
+  const { readRepairDeclineHistory } = require('./repair-candidates') as typeof import('./repair-candidates');
+  const lineage = new Set(readRepairDeclineHistory(projectRoot, child.feature, child.run_id).map(run => run.run_id));
+  const family = runs ?? readOriginalDeliveryRuns(projectRoot, root!);
+  const children = family.filter(run => !isInitialDesignManifest(run.manifest) && run.manifest.feature === child.feature
+    && (run.manifest.run_id === child.run_id || lineage.has(run.manifest.run_id)));
+  return family.filter(run => isInitialDesignManifest(run.manifest)).reverse().flatMap(run => {
+    const runDir = path.resolve(projectRoot, run.manifest.report_dir);
+    const events = filterAuthoritativeEvents(run.events);
+    return events.flatMap((result, at) => {
+      if (result.type !== 'design_authority_repair' || !('signature' in result)
+        || !('stage' in result) || !(result.stage === 'published'
+          || result.stage === 'failed' && 'failed_step' in result && result.failed_step === 'declined')) return [];
+      const attempt = events.slice(0, at).reverse().find(event => event.type === 'design_authority_repair'
+        && 'stage' in event && event.stage === 'attempted' && 'signature' in event && event.signature === result.signature);
+      if (!attempt || !('handoff_context' in attempt)) return [];
+      let brief: DesignRepairBriefLike;
+      try { ({ brief } = readHandoffMaterial<{ brief: DesignRepairBriefLike }>(runDir, attempt.handoff_context as HandoffReference)); }
+      catch { return []; }
+      const linked = brief?.childHalt;
+      const source = children.find(run => run.manifest.feature === linked?.feature && run.manifest.run_id === linked.runId);
+      const end = linked && source?.events.slice(linked.eventIndex + 1).find(event => event.type === 'run_end' || event.type === 'run_start');
+      const recorded = end && source && deliveryDesignHalt(source.events, end);
+      if (!recorded || recorded.eventIndex !== linked?.eventIndex || !(Date.parse(String(result.ts)) >= Date.parse(String(end?.ts)))) return [];
+      const issued = new Map(recorded.brief.items.flatMap(item => item.refusal ? [[item.refusal.fingerprint, item] as const] : []));
+      const routed = brief.items.filter(item => item.refusal);
+      const scoped = brief.items.filter(item => item.check === 'construction:local-design');
+      if ((!routed.length && !scoped.length) || scoped.some(item => !recorded.brief.items.some(original =>
+        stableStringify(original) === stableStringify(item))) || routed.some(item => {
+        const original = issued.get(item.refusal!.fingerprint);
+        return !original || original.check !== item.check || original.refusal!.evidence !== item.refusal!.evidence;
+      })) return [];
+      return [{ runDir, events, result, halt: recorded.halt, brief }];
+    });
+  });
+}
+
+/** The publisher's accepted blueprint and this CU's successful reconciliation must still match. */
+export function currentDesignPublication(projectRoot: string, feature: string, publication: Record<string, unknown>) {
+  const { blueprintId, changeUnitId } = parseChangeUnitFeatureId(feature);
+  const rebound = asRecords(publication.rebound_change_units).find(item => item.change_unit_id === changeUnitId);
+  if (publication.blueprint_id !== blueprintId || publication.admission_after_validation !== 'pass' || !rebound) return;
+  const blueprint = loadCanonicalBlueprint(projectRoot, blueprintId);
+  const cu = loadCanonicalChangeUnit(projectRoot, blueprintId, changeUnitId);
+  if (`sha256:${publication.published_blueprint_sha256}` !== blueprint.artifactSha256 || `sha256:${rebound.after_sha256}` !== cu.artifactSha256) return;
+  return { revision: blueprint.blueprint.revision,
+    publishedFiles: [blueprint.canonicalPath, cu.canonicalPath].map(file => path.relative(projectRoot, file).replace(/\\/g, '/')) };
+}
+
+/** Exact completed publication for the stopped finding. This supplies inputs for Review, not its verdict. */
+export function childDesignReviewPublications(projectRoot: string, child: GoalManifest) {
+  return readChildDesignRepairResults(projectRoot, child).flatMap(({ result, brief }) => {
+    const event = asRecord(result);
+    if (event?.stage !== 'published' || event.outcome !== 'recovered' || !result.ts) return [];
+    const current = currentDesignPublication(projectRoot, child.feature, event);
+    return current ? brief.items.flatMap(item => item.refusal ? [{ ...item.refusal, ...current, publishedAt: result.ts! }] : []) : [];
+  });
 }
 
 export function deliveryExternalWait(run: DeliveryRunFacts): DeliveryExternalWait | undefined {

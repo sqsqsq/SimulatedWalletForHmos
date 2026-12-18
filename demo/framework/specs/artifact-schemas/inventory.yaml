@@ -2,7 +2,6 @@ schema_version: "1.0"
 authority: skill-authored-feature-artifacts
 generated_from:
   - harness/scripts/utils/spec-loader.ts
-  - harness/scripts/utils/phase-evidence-manifest.ts
   - skills/feature/*/SKILL.md
 scope:
   includes: skill-authored narrative artifacts exchanged between feature skills
@@ -21,7 +20,6 @@ artifacts:
   - { id: use-cases@1, schema: use-cases.schema.yaml, paths: ["use-cases.yaml"] }
   - { id: visual-parity@1, schema: visual-parity.schema.yaml, paths: ["plan/visual-parity.yaml"] }
   - { id: review-report@1, schema: review-report.schema.yaml, paths: ["review/review-report.md"] }
-  - { id: coding-upstream-issues@1, schema: coding-upstream-issues.schema.yaml, paths: ["coding/upstream-issues.md"] }
   - { id: testability-audit@1, schema: testability-audit.schema.yaml, paths: ["ut/testability-audit.md"] }
   - { id: mock-plan@1, schema: mock-plan.schema.yaml, paths: ["ut/mock-plan.yaml"] }
   - { id: coverage-evidence@1, schema: coverage-evidence.schema.yaml, paths: ["ut/reports/coverage-evidence.json"] }

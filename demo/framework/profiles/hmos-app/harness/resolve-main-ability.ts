@@ -7,6 +7,7 @@ import { loadFrameworkConfig, resolveHylyreToolConfig } from '../../../harness/c
 import { loadAppBundleName } from './hdc-runner';
 import { discoverEntryMainElement } from './discover-entry-main-element';
 import { discoverMainAbilityFromBmDump, runHdcShellBmDump } from './hdc-runner';
+import type { HylyreResetIdentity } from '../../../harness/scripts/utils/derived-hylyre-plan';
 
 export type MainAbilitySource =
   | 'override'
@@ -40,9 +41,10 @@ function appMetaStalePath(metaPath: string): string {
   return metaPath.replace(/app-meta\.json$/i, 'app-meta.stale');
 }
 
-function readAppMeta(metaPath: string, bundleName: string): AppMetaJson | null {
+function readAppMeta(metaPath: string, bundleName: string, discardStale: boolean): AppMetaJson | null {
   const stalePath = appMetaStalePath(metaPath);
   if (fs.existsSync(stalePath)) {
+    if (!discardStale) return null;
     try {
       fs.unlinkSync(stalePath);
     } catch {
@@ -123,6 +125,8 @@ export interface ResolveMainAbilityOptions {
   deviceSn?: string;
   /** When true and bm_dump succeeds, persist app-meta.json */
   writeCache?: boolean;
+  /** Plan validation can read existing identity sources without device calls or cache writes. */
+  localOnly?: boolean;
 }
 
 /**
@@ -147,7 +151,7 @@ export function resolveMainAbilityForBundle(opts: ResolveMainAbilityOptions): Re
     return { mainAbility: configMap[bundleName], source: 'config_map', appMetaPath: metaPath };
   }
 
-  const cached = readAppMeta(metaPath, bundleName);
+  const cached = readAppMeta(metaPath, bundleName, opts.localOnly !== true);
   if (cached) {
     return { mainAbility: cached.mainAbility.trim(), source: 'app_meta_cache', appMetaPath: metaPath };
   }
@@ -166,6 +170,7 @@ export function resolveMainAbilityForBundle(opts: ResolveMainAbilityOptions): Re
     }
   }
 
+  if (opts.localOnly) return { mainAbility: null, source: 'none', appMetaPath: metaPath };
   const dump = runHdcShellBmDump(bundleName);
   const discovered = discoverMainAbilityFromBmDump(dump.output);
   if (discovered) {
@@ -192,4 +197,12 @@ export function resolveMainAbilityForBundle(opts: ResolveMainAbilityOptions): Re
     appMetaPath: metaPath,
     bmDumpExcerpt: dump.output.slice(0, 2000),
   };
+}
+
+export function readRequestDeviceResetIdentity(projectRoot: string, installedBundle?: string): HylyreResetIdentity | null {
+  let bundle: string;
+  try { bundle = installedBundle ?? loadAppBundleName(projectRoot); }
+  catch { return null; }
+  const { mainAbility } = resolveMainAbilityForBundle({ projectRoot, bundleName: bundle, localOnly: true });
+  return mainAbility ? { bundle, page_name: mainAbility } : null;
 }

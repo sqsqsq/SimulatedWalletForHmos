@@ -97,34 +97,8 @@ export function componentLocation(component: { file?: unknown; name?: unknown; c
   if (nonEmptyString(component.file) && nonEmptyString(name)) return `${component.file}#${name}`;
 }
 
-/** Legacy page facts bind an extra in-scope file to a source-confirmed symbol. */
-function declaredExistingPages(root: string, blueprint: BlueprintRecord, target: BlueprintRecord, typed: BlueprintRecord[], report: (message: string) => void): BlueprintRecord[] {
-  if (target.kind !== 'page') return [];
-  const files = new Set(asStrings(asRecord(target.contracts)?.files));
-  return asRecords(asRecord(blueprint.discovery)?.facts).flatMap(fact => {
-    const value = asRecord(fact.value);
-    const provenance = asRecord(fact.provenance);
-    if (!value || !String(fact.subject).startsWith('existing_page:') || !nonEmptyString(value.file) || !files.has(value.file)
-      || value.module !== target.module || value.file === target.file || typed.some(row => row.file === value.file && componentLocation(row))
-      || provenance?.evidence_strength !== 'authoritative' || provenance.source_ref !== value.file) return [];
-    const name = value.name ?? value.route;
-    try {
-      if (nonEmptyString(name)) {
-        const source = fs.readFileSync(path.join(root, validateProjectRelativePath(root, value.file, 'existing page fact')), 'utf8');
-        const profile = loadResolvedProfile(root, loadFrameworkConfig(root));
-        const host = tryLoadProfileHarnessModule<{ componentSourceSymbols?: (source: string) => string[] }>(profile.profileDir, 'component-extractor');
-        if (host?.componentSourceSymbols?.(source).filter(symbol => symbol === name).length === 1) {
-          return [{ file: value.file, name, kind: 'page', module: value.module }];
-        }
-      }
-    } catch { /* The owner can replace unreadable or ambiguous evidence with a typed declaration. */ }
-    report(`discovery.facts.${String(fact.fact_id)} (${value.file}): 缺少可确认的页面符号，请补 contracts.components.file/name`);
-    return [];
-  });
-}
-
-/** Complete a target's existing declarations from its own identified component facts. */
-export function blueprintTargetComponents(root: string | undefined, blueprint: BlueprintRecord, target: BlueprintRecord, report: (message: string) => void): BlueprintRecord[] {
+/** Read component identities declared on the development target and its typed contract. */
+export function blueprintTargetComponents(target: BlueprintRecord, report: (message: string) => void): BlueprintRecord[] {
   const named = (row: BlueprintRecord): BlueprintRecord => {
     if (row.name !== undefined && nonEmptyString(row.class) && row.name !== row.class) {
       report(`${String(row.file)}: 组件 name=${String(row.name)} 与旧式 class=${row.class} 冲突`);
@@ -137,7 +111,7 @@ export function blueprintTargetComponents(root: string | undefined, blueprint: B
     ? [Object.fromEntries(fields.filter(field => direct[field] !== undefined).map(field => [field, direct[field]]))] : [];
   const typed = asRecords(asRecord(target.contracts)?.components).filter(row => isUiComponent(row) || row.asset_selection !== undefined
     || row.kind === undefined && isUiComponent(target)).map(named);
-  const standalone = [...explicit, ...(root ? declaredExistingPages(root, blueprint, target, typed, report) : [])];
+  const standalone = explicit;
   const identities = new Map([...standalone, ...typed].flatMap(row => {
     const id = componentLocation(row);
     return id ? [[id, row] as const] : [];
@@ -169,9 +143,9 @@ export function blueprintTargetComponents(root: string | undefined, blueprint: B
   return [...components.values()];
 }
 
-export function blueprintUiComponents(blueprint: BlueprintRecord, root?: string): BlueprintRecord[] {
+export function blueprintUiComponents(blueprint: BlueprintRecord): BlueprintRecord[] {
   const development = asRecords(blueprint.design_views).find(view => view.view_id === 'development');
-  const components = asRecords(development?.nodes).flatMap(node => blueprintTargetComponents(root, blueprint, node, () => undefined));
+  const components = asRecords(development?.nodes).flatMap(node => blueprintTargetComponents(node, () => undefined));
   return [...new Map(components.flatMap(component => {
     const key = componentLocation(component);
     return key ? [[key, component] as const] : [];
@@ -179,12 +153,12 @@ export function blueprintUiComponents(blueprint: BlueprintRecord, root?: string)
 }
 
 /** Select by the declared target relationship, never by a guessed name or the local selection value. */
-export function blueprintComponentDecisions(blueprint: BlueprintRecord, component: BlueprintRecord, root?: string): BlueprintRecord[] {
+export function blueprintComponentDecisions(blueprint: BlueprintRecord, component: BlueprintRecord): BlueprintRecord[] {
   const nodes = asRecords(asRecords(blueprint.design_views).find(view => view.view_id === 'development')?.nodes);
   const key = componentLocation(component);
   if (!key) return [];
   const exact = nodes.filter(node => isUiComponent(node) && componentLocation(node) === key);
-  const owners = exact.length ? exact : nodes.filter(node => blueprintTargetComponents(root, blueprint, node, () => undefined)
+  const owners = exact.length ? exact : nodes.filter(node => blueprintTargetComponents(node, () => undefined)
     .some(item => componentLocation(item) === key));
   const targets = new Set(owners.map(node => `view:development/node:${node.node_id}`));
   return asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions)

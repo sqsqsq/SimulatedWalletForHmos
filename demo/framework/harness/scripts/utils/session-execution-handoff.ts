@@ -2,10 +2,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import type { WorkUnitExecutionContext } from './goal-phase-executor';
-import { featureFilePath, resolveFeatureArtifact } from '../../config';
-import { resolvePhasePathOwnership } from './phase-write-boundary';
+import { featureFilePath } from '../../config';
 import { writeFileExclusiveAtomic } from './goal-run-lock';
-import { workUnitMayWritePath } from './repair-responsibility';
 import { assertFencedOwner, readRunControl, setSessionExecutionLease, type RunFenceToken } from './goal-run-control';
 import { loadEventsJsonlStrict, loadAuthoritativeEvents, resolveValidationOnlyEligibility, type GoalRunEvent } from './goal-runner-phase';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, classifyPhaseInvocationChanges, phaseWriteWindows, readPhaseRecoveryFile,
@@ -19,7 +17,6 @@ import { reconcileGuardianOwnership, terminateGuardianProcessOnly, awaitGuardian
 import { defaultProcessProbe } from './device-session';
 import { invocationCompleted, invocationEndFacts } from './invocation-completion';
 import { modelMismatchInEvents } from './adapter-model';
-import { parseVerifierRequestFromInstruction, type VerifierRequest } from './verifier-request';
 
 export interface HandoffReference { path: string; sha256: string }
 export interface SessionExecutionReport { status: 'passed' | 'failed' | 'waiting'; phase: string; details?: string }
@@ -36,20 +33,16 @@ export interface SessionExecutionRequest {
   pre_snapshot: PhaseInvocationSnapshot | null;
   write_boundary: PhaseWriteBoundaryResolution | null;
   snapshot_options?: Parameters<typeof capturePhaseInvocationSnapshot>[1];
-  acceptance_preimage?: string;
 }
 export interface IssuedSessionExecution { request: SessionExecutionRequest; reference: HandoffReference; event: GoalRunEvent }
 export function sessionExecutionDeadlineMs(request: SessionExecutionRequest): number {
-  const userDeadline = request.context.user_deadline_at ? Date.parse(request.context.user_deadline_at) : Infinity;
-  const toolDeadline = request.purpose === 'vision_canary' && Number.isFinite(request.gate_timeout_ms) && request.gate_timeout_ms > 0
-    ? Date.parse(request.issued_at) + request.gate_timeout_ms : Infinity;
-  return Math.min(userDeadline, toolDeadline);
+  return request.context.user_deadline_at ? Date.parse(request.context.user_deadline_at) : Infinity;
 }
 const digest = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex');
 const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
 const HANDOFF_ENV_KEYS = [
   'MAISON_GOAL_RUN_ID', 'MAISON_GOAL_ATTEMPT', 'MAISON_GOAL_ATTEMPT_PHASE', 'MAISON_GOAL_MODEL_PIN',
-  'MAISON_GOAL_VISUAL_PROVIDER_ADAPTER', 'MAISON_GOAL_VISUAL_PROVIDER_MODEL', 'HARNESS_HDC_TARGET',
+  'HARNESS_HDC_TARGET',
   'MAISON_DEVICE_TARGET_KIND', 'MAISON_DEVICE_SESSION_ID', 'MAISON_DEVICE_ATTEMPT_FROZEN',
 ] as const;
 
@@ -297,90 +290,6 @@ export function executionRequestForInvoke(runDir: string, invokeId?: string): Is
   return path.resolve(original.request.context.runDir) === path.resolve(runDir) ? original : null;
 }
 
-export function stageVerifierDraftPath(runDir: string, phase: string, invokeId: string): string {
-  return path.join(runDir, 'phases', phase + '-verifier-format-repair', invokeId, 'verdict.md');
-}
-
-export const standaloneVerifierRunDir = (reportsDir: string, subject: string): string => path.join(reportsDir, 'verifier-execution', subject);
-
-function stageVerifierDraftRequest(runDir: string, events: readonly GoalRunEvent[], start: GoalRunEvent,
-  current: Pick<VerifierRequest, 'feature' | 'phase' | 'subject_id'>, reportPath: string): SessionExecutionRequest | null {
-  if (start.type !== 'agent_invoke_start' || !start.invoke_id || start.phase !== current.phase + '-verifier-format-repair') return null;
-  const issued = readExecutionRequestOriginal(runDir, start.invoke_id, events);
-  const request = issued?.request;
-  if (!request || request.context.runId !== path.basename(runDir) || request.context.feature !== current.feature
-    || !request.write_boundary?.verifierResultPath
-    || path.resolve(request.context.projectRoot, request.write_boundary.verifierResultPath) !== stageVerifierDraftPath(runDir, current.phase, start.invoke_id)
-    || !request.pre_snapshot || !request.write_boundary.immutableInputPaths?.some(file => path.resolve(request.context.projectRoot, file) === reportPath)
-    || parseVerifierRequestFromInstruction(request.context.instruction)?.subject_id !== current.subject_id) return null;
-  return request;
-}
-
-/** A managed verifier may write its own draft. Only accepted handbacks or the pre-existing public bytes are consumable. */
-export function stageVerifierPublicReportQualified(runDirs: readonly string[], current: Pick<VerifierRequest, 'feature' | 'phase' | 'subject_id'>, reportPath: string, text: string): boolean {
-  const jobStarts = runDirs.flatMap(runDir => {
-    const events = sessionEvents(runDir);
-    const original = events.filter(start => start.type === 'agent_invoke_start' && start.phase === current.phase + '-verifier-format-repair')
-      .map(start => stageVerifierDraftRequest(runDir, events, start, current, reportPath)).find(
-        (request): request is SessionExecutionRequest => request !== null);
-    return original ? [{ runDir, original }] : [];
-  }).sort((a, b) => a.original.issued_at.localeCompare(b.original.issued_at));
-  if (!jobStarts.length) return true;
-  const first = jobStarts[0].original;
-  if (first.pre_snapshot?.entries.some(entry => entry.kind === 'file' && path.resolve(first.context.projectRoot, entry.path) === reportPath
-    && entry.sha256 === digest(text))) return true;
-  return jobStarts.some(({ runDir }) => [...stageVerifierHandbacks(runDir, current, reportPath)]
-    .some(({ bytes }) => bytes.toString('utf8') === text));
-}
-
-/** A stage verifier may return the report through either existing work-unit transport. */
-export function* stageVerifierHandbacks(runDir: string, current: Pick<VerifierRequest, 'feature' | 'phase' | 'subject_id'>, reportPath: string): Generator<{
-    bytes: Buffer; instruction?: string; publicPreimageSha256?: string;
-  }> {
-  const events = sessionEvents(runDir);
-  const phase = `${current.phase}-verifier-format-repair`;
-  for (const end of [...events].reverse()) {
-    if (end.type !== 'agent_invoke_end' || end.phase !== phase || !end.invoke_id) continue;
-    try {
-      const original = readExecutionRequestOriginal(runDir, end.invoke_id, events);
-      if (!original || !handbackInvocationCompleted(runDir, original, end, events)) continue;
-      const { request } = original;
-      const delivered = parseVerifierRequestFromInstruction(request.context.instruction);
-      if (request.purpose !== 'verifier_format_repair' || request.context.feature !== current.feature
-        || request.context.runId !== path.basename(runDir) || !request.pre_snapshot || request.write_boundary?.executionRole !== 'verifier'
-        || delivered?.subject_id !== current.subject_id || !request.write_boundary.verifierResultPath) continue;
-      const result = path.resolve(request.context.projectRoot, request.write_boundary.verifierResultPath);
-      if (result !== reportPath && result !== stageVerifierDraftPath(runDir, current.phase, end.invoke_id)) continue;
-      const name = 'independent-' + path.basename(result);
-      const target = (file: string) => path.resolve(request.context.projectRoot, file) === result;
-      const before = request.pre_snapshot.entries.find(entry => entry.kind === 'file' && target(entry.path));
-      let bytes: Buffer;
-      let observed: string | null | undefined;
-      if (end.handoff_report) {
-        const accepted = acceptedSessionReport(runDir, original, events);
-        if (!accepted?.event.handoff_report) continue;
-        const handback = readHandoffMaterial<SessionReportMaterial>(runDir, accepted.event.handoff_report);
-        const encoded = handback.draft_outputs?.[name];
-        if (!encoded) continue;
-        bytes = Buffer.from(encoded, 'base64');
-        observed = handback.post_snapshot?.entries.find(entry => entry.kind === 'file' && target(entry.path))?.sha256;
-      } else {
-        const write = events.find(event => event.type === 'phase_write_observed' && event.invoke_id === end.invoke_id
-          && !('producer' in event)) as (GoalRunEvent & { owned?: Array<{ path: string; post_sha256?: string | null }>;
-            observations?: Array<{ path: string; post_sha256?: string | null }> }) | undefined;
-        observed = [...write?.owned ?? [], ...write?.observations ?? []].find(entry => target(entry.path))?.post_sha256;
-        if (!observed) continue;
-        bytes = fs.readFileSync(inside(runDir, path.join(runDir, path.dirname(original.reference.path), name)));
-      }
-      const publicPreimage = request.pre_snapshot.entries.find(entry => entry.kind === 'file'
-        && path.resolve(request.context.projectRoot, entry.path) === reportPath);
-      if (observed && observed !== before?.sha256 && digest(bytes) === observed) yield {
-        bytes, instruction: request.context.instruction, publicPreimageSha256: publicPreimage?.sha256,
-      };
-    } catch { /* An unreadable handback leaves the original verifier obligation pending. */ }
-  }
-}
-
 /** Stop only an exact existing native binding. Unknown external executions cannot be force-re-signed. */
 export function stopBoundExecution(runDir: string, issued: IssuedSessionExecution,
   emit: (event: Record<string, unknown>) => void, options: { allowReleased?: boolean } = {}): { stopped: boolean; completed: boolean; detail?: string } {
@@ -470,23 +379,25 @@ export function writePhaseExecutionRequestMaterial(input: PhaseExecutionRequestM
     pre_snapshot: input.preSnapshot, write_boundary: input.writeBoundary,
     ...(input.snapshotOptions ? { snapshot_options: input.snapshotOptions } : {}),
   };
-  if (context.feature.startsWith('cu-') && input.writeBoundary?.executionRole === 'author' && input.preSnapshot) {
-    const artifact = resolveFeatureArtifact(context.projectRoot, context.feature, 'acceptance.yaml');
-    const relative = path.relative(context.projectRoot, artifact.actualPath).replace(/\\/g, '/');
-    const observed = input.preSnapshot.entries.find(entry => entry.path === relative && entry.kind === 'file');
-    if (observed && workUnitMayWritePath(input.writeBoundary, relative) && resolvePhasePathOwnership(input.writeBoundary, relative).owner === 'spec') {
-      try {
-        const bytes = fs.readFileSync(artifact.actualPath);
-        if (digest(bytes) === observed.sha256) request.acceptance_preimage = bytes.toString('base64');
-      } catch { /* Concurrent change prevents attesting this preimage. */ }
-    }
-  }
   const file = path.join(context.runDir, 'phases', context.phase, input.invokeId, `request-e${context.owner.epoch}.json`);
   if (fs.existsSync(file)) {
-    const original = JSON.parse(fs.readFileSync(inside(context.runDir, file), 'utf8')) as SessionExecutionRequest;
-    if (original.invoke_id !== input.invokeId || original.context.owner.owner_id !== context.owner.owner_id
-      || original.context.owner.epoch !== context.owner.epoch || original.context.phase !== context.phase) throw new Error('[session-handoff] incomplete issuance identity conflict');
-    request = original;
+    const local = inside(context.runDir, file);
+    const relative = path.relative(context.runDir, local).replace(/\\/g, '/');
+    const bytes = fs.readFileSync(local, 'utf8');
+    if (bytes === json(request)) return { request, reference: { path: relative, sha256: digest(bytes) } };
+    const events = sessionEvents(context.runDir);
+    const started = events.some(event => event.invoke_id === input.invokeId && (event.handoff_request?.path === relative
+      || event.type === 'agent_process_bound' || event.type === 'agent_process_settled' || event.type === 'agent_invoke_end'));
+    if (started) {
+      const original = JSON.parse(bytes) as SessionExecutionRequest;
+      if (original.invoke_id !== input.invokeId || original.context.owner.owner_id !== context.owner.owner_id
+        || original.context.owner.epoch !== context.owner.epoch || original.context.phase !== context.phase) throw new Error('[session-handoff] incomplete issuance identity conflict');
+      request = original;
+    } else {
+      // Only the unissued derivative at this fenced path can be discarded and regenerated under the original invocation number.
+      assertFencedOwner(context.runDir, context.owner, 'session_material_rebuild');
+      fs.unlinkSync(local);
+    }
   }
   const reference = immutableJson(context.runDir, file, request);
   return { request, reference };
@@ -542,18 +453,60 @@ interface SessionReportMaterial {
   draft_outputs?: Record<string, string>;
 }
 
-export function readSessionWriteWindows(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
+function readSessionWriteWindowEvidence(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
   events: readonly GoalRunEvent[]) {
   if (!issued.request.pre_snapshot) return null;
   try {
     const { request } = issued;
     const { phase, projectRoot, owner } = request.context;
     const authorPhase = (phase === 'initial-design-author' && request.purpose === 'author')
-      || (phase === 'work-unit-author' && !request.purpose && request.write_boundary?.executionRole === 'author');
-    return phaseWriteWindows(request.pre_snapshot!, readPhaseBinding(runDir, issued, events), post,
+      || (phase === 'work-unit-author' && request.write_boundary?.executionRole === 'author');
+    const binding = readPhaseBinding(runDir, issued, events);
+    const windows = phaseWriteWindows(request.pre_snapshot!, binding, post,
       authorPhase ? { projectRoot, events, invokeId: request.invoke_id, owner, phase } : undefined);
+    return { windows, binding };
   }
-  catch (error) { return { kind: 'unverifiable' as const, reason: (error as Error).message }; }
+  catch (error) { return { windows: { kind: 'unverifiable' as const, reason: (error as Error).message }, binding: null }; }
+}
+
+export function readSessionWriteWindows(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
+  events: readonly GoalRunEvent[]) {
+  return readSessionWriteWindowEvidence(runDir, issued, post, events)?.windows ?? null;
+}
+
+export function hasReadonlySnapshotScope(request?: SessionExecutionRequest): boolean {
+  return request?.write_boundary?.executionRole === 'verifier' && request.snapshot_options?.wholeProject === true
+    && request.snapshot_options.strictRead === true && !!request.pre_snapshot && request.pre_snapshot.failureReason === null;
+}
+
+export function cleanReadonlyWriteWindow(windows: ReturnType<typeof phaseWriteWindows> | null): boolean {
+  return windows?.kind === 'checked' && !windows.beforeBinding.length && !windows.returned.length;
+}
+
+export function readIndependentProcessOutcome(runDir: string, issued: IssuedSessionExecution, end: GoalRunEvent) {
+  if (!end.independent_output_sha256) return;
+  const bytes = fs.readFileSync(path.join(runDir, path.dirname(issued.reference.path), 'design-result.json'));
+  if (end.independent_output_sha256 !== 'sha256:' + digest(bytes)) return;
+  const { outcome } = JSON.parse(bytes.toString('utf8')) as { outcome?: import('./design-repair-unattended').DesignRepairInvokeOutcome };
+  return outcome?.invokeId === issued.request.invoke_id ? outcome : undefined;
+}
+
+/** A verifier return can use the invocation's original write window when the CLI cannot enforce read-only tools. */
+export function verifiedReadonlyReturn(runDir: string, issued: IssuedSessionExecution, end: GoalRunEvent,
+  events: readonly GoalRunEvent[]): boolean {
+  const { request } = issued;
+  if (request.write_boundary?.executionRole !== 'verifier'
+    || events.some(event => event.invoke_id === request.invoke_id && event.type === 'phase_write_violation')) return false;
+  const settled = events.find(event => event.type === 'agent_process_settled' && event.invoke_id === request.invoke_id);
+  if (end.handoff_report && (!settled || !invocationCompleted({ ...settled, exitCode: settled.exit_code }))) return false;
+  const nativeReadonly = end.handoff_report ? settled?.readonly_enforced === true : end.readonly_enforced === true;
+  if (nativeReadonly) return true;
+  if (!hasReadonlySnapshotScope(request)) return false;
+  try {
+    const outcome = !end.handoff_report && readIndependentProcessOutcome(runDir, issued, end);
+    const post = end.handoff_report ? acceptedSessionReport(runDir, issued, events)?.postSnapshot : outcome && outcome.ok && outcome.postSnapshot;
+    return !!post && cleanReadonlyWriteWindow(readSessionWriteWindows(runDir, issued, post, events));
+  } catch { return false; }
 }
 
 function reportArchivePath(runDir: string, issued: IssuedSessionExecution): string {
@@ -577,11 +530,14 @@ function readUncommittedReport(runDir: string, issued: IssuedSessionExecution): 
   const firstIssue = sessionEvents(runDir).find(event => event.type === 'phase_start' && event.invoke_id === issued.request.invoke_id && event.handoff_request);
   const file = fs.existsSync(current) ? current : firstIssue?.owner_epoch === issued.request.context.owner.epoch && fs.existsSync(legacy) ? legacy : null;
   if (!file) return null;
-  const bytes = fs.readFileSync(file);
-  const material = JSON.parse(bytes.toString('utf8')) as SessionReportMaterial;
-  material.report = normalizeSessionReport(material.report);
-  if (material.report.phase !== issued.request.context.phase) throw new Error('[session-handoff] archived report phase mismatch');
-  return { material, reference: { path: path.relative(fs.realpathSync(runDir), file).replace(/\\/g, '/'), sha256: digest(bytes) } };
+  try {
+    const bytes = fs.readFileSync(file);
+    const material = JSON.parse(bytes.toString('utf8')) as SessionReportMaterial;
+    material.report = normalizeSessionReport(material.report);
+    if (material.report.phase !== issued.request.context.phase || !['passed', 'failed', 'waiting'].includes(material.report.status)
+      || issued.request.write_boundary && !Array.isArray(material.post_snapshot?.entries)) return null;
+    return { material, reference: { path: path.relative(fs.realpathSync(runDir), file).replace(/\\/g, '/'), sha256: digest(bytes) } };
+  } catch { return null; }
 }
 
 /** Automatic deadline closure retains a real report already saved before event commit. */
@@ -617,6 +573,10 @@ export function acceptSessionExecution(input: {
     || !['active', 'orphaned_session'].includes(control.owner.state)) throw new Error('[session-handoff] stale owner fence');
   const nowMs = input.nowMs ?? Date.now();
   const nativeEnd = [...sessionEvents(runDir)].reverse().find(event => event.type === 'agent_process_settled' && event.invoke_id === issued.request.invoke_id) as Record<string, unknown> | undefined;
+  if (issued.request.context.authority?.managed_execution_only && report.status === 'passed'
+    && !(nativeEnd && invocationCompleted({ ...nativeEnd, exitCode: nativeEnd.exit_code }))) {
+    throw new Error('provider_authorization_unsupported: 受管执行限定须由本次签发的专用后台执行器交回。');
+  }
   const timedOut = nativeEnd ? nativeEnd.timed_out === true : nowMs >= sessionExecutionDeadlineMs(issued.request);
   if (control.owner.state !== 'active' && !timedOut) throw new Error('[session-handoff] inactive execution window');
   const saved = readUncommittedReport(runDir, issued);
@@ -664,16 +624,21 @@ export function acceptSessionExecution(input: {
     }
   }
   // Persist the replay input before any observation can refer to its post-snapshot.
+  if (!saved && fs.existsSync(file)) fs.unlinkSync(inside(runDir, file));
   const archive = saved?.reference ?? immutableJson(runDir, file, { report, post_snapshot: post, ...(Object.keys(draftOutputs).length ? { draft_outputs: draftOutputs } : {}) });
   let rejectedWrites: string | undefined;
   if (boundary && post) {
     const events = sessionEvents(runDir);
-    const windows = readSessionWriteWindows(runDir, issued, post, events)
+    const evidence = readSessionWriteWindowEvidence(runDir, issued, post, events);
+    const windows = evidence?.windows
       ?? { kind: 'unverifiable', reason: '历史调用没有写入前像' } as const;
+    const snapshots = pre && evidence?.binding && issued.request.purpose === 'author'
+      && (report.phase === 'initial-design-author' || report.phase === 'design-repair-author')
+      ? { pre, binding: evidence.binding, post } : undefined;
     const native = draftOutputs['agent-events.jsonl'];
     const violations = invocationWriteConflicts(boundary, windows, issued.request.snapshot_options,
       completedInvocationWritePaths(boundary.projectRoot, issued.request.context.adapter, native ? Buffer.from(native, 'base64') : undefined),
-      { phase: report.phase, events, invokeId: issued.request.invoke_id });
+      { phase: report.phase, events, invokeId: issued.request.invoke_id, snapshots });
     if (violations.length) {
       rejectedWrites = `签发输入或写界发生变化，原交回不能采信。对应责任方核对文件：${[...new Set(violations.map(write => write.path))].join('、')}`;
       if (!events.some(event => event.type === 'phase_write_violation' && event.invoke_id === issued.request.invoke_id)) input.emit({
@@ -682,6 +647,9 @@ export function acceptSessionExecution(input: {
         violations: violations.map(write => ({ path: write.path, how: write.how, violation: write.violation, window: write.window, authority_confirmed: write.authority_confirmed,
           pre_sha256: write.preSha256, post_sha256: write.postSha256, owner: write.owner, roles: write.roles })),
       });
+    }
+    if (!rejectedWrites && hasReadonlySnapshotScope(issued.request) && nativeEnd?.readonly_enforced !== true && !cleanReadonlyWriteWindow(windows)) {
+      rejectedWrites = windows.kind === 'unverifiable' ? windows.reason : '独立交回的当前前后像有变化，不能采信。';
     }
     if (windows.kind === 'checked') {
       const writes = classifyPhaseInvocationChanges(boundary, report.phase, windows.returned, { events, invokeId: issued.request.invoke_id });
@@ -698,7 +666,8 @@ export function acceptSessionExecution(input: {
       if ((observations.length || owned.length) && !sessionEvents(runDir).some(event => event.type === 'phase_write_observed'
         && event.invoke_id === issued.request.invoke_id && !(event as Record<string, unknown>).producer)) input.emit({
         type: 'phase_write_observed', phase: report.phase, invoke_id: issued.request.invoke_id,
-        owned: owned.map(write => ({ path: write.path, how: write.how, pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
+        owned: owned.map(write => ({ path: write.path, how: write.how, owner: write.owner,
+          pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
         observations: observations.map(write => ({ path: write.path, how: write.how, disposition: write.disposition,
           owner: write.owner, owner_candidates: write.ownerCandidates, window: windows.window, pre_sha256: write.preSha256, post_sha256: write.postSha256, roles: write.roles })),
         observed_count: observations.length, pre_snapshot: pre?.sha256, post_snapshot: post.sha256,
@@ -744,4 +713,12 @@ export function sessionToolEventsLogPath(runDir: string, issued: IssuedSessionEx
   if (!bytes) return null;
   const file = inside(runDir, path.join(runDir, path.dirname(issued.reference.path), `accepted-agent-events-e${issued.request.context.owner.epoch}.jsonl`));
   return fs.existsSync(file) && fs.readFileSync(file).equals(Buffer.from(bytes, 'base64')) ? file : null;
+}
+
+export function phaseBindingCapture(context: WorkUnitExecutionContext, original?: Pick<IssuedSessionExecution, 'request' | 'reference'>) {
+  let snapshot: HandoffReference | undefined;
+  return { beforeSpawn: () => {
+    if (!original) return;
+    snapshot = capturePhaseBinding(context.runDir, original);
+  }, fields: () => ({ owner_id: context.owner.owner_id, owner_epoch: context.owner.epoch, ...(snapshot ? { binding_snapshot: snapshot } : {}) }) };
 }

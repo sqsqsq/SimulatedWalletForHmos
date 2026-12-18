@@ -9,9 +9,9 @@
 | Harness | `ut.compile` / `ut.run` 驱动 hvigor + hdc；可被 profile **SKIP**（如 `generic`） |
 | 依赖 | `oh-package.json5` 声明 `@ohos/hypium` 等 |
 
-## Context Exploration Gate（profile 补充）
+## 真实测试输入
 
-实际写/跑 UT 前须读业务入口、**`**/src/ohosTest/ets/test/`** 下拟扩展的测试文件、**套件注册入口**（如 `List.test.ets`）及 **`oh-package.json5`** 的测试依赖。独立请求先消费 prepare 的落点与载体结果；正式调用再读本次绑定的 Spec/契约。只有本次需要 Spy/mock-plan 时才记录其路径，facts 使用入口返回的真实位置；只设计测试不要求创建这些产物。
+实际写/跑 UT 前须读业务入口、**`**/src/ohosTest/ets/test/`** 下拟扩展的测试文件、**套件注册入口**（如 `List.test.ets`）及 **`oh-package.json5`** 的测试依赖。独立请求先消费 prepare 的落点与载体结果；正式调用以本次签发请求的当前预期、契约和范围为准。只有本次需要 Spy/mock-plan 时才记录其路径，facts 使用入口返回的真实位置；只设计测试不要求创建这些产物。
 
 **禁止反改业务架构**：不要为了 UT 新造 `domain/usecase/*.ets` 或 Port；业务嵌在 inline lambda 中时，反馈 coding 抽出命名方法。
 
@@ -23,11 +23,11 @@
 | `02-Feature/Demo/test/dag/flow.dag.yaml` | `framework/harness/02-Feature/Demo/test/dag/...` |
 | `02-Feature/Demo/src/ohosTest/ets/test/spy/SpyX.ets` | 任意 Write 到 `framework/harness/` 下宿主 module 树 |
 
-正式路径取自 `contracts.yaml > modules[].package_path`，独立请求取自 prepare/target probe 的配置模块与授权测试目标。`cd framework/harness && harness-runner` 后 Write 前须 `cd <repo-root>`（见 `harness-cli-cwd.md` §2.5）。门禁：`harness_host_artifact_pollution`。
+用例路径取实际配置的模块、该次 prepare 返回的测试目标及允许写入的载体。工具从 `framework/harness` 执行，编辑文件使用项目根相对路径。
 
 专项 UT 用 `--test-target` 选择实际用例文件。需要补同模块 `src/ohosTest/ets/test/List.test.ets` 注册时，另传该文件的 `--allow-test-write`，并在 prepare 返回的授权列表确认后修改。注册入口导出 `testsuite` 并调用所选套件，注册字节参与输入核验。逐条登记预期来源和执行计数都针对实际用例。
 
-`describe` 的组名须是单引号或双引号包裹的字符串字面量。只允许 ASCII 字母、数字及 `._-`。例如 `bank_search_unit` 合法，`bank search unit` 中的空格会使专项执行失败。
+`describe` 的组名须是单引号或双引号包裹的字符串字面量。只允许 ASCII 字母、数字及 `._-`。例如 `sample_unit` 合法，`sample unit` 中的空格会使专项执行失败。
 
 ### skill-assets.yaml 键
 
@@ -35,7 +35,7 @@
 
 ### 示例（仅在 hmos-app 下）
 
-与根 SKILL 交付摘要示例一致时，可采用如下示意（真实 feature 以仓库为准）：
+以下样本说明 Hypium 用例与 DAG 的关系。
 
 | UseCase | branches 数 | UT 文件 | DAG 数 |
 |---------|-------------|---------|--------|

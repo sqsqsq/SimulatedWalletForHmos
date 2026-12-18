@@ -8,7 +8,7 @@ import { detectRepoLayout, inferRepoLayout } from '../repo-layout';
 import { loadFrameworkConfig } from '../config';
 import { resolveWorkflowSpec, workflowForExistingRun } from '../workflow-loader';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun } from './utils/goal-manifest';
-import { projectInitialDesignDelivery } from './utils/initial-design-delivery';
+import { initialDesignDeliveryLines, projectInitialDesignDelivery, readInitialDesignPresentation } from './utils/initial-design-delivery';
 import {
   buildLiveGoalStatusSnapshot,
   formatGoalStatusJson,
@@ -17,7 +17,6 @@ import {
   resolveLatestRunId,
   runStatusWatchLoop,
 } from './utils/goal-progress';
-import { resolveChangeUnitExpectedExecution } from './utils/change-unit-completion';
 import { assessFeature, assessmentReasons } from './utils/feature-assessment';
 import { createGoalWaitReader, parseGoalWaitCursor, waitForGoalStatus } from './utils/goal-status-wait';
 
@@ -96,10 +95,25 @@ Goal status — progress projection reader
       const result = await waitForGoalStatus({ projectRoot, feature, runId, after: argv.after, timeoutMs, signal: cancel.signal,
         read });
       if (wantJson) console.log(JSON.stringify(result, null, 2));
-      else console.log([`Goal ${result.observation?.feature ?? feature} · run ${result.observation?.run_id ?? runId}`,
-        `等待结果：${result.reason}；状态：${result.observation?.status ?? 'UNKNOWN'}；完成：${result.observation?.complete ?? false}`,
-        result.detail, result.observation?.snapshot.next_action ? `下一步：${result.observation.snapshot.next_action}` : null,
-        result.cursor ? `cursor=${result.cursor}` : null].filter(Boolean).join('\n'));
+      else {
+        const observation = result.observation;
+        const snapshot = observation?.snapshot;
+        const disposition = snapshot && 'kind' in snapshot && snapshot.kind === 'initial_design_delivery'
+          ? snapshot.current_disposition : undefined;
+        const candidate = disposition && 'candidateSha256' in disposition ? disposition.candidateSha256 : undefined;
+        const presentation = observation && disposition && readInitialDesignPresentation(projectRoot, observation.feature, observation.run_id,
+          typeof candidate === 'string' ? candidate : undefined);
+        const wait = presentation ? presentation.wait : undefined;
+        const next = wait?.next ?? (presentation && observation?.stopped ? '在原运行报告核对停止原因及后续条件。'
+          : presentation && presentation.verification && snapshot?.next_action === 'construction'
+          ? '继续独立核验原请求' : snapshot?.next_action);
+        console.log([`Goal ${observation?.feature ?? feature} · run ${observation?.run_id ?? runId}`,
+          `等待结果：${result.reason}；状态：${observation?.status ?? 'UNKNOWN'}；完成：${observation?.complete ?? false}`,
+          ...(wait ? wait.causes.map(cause => `${cause.step}待补：${cause.detail}${cause.owner ? `；负责方 ${cause.owner}` : ''}`
+            + (cause.original ? `；原件 ${cause.original}` : '')) : [result.detail]),
+          next ? `下一步：${next}` : null,
+          result.cursor ? `cursor=${result.cursor}` : null].filter(Boolean).join('\n'));
+      }
       return result.reason === 'read_error' ? 1 : result.reason === 'cancelled' ? 130 : 0;
     } finally {
       process.removeListener('SIGINT', onCancel);
@@ -112,19 +126,7 @@ Goal status — progress projection reader
     if (isInitialDesignManifest(manifest)) {
       const delivery = projectInitialDesignDelivery({ projectRoot, frameworkRoot, manifest });
       if (wantJson) console.log(JSON.stringify(delivery, null, 2));
-      else console.log([
-        `Goal ${delivery.feature} · run ${delivery.run_id}`,
-        `状态：${delivery.status}；当前职责：${delivery.stage}；完成：${delivery.complete}`,
-        delivery.current ? `当前执行：${JSON.stringify(delivery.current)}` : null,
-        `累计调用：${delivery.activity.calls}；活跃时间：${delivery.activity.active_ms}ms`,
-        delivery.last_invocation ? `最近调用：${delivery.last_invocation.invoke_id}；调用交回=${delivery.last_invocation.call_status}；结果可消费=${delivery.last_invocation.result_usable ?? '未核'}` : null,
-        delivery.last_invocation?.questioning ? `独立质询：${delivery.last_invocation.questioning.blockers} blocker；${delivery.last_invocation.questioning.open_decisions} open_decision；来源=${delivery.last_invocation.questioning.source}` : null,
-        `下一步：${delivery.next_action}`,
-        `下一责任方：${[...new Set(delivery.current_disposition.completionBlocking.map(problem => problem.owner))].join('、') || delivery.stage}`,
-        delivery.halt_reason ? `停止原因：${delivery.halt_reason}` : null,
-        delivery.recovery ? `恢复信息：${JSON.stringify(delivery.recovery)}` : null,
-        ...delivery.issues.map(issue => `待处理：${issue}`),
-      ].filter(Boolean).join('\n'));
+      else console.log(initialDesignDeliveryLines(delivery, projectRoot).join('\n'));
       return;
     }
     const snapshot = buildLiveGoalStatusSnapshot({
@@ -152,10 +154,9 @@ Goal status — progress projection reader
     // goal-fakepass-hardening t8 / plan b2d7f4e9 §3.5：feature 级完成状态——唯一入口 assessFeature
     // （expectedChain 由 workflow SSOT 独立解析；禁止消费文件存在性/自报字段）。
     try {
-      const { expectedChain, expectedTrack: track } = resolveChangeUnitExpectedExecution(projectRoot, feature, false, frameworkRoot);
-      const a = assessFeature(projectRoot, feature, { expectedChain, expectedTrack: track, frameworkRoot });
+      const a = assessFeature(projectRoot, feature, { frameworkRoot, runId });
       if (a.complete) {
-        console.log(`feature_status=FEATURE_COMPLETED (verify=VALID, chain=${expectedChain.join('→')})`);
+        console.log('feature_status=FEATURE_COMPLETED (verify=VALID)');
       } else {
         const reasons = assessmentReasons(a);
         const brief = reasons.slice(0, 3).join('；');

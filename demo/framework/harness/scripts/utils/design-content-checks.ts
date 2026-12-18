@@ -1,3 +1,6 @@
+import { loadFrameworkConfig } from '../../config';
+import { CHECK_NOT_APPLICABLE_MARKER, type CheckContext, type CheckResult, type UseCasesSpec } from './types';
+import { resolveUtTemplateRef } from './ut-template-paths';
 import { hasNonEmptyFocus, isUnitUtLayer } from './acceptance-layering';
 import { resolveArtifactContent } from './artifact-content';
 import { takeArray } from './shape-guards';
@@ -148,4 +151,51 @@ export function inspectUseCaseItem(value: unknown, at: string): DesignContentIss
     if (!Array.isArray(br.linked_acceptance) || br.linked_acceptance.length === 0) add(`${tag} > branch[${br.id ?? '?'}]: linked_acceptance[] 必填且非空`, `${p}.linked_acceptance`, ['linked_acceptance']);
   }
   return out;
+}
+
+export function checkUseCaseSpecSchema(ctx: CheckContext): CheckResult[] {
+  const spec = ctx.featureSpec.useCases;
+  const description = ctx.phaseRule.structure_checks?.usecase_spec_schema?.description?.trim() ?? 'usecase_spec_schema';
+  if (!spec) {
+    return [{
+      id: 'usecase_spec_schema',
+      category: 'structure',
+      description: description,
+      severity: 'BLOCKER',
+      status: 'SKIP',
+      details: 'use-cases.yaml 不存在，跳过 Schema 校验。',
+      structured: { applicability: CHECK_NOT_APPLICABLE_MARKER },
+    }];
+  }
+
+  const resolved = resolveArtifactContent('use-cases@1', spec, { mode: 'complete', frameworkRoot: ctx.frameworkRoot });
+  const issues = resolved.issues.map(issue => `${issue.path}: ${issue.message}`);
+  if (!spec.schema_version) issues.push('顶层缺少 schema_version');
+  if (!spec.feature) issues.push('顶层缺少 feature');
+  if (!Array.isArray(spec.use_cases) || spec.use_cases.length === 0) issues.push('顶层 use_cases 必须为非空数组');
+  const canonical = resolved.value as UseCasesSpec;
+  for (const [index, unit] of (canonical?.use_cases ?? []).entries()) issues.push(...inspectUseCaseItem(unit, `use_cases[${index}]`).map(issue => issue.message));
+
+  if (issues.length === 0) {
+    return [{
+      id: 'usecase_spec_schema',
+      category: 'structure',
+      description: description,
+      severity: 'BLOCKER',
+      status: 'PASS',
+      details: `use-cases.yaml 合规（${(spec.use_cases ?? []).length} 个 UseCase）。`,
+    }];
+  }
+
+  const profileName = ctx.resolvedProfile?.name ?? loadFrameworkConfig(ctx.projectRoot).project_profile.name;
+  const templateRef = resolveUtTemplateRef(ctx.projectRoot, profileName, 'use_cases_schema', ctx.resolvedProfile?.extensionBundle?.skillAssetAbsPaths).rel;
+  return [{
+    id: 'usecase_spec_schema',
+    category: 'structure',
+    description: description,
+    severity: 'BLOCKER',
+    status: 'FAIL',
+    details: `${issues.length} 处 Schema 问题：\n${issues.slice(0, 20).map(problem => '  - ' + problem).join('\n')}${issues.length > 20 ? `\n还有 ${issues.length - 20} 项` : ''}`,
+    suggestion: `请参照 ${templateRef} 补齐 Schema。`,
+  }];
 }

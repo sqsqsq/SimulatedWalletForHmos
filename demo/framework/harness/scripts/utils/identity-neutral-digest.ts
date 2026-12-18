@@ -2,7 +2,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { asRecord } from './component-blueprint-model';
 import { componentBlueprintPath, loadCanonicalBlueprint, resolveComponentBlueprintRef, resolveComponentBlueprintRefFromLoaded, validateComponentBlueprintRefShape } from './component-blueprint-path';
 import { changeUnitPath, loadCanonicalChangeUnit, parseChangeUnitFeatureId, resolveChangeUnitRef } from './change-unit-path';
@@ -10,7 +10,7 @@ import { validateChangeUnit } from './change-unit-validator';
 import { deriveModifiableModules, relevantArchitectureImpactDecisions } from './change-unit-feature-projection';
 import { ChangeUnitArtifact } from './change-unit-model';
 import { BLUEPRINT_PROJECTION_FILES } from './blueprint-skill-projection';
-import { blueprintWithoutReaderGuide } from './blueprint-reader-guide';
+import { blueprintGraphWithoutLabel } from './blueprint-graph-generator';
 const IDENTITY_KEYS = ['revision', 'source_fingerprint', 'artifact_sha256'] as const;
 
 /** 窄读取接点：展示使用 canonical 快照；默认解析/相关性与摘要字段集合不变。 */
@@ -102,8 +102,12 @@ const withoutIdentity = (ref: unknown): Record<string, unknown> =>
 
 function expandBlueprintRef(projectRoot: string, ref: unknown, readers?: IdentityNeutralDigestReaders): unknown {
   const target = (readers?.blueprint ?? resolveComponentBlueprintRef)(projectRoot, ref).target;
-  const content = asRecord(asRecord(ref)?.target)?.kind === 'blueprint' && asRecord(target)
-    ? blueprintWithoutReaderGuide(target as Record<string, unknown>) : target;
+  const graphs = asRecord(target)?.generated_graphs;
+  const content = asRecord(asRecord(ref)?.target)?.kind === 'blueprint' && Array.isArray(graphs)
+    ? { ...asRecord(target), generated_graphs: graphs.map(graph => {
+      const row = asRecord(graph);
+      return row ? blueprintGraphWithoutLabel(row) : graph;
+    }) } : target;
   return { ref: withoutIdentity(ref), content };
 }
 

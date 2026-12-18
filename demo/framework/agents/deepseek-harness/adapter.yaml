@@ -2,6 +2,7 @@ adapter_name: deepseek-harness
 description: |
   DeepSeek Harness adapter——共享 AGENTS.md + 自有 .dsh/skills 薄跳板。
   headless 使用 dsh --profile headless（stdin + 固定权限/认证 patch），默认模型由 DSH 配置；
+  原请求可用 unattended.managed_execution_only 明确选择只走受管执行，后台仍可编辑、检索和委派。
   有效权限与凭据须满足 docs/operations/goal-mode-runbook.md 中的运行前提。
 
 agent_entry_file:
@@ -23,12 +24,6 @@ user_confirmation:
   portable_required: true
   interaction_renderer_rule: ../generic/templates/rules/interaction-renderer.md
 
-image_input: none
-
-visual_provider:
-  readonly_invoke: profile_read_only_patch
-  image_transport: prompt_path
-  stdout_envelope: final_jsonl
 
 goal_capability:
   # 两运输交同一工作单元请求；隔离声明表示真实专用执行上下文能力。
@@ -56,8 +51,8 @@ notes: |
     共享 slug 允许的大写、下划线等在 DSH 中可能仅告警并被忽略，本 adapter 不自动改名。
   - DSH 会发现 .dsh/skills 和 .agents/skills，并可能同时加载 AGENTS.md、CLAUDE.md。
     .dsh/rules 是按需引用文档，不是自动加载规则入口。
-  - headless --json 输出 session/status/tool_call/tool_result/final 事件；session 首信封的
-    sessionId 立即进入既有 agent-events.jsonl，完成仅采信 turn_end.reason.kind=completed。
+  - headless --json 输出 session/status/tool_call/tool_result/final 事件。首个 sessionId 进入既有
+    agent-events.jsonl。父会话 turn_end 后可能仍有原生子会话在处理任务，整次调用以 final 的原生结束原因收口。
   - 原生续接使用 --session-id <精确ID>；缺失/不可用时由执行协调器依当前事实重建专用上下文。
     2026-10-29 CLI 0.2.1-rc.3 隔离验证：插入无关会话后精确续接原会话，产物与对话标记一致；
     记录位于 harness/reports/72b6f0d9/p1/native/deepseek-harness/。
@@ -66,8 +61,10 @@ notes: |
     来源使用实际 profile，非秘密路由摘要保存在同一 pin，不能因路径相同而接受 endpoint 漂移。
     headless 加载前台模型来源配置层后施加框架补丁，每次调用前以最终 --dump-config 核对来源；不自动替代模型。
     当前不声明结构化 widget 或精确用量。
-  - 独立视觉复用公共模型绑定，模型来源 patch 后最后加载 visual-readonly-patch.yaml。
-    视觉会话固定 read-only/never，仅保留读取工具；逐图成功 read_image 后才采信最后 final。
+    独立核验使用 read-only/never，原生续接时重新应用。保留文件读取、搜索、会话内待办和原生协作。
+    subagent 从空白对话启动，subagent_fork 继承已完成轮次。子会话继承只读策略和模型绑定，
+    由启动它的独立核验会话使用其调查结果。写入、shell、PTC、外部连接器和设备动作须受原有授权约束。
+    视觉结论仍沿图片读取和证据校验链采信。
     2026-11-06 桌面 0.2.2-rc.1 已验证默认 deepseek-flash 图像路由；开发调用仍用全权限 patch。
   - Maison 不安装 DSH，不改用户 profile/home patch/.env，不复制 GUI 凭据。
   - Windows / npm 版 dsh 0.2.1-rc.2 已通过隔离接口探针（stdin/cwd/环境凭据及权限覆盖）。

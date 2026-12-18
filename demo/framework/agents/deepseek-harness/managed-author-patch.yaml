@@ -1,0 +1,62 @@
+# Only for an original request that explicitly selects managed execution.
+- id: permission
+  config:
+    defaultPreset: workspace-write
+    presets:
+      workspace-write:
+        sandbox: workspace-write
+        approval: never
+- id: sandbox-policy
+  config:
+    mode: workspace-write
+    workspaceRoot: !!js process.cwd()
+- id: approval
+  config:
+    policy: never
+- id: tool-fs
+  config:
+    read: true
+    readImage: true
+    write: true
+    edit: true
+    applyPatch: true
+- id: hmr
+  disabled: true
+- id: tool-plugin-manager
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: tool-bash
+  disabled: true
+- id: tool-pwsh
+  disabled: true
+- id: tool-jobs
+  disabled: true
+- id: workflow-ptc
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: ptc-runtime
+  disabled: true
+- id: tool-executor-ptc
+  disabled: true
+- id: tool-registry-ptc
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: mcp-resources
+  disabled: true
+- id: tool-subagent
+  config:
+    provider: spawn
+    toolName: subagent
+    modelSelection: false
+    modelDiscovery: false
+- id: tool-subagent-fork
+  config:
+    provider: fork
+    toolName: subagent_fork
+    modelSelection: false
+    modelDiscovery: false

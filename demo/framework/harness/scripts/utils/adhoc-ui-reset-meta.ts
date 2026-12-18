@@ -8,7 +8,7 @@ export type StepsBatchResult = {
   result_protocol?: string;
   total?: number;
   executed?: number;
-  results: Array<{ index?: number; status?: string; error?: string; step_result?: unknown }>;
+  results: Array<{ index?: number; status?: string; error?: string; step?: unknown; step_result?: unknown }>;
 };
 
 type StepsRunResult = { batch: StepsBatchResult } | { rejection: { code: string; summary: string } };
@@ -16,9 +16,10 @@ type StepsRunResult = { batch: StepsBatchResult } | { rejection: { code: string;
 export function parseStepsRunOut(runOut: string, { native = false }: { native?: boolean } = {}): StepsRunResult | null {
   // Consume whole containers, including arrays, so a nested object cannot become a batch.
   const start = /\{(?=\s*["}])|\[(?=\s*(?:[\[\]{"\d-]|true\b|false\b|null\b))/g;
-  let batch: StepsBatchResult | null = null;
-  let ambiguous = false;
+  let result: StepsRunResult | null = null;
   for (let match = start.exec(runOut); match; match = start.exec(runOut)) {
+    const lineStart = runOut.lastIndexOf('\n', match.index - 1) + 1;
+    const inDiagnostic = Boolean(runOut.slice(lineStart, match.index).trim());
     let depth = 1;
     let quoted = false;
     let end = match.index + 1;
@@ -29,13 +30,19 @@ export function parseStepsRunOut(runOut: string, { native = false }: { native?: 
       else if (!quoted && (char === '{' || char === '[')) depth++;
       else if (!quoted && (char === '}' || char === ']')) depth--;
     }
-    if (depth) return null;
+    if (depth) {
+      // A truncated standalone container is ambiguous. Brackets inside a diagnostic line are not a result frame.
+      if (!inDiagnostic) return null;
+      const nextLine = runOut.indexOf('\n', match.index);
+      if (nextLine < 0) break;
+      start.lastIndex = nextLine + 1;
+      continue;
+    }
     start.lastIndex = end;
     if (match[0] !== '{') continue;
     if (native) {
-      const lineStart = runOut.lastIndexOf('\n', match.index - 1) + 1;
       const lineEnd = runOut.indexOf('\n', end);
-      if (runOut.slice(lineStart, match.index).trim() || runOut.slice(end, lineEnd < 0 ? runOut.length : lineEnd).trim()) continue;
+      if (inDiagnostic || runOut.slice(end, lineEnd < 0 ? runOut.length : lineEnd).trim()) continue;
     }
     try {
       const candidate = JSON.parse(runOut.slice(match.index, end)) as StepsBatchResult & {
@@ -43,14 +50,21 @@ export function parseStepsRunOut(runOut: string, { native = false }: { native?: 
       };
       const rejection = candidate.rejection;
       if (candidate.result_protocol === V1_RESULT_PROTOCOL && candidate.command_status === 'rejected' && candidate.phase === 'pre_run_validation'
-        && rejection?.domain === 'contract' && typeof rejection.code === 'string' && typeof rejection.summary === 'string') return { rejection: { code: rejection.code, summary: rejection.summary } };
-      if ((native && candidate.result_protocol !== V1_RESULT_PROTOCOL) || !Array.isArray(candidate.results)
-        || !candidate.results.every(row => row && typeof row === 'object' && !Array.isArray(row))) continue;
-      if (batch) ambiguous = true;
-      batch = candidate;
-    } catch { /* A balanced logging fragment need not be JSON. */ }
+        && rejection?.domain === 'contract' && typeof rejection.code === 'string' && typeof rejection.summary === 'string') {
+        if (result) return null;
+        result = { rejection: { code: rejection.code, summary: rejection.summary } };
+      } else if ((!native || candidate.result_protocol === V1_RESULT_PROTOCOL) && Array.isArray(candidate.results)
+        && candidate.results.every(row => row && typeof row === 'object' && !Array.isArray(row))) {
+        if (result) return null;
+        result = { batch: candidate };
+      } else if (native && candidate.result_protocol === V1_RESULT_PROTOCOL) {
+        return null;
+      }
+    } catch {
+      if (native) return null;
+    }
   }
-  return batch && !ambiguous ? { batch } : null;
+  return result;
 }
 
 export function parseStepsBatchFromRunOut(runOut: string): StepsBatchResult | null {

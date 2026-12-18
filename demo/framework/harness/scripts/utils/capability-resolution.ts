@@ -1,4 +1,5 @@
 import type { IdentityNeutralDigestReaders } from './identity-neutral-digest';
+import { readRequestDeviceResetIdentity, runsRequestCasesSeparately } from '../../capability-registry';
 // ============================================================================
 // capability-resolution.ts — deterministic pre-check capability resolver
 // ============================================================================
@@ -8,7 +9,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { ArtifactSchemaError, resolveArtifactContent } from './artifact-content';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 import { inferLegacyProjectRoot, isInsideProjectRoot, resolveDependencyPath, validateProjectRelativePath } from './project-relative-path';
 import { decodeTextFile, SpecLoader } from './spec-loader';
 import { loadWorkflowSpec, workflowForExistingRun } from '../../workflow-loader';
@@ -16,7 +17,8 @@ import { loadGoalManifestFromRun } from './goal-manifest';
 import { deriveBlueprintSkillInput, deriveRequestBlueprintSkillInput, compareAuthoritativeContent } from './blueprint-skill-projection';
 import { artifactReadCandidatePaths, catalogPath, featureFilePath, loadFrameworkConfig, relFeaturesDir } from '../../config';
 import type { CheckResult } from './types';
-import { normalizeDeviceTestCases } from './device-test-case-kernel';
+import { normalizeDeviceTestCases, type NormalizedDeviceTestCase } from './device-test-case-kernel';
+import { extractDerivedPlanCases, parsePlannedStepsFromCell, requestDevicePlanProblems } from './derived-hylyre-plan';
 import { changeUnitPath, parseChangeUnitFeatureId } from './change-unit-path';
 import {
   ASSURANCE_RANK,
@@ -32,12 +34,6 @@ import {
   type PhaseContract,
   type SkillContract,
 } from './skill-contract';
-import {
-  collectIntentTextWithPhaseFallback,
-  fidelityIntentSsotPath,
-  loadFidelityIntentSsotState,
-  resolveRequirementReferenceImages,
-} from './fidelity-shared';
 import { featureRelativePath } from './feature-identity';
 
 export type InputResolutionState = 'resolved' | 'absent' | 'invalid' | 'not_applicable';
@@ -152,6 +148,7 @@ interface ProviderResult {
   state: InputResolutionState;
   dependencies: ResolutionDependency[];
   detail?: string;
+  selectedArtifactPath?: string;
   value?: unknown;
   /** Same parse only; never persisted or trusted independently of successful normalization. */
   rawValue?: unknown;
@@ -205,6 +202,7 @@ function resolveArtifact(
   subject?: PhaseInputContext['subject'],
   supplied?: { value: unknown; dependencies: ResolutionDependency[] },
   authorityReaders?: IdentityNeutralDigestReaders,
+  signedSha256?: string,
 ): ProviderResult {
   const inventory = loadArtifactInventory(frameworkRoot);
   const registered = inventory.artifacts.find((artifact) => artifact.id === source.artifact);
@@ -234,7 +232,11 @@ function resolveArtifact(
   }
   if (modern) {
     try {
-      const raw = fs.readFileSync(selected.path, 'utf8');
+      const bytes = fs.readFileSync(selected.path);
+      if (signedSha256 !== undefined && crypto.createHash('sha256').update(bytes).digest('hex') !== signedSha256) {
+        return { state: 'invalid', dependencies, detail: '受管真机测试计划与签发摘要不一致' };
+      }
+      const raw = bytes.toString('utf8');
       let artifacts: Record<string, unknown> | undefined;
       let projectedValue: unknown;
       let value = /\.ya?ml$|\.json$/i.test(selected.path) ? authorityReaders?.readArtifact?.(selected.path) ?? YAML.parse(raw) : raw;
@@ -269,7 +271,7 @@ function resolveArtifact(
       if (value === undefined || value === null || value === '') return { state: 'invalid', dependencies, detail: 'empty content' };
       if (projectedValue && compareAuthoritativeContent(projectedValue, value).state !== 'aligned') return { state: 'invalid', dependencies, detail: 'blueprint authority content changed; return to responsibility phase' };
       if (artifacts) artifacts[source.artifact] = value;
-      return { state: 'resolved', dependencies, value, rawValue, artifacts, detail: selected.path };
+      return { state: 'resolved', dependencies, value, rawValue, artifacts, detail: selected.path, selectedArtifactPath: selected.path };
     } catch (error) {
       if (error instanceof ArtifactSchemaError) throw error;
       return { state: 'invalid', dependencies, detail: String(error) };
@@ -339,12 +341,37 @@ function resolveDerive(
         return content === null ? { path: target, sha256: deps[i].sha256, binary: true } : { path: target, content };
       }), deps);
     }
-    if (source.provider_id === 'derive.visual-reference' && !feature) {
-      return { state: 'absent', dependencies: [], detail: 'request visual references require an explicit provider input' };
-    }
-    if (source.provider_id === 'derive.visual-reference' && !options.requirement?.trim()) return { state: 'absent', dependencies: [], detail: 'explicit visual requirement missing' };
+
   }
   if (source.provider_id === 'derive.adhoc-cases') {
+      const request = options.request;
+      const signed = !request?.inputs.cases && request?.managed_tool?.devicePlan;
+      if (signed) {
+        const file = path.resolve(projectRoot, signed.path);
+        let bytes: Buffer;
+        try { bytes = fs.readFileSync(file); }
+        catch {
+          return { state: 'invalid', dependencies: [dependency(file, 'artifact')], detail: '受管真机测试计划原件不可读' };
+        }
+        const dep: ResolutionDependency = { path: file, exists: true, sha256: crypto.createHash('sha256').update(bytes).digest('hex'), role: 'artifact' };
+        if (dep.sha256 !== signed.sha256) {
+          return { state: 'invalid', dependencies: [dep], detail: '受管真机测试计划与签发摘要不一致' };
+        }
+        const plan = bytes.toString('utf8');
+        const installedBundle = request.managed_tool?.verifyExisting ? request.managed_tool.installedTarget?.bundle ?? null : undefined;
+        const problem = requestDevicePlanProblems(plan,
+          () => readRequestDeviceResetIdentity(projectRoot, options.frameworkRoot, installedBundle),
+          { separateCases: runsRequestCasesSeparately(projectRoot, options.frameworkRoot) })[0];
+        if (problem) return { state: 'invalid', dependencies: [dep], detail: problem };
+        const value: NormalizedDeviceTestCase[] = [];
+        for (const row of extractDerivedPlanCases(plan)) {
+          const parsed = parsePlannedStepsFromCell(row.steps_raw);
+          if (!parsed.ok) return { state: 'invalid', dependencies: [dep], detail: `invalid executable steps: ${row.tc_id}` };
+          value.push({ id: row.tc_id, name: row.name, priority: row.priority, expected: row.expected,
+            source_ref: `${signed.path}#${row.tc_id}`, steps: parsed.steps.map(step => JSON.stringify(step)) });
+        }
+        return { state: 'resolved', dependencies: [dep], value };
+      }
       const deps: ResolutionDependency[] = [];
       const raw = options.adhocCases?.trim();
       if (!raw) {
@@ -401,123 +428,7 @@ function resolveDerive(
           detail: `goal_requirement:${stableFingerprint(options.requirement.trim()).slice(0, 16)}`,
         };
       }
-      // plan c8e5b3f1 t1：阶段驱动路径——fidelity-intent SSOT 是本路径唯一权威需求来源。
-      // SSOT 段判据：state==='valid' 且 requirement_provenance==='explicit_cli' 且
-      // execution_identity 等于当前阶段身份（phase:<feature>:spec，不跨身份导入历史 goal 残留
-      // 决策）。intent_fallback / 缺字段旧版 SSOT / corrupt / 跨身份一律**不解锁**，继续落
-      // 到 change.md（legacy）。corrupt 按 absent 继续、不升 invalid、不抢 fidelity 门禁裁决权。
-      // 只有旧 spec 入口读取此来源；现代调用由已绑定的 requirement 提供。
-      const change = featureFilePath(projectRoot, feature, 'change.md');
-      if (options.phase === 'spec') {
-        const ssotState = loadFidelityIntentSsotState(projectRoot, feature);
-        const ssot = ssotState.state === 'valid' ? ssotState.doc : null;
-        const ssotPath = fidelityIntentSsotPath(projectRoot, feature);
-        // 身份口径：reader 用 phase:<feature>:<options.phase>（唯一 writer 硬编码 phase:<feature>:spec）。
-        // 目前仅 spec 生成显式匹配身份；若将来给其它 phase 加 derive.requirement，须先对齐 writer
-        // 身份口径，勿在此静默扩匹配。
-        const expectedIdentity = `phase:${feature}:${options.phase}`;
-        if (
-          ssot &&
-          ssot.requirement_provenance === 'explicit_cli' &&
-          ssot.execution_identity === expectedIdentity
-        ) {
-          // ④ 该段依赖**只绑 fidelity-intent.json 本身**（真实 path + sha256）——需求变更 → 重跑
-          // Step 1 → initializer 重新签发 → 文件哈希变 → 旧 closure 经既有
-          // capabilityResolutionEvidenceInputs → productionEvidence 链自然 stale。不记源文件路径、
-          // 不存第二份 sha、不做实时验源。
-          return {
-            state: 'resolved',
-            dependencies: [dependency(ssotPath, 'derive')],
-            detail: `fidelity_intent_ssot:${ssotPath}`,
-          };
-        }
-        // review P1：spec 的 fallback/absent 分支**无条件**绑定 SSOT 路径（missing/corrupt 也以
-        // exists:false 记录，符合 openspec "freshness binds all actual attempts…absent paths with
-        // exists:false"）——否则"先经 change.md 形成旧 closure，再签发 explicit_cli SSOT"时旧
-        // closure 因从未记录 fidelity-intent.json 而永久 fresh。goal 分支（上方 options.requirement
-        // 非空）仍返回空 deps，不含此处绑定。
-        const deps = dedupeDependencies([
-          dependency(ssotPath, 'derive'),
-          dependency(change, 'derive'),
-        ]);
-        if (fs.existsSync(change)) {
-          return { state: 'resolved', dependencies: deps, detail: change };
-        }
-        // ⑤ 失败话术：三段全 absent 时 detail 机器可读且可行动（列出已尝试三段与关键路径，给两条
-        // 修复路径），不写"框架缺陷"。
-        return {
-          state: 'absent',
-          dependencies: deps,
-          detail:
-            'requirement 来源缺失：已尝试 ① goal manifest ② fidelity-intent SSOT（explicit_cli+身份匹配）' +
-            `（${ssotPath}）③ change.md（legacy）均无可解析需求。修复路径：goal 模式经 manifest 提供需求；` +
-            '手动阶段驱动模式带需求文本重跑 Step 1：`fidelity-intent-init --feature ' +
-            '<feature> --requirement "<需求文本>"`（或 `--requirement-file <path>`）。',
-        };
-      }
       return { state: 'absent', dependencies: [], detail: 'requirement missing' };
-    }
-    // plan f3a8c6d2 t5a（plan c4e8a1f7 T2 收口）：pixel_1to1 意图但一张参考图都取不到＝**输入缺失**，走既有
-    // capability input unresolved 通道（readiness/next_action/assess/merged-report 四处投影
-    // 自动获得），不另产 CheckResult、不另造 pregate。
-    // 事故（bc-openCard）：需求把参考图指向不存在的 ux-reference/（实际十张图在别处），
-    // spec 空手写 ui-spec → 下游判 evidence_gap → 按盲档跑两天。第一张多米诺就在这里。
-    case 'derive.visual-reference': {
-      const featuresDirRel =
-        (loadFrameworkConfig(projectRoot).paths?.features_dir ?? 'doc/features').replace(/\\/g, '/');
-      const intentText = collectIntentTextWithPhaseFallback(projectRoot, feature, featuresDirRel);
-      // plan c4e8a1f7 T2（评审 P1 修复）：**当前 requirement 恒为优先输入**——普通 inline
-      // goal 的 `options.requirement` 来自 entry input（当前 run manifest 冻结值），不再
-      // 退回"全部历史 run requirement 聚合"（可能混入旧图片；宿主实锤混入形态）。
-      // 仅当 options.requirement 缺失（如阶段驱动无显式需求）才 fallback 宽泛意图文本。
-      const reqInput = options.requirement?.trim() ? options.requirement : intentText;
-      // sources 解析（评审 P1 修复）：① entry input 显式携带（goal 路径）；② 为空时从
-      // **身份匹配**的 fidelity-intent SSOT 读取（phase-driven 路径——fidelity-intent-init
-      // 已写入 requirement_source_files，此处是"只写不读"断桥的读侧）；③ 都缺 → 空。
-      let sources = options.requirementSourceFiles;
-      if (!sources || sources.length === 0) {
-        const ssotState = loadFidelityIntentSsotState(projectRoot, feature);
-        const ssot = ssotState.state === 'valid' ? ssotState.doc : null;
-        const expectedIdentity = `phase:${feature}:${options.phase}`;
-        if (
-          ssot &&
-          ssot.requirement_provenance === 'explicit_cli' &&
-          ssot.execution_identity === expectedIdentity &&
-          ssot.requirement_source_files &&
-          ssot.requirement_source_files.length > 0
-        ) {
-          sources = ssot.requirement_source_files;
-        }
-      }
-      // 单一路径消费共享发现集合（正文显式 ∪ source 直接父目录一层；仅空集回退
-      // ux-reference）——与 OCR 预扫/phase prompt/refs receipt 生产验证同一分母。
-      const refs = resolveRequirementReferenceImages(projectRoot, feature, reqInput, {
-        ...(sources && sources.length > 0 ? { requirementSourceFiles: sources } : {}),
-      });
-      // 依赖只绑**真实图片文件**（换图/删图 → 既有 stale 链自然重算）。不绑 ux-reference/
-      // 目录本身：证据 manifest 的 hasher 只认 isFile()，目录会被永久记成 exists:false，
-      // 图补齐后也不变——那是误导性诊断，不是新鲜度信号。缺图时 capability 直接 blocked、
-      // 根本形不成 closure，无需靠依赖失效来恢复，故 absent 分支不记依赖（与
-      // derive.requirement 的 goal 分支同形）。本项不加任何回升驱动器。
-      if (refs.length > 0) {
-        const deps = dedupeDependencies(
-          refs.slice(0, 20).map((r) => dependency(path.isAbsolute(r) ? r : path.join(projectRoot, r), 'derive')),
-        );
-        return { state: 'resolved', dependencies: deps, value: refs, detail: `reference_images:${refs.length}` };
-      }
-      return {
-        state: 'absent',
-        dependencies: [],
-        detail:
-          'fidelity 意图为 pixel_1to1，但一张参考图都取不到——像素级比对没有基准，' +
-          '继续跑只会产出无视觉证据的 ui-spec，随后被下游判 evidence_gap 并按盲档降级。' +
-          `已查：需求文本中锚定 ${featuresDirRel}/${featureRelativePath(feature)} 的显式路径引用、以及回退目录 ` +
-          `${featuresDirRel}/${featureRelativePath(feature)}/ux-reference/，均无图片文件。修复路径：` +
-          '① 把参考图放到该 feature 的 ux-reference/ 下，或在需求文本里写明它们的真实目录' +
-          '（发现器认需求中锚定 features_dir 的显式路径）；② 若本特性确实没有参考图，' +
-          '把 fidelity 意图改为 semantic_layout/reference_only 后重新初始化 SSOT，' +
-          '不要在无基准时声称 pixel_1to1。补齐后重跑 spec 阶段即恢复。',
-      };
     }
     case 'derive.test-targets': {
       const deps = sourceTreeDependency(projectRoot);
@@ -530,41 +441,20 @@ function resolveDerive(
 }
 
 /**
- * 冻结期解析**没有解析值**的 provider（只产依赖清单）。这类绑定比 `content_fingerprint`
- * 没有意义（`readBoundInput` 必抛），只能按依赖字节判定——`feature-track` 的 basis 校验与
- * `verify-feature-completion` 的完成侧复核共用本表，两边不得各写一份。
+ * 源码和测试目标按集合成员及原始字节判定，解析值本身不足以证明等价。
+ * 范围 basis 校验和完成侧复核共用这份来源分类。
  */
 export const DEPENDENCY_ONLY_PROVIDER_IDS: ReadonlySet<string> = new Set(['derive.codebase', 'derive.test-targets']);
 
-/** 该绑定的来源在冻结期是否产出可比对的解析值（决定能不能用内容等价判据）。 */
+/** 该来源是否用解析值作为冻结内容等价判据。 */
 export function bindingHasParsedValue(binding: InputBinding): boolean {
-  return !(binding.source.kind === 'derive' && DEPENDENCY_ONLY_PROVIDER_IDS.has(binding.source.provider_id));
-}
-
-/**
- * plan e7a2c4f1 §3.4（G02/G04）：冻结绑定与本轮重算绑定的差异**只在账本形状上**——
- * 同一 input_id、同一 source、解析值指纹逐字节相等，差的是 `dependencies` 聚合或
- * `source_refs` 列表。这类差异自动对齐（采用本轮重算的 binding），不判 stale。
- * source 或 `content_fingerprint` 任一不等 = 身份或内容真变了，照旧回 scope owner。
- */
-function isLedgerOnlyBindingDrift(expected: InputBinding, actual: InputBinding, actualFullFingerprint: string): boolean {
-  // `role` 与 `readBoundInput` 同口径：同一路径两侧登记的 role 必须一致——放开的只有
-  // 依赖清单的增删与字节，不含"这条依赖是什么性质"（codex 二轮建议 2）。
-  const actualRoleByPath = new Map(actual.dependencies.map(dep => [dep.path, dep.role]));
-  const roleAgrees = expected.dependencies.every(dep => {
-    const role = actualRoleByPath.get(dep.path);
-    return role === undefined || role === dep.role;
-  });
-  return expected.input_id === actual.input_id
-    && stableStringify(expected.source) === stableStringify(actual.source)
-    && (expected.content_fingerprint === actual.content_fingerprint || expected.content_fingerprint === actualFullFingerprint)
-    && roleAgrees;
+  return !isSourceFileSet(binding.source);
 }
 
 const fullFingerprint = (value: unknown): string => crypto.createHash('sha256').update(stableStringify(value)).digest('hex');
 
 function isSourceFileSet(source: ContractInputSource): boolean {
-  return source.kind === 'derive' && (source.provider_id === 'derive.codebase' || source.provider_id === 'derive.test-targets');
+  return source.kind === 'derive' && DEPENDENCY_ONLY_PROVIDER_IDS.has(source.provider_id);
 }
 
 /** Legacy file arrays are reusable only when their original order reproduces the frozen digest. */
@@ -638,6 +528,57 @@ export function artifactBindingMatches(options: Pick<CapabilityResolutionOptions
   return matches(legacy);
 }
 
+/** A parsed value may gain or lose auxiliary dependencies while the frozen source remains valid. */
+function parsedBindingConflict(
+  options: CapabilityResolutionOptions,
+  expected: InputBinding,
+  actual: Pick<InputBinding, 'input_id' | 'source' | 'dependencies'> & { content_fingerprint?: string },
+  result: ProviderResult,
+  legacyRoot?: string,
+): 'source' | 'content' | undefined {
+  if (expected.input_id !== actual.input_id || stableStringify(expected.source) !== stableStringify(actual.source)) return 'source';
+  const recorded = expected.dependencies.map(dep => ({
+    ...dep, path: path.normalize(resolveDependencyPath(options.projectRoot, dep.path, legacyRoot)),
+  }));
+  if (recorded.some(dep => fs.existsSync(dep.path) !== dep.exists)) return 'source';
+  const { selectedArtifactPath } = result;
+  if (selectedArtifactPath && !recorded.some(dep => dep.role === 'artifact' && dep.exists
+    && path.relative(dep.path, selectedArtifactPath) === '')) return 'source';
+
+  const rolesByPath = (dependencies: ResolutionDependency[]): Map<string, Set<ResolutionDependency['role']>> => {
+    const paths = new Map<string, Set<ResolutionDependency['role']>>();
+    for (const dep of dependencies) {
+      const file = path.normalize(dep.path);
+      const roles = paths.get(file) ?? new Set();
+      roles.add(dep.role);
+      paths.set(file, roles);
+    }
+    return paths;
+  };
+  const currentRoles = rolesByPath(actual.dependencies);
+  for (const [file, roles] of rolesByPath(recorded)) {
+    const current = currentRoles.get(file);
+    if (current && (current.size !== roles.size || [...roles].some(role => !current.has(role)))) return 'source';
+  }
+  if (result.state !== 'resolved' || result.value === undefined
+    || expected.content_fingerprint !== actual.content_fingerprint && !artifactBindingMatches(options, expected, result.value, result.rawValue)) return 'content';
+  return undefined;
+}
+
+function staleBindingDetail(binding: InputBinding, sourceConflict = false): string {
+  const source = binding.source.kind === 'artifact' ? binding.source.artifact : binding.source.provider_id;
+  const local = binding.source.kind === 'artifact' && ['contracts@1', 'acceptance@1'].includes(source);
+  const file = binding.source_refs[0] ?? source;
+  if (source === 'contracts@1' || source === 'derive.blueprint-contracts'
+    || source === 'acceptance@1' || source === 'derive.blueprint-acceptance') {
+    const owner = source.includes('contracts') ? 'plan' : 'spec';
+    const detail = `input binding stale: ${file} (${source})`;
+    if (!local || sourceConflict) return `${detail}；交 ${owner} 核对冻结输入的来源或权威内容，按当前处置提交实际缺口和具体改法。`;
+    return `${detail}；由 ${owner} 完成适用的阶段正式检查并交回原运行器重签，再重跑当前消费者。来源或权威内容冲突时，按当前处置提交实际缺口和具体改法。`;
+  }
+  return `input binding stale: ${file} (${source})；交原输入责任阶段核验后重跑。`;
+}
+
 /**
  * Re-read a selected source using the same P1 parsers/providers and binding contract.
  * `legacyRoot`（plan b2d7f4e9 t4）：记录的绑定写于另一个工程根时，由调用方从同一份记录推出旧根，
@@ -648,34 +589,19 @@ export function readBoundInput(options: CapabilityResolutionOptions, binding: In
     ? deriveBlueprintSkillInput(options.projectRoot, options.feature, options.frameworkRoot, 'contracts', options.authorityReaders) : undefined;
   const result = binding.source.kind === 'derive' ? resolveDerive(options.projectRoot, options.feature, binding.source, options)
     : resolveArtifact(options.frameworkRoot, options.projectRoot, options.feature, binding.source, true, options.request?.inputs[binding.input_id], options.inputContext?.subject,
-      supplied?.state === 'resolved' && supplied.artifacts?.['use-cases@1'] !== undefined ? { value: supplied.artifacts['use-cases@1'], dependencies: supplied.dependencies } : undefined, options.authorityReaders);
-  // plan e7a2c4f1 §3.4（G02/G04）：「确定性对齐」的边界写死为**身份明确 + 内容指纹相等**。
-  // 放开的只有**账本形状**：依赖项字节漂移、以及依赖聚合清单的增删——解析值逐字节相同时
-  // 那是同一份内容（换了注释/空白、多走了一次 attempt），不是内容变化。
-  // 不放开的两条：
-  //  · `content_fingerprint` 一个字不放宽——改了条件的 acceptance.yaml 仍然叫 acceptance.yaml，
-  //    指纹不等即内容真变，抛回 scope owner 走既有 correction / 重验，绝不"同名即换绑"；
-  //    （plan c4e7a9b2 B2：「相等」= 全值哈希相等 或 身份中立摘要相等——后者把引用换成解析到的权威内容，不是放宽）
-  //  · 依赖项的**存在性**仍须逐条一致——绑定时记着"该 artifact 不在场、值由 derive 得出"，
-  //    事后物化出一个同名文件就是换了来源，不是账本漂移（blueprint 物化反例即锁此条）；
-  //  · 依赖项的 **`role`** 仍须逐条一致——`role` 有下游语义（`execution-scope` 出生时按
-  //    `role==='derive'` 认源码观察、`verify-feature-completion` 据此跳过完成侧复核、
-  //    entry-input 按 role 过滤 `expected_bindings`），同路径同存在性同指纹下把
-  //    `artifact` 改成 `derive` 就是换了这条依赖的性质，不是账本漂移。
+      supplied?.state === 'resolved' && supplied.artifacts?.['use-cases@1'] !== undefined ? { value: supplied.artifacts['use-cases@1'], dependencies: supplied.dependencies } : undefined,
+      options.authorityReaders, binding.input_id === 'test_plan' ? options.request?.managed_tool?.devicePlan?.sha256 : undefined);
   const boundPath = (dep: ResolutionDependency): string => resolveDependencyPath(options.projectRoot, dep.path, legacyRoot);
-  const existenceDrift = (dep: ResolutionDependency): boolean => fs.existsSync(boundPath(dep)) !== dep.exists;
-  const boundSame = (dep: ResolutionDependency): boolean =>
-    binding.dependencies.some(bound => boundPath(bound) === dep.path && bound.exists === dep.exists && bound.role === dep.role);
-  const sourceSetMatches = result.state === 'resolved' && result.value !== undefined && isSourceFileSet(binding.source) && sourceFileSetBindingMatches(options.projectRoot, binding, {
+  if (bindingHasParsedValue(binding)) {
+    const conflict = parsedBindingConflict(options, binding, { input_id: binding.input_id, source: binding.source,
+      dependencies: result.dependencies }, result, legacyRoot);
+    if (conflict) throw new Error(`${staleBindingDetail(binding, conflict === 'source')}${result.detail ? ` ${result.detail}` : ''}`);
+  } else if (result.state !== 'resolved' || result.value === undefined || !sourceFileSetBindingMatches(options.projectRoot, binding, {
     ...binding,
     dependencies: [...binding.dependencies.filter(dep => dep.role !== 'derive').map(dep => dependency(boundPath(dep), dep.role)), ...result.dependencies],
     content_fingerprint: fullFingerprint(result.value),
-  }, result.value, legacyRoot);
-  if (result.state !== 'resolved' || result.value === undefined
-    || binding.dependencies.some(existenceDrift)
-    || result.dependencies.some(dep => !boundSame(dep))
-    || (isSourceFileSet(binding.source) ? !sourceSetMatches : !artifactBindingMatches(options, binding, result.value, result.rawValue))) {
-    throw new Error(`input binding stale; return to scope owner: ${result.detail ?? binding.input_id}`);
+  }, result.value, legacyRoot)) {
+    throw new Error(`${staleBindingDetail(binding)}${result.detail ? ` ${result.detail}` : ''}`);
   }
   return result.value;
 }
@@ -686,6 +612,11 @@ export function readBoundInput(options: CapabilityResolutionOptions, binding: In
  * 其余判据（找 `contracts@1` / `derive.blueprint-contracts` 绑定后 `readBoundInput`）一行不改。
  */
 export function readRunBoundContracts(projectRoot: string, frameworkRoot: string, feature: string, runId?: string, authorityReaders?: IdentityNeutralDigestReaders, executionScope?: import('./execution-scope').ExecutionScope): import('./types').ContractsSpec {
+  if (feature.startsWith('cu-')) {
+    const current = deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, 'contracts', authorityReaders);
+    if (current.state !== 'resolved' || !current.value) throw new Error(current.detail ?? '当前 CU 缺少可消费的设计契约。');
+    return current.value as import('./types').ContractsSpec;
+  }
   const { resolveEffectiveScopeSource } = require('./goal-run-creation') as typeof import('./goal-run-creation');
   const scope = executionScope ?? resolveEffectiveScopeSource(projectRoot, feature, runId)?.scope;
   const binding = scope?.obligations.flatMap(obligation => [...obligation.basis, ...(obligation.satisfied_by ?? []).filter((ref): ref is InputBinding => 'input_id' in ref)])
@@ -709,20 +640,6 @@ function resolveApplicability(
   if (!options.inputContext && !capability.tracks.includes(options.track)) return { applicable: false, dependencies: [], detail: 'track excluded' };
   const provider = capability.applicability_provider_id ?? 'applicability.always';
   if (provider === 'applicability.always') return { applicable: true, dependencies: [] };
-  // plan f3a8c6d2 t5a：仅当 fidelity SSOT 已定档 pixel_1to1 时才要求参考图基准。
-  // SSOT 未签发/未定档/非 pixel 一律 not_applicable——语义布局与仅参考档本就不需要像素基准，
-  // 也不得让"SSOT 还没建"退化成阻塞（那会打破既有"零询问自动定档"）。
-  if (provider === 'applicability.pixel_fidelity') {
-    const ssotPath = fidelityIntentSsotPath(options.projectRoot, options.feature);
-    const dependencies = [dependency(ssotPath, 'applicability')];
-    const state = loadFidelityIntentSsotState(options.projectRoot, options.feature);
-    if (state.state !== 'valid') {
-      return { applicable: false, dependencies, detail: `fidelity ssot ${state.state}` };
-    }
-    return state.doc.selected_fidelity === 'pixel_1to1'
-      ? { applicable: true, dependencies, detail: 'selected_fidelity=pixel_1to1' }
-      : { applicable: false, dependencies, detail: `selected_fidelity=${state.doc.selected_fidelity}` };
-  }
   // UI is independently decided before any capability input. A missing spec is unknown,
   // therefore still applicable and later pruned by its declared input; explicit non-UI
   // metadata is the only NOT_APPLICABLE route.
@@ -757,6 +674,7 @@ function resolveInput(
   const currentAuthority = (source: ContractInputSource): boolean => source.kind === 'derive' && source.provider_id.startsWith('derive.blueprint-');
   const sources = options.purpose === 'design-authority-probe'
     ? [...input.sources.filter(currentAuthority), ...input.sources.filter(source => !currentAuthority(source))] : input.sources;
+  const expected = options.inputContext?.expected_bindings?.find(binding => binding.input_id === input.id);
   for (const source of sources) {
     const sourceId = source.kind === 'artifact' ? source.artifact : source.provider_id;
     const invalidation = options.inputContext?.invalidated_sources?.[sourceId];
@@ -766,7 +684,8 @@ function resolveInput(
       : source.kind === 'artifact'
         ? !options.feature && resolved && !options.request?.inputs[input.id] ? { state: 'absent', dependencies: [], detail: 'request has no Feature artifact' }
           : resolveArtifact(options.frameworkRoot, options.projectRoot, options.feature, source, !!resolved, options.request?.inputs[input.id], options.inputContext?.subject,
-            suppliedValue !== undefined ? { value: suppliedValue, dependencies: suppliedInputs.flatMap(value => value.state === 'resolved' ? value.binding.dependencies : []) } : undefined, options.authorityReaders)
+            suppliedValue !== undefined ? { value: suppliedValue, dependencies: suppliedInputs.flatMap(value => value.state === 'resolved' ? value.binding.dependencies : []) } : undefined,
+            options.authorityReaders, input.id === 'test_plan' ? options.request?.managed_tool?.devicePlan?.sha256 : undefined)
         : resolveDerive(options.projectRoot, options.feature, source, options);
     if (resolved && result.state === 'resolved' && result.value === undefined) {
       result = { ...result, state: 'invalid', detail: 'provider returned no consumable content' };
@@ -785,7 +704,6 @@ function resolveInput(
     let binding: InputBinding | undefined;
     if (result.state === 'resolved' && resolved) {
       const full = fullFingerprint(result.value);
-      const expected = options.inputContext?.expected_bindings?.find(b => b.input_id === input.id);
       const cuDependencies: ResolutionDependency[] = [];
       if (source.kind === 'artifact' && source.artifact === 'contracts@1' && options.feature?.startsWith('cu-')) {
         const identity = parseChangeUnitFeatureId(options.feature);
@@ -797,15 +715,11 @@ function resolveInput(
         source_refs: result.dependencies.filter(d => d.exists).map(d => path.relative(options.projectRoot, d.path).replace(/\\/g, '/')),
         content_fingerprint: identityNeutralFingerprint(options.projectRoot, source, result.value, options.authorityReaders) ?? full };
       binding.dependencies = dedupeDependencies([...binding.dependencies, ...cuDependencies]);
-      const legacyRequirementResupply = expected?.input_id === 'requirement'
-        && expected.dependencies.length === 0 && expected.source_refs.length === 0
-        && stableStringify({ ...binding, dependencies: [], source_refs: [] }) === stableStringify(expected);
-      if (expected && (isSourceFileSet(source)
-        ? !sourceFileSetBindingMatches(options.projectRoot, expected, binding, result.value)
-        : stableStringify(expected) !== stableStringify(binding)
-          && !legacyRequirementResupply && !isLedgerOnlyBindingDrift(expected, binding,
-            artifactBindingMatches(options, expected, result.value, result.rawValue) ? expected.content_fingerprint : full))) {
-        result = { ...result, state: 'invalid', detail: 'input binding stale; return to scope owner' };
+      const conflict = expected && (bindingHasParsedValue(binding)
+        ? parsedBindingConflict(options, expected, binding, result, inferLegacyProjectRoot(options.projectRoot, options.inputContext?.expected_bindings))
+        : !sourceFileSetBindingMatches(options.projectRoot, expected, binding, result.value) && 'content');
+      if (expected && conflict) {
+        result = { ...result, state: 'invalid', detail: staleBindingDetail(expected, conflict === 'source') };
         attempt.state = 'invalid'; attempt.detail = result.detail;
       } else {
         resolved.values[input.id] = { state: 'resolved', value: result.value, binding };
@@ -832,8 +746,8 @@ function resolveInput(
       return { id: input.id, state: result.state, selected_source: null, selected_source_fingerprint: null, attempts };
     }
   }
-  if (resolved && options.inputContext?.expected_bindings?.some(binding => binding.input_id === input.id)) {
-    const detail = 'input binding stale: previously bound input is absent';
+  if (resolved && expected) {
+    const detail = `${staleBindingDetail(expected, true)} previously bound input is absent`;
     if (attempts.length) attempts[attempts.length - 1].detail = detail;
     resolved.values[input.id] = { state: 'invalid', attempts, detail };
     return { id: input.id, state: 'invalid', selected_source: null, selected_source_fingerprint: null, attempts };
@@ -929,6 +843,7 @@ export function resolveRequestInputs(projectRoot: string, frameworkRoot: string,
   const inputContext = requestPhaseInputContext(request.request_sha256);
   const resolved: ResolvedPhaseInputs = { phase: request.phase, context: inputContext, values: {}, artifacts: {} };
   const selected = phase.inputs.filter(input => request.inputs[input.id] !== undefined
+    || (request.phase === 'testing' && input.id === 'cases' && request.managed_tool?.devicePlan)
     || (request.blueprint && input.sources.some(source => source.kind === 'derive' && ['derive.blueprint-acceptance', 'derive.blueprint-contracts'].includes(source.provider_id)))
     || (request.targets.files.length > 0 && input.sources.some(source => source.kind === 'derive' && source.provider_id === 'derive.codebase'))
     || (request.targets.tests.length > 0 && input.sources.some(source => source.kind === 'derive' && source.provider_id === 'derive.test-targets')));
@@ -993,7 +908,7 @@ export function resolveCapabilityInputs(options: CapabilityResolutionOptions): {
   // Only old workflow invocations retain the former track contract until P7 migration.
   if (legacyDesign && options.phase === 'coding') declaredCapabilities = [
     { id: 'capability_coding_full_context', axis: 'functional', inputs: ['codebase', 'plan', 'contracts', 'acceptance'], tracks: ['full'], on_missing: 'fail' },
-    ...indexed.phase.capabilities.filter(capability => ['capability_coding_spec_context', 'capability_coding_visual_context'].includes(capability.id)).map(capability => ({ ...capability, tracks: ['full'] as FeatureTrackName[] })),
+    ...indexed.phase.capabilities.filter(capability => ['capability_coding_spec_context'].includes(capability.id)).map(capability => ({ ...capability, tracks: ['full'] as FeatureTrackName[] })),
   ];
   if (legacyDesign && options.phase === 'review') declaredCapabilities = indexed.phase.capabilities.filter(capability => !['capability_review_narrative_context', 'capability_review_use_cases'].includes(capability.id)).map(capability => capability.id === 'capability_review_design_context' ? { ...capability, inputs: ['spec', 'plan', 'contracts'] } : capability);
   if (legacyDesign && options.phase === 'ut') declaredCapabilities = indexed.phase.capabilities.map(capability => capability.id === 'capability_ut_design_context' ? { ...capability, inputs: ['plan', 'contracts', 'test_targets'], on_missing: 'prune' } : capability);

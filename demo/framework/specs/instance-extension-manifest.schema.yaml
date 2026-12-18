@@ -28,7 +28,10 @@ $defs:
           additionalProperties: false
           required: [source, enabled, bindings, files]
           properties:
-            source: { type: string, minLength: 1, description: 用于核对重装与升级的本地来源身份。 }
+            source:
+              type: string
+              minLength: 1
+              description: 安装来源记录。带清单导入包的目录仅供查看，首装或新版清单提交时更新。裸 Skill 使用 `bare-skill:<插件ID>` 标记。
             enabled: { type: boolean, description: 宿主的整包开关。 }
             bindings:
               type: object
@@ -127,10 +130,30 @@ $defs:
             ref:
               type: string
               minLength: 1
-              description: 知识和 lifecycle hook 填插件根相对路径。作者 Skill 或 checker MCP 贡献填对应 ID。
+              description: 知识、lifecycle hook 及设计取材和归档动作填插件根相对路径。设计取材和归档脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。
             summary: { type: string, description: 显示在知识索引中的摘要。 }
+            document:
+              type: string
+              pattern: '\.[mM][dD]$'
+              x-required: 仅 component-design.after_design_completion@1 的 action 必填
+              description: 归档动作声明的单一 Markdown 正文路径，相对本需求目录。其他绑定不可声明。
             enabled_by_default: { type: boolean, default: false, description: 插件首装并启用时采用的绑定开关。 }
             required: { type: boolean, default: false, description: 选中后资源不可用时，在实际消费者处报告依赖缺口。 }
+          allOf:
+            - if:
+                properties:
+                  at: { enum: [component-design.before_source_binding@1, component-design.after_design_completion@1] }
+                  kind: { const: action }
+              then:
+                properties:
+                  ref: { pattern: '\.mjs$' }
+            - if:
+                properties:
+                  at: { const: component-design.after_design_completion@1 }
+                  kind: { const: action }
+              then: { required: [document] }
+              else:
+                properties: { document: false }
 
       activation:
         type: object

@@ -14,22 +14,20 @@ import { loadFrameworkConfig } from '../../config';
 import { validateProjectRelativePath } from './project-relative-path';
 import { VALID_UT_LAYERS } from './acceptance-layering';
 import { validateLiteSchema } from './lite-json-schema';
-import { stableAddressIndex } from './blueprint-addressing';
+import { blueprintIdentityIssues, stableAddressIndex } from './blueprint-addressing';
 import { validateBlueprintProvenance } from './blueprint-provenance';
 import { validateBlueprintViews } from './blueprint-views';
 import { validateBlueprintContracts } from './blueprint-contracts';
 import { validateRuntimeDataFlows } from './runtime-data-flow-check';
 import { validateCrossViewRelations } from './blueprint-cross-view';
-import { validateBlueprintQuestioning } from './blueprint-questioning';
 import { validateBlueprintAdmission } from './blueprint-admission';
 import { inspectGeneratedBlueprintGraphs } from './blueprint-graph-generator';
 import { validateBlueprintMethodProjection } from './blueprint-method-projection';
 import { validateBlueprintReconciliation } from './blueprint-reconciliation';
 import { validateEvolutionDecisions } from './blueprint-evolution-decisions';
 import { profileHasDesignLens, validateBlueprintProviders } from './blueprint-provider-boundary';
-import { fingerprintDiscoverySources, stableJson, validateTerminologyFacts } from './blueprint-discovery';
+import { fingerprintBlueprintSources, stableJson, validateTerminologyFacts } from './blueprint-discovery';
 import { currentScopeItems, validateRequirementTraceability, type CurrentScopeItem } from './blueprint-requirement-traceability';
-import { BlueprintGraphDisplayInspection, inspectBlueprintGraphDisplay } from './blueprint-reader-guide';
 import { ACCEPTANCE_ID_PATTERN, inspectAcceptanceItem, inspectPerformanceItem, inspectTypedConstructionContent, inspectUseCaseItem, inspectDesignContentCollections, type DesignContentIssue } from './design-content-checks';
 
 export interface ComponentBlueprintValidationContext {
@@ -42,6 +40,10 @@ export interface ComponentBlueprintValidationContext {
   /** Fresh A request parsing only; never copied from a blueprint's self-declared depth. */
   requestIntake?: RequestIntake;
   requestSourceItems?: readonly CurrentScopeItem[];
+  /** Kept for callers of the historical design diagnostics. Blueprint validity is independent of these results. */
+  questioning?: { kind: 'draft'; result?: BlueprintRecord } | { kind: 'published' } | { kind: 'deferred' };
+  requestExternalSource?: boolean;
+  replacedSourceItems?: readonly CurrentScopeItem[];
 }
 
 export function isSmallBlueprintRequest(context: ComponentBlueprintValidationContext): boolean {
@@ -56,7 +58,9 @@ export function validateComponentBlueprint(
   const blueprint = asRecord(value);
   if (!blueprint) return [issue('component_blueprint_root_invalid', '$', 'canonical YAML 根对象必须是 map。')];
   const out = validateComponentBlueprintUpstream(blueprint, context);
-  if (!isSmallBlueprintRequest(context)) out.push(...validateBlueprintAdmission(blueprint, out));
+  if (!isSmallBlueprintRequest(context)) {
+    out.push(...validateBlueprintAdmission(blueprint, out));
+  }
   return out;
 }
 
@@ -76,18 +80,13 @@ export function validateComponentBlueprintUpstream(
   if (blueprint.artifact !== BLUEPRINT_ARTIFACT) {
     out.push(issue('component_blueprint_artifact_invalid', '$.artifact', `artifact 必须为 ${BLUEPRINT_ARTIFACT}。`));
   }
-  try {
-    stableAddressIndex(blueprint);
-  } catch (error) {
-    out.push(issue('blueprint_address_duplicate', '$', (error as Error).message));
-  }
-  const discovery = asRecord(blueprint.discovery);
-  const computedSourceFingerprint = fingerprintDiscoverySources(asRecords(discovery?.facts), currentScopeItems(blueprint));
-  if (discovery?.source_fingerprint !== computedSourceFingerprint || blueprint.source_fingerprint !== computedSourceFingerprint) {
+  out.push(...blueprintIdentityIssues(blueprint));
+  const computedSourceFingerprint = fingerprintBlueprintSources(blueprint);
+  if (blueprint.source_fingerprint !== computedSourceFingerprint) {
     out.push(issue(
       'blueprint_source_fingerprint_mismatch',
       '$.source_fingerprint',
-      `来源指纹必须由 discovery facts 确定性计算：computed=${computedSourceFingerprint}, discovery=${String(discovery?.source_fingerprint)}, root=${String(blueprint.source_fingerprint)}。`,
+      `来源指纹必须由当前范围原文与实际采用的来源计算：computed=${computedSourceFingerprint}, root=${String(blueprint.source_fingerprint)}。`,
     ));
   }
   if (small) {
@@ -99,43 +98,62 @@ export function validateComponentBlueprintUpstream(
       ...validateTerminologyFacts(blueprint, context.projectRoot, context.architecture));
     return out;
   }
+  if (context.requestSourceItems?.length) out.push(...requestSourceIssues(blueprint, context));
+  const appLens = !context.projectRoot || profileHasDesignLens(loadFrameworkConfig(context.projectRoot).project_profile.name);
   const generatedGraphs = inspectGeneratedBlueprintGraphs(blueprint);
   const upstream = [
     ...validateBlueprintProvenance(blueprint),
     ...validateRequirementTraceability(blueprint, context.projectRoot),
-    ...validateBlueprintViews(blueprint),
+    ...validateBlueprintViews(blueprint, appLens),
     ...validateBlueprintContracts(blueprint, { projectRoot: context.projectRoot, sourceCache: context.sourceCache }),
     ...validateBlueprintMethodProjection(blueprint),
-    ...validateRuntimeDataFlows(blueprint),
+    ...validateRuntimeDataFlows(blueprint, appLens),
     ...validateCrossViewRelations(blueprint),
-    ...validateBlueprintQuestioning(blueprint, context.projectRoot),
     ...generatedGraphs.issues,
     ...validateBlueprintReconciliation(blueprint),
     ...validateEvolutionDecisions(blueprint, context.projectRoot, context.architecture),
     ...validateTerminologyFacts(blueprint, context.projectRoot, context.architecture),
-    ...validateBlueprintProviders(blueprint, { projectRoot: context.projectRoot }),
+    ...validateBlueprintProviders(blueprint, { projectRoot: context.projectRoot, appLens }),
   ];
   out.push(...upstream);
-  out.push(...diagnoseBlueprintPresentationShape(blueprint, inspectBlueprintGraphDisplay(blueprint, generatedGraphs.graphIssues)));
+  out.push(...diagnoseBlueprintPresentationShape(blueprint));
   return out;
 }
 
 /** The same typed acceptance/contracts parser is shared with request consumers; no CU is fabricated. */
+function requestSourceIssues(blueprint: BlueprintRecord, context: ComponentBlueprintValidationContext): BlueprintIssue[] {
+  const actual = currentScopeItems(blueprint);
+  const sourceIdentity = ({ item_id, source_ref, source_sha256, kind, source_revision, provenance }: CurrentScopeItem) =>
+    (require('./evidence-bytes') as typeof import('./evidence-bytes')).stableStringify(
+      { item_id, source_ref, source_sha256, ...(context.requestExternalSource ? { kind, source_revision, provenance } : {}) });
+  const ids = new Set(actual.map(sourceIdentity));
+  return (context.requestSourceItems ?? []).filter(item => !ids.has(sourceIdentity(item))).map(item =>
+    issue('component_blueprint_schema_invalid', '$.discovery.inputs.current_scope_items', `原request来源没有完整保留：${item.source_ref}`));
+}
+
+/** A design built without CUs is constructed through the request selection; content it cannot merge goes back to the design author. */
+export function requestContentMergeIssues(blueprint: BlueprintRecord): BlueprintIssue[] {
+  const out: BlueprintIssue[] = [];
+  // Every disagreement in one pass, each with the design nodes that declare it, so one author round can settle them all.
+  (require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection')).selectBlueprintRequestContent(blueprint, error => {
+    const where = ((error as { locations?: Array<{ target: { view_id?: string; id: string }; field: string }> }).locations ?? [])
+      .map(({ target, field }) => `${target.view_id ? `${target.view_id}/` : ''}${target.id}#${field}`);
+    const found = issue('component_blueprint_schema_invalid', '$.design_views', `typed内容不能确定消费：${(error as Error).message}${where.length ? `（声明处：${where.join('、')}）` : ''}；同一对象只在一个节点声明，或各处内容完全一致。`);
+    if (!out.some(known => known.message === found.message)) out.push(found);
+  });
+  return out;
+}
+
 function validateSmallBlueprintContent(blueprint: BlueprintRecord, context: ComponentBlueprintValidationContext): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const invalid = (at: string, message: string): void => { out.push(issue('component_blueprint_schema_invalid', at, message)); };
   const intake = context.requestIntake!;
-  if (!context.projectRoot || !profileHasDesignLens(loadFrameworkConfig(context.projectRoot).project_profile.name)) {
-    invalid('$', '当前profile没有已支持的蓝图design lens。');
-  }
   if (!intake.user?.id || !intake.user.text) {
-    invalid('$.provenance', '短蓝图须能核实原用户请求。');
+    invalid('$.discovery.inputs.current_scope_items', '短蓝图须能核实原用户请求。');
   }
   const expected = context.requestSourceItems ?? [], actual = currentScopeItems(blueprint);
   if (!expected.length || !actual.length) invalid('$.discovery.inputs.current_scope_items', '小型设计仍须绑定同一原request的真实用户来源。');
-  for (const item of expected) if (!actual.some(value => value.item_id === item.item_id && value.source_ref === item.source_ref && value.source_sha256 === item.source_sha256)) {
-    invalid('$.discovery.inputs.current_scope_items', `原request来源没有完整保留：${item.source_ref}`);
-  }
+  out.push(...requestSourceIssues(blueprint, context));
   for (const item of actual) if (!expected.some(value => value.item_id === item.item_id && value.source_ref === item.source_ref && value.source_sha256 === item.source_sha256)) {
     invalid('$.discovery.inputs.current_scope_items', `来源未绑定到当前原request：${item.source_ref}`);
   }
@@ -183,8 +201,8 @@ function validateSmallBlueprintContent(blueprint: BlueprintRecord, context: Comp
 }
 
 /** 可选设计表达的形状与承载位置诊断；缺失/空数组合法，坏形状也仅 WARN。 */
-export function diagnoseBlueprintPresentationShape(blueprint: BlueprintRecord, graphDisplay: BlueprintGraphDisplayInspection = inspectBlueprintGraphDisplay(blueprint)): BlueprintIssue[] {
-  const out: BlueprintIssue[] = [...graphDisplay.diagnostics, ...diagnoseBlueprintContent(blueprint)];
+export function diagnoseBlueprintPresentationShape(blueprint: BlueprintRecord): BlueprintIssue[] {
+  const out: BlueprintIssue[] = diagnoseBlueprintContent(blueprint);
   const visit = (value: unknown, at: string): void => {
     if (Array.isArray(value)) { value.forEach((item, i) => visit(item, `${at}[${i}]`)); return; }
     const record = asRecord(value);
@@ -209,9 +227,6 @@ export function diagnoseBlueprintPresentationShape(blueprint: BlueprintRecord, g
   check(blueprint.review_summary, '$.review_summary', { background: string, problem: string, goals: rows({ goal_id: string, statement: string, success_measures: strings }), positioning: string, in_scope: strings, non_goals: strings });
   check(blueprint, '$', { quality_attributes: rows({ qa_id: string, category: string, requirement: string, landing: string, source_ref: string, verification_refs: strings }), data_domains: rows({ data_domain_id: string, usage: string, retention: string, isolation: string, cleanup: string, security: string }) });
   asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions).forEach((decision, i) => check(decision, `$.decisions_and_gaps.decisions[${i}]`, { alternatives: rows({ option: string, rejected_reason: string, defect: string }) }));
-  asRecords(asRecord(blueprint.discovery)?.facts).forEach((fact, i) => {
-    if (String(fact.subject).startsWith('term:') && asRecord(fact.value)) check(fact.value, `$.discovery.facts[${i}].value`, { meaning: string });
-  });
   asRecords(blueprint.design_views).forEach((view, i) => {
     if (view.view_id === 'scenarios') asRecords(view.nodes).forEach((node, j) => check(node, `$.design_views[${i}].nodes[${j}]`, { journey_steps: rows({ step_id: string, stage: string, user_action: string, system_behavior: string, preconditions: strings }), path_variants: rows({ user_type: string, difference: string }) }));
     if (view.view_id === 'deployment') {

@@ -70,30 +70,20 @@ export function extensionResourceSha256(file: string, delivered?: string): strin
 
 export const PROJECT_ENTRY_AT = 'project.entry@1';
 export const FEATURE_AUTHOR_AT = 'feature.before_phase_work@1';
-export const FEATURE_VERIFY_AT = 'feature.before_phase_verify@1';
-export const FEATURE_CLOSE_AT = 'feature.after_phase_verify_before_close@1';
 export const DESIGN_PREPARATION_AT = 'component-design.before_discovery@1';
 
-const FEATURE_TIMINGS = [FEATURE_AUTHOR_AT, FEATURE_VERIFY_AT, FEATURE_CLOSE_AT];
-
 export function renderExtensionPhaseInputs(bundle: ExtensionBundle | undefined, phase: string, root: string): string {
-  const bindings = bundle?.bindings.filter(binding => binding.enabled && binding.phase === phase && FEATURE_TIMINGS.includes(binding.at));
+  const bindings = bundle?.bindings.filter(binding => binding.enabled && binding.phase === phase && binding.at === FEATURE_AUTHOR_AT);
   if (!bindings?.length) return '';
-  const lines = ['## Instance extension inputs', ''];
-  for (const at of FEATURE_TIMINGS) {
-    const items = bindings.filter(binding => binding.at === at);
-    if (!items.length) continue;
-    lines.push(`### ${at}`, '');
-    for (const item of items) {
-      const identity = item.ability + ':' + item.id;
-      const file = item.absPath ? relative(root, item.absPath) : item.ref;
-      lines.push(item.action
-        ? `- ${identity} → MCP ${item.action.tool}。 ${item.action.usage}。产物 ${item.action.produces.join('、')}`
-        : `- ${identity} → ${file}${item.summary ? '（' + item.summary + '）' : ''}`);
-    }
-    lines.push('');
+  const lines = ['## Instance extension inputs', '', '### ' + FEATURE_AUTHOR_AT, ''];
+  for (const item of bindings) {
+    const identity = item.ability + ':' + item.id;
+    const file = item.absPath ? relative(root, item.absPath) : item.ref;
+    lines.push(item.action
+      ? `- ${identity} → MCP ${item.action.tool}。 ${item.action.usage}。产物 ${item.action.produces.join('、')}`
+      : `- ${identity} → ${file}${item.summary ? '（' + item.summary + '）' : ''}`);
   }
-  lines.push('每项在所列时点交由对应职责使用。');
+  lines.push('', '动笔前读取适用材料。扩展动作沿本次授权按需使用。');
   return lines.join('\n');
 }
 

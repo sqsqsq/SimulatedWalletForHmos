@@ -45,6 +45,8 @@ export type DeviceTestInstallOptions = {
   skipEnvVar?: string;
   /** 上游 build 是否复用已有 HAP（用于装机复用启发） */
   buildReused?: boolean;
+  /** Covering the selected HAP does not grant uninstall or data removal. */
+  forbidUninstall?: true;
 } & ({ feature: string; reportDir?: never; expectedHapSha256Full?: never } | { reportDir: string; feature?: never; expectedHapSha256Full: string });
 
 function installReportDir(opts: DeviceTestInstallOptions): string {
@@ -265,7 +267,7 @@ export function installDeviceTestApp(opts: DeviceTestInstallOptions): DeviceTest
     }
   }
 
-  const uninstallBefore = envTruthy('HARNESS_DEVICE_TEST_UNINSTALL_BEFORE_INSTALL');
+  const uninstallBefore = !opts.forbidUninstall && envTruthy('HARNESS_DEVICE_TEST_UNINSTALL_BEFORE_INSTALL');
   const keepUserData = envTruthy('HARNESS_DEVICE_TEST_UNINSTALL_KEEP_DATA');
 
   let candidate: ReturnType<typeof loadAppInstallCandidateMeta>;

@@ -2,7 +2,6 @@
 // init-task-planner.ts — readonly probe → InitTaskPlan DAG (SSOT)
 // ============================================================================
 
-import * as fs from 'fs';
 import * as path from 'path';
 
 import {
@@ -24,10 +23,10 @@ import {
 } from './materialized-adapters-resolve';
 import {
   buildAdapterCatalogOrThrow,
-  listVisualProviderAdapterNames,
   type AdapterCatalogEntry,
 } from './adapter-catalog';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
+import { normalizeTargetRel } from './init-sync-telemetry';
 
 export { resolveProjectMaterializedAdapters } from './materialized-adapters-resolve';
 export type { MaterializedAdaptersContext } from './materialized-adapters-resolve';
@@ -111,6 +110,7 @@ function buildProjectTasks(
   inspections: Inspection[],
   mode: InitMode,
   materializedAdapters: string[],
+  adapterName: string,
 ): InitTask[] {
   const tasks: InitTask[] = [];
   const add = (t: InitTask) => tasks.push(t);
@@ -175,7 +175,7 @@ function buildProjectTasks(
 
   for (const ins of inspections.filter(i => i.index === 2)) {
     add({
-      id: 'materialize-entry-file',
+      id: `materialize-adapter-file:${normalizeTargetRel(ins.target_path)}`,
       title: ins.target_path,
       category: 'adapter-entry',
       scope: 'project',
@@ -187,6 +187,7 @@ function buildProjectTasks(
       decision_class: ins.status === 'POPULATED' ? 'init.task_decision' : undefined,
       inspection_index: 2,
       target_path: ins.target_path,
+      params: { adapter: adapterName },
     });
   }
 
@@ -194,7 +195,7 @@ function buildProjectTasks(
     const policy = ins.update_policy ?? 'prompt_if_changed';
     if (policy === 'auto_overwrite') {
       add({
-        id: `sync-auto-overwrite:${ins.target_path}`,
+        id: `sync-auto-overwrite:${normalizeTargetRel(ins.target_path)}`,
         title: ins.target_path,
         category: 'adapter-template-sync',
         scope: 'project',
@@ -205,11 +206,11 @@ function buildProjectTasks(
         allowed_actions: ['run'],
         inspection_index: 3,
         target_path: ins.target_path,
-        params: { update_policy: 'auto_overwrite' },
+        params: { adapter: adapterName, update_policy: 'auto_overwrite' },
       });
     } else {
       add({
-        id: `materialize-adapter-file:${ins.target_path}`,
+        id: `materialize-adapter-file:${normalizeTargetRel(ins.target_path)}`,
         title: ins.target_path,
         category: 'adapter-template',
         scope: 'project',
@@ -221,6 +222,7 @@ function buildProjectTasks(
         decision_class: ins.status === 'POPULATED' ? 'init.task_decision' : undefined,
         inspection_index: 3,
         target_path: ins.target_path,
+        params: { adapter: adapterName },
       });
     }
   }
@@ -296,10 +298,7 @@ function buildProjectTasks(
   return tasks;
 }
 
-function buildPersonalTasks(
-  materializedAdapters: string[],
-  visualProviderCandidates: string[],
-): InitTask[] {
+function buildPersonalTasks(materializedAdapters: string[]): InitTask[] {
   return [
     {
       id: 'assert-active-adapter-materialized',
@@ -347,24 +346,6 @@ function buildPersonalTasks(
       default_action: 'run',
       skippable: true,
       allowed_actions: ['run', 'skip'],
-    },
-    {
-      // plan ab072691 t1③：只读视觉 provider（delegated 视觉委托的第二 endpoint）。
-      // **可跳过**：没有 provider 只意味着本轮 blind，从来不是 setup 的前置条件——
-      // 因此它不在 personal prerequisite 集合里，跳过不影响 personal setup 就绪判定。
-      id: 'record-visual-provider',
-      title: '（可选）记录只读视觉 provider 到 framework.local.json',
-      category: 'personal',
-      scope: 'personal',
-      deps: ['record-adapter'],
-      status: 'needed',
-      default_action: 'prompt',
-      skippable: true,
-      allowed_actions: ['run', 'skip'],
-      decision_class: 'setup.visual_provider',
-      // 候选项**现算自 adapter catalog**（唯一支持列表来源）——与 record-adapter 的
-      // materialized_adapters 同款：决策面拿到的就是机器派生的清单，不靠文档记名单。
-      params: { visual_provider_candidates: visualProviderCandidates },
     },
   ];
 }
@@ -427,7 +408,7 @@ export function resolveMaterializedAdaptersFromExecutionContext(
 }
 
 /** 用 S2 选定的 adapter 清单替换 plan 中的 materialize-adapter:* 任务 */
-export function applyMaterializedAdaptersToProjectPlan(
+function applyMaterializedAdaptersToProjectPlan(
   plan: InitTaskPlan,
   materializedAdapters: string[],
 ): InitTaskPlan {
@@ -452,13 +433,13 @@ export function applyMaterializedAdaptersToProjectPlan(
 
 function materializeAdapterTaskIds(plan: InitTaskPlan): string[] {
   return plan.tasks
-    .filter(t => t.id.startsWith('materialize-adapter:'))
+    .filter(t => t.category.startsWith('adapter-'))
     .map(t => t.id);
 }
 
 export interface PrepareInitExecutionPlanResult {
   plan: InitTaskPlan;
-  /** S1 probe 有、S3 执行 plan 无的 materialize-adapter:*（仅这些可从 decision 剥离） */
+  /** 只剥离 S1 实际出现且 S3 已无对应写入目标的适配器任务。 */
   staleMaterializeTaskIds: string[];
 }
 
@@ -479,13 +460,9 @@ export function prepareInitExecutionPlanWithStaleIds(
   }
 
   const s1Plan = probeInitTaskPlan(options);
-  const configPath = path.join(options.projectRoot, 'framework.config.json');
-  const probeOptions: PlanProbeOptions = { ...options };
-  if (!fs.existsSync(configPath) && adapters[0]) {
-    probeOptions.adapter = adapters[0];
-  }
-
-  const probedForExec = probeInitTaskPlan(probeOptions);
+  const hint = options.adapter?.trim();
+  const adapter = hint && adapters.includes(hint) ? hint : adapters[0];
+  const probedForExec = probeInitTaskPlan({ ...options, adapter });
   const plan = applyMaterializedAdaptersToProjectPlan(probedForExec, adapters);
   const s3Ids = new Set(materializeAdapterTaskIds(plan));
   const staleMaterializeTaskIds = materializeAdapterTaskIds(s1Plan).filter(id => !s3Ids.has(id));
@@ -495,7 +472,7 @@ export function prepareInitExecutionPlanWithStaleIds(
 
 /**
  * S3 执行专用：probe 保持只读；若 context 含 S2 materialized 选择则增强 plan。
- * CREATE（磁盘尚无 config）时用首个选定 adapter 作为 probe hint，避免默认 generic。
+ * 已选择的 adapter 同时约束项目 CREATE 和 UPDATE 的逐文件计划。
  */
 export function prepareInitExecutionPlan(
   options: PlanProbeOptions,
@@ -531,8 +508,8 @@ export function probeInitTaskPlan(options: PlanProbeOptions): InitTaskPlan {
   const probeFrameworkRoot = resolveProbeFrameworkRoot(projectRoot, path.join(__dirname, '..', '..'));
   let tasks =
     scope === 'personal'
-      ? buildPersonalTasks(materialized, listVisualProviderAdapterNames(probeFrameworkRoot))
-      : buildProjectTasks(inspections, mode, materialized);
+      ? buildPersonalTasks(materialized)
+      : buildProjectTasks(inspections, mode, materialized, adapterHint);
 
   if (scope === 'project' && mode === 'update') {
     const cleanupAdapters = resolveMaterializedAdaptersForCleanup(

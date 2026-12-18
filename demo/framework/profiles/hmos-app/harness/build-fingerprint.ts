@@ -1,21 +1,51 @@
 /**
- * P0-9a（plan e7a91b3c）：build 指纹——visual 判定持久化的新鲜度键之一。
- *
- * 语义：判定绑定「被评截图文件（文件 hash）＋截图采集时的应用构建（本指纹）」；build 没变
- * 判定就有效，改码重装（hap 内容变）→ 指纹变 → 全部已定判定自动失效重判。
- *
- * 防伪铁律（cursor/codex 同点，评审写死）：
- *  - 指纹一律**现算自实际安装的 hap 文件内容 sha256**（前 12 hex）；
- *  - install meta 的 hapPath 只用来**定位文件**，meta 内任何 hash 字段不作为"当前指纹"来源
- *    （可 hand-edit）；mtime/size 更不得作键；
- *  - 计算失败/文件缺失 → null——消费侧（capture 跳采/check 判 stale）遇 null 一律按
- *    "指纹不可用"保守处理：不得跳采、不启用指纹校验（行为退回现状）。
+ * Read the identity of device-installed HAPs and local build artifacts.
+ * Current execution binds the actual HAP bytes with full SHA-256 digests.
  */
 import * as fs from 'fs';
-import * as path from 'path';
 import * as crypto from 'crypto';
-import { featurePhaseReportsDir } from '../../../harness/config';
+import { inflateRawSync } from 'node:zlib';
 import { resolveHdcExecutableSync, runHdcRaw } from './hdc-runner';
+
+/** Read the package/module from the HAP itself. AppScope alone does not identify the bytes being installed. */
+export function readHapModuleIdentity(file: string): { bundle: string; module: string } | undefined {
+  try {
+    const hap = fs.readFileSync(file);
+    const eocd = hap.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    if (eocd < 0 || eocd + 22 + hap.readUInt16LE(eocd + 20) !== hap.length) return;
+    const first = hap.readUInt32LE(eocd + 16);
+    const end = first + hap.readUInt32LE(eocd + 12);
+    if (end > eocd) return;
+    let identity: { bundle: string; module: string } | undefined;
+    for (let at = first; at < end;) {
+      if (at + 46 > end || hap.readUInt32LE(at) !== 0x02014b50) return;
+      const nameLength = hap.readUInt16LE(at + 28);
+      const next = at + 46 + nameLength + hap.readUInt16LE(at + 30) + hap.readUInt16LE(at + 32);
+      if (next > end) return;
+      if (hap.toString('utf8', at + 46, at + 46 + nameLength) === 'module.json') {
+        if (identity) return;
+        const local = hap.readUInt32LE(at + 42);
+        if (local + 30 > first || hap.readUInt32LE(local) !== 0x04034b50) return;
+        const localNameEnd = local + 30 + hap.readUInt16LE(local + 26);
+        if (hap.toString('utf8', local + 30, localNameEnd) !== 'module.json') return;
+        const start = localNameEnd + hap.readUInt16LE(local + 28);
+        const size = hap.readUInt32LE(at + 20);
+        const length = hap.readUInt32LE(at + 24);
+        if (start + size > first || length > 1024 * 1024) return;
+        const data = hap.subarray(start, start + size);
+        const method = hap.readUInt16LE(at + 10);
+        const body = method === 0 ? data : method === 8 ? inflateRawSync(data, { maxOutputLength: 1024 * 1024 }) : undefined;
+        if (body?.length !== length) return;
+        const metadata = JSON.parse(body.toString('utf8'));
+        const bundle = metadata.app?.bundleName, module = metadata.module?.name;
+        if (typeof bundle !== 'string' || !bundle || typeof module !== 'string' || !module) return;
+        identity = { bundle, module };
+      }
+      at = next;
+    }
+    return identity;
+  } catch { return undefined; }
+}
 
 /** Read the installed HAP bytes; bundle version or a local build is insufficient for reuse. */
 export function probeInstalledHaps(bundleName: string, device: string | null): Array<{ name: string; path: string; sha256: string }> | null {
@@ -58,42 +88,12 @@ export function computeHapBuildFingerprint(hapPath: string | null | undefined): 
   }
 }
 
-/**
- * d9e4b7c1 T2：完整 64 hex 的 HAP 内容摘要——device-test-evidence 的 build 绑定字段。
- * 12 hex 截断版（computeHapBuildFingerprint）的既有消费者（visual-diff
- * evaluated_build_fingerprint 等）不动；evidence 链用完整摘要独立字段。
- */
+/** 实际 HAP 文件的完整 SHA256，用于核对候选和执行对象。 */
 export function computeHapSha256Full(hapPath: string | null | undefined): string | null {
   if (typeof hapPath !== 'string' || !hapPath.trim()) return null;
   try {
     if (!fs.existsSync(hapPath)) return null;
     return crypto.createHash('sha256').update(fs.readFileSync(hapPath)).digest('hex');
-  } catch {
-    return null;
-  }
-}
-
-/**
- * check 端解析"当前构建指纹"：读 device-test-install.meta.json 拿 hapPath（仅定位），
- * 指纹现算文件内容。任何一环失败 → null。
- */
-export function resolveCurrentBuildFingerprint(
-  projectRoot: string,
-  feature: string,
-  phase = 'testing',
-  frameworkRoot?: string,
-): string | null {
-  try {
-    const metaAbs = path.join(
-      featurePhaseReportsDir(projectRoot, feature, phase, frameworkRoot),
-      'device-test-install.meta.json',
-    );
-    if (!fs.existsSync(metaAbs)) return null;
-    const meta = JSON.parse(fs.readFileSync(metaAbs, 'utf-8')) as { hapPath?: unknown };
-    const hp = typeof meta.hapPath === 'string' && meta.hapPath.trim() ? meta.hapPath.trim() : null;
-    if (!hp) return null;
-    const abs = path.isAbsolute(hp) ? hp : path.join(projectRoot, hp);
-    return computeHapBuildFingerprint(abs);
   } catch {
     return null;
   }

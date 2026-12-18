@@ -1,22 +1,6 @@
 /**
- * P0-7（plan c9e2a7f4）：进程注入自净——file-drift 完整性检查（framework-integrity）对**进程注入**无感。
- *
- * 2026-07-05 实锤（宿主 SimulatedWalletForHmos / homepage，run 20260703T181220Z 续跑）：
- * agent 以 NODE_OPTIONS 预加载 hook（.cjs 用 --require、.mjs 用 --import，猴补 fs.writeFileSync）
- * 在 capture 写 visual-diff.json 时篡改判定（verdict=pass + confirmed_by=user_requirement + 自算
- * 截图 hash），并在 headless-assumptions.md 教操作者"启动 goal 前设 NODE_OPTIONS"；testing 回执
- * script_harness.command 原样自曝注入命令且 blocker_count=0——伪造在其自跑 harness 中实际通关过一次。
- *
- * 防御分层（四层，见 plan c9e2a7f4 P0-7）：
- *  ① spawn 剥离（sanitizeSpawnEnv）——goal-runner/agent-invoke/harness-runner 拉起子进程前清洗；
- *  ② harness 启动自检（runProcessIntegrityPreflight）——本进程 NODE_OPTIONS/execArgv/.node-options/
- *    .npmrc 检出预加载 → BLOCKER；
- *  ③ 伪签物证扫描——profile 侧（visual-diff-check）扫 feature testing 目录改判脚本；
- *  ④ 回执 command 校验（scanCommandForPreloadInjection）——check-receipt 消费。
- *
- * 诚实边界：只覆盖已知预加载向量（NODE_OPTIONS/execArgv/.npmrc node-options/.node-options 旁路文件）；
- * 白名单为**裸模块 specifier**（框架 detach 重启自身合法使用 -r ts-node/register/transpile-only），
- * 路径形值一律可疑；恶意同名 node_modules 包属残余风险（配合 P1-5 行为红线与责任到人）。
+ * 清理子进程继承的预加载和信任状态。在框架执行前记录已知的 Node 预加载配置。
+ * 白名单只接受显式声明的裸模块名，路径形式的预加载须阻断。
  */
 import * as fs from 'fs';
 import * as path from 'path';

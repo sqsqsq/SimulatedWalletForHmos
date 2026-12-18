@@ -17,24 +17,17 @@ import {
   renderBlueprintFieldResponsibilities,
 } from './component-blueprint-model';
 import { extractJsonObjectFromText } from './json-object-from-text';
-import { validateProvenanceRecord } from './blueprint-provenance';
+import { blueprintEvidencePath as questioningEvidencePath, blueprintSourceReferences } from './blueprint-provenance';
+export { blueprintEvidencePath as questioningEvidencePath } from './blueprint-provenance';
+import { validateLiteSchema } from './lite-json-schema';
 import { APP_LENS_QUESTIONS, isApplicableView, isChangedView } from './blueprint-views';
-import { stableStringify } from './phase-evidence-manifest';
-import { resolveBlueprintReaderSource } from './blueprint-reader-guide';
-import { blueprintAcceptanceAddress, blueprintReviewAnchor, stableAddressIndex } from './blueprint-addressing';
-import { evaluateDerivedConclusionFreshness } from './derived-conclusion-freshness';
+import { stableStringify } from './evidence-bytes';
+import { BLUEPRINT_COMPARISON_AUTHORITIES, blueprintAcceptanceAddress, blueprintComparisonAuthorities, blueprintComparisonReference, resolveBlueprintPointer, normalizeBlueprintAuthorityReference, stableAddressIndex } from './blueprint-addressing';
+import { authoredBlueprintGraphs, blueprintGraphWithoutLabel } from './blueprint-graph-generator';
 import { componentBlueprintPath } from './component-blueprint-path';
 import { blueprintMethodRef } from './blueprint-method-projection';
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
 import { isComponentId } from './component-assets';
-
-/** Compare declared evidence paths without opening them or treating a Windows drive as a URI scheme. */
-export function questioningEvidencePath(ref: string, projectRoot?: string): string | undefined {
-  let file = ref.replace(/\\/g, '/').split(/#|:(?=\d)/)[0];
-  if (!file || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(file) && !/^[A-Za-z]:\//.test(file)) return undefined;
-  if (projectRoot && !path.isAbsolute(file) && !path.win32.isAbsolute(file)) file = path.resolve(projectRoot, file).replace(/\\/g, '/');
-  return path.posix.normalize(file).replace(/^([A-Z]):/, (_, drive: string) => drive.toLowerCase() + ':');
-}
 
 /**
  * M7：evolution_impact 显式接线。**每个 applicable 视图**（含 verified_unchanged）都进入
@@ -233,7 +226,7 @@ function unansweredWriteInteraction(blueprint: BlueprintRecord, item: BlueprintR
   };
   const sources = new Set([...evidence].flatMap(ref => {
     const location = pointer(ref);
-    const value = location && resolveBlueprintReaderSource(blueprint, location)?.value;
+    const value = location && resolveBlueprintPointer(blueprint, location)?.value;
     return asRecord(value) ? [value as BlueprintRecord] : [];
   }));
   const independentlyChecked = new Set([...evidence].map(ref => ref.replace(/^acceptance:/, '')).filter(ref => p0.has(ref)));
@@ -316,7 +309,7 @@ export function describeQuestioningChanges(before: BlueprintRecord, current: Blu
     ...(truncated ? { more: '其余变更核对原件' } : {}) });
 }
 
-export type QuestioningDependencyChange = string | { reference: string; authorOnly?: true };
+export type QuestioningDependencyChange = string | { reference: string };
 
 /** Scope facts and explicit references, rather than shared business nouns, establish the reuse boundary. */
 export function selectQuestioningScopes(before: BlueprintRecord | undefined, current: BlueprintRecord,
@@ -330,20 +323,6 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
   const addresses = (doc: BlueprintRecord) => new Map([...stableAddressIndex(doc)].map(([key, value]) => [value, key]));
   try { beforeAddresses = addresses(before); currentAddresses = addresses(current); }
   catch { return [...required.keys()]; }
-  const authorities = [
-    { section: 'decisions_and_gaps', key: 'decisions', id: 'decision_id' },
-    { section: 'decisions_and_gaps', key: 'gaps', id: 'gap_id' },
-    { key: 'contracts', id: 'contract_id' },
-    { section: 'discovery', key: 'facts', id: 'fact_id' },
-    { key: 'quality_attributes', id: 'qa_id' },
-    { key: 'data_domains', id: 'data_domain_id' },
-  ];
-  const normalizeReference = (ref: string): string => ref.replace(/^data_domain:/, 'data-domain:');
-  const address = (key: string, id: string): string => {
-    id = normalizeReference(id);
-    const kind = key.slice(0, -3).replace(/_/g, '-');
-    return id.startsWith(kind + ':') ? id : `${kind}:${id}`;
-  };
   const oldContent = blueprintAuthorContent(before), nextContent = blueprintAuthorContent(current);
   let duplicateAuthority = false;
   const authorityRefs = new Set<string>();
@@ -356,15 +335,10 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     for (const relation of asRecords(content.relations)) out.set(`relation:${relation.relation_id}`, relation);
     for (const question of APP_LENS_QUESTIONS) out.set(`app_lens:${question}`, asRecord(content.app_lens)?.[question]);
     out.set('terminology:current_scope_items', asRecord(content.discovery)?.inputs);
-    for (const { section, key, id } of authorities) {
-      for (const row of asRecords(section ? asRecord(content[section])?.[key] : content[key])) {
-        if (nonEmptyString(row[id])) {
-          const ref = address(id, row[id]);
-          authorityRefs.add(ref);
-          if (out.has(ref)) duplicateAuthority = true;
-          out.set(ref, row);
-        }
-      }
+    for (const { ref, row } of blueprintComparisonAuthorities(content)) {
+      authorityRefs.add(ref);
+      if (out.has(ref)) duplicateAuthority = true;
+      out.set(ref, row);
     }
     return out;
   };
@@ -425,106 +399,81 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     }
   }
   const items = normalizeQuestioningItems(before, asRecords(previous.items));
-  const invalid = validateBlueprintQuestioning({ ...before, review_summary: { ...asRecord(before.review_summary), questioning: previous } }, projectRoot)
-    .filter(error => error.id !== 'blueprint_admission_false_pass' && error.id !== 'blueprint_questioning_coverage_missing');
-  const invalidIndexes = new Set(invalid.flatMap(error => {
-    const index = /\.items\[(\d+)\]/.exec(error.path); return index ? [Number(index[1])] : [];
+  const originalItems = asRecords(previous.items);
+  const invalidScopes = new Set(questioningValidationIssues(before, previous, projectRoot).flatMap(error => {
+    const at = /\.items\[(\d+)\]/.exec(error.path);
+    const item = at && originalItems[Number(at[1])];
+    if (!error.scope_ref || error.id === 'blueprint_admission_false_pass'
+      || item && required.get(error.scope_ref) !== item.scope_kind) return [];
+    return [error.scope_ref];
   }));
   for (const [ref, kind] of required) {
-    const candidates = items.filter(item => item.scope_ref === ref);
+    const candidates = items.filter(item => item.scope_ref === ref && item.scope_kind === kind);
     // A stable open decision is still the independent answer. Existing admission handles current owner work.
     if (revisitFindings && (candidates.length !== 1 && (candidates.length > 1 || questioningAnswerRequired(current, ref, kind))
       || candidates.some(item => item.disposition === 'blocker')
-      || asRecords(previous.items).some((item, index) => invalidIndexes.has(index) && item.scope_ref === ref))) affected.add(ref);
+      || invalidScopes.has(ref))) affected.add(ref);
   }
   const global = (doc: BlueprintRecord): BlueprintRecord => {
     const copy = blueprintAuthorContent(doc);
-    for (const key of ['design_views', 'relations', 'app_lens', 'reader_guide', 'review_summary']) delete copy[key];
+    for (const key of ['design_views', 'relations', 'app_lens', 'review_summary']) delete copy[key];
     const app = { ...asRecord(doc.app_lens) }; for (const question of APP_LENS_QUESTIONS) delete app[question];
     if (Object.keys(app).length) copy.app_lens = app;
     // Derived graph bytes do not add business authority; compare their source entries instead.
     delete copy.generated_graphs;
-    for (const { section, key } of authorities) {
+    for (const { section, key } of BLUEPRINT_COMPARISON_AUTHORITIES) {
       if (section) { const record = asRecord(copy[section]); if (record) delete record[key]; }
       else delete copy[key];
     }
-    const discovery = asRecord(copy.discovery); if (discovery) delete discovery.inputs;
+    const discovery = asRecord(copy.discovery);
+    if (discovery) { delete discovery.inputs; delete discovery.facts; }
     for (const section of ['discovery', 'decisions_and_gaps']) if (asRecord(copy[section]) && !Object.keys(copy[section] as BlueprintRecord).length) delete copy[section];
     return copy;
   };
   if (!sameQuestioningFact(global(before), global(current))) return [...required.keys()];
   const changedAuthorities = new Set<string>();
-  for (const { section, key, id } of authorities) {
+  for (const { section, key, id } of BLUEPRINT_COMPARISON_AUTHORITIES) {
     const rows = (doc: BlueprintRecord): unknown => section ? asRecord(doc[section])?.[key] : doc[key];
     const oldRows = rows(oldContent), nextRows = rows(nextContent);
     if (stableStringify(oldRows) === stableStringify(nextRows)) continue;
     for (const values of [oldRows, nextRows]) {
       if (values === undefined) continue;
       if (!Array.isArray(values) || values.some(row => !asRecord(row) || !nonEmptyString(row[id]))) return [...required.keys()];
-      const ids = values.map(row => address(id, String(row[id])));
+      const ids = values.map(row => blueprintComparisonReference(id, String(row[id])));
       if (new Set(ids).size !== ids.length) return [...required.keys()];
     }
-    const refs = [...asRecords(oldRows), ...asRecords(nextRows)].map(row => address(id, String(row[id])));
+    const refs = [...asRecords(oldRows), ...asRecords(nextRows)].map(row => blueprintComparisonReference(id, String(row[id])));
     for (const ref of refs) if (!sameQuestioningFact(old.get(ref), next.get(ref))) {
       changedAuthorities.add(ref); changedBusiness.add(ref);
     }
   }
-  const summary = (doc: BlueprintRecord): BlueprintRecord => {
-    const copy = { ...asRecord(blueprintAuthorContent(doc).review_summary) }; delete copy.reader_guide; return copy;
-  };
-  if (!sameQuestioningFact(summary(before), summary(current))) {
+  if (!sameQuestioningFact(oldContent.review_summary, nextContent.review_summary)) {
     for (const ref of required.keys()) if (ref.startsWith('view:')) { affected.add(ref); changedBusiness.add(ref); }
   }
-  const oldGuide = asRecords(asRecord(asRecord(before.review_summary)?.reader_guide)?.sections);
-  const newGuide = asRecords(asRecord(asRecord(current.review_summary)?.reader_guide)?.sections);
-  for (let index = 0; index < Math.max(oldGuide.length, newGuide.length); index++) {
-    if (sameQuestioningFact(oldGuide[index], newGuide[index])) continue;
+  const graphs = (doc: BlueprintRecord): Map<string, BlueprintRecord> => new Map(authoredBlueprintGraphs(doc)
+    .map(graph => [String(graph.graph_id), blueprintGraphWithoutLabel(graph)]));
+  const oldGraphs = graphs(before), nextGraphs = graphs(current);
+  for (const id of new Set([...oldGraphs.keys(), ...nextGraphs.keys()])) {
+    if (stableStringify(oldGraphs.get(id)) === stableStringify(nextGraphs.get(id))) continue;
     let located = false;
-    for (const [doc, section] of [[before, oldGuide[index]], [current, newGuide[index]]] as const) {
-      for (const pointer of asStrings(section?.source_refs)) {
-        const view = /^\/design_views\/(\d+)(?:\/runtime_data_flows\/(\d+))?/.exec(pointer);
-        const relation = /^\/relations\/(\d+)/.exec(pointer), lens = /^\/app_lens\/([^/]+)/.exec(pointer);
-        if (view) {
-          const target = asRecords(doc.design_views)[Number(view[1])];
-          if (target && required.has(`view:${target.view_id}`)) { affected.add(`view:${target.view_id}`); located = true; }
-          const flow = view[2] && asRecords(target?.runtime_data_flows)[Number(view[2])];
-          if (flow && required.has(`flow:${flow.flow_id}`)) affected.add(`flow:${flow.flow_id}`);
-        } else if (relation) {
-          const target = asRecords(doc.relations)[Number(relation[1])];
-          if (target && required.has(`relation:${target.relation_id}`)) { affected.add(`relation:${target.relation_id}`); located = true; }
-        } else if (lens && required.has(`app_lens:${lens[1]}`)) { affected.add(`app_lens:${lens[1]}`); located = true; }
-      }
-    }
-    if (!located) for (const ref of required.keys()) if (ref.startsWith('view:')) affected.add(ref);
-  }
-  // Hand-authored sequence content is displayed authority when current; its precise owners retain independent review.
-  const visibleSequences = (doc: BlueprintRecord): Map<string, BlueprintRecord> => new Map(asRecords(doc.generated_graphs)
-    .filter(graph => graph.format === 'mermaid' && /^\s*sequenceDiagram\b/.test(String(graph.content))
-      && asRecords(doc.derived_results).some(result => result.result_id === graph.graph_id && evaluateDerivedConclusionFreshness(result, doc).current))
-    .map(graph => [String(graph.graph_id), graph]));
-  const oldSequences = visibleSequences(before), nextSequences = visibleSequences(current);
-  for (const id of new Set([...oldSequences.keys(), ...nextSequences.keys()])) {
-    if (stableStringify(asRecords(before.generated_graphs).find(graph => String(graph.graph_id) === id))
-      === stableStringify(asRecords(current.generated_graphs).find(graph => String(graph.graph_id) === id))) continue;
-    let located = false;
-    for (const [doc, graph] of [[before, oldSequences.get(id)], [current, nextSequences.get(id)]] as const) {
+    for (const graph of [oldGraphs.get(id), nextGraphs.get(id)]) {
       if (!graph) continue;
-      const index = stableAddressIndex(doc);
+      const scopes = ['view:' + String(graph.source_view_id), ...asStrings(graph.relation_refs)];
       for (const ref of asStrings(graph.node_refs)) {
-        if (!index.has(ref)) continue;
         const flow = /^view:[^/]+\/flow:(.+)$/.exec(ref), view = /^view:([^/]+)(?:\/|$)/.exec(ref);
-        const scopes = [flow && `flow:${flow[1]}`, view && `view:${view[1]}`, ref];
-        for (const scope of scopes) if (scope && required.has(scope)) { affected.add(scope); changedBusiness.add(scope); located = true; }
+        if (flow) scopes.push('flow:' + flow[1]);
+        if (view) scopes.push('view:' + view[1]);
+        scopes.push(ref);
       }
+      for (const scope of scopes) if (required.has(scope)) { affected.add(scope); changedBusiness.add(scope); located = true; }
     }
     if (!located) return [...required.keys()];
   }
-  // A reader guide's source_digest refresh alone is a new projection identity, not a new business fact.
   const originalRefs = (item: BlueprintRecord): string[] => [...asStrings(item.verification_refs), ...asStrings(item.evidence_refs),
     String(asRecord(item.provenance)?.source_ref ?? '')];
   const pointerOwner = (doc: BlueprintRecord, ref: string, index: ReadonlyMap<BlueprintRecord, string>): string | undefined => {
     for (let at = ref; at; at = at.slice(0, at.lastIndexOf('/'))) {
-      const owner = asRecord(resolveBlueprintReaderSource(doc, at)?.value);
+      const owner = asRecord(resolveBlueprintPointer(doc, at)?.value);
       if (owner && index.has(owner)) return index.get(owner);
     }
   };
@@ -545,8 +494,8 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
       ? ref.slice(fragment + 1) : ref;
     if (!pointer.startsWith('/') || pointer.includes('#') || /:|^\/\//.test(pointer)
       || /^\/(?:generated_graphs|derived_results|review_summary\/questioning)(?:\/|$)/.test(pointer)) continue;
-    const oldSource = resolveBlueprintReaderSource(before, pointer);
-    const newSource = resolveBlueprintReaderSource(current, pointer);
+    const oldSource = resolveBlueprintPointer(before, pointer);
+    const newSource = resolveBlueprintPointer(current, pointer);
     if (!!oldSource !== !!newSource) {
       if (fragment === -1) return [...required.keys()];
       affected.add(scope);
@@ -572,7 +521,7 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
       if (Array.isArray(input)) { input.forEach(visit); return; }
       const record = asRecord(input); if (!record) return;
       for (const [key, child] of Object.entries(record)) {
-        if (key.endsWith('_id') && nonEmptyString(child)) ids.add(address(key, child));
+        if (key.endsWith('_id') && nonEmptyString(child)) ids.add(blueprintComparisonReference(key, child));
         else visit(child);
       }
     }; visit(value); return ids;
@@ -597,11 +546,11 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     const visit = (input: unknown, field = '', depth = 0): void => {
       if (typeof input === 'string') {
         const local = knownLinkedFacts.has(input) ? new Set([input]) : new Set([...input.matchAll(/(?:^|[^\p{L}\p{N}._:-])([a-z][a-z0-9_-]*:[\p{L}\p{N}][\p{L}\p{N}._:-]*(?:\/[a-z][a-z0-9_-]*:[\p{L}\p{N}][\p{L}\p{N}._:-]*)*)/gu)]
-          .flatMap(match => precise ? [match[1]] : match[1].split('/')).map(normalizeReference));
+          .flatMap(match => precise ? [match[1]] : match[1].split('/')).map(normalizeBlueprintAuthorityReference));
         if (field === 'calls' && knownLinkedFacts.has(`method:${input}`)) local.add(`method:${input}`);
         if (field === 'ref' || /_refs?$/.test(field) || ['files', 'decisions_and_gaps', 'needed_by', 'landing'].includes(field)) {
           const pointer = input.startsWith('/') ? input : '/' + input;
-          if (resolvePointers && resolveBlueprintReaderSource(doc, pointer)) {
+          if (resolvePointers && resolveBlueprintPointer(doc, pointer)) {
             const lens = /^\/app_lens\/([^/]+)(?:\/|$)/.exec(pointer);
             const scope = lens ? `app_lens:${lens[1]}` : /^\/discovery\/inputs(?:\/|$)/.test(pointer) ? 'terminology:current_scope_items' : undefined;
             if (scope) {
@@ -612,15 +561,15 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
               const parts = pointer.split('/');
               let located = !!preciseOwner;
               for (let length = parts.length; !located && length > 1; length--) {
-                const owner = asRecord(resolveBlueprintReaderSource(doc, parts.slice(0, length).join('/'))?.value);
+                const owner = asRecord(resolveBlueprintPointer(doc, parts.slice(0, length).join('/'))?.value);
                 const id = owner && Object.entries(owner).find(([key, value]) => key.endsWith('_id') && nonEmptyString(value));
-                if (id && knownIds.has(address(id[0], String(id[1])))) {
-                  local.add(address(id[0], String(id[1]))); located = true; break;
+                if (id && knownIds.has(blueprintComparisonReference(id[0], String(id[1])))) {
+                  local.add(blueprintComparisonReference(id[0], String(id[1]))); located = true; break;
                 }
               }
               if (!located) unresolved = true;
             }
-          } else if (resolvePointers && /^\/(?:(?:design_views|relations|contracts|quality_attributes|data_domains)\/\d+(?:\/|$)|decisions_and_gaps\/(?:decisions|gaps)(?:\/|$)|discovery\/(?:facts|inputs)(?:\/|$)|app_lens\/)/.test(pointer)) {
+          } else if (resolvePointers && /^\/(?:(?:design_views|relations|contracts|quality_attributes|data_domains)\/\d+(?:\/|$)|decisions_and_gaps\/(?:decisions|gaps)(?:\/|$)|discovery\/inputs(?:\/|$)|app_lens\/)/.test(pointer)) {
             unresolved = true;
           } else if ((/^(?:source|evidence|verification|knowledge)_refs?$/.test(field) || field === 'files')
             && questioningEvidencePath(input) && /[\\/]|\.[A-Za-z0-9]+(?:#|:|$)/.test(input)) {
@@ -659,7 +608,7 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
   const dependencies = new Map<string, Set<string>>();
   for (const ref of changedAuthorities.size ? new Set([...required.keys(), ...changedAuthorities]) : []) {
     const prior = items.filter(item => item.scope_ref === ref).map(item => ({ evidence_refs: item.evidence_refs,
-      verification_refs: item.verification_refs, provenance: item.provenance }));
+      verification_refs: item.verification_refs, source_ref: asRecord(item.provenance)?.source_ref }));
     unresolved = false;
     dependencies.set(ref, new Set([...references(old.get(ref), oldContent, authorityRefs.has(ref)), ...references(next.get(ref), nextContent, authorityRefs.has(ref)),
       ...[...references(prior, oldContent, true)].filter(source => authorityRefs.has(source) || source.startsWith('source:'))]));
@@ -708,9 +657,9 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
     const exact = typeof dependency === 'string' ? undefined : sourceKey(dependency.reference);
     const matches = (source?: string) => !!source && !!file && (source === file || file.startsWith(source + '/'));
     const related = new Set<string>();
-    if (typeof dependency === 'string' || !dependency.authorOnly) for (const item of items) {
+    for (const item of items) {
       if ([...originalRefs(item), String(asRecord(item.review_original)?.path ?? '')].some(ref =>
-        !(resolveBlueprintReaderSource(before, ref) && resolveBlueprintReaderSource(current, ref))
+        !(resolveBlueprintPointer(before, ref) && resolveBlueprintPointer(current, ref))
         && (exact ? exact === sourceKey(ref) : matches(questioningEvidencePath(ref, projectRoot))))) related.add(String(item.scope_ref));
     }
     const located = [...preciseRefs].filter(([, refs]) => [...refs].some(ref => exact
@@ -751,12 +700,10 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
   for (const ref of changedAuthorities) {
     const reached = scopesReached([ref], 'authority');
     // A decision grounded in a specific implementation file has direct evidence consumers.
-    const codeSources = [old.get(ref), next.get(ref)].flatMap(value => {
-      const provenance = asRecord(asRecord(value)?.provenance);
-      const file = provenance?.source_kind === 'code' && nonEmptyString(provenance.source_ref)
-        ? questioningEvidencePath(provenance.source_ref, projectRoot) : undefined;
-      return file ? ['source:' + file] : [];
-    });
+    const codeSources = [old.get(ref), next.get(ref)].flatMap(value => blueprintSourceReferences(value, projectRoot))
+      .filter(source => source.field === 'source_ref' && !source.target.slice(1).includes('/'))
+      .map(source => questioningEvidencePath(source.ref, projectRoot)).filter(file => file && /\.(?:ets|ts|tsx|js|jsx|kt|java|swift|go|py|rs|cpp|c|h|hpp|cs|rb|dart)(?:$|[/?])/i.test(file))
+      .map(file => 'source:' + file);
     for (const scope of required.keys()) {
       if (codeSources.some(source => dependencies.get(scope)?.has(source))) reached.add(scope);
     }
@@ -770,8 +717,8 @@ export function selectQuestioningScopes(before: BlueprintRecord | undefined, cur
   return [...required.keys()].filter(ref => affected.has(ref));
 }
 
-export function renderQuestioningResultInstructions(blueprint: BlueprintRecord, providerId: string, selected?: readonly string[]): string[] {
-  const existing = asRecords(asRecord(asRecord(blueprint.review_summary)?.questioning)?.items);
+export function renderQuestioningResultInstructions(blueprint: BlueprintRecord, providerId: string, selected?: readonly string[], previous?: BlueprintRecord): string[] {
+  const existing = asRecords(previous?.items);
   const assigned = new Set(selected ?? mandatoryQuestioningScopes(blueprint));
   const scopes = [...requiredQuestioningScopes(blueprint)].filter(([ref]) => assigned.has(ref)).map(([ref, kind]) => {
     const id = existing.find(item => item.scope_ref === ref && nonEmptyString(item.question_id))?.question_id ?? questioningId(kind, ref);
@@ -782,7 +729,8 @@ export function renderQuestioningResultInstructions(blueprint: BlueprintRecord, 
   const lens = APP_LENS_QUESTIONS.filter(question => !assigned.has(`app_lens:${question}`));
   return [
     `质询方标识 provider_id：${providerId}`,
-    `只返回现有 questioning JSON 的 items[]。每项业务必填：${BLUEPRINT_SCHEMA.$defs.questioningItem.required.join(' / ')}，另给 scope_kind / scope_ref / disposition / verification_refs / provenance；answered_with_evidence 另需 answer 与 evidence_refs。`,
+    `只返回现有 questioning JSON 的 items[]。每项业务必填：${BLUEPRINT_SCHEMA.$defs.questioningItem.required.join(' / ')}，另给 scope_kind / scope_ref / disposition / verification_refs；answered_with_evidence 另需 answer 与 evidence_refs。`,
+    `provenance 必须是 JSON 对象，必填 ${BLUEPRINT_SCHEMA.$defs.questioningItem.properties.provenance.required.join(' / ')}；evidence_strength 取 ${BLUEPRINT_SCHEMA.$defs.questioningItem.properties.provenance.properties.evidence_strength.enum.join(' / ')}。依据本次实际核过的原件填写来源和证据强度。`,
     renderBlueprintFieldResponsibilities(),
     `disposition只能使用以下合法值：${DISPOSITIONS.join(' / ')}；不要用open等其它拼写。`,
     '',
@@ -792,7 +740,7 @@ export function renderQuestioningResultInstructions(blueprint: BlueprintRecord, 
     ...(lens.length ? [`首审用这些 App 视角查漏：${lens.join('、')}。相关义务已有独立结论时可省略重复行；发现实际反例仍交回该 scope 及具体依据。`] : []),
     '每个实际复核项都在 evidence_refs 或 verification_refs 引用具体决定、稳定地址或精确字段指针，定位结论所据的义务和事实。',
     '适用视图、流程、关系、具体承诺和未闭合发现逐项实答。通用 app_lens 行用于定位与查漏，相关实际义务已有独立结论时可省略重复行。只交回本轮实际复核的范围；未选中的旧结论沿用原题、原答与原件。同引未变的需求文档不能证明受影响。同一 scope 的仍开放旧反例和独立新反例写在同一条内。用紧凑JSON返回，不写临时结果或复述完整材料。',
-    '用原需求逐项核对引文和预期是否指向同一对象、独立验收 ID 和适用观察通道。遇到近义名称或同一词在不同位置可能转指，定向读前序需求、实际页面标题和路由调用，用宿主证据给出对象对应，再逐句核对所有当前适用原文和可观察结果。若认为某句只适用于成功或失败，引用支撑适用条件的原句或裁决。导航先列动作前的实际入口链，再沿栈执行原文要求的移除动作。移除范围包含起始页时，一并移除该页，核其已知前驱能否成为栈顶。确认能兼顾原句且可达时，直接给出带依据的栈顶、保留和移除项，并核该结果分支的其它交接承诺。首审也按这些事实检查你自己提出的修法；返修复核同样检查旧意见及修法直接影响的每个承诺，即使蓝图和 AC 已一起照旧意见改写。证据仍不足或确实找不到兼顾原句的解法时，沿既有未决决定交回具体缺口。参考图按既有来源核验并保留到施工/视觉验收。',
+    '用原需求逐项核对引文和预期是否指向同一对象、独立验收 ID 和适用观察通道。逐处核对名称、所指对象和可见标题原文。名称有分歧时查原文、前序需求、图和路由证据；写出每种读法下动作后的观察、所取读法和理由。实际名称或标题与预期不同，需有证据确认同一对象才能记满足；否则列差异，必需证据不足的记未验。无标题时只取有来源的可见特征。若认为某句只适用于成功或失败，引用支撑适用条件的原句或裁决。导航先列动作前的实际入口链，再沿栈执行原文要求的移除动作。移除范围包含起始页时，一并移除该页，核其已知前驱能否成为栈顶。确认能兼顾原句且可达时，直接给出带依据的栈顶、保留和移除项，并核该结果分支的其它交接承诺。首审也按这些事实检查你自己提出的修法；返修复核同样检查旧意见及修法直接影响的每个承诺，即使蓝图和 AC 已一起照旧意见改写。确实无法兼顾原句时，在设计对照中披露分叉并按证据较强的读法继续；涉及真实授权或外部契约的变化仍由有权方处理。参考图按既有来源核验并保留到施工/视觉验收。',
     '当实际写入与清空作用于同一持久状态、分别承担本次用户承诺时，核对操作开始和完成允许的顺序、实际落盘与结果消费者。沿当前 flow 的具体 mutation、对应验收与用例分支，或同一现有合同中的明确顺序保证给出独立裁决。若引用合同，给出能证明有关操作先后的具体原文，并在回执引用两侧各自的 P0 或可定位的验收分支。重复同一操作的幂等与不同操作间的顺序是两项承诺。若两操作不可能冲突，引用各操作和相关验收位置说明约束来源。只核对真实触发或承诺的生命周期；没有正向依据的通用事件由独立方判断是否适用。',
     '同一通道可以承担不同义务。按原需求分别核对输入映射和默认值、生产写入与读回、外部界面与导航、可见时间变化和真实调用次数。逐项核对 P0 的动作和断言，多个 UI 义务可以共用同一动作，各自的预期结果须有可观察的断言。结果页出现可以证明导航；持久状态和调用次数须由能读取实际值的应用内测试承担，应用内测试即使在真机执行也归 unit。不同 CU 的局部同号及多个目标共用同一完整定义可按实际消费范围保留。',
     '当前义务遗漏或混写、证据通道无法观察所承诺的结果、产品设计存在实质矛盾或违反本次授权时，在对应 scope 给 blocker，写清原文或相冲突的设计出处、条目位置与实际后果。核对动作发生时必需的生产者、接收者、触发、交接或清理是否成立。例如选卡页首次进入时若拿不到用户刚选的银行和卡型，就无法列出本行卡片，选卡、同意协议及进入验证码的承诺也无法兑现。该缺口须判 blocker 并交设计作者。当前必须裁决的需求或授权沿既有未决决定与权限处理。',
@@ -902,7 +850,7 @@ function counterexampleSourceExists(blueprint: BlueprintRecord, item: BlueprintR
       || item.scope_kind === 'flow' && `flow:${String(asRecord(row)?.flow_id)}` === item.scope_ref;
     if (addresses.has(ref) && !isScope(addresses.get(ref))) return true;
     const pointer = ref.replace(/^(?:blueprint:|#)(?=\/)/, '');
-    const source = pointer.startsWith('/') && resolveBlueprintReaderSource(content, pointer);
+    const source = pointer.startsWith('/') && resolveBlueprintPointer(content, pointer);
     if (source && !isScope(source.value)) return true;
     if (ref.startsWith('acceptance:')) {
       const id = ref.slice('acceptance:'.length);
@@ -927,7 +875,7 @@ export function mergeIndependentQuestioningResult(blueprint: BlueprintRecord, re
     const old = prior.find(row => row.scope_ref === item.scope_ref && row.scope_kind === item.scope_kind);
     const outside = scopes.get(String(item.scope_ref)) === item.scope_kind && !selected.includes(String(item.scope_ref));
     if (outside && item.disposition === 'blocker' && (!nonEmptyString(item.answer) || !counterexampleSourceExists(blueprint, item, evidence))) return [];
-    if (outside && old && item.disposition !== 'blocker') return [];
+    if (outside && previous && item.disposition !== 'blocker') return [];
     const copy = { ...item }; delete copy.review_original;
     if (outside && old?.disposition === 'blocker') {
       if (old.question === item.question && old.answer === item.answer) return [];
@@ -938,7 +886,8 @@ export function mergeIndependentQuestioningResult(blueprint: BlueprintRecord, re
     }
     return [original ? { ...copy, review_original: original } : copy];
   });
-  const current = new Set(fresh.map(item => String(item.scope_ref)));
+  const current = new Set(fresh.filter(item => scopes.get(String(item.scope_ref)) === item.scope_kind)
+    .map(item => String(item.scope_ref)));
   const retained = prior.filter(item => scopes.get(String(item.scope_ref)) === item.scope_kind
     && !selected.includes(String(item.scope_ref)) && !current.has(String(item.scope_ref)));
   const positions = new Map(prior.map((item, index) => [item.scope_ref, index]));
@@ -949,59 +898,81 @@ export function mergeIndependentQuestioningResult(blueprint: BlueprintRecord, re
 }
 
 /** Called only after the caller confirms a real isolated invocation completed. */
-export function archiveIndependentQuestioningOutput(blueprintPath: string, outputPath: string, output: string): void {
+export function archiveIndependentQuestioningOutput(blueprintPath: string, outputPath: string, output: string | Buffer): void {
   if (path.resolve(blueprintPath) === path.resolve(outputPath)) throw new Error('质询原件不能覆盖蓝图。');
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   if (fs.existsSync(outputPath)) {
-    if (fs.readFileSync(outputPath, 'utf8') !== output) throw new Error('本次质询原件已存在且与真实返回不同。');
-  } else fs.writeFileSync(outputPath, output, { encoding: 'utf8', flag: 'wx' });
+    if (!fs.readFileSync(outputPath).equals(Buffer.from(output))) throw new Error('本次质询原件已存在且与真实返回不同。');
+  } else fs.writeFileSync(outputPath, output, { flag: 'wx' });
 }
 
-export function applyIndependentQuestioningOutput(
-  blueprintPath: string, outputPath: string, output: string, providerId: string, projectRoot?: string,
-): BlueprintRecord {
-  archiveIndependentQuestioningOutput(blueprintPath, outputPath, output);
-  const result = parseIndependentQuestioningOutput(output);
-  const blueprint = asRecord(YAML.parse(fs.readFileSync(blueprintPath, 'utf8')));
-  if (!blueprint) throw new Error('蓝图不可解析，无法回填真实质询结果。');
-  const review = asRecord(blueprint.review_summary) ?? {};
-  let questioning = mergeIndependentQuestioningResult(blueprint, result, providerId, asRecord(review.questioning));
-  // Managed invocations already bind the exact before-image, completion and write snapshots.
-  const invocationDir = path.dirname(outputPath), phasesDir = path.dirname(path.dirname(invocationDir));
-  if (projectRoot && path.basename(phasesDir) === 'phases') {
-    const runDir = path.dirname(phasesDir);
-    const { readDesignQuestioningOriginal, reusableDesignQuestioning, signedDesignQuestioningMaterial } = require('./design-repair-unattended') as typeof import('./design-repair-unattended');
-    const { readExecutionRequestOriginal, sessionEvents } = require('./session-execution-handoff') as typeof import('./session-execution-handoff');
-    const events = sessionEvents(runDir);
-    const start = events.find(event => event.type === 'agent_invoke_start' && event.invoke_id === path.basename(invocationDir));
-    const original = start && readDesignQuestioningOriginal(runDir, start, events, projectRoot);
-    const verified = original && reusableDesignQuestioning({ ...original, projectRoot, blueprintPath, blueprint });
-    if (verified) questioning = verified;
-    else if (original?.requireCounterexampleSources ?? (start?.handoff_request && hasQuestioningCounterexampleSourceRule(
-      signedDesignQuestioningMaterial(readExecutionRequestOriginal(runDir, start.invoke_id, events))))) {
-      throw new Error('本次已签质询缺少可核原件，按原质询责任重新核验。');
-    }
+export interface QuestioningOriginalRef { path: string; sha256: string }
+
+export function questioningOriginalRef(projectRoot: string, file: string, bytes: Buffer = fs.readFileSync(file)): QuestioningOriginalRef {
+  return { path: path.relative(projectRoot, file).replace(/\\/g, '/'), sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+}
+
+export function publishedQuestioningRef(blueprint: BlueprintRecord): QuestioningOriginalRef | undefined {
+  const review = asRecord(blueprint.review_summary);
+  const original = asRecord(review?.questioning);
+  if (asRecord(review?.admission)?.status === 'pass' && nonEmptyString(original?.path)
+    && typeof original.sha256 === 'string' && /^[a-f0-9]{64}$/.test(original.sha256)) {
+    return { path: original.path, sha256: original.sha256 };
   }
-  if (projectRoot && typeof blueprint.blueprint_id === 'string') {
-    const { componentBlueprintPath } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
-    const { enumerateCanonicalChangeUnits } = require('./change-unit-path') as typeof import('./change-unit-path');
-    if (path.resolve(blueprintPath) === path.resolve(componentBlueprintPath(projectRoot, blueprint.blueprint_id))
-      && enumerateCanonicalChangeUnits(projectRoot, blueprint.blueprint_id).some(unit =>
-        asRecord(unit.changeUnit.component_blueprint_ref)?.revision === blueprint.revision)) return questioning;
-    // Bound revisions retain their bytes; the current evaluation reads this invocation's original result.
-  }
-  blueprint.review_summary = { ...review, questioning };
-  const temporary = `${blueprintPath}.tmp-${process.pid}-questioning`;
+}
+
+/** A direct provider supplies its own isolation declaration and real structured answer. */
+export function readDirectQuestioningResult(blueprint: BlueprintRecord, bytes: Buffer, reference: QuestioningOriginalRef): BlueprintRecord {
+  const result = parseIndependentQuestioningOutput(bytes.toString('utf8'));
+  const authoredBy = asRecord(blueprint.review_summary)?.authored_by;
+  if (result.status !== 'complete' || result.isolated_context !== true || result.writes_ssot === true
+    || !nonEmptyString(result.provider_id) || result.provider_id === authoredBy) return result;
+  return mergeIndependentQuestioningResult(blueprint, result, result.provider_id, undefined, undefined, reference);
+}
+
+export interface PublishedBlueprintQuestioning { result?: BlueprintRecord; issues: QuestioningValidationIssue[] }
+
+const missingQuestioning = () => issue('blueprint_questioning_provider_missing', '$.review_summary.questioning',
+  '送评审前必须有已完成的独立质询结果。');
+
+export function readPublishedBlueprintQuestioning(projectRoot: string, blueprint: BlueprintRecord, canonicalPath: string): PublishedBlueprintQuestioning {
+  const reference = publishedQuestioningRef(blueprint);
+  if (!reference) return { issues: [missingQuestioning()] };
   try {
-    fs.writeFileSync(temporary, YAML.stringify(blueprint), { encoding: 'utf8', flag: 'wx' });
-    fs.renameSync(temporary, blueprintPath);
-  } finally { if (fs.existsSync(temporary)) fs.rmSync(temporary); }
-  return questioning;
+    const file = realProjectPath(projectRoot, reference.path, '独立质询原件');
+    let bytes: Buffer;
+    try { bytes = fs.readFileSync(file); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { issues: [] };
+      throw error;
+    }
+    if (path.relative(canonicalPath, file) === '' || questioningOriginalRef(projectRoot, file, bytes).sha256 !== reference.sha256) {
+      throw new Error('原件字节与发布摘要不同。');
+    }
+    if (/(?:^|\/)goal-runs\/[^/]+\/phases\/(?:initial-design-questioning|design-repair-questioning)\//.test(reference.path)) {
+      const { readPublishedManagedQuestioning } = require('./design-repair-unattended') as typeof import('./design-repair-unattended');
+      return readPublishedManagedQuestioning(projectRoot, file, blueprint, canonicalPath);
+    }
+    const result = readDirectQuestioningResult(blueprint, bytes, reference);
+    return { result, issues: questioningValidationIssues(blueprint, result, projectRoot) };
+  } catch (error) {
+    return { issues: [issue('blueprint_questioning_provider_missing', '$.review_summary.questioning',
+      `独立质询已发布原件 ${reference.path} 不可核实：${(error as Error).message}`)] };
+  }
 }
 
-/** A complete report can still explicitly deny the design; schema success is not acceptance. */
-export function independentQuestioningBlockers(blueprint: BlueprintRecord): BlueprintRecord[] {
-  return asRecords(asRecord(asRecord(blueprint.review_summary)?.questioning)?.items).filter(item => item.disposition === 'blocker');
+/** A complete report can still explicitly deny the design. */
+export function independentQuestioningBlockers(result?: BlueprintRecord | null): BlueprintRecord[] {
+  return asRecords(result?.items).filter(item => item.disposition === 'blocker');
+}
+
+export function attachedQuestioningBlockers(blueprint: BlueprintRecord, result: BlueprintRecord): BlueprintRecord[] {
+  const scopes = requiredQuestioningScopes(blueprint);
+  const items = asRecords(result.items);
+  return items.filter(item => item.disposition === 'blocker' && nonEmptyString(item.scope_ref) && scopes.get(item.scope_ref) === item.scope_kind
+    && nonEmptyString(item.scope_kind) && (nonEmptyString(item.question) || nonEmptyString(item.answer)
+      && (asStrings(item.evidence_refs).length > 0 || asStrings(item.verification_refs).length > 0))
+    && items.filter(other => other.scope_ref === item.scope_ref && other.scope_kind === item.scope_kind).length === 1);
 }
 
 function questioningRowId(value: unknown): string | undefined {
@@ -1018,7 +989,7 @@ export function questioningRepairTargets(blueprint: BlueprintRecord, projectRoot
   findings: readonly BlueprintRecord[]): Map<BlueprintRecord, string[]> {
   const result = new Map<BlueprintRecord, string[]>();
   if (!findings.length) return result;
-  const content = blueprintAuthorContent(blueprint, false, true);
+  const content = blueprintAuthorContent(blueprint, true);
   let addresses: ReturnType<typeof stableAddressIndex>;
   try { addresses = stableAddressIndex(content); } catch { return result; }
   addresses.delete(`blueprint:${String(content.blueprint_id)}`);
@@ -1031,7 +1002,7 @@ export function questioningRepairTargets(blueprint: BlueprintRecord, projectRoot
       for (const item of rows) {
         if (!nonEmptyString(item.id)) continue;
         const target = blueprintAcceptanceAddress(address, section, item.id);
-        for (const ref of [`acceptance:${item.id}`, target, `#${blueprintReviewAnchor(target)}`]) {
+        for (const ref of [`acceptance:${item.id}`, target]) {
           acceptanceTargets.set(ref, [...(acceptanceTargets.get(ref) ?? []), target]);
         }
         if (rows.filter(row => row.id === item.id).length === 1) anchors.set(item, target);
@@ -1039,20 +1010,17 @@ export function questioningRepairTargets(blueprint: BlueprintRecord, projectRoot
     }
   }
   const file = questioningEvidencePath(blueprintPath, projectRoot);
-  const reviewFile = questioningEvidencePath(path.join(path.dirname(blueprintPath), 'component-blueprint.review.md'), projectRoot);
   for (const finding of findings) {
     const targets = [...asStrings(finding.verification_refs), ...asStrings(finding.evidence_refs)].flatMap(ref => {
-      const reviewFragment = ref.indexOf('#design-');
-      const acceptance = acceptanceTargets.get(reviewFragment > 0 && questioningEvidencePath(ref, projectRoot) === reviewFile
-        ? ref.slice(reviewFragment) : ref);
+      const acceptance = acceptanceTargets.get(ref);
       if (acceptance?.length === 1) return acceptance;
       if (addresses.has(ref)) return [ref];
       const fragment = ref.indexOf('#/');
       const pointer = fragment === 0 || fragment > 0 && questioningEvidencePath(ref, projectRoot) === file
         ? ref.slice(fragment + 1) : ref.replace(/^blueprint:(?=\/)/, '');
-      if (!resolveBlueprintReaderSource(content, pointer) || !pointer) return [];
+      if (!resolveBlueprintPointer(content, pointer) || !pointer) return [];
       for (let at = pointer; at; at = at.slice(0, at.lastIndexOf('/'))) {
-        let value = resolveBlueprintReaderSource(content, at)?.value;
+        let value = resolveBlueprintPointer(content, at)?.value;
         const anchor = anchors.get(value);
         if (!anchor) continue;
         const segments = pointer === at ? [] : pointer.slice(at.length + 1).split('/');
@@ -1061,7 +1029,7 @@ export function questioningRepairTargets(blueprint: BlueprintRecord, projectRoot
         let prefix = at;
         for (const segment of segments) {
           prefix += `/${segment}`;
-          const child = resolveBlueprintReaderSource(content, prefix)?.value;
+          const child = resolveBlueprintPointer(content, prefix)?.value;
           if (Array.isArray(value)) {
             const id = questioningRowId(child);
             if (!id || value.filter(row => questioningRowId(row) === id).length !== 1) break;
@@ -1079,34 +1047,38 @@ export function questioningRepairTargets(blueprint: BlueprintRecord, projectRoot
   return result;
 }
 
-export function validateBlueprintQuestioning(blueprint: BlueprintRecord, projectRoot?: string): BlueprintIssue[] {
-  const out: BlueprintIssue[] = [];
+export type QuestioningValidationIssue = BlueprintIssue & { scope_ref?: string; item_question?: string; original?: QuestioningOriginalRef };
+
+export function isIndependentQuestioningIssue(problem: BlueprintIssue): boolean {
+  return problem.id.startsWith('blueprint_questioning_') || /^\$\.items(?:\[|$)/.test(problem.path)
+    || problem.path.startsWith('$.review_summary.questioning');
+}
+
+export function validateBlueprintQuestioning(blueprint: BlueprintRecord, questioning?: BlueprintRecord, projectRoot?: string): QuestioningValidationIssue[] {
+  const out: QuestioningValidationIssue[] = [];
   const review = asRecord(blueprint.review_summary);
-  const questioning = asRecord(review?.questioning);
-  if (!questioning || questioning.status !== 'complete') {
-    return [issue('blueprint_questioning_provider_missing', '$.review_summary.questioning', '送评审前必须有已完成的独立质询结果。')];
-  }
+  if (!questioning || questioning.status !== 'complete') return [missingQuestioning()];
   if (questioning.isolated_context !== true || !nonEmptyString(questioning.provider_id)) {
-    out.push(issue('blueprint_questioning_not_independent', '$.review_summary.questioning', '质询 provider 必须标识独立且使用隔离上下文。'));
+    out.push(issue('blueprint_questioning_not_independent', '$', '质询 provider 必须标识独立且使用隔离上下文。'));
   }
   if (questioning.provider_id === review?.authored_by) {
-    out.push(issue('blueprint_questioning_self_attested', '$.review_summary.questioning.provider_id', '蓝图编写方不得自证质询 PASS。'));
+    out.push(issue('blueprint_questioning_self_attested', '$.provider_id', '蓝图编写方不得自证质询 PASS。'));
   }
   const items = asRecords(questioning.items);
   if (items.length === 0) {
-    out.push(issue('blueprint_questioning_items_missing', '$.review_summary.questioning.items', '质询必须逐项记录问题与处置。'));
+    out.push(issue('blueprint_questioning_items_missing', '$.items', '质询必须逐项记录问题与处置。'));
   }
   const requiredScopes = requiredQuestioningScopes(blueprint);
   const unchangedScopes = unchangedViewQuestioningScopes(blueprint);
   const covered = new Set<string>();
   items.forEach((item, index) => {
-    const base = `$.review_summary.questioning.items[${index}]`;
+    const base = `$.items[${index}]`;
     for (const field of BLUEPRINT_SCHEMA.$defs.questioningItem.required as string[]) {
-      if (!nonEmptyString(item[field])) out.push(issue('blueprint_questioning_item_incomplete', `${base}.${field}`, `质询项缺 ${field}。`));
+      if (field !== 'provenance' && !nonEmptyString(item[field])) out.push(issue('blueprint_questioning_item_incomplete', `${base}.${field}`, `质询项缺 ${field}。`));
     }
     const scopeKind = String(item.scope_kind ?? '');
     const scopeRef = String(item.scope_ref ?? '');
-    if (!['view', 'relation', 'flow', 'app_lens', 'terminology'].includes(scopeKind) || requiredScopes.get(scopeRef) !== scopeKind) {
+    if (!nonEmptyString(item.scope_kind) || !nonEmptyString(item.scope_ref) || requiredScopes.get(scopeRef) !== scopeKind) {
       out.push(issue('blueprint_questioning_scope_invalid', `${base}.scope_ref`, `质询 scope 无法映射到当前蓝图：kind=${scopeKind}, ref=${scopeRef}。`));
     } else if (covered.has(scopeRef)) {
       out.push(issue('blueprint_questioning_scope_duplicate', `${base}.scope_ref`, `质询 scope 重复：${scopeRef}。`));
@@ -1152,15 +1124,53 @@ export function validateBlueprintQuestioning(blueprint: BlueprintRecord, project
     if (asStrings(item.verification_refs).length === 0) {
       out.push(issue('blueprint_questioning_verification_missing', `${base}.verification_refs`, '质询项必须有 verification_refs。'));
     }
-    out.push(...validateProvenanceRecord(item.provenance, `${base}.provenance`));
+    if (!asRecord(item.provenance)) out.push(issue('blueprint_provenance_missing', `${base}.provenance`, 'provenance 必须是对象。'));
   });
   for (const [scopeRef, scopeKind] of requiredScopes) {
     if (!covered.has(scopeRef) && questioningAnswerRequired(blueprint, scopeRef, scopeKind)) {
-      out.push(issue('blueprint_questioning_coverage_missing', '$.review_summary.questioning.items', `缺少 ${scopeKind} 质询覆盖：${scopeRef}。`));
+      out.push({ ...issue('blueprint_questioning_coverage_missing', '$.items', `缺少 ${scopeKind} 质询覆盖：${scopeRef}。`),
+        scope_ref: scopeRef });
     }
   }
   if (questioning.writes_ssot === true) {
-    out.push(issue('blueprint_questioning_parallel_ssot', '$.review_summary.questioning.writes_ssot', '质询报告是过程证据，不能成为新 SSOT。'));
+    out.push(issue('blueprint_questioning_parallel_ssot', '$.writes_ssot', '质询报告是过程证据，不能成为新 SSOT。'));
   }
   return out;
+}
+
+export function questioningValidationIssues(blueprint: BlueprintRecord, result: BlueprintRecord, projectRoot?: string): QuestioningValidationIssue[] {
+  const items = asRecords(result.items);
+  const scopes = requiredQuestioningScopes(blueprint);
+  const issues = validateBlueprintQuestioning(blueprint, result, projectRoot);
+  const validatedPaths = new Set(issues.map(problem => problem.path));
+  const schema = BLUEPRINT_SCHEMA.$defs.questioning;
+  const schemaIssues = validateLiteSchema(result, schema, BLUEPRINT_SCHEMA, '$')
+    .filter(problem => !validatedPaths.has(problem.path) && ![...validatedPaths].some(path => path.endsWith('.provenance') && problem.path.startsWith(path + '.')))
+    .map(problem => issue('component_blueprint_schema_invalid', problem.path, problem.message));
+  return [...issues, ...schemaIssues]
+    .map(problem => {
+      const at = /\.items\[(\d+)\]/.exec(problem.path);
+      if (!at) return problem;
+      const item = items[Number(at[1])];
+      return { ...problem, ...(nonEmptyString(item?.scope_ref) ? { scope_ref: item.scope_ref } : {}),
+        ...(asRecord(item?.review_original) ? { original: asRecord(item.review_original) as unknown as QuestioningOriginalRef } : {}),
+        ...(item && scopes.get(String(item.scope_ref)) !== item.scope_kind && nonEmptyString(item.question) ? { item_question: item.question } : {}) };
+    });
+}
+
+const QUESTIONING_VALIDATION_FEEDBACK = '上次独立答卷的完整校验结果（路径基于合并已保留条目后的答卷）：\n';
+export const QUESTIONING_VALIDATION_REPAIR = '在上轮原件中按 scope_ref 和问题定位，修复校验指出的具体问题并保留成立的结论和证据。本轮核源发现相关事实变化时，复核受影响的结论。纠正或移除无法附着的行；若无重选范围且无新发现，交回空 items，由框架保留有效条目。';
+
+export function renderQuestioningValidationFeedback(issues: readonly QuestioningValidationIssue[]): string {
+  return issues.some(issue => issue.id !== 'blueprint_admission_false_pass') ? QUESTIONING_VALIDATION_FEEDBACK + JSON.stringify(issues, null, 2) : '';
+}
+
+export function repeatedQuestioningValidation(issues: readonly QuestioningValidationIssue[], material: readonly unknown[], instruction: string): boolean {
+  const delivered = material.find((part): part is string => typeof part === 'string' && part.startsWith(QUESTIONING_VALIDATION_FEEDBACK));
+  if (!issues.length || !delivered || !instruction.includes(delivered)) return false;
+  // Row indexes and question text locate feedback in the answer. The validator's facts identify the error.
+  const facts = (rows: readonly QuestioningValidationIssue[]) => rows.map(({ id, severity, path, message, scope_ref, evidence }) =>
+    stableStringify({ id, severity, path: path.replace(/\.items\[\d+\]/, '.items[]'), message, scope_ref, evidence })).sort();
+  try { return stableStringify(facts(issues)) === stableStringify(facts(JSON.parse(delivered.slice(QUESTIONING_VALIDATION_FEEDBACK.length)))); }
+  catch { return false; }
 }

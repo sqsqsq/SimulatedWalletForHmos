@@ -154,7 +154,7 @@
         "subtitle_position": {
           "type": "string",
           "enum": ["trailing", "below"],
-          "description": "P0-D：副标题位置——trailing=与主标题同行右置 / below=题下；pixel_1to1 P0 屏有 subtitle 必填（门禁 ui_spec_structure_lint）"
+          "description": "副标题位置。trailing 为与主标题同行右置，below 为标题下方。"
         },
         "children": {
           "type": "array",
@@ -182,7 +182,7 @@
         },
         "forbidden_overlap": {
           "type": "array",
-          "description": "T8-A1（plan c6d8f2b4）：禁止重叠元素对——运行时布局树 bounds 相交即 pixel_1to1 BLOCKER；每项恰为两个元素 id",
+          "description": "设计中不得重叠的元素。每项包含两个元素 ID。",
           "items": {
             "type": "array",
             "minItems": 2,

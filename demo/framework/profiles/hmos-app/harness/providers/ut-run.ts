@@ -7,8 +7,8 @@ import type { CapabilityProvider } from './types';
 import * as fs from 'fs';
 import * as path from 'path';
 import { listBuildProfileModules, runHvigorTest as executeUt, runHvigorBuild, isHvigorBuildSuccessful, type BuildProfileModuleEntry, type HvigorRunResult } from '../hvigor-runner';
-import { discoverOhosTestArtifacts, isHypiumClassName, resolveExecutionDeviceIdentity } from '../hdc-runner';
-import { computeHapSha256Full } from '../build-fingerprint';
+import { discoverOhosTestArtifacts, isHypiumClassName, loadAppBundleName, loadOhosTestModuleName, resolveExecutionDeviceIdentity, type OnDeviceUtOptions } from '../hdc-runner';
+import { computeHapSha256Full, readHapModuleIdentity } from '../build-fingerprint';
 import { computeHvigorConfigDigest } from '../toolchain-probe';
 import { resolveProductSelection, summarizeUnresolvedCause } from '../product-selection';
 import { decideReuse, startExecutionKeyRun, writeExecutionKeyRecord, freezeRunArtifacts, restoreFrozenRunArtifacts, utFrozenRunArtifacts, sha256Text, computeExecutionKey, type ExecutionKeyInputs } from '../execution-key';
@@ -16,7 +16,7 @@ import { CheckExecutionError } from '../../../../harness/scripts/utils/check-exe
 import { buildUtHvigorTestFailDetails } from '../ut-hvigor-test-failure';
 import { findFilesRecursive } from '../../../../harness/scripts/utils/find-files-recursive';
 import { extractUtItBlocks } from '../../../../harness/scripts/utils/ut-it-blocks';
-import { applyPhaseEntryDeviceGate } from '../../../../harness/scripts/utils/device-readiness-gate';
+import { applyFrozenDeviceEnv, applyPhaseEntryDeviceGate, selectDeviceExecutionTarget } from '../../../../harness/scripts/utils/device-readiness-gate';
 import { realProjectPath, validateProjectRelativePath } from '../../../../harness/scripts/utils/project-relative-path';
 import { isSuiteEntryShimContent } from '../../../../harness/ut-suite-entry-shim';
 import type { RequestTargetProbe } from '../../../../harness/capability-registry';
@@ -141,6 +141,15 @@ function reject(details: string, failure_kind?: string): never {
 
 /** Explicit request target selection; the existing HAP build/install/aa-test chain remains the executor. */
 export async function runRequestTests(ctx: RequestCheckContext) {
+  const managed = ctx.request.managed_tool;
+  const source = managed?.verificationOnly ? managed.sourceInstallTarget : undefined;
+  if (managed?.verifyExisting || managed?.verificationOnly && !source?.testModulesAuthorized) {
+    reject('设备 UT 需要安装本候选的测试 HAP。原请求未授权替换，已保留设备安装对象。', 'verification_evidence_gap');
+  }
+  if (source && (source.excludedDevices?.includes(source.device)
+    || loadAppBundleName(ctx.projectRoot, details => reject(details, 'verification_evidence_gap')) !== source.bundle)) {
+    reject('当前工程 bundle 或设备与原请求的装机授权不符。', 'verification_evidence_gap');
+  }
   if (process.env.HARNESS_SKIP_HVIGOR || process.env.HARNESS_SKIP_HVIGOR_TEST || ctx.resolvedProfile.capabilities['ut.compile']?.severity === 'SKIP') reject('UT native compile/run disabled; request cannot claim execution', 'capability_missing');
   // 模块归属 / 载体判据与准备期**共用同一函数**（不复制谓词）；源码内容校验仍在本函数内。
   const inspected = inspectRequestTargets(ctx.projectRoot, ctx.request.targets.tests);
@@ -149,22 +158,31 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   if (blocking) reject(blocking.message);
   const missingCarrier = inspected.typedGaps.find(gap => gap.kind === 'carrier');
   if (missingCarrier) reject(missingCarrier.message, 'capability_missing');
-  const groups = new Map<string, { name: string; srcPath: string; classes: Set<string>; count: number }>();
+  const groups = new Map<string, { name: string; srcPath: string; classes: Set<string>; count: number;
+    sources: Array<{ file: string; cases: string[] }> }>();
   for (const [file, module] of inspected.cases) {
     const source = ctx.request.sourceContents.find(item => item.path === file)?.content;
     const classes = hypiumClassNames(source ?? '');
     if (!classes.length) reject(`${file} 缺少字符串字面量 Hypium 组名，请用 describe('group_name', …)`);
     const invalid = classes.find(name => !isHypiumClassName(name));
     if (invalid !== undefined) reject(`${file} 的 Hypium 组名 ${JSON.stringify(invalid)} 非法，仅允许 ASCII 字母、数字及 ._-`);
-    const count = extractUtItBlocks(source ?? '').length;
-    if (!count) reject(`${file} 缺少可执行的 Hypium it(...) 用例`);
-    const group = groups.get(module.name) ?? { ...module, classes: new Set<string>(), count: 0 };
+    const cases = extractUtItBlocks(source ?? '').map(test => test.name);
+    if (!cases.length) reject(`${file} 缺少可执行的 Hypium it(...) 用例`);
+    const group = groups.get(module.name) ?? { ...module, classes: new Set<string>(), count: 0, sources: [] };
     for (const name of classes) { if (group.classes.has(name)) reject(`duplicate selected UT class: ${name}`); group.classes.add(name); }
-    group.count += count; groups.set(module.name, group);
+    group.count += cases.length;
+    group.sources.push({ file, cases });
+    groups.set(module.name, group);
   }
   if (!groups.size) reject('no selected UT module');
   const selection = resolveProductSelection({ projectRoot: ctx.projectRoot, purpose: 'ut' });
   if (!selection.product) reject(summarizeUnresolvedCause(selection), 'project_build_environment_inconsistent');
+  if (source) {
+    const device = selectDeviceExecutionTarget({ projectRoot: ctx.projectRoot, sessionId: 'request-' + ctx.request.request_sha256,
+      env: { ...process.env, HARNESS_HDC_TARGET: source.device } });
+    if (!device || device.target.serial !== source.device) reject('原请求授权的 UT 设备不可定位。', 'device_blocked');
+    applyFrozenDeviceEnv(process.env, device.env);
+  }
   const registrationFiles = ctx.request.test_registrations;
   const registrations = registrationFiles?.length ? ctx.request.bindings.filter(binding => registrationFiles.includes(binding.path)) : [];
   const inputs: ExecutionKeyInputs = {
@@ -190,14 +208,31 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   record = { ...record, inputs, execution_key: computeExecutionKey(inputs), ...(ctx.goalInvocation ? { goal_invocation: ctx.goalInvocation } : {}) }; writeExecutionKeyRecord(runDir, record);
   const artifacts = [...utFrozenRunArtifacts([...groups.keys()]), ...[...groups.keys()].map(name => ({ top: 'hvigor-build.' + name + '.log', frozen: 'frozen.hvigor-build.' + name + '.log', group: 'execution' as const }))];
   const eligible = haps.every(([name, digest]) => digest && builds.get(name)?.builtHap?.sha256 === digest) && [...builds.values()].every(isHvigorBuildSuccessful);
+  const installs = new Map<string, NonNullable<OnDeviceUtOptions['sourceInstall']>>();
+  if (source) {
+    const missing = '当前候选的测试 HAP 或其 bundle、模块身份无法核实，已保留设备安装对象。';
+    if (!eligible) reject(missing, 'verification_evidence_gap');
+    for (const group of groups.values()) {
+      const artifact = builds.get(group.name)?.builtHap;
+      const identity = artifact && readHapModuleIdentity(artifact.path);
+      let module: string;
+      try { module = loadOhosTestModuleName(ctx.projectRoot, group.srcPath); }
+      catch { return reject(missing, 'verification_evidence_gap'); }
+      if (!artifact || identity?.bundle !== source.bundle || identity.module !== module) reject(missing, 'verification_evidence_gap');
+      installs.set(group.name, { bundle: identity.bundle, module: identity.module, device: source.device, hapSha256: artifact.sha256 });
+    }
+  }
   const failedInvocation = ctx.goalInvocation && eligible && identity.device
     ? sameInvocationUtFailure(ctx.reportDir, record.execution_key, artifacts, ctx.goalInvocation, identity.device, runDir) : null;
   const reused = failedInvocation ?? (!effectiveForceDevice(ctx.forceDevice, ctx) && eligible && identity.device
     ? decideReuse(ctx.reportDir, record.execution_key, { leg: 'ut', artifacts, excludeRunDir: runDir, invocation: ctx.goalInvocation }).reusable : null);
   if (!reused) {
-  const gate = await applyPhaseEntryDeviceGate({ projectRoot: ctx.projectRoot, phase: 'ut', startedBy: 'request-' + ctx.request.request_sha256, log: message => console.error(message) });
+  const gate = await applyPhaseEntryDeviceGate({ projectRoot: ctx.projectRoot, phase: 'ut', startedBy: 'request-' + ctx.request.request_sha256, log: message => console.error(message),
+    ...(source ? { exactTarget: source.device } : {}) });
   if (!gate.ok) reject(gate.reason ?? 'UT device environment unavailable', 'device_blocked');
   const selected = resolveExecutionDeviceIdentity();
+  if (source && (selected.device !== source.device || process.env.HARNESS_HDC_TARGET !== source.device))
+    reject('实际 UT 设备与原装机授权不符。', 'device_blocked');
   Object.assign(inputs, { device: selected.device, display_env: selected.display_env });
   record = { ...record, inputs, execution_key: computeExecutionKey(inputs) };
   writeExecutionKeyRecord(runDir, record);
@@ -209,9 +244,13 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     const resultFile = path.join(runDir, 'ut-result.' + group.name + '.json');
     let result: HvigorRunResult | undefined;
     if (reused) { try { result = JSON.parse(fs.readFileSync(resultFile, 'utf8')); } catch { /* Damaged evidence is rerun. */ } }
-    if (!result?.testResult) result = executeUt({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot,
-      phase: 'ut', reportDir: runDir, moduleName: group.name, moduleSrcPath: group.srcPath, testClasses: [...group.classes], product: selection.product,
-      prebuild: builds.get(group.name) });
+    if (!result?.testResult) {
+      const prebuild = builds.get(group.name);
+      const sourceInstall = installs.get(group.name);
+      result = executeUt({ projectRoot: ctx.projectRoot, frameworkRoot: ctx.frameworkRoot, harnessRoot: ctx.harnessRoot,
+        phase: 'ut', reportDir: runDir, moduleName: group.name, moduleSrcPath: group.srcPath, testClasses: [...group.classes], product: selection.product,
+        prebuild, ...(sourceInstall ? { sourceInstall } : {}) });
+    }
     fs.writeFileSync(resultFile, JSON.stringify(result));
     const nativeLog = path.join(runDir, 'hdc-test.' + group.name + '.log');
     if (!fs.existsSync(nativeLog) && result.logPath && fs.existsSync(path.resolve(result.logPath))) fs.copyFileSync(path.resolve(result.logPath), nativeLog);
@@ -220,9 +259,15 @@ export async function runRequestTests(ctx: RequestCheckContext) {
     total += result.testResult?.total ?? 0; failed += ok ? 0 : Math.max(1, result.testResult?.failed ?? 0);
     const diagnosis = ok ? undefined : buildUtHvigorTestFailDetails([{ module: group.name, packagePath: group.srcPath, result }]);
     const external = result.toolMissing || result.skippedByEnv ? 'capability_missing' : diagnosis?.blockingClass === 'externalBlocked' ? diagnosis.failureKind : undefined;
+    const nativeSummary = result.executed ? result.testResult?.native_summary : undefined;
     checks.push({ id: 'request_ut_native', category: 'structure', severity: 'BLOCKER', status: ok ? 'PASS' : external ? 'SKIP' : 'FAIL', description: '指定 Hypium 类的原生执行', details: group.name + ': requested=' + group.count + '; actual=' + (result.testResult?.total ?? 0) + (reused ? '; reused_by_execution_key' : '') + '\n' + result.logExcerpt,
       ...(external ? { failure_kind: external, blocking_class: 'externalBlocked' } : diagnosis ? { failure_kind: diagnosis.failureKind, blocking_class: diagnosis.blockingClass } : {}),
-      ...(ok ? {} : { suggestion: diagnosis?.suggestion ?? '修复真实工具链/注册/断言问题后重跑；不以模块其他测试的 PASS 替代目标。' }) });
+      ...(ok || nativeSummary ? { structured: { ...(ok ? { request_ut_sources: group.sources } : {}),
+        ...(nativeSummary ? { request_ut_native_summary: nativeSummary } : {}) },
+        affected_files: [path.relative(ctx.projectRoot, resultFile).replace(/\\/g, '/')] } : {}),
+      ...(ok ? {} : { suggestion: nativeSummary?.error
+        ? '按具名用例原件和同模块原生日志核对执行错误，保留已取得的通过和失败观察。'
+        : diagnosis?.suggestion ?? '修复真实工具链/注册/断言问题后重跑；不以模块其他测试的 PASS 替代目标。' }) });
     evidence_paths.push(resultFile);
     if (fs.existsSync(nativeLog)) evidence_paths.push(nativeLog);
     const buildLog = path.join(runDir, 'hvigor-build.' + group.name + '.log');
@@ -231,7 +276,7 @@ export async function runRequestTests(ctx: RequestCheckContext) {
   if (failedInvocation) fs.unlinkSync(path.join(runDir, 'execution-key.json'));
   const frozen = freezeRunArtifacts(runDir, runDir, artifacts);
   if (!failedInvocation) writeExecutionKeyRecord(runDir, { ...record, outcome: executed && failed === 0 ? 'success' : 'failed', timing_complete: frozen.length === artifacts.length, frozen_files: frozen });
-  if (ctx.request.origin_request && ctx.request.blueprint && ctx.executionInputs) {
+  if (ctx.request.origin_request && (ctx.request.blueprint || source) && ctx.executionInputs) {
     const current = eligible ? [...builds].flatMap(([module, build]) => {
       const hap = build.builtHap;
       if (!hap || computeHapSha256Full(hap.path) !== hap.sha256) return [];

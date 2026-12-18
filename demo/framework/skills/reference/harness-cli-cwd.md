@@ -29,7 +29,6 @@ cd framework/harness && npx ts-node harness-runner.ts --phase init --adapter <ad
 
 ```bash
 node framework/harness/scripts/render-agents-md.mjs ...
-npx ts-node framework/harness/scripts/check-receipt.ts ...
 ```
 
 否则会解析为 `framework/harness/framework/harness/scripts/...` → `MODULE_NOT_FOUND`。
@@ -48,7 +47,6 @@ node framework/harness/scripts/render-agents-md.mjs ...
 ```bash
 cd framework/harness
 node scripts/render-agents-md.mjs ...
-npx ts-node scripts/check-receipt.ts --feature <feature> --phase <phase>
 ```
 
 > `<repo-root>`：含 `framework/` 子目录与（init 后）`framework.config.json` 的实例工程根。PowerShell 可用仓库绝对路径；bash 可用 `cd "$(git rev-parse --show-toplevel)"`。
@@ -77,7 +75,6 @@ cd <repo-root>
 |------|----------------|
 | `render-agents-md.mjs` | S3 adapter 物化 |
 | `merge-framework-config.mjs` | S3 config merge / MIGRATION |
-| `check-receipt.ts` | spec→device-testing 六阶段闭环 |
 | `detect-deveco.ts`（shim） | personal setup（`setup.deveco_path`）/ hmos profile-addendum |
 
 **不经 shell 拼路径、无 cwd 问题**：`harness-runner.ts` 进程内调用各 `check-*.ts`；`hook-runner.mjs`（参数为绝对路径）。
@@ -87,5 +84,5 @@ cd <repo-root>
 ## 4. 相关入口
 
 - Tier_1 npm：[host-harness-readiness.md](./host-harness-readiness.md)
-- Init 全流程：[../framework-init/SKILL.md](../framework-init/SKILL.md)
-- Harness runbook：[../../docs/operations/harness-runbook.md](../../docs/operations/harness-runbook.md)
+- 初始化流程见 [framework-init](../project/framework-init/SKILL.md)
+- 请求执行与报告见 [专项 harness](../../docs/operations/request-harness.md)

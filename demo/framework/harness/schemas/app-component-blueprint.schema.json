@@ -10,7 +10,6 @@
     "revision",
     "source_fingerprint",
     "decision_fingerprint",
-    "provenance",
     "design_views",
     "discovery"
   ],
@@ -22,11 +21,17 @@
     "source_fingerprint": { "$ref": "#/$defs/sha256", "readOnly": true },
     "decision_fingerprint": { "$ref": "#/$defs/sha256", "readOnly": true },
     "supersedes": { "$ref": "#/$defs/stableId" },
-    "provenance": { "$ref": "#/$defs/provenance" },
     "review_summary": { "type": "object", "properties": {
       "summary": { "x-progress": false },
       "admission": { "type": "object", "readOnly": true },
-      "questioning": { "$ref": "#/$defs/questioning" }
+      "questioning": { "type": "object", "readOnly": true, "additionalProperties": false, "required": ["path", "sha256"], "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "handoff": { "type": "array", "items": { "type": "object", "additionalProperties": false, "required": ["acceptance_id", "step", "question_id"], "properties": {
+          "acceptance_id": { "type": "string", "minLength": 1 }, "step": { "type": "string", "minLength": 1 },
+          "question_id": { "type": "string", "minLength": 1 }, "verification_refs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+        } } }
+      } }
     } },
     "design_views": {
       "type": "array",
@@ -44,10 +49,10 @@
     "providers": { "type": "array", "items": { "type": "object", "required": ["provider_id"] } },
     "discovery": {
       "type": "object",
-      "required": ["source_fingerprint", "inputs", "requirement_traceability"],
+      "required": ["inputs", "requirement_traceability"],
       "properties": {
-        "source_fingerprint": { "$ref": "#/$defs/sha256", "readOnly": true },
-        "facts": { "type": "array", "items": { "type": "object" } },
+        "source_fingerprint": { "not": {} },
+        "facts": { "not": {} },
         "conflicts": { "type": "array", "items": { "type": "object" } },
         "inputs": {
           "type": "object",
@@ -69,11 +74,10 @@
   "$defs": {
     "fullContent": {
       "type": "object",
-      "required": ["review_summary", "decisions_and_gaps", "relations", "contracts", "providers", "app_lens", "derived_results"],
+      "required": ["review_summary", "decisions_and_gaps", "relations", "contracts", "providers", "derived_results"],
       "properties": {
         "decisions_and_gaps": { "required": ["decisions", "gaps"] },
-        "discovery": { "required": ["facts", "conflicts"] },
-        "design_views": { "items": { "required": ["viewpoint_contract", "applicability", "stakeholders", "purpose", "current_state", "target_state", "delta", "decisions_and_gaps", "verification_refs"] } }
+        "design_views": { "items": { "required": ["viewpoint_contract", "applicability"] } }
       }
     },
     "questioning": {
@@ -89,12 +93,16 @@
     },
     "questioningItem": {
       "type": "object",
-      "required": ["question", "owner"],
+      "required": ["question", "owner", "provenance"],
       "properties": {
         "question_id": { "readOnly": true },
-          "review_original": { "readOnly": true, "type": "object", "properties": { "path": { "type": "string" }, "sha256": { "type": "string" } } },
+        "review_original": { "readOnly": true, "type": "object", "properties": { "path": { "type": "string" }, "sha256": { "type": "string" } } },
         "frontier_fingerprint": { "readOnly": true, "deprecated": true },
-        "question": { "type": "string" }, "owner": { "type": "string" }
+        "question": { "type": "string" }, "owner": { "type": "string" },
+        "provenance": { "type": "object", "required": ["source_ref", "evidence_strength"], "properties": {
+          "source_ref": { "type": "string", "minLength": 1 },
+          "evidence_strength": { "enum": ["authoritative", "observed", "inferred", "unknown"] }
+        } }
       }
     },
     "stableId": { "type": "string", "minLength": 1, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$" },
@@ -121,6 +129,15 @@
         "source_revision": { "type": "string", "minLength": 1 },
         "source_sha256": { "$ref": "#/$defs/sha256" },
         "provenance": { "$ref": "#/$defs/provenance" }
+      }
+    },
+    "designProvenance": {
+      "type": "object",
+      "required": ["source_ref", "evidence_strength"],
+      "properties": {
+        "source_ref": { "type": "string", "minLength": 1 },
+        "source_revision": { "type": "string", "minLength": 1 },
+        "evidence_strength": { "enum": ["authoritative", "observed", "inferred", "unknown"] }
       }
     },
     "requirementTraceability": {
@@ -165,33 +182,32 @@
     },
     "node": {
       "type": "object",
-      "required": ["node_id", "owner", "current_state", "target_state", "provenance", "verification_refs"],
+      "required": ["node_id", "owner", "verification_refs"],
       "properties": {
         "node_id": { "$ref": "#/$defs/stableId" },
         "owner": { "type": "string", "minLength": 1 },
         "module": { "type": "string", "minLength": 1 },
         "current_state": {},
         "target_state": {},
-        "provenance": { "$ref": "#/$defs/provenance" },
+        "provenance": { "$ref": "#/$defs/designProvenance" },
         "verification_refs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
     "relation": {
       "type": "object",
-      "required": ["relation_id", "from", "to", "relation_type", "owner", "provenance", "verification_refs"],
+      "required": ["relation_id", "from", "to", "relation_type", "owner", "verification_refs"],
       "properties": {
         "relation_id": { "$ref": "#/$defs/stableId" },
         "from": { "type": "string", "minLength": 1 },
         "to": { "type": "string", "minLength": 1 },
         "relation_type": { "type": "string", "minLength": 1 },
         "owner": { "type": "string", "minLength": 1 },
-        "provenance": { "$ref": "#/$defs/provenance" },
         "verification_refs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
     "decision": {
       "type": "object",
-      "required": ["decision_id", "status", "owner", "provenance", "verification_refs"],
+      "required": ["decision_id", "status", "owner", "verification_refs"],
       "properties": {
         "decision_id": { "$ref": "#/$defs/stableId" },
         "kind": { "type": "string" },
@@ -211,20 +227,18 @@
         "status": { "enum": ["answered_with_evidence", "decided_with_authority", "open_decision", "blocker", "not_applicable"] },
         "owner": { "type": "string", "minLength": 1 },
         "human_decision": { "enum": ["establish_seam", "keep_direct"] },
-        "provenance": { "$ref": "#/$defs/provenance" },
         "verification_refs": { "type": "array", "items": { "type": "string", "minLength": 1 } }
       }
     },
     "gap": {
       "type": "object",
-      "required": ["gap_id", "status", "owner", "needed_by", "unlock_condition", "provenance"],
+      "required": ["gap_id", "status", "owner", "needed_by", "unlock_condition"],
       "properties": {
         "gap_id": { "$ref": "#/$defs/stableId" },
         "status": { "enum": ["open_decision", "blocker", "not_applicable"] },
         "owner": { "type": "string", "minLength": 1 },
         "needed_by": { "type": "string", "minLength": 1 },
-        "unlock_condition": { "type": "string", "minLength": 1 },
-        "provenance": { "$ref": "#/$defs/provenance" }
+        "unlock_condition": { "type": "string", "minLength": 1 }
       }
     }
   }

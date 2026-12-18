@@ -625,7 +625,7 @@ export function loadChangeUnitBlueprintScope(projectRoot: string, feature: strin
     changeUnit,
     blueprint,
     modifiable: deriveModifiableModules(projectRoot, changeUnit),
-    terms: terminologyFacts(blueprint),
+    terms: terminologyFacts(blueprint, projectRoot),
     admitted: resolveAdmittedModules(projectRoot, blueprint),
   };
 }

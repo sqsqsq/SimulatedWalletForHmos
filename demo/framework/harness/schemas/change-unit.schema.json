@@ -51,6 +51,15 @@
       "type": "array",
       "items": { "$ref": "#/$defs/blueprintRef" }
     },
+    "construction_mapping": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "predicate_mappings": { "type": "array" },
+        "provide_mappings": { "type": "array" },
+        "design_ref_mappings": { "type": "array" }
+      }
+    },
     "touches": {
       "type": "array",
       "items": { "$ref": "#/$defs/touch" }

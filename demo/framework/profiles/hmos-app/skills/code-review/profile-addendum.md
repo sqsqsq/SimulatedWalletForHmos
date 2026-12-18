@@ -15,6 +15,6 @@
 
 若宿主含 **非 `.ets`** 源码形态，以实际语言、实例 `architecture` 和本次适用契约为准，避免套错语言规则；独立审查不因缺 contracts 不能开始。
 
-## Context Exploration Gate（profile 补充）
+## 本次审查范围
 
-审查先读本次目标及调用链；正式范围读全 `contracts.files`，独立范围由用户的 diff/提交/文件请求确定。按影响核对 **HAR/HSP 库模块 `Index.ets` 导出**、**`$r()` 资源 key 定义文件** 与 **`route_map.json` / 页面注册**，避免遗漏宿主特有问题。
+审查先读本次目标及调用链。原 Goal 审查使用签发请求的当前设计、文件与权限，具名审查使用用户选定的 diff、提交或文件。按影响核对 **HAR/HSP 库模块 `Index.ets` 导出**、**`$r()` 资源 key 定义文件** 与 **`route_map.json` / 页面注册**。

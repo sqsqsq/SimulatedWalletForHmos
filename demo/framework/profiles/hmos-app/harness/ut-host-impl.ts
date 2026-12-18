@@ -351,16 +351,8 @@ function checkUtTscCompiles(
 }
 
 function findModulesWithUt(ctx: CheckContext): Array<{ name: string; package_path: string }> {
-  const contracts = ctx.featureSpec.contracts;
-  if (!contracts?.modules?.length) return [];
-  const out: Array<{ name: string; package_path: string }> = [];
-  for (const mod of contracts.modules) {
-    const ohosTestDir = path.join(ctx.projectRoot, mod.package_path, 'src', 'ohosTest');
-    if (fs.existsSync(ohosTestDir)) {
-      out.push({ name: mod.name, package_path: mod.package_path });
-    }
-  }
-  return out;
+  return (ctx.featureSpec.contracts?.modules ?? [])
+    .filter(module => fs.existsSync(path.join(ctx.projectRoot, module.package_path, 'src', 'ohosTest')));
 }
 
 /** Explain the failed module selection using the same partition and real project module roots. */

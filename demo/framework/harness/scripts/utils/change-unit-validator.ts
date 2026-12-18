@@ -128,13 +128,14 @@ function validateProvenanceSource(
   } catch (error) {
     // 蓝图已升 admitted 新 revision 而 CU 仍指旧 revision：这是指针过期，不是 CU 坏了——
     // 由 /component-design 设计交接（reconcileChangeUnitBlueprintRefs）原位升版，不引 agent 手改。
-    let current: BlueprintRecord | undefined;
+    let loaded: ReturnType<typeof loadCanonicalBlueprint> | undefined;
     if (error instanceof ComponentBlueprintResolutionError && error.code === 'component_blueprint_identity_mismatch') {
-      try { current = loadCanonicalBlueprint(context.projectRoot, ownerRef.blueprint_id).blueprint; } catch { /* 按原失败报告 */ }
+      try { loaded = loadCanonicalBlueprint(context.projectRoot, ownerRef.blueprint_id); } catch { /* 按原失败报告 */ }
     }
+    const current = loaded?.blueprint;
     if (current && current.component_id === ownerRef.component_id
       && Number.isInteger(current.revision) && Number(current.revision) > ownerRef.revision
-      && blockerIssues(validateComponentBlueprint(current, { projectRoot: context.projectRoot })).length === 0) {
+      && blockerIssues(validateComponentBlueprint(current, { projectRoot: context.projectRoot, canonicalPath: loaded!.canonicalPath })).length === 0) {
       out.push(changeUnitIssue(
         'change_unit_blueprint_ref_stale',
         '$.component_blueprint_ref',

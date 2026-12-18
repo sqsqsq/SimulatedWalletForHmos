@@ -365,35 +365,6 @@ export interface FrameworkPaths {
 
 export type AgentBundleSkillMode = 'bridge' | 'inline';
 
-/** spec harness Visual Handoff 守门档位（`framework.config.json` 的 `spec` 段为 opt-in 时写入） */
-export type VisualHandoffEnforcementMode = 'strict' | 'warn' | 'reachable' | 'off';
-
-export interface VisualSourcesConfig {
-  external_roots?: Record<string, string>;
-  allow_absolute_paths?: boolean;
-  allow_network_paths?: boolean;
-}
-
-export interface SpecHarnessConfig {
-  /**
-   * Visual Handoff（ui_change / kind / authoritative_refs）脚本守门强度；
-   * 未配置整个 `spec` 段时，check-spec 对「缺失 ui_change 块」**静默**，见 check-spec 文档。
-   */
-  visual_handoff_enforcement?: VisualHandoffEnforcementMode;
-  /** ui-spec.yaml 结构守门强度（默认 warn/reachable，非 strict） */
-  ui_spec_enforcement?: VisualHandoffEnforcementMode;
-  /** 外部 UX 根目录与绝对路径 / UNC 安全开关 */
-  visual_sources?: VisualSourcesConfig;
-}
-
-export interface CodingHarnessConfig {
-  /** check-visual-parity 守门强度（默认 warn/reachable） */
-  visual_parity_enforcement?: VisualHandoffEnforcementMode;
-}
-
-/** @deprecated v2.3 起改用 `SpecHarnessConfig` 与 `FrameworkConfig.spec` */
-export type PrdHarnessConfig = SpecHarnessConfig;
-
 export interface ProjectProfileConfig {
   /** 与 framework/profiles/<name>/ 对齐 */
   name: string;
@@ -437,9 +408,7 @@ export interface FrameworkConfig {
    */
   state_machine?: StateMachineConfig;
   /** spec 阶段脚本行为（opt-in；可选） */
-  spec?: SpecHarnessConfig;
   /** coding 阶段视觉 parity 脚本行为（opt-in；可选） */
-  coding?: CodingHarnessConfig;
   /**
    * Harness workflow 名称（无后缀），对应 `framework/workflows/<name>.workflow.yaml`。
    * 默认 `obligation-driven`。
@@ -794,7 +763,6 @@ function loadFrameworkConfigInternal(projectRoot: string): ConfigCacheEntry {
 
 /** `project_type` 弃用提示：每进程最多 stderr 一次，避免批量单测刷屏 */
 let warnedProjectTypeAliasMigration = false;
-let warnedLegacyPrdConfigSegment = false;
 let warnedMissingProjectProfile = false;
 
 /**
@@ -822,7 +790,6 @@ export function clearFrameworkConfigCache(): void {
 
 export function resetFrameworkConfigWarningsForTest(): void {
   warnedProjectTypeAliasMigration = false;
-  warnedLegacyPrdConfigSegment = false;
   warnedMissingProjectProfile = false;
 }
 
@@ -920,89 +887,6 @@ function normalizeTools(raw: FrameworkToolsConfig | undefined): FrameworkToolsCo
   return { hylyre: { ...hy } };
 }
 
-function parseEnforcementMode(
-  modeRaw: unknown,
-  fieldName: string,
-): VisualHandoffEnforcementMode | undefined {
-  if (modeRaw === undefined || modeRaw === null) return undefined;
-  const mode = String(modeRaw).trim() as VisualHandoffEnforcementMode;
-  const allowed = new Set<VisualHandoffEnforcementMode>(['strict', 'warn', 'reachable', 'off']);
-  if (!allowed.has(mode)) {
-    throw new Error(
-      `[framework/config.ts] ${fieldName} 必须是 "strict" | "warn" | "reachable" | "off"，收到 ${String(modeRaw)}`,
-    );
-  }
-  return mode;
-}
-
-function normalizeSpecHarness(raw: SpecHarnessConfig | undefined): SpecHarnessConfig | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-
-  const visual_handoff_enforcement = parseEnforcementMode(
-    raw.visual_handoff_enforcement,
-    'spec.visual_handoff_enforcement',
-  );
-  const ui_spec_enforcement = parseEnforcementMode(
-    raw.ui_spec_enforcement,
-    'spec.ui_spec_enforcement',
-  );
-
-  let visual_sources: VisualSourcesConfig | undefined;
-  const vsRaw = raw.visual_sources;
-  if (vsRaw && typeof vsRaw === 'object') {
-    const roots = vsRaw.external_roots;
-    visual_sources = {
-      ...(roots && typeof roots === 'object' && !Array.isArray(roots)
-        ? { external_roots: { ...(roots as Record<string, string>) } }
-        : {}),
-      allow_absolute_paths: Boolean(vsRaw.allow_absolute_paths),
-      allow_network_paths: Boolean(vsRaw.allow_network_paths),
-    };
-  }
-
-  const hasAny =
-    visual_handoff_enforcement !== undefined ||
-    ui_spec_enforcement !== undefined ||
-    (visual_sources !== undefined && Object.keys(visual_sources).length > 0);
-  if (!hasAny) return undefined;
-
-  return {
-    ...(visual_handoff_enforcement !== undefined ? { visual_handoff_enforcement } : {}),
-    ...(ui_spec_enforcement !== undefined ? { ui_spec_enforcement } : {}),
-    ...(visual_sources !== undefined ? { visual_sources } : {}),
-  };
-}
-
-function normalizeCodingHarness(raw: CodingHarnessConfig | undefined): CodingHarnessConfig | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const visual_parity_enforcement = parseEnforcementMode(
-    raw.visual_parity_enforcement,
-    'coding.visual_parity_enforcement',
-  );
-  if (visual_parity_enforcement === undefined) return undefined;
-  return { visual_parity_enforcement };
-}
-
-function resolveSpecHarnessSegment(
-  raw: Partial<FrameworkConfig> & { prd?: SpecHarnessConfig },
-): SpecHarnessConfig | undefined {
-  const specRaw = raw.spec;
-  const prdRaw = raw.prd;
-  if (specRaw !== undefined && specRaw !== null) {
-    return normalizeSpecHarness(specRaw);
-  }
-  if (prdRaw !== undefined && prdRaw !== null) {
-    if (!warnedLegacyPrdConfigSegment) {
-      warnedLegacyPrdConfigSegment = true;
-      console.warn(
-        '[framework/config] Deprecated：framework.config.json 顶层 `prd` 段已改名为 `spec`；请更新配置或重跑 framework-init UPDATE。',
-      );
-    }
-    return normalizeSpecHarness(prdRaw);
-  }
-  return undefined;
-}
-
 function normalizeMaterializedAdapters(
   raw: Partial<FrameworkConfig> & { materialized_adapters?: unknown },
   fallback: FrameworkConfig,
@@ -1076,8 +960,6 @@ export function normalizeConfig(raw: Partial<FrameworkConfig>): FrameworkConfig 
     ),
     toolchain: normalizeToolchain(raw.toolchain),
     state_machine: normalizeStateMachine(raw.state_machine),
-    spec: resolveSpecHarnessSegment(raw),
-    coding: normalizeCodingHarness(raw.coding as CodingHarnessConfig | undefined),
     active_workflow:
       typeof raw.active_workflow === 'string' && raw.active_workflow.trim().length > 0
         ? raw.active_workflow.trim()
@@ -1738,9 +1620,7 @@ export function featureCompatPath(projectRoot: string, feature: string): string 
 }
 
 /**
- * feature 目录下的某个文件的绝对路径，如 spec.md / plan.md / contracts.yaml /
- * acceptance.yaml / review-report.md / test-plan.md / test-report.md 等。
- * 阶段 9 合并前的 `featureDocPath` 与 `featureSpecPath` 现均由本函数承担。
+ * 需求目录下某个明确指定的文件绝对路径。
  */
 export function featureFilePath(
   projectRoot: string,
@@ -1758,10 +1638,7 @@ export function featureFilePath(
 /** 阶段主产物：basename → workflow phase id */
 export const STRUCTURE_CONFORMANCE_LEDGER = 'coding/structure-conformance.yaml';
 export const PHASE_SCOPED_ARTIFACTS: Readonly<Record<string, string>> = {
-  'spec.md': 'spec',
-  'plan.md': 'plan',
   'review-report.md': 'review',
-  'upstream-issues.md': 'coding',
   'test-plan.md': 'testing',
   'test-report.md': 'testing',
   'testability-audit.md': 'ut',
@@ -1770,36 +1647,9 @@ export const PHASE_SCOPED_ARTIFACTS: Readonly<Record<string, string>> = {
 
 /** 从未有扁平 legacy 形态的阶段产物（canonical 即 ut/...） */
 export const ALREADY_PHASED_ARTIFACTS: ReadonlySet<string> = new Set([
-  'upstream-issues.md',
   'testability-audit.md',
   'mock-plan.yaml',
 ]);
-
-/** 旧文件名 → canonical basename（读/写归一） */
-export const ARTIFACT_FILENAME_ALIASES: Readonly<Record<string, string>> = {
-  'PRD.md': 'spec.md',
-  'design.md': 'plan.md',
-};
-
-/** 扁平 legacy 候选（feature 根目录） */
-export const ARTIFACT_LEGACY_FLAT_FILENAMES: Readonly<Record<string, readonly string[]>> = {
-  'spec.md': ['PRD.md'],
-  'plan.md': ['design.md'],
-};
-
-/** 旧阶段目录 nested legacy 候选 */
-export const ARTIFACT_LEGACY_NESTED: Readonly<
-  Record<string, readonly { dir: string; file: string }[]>
-> = {
-  'spec.md': [
-    { dir: 'prd', file: 'PRD.md' },
-    { dir: 'prd', file: 'spec.md' },
-  ],
-  'plan.md': [
-    { dir: 'design', file: 'design.md' },
-    { dir: 'design', file: 'plan.md' },
-  ],
-};
 
 /** 覆盖 `paths.features_dir` 的绝对路径（SpecLoader 构造参数、单测自定义 layout） */
 export interface FeaturePathOptions {
@@ -1826,22 +1676,14 @@ export function normalizeArtifactFileName(fileName: string): string {
   const trimmed = fileName.replace(/\\/g, '/').trim();
   if (!trimmed) return trimmed;
   const slash = trimmed.indexOf('/');
-  if (slash <= 0) {
-    return ARTIFACT_FILENAME_ALIASES[trimmed] ?? trimmed;
-  }
+  if (slash <= 0) return trimmed;
   const prefix = trimmed.slice(0, slash);
   const rest = trimmed.slice(slash + 1);
-  const canonicalRest = ARTIFACT_FILENAME_ALIASES[rest] ?? rest;
-  const phase = PHASE_SCOPED_ARTIFACTS[canonicalRest];
-  if (phase && (phase === prefix || prefix === 'prd' || prefix === 'design')) {
-    return canonicalRest;
-  }
+  if (PHASE_SCOPED_ARTIFACTS[rest] === prefix) return rest;
   return trimmed;
 }
 
-/** 读解析候选路径（优先级：canonical → nested legacy → flat legacy）。
- * 导出供 pass-snapshot 完整性对账使用：候选集是**磁盘无关**的静态注册表推导——
- * 必需产物无论落 canonical 还是 legacy 位置，manifest 必须覆盖其中之一。 */
+/** 当前具名输出的读路径，兼容同名输出曾直接保存于需求目录的情况。 */
 export function artifactReadCandidatePaths(
   projectRoot: string,
   feature: string,
@@ -1857,12 +1699,6 @@ export function artifactReadCandidatePaths(
   push(featureArtifactPath(projectRoot, feature, base, opts));
 
   const featDir = featureDirResolved(projectRoot, feature, opts);
-  for (const nested of ARTIFACT_LEGACY_NESTED[base] ?? []) {
-    push(path.join(featDir, nested.dir, nested.file));
-  }
-  for (const flat of ARTIFACT_LEGACY_FLAT_FILENAMES[base] ?? []) {
-    push(path.join(featDir, flat));
-  }
   // 历史扁平同名（canonical basename 曾落 feature 根）
   if (!ALREADY_PHASED_ARTIFACTS.has(base)) {
     push(path.join(featDir, base));
@@ -2155,12 +1991,8 @@ export function relFeatureFile(projectRoot: string, feature: string, fileName: s
  * 文件标志同时覆盖既有 artifact 名与 feature 根级契约/登记文件。 */
 const FEATURE_MARKER_FILES: ReadonlySet<string> = new Set([
   ...Object.keys(PHASE_SCOPED_ARTIFACTS),
-  'contracts.yaml',
-  'acceptance.yaml',
-  'use-cases.yaml',
-  'state-management.yaml',
+  'requirement.md',
   'change.md',
-  'feature.yaml',
   'boundaries.yaml',
   'compat.yaml',
 ]);
@@ -2186,7 +2018,9 @@ export function hasFeatureConstructionMarkers(dirAbs: string): boolean {
     if (FEATURE_MARKER_FILES.has(name)) return true;
     if (!FEATURE_MARKER_DIRS.has(name)) return false;
     try {
-      return fs.statSync(path.join(dirAbs, name)).isDirectory();
+      // A step directory holding only its reports tree carries results, not construction (plan 4688c97d §6).
+      return fs.statSync(path.join(dirAbs, name)).isDirectory()
+        && fs.readdirSync(path.join(dirAbs, name)).some(entry => entry !== 'reports');
     } catch {
       return false;
     }

@@ -388,7 +388,7 @@ export function checkContextExplorationArtifact(
         id: 'context_exploration_present',
         category: 'structure',
         description:
-          'Context Exploration Gate：须在阶段目录写入 context-exploration.md（与 phase-completion-receipt 同目录）。',
+          '缺本请求的事实说明。按返回的请求输入位置提供可核实的依据。',
         severity: 'BLOCKER',
         status: 'FAIL',
         details: `缺失：${relFromRoot}`,

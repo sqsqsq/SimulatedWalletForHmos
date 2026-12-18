@@ -31,17 +31,11 @@ import {
   ModuleCard,
   ModuleCatalog,
 } from './utils/catalog-parser';
-import { parseScope } from './utils/scope-parser';
 import {
   loadArchitectureDsl,
   getOuterLayerIds,
-  featuresDirPath,
-  relFeaturesDir,
   relCatalog,
-  resolveFeatureArtifact,
-  relFeatureArtifact,
   loadFrameworkConfig,
-  enumerateFeatures,
 } from '../config';
 import { getCatalogAllowedModuleFormats } from '../profile-loader';
 import { checkComponentCatalog } from './utils/component-catalog-check';
@@ -668,100 +662,6 @@ function runKeyExportsFreshVsIndex(ctx: CheckContext, catalog: ModuleCatalog): C
   return mod.checkKeyExportsFreshVsIndex(ctx, catalog);
 }
 
-// --------------------------------------------------------------------------
-// C3: feature 反向扫描 — catalog 变更对已有 feature 的完整性影响
-// --------------------------------------------------------------------------
-
-function checkFeatureScopeIntegrity(
-  ctx: CheckContext,
-  catalog: ModuleCatalog,
-): CheckResult[] {
-  const featuresDir = featuresDirPath(ctx.projectRoot);
-  const featuresRel = relFeaturesDir(ctx.projectRoot);
-  if (!fs.existsSync(featuresDir)) {
-    return [{
-      id: 'feature_scope_integrity', category: 'traceability',
-      description: ruleDesc(ctx, 'traceability_checks', 'feature_scope_integrity'),
-      severity: 'MAJOR', status: 'SKIP',
-      details: `${featuresRel} 目录不存在，本 check 跳过。`,
-    }];
-  }
-
-  const known = new Set<string>(catalog.modules.map(m => m.name));
-  const broken: Array<{ file: string; missing: string[]; in_or_out: string[] }> = [];
-  const affected = new Set<string>([relCatalog(ctx.projectRoot)]);
-  let scannedCount = 0;
-
-  // M5A §5.2/§5.3：共享枚举函数（工作区容器下钻、孤儿/歧义 fail-closed）；
-  // 路径 helper 只接受逻辑 featureId（内部经唯一 SSOT 展开为物理相对路径）；
-  // `relativePath` 仅用于直接扫描实际目录（见 enumerateFeatures 返回值语义）。
-  for (const item of enumerateFeatures(ctx.projectRoot)) {
-    for (const fileName of ['spec.md', 'plan.md']) {
-      const resolved = resolveFeatureArtifact(ctx.projectRoot, item.featureId, fileName);
-      if (!resolved.exists) continue;
-      const content = fs.readFileSync(resolved.actualPath, 'utf-8');
-      const { scope } = parseScope(content);
-      if (!scope) continue;
-      scannedCount++;
-
-      const inMissing = scope.in_scope_modules.filter(m => !known.has(m));
-      const outMissing = scope.out_of_scope_modules.filter(m => !known.has(m));
-      const allMissing = [...inMissing, ...outMissing];
-      if (allMissing.length === 0) continue;
-
-      const where: string[] = [];
-      if (inMissing.length > 0) where.push(`in_scope_modules:[${inMissing.join(', ')}]`);
-      if (outMissing.length > 0) where.push(`out_of_scope_modules:[${outMissing.join(', ')}]`);
-
-      const rel = relFeatureArtifact(ctx.projectRoot, item.featureId, fileName);
-      broken.push({ file: rel, missing: allMissing, in_or_out: where });
-      affected.add(rel);
-    }
-  }
-
-  if (scannedCount === 0) {
-    return [{
-      id: 'feature_scope_integrity', category: 'traceability',
-      description: ruleDesc(ctx, 'traceability_checks', 'feature_scope_integrity'),
-      severity: 'MAJOR', status: 'SKIP',
-      details: `${featuresRel}/*/spec.md 与 plan.md 中均未检测到 Scope 声明，本 check 跳过。`,
-    }];
-  }
-
-  if (broken.length === 0) {
-    return [{
-      id: 'feature_scope_integrity', category: 'traceability',
-      description: ruleDesc(ctx, 'traceability_checks', 'feature_scope_integrity'),
-      severity: 'MAJOR', status: 'PASS',
-      details: `扫描了 ${scannedCount} 份 feature 文档，全部 Scope 引用均已在 catalog 建档。`,
-    }];
-  }
-
-  const lines = broken.map(b => `${b.file}：${b.in_or_out.join('；')}`);
-
-  return [{
-    id: 'feature_scope_integrity', category: 'traceability',
-    description: ruleDesc(ctx, 'traceability_checks', 'feature_scope_integrity'),
-    severity: 'MAJOR', status: 'WARN',
-    details:
-      `${broken.length} 份 feature 文档引用了 catalog 未建档的模块` +
-      `（已扫描 ${scannedCount} 份含 Scope 声明的文档）：\n  - ` +
-      lines.join('\n  - '),
-    suggestion:
-      '每条漂移可任选 3 种修法之一：\n' +
-      '  (1) 补档：对缺失模块跑 `/catalog-bootstrap <M>` 进入 CREATE 模式建档；\n' +
-      '  (2) 修 feature：改对应 spec.md / plan.md 的 scope，删除或改名过期模块；\n' +
-      '  (3) 改名追溯：若本次 catalog 是把旧模块改了名，请在新模块 profile 里\n' +
-      '     添加 `merged_from: <旧名>` 备注，方便后续回查。\n' +
-      '不处理的话 → 对该 feature 跑 `--phase spec/plan`（legacy prd/design 仍 alias） 会 BLOCKER on scope_matches_catalog。',
-    affected_files: Array.from(affected),
-  }];
-}
-
-// --------------------------------------------------------------------------
-// Main Checker
-// --------------------------------------------------------------------------
-
 const checker: PhaseChecker = {
   phase: 'catalog',
 
@@ -806,7 +706,6 @@ const checker: PhaseChecker = {
     results.push(...executeCheck(ctx, () => runEntryFileMatchesOhPackageMain(ctx, catalog), 'entry_file_matches_oh_package_main', { severity: 'MAJOR' }));
     results.push(...executeCheck(ctx, () => runKeyExportsFreshVsIndex(ctx, catalog), 'key_exports_fresh_vs_index', { severity: 'MAJOR' }));
     if (!ctx.module) {
-      results.push(...executeCheck(ctx, () => checkFeatureScopeIntegrity(ctx, catalog), 'feature_scope_integrity', { severity: 'MAJOR' }));
       results.push(...checkComponentCatalog(ctx.projectRoot));
     }
 

@@ -1,5 +1,3 @@
-import { normalizeModelRouteFields } from './types';
-import type { ProviderRef } from './types';
 // ============================================================================
 // framework-local-config.ts — personal per-developer settings (framework.local.json)
 // ============================================================================
@@ -7,15 +5,7 @@ import type { ProviderRef } from './types';
 import * as fs from 'fs';
 import * as path from 'path';
 
-import {
-  LOCAL_CANONICAL_TOP_KEYS,
-  LOCAL_LEGACY_TOP_KEY,
-  LOCAL_VISION_KEYS,
-  LOCAL_VISION_CANARY_KEYS,
-  LOCAL_VISION_VISUAL_PROVIDER_KEYS,
-  LOCAL_DEVICE_KEYS,
-  LOCAL_DEVICE_UNLOCK_KEYS,
-} from './config-field-ownership';
+import { LOCAL_CANONICAL_TOP_KEYS, LOCAL_LEGACY_TOP_KEY, LOCAL_DEVICE_KEYS, LOCAL_DEVICE_UNLOCK_KEYS } from './config-field-ownership';
 import type { ToolchainConfig } from '../../config';
 
 export const LOCAL_CONFIG_FILENAME = 'framework.local.json';
@@ -24,58 +14,6 @@ export const LOCAL_SCHEMA_VERSION = '1.0';
 /** E1：image_input_override 合法值——与 multimodal-probe.ts 的 ImageInputMode 同型
  * （framework-local-config.ts 是纯 config 层，不反向 import multimodal-probe，避免循环）。 */
 const LOCAL_IMAGE_INPUT_VALUES = new Set(['none', 'tool_read', 'native_attach']);
-const LOCAL_CANARY_VERDICT_VALUES = new Set(['tool_read', 'ocr_capable', 'none']);
-/** I1（交互式金丝雀 plan b7e42d19）：探测来源——goal preflight 写 'goal'，交互式判卷写 'interactive'。 */
-const LOCAL_CANARY_PROBED_VIA_VALUES = new Set(['goal', 'interactive']);
-
-export interface FrameworkLocalConfigVisionCanary {
-  adapter: string;
-  verdict: 'tool_read' | 'ocr_capable' | 'none';
-  probed_at: string;
-  reason?: string;
-  /** I1：探测来源；缺省视作 'goal'（向后兼容 E1 已写的无该字段缓存）。 */
-  probed_via?: 'goal' | 'interactive';
-  /**
-   * 探测协议版本（plan c7d2e9a4）：isVisionCanaryFresh 只采信
-   * VISION_CANARY_PROBE_VERSION 当前值；缺失=v1 旧缓存自动 stale（含 2026-07-12
-   * 假 none 毒缓存），下一次 UI goal 自动重探——用户升级零操作。
-   */
-  probe_version?: number;
-  // ------ visual-capability-truth S3（P0-A）：canary receipt 增维 ------
-  // 20260718 事故：cursor auto 路由下"探针时模型 ≠ 各 phase 干活模型"——receipt 记录
-  // 实际探测上下文，resolveEffectiveVisionContext 据此判 capability_scope：
-  // model unknown 恒不超过 run_probed，且 run_probed 不跨 run（run_id 比对）。
-  /** 探测时的 provider（adapter 能证则记；证不了缺省） */
-  provider?: string;
-  /** 探测时的模型标识；无法证明时写 'unknown'（scope 封顶 run_probed + 不跨 run 复用） */
-  model?: string;
-  /** 原生图片输入（native_attach 通道）是否在场 */
-  native_image_input?: boolean;
-  /** 图片读取工具（Read 类）是否在场 */
-  image_tool_available?: boolean;
-  /** 探测语境（goal_preflight / interactive / inline_phase 等自由文本） */
-  probe_context?: string;
-  /** 探测所属 goal run（run_probed 判级依据；interactive 探测无此字段） */
-  run_id?: string;
-}
-
-export interface FrameworkLocalConfigVision {
-  image_input_override?: 'none' | 'tool_read' | 'native_attach';
-  canary?: FrameworkLocalConfigVisionCanary;
-  /**
-   * 视觉委托（plan ab072691 t1②）：个人级只读视觉 provider 身份。
-   *
-   * 形状 = ProviderRef（utils/types.ts），此处**不 import** 那个类型：本模块是纯 config 层，
-   * 与 image_input_override 同理不反向依赖上层，避免循环。
-   *
-   * **支持资格不在这里判**——资格唯一真源是 `agents/<adapter>/adapter.yaml.visual_provider`
-   * 完整声明（adapter-catalog listVisualProviderAdapters）。本层只保证形状合法，好让
-   * 「旧 local 记着一个已失去资格的 adapter」这件事**能被读出来**并按输入形态分流：
-   * 交互态提示重选、无人值守 WARN+忽略+blind、显式 CLI fail-fast。
-   */
-  visual_provider?: ProviderRef;
-}
-
 /** t6 toolchain-probe-truth（plan e6a3c9f4）：机器探测快照（写入权限固定，见 schema 注释） */
 export interface FrameworkLocalToolchainProbe {
   binary?: { hvigor_bin?: string; observed_at?: string };
@@ -155,10 +93,10 @@ export interface FrameworkLocalConfig {
     probe?: FrameworkLocalToolchainProbe;
     productSelection?: FrameworkLocalToolchainProductSelection;
   };
-  vision?: FrameworkLocalConfigVision;
   device?: FrameworkLocalConfigDevice;
   /** plan 9c3d7e1a §5.5：无人值守设计修复的预授权。原样保留（同 adapters），取值由 resolveUnattendedB1Repair 在消费点判。 */
   design_repair?: { unattended_b1?: unknown };
+  independent_verifier?: import('./goal-manifest').AdapterModelPin;
 }
 
 export type AgentAdapterSource = 'local' | 'project_legacy' | 'fallback';
@@ -192,6 +130,7 @@ function validateLocalSchema(parsed: unknown): FrameworkLocalConfig {
     delete raw[LOCAL_LEGACY_TOP_KEY];
   }
 
+  delete raw.vision;
   const unknownTopKeys = Object.keys(raw).filter(k => !LOCAL_CANONICAL_TOP_KEYS.has(k));
   if (unknownTopKeys.length > 0) {
     throw new Error(
@@ -208,6 +147,11 @@ function validateLocalSchema(parsed: unknown): FrameworkLocalConfig {
   const out: FrameworkLocalConfig = { schema_version: LOCAL_SCHEMA_VERSION };
   if (typeof raw.agent_adapter === 'string' && raw.agent_adapter.trim()) {
     out.agent_adapter = raw.agent_adapter.trim();
+  }
+  if (raw.independent_verifier !== undefined) {
+    const value = raw.independent_verifier;
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('[framework-local-config] independent_verifier 必须是模型配置对象');
+    out.independent_verifier = value as FrameworkLocalConfig['independent_verifier'];
   }
   // plan 4e6fb3b6 §6.1：adapters 原样保留（JSON 深拷贝），只要求是对象；不是对象按未配置丢弃，不抛错。
   if (raw.adapters && typeof raw.adapters === 'object' && !Array.isArray(raw.adapters)) {
@@ -314,144 +258,7 @@ function validateLocalSchema(parsed: unknown): FrameworkLocalConfig {
     }
   }
 
-  // E1（多模态降级阶梯 plan d4a8f3c6）：vision.image_input_override / vision.canary。
-  const vision = raw.vision;
-  if (vision !== undefined) {
-    if (!vision || typeof vision !== 'object' || Array.isArray(vision)) {
-      throw new Error('[framework-local-config] vision 必须是对象');
-    }
-    const visionObj = vision as Record<string, unknown>;
-    rejectUnknownObjectKeys(visionObj, LOCAL_VISION_KEYS, 'vision');
-    const outVision: FrameworkLocalConfigVision = {};
-
-    const override = visionObj.image_input_override;
-    if (override !== undefined) {
-      if (typeof override !== 'string' || !LOCAL_IMAGE_INPUT_VALUES.has(override)) {
-        throw new Error(
-          `[framework-local-config] vision.image_input_override 必须是 none|tool_read|native_attach，收到 ${String(override)}`,
-        );
-      }
-      outVision.image_input_override = override as FrameworkLocalConfigVision['image_input_override'];
-    }
-
-    const canary = visionObj.canary;
-    if (canary !== undefined) {
-      if (!canary || typeof canary !== 'object' || Array.isArray(canary)) {
-        throw new Error('[framework-local-config] vision.canary 必须是对象');
-      }
-      const canaryObj = canary as Record<string, unknown>;
-      rejectUnknownObjectKeys(canaryObj, LOCAL_VISION_CANARY_KEYS, 'vision.canary');
-      const adapter = canaryObj.adapter;
-      const verdict = canaryObj.verdict;
-      const probedAt = canaryObj.probed_at;
-      if (typeof adapter !== 'string' || !adapter.trim()) {
-        throw new Error('[framework-local-config] vision.canary.adapter 必须是非空字符串');
-      }
-      if (typeof verdict !== 'string' || !LOCAL_CANARY_VERDICT_VALUES.has(verdict)) {
-        throw new Error(
-          `[framework-local-config] vision.canary.verdict 必须是 tool_read|ocr_capable|none，收到 ${String(verdict)}`,
-        );
-      }
-      if (typeof probedAt !== 'string' || !probedAt.trim()) {
-        throw new Error('[framework-local-config] vision.canary.probed_at 必须是非空字符串（ISO 时间戳）');
-      }
-      const probedVia = canaryObj.probed_via;
-      if (
-        probedVia !== undefined &&
-        (typeof probedVia !== 'string' || !LOCAL_CANARY_PROBED_VIA_VALUES.has(probedVia))
-      ) {
-        throw new Error(
-          `[framework-local-config] vision.canary.probed_via 必须是 goal|interactive，收到 ${String(probedVia)}`,
-        );
-      }
-      // plan c7d2e9a4：探测协议版本——可选（缺失=v1 旧缓存，fresh 判据自会拒），
-      // 但存在时必须是正整数（0/负/小数/字符串一律拒，防手写坏值）。
-      const probeVersion = canaryObj.probe_version;
-      if (
-        probeVersion !== undefined &&
-        (typeof probeVersion !== 'number' || !Number.isInteger(probeVersion) || probeVersion <= 0)
-      ) {
-        throw new Error(
-          `[framework-local-config] vision.canary.probe_version 必须是正整数，收到 ${String(probeVersion)}`,
-        );
-      }
-      // S3 增维字段（全可选）：string 类空串剔除、boolean 类严格布尔
-      for (const k of ['provider', 'model', 'probe_context', 'run_id'] as const) {
-        const v = canaryObj[k];
-        if (v !== undefined && typeof v !== 'string') {
-          throw new Error(`[framework-local-config] vision.canary.${k} 必须是字符串，收到 ${String(v)}`);
-        }
-      }
-      for (const k of ['native_image_input', 'image_tool_available'] as const) {
-        const v = canaryObj[k];
-        if (v !== undefined && typeof v !== 'boolean') {
-          throw new Error(`[framework-local-config] vision.canary.${k} 必须是布尔，收到 ${String(v)}`);
-        }
-      }
-      outVision.canary = {
-        adapter: adapter.trim(),
-        verdict: verdict as FrameworkLocalConfigVisionCanary['verdict'],
-        probed_at: probedAt.trim(),
-        ...(typeof canaryObj.reason === 'string' && canaryObj.reason.trim()
-          ? { reason: canaryObj.reason.trim() }
-          : {}),
-        ...(typeof probedVia === 'string' && LOCAL_CANARY_PROBED_VIA_VALUES.has(probedVia)
-          ? { probed_via: probedVia as FrameworkLocalConfigVisionCanary['probed_via'] }
-          : {}),
-        ...(typeof probeVersion === 'number' ? { probe_version: probeVersion } : {}),
-        ...(typeof canaryObj.provider === 'string' && canaryObj.provider.trim()
-          ? { provider: canaryObj.provider.trim() }
-          : {}),
-        ...(typeof canaryObj.model === 'string' && canaryObj.model.trim()
-          ? { model: canaryObj.model.trim() }
-          : {}),
-        ...(typeof canaryObj.native_image_input === 'boolean'
-          ? { native_image_input: canaryObj.native_image_input }
-          : {}),
-        ...(typeof canaryObj.image_tool_available === 'boolean'
-          ? { image_tool_available: canaryObj.image_tool_available }
-          : {}),
-        ...(typeof canaryObj.probe_context === 'string' && canaryObj.probe_context.trim()
-          ? { probe_context: canaryObj.probe_context.trim() }
-          : {}),
-        ...(typeof canaryObj.run_id === 'string' && canaryObj.run_id.trim()
-          ? { run_id: canaryObj.run_id.trim() }
-          : {}),
-      };
-    }
-
-    // plan ab072691 t1②：visual_provider {adapter, model}——两键均必填非空。
-    // model 必填的理由与 primary 的 adapter_model_pin 同源：没有冻结的 endpoint 就没有身份，
-    // 「声称已钉、实际未钉」是本框架反复付过代价的形态。
-    const visualProvider = visionObj.visual_provider;
-    if (visualProvider !== undefined) {
-      if (!visualProvider || typeof visualProvider !== 'object' || Array.isArray(visualProvider)) {
-        throw new Error('[framework-local-config] vision.visual_provider 必须是对象');
-      }
-      const vpObj = visualProvider as Record<string, unknown>;
-      rejectUnknownObjectKeys(vpObj, LOCAL_VISION_VISUAL_PROVIDER_KEYS, 'vision.visual_provider');
-      const vpAdapter = typeof vpObj.adapter === 'string' ? vpObj.adapter.trim() : '';
-      const vpModel = typeof vpObj.model === 'string' ? vpObj.model.trim() : '';
-      if (!vpAdapter) {
-        throw new Error('[framework-local-config] vision.visual_provider.adapter 必须是非空字符串');
-      }
-      if (!vpModel) {
-        throw new Error(
-          '[framework-local-config] vision.visual_provider.model 必须是非空字符串' +
-          '（provider 身份须冻结具体模型；不写 model 等于没有 provider）',
-        );
-      }
-      outVision.visual_provider = { adapter: vpAdapter, model: vpModel, ...normalizeModelRouteFields(vpObj) };
-    }
-
-    if (outVision.image_input_override || outVision.canary || outVision.visual_provider) {
-      out.vision = outVision;
-    }
-  }
-
-  // openspec device-readiness-and-completion：device 策略（个人级）。
-  // 旧配置无 device 键 → out.device 保持 undefined，消费方按 manual/disabled 语义处理，
-  // 行为与本改动前完全一致（round-trip 不丢字段、不臆造默认值写盘）。
+  // Device and model setup have independent ownership.
   const device = raw.device;
   if (device !== undefined) {
     if (!device || typeof device !== 'object' || Array.isArray(device)) {

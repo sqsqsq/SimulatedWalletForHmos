@@ -29,14 +29,10 @@ import {
 } from './change-unit-path';
 import { FEATURE_LOCK_NAME, readLockRecord, releaseLock, tryAcquireLock } from './goal-run-lock';
 import {
-  BLUEPRINT_PROJECTION_FILES,
   deriveBlueprintSkillInput,
   type BlueprintProjectionKind,
   type BlueprintSkillProjection,
-  inspectProjectionStamps,
-  materializeBlueprintSkillInputs,
-  type ProjectionRefresh,
-  recordedArtifactContentEquivalent,
+  retainChangeUnitConstructionMapping,
 } from './blueprint-skill-projection';
 import { validateChangeUnitDesign, readChangeUnitDesignOwnership } from './change-unit-design-gate';
 import { deriveModifiableModules } from './change-unit-feature-projection';
@@ -58,11 +54,11 @@ import {
 import { blueprintIdentityPointers, currentBlueprintIdentity, ownerBlueprintPointerIsStale } from './change-unit-blueprint-identity';
 import { BlueprintReviewResult, materializeBlueprintReview, summarizeBlueprintReviewResults } from './blueprint-review-materialization';
 import { observeChangeUnitCompletion } from './change-unit-completion';
-import { classifyGoalRunsDir } from './fidelity-shared';
+import { classifyGoalRunsDir } from './goal-runner-phase';
 import { loadEventsJsonlStrict, filterAuthoritativeEvents } from './goal-runner-phase';
 import { loadGoalManifestFromRun } from './goal-manifest';
 import { detectChangeUnitDependencyCycles } from './change-unit-dependencies';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
 
 export interface DesignPreparationEntry {
   /** 是否可以进入设计准备段。admitted blueprint + 0 CU 是**合法**入口。 */
@@ -141,6 +137,7 @@ export function acceptChangeUnitDecomposition(
   projectRoot: string,
   blueprintId: string,
   candidates: readonly ChangeUnitCandidateInput[],
+  heldBlueprintLocks?: BlueprintWriteLocks,
 ): AcceptedDecomposition {
   for (const candidate of candidates) {
     if (candidate.artifact.blueprint_id !== blueprintId) {
@@ -159,7 +156,7 @@ export function acceptChangeUnitDecomposition(
     const basis = readPendingCandidateAcceptanceBasis(path.resolve(projectRoot, manifest.report_dir), blueprint);
     if (basis) assertPendingCandidateAcceptanceReferences(basis.baseline, blueprint, basis.original, candidates);
   }
-  const accepted = acceptChangeUnitCandidates(projectRoot, candidates);
+  const accepted = acceptChangeUnitCandidates(projectRoot, candidates, heldBlueprintLocks);
   return {
     accepted,
     changeUnitIds: accepted.map(loaded => String(loaded.changeUnit.change_unit_id)).sort(),
@@ -237,10 +234,19 @@ export function reviseChangeUnitContent(projectRoot: string, blueprintId: string
         if (started > ended && !callerOwnsRun) return { revised: [], unchanged: [], busy: `${RECONCILE_BUSY_HINT}（${feature}/${runId} 的运行仍在执行）` };
         if (events.some(event => event.type === 'run_end' && (event.status === 'COMPLETED' || event.status === 'CHAIN_SLICE_COMPLETED'))) throw new ChangeUnitCandidateRejected('change_unit_candidate_design_rejected', `CU ${current.change_unit_id} 已有成功终局；补原义务走 successor，新增工作使用新 CU identity。`);
       }
-      const completionDir = featureFilePath(projectRoot, feature, 'completion');
-      if (fs.existsSync(completionDir) && fs.readdirSync(completionDir).some(name => name.endsWith('.json'))) throw new ChangeUnitCandidateRejected('change_unit_candidate_design_rejected', `CU ${current.change_unit_id} 已有 Feature completion 原件；投影缺失不能证明从未完成。`);
       const completion = observeChangeUnitCompletion(projectRoot, current);
       if (completion.state !== 'ABSENT') throw new ChangeUnitCandidateRejected('change_unit_candidate_design_rejected', `CU ${current.change_unit_id} 不能按未完成契约修订：${completion.state}；${completion.reasons.join('；')}`);
+      if (!candidate.construction_mapping && current.construction_mapping && (!candidate.artifact.construction_mapping
+        || stableStringify(candidate.artifact.construction_mapping) === stableStringify(current.construction_mapping))) {
+        const inherited = structuredClone(current.construction_mapping);
+        if (inherited.predicate_mappings) inherited.predicate_mappings = inherited.predicate_mappings.filter(row => candidate.artifact.target_predicates.some(item => item.predicate_id === row.predicate_id));
+        if (inherited.provide_mappings) inherited.provide_mappings = inherited.provide_mappings.filter(row => candidate.artifact.provides.some(item => item.provide_id === row.provide_id));
+        if (inherited.design_ref_mappings) inherited.design_ref_mappings = inherited.design_ref_mappings.filter(row => candidate.artifact.design_refs
+          .some(ref => stableStringify(ref.target) === stableStringify(row.design_ref)));
+        candidate.artifact.construction_mapping = inherited;
+      }
+      retainChangeUnitConstructionMapping(candidate.artifact, loadCanonicalBlueprint(projectRoot, blueprintId).blueprint, candidate.construction_mapping);
+      if (!candidate.artifact.construction_mapping) delete candidate.artifact.construction_mapping;
       validateChangeUnitCandidate(projectRoot, candidate, loaded);
       const content = (unit: ChangeUnitArtifact) => stableStringify({ ...unit, design_refs: [...unit.design_refs].sort((a, b) => stableStringify(a.target).localeCompare(stableStringify(b.target))) });
       if (content(current) === content(candidate.artifact)) { unchanged.push(current.change_unit_id); continue; }
@@ -259,19 +265,9 @@ export function reviseChangeUnitContent(projectRoot: string, blueprintId: string
     validateProvideConsumerRevisions(all.filter(row => !retired.has(String(row.changeUnit.change_unit_id)))
       .map(row => asChangeUnitArtifact(row.changeUnit)), pending.map(row => row.candidate.artifact));
     const written: LoadedChangeUnit[] = [];
-    const projectionBefore: Array<{ file: string; bytes?: Buffer }> = [];
     try {
       pending.forEach((row, index) => { writeCanonicalChangeUnit(row.loaded.canonicalPath, row.candidate.artifact, `${process.pid}-content-${index}`); written.push(row.loaded); });
-      for (const revision of revisions) if (revision.candidate.construction_mapping) {
-        const feature = deriveChangeUnitFeatureId(blueprintId, revision.candidate.artifact.change_unit_id);
-        for (const name of Object.values(BLUEPRINT_PROJECTION_FILES)) {
-          const location = resolveFeatureArtifact(projectRoot, feature, name);
-          projectionBefore.push({ file: location.exists ? location.actualPath : location.canonicalPath, ...(location.exists ? { bytes: fs.readFileSync(location.actualPath) } : {}) });
-        }
-        materializeBlueprintSkillInputs(projectRoot, feature, resolveProbeFrameworkRoot(projectRoot), undefined, undefined, revision.candidate.construction_mapping);
-      }
     } catch (error) {
-      for (const row of projectionBefore) if (row.bytes) fs.writeFileSync(row.file, row.bytes); else if (fs.existsSync(row.file)) fs.unlinkSync(row.file);
       for (const row of written) fs.writeFileSync(row.canonicalPath, row.bytes);
       throw new ChangeUnitCandidateRejected('change_unit_decomposition_write_failed', `内容修订写出失败，整批已回滚：${(error as Error).message}`);
     }
@@ -298,7 +294,6 @@ const IDENTITY_KEYS = ['revision', 'source_fingerprint', 'artifact_sha256'] as c
 
 export { identityNeutralDigest } from './identity-neutral-digest';
 
-const DERIVED_PROJECTION_FILES = Object.values(BLUEPRINT_PROJECTION_FILES);
 
 function identityKey(ref: Record<string, unknown> | undefined): string {
   return JSON.stringify(IDENTITY_KEYS.map(key => ref?.[key]));
@@ -309,51 +304,6 @@ function identityKey(ref: Record<string, unknown> | undefined): string {
  * `change_unit.change_unit_ref` 精确指向升版前本 CU 时，把它的 revision / artifact_sha256 与全部仍指向升版前蓝图身份的
  * `component-blueprint@1` 引用（design_ref_mappings[].design_ref 等）的三个身份字段改为升版后值——按原文位置替换标量，
  * 其余字节一个不动（内容变化仍由 plan 义务绑定过期交责任阶段）。返回 null = 不归本批维护（无 ref / ref 不是升版前本 CU）。
- */
-function repointHandWrittenContracts(
-  text: string,
-  cu: { blueprintId: string; changeUnitId: string; from: [number, string]; to: [number, string] },
-  blueprint: { from: Record<string, unknown>; to: Record<string, unknown> },
-): string | null {
-  const doc = YAML.parseDocument(text);
-  const ref = doc.getIn(['change_unit', 'change_unit_ref'], true);
-  if (!YAML.isMap(ref)) return null;
-  const same = (map: YAML.YAMLMap, values: Record<string, unknown>): boolean => Object.entries(values).every(([key, value]) => map.get(key) === value);
-  if (!same(ref, { blueprint_id: cu.blueprintId, change_unit_id: cu.changeUnitId, revision: cu.from[0], artifact_sha256: cu.from[1] })) return null;
-  const edits: Array<{ node: YAML.Scalar; value: unknown }> = [];
-  const edit = (map: YAML.YAMLMap, values: Record<string, unknown>): void => {
-    for (const [key, value] of Object.entries(values)) edits.push({ node: map.get(key, true) as YAML.Scalar, value });
-  };
-  edit(ref, { revision: cu.to[0], artifact_sha256: cu.to[1] });
-  YAML.visit(doc, { Map: (_key, map) => {
-    if (same(map, { artifact: 'component-blueprint@1', blueprint_id: cu.blueprintId, ...Object.fromEntries(IDENTITY_KEYS.map(key => [key, blueprint.from[key]])) })) {
-      edit(map, Object.fromEntries(IDENTITY_KEYS.map(key => [key, blueprint.to[key]])));
-    }
-  } });
-  let next = text;
-  for (const { node, value } of edits.sort((a, b) => b.node.range![0] - a.node.range![0])) {
-    const quoted = node.type === 'QUOTE_DOUBLE' ? JSON.stringify(String(value)) : node.type === 'QUOTE_SINGLE' ? `'${String(value)}'` : String(value);
-    next = next.slice(0, node.range![0]) + quoted + next.slice(node.range![1]);
-  }
-  const check = asRecord(asRecord(YAML.parse(next)?.change_unit)?.change_unit_ref);
-  if (check?.revision !== cu.to[0] || check?.artifact_sha256 !== cu.to[1]) throw new Error('contracts.yaml 身份指针原位替换后复核不一致');
-  return next;
-}
-
-/**
- * b2d7f4e9 §3.3：蓝图升 admitted revision 后，把 canonical CU 的三处蓝图身份指针
- * （revision / source_fingerprint / artifact_sha256）原位升到当前蓝图，CU `revision + 1`；
- * change_unit_id 与契约字段（provides / requires / target_predicates / touches / preserved_invariants /
- * design_refs 的 target 地址）不变。已完成与未完成 CU 同规则。
- *
- * 前提 = 既有 `evaluateChangeUnitCarryForward` 通过（判据不改），不通过进 `skipped` 带原因、不改写。
- * 三处指针身份本就不一致的 CU（例如按新蓝图手工追加了 touch）不是指针漂移而是契约变化，同样跳过——
- * 从未完成且无运行/已停住的活动 CU 可用 `reviseChangeUnitContent` 同 ID 修订；已完成后的新增交付或拆分/合并/迁移
- * 用新 ID + supersedes，补足已完成 CU 的原义务沿既有同 Feature 恢复。
- * 待写 CU 先全量 `validateChangeUnit`，任一失败整批不落盘；
- * 写入与 accept 同一原语，中途失败回滚本批。幂等：指针已指向当前蓝图的 CU 不在候选内。
- * Feature 身份只在冻结的完整 contracts 绑定证明内容等价时刷新；无法安全刷新则保留全部阶段文件，
- * canonical 指针照常升版，旧 Feature 引用由既有输入/绑定缺口回 spec/plan。Feature 的可复用性不决定 canonical 身份。
  */
 export function reconcileChangeUnitBlueprintRefs(
   projectRoot: string,
@@ -374,7 +324,7 @@ export function reconcileChangeUnitBlueprintRefs(
 }
 
 /** 一次取到的两层锁：`lockedChangeUnitIds` = 实际持有（含借来的）feature 锁的 CU；`release` 只放自己取的，借来的不放。 */
-export interface BlueprintWriteLocks { lockedChangeUnitIds: ReadonlySet<string>; release: () => void }
+export interface BlueprintWriteLocks { blueprintId: string; lockedChangeUnitIds: ReadonlySet<string>; release: () => void }
 
 /**
  * 两层锁的唯一取锁段（plan 9c3d7e1a §4.2 / §5.5）：蓝图锁 + `changeUnitIds` 各自 feature 的既有 feature 锁。调用方已持有的
@@ -420,7 +370,7 @@ export function acquireBlueprintWriteLocks(
       if (!lent && !take(lockPath)) return busy(`${blueprintId}/${changeUnitId} 的 feature 锁被另一执行者持有`);
       locked.add(changeUnitId);
     }
-    return { lockedChangeUnitIds: locked, release };
+    return { blueprintId, lockedChangeUnitIds: locked, release };
   } catch (error) {
     release();
     throw error;
@@ -464,7 +414,7 @@ function reconcileUnderLocks(projectRoot: string, blueprintId: string, mayWrite:
     return result;
   }
   const identity = currentBlueprintIdentity(current);
-  const pending: Array<{ loaded: LoadedChangeUnit; next: ChangeUnitRecord; feature: string; refresh?: ProjectionRefresh; contracts?: { file: string; bytes: Buffer; text?: string } }> = [];
+  const pending: Array<{ loaded: LoadedChangeUnit; next: ChangeUnitRecord }> = [];
   for (const loaded of units) {
     const cu = loaded.changeUnit;
     const changeUnitId = String(cu.change_unit_id);
@@ -488,14 +438,7 @@ function reconcileUnderLocks(projectRoot: string, blueprintId: string, mayWrite:
     const next = YAML.parse(loaded.bytes.toString('utf8')) as ChangeUnitRecord;
     for (const ref of blueprintIdentityPointers(next)) Object.assign(ref!, identity);
     next.revision = Number(cu.revision) + 1;
-    // Feature 来源不安全时不刷新阶段产物，canonical 指针仍照常升版。匹配来源戳只是刷新候选，
-    // writer 还必须用原完整 contracts 冻结绑定证明内容等价；手写身份维护也使用同一证明。
-    const feature = deriveChangeUnitFeatureId(blueprintId, changeUnitId);
-    const refresh = { changeUnitSha: loaded.artifactSha256, blueprintSha: String(pointers[0]?.artifact_sha256) };
-    const stamps = inspectProjectionStamps(projectRoot, feature, refresh);
-    const contractsFile = resolveFeatureArtifact(projectRoot, feature, BLUEPRINT_PROJECTION_FILES['contracts@1']);
-    const contracts = stamps === 'none' && contractsFile.exists ? { file: contractsFile.actualPath, bytes: fs.readFileSync(contractsFile.actualPath) } : undefined;
-    pending.push({ loaded, next, feature, ...(stamps === 'stamped' ? { refresh } : {}), ...(contracts ? { contracts } : {}) });
+    pending.push({ loaded, next });
   }
   // supersedes 是对被引用 CU 的精确引用（revision + artifact_sha256），升版会改变这两项。只维护升版前精确成立的引用：
   //  · 引用方本批不升版 → 被引用者也不升版（退役 CU 本就不贡献，升了反而让引用失效）；按引用链收敛到不动点；
@@ -541,74 +484,15 @@ function reconcileUnderLocks(projectRoot: string, blueprintId: string, mayWrite:
       );
     }
   }
-  for (const { loaded, next, contracts } of pending) {
-    if (!contracts) continue;
-    const id = String(next.change_unit_id);
-    try {
-      const text = repointHandWrittenContracts(contracts.bytes.toString('utf8'),
-        { blueprintId, changeUnitId: id, from: [Number(loaded.changeUnit.revision), loaded.artifactSha256], to: [Number(next.revision), bumpedSha.get(id)!] },
-        { from: asRecord(loaded.changeUnit.component_blueprint_ref)!, to: identity });
-      if (text !== null) contracts.text = text;
-    } catch (error) {
-      throw new ChangeUnitCandidateRejected('change_unit_blueprint_ref_bump_rejected', `CU ${id} 的 contracts.yaml 身份指针无法原位维护（整批未落盘）：${(error as Error).message}`);
-    }
-  }
   const written: LoadedChangeUnit[] = [];
-  const refreshed: Array<{ file: string; bytes: Buffer | null }> = [];
-  const rollback = (): void => {
-    for (const loaded of written) fs.writeFileSync(loaded.canonicalPath, loaded.bytes);
-    for (const item of refreshed) {
-      if (item.bytes) fs.writeFileSync(item.file, item.bytes); else fs.rmSync(item.file, { force: true });
-    }
-  };
   try {
     pending.forEach(({ loaded, next }, index) => {
       writeCanonicalChangeUnit(loaded.canonicalPath, next as unknown as ChangeUnitArtifact, `${process.pid}-bump-${index}`);
       written.push(loaded);
     });
-    // 手写 contracts 的身份指针与 CU 指针同批：temp → rename，登记原字节供整批回滚。
-    for (const { contracts } of pending) {
-      if (contracts?.text === undefined) continue;
-      const feature = pending.find(item => item.contracts === contracts)!.feature;
-      if (!recordedArtifactContentEquivalent(projectRoot, feature, 'contracts@1', contracts.file, YAML.parse(contracts.text))) {
-        continue;
-      }
-      const tmp = `${contracts.file}.tmp-${process.pid}`;
-      try {
-        fs.writeFileSync(tmp, contracts.text);
-        fs.renameSync(tmp, contracts.file);
-      } finally { fs.rmSync(tmp, { force: true }); }
-      refreshed.push({ file: contracts.file, bytes: contracts.bytes });
-    }
   } catch (error) {
-    rollback();
-    if (error instanceof ChangeUnitCandidateRejected && error.code === 'change_unit_blueprint_ref_bump_rejected') throw error;
-    throw new ChangeUnitCandidateRejected(
-      'change_unit_blueprint_ref_bump_write_failed',
-      `指针升版写出失败并已回滚本批：${(error as Error).message}`,
-    );
-  }
-  // 新投影依赖落盘后的 CU，所以刷新排在指针写出之后；任一失败按原字节回滚整批（指针 + 已刷新文件）。
-  const frameworkRoot = pending.some(item => item.refresh) ? resolveProbeFrameworkRoot(projectRoot, __dirname) : '';
-  for (const { loaded, feature, refresh } of pending) {
-    if (!refresh) continue;
-    const before = DERIVED_PROJECTION_FILES.map(name => {
-      const location = resolveFeatureArtifact(projectRoot, feature, name);
-      return location.exists
-        ? { file: location.actualPath, bytes: fs.readFileSync(location.actualPath) }
-        : { file: location.canonicalPath, bytes: null };
-    });
-    // 本项自身失败时由 writer 内部回滚（逐文件 temp→rename，写到一半的那份不落盘）；这里只登记已成功的项。
-    try {
-      materializeBlueprintSkillInputs(projectRoot, feature, frameworkRoot, refresh);
-      refreshed.push(...before);
-    } catch (error) {
-      rollback();
-      throw new ChangeUnitCandidateRejected(
-        'change_unit_blueprint_ref_bump_rejected',
-        `CU ${String(loaded.changeUnit.change_unit_id)} 升版后派生投影刷新失败（整批未落盘）：${(error as Error).message}`,
-      );
-    }
+    for (const loaded of written) fs.writeFileSync(loaded.canonicalPath, loaded.bytes);
+    throw new ChangeUnitCandidateRejected('change_unit_blueprint_ref_bump_write_failed', `指针升版写出失败并已回滚本批：${(error as Error).message}`);
   }
   result.bumped = pending.map(({ next }) => ({
     change_unit_id: String(next.change_unit_id),
@@ -662,16 +546,6 @@ export function deriveDesignPreparationReadiness(
       projection: deriveBlueprintSkillInput(projectRoot, feature, resolveProbeFrameworkRoot(projectRoot, __dirname), kind) }));
     const projectionIssues = projections.flatMap(({ kind, projection }) => projection.state === 'invalid'
       ? [{ kind, codes: projection.codes ?? [], detail: projection.detail }] : []);
-    const declared = projections[1].projection;
-    // Readiness admits the actual design, including a design which leaves construction choices
-    // to plan. A complete explicit mapping may be materialized; its absence is not invalid design.
-    if (declared.state === 'resolved' && (declared.value as import('./types').ContractsSpec).change_unit) try {
-      materializeBlueprintSkillInputs(projectRoot, deriveChangeUnitFeatureId(blueprintId, String(loaded.changeUnit.change_unit_id)), resolveProbeFrameworkRoot(projectRoot, __dirname));
-    } catch (error) {
-      // The current canonical design is valid. Conflicting stage output stays with its stage owner;
-      // readiness must not turn a preserved plan/use-case artifact into a design-author defect.
-      console.warn(`[change-unit readiness] 阶段产物保留，由原责任阶段核对：${String(error)}`);
-    }
     return {
       changeUnitId: String(loaded.changeUnit.change_unit_id),
       verdict: projectionIssues.length ? 'blocked' : design.verdict as string,

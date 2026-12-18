@@ -21,13 +21,6 @@ import {
   type PhaseContract,
   type SkillContract,
 } from './utils/skill-contract';
-import {
-  PHASE_OPTIONAL_OUTPUT_FILES_BY_PHASE,
-  PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE,
-  PHASE_OUTPUT_FILES_BY_PHASE,
-} from './utils/phase-evidence-manifest';
-import { COVERAGE_EVIDENCE_ARTIFACT, coverageEvidenceInventoryPath } from './utils/coverage-evidence';
-
 export interface ContractConsistencyIssue {
   code:
     | 'phase_missing'
@@ -99,17 +92,6 @@ function workflowTracks(artifact: WorkflowArtifact): FeatureTrack[] {
   return (artifact.tracks ?? ['full']) as FeatureTrack[];
 }
 
-function phaseOwnsInventoryPath(phaseName: string, relativePath: string): boolean {
-  const normalized = relativePath.replace(/\\/g, '/');
-  const basename = path.posix.basename(normalized);
-  const direct = [
-    ...(PHASE_OUTPUT_FILES_BY_PHASE[phaseName] ?? []),
-    ...(PHASE_OPTIONAL_OUTPUT_FILES_BY_PHASE[phaseName] ?? []),
-  ];
-  const relative = PHASE_OPTIONAL_OUTPUT_RELPATHS_BY_PHASE[phaseName] ?? [];
-  return direct.includes(basename) || relative.includes(normalized);
-}
-
 function producerMap(contracts: readonly SkillContract[]): Map<string, Set<string>> {
   const producers = new Map<string, Set<string>>();
   for (const contract of contracts) {
@@ -177,7 +159,7 @@ export function validateContractConsistency(
       continue;
     }
     const { contract, phase } = indexed;
-    if (phase.verifies.check !== artifact.check) {
+    if (artifact.check !== undefined && phase.verifies.check !== artifact.check) {
       issues.push({ code: 'check_provider', message: `${artifact.id}: contract check=${phase.verifies.check}，workflow check=${String(artifact.check)}` });
     }
     const expectedTracks = workflowTracks(artifact);
@@ -205,7 +187,6 @@ export function validateContractConsistency(
           } else {
             types.add(source.artifact);
             if (!registeredArtifactIds.has(source.artifact)) issues.push({ code: 'unregistered_artifact', message: `${artifact.id}/${input.id}: ${source.artifact}` });
-            if (!producers.get(source.artifact)?.size) issues.push({ code: 'missing_producer', message: `${artifact.id}/${input.id}: ${source.artifact} 无责任 producer` });
           }
         }
         if (types.size !== 1) issues.push({ code: 'capability_input', message: `${artifact.id}/${input.id}: source content types differ: ${[...types].join(',')}` });
@@ -226,13 +207,6 @@ export function validateContractConsistency(
       if (!registeredArtifactIds.has(output)) {
         issues.push({ code: 'unregistered_artifact', message: `${artifact.id}: produced artifact "${output}" 未注册` });
         continue;
-      }
-      const inventoryPaths = artifactPathsById?.get(output);
-      const ownsEvidenceOutput = inventoryPaths && (artifact.id === 'ut' && output === COVERAGE_EVIDENCE_ARTIFACT
-        ? !!coverageEvidenceInventoryPath(inventoryPaths)
-        : inventoryPaths.some(relativePath => phaseOwnsInventoryPath(artifact.id, relativePath)));
-      if (inventoryPaths && !ownsEvidenceOutput) {
-        issues.push({ code: 'evidence_ownership', message: `${artifact.id}: produced artifact "${output}" 未纳入该 phase evidence outputs` });
       }
     }
 

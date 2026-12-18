@@ -642,9 +642,9 @@ export function loadOhosTestModuleName(projectRoot: string, srcPath: string): st
  * 综合解析跑测试需要的全部元数据。
  * testRunner / timeoutMs 允许从 framework.config.json > toolchain.hmosDevice 覆盖；都不配置则走 hypium 默认。
  */
-export function loadOhosTestMetadata(projectRoot: string, srcPath: string): OhosTestMetadata {
-  const bundleName = loadAppBundleName(projectRoot);
-  const ohosTestModuleName = loadOhosTestModuleName(projectRoot, srcPath);
+export function loadOhosTestMetadata(projectRoot: string, srcPath: string, built?: { bundle: string; module: string }): OhosTestMetadata {
+  const bundleName = built?.bundle ?? loadAppBundleName(projectRoot);
+  const ohosTestModuleName = built?.module ?? loadOhosTestModuleName(projectRoot, srcPath);
   const cfg = loadHmosDeviceConfig(projectRoot) ?? {};
   const testRunner = cfg.testRunner || '/ets/testrunner/OpenHarmonyTestRunner';
   const testTimeoutMs = Number(cfg.aaTestTimeoutMs) || 60_000;
@@ -847,9 +847,9 @@ export function hdcTargetPrefix(): string[] {
   return t ? ['-t', t] : [];
 }
 
-function runHdc(args: string[], timeoutMs = 60_000): SpawnSyncReturns<string> {
+function runHdc(args: string[], timeoutMs = 60_000, serial?: string): SpawnSyncReturns<string> {
   const exe = resolveHdcExecutableSync();
-  return runHdcRaw(exe, [...hdcTargetPrefix(), ...args], {
+  return runHdcRaw(exe, [...(serial ? ['-t', serial] : hdcTargetPrefix()), ...args], {
     timeout: timeoutMs,
     maxBuffer: 64 * 1024 * 1024,
   });
@@ -861,8 +861,8 @@ export interface HdcBmDumpResult {
 }
 
 /** `hdc shell bm dump -n <bundleName>`，输出形态随 API 版本可能为 JSON 或混排文本。 */
-export function runHdcShellBmDump(bundleName: string, timeoutMs = 45_000): HdcBmDumpResult {
-  const ret = runHdc(['shell', 'bm', 'dump', '-n', bundleName], timeoutMs);
+export function runHdcShellBmDump(bundleName: string, timeoutMs = 45_000, serial?: string): HdcBmDumpResult {
+  const ret = runHdc(['shell', 'bm', 'dump', '-n', bundleName], timeoutMs, serial);
   const merged = `${ret.stdout ?? ''}\n${ret.stderr ?? ''}`;
   return { exitCode: ret.status ?? -1, output: merged.trim() };
 }
@@ -1093,9 +1093,9 @@ export function diagnoseHdcInstallFailure(output: string, exitCode: number): Hdc
  * 注意 hdc 即使 install 失败 stderr 也常为空，需要扫 stdout 找 "msg:install bundle successfully"
  * 之类标志位才稳。这里用 exit code 0 + 不含 "fail/error" 关键词作为成功判据。
  */
-export function installHap(hapPath: string): HdcInstallResult {
+export function installHap(hapPath: string, serial?: string): HdcInstallResult {
   const t0 = Date.now();
-  const ret = runHdc(['install', '-r', hapPath], 60_000);
+  const ret = runHdc(['install', '-r', hapPath], 60_000, serial);
   const out = truncate(`$ hdc install -r ${hapPath}\n${ret.stdout ?? ''}\n${ret.stderr ?? ''}`);
   const lower = out.toLowerCase();
   const hasFailureWord = /\bfailed\b|install failed|error\b/.test(lower) && !/successfully/.test(lower);
@@ -1183,37 +1183,82 @@ export function runAaTest(meta: OhosTestMetadata, testClasses?: string[], execut
 
 export function parseHypiumStdout(out: string): HypiumTestResult | undefined {
   const result: HypiumTestResult = { total: 0, passed: 0, failed: 0, skipped: 0, failures: [] };
-  let matched = false;
-  let curSuite = '';
-  let lastTest = '';
-  let pendingTest = '';
+  type Failure = HypiumTestResult['failures'][number];
+  type StatusFields = { suite?: string; test?: string; stack?: string; stream?: string; leadingStack?: string };
+  let frame: StatusFields = {};
+  let started: { suite: string; test?: string } | undefined;
+  let suite = '';
+  let lastFailure: Failure | undefined;
+  const pendingTails: Array<{ failure: Failure; stack: string }> = [];
+  const finishTails = () => {
+    if (lastFailure && frame.leadingStack) {
+      for (const { failure, stack } of pendingTails) failure.message = stack;
+      lastFailure.message = frame.leadingStack;
+    }
+    pendingTails.length = 0;
+  };
   for (const line of out.split(/\r?\n/)) {
-    // OHOS_REPORT_RESULT: stream=Tests run: X, Failure: Y, Error: Z, Pass: W, Ignore: V
-    const mSummary = line.match(/Tests run:\s*(\d+),\s*Failure:\s*(\d+),\s*Error:\s*(\d+),\s*Pass:\s*(\d+)(?:,\s*Ignore:\s*(\d+))?/);
+    const mSummary = /^OHOS_REPORT_RESULT:\s*(?:stream=)?Tests run:\s*(\d+),\s*Failure:\s*(\d+),\s*Error:\s*(\d+),\s*Pass:\s*(\d+)(?:,\s*Ignore:\s*(\d+))?/.exec(line.trim());
     if (mSummary) {
-      result.total = Number(mSummary[1]);
-      result.failed = Number(mSummary[2]) + Number(mSummary[3]);
-      result.passed = Number(mSummary[4]);
-      result.skipped = Number(mSummary[5] ?? 0);
-      matched = true;
+      const [, total, failure, error, passed, skipped] = mSummary;
+      result.native_summary = { total: Number(total), failure: Number(failure), error: Number(error), passed: Number(passed),
+        ...(skipped === undefined ? {} : { skipped: Number(skipped) }) };
+      result.total = result.native_summary.total;
+      result.failed = result.native_summary.failure + result.native_summary.error;
+      result.passed = result.native_summary.passed;
+      result.skipped = result.native_summary.skipped ?? 0;
+      // A stack alone at the end closes a run of legacy post-terminal stacks.
+      if (!frame.suite && !frame.test && !frame.stream && !frame.stack) finishTails();
+      else pendingTails.length = 0;
+      frame = {};
+      lastFailure = undefined;
       continue;
     }
-    const mClass = line.match(/OHOS_REPORT_STATUS:\s*class=(.+)/);
-    if (mClass) { curSuite = mClass[1].trim(); continue; }
-    const mTest = line.match(/OHOS_REPORT_STATUS:\s*test=(.+)/);
-    if (mTest) { lastTest = pendingTest = mTest[1].trim(); continue; }
-    const status = line.match(/OHOS_REPORT_STATUS_CODE:\s*(-?\d+)\s*$/);
-    if (status && Number(status[1]) !== 1) {
-      if (Number(status[1]) === 0 && pendingTest) (result.passed_tests ??= []).push({ suite: curSuite, test: pendingTest });
-      pendingTest = '';
-    }
-    const mStack = line.match(/OHOS_REPORT_STATUS:\s*stack=(.+)/);
-    if (mStack) {
-      result.failures.push({ suite: curSuite, test: lastTest || '<unknown>', message: mStack[1].trim() });
+    const field = /^OHOS_REPORT_STATUS:\s*(class|test|stack|stream)=(.*)$/.exec(line.trim());
+    if (field) {
+      const key = field[1] as 'class' | 'test' | 'stack' | 'stream';
+      const value = field[2].trim();
+      if (value && key === 'stack' && lastFailure && !lastFailure.message && !Object.keys(frame).length) {
+        frame.leadingStack = value;
+      } else if (value) frame[key === 'class' ? 'suite' : key] = value;
       continue;
     }
+    const status = /^OHOS_REPORT_STATUS_CODE:\s*(-?\d+)\s*$/.exec(line.trim());
+    if (!status) continue;
+    const statusCode = Number(status[1]);
+    suite = frame.suite ?? started?.suite ?? suite;
+    const test = frame.test ?? started?.test;
+    const notice = frame.stream && /^(Failure|Error) in (.+)$/u.exec(frame.stream);
+    const matchesFrame = notice && (!test || notice[2] === test || notice[2].startsWith(`${test},`) || notice[2].startsWith(`${test}:`));
+    if (lastFailure && frame.leadingStack) {
+      if (matchesFrame && statusCode !== 1) {
+        // This terminal frame identifies its own stack through the native stream.
+        frame.stack ??= frame.leadingStack;
+        pendingTails.length = 0;
+      } else if ((statusCode === 1 || statusCode === 0) && !frame.stack && !frame.stream) {
+        finishTails();
+      } else if (frame.test && !frame.stack && !frame.stream) {
+        // Until another late stack or a start/pass boundary confirms this order,
+        // the leading stack could belong to either failure. Never carry it into the new row.
+        pendingTails.push({ failure: lastFailure, stack: frame.leadingStack });
+      } else pendingTails.length = 0;
+    } else pendingTails.length = 0;
+    lastFailure = undefined;
+    if (statusCode === 1) {
+      started = { suite, test: frame.test };
+    } else {
+      if (matchesFrame || statusCode < 0 && (test || frame.stack || frame.stream)) {
+        lastFailure = { suite, test: test ?? '<unknown>', message: frame.stack ?? '', status_code: statusCode,
+          ...(matchesFrame ? { stream: frame.stream } : {}) };
+        result.failures.push(lastFailure);
+      } else if (statusCode === 0 && test) {
+        (result.passed_tests ??= []).push({ suite, test });
+      }
+      started = undefined;
+    }
+    frame = {};
   }
-  return matched ? result : undefined;
+  return result.native_summary ? result : undefined;
 }
 
 export function classifyAaTestFailure(
@@ -1225,7 +1270,9 @@ export function classifyAaTestFailure(
     return {
       kind: 'test_failed',
       summary: `Hypium 用例失败：total=${report.total} passed=${report.passed} failed=${report.failed} skipped=${report.skipped}`,
-      suggestion: '按失败用例堆栈修复 UT 预期、被测实现或 Spy/Stub 预设后重跑。',
+      suggestion: report.native_summary?.error
+        ? '核对原生 Error 对应的逐例记录和日志，按实际触发与观察判断原因并保留已有断言结果。'
+        : '按失败用例堆栈修复 UT 预期、被测实现或 Spy/Stub 预设后重跑。',
     };
   }
 
@@ -1276,6 +1323,7 @@ export interface OnDeviceUtOptions {
   feature?: string;
   reportDir?: string;
   testClasses?: string[];
+  sourceInstall?: { bundle: string; module: string; device: string; hapSha256: string };
   phase: string;
   /** 模块名（contracts.modules[].name，对应 build-profile.json5 modules[].name） */
   srcModuleName: string;
@@ -1317,7 +1365,7 @@ function recoverFromRuntimeLock(opts: OnDeviceUtOptions): ReturnType<typeof impo
   if (!projectRoot) return { recovered: false, note: '无 projectRoot，跳过运行期恢复' };
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const bridge = require('./device-recovery-bridge') as typeof import('./device-recovery-bridge');
-  return bridge.recoverAfterLockFailure(projectRoot);
+  return bridge.recoverAfterLockFailure(projectRoot, opts.sourceInstall?.device);
 }
 
 export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
@@ -1339,7 +1387,7 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
   // 1) 元数据
   let metadata: OhosTestMetadata;
   try {
-    metadata = loadOhosTestMetadata(opts.projectRoot, opts.srcPath);
+    metadata = loadOhosTestMetadata(opts.projectRoot, opts.srcPath, opts.sourceInstall);
     append(`[meta] bundle=${metadata.bundleName} module=${metadata.ohosTestModuleName} runner=${metadata.testRunner} timeoutMs=${metadata.testTimeoutMs}`);
   } catch (err) {
     const msg = (err as Error).message;
@@ -1373,6 +1421,13 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
       durationMs: Date.now() - t0,
     }, opts);
   }
+  const source = opts.sourceInstall;
+  const currentHap = () => !source ||
+    (require('./build-fingerprint') as typeof import('./build-fingerprint')).computeHapSha256Full(hap) === source.hapSha256;
+  if (source && (process.env.HARNESS_HDC_TARGET !== source.device || !currentHap())) {
+    const msg = '当前设备、bundle 或测试 HAP 与源码核验的装机授权不符。';
+    return finalize({ executed: false, failedAt: 'install', logExcerpt: msg, errors: [{ message: msg }], durationMs: Date.now() - t0 }, opts);
+  }
   append(`[hap] ${hap}`);
 
   // 3) 设备
@@ -1390,7 +1445,7 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
       durationMs: Date.now() - t0,
     }, opts);
   }
-  if (!dev.available) {
+  if (!dev.available || source && !dev.targets.includes(source.device)) {
     const msg = 'hdc 检测到 [Empty] —— 没有真机/模拟器在线。本规则不接受 SKIP，请先连接设备或启动模拟器。';
     return finalize({
       executed: false,
@@ -1441,11 +1496,15 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
 
   // R13：install 同样是设备操作边界——手机可能在装机前刚锁屏。与 aa test 同款语义：
   // 只在锁屏诊断命中时恢复一次，恢复失败就如实失败（不重试、不切目标）。
-  let install = installHap(hap);
+  if (!currentHap()) {
+    const msg = '经授权的测试 HAP 在装机前已变更。';
+    return finalize({ executed: false, failedAt: 'install', logExcerpt: msg, errors: [{ message: msg }], durationMs: Date.now() - t0 }, opts);
+  }
+  let install = source ? installHap(hap, source.device) : installHap(hap);
   if (!install.ok && install.diagnosis?.kind === 'device_locked') {
     const rec = recoverFromRuntimeLock(opts);
     append(`[device-recovery/install] ${rec.note}`);
-    if (rec.recovered) install = installHap(hap);
+    if (rec.recovered && currentHap()) install = source ? installHap(hap, source.device) : installHap(hap);
     else if (rec.systemSetup) install.diagnosis = { kind: 'ability_start_failed', systemSetup: rec.systemSetup, summary: rec.note, suggestion: rec.note };
   }
   append(install.output);
@@ -1475,12 +1534,13 @@ export function runOnDeviceUt(opts: OnDeviceUtOptions): OnDeviceUtRunResult {
   // 用户场景是"鸿蒙无法常亮 + 长时间无人值守"——invoke 前就绪门放行，跑到这里手机
   // 已自动锁屏。锁屏信号恰恰只在这一步才暴露（aa test 启动 Ability 失败）。
   // 授权边界与门完全一致：只用登记凭据、同 serial、失败即机器级锁死；未登记则零输入。
-  let aa = runAaTest(metadata, opts.testClasses);
+  const execute = source ? (args: string[], timeout?: number) => runHdc(args, timeout, source.device) : undefined;
+  let aa = runAaTest(metadata, opts.testClasses, execute);
   if (!aa.ok && aa.diagnosis?.kind === 'device_locked') {
     const rec = recoverFromRuntimeLock(opts);
     append(`[device-recovery] ${rec.note}`);
     if (rec.systemSetup) aa.diagnosis = { kind: 'aa_test_no_result', systemSetup: rec.systemSetup, summary: rec.note, suggestion: rec.note };
-    if (rec.recovered) aa = runAaTest(metadata, opts.testClasses); // 同 serial 重试原操作**一次**
+    if (rec.recovered) aa = runAaTest(metadata, opts.testClasses, execute); // 同 serial 重试原操作**一次**
   }
   append(aa.output);
   if (!aa.ok) {

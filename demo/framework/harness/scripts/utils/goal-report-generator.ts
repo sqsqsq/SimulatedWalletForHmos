@@ -2,18 +2,15 @@
  * Goal report generator — aggregates per-phase harness summaries into goal-report.{md,json}
  */
 
-import { featureReviewCoverageDisclosure } from './diff-scope';
-import { loadFidelityIntentSsot } from './fidelity-shared';
-import { resolveCompletionDisposition } from './verify-feature-completion';
+import { assessFeature } from './feature-assessment';
 import { resolveCurrentDisposition, renderCurrentDisposition, type CurrentDisposition } from './check-disposition';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { FeaturePhase, GoalRunStatus } from './phase-transition-policy';
-import type { PhaseSnapshotFiles, PhaseSnapshotVerifierEvidence } from './goal-phase-snapshot';
 import { relFeatureFile } from '../../config';
 import { collectAutoDecisions } from './headless-assumptions';
 import type { Disposition, WaitKind } from './adjudication';
-import { reduceRunState, type RecoveryDiagnostic } from './run-state-reducer';
+import { type RecoveryDiagnostic } from './run-state-reducer';
 
 export interface MustReviewItem {
   phase: FeaturePhase;
@@ -155,10 +152,8 @@ export interface GoalPhaseOutcome {
   interaction_question?: string;
   /** Set when closure gate blocked advance (open receipt / timeout). */
   advance_blocked?: boolean;
-  snapshot_files?: PhaseSnapshotFiles;
   /** plan d2f7a9c4：快照时点的 verifier 机器事实（从当前 subject 的报告解析）；
    *  校验不通过=null——此时快照里没有可采信的 verifier 结论，不猜。 */
-  verifier_evidence?: PhaseSnapshotVerifierEvidence | null;
   // P0-B/P0-D（codex P3）诊断保真：只读 goal-report 的下游也能看到真因原文。
   failure_kind_classified?: string;
   /** API 断流哨兵命中的 CLI 错误信封行（transient_api_error 时）。 */
@@ -397,12 +392,12 @@ export function generateGoalReportMarkdown(
   const pendingCount = mustReview.filter((i) => i.must_review !== false).length;
 
   // t8 状态语义收窄：状态行自带切片范围与审计项计数——"两行 PASS 被读成需求完成"
-  // 的事故形状在此显式拆穿；feature 级完成只认 verify-feature-completion。
+  // 的事故形状在此显式拆穿；完成读取当前独立工作结果。
   const statusSuffixParts: string[] = [];
   if (isSlice) {
     statusSuffixParts.push(
       `本 run 仅覆盖 ${executedPhases[0]}→${executedPhases[executedPhases.length - 1]}，` +
-        `完整链=${workflowChain.join('→')}；feature 级完成状态以 verify-feature-completion 为准`,
+        `完整链=${workflowChain.join('→')}；整单完成读取当前独立工作结果`,
     );
   }
   if (pendingCount > 0) {
@@ -420,16 +415,6 @@ export function generateGoalReportMarkdown(
     `- **Generated**: ${report.generated_at}`,
     '',
   ];
-
-  // plan f6b2d9a4 P2：三轴路由投影（与 goal-report.json 同一 SSOT 派生，头部固定渲染）
-  if (report.fidelity_routing) {
-    const fr = report.fidelity_routing;
-    lines.push(
-      `- **保真路由**（SSOT 派生）：inferred=${fr.inferred} → selected=${fr.selected} → effective=${fr.effective}` +
-      `${fr.clamped ? '（能力钳制）' : ''} · 严格度=${fr.strictness} · 素材=${fr.asset_acquisition_mode} · source=${fr.source}`,
-      '',
-    );
-  }
 
   if (report.recovery) {
     const r = report.recovery;
@@ -693,23 +678,6 @@ export function writeGoalReport(
   fs.mkdirSync(base, { recursive: true });
   const jsonPath = path.join(base, 'goal-report.json');
   const mdPath = path.join(base, 'goal-report.md');
-  // plan f6b2d9a4：三轴路由投影——从 fidelity-intent.json 单一 SSOT 派生（报告不自算，
-  // 防 intent/report/summary 三处结论漂移）；SSOT 缺失（非 UI/legacy）不注入。
-  try {
-    const routingSsot = loadFidelityIntentSsot(projectRoot, report.feature);
-    if (routingSsot) {
-      report.fidelity_routing = {
-        inferred: routingSsot.inferred_fidelity,
-        selected: routingSsot.selected_fidelity,
-        effective: routingSsot.effective_fidelity,
-        strictness: routingSsot.acceptance_strictness,
-        asset_acquisition_mode: routingSsot.asset_acquisition_mode,
-        clamped: routingSsot.clamped,
-        source: routingSsot.decision.source,
-        decision_id: routingSsot.decision.decision_id,
-      };
-    }
-  } catch { /* 投影失败不阻断报告 */ }
   // P1-6：events.jsonl 回放供四轴时间线（读取失败降级为空——报告永不因时间线炸）
   let axesEvents: Array<Record<string, unknown>> = [];
   try {
@@ -724,8 +692,7 @@ export function writeGoalReport(
     }
   } catch { /* ignore */ }
   try {
-    report.current_disposition = opts?.currentDisposition ?? report.current_disposition ?? resolveCompletionDisposition({ projectRoot, frameworkRoot: opts?.frameworkRoot,
-      feature: report.feature, runId: report.run_id, chain: opts?.workflowChain ?? report.phases.map(item => item.phase) });
+    report.current_disposition = opts?.currentDisposition ?? report.current_disposition ?? assessFeature(projectRoot, report.feature, { runId: report.run_id }).currentDisposition;
   } catch (error) {
     report.current_disposition = resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [{ phase: '*',
       id: 'required_check_conclusion', action: 'verify', affects: 'completion', severity: 'BLOCKER',
@@ -747,8 +714,9 @@ export function writeGoalReport(
       events: axesEvents,
       operatorNotes: collectOperatorNotes(projectRoot, report),
       disclosedFailures: collectDisclosedFailureRows(projectRoot, report),
-    }).trimEnd() + '\n\n' + featureReviewCoverageDisclosure(projectRoot, report.feature) + '\n',
+    }).trimEnd() + '\n',
     'utf-8',
   );
+  (require('./requirement-home') as typeof import('./requirement-home')).refreshRequirementHome(projectRoot, report.feature);
   return { jsonPath, mdPath };
 }

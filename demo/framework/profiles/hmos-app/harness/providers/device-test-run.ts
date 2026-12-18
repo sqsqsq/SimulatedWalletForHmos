@@ -10,7 +10,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync, type SpawnSyncReturns } from 'child_process';
-import { featurePhaseReportsDir, resolveHylyreToolConfig } from '../../../../harness/config';
+import { resolveHylyreToolConfig } from '../../../../harness/config';
 import { stripTrustAnchorEnv } from '../../../../harness/scripts/utils/process-integrity';
 import {
   diagnoseVendorTreeMismatch,
@@ -28,12 +28,7 @@ import {
   type HylyreVendorManifestShape,
   type VendorInstallable,
 } from '../hylyre-vendor-sync';
-import {
-  hdcTargetPrefix,
-  mergeEnvWithHdcOnPath,
-  resolveHdcExecutableSync,
-  runHdcRaw,
-} from '../hdc-runner';
+import { hdcTargetPrefix, resolveHdcExecutableSync, runHdcRaw } from '../hdc-runner';
 import { buildHylyreAppPageSaveArgv, resolveHylyrePageSaveNames } from '../device-test-page-save';
 import { resolveMainAbilityForBundle } from '../resolve-main-ability';
 import {
@@ -50,7 +45,6 @@ import {
   uiResetHintForOutcome,
 } from '../../../../harness/scripts/utils/adhoc-ui-reset-meta';
 import type { CapabilityProvider } from './types';
-import type { RuntimeStepTelemetry } from '../../../../harness/scripts/utils/runtime-step-evidence';
 import { resolveArtifact } from '../../../../harness/scripts/utils/hylyre-artifact-resolution';
 import { requireV1ForGate } from '../../../../harness/scripts/utils/hylyre-result-protocol';
 import type {
@@ -61,25 +55,23 @@ import type {
 } from '../../../../harness/scripts/utils/hylyre-result-protocol';
 
 export { buildHylyreAppPageSaveArgv, resolveHylyrePageSaveSlug, resolveHylyrePageSaveNames } from '../device-test-page-save';
-// d9e4b7c1 T2：evidence 合成入口（check-testing 协调层经 capability dispatch 调用）
-export { composeDeviceTestEvidence } from '../device-test-evidence';
 
 export const provider: CapabilityProvider = {
   id: 'hylyre',
   capability: 'device_test.run',
   exports: [
     'ensureHylyreReady',
-    'probeHylyreEvidenceCapability',
-    'preflightHylyreEvidenceCapability',
     'runHylyreDeviceTest',
     'parseHylyreTrace',
     'evaluateHylyreNativeEvidenceGate',
-    'composeDeviceTestEvidence',
     'runRequestTests',
+    'readRequestDeviceCaseStart',
+    'readRequestDeviceResetIdentity',
   ],
 };
 
-export { runRequestTests } from './device-test-request';
+export { readRequestDeviceCaseStart, runRequestTests } from './device-test-request';
+export { readRequestDeviceResetIdentity } from '../resolve-main-ability';
 
 // plan a6c4e9f2 T7a/T7b（inventory §一 G10）：最低版本/trace 门随 Step Outcome v1 一并提升。
 // 这两条常量与 `hylyre-result-protocol.ts` 的 dispatch 判别键必须同步——M1 的 typed consumer
@@ -121,15 +113,6 @@ export interface HylyreTraceEnvironment {
   [key: string]: unknown;
 }
 
-export interface HylyreEvidenceCapability {
-  mode: HylyreEvidenceMode;
-  native: boolean;
-  legacy: boolean;
-  providerId: 'hylyre';
-  providerVersion: string;
-  reason: string;
-}
-
 function compareVersionParts(a: string, b: string): number {
   const left = a.trim().replace(/^v/i, '').split(/[.-]/);
   const right = b.trim().replace(/^v/i, '').split(/[.-]/);
@@ -149,86 +132,6 @@ function compareVersionParts(a: string, b: string): number {
     if (cmp !== 0) return cmp;
   }
   return 0;
-}
-
-/**
- * Resolve the provider capability before content execution. Native 0.4.1+
- * evidence is independent of the legacy runtime telemetry bridge. The old
- * bridge is historical read-only compatibility, not a capability for new runs.
- */
-export function probeHylyreEvidenceCapability(opts: {
-  hylyreVersion: string;
-  manifestVersion: string;
-}): HylyreEvidenceCapability {
-  const version = opts.hylyreVersion.trim();
-  const manifestVersion = opts.manifestVersion.trim();
-  const versionAligned = Boolean(version && manifestVersion && version === manifestVersion);
-  const native = versionAligned && compareVersionParts(version, MIN_NATIVE_HYLYRE_VERSION) >= 0;
-  // The old collector is read-only compatibility for historical traces. New
-  // runs must not invoke its private Hylyre monkey-patch.
-  const legacyCapability = false;
-  const mode: HylyreEvidenceMode = native
-    ? 'native'
-    : legacyCapability
-      ? 'legacy'
-      : 'unsupported';
-  const reason = native
-    ? `hylyre@${version} + native CaseResult.steps[] schema gate`
-    : legacyCapability
-      ? `hylyre@${version} + legacy runtime telemetry transition bridge`
-      : `native/legacy evidence unsupported（installed=${version || '<missing>'}, manifest=${manifestVersion || '<missing>'}）`;
-  return {
-    mode,
-    native,
-    legacy: legacyCapability,
-    providerId: 'hylyre',
-    providerVersion: version,
-    reason,
-  };
-}
-
-/**
- * Read-only pre-run probe used by goal orchestration. It never installs or
- * invokes Hylyre; the definitive ready meta is still produced by
- * ensureHylyreReady inside the testing gate.
- */
-export function preflightHylyreEvidenceCapability(opts: {
-  projectRoot: string;
-}): HylyreEvidenceCapability {
-  const cfg = resolveHylyreToolConfig(opts.projectRoot);
-  const manifest = readVendorManifest(opts.projectRoot, cfg.vendor_dir);
-  const manifestVersion = manifest?.hylyre_version ?? '';
-  const envPy = (process.env.HYLYRE_PYTHON ?? '').trim();
-  const envHome = (process.env.HYLYRE_HOME ?? '').trim();
-  // The default/explicit HOME venv is an installation target owned by
-  // ensureHylyreReady. Do not turn its missing or stale installed version into
-  // a permanent goal defer while the vendor manifest can still be installed.
-  // HYLYRE_PYTHON is different: it is an explicit external interpreter and
-  // ensureHylyreReady must never upgrade it implicitly.
-  if (
-    !envPy &&
-    cfg.auto_install &&
-    manifestVersion &&
-    compareVersionParts(manifestVersion, MIN_NATIVE_HYLYRE_VERSION) >= 0
-  ) {
-    return {
-      mode: 'native',
-      native: true,
-      legacy: false,
-      providerId: 'hylyre',
-      providerVersion: manifestVersion,
-      reason: `vendor manifest Hylyre@${manifestVersion} 可由 ensureHylyreReady 自动安装/升级；最终 ready/doctor/trace gate 留给 testing。`,
-    };
-  }
-  const venvRoot = envHome
-    ? path.resolve(opts.projectRoot, envHome)
-    : path.resolve(opts.projectRoot, cfg.venv_dir);
-  const pythonPath = envPy || venvPython(venvRoot);
-  const installedVersion = fs.existsSync(pythonPath) ? pipShowVersion(pythonPath) : '';
-  return probeHylyreEvidenceCapability({
-    hylyreVersion: installedVersion,
-    manifestVersion,
-  });
 }
 
 // -------- 公共类型 --------
@@ -290,7 +193,6 @@ export interface HylyreTrace {
    */
   run_failure_kind?: RunFailureKind | string;
   error_kind?: string;
-  runtime_step_telemetry?: RuntimeStepTelemetry;
   [key: string]: unknown;
 }
 
@@ -345,6 +247,7 @@ export interface HylyreRunOptions {
   frameworkRoot?: string;
   feature?: string;
   reportDir?: string;
+  hypiumWorkDir?: string;
   phase: 'testing';
   pythonPath: string;
   derivedPlanPath: string;
@@ -376,6 +279,7 @@ export interface HylyreRunResult {
   tracePath: string | null;
   trace: HylyreTrace | null;
   logPath: string;
+  stdout: string;
   errors: Array<{ message: string; kind?: string }>;
 }
 
@@ -1764,7 +1668,8 @@ export function synthesizeTraceFromStepsBatchRun(args: {
 export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
   if (!opts.feature && (!opts.reportDir || !opts.stepsFilePath || !fs.existsSync(opts.stepsFilePath))) throw new Error('request requires reportDir and a real steps file');
   const errors: HylyreRunResult['errors'] = [];
-  const { reportsBase, hypiumWorkDir } = resolveHylyreRuntimeWorkDir(
+  const { reportsBase, hypiumWorkDir } = opts.reportDir && opts.hypiumWorkDir
+    ? { reportsBase: opts.reportDir, hypiumWorkDir: opts.hypiumWorkDir } : resolveHylyreRuntimeWorkDir(
     opts.projectRoot,
     opts.feature,
     opts.phase,
@@ -1918,6 +1823,7 @@ export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
         tracePath: tracePathResolved,
         trace: readJsonSafe<HylyreTrace>(tracePathResolved),
         logPath,
+        stdout: '',
         errors,
       };
     }
@@ -1976,7 +1882,8 @@ export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
     timeout: defaultRunTimeoutMs(opts),
   }) as SpawnSyncReturns<string>;
 
-  const runOut = `${run.stdout ?? ''}${run.stderr ?? ''}`;
+  const stdout = run.stdout ?? '';
+  const runOut = stdout + (run.stderr ?? '');
   if (run.error) {
     errors.push({ message: run.error.message });
   }
@@ -1989,7 +1896,7 @@ export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
   let batchUiResetHint: string | null = null;
   if (useStepsFile && exitCode === 0) {
     const syn = synthesizeTraceFromStepsBatchRun({
-      runOut,
+      runOut: stdout,
       feature: opts.feature,
       tracePath: tracePathResolved,
       reportPath: reportPathResolved,
@@ -1997,7 +1904,7 @@ export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
     batchLastStepIndex = syn.lastStepIndex;
     batchUiResetHint = syn.uiResetHint;
   } else if (useStepsFile && exitCode !== 0) {
-    const batch = parseStepsBatchFromRunOut(runOut);
+    const batch = parseStepsBatchFromRunOut(stdout);
     batchLastStepIndex = computeLastFailedStepIndex(batch);
     batchUiResetHint = uiResetHintForOutcome('failed', batchLastStepIndex);
   }
@@ -2157,6 +2064,7 @@ export function runHylyreDeviceTest(opts: HylyreRunOptions): HylyreRunResult {
     tracePath: fs.existsSync(tracePathResolved) ? tracePathResolved : null,
     trace,
     logPath,
+    stdout,
     errors,
   };
 }
@@ -2186,10 +2094,6 @@ export function parseHylyreTrace(tracePath: string): HylyreTrace | null {
     artifacts: typeof raw.artifacts === 'object' && raw.artifacts !== null ? (raw.artifacts as Record<string, unknown>) : undefined,
     retries: typeof raw.retries === 'number' ? raw.retries : undefined,
     tool_calls: Array.isArray(raw.tool_calls) ? (raw.tool_calls as Array<Record<string, unknown>>) : undefined,
-    runtime_step_telemetry:
-      raw.runtime_step_telemetry && typeof raw.runtime_step_telemetry === 'object'
-        ? (raw.runtime_step_telemetry as RuntimeStepTelemetry)
-        : undefined,
   };
 }
 
@@ -2336,8 +2240,7 @@ export function evaluateHylyreNativeEvidenceGate(opts: {
   const native = reasons.length === 0;
   const legacy = Boolean(
     opts.trace &&
-    LEGACY_TRACE_SCHEMA_VERSIONS.has(opts.trace.schema_version) &&
-    opts.trace.runtime_step_telemetry,
+    LEGACY_TRACE_SCHEMA_VERSIONS.has(opts.trace.schema_version),
   );
   return {
     mode: native ? 'native' : legacy ? 'legacy' : 'unsupported',

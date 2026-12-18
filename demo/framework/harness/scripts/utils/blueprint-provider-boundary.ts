@@ -1,7 +1,8 @@
 import * as fs from 'fs';
 import { conventionsPath, relConventions, isConventionsPathExplicitlyConfigured } from '../../config';
 import { extractHeadings } from './markdown-parser';
-import { isUiComponent, readComponentIndex } from './component-assets';
+import { isBlueprintUiTarget, readComponentIndex } from './component-assets';
+import { blueprintEvidencePath, blueprintSourceReferences } from './blueprint-provenance';
 import {
   BlueprintIssue,
   BlueprintRecord,
@@ -17,14 +18,12 @@ export const STATIC_BLUEPRINT_PROVIDERS = [
   'current-facts-discovery',
   'se-manual-contracts',
   'app-design-lens',
-  'independent-design-questioning',
   'conventions-knowledge',
   'component-assets',
 ] as const;
 
 /**
- * profile 是否具备 app-design-lens（当前仅 hmos-app）。唯一判定源：P1 checker 的
- * unsupported 判定与 init next-steps 的 `design_entry_ready` 同源读取。
+ * profile 是否具备 App 专用 design lens。通用蓝图使用同一组工程视图和契约。
  */
 export function profileHasDesignLens(profileName: string): boolean {
   return profileName === 'hmos-app';
@@ -35,23 +34,19 @@ const FORBIDDEN_WRITES =['goal_events', 'goal_receipt', 'goal_evidence', 'p2_rea
 const STATIC_PROVIDER_SOURCE_RULES: Record<string, { authority_rule: string; source_rule: string }> = {
   'current-facts-discovery': {
     authority_rule: 'Code, schema, interface, config, and tests are current-state authority.',
-    source_rule: 'Every assertion carries source_ref and source revision when available.',
+    source_rule: 'Adopted design inputs cite their original source and any frozen revision.',
   },
   'se-manual-contracts': {
     authority_rule: 'Authorized SE or contract owner is external-contract authority.',
-    source_rule: 'Every contract segment carries source_ref, verification ref, and provenance.',
+    source_rule: 'External contract segments cite their authority and verification.',
   },
   'app-design-lens': {
     authority_rule: 'Lens is not fact authority and cannot override inputs.',
     source_rule: 'Projection cites inputs, viewpoint contract, and lens rule version.',
   },
-  'independent-design-questioning': {
-    authority_rule: 'Questioning is not fact or decision authority.',
-    source_rule: 'Answers cite isolated blueprint, evidence package, and registered external inputs.',
-  },
   'conventions-knowledge': {
     authority_rule: 'Project conventions are stable knowledge input, not current-code authority.',
-    source_rule: 'Applicable facts cite the configured conventions file and exact heading id.',
+    source_rule: 'Applied conventions use verification_refs to cite the configured file and exact heading id.',
   },
   'component-assets': {
     authority_rule: 'Source is component fact authority; curation is human selection guidance.',
@@ -67,9 +62,19 @@ function readConventions(projectRoot: string): { text: string | null; missing: b
   }
 }
 
+function conventionReferences(blueprint: BlueprintRecord, projectRoot: string) {
+  const file = relConventions(projectRoot);
+  return blueprintSourceReferences(blueprint)
+    .filter(source => source.field === 'verification_refs' && blueprintEvidencePath(source.ref) === file);
+}
+
+export function blueprintConventionReferences(blueprint: BlueprintRecord, projectRoot: string): string[] {
+  return [...new Set(conventionReferences(blueprint, projectRoot).map(source => source.ref))];
+}
+
 export function validateBlueprintProviders(
   blueprint: BlueprintRecord,
-  context: { projectRoot?: string } = {},
+  context: { projectRoot?: string; appLens?: boolean } = {},
 ): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const providers = asRecords(blueprint.providers);
@@ -85,6 +90,7 @@ export function validateBlueprintProviders(
   }
   const byId = new Map(providers.map(provider => [getId(provider, 'provider_id'), provider]));
   for (const providerId of STATIC_BLUEPRINT_PROVIDERS) {
+    if (providerId === 'app-design-lens' && context.appLens === false) continue;
     const provider = byId.get(providerId);
     if (!provider) {
       out.push(issue(
@@ -127,31 +133,15 @@ export function validateBlueprintProviders(
         const explicit = isConventionsPathExplicitlyConfigured(context.projectRoot);
         const disabled = asset.missing && !explicit;
         const prefix = `${relConventions(context.projectRoot)}#`;
-        const facts = asRecords(asRecord(blueprint.discovery)?.facts)
-          .filter(fact => asRecord(fact.provenance)?.source_kind === 'convention');
-        const factRefs = new Set(facts.map(fact => String(asRecord(fact.provenance)?.source_ref ?? '')));
+        const usedRefs = conventionReferences(blueprint, context.projectRoot);
         if (readable) {
           const validRefs = new Set(extractHeadings(asset.text!).filter(heading => heading.level === 2).map(heading => `${prefix}${heading.text}`));
-          for (const ref of factRefs) {
-            if (!validRefs.has(ref)) out.push(issue('blueprint_convention_source_invalid', '$.discovery.facts', `惯例 fact 必须引用配置文件中的真实 id：${ref}`));
+          for (const { path, ref } of usedRefs) {
+            if (!validRefs.has(ref)) out.push(issue('blueprint_convention_source_invalid', path, `verification_refs 必须引用配置文件中的真实惯例 id：${ref}`));
           }
         }
-        // 节点/decision 只引用同一 fact；projection/review 无需建立第二份惯例集合。
-        const consumers = asRecords(blueprint.design_views).flatMap((view, viewIndex) =>
-          asRecords(view.nodes).map((node, nodeIndex) => ({ value: node, at: `$.design_views[${viewIndex}].nodes[${nodeIndex}]` })),
-        );
-        consumers.push(...asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions)
-          .map((decision, index) => ({ value: decision, at: `$.decisions_and_gaps.decisions[${index}]` })));
-        for (const { value, at } of consumers) {
-          const provenance = asRecord(value.provenance);
-          const refs = asStrings(value.verification_refs).filter(ref => ref.startsWith(prefix));
-          if (provenance?.source_kind === 'convention') refs.push(String(provenance.source_ref ?? ''));
-          for (const ref of new Set(refs)) {
-            if (!factRefs.has(ref)) out.push(issue('blueprint_convention_fact_missing', at, `惯例引用缺少同 source_ref 的 discovery fact：${ref}`));
-          }
-        }
-        if (!readable && facts.length > 0) {
-          out.push(issue('blueprint_conventions_provider_availability_mismatch', '$.discovery.facts', '惯例文件不可读时不得呈现已消费的 convention fact。'));
+        if (!readable && usedRefs.length > 0) {
+          out.push(issue('blueprint_conventions_provider_availability_mismatch', usedRefs[0].path, '已采用的惯例需可读：' + [...new Set(usedRefs.map(source => source.ref))].join('、')));
         }
         if (readable && provider.available !== true) {
           out.push(issue('blueprint_conventions_provider_availability_mismatch', `$.providers[${providers.indexOf(provider)}].available`, '惯例文件可读时 provider 必须标记 available=true。'));
@@ -167,7 +157,7 @@ export function validateBlueprintProviders(
     if (providerId === 'component-assets') {
       const base = `$.providers[${providers.indexOf(provider)}]`;
       if (provider.requirement !== 'optional') out.push(issue('blueprint_component_provider_requirement_invalid', base, 'component-assets 必须为 optional。'));
-      const hasUi = asRecords(blueprint.design_views).some(v => ['development', 'logical', 'scenarios'].includes(String(v.view_id)) && asRecords(v.nodes).some(isUiComponent));
+      const hasUi = asRecords(blueprint.design_views).some(v => ['development', 'logical', 'scenarios'].includes(String(v.view_id)) && asRecords(v.nodes).some(isBlueprintUiTarget));
       let available: boolean | undefined;
       if (context.projectRoot) {
         try { available = readComponentIndex(context.projectRoot) !== null; }

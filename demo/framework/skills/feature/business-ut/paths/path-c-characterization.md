@@ -31,7 +31,7 @@
 ## Step C6 — 共同收尾
 
 - 产出 `coverage-evidence.json`（`evidence_source` 以 ephemeral DAG / UT 标签为主）
-- 跑 harness `--phase ut`；需求侧规则按各自前提自然 SKIP（如 `branch_coverage_full` 无 use-cases、AC 覆盖族无 acceptance）；`[CHAR-*]` 起始标签直接满足 it 命名门禁
+- 经 [具名 UT 执行](../../../reference/business-ut-workflow-detail.md#具名-ut-执行)准备和运行实际测试文件。`[CHAR-*]` 标记当前行为，并与业务验收分别报告。
 
 ## 升级路径
 

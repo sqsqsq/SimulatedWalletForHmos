@@ -30,4 +30,4 @@
 
 ## 回归基线（fixtures）
 
-_profile 重构后，`cd framework/harness && npm test`（unit + fixtures）应保持 **零失败**。`run-tests.ts` 扫描根为 **相对 `framework/` 的路径表** `FIXTURE_TREE_ROOTS_REL_TO_FRAMEWORK`（见 `harness/tests/run-tests.ts`）：含 `harness/tests/fixtures/`（多为说明）、`profiles/hmos-app/...`（`init`/`prd`/`v2_2`）、`profiles/generic/...`（如 `profile_generic`）。新建 profile 的契约基线时请落盘对应目录并把该树根 **追加到该常量表**。逻辑名冲突会抛错。
+Maison 源码仓新增或修改 profile 后，在源码仓根运行 `npm test`（包含 unit、profile 与有效 fixtures）。fixture 发现器递归读取 `harness/tests/fixtures/` 及各 `profiles/<id>/harness/tests/fixtures/`，同时带有 `INPUT/` 目录与 `CMD.json` 文件的目录作为用例，逻辑路径不得重复。消费者发布件中的 `npm test` 执行全局检查。

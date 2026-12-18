@@ -21,16 +21,10 @@ import {
 } from './config-field-merger';
 import { updateLocalConfig } from './framework-local-config';
 import type { FrameworkLocalConfig } from './framework-local-config';
-import type { ProviderRef } from './types';
-import { resolveVisualProviderCliSelection } from './goal-manifest-cli';
-import {
-  formatVisualProviderSupportList,
-  isVisualProviderSupported,
-} from './adapter-catalog';
 import type { InitTask, InitTaskPlan } from './init-task-planner';
 import type { TaskDecision } from '../init-orchestrate';
 import { applyLegacySkillBridgeCleanup, type BackupSession } from './legacy-skill-bridge-cleanup';
-import { computeHooksConfigUpsert } from './hooks-config-upsert';
+import { computeHooksConfigFileUpsert } from './hooks-config-upsert';
 import { resolveMaterializedAdaptersForCleanup } from './materialized-adapters-resolve';
 import type { CleanupEffects, CleanupResult } from './init-sync-telemetry';
 import { detectRepoLayout } from '../../repo-layout';
@@ -71,12 +65,6 @@ export interface InitExecutionContext {
   /** personal setup */
   activeAdapter?: string;
   devecoInstallPath?: string;
-  /**
-   * plan ab072691 t1③：只读视觉 provider 的用户选择（registry `setup.visual_provider`
-   * 收集后由 Skill 注入）。**agent 不手写 framework.local.json**——写盘唯一走
-   * record-visual-provider 任务的 updateLocalConfig。缺省=用户跳过，本轮 blind。
-   */
-  visualProvider?: ProviderRef;
   confirmAnswers?: Record<string, boolean>;
   /** CREATE 模式 ensure-config：整文件 JSON（由 Skill 在 S2 收集后注入） */
   configWritePayload?: Record<string, unknown>;
@@ -157,20 +145,20 @@ export function preflightValidateHooksConfigTargets(
       adapterName: ctxLike?.adapterName,
       materializedAdapters: ctxLike?.materializedAdapters,
     } as InitExecutionContext;
-    // 第十轮 codex P1：只查 primary 会漏 secondary adapter（如 ["claude","cursor"] 时
-    // materialize-adapter:cursor 仍会写 cursor 的 hooks_config 目标）——取
-    // 上下文 + config materialized_adapters 的并集，全部 dry-run。
+    // 校验实际会写的包。显式项目选择优先于磁盘中升级前的 adapter 列表。
     const names = new Set<string>();
     const add = (n?: string | null) => {
       const t = (n ?? '').trim();
       if (t) names.add(t);
     };
-    add(ctxLike?.adapterName);
     for (const n of ctxLike?.materializedAdapters ?? []) add(n);
-    const sources = loadFrameworkConfigWithSources(projectRoot);
-    if (Array.isArray(sources.projectRaw?.materialized_adapters)) {
-      for (const n of sources.projectRaw!.materialized_adapters) {
-        if (typeof n === 'string') add(n);
+    if (!names.size) {
+      add(ctxLike?.adapterName);
+      const sources = loadFrameworkConfigWithSources(projectRoot);
+      if (Array.isArray(sources.projectRaw?.materialized_adapters)) {
+        for (const n of sources.projectRaw!.materialized_adapters) {
+          if (typeof n === 'string') add(n);
+        }
       }
     }
     if (names.size === 0) add(resolvePrimaryAdapter(pseudoCtx));
@@ -192,11 +180,7 @@ export function preflightValidateHooksConfigTargets(
         const targetRel = f.targetRel.replace(/\\/g, '/');
         if (seenTargets.has(targetRel)) continue;
         const tgAbs = path.join(projectRoot, f.targetRel);
-        const upsert = computeHooksConfigUpsert(
-          fs.existsSync(tgAbs) ? fs.readFileSync(tgAbs, 'utf-8') : null,
-          fs.readFileSync(tplAbs, 'utf-8'),
-          projectRoot,
-        );
+        const upsert = computeHooksConfigFileUpsert(tgAbs, fs.readFileSync(tplAbs, 'utf-8'), projectRoot);
         if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
           seenTargets.add(targetRel);
           problems.push({ adapterName, targetRel, note: upsert.note ?? upsert.status });
@@ -252,11 +236,7 @@ function assertStructuredUpsertTargetsMergeable(
     const tplAbs = path.join(fwRoot, f.templateRel);
     if (!fs.existsSync(tplAbs)) continue; // 模板缺失由 syncTemplateTarget 报错口径处理
     const tgAbs = path.join(ctx.projectRoot, f.targetRel);
-    const upsert = computeHooksConfigUpsert(
-      fs.existsSync(tgAbs) ? fs.readFileSync(tgAbs, 'utf-8') : null,
-      fs.readFileSync(tplAbs, 'utf-8'),
-      ctx.projectRoot,
-    );
+    const upsert = computeHooksConfigFileUpsert(tgAbs, fs.readFileSync(tplAbs, 'utf-8'), ctx.projectRoot);
     if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
       blocked.push({ targetRel: normalizeTargetRel(f.targetRel), effect: 'blocked' });
     }
@@ -319,11 +299,7 @@ function syncTemplateTarget(
   // 目标必须走结构化合并（与 applyInitMechanismSync 同语义），否则 secondary adapter
   // 物化时宿主共享 hooks.json 会被当普通字节整文件覆盖。
   if (file.kind === 'structured_upsert') {
-    const upsert = computeHooksConfigUpsert(
-      fs.existsSync(tgAbs) ? fs.readFileSync(tgAbs, 'utf-8') : null,
-      tplBuf.toString('utf-8'),
-      ctx.projectRoot,
-    );
+    const upsert = computeHooksConfigFileUpsert(tgAbs, tplBuf.toString('utf-8'), ctx.projectRoot);
     if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
       return { targetRel: norm, effect: 'blocked' };
     }
@@ -477,7 +453,7 @@ export function executeInitTask(
   action: TaskDecision['action'],
   ctx: InitExecutionContext,
 ): InitTaskExecutionResult {
-  const adapterName = resolvePrimaryAdapter(ctx);
+  const adapterName = typeof task.params?.adapter === 'string' ? task.params.adapter : resolvePrimaryAdapter(ctx);
 
   switch (task.id) {
     case 'ensure-config': {
@@ -638,13 +614,6 @@ export function executeInitTask(
       return { message: runHarnessInstall(ctx.harnessRoot) };
     case 'run-global-phases':
       return { message: runGlobalPhases(ctx.harnessRoot, ctx.projectRoot) };
-    case 'materialize-entry-file': {
-      const { adapter, renderEnv } = loadInspectorEnv(ctx, adapterName);
-      if (!adapter.entryFile) throw new Error('无 entryFile');
-      return executionFromSyncResult(
-        syncTemplateTarget(ctx, adapter, renderEnv, adapter.entryFile.targetRel),
-      );
-    }
     case 'assert-active-adapter-materialized': {
       const active = ctx.activeAdapter?.trim();
       if (!active) throw new Error('assert-active-adapter-materialized 需要 executionContext.activeAdapter');
@@ -682,46 +651,6 @@ export function executeInitTask(
       }
 
       return { message };
-    }
-    case 'record-visual-provider': {
-      // plan ab072691 t1③：只读视觉 provider 的**机器写盘**入口（agent 不手写 JSON）。
-      // 未注入 visualProvider 时保持未配置、不写 local；这不是质量授权，严格需求是否
-      // 可继续由 requirement/capability 门禁裁决。
-      const sel = ctx.visualProvider;
-      const adapter = sel?.adapter?.trim();
-      const model = sel?.model?.trim();
-      if (!adapter && !model) {
-        return {
-          message:
-            '未提供 visualProvider，保持未配置（不写入 local）；严格视觉需求将由 capability 门禁诚实 defer。',
-        };
-      }
-      if (!adapter || !model) {
-        // 半个身份既冻结不了也回放不了：任务 failed，让 agent 重新收集，而不是写半条记录。
-        throw new Error(
-          'record-visual-provider 需要 visualProvider.{adapter,model} 成对提供' +
-          `（缺 ${adapter ? 'model' : 'adapter'}）`,
-        );
-      }
-      const fwRoot = frameworkRootFromCtx(ctx);
-      if (!isVisualProviderSupported(fwRoot, adapter)) {
-        // 资格判据唯一来自 adapter catalog 的 visual_provider 完整声明。
-        // 这里 failed 即「请重选或跳过」，框架**不**替用户改选、**不** fallback。
-        throw new Error(
-          `record-visual-provider: adapter ${adapter} 暂未接入视觉 provider。` +
-          `当前支持：${formatVisualProviderSupportList(fwRoot)}。` +
-          '请重新选择，或跳过并以 blind 模式继续。',
-        );
-      }
-      const provider = resolveVisualProviderCliSelection({ 'visual-adapter': adapter, 'visual-model': model,
-        'visual-provider': sel?.provider, 'visual-reasoning': sel?.reasoning_effort, 'visual-model-config': sel?.config_source }, ctx.projectRoot, sel);
-      updateLocalConfig(ctx.projectRoot, (cur) => ({
-        ...cur,
-        vision: { ...cur.vision, visual_provider: provider },
-      }));
-      return {
-        message: `已写入 framework.local.json vision.visual_provider=${adapter}:${model}`,
-      };
     }
     case 'detect-deveco': {
       const report = detectScan();

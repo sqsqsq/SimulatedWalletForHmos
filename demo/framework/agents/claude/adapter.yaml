@@ -26,7 +26,7 @@ rules:
 
 
 # Claude Code 的 .claude/settings.json：注册 Stop / PreToolUse 等 hook，
-# 是「弱模型工作流强制门」Layer 3 物理拦截的入口。原样拷贝，不做占位符替换。
+# 结构化合并 Maison 自有注册，保留宿主其他配置及客户端原生变量。
 settings_file:
   template_path: templates/settings.json        # 相对于 adapter 目录
   target_path: .claude/settings.json            # 相对于实例工程根
@@ -35,7 +35,7 @@ settings_file:
 # Claude Code 的 .claude/hooks/*.mjs：由 settings_file 注册并由 Claude Code 进程触发，
 # 通过 stdin 接收 JSON payload，通过 stderr + exit code 与客户端协议通信。
 # 关键脚本：
-#   - check-phase-completion.mjs（Stop hook，按 CLAUDE.md §5.1 四条件物理拦截"假完成"）
+#   - check-phase-completion.mjs（Stop hook，观察原 Goal 的当前交付结论与续接命令）
 #   - guard-framework-write.mjs（PreToolUse hook，拦编辑类工具写只读 vendored framework/；
 #     判定核心在发布件 framework/agents/shared/，plan e8f5a2c7 G1a）
 hooks:
@@ -52,7 +52,6 @@ user_confirmation:
   interaction_renderer_rule: templates/rules/interaction-renderer.md
 
 # 多模态：Claude Read 工具可读 sidecar；交互 composer 与 claude -p headless 两态均 tool_read
-image_input: tool_read
 
 deprecated_artifacts:
   - path: agents/verifier.md
@@ -69,7 +68,6 @@ deprecated_artifacts:
     hook_configs: [settings.json, settings.local.json]
     reason: "plan d2f7a9c4：SubagentStop 发布链整体删除，verifier 报告改由调用方写出；settings.json 已无注册，遗留脚本是死文件"
 
-# 视觉委托（plan ab072691）：本 adapter 可作**只读视觉 provider**。
 # 只读手段=只读工具集合（`--tools Read`）叠加锁定版 safe mode 的定制隔离；
 # **绝不复用** goal headless 的全权限 argv。
 # 运行时 argv SSOT：harness/scripts/utils/visual-provider-invoke.ts（本字段是声明面与资格面）。
@@ -97,12 +95,6 @@ deprecated_artifacts:
 #    无法凭空增加写工具；物理只读由工具可见性保证，纵深防御非当前正确性所需，按裁剪原则不加。
 #    **复检触发**：升级 claude CLI 锁定版本时重跑 tasks 7.7 smoke——若 `--tools` 语义或 init 的
 #    `tools` 回报发生变化，本裁决须重审。
-visual_provider:
-  readonly_invoke: safe_mode_read_only_tools
-  image_transport: prompt_path
-  stdout_envelope: stream_json_result
-  model_replay: '--model'
-
 goal_capability:
   # 两运输交同一工作单元请求；隔离声明表示真实专用执行上下文能力。
   # 原生会话定位取自调用事件流，--resume 使用准确 ID；权限/系统约束变化须重建。
@@ -137,7 +129,7 @@ post_install_hooks: []
 notes: |
   - 提供 slash 路由模板：catalog-bootstrap / glossary-bootstrap、conventions-bootstrap / component-catalog-bootstrap、extension、goal-mode、code-graph、
     component-design 统一设计入口、change-unit-progression / component-closure 施工与闭环入口、
-    spec/plan/coding/code-review/business-ut/device-testing 六篇 feature skill、
+    coding、code-review、business-ut 和 device-testing 四个专项，
     framework-init（framework-init.md）。个人 setup 无 slash，由阶段入口 `--ensure` 内联完成。
   - **claude-kernel 家族模板 SSOT**（plan c7a9e2f4）：本目录 templates/ 的 agents/（phase-executor）、
     hooks/、rules/、goal-condition.md 同时被 codeagent adapter 跨目录引用（agents/codeagent/
@@ -149,8 +141,7 @@ notes: |
     `target_*` 为准，不因具体业务仓名而异。
   - settings.json 里的 `${CLAUDE_PROJECT_DIR}` 是 Claude Code CLI 注入的运行时变量，
     指向实例工程根；不要把它误当成 framework 的 `{{PROJECT_NAME}}` 占位符——本
-    adapter 的 settings_file / hooks 落地时**不做占位符替换**，原样拷贝。
-  - hooks 脚本依赖 `framework/harness/state/.current-phase.json` 与
-    `framework/harness/scripts/check-receipt.ts`，两者都是 framework 共通资产，
-    与 adapter 解耦；因此 hook 脚本不需要在不同 adapter 间复制逻辑。
+    adapter 的 settings_file / hooks 落地时保留该变量原文。settings_file 合并自有注册，hooks 脚本原样复制。
+  - Stop hook 通过 `framework/harness/scripts/assess.ts` 读取已绑定原请求的当前完成结论；
+    文件编辑守卫与 CodeAgent 共用保护逻辑。
   - `.claude/rules/interaction-renderer.md`：Claude 交互渲染 **BLOCKER**；与 CLAUDE.md 同优先级。

@@ -36,7 +36,6 @@ export interface ClosureFeatureInput {
   contracts_sha256: string | null;
   acceptance_sha256: string | null;
   completion_sha256: string | null;
-  evidence_manifest_hashes: string[];
   projection_issue_ids: string[];
   use_cases_required: boolean;
   dag_required: boolean;

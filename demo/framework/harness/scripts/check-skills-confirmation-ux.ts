@@ -39,8 +39,6 @@ const TEXT_LIKE_EXTENSIONS = new Set([
   '.md', '.mdc', '.yaml', '.yml', '.template.md', '.md.template',
 ]);
 const CLAUDE_SLASH_COMMANDS = [
-  'commands/spec.md',
-  'commands/plan.md',
   'commands/coding.md',
   'commands/code-review.md',
   'commands/business-ut.md',
@@ -705,16 +703,6 @@ function lintOneFile(rel: string, content: string): CheckResult[] {
       `${rel} 仍要求逐行打字且无 gate/编号菜单`,
       [rel],
     ));
-  }
-
-  if (rel.includes('spec/SKILL.md') && needsConfirmUx) {
-    if (!/\[x\]/.test(content) || !content.includes('术语映射')) {
-      results.push(blocker(
-        'artifact_checkbox_unchanged',
-        'spec 须保留术语映射表 [x] BLOCKER',
-        [rel],
-      ));
-    }
   }
 
   return results;

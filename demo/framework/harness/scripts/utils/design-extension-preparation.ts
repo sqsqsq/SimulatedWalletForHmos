@@ -4,7 +4,7 @@ import { loadFrameworkConfig } from '../../config';
 import { loadInstanceExtensions } from '../../extension-loader';
 import { prepareExtensionPlugins } from './extension-lifecycle';
 import { componentBlueprintPath } from './component-blueprint-path';
-import { resolveRequirementReferenceImages } from './fidelity-shared';
+import { resolveRequirementReferenceImages } from './request-intake';
 import { assembleKnowledge, DESIGN_PREPARATION_AT, extensionResourceSha256, renderKnowledge, type KnowledgeAssembly } from './knowledge-context';
 import { realProjectPath } from './project-relative-path';
 import type { ExtensionBinding } from './types';
@@ -118,7 +118,7 @@ export function prepareDesignExtensions(input: DesignPreparationInput): DesignPr
       return [];
     }
   });
-  const referenceImages = resolveRequirementReferenceImages(root, input.blueprintId, input.requirement, { requirementSourceFiles: sourceFiles })
+  const referenceImages = resolveRequirementReferenceImages(root, input.requirement, { requirementSourceFiles: sourceFiles })
     .flatMap(file => {
       try { return [toRelative(root, fileInProject(root, toRelative(root, file)))]; } catch { return []; }
     });

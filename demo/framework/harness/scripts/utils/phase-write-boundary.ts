@@ -2,12 +2,11 @@ import type { GoalRunEvent } from './goal-runner-phase';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { COVERAGE_EVIDENCE_PRODUCER, readRepairResponsibilityContracts, normalizeResponsibilityPath, workUnitExtensionControlRoot, workUnitMayWritePath, workUnitWriteDomains } from './repair-responsibility';
+import { isAgentInstructionPath, readRepairResponsibilityContracts, normalizeResponsibilityPath, workUnitExtensionControlRoot, workUnitWriteDisposition, workUnitWriteDomains } from './repair-responsibility';
 import type { PhaseWriteDomainKind, PhaseWriteBoundaryResolution, ResolvePhaseWriteBoundaryOptions } from './repair-responsibility';
 import type { CurrentDispositionProblem } from './check-disposition';
 import { validateProjectRelativePath } from './project-relative-path';
 export { partitionConstructionFiles } from './repair-responsibility';
-export { workUnitProtectedRecordPaths } from './repair-responsibility';
 export type { PhaseWriteDomainKind, PhaseWriteMatchKind, PhaseWriteDomain, PhaseWriteBoundaryResolution, ResolvePhaseWriteBoundaryOptions } from './repair-responsibility';
 
 const normalizeRelative = normalizeResponsibilityPath;
@@ -130,9 +129,8 @@ export function capturePhaseInvocationSnapshot(
   const runtimeExcluded = normalizeAll(options.runtimeExcluded);
   const ownedPrefixes = normalizeAll(options.ownedPrefixes);
   const immutableInputs = normalizeAll(resolution.immutableInputPaths);
-  const coverage = resolution.executionRole === 'author' ? resolution.domains?.find(domain => domain.source === COVERAGE_EVIDENCE_PRODUCER)?.path : undefined;
   const included = new Set(normalizeAll([...(options.includeFiles ?? []), ...immutableInputs,
-    ...(coverage ? [coverage] : []), ...(resolution.verifierResultPath ? [resolution.verifierResultPath] : [])]));
+    ...(resolution.verifierResultPath ? [resolution.verifierResultPath] : [])]));
   let runnerPreflightPath: string | undefined;
   if (resolution.executionRole === 'author') {
     const { harnessPreflightPath } = require('./capability-preflight') as typeof import('./capability-preflight');
@@ -279,17 +277,35 @@ export function phaseWriteWindows(pre: PhaseInvocationSnapshot, binding: PhaseIn
   return { kind: 'checked', beforeBinding: changes(prior, 'before_binding'), returned: changes(returned, window), window };
 }
 
+export function unchangedPhaseFileSha256(file: string,
+  { pre, binding, post }: { pre: PhaseInvocationSnapshot; binding: PhaseInvocationSnapshot | null; post: PhaseInvocationSnapshot }): string | undefined {
+  if (!binding || pre.failureReason || binding.failureReason || post.failureReason) return;
+  const entry = (snapshot: PhaseInvocationSnapshot) => snapshot.entries.find(row => row.path === file && row.kind === 'file');
+  const sha = entry(pre)?.sha256;
+  if (sha && /^[0-9a-f]{64}$/.test(sha) && entry(binding)?.sha256 === sha && entry(post)?.sha256 === sha) return sha;
+}
+
+export function hasRestoredPhaseWriteViolation(events: readonly GoalRunEvent[], invokeId: string): boolean {
+  return events.some(event => {
+    if (event.type !== 'phase_write_violation' || event.invoke_id !== invokeId) return false;
+    const rows = (event as { violations?: unknown }).violations;
+    return Array.isArray(rows) && rows.length > 0 && rows.every(row => row?.authority_confirmed === true
+      && row.window === 'execution_window' && typeof row.pre_sha256 === 'string' && /^[0-9a-f]{64}$/.test(row.pre_sha256)
+      && row.pre_sha256 === row.post_sha256);
+  });
+}
+
 /** A window can invalidate signed inputs without attributing the edit to the caller. */
 export function affectsInvocationAuthority(
-  resolution: Pick<PhaseWriteBoundaryResolution, 'projectRoot' | 'immutableInputPaths'>,
+  resolution: Pick<PhaseWriteBoundaryResolution, 'projectRoot' | 'immutableInputPaths' | 'excludedWritePaths'>,
   file: string,
   options?: { includeFiles?: readonly string[]; ownedPrefixes?: readonly string[] },
 ): boolean {
   const relative = normalizeRelative(resolution.projectRoot, file);
-  if (relative === 'framework' || relative.startsWith('framework/')) return true;
+  if (relative === 'framework' || relative.startsWith('framework/') || isAgentInstructionPath(relative)) return true;
   const matches = (files: readonly string[] | undefined): boolean =>
     files?.some(candidate => prefixMatches(relative, normalizeRelative(resolution.projectRoot, candidate))) ?? false;
-  return matches(resolution.immutableInputPaths) || matches(options?.includeFiles);
+  return matches(resolution.immutableInputPaths) || matches(resolution.excludedWritePaths) || matches(options?.includeFiles);
 }
 
 export function invocationWriteConflicts(
@@ -297,23 +313,25 @@ export function invocationWriteConflicts(
   observed: ReturnType<typeof phaseWriteWindows>,
   options?: { includeFiles?: readonly string[]; ownedPrefixes?: readonly string[] },
   observedWrites: ReadonlySet<string> = new Set(),
-  invocation?: { phase: string; events: readonly GoalRunEvent[]; invokeId: string },
+  invocation?: { phase: string; events: readonly GoalRunEvent[]; invokeId: string; snapshots?: Parameters<typeof unchangedPhaseFileSha256>[1] },
 ) {
   const windows: Pick<Extract<ReturnType<typeof phaseWriteWindows>, { kind: 'checked' }>, 'beforeBinding' | 'returned' | 'window'> =
     observed.kind === 'checked' ? observed : { beforeBinding: [], returned: [], window: 'unverified' };
   const changed = [...windows.beforeBinding, ...windows.returned]
     .filter(change => !(invocation && isProducedPhaseChange(resolution.projectRoot, invocation.phase, change, invocation))
-      && affectsInvocationAuthority(resolution, change.path, options)
-      && !workUnitMayWritePath(resolution, change.path))
+      && (affectsInvocationAuthority(resolution, change.path, options) || resolution.observeNewPaths !== undefined && windows.returned.includes(change))
+      && workUnitWriteDisposition(resolution, change.path, options, change.how === 'added') === 'denied')
     .map(change => ({ ...change, ...resolvePhasePathOwnership(resolution, change.path),
       violation: 'signed_input_drift' as 'signed_input_drift' | 'outside_authority',
       authority_confirmed: false,
       window: windows.beforeBinding.includes(change) ? 'before_binding' as const : windows.window }));
   for (const file of observedWrites) {
     if (!resolution.executionRole && !affectsInvocationAuthority(resolution, file)) continue;
-    if (workUnitMayWritePath(resolution, file, options)) continue;
     const delta = windows.returned.find(change => change.path === file);
-    changed.push({ ...(delta ?? { path: file, how: 'modified', preSha256: null, postSha256: null }),
+    if (workUnitWriteDisposition(resolution, file, options, delta?.how === 'added') !== 'denied') continue;
+    const unchanged = !delta && observed.kind === 'checked' && invocation?.snapshots
+      ? unchangedPhaseFileSha256(file, invocation.snapshots) : undefined;
+    changed.push({ ...(delta ?? { path: file, how: 'modified', preSha256: unchanged ?? null, postSha256: unchanged ?? null }),
       ...resolvePhasePathOwnership(resolution, file), violation: 'outside_authority', authority_confirmed: true, window: windows.window });
   }
   return changed;
@@ -335,7 +353,8 @@ export function completedInvocationWritePaths(projectRoot: string, adapter: stri
   const call = (id: unknown, tool: unknown, input: any): void => {
     if (typeof id !== 'string') return;
     if (calls.has(id)) { calls.set(id, { result: false }); return; }
-    const edit = typeof tool === 'string' && /^(?:write|edit|multiedit|notebookedit|delete|write_file|edit_file|replace_file|delete_file)$/i.test(tool);
+    const edit = adapter === 'deepseek-harness' && tool === 'crop_image'
+      || typeof tool === 'string' && /^(?:write|edit|multiedit|notebookedit|delete|write_file|edit_file|replace_file|delete_file)$/i.test(tool);
     calls.set(id, { file: edit ? input?.file_path ?? input?.path ?? input?.notebook_path : undefined });
   };
   const result = (id: unknown, ok: boolean): void => {
@@ -427,7 +446,9 @@ export function classifyPhaseInvocationChanges(
     if (invocation && isProducedPhaseChange(resolution.projectRoot, currentPhase, change, invocation)) continue;
     const ownership = resolvePhasePathOwnership(resolution, change.path);
     if (resolution.executionRole) {
-      if (workUnitMayWritePath(resolution, change.path)) allowed.push({ ...change, ...ownership });
+      const disposition = workUnitWriteDisposition(resolution, change.path, undefined, change.how === 'added');
+      if (disposition === 'allowed') allowed.push({ ...change, ...ownership });
+      else if (disposition === 'observed') observed.push({ ...change, ...ownership, currentPhase, disposition: 'unattributed' });
       else violations.push({ ...change, ...ownership, currentPhase, violation: 'outside_authority' });
       continue;
     }
@@ -502,9 +523,7 @@ export function isProducedPhaseChange(projectRoot: string, phase: string, change
       }
       const expected = event.producer === 'component-index'
         ? [(require('../../config') as typeof import('../../config')).componentIndexPath(projectRoot)]
-        : event.producer === 'visual-debt' && typeof event.feature === 'string'
-          ? [(require('./visual-debt') as typeof import('./visual-debt')).visualDebtJsonPath(projectRoot, event.feature),
-            (require('./visual-debt') as typeof import('./visual-debt')).visualDebtMdPath(projectRoot, event.feature)] : [];
+        : [];
       if (!expected.some(file => path.resolve(file) === path.resolve(projectRoot, row.path))
         || row.pre_sha256 !== hash || typeof row.post_sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(row.post_sha256)
         || !(row.pre_sha256 === null && row.preimage_base64 === null
@@ -516,7 +535,7 @@ export function isProducedPhaseChange(projectRoot: string, phase: string, change
 }
 
 /** The existing writer records its own bytes; a path or a scanner match alone grants nothing. */
-export function recordProducedPhaseWrites<T>(input: { projectRoot: string; feature: string; producer: 'component-index' | 'visual-debt'; files: string[] }, write: () => T): T {
+export function recordProducedPhaseWrites<T>(input: { projectRoot: string; feature: string; producer: 'component-index'; files: string[] }, write: () => T): T {
   const { resolveManagedGoalInvocation } = require('./managed-goal-invocation') as typeof import('./managed-goal-invocation');
   const actor = resolveManagedGoalInvocation(input);
   const { loadAuthoritativeEvents } = require('./goal-runner-phase') as typeof import('./goal-runner-phase');
@@ -596,7 +615,6 @@ export function renderPhaseWriteBoundaryGuidance(
   currentPhase: string,
 ): string[] {
   if (resolution.executionRole) {
-    const coverage = resolution.domains.find(domain => domain.source === COVERAGE_EVIDENCE_PRODUCER);
     return [
       '**Work unit write boundary (recorded around this invocation):**',
       ...(resolution.executionRole === 'verifier'
@@ -606,7 +624,6 @@ export function renderPhaseWriteBoundaryGuidance(
           '- Preserve the original request and acceptance strength. Changes to tests/assertions require independent assessment of coverage and strength; a self-reported PASS is not proof.',
           '- Shared design publication, bound original inputs, framework files, machine state and formal screenshots/logs/results/PASS records are protected. Run the actual checking tools to produce evidence.',
           '- Testing scripts/inputs and test-plan.hylyre.md are editable inputs; adjacent reports, captures and execution results are evidence and cannot be hand-written.',
-          ...(coverage ? [`- UT author coverage mapping: \`${coverage.path}\`.`] : []),
         ]),
       '- Pre-existing dirty bytes are not attributed to this invocation. Legal writes and their pre/post hashes remain available after interruption.',
     ];
@@ -664,9 +681,11 @@ function recordedPhaseWriteConflicts(events: readonly GoalRunEvent[], projectRoo
         const selfViolation = row.violation === 'outside_authority' || row.violation === 'wrong_phase' && ownRecoveries.has(event.invoke_id);
         if (!row.window && !selfViolation) continue;
         const restorable = row.authority_confirmed === true && selfViolation && row.window === 'execution_window' && author && !uncertain.has(row.path)
-          && typeof row.pre_sha256 === 'string';
+          && typeof row.pre_sha256 === 'string' && row.pre_sha256 !== row.post_sha256;
         const previous = conflicts.get(row.path);
-        if (!previous || !!start && previous.start === start && row.window === 'before_binding') {
+        const enteredFromRestoredBytes = previous && typeof previous.before === 'string' && previous.before === previous.after
+          && previous.before === row.pre_sha256 && !!start && previous.start !== start;
+        if (!previous || enteredFromRestoredBytes || !!start && previous.start === start && row.window === 'before_binding') {
           conflicts.set(row.path, { before: row.pre_sha256,
             after: row.post_sha256 === null || typeof row.post_sha256 === 'string' ? row.post_sha256 : undefined, restorable, start,
             owner: typeof row.owner === 'string' ? row.owner : undefined, observedAt: event.ts });
@@ -703,7 +722,7 @@ export function authorWritePreimages(events: readonly GoalRunEvent[], projectRoo
 }
 
 export function unresolvedPhaseWrites(projectRoot: string, events: readonly GoalRunEvent[],
-  authority?: { feature: string; frameworkRoot?: string; runId?: string }): Map<string, RecordedPhaseWriteConflict> {
+  _authority?: { feature: string; frameworkRoot?: string; runId?: string }): Map<string, RecordedPhaseWriteConflict> {
   return new Map([...recordedPhaseWriteConflicts(events, projectRoot)].filter(([file, conflict]) => {
     const absolute = path.resolve(projectRoot, file);
     if (!absolute.startsWith(path.resolve(projectRoot) + path.sep)) return true;
@@ -718,16 +737,7 @@ export function unresolvedPhaseWrites(projectRoot: string, events: readonly Goal
     const current = sha256Buffer(fs.readFileSync(absolute));
     if (current === conflict.before) return false;
     if (current !== conflict.after) conflict.restorable = false;
-    if (!authority || conflict.restorable || !conflict.observedAt
-      || !conflict.owner || !/^(spec|prd|plan|design|coding|review|ut|testing)$/.test(conflict.owner)) return true;
-    const { loadPhaseEvidenceManifest } = require('./phase-evidence-manifest') as typeof import('./phase-evidence-manifest');
-    const evidence = loadPhaseEvidenceManifest(projectRoot, authority.feature, conflict.owner);
-    if (!evidence?.integrityOk || !(Date.parse(evidence.manifest.generated_at) > Date.parse(conflict.observedAt))
-      || !evidence.manifest.outputs.some(output => path.resolve(projectRoot, output.path) === absolute && output.sha256 === current)) return true;
-    const { readReusableCheckResult } = require('./verify-feature-completion') as typeof import('./verify-feature-completion');
-    const report = readReusableCheckResult({ projectRoot, ...authority, phase: conflict.owner });
-    const summary = report?.summary as { verdict?: unknown; closure_status?: unknown } | undefined;
-    return summary?.verdict !== 'PASS' || summary.closure_status !== 'closed';
+    return true;
   }));
 }
 

@@ -1,4 +1,3 @@
-import { SpecLoader } from './spec-loader';
 import { BlueprintRecord, asRecord, asRecords } from './component-blueprint-model';
 import { blueprintRefAddress } from './change-unit-model';
 import { ResolvedComponentClosureInputs } from './component-closure-inputs';
@@ -29,8 +28,8 @@ function runtimeFlow(inputs: ResolvedComponentClosureInputs, flowId: string): Bl
   return asRecords(runtime?.runtime_data_flows).find(flow => flow.flow_id === flowId);
 }
 
-function featureState(projectRoot: string, featureId: string, flowAddress: string): BlueprintRecord | undefined {
-  const contracts = new SpecLoader(projectRoot).loadFeatureSpec(featureId).contracts;
+function featureState(unit: ResolvedComponentClosureInputs['currentUnits'][number], flowAddress: string): BlueprintRecord | undefined {
+  const { contracts } = unit.featureSpec;
   return (contracts?.state_management ?? []).find(state => (
     state.design_ref && blueprintRefAddress(state.design_ref) === flowAddress
   )) as unknown as BlueprintRecord | undefined;
@@ -95,7 +94,6 @@ function localConstructed(
 }
 
 export function validateComponentClosureRuntime(
-  projectRoot: string,
   inputs: ResolvedComponentClosureInputs,
   rows: ComponentClosureCoverageRow[],
 ): ComponentClosureIssue[] {
@@ -111,7 +109,7 @@ export function validateComponentClosureRuntime(
     for (const unitId of row.owner_change_unit_ids) {
       const unit = inputs.currentUnits.find(item => item.changeUnit.change_unit_id === unitId);
       if (!unit) continue;
-      const state = featureState(projectRoot, unit.input.feature_id, address.flowAddress);
+      const state = featureState(unit, address.flowAddress);
       if (!state) {
         issues.push(closureIssue(
           'component_closure_runtime_flow_unconstructed',

@@ -186,7 +186,7 @@ export function effectiveRequires(
   });
 }
 
-/** track 过滤后的拓扑序（Kahn + ready 字典序，与 listWorkflowPhases 同法——full 轨输出与其等值）。 */
+/** Respect the declared feature order among ready phases while preserving real dependencies. */
 function trackOrderedPhases(spec: WorkflowSpec, track: FeatureTrack): string[] {
   const arts = spec.artifacts.filter((a) => spec.schema_version === '1.2' || artifactInTrack(a, track));
   const idSet = new Set(arts.map((a) => a.id));
@@ -204,7 +204,10 @@ function trackOrderedPhases(spec: WorkflowSpec, track: FeatureTrack): string[] {
     }
   }
   const ready = arts.map((a) => a.id).filter((id) => (indegree.get(id) ?? 0) === 0);
-  ready.sort();
+  const preference = new Map((spec.auto_chain_by_track?.[track] ?? spec.auto_chain ?? []).map((id, index) => [id, index]));
+  const order = (left: string, right: string) => (preference.get(left) ?? preference.size) - (preference.get(right) ?? preference.size)
+    || (left === right ? 0 : left < right ? -1 : 1);
+  ready.sort(order);
   const out: string[] = [];
   while (ready.length > 0) {
     const u = ready.shift()!;
@@ -213,7 +216,7 @@ function trackOrderedPhases(spec: WorkflowSpec, track: FeatureTrack): string[] {
       indegree.set(v, (indegree.get(v) ?? 0) - 1);
       if (indegree.get(v) === 0) ready.push(v);
     }
-    ready.sort();
+    ready.sort(order);
   }
   if (out.length !== arts.length) {
     throw new Error(`[runtime-policy] track "${track}" 的 phase DAG 存在环`);
@@ -312,7 +315,7 @@ export function assertSupportedPhaseChain(phases: readonly string[]): void {
   }
 }
 
-/** track 声明已退出调度；现代请求由义务范围决定。 */
+/** 历史阶段工具仍使用 track 读取配置；Goal 施工从原请求或正式 CU 的当前证据决定动作。 */
 export function resolveFeatureTrack(decl?: FeatureTrackDecl | null, frozenChain?: readonly string[]): FeatureTrack {
   if (frozenChain) assertSupportedPhaseChain(frozenChain);
   return 'full';

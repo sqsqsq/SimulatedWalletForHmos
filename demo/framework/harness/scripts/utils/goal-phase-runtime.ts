@@ -1,11 +1,6 @@
 import { createHash } from 'crypto';
 import type { GoalManifest } from './goal-manifest';
 import type { WorkflowSpec } from '../../workflow-loader';
-import type {
-  AssessAuthorizationContext,
-  AssessRecommendation,
-  AssessResult,
-} from './assess';
 import type { GoalRunMode } from './goal-adapter-capability';
 import {
   assertFencedOwner,
@@ -18,6 +13,12 @@ const { resolveTransportIntent } = require('../../../agents/shared/native-reques
 };
 export { GoalPhaseRuntime } from '../goal-phase-runtime';
 
+export interface GoalExecutionAuthorization {
+  mode: 'manual' | 'batch_authorized' | 'goal_mode';
+  through_phase?: string;
+  autonomyAuthorized?: boolean;
+}
+
 export interface InSessionPhaseOutcome {
   status: 'passed' | 'failed' | 'waiting';
   phase: string;
@@ -29,7 +30,7 @@ export interface InSessionRoundResult {
   run_id?: string;
   exit_code?: number;
   recovery?: { reason?: string; probe?: unknown; guidance?: string };
-  assessment: AssessResult | null;
+  assessment: null;
   outcome?: InSessionPhaseOutcome;
   waiting_item?: string;
   status_line: string;
@@ -53,12 +54,12 @@ export interface InSessionRoundOptions {
   adapter: string;
   mode: GoalRunMode;
   round: number;
-  authorization: AssessAuthorizationContext;
+  authorization: GoalExecutionAuthorization;
   leaseMs?: number;
   reconcile?: unknown;
   executePhase: (
     phase: string,
-    recommendation: AssessRecommendation | Record<string, unknown>,
+    recommendation: Record<string, unknown>,
     context: InSessionPhaseRequestContext,
   ) => Promise<InSessionPhaseOutcome>;
 }
@@ -93,12 +94,6 @@ export function formatGoalRoundStatus(input: {
 
 export function deriveInSessionFingerprint(result: InSessionRoundResult): string {
   const content = {
-    assessment: result.assessment ? {
-      gaps: result.assessment.gaps,
-      recommendation: result.assessment.recommendation,
-      stop: result.assessment.stop,
-      run_status_candidate: result.assessment.run_status_candidate,
-    } : null,
     outcome: result.outcome ? {
       status: result.outcome.status,
       phase: result.outcome.phase,

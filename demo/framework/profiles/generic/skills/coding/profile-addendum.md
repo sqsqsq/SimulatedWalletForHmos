@@ -9,4 +9,4 @@
 
 ## Context Exploration Gate（profile 补充）
 
-若本 profile 禁用 coding harness，`context-exploration.md` 仍应诚实记录已读的 design/contracts；宿主构建清单以实际工程为准，无统一文件名要求。
+根据已签请求、实际工程配置与当前设计确定文件、模块和可用编译工具。工具缺口记录在本次结果中。

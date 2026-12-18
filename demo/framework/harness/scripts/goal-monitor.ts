@@ -370,7 +370,7 @@ async function main(): Promise<number> {
           delivery.current ? `当前执行：${JSON.stringify(delivery.current)}` : null,
           `累计调用：${delivery.activity.calls}；活跃时间：${delivery.activity.active_ms}ms`,
           `下一步：${delivery.next_action}`,
-          delivery.halt_reason ? `停止原因：${delivery.halt_reason}` : null,
+          delivery.halt_reason ?? delivery.interruption ? `停止原因：${delivery.halt_reason ?? delivery.interruption}` : null,
           delivery.recovery ? `恢复信息：${JSON.stringify(delivery.recovery)}` : null,
           ...delivery.issues.map(issue => `待处理：${issue}`),
           !changed ? '本次有界观察内没有新事件。' : null,

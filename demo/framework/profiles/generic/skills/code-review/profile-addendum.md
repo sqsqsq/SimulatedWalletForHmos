@@ -6,4 +6,4 @@
 
 ## Context Exploration Gate（profile 补充）
 
-审查前探索以 `contracts.yaml > files` 为界；语言专用 pitfall 文档仅在实际宿主 profile 启用时列入 `key_inputs_read`。
+审查范围以请求目标、实际 diff 和调用方为准。语言专用参考按当前宿主能力选读。

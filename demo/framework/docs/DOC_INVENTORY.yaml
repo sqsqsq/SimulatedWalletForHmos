@@ -45,7 +45,7 @@ docs:
       - framework/harness/scripts/utils/goal-phase-executor.ts
       - framework/harness/scripts/utils/agent-invoke.ts
       - framework/harness/scripts/utils/check-disposition.ts
-      - framework/harness/scripts/utils/verify-feature-completion.ts
+      - framework/harness/scripts/utils/work-unit-completion.ts
       - framework/harness/scripts/utils/phase-write-boundary.ts
       - framework/harness/harness-runner.ts
       - framework/agents/adapter-schema.yaml
@@ -62,8 +62,8 @@ docs:
       - framework/docs/architecture.md
       - framework/skills/project/framework-init/SKILL.md
       - framework/skills/project/catalog-bootstrap/SKILL.md
-      - framework/skills/feature/spec/SKILL.md
-      - framework/skills/feature/plan/SKILL.md
+      - framework/skills/project/component-design/SKILL.md
+      - framework/skills/project/goal-mode/SKILL.md
       - framework/skills/feature/coding/SKILL.md
       - framework/skills/feature/code-review/SKILL.md
       - framework/skills/feature/business-ut/SKILL.md
@@ -93,15 +93,15 @@ docs:
       - 新增 / 删除 BLOCKER 级 harness 规则
       - docs-rules.yaml 中 profile_skill_assets_resolvable 或 docs 阶段追溯规则变更
       - 三层分离 / 双 harness 等核心设计理念调整
-      - workflow DAG（`spec-driven.workflow.yaml`）或 feature-compat 能力与 overview §1.3.1 / §2 叙事不一致
+      - workflow DAG（`spec-driven.workflow.yaml`）或 feature-compat 能力与 overview `1.3.1 / `2 叙事不一致
       - 四条总原则或架构文档的定位与状态改变
 
   # --------------------------------------------------------------------------
   # Skill 阶段讲解
   # --------------------------------------------------------------------------
   - path: framework/docs/skills/business-ut.md
-    role: 业务级 UT 阶段对外讲解（当前设计思想 + 架构模型 + 工作流程 + 门禁）
-    audience: 在自己工程接入 framework 后准备做 UT 阶段的开发者
+    role: 业务测试的设计方法、预期来源和实际执行结果
+    audience: 接入 framework 后准备设计、编写或运行测试的开发者
     sources:
       - framework/skills/feature/business-ut/SKILL.md
       - framework/specs/phase-rules/ut-rules.yaml
@@ -114,24 +114,14 @@ docs:
       - framework/harness/scripts/utils/ts-compile.ts
       - framework/profiles/hmos-app/harness/ts-compile.ts
       - framework/harness/scripts/utils/git-diff.ts
-      - framework/harness/prompts/verify-ut.md
+      - framework/harness/scripts/utils/work-unit-construction.ts
       - framework/docs/profiles/hmos-app-harness-toolchain.md
     update_triggers:
       - SKILL.md 步骤 / 用例形态 / 命名约定调整
-      - ut-rules.yaml 新增 / 调整 BLOCKER
+      - 具名 UT 或工作单元的输入、执行、结果行为变更
       - hypium 输出格式或 hdc 命令改变（影响 hdc-runner.ts）
       - DevEco hap 命名约定改变
       - tsc / hvigor 调用方式改变
-
-  - path: framework/docs/skills/phase6-keyword-allowlist.md
-    role: Phase 6 关键词验收命中分流（有意保留 vs 应继续清理），与 `rg`/testing 门禁口径对齐
-    audience: framework 维护者 / Phase 6 正文词表清理与复验
-    sources:
-      - framework/harness/scripts/check-testing.ts
-      - framework/specs/phase-rules/testing-rules.yaml
-    update_triggers:
-      - testing phase 关键词 / allowlist 判定口径变更
-      - Phase 6 脚本对「兼容键名 / 五层字面 / fixture」的排除规则变更
 
   # --------------------------------------------------------------------------
   # 可演进性与扩展分层
@@ -193,7 +183,7 @@ docs:
       - framework/specs/framework.config.schema.json
       - framework/skills/project/conventions-bootstrap/SKILL.md
       - framework/skills/project/component-design/SKILL.md
-      - framework/skills/feature/plan/SKILL.md
+      - framework/skills/project/goal-mode/SKILL.md
       - framework/skills/feature/code-review/SKILL.md
       - framework/harness/scripts/check-review.ts
     update_triggers:
@@ -206,12 +196,12 @@ docs:
     audience: 想了解 framework 如何对抗"卡中心 → CardManager"类术语误映射的人
     sources:
       - framework/skills/project/catalog-bootstrap/SKILL.md
-      - framework/skills/feature/spec/SKILL.md
-      - framework/profiles/hmos-app/skills/spec/templates/spec-template.md
-      - framework/specs/phase-rules/spec-rules.yaml
+      - framework/skills/project/component-design/SKILL.md
+      - framework/skills/project/component-design/SKILL.md
+      - framework/workflows/obligation-driven.workflow.yaml
       - framework/specs/phase-rules/catalog-rules.yaml
       - framework/specs/phase-rules/glossary-rules.yaml
-      - framework/harness/scripts/check-spec.ts
+      - framework/harness/scripts/check-component-blueprint.ts
       - framework/harness/scripts/utils/catalog-parser.ts
       - framework/harness/scripts/utils/glossary-parser.ts
     update_triggers:
@@ -250,12 +240,12 @@ docs:
       - framework/harness/scripts/check-extensions.ts
       - framework/harness/scripts/check-catalog.ts
       - framework/harness/scripts/check-glossary.ts
-      - framework/harness/scripts/check-spec.ts
-      - framework/harness/scripts/check-plan.ts
+      - framework/harness/scripts/check-component-blueprint.ts
+      - framework/harness/scripts/goal-mode-entry.ts
       - framework/harness/scripts/check-coding.ts
       - framework/harness/scripts/check-review.ts
       - framework/harness/scripts/check-ut.ts
-      - framework/harness/scripts/check-testing.ts
+      - framework/harness/scripts/check-device-request.ts
       - framework/harness/scripts/check-docs.ts
       - framework/harness/scripts/check-init.ts
       - framework/harness/scripts/utils/hvigor-runner.ts

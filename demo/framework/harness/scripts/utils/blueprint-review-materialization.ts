@@ -1,12 +1,14 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { isSmallBlueprintRequest, type ComponentBlueprintValidationContext } from './component-blueprint-validator';
+import type { ComponentBlueprintValidationContext } from './component-blueprint-validator';
 import { asRecord } from './component-blueprint-model';
 import { componentBlueprintPath, loadCanonicalBlueprint } from './component-blueprint-path';
 import { collectBlueprintReviewInputs, reviewChangeUnitBindings } from './blueprint-review-inputs';
 import { BLUEPRINT_REVIEW_FORMAT, renderBlueprintReviewMarkdown } from './blueprint-review-projection';
-import { stableStringify } from './phase-evidence-manifest';
+import { stableStringify } from './evidence-bytes';
+import { createHash } from 'node:crypto';
+import type { PhaseInvocationSnapshot } from './phase-write-boundary';
 import { enumerateCanonicalChangeUnitIds } from './change-unit-path';
 
 export interface BlueprintReviewResult {
@@ -39,9 +41,8 @@ export function summarizeBlueprintReviewResults(...results: Array<BlueprintRevie
 }
 
 /** 展示写入独立于设计/施工判定：任何失败均返回诊断，不抛入原事务。 */
-export function materializeBlueprintReview(projectRoot: string, blueprintId: string, context: ComponentBlueprintValidationContext = {},
+export function materializeBlueprintReview(projectRoot: string, blueprintId: string, _context: ComponentBlueprintValidationContext = {},
   options: { requireTrustedSources?: boolean } = {}): BlueprintReviewResult {
-  if (isSmallBlueprintRequest(context)) return { path: blueprintReviewPath(projectRoot, blueprintId), status: 'not_applicable', writtenPaths: [], sourceGaps: [], reason: '小型请求只显示原蓝图摘要，不生成独立评审文档或完整准入。', rebuildCommand: '' };
   const target = blueprintReviewPath(projectRoot, blueprintId);
   const result: BlueprintReviewResult = { path: target, status: 'failed', writtenPaths: [], sourceGaps: [], rebuildCommand: blueprintReviewRebuildCommand(blueprintId) };
   const temporary = `${target}.tmp-${process.pid}-review`;
@@ -77,6 +78,21 @@ export function materializeBlueprintReview(projectRoot: string, blueprintId: str
   }
 }
 
+/** A signed snapshot can attest replacement only if both inputs match a trusted projection. */
+export function verifiedBlueprintReviewPreimage(projectRoot: string, blueprintId: string, snapshot: PhaseInvocationSnapshot) {
+  const relative = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
+  const review = snapshot.entries.find(item => item.path === relative(blueprintReviewPath(projectRoot, blueprintId)) && item.kind === 'file');
+  if (!review) return;
+  try {
+    const source = loadBlueprintReviewSource(projectRoot, blueprintId);
+    const blueprint = snapshot.entries.find(item => item.path === relative(source.loaded.canonicalPath) && item.kind === 'file');
+    if (!source.inputs.hasSourceErrors && source.loaded.artifactSha256 === 'sha256:' + blueprint?.sha256
+      && createHash('sha256').update(source.markdown).digest('hex') === review.sha256) {
+      return { path: review.path, sha256: review.sha256 };
+    }
+  } catch { /* Missing or untrusted design does not grant replacement. */ }
+}
+
 /** 可同时报告多个可重建原因；同来源正文差异不推断为新增事实。 */
 export function blueprintReviewDifferences(projection: string, source: ReturnType<typeof loadBlueprintReviewSource>): Array<{ id: string; message: string }> {
   if (projection === source.markdown) return [];
@@ -95,8 +111,7 @@ export function blueprintReviewDifferences(projection: string, source: ReturnTyp
   return reasons;
 }
 
-export function inspectBlueprintReview(projectRoot: string, blueprintId: string, context: ComponentBlueprintValidationContext = {}) {
-  if (isSmallBlueprintRequest(context)) return { path: blueprintReviewPath(projectRoot, blueprintId), status: 'not_applicable', sourceGaps: [], rebuildCommand: '', reasons: [] };
+export function inspectBlueprintReview(projectRoot: string, blueprintId: string) {
   const target = blueprintReviewPath(projectRoot, blueprintId);
   try {
     const source = loadBlueprintReviewSource(projectRoot, blueprintId);

@@ -6,14 +6,13 @@ description: |
   跳转，不复述 skill 逻辑；不得在跳板内追加业务条款 / 选型表 / 次级链接（免双源分叉）。
 
 # 多模态：Cursor Composer 原生支持 Read 图片；harness collectContextFiles 注入 authoritative_refs 图片字节
-multimodal: true
 
 agent_entry_file:
   template_path: templates/AGENTS.md.template   # 共享模板（相对于 framework/ 根）
   target_path: AGENTS.md
 
 # G6：为 Cursor 生成与 claude 对等的整套 slash Command 产物（.cursor/commands/<slash>.md），
-# 既给 Cursor 用户能力对等（/spec /plan /coding 等原生命令），又消除"Cursor 误读同名
+# 给 Cursor 用户提供 /component-design、/goal-mode 和四个专项等原生命令，避免误读同名
 # .claude/commands/*.md 当 /<cmd>"的触发面。模板为薄入口（路由到 framework SKILL、不复述逻辑、
 # 不带 claude 身份）；唯 goal-mode 额外内嵌 RESOLVED_ADAPTER: cursor（唯一携带运行身份的 slash）。
 commands:
@@ -37,12 +36,8 @@ rules:
   template_dir: ../shared/agent-bundle/templates/rules
 
 # G1b（plan e8f5a2c7）：framework 写保护 preToolUse 守卫的结构化物化。
-# **刻意不用 settings_file/hooks 字段**：①settings_file 是 verbatim 整文件覆盖——
-# .cursor/hooks.json 是宿主原生共享配置（团队可能已有自己的 hooks），整文件覆盖会吞宿主
-# 资产，hooks_config 走结构化 upsert（仅增改 framework 自有条目，ownership key=command
-# 路径，第三方条目/顶层/未知字段一律保留，JSON 非法绝不覆盖）；②settings_file+hooks 双
-# 字段会被 resolveEnforcementTier 判为 hard_hook（=Stop/correction 链路语义），cursor 仅
-# 有写守卫不够格——hooks_config 是独立字段，tier 保持 soft_rule_only（回归测试钉死）。
+# hooks_config 按 command 路径合并 Maison 自有注册，保留宿主其他配置。
+# settings_file + hooks 双字段声明 Stop/correction 链路。Cursor 此处只注册写守卫，tier 为 soft_rule_only。
 # hook 脚本不物化：hooks.json command 直接调发布件内
 # framework/agents/cursor/hooks/guard-framework-write.mjs。
 hooks_config:
@@ -50,7 +45,6 @@ hooks_config:
   target_path: .cursor/hooks.json               # 相对于实例工程根（宿主共享文件，结构化合并）
   update_policy: auto_overwrite                 # 语义=每次 UPDATE 自动 reconcile 自有条目（非整文件覆盖）
 
-# 视觉委托（plan ab072691）：本 adapter **第一期不入册**，故**不声明** visual_provider。
 # 原因是账号面而非机制面：宿主 tasks 7.7 实测 cursor-agent 2026.07.23-e383d2b 的
 # `-p --mode ask --model <m> --output-format json` argv 与 stdin 传输**均成立**（进程真实起转
 # 8.7s），被服务端拒于 `ActionRequiredError: Named models unavailable Free plans can only use

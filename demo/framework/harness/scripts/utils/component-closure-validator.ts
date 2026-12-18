@@ -18,7 +18,7 @@ import {
   ClosureEvidenceProvider,
   deriveClosureProviderObservations,
 } from './component-closure-provider-boundary';
-import { applyEvidenceProviderAvailability } from './component-closure-evidence';
+import { applyEvidenceProviderAvailability, retainCurrentCoverageEvidence } from './component-closure-evidence';
 import { validateComponentClosureCrossView } from './component-closure-cross-view';
 import { validateComponentClosureRuntime } from './component-closure-runtime';
 import { validateComponentClosureAssembly } from './component-closure-assembly';
@@ -28,6 +28,7 @@ import { deriveComponentClosureVerdict } from './component-closure-verdict';
 import { resolveCurrentDisposition, type CurrentDisposition } from './check-disposition';
 import { stableJson } from './blueprint-discovery';
 import { resolveComponentBlueprintRef } from './component-blueprint-path';
+import { readWorkUnitConstructionEvidence } from './work-unit-completion';
 
 export interface ComponentClosureEvaluationOptions extends ComponentClosureInputOptions {
   evaluatedAt?: string;
@@ -49,11 +50,16 @@ export function evaluateComponentClosure(
   blueprintId: string,
   options: ComponentClosureEvaluationOptions = {},
 ): ComponentClosureEvaluation {
-  const inputs = resolveComponentClosureInputs(projectRoot, blueprintId, options);
-  const obligations = deriveComponentClosureObligations(projectRoot, inputs);
+  const construction = options.constructionEvidence ?? readWorkUnitConstructionEvidence(projectRoot, blueprintId);
+  const childRuns = construction?.childRuns;
+  const inputs = resolveComponentClosureInputs(projectRoot, blueprintId, { ...options, constructionEvidence: construction,
+    ...(childRuns ? { completion: { ...options.completion, ownedRuns: childRuns } } : {}) });
+  const { childRuns: _scope, combinationResults: _combination, ...currentUnit } = construction ?? {};
+  const obligations = deriveComponentClosureObligations(inputs);
   let rows = deriveComponentClosureCoverage(projectRoot, inputs, obligations);
   const providers = deriveClosureProviderObservations(projectRoot, inputs, rows, options.evidenceProviders);
   rows = applyEvidenceProviderAvailability(rows, providers);
+  if (construction) rows = retainCurrentCoverageEvidence(rows, providers);
   const issues: ComponentClosureIssue[] = [...inputs.issues];
   for (const unit of inputs.currentUnits) {
     if (unit.input.completion !== 'VALID') {
@@ -97,20 +103,29 @@ export function evaluateComponentClosure(
     }
   }
   issues.push(...validateComponentClosureCrossView(inputs, rows));
-  issues.push(...validateComponentClosureRuntime(projectRoot, inputs, rows));
+  issues.push(...validateComponentClosureRuntime(inputs, rows));
   issues.push(...validateComponentClosureAssembly(inputs, rows));
   issues.push(...validateComponentClosureEvolutionSeams(projectRoot, inputs));
   const knowledge = validateComponentClosureKnowledge(projectRoot, inputs);
   issues.push(...knowledge.issues);
-  const verdict = deriveComponentClosureVerdict(rows, providers, issues, inputs.blueprint.blueprint);
-  const currentDisposition = resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [
-    ...verdict.currentDisposition.problems,
-    ...inputs.currentUnits.flatMap(unit => unit.completionObservation.currentDisposition?.releaseBlocking ?? []),
+  const sharedIssues = construction?.completionBlocking.map(problem => closureIssue('component_closure_completion_incomplete', problem.phase,
+    problem.detail, 'BLOCKER', problem.owner === 'component-design' ? 'reconcile_blueprint' : 'repair_feature_or_evidence')) ?? [];
+  issues.push(...sharedIssues);
+  // Assembly keeps structural checks. Business coverage comes from the same current results that unlock the units.
+  const verdictRows = construction ? rows.filter(row => row.evidence_level === 'fact' || row.evidence_level === 'manual_risk') : rows;
+  const verdict = deriveComponentClosureVerdict(verdictRows, providers, issues, inputs.blueprint.blueprint);
+  const closureObservations = verdict.currentDisposition.problems;
+  const currentDisposition = construction ? { ...currentUnit, ...resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [
+    ...construction.problems,
+    ...closureObservations.filter(problem => !sharedIssues.some(issue => problem.detail.startsWith(issue.message))),
+  ] }) } : resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [
+    ...closureObservations, ...inputs.currentUnits.flatMap(unit => unit.completionObservation.currentDisposition?.releaseBlocking ?? []),
   ] });
   const inputFingerprint = fingerprintComponentClosureInputs({
     component_blueprint_ref: inputs.blueprintRef,
     inputs: inputs.manifest,
     provider_observations: providers,
+    ...(construction?.combinationResults ? { combination_observations: construction.combinationResults } : {}),
   });
   return {
     closure: {
@@ -189,10 +204,10 @@ export function validateComponentClosure(
   if (actual.input_fingerprint !== expected.input_fingerprint) {
     out.push(closureIssue('component_closure_input_fingerprint_stale', '$.input_fingerprint', `input_fingerprint stale：expected=${expected.input_fingerprint}, actual=${String(actual.input_fingerprint)}。`));
   }
-  const currentDisposition = resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [
+  const currentDisposition = { ...evaluated.currentDisposition, ...resolveCurrentDisposition({ endpoint: 'request', phases: [], additionalProblems: [
     ...evaluated.currentDisposition?.problems ?? [],
     ...out.filter(issue => issue.severity === 'BLOCKER').map(issue => ({ phase: 'component-closure', id: issue.id,
       action: 'verify' as const, affects: 'completion' as const, severity: 'BLOCKER' as const, detail: `${issue.path}: ${issue.message}` })),
-  ] });
+  ] }) };
   return { closure: expected, issues: [...out, ...evaluated.issues], currentDisposition };
 }

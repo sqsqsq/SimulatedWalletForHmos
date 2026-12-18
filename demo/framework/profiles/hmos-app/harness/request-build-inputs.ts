@@ -1,18 +1,27 @@
 import * as path from 'path';
 import { listBuildProfileModules, discoverAppHapArtifacts, detectStaleSignedSuspect } from './hvigor-runner';
 import { ROOT_BUILD_INPUTS, snapshotDeviceTestBuildInputs } from './device-test-build-reuse';
+export { opaqueRequestBuildInputs } from './device-test-build-reuse';
 import { resolveProductSelection } from './product-selection';
 import { resolveDeviceTestBuildMode } from './testing-build-conventions';
 import { computeHapSha256Full } from './build-fingerprint';
 import { realProjectPath } from '../../../harness/scripts/utils/project-relative-path';
 import type { RequestExecutionInputs, RequestExecutionPhase, RequestBuildArtifact } from '../../../harness/scripts/utils/request-execution-inputs';
 
+function modulePaths(projectRoot: string): string[] {
+  return listBuildProfileModules(projectRoot).map(module => module.srcPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, ''));
+}
+
+export function requestBuildInputRoots(projectRoot: string): string[] {
+  return [...ROOT_BUILD_INPUTS, ...modulePaths(projectRoot)];
+}
+
 /** The project compile and installed app share build inputs; a Hypium request uses its selected modules. */
 export function readRequestBuildInputs(projectRoot: string, _frameworkRoot: string, phase: RequestExecutionPhase,
   targets: readonly string[]): RequestExecutionInputs | null {
   const selection = resolveProductSelection({ projectRoot, purpose: phase === 'compile' ? 'coding' : phase === 'ut' ? 'ut' : 'device_test' });
   if (!selection.product) return null;
-  const registered = listBuildProfileModules(projectRoot).map(module => module.srcPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, ''));
+  const registered = modulePaths(projectRoot);
   if (targets.some(file => !registered.some(module => file.startsWith(module + '/'))
     && !ROOT_BUILD_INPUTS.some(input => file === input || file.startsWith(input + '/')))) return null;
   const scope = [...new Set(registered.filter(module => phase !== 'ut' || targets.some(file => file.startsWith(module + '/'))))].sort();

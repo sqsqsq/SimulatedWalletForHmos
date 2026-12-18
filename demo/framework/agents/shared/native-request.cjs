@@ -228,18 +228,21 @@ function userControl(message) {
   const value = unquote(message).replace(/“[^”]*”|「[^」]*」|"[^"]*"|(?<!\w)'[^']*'(?!\w)/g, '');
   // Discussion, quoted phrases and negated opt-outs do not grant an exemption.
   const discussing = clause => /(?:讨论|举例|如果|假如|是否|能否|什么叫|不要说|不代表|不能|并非|不是|不要不走|别不走|不要不用|不要(?:按|使用|采用)|不(?:按|使用|采用))/.test(clause);
-  const clauses = value.split(/[，,；;。\n]/).filter(clause => !discussing(clause));
+  const rawClauses = value.split(/[，,；;。\n]/);
+  const clauses = rawClauses.filter(clause => !discussing(clause));
   const revoke = clauses.some(clause => /(?:恢复|重新|继续)(?:使用|走)\s*Maison(?:流程)?(?:\s|$)|恢复\s*Maison(?:流程)?(?:\s|$)|(?:恢复|重新|继续)(?:使用|走)?\s*框架流程(?:\s|$)|撤销\s*(?:本请求|本会话)?\s*(?:Maison)?豁免(?:\s|$)/i.test(clause));
   const exempt = !revoke && clauses.some(clause => /(?:不走|不用|跳过|绕过)\s*Maison|(?:do not|don't) use Maison/i.test(clause));
   const fixed = clauses.map(clause => /(?:按|使用|采用|指定(?:为)?)\s*(特别简单|小型|中型|复杂)(?:(?:流程|档|来做|执行|处理)|\s*$)/.exec(clause)?.[1]).filter(Boolean).at(-1);
   const excluded = clauses.flatMap(clause => [...clause.matchAll(/(?:不跑|跳过|不要运行|仅不执行)\s*(review|UT|单测|测试|真机|编译|架构检查)(?=\s*$|验证|检查)/gi)]).map(match => ({ review: 'review', ut: 'ut', 单测: 'ut', 测试: 'testing', 真机: 'testing', 编译: 'compile', 架构检查: 'architecture' })[match[1].toLowerCase()] ?? match[1]);
-  const only = clauses.map(clause => /^\s*(?:(?:本请求|本轮|本次|这次|请)\s*)*(?:仅|只)(?:(?:运行|执行|跑|做)\s*)?(UT|单测|编译)(?:\s*(?:检查|验证|即可))?\s*$/i.exec(clause)?.[1]).filter(Boolean).at(-1);
+  if (rawClauses.some(clause => /^(?:(?:本请求|本轮|本次|这次|请|明确)\s*)*(?:排除|跳过|不(?:要|允许|做|跑|使用|用)|不得|禁止|无需|不必)\s*(?:(?:运行|执行|进行|做|跑|使用)\s*)?真机(?:测试|验证|检查)?\s*$/i.test(clause.trim()))) excluded.push('testing');
+  if (clauses.some(clause => /^(?:(?:本请求|本轮|本次|这次|请|明确)\s*)*(?:排除|不要|不允许|不得|禁止|请勿)\s*(?:(?:执行|运行)\s*)?(?:编译|构建)\s*$/u.test(clause.trim()))) excluded.push('compile');
+  const only = clauses.map(clause => /^\s*(?:(?:本请求|本轮|本次|这次|请)\s*)*(?:仅|只)\s*(?:(?:授权|允许|运行|执行|跑|做)\s*)?(UT|单测|编译)(?:\s*(?:检查|验证|即可))?\s*$/i.exec(clause)?.[1]).filter(Boolean).at(-1);
   if (only) excluded.push('review', 'testing', 'architecture', only === '编译' ? 'ut' : 'compile');
   const included = clauses.flatMap(clause => [...clause.trim().matchAll(/^(?:(?:本请求|本轮|本次|这次)\s*)?(?:(?:现在|请)\s*){0,2}(?:(?:恢复|重新)\s*(?:(?:运行|执行|跑)\s*)?|(?:运行|执行|跑)\s*)(review|UT|单测|测试|真机|编译|架构检查)(?:测试|验证|检查)?\s*$/gi)]).map(match => ({ review: 'review', ut: 'ut', 单测: 'ut', 测试: 'testing', 真机: 'testing', 编译: 'compile', 架构检查: 'architecture' })[match[1].toLowerCase()] ?? match[1]);
   if (only) included.push(only === '编译' ? 'compile' : 'ut');
   const fullDiff = clauses.map(clause => /^(?:(?:本请求|本轮|本次|这次|请|需要|必须|要求)\s*)*(?:(无需|不需要|不用|不必|不要|跳过)\s*)?(?:(?:逐项\s*)?(?:核清|核对|对账|检查|确认)\s*)?(?:完整|全部|全量|整个)\s*(?:工作区\s*)?(?:diff|改动|变更|差异)\s*(?:归属|对账)\s*$/i.exec(clause.trim())).filter(Boolean).at(-1);
   const transport = resolveTransportIntent(message);
-  return { exempt, session: exempt && /(?:本|整个|这次)会话|(?:this|whole) session/i.test(value), revoke, fixed, excluded, included,
+  return { exempt, session: exempt && /(?:本|整个|这次)会话|(?:this|whole) session/i.test(value), revoke, fixed, excluded: [...new Set(excluded)], included,
     ...(fullDiff ? { fullDiffAttribution: !fullDiff[1] } : {}),
     ...(transport ? { transport } : {}) };
 }

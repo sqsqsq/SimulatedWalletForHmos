@@ -1,6 +1,13 @@
 import type { ComponentBlueprintRef } from './component-blueprint-model';
+import type { ChangeUnitConstructionMapping } from './blueprint-skill-projection';
 
 export const CHANGE_UNIT_ARTIFACT = 'change-unit@1' as const;
+
+export type StoredChangeUnitConstructionMapping = Partial<Omit<ChangeUnitConstructionMapping, 'design_ref_mappings'>> & {
+  design_ref_mappings?: Array<Omit<ChangeUnitConstructionMapping['design_ref_mappings'][number], 'design_ref'> & {
+    design_ref: ComponentBlueprintRef['target'];
+  }>;
+};
 
 export interface ChangeUnitRef {
   artifact: typeof CHANGE_UNIT_ARTIFACT;
@@ -76,6 +83,8 @@ export interface ChangeUnitArtifact {
   requires: ChangeUnitRequirement[];
   provides: ChangeUnitProvide[];
   design_refs: ComponentBlueprintRef[];
+  /** Candidate-only relationships that cannot be derived from the selected design. */
+  construction_mapping?: StoredChangeUnitConstructionMapping;
   touches: Array<{
     owner: string;
     design_ref: ComponentBlueprintRef;

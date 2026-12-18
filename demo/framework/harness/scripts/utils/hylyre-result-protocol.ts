@@ -75,6 +75,8 @@ export type StepOutcomeV1 =
 export type ResolutionStateV1 =
   | 'not_attempted' | 'not_found' | 'unique' | 'ambiguous' | 'unresolvable';
 
+export const observedControlFlags: readonly string[] = ['visible', 'enabled', 'focused', 'clickable', 'scrollable', 'checked', 'checkable', 'selected'];
+
 export interface SelectorSelectedV1 {
   id: string | null;
   bounds?: string | null;

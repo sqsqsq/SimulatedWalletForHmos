@@ -1,19 +1,43 @@
-## 当前开发迁移：持续工作单元与单一完成闭环（72b6f0d9 / P3）
+## 3.1.0 升级与旧需求边界
 
-当前开发说明不代表已发布或P4宿主验收通过。
+新版交付链适用于升级后新建的需求。升级前核对本次 ZIP 与同批 sidecar、包内 manifest，备份并移出原 `framework/`，再将 ZIP 解压到工程根并执行 [framework-init UPDATE](skills/project/framework-init/SKILL.md)。依赖安装位置为 `framework/harness/`。若要继续旧版需求，由用户留存所需记录并清理对应的旧 Feature 目录，再用原始需求、附件及有效裁决在新版发起。旧 Feature、旧 run 的迁移与续跑不在本版范围。
 
-本节是当前执行与恢复口径。下方各批迁移条目保留其实施时的历史；其中旧总预算、调用/返修次数、预算提额、阶段冷派工及普通框架故障一律停机的说明已被本节取代，不作为新运行或旧 run 接入当前内核后的执行要求。
+- 特别简单的修改走直接检查。进入设计的请求使用同版机器蓝图与八章稿。单结果沿原请求施工，正式 CU 按实际依赖进入同一施工循环。
+- 原 `/spec`、`/plan` 和 `harness-runner --phase … --feature …` 功能阶段执行退出。只做设计用 `component-design`，完整交付用 `goal-mode`，已知局部实现或只编译用 `coding`。代码审查、具名业务单测、具名实机操作分别用 `code-review`、`business-ut`、`device-testing`。UPDATE 备份清理可识别的 Maison 旧入口，同名宿主自有指令仍归宿主维护。
+- 直接调用时，使用 `--feature` 指明目标、`--requirement-file` 指明原始来源、`--run-mode attended` 准备前台，按返回的 run id `--next`。`--completion-target verification` 只核验源码候选或设备已装对象，不派施工作者也不自动返修。已装对象保留原安装。源码候选需要构建并覆盖安装时，仅在原用户明确授权且包和设备能绑定的情况下，首次签发使用 `--verify-built-candidate-with-install`。单选 compile、UT 或 testing 不授予覆盖，必要权限或证据不足按缺证交回。[只核验命令](skills/reference/goal-mode-operations.md#只核验的启动命令)
+- 需求及 CU 由当前蓝图现算验收、契约和适用用例，下游退出 `spec/`、`plan/`、`acceptance.yaml`、`contracts.yaml`、`use-cases.yaml` 的阶段输出接口。专项可继续使用用户明确提供的现有输入。[外部 profile 迁移](docs/operations/component-design-host-adaptation.md)
+- 有人在场使用 `goal-mode-entry --prepare-run --run-mode attended`，经 `--next` 领取并实际运行返回的 `execute_command`，交回后按 `next_command` 继续。已签请求在外部实际执行并取得原始结果时，才用 `--report-result` 提交。无人值守使用 `goal-runner --detach`。两个入口共用同一套候选核验、差距回交和停止规则。
+- 构建、安装、UT、设备和适用视觉证据须对应当前受测对象。当前原生作者获准继续时，核验差距随原件及关闭条件交回该会话。会话失效且原调用已结束时，按当前候选和有效授权重建专用上下文。
+- 原始参考图随来源交独立方，按当前候选同状态截图核对布局、重要控件及相对位置。用户明确要求像素级还原时按原话验收。只跑具名真机用例时交原生步骤、断言、截图和控件树，并说明“工具已执行，版式由发起方核实”。
+- 旧视觉档位、视觉 provider 设置与钉选、能力自测和快照缓存、OCR/比图裁决、工具侧视觉认证和视觉债账本退出交付链。升级保留其他配置与凭据。消费者把实际回归条件留在场外，完成原请求后使用新的包内评估器核对包、独立结论与原件。[候选与消费者回归](docs/operations/release-checklist.md#中间候选与正式晋升)
+- 当前处置依原始承诺和当前证据给出。显式用户截止使用 `--user-deadline-at <UTC ISO-8601>`，恢复按原截止和实际授权继续。项目维护与专项检查各自按请求终点交回。
+- 工程编译、局部审查、补测和实机验证入口已实现。四类自然语言请求尚无本版同包真实宿主完整验收，完整应用交付、多端和多 CU 全面验证尚未达成。客户端自动命中入口时仍须核对实际请求；也可使用现有明确入口。[项目入口](docs/operations/project-entry.md)
+- 受管 DSH 执行按本次原请求 `unattended.managed_execution_only: true` 选择，在已签发权限内读写与申请检查。受管施工作者在正式产品写域内可从已签发的用户原图裁切或缩放形成 PNG。[受管工具及权限](docs/operations/goal-mode-runbook.md#adapter-与现场边界)
 
-- 完整交付使用同一goal-mode-entry / goal-runner；root、各CU、request各有专用作者。spec/plan/coding/review/UT/testing为方法和检查族，不再六phase冷启动，不回主会话代施工。
-- 新builder忽略旧budget；有效unattended不消费max_turns、timeout_seconds、phase_timeout_seconds。用户明示截止使用--user-deadline-at <UTC ISO-8601>，归一到user_deadline_at；未完请求重入/后继/换运输不重置。具体工具期限、取消、native终态/idle、设备、owner/fence和写保护保留。
-- InSessionRoundResult无manual_fallback；runInSessionRound不注入maxRounds=1。runChangeUnitProgression移除maxUnits，一次只返回ready-set事实步；完整原请求由root持续全部适用CU，子run出生/select_one不算交付。
-- assess/NEXT/status/report/progress及Feature/CU/component/release共读当前处置；assess默认只读，--write才写投影。activity.calls/active_ms为统计。unknown/缺原件保持verify/wait，events标签不替代业务完成。
-- 准确SID失效或权限改变则按当前事实重建专用上下文并披露。独核始终独立，变化材料补核受影响内容，完整原拒修进入当前request/material。
-- component须原正式writer产出并重读校验，allCUCompleted/evaluate条件绿不代签。普通完成与release分别投影；P4联合宿主/设备pending。
+### 同版本更新及身份核对
+
+旧开发包也可能标为 3.1.0。使用本次正式 ZIP 和同批 sidecar，按 ZIP SHA-256、包内 manifest SHA-256 和 `source_commit` 三个值识别已获准发布件。包内 `RELEASE-MANIFEST.json` 的 `source_commit` 来自实际打包源仓。
+
+例如在 Windows 消费者工程根，用 PowerShell 在备份/替换前比对 ZIP；替换后比对本次包内 manifest 并显示来源提交。
+
+```powershell
+$releaseDir = '<已确认的发布文件目录>'
+$expected = Get-Content (Join-Path $releaseDir 'framework-3.1.0.manifest.json') -Raw | ConvertFrom-Json
+(Get-FileHash -Algorithm SHA256 (Join-Path $releaseDir 'framework-3.1.0.zip')).Hash -eq $expected.sha256
+# 完整替换 framework/ 后
+(Get-FileHash -Algorithm SHA256 'framework/RELEASE-MANIFEST.json').Hash -eq $expected.inZipManifest.sha256
+(Get-Content 'framework/RELEASE-MANIFEST.json' -Raw | ConvertFrom-Json).source_commit
+```
+
+两个摘要均须一致，显示的来源提交须与本次发布说明记录一致。已有可读取的 `framework.config.json` 即可进入 UPDATE，版本号相同也适用。初始化 S1 的 `framework_identity` 会显示版本、来源提交、构建时间及包内 sidecar 的 manifest 摘要。该显示用于身份核对，摘要比对仍以实际文件字节为准。
+
+UPDATE 按 S2 实际选择的 adapters 刷新入口，并按已识别的受管旧模板备份清理。确认 S3 的依赖安装、入口物化和全局检查结果，S4 的摘要及备份路径有原件可查。保留内容有差别的宿主自定义入口，按其实际所有权处理；原生 hook 的信任仍由所用 adapter 及用户确认。
+
+以下各批条目保留当时的迁移背景及操作口径，其中包括未发布的中间实现。与上面的本版入口或升级范围不一致时，以本节和当前操作手册为准。
 
 # Framework 升级与迁移说明
 
-## 原请求与专项报告的升级
+## 历史条目：原请求与专项报告的升级
 
 已有 request、Feature 和运行仍沿原引用与报告目录继续。普通内容影响比较使用当前 HEAD 和最终工作区；明确指定的历史区间保留。已受理的真实用户来源通过原绑定接续，未配对的普通工具调用只影响依赖该结果的验收。
 
@@ -32,7 +56,11 @@
 3. 调用 `/extension install <来源目录>`，核对回执、宿主登记和生成入口。可加 `--no-enable`，先检视再选择启用。检查项目入口中的手写引用和旧桥，把仍需访问的旧路径按实际情况改到新包。扩展入口由安装或 `/extension materialize` 刷新。框架初始化仍沿普通 `/framework-init` 流程。
 4. 提交宿主清单、插件源码、锁文件、共享产物及扩展根的 `.gitignore`。clone 首次实际使用时按清单准备本地产物，后续就绪时复用。停用、卸载或升级可返回在途请求 ID，待交回后重试回执中的命令。宿主自有材料和已交付业务产物保留。
 
-3.1.0 内测的清单 `2.0` 曾接受 Skill ID 数组。带清单的包由提供方改成 ID 到包内 `SKILL.md` 路径的映射并升版，宿主从同一来源安装新版。裸 Skill 的旧数组清单由旧内测框架生成，重装会提示先卸载再安装。若维护者在已装包内补充过声明，卸载前先留存以便重装后恢复。同源重装已使用路径映射的裸 Skill 可继续保留生效清单。
+已按 `2.0` 登记的带清单导入包可直接用 `/extension install <新版目录>` 升级，包括 `source` 记录为另一台机器的绝对路径时。保留原整包启停、仍存在的绑定开关和时点覆盖，成功升级后记录新来源。提供方改动导入内容时须换版本号，正式发布建议递增。合法安装同名插件时，若旧包已删除且目录只剩可确认归属的受管忽略文件、无跟踪文件、手工资料或在途占用，安装可先清理残留，结果见回执。
+
+暂存 `manifest.yaml` 的 SHA-256 匹配宿主登记的 `files["manifest.yaml"]` 时，升级已提交。无论替换备份是否仍在，已装版本照常参与插件准备、阶段与作者投递、入口物化和检视。下次启用、停用、卸载或通过预检的安装会先清理剩余暂存和备份，再继续原操作。若升级尚未提交，仅有暂存时可安装另一版本，或装回已装版本的相同包取消。已有替换备份时，用与原暂存完全相同的包恢复。[处理待升级](docs/evolution/extension-protocol-v1.md#处理待升级)
+
+3.1.0 内测的清单 `2.0` 曾接受 Skill ID 数组。带清单的包由提供方改成 ID 到包内 `SKILL.md` 路径的映射并更换版本，宿主从新版所在目录安装。裸 Skill 的旧数组清单由旧内测框架生成，重装会提示先卸载再安装。若维护者在已装包内补充过声明，卸载前先留存以便重装后恢复。已使用路径映射的裸 Skill 从新目录重装时继续保留生效清单。
 
 安装和普通物化会保留同位置的冲突文件。核对内容后，可授权覆盖确认的当前目标文件，例如 `/extension materialize --overwrite .dsh/skills/story/SKILL.md --overwrite .opencode/skill/story/SKILL.md`。回执给出可直接执行的命令，支持按路径选取。没有受管标记的文件无法仅凭文件名判定归属，已退出目标集的历史桥和不安全目标由维护者手工处理。
 

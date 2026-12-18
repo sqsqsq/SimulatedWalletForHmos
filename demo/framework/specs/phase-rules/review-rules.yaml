@@ -6,7 +6,7 @@
 #
 # 消费者:
 #   - framework/harness/scripts/check-review.ts  (脚本 Harness, 确定性检查)
-#   - framework/harness/prompts/verify-review.md (AI Harness, 语义级检查)
+#   - 普通独立 Review（产品、设备断言及逐项复核）
 # ============================================================================
 
 phase: review
@@ -21,24 +21,16 @@ applies_to: "**/review-report.md"
 # --------------------------------------------------------------------------
 structure_checks:
 
-  negative_verdict_closure:
+  review_required_findings:
     description: >
-      负面产品裁决闭环门禁（blind-visual-hardening d1）：审查结论=不通过 → BLOCKER FAIL，
-      review 不得闭环推进（bc-openCard 二轮：不通过+3 BLOCKER 曾以 summary PASS/closed
-      照常进 ut/testing）。报告一致性（report_validity）归 conclusion_with_verdict，
-      本门禁是产品裁决传播；verifier PASS 只证报告可信，永不改写产品裁决。
+      问题表中的未闭合 BLOCKER 和必须返修的 MAJOR 逐项阻断。按现有延期与视觉策略保留可披露项。
+      可核实的发现交真实责任方，缺当前依据的发现由普通独立 Review 复核。
+    severity: BLOCKER
 
   upstream_verdict_gate:
     description: >
       当前检查真实输入的身份和依赖内容必须可用；phase只选择检查族，不要求上游阶段先闭环。
       其它职责的FAIL/unknown由同一当前完成处置保留，不用旧summary/PASS/closed决定作者资格。
-
-  conditional_pass_closure:
-    description: >
-      「有条件通过」闭环门禁（goal-fakepass-hardening 洞⑥）：结论=有条件通过 且 问题表
-      存在必须返修且未标记 已关闭/已修复 的 MAJOR → BLOCKER FAIL，review 不得闭环推进并回责任阶段修复。
-      legacy conditional_review_authorization receipt 可读但不改变 verdict。LLM verifier 的 PASS
-      只证报告可信，不被消费为产品 PASS。
 
   required_chapters:
     description: >
@@ -141,21 +133,6 @@ structure_checks:
         - "模块标识"
         - "审查日期"
         - "审查版本"
-
-  visual_fidelity_review:
-    description: >
-      P1-B（plan f2d8c4a6）：UI 需求（spec ui_change 需 ui-spec）的 review 报告必须包含「视觉保真」审查维度，
-      且引用执行证据——素材验真（asset-crop-validation/contact-sheet）、可见文案 diff（visible_text/豁免表复核）、
-      结构声明台账逐条复核（P1-4②·c9e2a7f4：引用 coding/structure-conformance.yaml，打开 implemented_by
-      对应 struct 源码验证 how 属实，pixel_1to1 P0 全条目不许抽查——台账自报面的唯一人审关口）、
-      must_have 覆盖。hard pixel_1to1 下适用证据类别全覆盖（不许抽查）→ 缺任一 FAIL BLOCKER；repo_ref 不强造 crop 证据；非 hard pixel_1to1
-      至少一类。review 不重跑度量、消费 spec/coding 落盘报告。
-      round6 实证（RC6）：review 五维 checklist 无一条看图，废图+乱布局"有条件通过"。
-      诚实边界：本 check 只核"证据被引用"，引用真实性归当前 AI verifier
-      的 issue_accuracy 与 item-level 证据绑定复验。
-    severity: BLOCKER
-    rule:
-      expect: "visual_fidelity_dimension_with_evidence"
 
 # --------------------------------------------------------------------------
 # 语义约束 — AI Harness 做语义级检查

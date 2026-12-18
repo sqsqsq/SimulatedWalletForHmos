@@ -113,7 +113,7 @@ cd framework/harness && npx ts-node harness-runner.ts --phase module-graph
 
 - [可演进性与扩展分层](extensibility.md)
 - [验收分层](acceptance-layering.md)
-- [business-ut 业务级 UT](../skills/feature/business-ut.md)
+- [business-ut 业务级 UT](../skills/business-ut.md)
 
 ---
 

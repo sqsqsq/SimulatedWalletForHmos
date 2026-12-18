@@ -421,7 +421,7 @@ export function materializedExtensionAdapters(projectRoot: string): string[] {
     .map(value => value.trim()))];
 }
 
-function shellBridgeArg(value: string): string {
+export function quoteExtensionShellArgument(value: string): string {
   if (/^[a-zA-Z0-9_./-]+$/.test(value)) return value;
   if (/^[\p{L}\p{N} ._:/-]+$/u.test(value)) return `"${value}"`;
   return process.platform === 'win32'
@@ -433,7 +433,7 @@ export function bridgeMaterializeCommand(projectRoot: string, frameworkDir: stri
   const args = ['npm', '--prefix', harness, 'run', 'extension', '--', 'materialize'];
   if (harness !== 'framework/harness' && harness !== 'harness') args.push('--project-root', projectRoot.replace(/\\/g, '/'));
   for (const target of new Set(overwrite)) args.push('--overwrite', target.startsWith('-') ? `./${target}` : target);
-  return args.map(shellBridgeArg).join(' ');
+  return args.map(quoteExtensionShellArgument).join(' ');
 }
 
 interface BridgeFileLocation {

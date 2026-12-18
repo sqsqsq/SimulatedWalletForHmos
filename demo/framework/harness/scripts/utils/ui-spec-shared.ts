@@ -82,7 +82,7 @@ export interface UiSpecScreen {
   /** 屏级必备元素 id（search_bar / letter_index / promo_badge 等） */
   must_have_elements?: string[];
   /**
-   * T8-A1（plan c6d8f2b4）：禁止重叠元素对——运行时布局树 bounds 相交即 pixel_1to1 BLOCKER。
+   * 设计中不得重叠的元素对。
    * 每项恰为两个元素 id（组件树节点 id 或 must_have_elements 项）。
    */
   forbidden_overlap?: string[][];

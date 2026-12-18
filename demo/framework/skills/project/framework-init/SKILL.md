@@ -91,7 +91,6 @@ cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
 | 物化 adapter 清单 | `init.materialized_adapters`（多选 checkbox） | `materialized_adapters[]` |
 | paths 覆盖（可选） | 仅当实例目录结构偏离默认 | `paths` 子集 |
 | `project_scale`（可选） | `init.project_scale`——catalog 模块数 ≤3 时建议 `small`（术语消歧降为一次性确认、module-graph 默认禁用），用户确认后写入；红线不受影响 | `project_scale` / `phases_disabled` |
-| `spec`（可选） | opt-in，见 [spec-harness-options](prompts/spec-harness-options.md) | `spec` 段（Visual Handoff 等；legacy `prd` 段 init UPDATE 会自动迁移） |
 
 **由 builder 自动注入（勿写入 payload）**：`schema_version`、`state_machine.*`、`toolchain.hvigor.*`、`active_workflow`、`lifecycle_hooks_enabled`、默认 `paths.*`（未覆盖项）、profile-owned `tools.*`（仅 hmos-app 等 profile 的 config-defaults）。参考 [framework.config.template.json](../../../templates/framework.config.template.json) 作对照，非手写清单。
 
@@ -170,7 +169,7 @@ cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
   --materialized-adapters <S2 多选结果逗号分隔>
 ```
 
-内部自动 probe → 临时上下文 → preflight → `executeInitPlan`；**不创建外部 OS staging 目录**，stdout 即 S4 摘要（无需额外 CLI 调用）。
+内部自动探测、预检并执行，stdout 即 S4 摘要。逐文件探测默认使用本轮清单首项，也可用清单中的 `--adapter <名称>` 指定。执行使用计划记录的模板归属，批量同步只写本轮选中的包。
 
 > 通用方式中的 `<abs-temp-dir>` = S2 写入的 OS 临时目录绝对路径（见 S2.2 第 4 步）。须用绝对路径，因 shell cwd 在 `framework/harness`。
 
@@ -188,7 +187,7 @@ cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
 - S3 执行命令的 **stdout** 即为 `buildRunSummary` 摘要（**无需额外 CLI 调用**）；摘要必须包含 `run_log` 与 `summary` 路径，同时 harness 写入 `harness/reports/_global/init-orchestrate/*/run-log.json` 与 `summary.md`。
 - **清理 staging**：通用 staging 路径无论 S3 成功或 preflight/执行失败，**均删除** S2 的 OS 临时目录（`<abs-temp-dir>`），并在 S4 汇报“已清理”；顺带 sweep 并删除 `framework/harness/` 根下可能误落的残留 staging（`decision.json` / `context.json` / `init-decision.json` / `init-context.json`），并在摘要汇报；仅调试需要时可汇报“保留用于调试：<abs-temp-dir>”。`--smart-auto` 路径应汇报“未创建外部 staging 目录”。
 - 汇报：跳过项、migration/backfill 结果、物化 adapter 列表、全局 phase 结果。
-- **UPDATE 全 adapter 退役清理**：`cleanup-deprecated` 检查发布件全部 adapter（包括已退出 `materialized_adapters` 的历史残留），备份删除已登记的旧产物与旧 skill/command 跳板（如 `prd-design`、`requirement-design` 及已撤下的 `app-component-blueprint` 设计入口，覆盖 Cursor command/Skill、Claude/Codeagent command、Codex/Chrys/OpenCode Skill 与 generic 配置 bundle 的 Skill 跳板），并按 `hook_configs` 移除退役脚本注册；保留 `component-design`、现行扁平名（`spec`、`plan`、`coding` 等）、现行产物与宿主其他配置。若 S3 执行了该任务，摘要须引用 run-log 中 `cleanup_effects.backup_deleted` 与 `hook_configs_updated` 计数；有备份时注明 `.framework-backup/<timestamp>/` 路径（S1 probe 仅提示「将清理」，以 S3 run-log 为准）。**跳过**该任务则旧入口仍留在实例根，必须如实披露，不能宣称已收敛；"无 deprecated"不等于磁盘无任何未登记残留。
+- **UPDATE 全 adapter 退役清理**：`cleanup-deprecated` 检查发布件全部 adapter（包括已退出 `materialized_adapters` 的历史残留），备份删除已登记的旧产物与旧 skill/command 跳板（如 `prd-design`、`requirement-design` 及已撤下的 `app-component-blueprint` 设计入口，覆盖 Cursor command/Skill、Claude/Codeagent command、Codex/Chrys/OpenCode Skill 与 generic 配置 bundle 的 Skill 跳板），并按 `hook_configs` 移除退役脚本注册；按已退役 Maison 模板的内容识别旧 `spec`、`plan` 入口并备份清理对应文件；同名宿主自有文件及内容已经改写的入口保留给宿主处理。保留 `component-design`、`coding` 等现行入口、产物与宿主其他配置。若 S3 执行了该任务，摘要须引用 run-log 中 `cleanup_effects.backup_deleted` 与 `hook_configs_updated` 计数；有备份时注明 `.framework-backup/<timestamp>/` 路径（S1 probe 仅提示「将清理」，以 S3 run-log 为准）。**跳过**该任务则旧入口仍留在实例根，必须如实披露，不能宣称已收敛；"无 deprecated"不等于磁盘无任何未登记残留。
 - **S4 已闭环（BLOCKER）**：`buildRunSummary` 汇报完成后 init 编排结束；**禁止**在摘要或下一步之后另附 **编号菜单 (portable)**、`init.task_plan` / `init.materialized_adapters` 等 S2 registry 脚注（`portable_required` 仅适用于**同轮仍在提问**的交互，不适用于已执行完的 S4）。
 - **下一步（MUST verbatim）**：harness `buildRunSummary` / `summary.md` 在任务表与合计行之后输出 **「必须处理」** 与/或 **「可选下一步」** 分节（由 `run-log.json` 的 `next_steps` 经 `renderNextStepsMarkdown` 生成）。Agent **MUST** 原样复述这两节，**禁止**自行编造固定 phase 列表。
 - **禁止**在 init 摘要末尾询问「是否现在进入 catalog-bootstrap / spec」等默认推进话术；须等待用户明确选择下一阶段。

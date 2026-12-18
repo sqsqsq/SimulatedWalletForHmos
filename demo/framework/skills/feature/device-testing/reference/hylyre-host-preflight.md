@@ -3,25 +3,15 @@
 > agent 在 **即席** 或 **标准 testing** 中 `ensureHylyreReady` 失败时使用。  
 > 用户**不必**自行 `pip install`；由 agent 在本对话内处理下列项后重跑入口 CLI。
 
-## 正确入口（勿混用）
+## 执行入口
 
-| 场景 | 入口 | Hylyre ensure |
-|------|------|----------------|
-| 即席（外部 bundle + 自然语言步骤） | `cd framework/harness && npm run adhoc-device-test -- --bundle <id> --steps "…"` | CLI 内自动 |
-| 正式 feature（有 spec/plan/acceptance） | `npx ts-node harness-runner.ts --phase testing --feature <name>` | `device_test.run` 内自动 |
-| **禁止** | `harness-runner --phase testing --feature _adhoc` | runner 会 **exit 1** 并提示 adhoc CLI |
+- 即席使用 `cd framework/harness && npm run adhoc-device-test -- --bundle <id> --steps "…"`，实际导航用 `--steps-file` 或 `--observe-ui`。
+- 验证用户约定结果时使用 [具名请求的 testing 入口](../../../../docs/operations/request-harness.md)。工作单元沿当前候选调用同一设备工具。
+- 两种入口实际运行设备测试时都会准备 Hylyre。未进入执行时，先处理本次报告的输入或环境缺口。
 
-若 `check-testing.ts` 在加载阶段 TS 编译失败（如历史 `testing_checker_error`），**整段 testing 未运行**，ensure **从未执行**——不得据此对用户说「请安装 Hylyre」。
+## 本次报告
 
-## 日志 SSOT（先 Read 再改环境）
-
-相对工程根：
-
-1. `<features_dir>/<feature>/testing/reports/hylyre-doctor.log`
-2. `<features_dir>/<feature>/testing/reports/hylyre-ready.meta.json`
-3. `<features_dir>/<feature>/testing/reports/device-test-run.log`（run 阶段）
-
-即席 feature 目录名为 `_adhoc`。
+在执行工具返回的报告目录读取 `hylyre-doctor.log`、`hylyre-ready.meta.json`、`device-test-run.log`。具名请求按用例给出原生 trace、报告和可用观察。
 
 ## 常见 `errors[].kind` 与处理
 
@@ -70,7 +60,7 @@ cd framework/harness && npm run adhoc-device-test -- \
 `adhoc-device-test` 在 **stderr** 末尾打印锚点（勿从 stdout JSON 猜路径）：
 
 - `ADHOC_TRACE_FILE=` — 本次 `trace.json`（早期 exit 也会写 `outcome=aborted` 占位）
-- `ADHOC_HYLYRE_RUN_DIR=` — 本次执行报告目录（`doc/features/_adhoc/testing/reports/<timestamp>/hylyre/`）
+- `ADHOC_HYLYRE_RUN_DIR=` — 本次执行报告目录（默认 `doc/features/_adhoc/testing/reports/<timestamp>/hylyre/`；带 `--owner-feature <已有需求或 CU>` 时为该单元 `testing/reports/adhoc-<timestamp>/hylyre/`）
 - `ADHOC_WARMUP_META=` — `snapshot-warmup.meta.json`（`schema_version: "0.1"`，含 `reason_kind`、`device_info`）
 - `ADHOC_ENSURE_META=` / `ADHOC_RUN_META=`
 

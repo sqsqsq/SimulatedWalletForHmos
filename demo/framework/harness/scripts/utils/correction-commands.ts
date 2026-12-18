@@ -61,8 +61,7 @@ import { isGoalOrchestrationEnv, resolveHarnessDiffBaseRef } from './phase-state
 import { isBlockingCheck, isRequiredCheckGap } from './check-disposition';
 import { resolveVerdictFromChecks } from './report-generator';
 import { standaloneReportDir } from './standalone-report-dir';
-import { inspectCompletionRecord } from './verify-feature-completion';
-import { resolveChangeUnitExpectedExecution } from './change-unit-completion';
+import { readWorkUnitCompletion } from './work-unit-completion';
 
 // --------------------------------------------------------------------------
 // 公共装配
@@ -138,11 +137,7 @@ export function runCorrectionInit(projectRoot: string, opts: CorrectionInitOpts)
     },
     hasTrustedCompletion: (feature) => {
       try {
-        // 只检查历史记录，不把本轮代码/证据 drift 当成重新进入正式流程的理由。
-        return inspectCompletionRecord({
-          projectRoot, feature, frameworkRoot: opts.frameworkRoot,
-          ...resolveChangeUnitExpectedExecution(projectRoot, feature, false, opts.frameworkRoot),
-        }).verdict === 'VALID';
+        return readWorkUnitCompletion(projectRoot, feature)?.completionEligible === true;
       } catch {
         return false; // 无可信完成记录（含旧 receipt-only Feature）维持既有归属。
       }

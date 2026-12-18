@@ -24,7 +24,6 @@ user_confirmation:
   interaction_renderer_rule: templates/rules/interaction-renderer.md
 
 # headless 管道接内网盲模型，无读图工具
-image_input: none
 
 goal_capability:
   # 会话完整交付共用 goal-mode-entry --next / --report-result，命令退出后按请求原件执行。

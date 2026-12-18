@@ -1447,6 +1447,7 @@ if (require.main === module) {
   try {
     let decision: InitRunDecision;
     let rawContext: Omit<InitExecutionContext, 'projectRoot' | 'harnessRoot' | 'plan'> | undefined;
+    let smartPlan: ReturnType<typeof prepareInitExecutionPlanWithStaleIds> | undefined;
 
     if (opts.smartAuto) {
       const adapters = opts.materializedAdapters ?? [];
@@ -1456,13 +1457,14 @@ if (require.main === module) {
             '示例：npx ts-node scripts/init-orchestrate.ts --execute --smart-auto --scope project --project-root <repo-root> --materialized-adapters claude,generic',
         );
       }
-      const probePlan = probeInitTaskPlan({
+      const planningContext = injectCliMaterializedAdaptersIntoContext(undefined, adapters);
+      smartPlan = prepareInitExecutionPlanWithStaleIds({
         projectRoot: opts.projectRoot,
         scope: opts.scope,
         adapter: opts.adapter,
-      });
+      }, planningContext);
       const staging = buildInitStagingTemplate(
-        probePlan,
+        smartPlan.plan,
         undefined,
         opts.decisionMode,
         opts.projectRoot,
@@ -1480,7 +1482,7 @@ if (require.main === module) {
       stripContextReservedFields(rawContext),
       decision,
     );
-    const planResult = prepareInitExecutionPlanWithStaleIds(
+    const planResult = smartPlan ?? prepareInitExecutionPlanWithStaleIds(
       {
         projectRoot: opts.projectRoot,
         scope: opts.scope,

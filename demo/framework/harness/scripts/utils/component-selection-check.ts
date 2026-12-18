@@ -33,7 +33,7 @@ export interface ComponentProjectionFinding {
 
 /** Project and check each explicitly selected decision against its own target. */
 export function resolveComponentSelectionProjection(root: string, contracts: ContractsSpec, cu: ChangeUnitArtifact,
-  resolveRef = resolveComponentBlueprintRef, legacyComponents = contracts.components ?? []): { contracts: ContractsSpec; findings: ComponentProjectionFinding[] } {
+  resolveRef = resolveComponentBlueprintRef): { contracts: ContractsSpec; findings: ComponentProjectionFinding[] } {
   const findings: ComponentProjectionFinding[] = [];
   if (!fs.existsSync(componentIndexPath(root))) return { contracts, findings };
   let blueprint: BlueprintRecord;
@@ -60,15 +60,8 @@ export function resolveComponentSelectionProjection(root: string, contracts: Con
       return [];
     }
     const before = findings.length;
-    const declared = blueprintTargetComponents(root, blueprint, target, message => report('reconcile_blueprint', message));
+    const declared = blueprintTargetComponents(target, message => report('reconcile_blueprint', message));
     const targetFiles = asStrings(asRecord(target.contracts)?.files);
-    // A legacy plan may supply the symbol only for the blueprint's own verified file, matching module and unique row. New candidates supply no legacy rows.
-    if (!declared.length && findings.length === before) {
-      const evidenceFiles = asStrings(target.verification_refs).filter(file => targetFiles.includes(file));
-      const previous = legacyComponents.filter(component => evidenceFiles.includes(component.file) && componentLocation(component)
-        && (isUiComponent(component) || component.asset_selection));
-      if (previous.length === 1 && previous[0].module === target.module) declared.push(previous[0] as unknown as BlueprintRecord);
-    }
     if (!declared.length) report('reconcile_blueprint', '缺少可消费的 contracts.components.file/name 声明；请设计作者补齐目标符号');
     const declarationComplete = findings.length === before;
     const expected = new Map<string, ContractComponent>();

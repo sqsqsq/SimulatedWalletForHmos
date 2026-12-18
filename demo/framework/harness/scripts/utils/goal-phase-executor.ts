@@ -1,5 +1,6 @@
 import type { HeadlessInvokePlan, AgentInvokeOptions, AgentInvokeResult } from './agent-invoke';
-import { invokeAgentHeadless, readProviderSessionId, providerSessionRebuildReason } from './agent-invoke';
+import { DSH_CONTEXT_WINDOW_REBUILD_REASON, invokeAgentHeadless, isRecoverableProviderSessionReason, readProviderSessionId,
+  providerSessionRebuildReason, supportsNativeReadonlyInvocation } from './agent-invoke';
 import { invocationCompleted, invocationWaitingDetail } from './invocation-completion';
 import type { RunFenceToken, RunOwnerKind } from './goal-run-control';
 import type { UnattendedContract, GoalRunManifest } from './goal-manifest';
@@ -9,15 +10,18 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { assertFencedOwner } from './goal-run-control';
-import { executionRequestForInvoke, managedWriteRequestEnv, observeSessionExecution, readExecutionRequestOriginal, readHandoffMaterial, sessionExecutionDeadlineMs, type HandoffReference } from './session-execution-handoff';
+import { executionRequestForInvoke, hasReadonlySnapshotScope, managedWriteRequestEnv, observeSessionExecution, readExecutionRequestOriginal, readHandoffMaterial, type HandoffReference } from './session-execution-handoff';
 import { createCodexTerminalScanner, extractProviderSessionId, isProviderToolResult, resolveTerminalEventParser } from './codex-terminal-events';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from './phase-write-boundary';
 import { problemIdentity, type CompletionEvaluation } from './goal-failure-classifier';
+import { realProjectPath } from './project-relative-path';
+import { sha256File } from './evidence-bytes';
 
 export interface WorkUnitInput {
   readonly material: {
     readonly purpose: string;
     readonly segments: readonly unknown[];
+    readonly imageInputs?: readonly HandoffReference[];
     readonly repairNotes?: import('./goal-failure-classifier').ArtifactSnapshot;
     readonly designDeclines?: readonly string[];
     readonly acceptanceReview?: Readonly<Record<string, readonly string[]>>;
@@ -53,7 +57,7 @@ export interface WorkUnitExecutionContext {
   readonly user_deadline_at?: string;
   /** Derived from the current request's purpose, never a second role authority. */
   readonly executionRole?: 'author' | 'verifier';
-  readonly authority?: Pick<UnattendedContract, 'write_mode' | 'approval_mode' | 'allowed_tools'>;
+  readonly authority?: Pick<UnattendedContract, 'write_mode' | 'approval_mode' | 'allowed_tools' | 'managed_execution_only'>;
   readonly factsContext?: import('./context-facts').FactsInvocationContext;
   /** Runtime-built phase instruction. Executors transport it; they do not interpret policy. */
   readonly instruction?: string;
@@ -115,20 +119,25 @@ export interface WorkUnitExecutionControls {
 export function workUnitExecutionRole(context: Pick<WorkUnitExecutionContext, 'phase' | 'executionRole'>, purpose?: string): 'author' | 'verifier' {
   if (context.executionRole) return context.executionRole;
   const responsibility = purpose ?? context.phase;
-  return ['questioning', 'vision_canary', 'vision-canary', 'verifier_format_repair', 'initial-design-questioning', 'design-repair-questioning', 'review'].includes(responsibility)
+  return ['questioning', 'verifier_format_repair', 'initial-design-questioning', 'design-repair-questioning', 'work-unit-verifier', 'review'].includes(responsibility)
     || responsibility.endsWith('-verifier-format-repair') ? 'verifier' : 'author';
 }
 
 export function workUnitNativeReadonly(context: Pick<WorkUnitExecutionContext, 'phase'>, purpose?: string): boolean {
-  return ['questioning', 'vision_canary', 'vision-canary', 'initial-design-questioning', 'design-repair-questioning'].includes(purpose ?? context.phase);
+  return ['questioning', 'initial-design-questioning', 'design-repair-questioning', 'work-unit-verifier'].includes(purpose ?? context.phase)
+    || ['initial-design-expectations', 'initial-design-comparison'].includes(context.phase)
+    || context.phase === 'work-unit-verifier';
 }
 
 export function workUnitExecutionInputs(manifest: GoalRunManifest, purpose?: string, projectRoot?: string): Partial<WorkUnitExecutionContext> {
   const origin = projectRoot && manifest.delivery_origin && (manifest.delivery_origin.feature !== manifest.feature || manifest.delivery_origin.run_id !== manifest.run_id)
     ? (require('./delivery-origin') as typeof import('./delivery-origin')).originalDeliveryForManifest(projectRoot, manifest) : undefined;
-  const { write_mode, approval_mode, allowed_tools } = effectiveHeadlessUnattended(origin?.unattended ?? manifest.unattended);
+  const declared = origin?.unattended ?? manifest.unattended;
+  const { write_mode, approval_mode, allowed_tools, managed_execution_only } = (purpose === 'work-unit-author' || purpose === 'author') && declared?.write_mode && declared.approval_mode
+    ? declared : effectiveHeadlessUnattended(declared);
   const deadline = origin?.user_deadline_at ?? manifest.user_deadline_at;
-  return { authority: { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}) },
+  return { authority: { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}),
+    ...(managed_execution_only === true ? { managed_execution_only } : {}) },
     ...(deadline ? { user_deadline_at: deadline } : {}),
     ...(purpose ? { executionRole: workUnitExecutionRole({ phase: purpose }, purpose) } : {}) };
 }
@@ -162,7 +171,8 @@ export function createWorkUnitExecutionContext(input: WorkUnitExecutionContext, 
 
 export function rebuildWorkUnitExecutionContext(context: WorkUnitExecutionContext, reason: string): WorkUnitExecutionContext {
   return deepFreezeContext({ ...context, provider_session_id: undefined,
-    instruction: `${context.instruction ?? ''}\n专用上下文按当前权威输入、成果、有效结果和未完项重建：${reason}。这不等于无损恢复原生私有状态。` });
+    instruction: `${context.instruction ?? ''}\n专用上下文按当前权威输入、成果、有效结果和未完项重建：${reason}。这不等于无损恢复原生私有状态。`
+      + (reason === DSH_CONTEXT_WINDOW_REBUILD_REASON ? '先从当前成果和原调用记录确认已执行的动作，只继续剩余获准事项。' : '') });
 }
 
 function stoppedBeforeExecution(context: WorkUnitExecutionContext, controls?: WorkUnitExecutionControls): GoalPhaseExecutorResult | undefined {
@@ -175,11 +185,13 @@ function stoppedBeforeExecution(context: WorkUnitExecutionContext, controls?: Wo
 
 /** Derive the actual author unit from existing requests and design transaction originals. */
 export function authorUnit(context: WorkUnitExecutionContext, events: ReturnType<typeof loadAuthoritativeEvents>, before: number): string | undefined {
-  if (!context.phase.startsWith('initial-design-') && context.phase !== 'design-repair-author') return 'implementation';
+  if (context.phase === 'design-publication-author') return `story:${context.feature}`;
+  if (!context.phase.startsWith('initial-design-') && context.phase !== 'design-repair-author' && context.phase !== 'work-unit-author') return 'implementation';
   try {
     const manifest = loadGoalRunManifestFromRun(context.projectRoot, context.runId, { feature: context.feature });
     if ('initial_design' in manifest && manifest.feature === context.feature && manifest.run_id === context.runId) return `design-root:${context.feature}`;
   } catch { /* A legacy design repair can still be identified by its original transaction. */ }
+  if (context.phase === 'work-unit-author') return 'implementation';
   if (context.phase !== 'design-repair-author') return undefined;
   type DesignEvent = (typeof events)[number] & {
     stage?: unknown; handoff_context?: HandoffReference; blueprint_id?: unknown; signature?: unknown;
@@ -258,7 +270,7 @@ export function observeWorkUnitProviderSession(context: WorkUnitExecutionContext
       recovered = rebuildWorkUnitExecutionContext(context, '上一调用的原生模型已失配，不续用其SID'); continue;
     }
     const unavailable = (ended as Record<string, any> | undefined)?.nativeSessionRebuildReason;
-    if (unavailable === 'provider_session_not_found' || unavailable === 'provider_session_id_conflict' || unavailable === 'provider_session_resume_not_accepted') { recovered = rebuildWorkUnitExecutionContext(context, unavailable); continue; }
+    if (isRecoverableProviderSessionReason(unavailable)) { recovered = rebuildWorkUnitExecutionContext(context, unavailable); continue; }
     // A native session must not retain a previous permission contract after authority changes.
     const reason = providerSessionRebuildReason(context.adapter, { previousAuthorization: previous.authority, authorization: context.authority });
     if (reason) { recovered = rebuildWorkUnitExecutionContext(context, reason); continue; }
@@ -302,6 +314,10 @@ export class AttendedGoalPhaseExecutor implements GoalPhaseExecutor {
   async execute(context: WorkUnitExecutionContext, controls?: WorkUnitExecutionControls): Promise<GoalPhaseExecutorResult> {
     const stopped = stoppedBeforeExecution(context, controls);
     if (stopped) return stopped;
+    if (context.authority?.managed_execution_only) return {
+      status: 'waiting', phase: context.phase, exitCode: 1, stdout: '', stderr: '', command: 'phase_execute_request', skipped: true,
+      details: 'provider_authorization_unsupported: 受管执行限定需要已签请求的专用 DSH 后台执行入口。',
+    };
     const result = await this.callback(context, controls);
     if (result.phase && result.phase !== context.phase) {
       throw new Error(
@@ -348,11 +364,6 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
     const candidate = context.runDir ? executionRequestForInvoke(context.runDir) : null;
     const originalRequest = candidate?.request.context.attemptId === context.attemptId && candidate.request.context.owner.owner_id === context.owner.owner_id
       && candidate.request.context.owner.epoch === context.owner.epoch ? candidate : null;
-    const toolDeadline = originalRequest?.request.purpose === 'vision_canary' ? sessionExecutionDeadlineMs(originalRequest.request) : Infinity;
-    if (Number.isFinite(toolDeadline) && toolDeadline <= Date.now()) return {
-      status: 'waiting', phase: context.phase, exitCode: 1, stdout: '', stderr: '', command: 'phase_execute_request', skipped: true, timed_out: true,
-      details: '原视觉金丝雀工具窗口已到；保留原请求与结果，不重置截止或启动新的工具进程。',
-    };
     const eventsBefore = context.provider_session_id ? loadAuthoritativeEvents(path.join(context.runDir, 'events.jsonl')) : [];
     const snapshotBefore = context.provider_session_id && originalRequest?.request.write_boundary
       ? capturePhaseInvocationSnapshot(originalRequest.request.write_boundary, originalRequest.request.snapshot_options) : null;
@@ -367,14 +378,33 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
       if (type === 'error' || type === 'turn.failed' || type === 'result' && record.is_error === true
         || type === 'system' && record.subtype === 'api_retry') environmentDiagnostic = JSON.stringify(record);
     } }, resolveTerminalEventParser(context.adapter)) : null;
-    let result: AgentInvokeResult & Partial<Pick<GoalPhaseExecutorResult, 'status' | 'details'>> = await this.invoke({ ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel }, invocation.cwd, { ...options,
+    const readonly = workUnitNativeReadonly(context)
+      && (supportsNativeReadonlyInvocation(context.adapter) || !hasReadonlySnapshotScope(originalRequest?.request));
+    const plan: HeadlessInvokePlan = { ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel };
+    const imageFlag = context.adapter === 'codex' ? '--image' : context.adapter === 'opencode' ? '--file' : undefined;
+    if (imageFlag && workUnitExecutionRole(context) === 'verifier') {
+      const images = (context.workInput?.material.imageInputs ?? []).flatMap(ref => {
+        try {
+          const file = realProjectPath(context.projectRoot, ref.path, '独立验收图片');
+          return sha256File(file) === ref.sha256 ? [imageFlag, file] : [];
+        } catch { return []; }
+      });
+      plan.argv = [...plan.argv, ...images];
+    }
+    if (readonly && context.adapter === 'deepseek-harness' && !plan.readonlyInvocation) {
+      plan.readonlyInvocation = true;
+      // Launcher patches must precede --json; the DSH launcher hands every later argument to the inner app.
+      const json = plan.argv.indexOf('--json');
+      const at = json < 0 ? plan.argv.length : json;
+      plan.argv = [...plan.argv.slice(0, at), '--patch', path.resolve(context.frameworkRoot, 'agents/deepseek-harness/visual-readonly-patch.yaml'), ...plan.argv.slice(at)];
+    }
+    let result: AgentInvokeResult & Partial<Pick<GoalPhaseExecutorResult, 'status' | 'details'>> = await this.invoke(plan, invocation.cwd, { ...options,
       extraEnv: { ...options.extraEnv, ...managedWriteRequestEnv(context.runDir, originalRequest) },
       providerSessionId: context.provider_session_id,
       userDeadlineAt: context.user_deadline_at,
-      ...(Number.isFinite(toolDeadline) ? { deadlineMs: toolDeadline, timeoutMs: Math.max(1, toolDeadline - Date.now()) } : {}),
       authorization: context.authority,
       executionRole: workUnitExecutionRole(context),
-      readonlyInvocation: workUnitNativeReadonly(context),
+      readonlyInvocation: readonly,
       ...(controls?.signal ? { signal: controls.signal } : {}),
       onObservation: observation => {
         options.onObservation?.(observation);

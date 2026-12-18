@@ -4,7 +4,7 @@ P3 使用 `derive.blueprint-acceptance` 和 `derive.blueprint-contracts`，返�
 
 ## 小型请求的首次准备与消费
 
-小型的四样内容和统一判据见 [项目入口](../operations/project-entry.md#小型短设计来源与原位升级)。同一 schema 保留身份、来源和必要 revision，按原 request 的有效 intake 判断内容义务，不以作者删字段或可手填档位降级。小型不走完整 admitted/CU/独立质询/评审投影；完整 CU 的 resolver 仍核完整准入，不能拿短内容引用绕过。
+小型的四样内容和统一判据见 [项目入口](../operations/project-entry.md#小型短设计来源与原位升级)。同一 schema 保留身份、来源和必要 revision，按原 request 的有效 intake 判断内容义务，不以作者删字段或可手填档位降级。小型按适用内容校验，并从同一蓝图生成八章。一个交付结果按原请求施工。真实多 CU 的 resolver 继续核完整准入。
 
 首次已有蓝图 check 的授权设计准备先复用 A writer 核原生 user 与规则事实，并返回同一 request，再校验 canonical 内容；不借 review/ut/testing 假 phase、不要求先编译或额外分类命令。已有权威项目需求文件直接复用。纯 inline 且确需项目内 `source_ref` 时，原 writer 保存稳定原文输入底稿后复用 `prepareBlueprintSourceItems` 的同一原始字节哈希；原生出处仍绑定原 request，底稿不是可编辑需求/设计真源。当前 `#fragment` 不改变整文件原字节哈希语义，不把可变 request 整文件当长期来源。只读检查不自动准备来源、不改 canonical 或 revision；缺原件/基线仍可报告结构与具体未核项，不能签完整请求完成。
 
@@ -17,6 +17,8 @@ npm run check:component-blueprint -- --project-root <host> --blueprint <blueprin
 `--session-ref` 在同 writer 使用真实 `phase: component-design`，保存本请求 request/稳定原文源；**不带 `--prepare-source` 时也会准备这两个执行输入，但不改 canonical**。只有本次已授权设计写入时才加 `--prepare-source`：它仅补/刷新同源技术身份、来源 header/current-scope 项和指纹，不补 full 视图、admission 或业务 traceability，不删除已有人工/样例来源，也不替作者选择映射。写前须核本请求原 request 绑定/来源归属；其它请求、已有 canonical CU、admitted 完整材料或历史完成记录不允许由小型准备接管，须继续其原责任或为新独立请求使用自己的 blueprint_id。本请求自有、尚未完成且无 CU 的设计不因 full 形状而被拒绝；在途降档仍沿原 run 处理。已存在来源或 traceability 与本请求不一致时仍真实失败。校验/绑定失败或异常时，原 request/source 及本调用改变的 canonical 机器字段恢复原字节与旧绑定，不靠准备命令洗白。
 
 准备时蓝图地址尚不存在，`--prepare-source` 可先保留原请求和来源，再在该地址编写草稿。只读检查用当前字节。用户已提供草稿时，按真实原话、附件、身份和来源指纹核验；更新机器来源需要原 request 绑定、用户明确指向或合法设计修订。已签蓝图的验收或契约变更由原 request 的专项 review 对照原话和已核更正，记录丢失或削弱的条目。通过后按当前版本重签。
+
+用户在原请求指明外部单据时，`--prepare-source --external-source <plugin-id>:<locator>` 在首次判档前准备和验证本单物化原件，供短设计和完整设计共同消费。以返回的 `source_refs` 和 `material_sources` 核项目内出处，再在原生对话公开七项并继续同一原请求。联络平台与归档由请求专用时点处理。[入口和宿主边界](../operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)
 
 可选 `--target <已知项目文件>`、`--requirement-source <已有项目内权威需求文件>` 均可重复；`--report-dir <宿主内相对目录>` 选择原独立报告目录。已有来源必须与原用户引用或已读调研关联；不提供需求文件时由 writer 保存必要原文底稿。JSON 在通过或具体失败时可返回 `request_file`、`source_refs` 与 `origin_gap`，作者沿真实结果补缺口；成功小型设计的 `design_scope` 为 `small-request-design`，另有 `summary`、`content_impact`，不是完整 admitted 或产品完成。
 
@@ -54,7 +56,7 @@ npm run check:component-blueprint -- --project-root <host> --blueprint <blueprin
 CU 输入仅读取当前 canonical CU 的 `design_refs` 选中目标；小型 request 按原请求绑定的当前蓝图与验收读取同一 typed 内容，不伪造 design_refs。目标可携带明确的 `acceptance`、`contracts`、`use_cases` 机器内容；这些内容沿现有类型和 checker 校验，承载目标的 provenance 必须为 authoritative。缺字段、含混文字、纯 decisions/verification_refs 都不能成为默认值或占位产物。蓝图 checker 在 `--write-review --json` 同轮复用原消费者的逐条自身内容/形状规则，以 WARN 给出 canonical 路径及缺键；作者按[写作交付指引](../../skills/reference/app-component-blueprint-workflow.md#5-写作检查与本地交付)回原承载修正，不加别名或自动改数据。该接点不依赖 CU/Feature、不做整图合并/授权判断，不要求补齐空集合或派生身份；state_management 保持原形状和缺失/null 语义，不新增 data/holder 必填。原拆 CU/readiness/阶段内容、跨条目及映射检查仍按原 id/级别执行。
 
 - 蓝图负责共同决策、部件边界、外部契约；新事实改变这些内容时回 component-design 或外部 owner。
-- 术语映射归蓝图：`discovery.facts` 的 `term:<术语>` 事实（`source_kind: glossary|catalog`，`canonical_module` 为获准模块）在 component-design 一次确认；spec 术语映射表只投影、不再问人。需求所指已有页面/入口须在发现时按本次相关证据消歧：按需核标题资源真实使用位置、路由/入口链，必要时读同系列前序需求，不要求三类齐全、不全仓盘点或启动编译/设备。结论与依据沿已有 facts.value、provenance/source_ref 及视图/说明承载，canonical_module 仍是模块、不能填页面类名，不新增页面表或字段。代码用于识别已有对象，不能取消当前目标要求；证据足够时自主据证定，不足/冲突才如实假定或 unknown 并沿原待确认机制处理，不以循环理由自证、不冒称已调和/已确认。新页面及授权内自主取舍须如实称设计选择，不冒充已有事实，也不一律新增用户确认。原术语映射确认规则不变。
+- 术语在使用处引用配置词条，实际消歧在 component-design 用 `terminology_mapping` 决定保存原词、获准模块、置信度、易混项、确认方式及来源。CU-bound spec 从同一结果投影。已有页面或入口按真实标题、路由或前序原需求消歧，结论写在实际采用处。
 - 模块范围归蓝图：可修改模块集合只由 CU `touches` 解析到的 development 节点 `module` 派生；spec/plan 的 Scope 只投影，`contracts.modules` 越出即 `cu_scope_matches_blueprint` 失败，范围扩大回 component-design。
 - 架构影响项归蓝图：每项一条 `architecture_impact` 决策（`add_module` / `retire_module` / `move_module` / `responsibility_rewrite` / `dependency_edge` / `dsl_other`）；`dependency_edge` 施工前须已裁决且当前 DSL 已达目标许可，模块增删迁与职责改写由 closure 归位到 catalog，`dsl_other` 只登记。plan 只投影决策 id，不判定、不写 DSL。
 - component-design 在设计期给可引用目标写入 acceptance/contracts/use_cases：ID、优先级、步骤、预期、分层/focus、精确写集、类型/签名、生命周期和用例分支均来自已消费事实与权威裁决。spec/plan 优先直接消费已有投影，只补真正缺失的内容；不手写重做另一套验收、契约或用例。
@@ -90,25 +92,25 @@ renderer 展示库级信息和每张表，旧单表仍可读；未知标量业�
 
 flow 承载的 `contracts.state_management[].ordered_steps`（现有 string[]）是调用设计主责位置：逐条明确 caller/callee/操作、参数/结果、等待/回调、条件、失败与完成返回。typed components/interfaces/data_models、根 operation/DTO/errors/idempotency/table_schema、flow 的发布/消费者/恢复及 use_cases 提供同源细节；保留 flow.ordered_steps 时同次同步。页面→业务对象→Repository→实际 helper/数据库、结果返回与完成/导航/消费者均须依真实设计，不从 user_sequence、expected_port_calls、类名或目录推断调用者。
 
-设计 agent 在同次 component-design 根据已写事实生成既有 generated_graphs 的 sequenceDiagram，原 runtime/flow 独立质询核图文一致。实现时序按一个界面步骤或一次跨层交互拆图和说明，不把入口到完成的全过程称为“一件事”；一次保存可跨页面、业务对象、Repository、实际 helper/数据库并完整返回，不按方法或 ordered_step 机械拆分。成功完成与失败退出分别解释，可在同图分支、不要求两图；例子分为“打开验证码”“提交、保存并显示结果”“结果页点击完成后清栈、首页刷新”三个界面步骤，分别说明、配图，保存链本身不按层拆。调用返回指返回值或回调回到调用方，不包括用户之后点击完成引发的导航返回。保留调用返回、等待、分叉与段间交接，完整调用事实留 ordered_steps 和参考。接口映射须与模型字段一致，不同图中的调用责任须一致，由原作者与既有质询核源；本批不新增机器语义检查。端到端只用于用户旅程总览、角色关系图，不套用实现时序拆分要求，不将全过程实现图改名总览来豁免。中文角色/动作/消息意图优先，代码名必要时括注。每段先导读再用 graph_ids 放对应图，实际在正常预览宽度读图，不以放大或语法通过代替可读验收，不设图规模硬门。graph_id 对应既有 derived_results.result_id，沿 input_revision/source_fingerprint/decision_fingerprint/status 与原 freshness 机制更新；图可重建且非权威，不新建 sequence_diagrams/interactions 字段/schema、独立 mmd 真源或每箭头顶层 relation。node_refs 指真实 flow/承载目标，relation_refs 可空；缺结果或 stale 的时序图提示重建、不展示。修改调用事实沿原 revision、CU 指针/摘要规则，不能仅换图来源戳。
+选图遵循 [P1 工作流](../../skills/reference/app-component-blueprint-workflow.md#完整调用设计与时序图)。三方及以上或要说明失败责任时用时序图，两方简单交互由运行章短表讲清。调用返回、结果呈现和后续用户动作分别写清。
 
-默认画旅程总览与角色关系图；只有一两步的简单旅程或一两个角色的简单协作，可说明原因省略对应总览，不设机器计数门。两类图由作者按明确旅程顺序及已有调用/责任事实写入 generated_graphs，复用派生身份，用 graph_ids 就近放图；中文角色与消息意图在前，类名/方法必要时括注，不猜连线。flowchart 子集仅含 flowchart/graph 方向声明、ASCII id、`id["标签"]`、`-->` 与 `-->|标签|`，无 `{}`、subgraph 或注释。renderer 只校验展示：时序图及 relation_refs 缺省/空数组的作者展示图，超子集、坏端点/块/地址只 WARN，在原流程或 graph_ids 位置说明原因且不展示，不经 sourceGaps/invalid 汇总影响 admission/readiness；有 relation_refs 的关系结构图仍 BLOCKER，真正关系/canonical/契约/来源缺陷照旧检查。缺图不加机器门禁，也不代表人读完整。支持子集与短例见 [P1 图写作](../../skills/reference/app-component-blueprint-workflow.md#完整调用设计与时序图)。
+直线旅程用步骤列表；真实分支和回头路使用流程图。多个角色的责任需要分辨时可提供用例图。总览和局部图统一业务名称，每条分支走到终态或接回主线。
 
-已有合法 generated_graphs 无实际展示出口时，每图一条遗漏 WARN，含 canonical 路径、graph_id/可读名称，沿文本/JSON/评审参考提示作者选择合适说明小节引用。诊断与 renderer 共用解析后生效 sections 及正文、对应视图结构参考、未放置时序参考兜底的只读选择；失效说明的原始 graph_ids 不算放置，实际已在任一出口展示则不报。视图不适用或核实未变会提前返回，影响待确认仍可能展示，不能仅凭 relation_refs 非空认定已显示；原 source_view_id、视图存在性及选择条件继续生效。坏图/按原规则过期或缺派生依据的图保留原诊断、不重复报遗漏，不为 flowchart 新增 derived_results 要求。无图不要求补图，不自动放置或改 canonical，不新增状态、准入或 readiness 门；已有参考展示不必复制进正文消 WARN。
+每张现有图按 `source_view_id` 出现在正文一次，未知视图在总览说明，无法绘制的图原位保留图源。
 
 ## 完整交接的只读前置检查
 
 deriveDesignPreparationReadiness 保留原指针调和/人读文档物化副作用，并复用原 writer 准备当前缺失或等价的确定设计投影/Feature 映射；不覆盖冲突或借物化猜测试归属。随后对全部未退役（含已完成）且原 constructable CU 调用 deriveBlueprintSkillInput 的**默认只读模式**。纯 status 和 authorityGap 只读计算，不物化。acceptance/contracts/use_cases 分别检查 canonical 内容，另一类 absent 不漏坏用例；Feature 的 use-cases.yaml 不反向参与设计投影。阶段用例未对齐当前设计时，由既有定义缺口和 plan 对齐门安排 plan 重建，不判成蓝图冲突。absent 交回原 spec/plan 补设计责任且不加门禁；canonical 内容 invalid 复用现有原因使 perUnit blocked/not-ready。
 
-检查不物化 sidecar、不写 phase 证据、不选 CU 或开始 Goal。**正常交接不运行 prepare-blueprint-design 来提前创建 Feature 文件**；spec/plan 直接消费 provider 推导输入并各写本阶段产物。未来 plan 的 change_unit 映射缺失不阻断设计 readiness，设计投影存在也不证明 plan 完成；没有有效映射仍须安排 plan。Feature 无法安全刷新不阻挡合法 canonical 指针升版；其旧文件保留，由既有绑定/定义缺口安排 spec/plan。canonical 校验与真实写入失败仍沿原异常和整批回滚。
+交接从当前蓝图和 canonical CU 现算验收、契约及用例。候选独有的最小映射随 CU 同次接受与修订；若当前设计能还原该关系，直接读取设计。蓝图指针升版保留同一单元的真实关系。失败时保留原 CU 字节并报告具体缺口。
 
 `validateChangeUnitFeatureProjection` 的 designOnly 不调用依赖未来 plan.design_ref_mappings 的 componentProjectionErrors：有组件索引和合法 typed UI 设计、无 change_unit 是合法设计输入。plan 及后续组件映射检查保持完整，组件选型设计原检查不变，不新增设计期替代门。
 
-完整[人读样例](../operations/samples/blueprint-review-projection.valid.md)只来自 canonical 蓝图/CU；正文按评审问题讲方案，4+1 建模与章节对照保留在参考。逐 CU 用生产投影共用目标选取/合并逻辑保留实际声明范围。完整 AC/BD/NFR、files 与施工精确映射在同文档参考查询，正文主题与 CU 用来源限定编号/链接追溯范围与冲突。身份/准入/来源/机制说明集中参考入口，说明缺失/过期提示在文首；可读标签保留锚点/链接目标。renderer 不读取 Feature 的 use-cases.yaml、需求原文或外部 catalog；设计来源按默认 readiness 路径检查，阶段用例按 plan 对齐门检查。canonical 能确定架构相关集合时沿用中立摘要，否则省略摘要而保留精确 CU 绑定/声明，不承诺 carry-forward。待升版集合标“待指针升版后显示”；typed absent 明确“设计期未写入，将由 spec/plan 补”，可选表达 WARN 不变成业务阻断。
+[人读样例](../operations/samples/blueprint-review-projection.valid.md)由 canonical 蓝图和已绑定正式 CU 生成。八章正文说明方案、调用、责任、取舍、施工与验收。字段、签名、步骤和施工映射沿链接打开原始 YAML。
 
 所有单元格共用 string/number/bool/list 保真规则，false/0 非空，显式空对象/数组显示“无”，仅来源键的对象才称“仅来源信息”；陌生业务键只一层键值，机制元数据按所在结构排除，来源/验证引用保留。直接数组和业务对象的数组值支持一层扁平记录：业务键值为字符串、数字、布尔值或 null 时，按原顺序逐项显示“键：值”，记录间清楚分隔；仅深层对象/数组成员保留占位，同数组其它扁平成员不丢，不递归展开或特判 errors 别名。标量数组、显式空字符串、null、空集合及原 Markdown 转义/链接保护保持。有值不假报未记录，深层声明暂未展开如实说明；不产空表/整空列，每节一行集中真实缺项，明确未知/不适用与缺失分开。缺项汇总只处理 renderer 显式标记，不改作者标题/正文。框架枚举只在对应字段中文化，未知值/自由业务状态/API 原样；布尔含义列显示是/否，不改正文 true/false。
 
-三类确定性图各循真实来源：跨视图图只 canonical relations；运行阶段图节点取 state_model.phases、边只各 branch.expected_phase_seq 相邻项，按起止对去重并保留全部分支来源，首分支只作具名展示基准，不能假定其到 Success 已含完成链；模块图只 typed contracts 根级 module_dependencies，声明模块补层级/变化标签，未声明依赖模块仅名称，不合成冲突并集。复用原 flowchart/parser，不按 phases 顺序造边，状态/模块名不伪装稳定设计地址。完整时序由设计 agent 生成，reader_guide.graph_ids 只控制就近放置，同图首次引用绘制、后续位置保留图名回链，不设章节优先级，图就近放在第 4 节本身不算错误；页面清单、已登记图片和 journey_steps 去向表不推页面路由，图片只输出引用，不作为新设计/绑定输入。
+结构图只取显式模块依赖、关系和存储键引用。作者图进入对应视图正文，`label` 说明看点，坏图原位说明并保留可读图源。
 
 同源 DTO/模型须核字段、语义、约束及来源后复用，required 与 nullable 独立、差异保留；同名不能判等。UI 主责表、相同恢复、验收全文和 files 仅主责处完整展示，其余链接，仍保留每 CU 精确范围、多源逐项关联和稳定锚点；不得全局删同值列或用 touches 代 files。指定说明列仅至少三行全同才可提表前。隔离材料 A 保留宿主 canonical/CU/图片原样，验证展示；B 明确另存补调用步骤/派生图的设计变体验证生成与质询，不把 B 新事实混入 A 或承诺原样无图数据凭空四图。宿主定向补时序、复检文档/readiness即可，保留其它有效设计。
 
@@ -116,15 +118,22 @@ deriveDesignPreparationReadiness 保留原指针调和/人读文档物化副作�
 
 ## 读者说明与施工摘要边界
 
-决定与 generated_graphs 使用现有 label 写中文名称，稳定 decision_id/graph_id 不变；缺 label 沿原回退，不自动翻译或新增检查。App 根问题与独立质询的回答使用中文，代码/API 名可保留。
+作者从同版蓝图和有效 CU 用 `--write-review --json` 生成评审稿并打开成品。质询前可渲染草稿，机器检查与文档状态分别报告。正文外的明细用相对路径打开原始 YAML，链接标签带稳定 ID，精确定位附一基行号。
 
-主 agent 须按 [P1 §4 派发条目](../../skills/reference/app-component-blueprint-workflow.md#4-质询准入与调和)把通用约束、已有页面/入口核对及每次修订后的正文通读要求连同材料位置写进实际质询任务，不依赖质询者自行读 P1，也不附父设计结论或目标样稿。先只读首屏/正文答八问，答完前不读参考区、YAML 或需求原文；之后首次逐条对照本次适用原需求、有效裁决、最终设计与验收，并核已有页面/入口证据的同一对应，沿原报告引原句/出处和对应位置。质询者提删除/收窄明示交接、跳转或清栈前，须引原句及适用裁决、说明风险并给兼顾需求与约束的替代；无法兼顾沿已有未决决定/待确认写明原要求、拟变更、理由及影响，不能直接删后闭项。作者采纳建议须核需求与授权，换实现仍须满足原行为；涉及明示数据交接、跳转目的地或页面清理时，作者和核源环节须对照原文，同步步骤、旅程、图与数据生命周期，核谁持有/谁接收/交接渠道/何时清理及失败时没有写入标识的情形，不强制明文路由参数。无用户或既有明确授权不得删除或标已裁决，质询建议和作者核对本身均不构成人类变更授权。返修保留旧意见及直接影响的原要求/验收复核；每次作者修订后按实际来源变化复核并记录摘要、重渲，再由该轮既有质询方从头读当前正文到“技术与追溯参考”之前，只核改过行为跨段一致及无依据推断/待确认处理不冒充已调和、已定或已确认，沿原答复报告通过或剩余矛盾。不预判最后一轮，不只看 diff/旧定位，不重做八问、全需求/全源码或架构评审；需要依据只定向查相关原文/事实/精确验收。未改且该轮已读的正文不重复，复核后又改稿（含根契约）并重渲则按同一规则再复核。不新增文件、状态、固定调用轮次、评分或门禁；具体交接实现仍由设计按事实选择，不固化样本答案。
+首次独立读者先从原需求、参考图和真实裁决确定可观察结果。来源中同名异物或异名同物时，写明各处指代、可见标题、不同读法下的结果与选择依据。再用这些预期对照八章正文，按需查设计明细和宿主原件。
 
-写法、可选 reader_guide 形状、只读 `--reader-guide-digest` 命令及正文八问见 [P1 写作指引](../../skills/reference/app-component-blueprint-workflow.md#按评审问题写说明)。原字段已可读就直接用，仅改表达优先 `review_summary.reader_guide`，不强制每节新建 guide；修改原字段属于设计修订，会使说明摘要过期，也可能改变整蓝图引用的 CU 摘要。source_refs 指 canonical JSON Pointer，可引用 acceptance 对象、三类数组或完整单项限定编号归属，不必逐 ID 堆来源、不借其它目标的同号条目补链接；graph_ids 引已有图。首屏向不了解项目代码的评审人说明现状、变化、结果与范围，产品非目标与本次只执行设计的阶段状态分开，摘要施工只链接第 11 节；第8节由作者开场，随后固定逐项展示 canonical 决策的名称、选择、理由和已有被否方案；组件选型标题优先已有 target_ref 目标 label/name，按[组件资产五级选型](component-assets.md#五级选型)显示中文，未知值保留；custom 无 component_ref 属正常，不报“组件：未记录”。所选代价仅用已有来源，不从被否方案缺陷反推，被否理由/缺陷同值一次、异值分列或分行保留。第13节在作者说明后固定列当前 headless_assumed 术语、review_summary.must_review 与带真实状态的 gaps，不靠重复登记或被导读遮蔽，不将假定/未决说成已确认/已裁决。恢复速查用 guide.prose 的 Markdown 短表，每行对应实际 BD 编号和 source_refs，解释发生什么、用户看到什么、数据是否保存、如何继续，不改精确预期或补造行为。界面各写 journey 小节并精确引用对应图片登记单项，不引用整批截图数组或从名称猜图；截图紧随说明，每图一次。角色说明由设计 agent 从已有职责、状态和调用事实归纳，类名作对照、完整方法留参考；职责在主责小节解释一次，正文只保留一份文件目录树，CU 精确写集与授权映射仍可查。每节只选支撑其说法的来源，设计依据用一个参考入口，避免重复同名链接。原设计 agent 同次完成可渲染草稿、图、说明与 source_digest，先 `--write-review --json`，再派既有独立质询：不继承父上下文 YAML/设计摘要，先只读首屏复述、正文答八问，完成前不读 YAML，之后按原 scope 核源；八问适用缺口须由作者在一轮定向修订中处理，仍未解决就明确披露、不冒称阅读通过；修订后按上述顺序复核摘要、重渲并由该轮质询方复核当前正文后交付。仅定稿蓝图、尚无 CU 的评审交付同适用；不要求先通过含质询结果的完整准入，checker FAIL 与 review_document current/refreshed 分别报告，真实解析/来源 BLOCKER 不吞掉。无图像仍从评审 Markdown 内 Mermaid 核实现时序的界面步骤/一次跨层交互粒度及衔接，总览例外限旅程/角色关系；仅字号/布局/是否需放大标未核验，图错章或一段未答章内问题须指出，段落少本身不失败。生成器不调用模型、不代写或盖摘要，普通正文汉字间及中文全角标点后多余空格由渲染统一处理，不靠 YAML 字面块规避。无说明或摘要失效时展示当前事实与完整参考并在文首提示，不改变 admission/readiness/run。
+1. 能否向首次接触需求的人讲清方案和用户结果？
+2. 关键取舍、理由和已有被否方案是什么？
+3. 调用从哪里开始、怎样返回、每个环节由谁负责？
+4. 存储、安全和账号隔离如何实现？
+5. 成功、失败、中断分别到哪里，用户如何继续？
+6. 当前正式 CU 如何分工，依赖和安全中间态是什么？
+7. 代码落在哪些模块、文件组和类，各自有什么用途？
+8. 如何验收，每个结果归属哪个目标和编号？
 
-说明不是 acceptance/contracts/use_cases 或调用事实的新来源。蓝图目标进入 CU 与 Feature 的 identityNeutralDigest 时，仅排除 `review_summary.reader_guide`；任意同名业务键、rationale、alternatives 和其它设计内容仍保留。纯说明润色会改变文档精确蓝图 SHA 与正文，不改变 CU 业务摘要；真实流程、契约、验收或 ordered_steps 变化仍影响原施工证据。guide 不固化 CU 身份、修订或集合，施工说明取当前 canonical CU 原字段。CU purpose、provides/target_predicates 的 description 与 safe_intermediate_state.description 用完整句子写目的、交付和安全状态；润色不改变职责含义、依赖、写集或身份，已接受 CU 仍须通过下方既有 consumer 内容修订接点，不能直接改 canonical。
+返修先定向核源，再读受影响的最新正文、图和关联消费者，复核原意见、直接影响和跨视图一致性。预览不可用时核图源，单独说明未核验的视觉项。删除、替换或收窄需求明示的数据交接、跳转或清栈行为须对照原句及有效授权，授权不足时列受控未决。真实缺口沿既有独立答卷交回。
 
-已有 derive.blueprint-* 来源戳仍比较完整蓝图来源身份。仅润色说明后，须沿既有指针调和与安全刷新接线更新来源戳和身份指针，再由原阶段输入解析核实 resolved；不能只凭中立摘要不变绕过 source stale 检查。等价依据仍来自真实已冻结完整绑定，正文与合法阶段补充原字节保留；依据缺失回原责任阶段，真实 ordered_steps 变化不得按润色刷戳放行。
+只改图的 `label` 时刷新文档，原始字节 SHA 仍按文件计算。施工中立摘要只忽略整蓝图引用中图的该展示字段。流程、契约、验收和图内容改变仍沿原权威修订。
 
 ## 施工映射
 
@@ -157,7 +166,7 @@ flow 目标中的 `contracts.state_management` 缺少 `design_ref` 时绑定该�
 在宿主的 framework/harness 目录执行：
 
 ```powershell
-npx ts-node scripts/prepare-blueprint-design.ts --feature <canonical-CU-feature-id>
+npx ts-node scripts/check-change-unit.ts --project-root <宿主根> --blueprint <蓝图ID> --readiness --json
 ```
 
 也可显式指定 `--project-root` 和 `--framework-root`。入口先解析并校验完整 bundle、来源和所有目标文件，再沿已有 artifact resolver 物化 acceptance/contracts 及必要 use-cases。已有内容冲突时停止，不能覆盖人工决策；已有等价结果不重复写入。不会生成 spec.md、plan.md、summary、receipt 或批准记录。
@@ -210,7 +219,7 @@ if (!result.busy) {
 '@
 ```
 
-这是既有 consumer API 的调用示例，不新增命令或交接脚本。本批 `revised/unchanged` 完成后示例即删除候选，文档物化失败不阻止清理；busy、拒绝或异常时保留，清理失败只提示。旧 ref 竞争应重新读取并复核候选，busy 等原运行/锁结束后再提交；修订后沿已有 readiness/文档物化读成品。普通润色也遵守下述未完成资格，不能为改说明修订已完成或退役 CU；不在蓝图 guide 固化 CU 文字。
+这是既有 consumer API 的调用示例，不新增命令或交接脚本。本批 `revised/unchanged` 完成后示例即删除候选，文档物化失败不阻止清理；busy、拒绝或异常时保留，清理失败只提示。旧 ref 竞争应重新读取并复核候选，busy 等原运行/锁结束后再提交；修订后沿已有 readiness/文档物化读成品。普通润色也遵守下述未完成资格，不能为改说明修订已完成或退役 CU。
 
 资格依历史完成事实、run 和 Feature completion 原件判断；曾完成后变 INCOMPLETE、成功终局缺投影、broken/corrupt 记录不能当从未完成。完成后只补原义务走既有同 Feature successor；新增交付、拆分/合并/迁移使用新 CU，精确退役前身保持原字节。修订复用 schema/provenance/设计/角色/依赖校验、精确旧 ref、锁与原子事务，旧 ref 竞争或任一失败不写。提供承诺改变时同批对齐消费者或显式改 provide_id，旧 VALID 不证明新提供项。
 

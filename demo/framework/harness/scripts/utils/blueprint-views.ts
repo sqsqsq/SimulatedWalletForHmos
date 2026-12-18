@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'util';
 import {
   BlueprintIssue,
   BlueprintRecord,
@@ -49,14 +50,15 @@ const NO_CHANGE_DELTAS = ['none', 'no_change', 'unchanged'] as const;
  * 与 P3 的 closure 施工义务派生，避免多处实现漂移。
  */
 function declaresChange(record: BlueprintRecord): boolean {
-  const delta = String(record.delta ?? '').trim().toLowerCase();
-  if (delta && !(NO_CHANGE_DELTAS as readonly string[]).includes(delta)) return true;
-  return JSON.stringify(record.current_state) !== JSON.stringify(record.target_state);
+  if (hasSubstance(record.delta) && !(NO_CHANGE_DELTAS as readonly string[]).includes(String(record.delta).trim().toLowerCase())) return true;
+  if (hasSubstance(record.target_state) && !isDeepStrictEqual(record.current_state, record.target_state)) return true;
+  return asStrings(record.design_basis_refs).some(ref => ref !== record.current_state_ref)
+    && !hasSubstance(record.current_state) && !nonEmptyString(record.current_state_ref);
 }
 
 /** 节点是否声明了本次改变。 */
 export function nodeDeclaresChange(node: BlueprintRecord): boolean {
-  return declaresChange(node);
+  return declaresChange(node) || ['acceptance', 'contracts', 'use_cases'].some(field => hasSubstance(asRecord(node[field])));
 }
 
 /**
@@ -91,13 +93,6 @@ export function createAppViewInstances(
       applicability: viewId === 'deployment' && !deploymentApplicable ? 'not_applicable' : 'applicable',
       ...(viewId === 'deployment' && !deploymentApplicable ? {} : { evolution_impact: 'changed' }),
     }),
-    stakeholders: [],
-    purpose: '',
-    current_state: 'unknown',
-    target_state: 'unknown',
-    delta: 'unknown',
-    decisions_and_gaps: [],
-    verification_refs: [],
     nodes: [],
     ...(seeds[viewId] ?? {}),
   }));
@@ -119,7 +114,7 @@ function hasSubstance(value: unknown): boolean {
   return value !== undefined && value !== null;
 }
 
-export function validateBlueprintViews(blueprint: BlueprintRecord): BlueprintIssue[] {
+export function validateBlueprintViews(blueprint: BlueprintRecord, requireAppLens = true): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const views = asRecords(blueprint.design_views);
   const seen = new Set<string>();
@@ -136,15 +131,6 @@ export function validateBlueprintViews(blueprint: BlueprintRecord): BlueprintIss
     }
     if (!['applicable', 'not_applicable'].includes(String(view.applicability))) {
       out.push(issue('blueprint_view_applicability_invalid', `$.design_views[${index}].applicability`, 'applicability 必须显式裁决。'));
-    }
-    for (const field of ['purpose']) {
-      if (!nonEmptyString(view[field])) out.push(issue('blueprint_view_shape_missing', `$.design_views[${index}].${field}`, `${field} 必填。`));
-    }
-    if (asStrings(view.stakeholders).length === 0) {
-      out.push(issue('blueprint_view_shape_missing', `$.design_views[${index}].stakeholders`, 'stakeholders 不得为空。'));
-    }
-    for (const field of ['current_state', 'target_state', 'delta', 'decisions_and_gaps', 'verification_refs', 'nodes']) {
-      if (view[field] === undefined) out.push(issue('blueprint_view_shape_missing', `$.design_views[${index}].${field}`, `${field} 必填。`));
     }
     // M7：applicability 与 evolution_impact 正交。applicable 视图必须显式裁决本次演进影响；
     // not_applicable 视图不携带该维度（携带即语义越界）。
@@ -170,9 +156,6 @@ export function validateBlueprintViews(blueprint: BlueprintRecord): BlueprintIss
             `视图 ${viewId} 声明 verified_unchanged 时必须带 evidence_refs 与 current_state_ref 的事实依据。`,
           ));
         }
-        if (!hasSubstance(view.current_state)) {
-          out.push(issue('blueprint_view_content_empty', `$.design_views[${index}].current_state`, `适用视图 ${viewId} 的 current_state 不能是 unknown/空壳。`));
-        }
         // view-level 矛盾：把节点抹平但视图自身仍宣告 current≠target / 实质 delta，
         // 是最容易漏掉的洗白路径（节点级检查抓不到）。判据与节点级同源。
         if (viewDeclaresChange(view)) {
@@ -182,22 +165,25 @@ export function validateBlueprintViews(blueprint: BlueprintRecord): BlueprintIss
             `视图 ${viewId} 声明 verified_unchanged，但视图自身仍声明本次演进 delta（current_state≠target_state 或 delta 非 none）；不变声明不得掩盖真实变化。`,
           ));
         }
-        asRecords(view.nodes).forEach((node, nodeIndex) => {
-          if (nodeDeclaresChange(node)) {
-            out.push(issue(
-              'blueprint_view_unchanged_masks_change',
-              `$.design_views[${index}].nodes[${nodeIndex}]`,
-              `视图 ${viewId} 声明 verified_unchanged，但节点 ${String(node.node_id)} 声明了本次 delta；不变声明不得掩盖真实变化。`,
-            ));
-          }
-        });
-      } else {
-        for (const field of ['current_state', 'target_state', 'delta']) {
-          if (!hasSubstance(view[field])) {
-            out.push(issue('blueprint_view_content_empty', `$.design_views[${index}].${field}`, `适用视图 ${viewId} 的 ${field} 不能是 unknown/空壳。`));
-          }
+        for (const field of ['nodes', 'runtime_data_flows'] as const) {
+          asRecords(view[field]).forEach((node, nodeIndex) => {
+            if (nodeDeclaresChange(node)) {
+              out.push(issue(
+                'blueprint_view_unchanged_masks_change',
+                `$.design_views[${index}].${field}[${nodeIndex}]`,
+                `视图 ${viewId} 声明 verified_unchanged，但 ${String(node.node_id ?? node.flow_id)} 仍声明本次变化。`,
+              ));
+            }
+          });
         }
-        if (asRecords(view.nodes).length === 0) {
+      } else {
+        const nodes = asRecords(view.nodes);
+        const flows = viewId === 'runtime' ? asRecords(view.runtime_data_flows) : [];
+        if (!viewDeclaresChange(view) && !nodes.some(nodeDeclaresChange) && !flows.length
+          && !asStrings(view.decisions_and_gaps).some(ref => ref.startsWith('decision:'))) {
+          out.push(issue('blueprint_view_content_empty', `$.design_views[${index}]`, `视图 ${viewId} 声明 changed，需要可核实的设计变化、节点、flow 或负责决定。`));
+        }
+        if (!nodes.length && !flows.length) {
           out.push(issue('blueprint_view_nodes_empty', `$.design_views[${index}].nodes`, `适用视图 ${viewId} 必须有可寻址节点。`));
         }
         // plan a3c7e9d1 t2：changed development 节点以既有 `module` 承载模块归属（owner 仍是责任方）。
@@ -208,9 +194,6 @@ export function validateBlueprintViews(blueprint: BlueprintRecord): BlueprintIss
             }
           });
         }
-      }
-      if (asStrings(view.verification_refs).length === 0) {
-        out.push(issue('blueprint_view_verification_empty', `$.design_views[${index}].verification_refs`, `适用视图 ${viewId} 必须有 verification_refs。`));
       }
     } else if (view.evolution_impact !== undefined) {
       out.push(issue(
@@ -241,6 +224,7 @@ export function validateBlueprintViews(blueprint: BlueprintRecord): BlueprintIss
     ));
   }
 
+  if (!requireAppLens) return out;
   const appLens = asRecord(blueprint.app_lens);
   for (const question of APP_LENS_QUESTIONS) {
     const answer = asRecord(appLens?.[question]);
