@@ -111,7 +111,7 @@
     <text x="332" y="970" class="label">B</text>
     <text x="366" y="971" class="module indigo">成文与独立读稿</text>
     <text x="313" y="1015" class="line">按需求号和档位判应写或免写</text>
-    <text x="313" y="1052" class="note">交写作依据，核首答、图义和全文</text>
+    <text x="313" y="1052" class="note">核每章、图义和全篇一致性</text>
     <rect x="768" y="943" width="40" height="37" rx="8" fill="#405497"/>
     <text x="788" y="970" class="label">E</text>
     <text x="822" y="971" class="module indigo">更新与撤回</text>
