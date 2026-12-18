@@ -42,7 +42,7 @@ flowchart TD
 | 评价标准 | [Story 十章](doc/DevOps评价标准.md#b2-完整业务与用户旅程) · [Spec 和 Plan](doc/DevOps评价标准.md#四工程规格与实施方案的内容标准) · [图文与阅读质量](doc/DevOps评价标准.md#图文与阅读质量) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) |
 | 当前做到哪里，有哪些实际限制 | [版本规划](doc/spec/版本规划.md) · [发布记录](doc/release/) · [诊断](doc/diagnosis/) |
 | 为什么作出这些选择 | [演进记录](doc/EVOLUTION.md) · [维护经验](doc/LESSONS.md) · [历史归档](doc/archive/README.md) |
-| 怎样向 Maison 对齐能力 | [给 Maison 作者的三项能力请求与两组接口确认](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) · [当时的接入协议](doc/project/collaboration/2026-12-04-上游资料与接入协议/) · [现行原生协议](demo/framework/docs/evolution/extension-protocol-v1.md) |
+| 怎样向 Maison 对齐能力 | [给 Maison 作者的四项协作请求](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) · [当时的接入协议](doc/project/collaboration/2026-12-04-上游资料与接入协议/) · [现行原生协议](demo/framework/docs/evolution/extension-protocol-v1.md) |
 | 如何分工和发行 | [共建方案](doc/project/collaboration/2026-10-20-Maison共建讨论/README.md) · [演进汇报](doc/project/collaboration/2026-10-15-Framework与Extension演进/README.md) · [协作资料](doc/project/collaboration/) |
 | 查早期用户诉求、能力和方法 | [1.x 目标态](doc/project/maintenance/2026-12-15-1.x目标态.md) · [历版功能来源](doc/project/maintenance/2026-11-23-历版功能来源与待裁定清单.md) · [维护资料](doc/project/maintenance/) · [三版问卷](doc/project/survey/2026-11-01-问卷调查/) |
 
