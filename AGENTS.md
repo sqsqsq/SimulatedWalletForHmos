@@ -19,7 +19,7 @@
 | 何时 | 查什么，谁负责 |
 |---|---|
 | 研讨、交接或复评 | 读有效 [Spec](doc/spec/)、[Plan](doc/plan/) 和最新派工，按当前决定查[维护经验](doc/LESSONS.md)。[归档](doc/archive/README.md)只供追证。专项交回不扩大授权 |
-| 设计、开工与评审 | 核 [TEST §6.5](test/TEST.md#65-维护标准与评审)、[评价标准](test/regression/extension-acceptance.md)及本版 `doc/spec/<版本>/评价标准变更.md`。改概念或职责时同步[术语](GLOSSARY.md)与[全景](doc/project/DevOps能力与架构全景.md) |
+| 设计、开工与评审 | 核 [TEST §6.5](test/TEST.md#65-维护标准与评审)、[评价标准](test/regression/extension-acceptance.md)及本版 `doc/spec/<版本>/评价标准变更.md`。改概念或职责时同步[术语](GLOSSARY.md)与[全景](doc/DevOps能力与架构全景.md) |
 | 查原生能力 | 只维护 interactive。Maison 管阶段、宿主、装配、签发、验证调度和关闭。核[固定版本](test/config/framework-under-test.json)及[宿主配置](test/config/test.yaml)。`demo/framework/` 只读，根目录不挂 Framework 钩子。[维护操作](doc/release/维护操作.md) §1、§2、§5 管环境、定制与接入 |
 | 改交付 | [开发源](extensions/devops/)管取材、业务稿写作与审查依据、知识路由和渠道对接。目标仓持有业务知识、对接和适配状态。Maison 受理与调度，按清单物化桥。消费模型在 [demo](demo/) 或隔离工作区运行，核实际安装路径与内容 |
 | 取证 | [测试域](test/)负责隔离、观察和验证。按 [TEST §0.4](test/TEST.md#04-东西放在哪) 存放证据，`output/story/` **永不清理**。`doc/features/` 仅作测试回流 |
