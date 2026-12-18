@@ -1,13 +1,20 @@
 # Story Extension 使用指南
 
-Story 把上游需求、本地材料和人工决定整理成可评审的业务说明。它先通过 AgentMaison Framework 完成组件蓝图，再用 `AR/story.md` 讲清业务流程、异常处理与验收。评审意见和需求变化可以在原单上继续处理。需要施工时，由 Framework 按授权推进到施工单位的规格、方案及后续阶段。
+Story Extension 为业务评审人提供一份可以独立阅读的需求说明。维护者可从[能力与架构全景](doc/project/DevOps能力与架构全景.md)了解目标、职责和交付条件。实际操作请先按下表选择对应版本。
 
 | 你要用的版本 | 从哪里开始 |
 |---|---|
 | **正式版 1.9.9** | 搭配 Framework 3.0.0。安装和操作请读 [1.9.9 使用指南](https://github.com/sqsqsq/SimulatedWalletForHmos/blob/89c384b2f6e1c345f110a803c3ed583564ee8d7d/README.md)及 [1.9.9 发布说明](doc/release/1.9.9.md)。 |
-| **维护线 2.0.10** | [2.0.9 已冻结，未发布](doc/spec/2.0.9/00-版本范围.md)。新版正在核对 Maison 3.1 与 DevOps 的职责。以下 2.x 操作说明记录旧入口，不适用新版设计，也不能据此认定 demo 已通过联验。 |
+| **维护线 2.0.10** | [2.0.9 已冻结，未发布](doc/spec/2.0.9/00-版本范围.md)。[Maison 已接入](doc/EVOLUTION.md)，旧插件仍被新包拒装。下方旧版操作仅供追溯。 |
 
-维护时先看[版本规划](doc/spec/版本规划.md)、[设计议程](doc/spec/2.0.10/draft/2026-12-17-从用户委托到真实交付的实现设计.md)和[接入推演](doc/plan/2.0.10/2026-12-17-Maison入口与提示词实现推演.md)。[全景](doc/project/DevOps能力与架构全景.md)待按目标重整。[决定](doc/EVOLUTION.md)、[经验](doc/LESSONS.md)、[验证规程](test/TEST.md)和[维护操作](doc/release/维护操作.md)各留原处。
+| 维护时要判断什么 | 入口 |
+|---|---|
+| 本版做到哪里，决定和经验依据是什么 | [版本规划](doc/spec/版本规划.md) · [术语](GLOSSARY.md) · [决定](doc/EVOLUTION.md) · [经验](doc/LESSONS.md) |
+| 谁接需求、怎样交给写作者和工程师 | [设计议程](doc/spec/2.0.10/draft/2026-12-17-从用户委托到真实交付的实现设计.md) · [入口推演](doc/plan/2.0.10/2026-12-17-Maison入口与提示词实现推演.md) · [成文与知识](doc/plan/2.0.10/2026-12-17-业务稿与工程知识的交接设计.md) |
+| 怎样保持人改、核渠道和实际验收 | [变更与验收设计](doc/plan/2.0.10/2026-12-18-变更保全与验收迁移设计.md) · [资料迁移](doc/spec/2.0.10/draft/2026-12-17-项目资料与验收迁移.md) · [验证规程](test/TEST.md) · [维护操作](doc/release/维护操作.md) |
+
+<details>
+<summary>冻结前的 2.x 使用说明，仅供查阅旧入口，不适用于新接入的 Maison</summary>
 
 ## 开始一个需求
 
@@ -70,3 +77,5 @@ Story 把上游需求、本地材料和人工决定整理成可评审的业务�
 由目标工程在 `devops/knowledge/manifest.yaml` 中登记知识并管理启停。首次审阅起步知识时，优先检查事实能否查证、规约能否判断是否适用，以及所选模式是否确实有工程依据。见 [知识编写与适配方法](extensions/devops/base/skills/story-adaptation/reference/knowledge-adaptation.md)。
 
 维护本仓请从[维护契约](AGENTS.md)进入。各版发布说明见[发布目录](doc/release/)。
+
+</details>

@@ -21,7 +21,7 @@
 | 研讨、交接或复评 | 读有效 [Spec](doc/spec/)、[Plan](doc/plan/) 和最新派工，按当前决定查[维护经验](doc/LESSONS.md)。[归档](doc/archive/README.md)只供追证。专项交回不扩大授权 |
 | 设计、开工与评审 | 核 [TEST §6.5](test/TEST.md#65-维护标准与评审)、[评价标准](test/regression/extension-acceptance.md)及本版 `doc/spec/<版本>/评价标准变更.md`。改概念或职责时同步[术语](GLOSSARY.md)与[全景](doc/project/DevOps能力与架构全景.md) |
 | 查原生能力 | 只维护 interactive。Maison 管阶段、宿主、装配、签发、验证调度和关闭。核[固定版本](test/config/framework-under-test.json)及[宿主配置](test/config/test.yaml)。`demo/framework/` 只读，根目录不挂 Framework 钩子。[维护操作](doc/release/维护操作.md) §1、§2、§5 管环境、定制与接入 |
-| 改交付 | [开发源](extensions/devops/)管流程、作者任务、知识路由与交付合同。目标仓持有业务知识、对接和适配状态。Maison 按清单物化桥。消费模型在 [demo](demo/) 或隔离工作区运行，核实际安装路径与内容 |
+| 改交付 | [开发源](extensions/devops/)管取材、业务稿写作与审查依据、知识路由和渠道对接。目标仓持有业务知识、对接和适配状态。Maison 受理与调度，按清单物化桥。消费模型在 [demo](demo/) 或隔离工作区运行，核实际安装路径与内容 |
 | 取证 | [测试域](test/)负责隔离、观察和验证。按 [TEST §0.4](test/TEST.md#04-东西放在哪) 存放证据，`output/story/` **永不清理**。`doc/features/` 仅作测试回流 |
 
 <a id="11-按维护执行者能力调整方案与评审"></a>
@@ -56,7 +56,7 @@
 ### 3.3 Knowledge
 
 - **知识不含维护信息，定位只写一处**。目标仓按清单一次登记、按需启用跨模块或全局适用的知识。项目事实给真实用法，规约给条件和例外，模式给角色与协作。路由和命令归机制，编码规范归 Maison。增改知识不在机制中硬编码专名。见[消费规则](extensions/devops/base/skills/story/reference/knowledge/protocol.md)。
-- **声明不是应用**。沿“看到、理解、应用、传递”查实际影响。蓝图选型前取得事实和适用条目，Spec 落到验收，Plan 用 `must`、`pattern_roles` 定实体责任，下游核真实调用与验证。只回显名称或引用自己不算。
+- **声明不是应用**。沿“看到、理解、应用、传递”查实际影响。选型前取得事实和适用条目，按本次正式设计或原请求把约束交到验收和责任实体，核真实调用与验证。保留历史 Spec、Plan 的证据，现行接入不依赖已退阶段。只回显名称或引用自己不算。
 - [适配](extensions/devops/base/skills/story-adaptation/reference/knowledge-adaptation.md)中模型从目标仓事实判断内容，首装每份知识最多三项高影响内容，不拆文件绕过，升级按实际变化定向处理。脚本可按合同核验、迁移、登记及写游标，不能代写业务判断。保冲突原件与目标自有资产。
 
 ## 4. 维护实现者
