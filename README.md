@@ -5,7 +5,9 @@ Story 把上游需求、本地材料和人工决定整理成可评审的业务�
 | 你要用的版本 | 从哪里开始 |
 |---|---|
 | **正式版 1.9.9** | 搭配 Framework 3.0.0。安装和操作请读 [1.9.9 使用指南](https://github.com/sqsqsq/SimulatedWalletForHmos/blob/89c384b2f6e1c345f110a803c3ed583564ee8d7d/README.md)及 [1.9.9 发布说明](doc/release/1.9.9.md)。 |
-| **当前候选 2.0.9-rc.8** | 本仓开发源和 `demo/` 当前安装的 DevOps 插件均为 2.0.9-rc.8，Demo 搭配 Framework 3.1.0。以下是这个候选的用法。见[开发源清单](extensions/devops/manifest.yaml)、[已装插件清单](demo/doc/extensions/devops/manifest.yaml)和 [Framework 发布清单](demo/framework/RELEASE-MANIFEST.json)。 |
+| **维护线 2.0.10** | [2.0.9 已冻结，未发布](doc/spec/2.0.9/00-版本范围.md)。新版正在核对 Maison 3.1 与 DevOps 的职责。以下 2.x 操作说明记录旧入口，不适用新版设计，也不能据此认定 demo 已通过联验。 |
+
+维护时先看[版本规划](doc/spec/版本规划.md)、[设计议程](doc/spec/2.0.10/draft/2026-12-17-从用户委托到真实交付的实现设计.md)和[接入推演](doc/plan/2.0.10/2026-12-17-Maison入口与提示词实现推演.md)。[全景](doc/project/DevOps能力与架构全景.md)待按目标重整。[决定](doc/EVOLUTION.md)、[经验](doc/LESSONS.md)、[验证规程](test/TEST.md)和[维护操作](doc/release/维护操作.md)各留原处。
 
 ## 开始一个需求
 
