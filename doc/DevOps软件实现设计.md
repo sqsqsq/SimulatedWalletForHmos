@@ -1,15 +1,18 @@
 # DevOps 软件实现设计
 
-这里定义 DevOps 如何把一项需求交到实际使用者手里。维护者拿到任何新需求，先沿[设计目标](DevOps设计目标.md)和[架构全景](DevOps能力与架构全景.md)找责任，再在本页核接口、装配、权限、产物与错误出口，最后用[评价标准](DevOps评价标准.md)判实际效果。本页跨版本维护。单项需求的实施顺序、投入与进度放在对应方案中。
+**从调用者判断一条规则有没有用。** 以“开发一张有上游材料的需求单，随后按评审意见更新并归档”为例。第一次调用由 Maison 受理，DevOps 有三种工作方式。Skill 处理用户直接要求的操作，脚本取回或写入实物，提示词在模型负责某项决定时提供方法和本案依据。三者共用同一批原件和已确认的决定。本文规定它们如何协作。
 
-**读源码时先分清三种事实。** “现有实现”能从当前文件追到具体读写。“设计要求”说明应当怎样交接。“待接通”表示代码或对端缺少可用入口，不能据此签收。源码存在、清单登记、客户端实际装入和模型按要求行动，分别需要证据。
+## 一份设计，三个查阅入口
 
-| 查什么 | 从哪里查 | 使用方法 |
+本页维护全局调用顺序、接口和责任。下面三份附录按问题分工，软件分层见下图。先读本页确定责任，再按需要查其中一份。文件变化改对应附录。谁在何时调用谁发生变化，同步改本页。
+
+| 需要回答的问题 | 查阅位置 | 与本页怎样接上 |
 |---|---|---|
-| 产品内部怎样协作 | [运行结构](#运行结构) · [模块合同](#模块合同) | 按 A–I 查上游输入、内部处理、写点、首个接收者与失败后的下一步 |
-| 每个文件负责什么 | [业务流程与交付文件](project/maintenance/软件实现设计/01-业务流程与交付文件.md) · [插件装配与知识文件](project/maintenance/软件实现设计/02-插件装配与知识文件.md) | 两份分册覆盖插件开发源及目标端示例对接。按实际路径查接口、调用者、目标和替换边界 |
-| 模型真正收到了什么 | [提示词生效路径](#提示词生效路径) · [任务装配与审查纠错](project/maintenance/软件实现设计/03-模型任务装配与审查纠错.md) | 逐个角色看首次签发、可见材料、决策与交回，检查条件失效的原因 |
-| 新需求是否能按方案落地 | [方案确认前](#方案确认前) | 用真实入口推演正常、错误、相邻合法输入，给出沿用或调整的依据 |
+| 一件材料、正文、图或回执是谁写的，谁还在读 | [01 业务文件和脚本接口](project/maintenance/软件实现设计/01-业务流程与交付文件.md) | 从入口命令沿导出函数追到写入位置和最后读取者。它还记录旧版副作用，供决定哪些实现可留 |
+| 一个文件放进插件后，究竟能否被选中和执行 | [02 装配与知识文件](project/maintenance/软件实现设计/02-插件装配与知识文件.md) | 查清单、桥、绑定、装配器、知识和规则。登记不证明调用 |
+| 已经选中并交给模型，为什么仍会漏做 | [03 决策输入与修正](project/maintenance/软件实现设计/03-模型任务装配与审查纠错.md) | 查实际任务原句、预期选择、对照输入、失效时改哪一处。产品规则只在真正装入的文件实现 |
+
+[架构全景](DevOps能力与架构全景.md)规定职责归属，[设计目标](DevOps设计目标.md)规定使用者应拿到的结果，[评价标准](DevOps评价标准.md)独立评价。维护文档均不作为终端模型的运行输入。下文把当前可核的实现、计划替换的位置和未接通的接口分开。读到“拟”时不能假定文件或接口已经存在。
 
 ## 运行结构
 
@@ -17,23 +20,23 @@
 
 ### 一次请求穿过哪些层
 
-这是同一套软件的分工。图中的层不要求新进程、新存储或新增代理。实线是任务和原件，虚线是证据和纠偏。B 的交付前独审和部分原生接口仍待接通。
+实线表示调用或取材，虚线表示交回和纠正。图里用实际文件标出各层落点。Maison 持原请求，目标仓持知识和外部对接。业务脚本不派工程任务，提示词不取得额外写权。
 
 ```mermaid
 flowchart TB
-    M["Maison｜调度、权限与恢复"]
+    M["goal-phase-runtime.ts"]
     subgraph P["DevOps 插件"]
       direction TB
-      R["接入层｜清单、技能与绑定"]
-      S["业务层｜取材、版本与渠道"]
-      T["任务装配｜事实、方法与原件"]
-      V["检查与反馈｜结果与修正去向"]
-      R -->|对象、时点、可用接口| S
-      R -->|选定的知识与角色| T
-      S -->|本次事实与定位| T
-      S -->|身份、变更和工具实得| V
+      R["manifest.yaml / SKILL.md"]
+      S["materials / update / publish"]
+      T["author.md / story-write.md"]
+      V["story-check / review"]
+      R -->|命令与授权| S
+      R -->|知识绑定| T
+      S -->|同版事实和位置| T
+      S -->|工具实得| V
     end
-    C["消费模型｜作者或独立检查者"]
+    C["模型 · 作者或核验者"]
     D["目标仓与业务系统"]
     M -->|选中入口| R
     T -->|绑定正文或按需取材| C
@@ -49,12 +52,26 @@ flowchart TB
     class C,D role
 ```
 
-| 层和实际文件 | 对外接口，内部完成什么 | 交接和写界 |
-|---|---|---|
-| 接入。`manifest.yaml`、客户端桥、`SKILL.md`、`story-cli.mjs` | 清单把宿主时点绑定到文件。桥准备选中版本。命令入口解析用户明确要求的独立动作，普通开发从 Maison 进入 | 入口只确定由谁处理。查询不创建工作，取材不签发任务。旧清单尚需去掉已退阶段及绑定 |
-| 业务处理。`materials.mjs`、`figures.mjs`、`update.mjs`、`publish.mjs`、目标适配器 | 脚本从获准对象取原件、定位同版图、比较前后像、执行获准动作、交真实结果。模型判断哪份有权、何时适用及冲突后果 | 回给调用方可打开的路径、版本、结果、缺口及受影响对象。凭据在目标进程。旧流程内的读写能力按接口接出，不能连旧调度一起搬 |
-| 任务装配。设计与工程作者页、`story-write.md`、`story-chapters.json`、`reader-review-task.mjs` | 静态指引给当前决定的方法，章合同给各章用途。已有脚本或原生签发器填入本单位置、权限、条件和可读证据。正式要求只来自原件与有权决定 | 绑定的内容由 Maison 交给具名角色，动态查询直接返回调用者。外链仅作定位，作者页没有发任务或扩大写权的能力 |
-| 检查与反馈。`story-check.mjs`、`review.mjs`、读者规则、工程规则与原生工具 | 从实际稿件检查可机械认定的关系。独立模型从原件核意义、适用性和误判。协调者认回原调用与被审版本，接收问题后再派修正 | 工具输出不能冒充独立意见。旧收件中应保留的保护由原生接替后才退出。`usage.mjs` 只旁记已发生的工作 |
+### 从请求到交回的文件调用表
+
+下表按发生时机排列。`base/` 指 [插件开发源](../extensions/devops/base/)，目标仓真正执行的是安装目录中被选中的副本。各条入口的位置见[清单](../extensions/devops/manifest.yaml)与[原生协议](../demo/framework/docs/evolution/extension-protocol-v1.md#L189)。箭头左侧是本次调用者，右侧是结果的实际接收者。裸文件名均在下方所链目录中。
+
+| 时点与目标 | 调用者 → 文件及接口 | 输入、内部处理与输出 | 接收者和替换决定 |
+|---|---|---|---|
+| ① 安装后第一次选路 | Maison → [插件清单](../extensions/devops/manifest.yaml) → 客户端桥 → [SKILL.md](../extensions/devops/base/skills/story/SKILL.md) | `provides.skills.story` 定位正文，`prepare-skill` 核对启用状态，本次显式参数交模型。拟用 `project.entry@1` 的摘要让模型在加载前知道怎样处理已有单变化 | 主模型区分开发、取件、更新、归档。移除 `SKILL.md` 的 S1–S6 串行总控。普通开发直接走原请求，旧 `next-driver.mjs` 不再拥有整单 |
+| ② 用户只取材料 | `/story init` → [story-cli.mjs](../extensions/devops/base/skills/story/scripts/core/story-cli.mjs) → 目标仓 [story.js](../demo/doc/extensions/devops/adapters/scripts/story.js) 和 [fetch.js](../demo/doc/extensions/devops/adapters/scripts/fetch.js) 的读取部分（拟改） | 单号、批准的批次目录 → 取详情、关联来源、正文及附件，回本批实际路径、版本、缺件。将读取与旧 `fetchUpstream` 写共享索引的部分拆开 | 用户取得原件即结束。不要调用 `driveNext`，不要覆盖已采用来源或启动施工 |
+| ③ 正式开发需要外部原件 | [design-source-acquisition.ts](../demo/framework/harness/scripts/utils/design-source-acquisition.ts#L192) → `component-design.before_source_binding@1` → 拟新增 `base/hooks/blueprint/fetch-source.mjs` → ② 的同一读取能力 | 宿主提供 `locator/request_ref/blueprint_id/component_id/material_dir` 及项目和插件身份。按指定批次交 `materialization`、`material_sources`，有据才交 `remote_baseline`，缺项分列。凭据在目标进程 | Maison 验收原件并绑定本次请求。本地材料直接沿请求进入。旧 [materials.mjs](../extensions/devops/base/skills/story/scripts/core/materials.mjs) 仅保导入、转换、图片及采用能力，不维护第二份原生请求 |
+| ④ 选方案、写蓝图之前 | [首次设计任务](../demo/framework/harness/scripts/utils/initial-design-delivery.ts#L921) → `component-design.before_discovery@1` → [blueprint/author.md](../extensions/devops/base/hooks/blueprint/author.md) → [目标仓知识清单](../demo/doc/extensions/devops/knowledge/manifest.yaml) | 已采用原件、真问题、工程用法与适用条目 → 设计作者查事实和例外，写到实际场景、责任节点、契约、验收。删除按旧义务解析器先造“已选知识”才准读原件的启动指令 | Maison 接收正式设计并质询，生成 `component-blueprint.review.md`。旧 [gates.mjs](../extensions/devops/base/skills/story/scripts/core/gates.mjs) 的 `prepareQuestioning/receiveQuestioning/admitAndPublishBlueprint` 随原生接替退出 |
+| ⑤ 原需求号和规模确定，尚未决定跳过写作 | Maison 需调用 DevOps 的成文判断（待接通） | 原单标识、真实规模、用户对稿件的意思 → DevOps 只答是否需要本地稿及依据。按原需求判断一次。微型不强造蓝图 | 返回给 Maison 选择复用、派作者或免写。现有 `after_design_completion` 已晚，不能把判断放进只有作者才读到的 `story-write.md`。不预造绑定名 |
+| ⑥ 本单应写，正式依据可用 | [design-publication.ts](../demo/framework/harness/scripts/utils/design-publication.ts#L324) → 拟接 `component-design.after_design_completion@1` 的 knowledge → [story-write.md](../extensions/devops/base/skills/story/phases/story-write.md) → [story-chapters.json](../extensions/devops/base/skills/story/contracts/story-chapters.json) | 宿主传目标路径、写权、原件与适用设计。写作页说明如何组织整稿，章合同只保每章问题与表达选择。作者输出 `AR/story.md`，必要流程图可直接写 Mermaid | 受限作者交给协调器。移除旧页中自建现场、发起审查、登记和调用渠道的要求。原生输入还不覆盖微型，实际清单尚缺成对绑定 |
+| ⑦ 本地签收与外写之前 | 拟由 Maison 交当前稿给独立角色。DevOps 复用 [story-check.mjs](../extensions/devops/base/skills/story/scripts/core/story-check.mjs) 的 `storyCheck`、[figures.mjs](../extensions/devops/base/skills/story/scripts/core/figures.mjs) 的 `formalFigures`、[读者任务](../extensions/devops/base/hooks/shared/reader-review-task.mjs) 与[读者规则](../extensions/devops/base/rules/story-reader-rules.yaml) | 先将结构检查对旧状态文件的读取剥离，按实际输入核章、链接、图和引用，回一次问题清单。读者用同版稿、图和原件独立判断，正式报告交宿主。图源若需另写，须由已有获权动作完成 | 调度、接收及退修待接通。DevOps 只组装任务内容。本版只由 Maison 签收。独审否决移交原调用，表达退原作者，依据退设计者，不经 update 重派。旧 [review.mjs](../extensions/devops/base/skills/story/scripts/core/review.mjs) 的同版否决、未收先查与复用语义和反例保留。旧运行按原版处理，新入口未接通先标缺口，不双审双签 |
+| ⑧ 有效工程决定进入施工 | Maison 按正式设计或 CU 计算本轮工作 → [goal-phase-runtime.ts](../demo/framework/harness/scripts/goal-phase-runtime.ts#L4072) → [coding](../extensions/devops/base/hooks/coding/author.md)、[review](../extensions/devops/base/hooks/review/author.md)、[ut](../extensions/devops/base/hooks/ut/author.md)、[testing](../extensions/devops/base/hooks/testing/author.md) 作者页 | 受权范围、设计位置、原始依据及实际方法 → 同一工程作者取得所需差异，交代码和自验。页的适用性以最终选择为准，不能按四份文件推导四次派发 | [原生工作单元执行器](../demo/framework/harness/scripts/utils/work-unit-construction.ts#L1247) 交独核者选证，执行工具后把偏差退给原工程作者。退出旧 `spec/plan` 绑定，工程不从 Story 新增义务 |
+| ⑨ 用户提出修订、上游更新或业务评审意见到达 | 直接改表述由当前作者继续。需同步多个成果时，主模型 → [update.md](../extensions/devops/base/skills/story/phases/update.md) 与 [update.mjs](../extensions/devops/base/skills/story/scripts/core/update.mjs) | 成稿独审和工程核验的否决沿 ⑦⑧ 的原调用返修，不另起更新。新来源或多稿才取 `updateInputs/updatePrepare` 的差异。`updateFeedback` 所需有效业务意见回原设计。`updateClose` 查实际修订，`updateRestore` 仅撤本轮本地变化 | 交作者局部修订或回设计责任方。沿 ⑥⑦ 或 ⑧ 复核受影响项。保留原件和未变成果，更新不自动上传 |
+| ⑩ 获准归档 | Maison 核权 → 拟接 `after_design_completion` 的 action `base/hooks/blueprint/archive-story.mjs` → 目标仓 [archive.js](../demo/doc/extensions/devops/adapters/scripts/archive.js) | 接收 `document.path/sha256`、`locator`、`baseline`、`design`、`receipt_path`、`recover_only` 等。改造旧 `archiveOne` 的输入，按本单执行或查询，再从需求系统读回并关联原操作 | 回 `status` 及 `receipt` 路径，协调器核 `readback`。现有 `publish.json` 不能冒充新回执。既有附件责任逐件核实，不能扩写作者窗口 |
+| ⑪ 每次实际交回 | 原接收者 → [usage.mjs](../extensions/devops/base/skills/story/scripts/core/usage.mjs) 的 `recordUsage`（拟替换旧阶段取数） | 用本轮权威起止、结果、复用及现有账本更新需求归属，不从最后修改时间猜开始 | 具备账本写权时结算。`story-stats` 只读账与 Git。入账失败不重派业务 |
+
+上表描述调用关系，⑤ 只依赖原单与规模，⑥ 与 ⑧ 分别由原生调度决定时机。序号供定位，不能让模型照表逐步执行。② 和 ③ 不得为同一取材目的重复请求。归档脚本从既有本地稿起步，无须再走一遍成文。
+
 
 ### 哪一方发出下一条消息
 
@@ -100,7 +117,7 @@ sequenceDiagram
     end
 ```
 
-图中的“当前作者”随职责切换。按目标设计，收到否决后要修正并复验，未解决的实质问题会阻止对应交付。目前 Story 两个出口都缺这一步。只取件直接返回原件，已有合格稿单独送审直接核版本与授权。正常路径上，消费者可以自主选择等价实现、阅读顺序和证据形式。能否开下一项工作由真实依赖决定。
+图中的“当前作者”随职责切换。按目标设计，收到否决后要修正并复验，未解决的实质问题会阻止对应交付。目前 Story 两个出口都缺这一步。只取件直接返回原件，已有合格稿单独归档直接核版本与授权。正常路径上，消费者可以自主选择等价实现、阅读顺序和证据形式。能否开下一项工作由真实依赖决定。
 
 ### 数据由谁持有
 
@@ -156,6 +173,8 @@ sequenceDiagram
 
 **谁能在需求目录写文件。** Maison 自己、DevOps 的不同动作和受派的专用作者各有授权。[正文位置](../demo/framework/harness/scripts/utils/design-publication.ts#L210)由需求目录及绑定指定，排除蓝图、报告、原件等范围。[本次写界](../demo/framework/harness/scripts/utils/design-publication.ts#L261)对单一路径用 `match: exact`，[签发与交回](../demo/framework/harness/scripts/utils/design-publication.ts#L404)限制作者只交正文，比较前后快照，对捕获的其他文件变化返回等待。它能拒收越界的结果，不能据此声称操作系统阻止了写入或会自动撤销。该约束也不能推及所有插件动作。
 
+**具体怎么算。** [快照比较](../demo/framework/harness/scripts/utils/phase-write-boundary.ts#L82)以实际绑定快照为先，否则取调用前快照，比较交回时可观察到的路径、类型和内容摘要。它看净变化，不统计需求目录历史累计文件数。新增一份可见的 `AR/story-src/figures/a.mmd` 与只改正文是两个不同结果。已有旁件只读且未变不会因此违规。构建缓存、运行输出等有明确排除项，空目录、仅改时间或窗口内改后还原也不能从净差异识别。快照不提供逐次写操作的作者归因。
+
 旧主会话可走 [Story 命令](../extensions/devops/base/skills/story/SKILL.md)和独立图形操作。[现有清单](../demo/doc/extensions/devops/manifest.yaml)尚未成对接入新版写作知识和回传动作。历史多文件写入先核角色、绑定和具体调用。只有在同一个 `design-publication-author` 窗口内写了旁件仍被正式接收，才足以质疑这项检查。若只需要内嵌 Mermaid，正文就能交付。确需独立图源或增强图时，先查同单有权的关联动作和同版核验位置。
 
 **待接通。** 默认跳过前的成文判断、无蓝图的成文依据和交付前独审需要 Maison 协作。审查内容、顺序和反馈写法归 DevOps。
@@ -164,6 +183,24 @@ sequenceDiagram
 ### D　知识选用与工程交接
 
 [目标 D](DevOps设计目标.md#goal-d) · [判据 D](DevOps评价标准.md#criteria-d) · [知识和装配文件](project/maintenance/软件实现设计/02-插件装配与知识文件.md)
+
+### 规格和实施方案怎样进到 CU
+
+先核 [Maison 迁移合同](../demo/framework/MIGRATION.md#L5)。当前包取消了通用 Spec、Plan 阶段和阶段产出目录。**单元文件给出本单元的任务、归属和验法，部件蓝图给出它依赖的设计，实际授权与项目代码限定具体实现。** 只读任何一个文件，都会丢掉一部分依据。
+
+| 决定及原有用途 | 正式承载位置 | 谁生产、怎样进入下一步 |
+|---|---|---|
+| 原委托与实质预期 | 用户原话、附件、裁决。需求身份与本单元身份分开 | [独立预期提取](../demo/framework/harness/scripts/utils/independent-request-observations.ts#L528)先从来源判断初态、动作、结果，随后对照设计分配实际责任。它提供发现整份设计漏项的独立来源 |
+| 原 Spec 里的行为、范围、验收 | `<features_dir>/<blueprint_id>/blueprint/component-blueprint.yaml` 的场景、规则、验收、边界和用例。单元内看 `purpose/preconditions/requires/provides/target_predicates` | 设计作者先在共同设计里确定，再把可独立验收的一部分指给对应 CU。用户点名要规格时另按[规格内容标准](DevOps评价标准.md#spec评工程师和验收者是否理解同一项承诺)交可读稿 |
+| 原 Plan 里需要事先确定的协作、方法与数据 | 同一蓝图中的职责节点、关系、契约、运行流程、写入及恢复决定。CU 用 `component_blueprint_ref` 和 `design_refs` 指到本版对象，`touches` 标影响面 | 确实改变外部行为、跨单元协作或验证的设计先定。蓝图能推导的映射不抄一遍。[construction_mapping](../demo/framework/harness/scripts/utils/blueprint-skill-projection.ts#L84)只补不能还原的本地映射，不能拿它塞整篇计划 |
+| 单元衔接与验证 | `preserved_invariants`、`safe_intermediate_state`、`verification_refs`、`blockers` 和实际提供、依赖关系 | 证明只完成此单元时能安全保留什么、交给谁和怎么验。不能按文件夹数量拆分。共同效果由原请求做组合验收 |
+| 具体内部实现和点名方案 | 当前工程代码、实际签发范围和真实候选。调用者、签名、文件、读写与测试要能在实物上找到 | 工程作者可选内部等价实现。若选法改变合同，退设计确认。若委托明确要一份 Plan，就在获准位置交[可实施方案](DevOps评价标准.md#plan评接手者能否据此实施验证和返修)，不能声称平台会自动补文档 |
+
+**落盘次序。** [设计作者](../demo/framework/harness/scripts/utils/initial-design-delivery.ts#L952)只在有多个可独立交付结果时提出 `blueprint/change-unit-candidates.json`。[受管接收](../demo/framework/harness/scripts/goal-phase-runtime.ts#L3002)或[直接设计入口](../demo/framework/skills/project/component-design/SKILL.md#L97)校验候选，通过后才有 `<features_dir>/<blueprint_id>/<change_unit_id>/change-unit.yaml`。字段见[正式合同](../demo/framework/harness/schemas/change-unit.schema.json#L7)。Maison 从正式蓝图与单元生成 `blueprint/component-blueprint.review.md`，第七章解释怎么拆，第八章说明怎样验。投影不持有另一份决定。单一结果沿原请求，微型沿其实际范围，不虚构 CU。
+
+**施工读取。** [实际签发](../demo/framework/harness/scripts/goal-phase-runtime.ts#L3893)把用户原件位置、蓝图和八章稿路径及本单元正文交给作者。[currentProjection](../demo/framework/harness/scripts/goal-phase-runtime.ts#L3958)从当前蓝图和单元引用现算适用的验收、契约与用例。单一结果走 `selectBlueprintRequestContent`，有单元走 `selectBlueprintSkillContent`。工程扩展取得其中适用的 [contracts](../demo/framework/harness/scripts/goal-phase-runtime.ts#L4072)，不能推定整份投影自动内联给每位角色。旧作者页中“先找 spec/plan/契约 YAML”的指令随旧阶段退出。实际写权以当前任务为准。组合结果沿[原生完成判断](../demo/framework/harness/scripts/utils/work-unit-completion.ts#L1791)核实。
+
+**用随包样例试走。** [账目设计第七章](../demo/framework/docs/operations/samples/blueprint-review-projection.valid.md#L272)把刷新与报表分开。刷新方先持久化、后发布快照，失败保持旧快照。只有这个单元也能恢复账页。报表方按月读取，失败不改账目。若只说“实现刷新”，就漏了先后顺序和失败时的不变项。工程作者必须能从设计引用找到这一顺序，核验者可模拟持久化失败检查可见快照。这是随包样例，不能当作当前插件的多 CU 实跑成绩。
 
 目标工程登记知识文件和启用状态。插件按每份原件的 `kind`、`form` 和 `applies_when` 给出适用理由与路径。设计者判命中和例外，正式决定落到责任对象。工程作者沿真实对象读取来自正式设计或请求的契约与验收，核验者独立检查。仅展示知识名称不能给下游增加要求。
 
@@ -196,20 +233,20 @@ sequenceDiagram
 撤回核实际 `owned_before`、`owned_after` 与当前文件。先决定保留哪版正文，再核引用图和依赖版本，实际打开、切换、编辑。
 
 <a id="impl-f"></a>
-### F　渠道交付与恢复
+### F　归档脚本与远端回退
 
 [目标 F](DevOps设计目标.md#goal-f) · [判据 F](DevOps评价标准.md#criteria-f)
 
-用户以真实原话明确要求送审或归档。原生请求保授权，DevOps 交接本版文件与责任，目标仓在真实平台核版本、备份、条件写和读回。脚本结果只给脱敏状态、原因、解除条件和相应回执。反馈另交环境服务，不能把工具问题转成业务修订。
+**归档。** 用户要求把指定本地稿上传到需求系统。模型只需辨认本单、意图与目标，脚本负责版本检查、传输、读回和报告。正常开发不自动上传。用户口头说“送审”且明确指上传时，沿归档办理，不能据此推定另有审批、评审完成或新增审查阶段。
 
-| 已知事实 | 下一动作 | 禁止误判 |
+| 入口 | 现行文件及作用 | 与其他操作的分界 |
 |---|---|---|
-| 有效原稿已有同版审查 | 逐件核获准目标与远端基线再写 | 要送这一版不能擅自重写成另一版 |
-| 写完后失联 | 沿原操作查询，核原目标与摘要。已写只补回执，确定未写再核许可 | 当前稿已变也不能拿新稿替代旧操作的查询 |
-| 对方修改或只有部分件成功 | 保两侧现状，按件列结果，冲突交有权人 | 成功的正文不能替必交附件签收 |
-| 主动恢复历史版本 | 取用户指定或已确认的前像，核基线、当前远端和单独许可再写并读回 | 目标已在只核不写，第三方后改另核许可。不连带改变其他附件 |
+| `/story archive` | [publish.mjs](../extensions/devops/base/skills/story/scripts/core/publish.mjs) 的 `prepareArchive` 核本地版本及获准件，目标仓 [archive.js](../demo/doc/extensions/devops/adapters/scripts/archive.js) 的 `archiveOne` 将正文写到本单 `design.md` 并读回，`finalizeArchive` 核结果 | 只有平台要求或用户点名时才另交已有的同版设计参考。上传设计参考不使 DevOps 取得设计质询权。普通正文归档不上传整个目录 |
+| 归档写后断联 | 按原操作核远端实得。已写只补读回，未知不得冒报，已完成件不重写 | 这是对同次写入的查证。重新提交本地新稿需要核新的对象和授权 |
+| `/story update` | `updateInputs/updatePrepare/updateFeedback` 接新材料和意见，按 E 处理。`updateRestore` 只处理本轮可撤销的本地变化 | 评审意见是来源变化的一种。更新与本地撤回都不授予远端写权 |
+| 旧 `/story restore` | 旧 `prepareRestore` → 目标仓 [restore.js](../demo/doc/extensions/devops/adapters/scripts/restore.js) 的 `restoreOne` → `finalizeRestore`。仅在另有明确回退委托时，用可证备份恢复曾被覆盖的远端正文 | 保留旧能力的实际定义，不能泛化成归档后的必经步骤。正文还原不动已交附件。只要仍有读取者，就保留相应备份 |
 
-接入方能接受一个正文 document 并核真实读回，不自动代表能接多件和历史恢复。旧 `publish.mjs` 的有效历史与前像仍有实际读取者。只有渠道端能证明同一条件下拒绝并发覆盖，才能认定条件写成立。
+原生归档回执当前只证明一个 `document` 的读回，设计稿摘要不能代签附件。对接方需证明多件结果、覆盖保护和原操作查询后才能退出旧保护。
 
 <a id="impl-g"></a>
 ### G　任务交接与纠错

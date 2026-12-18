@@ -37,8 +37,9 @@ flowchart TD
 |---|---|
 | 设计目标 | [功能、产物与消费模型行为](doc/DevOps设计目标.md) |
 | 架构设计 | [DevOps 能力与架构全景](doc/DevOps能力与架构全景.md) · [放大总图](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) |
-| 软件实现设计 | [运行结构、模块合同与提示词生效](doc/DevOps软件实现设计.md) · [业务与交付文件](doc/project/maintenance/软件实现设计/01-业务流程与交付文件.md) · [装配与知识文件](doc/project/maintenance/软件实现设计/02-插件装配与知识文件.md) · [任务装配与审查纠错](doc/project/maintenance/软件实现设计/03-模型任务装配与审查纠错.md) |
-| 评价标准 | [项目评价标准](doc/DevOps评价标准.md) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) |
+| 软件实现设计 | [主设计与分层](doc/DevOps软件实现设计.md) · [一次请求的文件调用表](doc/DevOps软件实现设计.md#从请求到交回的文件调用表) · [规格和实施方案怎样进到 CU](doc/DevOps软件实现设计.md#规格和实施方案怎样进到-cu) |
+| 实现附录 | [01 从产物查脚本](doc/project/maintenance/软件实现设计/01-业务流程与交付文件.md) · [02 从绑定查接收者](doc/project/maintenance/软件实现设计/02-插件装配与知识文件.md) · [03 从误判查指令和同单纠正](doc/project/maintenance/软件实现设计/03-模型任务装配与审查纠错.md) |
+| 评价标准 | [Story 十章](doc/DevOps评价标准.md#b2-完整业务与用户旅程) · [Spec 和 Plan](doc/DevOps评价标准.md#四工程规格与实施方案的内容标准) · [图文与阅读质量](doc/DevOps评价标准.md#图文与阅读质量) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) |
 | 当前做到哪里，有哪些实际限制 | [版本规划](doc/spec/版本规划.md) · [发布记录](doc/release/) · [诊断](doc/diagnosis/) |
 | 为什么作出这些选择 | [演进记录](doc/EVOLUTION.md) · [维护经验](doc/LESSONS.md) · [历史归档](doc/archive/README.md) |
 | 怎样向 Maison 对齐能力 | [给 Maison 作者的三项能力请求与图源写入确认](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) · [当时的接入协议](doc/project/collaboration/2026-12-04-上游资料与接入协议/) · [现行原生协议](demo/framework/docs/evolution/extension-protocol-v1.md) |

@@ -114,9 +114,9 @@
     <text x="313" y="1052" class="note">核每章、图义和全篇一致性</text>
     <rect x="768" y="943" width="40" height="37" rx="8" fill="#405497"/>
     <text x="788" y="970" class="label">E</text>
-    <text x="822" y="971" class="module indigo">更新与撤回</text>
-    <text x="769" y="1015" class="line">对照底稿、当前稿和人工修改</text>
-    <text x="769" y="1052" class="note">保住人改与图源，只改受影响部分</text>
+    <text x="822" y="971" class="module indigo">需求更新</text>
+    <text x="769" y="1015" class="line">识别新材料、意见与有效决定</text>
+    <text x="769" y="1052" class="note">表达回作者，业务变化回设计</text>
     <path d="M747 1008h-51" class="change"/>
     <path d="M946 924v-17" class="change"/>
     <rect x="30" y="945" width="192" height="126" rx="12" class="out"/>
@@ -135,10 +135,10 @@
     <rect x="748" y="1116" width="400" height="202" rx="15" class="box"/>
     <rect x="312" y="1134" width="40" height="37" rx="8" fill="#a55121"/>
     <text x="332" y="1161" class="label">F</text>
-    <text x="366" y="1162" class="module warm">渠道交付与恢复</text>
-    <text x="313" y="1205" class="line">核同单授权、版本与条件写</text>
-    <text x="313" y="1241" class="note">逐件备份与读回，未知先查原操作</text>
-    <text x="313" y="1282" class="note bold warm">归档、覆盖和恢复分别核许可</text>
+    <text x="366" y="1162" class="module warm">需求归档</text>
+    <text x="313" y="1205" class="line">脚本上传本地 Story</text>
+    <text x="313" y="1241" class="note">对接目标需求系统，核对归档结果</text>
+    <text x="313" y="1282" class="note bold warm">评审意见由需求更新处理</text>
     <rect x="768" y="1134" width="40" height="37" rx="8" fill="#a55121"/>
     <text x="788" y="1161" class="label">I</text>
     <text x="822" y="1162" class="module warm">使用记录与统计</text>
@@ -148,7 +148,7 @@
     <path d="M490 1095v18" class="wire"/>
     <rect x="30" y="1147" width="192" height="134" rx="12" class="out"/>
     <text x="126" y="1188" text-anchor="middle" class="actor">需求系统</text>
-    <text x="126" y="1224" text-anchor="middle" class="note">获准的正文与附件</text>
+    <text x="126" y="1224" text-anchor="middle" class="note">本单归档内容</text>
     <text x="126" y="1255" text-anchor="middle" class="note">真实远端结果</text>
     <path d="M226 1213h61" class="both"/>
     <rect x="1218" y="1147" width="192" height="134" rx="12" class="out"/>

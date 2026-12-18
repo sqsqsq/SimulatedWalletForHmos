@@ -40,10 +40,12 @@ Maison 团队好，
 
 联验时让正式设计明确禁止重复下单，稿件却允许用户再下一单。读者应能指出错误和后果。核对原作者是否拿到意见、错误版本是否同时被挡在本地签收和远端写入之前、改正后能否沿原请求继续。
 
-## 另请确认一个已有接口的适用范围
+## 另请确认图源处理和正文归档的边界
 
-一份 Story 有时需要保存可编辑图源或生成同图 SVG。我们看到[写作授权](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L261-L278)只匹配指定正文路径，[签发与交回](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L401-L421)也会报告这次调用中正文以外的文件变化。
+我们比对了两份同标 3.1.0 的构建。早期 `70249c20` 的旧插件由主会话和多个脚本分别产出正文、图源、回执和备份。[12 月 4 日加入专用写作者](https://github.com/sqsqsq/agent-maison/commit/be85e562612249f080e31693fc9b8e598c01c291)后，[当前写界](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L261-L278)只授权本次指定的那份 Markdown。我们理解它限制的是这次写作调用，既有图源等文件可以在需求目录中由其他获权动作维护。
 
-**若正文由专用作者交回，插件应从哪个已有入口处理同一需求目录里的关联资源？** 例如正文已引用一张图，需要保存对应的可编辑图源。希望确认哪位执行者在何时可以写入，怎样使独立读者拿到同版正文和图。我们会自行处理图源、渲染和渠道适配。若已有合适路径，给出一个例子即可，无需放开整个目录。
+**请指出处理关联图源的实际入口。** 正文可直接内嵌 Mermaid。需要同图 SVG 或单独可编辑图源时，插件可由哪个执行者在何时生成，并让读者拿到对应版本？若能沿现有入口完成，请给出最小示例，无需放开整个目录。
+
+归档由脚本把获准的本地正文上传到需求系统。设计质询和设计评审稿由 Maison 负责。仅在平台要求另附已有设计参考时，我们还需确认[单正文读回](https://github.com/sqsqsq/agent-maison/blob/8a75452264fcd23c571ee73fd42e987d2f1d09b0/harness/scripts/utils/design-publication.ts#L239-L246)以外的附件结果由哪一方接收。评审意见由 DevOps 当作需求变化处理。
 
 以上三项能力如需改造，请分别说明建议的接入位置和可联验的行为。我们会按你们提供的接口接入，在插件侧完成企业规则、写作与审查方法、取材和更新。
