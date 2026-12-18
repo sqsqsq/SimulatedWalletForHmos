@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1330" viewBox="0 0 1320 1330" role="img" aria-labelledby="title desc">
   <title id="title">DevOps 能力与架构全景</title>
-  <desc id="desc">Maison 受理原请求，结合用户许可、DevOps 提供的原件和项目知识形成同一份有效依据。受限作者交付业务稿，工程师按正式依据开发。两条路径分别独立检查。送审另核许可，意见和实际证据回到原请求。只取件时交回材料即结束。</desc>
+  <desc id="desc">Maison 受理原请求，结合用户许可、DevOps 提供的原件和项目知识形成同一份有效依据。DevOps 按原需求编号和档位判断是否成文，需成文时受限作者交付业务稿，工程师按正式依据开发。两条路径分别独立检查。送审另核许可，意见和实际证据回到原请求。只取件时交回材料即结束。</desc>
   <defs>
     <marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#496781" d="M0 0 8 4 0 8 2 4Z"/></marker>
     <marker id="ret" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#ae5424" d="M0 0 8 4 0 8 2 4Z"/></marker>
@@ -75,7 +75,7 @@
   <path d="M588 541v31H339v51" class="g"/>
   <path d="M732 541v31h249v51" class="b"/>
   <text x="48" y="604" class="row">02　交给谁用</text>
-  <text x="366" y="605" class="tag green">本单需交业务稿</text>
+  <text x="366" y="605" class="tag green">DevOps 判定应写</text>
   <text x="954" y="605" text-anchor="end" class="tag blue">已授权工程工作</text>
   <rect x="48" y="629" width="582" height="313" rx="16" fill="#e8f6f3" stroke="#92c9be" stroke-width="2"/>
   <rect x="690" y="629" width="582" height="313" rx="16" fill="#ecf1fc" stroke="#aec3e8" stroke-width="2"/>
