@@ -12,7 +12,10 @@ Story Extension 把同一份需求交给两类读者。业务人员从 Story 看
 
 | 读者要解决的问题 | 维护位置 |
 |---|---|
-| 产品希望实现什么，谁负责哪一步 | [DevOps 能力与架构全景](doc/DevOps能力与架构全景.md) · [术语](GLOSSARY.md) |
+| 全景图 | [总图 · 可放大](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) · [按交付过程读四张局部图](doc/DevOps能力与架构全景.md#全景图) |
+| 设计目标 | [项目目标和职责](doc/DevOps能力与架构全景.md#设计目标) · [2.0.10 本轮决定](doc/spec/2.0.10/draft/2026-12-17-从用户委托到真实交付的实现设计.md#入口决定) · [术语](GLOSSARY.md) |
+| 软件实现设计 | [按问题查模块、接收者和验证证据](doc/plan/2.0.10/00-软件实现设计.md)（2.0.10 设计稿） |
+| 评价标准 | [2.0.9 @59 原件，59 项](test/regression/extension-acceptance.md) · [2.0.10 迁移对照](doc/spec/2.0.10/draft/2026-12-17-项目资料与验收迁移.md#三评价标准如何迁不偷换结果)（尚未定版） |
 | 当前做到哪里，有哪些实际限制 | [版本规划](doc/spec/版本规划.md) · [发布记录](doc/release/) · [诊断](doc/diagnosis/) |
 | 为什么作出这些选择 | [演进记录](doc/EVOLUTION.md) · [维护经验](doc/LESSONS.md) · [历史归档](doc/archive/README.md) |
 | 怎样向 Maison 对齐能力 | [给 Maison 作者的问题与复现](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) · [当时的接入协议](doc/project/collaboration/2026-12-04-上游资料与接入协议/) · [现行原生协议](demo/framework/docs/evolution/extension-protocol-v1.md) |
