@@ -1,136 +1,167 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1320" height="1330" viewBox="0 0 1320 1330" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1490" viewBox="0 0 1440 1490" role="img" aria-labelledby="title desc">
   <title id="title">DevOps 能力与架构全景</title>
-  <desc id="desc">Maison 受理原请求，结合用户许可、DevOps 提供的原件和项目知识形成同一份有效依据。DevOps 按原需求编号和档位判断是否成文，需成文时受限作者交付业务稿，工程师按正式依据开发。两条路径分别独立检查。送审另核许可，意见和实际证据回到原请求。只取件时交回材料即结束。</desc>
+  <desc id="desc">中央为 DevOps 的九组职责。上方是 Maison 的协作接口，两侧是人、目标工程、读者与需求系统。资源接入后分成知识、材料、成稿、交付和使用记录。字母与设计目标和项目标准对应，箭头表示交接，不代表阶段顺序。</desc>
   <defs>
-    <marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#496781" d="M0 0 8 4 0 8 2 4Z"/></marker>
-    <marker id="ret" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#ae5424" d="M0 0 8 4 0 8 2 4Z"/></marker>
-    <marker id="aqua" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#08766e" d="M0 0 8 4 0 8 2 4Z"/></marker>
-    <marker id="blue" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path fill="#335baf" d="M0 0 8 4 0 8 2 4Z"/></marker>
+    <marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#436781"/></marker>
+    <marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#ac5620"/></marker>
     <style>
-      text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif;fill:#142f48}
-      .heading{font-size:40px;font-weight:bold;fill:white}
-      .row{font-size:21px;font-weight:bold;fill:#3b566e;letter-spacing:1px}
-      .title{font-size:26px;font-weight:bold}
-      .body{font-size:22px}
-      .small{font-size:19px;fill:#3f5c74}
-      .inv{fill:#fff}
-      .pale{fill:#c7e0ec}
-      .green{fill:#00665f}
-      .blue{fill:#244c9b}
-      .orange{fill:#9c481a}
-      .arrow,.back,.g,.b{fill:none;stroke-width:3;stroke-linejoin:round;stroke-linecap:round}
-      .arrow{stroke:#496781;marker-end:url(#ink)}
-      .back{stroke:#ae5424;stroke-dasharray:7 7;marker-end:url(#ret)}
-      .g{stroke:#08766e;marker-end:url(#aqua)}
-      .b{stroke:#335baf;marker-end:url(#blue)}
-      .card{fill:#fff;stroke:#c7d5e2;stroke-width:2}
-      .tag{font-size:19px;font-weight:bold}
+      text{font-family:"Microsoft YaHei","Noto Sans CJK SC","PingFang SC",sans-serif;fill:#123347}
+      .title{font-size:44px;font-weight:bold;fill:#fff}
+      .subtitle{font-size:22px;fill:#d7ebf1}
+      .actor{font-size:24px;font-weight:bold}
+      .module{font-size:27px;font-weight:bold}
+      .line{font-size:22px}
+      .note{font-size:20px;fill:#395970}
+      .axis{font-size:19px;font-weight:bold;fill:#49687a}
+      .bold{font-weight:bold}
+      .white{fill:white}
+      .mint{fill:#88e6cf}
+      .green{fill:#006155}
+      .indigo{fill:#35488b}
+      .warm{fill:#9c4419}
+      .label{fill:#fff;font-size:23px;text-anchor:middle;font-weight:bold}
+      .box{fill:#fff;stroke:#bbd0da;stroke-width:2}
+      .out{fill:#fff;stroke:#cadae3;stroke-width:1.8}
+      .wire,.change,.both{fill:none;stroke:#436781;stroke-width:3;stroke-linejoin:round;marker-end:url(#end)}
+      .change{stroke:#ac5620;stroke-dasharray:7 5;marker-end:url(#red)}
+      .both{marker-start:url(#end)}
     </style>
   </defs>
-  <rect width="1320" height="1330" rx="20" fill="#f5f8fb"/>
-  <path d="M0 20Q0 0 20 0H1300Q1320 0 1320 20V122H0Z" fill="#12314b"/>
-  <text x="46" y="56" class="heading">DevOps 能力与架构全景</text>
-  <text x="48" y="97" class="body pale">同一份需求，分别交给业务评审人和工程师</text>
-  <path d="M822 47h53" class="arrow" style="stroke:#c7e0ec"/>
-  <text x="894" y="54" class="small inv">交接依据与结果</text>
-  <path d="M1072 47h53" class="back" style="stroke:#e89a66"/>
-  <text x="1143" y="54" class="small inv">反馈与修订</text>
-  <text x="1273" y="94" text-anchor="end" class="small pale">连线表示交接关系，执行顺序按本次委托</text>
-  <text x="48" y="163" class="row">01　谁发起，依据从哪里来</text>
-  <rect class="card" x="48" y="185" width="366" height="140" rx="15"/>
-  <rect class="card" x="448" y="185" width="424" height="140" rx="15"/>
-  <rect class="card" x="906" y="185" width="366" height="140" rx="15"/>
-  <g fill="none" stroke="#40617e" stroke-width="2.7" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M75 207h20l8 8v25H75zM94 207v10h9M82 224h14M82 232h11"/>
-    <circle cx="490" cy="216" r="9"/><path d="M474 240v-4q0-9 16-9t16 9v4"/>
-    <path d="M938 208l-12 15 12 15m15-30 13 15-13 15m-3-33-8 36"/>
+  <rect width="1440" height="1490" rx="20" fill="#f5f8fa"/>
+  <path d="M0 20Q0 0 20 0H1420Q1440 0 1440 20V121H0Z" fill="#102e43"/>
+  <text x="42" y="58" class="title">DevOps 能力与架构全景</text>
+  <text x="44" y="98" class="subtitle">从业务原义到可评审的稿件、可落实的约束和可追溯的交付</text>
+  <text x="1395" y="50" text-anchor="end" class="subtitle bold">A–I 对应九组设计目标、实现职责与评价标准</text>
+  <text x="1395" y="88" text-anchor="end" class="subtitle">连线表示交接关系，行次不代表执行顺序</text>
+  <rect x="266" y="147" width="908" height="92" rx="14" fill="#e4ecf5" stroke="#aabed0" stroke-width="2"/>
+  <text x="720" y="183" class="actor" text-anchor="middle">协作方　Maison</text>
+  <text x="720" y="216" class="line" text-anchor="middle">接受原始委托，判定工作规模，派发已选任务，接收正式结果</text>
+  <path d="M350 239v66" class="wire"/><path d="M1090 306v-65" class="wire"/>
+  <text x="367" y="279" class="note bold">原需求号、实际档位、授权</text>
+  <text x="1074" y="279" text-anchor="end" class="note bold">成文决定、采用依据、结果与缺口</text>
+  <rect x="266" y="308" width="908" height="1037" rx="23" fill="#dfefec" stroke="#09675f" stroke-width="3"/>
+  <path d="M266 332Q266 308 290 308H1150Q1174 308 1174 332V399H266Z" fill="#07564f"/>
+  <text x="296" y="365" class="title">DevOps</text>
+  <text x="1142" y="346" class="actor white" text-anchor="end">业务职责与交付接口</text>
+  <text x="1142" y="378" class="note mint" text-anchor="end">规则由插件维护，项目原件留在目标工程</text>
+  <text x="32" y="379" class="axis">项目资源与外部系统</text>
+  <text x="1217" y="379" class="axis">使用者与接收者</text>
+  <g id="handoff">
+    <rect x="292" y="420" width="856" height="116" rx="15" fill="#f7fdfb" stroke="#6ca9a0" stroke-width="2"/>
+    <rect x="312" y="437" width="40" height="37" rx="8" fill="#09675f"/>
+    <text x="332" y="464" class="label">G</text>
+    <text x="366" y="465" class="module green">任务交接与纠错</text>
+    <text x="1127" y="463" text-anchor="end" class="note green">贯穿所有模块</text>
+    <text x="313" y="508" class="line">行动前交依据和权限　→　核首次判断与产物　→　接收否决，退回最先出错的人</text>
   </g>
-  <text x="120" y="232" class="title">DevOps 按需取材</text>
-  <text x="72" y="274" class="body">本单、关联材料、意见与原型</text>
-  <text x="72" y="307" class="small">只取件就交回，开发时交所用原件</text>
-  <text x="522" y="232" class="title">用户委托与授权</text>
-  <text x="472" y="274" class="body">要交付什么，哪些动作已经获准</text>
-  <text x="472" y="307" class="small">原话、本地原件、有效答复、已有工作</text>
-  <text x="982" y="232" class="title">目标工程</text>
-  <text x="930" y="274" class="body">可用能力、事实、规约和模式</text>
-  <text x="930" y="307" class="small">工程持有代码、知识及平台凭据</text>
-  <path d="M447 250h-29" class="arrow"/>
-  <path d="M231 326v27h302v27" class="arrow"/>
-  <path d="M660 326v54" class="arrow"/>
-  <path d="M1089 326v27H787v27" class="arrow"/>
-  <rect x="48" y="385" height="155" width="317" rx="15" fill="#fff3e5" stroke="#eac7a3" stroke-width="2"/>
-  <rect x="408" y="385" height="155" width="504" rx="15" fill="#123b5a"/>
-  <rect x="955" y="385" height="155" width="317" rx="15" class="card"/>
-  <text x="72" y="425" class="title orange">有权人裁定分歧</text>
-  <text x="72" y="467" class="body">哪些要求改变了？</text>
-  <text x="72" y="500" class="body">本单适用哪个决定？</text>
-  <text x="660" y="428" text-anchor="middle" class="title inv">Maison 受理，设计者核定依据</text>
-  <text x="660" y="470" text-anchor="middle" class="body inv">按实际工作分档，组织任务与验收</text>
-  <text x="660" y="510" text-anchor="middle" class="small pale">原请求与验收条件 · 适用的正式设计与契约</text>
-  <text x="979" y="425" class="title">设计质询</text>
-  <text x="979" y="467" class="body">从原件找遗漏与冲突</text>
-  <text x="979" y="500" class="small">有遗漏时，退回设计者修订</text>
-  <path d="M406 435h-37" class="arrow"/><path d="M366 492h37" class="back"/>
-  <path d="M913 435h37" class="arrow"/><path d="M954 492h-37" class="back"/>
-  <path d="M588 541v31H339v51" class="g"/>
-  <path d="M732 541v31h249v51" class="b"/>
-  <text x="48" y="604" class="row">02　交给谁用</text>
-  <text x="366" y="605" class="tag green">DevOps 判定应写</text>
-  <text x="954" y="605" text-anchor="end" class="tag blue">已授权工程工作</text>
-  <rect x="48" y="629" width="582" height="313" rx="16" fill="#e8f6f3" stroke="#92c9be" stroke-width="2"/>
-  <rect x="690" y="629" width="582" height="313" rx="16" fill="#ecf1fc" stroke="#aec3e8" stroke-width="2"/>
-  <path d="M48 682v-37q0-16 16-16h550q16 0 16 16v37z" fill="#006860"/>
-  <path d="M690 682v-37q0-16 16-16h550q16 0 16 16v37z" fill="#2d519b"/>
-  <text x="73" y="665" class="title inv">业务交付</text>
-  <text x="604" y="664" text-anchor="end" class="small inv">给业务评审人</text>
-  <text x="716" y="665" class="title inv">工程交付</text>
-  <text x="1246" y="664" text-anchor="end" class="small inv">给开发与验证人员</text>
-  <path d="M92 733v40" class="g"/><path d="M92 812v42" class="g"/>
-  <path d="M734 733v40" class="b"/><path d="M734 812v42" class="b"/>
-  <g fill="#08766e">
-    <circle cx="92" cy="724" r="14"/><circle cx="92" cy="801" r="14"/><circle cx="92" cy="881" r="14"/>
+  <g id="setup">
+    <rect x="292" y="557" width="400" height="163" rx="15" class="box"/>
+    <rect x="748" y="557" width="400" height="163" rx="15" class="box"/>
+    <rect x="312" y="575" width="40" height="37" rx="8" fill="#1c7281"/>
+    <text x="332" y="602" class="label">H</text>
+    <text x="366" y="603" class="module">安装与知识适配</text>
+    <text x="313" y="647" class="line">核真实入口、能力与启用选择</text>
+    <text x="313" y="685" class="note">保留项目知识、对接和人工修改</text>
+    <rect x="768" y="575" width="40" height="37" rx="8" fill="#1c7281"/>
+    <text x="788" y="602" class="label">D</text>
+    <text x="822" y="603" class="module">知识选用与传递</text>
+    <text x="769" y="647" class="line">识别事实、规约和模式何时适用</text>
+    <text x="769" y="685" class="note">落实到责任实体、调用和验收条件</text>
+    <path d="M692 640h52" class="wire"/>
+    <rect x="30" y="576" width="192" height="126" rx="12" class="out"/>
+    <text x="126" y="613" text-anchor="middle" class="actor">目标工程</text>
+    <text x="126" y="648" text-anchor="middle" class="note">代码与依赖</text>
+    <text x="126" y="679" text-anchor="middle" class="note">知识与实际配置</text>
+    <path d="M222 640h65" class="wire"/>
+    <rect x="1218" y="576" width="192" height="126" rx="12" class="out"/>
+    <text x="1314" y="613" text-anchor="middle" class="actor">工程团队</text>
+    <text x="1314" y="648" text-anchor="middle" class="note">设计与实施</text>
+    <text x="1314" y="679" text-anchor="middle" class="note">独立验实际结果</text>
+    <path d="M1148 640h65" class="wire"/>
   </g>
-  <g fill="#335baf">
-    <circle cx="734" cy="724" r="14"/><circle cx="734" cy="801" r="14"/><circle cx="734" cy="881" r="14"/>
+  <g id="intake">
+    <rect x="292" y="741" width="400" height="163" rx="15" class="box"/>
+    <rect x="748" y="741" width="400" height="163" rx="15" class="box"/>
+    <rect x="312" y="759" width="40" height="37" rx="8" fill="#006b5e"/>
+    <text x="332" y="786" class="label">A</text>
+    <text x="366" y="787" class="module green">取材与采用</text>
+    <text x="313" y="831" class="line">取原件、辨版本、核会议与图</text>
+    <text x="313" y="869" class="note">只取件到此结束，不自动启动开发</text>
+    <rect x="768" y="759" width="40" height="37" rx="8" fill="#006b5e"/>
+    <text x="788" y="786" class="label">C</text>
+    <text x="822" y="787" class="module green">裁决与反馈</text>
+    <text x="769" y="831" class="line">合并同题，核对原话与适用范围</text>
+    <text x="769" y="869" class="note">分清正式决定、未决和文字建议</text>
+    <path d="M692 824h52" class="wire"/>
+    <rect x="30" y="760" width="192" height="126" rx="12" class="out"/>
+    <text x="126" y="797" text-anchor="middle" class="actor">业务来源</text>
+    <text x="126" y="832" text-anchor="middle" class="note">外部单、本地稿</text>
+    <text x="126" y="863" text-anchor="middle" class="note">图表和原始材料</text>
+    <path d="M222 824h65" class="wire"/>
+    <rect x="1218" y="760" width="192" height="126" rx="12" class="out"/>
+    <text x="1314" y="797" text-anchor="middle" class="actor">有权决定者</text>
+    <text x="1314" y="832" text-anchor="middle" class="note">确认范围</text>
+    <text x="1314" y="863" text-anchor="middle" class="note">决定业务取舍</text>
+    <path d="M1152 824h61" class="both"/>
   </g>
-  <text x="125" y="727" class="title green">受限作者按 DevOps 指引写稿</text>
-  <text x="125" y="757" class="small">原始要求、有效决定与验收 → 一份 Story</text>
-  <text x="125" y="805" class="title green">独立读者先答，再核对原件</text>
-  <text x="125" y="835" class="small">表达错退作者，依据错回设计</text>
-  <text x="125" y="886" class="title green">本地业务稿</text>
-  <text x="125" y="916" class="small">交付同版正文、图表与审查结果</text>
-  <path d="M540 809h53v-82h-30" class="back"/>
-  <text x="767" y="727" class="title blue">工程师按正式依据实施</text>
-  <text x="767" y="757" class="small">核真实入口、实体责任与必要依赖</text>
-  <text x="767" y="805" class="title blue">独立验证者核实际结果</text>
-  <text x="767" y="835" class="small">实现错退工程，依据错回设计</text>
-  <text x="767" y="886" class="title blue">工程成果与验证证据</text>
-  <text x="767" y="916" class="small">多单元还要核对共同承担的结果</text>
-  <path d="M1145 809h86v-82h-64" class="back"/>
-  <path d="M630 802h30M690 802h-30" stroke="#ae5424" stroke-width="3" stroke-dasharray="6 5" fill="none"/>
-  <path d="M660 802V545" class="back"/>
-  <rect x="601" y="582" width="118" height="34" rx="8" fill="#fff3e5" stroke="#eac7a3"/>
-  <text x="660" y="605" text-anchor="middle" class="tag orange">依据有误</text>
-  <text x="48" y="989" class="row">03　送审与收尾</text>
-  <path d="M339 942v75" class="g"/>
-  <text x="359" y="989" class="tag green">明确授权送审或归档</text>
-  <path d="M981 942v75" class="b"/>
-  <text x="1002" y="989" class="tag blue">按原委托验收</text>
-  <rect x="48" y="1023" width="582" height="133" rx="15" class="card"/>
-  <rect x="690" y="1023" width="582" height="133" rx="15" class="card"/>
-  <text x="73" y="1064" class="title green">DevOps 对接需求系统</text>
-  <text x="73" y="1102" class="body">核同单同版 · 备份 · 条件写 · 逐件读回</text>
-  <text x="73" y="1135" class="small">可直接送已审稿。写后断联，先查原操作。</text>
-  <path d="M631 1090h53" class="arrow"/>
-  <text x="715" y="1064" class="title">Maison 核本次交付范围</text>
-  <text x="715" y="1102" class="body">分别列出实际成果、证据与未完成项</text>
-  <text x="715" y="1135" class="small">仅取件、只交本地稿、只送审各有自己的终点。</text>
-  <path d="M565 942v13h95v88h26" fill="none" stroke="#08766e" stroke-width="3" stroke-linejoin="round" marker-end="url(#aqua)"/>
-  <rect x="48" y="1193" width="1224" height="90" rx="12" fill="#fff3e5" stroke="#eac7a3" stroke-width="2"/>
-  <path d="M1095 1157v30" class="back"/>
-  <path d="M49 1238H22V468H43" class="back"/>
-  <text x="74" y="1231" class="title orange">变更与恢复</text>
-  <text x="256" y="1230" class="body">对照被评底稿、当前稿和人改稿。业务变化交有权人裁定，再修订受影响的成果。</text>
-  <text x="256" y="1263" class="small">仅改表达由作者处理。主动恢复旧版另核授权，不能从送审许可推断。</text>
-  <text x="49" y="1314" class="small">边界　只取材料时，到 DevOps 交回本批原件为止。工程不从 Story 追加要求。</text>
+  <g id="writing">
+    <rect x="292" y="925" width="400" height="170" rx="15" class="box"/>
+    <rect x="748" y="925" width="400" height="170" rx="15" class="box"/>
+    <rect x="312" y="943" width="40" height="37" rx="8" fill="#405497"/>
+    <text x="332" y="970" class="label">B</text>
+    <text x="366" y="971" class="module indigo">成文与独立读稿</text>
+    <text x="313" y="1015" class="line">按需求号和档位判应写或免写</text>
+    <text x="313" y="1052" class="note">交写作依据，核首答、图义和全文</text>
+    <rect x="768" y="943" width="40" height="37" rx="8" fill="#405497"/>
+    <text x="788" y="970" class="label">E</text>
+    <text x="822" y="971" class="module indigo">更新与撤回</text>
+    <text x="769" y="1015" class="line">对照底稿、当前稿和人工修改</text>
+    <text x="769" y="1052" class="note">保住人改与图源，只改受影响部分</text>
+    <path d="M747 1008h-51" class="change"/>
+    <path d="M946 924v-17" class="change"/>
+    <rect x="30" y="945" width="192" height="126" rx="12" class="out"/>
+    <text x="126" y="982" text-anchor="middle" class="actor">业务评审人</text>
+    <text x="126" y="1017" text-anchor="middle" class="note">同版业务稿</text>
+    <text x="126" y="1048" text-anchor="middle" class="note">流程、例外与图</text>
+    <path d="M292 1008h-66" class="wire"/>
+    <rect x="1218" y="945" width="192" height="126" rx="12" class="out"/>
+    <text x="1314" y="982" text-anchor="middle" class="actor">协作者</text>
+    <text x="1314" y="1017" text-anchor="middle" class="note">被评版本与意见</text>
+    <text x="1314" y="1048" text-anchor="middle" class="note">补充或纠正</text>
+    <path d="M1218 1008h-66" class="change"/>
+  </g>
+  <g id="recovery">
+    <rect x="292" y="1116" width="400" height="202" rx="15" class="box"/>
+    <rect x="748" y="1116" width="400" height="202" rx="15" class="box"/>
+    <rect x="312" y="1134" width="40" height="37" rx="8" fill="#a55121"/>
+    <text x="332" y="1161" class="label">F</text>
+    <text x="366" y="1162" class="module warm">渠道交付与恢复</text>
+    <text x="313" y="1205" class="line">核同单授权、版本与条件写</text>
+    <text x="313" y="1241" class="note">逐件备份与读回，未知先查原操作</text>
+    <text x="313" y="1282" class="note bold warm">归档、覆盖和恢复分别核许可</text>
+    <rect x="768" y="1134" width="40" height="37" rx="8" fill="#a55121"/>
+    <text x="788" y="1161" class="label">I</text>
+    <text x="822" y="1162" class="module warm">使用记录与统计</text>
+    <text x="769" y="1205" class="line">按真实工作和有效结果记账</text>
+    <text x="769" y="1241" class="note">区分首次工作、复用、等待和返修</text>
+    <text x="769" y="1282" class="note bold warm">缺失项单列，查询不重复计时</text>
+    <path d="M490 1095v18" class="wire"/>
+    <rect x="30" y="1147" width="192" height="134" rx="12" class="out"/>
+    <text x="126" y="1188" text-anchor="middle" class="actor">需求系统</text>
+    <text x="126" y="1224" text-anchor="middle" class="note">获准的正文与附件</text>
+    <text x="126" y="1255" text-anchor="middle" class="note">真实远端结果</text>
+    <path d="M226 1213h61" class="both"/>
+    <rect x="1218" y="1147" width="192" height="134" rx="12" class="out"/>
+    <text x="1314" y="1188" text-anchor="middle" class="actor">项目负责人</text>
+    <text x="1314" y="1224" text-anchor="middle" class="note">逐需求查投入</text>
+    <text x="1314" y="1255" text-anchor="middle" class="note">复盘质量与效率</text>
+    <path d="M1148 1213h65" class="wire"/>
+  </g>
+  <path d="M41 1384h59" class="wire"/>
+  <text x="119" y="1392" class="note">传递依据或成果</text>
+  <path d="M338 1384h59" class="change"/>
+  <text x="415" y="1392" class="note warm">反馈与修订</text>
+  <text x="1407" y="1392" text-anchor="end" class="note">业务稿和工程实现共用同一份正式依据，工程不从 Story 追加要求。</text>
+  <path d="M34 1414H1406" stroke="#bdcfd7" stroke-width="2"/>
+  <text x="720" y="1459" text-anchor="middle" class="line bold">评价交付　看成果能否使用　·　看模型是否按原委托行动　·　看同一目标下的耗时与返工</text>
 </svg>

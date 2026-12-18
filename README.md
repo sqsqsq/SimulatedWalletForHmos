@@ -12,10 +12,10 @@ Story Extension 把同一份需求交给两类读者。业务人员从 Story 看
 
 | 读者要解决的问题 | 维护位置 |
 |---|---|
-| 全景图 | [总图 · 可放大](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) · [按交付过程读四张局部图](doc/DevOps能力与架构全景.md#全景图) |
-| 设计目标 | [项目目标和职责](doc/DevOps能力与架构全景.md#设计目标) · [2.0.10 本轮决定](doc/spec/2.0.10/draft/2026-12-17-从用户委托到真实交付的实现设计.md#入口决定) · [术语](GLOSSARY.md) |
-| 软件实现设计 | [按问题查模块、接收者和验证证据](doc/plan/2.0.10/00-软件实现设计.md)（2.0.10 设计稿） |
-| 评价标准 | [2.0.9 @59 原件，59 项](test/regression/extension-acceptance.md) · [2.0.10 迁移对照](doc/spec/2.0.10/draft/2026-12-17-项目资料与验收迁移.md#三评价标准如何迁不偷换结果)（尚未定版） |
+| 设计目标 | [功能、产物与消费模型行为](doc/DevOps设计目标.md) |
+| 架构设计 | [DevOps 能力与架构全景](doc/DevOps能力与架构全景.md) · [放大总图](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) |
+| 软件实现设计 | [运行结构、模块合同与提示词生效](doc/DevOps软件实现设计.md) · [业务与交付文件](doc/project/maintenance/软件实现设计/01-业务流程与交付文件.md) · [装配与知识文件](doc/project/maintenance/软件实现设计/02-插件装配与知识文件.md) |
+| 评价标准 | [项目评价标准](doc/DevOps评价标准.md) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) · [历史标准身份](doc/spec/2.0.9/评价标准变更.md) |
 | 当前做到哪里，有哪些实际限制 | [版本规划](doc/spec/版本规划.md) · [发布记录](doc/release/) · [诊断](doc/diagnosis/) |
 | 为什么作出这些选择 | [演进记录](doc/EVOLUTION.md) · [维护经验](doc/LESSONS.md) · [历史归档](doc/archive/README.md) |
 | 怎样向 Maison 对齐能力 | [给 Maison 作者的问题与复现](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) · [当时的接入协议](doc/project/collaboration/2026-12-04-上游资料与接入协议/) · [现行原生协议](demo/framework/docs/evolution/extension-protocol-v1.md) |
@@ -24,7 +24,7 @@ Story Extension 把同一份需求交给两类读者。业务人员从 Story 看
 
 ## 维护者入口
 
-从[工程契约](AGENTS.md)看职责与交回要求。各版[需求规格](doc/spec/)写交付结果，[实施设计](doc/plan/)说明如何实现。验证看[测试规程](test/TEST.md)、[评价标准](test/regression/extension-acceptance.md)和[维护操作](doc/release/维护操作.md)。历史标准保留对应版本的评分与原判。
+每份需求方案在确认前，先按[项目级核对](doc/DevOps软件实现设计.md#方案确认前)说明架构是否合理、现有实现是否生效、哪些需要调整。项目文件维护长期职责与判据。单次改动记在[需求规格](doc/spec/)与[本版改造专题](doc/plan/2.0.10/00-改造专题索引.md)。[维护契约](AGENTS.md)管工作分工，[测试规程](test/TEST.md)管取证与运行，[维护操作](doc/release/维护操作.md)管接入与发布。
 
 | 维护时要判断什么 | 入口 |
 |---|---|

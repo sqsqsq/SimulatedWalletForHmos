@@ -12,7 +12,7 @@
 - pytest 收集结果（test/tests 当前节点）
 - test/inventory/node-map.yaml   每个节点的设计目标组、条款、流程阶段与五件事（真源，人工维护）
 - test/inventory/backlog.yaml    待补/待增强清单（可选；裁定后维护）
-- test/regression/extension-acceptance.md   条款标题与要求
+- doc/DevOps评价标准.md                     条款标题与要求
 
 产出：
 - test/inventory/index.html   设计目标 → 条款 → 节点；流程轴；缺口；未映射；待补摘要
@@ -39,7 +39,7 @@ REPO = Path(__file__).resolve().parents[2]
 INV_DIR = REPO / "test" / "inventory"
 MAP = INV_DIR / "node-map.yaml"
 BACKLOG = INV_DIR / "backlog.yaml"
-ACCEPT = REPO / "test" / "regression" / "extension-acceptance.md"
+ACCEPT = REPO / "doc" / "DevOps评价标准.md"
 OUT_HTML = INV_DIR / "index.html"
 OUT_XLSX = INV_DIR / "tests.xlsx"
 OUT_TSV = INV_DIR / "tests.tsv"
