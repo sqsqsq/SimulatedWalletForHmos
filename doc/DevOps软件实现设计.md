@@ -87,7 +87,7 @@ extensions/devops/
 | 原位置（相对 `base/`） | 最后一项要保留的行为由谁接替 |
 |---|---|
 | `hooks/blueprint/reviewer.md`、`hooks/{spec,plan}/author.md`、六份 `post_check.mjs` 与对应 `rules/*-rules.overlay.yaml` | Maison 质询与工程独核接正式判定，D 的设计对象与实际作者承担知识影响。退出旧阶段选择和重复门禁。`review/author.md` 不作受管依赖，只有独立入口确有项目自查消费者时才保留差异。`ut/testing` 没有项目独有增量时撤对应默认绑定 |
-| `hooks/shared/` 的 `contracts`、`gate`、`host-chapter`、`obligations`、`pre_verifier`、`probes`、`stat-points`、`story-view` | 宿主读签发和正式结果，业务稿的解析、图与结构核对交 B，统计交 I，专项业务条件沿 D 交验收。失去消费者后退出。`framework-access` 的只读检查按 H 单独处理，有真实依赖就保留最小读口 |
+| `hooks/shared/` 的 `contracts`、`gate`、`host-chapter`、`obligations`、`pre_verifier`、`probes`、`stat-points`、`story-view` | 宿主读签发和正式结果，业务稿的解析、图与结构核对交 B，原 `stat-points` 的业务埋点由 D 交给工程实施和验收，B 在稿件解释适用口径。I 只负责工具使用记录和 Git 统计。其他专项条件沿 D 交验收。失去消费者后退出。`framework-access` 的只读检查按 H 单独处理，有真实依赖就保留最小读口 |
 | 同目录 `knowledge-application.mjs` 与 `skills/story/contracts/knowledge-application.schema.json` | 采用事实进入原请求或正式对象。退出声明式应用账本及检查。`reference/evidence-rules.md` 的有效采用与定位归 A、C。`templates/inbox-readme.md` 仅在目录导入不再产出该说明时退出 |
 | `skills/story/scripts/core/` 的 `next-driver`、`gates`、`review` | 退出私有调度、收件、整体关闭和二次签发。B 的独立接收未接通时不能假装已交付。保留原版在途稿与有效审查原件，不迁成新版签收 |
 | 随包缓存与安装副本 | 发布只取交付清单中的源文件，排除 `__pycache__` 等本地派生件。机制变化使用新候选身份，复核既有启用选择、退役绑定、实装桥与业务资产。旧版同号覆盖不作迁移方案 |
@@ -361,6 +361,8 @@ DevOps 交出本单成文决定和自己的实际结果。Maison 核对每项真
 
 `adapt-scan.mjs` 比较工程、既有清单和人工变更。`knowledge-topics.md` 帮助选择问题，`knowledge-adaptation.md` 指导写事实、规约与模式，`knowledge-review.md` 核反例，`upgrade-changes.md` 只在升级时读。
 
+知识作者在 `knowledge-adaptation.md` 取得每种合法格式、字段、值域和可用示例。`knowledge.mjs` 负责实际解析和报错，错误返回要指到能改对该格式的位置。适配验收要从没有同类样本的工程检查首份知识能否按该页写出、登记、通过正文核查并被后续作者查到。已有知识读通只证明兼容。交付给开发者的 `protocol.md` 保留消费读法。
+
 适配者更新目标仓，复读成功再更新原有适配记录。升级只撤销已退的受管桥和注入，保留人工知识、停用选择、其他插件与在途需求。自有过程文件只在插件目录处理忽略。项目入口只留方法和位置。启用、能对接与取得本次写权分别判断。
 
 <a id="impl-a"></a>
@@ -388,7 +390,8 @@ flowchart TD
 | `story-cli.mjs` 的 `init` | 用户指定的来源和本次目录，调用 `materials.acquire`。本地目录沿 `inbox_import.md` 递归、保相对路径，不联网 | 返回原件位置和缺项即停止。不得借用会创建阶段状态的旧 `next` |
 | `fetch-source.mjs` | 读原生 `project_root/plugin_id/locator/request_ref/blueprint_id/component_id/material_dir`。同样调用 `acquire`，所有本批文件以宿主给的目录为准 | 按取材协议交 `materialization`、`material_sources`，可证才附 `remote_baseline`。主件与辅助件保留各自原始边界。按下文判断不可读来源，不能用空清单报成功 |
 | `materials.acquire(source, destination)` | 外部单经 `adapters/scripts/story.js` 调 `fetch.js`，以目标进程权限读原单和关联原件。本地输入直接读原件。`docx-svg.py` 只做需要的文档图转换 | 回原件、可读稿、图片位置、版本及未读原因。在授权批次里以相对来源、原件版本和内容认件。相同原件和转换可复用。改名、改类或重新转换不改旧引用指向的字节。新件另落本批可写位置，旧稿引用的原件保留 |
-| `materials.resolveAdoptedMaterials(projectRoot, feature, options)` | 模型先按用途核来源。会议只在有材料时读 `meeting-read.md`，保话题、原话和纠偏。脚本只认明确选择与原件的关系 | 按原件位置保留采用或排除的依据。外方建设和本端仍受约束可以同时成立，不能由话题归属裁掉本端条件。旧归档回流和评审意见交更新，不能自动成为需求正文 |
+| 已登记的本地材料 `materials.resolveAdoptedMaterials(projectRoot, feature, options)` | 已有材料索引和实际采用关系时，沿独立入口交回原话、版本、纠偏原件和冲突位置。模型核明示采用及排除的依据 | 独立导入或更新的作者能从结果打开对应原件，草稿更正不能替代已采纳内容。旧归档回流和评审意见交更新，不自动成为需求正文 |
+| 受管设计作者收到会议记录 | `blueprint/author.md` 在有会议时指到 `meeting-read.md` 的原件读法。按本次可读稿、来源位置和有效裁决区分话题、字面纠偏、业务分歧与未决。此路径不要求先建本地导入索引 | 采用结果进入本单正式责任对象与验收。外方负责建设时仍核本端条件。只取件的请求在回件处结束 |
 
 **从取回文件到正式采用，依次核四件事。**
 
@@ -495,6 +498,10 @@ flowchart TD
 | **理解**。决定是否采用 | `reference/knowledge/protocol.md` 区分事实、规约和模式。作者读规约原文与 MaskUtil 的真实返回，核例外和冲突 | 短标识可能原样返回，展示处理不能替代请求身份。不能单凭“使用脱敏函数”下结论。模式也要先判断触发与例外 |
 | **应用**。写正式设计及验收 | 由设计作者将责任放到真实开发节点、接口、数据出口和相应验收。`acceptance.criteria` 写能观察的结果，`contracts` 说明改动对象和签名，有协作时由实际节点和关系承担角色 | 请求向有权对端交所需身份。观察性输出避开原值。验收既查请求身份仍能正确区分对象，也查短值没有泄出。后续工程可以采用不同的合法做法 |
 | **传递**。分配、实施、独核 | 共同设计按上表选取。同一工程作者从 `coding/author.md` 找到真实出口并反查同一数据的其他去向，`ut/author.md` 给相邻输入，`testing/author.md` 给设备侧观察方法。只装入适用方法 | 目标方法的同一描述还会流向日志和 VOC。核请求与两个接收方实得。漏掉任何实际承诺都能指出缺的是哪条依据或哪个实现出口。相同证据有效便复用 |
+
+**业务埋点如何交给施工。** 涉及观察或统计时，设计作者先从产品或系统设计确认业务指标依据，再按项目知识和实际接口区分业务统计、运行监控与诊断。没有业务依据时不新增运营采集。由责任对象的契约和验收交代什么结果在何时可知、谁能观察、怎样区分重复与迟到。实际适用的指标才核分母、归属与窗口。人读稿沿同一依据写明定义和点位，不能反向成为工程输入。
+
+工程作者沿设计引用或直接委托取回对应实现约束。知识分上下篇时，从上篇的适用条件读到下篇的实际方法。即使没有单独 Plan，也要从写点追到接收端，定位字段来源、保护、次数和失败隔离。用一次已生效后重复收到通知、一次合法新操作和一次没有发生该结果的输入，对照真实接收内容和次数。独立核验从正式输入取预期，设备或外部服务未验的范围单列。对照见[工程实施内容标准](DevOps评价标准.md#四工程规格与实施方案的内容标准)。
 
 **先找到实际安装位置。** 从签发的插件路径或工程 `paths.extension_dir` 定位本次选中的 `devops/knowledge/manifest.yaml`。只在未配置扩展根时采用默认 `doc/extensions/`。用非默认目录对照，确认作者能打开清单和实际引用。
 
