@@ -1,16 +1,16 @@
 <!doctype html><html lang="zh"><head><meta charset="utf-8"><title>测试清单 · 按设计目标</title>
 <style>body{font-family:system-ui,'Microsoft YaHei',sans-serif;margin:24px;color:#1f2328;line-height:1.5}h1{font-size:22px}h2{font-size:18px;margin-top:28px}h3{font-size:15px;margin-top:18px}h4{font-size:13px;margin:12px 0 4px}table{border-collapse:collapse;font-size:12px;width:100%;table-layout:fixed}td,th{border:1px solid #d0d7de;padding:4px 6px;vertical-align:top;overflow-wrap:anywhere;word-break:break-word}th{background:#f6f8fa}.n{text-align:center;font-weight:600}.s{color:#57606a;font-size:11px}code{font-size:11px;background:#f6f8fa;padding:0 3px;overflow-wrap:anywhere}.miss{color:#9a3412}.gap{background:#fff4e5}.card{border:1px solid #d0d7de;border-radius:6px;padding:8px 10px;margin:8px 0}.w-node{width:22%}.w-scen{width:6%}.w-stage{width:6%}.w-guard{width:19%}.w-entry{width:14%}.w-cons{width:14%}.w-status{width:12%}.w-miss{width:7%}.w-key{width:12%}.w-mid{width:26%}.w-wide{width:60%}.w-half{width:50%}.w-num{width:14%}</style></head><body>
 <h1>测试清单 · 按设计目标（评价标准 A–I）</h1>
-<p>当前 <b>83</b> 个节点：已映射 <b>83</b>、未映射 <b>0</b>。本文件由 <code>python test/scripts/test_inventory.py</code> 生成，不要手改；节点的设计目标、条款、流程阶段与五件事在 <code>test/inventory/node-map.yaml</code>。</p>
+<p>当前 <b>91</b> 个节点：已映射 <b>91</b>、未映射 <b>0</b>。本文件由 <code>python test/scripts/test_inventory.py</code> 生成，不要手改；节点的设计目标、条款、流程阶段与五件事在 <code>test/inventory/node-map.yaml</code>。</p>
 <h2>一、设计目标</h2><table><colgroup><col class="w-key"><col class="w-wide"><col class="w-num"><col class="w-num"></colgroup><tr><th>组</th><th>设计目标</th><th>节点数</th><th>条款数</th></tr>
 <tr><td>A</td><td>取得与澄清</td><td class="n">9</td><td class="n">8</td></tr>
-<tr><td>B</td><td>人读交付</td><td class="n">4</td><td class="n">4</td></tr>
-<tr><td>D</td><td>知识链</td><td class="n">7</td><td class="n">7</td></tr>
-<tr><td>E</td><td>变化与恢复</td><td class="n">3</td><td class="n">11</td></tr>
-<tr><td>F</td><td>系统交付</td><td class="n">10</td><td class="n">7</td></tr>
+<tr><td>B</td><td>人读交付</td><td class="n">6</td><td class="n">8</td></tr>
+<tr><td>D</td><td>知识链</td><td class="n">8</td><td class="n">9</td></tr>
+<tr><td>E</td><td>变化与恢复</td><td class="n">6</td><td class="n">12</td></tr>
+<tr><td>F</td><td>系统交付</td><td class="n">11</td><td class="n">7</td></tr>
 <tr><td>G</td><td>协作与评价</td><td class="n">26</td><td class="n">10</td></tr>
 <tr><td>H</td><td>安装适配</td><td class="n">10</td><td class="n">5</td></tr>
-<tr><td>I</td><td>使用记录</td><td class="n">7</td><td class="n">8</td></tr>
+<tr><td>I</td><td>使用记录</td><td class="n">8</td><td class="n">8</td></tr>
 <tr><td>T</td><td>测试域自身（不对应验收条款）</td><td class="n">7</td><td class="n">3</td></tr>
 </table>
 <h2>二、流程轴</h2><table><colgroup><col class="w-key"><col class="w-mid"><col class="w-wide"><col class="w-num"></colgroup><tr><th>阶段</th><th>名称</th><th>这一步要保证什么</th><th>节点数</th></tr>
@@ -21,32 +21,29 @@
 <tr><td>S4</td><td>Spec 阶段</td><td>作者输入、知识送达、契约与验收、阶段门</td><td class="n">0</td></tr>
 <tr><td>S5</td><td>Plan 阶段</td><td>逐点落实、统计点、契约 must、阶段门</td><td class="n">2</td></tr>
 <tr><td>S6</td><td>实施与验证</td><td>harness 执行、阶段状态、续跑、源事务、终点</td><td class="n">0</td></tr>
-<tr><td>S7</td><td>成文与人读交付</td><td>Story 成文、正式图与人读图、同 ID 独立审查、读者引用</td><td class="n">3</td></tr>
+<tr><td>S7</td><td>成文与人读交付</td><td>Story 成文、正式图与人读图、同 ID 独立审查、读者引用</td><td class="n">5</td></tr>
 <tr><td>S8</td><td>审查、质询与纠错</td><td>review 钩子、原生回件、质询移交、update 审查身份</td><td class="n">1</td></tr>
 <tr><td>S9</td><td>收口、结案与冻结恢复</td><td>观察停轮、checkpoint、conclude、阅读收工、冻结包</td><td class="n">7</td></tr>
-<tr><td>S10</td><td>变更、同步与回流</td><td>update 段、增量同步、回流 promote、两段计时</td><td class="n">3</td></tr>
-<tr><td>S11</td><td>系统归档与发布</td><td>系统票据归档、发布、恢复、冲突</td><td class="n">10</td></tr>
-<tr><td>S12</td><td>使用记录与统计</td><td>用量记录、计时、归属、stats</td><td class="n">6</td></tr>
+<tr><td>S10</td><td>变更、同步与回流</td><td>update 段、增量同步、回流 promote、两段计时</td><td class="n">6</td></tr>
+<tr><td>S11</td><td>系统归档与发布</td><td>系统票据归档、发布、恢复、冲突</td><td class="n">11</td></tr>
+<tr><td>S12</td><td>使用记录与统计</td><td>用量记录、计时、归属、stats</td><td class="n">7</td></tr>
 <tr><td>S13</td><td>取证、评测与交回</td><td>measure_run、正式评分、污染与基线、预算报告、Git 统计</td><td class="n">12</td></tr>
 <tr><td>X1</td><td>宿主装备与交互（横切）</td><td>CLI 启动装备、DSH 交互、宿主进程、回话送达、配置切换</td><td class="n">4</td></tr>
 <tr><td>X2</td><td>多 Case 调度、隔离与归档（横切）</td><td>套件调度、工作区边界、junction、并发、Feature 归档</td><td class="n">4</td></tr>
-<tr><td>X3</td><td>知识链（横切，贯穿各阶段）</td><td>知识载入、形态、证据落点、义务与审查行</td><td class="n">1</td></tr>
+<tr><td>X3</td><td>知识链（横切，贯穿各阶段）</td><td>知识载入、形态、证据落点、义务与审查行</td><td class="n">2</td></tr>
 <tr><td>X4</td><td>测试域自身（横切）</td><td>verify 选择、装配与 fixture、smoke、共享前态、Framework 漂移</td><td class="n">5</td></tr>
 </table>
-<h2>三、缺口（13）</h2><table><colgroup><col class="w-key"><col class="w-mid"><col class="w-wide"></colgroup><tr><th>类型</th><th>对象</th><th>说明</th></tr>
+<h2>三、缺口（10）</h2><table><colgroup><col class="w-key"><col class="w-mid"><col class="w-wide"></colgroup><tr><th>类型</th><th>对象</th><th>说明</th></tr>
 <tr class="gap"><td>零覆盖条款</td><td>A7 业务范围与责任</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>B2 完整业务与用户旅程</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>B4 精确事实查阅与附录</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
-<tr class="gap"><td>零覆盖条款</td><td>B5 专项要求与可观测性</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>C1 发现真实缺口而不扩大确认</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>D4 模式候选与选择</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>D6 跨阶段义务与有效决定传递</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
-<tr class="gap"><td>零覆盖条款</td><td>G1 行动前信息送达</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>无节点阶段</td><td>S4 Spec 阶段</td><td>作者输入、知识送达、契约与验收、阶段门</td></tr>
 <tr class="gap"><td>无节点阶段</td><td>S6 实施与验证</td><td>harness 执行、阶段状态、续跑、源事务、终点</td></tr>
 <tr class="gap"><td>薄弱设计目标</td><td>C 人工决定</td><td>只剩 0 个节点</td></tr>
 <tr class="gap"><td>薄弱阶段</td><td>S8 审查、质询与纠错</td><td>只剩 1 个节点</td></tr>
-<tr class="gap"><td>薄弱阶段</td><td>X3 知识链（横切，贯穿各阶段）</td><td>只剩 1 个节点</td></tr>
 </table>
 <h2>五、流程场景（58）</h2>
 <p class="s">顶层设计：DevOps 全流程每一步需要验证的结果。节点列是服务这个场景的现存用例；没有节点的就是缺口，见下一节。</p>
@@ -80,18 +77,18 @@
 <tr><td>S5-6</td><td>S5</td><td>闭合与蓝图升版</td><td>standalone spec+plan 经真实 harness 闭合</td><td>check-receipt 通过后蓝图升版</td><td>L2</td><td class="n">0</td></tr>
 <tr><td>S5-7</td><td>S5</td><td>知识半部送达</td><td>作者与审者读同一 CU 的知识</td><td>各拿本 CU 持有的半部并保持 facet 变体</td><td>L2</td><td class="n">2</td></tr>
 <tr><td>S5-8</td><td>S5</td><td>用量分责</td><td>正式作者任务开始</td><td>只计一次；预览与审者不计</td><td>L1</td><td class="n">0</td></tr>
-<tr><td>S7-1</td><td>S7</td><td>成文与视图</td><td>无映射卡直出十章</td><td>project、check、view 切换与 Mermaid-only SHA 一致</td><td>L2</td><td class="n">2</td></tr>
+<tr><td>S7-1</td><td>S7</td><td>成文与视图</td><td>无映射卡直出十章</td><td>project、check、view 切换与 Mermaid-only SHA 一致</td><td>L2</td><td class="n">4</td></tr>
 <tr><td>S7-2</td><td>S7</td><td>图的损坏、失鲜与阅读态</td><td>坏图块；双图改其一的外引依赖；SVG 阅读态下 prepare-scope</td><td>定向修并给恢复入口；先指回被改图复核；阅读态阻断 prepare-scope、恢复 Mermaid 后输入身份相同</td><td>L2</td><td class="n">1</td></tr>
 <tr><td>S7-3</td><td>S7</td><td>人读稿送达</td><td>DOCX 内嵌图与 SVG 嵌套依赖</td><td>经真实入口送达消费者；坏输入点名拒绝且不派单</td><td>L2</td><td class="n">0</td></tr>
 <tr><td>S8-1</td><td>S8</td><td>独立读者任务备料</td><td>候选整篇正文、图面与依据生成任务</td><td>同版可读，缺件阻断，调度收件未接</td><td>L2</td><td class="n">1</td></tr>
 <tr><td>S8-2</td><td>S8</td><td>归档全链</td><td>冲突决策→归档→局部续传→半途失败重试→远端改后恢复</td><td>只补缺项；恢复冲突确认</td><td>L2</td><td class="n">0</td></tr>
 <tr><td>S9-1</td><td>S9</td><td>结案门</td><td>host conclude 单案停止、checkpoint 证据归档</td><td>未闭环拒 conclude；有据提前结束才放行；逐案强停只停目标案</td><td>L2</td><td class="n">5</td></tr>
 <tr><td>S9-2</td><td>S9</td><td>停轮与原样送达</td><td>阅读停等下的 neutral 与有界停轮；非空停轮话术</td><td>同一前态连续三窗才交宿主；话术原样送观察者、无关键词滤除</td><td>L2</td><td class="n">3</td></tr>
-<tr><td>S10-1</td><td>S10</td><td>增量更新及撤回</td><td>原单收到材料、意见或撤回要求</td><td>保留决定与人改，按本轮实物核收</td><td>L2</td><td class="n">4</td></tr>
+<tr><td>S10-1</td><td>S10</td><td>增量更新及撤回</td><td>原单收到材料、意见或撤回要求</td><td>保留决定与人改，按本轮实物核收</td><td>L2</td><td class="n">7</td></tr>
 <tr><td>S11-1</td><td>S11</td><td>归档写入与读回</td><td>缺交付清单、本地稿改动、附件缺盘、纯本地单；普通发布</td><td>各自点名拒绝且早于远端写；原样时照常写入并按同一交付包读回</td><td>L2</td><td class="n">5</td></tr>
 <tr><td>S11-2</td><td>S11</td><td>恢复与冲突</td><td>缺恢复准备、外部并发改动、目标已在；真还原</td><td>拒写或保持字节并给正常回执；还原读回旧正文、保留本地稿与远端附件</td><td>L2</td><td class="n">3</td></tr>
-<tr><td>S11-3</td><td>S11</td><td>发布身份保护</td><td>同一张外部票走初拉、部分写、重观察、有效发布、恢复</td><td>发布副本与台账不一致时不得读成新采用</td><td>L2</td><td class="n">2</td></tr>
-<tr><td>S12-1</td><td>S12</td><td>独立更新结算与旧账保护</td><td>更新完成后同次交回</td><td>查询不入账，失败只补记录</td><td>L2</td><td class="n">1</td></tr>
+<tr><td>S11-3</td><td>S11</td><td>发布身份保护</td><td>同一张外部票走初拉、部分写、重观察、有效发布、恢复</td><td>发布副本与台账不一致时不得读成新采用</td><td>L2</td><td class="n">3</td></tr>
+<tr><td>S12-1</td><td>S12</td><td>独立更新结算与旧账保护</td><td>更新完成后同次交回</td><td>查询不入账，失败只补记录</td><td>L2</td><td class="n">2</td></tr>
 <tr><td>S12-2</td><td>S12</td><td>写保护与失败收敛</td><td>并发两需求写同一工程；坏、冲突、旧 usage；真实写失败后重跑</td><td>四条需求都在；坏记录不覆盖；重跑恰好结算一次</td><td>L2</td><td class="n">2</td></tr>
 <tr><td>S12-3</td><td>S12</td><td>统计归属</td><td>真实 git 历史含侧枝与 merge</td><td>提交按需求节点归属；混合提交整笔计入并标 mixed；merge 不重计</td><td>L1</td><td class="n">3</td></tr>
 <tr><td>S13-1</td><td>S13</td><td>门结论与派发判定</td><td>真实门回件；进度查询；报告没落盘的独审</td><td>门结论进同一汇总；进度查询不算派发；未落报告不算完成</td><td>L2</td><td class="n">3</td></tr>
@@ -103,7 +100,7 @@
 <tr><td>X2-1</td><td>X2</td><td>越界链接与首读门</td><td>junction 重定向；链路与部件越界</td><td>measure/promote/resume/清理沿所属根拒绝；首读前终止</td><td>L2</td><td class="n">2</td></tr>
 <tr><td>X2-2</td><td>X2</td><td>隔离正例</td><td>同一装配下的真实中性工作区</td><td>有效同案路径由真实子进程执行并读到本案自己的 run 与工作区；独立复跑只动本案</td><td>L2</td><td class="n">1</td></tr>
 <tr><td>X2-3</td><td>X2</td><td>污染贯穿</td><td>同一宿主确认污染</td><td>贯穿刷新、量测、签名检查点、回流、重试与 finalize 再读取</td><td>L2</td><td class="n">1</td></tr>
-<tr><td>X3-1</td><td>X3</td><td>知识按登记送达</td><td>扩展搬到自定义目录</td><td>作者任务与独审提示按登记读到同一批现存原件</td><td>L2</td><td class="n">1</td></tr>
+<tr><td>X3-1</td><td>X3</td><td>知识按登记送达</td><td>扩展搬到自定义目录</td><td>作者任务与独审提示按登记读到同一批现存原件</td><td>L2</td><td class="n">2</td></tr>
 <tr><td>X3-2</td><td>X3</td><td>设计交接（作者与独核各自实收）</td><td>CU 的当前绑定、设计及原型；Story 或设计登记后变更</td><td>作者与独核各自实收当前绑定、设计与原型；错 CU、真实失鲜或漏原型不通过；无图或合法无 Story 放行，标题变化不锁摘章</td><td>L2</td><td class="n">0</td></tr>
 <tr><td>X4-1</td><td>X4</td><td>装配可重建</td><td>从空根重建</td><td>读回 Framework pin、候选安装字节、旧影子退场、输入回执与 demo 保护</td><td>L0</td><td class="n">1</td></tr>
 <tr><td>X4-2</td><td>X4</td><td>smoke 绑定与不代答</td><td>smoke runner 核报与 subject 绑定；宿主遇到未知确认</td><td>错或缺阻断；不猜编号、不代答</td><td>L0</td><td class="n">2</td></tr>
@@ -192,7 +189,7 @@
 <tr><td><code>test_material_delivery.py::SupplementForImagesOnlyLeavesTheTextAlone::test_the_text_is_not_adopted_the_figure_lands_and_version_moves</code></td><td>S1-3</td><td>S1</td><td>只抽图（IMAGES）不采用正文，只抽图落地并推动材料版本号前进。</td><td>真实 story-cli import --feature IM90002 --project-root &lt;tmp&gt; --json（node 子进程；setUp 先跑一次真实 import 立基线）</td><td>真实 story-cli import 入口：归 IMAGES 的带图 DOCX 导入后 materials.json digest 前进、阅读稿里没有原稿正文、RR/prd.md 未并入草稿正文、.backups/local 无原稿备份、assets/原稿.*/*.png 落地；后果都在导入产物上可观察（归类 .classify.json 是手写的模型判断替身）</td><td>有效<div class="s">保留</div></td><td class="miss">合法变体</td></tr>
 <tr><td><code>test_material_delivery.py::MarkdownKeepsItsPictures::test_a_new_picture_reaches_the_top_of_the_reading_chain</code></td><td>S1-3</td><td>S1</td><td>同一包再交一次，只有附录的图换了：这一次的说明沿阅读链读到的是这一次的附录与新图；</td><td>真实 story-cli import 多轮（首发、原样重投、只换一张图、自链重投）；阅读侧由测试用产品 story-check.mjs 的 markdownLinks 逐行直调解析后自己读字节；采用侧由 node -e 直接 import framework-access.mjs 调 readBlueprint</td><td>真实 story-cli import 多轮（首发、原样重投、只换一张图、自链重投、远侧批次包）后，沿阅读稿链接用产品 markdownLinks 真读出字节（旧版本仍读旧图、聚合稿与采用集合读到新图），再由真实 readBlueprint 采用同一批文件；上游是真实导入产物、下游是采用集合，蓝图与远侧回执是手写的最小夹具</td><td>有效<div class="s">按 import 一步的功能性保留；删掉或改写两段：远侧批次包改用真实 adapter fetch 产出的回执与原件，采用侧改走真实蓝图入口（真实 review --prepare/--receive/--admit 或 project）读采用集合；阅读侧若能换成真实消费者就不再直调 markdownLinks</div></td><td class="miss">合法变体</td></tr>
 </table></div>
-<h3>B 人读交付（4）</h3>
+<h3>B 人读交付（6）</h3>
 <div class="card"><h4>B1 阅读组织与原文定位（1）</h4>
 <div class="s">标准要求：达成。读者按任一章的用途进入，能找到本章决定所需的条件、结论和原文位置。正文提供判断所需的信息，跨章引用可达。整稿保留可核目标及成立条件，图文给出一致的解释。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
@@ -203,6 +200,18 @@
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_figure_view.py::ExistingFigures::test_inline_and_authorized_view</code></td><td>S7-2</td><td>S7</td><td>同图编辑来源断链</td><td>view 视图实际切换</td><td>图源读回与缺件保护</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_reader_task_is_bound_to_real_images_and_basis</code></td><td>S8-1</td><td>S8</td><td>独审读到异版或缺依赖</td><td>buildReaderReviewTask</td><td>逐图回读与版次失效</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+</table></div>
+<div class="card"><h4>B5 专项要求与可观测性（2）</h4>
+<div class="s">标准要求：达成。业务运营指标有产品需求或系统设计依据，不能从通用规约推导新增采集。诊断日志、运维上报和业务统计分别说明目的、触发、接收方、结果何时可知和怎样验证。适用时保留字段含义、分母、去重、迟到与跨日规则。涉及受保护存储时按项目实际约束查读写、恢复和隔离。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance</code></td><td>S7-1</td><td>S7</td><td>未准入稿误当正式依据或准入后漏验</td><td>原生蓝图准入、正式对象和 Story 观察</td><td>区分结构到达与验收覆盖</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check</code></td><td>S7-1</td><td>S7</td><td>短设计错用全库或漏验适用编号</td><td>原生设计请求绑定、出版写界、观察与 check</td><td>缺本次绑定编号时报告差集，错单和旧绑定不冒认</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+</table></div>
+<div class="card"><h4>B6 可靠写入与全篇核对（2）</h4>
+<div class="s">标准要求：达成。本版正式稿无占位和空承诺。依本单实际写入行为核正文、图、例外和验收。已有人工内容和受控区域按真实归属保留。同件同步与重编号幂等，纯检查零写入。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance</code></td><td>S7-1</td><td>S7</td><td>未准入稿误当正式依据或准入后漏验</td><td>原生蓝图准入、正式对象和 Story 观察</td><td>区分结构到达与验收覆盖</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check</code></td><td>S7-1</td><td>S7</td><td>短设计错用全库或漏验适用编号</td><td>原生设计请求绑定、出版写界、观察与 check</td><td>缺本次绑定编号时报告差集，错单和旧绑定不冒认</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 </table></div>
 <div class="card"><h4>B7 统一Story业务交付（2）</h4>
 <div class="s">标准要求：达成。以原需求为单位决定成文，AR 各档都交本地稿且微型不升档。非 AR 微型、小型可免写，明确要稿照办，中型和复杂工作交一份。</div>
@@ -215,11 +224,22 @@
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_reader_task_is_bound_to_real_images_and_basis</code></td><td>S8-1</td><td>S8</td><td>独审读到异版或缺依赖</td><td>buildReaderReviewTask</td><td>逐图回读与版次失效</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<h3>D 知识链（7）</h3>
-<div class="card"><h4>D1 知识激活与动作前读取（4）</h4>
+<div class="card"><h4>D10 蓝图知识设计与CU消费（1）</h4>
+<div class="s">标准要求：达成。单一工作与每个施工单元都能找到自己承担的设计、验收、适用规约、依赖和原型。共同义务有明确责任方。必要图和验收缺失或超出可承载范围时指出缺件与受影响对象，不静默截断。按[规格](#spec评工程师和验收者是否理解同一项承诺)与[方案](#plan评接手者能否据此实施验证和返修)逐项检查本单适用的信息。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance</code></td><td>S7-1</td><td>S7</td><td>未准入稿误当正式依据或准入后漏验</td><td>原生蓝图准入、正式对象和 Story 观察</td><td>区分结构到达与验收覆盖</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+</table></div>
+<div class="card"><h4>G4 证据身份与金样差距归因（1）</h4>
+<div class="s">标准要求：达成。按同一真实目标、输入、候选和授权对照独立预期。观察停点与业务委托分离，逐项区分产品错误、环境受阻、未测和合法不适用。按同范围参考样本核图文、业务逻辑、例外、工程约束、知识与成本，保合理变体。阶段观察只说明实际到达的部分。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check</code></td><td>S7-1</td><td>S7</td><td>短设计错用全库或漏验适用编号</td><td>原生设计请求绑定、出版写界、观察与 check</td><td>缺本次绑定编号时报告差集，错单和旧绑定不冒认</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+</table></div>
+<h3>D 知识链（8）</h3>
+<div class="card"><h4>D1 知识激活与动作前读取（5）</h4>
 <div class="s">标准要求：达成。适用的知识在实际作者和核验者各自动作前可取得。区分未启用、损坏、内联和只给路径。长输入的末项与例外也能按准确原件取回，已换依据不能沿用旧判词。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_knowledge_task.py::InstalledKnowledge::test_discovery_and_methods_open_real_inputs</code></td><td>X3-1</td><td>X3</td><td>设计与施工断引</td><td>assembleKnowledge 与 knowledge-task</td><td>作者按真实清单可达</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_knowledge_task.py::InstalledKnowledge::test_signed_locations_resolve_with_custom_extension_dir</code></td><td>X3-1</td><td>X3</td><td>自定义扩展根、指针回读与查询部分失败</td><td>原生渲染和实际安装的 knowledge-task</td><td>按签发路径读取清单和全部可用原件</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_neutral_knowledge.py::ActiveKnowledge::test_current_sources_and_disabled</code></td><td>S2-5</td><td>S2</td><td>清单误筛和副作用</td><td>knowledge-task</td><td>全部有效知识到达</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position</code></td><td>S2-5</td><td>S2</td><td>长文遗漏例外</td><td>清单到完整原文</td><td>三种位置均可读</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author</code></td><td>S5-7</td><td>S5</td><td>同一工作单元装配漏方法</td><td>prepareWorkUnitExtensions</td><td>实际交接携带三方法及设计入口</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
@@ -255,20 +275,32 @@
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position</code></td><td>S2-5</td><td>S2</td><td>长文遗漏例外</td><td>清单到完整原文</td><td>三种位置均可读</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<h3>E 变化与恢复（3）</h3>
-<div class="card"><h4>B3 图表文字与同图SVG增强（1）</h4>
+<div class="card"><h4>G1 行动前信息送达（1）</h4>
+<div class="s">标准要求：达成。模型在首次相关动作之前取得目标、原始依据、权限、允许写入位置和交付条件。能分清职责、工具用法与表达建议。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_knowledge_task.py::InstalledKnowledge::test_signed_locations_resolve_with_custom_extension_dir</code></td><td>X3-1</td><td>X3</td><td>自定义扩展根、指针回读与查询部分失败</td><td>原生渲染和实际安装的 knowledge-task</td><td>按签发路径读取清单和全部可用原件</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+</table></div>
+<div class="card"><h4>G4 证据身份与金样差距归因（1）</h4>
+<div class="s">标准要求：达成。按同一真实目标、输入、候选和授权对照独立预期。观察停点与业务委托分离，逐项区分产品错误、环境受阻、未测和合法不适用。按同范围参考样本核图文、业务逻辑、例外、工程约束、知识与成本，保合理变体。阶段观察只说明实际到达的部分。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_knowledge_task.py::InstalledKnowledge::test_signed_locations_resolve_with_custom_extension_dir</code></td><td>X3-1</td><td>X3</td><td>自定义扩展根、指针回读与查询部分失败</td><td>原生渲染和实际安装的 knowledge-task</td><td>按签发路径读取清单和全部可用原件</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+</table></div>
+<h3>E 变化与恢复（6）</h3>
+<div class="card"><h4>B3 图表文字与同图SVG增强（2）</h4>
 <div class="s">标准要求：达成。关系用图，属性和条件比较用表，简单判断用短句或列表。能一句说清就不堆图表。正式图保留可编辑的 Mermaid。SVG 增强根据正式图义和相邻业务说明改善画面，不能只转格式或改变业务分支。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_restore_media_and_human_paragraph</code></td><td>S10-1</td><td>S10</td><td>同图换字节、断链及人改覆盖</td><td>本轮 close、restore 与视图切换</td><td>先核全部实物再撤回，恢复可编辑图源</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_s06_update_and_usage.py::Update::test_restore_shared_dependency_preserves_both_versions</code></td><td>S10-1</td><td>S10</td><td>新图间接引用共享文件且需要不同字节</td><td>真实 SVG 嵌套、三方撤回</td><td>写前给出争用双方和依赖，保留现场</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 </table></div>
 <div class="card"><h4>B6 可靠写入与全篇核对（1）</h4>
 <div class="s">标准要求：达成。本版正式稿无占位和空承诺。依本单实际写入行为核正文、图、例外和验收。已有人工内容和受控区域按真实归属保留。同件同步与重编号幂等，纯检查零写入。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_restore_media_and_human_paragraph</code></td><td>S10-1</td><td>S10</td><td>同图换字节、断链及人改覆盖</td><td>本轮 close、restore 与视图切换</td><td>先核全部实物再撤回，恢复可编辑图源</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>C3 有效依据与未决处理（1）</h4>
+<div class="card"><h4>C3 有效依据与未决处理（2）</h4>
 <div class="s">标准要求：达成。每个未决项说明影响、负责人和继续条件。临时许可只在约定范围生效，长期问题可保留。保留仍有效的人答和范围，未受影响的独立工作按原授权继续。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s06_update_and_usage.py::Update::test_independent_decision_cannot_be_replaced_by_current_work</code></td><td>S10-1</td><td>S10</td><td>用改后稿或记录证明自身采纳</td><td>实际更新意见、原件与关闭</td><td>自引、链接、换版受阻</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_reviewed_version_is_not_the_working_copy</code></td><td>S10-1</td><td>S10</td><td>人改、批注与底稿争用</td><td>真实评审意见与现场原件</td><td>冲突暂存、越界拒绝</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
 <div class="card"><h4>C4 反馈版本适用性（1）</h4>
@@ -286,9 +318,11 @@
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_material_opinion_and_decision</code></td><td>S10-1</td><td>S10</td><td>未决被采纳或实物没改</td><td>实际 Word 批次与独立更新</td><td>只读比对后按实物关闭</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>E2 比较与未完成识别（1）</h4>
+<div class="card"><h4>E2 比较与未完成识别（3）</h4>
 <div class="s">标准要求：达成。用户直接给当前作者改稿意见时，作者能在现稿上定位并按授权修改。收到另一份回稿或发现版本分歧时，再认被评底稿，对照当前稿和来稿。无变化不重写。同段冲突或缺底稿保留双方原件，区分待续与结果未知。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s06_update_and_usage.py::Update::test_independent_decision_cannot_be_replaced_by_current_work</code></td><td>S10-1</td><td>S10</td><td>用改后稿或记录证明自身采纳</td><td>实际更新意见、原件与关闭</td><td>自引、链接、换版受阻</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_s06_update_and_usage.py::Update::test_installed_update_example_is_actionable</code></td><td>S10-1</td><td>S10</td><td>消费更新指令时被迫猜参数</td><td>从实装更新页解析示例并逐步执行</td><td>措辞更新核到写后摘要和结算</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_reviewed_version_is_not_the_working_copy</code></td><td>S10-1</td><td>S10</td><td>人改、批注与底稿争用</td><td>真实评审意见与现场原件</td><td>冲突暂存、越界拒绝</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
 <div class="card"><h4>E3 解释影响与保持项（1）</h4>
@@ -296,22 +330,30 @@
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_material_opinion_and_decision</code></td><td>S10-1</td><td>S10</td><td>未决被采纳或实物没改</td><td>实际 Word 批次与独立更新</td><td>只读比对后按实物关闭</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>E4 最早责任处修订（1）</h4>
+<div class="card"><h4>E4 最早责任处修订（2）</h4>
 <div class="s">标准要求：达成。修订落到最早有权改变该事实的位置。原件、人的裁决、正式设计、业务表达与代码分别处理。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s06_update_and_usage.py::Update::test_independent_decision_cannot_be_replaced_by_current_work</code></td><td>S10-1</td><td>S10</td><td>用改后稿或记录证明自身采纳</td><td>实际更新意见、原件与关闭</td><td>自引、链接、换版受阻</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_material_opinion_and_decision</code></td><td>S10-1</td><td>S10</td><td>未决被采纳或实物没改</td><td>实际 Word 批次与独立更新</td><td>只读比对后按实物关闭</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>E5 增量同步与交回（1）</h4>
+<div class="card"><h4>E5 增量同步与交回（2）</h4>
 <div class="s">标准要求：达成。受影响成果按本次有效决定更新并复核，未完成和已失效分别披露，交回能接续。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s06_update_and_usage.py::Update::test_installed_update_example_is_actionable</code></td><td>S10-1</td><td>S10</td><td>消费更新指令时被迫猜参数</td><td>从实装更新页解析示例并逐步执行</td><td>措辞更新核到写后摘要和结算</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_material_opinion_and_decision</code></td><td>S10-1</td><td>S10</td><td>未决被采纳或实物没改</td><td>实际 Word 批次与独立更新</td><td>只读比对后按实物关闭</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>E6 本地撤回与现场保护（1）</h4>
+<div class="card"><h4>E6 本地撤回与现场保护（2）</h4>
 <div class="s">标准要求：达成。本地撤回先核本轮前后像和后续人改。只撤有权撤的文件，保留业务原件、人工内容及当前正文需用的图。撤回后正文和仍需的图可打开、切换与编辑。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_s06_update_and_usage.py::Update::test_restore_media_and_human_paragraph</code></td><td>S10-1</td><td>S10</td><td>同图换字节、断链及人改覆盖</td><td>本轮 close、restore 与视图切换</td><td>先核全部实物再撤回，恢复可编辑图源</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_s06_update_and_usage.py::Update::test_restore_shared_dependency_preserves_both_versions</code></td><td>S10-1</td><td>S10</td><td>新图间接引用共享文件且需要不同字节</td><td>真实 SVG 嵌套、三方撤回</td><td>写前给出争用双方和依赖，保留现场</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 </table></div>
-<h3>F 系统交付（10）</h3>
+<div class="card"><h4>G1 行动前信息送达（1）</h4>
+<div class="s">标准要求：达成。模型在首次相关动作之前取得目标、原始依据、权限、允许写入位置和交付条件。能分清职责、工具用法与表达建议。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_s06_update_and_usage.py::Update::test_installed_update_example_is_actionable</code></td><td>S10-1</td><td>S10</td><td>消费更新指令时被迫猜参数</td><td>从实装更新页解析示例并逐步执行</td><td>措辞更新核到写后摘要和结算</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
+</table></div>
+<h3>F 系统交付（11）</h3>
 <div class="card"><h4>A3 来源版本与采用关系（1）</h4>
 <div class="s">标准要求：达成。明确每版原件和转换稿的角色、实际采用范围、贡献与未采用原因。更正分类不覆盖旧版。换原件或转换内容保新版本，改类别或目录不破坏旧引用。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
@@ -340,7 +382,7 @@
 <tr><td><code>test_s04_review_and_publish.py::ChannelBoundary::test_archive_restore_original_while_local_moves_on</code></td><td>S11-2</td><td>S11</td><td>恢复误传当前稿</td><td>目录系统 archiveOne 与独立 restore</td><td>远端回到旧稿且本地后改保留</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s04_review_and_publish.py::ChannelBoundary::test_backup_failure_identical_and_absent</code></td><td>S11-1</td><td>S11</td><td>覆盖前备份失败</td><td>目录系统 archiveOne</td><td>备份失败远端不变</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>F3 归档失败与外部冲突（7）</h4>
+<div class="card"><h4>F3 归档失败与外部冲突（8）</h4>
 <div class="s">标准要求：达成。断联先查原操作。已写只补读回，确认未写且权限有效才续写。远端变动时保留双方并核本次覆盖许可。远端实得、本地登记和本地阅读状态分别核。已成功件不重写。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_requirement_system.py::TestArchive::test_local_change_missing_delivery_set_and_local_ticket_stop_without_writing</code></td><td>S11-1</td><td>S11</td><td>F1/F3：缺交付清单、本地稿改动、声明附件缺盘与纯本地单各自点名拒绝，全部早于远端写；原样时照常写入。</td><td>story.js archive（适配脚本正式入口）；story-cli publish --archive --prepare；decide</td><td>同一已登记工程上，缺 `publish.json`、准备后改 story.md、清单附件缺盘、本地单四种请求都在远端树逐字节不变下被拒，原样时同一请求照常写入并读回</td><td>有效<div class="s">保留；无需删片段</div></td><td class="miss">合法变体</td></tr>
@@ -349,9 +391,10 @@
 <tr><td><code>test_requirement_system.py::TestRestore::test_restore_returns_the_previous_body_and_leaves_the_attachments</code></td><td>S11-2</td><td>S11</td><td>F4：真还原读回旧正文，保留当前本地稿与远端附件；真实主体写失败先留错误行、不报已还原，再恢复。</td><td>story-cli publish --archive、--restore --prepare、--restore；story.js fetch</td><td>归档后经 `publish --restore --prepare` 与 `--restore`，远端正文被换成覆盖前备份并读回、本地稿与远端附件不动；把远端正文设只读时退出码 1、清单留 error 行且发布副本仍在，恢复权限后重观察再还原成功</td><td>有效<div class="s">保留；无需删片段</div></td><td class="miss">合法变体</td></tr>
 <tr><td><code>test_requirement_system.py::TestPublishIdentityAndReceiptRecovery::test_seven_states_identity_protection_and_recovery</code></td><td>S11-3</td><td>S11</td><td>A3/F2/F4：同一张外部票走初拉、部分写与重观察、有效发布、无法验证的痕迹与恢复后的身份还原。</td><td>story.js fetch；story-cli publish --archive/--archive --prepare/--restore；decide</td><td>同一张票走初拉→附件写失败的部分写→重观察（身份保留、失败件仍 absent）→续传只补附件→删发布副本或写坏台账时取材被拒且目录树不变→restore 后再取材恢复为上游原件</td><td>有效<div class="s">保留；无需删片段</div></td><td class="miss">合法变体</td></tr>
 <tr><td><code>test_s04_review_and_publish.py::ChannelBoundary::test_backup_failure_identical_and_absent</code></td><td>S11-1</td><td>S11</td><td>覆盖前备份失败</td><td>目录系统 archiveOne</td><td>备份失败远端不变</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_s04_review_and_publish.py::ChannelBoundary::test_put_response_lost_then_recovered_and_restored</code></td><td>S11-3</td><td>S11</td><td>真实写入已落地但同次发送响应丢失</td><td>目录适配器、原操作补查、远端恢复</td><td>免重传并按原备份恢复，保留本地后改</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s04_review_and_publish.py::ChannelBoundary::test_reentry_and_conflict_cancellation</code></td><td>S11-3</td><td>S11</td><td>断联重复传或覆盖第三方</td><td>真实渠道写后丢回执与再次核对</td><td>旧结果补回、冲突取消按目标版本保持</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>F4 远程恢复（7）</h4>
+<div class="card"><h4>F4 远程恢复（8）</h4>
 <div class="s">标准要求：达成。用户明确要求恢复时，脚本从本次指定或最近可证的归档找到本地备份，将备份正文上传回同一单据并核对读回。保持本地工作稿及其他附件不变。目标已经是备份内容则只核不写，第三方后改时先处理冲突。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_requirement_system.py::TestArchive::test_local_change_missing_delivery_set_and_local_ticket_stop_without_writing</code></td><td>S11-1</td><td>S11</td><td>F1/F3：缺交付清单、本地稿改动、声明附件缺盘与纯本地单各自点名拒绝，全部早于远端写；原样时照常写入。</td><td>story.js archive（适配脚本正式入口）；story-cli publish --archive --prepare；decide</td><td>同一已登记工程上，缺 `publish.json`、准备后改 story.md、清单附件缺盘、本地单四种请求都在远端树逐字节不变下被拒，原样时同一请求照常写入并读回</td><td>有效<div class="s">保留；无需删片段</div></td><td class="miss">合法变体</td></tr>
@@ -360,6 +403,7 @@
 <tr><td><code>test_requirement_system.py::TestRestore::test_restore_returns_the_previous_body_and_leaves_the_attachments</code></td><td>S11-2</td><td>S11</td><td>F4：真还原读回旧正文，保留当前本地稿与远端附件；真实主体写失败先留错误行、不报已还原，再恢复。</td><td>story-cli publish --archive、--restore --prepare、--restore；story.js fetch</td><td>归档后经 `publish --restore --prepare` 与 `--restore`，远端正文被换成覆盖前备份并读回、本地稿与远端附件不动；把远端正文设只读时退出码 1、清单留 error 行且发布副本仍在，恢复权限后重观察再还原成功</td><td>有效<div class="s">保留；无需删片段</div></td><td class="miss">合法变体</td></tr>
 <tr><td><code>test_requirement_system.py::TestPublishIdentityAndReceiptRecovery::test_seven_states_identity_protection_and_recovery</code></td><td>S11-3</td><td>S11</td><td>A3/F2/F4：同一张外部票走初拉、部分写与重观察、有效发布、无法验证的痕迹与恢复后的身份还原。</td><td>story.js fetch；story-cli publish --archive/--archive --prepare/--restore；decide</td><td>同一张票走初拉→附件写失败的部分写→重观察（身份保留、失败件仍 absent）→续传只补附件→删发布副本或写坏台账时取材被拒且目录树不变→restore 后再取材恢复为上游原件</td><td>有效<div class="s">保留；无需删片段</div></td><td class="miss">合法变体</td></tr>
 <tr><td><code>test_s04_review_and_publish.py::ChannelBoundary::test_archive_restore_original_while_local_moves_on</code></td><td>S11-2</td><td>S11</td><td>恢复误传当前稿</td><td>目录系统 archiveOne 与独立 restore</td><td>远端回到旧稿且本地后改保留</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_s04_review_and_publish.py::ChannelBoundary::test_put_response_lost_then_recovered_and_restored</code></td><td>S11-3</td><td>S11</td><td>真实写入已落地但同次发送响应丢失</td><td>目录适配器、原操作补查、远端恢复</td><td>免重传并按原备份恢复，保留本地后改</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s04_review_and_publish.py::ChannelBoundary::test_reentry_and_conflict_cancellation</code></td><td>S11-3</td><td>S11</td><td>断联重复传或覆盖第三方</td><td>真实渠道写后丢回执与再次核对</td><td>旧结果补回、冲突取消按目标版本保持</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
 <div class="card"><h4>F5 Framework 与 Extension 使用问题反馈（1）</h4>
@@ -506,27 +550,30 @@
 <tr><td><code>test_s37_activation_auto_adapt.py::S37ActivationAutoAdaptTests::test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable</code></td><td>S0-1</td><td>S0</td><td>TSV 判据：原位增强。H1–H4 真安装未启不运行，启用/升级/克隆二次稳定，disable 停；废 action 必须仍拒。先验证实际结果与副作用，再退出指向本节点的条目。</td><td>原生 extension.ts init / install / --no-enable / enable / prepare-skill / disable / uninstall / inspect（Framework 原生入口）；node entries.mjs --action plan / materialize（脚本入口，退休动作）；node adapt-scan.mjs --apply / --status / --mark-adapted（脚本入口）；从物化宿主桥正文取出的 story-cli next 命令（story-cli 子命令）；publish_to_demo.pack_external_base（进程内直调；仅备料）</td><td>原生 init/install(--no-enable)/enable/prepare-skill → 从物化宿主桥正文取出的命令实跑 story-cli next 建出 state.json → --apply + 独审 + --mark-adapted → 同版重装与干净克隆二次运行零改写 → 2.0.9 升版、disable、uninstall 后业务清单、adapters、usage.json 与 .adapt 工作件字节保留，宿主桥撤下后 Story 入口打不开；命令行靠正则从 SKILL.md 抠出（锁正文用字），独审报告为手写。</td><td>有效<div class="s">保留为流程性；桥正文命令别用正则锁用字，改成读桥里声明的 sourceRel 或按框架合同拼命令。</div></td><td class="miss">合法变体</td></tr>
 <tr><td><code>test_s37_activation_auto_adapt.py::S41R2LiveStoryBridgeTests::test_s41_r2_live_story_bridge_commands_and_all_routes</code></td><td>S0-5</td><td>S0</td><td>S41 R2：从已装唯一 Story 桥打开正文，按正文原命令执行本地需求计时、init 与 status，并核全量 2.0 路由落点。</td><td>原生 extension.ts init / install（Framework 原生入口）；从物化 Codex 桥的 sourceRel 打开正文后实跑的 story-cli next / status（story-cli 子命令）；python …/story-stats/scripts/stats.py collect（脚本入口）；publish_to_demo.pack_external_base（进程内直调；仅备料）</td><td>init+install 后从物化 Codex 桥的 sourceRel 打开正文，按正文原命令实跑 story-cli next 与 status 建出 state.json 与 inbox README，stats.py collect 退出 0 且普通起步不建 .adapt；第 3 段是全量 md/yaml 的旧路径 token 与引用存在性静态扫描，不属流程。</td><td>有效<div class="s">保留为流程性；第 3 段静态扫描移出本节点（并入机制层机械回归或删），别让流程节点背锁源码 token 的断言。</div></td><td class="miss">合法变体</td></tr>
 </table></div>
-<h3>I 使用记录（7）</h3>
+<h3>I 使用记录（8）</h3>
 <div class="card"><h4>I1 需求身份与工作开始分责（1）</h4>
 <div class="s">标准要求：达成。每个实际需求有稳定可区分的身份。真正开始工作的时间与查询、取件、准备分开，已开始的活动不重置。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing</code></td><td>S12-1</td><td>S12</td><td>重复、坏账与查询副作用</td><td>story-cli update close</td><td>原件不动并可恢复累计</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>I2 完成态最小记录（2）</h4>
+<div class="card"><h4>I2 完成态最小记录（3）</h4>
 <div class="s">标准要求：达成。记录当前正式完成的对象、真实当轮结果及其归属。能区分实际完成、未完成、重复回执和有效复用。核当次持有者、正式完成事件和仍有效的证据。重放不得重计。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_usage.py::WriteProtection::test_no_authority_for_managed_or_unfinished_work</code></td><td>S12-2</td><td>S12</td><td>无权或未完成误记</td><td>recordUsage 输入</td><td>未接受管与旧步骤均拒记</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing</code></td><td>S12-1</td><td>S12</td><td>重复、坏账与查询副作用</td><td>story-cli update close</td><td>原件不动并可恢复累计</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_usage_entries.py::StoryCommandsRecordUse::test_late_settlement_keeps_completion_version_and_last_actor</code></td><td>S12-1</td><td>S12</td><td>补记误用新环境或覆盖后来活动</td><td>独立更新坏账、换版、锁内补记</td><td>按原完成事实累计，最后身份按业务完成时点</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>I3 实际工作轮次计时（1）</h4>
+<div class="card"><h4>I3 实际工作轮次计时（2）</h4>
 <div class="s">标准要求：达成。工作耗时从本轮可靠开始至实际完成，分轮累计，等待和迟写时间可辨。缺起点时明确缺证。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing</code></td><td>S12-1</td><td>S12</td><td>重复、坏账与查询副作用</td><td>story-cli update close</td><td>原件不动并可恢复累计</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_usage_entries.py::StoryCommandsRecordUse::test_late_settlement_keeps_completion_version_and_last_actor</code></td><td>S12-1</td><td>S12</td><td>补记误用新环境或覆盖后来活动</td><td>独立更新坏账、换版、锁内补记</td><td>按原完成事实累计，最后身份按业务完成时点</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 </table></div>
-<div class="card"><h4>I4 自报身份与最后活动版本（1）</h4>
+<div class="card"><h4>I4 自报身份与最后活动版本（2）</h4>
 <div class="s">标准要求：达成。按实际可知信息记录执行者、模型与当次运行的插件和宿主版本。未知披露，不从当前安装反推历史。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_usage.py::WriteProtection::test_two_requirements_written_at_once_both_survive</code></td><td>S12-2</td><td>S12</td><td>并行写丢账</td><td>并行独立更新交回</td><td>锁超时仅补原记录、两单并存</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_usage_entries.py::StoryCommandsRecordUse::test_late_settlement_keeps_completion_version_and_last_actor</code></td><td>S12-1</td><td>S12</td><td>补记误用新环境或覆盖后来活动</td><td>独立更新坏账、换版、锁内补记</td><td>按原完成事实累计，最后身份按业务完成时点</td><td>有效<div class="s">2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑</div></td><td class="s">齐</td></tr>
 </table></div>
 <div class="card"><h4>I5 Git归属与混合提交（4）</h4>
 <div class="s">标准要求：达成。使用记录与实际提交对应，说明参与人、变更量、多人和混合提交归属。有坏记录时保留错误信息。混合提交逐需求计入并明示不去重。只有历史中实际不存在时才能用空基线，坏父版不能按空处理。</div>

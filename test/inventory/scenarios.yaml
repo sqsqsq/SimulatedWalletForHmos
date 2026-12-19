@@ -241,6 +241,8 @@ scenarios:
   nodes:
   - test_s03_story_and_svg.py::StoryDraft::test_readonly_structure_and_local_observer
   - test_s06_update_and_usage.py::Update::test_edition_inputs_and_request_boundaries
+  - test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance
+  - test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check
 - id: S7-2
   stage: S7
   title: 图的损坏、失鲜与阅读态
@@ -304,6 +306,9 @@ scenarios:
   - test_s06_update_and_usage.py::Update::test_material_opinion_and_decision
   - test_s06_update_and_usage.py::Update::test_restore_media_and_human_paragraph
   - test_s06_update_and_usage.py::Update::test_reviewed_version_is_not_the_working_copy
+  - test_s06_update_and_usage.py::Update::test_independent_decision_cannot_be_replaced_by_current_work
+  - test_s06_update_and_usage.py::Update::test_installed_update_example_is_actionable
+  - test_s06_update_and_usage.py::Update::test_restore_shared_dependency_preserves_both_versions
 - id: S11-1
   stage: S11
   title: 归档写入与读回
@@ -335,6 +340,7 @@ scenarios:
   nodes:
   - test_requirement_system.py::TestPublishIdentityAndReceiptRecovery::test_seven_states_identity_protection_and_recovery
   - test_s04_review_and_publish.py::ChannelBoundary::test_reentry_and_conflict_cancellation
+  - test_s04_review_and_publish.py::ChannelBoundary::test_put_response_lost_then_recovered_and_restored
 - id: S12-1
   stage: S12
   title: 独立更新结算与旧账保护
@@ -343,6 +349,7 @@ scenarios:
   layer: L2
   nodes:
   - test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing
+  - test_usage_entries.py::StoryCommandsRecordUse::test_late_settlement_keeps_completion_version_and_last_actor
 - id: S12-2
   stage: S12
   title: 写保护与失败收敛
@@ -452,6 +459,7 @@ scenarios:
   layer: L2
   nodes:
   - test_knowledge_task.py::InstalledKnowledge::test_discovery_and_methods_open_real_inputs
+  - test_knowledge_task.py::InstalledKnowledge::test_signed_locations_resolve_with_custom_extension_dir
 - id: X3-2
   stage: X3
   title: 设计交接（作者与独核各自实收）

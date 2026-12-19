@@ -1488,3 +1488,145 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 离线行为，语义和实跑另核
     scenario: S12-3
+  test_knowledge_task.py::InstalledKnowledge::test_signed_locations_resolve_with_custom_extension_dir:
+    group: D
+    clauses:
+    - D1
+    - G1
+    - G4
+    stage: X3
+    capability: 知识按登记送达
+    guard: 自定义扩展根、指针回读与查询部分失败
+    entry: 原生渲染和实际安装的 knowledge-task
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 按签发路径读取清单和全部可用原件
+    legal_variant: 小预算或缺一项仍可继续
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
+    scenario: X3-1
+  test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance:
+    group: B
+    clauses:
+    - B5
+    - B6
+    - D10
+    stage: S7
+    capability: 成文与视图
+    guard: 未准入稿误当正式依据或准入后漏验
+    entry: 原生蓝图准入、正式对象和 Story 观察
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 区分结构到达与验收覆盖
+    legal_variant: 没有准入依据明确未核
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
+    scenario: S7-1
+  test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check:
+    group: B
+    clauses:
+    - B5
+    - B6
+    - G4
+    stage: S7
+    capability: 成文与视图
+    guard: 短设计错用全库或漏验适用编号
+    entry: 原生设计请求绑定、出版写界、观察与 check
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 缺本次绑定编号时报告差集，错单和旧绑定不冒认
+    legal_variant: 当前绑定子集够用，缺正式输入时只核结构
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
+    scenario: S7-1
+  test_s04_review_and_publish.py::ChannelBoundary::test_put_response_lost_then_recovered_and_restored:
+    group: F
+    clauses:
+    - F3
+    - F4
+    stage: S11
+    capability: 发布身份保护
+    guard: 真实写入已落地但同次发送响应丢失
+    entry: 目录适配器、原操作补查、远端恢复
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 免重传并按原备份恢复，保留本地后改
+    legal_variant: 没有发送回执时间仍可凭同件查证
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
+    scenario: S11-3
+  test_s06_update_and_usage.py::Update::test_independent_decision_cannot_be_replaced_by_current_work:
+    group: E
+    clauses:
+    - E2
+    - E4
+    - C3
+    stage: S10
+    capability: 增量更新及撤回
+    guard: 用改后稿或记录证明自身采纳
+    entry: 实际更新意见、原件与关闭
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 自引、链接、换版受阻
+    legal_variant: 独立裁定可以采用相同原话
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_installed_update_example_is_actionable:
+    group: E
+    clauses:
+    - E2
+    - E5
+    - G1
+    stage: S10
+    capability: 增量更新及撤回
+    guard: 消费更新指令时被迫猜参数
+    entry: 从实装更新页解析示例并逐步执行
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 措辞更新核到写后摘要和结算
+    legal_variant: 不派工程或外发
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_restore_shared_dependency_preserves_both_versions:
+    group: E
+    clauses:
+    - E6
+    - B3
+    stage: S10
+    capability: 增量更新及撤回
+    guard: 新图间接引用共享文件且需要不同字节
+    entry: 真实 SVG 嵌套、三方撤回
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 写前给出争用双方和依赖，保留现场
+    legal_variant: 同名不同路径和撤后仅剩新引用
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
+    scenario: S10-1
+  test_usage_entries.py::StoryCommandsRecordUse::test_late_settlement_keeps_completion_version_and_last_actor:
+    group: I
+    clauses:
+    - I2
+    - I3
+    - I4
+    stage: S12
+    capability: 独立更新结算与旧账保护
+    guard: 补记误用新环境或覆盖后来活动
+    entry: 独立更新坏账、换版、锁内补记
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 按原完成事实累计，最后身份按业务完成时点
+    legal_variant: 无后轮、已有后轮和多次补收
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
+    scenario: S12-1
