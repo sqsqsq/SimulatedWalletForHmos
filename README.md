@@ -37,7 +37,7 @@ flowchart TD
 |---|---|
 | 设计目标 | [功能、产物与消费模型行为](doc/DevOps设计目标.md) |
 | 架构设计 | [DevOps 能力与架构全景](doc/DevOps能力与架构全景.md) · [放大总图](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) |
-| 软件实现设计 | [目标目录](doc/DevOps软件实现设计.md#目标目录) · [分层与业务对象](doc/DevOps软件实现设计.md#运行结构) · [按流程查接口](doc/DevOps软件实现设计.md#从请求到交回的文件调用表) · [模型任务详设](doc/project/maintenance/软件实现设计/模型任务设计.md) |
+| 软件实现设计 | [目标目录](doc/DevOps软件实现设计.md#目标目录) · [分层与业务对象](doc/DevOps软件实现设计.md#运行结构) · [按流程查接口](doc/DevOps软件实现设计.md#从请求到交回的文件调用表) · [模型任务详设](doc/project/maintenance/软件实现设计/模型任务设计.md) · [24 项事故逐项推演](doc/project/maintenance/2026-12-18-24项事故反事实推演.md) |
 | 知识怎样进入需求和工程 | [规格与方案的实际载体](doc/DevOps软件实现设计.md#规格和实施方案怎样进到-cu) · [看到、理解、应用、传递](doc/DevOps软件实现设计.md#同一条知识如何穿过各角色) |
 | 设计基础和跨功能退化 | [总体复核与取舍](doc/project/maintenance/Maison-3.1-适配研究/2026-12-18-项目设计基准复核.md) · [跨功能设计基准](doc/DevOps软件实现设计.md#devops-能力之间怎样共同验收) · [签发组成](doc/project/maintenance/软件实现设计/模型任务设计.md#最终交给模型的任务由什么组成) · [同轮评价](doc/DevOps评价标准.md#怎样判断局部优化是否稳定) |
 | 评价标准 | [Story 十章](doc/DevOps评价标准.md#b2-完整业务与用户旅程) · [Spec 和 Plan](doc/DevOps评价标准.md#四工程规格与实施方案的内容标准) · [图文与阅读质量](doc/DevOps评价标准.md#图文与阅读质量) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) |
