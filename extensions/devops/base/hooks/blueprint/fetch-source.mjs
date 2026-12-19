@@ -72,16 +72,10 @@ function resolveAcquireSource(ctx, projectRoot) {
     const abs = resolveAuthorizedPath(projectRoot, [projectRoot], rel);
     return { source: { projectRoot, feature: blueprintId || path.basename(abs), locator, kind: 'local', sourceDir: abs, allowNetwork: false } };
   }
-  if (/^AR[A-Za-z0-9._-]*$/i.test(locator)) {
+  if (/^AR[A-Za-z0-9._-]*$/.test(locator)) {
     return { source: { projectRoot, feature: locator, locator, kind: 'system', allowNetwork: true } };
   }
-  // If locator resolves to an existing file/dir inside projectRoot, treat it as explicit local sourceDir; otherwise local feature inbox
-  const maybeLocal = path.resolve(projectRoot, locator);
-  if (fs.existsSync(maybeLocal)) {
-    const checked = resolveAuthorizedPath(projectRoot, [projectRoot], maybeLocal);
-    return { source: { projectRoot, feature: blueprintId || locator, locator, kind: 'local', sourceDir: checked, allowNetwork: false } };
-  }
-  return { source: { projectRoot, feature: locator, locator, kind: 'local', allowNetwork: false } };
+  return { error: makeWaiting('invalid_locator', '请指明外部单号，本地原件由原请求直接读取。') };
 }
 
 export default async function fetchSource(ctx) {
@@ -110,6 +104,8 @@ export default async function fetchSource(ctx) {
     }
 
     // 256 KiB & readability gate over every decision-bearing readable non-image item
+    const failed = batch.missing.filter(row => row.status === 'failed');
+    if (failed.length) return makeWaiting('source_fetch_failed', failed.map(row => row.reason).join('、'));
     const unreadable = [];
     const oversized = [];
     const readableItems = [];
@@ -153,12 +149,16 @@ export default async function fetchSource(ctx) {
       const sourceSha = `sha256:${item.readable_sha256}`;
       const rev = typeof item.revision === 'string' && item.revision.trim() ? item.revision.trim() : null;
       const isDocx = String(item.original_path ?? '').toLowerCase().endsWith('.docx');
+      const formality = item.authority?.formality ?? 'unspecified';
+      if (!['formal_requirement', 'non_formal_maintenance', 'unspecified'].includes(formality)) {
+        throw new Error('请渠道核实该件正式性：' + item.origin);
+      }
       const provenance = {
-        source_kind: item.kind === 'system' ? (item.role === 'RR' ? 'product_requirement' : 'system_design') : 'product_requirement',
+        source_kind: item.source_kind || 'local_document',
         source_ref: sourceRef,
         ...(rev ? { source_revision: rev } : {}),
         observed_at: batch.acquired_at,
-        evidence_strength: item.kind === 'system' ? 'authoritative' : 'observed',
+        evidence_strength: 'observed',
         extraction_method: isDocx ? 'docx-to-markdown' : (item.kind === 'system' ? 'requirement-system-fetch' : 'local-source-acquire'),
       };
       return {
@@ -169,8 +169,8 @@ export default async function fetchSource(ctx) {
         source_sha256: sourceSha,
         provenance,
         authority: {
-          owner: item.kind === 'system' ? String(item.ticket || ctx.locator) : 'requirement-owner',
-          formality: item.kind === 'system' ? 'formal_requirement' : 'unspecified',
+          owner: item.authority?.owner || item.ticket || item.origin,
+          formality,
         },
       };
     });
@@ -180,6 +180,7 @@ export default async function fetchSource(ctx) {
       [materialDirAbs],
       path.join(materialDirAbs, 'requirement-source-materialization.json'),
     );
+    if (fs.existsSync(manifestAbs)) return makeWaiting('batch_occupied', '请宿主核对已有批次或重新签发空目录。');
     const manifestDoc = {
       artifact: 'requirement-source-materialization@1',
       blueprint_id: blueprintId,
@@ -195,20 +196,23 @@ export default async function fetchSource(ctx) {
     // Strictly empty intersection between materialization.items[].source_ref (file part) and material_sources
     const itemRefFiles = new Set(manifestItems.map(it => it.source_ref.split('#')[0]));
     const auxSet = new Set();
-    for (const img of batch.images ?? []) {
+    for (const img of batch.images) {
       const rel = String(img?.path ?? '').replace(/\\/g, '/');
       if (!rel || itemRefFiles.has(rel)) continue;
       const abs = resolveAuthorizedPath(projectRoot, [materialDirAbs], rel);
-      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) auxSet.add(relDisplay(projectRoot, abs));
+      if (!fs.statSync(abs).isFile() || !img.bytes) return makeWaiting('source_unreadable', '本次图片不可读：' + rel);
+      auxSet.add(relDisplay(projectRoot, abs));
     }
     const materialSources = [...auxSet].sort();
 
+    const gaps = [...batch.missing];
+    if (batch.baseline_gap) gaps.push({ kind: 'remote_baseline', reason: batch.baseline_gap });
     const result = {
       status: 'success',
       materialization: relDisplay(projectRoot, manifestAbs),
       ...(materialSources.length ? { material_sources: materialSources } : {}),
       ...(batch.mode === 'system' && batch.remote_baseline ? { remote_baseline: batch.remote_baseline } : {}),
-      ...(Array.isArray(batch.missing) && batch.missing.length ? { missing_materials: batch.missing } : {}),
+      ...(gaps.length ? { missing_materials: gaps } : {}),
     };
     return result;
   } catch (err) {

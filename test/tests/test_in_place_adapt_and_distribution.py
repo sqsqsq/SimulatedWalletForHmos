@@ -618,6 +618,32 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertIn("enable --ability devops --binding blueprint-fetch-source", " ".join(inactive["problems"]))
         self.assertEqual(6, len(inactive["active_bindings"]))
 
+        # 目标仓自行迁移渠道后，沿本次升级出的原生时点实际取回并复读。
+        enable = run_clean(["node", "-r", REG_TS, EXT_TS, "enable", "--project-root", str(repo),
+                            "--ability", "devops", "--binding", "blueprint-fetch-source"], HARNESS)
+        self.assertEqual(0, enable.returncode, enable.stderr)
+        shutil.copytree(pub.DEMO_OVERLAY / "adapters", ext / "adapters", dirs_exist_ok=True)
+        accepted = run_clean(["node", "-r", REG_TS, "-e", """
+          const [projectRoot, system] = process.argv.slice(1);
+          process.env.STORY_REQUIREMENT_SYSTEM_DIR = system;
+          const api = require('./scripts/utils/design-source-acquisition');
+          const ctx = {projectRoot, frameworkRoot: projectRoot + '/framework', blueprintId: 'AR90006',
+            reportDir: projectRoot + '/doc/reports/request/upgrade/component-design',
+            requestFile: projectRoot + '/doc/reports/request/upgrade/component-design/request.json'};
+          const source = api.resolveDesignSourceSelection(ctx, {locator:'AR90006'}, '请开发 AR90006');
+          ctx.intake = {design_intent:{source, blueprint_id:ctx.blueprintId, evidence:{user_id:'request'}}};
+          api.acquireExternalDesignSource(ctx, {persist() {}}).then(result => {
+            const material = api.verifyExternalDesignSource(ctx, result);
+            console.log(JSON.stringify(material.items.map(item => item.source_ref)));
+          });
+        """, str(repo), str(REPO_ROOT / "test/requirement-system")], HARNESS)
+        self.assertEqual(0, accepted.returncode, accepted.stderr)
+        refs = json.loads(accepted.stdout)
+        self.assertEqual(3, len(refs))
+        self.assertIn((REPO_ROOT / "test/requirement-system/AR90006/design.md").read_bytes(),
+                      [(repo / ref).read_bytes() for ref in refs])
+        self.assertFalse((repo / "doc/features/AR90006").exists())
+
         # 5) 禁用插件时 entries.mjs 准确报 disabled 且绑定不装载
         r_dis = run_clean(["node", "-r", REG_TS, EXT_TS, "disable", "--project-root", str(repo), "--ability", "devops"], HARNESS)
         self.assertEqual(0, r_dis.returncode, r_dis.stdout + r_dis.stderr)

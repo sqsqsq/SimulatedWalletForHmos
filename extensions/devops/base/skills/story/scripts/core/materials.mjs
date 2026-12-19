@@ -3,7 +3,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadNative, readBlueprint, sourcesIdentity } from '../../../../hooks/shared/framework-access.mjs';
 import { knowledgeRegistrations } from '../../../../hooks/shared/knowledge.mjs';
@@ -12,7 +12,7 @@ import {
   readJsonOrNull, readTextOrNull, relDisplay, resolveAuthorizedPath, resolveProjectPaths, sha256Hex,
 } from '../../../../hooks/shared/paths.mjs';
 import { imagesIn } from './figures.mjs';
-import { markdownLinks, markdownTarget } from './story-check.mjs';
+import { imageLinks, markdownLinks, markdownTarget } from './story-check.mjs';
 import { appendixChapter, materialSubsectionName, normalizeHeading, parseDocument, subsectionSpan } from './story-doc.mjs';
 
 const DOCX_SVG = path.join(path.dirname(fileURLToPath(import.meta.url)), 'docx-svg.py');
@@ -36,7 +36,7 @@ const isLocalRef = t => Boolean(t) && !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.star
 const fileDigest = p => (fs.existsSync(p) && fs.statSync(p).isFile() ? sha256Hex(fs.readFileSync(p)) : null);
 const isTextUtf8 = b => { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; } };
 
-const isSystemRequirement = id => /^AR/i.test(String(id ?? '').trim());
+const isSystemRequirement = id => /^AR/.test(String(id ?? '').trim());
 const readText = p => readTextOrNull(p);
 function computeMaterialBasisFromDoc(mat) {
   if (!mat) return null;
@@ -62,8 +62,11 @@ function writeOnce(featureDir, rel, buf) {
 
 function runDocxSvg(args) {
   const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-  const out = JSON.parse(execFileSync(py, [DOCX_SVG, ...args], { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024 }).trim());
-  if (!out.ok) throw new MaterialError(out.error || 'docx-svg 失败');
+  const run = spawnSync(py, [DOCX_SVG, ...args], { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024 });
+  if (run.error) throw run.error;
+  if (!run.stdout) throw new MaterialError('文档转换失败：' + run.stderr.trim());
+  const out = JSON.parse(run.stdout);
+  if (!out.ok || run.status !== 0) throw new MaterialError(out.error || '文档转换失败');
   return out;
 }
 
@@ -92,15 +95,18 @@ function relinkMd(text, mover) {
 const reroot = (txt, fromD, toD) => relinkMd(txt, p => path.posix.relative(toD, path.posix.normalize(path.posix.join(fromD, p))));
 const demote = (md, shift) => md.split(/\r?\n/).map(l => { const m = /^(#{1,6})(\s)/.exec(l); return m ? `${'#'.repeat(Math.min(m[1].length + shift, 6))}${l.slice(m[1].length)}` : l; }).join('\n');
 
-function scanInbox(inbox) {
+function scanInbox(inbox, { destination, filesOnly = false } = {}) {
   if (!fs.existsSync(inbox)) return { sources: [], receipts: {}, classify: {} };
   const receipts = {};
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((e) => {
     if (e.isSymbolicLink()) throw new MaterialError(`收件箱不允许符号链接：${posix(path.relative(inbox, path.join(dir, e.name)))}`);
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) return (dir === inbox && e.name === 'review') ? [] : walk(full);
+    if (e.isDirectory()) {
+      if ((dir === inbox && e.name === 'review') || e.name.startsWith('.') || full === destination) return [];
+      return walk(full);
+    }
     if (!e.isFile()) return [];
-    if (e.name === '.receipt.json') {
+    if (!filesOnly && e.name === '.receipt.json') {
       const relDir = posix(path.relative(inbox, dir)) || '.';
       let d; try { d = JSON.parse(fs.readFileSync(full, 'utf-8').replace(/^\uFEFF/, '')); } catch (err) { throw new MaterialError(`inbox/${relDir}/.receipt.json 非法 JSON（${err.message}）`); }
       for (const it of d?.items ?? []) {
@@ -114,7 +120,7 @@ function scanInbox(inbox) {
   });
   const sources = walk(inbox), cFile = path.join(inbox, '.classify.json');
   let classify = {};
-  if (fs.existsSync(cFile)) {
+  if (!filesOnly && fs.existsSync(cFile)) {
     try { classify = JSON.parse(fs.readFileSync(cFile, 'utf-8').replace(/^\uFEFF/, '')); } catch (err) { throw new MaterialError(`inbox/.classify.json 非法 JSON（${err.message}）`); }
     if (!classify || typeof classify !== 'object' || Array.isArray(classify)) throw new MaterialError('inbox/.classify.json 必须是 JSON 对象');
   }
@@ -1549,31 +1555,22 @@ export function scanCurrentSources(paths) {
 }
 
 // ── Unified S03 acquire(source, destination) ────────────────────────────────────
-const ACQUIRE_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.svg']);
-const ACQUIRE_TEXT_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.csv', '.xml', '.html', '.htm']);
+const BATCH_IMAGES = new Set([...IMG_EXTS, '.gif', '.svg']);
 
-function writeBatchFile(destAbs, relPath, buf, allowedRoots, projectRoot) {
-  const normRel = posix(relPath).replace(/^\/+/, '');
-  let target = resolveAuthorizedPath(projectRoot, allowedRoots, path.join(destAbs, ...normRel.split('/')));
+function saveBatchFile(root, dir, name, bytes) {
+  const ref = suffix => resolveAuthorizedPath(root, [dir], path.join(dir, suffix));
+  let target = ref(name);
+  if (fs.existsSync(target) && !fs.readFileSync(target).equals(bytes)) {
+    target = ref(path.join(path.dirname(name), storedName(name, bytes)));
+  }
+  const rel = relDisplay(root, target);
   if (fs.existsSync(target)) {
-    const existing = fs.readFileSync(target);
-    if (existing.equals(buf)) return { abs: target, rel: relDisplay(projectRoot, target), versioned: false };
-    const ext = path.extname(target);
-    const stem = target.slice(0, target.length - ext.length);
-    target = resolveAuthorizedPath(projectRoot, allowedRoots, `${stem}.${sha256Hex(buf).slice(0, 12)}${ext}`);
-    if (fs.existsSync(target) && fs.readFileSync(target).equals(buf)) {
-      return { abs: target, rel: relDisplay(projectRoot, target), versioned: true };
-    }
+    if (!fs.readFileSync(target).equals(bytes)) throw new MaterialError(rel + ' 已被修改，请选新批次，保留旧件');
+  } else {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, bytes, { flag: 'wx' });
   }
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
-  try {
-    fs.writeFileSync(tmp, buf);
-    fs.renameSync(tmp, target);
-  } finally {
-    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
-  }
-  return { abs: target, rel: relDisplay(projectRoot, target), versioned: false };
+  return { path: rel, sha256: sha256Hex(bytes), bytes: bytes.length };
 }
 
 function resolveSystemToken(projectRoot, explicitToken = null) {
@@ -1594,124 +1591,95 @@ function resolveSystemToken(projectRoot, explicitToken = null) {
   return null;
 }
 
-function walkLocalSourceDir(srcDir, skipAbsDir = null) {
-  const out = [];
-  const skipNorm = skipAbsDir ? path.resolve(skipAbsDir).toLowerCase() : null;
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      const full = path.join(dir, entry.name);
-      if (entry.isSymbolicLink()) {
-        throw new MaterialError(`本地来源目录不允许符号链接：${posix(path.relative(srcDir, full))}`);
-      }
-      if (skipNorm && path.resolve(full).toLowerCase() === skipNorm) continue;
-      if (entry.isDirectory()) {
-        if (dir === srcDir && entry.name === 'review') continue;
-        if (entry.name.startsWith('.') || entry.name === '__pycache__') continue;
-        walk(full);
-        continue;
-      }
-      if (!entry.isFile()) continue;
-      if (entry.name.startsWith('.') || entry.name.startsWith('~$') || entry.name.toLowerCase() === 'readme.md') continue;
-      out.push(full);
-    }
-  };
-  if (fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory()) walk(srcDir);
-  return out;
-}
-
-function ingestFileIntoBatch({
-  projectRoot, destAbs, allowedRoots, fullPath, originRel, kind, role = null, ticket = null, title = null, revision = null,
-}) {
-  const buf = fs.readFileSync(fullPath);
-  const origSha = sha256Hex(buf);
-  const ext = path.extname(originRel).toLowerCase();
-  const baseId = kind === 'system' && role && ticket ? `system:${role}:${ticket}` : `local:${originRel}`;
-  const items = [], images = [], originals = [];
-
-  if (ext === '.docx') {
-    const origSaved = writeBatchFile(destAbs, `originals/${originRel}`, buf, allowedRoots, projectRoot);
-    originals.push({ id: baseId, kind, role, origin: originRel, path: origSaved.rel, sha256: origSha, bytes: buf.length });
-    let converted;
+// 原件先落到真实版本路径，再据该路径生成可读稿。相邻图片同名换版也会改变引用它的稿件。
+function readBatch(root, dir, files, batch) {
+  const { images, originals, items, missing } = batch;
+  const save = (rel, buf) => saveBatchFile(root, dir, rel, buf);
+  const refs = new Map();
+  for (const file of files) {
+    const { origin, bytes } = file;
+    const stored = file.stored ?? save('originals/' + origin, bytes);
+    const original = { ...stored, origin, kind: batch.mode, id: file.id };
+    refs.set(origin, original);
+    if (BATCH_IMAGES.has(path.extname(origin).toLowerCase())) images.push(original);
+    else originals.push(original);
+  }
+  for (const { bytes, stored, ...source } of files) {
+    const { origin } = source;
+    const ext = path.extname(origin).toLowerCase();
+    if (BATCH_IMAGES.has(ext)) continue;
+    const original = refs.get(origin);
+    const item = { ...source, kind: batch.mode, original_path: original.path, original_sha256: original.sha256,
+      readable_path: null, readable_sha256: null, readable_bytes: 0, assets: [] };
+    items.push(item);
     try {
-      converted = runDocxSvg(['--convert', fullPath, '--asset-ref', '@media']);
+      let readable = original;
+      const docx = ext === '.docx';
+      if (docx || MD_EXTS.has(ext)) {
+        const from = path.posix.dirname(origin);
+        const output = 'readable/' + (docx ? origin + '.md' : origin);
+        const to = path.dirname(path.resolve(dir, output));
+        let text;
+        const media = new Map();
+        if (docx) {
+          const result = runDocxSvg(['--convert', path.resolve(root, original.path), '--asset-ref', '@media']);
+          text = result.text;
+          for (const [name, encoded] of Object.entries(result.media_base64)) {
+            const asset = save('media/' + derivedName(origin) + '/' + name, Buffer.from(encoded, 'base64'));
+            const img = { ...asset, name, origin: origin + '#' + name, id: item.id + '#' + name, kind: batch.mode };
+            media.set('@media/' + name, img);
+            images.push(img);
+          }
+        } else {
+          text = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes);
+        }
+        const linked = relinkMd(text, target => {
+          const ref = docx ? media.get(target) : refs.get(path.posix.join(from, target));
+          return ref ? posix(path.relative(to, path.resolve(root, ref.path))) : null;
+        });
+        if (!linked.trim() || linked.includes('\0')) throw new MaterialError('没有可读正文');
+        readable = save(output, Buffer.from(linked));
+        const delivered = fs.readFileSync(path.resolve(root, readable.path), 'utf8');
+        const gaps = [];
+        for (const line of delivered.split(/\r?\n/)) {
+          const links = imageLinks(line);
+          gaps.push(...links.bad.map(b => b.text));
+          for (const link of links.images) {
+            if (link.external) continue;
+            const file = link.path && path.resolve(to, link.path);
+            const img = images.find(v => path.resolve(root, v.path) === file);
+            if (!img || !img.bytes || fileDigest(file) !== img.sha256) gaps.push(link.target);
+            else if (!item.assets.includes(img)) item.assets.push(img);
+          }
+        }
+        if (gaps.length) item.error = '图片缺失或不可读：' + gaps.join('、');
+      } else if (!isTextUtf8(bytes) || bytes.includes(0) || !bytes.toString('utf8').trim()) {
+        throw new MaterialError('正文为空或不是可读 UTF-8 文件');
+      }
+      Object.assign(item, { readable_path: readable.path, readable_sha256: readable.sha256,
+        readable_bytes: readable.bytes, status: item.error ? 'partial' : 'ok' });
     } catch (err) {
-      items.push({
-        id: baseId, kind, role, ticket, title, origin: originRel, revision,
-        original_path: origSaved.rel, original_sha256: origSha,
-        readable_path: null, readable_sha256: null, readable_bytes: 0,
-        assets: [], status: 'unreadable', error: String(err?.message ?? err),
-      });
-      return { items, images, originals };
+      item.status = 'unreadable';
+      item.error = err.message;
     }
-    const stemNoExt = originRel.slice(0, originRel.length - ext.length);
-    const mdTargetRel = `readable/${stemNoExt}.md`;
-    const mdDirPosix = path.posix.dirname(mdTargetRel);
-    const mediaFolderRel = `media/${safeLabel(stemNoExt)}.${origSha.slice(0, 8)}`;
-    const mediaMap = new Map();
-    const docAssets = [];
-    for (const [mName, b64] of Object.entries(converted.media_base64 ?? {})) {
-      const mBuf = Buffer.from(String(b64), 'base64');
-      const mSha = sha256Hex(mBuf);
-      const mSaved = writeBatchFile(destAbs, `${mediaFolderRel}/${mName}`, mBuf, allowedRoots, projectRoot);
-      const batchRel = posix(path.relative(destAbs, mSaved.abs));
-      mediaMap.set(`@media/${mName}`, path.posix.relative(mdDirPosix, batchRel));
-      const assetRec = { id: `${baseId}#${mName}`, kind, origin: `${originRel}#${mName}`, path: mSaved.rel, sha256: mSha, bytes: mBuf.length, name: mName };
-      docAssets.push(assetRec);
-      images.push(assetRec);
-    }
-    const rawMd = `${String(converted.text ?? '').replace(/\r\n/g, '\n').trimEnd()}\n`;
-    const linkedMd = relinkMd(rawMd, target => (mediaMap.has(target) ? mediaMap.get(target) : null));
-    const mdBuf = Buffer.from(linkedMd, 'utf8');
-    const mdSaved = writeBatchFile(destAbs, mdTargetRel, mdBuf, allowedRoots, projectRoot);
-    items.push({
-      id: baseId, kind, role, ticket, title, origin: originRel, revision,
-      original_path: origSaved.rel, original_sha256: origSha,
-      readable_path: mdSaved.rel, readable_sha256: sha256Hex(mdBuf), readable_bytes: mdBuf.length,
-      assets: docAssets, status: 'ok',
-    });
-    return { items, images, originals };
+    if (item.error) missing.push({ kind: origin, status: item.status, reason: item.error });
   }
-
-  if (ACQUIRE_IMG_EXTS.has(ext)) {
-    const imgSaved = writeBatchFile(destAbs, `media/${originRel}`, buf, allowedRoots, projectRoot);
-    images.push({ id: baseId, kind, origin: originRel, path: imgSaved.rel, sha256: origSha, bytes: buf.length, name: path.posix.basename(originRel) });
-    return { items, images, originals };
-  }
-
-  if (ACQUIRE_TEXT_EXTS.has(ext) || isTextUtf8(buf)) {
-    const textSaved = writeBatchFile(destAbs, `readable/${originRel}`, buf, allowedRoots, projectRoot);
-    items.push({
-      id: baseId, kind, role, ticket, title, origin: originRel, revision,
-      original_path: textSaved.rel, original_sha256: origSha,
-      readable_path: textSaved.rel, readable_sha256: origSha, readable_bytes: buf.length,
-      assets: [], status: 'ok',
-    });
-    return { items, images, originals };
-  }
-
-  const binSaved = writeBatchFile(destAbs, `originals/${originRel}`, buf, allowedRoots, projectRoot);
-  originals.push({ id: baseId, kind, role, origin: originRel, path: binSaved.rel, sha256: origSha, bytes: buf.length });
-  items.push({
-    id: baseId, kind, role, ticket, title, origin: originRel, revision,
-    original_path: binSaved.rel, original_sha256: origSha,
-    readable_path: null, readable_sha256: null, readable_bytes: 0,
-    assets: [], status: 'unreadable', error: `非文本二进制文件无法作为可读正文：${originRel}`,
-  });
-  return { items, images, originals };
+  const read = items.some(item => item.readable_path);
+  const obtained = read || (!items.length && images.some(img => img.bytes));
+  const status = obtained ? (missing.length ? 'partial' : 'complete') : 'unavailable';
+  const reason = missing.some(row => row.status === 'failed') ? 'source_fetch_failed'
+    : items.length ? 'source_unreadable' : 'source_empty';
+  return { ...batch, status, ok: obtained, ...(!obtained && {
+    reason, unlock_condition: missing.map(m => m.kind + ' ' + m.reason).join('、') || '请提供可读的原件。',
+  }) };
 }
 
-/**
- * 统一取材入口（S03）：供 `/story init` 与原生 `fetch-source.mjs` 共用。
- * - 本地来源（`kind === 'local'`、显式 `sourceDir` 或非 `AR` 编号）严格离线，绝不访问外部系统；
- * - 外部来源（`AR*` 编号且未禁用网络）经目标仓 `adapters/scripts/story.js fetch` 拉取至授权 `destination`；
- * - 全部落盘受 `resolveAuthorizedPath` 约束，同名异版分开保留，`.docx` 经 `docx-svg.py` 拆出可读 `.md` 与独立图片；
- * - 不创建 `AR/story-src/state.json`，不建蓝图目录，不触发阶段推进。
- */
 export function acquire(source, destination, options = null) {
   const projectRoot = path.resolve(source?.projectRoot || '.');
   const rawDest = typeof destination === 'string' ? destination : destination?.dir;
   const allowedRoots = options?.allowedRoots ?? (typeof destination === 'object' ? destination?.allowedRoots : null) ?? [projectRoot];
   const destAbs = resolveAuthorizedPath(projectRoot, allowedRoots, rawDest);
+  if (destAbs === projectRoot) throw new MaterialError('请指定工程内独立批次目录');
   const locator = String(source?.locator ?? source?.feature ?? '').trim();
   const feature = String(source?.feature ?? locator).trim();
   const requestedKind = String(source?.kind ?? 'auto').trim().toLowerCase();
@@ -1722,50 +1690,27 @@ export function acquire(source, destination, options = null) {
 
   const acquiredAt = nowIso();
   fs.mkdirSync(destAbs, { recursive: true });
-  const items = [], images = [], originals = [], missing = [];
-
+  const batch = { mode: isLocal ? 'local' : 'system', feature, locator, acquired_at: acquiredAt,
+    destination: relDisplay(projectRoot, destAbs), items: [], images: [], originals: [], reviews: [],
+    missing: [], remote_baseline: null };
+  const files = [];
   if (isLocal) {
-    let srcDir = explicitSourceDir;
-    if (!srcDir) {
-      if (locator.startsWith('local:')) {
-        srcDir = path.resolve(projectRoot, locator.slice('local:'.length));
-      } else {
-        const directCandidate = path.resolve(projectRoot, locator);
-        if (locator && fs.existsSync(directCandidate)) {
-          srcDir = directCandidate;
-        } else {
-          const paths = resolveProjectPaths(projectRoot, feature || locator);
-          srcDir = paths.inboxDir;
-        }
+    const src = explicitSourceDir ?? (locator.startsWith('local:') ? path.resolve(projectRoot, locator.slice(6))
+      : resolveProjectPaths(projectRoot, feature).inboxDir);
+    const stat = fs.lstatSync(src, { throwIfNoEntry: false });
+    if (stat?.isSymbolicLink()) throw new MaterialError('本地来源不允许符号链接：' + relDisplay(projectRoot, src));
+    const paths = stat?.isFile() ? [src] : scanInbox(src, { destination: destAbs, filesOnly: true }).sources;
+    if (!paths.length) batch.missing.push({ kind: 'local_source',
+      reason: (stat ? '没有材料：' : '来源不存在：') + relDisplay(projectRoot, src) });
+    for (const file of paths) {
+      const origin = stat?.isFile() ? path.basename(file) : posix(path.relative(src, file));
+      try {
+        files.push({ origin, id: 'local:' + origin, bytes: fs.readFileSync(file) });
+      } catch (error) {
+        batch.missing.push({ kind: origin, status: 'failed', reason: error.message });
       }
     }
-    if (!srcDir || !fs.existsSync(srcDir)) {
-      missing.push({ kind: 'local_source', reason: `本地来源路径不存在：${srcDir ? relDisplay(projectRoot, srcDir) : locator}` });
-      return {
-        ok: true, mode: 'local', feature, locator, destination: relDisplay(projectRoot, destAbs),
-        acquired_at: acquiredAt, items, images, originals, missing, remote_baseline: null,
-      };
-    }
-    const stat = fs.lstatSync(srcDir);
-    if (stat.isSymbolicLink()) {
-      throw new MaterialError(`本地来源不允许符号链接：${relDisplay(projectRoot, srcDir)}`);
-    }
-    const files = stat.isFile() ? [srcDir] : walkLocalSourceDir(srcDir, destAbs);
-    const baseDir = stat.isFile() ? path.dirname(srcDir) : srcDir;
-    if (!files.length) {
-      missing.push({ kind: 'local_source', reason: `本地来源目录尚无可读材料：${relDisplay(projectRoot, srcDir)}` });
-    }
-    for (const full of files) {
-      const originRel = posix(path.relative(baseDir, full));
-      const part = ingestFileIntoBatch({ projectRoot, destAbs, allowedRoots: [destAbs], fullPath: full, originRel, kind: 'local' });
-      items.push(...part.items);
-      images.push(...part.images);
-      originals.push(...part.originals);
-    }
-    return {
-      ok: true, mode: 'local', feature, locator, destination: relDisplay(projectRoot, destAbs),
-      acquired_at: acquiredAt, items, images, originals, missing, remote_baseline: null,
-    };
+    return readBatch(projectRoot, destAbs, files, batch);
   }
 
   // External system acquisition (strictly for explicit AR* / system requests)
@@ -1776,7 +1721,7 @@ export function acquire(source, destination, options = null) {
     };
   }
   const ticket = locator.replace(/^system:/i, '').trim();
-  if (!isSystemRequirement(ticket)) {
+  if (!/^AR[A-Za-z0-9._-]*$/.test(ticket)) {
     return {
       ok: false, status: 'waiting', reason: 'invalid_system_locator',
       unlock_condition: `外部需求系统单号必须以 AR 开头，当前收到 ${ticket || '（空）'}。`,
@@ -1797,95 +1742,57 @@ export function acquire(source, destination, options = null) {
       unlock_condition: '缺少需求系统访问 Token（token.js 与 ~/.cac.json 均未提供），请配置凭证后继续。',
     };
   }
-  const remoteOut = resolveAuthorizedPath(projectRoot, [destAbs], path.join(destAbs, 'remote'));
-  fs.mkdirSync(remoteOut, { recursive: true });
-  const run = spawnSync(
-    process.execPath,
-    [storyJs, 'fetch', ticket, token, '--project-root', projectRoot, '--out', remoteOut],
-    { cwd: projectRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000 },
-  );
-  const jsonLine = String(run.stdout ?? '').split(/\r?\n/).reverse().find(l => l.trim().startsWith('{'));
-  let adapterOut = null;
-  if (jsonLine) { try { adapterOut = JSON.parse(jsonLine); } catch { adapterOut = null; } }
-  if (run.status !== 0 || (adapterOut && adapterOut.success === false)) {
-    const errMsg = String(adapterOut?.error || run.stderr || run.stdout || `story.js fetch 退出码 ${run.status}`).replace(/[\r\n]+/g, ' ').trim();
-    const isConflict = /conflict|版本冲突/i.test(errMsg);
-    return {
-      ok: false,
-      status: 'waiting',
-      reason: isConflict ? 'version_conflict' : 'source_fetch_failed',
-      unlock_condition: `拉取外部单 ${ticket} 失败：${errMsg.slice(0, 380)}`,
-      ...(isConflict && adapterOut?.remote_version ? { remote_version: adapterOut.remote_version } : {}),
-    };
+  // 旧更新适配器缺少 --out 时会在写前拒绝，不能向其传入可能越界的更新命令。
+  const remoteOut = fs.mkdtempSync(path.join(destAbs, 'remote-'));
+  const run = spawnSync(process.execPath,
+    [storyJs, 'fetch', ticket, token, '--project-root', projectRoot, '--batch-dir', remoteOut],
+    { cwd: projectRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000 });
+  let receipt;
+  try { receipt = JSON.parse(run.stdout); } catch { /* 没有完整回件 */ }
+  if (receipt?.reason === 'version_conflict' && receipt.remote_version) {
+    return { ok: false, status: 'waiting', reason: 'version_conflict', remote_version: receipt.remote_version,
+      unlock_condition: '本单远端版本冲突，请核对渠道当前版本后继续。' };
   }
-  const receipt = readJsonOrNull(path.join(remoteOut, '.receipt.json')) ?? adapterOut ?? {};
-  const fetchedAt = String(receipt.fetchedAt || adapterOut?.fetchedAt || acquiredAt);
-  const rawItems = Array.isArray(receipt.items) ? receipt.items : (Array.isArray(adapterOut?.items) ? adapterOut.items : []);
+  if (receipt?.mode !== 'fetch' || receipt.reqNo !== ticket || !Array.isArray(receipt.items)
+      || receipt.out !== remoteOut || (run.status !== 0 && !receipt.failed)) {
+    return { ok: false, status: 'waiting', reason: 'source_fetch_failed',
+      unlock_condition: '未取得本单完整的批次回件，请检查对接脚本支持 fetch --batch-dir、单号和访问权限。' };
+  }
+  const { reviews, missing } = batch;
   const paths = resolveProjectPaths(projectRoot, ticket);
-  const existingMat = readJsonOrNull(paths.materialsPath);
-
-  for (const row of rawItems) {
-    const role = row?.role ? String(row.role) : null;
-    if (role && !SYS_ROLES.has(role)) continue;
-    const name = String(row?.name ?? '').trim();
-    if (!name) continue;
-    const status = String(row?.status ?? '').trim();
-    if (status === 'absent') {
-      missing.push({ kind: role || name, reason: String(row?.note || '系统上暂无该材料') });
+  for (const row of receipt.items) {
+    const { role, name, status, saved, sha256 } = row;
+    if (!name || path.basename(name) !== name || name === '..') throw new MaterialError('请渠道提供批次内的原件名');
+    if (status === 'absent' || status === 'failed') {
+      if (role || status === 'failed') missing.push({ kind: role || name, reason: row.note || status, status });
       continue;
     }
-    if (status === 'failed') {
-      return {
-        ok: false, status: 'waiting', reason: 'source_fetch_failed',
-        unlock_condition: `拉取 ${role || name}（${row?.ticket || ticket}）失败：${String(row?.note || '读取故障')}`,
-      };
+    if (!['fetched', 'same'].includes(status) || !saved || !row.ticket || !/^[a-f0-9]{64}$/.test(sha256)) {
+      throw new MaterialError('取材回件缺少可核的状态、单号、文件或摘要');
     }
-    let srcFile = path.join(remoteOut, name);
-    if (!fs.existsSync(srcFile) && row?.saved) {
-      const fromOut = path.join(remoteOut, String(row.saved));
-      const fromFeat = path.resolve(paths.featureRoot, String(row.saved));
-      if (fs.existsSync(fromOut)) srcFile = fromOut;
-      else if (fs.existsSync(fromFeat)) srcFile = fromFeat;
-    }
-    if (!fs.existsSync(srcFile) && status === 'same') {
-      // Adapter skipped writing because identical to existing local stored version; copy from local backup into batch destination
-      const prev = existingMat?.schema === 1 && Array.isArray(existingMat.items)
-        ? existingMat.items.filter(it => it?.kind === 'system' && it?.source?.role === role && it?.source?.ticket === row?.ticket).at(-1)
-        : null;
-      const candidate = prev?.source?.path ? path.join(paths.featureRoot, ...String(prev.source.path).split('/'))
-        : (role === 'AR' && fs.existsSync(paths.storyPath) ? paths.storyPath : null);
-      if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        srcFile = candidate;
-      }
-    }
-    if (!fs.existsSync(srcFile) || !fs.statSync(srcFile).isFile()) {
-      missing.push({ kind: role || name, reason: `远端返回 ${status} 但未取得落盘文件 ${name}` });
+    const base = status === 'same' ? paths.featureRoot : remoteOut;
+    const file = resolveAuthorizedPath(projectRoot, [base], path.resolve(base, saved));
+    resolveAuthorizedPath(projectRoot, [projectRoot], file);
+    const bytes = fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(file) : null;
+    if (!bytes || sha256Hex(bytes) !== sha256) {
+      missing.push({ kind: role || name, status: 'failed', reason: name + ' 与本次渠道摘要不一致，须重新取得原件' });
       continue;
     }
-    const part = ingestFileIntoBatch({
-      projectRoot, destAbs, allowedRoots: [destAbs],
-      fullPath: srcFile, originRel: name, kind: 'system',
-      role, ticket: String(row?.ticket || ticket), title: row?.title ?? null, revision: fetchedAt,
-    });
-    items.push(...part.items);
-    images.push(...part.images);
-    originals.push(...part.originals);
+    const stored = status === 'same' ? saveBatchFile(projectRoot, destAbs, 'originals/' + name, bytes)
+      : { path: relDisplay(projectRoot, file), sha256, bytes: bytes.length };
+    if (row.review) {
+      reviews.push({ origin: name, ...stored, ticket: row.ticket });
+      continue;
+    }
+    if (!SYS_ROLES.has(role) || row.ticket !== ({ AR: ticket, SR: receipt.parentNo, RR: receipt.rrNo })[role]) {
+      throw new MaterialError('正文与本次需求系统关联单不符：' + name);
+    }
+    const revision = typeof row.revision === 'string' ? row.revision.trim() || null : null;
+    files.push({ origin: name, bytes, stored, id: 'system:' + role + ':' + row.ticket, role, ticket: row.ticket,
+      title: row.title, revision, authority: row.authority, source_kind: row.source_kind || role, reused: status === 'same' });
+    if (role === 'AR' && revision && bytes.length) batch.remote_baseline = { revision, sha256 };
   }
-
-  let remoteBaseline = null;
-  const okRemote = items.filter(it => it.kind === 'system' && it.status === 'ok' && it.readable_sha256);
-  if (okRemote.length) {
-    const primary = okRemote.find(it => it.role === 'AR') ?? okRemote[0];
-    const baseSha = primary.role === 'AR'
-      ? primary.readable_sha256
-      : sha256Hex(canonicalJson(okRemote.map(it => [it.id, it.readable_sha256])));
-    remoteBaseline = { revision: `${ticket}@${fetchedAt}`, sha256: baseSha };
-  }
-  return {
-    ok: true, mode: 'system', feature: ticket, locator: ticket,
-    destination: relDisplay(projectRoot, destAbs), acquired_at: acquiredAt,
-    fetched_at: fetchedAt, parent_no: receipt.parentNo ?? adapterOut?.parentNo ?? null,
-    rr_no: receipt.rrNo ?? adapterOut?.rrNo ?? null,
-    items, images, originals, missing, remote_baseline: remoteBaseline,
-  };
+  if (!batch.remote_baseline) batch.baseline_gap = '本次未取得可核的本单远端正文和版本，不具备覆盖依据';
+  return readBatch(projectRoot, destAbs, files, { ...batch, fetched_at: receipt.fetchedAt,
+    parent_no: receipt.parentNo, rr_no: receipt.rrNo });
 }

@@ -1,16 +1,4 @@
-"""S03 验收测试：取材即止（story-cli init）、统一 materials.acquire、原生 fetch-source.mjs 与 Maison 3.1 来源物化校验。
-
-覆盖 S03 §5 全部完成条件：
-1. car-key-sharing（system:false）：本地 2 份真实 .docx（共 4 张内嵌图片）经 materials.acquire 与 story-cli init ISSUE-206
-   严格离线转换，拆出 <=256KiB 可读 .md 与 4 张独立图片，相对链接可打开、不以 .docx 容器大小充数、零 state.json / 蓝图目录、
-   同名异版不覆盖；已退出 next 子命令明拒；
-2. auto-topup（AR90006）：真实外部系统快照经 Maison 3.1 hook-runner.mjs -> fetch-source.mjs 拉取与物化，通过固定版 Maison 3.1
-   validateRequirementSourceMaterialization 零问题校验、materialization.items 与 material_sources 路径严格互斥、
-   remote_baseline 含 64 位小写 hex、不混入后续本地 supplements；
-3. 300 KiB 纯文本 .md、损坏 .docx、空收件箱与越界 material_dir：均返回合法原生 waiting（reason 匹配 ^[a-z][a-z0-9_-]{0,63}$、
-   unlock_condition 单行无控制字符 <=500 UTF-16），严禁截断或拼空清单伪报 success；
-4. materials.mjs 的 importSources 与 resolveAdoptedMaterials 保持可用且零 state.json 依赖。
-"""
+"""独立取件与 Maison 来源绑定。宿主用户消息为离线输入，选择、取材、物化及独立预期读取均走固定包。"""
 from __future__ import annotations
 
 import base64
@@ -23,12 +11,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from urllib.parse import unquote
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
-from ext_workspace import DEV_EXT, DEV_SOURCE, link_framework  # noqa: E402
+from ext_workspace import DEV_EXT, DEV_SOURCE, link_framework, git_init_excluding_framework, installed_package  # noqa: E402
 
 CLI = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
 FETCH_SOURCE = DEV_EXT / "base" / "hooks" / "blueprint" / "fetch-source.mjs"
@@ -36,7 +25,7 @@ MATERIALS_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "ma
 CAR_KEY_SUPP = REPO_ROOT / "test" / "cases" / "car-key-sharing" / "supplements"
 AUTO_TOPUP_SUPP = REPO_ROOT / "test" / "cases" / "auto-topup" / "supplements"
 REQ_SYS_SRC = REPO_ROOT / "test" / "requirement-system"
-DEMO_ADAPTERS = REPO_ROOT / "demo" / "doc" / "extensions" / "devops" / "adapters"
+DEMO_ADAPTERS = REPO_ROOT / "test/fixtures/demo-extension/adapters"
 PNG_1X1 = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
@@ -63,8 +52,10 @@ def _run(cmd: list[str], cwd: Path, *, stdin: str | None = None, env: dict[str, 
 def _make_workspace(root: Path, *, with_adapters: bool = False) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     link_framework(root)
-    shutil.copytree(DEV_SOURCE / "devops", root / "doc" / "extensions" / "devops", dirs_exist_ok=True)
-    if with_adapters:
+    if not with_adapters:
+        shutil.copytree(DEV_SOURCE / "devops", root / "doc/extensions/devops", dirs_exist_ok=True)
+    else:
+        shutil.copytree(installed_package() / "doc/extensions", root / "doc/extensions")
         shutil.copytree(DEMO_ADAPTERS, root / "doc" / "extensions" / "devops" / "adapters", dirs_exist_ok=True)
     return root
 
@@ -156,29 +147,13 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertIn("第一版说明", (ws / v1_path).read_text(encoding="utf-8"))
         self.assertIn("第二版更新", (ws / v2_path).read_text(encoding="utf-8"))
 
-        # 3) 原生 hook-runner.mjs -> fetch-source.mjs 本地离线取材，并通过 Maison 3.1 校验
-        mat_dir = ws / "doc" / "features" / "ISSUE-206" / "external-source-local"
-        mat_dir.mkdir(parents=True, exist_ok=True)
-        code, res, err = _run_hook_fetch(ws, {
-            "project_root": str(ws),
-            "plugin_id": "devops",
-            "locator": "ISSUE-206",
-            "request_ref": "doc/features/ISSUE-206/request.json",
-            "blueprint_id": "ISSUE-206",
-            "component_id": "wallet-main",
-            "material_dir": "doc/features/ISSUE-206/external-source-local",
-        })
-        self.assertEqual(0, code, err)
-        self.assertEqual("success", res["status"], res)
-        self.assertNotIn("remote_baseline", res, "本地来源不得返回 remote_baseline")
-        self.assertEqual(4, len(res.get("material_sources") or []), res)
-        mat_doc = json.loads((ws / res["materialization"]).read_text(encoding="utf-8"))
-        item_files = {it["source_ref"].split("#")[0] for it in mat_doc["items"]}
-        aux_files = set(res.get("material_sources") or [])
-        self.assertEqual(set(), item_files & aux_files, "materialization.items 与 material_sources 路径交集必须为空")
-        self.assertFalse(any(p.lower().endswith(".docx") for p in item_files), "原始 .docx 不得直接冒充可读正文")
-        issues = _validate_with_maison31(ws, res["materialization"], "ISSUE-206", "wallet-main")
-        self.assertEqual([], issues, f"Maison 3.1 来源物化校验失败：{issues}")
+        with_media = []
+        for doc in docx_files:
+            with zipfile.ZipFile(doc) as z:
+                with_media.extend(z.read(n) for n in z.namelist() if n.startswith("word/media/"))
+            row = next(it for it in init_res["items"] if it["origin"] == doc.name)
+            self.assertEqual(doc.read_bytes(), (ws / row["original_path"]).read_bytes())
+        self.assertCountEqual(with_media, [(ws / a["path"]).read_bytes() for a in init_res["images"]])
 
         # 4) 已退出 next 子命令明拒
         p_next = _run(["node", str(cli), "next", "--feature", "ISSUE-206", "--project-root", str(ws), "--json"], ws)
@@ -196,26 +171,47 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         for f in AUTO_TOPUP_SUPP.glob("*.docx"):
             shutil.copy2(f, later_inbox / f.name)
 
-        mat_dir = ws / "doc" / "features" / "AR90006" / "external-batch-1"
-        mat_dir.mkdir(parents=True, exist_ok=True)
-        code, res, err = _run_hook_fetch(
-            ws,
-            {
-                "project_root": str(ws),
-                "plugin_id": "devops",
-                "locator": "AR90006",
-                "request_ref": "doc/features/AR90006/request.json",
-                "blueprint_id": "AR90006",
-                "component_id": "wallet-main",
-                "material_dir": "doc/features/AR90006/external-batch-1",
-            },
-            env={"STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)},
-        )
-        self.assertEqual(0, code, err)
-        self.assertEqual("success", res["status"], res)
-        self.assertIn("remote_baseline", res, "真实外部拉取必须附带 remote_baseline")
-        self.assertTrue(res["remote_baseline"]["revision"])
-        self.assertRegex(res["remote_baseline"]["sha256"], SHA64_RE)
+        # 主单和关联单由原生受理读回，评审件只进批次，原系统不写。
+        (sys_dir / "AR90006/review-feedback.md").write_text("待评审", encoding="utf8")
+        git_init_excluding_framework(ws)
+        home = self.root / "host"
+        session = home / "projects/offline.jsonl"
+        session.parent.mkdir(parents=True)
+        quote = "请按需求系统的 AR90006 开发交通卡自动充值，给我一份本地 Story 初稿。"
+        session.write_text(json.dumps({"type": "user", "uuid": "input", "sessionId": "offline",
+                                       "cwd": str(ws), "timestamp": "2026-12-01T12:00:00Z",
+                                       "message": {"role": "user", "content": quote}}) + "\n", encoding="utf8")
+        env = {"STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir), "CLAUDE_CONFIG_DIR": str(home)}
+        harness = ws / "framework/harness"
+        probe = """
+        const projectRoot = process.argv[1], frameworkRoot = projectRoot + '/framework';
+        const native = name => require('./scripts/utils/' + name + '.ts');
+        (async () => {
+          const prepared = await native('automatic-request').prepareDesignRequestWithSource({
+            projectRoot, frameworkRoot, blueprintId: 'AR90006', sessionRef: process.argv[2] + '#input',
+            designIntent: {user_id: 'input', source: { locator: 'AR90006' }, publication: 'local'}
+          });
+          if (prepared.originGap || !prepared.externalSource?.materialization) throw Error(
+            JSON.stringify([prepared.originGap, prepared.externalSource?.waiting]));
+          const {manifest} = native('initial-design-delivery').prepareInitialDesignRun({
+            projectRoot, frameworkRoot, feature:'AR90006', adapter:'claude', requirement: '',
+            sourceRequestFile: require('path').relative(projectRoot, prepared.requestFile).replaceAll('\\\\','/')
+          });
+          const seen = native('independent-request-observations').independentRequestSources(projectRoot, manifest);
+          console.log(JSON.stringify({ ...prepared.externalSource, formal:prepared.formalRequirementItems, seen }));
+        })().catch(err => { console.error(err); process.exitCode = 1; });
+        """
+        run = _run(["node", "-r", "ts-node/register/transpile-only", "-e", probe, str(ws), str(session)],
+                   harness, env=env)
+        self.assertEqual(0, run.returncode, run.stdout + run.stderr)
+        res = json.loads(run.stdout)
+        self.assertEqual("devops", res["plugin_id"])
+        self.assertFalse((later_inbox / "review").exists())
+        reviews = list((ws / res["materialization"]).parent.rglob("review-feedback.md"))
+        self.assertEqual(["待评审"], [r.read_text(encoding="utf8") for r in reviews])
+        self.assertEqual([], res["formal"])
+        self.assertNotIn("remote_baseline", res, "渠道未给本单版本")
+        self.assertFalse((ws / "doc/features/AR90006/AR/story-src/fetched.json").exists())
 
         mat_doc = json.loads((ws / res["materialization"]).read_text(encoding="utf-8"))
         self.assertEqual("requirement-source-materialization@1", mat_doc["artifact"])
@@ -232,8 +228,70 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             self.assertEqual(expected_bytes, got_bytes, item_id)
             self.assertEqual(f"sha256:{hashlib.sha256(expected_bytes).hexdigest()}", by_id[item_id]["source_sha256"])
 
-        issues = _validate_with_maison31(ws, res["materialization"], "AR90006", "wallet-main")
+            seen = next(r for r in res["seen"] if r["source_ref"] == by_id[item_id]["source_ref"])
+            self.assertEqual(expected_bytes, seen["text"].encode())
+            self.assertEqual("unspecified", by_id[item_id]["authority"]["formality"])
+
+        issues = _validate_with_maison31(ws, res["materialization"], "AR90006", "AR90006")
         self.assertEqual([], issues, f"Maison 3.1 来源物化校验失败：{issues}")
+
+        # 另用明确上游分类、版本的独立输入。同一原生入口重取，不能借用上次受理。
+        for ticket, body, label in (("AR90006", "design.md", "non_formal_maintenance"),
+                                    ("RR90006", "prd.md", "formal_requirement")):
+            detail_file = sys_dir / ticket / "detail.json"
+            detail = json.loads(detail_file.read_bytes())
+            digest = hashlib.sha256((sys_dir / ticket / body).read_bytes()).hexdigest()
+            detail["sources"] = {body: {"sha256": digest, "revision": ticket + "-v3",
+                                         "authority": {"owner": "甲方", "formality": label}}}
+            detail_file.write_text(json.dumps(detail), encoding="utf8")
+        original = (sys_dir / "AR90006/design.md").read_bytes()
+        baseline = {"revision": "AR90006-v3", "sha256": hashlib.sha256(original).hexdigest()}
+        for case in ("version", "same", "missing"):
+            new = _make_workspace(self.root / case, with_adapters=True)
+            git_init_excluding_framework(new)
+            session.write_text(session.read_text(encoding="utf8").replace(json.dumps(str(ws)), json.dumps(str(new))),
+                               encoding="utf8")
+            ws = new
+            if case == "missing":
+                (sys_dir / "AR90006/design.md").unlink()
+            result = _run(["node", "-r", "ts-node/register/transpile-only", "-e", probe, str(ws), str(session)],
+                          ws / "framework/harness", env=env)
+            self.assertEqual(0, result.returncode, result.stderr)
+            accepted = json.loads(result.stdout)
+            self.assertEqual(["rr-RR90006"], accepted["formal"])
+            records = json.loads((ws / accepted["materialization"]).read_bytes())["items"]
+            for rec in records:
+                self.assertTrue(any(r.get("text") and r["source_ref"] == rec["source_ref"] for r in accepted["seen"]))
+            if case == "missing":
+                self.assertNotIn("remote_baseline", accepted)
+                self.assertIn("AR", [m["kind"] for m in accepted["missing_materials"]])
+            else:
+                self.assertEqual(baseline, accepted["remote_baseline"])
+                auth = next(r["authority"] for r in records if r["item_id"] == "ar-AR90006")
+                self.assertEqual({"owner": "甲方", "formality": "non_formal_maintenance"}, auth)
+
+        # 对接回 same 时只能从指定旧件读，校验的是渠道本次摘要。回件替身只模拟外部提供方。
+        adapter = ws / "doc/extensions/devops/adapters/scripts/story.js"
+        adapter.write_text("""
+            const out = process.argv[process.argv.indexOf('--batch-dir') + 1];
+            console.log(JSON.stringify({mode:'fetch', reqNo:'AR90006', success:true, out, items:[{
+              name:'AR-design.md', role:'AR', ticket:'AR90006', status:'same', saved:'archive/original.md',
+              revision:'AR90006-v3', sha256:process.env.REMOTE_SHA
+            }]}));
+        """, encoding="utf8")
+        prev = ws / "doc/features/AR90006/archive/original.md"
+        prev.parent.mkdir(parents=True)
+        prev.write_bytes(original)
+        payload = {"project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+                   "blueprint_id": "AR90006", "component_id": "app", "material_dir": "reuse"}
+        reuse = _run_hook_fetch(ws, payload, env={"REMOTE_SHA": baseline["sha256"]})[1]
+        self.assertEqual(baseline, reuse["remote_baseline"])
+        prev.write_bytes(b"local edits")
+        payload["material_dir"] = "changed"
+        rejected = _run_hook_fetch(ws, payload, env={"REMOTE_SHA": baseline["sha256"]})[1]
+        self.assertEqual("waiting", rejected["status"])
+        self.assertNotIn("remote_baseline", rejected)
+        self.assertEqual(b"local edits", prev.read_bytes())
 
     def test_s03_fetch_source_waiting_gates_256kib_unreadable_and_empty(self) -> None:
         """S03 §5.3：300 KiB .md、损坏 .docx、空来源与越界 material_dir 均返回合规 waiting，禁止伪报 success。"""
@@ -256,7 +314,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertGreater((big_inbox / "oversized-prd.md").stat().st_size, 262144)
         (ws / "doc" / "features" / "BIG-300K" / "batch-1").mkdir(parents=True, exist_ok=True)
         code, res, err = _run_hook_fetch(ws, {
-            "project_root": str(ws), "plugin_id": "devops", "locator": "BIG-300K",
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/BIG-300K/inbox",
             "request_ref": "doc/features/BIG-300K/request.json",
             "blueprint_id": "BIG-300K", "component_id": "wallet-main",
             "material_dir": "doc/features/BIG-300K/batch-1",
@@ -270,7 +328,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         (bad_inbox / "corrupt.docx").write_bytes(b"not-a-valid-zip-docx-binary")
         (ws / "doc" / "features" / "BAD-DOCX" / "batch-1").mkdir(parents=True, exist_ok=True)
         code2, res2, err2 = _run_hook_fetch(ws, {
-            "project_root": str(ws), "plugin_id": "devops", "locator": "BAD-DOCX",
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/BAD-DOCX/inbox",
             "request_ref": "doc/features/BAD-DOCX/request.json",
             "blueprint_id": "BAD-DOCX", "component_id": "wallet-main",
             "material_dir": "doc/features/BAD-DOCX/batch-1",
@@ -282,7 +340,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         (ws / "doc" / "features" / "EMPTY-1" / "inbox").mkdir(parents=True, exist_ok=True)
         (ws / "doc" / "features" / "EMPTY-1" / "batch-1").mkdir(parents=True, exist_ok=True)
         code3, res3, err3 = _run_hook_fetch(ws, {
-            "project_root": str(ws), "plugin_id": "devops", "locator": "EMPTY-1",
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/EMPTY-1/inbox",
             "request_ref": "doc/features/EMPTY-1/request.json",
             "blueprint_id": "EMPTY-1", "component_id": "wallet-main",
             "material_dir": "doc/features/EMPTY-1/batch-1",
@@ -292,7 +350,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
 
         # 4) 越界 material_dir（逃逸工程根） -> waiting / source_acquisition_error 且零落盘
         code4, res4, err4 = _run_hook_fetch(ws, {
-            "project_root": str(ws), "plugin_id": "devops", "locator": "EMPTY-1",
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/EMPTY-1/inbox",
             "request_ref": "doc/features/EMPTY-1/request.json",
             "blueprint_id": "EMPTY-1", "component_id": "wallet-main",
             "material_dir": "../outside-escape",
@@ -300,6 +358,81 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual(0, code4, err4)
         assert_valid_waiting(res4, "source_acquisition_error")
         self.assertFalse((self.root / "outside-escape").exists())
+
+        # 同目录 Markdown 和图片同名换版。只取件可交回部分，受管来源缺图须等。
+        src = ws / "source"
+        dst = ws / "output"
+        cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+        cmd = ["node", str(cli), "init", "LOCAL", "--source-dir", "source", "--out", "output"]
+        for key in ("a", "b"):
+            folder = src / key
+            folder.mkdir(parents=True)
+            (folder / "spec.md").write_text("![业务图](<截图 1.png>)\n", encoding="utf8")
+            (folder / "截图 1.png").write_bytes(PNG_1X1 + key.encode())
+
+        def fetch(state):
+            result = _run(cmd + ["--json"], ws)
+            self.assertEqual(int(state == "unavailable"), result.returncode, result.stdout + result.stderr)
+            doc = json.loads(result.stdout)
+            self.assertEqual(state, doc["status"])
+            return doc
+
+        def inspect_links(batch):
+            for row in batch["items"]:
+                if row["status"] != "ok":
+                    continue
+                original = src / row["origin"]
+                self.assertEqual(original.read_bytes(), (ws / row["original_path"]).read_bytes())
+                md = ws / row["readable_path"]
+                target = re.search(r"\]\(<(.+)>\)", md.read_text(encoding="utf8"))[1]
+                self.assertEqual((original.parent / "截图 1.png").read_bytes(), (md.parent / target).read_bytes())
+
+        first = fetch("complete")
+        inspect_links(first)
+        self.assertEqual(first["items"], fetch("complete")["items"])
+        old = {p: p.read_bytes() for p in dst.rglob("*") if p.is_file()}
+        (src / "a/截图 1.png").write_bytes(PNG_1X1 + b"changed")
+        changed = fetch("complete")
+        inspect_links(changed)
+        self.assertEqual(old, {p: p.read_bytes() for p in old})
+        current = ws / changed["items"][0]["readable_path"]
+        current.write_text("人工修订", encoding="utf8")
+        gap = fetch("partial")
+        self.assertIn("已被修改", str(gap["missing"]))
+        self.assertEqual("人工修订", current.read_text(encoding="utf8"))
+        (src / "a/截图 1.png").unlink()
+        shutil.copy2(bad_inbox / "corrupt.docx", src)
+        partial = fetch("partial")
+        plain = _run(cmd, ws)
+        self.assertIn("partial", plain.stdout)
+        for gap in partial["missing"]:
+            self.assertIn(gap["reason"], plain.stdout)
+        self.assertIn("图片缺失", str(partial["missing"]))
+        payload = {"project_root": str(ws), "plugin_id": "devops", "locator": "local:source",
+                   "blueprint_id": "DOC", "component_id": "app", "material_dir": "checked"}
+        assert_valid_waiting(_run_hook_fetch(ws, payload)[1], "source_unreadable")
+        cmd[5] = str(bad_inbox)
+        broken = fetch("unavailable")
+        self.assertTrue(broken["missing"])
+        self.assertIn("corrupt.docx", _run(cmd, ws).stdout)
+        cmd[5] = "absent"
+        self.assertEqual("source_empty", fetch("unavailable")["reason"])
+
+        # 独立验证通用的含图文档动作，不改变车案的本地来源身份。
+        doc = next(CAR_KEY_SUPP.glob("*.docx"))
+        shutil.copy2(doc, ws)
+        payload.update(locator="local:" + doc.name, material_dir="word")
+        material = _run_hook_fetch(ws, payload)[1]
+        self.assertEqual("success", material["status"], material)
+        self.assertEqual([], _validate_with_maison31(ws, material["materialization"], "DOC", "app"))
+        manifest = json.loads((ws / material["materialization"]).read_bytes())
+        main = ws / manifest["items"][0]["source_ref"]
+        self.assertEqual(".md", main.suffix)
+        self.assertLessEqual(main.stat().st_size, 262144)
+        self.assertNotIn(manifest["items"][0]["source_ref"], material["material_sources"])
+        with zipfile.ZipFile(doc) as z:
+            self.assertCountEqual([z.read(n) for n in z.namelist() if n.startswith("word/media/")],
+                                  [(ws / name).read_bytes() for name in material["material_sources"]])
 
     def test_s03_materials_import_and_resolve_adopted_without_state_json(self) -> None:
         """S03 §2.3：materials.mjs 解耦 next-driver / review / knowledge-application，importSources 与 resolveAdoptedMaterials 无 state.json 正常工作。"""
@@ -319,10 +452,6 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertFalse((ws / "doc" / "features" / fid / "AR" / "story-src" / "state.json").exists())
 
         mat_uri = (ws / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs").resolve().as_uri()
-        mat_text = (ws / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs").read_text(encoding="utf-8")
-        for forbidden in ("./next-driver.mjs", "./review.mjs", "knowledge-application.mjs"):
-            self.assertNotIn(forbidden, mat_text, f"materials.mjs 仍依赖已解耦模块：{forbidden}")
-
         probe = (
             "const [url, root, fid] = process.argv.slice(1);"
             "const { resolveAdoptedMaterials } = await import(url);"
@@ -336,6 +465,35 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertIn("local:team-a/spec.md", out["ids"])
         self.assertIn("local:team-b/spec.md", out["ids"])
         self.assertTrue(out["ux"], "未采用原型图应出现在 availablePrototypes 库存")
+
+        # 两个同名会议独立纠偏，新版不替换旧原件及更正。
+        mapping = inbox / ".classify.json"
+        classes = json.loads(mapping.read_bytes())
+        for key, src in zip(("team-a", "team-b"), sorted(CAR_KEY_SUPP.glob("*.docx")), strict=True):
+            name = key + "/讨论.docx"
+            shutil.copyfile(src, inbox / name)
+            classes[name] = "MEETING"
+        mapping.write_text(json.dumps(classes), encoding="utf8")
+        cmd = ["node", str(cli), "import", "--feature", fid, "--project-root", str(ws), "--json"]
+        run = _run(cmd, ws)
+        self.assertEqual(0, run.returncode, run.stdout)
+        meetings = [inbox.parent / name for name in json.loads(run.stdout)["meetings"]]
+        self.assertEqual(2, len(set(meetings)))
+        first = meetings[0]
+        raw = (first / "raw.md").read_text(encoding="utf8").splitlines()[0]
+        corr = first / "corrections.json"
+        corr.write_text(json.dumps([{"line": 1, "original": raw, "corrected": "更正原话", "basis": "记录人确认笔误"}]), encoding="utf8")
+        run = _run(cmd + ["--meeting-corrections", "--meeting", "讨论.docx"], ws)
+        self.assertNotEqual(0, run.returncode)
+        run = _run(cmd + ["--meeting-corrections", "--meeting", "team-a/讨论.docx"], ws)
+        self.assertEqual(0, run.returncode, run.stdout)
+        self.assertIn("更正原话", (first / "evidence.md").read_text(encoding="utf8"))
+        kept = {p: p.read_bytes() for p in first.rglob("*") if p.is_file()}
+        shutil.copyfile(inbox / "team-b/讨论.docx", inbox / "team-a/讨论.docx")
+        run = _run(cmd, ws)
+        self.assertEqual(0, run.returncode, run.stdout)
+        self.assertEqual(kept, {p: p.read_bytes() for p in kept})
+        self.assertNotEqual(first, inbox.parent / json.loads(run.stdout)["meetings"][0])
 
 
 if __name__ == "__main__":

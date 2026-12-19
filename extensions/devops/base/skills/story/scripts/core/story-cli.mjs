@@ -84,7 +84,7 @@ const HELP_BY_CMD = {
   ].join('\n'),
   publish: '用法: story-cli publish --feature <编号> (--register|--archive|--restore) [--prepare] [--with-design-reference] [--archive-id <id>] [--token <t>] [--json]',
   update: '用法: story-cli update --feature <编号> (--inputs|--prepare|--status|--close|--restore|--feedback) [--result materials|documents] [--json]',
-  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>|--requirement <text>] [--completion-target feature|request] [--requested-phases <p1,p2>] [--requested-results <r> (可重复)] [--impact-behavior-change true|false --impact-reason <text> --impact-basis <p> (可重复)] [--adapter <id> ...] [--prepare-only] [--project-root <根>] [--json]\n/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。',
+  dispatch: '用法: story-cli dispatch --feature <cuFID> [--phase spec|plan|coding|review|ut|testing] [--ux <p1,p2>] [--story-feature <id>] [--requirement-file <f>|--requirement <text>] [--completion-target feature|request] [--requested-phases <p1,p2>] [--requested-results <r> (可重复)] [--impact-behavior-change true|false --impact-reason <text> --impact-basis <p> (可重复)] [--adapter <id> ...] [--prepare-only] [--project-root <根>] [--json]\n普通开发由 Maison 受理。已有请求或运行时，先取当前持有者的下一动作。影响业务结果的歧义或缺少实际许可时，向有权人澄清。',
 };
 
 const REPEATABLE_ARGS = new Set(['--requested-results', '--impact-basis']);
@@ -192,14 +192,17 @@ async function main() {
     const paths = resolveProjectPaths(projectRoot, feature);
     if (cmd === 'init') {
       const explicitOut = values.get('--out') || null;
-      const sourceDir = values.get('--source-dir') || null;
+      const sourceDir = values.get('--source-dir') || (/[\\/]/.test(feature) || (!feature.startsWith('AR') && fs.existsSync(path.resolve(projectRoot, feature))) ? feature : null);
+      const id = sourceDir === feature ? path.basename(path.resolve(projectRoot, feature)) : feature;
+      if (!id || /[\\/\0]/.test(id) || ['.', '..'].includes(id)) throw new MaterialError('请输入有效编号或现有材料目录');
+      const home = resolveProjectPaths(projectRoot, id).featureRoot;
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const destDir = explicitOut ? path.resolve(projectRoot, explicitOut) : path.join(paths.featureRoot, 'materials', `batch-${stamp}`);
-      const allowedRoots = explicitOut ? [destDir] : [paths.featureRoot];
+      const destDir = explicitOut ? path.resolve(projectRoot, explicitOut) : path.join(home, 'materials', `batch-${stamp}`);
+      const allowedRoots = [projectRoot];
       const res = acquire(
         {
           projectRoot,
-          feature,
+          feature: id,
           locator: feature,
           kind: sourceDir ? 'local' : 'auto',
           ...(sourceDir ? { sourceDir } : {}),
@@ -208,14 +211,19 @@ async function main() {
         destDir,
         { allowedRoots },
       );
-      const text = res.ok
-        ? [
-          `[story init] feature=${res.feature} mode=${res.mode} destination=${res.destination}`,
-          ...res.items.map(it => `  doc: ${it.origin} -> ${it.readable_path ?? '(unreadable)'} (${it.readable_bytes ?? 0}B, status=${it.status})`),
-          ...res.images.map(im => `  img: ${im.origin} -> ${im.path} (${im.bytes}B)`),
-          ...res.missing.map(m => `  missing: ${m.kind} (${m.reason})`),
-        ].join('\n') + '\n'
-        : `[story init] waiting (${res.reason}): ${res.unlock_condition}\n`;
+      const lines = ['[story init] ' + res.status + ' ' + (res.mode ?? '') + ' ' + (res.feature ?? id)];
+      if (res.destination) lines.push('批次 ' + res.destination);
+      for (const item of res.items ?? []) {
+        lines.push('原件 ' + item.original_path + ' sha256=' + item.original_sha256 + (item.revision ? ' 版本 ' + item.revision : ''));
+        if (item.readable_path) lines.push('可读稿 ' + item.readable_path + ' sha256=' + item.readable_sha256 + ' ' + item.status);
+      }
+      for (const img of res.images ?? []) lines.push('图片 ' + img.path + ' sha256=' + img.sha256);
+      for (const review of res.reviews ?? []) lines.push('回流待核 ' + review.path + ' sha256=' + review.sha256);
+      for (const m of res.missing ?? []) lines.push('缺项 ' + m.kind + ' ' + m.reason);
+      if (res.remote_baseline) lines.push('远端基线 ' + res.remote_baseline.revision + ' sha256=' + res.remote_baseline.sha256);
+      if (res.baseline_gap) lines.push(res.baseline_gap);
+      if (!res.ok) lines.push(res.reason + ' ' + res.unlock_condition);
+      const text = lines.join('\n') + '\n';
       emit(res, jsonMode, text);
       return res.ok ? 0 : 1;
     }
@@ -796,7 +804,7 @@ async function main() {
     return 1;
   } catch (err) {
     const code = err instanceof MaterialError ? 'material_error' : err instanceof GateError ? 'gate_error' : err instanceof UpdateError ? 'update_error' : err instanceof CommandFailure ? 'check_failed' : 'cli_error';
-    emit(failResult(feature || 'story-cli', code, String(err?.message ?? err), '按错误提示修正输入或先运行 story-cli next'), true);
+    emit(failResult(feature || 'story-cli', code, String(err?.message ?? err), '按错误提示修正输入，复查原件后续办'), true);
     return 1;
   }
 }

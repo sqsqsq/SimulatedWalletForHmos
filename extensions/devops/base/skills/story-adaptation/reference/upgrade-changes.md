@@ -107,4 +107,4 @@
 ## 2.0.10-rc.1
 
 - [知识] 插件清单切换至 Maison 3.1 原生时点并退出旧阶段叠加规则（`provides.phase_rules_overlays` 及 `base/rules/*-rules.overlay.yaml`）与 `harness.*` / `spec` / `plan` / `review` 绑定；目标仓 `devops/knowledge/manifest.yaml` 中的人工修订、已停用条目与知识正文零覆盖保留。核：原生 `extension.ts install` 与 `entries.mjs --action check` 无 schema/binding 错误且无旧 overlay 残留，人工改动与停用条目原样保留。
-- [对接层] 需求开发由 Maison 3.1 原生入口直接受理，`adapters/scripts/{story.js,token.js}` 原样保留供 `/story init`、蓝图外部取材动作与归档动作复用，升级不覆写对接层。核：`adapt-scan.mjs --check` 与 `entries.mjs --action check` 在目标仓只读通过且 `adapters/` 原件零变更。
+- [对接层] 保留目标仓脚本。只取件使用 `story.js fetch <单号> <凭据> --project-root <根> --batch-dir <目录>`，所有写入含评审回流都限本批。更新仍用原 `--out`。批次回件给 mode、reqNo、out、parentNo、rrNo、items。每件给 name、ticket、role、status，实得件给批内 saved 和完整 sha256，same 给需求目录下可核旧件的 saved 和本次渠道摘要。回流件标 review。来源明示才传 authority、source_kind 及对应字节的 revision。无版本不签基线。升级后用实际批次核写集和读回，旧脚本不支持时先由目标仓补齐。

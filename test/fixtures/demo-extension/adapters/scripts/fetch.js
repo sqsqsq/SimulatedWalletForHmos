@@ -1,5 +1,5 @@
 /**
- * fetch.js（候选 S04/S08 模拟版）— 取单据：只写 inbox/ 与 AR/story-src/fetched.json；
+ * fetch.js（候选 S04/S08 模拟版）— 取单据：取件只写授权批次，更新另登记需求目录和评审件。
  * `publishedBefore` 与 `delivery_return` 从 AR/story-src/publish.json（schema: 1）与 .backups/published/ 推导，不读写 story-flow.json / body_write。
  */
 'use strict';
@@ -139,7 +139,7 @@ function publishedBefore(root, reqNo) {
   return { published: completedAfterBoundary || bodyActiveAfterBoundary };
 }
 
-async function fetchUpstream(reqNo, mcpToken, { outDir }) {
+async function fetchUpstream(reqNo, mcpToken, { outDir, batchOnly = false }) {
   const root = featureDir(reqNo);
   const { published } = publishedBefore(root, reqNo);
   const detail = await getDetail(reqNo, mcpToken);
@@ -147,7 +147,8 @@ async function fetchUpstream(reqNo, mcpToken, { outDir }) {
   const rrNo = text(detail.rrNo) ?? text(srDetail?.parentNo) ?? text(srDetail?.rrNo);
   const rrDetail = rrNo ? await getDetail(rrNo, mcpToken) : null;
   const src = path.join(root, 'AR', 'story-src');
-  const reviewDir = path.join(root, 'inbox', 'review', path.basename(outDir));
+  const reviewDir = batchOnly ? path.join(outDir, 'review') : path.join(root, 'inbox', 'review', path.basename(outDir));
+  const details = { AR: detail, SR: srDetail, RR: rrDetail };
   const wanted = [
     { name: 'AR-design.md', role: 'AR', label: '开发需求正文（本单）', no: reqNo, title: text(detail.title), body: 'design.md', local: ['AR/story.md'] },
     { name: 'SR-design.md', role: 'SR', label: '系统设计正文', no: srNo, title: text(srDetail?.title), body: 'design.md', local: [], missing: '本单详情没有给出上一级系统设计单号' },
@@ -182,7 +183,12 @@ async function fetchUpstream(reqNo, mcpToken, { outDir }) {
       continue;
     }
     const hash = crypto.createHash('sha256').update(body).digest('hex');
+    // 只转交本单、本件的显式元数据。正文版本须与本次字节一致。
+    const meta = details[w.role]?.sources?.[w.body];
     const facts = {
+      ...(meta?.sha256 === hash && text(meta?.revision) ? { revision: text(meta.revision) } : {}),
+      ...(meta?.authority ? { authority: meta.authority } : {}),
+      ...(meta?.source_kind ? { source_kind: meta.source_kind } : {}),
       digest: `sha256:${hash.slice(0, 16)}`,
       sha256: hash,
       origin: `${w.no}/${w.attachment ? `attachments/${w.attachment}` : w.body}`,
@@ -190,15 +196,21 @@ async function fetchUpstream(reqNo, mcpToken, { outDir }) {
     };
     if (reviewInput) {
       fs.mkdirSync(reviewDir, { recursive: true });
-      const saved = path.relative(root, path.join(reviewDir, w.name)).split(path.sep).join('/');
+      const saved = path.relative(batchOnly ? outDir : root, path.join(reviewDir, w.name)).split(path.sep).join('/');
       fs.writeFileSync(path.join(reviewDir, w.name), body, 'utf-8');
       const row = {
-        name: id.name,
+        name: id.name, review: true,
         label: w.name === 'AR-design.md' ? '交付回流的 Story（被改交付件）' : w.name === 'design-review.md' ? '系统上的设计参考附件' : w.label,
         ticket: id.ticket, ...(id.title ? { title: id.title } : {}), status: 'fetched', saved, ...facts,
       };
       items.push(row);
       reviewItems.push(row);
+      continue;
+    }
+    if (batchOnly) {
+      const file = path.join(outDir, w.name);
+      fs.writeFileSync(file, body, { flag: 'wx' });
+      items.push({ ...id, status: 'fetched', saved: w.name, ...facts });
       continue;
     }
     const last = w.role ? latestStored(root, w.role, w.no) : null;
@@ -218,6 +230,11 @@ async function fetchUpstream(reqNo, mcpToken, { outDir }) {
     ...(reviewOut ? { review_out: reviewOut } : {}),
     ...(published ? { delivery_return: true } : {}),
   };
+  const failed = items.filter(i => i.status === 'failed').length;
+  if (batchOnly) return {
+    ...receipt, out: outDir, failed, fetched: items.filter(i => i.status === 'fetched').length,
+    ...(reviewOut ? { review_out: 'review' } : {}),
+  };
   fs.mkdirSync(src, { recursive: true });
   fs.writeFileSync(path.join(src, 'fetched.json'), `${JSON.stringify(receipt, null, 2)}\n`, 'utf-8');
   const upstream = items.filter(i => i.role && i.status === 'fetched');
@@ -229,7 +246,6 @@ async function fetchUpstream(reqNo, mcpToken, { outDir }) {
     fs.mkdirSync(reviewDir, { recursive: true });
     fs.writeFileSync(path.join(reviewDir, '.receipt.json'), `${JSON.stringify({ ...receipt, items: reviewItems }, null, 2)}\n`, 'utf-8');
   }
-  const failed = items.filter(i => i.status === 'failed').length;
   log(`取回 ${upstream.length} 份上游正文到 ${outDir}${reviewItems.length ? `、${reviewItems.length} 份交付回流到 ${reviewDir}` : ''}${failed ? `，${failed} 份失败` : ''}`);
   return { out: outDir, fetched: items.filter(i => i.status === 'fetched').length, failed, parentNo: srNo, rrNo, items, ...(reviewOut ? { review_out: reviewDir } : {}) };
 }

@@ -18,6 +18,7 @@
  *             读回记进 AR/story-src/fetched.json；交付哪几件照回执里发布前核对记下的 delivery；覆盖前系统正文备份到需求目录 `.backups/cloud/`。
  *   restore → {"mode":"restore","reqNo":"...","restored":true,"verified":true,"success":true}
  *             照取材回执里的恢复准备（`restore`）把那次覆盖前的备份写回系统正文并读回；没有准备、远端在准备之后变了或读回不一致即失败。
+ *   fetch --batch-dir 仅写本批。fetch --out 供更新读取，登记取回与评审回流。
  *   fetch   → {"mode":"fetch","reqNo":"...","out":"...","parentNo":"SR...","rrNo":"RR...","fetched":3,"failed":0,
  *              "items":[...],"success":true}
  *             只读取材，起单与 update 都用它：上游正文写进 --out（必填，本单来源收件箱下的取材批次），
@@ -76,9 +77,9 @@ async function main() {
     }
     return result;
   }
-  const out = option('--out');
-  if (!out) usageError('fetch 要 --out <取材批次目录>：它只往那里写，不碰任何业务文件');
-  const result = await fetchUpstream(reqNo, mcpToken, { outDir: path.resolve(PROJECT_ROOT, out) });
+  const batch = option('--batch-dir'), out = batch || option('--out');
+  if (!out || (batch && option('--out'))) usageError('fetch 只取件用 --batch-dir，更新取回用 --out，二者只选一项');
+  const result = await fetchUpstream(reqNo, mcpToken, { outDir: path.resolve(PROJECT_ROOT, out), batchOnly: !!batch });
   if (result.failed) {
     console.log(JSON.stringify({ mode, reqNo, ...result, success: false }));
     process.exit(1);
