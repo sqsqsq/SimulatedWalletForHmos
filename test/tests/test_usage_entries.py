@@ -59,6 +59,8 @@ class StoryCommandsRecordUse(unittest.TestCase):
             self.assertEqual(1,nodes[key]["steps"]["story update"]["rounds"])
             self.assertEqual("3.1.0",nodes[key]["fw"])
             self.assertIsNone(nodes[key]["agent"])
+            self.assertIsNone(nodes[key]["model"])
+            self.assertTrue(use["warnings"])
             self.assertFalse(update("close")["usage"]["changed"])
             update("status")
             self.assertEqual(first,ledger.read_bytes())
@@ -71,3 +73,54 @@ class StoryCommandsRecordUse(unittest.TestCase):
             with mock.patch.object(run_case,"REPO_ROOT",root):
                 self.assertEqual(["one","two"],run_case.update_round("T1")["closed"])
             self.assertEqual(2,json.loads(ledger.read_bytes())["requirements"][key]["steps"]["story update"]["rounds"])
+
+    def test_late_settlement_keeps_completion_version_and_last_actor(self):
+        import yaml
+        from datetime import datetime
+        for intervening in (False,True):
+            with self.subTest(intervening=intervening),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                consumer(root)
+                story=root/"doc/features/T1/AR/story.md"
+                story.parent.mkdir(parents=True)
+                story.write_bytes(DRAFT.encode())
+                ledger=root/"doc/usage.json"
+                manifest=root/"doc/extensions/devops/manifest.yaml"
+                installed=yaml.safe_load(manifest.read_bytes())
+                def call(uid,name,*args):
+                    return invoke(root,"update","--feature","T1","--update-id",uid,"--action",name,*args)
+                def complete(n):
+                    call("r"+n,"inputs","--request","补充说明","--data",json.dumps(
+                        {"actor":{"agent":"a"+n,"model":"m"+n}}))
+                    story.write_bytes(story.read_bytes()+n.encode())
+                    return call("r"+n,"close","--data",json.dumps(
+                        {"AR/story.md":{"sha256":hashlib.sha256(story.read_bytes()).hexdigest()}}))
+                ledger.write_bytes(b"{broken")
+                first=complete("1")
+                self.assertFalse(first["usage"]["recorded"])
+                ledger.unlink()
+                newer="2.0.10-rc.2"
+                manifest.write_text(yaml.safe_dump({**installed,"version":newer}),encoding="utf8")
+                rounds=[first]
+                if intervening:
+                    second=complete("2")
+                    self.assertTrue(second["usage"]["recorded"])
+                    rounds.append(second)
+                original=story.read_bytes()
+                retry=call("r1","close")
+                self.assertEqual(first["closed_at"],retry["closed_at"])
+                node=json.loads(ledger.read_bytes())["requirements"][retry["usage"]["key"]]
+                self.assertEqual(2 if intervening else 1,node["steps"]["story update"]["rounds"])
+                self.assertEqual((newer,"a2","m2") if intervening else (installed["version"],"a1","m1"),
+                                 (node["ext"],node["agent"],node["model"]))
+                elapsed=sum(int((datetime.fromisoformat(row["closed_at"])-datetime.fromisoformat(row["started_at"])).total_seconds()+0.5)
+                            for row in rounds)
+                self.assertEqual(elapsed,node["steps"]["story update"].get("spent",0))
+                self.assertIn("等待",retry["usage"]["timing"])
+                settled=ledger.read_bytes()
+                self.assertFalse(call("r1","close")["usage"]["changed"])
+                self.assertEqual(ledger.read_bytes(),settled)
+                if intervening:
+                    self.assertFalse(call("r2","close")["usage"]["changed"])
+                    self.assertEqual(ledger.read_bytes(),settled)
+                self.assertEqual(story.read_bytes(),original)

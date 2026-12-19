@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import os from 'node:os';
+import { parseYaml } from '../../../../hooks/shared/yaml.mjs';
 import { spawnSync } from 'node:child_process';
 import { figureAssets, figureReferences, figureFiles } from './figures.mjs';
 import path from 'node:path';
@@ -142,6 +143,25 @@ export function updateFeedback(paths,id,data) {
   return updatePrepare(paths,record);
 }
 
+// 在业务完成时取本次能确认的事实。锁超时或坏账不得把版本采集推迟到补记时。
+function completedBy(root,actor) {
+  const text=value=>typeof value==='string' && value.trim() || null;
+  const gaps=[];
+  const version=(file,name)=>{
+    try {
+      const value=text(parseYaml(fs.readFileSync(file,'utf8'),{projectRoot:root})?.version);
+      if (!value) gaps.push(name+' 缺版本');
+      return value;
+    } catch (error) {
+      gaps.push(name+' 版本未取得 '+error.message);
+      return null;
+    }
+  };
+  return {agent:text(actor?.agent),model:text(actor?.model),
+    ext:version(new URL('../../../../../manifest.yaml',import.meta.url),'Extension'),
+    fw:version(path.join(root,'framework/package.json'),'Framework'),gaps};
+}
+
 export function updateClose(paths,id,results) {
   const {file,record} = updateRecord(paths,id);
   const prep = updatePrepare(paths,record);
@@ -173,6 +193,7 @@ export function updateClose(paths,id,results) {
   if (!pending.length) {
     record.status='closed';
     record.closed_at=new Date().toISOString();
+    record.completed_by=completedBy(paths.root,record.input.actor);
   }
   atomicWriteJson(file,record);
   return {...updatePrepare(paths,record),ok:!pending.length};
