@@ -81,7 +81,8 @@ class TheHandbackRunsInLanes(unittest.TestCase):
             code = verify.main(["handback"])
             run_dirs = list((repo_patch / "output" / "verify").iterdir())
             summary_data = json.loads((run_dirs[0] / "summary.json").read_text(encoding="utf-8"))
-        self.assertEqual(0, code)
+        self.assertEqual(0, code, (summary_data["preparation"],
+                                    [s.get("summary_line") for s in summary_data["steps"] if not s.get("ok")]))
         self.assertEqual(1, len(run_dirs))
         self.assertEqual(("handback", True, 0), (summary_data["scenario"], summary_data["ok"], summary_data["exit_code"]))
         self.assertTrue(summary_data["preparation"]["ok"], summary_data["preparation"])

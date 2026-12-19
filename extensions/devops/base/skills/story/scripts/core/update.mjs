@@ -172,7 +172,7 @@ function retainedStory(before,owned,current,temp) {
   });
   const merge = spawnSync('git',['merge-file','-p',...files],{encoding:'utf8',maxBuffer:16777216});
   if (merge.status!==0) {
-    const at = merge.stdout?.split('\n').findIndex(line=>line.startsWith('<<<<<<<')) ?? -1;
+    const at = merge.stdout?.split(/\r?\n/).findIndex(line=>line.startsWith('<<<<<<<')) ?? -1;
     throw new Error(STORY+' 人改冲突或无法合并，段落 '+(at<0?'未知':1+Math.floor(at/2))+' '+(merge.error?.message || merge.stderr || ''));
   }
   return Buffer.from(merge.stdout.trimEnd().split(/\r?\n/).filter(Boolean).map(v=>JSON.parse(v)).join(''));
