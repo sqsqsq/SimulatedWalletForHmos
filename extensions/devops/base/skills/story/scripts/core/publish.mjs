@@ -42,8 +42,15 @@ export function readPublishHistory(featureRoot,query={}) {
     Number.isInteger(a.seq) && Number.isInteger(b.seq) ? a.seq-b.seq : stamp(a)-stamp(b));
   const confirmed=all.filter(op=>/^[a-f0-9]{64}$/.test(observed(op)?.sha256));
   const pending=all.filter(op=>Object.values(op.items).some(it=>!it.readback && (it.written_at || it.pending)));
-  const archives=confirmed.filter(op=>op.kind==='archive' && op.items[target].before &&
-    op.items[target].written_at && op.items[target].local_sha256===observed(op).sha256);
+  const archives=confirmed.filter(op=>{
+    const item=op.items[target];
+    const original=item.before?.sha256;
+    if (op.kind!=='archive' || item.mode==='verify_readback' || !item.before?.path ||
+        !/^[a-f0-9]{64}$/.test(original) || original===item.local_sha256 ||
+        item.local_sha256!==observed(op).sha256) return false;
+    // 发送响应丢失时，覆盖前已核的基线与原目标补查共同确认可恢复的版本。
+    return !!item.written_at || (item.readback.after_pending && item.expected_remote_sha256===original);
+  });
   const archive=query.archive_id ? archives.find(op=>op.id===query.archive_id) : archives.at(-1);
   return {all, last_confirmed:confirmed.at(-1) ?? null, pending,
     archive:archive ?? null,before:archive?.items[target].before ?? null};
@@ -124,7 +131,7 @@ export async function publish(paths,flags,values) {
   if (history.pending.length) {
     const op=history.pending[0];
     if (history.pending.length!==1 || op.payload || (op.kind==='archive')!==flags.has('--archive')
-        || archiveId && (op.kind==='archive'?op.id:op.archive_id)!==archiveId || !/^AR[-\d]/.test(feature))
+        || archiveId && (op.kind==='archive'?op.id:op.archive_id)!==archiveId || paths.source!=='system')
       return {ok:false,status:'write_state_unknown',reason:'原操作须由原调用核实，未重传'};
     try {
       return await channel(root,'archive').recoverOne(feature,values.get('--token'),op.kind,op.id);
@@ -134,7 +141,7 @@ export async function publish(paths,flags,values) {
     const result=archiveEligibility(root,featureRoot,[paths.blueprintPath],values.get('--sha256'));
     return {ok:false,...result};
   }
-  if (!/^AR[-\d]/.test(feature)) throw new Error('本地单不访问远端恢复');
+  if (paths.source!=='system') throw new Error('本地单不访问远端恢复');
   const {archive,before}=history;
   if (!archive || !before?.path || !/^\.backups\/cloud\/[^/\\]+\.md$/.test(before.path)) throw new Error('本单无可证覆盖前备份 '+(archiveId ?? ''));
   const backup=resolveAuthorizedPath(root,[path.join(featureRoot,'.backups/cloud')],path.resolve(featureRoot,before.path));

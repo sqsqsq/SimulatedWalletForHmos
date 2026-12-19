@@ -130,6 +130,9 @@ export function resolveAuthorizedPath(root, allowedRoots, target) {
   return realTarget;
 }
 
+/** 取材、成文和渠道共用系统单身份。显式本地来源由取材入口优先处理。 */
+export const isSystemRequirement = id => typeof id==='string' && /^AR[A-Za-z0-9._-]*$/.test(id);
+
 /** 按目标工程 `framework.config.json` 解析需求/Story 常用路径集合（不含写副作用）。 */
 export function resolveProjectPaths(projectRoot, feature) {
   const root = path.resolve(projectRoot || '.');
@@ -149,7 +152,7 @@ export function resolveProjectPaths(projectRoot, feature) {
   const featDir = path.join(root, ...fRel.split('/'));
   const srcDir = path.join(featDir, 'AR', 'story-src');
   return {
-    root, feature, source: String(feature).startsWith('AR') ? 'system' : 'local', featuresDir, extensionDir,
+    root, feature, source: isSystemRequirement(feature) ? 'system' : 'local', featuresDir, extensionDir,
     cliCommand: `node ${extensionDir}/devops/base/skills/story/scripts/core/story-cli.mjs`,
     configError, featureRel: fRel, featureRoot: featDir, srcDir,
     inboxDir: path.join(featDir, 'inbox'), inboxReadmePath: path.join(featDir, 'inbox', 'README.md'),

@@ -1,4 +1,4 @@
-import { canonicalJson, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { canonicalJson, isSystemRequirement, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 import * as fs from 'node:fs';
 export function norm(s) {
   return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
@@ -269,13 +269,13 @@ export function describeEdition({storyBytes, figureAssets, basisIdentity}) {
 
 /** 仅供原请求确认后的意图调用，绝不由文件是否存在反推委托。 */
 export function decideStory(originalId, scale, intent) {
-  if (!originalId?.trim() || !['micro','small','medium','complex'].includes(scale)
+  if (typeof originalId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(originalId) || !['micro','small','medium','complex'].includes(scale)
       || !['unspecified','local_story','archive','exclude','write'].includes(intent))
     return {status:'missing_input'};
   const answer = {escalate_scale:false};
   if (intent === 'archive') return {...answer,should_write:false,route:'standalone_archive'};
   if (intent === 'local_story') return {...answer,should_write:true,stop_at:'local_story'};
-  const required = /^AR(?:-|\d)/.test(originalId) || ['medium','complex'].includes(scale);
+  const required = isSystemRequirement(originalId) || ['medium','complex'].includes(scale);
   if (intent === 'exclude' && required) return {status:'conflict'};
   if (required || intent === 'write') return {...answer,should_write:true};
   return {...answer,should_write:false,reason:'scale_exempt'};

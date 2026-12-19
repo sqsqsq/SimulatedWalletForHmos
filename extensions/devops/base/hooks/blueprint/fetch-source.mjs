@@ -16,7 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, relDisplay, resolveAuthorizedPath } from '../shared/paths.mjs';
+import { atomicWriteJson, isSystemRequirement, relDisplay, resolveAuthorizedPath } from '../shared/paths.mjs';
 import { acquire } from '../../skills/story/scripts/core/materials.mjs';
 
 const MAX_READABLE_BYTES = 262144; // 256 KiB (aligned with Maison independent-request-observations.ts)
@@ -72,7 +72,7 @@ function resolveAcquireSource(ctx, projectRoot) {
     const abs = resolveAuthorizedPath(projectRoot, [projectRoot], rel);
     return { source: { projectRoot, feature: blueprintId || path.basename(abs), locator, kind: 'local', sourceDir: abs, allowNetwork: false } };
   }
-  if (/^AR[A-Za-z0-9._-]*$/.test(locator)) {
+  if (isSystemRequirement(locator)) {
     return { source: { projectRoot, feature: locator, locator, kind: 'system', allowNetwork: true } };
   }
   return { error: makeWaiting('invalid_locator', '请指明外部单号，本地原件由原请求直接读取。') };

@@ -66,7 +66,7 @@ function run() {
   const paths = resolveProjectPaths(projectRoot, feature);
     if (cmd === 'init') {
       const explicitOut = values.get('--out') || null;
-      const sourceDir = values.get('--source-dir') || (/[\\/]/.test(feature) || (!feature.startsWith('AR') && fs.existsSync(path.resolve(projectRoot, feature))) ? feature : null);
+      const sourceDir = values.get('--source-dir') || (/[\\/]/.test(feature) || (paths.source==='local' && fs.existsSync(path.resolve(projectRoot, feature))) ? feature : null);
       const id = sourceDir === feature ? path.basename(path.resolve(projectRoot, feature)) : feature;
       if (!id || /[\\/\0]/.test(id) || ['.', '..'].includes(id)) throw new MaterialError('请输入有效编号或现有材料目录');
       const home = resolveProjectPaths(projectRoot, id).featureRoot;

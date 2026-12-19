@@ -83,17 +83,18 @@ class ChannelBoundary(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root=Path(temp.name)
         consumer(self.root)
+        self.ticket="ARX17"
         self.adapter=self.root/"doc/extensions/devops/adapters"
         shutil.copytree(ADAPTERS,self.adapter)
         (self.root/"framework.config.json").write_text("{}",encoding="utf8")
-        self.home=self.root/"doc/features/AR17"
+        self.home=self.root/"doc/features"/self.ticket
         self.story=self.home/"AR/story.md"
         self.story.parent.mkdir(parents=True)
         self.story.write_bytes(b"B")
-        self.remote=self.root/"system/AR17/design.md"
+        self.remote=self.root/"system"/self.ticket/"design.md"
         self.remote.parent.mkdir(parents=True)
         self.remote.write_bytes(b"A")
-        (self.remote.parent/"detail.json").write_text(json.dumps({"reqNo":"AR17","type":"AR"}),encoding="utf8")
+        (self.remote.parent/"detail.json").write_text(json.dumps({"reqNo":self.ticket,"type":"AR"}),encoding="utf8")
         self.env={**os.environ,"STORY_REQUIREMENT_SYSTEM_DIR":str(self.remote.parents[1]),
                   "TEMP":str(self.root),"TMP":str(self.root)}
 
@@ -105,7 +106,7 @@ class ChannelBoundary(unittest.TestCase):
         return json.loads(proc.stdout) if proc.stdout else proc.stderr
 
     def publish(self,*args,ok=True):
-        return self.call(CLI,"publish","--feature","AR17",*args,ok=ok)
+        return self.call(CLI,"publish","--feature",self.ticket,*args,ok=ok)
 
     def send(self,identity,*,fault="",ok=True):
         # 从适配器已获权的边界核渠道，绝不制造独审回执。
@@ -117,11 +118,18 @@ class ChannelBoundary(unittest.TestCase):
             const dir='./doc/extensions/devops/adapters/scripts/';
             const m=require(dir+'mcp');
         """+fault+"""
-            require(dir+'archive').archiveOne('AR17',null,JSON.parse(process.argv[1]))
+            require(dir+'archive').archiveOne(process.argv[2],null,JSON.parse(process.argv[1]))
                .then(out=>console.log(JSON.stringify(out)));
-        """,json.dumps(operation),ok=ok)
+        """,json.dumps(operation),self.ticket,ok=ok)
 
     def test_archive_restore_original_while_local_moves_on(self):
+        self.assertEqual("system",self.call(CLI,"status","--feature",self.ticket)["source"])
+        local=self.root/"manual"
+        local.mkdir()
+        (local/"request.md").write_bytes(b"local material")
+        fetched=self.call(CLI,"init",self.ticket,"--source-dir","manual","--json")
+        self.assertEqual("local",fetched["mode"])
+        self.assertIsNone(fetched["remote_baseline"])
         self.assertEqual("review_required",self.publish("--archive",ok=False)["reason"])
         self.assertEqual(b"A",self.remote.read_bytes())
         sent=self.send("first")
@@ -138,7 +146,7 @@ class ChannelBoundary(unittest.TestCase):
         self.assertEqual(b"A",backup.read_bytes())
         self.assertEqual(b"B",self.remote.read_bytes())
         def submitted():
-            return end_target.story_submitted(self.root,"doc/features","AR17",self.remote.parents[1])
+            return end_target.story_submitted(self.root,"doc/features",self.ticket,self.remote.parents[1])
         self.assertEqual([],submitted())
         self.story.write_bytes(b"C")
         self.assertTrue(submitted())
@@ -218,3 +226,29 @@ class ChannelBoundary(unittest.TestCase):
         self.assertEqual(msg.encode(),(self.root/"received.txt").read_bytes())
         (folder/"SKILL.md").unlink()
         self.assertEqual("unconfigured",submit()["status"])
+
+    def test_put_response_lost_then_recovered_and_restored(self):
+        self.send("lost",fault="""
+          const call=m.callMcp;
+          m.callMcp=async (...args)=>{
+            const receipt=await call(...args);
+            if(args[1]==="putBody") throw Error("response lost");
+            return receipt;
+          };
+        """,ok=False)
+        self.assertEqual(b"B",self.remote.read_bytes())
+        original=self.publish("--status")["pending"][0]["items"]["AR-design.md"]
+        self.assertNotIn("written_at",original)
+        backup=self.home/original["before"]["path"]
+        self.assertEqual(b"A",backup.read_bytes())
+        self.story.write_bytes(b"C")
+        stamp=self.remote.stat().st_mtime_ns
+        self.assertTrue(self.publish("--archive")["recovered"])
+        self.assertEqual(stamp,self.remote.stat().st_mtime_ns)
+        status=self.publish("--status")
+        self.assertEqual([],status["pending"])
+        self.assertNotIn("written_at",status["last_confirmed"]["items"]["AR-design.md"])
+        self.assertEqual(original["before"],status["before"])
+        self.assertEqual([backup],list(backup.parent.glob("*.md")))
+        self.assertTrue(self.publish("--restore","--archive-id","lost")["verified"])
+        self.assertEqual((b"A",b"C"),(self.remote.read_bytes(),self.story.read_bytes()))

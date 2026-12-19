@@ -58,7 +58,7 @@ async function recoverOne(reqNo, mcpToken, kind, id) {
     const actual=await callMcp(spec.url,spec.get,{reqNo,name:item.remote_path},mcpToken);
     const expected=kind==='restore' ? item.backup.sha256 : item.local_sha256;
     if (actual===null || sha256Hex(actual)!==expected) throw new Error('原写入尚无一致读回 '+key);
-    item.readback=readback(expected);
+    item.readback={...readback(expected),after_pending:true};
     delete item.pending;
     delete item.error;
     atomicWriteJson(file,pub);

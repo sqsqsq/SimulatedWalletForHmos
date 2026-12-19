@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { loadNative } from '../../../../hooks/shared/framework-access.mjs';
 import {
   atomicWriteJson, canonicalJson, extensionRoot, featureRoot as resolveFeatureRoot,
-  readJsonOrNull, readTextOrNull, relDisplay, resolveAuthorizedPath, resolveProjectPaths, sha256Hex,
+  isSystemRequirement, readJsonOrNull, readTextOrNull, relDisplay, resolveAuthorizedPath, resolveProjectPaths, sha256Hex,
 } from '../../../../hooks/shared/paths.mjs';
 const DOCX_SVG = path.join(path.dirname(fileURLToPath(import.meta.url)), 'docx-svg.py');
 const CLASSES = ['RR', 'SR', 'AR', 'UX', 'IMAGES', 'MEETING'];
@@ -31,7 +31,6 @@ const isLocalRef = t => Boolean(t) && !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.star
 const fileDigest = p => (fs.existsSync(p) && fs.statSync(p).isFile() ? sha256Hex(fs.readFileSync(p)) : null);
 const isTextUtf8 = b => { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; } };
 
-const isSystemRequirement = id => /^AR/.test(String(id ?? '').trim());
 const readText = p => readTextOrNull(p);
 function computeMaterialBasisFromDoc(mat) {
   if (!mat) return null;
@@ -1074,7 +1073,7 @@ export function acquire(source, destination, options = null) {
     };
   }
   const ticket = locator.replace(/^system:/i, '').trim();
-  if (!/^AR[A-Za-z0-9._-]*$/.test(ticket)) {
+  if (!isSystemRequirement(ticket)) {
     return {
       ok: false, status: 'waiting', reason: 'invalid_system_locator',
       unlock_condition: `外部需求系统单号必须以 AR 开头，当前收到 ${ticket || '（空）'}。`,

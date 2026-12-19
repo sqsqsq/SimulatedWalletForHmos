@@ -93,6 +93,8 @@ class Update(unittest.TestCase):
               basisIdentity:{design:basis}}).edition_id;
             const scales=["micro","small","medium","complex"];
             console.log(JSON.stringify({editions:[edition(),edition(),edition("改"),edition("稿","b"),edition("稿","a","E")],
+              systems:["ARX17","AR-17","AR17"].map(id=>[decideStory(id,"small","unspecified"),
+                decideStory(id,"micro","exclude")]),
               normal:["AR90006","ISSUE-206"].map(id=>scales.map(scale=>decideStory(id,scale,"unspecified"))),
               local:decideStory("ISSUE-206","micro","local_story"),archive:decideStory("AR-1","small","archive"),
               conflict:decideStory("AR-1","small","exclude"),missing:decideStory("AR-1")}));
@@ -100,6 +102,9 @@ class Update(unittest.TestCase):
         """)
         self.assertEqual(data["editions"][0],data["editions"][1])
         self.assertEqual(4,len(set(data["editions"])))
+        for normal, excluded in data["systems"]:
+            self.assertTrue(normal["should_write"])
+            self.assertEqual("conflict",excluded["status"])
         self.assertTrue(all(r["should_write"] and not r["escalate_scale"] for r in data["normal"][0]))
         self.assertEqual([False,False,True,True],[r["should_write"] for r in data["normal"][1]])
         self.assertEqual("local_story",data["local"]["stop_at"])
