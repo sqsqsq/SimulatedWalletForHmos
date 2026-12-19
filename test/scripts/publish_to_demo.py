@@ -175,9 +175,10 @@ def pack_external_base(source: Path, dest_root: Path) -> list[str]:
     return ["manifest.yaml", *(f"base/{r}" for r in files)]
 
 
-def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool) -> InstallResult:
+def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool, enable_new: tuple[str, ...]) -> InstallResult:
     """从同一发行件走 Framework 的原生校验和安装入口。"""
-    version = str(yaml.safe_load(manifest.read_text(encoding="utf-8"))["version"])
+    package = yaml.safe_load(manifest.read_text(encoding="utf-8"))
+    version = str(package["version"])
     framework = target / "framework"
     harness = framework / "harness"
     node = ["node", "-r", str(harness / "node_modules/ts-node/register/transpile-only")]
@@ -206,12 +207,21 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
         try:
             preflight = subprocess.run(
                 node + ["-e", "const [projectRoot, frameworkRoot, source] = process.argv.slice(1); "
-                        "require('./scripts/utils/extension-lifecycle.ts').preflightExtensionInstall({projectRoot, frameworkRoot, source});",
+                        "require('./scripts/utils/extension-lifecycle.ts').preflightExtensionInstall({projectRoot, frameworkRoot, source});"
+                        "const old = require('./extension-loader.ts').loadInstanceExtensions(projectRoot);"
+                        "const ids = [...Object.keys(old.plugins.devops?.bindings ?? {}),"
+                        "...old.bindings.filter(b => b.ability === 'devops').map(b => b.id)];"
+                        "process.stdout.write(JSON.stringify(old.plugins.devops ? ids : null));",
                         "--", str(target), str(framework), str(native_source)], **run_args,
             )
             if preflight.returncode:
                 problem = preflight.stderr.strip() or f"extension preflight 退出 {preflight.returncode}"
                 return InstallResult("preflight_failed", version, str(target), planned, problems=[problem])
+            # 安装后原生清单中的 false 无法区分旧停用和新增默认，先保留旧声明集合。
+            previous = json.loads(preflight.stdout)
+            added = set(package.get("bindings", {})).difference(previous) if previous is not None else set()
+            approved = sorted(added.intersection(enable_new))
+            planned.extend(f"enable devops/{key}" for key in approved)
             if dry_run:
                 return InstallResult("planned", version, str(target), planned)
             proc = subprocess.run(
@@ -246,8 +256,32 @@ def _install_plugin(source: Path, target: Path, manifest: Path, *, dry_run: bool
     completed.extend(f"remove {file}" for file in mutation.get("filesRemoved", []))
     completed.extend(materialization.get("entryFilesWritten", []))
     completed.extend(file for bridge in materialization.get("bridges", []) for file in bridge.get("filesWritten", []))
+
+    def scheduled(report: dict) -> set[str]:
+        return {r["bindingId"] for r in report["rows"] if r.get("ability") == "devops"
+                and r.get("bindingId") and r["state"] == "scheduled"}
+
+    # 每次原生 enable 已物化并复读调度。保留 install 原回执，不能把它当最后一次调度。
+    for key in approved:
+        if problems:
+            break
+        if key in scheduled(inspection):
+            continue
+        activated = subprocess.run(node + ["scripts/extension.ts", "enable", "--project-root", str(target),
+                                           "--ability", "devops", "--binding", key, "--json"], **run_args)
+        if activated.returncode:
+            problems.append(f"{key} 启用失败，核当前选择后按项续办：{activated.stderr or activated.stdout}")
+            break
+        inspection = json.loads(activated.stdout)["inspection"]
+        if key not in scheduled(inspection) or inspection["manifestErrors"]:
+            problems.append(f"{key} 未能调度，请检查宿主绑定与物化结果")
+            break
+        completed.append(f"enable devops/{key}")
+    warnings = [f"新增未调度 {key}，获准后执行 extension.ts enable --ability devops --binding {key}"
+                for key in sorted(added - scheduled(inspection))]
     status = "write_failed" if problems else "installed"
-    return InstallResult(status, version, str(target), planned, completed, problems=problems, install_receipt=data)
+    return InstallResult(status, version, str(target), planned, completed, problems=problems,
+                         warnings=warnings, install_receipt=data)
 
 
 def _evaluate_live_adapt_state(live_status: dict) -> dict:
@@ -816,7 +850,8 @@ def run_post_install_adapt_prompt(
     }
 
 
-def install_extension(source: Path, target: Path, *, overlay: Path | None = None, dry_run: bool = False) -> InstallResult:
+def install_extension(source: Path, target: Path, *, overlay: Path | None = None, dry_run: bool = False,
+                      enable_new: tuple[str, ...] = ()) -> InstallResult:
     """只通过 Framework 原生 `extension.ts install` 安装 2.0 正式插件发行包（旧 1.x 合成/覆盖安装已退出）。"""
     source, target = Path(source).resolve(), Path(target).resolve()
     try:
@@ -828,7 +863,7 @@ def install_extension(source: Path, target: Path, *, overlay: Path | None = None
         base = package_base_dir(source)
         if manifest is None or base is None:
             raise InputError([f"源缺少 2.0 正式插件清单（kind: plugin）或 base/ 目录（旧 1.x 覆盖安装已退出）：{source}"])
-        return _install_plugin(source, target, manifest, dry_run=dry_run)
+        return _install_plugin(source, target, manifest, dry_run=dry_run, enable_new=enable_new)
     except InputError as exc:
         return InstallResult("preflight_failed", None, str(target), problems=exc.problems)
     except (OSError, yaml.YAMLError) as exc:
@@ -863,6 +898,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--source", required=True, help="扩展源码目录")
     ap.add_argument("--target", required=True, help="消费工程目录")
     ap.add_argument("--overlay", default=None, help="可选业务/demo 知识与 adapters 覆盖目录")
+    ap.add_argument("--enable-new-binding", action="append", default=[], metavar="ID",
+                    help="升级时获准启用的新增绑定，每项一次。旧选择始终保留")
     ap.add_argument("--dry-run", action="store_true", help="只输出计划，不写目标")
     args = ap.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):
@@ -874,7 +911,7 @@ def main(argv: list[str] | None = None) -> int:
             raise InputError(["目标有没提交的改动，先核对、提交或处理后再装：" + "；".join(dirty[:10])])
         result = install_extension(Path(args.source), target,
                                    overlay=Path(args.overlay) if args.overlay else None,
-                                   dry_run=args.dry_run)
+                                   dry_run=args.dry_run, enable_new=tuple(args.enable_new))
         if not args.dry_run and result.status == "installed" and result.install_receipt is not None:
             result.adapt_followup = run_post_install_adapt_prompt(
                 result.install_receipt,
@@ -886,6 +923,8 @@ def main(argv: list[str] | None = None) -> int:
     except (InputError, OSError, yaml.YAMLError) as exc:
         problems = exc.problems if isinstance(exc, InputError) else [f"扩展源读不出：{exc}"]
         result = InstallResult("preflight_failed", None, str(target), problems=problems)
+    for note in result.warnings:
+        print(f"[publish] {note}", file=sys.stderr)
     for problem in result.problems:
         print(f"[publish] {problem}", file=sys.stderr)
     print(json.dumps(asdict(result), ensure_ascii=False, indent=1))

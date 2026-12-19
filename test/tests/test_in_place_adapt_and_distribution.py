@@ -438,29 +438,32 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
                     snap[rel] = sha256_file(p)
             return snap
 
-        # 1) 构造 2.0.9 源包（含已退出的 6 份 overlay）并经原生 extension.ts install 装入目标仓
-        vendor_209 = self.root / "vendor-209"
-        shutil.copytree(DEV_SOURCE / "devops", vendor_209)
-        (vendor_209 / "base" / "rules").mkdir(parents=True, exist_ok=True)
-        for ph in ("spec", "plan", "coding", "review", "ut", "testing"):
-            (vendor_209 / "base" / "rules" / f"{ph}-rules.overlay.yaml").write_text(
-                f"# legacy 2.0.9 overlay for {ph}\nsemantic_checks: []\n", encoding="utf-8"
-            )
-        mf_209 = yaml.safe_load((vendor_209 / "manifest.yaml").read_text(encoding="utf-8"))
-        mf_209["version"] = "2.0.9"
-        mf_209["provides"]["phase_rules_overlays"] = {
-            ph: f"base/rules/{ph}-rules.overlay.yaml" for ph in ("spec", "plan", "coding", "review", "ut", "testing")
-        }
-        (vendor_209 / "manifest.yaml").write_text(yaml.safe_dump(mf_209, allow_unicode=True, sort_keys=False), encoding="utf-8")
-
-        repo = self.root / "s02-upgrade-repo"
-        make_consumer(repo, "s02-upgrade", ["opencode", "claude"])
-        r_i0 = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo), "--source", str(vendor_209)], HARNESS)
-        self.assertEqual(0, r_i0.returncode, r_i0.stdout + r_i0.stderr)
-        r_e0 = run_clean(["node", "-r", REG_TS, EXT_TS, "enable", "--project-root", str(repo), "--ability", "devops"], HARNESS)
-        self.assertEqual(0, r_e0.returncode, r_e0.stdout + r_e0.stderr)
-        r_m0 = run_clean(["node", "-r", REG_TS, EXT_TS, "materialize", "--project-root", str(repo)], HARNESS)
-        self.assertEqual(0, r_m0.returncode, r_m0.stdout + r_m0.stderr)
+        # 固定升级前的真实宿主选择、受管摘要、物化桥和配置，不依赖 demo 日后实装的版本。
+        repo = self.root / "demo"
+        archive = subprocess.check_output(["git", "archive", "83a446c6a", "--", "demo/doc/extensions",
+                                           "demo/framework.config.json", "demo/.dsh/skills/story", "demo/AGENTS.md"],
+                                          cwd=REPO_ROOT)
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tf:
+            tf.extractall(self.root, filter="data")
+        link_framework(repo)
+        host = repo / "doc/extensions/manifest.yaml"
+        original = yaml.safe_load(host.read_bytes())["plugins"]["devops"]
+        # Git 归档规范化换行，按旧宿主原摘要复原工作树字节，绝不重算清单覆盖漂移。
+        for name, expected in original["files"].items():
+            path = host.parent / "devops" / name
+            if sha256_file(path) != expected:
+                raw = path.read_bytes().replace(b"\r\n", b"\n")
+                path.write_bytes(raw if hashlib.sha256(raw).hexdigest() == expected else raw.replace(b"\n", b"\r\n"))
+                self.assertEqual(expected, sha256_file(path), name)
+        before = original["bindings"]
+        additions = ("story-update-entry", "project-knowledge-entry", "blueprint-fetch-source")
+        self.assertTrue(set(additions).isdisjoint(before))
+        retained = repo / "doc/features/old/request.md"
+        retained.parent.mkdir(parents=True)
+        retained.write_text("已受理", encoding="utf-8")
+        other = repo / ".claude/skills/custom/SKILL.md"
+        other.parent.mkdir(parents=True)
+        other.write_text("自有入口", encoding="utf-8")
 
         # 在 2.0.9 目标仓加入人工编辑的 security-privacy.md、停用一条知识条目与业务 adapters
         ext = repo / "doc" / "extensions" / "devops"
@@ -489,20 +492,49 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         biz_mf.write_text(biz_mf_text, encoding="utf-8")
         ad_dir = ext / "adapters" / "scripts"
         ad_dir.mkdir(parents=True, exist_ok=True)
-        (ad_dir / "story.js").write_text("// custom story adapter\n", encoding="utf-8")
-        (ad_dir / "token.js").write_text("// custom token adapter\n", encoding="utf-8")
+        (ad_dir / "private.js").write_text("// custom adapter", encoding="utf-8")
+        owned = {path: path.read_bytes() for path in (retained, other, *ad_dir.glob("*.js"))}
         sec_sha = sha256_file(sec_path)
         biz_mf_sha = sha256_file(biz_mf)
         story_ad_sha = sha256_file(ad_dir / "story.js")
 
         # 确认 2.0.9 状态存在 overlay 文件，随后原生升级到当前 2.0.10-rc.1 开发源
         self.assertTrue((ext / "base" / "rules" / "coding-rules.overlay.yaml").is_file())
-        vendor_210 = self.root / "vendor-210"
-        shutil.copytree(DEV_SOURCE / "devops", vendor_210)
-        r_up = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo), "--source", str(vendor_210)], HARNESS)
-        self.assertEqual(0, r_up.returncode, r_up.stdout + r_up.stderr)
-        r_m1 = run_clean(["node", "-r", REG_TS, EXT_TS, "materialize", "--project-root", str(repo)], HARNESS)
-        self.assertEqual(0, r_m1.returncode, r_m1.stdout + r_m1.stderr)
+        unapproved = self.root / "no-change"
+        shutil.copytree(repo, unapproved, ignore=shutil.ignore_patterns("framework"))
+        link_framework(unapproved)
+        pending = pub.install_extension(DEV_SOURCE, unapproved)
+        self.assertEqual("installed", pending.status, pending.problems)
+        self.assertEqual(3, len(pending.warnings))
+        check = unapproved / "doc/extensions/devops/base/skills/story-adaptation/scripts/entries.mjs"
+        unavailable = run_clean(["node", str(check), "--action", "check", "--project-root", str(unapproved)], unapproved)
+        self.assertEqual(1, unavailable.returncode)
+        self.assertEqual("binding_unavailable", json.loads(unavailable.stdout)["status"])
+        self.assertEqual(4, len(json.loads(unavailable.stdout)["active_bindings"]))
+        upgraded = pub.install_extension(DEV_SOURCE, repo, enable_new=additions)
+        self.assertEqual("installed", upgraded.status, upgraded.problems)
+        old_rows = upgraded.install_receipt["inspection"]["rows"]
+        self.assertEqual(4, sum(row.get("ability") == "devops" and bool(row.get("bindingId"))
+                                and row["state"] == "scheduled" for row in old_rows))
+        self.assertEqual(set(additions), {line.split("/")[-1] for line in upgraded.completed
+                                          if line.startswith("enable ")})
+        self.assertFalse(upgraded.warnings)
+        self.assertEqual(owned, {path: path.read_bytes() for path in owned})
+        # 由原生受理者自行选提供方，读项目入口和已装桥。
+        selected = run_clean(["node", "-r", REG_TS, "-e", """
+            const projectRoot = process.argv[1], frameworkRoot = projectRoot + '/framework';
+            const model = require('./extension-loader').loadInstanceExtensions(projectRoot);
+            const routes = require('./scripts/utils/knowledge-context').renderExtensionKnowledgeRoutes(model, projectRoot);
+            const source = require('./scripts/utils/design-source-acquisition').resolveDesignSourceSelection(
+                {projectRoot, frameworkRoot}, {locator:'AR90006'}, '请按需求系统的 AR90006 开发交通卡自动充值');
+            console.log(JSON.stringify({routes, source}));
+        """, str(repo)], HARNESS)
+        self.assertEqual(0, selected.returncode, selected.stderr)
+        delivered = json.loads(selected.stdout)
+        self.assertEqual({"plugin_id": "devops", "locator": "AR90006"}, delivered["source"])
+        self.assertIn("/story update", delivered["routes"])
+        self.assertIn("devops/knowledge/manifest.yaml", delivered["routes"])
+        self.assertIn("story", (repo / ".dsh/skills/story/SKILL.md").read_text(encoding="utf8"))
 
         # 2) 验证旧 overlay 全部退出、人工编辑与停用条目及 adapters 逐字节保留
         for ph in ("spec", "plan", "coding", "review", "ut", "testing"):
@@ -537,15 +569,54 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertIn(r_chk.returncode, (0, 1))
         self.assertEqual(snap_before, tree_snapshot(repo), "只读检查（entries / --status / --check）严禁修改任何文件")
 
+        def expect_status(status, code=1):
+            check = ["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"]
+            snap = tree_snapshot(repo)
+            found = run_clean(check, repo)
+            plain = run_clean(check + ["--text"], repo)
+            self.assertEqual((code, code), (found.returncode, plain.returncode), found.stdout + found.stderr)
+            doc = json.loads(found.stdout)
+            self.assertEqual(status, doc["status"], doc)
+            self.assertEqual(status, plain.stdout.splitlines()[0])
+            for issue in doc["problems"]:
+                self.assertIn(issue, plain.stdout)
+            if code:
+                scan = run_clean(["node", str(scan_mjs), "--status", "--target", str(repo)], repo)
+                self.assertEqual(1, scan.returncode, scan.stdout + scan.stderr)
+                actual = json.loads(scan.stdout)
+                self.assertEqual(doc, actual["entries"])
+                self.assertFalse(actual["adaptation_complete"])
+            self.assertEqual(snap, tree_snapshot(repo))
+            return doc
+
+        biz_mf.write_text("entries: [", encoding="utf8")
+        expect_status("corrupt_manifest")
+        biz_mf.write_text(biz_mf_text.replace("2.0.9", ent["version"]), encoding="utf8")
+        expect_status("ready", 0)
+        bridge = repo / ".dsh/skills/story/SKILL.md"
+        original_bridge = bridge.read_bytes()
+        bridge.unlink()
+        expect_status("missing_bridge")
+        bridge.write_bytes(original_bridge)
+
         # 4) 同版本号文件摘要核验：修改已选绑定 ref 文件内容后，entries.mjs 必须报摘要不一致
         coding_author = ext / "base" / "hooks" / "coding" / "author.md"
         orig_coding = coding_author.read_bytes()
         coding_author.write_bytes(orig_coding + b"\n<!-- tampered -->\n")
-        r_tamper = run_clean(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
-        self.assertEqual(1, r_tamper.returncode, r_tamper.stdout)
-        tamper_doc = json.loads(r_tamper.stdout)
+        tamper_doc = expect_status("binding_drift")
         self.assertTrue(any("摘要" in p for p in tamper_doc["problems"]), tamper_doc)
         coding_author.write_bytes(orig_coding)
+
+        # 重办不把明确停用的同名入口重新打开。
+        disable_one = run_clean(["node", "-r", REG_TS, EXT_TS, "disable", "--project-root", str(repo),
+                                 "--ability", "devops", "--binding", "blueprint-fetch-source"], HARNESS)
+        self.assertEqual(0, disable_one.returncode, disable_one.stderr)
+        again = pub.install_extension(DEV_SOURCE, repo, enable_new=additions)
+        self.assertEqual("installed", again.status, again.problems)
+        self.assertFalse(any(line.startswith("enable ") for line in again.completed))
+        inactive = expect_status("binding_unavailable")
+        self.assertIn("enable --ability devops --binding blueprint-fetch-source", " ".join(inactive["problems"]))
+        self.assertEqual(6, len(inactive["active_bindings"]))
 
         # 5) 禁用插件时 entries.mjs 准确报 disabled 且绑定不装载
         r_dis = run_clean(["node", "-r", REG_TS, EXT_TS, "disable", "--project-root", str(repo), "--ability", "devops"], HARNESS)

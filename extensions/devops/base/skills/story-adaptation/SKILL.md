@@ -25,6 +25,8 @@ description: /story adapt——在已安装 `<ext>/devops/base/` 的业务工程
 
 执行 `/extension install` 或升级机制包前，先核对目标工程 `git status --porcelain -uall`，确认无未提交修改会被覆盖；旧仓首迁前保全已有 `knowledge/`。
 
+升级前对照旧插件清单与宿主的绑定选择。安装保留旧选择，新增项可能尚未启用。用已装的 `scripts/entries.mjs --project-root <工程根> --action check` 核对。只对获准启用的新增项逐项执行原生 `extension.ts enable --ability devops --binding <id>`。原生启用会重新物化，随后复查 `active_bindings` 和目标宿主的桥。保留原来停用的项。没有升级前记录或授权时，交回未启用的能力和影响。
+
 同会话安装/启用返回后仅在用户选择「现在适配」或显式输入 `/story adapt` 时，才通过 `prepare-skill --plugin devops --skill story` 取得已装 `/story` 入口、按 `/story adapt` 子路由实时运行 `--status` 核当前真源（选择「稍后」、停用、干净克隆或普通 `/story` 均零业务与零临时目录写入）：
 - 已适配当前版本（`adapted_for` 等于插件版本且持久 `reviewed_knowledge_digest` 匹配当前知识摘要）、无待登记旧知识/新增演进主题且对接有效时，即使干净克隆缺失本机 `.adapt/knowledge-review.md` 也直接以现状收口；
 - 需建档、迁出或差异修订时，在本会话直接沿下方三步执行 `--apply`、知识/独审与 `--check` / `--mark-adapted`；待业务事实、桥覆盖授权或独审时保留现场并报告「插件已启用、适配待续」，无需再发命令重装；

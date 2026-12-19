@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { evaluateDevopsEntries } from './entries.mjs';
+import { evaluateDevopsEntries, readAdaptation } from './entries.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, comparePackageVersions, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 
@@ -174,17 +174,7 @@ const HOOKS_OFF = config(TARGET)?.lifecycle_hooks_enabled === false
   : null;
 
 function targetAdaptation() {
-  if (!existsSync(BIZ_MANIFEST)) return { doc: {}, entries: null, error: null };
-  try {
-    const p = parseBizKnowledgeManifest(TARGET, TDIR, BIZ_MANIFEST);
-    const doc = Object.fromEntries(
-      [['adapted_for', p.adapted_for], ['reviewed_knowledge_digest', p.reviewed_knowledge_digest], ['adapters', p.adapters]]
-        .filter(([, v]) => v !== null),
-    );
-    return { doc, entries: p.entries, error: null };
-  } catch (e) {
-    return { doc: {}, entries: null, error: e.message };
-  }
+  return readAdaptation(TARGET, TDIR, BIZ_MANIFEST);
 }
 
 function changeEntries() {
@@ -708,9 +698,9 @@ function patchBizManifestFields(rawText, updates) {
   return `${out.join(eol)}${eol}`;
 }
 
-function evaluatePluginEntries() {
+function evaluatePluginEntries(adaptation) {
   try {
-    return evaluateDevopsEntries(TARGET);
+    return evaluateDevopsEntries(TARGET, adaptation);
   } catch (e) {
     return {
       status: 'corrupt_manifest',
@@ -769,7 +759,7 @@ async function inspectAdaptState({ entryEval = null } = {}) {
   const adaptation = targetAdaptation();
   const f = await followUp(adaptation);
   const kMig = pendingKnowledgeState(adaptation.entries);
-  const entriesEval = entryEval ?? evaluatePluginEntries();
+  const entriesEval = entryEval ?? evaluatePluginEntries(adaptation);
   const evalRes = evaluateCompletion(f, kMig, entriesEval, adaptation);
   return { adaptation, f, kMig, entryEval: entriesEval, evalRes };
 }
@@ -864,8 +854,8 @@ async function printFollowUp() {
   const { adaptation, f, kMig, entryEval, evalRes } = await inspectAdaptState();
   const adGap = adapterGap(f.adapters), rGap = reviewGap(f), kItems = f.items.知识 ?? [], kFiles = f.check.files ?? [];
   const hasTopics = Object.values(f.items).some(l => l.length);
-  const kState = (evalRes.knowledgeReady || evalRes.reuseLocalReview) ? '知识可用' : (kFiles.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
-  console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / ${kState}（登记 ${kFiles.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${f.adapters.status}`);
+  const kState = adaptation.error ? '清单损坏' : (evalRes.knowledgeReady || evalRes.reuseLocalReview) ? '知识可用' : (kFiles.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
+  console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / 入口 ${entryEval.status} / ${kState}（登记 ${kFiles.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${f.adapters.status}`);
   if (!evalRes.complete) {
     if (entryEval.problems.length) console.log(`[adapt-scan] 宿主入口问题：${entryEval.problems.join('；')}`);
     if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示：${entryEval.warnings.join('；')}`);
@@ -876,7 +866,9 @@ async function printFollowUp() {
     if (adGap) console.log(`[adapt-scan] 尚欠对接层：${adGap}`);
     const cursorMatches = (adaptation.doc.adapted_for ?? null) === PKG_VERSION
       && (!f.check.digest || (adaptation.doc.reviewed_knowledge_digest ?? null) === f.check.digest);
-    if (evalRes.reuseLocalReview) {
+    if (adaptation.error) {
+      console.log('[adapt-scan] 保留原件并修复业务知识清单，复查 --status 后再接续适配');
+    } else if (evalRes.reuseLocalReview) {
       const prefix = entryEval.problems.length || adGap
         ? `入口或对接尚有待办（${evalRes.nextActions.filter(a => !a.startsWith('复用本机')).join('；')}），`
         : '';
@@ -912,7 +904,7 @@ if (mode === '--status') {
     mode: 'status',
     package: { version: PKG_VERSION },
     target: {
-      installed: true, state: 'upgrade', version: PKG_VERSION,
+      installed: entryEval.state !== 'missing', state: entryEval.status, version: PKG_VERSION,
       name: manifestValue(PKG_MANIFEST_TEXT, 'name'),
       description: manifestValue(PKG_MANIFEST_TEXT, 'description'),
       adapters: f.adapters,
@@ -1007,7 +999,7 @@ const bad = [];
 const adaptation = targetAdaptation();
 if (!existsSync(BIZ_MANIFEST)) bad.push(`② 目标没有 ${BIZ_KNOWLEDGE_MANIFEST}：跑 --apply 建立业务知识清单`);
 else if (adaptation.error) bad.push(`② 业务知识清单不合法：${adaptation.error}`);
-const entryEval = evaluatePluginEntries();
+const entryEval = evaluatePluginEntries(adaptation);
 for (const p of entryEval.problems) bad.push(`③ 宿主入口：${p}`);
 for (const line of missingGitignoreLines(TARGET)) bad.push(`④ 工作件没被 .gitignore 挡住：补一行 ${line}`);
 const blocked = usageBlockedBy(TARGET);

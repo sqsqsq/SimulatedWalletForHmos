@@ -153,7 +153,7 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
         installed_mf = repo / "doc" / "extensions" / "devops" / "manifest.yaml"
         before_ver = str(yaml.safe_load(installed_mf.read_text(encoding="utf-8"))["version"])
         m_src = pkg_src / "manifest.yaml"
-        next_ver = "2.0.9"
+        next_ver = before_ver.split("-")[0] if "-rc." in before_ver else "2.1.0"
         old_src_ver = _set_manifest_version(m_src, next_ver)
         self.assertEqual(before_ver, old_src_ver)
         self.assertNotEqual(before_ver, next_ver)
@@ -372,7 +372,7 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
 
         # 6) 写保护与 --mark-adapted 入口门禁（在带本机独审报告的独立克隆上验证，不动 repo_a 基准资产）
         guard_repo = root / "repo-write-guard"
-        self.assertEqual(0, _run(["git", "clone", str(repo_a), str(guard_repo)], root).returncode)
+        self.assertEqual(0, _run(["git", "clone", "-c", "core.autocrlf=false", str(repo_a), str(guard_repo)], root).returncode)
         _link_fw(guard_repo)
         g_ext = guard_repo / "doc" / "extensions"
         g_adapt = g_ext / "devops" / ".adapt"
@@ -502,6 +502,25 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
         self.assertIn("已一致零写入", p_reenter_idem.stdout)
 
 
+def _exercise_init(case, repo, skill, feature):
+    # 通过实际物化的桥运行只取件命令，不能依赖已退的 next 创建阶段状态。
+    entry = re.search(r"node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs", skill)
+    case.assertIsNotNone(entry)
+    config = json.loads((repo / "framework.config.json").read_text(encoding="utf8"))
+    ext = config.get("paths", {}).get("extension_dir") or "doc/extensions"
+    cli = entry.group().replace("<ext>", ext).split()
+    home = repo / "doc/features" / feature
+    (home / "inbox").mkdir(parents=True)
+    (home / "inbox/text.md").write_text("本地材料", encoding="utf8")
+    run = _run(cli + ["init", feature, "--json"], repo)
+    case.assertEqual(0, run.returncode, run.stdout + run.stderr)
+    result = json.loads(run.stdout)
+    case.assertEqual((feature, True, "local"), (result["feature"], result["ok"], result["mode"]))
+    case.assertEqual("本地材料", (repo / result["items"][0]["readable_path"]).read_text(encoding="utf8"))
+    case.assertFalse((home / "AR/story-src/state.json").exists())
+    return ext, cli
+
+
 class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
     def test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable(self) -> None:
         import re  # noqa: PLC0415
@@ -571,14 +590,7 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             m_src = re.search(r'"sourceRel"\s*:\s*"([^"]+)"', bridge_b.read_text(encoding="utf-8"))
             self.assertIsNotNone(m_src, bridge_b.read_text(encoding="utf-8"))
             skill_txt = (repo_b / Path(*m_src.group(1).split("/"))).read_text(encoding="utf-8")
-            m_cli = re.search(r"(node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs)\s+<子命令>\s+--feature\s+<编号>", skill_txt)
-            self.assertTrue(m_cli, "正文缺少 story-cli 主入口")
-            ext_dir = json.loads((repo_b / "framework.config.json").read_text(encoding="utf-8")).get("paths", {}).get("extension_dir") or "doc/extensions"
-            r_live = _run(m_cli.group(1).replace("<ext>", ext_dir).split() + ["next", "--feature", "LOCAL-S37", "--json"], repo_b)
-            self.assertEqual(0, r_live.returncode, r_live.stdout + r_live.stderr)
-            live = json.loads(r_live.stdout)
-            self.assertEqual(("LOCAL-S37", True, "local"), (live.get("feature"), live.get("ok"), live.get("source")))
-            self.assertTrue((repo_b / "doc" / "features" / "LOCAL-S37" / "AR" / "story-src" / "state.json").is_file())
+            _exercise_init(self, repo_b, skill_txt, "LOCAL-S37")
             # 启用二次稳定：再 enable 一次零改写
             host_b = (repo_b / "doc" / "extensions" / "manifest.yaml").read_bytes()
             bridges_b = _host_bridges(repo_b)
@@ -630,7 +642,7 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             _run(["git", "add", ".gitignore", "doc/usage.json", "doc/extensions", ".opencode", ".dsh"], repo_a)
             self.assertEqual(0, _run(["git", "commit", "-m", "adapted 2.0.8"], repo_a).returncode)
             clone_a = root / "clone-a"
-            self.assertEqual(0, _run(["git", "clone", str(repo_a), str(clone_a)], root).returncode)
+            self.assertEqual(0, _run(["git", "clone", "-c", "core.autocrlf=false", str(repo_a), str(clone_a)], root).returncode)
             _link_fw(clone_a)
             self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "干净克隆中 .adapt/ 不应入库")
             p_cl_ps, _ = _ext_cli(clone_a, "prepare-skill", "--plugin", "devops", "--skill", "story")
@@ -638,7 +650,7 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "干净克隆 prepare-skill 不得创建 .adapt/")
             cl_scan = clone_a / "doc" / "extensions" / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
             cl_st = json.loads(_run(["node", str(cl_scan), "--status", "--target", str(clone_a)], clone_a).stdout)
-            self.assertTrue(cl_st["adaptation_complete"])
+            self.assertTrue(cl_st["adaptation_complete"], cl_st["next_actions"])
             self.assertEqual("persisted", cl_st["knowledge"]["review"]["source"])
             self.assertFalse((clone_a / "doc" / "extensions" / "devops" / ".adapt").exists(), "只读 --status 不得创建 .adapt/")
 
@@ -692,25 +704,8 @@ class S41R2LiveStoryBridgeTests(_S37ActivationAutoAdaptBase):
             self.assertNotIn("doc/extensions/base/", skill_txt)
             self.assertNotIn("doc/extensions/adapters/", skill_txt)
 
-            # 2) 从正文原样提取主入口与 status 命令，按 paths.extension_dir 代入 <ext> 并实际执行（本地需求 LOCAL-R2）
-            m_cli = re.search(r"(node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs)\s+<子命令>\s+--feature\s+<编号>", skill_txt)
-            m_status = re.search(r"(node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs\s+status\s+--feature\s+<编号>\s+--json)", skill_txt)
-            self.assertTrue(m_cli and m_status, "正文缺少 story-cli 主入口或 status 原命令")
-
-            ext_dir = json.loads((repo / "framework.config.json").read_text(encoding="utf-8")).get("paths", {}).get("extension_dir") or "doc/extensions"
-            cmd_next = m_cli.group(1).replace("<ext>", ext_dir).split() + ["next", "--feature", "LOCAL-R2", "--json"]
-            cmd_status = m_status.group(1).replace("<ext>", ext_dir).replace("<编号>", "LOCAL-R2").split()
-            for idx, cmd in enumerate((cmd_next, cmd_status)):
-                r = _run(cmd, repo)
-                self.assertEqual(0, r.returncode, f"step={idx} cmd={cmd}: {r.stdout}{r.stderr}")
-                out = json.loads(r.stdout)
-                self.assertEqual("LOCAL-R2", out.get("feature"), out)
-                self.assertTrue(out.get("ok"), out)
-                self.assertEqual("local", out.get("source"), out)
-                self.assertNotIn("doc/extensions/base/", r.stdout)
-
-            self.assertTrue((repo / "doc" / "features" / "LOCAL-R2" / "AR" / "story-src" / "state.json").is_file())
-            self.assertTrue((repo / "doc" / "features" / "LOCAL-R2" / "inbox" / "README.md").is_file())
+            ext_dir, cli = _exercise_init(self, repo, skill_txt, "LOCAL-R2")
+            cmd_status = cli + ["status", "--feature", "LOCAL-R2", "--json"]
             self.assertFalse((repo / "doc" / "extensions" / "devops" / ".adapt").exists(), "普通 /story 起步不得创建 .adapt/")
 
             # 3) 核对正文与子路由（update / archive / stats / knowledge / phases / rules）引用的全部 <ext>/devops/base/ 路径均落到真实文件

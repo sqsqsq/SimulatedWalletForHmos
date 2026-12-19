@@ -1,16 +1,6 @@
 #!/usr/bin/env node
-/**
- * 2.0 插件宿主入口只读核验：经原生纯只读 `inspectInstanceExtensions` 核启用态、已选绑定、文件摘要与已物化宿主桥。
- *
- * 只读铁律（防 I-24 复发）：
- * - 本脚本绝不调用会触发清理/写盘副作用的 `extension.ts inspect` CLI 或 `prepare-skill`；
- * - 仅调用 `framework/harness/scripts/utils/extension-inspect.ts` 导出的纯只读 `inspectInstanceExtensions`，
- *   并辅以只读 `readFileSync` / `parseYaml` 核对绑定文件摘要、旧 overlay 残留与 `adapted_for` 游标。
- *
- * 用法：node entries.mjs --project-root <工程根> --action check
- * 输出 JSON（含 status: ready | not_adapted | missing_bridge | disabled | corrupt_manifest）；
- * 退出 0 通过（ready / not_adapted 且无 problems），1 核对不符，2 参数、布局或依赖错误。
- */
+// 只读 inspectInstanceExtensions。CLI inspect 和 prepare-skill 可能触发清理写盘。
+import { parseBizKnowledgeManifest } from '../../../hooks/shared/knowledge.mjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,8 +23,18 @@ function readManifestReadOnly(absPath, projectRoot) {
   }
 }
 
+export function readAdaptation(root, dir, manifest) {
+  if (!fs.existsSync(manifest)) return { doc: {}, entries: null, error: null };
+  try {
+    const { entries, ...doc } = parseBizKnowledgeManifest(root, dir, manifest);
+    return { doc, entries, error: null };
+  } catch (error) {
+    return { doc: {}, entries: null, error: error.message };
+  }
+}
+
 /** 通过 Framework 原生纯只读 `inspectInstanceExtensions` 核启用态、待升状态、已选绑定摘要、已选宿主桥与 findings（零写副作用）。 */
-export function evaluateDevopsEntries(root) {
+export function evaluateDevopsEntries(root, adaptation = null) {
   const native = loadNative(root);
   const inspect = native.module('scripts/utils/extension-inspect.ts').inspectInstanceExtensions(native.root, native.frameworkRoot, { ability: 'devops' });
   const extDir = inspect.extensionRoot;
@@ -49,7 +49,7 @@ export function evaluateDevopsEntries(root) {
   const bizManifestPath = path.join(pluginDir, 'knowledge', 'manifest.yaml');
   const pluginParsed = readManifestReadOnly(pluginManifestPath, native.root);
   const hostParsed = readManifestReadOnly(hostManifestPath, native.root);
-  const bizParsed = readManifestReadOnly(bizManifestPath, native.root);
+  const bizParsed = adaptation ?? readAdaptation(native.root, path.dirname(pluginDir), bizManifestPath);
 
   const inst = (inspect.installations ?? []).find(item => item.ability === 'devops') ?? null;
   const fmtFinding = f => `${f.message}${f.suggestion ? `（${f.suggestion}）` : ''}`;
@@ -72,9 +72,9 @@ export function evaluateDevopsEntries(root) {
 
   // 即使版本号相同，也逐项只读核对已选绑定的磁盘文件存在性与 SHA-256（与宿主清单 files 摘要交叉核对）
   const selectedBindings = [];
-  const bindingDigestProblems = [];
+  const bindingDigestProblems = [], unavailable = [];
   for (const [id, decl] of Object.entries(declaredBindings)) {
-    const selected = Object.hasOwn(hostBindings, id) ? Boolean(hostBindings[id]) : Boolean(decl?.enabled_by_default);
+    const selected = hostBindings[id] === true;
     const ref = typeof decl?.ref === 'string' ? decl.ref : null;
     const absRef = ref ? path.join(pluginDir, ...ref.split('/')) : null;
     const exists = Boolean(absRef && fs.existsSync(absRef) && fs.statSync(absRef).isFile());
@@ -92,10 +92,17 @@ export function evaluateDevopsEntries(root) {
       file_sha256: fileSha,
       digest_matches_host: digestMatchesHost,
     });
-    if (inst?.state === 'enabled' && selected && !exists) {
+    if (inst?.state !== 'enabled') continue;
+    if (!selected) {
+      const action = 'extension.ts enable --ability devops --binding ' + id;
+      unavailable.push(id + ' 未启用（' + ref + '）。保留原选择，仅在获准时执行 ' + action);
+    } else if (!exists) {
       bindingDigestProblems.push(`已选绑定 ${id} 引用的文件缺失：${ref}`);
-    } else if (inst?.state === 'enabled' && selected && digestMatchesHost === false) {
+    } else if (!digestMatchesHost) {
       bindingDigestProblems.push(`已选绑定 ${id} 文件摘要与宿主受管记录不一致：${ref}`);
+    } else if (!scheduledSet.has(id)) {
+      const reason = bindingRows.find(row => row.bindingId === id)?.status;
+      unavailable.push(id + ' 已选但未调度，请核对绑定与宿主时点：' + (reason ?? ref));
     }
   }
 
@@ -125,6 +132,7 @@ export function evaluateDevopsEntries(root) {
   const manifestErrors = [
     ...(inspect.manifestErrors ?? []).map(e => `manifest：${e.code} ${e.message}`),
     ...(pluginParsed.error ? [`插件清单损坏：${pluginParsed.error}`] : []),
+    ...(bizParsed.error ? ['知识清单损坏：' + bizParsed.error] : []),
     ...(hostParsed.error ? [`宿主清单损坏：${hostParsed.error}`] : []),
   ];
 
@@ -147,9 +155,10 @@ export function evaluateDevopsEntries(root) {
     ...findings.filter(f => f.code && f.code !== 'extension_bridge_adapter_unsupported').map(fmtFinding),
     ...(!isDisabled ? bridgeRows.filter(r => r.status !== 'present' && !findingPaths.has(r.source)).map(r => `扩展 Skill 桥接未就位（status=${r.status}）：${r.source}`) : []),
     ...bindingDigestProblems,
+    ...unavailable,
     ...retiredOverlays,
   );
-  if (!isDisabled && !manifestErrors.length && !problems.length && !presentBridges.length) {
+  if (inst?.state === 'enabled' && !presentBridges.length) {
     problems.push(unsupported.length
       ? `未检测到已物化且就位（present）的 devops 宿主入口桥（没有可用桥，不能完成适配）：${unsupported.join('；')}`
       : '未检测到已物化且就位（present）的 devops 宿主入口桥（请确认 materialized_adapters 并执行 extension.ts materialize）');
@@ -165,9 +174,13 @@ export function evaluateDevopsEntries(root) {
 
   let status;
   if (manifestErrors.length) status = 'corrupt_manifest';
+  else if (inst?.pendingUpgrade) status = 'pending_upgrade';
   else if (isDisabled) status = 'disabled';
   else if (hasBridgeIssue) status = 'missing_bridge';
-  else if (!bizParsed.exists || !adaptedFor || (pkgVersion && adaptedFor !== pkgVersion)) status = 'not_adapted';
+  else if (bindingDigestProblems.length) status = 'binding_drift';
+  else if (unavailable.length) status = 'binding_unavailable';
+  else if (problems.length) status = 'unavailable';
+  else if (!adaptedFor || adaptedFor !== pkgVersion) status = 'not_adapted';
   else status = 'ready';
 
   return {
@@ -195,21 +208,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     if (action === 'plan' || action === 'materialize') throw new Error(`已退出旧 1.x --action ${action}：2.0 宿主入口物化由 Framework 原生 extension.ts install/materialize 承担，本脚本仅保留只读 --action check`);
     if (!root || action !== 'check') throw new Error('用法：--project-root <工程根> --action check');
     const res = evaluateDevopsEntries(root);
-    process.stdout.write(`${JSON.stringify({
-      status: res.status,
-      state: res.state,
-      enabled: res.enabled,
-      disabled: res.disabled,
-      version: res.version,
-      adapted_for: res.adapted_for,
-      present_bridges: res.present_bridges,
-      active_bindings: res.active_bindings,
-      selected_bindings: res.selected_bindings,
-      retired_overlays: res.retired_overlays,
-      unsupported: res.unsupported,
-      problems: res.problems,
-      warnings: res.warnings,
-    }, null, 1)}\n`);
+    process.stdout.write(argv.includes('--text')
+      ? [res.status, ...res.problems, ...res.warnings].join('\n') + '\n'
+      : JSON.stringify(res, null, 1) + '\n');
     process.exitCode = res.problems.length ? 1 : 0;
   } catch (e) {
     process.stderr.write(`[entries] ${e?.message ?? e}\n`);
