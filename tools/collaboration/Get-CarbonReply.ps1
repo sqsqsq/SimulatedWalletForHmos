@@ -24,14 +24,17 @@ do {
     } finally { $context.Dispose() }
     $projectFound = $carbon = $busy = $agent = $user = $waiting = $false
     $sent = 0
+    $afterConversation = $false
     $reply = @()
     foreach ($item in $items) {
         $c = $item.Cached
         $name = $c.Name
+        if ($sent -and $name -eq 'Message input') { $afterConversation = $true }
         if ($name -ceq "Project: $Project") { $projectFound = $true }
         if ($name -cmatch '^Select model, current: Gemini Carbon High(\.|$)') { $carbon = $true }
-        if ($name -in 'Agent working','Cancel (Ctrl+D)') { $busy = $true }
-        if ($sent -and $name -eq 'Waiting for subagent') { $waiting = $true }
+        if ($name -in 'Cancel (Ctrl+D)', 'Agent working') { $busy = $true }
+        if ($afterConversation) { continue }
+        if ($sent -and $name -match '^(Waiting for subagent|[1-9][0-9]* tasks? running)$') { $waiting = $true }
         if ($c.ControlType -ne [System.Windows.Automation.ControlType]::Text) { continue }
         if ($name -ceq 'You said') {
             if ($sent) { throw '本条后已有新消息，请回原线程按轮次核对' }

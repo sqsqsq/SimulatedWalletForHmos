@@ -349,7 +349,13 @@ flowchart TD
 
 **两种来源不能互相顶替。** [原生取材校验](../demo/framework/harness/scripts/utils/design-source-acquisition.ts#L89)中 `materialization` 是正式范围清单，条目从 `source_ref` 指到本次目录内的文件。`material_sources` 列同目录的辅助材料文件，两类不能重复使用同一文件。`fetch-source.mjs` 在采用判断前交材料。`resolveAdoptedMaterials` 返回某种用途下的解释，不改原件、不删清单条目，也不把“设计里已经有对象”当作进入取材的前提。工具读得到原件与正式范围采纳其中哪一项分别确认。
 
-**来源上限与责任。** `fetch-source` 优先按原始单件物化，不把不同来源拼成可能超限的总文件。固定版的独立预期对非图片文件按单件字节数检查，超过 256 KiB 即记缺件。取材方在返回成功前逐件核本次实际可交的原件、已有忠实转换和必要关联。如果承载本次要求的单件仍不可用，或无法判明缺件是否影响当前决定，走[原生 waiting 返回](../demo/framework/harness/scripts/utils/design-extension-action.ts#L31)，在 `reason` 给出对象、实得与影响，`unlock_condition` 说明需要哪份可读原件或宿主能力。只取件仍可交原始材料与缺口。明确与本单无关的附件不扩大成整单前置。已登记的本地来源绕过外部取材时，插件无权替宿主判可读，独立核验仍按实得范围判断。
+**来源上限与责任。** `fetch-source` 优先按原始单件物化，不把不同来源拼成可能超限的总文件。固定版的独立预期对非图片文件按单件字节数检查，超过 256 KiB 即记缺件。取材方在返回成功前逐件核本次实际可交的原件、已有忠实转换和必要关联。如果承载本次要求的单件仍不可用，或无法判明缺件是否影响当前决定，走[原生 waiting 返回](../demo/framework/harness/scripts/utils/design-extension-action.ts#L31)，示例返回如下。实际对象、大小、影响与如何继续只写入脱敏的 `unlock_condition`。只取件仍可交原始材料与缺口。明确与本单无关的附件不扩大成整单前置。已登记的本地来源绕过外部取材时，插件无权替宿主判可读，独立核验仍按实得范围判断。
+
+```json
+{"status":"waiting","reason":"source_too_large","unlock_condition":"本单附件超过独立预期的单文件上限，无法核实其中的验收条件。需取得完整可读版本或由宿主支持该来源后再续办。"}
+```
+
+两个动作共用[原生响应解析](../demo/framework/harness/scripts/utils/design-extension-action.ts#L35)。`waiting` 和 `failed` 的 `reason` 是匹配 `^[a-z][a-z0-9_-]{0,63}$` 的机器码，`unlock_condition` 是非空、至多 500 个 UTF-16 代码单元且无控制字符的单行说明。版本冲突用 `version_conflict` 带实际 `remote_version`。动作只向标准输出交一个协议对象。失败描述不写进机器码。
 
 **检查缺项的两个方向。** 有蓝图时，[原生关系](../demo/framework/harness/scripts/utils/blueprint-requirement-traceability.ts#L19)用 `current_scope_items[].item_id` 连到 `requirement_traceability[].blueprint_refs`。设计者从原请求、用户补充和获准材料的原文出发，先看一次动作会在什么条件下改变谁的结果，再找该由谁响应，包括尚无开发节点的情形。质询时反向从已有对象的输入、外部效果和验收查谁负责、失败后谁继续。若正式范围与设计对象同时漏掉一项，追溯关系仍可能全部成立。此时只有在质询或独立预期中能另行读到该份原文，才有机会指出漏项。文件已登记但独立核验者未取得正文，保留此项未查。没有蓝图时，责任与结果直接在原请求和真实交付物上核对，不补一套空对象。
 
@@ -543,14 +549,22 @@ sequenceDiagram
     R-->>P: 恢复结果
 ```
 
-**固定包的实际限制。** [受管成稿后](../demo/framework/harness/scripts/utils/design-publication.ts#L417)可直接返回本地结果或尝试外写，不能从“施工完成后归档”假设时序。没有归档委托不申请外写。明确委托也不能据此跳过业务审查。`archive-story.mjs` 在任何首次写入之前查本版实际接收结果，未取得则回原生 `waiting`，原委托继续保留。不能篡改已签的 `publication`，不能让用户再发一遍同样命令。若已处于已写待核，只可核原操作和补确证回执，不能因新稿缺审而再写。独立归档已审本地稿仍走同一 `publish`。本地稿能否正式签收和复用旧稿仍依赖上游。
+**固定包的实际限制。** [受管成稿后](../demo/framework/harness/scripts/utils/design-publication.ts#L417)可直接返回本地结果或尝试外写，不能从“施工完成后归档”假设时序。没有归档委托不申请外写。明确委托也不能据此跳过业务审查。`archive-story.mjs` 先按 `recover_only` 分支查原操作的实际写入事实。只有确实要新写时才查本版独审，未取得则按下文返回 `waiting`，保留原委托。不能篡改已签的 `publication`，不能让用户再发一遍同样命令。若已处于已写待核，只可核原操作和补确证回执，不能因新稿缺审而再写。独立归档已审本地稿仍走同一 `publish`。本地稿能否正式签收和复用旧稿仍依赖上游。
 
 - **独立归档。** 用户说“把 AR-123 现在这份稿归档”或直接调用 `/story archive AR-123`，经现有桥和主 Skill 进入 `story-cli publish --archive`。核同单、所选稿件、有效审查及覆盖权限后，由 `publish.mjs` 调用目标适配器。操作不要求重新派作者、重建蓝图或把用户命令翻译成一条新的原生消息。
 - **开发请求已包含归档。** Maison 按自己的受理合同核本单 `publication=archive`，`archive-story.mjs` 将原生参数交给同一上传实现。已在途的原生操作沿该调用查结果，不因收到同一委托再从独立入口发一遍。
 - **续办时谁决定。** 原请求持有者按当前有效原话保留同单、目标、版本、操作及覆盖许可。引用别人的上传指令、否定、未满足的条件和别单授权都不产生本次写意图。`publish` 的查询与写入分开。原调用返回 `not_written` 只证明尚未写入。续写前重新核实当前许可、同版稿、远端基线与备份，任一变化先处理对应差异。撤权后保留已生效的本地结果和备份，已写未知只在有权查询时核实，不因旧命令仍能执行就上传。
 - **先备份再上传。** `archive.js` 的 `archiveOne` 读需求系统当前正文。将要覆盖已有文件时，先保存原文件到 `.backups/cloud/`，把路径与摘要关联到本次归档的既有记录。备份未成功不能覆盖。首次没有旧正文就没有可恢复的旧件。远端已是相同内容时免写，不制造一次新覆盖。上传后读回核对。只有平台必交或明确点名的附件才另办，不能拿正文回执代签。
 - **恢复入口。** 用户要求 `/story restore` 时，`publish.mjs` 从同单最近一次可证覆盖或用户点名的那次归档取得备份。由 `restore.js` 的 `restoreOne` 核本地备份，重传这份文件并读回。恢复不重新写 Story，不拿当前工作稿当备份，也不回滚其他附件。备份缺失或对端另有修改，只报告实际冲突。
-- **重复进入。** 先查原生待完成操作。同稿同基线仍可能以 `recover_only=false` 再调一次，适配器先核该操作是否已写，不能把 false 理解成必须重写。`recover_only=true` 时只查此前那次结果。已写且读回一致就补回执，确定未写按协议返回 `not_written`，版本冲突返回 `version_conflict` 及当前版本，未知不重发。这与用户主动恢复旧件是两种操作。
+- **[宿主续办](../demo/framework/harness/scripts/utils/design-publication.ts#L347)。** 先由宿主查待办的有效回执。没有回执才可能再次调用插件。按原 `receipt_path` 和原载荷定位渠道历史，不假设有另一个宿主操作号。`recover_only=true` 不查独审资格，只核之前那次，绝不补传正文、附件或重新备份。确证未写且无任何未核写入，才返回 `waiting` 加 `reason=not_written` 和解除说明。只有此模式下宿主会据此清旧待办。已写则核实原读回，结果不明时返回 `waiting`、`reason=write_state_unknown` 和查证条件。缺证或仍有必需附件未完成就保留缺口。不能拿正文成功代替全部完成，也不能把过期任务当新授权。
+- **可写调用。** `recover_only=false` 也可能是原操作重入。先核是否已经写入，读回成功只补相应回执。确证未写才按当前权限、备份、基线和审查办理。未知不重发。无同版结论时只在有权查清旧结果后阻止新写，返回 `waiting`、`reason=review_required` 和解除说明。新版本在旧回执确认后按新依据、版本和授权另判，不抹去旧成功。
+- **[成功回执](../demo/framework/harness/scripts/utils/design-publication.ts#L239)。** 原样保留 `locator、blueprint_id、component_id、request_file、design、document、baseline` 七个载荷字段，只加经读取确认的 `readback`（非空 `revision` 和 `sha256`），其摘要与本次 `document.sha256` 一致。写入指定 `receipt_path`，返回 `status=success` 及值等于该路径的 `receipt`。`project_root`、`feature_dir`、`recover_only` 及私有历史不写入回执。已有回执能使宿主跳过本次动作，因此归档脚本不能单独保证本地成稿与复用路径的独审。
+
+**最小续办对照。** [宿主先保存待办](../demo/framework/harness/scripts/utils/design-publication.ts#L434)再调动作。v1 缺独审时，适配器在既有渠道操作记录中按本次载荷保留“未发出写入”的可查结果，不能生成成功回执。实际发出请求前该事实须替换为待核事实。若本轮无权保存，须有平台原操作证据才能区分未发和未知。v2 改稿后宿主按旧 v1 调 `recover_only=true`，此时 v1 无独审不妨碍查旧结果。能确证 v1 未写时只返回下列对象，由宿主清旧待办并按当前稿继续。平台断联、查不到本地记录或远端碰巧相同都不能单独证明未写。
+
+```json
+{"status":"waiting","reason":"not_written","unlock_condition":"上次待办未发生远端写入，宿主可清除旧待办并按当前稿继续。"}
+```
 - **正文与附件。** 由 DevOps 对应本次授权逐件备份、上传、读回。正文已写而必交附件失败，就保留正文的成功结果，只补未完成件。原生回执只关联指定载荷和正文读回。受管归档在本次必交件完成前不得写出可被当作最终成功的原生回执。备份路径和逐件进度只留在已有渠道记录。
 
 **历史只有一个写入方。** 适配器把实际操作写入 `AR/story-src/publish.json` 与已有 `publish-history/`。`publish.mjs` 的 `readPublishHistory` 按同单、原操作和目标项读取，一次报告最后确认的远端事实、仍待核的操作和指定覆盖前可恢复的备份。查询、`fetch`、`update`、归档续办与恢复直接消费相应结果。归档 A、恢复 R、再准备 B 时，R 仍是最后确认，B 不能覆盖它。写后断联先查原目标，不再取新备份顶替旧件。缺备份影响可恢复性，不抹去已确认的历史。时间戳与最近文件名不承担选择职责。
