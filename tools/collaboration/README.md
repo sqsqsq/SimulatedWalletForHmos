@@ -4,14 +4,20 @@
 
 ## 先选工作，再选模型
 
-| 工作 | 本项目默认负责者 | 交出的内容与边界 |
+| 工作 | 负责者 | 怎么交接 |
 |---|---|---|
-| 查原话、历史事故、版本差异、接口与反例 | DeepSeek Harness（DSH） | 交基线、原文位置、实得、相反例与未查范围。按本机供应商分组核型号，定向取证可用火山或蓝区百炼 DeepSeek，资料交叉核查可用火山 MiniMax，复杂接口可用 GLM，跨材料比较可用 Qwen |
-| 研究、方案主笔、替代方案、失效推演 | AntiGravity 的 Gemini Carbon | 由主设计者给问题、事实和边界，Carbon 交具体设计、最反对的前提、能使方案失败的最小输入、可替换实现、代价与证伪办法。用脱敏情境讨论即可时，不给工程读写任务 |
-| 归因、设计取舍、独立终审 | Codex 主设计者 Astra | 核关键原件与最终接收者，裁定意见，整合设计。调查、计数、盲读和接口追踪优先给 DSH，按用户级约定默认不开 Sol、Luna 或其他 Codex 子代理 |
-| 具体需求实施、测试、返修和提交 | 用户指定的 AntiGravity Neon（High） | 仅在另有开发授权时交给指定工程和会话。Carbon、DSH 和 Codex 都不接管这项工作 |
+| 研究、设计、质疑与裁定 | Codex 的 Astra 与 AntiGravity 的 Gemini Carbon 是共同设计者 | 任一人可提出设计、调用 DSH、主笔和否决。另一人独立找反例。按本次额度与工作负荷分配研究量，按实际证据解决分歧 |
+| 取证、跨材料分析、反例与独立检视 | 上述两位设计者共用的 DSH 助手 | 按当前供应商、模型和可交材料选型。复杂任务连同前因、接收者、反例和核查范围一起交。允许并行处理多个独立问题。独审不附主笔的结论 |
+| 具体需求开发、测试、返修与提交 | 获准的 AntiGravity Neon（High） | 只在用户授权的工程与会话内实施。两位设计者和调查助手都不接管开发 |
 
-先给每件事一个本轮唯一标记，例如“【项目复核 日期-主题-序号】”。正文写清基线、允许读取的资料、要反驳的问题、禁写范围、返回形式和结束条件。调查和讨论可并行。若第二次讨论依赖调查，只发已核实的差异。不要把整段会话、用户私有原件、内网材料、模型思考或凭据复制到另一个供应商。
+### 两位设计者如何交接
+
+1. **从任一端发起。** 核工作目录、分支、基线提交和未提交修改。给出一组相互关联的问题、原始资料路径、可写位置、不得触及的范围、任务唯一标记和交付方式。一次分配完整研究主题，例如同时查材料入口、消费方、遗漏原因、替代实现和反例。不要逐句转发聊天记录。
+2. **Carbon 侧。** 直接在已授权工程按路径读原件。用下方同一命令并行调用 DSH，或在获准范围内使用可核实的独立子项。长研究写入约定的 `output/scratch/<本次目录>/`，公开终答以约定的答复标记开头，只报路径、影响设计的阻塞、分歧和未查范围。父会话等待时不交终审。Carbon 独立复核 Astra 的修订时要看实际差异，并明确认可与保留意见。
+3. **Astra 侧。** 先收短答，按路径打开真正改变设计的证据与分歧，亲核第一次决定和最后接收者。把修订写回已有设计真源，交对方复核同一版本。本机没有面向 Carbon 的 Codex 收件接口时，Carbon 直接把本轮结果写回共享目录，由正在运行的 Astra 会话接回。不得假定聊天结束后能自动唤醒对方。
+4. **两端对称。** 一人主笔某份文件时另一人只读检视，双方可以互换。证据不足就指出还差哪次接收或哪份原件。分别给设计是否可执行、宿主是否已接通、实跑是否证明达标三个结论。不能用双方同意替代运行证据。
+
+只有授权给相应供应商的外网材料才能跨宿主传递。内网材料、凭据、非公开思考、无关会话不外发。报告保留实际子项和结果位置即可，不复制整段过程。
 
 ## 用 DSH 并行取证
 
@@ -27,7 +33,21 @@ $OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     python -X utf8 tools/collaboration/dsh-acp.py volcengine deepseek-v4.1-flash '【取件核对-本轮序号】'
 ```
 
-[dsh-acp.py](dsh-acp.py) 使用临时空目录和只读覆盖，核对当前会话的供应商、型号，向标准错误输出本次标记和会话句柄，只向标准输出交回已匹配的最终正文和身份。要换百炼就同时换为 `bailian deepseek-v4.1-flash-1017`。给调查者与独审者分别选原始依据，独审不附调查结论。多个进程按各自句柄等待，不共享上下文。任务进行中可并行处理别的设计工作。
+[dsh-acp.py](dsh-acp.py) 单次读取一组相关问题和原文摘录。切换到百炼时同时换成 `bailian deepseek-v4.1-flash-1017`。脚本把选型和会话发到标准错误，只把匹配的终答 JSON 写到标准输出。两位设计者都可在独立进程中并行调用。把标准输出重定向到各自的本地文件，避免大段回显占据主会话。以下示例要求本轮目录已存在、输入已核准、结果路径未使用。
+
+```powershell
+$work = 'output/scratch/<本次目录>'
+$answer = Join-Path $work '核源-01.json'
+if (Test-Path -LiteralPath $answer) { throw '先检查上次结果' }
+Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $work '核源-01.md') |
+    python -X utf8 tools/collaboration/dsh-acp.py volcengine deepseek-v4.1-flash '【核源-01】' > $answer
+if ($LASTEXITCODE -ne 0) { throw '按标准错误中的会话核原调用，勿重发' }
+$receipt = Get-Content -Raw -Encoding utf8 -LiteralPath $answer | ConvertFrom-Json
+$receipt.session
+$receipt.answer.Substring(0, [Math]::Min(180, $receipt.answer.Length))
+```
+
+空文件也可能是重定向刚开始。先等进程结束，再核该会话的终答，不能只看文件出现。上述摘录模式拒绝工具和递归委派。需要 DSH 自行分派时，在用户授权、供应商与子项型号可核的桌面会话中办理，按下文收直接子项。不能从 ACP 的可选列表推断实际子项。
 
 该工具适合只读摘录讨论，不授权模型查仓。客户端不提供文件和终端能力，拒绝权限请求，观察到工具调用即不签收。超时参数 `--timeout` 按秒计，默认 300。中断或返回非零先核原会话，不自动再发。终答匹配只能证明收到了答复，仍要对照原件。
 
@@ -99,44 +119,22 @@ $elements | Where-Object { $_.Current.Name -match '^(选择模型，当前|停�
 
 最小化或刚切会话时，辅助树可能为空或滞后。恢复窗口再取新树。`ValuePattern.SetValue` 返回并不保证编辑器收到了输入。重查 `ValuePattern`、`TextPattern`、占位和发送按钮。草稿已经出现时不要再粘贴。若必须使用系统文字输入，逐次核实前台窗口、编辑框焦点与原草稿，输入后再独立确认全文和目标。输入不完整、焦点变化或原草稿无法区分时不提交。无可靠入口就报告受阻，继续不依赖该答复的工作。
 
-### 不依赖本机脚本的状态查询
+### Windows 上只收 Carbon 本轮短答
 
-下面是只读的 PowerShell 示例，适用于当前版本能列出无障碍文本的两个桌面应用。先在界面核准唯一目标窗口、工程和线程，再代入本轮实际窗口标题和标记。执行一次只返回一个观察结果。空白、未载入、重复标记或会话改变时，回原窗口核对，不能自动补发。截图、控件 ID 和完整提示词都不用反复返回。
+按桌面技能与本机权限选择可用方式。能读到公开文本时无需截图。长分析优先写进双方可读的文件。界面只负责核对会话、发送、接收分歧与最终立场。需要看实际画面或文本不可用时才取必要区域。
+
+[Get-CarbonReply.ps1](Get-CarbonReply.ps1) 只读指定窗口的辅助功能文本，不操作输入框。调用前独立核对完整工程和会话。窗口标题来自当次进程，不能把显示的省略号手工补全。请求和答复使用不同的唯一开头，答复首段用普通文本。按实际窗口标题和标记代入。
 
 ```powershell
-function Get-DesignDiscussionStatus {
-    param(
-        [ValidateSet('Antigravity','DeepSeek Harness')][string]$Application,
-        [Parameter(Mandatory)][string]$WindowTitle,
-        [Parameter(Mandatory)][string]$Marker
-    )
-    Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-    $matchesFound = @(Get-Process -Name $Application -ErrorAction SilentlyContinue |
-        Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -ceq $WindowTitle })
-    if ($matchesFound.Count -ne 1) { return '窗口已变或不唯一' }
-    $window = [System.Windows.Automation.AutomationElement]::FromHandle($matchesFound[0].MainWindowHandle)
-    $items = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
-        [System.Windows.Automation.Condition]::TrueCondition)
-    $sent = @()
-    $buttons = @()
-    for ($i=0; $i -lt $items.Count; $i++) {
-        $c = $items[$i].Current
-        if ($c.ControlType -eq [System.Windows.Automation.ControlType]::Text -and
-            $c.Name.StartsWith($Marker)) { $sent += $i }
-        if ($c.ControlType -eq [System.Windows.Automation.ControlType]::Button) {
-            $buttons += $c.Name
-        }
-    }
-    if ($sent.Count -ne 1) { return '重新核对目标消息与回显' }
-    if ($buttons -contains '停止生成' -or $buttons -contains 'Cancel (Ctrl+D)') {
-        return '当前线程仍有任务运行'
-    }
-    return '核对本轮终答、失败或等待，不能据此宣布完成'
-}
+$target = @(Get-Process -Name Antigravity | Where-Object {
+    $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle -like 'Maison 插件 DevOps 方案挑战*'
+})
+if ($target.Count -ne 1) { throw '请先核对目标窗口' }
+./tools/collaboration/Get-CarbonReply.ps1 -WindowTitle $target[0].MainWindowTitle -Project SimulatedWalletForHmos -Marker '【共同设计 C31】' -ReplyMarker '【C31完成】' -WaitSeconds 180
 ```
 
-调用时传入刚读到的标题，不能将包含省略号的显示名自行补全。例程只区分仍在运行和需要复核，故意不从按钮推断成功。若窗口的辅助树已缓存、标题尚未刷新或模型重试，须结合本轮实际终答。DSH 的事件结束证据优先于按钮状态。
+脚本只返回本轮匹配的首段片段或等待状态。父会话等子项、窗口换线程、输入框有草稿、缺少标记和已完结须分别判断。窗口状态和型号选择器只供定位，不证明子任务身份。看不到完整轮次、答复被拆成多个控件或原文未按标记开头时，回原线程核实，不自动补发。复核时读实际文件，必要时查后续公开段落。
 
 ## 收到意见后
 
-调查者给来源，讨论者给反例，维护设计者重新打开原件核实。把事实、推论、否决的备选和仍未实测的结果分开。报告说“已经做了”时，还要按本次授权核真实差异。讨论意见不会触发版本立项、产品改动、真实 CLI、提交发布或对外发送。
+两位设计者复核实际证据，保留尚未解决的分歧。讨论或文稿收件不触发版本立项、产品改动、真实 CLI、发布或对外发送。

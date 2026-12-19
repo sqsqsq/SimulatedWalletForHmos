@@ -19,7 +19,7 @@
 | 何时 | 查什么，谁负责 |
 |---|---|
 | 研讨、交接或复评 | 读有效 [Spec](doc/spec/)、[Plan](doc/plan/) 和最新派工，按当前决定查[维护经验](doc/LESSONS.md)。[归档](doc/archive/README.md)只供追证。专项交回不扩大授权 |
-| 跨宿主协作 | 按[操作手册](tools/collaboration/README.md)确认工程、会话、供应商、模型、草稿和本次终答。讨论用 Carbon，调查用 DSH，具体需求开发只交获准的 Neon（High）。内网源码、文档、日志及凭据不向外网转发 |
+| 跨宿主协作 | 按[操作手册](tools/collaboration/README.md)核工程、授权、会话和终答。Astra 与 Carbon 是共同设计者，均可独立研究、主笔、调用 DSH 助手和互审。长稿留在约定目录，交回只传关键分歧和位置。具体需求开发只交获准的 Neon（High）。内网源码、文档、日志及凭据不向外网转发 |
 | 设计、开工与评审 | 先从[设计目标](doc/DevOps设计目标.md)、[架构全景](doc/DevOps能力与架构全景.md)、[软件实现设计](doc/DevOps软件实现设计.md)和[评价标准](doc/DevOps评价标准.md)核本次责任。查[术语](GLOSSARY.md)、[取证方法](test/TEST.md#65-维护标准与评审)。评价标准只在项目文件维护。需求和验证记录引用适用条目及当次修订，不另建版本标准或变更表 |
 | 查原生能力 | 只维护 interactive。Maison 管阶段、宿主、装配、签发、验证调度和关闭。核[固定版本](test/config/framework-under-test.json)及[宿主配置](test/config/test.yaml)。`demo/framework/` 只读，根目录不挂 Framework 钩子。[维护操作](doc/release/维护操作.md) §1、§2、§5 管环境、定制与接入 |
 | 改交付 | [开发源](extensions/devops/)管取材、业务稿写作与审查依据、知识路由和渠道对接。目标仓持有业务知识、对接和适配状态。Maison 受理与调度，按清单物化桥。消费模型在 [demo](demo/) 或隔离工作区运行，核实际安装路径与内容 |
