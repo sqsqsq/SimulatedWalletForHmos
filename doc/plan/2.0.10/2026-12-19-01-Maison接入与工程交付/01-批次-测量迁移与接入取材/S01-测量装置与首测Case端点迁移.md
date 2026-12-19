@@ -15,7 +15,7 @@
 1. **只读消费 Maison 3.1 原生完成事实**：观察器不得依赖已退场的 S1–S6 `spec.md`/`plan.md` 阶段文件、不得依赖 `AR/story-src/state.json` 的 `schema: 1` 登记或 `story-cli check --deliver` 来判断工程开发完成，也不得调用任何会写盘或原位升版的原生函数。
 2. **新增 3.1 工程闭环终点与纯取件终点，保留蓝图/设计交接诊断终点**：
    - `end_at: {kind: delivery}` 是测试观察目标。先核原请求与本次正式候选，再核本次确有的设计、工程交付对象、验收原件、独核结果和组合结论。没有蓝图或没有拆分时按真实适用范围核，无须补空件。单项证据的有效性与整单结论分开，不能要求所有工具都返回一个同名 `COMPLETED` 字段。
-   - `end_at: {kind: source_only}` 核本次获权取件结果、实际产物和相对步前的副作用。预先存在的 inbox 文件不构成成功。已有蓝图、运行和历史发布件只要未受本次取件改变就应保留。
+   - `source_only` 依据本次受理、最终有效回件及本次写入差异判定。编号和已支持的目录实参按 `story-cli init` 的身份规则核对，不能只拿命令中的路径字符串和编号比。前一次未取到、用户在同一次尝试中更正后成功，已解决的错误留在度量中，不再挡住本轮交付。只要还有未解决的必需缺件、错误对象或越界写入，后一次成功不能冲掉它。预置输入不算取件，未被改动的历史稿、蓝图和旧运行不算本次副作用。
    - `end_at: {kind: story, delivery: local | submitted}`：脱离旧 `state.json`，`local` 改为只读核 `AR/story.md` 存在非空且 `story-cli check --json` 结构检查通过（并在观测输出中显式标注 `review_verified: false | true`，区分未独审本地初稿与同版已审稿）；`submitted` 核 `AR/story-src/publish.json` 最后确认读回与模拟需求系统正文及当前 `story.md` SHA-256 三方一致。
 3. **Case 起手零泄题**：`car-key-sharing` 与 `auto-topup` 的 `prompt` 改为真实用户在 IDE/CLI 中发起的中性自然语言业务请求，不写 `/story init`（因 `/story init` 已变为只取件即停），不点名任何阶段、模块路径、知识文件名或测试判据；`interaction-script.yaml` 中原有的纯业务需求侧答复保持不变。
 
@@ -24,7 +24,7 @@
 ### 3.1 `test/scripts/observe_target.mjs` 与 `end_target.py`、`phase_state.py`
 
 - 在 `observe_target.mjs` 中：
-  - 只使用当次隔离工程内已核对固定包身份的只读接口。观察器从首次受理取得本单 feature 和原始 run_id，调用该包的 `goal-status --json` 读正式结果。缺身份或版本不符时报告不可核，不从维护仓、最近目录或产品私有状态拼答案。 从本次实际受理回件取得原单 feature 与官方运行引用。不得把外层 Case ID 或最新目录当作官方运行身份。若正式请求被原生重绑，只沿原生关联核新旧关系。
+  - 从本次真实受理回件取得原单 feature 与官方运行身份，沿已核固定包的 `goal-status` 同源只读投影和原生接纳关系核验。允许直接使用该包导出的同一投影函数。外层 Case 编号、最近目录和维护仓的其他安装都不能替代该身份。发生原生重绑时沿其真实关联认回。
   - 初始设计按原生投影和对应受理意图、完成原件共同判定。固定版只设计完成时也可给出 `complete=true`，且只在只验时写出 `completion_target`。从已有请求与对应的有效 `run_end` 区分只设计、只验和工程结果，不能靠排除两个字符串判成功。按正式绑定找适用单元及其判词，未拆分时核单结果，不要求额外 CU。
   - 移除 `PHASE_DOC = { spec: 'spec.md', plan: 'plan.md' }` 对 3.1 终点的硬性前置阻塞；作者方法按实际签发识别，至多为 `("coding", "ut", "testing")`，兼容历史归档回放解析时对旧 `spec`/`plan` 字符串只给出明确迁移报错或只读标注。
 - 在 `end_target.py` 中：
