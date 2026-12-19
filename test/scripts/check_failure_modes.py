@@ -1891,8 +1891,11 @@ def m19_rule_defined_twice(root: Path, ctx: Ctx) -> Outcome:
 def _knowledge_structure_words(root: Path) -> set[str]:
     """从知识目录派生：知识名、角色名、节名与表头列名。"""
     words: set[str] = set()
-    kdir = root / "knowledge" if (root / "knowledge").is_dir() else executor_ext() / "knowledge"
-    for path in iter_files(kdir, (".md",)) if kdir.is_dir() else []:
+    kdir = next((folder for base in (root, executor_ext())
+                 for folder in (base / "devops/knowledge", base / "knowledge") if folder.is_dir()), None)
+    if kdir is None:
+        return words
+    for path in iter_files(kdir, (".md",)):
         text = read_text(path)
         fm = re.match(r"^---\n(.*?)\n---", text, flags=re.S)
         if fm:
@@ -1920,6 +1923,13 @@ def m20_mechanism_writes_knowledge_structure(root: Path, ctx: Ctx) -> Outcome:
         return Outcome(True, "无知识目录（不适用）")
     allowed = "\n".join(read_text(p) for p in iter_files(root, ALL_SUFFIXES)
                          if p.name in ("protocol.md", "story-chapters.json") or "templates" in p.parts)
+    # 规约语法已移到适配作者页。只扣除条目表头和附注标题，示例内容仍受查。
+    guide = _mech_root(root) / "skills/story-adaptation/reference/knowledge-adaptation.md"
+    if guide.is_file():
+        for block in re.findall(r"\x60{3}markdown\n(---\n.*?)\n\x60{3}", read_text(guide), re.S):
+            if re.search(r"^kind: constraints$", block, re.M):
+                words.difference_update(header_index(block, ["编号","约束"]) or ())
+                words.difference_update(re.findall(r"^## (落法附注)$", block, re.M))
     words = {w for w in words if w not in allowed}
     hits = []
     for path in iter_files(root, ALL_SUFFIXES, NON_MECHANISM_DIRS):

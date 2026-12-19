@@ -2,13 +2,17 @@
 
 取本页签发路径中 `/devops/base/` 前的目录替换 `<ext>`（默认 `doc/extensions`）。从工程根运行 `node "<ext>/devops/base/hooks/shared/knowledge-task.mjs"`，非零也读 enabled 和 issues。禁脚本时打开 `<ext>/devops/knowledge/manifest.yaml`，按清单目录找启用原件。选型前按 applies_when 读完整适用段和末尾例外，核事实中的真实接口、规约条件和模式角色。缺件说清哪个选择受影响。
 
+知识分篇时从上篇选适用条件，沿同一条件核下篇的方法和限制。向责任对象交代采用哪一段、谁在何时做什么、相反条件如何处理。让独立核验者从获准原件和正式验收取得预期，能观察到只改一处时遗漏的结果。
+
 有会议材料时按[会议原件读法](../../skills/story/phases/meeting-read.md#受管设计读原件)核本次原话、发言权限与本端影响。直接使用已签来源，不补造导入记录。
 
 在本单原文里找会让结果不同的条件。谁作决定、什么时候生效、哪个对象受影响？同一句里若有各自独立的结果，分开判断，再看它们同时成立时会发生什么。把结论和原件位置写进实际负责的设计对象，验收要能识别只做对一半的情况。
 
 一次解决相互依赖的动作与例外。例如动作已生效但回执丢失，先查实得，避免重复执行。确认尚未执行且允许重试时，验重试可完成。按本单实际条件写出两边的接收者、状态和次数。外方负责建设时仍核本端触发、回传和失败责任。
 
-完整设计用 discovery.inputs.current_scope_items 和 discovery.requirement_traceability 关联来源、范围和目标。将接口和状态归属交给 design_views 节点或 runtime_data_flows 的 contracts，验法落到 acceptance。业务对端要拿到有效值，分别约定日志、提示、埋点可见内容和换账号后留存。多单元用 design_refs、target_predicates、verification_refs 分配责任，保留共同验收。
+完整设计用 discovery.inputs.current_scope_items 和 discovery.requirement_traceability 关联来源、范围和目标。将接口和状态归属交给 design_views 节点或 runtime_data_flows 的 contracts，验法落到 acceptance。业务对端要拿到有效值，分别约定日志、提示、埋点可见内容和换账号后留存。多单元用 design_refs、target_predicates、verification_refs 分配责任，保留共同验收。仅在委托点名时另交独立规格或实施方案。
+
+涉及观察时先分清诊断、运维监测和运营统计。业务指标须有产品需求或系统设计依据，通用规约不能授权新增运营采集。核已有覆盖，按实际点位说明谁从哪个响应、通知或回查得知什么结果。受理与最终完成分开验。本端不可见的结果交实际取数方。适用时明确分子、分母、去重对象、统计窗口和迟到跨日归属，区分同次重复与新尝试。
 
 同版条件可见就复用。概括不清、前置缺失或材料矛盾时，先查工程调用和原件邻文，核表格限定和原型。把仍需裁定的分歧及影响合并问有权方，其余继续。
 

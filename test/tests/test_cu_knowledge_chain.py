@@ -28,13 +28,28 @@ class DesignEvidence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             consumer(root)
+            # 从签发资源定位查询入口，按清单逐件读回。不在夹具里替作者选定哪篇适用。
             receipts = native(root, """
+              const page=knowledge.assembleKnowledge({
+                projectRoot,frameworkRoot,subject:"component-design",role:"author"
+              },"design-knowledge").entries.find(e=>e.kind==="extension");
+              const base=path.resolve(projectRoot,path.dirname(page.path),"../shared");
+              const url=name=>require("node:url").pathToFileURL(path.join(base,name));
+              (async()=>{
+              const {listKnowledge}=await import(url("knowledge-task.mjs"));
+              const {activeKnowledge}=await import(url("knowledge.mjs"));
+              const all=activeKnowledge(projectRoot);
+              const catalog=listKnowledge(projectRoot,{role:"blueprint"});
+              const texts=catalog.enabled.map(row=>{
+                const entry=all[row.kind].find(item=>row.path.endsWith("/"+item.file));
+                return {row,halves:entry.halves};
+              });
               const ts=require("typescript"), cache=new Map();
               let receipt;
               const ports={
                 '@kit.PerformanceAnalysisKit':{hiAppEvent:{EventType:{STATISTIC:"chart",BEHAVIOR:"voc"},
-                  write:async e=>receipt.reports.push(e)}},
-                '../log/Logger':{Logger:{info:(...v)=>receipt.logs.push(v)}}
+                  write:e=>{receipt.reports.push(e);return Promise.resolve()}}},
+                '../log/Logger':{Logger:{info:(...v)=>receipt.logs.push(v),error:(...v)=>receipt.logs.push(v)}}
               };
               function load(file) {
                 if(cache.has(file))return cache.get(file);
@@ -59,9 +74,64 @@ class DesignEvidence(unittest.TestCase):
                 if(variant==="extra") ha.vocBuilder("send","success").report();
                 return receipt;
               }
-              console.log(JSON.stringify([attempt("ABC1234","masked"),attempt("AB","unsafe"),
-                attempt("ABC1234","extra"),attempt("AB","retry"),attempt("ABC1234","normal")]));
+              const attempts=[attempt("ABC1234","masked"),attempt("AB","unsafe"),
+                attempt("ABC1234","extra"),attempt("AB","retry"),attempt("ABC1234","normal")];
+              const {WalletFuncResult:result}=load(args[0]+'/ha/WalletFuncResult');
+              function observe(actions) {
+                receipt={logs:[],reports:[]};
+                for(const action of actions) {
+                  if (action==="diagnostic") ports["../log/Logger"].Logger.info("waiting");
+                  else if(action==="coupled") ha.logAndReport("notify","waiting");
+                  else {
+                    const point=ha.chartBuilder(WalletHAEventID.Wallet_COMMON,"003","001");
+                    point.setWalletEventDesc("received").setWalletFuncResult(action);
+                    if (action===result.STEP_ERROR_BY_ERROR) point.setWalletEventExtCode("E42");
+                    point.report();
+                  }
+                }
+                return receipt;
+              }
+              const done=result.STEP_SUCCESS,failed=result.STEP_ERROR_BY_ERROR;
+              const samples=[[],["diagnostic"],["coupled"],[done],[done,done],[failed,done],[result.SUCCESS]].map(observe);
+              ports["@kit.PerformanceAnalysisKit"].hiAppEvent.write=()=>{throw Error("offline")};
+              const interrupted=observe([done]);
+              console.log(JSON.stringify({attempts,texts,samples,interrupted}));
+              })();
             """,str(shared))
+            halves=[]
+            for item in receipts["texts"]:
+                row=item["row"]
+                if row["form"]!="halves":
+                    continue
+                raw=(root/row["path"]).read_text(encoding="utf8")
+                self.assertTrue(row["applies_when"])
+                for section in ("上篇","下篇"):
+                    self.assertIn(item["halves"][section],raw)
+                halves.append(row["kind"])
+            self.assertIn("facts",halves)
+            self.assertIn("patterns",halves)
+            self.assertFalse(receipts["interrupted"]["reports"])
+            self.assertTrue(receipts["interrupted"]["logs"])
+
+            # 只判断接收侧的值与次数。是否应该调用、哪个结果可知由原件决定。
+            quiet,diagnostic,coupled,once,repeated,retry,wrong=receipts["samples"]
+            self.assertFalse(quiet["reports"] or quiet["logs"])
+            self.assertTrue(diagnostic["logs"])
+            self.assertFalse(diagnostic["reports"])
+            self.assertEqual(["voc"],[event["eventType"] for event in coupled["reports"]])
+            def accepted(sample,expected):
+                values=[(e["eventType"],e["params"]["WalletEventID"],e["params"].get("WalletFuncResult"),
+                         e["params"].get("WalletEventExtCode")) for e in sample["reports"]]
+                return values==expected
+            success=("chart","003_001","STEP_SUCCESS",None)
+            error=("chart","003_001","STEP_ERROR_BY_ERROR","E42")
+            self.assertTrue(accepted(once,[success]))
+            self.assertFalse(accepted(quiet,[success]))  # 应发漏报
+            self.assertFalse(accepted(once,[]))  # 尚未到达的步骤
+            self.assertFalse(accepted(wrong,[success]))  # 步骤被当成整个流程
+            self.assertFalse(accepted(repeated,[success]))  # 同一次迟到重复
+            self.assertTrue(accepted(retry,[error,success]))  # 失败后获准的新尝试
+
             def issues(row, raw, calls=1):
                 bad = []
                 if row["peer"] != [raw]*calls:
@@ -72,5 +142,5 @@ class DesignEvidence(unittest.TestCase):
                     bad.append("events")
                 return bad
             self.assertEqual([["peer"],["exposure"],["events"],[],[]],
-                             [issues(row,key,calls) for row,key,calls in zip(receipts,
+                             [issues(row,key,calls) for row,key,calls in zip(receipts["attempts"],
                               ["ABC1234","AB","ABC1234","AB","ABC1234"],[1,1,1,2,1],strict=True)])
