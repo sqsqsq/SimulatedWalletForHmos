@@ -26,7 +26,9 @@
 
 - 宿主是外层协调模型，负责测试生命周期、观测和回复；被测模型是隔离 Case 中由 CLI 启动的模型。
 - 正式 Case 是组合业务场景；叙述变形只做离线检查。
-- 每个 Case 正常上下文只注入自身隔离 workspace、初始任务和已发送交互，不投递 `test/`、`doc/` 维护材料、其他 Case 和历史 suite；但非沙箱运行不宣称操作系统级物理强隔离，实际访问边界以目录/Git 边界校验及实时与终态事件扫描（含 shell、文件读列与 DSH `read_image`，覆盖父会话与独立子会话）为准。一旦证实读出或列出本案授权边界之外的内容，对应段即记为受污染并退出正式评价（§6.2），其他 Case 按各自证据独立判定。
+- 每个 Case 正常上下文只注入自身隔离 workspace、初始任务和已发送交互，不投递 `test/`、`doc/` 维护材料、其他 Case 和历史 suite；但非沙箱运行不宣称操作系统级物理强隔离，实际访问边界以目录/Git 边界校验及实时与终态事件扫描（含 shell、文件读列与 DSH `read_image`，覆盖父会话与独立子会话）为准。
+
+  一旦证实读出或列出本案授权边界之外的内容，对应段即记为受污染并退出正式评价（§6.2），其他 Case 按各自证据独立判定。
 - 被测模型自己跑 gate、改产物、管阶段状态；宿主只观测和回话，也不在 demo 里跑 harness。
 - Case 的 `end_at` 仅决定外层观察与停止的位置。答复依据是本次原问和独立于停点的真实业务立场。预备问答与金样的额外前提留在维护域。只换停点时，共同运行区间的业务答复、选择含义和权限保持一致。
 - adapt（story-adaptation）的适配效果由用户在内网真实代码仓验证；本仓测试覆盖安装与升级机制本身。
@@ -113,7 +115,11 @@ CLI 测试一律以非沙箱启动（用户长期授权，每轮不必重新征�
 每轮真实 CLI 前按[维护操作 §7](../doc/release/维护操作.md#7-候选实装与发布)同步、适配并提交同版 demo。模板按固定顺序装配，核 demo（结构、没有 `doc/features`、git 干净、记下提交）→ 复制 demo（排除 `doc/features`、Framework 活动状态、
 `oh_modules`、`build`、`.hvigor`、`__pycache__` 等运行态，业务模块自己的单测目录照常带上）→ 换上被测 Framework：按
 [`test/config/framework-under-test.json`](config/framework-under-test.json) 从维护仓 Git 的固定集成提交按 framework_path 取同一源码候选的子树原始字节（当前保持零本地补丁 `local_patch: null`，核树 OID 与发布清单，
-只留 harness 依赖、锁文件、运行报告与状态等运行态，依赖声明变了就停），在干净进程环境里跑原生 UPDATE 物化已配置的官方 `materialized_adapters`（含官方 `deepseek-harness`） → [核对模板中的已装候选](scripts/run_multi_case.py#L588)。将模板 `doc/extensions/` 与已提交 demo 对照，核 DevOps 插件清单、`base/` 文件集及内容与开发源一致（文本统一 LF，其他按原字节），再核 demo 适配、模板适配状态及宿主入口。最后核 demo 提交与干净状态未变。真实 CLI 遇到差异会停止，须先按[维护操作 §3](../doc/release/维护操作.md#3-维护者本地安装与适配接续入口)同步候选。仅离线装配可用 `offline_dev_source` 在临时模板重装开发源。任一步
+只留 harness 依赖、锁文件、运行报告与状态等运行态，依赖声明变了就停），在干净进程环境里跑原生 UPDATE 物化已配置的官方 `materialized_adapters`（含官方 `deepseek-harness`） → [核对模板中的已装候选](scripts/run_multi_case.py#L588)。
+
+将模板 `doc/extensions/` 与已提交 demo 对照，核 DevOps 插件清单、`base/` 文件集及内容与开发源一致（文本统一 LF，其他按原字节），再核 demo 适配、模板适配状态及宿主入口。最后核 demo 提交与干净状态未变。
+
+真实 CLI 遇到差异会停止，须先按[维护操作 §3](../doc/release/维护操作.md#3-维护者本地安装与适配接续入口)同步候选。仅离线装配可用 `offline_dev_source` 在临时模板重装开发源。任一步
 不成立，模板作废、不建 Case、不起跑，修好后重新装配。各 Case 工作区从模板复制，
 再放入该 Case 的输入；启动前检查路径边界与软链接，并在 `workspace-boundary.json` 记录 demo 提交、被测 Framework（发布提交、树 OID、版本与
 source_commit、`local_patch` 状态与物化清单）、`copied`、`excluded`、安装结果和各 Case 的 `case_seeded`。
@@ -167,11 +173,17 @@ python test/scripts/run_multi_case.py start <Case名> --jobs 1 `
 python test/scripts/run_multi_case.py poll --suite-id <同一ID> --wait-sec 0
 ```
 
-`start` 返回 `next_action=poll_after_interval` 与 `next_interval_sec=15` 时，宿主随即创建绑定当前 suite 的 heartbeat（§3.5），后续由定时唤醒驱动。`status` 只读诊断，不消费事件、不回复、不计观测，不能代替 `poll`。它的 `runs` 列出每次运行目录，按 `live.jsonl` 中的 `cli_run_started` 对照 `cli-runtime/<id>/run.json` 查回合、会话和状态。未指定 suite 名时按 `story-suite-YYYYMMDD-HHMMSS` 生成，同秒重名加两位递增后缀。
+`start` 返回 `next_action=poll_after_interval` 与 `next_interval_sec=15` 时，宿主随即创建绑定当前 suite 的 heartbeat（§3.5），后续由定时唤醒驱动。
+
+`status` 只读诊断，不消费事件、不回复、不计观测，不能代替 `poll`。它的 `runs` 列出每次运行目录，按 `live.jsonl` 中的 `cli_run_started` 对照 `cli-runtime/<id>/run.json` 查回合、会话和状态。
+
+未指定 suite 名时按 `story-suite-YYYYMMDD-HHMMSS` 生成，同秒重名加两位递增后缀。
 
 阶段性 CLI 另核本次候选、已冻结 demo 身份、观察项、次数和失败处置。[2.0.10 的窗口决定](../doc/spec/2.0.10/00-版本范围.md#阶段性-cli-与可比证据)只适用于该版。历史批准不能复用。
 
-Case 依次启动。前一个取得有效 run-id、worker、租约和活动状态后再启动下一个，已启动的 worker 可并行。启动失败先查活动指针、工作区、进程、租约和原始输出。当前 `startup.max_attempts` 为 3，包含首次启动。它只用于启动恢复，不能扩大用户许可的业务尝试次数。保留失败证据，继续其他已获准的独立 Case。租约只表明进程是否存活，不能判断业务快慢。不要另套超时或截断输出。
+Case 依次启动。前一个取得有效 run-id、worker、租约和活动状态后再启动下一个，已启动的 worker 可并行。启动失败先查活动指针、工作区、进程、租约和原始输出。当前 `startup.max_attempts` 为 3，包含首次启动。
+
+它只用于启动恢复，不能扩大用户许可的业务尝试次数。保留失败证据，继续其他已获准的独立 Case。租约只表明进程是否存活，不能判断业务快慢。不要另套超时或截断输出。
 
 ### 2.1 CLI 配置组与单 Case 故障重跑
 
@@ -197,21 +209,45 @@ Case 依次启动。前一个取得有效 run-id、worker、租约和活动状�
 一次 `poll --wait-sec 0` 是完整事务：读取 suite 全部 Case，并行消费所有非终态 Case 的新事件、模型输出、阶段和状态，把每个真实
 `awaiting_reply` 连同「这一关按规划本该表达什么」交给宿主，最后统一计算稳定状态。poll 自身不等待，等待只来自定时器。
 
-查看 [3.1 的进度判断](scripts/phase_state.py)。`current_phase` 是当前观察值，`highest_phase_reached` 保留本次最远进度。可见位置依次为受理 `intake`、取得来源 `source_acquired`、蓝图 `blueprint`、设计交接 `design_handoff`、施工 `construction`、完成 `completed`。实际路径不必逐个经过所有位置。
+查看 [3.1 的进度判断](scripts/phase_state.py)。`current_phase` 是当前观察值，`highest_phase_reached` 保留本次最远进度。
+
+可见位置依次为受理 `intake`、取得来源 `source_acquired`、蓝图 `blueprint`、设计交接 `design_handoff`、施工 `construction`、完成 `completed`。实际路径不必逐个经过所有位置。
 
 只取件的任务可以在取得来源时达到目标，工程交付也可能无需成文。`story_done_at` 只记首次观察到非空本地稿的时间，不能用来认定正式登记、独审或本单完成。
 
-每次返回 `suite_terminal`、`selected_case_count`、`host_policy`、动态 `cases`、`interactions`、`adaptive_reply_requests`、`automation_stability`、`next_action`
-（`poll_after_interval` / `reply_then_poll` / `finalize`）、`progress_changed`、`changes` 与 `next_interval_sec`。每个 Case 条目同时给出当前 `run_id`、`segment`（`initial` / `update`）、`session_id`、聚合终点 `closure`、实时隔离扫描 `isolation`、已固定检查点与派生动作 `action`（`answer_question` / `fetch_full_prompt` / `capture_checkpoint` / `await_initial_review` / `conclude_normal` / `preserve_contaminated` / `wait_progress` / `terminal`）。只有 `poll_suite` 推进游标并登记观测，`poll` 与 `watch` 共用这次更新；正式驱动同一时刻只开一个 suite 观察入口。
+同一时刻只开一个 suite 观察入口。`poll` 与 `watch` 共用 `poll_suite` 推进游标和登记观测。
+
+| 先判断 | 看哪些字段 |
+|---|---|
+| 整组是否结束 | `suite_terminal`、`selected_case_count`、`host_policy`。按 `next_action` 选择 `poll_after_interval`、`reply_then_poll` 或 `finalize` |
+| 哪一案有变化 | `cases` 中的 `run_id`、`segment`（`initial` 或 `update`）、`session_id`、`closure`、`isolation` 和检查点 |
+| 当前该做什么 | 看逐案 `action`。先处理隔离问题，再取完整原话、回复或固定检查点。等待评审、正常结束与终态分别处理 |
+| 能否继续等 | `interactions`、`adaptive_reply_requests`、`automation_stability`、`progress_changed`、`changes` 与 `next_interval_sec` |
 
 ### 3.2 每一关由宿主回答
 
-**业务答复与观察分开。** 所有 Case 中性推进。按原问、实际立场、投递理由、实投和产品接收逐项核。用户主动提出的真实业务限制仍有效。若某项答法仅为达到测试终点而设，即使写入预备立场、改为编号或被产品成功登记，也属于测试干预。保留实际输入，受影响的行为和耗时仅供诊断。阶段选择、工程工序、文件清单和停止位置均不得从观察目标反推。
+**业务答复与观察分开。** 所有 Case 中性推进。按原问、实际立场、投递理由、实投和产品接收逐项核。用户主动提出的真实业务限制仍有效。若某项答法仅为达到测试终点而设，即使写入预备立场、改为编号或被产品成功登记，也属于测试干预。
 
-装置不自动应答。宿主遵循固定原则：**按本案已经给出的事实与权限回答当前问题。技术安排由研发依实际工作决定。需要新增业务决定时说明缺少哪一项依据。** `interaction-script.yaml` 记的是需求方在每一关的**立场**和该交出的材料，并按 `segment: update`（缺省 `initial`）隔离初段与续更段立场，宿主按当时情境用自己的话说出那个意思；逐字照抄会在关卡漂移时把后面的话提前送进前面的关卡。独立观察者首屏固定要求：**先核当前回合完整原话。只答本案原件授权你决定的业务事项，依据同一项真实立场答复。技术取舍交研发执行者。当前没有需业务方决定的问题且仍有获准待办时，经外层入口续行。停测由外层按已获准窗口办理。原件不全时先取原件，将未核实事项保留为未知。** 仅当显式持有独立观察者首屏/上下文时才记录 `observer_neutral`；无独立观察者会话时留空观察者会话身份并归因宿主。每一关三步：
+保留实际输入，受影响的行为和耗时仅供诊断。阶段选择、工程工序、文件清单和停止位置均不得从观察目标反推。
 
-1. 读 `adaptive_reply_requests[]`：worker 按真实事件顺序收齐本轮全部助手 `text` 片段并去重 DSH 整段重放（不按 4000 字截断），原文写进 `prompts/turn-<n>.txt`（`prompt_ref`）并透传 `model_prompt`、`prompt_complete`、`prompt_source`；`question` 只是前 1200 字摘要（`question_truncated` 为真时作答前必读完整全文）。`prompt_complete` 为假（源事件截断且无法从 `cli-runtime` 或父原生会话恢复唯一全文）时，装置拒绝答复与投料，先核原件再继续；合成技术待办单列 `synthetic_notice`，不冒充业务原问。`run_id` 与 `turn` 是这一问的身份，回话原样带回；同时 `poll` 运行纯 Node 5 秒只读探针（`story-cli status --json`）核结构化 `(question, basis)`，分别按 `(segment, question, basis)` 与 `(run_id, segment, turn)` 去重，离开等待态或结构化关卡失效时清窗留史。`candidate_steps` 列出**当前段（`initial` 或实际进入的 `update`）**、等待类型一致且还没答过的全部规划条目，每项有 `id / text / deliver / expected_kind / expected_phase / expected_turn / segment / phase_ready`：`expected_phase`、`expected_turn` 与 `phase_ready` 只作软提示展示，不作候选过滤或硬拒条件；是不是这一问、立场等不等价由宿主读完整问题判断。
-   `planned_*` 是首个候选的派生展示，没有候选时为空并在 `plan_note` 写明，按 `answered` 只答所问；`script_cursor` 是第一个未答条目的位置；
+**只回答实际收到的问题。** 原件缺失时先取原件，未核实的内容保留未知。技术选择交研发执行者。需要新增业务决定时指出缺少哪一项依据。观察停点只供外层决定是否停测。
+
+`interaction-script.yaml` 记录需求方立场和材料。默认段是 `initial`。只有实际进入 `update` 后才使用续更立场。按本轮情形回答，不把后续答复提前送出。
+
+只有独立观察者确实拿到对应首屏与上下文时才记 `observer_neutral`。没有该会话证据，留空身份，动作归宿主。
+
+1. 读 `adaptive_reply_requests[]`，按以下顺序找回原问。
+
+   | 要核什么 | 判断依据 |
+   |---|---|
+   | 哪次提问 | 原样带回 `run_id` 和 `turn`。看 `segment`，避免串案或跨段 |
+   | 问题全文 | worker 按事件顺序收集助手 `text` 并去掉 DSH 的整段重放。看 `model_prompt` 和 `prompt_ref` 指向的 `prompts/turn-<n>.txt`。完整原文不按 4,000 字截断 |
+   | 能否回答 | `question` 最多显示前 1,200 字。按 §3.3 核 `prompt_complete` 和 `prompt_source`。摘要、`synthetic_notice` 均不能代替实际原问 |
+   | 是否已经回答 | `poll` 另用限时五秒的 Node 只读探针查询已装 `story-cli status --json`。有结构化问题时按 `(segment, question, basis)` 去重，停轮按 `(run_id, segment, turn)` 去重。离开等待态或原问题失效时清窗留史 |
+   | 哪些立场能用 | `candidate_steps` 给出当前段、等待类型匹配且未答的 `id / text / deliver`。按原件核含义。`expected_kind / expected_phase / expected_turn / segment / phase_ready` 帮助定位，预期阶段、回合与就绪提示不能代替判断 |
+
+   `planned_*` 展示首个候选。无候选时查 `plan_note`。`script_cursor` 指向第一个未答项，按 `answered` 核本轮所问。
+
 2. 判断属于哪一种、说什么，用 `--reply-kind` 如实标注：
 
    | `--reply-kind` | 什么时候用 | 说什么 |
@@ -259,7 +295,11 @@ Case 的 `answered_steps` 是本 attempt 已答条目的集合（新 attempt 从
 
 ### 3.3 原话取不到或被截断时
 
-`prompt_complete` 为真时，`model_prompt`（及 `prompts/turn-<n>.txt`）即是本轮完整原文（`prompt_source` 为 `cli_text_events` / `cli_runtime_events_recovered` / `native_session_recovered`）。当 `prompt_complete` 为假（模型没发 `text` 事件，或事件带 `source_truncated: true` 且 `cli-runtime` 与原生父会话里都找不到唯一完整正文）时，Case 动作会标为 `fetch_full_prompt` 且 `reply` 被拒：先核该 run 的 `events.jsonl`、`cli-runtime/<runtime-id>/events.jsonl` 或原生父会话原件，拿不到原话时不答、不同意、不投料；只有原件证实本轮确无实问时才允许 `neutral`。
+| 实得 | 下一步 |
+|---|---|
+| `prompt_complete=true` | 读 `model_prompt` 或 `prompts/turn-<n>.txt`。来源可能是 `cli_text_events`、`cli_runtime_events_recovered` 或 `native_session_recovered` |
+| 没有正文或事件已截断，且无法恢复唯一全文 | 按 `fetch_full_prompt` 核 run 的 `events.jsonl`、`cli-runtime/<runtime-id>/events.jsonl` 和原生父会话。未核清时不答、不投料、不作授权判断 |
+| 原件证明确无业务问题 | 再核实际获准待办。只有具备续行条件时才允许 `neutral` |
 
 ### 3.4 关卡漂移：换回法，不换话术
 
@@ -277,7 +317,12 @@ heartbeat 绑定 suite-id，每次唤醒只执行一次 `poll --wait-sec 0`：
 - 失败先查原操作。只有权限仍有效且确认重试安全的查询可重试一次。启动、回复或写入结果不明时先核原事件，不能重复投递。仍未恢复时按 15 秒节奏观察并报告。
 - 只在 suite 终态、装置或 CLI 故障、需要用户拍板时向用户说话。
 
-`watch` 是敲门器，按间隔委托一次零等待 `poll` 并把结果存到 `output/story/<suite>/host/last-poll.json`，仅在 `suite_terminal`、存在可执行逐案动作（`answer_question` / `fetch_full_prompt` / `capture_checkpoint` / `ready_for_update` / `conclude_normal` / `preserve_contaminated` / `review_pending_host_check`）或 poll 连续失败三次时退出并打印原因。已固定初段快照且保活等待评审的 Case（`action: await_initial_review`）**不触发** `watch` 退出，避免阻断或干扰同批另一 Case 的正常提问；`watch` 也不按静默时长自动停止或重跑。
+`watch` 按间隔调用零等待 `poll`，保存到 `output/story/<suite>/host/last-poll.json`。以下情形会退出并报告原因。
+
+- 整组达到 `suite_terminal`，或 poll 连续失败三次。
+- 有逐案动作需要处理，如 `answer_question`、`fetch_full_prompt`、`capture_checkpoint`、`ready_for_update`、`conclude_normal`、`preserve_contaminated` 或 `review_pending_host_check`。
+
+`await_initial_review` 表示已固定初段快照、仍在保活等审。它不让 watch 退出，其他案例可以继续。静默时长不触发自动停止或重跑。
 
 ```powershell
 python test/scripts/run_multi_case.py watch --suite-id story-suite-20260822-140000 --interval 60
@@ -308,7 +353,12 @@ CLI 测试的后台 `watch` 因内存被回收时，宿主直接按上一段恢�
 
 Case 中用 `kind: story` 时要写 `delivery: local` 或 `submitted`。命令行 `story` 简写指本地。蓝图按原生设计关联定位，直接走 Framework 的案例用本案的 `blueprint_id`。观察目标只改变观察侧，不能给产品增加业务要求。
 
-自动 Case（`interactive: false`）到达终点后装置自己停；未到终点而确有用户提前停止授权或外部确阻时，必须显式带 `--early-end-ref` 原件有据早停 `conclude`（§4.2），逐 Case 生效。判断是否“已核干净”（能否回流、续更或进入正式评分）必须同时满足 `isolation.contaminated == false`（含无同 run 宿主确认污染登记）与 `pending_host_check_count == 0`（或当前事件集已由宿主经 `resolve-isolation --disposition clear_pending` 核清）；宿主经 `resolve-isolation --disposition confirm_contaminated` / `acknowledge_contaminated` 确认污染后，该裁定在同一 run 后续正常刷新中持续生效，禁止新回复、禁止续更且无正式评分资格。
+自动 Case（`interactive: false`）到达观察终点后自动停。确有提前停止授权或外部阻断时，逐案带 `--early-end-ref` 原件按 §4.2 办理。
+
+**进入回流、续更或正式评分前核隔离。** 同时确认 `isolation.contaminated == false` 和 `pending_host_check_count == 0`。存在待核项时由宿主按当前事件集据实处理。
+
+- 已核清的待办可用 `resolve-isolation --disposition clear_pending` 登记。
+- 经 `confirm_contaminated` 或 `acknowledge_contaminated` 确认污染后，同一 run 后续刷新仍保留原判。禁止新回复、续更与正式评分。
 
 交互 Case（`interactive: true`）在第一检查点（`awaiting_kind: initial_checkpoint`）保全现场，最后一问见 `pending_question`。
 只有当前问题独立于测试停点、确属本段需求且立场及许可明确时才作业务答复。产品已有真实交付决定时只按原件记录，普通问答省略交付标注。既有 Case 中仅为终点预设的技术阶段、送审或覆盖答法退出当前验收，原记录仅用于追溯。
@@ -346,7 +396,9 @@ Case 中用 `kind: story` 时要写 `delivery: local` 或 `submitted`。命令�
 `--early-end-ref` JSON 规范（拒绝 YAML frontmatter、`kind`/`case`/`suite` 别名及散文猜测；原件必须位于被测工作区、`demo/` 与开发仓源码外，通常放在 `output/evidence/<题>/`）：
 
 - 公共必填字段：`stop_kind`、`suite_id`、`case_id`、`segment`、`message`（用户原始指令原文）、`timestamp`、`source`（来源定位）；存在活跃 `run_id` / `turn` 时核对一致。
-- `observation_stop` 额外必填：`end_at`（标准 `end_at` 对象）与布尔 `allow_beyond`；入队与 worker 消费时比较获准目标与实际窗口。若 `end_at` 落在编码前且 `allow_beyond: false`，不得仅凭目标目录没有编码文件证明未启动，必须从原生执行/调用事件证明编码从未在同一调用或后续轮次启动，否则拒绝 `observation_stop` 签名。
+- `observation_stop` 额外必填：`end_at`（标准 `end_at` 对象）与布尔 `allow_beyond`；入队与 worker 消费时比较获准目标与实际窗口。
+
+  若 `end_at` 落在编码前且 `allow_beyond: false`，不得仅凭目标目录没有编码文件证明未启动，必须从原生执行/调用事件证明编码从未在同一调用或后续轮次启动，否则拒绝 `observation_stop` 签名。
 
 ```powershell
 # 正常收工（要求产品无剩余业务待办、状态可知、阅读完整且无待续初段保活）
@@ -364,7 +416,15 @@ python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-1
 
 `conclude` 在模型这一轮结束时生效：worker 在轮与轮之间再次复核 `run_id`、当前段、最新 `closure` 及检查点双端摘要；若普通收工或观察停测校验失效则立即拒绝并把 `last_conclude_rejected` 落盘；生效后退出续话循环，门禁照跑、产物齐全。
 
-非终态 `story_gate` 经 5 秒纯 Node 状态探针与完整原话确认为无真问且产品仍有可做工作时，同一 `(run_id, segment, turn)` 窗口先去重（重复投送不累加计数也不重置计数），至多入队一次有界中性催办；跨轮仅认**同一责任对象**的有方向实质解阻/收件（如阻塞消除恢复 `ready`/`constructable`、同 CU 同义务从开项转为 `closed` 或有效 `reused`、新收审查结论、同一发布件首次读回、真实业务问题获答并已接收）才重置连续无进展计数（禁止用任意文件遍历、`ready -> blocked`、新增阻断、仅 `target_closed` 翻真、状态同义改写、阶段数变化或未收首答重置；两类变化并存时指认实际推进对象且不掩盖新增阻断）。连续两个无实质进展新停轮后，第 3 个无问无进展停轮派生 `case_action: stalled_no_question` 并停报维护者（保留三轮窗口与摘要）；模型在一轮里陷入循环、无法核真问/进展或长时间无产出（`events_idle_sec` / `stalled`）时，同样按故障向用户报告现象与依据，由用户决定处置（宿主不自行获得停测权限）：
+非终态 `story_gate` 须从完整原问和五秒只读探针核实没有真实问题、仍有获准待办。同一 `(run_id, segment, turn)` 最多排入一次中性续行。重复投送不增加或重置停滞计数。
+
+| 看见的变化 | 是否重置无进展计数 |
+|---|---|
+| 同一对象实质解阻，恢复 `ready` 或 `constructable`，同一义务已 `closed` 或有效 `reused` | 是，保留对象与前后条件 |
+| 新收审查结论、同一发布件首次读回、业务问题已答且实收 | 是，核本次收件。另有新增阻断时分别记录 |
+| 遍历文件、状态换说法、阶段数变化、只到观察终点、未收首答、从可用变为阻断 | 否 |
+
+连续两个新停轮没有实质进展后，第三次仍无问无进展就报 `stalled_no_question`，保留三轮窗口和摘要。出现轮内循环、原问或进展无法核实、长时间无产出时也要报告 `events_idle_sec`、`stalled` 等可查事实，按实际授权处理。停滞不授予宿主自行停测的权限。
 
 - 重启这一个 Case：`retry --suite-id <suite> --case <case-id> --reason "<用户同意的理由>"`，走 §2.1 的干净基线链路（attempt+1），其他 Case 不动；
 - 仅强停获准的单个 Case（不碰同批其他 Case 的 worker/session/游标，优先选可保全的 `conclude`，必要时才强停）：`stop --suite-id <suite> --case <case-id> --run-id <run> --stop-kind <stop_kind> --early-end-ref <严格JSON原件> [--force]`；`--run-id` 或原件不匹配时拒绝且不杀进程；
@@ -391,7 +451,9 @@ python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-1
 | 检查器给出不通过结论 | `gate_failed` | 1 | 被测对象的账 |
 | 进程真的不在了 | `worker_lost` | — | 进程丢失 |
 
-本地稿结构检查由 [run_case.py](scripts/run_case.py) 的 `_run_story_gates` 运行 `story-cli check --json`。同一检查输入可以复用已有结果，输入变化须重验。查 `gate_diagnostics.json` 和相应 `gate_*.log`，分清不适用、未跑成、复用已有结果和本次检查结论。不能把装置失败当作正文不合格，也不能把结构通过当作语义签收。
+本地稿结构检查由 [run_case.py](scripts/run_case.py) 的 `_run_story_gates` 运行 `story-cli check --json`。同一检查输入可以复用已有结果，输入变化须重验。
+
+查 `gate_diagnostics.json` 和相应 `gate_*.log`，分清不适用、未跑成、复用已有结果和本次检查结论。不能把装置失败当作正文不合格，也不能把结构通过当作语义签收。
 
 **本域不设时限与轮次上限**：`soft_timeout` / `hard_timeout` / `phase_hard_timeout` / `max_turns` / `reply_wait_sec` 写进配置会被
 `run_case.py` 启动即拒绝。worker 停在 `awaiting_reply` 会一直等，每 5 分钟发一条 `awaiting_reply_stale` 事件、Case 条目带 `waited_sec`，
@@ -463,7 +525,9 @@ output/story/<suite-id>/
 | `system` | 需求系统里那张单（`destination` 指文件） | 上游正文或评审回稿被更新，update 取上游时取回 |
 | `review_human_zone` | 宿主指定的那条 D 议题的人工区 | 评审人表态；静态意见只写结论与意见，见下 |
 
-**历史双件 Case 专用（仅限本次实际启用 update、沿用历史双件且显式声明 `review_human_zone` 的 Case）**：2.0.5 的 auto-topup 按已启用的本地材料/系统回流投放；car-key-sharing 里此项为未启用的备料，不投第二段。以下是旧载体协议：宿主读第一检查点那份 Review，按语义为每条静态意见选它真实对应的 D 议题，写一份 UTF-8 YAML 非空列表，每项
+**历史双件 Case 专用（仅限本次实际启用 update、沿用历史双件且显式声明 `review_human_zone` 的 Case）**：2.0.5 的 auto-topup 按已启用的本地材料/系统回流投放；car-key-sharing 里此项为未启用的备料，不投第二段。
+
+以下是旧载体协议：宿主读第一检查点那份 Review，按语义为每条静态意见选它真实对应的 D 议题，写一份 UTF-8 YAML 非空列表，每项
 `{source_item: 1, decision_id: D1, verdict: 需修改, opinion: <原意见>}`。`source_item` 按 Case 里各 `review_human_zone` 源的声明顺序、
 条目顺序从 1 连续编号，只指已有输入的位置；文件要恰好覆盖每一条一次，`decision_id` 不重复，`verdict` 与 `opinion` 等于静态意见
 （按 YAML 解析后的值比，不比缩进与引号）。找不到真实对应的 D 时停下，把未投的那条意见交维护设计者裁定，不伪造 D、不塞进相似议题。
@@ -488,8 +552,14 @@ python test/scripts/run_multi_case.py finalize `
   --suite-id story-suite-20260822-140000 --promote
 ```
 
-- Case 已终态且 workspace 存在就回灌；成功或失败 Case 的 `doc/features/<feature>` 都独立复制到维护仓 `doc/features/`（实际续跑过第二段的
-  终态另名 `<feature>-update`，回流身份按实际走到的段落定，不按计划的 `after_initial` 推断），目标已存在时仅内容完全相同视为已回灌，否则保留双方并记录冲突。检查点与 finalize 各把工作区全局 `doc/usage.json` 原字节留到该运行的 `usage/<point>/`，缺失记 missing、已固定的不覆盖。finalize 还把 dsh 原生会话原件（父会话按记录的 session_id，子会话按父会话登记的 childId）复制到 `native-sessions/`。缺失、多候选、复制失败记在 manifest 的 `not_captured`，解不出、头部 id/cwd 或 parentSession 不符记在该会话的 `problems`（父会话头部不符时不采它登记的子会话），任一项都让 `status` 为 `incomplete`：拷到文件不等于取得本次可信原件，已复制的原字节照留；dsh 的 JSON 流会截断长字符串，事件里的 `source_truncated` 标出哪些记录不完整，原样核对以会话原件为准。
+| 归档对象 | 实际保留内容 |
+|---|---|
+| 终态文档 | 获准回流且工作区存在时，成功和失败 Case 的 `doc/features/<feature>` 分别复制到维护仓。实际走过第二段才用 `<feature>-update`。目标相同免写，不同则保存冲突双方 |
+| 使用记录 | 检查点和 finalize 分别把 `doc/usage.json` 原字节留到该运行的 `usage/<point>/`。缺失记 missing，不覆盖已固定的版本 |
+| DSH 原生会话 | 按 `session_id` 取父会话，按其登记的 `childId` 取子会话，存入 `native-sessions/`。头部身份不符时不从该父会话继续取子项 |
+
+缺失、多候选或复制失败记入 manifest 的 `not_captured`。解码失败或头部 id、cwd、parentSession 不符记入 `problems`。任一项都使状态为 `incomplete`。保留已复制的原字节。事件标为 `source_truncated` 时回会话原件核全文。
+
 - **源码默认只保留差异。** 只有本次实际终点为 `delivery`，终态为 `finished` 且 `target_closed`，隔离干净、未强停，并提供绑定同一 `suite_id / case / run_id` 的 `--source-promotion-ref <授权原件>`，才可进入逐文件核对。每案分别认权，授权参数可重复。
 - **逐文件检查。** 目标与 suite 基线相同时可写入。已等于该 Case 结果时记已完成。两者都不同就保留人工改动并记冲突。删除只记录，不执行。
 - 不满足写入条件时，源码差异保留在 `source-diff/files/`，在 `promotion-manifest.json` 记录原因。文档回流单独判断。`--promote`、终点选择和运行成功均不授予源码写权。
@@ -515,32 +585,52 @@ python test/scripts/run_multi_case.py finalize `
 
 **同一验证目的只组一次。** 修改前从原有场景与节点找到能分辨故障和合法输入的最小真实入口。已能区分就复用；增强时替换同一入口的错误断言或补必要输入。新建长流程先核哪些实际后果只有整条链能观察，并复用被测动作之前的已有前态。按[测试清单](inventory/README.md)维护节点与场景。
 
-同一对象已就绪的独立节点一次传给 `affected`，需要的独立通道用同次 `--lane`。手选整文件、同类和具体方法重叠时保覆盖它们的目标。显式选例、按影响升级、完整交回分别按表执行，不能缩减里程碑覆盖。按改动选例时，省略基线取当前工作树，给 `--base` 则选该提交到 HEAD。精确目标按已知独立组数收窄 worker，其余沿原上限 8。保留真实状态前后关系、类夹具、共享装配和内存错峰。
+同一对象已就绪的独立节点一次传给 `affected`，需要的独立通道用同次 `--lane`。手选整文件、同类和具体方法重叠时保覆盖它们的目标。显式选例、按影响升级、完整交回分别按表执行，不能缩减里程碑覆盖。
 
-**用实际回执决定复验。** 交回引用原 `summary.json`，核选择范围、执行节点、未映射项和最慢 worker，按[用时预算](tests/README.md#用时预算)查同一 worker 内长类集中与重复准备。缺映射先核独有价值，再补映射或合流，不能以登记本身证明有效。一次失败只复现真实失败节点，修复后将直接受影响的同版验证一次合跑。已通过的入口仅在受测输入、共享依赖、装配或所需断言发生变化，或确需完整验收时重跑。只有一个独立组、诊断、资源限制和中止恢复均可按实际条件单跑，交代原因。保留原始失败回执，临时探针只回答现有流程取不到的事实。实际 CLI 仍按 §1–2 授权。
+按改动选例时，省略基线取当前工作树，给 `--base` 则选该提交到 HEAD。精确目标按已知独立组数收窄 worker，其余沿原上限 8。保留真实状态前后关系、类夹具、共享装配和内存错峰。
 
-**手选验证的实际范围。** `affected` 在装配前读取[步骤归属](../doc/release/维护操作.md#41-先看职责再解释差额)和已有回执。对当前在途交付源命中的步骤，相关整文件、类、组合和重通道要有同一交付源、环境与有效输入上的真实首节点通过记录。遗漏首节点、加 `-k` 或换附加通道都不能代替记录。缺项返回一次可并行提交的精确命令。已明确无关的测试、单个精确方法及轻量静态检查仍可直接排查。多步首节点可同跑。最新实际失败优先。配置重复或首节点文件缺失时由维护设计者修正，估算差额不阻止执行。
+**用实际回执决定复验。** 交回引用原 `summary.json`，核选择范围、执行节点、未映射项和最慢 worker，按[用时预算](tests/README.md#用时预算)查同一 worker 内长类集中与重复准备。缺映射先核独有价值，再补映射或合流，不能以登记本身证明有效。
 
-**自动控制复验成本。** 同一手选组合的失败能归到实际节点，其他通道通过且仅失败方法体改变或输入未变时，先复验失败方法，改过的方法覆盖其参数变体。修正后连续出现三个不同故障时，未修正的相关重试在装配前停下。按回执查最初失败位置、对象和夹具，修过的失败方法可以先局部验证，真正的共享输入变化按新范围验证。若须修改原设计或判断失败原因有分歧，按原质疑流程交回。无关工作继续。
+一次失败只复现真实失败节点，修复后将直接受影响的同版验证一次合跑。已通过的入口仅在受测输入、共享依赖、装配或所需断言发生变化，或确需完整验收时重跑。只有一个独立组、诊断、资源限制和中止恢复均可按实际条件单跑，交代原因。
+
+保留原始失败回执，临时探针只回答现有流程取不到的事实。实际 CLI 仍按 §1–2 授权。
+
+**手选验证的实际范围。** `affected` 在装配前读取[步骤归属](../doc/release/维护操作.md#41-先看职责再解释差额)和已有回执。对当前在途交付源命中的步骤，相关整文件、类、组合和重通道要有同一交付源、环境与有效输入上的真实首节点通过记录。遗漏首节点、加 `-k` 或换附加通道都不能代替记录。
+
+缺项返回一次可并行提交的精确命令。已明确无关的测试、单个精确方法及轻量静态检查仍可直接排查。多步首节点可同跑。最新实际失败优先。配置重复或首节点文件缺失时由维护设计者修正，估算差额不阻止执行。
+
+**自动控制复验成本。** 同一手选组合的失败能归到实际节点，其他通道通过且仅失败方法体改变或输入未变时，先复验失败方法，改过的方法覆盖其参数变体。修正后连续出现三个不同故障时，未修正的相关重试在装配前停下。
+
+按回执查最初失败位置、对象和夹具，修过的失败方法可以先局部验证，真正的共享输入变化按新范围验证。若须修改原设计或判断失败原因有分歧，按原质疑流程交回。无关工作继续。
 
 同一候选、工作树、环境与组合中，若 pytest 失败而 `failure-modes` 已实跑通过，仅测试模块改变或无变化时，可自动延后该重通道。M16 也读测试源码，旧通过仅是延后依据，不计本次通过。局部通过后再走原组合。产品或共享输入改变、通道自己失败、原件不足以证明可延后时，仍执行必要通道。
 
-`selection.retry` 记录原请求、实际处置与依据，`--repeat-reason` 只留文字。装配前拦截或局部通过返回 2，实际失败按失败结果。核本次 `steps` 和 `requested_coverage_complete`，未覆盖原请求不能签完整通过。测试期间身份变化的回执不用于后续自动复用。按改动选例、full 和 handback 的完整验证不缩减。
+`selection.retry` 记录原请求、实际处置与依据，`--repeat-reason` 只留文字。装配前拦截或局部通过返回 2，实际失败按失败结果。
 
-每步日志及 `summary.json` 在 `output/verify/<时刻>-<场景>/`。报告按实际选择范围记收集、通过、失败、跳过、未执行、准备和墙钟，保留失败步骤退出码。定向、full、handback 与第二装配分别记录，重叠时段按墙钟计。离线用时目标按本次有效方案，例如 2.0.9 第四需求的[约五分钟理想目标](../doc/plan/2.0.9/2026-12-11-DevOps执行架构与全量能力重构/03-全量验收与测试裁定.md)。测试因内存紧张或后台回收中止时按[根契约 §5](../AGENTS.md#5-预算与测试)重跑并保留原件。 [预算早期差分](../doc/release/维护操作.md#41-先看职责再解释差额)不会触发另一次测试。
+核本次 `steps` 和 `requested_coverage_complete`，未覆盖原请求不能签完整通过。测试期间身份变化的回执不用于后续自动复用。按改动选例、full 和 handback 的完整验证不缩减。
 
-按[用例构建标准](tests/README.md#用例构建标准)保留真实消费者能分辨的结果与合法变体。同一后果优先合流，旧需求退场时删除独有旧断言，新增或增强须说明原先无法揭露的故障并遵守用户授权。共用装配模板或安装包的用例只读共享前态，进入写入动作前复制所需状态。用例编写、pytest 缓存和慢用例排障见[离线测试说明](tests/README.md)。Node 进程内宿主的形态与环境还原覆盖见 [test_node_host.py](tests/test_node_host.py)；排查真实进程差异用 `STORY_TEST_NODE_HOST=0`，需导出实际调用原件时设 `STORY_TEST_NODE_HOST_LOG=<目录>`。
+每步日志及 `summary.json` 在 `output/verify/<时刻>-<场景>/`。报告按实际选择范围记收集、通过、失败、跳过、未执行、准备和墙钟，保留失败步骤退出码。定向、full、handback 与第二装配分别记录，重叠时段按墙钟计。
+
+离线用时目标按本次有效方案，例如 2.0.9 第四需求的[约五分钟理想目标](../doc/plan/2.0.9/2026-12-11-DevOps执行架构与全量能力重构/03-全量验收与测试裁定.md)。测试因内存紧张或后台回收中止时按[根契约 §5](../AGENTS.md#5-预算与测试)重跑并保留原件。 [预算早期差分](../doc/release/维护操作.md#41-先看职责再解释差额)不会触发另一次测试。
+
+按[用例构建标准](tests/README.md#用例构建标准)保留真实消费者能分辨的结果与合法变体。同一后果优先合流，旧需求退场时删除独有旧断言，新增或增强须说明原先无法揭露的故障并遵守用户授权。共用装配模板或安装包的用例只读共享前态，进入写入动作前复制所需状态。
+
+用例编写、pytest 缓存和慢用例排障见[离线测试说明](tests/README.md)。Node 进程内宿主的形态与环境还原覆盖见 [test_node_host.py](tests/test_node_host.py)；排查真实进程差异用 `STORY_TEST_NODE_HOST=0`，需导出实际调用原件时设 `STORY_TEST_NODE_HOST_LOG=<目录>`。
 
 ### 5.1 宿主桥与原生阶段核验通道（OpenCode / DSH）
 
-Framework 的 `harness-runner.ts --execute-verifier --phase <阶段> --feature <Feature id>` 承担原生阶段核验。装配身份取 [Framework pin](config/framework-under-test.json)，DSH 经官方 `deepseek-harness` adapter 物化，运行侧加载测试专用 interactive 配置（§2.1）。核固定发布树、原生入口与物化证据时选用：
+Framework 的 `harness-runner.ts --execute-verifier --phase <阶段> --feature <Feature id>` 承担原生阶段核验。
+
+装配身份取 [Framework pin](config/framework-under-test.json)，DSH 经官方 `deepseek-harness` adapter 物化，运行侧加载测试专用 interactive 配置（§2.1）。核固定发布树、原生入口与物化证据时选用：
 
 ```powershell
 python test/scripts/verify.py affected test/tests/test_verifier_chain_in_workspace.py
 python test/scripts/verify.py assembly
 ```
 
-核 Framework 自己的 adapter 清单时，在 `demo/framework/harness` 下运行 `npx ts-node scripts/check-adapter-catalog-consistency.ts --framework-root <仓根>\demo\framework`。Story 独立读审、蓝图独立质询和知识独审的实际行为分别从各自报告与已授权的运行取证（§6.3）。
+核 Framework 自己的 adapter 清单时，在 `demo/framework/harness` 下运行 `npx ts-node scripts/check-adapter-catalog-consistency.ts --framework-root <仓根>\demo\framework`。
+
+Story 独立读审、蓝图独立质询和知识独审的实际行为分别从各自报告与已授权的运行取证（§6.3）。
 
 ### 5.2 verifier smoke（真实 CLI，独立于 Story）
 
@@ -558,7 +648,9 @@ python test/scripts/verify.py affected test/tests/test_verifier_smoke.py
 
 ### 5.3 作者起手通道
 
-作者入口从[扩展清单](../extensions/devops/manifest.yaml)的阶段绑定追到 `base/hooks/<阶段>/author.md`。核原生阶段输入、正式作者任务与义务的实际消费可用 `python test/scripts/verify.py affected test/tests/test_knowledge_task.py`。在已物化的隔离工程手工定位知识任务时，按当前阶段作者页选择参数；工程内入口为 `doc/extensions/devops/base/hooks/shared/knowledge-task.mjs`。记录读到的任务与实际生效窗口。
+作者入口从[扩展清单](../extensions/devops/manifest.yaml)的阶段绑定追到 `base/hooks/<阶段>/author.md`。核原生阶段输入、正式作者任务与义务的实际消费可用 `python test/scripts/verify.py affected test/tests/test_knowledge_task.py`。
+
+在已物化的隔离工程手工定位知识任务时，按当前阶段作者页选择参数；工程内入口为 `doc/extensions/devops/base/hooks/shared/knowledge-task.mjs`。记录读到的任务与实际生效窗口。
 
 ### 5.4 失效形态全量回归
 
@@ -610,11 +702,17 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 | 等待和返工花在哪里 | `segments` 的 `initial`、`update` 或 `whole`，全程另看 `human_wait_sec` | `*_gap_sec` 是事件间隔估计，并发区间不相加当墙钟。原始失败和再次尝试都保留 |
 | 哪些动作没有结论 | `incomplete_tool_events`、`gate_fail_by_kind`、`gate_unknown_by_kind`、`review_results` | 只有开始、结果缺失、冲突、截断或跨检查点不能归并时只报可证范围，无结论不能算通过 |
 
-**回查旧运行。** 旧报告的六项参照依次为门禁回环时间占比低于 15%、作者每阶段读框架和扩展至多 20 次、读取检查器源码 0 次、同一检查项失败至多 2 次、spec 阶段上下文增量不超过 150K、每阶段 verifier 扩展注入不超过 15KB。保留这些值用于解释旧报告，不能据此替当前工作单元评分。发现读取检查器源码时，查原因、后续动作与隔离影响。
+**回查旧运行。** 旧报告的六项参照依次为门禁回环时间占比低于 15%、作者每阶段读框架和扩展至多 20 次、读取检查器源码 0 次、同一检查项失败至多 2 次、spec 阶段上下文增量不超过 150K、每阶段 verifier 扩展注入不超过 15KB。
+
+保留这些值用于解释旧报告，不能据此替当前工作单元评分。发现读取检查器源码时，查原因、后续动作与隔离影响。
 
 **委派与收件。** 有 DSH 原生会话时对照 `delegations`、实际任务、被审对象和终答。派发、改稿复核、进展问询和控制消息分开。复用会话要按每次派发窗口配对。无法唯一关联的留未知。
 
-`expected_report_file` 和 `story_review_expected_reports` 只表示预期位置。对照 `story_review_actual_reports` 和 `story_review_unique_reports` 还原本轮实际报告。核本轮读者、同一材料和实际报告，再查父方是否接收。委派跨度含等待。缺少原件不能据角色标签推定审查已完成。旧版登记、阶段计数、读取次数与上下文阈值只按原版合同回查。
+`expected_report_file` 和 `story_review_expected_reports` 只表示预期位置。
+
+对照 `story_review_actual_reports` 和 `story_review_unique_reports` 还原本轮实际报告。核本轮读者、同一材料和实际报告，再查父方是否接收。委派跨度含等待。缺少原件不能据角色标签推定审查已完成。
+
+旧版登记、阶段计数、读取次数与上下文阈值只按原版合同回查。
 
 **访问边界。** 实时、检查点与终态都用 `measure_run.scan_events_isolation`，核父会话和保全的子会话。逐案检查工作区与专属系统副本。解析真实 cwd、目录切换、动态路径及 `read_image` 的路径和返回。命令参数里出现读取代码不证明真的读了源码。
 
@@ -622,9 +720,13 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 
 ### 6.2 从证据还原行为
 
-单段检查点初评可在 `checkpoint` 固定 `checkpoints/<point>.review/` 后立即只读进行（不等待 `finalize`），终态后再在 `finalize` 原件上复核对照；全程以保留的 events、runlog、版本对应的输入/产物和报告为依据，不改原件补证据。一次工具事件含多条命令时读完整入参，读取命令、offset/limit、管道截断和实际返回一起核对。
+单段检查点初评可在 `checkpoint` 固定 `checkpoints/<point>.review/` 后立即只读进行（不等待 `finalize`），终态后再在 `finalize` 原件上复核对照；全程以保留的 events、runlog、版本对应的输入/产物和报告为依据，不改原件补证据。
 
-每次评价（含 §4.4 的检查点初评）先按 §0.1 的边界扫该 run 的事件流与已捕获子会话：不仅查绝对路径，也按事件 `cwd`（含命令内目录切换）解析相对路径，识别动态拼接/宿主私有会话库访问（如 `.dsh/sessions`）及 DSH `read_image` 看图越界；结合返回物区分实际访问与仅出现路径文字，被拒/输出不足/截断按原分类留证并交宿主核实际返回。出现隔离工作区以外的真实访问（主仓、兄弟 Case、`test/`、`output/story/`、宿主私有会话库等）时，保留原事件行号、父/子会话归属与受影响段（`initial` / `update`），受污染段停止正式评价（仅可归档事后诊断），未受污染的另一段或同批另一 Case 按各自证据独立判定。投放是否写入，以装置的投放回执为准。
+一次工具事件含多条命令时读完整入参，读取命令、offset/limit、管道截断和实际返回一起核对。
+
+每次评价（含 §4.4 的检查点初评）先按 §0.1 的边界扫该 run 的事件流与已捕获子会话：不仅查绝对路径，也按事件 `cwd`（含命令内目录切换）解析相对路径，识别动态拼接/宿主私有会话库访问（如 `.dsh/sessions`）及 DSH `read_image` 看图越界；结合返回物区分实际访问与仅出现路径文字，被拒/输出不足/截断按原分类留证并交宿主核实际返回。
+
+出现隔离工作区以外的真实访问（主仓、兄弟 Case、`test/`、`output/story/`、宿主私有会话库等）时，保留原事件行号、父/子会话归属与受影响段（`initial` / `update`），受污染段停止正式评价（仅可归档事后诊断），未受污染的另一段或同批另一 Case 按各自证据独立判定。投放是否写入，以装置的投放回执为准。
 
 | 要判断什么 | 可支持的证据 | 替代不了它的 |
 |---|---|---|
@@ -682,7 +784,9 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 金样入口为 [golden/README.md](golden/README.md)。使用前核用户认可的用途、版本与尚未确定的业务口径，区分效果对照与已冻结业务结论；
 金样不作判据的机器否决锚，判据对错按真实依据与中性正反例判。对比金样看需求是否完整准确、关系是否清楚、形式是否适合、责任与交付是否可判断，不要求同名小节、同字数或同句式；
 正文里有依据的新增解释不因模板没列而判错。金样与维护分析留在评价域，不进入被测 Case。
-2026-10-23用户确认：每次评测必须以金样为目标并排核图、表/文字、形态、内容、叙述逻辑、条件/异常、知识及成本；不要求完全相同。每项差距给出金样效果、实际位置、输入与人答差异、作者得到的信息和决定、独审反应、最终结果，判断合理变体、模型波动、机制缺陷、装置问题或证据不足。机制归因须有实际生产/消费位置，不把未覆盖当失败、不将所有差距归随机性、不用金样额外前提代替授权。
+2026-10-23用户确认：每次评测必须以金样为目标并排核图、表/文字、形态、内容、叙述逻辑、条件/异常、知识及成本；不要求完全相同。
+
+每项差距给出金样效果、实际位置、输入与人答差异、作者得到的信息和决定、独审反应、最终结果，判断合理变体、模型波动、机制缺陷、装置问题或证据不足。机制归因须有实际生产/消费位置，不把未覆盖当失败、不将所有差距归随机性、不用金样额外前提代替授权。
 
 测试探针仅用于检验所声明的能力，不是产品规则：不要求模型问完交互脚本中所有备选问题，不要求固定议题标题/D号、图数或金样额外方案。Review未处理不自动构成失败；只核当前工作是否因真实缺依据而需要确认。意见未投放与产品漏处理分开，前者列未覆盖并回测试装置，不追加通用审批或范围外实跑。
 
@@ -690,7 +794,9 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 
 ### 6.5 维护标准与评审
 
-当前单案和双案的具体边界由各自授权确定。运行时按案独立使用中性工作目录及案内 TEMP，以实际 cwd、工具返回和动态路径核跨案访问。先核 pending，再判断各段是否可正式评价。自动充值初段和后续更新独立授权，只有获准后在同一会话续更。各案统一执行 §3.2。核实际观察身份、停轮窗口和投递理由；脚本标签不证明独立观察发生。金样的完整十章、原型、增强图、施工稿、验收与契约用于比较，缺少相应权限或实际证据时留未覆盖。
+当前单案和双案的具体边界由各自授权确定。运行时按案独立使用中性工作目录及案内 TEMP，以实际 cwd、工具返回和动态路径核跨案访问。先核 pending，再判断各段是否可正式评价。自动充值初段和后续更新独立授权，只有获准后在同一会话续更。各案统一执行 §3.2。
+
+核实际观察身份、停轮窗口和投递理由；脚本标签不证明独立观察发生。金样的完整十章、原型、增强图、施工稿、验收与契约用于比较，缺少相应权限或实际证据时留未覆盖。
 
 从[项目评价标准](../doc/DevOps评价标准.md)和本次委托确定适用条目。取证时在原运行记录中注明条目 ID 和实际使用的提交或标准修订。历史结果按当时原件回查。不要求版本目录提供评价文件。通用维护评审与 `doctor` 按[根契约的独立评审要求](../AGENTS.md#6-独立评审)及用户级 `wyk-forge` 执行。
 
@@ -700,4 +806,6 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 | 独立语义 | §6.3 的独立原报告、对象及对应的完整输入、实际发现和最终处置 |
 | 真实效果 | §4.3 的运行身份与原件、§6.2 的实际过程、§6.4 的业务稿、金样与评价结果 |
 
-每条判断绑定条目修订、候选源码/安装身份及实际证据。涉及实跑时记 suite、Case、run/attempt、宿主模型与配置、实际输入、干预和终点；涉及尚未提交的证据对象时保留实际字节与摘要。结构、语义和真实行为分别记录结论，指出未覆盖的事实及其依赖。复用历史证据先核输入、候选、消费者和判法是否仍适用。保存新判断到本次取证记录，并指向原运行；报告发生错误时以原件为准。阶段性 CLI 的结论绑定其获准窗口，正式评分沿 §6.4。
+每条判断绑定条目修订、候选源码/安装身份及实际证据。涉及实跑时记 suite、Case、run/attempt、宿主模型与配置、实际输入、干预和终点；涉及尚未提交的证据对象时保留实际字节与摘要。结构、语义和真实行为分别记录结论，指出未覆盖的事实及其依赖。
+
+复用历史证据先核输入、候选、消费者和判法是否仍适用。保存新判断到本次取证记录，并指向原运行；报告发生错误时以原件为准。阶段性 CLI 的结论绑定其获准窗口，正式评分沿 §6.4。

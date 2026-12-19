@@ -1,6 +1,20 @@
 # Story 演进记录
 
-**2026-12-19　2.0.10 设计先恢复可比较的工程交付，再验证长任务与独立操作。** [三项需求与窗口](spec/2.0.10/00-版本范围.md)沿用同一项目标准。2.0.9 的宿主、起手与终点不同，不能作长任务改善基线。首测用本地车钥匙案，另用外部单检查取材入口。保留 R1 正确能力，再由 R2 核同条件下的首次选择、最终结果和全程成本。R3 保护更新、渠道与随仓记录。两次单案不足以证明稳定，五项上游缺口不借其他结果代签。仅形成设计，未获实施、实跑或发布授权。
+当前范围与运行许可查[版本规划](spec/版本规划.md#当前维护)。这里按当时的环境记下为什么选择、保住什么、后来哪件事改变了决定。历史中的“当前”指该条记录写成的时间。
+
+## 2026-12-19　先保留两份工程基准，再决定真实验证范围
+
+| 当时的问题 | 生效决定与代价 | 回查原件 |
+|---|---|---|
+| 为什么不能直接拿 2.0.9 比速度 | 宿主、起手方式和终点已变。先让工程能交付，再比较同一目标下的长任务表现 | [旧版冻结点](spec/2.0.9/00-版本范围.md) |
+| 为什么不在每一批结束时等实跑 | 先用离线证据判断已知的接口与装配问题，保存两份可还原的候选。模型是否改善留给同条件取证 | [第一批复评及后续安排](plan/2.0.10/2026-12-19-01-Maison接入与工程交付/01-批次-测量迁移与接入取材/评审意见/2026-12-19-041627-S01至S03首批独立评审.md#第三轮独立复评) |
+| 怎样防止后来改动覆盖比较对象 | 按提交分别保留接入基准、长任务候选和最终工程候选。对照同一次的要求、实际装配和接收结果 | [连续实施交回](plan/2.0.10/2026-12-19-01-Maison接入与工程交付/02-批次-最小完整知识链与受管初稿守门/实施反馈/2026-12-19-后五批连续实施交回.md#连续实施交回汇总)与[离线回执](plan/2.0.10/2026-12-19-01-Maison接入与工程交付/02-批次-最小完整知识链与受管初稿守门/实施反馈/2026-12-19-后五批连续实施交回.md#正式离线回执) |
+
+[后五批首轮合审](plan/2.0.10/评审意见/2026-12-19-072806-后五批独立合审.md#首轮合审)保留了首批结论，并按证据指出七项返修。说明为什么要同时看真实提示、原操作和接收结果，不能从离线总数倒推能力。复评按原评审续记。
+
+最初讨论的是本地车钥匙案与外部取材对照。当时只形成设计，没有实施、实跑或发布授权。该时点的判断已由[版本范围](spec/2.0.10/00-版本范围.md#连续实施与评审边界)中的后续决定替代。一次或两次成功也不能说明稳定性。
+
+## 2026-12-18　接收者实际拿到了什么
 
 **2026-12-18　把交回时机与项目记账分开。** 按 3.1 构建源 `8a754522` 复核，原单没有 Story、归档和后续命令时，已有查询可读结果，作者入口和检查末尾都无法保证最后一次正式结果交给插件。Astra 与 Carbon 因此将[交付协作请求](project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md)从四项调整为五项。配套件收窄到同次成文的可选资源。受管交回由 Maison 负责可靠触发，插件处理[记录与失败补记](DevOps软件实现设计.md#impl-i)。代价是一次有界调用，失败保留业务结论并报告缺账。未增设产品阶段，尚未接通或实跑。
 
@@ -48,9 +62,9 @@
 用户决定[冻结旧工作线](spec/2.0.9/00-版本范围.md)，由 Maison 持有需求入口和原生编排，DevOps 的 `/story init` 收窄到取数。代价是旧阶段、授权用语、成稿独审、人工稿保全与实际观测点须重新找到接收者。[新版推演](project/maintenance/Maison-3.1-适配研究/2026-12-17-Maison入口与提示词实现推演.md)分开说明接入事实和待定设计，旧插件不能直接用于新包。
 
 - **来源。** 仅取 [Br_release_3.1.0 分支的发布记录](https://github.com/sqsqsq/agent-maison/blob/68b14434dbf1522a627d4366bd5caa24e67bf7d4/RELEASE-NOTES-v3.1.0.md)，记录提交 `68b14434`，实际包源 `8a75452264fcd23c571ee73fd42e987d2f1d09b0`。未取得原 ZIP。以隔离的该提交按原生 release:pack --stage-only 和收据的 built_at 重建，时间字段来自发布记录。包内[清单](../demo/framework/RELEASE-MANIFEST.json) SHA-256 `7886641280e9cd7e333c26e9319c8cab065611fd2570abe1948984302fe2fe57` 与收据一致，提交内 1,140 个载荷逐项核对，零差异。不认定 ZIP 字节相同。
-- **落盘。** 集成 `4fd2cc025`，子树 `7aa7b14517ef61de1558d499067063203923a529`，无本地补丁。[固定配置](../test/config/framework-under-test.json)提交 `d6d69b2d0`，测试仍选 deepseek-harness。八宿主[官方 UPDATE](../output/scratch/maison-3.1.0-8a754522/init-summary.md)实际执行 19、跳过 5、失败 0，36 个更新文件字节匹配，16 个旧 Spec/Plan 入口已备份清退。未改旧 DevOps 或业务资产。下方运行回执均为本机证据。
-- **核验边界。** Framework npm test 退出 0，宿主目录检查通过。[上游文档报告](../demo/framework/harness/reports/_global/docs/script-report.json)总判通过仍含两项 FAIL、两项 WARN。旧 check-coding.ts 引用、退役技能登记和新鲜度提示交上游核对。主干漂移工具同号返回 0，不能证明源码相同。
-- **适配阻断。** [已装入口检查](../output/scratch/maison-3.1.0-8a754522/entries-check.log)退出 1。UPDATE 创建的空 demo/doc/features 与维护仓约束冲突，核空后移除再测。[开发源离线重装](../output/verify/20261217-210640.132567-affected/summary.json)和[装配](../output/verify/20261217-210640.132567-affected/assembly.log)均在准备阶段拒绝旧 spec、plan 声明。该链尚未进入模型，未实跑、未发布。
+- **落盘。** 集成 `4fd2cc025`，子树 `7aa7b14517ef61de1558d499067063203923a529`，无本地补丁。[固定配置](../test/config/framework-under-test.json)提交 `d6d69b2d0`，测试仍选 deepseek-harness。八宿主官方 UPDATE（本机证据 `output/scratch/maison-3.1.0-8a754522/init-summary.md`）实际执行 19、跳过 5、失败 0，36 个更新文件字节匹配，16 个旧 Spec/Plan 入口已备份清退。未改旧 DevOps 或业务资产。下列运行原件按记录机器上的仓根相对路径定位，干净检出不含这些产物。
+- **核验边界。** Framework npm test 退出 0，宿主目录检查通过。上游文档报告（本机证据 `demo/framework/harness/reports/_global/docs/script-report.json`）总判通过仍含两项 FAIL、两项 WARN。旧 check-coding.ts 引用、退役技能登记和新鲜度提示交上游核对。主干漂移工具同号返回 0，不能证明源码相同。
+- **适配阻断。** 已装入口检查（本机证据 `output/scratch/maison-3.1.0-8a754522/entries-check.log`）退出 1。UPDATE 创建的空 demo/doc/features 与维护仓约束冲突，核空后移除再测。开发源离线重装（本机证据 `output/verify/20261217-210640.132567-affected/summary.json`）和装配（本机证据 `output/verify/20261217-210640.132567-affected/assembly.log`）均在准备阶段拒绝旧 spec、plan 声明。该链尚未进入模型，未实跑、未发布。
 
 ## 历史记录
 
@@ -187,9 +201,9 @@ Maison 负责六阶段结论和蓝图独立质询，DevOps 负责需求原件、
 
 ### 2026-11-30　从 Maison 源码接入 Skill 路径映射和安装启用步骤
 
-本仓将 Maison main 的 `70249c20` 从源码组装进 demo/framework（资产提交 `779f2b0c`），测试 pin 由 `37f72676` 固定到同一子树 `f7fbbe8d`，本地补丁为空。已核 1,288 个载荷文件与清单，harness 类型检查和 npm test 通过。DevOps 2.0.8 按插件根相对路径声明四个 Skill；隔离工程原生 install、verify 和四个 prepare-skill 成功。同名旧标记或人工改过的桥默认保留；核明归属后，用原生 materialize 的逐文件授权替换可信旧桥。仅看 verify 的退出码不能判断每一份旧桥都已替换。[上游扩展协议](../demo/framework/docs/evolution/extension-protocol-v1.md) · [安装验证](../output/evidence/maison-70249-devops/README.md)
+本仓将 Maison main 的 `70249c20` 从源码组装进 demo/framework（资产提交 `779f2b0c`），测试 pin 由 `37f72676` 固定到同一子树 `f7fbbe8d`，本地补丁为空。已核 1,288 个载荷文件与清单，harness 类型检查和 npm test 通过。DevOps 2.0.8 按插件根相对路径声明四个 Skill；隔离工程原生 install、verify 和四个 prepare-skill 成功。同名旧标记或人工改过的桥默认保留；核明归属后，用原生 materialize 的逐文件授权替换可信旧桥。仅看 verify 的退出码不能判断每一份旧桥都已替换。[上游扩展协议](../demo/framework/docs/evolution/extension-protocol-v1.md) · 安装验证（本机证据 `output/evidence/maison-70249-devops/README.md`）
 
-install 默认启用一个已声明的成品包；宿主在启用过程中检查 activation.steps 的 ready，仅对未就绪的步骤执行 run，再复核 ready。首装 --no-enable 暂缓，重装及升版保留已有整包开关。local 适合可重建的包内文件；repo 适合显式授权、具备就绪检查和可重复 undo 的效果。已用带两种步骤的独立样例验证上述行为，包括升版退出旧效果与重新启用。当前 DevOps 清单只声明所供能力和绑定，完整 /story adapt 包含业务知识判断及独立审查，首次仍由作者入口执行。将来若把机械准备纳入 activation，应明确其输出、ready 和退场归属；业务知识、独审报告、usage 及适配游标不能因停用或升版而被清除。[激活样例回执](../output/evidence/maison-70249-activation/results-default.txt) · [DevOps 声明](../extensions/devops/manifest.yaml)
+install 默认启用一个已声明的成品包；宿主在启用过程中检查 activation.steps 的 ready，仅对未就绪的步骤执行 run，再复核 ready。首装 --no-enable 暂缓，重装及升版保留已有整包开关。local 适合可重建的包内文件；repo 适合显式授权、具备就绪检查和可重复 undo 的效果。已用带两种步骤的独立样例验证上述行为，包括升版退出旧效果与重新启用。当前 DevOps 清单只声明所供能力和绑定，完整 /story adapt 包含业务知识判断及独立审查，首次仍由作者入口执行。将来若把机械准备纳入 activation，应明确其输出、ready 和退场归属；业务知识、独审报告、usage 及适配游标不能因停用或升版而被清除。激活样例回执（本机证据 `output/evidence/maison-70249-activation/results-default.txt`） · [DevOps 声明](../extensions/devops/manifest.yaml)
 
 ### 2026-11-28　关闭 2.0.7，遗留转入 2.0.8 调查
 

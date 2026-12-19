@@ -1,5 +1,7 @@
 # Story Extension 2.x 使用与接入
 
+[用交付判断图对照不同委托](../../maintenance/交付判断图.html)　·　[查阅完整流程](需求交付流程.md)
+
 **先看配套版本。** 2.x 尚未正式发布。本文把接入检查和适配后的用法分开。需要已发布版本的团队请用 [1.9.9 使用指南](https://github.com/sqsqsq/SimulatedWalletForHmos/blob/89c384b2f6e1c345f110a803c3ed583564ee8d7d/README.md)。要判断当前进度，查[版本规划](../../../spec/版本规划.md)。
 
 ## 选对工作环境
