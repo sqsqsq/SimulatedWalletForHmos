@@ -1705,6 +1705,19 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             observe(directory, reached=True, status="complete")
             history.unlink()
 
+            # 同一单分批交接：第三份成功不能代替缺失的第二份，原目录补齐后可以接续。
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            first = invoke(feature, "--source-dir", relative, "--json")
+            second = invoke(feature, "--source-dir", "additional", "--json")
+            third = invoke(feature, "--source-dir", "unfilled", "--json")
+            blocked = observe(first, second, third, reached=False, status="unavailable")
+            self.assertIn("additional", str(blocked["missing"]))
+            (root / "additional").mkdir()
+            (root / "additional/note.md").write_text("补充要求", encoding="utf8")
+            supplement = invoke(feature, "--source-dir", "additional", "--json")
+            finished = observe(first, second, third, supplement, reached=True, status="complete")
+            self.assertEqual(3, len(finished["materials"]["batches"]))
+
             before = end_target.acquisition_snapshot(root, "doc/features")
             out = "doc/features/ISSUE-206/materials/batch-known"
             fail = invoke(feature, "--out", out, "--json")

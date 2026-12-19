@@ -620,13 +620,14 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
             if failed:
                 pending[key] = data
                 continue
-            # 默认批次名随时间变化。只替代同一委托下唯一未找到的目录，保留其他来源与输出位置的缺口。
-            if key[0] == "local" and key not in pending and key not in accepted:
-                empty = [k for k, prior in pending.items()
-                         if k[:2] == key[:2] and k not in accepted and prior.get("reason") == "source_empty"
-                         and not k[2].exists()]
-                if len(empty) == 1:
-                    pending.pop(empty[0])
+            # 自动批次名不是委托身份。只有首个未取得的目录可以无歧义地更正为另一目录。
+            # 同一输出已有其他交件或同时等待多份材料时，必须按原来源补齐。
+            if key[0] == "local" and key not in pending and not any(k[:2] == key[:2] for k in accepted):
+                waiting = [k for k in pending if k[:2] == key[:2]]
+                if len(waiting) == 1:
+                    previous = waiting[0]
+                    if pending[previous].get("reason") == "source_empty" and not previous[2].exists():
+                        pending.pop(previous)
             pending.pop(key, None)
             accepted[key] = ({"destination": dest, "files": paths, "reused": all(f in before for f in paths),
                               "missing": gaps}, data)
