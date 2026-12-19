@@ -482,14 +482,21 @@ def invocation(call: dict) -> list[str]:
 def receipt(call: dict) -> dict:
     """只消费同次完整的工具结果。允许 CLI 在完整 JSON 前打印命令，在末尾附退出码。"""
     raw = _result(call)
-    if not raw or str(call["end"].get("tool_status") or "").lower() not in SUCCESS_STATUSES:
+    if not raw:
         return {}
-    if any(int(code) != 0 for code in EXIT_CODE_RE.findall(raw)):
+    failed = (str(call["end"].get("tool_status") or "").lower() not in SUCCESS_STATUSES
+              or any(int(code) != 0 for code in EXIT_CODE_RE.findall(raw)))
+    if failed and invocation(call)[:2] != ["story-cli.mjs", "init"]:
         return {}
-    raw = EXIT_CODE_RE.sub("", raw).strip()
+    data = _decode_receipt(EXIT_CODE_RE.sub("", raw).strip())
+    # init 的失败回件也有本次来源与批次。非零退出只可证明未取得。
+    return data if not failed or data.get("status") == "unavailable" and not data.get("ok") else {}
+
+
+def _decode_receipt(raw: str) -> dict:
     if raw.startswith("[story init] "):
         header, *lines = raw.splitlines()
-        fields = header.split()
+        fields = header.split(maxsplit=4)
         if len(fields) != 5:
             return {}
         result = {"feature": fields[4], "mode": fields[3], "status": fields[2], "items": [], "images": [],
@@ -497,6 +504,8 @@ def receipt(call: dict) -> dict:
         for line in lines:
             if line.startswith("批次 "):
                 result["destination"] = line[3:]
+            elif line.startswith(("source_empty ", "source_unreadable ", "source_fetch_failed ")):
+                result["reason"], result["unlock_condition"] = line.split(" ", 1)
             elif line.startswith("缺项 "):
                 result["missing"].append(line[3:])
             elif match := re.fullmatch(r"(原件|可读稿|图片) (.+) sha256=([a-f0-9]{64})(?: .*)?", line):

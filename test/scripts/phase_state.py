@@ -42,6 +42,9 @@ def _has_local_story(workspace: Path, feature: str) -> bool:
 
 
 def _stage(workspace: Path, feature: str, closure: dict) -> str:
+    endpoint = closure.get("end_at")
+    if (endpoint.get("kind") if isinstance(endpoint, dict) else endpoint) == "source_only":
+        return "source_acquired" if closure.get("target_closed", closure.get("reached")) else "intake"
     if closure.get("engineering_completed") is True:
         return "completed"
     dp = closure.get("delivery_projection") or {}

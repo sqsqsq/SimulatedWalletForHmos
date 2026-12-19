@@ -469,8 +469,8 @@ def current_handoff(events_path: Path, feature: str) -> tuple[str | None, list[t
             continue
         data = receipt(call)
         if cmd[:2] == ["story-cli.mjs", "init"]:
-            if (_argument(cmd, "--feature") or (cmd[2] if len(cmd) > 2 else None)) == feature:
-                batches.append((cmd, data))
+            # 目录、编号、错单都交终点按本次工程核验，不能预先丢掉失败或错单。
+            batches.append((cmd, data))
             continue
         if cmd[0] not in {"goal-mode-entry.ts", "goal-runner.ts", "check-component-blueprint.ts"}:
             continue
@@ -479,10 +479,10 @@ def current_handoff(events_path: Path, feature: str) -> tuple[str | None, list[t
             path = Path(data["manifest"])
             if path.parent.name == data.get("run_id") and path.parent.parent.name == "goal-runs":
                 subject = path.parent.parent.parent.name
-        if subject and subject != feature:
-            continue
         if "--prepare-source" in cmd or data.get("type") in {"design_source_prepared", "design_source_waiting"}:
             batches.append((cmd, data))
+        if subject and subject != feature:
+            continue
         if cmd[0] == "check-component-blueprint.ts" or "--observe" in cmd:
             continue
         if "--prepare-run" in cmd or "--next" in cmd:
@@ -498,56 +498,101 @@ def current_handoff(events_path: Path, feature: str) -> tuple[str | None, list[t
     return run_id, batches
 
 
-def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: dict | None,
-                          batches: list, system: Path | None, native: dict) -> tuple[bool, list[str], dict]:
-    if before is None or not batches:
-        return False, ["缺少本次取件前快照或实际取件回件"], {}
-    after = acquisition_snapshot(root, features_dir, system)
-    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
-    accepted, gaps, allowed = [], [], set()
-    problems = []
+def _init_source(root: Path, features_dir: str, cmd: list[str], feature: str,
+                 data: dict) -> tuple[str, Path | None, Path]:
+    """与 init 的位置实参和显式编号交叉核实，目录只提供末段身份。"""
+    args = iter(cmd[2:])
+    locator = _argument(cmd, "--feature")
+    if not locator:
+        for arg in args:
+            if not arg.startswith("--"):
+                locator = arg
+                break
+            next(args, None)
+    if not locator:
+        raise ValueError("init 缺少编号或目录")
+    explicit = _argument(cmd, "--source-dir")
+    direct = (explicit == locator if explicit else
+              "/" in locator or (not locator.startswith("AR") and (root / locator).exists()))
+    subject = (root / locator).resolve().name if direct else locator
+    if not data:
+        raise ValueError(f"缺少 init {locator} 的完整回件")
+    if subject != feature or data.get("feature") != feature:
+        raise ValueError(f"本次 init 身份不符：实参 {locator}，回件 {data.get('feature')}，本单 {feature}")
+    if data.get("locator", locator).replace("\\", "/") != locator:
+        raise ValueError("取件回件来源与实参不符")
+    project = _argument(cmd, "--project-root")
+    if project and (root / project).resolve() != root.resolve():
+        raise ValueError("取件工程与本次工作区不符")
+    directory = explicit or (locator if direct else None)
+    mode = "system" if not directory and feature.startswith("AR") else "local"
+    if data.get("mode") != mode:
+        raise ValueError("取件渠道与本次指认不符")
+    source = (root / directory if directory else root / features_dir / feature / "inbox").resolve()
+    output = _argument(cmd, "--out")
+    return mode, (root / output).resolve() if output else None, source
 
-    def checked(filename, sha=None):
+
+def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: dict | None,
+                          batches: list, system: Path | None, native: dict, run_id: str | None) -> tuple[bool, list[str], dict]:
+    problems = list(native.get("problems") or [])
+    if native.get("framework_verified") is not True:
+        problems.append("隔离包身份未核")
+    if before is None or not batches:
+        problems.append("缺少本次取件前快照或实际取件回件")
+    if run_id:
+        problems.append("本次已受理工程运行，超出纯取件范围")
+    after = acquisition_snapshot(root, features_dir, system) if before is not None else {}
+    before = before or {}
+    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    accepted, pending, allowed = {}, {}, set()
+
+    def checked(filename, sha, *, allow_empty=False):
         file = (root / filename).resolve()
         rel = file.relative_to(root.resolve()).as_posix()
-        if not file.is_file() or not file.stat().st_size:
+        if not file.is_file() or (not allow_empty and not file.stat().st_size):
             raise ValueError("材料缺失或为空 " + rel)
         digest = _sha256_hex(file.read_bytes())
-        if sha is not None and digest != sha.removeprefix("sha256:"):
+        if not sha or digest != sha.removeprefix("sha256:"):
             raise ValueError("材料与回件摘要不符 " + rel)
-        return rel, digest
+        return rel
 
     for cmd, data in batches:
         try:
             paths = []
             if cmd[:2] == ["story-cli.mjs", "init"]:
-                if data.get("feature") != feature or not data.get("ok") or data.get("status") not in ("complete", "partial"):
-                    raise ValueError(data.get("unlock_condition") or "缺少本次 init 完整可读回件")
+                key = _init_source(root, features_dir, cmd, feature, data)
+                output = key[1]
                 dest = (root / data["destination"]).resolve().relative_to(root.resolve()).as_posix()
-                explicit = _argument(cmd, "--out")
-                if explicit:
-                    if (root / explicit).resolve() != (root / dest).resolve():
+                if output:
+                    if output != (root / dest).resolve():
                         raise ValueError("批次与本次指定的位置不一致")
                 elif not dest.startswith(f"{features_dir}/{feature}/materials/batch-"):
                     raise ValueError("回件不是本单取件目录")
                 if dest in ("", ".", features_dir, f"{features_dir}/{feature}") or dest.startswith("@system/"):
                     raise ValueError("无独立批次")
+                failed = data.get("status") == "unavailable" and data.get("ok") is False
+                if not failed and (data.get("ok") is not True or data.get("status") not in ("complete", "partial")):
+                    raise ValueError("缺少本次 init 完整可读回件")
                 for doc in data["items"]:
                     if not doc.get("original_sha256") or not doc.get("original_path"):
                         raise ValueError("缺原件路径或摘要")
+                    original = checked(doc["original_path"], doc["original_sha256"], allow_empty=not doc.get("readable_path"))
+                    if not original.startswith(dest + "/"):
+                        raise ValueError("原件越出本批")
                     if not doc.get("readable_path"):
                         continue
                     if not doc.get("readable_sha256"):
                         raise ValueError("缺可读稿摘要")
-                    for kind in ("original", "readable"):
-                        paths.append(checked(doc[kind + "_path"], doc[kind + "_sha256"])[0])
+                    paths.extend([original, checked(doc["readable_path"], doc["readable_sha256"])])
                 for image in data["images"]:
                     if not image.get("sha256"):
                         raise ValueError("缺图片摘要")
-                    paths.append(checked(image["path"], image["sha256"])[0])
+                    paths.append(checked(image["path"], image["sha256"]))
                 for review in data.get("reviews", []):
-                    checked(review["path"], review["sha256"])
-                gaps.extend(data["missing"])
+                    if not checked(review["path"], review["sha256"]).startswith(dest + "/"):
+                        raise ValueError("回流件越出本批")
+                gaps = data["missing"]
             else:
                 if data.get("type") != "design_source_prepared" and data.get("status") != "PREPARED":
                     raise ValueError("未取得本轮原生取件成功回件")
@@ -560,25 +605,64 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
                 paths = verified["files"]
                 allowed.add(verified["request_file"])
                 allowed.update(path for path in verified["inputs"] if path not in before)
-                gaps.extend(src.get("missing_materials", []))
-            if not paths or any(not f.startswith(dest + "/") for f in paths):
+                gaps = src.get("missing_materials", [])
+                key = ("native", data["request_file"], src["locator"])
+                failed = False
+            if (not failed and not paths) or any(not f.startswith(dest + "/") for f in paths):
                 raise ValueError("缺少本批可读材料或文件越界")
             # 已有原件不允许借指定 --out 重写。独立取件只允许新增本批材料。
-            for key in changed:
-                if not key.startswith(dest + "/") or key in before:
+            for path in changed:
+                if not path.startswith(dest + "/") or path in before:
                     continue
-                child = key[len(dest) + 1:].split("/", 1)[0]
+                child = path[len(dest) + 1:].split("/", 1)[0]
                 if child in ("originals", "readable", "media", "requirement-source-materialization.json") or child.startswith("remote-"):
-                    allowed.add(key)
-            accepted.append({"destination": dest, "files": paths, "reused": all(f in before for f in paths)})
+                    allowed.add(path)
+            if failed:
+                pending[key] = data
+                continue
+            # 默认批次名随时间变化。只替代同一委托下唯一未找到的目录，保留其他来源与输出位置的缺口。
+            if key[0] == "local" and key not in pending and key not in accepted:
+                empty = [k for k, prior in pending.items()
+                         if k[:2] == key[:2] and k not in accepted and prior.get("reason") == "source_empty"
+                         and not k[2].exists()]
+                if len(empty) == 1:
+                    pending.pop(empty[0])
+            pending.pop(key, None)
+            accepted[key] = ({"destination": dest, "files": paths, "reused": all(f in before for f in paths),
+                              "missing": gaps}, data)
         except (KeyError, TypeError, OSError, ValueError, AttributeError) as error:
             problems.append(str(error))
+    # 同一来源重取时只用最新有效版本回查来源。旧批次仍参加写界和原件检查。
+    for (mode, _, source), (_, data) in accepted.items():
+        if mode != "local":
+            continue
+        if not source.exists():
+            problems.append(f"取件实参与现有目录不符：{source}")
+            continue
+        # JSON 的 origin 对应原件相对路径。Word 抽出的图片另由原件和回件中的图摘要核实。
+        docs = [doc["origin"] + "#" for doc in data["items"] if str(doc.get("origin", "")).lower().endswith(".docx")]
+        for row in [*data["items"], *data["images"]]:
+            if not row.get("origin") or row["origin"].startswith(tuple(docs)):
+                continue
+            actual = source if source.is_file() else (source / row["origin"]).resolve()
+            if not actual.is_relative_to(source) or not actual.is_file():
+                problems.append("原件不在本次来源目录：" + row["origin"])
+            else:
+                try:
+                    if _sha256_hex(actual.read_bytes()) != (row.get("original_sha256") or row.get("sha256")):
+                        problems.append("原件与本次来源摘要不符：" + row["origin"])
+                except OSError as exc:
+                    problems.append(f"来源原件读回失败：{exc}")
+    problems.extend(item.get("unlock_condition") or "未取得本次必需材料" for item in pending.values())
     unexpected = sorted(changed - allowed)
     if unexpected:
         problems.append("取件越界或改动已有文件：" + "、".join(unexpected[:10]))
-    return bool(accepted) and not problems, problems, {
-        "has_batch": bool(accepted), "batches": accepted, "missing": gaps,
-        "status": "partial" if accepted and gaps else "complete" if accepted else "unavailable",
+    reached = bool(accepted) and not problems
+    results = [item for item, _ in accepted.values()]
+    gaps = [gap for item in results for gap in item["missing"]]
+    return reached, problems, {
+        "has_batch": reached, "batches": results, "missing": [*gaps, *problems],
+        "status": ("partial" if gaps else "complete") if reached else "unavailable",
         "unexpected_changes": unexpected,
     }
 
@@ -810,13 +894,8 @@ def observe(
 
     kind = end_at["kind"]
     if kind == "source_only":
-        reached, missing, mat = _evaluate_source_only(root, features_dir, feature, before, batches or [], system_dir, native)
-        if native.get("framework_verified") is not True or native.get("problems"):
-            reached = False
-            missing.extend(native.get("problems") or ["隔离包身份未核"])
-        if run_id:
-            reached = False
-            missing.append("本次已受理工程运行，超出纯取件范围")
+        reached, missing, mat = _evaluate_source_only(root, features_dir, feature, before, batches or [],
+                                                       system_dir, native, run_id)
         known = native.get("framework_verified") is True and bool(reached or missing and batches)
         facts.update(reached=reached, missing=missing, materials=mat, unknown=not known,
                      product_status={"state": "known" if known else "unknown", "unknown": not known,

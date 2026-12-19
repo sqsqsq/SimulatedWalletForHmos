@@ -1634,43 +1634,99 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             out_dir.mkdir()
             event = out_dir / "events.jsonl"
 
-            def observe():
-                with mock.patch.object(rc, "REPO_ROOT", root):
-                    return rc.observe_target("ISSUE-206", {"kind": "source_only"}, None,
-                                             out_dir=out_dir, before=before)
-
-            before = end_target.acquisition_snapshot(root, "doc/features")
-            self.assertFalse(observe()["reached"], "预放 inbox 不构成本次取件")
-            for i in range(3):
-                cmd = ["node", cli, "init", "ISSUE-206", "--out", "doc/features/ISSUE-206/materials/batch-known"]
-                if i != 2:
-                    cmd.append("--json")
-                if i == 1:
-                    (fdir / "inbox/story.md").write_text("本次业务原件", encoding="utf8")
-                before = end_target.acquisition_snapshot(root, "doc/features")
-                result = subprocess.run(cmd, cwd=root, text=True, encoding="utf8", capture_output=True)
-                event.write_text(json.dumps({"type": "tool", "tool_call_id": "c", "tool_name": "pwsh",
-                                             "tool_input": {"command": " ".join(cmd)}, "tool_output": result.stdout,
-                                             "tool_status": "completed" if not result.returncode else "error"}), encoding="utf8")
-                obs = observe()
-                self.assertEqual(i > 0, obs["reached"], obs)
-                if i:
-                    self.assertEqual("partial", obs["materials"]["status"])
-                    self.assertFalse(obs["unknown"])
-                    self.assertEqual(i == 2, obs["materials"]["batches"][0]["reused"])
+            import phase_state
+            feature = fdir.name
+            src = root / "inputs with spaces" / feature
+            src.mkdir(parents=True)
+            (src / "spec.md").write_text("本次业务原件", encoding="utf8")
+            relative = src.relative_to(root).as_posix()
             story = fdir / "AR/story.md"
             story.parent.mkdir()
             story.write_text("旧单保留稿", encoding="utf8")
+
+            def invoke(*args):
+                cmd = ["node", cli, "init", *args]
+                result = subprocess.run(cmd, cwd=root, text=True, encoding="utf8", capture_output=True)
+                return {"type": "tool", "tool_name": "pwsh", "tool_input": {"command": subprocess.list2cmdline(cmd)},
+                        "tool_output": result.stdout, "tool_status": "completed" if not result.returncode else "error"}
+
+            def observe(*calls, reached, status):
+                event.write_text("".join(json.dumps(dict(call, tool_call_id=str(i))) + "\n"
+                                         for i, call in enumerate(calls)), encoding="utf8")
+                with mock.patch.object(rc, "REPO_ROOT", root):
+                    result = rc.observe_target(feature, {"kind":"source_only"}, None, out_dir=out_dir, before=before)
+                self.assertEqual(reached, result["reached"], result["missing"])
+                self.assertEqual(status, result["materials"]["status"])
+                self.assertEqual(reached, result["materials"]["has_batch"])
+                self.assertEqual(not reached, bool(result["missing"]))
+                self.assertEqual("complete" if reached else "blocked", result["product_status"]["outcome"])
+                progress = phase_state.derive_phase_state(root, feature, {"closure":result})
+                self.assertEqual("source_acquired" if reached else "intake", progress["current_phase"])
+                return result
+
             before = end_target.acquisition_snapshot(root, "doc/features")
+            observe(reached=False, status="unavailable")
+            bad = invoke(feature, "--source-dir", "missing", "--json")
+            self.assertEqual("unavailable", json.loads(bad["tool_output"])["status"])
+            observe(bad, reached=False, status="unavailable")
+            directory = invoke(relative + "/", "--json")
+            self.assertEqual(feature, json.loads(directory["tool_output"])["feature"])
+            observe(directory, reached=True, status="complete")
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            named = invoke(feature, "--source-dir", relative, "--json")
+            observe(named, reached=True, status="complete")
+            observe(bad, named, reached=True, status="complete")
+            new_missing = invoke(feature, "--source-dir", "missing", "--json")
+            observe(named, new_missing, reached=False, status="unavailable")
+            replay = invoke(feature, "--source-dir", relative)
+            observe(named, new_missing, replay, reached=False, status="unavailable")
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            separate = invoke(feature, "--source-dir", "absent", "--out", "separate", "--json")
+            observe(separate, named, reached=False, status="unavailable")
+            empty = root / "unfilled"
+            empty.mkdir()
+            observe(invoke(feature, "--source-dir", "unfilled"), named, reached=False, status="unavailable")
+            wrong = invoke("OTHER", "--source-dir", relative, "--out", "outside", "--json")
+            observe(wrong, named, reached=False, status="unavailable")
+            bad_identity = dict(named, tool_input={"command": "node " + cli + " init inputs/OTHER --json"})
+            observe(bad_identity, reached=False, status="unavailable")
+            (empty / "spec.md").write_text("另一份材料", encoding="utf8")
+            mismatched = dict(named, tool_input={"command": "node " + cli + " init ISSUE-206 --source-dir unfilled --json"})
+            observe(mismatched, reached=False, status="unavailable")
+            prior = old.read_bytes()
+            old.write_text('{"edited":true}', encoding="utf8")
+            blocked = observe(bad, named, reached=False, status="unavailable")
+            self.assertIn(old.relative_to(root).as_posix(), blocked["materials"]["unexpected_changes"])
+            old.write_bytes(prior)
+            history = fdir / "blueprint/component-blueprint.yaml"
+            history.parent.mkdir()
+            history.write_text("旧稿", encoding="utf8")
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            observe(directory, reached=True, status="complete")
+            history.unlink()
+
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            out = "doc/features/ISSUE-206/materials/batch-known"
+            fail = invoke(feature, "--out", out, "--json")
+            observe(fail, reached=False, status="unavailable")
+            (fdir / "inbox/story.md").write_text("本次业务原件", encoding="utf8")
+            (fdir / "inbox/empty.txt").write_bytes(b"")
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            partial = invoke(feature, "--out", out, "--json")
+            obs = observe(partial, reached=True, status="partial")
+            self.assertFalse(obs["materials"]["batches"][0]["reused"])
+            self.assertFalse(obs["unknown"])
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            plain = invoke(feature, "--out", out)
+            obs = observe(plain, reached=True, status="partial")
+            self.assertTrue(obs["materials"]["batches"][0]["reused"])
             with mock.patch.object(rc, "REPO_ROOT", root):
-                retained = rc.closure_facts("ISSUE-206", "intake", {"kind":"source_only"}, None,
+                retained = rc.closure_facts(feature, "intake", {"kind":"source_only"}, None,
                                             out_dir=out_dir, state={"acquisition_before":before}, user_choice_evidence={})
                 self.assertTrue(retained["target_complete"], retained)
-                self.assertEqual({}, rc.run_gates("ISSUE-206", out_dir, retained))
-                self.assertEqual({}, rc.build_phase_results("ISSUE-206", "intake", {}, retained))
-            old.write_text('{"edited":true}', encoding="utf8")
-            self.assertFalse(observe()["reached"])
-            self.assertFalse(end_target.observe(root, "doc/features", "ISSUE-206", {"kind":"delivery"},
+                self.assertEqual({}, rc.run_gates(feature, out_dir, retained))
+                self.assertEqual({}, rc.build_phase_results(feature, "intake", {}, retained))
+            self.assertFalse(end_target.observe(root, "doc/features", feature, {"kind":"delivery"},
                                                 case=None, story_build="")["reached"])
 
             # ② 蓝图准入但工作单元未跑 work-unit-verifier（RUNNING / completionEligible=False / missing_evidence）
