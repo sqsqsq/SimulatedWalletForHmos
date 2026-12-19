@@ -12,13 +12,17 @@
 
 ## 保留原件，确认本轮写集
 
-仅在有权改增强图时读[同图切换](../reference/svg.md)，先核实际图源、展示件和依赖。inputs 必须在动笔前调用，带 `--request "<变更原话>"`。按需提供以下 data 字段。
+涉及图时按[本地图](../reference/svg.md)先从工程根执行同一脚本的 `view --feature <原单> --mode status --json`。核图号、所在行、形态和人改。首次增强须先将该图 paths 中的 story、source、svg 原值列入 targets，已有图按本次实际改动列出文件，包含获准改的依赖。文件尚未创建也要列出。此处不要给路径加 feature_dir 前缀。
+
+inputs 必须在动笔前调用，带 `--request "<变更原话>"`。按需提供以下 data 字段。
 
 - sources 列新原件路径，base 指被评底稿。两者和反馈所用的 authority 都从工程根定位。
 - targets 从本单需求目录定位，列本轮获准改的全部文件，默认仅 `AR/story.md`。意见的 targets 与 close 的路径键也以需求目录为根。原件、备份、登记和设计不能列作改稿目标。
 - opinions 每项保留 text 原话、anchor 唯一定位文字、kind（wording 或 behavior），可给 targets。外来批注另给 external 为 true 和 version（被评正文 SHA256）。已知执行者与模型时用 actor 的 agent、model 记录，未知留空。
 
 prepare 只读。沿 inspect 的位置核同一前提涉及的图文、异常、验收和不变项。按 opinions 的 index 和 route 逐项 feedback，给 reason 和 outcome（accepted 采纳、equivalent 已等价、retained 留原判、pending 未决）。回原决定方的意见收到有效裁定后给 authority，核明谁有权、原决定覆盖什么。当前稿、被评版、来稿和本轮记录都不能充当裁定。依据换版按 issues 回查后重交该条意见。
+
+核实 inputs 回件 before 与现场相同后，才可用 `view --feature <原单> --mode prepare --id <图号>` 准备选中图。图号或原件变化先停写并重核。按同图读法制作和校验，再按 ID 切换。读回实际形态、改动文件和未改项，按下述 close 办理。仅看图无需更新。
 
 ## 一次措辞更新的参数示例
 

@@ -1,11 +1,11 @@
 ---
 name: story
-description: /story 独立操作入口——init 仅拉取/转换需求材料即止，update 同步已有单新材料或业务意见，archive 归档，restore 恢复覆盖前备份，adapt 适配知识，stats 只读统计，feedback 问题反馈。普通需求开发由 Maison 原生受理。
+description: /story 独立操作入口，查看、切换或改善已有图——init 仅拉取/转换需求材料即止，update 同步已有单新材料或业务意见，archive 归档，restore 恢复覆盖前备份，adapt 适配知识，stats 只读统计，feedback 问题反馈。普通需求开发由 Maison 原生受理。
 ---
 
 # story — 独立操作路由
 
-普通需求开发由 Maison 直接受理；只有用户要求单独拉取材料（`/story init`）、同步已有单新意见（`/story update`）、上传归档（`/story archive`）、恢复覆盖前备份（`/story restore`）、适配知识（`/story adapt`）、统计（`/story stats`）或反馈工具问题（`/story feedback`）时，才按本页执行对应独立操作，一步一止。
+普通需求开发由 Maison 直接受理。用户只想查看、切换或改善已有图时，按[本地图](reference/svg.md)先运行 `view --feature <原单> --mode status`。查看不写盘，切换只处理指定图。另获配套编辑权才沿 update 留存前像并增强。用户要求单独拉取材料（`/story init`）、同步已有单新意见（`/story update`）、上传归档（`/story archive`）、恢复覆盖前备份（`/story restore`）、适配知识（`/story adapt`）、统计（`/story stats`）或反馈工具问题（`/story feedback`）时，按本页执行对应独立操作，一步一止。
 
 > 扩展根 `<ext>` 取自 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`），命令行入口：`node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs <子命令> [参数]`。不把“用户没提写稿”解释为拒绝写稿；需要 Story 成文时随 Maison 原生设计完成节点执行。
 

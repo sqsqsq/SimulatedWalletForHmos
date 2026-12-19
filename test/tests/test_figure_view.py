@@ -1,11 +1,16 @@
 """内嵌图解析、受权同图切换、读回与原件保全。"""
 import json
+import hashlib
+import re
+import subprocess
+import sys
+import shlex
 import tempfile
 import unittest
 from pathlib import Path
 
 from test_knowledge_task import consumer, native
-from test_s03_story_and_svg import DRAFT, invoke
+from test_s03_story_and_svg import CLI, DRAFT, invoke
 
 
 def svg(extra=""):
@@ -46,5 +51,101 @@ class ExistingFigures(unittest.TestCase):
             self.assertIn("返回首页",file.read_text(encoding="utf8"))
             self.assertFalse(list(ar.rglob("*.cmd")))
             picture.write_text(svg('<image href="missing.png"/>'),encoding="utf8")
+            self.assertFalse(view("status")["items"][0]["display_ready"])
             self.assertTrue(view("svg")["kept"])
             self.assertIn("返回首页",file.read_text(encoding="utf8"))
+
+    def test_first_enhancement_from_status_and_back(self):
+        for features in ("doc/features","work/my features"):
+            with self.subTest(features=features),tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                consumer(root)
+                config=root/"framework.config.json"
+                cfg=json.loads(config.read_bytes())
+                cfg["paths"]["features_dir"]=features
+                config.write_text(json.dumps(cfg),encoding="utf8")
+                home=root/features/"VIEW"
+                story=home/"AR/story.md"
+                story.parent.mkdir(parents=True)
+                fence=DRAFT[DRAFT.index("~~~mermaid"):DRAFT.index("## 6.")]
+                tail=("\r\n手工说明  \n"+fence.replace("\n","\r\n")+"末行不补换行").encode()
+                original=DRAFT.encode()+tail
+                story.write_bytes(original)
+
+                def view(mode,*args,ok=True):
+                    return invoke(root,"view","--feature","VIEW","--mode",mode,*args,ok=ok)
+                def update(action,*args,data=None):
+                    extra=["--data",json.dumps(data)] if data is not None else []
+                    return invoke(root,"update","--feature","VIEW","--update-id","one","--action",action,*args,*extra)
+                status=view("status")
+                self.assertTrue(status["applicable"] and status["complete"],status)
+                first,other=status["figures"]
+                self.assertNotEqual(first["id"],other["id"])
+                self.assertTrue(first["line"]<other["line"])
+                self.assertEqual("inline",first["state"])
+                self.assertFalse(first["display_ready"])
+                self.assertIn(first["id"],str(view("toggle")["kept"]))
+                self.assertEqual(original,story.read_bytes())
+                self.assertEqual([story],list(story.parent.rglob("*")))
+                selected=["--id",first["id"]]
+                paths=first["paths"]
+                files={ref:root/status["feature_dir"]/ref for ref in paths.values()}
+                mirror=files[paths["source"]]
+                art=files[paths["svg"]]
+                self.assertEqual(story,files[paths["story"]])
+                before=update("inputs","--request","只改善第一张图",data={"targets":list(files)})
+                self.assertEqual(hashlib.sha256(original).hexdigest(),before["before"][paths["story"]])
+                self.assertIsNone(before["before"][paths["source"]])
+                self.assertIsNone(before["before"][paths["svg"]])
+                view("prepare","--id",ok=False)
+                self.assertEqual(original,story.read_bytes())
+                prepared=view("prepare",*selected)
+                self.assertEqual({paths["story"],paths["source"]},{item["rel"] for item in prepared["writes"]})
+                self.assertEqual(fence.splitlines()[1:-1],mirror.read_text(encoding="utf8").splitlines())
+                again=view("status")
+                self.assertEqual(other["id"],again["figures"][1]["id"])
+                self.assertTrue(again["complete"])
+                self.assertEqual("no-svg",again["figures"][0]["state"])
+                self.assertTrue(story.read_bytes().endswith(tail))
+                self.assertFalse((home/other["paths"]["source"]).exists())
+                art.parent.mkdir(exist_ok=True)
+                art.write_text(svg(),encoding="utf8")
+                guide=(root/CLI).parents[2]/"reference/svg.md"
+                command=next(line for line in guide.read_text(encoding="utf8").splitlines() if line.startswith("python "))
+                for key,value in {"ext":Path(CLI).parents[6].as_posix(),"id":first["id"],
+                                  "feature_dir":status["feature_dir"],"paths.svg":paths["svg"]}.items():
+                    command=command.replace("<"+key+">",value)
+                args=shlex.split(command)
+                checked=subprocess.run([sys.executable,*args[1:]],cwd=root,capture_output=True,timeout=40)
+                self.assertEqual(0,checked.returncode,(command,checked.stdout,checked.stderr))
+                self.assertTrue(json.loads(checked.stdout)["ok"])
+                self.assertTrue(view("status")["figures"][0]["display_ready"])
+                view("toggle",*selected)
+                self.assertIn(art.name,story.read_text(encoding="utf8"))
+                view("mermaid",*selected)
+                story.write_bytes(story.read_bytes().replace(b"flowchart LR",b"flowchart TD",1))
+                drift=story.read_bytes()
+                self.assertFalse(view("status")["complete"])
+                self.assertFalse(view("status")["figures"][0]["display_ready"])
+                view("svg",*selected,ok=False)
+                self.assertEqual(drift,story.read_bytes())
+                self.assertIn(b"flowchart LR",mirror.read_bytes())
+                view("prepare",*selected)
+                self.assertIn(b"flowchart TD",mirror.read_bytes())
+                art.write_text(svg().replace("400 200","200 400"),encoding="utf8")
+                view("svg",*selected)
+                self.assertTrue(story.read_bytes().endswith(tail))
+                self.assertIn(art.name,story.read_text(encoding="utf8"))
+                result=update("close",data={ref:{"sha256":hashlib.sha256(p.read_bytes()).hexdigest()} for ref,p in files.items()})
+                self.assertEqual("closed",result["status"])
+                self.assertEqual("restored",update("restore")["status"])
+                self.assertEqual(original,story.read_bytes())
+                self.assertFalse(mirror.exists() or art.exists())
+                mirror.write_bytes(b"human work")
+                clash=view("status")
+                self.assertEqual("source-conflict",clash["figures"][0]["state"])
+                view("prepare",*selected,ok=False)
+                self.assertEqual(b"human work",mirror.read_bytes())
+                story.write_bytes(original.replace(b"flowchart LR",b"flowchart BT"))
+                view("prepare",*selected,ok=False)
+                self.assertFalse(art.exists())

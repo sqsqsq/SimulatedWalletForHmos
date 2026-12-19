@@ -12,7 +12,6 @@ const DIAGRAM_SYNTAXES = Object.fromEntries([
 
 const CLOSING = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/;
 const CHAPTER_TAG = /^<!-- story-build:chapter ([0-9A-Za-z][\w-]*) -->\s*$/;
-const ZONE_MARK = /^<!-- story-build:(begin|end)\b/;
 const NUMBER_PREFIX = /^(?:\d+(?:\.\d+)+|\d+\.)\s*/;
 export const FIGURE_MARK = /^<!-- story-figure:([A-Za-z0-9][\w-]*):(begin|end) -->$/;
 
@@ -129,19 +128,6 @@ export function markPairs(lines, mark, noun) {
     seen.add(s.id.toLowerCase());
   }
   return { spans, problems };
-}
-
-export function separateMarks(lines) {
-  const fenced = maskOf(lines, fenceRanges(lines));
-  const markOf = (line, i) => (fenced.has(i) ? null : FIGURE_MARK.test(line.trim()) || ZONE_MARK.test(line.trim()));
-  const out = [];
-  lines.forEach((line, i) => {
-    const m = markOf(line, i), prev = out[out.length - 1], next = lines[i + 1];
-    if (m && prev !== undefined && prev.trim()) out.push('');
-    out.push(line);
-    if (m && next !== undefined && next.trim() && !markOf(next, i + 1)) out.push('');
-  });
-  return out;
 }
 
 export function parseChapter(text) {

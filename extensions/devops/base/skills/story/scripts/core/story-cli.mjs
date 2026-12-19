@@ -130,8 +130,10 @@ function run() {
   }
   if (cmd === 'check') return checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
   if (cmd === 'view') {
+    if (flags.has('--id') || values.get('--id')==='') return fail('invalid_figure_id','缺图号，请先查 view --mode status');
     const mode = values.get('--mode') ?? 'status';
-    return mode === 'status' ? readingWork(paths.featureRoot) : switchView(paths.featureRoot, mode, {id:values.get('--id')});
+    const result = mode === 'status' ? readingWork(paths.featureRoot) : switchView(paths.featureRoot, mode, {id:values.get('--id')});
+    return {feature_dir:paths.featureRel,...result};
   }
   if (cmd === 'update') {
     const id = values.get('--update-id');
