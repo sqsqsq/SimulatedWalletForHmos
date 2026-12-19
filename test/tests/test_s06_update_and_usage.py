@@ -106,3 +106,74 @@ class Update(unittest.TestCase):
         self.assertEqual("standalone_archive",data["archive"]["route"])
         self.assertEqual("conflict",data["conflict"]["status"])
         self.assertEqual("missing_input",data["missing"]["status"])
+
+    def test_restore_media_and_human_paragraph(self):
+        from test_figure_view import svg
+        def view(mode):
+            return invoke(self.root,"view","--feature",self.feature,"--mode",mode)
+        view("prepare")
+        mirror = next((self.home/"AR/story-src/figures").glob("*.mmd"))
+        art = self.home/"AR/figures"/(mirror.stem+".svg")
+        art.parent.mkdir(parents=True,exist_ok=True)
+        pic = art.parent/"asset.png"
+        pic.write_bytes((REPO_ROOT/"test/cases/car-key-sharing/visual-sources/accept-page.png").read_bytes())
+        art.write_text(svg('<image href="asset.png"/>'),encoding="utf8")
+        view("svg")
+        old = [p.read_bytes() for p in [self.story,art,mirror,pic]]
+        new = art.parent/"added.png"
+        targets = {p.relative_to(self.home).as_posix():p for p in (self.story,mirror,art,pic,new)}
+        self.action("inputs","--request","更新图和限额",data={"targets":list(targets)})
+        self.story.write_bytes(old[0].replace(b"200",b"300"))
+        mirror.write_bytes(old[2].replace(b"LR",b"TD"))
+        art.write_bytes(old[1].replace(b"400",b"450"))
+        new.write_bytes(old[3])
+        pic.write_bytes((REPO_ROOT/"test/cases/car-key-sharing/visual-sources/key-card-detail.png").read_bytes())
+        self.action("close",data={r:{"sha256":sha(p)} for r,p in targets.items()})
+        self.story.write_bytes(old[0].replace(b"200",b"450"))
+        self.action("restore",ok=False)
+        self.assertIn(b"450",self.story.read_bytes())
+        self.story.write_bytes(old[0].replace(b"200",b"300"))
+        after=art.read_bytes()
+        art.write_text(svg(),encoding="utf8")
+        self.action("restore",ok=False)
+        self.assertIn(b"300",self.story.read_bytes())
+        art.write_bytes(after)
+        self.story.write_bytes(self.story.read_bytes()+b"\n\n![manual](figures/added.png)\n")
+        restored=self.action("restore")
+        self.assertIn("AR/figures/added.png",restored["kept"])
+        self.assertTrue(self.story.read_bytes().startswith(old[0]))
+        self.assertEqual(old[1:],[p.read_bytes() for p in (art,mirror,pic)])
+        view("mermaid")
+        self.assertIn(b"flowchart LR",self.story.read_bytes())
+        self.assertTrue(new.is_file())
+        view("svg")
+        self.assertIn(art.name,self.story.read_text(encoding="utf8"))
+        self.assertIn("manual",self.story.read_text(encoding="utf8"))
+
+    def test_reader_task_is_bound_to_real_images_and_basis(self):
+        from test_figure_view import svg
+        art = self.home/"AR/figures/chart.svg"
+        art.parent.mkdir(parents=True)
+        art.write_text(svg('<image href="part.png"/>'),encoding="utf8")
+        dep = art.parent/"part.png"
+        dep.write_bytes((REPO_ROOT/"test/cases/car-key-sharing/visual-sources/key-card-detail.png").read_bytes())
+        self.story.write_bytes(self.story.read_bytes()+b"\n![chart](figures/chart.svg)\n")
+        basis = self.home/"request.md"
+        basis.write_text("只查本人余额",encoding="utf8")
+        def task():
+            return native(self.root,"""
+              const url=require('node:url').pathToFileURL(path.join(projectRoot,
+                'doc/extensions/devops/base/hooks/shared/reader-review-task.mjs'));
+              import(url).then(({buildReaderReviewTask})=>console.log(JSON.stringify(buildReaderReviewTask({
+                projectRoot,featureDir:args[0],storyPath:args[1],basisRefs:[args[2]]}))));
+            """,str(self.home),str(self.story),str(basis))
+        initial=task()
+        self.assertEqual("awaiting_host",initial["status"])
+        self.assertEqual(self.story.read_bytes(),initial["story"].encode("utf8"))
+        self.assertEqual(10,len(initial["chapters"]))
+        self.assertEqual({sha(dep),sha(art)},{r["sha256"] for r in initial["figures"]})
+        dep.write_bytes((REPO_ROOT/"test/cases/car-key-sharing/visual-sources/accept-page.png").read_bytes())
+        self.assertNotEqual(initial["edition"]["edition_id"],task()["edition"]["edition_id"])
+        dep.unlink()
+        with self.assertRaisesRegex(AssertionError,"part.png"):
+            task()

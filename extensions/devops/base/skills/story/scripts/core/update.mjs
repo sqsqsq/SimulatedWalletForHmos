@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { figureAssets } from './figures.mjs';
 import path from 'node:path';
 import { atomicWriteJson, canonicalJson, resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 
@@ -54,9 +57,10 @@ export function updateInputs(paths,id,request,data={}) {
     if (!row.text?.trim() || !row.anchor?.trim() || !['wording','behavior'].includes(row.kind))
       throw new Error('每条意见须有原话、被评位置和影响类型');
   }
+  const originalAssets = figureAssets(paths.featureRoot,textOf(before[STORY]));
   const incoming = Object.fromEntries(sources.map(ref=>[ref,source(paths,ref)]));
   const change = {feature:paths.feature,update_id:id,input,started_at:new Date().toISOString(),
-    before,reviewed:base ? source(paths,base) : null,incoming,decisions:[],ownedAfter:{}};
+    before,originalAssets,reviewed:base ? source(paths,base) : null,incoming,decisions:[],ownedAfter:{}};
   atomicWriteJson(file,change);
   return updatePrepare(paths,change);
 }
@@ -135,6 +139,10 @@ export function updateClose(paths,id,results) {
       if (!Object.hasOwn(record.ownedAfter,rel)) pending.push('已采纳意见 '+row.index+' 尚无对应实物 '+rel);
     }
   }
+  if (!pending.length) {
+    try { figureAssets(paths.featureRoot,fs.readFileSync(paths.storyPath,'utf8')); }
+    catch (error) { pending.push(error.message); }
+  }
   record.pending=pending;
   if (!pending.length) {
     record.status='closed';
@@ -142,4 +150,130 @@ export function updateClose(paths,id,results) {
   }
   atomicWriteJson(file,record);
   return {...updatePrepare(paths,record),ok:!pending.length};
+}
+
+function verifiedBytes(entry,rel) {
+  if (!entry) return null;
+  const buf = Buffer.from(entry.bytes,'base64');
+  if (sha256Hex(buf)!==entry.sha256) throw new Error('备份摘要不符 '+rel);
+  return buf;
+}
+
+// 按空行分段，每段作为一次合并单位。只采用无冲突的结果，不写冲突标记。
+function retainedStory(before,owned,current,temp) {
+  if (!current) throw new Error('现场正文不存在，先核对后续删除');
+  if (!owned || hash(before)===hash(current)) return verifiedBytes(current,STORY);
+  if (hash(owned)===hash(current)) return verifiedBytes(before,STORY);
+  const files = [current,owned,before].map((entry,i)=>{
+    const file = path.join(temp,String(i));
+    const parts = verifiedBytes(entry,STORY).toString('utf8').split(/(?<=\n)(?=[ \t]*\r?\n|#{1,6} )|(?<=\n\n)|(?<=\r\n\r\n)/);
+    fs.writeFileSync(file,parts.filter(Boolean).map(p=>JSON.stringify(p)+'\n\n').join(''));
+    return file;
+  });
+  const merge = spawnSync('git',['merge-file','-p',...files],{encoding:'utf8',maxBuffer:16777216});
+  if (merge.status!==0) {
+    const at = merge.stdout?.split('\n').findIndex(line=>line.startsWith('<<<<<<<')) ?? -1;
+    throw new Error(STORY+' 人改冲突或无法合并，段落 '+(at<0?'未知':1+Math.floor(at/2))+' '+(merge.error?.message || merge.stderr || ''));
+  }
+  return Buffer.from(merge.stdout.trimEnd().split(/\r?\n/).filter(Boolean).map(v=>JSON.parse(v)).join(''));
+}
+
+function writeAsset(dest,bytes) {
+  if (bytes===null) { fs.rmSync(dest,{force:true}); return; }
+  fs.mkdirSync(path.dirname(dest),{recursive:true});
+  const tmp = dest+'.'+process.pid+'.tmp';
+  fs.writeFileSync(tmp,bytes,{flag:'wx'});
+  try { fs.renameSync(tmp,dest); }
+  finally { fs.rmSync(tmp,{force:true}); }
+}
+
+export function updateRestore(paths,id) {
+  const {file,record} = updateRecord(paths,id);
+  if (!record) throw new Error('没有本轮更新原件');
+  if (record.status==='restored') return updatePrepare(paths,record);
+  const {before,ownedAfter,originalAssets} = record;
+  if (!before[STORY]?.bytes) throw new Error('缺少本轮写前正文');
+  if (!Object.keys(ownedAfter).length) throw new Error('本轮没有已核实的写后实物');
+  const current = capture(paths,Object.keys(before));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(),'story-restore-'));
+  try {
+    const story = retainedStory(before[STORY],ownedAfter[STORY],current[STORY],temp);
+    const retained = story.toString('utf8');
+    const planned = new Map(), keep = new Set();
+    const mirror = path.join(temp,'feature');
+    fs.mkdirSync(mirror);
+    const stage = (rel,bytes) => {
+      const dest = resolveAuthorizedPath(mirror,[mirror],path.resolve(mirror,rel));
+      writeAsset(dest,bytes);
+    };
+    // 只暂存图目录和非标准位置的实际引用。未知文件不进入撤回写集。
+    function include(folder) {
+      const dir = path.join(paths.featureRoot,folder);
+      if (!fs.existsSync(dir)) return;
+      resolveAuthorizedPath(paths.root,[paths.featureRoot],dir);
+      for (const item of fs.readdirSync(dir,{withFileTypes:true})) {
+        const rel = folder+'/'+item.name;
+        if (item.isSymbolicLink()) throw new Error('图目录含链接 '+rel);
+        if (item.isDirectory()) include(rel);
+        else if (item.isFile()) stage(rel,fs.readFileSync(path.join(dir,item.name)));
+      }
+    }
+    include('AR/figures');
+    include('AR/story-src/figures');
+    for (const item of originalAssets) {
+      const actual = snapshot(resolveAuthorizedPath(paths.root,[paths.featureRoot],path.resolve(paths.featureRoot,item.path)));
+      if (!Object.hasOwn(ownedAfter,item.path) && hash(actual)!==item.sha256)
+        throw new Error('原图或依赖已变且无本轮备份 '+item.path);
+      if (actual) stage(item.path,verifiedBytes(actual,item.path));
+    }
+    for (const [rel,owned] of Object.entries(ownedAfter)) {
+      if (rel===STORY) continue;
+      target(paths,rel);
+      if (!Object.hasOwn(before,rel)) throw new Error('缺少写前快照 '+rel);
+      if (hash(current[rel])===hash(before[rel])) continue;
+      if (hash(current[rel])!==hash(owned)) throw new Error('后续人改与撤回争用 '+rel);
+      const old = verifiedBytes(before[rel],rel);
+      if (old) stage(rel,old);
+      planned.set(rel,old);
+    }
+    const required = figureAssets(mirror,retained);
+    for (const item of required) {
+      const rel=item.path;
+      if (!planned.has(rel)) continue;
+      if (!planned.get(rel)) {
+        if (originalAssets.some(a=>a.path===rel)) throw new Error('缺少写前图 '+rel);
+        planned.delete(rel);
+        keep.add(rel);
+      } else {
+        const name = path.posix.basename(rel);
+        const previous = textOf(before[STORY]).split(/\r?\n/);
+        if (retained.split(/\r?\n/).some(line=>line.includes(name) && !previous.includes(line)))
+          throw new Error('后续正文仍引用同名新图 '+rel);
+      }
+    }
+    for (const [rel,bytes] of planned) if (!bytes) stage(rel,null);
+    figureAssets(mirror,retained);
+    if (canonicalJson(hashes(current))!==canonicalJson(hashes(capture(paths,Object.keys(before)))))
+      throw new Error('比较期间现场发生变化，请重新检查');
+    if (sha256Hex(story)!==hash(current[STORY])) planned.set(STORY,story);
+    const applied = [];
+    try {
+      for (const [rel,bytes] of [...planned].sort((a,b)=>Number(!a[1])-Number(!b[1]))) {
+        writeAsset(target(paths,rel),bytes);
+        applied.push(rel);
+      }
+      const check = fs.readFileSync(paths.storyPath);
+      if (!check.equals(story) || canonicalJson(figureAssets(paths.featureRoot,check.toString('utf8')))!==canonicalJson(required))
+        throw new Error('撤回后图文与预期不符');
+      record.status='restored';
+      record.restored_at=new Date().toISOString();
+      atomicWriteJson(file,record);
+    } catch (error) {
+      for (const rel of applied.reverse()) writeAsset(target(paths,rel),verifiedBytes(current[rel],rel));
+      throw error;
+    }
+    return {status:'restored',restored:applied,kept:[...keep],story_sha256:sha256Hex(story)};
+  } finally {
+    fs.rmSync(temp,{recursive:true,force:true});
+  }
 }

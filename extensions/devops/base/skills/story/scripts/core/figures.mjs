@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
 import {
   fenceRanges, FIGURE_MARK, markPairs, separateMarks,
 } from './story-doc.mjs';
+import { imageLinks } from './story-check.mjs';
+import { resolveAuthorizedPath } from '../../../../hooks/shared/paths.mjs';
+
 function runPython(script, args = []) {
   for (const py of (process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'])) {
     const r = spawnSync(py, ['-B', script, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
@@ -26,10 +29,9 @@ const srcPath = (featureRoot, id) => path.join(featureRoot, 'AR', 'story-src', '
 const enhanced = (featureRoot, id, extraIds = null) => fs.existsSync(path.join(featureRoot, 'AR', 'figures', `${id}.svg`))
   || Boolean(extraIds?.has?.(id));
 const mermaidBody = src => ['```mermaid', ...src.replace(/\r?\n$/, '').split(/\r?\n/), '```'];
-function svgFacts(featureRoot, id) {
-  const file = path.join(featureRoot, 'AR', 'figures', id + '.svg');
+function svgFacts(featureRoot, id, file = path.join(featureRoot, 'AR', 'figures', id + '.svg')) {
   if (!fs.existsSync(file)) return { missing: true };
-  const result = runPython(DOCX_SVG, ['--check-svg', file, '--id', id, '--json']);
+  const result = runPython(DOCX_SVG, ['--check-svg', file, ...id ? ['--id', id] : [], '--json']);
   try {
     const facts = JSON.parse(result.stdout);
     if (Array.isArray(facts?.problems)) return facts;
@@ -101,6 +103,7 @@ export function switchView(featureRoot, mode, { id = '', figureEligibility = nul
     const beforeBuf = fs.existsSync(absFile) && fs.statSync(absFile).isFile() ? fs.readFileSync(absFile) : null;
     const afterBuf = Buffer.from(text, 'utf-8');
     if (beforeBuf && beforeBuf.equals(afterBuf)) return false;
+    resolveAuthorizedPath(featureRoot,[featureRoot],absFile);
     fs.mkdirSync(path.dirname(absFile), { recursive: true });
     fs.writeFileSync(absFile, afterBuf);
     out.writes.push({
@@ -121,6 +124,7 @@ export function switchView(featureRoot, mode, { id = '', figureEligibility = nul
   const broken = [...v.problems, ...v.blocks.filter(b => b.problem && !(mode === 'prepare' && id === b.id && b.src !== null)).map(b => b.problem)];
   out.problems.push(...broken.map(p => `AR/story.md：${p}——${RECOVER}`));
   if (out.problems.length) return out;
+  if (!['prepare','mermaid','svg','toggle'].includes(mode)) throw new Error('未知显示方式 ' + mode);
   if (mode === 'toggle') {
     if (!v.blocks.length) return { ...out, notes: ['story 里没有正式图：不需要 SVG'] };
     return switchView(featureRoot, v.blocks.some(b => b.form === 'svg' && (!id || b.id === id)) ? 'mermaid' : 'svg', { id, figureEligibility });
@@ -176,12 +180,10 @@ export function switchView(featureRoot, mode, { id = '', figureEligibility = nul
     }
   } else if (mode === 'svg') {
     for (const b of mine) {
-      if (syncBlock(b, `${b.id}：正文 Mermaid 已更新，已同步派生镜像 ${b.id}.mmd（旧 SVG 已随源失效，未切换）`)) {
-        const [file, text] = writes.pop();
-        writeTracked(file, text);
+      if (b.form==='mermaid' && mermaidBody(b.src).join('\n')!==b.body.join('\n')) {
+        out.problems.push(b.id+' 的正文与源不一致，保留正文。先核对源和对应 SVG，再按授权 prepare');
+        continue;
       }
-    }
-    for (const b of mine) {
       if (b.form !== 'svg' && !enhanced(featureRoot, b.id)) continue;
       const gap = svgGap(featureRoot, b.id) ?? (typeof figureEligibility === 'function' ? figureEligibility(b.id) : null);
       if (!gap) { if (b.form !== 'svg') body(b, [refLine(b.id)]); continue; }
@@ -252,4 +254,45 @@ export function imagesIn(manifest) {
     return { images: [...bySha.entries()].map(([sha, ps]) => ({ kind: 'image', sha256: sha, paths: [...ps].sort() })), gap: null };
   }
   return { images: [], gap: `AR/story-src/materials.json：没有合法 \`items\` 数组${fix}` };
+}
+
+/** 同一次扫描给版次、改前快照和撤回校验使用。内嵌 Mermaid 不派生文件。 */
+export function figureAssets(featureRoot, story) {
+  const rows = new Map();
+  const {blocks,problems,lines} = inspect(featureRoot,story);
+  const skip = new Set(fenceRanges(lines).flatMap(rowsOf));
+  function add(rel, id=rel) {
+    if (rows.has(rel)) return;
+    const file = resolveAuthorizedPath(featureRoot,[featureRoot],path.resolve(featureRoot,rel));
+    if (rel !== path.relative(fs.realpathSync(featureRoot),file).split(path.sep).join('/'))
+      throw new Error('图引用经过链接或存在别名 ' + rel);
+    const bytes = fs.readFileSync(file);
+    if (!bytes.length) throw new Error('空图文件 ' + rel);
+    rows.set(rel,{id,path:rel,sha256:shaHex(bytes)});
+    if (!/\.svg$/i.test(file)) return;
+    const info = svgFacts(featureRoot,null,file);
+    if (!info.deps || info.problems?.length) throw new Error(rel+' '+(info.error || info.problems?.join('，') || '依赖不可读'));
+    for (const dep of info.deps) {
+      const target = path.resolve(path.dirname(file),'..',dep);
+      add(path.relative(featureRoot,target).split(path.sep).join('/'));
+    }
+  }
+  for (const b of blocks) {
+    if (b.problem) problems.push(b.problem);
+    if (b.form==='mermaid' && b.src!==null && mermaidBody(b.src).join('\n')!==b.body.join('\n'))
+      problems.push('图源与正文不一致 '+b.id);
+    add('AR/story-src/figures/'+b.id+'.mmd',b.id);
+    if (b.form==='svg' || enhanced(featureRoot,b.id)) add('AR/figures/'+b.id+'.svg',b.id);
+  }
+  lines.forEach((line,i)=>{
+    if (skip.has(i)) return;
+    const links = imageLinks(line);
+    if (links.bad.length) problems.push('损坏的图片引用，第 '+(i+1)+' 行');
+    for (const link of links.images) {
+      if (link.external || !link.path || path.isAbsolute(link.path)) throw new Error('图不在本地授权目录 '+link.target);
+      add(path.posix.normalize('AR/'+link.path.replace(/\\/g,'/')));
+    }
+  });
+  if (problems.length) throw new Error(problems.join('，'));
+  return [...rows.values()];
 }

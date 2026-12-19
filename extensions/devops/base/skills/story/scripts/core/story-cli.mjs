@@ -6,7 +6,7 @@ import { MaterialError, acquire, importSources, previewSource, applyMeetingCorre
 import { checkFile } from './story-check.mjs';
 import { readingWork, switchView } from './figures.mjs';
 import { publicationStatus } from './publish.mjs';
-import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose } from './update.mjs';
+import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore } from './update.mjs';
 
 const commands = {
   init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>]',
@@ -14,7 +14,7 @@ const commands = {
   import: '--feature <编号> [--meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--acceptance <JSON>]',
   view: '--feature <编号> --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
-  update: '--feature <编号> --update-id <本轮编号> --action inputs|prepare|status|feedback|close [--request <原话>] [--data <JSON或文件>]',
+  update: '--feature <编号> --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
   publish: '--feature <编号> --status|--archive|--restore',
 };
 
@@ -130,6 +130,7 @@ function run() {
       case 'inputs': return updateInputs(paths,id,values.get('--request'),data);
       case 'prepare': case 'status': return updatePrepare(paths,updateRecord(paths,id).record);
       case 'feedback': return updateFeedback(paths,id,data);
+      case 'restore': return updateRestore(paths,id);
       case 'close': return updateClose(paths,id,data);
     }
     return fail('invalid_update','请指定本次更新动作');

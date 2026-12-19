@@ -904,20 +904,8 @@ class S07DelegationAndObservationTests(unittest.TestCase):
         story_text = story.read_text(encoding="utf-8")
         key = hashlib.sha256(story.read_bytes()).hexdigest()
         report = f"doc/features/AR90006/AR/story-src/reviews/text/{key[:12]}/reply.md"
-        # 真实载体：产品的 Story 独审任务书（材料键与本次报告位置都由它写出）
-        mod = (DEV_EXT / "base/hooks/shared/reader-review-task.mjs").resolve().as_uri()
-        js = ("const [url, root, feature, textKey, reportRel, story] = process.argv.slice(1);"
-              "const m = await import(url);"
-              "process.stdout.write(m.storyReviewTaskV1({ projectRoot: root, feature, featRel: `doc/features/${feature}`,"
-              " textKey, contentKey: textKey, reportRel, mode: 'initial', storyBytes: story,"
-              " blueprintRev: 1, blueprintSha: 'sha256:' + textKey }));")
-        printed = subprocess.run(["node", "--input-type=module", "-e", js, mod, str(DEV_ROOT), "AR90006", key, report,
-                                 story_text], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                                timeout=120)
-        self.assertEqual(0, printed.returncode, printed.stderr[-600:])
-        carrier = printed.stdout
-        self.assertIn(f"- `text_key`: `{key}`", carrier)
-        self.assertIn(f"- `report_path`: `{report}`", carrier)
+        # 历史会话的旧载体只作识别对照。待接的审查任务没有签发回执。
+        carrier = f"# Story 独立人读审查\n- \x60text_key\x60: \x60{key}\x60\n- \x60report_path\x60: \x60{report}\x60\n{story_text}"
         q_sha = hashlib.sha256((REPO / "test/golden/car-key-sharing/cu-key-sharing/plan/plan.md").read_bytes()).hexdigest()[:16]
         q_reply = f"doc/features/AR90006/blueprint/questioning/{q_sha}/reply.md"
         receipt = json.dumps({"status": "ok", "report_path": "reply.md",
