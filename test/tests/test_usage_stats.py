@@ -192,13 +192,11 @@ class Attribution(GitRepo):
         s = self.data["summary"]
         self.assertEqual(3, s["requirements"])
         self.assertEqual(len({self.c1, self.c2, self.c3, self.c5, self.c6, self.merge}), s["commits"], "去重后的关联提交数不对")
-        self.assertEqual(sum(r["added"] for r in rows), s["added"], "汇总 added 不是逐需求之和")
-        self.assertEqual(sum(c["added"] for r in rows for c in r["commits"]), s["added"])
-        self.assertEqual(sum(r["deleted"] for r in rows), s["deleted"], "汇总 deleted 不是逐需求之和")
-        self.assertEqual(sum(c["deleted"] for r in rows for c in r["commits"]), s["deleted"])
-        unique = {c["sha"]: c["added"] for r in rows for c in r["commits"]}
-        self.assertEqual(s["added"] - sum(unique.values()), next(c for c in self.row(A)["commits"] if c["sha"] == self.c3)["added"],
-                         "混合提交没有在第二个需求里再计一次整笔")
+        for field in ("added","deleted"):
+            unique = {c["sha"]:c[field] for r in rows for c in r["commits"]}
+            self.assertIsNone(unique[self.merge])
+            self.assertEqual(sum(n for n in unique.values() if n is not None),s[field])
+            self.assertIn(self.merge,[gap["sha"] for gap in self.data["evidence_gaps"]])
         stat = self.git("show", "--numstat", "--format=", self.c3)
         raw = sum(int(line.split("\t")[0]) for line in stat.splitlines() if line.split("\t")[0].isdigit())
         self.assertEqual(raw, next(c for c in self.row(B)["commits"] if c["sha"] == self.c3)["added"], "不是这笔提交的原始 numstat")
@@ -248,6 +246,47 @@ class Attribution(GitRepo):
             self.assertEqual((True, numstat), (by_key[B]["commits"][0]["mixed"], by_key[B]["commits"][0]["added"]),
                              "混合提交在第二个需求里没有再计一次整笔")
             self.assertEqual(3, sub["summary"]["commits"])
+            self.assertEqual(sum(int(line.split("\t")[0]) for sha in (s1,s2,s3)
+                                 for line in git("show","--numstat","--format=",sha).splitlines()
+                                 if line.split("\t")[0].isdigit()), sub["summary"]["added"])
+
+
+class MixedTotals(GitRepo):
+    def test_project_counts_the_full_commit_once(self):
+        self.make_repo()
+        def one_line(table):
+            return json.dumps(json.loads(usage(table)))+"\n"
+        self.commit("root",{"README":"repo\n"})
+        self.commit("single",{"doc/usage.json":one_line({A:node()}),"old":"old\n"*19})
+        before=self.facts()["summary"]
+        sha=self.commit("mixed",{"doc/usage.json":one_line({A:node({"story update":{"rounds":1}}),B:node()}),
+                               "old":"new\n"*99})
+        after=self.facts()
+        for row in after["requirements"]:
+            change=next(c for c in row["commits"] if c["sha"]==sha)
+            self.assertEqual((True,100,20),(change["mixed"],change["added"],change["deleted"]))
+        self.assertEqual([1,100,20],[after["summary"][key]-before[key] for key in ("commits","added","deleted")])
+
+
+class EvidenceGaps(GitRepo):
+    def test_corrupt_parent_and_shallow_checkout(self):
+        self.make_repo()
+        bad = self.commit("bad",{"doc/usage.json":"{bad"})
+        fix = self.commit("fixed",{"doc/usage.json":usage({A:node()})})
+        def read_only(repo):
+            def snapshot():
+                return {p:p.read_bytes() for p in repo.rglob("*") if p.is_file()}
+            old = snapshot()
+            out = self.collect(repo)
+            self.assertEqual(old,snapshot())
+            facts = json.loads(Path(out["facts"]).read_bytes())
+            self.assertIn(bad,[g["sha"] for g in facts["evidence_gaps"]])
+            self.assertNotIn(fix,[c["sha"] for r in facts["requirements"] for c in r["commits"]])
+            self.assertIsNone(facts["summary"]["added"])
+        read_only(self.root)
+        shallow=self.root.parent/"shallow"
+        self.git("clone","-q","--depth=1",self.root.as_uri(),str(shallow))
+        read_only(shallow)
 
 
 if __name__ == "__main__":

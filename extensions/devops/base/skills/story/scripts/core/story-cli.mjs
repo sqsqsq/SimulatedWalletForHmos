@@ -6,6 +6,7 @@ import { MaterialError, acquire, importSources, previewSource, applyMeetingCorre
 import { checkFile } from './story-check.mjs';
 import { readingWork, switchView } from './figures.mjs';
 import { publicationStatus, publish, feedback } from './publish.mjs';
+import { recordUsage } from './usage.mjs';
 import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore } from './update.mjs';
 
 const commands = {
@@ -133,7 +134,14 @@ function run() {
       case 'prepare': case 'status': return updatePrepare(paths,updateRecord(paths,id).record);
       case 'feedback': return updateFeedback(paths,id,data);
       case 'restore': return updateRestore(paths,id);
-      case 'close': return updateClose(paths,id,data);
+      case 'close': {
+        const result=updateClose(paths,id,data);
+        if (result.status!=='closed') return result;
+        try { return {...result,usage:recordUsage(paths,'story update',result)}; }
+        catch (error) {
+          return {...result,usage:{recorded:false,reason:error.message,action:'修复账本后用同一编号 close 只补记录，不重做业务'}};
+        }
+      }
     }
     return fail('invalid_update','请指定本次更新动作');
   }

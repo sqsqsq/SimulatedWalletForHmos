@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { parseYaml } from '../../../../hooks/shared/yaml.mjs';
+import { resolveAuthorizedPath, canonicalJson } from '../../../../hooks/shared/paths.mjs';
+import { updateRecord } from './update.mjs';
 import { fileURLToPath } from 'node:url';
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BASE_ROOT = path.resolve(HERE, '..', '..', '..', '..');
@@ -17,10 +19,6 @@ const OLD_MSG = '旧合同的使用记录（编号直作键，或含 name/versio
 const LOCK_WAIT_MS = Number(process.env.USAGE_LOCK_WAIT_MS || 10000);
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 const sleepMs = ms => Atomics.wait(SLEEP_BUF, 0, 0, ms);
-const clone = v => JSON.parse(JSON.stringify(v));
-
-const nowDate = () => (process.env.USAGE_NOW_ISO ? new Date(process.env.USAGE_NOW_ISO) : new Date());
-const iso = (d = nowDate()) => d.toISOString();
 const toMoment = v => {
   if (typeof v !== 'string' || !v.trim()) return null;
   if (!/(?:Z|[+-]\d{2}:\d{2})$/i.test(v.trim())) return null;
@@ -132,7 +130,7 @@ function snapshot(recFile) {
 }
 const loadUsage = recFile => snapshot(recFile).data;
 
-export function recordUsage(projectRoot, action) {
+export function usageLedger(projectRoot, action) {
   const out = { ok: false, changed: false, errors: [], requirement: null, pending_identity: false, note: null };
   if (!['ensure', 'inspect'].includes(action)) { out.errors.push(`未知动作 ${action}：可用 ensure / inspect`); return out; }
   const recFile = recordPath(projectRoot);
@@ -156,11 +154,77 @@ export function recordUsage(projectRoot, action) {
   }
 }
 
+function versions(root) {
+  const version = file => {
+    if (!fs.existsSync(file)) return null;
+    return parseYaml(fs.readFileSync(file,'utf8'),{projectRoot:root})?.version ?? null;
+  };
+  return {ext:version(path.join(BASE_ROOT,'../manifest.yaml')), fw:version(path.join(root,'framework/package.json'))};
+}
+
+// 原更新记录保留此次增量对应的账本轮次。写后读回中断时，重收同一成果不累加。
+export function recordUsage(request,activity,outcome) {
+  if (activity!==UPDATE) throw new UsageError('当前无此活动的获权结算入口 '+activity);
+  if (outcome?.feature!==request.feature || outcome.status!=='closed' || !outcome.update_id)
+    throw new UsageError('缺本次独立更新的完成事实');
+  const file=resolveAuthorizedPath(request.root,[request.root],recordPath(request.root));
+  return withLock(file,()=>{
+    const {file:original,record}=updateRecord(request,outcome.update_id);
+    if (!record || record.status!=='closed' || record.closed_at!==outcome.closed_at || record.pending?.length)
+      throw new UsageError('本单原件未完成或已换版');
+    const start=toMoment(record.started_at), end=toMoment(record.closed_at);
+    if (!start || !end || end<start) throw new UsageError('缺有效起止时间，未猜测耗时');
+    const {data}=snapshot(file);
+    const identity=resolveAuthorizedPath(request.root,[request.featureRoot],path.join(request.featureRoot,CONTRACT.identity_file));
+    if (!fs.existsSync(identity)) {
+      if (record.usage) throw new UsageError('原结算身份遗失，请按原记录恢复');
+      fs.writeFileSync(identity,start.toISOString().replace(/[-:]/g,'')+'\n',{flag:'wx'});
+    }
+    const stamp=fs.readFileSync(identity,'utf8').trim();
+    if (!STAMP_RE.test(stamp)) throw new UsageError('本单 .usage-id 损坏，请恢复原始身份');
+    const key=request.feature+'-'+stamp;
+    const node=data.requirements[key] ??= {agent:null,model:null,steps:{}};
+    const currentVersions=versions(request.root);
+    const prior=node.steps[UPDATE] ?? {};
+    const warnings=[];
+    const {agent,model}=record.input.actor ?? {};
+    if (!agent || !model) warnings.push('本次执行者或模型未获确证');
+    if (!currentVersions.ext || !currentVersions.fw) warnings.push('版本依据不完整');
+    if (record.usage) {
+      if (record.usage.key!==key) throw new UsageError('与本次已记录身份不符');
+      if (canonicalJson(prior)===canonicalJson(record.usage.after) ||
+          record.usage.recorded && prior.rounds>record.usage.after.rounds)
+        return {recorded:true,changed:false,key,warnings};
+      if (canonicalJson(prior)!==canonicalJson(record.usage.before)) throw new UsageError('原账与交回时不一致，保留现场');
+    } else {
+      const after={rounds:(prior.rounds ?? 0)+1};
+      const elapsed=Math.round((end-start)/1000);
+      if (elapsed>0) after.spent=(prior.spent ?? 0)+elapsed;
+      else if (prior.spent!==undefined) after.spent=prior.spent;
+      record.usage={key,before:prior,after};
+      writeJsonAtomic(original,record);
+    }
+    if ((record.usage.after.spent ?? 0)===(prior.spent ?? 0)) warnings.push('本轮耗时不足可记精度');
+    node.steps[UPDATE]=record.usage.after;
+    Object.assign(node,currentVersions);
+    node.agent=null;
+    node.model=null;
+    if (typeof agent==='string' && agent.trim()) node.agent=agent.trim();
+    if (typeof model==='string' && model.trim()) node.model=model.trim();
+    parseUsage(Buffer.from(JSON.stringify(data)),file);
+    writeJsonAtomic(file,data);
+    if (canonicalJson(loadUsage(file))!==canonicalJson(data)) throw new UsageError('账本替换后读回不一致');
+    record.usage.recorded=true;
+    writeJsonAtomic(original,record);
+    return {recorded:true,changed:true,key,warnings};
+  });
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const root = args.indexOf('--project-root');
   const out = root >= 0 && args[root + 1]
-    ? recordUsage(args[root + 1], args.includes('--ensure') ? 'ensure' : 'inspect')
+    ? usageLedger(args[root + 1], args.includes('--ensure') ? 'ensure' : 'inspect')
     : {ok:false, errors:['缺 --project-root']};
   console.log(JSON.stringify(out));
   if (!out.ok) process.exitCode = 1;

@@ -43,7 +43,7 @@ const source = (paths,ref) => snapshot(resolveAuthorizedPath(paths.root,[paths.r
 export function updateInputs(paths,id,request,data={}) {
   const {file,record} = updateRecord(paths,id);
   const {targets=[STORY],sources=[],opinions=[],base=null} = data;
-  const input = {request,targets,sources,opinions,base};
+  const input = {request,targets,sources,opinions,base,actor:data.actor ?? null};
   if (record) {
     if (canonicalJson(input)!==canonicalJson(record.input)) throw new Error('更新编号已用于其他输入，请另选编号');
     return updatePrepare(paths,record);

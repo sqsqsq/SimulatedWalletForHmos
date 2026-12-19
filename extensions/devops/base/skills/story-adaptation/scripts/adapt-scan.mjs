@@ -75,7 +75,6 @@ function config(root) {
   }
 }
 const extDir = root => config(root)?.paths?.extension_dir || 'doc/extensions';
-const featuresDir = root => config(root)?.paths?.features_dir || 'doc/features';
 
 function walk(dir, base = dir, skip = new Set(), all = false) {
   if (!existsSync(dir)) return [];
@@ -167,12 +166,6 @@ const BIZ_MANIFEST = join(TDIR, ...BIZ_KNOWLEDGE_MANIFEST.split('/'));
 const REVIEW_REL = 'devops/.adapt/knowledge-review.md';
 const MANIFEST_LOCK = join(TDIR, 'devops', '.adapt', '.knowledge-manifest.lock');
 const USAGE = JSON.parse(read(join(BASE_DIR, 'skills', 'story', 'contracts', 'usage.json')));
-const HOOKS_OFF = config(TARGET)?.lifecycle_hooks_enabled === false
-  ? '[adapt-scan] 采集限制：目标 framework.config.json 的 lifecycle_hooks_enabled 是 false，Framework 不执行扩展的阶段钩子，'
-    + `直接走 Framework 阶段的使用不会记进 ${USAGE.record}（Story 命令照常记）；`
-    + '恢复采集要把它改成 true 或删掉这个键（Framework 默认开启）'
-  : null;
-
 function targetAdaptation() {
   return readAdaptation(TARGET, TDIR, BIZ_MANIFEST);
 }
@@ -203,12 +196,10 @@ function changeEntries() {
 const CHANGE_ENTRIES = changeEntries();
 
 function missingGitignoreLines(root) {
-  const fd = featuresDir(root);
   const [dir, name] = [dirname(USAGE.record), basename(USAGE.record)];
   const wants = [
-    [`${fd}/**/${USAGE.input_file}`, `${fd}/_probe/${USAGE.input_file}`],
-    [`${fd}/${USAGE.state_file}*`, `${fd}/${USAGE.state_file}`],
     [`/${USAGE.record}.lock`, `${USAGE.record}.lock`],
+    [`/${USAGE.record}.lock.held`, `${USAGE.record}.lock.held`],
     [`/${dir}/.${name}.*.tmp`, `${dir}/.${name}.1.tmp`],
   ];
   const f = join(root, '.gitignore');
@@ -228,7 +219,7 @@ async function usageWriter(baseRootDir, action) {
   const coreUsage = join(baseRootDir, 'skills', 'story', 'scripts', 'core', 'usage.mjs');
   if (!existsSync(coreUsage)) return { ok: false, errors: [`没有使用记录模块 ${relative(TARGET, coreUsage)}`] };
   try {
-    return (await import(pathToFileURL(coreUsage).href)).recordUsage(TARGET, action);
+    return (await import(pathToFileURL(coreUsage).href)).usageLedger(TARGET, action);
   } catch (e) {
     return { ok: false, errors: [`使用记录模块加载失败（${e?.message ?? e}）`] };
   }
@@ -989,7 +980,6 @@ if (mode === '--apply') {
   console.log(written.length ? `[adapt-scan] 2.0 业务适配完成：写入 ${written.length} 个文件（${written.join('、')}）` : '[adapt-scan] 2.0 业务适配无变更（幂等重入，零写入）');
   if (kSync.cleaned.length) console.log(`[adapt-scan] 已验证并清理已迁入旧源 ${kSync.cleaned.length} 项（${kSync.cleaned.join('、')}）`);
   usage.lines.forEach(l => console.log(l));
-  if (HOOKS_OFF) console.log(HOOKS_OFF);
   const followOk = await printFollowUp();
   process.exit(usage.ok && followOk ? 0 : 1);
 }
@@ -1027,7 +1017,6 @@ if (kMig.pending.length) {
 const ad = adaptersStatus();
 const adGap = adapterGap(ad);
 if (adGap) bad.push(`⑥ ${adGap}`);
-if (HOOKS_OFF) console.log(HOOKS_OFF);
 if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示：${entryEval.warnings.join('；')}`);
 if (bad.length) {
   console.error(`[adapt-scan] 核对不符 ${bad.length} 处：`);

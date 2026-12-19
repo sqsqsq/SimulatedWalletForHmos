@@ -67,7 +67,7 @@ class AdaptCase(unittest.TestCase):
             out.mkdir(parents=True, exist_ok=True)
             (out / ".gitignore").write_text(
                 "doc/features/**/AR/story-src/drafts/\ndoc/features/**/.usage-input.json\ndoc/features/.usage-stats/\n"
-                "doc/features/.usage-state.json*\n/doc/usage.json.lock\n/doc/.usage.json.*.tmp\n",
+                "doc/features/.usage-state.json*\n/doc/usage.json.lock\n/doc/usage.json.lock.held\n/doc/.usage.json.*.tmp\n",
                 encoding="utf-8",
             )
             shutil.copytree(PKG_EXT, out / "doc" / "extensions", ignore=shutil.ignore_patterns("__pycache__", ".adapt", ".adapt-*"))
