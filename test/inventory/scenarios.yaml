@@ -135,6 +135,7 @@ scenarios:
   layer: L2
   nodes:
   - test_neutral_knowledge.py::ActiveKnowledge::test_current_sources_and_disabled
+  - test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position
 - id: S2-6
   stage: S2
   title: 闭合与止点
@@ -223,6 +224,7 @@ scenarios:
   layer: L2
   nodes:
   - test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author
+  - test_cu_knowledge_chain.py::DesignEvidence::test_outlets_observe_the_values_and_actual_report_count
 - id: S5-8
   stage: S5
   title: 用量分责

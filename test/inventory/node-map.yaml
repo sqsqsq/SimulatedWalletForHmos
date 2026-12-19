@@ -1418,3 +1418,38 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 离线行为，语义和实跑另核
     scenario: S5-7
+  test_cu_knowledge_chain.py::DesignEvidence::test_outlets_observe_the_values_and_actual_report_count:
+    group: D
+    clauses:
+    - D5
+    - D7
+    - D8
+    stage: S5
+    capability: 知识半部送达
+    guard: 掩码误传、日志泄漏与重复发送
+    entry: 目标工程的脱敏和统计实现
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 核对端、日志和设备发送实参
+    legal_variant: 一次正常、合法重试
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S5-7
+  test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position:
+    group: D
+    clauses:
+    - D1
+    - D9
+    stage: S2
+    capability: 知识按启用清单完整发现
+    guard: 长文遗漏例外
+    entry: 清单到完整原文
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 三种位置均可读
+    legal_variant: 未知工作对象仍按实际启用项返回
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S2-5

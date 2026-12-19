@@ -1,11 +1,11 @@
 <!doctype html><html lang="zh"><head><meta charset="utf-8"><title>测试清单 · 按设计目标</title>
 <style>body{font-family:system-ui,'Microsoft YaHei',sans-serif;margin:24px;color:#1f2328;line-height:1.5}h1{font-size:22px}h2{font-size:18px;margin-top:28px}h3{font-size:15px;margin-top:18px}h4{font-size:13px;margin:12px 0 4px}table{border-collapse:collapse;font-size:12px;width:100%;table-layout:fixed}td,th{border:1px solid #d0d7de;padding:4px 6px;vertical-align:top;overflow-wrap:anywhere;word-break:break-word}th{background:#f6f8fa}.n{text-align:center;font-weight:600}.s{color:#57606a;font-size:11px}code{font-size:11px;background:#f6f8fa;padding:0 3px;overflow-wrap:anywhere}.miss{color:#9a3412}.gap{background:#fff4e5}.card{border:1px solid #d0d7de;border-radius:6px;padding:8px 10px;margin:8px 0}.w-node{width:22%}.w-scen{width:6%}.w-stage{width:6%}.w-guard{width:19%}.w-entry{width:14%}.w-cons{width:14%}.w-status{width:12%}.w-miss{width:7%}.w-key{width:12%}.w-mid{width:26%}.w-wide{width:60%}.w-half{width:50%}.w-num{width:14%}</style></head><body>
 <h1>测试清单 · 按设计目标（评价标准 A–I）</h1>
-<p>当前 <b>77</b> 个节点：已映射 <b>77</b>、未映射 <b>0</b>。本文件由 <code>python test/scripts/test_inventory.py</code> 生成，不要手改；节点的设计目标、条款、流程阶段与五件事在 <code>test/inventory/node-map.yaml</code>。</p>
+<p>当前 <b>79</b> 个节点：已映射 <b>79</b>、未映射 <b>0</b>。本文件由 <code>python test/scripts/test_inventory.py</code> 生成，不要手改；节点的设计目标、条款、流程阶段与五件事在 <code>test/inventory/node-map.yaml</code>。</p>
 <h2>一、设计目标</h2><table><colgroup><col class="w-key"><col class="w-wide"><col class="w-num"><col class="w-num"></colgroup><tr><th>组</th><th>设计目标</th><th>节点数</th><th>条款数</th></tr>
 <tr><td>A</td><td>取得与澄清</td><td class="n">9</td><td class="n">8</td></tr>
 <tr><td>B</td><td>人读交付</td><td class="n">2</td><td class="n">3</td></tr>
-<tr><td>D</td><td>知识链</td><td class="n">5</td><td class="n">3</td></tr>
+<tr><td>D</td><td>知识链</td><td class="n">7</td><td class="n">7</td></tr>
 <tr><td>E</td><td>变化与恢复</td><td class="n">3</td><td class="n">8</td></tr>
 <tr><td>F</td><td>系统交付</td><td class="n">6</td><td class="n">6</td></tr>
 <tr><td>G</td><td>协作与评价</td><td class="n">26</td><td class="n">10</td></tr>
@@ -16,10 +16,10 @@
 <h2>二、流程轴</h2><table><colgroup><col class="w-key"><col class="w-mid"><col class="w-wide"><col class="w-num"></colgroup><tr><th>阶段</th><th>名称</th><th>这一步要保证什么</th><th>节点数</th></tr>
 <tr><td>S0</td><td>安装与适配</td><td>目标仓首次接入、宿主入口物化、知识适配、升级退旧</td><td class="n">10</td></tr>
 <tr><td>S1</td><td>需求进入与澄清</td><td>系统与本地来源接入、材料读取、版本采用、图片身份、充分性、形成开发输入</td><td class="n">9</td></tr>
-<tr><td>S2</td><td>蓝图设计与 CU 划分</td><td>蓝图准入、CU 设计承接、施工单位请求链与闭合</td><td class="n">3</td></tr>
+<tr><td>S2</td><td>蓝图设计与 CU 划分</td><td>蓝图准入、CU 设计承接、施工单位请求链与闭合</td><td class="n">4</td></tr>
 <tr><td>S3</td><td>人工决定与授权</td><td>人工表态、交付选择与授权、内容保护</td><td class="n">2</td></tr>
 <tr><td>S4</td><td>Spec 阶段</td><td>作者输入、知识送达、契约与验收、阶段门</td><td class="n">0</td></tr>
-<tr><td>S5</td><td>Plan 阶段</td><td>逐点落实、统计点、契约 must、阶段门</td><td class="n">1</td></tr>
+<tr><td>S5</td><td>Plan 阶段</td><td>逐点落实、统计点、契约 must、阶段门</td><td class="n">2</td></tr>
 <tr><td>S6</td><td>实施与验证</td><td>harness 执行、阶段状态、续跑、源事务、终点</td><td class="n">0</td></tr>
 <tr><td>S7</td><td>成文与人读交付</td><td>Story 成文、正式图与人读图、同 ID 独立审查、读者引用</td><td class="n">2</td></tr>
 <tr><td>S8</td><td>审查、质询与纠错</td><td>review 钩子、原生回件、质询移交、update 审查身份</td><td class="n">0</td></tr>
@@ -33,7 +33,7 @@
 <tr><td>X3</td><td>知识链（横切，贯穿各阶段）</td><td>知识载入、形态、证据落点、义务与审查行</td><td class="n">1</td></tr>
 <tr><td>X4</td><td>测试域自身（横切）</td><td>verify 选择、装配与 fixture、smoke、共享前态、Framework 漂移</td><td class="n">5</td></tr>
 </table>
-<h2>三、缺口（23）</h2><table><colgroup><col class="w-key"><col class="w-mid"><col class="w-wide"></colgroup><tr><th>类型</th><th>对象</th><th>说明</th></tr>
+<h2>三、缺口（18）</h2><table><colgroup><col class="w-key"><col class="w-mid"><col class="w-wide"></colgroup><tr><th>类型</th><th>对象</th><th>说明</th></tr>
 <tr class="gap"><td>零覆盖条款</td><td>A7 业务范围与责任</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>B2 完整业务与用户旅程</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>B3 图表文字与同图SVG增强</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
@@ -43,11 +43,7 @@
 <tr class="gap"><td>零覆盖条款</td><td>C1 发现真实缺口而不扩大确认</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>C3 有效依据与未决处理</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>D4 模式候选与选择</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
-<tr class="gap"><td>零覆盖条款</td><td>D5 知识改变实体</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>D6 跨阶段义务与有效决定传递</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
-<tr class="gap"><td>零覆盖条款</td><td>D7 实现及代码审查</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
-<tr class="gap"><td>零覆盖条款</td><td>D8 单元设备与组合验证</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
-<tr class="gap"><td>零覆盖条款</td><td>D9 知识所有权与机制通用性</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>E6 本地撤回与现场保护</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>F5 Framework 与 Extension 使用问题反馈</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
 <tr class="gap"><td>零覆盖条款</td><td>G1 行动前信息送达</td><td>没有任何节点在 node-map.yaml 里声明服务这条标准；需裁定：离线可测 / 靠实跑取证 / 不测</td></tr>
@@ -55,7 +51,6 @@
 <tr class="gap"><td>无节点阶段</td><td>S6 实施与验证</td><td>harness 执行、阶段状态、续跑、源事务、终点</td></tr>
 <tr class="gap"><td>无节点阶段</td><td>S8 审查、质询与纠错</td><td>review 钩子、原生回件、质询移交、update 审查身份</td></tr>
 <tr class="gap"><td>薄弱设计目标</td><td>C 人工决定</td><td>只剩 0 个节点</td></tr>
-<tr class="gap"><td>薄弱阶段</td><td>S5 Plan 阶段</td><td>只剩 1 个节点</td></tr>
 <tr class="gap"><td>薄弱阶段</td><td>X3 知识链（横切，贯穿各阶段）</td><td>只剩 1 个节点</td></tr>
 </table>
 <h2>五、流程场景（58）</h2>
@@ -76,7 +71,7 @@
 <tr><td>S2-2</td><td>S2</td><td>CU 划分与义务</td><td>施工单位带待定责任</td><td>有待定责任的 CU 不得开工</td><td>L1</td><td class="n">2</td></tr>
 <tr><td>S2-3</td><td>S2</td><td>冻结范围与阶段输入</td><td>在位入口取 request；未冻结先读预览；冻结后改本地契约；需求来源变更</td><td>reviewer 与 observer 同一当版身份；冻结前不代冻；契约归原生 owner；来源变更判 stale</td><td>L2</td><td class="n">0</td></tr>
 <tr><td>S2-4</td><td>S2</td><td>质询增量与结论不丢</td><td>首轮全范围后两次局部修订</td><td>按受影响范围增量复派；未改结论一项不丢（当前红：产品缺陷 R4）</td><td>L2</td><td class="n">0</td></tr>
-<tr><td>S2-5</td><td>S2</td><td>知识按启用清单完整发现</td><td>设计或施工开始前查询已安装知识</td><td>区分禁用、缺件与可达原文，判断适用性由模型负责</td><td>L2</td><td class="n">1</td></tr>
+<tr><td>S2-5</td><td>S2</td><td>知识按启用清单完整发现</td><td>设计或施工开始前查询已安装知识</td><td>区分禁用、缺件与可达原文，判断适用性由模型负责</td><td>L2</td><td class="n">2</td></tr>
 <tr><td>S2-6</td><td>S2</td><td>闭合与止点</td><td>空链双正文；Story→Plan 止点</td><td>逐份核作者产物签名、续改失鲜；Story 与 Plan 各能单独阻断</td><td>L2</td><td class="n">1</td></tr>
 <tr><td>S3-1</td><td>S3</td><td>交付裁定</td><td>宿主 reply CLI 授权单稿/双稿/typed-only</td><td>授权只落到指明的那一问；重入不重发、不覆盖</td><td>L2</td><td class="n">1</td></tr>
 <tr><td>S3-2</td><td>S3</td><td>污染隔离</td><td>只续更污染</td><td>不改变已经干净的首次 checkpoint</td><td>L2</td><td class="n">1</td></tr>
@@ -88,7 +83,7 @@
 <tr><td>S5-4</td><td>S5</td><td>作者输入与归属</td><td>联合复评</td><td>从真实入口读回消费者实际拿到的东西</td><td>L2</td><td class="n">0</td></tr>
 <tr><td>S5-5</td><td>S5</td><td>返修后的组合链</td><td>返修后 Story→CU</td><td>准入→复核登记→CU 短请求与原生图探测走通</td><td>L2</td><td class="n">0</td></tr>
 <tr><td>S5-6</td><td>S5</td><td>闭合与蓝图升版</td><td>standalone spec+plan 经真实 harness 闭合</td><td>check-receipt 通过后蓝图升版</td><td>L2</td><td class="n">0</td></tr>
-<tr><td>S5-7</td><td>S5</td><td>知识半部送达</td><td>作者与审者读同一 CU 的知识</td><td>各拿本 CU 持有的半部并保持 facet 变体</td><td>L2</td><td class="n">1</td></tr>
+<tr><td>S5-7</td><td>S5</td><td>知识半部送达</td><td>作者与审者读同一 CU 的知识</td><td>各拿本 CU 持有的半部并保持 facet 变体</td><td>L2</td><td class="n">2</td></tr>
 <tr><td>S5-8</td><td>S5</td><td>用量分责</td><td>正式作者任务开始</td><td>只计一次；预览与审者不计</td><td>L1</td><td class="n">0</td></tr>
 <tr><td>S7-1</td><td>S7</td><td>成文与视图</td><td>无映射卡直出十章</td><td>project、check、view 切换与 Mermaid-only SHA 一致</td><td>L2</td><td class="n">1</td></tr>
 <tr><td>S7-2</td><td>S7</td><td>图的损坏、失鲜与阅读态</td><td>坏图块；双图改其一的外引依赖；SVG 阅读态下 prepare-scope</td><td>定向修并给恢复入口；先指回被改图复核；阅读态阻断 prepare-scope、恢复 Mermaid 后输入身份相同</td><td>L2</td><td class="n">1</td></tr>
@@ -218,12 +213,13 @@
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_s03_story_and_svg.py::StoryDraft::test_readonly_structure_and_local_observer</code></td><td>S7-1</td><td>S7</td><td>成文后结构缺件或冒认审查</td><td>story-cli check 与 end_target</td><td>原件完整与审批分列</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
-<h3>D 知识链（5）</h3>
-<div class="card"><h4>D1 知识激活与动作前读取（3）</h4>
+<h3>D 知识链（7）</h3>
+<div class="card"><h4>D1 知识激活与动作前读取（4）</h4>
 <div class="s">标准要求：达成。适用的知识在实际作者和核验者各自动作前可取得。区分未启用、损坏、内联和只给路径。长输入的末项与例外也能按准确原件取回，已换依据不能沿用旧判词。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_knowledge_task.py::InstalledKnowledge::test_discovery_and_methods_open_real_inputs</code></td><td>X3-1</td><td>X3</td><td>设计与施工断引</td><td>assembleKnowledge 与 knowledge-task</td><td>作者按真实清单可达</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_neutral_knowledge.py::ActiveKnowledge::test_current_sources_and_disabled</code></td><td>S2-5</td><td>S2</td><td>清单误筛和副作用</td><td>knowledge-task</td><td>全部有效知识到达</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+<tr><td><code>test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position</code></td><td>S2-5</td><td>S2</td><td>长文遗漏例外</td><td>清单到完整原文</td><td>三种位置均可读</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 <tr><td><code>test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author</code></td><td>S5-7</td><td>S5</td><td>同一工作单元装配漏方法</td><td>prepareWorkUnitExtensions</td><td>实际交接携带三方法及设计入口</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
 <div class="card"><h4>D2 真实项目事实与画像（2）</h4>
@@ -236,6 +232,26 @@
 <div class="s">标准要求：达成。逐项判断相关规约的适用条件、强制力、冲突和例外，约束落到责任实体和验证。</div>
 <table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
 <tr><td><code>test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author</code></td><td>S5-7</td><td>S5</td><td>同一工作单元装配漏方法</td><td>prepareWorkUnitExtensions</td><td>实际交接携带三方法及设计入口</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+</table></div>
+<div class="card"><h4>D5 知识改变实体（1）</h4>
+<div class="s">标准要求：达成。能指出一条知识具体改变了哪个字段、方法、责任、依赖或验收结果。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_cu_knowledge_chain.py::DesignEvidence::test_outlets_observe_the_values_and_actual_report_count</code></td><td>S5-7</td><td>S5</td><td>掩码误传、日志泄漏与重复发送</td><td>目标工程的脱敏和统计实现</td><td>核对端、日志和设备发送实参</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+</table></div>
+<div class="card"><h4>D7 实现及代码审查（1）</h4>
+<div class="s">标准要求：达成。工程变更实现了选定职责和实际协作。独立评审沿真实改动核授权、关键参数和最终效果。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_cu_knowledge_chain.py::DesignEvidence::test_outlets_observe_the_values_and_actual_report_count</code></td><td>S5-7</td><td>S5</td><td>掩码误传、日志泄漏与重复发送</td><td>目标工程的脱敏和统计实现</td><td>核对端、日志和设备发送实参</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+</table></div>
+<div class="card"><h4>D8 单元设备与组合验证（1）</h4>
+<div class="s">标准要求：达成。单元、设备、组合或人工验证按实际承诺选取。证据能核版本、操作、预期、结果及未查范围。跨端按实际承诺取得两侧与组合证据。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_cu_knowledge_chain.py::DesignEvidence::test_outlets_observe_the_values_and_actual_report_count</code></td><td>S5-7</td><td>S5</td><td>掩码误传、日志泄漏与重复发送</td><td>目标工程的脱敏和统计实现</td><td>核对端、日志和设备发送实参</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
+</table></div>
+<div class="card"><h4>D9 知识所有权与机制通用性（1）</h4>
+<div class="s">标准要求：达成。项目知识由目标工程持有。项目事实、规约、模式分别给真实用法、条件和角色，通用流程与测试答案不混入知识。编码规范按宿主职责管理，通用机制中不能写入用例答案或测试专用行为。</div>
+<table><colgroup><col class="w-node"><col class="w-scen"><col class="w-stage"><col class="w-guard"><col class="w-entry"><col class="w-cons"><col class="w-status"><col class="w-miss"></colgroup><tr><th>节点</th><th>场景</th><th>阶段</th><th>看护点</th><th>真实入口</th><th>可观察后果</th><th>状态 / 备注</th><th>五件事缺项</th></tr>
+<tr><td><code>test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position</code></td><td>S2-5</td><td>S2</td><td>长文遗漏例外</td><td>清单到完整原文</td><td>三种位置均可读</td><td>有效<div class="s">2.0.10 离线行为，语义和实跑另核</div></td><td class="s">齐</td></tr>
 </table></div>
 <h3>E 变化与恢复（3）</h3>
 <div class="card"><h4>A3 来源版本与采用关系（1）</h4>
