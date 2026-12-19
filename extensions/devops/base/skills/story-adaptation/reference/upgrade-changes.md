@@ -9,7 +9,7 @@
 | `[知识]` | 按 `reference/knowledge-adaptation.md` 改目标知识 | 协议或约定变了什么、目标知识要改什么、怎样核 |
 | `[对接层]` | 目标仓自己的 `<ext>/adapters/` | 扩展调用或读取的命令、参数、stdout、写盘落点与失败语义变了什么，怎样验证 |
 
-同一目标跨几个版本升级时，按版本顺序读完再动手：后一版改掉前一版做法的，直接做到后一版。协议正文在 `base/skills/story/reference/knowledge/protocol.md`，调用方式以 `base/skills/story/SKILL.md` 为准。
+跨版本升级按顺序读变更，后续版本替代的旧做法不再执行。知识写法与修复见[四类成品](knowledge-adaptation.md#四类成品的内容标准与拒收对照)，日常使用见[消费读法](../../story/reference/knowledge/protocol.md)。
 
 ## 1.9.3
 
@@ -48,7 +48,7 @@
 
 ## 1.9.7
 
-- [知识] 每份知识的 frontmatter 写齐 `name`、`kind`、`form`、`applies_when` 四项，类型与形态只认四格（facts × facets、facts × halves、constraints × entries、patterns × halves）：逐份定格、补 `form`，只读检查按「类型 × 形态」计数核对。知识使用登记按 `name` 认知识，上下篇知识按「上篇 / 下篇」登记。
+- [知识] 按[四类成品](knowledge-adaptation.md#四类成品的内容标准与拒收对照)逐份核对头部、格式与正文。按实际变化定向修复，保留原有启停与有效内容。
 - [知识] 多步推导的项目方法写成 facts × halves（上篇给设计侧、下篇给实现侧）：spec 登记用了上篇的，plan 任务包附它的下篇全文，所以下篇要能单独读懂。
 - [知识] 方法型知识里的必须设计项写成具名列，每一行要给具体值；原来合并在一格里的字段拆开。
 - [知识] 上报知识写明同一统计点只走一个渠道：进统计的结果走统计上报，定位要用的原因、场景与关键状态写进它的描述字段，不再另报定位事件；定位事件只用于不进统计的过程点。逐结果要给的值里加上描述（固定说法加本次关键值及其来源）。可观测规约的「避免重复记录」同样写明。验证：走查一个统计点，能写出用哪个渠道、描述写什么、日志怎样记。
@@ -105,6 +105,8 @@
 - [对接层] 发布/恢复回执与交付回流检查改为消费单一 `schema: 1` 文件 `AR/story-src/publish.json` 与 `AR/story-src/publish-history/*.json`（不再读写 `story-flow.json` / 顶层 `body_write` / `delivery`）。`fetch` 按 `publish.json` 与 `publish-history/` 中同单同件的实际操作先后判定正文归属与 `.backups/published/story.md` 投影义务（以已读回的正文恢复为界，界后无新归档正文 PUT 或读回时按恢复后取材且较旧归档的投影义务结束；界后有新归档正文 PUT 或读回则按交付回流并核对整组投影）；`archive` 按 `archive.items` 逐件核实此刻远端实际内容与 `expected_remote_sha256`，仅在 `mode: "verify_readback"` 时跳过重复写入并实时读回校验，写前备份记入 `item.before`，写入与读回分别记录 `written_at` / `readback` / `error`；`restore` 按 `restore.items['AR-design.md']` 核 `backup.sha256` 与 `observed_remote_sha256` 还原并读回确认。核：用真实部分失败（正文成功、附件失败）、远端被修改后重试触发冲突、恢复后二次准备与再取材、再归档与按批次 `restore` 验证全链及错误码。
 
 ## 2.0.10-rc.1
+
+旧版本提到的阶段、知识登记字段和单独实施表只用于辨认历史内容。保留有效的业务约束、编号和例外，按[四类成品](knowledge-adaptation.md#四类成品的内容标准与拒收对照)核正文。工程作者沿正式设计或原委托落实，不把历史操作说明写回目标知识。
 
 - [知识] 插件清单切换至 Maison 3.1 原生时点并退出旧阶段叠加规则（`provides.phase_rules_overlays` 及 `base/rules/*-rules.overlay.yaml`）与 `harness.*` / `spec` / `plan` / `review` 绑定；目标仓 `devops/knowledge/manifest.yaml` 中的人工修订、已停用条目与知识正文零覆盖保留。核：原生 `extension.ts install` 与 `entries.mjs --action check` 无 schema/binding 错误且无旧 overlay 残留，人工改动与停用条目原样保留。
 - [对接层] 保留目标仓脚本。只取件使用 `story.js fetch <单号> <凭据> --project-root <根> --batch-dir <目录>`，所有写入含评审回流都限本批。更新仍用原 `--out`。批次回件给 mode、reqNo、out、parentNo、rrNo、items。每件给 name、ticket、role、status，实得件给批内 saved 和完整 sha256，same 给需求目录下可核旧件的 saved 和本次渠道摘要。回流件标 review。来源明示才传 authority、source_kind 及对应字节的 revision。无版本不签基线。升级后用实际批次核写集和读回，旧脚本不支持时先由目标仓补齐。

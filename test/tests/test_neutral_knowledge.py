@@ -1,5 +1,8 @@
 """启用路径按目标仓声明，直接访问与脚本访问读到同一原件。"""
 import json
+import re
+import shutil
+from ext_workspace import installed_package,link_framework,git_init_excluding_framework
 import subprocess
 import tempfile
 import unittest
@@ -73,3 +76,64 @@ class ActiveKnowledge(unittest.TestCase):
                 item = query(root,"coding","unknown")["enabled"][-1]
                 self.assertEqual((target,"对外展示标识时"),(item["id"],item["applies_when"]))
                 self.assertEqual(header+"".join(body),(root/item["path"]).read_text(encoding="utf8"))
+
+    def test_first_author_can_repair_and_load_the_installed_examples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp)
+            link_framework(root)
+            shutil.copytree(installed_package()/"doc/extensions",root/"doc/extensions")
+            git_init_excluding_framework(root)
+            folder=root/KNOWLEDGE
+            self.assertFalse(list(folder.rglob("*.md")))
+            folder.mkdir(exist_ok=True)
+            manifest=folder/"manifest.yaml"
+            adapt=folder.parent/"base/skills/story-adaptation"
+            def status():
+                proc=subprocess.run(["node",str(adapt/"scripts/adapt-scan.mjs"),"--status"],
+                                    cwd=root,capture_output=True)
+                self.assertTrue(proc.stdout,proc.stderr)
+                return json.loads(proc.stdout)["knowledge"]
+            manifest.write_text("entries:\n  - {path: rules.md, enabled: true}\n  - {path: method.md, enabled: true}\n",encoding="utf8")
+            (folder/"rules.md").write_text("""---
+name: delivery
+kind: constraints
+form: entries
+applies_when: 提交
+---
+|编号|约束|强制力|命中条件|处置|验证|
+|---|---|---|---|---|---|
+|N1|核读回|必须|发送|取回执|读回队列|
+|NT-02|核读回|必须|发送|取回执|读回队列|
+""",encoding="utf8")
+            (folder/"method.md").write_text("---\nname: queue\nkind: facts\nform: halves\napplies_when: 通知\n---\n# 上篇\n# 下篇\n",encoding="utf8")
+            self.assertEqual("ok",query(root)["status"])
+            bad=status()
+            self.assertEqual("FAIL",bad["status"])
+            message="\n".join(bad["problems"])
+            for value in ("N1","必须","读回队列","上篇","下篇"):
+                self.assertIn(value,message)
+            guide=adapt/"reference/knowledge-adaptation.md"
+            self.assertIn(guide.relative_to(root).as_posix(),message)
+            skill=(adapt/"SKILL.md").read_text(encoding="utf8")
+            link=re.search(r"\]\(([^)]+knowledge-adaptation.md)#",skill)[1]
+            self.assertTrue(guide.samefile(adapt/link))
+            text=guide.read_text(encoding="utf8")
+            doc=re.search(r"\x60{3}yaml\n(entries:\n.*?)\n\x60{3}",text,re.S)[1]
+            rows=yaml.safe_load(doc)["entries"]
+            examples=re.findall(r"\x60{3}markdown\n(---\n.*?)\n\x60{3}",text,re.S)
+            self.assertEqual(4,len(examples))
+            for row,example in zip(rows,examples,strict=True):
+                target=folder/row["path"]
+                target.parent.mkdir(exist_ok=True,parents=True)
+                target.write_text(example+"\n",encoding="utf8")
+            manifest.write_text(doc+"\n",encoding="utf8")
+            # 只改人工动作的验证方也须拒绝，修复后从同一清单继续。
+            rule=next(folder/r["path"] for r in rows if "kind: constraints" in (folder/r["path"]).read_text(encoding="utf8"))
+            original=rule.read_text(encoding="utf8")
+            rule.write_text(original.replace("人工：","模型："),encoding="utf8")
+            self.assertEqual("FAIL",status()["status"])
+            rule.write_text(original,encoding="utf8")
+            fixed=status()
+            self.assertEqual("PASS",fixed["status"],fixed)
+            self.assertEqual({"facts × facets":1,"facts × halves":1,"constraints × entries":1,"patterns × halves":1},fixed["counts"])
+            self.assertEqual([row["path"] for row in rows],[row["id"] for row in query(root)["enabled"]])

@@ -16,8 +16,9 @@ const FORMS = { facts: ['facets', 'halves'], constraints: ['entries'], patterns:
 /** 上下篇的两个篇名：halves 形态的登记单元就是它们。 */
 const HALVES = ['上篇', '下篇'];
 
-/** 读写规则与适配方法的位置（相对扩展根）：知识任务、审查与报错都指向这里。 */
-const PROTOCOL_DOC = 'devops/base/skills/story/reference/knowledge/protocol.md';
+function writingGuide(projectRoot) {
+  return relDisplay(projectRoot,path.join(extensionRoot(projectRoot),'devops/base/skills/story-adaptation/reference/knowledge-adaptation.md'));
+}
 
 /** 激活清单文件名（相对扩展根）。 */
 const MANIFEST_NAME = 'manifest.yaml';
@@ -280,7 +281,7 @@ function halvesOf(body, rel, bad) {
   const missing = HALVES.filter((h, i) => at[i] < 0);
   if (missing.length) {
     bad.push(`${rel} 声明 form: halves，却缺一级标题 ${missing.map(h => `「# ${h} · …」`).join('')}`
-      + `——两篇各一个一级标题，写法见 ${PROTOCOL_DOC}`);
+      + `——两篇各一个一级标题`);
     return null;
   }
   const [a, b] = at;
@@ -528,7 +529,7 @@ export function activeKnowledge(projectRoot) {
       bad.push(e.message);
     }
   }
-  if (bad.length) fail(`知识不合协议（${bad.length} 处，每条写明所在文件）：\n  · ${bad.join('\n  · ')}`);
+  if (bad.length) fail(`按 ${writingGuide(projectRoot)} 的四类成品修复。知识不合协议（${bad.length} 处，每条写明所在文件）：\n  · ${bad.join('\n  · ')}`);
 
   // 不同文件可以有同编号的条目：判断与义务按「来源文件 + 单元」认，不按裸编号
   const entries = out.constraints.flatMap(c => c.entries);
@@ -633,5 +634,6 @@ export function selfCheck(projectRoot, knowledge) {
     });
   }
 
+  if (problems.length) problems.push('按 '+writingGuide(projectRoot)+' 核对知识职责和来源');
   return problems;
 }

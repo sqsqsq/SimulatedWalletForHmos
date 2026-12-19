@@ -46,7 +46,7 @@ node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
 
 ### 2 知识适配与独立审查（按情景分流）
 
-写或改任何知识前，先读 `<ext>/devops/base/skills/story/reference/knowledge/protocol.md`（四格语法与下游引用合同），再按 `--apply` 返回的状态只进入 `<ext>/devops/base/skills/story-adaptation/reference/knowledge-adaptation.md` 对应分支，按需查阅 `reference/knowledge-topics.md`：
+写或改知识前按 --apply 返回的状态进入适配方法的对应分支。先读[四类成品](reference/knowledge-adaptation.md#四类成品的内容标准与拒收对照)取得文件头、正文和登记写法，按需查 reference/knowledge-topics.md。
 
 - **首次（正式知识为空）**：走 `knowledge-adaptation.md`「首次安装作者」——从工程配置、入口和一个真实常规业务操作起手，取证、用主题页查漏、一次范围确认后按四格起草起步知识并登记进 `<ext>/devops/knowledge/manifest.yaml`；
 - **已有正式知识、缺 `adapted_for`**：走 `knowledge-adaptation.md`「无游标已有知识」——从基线逐主题核已有知识与目标仓真源，保留有效原文、编号与人工决定，只补漏、纠错、消重复，不自行推测游标；
