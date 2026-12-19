@@ -73,8 +73,3 @@ export function parseYaml(text, options = null) {
     throw e;
   }
 }
-
-/** 受控 YAML 序列化（复用同一 `yaml` 依赖）。 */
-export function stringifyYaml(value, options = null) {
-  return ensureYaml(options?.projectRoot ?? null).stringify(value);
-}

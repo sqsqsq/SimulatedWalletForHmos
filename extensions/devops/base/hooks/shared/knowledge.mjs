@@ -32,7 +32,7 @@ const KNOWLEDGE_KINDS = ['facts', 'constraints', 'patterns'];
 const FORMS = { facts: ['facets', 'halves'], constraints: ['entries'], patterns: ['halves'] };
 
 /** 上下篇的两个篇名：halves 形态的登记单元就是它们。 */
-export const HALVES = ['上篇', '下篇'];
+const HALVES = ['上篇', '下篇'];
 
 /** 读写规则与适配方法的位置（相对扩展根）：知识任务、审查与报错都指向这里。 */
 const PROTOCOL_DOC = 'devops/base/skills/story/reference/knowledge/protocol.md';
@@ -465,7 +465,7 @@ function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
  *
  * @returns {{file: string, summary: string|null, audience: 'global'|string[]|null}[]} 按清单顺序
  */
-export function knowledgeRegistrations(projectRoot) {
+function knowledgeRegistrations(projectRoot) {
   const root = extensionRoot(projectRoot);
   const bizManifest = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/'));
   if (fs.existsSync(bizManifest)) return readBizKnowledgeManifest(projectRoot, root, bizManifest);
@@ -671,15 +671,4 @@ export function selfCheck(projectRoot, knowledge) {
   }
 
   return problems;
-}
-
-/**
- * 激活知识及其自述用途，外加读写规则的位置：审查任务用这一段。
- * 只渲染已有对象，不按任何知识名字分支。
- */
-export function knowledgeGuide(projectRoot, knowledge) {
-  const at = rel => `\`${relDisplay(projectRoot, path.join(extensionRoot(projectRoot), rel))}\``;
-  const all = [...(knowledge?.facts ?? []), ...(knowledge?.constraints ?? []), ...(knowledge?.patterns ?? [])];
-  return [`知识的读写规则见 ${at(PROTOCOL_DOC)}。激活的知识与各自用途（按当前需求选读）：`, '',
-    ...(all.length ? all.map(k => `- ${at(k.file)} —— ${k.appliesWhen.replace(/\n/g, '\n  ')}`) : ['- （激活清单为空）'])];
 }

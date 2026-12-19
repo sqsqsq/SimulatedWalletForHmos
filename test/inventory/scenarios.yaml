@@ -71,7 +71,6 @@ scenarios:
   layer: L2
   nodes:
   - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_materials_import_and_resolve_adopted_without_state_json
-  - test_knowledge_task.py::AdoptedSourcesAreReadThroughOneReader::test_an_older_adopted_version_is_listed_not_the_newest
 - id: S1-3
   stage: S1
   title: 补料与图片链
@@ -96,7 +95,8 @@ scenarios:
   trigger: 材料未满足；本地/系统双线；补件停等；换版重问
   consequence: 只取件区分部分与完整，受管取材在必要材料不可读时等待
   layer: L2
-  nodes: []
+  nodes:
+  - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_fetch_source_waiting_gates_256kib_unreadable_and_empty
 - id: S2-1
   stage: S2
   title: 蓝图准入与读者任务
@@ -112,18 +112,14 @@ scenarios:
   layer: L1
   nodes:
   - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_fetch_source_waiting_gates_256kib_unreadable_and_empty
-  - test_blueprint_case_closure.py::TheCandidatesClaimTheRequiredObligations::test_an_open_decision_the_unit_carries_refuses_construction
+  - test_cu_knowledge_chain.py::DesignEvidence::test_real_node_contract_and_acceptance
 - id: S2-3
   stage: S2
   title: 冻结范围与阶段输入
   trigger: 在位入口取 request；未冻结先读预览；冻结后改本地契约；需求来源变更
   consequence: reviewer 与 observer 同一当版身份；冻结前不代冻；契约归原生 owner；来源变更判 stale
   layer: L2
-  nodes:
-  - test_blueprint_case_closure.py::APlanClosesThroughTheNativeRequest::test_the_formal_run_issues_a_request_and_required_set
-  - test_knowledge_task.py::BeforeTheScopeIsFrozen::test_the_first_phase_is_prepared_natively_before_the_task_is_used
-  - test_knowledge_task.py::PhaseInputsFromMaterializedContracts::test_a_local_contract_changed_after_freezing_follows_the_native_owner
-  - test_knowledge_task.py::SpecRequirementSourceChanged::test_a_requirement_source_changed_after_freezing_is_stale
+  nodes: []
 - id: S2-4
   stage: S2
   title: 质询增量与结论不丢
@@ -133,12 +129,12 @@ scenarios:
   nodes: []
 - id: S2-5
   stage: S2
-  title: 知识按阶段收窄
-  trigger: discovery / questioning / design 三种任务
-  consequence: discovery 与 questioning 拿完整目录，design 只得当版相关
+  title: 知识按启用清单完整发现
+  trigger: 设计或施工开始前查询已安装知识
+  consequence: 区分禁用、缺件与可达原文，判断适用性由模型负责
   layer: L2
   nodes:
-  - test_knowledge_task.py::S06AndS08ScopedKnowledgeAndContinuation::test_design_narrows_to_needed_and_changed_while_questioning_keeps_full
+  - test_neutral_knowledge.py::ActiveKnowledge::test_current_sources_and_disabled
 - id: S2-6
   stage: S2
   title: 闭合与止点
@@ -146,8 +142,7 @@ scenarios:
   consequence: 逐份核作者产物签名、续改失鲜；Story 与 Plan 各能单独阻断
   layer: L2
   nodes:
-  - test_blueprint_case_closure.py::EmptyChainStandaloneDualBodyClosureTests::test_empty_chain_closes_standalone_spec_and_plan_and_detects_post_closure_drift
-  - test_blueprint_case_closure.py::TheStoryToPlanTargetAggregatesPlanAndStory::test_story_to_plan_positive_and_story_or_plan_negatives
+  - test_blueprint_case_closure.py::BlueprintClosure::test_unadmitted_and_broken_blueprint_are_not_engineering_closure
 - id: S3-1
   stage: S3
   title: 交付裁定
@@ -170,66 +165,56 @@ scenarios:
   trigger: 小 CU 无评审投影
   consequence: 用实际 binding paths 派出作者与 verifier
   layer: L2
-  nodes:
-  - test_knowledge_task.py::S15AndS05DeliveryAndReviewInputsTests::test_s15_small_cu_without_projection_delivers_real_binding_paths_to_author_and_verifier
+  nodes: []
 - id: S4-2
   stage: S4
   title: 派生验收
   trigger: 无物理 acceptance.yaml
   consequence: 原生派生验收到 spec 与 plan 作者任务
   layer: L2
-  nodes:
-  - test_knowledge_task.py::S15AndS05DeliveryAndReviewInputsTests::test_s18_derived_acceptance_criteria_and_boundaries_reach_spec_and_plan_authors
+  nodes: []
 - id: S5-1
   stage: S5
   title: Plan 主链
   trigger: 部分链从正常授权进入已注册 Story
   consequence: 漏/早 Plan 拒绝；同一冻结指纹完成 Spec 与 Plan 签名
   layer: L2
-  nodes:
-  - test_cu_knowledge_chain.py::S21PartialChainRegisteredStoryDualBodyTests::test_partial_chain_from_registered_story_through_spec_and_plan_closure
+  nodes: []
 - id: S5-2
   stage: S5
   title: 角色与义务
   trigger: 只缺本 CU 的 role；原生推导到实际角色使用
   consequence: 定位其缺失、不借兄弟的 role；规约、义务与 role 串联
   layer: L2
-  nodes:
-  - test_cu_knowledge_chain.py::AMissingOwnRoleIsNamed::test_only_the_units_own_role_is_asked_for
-  - test_cu_knowledge_chain.py::TheDerivedUnitWithItsRole::test_obligations_and_roles_survive_derivation_and_are_used
+  nodes: []
 - id: S5-3
   stage: S5
   title: 授权缺失停住
   trigger: 无权的 use-cases 来源；既有 contracts
   consequence: 不派生成、不改既有 contracts；仍需真实用例来源
   layer: L2
-  nodes:
-  - test_cu_knowledge_chain.py::S19PlanDirectEntryPreparesUseCasesAndKeepsAuthorization::test_existing_contracts_still_prompts_use_cases_preparation_and_post_freeze_keeps_s08_boundary
-  - test_cu_knowledge_chain.py::S22PlanAuthorityMissingStopsAndRoutesToDesignOwner::test_invalid_use_cases_authority_does_not_prompt_prepare_and_keeps_contracts_untouched
+  nodes: []
 - id: S5-4
   stage: S5
   title: 作者输入与归属
   trigger: 联合复评
   consequence: 从真实入口读回消费者实际拿到的东西
   layer: L2
-  nodes:
-  - test_s05_cu_short_request_and_phases.py::S05R1Q2Q3AuthorAndAttributionTests::test_r1_bare_b7_versioned_binding_r07_attribution_q2_ac_and_q3_author_guidance
+  nodes: []
 - id: S5-5
   stage: S5
   title: 返修后的组合链
   trigger: 返修后 Story→CU
   consequence: 准入→复核登记→CU 短请求与原生图探测走通
   layer: L2
-  nodes:
-  - test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial
+  nodes: []
 - id: S5-6
   stage: S5
   title: 闭合与蓝图升版
   trigger: standalone spec+plan 经真实 harness 闭合
   consequence: check-receipt 通过后蓝图升版
   layer: L2
-  nodes:
-  - test_s05_cu_short_request_and_phases.py::S05StandaloneBlueprintRevisionTests::test_closed_standalone_blueprint_revision_preserves_old_short_req_and_revises_scope
+  nodes: []
 - id: S5-7
   stage: S5
   title: 知识半部送达
@@ -237,15 +222,14 @@ scenarios:
   consequence: 各拿本 CU 持有的半部并保持 facet 变体
   layer: L2
   nodes:
-  - test_knowledge_task.py::CuFormalKnowledgeDeliveryAndR2Contrasts::test_dual_delivery_renamed_facets_and_cu_owned_halves_lower_half
+  - test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author
 - id: S5-8
   stage: S5
   title: 用量分责
   trigger: 正式作者任务开始
   consequence: 只计一次；预览与审者不计
   layer: L1
-  nodes:
-  - test_knowledge_task.py::OnAFrozenScope::test_the_formal_author_task_begins_once_and_the_rest_do_not
+  nodes: []
 - id: S7-1
   stage: S7
   title: 成文与视图
@@ -253,8 +237,7 @@ scenarios:
   consequence: project、check、view 切换与 Mermaid-only SHA 一致
   layer: L2
   nodes:
-  - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_direct_10_chapter_project_check_and_svg_view_parity
-  - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_r7_real_maison_blueprints_ch1_and_recovery_leads
+  - test_s03_story_and_svg.py::StoryDraft::test_readonly_structure_and_local_observer
 - id: S7-2
   stage: S7
   title: 图的损坏、失鲜与阅读态
@@ -262,35 +245,28 @@ scenarios:
   consequence: 定向修并给恢复入口；先指回被改图复核；阅读态阻断 prepare-scope、恢复 Mermaid 后输入身份相同
   layer: L2
   nodes:
-  - test_blueprint_case_closure.py::SvgViewGatingAndCanonicalBytesTests::test_svg_view_stalls_prepare_scope_and_mermaid_restore_matches_native_basis
-  - test_figure_view.py::TheSourceOwnsTheMeaning::test_broken_blocks_name_themselves_and_give_the_rebuild_entry
-  - test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other
-  - test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled
-  - test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure
+  - test_figure_view.py::ExistingFigures::test_inline_and_authorized_view
 - id: S7-3
   stage: S7
   title: 人读稿送达
   trigger: DOCX 内嵌图与 SVG 嵌套依赖
   consequence: 经真实入口送达消费者；坏输入点名拒绝且不派单
   layer: L2
-  nodes:
-  - test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_docx_svg_check_svg_nested_deps_and_exit_codes
+  nodes: []
 - id: S8-1
   stage: S8
   title: 质询移交与投影
   trigger: 原生投影 CLI 交付人读件业务图；失鲜与损坏 CU
   consequence: 人读件有当前图与对应文段；旧图不靠改摘要通过
   layer: L2
-  nodes:
-  - test_blueprint_case_closure.py::S42NativeProjectionAndQuestioningHandoverTests::test_s42_projection_cli_matches_read_blueprint_across_draft_stale_and_broken_cu
+  nodes: []
 - id: S8-2
   stage: S8
   title: 归档全链
   trigger: 冲突决策→归档→局部续传→半途失败重试→远端改后恢复
   consequence: 只补缺项；恢复冲突确认
   layer: L2
-  nodes:
-  - test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_s04_system_publish_conflict_partial_retry_restore_and_end_targets
+  nodes: []
 - id: S9-1
   stage: S9
   title: 结案门
@@ -333,6 +309,7 @@ scenarios:
   nodes:
   - test_requirement_system.py::TestArchive::test_local_change_missing_delivery_set_and_local_ticket_stop_without_writing
   - test_requirement_system.py::TestArchive::test_the_delivery_is_written_and_read_back
+  - test_s04_review_and_publish.py::NativePublication::test_verified_receipt_and_pending_recovery
 - id: S11-2
   stage: S11
   title: 恢复与冲突
@@ -468,7 +445,7 @@ scenarios:
   consequence: 作者任务与独审提示按登记读到同一批现存原件
   layer: L2
   nodes:
-  - test_neutral_knowledge.py::TheRuleTextFollowsTheExtensionDir::test_the_task_package_lists_every_active_rule_file
+  - test_knowledge_task.py::InstalledKnowledge::test_discovery_and_methods_open_real_inputs
 - id: X3-2
   stage: X3
   title: 设计交接（作者与独核各自实收）

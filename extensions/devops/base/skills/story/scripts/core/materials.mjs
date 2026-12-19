@@ -548,7 +548,7 @@ export function requiredAnswers(ctx) {
   try { readMaterialManifest(ctx.featureRoot); } catch (err) { return { files: [], problems: [err.message] }; }
   return { files: [], problems: [] };
 }
-export function joinPosix(base, ref) {
+function joinPosix(base, ref) {
   const parts = String(base ?? '').split('/').filter(p => p && p !== '.');
   for (const seg of String(ref ?? '').split(/[\\/]/)) { if (seg === '..') parts.pop(); else if (seg && seg !== '.') parts.push(seg); }
   return parts.join('/');
@@ -572,7 +572,7 @@ function scanPendingInbox(featureRoot, items) {
   return pending;
 }
 
-export function readManifest(ctx) {
+function readManifest(ctx) {
   if (!ctx.srcDir) return null;
   const text = readText(path.join(ctx.srcDir, 'materials.json'));
   if (text === null) return null;

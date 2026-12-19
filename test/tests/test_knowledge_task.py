@@ -20,7 +20,7 @@ def consumer(root):
     shutil.copytree(installed_package() / "doc/extensions", root / "doc/extensions")
     link_framework(root)
     shutil.copytree(REPO_ROOT / "demo" / KNOWLEDGE, root / KNOWLEDGE)
-    shutil.copytree(FIXTURE / "doc/features", root / "doc/features")
+    shutil.copytree(FIXTURE / "doc", root / "doc", dirs_exist_ok=True)
 
 
 def native(root, body, *args):

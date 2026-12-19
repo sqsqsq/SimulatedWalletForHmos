@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, relDisplay, resolveAuthorizedPath } from '../shared/paths.mjs';
 import { acquire } from '../../skills/story/scripts/core/materials.mjs';
 
-export const MAX_READABLE_BYTES = 262144; // 256 KiB (aligned with Maison independent-request-observations.ts)
+const MAX_READABLE_BYTES = 262144; // 256 KiB (aligned with Maison independent-request-observations.ts)
 const REASON_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const STABLE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 

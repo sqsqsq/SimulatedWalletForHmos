@@ -70,8 +70,8 @@ CLASS_BUDGET = 45
 SECOND_REBUILD = "test/tests/test_verifier_chain_in_workspace.py::ASecondEmptyDirectoryRebuildsTheSameCombination"
 #: 两条重型链：各自真实跑完整阶段链。日常 full 不选它们；完整 handback 与升级到 full 的组合照常选。
 HEAVY_CHAINS = (
-    "test/tests/test_s05_cu_short_request_and_phases.py::S05StandaloneBlueprintRevisionTests",
-    "test/tests/test_cu_knowledge_chain.py::S21PartialChainRegisteredStoryDualBodyTests",
+    "test/tests/test_s05_cu_short_request_and_phases.py::WorkUnitInputs",
+    "test/tests/test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_auto_topup_external_fetch_source_and_maison_31_validation",
 )
 
 _SLOW_RE = re.compile(r"^([\d.]+)s\s+(setup|call|teardown)\s+(\S+)$")

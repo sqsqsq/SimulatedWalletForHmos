@@ -12,17 +12,8 @@ const DIAGRAM_SYNTAXES = Object.fromEntries([
 const CLOSING = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/;
 const CHAPTER_TAG = /^<!-- story-build:chapter ([0-9A-Za-z][\w-]*) -->\s*$/;
 const ZONE_MARK = /^<!-- story-build:(begin|end)\b/;
-const RULE_LINE = /^(?:\*[ \t]*){3,}$|^(?:-[ \t]*){3,}$|^(?:_[ \t]*){3,}$/;
 const NUMBER_PREFIX = /^(?:\d+(?:\.\d+)+|\d+\.)\s*/;
-const BARE_NUMBER_PREFIX = /^(\d{1,2})\s+(?=\S)/;
-const FIGURE_PREFIX = /^图\s*\d+\s*(?:[·・]\s*)?/;
-const DIGEST_IN_MARK = /sha256:([0-9a-f]{16})\s*-->\s*$/;
-
 export const FIGURE_MARK = /^<!-- story-figure:([A-Za-z0-9][\w-]*):(begin|end) -->$/;
-export const EMPTY_SECTION_TEXT = '本需求不涉及。';
-export const ZONE_BEGIN = '<!-- story-build:begin ';
-export const ZONE_END = '<!-- story-build:end -->';
-const chapterTag = id => `<!-- story-build:chapter ${id} -->`;
 
 let _pendingMark = null;
 function pendingMarkText() {
@@ -36,15 +27,8 @@ function pendingMarkText() {
   }
 }
 
-const pendingMark = title => `<!-- ${pendingMarkText()}：${title} -->`;
-
-export function tableCells(line) {
+function tableCells(line) {
   return String(line ?? '').trim().replace(/^\|/, '').replace(/(?<!\\)\|$/, '').split(/(?<!\\)\|/).map(c => c.trim());
-}
-
-export function cellByHeader(cells, headers, keyword) {
-  const i = (headers ?? []).findIndex(h => h.includes(keyword));
-  return i >= 0 && i < cells.length ? cells[i].replace(/[`*]/g, '').trim() : '';
 }
 
 function isSeparatorRow(line) {
@@ -101,11 +85,6 @@ export function parseDocument(text, chapters = []) {
   return { text: String(text ?? ''), lines, fenced, fences, headings, tables };
 }
 
-export function headingEnd(doc, heading) {
-  const next = (doc?.headings ?? []).find(h => h.at > heading.at && h.level <= heading.level);
-  return next ? next.at : (doc?.lines ?? []).length;
-}
-
 function findByName(items, name, { exact: only = false } = {}) {
   const want = normalizeHeading(name), list = items ?? [];
   const exact = list.filter(x => x.name === want);
@@ -115,22 +94,6 @@ function findByName(items, name, { exact: only = false } = {}) {
   const loose = list.filter(x => x.name.includes(want));
   if (loose.length === 1) return { hit: loose[0], ambiguous: null };
   return { hit: null, ambiguous: loose.length > 1 ? loose.map(x => x.raw ?? x.name) : null };
-}
-
-function storySpan(storyText, chapterTitle, at = '', under = '') {
-  const doc = parseDocument(storyText);
-  let node = null;
-  for (const [level, name] of [[2, chapterTitle], [3, at], [4, under]]) {
-    if (!name) break;
-    const end = node ? headingEnd(doc, node) : doc.lines.length;
-    const peers = doc.headings.filter(h => h.level === level && (!node || (h.at > node.at && h.at < end)));
-    const same = peers.filter(h => h.name === normalizeHeading(name));
-    if (same.length > 1) return { ambiguous: same.map(h => h.raw) };
-    const { hit, ambiguous } = level === 2 ? { hit: same[0] ?? null, ambiguous: null } : findByName(peers, name);
-    if (!hit) return ambiguous ? { ambiguous } : null;
-    node = hit;
-  }
-  return { start: node.at, end: headingEnd(doc, node) };
 }
 
 function zoneBody(lines, at) {
@@ -194,7 +157,6 @@ export function parseChapter(text) {
   return { text: doc.text, lines: doc.lines, fenced: doc.fenced, fences: doc.fences, sections, tables };
 }
 
-const sectionNames = view => (view?.sections ?? []).map(s => ({ raw: s.raw, name: s.name }));
 function scopeSpan(view, at = '', under = '') {
   if (!at) return { from: 0, to: (view?.lines ?? []).length };
   const { hit } = findByName(view?.sections, at);
@@ -222,59 +184,8 @@ function hasDiagram(view, name = '', syntax = '', under = '') {
 }
 const ambiguousSection = (view, name) => findByName(view?.sections, name).ambiguous;
 
-export function normalizeHeading(title) {
+function normalizeHeading(title) {
   return String(title ?? '').trim().replace(NUMBER_PREFIX, '').trim();
-}
-
-function takeAuthorNumber(name, expected, counters) {
-  const hit = BARE_NUMBER_PREFIX.exec(name);
-  if (!hit || Number(hit[1]) !== expected) return null;
-  const rest = name.slice(hit[0].length);
-  return counters.some(c => rest.startsWith(c)) ? null : rest;
-}
-
-export function renumberStory(text, chapters = [], counters = []) {
-  const order = new Map();
-  (chapters ?? []).forEach((c, i) => { const n = normalizeHeading(c?.title ?? ''); if (n) order.set(n, i + 1); });
-  let chapterNo = 0, figure = 0, seq = [], authored = [];
-  const lines = String(text ?? '').split(/\r?\n/);
-  const fenced = maskOf(lines, fenceRanges(lines));
-  return lines.map((raw, at) => {
-    if (fenced.has(at)) return raw;
-    const head = /^(#{2,})\s+(.+?)\s*$/.exec(raw);
-    if (head) {
-      const depth = head[1].length - 3, name = normalizeHeading(head[2]);
-      if (depth < 0) { chapterNo = order.get(name) ?? 0; seq = []; authored = []; return chapterNo ? `## ${chapterNo}. ${name}` : raw; }
-      if (!chapterNo || depth > seq.length) return raw;
-      seq = [...seq.slice(0, depth), (seq[depth] ?? 0) + 1];
-      authored = authored.slice(0, depth + 1);
-      const stripped = takeAuthorNumber(name, (authored[depth] ?? 0) + 1, counters);
-      if (stripped !== null) authored[depth] = (authored[depth] ?? 0) + 1;
-      return `${head[1]} ${[chapterNo, ...seq].join('.')} ${stripped ?? name}`;
-    }
-    return raw.replace(/!\[([^\]]*)\]/g, (whole, alt) => {
-      figure += 1;
-      const title = String(alt).replace(FIGURE_PREFIX, '').trim();
-      return `![${title ? `图 ${figure} · ${title}` : `图 ${figure}`}]`;
-    });
-  }).join('\n');
-}
-
-export function headingNumberProblems(storyText, chapters = [], counters = []) {
-  const before = String(storyText ?? '').split(/\r?\n/), after = renumberStory(storyText, chapters, counters).split(/\r?\n/);
-  const fenced = maskOf(before, fenceRanges(before)), known = new Set((chapters ?? []).map(c => normalizeHeading(c?.title ?? '')).filter(Boolean));
-  let inChapter = false, seqLen = 0;
-  const out = [];
-  for (let i = 0; i < before.length; i += 1) {
-    const head = !fenced.has(i) && /^(#{2,})\s+(.+?)\s*$/.exec(before[i]);
-    if (!head) continue;
-    const depth = head[1].length - 3;
-    if (depth < 0) { const n = normalizeHeading(head[2]); inChapter = known.has(n) ? n : ''; seqLen = 0; }
-    else if (inChapter && depth > seqLen) { out.push(`story.md 第 ${i + 1} 行「${inChapter}」标题层级跳级：实际「${before[i]}」缺少上一级（${'#'.repeat(seqLen + 3)}）标题——请补齐父级标题或调整层级，不能跳过父级直接写 ${head[1]}`); continue; }
-    else if (inChapter) seqLen = depth + 1;
-    if (before[i] !== after[i]) out.push(`story.md 第 ${i + 1} 行标题缺号或号序不符：实际「${before[i]}」，应为「${after[i]}」，请按章节次序修正`);
-  }
-  return out;
 }
 
 export function storySections(storyText) {
@@ -283,27 +194,6 @@ export function storySections(storyText) {
     title: h.name, raw: h.raw, at: h.at,
     text: doc.lines.slice(h.at + 1, h2s[k + 1]?.at ?? doc.lines.length).filter(l => !CHAPTER_TAG.test(l)).join('\n'),
   }));
-}
-
-export function subsectionSpan(storyText, chapterTitle, name) {
-  const span = storySpan(storyText, chapterTitle, name);
-  return span && !span.ambiguous ? { start: span.start + 1, end: span.end } : null;
-}
-
-export function chapterSpan(storyText, title) {
-  const text = String(storyText ?? ''), lines = text.split(/\r?\n/);
-  let offset = 0;
-  const offsets = lines.map((line) => { const cur = offset; offset += line.length + (text.startsWith('\r\n', offset + line.length) ? 2 : 1); return cur; });
-  const doc = parseDocument(text), h2s = doc.headings.filter(h => h.level === 2);
-  const k = h2s.findIndex(h => h.name === normalizeHeading(title));
-  if (k < 0) return null;
-  let endAt = h2s[k + 1]?.at ?? -1;
-  if (endAt >= 0) {
-    let j = endAt - 1;
-    while (j >= 0 && !doc.lines[j].trim()) j -= 1;
-    if (j >= 0 && !doc.fenced.has(j) && CHAPTER_TAG.test(doc.lines[j])) endAt = j;
-  }
-  return { start: offsets[h2s[k].at], end: endAt >= 0 ? offsets[endAt] : text.length };
 }
 
 function pendingMarksIn(text) {

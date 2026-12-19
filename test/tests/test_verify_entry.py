@@ -643,7 +643,7 @@ class AutoAffectedSelectionAndReport(unittest.TestCase):
                 self.assertCountEqual([[sibling], "compileall"], observed)
 
                 # 知识规则的目标已在上面删除，独立文件对照使用目标仍齐全的评审规则。
-                first_steps = {"S02": {"first": node, "measured_paths": ["devops/base/skills/story/scripts/core/review.mjs"]}}
+                first_steps = {"S02": {"first": node, "measured_paths": ["devops/base/rules/story-reader-rules.yaml"]}}
                 delta.return_value = {"to": "worktree", "delivery_sha256": "first-source", "review": {
                     "status": "single_step", "steps": first_steps,
                 }}

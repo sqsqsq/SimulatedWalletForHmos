@@ -186,7 +186,7 @@ export function featureIdentity(projectRoot, feature) {
     return { ...out, ...failure('invalid', e) };
   }
 }
-export function phaseReportsDir(projectRoot, feature, phase) {
+function phaseReportsDir(projectRoot, feature, phase) {
   try {
     const native = loadNative(projectRoot);
     return { dir: native.module('config.ts').featurePhaseReportsDir(native.root, feature, phase, native.frameworkRoot) };
@@ -636,13 +636,6 @@ function sourcesOf(native, blueprint, requirement, checked) {
   return out;
 }
 
-/** 设计来源的身份：给定的 [来源, 摘要] 去重排序后的 SHA-256。成文登记与视觉裁定传「采用来源＋必读人答」，按它认依据换没换。 */
-export function sourcesIdentity(sources) {
-  const rows = [...new Map(sources.map(s => [`${s.path}\0${s.sha256}`, [String(s.path), String(s.sha256)]])).values()]
-    .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
-  return crypto.createHash('sha256').update(JSON.stringify(rows)).digest('hex');
-}
-
 /**
  * 读声明了摘要的来源：每项的原引用（可带片段）交原生 `resolveCurrentScopeSource`（工程内路径、原字节、片段定位、摘要），
  * 实际摘要要等于声明的 `sha256:<64 位十六进制>`。成功项保留输入的字段，加原生校验后的无片段工程路径 `file_path` 与原字节；
@@ -651,7 +644,7 @@ export function sourcesIdentity(sources) {
  * @param {{path: string, sha256: string}[]} entries
  * @returns {{files: object[], excluded: Map<string,string>, problems: string[]}}
  */
-export function readSourceFiles(projectRoot, entries) {
+function readSourceFiles(projectRoot, entries) {
   const native = loadNative(projectRoot);
   const resolve = native.module('scripts/utils/blueprint-requirement-traceability.ts').resolveCurrentScopeSource;
   const guard = native.module('scripts/utils/project-relative-path.ts');

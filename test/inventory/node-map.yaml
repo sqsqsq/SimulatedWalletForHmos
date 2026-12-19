@@ -84,125 +84,6 @@ nodes:
     parallel_risk: 无
     note: 保留；状态词断言改成核「点名了哪个文件、缺哪一项」，不锁状态枚举词。
     scenario: S0-3
-  test_blueprint_case_closure.py::APlanClosesThroughTheNativeRequest::test_the_formal_run_issues_a_request_and_required_set:
-    group: C
-    clauses:
-    - C2
-    - D6
-    - D10
-    - A8
-    stage: S2
-    capability: 用户授权、CU Owner、当版签收与止点
-    guard: TSV 判据：在位入口返回原生 request/required set，给 reviewer 与 observer 同一当版身份
-    entry: 原生 check-change-unit.ts --accept-candidates（共享前态）；goal-mode-entry.ts --prepare-scope；prepare-blueprint-design.ts；harness-runner.ts；check-receipt.ts；end_target.observe（终点观测）
-    upstream: _pre_accepted_plan_tree（真实原生接受）；冻结=FREEZE node 片段直调 ensureFeatureExecutionScopeFrozen（与 knowledge-task.mjs --freeze-scope 同一函数）；作者产物 contracts.yaml 映射与 facts.md 手写（作者替身）；verifier 回执 stand_in（按真实 prompt 的必审表生成）
-    consequence: 原生接受→`--prepare-scope` 只要 Plan→冻结→夹具作者写契约与 facts→`harness-runner` 签发审查请求→替身回执→`check-receipt` 收口，`end_target.observe` 读到 Spec reused、Plan closed/fresh；但 `phaseArtifacts`/`pre_verifier`/`c08ReportProblems` 是 node 片段直调，prompt 标题与 pre_verifier 注入文本用正则锁文案
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（setUpClass 含 harness-runner 与多次 ts-node 原生入口）
-    parallel_risk: 固定临时目录名 %TEMP%/story-test-state/bp-accepted-unit-<key>（共享前态缓存，带锁）
-    note: 删 review_inputs 直调、c08ReportProblems 直调与 prompt/pre_verifier 文案正则（required_keys、stand_in 对「## 七、输出格式」「## 本阶段扩展语义判据」的解析）；冻结改走 knowledge-task.mjs --freeze-scope；保留 harness 签发请求、check-receipt 收口与 observe 事实
-    scenario: S2-3
-  ? test_blueprint_case_closure.py::EmptyChainStandaloneDualBodyClosureTests::test_empty_chain_closes_standalone_spec_and_plan_and_detects_post_closure_drift
-  : group: C
-    clauses:
-    - C2
-    - D6
-    - D10
-    - E2
-    - E4
-    - A8
-    stage: S2
-    capability: 用户授权、CU Owner、当版签收与止点
-    guard: TSV 判据：空链工作区从普通授权请求双正文进入真实 owner 派发，逐份核实际作者产物 SHA 与独立签名，复用已结束阶段；续改旧稿须失鲜，负例略去 Spec 正文不得因两个阶段 PASS 而完成
-    entry: register_real_story；prepare-blueprint-design.ts；knowledge-task.mjs --prepare-cu-request/--freeze-scope；goal-mode-entry.ts --prepare-scope；fidelity-intent-init.ts；harness-runner.ts（spec 与 plan 各一次）；check-receipt.ts；framework-access.mjs --action disposition；end_target.observe
-    upstream: _pre_accepted_plan_tree（真实原生接受）；spec.md/plan.md/facts.md/contracts 映射手写（作者替身）；verifier 回执 stand_in；user_choice_evidence=手写 dual_ev dict（宿主裁定替身）
-    consequence: 已登记 Story→`--prepare-scope` 得空链→`--freeze-scope`→独立 spec 与 plan 各经 `harness-runner`、替身、`check-receipt`→disposition 可完成，`end_target.observe` 到终点且两份正文各有独立 subject 与匹配的物证摘要；续改 spec.md 即失鲜、删 spec.md 时两阶段回执仍 PASS 但整单不到并点名
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（register_real_story 加两次 harness-runner 加多次 ts-node 原生入口）
-    parallel_risk: 固定临时目录名 %TEMP%/story-test-state/bp-accepted-unit-<key>（共享前态缓存，带锁）
-    note: dual_ev 是宿主裁定的替身（外部依赖），保留但只断言 delivery_selection 的 status/option_id；其余保留
-    scenario: S2-6
-  ? test_blueprint_case_closure.py::S42NativeProjectionAndQuestioningHandoverTests::test_s42_projection_cli_matches_read_blueprint_across_draft_stale_and_broken_cu
-  : group: C
-    clauses:
-    - A4
-    - A8
-    - B2
-    - B3
-    - C2
-    - D6
-    - D10
-    stage: S8
-    capability: 用户授权、CU Owner、当版签收与止点
-    guard: TSV 判据：现有原生投影 CLI 用同一设计版本交付人读件业务图。安排真实当前、失鲜和损坏 CU 校验，人读件有当前图与对应文段，旧图不靠改摘要通过
-    entry: 原生 check-component-blueprint.ts --projection；framework-access.mjs --action blueprint --purpose draft --summary；design_kit.render_projection（原生 materializeBlueprintReview）
-    upstream: 'installed_package()（真实安装）+ 手写 knowledge manifest（entries: []）+ install_blueprint（夹具 canonical、原生指纹、原生投影）；改动=手改 canonical、手改投影文首摘要、篡改投影正文、手写 admission fail、手写坏 CU yaml'
-    consequence: 真实 `check-component-blueprint.ts --projection` 与 `framework-access.mjs --action blueprint` 读同一份 canonical 与投影：同版放行、改蓝图不重渲判 `publication_derived_from_mismatch`、只改文首摘要仍判 `publication_projection_content_mismatch`、重渲后恢复、坏 CU 判 `publication_change_units_unresolved`，后果在人读件 `component-blueprint.review.md` 的图与表；但 `n1["wallet-balance（逻辑）"]`、`n1 -->|implemented_by| n2` 与表格整行是锁渲染格式
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（7 轮 probe，每次 ts-node 原生脚本加一次 node 读取）
-    parallel_risk: 经 junction 在共享 framework 副本 %TEMP%/story-framework-under-test/<key> 上跑原生检查脚本（未私有化；若脚本写 harness/state 则跨进程可见）
-    note: 人读件断言放宽为「节点 ID、关系与新标签出现或旧标签消失」，不锁 n1["wallet-balance（逻辑）"]、n1 -->|implemented_by| n2 与表格整行；保留退出码、issue id 与状态
-    scenario: S8-1
-  ? test_blueprint_case_closure.py::SvgViewGatingAndCanonicalBytesTests::test_svg_view_stalls_prepare_scope_and_mermaid_restore_matches_native_basis
-  : group: C
-    clauses:
-    - C2
-    - D6
-    - D10
-    - A8
-    stage: S7
-    capability: 用户授权、CU Owner、当版签收与止点
-    guard: TSV 判据：SVG 阅读态阻断 prepare-scope，恢复 Mermaid 后原生输入身份相同
-    entry: story-cli view --mode prepare/svg/mermaid、review --prepare --candidate/--receive/--admit、review --prepare --figure/--receive、review --prepare --target story/--receive、publish --register、check --deliver；knowledge-task.mjs --prepare-cu-request；goal-mode-entry.ts --prepare-scope
-    upstream: designed_copy 的 S1–S2 真实产物，蓝图准入随后由真实 review --prepare/--receive/--admit 写；SVG 与审查回件手写（制作者/审查者替身）；第二工程 register_real_story 真实登记
-    consequence: 真实蓝图准入→单图审→全文审查→登记后切 SVG，`check --deliver` 只给 `view --mode mermaid` 不给 `goal-mode-entry.ts`；切回 Mermaid 后盘上字节摘要等于登记摘要，另一工程里 `cu-requirement.md` 与 `feature.yaml` 的 requirement_basis 摘要同源，改 story 后交付门转失败
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（两次完整登记加 ts-node 的 goal-mode-entry）
-    parallel_risk: 写共享 framework 副本 %TEMP%/story-framework-under-test/<key>/framework/harness/state（第二工程 make_project 接 junction 后跑 goal-mode-entry，未私有化）
-    note: 保留；无需删片段（assertIn("story-cli view --mode mermaid")/assertNotIn("goal-mode-entry.ts") 断的是给了哪条可执行命令）
-    scenario: S7-2
-  ? test_blueprint_case_closure.py::TheCandidatesClaimTheRequiredObligations::test_an_open_decision_the_unit_carries_refuses_construction
-  : group: C
-    clauses:
-    - C2
-    - D6
-    - D10
-    - A8
-    stage: S2
-    capability: 用户授权、CU Owner、当版签收与止点
-    guard: TSV 判据：有待定责任的 CU 不得被拿去开始施工
-    entry: 原生 check-change-unit.ts --accept-candidates（三份工程各一次）
-    upstream: make_project 的夹具蓝图与 CU；revise()=手改 canonical + 原生 REFINGERPRINT + 手改 CU 引用；without_decision=手改候选 artifact；change-unit-candidates.json 手写（Framework 合同规定由设计作者写，属设计作者替身）
-    consequence: 三份工程各经原生 `check-change-unit.ts --accept-candidates` 接受候选，后果在施工单位目录是否写出、候选文件是否保留、issues 是否点名 `decision:balance-refresh-policy`；候选 JSON 与蓝图修订是设计职责产物的手写替身
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（3 次 ts-node 原生入口加 3 次建工程）
-    parallel_risk: 无
-    note: 保留；无需删片段
-    scenario: S2-2
-  ? test_blueprint_case_closure.py::TheStoryToPlanTargetAggregatesPlanAndStory::test_story_to_plan_positive_and_story_or_plan_negatives
-  : group: C
-    clauses:
-    - C2
-    - D6
-    - D10
-    - A8
-    stage: S2
-    capability: 用户授权、CU Owner、当版签收与止点
-    guard: TSV 判据：上层 Story→Plan 止点的正负对照，Story 与 Plan 各能单独阻断。在 Story 交付正例的同一实际已登记状态取当前观测结果；既有 mock 声称交付损坏的分支改为实际已登记原件被改，不能另搭一条完成路径。
-    entry: register_real_story（真实 import/decide/蓝图 review --admit/单图审/publish --register）；knowledge-task.mjs --prepare-cu-request；goal-mode-entry.ts --prepare-scope；prepare-blueprint-design.ts；harness-runner.ts；check-receipt.ts；end_target.observe
-    upstream: _pre_accepted_plan_tree（真实原生接受）；Story 正文、plan.md、facts.md、contracts 映射手写（作者替身）；verifier 回执 stand_in；反例=改已登记 story.md、删 plan.md、篡改已签 verifier 报告 subject
-    consequence: 已登记 Story→CU 短请求→`--prepare-scope` 要 plan.md→冻结→作者产物→`harness-runner`→替身回执→`check-receipt`，`end_target.observe(start_phase=story, phase:plan)` 到达；再分别改已登记 story.md、删 plan.md、篡改 verifier subject，Story 与 Plan 各自单独阻断且互不连坐；`review_inputs` 直调一段是白盒
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（register_real_story 加 harness-runner 加多次 ts-node 原生入口）
-    parallel_risk: 固定临时目录名 %TEMP%/story-test-state/bp-accepted-unit-<key>（共享前态缓存，带锁）
-    note: 删 review_inputs 直调一段；冻结改走真实入口；保留四段 observe
-    scenario: S2-6
   test_budget_report.py::PackageConfirmationIdentity::test_same_size_business_change_cannot_reuse_signature:
     group: G
     clauses:
@@ -235,154 +116,6 @@ nodes:
     parallel_risk: 无
     note: 保留（报告句子断言改为核包 id、R、band 与 review_status，去掉 br.control 直调）
     scenario: S13-3
-  test_cu_knowledge_chain.py::AMissingOwnRoleIsNamed::test_only_the_units_own_role_is_asked_for:
-    group: D
-    clauses:
-    - D6
-    - D10
-    - A8
-    stage: S5
-    capability: CU 设计承接、作者实际输入与原生阶段
-    guard: TSV 判据：只缺当前 CU 的 role 时，定位其缺失，不能借同组兄弟的 role 补过
-    entry: 准备：直调 materializeBlueprintSkillInputs + goal-mode-entry.ts --prepare-scope + 直调 ensureFeatureExecutionScopeFrozen；观测：plan/post_check.mjs 的 default 的 message（hook dispatcher 的直接目标，入口本身，L594）；没有内部读取断言
-    upstream: ''
-    consequence: 蓝图把角色都挂在别单位对象上，经原生物化与冻结后 plan 门禁只点名本单位缺的「节点表」、不点名兄弟单位的「上下文」；后果只在门禁消息上，断言的是消息短语
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%\story-test-state 共享前态锁；%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 保留；门禁断言改核「点名了哪个角色、哪个实体地址」而不是整句短语；可与 TheDerivedUnitWithItsRole 共用前态合并
-    scenario: S5-2
-  ? test_cu_knowledge_chain.py::S19PlanDirectEntryPreparesUseCasesAndKeepsAuthorization::test_existing_contracts_still_prompts_use_cases_preparation_and_post_freeze_keeps_s08_boundary
-  : group: D
-    clauses:
-    - D6
-    - D10
-    - A8
-    stage: S5
-    capability: CU 设计承接、作者实际输入与原生阶段
-    guard: TSV 判据：同样本作用域先证明既有 contracts 仍需真实用例来源；冻结后仍守同一 S08 边界。承接 test/tests/test_cu_knowledge_chain.py::S22PlanAuthorityMissingStopsAndRoutesToDesignOwner::test_invalid_use_cases_authority_does_not_prompt_prepare_and_keeps_contracts_untouched
-    entry: knowledge-task.mjs CLI --action plan --audience author（命令入口，L981-988）三次；准备：直调 materializeBlueprintSkillInputs 两次（L996、L1009）+ goal-mode-entry.ts --prepare-scope + 直调 ensureFeatureExecutionScopeFrozen（L1015）；观测：plan/post_check.mjs 的 default（hook 直接目标，L1020）
-    upstream: ''
-    consequence: 蓝图带 use_cases 权威而已有 contracts.yaml、缺 use-cases.yaml 的未冻结 CU，作者任务仍提示先跑 prepare-blueprint-design --phase plan；真跑准备并冻结后正式任务不再是预览、plan 门禁通过；提示文案是逐字断言
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：两次 materialize + freeze + 3 次知识任务 + 1 次探针）
-    parallel_risk: 固定临时目录名（%TEMP%\story-test-state 共享前态锁；%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 保留；提示断言改成核「点名 prepare-blueprint-design.ts --phase plan 与 use-cases.yaml 这两样」而不是整句；准备改走命令入口
-    scenario: S5-3
-  ? test_cu_knowledge_chain.py::S21PartialChainRegisteredStoryDualBodyTests::test_partial_chain_from_registered_story_through_spec_and_plan_closure
-  : group: D
-    clauses:
-    - A8
-    - C2
-    - D6
-    - D10
-    - E4
-    stage: S5
-    capability: CU 设计承接、作者实际输入与原生阶段
-    guard: TSV 判据：部分链从正常用户授权进入已注册 Story，先做漏/早 Plan 拒绝，随后以同一冻结指纹完成 Spec 和 Plan 两个当前正文签名；共享已注册输入母版及前态仅在身份可迁移时启用
-    entry: 真实命令入口：story-cli（register_real_story 登记 Story）、knowledge-task.mjs --prepare-cu-request / --freeze-scope / --action spec、prepare-blueprint-design.ts --phase spec/plan、goal-mode-entry.ts --prepare-scope、fidelity-intent-init.ts、harness-runner.ts --phase spec/plan 与 --sync-closure、framework-access.mjs --action feature/disposition；测试域观测 end_target.observe（内部跑 observe_target.mjs）；手写的只有作者正文（facts.md/spec.md/plan.md、contracts.yaml 补 change_unit）与独核回复
-    upstream: ''
-    consequence: 从真实登记的 Story 出发走短请求、prepare-scope、freeze、harness-runner 与 sync-closure，合流覆盖 pre_verifier 超长指针直达最末义务、C08 账本对齐原生 verifier-format-repair 手账（不阻合法修补，仍拦截篡改与 FAIL->PASS）、review 冲突行及 ut/testing 动态验收来源；两次闭环的已签材料 sha 与当前 spec.md/plan.md 字节一致、同一冻结指纹、observe 读到 closed；作者正文与 verifier 回复是替身
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：7 次 harness-runner 加多次 ts-node 原生脚本）
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）；类内共享母版（两节点共用，断言母版 state/reports 未被写入）
-    note: 保留；知识任务首块多处逐字断言改为核「phase_chain / requested_results / required_outputs / facts.md 归属」分开了这几项事实
-    scenario: S5-1
-  ? test_cu_knowledge_chain.py::S22PlanAuthorityMissingStopsAndRoutesToDesignOwner::test_invalid_use_cases_authority_does_not_prompt_prepare_and_keeps_contracts_untouched
-  : group: D
-    clauses:
-    - D6
-    - D10
-    - A8
-    stage: S5
-    capability: CU 设计承接、作者实际输入与原生阶段
-    guard: TSV 判据：无权的 use-cases 来源不能派生成，也不修改既有 contracts
-    entry: 前半：knowledge-task.mjs CLI（命令入口，L1033-1040）两次；后半 _unit_duties（L1042-1056）：knowledge-application.mjs 的 featureKnowledge + unitDuties（入口内部一步，直调）两次；蓝图由测试手改（加重试分支边界 L1071-1084、删 knowledge_context L1131）
-    upstream: ''
-    consequence: 蓝图有重试分支边界却无 use_cases 权威时，未冻结作者任务停在准备与冻结之前并交回设计负责方、contracts.yaml 字节未动；后半段直接调 featureKnowledge/unitDuties 核 applied/selected 计数与 knowledge_context 问题串，是孤立内部调用
-    legal_variant: 未记录
-    status: 混合节点（主体真实，部分片段待改）
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%\story-test-state 共享前态锁；%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 前半保留为流程性；后半改成从 knowledge-task.mjs 的缺口块或 plan 门禁观察（缺 knowledge_context 时不得当空集合放行），删掉 featureKnowledge/unitDuties 直读
-    scenario: S5-3
-  test_cu_knowledge_chain.py::TheDerivedUnitWithItsRole::test_obligations_and_roles_survive_derivation_and_are_used:
-    group: D
-    clauses:
-    - D6
-    - D10
-    - A8
-    - B5
-    - D3
-    - D4
-    - D5
-    stage: S5
-    capability: CU 设计承接、作者实际输入与原生阶段
-    guard: TSV 判据：从原生推导到实际角色使用串联规约、义务与 role
-    entry: 准备：直调 materializeBlueprintSkillInputs（prepare-blueprint-design.ts 的直接目标，薄包装下一层）+ goal-mode-entry.ts --prepare-scope（命令入口）+ 直调 ensureFeatureExecutionScopeFrozen（knowledge-task.mjs --freeze-scope 的直接目标）；观测：plan/post_check.mjs 的 default（guard 包装，hook-runner 的直接目标，入口本身）、shared/pre_verifier.mjs 的 default（preVerifier，manifest 登记在 harness.pre_verifier@1，入口本身）、knowledgeTaskData（knowledge-task.mjs CLI 的直接目标，入口本身）；另有 contracts.mjs 的 phaseArtifacts、obligations.mjs 的 obligationsFromContracts/patternRolesFromContracts、resolveEntityRef 三个入口内部一步的直读（PROBE L243-262，断言 L367-382）
-    upstream: ''
-    consequence: 改夹具蓝图后经原生 materialize+freeze 物化 contracts.yaml，再从 plan 门禁、pre_verifier 与作者任务读回：义务与角色原样在物化契约里，独审表列出 OBS-02 的义务行；弱点是门禁放行只靠 4 个短语不出现来断言，门禁换个说法报错仍绿
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%\story-test-state 共享前态锁；%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 保留；删掉 phaseArtifacts/obligationsFromContracts/resolveEntityRef 直读（must/roles 改读 contracts.yaml 字节或作者任务第 3 块），门禁放行改断言 ok===true 而非四个短语不出现；准备步骤改走 prepare-blueprint-design.ts 与 knowledge-task.mjs --freeze-scope；原位增强②：统计点从蓝图明细追到作者任务、阶段门与独核材料；责任方法只回指声明、缺行、结果列留空在门禁点名；验收缺承接时 Spec 门禁先点名
-    scenario: S5-2
-  test_figure_view.py::TheSourceOwnsTheMeaning::test_broken_blocks_name_themselves_and_give_the_rebuild_entry:
-    group: B
-    clauses:
-    - B3
-    - B8
-    stage: S7
-    capability: 正式图、人读图与同 ID 独立审查
-    guard: TSV 判据：坏图块可定向修，formal 编号应拒绝并给生产恢复入口
-    entry: story-cli view --mode prepare/mermaid；number
-    upstream: story.md 手写（作者替身，含三种手写坏块）；framework.config.json 空配置；.mmd 由真实 prepare 生成
-    consequence: 三种坏块与缺 `.mmd` 下 `view --mode mermaid` 与 `number` 退出码 1、点名图块、给 `view --mode prepare --id` 恢复入口且 story 零写；但中段 `mock.patch.object(run_case, "REPO_ROOT")` 后直调测试装置的 `reading_facts` 是测装置自身，且上游 S4 状态为夹具手写
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（7 次 node 子进程加一次扩展整树复制）
-    parallel_risk: 无（仅进程内 sys.path 插入与 run_case.REPO_ROOT 临时打桩）
-    note: 删 reading_facts 直调一段；number 只断言退出码，补断言点名图块（否则可能因缺 state 而非坏块失败）
-    scenario: S7-2
-  ? test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_swapping_one_svg_invalidates_only_that_figure_and_preserves_other
-  : group: B
-    clauses:
-    - B3
-    - B8
-    - G3
-    stage: S7
-    capability: 正式图、人读图与同 ID 独立审查
-    guard: S03 §2/§3：改单 SVG 仅失效该图、不牵连他图；同 figure_id 下 A→B 待收→回 A 三入口一致阻断；A/B 均已收后回 A 合法复用。
-    entry: story-cli review --prepare/--receive/--check --figure、status、publish --register
-    upstream: 真实 prepare_designed 前态 + 双正式图 story.md + SVG 资产切换
-    consequence: 改 fig1 仅失效 fig1、fig2 保持复用；fig2 A 已收→B 已收→回 A 在 check 与 prepare 一致复用；A 已收→C 待收→回 A 在 check/status/prepare/register 均阻断且撤回保留旧文件。
-    legal_variant: 双图交替与单图版本回切
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 修订 12 S03 合并同图 A/B 三入口一致性验证。
-    scenario: S7-2
-  ? test_figure_view.py::SingleFigureReviewAndInvalidationParity::test_unnominated_existing_svg_and_reader_nominated_missing_svg_block_until_fulfilled
-  : group: B
-    clauses:
-    - B3
-    - B8
-    stage: S7
-    capability: 正式图、人读图与同 ID 独立审查
-    guard: S03 §2：未点名但作者已落盘的 SVG 仍须单图复核，正文读者点名但缺 SVG 资产时阻断并报缺件。
-    entry: story-cli review --prepare/--receive/--check
-    upstream: 真实 prepare_designed 前态 + 双正式图 story.md
-    consequence: 未点名现存 SVG 与点名缺失 SVG 均阻断 deliverable 并列出精确 pending_figures 与 missing_artifacts，补齐复核后放行。
-    legal_variant: 作者主动制图与读者点名制图
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 修订 12 S03 登记。
-    scenario: S7-2
   ? test_in_place_adapt_and_distribution.py::S10DistributionAndFrameworkContractTests::test_two_round_intranet_import_preserves_adapters_and_business_install_uses_same_release
   : group: H
     clauses:
@@ -419,159 +152,6 @@ nodes:
     parallel_risk: 无
     note: 保留为流程性。
     scenario: S0-2
-  test_knowledge_task.py::AdoptedSourcesAreReadThroughOneReader::test_an_older_adopted_version_is_listed_not_the_newest:
-    group: A
-    clauses:
-    - A3
-    - D1
-    stage: S1
-    capability: 作者、审者与派审真实输入
-    guard: 采用版本下正文、附件、图与 BOM 按原字节在三消费端一致识别，错声明/删改均失败，且仍采用 v1 时不配上 v2。
-    entry: knowledge-task.mjs design/questioning（L981、1051、1063）；story-cli import 两次（L1037、1058）；story-cli import --scope --fill-only（design_kit.fill_scope_items）；framework-access.mjs --action blueprint --summary 只核退出码（L1015）；直调 materials.mjs 的 unitSources（L937-942、993、1000、1027、1050）
-    upstream: 真实夹具工程 + 真实 story-cli import 产出的材料索引（v1、v2）；蓝图声明由 design_kit.install_blueprint 手写安装（L1048），inbox 文件是测试放的
-    consequence: 经 story-cli import 真实导入材料后，design 与 questioning 任务列出的采用版本路径与 sha256 逐项对上材料索引，改字节、删文件、错声明都让两个任务失败且零写盘，导入 v2 后任务仍只列 v1；第三个读取者是直调 materials.mjs 的 unitSources
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：两次 story-cli import、两次 place_unit 渲染、二十余次 node）
-    parallel_risk: 固定临时目录名（%TEMP%/story-test-state 共享前态，带锁；%TEMP%/story-framework-under-test 共享 Framework 树只读）
-    note: 保留主体。删 readers()/unitSources 直调（改从该 CU 的 knowledge-task 观察）；删两处用字断言；L1015 的 --summary 退出码可删
-    scenario: S1-2
-  test_knowledge_task.py::BeforeTheScopeIsFrozen::test_the_first_phase_is_prepared_natively_before_the_task_is_used:
-    group: D
-    clauses:
-    - D1
-    - G1
-    stage: S2
-    capability: 作者、审者与派审真实输入
-    guard: 首阶段（S41 R4）：范围未冻结时作者先读知识预览（送达事实/规约/模式与归属、零 usage 零写盘）；再经 --freeze-scope 绑定后重取正式任务。
-    entry: 原生 prepare-scope 只出候选（L576/633）；framework-access.mjs --phase plan/spec（L578/615）；knowledge-task.mjs 预览 / --freeze-scope / 正式任务 / --out（L590、610、617、622、628）；原生 prepare-blueprint-design.ts --phase spec/plan（L636、643）
-    upstream: 真实工程 + 原生候选 + 原生冻结；spec 作者往 acceptance.yaml 追加一行注释（L640）是替作者写的扰动
-    consequence: 从原生 candidate 走到未冻结预览（不写 CU 目录、不写 usage.json）→ --freeze-scope → spec/plan 正式任务 → 原生 prepare-blueprint-design 只物化本阶段那份且 plan 不重写 spec 已写的 acceptance.yaml；夹在其中还读了 spec/plan author.md 逐个 assertIn 8 个 token 并核 overlay severity
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：candidate 前态 + 两次原生 prepare-blueprint-design + 十余次 node）
-    parallel_risk: 无（进程内共用 _WORK）
-    note: 保留主体。删 author.md token 与 overlay severity 断言；--out 链接逃逸拒绝可留
-    scenario: S2-3
-  ? test_knowledge_task.py::CuFormalKnowledgeDeliveryAndR2Contrasts::test_dual_delivery_renamed_facets_and_cu_owned_halves_lower_half
-  : group: D
-    clauses:
-    - D1
-    - D6
-    stage: S5
-    capability: 作者、审者与派审真实输入
-    guard: TSV 判据：作者、审者的真实任务各拿本 CU 持有的知识半部并保持 facet 变体。从同一个实际 CU 的 pre-verifier/author 送达读取相关侧与外部缺口，需换独立输入才能验证的测试继续单独执行。
-    entry: 原生 prepare-scope 出候选（L1697）；knowledge-task.mjs 预览 / --freeze-scope / plan 作者 / spec 作者（L1721、1736、1738、1763，真实）；_review_inputs 直调 knowledgeTaskData + pre_verifier 默认导出（L1675-1694、1740）
-    upstream: 真实工程 + 原生候选与冻结；知识文件与清单由测试手写（L1639-1651）；蓝图里的 gap 与两条事件明细由 _set_blueprint 手写并手工同步 CU 指纹（L1700-1716、1653-1673）
-    consequence: 未冻结预览、冻结后的 plan 作者任务与 plan 独审都带出两份自定义知识的定位，禁用知识不出现，外部缺口明细只送一次；但"下篇"与"外部缺口不派生本端义务"只靠整句模板文案和硬编码摘要前缀证明，没核下篇正文标记
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 无（进程内共用 _WORK）
-    note: 保留主体。独审侧改经 hook-runner 且不直调 knowledgeTaskData；摘要改核 LOWER_HALF_MARKER 出现、UPPER_HALF_MARKER 不出现；明细与缺口改核 detail-stat-own / gap:gap-ext-stat / bi-team；删整句
-    scenario: S5-7
-  test_knowledge_task.py::OnAFrozenScope::test_the_formal_author_task_begins_once_and_the_rest_do_not:
-    group: I
-    clauses:
-    - I1
-    - I3
-    stage: S5
-    capability: 作者、审者与派审真实输入
-    guard: TSV 判据：正式作者只开始计一次，预览/审者不计用量
-    entry: knowledge-task.mjs 被 import（L496-498）、--action plan --audience reviewer/author（L500-501）；usage.mjs --begin --step plan 两次（L505-511）
-    upstream: 真实工程 + 原生冻结范围
-    consequence: 在已冻结工程上以导入、reviewer、author 三种方式调 knowledge-task 后 .usage-state.json 无任何 starts，再跑两次 usage.mjs --begin --step plan，状态文件保留最早起点；只核使用记录这一个状态文件的 starts.plan
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：本进程首个造 freeze 前态时；同键后续用例复用）
-    parallel_risk: 无（进程内共用 _WORK）
-    note: 保留。import 那段可并入两次 task 调用（已覆盖只读），不必单独 import
-    scenario: S5-8
-  ? test_knowledge_task.py::PhaseInputsFromMaterializedContracts::test_a_local_contract_changed_after_freezing_follows_the_native_owner
-  : group: D
-    clauses:
-    - D6
-    - E4
-    stage: S5
-    capability: 作者、审者与派审真实输入
-    guard: 冻结后改了本地契约：契约归 plan 产出，plan 读到的就是改后的本地契约；下游 review 原生判过期，
-    entry: 原生 goal-mode-entry.ts --prepare-scope（PREPARE L94-98）与原生 materializeBlueprintSkillInputs（L80）；framework-access.mjs --action feature --phase plan/review（L339/358/373）；knowledge-task.mjs --action plan/review --audience author（L368/376）；冻结一步是直调 harness 内部 ensureFeatureExecutionScopeFrozen（L101-103）
-    upstream: 真实工程 + 原生物化的本地契约 + 原生冻结范围；冻结后的改动是测试经 node 脚本往本地契约追加一个 LocalOwner 义务（L81-87），替 plan 作者写产物
-    consequence: 经原生 materialize 与 prepare-scope 冻结后改本地契约字节，plan 作者任务读到改后的 components.LocalOwner 义务，review 阶段输入被判 stale、review 任务退出 1 且 stdout 为空，读取前后业务文件与 harness 状态目录不变
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：进程内首次造 materialize+freeze 前态，原生 prepare-scope 与多次 ts-node 启动）
-    parallel_risk: 无（进程级并行安全；进程内共用 _WORK/_PREPARED，线程级并行会互踩）
-    note: 保留主体。删 binding 形状断言（或只留 status/scope）；两句文案改成点名 components.LocalOwner 与 LOCAL-1；「缺口：」改成核 stderr 里出现 LocalOwner 或 stale；冻结改走 knowledge-task.mjs --freeze-scope
-    scenario: S2-3
-  ? test_knowledge_task.py::S06AndS08ScopedKnowledgeAndContinuation::test_design_narrows_to_needed_and_changed_while_questioning_keeps_full
-  : group: D
-    clauses:
-    - D1
-    - D6
-    stage: S2
-    capability: 作者、审者与派审真实输入
-    guard: TSV 判据：实际 discovery 与审问拿到完整目录，而设计只得到当版相关结果。在当前 draw→question→design 的已有派发调用上直接核实际来源、正文与知识摘要，退出另造同版本作者任务的用例。
-    entry: knowledge-task.mjs --blueprint discovery/design/questioning（L1107、1120-1122、1183）、--feature flat-maintenance spec/plan（L1195-1196）；pre_verifier.mjs 默认导出直调（L1208-1213，未经 hook-runner）
-    upstream: designed_copy 夹具（真实 story-cli 走过的 state 与材料索引 + 带手写判断的夹具蓝图 + 原生渲染的评审投影）+ 夹具知识；触发是往 facts 知识正文追加一句（L1182）
-    consequence: discovery 与 questioning 任务按登记顺序送出全部激活知识正文，design 只展开已判断适用的那份，知识原文改动后 design 自动重展并在缺口块点名该文件，同一批正文在 spec 作者、plan 作者与 plan 独审三处一致
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%/story-test-state 共享前态，带锁；%TEMP%/story-framework-under-test 共享 Framework 树只读）
-    note: 保留主体。独审侧改经 hook-runner/dispatcher；delivered() 改成核正文里的稳定标记或与原生渲染结果比对
-    scenario: S2-5
-  ? test_knowledge_task.py::S15AndS05DeliveryAndReviewInputsTests::test_s15_small_cu_without_projection_delivers_real_binding_paths_to_author_and_verifier
-  : group: G
-    clauses:
-    - G1
-    - D6
-    stage: S5
-    capability: 作者、审者与派审真实输入
-    guard: TSV 判据：小 CU 无投影也用实际 binding paths，派出作者、verifier
-    entry: 原生 prepare-scope 出候选（L1912）；knowledge-task.mjs 预览 / --freeze-scope / plan 作者（L1919、1930、1932、1960，真实）；_review_inputs 直调（L1934）；pre_verifier 默认导出直调（L1935-1944）；原生 materialize + 冻结（L1956）
-    upstream: 真实工程 + 原生候选、冻结与物化的 acceptance.yaml；删评审投影是场景触发（L1915）；知识文件手写（L1913）
-    consequence: 删掉评审投影后，未冻结预览、冻结后的作者任务与独审都只给真实可达的蓝图 canonical 路径与 derive.blueprint-acceptance，物化 acceptance.yaml 后作者任务改指该文件；夹着"未决（执行范围未冻结""有效内容摘要 sha256:"等 12 条整句或标签断言
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 无（进程内共用 _WORK）
-    note: 保留主体。独审侧改经 hook-runner；删整句与「有效内容摘要 sha256:」标签断言，改核路径集合与 derive 命令
-    scenario: S4-1
-  ? test_knowledge_task.py::S15AndS05DeliveryAndReviewInputsTests::test_s18_derived_acceptance_criteria_and_boundaries_reach_spec_and_plan_authors
-  : group: G
-    clauses:
-    - G1
-    - A8
-    stage: S4
-    capability: 作者、审者与派审真实输入
-    guard: S18：无物理 `acceptance.yaml` 的小 CU 原生派生验收，在 `spec` 与 `plan` 作者任务均给出 `criteria`/`boundaries` 条件与边界原文及绑定来源，且不与 `statDelivery` 重复输出。
-    entry: 原生 prepare-scope + 冻结（L1994、2066）；knowledge-task.mjs --action spec/plan --audience author（L2013、2068，真实）；framework-access.mjs --phase spec（L2003）；native_spec 白盒重放（L1998-2002）
-    upstream: 真实工程 + 真实冻结范围（无物理 acceptance.yaml）；蓝图节点里的 BD-001 由测试手写并手工同步 CU 指纹（L1973-1993、2040-2065）
-    consequence: 蓝图节点加一条 boundary 后经原生冻结（无物理 acceptance.yaml），spec 与 plan 作者任务的义务块都带出 AC-001 与 BD-001 的字段原文且各出现一次；另读仓内 spec/plan author.md 断言 4 个短语，并用 native_spec 白盒重放当对照
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：两套工程各造 freeze 前态 + native_spec）
-    parallel_risk: 无
-    note: 保留主体。删 native_spec 与 author.md 短语断言；字段改核 AC-001/BD-001 标识与 description、scenario、expected_behavior 的值
-    scenario: S4-2
-  test_knowledge_task.py::SpecRequirementSourceChanged::test_a_requirement_source_changed_after_freezing_is_stale:
-    group: A
-    clauses:
-    - A3
-    - E2
-    stage: S4
-    capability: 作者、审者与派审真实输入
-    guard: 需求来源是一份只给这次请求用的文件（夹具需求同时是蓝图来源，改它先让蓝图失效）。
-    entry: 原生 prepare-scope + 冻结（use("freeze")）；framework-access.mjs --action feature --phase spec（L453/457）；knowledge-task.mjs --action spec --audience author（L460）
-    upstream: 真实工程 + 原生冻结的候选需求绑定；触发是往真实需求来源文件追加一句（L456）
-    consequence: 需求来源文件在原生冻结后被追加一句，spec 阶段输入转 invalid/requirement_stale，spec 作者任务随之退出 1、stdout 为空并在 stderr 点名 requirement_stale
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：requirement 变体不共享缓存，每进程必造一次 freeze 前态）
-    parallel_risk: 无（进程内共用 _WORK）
-    note: 保留。删 L459 的 assertIn("stale", message)（只核 issues[0].code）；冻结改走 --freeze-scope
-    scenario: S2-3
   test_material_delivery.py::MarkdownKeepsItsPictures::test_a_new_picture_reaches_the_top_of_the_reading_chain:
     group: A
     clauses:
@@ -729,36 +309,6 @@ nodes:
     parallel_risk: 改全局环境变量（RUN_BUNDLE_ENV 等）；改模块全局 OUT_ROOT/SUITES_ROOT/FEATURES_ROOT/DEMO_ROOT
     note: 保留；第 7 段改由真实 run_multi_case.py finalize --promote --source-promotion-ref 驱动，verify 直调换成 measure 或 promote 的可观察后果；原位增强③：缺有效 manifest 的副本不给正式结论；实际改受测副本机制文件后 finalize 指出差异并限制签收，清洁初段保全
     scenario: X2-3
-  test_neutral_knowledge.py::TheRuleTextFollowsTheExtensionDir::test_the_task_package_lists_every_active_rule_file:
-    group: D
-    clauses:
-    - D1
-    - D9
-    stage: X3
-    capability: 知识实体链｜知识登记与钩子 → 作者、独审、Plan、UT
-    guard: D1/D9：扩展搬到自定义目录后，作者任务与独审提示按登记读到同一批现存原件；新域的路径、条目标识与原文从登记文件现读，
-    entry: knowledge-task.mjs --feature NK90001 --action spec --audience author（L339，真实 CLI）；pre_verifier.mjs 默认导出直调（L351-355）
-    upstream: 真实扩展副本搬到自定义目录 tools/story-ext + 手写 framework.config.json 的 extension_dir；知识清单与知识正文是测试写的夹具（L314-324），Feature 目录为空
-    consequence: 扩展移到自定义目录后，作者任务与 spec/plan 独审列出的每条知识路径都在该目录下真实存在、集合等于清单里启用的那批，新域原文整篇送到，登记未启用与未登记的知识在两处都不出现，读取也没造出默认扩展目录
-    legal_variant: 未记录
-    status: 有效
-    timing: 快
-  ? test_neutral_knowledge.py::S05ScenarioDispatchAndNativeStructuralMapping::test_ut_and_testing_dispatch_by_ac_layer_and_use_native_structural_readers
-  : group: D
-    clauses:
-    - D8
-    stage: X3
-    capability: 知识实体链｜UT/Testing 按 AC ut_layer 分派与原生结构映射
-    guard: S05 09：同一规约按每条 AC 的 ut_layer 分派到 UT/Testing 侧，调用 Maison 原生 readUtAcceptanceCases 与 extractTcAcceptanceRefs 替代目录搜号，并拦截 must.verify 与 ut_layer 冲突
-    entry: ut/post_check.mjs、testing/post_check.mjs 与 pre_verifier.mjs 默认导出直调
-    upstream: 中性知识夹具 Feature，含 unit/device/both 三条同源 AC、结构化与散文 test-plan.md、伪造 ac-coverage.json 与真实 NeutralService.test.ets
-    consequence: 未建 test-plan 显式 skipped、散文裸编号零映射失败、结构化关联 AC 通过、伪造 UT 报告零匹配失败、真实带标测试通过、层级冲突显式报错，且 pre_verifier 正确呈现分派与显式不适用
-    legal_variant: 同规约多场景混用 unit/device/both
-    status: 有效
-    timing: 快
-    parallel_risk: 无
-    note: 保留主体。独审侧改经 hook-runner；可把清单与知识放进真实 story-cli 走过的需求工作区以补真实上游
-    scenario: X3-1
   test_node_host.py::OnlyTheAgreedFormsGoToTheHost::test_other_forms_start_a_real_process:
     group: T
     clauses: []
@@ -1104,196 +654,6 @@ nodes:
     parallel_risk: 无
     note: 保留为流程性；末段改成经真实 CLI（python publish_to_demo.py）或原生 install 观察阻断与原件保留。
     scenario: S0-5
-  test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_direct_10_chapter_project_check_and_svg_view_parity:
-    group: B
-    clauses:
-    - B1
-    - B6
-    - B3
-    - B4
-    - B8
-    - G3
-    stage: S7
-    capability: 人读稿工具｜story-cli.mjs → DOCX/SVG 读者
-    guard: 无映射卡直出十章 AR/story.md：project、check --draft / check（M10/P10）、view 切换与 Mermaid-only SHA 不变性。
-    entry: story-cli next/import/decide/review --prepare --candidate/--receive/--admit/project/check/next/review --prepare --figure/--receive/view --mode svg/view --status/check
-    upstream: 真实 next/import/decide + install_blueprint（夹具 canonical、原生指纹）+ 真实蓝图准入；Story 十章正文手写（作者替身）；SVG 与图审报告手写
-    consequence: 无映射卡直出十章：import→材料门→蓝图准入→`project` 生成十章并投影配置项→作者写全十章→`check` 的 M10/P10 反例→单图审→`view --mode svg` 后 `check` 零写盘且登记的 Mermaid canonical 摘要不变；但 canonical 摘要是 node 片段直调 `canonicalStoryBytes` 算的，`next` 卡片的 `story-write.md`/`materials.json`/`story-template.md` 是文案断言
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 27 次 node 子进程，偏慢）
-    parallel_risk: 无
-    note: 删 canonicalStoryBytes 直调两处（改由真实 publish --register 后的 state.json 登记摘要或 view --status 的 basis 对账，本节点目前未登记）、next 卡片文案断言与旧 review-request/review-check 退出码探针；保留 project/check/图审/SVG 零写盘；原位增强①：接真实 review 登记与 review --check；报告被改原签失效、设计修订后旧稿被拦、重投影保人工段、重新收件恢复
-    scenario: S7-1
-  test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_docx_svg_check_svg_nested_deps_and_exit_codes:
-    group: B
-    clauses:
-    - B3
-    - B1
-    - B6
-    stage: S7
-    capability: 人读稿工具｜story-cli.mjs → DOCX/SVG 读者
-    guard: B3：DOCX 内嵌图与 SVG 嵌套依赖都经 story-cli 真实入口送达消费者；坏输入被点名拒绝且不派单；退出码与 lite JSON 按真实入口核。
-    entry: story-cli import --preview/import/next/decide/review --prepare/--receive/--admit/project/review --prepare --figure/check --outcomes；docx-svg.py --check-svg（直调）
-    upstream: 手写 inbox（prd.md、arch.docx、.classify.json）；install_blueprint 夹具 canonical + 真实准入；正文 Mermaid、SVG 与嵌套资源、图审报告手写
-    consequence: 从 `import --preview`→`import`→材料门→蓝图质询准入→`project`→`review --prepare --figure` 真实入口走，后果在 `materials.json` 的原件字节与阅读稿图链接、派单回执的 `asset_deps` 摘要、坏 SVG 时退出码 1 且 `state.json` 不变；但第 6 步只探 `docx-svg.py` 缺文件与无参退出码，第 7 步 node 片段直调 Framework 的 `auditSchemaSupport` 核返回空数组，任务书里还锁了 `` `path` (sha256:…)`` 行格式
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 21 次 node 子进程加 5 次 docx-svg.py）
-    parallel_risk: 无
-    note: 删 auditSchemaSupport 直调、docx-svg.py 缺文件与无参退出码探针、任务书 `path` (sha256:…) 行格式锁；check --outcomes 一段是另一功能，拆出或删
-    scenario: S7-3
-  test_s03_story_and_svg.py::S03DirectStoryAndSvgTests::test_r7_real_maison_blueprints_ch1_and_recovery_leads:
-    group: B
-    clauses:
-    - B1
-    - B6
-    - G3
-    stage: S7
-    capability: 人读稿工具｜story-cli.mjs → 作者导航与十章成文
-    guard: S03 §1：真实十章 project/next 共用原生投影真实标题导航与十章真 ID，保四态原文、不从 success 推断先后，覆盖一次完成、先受理后完成、仅异常与两独立操作对照。
-    entry: story-cli next/import/decide/review --prepare/--receive/--admit/project/next；summarizeAuthoringInputs
-    upstream: 真实准入 Maison 蓝图与四种合法操作四态变体
-    consequence: project JSON/文本与 next 卡输出一致的原生投影标题行号、十章合同 relation 与四态恢复变更；缺投影时给 canonical YAML 路径不造锚点；首章不混入 unknown_timeout。
-    legal_variant: 一次完成/先受理后完成/仅异常/两独立操作
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 修订 12 S03 退掉旧 R6 大段手造蓝图测试，承接真实十章 project/next 与四态对照。
-    scenario: S7-1
-  ? test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_f4_dual_figure_asset_dep_change_routes_bare_next_only_invalidated_figure
-  : group: B
-    clauses:
-    - B3
-    - B8
-    - G3
-    stage: S8
-    capability: Story 审查与发布｜story-cli.mjs → 独立读者、远端归档及 Case 端点
-    guard: F4：双图均已过单图复核后仅改其一外引依赖，裸 `next` 须先指回被改图复核而不误放 publish --register；未改图与全篇复用，复核收件后才进登记。
-    entry: 真实 story-cli 链 view --status→review --prepare/--receive→next→review --check→publish --register→check --deliver→next --delivery implement
-    upstream: 真实链产物；SVG、外引 CSS 与审查回件手写（作者与审查者替身）
-    consequence: 真实 story-cli 链上两图都过单图复核后只改 fig1 的外引 CSS，裸 next 只指回 fig1 复核、register 以退出码 1 阻断，全篇与 fig2 的 prepare 复用；fig1 复核收件后登记与交付门放行，改回已审版本直接复用，同身份新 FAIL 不回落旧 PASS；后果在 next 路由、review --check、登记与交付回执上可观察
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 46 次 node 子进程）
-    parallel_risk: 固定临时目录名 <系统临时目录>/story-framework-under-test/<key>
-    note: 保留；删掉第 5 步读 story-write.md 与 story-reader-rules.yaml 的四处 token 断言，两处 task.md 措辞与 S6 卡面「--phase <phase>」断言改成核派单复用、登记与交付后果
-    scenario: S7-2
-  ? test_s04_review_and_publish.py::S04ReviewAndPublishTests::test_s04_system_publish_conflict_partial_retry_restore_and_end_targets
-  : group: B
-    clauses:
-    - F2
-    - F3
-    - F4
-    - B8
-    - B3
-    - G3
-    stage: S8
-    capability: Story 审查与发布｜story-cli.mjs → 独立读者、远端归档及 Case 端点
-    guard: 系统单全链：E!=B 冲突决策 -> 首次归档写正文留备份 -> 需求方加设设计参考附件后局部续传 -> 半途失败后同一回执重试只补缺项 -> 远端改后恢复冲突确认 -> 恢复清 published 与终态核验；另核无原稿拒恢复、preflight 后外部竞争停写保护与授权覆盖。
-    entry: 真实 story-cli 链 next→adapter fetch→import→decide→review --prepare/--receive/--admit→project→check→publish --register→next --delivery→publish --archive/--restore --prepare/--token→decide；真实 adapter story.js fetch
-    upstream: 真实链产出的 state.json、materials.json、publish.json、story.md；模型产物（蓝图夹具、story 正文、审查回件、答复、scope.json）手写；需求系统目录由测试播种（外部系统替身）
-    consequence: 三张单各自从真实 story-cli next→fetch→import→decide→review→project→check→register 走到 S5，再经真实 adapter fetch 与 publish --archive/--restore 走冲突决策、半途失败续传、恢复冲突与停写保护；后果在需求系统 design.md 字节、publish.json、.backups/cloud 与 .backups/published、state.json 与退出码上可观察
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（三次完整建场 + 约 110 次 node story-cli/adapter/observe_target 子进程，估 30–60 秒，未实测）
-    parallel_risk: 固定临时目录名 <系统临时目录>/story-framework-under-test/<key>（setUp link_framework）
-    note: 保留；两处 next 卡 token 断言（AR-design.md / overwrite / abort / publish --archive、restore）改成核 decide 拒非法选项与归档未执行，「无备份」「停写保护」文案子串改成点名备份项与被拦的写入项
-    scenario: S8-2
-  ? test_s05_cu_short_request_and_phases.py::S05R1Q2Q3AuthorAndAttributionTests::test_r1_bare_b7_versioned_binding_r07_attribution_q2_ac_and_q3_author_guidance
-  : group: G
-    clauses:
-    - A8
-    - D6
-    - G1
-    - G3
-    stage: S5
-    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
-    guard: S07 联合复评 R1 + 整版评审 R07/Q2/Q3，全部从真实入口读回消费者实际拿到的东西：
-    entry: story-cli dispatch（十余次）、knowledge-task.mjs --read-obligations / --write-obligations / --prepare-cu-request / --action / --freeze-scope、goal-mode-entry.ts --prepare-scope、prepare-blueprint-design.ts、fidelity-intent-init.ts、harness-runner.ts --phase spec 与 --sync-closure、check-receipt.ts（都是命令入口）
-    upstream: ''
-    consequence: 裸 B7 冻结后五个阶段 dispatch 的义务卡、升版短请求、缺 fidelity SSOT 时真实 spec 门禁给可执行 initializer 并据此闭环、双 CU 的 UX 与四态按对象归属、Plan-only 与双稿作者实收区分；其中「双稿时 spec 不在 phase_chain」与 S21 节点同场景重复
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：两个工程、两次 harness-runner 闭环、十余次 dispatch）
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 保留；「双稿时 spec 不在 phase_chain」一段与 S21 节点重复，可删
-    scenario: S5-4
-  ? test_s05_cu_short_request_and_phases.py::S05StandaloneBlueprintRevisionTests::test_closed_standalone_blueprint_revision_preserves_old_short_req_and_revises_scope
-  : group: G
-    clauses:
-    - E4
-    - G2
-    - A8
-    - G1
-    - G3
-    stage: S5
-    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
-    guard: R4：standalone spec+plan 经真实 harness/check-receipt/sync-closure 闭合后蓝图升版：
-    entry: knowledge-task.mjs --prepare-cu-request / --freeze-scope、prepare-blueprint-design.ts、goal-mode-entry.ts --prepare-scope、fidelity-intent-init.ts、harness-runner.ts --phase 与 --sync-closure、check-receipt.ts、story-cli dispatch（都是命令入口）；framework-access.mjs 的 currentDisposition 直调（--action disposition 的直接目标，L776-783）；_scope_fingerprint 用内部 featureEffectiveScope/executionScopeFingerprint 算指纹
-    upstream: ''
-    consequence: standalone spec+plan 经 harness-runner/check-receipt/sync-closure 闭合后蓝图升版，旧 cu-requirement.md 原字节保全、新短请求落 context/<sha>/，重跑后 execution-scope 记 scope_revised、disposition 恢复 ok
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒：11 次 harness-runner、5 次 check-receipt）
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 保留；_scope_fingerprint 的两处原生 module 直调只用于给手写 facts.md 算指纹，改从 execution-scope.json 的原生指纹字段读
-    scenario: S5-6
-  ? test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_repaired_story_to_cu_combined_chain_ux_probe_typed_and_partial
-  : group: G
-    clauses:
-    - A8
-    - D6
-    - G1
-    - G3
-    stage: S5
-    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
-    guard: 返修后 Story->CU 组合链：蓝图准入 -> Story 复核登记(含 UX PNG) -> CU 短请求与原生图探测 ->
-    entry: story-cli next/import/decide/review --prepare/--receive/--admit/project/review --reader/publish --register（命令入口）、knowledge-task.mjs --prepare-cu-request / --freeze-scope、goal-mode-entry.ts --prepare-scope、observe_target.mjs（测试域观测脚本）；另直调 multimodal-probe.ts 的 collectAuthoritativeImagePaths（原生 module 内部一步，L348-360）
-    upstream: ''
-    consequence: story-cli 真实走 import/decide/蓝图质询准入/Story 登记，再走 dispatch -> --prepare-scope -> --prepare-run -> status --next 签发完整 work-unit-author 请求（核零预写 cu-obligations、零提前 usage、零冲突角色指令、--read-obligations --run-id 读回、reviewer 零作者命令、completion_target=feature 产物对照、显式 --ux 未采用拦截与多图重入）；长链按 §4 拆出独立子方法
-    legal_variant: 未记录
-    status: 有效
-    timing: 适中（共享 setUpClass 预登记工作区）
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 修订 14 S04 首条路径节点；原子流拆为 3 个可独立点选方法
-    scenario: S5-5
-  ? test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_parent_initial_design_run_blocks_cu_preparation
-  : group: G
-    clauses:
-    - A8
-    - G1
-    - G3
-    stage: S5
-    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
-    guard: S04 §4 拆分：父 feature 同需求活动 initial-design run 阻塞 CU 制备，不同需求 B 不得串用父 run A
-    entry: story-cli status/dispatch、goal-mode-entry.ts --prepare-scope/--prepare-run（均走命令入口）
-    upstream: 共享 setUpClass 预登记工作区克隆
-    consequence: 同需求活动父 run 归口返回 scope_owner=initial_design_run 且指向父 run；不同需求 B 通过 --requirement-file 传入时不得串用父 run A
-    legal_variant: 不同需求 B 应各自进入自身制备链
-    status: 有效
-    timing: 快（克隆预登记工作区）
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 修订 14 S04 R6.3 拆分方法
-    scenario: S5-5
-  ? test_s05_cu_short_request_and_phases.py::S05StoryToCuCombinedChainTests::test_s04_two_cu_independent_freeze_closure_and_empty_chain_guard
-  : group: G
-    clauses:
-    - A8
-    - G1
-    - G3
-    stage: S5
-    capability: 施工授权与阶段｜Story CU 和 Maison → Spec/Plan 作者、执行者
-    guard: S04 §4 拆分：双 CU 独立冻结、逐单元 plan 收口、next S6 complete 与 end_target 一致、空链缺 plan.md 拦截
-    entry: story-cli next、knowledge-task.mjs --prepare-cu-request/--freeze-scope、goal-mode-entry.ts --prepare-scope、harness-runner.ts、end_target.py
-    upstream: 共享 setUpClass 预登记工作区克隆
-    consequence: 双 CU 各自冻结并逐单元收口 plan 后，story-cli next 汇报 S6 complete 且与 end_target 一致；空链缺 plan.md 时不得提前宣布完成
-    legal_variant: 未记录
-    status: 有效
-    timing: 中等（克隆预登记工作区）
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树）
-    note: 修订 14 S04 §4 拆分方法
-    scenario: S5-5
   ? test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_material_replacement_superseded_hint_and_multi_cu_stale_feedback
   : group: E
     clauses:
@@ -1788,7 +1148,10 @@ nodes:
     scenario: S9-2
   ? test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s02_maison31_manifest_readonly_entries_and_lossless_209_upgrade
   : group: H
-    clauses: [H1, H2, H4]
+    clauses:
+    - H1
+    - H2
+    - H4
     stage: S0
     capability: 升级后的实际调度
     guard: 旧清单首次新增绑定
@@ -1803,7 +1166,10 @@ nodes:
     scenario: S0-2
   ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_car_key_sharing_local_acquire_docx_media_and_init_stop
   : group: A
-    clauses: [A2, A3, A4]
+    clauses:
+    - A2
+    - A3
+    - A4
     stage: S1
     capability: 本地取件与原图
     guard: 同名 Word 和后送图片
@@ -1818,7 +1184,10 @@ nodes:
     scenario: S1-3
   ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_auto_topup_external_fetch_source_and_maison_31_validation
   : group: A
-    clauses: [A1, A3, A8]
+    clauses:
+    - A1
+    - A3
+    - A8
     stage: S1
     capability: 正式性和取材写界
     guard: 外部单、无修订、缺本单正文
@@ -1833,7 +1202,10 @@ nodes:
     scenario: S1-1
   ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_fetch_source_waiting_gates_256kib_unreadable_and_empty
   : group: A
-    clauses: [A2, A4, A5]
+    clauses:
+    - A2
+    - A4
+    - A5
     stage: S1
     capability: 可读性及材料缺失
     guard: 超限、坏 Word、图片换版
@@ -1848,7 +1220,10 @@ nodes:
     scenario: S1-5
   ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_materials_import_and_resolve_adopted_without_state_json
   : group: A
-    clauses: [A2, A3, A6]
+    clauses:
+    - A2
+    - A3
+    - A6
     stage: S1
     capability: 同名会议更正与版本
     guard: 不同来源同名材料
@@ -1863,7 +1238,9 @@ nodes:
     scenario: S1-2
   ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_four_class_delivery_and_source_only_endpoints_and_legacy_phase_rejection
   : group: G
-    clauses: [G2, G4]
+    clauses:
+    - G2
+    - G4
     stage: S9
     capability: 工程与纯取件终点
     guard: 预置输入、旧进度和缺验收原件
@@ -1878,7 +1255,9 @@ nodes:
     scenario: S9-1
   ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_observe_target_is_strictly_read_only_and_checks_isolated_framework
   : group: G
-    clauses: [G2, G4]
+    clauses:
+    - G2
+    - G4
     stage: S9
     capability: 原单身份和只读投影
     guard: 受理、候选变更及只验
@@ -1893,7 +1272,9 @@ nodes:
     scenario: S9-1
   ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_cases_zero_leak_and_phase_state_and_measure_run_31_events
   : group: G
-    clauses: [G4, G5]
+    clauses:
+    - G4
+    - G5
     stage: S13
     capability: 测量与进度
     guard: 只提及、重复和截断回件
@@ -1906,3 +1287,134 @@ nodes:
     parallel_risk: 隔离临时根
     note: 未知的决定位置须现场复核
     scenario: S13-1
+  test_blueprint_case_closure.py::BlueprintClosure::test_unadmitted_and_broken_blueprint_are_not_engineering_closure:
+    group: D
+    clauses:
+    - D2
+    stage: S2
+    capability: 闭合与止点
+    guard: 把可解析当准入
+    entry: observe_native
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 准入、损坏和缺失分开
+    legal_variant: 可解析的未准入稿
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S2-6
+  test_cu_knowledge_chain.py::DesignEvidence::test_real_node_contract_and_acceptance:
+    group: D
+    clauses:
+    - D2
+    stage: S2
+    capability: CU 划分与义务
+    guard: 设计责任与验收丢失
+    entry: loadCanonicalBlueprint
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 可回查节点接口与验收
+    legal_variant: 可读草案
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S2-2
+  test_figure_view.py::ExistingFigures::test_inline_and_authorized_view:
+    group: B
+    clauses:
+    - B5
+    stage: S7
+    capability: 图的损坏、失鲜与阅读态
+    guard: 读操作写入或损坏图源
+    entry: story-cli view
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 原件可读、切换须明确动作
+    legal_variant: 内嵌与已备图
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S7-2
+  test_knowledge_task.py::InstalledKnowledge::test_discovery_and_methods_open_real_inputs:
+    group: D
+    clauses:
+    - D1
+    stage: X3
+    capability: 知识按登记送达
+    guard: 设计与施工断引
+    entry: assembleKnowledge 与 knowledge-task
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 作者按真实清单可达
+    legal_variant: 方法各用自身资源
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: X3-1
+  test_neutral_knowledge.py::ActiveKnowledge::test_current_sources_and_disabled:
+    group: D
+    clauses:
+    - D1
+    stage: S2
+    capability: 知识按启用清单完整发现
+    guard: 清单误筛和副作用
+    entry: knowledge-task
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 全部有效知识到达
+    legal_variant: 禁用缺件不误拦
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S2-5
+  test_s03_story_and_svg.py::StoryDraft::test_readonly_structure_and_local_observer:
+    group: B
+    clauses:
+    - B1
+    - B7
+    stage: S7
+    capability: 成文与视图
+    guard: 成文后结构缺件或冒认审查
+    entry: story-cli check 与 end_target
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 原件完整与审批分列
+    legal_variant: 图内标题、未审本地稿
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S7-1
+  test_s04_review_and_publish.py::NativePublication::test_verified_receipt_and_pending_recovery:
+    group: F
+    clauses:
+    - F1
+    - F2
+    stage: S11
+    capability: 归档写入与读回
+    guard: 错误版次和不明状态重复写
+    entry: archive-story 与 readReceipt
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 核实同版读回并拒绝陈旧设计
+    legal_variant: 重入只读并补同版结果
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S11-1
+  test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author:
+    group: D
+    clauses:
+    - D1
+    - D3
+    stage: S5
+    capability: 知识半部送达
+    guard: 同一工作单元装配漏方法
+    entry: prepareWorkUnitExtensions
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 实际交接携带三方法及设计入口
+    legal_variant: 内嵌与指引路径
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S5-7

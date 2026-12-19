@@ -9,7 +9,6 @@ import { fileURLToPath } from 'node:url';
 import {
   fenceRanges, FIGURE_MARK, markPairs, separateMarks,
 } from './story-doc.mjs';
-import { imageLinks, markdownLinks } from './story-check.mjs';
 function runPython(script, args = []) {
   for (const py of (process.platform === 'win32' ? ['python', 'python3'] : ['python3', 'python'])) {
     const r = spawnSync(py, ['-B', script, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
@@ -24,9 +23,6 @@ const shaHex = bytes => createHash('sha256').update(bytes).digest('hex');
 const readOr = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
 const lf = text => (text === null ? null : text.replace(/\r\n/g, '\n'));
 const srcPath = (featureRoot, id) => path.join(featureRoot, 'AR', 'story-src', 'figures', `${id}.mmd`);
-const assetEntry = (featureRoot, rel) => {
-  try { return { path: rel, sha256: shaHex(fs.readFileSync(path.join(featureRoot, ...rel.split('/')))) }; } catch { return null; }
-};
 const enhanced = (featureRoot, id, extraIds = null) => fs.existsSync(path.join(featureRoot, 'AR', 'figures', `${id}.svg`))
   || Boolean(extraIds?.has?.(id));
 const mermaidBody = src => ['```mermaid', ...src.replace(/\r?\n$/, '').split(/\r?\n/), '```'];
@@ -41,45 +37,10 @@ function svgFacts(featureRoot, id) {
   return { error: result.error || result.output || '图依赖不可读' };
 }
 
-export function figureAssetInfo(featureRoot, id) {
-  const problems = [];
-  const text = lf(readOr(srcPath(featureRoot, id)));
-  const src = `AR/story-src/figures/${id}.mmd`;
-  if (text === null) problems.push(`图源 ${src} 不在：从备份或真实依据恢复，不从正文或 SVG 反写`);
-  const svg = assetEntry(featureRoot, `AR/figures/${id}.svg`);
-  if (!svg) problems.push(`增强阅读图 AR/figures/${id}.svg 不在`);
-  let resources = [];
-  if (svg) {
-    const facts = svgFacts(featureRoot, id);
-    if (facts.error) problems.push(`本地资源枚举不了（${facts.error}）：依赖确定不了就不发请求`);
-    else {
-      problems.push(...facts.problems);
-      resources = facts.deps.map(d => assetEntry(featureRoot, `AR/${d}`)).filter(Boolean);
-    }
-  }
-  const source = text === null ? null : { path: src, sha256: shaHex(text) };
-  const sortedDeps = [...resources].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const treeSha = svg && !problems.length
-    ? shaHex(JSON.stringify({ id, svg_sha256: svg.sha256, deps: sortedDeps }))
-    : null;
-  return {
-    ok: problems.length === 0,
-    present: Boolean(svg),
-    problems,
-    inputs: { source, svg, resources },
-    contents: { source: text ?? '' },
-    svg_path: svg?.path ?? null,
-    svg_sha256: svg?.sha256 ?? null,
-    deps: sortedDeps,
-    tree_sha256: treeSha,
-  };
-}
-
-export const VIEW_MODES = ['prepare', 'mermaid', 'svg', 'toggle', 'status'];
 const ID_RE = /^[A-Za-z0-9][\w-]*$/;
 const OLD_SLOT = /^<!-- story-reading:[A-Za-z0-9][\w-]*:(begin|end) -->$/;
 const RECOVER = 'AR/story.md 里的正式 Mermaid 围栏是图义的唯一编辑位置，AR/story-src/figures/<ID>.mmd 是只读派生镜像；'
-  + '当前为 SVG 视图时先跑 `story-cli view --mode mermaid` 切回正式 Mermaid 形态，直接修改 AR/story.md 后跑 `story-cli project` 同步图源；'
+  + '当前为 SVG 视图时先跑 `story-cli view --mode mermaid` 切回正式 Mermaid 形态，直接修改 AR/story.md 后跑 `story-cli view --mode prepare` 同步图源；'
   + '管理块结构坏了而边界还认得出、备份 .mmd 还在时，跑 `story-cli view --mode prepare --id <ID>` 从备份重建这一块';
 
 const rowsOf = x => Array.from({ length: x.to - x.from + 1 }, (_, k) => x.from + k);
@@ -122,25 +83,6 @@ export function formalFigures(storyText) {
     const block = blocks.find(b => b.from < f.from && b.to > f.to);
     return { id: block?.id ?? null, line: f.from + 1, source: lines.slice(f.from + 1, f.to).join('\n') };
   });
-}
-
-export function canonicalStoryBytes(featureRoot) {
-  const storyPath = path.join(featureRoot, 'AR', 'story.md');
-  let buf;
-  try { buf = fs.readFileSync(storyPath); } catch { return { bytes: null, text: null, problems: [] }; }
-  const raw = buf.toString('utf-8'), norm = raw.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-  if (!/<!-- story-(figure|reading):/.test(norm)) return { bytes: Buffer.from(norm, 'utf-8'), text: norm, problems: [] };
-  const v = inspect(featureRoot, raw);
-  const broken = [...v.problems, ...v.blocks.filter(b => b.problem).map(b => b.problem)];
-  if (broken.length) return { bytes: null, text: null, problems: broken.map(p => `AR/story.md：${p}——${RECOVER}`) };
-  const svgBlocks = v.blocks.filter(b => b.form === 'svg');
-  if (!svgBlocks.length) return { bytes: Buffer.from(norm, 'utf-8'), text: norm, problems: [] };
-  let next = [...v.lines];
-  for (const b of svgBlocks.sort((a, c) => c.from - a.from)) {
-    next.splice(b.from + 1, b.to - b.from - 1, ...mermaidBody(b.src));
-  }
-  const after = separateMarks(next).join('\n');
-  return { bytes: Buffer.from(after, 'utf-8'), text: after, problems: [] };
 }
 
 function svgGap(featureRoot, id) {
@@ -292,11 +234,6 @@ export function readingWork(featureRoot, rawOverride = undefined, { extraFigureI
   };
 }
 
-export function svgFigureIds(featureRoot) {
-  const v = inspect(featureRoot);
-  if (v.raw === null || v.problems.length) return [];
-  return v.blocks.filter(b => !b.problem && b.form === 'svg').map(b => b.id);
-}
 export function imagesIn(manifest) {
   const fix = '——这份清单由 `story-cli import` 生成';
   if (manifest === null || typeof manifest !== 'object') return { images: [], gap: `AR/story-src/materials.json：读不出材料清单${fix}` };

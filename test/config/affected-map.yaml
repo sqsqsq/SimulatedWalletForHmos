@@ -91,12 +91,9 @@ rules:
     description: "扩展包公共清单、路径/YAML/原生访问/门禁与核心契约"
     paths:
       - "extensions/devops/manifest.yaml"
-      - "extensions/devops/base/package-manifest.yaml"
       - "extensions/devops/base/hooks/shared/paths.mjs"
       - "extensions/devops/base/hooks/shared/framework-access.mjs"
       - "extensions/devops/base/hooks/shared/yaml.mjs"
-      - "extensions/devops/base/hooks/shared/contracts.mjs"
-      - "extensions/devops/base/hooks/shared/gate.mjs"
       - "extensions/devops/base/skills/story/contracts/"
     escalate: full
     extra_lanes: [failure-modes]
@@ -118,65 +115,46 @@ rules:
       - test_node_host.py
 
   - id: registration-authorization-dispatch
-    description: "Story 登记、范围授权与任务派发的实际承担文件；部分链 S21 直接消费，按责任选例而不是靠完整升级偶然选中"
+    description: "Story 操作、范围与原生设计接入"
     paths:
       - "extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
-      - "extensions/devops/base/skills/story/scripts/core/review.mjs"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
-      - "extensions/devops/base/skills/story/scripts/core/next-driver.mjs"
       - "extensions/devops/base/hooks/shared/framework-access.mjs"
     tests:
       - test_cu_knowledge_chain.py
+      - test_s05_cu_short_request_and_phases.py
 
   - id: knowledge-subsystem
     description: "知识协议、读取器、任务装配、应用校验与入口"
     paths:
       - "extensions/devops/base/hooks/shared/knowledge.mjs"
       - "extensions/devops/base/hooks/shared/knowledge-task.mjs"
-      - "extensions/devops/base/hooks/shared/knowledge-application.mjs"
-      - "extensions/devops/base/hooks/shared/obligations.mjs"
-      - "extensions/devops/base/hooks/shared/probes.mjs"
-      - "extensions/devops/base/skills/story/contracts/knowledge-application.schema.json"
       - "extensions/devops/base/skills/story/reference/knowledge/"
     tests:
       - test_knowledge_task.py
       - test_neutral_knowledge.py
       - test_cu_knowledge_chain.py
+      - test_s05_cu_short_request_and_phases.py
       - test_s02_materials_and_blueprint.py
 
   - id: blueprint-and-phase-hooks
-    description: "蓝图作者/质询、六阶段钩子、规则 overlay、统计点与宿主扩展"
+    description: "设计、受管取材及施工方法装配"
     paths:
       - "extensions/devops/base/hooks/blueprint/"
-      - "extensions/devops/base/hooks/spec/"
-      - "extensions/devops/base/hooks/plan/"
       - "extensions/devops/base/hooks/coding/"
-      - "extensions/devops/base/hooks/review/"
       - "extensions/devops/base/hooks/ut/"
       - "extensions/devops/base/hooks/testing/"
-      - "extensions/devops/base/hooks/shared/stat-points.mjs"
-      - "extensions/devops/base/hooks/shared/host-chapter.mjs"
-      - "extensions/devops/base/hooks/shared/pre_verifier.mjs"
-      - "extensions/devops/base/hooks/shared/story-view.mjs"
-      - "extensions/devops/base/rules/spec-rules.overlay.yaml"
-      - "extensions/devops/base/rules/plan-rules.overlay.yaml"
-      - "extensions/devops/base/rules/coding-rules.overlay.yaml"
-      - "extensions/devops/base/rules/review-rules.overlay.yaml"
-      - "extensions/devops/base/rules/ut-rules.overlay.yaml"
-      - "extensions/devops/base/rules/testing-rules.overlay.yaml"
     tests:
       - test_blueprint_case_closure.py
       - test_cu_knowledge_chain.py
+      - test_s05_cu_short_request_and_phases.py
 
   - id: flow-materials-and-update
     description: "流程契约、材料导入/轮次/会议、范围合并、update 与阶段收尾说明"
     paths:
       - "extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
-      - "extensions/devops/base/skills/story/scripts/core/next-driver.mjs"
       - "extensions/devops/base/skills/story/scripts/core/materials.mjs"
-      - "extensions/devops/base/skills/story/scripts/core/gates.mjs"
       - "extensions/devops/base/skills/story/scripts/core/docx-svg.py"
-      - "extensions/devops/base/skills/story/scripts/core/review.mjs"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
       - "extensions/devops/base/skills/story/scripts/core/update.mjs"
       - "extensions/devops/base/skills/story/scripts/core/usage.mjs"
@@ -200,7 +178,6 @@ rules:
       - "extensions/devops/base/skills/story/scripts/core/figures.mjs"
       - "extensions/devops/base/skills/story/scripts/core/story-doc.mjs"
       - "extensions/devops/base/skills/story/scripts/core/story-check.mjs"
-      - "extensions/devops/base/skills/story/scripts/core/review.mjs"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
       - "extensions/devops/base/skills/story/phases/story-write.md"
       - "extensions/devops/base/skills/story/reference/svg.md"

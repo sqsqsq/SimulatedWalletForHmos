@@ -26,7 +26,6 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "test" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
-import design_fixture  # noqa: E402
 import measure_run  # noqa: E402
 import run_case as rc  # noqa: E402
 import run_multi_case as rmc  # noqa: E402
@@ -137,54 +136,12 @@ def _register_figures(root: Path, fid: str) -> None:
         raise AssertionError(f"story-cli view --mode prepare 失败：{proc.stdout}{proc.stderr}")
 
 
-def _cli_json(root: Path, *args: str) -> dict:
-    proc = subprocess.run(["node", str(_story_cli(root)), *args, "--project-root", str(root), "--json"],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=180)
-    if proc.returncode != 0:
-        raise AssertionError(f"story-cli {args} 失败：{proc.stdout}{proc.stderr}")
-    lines = [ln.strip() for ln in (proc.stdout or "").splitlines() if ln.strip().startswith("{")]
-    return json.loads(lines[-1]) if lines else {}
-
-
 def _reading_workspace(td: Path, fid: str = "AR90006") -> tuple[Path, str]:
-    """真实消费工程：装开发源扩展与已准入蓝图，真实 story-cli 登记正式图；作者草稿 SVG 已放上但还没派独立复核，
-    产品自判本地阅读未完成。返回（工程根, 正式图 ID）。"""
-    import yaml  # noqa: PLC0415
-    import design_fixture  # noqa: PLC0415
     root = td / "proj"
     link_framework(root)
     shutil.copytree(DEV_EXT_ROOT, root / "doc" / "extensions", dirs_exist_ok=True)
     feat = root / "doc" / "features" / fid
-    (feat / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
-    (feat / "inbox" / "RR" / "prd.md").write_text("# 自动充值\n\n余额不足时按日限额自动充值。\n", encoding="utf-8")
-    (feat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
-    _cli_json(root, "import", "--feature", fid)
-    design_fixture.write_gaps(feat / "AR" / "story-src")
-    (feat / "AR" / "story-src" / "state.json").write_text(json.dumps({"schema": 1, "feature": fid}, indent=2) + "\n", encoding="utf-8")
-    mat_doc = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-    scope_file = feat / "AR" / "story-src" / "_reading-scope.json"
-    scope_file.write_text(json.dumps([{
-        "item_id": "request-main",
-        "kind": "requirement",
-        "source": design_fixture.main_source(mat_doc),
-        "authority": {"owner": "需求负责人", "formality": "formal_requirement"},
-    }], ensure_ascii=False), encoding="utf-8")
-    _cli_json(root, "import", "--feature", fid, "--scope", str(scope_file), "--component", "wallet-main")
-    access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
-    bp_yaml = design_fixture.install_blueprint(root, fid, access)
-    bp_rev = bp_yaml.with_name("component-blueprint.review.md")
-    state_p = feat / "AR" / "story-src" / "state.json"
-    if state_p.is_file() and bp_yaml.is_file() and bp_rev.is_file():
-        st_doc = json.loads(state_p.read_text(encoding="utf-8"))
-        m_rev = re.search(r"(?m)^revision:\s*(\d+)", bp_yaml.read_text(encoding="utf-8"))
-        st_doc["blueprint"] = {
-            "revision": int(m_rev.group(1)) if m_rev else 1,
-            "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
-            "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(),
-            "admission": {"status": "pass"},
-        }
-        state_p.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-
+    (feat / "AR").mkdir(parents=True)
     (feat / "AR" / "story.md").write_text(_STORY_TEXT, encoding="utf-8")
     _register_figures(root, fid)
     marks = re.findall(r"<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->",
@@ -192,7 +149,7 @@ def _reading_workspace(td: Path, fid: str = "AR90006") -> tuple[Path, str]:
     if len(marks) != 1:
         raise AssertionError(f"正式图登记结果异常：{marks}")
     (feat / "AR" / "figures").mkdir(parents=True, exist_ok=True)
-    (feat / "AR" / "figures" / f"{marks[0]}.svg").write_text(_SVG_DRAFT, encoding="utf-8")
+    (feat / "AR" / "figures" / f"{marks[0]}.svg").write_text("<svg>", encoding="utf-8")
     return root, marks[0]
 
 
@@ -203,9 +160,7 @@ def _add_second_figure(root: Path, fid: str = "AR90006") -> None:
     _register_figures(root, fid)
 
 
-def _complete_first_figure_review_and_add_second(root: Path, first_fig: str, fid: str = "AR90006") -> str:
-    """F5 专用：先新增第二张带草稿 SVG 的图（no-request），再经真实 story-cli review --prepare/--receive
-    完成第一张正式图在当前正文下的独立复核（no-request -> ready），使产品保持本地阅读未完成同时产生可核验有向进展。"""
+def _repair_first_figure_and_add_second(root: Path, first_fig: str, fid: str = "AR90006") -> str:
     feat = root / "doc" / "features" / fid
     before = set(re.findall(r"<!-- story-figure:([A-Za-z0-9][\w-]*):begin -->",
                             (feat / "AR" / "story.md").read_text(encoding="utf-8")))
@@ -216,21 +171,8 @@ def _complete_first_figure_review_and_add_second(root: Path, first_fig: str, fid
     if len(added) != 1:
         raise AssertionError(f"新增第二张正式图异常：before={before}, after={after}")
     second_fig = added[0]
-    (feat / "AR" / "figures" / f"{second_fig}.svg").write_text(_SVG_DRAFT, encoding="utf-8")
-
-    f_prep = _cli_json(root, "review", "--feature", fid, "--prepare", "--figure", first_fig, "--creator", "svg-author-1")
-    f_rep = root / f_prep["report"]
-    f_rep.parent.mkdir(parents=True, exist_ok=True)
-    f_rep.write_text(
-        f"content_key: {f_prep['contentKey']}\nfigure_id: {first_fig}\nconclusion: pass\n"
-        f"visual_verification: rendered_view\nviewed_artifact: AR/figures/{first_fig}.svg\n\n## 图审说明\n\n已核。\n",
-        encoding="utf-8",
-    )
-    _cli_json(root, "review", "--feature", fid, "--receive", "--task", f_prep["task"],
-              "--completion", json.dumps({"invocation": "fig-f5-1", "state": "completed"}),
-              "--receipt", json.dumps({"status": "ok", "report_path": f_rep.name,
-                                       "sha256": hashlib.sha256(f_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
-              "--executor", "svg-reviewer-1")
+    (feat / "AR" / "figures" / f"{second_fig}.svg").write_text("<svg>", encoding="utf-8")
+    (feat / "AR" / "figures" / f"{first_fig}.svg").write_text(_SVG_DRAFT, encoding="utf-8")
     return second_fig
 
 
@@ -347,7 +289,9 @@ def _real_worker_chain(td: Path, root: Path, *, suite_id: str, said: str, on_wai
         mock.patch("sys.stdout", new=io.StringIO()),
     ]
     if reached is not None:
-        observed = ({"reached": True, "missing": [], "units": []} if reached
+        observed = ({"reached": True, "missing": [], "units": [],
+                     # 只隔离上游授权输入。实际待修图、变化与重复窗口由当前工作区提供。
+                     "product_work_remaining": {"has_remaining": True}} if reached
                     else {"reached": False, "missing": ["<替身：终点未闭环>"], "units": []})
         patches.append(mock.patch.object(rc, "observe_target", return_value=observed))
     result = None
@@ -675,6 +619,7 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                         entry["conclude"] = rc.cmd_conclude(
                             "auto-topup", "本轮到此为止", run_id=run_ids[-1], early_end_ref=str(auth_ref),
                         )
+                    self.assertEqual(0, entry["conclude"], buf2.getvalue())
                     return False
                 if turn == 2:
                     entry["refused"] = reply(1, "请继续推进（自由文本）", "neutral")
@@ -686,13 +631,17 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                     entry["stalled_record"] = record()
                     entry["answered"] = reply(turn, "限额取 300", "answered")
                 entry["record"] = record()
+                if turn < 5:
+                    self.assertEqual(0, entry["neutral"][0], (turn,entry["neutral"]))
+                else:
+                    self.assertEqual(0, entry["answered"][0], (turn,entry["answered"]))
                 return False
 
             second_fig_holder: list[str] = []
 
             def _on_f5_turn(n: int) -> None:
                 if n == 3:
-                    second_fig_holder.append(_complete_first_figure_review_and_add_second(root, fig_id))
+                    second_fig_holder.append(_repair_first_figure_and_add_second(root, fig_id))
 
             result, client, dispatched, _suite_dir = _real_worker_chain(
                 Path(td) / "chain", root, suite_id=suite_id, said=said, on_wait=on_wait, reached=True,
@@ -713,7 +662,7 @@ class S07ProbeDedupAndStallTests(unittest.TestCase):
                 notice = req["synthetic_notice"]
                 self.assertIn("本地阅读还没完成", notice)
                 self.assertIn(fig_id if turn <= 2 else second_fig_id, notice)
-                self.assertIn("尚未派单独立复核", notice)
+                self.assertIn("结构检查", notice)
                 self.assertNotIn(notice, req["model_prompt"], "技术待办不得混进模型原话")
                 self.assertNotIn(said, notice)
             # 同前态两窗受理，第三窗才停报；同窗重复 neutral 不重发

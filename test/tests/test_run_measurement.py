@@ -368,10 +368,6 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
                 (REPO / "demo/framework/harness/scripts/utils/context-facts.ts",
                  ws / "framework/harness/scripts/utils/context-facts.ts"),
                 (REPO / "demo/framework/skills/feature/business-ut/SKILL.md", ws / "framework/harness/prompts/verify-ut.md"),
-                (REPO / "extensions/devops/base/hooks/spec/post_check.mjs",
-                 ws / "doc/extensions/devops/base/hooks/spec/post_check.mjs"),
-                (REPO / "extensions/devops/base/skills/story-stats/scripts/stats.py",
-                 ws / "doc/extensions/devops/base/skills/story-stats/scripts/stats.py"),
                 (REPO / "test/golden/auto-topup/AR/story.md", ws / "doc/features/AR90006/AR/story.md"),
             ):
                 dst.parent.mkdir(parents=True, exist_ok=True)

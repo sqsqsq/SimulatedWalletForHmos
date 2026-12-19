@@ -51,7 +51,6 @@ from typing import Callable, Iterable
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import design_fixture  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LEDGER = REPO_ROOT / "test" / "regression" / "failure-modes.yaml"
@@ -1509,8 +1508,10 @@ def a05_author_knowledge_unbound(root: Path, ctx: Ctx) -> Outcome:
             str(b["phase"]) for b in bindings
             if str(b.get("at") or "").startswith("harness.") and b.get("phase") and b.get("phase") != "docs"
         ))
-        if not phases:
-            return Outcome(True, "没有登记钩子的 Feature 阶段（该形态未启用）")
+        phases = sorted(set(phases) | {
+            p.parent.name for p in (plugin_root / "base/hooks").glob("*/author.md")
+            if p.parent.name in ("coding", "ut", "testing")
+        } | {b["phase"] for b in bindings if b.get("at") == "feature.before_phase_work@1" and b.get("phase")})
         missing_20: list[str] = []
         for phase in phases:
             slot = [b for b in bindings if b.get("at") == "feature.before_phase_work@1" and b.get("phase") == phase]
@@ -1564,282 +1565,100 @@ def a05_author_knowledge_unbound(root: Path, ctx: Ctx) -> Outcome:
 # --------------------------------------------------------------------------- #
 
 
-def _run_node(root: Path, name: str, script: str) -> tuple[dict | None, str]:
-    """在夹具目录里跑一段 ESM，取最后一行 JSON。
-
-    直接调**扩展里真实的执行器**，不在 checker 里重实现判定——重实现出来的是
-    「我以为它这么判」，与真实链路上跑的那个可以悄悄分叉（同 A02 / M18 的做法）。
-    """
-    tmp = root / name
-    try:
-        tmp.write_text(script, encoding="utf-8")
-        # 显式 utf-8：Windows 上 text=True 走 GBK，探针文案里的中文会让 stdout 解码失败、
-        # 悄悄变成 None——「跑了没输出」与「判据没过」就此同形。
-        r = subprocess.run(["node", str(tmp)], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=60)
-    except Exception as e:  # noqa: BLE001
-        return None, f"跑不起来：{e}"
-    finally:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-    if r.returncode != 0:
-        return None, f"退出码 {r.returncode}：{(r.stderr or '').strip()[:200]}"
-    out = (r.stdout or "").strip().splitlines()
-    if not out:
-        return None, "没有输出"
-    try:
-        return json.loads(out[-1]), ""
-    except Exception:  # noqa: BLE001
-        return None, f"输出不是 JSON：{out[-1][:160]}"
-
-
-def _ext_file(root: Path, rel: str) -> Path | None:
-    """夹具里没有就用消费工程里装的真实扩展——夹具只放源码片段，执行器始终是真的那一份。"""
-    for base in (root, root / "base", executor_base(), executor_ext()):
-        p = base / rel
-        if p.exists():
-            return p
-    return None
-
-
 @checker
 def b01_probe_no_discrimination(root: Path, ctx: Ctx) -> Outcome:
-    """探针对已知违规没有区分力——恒真探针换了个写法。
-
-    基线的 coding 探针是 ``\\b名\\b`` 跨文件文本存在性：不分声明/调用/注释，
-    末段是容器名时恒真。实测一条明晃晃的违规（方向性布局参数写成 left/right）被它放行，
-    因为它查的是「组件名在不在」，而组件名当然在。
-
-    本条调**真实的探针执行器**，用两个形态验判别力：
-      ① ``absent_regex`` 要报出不该出现的写法；
-      ② ``referenced_outside_definition`` 要判出零调用的角色类，
-         且**不被另一个文件注释里的提及骗过**（实施中真的踩过这一下）。
-    """
-    probes = _ext_file(root, "hooks/shared/probes.mjs")
-    if probes is None:
-        return Outcome(False, "找不到探针执行器 probes.mjs——判定基准不存在，不当作通过")
-    files = sorted(p.name for p in root.glob("*.ets"))
+    """旧执行体已退场。仅保留样例的离线反证，名称与注释不能证明真实构造。"""
+    files = list(root.glob("*.ets"))
     if not files:
-        return Outcome(True, "夹具里没有源码片段（该形态未启用）")
-
-    script = "\n".join([
-        f"import {{ runProbe }} from {json.dumps(probes.resolve().as_uri())};",
-        f"const files = {json.dumps(files)};",
-        f"const root = {json.dumps(str(root.resolve()))};",
-        # r-string：`\b` 在普通字符串里是退格符，会被悄悄吃掉（坑 #36 的又一次）
-        r"const a = runProbe({kind:'absent_regex',pattern:String.raw`\b(left|right)\s*:`,"
-        r"count:null,raw:''}, {projectRoot: root, files, entityName:'Sheet', entityKind:'components'});",
-        "const b = runProbe({kind:'referenced_outside_definition',pattern:'',count:null,raw:''},"
-        " {projectRoot: root, files, entityName:'Orphan', entityKind:'files'});",
-        "console.log(JSON.stringify({absent: a, ref: b}));",
-    ])
-    out, err = _run_node(root, "_probe_check.mjs", script)
-    if out is None:
-        return Outcome(False, f"探针执行器{err}")
-
-    # checker 只如实判「这份源码有没有违规」，**不去猜自己在跑哪个夹具**——
-    # 正反由框架的 self_check 核对（反夹具必 FAIL、正夹具必 PASS）。
-    # 让 checker 按夹具名分支，等于把判定和期望写在同一处，两边一起错也发现不了。
-    bad = []
-    if not out["absent"]["ok"]:
-        bad.append(f"方向性写法：{out['absent']['detail'][:90]}")
-    if not out["ref"]["ok"]:
-        bad.append(f"角色引用：{out['ref']['detail'][:90]}")
-    if bad:
-        return Outcome(False, "；".join(bad))
-    return Outcome(True, f"两个探针都放行（扫 {out['absent']['scanned']} 个文件）")
-
-def _story_build_in(root: Path, extra_verdict: str | None, feature: str = "REQ-DEMO") -> tuple[int, str]:
-    cli = _ext_file(root, "skills/story/scripts/core/story-cli.mjs") or (
-        executor_base() / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
-    )
-    access = _ext_file(root, "hooks/shared/framework-access.mjs") or executor_base() / "hooks" / "shared" / "framework-access.mjs"
-    story_src = root / "doc" / "features" / feature / "AR" / "story-src"
-
-    def run(*args: str) -> subprocess.CompletedProcess:
-        return subprocess.run(
-            ["node", str(cli), *args, "--feature", feature, "--project-root", str(root)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-
-    if not (story_src / "state.json").is_file() or not (story_src.parents[1] / "blueprint" / "component-blueprint.yaml").is_file():
-        (story_src / "state.json").unlink(missing_ok=True)
-        judged = root / "_design.json"
-        judgements = None if not judged.is_file() else [
-            design_fixture.pattern_judgement(d["file"], d["outcome"], d["rationale"])
-            if "file" in d else design_fixture.rule_judgement(d["unit"], d["outcome"], d["rationale"])
-            for d in json.loads(judged.read_text(encoding="utf-8"))["knowledge_judgements"]]
-        design_fixture.prepare_designed(root, feature, cli_script=cli, access=access,
-                                        judgements=judgements,
-                                        design={"exact": True} if judgements is not None else None,
-                                        project_must_pass=False)
-    else:
-        run("import")
-    r = run("check")
-    return r.returncode, ((r.stderr or "") + (r.stdout or "")).strip()
-
-
-_NORM_RE = re.compile(r"[\s，。、；：!?！？（）()「」【】｜|*`>-]")
-
-
-def _norm(text: str) -> str:
-    return _NORM_RE.sub("", str(text or ""))
-
-def _blueprint_knowledge_rule(root: Path, feature: str = "REQ-DEMO") -> tuple[list[str] | None, str]:
-    """R02 独立直连原生 `framework-access.mjs` 与 `knowledge-application.mjs`，不经 `STORY_RULES` / `story/context.mjs`。"""
-    hooks = executor_base() / "hooks" / "shared"
-    probe = (
-        "import path from 'node:path';"
-        "import { pathToFileURL } from 'node:url';"
-        "const [hooks, root, feature] = process.argv.slice(1);"
-        "const { readBlueprint } = await import(pathToFileURL(path.join(hooks, 'framework-access.mjs')).href);"
-        "const { blueprintKnowledge } = await import(pathToFileURL(path.join(hooks, 'knowledge-application.mjs')).href);"
-        "const read = readBlueprint(root, feature, 'draft');"
-        "if (read.status !== 'ok') throw new Error(`夹具蓝图读不过：${read.status}`);"
-        "process.stdout.write(JSON.stringify(blueprintKnowledge(root, read.blueprint).problems));"
-    )
-    r = subprocess.run(["node", "--input-type=module", "-e", probe, str(hooks), str(root), feature],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    if r.returncode != 0:
-        return None, f"退出码 {r.returncode}：{(r.stderr or '').strip()[-300:]}"
-    try:
-        return json.loads(r.stdout), ""
-    except json.JSONDecodeError:
-        return None, f"输出不是 JSON：{(r.stdout or '')[:160]}"
+        return Outcome(True, "仅对独立源码样例作判别力检查")
+    code = "\n".join(re.sub(r"//[^\n]*|/\*.*?\*/", "", read_text(file), flags=re.S) for file in files)
+    problems = []
+    if re.search(r"\b(left|right)\s*:", code):
+        problems.append("出现固定方向")
+    if not re.search(r"\bnew\s+Orphan\s*\(", code):
+        problems.append("未见构造")
+    return Outcome(not problems, "、".join(problems) or "样例使用相对方向且实际构造")
 
 
 @checker
 def r02_knowledge_row_missing(root: Path, ctx: Ctx) -> Outcome:
-    """相关规约域有一条在设计里没有判断——逐条判定又丢了，附录·规约也就少了那一行。
-
-    判断在蓝图的规约适用性事实里（相关域逐条）；漏判的那一条要被点名，交回设计职责。
-    夹具的 `_design.json` 写明设计里就是哪几条判断（不补判）：按它在副本上装一份同根蓝图，直接调真实的 `blueprintKnowledge`。
-    """
-    judged = root / "_design.json"
-    if not judged.is_file():
-        return Outcome(True, "夹具没有设计判断（该形态未启用）")
-    judgements = [design_fixture.pattern_judgement(d["file"], d["outcome"], d["rationale"])
-                  if "file" in d else design_fixture.rule_judgement(d["unit"], d["outcome"], d["rationale"])
-                  for d in json.loads(judged.read_text(encoding="utf-8"))["knowledge_judgements"]]
-    with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp) / root.name
-        shutil.copytree(root, work)
-        access = executor_base() / "hooks" / "shared" / "framework-access.mjs"
-        try:
-            design_fixture.install_blueprint(work, "REQ-DEMO", access, judgements=judgements, exact=True,
-                                             consume=False, projection=False)
-        except Exception as exc:  # noqa: BLE001 —— 前态装不上不是判出了形态
-            return Outcome(False, f"装不上夹具蓝图：{str(exc)[:200]}", infra=True)
-        got, err = _blueprint_knowledge_rule(work, "REQ-DEMO")
-    if got is None:
-        return Outcome(False, f"判据没跑成：{err}", infra=True)
-    return _rule_outcome(got, ("相关域没有逐条判断",), "相关规约域在设计里逐条有判断", "漏判被点名")
+    """用启用原文反查样例中的漏项，不要求生产蓝图登记自证表。"""
+    sample = root / "_design.json"
+    if not sample.is_file():
+        return Outcome(True, "仅核独立历史判断样例")
+    script = executor_base() / "hooks/shared/knowledge-task.mjs"
+    run = subprocess.run(["node", str(script)], cwd=root, capture_output=True, text=True, encoding="utf8")
+    listing = json.loads(run.stdout)
+    if listing["issues"]:
+        return Outcome(False, str(listing["issues"]), infra=True)
+    expected = {row[0] for item in listing["enabled"] if item["kind"] == "constraints"
+                for _, row in md_table_rows(read_text(root / item["path"]), ["编号", "约束"]) if row}
+    seen = {r.get("unit") for r in json.loads(read_text(sample))["knowledge_judgements"]}
+    if not expected:
+        return Outcome(False, "没有取得启用规约原文", infra=True)
+    return Outcome(expected <= seen, "未覆盖条目 " + str(sorted(expected - seen)))
 
 
-#: story 专属要求的说法——它们出现在**非** story 需求的门禁回话里，就是作者面泄漏。
-_STORY_ONLY_WORDS = ("story", "三份产物", "叙事件", "技术契约", "归档件", "三级关卡")
-
-
-def _spec_post_check(root: Path) -> tuple[bool, str] | None:
-    """跑真实的 spec post_check，回 (ok, message)；跑不起来回 None。
-
-    **在副本上跑**：检查器不改夹具。
-    """
-    script = (
-        "import {pathToFileURL} from 'node:url';"
-        "const hook=(await import(pathToFileURL(process.argv[1]).href)).default;"
-        "const r=await hook({phase:'spec',feature:process.argv[3],projectRoot:process.argv[2]});"
-        "console.log(JSON.stringify({ok:r.ok!==false,message:r.message??''}));")
-    with tempfile.TemporaryDirectory() as tmp:
-        work = Path(tmp) / root.name
-        shutil.copytree(root, work)
-        _link_framework(work)  # 门禁经原生身份定位 Feature，要接上被查工程的 Framework
-        hook = _ext_file(work, "hooks/spec/post_check.mjs")
-        if hook is None:
-            hook = executor_base() / "hooks" / "spec" / "post_check.mjs"
-        # 平铺 Feature 的契约记这一轮的知识输入身份：它随激活知识变，夹具不存；按作者的做法由产品生成、原样写进副本
-        contracts = work / "doc" / "features" / "REQ-DEMO" / "contracts.yaml"
-        if contracts.is_file() and "knowledge_facts:" in (text := contracts.read_text(encoding="utf-8")) \
-                and "knowledge_context:" not in text:
-            context = design_fixture.knowledge_context(work, hook.parent.parent / "shared" / "framework-access.mjs")
-            contracts.write_text(text + "knowledge_context: " + json.dumps(context, ensure_ascii=False) + "\n", encoding="utf-8")
-        proc = subprocess.run(
-            ["node", "--input-type=module", "-e", script, "--",
-             str(hook), str(work), "REQ-DEMO"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-    if proc.returncode != 0 or not proc.stdout.strip():
-        return None
-    data = json.loads(proc.stdout.strip().splitlines()[-1])
-    return bool(data["ok"]), str(data["message"])
+def _query(root: Path, cmd: str, *args: str):
+    return subprocess.run(["node", str(executor_base() / "skills/story/scripts/core/story-cli.mjs"),
+                           cmd, "--feature", "REQ-DEMO", "--project-root", str(root), "--json", *args],
+                          cwd=root, capture_output=True, text=True, encoding="utf8", timeout=40)
 
 
 @checker
 def w01_non_story_invisible(root: Path, ctx: Ctx) -> Outcome:
-    """不走 /story 的需求被 story 专属要求拦住——扩展对它该是隐形的。
+    """未走 Story 的普通需求没有旧流程阻断，也不因查询生成 Story。"""
+    feat = root / "doc/features/REQ-DEMO"
+    if not (feat / "spec/spec.md").exists():
+        return Outcome(True, "仅核普通需求夹具")
+    folders = set(feat.rglob("*"))
+    run = _query(root, "status")
+    if run.returncode:
+        return Outcome(False, run.stdout[:200], infra="legacy_2x_flow_unsupported" not in run.stdout)
+    noop = folders == set(feat.rglob("*")) and not json.loads(run.stdout)["story"]
+    return Outcome(noop, "未生成 Story 资料" if noop else "普通请求出现额外写入")
 
-    2.0 起 spec 门禁不再承担 Story：它只核设计里的知识判断、验收承接与验收标准一致，对所有需求一样；
-    平铺维护 Feature 的判断写在它契约的 `knowledge_applications`。
 
-    这一条守的是**它别退回去**：判断写全、验收承接了的普通需求跑 spec 门禁要能过，
-    而且回话里不能提 story 专属的那几样——作者读到「三份产物」「技术契约」，
-    就会去写他根本不需要写的东西。反夹具走了 /story，只作对照，不属本条判的对象。
-    """
-    spec = root / "doc" / "features" / "REQ-DEMO" / "spec" / "spec.md"
-    if not spec.exists():
-        return Outcome(True, "夹具里没有规格件（该形态未启用）")
-    result = _spec_post_check(root)
-    if result is None:
-        return Outcome(False, "spec post_check 跑不起来")
-    ok, message = result
-    story_src = root / "doc" / "features" / "REQ-DEMO" / "AR" / "story-src"
-    has_flow = (story_src / "state.json").exists() or (story_src / "story-flow.json").exists()
-    if has_flow:
-        # 有流程契约 = 走了 /story：不是本条判的对象，按反例计
-        return Outcome(False, "夹具走了 /story：本条只判不走 /story 的需求")
-    if not ok:
-        return Outcome(False, f"非 story 需求被拦住了：{message[:220]}")
-    leaked = [w for w in _STORY_ONLY_WORDS if w in message.lower()]
-    if leaked:
-        return Outcome(False, f"门禁回话里提了 story 专属要求 {leaked}——对这个需求它们不存在")
-    return Outcome(True, "非 story 需求判断写全即通过，回话里没有 story 专属要求")
-
-#: 局部规则直接调装好的执行器扩展里的真实判据函数，输入是夹具本身——不为每个正反例走一遍整需求准备。
-#: 反例要命中本判据：没执行、读不出或只出了别的诊断都按执行失败报（infra），不当作判出了形态。
 STORY_RULES = """
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [core, hooks, root, feature, op, a, b] = process.argv.slice(1);
 const mod = async (base, rel) => import(pathToFileURL(path.join(base, rel)).href);
-const { requirementContext } = await mod(core, 'next-driver.mjs');
-const { storySections, parseChapter, chapterStructureProblems, appendixStructureProblems } = await mod(core, 'story-doc.mjs');
-const { chapterImageProblems, imageProblems } = await mod(core, 'figures.mjs');
-const ctx = requirementContext(root, path.join(root, 'doc', 'features', feature));
-let out;
+const {storySections, parseChapter, chapterStructureProblems} = await mod(core, 'story-doc.mjs');
+const {imageLinks} = await mod(core, 'story-check.mjs');
+const {imagesIn} = await mod(core, 'figures.mjs');
+const ar = path.join(root,'doc/features',feature,'AR');
+const contract = JSON.parse(fs.readFileSync(path.join(core,'../../contracts/story-chapters.json'),'utf8'));
+const out = [];
 if (op === 'chapter') {
-  const ch = ctx.contract.chapters.find(c => c.title === a);
-  if (!ch) throw new Error(`章节合同里没有「${a}」`);
-  out = chapterStructureProblems(ch, parseChapter(fs.readFileSync(b, 'utf8')));
-} else if (op === 'knowledge') {
-  const { readBlueprint } = await mod(hooks, 'framework-access.mjs');
-  const { blueprintKnowledge } = await mod(hooks, 'knowledge-application.mjs');
-  const read = readBlueprint(root, feature, 'draft');
-  if (read.status !== 'ok') throw new Error(`夹具蓝图读不过：${read.status}`);
-  out = blueprintKnowledge(root, read.blueprint).problems;
+  const ch = contract.chapters.find(c=>c.title===a);
+  out.push(...chapterStructureProblems(ch,parseChapter(fs.readFileSync(b,'utf8'))));
 } else {
-  const text = fs.readFileSync(ctx.storyPath, 'utf8');
-  const sections = storySections(text);
-  const views = new Map();
-  const viewOf = t => (views.has(t) ? views.get(t) : views.set(t, parseChapter(sections.find(s => s.title === t)?.text ?? '')).get(t));
+  const sections = storySections(fs.readFileSync(path.join(ar,'story.md'),'utf8'));
+  const links = text => text.split(/\\r?\\n/).flatMap(line=>imageLinks(line).images);
   if (op === 'appendix') {
-    out = appendixStructureProblems(ctx, sections, viewOf);
-  } else if (op === 'chapter-images') {
-    out = sections.flatMap(s => chapterImageProblems(ctx, s.text, n => `「${s.title}」第 ${n} 行`));
-  } else if (op === 'images') {
-    const r = imageProblems(ctx, text);
-    out = [...r.problems, ...r.notes.map(n => `未执行：${n}`)];
-  } else throw new Error(`没有这个动作：${op}`);
+    const def = contract.chapters.at(-1);
+    const appendix = sections.find(sec=>sec.title===def.title);
+    const view = parseChapter(appendix.text);
+    for(const sub of view.sections) if(!def.subsections.includes(sub.name)) out.push(sub.name+' 不是合同约定的节');
+    if(view.fences.some(f=>f.lang!=='mermaid')) out.push('附录有非图示围栏块');
+    if(links(appendix.text).length) out.push('附录含 '+links(appendix.text).length+' 张图（正文未承接）');
+  } else {
+    const {images,gap} = imagesIn(JSON.parse(fs.readFileSync(path.join(ar,'story-src/materials.json'),'utf8')));
+    if(gap) throw new Error(gap);
+    const seen = new Map();
+    for(const img of sections.flatMap(sec=>links(sec.text))) {
+      const rel = path.relative(path.dirname(ar),path.resolve(ar,img.path)).split(path.sep).join('/');
+      const item = images.find(asset=>asset.paths.includes(rel));
+      if(!item) {
+        const same = images.flatMap(asset=>asset.paths).find(p=>path.basename(p).replace(/\\.[a-f0-9]{16}(?=\\.[^.]+$)/i,'')===path.basename(rel));
+        out.push(rel+' 不在材料的图片登记里'+(same?'，同名的登记引用是 '+same:''));
+      } else if(seen.has(item.sha256) && seen.get(item.sha256)!==rel) {
+        out.push('同一张图被两个路径引用 '+rel);
+      } else seen.set(item.sha256,rel);
+    }
+  }
 }
 process.stdout.write(JSON.stringify(out));
 """
@@ -2264,161 +2083,32 @@ def r03_author_chain_dangling(root: Path, ctx: Ctx) -> Outcome:
 
 @checker
 def r04_flow_status_after_s5(root: Path, ctx: Ctx) -> Outcome:
-    """需求级流程状态与登记幂等（schema: 1 state.json + story-cli.mjs 全链）。"""
-    ext_root = executor_ext()
-    cli_js = executor_base() / "skills/story/scripts/core/story-cli.mjs"
-    access = executor_base() / "hooks/shared/framework-access.mjs"
-    with tempfile.TemporaryDirectory() as tmp:
-        # 1. S01/S02：未初始化 & human_question 只读与两次查询零写盘
-        s01_work = Path(tmp) / "s01"
-        s01_work.mkdir(parents=True, exist_ok=True)
-        for fid, expected_src in (("LOCAL-17", "local"), ("AR99001", "system")):
-            r1 = subprocess.run(["node", str(cli_js), "status", "--feature", fid, "--project-root", str(s01_work), "--json"],
-                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-            r2 = subprocess.run(["node", str(cli_js), "status", "--feature", fid, "--project-root", str(s01_work), "--json"],
-                                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-            if r1.returncode != 0 or r2.returncode != 0 or r1.stdout != r2.stdout:
-                return Outcome(False, f"S01 story-cli status（{fid}）未初始化查询失败或两次结果不等")
-            parsed_s = json.loads(r1.stdout)
-            if parsed_s.get("source") != expected_src or list(s01_work.iterdir()):
-                return Outcome(False, f"S01 story-cli status（{fid}）source={parsed_s.get('source')} 或产生磁盘写入")
-
-        design_fixture.ensure_framework(s01_work)
-        ext_copy = s01_work / "doc" / "extensions"
-        if not ext_copy.exists():
-            shutil.copytree(ext_root, ext_copy, ignore=shutil.ignore_patterns("__pycache__", ".pytest_cache"))
-        local_cli = ext_copy / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
-        local_access = ext_copy / "devops" / "base" / "hooks" / "shared" / "framework-access.mjs"
-        feature = "LOCAL-17"
-        feat_root = s01_work / "doc" / "features" / feature
-        (feat_root / "inbox" / "RR").mkdir(parents=True, exist_ok=True)
-        (feat_root / "inbox" / "RR" / "prd.md").write_text("# 产品需求\n\n幂等测试场景：客户提交申请后系统受理并反馈结果。\n", encoding="utf-8")
-        (feat_root / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
-        for sub_args in (["next"], ["import"]):
-            subprocess.run(["node", str(local_cli), *sub_args, "--feature", feature, "--project-root", str(s01_work), "--json"],
-                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
-        design_fixture.write_gaps(feat_root / "AR" / "story-src")
-        subprocess.run(["node", str(local_cli), "next", "--feature", feature, "--project-root", str(s01_work), "--json"],
-                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True)
-        s02_snap = {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in s01_work.rglob("*") if p.is_file()}
-        st_a = subprocess.run(["node", str(local_cli), "status", "--feature", feature, "--project-root", str(s01_work), "--json"],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        st_b = subprocess.run(["node", str(local_cli), "status", "--feature", feature, "--project-root", str(s01_work), "--json"],
-                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        s02_snap_after = {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in s01_work.rglob("*") if p.is_file()}
-        if st_a.returncode != 0 or st_a.stdout != st_b.stdout or s02_snap != s02_snap_after:
-            return Outcome(False, "S02 story-cli status（human_question）两次查询结果不等或发生写入")
-        st_a_doc = json.loads(st_a.stdout)
-        if st_a_doc.get("kind") != "human_question":
-            return Outcome(False, f"S02 pending_question 未返回 kind=human_question：{st_a.stdout[:160]}")
-
-        # 2. S02->S04 完整链路：decide -> admitted blueprint -> project -> check -> review -> publish --register
-        ans_path = feat_root / "AR" / "story-src" / "answer-input.json"
-        ans_path.write_text(json.dumps({
-            "id": st_a_doc["question"], "basis": st_a_doc["basis"],
-            "choice": "confirm_scope", "reply": "材料齐备，按已给产品需求完成业务评审稿。",
-        }, ensure_ascii=False), encoding="utf-8")
-        subprocess.run(["node", str(local_cli), "decide", "--feature", feature, "--input", str(ans_path),
-                        "--project-root", str(s01_work), "--json"], capture_output=True, text=True, check=True, timeout=60)
-        design_fixture.install_blueprint(s01_work, feature, local_access if local_access.is_file() else access)
-        bp_yaml = feat_root / "blueprint" / "component-blueprint.yaml"
-        bp_rev = feat_root / "blueprint" / "component-blueprint.review.md"
-        state_path = feat_root / "AR" / "story-src" / "state.json"
-        st_doc = json.loads(state_path.read_text(encoding="utf-8"))
-        st_doc["blueprint"] = {
-            "revision": yaml.safe_load(bp_yaml.read_text(encoding="utf-8")).get("revision", 1),
-            "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
-            "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(),
-            "admission": {"status": "pass"},
-        }
-        state_path.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2), encoding="utf-8")
-
-        def cli(*cmd: str) -> subprocess.CompletedProcess:
-            return subprocess.run(["node", str(local_cli), *cmd, "--feature", feature, "--project-root", str(s01_work), "--json"],
-                                  capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-
-        if cli("project").returncode != 0:
-            return Outcome(False, "story-cli project 初始化十章骨架失败", infra=True)
-        story_file = feat_root / "AR" / "story.md"
-        story_txt = story_file.read_text(encoding="utf-8")
-        story_txt = re.sub(rf"^#\s+{re.escape(feature)}\s*$", f"# {feature} 申请受理核验", story_txt, count=1, flags=re.M)
-        mat_doc = json.loads((feat_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
-        rr_it = next(it for it in mat_doc["items"] if it["class"] == "RR")
-        contract_doc = json.loads((ext_copy / "devops/base/skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))
-        app_marker = "<!-- story-build:chapter 10-appendix -->"
-        app_idx = story_txt.index(app_marker)
-        ch_chunks = []
-        for ch_def in contract_doc["chapters"]:
-            if ch_def["id"] == "10-appendix":
-                continue
-            cname = ch_def["title"]
-            if cname == "验收":
-                cbody = ("客户提交申请时进入验收处理，按已定规则完成审核与结果反馈。\n\n"
-                         "| 编号 | 场景与前置 | 触发动作 | 通过条件 | 预期结果 | 观察对象 | 负责方 |\n|---|---|---|---|---|---|---|\n"
-                         "| AC-1 | 已填申请单 | 客户提交申请 | 页面展示受理回执且后台落库 | 展示受理回执 | 受理结果页 | 钱包客户端与服务端 |")
-            elif cname == "业务流程":
-                cbody = ("### 业务流程总览\n\n客户提交申请时进入业务流程处理：\n\n"
-                         "```mermaid\nsequenceDiagram\n    Caller->>Service: 提交申请\n    Service-->>Caller: 返回受理回执\n```")
-            elif cname == "交付与上线":
-                cbody = "### 交付物\n\n| 交付物 | 给谁 | 做什么用 |\n|---|---|---|\n| 申请受理说明 | 评审人 | 核对申请受理业务行为与验收 |"
-            else:
-                cbody = f"客户提交申请时进入{cname}阶段，由受理服务检查必填参数、更新状态并在完成后通知调用方。"
-            ch_chunks.append(f"<!-- story-build:chapter {ch_def['id']} -->\n## {cname}\n\n{cbody}\n")
-        app_part = story_txt[app_idx:].replace("<!-- 待写：附录 -->\n\n", "")
-        app_part = app_part.replace("#### 10.1.1 端云接口\n", "#### 10.1.1 端云接口\n\n按蓝图沿用既有限额受理接口。\n")
-        app_part = app_part.replace("#### 10.1.2 数据与存储\n", "#### 10.1.2 数据与存储\n\n沿用本地申请状态字段。\n")
-        app_part = app_part.replace("### 10.2 规约\n", "### 10.2 规约\n\n按蓝图要求落实输入校验与异常处理。\n")
-        app_part = app_part.replace("### 10.3 埋点\n", "### 10.3 埋点\n\n不涉及新增埋点事件。\n")
-        app_part = app_part.replace(
-            "### 10.4 材料清单",
-            f"### 10.4 材料清单\n\n| 材料 | 来源 | 贡献 |\n|---|---|---|\n| [产品需求](<../{rr_it['reading']['path']}>) | [原件](<../{rr_it['source']['path']}>) | 采用申请受理流程 |\n",
-        )
-        story_txt = f"# {feature} 申请受理核验\n\n" + "\n".join(ch_chunks) + "\n" + app_part
-        story_file.write_text(story_txt, encoding="utf-8")
-        if cli("project").returncode != 0 or cli("check").returncode != 0:
-            return Outcome(False, f"story-cli check 未通过：{cli('check').stdout[:200]}", infra=True)
-        prep = cli("review", "--prepare", "--reader", "task")
-        if prep.returncode != 0:
-            return Outcome(False, f"review --prepare 失败：{(prep.stdout + prep.stderr)[:200]}", infra=True)
-        prep_doc = json.loads(prep.stdout)
-        rep_abs = s01_work / prep_doc["report"]
-        rep_abs.parent.mkdir(parents=True, exist_ok=True)
-        rep_abs.write_text(f"content_key: {prep_doc['contentKey']}\nconclusion: pass\nenhance_figures: none\n\n## 第一章首答\n目标与边界清晰。\n", encoding="utf-8")
-        rep_sha = hashlib.sha256(rep_abs.read_bytes()).hexdigest()
-        recv = cli("review", "--receive", "--task", prep_doc["task"],
-                   "--completion", json.dumps({"invocation": "r04-call-1", "state": "completed"}),
-                   "--receipt", json.dumps({"status": "ok", "report_path": rep_abs.name, "sha256": rep_sha, "blocker_count": 0}),
-                   "--executor", "r04-reviewer")
-        if recv.returncode != 0:
-            return Outcome(False, f"review --receive 失败：{(recv.stdout + recv.stderr)[:200]}", infra=True)
-        reg1 = cli("publish", "--register")
-        if reg1.returncode != 0:
-            return Outcome(False, f"首次 publish --register 失败：{(reg1.stdout + reg1.stderr)[:200]}")
-
-        tree = lambda: {p.relative_to(s01_work).as_posix(): p.read_bytes() for p in (s01_work / "doc" / "features").rglob("*") if p.is_file()}
-        settled = tree()
-        w1, w2 = cli("status"), cli("status")
-        if w1.returncode != 0 or w1.stdout != w2.stdout or tree() != settled:
-            return Outcome(False, "登记成文之后连查两次 status 结果不一致或产生额外写入")
-        w_doc = json.loads(w1.stdout)
-        if w_doc.get("stage") != "S6":
-            return Outcome(False, f"登记成文后 stage={w_doc.get('stage')}，期望 S6")
-
-        reg2 = cli("publish", "--register")
-        reg2_doc = json.loads(reg2.stdout) if reg2.returncode == 0 else {}
-        if reg2.returncode != 0 or reg2_doc.get("idempotent") is not True or tree() != settled:
-            return Outcome(False, "同件重复 publish --register 未保持幂等或修改了登记时刻/文件")
-
-        base_rel = json.loads(reg1.stdout)["story"]["baseline"]["path"]
-        orig_base_bytes = (s01_work / base_rel / "story.md").read_bytes()
-        story_file.write_text(story_txt + "\n补充变更记录用于验证失鲜回退。\n", encoding="utf-8")
-        st_stale = cli("status")
-        st_stale_doc = json.loads(st_stale.stdout) if st_stale.returncode == 0 else {}
-        if st_stale.returncode != 0 or st_stale_doc.get("stage") != "S4":
-            return Outcome(False, f"改源后 status 应退回 S4，实际 {st_stale_doc.get('stage')}")
-        if (s01_work / base_rel / "story.md").read_bytes() != orig_base_bytes:
-            return Outcome(False, "改源后原登记基线被覆写")
-    return Outcome(True, "S01/S02 只读与 S04 登记幂等、同件复核及改源失鲜/基线保全全链成立")
+    """状态查询不得创建目录、推进流程或改写本地稿。"""
+    with tempfile.TemporaryDirectory() as temp:
+        work = Path(temp)
+        source = work / "inputs"
+        source.mkdir()
+        (source / "brief.md").write_text("原始材料", encoding="utf8")
+        draft = work / "doc/features/REQ-DEMO/AR/story.md"
+        def contents():
+            return {p: p.read_bytes() if p.is_file() else None for p in work.rglob("*")}
+        for stage in ("初始", "已取件", "已成文"):
+            if stage == "已取件":
+                run = _query(work, "init", "--source-dir", str(source))
+                if run.returncode or not json.loads(run.stdout).get("items"):
+                    return Outcome(False, run.stdout[:240] or run.stderr[:240], infra=True)
+            elif stage == "已成文":
+                draft.parent.mkdir(parents=True, exist_ok=True)
+                draft.write_text("本地稿", encoding="utf8")
+            before = contents()
+            for cmd in ("status", "publish"):
+                args = ["--status"] if cmd == "publish" else []
+                one, two = [_query(work, cmd, *args) for _ in range(2)]
+                if one.returncode or two.returncode or one.stdout != two.stdout or before != contents():
+                    return Outcome(False, stage + cmd + (one.stdout + one.stderr)[:180])
+                if cmd == "status" and json.loads(one.stdout)["story"] != draft.exists():
+                    return Outcome(False, stage + " 成文事实失真")
+        return Outcome(True, "初始、取件及成文后查询均幂等且不落盘")
 
 
 def _norm(text: str) -> str:

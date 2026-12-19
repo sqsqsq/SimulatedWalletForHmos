@@ -45,7 +45,7 @@ export function markdownTarget(file) {
   return /[\s()]/.test(s) ? `<${s}>` : s;
 }
 
-export function storyCheck(document, chapters, assets = [], applicableIds = []) {
+function storyCheck(document, chapters, assets = [], applicableIds = []) {
   const parsed = typeof document === 'string' ? parseDocument(document) : document;
   const sections = storySections(parsed.text);
   if (!Array.isArray(applicableIds) || applicableIds.some(id => typeof id !== 'string' || !id.trim())) throw new Error('验收编号须来自本单有效依据');

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { sha256Hex, canonicalJson, resolveAuthorizedPath } from '../../../../hooks/shared/paths.mjs';
 
-export function readPublishHistory(featureRoot) {
+function readPublishHistory(featureRoot) {
   const dir = path.join(featureRoot, 'AR/story-src');
   const history = path.join(dir, 'publish-history');
   const sources = fs.existsSync(history) ? fs.readdirSync(history).filter(n => n.endsWith('.json')).map(n => path.join(history,n)) : [];

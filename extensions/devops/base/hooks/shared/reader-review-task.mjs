@@ -1,5 +1,5 @@
 /**
- * Story 独立人读审查的任务书（`storyReviewTaskV1` / `figureReviewTaskV1`）。
+ * Story 独立人读审查的任务书（`storyReviewTaskV1`）。
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -114,52 +114,6 @@ export function storyReviewTaskV1({
     `content_key: ${contentKey}`,
     'conclusion: pass   # 或 fail',
     'enhance_figures: none   # 或逗号分隔的正式图 ID，如 FIG-1,FIG-2',
-    '```',
-    '按本次发现的实质阻断计数。只因提前见到答案而失去首读条件时，原答照留，写明过程失效及影响，结论为 fail，实质阻断为零（`blocker_count=0`）。另有稿件错误时逐项指出位置、误读后果与责任，按实计数。',
-    `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,
-    `\`{"status":"ok","report_path":"${reportName}","sha256":"<64位小写hex>","blocker_count":<整数>}\``,
-  ];
-  return `${[...bodyLines, '', ...footerLines].join('\n')}\n`;
-}
-
-export function figureReviewTaskV1({
-  feature, featRel, figureId, textKey, assetSha256, contentKey, reportRel,
-  svgRel = null, deps = [], assetProblems = [], previousReportRel = null, pngCandidateRel = null, diagramLines = [], neighborLines = [], sectionRange = '',
-}) {
-  const reportName = path.posix.basename(reportRel);
-  const frozenSvgRel = svgRel || `${featRel}/AR/figures/${figureId}.svg`;
-  const defaultViewedRel = pngCandidateRel || frozenSvgRel;
-  const bodyLines = [
-    `# Story 单图增强独立复核任务（${feature} · ${figureId} · 禁止派单者与执行者同身份）`,
-    '',
-    `- \`feature\`: ${feature} | \`figure_id\`: \`${figureId}\``,
-    `- \`text_key\`: \`${textKey}\``,
-    `- \`asset_sha256\`: \`${assetSha256}\``,
-    `- \`content_key\`: \`${contentKey}\``,
-    `- \`report_path\`: \`${reportRel}\`${previousReportRel ? ` | \`previous_report\`: \`${previousReportRel}\`` : ''}`,
-    '',
-    '## 必核对象与本轮冻结快照资产（只读本轮快照，不回读活动目录可变原件）',
-    `- SVG 增强快照：\`${frozenSvgRel}\``,
-    ...(pngCandidateRel ? [`- 同源 PNG 渲染快照：\`${pngCandidateRel}\`（优先使用读图工具实看）`] : []),
-    ...(deps.length ? deps.map(d => `- 本地引用资产快照：\`${d.path}\` (sha256:${d.sha256})`) : ['- 本地引用资产：无']),
-    `- 邻接正文与所在节定位：\`${featRel}/AR/story.md\`${sectionRange ? `（${sectionRange}）` : ''}（对照正式 Mermaid 核业务关系、节点分支与异常语义是否完全一致）`,
-    ...(assetProblems.length ? [`- 当前静态/安检问题：${assetProblems.join('；')}`] : []),
-    ...(neighborLines.length ? ['', '### 邻接正文摘录', ...neighborLines] : []),
-    ...(diagramLines.length ? ['', '### 正式 Mermaid 正本', '```mermaid', ...diagramLines, '```'] : []),
-    '',
-    '## 视觉核验分级要求（二选一，严禁虚构视觉结论）',
-    '1. **能看到该版渲染图时**（宿主读图工具可直接打开本轮冻结 SVG 快照或同源 PNG 渲染快照）：实看布局、连线箭头、标注遮挡与阅读收益，填写 `visual_verification: rendered_view` 与实际看到的本轮快照 `viewed_artifact:` 路径，并在正文写明实看图面事实。',
-    '2. **图面不可达时**（如当前宿主 `read_image` 拒接 `.svg` 且无可用渲染快照）：完整核对本轮快照 SVG XML/viewBox/源码结构、坐标分区排布及与 Mermaid 和邻接正文的业务语义一致性，填写 `visual_verification: source_only`、`viewed_artifact: none`，写明尝试过的路径、不可达原因、源码核对依据及「视觉收益待证」。',
-  ];
-  const footerLines = [
-    '## 报告头与完成回件（只直写 `report_path`，须附实质复核正文）',
-    '报告开头必须包含五行键值：',
-    '```text',
-    `content_key: ${contentKey}`,
-    `figure_id: ${figureId}`,
-    'conclusion: pass   # 或 fail',
-    'visual_verification: rendered_view   # 或 source_only',
-    `viewed_artifact: ${defaultViewedRel}   # source_only 时写 none`,
     '```',
     '按本次发现的实质阻断计数。只因提前见到答案而失去首读条件时，原答照留，写明过程失效及影响，结论为 fail，实质阻断为零（`blocker_count=0`）。另有稿件错误时逐项指出位置、误读后果与责任，按实计数。',
     `任务完成时仅在调用结束返回四字段短回件（report_path 写文件名 \`${reportName}\`）：`,
