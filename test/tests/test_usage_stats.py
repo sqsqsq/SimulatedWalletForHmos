@@ -142,11 +142,14 @@ class Attribution(GitRepo):
         cls.c5 = cls.commit("c5", {"doc/usage.json": usage(side), "h.txt": "1\n"}, author=("Bob", "bob@x"),
                             at="2026-10-05T09:00:00+08:00")
         cls.git("checkout", "-q", "main")
-        main = {A: node({"spec": {"spent": 600}, "plan": {"spent": 300}}), B: node(), C: node(agent=None, model=None)}
+        # 同一仓中同时保留明确零秒、未计时和多轮汇总，另有完全无行的步骤。
+        untimed=node({"ut":{}, "testing":{"spent":0}, "story update":{"rounds":2,"spent":15}},
+                     agent=None,model=None)
+        main = {A: node({"spec": {"spent": 600}, "plan": {"spent": 300}}), B: node(), C: untimed}
         cls.c6 = cls.commit("c6", {"doc/usage.json": usage(main)}, at="2026-10-06T09:00:00+08:00")
         cls.git("merge", "-q", "--no-commit", "--no-ff", "side", check=False, author=("Eve", "eve@x"))
         merged = {A: node({"spec": {"spent": 600}, "plan": {"spent": 300}, "coding": {"spent": 50}}),
-                  B: node({"spec": {}}), C: node(agent=None, model=None)}
+                  B: node({"spec": {}}), C: untimed}
         (root / "doc/usage.json").write_text(usage(merged), encoding="utf-8")
         cls.git("add", "-A")
         cls.git("commit", "-q", "-m", "merge", author=("Eve", "eve@x"), at="2026-10-07T09:00:00+08:00")
@@ -200,7 +203,14 @@ class Attribution(GitRepo):
         raw = sum(int(line.split("\t")[0]) for line in stat.splitlines() if line.split("\t")[0].isdigit())
         self.assertEqual(raw, next(c for c in self.row(B)["commits"] if c["sha"] == self.c3)["added"], "不是这笔提交的原始 numstat")
         self.assertEqual(["alice@x", "bob@x", "eve@x"], [d["email"] for d in s["developers"]])
-        self.assertEqual({"completed": 2, "timed": 1, "spent_total": 600}, s["steps"]["spec"])
+        steps=s["steps"]
+        self.assertEqual({"completed":2,"timed":1,"spent_total":600},steps["spec"])
+        self.assertEqual((0,0),(steps["story"]["completed"],steps["story"]["timed"]))
+        self.assertEqual((1,0),(steps["ut"]["completed"],steps["ut"]["timed"]))
+        self.assertNotIn("spent",self.row(C)["steps"]["ut"])
+        self.assertEqual({"completed":1,"timed":1,"spent_total":0},steps["testing"])
+        self.assertEqual(0,self.row(C)["steps"]["testing"]["spent"])
+        self.assertEqual({"completed":1,"timed":1,"spent_total":15,"rounds_total":2},steps["story update"])
         self.assertEqual([{"agent": None, "model": None, "requirements": 1}, {"agent": "opencode", "model": "m-a", "requirements": 2}],
                          sorted(s["identities"], key=lambda g: str(g["agent"])))
         self.assertEqual(hashlib.sha256((self.root / "doc" / "usage.json").read_bytes()).hexdigest(), self.data["usage_sha256"])

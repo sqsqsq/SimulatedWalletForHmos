@@ -15,12 +15,18 @@ description: /story 独立操作入口，查看、切换或改善已有图——
 |---|---|
 | `/story init <编号>` | **只取材料，交本批即止**：运行 `story-cli.mjs init <编号> [--source-dir <本地目录>] [--out <批次目录>] [--json]`；输出原件位置、转换后的可读 `.md` 与抽出图片位置、版本及缺项后立即结束，随后停止（明确本地目录时只读本地。按单号取件时 `AR` 前缀走系统对接，其余单号仅读本地） |
 | `/story update <编号>` | 同步已有单的新材料、评审回流或业务意见，按 [phases/update.md](phases/update.md) 执行 `story-cli.mjs update --feature <编号> --update-id <本轮编号> --action inputs\|prepare\|status\|close\|restore\|feedback` |
-| `/story archive <AR>` | 仅按用户明确的本单稿件与覆盖许可，用 `story-cli.mjs publish --feature <AR> --archive`。指定版本带 --sha256。先核旧操作，已发待核仅查原件。缺同版有效独审或仍缺附件时保留委托，不能绕过守门直接调渠道。 |
+| `/story archive <AR>` | 先用 `publish --feature <AR> --status` 核本单原操作。仅按用户明确的本单稿件与覆盖许可，用 `story-cli.mjs publish --feature <AR> --archive`。指定版本带 --sha256。缺同版有效独审或仍缺附件时保留委托，不能绕过守门直接调渠道。 |
 | `/story restore <AR>` | 仅按本次明确授权，用 `story-cli.mjs publish --feature <AR> --restore [--archive-id <id>]` 恢复覆盖前正文。保留本地稿，第三方已改则交回差异。用户取消该冲突才带 --cancel-conflict 和本次 conflict_version，版本变化需重新核实。 |
 | `/story adapt` | 转读 [../story-adaptation/SKILL.md](../story-adaptation/SKILL.md) 完成当前仓只读检查、知识适配与游标登记 |
 | `/story stats` | 转读 [../story-stats/SKILL.md](../story-stats/SKILL.md) 输出本仓使用统计（只读） |
-| `/story feedback [说明]` | 工具问题按目标仓 adapters/skills/feedback/SKILL.md 办理。用 `story-cli.mjs feedback` 从标准输入原样转交多行原话。显示实际接收号、模拟路径与未外发说明、失败原因或未配置。已有发送结果不重复发送。业务评审意见用 update。 |
+| `/story feedback [说明]` | 工具问题按目标仓 adapters/skills/feedback/SKILL.md 办理。用 `story-cli.mjs feedback` 从标准输入原样转交多行原话。received 给实际接收号，mock 给模拟路径并说明未外发，unconfigured 说明未发送及缺少的入口。failed 交回原因，结果不明先核原发送，不能重发试探。业务评审意见用 update。 |
 | `/story help` | 只输出本表 |
+
+## 续办先看原回件
+
+- init 回件和更新中的 acquired 只证取到材料。采纳看本单正式依据，不能自行推进。更新已 closed 但 usage.recorded 为 false 时，按回件原因修复后用原编号 close 只补账。
+- 发布查询有 pending 或回件为 write_state_unknown 时，只按原单原操作核实。有查询许可才沿原入口查证，受管操作交原调用方。recovered 只说明原操作已核，按回件 id 对照最后读回和本地稿件，不能当成当前新稿上传成功。
+- not_written 只说明原操作未写，续写须重核当前委托、覆盖授权和版本。review_required 保留原稿与待办，等同版有效审查。
 
 ## 取材边界与约定
 
