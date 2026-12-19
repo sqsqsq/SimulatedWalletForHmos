@@ -183,3 +183,80 @@ class Update(unittest.TestCase):
         dep.unlink()
         with self.assertRaisesRegex(AssertionError,"part.png"):
             task()
+
+    def test_independent_decision_cannot_be_replaced_by_current_work(self):
+        incoming=self.root/"feedback.md"
+        incoming.write_bytes(b"change to 300")
+        data={"sources":["feedback.md"],"base":"submitted.md","opinions":[
+            {"kind":"behavior","text":"改为 300","anchor":"单日上限","external":True}]}
+        self.action("inputs","--request","核对批注",data=data)
+        self.story.write_bytes(self.story.read_bytes().replace(b"200",b"300"))
+        def decide(ref,ok):
+            return self.action("feedback",data={"index":0,"outcome":"accepted","reason":"按原决定","authority":ref},ok=ok)
+        attempted=self.story.relative_to(self.root).as_posix()
+        journal=self.home/"AR/story-src/updates/round1/record.json"
+        (self.root/"alias.md").hardlink_to(self.story)
+        for bad in (attempted,"alias.md","feedback.md",journal.relative_to(self.root).as_posix()):
+            with self.subTest(bad=bad):
+                before=journal.read_bytes()
+                decide(bad,False)
+                self.assertEqual(before,journal.read_bytes())
+        self.assertTrue(self.action("prepare")["opinions"][0]["pending"])
+        proof=self.root/"decision.md"
+        proof.write_bytes(incoming.read_bytes())  # 两份独立原件允许采纳同一原话
+        decide("decision.md",True)
+        changed={STORY:{"sha256":sha(self.story)}}
+        proof.write_bytes(b"new revision")
+        self.assertTrue(self.action("prepare")["opinions"][0]["pending"])
+        self.assertTrue(self.action("close",data=changed,ok=False)["pending"])
+        decide("decision.md",True)
+        self.assertEqual("closed",self.action("close",data=changed)["status"])
+        # 被评版换过字节也不能签自己。没有外来意见的改词仍交原作者。
+        submitted=self.root/"submitted.md"
+        submitted.write_bytes(self.story.read_bytes())
+        self.action("inputs","--request","核实新批注",data=data,uid="second")
+        submitted.write_bytes(b"changed base")
+        self.action("feedback",uid="second",data={"index":0,"outcome":"accepted","reason":"判定",
+                    "authority":"submitted.md"},ok=False)
+        plain=self.action("inputs","--request","修订文案",uid="wording",data={"opinions":[
+            {"text":"统一措辞","anchor":"单日上限","kind":"wording"}]})
+        self.assertEqual("author",plain["opinions"][0]["route"])
+        self.action("feedback",uid="wording",data={"index":0,"outcome":"accepted","reason":"措辞调整"})
+        self.story.write_bytes(self.story.read_bytes().replace("单日上限".encode(),"每日上限".encode()))
+        self.assertEqual("closed",self.action("close",uid="wording",data={STORY:{"sha256":sha(self.story)}})["status"])
+
+    def test_restore_shared_dependency_preserves_both_versions(self):
+        from test_figure_view import svg
+        folder=self.home/"AR/figures"
+        folder.mkdir()
+        source=REPO_ROOT/"test/cases/car-key-sharing/visual-sources"
+        old,new=[(source/name).read_bytes() for name in ("accept-page.png","key-card-detail.png")]
+        shared=folder/"shared.png"
+        shared.write_bytes(old)
+        (folder/"original.svg").write_text(svg('<image href="shared.png"/>'),encoding="utf8")
+        before=self.story.read_bytes()+b"\n\n![original](figures/original.svg)\n"
+        self.story.write_bytes(before)
+        self.action("inputs","--request","更新说明和示意图",data={"targets":[STORY,"AR/figures/shared.png"]})
+        self.story.write_bytes(before.replace(b"200",b"300"))
+        shared.write_bytes(new)
+        self.action("close",data={STORY:{"sha256":sha(self.story)},"AR/figures/shared.png":{"sha256":sha(shared)}})
+        manual=folder/"manual.svg"
+        manual.write_text(svg('<image href="nested.svg"/>'),encoding="utf8")
+        nested=folder/"nested.svg"
+        nested.write_text(svg('<image href="shared.png"/>'),encoding="utf8")
+        self.story.write_bytes(self.story.read_bytes()+b"\n\n![manual](figures/manual.svg)\n")
+        current={p:p.read_bytes() for p in self.home.rglob("*") if p.is_file()}
+        blocked=self.action("restore",ok=False)
+        for name in ("shared.png","original.svg","manual.svg"):
+            self.assertIn(name,blocked["error"]["observed"])
+        self.assertEqual(current,{p:p.read_bytes() for p in self.home.rglob("*") if p.is_file()})
+        # 同名不同路径互不争用，正文提到文件名也不指定一份新版。
+        (folder/"local").mkdir()
+        (folder/"local/shared.png").write_bytes(new)
+        nested.write_text(svg('<image href="local/shared.png"/>'),encoding="utf8")
+        self.story.write_bytes(self.story.read_bytes()+b"\n\nshared.png\n")
+        self.assertEqual("restored",self.action("restore")["status"])
+        self.assertEqual(old,shared.read_bytes())
+        self.assertEqual(new,(folder/"local/shared.png").read_bytes())
+        self.assertTrue(self.story.read_bytes().startswith(before))
+        self.assertIn(b"manual.svg",self.story.read_bytes())

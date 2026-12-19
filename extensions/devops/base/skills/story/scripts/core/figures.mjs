@@ -269,43 +269,66 @@ export function imagesIn(manifest) {
   return { images: [], gap: `AR/story-src/materials.json：没有合法 \`items\` 数组${fix}` };
 }
 
-/** 同一次扫描给版次、改前快照和撤回校验使用。内嵌 Mermaid 不派生文件。 */
-export function figureAssets(featureRoot, story) {
-  const rows = new Map();
-  const {blocks,problems,lines} = inspect(featureRoot,story);
+/** 保留每个引用者，重复的实际路径可能同时被原稿和人改使用。 */
+export function figureReferences(story) {
+  const lines = story.split(/\r?\n/);
+  const {spans,problems} = markPairs(lines,FIGURE_MARK,'图块');
   const skip = new Set(fenceRanges(lines).flatMap(rowsOf));
-  function add(rel, id=rel) {
-    if (rows.has(rel)) return;
-    const file = resolveAuthorizedPath(featureRoot,[featureRoot],path.resolve(featureRoot,rel));
-    if (rel !== path.relative(fs.realpathSync(featureRoot),file).split(path.sep).join('/'))
-      throw new Error('图引用经过链接或存在别名 ' + rel);
-    const bytes = fs.readFileSync(file);
-    if (!bytes.length) throw new Error('空图文件 ' + rel);
-    rows.set(rel,{id,path:rel,sha256:shaHex(bytes)});
-    if (!/\.svg$/i.test(file)) return;
-    const info = svgFacts(featureRoot,null,file);
-    if (!info.deps || info.problems?.length) throw new Error(rel+' '+(info.error || info.problems?.join('，') || '依赖不可读'));
-    for (const dep of info.deps) {
-      const target = path.resolve(path.dirname(file),'..',dep);
-      add(path.relative(featureRoot,target).split(path.sep).join('/'));
-    }
-  }
-  for (const b of blocks) {
-    if (b.problem) problems.push(b.problem);
-    if (b.form==='mermaid' && b.src!==null && mermaidBody(b.src).join('\n')!==b.body.join('\n'))
-      problems.push('图源与正文不一致 '+b.id);
-    add('AR/story-src/figures/'+b.id+'.mmd',b.id);
-    if (b.form==='svg' || enhanced(featureRoot,b.id)) add('AR/figures/'+b.id+'.svg',b.id);
+  const refs = [];
+  for (const block of spans) {
+    const {id} = block, form = formOf(block);
+    if (!form) throw new Error('正式图块损坏 '+id);
+    refs.push({id,path:'AR/story-src/figures/'+id+'.mmd'});
+    if (form==='mermaid') refs.push({id,path:'AR/figures/'+id+'.svg',optional:true});
   }
   lines.forEach((line,i)=>{
     if (skip.has(i)) return;
-    const links = imageLinks(line);
+    const links=imageLinks(line);
     if (links.bad.length) problems.push('损坏的图片引用，第 '+(i+1)+' 行');
     for (const link of links.images) {
       if (link.external || !link.path || path.isAbsolute(link.path)) throw new Error('图不在本地授权目录 '+link.target);
-      add(path.posix.normalize('AR/'+link.path.replace(/\\/g,'/')));
+      const rel=path.posix.normalize('AR/'+link.path.replace(/\\/g,'/'));
+      const block=spans.find(b=>b.from<i && i<b.to);
+      refs.push({id:block?.id ?? rel,path:rel});
     }
   });
   if (problems.length) throw new Error(problems.join('，'));
+  return refs;
+}
+
+/** SVG 检查器已递归展开嵌套图和样式，返回路径以该 SVG 的上两层目录为根。 */
+export function figureFiles(featureRoot,ref) {
+  const read = (rel,id=rel)=>{
+    const file=resolveAuthorizedPath(featureRoot,[featureRoot],path.resolve(featureRoot,rel));
+    if (rel!==path.relative(fs.realpathSync(featureRoot),file).split(path.sep).join('/'))
+      throw new Error('图引用经过链接或存在别名 '+rel);
+    const bytes=fs.readFileSync(file);
+    if (!bytes.length) throw new Error('空图文件 '+rel);
+    return {id,path:rel,sha256:shaHex(bytes)};
+  };
+  const file=path.resolve(featureRoot,ref.path);
+  if (ref.optional && !fs.existsSync(file)) return [];
+  const files=[read(ref.path,ref.id)];
+  if (/\.svg$/i.test(file)) {
+    const info=svgFacts(featureRoot,null,file);
+    if (!info.deps || info.problems?.length) throw new Error(ref.path+' '+(info.error || info.problems?.join('，') || '依赖不可读'));
+    for (const dep of info.deps) {
+      const target=path.resolve(path.dirname(file),'..',dep);
+      files.push(read(path.relative(featureRoot,target).split(path.sep).join('/')));
+    }
+  }
+  return files;
+}
+
+export function figureAssets(featureRoot,story) {
+  const rows=new Map();
+  for (const ref of figureReferences(story)) {
+    for (const asset of figureFiles(featureRoot,ref)) rows.set(asset.path,asset);
+  }
+  for (const b of inspect(featureRoot,story).blocks) {
+    if (b.problem) throw new Error(b.problem);
+    if (b.form==='mermaid' && mermaidBody(b.src).join('\n')!==b.body.join('\n'))
+      throw new Error('图源与正文不一致 '+b.id);
+  }
   return [...rows.values()];
 }
