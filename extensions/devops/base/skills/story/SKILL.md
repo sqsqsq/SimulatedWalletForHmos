@@ -15,11 +15,11 @@ description: /story 独立操作入口——init 仅拉取/转换需求材料即
 |---|---|
 | `/story init <编号>` | **只取材料，交本批即止**：运行 `story-cli.mjs init <编号> [--source-dir <本地目录>] [--out <批次目录>] [--json]`；输出原件位置、转换后的可读 `.md` 与抽出图片位置、版本及缺项后立即结束，随后停止（`AR*` 走系统对接，非 `AR` 仅读本地且绝不联网） |
 | `/story update <编号>` | 同步已有单的新材料、评审回流或业务意见，按 [phases/update.md](phases/update.md) 执行 `story-cli.mjs update --feature <编号> --update-id <本轮编号> --action inputs\|prepare\|status\|close\|restore\|feedback` |
-| `/story archive <AR>` | 仅在用户对本单明确要求归档时执行 `story-cli.mjs publish --feature <AR> --archive [--with-design-reference]`，逐件上传并读回确认 |
-| `/story restore <AR>` | 恢复远端正文覆盖前备份：`story-cli.mjs publish --feature <AR> --restore [--archive-id <id>]`（只动远端正文，先核冲突） |
+| `/story archive <AR>` | 仅按用户明确的本单稿件与覆盖许可，用 `story-cli.mjs publish --feature <AR> --archive`。指定版本带 --sha256。先核旧操作，已发待核仅查原件。缺同版有效独审或仍缺附件时保留委托，不能绕过守门直接调渠道。 |
+| `/story restore <AR>` | 仅按本次明确授权，用 `story-cli.mjs publish --feature <AR> --restore [--archive-id <id>]` 恢复覆盖前正文。保留本地稿，第三方已改则交回差异。用户取消该冲突才带 --cancel-conflict 和本次 conflict_version，版本变化需重新核实。 |
 | `/story adapt` | 转读 [../story-adaptation/SKILL.md](../story-adaptation/SKILL.md) 完成当前仓只读检查、知识适配与游标登记 |
 | `/story stats` | 转读 [../story-stats/SKILL.md](../story-stats/SKILL.md) 输出本仓使用统计（只读） |
-| `/story feedback [说明]` | 存在 `<ext>/devops/adapters/skills/feedback/SKILL.md` 时按其办理；否则直复「当前环境未配置问题反馈服务」 |
+| `/story feedback [说明]` | 工具问题按目标仓 adapters/skills/feedback/SKILL.md 办理。用 `story-cli.mjs feedback` 从标准输入原样转交多行原话。显示实际接收号、模拟路径与未外发说明、失败原因或未配置。已有发送结果不重复发送。业务评审意见用 update。 |
 | `/story help` | 只输出本表 |
 
 ## 取材边界与约定

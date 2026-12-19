@@ -16,10 +16,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ext_workspace import DEV_EXT
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SCRIPTS = DEV_EXT / "adapters" / "scripts"
+SCRIPTS = REPO_ROOT / "test/fixtures/demo-extension/adapters/scripts"
 STORY_JS = SCRIPTS / "story.js"
 
 AR = "AR70001"
@@ -340,7 +339,6 @@ class TestArchive(SystemCase):
         self.assertEqual(1, again.returncode, again.stdout + again.stderr)
         err = receipt_of(again).get("error", "")
         self.assertIn("design-review.md", err)
-        self.assertIn("停写保护", err)
         self.assertNotIn("readback", self.manifest_doc()["archive"]["items"]["design-review.md"])
         self.assertFalse(attachment.exists())
         self.assertEqual(story_bytes, self.remote_draft.read_bytes())

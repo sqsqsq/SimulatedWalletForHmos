@@ -5,7 +5,7 @@ import { resolveProjectPaths, relDisplay } from '../../../../hooks/shared/paths.
 import { MaterialError, acquire, importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
 import { readingWork, switchView } from './figures.mjs';
-import { publicationStatus } from './publish.mjs';
+import { publicationStatus, publish, feedback } from './publish.mjs';
 import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore } from './update.mjs';
 
 const commands = {
@@ -15,6 +15,7 @@ const commands = {
   check: '--feature <编号> [--acceptance <JSON>]',
   view: '--feature <编号> --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
   update: '--feature <编号> --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
+  feedback: '--text <原话> 或标准输入',
   publish: '--feature <编号> --status|--archive|--restore',
 };
 
@@ -58,6 +59,7 @@ function run() {
   }
   if (!Object.hasOwn(commands,cmd)) return fail(['next','decide','project','review','dispatch'].includes(cmd) ? 'retired_command' : 'unknown_command','不支持命令 ' + cmd + '，请按当前原生请求续办');
   if (cmd === 'import' && values.has('--preview')) return previewSource(path.resolve(projectRoot, values.get('--preview')));
+  if (cmd==='feedback') return feedback(projectRoot,values.get('--text') ?? fs.readFileSync(0,'utf8'));
   if (!feature) return fail('missing_feature', '请指定 --feature 或取件目录');
   if (cmd !== 'init' && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(feature)) return fail('invalid_feature_id','无效需求编号：' + feature);
   const paths = resolveProjectPaths(projectRoot, feature);
@@ -135,14 +137,12 @@ function run() {
     }
     return fail('invalid_update','请指定本次更新动作');
   }
-  const status = publicationStatus(paths);
-  if (flags.has('--status')) return status;
-  if (status.pending.length) return fail('write_state_unknown','先核原操作的实际结果');
-  return fail('review_required','未取得本单同版有效审查，未发出写入');
+  if (flags.has('--status')) return publicationStatus(paths);
+  return publish(paths,flags,values);
 }
 
 try {
-  const result = run();
+  const result = await run();
   if (typeof result === 'number') process.exitCode = result;
   else {
     console.log(JSON.stringify(result));
