@@ -1,21 +1,27 @@
 # 跨宿主协作与收件
 
-**Astra 和 Carbon 都先读本节再派工。默认不开 Codex 或 AntiGravity 的原生子代理。** 包括 Research、Explore、审稿、后台任务和 Flash 档。当前两位设计者各自承担研究、设计和裁定，需分工时直接调用下列四个 DSH 助手。只有用户明确批准当次原生子代理例外时才可改用。DSH 无法使用就报具体缺口并继续可独立完成的部分，不静默改用 GPT 或 Gemini。
+本手册只供维护者使用。先按[项目契约](../../AGENTS.md#1-工作入口与所有权)和本次委托确认角色与写权，再查这里的投递方法。不要将维护材料或模型分工交给产品消费模型。
 
-这是维护者的操作手册。只在调查、讨论、交回和独立检视时打开，不装入 DevOps 插件，不发送给需求消费模型。用户当前授权、[项目契约](../../AGENTS.md)和本机模型列表优先。下文的会话名是本机定位线索，不是授权凭据。
+**先核原会话。** 同名会话可能属于不同工程、分支或工作树。核本次目标、受托人、工程根、授权、已有消息和最后交回。能打开窗口、请求已入队、原会话已收到、对方已完成，是四个不同的结果。
 
 ## 先选工作，再选模型
 
-| 工作 | 负责者 | 怎么交接 |
+| 要做什么 | 如何选择 | 拿到什么才算完成 |
 |---|---|---|
-| 研究、设计、质疑与裁定 | Codex 的 Astra 与 AntiGravity 的 Gemini Carbon 是共同设计者 | 任一人可提出设计、调用 DSH、主笔和否决。另一人独立找反例。按本次额度与工作负荷分配研究量，按实际证据解决分歧 |
-| 取证、跨材料分析、反例与独立检视 | 上述两位设计者共用的 DSH 助手 | 按当前供应商、模型和可交材料选型。复杂任务连同前因、接收者、反例和核查范围一起交。允许并行处理多个独立问题。独审不附主笔的结论 |
-| 具体需求开发、测试、返修与提交 | 获准的 AntiGravity Neon（High） | 只在用户授权的工程与会话内实施。两位设计者和调查助手都不接管开发 |
+| 研究设计，独立复核 | 按本次分工确定主笔和独审，不因具备资格自动邀请另一位设计者 | 同一版本的事实、分歧和可复验结论 |
+| 调查、对照或反证 | 按[可用组合](#本机四个优先使用的-dsh-助手)和材料许可选择。原生子代理的当次例外以用户明确授权为准，仍须符合宿主选型规则 | 原件位置、交付物与独立判断。委托独审不含返修 |
+| 开发、测试实现、返修 | 交项目指定且获准的原执行者。目标暂不可用时保留现场，继续无依赖工作 | 交回、实际提交及接收方能取得的文件和证据 |
+
+这里的四个组合用于从外部发起调查。DSH 会话内部能否再委派，按该会话的宿主约定和本次授权判断。被测模型另按测试配置选择。
+
+只有显式启用 Loop、双方已合法绑定且具备实际投递能力时，才按 Loop 的行动权和步骤登记接续。普通协作在原工程、原会话查收结果。不能因自动通道缺席就换人。
 
 ### 两位设计者如何交接
 
 1. **从任一端发起。** 核工作目录、分支、基线提交和未提交修改。给出一组相互关联的问题、原始资料路径、可写位置、不得触及的范围、任务唯一标记和交付方式。一次分配完整研究主题，例如同时查材料入口、消费方、遗漏原因、替代实现和反例。不要逐句转发聊天记录。
-2. **Carbon 侧。** 直接在已授权工程按路径读原件。用下方同一命令并行调用 DSH，每路使用表中的供应商与型号。长研究写入约定的 `output/scratch/<本次目录>/`，公开终答以约定的答复标记开头，只报路径、影响设计的阻塞、分歧和未查范围。父会话等待时不交终审。Carbon 独立复核 Astra 的修订时要看实际差异，并明确认可与保留意见。
+2. **Carbon 侧。** 直接在已授权工程按路径读原件。用下方同一命令并行调用 DSH，每路使用表中的供应商与型号。长研究写入约定的 `output/scratch/<本次目录>/`，公开终答以约定的答复标记开头，只报路径、影响设计的阻塞、分歧和未查范围。
+
+   父会话等待时不交终审。Carbon 独立复核 Astra 的修订时要看实际差异，并明确认可与保留意见。
 3. **Astra 侧。** 先收短答，按路径打开真正改变设计的证据与分歧，亲核第一次决定和最后接收者。把修订写回已有设计真源，交对方复核同一版本。本机没有面向 Carbon 的 Codex 收件接口时，Carbon 直接把本轮结果写回共享目录，由正在运行的 Astra 会话接回。不得假定聊天结束后能自动唤醒对方。
 4. **两端对称。** 一人主笔某份文件时另一人只读检视，双方可以互换。证据不足就指出还差哪次接收或哪份原件。分别给设计是否可执行、宿主是否已接通、实跑是否证明达标三个结论。不能用双方同意替代运行证据。
 
@@ -68,22 +74,38 @@ $receipt.answer.Substring(0, [Math]::Min(180, $receipt.answer.Length))
 
 ### ACP 的选型与接回
 
-本机用户配置在 `%USERPROFILE%\.dsh\profiles\acp\cordis.patch.yml`。desktop 的 `llm-pi-ai.config.providers` 提供模型目录。`agent-default-model` 和 `acp` **各有默认值**，两处都从 desktop 的 `agent-default-model.config` 取供应商和模型。只改第一处时，实际 `session/new` 仍选中了独立账号。子代理选型用 `tool-subagent.config.modelSelection` 和 desktop 的 `subagent-model-selection-settings`，后者在 ACP 原配置里不存在，须通过 `insert` 装入。主会话七个自定义型号和子代理允许的两个型号是两份不同范围。不要复制桌面权限、界面插件和凭据。
+本机 ACP 配置在 `%USERPROFILE%\.dsh\profiles\acp\cordis.patch.yml`。模型目录由 desktop 的 `llm-pi-ai.config.providers` 提供。
+
+| 在核什么 | 本机经验 |
+|---|---|
+| 主会话默认值 | `agent-default-model` 与 `acp` 各有默认值。两处都从 desktop 的 `agent-default-model.config` 取供应商和型号。只改第一处时实际 `session/new` 仍选了独立账号 |
+| 内部子代理 | 核 `tool-subagent.config.modelSelection` 和 desktop 的 `subagent-model-selection-settings`。后者原来不在 ACP 配置内，需要以 `insert` 装入 |
+| 允许范围 | 主会话的自定义目录与内部子代理白名单分开核。当前可用项以实际会话为准。不要复制桌面权限、界面插件和凭据 |
 
 本机一次性同步的目录和子代理名单与调查分工不同。desktop 改动后，重新比对上述配置与新会话回显。只在本机筛选配置字段，不转发整份 dump。显式选择上表组合，不能从显示名、默认账号或过往型号推断。
 
-[脚本](dsh-acp.py)保留实测协议。`session/new` 返回分组型号，`session/set_config_option` 选定，`session/prompt` 按请求号和会话收件。只拼本次 `agent_message_chunk`，核 `end_turn`、本次标记和非空答复。临时只读配置不会更改共享默认值。空目录不等于物理隔离。
+[脚本](dsh-acp.py)保留实测协议。`session/new` 返回分组型号，`session/set_config_option` 选定，`session/prompt` 按请求号和会话收件。
+
+只拼本次 `agent_message_chunk`，核 `end_turn`、本次标记和非空答复。临时只读配置不会更改共享默认值。空目录不等于物理隔离。
 
 ### headless 单次任务
 
-`dsh --profile headless --json --permission-mode read-only --approval-policy never -` 从标准输入取正文。这个版本没有 `--model` 选项。先核 headless 自己的已装模型和默认值。切换时在 `--json` 前加 `--patch <临时文件>`，只对本进程覆盖 `agent-default-model` 的 `config.provider`、`config.model`。不要改共享默认值或复用旧 `--session-id`。从 `session` 取会话，核进程成功退出、同会话 `final.reason.kind=completed` 及 `final.text`。事件流可能含非终答内容，只提取需要的字段。需要确认实际选型回显时走 ACP。
+只读调查时，`dsh --profile headless --json --permission-mode read-only --approval-policy never -` 从标准输入取正文。
+
+- 先核该 profile 的已装模型与默认值。本机所核版本没有 `--model`。若确需切换，在 `--json` 前加 `--patch <临时文件>`，只改本进程 `agent-default-model` 的 `config.provider` 和 `config.model`。
+- 不改共享默认值，不复用旧 `--session-id`。从 `session` 取会话，再核退出码、同一会话的 `final.reason.kind=completed` 和 `final.text`。
+- 只取终答所需字段。需要实际选型回显时使用 ACP。
 
 ## 打开窗口与发送
 
-1. **启动。** 读当前可用的 `computer-use` 技能。按它的 Initialize 在持久 Node REPL 里加载该插件安装目录下的 `scripts/computer-use-client.mjs`，调用 `setupComputerUseRuntime({globals: globalThis})`。首次操作前读 `sky.documentation("guidance")` 和 `sky.documentation("confirmations")`，接口不清再读 `api`。版本目录不能写死。内核因空闲重置会使本次代码未执行，重新初始化后重新选窗口。
+1. **启动。** 读当前可用的 `computer-use` 技能。按它的 Initialize 在持久 Node REPL 里加载该插件安装目录下的 `scripts/computer-use-client.mjs`，调用 `setupComputerUseRuntime({globals: globalThis})`。
+
+   首次操作前读 `sky.documentation("guidance")` 和 `sky.documentation("confirmations")`，接口不清再读 `api`。版本目录不能写死。内核因空闲重置会使本次代码未执行，重新初始化后重新选窗口。
 2. **选择。** `sky.list_apps()` 或 `sky.list_windows()` 返回当前对象。只查看目标应用。按应用、工程和目标会话唯一匹配，使用返回的对象取得窗口并读取状态。不要沿用历史窗口句柄、元素号或截图坐标。窗口标题缩略或会话自动命名时用工程和已发送标记复核。
 3. **防串话。** 依次确认会话、项目目录、分支、实际模型、供应商、当前没有其他任务在生成。检查输入框的文字、附件和待发队列。已有用户草稿时保留原状。窗口属于同一工程不代表可以把讨论发到开发会话。用户正在操作、锁屏或出现权限弹窗时停止输入。
-4. **每次只做一个动作。** 观察 → 聚焦输入框 → 重读焦点和空稿 → `sky.type_text` 写入本次完整正文 → 重读实际文字并逐字比对 → 点击当前“发送” → 重读用户气泡和本轮状态。每个箭头后刷新 `sky.get_window_state`，采用最新窗口对象。不能盲发回车。输入或点击超时先查原消息，不能重发。
+4. **每次只做一个动作。** 观察 → 聚焦输入框 → 重读焦点和空稿 → `sky.type_text` 写入本次完整正文 → 重读实际文字并逐字比对 → 点击当前“发送” → 重读用户气泡和本轮状态。
+
+   每个箭头后刷新 `sky.get_window_state`，采用最新窗口对象。不能盲发回车。输入或点击超时先查原消息，不能重发。
 5. **接回。** 保留本次标记、会话、模型和消息身份。只取目标消息之后的正式答复，检查要求的实际子项是否完整。在原工作稿或交回里记已收到和未完成项，不另造调度状态。
 
 ### 两个应用的定位差异
@@ -101,7 +123,9 @@ $receipt.answer.Substring(0, [Math]::Min(180, $receipt.answer.Length))
 发送后先并行推进自己的设计。只需等结果时，优先等已有只读接收命令。没有可用接收命令时，保持本轮活动，在等待间隔后只读目标线程的状态。开始可隔十几秒，长时间生成改为约一分钟。状态未变不反复抓全文或截图。每次等待后重新核目标会话，当前用户指令优先。
 
 - **DSH 桌面收件。** [wait-dsh-reply.py](wait-dsh-reply.py) 只读取本次显式指定的会话。先核对工程、会话和本次标记，确认 Python 可用 zstandard。此命令只读，不派发。格式变化或无法定位时回界面核实。
-- **AntiGravity 的接收方式。** 在目标线程找到完整标记和本条用户消息，确认其后的 `Agent said` 属于本次，再读已完成的可见答复。列表父项和子项可能重复呈现同一段文字，只取一个层次，保留正式答复里的代码、表格和限制。不采集思考、隐藏字段或无关会话。长答复若界面折叠或虚拟滚动，展开并核头尾后才视为完整。
+- **AntiGravity 的接收方式。** 在目标线程找到完整标记和本条用户消息，确认其后的 `Agent said` 属于本次，再读已完成的可见答复。列表父项和子项可能重复呈现同一段文字，只取一个层次，保留正式答复里的代码、表格和限制。
+
+  不采集思考、隐藏字段或无关会话。长答复若界面折叠或虚拟滚动，展开并核头尾后才视为完整。
 
 ```powershell
 # 在项目根执行。用已经在界面看见的本轮标记或消息 ID 代入，二选一。
@@ -111,13 +135,17 @@ python -X utf8 $receiver --session $session --marker '【本轮唯一标记】' 
 python -X utf8 $receiver --session $session --message-id '本轮用户消息ID' --include-children --timeout 1800
 ```
 
-接收脚本按 `source.kind=user` 的真实 `user/message` 锁定消息与 turn，只认这轮 `turn/end` 的 `reason.kind=completed` 和最后一条公开 `assistant/message`。`agent/turn-stopping` 可能早于正式结束。`--include-children` 只核该次父请求登记的直接子项，需再比派工数量、实际子项、回答和缺答。未登记或下一轮追加的任务另核。队列、超时、歧义、中断、等待输入、完成但缺终答都不能算完成。超时继续查同一 ID。
+接收脚本按 `source.kind=user` 的真实 `user/message` 锁定消息与 turn，只认这轮 `turn/end` 的 `reason.kind=completed` 和最后一条公开 `assistant/message`。
+
+`agent/turn-stopping` 可能早于正式结束。`--include-children` 只核该次父请求登记的直接子项，需再比派工数量、实际子项、回答和缺答。未登记或下一轮追加的任务另核。队列、超时、歧义、中断、等待输入、完成但缺终答都不能算完成。超时继续查同一 ID。
 
 **主动感知的实际边界。** 当前 Codex 回合可以等进程或定时回看并继续复核。等待进程被中断不等于外部任务停止。Codex 回合已结束后，这些命令不能自动唤醒它。接回时先看上一条派工的身份和最后一条正式结果，再决定是否需要新工作。
 
 ### Windows 常见故障
 
-先按当前插件的恢复说明处理。遇到 `Windows Computer Use Sky runtime is unavailable` 时，区分插件运行时未装入与应用没开。若技能和当前授权允许另用 Windows 辅助功能，可用 PowerShell 的 `UIAutomationClient` 读取目标窗口。不能绕过审批、锁屏、用户中断或工具拒绝，也不直接启动插件特权进程。以下是只读定位示例，不自动输入或提交。
+先按当前插件的恢复说明处理。遇到 `Windows Computer Use Sky runtime is unavailable` 时，区分插件运行时未装入与应用没开。
+
+若技能和当前授权允许另用 Windows 辅助功能，可用 PowerShell 的 `UIAutomationClient` 读取目标窗口。不能绕过审批、锁屏、用户中断或工具拒绝，也不直接启动插件特权进程。以下是只读定位示例，不自动输入或提交。
 
 ```powershell
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
@@ -132,7 +160,9 @@ $elements | Where-Object { $_.Current.Name -match '^(选择模型，当前|停�
     ForEach-Object { $_.Current.Name }
 ```
 
-最小化或刚切会话时，辅助树可能为空或滞后。恢复窗口再取新树。`ValuePattern.SetValue` 返回并不保证编辑器收到了输入。重查 `ValuePattern`、`TextPattern`、占位和发送按钮。草稿已经出现时不要再粘贴。若必须使用系统文字输入，逐次核实前台窗口、编辑框焦点与原草稿，输入后再独立确认全文和目标。输入不完整、焦点变化或原草稿无法区分时不提交。无可靠入口就报告受阻，继续不依赖该答复的工作。
+最小化或刚切会话时，辅助树可能为空或滞后。恢复窗口再取新树。`ValuePattern.SetValue` 返回并不保证编辑器收到了输入。重查 `ValuePattern`、`TextPattern`、占位和发送按钮。草稿已经出现时不要再粘贴。
+
+若必须使用系统文字输入，逐次核实前台窗口、编辑框焦点与原草稿，输入后再独立确认全文和目标。输入不完整、焦点变化或原草稿无法区分时不提交。无可靠入口就报告受阻，继续不依赖该答复的工作。
 
 ### Windows 上只收 Carbon 本轮短答
 
@@ -152,4 +182,4 @@ if ($target.Count -ne 1) { throw '请先核对目标窗口' }
 
 ## 收到意见后
 
-两位设计者复核实际证据，保留尚未解决的分歧。讨论或文稿收件不触发版本立项、产品改动、真实 CLI、发布或对外发送。
+核对实际证据并记录仍有影响的分歧。收到调查、设计或评审意见后，按已有委托处理。收件本身不授予改码、真实 CLI、发布或对外发送权限。
