@@ -230,10 +230,22 @@ class AssembledFromTheFixedInputs:
         self.assertTrue(biz_manifest.is_file(), "S40 正式模板必须包含 devops/knowledge/manifest.yaml")
         pkg_ver = str(yaml.safe_load(pkg_manifest.read_text(encoding="utf-8"))["version"])
         biz_doc = yaml.safe_load(biz_manifest.read_text(encoding="utf-8"))
-        self.assertEqual(pkg_ver, biz_doc.get("adapted_for"), "template 丢失了已适配游标 adapted_for")
+        receipt = boundary["installed"]
+        cursor = biz_doc["adapted_for"]
+        if offline_mode:
+            # 开发源替换不包含目标知识独审。以装配前业务仓游标为准，必须能发现待适配。
+            original = yaml.safe_load((demo_ext / "devops/knowledge/manifest.yaml").read_bytes())
+            self.assertEqual(original["adapted_for"], cursor)
+            self.assertEqual(original["reviewed_knowledge_digest"], biz_doc["reviewed_knowledge_digest"])
+            if cursor != pkg_ver:
+                self.assertIs(receipt["adaptation_complete"], False)
+                self.assertIn(f"adapted_for:{cursor}!={pkg_ver}", receipt["pending_reasons"])
+            else:
+                self.assertTrue(receipt["adaptation_complete"], receipt["pending_reasons"])
+        else:
+            self.assertEqual(pkg_ver, cursor, "正式安装必须按本版知识完成适配")
         self.assertRegex(str(biz_doc.get("reviewed_knowledge_digest") or ""), r"^sha256:[a-f0-9]{16}$")
         # 装配回执与实际装进 template 的字节对得上：版本、已适配游标与知识摘要都不是回执自说自话
-        receipt = boundary.get("installed") or {}
         self.assertEqual(pkg_ver, str(receipt.get("source_version")),
                          "装配回执的源版本与实际装进 template 的插件清单不一致")
         self.assertEqual(str(biz_doc.get("adapted_for")), str(receipt.get("adapted_for")),
