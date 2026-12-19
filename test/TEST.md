@@ -1,8 +1,8 @@
 # Story 并行 CLI 测试指南
 
-本指南供维护者选择验证入口、驱动隔离 Case、保全运行原件与评价实际结果。项目维护职责和验收要求见 [AGENTS.md](../AGENTS.md)，维护方法沿 [wyk-forge](C:/Users/kangz/.agents/skills/wyk-forge/SKILL.md)。测试指南、评价标准和金样留在维护侧。
+本指南供维护者选例、观察隔离任务、保全原件和评价结果。谁有权操作看[维护契约](../AGENTS.md)，本次可以运行什么看[版本规划](../doc/spec/版本规划.md#当前维护)指向的授权。
 
-维护者按下表查协议。独立观察者只接收当前 suite 的观察任务和对应首屏（`python test/scripts/run_multi_case.py observer-brief --suite-id <ID>`，严格只读且限制 `<=150` 行），不通读本指南；见 [S07](../doc/plan/2.0.9/2026-12-08-成文审查与施工交付/04-批次-综合保全与候选验收/S07-观察者与完整回归.md)。
+**独立观察者只接收当前 suite 的观察任务和首屏。** 宿主用只读的 `python test/scripts/run_multi_case.py observer-brief --suite-id <ID>` 取得对应内容（上限 150 行）。不要把本指南、立场原文或答案装进任务。见[观察者约定](OBSERVER-BRIEF.md)。
 
 ## 按当前任务读取
 
@@ -14,7 +14,7 @@
 | 制定方案、开工核对、实现或版本评审 | 读 §6.5 和唯一的[项目评价标准](../doc/DevOps评价标准.md)。按适用条目取得原件，核实现与实际运行 |
 | 定位 verifier 链路故障 | §5.1；真实 smoke 另按 §5.2 与 §0 的授权边界 |
 | 排查真实稿件与审查结论不符 | §6.2 还原证据，§6.3 核审查效果 |
-| 人手试用 `/story` | §1.3 |
+| 回查旧安装的人工试用 | §1.3。当前候选按 §1.2 走隔离装配 |
 | 决定测试现场、运行记录、维护证据放哪 | §0.4 |
 | 编写或修改 Case | [cases/README.md](cases/README.md) |
 
@@ -127,8 +127,9 @@ source_commit、`local_patch` 状态与物化清单）、`copied`、`excluded`�
 
 ### 1.3 人手试用
 
-人手试用在从 demo 复制出的隔离副本里做，用 demo 已装的扩展；记录当前是 CLI 候选提交或正式发布提交。bootstrap 装好本地需求系统、验证链路，
-再按模板的复制规则把 demo 复制到系统临时目录的 `sw-story-trial/<时间>`，回执给出路径：
+**只适用于仍支持旧命令的安装。** [旧试用脚本](scripts/bootstrap_local_story.py)依赖 `next → fetch → import` 和 `state.json`，不能据此验证 3.1 取材接口。先核实际安装身份和命令。新候选按 §1.2 办理。
+
+获准复核旧现场时，用 demo 的原配套安装。脚本准备本地需求系统，按模板规则复制到系统临时目录 `sw-story-trial/<时间>`。只在回执给出的副本和系统目录中试用。
 
 ```powershell
 python test/scripts/bootstrap_local_story.py --verify AR90006     # 单据装到 test/requirement-system，临时目录验证链路，建试用副本
@@ -136,42 +137,54 @@ $env:STORY_REQUIREMENT_SYSTEM_DIR = "<回执里的 system_dir>"
 cd "<回执里的 trial_root>"                                         # 在副本根下起 CLI 会话，说 /story init <单号>
 ```
 
-产物只落在副本的 `doc/features/`，用完自己删；不设这个变量时，副本里的替身对接层报「需求系统不可达」。开发版的试跑走 §1.2 的模板装配。
-正式 CLI 测试不用它，每个 Case 用自己的隔离系统快照。
+保留回执和副本内 `doc/features/` 的结果。没有设置系统目录时，替身对接会报告“需求系统不可达”。正式 CLI 各用自己的隔离系统快照。
 
 ## 2. 起跑
 
-正式测试统一使用 `test/scripts/run_multi_case.py`，只跑一个 Case 也一样，不直接运行 `run_case.py`。以下都在非沙箱环境执行（§0.2）：
+先读[版本范围](../doc/spec/版本规划.md#当前维护)和用户对本次运行的许可。未获运行窗口时停在获准的离线验证。下图中的预览、正式起跑与重试是不同操作。
 
-```powershell
-python test/scripts/run_multi_case.py plan --all --jobs <实际Case数>
-python test/scripts/run_multi_case.py start --all --jobs <实际Case数> `
-  --suite-id story-suite-20260822-140000 --authorize-non-sandbox
-python test/scripts/run_multi_case.py poll --suite-id story-suite-20260822-140000 --wait-sec 0
+```mermaid
+flowchart TD
+    A{"本次允许做什么？"} -->|离线验证| B["按第五节选例"]
+    A -->|明确授权真实运行| C["核同版安装、隔离和选例"]
+    C --> D{"实际尝试策略符合许可？"}
+    D -->|不符或未知| E["保留差异，不起跑"]
+    D -->|相符| F["按授权起跑，记录尝试身份"]
+    F --> G["观察实际业务待办和目标覆盖"]
 ```
 
-`plan` 只读确认选中的 Case、feature、目标阶段；`start` 起跑并返回 `next_action=poll_after_interval`、`next_interval_sec=15`。宿主随即创建绑定
-suite-id 的 heartbeat（§3.5），启动回合可以结束，之后由定时唤醒驱动。`status` 只做只读诊断：不消费事件、不回复、不计观测，不能替代 `poll`；它的 `runs` 给出每个 Case 当前运行目录，以及每一轮 CLI 会话的回合、runtime 目录、session 与状态（由 `live.jsonl` 的 `cli_run_started` 对上 `cli-runtime/<id>/run.json`，对不上如实标出）。不给 `--suite-id` 时套件名是 `story-suite-YYYYMMDD-HHMMSS`，同秒已有就加两位递增后缀。
+正式测试统一走 `run_multi_case.py`，单案也不直接运行 `run_case.py`。按 §0.2 核非沙箱许可。先用位置参数选择 Case，检查实际终点、工作区和模型配置。`plan` 只作预览，不取得实跑权。
 
-阶段性真实 CLI 同样走此入口。按本次方案核定候选、冻结 demo 身份，并取得用户单独的运行窗口。由对应批次方案维护 Case、终点、次数、观察项和后续处置。2.0.9 第四需求的唯一一次单案窗口见[第 01 批方案](../doc/plan/2.0.9/2026-12-11-DevOps执行架构与全量能力重构/01-批次-取材与共同设计定稿/00-批次方案.md)。结果按窗口取证，正式里程碑和评分使用各自获准的运行。
+```powershell
+python test/scripts/run_multi_case.py plan <Case名> --jobs 1
+```
 
-Case 严格顺序启动：前一个取得有效 run-id、worker/lease 和活动状态后才启动下一个，启动后的 worker 并行运行。启动失败时检查活动指针、run、
-worker、lease、workspace 和原始输出，最多恢复重试 3 次；仍失败则保留完整事实并继续启动其余 Case。启动重试与租约判的是进程起没起来、
-还在不在，不是进度快慢。不套外层 timeout 或输出截断管道。
+只有 §1.2 和 §2.1 的条件都成立，才按本次许可填写起跑命令。多案用获准的 Case 列表和并发数。仅在全案均已获准时使用 `--all`。
+
+```powershell
+python test/scripts/run_multi_case.py start <Case名> --jobs 1 `
+  --suite-id <本次唯一ID> --authorize-non-sandbox
+python test/scripts/run_multi_case.py poll --suite-id <同一ID> --wait-sec 0
+```
+
+`start` 返回 `next_action=poll_after_interval` 与 `next_interval_sec=15` 时，宿主随即创建绑定当前 suite 的 heartbeat（§3.5），后续由定时唤醒驱动。`status` 只读诊断，不消费事件、不回复、不计观测，不能代替 `poll`。它的 `runs` 列出每次运行目录，按 `live.jsonl` 中的 `cli_run_started` 对照 `cli-runtime/<id>/run.json` 查回合、会话和状态。未指定 suite 名时按 `story-suite-YYYYMMDD-HHMMSS` 生成，同秒重名加两位递增后缀。
+
+阶段性 CLI 另核本次候选、已冻结 demo 身份、观察项、次数和失败处置。[2.0.10 的窗口决定](../doc/spec/2.0.10/00-版本范围.md#阶段性-cli-与可比证据)只适用于该版。历史批准不能复用。
+
+Case 依次启动。前一个取得有效 run-id、worker、租约和活动状态后再启动下一个，已启动的 worker 可并行。启动失败先查活动指针、工作区、进程、租约和原始输出。当前 `startup.max_attempts` 为 3，包含首次启动。它只用于启动恢复，不能扩大用户许可的业务尝试次数。保留失败证据，继续其他已获准的独立 Case。租约只表明进程是否存活，不能判断业务快慢。不要另套超时或截断输出。
 
 ### 2.1 CLI 配置组与单 Case 故障重跑
 
-CLI 宿主按 `config/test.yaml > cli.configurations` 的顺序选，配置条目以该文件为准。配置组只处理 CLI 基础设施失败；材料交付、范围拍板、
-关卡回复与 `conclude` 仍由宿主按 §3.2、§4.2 判断，切换配置不自动作答。
+**单次窗口先验两条失败路径。** 对照 [配置](config/test.yaml)与[运行器](scripts/run_multi_case.py)实际采用的配置组和重试策略。只允许一次尝试时，确认内容拒绝的有效重试上限为零，且鉴权失败不会换配置再起一次。用隔离条件验证两条路径。不能确定就不启动。
 
-| 失败 | 识别 | 当前 Case | 其他 Case |
-|---|---|---|---|
-| 内容审查 400 | 只认 `DataInspectionFailed` / `Output data may contain inappropriate content` 等明确签名；裸 400 不算 | 保存失败 attempt，同一配置从干净基线重跑一次；再次命中则终态 `content_policy_rejected` | 不停、不重跑 |
-| 鉴权 401 | `auth_required`（401 / unauthorized / invalid api key） | 该配置在本 suite 熔断，从干净基线切下一配置；全部耗尽则终态 `cli_config_exhausted` | 已运行的不强杀；后续 attempt 跳过已熔断配置 |
+| 信号 | 运行器通常怎样处理 | 维护者核什么 |
+|---|---|---|
+| 明确内容拒绝，如 `DataInspectionFailed` 或 `Output data may contain inappropriate content` | 按配置的上限从干净基线重试，超过上限记 `content_policy_rejected` | 裸 400 不算。默认策略可能允许再试一次。其他 Case 不因它重跑 |
+| 鉴权失败 `auth_required`，如 401、unauthorized 或 invalid api key | 本 suite 停用该配置。有可用的后续配置就切换重起，耗尽记 `cli_config_exhausted` | 与内容拒绝上限分别判断。已运行的其他 Case 不强停，后续尝试跳过已停用配置 |
 
-「干净基线」同时重建该 Case 的隔离 workspace、需求系统快照、补料投放状态、交互规划游标和阶段观测游标；失败 attempt 的 artifact、事件、
-原始输出与记录保留在本 suite。重跑是原 suite 内的单 Case attempt，回到相同业务起点后仍等宿主逐关回复。`poll` 快照展示 attempt、
-`cli_config_id`、`failure_kind` 与配置健康状态，宿主不用手工执行重跑。
+一次干净重起会重建工作区、需求系统快照、补料状态和交互与观测游标。即使 suite 或 Case 名没变，也要另计尝试。保留原事件、输出与回执。按同一已签请求恢复未完成工作仍是同一次尝试。
+
+`poll` 可查 attempt、`cli_config_id`、`failure_kind` 与配置健康状态。切换配置不会替主持人回答业务问题。材料交付和收工分别按 §3.2、§4.2 判断。
 
 配置组里有 dsh 时，`start` 在 suite 根写一份 `cli-registry.json`：只含 dsh 一项，启动与续跑都在 `--profile` 后插入同一 runner 侧路径
 `--patch <仓根>/test/config/dsh-interactive.patch.yml`（仅禁用 `tool-goal` 以维持 interactive 边界，不修改用户 profile，也不物化进 demo/template），各 Case 的 cwd 仍是自己的工程，其余宿主照用中央 `tools/cli/config/clis.json`。
@@ -184,9 +197,9 @@ CLI 宿主按 `config/test.yaml > cli.configurations` 的顺序选，配置条�
 一次 `poll --wait-sec 0` 是完整事务：读取 suite 全部 Case，并行消费所有非终态 Case 的新事件、模型输出、阶段和状态，把每个真实
 `awaiting_reply` 连同「这一关按规划本该表达什么」交给宿主，最后统一计算稳定状态。poll 自身不等待，等待只来自定时器。
 
-阶段不按模型回复文本猜，也不看目录出现没有：从需求流程契约与 worker 每回合发布的原生终点观测（`closure`）推出，依次是 `story`（成文登记之前）、
-`design_handoff`（施工单位还没全部可施工）、各原生阶段（所有活动施工单位里最早还没闭环的那个）。`current_phase` 是当前阶段，
-`highest_phase_reached` 是本轮到过的最远阶段、不回退（`last_phase` 与 `current_phase` 同值），需求首次成文登记时写入 `story_done_at`。
+查看 [3.1 的进度判断](scripts/phase_state.py)。`current_phase` 是当前观察值，`highest_phase_reached` 保留本次最远进度。可见位置依次为受理 `intake`、取得来源 `source_acquired`、蓝图 `blueprint`、设计交接 `design_handoff`、施工 `construction`、完成 `completed`。实际路径不必逐个经过所有位置。
+
+只取件的任务可以在取得来源时达到目标，工程交付也可能无需成文。`story_done_at` 只记首次观察到非空本地稿的时间，不能用来认定正式登记、独审或本单完成。
 
 每次返回 `suite_terminal`、`selected_case_count`、`host_policy`、动态 `cases`、`interactions`、`adaptive_reply_requests`、`automation_stability`、`next_action`
 （`poll_after_interval` / `reply_then_poll` / `finalize`）、`progress_changed`、`changes` 与 `next_interval_sec`。每个 Case 条目同时给出当前 `run_id`、`segment`（`initial` / `update`）、`session_id`、聚合终点 `closure`、实时隔离扫描 `isolation`、已固定检查点与派生动作 `action`（`answer_question` / `fetch_full_prompt` / `capture_checkpoint` / `await_initial_review` / `conclude_normal` / `preserve_contaminated` / `wait_progress` / `terminal`）。只有 `poll_suite` 推进游标并登记观测，`poll` 与 `watch` 共用这次更新；正式驱动同一时刻只开一个 suite 观察入口。
@@ -260,8 +273,8 @@ heartbeat 绑定 suite-id，每次唤醒只执行一次 `poll --wait-sec 0`：
 
 - 按返回的 `next_interval_sec` 更新同一个 heartbeat，不创建第二个任务。poll 在全部 Case 连续两轮稳定处于需求成文登记之后时给 120 秒，
   有可执行动作、阶段回退或状态异常时回到 15 秒。
-- `next_action=reply_then_poll`：先逐案核 `case_action`（遇到 `preserve_contaminated` / `review_pending_host_check` 先按 `resolve-isolation` 处置，不跳过直接答复），再按 §3.2 当轮回复并立即再 poll；`finalize`：执行 §4.5 回灌、输出逐 Case 汇总并暂停 heartbeat。
-- 命令失败时诊断并重试一次，仍失败则保持 15 秒并报告。
+- `next_action=reply_then_poll`：先逐案核 `case_action`（遇到 `preserve_contaminated` / `review_pending_host_check` 先按 `resolve-isolation` 处置，不跳过直接答复），再按 §3.2 当轮回复并立即再 poll；`finalize`：按 §4.5 核回流许可，汇总各案并暂停 heartbeat。
+- 失败先查原操作。只有权限仍有效且确认重试安全的查询可重试一次。启动、回复或写入结果不明时先核原事件，不能重复投递。仍未恢复时按 15 秒节奏观察并报告。
 - 只在 suite 终态、装置或 CLI 故障、需要用户拍板时向用户说话。
 
 `watch` 是敲门器，按间隔委托一次零等待 `poll` 并把结果存到 `output/story/<suite>/host/last-poll.json`，仅在 `suite_terminal`、存在可执行逐案动作（`answer_question` / `fetch_full_prompt` / `capture_checkpoint` / `ready_for_update` / `conclude_normal` / `preserve_contaminated` / `review_pending_host_check`）或 poll 连续失败三次时退出并打印原因。已固定初段快照且保活等待评审的 Case（`action: await_initial_review`）**不触发** `watch` 退出，避免阻断或干扰同批另一 Case 的正常提问；`watch` 也不按静默时长自动停止或重跑。
@@ -282,20 +295,19 @@ CLI 测试的后台 `watch` 因内存被回收时，宿主直接按上一段恢�
 
 ### 4.1 终点：`case.yaml` 的 `end_at`
 
-测试观察终点来自 `case.yaml` 的 `end_at: {kind, phase?, delivery?}`，一个 Case 一行；`cases/` 属被测输入，改它单独记一笔账。`--end-at`
-（`story` / `story:submitted` / `blueprint` / `design_handoff` / `phase:<阶段>`）是命令行 override，记在 suite 记录的 `requested_end_at`，
-实际终点记 `effective_end_at`，`end_at` 字段始终回显 `case.yaml` 原值。`phase` 只在 `kind: phase` 时写；`delivery` 只在 `kind: story` 时写，
-Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `local`。
+从 [end_target.py](scripts/end_target.py) 读取实际支持的终点。Case 的 `end_at` 留原值。命令行覆盖记入 `requested_end_at`，本轮实际采用的值看 `effective_end_at`。旧记录中的 `phase:<阶段>` 已停用，即使旧帮助文字仍提到也不能使用。修改 Case 本身须另记输入变化。
 
-| kind | 到达的判据（`test/scripts/end_target.py`，只读原生对象） |
-|---|---|
-| `story` | 需求已登记成文，`story-cli.mjs check --deliver --json` 只读确认当前本地交付与既有独审结论有效；驱动器另经只读 `story-cli status --json` 采集 `product_status` / `publish_state` / `product_work_remaining`（不可得时显式标 `unknown`）。`delivery: submitted` 核产品 `publish_state` 与独立远端回读比对（不一致即标失配；缺新投影或未核实时报未核实/缺失，不伪造授权）。附件要求取有效取材回执，缺少可信声明时报告缺证 |
-| `blueprint` | 蓝图已准入，评审投影与这一版有效；不创建 Story、不要求施工单位 |
-| `design_handoff` | 蓝图已准入，至少一个活动施工单位，且每个都被原生判为可施工；不要求施工 |
-| `phase` | 观察各活动 CU 到指定阶段的实际执行、有效复用或不适用证据。Story 起手还核业务交付。当前请求确需正文时核同件签发；不因 Case 想观察 Plan 就推断两份文件、强制执行链或授权改写。测试想观察的内容未出现要列未覆盖，不得算通过。 |
+| 想观察什么 | 终点 | 能确认的结果与边界 |
+|---|---|---|
+| 本次只取材料 | `source_only` | 核本次命令、同单回件、要求的来源、材料和实际写入范围。预放文件不能代签。只完成来源乙，不能抵销仍欠的甲 |
+| 设计可查 | `blueprint` | 蓝图已准入，评审投影对应本版。无需创建 Story 或施工单位 |
+| 工程可接手 | `design_handoff` | 蓝图已准入且至少一个活动施工单位，逐个取得可施工判定。尚未证明施工完成 |
+| 工程交付 | `delivery` | 绑定本次运行和正式结束原件，按实际责任核工作单元、验证与交付。旧运行、仅设计、仅验证和只取件不能代签 |
+| 本地初稿 | `story:local` | 核 `AR/story.md` 非空、摘要及只读 `check --json` 结果。另查 `review_status` 与 `review_verified`。结构可读不证明已获同版独审 |
+| 系统单已送达 | `story:submitted` | 系统单另查 `publish --status`。核无待确认写入、最后确认的归档、模拟系统正文、现稿和实际附件。未知或失配要交缺口。对端收到不代表业务通过 |
 
-蓝图取需求流程契约里的设计关联；直接走 Framework 的 Case 在 `case.yaml` 显式写 `blueprint_id`。有一个施工单位没到，整单就没到。
-`end_at` 限定驱动器的观察范围，实际核对的 gate 取自已授权工作（需求交付门，加每个施工单位每个负责阶段的 `harness_<阶段>@<施工单位>`）。
+Case 中用 `kind: story` 时要写 `delivery: local` 或 `submitted`。命令行 `story` 简写指本地。蓝图按原生设计关联定位，直接走 Framework 的案例用本案的 `blueprint_id`。观察目标只改变观察侧，不能给产品增加业务要求。
+
 自动 Case（`interactive: false`）到达终点后装置自己停；未到终点而确有用户提前停止授权或外部确阻时，必须显式带 `--early-end-ref` 原件有据早停 `conclude`（§4.2），逐 Case 生效。判断是否“已核干净”（能否回流、续更或进入正式评分）必须同时满足 `isolation.contaminated == false`（含无同 run 宿主确认污染登记）与 `pending_host_check_count == 0`（或当前事件集已由宿主经 `resolve-isolation --disposition clear_pending` 核清）；宿主经 `resolve-isolation --disposition confirm_contaminated` / `acknowledge_contaminated` 确认污染后，该裁定在同一 run 后续正常刷新中持续生效，禁止新回复、禁止续更且无正式评分资格。
 
 交互 Case（`interactive: true`）在第一检查点（`awaiting_kind: initial_checkpoint`）保全现场，最后一问见 `pending_question`。
@@ -310,18 +322,18 @@ Case 里必须写明 `local` 或 `submitted`，命令行的 `story` 简写取 `l
 
 | 字段 | 说的是 |
 |---|---|
-| `product_work_remaining` / `product_status` | **先算业务**：实际业务是否仍有待办（`has_remaining: true/false/null`，来自 Story `evaluateStatus.work_remaining` 或原生逐件/请求闭合），与 `end_at` 观察停点解耦；换 `end_at` 不改变产品待办、可行动作与续行资格 |
+| `product_work_remaining` / `product_status` | 先核本次受理和原生结束事实。`has_remaining` 分为有、无和未知。改变观察停点不改变业务待办与可执行动作 |
 | `end_at` / `target_closed` | **再算覆盖**：观察停点是否已到（按 §4.1 在同一份业务事实之上切片判 `reached` 与 `target_missing`）；`target_closed = true` 只说明观察停点已覆盖，**不代表产品已无待办** |
 | `target_missing` | 差什么：交付门的原话、蓝图准入与投影、缺施工单位或设计判定、执行范围没冻结、某施工单位某阶段的完成证据、质量结论、物证新鲜度或承接证据 |
 | `blueprint_id` / `units` | 需求关联的蓝图；逐施工单位的身份、设计判定与各负责阶段的结论（`closed` / `reused` / `not_applicable` / `not_in_scope` / `open`）及原生事实 |
-| `story_registered` / `reading` | 需求成文登记过没有；独立本地阅读资格与完整性（`complete` / `not_applicable` / `incomplete`） |
+| 读稿与审查 | 分开核本地阅读完整性、实际版本与独审结论。旧 `story_registered` 只能按对应版本解释 |
 | `beyond_target_evidence` | 诊断：终点之后的阶段目录里看得到文件（`<阶段>@<施工单位>`），不认完成 |
 
 | 实际状态 | 当前动作与结论 |
 |---|---|
-| Story 本地已登记或 Plan 已签，产品仍有可做业务工作 | `target_closed` 只说明观察已到。在自然静止窗口按原条件固定 `checkpoint`（`target_closed` 仅作停测覆盖条件，不作为业务完结）。有同窗快照与排队操作保护；命中已获准观察停测条件时先保全并经 `observation_stop` 停测，禁止同窗先投中性催办或代答；否则继续本案合法任务 |
+| 已到本地初稿或设计交接终点，产品仍有可做业务工作 | `target_closed` 只说明观察已到。在自然静止窗口按原条件固定 `checkpoint`（`target_closed` 仅作停测覆盖条件，不作为业务完结）。有同窗快照与排队操作保护；命中已获准观察停测条件时先保全并经 `observation_stop` 停测，禁止同窗先投中性催办或代答；否则继续本案合法任务 |
 | 已到观察位置，仍有真正业务待答 | 不要求业务方为停测作决定。若按获准停测，未答事项仍在；若继续，仅按本案既有立场回答原问。到达位置不能替代已授权的续更或补料覆盖 |
-| 没有实际业务待办（`product_work_remaining = false`）、阅读完整且无待续更授权 | 允许正常 `conclude`（含已核准送审/完整交付）。若观察停点覆盖本身缺失仍报 `target_missing`（不代签 Plan）；真实外部阻断走 `external_blocker` 有据早停 |
+| 没有实际业务待办（`product_work_remaining.has_remaining = false`）、阅读完整且无待续更授权 | 允许正常 `conclude`（含已核准送审/完整交付）。若观察停点覆盖本身缺失仍报 `target_missing`（不代签未见结果）；真实外部阻断走 `external_blocker` 有据早停 |
 | 产品状态、真实工作剩余或授权原件无法取得（`unknown`） | 报未知并点名缺的对象，不能正常签完，也不能因缺事实擅自扩大发问或授权 |
 
 `conclude` 仅支持严格 JSON 原件的 `--early-end-ref` 与固定四类 `--stop-kind`：
@@ -372,7 +384,7 @@ python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-1
 | 自然结束而产物不齐 | `target_not_reached` | 1 | 模型没做完 |
 | `cli_cannot_continue` | `cli_failed` | 1 | CLI 层失败（凭据被拒等） |
 | `no_session_id` | `cli_session_lost` | 2 | adapter 回了 succeeded 却没给 session id |
-| 内容审查第二次拒绝 | `content_policy_rejected` | 1 | 同配置重跑额度耗尽（§2.1） |
+| 内容拒绝次数超过本配置重试额度 | `content_policy_rejected` | 1 | 额度为零时首次拒绝即终态（§2.1） |
 | 配置组全部鉴权失败 | `cli_config_exhausted` | 1 | 本 suite 无可用 CLI 配置（§2.1） |
 | 用户要求 `stop`（整个 suite） | `stopped` | — | 强停，门禁未跑 |
 | 装置漏跑 gate，或 story 门禁没跑成（检查进程没起来、没有自己的结论） | `harness_incomplete` | 2 | 装置的账；原因记在 `gate_diagnostics.json` 该项 `status: not_run` |
@@ -445,7 +457,7 @@ output/story/<suite-id>/
 | 5 | `resume-update --case <id> --authorize-update`（投 case.yaml 的 `update_request`，与第一段的 `prompt` 同一条路）；只有本轮启用 update 且仍用历史双件合同的 Case 声明 `review_human_zone` 时加 `--review-feedback-file <本次反馈文件>` | 必须获显式 `--authorize-update`、已核 `initial` 检查点与 `promote-checkpoint` 后才允许进入（无授权时 `auto-topup` 在步骤 4 后或快照固定后直接正常 `conclude`）；若原 worker 停在检查点则同会话唤醒，已正常收工则经 CLI runtime `session_resume` 接续已固定的原 `session_id` 与同身份工作区，缺少原会话/同工作区即阻断并禁止新建替代会话。`update_inputs` 在这一步按下表投放，`--deliver` 只投 `supplements/` 里的补料；全部输入写前核完，一项不成立就一项不写、不发请求 |
 | 6 | 第二段起手在材料关卡停一次，按该 Case `interaction-script.yaml` 的 `update-material` 作答；之后 Case 停在第二检查点（`stop_reason: update_checkpoint`） | 终点以流程契约里这一轮 update 关闭为准，模型说「更新完成」不算 |
 | 7 | `checkpoint --point update` → 只读后评 → `conclude` | story 门禁已在进第二检查点前跑过；第二检查点的唯一出口是 conclude，不发的话 worker 一直等，最后只能被外部停掉、终态成 `worker_lost` |
-| 8 | 全部终态后 `finalize --promote` | 实际续跑过第二段，终态文档落到 `<需求编号>-update`，第一段那份不被覆盖；只跑了第一段则回原编号，`promotion-manifest.json` 的 `segment` / `partial` 说明是哪一段、走没走到检查点。终态文档取本 run 固定的 `artifact/`，`terminal` 记它的依赖清单；没有固定终态（如 worker 丢失）时回流工作区里的需求目录并标 `terminal: incomplete` |
+| 8 | 全部终态且允许文档回流后 `finalize --promote` | 实际续跑过第二段，终态文档落到 `<需求编号>-update`，第一段那份不被覆盖；只跑了第一段则回原编号，`promotion-manifest.json` 的 `segment` / `partial` 说明是哪一段、走没走到检查点。终态文档取本 run 固定的 `artifact/`，`terminal` 记它的依赖清单；没有固定终态（如 worker 丢失）时回流工作区里的需求目录并标 `terminal: incomplete` |
 
 | `update_inputs` 的 `kind` | 投到哪 | 模拟的是 |
 |---|---|---|
@@ -471,7 +483,7 @@ python test/scripts/run_multi_case.py resume-update --suite-id <suite> --case <c
 
 ### 4.5 回灌与现场保留
 
-全部 Case 终态后执行：
+全部 Case 终态后先核文档回流授权。当前入口要求 `--promote` 或 `--cleanup`，后者已停用。没有文档回流许可时保留原工作区与运行记录，不调用 `finalize`。获准回流时运行以下命令。
 
 ```powershell
 python test/scripts/run_multi_case.py finalize `
@@ -480,7 +492,9 @@ python test/scripts/run_multi_case.py finalize `
 
 - Case 已终态且 workspace 存在就回灌；成功或失败 Case 的 `doc/features/<feature>` 都独立复制到维护仓 `doc/features/`（实际续跑过第二段的
   终态另名 `<feature>-update`，回流身份按实际走到的段落定，不按计划的 `after_initial` 推断），目标已存在时仅内容完全相同视为已回灌，否则保留双方并记录冲突。检查点与 finalize 各把工作区全局 `doc/usage.json` 原字节留到该运行的 `usage/<point>/`，缺失记 missing、已固定的不覆盖。finalize 还把 dsh 原生会话原件（父会话按记录的 session_id，子会话按父会话登记的 childId）复制到 `native-sessions/`。缺失、多候选、复制失败记在 manifest 的 `not_captured`，解不出、头部 id/cwd 或 parentSession 不符记在该会话的 `problems`（父会话头部不符时不采它登记的子会话），任一项都让 `status` 为 `incomplete`：拷到文件不等于取得本次可信原件，已复制的原字节照留；dsh 的 JSON 流会截断长字符串，事件里的 `source_truncated` 标出哪些记录不完整，原样核对以会话原件为准。
-- 源码回灌保护（默认只存差异、不碰 demo 源码）：Story / Blueprint / Spec / Plan 终点，以及失败、未闭环、强停或隔离受污染的运行，即使工作区修改了业务源码，也**禁止**触碰 `demo/` 源码，只把差异保留到 `source-diff/files/` 并在 `promotion-manifest.json` 写明阻断原因，同批文档回流不受影响。只有终态干净达成（`finished` + `target_closed`）、隔离干净、终点在 `coding` 及之后阶段、且显式提供绑定同一 `suite_id / case / run_id` 的 `--source-promotion-ref <授权原件>`（可重复）的 Case，才进入按文件的三方检查（目标仍等于 suite 基线时写入，已等于该 Case 结果时记幂等完成，同时不同于两者时保留人工修改并记冲突；删除只记录不执行）。终态成功、`--promote` 或 `--end-at` 本身不授予源码写回权。
+- **源码默认只保留差异。** 只有本次实际终点为 `delivery`，终态为 `finished` 且 `target_closed`，隔离干净、未强停，并提供绑定同一 `suite_id / case / run_id` 的 `--source-promotion-ref <授权原件>`，才可进入逐文件核对。每案分别认权，授权参数可重复。
+- **逐文件检查。** 目标与 suite 基线相同时可写入。已等于该 Case 结果时记已完成。两者都不同就保留人工改动并记冲突。删除只记录，不执行。
+- 不满足写入条件时，源码差异保留在 `source-diff/files/`，在 `promotion-manifest.json` 记录原因。文档回流单独判断。`--promote`、终点选择和运行成功均不授予源码写权。
 - 每个 Case 生成不可变的 `observations.jsonl` 与汇总 `observation-record.md`：启动与恢复、阶段和状态变化、观测、交互、CLI/gate/基础设施错误、
   回灌结果和保留路径。
 - `finalize --cleanup` 已停用并明确报错；本轮 workspace 保留到下一轮起跑时清理，suite 的运行记录留在 `output/story/`，永不清理（§0.4）。
@@ -583,39 +597,30 @@ rg -n '实测[^。]{0,40}[0-9]|首跑 [0-9]|批次 *[0-9]|上一轮那|F[0-9]+ (
 
 ### 6.1 实跑度量
 
-跑完一轮后，`measure_run.py` 从 `events.jsonl` 读出以下各项；它只报数，达标与否由人看着数字判断，数字不进写作命令或 PASS 条件：
+先固定同一候选、Case、尝试和运行原件。用 [measure_run.py](scripts/measure_run.py) 查实得读数，再按 [项目评价标准](../doc/DevOps评价标准.md) 判含义。
 
 ```powershell
 python test/scripts/measure_run.py output/story/<suite>/cases/<case>/<run>
 python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 ```
 
-| # | 指标 | 参照目标 |
+| 要回答什么 | 读哪些值 | 怎样避免误判 |
 |---|---|---|
-| 1 | 门禁回环时间占比 | < 15% |
-| 2 | 作者读 `framework/**` + `doc/extensions/**` | ≤ 20 次/阶段 |
-| 3 | 读 checker 源码 | 0 |
-| 4 | 同一 check id FAIL 次数 | ≤ 2 |
-| 5 | spec 阶段上下文增量 | ≤ 150K |
-| 6 | verifier 扩展注入 | ≤ 15KB/阶段 |
+| 做了哪些动作 | `native_3_1_actions`、原始命令与真实回件 | 只打印命令名或读旧报告都不算执行。按实际调用标识归并起止事件 |
+| 第一次选择前拿到了什么 | `first_effective_decision_input` 的首次工具与决定事件位置 | 取件可能先于决定。没有可核位置就回到原事件，不猜角色行为 |
+| 实际用了多少输入 | `parent_input` 下的总输入、新增、缓存读取及未知事件 | 明确为零和未上报分开。保留 `unknown_input_events`。首末 `context_total` 及 `context_growth` 只反映占用及其变化 |
+| 等待和返工花在哪里 | `segments` 的 `initial`、`update` 或 `whole`，全程另看 `human_wait_sec` | `*_gap_sec` 是事件间隔估计，并发区间不相加当墙钟。原始失败和再次尝试都保留 |
+| 哪些动作没有结论 | `incomplete_tool_events`、`gate_fail_by_kind`、`gate_unknown_by_kind`、`review_results` | 只有开始、结果缺失、冲突、截断或跨检查点不能归并时只报可证范围，无结论不能算通过 |
 
-`segments` 按段给出（双检查点单分 `initial` / `update`，普通单一段 `whole`）：`duration_min`、`model_gap_sec`、`tool_gap_sec`、`verifier_runs`、
-`verifier_gap_sec`、`delegations_unresolved`、`first_harness`、`first_story_register`、`rework_min`；等人时间只有全程数 `human_wait_sec`。各项读数口径见 `measure_run.py` 文件头。
+**回查旧运行。** 旧报告的六项参照依次为门禁回环时间占比低于 15%、作者每阶段读框架和扩展至多 20 次、读取检查器源码 0 次、同一检查项失败至多 2 次、spec 阶段上下文增量不超过 150K、每阶段 verifier 扩展注入不超过 15KB。保留这些值用于解释旧报告，不能据此替当前工作单元评分。发现读取检查器源码时，查原因、后续动作与隔离影响。
 
-计数按调用：同一 run 里同一调用编号的开始与结果事件归并成一次，名称与入参取开始，输出与终态取结果。
-- shell 工具认 bash / pwsh / shell / shell_command。
-- verifier 只认专用 `verifier` 工具与 `subagent_type=verifier` 的 task；其它委派记进 `delegations_unresolved`，是不是审查由人判断。
-- 首次门禁、登记与返工只看有结果的调用，命令报错也算没过；读一份旧门禁报告不是一轮门禁。
-- 归并不了或被宿主输出截断的条目（只有开始、只有结果、同键冲突、跨检查点、`source_truncated`）列在 `incomplete_tool_events`，此时计数只是已观察到的次数；被截断的门禁结果不出结论。
-- 门禁结论另按种类给全程数：`gate_fail_by_kind`、`gate_unknown_by_kind`（harness / story_register / story_check / review_check / deliver 分计，没结果、冲突或截断记判不了）；审查结论值另计 `review_results`。公共事件里入参或结果被截断、结果缺失的调用，本 run 保全了 dsh 原生会话时，由同一原生调用（同 callId、只在一个会话里、工具名一致、原生结果只有一份）补齐那一侧再分类计数，补齐次数记 `tool_calls_completed_from_native`；认不出同一调用或原生结果冲突的照旧判不了。`gate_rounds_with_fail` 只数原生 harness，不能用它为 0 概括本轮没有 FAIL；交付门一次过也不说明之前的检查、审查与返修没发生。
-- 有保全的 dsh 原生会话时，`delegations` 按原生调用认委派角色：派出去的是产品生成的 Story 派审载体、蓝图质询载体或阅读图任务就是那一类审查，子会话写了需求 `blueprint/` 下的设计产物是蓝图作者，专用 `verifier` 是阶段审查，其余 `unresolved` 带 label 交人判；同一常驻子代理经 `send_message` 复用时，**仅真正发出任务载体或明确修订复核指令才计为派发**（纯进度询问/控制消息记入 `non_dispatch_messages`，既不新建任务也不占用下一轮收尾），按派发窗口逐轮配对收尾通知，窗口内关联不唯一时留 unknown；**指定路径先记预期报告（`expected_report_file` / `story_review_expected_reports`），仅当本轮读者子会话成功写出并绑定同一材料键的原件（或历史前合同 `recorded_report`）才计入实际报告（`story_review_actual_reports` / `story_review_unique_reports`）**；每个子会话/派发轮次给原生登记/派发到收尾通知的观察跨度（含等待，不是纯推理时间）与收尾状态，没有收尾通知的是 unknown。Story 业务审查结论与收尾状态、父方接收结果分开记录，并同时记录成文登记时间。2.0.6 审查对象与报告接收按本版合同取证；旧运行按当时报告协议只读识别。未知/缺原件保 unknown，结构提取不代产品与语义评审。没有保全原件时整项为 null。
-- 隔离越界扫描（`isolation_boundary`）以本 Case 真实 `workspace` 与可证明的专属需求系统副本（绝不放行整个 `sw-sys` 父目录或旁案）为授权范围，按工具调用实际 `cwd`（含命令内目录切换）和独立语句/管道段解析相对路径、动态拼接/宿主私有会话库访问（如 `.dsh/sessions`）、绝对路径越界以及 DSH `read_image` 看图工具（配对同一 `tool_call_id` 核实际 `<path>` 与图像服务返回），同时覆盖父会话与保全的独立子会话（读者/质询者各自归因，不互相掩盖或互补）；按 `initial` / `update` 分段标注污染范围，并将带路径的纯打印/说明文字（`mentions_only`）与实际读取/列举严格分开，失败（`failed_access`）、缺返回（`unknown_outcome`）、截断（`truncated_unverified`）与输出不足/混合多语句无法唯一归属返回（`needs_review`）分别标明，不凭混合非空文本断言实际读出。实时 `poll`、检查点评审与终态复核共用同一只读入口 `measure_run.scan_events_isolation`。执行脚本文件本身（非 `-e`/`-c` 内联读取）不因参数文本包含 `open(` / `readFile` 被误计为读取 checker 源码。
-- `context_growth` 是首末两次请求的 context_total 读数之差，不是单阶段净上下文。
-- `*_gap_sec` 仍是事件间隔估计；并发调用相互重叠，不能相加成墙钟。
+**委派与收件。** 有 DSH 原生会话时对照 `delegations`、实际任务、被审对象和终答。派发、改稿复核、进展问询和控制消息分开。复用会话要按每次派发窗口配对。无法唯一关联的留未知。
 
-旧运行要按新口径看，在评审证据目录另存重投影与重测结果，不改原运行记录。
+`expected_report_file` 和 `story_review_expected_reports` 只表示预期位置。对照 `story_review_actual_reports` 和 `story_review_unique_reports` 还原本轮实际报告。核本轮读者、同一材料和实际报告，再查父方是否接收。委派跨度含等待。缺少原件不能据角色标签推定审查已完成。旧版登记、阶段计数、读取次数与上下文阈值只按原版合同回查。
 
-第 3 项是调查信号：记录作者为何读 checker、读后做了什么，与产物、性能、Knowledge 应用及跨 Case 重复情况一起判断（[根契约 §6](../AGENTS.md#6-独立评审)）。
+**访问边界。** 实时、检查点与终态都用 `measure_run.scan_events_isolation`，核父会话和保全的子会话。逐案检查工作区与专属系统副本。解析真实 cwd、目录切换、动态路径及 `read_image` 的路径和返回。命令参数里出现读取代码不证明真的读了源码。
+
+区分仅提及、访问失败、结果未知、截断和需人工核对的混合输出。维护者按 §6.2 查实读了什么、谁读、怎样影响交付。旧案按新口径重算时另存结果，不能改原始运行记录。
 
 ### 6.2 从证据还原行为
 
