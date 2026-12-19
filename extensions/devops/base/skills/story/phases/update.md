@@ -1,14 +1,45 @@
 # 更新已有单
 
-已有单收到新材料或业务意见，用 /story update 同步。只拉材料用 /story init。文稿独审和工程独核的退修沿原调用处理。
+已有单收到新材料或业务意见，用 /story update 同步。只拉材料用 /story init。产品独审和工程独核的退修沿原调用处理。
 
-从工程根执行 `node <ext>/devops/base/skills/story/scripts/core/story-cli.mjs update --feature <原单> --update-id <本轮编号> --action <动作>`。下列动作的 `--data` 接 JSON 或文件路径。续办先用 status 读原轮。
+从工程根运行 `node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" update --feature <原单> --update-id <本轮编号> --action <动作>`。`<ext>` 是本页路径里 `/devops/base/` 前的目录，默认 `doc/extensions`。续办先用 status 读原轮。以下 `--data` 接 JSON 或工程根相对文件路径。
 
-1. 纯改词以现稿为准，不派工程任务。收到新材料先按本次委托取到新批次，打开实际可读件和图片。外来批注找齐被评底稿、原话、位置和版本。改变行为、范围或安全口径时交原请求与设计责任方决定。
-2. 改前用 inputs 加 `--request "<原话>"`。data 中 sources 列工程相对原件路径，base 指被评稿，targets 列需求目录内本次会改的全部实物，默认仅 AR/story.md。显式受权才列增强图及其依赖。意见 opinions 逐项保留 text、anchor、kind（wording 或 behavior）、涉及的 targets。外来意见写 external 为 true 和被评版 version（正文 SHA256）。原件、备份、材料登记和设计不在改写范围。
-3. prepare 只读比较。按 inspect 逐处核同一前提涉及的条件、图面、异常、验收与不变项。缺底稿或同段冲突保住双方，先处理独立部分。意见用 feedback 交 index、outcome（accepted 采纳、equivalent 已等价、retained 留原决定、pending 未决）和 reason。涉及行为或冲突的决定还要用 authority 引用原责任方的有效决定，核其身份和适用范围。新来稿和提交意见本身不能证明采纳。
-4. 只改本轮获准位置。逐件读回，close 的 data 用目标相对路径为键，值给本轮刚写出的 sha256，未改附 kept 和依据，获准删除给 null 摘要和 deleted 为 true。人改不得冒领。逐项报告已改、保留和未决，缺任何一项不收整轮。关闭不授权施工或上传。
+| 本次输入 | 改前要做的决定 |
+|---|---|
+| 只改措辞 | 按现稿改，不派工程。没有意见要登记时只给变更原话 |
+| 新材料 | 按本次委托取到新批次，打开可读件和图片。acquired 只表示已取得 |
+| 外来批注 | 找被评底稿，按版本与锚点比现稿。缺底稿或同段冲突保留双方。改变行为、范围或安全口径的意见交原请求或正式设计责任方裁定 |
 
-仅当用户要撤回这轮本地改动时，用原编号执行 restore。先核 status 中本轮写后版和人改，冲突时按报告位置对照 record.json 保留的原件处理，不覆盖双方。核实际保留的引用、图源、显示与依赖。需要验证编辑切换时在获权副本上切换后打开。远端正文恢复另走 /story restore。
+## 保留原件，确认本轮写集
 
-知道本次实际执行者和模型时，在 inputs 的 data.actor 给 agent 和 model。未知保持空缺。close 返回业务结果和 usage，账本失败只修原因、按同一编号再 close，不能重做更新。未接通的受管活动不计作已结算。
+仅在有权改增强图时读[同图切换](../reference/svg.md)，先核实际图源、展示件和依赖。inputs 必须在动笔前调用，带 `--request "<变更原话>"`。按需提供以下 data 字段。
+
+- sources 列新原件路径，base 指被评底稿。两者和反馈所用的 authority 都从工程根定位。
+- targets 从本单需求目录定位，列本轮获准改的全部文件，默认仅 `AR/story.md`。意见的 targets 与 close 的路径键也以需求目录为根。原件、备份、登记和设计不能列作改稿目标。
+- opinions 每项保留 text 原话、anchor 唯一定位文字、kind（wording 或 behavior），可给 targets。外来批注另给 external 为 true 和 version（被评正文 SHA256）。已知执行者与模型时用 actor 的 agent、model 记录，未知留空。
+
+prepare 只读。沿 inspect 的位置核同一前提涉及的图文、异常、验收和不变项。按 opinions 的 index 和 route 逐项 feedback，给 reason 和 outcome（accepted 采纳、equivalent 已等价、retained 留原判、pending 未决）。回原决定方的意见收到有效裁定后给 authority，核明谁有权、原决定覆盖什么。当前稿、被评版、来稿和本轮记录都不能充当裁定。依据换版按 issues 回查后重交该条意见。
+
+## 一次措辞更新的参数示例
+
+假设现稿只有一处“返回列表”，用户要求改称“返回清单”。以下分别是上述命令各步的参数。先用 `--action inputs --request "将返回列表改为返回清单"`，附带的 `--data` 为
+
+```json
+{"opinions":[{"text":"将返回列表改为返回清单","anchor":"返回列表","kind":"wording"}]}
+```
+
+prepare 确认第 0 项指向现稿、无冲突后，用 `--action feedback` 提交
+
+```json
+{"index":0,"outcome":"accepted","reason":"仅统一名称，返回位置不变"}
+```
+
+按授权改正文，读回后用 prepare 对照 current。只把本轮亲自写出的字节摘要代入下例的占位，作为 `--action close` 的 data。
+
+```json
+{"AR/story.md":{"sha256":"<写后正文的64位SHA256>"}}
+```
+
+逐件核实，未改附 kept 说明保留依据，获准删除用 null 摘要和 deleted 为 true。不认领人改。按 pending 和 issues 补缺件或裁定再 close，未决时分开报告已改和待办。关闭不授权施工或上传。usage 未结算只修原因并按同编号再 close，不重做业务。经过时间含等待。
+
+用户明确撤回这轮本地更新才用原编号执行 restore。按冲突回件对照 `AR/story-src/updates/<本轮编号>/record.json` 和现场，保留人改及引用，核撤后可读与可编辑。此动作不访问远端。恢复远端正文另走 /story restore。

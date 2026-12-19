@@ -2,6 +2,7 @@
 import hashlib
 import json
 import shutil
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -260,3 +261,36 @@ class Update(unittest.TestCase):
         self.assertEqual(new,(folder/"local/shared.png").read_bytes())
         self.assertTrue(self.story.read_bytes().startswith(before))
         self.assertIn(b"manual.svg",self.story.read_bytes())
+
+        # 旧图不再被引用时，独占该路径的人工图要留下更新后的依赖。
+        nested.write_text(svg('<image href="shared.png"/>'),encoding="utf8")
+        self.story.write_bytes(before)
+        self.action("inputs","--request","只改限额与图片",uid="second",data={"targets":[STORY,"AR/figures/shared.png"]})
+        self.story.write_bytes(before.replace(b"200",b"300"))
+        shared.write_bytes(new)
+        self.action("close",uid="second",data={STORY:{"sha256":sha(self.story)},"AR/figures/shared.png":{"sha256":sha(shared)}})
+        self.story.write_bytes(self.story.read_bytes().replace(b"original.svg",b"manual.svg"))
+        restored=self.action("restore",uid="second")
+        self.assertIn("AR/figures/shared.png",restored["kept"])
+        self.assertEqual(new,shared.read_bytes())
+        self.assertEqual(before.replace(b"original.svg",b"manual.svg"),self.story.read_bytes())
+
+    def test_installed_update_example_is_actionable(self):
+        page=self.root/"doc/extensions/devops/base/skills/story/phases/update.md"
+        doc=page.read_text(encoding="utf8")
+        inputs,feedback,close=[json.loads(body) for body in re.findall(r"\x60\x60\x60json\n(.*?)\n\x60\x60\x60",doc,re.S)]
+        request=re.search(r'--action inputs --request "([^"]+)"',doc)[1]
+        self.story.write_text(DRAFT+"\n返回列表\n",encoding="utf8")
+        self.action("inputs","--request",request,data=inputs)
+        ready=self.action("prepare")
+        self.assertEqual("author",ready["opinions"][feedback["index"]]["route"])
+        self.action("feedback",data=feedback)
+        self.story.write_bytes(self.story.read_bytes().replace("返回列表".encode(),"返回清单".encode()))
+        current=self.action("prepare")["current"]
+        self.assertEqual(sha(self.story),current[STORY])
+        close[STORY]["sha256"]=current[STORY]
+        result=self.action("close",data=close)
+        self.assertEqual({STORY:current[STORY]},result["ownedAfter"])
+        self.assertEqual("closed",result["status"])
+        self.assertTrue(result["usage"]["recorded"])
+        self.assertFalse((self.home/"AR/story-src/publish.json").exists())

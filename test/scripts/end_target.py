@@ -161,80 +161,45 @@ def system_requirement(feature: str) -> bool:
     return str(feature).startswith("AR")
 
 
-def story_delivery(root: Path, features_dir: str, feature: str, story_build: str) -> dict[str, Any]:
-    """脱离旧 `state.json`：只读核 `AR/story.md` 存在非空及 SHA-256，并调用只读 `story-cli check --json`。
-
-    返回 `{ok, review_status, review_verified, story_sha256, problems}`。
-    """
-    story_path = root / features_dir / feature / "AR" / "story.md"
+def story_delivery(root: Path, features_dir: str, feature: str, story_build: str,
+                   acceptance: dict | None = None) -> dict[str, Any]:
+    """本地停点核真实结构。已取得的本单正式编号一并核对，未取得时明确未核。"""
+    basis = acceptance or {}
+    ids = basis.get("ids")
+    result = {"ok": False, "review_status": "unverified_local_draft", "review_verified": False,
+              "story_sha256": None, "acceptance_checked": False, "acceptance_source": basis.get("source"),
+              "acceptance_gap": basis.get("gap") or "未取得本单正式验收编号"}
+    story_path = root / features_dir / feature / "AR/story.md"
     if not story_path.is_file():
-        return {
-            "ok": False,
-            "review_status": "missing",
-            "review_verified": False,
-            "story_sha256": None,
-            "problems": ["本地 Story 文件不存在（AR/story.md）"],
-        }
-    story_bytes = story_path.read_bytes()
-    if not story_bytes.decode("utf-8", errors="replace").strip():
-        return {
-            "ok": False,
-            "review_status": "empty",
-            "review_verified": False,
-            "story_sha256": _sha256_hex(story_bytes),
-            "problems": ["本地 Story 文件为空（AR/story.md）"],
-        }
-    story_sha = _sha256_hex(story_bytes)
-    cli_path = root / story_build
-    if not cli_path.is_file():
-        return {
-            "ok": False,
-            "review_status": "unverified_local_draft",
-            "review_verified": False,
-            "story_sha256": story_sha,
-            "problems": [f"找不到只读结构检查入口：{story_build}"],
-        }
-    proc = subprocess.run(
-        ["node", str(cli_path), "check", "--json", "--feature", feature, "--project-root", str(root)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, cwd=str(root),
-    )
-    rows = [line for line in (proc.stdout or "").splitlines() if line.strip().startswith("{")]
-    parsed = None
-    if rows:
-        try:
-            parsed = json.loads(rows[-1])
-        except ValueError:
-            parsed = None
-    review_verified = bool(isinstance(parsed, dict) and parsed.get("review_verified") is True)
-    review_status = (
-        str(parsed.get("review_status"))
-        if isinstance(parsed, dict) and parsed.get("review_status")
-        else ("verified" if review_verified else "unverified_local_draft")
-    )
-    if proc.returncode == 0 and isinstance(parsed, dict) and parsed.get("ok") is True:
-        return {
-            "ok": True,
-            "review_status": review_status,
-            "review_verified": review_verified,
-            "story_sha256": story_sha,
-            "problems": [],
-        }
-    if isinstance(parsed, dict) and parsed.get("problems"):
-        return {
-            "ok": False,
-            "review_status": review_status,
-            "review_verified": review_verified,
-            "story_sha256": story_sha,
-            "problems": list(parsed["problems"])[:8],
-        }
-    said = [line.strip() for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
-    return {
-        "ok": False,
-        "review_status": review_status,
-        "review_verified": review_verified,
-        "story_sha256": story_sha,
-        "problems": said[:8] or [f"story-cli check 没通过或缺少合法 JSON 回执（退出码 {proc.returncode}）"],
-    }
+        return {**result, "review_status": "missing", "problems": ["本地 Story 文件不存在（AR/story.md）"]}
+    story = story_path.read_bytes()
+    result["story_sha256"] = _sha256_hex(story)
+    if not story.decode("utf8", errors="replace").strip():
+        return {**result, "review_status": "empty", "problems": ["本地 Story 文件为空（AR/story.md）"]}
+    cli = root / story_build
+    if not cli.is_file():
+        return {**result, "problems": [f"找不到只读结构检查入口 {story_build}"]}
+    cmd = ["node", str(cli), "check", "--json", "--feature", feature, "--project-root", str(root)]
+    if ids:
+        cmd.extend(["--acceptance", json.dumps(ids, ensure_ascii=False)])
+        result["acceptance_gap"] = "检查器未确认核过已提供的编号"
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf8", errors="replace", timeout=600, cwd=root)
+        parsed = json.loads(proc.stdout)
+        if not isinstance(parsed, dict):
+            raise ValueError("不是结构检查回件")
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        return {**result, "problems": [f"结构检查未取得有效回件 {exc}"]}
+    if ids and parsed.get("acceptance_checked") is True:
+        result.update(acceptance_checked=True, acceptance_gap=None)
+    result["review_verified"] = parsed.get("review_verified") is True
+    result["review_status"] = parsed.get("review_status") or result["review_status"]
+    problems = list(parsed.get("problems") or [])
+    if ids and not result["acceptance_checked"]:
+        problems.append(result["acceptance_gap"])
+    if not problems and (proc.returncode != 0 or parsed.get("ok") is not True):
+        problems.append(f"结构检查未通过，退出码 {proc.returncode} {proc.stderr[:300]}")
+    return {**result, "ok": not problems, "problems": problems}
 
 
 def story_submitted(
@@ -351,7 +316,7 @@ def _argument(cmd: list[str], name: str) -> str | None:
 
 
 def current_handoff(events_path: Path, feature: str) -> tuple[str | None, list[tuple[list[str], dict]]]:
-    """同一 Case 本轮的实际受理与取件回件。外层运行号和只读查看均不授予交付身份。"""
+    """本轮实际受理、取件和独立交稿回件。外层运行号和只读查看均不授予交付身份。"""
     from measure_run import _iter_events, invocation, receipt, tool_call_view
 
     run_id = None
@@ -379,6 +344,10 @@ def current_handoff(events_path: Path, feature: str) -> tuple[str | None, list[t
             batches.append((cmd, data))
         if subject and subject != feature:
             continue
+        if cmd[0] == "check-component-blueprint.ts" and "--deliver-publication" in cmd:
+            request = _argument(cmd, "--request-file")
+            if subject == feature and request and data.get("status") in {"local","archived"} and isinstance(data.get("document"), str):
+                batches.append((cmd, {**data, "request_file": request}))
         if cmd[0] == "check-component-blueprint.ts" or "--observe" in cmd:
             continue
         if "--prepare-run" in cmd or "--next" in cmd:
@@ -775,11 +744,21 @@ def observe(
     product_work_remaining, unknown, available_next, blueprint_id, blueprint, units, delivery?, materials?}`。"""
     blueprint = blueprint_of(root, features_dir, feature, case)
     phases = responsible_phases(end_at, start_phase)
-    requests = tuple(data["request_file"] for _, data in batches or [] if isinstance(data.get("request_file"), str)
-                     and (root / data["request_file"]).resolve().is_relative_to(root.resolve()))
+    requests = []
+    for cmd, data in batches or ():
+        ref = data.get("request_file")
+        if not isinstance(ref, str) or not (root / ref).resolve().is_relative_to(root.resolve()):
+            continue
+        if "--deliver-publication" in cmd:
+            if end_at["kind"] == "story" and not run_id and isinstance(data.get("document"), str):
+                if (root / data["document"]).resolve() == (root / features_dir / feature / "AR/story.md").resolve():
+                    requests.append((root / ref).resolve().relative_to(root.resolve()).as_posix())
+        elif end_at["kind"] == "source_only":
+            requests.append(ref)
     native = observe_native(
         root, blueprint or "", phases, settle=settle, feature=feature, run_id=run_id,
-        source_requests=requests if end_at["kind"] == "source_only" else (),
+        source_requests=tuple(requests),
+        story_initiated=end_at["kind"] == "story",
     )
     if assembly is not None and any(not assembly.get(k) or assembly[k] != (native.get("framework_pin") or {}).get(k)
                                     for k in ("tree_oid", "release_commit", "source_commit")):
@@ -831,7 +810,8 @@ def observe(
         return facts
 
     if kind == "story":
-        sd = story_delivery(root, features_dir, feature, story_build)
+        basis = native.get("story_acceptance") if native.get("framework_verified") is True else {"gap":"固定包身份未核实"}
+        sd = story_delivery(root, features_dir, feature, story_build, basis)
         if sd["ok"] and end_at["delivery"] == "submitted":
             missing = story_submitted(
                 root, features_dir, feature, system_dir,
@@ -842,13 +822,7 @@ def observe(
         facts.update(
             reached=not missing,
             missing=missing,
-            delivery={
-                "ok": sd["ok"],
-                "kind": end_at["delivery"],
-                "review_status": sd["review_status"],
-                "review_verified": sd["review_verified"],
-                "story_sha256": sd["story_sha256"],
-            },
+            delivery={**sd, "kind": end_at["delivery"]},
         )
         return facts
 

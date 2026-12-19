@@ -13,7 +13,7 @@ description: /story 独立操作入口——init 仅拉取/转换需求材料即
 
 | 命令 | 用途与入口 |
 |---|---|
-| `/story init <编号>` | **只取材料，交本批即止**：运行 `story-cli.mjs init <编号> [--source-dir <本地目录>] [--out <批次目录>] [--json]`；输出原件位置、转换后的可读 `.md` 与抽出图片位置、版本及缺项后立即结束，随后停止（`AR*` 走系统对接，非 `AR` 仅读本地且绝不联网） |
+| `/story init <编号>` | **只取材料，交本批即止**：运行 `story-cli.mjs init <编号> [--source-dir <本地目录>] [--out <批次目录>] [--json]`；输出原件位置、转换后的可读 `.md` 与抽出图片位置、版本及缺项后立即结束，随后停止（明确本地目录时只读本地。按单号取件时 `AR` 前缀走系统对接，其余单号仅读本地） |
 | `/story update <编号>` | 同步已有单的新材料、评审回流或业务意见，按 [phases/update.md](phases/update.md) 执行 `story-cli.mjs update --feature <编号> --update-id <本轮编号> --action inputs\|prepare\|status\|close\|restore\|feedback` |
 | `/story archive <AR>` | 仅按用户明确的本单稿件与覆盖许可，用 `story-cli.mjs publish --feature <AR> --archive`。指定版本带 --sha256。先核旧操作，已发待核仅查原件。缺同版有效独审或仍缺附件时保留委托，不能绕过守门直接调渠道。 |
 | `/story restore <AR>` | 仅按本次明确授权，用 `story-cli.mjs publish --feature <AR> --restore [--archive-id <id>]` 恢复覆盖前正文。保留本地稿，第三方已改则交回差异。用户取消该冲突才带 --cancel-conflict 和本次 conflict_version，版本变化需重新核实。 |

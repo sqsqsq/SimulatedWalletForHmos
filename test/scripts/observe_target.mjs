@@ -15,13 +15,14 @@ const [rootArg = '', blueprintId = '', phaseList = ''] = rawArgs;
 const root = path.resolve(rootArg || '.');
 let targetFeature = '';
 const sourceRequests = [];
+let storyInitiated = false;
 let explicitRunId = '';
 for (let i = 3; i < rawArgs.length; i += 1) {
   if (rawArgs[i] === '--feature') { targetFeature = String(rawArgs[i + 1] ?? '').trim(); i += 1; }
   else if (rawArgs[i] === '--run-id') { explicitRunId = String(rawArgs[i + 1] ?? '').trim(); i += 1; }
   else if (rawArgs[i] === '--source-request') sourceRequests.push(rawArgs[++i]);
   else if (rawArgs[i] === '--expected-results') { i += 1; }
-  else if (rawArgs[i] === '--story-initiated') { /* 兼容旧调用参数，3.1 不再依赖 state.json 硬门 */ }
+  else if (rawArgs[i] === '--story-initiated') storyInitiated = true;
 }
 
 const requestedPhases = phaseList.split(',').map(s => s.trim()).filter(Boolean);
@@ -83,11 +84,10 @@ function loadIsolatedNative(projectRoot) {
     if (actual !== entry.sha256) throw new Error('固定包文件漂移：' + entry.path);
   }
   out.framework_pin = { tree_oid: tree, release_commit: pin.release_commit, source_commit: release.source_commit };
-  const accessCandidates = [
-    path.join(projectRoot, 'doc', 'extensions', 'devops', 'base', 'hooks', 'shared', 'framework-access.mjs'),
-    path.join(projectRoot, 'doc', 'extensions', 'base', 'hooks', 'shared', 'framework-access.mjs'),
-  ];
-  const accessPath = accessCandidates.find(p => fs.existsSync(p)) ?? null;
+  const ext = readConfigSafe(projectRoot).paths?.extension_dir ?? 'doc/extensions';
+  const access = path.resolve(projectRoot,ext,'devops/base/hooks/shared/framework-access.mjs');
+  const accessPath = fs.existsSync(access) && fs.realpathSync(access).startsWith(fs.realpathSync(projectRoot)+path.sep)
+    ? access : null;
   const req = createRequire(pkgPath);
   req('ts-node').register({ project: path.join(harness, 'tsconfig.json'), transpileOnly: true });
   return {
@@ -144,6 +144,8 @@ function observeGoalStatusProjection(native, featuresDirRel, featureId, reqRunId
   const input = { projectRoot, frameworkRoot, manifest };
   const design = util('initial-design-delivery');
   const source = initial ? design.readInitialDesignSource(projectRoot, frameworkRoot, manifest) : null;
+  if (storyInitiated && initial && source?.intake && !source.originGap)
+    storyRequest = {source, options:design.initialDesignRequestOptions(projectRoot,frameworkRoot,manifest)};
   const intent = source?.intake?.design_intent;
   const target = intent?.source_only ? 'source_only' : intent?.design_only ? 'design'
     : initial && design.initialDesignVerificationOnly(manifest) ? 'verification' : end?.completion_target;
@@ -215,7 +217,7 @@ try {
 }
 
 // 只取外部材料也有原生受理文件和用户原话，没有工程运行。用固定包复核原件与辅助件。
-for (const rel of new Set(sourceRequests)) {
+for (const rel of new Set(storyInitiated ? [] : sourceRequests)) {
   try {
     const requestFile = path.resolve(root, rel);
     const request = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
@@ -240,6 +242,7 @@ for (const rel of new Set(sourceRequests)) {
   }
 }
 
+let storyRequest;
 // 1. 原生 goal-status 投影（只读）
 try {
   const gs = observeGoalStatusProjection(native, featuresDirRel, feature, explicitRunId);
@@ -290,7 +293,7 @@ if (blueprintId) {
         path: path.relative(native.root, path.dirname(u.canonicalPath)).replace(/\\/g, '/'),
       })) : [];
       read = {
-        status: 'ok',
+        status: 'ok', blueprint: checked.blueprint,
         admitted,
         projection: { status: projStatus },
         canonical_path: path.relative(native.root, checked.canonicalPath).replace(/\\/g, '/'),
@@ -316,6 +319,48 @@ out.blueprint = {
   canonical_path: read.canonical_path ?? null,
   issues: issueText(read.issues),
 };
+
+// 短设计只能用本次原请求核准的子集。完整设计读取同单、已准入正式对象的类型化验收。
+function storyAcceptance() {
+  if (!blueprintId || blueprintId!==feature || read.status!=='ok' || read.blueprint?.blueprint_id!==feature)
+    return {gap:'没有可核实的同单正式设计'};
+  const util = name=>native.module('scripts/utils/'+name+'.ts');
+  if (explicitRunId && (!storyRequest || out.delivery_projection?.feature!==feature))
+    return {gap:'当前运行缺少可核实的原设计请求'};
+  if (!explicitRunId && sourceRequests.length) {
+    if (new Set(sourceRequests).size!==1) return {gap:'本次有多份独立交稿请求，无法唯一定位原件'};
+    const options={projectRoot:root,frameworkRoot:native.frameworkRoot,blueprintId,requestFile:sourceRequests[0]};
+    const source=util('automatic-request').prepareDesignRequest({...options,readonly:true});
+    if (!source.intake || source.originGap || !['local','archive'].includes(source.intake.design_intent?.publication))
+      return {gap:'本次独立交稿的原请求不可核'};
+    storyRequest={options,source};
+  }
+  const source=storyRequest?.source;
+  if (source?.intake.policy.blueprint==='compact') {
+    const file=source.requestFile;
+    const original=fs.readFileSync(file,'utf8');
+    if (!util('design-publication').compactPublicationBound(storyRequest.options) ||
+        fs.readFileSync(file,'utf8')!==original) return {gap:'短蓝图缺本单同版验收绑定'};
+    return {ids:JSON.parse(original).blueprint.acceptance_ids,source:storyRequest.options.requestFile};
+  }
+  const bp=read.blueprint;
+  if (!read.admitted || bp.review_summary?.admission?.status!=='pass') return {gap:'完整设计尚未准入'};
+  if (source) {
+    const scope=util('blueprint-requirement-traceability').currentScopeItems(bp);
+    if (!source.currentScopeItems.length || source.currentScopeItems.some(item=>!scope.some(entry=>
+      entry.item_id===item.item_id && entry.source_ref===item.source_ref && entry.source_sha256===item.source_sha256)))
+      return {gap:'完整设计和本单当前来源不一致'};
+  }
+  const {acceptance}=util('blueprint-skill-projection').selectBlueprintRequestContent(bp);
+  const ids=new Set(['criteria','boundaries','performance'].flatMap(key=>
+    Array.isArray(acceptance?.[key]) ? acceptance[key].map(item=>item.id).filter(id=>typeof id==='string' && id.trim()) : []));
+  return ids.size ? {ids:[...ids],source:read.canonical_path} : {gap:'正式设计未列可核的验收编号'};
+}
+
+if (storyInitiated) {
+  try { out.story_acceptance=storyAcceptance(); }
+  catch (error) { out.story_acceptance={gap:'本单验收依据不可读 '+error.message}; }
+}
 
 if (read.status === 'ok' && read.admitted) {
   const cuPath = native.module('scripts/utils/change-unit-path.ts');
