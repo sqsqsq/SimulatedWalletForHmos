@@ -228,7 +228,8 @@
     "editable": [
       "AR/story.md",
       "AR/story-src/doc-refresh.md",
-      "AR/story-src/figures/**"
+      "AR/story-src/figures/**",
+      "AR/figures/**"
     ],
     "regenerate": [
       "AR/story-src/materials.json"

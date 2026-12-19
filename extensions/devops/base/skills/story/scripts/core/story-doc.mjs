@@ -1,3 +1,4 @@
+import { canonicalJson, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 import * as fs from 'node:fs';
 export function norm(s) {
   return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
@@ -250,4 +251,32 @@ export function chapterStructureProblems(ch, view) {
     problems.push(`「${ch.title}」没有图——章节合同要这一章有一张覆盖主路径与全部分支去向的总览图；按画图语言的围栏认，位置不限（章首那段或总览小节），代码围栏不算`);
   }
   return problems;
+}
+
+/** 用实际字节与有序依据标识同一版。嵌入图已经包含在正文中。 */
+export function describeEdition({storyBytes, figureAssets, basisIdentity}) {
+  if (!storyBytes?.length || !Array.isArray(figureAssets) || !basisIdentity || !Object.keys(basisIdentity).length)
+    throw new Error('缺正文、实图列表或有效依据身份，不能认定版次');
+  const digest = value => sha256Hex(canonicalJson(value));
+  const figures = figureAssets.map(({id, path, bytes, sha256, view_sha256}) => {
+    const hash = bytes?.length ? sha256Hex(bytes) : sha256;
+    if (!id || !path || !/^[a-f0-9]{64}$/.test(hash)) throw new Error('图源缺件或摘要无效 ' + path);
+    return {id, path, sha256:hash, ...(view_sha256 ? {view_sha256} : {})};
+  }).sort((a,b) => a.path.localeCompare(b.path) || a.id.localeCompare(b.id));
+  const edition = {story_sha256:sha256Hex(storyBytes), figures_digest:digest(figures), basis_digest:digest(basisIdentity)};
+  return {...edition, figures, edition_id:digest(edition)};
+}
+
+/** 仅供原请求确认后的意图调用，绝不由文件是否存在反推委托。 */
+export function decideStory(originalId, scale, intent) {
+  if (!originalId?.trim() || !['micro','small','medium','complex'].includes(scale)
+      || !['unspecified','local_story','archive','exclude','write'].includes(intent))
+    return {status:'missing_input'};
+  const answer = {escalate_scale:false};
+  if (intent === 'archive') return {...answer,should_write:false,route:'standalone_archive'};
+  if (intent === 'local_story') return {...answer,should_write:true,stop_at:'local_story'};
+  const required = /^AR(?:-|\d)/.test(originalId) || ['medium','complex'].includes(scale);
+  if (intent === 'exclude' && required) return {status:'conflict'};
+  if (required || intent === 'write') return {...answer,should_write:true};
+  return {...answer,should_write:false,reason:'scale_exempt'};
 }

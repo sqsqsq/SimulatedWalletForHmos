@@ -14,7 +14,7 @@ description: /story 独立操作入口——init 仅拉取/转换需求材料即
 | 命令 | 用途与入口 |
 |---|---|
 | `/story init <编号>` | **只取材料，交本批即止**：运行 `story-cli.mjs init <编号> [--source-dir <本地目录>] [--out <批次目录>] [--json]`；输出原件位置、转换后的可读 `.md` 与抽出图片位置、版本及缺项后立即结束，随后停止（`AR*` 走系统对接，非 `AR` 仅读本地且绝不联网） |
-| `/story update <编号>` | 同步已有单的新材料、评审回流或业务意见，按 [phases/update.md](phases/update.md) 执行 `story-cli.mjs update --feature <编号> --action inputs\|prepare\|status\|close\|restore\|feedback` |
+| `/story update <编号>` | 同步已有单的新材料、评审回流或业务意见，按 [phases/update.md](phases/update.md) 执行 `story-cli.mjs update --feature <编号> --update-id <本轮编号> --action inputs\|prepare\|status\|close\|restore\|feedback` |
 | `/story archive <AR>` | 仅在用户对本单明确要求归档时执行 `story-cli.mjs publish --feature <AR> --archive [--with-design-reference]`，逐件上传并读回确认 |
 | `/story restore <AR>` | 恢复远端正文覆盖前备份：`story-cli.mjs publish --feature <AR> --restore [--archive-id <id>]`（只动远端正文，先核冲突） |
 | `/story adapt` | 转读 [../story-adaptation/SKILL.md](../story-adaptation/SKILL.md) 完成当前仓只读检查、知识适配与游标登记 |
