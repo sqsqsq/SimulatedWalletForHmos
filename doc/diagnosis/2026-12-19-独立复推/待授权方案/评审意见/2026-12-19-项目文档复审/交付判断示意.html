@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>现在能交什么？ · DevOps 文档读图样例</title>
+<style>
+/* wyk-design tokens — Claude + DSH + Multica unified offline visual baseline */
+:root {
+  color-scheme: light dark;
+  --bg-canvas: #f6f5f2;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f0efeb;
+  --bg-hover: #eae8e2;
+  --border: #e4e2dc;
+  --border-strong: #d0cdc5;
+  --text: #1c1e21;
+  --text-muted: #575c64;
+  --accent: #29599b;
+  --accent-hover: #20477d;
+  --accent-subtle: #ebf1f9;
+  --accent-contrast: #ffffff;
+  --ok-fg: #166534;
+  --ok-bg: #edf7f0;
+  --ok-border: #b7dfc5;
+  --warn-fg: #854d0e;
+  --warn-bg: #fef7e6;
+  --warn-border: #eed08e;
+  --err-fg: #991b1b;
+  --err-bg: #fdecec;
+  --err-border: #f2b8b5;
+  --neutral-fg: #475569;
+  --neutral-bg: #f1f3f5;
+  --neutral-border: #d6dbe0;
+  --shadow-float: 0 8px 24px rgba(28, 30, 33, 0.10), 0 1px 3px rgba(28, 30, 33, 0.06);
+  --font-sans: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  --text-operate: 13px;
+  --text-read: 15px;
+  --lh-operate: 1.45;
+  --lh-read: 1.75;
+  --container-read: 1040px; /* Read 模式默认版心上限，单容器统一左对齐轴线 */
+  --row-h: 34px;
+  --ctl-h: 30px;
+  --radius-ctl: 6px;
+  --radius-panel: 8px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg-canvas: #141517;
+    --bg-surface: #1c1d20;
+    --bg-subtle: #232529;
+    --bg-hover: #2a2d33;
+    --border: #2e3137;
+    --border-strong: #3f434c;
+    --text: #ecebe8;
+    --text-muted: #9ba1aa;
+    --accent: #6ea1e8;
+    --accent-hover: #8ab4ee;
+    --accent-subtle: #1d2a3d;
+    --accent-contrast: #0f141c;
+    --ok-fg: #6ee79a;
+    --ok-bg: #152a1e;
+    --ok-border: #244d35;
+    --warn-fg: #f5c451;
+    --warn-bg: #2c2312;
+    --warn-border: #54411b;
+    --err-fg: #f88989;
+    --err-bg: #2e1719;
+    --err-border: #5c282c;
+    --neutral-fg: #a3abb5;
+    --neutral-bg: #25282e;
+    --neutral-border: #393e47;
+    --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.30);
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #141517;
+  --bg-surface: #1c1d20;
+  --bg-subtle: #232529;
+  --bg-hover: #2a2d33;
+  --border: #2e3137;
+  --border-strong: #3f434c;
+  --text: #ecebe8;
+  --text-muted: #9ba1aa;
+  --accent: #6ea1e8;
+  --accent-hover: #8ab4ee;
+  --accent-subtle: #1d2a3d;
+  --accent-contrast: #0f141c;
+  --ok-fg: #6ee79a;
+  --ok-bg: #152a1e;
+  --ok-border: #244d35;
+  --warn-fg: #f5c451;
+  --warn-bg: #2c2312;
+  --warn-border: #54411b;
+  --err-fg: #f88989;
+  --err-bg: #2e1719;
+  --err-border: #5c282c;
+  --neutral-fg: #a3abb5;
+  --neutral-bg: #25282e;
+  --neutral-border: #393e47;
+  --shadow-float: 0 10px 28px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.30);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  background: var(--bg-canvas);
+  color: var(--text);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+body.mode-operate { font-size: var(--text-operate); line-height: var(--lh-operate); }
+body.mode-read { font-size: var(--text-read); line-height: var(--lh-read); }
+.num, td.num, th.num, .tabular { font-variant-numeric: tabular-nums; }
+code, pre, .mono { font-family: var(--font-mono); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.badge {
+  display: inline-flex; align-items: center; gap: 4px;
+  padding: 2px 8px; border-radius: var(--radius-ctl);
+  border: 1px solid var(--neutral-border); background: var(--neutral-bg); color: var(--neutral-fg);
+  font-size: 12px; font-weight: 500; line-height: 1.4; white-space: nowrap;
+}
+.badge-ok { border-color: var(--ok-border); background: var(--ok-bg); color: var(--ok-fg); }
+.badge-warn { border-color: var(--warn-border); background: var(--warn-bg); color: var(--warn-fg); }
+.badge-err { border-color: var(--err-border); background: var(--err-bg); color: var(--err-fg); }
+*{box-sizing:border-box}body{margin:0}main{max-width:var(--container-read);margin:0 auto;padding:24px 32px 44px}
+button{font:inherit;cursor:pointer;color:inherit;border:0;background:none;padding:9px 15px;font-weight:600;min-height:44px;line-height:1.45}
+header,.controls,.line{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--border-strong);padding-bottom:13px}
+.brand{font-size:14px;font-weight:650;letter-spacing:.055em}.brand b{color:var(--accent);margin-right:16px}
+header button{font-size:13px;color:var(--text-muted);border:1px solid var(--border-strong);border-radius:6px;min-height:36px}
+h1{font-size:clamp(25px,4.5vw,40px);line-height:1.28;letter-spacing:-.025em;margin:23px 0 9px}h2{font-size:23px;line-height:1.4;margin:0}
+p{margin:0} .muted,footer{color:var(--text-muted)}#caption{min-height:1.8em}
+nav{display:flex;gap:16px;margin-top:24px;border-bottom:1px solid var(--border-strong)}
+nav button{color:var(--text-muted);padding:10px 6px 12px;border-bottom:3px solid transparent}
+nav button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);background:var(--accent-subtle)}nav button:focus-visible{outline:1px dashed var(--text-muted);outline-offset:-3px}
+.controls{padding:19px 0 14px;justify-content:flex-start}
+.controls span{font-size:14px;color:var(--text-muted)}
+#choices{display:flex;gap:8px;flex-wrap:wrap}#choices button{border-radius:7px;background:var(--bg-surface);border:1px solid var(--border-strong);font-size:14px}
+#choices button[aria-pressed=true]{color:var(--accent-contrast);background:var(--accent);border-color:var(--accent)}
+button:hover{box-shadow:inset 0 0 0 1px var(--accent)}
+.map{display:grid;grid-template-columns:31% 10% 59%;align-items:center;position:relative;background:var(--bg-surface);border-radius:14px;border:1px solid var(--border);padding:24px 26px}
+#source{grid-column:1;border-top:4px solid var(--accent);padding:17px 18px 20px;background:var(--accent-subtle);border-radius:0 0 9px 9px}
+#source small{display:block;color:var(--accent);font-size:13px;font-weight:650;margin-bottom:6px}#evidence{margin-top:10px}
+#routes{display:grid;gap:14px;grid-column:3}
+.result{border-left:4px solid var(--hue);padding:11px 15px 12px;border-radius:0 8px 8px 0;background:var(--shade)}
+.ok{--hue:var(--ok-fg);--shade:var(--ok-bg)}.hold{--hue:var(--warn-fg);--shade:var(--warn-bg)}.go{--hue:var(--accent);--shade:var(--accent-subtle)}
+.line{font-weight:650;font-size:16px;gap:4px 12px;line-height:1.6}
+.line strong{font-size:14px;color:var(--hue)}
+.result p{margin-top:4px;font-size:14px;line-height:1.65}
+#lines{position:absolute;inset:0;pointer-events:none;width:100%;height:100%}
+#foot{padding:15px 0 19px;border-bottom:1px solid var(--border);font-size:13px;color:var(--text-muted)}
+footer{margin-top:18px;font-size:13px}footer b{color:var(--text)}
+#all{display:none}#all p{margin:5px 0 12px}#all h3{margin:18px 0 6px}
+@media(max-width:720px){
+main{padding:14px 14px 32px}.brand{font-size:12px}.brand b{margin-right:8px}header{gap:6px}header button{padding:6px}
+nav{display:grid;grid-template-columns:1fr 1fr;gap:4px;margin-top:14px}nav button{font-size:14px;padding:6px 0}
+.controls{display:block;padding-top:10px}.controls span{display:block;margin-bottom:5px}
+#choices{gap:5px}#choices button{font-size:13px;flex:auto;padding:7px}
+.map{display:block;padding:13px}#source{padding:10px 14px 13px}#evidence{margin-top:5px;font-size:14px}#source small{margin-bottom:3px}
+h2{font-size:20px}#routes{padding:19px 0 0 22px;gap:10px}.result{padding:9px 11px}.line{font-size:15px}.line strong{font-size:13px}
+}
+@media print{body,main,#all{color:#17191e!important;background:#fff!important}main{padding:0}button,nav,#live,.controls,#caption{display:none!important}#all{display:block}#all section{break-inside:avoid}#all h3{border-bottom:1px solid #bbb}}
+</style></head>
+<body class="mode-read"><main>
+<header><span class="brand"><b>DevOps</b> 2.0.10　文档读图样例</span><button type="button" id="theme">切换明暗</button></header>
+<h1>现在能交什么？</h1><p id="caption" class="muted">切换条件，沿连线查看每项工作的下一步。</p>
+<nav aria-label="阅读场景"></nav>
+<div class="controls"><span>选择条件</span><div id="choices" role="group" aria-label="选择条件"></div></div>
+<div id="live" aria-live="polite" aria-atomic="true">
+<div class="map"><svg id="lines" role="presentation" aria-hidden="true"></svg><div id="source"><small>根据所选条件</small><h2 id="decision"></h2><p id="evidence"></p></div><div id="routes"></div></div>
+<p id="foot"></p></div>
+<noscript><p>当前没有启用脚本。接手时先核原授权。初稿与独立审查、归档分开判断。实际读取结果和授权不足时，只暂停依赖它的动作。</p></noscript>
+<div id="all"></div>
+<footer><b>如何使用这张图</b>　沿每条线分别判断。缺一份依据，先停依赖它的那一步。<br>2026 年 12 月 19 日 · 依据本仓版本范围和 R1、R2 实施记录。离线示意，不能作为派工或运行许可。</footer>
+</main>
+<script>
+const scenes=[{"title":"接手版本","ask":"拿到一个提交，下一步能做什么？","baseline":"2.0.10 · 已放行后五批，正式实装和真实 CLI 须另行授权。","source":"版本范围「连续实施与评审边界」 ／ 第一批第三轮复评 ／ 后五批实施交回","variants":[["首批通过","按原会话继续","第一批独立复评通过，用户授权后五批连续实施。",[["原会话实施","继续","ok","沿有效计划推进，在真正的依赖处复核。"],["工程比较","留基准","go","R1、R2 各留可重建版本和离线证据。"],["真实 CLI","未授权","hold","末尾合审后再决定，无须在批间等待实跑。"]]],["已有两份基准","保留两份独立依据","R1 和 R2 已有工程基准。本轮消费模型实跑为零。",[["原会话实施","按依赖继续","ok","已验结果可复用。五批交回后由原设计者集中复评。"],["工程比较","限离线","go","两份装配输入可以比较，字节减少不能证明模型少犯错。"],["真实 CLI","未授权","hold","工程基准不能代替正式实装或运行许可。"]]]]},{"title":"材料与图片","ask":"图能打开，读者收到了吗？","baseline":"R1 第四步（S04）的同文对照。这里只说明原生读取者这次收到了什么。","source":"目标 A ／ 软件实现 A 取材与采用 ／ 第一批复评的图片对照 ／ R1 第四步交回","variants":[["本次收到 PNG","能确认收件","同版正文和所引 PNG 已进入原生读取结果。",[["材料交接","已收到","ok","能沿正文引用确认收到的是这张图。"],["图义核实","另核","go","查实际画面和读者判断。收到文件还不能证明读懂。"],["不依赖图的工作","可继续","ok","按已核原件和原授权处理，不等无关结论。"]]],["本次未收到 SVG","只停依赖图的判断","保留了本地图源与链接，但当次原生读取结果中没有这张 SVG。",[["材料交接","未收图","hold","原图和链接都保留，交回具体缺件与影响。"],["图义核实","待核","hold","缺必要画面时保留未核范围，不能签整项通过。"],["不依赖图的工作","可继续","ok","其余材料照常核对。换一张图，要重新核实读者是否收到。"]]]]},{"title":"成稿与归档","ask":"要一份稿，就能上传吗？","baseline":"区分本地初稿与新的外部写入。既有操作结果未知时先查原操作。","source":"目标 B 与 F ／ 实现设计 B、F ／ 版本范围 · 五项上游能力 ／ R1 第五步交回","variants":[["只要本地初稿","交本地初稿","在有写作入口的非微型任务中，用户明确要稿，初稿已通过结构检查。",[["本地文件","可交初稿","ok","交给用户并标明初稿，说明读者能看到的范围。"],["独立审查","尚未证明","go","结构通过不能代替同一版本的独立意见和正式收件。"],["发起上传","不执行","hold","“给我本地稿”没有授权写到需求系统。"]]],["要求归档，缺少独审","保留稿件，先不上传","用户要求归档，但还没有这版新稿的有效独立审查结果。",[["本地文件","保留","ok","保存指定版本和图源，不为归档重写正文。"],["独立审查","缺依据","hold","旧稿的审查结果不能签新版本。"],["发起上传","不执行","hold","上传前要同时核实明确授权和这版稿件的有效审查。"]]],["之前上传结果未知","先查原操作","上一次操作尚未确认，工作稿已经改动。",[["本地文件","保护人改","ok","保留当前稿、旧版原件和仍在使用的图片。"],["原操作","查回执","go","在原有查询权限内核单号、版本、附件与实际读回。"],["再次上传","不执行","hold","未知不等于未写。不能换用当前稿再发一次。"]]]]},{"title":"判断改善","ask":"两次成功，能说明多少？","baseline":"虚构算例，供讨论评价标准。四次任务都应交两项，两次同时达成，一次早败，一次缺证。","source":"评价标准 @60 评审稿 · 怎样判断局部优化是否稳定 ／ 本例不改变现行评分","variants":[["看交付可靠性","已证联合达成 2/4","四次任务都在共同适用范围。缺证的一次仍记未知。",[["两项都达成","2 次","ok","有两份完整的结果证据。"],["提前失败","1 次","hold","保留失败原因和已经发生的消耗。"],["缺少证据","1 次","go","先记未知，不能把本次从分母删掉。"]]],["看完成耗时","另选可比的完成样本","先核终点、任务范围和环境是否相同。这里没有可比用时数据。",[["两项都达成","核可比性","go","只有同等交付、同一终点才进入完成耗时比较。"],["提前失败","另计消耗","hold","提前停止不算完成得更快。"],["缺少证据","保留缺口","go","已知成本计入总投入，缺失部分保持未知。"]]]]}];
+const $=s=>document.querySelector(s), box=$('.map'), root=document.documentElement;
+const write=(parent,tag,str,cls)=>{let e=document.createElement(tag);if(cls)e.className=cls;e.textContent=str;parent.append(e);return e};
+function buttons(area,choices,cb){area.replaceChildren();choices.forEach((s,i)=>{let b=write(area,'button',s);b.type='button';b.onclick=()=>cb(i);})}
+function mark(node,i){[...node.children].forEach((b,n)=>b.setAttribute('aria-pressed',String(i===n)))}
+function draw(){
+ const svg=$('#lines'),c=box.getBoundingClientRect(),start=$('#source').getBoundingClientRect(),items=[...$('#routes').children];
+ if(!items.length||!c.width)return;
+ let small=matchMedia('(max-width:720px)').matches;
+ const x=small?start.left-c.left+6:start.right-c.left-1, y=small?start.bottom-c.top-1:start.top-c.top+start.height/2-1;
+ let d='';
+ for(let el of items){
+ const b=el.getBoundingClientRect(),tx=b.left-c.left-2,ty=b.top-c.top+b.height/2-1,m=small?x:x+(tx-x)*.37;
+ const col=getComputedStyle(el).getPropertyValue('--hue').trim();
+ d+='<path d="M'+x+' '+y+'H'+m+'V'+ty+'H'+(tx-6)+'" fill="none" stroke="'+col+'" stroke-width="1.8" stroke-linejoin="round"/><path d="M'+(tx-7)+' '+(ty-5)+'l7 5 -7 5Z" fill="'+col+'"/>';
+ }
+ svg.innerHTML=d;
+}
+let current;
+function show(i){
+ let v=current.variants[i];mark($('#choices'),i);$('#decision').textContent=v[1];$('#evidence').textContent=v[2];
+ let r=$('#routes');r.replaceChildren();for(let [label,flag,kind,desc] of v[3]){let item=write(r,'section','','result '+kind),line=write(item,'div','','line');write(line,'span',label);write(line,'strong',flag);write(item,'p',desc)}
+ $('#foot').textContent='查阅依据　'+current.source; draw();
+}
+function choose(i){
+ current=scenes[i]; mark($('nav'),i); $('h1').textContent=current.ask;$('#caption').textContent=current.baseline;
+ buttons($('#choices'),current.variants.map(v=>v[0]),show);show(0)
+}
+buttons($('nav'),scenes.map(k=>k.title),choose);
+for(const s of scenes){let e=write($('#all'),'section','');write(e,'h2',s.ask);write(e,'p',s.baseline);for(let [key,out,why,lines] of s.variants){write(e,'h3',key+' · '+out);write(e,'p',why);for(let [title,state,kind,info] of lines)write(e,'p',title+' · '+state+'　'+info)}write(e,'p',s.source)}
+$('#theme').onclick=()=>{root.dataset.theme=(root.dataset.theme|| (matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))==='dark'?'light':'dark'; draw()};
+choose(0);new ResizeObserver(draw).observe(box);window.addEventListener('resize',draw);document.fonts.ready.then(draw);
+</script></body></html>
