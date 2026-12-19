@@ -54,4 +54,4 @@ flowchart TD
 | 维护时要判断什么 | 入口 |
 |---|---|
 | Maison 3.1 哪些能力已有、哪些待对接 | [适配研究](doc/project/maintenance/Maison-3.1-适配研究/README.md) · [入口与交付边界](doc/project/maintenance/Maison-3.1-适配研究/2026-12-17-需求入口与交付边界讨论.md) · [资料迁移与取证记录](doc/project/maintenance/Maison-3.1-适配研究/2026-12-17-资料迁移与取证记录.md) |
-| 什么时候找 Carbon、DSH 或 Neon，怎样在原会话接回结果 | [跨宿主协作与收件](doc/project/maintenance/跨宿主协作与收件.md) |
+| 什么时候找 Carbon、DSH 或 Neon，怎样在原会话接回结果 | [跨宿主协作与收件](tools/collaboration/README.md) |

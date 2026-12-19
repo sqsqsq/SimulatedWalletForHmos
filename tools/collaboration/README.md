@@ -1,13 +1,13 @@
 # 跨宿主协作与收件
 
-这是维护者的操作手册。只在调查、讨论、交回和独立检视时打开，不装入 DevOps 插件，不发送给需求消费模型。用户当前授权、[项目契约](../../../AGENTS.md)和本机模型列表优先。下文的会话名是本机定位线索，不是授权凭据。
+这是维护者的操作手册。只在调查、讨论、交回和独立检视时打开，不装入 DevOps 插件，不发送给需求消费模型。用户当前授权、[项目契约](../../AGENTS.md)和本机模型列表优先。下文的会话名是本机定位线索，不是授权凭据。
 
 ## 先选工作，再选模型
 
 | 工作 | 本项目默认负责者 | 交出的内容与边界 |
 |---|---|---|
 | 查原话、历史事故、版本差异、接口与反例 | DeepSeek Harness（DSH） | 交基线、原文位置、实得、相反例与未查范围。按本机供应商分组核型号，定向取证可用火山或蓝区百炼 DeepSeek，资料交叉核查可用火山 MiniMax，复杂接口可用 GLM，跨材料比较可用 Qwen |
-| 设计质疑、替代方案、失效推演 | AntiGravity 的 Gemini Carbon | 交它最反对的前提、能使方案失败的最小输入、可替换实现、代价与证伪办法。用脱敏情境讨论即可时，不给工程读写任务 |
+| 研究、方案主笔、替代方案、失效推演 | AntiGravity 的 Gemini Carbon | 由主设计者给问题、事实和边界，Carbon 交具体设计、最反对的前提、能使方案失败的最小输入、可替换实现、代价与证伪办法。用脱敏情境讨论即可时，不给工程读写任务 |
 | 归因、设计取舍、独立终审 | Codex 主设计者 Astra | 核关键原件与最终接收者，裁定意见，整合设计。调查、计数、盲读和接口追踪优先给 DSH，按用户级约定默认不开 Sol、Luna 或其他 Codex 子代理 |
 | 具体需求实施、测试、返修和提交 | 用户指定的 AntiGravity Neon（High） | 仅在另有开发授权时交给指定工程和会话。Carbon、DSH 和 Codex 都不接管这项工作 |
 
@@ -17,29 +17,27 @@
 
 独立任务优先各开一个 ACP 进程和新会话。需要旧讨论上下文才走桌面。单次固定配置也可用 headless。本机实测版本 `0.3.0-rc.2`。两种命令行各跑过两路并发，分别取得各自的会话、终态和答案。这里验证的是分开调用的 DSH 会话，未验证 DSH 内部递归派工。直接复用现有进程和标准输入输出，无需常驻服务。
 
+### 直接使用仓内工具
+
+在仓库根目录用 Python 3 和可用的 `dsh`。每个 ACP 进程只接一个明确授权的摘录，从 UTF-8 标准输入读取，独立任务由调用端并行启动。示例只传一行无敏感信息的设计问题。项目实际任务须先选准原文和行号，避免把上轮结论当作原件。
+
+```powershell
+$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+'用户要求仅取件。若随后仍开始写稿，最早要核哪个入口？' |
+    python -X utf8 tools/collaboration/dsh-acp.py volcengine deepseek-v4.1-flash '【取件核对-本轮序号】'
+```
+
+[dsh-acp.py](dsh-acp.py) 使用临时空目录和只读覆盖，核对当前会话的供应商、型号，向标准错误输出本次标记和会话句柄，只向标准输出交回已匹配的最终正文和身份。要换百炼就同时换为 `bailian deepseek-v4.1-flash-1017`。给调查者与独审者分别选原始依据，独审不附调查结论。多个进程按各自句柄等待，不共享上下文。任务进行中可并行处理别的设计工作。
+
+该工具适合只读摘录讨论，不授权模型查仓。客户端不提供文件和终端能力，拒绝权限请求，观察到工具调用即不签收。超时参数 `--timeout` 按秒计，默认 300。中断或返回非零先核原会话，不自动再发。终答匹配只能证明收到了答复，仍要对照原件。
+
 ### ACP 的选型与接回
 
 本机用户配置在 `%USERPROFILE%\.dsh\profiles\acp\cordis.patch.yml`。desktop 的 `llm-pi-ai.config.providers` 提供模型目录。`agent-default-model` 和 `acp` **各有默认值**，两处都从 desktop 的 `agent-default-model.config` 取供应商和模型。只改第一处时，实际 `session/new` 仍选中了独立账号。子代理选型用 `tool-subagent.config.modelSelection` 和 desktop 的 `subagent-model-selection-settings`，后者在 ACP 原配置里不存在，须通过 `insert` 装入。主会话七个自定义型号和子代理允许的两个型号是两份不同范围。不要复制桌面权限、界面插件和凭据。
 
 本次是一次性同步。desktop 改动后，重新比对上述配置与新会话回显。仅在本机筛选配置字段，不转发整份 dump。实测默认火山方舟 MiniMax M4。定向取证用蓝区百炼 `bailian / deepseek-v4.1-flash-1017` 或火山方舟 `volcengine / deepseek-v4.1-flash`。不要用显示名称猜账号。
 
-1. 每个只需摘录的任务在独立空目录启动 `dsh --profile acp --patch <本次只读覆盖文件>`。把下面的 YAML 放在临时目录。只传本题必要摘录，不能把空目录当作物理隔离。需查仓库时另核工程、授权与可读取目录。标准输入输出用 UTF-8，每行一个 JSON-RPC 2.0 消息。每个请求用不同的 `id`，按同一 `id` 接结果。
-2. 依次发下面四个请求。`session/new` 返回 `sessionId` 和 `configOptions`。从 `id=model` 的分组 `options` 中找对应供应商，取子项原样的 `value` 字符串。第三步回显的 `currentValue` 与它一致后再发材料。若型号不可用，停止本项，不能回落到默认账号。
-3. 只拼该会话 `session/update` 的 `agent_message_chunk` 文本。拒绝本次未授权的权限请求，不提供客户端读写或终端。第四个请求收到 `stopReason=end_turn`、正文非空、题号匹配再交主控核原件。取消、超时、缺答和权限等待分别报告。退出前关闭标准输入。并发时每一路独自收尾，不按先后顺序配对。
-4. 主控可用可等待的进程执行以上对话，在同一活跃回合中继续自己的工作，按进程句柄取最终结果。断线先查原调用。不同事故要给足能区分因果的原文，一份对照表只取表头会让核查失效。
-
-```yaml
-- id: permission
-  name: '@deepseek-ai/dsh-permission-presets'
-  config: {defaultPreset: read-only}
-```
-
-```jsonl
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}}
-{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"<授权绝对目录>","mcpServers":[]}}
-{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"<本次会话>","configId":"model","value":"[\"volcengine\",\"deepseek-v4.1-flash\"]"}}
-{"jsonrpc":"2.0","id":4,"method":"session/prompt","params":{"sessionId":"<本次会话>","prompt":[{"type":"text","text":"<本次标记、问题和摘录>"}]}}
-```
+[脚本](dsh-acp.py)保留实测协议。`session/new` 返回分组型号，`session/set_config_option` 选定，`session/prompt` 按请求号和会话收件。只拼本次 `agent_message_chunk`，核 `end_turn`、本次标记和非空答复。临时只读配置不会更改共享默认值。空目录不等于物理隔离。
 
 ### headless 单次任务
 
@@ -67,14 +65,15 @@
 
 发送后先并行推进自己的设计。只需等结果时，优先等已有只读接收命令。没有可用接收命令时，保持本轮活动，在等待间隔后只读目标线程的状态。开始可隔十几秒，长时间生成改为约一分钟。状态未变不反复抓全文或截图。每次等待后重新核目标会话，当前用户指令优先。
 
-- **DSH 的现成接收方式。** 本机已有 `output/scratch/2026-12-17-项目资料梳理/wait-dsh-reply.py`。它是本地辅助，不随仓分发。使用前核脚本的 `SESSION` 确实指向已授权的当前工程和原会话，且 Python 可用 zstandard。路径不符或无文件则走界面。不要把旧会话 ID 当本次结果。命令只读，不派发。
+- **DSH 桌面收件。** [wait-dsh-reply.py](wait-dsh-reply.py) 只读取本次显式指定的会话。先核对工程、会话和本次标记，确认 Python 可用 zstandard。此命令只读，不派发。格式变化或无法定位时回界面核实。
 - **AntiGravity 的接收方式。** 在目标线程找到完整标记和本条用户消息，确认其后的 `Agent said` 属于本次，再读已完成的可见答复。列表父项和子项可能重复呈现同一段文字，只取一个层次，保留正式答复里的代码、表格和限制。不采集思考、隐藏字段或无关会话。长答复若界面折叠或虚拟滚动，展开并核头尾后才视为完整。
 
 ```powershell
 # 在项目根执行。用已经在界面看见的本轮标记或消息 ID 代入，二选一。
-$receiver = 'output/scratch/2026-12-17-项目资料梳理/wait-dsh-reply.py'
-python -X utf8 $receiver --marker '【本轮唯一标记】' --timeout 1800
-python -X utf8 $receiver --message-id '本轮用户消息ID' --include-children --timeout 1800
+$receiver = 'tools/collaboration/wait-dsh-reply.py'
+$session = '已核实的会话目录\session.v4.jsonl.zstd'
+python -X utf8 $receiver --session $session --marker '【本轮唯一标记】' --timeout 1800
+python -X utf8 $receiver --session $session --message-id '本轮用户消息ID' --include-children --timeout 1800
 ```
 
 接收脚本按 `source.kind=user` 的真实 `user/message` 锁定消息与 turn，只认这轮 `turn/end` 的 `reason.kind=completed` 和最后一条公开 `assistant/message`。`agent/turn-stopping` 可能早于正式结束。`--include-children` 只核该次父请求登记的直接子项，需再比派工数量、实际子项、回答和缺答。未登记或下一轮追加的任务另核。队列、超时、歧义、中断、等待输入、完成但缺终答都不能算完成。超时继续查同一 ID。
