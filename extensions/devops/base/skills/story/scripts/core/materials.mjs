@@ -352,7 +352,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
   manifest.digest = `sha256:${sha256Hex(canonicalJson(digestRows)).slice(0, 16)}`;
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'materials.json'), manifest);
   const materialBasis = computeMaterialBasisFromDoc(manifest);
-  const inventoryPath = `${posix(path.relative(path.resolve(projectRoot), featureDir))}/AR/story-src/.material-gaps.json`;
+  const inventoryPath = `${posix(path.relative(path.resolve(projectRoot), featureDir))}/AR/story-src/materials.json`;
   return { ok: true, feature, digest: manifest.digest, material_basis: materialBasis, inventory_path: inventoryPath, imported, reused, meetings, drafts, held, direct };
 }
 
@@ -434,6 +434,10 @@ export function applyMeetingCorrections(projectRoot, feature, { meeting = null, 
     }
     if (!fs.existsSync(rawAbs)) { problems.push(`${rawRel} 缺失`); continue; }
     const rawBytes = fs.readFileSync(rawAbs);
+    if (fileDigest(path.join(featureDir,it.source.path))!==it.source.sha256 || sha256Hex(rawBytes)!==it.reading.sha256) {
+      problems.push(folderRel+' 会议原件或原始可读稿已变，请先核对登记版本');
+      continue;
+    }
     const rawText = rawBytes.toString('utf-8').replace(/^\uFEFF/, '');
     const endsNl = rawText.endsWith('\n');
     const rawLines = rawText === '' ? [] : (endsNl ? rawText.slice(0, -1) : rawText).split(/\r?\n/);
@@ -736,9 +740,6 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
     return exactAdopted?.readable?.path ? `${paths.featureRel}/${posix(exactAdopted.readable.path)}` : null;
   };
   const assetRows = (manifest.files ?? []).filter(isRealImageRow);
-  const docRefreshAbs = path.join(paths.featureRoot, 'AR', 'story-src', 'doc-refresh.md');
-  const docRefreshRel = fs.existsSync(docRefreshAbs) ? `${paths.featureRel}/AR/story-src/doc-refresh.md` : null;
-
   const bp = designRead?.blueprint ?? null;
   const bpRefNotes = new Map();
   const nodeNoteByRef = new Map();
@@ -823,14 +824,36 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
         ...(draftPath ? { draftPath } : {}),
         adopted: isAdopted,
       };
-      if (isAdopted) {
-        adoptedMaterials.push(entry);
-        if (s.kind === 'meeting') {
-          const adoptedCorr = Array.isArray(v.evidence?.adopted_corrections) ? v.evidence.adopted_corrections : null;
-          meetings.push({ rawPath: readingPath || srcPath, originalPath: srcPath, evidencePath, adoptedCorrections: adoptedCorr, refreshPath: docRefreshRel, version: v.version });
+      if (isAdopted) adoptedMaterials.push(entry);
+      else inventoryMaterials.push(entry);
+      if (s.kind==='meeting') {
+        const conflict=conflictFiles.some(f=>f.source_id===s.source_id && f.version===v.version);
+        if (isAdopted || conflict || v===s.versions.at(-1)) {
+          const gap=(ref,reason)=>adoptedGaps.push({kind:'meeting',id:s.source_id,version:v.version,path:ref,reason});
+          const valid=(ref,digest)=>{
+            if (ref && digest && fileDigest(resolveAuthorizedPath(paths.root,[paths.featureRoot],ref))===digest) return true;
+            gap(ref,'会议原件缺失或摘要与登记不一致，请核对本版留存');
+            return false;
+          };
+          const originalOk=valid(srcPath,v.original?.sha256);
+          const rawOk=valid(readingPath,v.readable?.sha256);
+          const proof=v.evidence;
+          const draft=fileDigest(path.join(paths.featureRoot,v.dir,'corrections.json'));
+          let usable=false;
+          if (proof) {
+            const intact=valid(evidencePath,proof.sha256);
+            const sameRaw=proof.raw_sha256===v.readable?.sha256;
+            if (!sameRaw) gap(readingPath,'更正不属于本版会议原文');
+            const changed=designRead?.source_index?.sources.some(row=>
+              row.path.split('#')[0]===evidencePath && normSha(row.sha256)!==proof.sha256);
+            if (changed) gap(evidencePath,'登记更正与蓝图引用的版本不同，请核对所选原件');
+            usable=originalOk && rawOk && sameRaw && intact && !changed;
+          }
+          meetings.push({id:s.source_id,version:v.version,adopted:isAdopted,conflict,
+            originalPath:srcPath,rawPath:readingPath,evidencePath:usable ? evidencePath : null,
+            adoptedCorrections:usable ? proof.adopted_corrections : [],
+            draftChanged:Boolean(draft && draft!==proof?.corrections_sha256)});
         }
-      } else {
-        inventoryMaterials.push(entry);
       }
       // 隶属于该文档/会议/IMAGES 版本的嵌套图片资产
       for (const aRow of assetRows) {

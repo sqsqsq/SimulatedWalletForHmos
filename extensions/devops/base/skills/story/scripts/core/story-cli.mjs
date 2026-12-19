@@ -2,7 +2,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { resolveProjectPaths, relDisplay } from '../../../../hooks/shared/paths.mjs';
-import { MaterialError, acquire, importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
+import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
+import { MaterialError, resolveAdoptedMaterials, acquire, importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
 import { readingWork, switchView, structureSource } from './figures.mjs';
 import { publicationStatus, publish, feedback } from './publish.mjs';
@@ -11,7 +12,7 @@ import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose,
 
 const commands = {
   init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>]',
-  status: '--feature <编号>',
+  status: '--feature <编号>（只读，含已登记会议、引用版本和缺件）',
   import: '--feature <编号> [--meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--acceptance <JSON>]',
   view: '--feature <编号> --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
@@ -120,7 +121,13 @@ function run() {
       }
     return importSources(projectRoot,feature);
   }
-  if (cmd === 'status') return {ok:true, feature, source:paths.source, story:fs.existsSync(paths.storyPath)};
+  if (cmd === 'status') {
+    const status={ok:true,feature,source:paths.source,story:fs.existsSync(paths.storyPath)};
+    if (!fs.existsSync(paths.materialsPath)) return status;
+    const designRead=fs.existsSync(paths.blueprintPath) ? readBlueprint(projectRoot,feature) : null;
+    const {meetings,adopted_gaps,conflictFiles}=resolveAdoptedMaterials(projectRoot,feature,{designRead});
+    return {...status,meetings,adopted_gaps,conflictFiles,design_admitted:designRead?.admitted===true};
+  }
   if (cmd === 'check') return checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
   if (cmd === 'view') {
     const mode = values.get('--mode') ?? 'status';

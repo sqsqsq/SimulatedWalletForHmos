@@ -12,6 +12,8 @@ import sys
 import tempfile
 import unittest
 import zipfile
+
+import yaml
 from pathlib import Path
 from urllib.parse import unquote
 
@@ -540,8 +542,49 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             self.assertCountEqual([z.read(n) for n in z.namelist() if n.startswith("word/media/")],
                                   [(ws / name).read_bytes() for name in material["material_sources"]])
 
+    def test_managed_design_reads_this_meeting_without_an_import_index(self):
+        from test_knowledge_task import native
+        from unittest.mock import patch
+
+        ws=_make_workspace(self.root/"direct-meeting",with_adapters=True)
+        folder=ws/"source"
+        folder.mkdir()
+        original=next(AUTO_TOPUP_SUPP.glob("*澄清会*.docx"))
+        shutil.copyfile(original,folder/original.name)
+        cli=ws/"doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+        acquired=_run(["node",str(cli),"init","LOCAL","--source-dir","source","--out","received","--json"],ws)
+        self.assertEqual(0,acquired.returncode,acquired.stdout)
+        ref=json.loads(acquired.stdout)["items"][0]["readable_path"]
+        self.assertFalse((ws/"doc/features/LOCAL").exists())
+        git_init_excluding_framework(ws)
+        home=self.root/"host"
+        session=home/"projects/input.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({"type":"user","uuid":"input","sessionId":"input","cwd":str(ws),
+            "timestamp":"2026-12-01T12:00:00Z","message":{"role":"user","content":f"根据 {ref} 的会议原件设计自动充值。"}})+"\n",encoding="utf8")
+        with patch.dict(os.environ,{"CLAUDE_CONFIG_DIR":str(home)}):
+            actual=native(ws,"""
+                const source=utils("automatic-request").prepareDesignRequest({
+                  projectRoot,frameworkRoot,blueprintId:"LOCAL",requirementSources:[args[1]],sessionRef:args[0]+"#input"});
+                const page=knowledge.assembleKnowledge({projectRoot,frameworkRoot,subject:'component-design',role:'author'},'design-knowledge');
+                const guide=page.entries.find(e=>e.kind==='extension');
+                console.log(JSON.stringify({gap:source.originGap,materials:source.currentScopeItems,
+                  path:guide.path,text:guide.content??read(guide.path)}));
+            """,str(session),ref)
+        self.assertFalse(actual.get("gap"),actual)
+        row=next(i for i in actual["materials"] if i["source_ref"]==ref)
+        self.assertEqual("sha256:"+hashlib.sha256((ws/ref).read_bytes()).hexdigest(),row["source_sha256"])
+        raw=(ws/ref).read_text(encoding="utf8")
+        for location in ("议题一","updateAutoTopupContract","等他们结论","议题二","议题三","导出本期肯定不做"):
+            self.assertIn(location,raw)
+        link=re.search(r"\]\(([^)]+meeting-read.md)#([^)]+)\)",actual["text"])
+        self.assertIsNotNone(link,actual["path"])
+        guide=(ws/actual["path"]).parent/link[1]
+        self.assertIn("## "+link[2],guide.read_text(encoding="utf8"))
+        self.assertFalse((ws/"doc/features/LOCAL/AR/story-src").exists())
+
     def test_s03_materials_import_and_resolve_adopted_without_state_json(self) -> None:
-        """S03 §2.3：materials.mjs 解耦 next-driver / review / knowledge-application，importSources 与 resolveAdoptedMaterials 无 state.json 正常工作。"""
+        """从独立导入、采纳更正、蓝图引用到 status，区分新库存、采用原件和未采纳差异。"""
         ws = _make_workspace(self.root / "adopted-ws")
         fid = "LOCAL-ADOPT"
         inbox = ws / "doc" / "features" / fid / "inbox"
@@ -557,20 +600,22 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual(0, p_imp.returncode, p_imp.stdout + p_imp.stderr)
         self.assertFalse((ws / "doc" / "features" / fid / "AR" / "story-src" / "state.json").exists())
 
-        mat_uri = (ws / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs").resolve().as_uri()
-        probe = (
-            "const [url, root, fid] = process.argv.slice(1);"
-            "const { resolveAdoptedMaterials } = await import(url);"
-            "const r = resolveAdoptedMaterials(root, fid);"
-            "const allIds = [...r.adoptedMaterials, ...r.inventoryMaterials].map(m => m.id);"
-            "process.stdout.write(JSON.stringify({ ids: allIds, ux: r.availablePrototypes.map(p => p.relPath) }));"
-        )
-        p_res = _run(["node", "--input-type=module", "-e", probe, mat_uri, str(ws), fid], ws)
-        self.assertEqual(0, p_res.returncode, p_res.stdout + p_res.stderr)
-        out = json.loads(p_res.stdout)
-        self.assertIn("local:team-a/spec.md", out["ids"])
-        self.assertIn("local:team-b/spec.md", out["ids"])
-        self.assertTrue(out["ux"], "未采用原型图应出现在 availablePrototypes 库存")
+        status = ["node",str(cli),"status","--feature",fid,"--project-root",str(ws),"--json"]
+        def query():
+            before={p:p.read_bytes() for p in inbox.parent.rglob("*") if p.is_file()}
+            proc=_run(status,ws)
+            self.assertEqual(0,proc.returncode,proc.stdout+proc.stderr)
+            self.assertEqual(before,{p:p.read_bytes() for p in inbox.parent.rglob("*") if p.is_file()})
+            return json.loads(proc.stdout)
+        self.assertFalse(query().get("meetings"))
+        index=ws/json.loads(p_imp.stdout)["inventory_path"]
+        self.assertTrue(index.is_file(),index)
+        entries={row["id"]:row for row in json.loads(index.read_bytes())["items"]}
+        for team in ("team-a","team-b"):
+            doc=entries[f"local:{team}/spec.md"]
+            self.assertTrue((inbox.parent/doc["reading"]["path"]).is_file())
+        asset=entries["local:ux-a.png"]["assets"][0]
+        self.assertEqual((inbox/"ux-a.png").read_bytes(),(inbox.parent/asset["path"]).read_bytes())
 
         # 两个同名会议独立纠偏，新版不替换旧原件及更正。
         mapping = inbox / ".classify.json"
@@ -594,12 +639,50 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         run = _run(cmd + ["--meeting-corrections", "--meeting", "team-a/讨论.docx"], ws)
         self.assertEqual(0, run.returncode, run.stdout)
         self.assertIn("更正原话", (first / "evidence.md").read_text(encoding="utf8"))
+        corr.write_text(json.dumps([{"line":1,"original":raw,"corrected":"未采纳草稿","basis":"待核"}]),encoding="utf8")
+        current=next(m for m in query()["meetings"] if m["id"]=="meeting:team-a/讨论.docx")
+        self.assertFalse(current["adopted"])
+        self.assertEqual(raw,(ws/current["rawPath"]).read_text(encoding="utf8").splitlines()[0])
+        self.assertEqual("更正原话",(ws/current["evidencePath"]).read_text(encoding="utf8").splitlines()[0])
+        self.assertEqual([{"line":1,"basis":"记录人确认笔误"}],current["adoptedCorrections"])
+        self.assertTrue(current["draftChanged"])
+        scope=[{"item_id":"meeting-note","kind":"requirement","source":current["evidencePath"],
+                "authority":{"owner":"记录人","formality":"unspecified"}}]
+        result=_run(cmd+["--scope",json.dumps(scope)],ws)
+        self.assertEqual(0,result.returncode,result.stdout)
+        bp=yaml.safe_load((REPO_ROOT/"test/fixtures/blueprint/wallet-balance-refresh/doc/features/wallet-balance-refresh/blueprint/component-blueprint.yaml").read_bytes())
+        bp["blueprint_id"]=fid
+        bp["discovery"]["inputs"]["current_scope_items"]=json.loads(result.stdout)["current_scope_items"]
+        blueprint=inbox.parent/"blueprint/component-blueprint.yaml"
+        blueprint.parent.mkdir(exist_ok=True)
+        blueprint.write_text(yaml.safe_dump(bp,allow_unicode=True),encoding="utf8")
         kept = {p: p.read_bytes() for p in first.rglob("*") if p.is_file()}
         shutil.copyfile(inbox / "team-b/讨论.docx", inbox / "team-a/讨论.docx")
         run = _run(cmd, ws)
         self.assertEqual(0, run.returncode, run.stdout)
         self.assertEqual(kept, {p: p.read_bytes() for p in kept})
         self.assertNotEqual(first, inbox.parent / json.loads(run.stdout)["meetings"][0])
+        view=query()
+        chosen=[m for m in view["meetings"] if m["adopted"]]
+        self.assertEqual([(current["id"],1,current["evidencePath"])],
+                         [(m["id"],m["version"],m["evidencePath"]) for m in chosen],view)
+        self.assertFalse(next(m for m in view["meetings"] if m["id"]==current["id"] and m["version"]==2)["adopted"])
+        self.assertEqual(kept[first/"original.docx"],(ws/chosen[0]["originalPath"]).read_bytes())
+        # 蓝图仍指向更正稿的另一版，不能把本次实际字节交成已核的同版。
+        saved=blueprint.read_bytes()
+        item=bp["discovery"]["inputs"]["current_scope_items"][0]
+        item["source_sha256"]="sha256:"+hashlib.sha256(b"earlier edition").hexdigest()
+        blueprint.write_text(yaml.safe_dump(bp,allow_unicode=True),encoding="utf8")
+        mismatch=query()
+        self.assertTrue(any(g.get("path")==current["evidencePath"] for g in mismatch["adopted_gaps"]))
+        self.assertFalse(next(m for m in mismatch["meetings"] if m["adopted"])["evidencePath"])
+        blueprint.write_bytes(saved)
+        (first/"evidence.md").write_text("擅自改动",encoding="utf8")
+        damaged=query()
+        self.assertTrue(damaged["adopted_gaps"])
+        self.assertFalse(next(m for m in damaged["meetings"] if m["adopted"])["evidencePath"])
+        (first/"raw.md").unlink()
+        self.assertIn("raw.md",str(query()["adopted_gaps"]))
 
 
 if __name__ == "__main__":
