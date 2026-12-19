@@ -31,7 +31,7 @@ bindings:
     at: component-design.before_discovery@1
     kind: knowledge
     ref: base/hooks/blueprint/author.md
-    summary: 蓝图 P1 发现与设计动笔前取当前蓝图的知识任务（激活知识、已成立判断、规约义务与模式角色）
+    summary: 按启用原件和实际调用决定设计与验收
     enabled_by_default: true
     required: true
   story-write-knowledge:
@@ -53,7 +53,7 @@ bindings:
     phase: coding
     kind: knowledge
     ref: base/hooks/coding/author.md
-    summary: coding 阶段作者动笔前直读实现边界、探针约束及当前 CU 知识任务
+    summary: 沿原请求和设计落实实现与例外
     enabled_by_default: true
     required: true
   ut-author-knowledge:
@@ -61,7 +61,7 @@ bindings:
     phase: ut
     kind: knowledge
     ref: base/hooks/ut/author.md
-    summary: ut 阶段作者动笔前直读单测适用分派及当前 CU 知识任务
+    summary: 从确认的行为查调用方实得
     enabled_by_default: true
     required: true
   testing-author-knowledge:
@@ -69,6 +69,6 @@ bindings:
     phase: testing
     kind: knowledge
     ref: base/hooks/testing/author.md
-    summary: testing 阶段作者动笔前直读设备验收适用分派及当前 CU 知识任务
+    summary: 区分实测与模拟边界
     enabled_by_default: true
     required: true

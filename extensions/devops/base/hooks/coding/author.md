@@ -1,5 +1,5 @@
 # 工程实现
 
-选型前从工程根运行 `node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs`。无脚本权限时直接打开 `doc/extensions/devops/knowledge/manifest.yaml`。按启用项的用途打开原件，读到适用段末尾的例外。缺件指出路径和受影响的选择，继续有据的工作。
+选型前从工程根运行 `node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs`，或直接查 `doc/extensions/devops/knowledge/manifest.yaml`。按启用项打开影响本次动作的事实、规约和模式原文，读完末尾例外。
 
-从原始委托、实际设计及本单元引用的 contracts 核真实调用关系。改到最后一个使用数据的位置，沿入口检查业务身份、展示、观测和统计的实际结果，核失败、重试和原有合法行为。无蓝图时从原话、工程位置和预期结果直接实现。
+从受理原话和当前设计找到责任对象与验收。无蓝图时沿原请求、现有调用和预期结果直接改动。一起核实相互依赖的动作、已发生的副作用和可重试条件。同版条件完整可见就复用。只剩摘要、指代不清或截断时，回读决定本次选择的原段及相邻例外，缺件指出受影响的决定。

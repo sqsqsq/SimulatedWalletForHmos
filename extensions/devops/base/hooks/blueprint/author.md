@@ -1,11 +1,9 @@
 # 发现与设计
 
-先按原请求和实际补充逐件核范围、出处与版本。保留会议更正、表格限定和原型邻文。原型未送达时，指出缺图及依赖的行为，先处理可核部分。已经取得的原件直接使用。
+选型前从工程根运行 `node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs`。无脚本权限就打开 `doc/extensions/devops/knowledge/manifest.yaml`。按启用项回原件，读完适用段和末尾例外，核对真实接口、模式角色与协作次序。
 
-选型前从工程根运行 `node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs`。无脚本权限时直接打开 `doc/extensions/devops/knowledge/manifest.yaml`。按启用项的用途打开原件，读到适用段末尾的例外。缺件指出路径和受影响的选择，继续有据的工作。
+在本单原文里找会让结果不同的条件。谁作决定、什么时候生效、哪个对象受影响？同一句里若有各自独立的结果，分开判断，再看它们同时成立时会发生什么。把结论和原件位置写进实际负责的设计对象，验收要能识别只做对一半的情况。
 
-沿现有调用核接口、返回值、权限、数据接收者和冲突。外方承担后续建设时，仍将本端触发条件、回传和失败责任落在本端对象。业务口径冲突或工程缺前置时，先核代码和原件，把仍改变结果的决定合并交给有权方，注明可继续部分。
+一次处理相互依赖的动作和例外。外方负责建设时仍核本端触发、回传和失败恢复。完整设计用 discovery.inputs.current_scope_items 和 discovery.requirement_traceability 关联范围、来源与目标。将接口、使用条件和状态归属写进 design_views 节点或 runtime_data_flows 的 contracts，验法落到 acceptance。多单元按 design_refs、target_predicates 和 verification_refs 分配责任，保留共同验收。
 
-完整设计按来源登记 discovery.inputs.current_scope_items，用 discovery.requirement_traceability 对应设计目标。将使用条件、交接接口与真实文件放在 design_views 的责任节点或 runtime_data_flows 的 contracts 中。把可观察的结果、相反条件和验法落到 acceptance 的 criteria、boundaries 以及适用的 use_cases。各方协作写明调用次序、状态归属和恢复。
-
-多个可独立交付结果沿正式 change-unit.yaml 的 design_refs、target_predicates 和 verification_refs 分配验收。共同效果保留整单验证。单一结果直接使用相关节点和运行流，按实际规模落稿。
+同版条件完整可见就复用。只剩概括、指代不清或截断时，按位置回读原件和相邻例外，核会议更正、表格限定、原型邻文与实际调用。缺图、工程缺前置或材料冲突时，指出影响，把仍改变结果的决定合并交给有权方，先做有据部分。
