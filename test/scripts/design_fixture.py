@@ -380,7 +380,9 @@ const text = fs.readFileSync(file, 'utf8');
 const bp = YAML.parse(text);
 const discovery = native.module('scripts/utils/blueprint-discovery.ts');
 const traceability = native.module('scripts/utils/blueprint-requirement-traceability.ts');
-const next = discovery.fingerprintDiscoverySources(bp.discovery.facts, traceability.currentScopeItems(bp));
+const next = typeof discovery.fingerprintBlueprintSources === 'function'
+  ? discovery.fingerprintBlueprintSources(bp)
+  : discovery.fingerprintDiscoverySources(bp.discovery.facts, traceability.currentScopeItems(bp));
 fs.writeFileSync(file, text.split(bp.source_fingerprint).join(next));
 """
 
@@ -478,7 +480,13 @@ def install_blueprint(root: Path, feature: str, access: Path, *, projection: boo
     source = BLUEPRINT_FIXTURE / "doc" / "features" / "wallet-balance-refresh" / "blueprint" / "component-blueprint.yaml"
     target = root / features_dir(root) / blueprint / "blueprint" / "component-blueprint.yaml"
     target.parent.mkdir(parents=True, exist_ok=True)
-    text = source.read_text(encoding="utf-8").replace("blueprint_id: wallet-balance-refresh\n", f"blueprint_id: {blueprint}\n", 1)
+    q_source = source.with_name("questioning.json")
+    if q_source.is_file():
+        shutil.copy2(q_source, target.with_name("questioning.json"))
+    q_rel = f"{features_dir(root)}/{blueprint}/blueprint/questioning.json"
+    text = (source.read_text(encoding="utf-8")
+            .replace("blueprint_id: wallet-balance-refresh\n", f"blueprint_id: {blueprint}\n", 1)
+            .replace("doc/features/wallet-balance-refresh/blueprint/questioning.json", q_rel, 1))
     active = active_constraints(root, access)
     knowledge, attach = knowledge_facts(judgements, active, exact)
     if active:

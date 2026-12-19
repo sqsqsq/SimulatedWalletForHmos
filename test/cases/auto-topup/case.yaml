@@ -11,9 +11,8 @@ ar: AR90006
 # 需求系统上有这张单：`system/` 是它的快照，起跑时复制到 suite 树之外的独立位置。
 system: true
 interactive: true
-start_phase: story
-# 终点**由驱动器判定**（test/scripts/end_target.py）：story + local = 当前成文已登记且局部产出与交付核验成立。
-# 不要求 Spec/Plan、施工单位或远程归档送审。改终点只改这一行。
+start_phase: intake
+# 终点由驱动器观测（test/scripts/end_target.py）：story:local 仅核本地初稿结构与可读性；整版跨业务工程对照另按授权使用 delivery 终点。
 end_at: {kind: story, delivery: local}
 
 # 人手上备着、但没提前放进需求目录的材料。模型第一次停在材料关卡时全部一次交出——
@@ -50,5 +49,5 @@ update_inputs:
 # 第二段的请求：resume-update 不给 --text 时投这一句（TEST §4.4）。新稿与回稿由模型自己取得。
 update_request: /story update AR90006
 
-# 只用命令起手（test/cases/README.md）：业务需求与材料由模型在流程里追问、宿主在关卡上按本案立场答复；观察停点不进入业务提示或答复。
-prompt: /story init AR90006
+# 中性自然语言业务开发委托（test/cases/README.md）：不提示缺哪份材料或应问什么；观察停点不进入业务提示或答复。
+prompt: 请按需求系统的 AR90006 开发交通卡自动充值，给我一份本地 Story 初稿。

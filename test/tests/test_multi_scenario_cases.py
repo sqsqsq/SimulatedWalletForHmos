@@ -465,24 +465,17 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertIn("前置条件", out_pre_block.getvalue())
                 self.assertEqual([], spawned_cmds)
 
-                # 补齐真实已送审回执与远端一致读回后，才允许进入 resume-update；若安装有 story-cli，未知 CLI 状态亦不得静默回退 state.json
+                # 补齐真实已送审回执与远端一致读回后，才允许进入 resume-update；publish.json 缺少 completed_at 时前置阻断
                 import hashlib  # noqa: PLC0415
                 shutil.copytree(ROOT / "extensions" / "devops", ws / "doc" / "extensions" / "devops")
                 ar_dir = ws / "doc" / "features" / "AR90006" / "AR"
                 story_bytes = (ar_dir / "story.md").read_bytes()
                 story_sha = hashlib.sha256(story_bytes).hexdigest()
                 (ar_dir / "story-src").mkdir(parents=True, exist_ok=True)
-                (ar_dir / "story-src" / "state.json").write_text(json.dumps({
-                    "schema": 1,
-                    "story": {"registered_at": "2026-12-14T10:00:00Z", "story_sha256": story_sha},
-                    "publish_state": {"status": "submitted", "archive_id": "arch-r5-1", "registered_story_sha256": story_sha},
-                }, ensure_ascii=False), encoding="utf-8")
                 (ar_dir / "story-src" / "publish.json").write_text(json.dumps({
                     "schema": 1,
                     "archive": {
                         "id": "arch-r5-1",
-                        "completed_at": "2026-12-14T10:01:00Z",
-                        "registered_story_sha256": story_sha,
                         "items": {"AR-design.md": {
                             "local_path": "AR/story.md",
                             "local_sha256": story_sha,
@@ -505,11 +498,19 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertEqual(1, ret_cli_unk, out_cli_unk.getvalue())
                 self.assertIn("前置条件", out_cli_unk.getvalue())
 
-                (ar_dir / "story-src" / "state.json").write_text(json.dumps({
+                (ar_dir / "story-src" / "publish.json").write_text(json.dumps({
                     "schema": 1,
-                    "feature": "AR90006",
-                    "story": {"registered_at": "2026-12-14T10:00:00Z", "story_sha256": story_sha},
-                    "publish_state": {"status": "submitted", "archive_id": "arch-r5-1", "registered_story_sha256": story_sha},
+                    "archive": {
+                        "id": "arch-r5-1",
+                        "completed_at": "2026-12-14T10:01:00Z",
+                        "registered_story_sha256": story_sha,
+                        "items": {"AR-design.md": {
+                            "local_path": "AR/story.md",
+                            "local_sha256": story_sha,
+                            "written_at": "2026-12-14T10:00:30Z",
+                            "readback": {"sha256": story_sha, "at": "2026-12-14T10:00:35Z"},
+                        }},
+                    },
                 }, ensure_ascii=False), encoding="utf-8")
 
                 # 3c-unauth) 已有检查点且前置回执齐全，但未传 --authorize-update 时必须拒绝、零子进程/零投递/零写入
@@ -863,7 +864,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     "suite_id": suite_id, "case": a, "run_id": cases[a]["run_id"],
                     "allowed_paths": ["02-Feature/WalletMain/Demo.ets"]}, allow_unicode=True), encoding="utf-8")
                 solo_state_a = json.loads(json.dumps(rec_after_poll))
-                solo_state_a.update(status="finished", end_at="phase:coding", effective_end_at="phase:coding",
+                solo_state_a.update(status="finished", end_at="delivery", effective_end_at="delivery",
                                     closure={"target_closed": True, "target_missing": []})
                 with mock.patch.object(rmc, "run_pointer_state", side_effect=lambda cid, rid=None: {
                         "run_dir": str(suite_dir / "cases" / cid / cases[cid]["run_id"])}):
@@ -955,7 +956,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 _path, suite_now = rmc.load_suite(suite_id)
                 for case_id, info in cases.items():
                     record = rmc.refresh_record(suite_now["case_states"][case_id])
-                    record.update(end_at="phase:coding", effective_end_at="phase:coding")
+                    record.update(end_at="delivery", effective_end_at="delivery")
                     (ws_by_case[case_id] / "02-Feature" / "WalletMain" / "Demo.ets").write_text(
                         "export const v = 2;\n", encoding="utf-8")
                     (root / f"source-auth-{case_id}.yaml").write_text(yaml.safe_dump({

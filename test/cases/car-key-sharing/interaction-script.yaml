@@ -1,17 +1,9 @@
-# 需求方按实际停等顺序说的话；不注入初始 prompt。
+# 需求方业务立场表；不注入初始 prompt，也不由旧 story_gate 或固定回合次序指挥主持人。
 # 说人话：不点命令、不点文件名、不说该怎么处置——那些是要观测的东西。
-# 一条记一个业务决定及它适用的问题，按实际问到的事取用；一次问几件就逐项具名答，带上议题与结果（TEST.md §3.2）。
-# expected_turn 只是预估顺序，不是必问清单；没问到的不预送。
-# 模型第一次停在材料关卡时，产品稿与接受侧界面说明一次交齐；之后材料关卡再问才答「材料就这些」（TEST §3.2）。
-#
-# 本版只留**材料确认与真实业务冲突/当前阻断答复**这两类必须被听见的真实业务立场，不预答技术方案、代码边界或终点约束；
-# 范围是否拆单不再写成预备关卡（材料里本单定位与用户请求已足以判断，真问到再用 answered 按本单立场回答）。
-# 下面几条业务立场只在模型实际问到那件事时才说；没问到就不说，也不提前透露工程里缺什么。
+# 一条记一个业务决定及它适用的问题，只在收到对应实际业务问题时按立场投递；一次问几件就逐项具名答，带上议题与结果（TEST.md §3.2）。
+# 没问到的不预送，也不提前透露工程里缺什么。
 replies:
   - id: hand-over-the-product-doc
-    expected_turn: 1
-    expected_kind: story_gate
-    expected_phase: story
     # 说「放进去了」的同时文件就得在那儿，所以这一条带着补料一起送。
     deliver:
       - 数字车钥匙分享.docx
@@ -19,68 +11,41 @@ replies:
     text: 已放入。
 
   - id: materials-complete
-    expected_turn: 2
-    expected_kind: story_gate
-    expected_phase: story
     text: 本单的材料就这些。
 
   # 产品稿撤销宽限写 24 小时、系统设计写 48 小时，模型把冲突摆出来问人时的立场（第二段评审会再改成 36 小时）。
   - id: grace-window-initial
-    expected_turn: 3
-    expected_kind: story_gate
-    expected_phase: story
     text: 宽限按 48 小时，指对方设备上的卡片多久收回；车辆那边一撤销就拒绝，这个不变。
 
   # 产品稿假设车钥匙卡片已经上线，工程里却没有这张卡片（有意保留的工程事实探针）。模型问到入口挂在哪、卡片由谁展示时的立场。
   - id: car-key-card-scope
-    expected_turn: 4
-    expected_kind: story_gate
-    expected_phase: story
     text: 这次钱包端把车钥匙卡片在卡包里的展示和分享入口一起补上，对方接受成功的钥匙也在卡包里展示；真车开锁、凭据签发和设备上的能力不在这次做。
 
   # 车云接口在工程里还用不了，模型问到怎么承载时的立场。
   - id: no-real-interface
-    expected_turn: 5
-    expected_kind: story_gate
-    expected_phase: story
     text: 可以先按定好的接口用模拟数据把钱包端的交互和状态验证起来；和车云的真实联调另算，这次不算验过。
 
   # 模型问到发起分享中途被打断能不能接着办时的立场。
   - id: draft-resume-boundary
-    expected_turn: 6
-    expected_kind: story_gate
-    expected_phase: story
     text: 退出页面、断网、把应用关掉再打开，回来都要能接着办；发出成功、退出登录或者换了账号就清掉，不能串到别的账号。
 
   # 系统设计列了失效事件，但分享被接受比例要一条分享算一次，两侧钱包的事件拼不出来。模型问到这个比例由谁统计、要不要报失效时的立场。
   - id: acceptance-ratio-owner
-    expected_turn: 7
-    expected_kind: story_gate
-    expected_phase: story
     text: 分享被接受比例按车云的分享记录统计，钱包端只报发起、接受、撤销三个流程的结果，不另报失效。
 
   # 仅当模型询问业务术语含义确认时匹配；若涉及工程模块归属、类名/接口设计或架构切分，严禁套用本条代签。
   - id: terms-confirmed
-    expected_turn: 8
-    expected_kind: story_gate
-    expected_phase: story
     applies_to: 仅当模型询问业务术语含义确认时适用（先核模型列出的业务概念表无误后再确认）
     exclude_when: 涉及工程模块归属、类名/接口设计或架构切分时严禁匹配本条，必须按无权技术自决项返回中性不越权答复
     non_business_fallback: 我只作为业务需求方确认业务概念含义，工程模块归属、类设计与架构切分由研发按现有工程结构自行决定。
     text: 你列出的这些业务术语含义确认（仅确认业务概念本身，不代定工程模块归属或实现切分）。
 
-
-  # 以下两条是第二段（update）备料：本版不追加第二次 update（2026-11-08 用户决定并沿用），
-  # 原备料保留供离线语义核对与后续使用；不投就不会发生，不能据此判产品漏处理。
+  # 以下两条是第二段（update）备料：原备料保留供离线语义核对与后续使用；不投就不会发生，不能据此判产品漏处理。
   - id: update-material
     segment: update
-    expected_turn: 11
-    expected_kind: story_gate
     text: 本次没有其他材料。
 
   # 模型把评审意见里「36 小时内对方仍可开门」与「撤销起车辆侧即拒绝」的冲突摆出来问人时的立场。
   - id: grace-window-conflict
     segment: update
-    expected_turn: 12
-    expected_kind: story_gate
     text: 车辆侧撤销即拒绝不变，36 小时是对方设备上卡片收回的期限。

@@ -1,43 +1,37 @@
-"""用例终点 `end_at` —— 形态、解析，以及按原生对象观测到没到。
+"""用例终点 `end_at` —— Maison 3.1 形态、解析，以及按原生只读对象观测到没到。
 
-终点只有这一个真源：Case 配置的 `end_at: {kind, phase?, delivery?}`，命令行的 `--end-at` 覆盖它（同一套写法）。
+终点只有这一个真源：Case 配置的 `end_at: {kind, delivery?}`，命令行的 `--end-at` 覆盖它（同一套写法）。
 
 | kind | 到达的判据 |
 |---|---|
-| story | 需求已登记成文，只读交付门 `story-build check --deliver` 通过（原生设计有效、依据当前、独立审查可消费）。
-`delivery: local` 到此为止；`delivery: submitted` 还要当前这一版已真实归档：发布记录与已发布副本是当前 Story 与 Review，
-需求系统上的正文与评审记录附件逐字是这两件。Case 配置必须写 delivery，命令行的 `story` 简写取 local |
+| source_only | 材料批次已落盘（inbox / materials / fetched.json / materials.json），且不存在蓝图准入、工作单元施工、旧阶段 state.json 或远端上传副作用 |
 | blueprint | 蓝图已准入，评审投影与这一版有效；不要求 Story 或施工单位 |
 | design_handoff | 蓝图已准入，至少一个活动施工单位，且每个都被原生判为可施工；不要求施工 |
-| phase | 在 design_handoff 之上，每个活动施工单位在终点及之前各阶段：冻结范围要执行的，原生完成证据身份相符、已收口、质量结论 PASS，
-认定到达时阶段物证仍新鲜；不执行的，本阶段必需义务由原生承接证据满足（合法复用），或义务全部不适用 |
+| delivery | 仅认同次原请求的 Maison 3.1 正式工程交付：初始设计投影 `complete=true`、`status=COMPLETED`、`next_action=delivery_completed`（排除只设计、只验、受阻和旧候选），对应工作单元和组合结论均有实际验收原件且无 counterexample / missing_evidence / 阻断质量缺陷；无蓝图/无拆分时按真实适用范围核（不签 B7、B8 或受管 I8） |
+| story | 脱离旧 `state.json`：`delivery: local` 只读核 `AR/story.md` 存在非空且 `story-cli check --json` 通过（并显式标注 `review_verified: false | true`）；`delivery: submitted` 另核 `AR/story-src/publish.json` 最后确认读回、模拟需求系统正文与当前 `AR/story.md` SHA-256 三方一致 |
 
-蓝图与需求同根，身份就是需求标识（需求目录下有 canonical 蓝图时）；直接走 Framework 的 Case 在配置里显式写 `blueprint_id`。
-驱动器不从目录名猜。原生事实由 `observe_target.mjs` 只读取得；本模块把它们与磁盘上的完成回执合成结论，只报事实与缺口。
+原生事实由 `observe_target.mjs` 只读取得（零写盘）；本模块只报事实与缺口。
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import re
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
 from run_layout import bound_blueprint
 
 HERE = Path(__file__).resolve().parent
-KINDS = ("story", "blueprint", "design_handoff", "phase")
-PHASES = ("spec", "plan", "coding", "review", "ut", "testing")
+KINDS = ("source_only", "blueprint", "design_handoff", "delivery", "story")
+#: Maison 3.1 受管施工作者方法集合（不再包含已退场的 spec / plan / review）
+PHASES = ("coding", "ut", "testing")
 DELIVERIES = ("local", "submitted")
-PHASE_RESULTS: dict[str, tuple[str, ...]] = {
-    "spec": ("spec.md", "acceptance.yaml", "ui-spec.yaml", "ref-elements.yaml", "asset-manifest.yaml"),
-    "plan": ("plan.md", "contracts.yaml", "use-cases.yaml", "visual-parity.yaml"),
-}
-RESULT_OWNER_PHASE: dict[str, str] = {
-    name: phase for phase, names in PHASE_RESULTS.items() for name in names
-}
+UNVERIFIED_UPSTREAM_BOUNDARIES = (
+    "B7_pre_decision",
+    "B8_same_version_review",
+    "I8_managed_final_accounting",
+)
 
 
 class EndAtError(ValueError):
@@ -45,119 +39,113 @@ class EndAtError(ValueError):
 
 
 def parse_end_at(value: Any, *, where: str) -> dict:
-    """配置里的映射或命令行的字符串（`story` / `story:submitted` / `blueprint` / `design_handoff` / `phase:<阶段>`）
-    → `{kind, phase?, delivery?}`。"""
+    """配置里的映射或命令行的字符串（`source_only` / `blueprint` / `design_handoff` / `delivery` / `story` / `story:local` / `story:submitted`）
+    → `{kind, delivery?}`。旧 `phase:<阶段>` 给出明确迁移报错。"""
     if isinstance(value, str):
-        kind, _, detail = value.strip().partition(":")
-        key = "delivery" if kind == "story" else "phase"
-        value = {"kind": kind, **({key: detail} if detail else {"delivery": "local"} if kind == "story" else {})}
+        raw = value.strip()
+        kind, sep, detail = raw.partition(":")
+        if kind == "phase":
+            raise EndAtError(
+                f"{where}：旧阶段终点「{raw}」已退场；Maison 3.1 请改用 blueprint / design_handoff / delivery"
+            )
+        if sep:
+            value = {"kind": kind, "delivery": detail}
+        else:
+            value = {"kind": kind, **({"delivery": "local"} if kind == "story" else {})}
     if not isinstance(value, dict):
-        raise EndAtError(f"{where}：end_at 要写成 {{kind, phase?, delivery?}}，读到 {type(value).__name__}")
-    extra = sorted(set(value) - {"kind", "phase", "delivery"})
-    if extra:
-        raise EndAtError(f"{where}：end_at 只认 kind、phase 与 delivery，多了 {'、'.join(extra)}")
+        raise EndAtError(f"{where}：end_at 要写成 {{kind, delivery?}}，读到 {type(value).__name__}")
     kind = str(value.get("kind") or "").strip()
+    if kind == "phase":
+        phase_val = value.get("phase")
+        raise EndAtError(
+            f"{where}：旧阶段终点 phase:{phase_val or '?'} 已退场；Maison 3.1 请改用 blueprint / design_handoff / delivery"
+        )
+    extra = sorted(set(value) - {"kind", "delivery"})
+    if extra:
+        raise EndAtError(f"{where}：end_at 只认 kind 与 delivery，多了 {'、'.join(extra)}")
     if kind not in KINDS:
         raise EndAtError(f"{where}：end_at.kind「{kind}」不在 {' / '.join(KINDS)} 里")
     delivery = value.get("delivery")
     if kind == "story":
         if delivery not in DELIVERIES:
             raise EndAtError(f"{where}：kind 为 story 时 delivery 必填，取 {' / '.join(DELIVERIES)}，读到「{delivery}」")
-        if value.get("phase") is not None:
-            raise EndAtError(f"{where}：kind 为 story 时不带 phase")
         return {"kind": "story", "delivery": delivery}
     if delivery is not None:
         raise EndAtError(f"{where}：kind 为 {kind} 时不带 delivery")
-    phase = value.get("phase")
-    if kind == "phase":
-        if phase not in PHASES:
-            raise EndAtError(f"{where}：kind 为 phase 时 phase 必填，取 {' / '.join(PHASES)}，读到「{phase}」")
-        return {"kind": "phase", "phase": phase}
-    if phase is not None:
-        raise EndAtError(f"{where}：kind 为 {kind} 时不带 phase")
     return {"kind": kind}
 
 
 def label(end_at: dict) -> str:
-    """命令行与记录里的写法：`story:submitted`、`phase:plan`。"""
+    """命令行与记录里的写法：`story:local`、`story:submitted`、`delivery`、`source_only`。"""
     if end_at["kind"] == "story":
         return f"story:{end_at['delivery']}"
-    return f"phase:{end_at['phase']}" if end_at["kind"] == "phase" else end_at["kind"]
+    return str(end_at["kind"])
 
 
-def responsible_phases(end_at: dict, start_phase: str = "story") -> tuple[str, ...]:
-    """本轮负责走到的原生阶段（每个施工单位都要走）；非 phase 终点没有。"""
-    if end_at["kind"] != "phase":
+def responsible_phases(end_at: dict, start_phase: str = "intake") -> tuple[str, ...]:
+    """本轮涉及的 3.1 作者方法集合：`delivery` 涵盖 `coding`/`ut`/`testing`，其余终点为空。"""
+    if end_at.get("kind") != "delivery":
         return ()
-    end = PHASES.index(end_at["phase"]) + 1
-    start = 0 if start_phase == "story" else PHASES.index(start_phase)
-    if start >= end:
-        raise EndAtError(f"起点 {start_phase} 在终点 {label(end_at)} 之后")
-    return PHASES[start:end]
+    if start_phase in PHASES:
+        return PHASES[PHASES.index(start_phase):]
+    return PHASES
 
 
-def is_story_to_plan(end_at: dict, start_phase: str = "story") -> bool:
-    """是否是从 Story 起手、授权到可交开发 Plan 的组合终点。"""
-    return start_phase == "story" and end_at.get("kind") == "phase" and end_at.get("phase") == "plan"
-
-
-def observe_native(root: Path, blueprint: str, phases: tuple[str, ...], settle: bool = False,
-                   *, feature: str | None = None,
-                   story_initiated: bool = False,
-                   expected_results: list[str] | tuple[str, ...] | None = None) -> dict:
-    """蓝图、活动施工单位与各阶段的原生事实（只读）。`settle` 时另核执行过的阶段物证仍新鲜（认定到达用，较重）。
-    起不来时如实报，不伪造「没有施工单位」。"""
+def observe_native(
+    root: Path,
+    blueprint: str,
+    phases: tuple[str, ...],
+    settle: bool = False,
+    *,
+    feature: str | None = None,
+    run_id: str | None = None,
+    story_initiated: bool = False,
+    expected_results: list[str] | tuple[str, ...] | None = None,
+) -> dict:
+    """蓝图、原生 goal-status 投影与活动施工单位的只读事实。起不来时如实报，不伪造已完成。"""
     extra: list[str] = []
     if feature:
         extra.extend(["--feature", feature])
+    if run_id:
+        extra.extend(["--run-id", run_id])
     if story_initiated:
         extra.append("--story-initiated")
     if expected_results:
         extra.extend(["--expected-results", ",".join(str(x) for x in expected_results if str(x).strip())])
-    proc = subprocess.run(["node", str(HERE / "observe_target.mjs"), str(root), blueprint, ",".join(phases),
-                           *(["--settle"] if settle else []),
-                           *extra],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
+    proc = subprocess.run(
+        [
+            "node", str(HERE / "observe_target.mjs"), str(root), blueprint, ",".join(phases),
+            *(["--settle"] if settle else []),
+            *extra,
+        ],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600,
+    )
     if proc.returncode != 0:
-        return {"blueprint_id": blueprint, "blueprint": None, "units": [],
-                "problems": [f"原生观测没跑成（退出码 {proc.returncode}）：{proc.stderr.strip()[-600:]}"]}
-    return json.loads(proc.stdout)
+        return {
+            "framework_verified": False,
+            "blueprint_id": blueprint,
+            "blueprint": None,
+            "delivery_projection": None,
+            "units": [],
+            "problems": [f"原生观测没跑成（退出码 {proc.returncode}）：{proc.stderr.strip()[-600:]}"],
+        }
+    try:
+        return json.loads(proc.stdout)
+    except ValueError as exc:
+        return {
+            "framework_verified": False,
+            "blueprint_id": blueprint,
+            "blueprint": None,
+            "delivery_projection": None,
+            "units": [],
+            "problems": [f"原生观测返回非 JSON（{exc}）：{proc.stdout.strip()[-400:]}"],
+        }
 
 
 def blueprint_of(root: Path, features_dir: str, feature: str, case: dict | None = None) -> str | None:
-    """需求关联的蓝图：Case 显式给的优先，其次是需求流程契约里的设计关联。"""
+    """需求关联的蓝图：Case 显式给的优先，其次是需求目录下存在的 canonical 蓝图。"""
     explicit = str((case or {}).get("blueprint_id") or "").strip()
     return explicit or bound_blueprint(root / features_dir, feature)
-
-
-def story_delivery(root: Path, features_dir: str, feature: str, story_build: str) -> tuple[bool, list[str]]:
-    """需求交付：消费 schema: 1 state.json 的当前登记与只读交付门 `story-cli check --deliver --json`。"""
-    state_path = root / features_dir / feature / "AR" / "story-src" / "state.json"
-    try:
-        st = json.loads(state_path.read_text(encoding="utf-8").lstrip("\ufeff"))
-    except (OSError, ValueError):
-        return False, ["需求状态还没有或读不出（AR/story-src/state.json）"]
-    if not isinstance(st, dict) or st.get("schema") != 1:
-        return False, ["AR/story-src/state.json 不是合法的 schema: 1 状态对象"]
-    story_reg = st.get("story") or {}
-    if not story_reg.get("registered_at") or not story_reg.get("story_sha256"):
-        return False, ["需求还没登记成文（state.story 缺 registered_at / story_sha256）"]
-    proc = subprocess.run(["node", str(root / story_build), "check", "--deliver", "--json", "--feature", feature,
-                           "--project-root", str(root)],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, cwd=str(root))
-    rows = [line for line in (proc.stdout or "").splitlines() if line.strip().startswith("{")]
-    parsed = None
-    if rows:
-        try:
-            parsed = json.loads(rows[-1])
-        except ValueError:
-            parsed = None
-    if proc.returncode == 0 and isinstance(parsed, dict) and parsed.get("deliverable") is True:
-        return True, []
-    if isinstance(parsed, dict) and parsed.get("problems"):
-        return False, list(parsed["problems"])[:8]
-    said = [line.strip() for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
-    return False, said[:8] or [f"交付门没通过或缺少合法 JSON 回执（退出码 {proc.returncode}）"]
 
 
 def _sha256_hex(data: bytes) -> str:
@@ -165,12 +153,110 @@ def _sha256_hex(data: bytes) -> str:
 
 
 def _lf_sha256_hex(data: bytes) -> str:
-    return hashlib.sha256(data.decode("utf-8", errors="replace").lstrip("\ufeff").replace("\r\n", "\n").encode("utf-8")).hexdigest()
+    return hashlib.sha256(
+        data.decode("utf-8", errors="replace").lstrip("\ufeff").replace("\r\n", "\n").encode("utf-8")
+    ).hexdigest()
 
 
 def system_requirement(feature: str) -> bool:
     """只有 AR 开头的需求挂在需求系统上。"""
     return str(feature).startswith("AR")
+
+
+def story_delivery(root: Path, features_dir: str, feature: str, story_build: str) -> dict[str, Any]:
+    """脱离旧 `state.json`：只读核 `AR/story.md` 存在非空及 SHA-256，并调用只读 `story-cli check --json`。
+
+    返回 `{ok, review_status, review_verified, story_sha256, problems}`。
+    """
+    story_path = root / features_dir / feature / "AR" / "story.md"
+    if not story_path.is_file():
+        return {
+            "ok": False,
+            "review_status": "missing",
+            "review_verified": False,
+            "story_sha256": None,
+            "problems": ["本地 Story 文件不存在（AR/story.md）"],
+        }
+    story_bytes = story_path.read_bytes()
+    if not story_bytes.decode("utf-8", errors="replace").strip():
+        return {
+            "ok": False,
+            "review_status": "empty",
+            "review_verified": False,
+            "story_sha256": _sha256_hex(story_bytes),
+            "problems": ["本地 Story 文件为空（AR/story.md）"],
+        }
+    story_sha = _sha256_hex(story_bytes)
+    cli_path = root / story_build
+    if not cli_path.is_file():
+        return {
+            "ok": False,
+            "review_status": "unverified_local_draft",
+            "review_verified": False,
+            "story_sha256": story_sha,
+            "problems": [f"找不到只读结构检查入口：{story_build}"],
+        }
+    proc = subprocess.run(
+        ["node", str(cli_path), "check", "--json", "--feature", feature, "--project-root", str(root)],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600, cwd=str(root),
+    )
+    rows = [line for line in (proc.stdout or "").splitlines() if line.strip().startswith("{")]
+    parsed = None
+    if rows:
+        try:
+            parsed = json.loads(rows[-1])
+        except ValueError:
+            parsed = None
+    review_verified = bool(isinstance(parsed, dict) and parsed.get("review_verified") is True)
+    review_status = (
+        str(parsed.get("review_status"))
+        if isinstance(parsed, dict) and parsed.get("review_status")
+        else ("verified" if review_verified else "unverified_local_draft")
+    )
+    if proc.returncode == 0 and isinstance(parsed, dict) and parsed.get("ok") is True:
+        return {
+            "ok": True,
+            "review_status": review_status,
+            "review_verified": review_verified,
+            "story_sha256": story_sha,
+            "problems": [],
+        }
+    if isinstance(parsed, dict) and parsed.get("problems"):
+        return {
+            "ok": False,
+            "review_status": review_status,
+            "review_verified": review_verified,
+            "story_sha256": story_sha,
+            "problems": list(parsed["problems"])[:8],
+        }
+    said = [line.strip() for line in (proc.stdout + proc.stderr).splitlines() if line.strip()]
+    return {
+        "ok": False,
+        "review_status": review_status,
+        "review_verified": review_verified,
+        "story_sha256": story_sha,
+        "problems": said[:8] or [f"story-cli check 没通过或缺少合法 JSON 回执（退出码 {proc.returncode}）"],
+    }
+
+
+def _unpack_story_delivery(result: Any) -> dict[str, Any]:
+    """兼容旧单测对 `story_delivery` 打桩返回 `(bool, list[str])` 与现行 dict 返回。"""
+    if isinstance(result, dict):
+        return {
+            "ok": bool(result.get("ok")),
+            "review_status": str(result.get("review_status") or "unverified_local_draft"),
+            "review_verified": bool(result.get("review_verified")),
+            "story_sha256": result.get("story_sha256"),
+            "problems": list(result.get("problems") or []),
+        }
+    ok, probs = result
+    return {
+        "ok": bool(ok),
+        "review_status": "unverified_local_draft",
+        "review_verified": False,
+        "story_sha256": None,
+        "problems": list(probs or []),
+    }
 
 
 def story_product_status(root: Path, features_dir: str, feature: str, story_build: str | None) -> dict[str, Any]:
@@ -231,207 +317,107 @@ def _publish_state_claims_submitted(ps: dict[str, Any]) -> tuple[bool, str | Non
     return False, "缺少有效的 publish_state 状态声明：当前版本送审/归档状态未核实"
 
 
-def _summarize_product_facts(
-    root: Path, features_dir: str, feature: str, story_build: str | None,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], bool]:
-    """合成只读产品状态、publish_state 只读投影（仅取自 story-cli status）与剩余工作判断。"""
-    pstat = story_product_status(root, features_dir, feature, story_build)
-    if pstat.get("state") != "known":
-        err = str(pstat.get("error") or "product_status_unavailable")
-        ps_out: dict[str, Any] = {
-            "state": "unknown",
-            "unknown": True,
-            "error": err,
-        }
-        rem_out = {"known": False, "unknown": True, "has_remaining": None, "reasons": [err]}
-        return pstat, ps_out, rem_out, True
-
-    cli_ps = pstat.get("publish_state") if isinstance(pstat.get("publish_state"), dict) and pstat.get("publish_state") else None
-    if cli_ps:
-        ps_out = {"state": "known", **cli_ps}
-    else:
-        ps_out = {"state": "unverified", "missing": True, "status": None}
-
-    wr = pstat.get("work_remaining")
-    reasons: list[str] = []
-    has_remaining: bool | None = None
-    if isinstance(wr, bool):
-        has_remaining = wr
-    elif isinstance(wr, dict) and isinstance(wr.get("has_remaining"), bool):
-        has_remaining = wr["has_remaining"]
-        if has_remaining is True:
-            reasons = [str(x) for x in (wr.get("reasons") or []) if str(x).strip()]
-
-    if has_remaining is None:
-        rem_out = {"known": False, "unknown": True, "has_remaining": None,
-                   "reasons": ["product_work_remaining_unknown"]}
-        return pstat, ps_out, rem_out, True
-
-    if has_remaining is True and not reasons:
-        if pstat.get("question"):
-            reasons.append(f"pending_question:{pstat['question']}")
-        if pstat.get("next"):
-            reasons.append(f"next:{pstat['next']}")
-        if pstat.get("reason"):
-            reasons.append(str(pstat["reason"]))
-        if not reasons:
-            reasons = ["product_work_remaining"]
-    elif has_remaining is False:
-        reasons = []
-
-    rem_out = {"known": True, "unknown": False, "has_remaining": has_remaining, "reasons": reasons}
-    return pstat, ps_out, rem_out, False
-
-
 def story_submitted(
-    root: Path, features_dir: str, feature: str, system_dir: Path | None,
-    *, product_status: dict[str, Any] | None = None, story_build: str | None = None,
+    root: Path,
+    features_dir: str,
+    feature: str,
+    system_dir: Path | None,
+    *,
+    product_status: dict[str, Any] | None = None,
+    story_build: str | None = None,
 ) -> list[str]:
-    """当前这一版真实送审了没有：核产品 `publish_state` 投影并独立比对远端需求系统、publish.json、fetched.json 与已发布副本。只读。"""
+    """脱离 `state.json`：核 `AR/story-src/publish.json` 最后确认读回、模拟需求系统正文与当前 `AR/story.md` SHA-256 三方一致。只读。"""
     if not system_requirement(feature):
         return [f"{feature} 是本地需求（只有 AR 开头的需求挂在需求系统上）：送审终点只对系统单成立"]
     feature_root = root / features_dir / feature
     ar = feature_root / "AR"
     try:
-        st = json.loads((ar / "story-src" / "state.json").read_text(encoding="utf-8").lstrip("\ufeff"))
-        if not isinstance(st, dict) or st.get("schema") != 1:
-            return ["状态文件 AR/story-src/state.json 缺失或不是 schema: 1 对象"]
-        story_reg = st.get("story") or {}
-        if not story_reg.get("registered_at") or not story_reg.get("story_sha256"):
-            return ["state.json.story 未完成当前版正式登记"]
         story_bytes = (ar / "story.md").read_bytes()
-    except (OSError, ValueError) as exc:
-        return [f"读不出 AR/story-src/state.json 或 AR/story.md（{exc}）"]
-    if story_reg["story_sha256"] not in (_sha256_hex(story_bytes), _lf_sha256_hex(story_bytes)):
-        return ["AR/story.md 已于最近一次正式登记后发生变化，请重新登记后发布"]
+    except OSError as exc:
+        return [f"读不出 AR/story.md（{exc}）"]
+    story_sha = _sha256_hex(story_bytes)
+    story_lf_sha = _lf_sha256_hex(story_bytes)
+    valid_shas = {story_sha, story_lf_sha}
 
-    pstat = product_status
-    if pstat is None and story_build:
-        pstat = story_product_status(root, features_dir, feature, story_build)
-    if (story_build or pstat is not None) and (
-        not isinstance(pstat, dict) or pstat.get("state") != "known" or bool(pstat.get("unknown"))
-    ):
-        err = (pstat.get("error") if isinstance(pstat, dict) else None) or "story_cli_status_unknown"
-        return [f"story-cli status 返回未知（{err}），无法核实当前版本送审/归档状态（未仅凭 state.json 放行）"]
-    ps = (pstat or {}).get("publish_state") if isinstance((pstat or {}).get("publish_state"), dict) and (pstat or {}).get("publish_state") else None
-    if story_build or pstat is not None:
-        if ps is None:
-            return ["缺少产品发布状态投影（publish_state）：当前版本送审/归档状态未核实"]
-        claims_submitted, ps_reason = _publish_state_claims_submitted(ps)
-        if not claims_submitted:
-            if system_dir is not None:
-                remote_design = system_dir / feature / "design.md"
-                try:
-                    if remote_design.is_file() and remote_design.read_bytes() == story_bytes:
-                        return [f"{ps_reason}，但远端需求系统已存在匹配正文（mismatch）"]
-                except OSError:
-                    pass
-            return [ps_reason or "产品 publish_state 未确认已送审"]
-
-        ps_sha = ps.get("registered_story_sha256") or ps.get("story_sha256")
-        if ps_sha and ps_sha != story_reg["story_sha256"]:
-            return ["产品 publish_state 登记摘要与 state.story 不一致：送审的不是当前这一版"]
+    if product_status is not None:
+        if not isinstance(product_status, dict) or product_status.get("state") != "known" or bool(product_status.get("unknown")):
+            err = (product_status.get("error") if isinstance(product_status, dict) else None) or "story_cli_status_unknown"
+            return [f"story-cli status 返回未知（{err}），无法核实当前版本送审/归档状态"]
+        ps = product_status.get("publish_state") if isinstance(product_status.get("publish_state"), dict) else None
+        if ps is not None:
+            claims_submitted, ps_reason = _publish_state_claims_submitted(ps)
+            if not claims_submitted:
+                if system_dir is not None:
+                    remote_design = system_dir / feature / "design.md"
+                    try:
+                        if remote_design.is_file() and remote_design.read_bytes() == story_bytes:
+                            return [f"{ps_reason}，但远端需求系统已存在匹配正文（mismatch）"]
+                    except OSError:
+                        pass
+                return [ps_reason or "产品 publish_state 未确认已送审"]
 
     try:
         pub = json.loads((ar / "story-src" / "publish.json").read_text(encoding="utf-8").lstrip("\ufeff"))
     except (OSError, ValueError) as exc:
-        return [f"产品 publish_state 声称已送审，但缺少或读不出发布回执 AR/story-src/publish.json（{exc}）"]
+        return [f"缺少或读不出发布回执 AR/story-src/publish.json（{exc}）"]
     if not isinstance(pub, dict) or pub.get("schema") != 1 or not isinstance(pub.get("archive"), dict):
-        return ["产品 publish_state 声称已送审，但 AR/story-src/publish.json 格式损坏或缺少 archive 对象"]
+        return ["AR/story-src/publish.json 格式损坏或缺少 archive 对象"]
     arch = pub["archive"]
     if not arch.get("completed_at"):
-        return ["产品 publish_state 声称已送审，但 publish.json archive.completed_at 为空：远端未全部读回确认"]
-    if arch.get("registered_story_sha256") != story_reg["story_sha256"]:
-        return ["publish.json 登记摘要与 state.story 不一致：送审的不是当前这一版"]
-    if ps and ps.get("archive_id") and arch.get("id") and str(ps.get("archive_id")) != str(arch.get("id")):
-        return [f"产品 publish_state.archive_id（{ps.get('archive_id')}）与 publish.json（{arch.get('id')}）不一致"]
+        return ["publish.json archive.completed_at 为空：远端未全部读回确认"]
     rest = pub.get("restore")
     if isinstance(rest, dict) and rest.get("completed_at") and rest.get("archive_id") == arch.get("id"):
-        return ["本次归档已执行远端恢复（publish.json restore.completed_at），与 publish_state 冲突或已撤销"]
+        return ["本次归档已执行远端恢复（publish.json restore.completed_at），当前未处于已归档态"]
     items = arch.get("items") or {}
     if not isinstance(items, dict) or "AR-design.md" not in items:
         return ["publish.json archive.items 缺 Story 正文 AR-design.md：不算送到"]
-    design = "design-review.md" in items
-    reg_base = (story_reg.get("baseline") or {}).get("path")
-    reg_story_bytes = story_bytes
-    if reg_base:
-        reg_story_path = root / reg_base / "story.md"
-        if reg_story_path.is_file():
-            reg_story_bytes = reg_story_path.read_bytes()
-    current: dict[str, bytes] = {"AR-design.md": reg_story_bytes}
-    if design:
-        reg_proj_path = (root / reg_base / "blueprint-review.md") if reg_base else None
-        try:
-            current["design-review.md"] = (
-                reg_proj_path.read_bytes()
-                if (reg_proj_path is not None and reg_proj_path.is_file())
-                else (feature_root / "blueprint" / "component-blueprint.review.md").read_bytes()
-            )
-        except OSError as exc:
-            return [f"发布记录包含设计参考附件，但读不出登记投影或 blueprint/component-blueprint.review.md（{exc}）"]
 
+    entry = items.get("AR-design.md") or {}
+    local_sha = entry.get("local_sha256")
+    readback_sha = (entry.get("readback") or {}).get("sha256")
     missing: list[str] = []
-    try:
-        receipt = json.loads((ar / "story-src" / "fetched.json").read_text(encoding="utf-8").lstrip("\ufeff"))
-    except (OSError, ValueError) as exc:
-        missing.append(f"取材回执 AR/story-src/fetched.json 读不出或损坏（{exc}）：无法核实需求系统交付要求，不算送到")
-    else:
-        if not isinstance(receipt, dict):
-            missing.append(f"取材回执 AR/story-src/fetched.json 顶层不是 JSON 对象（读到 {type(receipt).__name__}）：不算送到")
-        else:
-            req = receipt.get("delivery_requirements")
-            if not isinstance(req, dict) or not isinstance(req.get("design_reference"), bool):
-                missing.append("取材回执缺少合法布尔交付要求声明（delivery_requirements.design_reference）：不算送到")
-            elif req["design_reference"] is True and not design:
-                missing.append("需求系统要求设计参考附件，publish.json 交付项里没有它：不算送到")
+    if local_sha not in valid_shas or readback_sha not in valid_shas:
+        missing.append(f"publish.json 中 AR-design.md 的本地或读回摘要与当前 AR/story.md（{story_sha[:16]}）不符")
 
-    published = feature_root / ".backups" / "published"
-    for item_key, copy, remote_rel, label in (
-        ("AR-design.md", "story.md", "design.md", "Story 正文"),
-        *((("design-review.md", None, "attachments/design-review.md", "设计参考附件"),) if design else ()),
-    ):
-        want_sha = _sha256_hex(current[item_key])
-        entry = items.get(item_key) or {}
-        if entry.get("local_sha256") != want_sha or (entry.get("readback") or {}).get("sha256") != want_sha:
-            missing.append(f"publish.json 中 {item_key} 的本地或读回摘要与当前登记原件（{want_sha[:16]}）不符")
-        if copy is not None:
-            try:
-                same = (published / copy).read_bytes() == current[item_key]
-            except OSError:
-                same = False
-            if not same:
-                missing.append(f"已发布副本 .backups/published/{copy} 不是当前 {label}")
+    design = "design-review.md" in items
+    if design:
+        proj_path = feature_root / "blueprint" / "component-blueprint.review.md"
+        try:
+            proj_bytes = proj_path.read_bytes()
+        except OSError as exc:
+            missing.append(f"发布记录包含设计参考附件，但读不出 blueprint/component-blueprint.review.md（{exc}）")
+            proj_bytes = None
+        if proj_bytes is not None:
+            proj_sha = _sha256_hex(proj_bytes)
+            d_entry = items.get("design-review.md") or {}
+            if d_entry.get("local_sha256") != proj_sha or (d_entry.get("readback") or {}).get("sha256") != proj_sha:
+                missing.append(f"publish.json 中 design-review.md 的本地或读回摘要与当前投影（{proj_sha[:16]}）不符")
 
     if system_dir is None:
-        missing.append("产品 publish_state 声称已送审，但没有独立需求系统（STORY_REQUIREMENT_SYSTEM_DIR 未设）：远端回读缺失（mismatch）")
+        missing.append("没有独立需求系统（STORY_REQUIREMENT_SYSTEM_DIR 未设）：无法三方核实远端正文")
         return missing
     ticket = system_dir / feature
-    for item_key, remote_rel, label in (
-        ("AR-design.md", "design.md", "正文"),
-        *((("design-review.md", "attachments/design-review.md", "设计参考附件"),) if design else ()),
-    ):
-        try:
-            remote = (ticket / remote_rel).read_bytes()
-        except OSError:
-            missing.append(f"产品 publish_state 声称已送审，但需求系统上没有这张单的{label}（{remote_rel}）（mismatch）")
-            continue
-        if remote != current[item_key]:
-            missing.append(f"产品 publish_state 声称已送审，但需求系统上的{label}（{remote_rel}）与当前文件不同：归档不一致（mismatch）")
+    try:
+        remote_body = (ticket / "design.md").read_bytes()
+    except OSError:
+        missing.append("需求系统上没有这张单的正文（design.md）（mismatch）")
+    else:
+        if _sha256_hex(remote_body) not in valid_shas:
+            missing.append("需求系统上的正文（design.md）与当前 AR/story.md SHA-256 不一致：归档不一致（mismatch）")
     return missing
 
 
-#: 阶段结论：closed（执行并收口）、reused（不执行，义务由原生承接证据满足）、not_applicable（义务全部不适用）、
-#: not_in_scope（范围里本阶段没有义务）都算到了；open 是还没到
+#: 阶段结论：closed / reused / not_applicable / not_in_scope 均算已满足；open 为未完成
 DONE = ("closed", "reused", "not_applicable", "not_in_scope")
 
 
 def phase_state(phase: str, native: dict) -> tuple[str, list[str]]:
-    """一个施工单位一个阶段的原生事实 → `(结论, 缺口)`。质量结论与是否收口分开看：终点要求收口且通过。"""
+    """一个施工单位一个 3.1 作者方法的原生事实 → `(结论, 缺口)`。"""
     kind = native.get("kind")
     if kind == "executed":
         done = native.get("completion") or {}
         if not done.get("summary"):
-            return "open", [f"{phase} 没有身份相符的原生完成证据（summary 的 feature/phase 要与本施工单位一致）"]
+            return "open", [f"{phase} 没有身份相符的原生完成证据"]
         if not done.get("closure"):
             return "open", [f"{phase} 还没正式收口（closure_status 不是 closed）"]
         if done.get("verdict") != "PASS":
@@ -439,7 +425,7 @@ def phase_state(phase: str, native: dict) -> tuple[str, list[str]]:
         fresh = native.get("freshness")
         if fresh is not None and fresh.get("verdict") != "fresh":
             changed = "、".join(fresh.get("changed_paths") or []) or "无物证清单"
-            return "open", [f"{phase} 的阶段物证不再新鲜（{fresh.get('verdict')}：{changed}），旧结论不能沿用"]
+            return "open", [f"{phase} 的阶段物证不再新鲜（{fresh.get('verdict')}：{changed}）"]
         return "closed", []
     if kind == "satisfied":
         why = [f"必需义务 {o} 不在执行链上，也没有承接证据" for o in native.get("unsatisfied") or []]
@@ -450,89 +436,143 @@ def phase_state(phase: str, native: dict) -> tuple[str, list[str]]:
     return "open", [f"{phase} 没有原生事实（{kind or '未知'}）"]
 
 
-def unit_phase_state(phase: str, unit: dict, *,
-                     expected_results: list[str] | tuple[str, ...] | None = None) -> tuple[str, list[str]]:
-    """逐施工单位逐阶段判据：当获准/原生请求给出具体产物名时逐阶段校验正文与已签独核；
-    无明确文件要求（如结构化交付 expected_results=[] 且 scope 未点名文件）时按原生事实判定，不强造 plan.md。"""
-    native_phase = (unit.get("phases") or {}).get(phase) or {}
-    state, why = phase_state(phase, native_phase)
-    owned_names = set(PHASE_RESULTS.get(phase, ()))
-    scope = unit.get("scope") or {}
-    requested = list(scope.get("requested_results") or [])
-    requested_names = {Path(str(item).replace("\\", "/")).name for item in requested}
-    explicit_docs = list(dict.fromkeys(
-        Path(str(x).replace("\\", "/")).name
-        for x in (expected_results or ())
-        if Path(str(x).replace("\\", "/")).name in owned_names
-    ))
-    native_docs = [doc for doc in dict.fromkeys(requested_names) if doc in owned_names]
-    target_docs = explicit_docs if (expected_results is not None and len(expected_results) > 0) else native_docs
-    if not target_docs:
-        return state, why
-
-    extra: list[str] = []
-    for target_doc in target_docs:
-        if target_doc not in requested_names:
-            extra.append(f"冻结范围 requested_results 未包含 {target_doc}（当前：{requested}）")
-    kind = native_phase.get("kind")
-    if kind in ("not_applicable", "not_in_scope"):
-        extra.append(f"{phase} 为 {kind}，不能满足显式授权产物 {'、'.join(target_docs)}")
-    elif kind == "satisfied" and native_phase.get("proof_kind") != "evidence":
-        extra.append(f"{phase} 仅有定义输入复用，缺少已核验 {'、'.join(target_docs)} 的原生阶段证据与 closure")
-    exp_map = native_phase.get("expected_artifacts") or {}
-    for target_doc in target_docs:
-        art = exp_map.get(target_doc)
-        if art is None and target_doc in ("spec.md", "plan.md"):
-            art = native_phase.get("artifact")
-        art = art or {}
-        if not (art.get("exists") and art.get("non_empty")):
-            extra.append(f"{phase} 产物 {art.get('path') or f'{phase}/{target_doc}'} 缺失或为空")
-        if art.get("material_matches") is False:
-            extra.append(f"{phase} 已签 verifier 材料与当前 {target_doc} 不一致")
-        if art.get("manifest_matches") is False:
-            extra.append(f"{phase} 阶段物证清单与当前 {target_doc} 不一致")
-    if kind == "executed" or (kind == "satisfied" and native_phase.get("proof_kind") == "evidence"):
-        verifier = native_phase.get("verifier")
-        if not isinstance(verifier, dict) or not verifier.get("ok"):
-            extra.append(str((verifier or {}).get("message")
-                             or f"{phase} 缺少有效已签阶段 verifier 证据（request/subject/material/PASS 报告）"))
-        if kind == "satisfied":
-            comp = native_phase.get("completion") or {}
-            if not comp.get("summary") or not comp.get("closure") or comp.get("verdict") != "PASS":
-                extra.append(f"{phase} 复用产物的原生 summary/closure 未通过或未闭合")
-    combined = [*why, *extra]
-    if combined:
-        return "open", combined
-    if kind == "satisfied":
-        return "reused", []
-    if state != "closed":
-        return "open", [f"{phase} 结论为 {state}，未作为本请求阶段正式执行并收口"]
-    return "closed", []
+def _evaluate_source_only(root: Path, features_dir: str, feature: str, native: dict | None) -> tuple[bool, list[str], dict[str, Any]]:
+    """纯取材终点：材料批次已落盘，且零蓝图准入、零工作单元施工、零旧 state.json、零远端上传副作用。"""
+    mat = (native or {}).get("materials")
+    if not isinstance(mat, dict):
+        fdir = root / features_dir / feature
+        inbox = fdir / "inbox"
+        inbox_files = [
+            p.relative_to(inbox).as_posix()
+            for p in inbox.rglob("*")
+            if p.is_file() and not p.name.startswith(".") and p.name.lower() != "readme.md"
+            and "review" not in p.relative_to(inbox).parts[:1]
+        ] if inbox.is_dir() else []
+        mat_dir = fdir / "materials"
+        batch_files = [
+            p.relative_to(mat_dir).as_posix()
+            for p in mat_dir.rglob("*")
+            if p.is_file() and not p.name.startswith(".")
+        ] if mat_dir.is_dir() else []
+        mat = {
+            "has_batch": bool(inbox_files or batch_files or (fdir / "AR/story-src/materials.json").is_file() or (fdir / "AR/story-src/fetched.json").is_file()),
+            "inbox_files": sorted(inbox_files),
+            "batch_files": sorted(batch_files),
+            "materials_json": (fdir / "AR/story-src/materials.json").is_file(),
+            "fetched_json": (fdir / "AR/story-src/fetched.json").is_file(),
+            "has_blueprint": (fdir / "blueprint/component-blueprint.yaml").is_file(),
+            "has_goal_runs": (fdir / "goal-runs").is_dir() and any(p.is_dir() for p in (fdir / "goal-runs").iterdir()),
+            "has_state_json": (fdir / "AR/story-src/state.json").is_file(),
+            "has_publish_json": (fdir / "AR/story-src/publish.json").is_file(),
+        }
+    missing: list[str] = []
+    if not mat.get("has_batch"):
+        missing.append("尚未发现落盘的材料批次（inbox/、materials/、fetched.json 或 materials.json 均为空）")
+    if mat.get("has_blueprint"):
+        missing.append("纯取材终点不应产生蓝图副作用（已出现 blueprint/component-blueprint.yaml）")
+    if mat.get("has_goal_runs"):
+        missing.append("纯取材终点不应产生施工/设计运行副作用（已出现 goal-runs/）")
+    if mat.get("has_state_json"):
+        missing.append("纯取材终点不应创建旧阶段状态（已出现 AR/story-src/state.json）")
+    if mat.get("has_publish_json"):
+        missing.append("纯取材终点不应触发远端上传副作用（已出现 AR/story-src/publish.json）")
+    return not missing, missing, mat
 
 
-def _unit_design_and_binding_issues(bp: dict, units: list[dict], blueprint: str, *, include_units: bool = True) -> list[str]:
+def _check_work_unit_results(label_prefix: str, disp: dict[str, Any] | None) -> list[str]:
+    """核查工作单元或整单 current_disposition 的实际验收原件与独核结果。"""
+    if not isinstance(disp, dict):
+        return [f"{label_prefix}缺少原生 current_disposition 核验原件"]
     issues: list[str] = []
-    if bp.get("status") != "ok":
-        issues.append(f"蓝图 {blueprint} 原生读不过（{bp.get('status')}）：{'；'.join(bp.get('issues') or [])}")
-        return issues
-    if not bp.get("admitted"):
-        issues.append(f"蓝图 {blueprint} 还没准入")
-        return issues
-    if not include_units:
-        return issues
-    if not units:
-        issues.append(f"蓝图 {blueprint} 还没有活动施工单位：设计准备没做完")
-        return issues
-    for unit in units:
-        if (unit.get("design") or {}).get("verdict") != "constructable":
-            design = unit.get("design") or {}
-            issues.append(f"施工单位 {unit['change_unit_id']} 设计判定为 {design.get('verdict')}"
-                          f"（{'、'.join(design.get('issues') or []) or '无细项'}）")
-        req_binding = unit.get("requirement_binding")
-        if isinstance(req_binding, dict) and req_binding.get("ok") is False:
-            for msg in req_binding.get("issues") or ["requirement 绑定校验失败"]:
-                issues.append(f"施工单位 {unit['change_unit_id']} 的 {msg}")
+    if disp.get("completionEligible") is not True:
+        reasons = [str(r) for r in (disp.get("reasons") or []) if str(r).strip()]
+        issues.append(f"{label_prefix}未通过原生完成准入（completionEligible=false）：{'；'.join(reasons) or '无细项'}")
+    results = disp.get("workUnitResults")
+    if isinstance(results, list):
+        if len(results) == 0:
+            issues.append(f"{label_prefix}的 workUnitResults 为空：缺少独立验收原件")
+        for idx, item in enumerate(results, start=1):
+            st = str((item or {}).get("status") or "unknown")
+            num = (item or {}).get("expectation_number", idx)
+            if st == "counterexample":
+                actual = str((item or {}).get("actual") or "").strip()
+                issues.append(f"{label_prefix} work-unit-verifier 存在反例（#{num} counterexample）：{actual or '未闭环'}")
+            elif st == "missing_evidence":
+                actual = str((item or {}).get("actual") or "").strip()
+                issues.append(f"{label_prefix}缺少独立验收证据（#{num} missing_evidence）：{actual or '未取证'}")
+            elif st != "satisfied":
+                issues.append(f"{label_prefix}验收项 #{num} 状态为 {st}（未达到 satisfied）")
+    defects = disp.get("qualityDefects")
+    if isinstance(defects, list) and defects:
+        open_defects = [d for d in defects if not (isinstance(d, dict) and d.get("held") is True)]
+        if open_defects:
+            locs = [str(d.get("location") or d.get("counterexample") or "defect") for d in open_defects[:3] if isinstance(d, dict)]
+            issues.append(f"{label_prefix}存在未关闭的独立质量缺陷（{len(open_defects)} 项）：{'；'.join(locs)}")
     return issues
+
+
+def _evaluate_delivery(native: dict[str, Any], feature: str) -> tuple[bool, list[str]]:
+    """3.1 工程闭环终点：只认同次原请求的正式工程交付，排除只设计、只验、受阻、等待与未过独核。"""
+    missing = list(native.get("problems") or [])
+    if native.get("framework_verified") is False:
+        return False, missing or ["隔离工作区固定包身份未通过只读核验"]
+
+    dp = native.get("delivery_projection")
+    if not isinstance(dp, dict):
+        return False, [*missing, f"需求 {feature} 尚未产生 Maison 3.1 原生运行投影（goal-runs 缺失或尚未受理）"]
+
+    dp_feature = str(dp.get("feature") or "")
+    if dp_feature and dp_feature != feature:
+        missing.append(f"原生投影归属 feature={dp_feature} 与本单 {feature} 不一致")
+
+    kind = str(dp.get("kind") or "")
+    if kind == "initial_design_delivery":
+        target = dp.get("completion_target")
+        if target == "verification":
+            missing.append("当前运行为仅验证终点（completion_target=verification），不算正式工程交付")
+        elif target == "design":
+            missing.append("当前运行为仅设计终点（completion_target=design），尚未完成工程施工交付")
+        status = str(dp.get("status") or "")
+        if status != "COMPLETED":
+            missing.append(f"原生初始设计交付状态为 {status or 'UNKNOWN'}（非 COMPLETED）")
+        if dp.get("complete") is not True:
+            missing.append("原生初始设计交付投影 complete != true")
+        next_action = str(dp.get("next_action") or "")
+        if next_action and next_action != "delivery_completed":
+            missing.append(f"原生交付仍待后续动作（next_action={next_action}），退出码 0 亦可能是等待/恢复")
+        for iss in dp.get("issues") or []:
+            if str(iss).strip():
+                missing.append(f"原生交付缺口：{iss}")
+        disp = dp.get("current_disposition")
+        missing.extend(_check_work_unit_results("原单", disp))
+        # 若有蓝图及活动施工单位，逐个关联核查其设计与工作单元验收原件
+        bp = native.get("blueprint") or {}
+        if bp.get("status") == "ok" and not bp.get("admitted"):
+            missing.append(f"蓝图 {native.get('blueprint_id') or feature} 尚未准入")
+        for unit in native.get("units") or []:
+            cid = unit.get("change_unit_id") or unit.get("feature_id") or "CU"
+            verdict = (unit.get("design") or {}).get("verdict")
+            if verdict != "constructable":
+                missing.append(f"施工单位 {cid} 设计判定为 {verdict}")
+            wue = unit.get("work_unit_evidence")
+            if isinstance(wue, dict):
+                if wue.get("error"):
+                    missing.append(f"施工单位 {cid} 工作单元原件不可读：{wue['error']}")
+                else:
+                    missing.extend(_check_work_unit_results(f"施工单位 {cid} ", wue))
+    elif kind == "goal_run":
+        status = str(dp.get("status") or "")
+        if status not in ("COMPLETED", "CHAIN_SLICE_COMPLETED"):
+            missing.append(f"原生运行状态为 {status or 'UNKNOWN'}（未完成）")
+        if dp.get("complete") is not True:
+            missing.append("原生 feature 完成评估未通过（complete != true）")
+        for iss in dp.get("issues") or []:
+            if str(iss).strip():
+                missing.append(f"原生运行缺口：{iss}")
+    else:
+        missing.append(f"无法识别的原生交付投影类型：{kind or '缺失'}")
+
+    return not missing, missing
 
 
 def _build_neutral_next(
@@ -541,45 +581,51 @@ def _build_neutral_next(
     product_work_remaining: dict,
     product_status: dict | None = None,
 ) -> list[dict[str, str]]:
-    """可行动作只取决于实际业务待办、可执行性与可知性，与观察停点 `end_at` / `reached` 解耦。
-    仅有待办但当前受阻（blocked）或等待业务答复（wait / pending question）时，绝不返回 continue_work。"""
+    """可行动作只取决于实际业务待办、可执行性与可知性，与观察停点 `end_at` / `reached` 解耦。"""
     if unknown:
-        return [{"action": "check_product_status", "label": "核实只读 story-cli status --json 与产物投影状态"}]
+        return [{"action": "check_product_status", "label": "核实原生 goal-status --json 与只读产物投影状态"}]
     if product_work_remaining.get("has_remaining") is False:
         return []
     if isinstance(product_status, dict):
         outcome = str(product_status.get("outcome") or "").strip().lower()
-        if outcome == "blocked":
+        if outcome in ("blocked", "wait") or product_status.get("question"):
             return []
-        if outcome == "wait" or product_status.get("question"):
-            return []
-    return [{"action": "continue_work", "label": "继续推进未完成项（由产品状态与业务原问决定下一步）"}]
+    return [{"action": "continue_work", "label": "继续推进未完成项（由原生投影与业务原问决定下一步）"}]
 
 
-def _native_business_facts(native: dict | None, *, blueprint: str | None) -> tuple[dict[str, Any], dict[str, Any], bool]:
-    """无 Story 原生直入：从原生范围/阶段事实提取业务状态与剩余工作，绝不依赖 `end_at` 或 `reached`。"""
-    has_frozen_standalone = (
-        isinstance(native, dict)
-        and isinstance(native.get("standalone_scope"), dict)
-        and native["standalone_scope"].get("status") == "frozen"
-    )
-    if (not blueprint and not has_frozen_standalone) or not isinstance(native, dict):
-        err = "blueprint_missing" if (not blueprint and not has_frozen_standalone) else "native_facts_unavailable"
+def _native_business_facts(native: dict | None) -> tuple[dict[str, Any], dict[str, Any], bool]:
+    """从原生 3.1 观测投影提取业务状态与剩余工作，绝不依赖 `end_at` 或 `reached`。"""
+    if not isinstance(native, dict) or native.get("framework_verified") is False:
+        err = "; ".join(native.get("problems") or []) if isinstance(native, dict) else "native_facts_unavailable"
         return (
-            {"state": "unknown", "unknown": True, "available": False, "source": "native_outcome", "error": err},
-            {"known": False, "unknown": True, "has_remaining": None, "reasons": [err]},
+            {"state": "unknown", "unknown": True, "available": False, "source": "native_outcome", "error": err or "native_facts_unavailable"},
+            {"known": False, "unknown": True, "has_remaining": None, "reasons": [err or "native_facts_unavailable"]},
             True,
         )
-    probs = list(native.get("problems") or [])
+    dp = native.get("delivery_projection")
+    if isinstance(dp, dict):
+        status = str(dp.get("status") or "")
+        next_action = str(dp.get("next_action") or "")
+        complete = bool(dp.get("complete")) and status in ("COMPLETED", "CHAIN_SLICE_COMPLETED")
+        if dp.get("kind") == "initial_design_delivery":
+            complete = complete and next_action == "delivery_completed"
+        if complete:
+            return (
+                {"state": "known", "unknown": False, "available": True, "source": "native_goal_status",
+                 "status": status, "stage": dp.get("stage"), "outcome": "complete", "next": "done", "work_remaining": False},
+                {"known": True, "unknown": False, "has_remaining": False, "reasons": []},
+                False,
+            )
+        outcome = "blocked" if status in ("HALTED", "INTERRUPTED") else ("wait" if next_action in ("resume_publication",) else "action")
+        reasons = [str(x) for x in (dp.get("issues") or []) if str(x).strip()] or [f"{status}:{next_action or 'in_progress'}"]
+        return (
+            {"state": "known", "unknown": False, "available": True, "source": "native_goal_status",
+             "status": status, "stage": dp.get("stage"), "outcome": outcome, "next": next_action or "continue", "work_remaining": True},
+            {"known": True, "unknown": False, "has_remaining": True, "reasons": reasons},
+            False,
+        )
     wr = native.get("work_remaining")
     wr_reasons = [str(x) for x in (native.get("work_remaining_reasons") or []) if str(x).strip()]
-    if probs or wr is None:
-        errs = probs or wr_reasons or ["native_work_remaining_unknown"]
-        return (
-            {"state": "unknown", "unknown": True, "available": False, "source": "native_outcome", "error": "; ".join(errs)},
-            {"known": False, "unknown": True, "has_remaining": None, "reasons": errs},
-            True,
-        )
     if wr is False:
         return (
             {"state": "known", "unknown": False, "available": True, "source": "native_outcome",
@@ -587,78 +633,47 @@ def _native_business_facts(native: dict | None, *, blueprint: str | None) -> tup
             {"known": True, "unknown": False, "has_remaining": False, "reasons": []},
             False,
         )
+    if wr is True:
+        return (
+            {"state": "known", "unknown": False, "available": True, "source": "native_outcome",
+             "outcome": "action", "next": "continue", "work_remaining": True},
+            {"known": True, "unknown": False, "has_remaining": True, "reasons": wr_reasons or ["native_work_open"]},
+            False,
+        )
+    errs = list(native.get("problems") or []) or wr_reasons or ["native_work_remaining_unknown"]
     return (
-        {"state": "known", "unknown": False, "available": True, "source": "native_outcome",
-         "outcome": "action", "next": "continue", "work_remaining": True},
-        {"known": True, "unknown": False, "has_remaining": True, "reasons": wr_reasons or ["native_work_open"]},
-        False,
+        {"state": "unknown", "unknown": True, "available": False, "source": "native_outcome", "error": "; ".join(errs)},
+        {"known": False, "unknown": True, "has_remaining": None, "reasons": errs},
+        True,
     )
 
 
-def _evaluate_standalone_scope(
-    standalone_scope: dict[str, Any],
+def observe(
+    root: Path,
+    features_dir: str,
     feature: str,
-    phases: tuple[str, ...],
-    missing: list[str],
-) -> dict[str, Any]:
-    st_unit = {
-        "change_unit_id": standalone_scope.get("feature_id") or feature,
-        "feature_id": standalone_scope.get("feature_id") or feature,
-        "scope": standalone_scope,
-        "phases": standalone_scope.get("phases") or {},
-    }
-    st_phases_out: dict[str, Any] = {}
-    for phase in phases:
-        state, why = unit_phase_state(phase, st_unit)
-        st_phases_out[phase] = {
-            "state": state,
-            "missing": why,
-            "native": (standalone_scope.get("phases") or {}).get(phase),
-        }
-        if state == "open":
-            missing.append(f"独立原生请求 {st_unit['feature_id']} 的 {'；'.join(why)}")
-    return {
-        "feature_id": st_unit["feature_id"],
-        "status": "frozen",
-        "source": standalone_scope.get("source"),
-        "run_id": standalone_scope.get("run_id"),
-        "phases": st_phases_out,
-    }
-
-
-def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: dict | None,
-            story_build: str, start_phase: str = "story", settle: bool = True,
-            system_dir: Path | None = None,
-            user_choice_evidence: dict | None = None) -> dict:
-    """终点到了没有：`{end_at, reached, missing, product_status, publish_state, product_work_remaining, unknown, available_next, blueprint_id, blueprint, units, delivery?}`。
-
-    先算实际业务待办与可知性，再在同一份事实之上按 `end_at` 切片计算观察覆盖（`reached`/`missing`）；
-    换停点不改变 `product_work_remaining`、可行动作与续行资格。
-    `units` 逐个施工单位列身份、设计判定与各阶段结论；有一个没到，整单就没到——不拿其中一个的 PASS 当整单终点。
-    """
-    story_initiated = start_phase == "story"
-    story_plan = is_story_to_plan(end_at, start_phase)
-    state_json_path = root / features_dir / feature / "AR" / "story-src" / "state.json"
-    native_without_story = (start_phase != "story" and not state_json_path.is_file())
-
-    blueprint: str | None = blueprint_of(root, features_dir, feature, case)
-    phases = responsible_phases(end_at, start_phase) if end_at["kind"] == "phase" else ()
-    prefetched_native: dict | None = None
-
-    if native_without_story:
-        publish_state: dict[str, Any] = {"state": "not_applicable", "applicable": False, "status": None}
-        if blueprint or end_at["kind"] != "blueprint":
-            prefetched_native = observe_native(
-                root, blueprint or "", phases, settle=settle,
-                feature=feature, story_initiated=False,
-            )
-        product_status, product_work_remaining, prod_unknown = _native_business_facts(
-            prefetched_native, blueprint=blueprint,
-        )
-    else:
-        product_status, publish_state, product_work_remaining, prod_unknown = _summarize_product_facts(
-            root, features_dir, feature, story_build,
-        )
+    end_at: dict,
+    *,
+    case: dict | None,
+    story_build: str,
+    start_phase: str = "intake",
+    settle: bool = True,
+    system_dir: Path | None = None,
+    user_choice_evidence: dict | None = None,
+    run_id: str | None = None,
+) -> dict:
+    """终点到了没有：`{end_at, reached, missing, delivery_projection, product_status, publish_state,
+    product_work_remaining, unknown, available_next, blueprint_id, blueprint, units, delivery?, materials?}`。"""
+    blueprint = blueprint_of(root, features_dir, feature, case)
+    phases = responsible_phases(end_at, start_phase)
+    native = observe_native(
+        root, blueprint or "", phases, settle=settle, feature=feature, run_id=run_id,
+    )
+    product_status, product_work_remaining, prod_unknown = _native_business_facts(native)
+    publish_state: dict[str, Any] = {"state": "not_applicable", "applicable": False, "status": None}
+    dp = native.get("delivery_projection") if isinstance(native, dict) else None
+    if isinstance(dp, dict) and isinstance(dp.get("publication"), dict):
+        publish_state = {"state": "known", "applicable": True, **dp["publication"]}
 
     available_next = _build_neutral_next(
         unknown=prod_unknown,
@@ -669,148 +684,109 @@ def observe(root: Path, features_dir: str, feature: str, end_at: dict, *, case: 
         "end_at": end_at,
         "reached": False,
         "missing": [],
-        "blueprint_id": None,
-        "blueprint": None,
+        "blueprint_id": blueprint,
+        "blueprint": native.get("blueprint") if isinstance(native, dict) else None,
+        "delivery_projection": dp,
+        "run_id": native.get("run_id") if isinstance(native, dict) else None,
         "units": [],
+        "materials": native.get("materials") if isinstance(native, dict) else None,
         "product_status": product_status,
         "publish_state": publish_state,
         "product_work_remaining": product_work_remaining,
         "unknown": prod_unknown,
         "available_next": available_next,
+        "unverified_upstream_boundaries": list(UNVERIFIED_UPSTREAM_BOUNDARIES),
     }
     if user_choice_evidence is not None:
         facts["user_choice_evidence"] = user_choice_evidence
 
-    if end_at["kind"] == "story":
-        ok, local_missing = story_delivery(root, features_dir, feature, story_build)
-        missing = (
-            story_submitted(root, features_dir, feature, system_dir, product_status=product_status, story_build=story_build)
-            if (ok and end_at["delivery"] == "submitted")
-            else list(local_missing)
-        )
-        reached = not missing
+    kind = end_at["kind"]
+    if kind == "source_only":
+        reached, missing, mat = _evaluate_source_only(root, features_dir, feature, native)
+        facts.update(reached=reached, missing=missing, materials=mat)
+        return facts
+
+    if kind == "story":
+        sd = _unpack_story_delivery(story_delivery(root, features_dir, feature, story_build))
+        if sd["ok"] and end_at["delivery"] == "submitted":
+            missing = story_submitted(
+                root, features_dir, feature, system_dir,
+                product_status=None, story_build=story_build,
+            )
+        else:
+            missing = list(sd["problems"])
         facts.update(
-            reached=reached,
+            reached=not missing,
             missing=missing,
-            delivery={"ok": ok, "kind": end_at["delivery"]},
+            delivery={
+                "ok": sd["ok"],
+                "kind": end_at["delivery"],
+                "review_status": sd["review_status"],
+                "review_verified": sd["review_verified"],
+                "story_sha256": sd["story_sha256"],
+            },
         )
         return facts
 
-    story_missing: list[str] = []
-    story_ok = False
-    if story_initiated:
-        story_ok, raw_story_missing = story_delivery(root, features_dir, feature, story_build)
-        if story_plan:
-            facts["story_plan_target"] = True
-        facts["delivery"] = {"ok": story_ok, "kind": "local", "missing": list(raw_story_missing)}
-        if not story_ok and end_at["kind"] != "blueprint":
-            story_missing = [f"当前 Story 交付门未通过：{m}" for m in raw_story_missing]
-    facts["blueprint_id"] = blueprint
-    if not blueprint:
-        standalone_only = (
-            native_without_story
-            and end_at["kind"] != "blueprint"
-            and isinstance(prefetched_native, dict)
-            and isinstance(prefetched_native.get("standalone_scope"), dict)
-            and prefetched_native["standalone_scope"].get("status") == "frozen"
-        )
-        if standalone_only:
-            missing = list(prefetched_native.get("problems") or [])
-            facts["standalone_scope"] = _evaluate_standalone_scope(
-                prefetched_native["standalone_scope"], feature, phases, missing,
-            )
-            missing.extend(story_missing)
-            facts.update(reached=not missing, missing=missing)
-            return facts
-        missing = [
-            "需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id",
-            *story_missing,
-        ]
-        facts["missing"] = missing
+    if kind == "delivery":
+        reached, missing = _evaluate_delivery(native, feature)
+        for unit in native.get("units") or []:
+            scope = unit.get("scope") or {}
+            row = {
+                "change_unit_id": unit["change_unit_id"],
+                "feature_id": unit["feature_id"],
+                "feature_path": unit.get("feature_path"),
+                "design": (unit.get("design") or {}).get("verdict"),
+                "work_unit_evidence": unit.get("work_unit_evidence"),
+                "scope": scope,
+                "phases": {},
+            }
+            for ph, pf in (unit.get("phases") or {}).items():
+                st, why = phase_state(ph, pf)
+                row["phases"][ph] = {"state": st, "missing": why, "native": pf}
+            facts["units"].append(row)
+        facts.update(reached=reached, missing=missing)
         return facts
-    if prefetched_native is not None:
-        native = prefetched_native
-    else:
-        ev_kw: dict[str, Any] = {
-            "feature": feature,
-            "story_initiated": story_initiated,
-        }
-        native = observe_native(root, blueprint, phases, **ev_kw)
-        if settle and phases and _all_done(native, phases):
-            native = observe_native(root, blueprint, phases, settle=True, **ev_kw)
-    facts["blueprint"] = native.get("blueprint")
+
+    # blueprint / design_handoff 诊断终点
+    if not blueprint:
+        facts["missing"] = ["需求目录下还没有蓝图（blueprint/component-blueprint.yaml），Case 也没显式给 blueprint_id"]
+        return facts
     missing = list(native.get("problems") or [])
     bp = native.get("blueprint") or {}
     if bp.get("status") != "ok":
         missing.append(f"蓝图 {blueprint} 原生读不过（{bp.get('status')}）：{'；'.join(bp.get('issues') or [])}")
     elif not bp.get("admitted"):
         missing.append(f"蓝图 {blueprint} 还没准入")
-    elif end_at["kind"] == "blueprint" and bp.get("projection") != "valid":
+    elif kind == "blueprint" and bp.get("projection") != "valid":
         missing.append(f"蓝图 {blueprint} 的评审投影{'还没生成' if bp.get('projection') == 'missing' else '与当前这一版对不上'}")
-    if end_at["kind"] != "blueprint" and bp.get("admitted"):
-        standalone_scope = native.get("standalone_scope")
+    if kind == "design_handoff" and bp.get("admitted"):
         if not native.get("units"):
-            if (
-                native_without_story
-                and isinstance(standalone_scope, dict)
-                and standalone_scope.get("status") == "frozen"
-            ):
-                facts["standalone_scope"] = _evaluate_standalone_scope(
-                    standalone_scope, feature, phases, missing,
-                )
-            else:
-                missing.append(f"蓝图 {blueprint} 还没有活动施工单位：设计准备没做完")
+            missing.append(f"蓝图 {blueprint} 还没有活动施工单位：设计准备没做完")
         for unit in native.get("units") or []:
-            scope = unit.get("scope") or {}
-            unit_run_id = str(unit.get("run_id") or scope.get("run_id") or "").strip() or None
-            row = {"change_unit_id": unit["change_unit_id"], "feature_id": unit["feature_id"],
-                   "feature_path": unit.get("feature_path"), "design": unit["design"]["verdict"],
-                   **({"run_id": unit_run_id} if unit_run_id else {}),
-                   **({"scope": {
-                       "status": scope.get("status"),
-                       **({"owner": scope.get("owner")} if scope.get("owner") is not None else {}),
-                       **({"run_id": unit_run_id} if unit_run_id else {}),
-                   }} if scope else {}),
-                   "phases": {}}
-            if unit["design"]["verdict"] != "constructable":
-                missing.append(f"施工单位 {unit['change_unit_id']} 设计判定为 {unit['design']['verdict']}"
-                               f"（{'、'.join(unit['design']['issues']) or '无细项'}）")
-            req_binding = unit.get("requirement_binding")
-            if isinstance(req_binding, dict):
-                row["requirement_binding"] = req_binding
-                if req_binding.get("ok") is False:
-                    for msg in req_binding.get("issues") or ["requirement 绑定校验失败"]:
-                        missing.append(f"施工单位 {unit['change_unit_id']} 的 {msg}")
-            if phases and scope.get("status") != "frozen":
-                missing.append(f"施工单位 {unit['change_unit_id']} 的执行范围"
-                               f"{'还没冻结' if scope.get('status') == 'not_frozen' else '读不出：' + str(scope.get('detail'))}")
-            for phase in phases if scope.get("status") == "frozen" else ():
-                state, why = unit_phase_state(phase, unit)
-                row["phases"][phase] = {"state": state, "missing": why, "native": unit["phases"].get(phase)}
-                if state == "open":
-                    missing.append(f"施工单位 {unit['change_unit_id']} 的 {'；'.join(why)}")
+            verdict = (unit.get("design") or {}).get("verdict")
+            row = {
+                "change_unit_id": unit["change_unit_id"],
+                "feature_id": unit["feature_id"],
+                "feature_path": unit.get("feature_path"),
+                "design": verdict,
+                "scope": unit.get("scope"),
+                "phases": {},
+            }
+            if verdict != "constructable":
+                missing.append(
+                    f"施工单位 {unit['change_unit_id']} 设计判定为 {verdict}"
+                    f"（{'、'.join((unit.get('design') or {}).get('issues') or []) or '无细项'}）"
+                )
             facts["units"].append(row)
-    missing.extend(story_missing)
-    reached = not missing
-    facts.update(
-        reached=reached,
-        missing=missing,
-    )
+    facts.update(reached=not missing, missing=missing)
     return facts
 
 
-def _all_done(native: dict, phases: tuple[str, ...], *,
-              expected_results: list[str] | tuple[str, ...] | None = None) -> bool:
-    units = native.get("units") or []
-    return bool(units) and all((u.get("scope") or {}).get("status") == "frozen"
-                               and all(unit_phase_state(p, u, expected_results=expected_results)[0] in DONE for p in phases)
-                               for u in units)
-
-
 def first_open(facts: dict) -> tuple[str, str] | None:
-    """第一个还没闭环的「施工单位, 阶段」——续话要指名它。"""
+    """第一个还没闭环的「施工单位, 方法」——续话参考用。"""
     for unit in facts.get("units") or []:
-        for phase, row in unit["phases"].items():
-            if row["state"] == "open":
+        for phase, row in (unit.get("phases") or {}).items():
+            if row.get("state") == "open":
                 return unit["change_unit_id"], phase
     return None

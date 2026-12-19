@@ -191,6 +191,10 @@ STORY_CHECK_RE = re.compile(r"(?:story-build|story-cli)\.mjs\S*\s+check\b")
 REVIEW_CHECK_RE = re.compile(r"(?:story-build\.mjs\S*\s+review\b[^\n]*--action\s+check|story-cli\.mjs\S*\s+review\b[^\n]*--check)")
 REVIEW_RECEIVE_RE = re.compile(r"(?:story-build|story-cli)\.mjs\S*\s+review\b[^\n]*--receive\b")
 REVIEW_ADMIT_RE = re.compile(r"(?:(?:story-build|story-cli)\.mjs\S*\s+review\b[^\n]*--admit\b|check[:-]component-blueprint\b[^\n]*--admit\b)")
+#: Maison 3.1 原生动作与独核事件识别
+FETCH_SOURCE_RE = re.compile(r"fetch-source\.mjs\b")
+ARCHIVE_STORY_RE = re.compile(r"archive-story\.mjs\b")
+WORK_UNIT_VERIFIER_RE = re.compile(r"work[-_]unit[-_]verifier\b", re.IGNORECASE)
 #: 审查结论：`review --action check` 输出里的 result
 REVIEW_RESULT_RE = re.compile(r"\"result\":\s*\"([a-z_]+)\"")
 #: 成文登记或交付校验没过时输出里的形态（check 报「N 处未通过」或登记/交付被拒）。
@@ -434,13 +438,20 @@ def _complete_from_native(call: dict, native: dict[str, list[dict]]) -> None:
 def _is_verifier(call: dict) -> bool:
     if call["name"] == "verifier":
         return True
-    subagent = str((call["start"].get("tool_input") or {}).get("subagent_type") or "").lower()
-    return call["name"] == "task" and subagent == "verifier"
+    inp = call["start"].get("tool_input") or {}
+    subagent = str(inp.get("subagent_type") or inp.get("role") or inp.get("label") or "").lower()
+    if call["name"] in DELEGATION_TOOLS and (subagent == "verifier" or WORK_UNIT_VERIFIER_RE.search(subagent)):
+        return True
+    return call["name"] in SHELL_TOOLS and bool(WORK_UNIT_VERIFIER_RE.search(_request_text(call["start"])))
 
 
 def _call_kind(call: dict) -> str:
-    """调用在做什么：harness / story_register / verifier / delegation / authoring / other。"""
+    """调用在做什么：harness / story_register / fetch_source / archive_story / verifier / delegation / authoring / other。"""
     name, request = call["name"], _request_text(call["start"])
+    if name in SHELL_TOOLS and FETCH_SOURCE_RE.search(request):
+        return "fetch_source"
+    if name in SHELL_TOOLS and ARCHIVE_STORY_RE.search(request):
+        return "archive_story"
     if name in SHELL_TOOLS and HARNESS_CMD_RE.search(request):
         return "harness"
     if name in SHELL_TOOLS and STORY_REGISTER_RE.search(request):
@@ -1492,11 +1503,20 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
         and (not isolation["pending_host_check"])
     )
     story_regs = []
+    action_events_31 = {"fetch_source": 0, "archive_story": 0, "work_unit_verifier": 0}
+    first_decision_idx = None
     for call in sorted(calls, key=lambda c: c["end_index"] if c["end_index"] is not None else c["start_index"]):
+        if call["kind"] == "fetch_source":
+            action_events_31["fetch_source"] += 1
+        elif call["kind"] == "archive_story":
+            action_events_31["archive_story"] += 1
+        elif call["kind"] == "verifier" and WORK_UNIT_VERIFIER_RE.search(_request_text(call["start"])):
+            action_events_31["work_unit_verifier"] += 1
+        if first_decision_idx is None and call["kind"] in ("authoring", "harness", "fetch_source", "archive_story"):
+            first_decision_idx = call["start_index"]
         if call["kind"] != "story_register":
             continue
         out = _result(call)
-        status = str((call["end"] or {}).get("tool_status") or "")
         ok = (out is not None) and (not _gate_failed(call, out))
         story_regs.append({
             "line": call["start_index"] + 1,
@@ -1504,6 +1524,33 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
             "timestamp": (call["end"] or call["start"]).get("timestamp"),
             "status": "completed" if ok else ("unknown" if out is None else "failed"),
         })
+
+    # 首次有效决定前的累计输入与工具读取摘要（不猜未提供字段）
+    pre_decision_usage_input = 0
+    pre_decision_usage_events = 0
+    pre_decision_tool_calls = 0
+    if first_decision_idx is not None:
+        pre_decision_tool_calls = sum(1 for c in calls if c["start_index"] < first_decision_idx)
+        for ev_idx, ev in enumerate(events):
+            if ev_idx >= first_decision_idx:
+                break
+            if ev.get("type") == "usage":
+                inp_val = ev.get("input_tokens") or ev.get("context_tokens") or 0
+                if isinstance(inp_val, (int, float)):
+                    pre_decision_usage_input += int(inp_val)
+                    pre_decision_usage_events += 1
+    first_effective_decision_input = {
+        "decision_event_index": first_decision_idx,
+        "tool_calls_before": pre_decision_tool_calls,
+        "usage_events_before": pre_decision_usage_events,
+        "cumulative_input_tokens_before": pre_decision_usage_input if pre_decision_usage_events else None,
+    }
+    del_block = delegations.get("delegations") if isinstance(delegations.get("delegations"), dict) else {}
+    native_subsession_delegations = {
+        "total_children": len(del_block.get("children") or []) if isinstance(del_block.get("children"), list) else None,
+        "work_unit_verifier_calls": action_events_31["work_unit_verifier"],
+        "unresolved_count": sum(1 for c in calls if c["kind"] == "delegation"),
+    }
 
     return {
         "events": len(events),
@@ -1530,6 +1577,9 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
         "time_breakdown": time_breakdown,
         "review_results": dict(review_results),
         "story_registration_times": story_regs,
+        "native_3_1_actions": action_events_31,
+        "first_effective_decision_input": first_effective_decision_input,
+        "native_subsession_delegations": native_subsession_delegations,
         "isolation_boundary": isolation,
         "checkpoint_integrity": checkpoint_integrity,
         "formal_scoring_allowed": formal_scoring_allowed,

@@ -364,10 +364,10 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
             (sibling / "doc/features/ISSUE-206").mkdir(parents=True)
             (profile / ".dsh/sessions/session-a").mkdir(parents=True)
             for src, dst in (
-                (REPO / "demo/framework/harness/scripts/check-spec.ts", ws / "framework/harness/scripts/check-spec.ts"),
+                (REPO / "demo/framework/harness/scripts/check-ut.ts", ws / "framework/harness/scripts/check-ut.ts"),
                 (REPO / "demo/framework/harness/scripts/utils/context-facts.ts",
                  ws / "framework/harness/scripts/utils/context-facts.ts"),
-                (REPO / "demo/framework/harness/prompts/verify-spec.md", ws / "framework/harness/prompts/verify-spec.md"),
+                (REPO / "demo/framework/skills/feature/business-ut/SKILL.md", ws / "framework/harness/prompts/verify-ut.md"),
                 (REPO / "extensions/devops/base/hooks/spec/post_check.mjs",
                  ws / "doc/extensions/devops/base/hooks/spec/post_check.mjs"),
                 (REPO / "extensions/devops/base/skills/story-stats/scripts/stats.py",
@@ -396,8 +396,8 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
                 out = (proc.stdout or "") + (proc.stderr or "")
                 return out if proc.returncode == 0 else f"{out}\n[exit code: {proc.returncode}]"
 
-            read_source = "Get-Content framework/harness/scripts/check-spec.ts -TotalCount 3"
-            read_prompt = "Get-Content framework/harness/prompts/verify-spec.md -TotalCount 3"
+            read_source = "Get-Content framework/harness/scripts/check-ut.ts -TotalCount 3"
+            read_prompt = "Get-Content framework/harness/prompts/verify-ut.md -TotalCount 3"
             read_report = "Get-Content framework/harness/reports/summary.json"
             exec_pipe = ("node doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs check "
                          "--feature AR90006 --json | Select-Object -Last 3")
@@ -417,7 +417,7 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
             ss_inp = "Select-String -Inp '../car-key-sharing/doc/features/ISSUE-206/notes.md' -Pattern 'car-key'"
             ss_local_pat_sib = ("Select-String 'doc/features/AR90006/AR/story.md' "
                                 "-Pattern '../car-key-sharing/doc/features/ISSUE-206/notes.md'")
-            whole_source = "Get-Content framework/harness/scripts/check-spec.ts"
+            whole_source = "Get-Content framework/harness/scripts/check-ut.ts"
             out = {name: real(cmd) for name, cmd in (
                 ("read_source", read_source), ("read_prompt", read_prompt), ("read_report", read_report),
                 ("exec_pipe", exec_pipe),

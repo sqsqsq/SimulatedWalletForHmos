@@ -260,14 +260,16 @@ def _parse_early_end_metadata(path: Path, raw: bytes) -> tuple[dict[str, Any] | 
 
 def _end_at_rank(end_at: dict) -> tuple[int, int]:
     kind = str(end_at.get("kind") or "")
+    if kind == "source_only":
+        return (0, 0)
     if kind == "story":
-        return (0, 0 if end_at.get("delivery") == "local" else 1)
+        return (1, 0 if end_at.get("delivery") == "local" else 1)
     if kind == "blueprint":
-        return (1, 0)
-    if kind == "design_handoff":
         return (2, 0)
-    if kind == "phase":
-        return (3, end_target.PHASES.index(str(end_at.get("phase"))))
+    if kind == "design_handoff":
+        return (3, 0)
+    if kind == "delivery":
+        return (4, 0)
     raise ValueError(f"未知 end_at.kind：{kind!r}")
 
 
@@ -1107,7 +1109,7 @@ def _verify_observation_stop_window(
                     f"当前工作区已出现终点之后阶段产物（{', '.join(beyond_ev)}）且 allow_beyond=false，"
                     "拒绝 observation_stop"
                 ), None
-            if _end_at_rank(auth_end_at) < (3, end_target.PHASES.index("coding")):
+            if _end_at_rank(auth_end_at) < (4, 0):
                 ok_not_started, ns_err = _verify_coding_not_started_evidence(out_dir, state, facts)
                 if not ok_not_started:
                     return False, ns_err, None
@@ -1497,24 +1499,24 @@ def wait_for_human_reply(out_dir: Path, feed, runlog, state: dict, *,
 
 
 def resolve_start_phase(case: dict, override: str | None = None) -> str:
-    """从哪个阶段起跑。缺省 `story` = 从头，既有用例行为逐字节不变。"""
-    value = str(override or case.get("start_phase") or "story").strip()
-    if value != "story":
+    """从哪个入口起跑。缺省 `intake` = 自然语言受理，兼容 `story` 与 3.1 作者方法起点。"""
+    value = str(override or case.get("start_phase") or "intake").strip()
+    if value not in ("intake", "story"):
         phase_index(value)      # 校验合法性，写错当场报
     return value
 
 
 def should_migrate_feature_history(start_phase: str) -> bool:
-    """只有新 Story 链迁移同一 feature 的历史产物；阶段续跑原样保留输入。"""
-    return start_phase == "story"
+    """新受理/新 Story 链迁移同一 feature 的历史产物；阶段续跑原样保留输入。"""
+    return start_phase in ("intake", "story")
 
 
 def phase_before(phase: str) -> str | None:
     """前一个阶段。续跑前要校验它已闭环——在半成品上跑下游，失败了也无法归因。"""
-    if phase == "story":
+    if phase in ("intake", "story"):
         return None
     idx = phase_index(phase)
-    return "story" if idx == 0 else PHASE_ORDER[idx - 1]
+    return "design_handoff" if idx == 0 else PHASE_ORDER[idx - 1]
 
 
 def files_observed(unit_root: Path, phase: str) -> bool:
@@ -1772,7 +1774,7 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
     }
 
 
-def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: str = "story", *,
+def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: str = "intake", *,
                    user_choice_evidence: dict | None = None) -> dict:
     """终点的原生观测（见 end_target.observe）：到没到、缺什么、逐施工单位的身份与各阶段结论。
 
@@ -1998,7 +2000,7 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
         )
     seen = observe_target(feature, end_at, case, start_phase, user_choice_evidence=user_choice_evidence)
     responsible = end_target.responsible_phases(end_at, start_phase)
-    later = PHASE_ORDER[PHASE_ORDER.index(end_at["phase"]) + 1:] if end_at["kind"] == "phase" else PHASE_ORDER
+    later = () if end_at["kind"] == "delivery" else PHASE_ORDER
     beyond = [f"{phase}@{u['change_unit_id']}" for u in seen["units"] for phase in later
               if files_observed(REPO_ROOT / str(u.get("feature_path") or ""), phase)]
     ev_out = seen.get("user_choice_evidence") or user_choice_evidence
@@ -2017,14 +2019,15 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
         "target_closed": seen["reached"],
         # 本地阅读按产品自己的派生结果记，与业务闭环分开；读不出如实记 unknown，不当完成
         "reading": reading_facts(REPO_ROOT / FEATURES_DIR / feature,
-                                 story_required=start_phase == "story" and bool(seen["reached"])),
+                                 story_required=end_at["kind"] == "story" and bool(seen["reached"])),
         "target_missing": seen["missing"],
         "blueprint_id": seen.get("blueprint_id"),
         "blueprint": seen.get("blueprint"),
         "units": seen["units"],
+        **({"delivery_projection": seen["delivery_projection"]} if seen.get("delivery_projection") is not None else {}),
+        **({"materials": seen["materials"]} if seen.get("materials") is not None else {}),
         **({"standalone_scope": seen["standalone_scope"]} if seen.get("standalone_scope") is not None else {}),
         **({"delivery": seen["delivery"]} if seen.get("delivery") is not None else {}),
-        **({"story_plan_target": True} if seen.get("story_plan_target") else {}),
         **({"user_choice_evidence": ev_out} if ev_out is not None else {}),
         "product_status": pstat,
         "publish_state": pub_state,
@@ -2190,20 +2193,20 @@ def terminal_status_for(execution_status: str, stop_reason: str | None,
         return execution_status, 1
     return ("finished", 0) if reached else ("target_not_reached", 1)
 def expected_gate_names(start_phase: str, facts: dict) -> tuple[str, ...]:
-    """由起点与终点观测正向派生 gate：story 起跑有需求交付门，每个施工单位的每个负责阶段一个 harness。"""
+    """由起点与终点观测正向派生 gate：story 终点有需求检查门，每个施工单位的每个负责方法一个 harness。"""
     names: list[str] = []
-    if start_phase == "story" and CFG.get("gates", {}).get("story_build"):
+    if str(facts.get("end_at") or "").startswith("story") and CFG.get("gates", {}).get("story_build"):
         names.append("story_build_check")
     names.extend(f"harness_{phase}@{u['change_unit_id']}" for u in facts.get("units") or []
                  for phase in facts.get("responsible_phases") or [])
-    if start_phase != "story":
+    if start_phase not in ("intake", "story"):
         names.append("upstream_fingerprint")
     return tuple(names)
 
 
 def compute_upstream_fingerprint(feature: str, start_phase: str, units: list[dict]) -> dict[str, Any] | None:
-    """只指纹化续跑所依赖的上游产物（需求目录的来源件、各施工单位起点之前的阶段与施工真源），不把本轮新增下游文件算进漂移。"""
-    if start_phase == "story":
+    """只指纹化续跑所依赖的上游产物（需求目录的来源件与各施工单位起点之前的阶段），不把本轮新增下游文件算进漂移。"""
+    if start_phase in ("intake", "story"):
         return None
     start_idx = phase_index(start_phase)
     features_root = REPO_ROOT / FEATURES_DIR
@@ -2212,12 +2215,6 @@ def compute_upstream_fingerprint(feature: str, start_phase: str, units: list[dic
     for unit in units:
         unit_root = REPO_ROOT / str(unit.get("feature_path") or "")
         roots.extend(unit_root / p for p in PHASE_ORDER[:start_idx])
-        # 部分阶段真源在施工单位根而非阶段子目录：acceptance 属 spec，contracts/use-cases 属 plan。
-        # next.json 与 context/facts.md 会被下游合法推进/追加，不纳入「不漂移」判据。
-        if start_idx >= PHASE_ORDER.index("plan"):
-            roots.append(unit_root / "acceptance.yaml")
-        if start_idx >= PHASE_ORDER.index("coding"):
-            roots.extend(unit_root / name for name in ("contracts.yaml", "use-cases.yaml"))
     digest = hashlib.sha256()
     files = 0
     for base in roots:
@@ -2239,7 +2236,7 @@ def build_phase_results(feature: str, start_phase: str, gates: dict[str, str],
                         facts: dict) -> dict[str, dict[str, Any]]:
     """每个结果一份记录：需求交付（story 起跑时）与每个施工单位的每个负责阶段（`<阶段>@<施工单位>`）。"""
     output: dict[str, dict[str, Any]] = {}
-    if start_phase == "story":
+    if start_phase in ("intake", "story"):
         registered = story_registered(feature)
         output["story"] = {
             "phase": "story", "applicable": True,
@@ -3243,14 +3240,14 @@ def _write_gate_diagnostics(path: Path, diagnostics: dict[str, Any], feed=None) 
 
 
 def run_gates(feature: str, out_dir: Path, facts: dict, *,
-              start_phase: str = "story",
+              start_phase: str = "intake",
               upstream_fingerprint: dict[str, Any] | None = None, feed=None) -> dict[str, str]:
     """只运行本轮适用的 gate（需求交付门 + 每个施工单位的每个负责阶段），并统一发布可追溯诊断。"""
     gates: dict[str, str] = {}
     diagnostics: dict[str, Any] = {}
     diagnostics_path = out_dir / "gate_diagnostics.json"
 
-    if start_phase == "story":
+    if start_phase in ("intake", "story"):
         gates.update(_run_story_gates(feature, out_dir, feed))
         try:
             diagnostics.update(json.loads(diagnostics_path.read_text(encoding="utf-8")))
@@ -3287,7 +3284,7 @@ def run_gates(feature: str, out_dir: Path, facts: dict, *,
             gates[name] = gate_status
             diagnostics[name] = diagnosis
 
-    if start_phase != "story":
+    if start_phase not in ("intake", "story"):
         current = compute_upstream_fingerprint(feature, start_phase, facts.get("units") or [])
         unchanged = bool(upstream_fingerprint and current
                          and upstream_fingerprint.get("digest") == current.get("digest"))
@@ -3327,14 +3324,14 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 f"[runner] 用例 {case_id} 已有活动运行 {active['run_id']}，先 stop 再启动")
         out_dir, resolved_run_id = run_layout.create_run(OUT_ROOT, case_id)
         prepared = True
-    # 终点只认 end_at（命令行 --end-at 覆盖）；start_phase 缺省 story。
+    # 终点只认 end_at（命令行 --end-at 覆盖）；start_phase 缺省 intake。
     end_at = resolve_end_at(case, end_at_override)
     # **不配就是普通单终点**。配了 `after_initial: update` 才走双检查点——到目标不终止，等宿主评完第一段再续第二段。
     after_initial = str(case.get("after_initial") or "").strip()
     start_phase = resolve_start_phase(case, start_phase_override)
-    if start_phase != "story":
-        if end_at["kind"] != "phase":
-            raise SystemExit(f"[runner] 从阶段 {start_phase} 续跑只配 phase 终点，本轮终点是 {end_target.label(end_at)}")
+    if start_phase not in ("intake", "story"):
+        if end_at["kind"] != "delivery":
+            raise SystemExit(f"[runner] 从阶段 {start_phase} 续跑只配 delivery 终点，本轮终点是 {end_target.label(end_at)}")
         try:
             end_target.responsible_phases(end_at, start_phase)
         except end_target.EndAtError as exc:
@@ -3435,21 +3432,27 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
         # 续跑：上一轮的产物正是本轮的输入，迁移当前 feature 就等于白续。
         # 但要先确认每个施工单位的前序阶段真的闭环——在半成品上跑下游，失败了也无法归因。
         prev = phase_before(start_phase)
-        if prev and prev != "story":
+        if prev and prev not in ("intake", "story"):
             # 起跑前只核前序既有原生闭环物证，不向尚未启动的新 run 目录取抉择证据
-            before = observe_target(feature, {"kind": "phase", "phase": prev}, case, "story",
+            before = observe_target(feature, {"kind": "delivery"}, case, "intake",
                                     user_choice_evidence=None)
-            if not before["reached"]:
+            prev_missing = [
+                f"{u.get('change_unit_id')}: {prev}({(u.get('phases') or {}).get(prev, {}).get('state')})"
+                for u in (before.get("units") or [])
+                if (u.get("phases") or {}).get(prev, {}).get("state")
+                not in ("closed", "reused", "not_applicable", "not_in_scope")
+            ]
+            if not before.get("units") or prev_missing:
                 raise SystemExit(
                     f"[runner] 拒绝从 {start_phase} 续跑：施工单位的前序阶段 {prev} 没有全部闭环"
-                    f"（{'；'.join(before['missing'][:5])}）。先让它闭环，或改回 start_phase: story 从头跑")
+                    f"（{'；'.join((prev_missing or before.get('missing') or [])[:5])}）。先让它闭环，或改回 start_phase: intake 从头跑")
         feed.emit("resume_from", start_phase=start_phase, previous_closed=prev or "-")
         runlog.event("续跑", f"从 {start_phase} 阶段起跑，沿用既有产物（前序 {prev} 凭证齐备）")
 
     upstream_fingerprint = compute_upstream_fingerprint(
         feature, start_phase,
         observe_target(feature, end_at, case, start_phase, user_choice_evidence=None)["units"]
-        if start_phase != "story" else [])
+        if start_phase not in ("intake", "story") else [])
     if upstream_fingerprint:
         result["upstream_fingerprint"] = upstream_fingerprint
         feed.emit("upstream_fingerprint", digest=upstream_fingerprint["digest"][:16],
@@ -3494,7 +3497,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
             initial_prompt = (
                 str(resume_initial_doc["text"]).strip()
                 if resume_initial_doc is not None
-                else (case["prompt"].strip() if start_phase == "story"
+                else (case["prompt"].strip() if start_phase in ("intake", "story")
                       else resume_prompt(feature, start_phase, end_at,
                                          [u["change_unit_id"] for u in observe_target(
                                              feature, end_at, case, start_phase,
@@ -3630,7 +3633,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                     break
                 if facts["target_closed"] and state.get("checkpoint_stage") != "update":
-                    follow = reading_turn(feature, start_phase == "story", reading_seen, result, interactive=interactive,
+                    follow = reading_turn(feature, start_phase in ("intake", "story"), reading_seen, result, interactive=interactive,
                                           can_continue=run.get("status") == "succeeded" and bool(session_id),
                                           ask=reading_reply)
                     if follow:
@@ -3689,7 +3692,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                         state["update_closed_round"] = closed
                         result["update_round"] = closed
                         why = f"更新 {closed} 已收口"
-                    follow = reading_turn(feature, start_phase == "story", reading_seen, result, interactive=interactive,
+                    follow = reading_turn(feature, start_phase in ("intake", "story"), reading_seen, result, interactive=interactive,
                                           can_continue=run.get("status") == "succeeded" and bool(session_id),
                                           ask=reading_reply) if why else None
                     if follow:
@@ -3707,7 +3710,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                         break
                     if why:
                         result["stop_reason"] = "update_checkpoint"
-                        if start_phase == "story":
+                        if start_phase in ("intake", "story"):
                             # 产物此刻稳定：先把 story 门禁跑掉。等宿主评完再跑，机器状态往往已经变了
                             #（T2 两个 Case 都是收工后 node 起不来）；输入不变时收工直接用这次的结果。
                             feed.emit("story_gates_prerun", **_run_story_gates(feature, out_dir, feed))
@@ -3961,10 +3964,10 @@ def cmd_start(case_id: str, start_phase_override: str | None = None,
     """后台跑：为每次执行创建不可变 run-id 目录，然后立即返回。"""
     case, _, feature = _load_case_definition(case_id)
     cli_config = select_cli(CLI_CONFIGURATIONS, cli_config_id)
-    if start_phase_override and start_phase_override not in {"story", *PHASE_ORDER}:
+    if start_phase_override and start_phase_override not in {"intake", "story", *PHASE_ORDER}:
         raise SystemExit(f"[runner] 未知 start_phase「{start_phase_override}」")
     end_at = resolve_end_at(case, end_at_override)
-    if start_phase_override and start_phase_override != "story":
+    if start_phase_override and start_phase_override not in ("intake", "story"):
         try:
             end_target.responsible_phases(end_at, start_phase_override)
         except end_target.EndAtError as exc:

@@ -97,7 +97,7 @@ FEATURE_ARCHIVE_TIMESTAMP_FORMAT = str(CFG.get("feature_history", {}).get(
     "timestamp_format", "%Y%m%d-%H%M%S"))
 
 PHASE_ORDER = end_target.PHASES
-VALID_START = {"story", *PHASE_ORDER}
+VALID_START = {"intake", "story", *PHASE_ORDER}
 TERMINAL_STATUS = {
     "finished", "timeout", "stopped", "stop_failed", "cli_failed",
     "worker_start_failed", "worker_lost", "source_restore_failed",
@@ -1770,7 +1770,7 @@ def load_interaction_script(case_id: str) -> tuple[dict[str, Any], ...]:
     for index, item in enumerate(replies, start=1):
         if not isinstance(item, dict) or not str(item.get("text") or "").strip():
             raise SystemExit(f"[multi] interaction-script.yaml 第 {index} 项缺少 text: {case_id}")
-        expected_turn = item.get("expected_turn", index)
+        expected_turn = item.get("expected_turn")
         expected_phase = str(item.get("expected_phase") or "").strip()
         if expected_phase and expected_phase not in VALID_EXPECTED_PHASE:
             raise SystemExit(
@@ -1796,8 +1796,8 @@ def load_interaction_script(case_id: str) -> tuple[dict[str, Any], ...]:
             "id": str(item.get("id") or f"reply-{index}"),
             "text": str(item["text"]).strip(),
             "segment": segment,
-            "expected_turn": int(expected_turn),
-            "expected_kind": str(item.get("expected_kind") or "story_gate"),
+            "expected_turn": int(expected_turn) if expected_turn is not None else None,
+            "expected_kind": str(item.get("expected_kind") or "").strip() or None,
             "expected_phase": expected_phase,
             "deliver": deliver,
         }
@@ -1812,7 +1812,7 @@ def load_interaction_script(case_id: str) -> tuple[dict[str, Any], ...]:
 # 关卡回复的阶段前提：turn 编号只说「第几关」，说不出「这一关在哪个阶段」。
 # 评审意见这类回复必须在归档之后才有意义——只按 turn 排队，模型少停一关就会把
 # 后面的话提前送进前面的关卡，而且送出去了才发现对不上。
-VALID_EXPECTED_PHASE = frozenset({*ALL_PHASES, "archived"})
+VALID_EXPECTED_PHASE = frozenset({*ALL_PHASES, "story", "archived"})
 
 
 def gate_phase_ready(record: dict[str, Any], expected_phase: str) -> bool:
@@ -1852,7 +1852,7 @@ def load_case_plan(case_id: str) -> CasePlan:
     if is_archive_name(feature):
         raise SystemExit(f"[multi] case {case_id} 的需求编号 {feature} 与回流根的归档目录同名，"
                          "回流会写进 doc/features/archive；换一个编号")
-    start_phase = str(case.get("start_phase") or "story").strip()
+    start_phase = str(case.get("start_phase") or "intake").strip()
     if start_phase not in VALID_START:
         raise SystemExit(f"[multi] case 起点非法: {case_id}: {start_phase}")
     if "end_phase" in case:
@@ -6754,9 +6754,9 @@ def _end_at_allows_source_promotion(record: dict[str, Any]) -> tuple[bool, str]:
         parsed = end_target.parse_end_at(raw_end, where="effective_end_at") if raw_end else None
     except Exception:  # noqa: BLE001
         parsed = None
-    if parsed and parsed.get("kind") == "phase" and parsed.get("phase") in SOURCE_PROMOTABLE_END_PHASES:
+    if parsed and parsed.get("kind") == "delivery":
         return True, ""
-    return False, f"本案回灌观察阶段上限为 {raw_end or '未知'}，未达到允许源码回灌的 coding 或后续阶段"
+    return False, f"本案回灌观察终点为 {raw_end or '未知'}，未达到允许源码回灌的 delivery 工程闭环终点"
 
 
 def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],

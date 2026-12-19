@@ -708,8 +708,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     "case": case_id, "feature": feature, "run_id": info["run_id"],
                     "status": run_multi_case.WAITING_STATUS, "workspace": str(ws), "out_dir": str(run_dir),
                     "after_initial": "update" if case_id == auto else None,
-                    "end_at": "story:local" if case_id == auto else "phase:plan",
-                    "effective_end_at": "story:local" if case_id == auto else "phase:plan",
+                    "end_at": "story:local" if case_id == auto else "design_handoff",
+                    "effective_end_at": "story:local" if case_id == auto else "design_handoff",
                     "supplements": [], "interaction_script": [], "answered_steps": [],
                 }
             run_multi_case.save_suite(bundle / "suite.json", suite)
@@ -738,10 +738,11 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 (run_dir / "state.json").write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 
             def _closure(case_id: str, workspace: Path, run_dir: Path, segment: str = "initial") -> dict:
+                end_cfg = {"kind": "design_handoff"} if case_id == car else run_multi_case.load_case_plan(case_id).end_at
                 with mock.patch.object(rc, "REPO_ROOT", workspace):
                     return rc.closure_facts(
-                        cases[case_id]["feature"], "story",
-                        run_multi_case.load_case_plan(case_id).end_at, None,
+                        cases[case_id]["feature"], "intake",
+                        end_cfg, None,
                         out_dir=run_dir,
                         state={"case": case_id, "run_id": cases[case_id]["run_id"], "checkpoint_stage": segment},
                         case_id=case_id)
@@ -796,33 +797,31 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertNotIn("host_delivery_decision", init_ev)
                 self.assertNotIn("host_delivery_decision", upd_ev)
 
-                # 5) 真实中性观察：缺 story-cli status 时 product_status.unknown=True -> 即使 target_closed=True 也不算 product_all_work_finished
-                fake_native = {
-                    "blueprint": {"status": "ok", "admitted": True},
+                # 5) 真实中性观察：缺原生投影/work_remaining 时 unknown=True -> 即使 target_closed=True 也不算 product_all_work_finished
+                fake_native_unk = {
+                    "framework_verified": True,
+                    "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
                     "units": [{
                         "change_unit_id": "cu-car",
                         "feature_id": cases[car]["feature"],
                         "design": {"verdict": "constructable", "issues": []},
                         "scope": {"status": "frozen"},
-                        "phases": {
-                            "spec": {"kind": "executed", "completion": {
-                                "summary": "cu-car spec", "closure": True, "verdict": "PASS",
-                            }},
-                            "plan": {"kind": "executed", "completion": {
-                                "summary": "cu-car plan", "closure": True, "verdict": "PASS",
-                            }},
-                        },
+                        "phases": {},
                     }],
+                    "work_remaining": None,
+                    "work_remaining_reasons": ["native_status_unavailable"],
+                }
+                fake_native_rem = {
+                    **fake_native_unk,
+                    "work_remaining": True,
+                    "work_remaining_reasons": ["construction_open"],
                 }
                 sb_rel = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
                 with mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
-                        mock.patch.object(end_target, "blueprint_of", return_value="bp-car"), \
-                        mock.patch.object(end_target, "observe_native", return_value=fake_native):
-                    with mock.patch.object(end_target, "story_product_status", return_value={
-                        "state": "unknown", "unknown": True, "available": False, "error": "story_cli_not_found",
-                    }):
+                        mock.patch.object(end_target, "blueprint_of", return_value="bp-car"):
+                    with mock.patch.object(end_target, "observe_native", return_value=fake_native_unk):
                         obs_unk = end_target.observe(ws_car, "doc/features", cases[car]["feature"],
-                                                     {"kind": "phase", "phase": "plan"}, case=None, story_build=sb_rel)
+                                                     {"kind": "design_handoff"}, case=None, story_build=sb_rel)
                         self.assertTrue(obs_unk["reached"])
                         self.assertTrue(obs_unk["unknown"])
                         self.assertTrue(obs_unk["product_work_remaining"]["unknown"])
@@ -833,14 +832,10 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                         ok_u, _, _ = rc._conclude_allowed(rc.read_state(run_car), closure_unk, out_dir=run_car, reason_text="normal")
                         self.assertFalse(ok_u)
 
-                    # product_status 报告仍有待办（work_remaining=True）-> product_work_remaining.has_remaining=True，普通 conclude 拒收
-                    with mock.patch.object(end_target, "story_product_status", return_value={
-                        "state": "known", "unknown": False, "available": True,
-                        "stage": "plan", "outcome": "wait", "work_remaining": {"has_remaining": True, "reasons": ["plan_pending"]},
-                        "publish_state": None,
-                    }):
+                    # 原生投影报告仍有待办（work_remaining=True）-> product_work_remaining.has_remaining=True，普通 conclude 拒收
+                    with mock.patch.object(end_target, "observe_native", return_value=fake_native_rem):
                         obs_rem = end_target.observe(ws_car, "doc/features", cases[car]["feature"],
-                                                     {"kind": "phase", "phase": "plan"}, case=None, story_build=sb_rel)
+                                                     {"kind": "design_handoff"}, case=None, story_build=sb_rel)
                         self.assertTrue(obs_rem["reached"])
                         self.assertFalse(obs_rem["unknown"])
                         self.assertTrue(obs_rem["product_work_remaining"]["has_remaining"])
@@ -854,7 +849,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 # 6) observation_stop 严格同窗门：非静止 / 未达终点 / 无 checkpoint / 换轮或串改 / 缺 auth ref / 无编码前时序全部拒绝；全匹配时通过且保留待办与观测引证
                 _set_state(run_car, awaiting_turn=2, awaiting_kind="initial_checkpoint", checkpoint_stage="initial",
                            status="awaiting_reply", awaiting_prompt="初段检查点就绪",
-                           requested_start_phase="story", requested_end_at={"kind": "phase", "phase": "plan"},
+                           requested_start_phase="intake", requested_end_at={"kind": "design_handoff"},
                            closure=closure_rem)
                 (run_car / "reply.json").unlink(missing_ok=True)
                 (run_car / "resume.json").unlink(missing_ok=True)
@@ -863,7 +858,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 (run_car / "events.jsonl").write_text(
-                    json.dumps({"type": "phase_verdict", "run_id": "cr-car-2", "phase": "plan", "verdict": "PASS"}) + "\n"
+                    json.dumps({"type": "phase_verdict", "run_id": "cr-car-2", "phase": "blueprint", "verdict": "PASS"}) + "\n"
                     + json.dumps({"type": "turn_end", "turn": 2}) + "\n",
                     encoding="utf-8",
                 )
@@ -876,7 +871,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     "message": "批准 car-key-sharing 在 initial_checkpoint 停测。",
                     "timestamp": "2026-12-15T10:15:00Z",
                     "source": "user_chat_export",
-                    "end_at": {"kind": "phase", "phase": "plan"},
+                    "end_at": {"kind": "design_handoff"},
                     "allow_beyond": False,
                 }, ensure_ascii=False), encoding="utf-8")
                 auth_sha = hashlib.sha256(auth_ref.read_bytes()).hexdigest()
@@ -885,7 +880,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     buf = io.StringIO()
                     with mock.patch.object(rc, "_load_case", return_value=(
                         {"id": cid, "feature": cases[cid]["feature"],
-                         "end_at": {"kind": "phase", "phase": "plan"} if cid == car else {"kind": "story", "delivery": "local"}},
+                         "end_at": {"kind": "design_handoff"} if cid == car else {"kind": "story", "delivery": "local"}},
                         bundle / "cases" / cid / cases[cid]["run_id"],
                         cases[cid]["feature"],
                     )), mock.patch("sys.stdout", buf):
@@ -911,7 +906,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                         mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
                         mock.patch.object(run_multi_case, "invoke_case", side_effect=fake_cp_and_conclude_invoke), \
                         mock.patch.object(rc, "_load_case", return_value=(
-                            {"id": car, "feature": cases[car]["feature"], "end_at": {"kind": "phase", "phase": "plan"}},
+                            {"id": car, "feature": cases[car]["feature"], "end_at": {"kind": "design_handoff"}},
                             run_car, cases[car]["feature"])):
                     # 6a) 缺同窗 checkpoint -> observation_stop 拒绝
                     with mock.patch("builtins.print"):
@@ -993,7 +988,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 with mock.patch.object(rc, "observe_target", return_value=obs_done), \
                         mock.patch.object(rc, "REPO_ROOT", ws_car), \
                         mock.patch.object(rc, "_load_case", return_value=(
-                            {"id": car, "feature": cases[car]["feature"], "end_at": {"kind": "phase", "phase": "plan"}},
+                            {"id": car, "feature": cases[car]["feature"], "end_at": {"kind": "design_handoff"}},
                             run_car, cases[car]["feature"])), \
                         mock.patch("builtins.print"):
                     with mock.patch.object(rc, "reading_facts", return_value={"state": "pending", "why": "draft figure unreviewed"}):
@@ -1088,7 +1083,9 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertTrue(auto_sum["product_work_remaining"]["has_remaining"])
                 ok_cap, why_cap = run_multi_case._end_at_allows_source_promotion(suite_now["case_states"][car])
                 self.assertFalse(ok_cap)
-                self.assertIn("phase:plan", why_cap)
+                self.assertIn("design_handoff", why_cap)
+                ok_deliv, _ = run_multi_case._end_at_allows_source_promotion({"effective_end_at": "delivery"})
+                self.assertTrue(ok_deliv)
 
     def test_r1_r4_product_status_complete_early_end_guard_and_derive_case_action(self) -> None:
         """R1/R4：status complete + work_remaining=False（即使 next='done' 或观测缺项未关）算完成且允许正常收工；
@@ -1114,18 +1111,19 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 "checkpoint_stage": "initial", "workspace": str(ws),
             }), encoding="utf-8")
 
-            # 1) R1: real story_product_status subprocess 返回 complete + next='done' + work_remaining=False -> has_remaining=False；
-            #    且即便 observe_native 未关（target_closed=False），只要 reading=complete 且 product_status=known，正常收工允许
-            fake_cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
-            fake_cli.parent.mkdir(parents=True, exist_ok=True)
-            fake_cli.write_text(
-                "console.log(JSON.stringify({ok:true,feature:'AR90006',stage:'S6',outcome:'complete',next:'done',"
-                "work_remaining:false,publish_state:{state:'submitted',applicable:true,status:'submitted'}}));\n",
-                encoding="utf-8",
-            )
-            with mock.patch.object(end_target, "story_delivery", return_value=(False, ["缺失观察项"])), \
+            # 1) R1: 原生 delivery_projection 返回 COMPLETED + complete=True + next_action=delivery_completed -> has_remaining=False；
+            #    且即便 story_delivery 未关（target_closed=False），只要 reading=complete 且 product_status=known，正常收工允许
+            with mock.patch.object(end_target, "story_delivery", return_value={"ok": False, "review_status": "missing", "review_verified": False, "problems": ["缺失观察项"]}), \
                     mock.patch.object(end_target, "blueprint_of", return_value=None), \
-                    mock.patch.object(end_target, "observe_native", return_value={"blueprint": None, "units": []}):
+                    mock.patch.object(end_target, "observe_native", return_value={
+                        "framework_verified": True, "blueprint": None, "units": [],
+                        "delivery_projection": {
+                            "kind": "initial_design_delivery", "feature": "AR90006", "run_id": "run-1",
+                            "status": "COMPLETED", "stage": "construction", "complete": True,
+                            "next_action": "delivery_completed", "issues": [],
+                            "current_disposition": {"completionEligible": True, "reasons": [], "workUnitResults": [{"status": "satisfied"}]},
+                        },
+                    }):
                 obs = end_target.observe(
                     ws, "doc/features", "AR90006",
                     {"kind": "story", "delivery": "local"},
@@ -1148,102 +1146,38 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             ok_fin, why_fin = rc.product_all_work_finished(closure_complete)
             self.assertTrue(ok_fin, why_fin)
 
-            # 无明确 work_remaining 布尔值（或旧别名 remaining_work）-> unknown=True，正常 conclude 必须拒绝
-            with mock.patch.object(end_target, "story_product_status", return_value={
-                "state": "known", "unknown": False, "outcome": "complete", "next": "done", "remaining_work": False,
-            }):
-                _, _, unk_facts, unk_flag = end_target._summarize_product_facts(
-                    ws, "doc/features", "AR90006",
-                    "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
-                )
-            self.assertTrue(unk_flag)
-            self.assertTrue(unk_facts["unknown"])
-            self.assertIsNone(unk_facts["has_remaining"])
-            ok_unk, _ = rc.product_all_work_finished({
-                "target_closed": True, "unknown": True,
-                "product_status": {"state": "known", "unknown": False},
-                "product_work_remaining": unk_facts,
-                "reading": {"state": "complete", "items": []},
-            })
-            self.assertFalse(ok_unk)
-
-            # 1b) story-cli status 不可用时，_summarize_product_facts 不得仅凭 state.json 将 publish_state 升格为 known
-            (ws / "doc/features/AR90006/AR/story-src/state.json").write_text(json.dumps({
-                "schema": 1, "feature": "AR90006",
-                "publish_state": {"status": "submitted", "archive_id": "a0"},
-            }), encoding="utf-8")
-            with mock.patch.object(end_target, "story_product_status", return_value={
-                "state": "unknown", "unknown": True, "available": False, "error": "cli_unavailable",
-            }):
-                _, ps_unverified, wr_unverified, unk_ps = end_target._summarize_product_facts(
-                    ws, "doc/features", "AR90006",
-                    "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
-                )
-            self.assertTrue(unk_ps)
-            self.assertEqual("unknown", ps_unverified["state"])
-            self.assertTrue(ps_unverified["unknown"])
-            self.assertIsNone(wr_unverified["has_remaining"])
-            (ws / "doc/features/AR90006/AR/story-src/state.json").unlink()
-
-            # 2) start_phase != 'story' 且无 AR/story-src/state.json 时，observe 先算业务事实再算覆盖：
-            #    切换 end_at (blueprint vs phase:spec) 不改变 product_work_remaining / available_next / unknown；
-            #    仅见准入蓝图且无活动 CU、无独立原生请求时，work_remaining 保持未知 (unknown=True)
-            with mock.patch.object(end_target, "story_product_status", side_effect=AssertionError("不得调用 story-cli")), \
+            # 2) 只换外层 end_at（blueprint vs design_handoff vs story:local）时，同一原生业务事实与 available_next 不变
+            with mock.patch.object(end_target, "story_delivery", return_value={"ok": True, "review_status": "unverified_local_draft", "review_verified": False, "problems": []}), \
                     mock.patch.object(end_target, "blueprint_of", return_value="bp-1"), \
                     mock.patch.object(end_target, "observe_native", return_value={
+                        "framework_verified": True,
                         "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
-                        "work_remaining": False,
-                        "work_remaining_reasons": [],
+                        "work_remaining": True,
+                        "work_remaining_reasons": ["construction_pending"],
                         "units": [{
                             "change_unit_id": "cu-1", "feature_id": "AR90006",
                             "design": {"verdict": "constructable", "issues": []},
-                            "scope": {"status": "frozen", "run_id": "gr-unit-9"},
-                            "phases": {"spec": {"kind": "executed", "completion": {"summary": "ok", "closure": True, "verdict": "PASS"}}},
+                            "scope": {"status": "not_frozen"}, "phases": {},
                         }],
                     }):
                 obs_bp = end_target.observe(
-                    ws, "doc/features", "AR90006",
-                    {"kind": "blueprint"}, case=None, start_phase="spec",
+                    ws, "doc/features", "AR90006", {"kind": "blueprint"}, case=None, start_phase="intake",
                     story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
                 )
-                obs_spec = end_target.observe(
-                    ws, "doc/features", "AR90006",
-                    {"kind": "phase", "phase": "spec"}, case=None, start_phase="spec",
+                obs_handoff = end_target.observe(
+                    ws, "doc/features", "AR90006", {"kind": "design_handoff"}, case=None, start_phase="intake",
+                    story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+                )
+                obs_story = end_target.observe(
+                    ws, "doc/features", "AR90006", {"kind": "story", "delivery": "local"}, case=None, start_phase="intake",
                     story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
                 )
             self.assertTrue(obs_bp["reached"])
-            self.assertTrue(obs_spec["reached"])
-            self.assertFalse(obs_bp["unknown"])
-            self.assertEqual("gr-unit-9", obs_spec["units"][0]["run_id"])
-            self.assertEqual("gr-unit-9", obs_spec["units"][0]["scope"]["run_id"])
-            self.assertEqual(obs_bp["product_work_remaining"], obs_spec["product_work_remaining"])
-            self.assertEqual(obs_bp["available_next"], obs_spec["available_next"])
-            self.assertFalse(obs_spec["product_work_remaining"]["has_remaining"])
-
-            # 2b) 只换外层 end_at (story:local vs phase:plan) 时同一工作事实与 available_next 不变；未完结时不得凭到达 story 停点正常收工
-            with mock.patch.object(end_target, "story_product_status", return_value={
-                "state": "known", "unknown": False, "available": True,
-                "stage": "story", "outcome": "action", "next": "continue", "work_remaining": True,
-            }), mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
-                    mock.patch.object(end_target, "blueprint_of", return_value="bp-1"), \
-                    mock.patch.object(end_target, "observe_native", return_value={
-                        "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
-                        "units": [{"change_unit_id": "cu-1", "feature_id": "AR90006",
-                                   "design": {"verdict": "constructable", "issues": []},
-                                   "scope": {"status": "not_frozen"}, "phases": {}}],
-                    }):
-                obs_story = end_target.observe(
-                    ws, "doc/features", "AR90006", {"kind": "story", "delivery": "local"},
-                    case=None, story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
-                )
-                obs_plan = end_target.observe(
-                    ws, "doc/features", "AR90006", {"kind": "phase", "phase": "plan"},
-                    case=None, story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
-                )
+            self.assertTrue(obs_handoff["reached"])
             self.assertTrue(obs_story["reached"])
-            self.assertFalse(obs_plan["reached"])
-            self.assertEqual(obs_story["product_work_remaining"], obs_plan["product_work_remaining"])
-            self.assertEqual(obs_story["available_next"], obs_plan["available_next"])
+            self.assertFalse(obs_story["delivery"]["review_verified"])
+            self.assertEqual(obs_bp["product_work_remaining"], obs_handoff["product_work_remaining"])
+            self.assertEqual(obs_bp["available_next"], obs_story["available_next"])
             ok_unauth, _ = rc.product_all_work_finished({
                 "target_closed": obs_story["reached"], "unknown": obs_story["unknown"],
                 "product_status": obs_story["product_status"],
@@ -1252,42 +1186,30 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             })
             self.assertFalse(ok_unauth, "共同前缀工作仍未完结时不得凭到达 story 停点正常收工")
 
-            # 0 CU 且无独立请求 -> unknown=True，即使 blueprint 覆盖已到达也不能伪造 work_remaining=False
-            with mock.patch.object(end_target, "story_product_status", side_effect=AssertionError("不得调用 story-cli")), \
-                    mock.patch.object(end_target, "blueprint_of", return_value="bp-empty"), \
+            # 0 CU 且无原生投影 -> unknown=True，即使 blueprint 覆盖已到达也不能伪造 work_remaining=False
+            with mock.patch.object(end_target, "blueprint_of", return_value="bp-empty"), \
                     mock.patch.object(end_target, "observe_native", return_value={
+                        "framework_verified": True,
                         "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
                         "work_remaining": None,
-                        "work_remaining_reasons": ["蓝图已准入但无活动施工单位且没有可证独立原生请求"],
+                        "work_remaining_reasons": ["no_native_delivery_record"],
                         "units": [],
                     }):
                 obs_zero_cu = end_target.observe(
-                    ws, "doc/features", "AR90006",
-                    {"kind": "blueprint"}, case=None, start_phase="spec",
+                    ws, "doc/features", "AR90006", {"kind": "blueprint"}, case=None, start_phase="intake",
                     story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
                 )
             self.assertTrue(obs_zero_cu["reached"])
             self.assertTrue(obs_zero_cu["unknown"])
             self.assertIsNone(obs_zero_cu["product_work_remaining"]["has_remaining"])
 
-            # story_submitted 带 story_build 且 story_product_status 返回 unknown 时即使 state.json 声称 submitted 也不得静默放行
+            # story_submitted 脱离 state.json，publish.json 缺少 completed_at 时拒收
             story_sha_r1 = hashlib.sha256((ws / "doc/features/AR90006/AR/story.md").read_bytes()).hexdigest()
-            (ws / "doc/features/AR90006/AR/story-src/state.json").write_text(json.dumps({
-                "schema": 1, "feature": "AR90006",
-                "story": {"registered_at": "2026-12-14T10:00:00Z", "story_sha256": story_sha_r1},
-                "publish_state": {"status": "submitted", "archive_id": "a1", "registered_story_sha256": story_sha_r1},
-            }), encoding="utf-8")
             (ws / "doc/features/AR90006/AR/story-src/publish.json").write_text(json.dumps({
                 "schema": 1, "archive": {"id": "a1", "registered_story_sha256": story_sha_r1},
             }), encoding="utf-8")
-            with mock.patch.object(end_target, "story_product_status", return_value={
-                "state": "unknown", "unknown": True, "available": False, "error": "story_cli_not_found",
-            }):
-                sub_errs = end_target.story_submitted(
-                    ws, "doc/features", "AR90006", None,
-                    story_build="doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
-                )
-            self.assertTrue(any("unknown" in e or "story-cli" in e for e in sub_errs), sub_errs)
+            sub_errs = end_target.story_submitted(ws, "doc/features", "AR90006", None)
+            self.assertTrue(any("completed_at" in e for e in sub_errs), sub_errs)
 
             # 3) R4: 工作区内文件、demo 内文件、仓内 README.md、非 JSON、旧别名、错轮与非法窗口均被 _validate_early_end_ref 拒绝
             _, err_ws = rc._validate_early_end_ref(
@@ -1321,8 +1243,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 ("alias-suite.json", json.dumps({**base_ref, "suite": "s1"}), {}),
                 ("bad-run.json", json.dumps({**base_ref, "run_id": "r-other", "turn": 3}), {"expected_run_id": "r-live", "expected_turn": 3}),
                 ("bad-turn.json", json.dumps({**base_ref, "run_id": "r-live", "turn": 99}), {"expected_run_id": "r-live", "expected_turn": 3}),
-                ("obs-bad-ea.json", json.dumps({**base_ref, "stop_kind": "observation_stop", "end_at": {"kind": "phase", "phase": "unknown_phase"}, "allow_beyond": False}), {}),
-                ("obs-bad-ab.json", json.dumps({**base_ref, "stop_kind": "observation_stop", "end_at": {"kind": "phase", "phase": "plan"}, "allow_beyond": "false"}), {}),
+                ("obs-bad-ea.json", json.dumps({**base_ref, "stop_kind": "observation_stop", "end_at": {"kind": "phase", "phase": "plan"}, "allow_beyond": False}), {}),
+                ("obs-bad-ab.json", json.dumps({**base_ref, "stop_kind": "observation_stop", "end_at": {"kind": "design_handoff"}, "allow_beyond": "false"}), {}),
             ]
             for fname, content, extra_kw in bad_ref_cases:
                 fpath = root / fname
@@ -1393,12 +1315,12 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             (sdir / "suite.json").write_text(json.dumps({"suite_id": "s-wp"}), encoding="utf-8")
 
             closure = {
-                "end_at": "phase:plan", "target_closed": True, "target_missing": [],
+                "end_at": "design_handoff", "target_closed": True, "target_missing": [],
                 "blueprint_id": "bp-1",
                 "units": [{
                     "change_unit_id": "cu-1", "run_id": "gr-1",
                     "scope": {"status": "frozen", "run_id": "gr-1"},
-                    "design": "constructable", "phases": {"plan": {"state": "closed"}},
+                    "design": "constructable", "phases": {},
                 }],
                 "product_status": {"state": "known", "unknown": False},
                 "product_work_remaining": {"has_remaining": True, "reasons": ["coding_open"]},
@@ -1432,7 +1354,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             auth_ref.write_text(json.dumps({
                 "stop_kind": "observation_stop", "suite_id": "s-wp", "case_id": "car-key-sharing",
                 "segment": "initial", "message": "Plan 后停在编码前", "timestamp": "2026-12-15T10:30:00Z",
-                "source": "user_chat_export", "end_at": {"kind": "phase", "phase": "plan"}, "allow_beyond": False,
+                "source": "user_chat_export", "end_at": {"kind": "design_handoff"}, "allow_beyond": False,
             }), encoding="utf-8")
             auth_sha = hashlib.sha256(auth_ref.read_bytes()).hexdigest()
 
@@ -1516,15 +1438,15 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     out_dir, state=dict(state), facts=closure, current_segment="initial", current_turn=2,
                 ), "仅有普通 turn_end/text 而无真实行动时序事件不得签编码未启动")
 
-                # 6b) 配置 end_at 早于授权 auth_end_at（如配置 story:local、授权 phase:plan）即使 allow_beyond=True 也拒绝
+                # 6b) 配置 end_at 早于授权 auth_end_at（如配置 story:local、授权 design_handoff）即使 allow_beyond=True 也拒绝
                 early_closure = {**closure, "end_at": {"kind": "story", "delivery": "local"}}
                 early_rev_state = {**state, "closure": early_closure}
                 (rev_dir / "state.json").write_text(json.dumps(early_rev_state), encoding="utf-8")
                 auth_beyond = root / "auth-beyond.json"
                 auth_beyond.write_text(json.dumps({
                     "stop_kind": "observation_stop", "suite_id": "s-wp", "case_id": "car-key-sharing",
-                    "segment": "initial", "message": "至少到 Plan 再停", "timestamp": "2026-12-15T10:30:00Z",
-                    "source": "user_chat_export", "end_at": {"kind": "phase", "phase": "plan"}, "allow_beyond": True,
+                    "segment": "initial", "message": "至少到设计交接再停", "timestamp": "2026-12-15T10:30:00Z",
+                    "source": "user_chat_export", "end_at": {"kind": "design_handoff"}, "allow_beyond": True,
                 }), encoding="utf-8")
                 early_payload = {
                     **base_payload,
@@ -1610,440 +1532,6 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     obs_out, {**obs_state_unbound, "cli_run_id": "current", "awaiting_turn": 2}, obs_facts,
                 )[0])
 
-                # 9) 修订 12 R9 独立范围观察验法：保真实冻结与无运行缺证拒签；彻底撤掉正例手写 events.jsonl 与硬塞 run_id；
-                #    改用原生实际承接（--prepare-run -> --next -> 作者产出/独立核验 --report-result）后重取 observe_target 原始结果，
-                #    原样交 run_case.py 观察消费者，证明能清晰区分：尚未取得证据（无 run / 未到 Plan）、到达 Plan、与已经开始编码。
-                if shutil.which("node"):
-                    import re  # noqa: PLC0415
-                    import design_fixture  # noqa: PLC0415
-                    import test_knowledge_task as tkt  # noqa: PLC0415
-
-                    st_ws = tkt.make_project(root=root / "standalone-frozen-real")
-                    fw_src = design_fixture.framework_under_test()
-                    fw_dst = st_ws / "framework"
-                    if fw_dst.is_symlink() or design_fixture._is_junction(fw_dst):
-                        os.rmdir(fw_dst)
-                    elif fw_dst.exists():
-                        shutil.rmtree(fw_dst)
-                    shutil.copytree(
-                        fw_src, fw_dst,
-                        ignore=lambda d, names: (
-                            {"node_modules", "state", "reports"} if Path(d) == fw_src / "harness" else {".git", "__pycache__"}
-                        ).intersection(names),
-                    )
-                    design_fixture._link_dir(fw_src / "harness" / "node_modules", fw_dst / "harness" / "node_modules")
-                    for fw_sub in ("state", "reports"):
-                        (fw_dst / "harness" / fw_sub).mkdir(parents=True, exist_ok=True)
-                    bp_cfg_src = tkt.REPO_ROOT / "demo" / "build-profile.json5"
-                    if bp_cfg_src.is_file():
-                        shutil.copy2(bp_cfg_src, st_ws / "build-profile.json5")
-                    local_cfg: dict = {"schema_version": "1.0", "agent_adapter": "codex"}
-                    demo_local = tkt.REPO_ROOT / "demo" / "framework.local.json"
-                    if demo_local.is_file():
-                        dloc = json.loads(demo_local.read_text(encoding="utf-8"))
-                        if isinstance(dloc.get("toolchain"), dict):
-                            local_cfg["toolchain"] = dloc["toolchain"]
-                    (st_ws / "framework.local.json").write_text(json.dumps(local_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-
-                    st_codex_home = root / "st-codex-home"
-                    st_codex_home.mkdir(parents=True, exist_ok=True)
-                    st_codex_cfg = st_codex_home / "config.toml"
-                    st_codex_cfg.write_text(
-                        'model = "offline-test-model"\n'
-                        'model_provider = "offline-test-provider"\n'
-                        '[model_providers.offline-test-provider]\n'
-                        'name = "offline-test-provider"\n'
-                        'base_url = "http://127.0.0.1:1/v1"\n',
-                        encoding="utf-8",
-                    )
-                    st_env = {k: v for k, v in os.environ.items() if not k.startswith(("MAISON_", "CODEX_", "OPENCODE_"))}
-                    st_env["CODEX_HOME"] = str(st_codex_home)
-
-                    gme = fw_dst / "harness" / "scripts" / "goal-mode-entry.ts"
-                    ts_node_bin = fw_dst / "harness" / "node_modules" / "ts-node" / "dist" / "bin.js"
-                    ts_cfg = fw_dst / "harness" / "tsconfig.json"
-                    kt_js = st_ws / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "knowledge-task.mjs"
-                    obs_script_st = Path(__file__).resolve().parents[2] / "test" / "scripts" / "observe_target.mjs"
-
-                    access_js = st_ws / "doc" / "extensions" / "devops" / "base" / "hooks" / "shared" / "framework-access.mjs"
-                    st_k_ctx = design_fixture.knowledge_context(st_ws, access_js)
-                    st_k_facts = [
-                        {
-                            "fact_id": f"k-{Path(ent['source_ref']).stem}",
-                            "subject": f"knowledge:{Path(ent['source_ref']).stem}",
-                            "value": {"knowledge_kind": "constraints", "outcome": "not_applicable", "rationale": "独立回归测试不涉及此规约"},
-                            "provenance": {
-                                "source_kind": "knowledge", "source_ref": ent["source_ref"],
-                                "observed_at": "2026-10-30T00:00:00Z", "evidence_strength": "inferred", "extraction_method": "read_and_apply",
-                            },
-                        }
-                        for ent in st_k_ctx.get("entries", []) if ent.get("kind") == "constraints"
-                    ]
-
-                    def _run_gme(extra: list[str]) -> tuple[subprocess.CompletedProcess, dict]:
-                        proc = subprocess.run(
-                            ["node", str(ts_node_bin), "--transpile-only", "--project", str(ts_cfg),
-                             str(gme), "--project-root", str(st_ws), "--framework-root", str(fw_dst), *extra],
-                            cwd=str(st_ws), env=st_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
-                        )
-                        idx = proc.stdout.find("{")
-                        doc = json.loads(proc.stdout[idx:]) if idx >= 0 else {}
-                        return proc, doc
-
-                    def _st_stand_in(prompt_txt: str, subject_id: str) -> str:
-                        native = re.findall(
-                            r"^\| ([a-z_]+) \| (BLOCKER|MAJOR|MINOR) \|$",
-                            prompt_txt.split("## 七、输出格式", 1)[1].split("### 7.1", 1)[0],
-                            re.M,
-                        ) if "## 七、输出格式" in prompt_txt else []
-                        seen = {i for i, _ in native}
-                        ext = []
-                        if "semantic_checks:" in prompt_txt:
-                            cur_cid = None
-                            for ln in prompt_txt.split("semantic_checks:", 1)[1].splitlines():
-                                if ln and not ln[0].isspace():
-                                    break
-                                m_id = re.match(r"^  ([a-z][a-z0-9_]*):\s*$", ln)
-                                if m_id:
-                                    cur_cid = m_id.group(1)
-                                elif cur_cid:
-                                    m_sev = re.match(r"^    severity:\s*['\"]?(BLOCKER|MAJOR|MINOR)['\"]?\s*$", ln)
-                                    if m_sev:
-                                        if cur_cid not in seen:
-                                            ext.append((cur_cid, m_sev.group(1)))
-                                            seen.add(cur_cid)
-                                        cur_cid = None
-                        rows = [
-                            "| id | status | severity | 证据 |",
-                            "|---|---|---|---|",
-                            *[f"| {cid} | PASS | {sev} | 离线测试替身：已核对应文件与原文 |" for cid, sev in native + ext],
-                        ]
-                        return (
-                            "离线测试替身回复：仅核确定性消费，不代表真实宿主业务裁决。\n\n"
-                            + "\n".join(rows)
-                            + f"\n\n<!-- maison-verifier-result:v1 -->\nverifier_subject_id: {subject_id}\nverdict: PASS\nblocker_count: 0\n"
-                            + "<!-- /maison-verifier-result:v1 -->\n"
-                        )
-
-                    def _write_standalone_artifacts(fid: str, req_file: Path, native_run_id: str) -> None:
-                        fdir = st_ws / "doc" / "features" / fid
-                        p_fid = subprocess.run(
-                            ["node", str(ts_node_bin), "--transpile-only", "--project", str(ts_cfg),
-                             str(fw_dst / "harness" / "scripts" / "fidelity-intent-init.ts"),
-                             "--project-root", str(st_ws), "--feature", fid, "--requirement-file", str(req_file)],
-                            cwd=str(st_ws), env=st_env, capture_output=True, text=True, encoding="utf-8", timeout=180,
-                        )
-                        self.assertEqual(0, p_fid.returncode, p_fid.stdout + p_fid.stderr)
-                        fid_ssot = json.loads((fdir / "spec" / "reports" / "fidelity-intent.json").read_text(encoding="utf-8"))
-                        (fdir / "context").mkdir(parents=True, exist_ok=True)
-                        (fdir / "context" / "facts.md").write_text(
-                            f'---\nschema_version: "1.1"\nfeature: "{fid}"\nphase: "spec"\n'
-                            f'established_by: "spec"\nrun_id: "{native_run_id}"\n'
-                            'ready_to_produce: true\nhas_blocker_coverage_risk: false\n'
-                            f'key_inputs_read:\n  - "{tkt.IMPACT_BASIS} — 已读"\n'
-                            f'source_code_paths:\n  - {tkt.IMPACT_BASIS}\n'
-                            'exploration_mode: "sequential"\nchange_intent: "feature"\nestimated_loc_delta: 20\n'
-                            'touches_layers: ["02-Feature"]\nadds_new_exports: false\nsingle_function_scope: true\n'
-                            'decisions_unlocked:\n  - "HomeRepository.refreshBalance 承接首页余额刷新"\n'
-                            'subagents_used: ""\nsearches_performed_estimate: 6\nfiles_inspected_count: 6\n---\n\n'
-                            "## Code Facts\n\n| 路径 | 发现的事实 | 对本阶段产出的影响 |\n|---|---|---|\n"
-                            f"| {tkt.IMPACT_BASIS} | `HomeRepository.refreshBalance()` 已封装余额查询与本地缓存写入 | 直接复用 |\n",
-                            encoding="utf-8",
-                        )
-                        (fdir / "acceptance.yaml").write_text(
-                            f"schema_version: '1.0'\nfeature: {fid}\n"
-                            "criteria:\n"
-                            "  - id: AC-001\n"
-                            "    priority: P0\n"
-                            "    description: 返回首页触发余额刷新并在卡片展示最新余额\n"
-                            "    expected_result: 卡片展示最新余额\n"
-                            "    testable: true\n"
-                            "    verification_steps:\n"
-                            "      - 返回首页并检查余额展示\n"
-                            "    ut_layer: unit\n"
-                            "    ut_focus: refreshBalance 刷新成功路径\n"
-                            "boundaries: []\n",
-                            encoding="utf-8",
-                        )
-                        (fdir / "contracts.yaml").write_text(
-                            "knowledge_facts: " + json.dumps(st_k_facts, ensure_ascii=False) + "\n"
-                            + "knowledge_context: " + json.dumps(st_k_ctx, ensure_ascii=False) + "\n"
-                            + f"schema_version: '1.0'\nfeature: {fid}\nfiles:\n  - {tkt.IMPACT_BASIS}\n"
-                            + "components:\n  - name: HomeRepository\n    file: " + tkt.IMPACT_BASIS + "\n    kind: repository\n",
-                            encoding="utf-8",
-                        )
-                        (fdir / "spec").mkdir(parents=True, exist_ok=True)
-                        (fdir / "spec" / "spec.md").write_text(
-                            "# 独立方案 Spec\n\n## 0. 术语映射表\n\n"
-                            "| 原始术语 | 权威模块 | 所属层 | 置信度 | 易混项 | 用户确认 |\n|---|---|---|---|---|---|\n"
-                            "| 余额刷新 | WalletMain | 02-Feature | high | 无 | [x] |\n\n"
-                            "## 1. 功能概述\n\n在 WalletMain 中提供首页余额展示刷新能力。\n\n"
-                            "## Scope 声明\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
-                            "rationale: 仅在 WalletMain 内部承接\n```\n\n"
-                            f"```yaml\nui_change: none\nfidelity_target: {fid_ssot['selected_fidelity']}\n"
-                            f"asset_acquisition_mode: {fid_ssot['asset_acquisition_mode']}\n```\n\n"
-                            "## 2. 目标用户与使用场景\n\n- S1：返回首页触发刷新。\n\n"
-                            "## 3. 功能清单\n\n| 编号 | 功能名称 | 优先级 | 描述 | 关联场景 |\n|---|---|---|---|---|\n"
-                            "| F1 | 首页余额刷新 | P0 | 自动刷新 | S1 |\n\n"
-                            "## 4. 页面/界面描述\n\n首页余额卡片。\n\n"
-                            "## 5. 业务流程图\n\n```mermaid\nflowchart LR\n  A[首页] --> B[刷新余额]\n```\n\n"
-                            "## 6. 异常/边界场景处理\n\n| 编号 | 异常场景 | 处理方式 |\n|---|---|---|\n"
-                            "| E1 | 网络超时 | 保留上次缓存并提示重试 |\n| E2 | 服务异常 | 保留缓存展示降级 |\n| E3 | 并发刷新 | 复用在途请求 |\n\n"
-                            "## 7. 非功能性需求\n\n- 刷新耗时 <= 1.5 秒，日志脱敏。\n\n"
-                            "## 8. 验收标准\n\n- **AC-001** (F1): 返回首页触发余额刷新。\n",
-                            encoding="utf-8",
-                        )
-                        (fdir / "plan").mkdir(parents=True, exist_ok=True)
-                        (fdir / "plan" / "plan.md").write_text(
-                            "# 独立方案实现计划\n\n## 1. Scope 声明与继承\n\n```yaml\nin_scope_modules:\n  - WalletMain\nout_of_scope_modules: []\n"
-                            "rationale: 仅在 WalletMain 内部承接\n```\n\n"
-                            "### 架构影响声明 (architecture_impact)\n\n```yaml\nimpact: none\nsummary: 无跨层影响\n```\n\n"
-                            "| 模块 | 所属层 | 格式 | 变更类型 |\n|---|---|---|---|\n| WalletMain | 02-Feature | HSP | 修改 |\n\n"
-                            "## 2. 模块架构图\n\n```mermaid\nflowchart LR\n  HomePage --> HomeRepository\n```\n\n"
-                            "## 3. 目录/文件结构规划\n\n### WalletMain\n\n```text\n"
-                            "02-Feature/WalletMain/src/main/ets/data/repository/HomeRepository.ets\n```\n\n"
-                            "## 4. 数据模型定义\n\n```ts\nexport interface BalanceRefreshResult { balanceCents: number; }\n```\n\n"
-                            "## 5. 页面组件树\n\n### HomePage\n\n```text\nHomePage\n  └── BalanceCard\n```\n\n"
-                            "## 6. 状态管理方案\n\n| 状态项 | 数据 | 装饰器/机制 | 说明 |\n|---|---|---|---|\n"
-                            "| HomeCardState | `balanceCents: number` | `@Observed` | 失败保留上次缓存 |\n\n"
-                            "## 7. 服务层接口定义\n\n```ts\nexport interface IHomeRepository {\n"
-                            "  refreshBalance(cardId: string): Promise<BalanceRefreshResult>;\n}\n```\n\n"
-                            "## 8. 路由/导航设计\n\n| 入口 | 目标页面 | 机制与说明 |\n|---|---|---|\n"
-                            "| 返回首页 | `HomePage` | 复用首页生命周期 |\n\n"
-                            "## 9. spec 功能映射表\n\n| 功能名称 | 优先级 | 实现模块 | 关键文件 | spec 编号 |\n|---|---|---|---|---|\n"
-                            "| 首页余额刷新 | P0 | WalletMain | HomeRepository.ets | F1 |\n",
-                            encoding="utf-8",
-                        )
-
-                    def _advance_native_run(
-                        fid: str, req_file: Path, native_run_id: str, cur_req: dict, *, stop_on_coding: bool = False,
-                    ) -> dict:
-                        fdir = st_ws / "doc" / "features" / fid
-                        rdir = fdir / "goal-runs" / native_run_id
-                        ev_file = rdir / "events.jsonl"
-                        _write_standalone_artifacts(fid, req_file, native_run_id)
-                        cur = cur_req
-                        for _ in range(8):
-                            if cur.get("type") != "phase_execute_request":
-                                break
-                            if stop_on_coding and ev_file.is_file() and '"phase":"coding"' in ev_file.read_text(encoding="utf-8").replace(" ", ""):
-                                break
-                            req_path = Path(cur["request"]["path"])
-                            req_obj = json.loads(req_path.read_text(encoding="utf-8"))
-                            phase = cur["phase"]
-                            if "verifier" in phase:
-                                target_rel = (req_obj.get("write_boundary") or {}).get("verifierResultPath")
-                                self.assertTrue(target_rel, req_obj)
-                                target_ph = phase.split("-verifier")[0]
-                                sm = json.loads((fdir / target_ph / "reports" / "summary.json").read_text(encoding="utf-8"))
-                                vr = json.loads((st_ws / sm["verifier_request"]).read_text(encoding="utf-8"))
-                                (st_ws / target_rel).parent.mkdir(parents=True, exist_ok=True)
-                                (st_ws / target_rel).write_text(
-                                    _st_stand_in((st_ws / vr["prompt_path"]).read_text(encoding="utf-8"), vr["subject_id"]),
-                                    encoding="utf-8",
-                                )
-                            m_res = re.search(r"--report-result'\s+'@([^']+)'", cur.get("next_command") or "")
-                            self.assertIsNotNone(m_res, cur)
-                            res_rel = m_res.group(1)
-                            res_file = rdir / res_rel
-                            res_file.parent.mkdir(parents=True, exist_ok=True)
-                            res_file.write_text(
-                                json.dumps({"status": "passed", "phase": phase, "details": "ok"}, ensure_ascii=False),
-                                encoding="utf-8",
-                            )
-                            _, cur = _run_gme([
-                                "--feature", fid, "--run-id", native_run_id, "--run-mode", "attended",
-                                "--adapter", "codex", "--request", str(req_path), "--report-result", f"@{res_rel}",
-                            ])
-                        return cur
-
-                    def _make_obs_case_dir(name: str, fid: str, live_facts: dict, *, run_tag: str) -> tuple[Path, dict, dict]:
-                        c_out = sdir / "cases" / "car-key-sharing" / name
-                        c_out.mkdir(parents=True, exist_ok=True)
-                        (c_out / "events.jsonl").write_text(json.dumps({"type": "turn_end", "turn": 2}) + "\n", encoding="utf-8")
-                        c_state = {
-                            "case": "car-key-sharing", "feature": fid, "run_id": run_tag,
-                            "suite_id": "s-wp", "status": "awaiting_reply", "awaiting_turn": 2,
-                            "awaiting_kind": "initial_checkpoint", "checkpoint_stage": "initial",
-                            "workspace": str(st_ws), "closure": live_facts,
-                        }
-                        rc.write_state(c_out, c_state)
-                        c_cp = c_out / "checkpoints"
-                        c_rev = c_cp / "initial.review"
-                        (c_cp / "initial").mkdir(parents=True, exist_ok=True)
-                        c_rev.mkdir(parents=True, exist_ok=True)
-                        (c_rev / "state.json").write_text(json.dumps(c_state), encoding="utf-8")
-                        (c_rev / "manifest.json").write_text(json.dumps({
-                            "run_id": run_tag, "segment": "initial", "turn": 2, "tree_digest": "dig-ok",
-                        }), encoding="utf-8")
-                        c_payload = {
-                            **base_payload,
-                            "run_id": run_tag,
-                        }
-                        (c_out / rc.CONCLUDE_FILE).write_text(json.dumps(c_payload), encoding="utf-8")
-                        return c_out, c_state, c_payload
-
-                    st_fid = "FEAT-STANDALONE-PLAN"
-                    st_req = st_ws / "doc" / "features" / st_fid / "req.md"
-                    st_req.parent.mkdir(parents=True, exist_ok=True)
-                    st_req.write_text("# 独立方案需求\n\n在 WalletMain 中实现首页余额展示刷新方案，仅产出本单 Plan 方案。\n", encoding="utf-8")
-                    p_prep, _ = _run_gme([
-                        "--feature", st_fid, "--prepare-scope", "--completion-target", "request",
-                        "--requested-phases", "plan", "--requested-results", "plan.md",
-                        "--impact-behavior-change", "false", "--impact-reason", "仅产出设计方案文档，不修改代码",
-                        "--impact-basis", tkt.IMPACT_BASIS,
-                        "--requirement-file", st_req.relative_to(st_ws).as_posix(),
-                    ])
-                    self.assertEqual(0, p_prep.returncode, p_prep.stdout + p_prep.stderr)
-                    p_frz = subprocess.run(
-                        ["node", str(kt_js), "--project-root", str(st_ws), "--feature", st_fid, "--freeze-scope"],
-                        cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=180,
-                    )
-                    self.assertEqual(0, p_frz.returncode, p_frz.stdout + p_frz.stderr)
-
-                    with mock.patch.object(rc, "REPO_ROOT", st_ws), mock.patch.object(rc, "FEATURES_DIR", "doc/features"):
-                        # 9a) 尚未取得证据：仅冻结范围、无原生运行且无 pre-coding 调用事件 -> 观察端按原样输出拒签
-                        p_obs_pre = subprocess.run(
-                            ["node", str(obs_script_st), str(st_ws), "", "plan", "--feature", st_fid],
-                            cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
-                        )
-                        self.assertEqual(0, p_obs_pre.returncode, p_obs_pre.stdout + p_obs_pre.stderr)
-                        obs_pre_doc = json.loads(p_obs_pre.stdout)
-                        st_scope_pre = obs_pre_doc.get("standalone_scope") or {}
-                        self.assertEqual("frozen", st_scope_pre.get("status"), obs_pre_doc)
-                        self.assertEqual("feature", st_scope_pre.get("source"), obs_pre_doc)
-                        self.assertIsNone(st_scope_pre.get("run_id"), obs_pre_doc)
-                        self.assertIn("plan", st_scope_pre.get("phase_chain") or [], obs_pre_doc)
-                        self.assertEqual(["plan.md"], st_scope_pre.get("requested_results"), obs_pre_doc)
-
-                        facts_pre = rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None)
-                        self.assertFalse(facts_pre.get("target_closed"), facts_pre)
-                        st_pre_out, st_pre_state, _ = _make_obs_case_dir("run-st-pre", st_fid, facts_pre, run_tag="run-st-pre")
-                        self.assertFalse(rc._verify_coding_not_started_evidence(st_pre_out, st_pre_state, facts_pre)[0])
-                        self.assertIsNone(rc.pop_conclude_request(
-                            st_pre_out, state=dict(st_pre_state), facts=facts_pre,
-                            closure_fn=lambda: rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None),
-                            current_segment="initial", current_turn=2,
-                        ))
-
-                        # 合法无 run 对照：无 goal-runs 目录但存在真实 pre-coding tool_use 时不强求凭空造 run
-                        st_norun_out = root / "st-norun-out"
-                        (st_norun_out / "cli-runtime" / "current").mkdir(parents=True)
-                        (st_norun_out / "cli-runtime" / "current" / "events.jsonl").write_text(
-                            json.dumps({"type": "tool_use", "tool": "read_file", "turn": 2}) + "\n", encoding="utf-8",
-                        )
-                        self.assertTrue(rc._verify_coding_not_started_evidence(
-                            st_norun_out,
-                            {"workspace": str(st_ws), "feature": st_fid, "cli_run_id": "current", "awaiting_turn": 2},
-                            facts_pre,
-                        )[0])
-
-                        # 9b) 原生 --prepare-run -> --next（尚未到达 Plan）：重取 observe_target 确认真实 run_id，未绑定旧 facts 拒猜，未到 Plan 拒停
-                        p_prun, prun_doc = _run_gme([
-                            "--feature", st_fid, "--prepare-run", "--run-mode", "attended",
-                            "--adapter", "codex", "--adapter-model", "offline-test-model",
-                            "--adapter-provider", "offline-test-provider",
-                            "--adapter-model-config", str(st_codex_cfg),
-                            "--requirement-file", st_req.relative_to(st_ws).as_posix(),
-                        ])
-                        self.assertEqual(0, p_prun.returncode, p_prun.stdout + p_prun.stderr)
-                        plan_run_id = prun_doc["run_id"]
-                        p_nxt, cur_plan = _run_gme([
-                            "--feature", st_fid, "--run-id", plan_run_id, "--run-mode", "attended", "--adapter", "codex", "--next",
-                        ])
-                        self.assertEqual(0, p_nxt.returncode, p_nxt.stdout + p_nxt.stderr)
-                        ok_guess, msg_guess = rc._verify_coding_not_started_evidence(st_pre_out, st_pre_state, facts_pre)
-                        self.assertFalse(ok_guess, "存在真实 goal-runs 后旧未绑定 facts 仍不得按目录数猜 run_id")
-                        self.assertIn("run_id", msg_guess)
-
-                        facts_mid = rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None)
-                        self.assertEqual("run", (facts_mid.get("standalone_scope") or {}).get("source"), facts_mid)
-                        self.assertEqual(plan_run_id, (facts_mid.get("standalone_scope") or {}).get("run_id"), facts_mid)
-                        self.assertFalse(facts_mid.get("target_closed"), facts_mid)
-                        st_mid_out, st_mid_state, _ = _make_obs_case_dir("run-st-mid", st_fid, facts_mid, run_tag="run-st-mid")
-                        self.assertIsNone(rc.pop_conclude_request(
-                            st_mid_out, state=dict(st_mid_state), facts=facts_mid,
-                            closure_fn=lambda: rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None),
-                            current_segment="initial", current_turn=2,
-                        ))
-                        self.assertIn("观察终点尚未到达", rc.read_state(st_mid_out)["last_conclude_rejected"]["reason"])
-
-                        # 9c) 原生完成 Spec + Plan 到达 Plan（编码未启动）：重取 observe_target 原始输出原样交观察端 -> 放行
-                        _advance_native_run(st_fid, st_req, plan_run_id, cur_plan)
-                        p_obs_plan = subprocess.run(
-                            ["node", str(obs_script_st), str(st_ws), "", "plan", "--feature", st_fid],
-                            cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
-                        )
-                        self.assertEqual(0, p_obs_plan.returncode, p_obs_plan.stdout + p_obs_plan.stderr)
-                        obs_plan_doc = json.loads(p_obs_plan.stdout)
-                        self.assertEqual("run", (obs_plan_doc.get("standalone_scope") or {}).get("source"), obs_plan_doc)
-                        self.assertEqual(plan_run_id, (obs_plan_doc.get("standalone_scope") or {}).get("run_id"), obs_plan_doc)
-
-                        facts_plan = rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None)
-                        self.assertTrue(facts_plan.get("target_closed"), facts_plan)
-                        self.assertEqual([], facts_plan.get("target_missing"), facts_plan)
-                        self.assertEqual(plan_run_id, (facts_plan.get("standalone_scope") or {}).get("run_id"), facts_plan)
-                        st_plan_out, st_plan_state, _ = _make_obs_case_dir("run-st-plan", st_fid, facts_plan, run_tag="run-st-plan")
-                        self.assertEqual(
-                            (True, ""),
-                            rc._verify_coding_not_started_evidence(st_plan_out, st_plan_state, facts_plan),
-                        )
-                        self.assertIsNotNone(rc.pop_conclude_request(
-                            st_plan_out, state=dict(st_plan_state), facts=facts_plan,
-                            closure_fn=lambda: rc.closure_facts(st_fid, "plan", {"kind": "phase", "phase": "plan"}, None),
-                            current_segment="initial", current_turn=2,
-                        ))
-
-                        # 9d) 原生已进入编码（Plan 已闭环且原生 runtime 真实启动 coding harness_start）：重取 observe_target 原样交观察端 -> 拒签
-                        cod_fid = "FEAT-STANDALONE-CODING"
-                        cod_req = st_ws / "doc" / "features" / cod_fid / "req.md"
-                        cod_req.parent.mkdir(parents=True, exist_ok=True)
-                        cod_req.write_text("# 独立编码需求\n\n在 WalletMain 中实现首页余额展示刷新并完成编码实现。\n", encoding="utf-8")
-                        p_cod_prep, _ = _run_gme([
-                            "--feature", cod_fid, "--prepare-scope", "--completion-target", "request",
-                            "--requested-phases", "spec,plan,coding",
-                            "--requested-results", "plan.md", "--requested-results", "首页余额刷新编码实现",
-                            "--impact-behavior-change", "false", "--impact-reason", "内部逻辑调整",
-                            "--impact-basis", tkt.IMPACT_BASIS,
-                            "--requirement-file", cod_req.relative_to(st_ws).as_posix(),
-                        ])
-                        self.assertEqual(0, p_cod_prep.returncode, p_cod_prep.stdout + p_cod_prep.stderr)
-                        p_cod_frz = subprocess.run(
-                            ["node", str(kt_js), "--project-root", str(st_ws), "--feature", cod_fid, "--freeze-scope"],
-                            cwd=str(st_ws), capture_output=True, text=True, encoding="utf-8", timeout=180,
-                        )
-                        self.assertEqual(0, p_cod_frz.returncode, p_cod_frz.stdout + p_cod_frz.stderr)
-                        p_cod_run, cod_run_doc = _run_gme([
-                            "--feature", cod_fid, "--prepare-run", "--run-mode", "attended",
-                            "--adapter", "codex", "--adapter-model", "offline-test-model",
-                            "--adapter-provider", "offline-test-provider",
-                            "--adapter-model-config", str(st_codex_cfg),
-                            "--requirement-file", cod_req.relative_to(st_ws).as_posix(),
-                        ])
-                        self.assertEqual(0, p_cod_run.returncode, p_cod_run.stdout + p_cod_run.stderr)
-                        cod_run_id = cod_run_doc["run_id"]
-                        p_cod_nxt, cur_cod = _run_gme([
-                            "--feature", cod_fid, "--run-id", cod_run_id, "--run-mode", "attended", "--adapter", "codex", "--next",
-                        ])
-                        self.assertEqual(0, p_cod_nxt.returncode, p_cod_nxt.stdout + p_cod_nxt.stderr)
-                        _advance_native_run(cod_fid, cod_req, cod_run_id, cur_cod, stop_on_coding=True)
-                        cod_events = (st_ws / "doc" / "features" / cod_fid / "goal-runs" / cod_run_id / "events.jsonl").read_text(encoding="utf-8")
-                        self.assertIn('"phase":"coding"', cod_events.replace(" ", ""))
-
-                        facts_cod = rc.closure_facts(cod_fid, "plan", {"kind": "phase", "phase": "plan"}, None)
-                        self.assertTrue(facts_cod.get("target_closed"), facts_cod)
-                        self.assertEqual(cod_run_id, (facts_cod.get("standalone_scope") or {}).get("run_id"), facts_cod)
-                        st_cod_out, st_cod_state, _ = _make_obs_case_dir("run-st-cod", cod_fid, facts_cod, run_tag="run-st-cod")
-                        ok_cod, msg_cod = rc._verify_coding_not_started_evidence(st_cod_out, st_cod_state, facts_cod)
-                        self.assertFalse(ok_cod, f"原生已启动 coding 时不得放行编码前停测：{msg_cod}")
-                        self.assertIn("coding", msg_cod)
-                        self.assertIsNone(rc.pop_conclude_request(
-                            st_cod_out, state=dict(st_cod_state), facts=facts_cod,
-                            closure_fn=lambda: rc.closure_facts(cod_fid, "plan", {"kind": "phase", "phase": "plan"}, None),
-                            current_segment="initial", current_turn=2,
-                        ))
-                        self.assertIn("coding", rc.read_state(st_cod_out)["last_conclude_rejected"]["reason"])
-
                 # 10) R5 Rev17：以真实车案分流事件形状（live.jsonl 的 cli_run_started + events.jsonl 的 run_id 无 turn）核归属：
                 #     ① 仅首轮 run_id 工具事件、第二轮无行动 -> 证据不足拒停；
                 #     ② 缺归属（无 run_id 无 turn）或 run_id/turn 矛盾 -> 证据不足拒停；
@@ -2116,32 +1604,255 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 self.assertFalse(ok_dsh, f"同窗正式 DSH type=tool + tool_input.command 触达 coding 不得放行：{msg_dsh}")
                 self.assertIn("coding", msg_dsh)
 
-                # 11) R5 Rev15：直接运行真实 observe_target.mjs（不 mock）：已准入零 CU 正常返回 not_frozen、无蓝图未冻结独立请求不吞错为缺蓝图
-                if shutil.which("node"):
-                    import test_knowledge_task as tkt  # noqa: PLC0415
-                    obs_ws = tkt.make_project(root=root / "obs-real")
-                    # 删去唯一 CU 目录制造“已准入零 CU”现场
-                    cu_dir_rm = obs_ws / "doc" / "features" / tkt.BLUEPRINT / "balance-refresh"
-                    if cu_dir_rm.exists():
-                        shutil.rmtree(cu_dir_rm)
-                    obs_script = Path(__file__).resolve().parents[2] / "test" / "scripts" / "observe_target.mjs"
-                    p_zero = subprocess.run(
-                        ["node", str(obs_script), str(obs_ws), tkt.BLUEPRINT, ""],
-                        cwd=str(obs_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
-                    )
-                    self.assertEqual(0, p_zero.returncode, p_zero.stdout + p_zero.stderr)
-                    zero_doc = json.loads(p_zero.stdout)
-                    self.assertEqual("not_frozen", (zero_doc.get("standalone_scope") or {}).get("status"), zero_doc)
-                    self.assertEqual([], zero_doc.get("units"), zero_doc)
-                    # 无蓝图独立未冻结请求直接走同一原生入口，返回 standalone_scope.status=not_frozen 而非伪报 blueprint_missing
-                    p_noblp = subprocess.run(
-                        ["node", str(obs_script), str(obs_ws), "", "plan", "--feature", "standalone-unfrozen"],
-                        cwd=str(obs_ws), capture_output=True, text=True, encoding="utf-8", timeout=120,
-                    )
-                    self.assertEqual(0, p_noblp.returncode, p_noblp.stdout + p_noblp.stderr)
-                    noblp_doc = json.loads(p_noblp.stdout)
-                    self.assertEqual("not_frozen", (noblp_doc.get("standalone_scope") or {}).get("status"), noblp_doc)
-                    self.assertNotIn("blueprint_missing", noblp_doc.get("work_remaining_reasons") or [], noblp_doc)
 
 
+    def test_s01_four_class_delivery_and_source_only_endpoints_and_legacy_phase_rejection(self) -> None:
+        """S01 §5 完成条件 1：4 类离线工作区夹具对 delivery 仅在第 ④ 类返回 True，①②③ 均返回 False 并指出准确缺口；旧 phase:plan 清晰报错。"""
+        with self.assertRaises(end_target.EndAtError) as err_phase:
+            end_target.parse_end_at({"kind": "phase", "phase": "plan"}, where="test")
+        self.assertIn("已退场", str(err_phase.exception))
+        with self.assertRaises(end_target.EndAtError):
+            end_target.parse_end_at("phase:spec", where="test")
+        self.assertEqual({"kind": "delivery"}, end_target.parse_end_at("delivery", where="test"))
+        self.assertEqual({"kind": "source_only"}, end_target.parse_end_at("source_only", where="test"))
 
+        with tempfile.TemporaryDirectory(prefix="s01-4class-") as td:
+            root = Path(td)
+            fdir = root / "doc" / "features" / "ISSUE-206"
+            (fdir / "inbox").mkdir(parents=True)
+            (fdir / "inbox" / "数字车钥匙分享.docx").write_bytes(b"mock-docx")
+
+            # ① 仅完成 /story init 取件：source_only=True，delivery=False 并报缺原生运行投影
+            native_1 = {
+                "framework_verified": True, "blueprint_id": "", "blueprint": {"status": "missing", "admitted": False},
+                "delivery_projection": None, "units": [],
+                "materials": {
+                    "has_batch": True, "inbox_files": ["数字车钥匙分享.docx"], "batch_files": [],
+                    "materials_json": False, "fetched_json": False,
+                    "has_blueprint": False, "has_goal_runs": False, "has_state_json": False, "has_publish_json": False,
+                },
+                "work_remaining": None, "work_remaining_reasons": ["no_native_delivery_record"], "problems": [],
+            }
+            with mock.patch.object(end_target, "blueprint_of", return_value=None), \
+                    mock.patch.object(end_target, "observe_native", return_value=native_1):
+                obs_src = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "source_only"}, case=None, story_build="")
+                obs_1 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
+            self.assertTrue(obs_src["reached"], obs_src)
+            self.assertFalse(obs_1["reached"], obs_1)
+            self.assertTrue(any("尚未产生" in m or "goal-runs" in m for m in obs_1["missing"]), obs_1["missing"])
+
+            # 反例：source_only 出现 state.json 或 blueprint 副作用必须判 False
+            native_1_dirty = {**native_1, "materials": {**native_1["materials"], "has_state_json": True}}
+            with mock.patch.object(end_target, "blueprint_of", return_value=None), \
+                    mock.patch.object(end_target, "observe_native", return_value=native_1_dirty):
+                obs_src_dirty = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "source_only"}, case=None, story_build="")
+            self.assertFalse(obs_src_dirty["reached"])
+            self.assertTrue(any("state.json" in m for m in obs_src_dirty["missing"]))
+
+            # ② 蓝图准入但工作单元未跑 work-unit-verifier（RUNNING / completionEligible=False / missing_evidence）
+            native_2 = {
+                "framework_verified": True, "blueprint_id": "ISSUE-206",
+                "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
+                "delivery_projection": {
+                    "kind": "initial_design_delivery", "feature": "ISSUE-206", "run_id": "r-2",
+                    "status": "RUNNING", "stage": "construction", "complete": False,
+                    "next_action": "construction", "issues": ["缺当前候选的独立验收原件"],
+                    "current_disposition": {
+                        "completionEligible": False, "reasons": ["缺当前候选的独立验收原件"],
+                        "workUnitResults": [{"expectation_number": 1, "status": "missing_evidence", "actual": "未运行 work-unit-verifier"}],
+                    },
+                },
+                "units": [{"change_unit_id": "cu-1", "feature_id": "ISSUE-206--cu-1", "design": {"verdict": "constructable", "issues": []}, "scope": {"status": "frozen"}, "phases": {}}],
+                "work_remaining": True, "work_remaining_reasons": ["缺当前候选的独立验收原件"], "problems": [],
+            }
+            with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
+                    mock.patch.object(end_target, "observe_native", return_value=native_2):
+                obs_2 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
+            self.assertFalse(obs_2["reached"])
+            self.assertTrue(any("missing_evidence" in m or "RUNNING" in m for m in obs_2["missing"]), obs_2["missing"])
+
+            # ③ work-unit-verifier 留有 counterexample（即使退出码 0 也不得放行）
+            native_3 = {
+                "framework_verified": True, "blueprint_id": "ISSUE-206",
+                "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
+                "delivery_projection": {
+                    "kind": "initial_design_delivery", "feature": "ISSUE-206", "run_id": "r-3",
+                    "status": "HALTED", "stage": "construction", "complete": False,
+                    "next_action": "construction", "issues": ["存在未关闭反例"],
+                    "current_disposition": {
+                        "completionEligible": False, "reasons": ["存在未关闭反例"],
+                        "workUnitResults": [{"expectation_number": 2, "status": "counterexample", "actual": "日志打印了明文手机号"}],
+                    },
+                },
+                "units": [{"change_unit_id": "cu-1", "feature_id": "ISSUE-206--cu-1", "design": {"verdict": "constructable", "issues": []}, "scope": {"status": "frozen"}, "phases": {}}],
+                "work_remaining": True, "work_remaining_reasons": ["存在未关闭反例"], "problems": [],
+            }
+            with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
+                    mock.patch.object(end_target, "observe_native", return_value=native_3):
+                obs_3 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
+            self.assertFalse(obs_3["reached"])
+            self.assertTrue(any("counterexample" in m for m in obs_3["missing"]), obs_3["missing"])
+
+            # 排除只验证（completion_target=verification）与只设计（completion_target=design）
+            native_ver_only = {
+                "framework_verified": True, "blueprint_id": "ISSUE-206",
+                "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
+                "delivery_projection": {
+                    "kind": "initial_design_delivery", "feature": "ISSUE-206", "run_id": "r-v",
+                    "status": "COMPLETED", "stage": "construction", "complete": False,
+                    "completion_target": "verification", "next_action": "verification_completed", "issues": [],
+                    "current_disposition": {"completionEligible": True, "reasons": [], "workUnitResults": [{"status": "satisfied"}]},
+                },
+                "units": [], "work_remaining": True, "work_remaining_reasons": [], "problems": [],
+            }
+            with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
+                    mock.patch.object(end_target, "observe_native", return_value=native_ver_only):
+                obs_v = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
+            self.assertFalse(obs_v["reached"])
+            self.assertTrue(any("仅验证" in m for m in obs_v["missing"]), obs_v["missing"])
+
+            # ④ 3.1 delivery 完整闭环：仅此处返回 True，且显式标注不签 B7/B8/受管 I8
+            native_4 = {
+                "framework_verified": True, "blueprint_id": "ISSUE-206",
+                "blueprint": {"status": "ok", "admitted": True, "projection": "valid"},
+                "delivery_projection": {
+                    "kind": "initial_design_delivery", "feature": "ISSUE-206", "run_id": "r-4",
+                    "status": "COMPLETED", "stage": "construction", "complete": True,
+                    "next_action": "delivery_completed", "issues": [],
+                    "current_disposition": {
+                        "completionEligible": True, "reasons": [],
+                        "verificationComplete": True,
+                        "workUnitResults": [
+                            {"expectation_number": 1, "status": "satisfied", "actual": "车钥匙卡片展示与分享入口闭环"},
+                            {"expectation_number": 2, "status": "satisfied", "actual": "日志脱敏与短值原样返回单测通过"},
+                        ],
+                    },
+                },
+                "units": [{
+                    "change_unit_id": "cu-1", "feature_id": "ISSUE-206--cu-1",
+                    "design": {"verdict": "constructable", "issues": []},
+                    "scope": {"status": "frozen", "run_id": "r-cu-1"},
+                    "work_unit_evidence": {"completionEligible": True, "reasons": [], "workUnitResults": [{"status": "satisfied"}]},
+                    "phases": {},
+                }],
+                "work_remaining": False, "work_remaining_reasons": [], "problems": [],
+            }
+            with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
+                    mock.patch.object(end_target, "observe_native", return_value=native_4):
+                obs_4 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
+            self.assertTrue(obs_4["reached"], obs_4["missing"])
+            self.assertEqual([], obs_4["missing"])
+            self.assertIn("B8_same_version_review", obs_4["unverified_upstream_boundaries"])
+
+    def test_s01_observe_target_is_strictly_read_only_and_checks_isolated_framework(self) -> None:
+        """S01 §5 完成条件 2：observe_target.mjs 运行前后被测目录无任何文件、时间戳或字节变化，缺隔离 framework 时明确报不可核。"""
+        if not shutil.which("node"):
+            self.skipTest("需要 node")
+        from ext_workspace import link_framework  # noqa: PLC0415
+
+        obs_script = Path(__file__).resolve().parents[2] / "test" / "scripts" / "observe_target.mjs"
+        with tempfile.TemporaryDirectory(prefix="s01-ro-") as td:
+            root = Path(td)
+            # 1) 缺隔离 framework -> framework_verified=False，不得回落维护仓
+            empty_ws = root / "no-fw"
+            empty_ws.mkdir()
+            p_no_fw = subprocess.run(
+                ["node", str(obs_script), str(empty_ws), "", "", "--feature", "ISSUE-206"],
+                capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertEqual(0, p_no_fw.returncode, p_no_fw.stderr)
+            d_no_fw = json.loads(p_no_fw.stdout)
+            self.assertFalse(d_no_fw["framework_verified"])
+            self.assertTrue(d_no_fw["problems"])
+
+            # 2) 接入固定包 framework 的干净工作区（无 goal-runs 初态）-> 不抛异常、前后零写盘
+            ws = root / "linked-ws"
+            link_framework(ws)
+            (ws / "doc" / "features" / "ISSUE-206" / "inbox").mkdir(parents=True)
+            (ws / "doc" / "features" / "ISSUE-206" / "inbox" / "notes.md").write_text("# req\n", encoding="utf-8")
+
+            def _snapshot(base: Path) -> list[tuple[str, int, int, str]]:
+                items = []
+                for p in sorted(base.rglob("*")):
+                    if "framework" in p.relative_to(base).parts[:1]:
+                        continue
+                    if p.is_file():
+                        st = p.stat()
+                        items.append((p.relative_to(base).as_posix(), st.st_size, st.st_mtime_ns,
+                                      hashlib.sha256(p.read_bytes()).hexdigest()))
+                return items
+
+            before = _snapshot(ws)
+            p_ok = subprocess.run(
+                ["node", str(obs_script), str(ws), "", "", "--feature", "ISSUE-206"],
+                capture_output=True, text=True, encoding="utf-8", timeout=120,
+            )
+            after = _snapshot(ws)
+            self.assertEqual(0, p_ok.returncode, p_ok.stderr)
+            self.assertEqual(before, after, "observe_target.mjs 运行后改变了被测目录文件或时间戳")
+            doc = json.loads(p_ok.stdout)
+            self.assertTrue(doc["framework_verified"])
+            self.assertIsNone(doc["delivery_projection"])
+            self.assertTrue(doc["materials"]["has_batch"])
+            self.assertFalse(doc["materials"]["has_blueprint"])
+
+    def test_s01_cases_zero_leak_and_phase_state_and_measure_run_31_events(self) -> None:
+        """S01 §5 完成条件 3：两套 case.yaml 通过加载与零泄题扫描；phase_state 与 measure_run 识别 3.1 进度与事件。"""
+        import yaml  # noqa: PLC0415
+        import measure_run  # noqa: PLC0415
+        import phase_state  # noqa: PLC0415
+
+        forbidden_tokens = (
+            "/story init", "spec.md", "plan.md", "phase:", "WalletMain", "AccountManager",
+            "CommFunc", "SEC-01", "OBS-02", "security-privacy.md", "observability.md", "work-unit-verifier",
+        )
+        for case_id, exp_end in (("car-key-sharing", {"kind": "delivery"}), ("auto-topup", {"kind": "story", "delivery": "local"})):
+            plan = run_multi_case.load_case_plan(case_id)
+            self.assertEqual("intake", plan.start_phase, case_id)
+            self.assertEqual(exp_end, plan.end_at, case_id)
+            raw_yaml = yaml.safe_load((Path(__file__).resolve().parents[1] / "cases" / case_id / "case.yaml").read_text(encoding="utf-8"))
+            prompt = str(raw_yaml.get("prompt") or "")
+            self.assertTrue(prompt.strip(), case_id)
+            for tok in forbidden_tokens:
+                self.assertNotIn(tok, prompt, f"{case_id} 起手 prompt 泄露了「{tok}」")
+            # interaction-script 保留业务原话且不强绑旧 story_gate / 固定 expected_turn
+            self.assertTrue(plan.interaction_script, case_id)
+            for item in plan.interaction_script:
+                self.assertIsNone(item["expected_kind"], f"{case_id}/{item['id']} 不应由旧 story_gate 指挥")
+                self.assertIsNone(item["expected_turn"], f"{case_id}/{item['id']} 不应由固定回合次序指挥")
+
+        # phase_state 脱离 state.json，按 3.1 观测递进
+        with tempfile.TemporaryDirectory(prefix="s01-ps-") as td:
+            ws = Path(td)
+            self.assertEqual("intake", phase_state.derive_phase_state(ws, "ISSUE-206", {})["current_phase"])
+            self.assertEqual("source_acquired", phase_state.derive_phase_state(
+                ws, "ISSUE-206", {"closure": {"materials": {"has_batch": True}}}
+            )["current_phase"])
+            self.assertEqual("blueprint", phase_state.derive_phase_state(
+                ws, "ISSUE-206", {"closure": {"blueprint": {"status": "ok", "admitted": False}}}
+            )["current_phase"])
+            self.assertEqual("construction", phase_state.derive_phase_state(
+                ws, "ISSUE-206", {"closure": {"delivery_projection": {"kind": "initial_design_delivery", "stage": "construction", "status": "RUNNING", "complete": False}}}
+            )["current_phase"])
+            self.assertEqual("completed", phase_state.derive_phase_state(
+                ws, "ISSUE-206", {"closure": {"delivery_projection": {"kind": "initial_design_delivery", "stage": "construction", "status": "COMPLETED", "complete": True, "next_action": "delivery_completed"}}}
+            )["current_phase"])
+
+            # measure_run 识别 3.1 fetch-source / archive-story / work-unit-verifier 与首次决定前输入摘要
+            ev_file = ws / "events.jsonl"
+            ev_file.write_text("\n".join([
+                json.dumps({"type": "usage", "input_tokens": 1200, "timestamp": "2026-12-19T01:00:00Z"}),
+                json.dumps({"type": "tool", "tool_call_id": "c1", "tool_name": "pwsh", "tool_input": {"command": "node doc/extensions/devops/base/hooks/blueprint/fetch-source.mjs"}, "timestamp": "2026-12-19T01:00:01Z"}),
+                json.dumps({"type": "tool", "tool_call_id": "c1", "tool_status": "completed", "tool_output": '{"status":"success"}', "timestamp": "2026-12-19T01:00:02Z"}),
+                json.dumps({"type": "tool", "tool_call_id": "c2", "tool_name": "task", "tool_input": {"subagent_type": "work-unit-verifier"}, "timestamp": "2026-12-19T01:00:03Z"}),
+                json.dumps({"type": "tool", "tool_call_id": "c2", "tool_status": "completed", "tool_output": "PASS", "timestamp": "2026-12-19T01:00:04Z"}),
+                json.dumps({"type": "tool", "tool_call_id": "c3", "tool_name": "pwsh", "tool_input": {"command": "node doc/extensions/devops/base/hooks/blueprint/archive-story.mjs"}, "timestamp": "2026-12-19T01:00:05Z"}),
+                json.dumps({"type": "tool", "tool_call_id": "c3", "tool_status": "completed", "tool_output": '{"status":"waiting","reason":"review_required"}', "timestamp": "2026-12-19T01:00:06Z"}),
+            ]) + "\n", encoding="utf-8")
+            m = measure_run.measure(ev_file)
+            self.assertEqual(1, m["native_3_1_actions"]["fetch_source"])
+            self.assertEqual(1, m["native_3_1_actions"]["archive_story"])
+            self.assertEqual(1, m["native_3_1_actions"]["work_unit_verifier"])
+            self.assertEqual(0, m["gate_unknown_by_kind"]["story_register"])
+            self.assertEqual(1200, m["first_effective_decision_input"]["cumulative_input_tokens_before"])
+            self.assertEqual(1, m["native_subsession_delegations"]["work_unit_verifier_calls"])

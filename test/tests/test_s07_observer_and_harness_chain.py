@@ -165,27 +165,29 @@ def _reading_workspace(td: Path, fid: str = "AR90006") -> tuple[Path, str]:
         ans = feat / "AR" / "story-src" / "_reading-ans.json"
         ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
         _cli_json(root, "decide", "--feature", fid, "--input", str(ans))
+    mat_doc = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
+    scope_file = feat / "AR" / "story-src" / "_reading-scope.json"
+    scope_file.write_text(json.dumps([{
+        "item_id": "request-main",
+        "kind": "requirement",
+        "source": design_fixture.main_source(mat_doc),
+        "authority": {"owner": "需求负责人", "formality": "formal_requirement"},
+    }], ensure_ascii=False), encoding="utf-8")
+    _cli_json(root, "import", "--feature", fid, "--scope", str(scope_file), "--component", "wallet-main")
     access = root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs"
     bp_yaml = design_fixture.install_blueprint(root, fid, access)
-    cand = feat / "blueprint" / "_cand-reading.yaml"
-    bp_doc = yaml.safe_load(bp_yaml.read_text(encoding="utf-8"))
-    bp_doc.setdefault("discovery", {}).setdefault("inputs", {})["knowledge_context"] = design_fixture.knowledge_context(root, access)
-    cand.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
-    bp_prep = _cli_json(root, "review", "--feature", fid, "--prepare", "--candidate", str(cand), "--provider", "offline-reading-bp")
-    q_doc = yaml.safe_load(cand.read_text(encoding="utf-8"))
-    bp_rep = root / bp_prep["reply"]
-    bp_rep.parent.mkdir(parents=True, exist_ok=True)
-    bp_rep.write_text(json.dumps({
-        "items": [{**it, "disposition": "answered_with_evidence"}
-                  for it in (q_doc.get("review_summary", {}).get("questioning", {}).get("items") or [])],
-    }, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    _cli_json(root, "review", "--feature", fid, "--receive", "--task", bp_prep["task"],
-              "--completion", json.dumps({"invocation": "bp-reading-1", "state": "completed"}),
-              "--receipt", json.dumps({"status": "ok", "report_path": "reply.md",
-                                       "sha256": hashlib.sha256(bp_rep.read_bytes()).hexdigest(), "blocker_count": 0}),
-              "--provider", "offline-reading-bp")
-    _cli_json(root, "review", "--feature", fid, "--admit", "--candidate", bp_prep["candidate"])
-    cand.unlink(missing_ok=True)
+    bp_rev = bp_yaml.with_name("component-blueprint.review.md")
+    state_p = feat / "AR" / "story-src" / "state.json"
+    if state_p.is_file() and bp_yaml.is_file() and bp_rev.is_file():
+        st_doc = json.loads(state_p.read_text(encoding="utf-8"))
+        m_rev = re.search(r"(?m)^revision:\s*(\d+)", bp_yaml.read_text(encoding="utf-8"))
+        st_doc["blueprint"] = {
+            "revision": int(m_rev.group(1)) if m_rev else 1,
+            "artifact_sha256": f"sha256:{hashlib.sha256(bp_yaml.read_bytes()).hexdigest()}",
+            "projection_sha256": hashlib.sha256(bp_rev.read_bytes()).hexdigest(),
+            "admission": {"status": "pass"},
+        }
+        state_p.write_text(json.dumps(st_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     (feat / "AR" / "story.md").write_text(_STORY_TEXT, encoding="utf-8")
     _register_figures(root, fid)
