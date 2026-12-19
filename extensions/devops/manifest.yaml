@@ -18,7 +18,7 @@ bindings:
     at: project.entry@1
     kind: knowledge
     ref: base/skills/story/reference/knowledge/protocol.md
-    summary: "选型或直改前打开本行指引。从本行路径的 devops 目录进入 knowledge/manifest.yaml，按启用条件读原文和例外"
+    summary: "选型或直改前打开本行指引。取本行路径中 `/devops/base/` 前的目录代入 `<ext>/devops/knowledge/manifest.yaml`，按启用条件读原文和例外"
     enabled_by_default: true
     required: true
   blueprint-fetch-source:

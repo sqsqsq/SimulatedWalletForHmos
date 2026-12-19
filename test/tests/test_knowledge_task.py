@@ -53,6 +53,20 @@ def native(root, body, *args):
     return json.loads(run.stdout)
 
 
+def project_knowledge(root, routes):
+    """从原生路由的实际链接和同一行清单地址打开目标仓原件。"""
+    row = next(line for line in routes.splitlines() if "/protocol.md" in line)
+    page = re.search(r"\]\(<([^>]+)>\)",row)[1]
+    prefix,sep,_ = page.partition("/devops/base/")
+    if not sep:
+        raise AssertionError(page)
+    ref = re.search(r"\x60([^\x60]+/knowledge/manifest\.yaml)\x60",row)[1]
+    manifest = root/ref.replace("<ext>",prefix)
+    if not manifest.is_file():
+        raise AssertionError(f"清单不可读 {manifest}")
+    return root/page,manifest
+
+
 class InstalledKnowledge(unittest.TestCase):
     def test_discovery_and_methods_open_real_inputs(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -75,7 +89,9 @@ class InstalledKnowledge(unittest.TestCase):
             """)
             self.assertFalse(actual["errors"],actual["errors"])
             self.assertFalse(actual["schema"],actual["schema"][:3])
-            self.assertIn("knowledge/manifest.yaml",actual["routes"])
+            guide,manifest=project_knowledge(root,actual["routes"])
+            self.assertTrue(guide.read_text(encoding="utf8").strip())
+            self.assertTrue(manifest.samefile(root/KNOWLEDGE/"manifest.yaml"))
             for page in actual["assembled"]:
                 self.assertEqual((root/page["path"]).read_text(encoding="utf8"),page["text"])
                 self.assertIn(page["path"],page["rendered"])
@@ -125,7 +141,9 @@ class InstalledKnowledge(unittest.TestCase):
               console.log(JSON.stringify({pages,errors:bundle.errors,routes:knowledge.renderExtensionKnowledgeRoutes(bundle,projectRoot)}));
             """)
             self.assertFalse(facts["errors"],facts)
-            protocol = next(x for x in re.findall(r"\]\(<([^>]+)>\)",facts["routes"]) if x.endswith("/protocol.md"))
+            guide,manifest=project_knowledge(root,facts["routes"])
+            self.assertTrue(manifest.samefile(root/"pkg/devops/knowledge/manifest.yaml"))
+            protocol=guide.relative_to(root).as_posix()
             pages = facts["pages"]
             for page in pages:
                 self.assertTrue(page["deferred"])

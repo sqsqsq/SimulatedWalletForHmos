@@ -534,7 +534,11 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         delivered = json.loads(selected.stdout)
         self.assertEqual({"plugin_id": "devops", "locator": "AR90006"}, delivered["source"])
         self.assertIn("/story update", delivered["routes"])
-        self.assertIn("devops/knowledge/manifest.yaml", delivered["routes"])
+        from test_knowledge_task import project_knowledge
+        guide,actual_manifest=project_knowledge(repo,delivered["routes"])
+        self.assertTrue(guide.is_file())
+        self.assertTrue(actual_manifest.samefile(biz_mf))
+        self.assertEqual(biz_mf_sha,sha256_file(actual_manifest))
         self.assertIn("story", (repo / ".dsh/skills/story/SKILL.md").read_text(encoding="utf8"))
 
         # 2) 验证旧 overlay 全部退出、人工编辑与停用条目及 adapters 逐字节保留
