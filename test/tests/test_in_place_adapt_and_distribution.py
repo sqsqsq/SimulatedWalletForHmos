@@ -405,11 +405,11 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual(0, r_reg_apply.returncode, r_reg_apply.stdout + r_reg_apply.stderr)
         self.assertFalse((ext / "knowledge/facts/new-legacy-s42.md").exists(), "补登后重跑 --apply 应清理同字节旧源")
 
-        # 5) 同一来源原生续升至 2.0.9：业务知识清单与对接脚本逐字节保留
+        # 5) 同一来源原生续升至 2.0.10：业务知识清单与对接脚本逐字节保留
         import re as _re
         mf_before = biz_mf.read_bytes()
         v_mf = vendor / "manifest.yaml"
-        v_mf.write_text(_re.sub(r'^version:\s*".*"$', 'version: "2.0.9"', v_mf.read_text(encoding="utf-8"), count=1, flags=_re.M),
+        v_mf.write_text(_re.sub(r'^version:\s*".*"$', 'version: "2.0.10"', v_mf.read_text(encoding="utf-8"), count=1, flags=_re.M),
                         encoding="utf-8")
         r_up = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo),
                           "--source", str(vendor)], HARNESS)
@@ -425,3 +425,164 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             self.assertEqual(2, p_ret.returncode, f"{retired}: {p_ret.stdout}{p_ret.stderr}")
             self.assertIn("已退出", p_ret.stderr)
         self.assertEqual(mf_before, biz_mf.read_bytes())
+
+    def test_s02_maison31_manifest_readonly_entries_and_lossless_209_upgrade(self) -> None:
+        """S02 §5：3.1 清单零错加载、entries/adapt-scan 严格只读零写盘、2.0.9→2.0.10 无损升级（退旧 overlay 且保人工编辑与停用条目）、停用/损坏/越权边界准确识别。"""
+        def tree_snapshot(root: Path) -> dict[str, str]:
+            snap: dict[str, str] = {}
+            for p in sorted(root.rglob("*")):
+                rel = p.relative_to(root).as_posix()
+                if rel.startswith(".git/") or rel == ".git" or rel.startswith("framework/") or rel == "framework":
+                    continue
+                if p.is_file():
+                    snap[rel] = sha256_file(p)
+            return snap
+
+        # 1) 构造 2.0.9 源包（含已退出的 6 份 overlay）并经原生 extension.ts install 装入目标仓
+        vendor_209 = self.root / "vendor-209"
+        shutil.copytree(DEV_SOURCE / "devops", vendor_209)
+        (vendor_209 / "base" / "rules").mkdir(parents=True, exist_ok=True)
+        for ph in ("spec", "plan", "coding", "review", "ut", "testing"):
+            (vendor_209 / "base" / "rules" / f"{ph}-rules.overlay.yaml").write_text(
+                f"# legacy 2.0.9 overlay for {ph}\nsemantic_checks: []\n", encoding="utf-8"
+            )
+        mf_209 = yaml.safe_load((vendor_209 / "manifest.yaml").read_text(encoding="utf-8"))
+        mf_209["version"] = "2.0.9"
+        mf_209["provides"]["phase_rules_overlays"] = {
+            ph: f"base/rules/{ph}-rules.overlay.yaml" for ph in ("spec", "plan", "coding", "review", "ut", "testing")
+        }
+        (vendor_209 / "manifest.yaml").write_text(yaml.safe_dump(mf_209, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        repo = self.root / "s02-upgrade-repo"
+        make_consumer(repo, "s02-upgrade", ["opencode", "claude"])
+        r_i0 = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo), "--source", str(vendor_209)], HARNESS)
+        self.assertEqual(0, r_i0.returncode, r_i0.stdout + r_i0.stderr)
+        r_e0 = run_clean(["node", "-r", REG_TS, EXT_TS, "enable", "--project-root", str(repo), "--ability", "devops"], HARNESS)
+        self.assertEqual(0, r_e0.returncode, r_e0.stdout + r_e0.stderr)
+        r_m0 = run_clean(["node", "-r", REG_TS, EXT_TS, "materialize", "--project-root", str(repo)], HARNESS)
+        self.assertEqual(0, r_m0.returncode, r_m0.stdout + r_m0.stderr)
+
+        # 在 2.0.9 目标仓加入人工编辑的 security-privacy.md、停用一条知识条目与业务 adapters
+        ext = repo / "doc" / "extensions" / "devops"
+        sec_path = ext / "knowledge" / "constraints" / "security-privacy.md"
+        sec_path.parent.mkdir(parents=True, exist_ok=True)
+        sec_custom = (
+            "---\nname: 安全隐私\nkind: constraints\nform: entries\napplies_when: 涉及个人数据与鉴权时必读\n---\n\n"
+            "| 编号 | 约束 | 强制力 | 验证 |\n"
+            "|---|---|---|---|\n"
+            "| SEC-01 | 手机号与卡号日志出口必须经项目自定义脱敏器。 | 红线 | 模型：核日志出口调用项目脱敏封装 |\n"
+        )
+        sec_path.write_text(sec_custom, encoding="utf-8")
+        disabled_doc = ext / "knowledge" / "facts" / "optional-topic.md"
+        disabled_doc.parent.mkdir(parents=True, exist_ok=True)
+        disabled_doc.write_text(
+            "---\nname: 可选主题\nkind: facts\nform: facets\napplies_when: 可选场景\n---\n\n## 面一\n\n停用测试内容。\n",
+            encoding="utf-8",
+        )
+        biz_mf = ext / "knowledge" / "manifest.yaml"
+        biz_mf_text = (
+            "adapted_for: \"2.0.9\"\n"
+            "entries:\n"
+            "  - {path: constraints/security-privacy.md, enabled: true}\n"
+            "  - {path: facts/optional-topic.md, enabled: false}\n"
+        )
+        biz_mf.write_text(biz_mf_text, encoding="utf-8")
+        ad_dir = ext / "adapters" / "scripts"
+        ad_dir.mkdir(parents=True, exist_ok=True)
+        (ad_dir / "story.js").write_text("// custom story adapter\n", encoding="utf-8")
+        (ad_dir / "token.js").write_text("// custom token adapter\n", encoding="utf-8")
+        sec_sha = sha256_file(sec_path)
+        biz_mf_sha = sha256_file(biz_mf)
+        story_ad_sha = sha256_file(ad_dir / "story.js")
+
+        # 确认 2.0.9 状态存在 overlay 文件，随后原生升级到当前 2.0.10-rc.1 开发源
+        self.assertTrue((ext / "base" / "rules" / "coding-rules.overlay.yaml").is_file())
+        vendor_210 = self.root / "vendor-210"
+        shutil.copytree(DEV_SOURCE / "devops", vendor_210)
+        r_up = run_clean(["node", "-r", REG_TS, EXT_TS, "install", "--project-root", str(repo), "--source", str(vendor_210)], HARNESS)
+        self.assertEqual(0, r_up.returncode, r_up.stdout + r_up.stderr)
+        r_m1 = run_clean(["node", "-r", REG_TS, EXT_TS, "materialize", "--project-root", str(repo)], HARNESS)
+        self.assertEqual(0, r_m1.returncode, r_m1.stdout + r_m1.stderr)
+
+        # 2) 验证旧 overlay 全部退出、人工编辑与停用条目及 adapters 逐字节保留
+        for ph in ("spec", "plan", "coding", "review", "ut", "testing"):
+            self.assertFalse((ext / "base" / "rules" / f"{ph}-rules.overlay.yaml").exists(), f"旧 overlay 未退出：{ph}")
+        self.assertEqual(sec_sha, sha256_file(sec_path), "人工编辑的 security-privacy.md 必须原样保留")
+        self.assertEqual(biz_mf_sha, sha256_file(biz_mf), "含停用条目的 knowledge/manifest.yaml 必须原样保留")
+        self.assertEqual(story_ad_sha, sha256_file(ad_dir / "story.js"), "adapters/ 必须原样保留")
+
+        # 3) 严格只读验证：运行 entries.mjs --action check、adapt-scan.mjs --status 与 --check 前后零文件增删改
+        entries_mjs = ext / "base" / "skills" / "story-adaptation" / "scripts" / "entries.mjs"
+        scan_mjs = ext / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
+        snap_before = tree_snapshot(repo)
+        r_ent = run_clean(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+        self.assertEqual(0, r_ent.returncode, r_ent.stdout + r_ent.stderr)
+        ent = json.loads(r_ent.stdout)
+        self.assertEqual("not_adapted", ent["status"], "2.0.9 游标升级到 2.0.10-rc.1 后应区分 reporting not_adapted")
+        self.assertEqual([], ent["problems"])
+        self.assertEqual([], ent["retired_overlays"])
+        active_ids = {b["id"] for b in ent["active_bindings"]}
+        self.assertEqual(
+            {"story-update-entry", "project-knowledge-entry", "blueprint-knowledge",
+             "coding-author-knowledge", "ut-author-knowledge", "testing-author-knowledge"},
+            active_ids,
+        )
+        self.assertTrue(all(b["digest_matches_host"] is True for b in ent["selected_bindings"]))
+
+        r_st = run_clean(["node", str(scan_mjs), "--status", "--target", str(repo)], repo)
+        self.assertEqual(0, r_st.returncode, r_st.stdout + r_st.stderr)
+        st = json.loads(r_st.stdout)
+        self.assertTrue(any("2.0.10-rc.1" in item for item in st["items"]["知识"]), "2.0.9 -> 2.0.10-rc.1 应列出 2.0.10-rc.1 升级指引")
+        r_chk = run_clean(["node", str(scan_mjs), "--check", "--target", str(repo)], repo)
+        self.assertIn(r_chk.returncode, (0, 1))
+        self.assertEqual(snap_before, tree_snapshot(repo), "只读检查（entries / --status / --check）严禁修改任何文件")
+
+        # 4) 同版本号文件摘要核验：修改已选绑定 ref 文件内容后，entries.mjs 必须报摘要不一致
+        coding_author = ext / "base" / "hooks" / "coding" / "author.md"
+        orig_coding = coding_author.read_bytes()
+        coding_author.write_bytes(orig_coding + b"\n<!-- tampered -->\n")
+        r_tamper = run_clean(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+        self.assertEqual(1, r_tamper.returncode, r_tamper.stdout)
+        tamper_doc = json.loads(r_tamper.stdout)
+        self.assertTrue(any("摘要" in p for p in tamper_doc["problems"]), tamper_doc)
+        coding_author.write_bytes(orig_coding)
+
+        # 5) 禁用插件时 entries.mjs 准确报 disabled 且绑定不装载
+        r_dis = run_clean(["node", "-r", REG_TS, EXT_TS, "disable", "--project-root", str(repo), "--ability", "devops"], HARNESS)
+        self.assertEqual(0, r_dis.returncode, r_dis.stdout + r_dis.stderr)
+        r_ent_dis = run_clean(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+        self.assertEqual(1, r_ent_dis.returncode, r_ent_dis.stdout)
+        dis_doc = json.loads(r_ent_dis.stdout)
+        self.assertEqual("disabled", dis_doc["status"])
+        self.assertEqual("disabled", dis_doc["state"])
+        self.assertTrue(dis_doc["disabled"])
+        self.assertEqual([], dis_doc["active_bindings"])
+
+        # 6) 损坏清单时准确报 corrupt_manifest（不吞错成空对象）；paths.mjs 拒绝越出授权目录的写入
+        host_mf = repo / "doc" / "extensions" / "manifest.yaml"
+        orig_host = host_mf.read_bytes()
+        host_mf.write_text("schema_version: [\n  broken_yaml\n", encoding="utf-8")
+        r_bad = run_clean(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+        self.assertEqual(1, r_bad.returncode, r_bad.stdout + r_bad.stderr)
+        bad_doc = json.loads(r_bad.stdout)
+        self.assertEqual("corrupt_manifest", bad_doc["status"])
+        host_mf.write_bytes(orig_host)
+
+        paths_mjs = ext / "base" / "hooks" / "shared" / "paths.mjs"
+        yaml_mjs = ext / "base" / "hooks" / "shared" / "yaml.mjs"
+        guard_js = (
+            "import { pathToFileURL } from 'node:url';"
+            "const { resolveAuthorizedPath, atomicWriteJson } = await import(pathToFileURL(process.argv[1]).href);"
+            "const { parseYaml } = await import(pathToFileURL(process.argv[2]).href);"
+            "const root = process.argv[3];"
+            "let escaped = false;"
+            "try { atomicWriteJson(`${root}/../outside.json`, { bad: true }, { root, allowedRoots: [`${root}/allowed`] }); } catch { escaped = true; }"
+            "let okPath = resolveAuthorizedPath(root, [`${root}/allowed`], `${root}/allowed/sub/file.json`);"
+            "let badYaml = false;"
+            "try { parseYaml('a: [1, 2', { filePath: 'bad.yaml', projectRoot: root }); } catch { badYaml = true; }"
+            "console.log(JSON.stringify({ escaped, okInside: okPath.includes('allowed'), badYaml }));"
+        )
+        r_guard = run_clean(["node", "--input-type=module", "-e", guard_js, str(paths_mjs), str(yaml_mjs), str(repo)], repo)
+        self.assertEqual(0, r_guard.returncode, r_guard.stdout + r_guard.stderr)
+        g = json.loads(r_guard.stdout)
+        self.assertEqual({"escaped": True, "okInside": True, "badYaml": True}, g)

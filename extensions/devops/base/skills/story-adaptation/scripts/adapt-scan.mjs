@@ -623,6 +623,11 @@ async function followUp(adaptation = targetAdaptation()) {
 
 function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdaptation()) {
   const pendingReasons = [], nextActions = [];
+  const retiredOverlays = entryEval?.retired_overlays ?? [];
+  if (retiredOverlays.length) {
+    pendingReasons.push(`retired_overlays:${retiredOverlays.length}`);
+    nextActions.push(`清理已退出的旧受管 overlay 桥引用（重新执行原生 extension.ts install / materialize，保留 knowledge/ 与 adapters/）：${retiredOverlays.join('；')}`);
+  }
   if (entryEval?.problems?.length) {
     pendingReasons.push(`plugin_entries:${entryEval.problems.length}`);
     nextActions.push(`修复宿主入口/桥接问题：${entryEval.problems.join('；')}`);
@@ -708,10 +713,15 @@ function evaluatePluginEntries() {
     return evaluateDevopsEntries(TARGET);
   } catch (e) {
     return {
+      status: 'corrupt_manifest',
       enabled: false,
+      disabled: false,
       state: 'error',
       pending_upgrade: null,
       present_bridges: [],
+      active_bindings: [],
+      selected_bindings: [],
+      retired_overlays: [],
       unsupported: [],
       problems: [`宿主入口核不了（${e.message}）`],
       warnings: [],

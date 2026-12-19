@@ -1,9 +1,10 @@
 /**
- * 路径解析 —— 扩展根、feature 根（原生身份）、配置读取。
+ * 路径解析与受控原子读写 —— 扩展根、feature 根（原生身份）、授权路径边界、摘要与原子 JSON 写入。
  *
  * 所有路径从 `framework.config.json` 现取，取不到用框架默认值；**不写死任何工程路径**
  * （硬编码路径会在配置变更时静默失效）。
  */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { featureDir, featureIdentity } from './framework-access.mjs';
@@ -85,4 +86,114 @@ export function readJsonOrNull(abs) {
 
 export function lines(text) {
   return String(text ?? '').split(/\r?\n/);
+}
+
+/** SHA-256 小写 64 位十六进制摘要。 */
+export function sha256Hex(bufOrText) {
+  return crypto.createHash('sha256').update(bufOrText).digest('hex');
+}
+
+/** 键序确定性的 JSON 序列化（用于摘要与幂等比对）。 */
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map(k => `${JSON.stringify(k)}:${canonicalJson(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** 将尚未存在的目标路径解析到最深已存在祖先的真实物理路径再拼接余下片段（防止符号链接/junction 逃逸）。 */
+function realResolvedPath(absTarget) {
+  const resolved = path.resolve(absTarget);
+  const missing = [];
+  let cur = resolved;
+  while (!fs.existsSync(cur)) {
+    const parent = path.dirname(cur);
+    if (parent === cur) break;
+    missing.unshift(path.basename(cur));
+    cur = parent;
+  }
+  const baseReal = fs.existsSync(cur) ? fs.realpathSync(cur) : cur;
+  return missing.length ? path.join(baseReal, ...missing) : baseReal;
+}
+
+function isWithinDir(parentReal, childReal) {
+  const norm = p => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const rel = path.relative(norm(parentReal), norm(childReal));
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * 将 `target` 解析为真实物理路径，并强制核验其落在 `allowedRoots` 授权目录边界内。
+ * 任一路径段含符号链接逃逸、相对穿越（`..`）或落出授权根一律抛错拒绝。
+ */
+export function resolveAuthorizedPath(root, allowedRoots, target) {
+  const base = path.resolve(root || '.');
+  const roots = (Array.isArray(allowedRoots) ? allowedRoots : [allowedRoots])
+    .filter(Boolean)
+    .map(r => realResolvedPath(path.isAbsolute(String(r)) ? String(r) : path.resolve(base, String(r))));
+  if (!roots.length) throw new Error('resolveAuthorizedPath 缺少授权目录边界 allowedRoots');
+  const rawTarget = String(target ?? '').trim();
+  if (!rawTarget) throw new Error('目标路径为空，拒绝解析');
+  const candidate = path.isAbsolute(rawTarget) ? path.resolve(rawTarget) : path.resolve(base, rawTarget);
+  const realTarget = realResolvedPath(candidate);
+  if (!roots.some(r => isWithinDir(r, realTarget))) {
+    throw new Error(`路径越出授权范围：${relDisplay(base, candidate)} 不在授权目录内`);
+  }
+  return realTarget;
+}
+
+/** 按目标工程 `framework.config.json` 解析需求/Story 常用路径集合（不含写副作用）。 */
+export function resolveProjectPaths(projectRoot, feature) {
+  const root = path.resolve(projectRoot || '.');
+  let featuresDir = 'doc/features', extensionDir = 'doc/extensions', configError = null;
+  const cfgPath = path.join(root, 'framework.config.json');
+  if (fs.existsSync(cfgPath)) {
+    try {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      const clean = s => s.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (typeof cfg?.paths?.features_dir === 'string' && cfg.paths.features_dir.trim()) featuresDir = clean(cfg.paths.features_dir);
+      if (typeof cfg?.paths?.extension_dir === 'string' && cfg.paths.extension_dir.trim()) extensionDir = clean(cfg.paths.extension_dir);
+    } catch (e) {
+      configError = String(e?.message ?? e);
+    }
+  }
+  const fRel = `${featuresDir}/${feature}`;
+  const featDir = path.join(root, ...fRel.split('/'));
+  const srcDir = path.join(featDir, 'AR', 'story-src');
+  return {
+    root, feature, source: String(feature).startsWith('AR') ? 'system' : 'local', featuresDir, extensionDir,
+    cliCommand: `node ${extensionDir}/devops/base/skills/story/scripts/core/story-cli.mjs`,
+    configError, featureRel: fRel, featureRoot: featDir, srcDir,
+    inboxDir: path.join(featDir, 'inbox'), inboxReadmePath: path.join(featDir, 'inbox', 'README.md'),
+    statePath: path.join(srcDir, 'state.json'), stateRel: `${fRel}/AR/story-src/state.json`,
+    legacyFlowPath: path.join(srcDir, 'story-flow.json'), legacyFlowRel: `${fRel}/AR/story-src/story-flow.json`,
+    materialsPath: path.join(srcDir, 'materials.json'), materialsRel: `${fRel}/AR/story-src/materials.json`,
+    fetchedPath: path.join(srcDir, 'fetched.json'), fetchedRel: `${fRel}/AR/story-src/fetched.json`,
+    materializationPath: path.join(featDir, 'blueprint', 'requirement-source-materialization.json'),
+    blueprintPath: path.join(featDir, 'blueprint', 'component-blueprint.yaml'),
+    reviewProjectionPath: path.join(featDir, 'blueprint', 'component-blueprint.review.md'),
+    storyPath: path.join(featDir, 'AR', 'story.md'), publishPath: path.join(srcDir, 'publish.json'),
+  };
+}
+
+/** 原子写入 JSON；提供 `allowedRoots` 时写前经 `resolveAuthorizedPath` 强制校验落点边界。 */
+export function atomicWriteJson(filePath, doc, opts = null) {
+  const target = opts?.allowedRoots
+    ? resolveAuthorizedPath(opts.root ?? path.dirname(filePath), opts.allowedRoots, filePath)
+    : path.resolve(filePath);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+  let fd = null;
+  try {
+    fd = fs.openSync(tmp, 'wx');
+    fs.writeSync(fd, `${JSON.stringify(doc, null, 2)}\n`, null, 'utf8');
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fd = null;
+    fs.renameSync(tmp, target);
+  } finally {
+    if (fd !== null) try { fs.closeSync(fd); } catch {}
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+  }
 }

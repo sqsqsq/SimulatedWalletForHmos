@@ -103,3 +103,8 @@
 
 - [知识] 埋点逐结果落地的列集完全由项目知识决定：机制已退出对蓝图埋点明细定义段/「统计点」表头及 `plan.md` 固定两列（「统计点」「责任方法」）的机械校验，改为按原生 `evidence_refs` 核归属并将蓝图明细原文、`plan.md`「埋点」小节、契约方法说明与验收并列交独立审查。目标上报知识里若仍写着「机制只认统计点/责任方法两列」等旧说明，可按项目实际列集清理。核：`/story adapt --scan` 读取本条后，目标知识不再依赖机制固定列名，等义表头与一方法多结果均可由独立审查核对。
 - [对接层] 发布/恢复回执与交付回流检查改为消费单一 `schema: 1` 文件 `AR/story-src/publish.json` 与 `AR/story-src/publish-history/*.json`（不再读写 `story-flow.json` / 顶层 `body_write` / `delivery`）。`fetch` 按 `publish.json` 与 `publish-history/` 中同单同件的实际操作先后判定正文归属与 `.backups/published/story.md` 投影义务（以已读回的正文恢复为界，界后无新归档正文 PUT 或读回时按恢复后取材且较旧归档的投影义务结束；界后有新归档正文 PUT 或读回则按交付回流并核对整组投影）；`archive` 按 `archive.items` 逐件核实此刻远端实际内容与 `expected_remote_sha256`，仅在 `mode: "verify_readback"` 时跳过重复写入并实时读回校验，写前备份记入 `item.before`，写入与读回分别记录 `written_at` / `readback` / `error`；`restore` 按 `restore.items['AR-design.md']` 核 `backup.sha256` 与 `observed_remote_sha256` 还原并读回确认。核：用真实部分失败（正文成功、附件失败）、远端被修改后重试触发冲突、恢复后二次准备与再取材、再归档与按批次 `restore` 验证全链及错误码。
+
+## 2.0.10-rc.1
+
+- [知识] 插件清单切换至 Maison 3.1 原生时点并退出旧阶段叠加规则（`provides.phase_rules_overlays` 及 `base/rules/*-rules.overlay.yaml`）与 `harness.*` / `spec` / `plan` / `review` 绑定；目标仓 `devops/knowledge/manifest.yaml` 中的人工修订、已停用条目与知识正文零覆盖保留。核：原生 `extension.ts install` 与 `entries.mjs --action check` 无 schema/binding 错误且无旧 overlay 残留，人工改动与停用条目原样保留。
+- [对接层] 需求开发由 Maison 3.1 原生入口直接受理，`adapters/scripts/{story.js,token.js}` 原样保留供 `/story init`、蓝图外部取材动作与归档动作复用，升级不覆写对接层。核：`adapt-scan.mjs --check` 与 `entries.mjs --action check` 在目标仓只读通过且 `adapters/` 原件零变更。
