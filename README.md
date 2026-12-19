@@ -39,6 +39,7 @@ flowchart TD
 | 架构设计 | [DevOps 能力与架构全景](doc/DevOps能力与架构全景.md) · [放大总图](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) |
 | 软件实现设计 | [目标目录](doc/DevOps软件实现设计.md#目标目录) · [分层与业务对象](doc/DevOps软件实现设计.md#运行结构) · [按流程查接口](doc/DevOps软件实现设计.md#从请求到交回的文件调用表) · [模型任务详设](doc/project/maintenance/软件实现设计/模型任务设计.md) |
 | 知识怎样进入需求和工程 | [规格与方案的实际载体](doc/DevOps软件实现设计.md#规格和实施方案怎样进到-cu) · [看到、理解、应用、传递](doc/DevOps软件实现设计.md#同一条知识如何穿过各角色) |
+| 怎样局部优化并检查有没有影响其他能力 | [设计基准](doc/DevOps软件实现设计.md#局部优化的设计基准) · [复杂任务的处理](doc/project/maintenance/软件实现设计/模型任务设计.md#一次只集中解决一个相互依赖的问题) · [稳定性评价](doc/DevOps评价标准.md#怎样判断局部优化是否稳定) · [装配读数和历史分歧](doc/project/maintenance/Maison-3.1-适配研究/2026-12-18-任务装配与结果波动.md) |
 | 评价标准 | [Story 十章](doc/DevOps评价标准.md#b2-完整业务与用户旅程) · [Spec 和 Plan](doc/DevOps评价标准.md#四工程规格与实施方案的内容标准) · [图文与阅读质量](doc/DevOps评价标准.md#图文与阅读质量) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) |
 | 当前做到哪里，有哪些实际限制 | [版本规划](doc/spec/版本规划.md) · [发布记录](doc/release/) · [诊断](doc/diagnosis/) |
 | 为什么作出这些选择 | [演进记录](doc/EVOLUTION.md) · [维护经验](doc/LESSONS.md) · [历史归档](doc/archive/README.md) |
