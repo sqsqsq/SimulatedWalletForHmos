@@ -33,10 +33,12 @@
 1. **更新 `extensions/devops/base/skills/story/contracts/usage.json` 与 `scripts/core/usage.mjs`**。
 2. **独立更新仅在交回处结算。** 由 `story-cli.mjs` 接受 `updateClose` 结果后调用。`publish.mjs` 只负责渠道事实，不新增归档或恢复用量。
 3. **修订 `extensions/devops/base/skills/story-stats/scripts/stats.py`、`templates/report.md` 与 `SKILL.md`**。
+   - **P12，修正消费端解释。** `story-stats/SKILL.md` 与 `templates/report.md` 只按本次 `facts` 说话。删除“少了某一步是记录端没收尾”这一无依据推论。已完成而无耗时、无活动记录、仅部分轮次可计时、真实零秒各自说明。`timed=0` 没有可计样本，不能用空和推断零耗时。核坏账、补记、无执行记录和旧步共存的报告口径。保留 Git 按提交去重。
+   - 同步读独立操作 Skill 与真实回件。明确旧上传补查、未发送、更新已完成但用量写入失败各自如何继续。已有输出足够时直接复用。仅修误导性入口语句，不另立状态或为查询触发写入。
 
 ## 4. 文件动作、保持与退出
 
-- **修改**：`extensions/devops/base/skills/story/contracts/usage.json`、`scripts/core/usage.mjs`、`scripts/core/{update,publish}.mjs`（结算挂接）、`base/skills/story-stats/scripts/stats.py`、`templates/report.md`、`SKILL.md`。
+- **修改**：`extensions/devops/base/skills/story/contracts/usage.json`、`scripts/core/usage.mjs`、`scripts/core/{update,publish}.mjs`（结算挂接）、`base/skills/story-stats/scripts/stats.py`、`templates/report.md`、`SKILL.md`。 同步核 `story-stats/SKILL.md` 与既有报告模板。
 - **保持**：已入库历史 `doc/usage.json`（`schema: 1`）零迁移破坏、`withLock` 跨进程文件锁保护、`stats.py` 仅依赖 Python 标准库与 `git` CLI。
 - **退出**：`usage.mjs` 中针对已退役 `spec`/`plan`/`review` 阶段的探测与新写入通路、`stats.py` 中混合提交汇总行数按需求重复累加的错误口径。
 
