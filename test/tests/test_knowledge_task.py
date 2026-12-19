@@ -1,6 +1,7 @@
 """设计发现与工作单元从真实启用的资源取得知识。"""
 import hashlib
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -99,3 +100,63 @@ class InstalledKnowledge(unittest.TestCase):
                 header = yaml.safe_load(raw.split("---",2)[1])
                 self.assertEqual([header[k] for k in ("kind","form","applies_when")],
                                  [row[k] for k in ("kind","form","applies_when")])
+
+    def test_signed_locations_resolve_with_custom_extension_dir(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            config = root/"framework.config.json"
+            cfg = json.loads(config.read_bytes())
+            (root/"doc/extensions").rename(root/"pkg")
+            cfg["paths"]["extension_dir"]="pkg"
+            config.write_text(json.dumps(cfg),encoding="utf8")
+            facts=native(root, """
+              const common={projectRoot,frameworkRoot,role:'author'};
+              const pages=['blueprint','coding','ut','testing'].map(phase=>{
+                const ctx=phase==='blueprint'?{...common,subject:'component-design'}:{...common,subject:'feature',phase};
+                const page=knowledge.assembleKnowledge(ctx,phase==='blueprint'?'design-knowledge':undefined);
+                const slot=page.entries.find(e=>e.kind==='extension');
+                const pointer=knowledge.assembleKnowledge({...ctx,inlineBudgetChars:1},
+                  phase==='blueprint'?'design-knowledge':undefined);
+                const link=pointer.entries.find(e=>e.kind==='extension');
+                return {phase,path:slot.path,body:slot.content??read(slot.path),pointer:link.path,
+                  deferred:link.content===undefined,render:knowledge.renderKnowledge(pointer)};
+              });
+              console.log(JSON.stringify({pages,errors:bundle.errors,routes:knowledge.renderExtensionKnowledgeRoutes(bundle,projectRoot)}));
+            """)
+            self.assertFalse(facts["errors"],facts)
+            protocol = next(x for x in re.findall(r"\]\(<([^>]+)>\)",facts["routes"]) if x.endswith("/protocol.md"))
+            pages = facts["pages"]
+            for page in pages:
+                self.assertTrue(page["deferred"])
+                self.assertIn(page["pointer"],page["render"])
+                self.assertEqual(page["body"],(root/page["pointer"]).read_text(encoding="utf8"))
+            pages.append(dict(path=protocol,phase="project",body=(root/protocol).read_text(encoding="utf8")))
+            scripts=set()
+            for page in pages:
+                prefix,sep,_ = page["path"].partition("/devops/base/")
+                self.assertEqual(("pkg","/devops/base/"),(prefix,sep))
+                # 按签发路径代入入口，实际打开清单并执行脚本，不用开发源兜底。
+                body=page["body"].replace("<ext>",prefix)
+                paths=re.findall(r"\x60(?:node )?\"?([^\"\x60\n ]+/devops/(?:knowledge/manifest.yaml|base/hooks/shared/knowledge-task.mjs))\"?\x60",body)
+                manifests=[root/ref for ref in paths if ref.endswith(".yaml")]
+                self.assertTrue(manifests,page["phase"])
+                for manifest in manifests:
+                    entries=yaml.safe_load(manifest.read_bytes())["entries"]
+                    self.assertTrue(all((manifest.parent/row["path"]).is_file() for row in entries if row["enabled"]))
+                if page["phase"] not in ("ut","testing"):
+                    scripts.add(next(ref for ref in paths if ref.endswith(".mjs") and (root/ref).is_file()))
+            self.assertEqual(1,len(scripts))
+            script=scripts.pop()
+            def query():
+                proc=subprocess.run(["node",script],cwd=root,capture_output=True)
+                return proc.returncode,json.loads(proc.stdout)
+            code,listing=query()
+            self.assertEqual(0,code)
+            self.assertEqual([r["path"] for r in entries if r["enabled"]],[r["id"] for r in listing["enabled"]])
+            lost=listing["enabled"][0]["path"]
+            (root/lost).unlink()
+            code,partial=query()
+            self.assertNotEqual(0,code)
+            self.assertEqual(lost,partial["issues"][0]["path"])
+            self.assertEqual(listing["enabled"][1:],partial["enabled"])
