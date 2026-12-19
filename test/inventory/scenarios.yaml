@@ -9,6 +9,7 @@ scenarios:
   layer: L1
   nodes:
   - test_s37_activation_auto_adapt.py::S37ActivationAutoAdaptTests::test_s37_fresh_install_no_enable_enable_reinstall_upgrade_clone_and_disable
+  - test_neutral_knowledge.py::ActiveKnowledge::test_first_author_can_repair_and_load_the_installed_examples
 - id: S0-2
   stage: S0
   title: 升级与旧机制退出
@@ -97,6 +98,7 @@ scenarios:
   layer: L2
   nodes:
   - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_fetch_source_waiting_gates_256kib_unreadable_and_empty
+  - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_managed_design_reads_this_meeting_without_an_import_index
 - id: S2-1
   stage: S2
   title: 蓝图准入与读者任务

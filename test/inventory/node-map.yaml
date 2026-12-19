@@ -987,14 +987,14 @@ nodes:
     stage: S1
     capability: 同名会议更正与版本
     guard: 不同来源同名材料
-    entry: story-cli import、resolveAdoptedMaterials
+    entry: story-cli import、scope 与 status 读回实际登记和设计引用
     upstream: 本次隔离工程与实际回件
-    consequence: 按实际版本纠偏并保留历史原件
+    consequence: 原件可开，已采纳更正与未采纳草稿分开，旧版与冲突保持
     legal_variant: 不同目录下同名文档
     status: 有效
     timing: 中
     parallel_risk: 隔离临时根
-    note: 只核更正绑定和原件保持
+    note: 设计引用不等于正式准入，人工决定效力另核
     scenario: S1-2
   ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_four_class_delivery_and_source_only_endpoints_and_legacy_phase_rejection
   : group: G
@@ -1170,15 +1170,15 @@ nodes:
     - D8
     stage: S5
     capability: 知识半部送达
-    guard: 掩码误传、日志泄漏与重复发送
-    entry: 目标工程的脱敏和统计实现
+    guard: 多出口、短值、误报漏报、重复和迟到结果
+    entry: 设计发现装配、真实启用清单、目标仓脱敏和统计方法
     upstream: 固定版 Maison 与隔离消费仓
     consequence: 核对端、日志和设备发送实参
-    legal_variant: 一次正常、合法重试
+    legal_variant: 无需采集、纯定位、不同尝试及发送失败
     status: 有效
     timing: 中
     parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
+    note: 按原件核上、下篇和实际调用，未代签模型首次选择
     scenario: S5-7
   test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position:
     group: D
@@ -1630,3 +1630,41 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
     scenario: S12-1
+  test_neutral_knowledge.py::ActiveKnowledge::test_first_author_can_repair_and_load_the_installed_examples:
+    group: H
+    clauses:
+    - H1
+    - H2
+    - D1
+    - D2
+    - D3
+    stage: S0
+    capability: 首次安装与启用
+    guard: 空仓作者找不到可用格式
+    entry: 原生安装后的作者页、适配检查与启用查询
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 四种示例可直接加载，坏编号、强制力、验证关系或标题被拒
+    legal_variant: 查询头部有效仍可能正文不合格
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 实装输入与脚本实证，人的语义判断与真实消费另核
+    scenario: S0-1
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_managed_design_reads_this_meeting_without_an_import_index
+  : group: A
+    clauses:
+    - A2
+    - A6
+    - A8
+    stage: S1
+    capability: 材料充分性与澄清
+    guard: 受管设计被迫先建旧索引
+    entry: 真实会议转换、原生设计受理与作者页
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 三议题与外方承诺的原件可达，原文摘要一致
+    legal_variant: 无独立登记仍可直接读签发来源
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 实装输入与脚本实证，人的语义判断与真实消费另核
+    scenario: S1-5
