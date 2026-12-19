@@ -1323,15 +1323,15 @@ nodes:
     - B3
     stage: S8
     capability: 独立读者任务备料
-    guard: 独审读到异版或缺依赖
+    guard: 缺图、缺章边界、全篇判据丢失或沿用旧版
     entry: buildReaderReviewTask
     upstream: 固定版 Maison 与隔离消费仓
-    consequence: 逐图回读与版次失效
+    consequence: 改变单条全篇判断、章边界或图依赖，实收任务与版次随之改变
     legal_variant: 未调度，未签收
     status: 有效
     timing: 中
     parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
+    note: 同源传递，待接身份不作为独立签收
     scenario: S8-1
   test_s06_update_and_usage.py::Update::test_restore_media_and_human_paragraph:
     group: E
@@ -1445,11 +1445,11 @@ nodes:
     - I6
     stage: S12
     capability: 统计归属
-    guard: 多父和混合提交重复累加
+    guard: 多父归属、混合提交重计、未知计时误认实测零秒
     entry: 真实 Git 与 stats collect
     upstream: 固定版 Maison 与隔离消费仓
     consequence: 项目按哈希、明细按归属
-    legal_variant: 仓内子目录与侧枝已有变更
+    legal_variant: 旧步、只有完成行、明确零秒、部分计时与无记录
     status: 有效
     timing: 中
     parallel_risk: 无
@@ -1668,3 +1668,22 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 实装输入与脚本实证，人的语义判断与真实消费另核
     scenario: S1-5
+  test_figure_view.py::ExistingFigures::test_first_enhancement_from_status_and_back:
+    group: B
+    clauses:
+    - B3
+    - B6
+    - E6
+    - G2
+    stage: S7
+    capability: 图的损坏、失鲜与阅读态
+    guard: 普通图不可预知写集、切换错图和镜像漂移
+    entry: 隔离安装 view、update、实装校验命令
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 按只读查询先保全前像，单图编辑切换后撤回，还原混合换行原稿
+    legal_variant: 两张同源图、自定义目录、无需增强和已有冲突
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 仅核程序、原文和实际文件，视觉效果另按具体图面判断
+    scenario: S7-2

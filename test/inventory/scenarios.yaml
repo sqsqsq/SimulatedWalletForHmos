@@ -253,6 +253,7 @@ scenarios:
   layer: L2
   nodes:
   - test_figure_view.py::ExistingFigures::test_inline_and_authorized_view
+  - test_figure_view.py::ExistingFigures::test_first_enhancement_from_status_and_back
 - id: S7-3
   stage: S7
   title: 人读稿送达
