@@ -32,6 +32,19 @@ def native(root, body, *args):
         const read = ref => fs.readFileSync(path.resolve(projectRoot,ref), 'utf8');
         const bundle = require('./extension-loader').loadInstanceExtensions(projectRoot);
         const knowledge = utils('knowledge-context');
+        // Read-only probe of the pinned module, no on-disk changes.
+        function internal(script, symbol) {
+          const file = require.resolve('./scripts/' + script + '.ts');
+          const ts = require('typescript'), Module = require('node:module');
+          const mod = new Module(file);
+          mod.filename = file;
+          mod.paths = Module._nodeModulePaths(path.dirname(file));
+          const source = fs.readFileSync(file,'utf8') + '\\nexport { ' + symbol + ' };';
+          const js = ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,
+            target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
+          mod._compile(js,file);
+          return mod.exports[symbol];
+        }
         """ + body, str(root), *args], cwd=root / "framework/harness", capture_output=True,
         text=True, encoding="utf8", timeout=120)
     if run.returncode:

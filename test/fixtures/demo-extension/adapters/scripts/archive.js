@@ -104,4 +104,12 @@ async function archiveOne(reqNo, mcpToken) {
   };
 }
 
-module.exports = { archiveOne };
+// 只记录当前授权动作在发送之前停止。既有渠道操作原样保留。
+function recordNotWritten(root, payload) {
+  const dir = path.join(root, 'AR', 'story-src', 'publish-history');
+  fs.mkdirSync(dir, {recursive:true});
+  const id = 'unsent-' + crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+  const record = {schema:1, feature:path.basename(root), archive:{id, payload, status:'not_written', items:{}}};
+  fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify(record) + '\n', {flag:'wx'});
+}
+module.exports = { archiveOne, recordNotWritten };

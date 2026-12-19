@@ -1,0 +1,17 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { managedArchive } from '../../skills/story/scripts/core/publish.mjs';
+
+export default function archive(input) {
+  try {
+    return managedArchive(input);
+  } catch {
+    return {status:'waiting', reason:'write_state_unknown',
+      unlock_condition:'请核对原请求、渠道操作记录与回执位置，保留现状，不重复发送。'};
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  console.log(JSON.stringify(archive(JSON.parse(fs.readFileSync(0,'utf8')))));
+}

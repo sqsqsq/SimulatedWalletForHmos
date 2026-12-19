@@ -456,7 +456,8 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
                 path.write_bytes(raw if hashlib.sha256(raw).hexdigest() == expected else raw.replace(b"\n", b"\r\n"))
                 self.assertEqual(expected, sha256_file(path), name)
         before = original["bindings"]
-        additions = ("story-update-entry", "project-knowledge-entry", "blueprint-fetch-source")
+        additions = ("story-update-entry", "project-knowledge-entry", "blueprint-fetch-source",
+                     "story-write-knowledge", "story-archive-action")
         self.assertTrue(set(additions).isdisjoint(before))
         retained = repo / "doc/features/old/request.md"
         retained.parent.mkdir(parents=True)
@@ -505,7 +506,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         link_framework(unapproved)
         pending = pub.install_extension(DEV_SOURCE, unapproved)
         self.assertEqual("installed", pending.status, pending.problems)
-        self.assertEqual(3, len(pending.warnings))
+        self.assertEqual(len(additions), len(pending.warnings))
         check = unapproved / "doc/extensions/devops/base/skills/story-adaptation/scripts/entries.mjs"
         unavailable = run_clean(["node", str(check), "--action", "check", "--project-root", str(unapproved)], unapproved)
         self.assertEqual(1, unavailable.returncode)
@@ -555,7 +556,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual([], ent["retired_overlays"])
         active_ids = {b["id"] for b in ent["active_bindings"]}
         self.assertEqual(
-            {"story-update-entry", "project-knowledge-entry", "blueprint-fetch-source", "blueprint-knowledge",
+            {*additions, "blueprint-knowledge",
              "coding-author-knowledge", "ut-author-knowledge", "testing-author-knowledge"},
             active_ids,
         )
@@ -616,7 +617,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertFalse(any(line.startswith("enable ") for line in again.completed))
         inactive = expect_status("binding_unavailable")
         self.assertIn("enable --ability devops --binding blueprint-fetch-source", " ".join(inactive["problems"]))
-        self.assertEqual(6, len(inactive["active_bindings"]))
+        self.assertEqual(active_ids - {"blueprint-fetch-source"}, {b["id"] for b in inactive["active_bindings"]})
 
         # 目标仓自行迁移渠道后，沿本次升级出的原生时点实际取回并复读。
         enable = run_clean(["node", "-r", REG_TS, EXT_TS, "enable", "--project-root", str(repo),

@@ -30,20 +30,15 @@ const assetEntry = (featureRoot, rel) => {
 const enhanced = (featureRoot, id, extraIds = null) => fs.existsSync(path.join(featureRoot, 'AR', 'figures', `${id}.svg`))
   || Boolean(extraIds?.has?.(id));
 const mermaidBody = src => ['```mermaid', ...src.replace(/\r?\n$/, '').split(/\r?\n/), '```'];
-const checkedSvg = new Map();
-
 function svgFacts(featureRoot, id) {
-  const file = path.join(featureRoot, 'AR', 'figures', `${id}.svg`);
-  let bytes;
-  try { bytes = fs.readFileSync(file); } catch { return { missing: true }; }
-  const key = `${file}\0${shaHex(bytes)}`;
-  if (!checkedSvg.has(key)) {
-    const r = runPython(DOCX_SVG, ['--check-svg', file, '--id', id, '--json']);
-    let facts = null;
-    try { facts = JSON.parse(r.stdout ?? ''); } catch { facts = null; }
-    checkedSvg.set(key, r.error || !Array.isArray(facts?.problems) ? { error: r.error ?? r.output } : facts);
-  }
-  return checkedSvg.get(key);
+  const file = path.join(featureRoot, 'AR', 'figures', id + '.svg');
+  if (!fs.existsSync(file)) return { missing: true };
+  const result = runPython(DOCX_SVG, ['--check-svg', file, '--id', id, '--json']);
+  try {
+    const facts = JSON.parse(result.stdout);
+    if (Array.isArray(facts?.problems)) return facts;
+  } catch { /* 使用转换器的实际诊断 */ }
+  return { error: result.error || result.output || '图依赖不可读' };
 }
 
 export function figureAssetInfo(featureRoot, id) {
@@ -121,10 +116,11 @@ function inspect(featureRoot, rawOverride = undefined) {
 }
 
 export function formalFigures(storyText) {
-  if (!storyText) return [];
-  return markPairs(String(storyText).split(/\r?\n/), FIGURE_MARK, '图块').spans.flatMap((b) => {
-    const source = formOf(b) === 'mermaid' ? b.body.slice(1, -1).join('\n').trim() : '';
-    return source ? [{ id: b.id, line: b.from + 1, source }] : [];
+  const lines = String(storyText ?? '').split(/\r?\n/);
+  const blocks = markPairs(lines, FIGURE_MARK, '图块').spans;
+  return fenceRanges(lines).filter(f => f.lang === 'mermaid' && f.closed).map(f => {
+    const block = blocks.find(b => b.from < f.from && b.to > f.to);
+    return { id: block?.id ?? null, line: f.from + 1, source: lines.slice(f.from + 1, f.to).join('\n') };
   });
 }
 

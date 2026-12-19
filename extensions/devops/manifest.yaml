@@ -34,6 +34,20 @@ bindings:
     summary: 蓝图 P1 发现与设计动笔前取当前蓝图的知识任务（激活知识、已成立判断、规约义务与模式角色）
     enabled_by_default: true
     required: true
+  story-write-knowledge:
+    at: component-design.after_design_completion@1
+    kind: knowledge
+    ref: base/skills/story/phases/story-write.md
+    summary: 按本次原件和设计写单文件业务稿，保留人工改动与待核部分
+    enabled_by_default: true
+    required: true
+  story-archive-action:
+    at: component-design.after_design_completion@1
+    kind: action
+    ref: base/hooks/blueprint/archive-story.mjs
+    document: AR/story.md
+    enabled_by_default: true
+    required: true
   coding-author-knowledge:
     at: feature.before_phase_work@1
     phase: coding

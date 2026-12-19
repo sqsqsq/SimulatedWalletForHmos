@@ -133,6 +133,13 @@ function storySpan(storyText, chapterTitle, at = '', under = '') {
   return { start: node.at, end: headingEnd(doc, node) };
 }
 
+function zoneBody(lines, at) {
+  let from = at.start + 1, to = at.end - 1;
+  while (from < to && !lines[from].trim()) from += 1;
+  while (to > from && !lines[to - 1].trim()) to -= 1;
+  return lines.slice(from, to);
+}
+
 export function markPairs(lines, mark, noun) {
   const fenced = maskOf(lines, fenceRanges(lines));
   const spans = [], problems = [];

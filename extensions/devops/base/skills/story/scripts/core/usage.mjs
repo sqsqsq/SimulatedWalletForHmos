@@ -8,6 +8,7 @@ const BASE_ROOT = path.resolve(HERE, '..', '..', '..', '..');
 const CONTRACT = JSON.parse(fs.readFileSync(path.join(BASE_ROOT, 'skills', 'story', 'contracts', 'usage.json'), 'utf8'));
 const SCHEMA = CONTRACT.schema;
 export const STEPS = CONTRACT.steps;
+const UPDATE = 'story update';
 const NODE_FIELDS = ['ext', 'fw', 'agent', 'model', 'steps'];
 const STAMP_RE = /^\d{8}T\d{6}\.\d{3}Z$/;
 const KEY_RE = /^(.+)-(\d{8}T\d{6}\.\d{3}Z)$/;

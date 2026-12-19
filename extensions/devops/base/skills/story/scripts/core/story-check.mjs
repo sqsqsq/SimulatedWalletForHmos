@@ -1,5 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { resolveAuthorizedPath } from '../../../../hooks/shared/paths.mjs';
 import { parseDocument, parseChapter, storySections, chapterStructureProblems, placeholderProblems, pendingChapters } from './story-doc.mjs';
 
 export function markdownLinks(line) {
@@ -47,6 +48,7 @@ export function markdownTarget(file) {
 export function storyCheck(document, chapters, assets = [], applicableIds = []) {
   const parsed = typeof document === 'string' ? parseDocument(document) : document;
   const sections = storySections(parsed.text);
+  if (!Array.isArray(applicableIds) || applicableIds.some(id => typeof id !== 'string' || !id.trim())) throw new Error('验收编号须来自本单有效依据');
   const problems = placeholderProblems(parsed.text);
   for (const [index, chapter] of chapters.entries()) {
     const section = sections[index];
@@ -63,7 +65,7 @@ export function storyCheck(document, chapters, assets = [], applicableIds = []) 
   for (const asset of assets) if (!asset.ok) problems.push(asset.problem || '图片不可读：' + asset.path);
   const acceptance = sections.find(row => row.title === '验收');
   const ids = new Set(parseChapter(acceptance?.text ?? '').tables.flatMap(table =>
-    table.rows.map(row => row[table.header.findIndex(col => col.includes('编号'))]?.replaceAll('~','').trim())));
+    table.rows.map(row => row[table.header.findIndex(col => col.includes('编号'))]?.replace(/[*\x60]/g, '').trim())));
   for (const id of applicableIds) if (!ids.has(id)) problems.push('验收未列正式编号 ' + id);
   return { ok: !problems.length, structure_ok: !problems.length, problems };
 }
@@ -78,11 +80,12 @@ export function checkFile(paths, applicableIds = []) {
     for (const bad of links.bad) images.push({ problem: '第 ' + (i + 1) + ' 行图片引用损坏：' + bad.text });
     for (const img of links.images) {
       const abs = img.path && path.resolve(path.dirname(paths.storyPath), img.path);
-      const stat = abs && !img.external && fs.statSync(abs, {throwIfNoEntry:false});
+      const stat = abs && !img.external && fs.statSync(resolveAuthorizedPath(paths.root,[paths.root],abs), {throwIfNoEntry:false});
       images.push({path: img.target, ok: !!stat && stat.isFile() && stat.size > 0});
     }
   });
-  return { ...storyCheck(doc, contract.chapters, images, applicableIds), feature: paths.feature,
+  const result = storyCheck(doc, contract.chapters, images, applicableIds);
+  return { ...result, feature: paths.feature, acceptance_checked: applicableIds.length > 0,
     review_verified: false, review_status: 'unverified_local_draft', decide_story: 'decide_story_uncalled',
     visual_review: '仅核结构与本地引用，图面未实看' };
 }
