@@ -138,8 +138,7 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
 
     ADOPTED = """
     const [access, root, feature, ref] = process.argv.slice(1);
-    const BLUEPRINT = JSON.stringify({ blueprint_id: feature, discovery: { inputs: { current_scope_items: [] },
-      facts: [{ fact_id: 'fact-intro', provenance: { source_kind: 'requirement_material', source_ref: ref, evidence_strength: 'observed' } }] } });
+    const BLUEPRINT = JSON.stringify({ blueprint_id: feature, provenance: { source_kind: 'requirement_material', source_ref: ref, evidence_strength: 'observed' } });
     const fs = await import('node:fs');
     const path = await import('node:path');
     const file = path.join(root, 'doc', 'features', feature, 'blueprint', 'component-blueprint.yaml');

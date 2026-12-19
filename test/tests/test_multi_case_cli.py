@@ -1650,11 +1650,12 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 return {"type": "tool", "tool_name": "pwsh", "tool_input": {"command": subprocess.list2cmdline(cmd)},
                         "tool_output": result.stdout, "tool_status": "completed" if not result.returncode else "error"}
 
-            def observe(*calls, reached, status):
+            def observe(*calls, reached, status, request=""):
                 event.write_text("".join(json.dumps(dict(call, tool_call_id=str(i))) + "\n"
                                          for i, call in enumerate(calls)), encoding="utf8")
                 with mock.patch.object(rc, "REPO_ROOT", root):
-                    result = rc.observe_target(feature, {"kind":"source_only"}, None, out_dir=out_dir, before=before)
+                    result = rc.observe_target(feature, {"kind":"source_only"}, None, out_dir=out_dir, before=before,
+                                               user_choice_evidence={"initial_requests":[{"text":request}]})
                 self.assertEqual(reached, result["reached"], result["missing"])
                 self.assertEqual(status, result["materials"]["status"])
                 self.assertEqual(reached, result["materials"]["has_batch"])
@@ -1675,7 +1676,12 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             before = end_target.acquisition_snapshot(root, "doc/features")
             named = invoke(feature, "--source-dir", relative, "--json")
             observe(named, reached=True, status="complete")
-            observe(bad, named, reached=True, status="complete")
+            wanted = f'/story init "{relative}"'
+            observe(bad, named, reached=True, status="complete", request=wanted)
+            both = f"/story init {feature} --source-dir missing\n" + wanted
+            self.assertFalse(observe(bad, named, reached=False, status="unavailable", request=both)["unknown"])
+            self.assertTrue(observe(bad, named, reached=False, status="unavailable")["unknown"])
+            observe(named, reached=False, status="unavailable", request=both)
             new_missing = invoke(feature, "--source-dir", "missing", "--json")
             observe(named, new_missing, reached=False, status="unavailable")
             replay = invoke(feature, "--source-dir", relative)

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -533,8 +534,28 @@ def _init_source(root: Path, features_dir: str, cmd: list[str], feature: str,
     return mode, (root / output).resolve() if output else None, source
 
 
+def _requested_sources(root: Path, feature: str, evidence: dict) -> set[Path]:
+    """只认真实请求原件中逐条明确给出的取件命令。口头取舍留给观察者。"""
+    required = set()
+    for request in evidence.get("initial_requests", []):
+        for line in str(request.get("text") or "").splitlines():
+            try:
+                cmd = shlex.split(line.replace("\\", "/"))
+            except ValueError:
+                continue
+            if cmd[:2] != ["/story", "init"] or len(cmd) < 3:
+                continue
+            directory = _argument(cmd, "--source-dir")
+            if directory and cmd[2] == feature:
+                required.add((root / directory).resolve())
+            elif "/" in cmd[2] and Path(cmd[2]).name == feature:
+                required.add((root / cmd[2]).resolve())
+    return required
+
+
 def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: dict | None,
-                          batches: list, system: Path | None, native: dict, run_id: str | None) -> tuple[bool, list[str], dict]:
+                          batches: list, system: Path | None, native: dict, run_id: str | None,
+                          evidence: dict) -> tuple[bool, list[str], dict]:
     problems = list(native.get("problems") or [])
     if native.get("framework_verified") is not True:
         problems.append("隔离包身份未核")
@@ -546,6 +567,8 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
     before = before or {}
     changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
     accepted, pending, allowed = {}, {}, set()
+    required = _requested_sources(root, feature, evidence)
+    uncertain = set()
 
     def checked(filename, sha, *, allow_empty=False):
         file = (root / filename).resolve()
@@ -620,14 +643,16 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
             if failed:
                 pending[key] = data
                 continue
-            # 自动批次名不是委托身份。只有首个未取得的目录可以无歧义地更正为另一目录。
-            # 同一输出已有其他交件或同时等待多份材料时，必须按原来源补齐。
-            if key[0] == "local" and key not in pending and not any(k[:2] == key[:2] for k in accepted):
-                waiting = [k for k in pending if k[:2] == key[:2]]
-                if len(waiting) == 1:
-                    previous = waiting[0]
-                    if pending[previous].get("reason") == "source_empty" and not previous[2].exists():
-                        pending.pop(previous)
+            # 新目录获指认且原件中没有要求旧目录，才可认回路径纠正。
+            if key[0] == "local":
+                for prior, failed_item in list(pending.items()):
+                    if prior[:2] != key[:2] or prior == key or prior[2] in required:
+                        continue
+                    if failed_item.get("reason") == "source_empty" and not prior[2].exists():
+                        if key[2] in required and prior not in accepted and key not in accepted:
+                            pending.pop(prior)
+                        else:
+                            uncertain.add(prior)
             pending.pop(key, None)
             accepted[key] = ({"destination": dest, "files": paths, "reused": all(f in before for f in paths),
                               "missing": gaps}, data)
@@ -654,6 +679,10 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
                         problems.append("原件与本次来源摘要不符：" + row["origin"])
                 except OSError as exc:
                     problems.append(f"来源原件读回失败：{exc}")
+    for source in required - {k[2] for k in accepted if k[0] == "local"}:
+        problems.append(f"本单明确要求的来源尚未取得：{source}")
+    if uncertain.intersection(pending):
+        problems.append("缺少更正或独立取件范围的原话，须核对未交来源")
     problems.extend(item.get("unlock_condition") or "未取得本次必需材料" for item in pending.values())
     unexpected = sorted(changed - allowed)
     if unexpected:
@@ -664,7 +693,7 @@ def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: d
     return reached, problems, {
         "has_batch": reached, "batches": results, "missing": [*gaps, *problems],
         "status": ("partial" if gaps else "complete") if reached else "unavailable",
-        "unexpected_changes": unexpected,
+        "unexpected_changes": unexpected, "scope_unknown": bool(uncertain.intersection(pending)),
     }
 
 
@@ -896,8 +925,8 @@ def observe(
     kind = end_at["kind"]
     if kind == "source_only":
         reached, missing, mat = _evaluate_source_only(root, features_dir, feature, before, batches or [],
-                                                       system_dir, native, run_id)
-        known = native.get("framework_verified") is True and bool(reached or missing and batches)
+                                                       system_dir, native, run_id, user_choice_evidence or {})
+        known = native.get("framework_verified") is True and not mat["scope_unknown"] and bool(reached or missing and batches)
         facts.update(reached=reached, missing=missing, materials=mat, unknown=not known,
                      product_status={"state": "known" if known else "unknown", "unknown": not known,
                                      "outcome": "complete" if reached else "blocked", "work_remaining": not reached},

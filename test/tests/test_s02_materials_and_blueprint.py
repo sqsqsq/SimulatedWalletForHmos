@@ -113,10 +113,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         for source in sources:
             row = next(r for r in seen if r["source_ref"] == source)
             self.assertEqual((ws / source).read_bytes(), row["text"].encode())
-        images = [r for r in seen if Path(r["source_ref"]).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+        images = [r for r in seen if Path(r["source_ref"]).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".svg")]
         self.assertCountEqual(["sha256:" + hashlib.sha256(raw).hexdigest() for raw in expected_images],
                               [row["sha256"] for row in images])
-        self.assertCountEqual([img["path"] for item in items for img in item["assets"]],
+        self.assertCountEqual([img["path"] for item in items for img in item["assets"]
+                               if Path(img["path"]).suffix.lower() in (".png",".jpg",".jpeg",".webp")],
                               [row["source_ref"] for row in images])
 
     def test_s03_car_key_sharing_local_acquire_docx_media_and_init_stop(self) -> None:
@@ -509,6 +510,19 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertIn("corrupt.docx", _run(cmd, ws).stdout)
         cmd[5] = "absent"
         self.assertEqual("source_empty", fetch("unavailable")["reason"])
+
+        # 仅传可读稿。原图可打开不保证进入独立输入，缺口仅影响依赖该图的判断。
+        svg = src / "子图/原型.svg"
+        svg.parent.mkdir()
+        svg.write_text('<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>', encoding="utf8")
+        (src / "mixed.md").write_text("![矢量图](子图/原型.svg)\n![位图](<b/截图 1.png>)", encoding="utf8")
+        cmd[5] = "source"
+        mixed = fetch("partial")
+        item = by_origin(mixed, "mixed.md")
+        warnings = [gap for gap in mixed["missing"] if gap["kind"] == "visual_input"]
+        self.assertEqual([item["readable_path"]], [gap["document"] for gap in warnings])
+        self.assertEqual(svg.read_bytes(), (ws / warnings[0]["path"]).read_bytes())
+        self.assert_native_sources(ws, "READ-MIXED", [item], [(src / "b/截图 1.png").read_bytes()])
 
         # 独立验证通用的含图文档动作，不改变车案的本地来源身份。
         doc = next(CAR_KEY_SUPP.glob("*.docx"))

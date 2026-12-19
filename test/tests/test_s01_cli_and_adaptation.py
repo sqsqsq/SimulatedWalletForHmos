@@ -60,7 +60,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         h_all = _run(["node", str(CLI), "--help"], self.root)
         self.assertEqual(0, h_all.returncode)
         self.assertLessEqual(len(h_all.stdout.splitlines()), 20)
-        for sub in ("init", "status", "import", "decide", "project", "check", "view", "review", "publish", "update", "dispatch"):
+        for sub in ("init", "status", "import", "check", "view", "publish", "update"):
             h_sub = _run(["node", str(CLI), sub, "--help"], self.root)
             self.assertEqual(0, h_sub.returncode, sub)
             self.assertLessEqual(len(h_sub.stdout.splitlines()), 20, sub)
@@ -81,8 +81,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
             self.assertEqual(r1.stdout, r2.stdout, "连续两次只读 status 输出不一致")
             doc = json.loads(r1.stdout)
-            self.assertEqual({"ok": True, "feature": feat, "source": expected_src,
-                              "stage": "S1", "outcome": "action", "work_remaining": True, "next": "next", "evidence": []}, doc)
+            self.assertEqual({"ok": True, "feature": feat, "source": expected_src, "story": False}, doc)
         self.assertEqual(before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
                          "help / 只读 status / 参数校验都不应写盘或建 usage")
 

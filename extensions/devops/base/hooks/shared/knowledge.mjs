@@ -557,9 +557,9 @@ export function activeKnowledge(projectRoot) {
     try {
       if (kind === 'constraints') {
         const c = parseConstraintFile(body, fm, relPosix, bad);
-        out.constraints.push({ ...c, form, units: c.entries.map(e => e.id), appliesWhen });
-      } else if (kind === 'patterns') out.patterns.push({ ...parsePatternFile(body, fm, relPosix, bad), form, appliesWhen });
-      else out.facts.push({ ...parseFactFile(body, fm, relPosix, form, bad), form, appliesWhen });
+        out.constraints.push({ ...c, kind, form, units: c.entries.map(e => e.id), appliesWhen });
+      } else if (kind === 'patterns') out.patterns.push({ ...parsePatternFile(body, fm, relPosix, bad), kind, form, appliesWhen });
+      else out.facts.push({ ...parseFactFile(body, fm, relPosix, form, bad), kind, form, appliesWhen });
     } catch (e) {
       if (!(e instanceof KnowledgeError)) throw e;
       bad.push(e.message);

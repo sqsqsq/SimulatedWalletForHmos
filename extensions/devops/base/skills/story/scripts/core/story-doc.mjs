@@ -1,15 +1,4 @@
-/**
- * Story 文档结构解析、十章骨架铺设、编号对齐、章节合同校验与附录机器区投影。
- */
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { fail } from './next-driver.mjs';
-import { imageLinks } from './story-check.mjs';
-import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-application.mjs';
-import { designStatPoints } from '../../../../hooks/shared/stat-points.mjs';
-import { designSource, latestOf } from './materials.mjs';
-
 export function norm(s) {
   return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
 }
@@ -94,7 +83,7 @@ function maskOf(lines, ranges) {
   return mask;
 }
 
-export function parseDocument(text) {
+export function parseDocument(text, chapters = []) {
   const lines = String(text ?? '').split(/\r?\n/);
   const fences = fenceRanges(lines).map(f => ({ ...f, head: firstStatement(lines, f) }));
   const fenced = maskOf(lines, fences);
@@ -276,7 +265,7 @@ export function headingNumberProblems(storyText, chapters = [], counters = []) {
     if (depth < 0) { const n = normalizeHeading(head[2]); inChapter = known.has(n) ? n : ''; seqLen = 0; }
     else if (inChapter && depth > seqLen) { out.push(`story.md 第 ${i + 1} 行「${inChapter}」标题层级跳级：实际「${before[i]}」缺少上一级（${'#'.repeat(seqLen + 3)}）标题——请补齐父级标题或调整层级，不能跳过父级直接写 ${head[1]}`); continue; }
     else if (inChapter) seqLen = depth + 1;
-    if (before[i] !== after[i]) out.push(`story.md 第 ${i + 1} 行标题缺号或号序不符：实际「${before[i]}」，应为「${after[i]}」——定稿编号由 \`story-cli review --prepare\`（或 \`story-cli project\`）统一铺设`);
+    if (before[i] !== after[i]) out.push(`story.md 第 ${i + 1} 行标题缺号或号序不符：实际「${before[i]}」，应为「${after[i]}」，请按章节次序修正`);
   }
   return out;
 }
@@ -325,20 +314,6 @@ export function pendingChapters(storyText) {
   return secs.length ? secs.filter(s => pendingMarksIn(s.text).length).map(s => s.title) : pendingMarksIn(storyText);
 }
 
-export function isUnwrittenChapter(sectionText, { appendix = false } = {}) {
-  if (!pendingMarksIn(sectionText).length) return false;
-  const doc = parseDocument(authoredText(sectionText));
-  if (doc.fences.length || doc.tables.some(t => t.rows.length > 0)) return false;
-  const emptyTableLines = new Set();
-  for (const t of doc.tables) { emptyTableLines.add(t.line); emptyTableLines.add(t.line + 1); }
-  return doc.lines.every((line, i) => {
-    if (doc.fenced.has(i)) return false;
-    if (emptyTableLines.has(i)) return true;
-    const stripped = line.trim().replace(/<!--[\s\S]*?-->/g, '').trim();
-    return !stripped || /^#{3,4}\s+\S/.test(stripped) || (appendix && /^#{3,4}\s+\S/.test(stripped));
-  });
-}
-
 export function placeholderProblems(text, where = '', at = null) {
   const out = [];
   String(text ?? '').split(/\r?\n/).forEach((line, i) => {
@@ -349,60 +324,6 @@ export function placeholderProblems(text, where = '', at = null) {
   return out;
 }
 
-const zoneLine = (line) => {
-  const l = String(line ?? '').replace(/\s+$/, '');
-  const h = /^(#{1,6})\s+(.+)$/.exec(l);
-  return h ? `${h[1]} ${normalizeHeading(h[2])}` : l;
-};
-const projectionDigest = text => crypto.createHash('sha256')
-  .update((Array.isArray(text) ? text.join('\n') : String(text)).replace(/\s+$/, '').split(/\r?\n/).map(zoneLine).join('\n'))
-  .digest('hex').slice(0, 16);
-
-const zoneBlock = (name, source, rows) => [`${ZONE_BEGIN}${name} · 由${source}生成，改它请改真源 · sha256:${projectionDigest(rows)} -->`, ...rows, ZONE_END];
-function zoneBody(lines, at) {
-  let from = at.start + 1, to = at.end - 1;
-  while (from < to && !lines[from].trim()) from += 1;
-  while (to > from && !lines[to - 1].trim()) to -= 1;
-  return lines.slice(from, to);
-}
-function zoneHandEdited(lines, at) {
-  const body = zoneBody(lines, at), recorded = DIGEST_IN_MARK.exec(String(lines[at.start] ?? ''))?.[1] ?? null;
-  return recorded && projectionDigest(body) === recorded ? null : body;
-}
-export function zonesByLine(lines) {
-  const out = new Map();
-  let zone = null;
-  (lines ?? []).forEach((line, i) => {
-    if (line.startsWith(ZONE_BEGIN)) {
-      const [name, from] = line.slice(ZONE_BEGIN.length).split(' · ');
-      zone = { name: name.trim(), source: (/^由(.+?)生成/.exec(from ?? '') ?? [])[1] ?? '真源' };
-      return;
-    }
-    if (line.trim() === ZONE_END) { zone = null; return; }
-    if (zone) out.set(i, zone);
-  });
-  return out;
-}
-export function authoredText(text) {
-  const out = [];
-  let inside = false;
-  for (const line of String(text ?? '').split(/\r?\n/)) {
-    if (line.startsWith(ZONE_BEGIN)) inside = true;
-    else if (inside && line.trim() === ZONE_END) inside = false;
-    else if (!inside) out.push(line);
-  }
-  return out.join('\n');
-}
-function zoneSpan(lines, name) {
-  const at = lines.findIndex(l => l.startsWith(`${ZONE_BEGIN}${name} `));
-  if (at < 0) return null;
-  const end = lines.findIndex((l, i) => i > at && l.trim() === ZONE_END);
-  return end < 0 ? null : { start: at, end: end + 1 };
-}
-
-// --------------------------------------------------------------------------
-// 章节合同校验与附录投影
-// --------------------------------------------------------------------------
 export function chapterStructureProblems(ch, view) {
   const problems = [], tables = ch?.structure?.tables ?? [];
   for (const want of ch?.structure?.h3 ?? []) {
@@ -430,205 +351,6 @@ export function chapterStructureProblems(ch, view) {
   }
   if (ch?.structure?.diagram && !hasDiagram(view)) {
     problems.push(`「${ch.title}」没有图——章节合同要这一章有一张覆盖主路径与全部分支去向的总览图；按画图语言的围栏认，位置不限（章首那段或总览小节），代码围栏不算`);
-  }
-  return problems;
-}
-
-function detailBlocks(blueprint, kind, level) {
-  const out = [];
-  for (const d of (blueprint.story_details ?? []).filter(x => x?.kind === kind)) {
-    if (out.length) out.push('');
-    out.push(level ? `${'#'.repeat(level)} ${d.title ?? d.id}` : `**${d.title ?? d.id}**`, '', ...String(d.body ?? '').trim().split(/\r?\n/), '', `（${d.id}；${(d.evidence_refs ?? []).join('、') || '—'}）`);
-  }
-  return out;
-}
-const READERS = { details: { rows: (s, def) => detailBlocks(s.blueprint, def.detail_kind, def.title_level), source: '蓝图 story_details' } };
-
-export const appendixChapter = contract => (contract.chapters ?? []).find(c => c.appendix) ?? null;
-const projectionOf = contract => appendixChapter(contract)?.projection?.sections ?? {};
-const visibleLines = text => String(text ?? '').replace(/<!--[\s\S]*?-->/g, '').split(/\r?\n/).map(l => l.trim());
-const hasSubstantiveProse = text => visibleLines(text)
-  .map(l => (l && !l.startsWith('#') ? l.replace(/^(?:>\s*)*(?:(?:[-*+]|\d+[.)、])\s+)?/, '').replace(/\{\{[^}]*\}\}/g, '').replace(/^(?:本需求)?不涉及[。，,.:：；;!\s]*$/, '').trim() : ''))
-  .some(body => Boolean(body) && /[a-zA-Z0-9\u4e00-\u9fff]/.test(body));
-export const materialSubsectionName = contract => (appendixChapter(contract)?.subsections ?? []).find(n => n.includes('材料')) ?? null;
-
-function appendixZones(ctx, source, gaps = []) {
-  const revision = source.ref ? `${source.ref.blueprint_id} r${source.ref.revision}` : '', out = [];
-  const add = (zone, section, h4, def) => {
-    const reader = READERS[def.reader];
-    if (!reader) fail(`章节合同附录章 projection：「${zone}」登记的读取器 ${def.reader} 不存在（可用：${Object.keys(READERS).join('、')}）`);
-    out.push({ zone, section, h4, source: `${reader.source}（${revision}）`, rows: reader.rows(source, def, zone, gaps, ctx) });
-  };
-  for (const [section, def] of Object.entries(projectionOf(ctx.contract))) {
-    if (def.reader) add(section, section, null, def);
-    for (const h4 of (def.h4 ?? []).filter(h => h.reader)) add(h4.zone ?? `${section}·${h4.title}`, section, h4.title, h4);
-  }
-  return out;
-}
-
-function appendixSourceProblems(ctx) {
-  const source = designSource(ctx);
-  if (source.problems.length) return source.problems;
-  const { problems, addresses } = blueprintKnowledge(ctx.projectRoot, source.blueprint);
-  const stat = designStatPoints({ blueprint: source.blueprint, scope: null, addresses });
-  const gaps = [];
-  appendixZones(ctx, source, gaps);
-  return [...problems.map(p => `${p}——知识的适用性与共同验收在设计时写进蓝图（实体上的 must、pattern_roles 与 acceptance），附录·规约按它写；由设计职责在 component-design 里修订`),
-    ...stat.problems.map(p => `${p}——由设计负责方在蓝图修正后再投影`), ...gaps];
-}
-
-export function projectAppendix(ctx, storyText) {
-  const appendix = appendixChapter(ctx.contract);
-  if (!appendix) return { text: storyText, zones: 0 };
-  const span = chapterSpan(storyText, appendix.title);
-  if (!span) return { text: storyText, zones: 0 };
-  const badSource = appendixSourceProblems(ctx);
-  if (badSource.length) fail(`附录的机器区投不出来，${path.basename(ctx.storyPath)} 未改动：\n${badSource.map((b, k) => `  ${k + 1}. ${b}`).join('\n')}`);
-  const zones = appendixZones(ctx, designSource(ctx));
-  let lines = storyText.slice(span.start, span.end).split(/\r?\n/), count = 0;
-  const want = new Set(zones.map(z => z.zone));
-  const stale = [...new Set(lines.filter(l => l.startsWith(ZONE_BEGIN)).map(l => l.slice(ZONE_BEGIN.length).split(' · ')[0].trim()).filter(n => !want.has(n)))];
-  if (stale.length) fail(`附录里有本版章节合同不再投影的机器区（${stale.join('、')}），${path.basename(ctx.storyPath)} 未改动：这份 Story 来自旧版本，在旧版本里收口，或用本版重新 \`/story init\` 起单`);
-  for (const z of zones) {
-    const at0 = zoneSpan(lines, z.zone);
-    if (at0 && zoneHandEdited(lines, at0)) {
-      fail(`附录「${z.zone}」的机器区：盘上内容与起始标记记下的摘要对不上，有人手改过——机器区由 \`story-cli project\` 从 ${z.source} 投影，发现手改就停下不盖；内容以真源为准，这一段连同首尾两行标记不在时投影重新写出`);
-    }
-    if (!z.rows.length) { if (at0) lines = [...lines.slice(0, at0.start), ...lines.slice(at0.end)]; continue; }
-    const block = zoneBlock(z.zone, z.source, z.rows);
-    count += 1;
-    if (at0) { lines = [...lines.slice(0, at0.start), ...block, ...lines.slice(at0.end)]; continue; }
-    const doc = parseDocument(lines.join('\n')), { hit } = findByName(doc.headings.filter(h => h.level === 3), z.section);
-    if (!hit) { count -= 1; continue; }
-    const end = headingEnd(doc, hit), h4 = z.h4 ? findByName(doc.headings.filter(h => h.level === 4 && h.at > hit.at && h.at < end), z.h4).hit : null;
-    if (h4) lines = [...lines.slice(0, h4.at + 1), '', ...block, ...lines.slice(h4.at + 1)];
-    else lines = [...lines.slice(0, end), ...(z.h4 ? [`#### ${z.h4}`, ''] : []), ...block, '', ...lines.slice(end)];
-  }
-  return { text: storyText.slice(0, span.start) + separateMarks(lines).join('\n') + storyText.slice(span.end), zones: count };
-}
-
-function starterTableRows(contract, spec) {
-  const raw = String(contract?.named_tables?.[spec] ?? spec ?? '').trim();
-  const cols = raw ? raw.split('|').map(c => c.trim()).filter(Boolean) : [];
-  if (!cols.length) return [];
-  return [`| ${cols.join(' | ')} |`, `|${cols.map(() => '---').join('|')}|`];
-}
-
-export function scaffoldStory(ctx) {
-  if (fs.existsSync(ctx.storyPath)) return { created: false, text: fs.readFileSync(ctx.storyPath, 'utf-8').replace(/^\uFEFF/, ''), writes: [] };
-  const title = String(latestOf(ctx, 'AR').find(v => v.kind === 'system')?.origin?.title ?? '').trim();
-  const body = [`# ${path.basename(ctx.featureRoot)}${title ? ` ${title}` : ''}`, ''];
-  for (const ch of ctx.contract.chapters ?? []) {
-    body.push(chapterTag(ch.id), `## ${ch.title}`, '', pendingMark(ch.title), '');
-    if (ch.appendix) {
-      for (const name of ch.subsections ?? []) {
-        const def = ch.projection?.sections?.[name];
-        body.push(`### ${name}`, '');
-        for (const h4 of def?.h4 ?? []) body.push(`#### ${h4.title}`, '');
-      }
-      continue;
-    }
-    if (ch.starter?.relation) body.push(`<!-- 关系起点：${ch.starter.relation} -->`, '');
-    for (const sec of ch.starter?.sections ?? []) {
-      body.push(`### ${sec.title}`, '');
-      if (sec.hint) body.push(`<!-- ${sec.hint} -->`, '');
-      const tbl = sec.table ? starterTableRows(ctx.contract, sec.table) : [];
-      if (tbl.length) body.push(...tbl, '');
-    }
-  }
-  const seeded = projectAppendix(ctx, `${body.join('\n').trimEnd()}\n`).text;
-  fs.mkdirSync(path.dirname(ctx.storyPath), { recursive: true });
-  const afterBytes = Buffer.from(seeded, 'utf-8');
-  fs.writeFileSync(ctx.storyPath, afterBytes);
-  return { created: true, text: seeded, writes: [{ rel: 'AR/story.md', beforeSha: null, afterBytes }] };
-}
-
-export function appendixStructureProblems(ctx, sections, viewOf) {
-  const problems = [], def = appendixChapter(ctx.contract), sec = def ? sections.find(s => s.title === def.title) : null;
-  const wantSubs = (def?.subsections ?? []).map(normalizeHeading);
-  if (!sec || !wantSubs.length) return problems;
-  for (const sub of sectionNames(viewOf(sec.title))) {
-    if (!wantSubs.includes(sub.name)) problems.push(`「${def.title}·${sub.raw}」：不是合同约定的节——${def.title}的节由章节合同登记：${wantSubs.join('、')}；工程细节各有落点，叙述归正文章`);
-  }
-  for (const want of wantSubs) {
-    const body = sectionBody(viewOf(sec.title), want);
-    if (body === null) { problems.push(`「${def.title}」：缺「${want}」这一节——附录按合同逐节核，留标题并按三条出处写明已定义务、待决/外部归属或有据不适用`); continue; }
-    const all = body.split(/\r?\n/).map(l => l.trim()), sdef = Object.entries(projectionOf(ctx.contract)).find(([k]) => normalizeHeading(k) === want)?.[1];
-    const authored = !sdef || !sdef.reader && (!(sdef.h4 ?? []).length || (sdef.h4 ?? []).some(h => !h.reader));
-    const zoned = all.some(l => l.startsWith(ZONE_BEGIN)), written = visibleLines(body).some(l => l && !l.startsWith('#'));
-    if (authored ? !written && !zoned : !zoned && !hasSubstantiveProse(body)) {
-      problems.push(`「${def.title}·${want}」：${authored ? '没有内容' : '没有机器区，也没有有效正文说明'}`
-        + (authored ? '——这一节由作者按蓝图写，段落、表或列表都可以；本需求不涉及时写一行具体依据'
-          : '——这一节由 `story-cli project` 从蓝图投影；蓝图无投影时写清本需求不涉及的具体依据，或按当前蓝图缺口写明已定部分、待定事项与影响（不能用空节、列表或裸「不涉及」前缀顶替）；业务适用性由独立审查核实'));
-    }
-    const h4 = (sdef?.h4 ?? []).map(h => h.title), have = all.filter(l => /^####\s/.test(l)).map(l => normalizeHeading(l.replace(/^####\s+/, '')));
-    for (const name of h4.filter(n => !have.includes(n))) {
-      problems.push(`「${def.title}·${want}」：下面缺「${name}」小节${have.length ? `（现在的小节是「${have.join('」「')}」）` : ''}——这一节的小节按章节合同登记的节名认：${h4.join('、')}，机器区投在同名小节下`);
-    }
-  }
-  const dump = viewOf(sec.title).fences.find(f => f.lang && f.lang !== 'mermaid');
-  if (dump) problems.push(`「${def.title}」：有 ${dump.lang} 围栏块——${def.title}按登记处判，mermaid 之外的围栏块都不收`);
-  const inApp = sec.text.split(/\r?\n/).flatMap(line => imageLinks(line).images).map(i => i.target);
-  if (inApp.length) problems.push(`「${def.title}」：有 ${inApp.length} 张图（${inApp.slice(0, 3).join('、')}${inApp.length > 3 ? '…' : ''}）——图放在讲它的那句话所在的章；${def.title}是查阅件，不放图`);
-  return problems;
-}
-
-function zonesOnDisk(lines, problems, chapterTitle) {
-  const out = new Map();
-  let open = null;
-  lines.forEach((line, i) => {
-    if (line.startsWith(ZONE_BEGIN)) {
-      const name = line.slice(ZONE_BEGIN.length).split(' · ')[0].trim();
-      if (open) { problems.push(`「${chapterTitle}」第 ${i + 1} 行：又开了一个机器区（${name}），而第 ${open.start + 1} 行的（${open.name}）还没关上——机器区按起始、结束标记成对认，嵌套的里层认不成区；机器区的内容由 \`story-cli project\` 从真源投影`); return; }
-      open = { name, start: i }; return;
-    }
-    if (line.trim() !== ZONE_END) return;
-    if (!open) { problems.push(`「${chapterTitle}」第 ${i + 1} 行：结束标记前面没有起始标记——机器区按起始、结束标记成对认，孤立的结束标记指不到任何一段投影`); return; }
-    if (out.has(open.name)) problems.push(`「${chapterTitle}·${open.name}」：在盘上有两段机器区——投影只认第一段，第二段不随真源更新`);
-    else out.set(open.name, { start: open.start, end: i + 1 });
-    open = null;
-  });
-  if (open) problems.push(`「${chapterTitle}·${open.name}」：机器区只有起始标记，没有结束标记——首尾两行标记是投影的定位点，缺一行整段认不出来；机器区的内容由 \`story-cli project\` 从真源投影`);
-  return out;
-}
-
-function firstDiff(have, want) {
-  const a = have.map(zoneLine), b = want.map(zoneLine);
-  for (let i = 0; i < Math.max(a.length, b.length); i++) {
-    if (i >= a.length) return { why: '少了行', at: i, have: null, want: b[i] };
-    if (i >= b.length) return { why: '多了行', at: i, have: a[i], want: null };
-    if (a[i] !== b[i]) return { why: '这一行不一样', at: i, have: a[i], want: b[i] };
-  }
-  return null;
-}
-
-const cut = s => (String(s).length > 60 ? `${String(s).slice(0, 60)}…` : String(s));
-
-export function appendixZoneProblems(ctx, storyText) {
-  const problems = [], appendix = appendixChapter(ctx.contract);
-  if (!appendix) return problems;
-  const span = chapterSpan(storyText, appendix.title);
-  if (!span) return problems;
-  const lines = storyText.slice(span.start, span.end).split(/\r?\n/), badSource = appendixSourceProblems(ctx);
-  if (badSource.length) return [...problems, ...badSource];
-  const onDisk = zonesOnDisk(lines, problems, appendix.title), zones = appendixZones(ctx, designSource(ctx));
-  for (const z of zones) {
-    const at = onDisk.get(z.zone);
-    if (!z.rows.length) {
-      if (at) problems.push(`「${appendix.title}·${z.zone}」：还留着机器区，而${z.source}那一节已经没有内容——机器区由 \`story-cli project\` 从真源投影，真源为空时投影删掉这一区`);
-      continue;
-    }
-    if (!at) { problems.push(`「${appendix.title}·${z.zone}」：缺机器区——机器区由 \`story-cli project\` 从 ${z.source} 投影；机器标记之外的目的句与说明归作者，投影不碰`); continue; }
-    const diff = firstDiff(zoneBody(lines, at), z.rows);
-    if (diff) {
-      problems.push(`「${appendix.title}·${z.zone}」的机器区与${z.source}对不上（${diff.why}${diff.at === null ? '' : `，第 ${diff.at + 1} 行`}）：`
-        + `${diff.have === null ? '' : `盘上是「${cut(diff.have)}」，`}${diff.want === null ? '' : `${z.source}投出来是「${cut(diff.want)}」`}`
-        + `——机器区从 ${z.source} 投影，内容以真源为准，手改会被下一次投影覆盖：改真源后运行 \`story-cli project\` 重投并全篇检查`);
-    }
-  }
-  const known = new Set(zones.map(z => z.zone));
-  for (const name of onDisk.keys()) {
-    if (!known.has(name)) problems.push(`「${appendix.title}」：机器区「${name}」不在本版章节合同的投影登记里（登记的是 ${zones.map(z => z.zone).join('、')}）——旧版本的 Story 在旧版本里收口，或用本版重新 \`/story init\` 起单；手写的标记删掉，内容写在机器标记之外`);
   }
   return problems;
 }

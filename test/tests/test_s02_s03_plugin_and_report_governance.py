@@ -38,7 +38,7 @@ def _extract_legacy_demo_ext() -> Path:
         cwd=str(REPO_ROOT),
     )
     with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
-        tf.extractall(_LEGACY_DEMO_TMP.name)
+        tf.extractall(_LEGACY_DEMO_TMP.name, filter="data")
     return dest
 
 
@@ -146,18 +146,17 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             source_rel = m_src.group(1)
             self.assertEqual("doc/extensions/devops/base/skills/story/SKILL.md", source_rel)
             skill_txt = (target / Path(*source_rel.split("/"))).read_text(encoding="utf-8")
-            m_cli = re.search(r"(node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs)\s+<子命令>\s+--feature\s+<编号>", skill_txt)
-            m_status = re.search(r"(node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs\s+status\s+--feature\s+<编号>\s+--json)", skill_txt)
-            self.assertTrue(m_cli and m_status, "正文缺少 story-cli 主入口或 status 原命令")
-            ext_dir = json.loads(config.read_text(encoding="utf-8")).get("paths", {}).get("extension_dir") or "doc/extensions"
-            cmd_next = m_cli.group(1).replace("<ext>", ext_dir).split() + ["next", "--feature", "LOCAL-S02", "--json"]
-            cmd_status = m_status.group(1).replace("<ext>", ext_dir).replace("<编号>", "LOCAL-S02").split()
-            r_next = _run(cmd_next, target)
-            self.assertEqual(0, r_next.returncode, r_next.stdout + r_next.stderr)
-            started = json.loads(r_next.stdout)
-            self.assertEqual(("LOCAL-S02", True, "local"), (started.get("feature"), started.get("ok"), started.get("source")))
-            self.assertTrue((target / "doc" / "features" / "LOCAL-S02" / "AR" / "story-src" / "state.json").is_file())
-            r_status = _run(cmd_status, target)
+            m_cli = re.search(r"node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs", skill_txt)
+            self.assertIsNotNone(m_cli)
+            cli = m_cli.group().replace("<ext>", "doc/extensions").split()
+            local = target / "doc/features/LOCAL-S02"
+            (local/"inbox").mkdir(parents=True)
+            (local/"inbox/note.md").write_text("需求原件", encoding="utf8")
+            taken = _run(cli + ["init","LOCAL-S02","--json"],target)
+            self.assertEqual(0,taken.returncode,taken.stderr)
+            self.assertEqual("需求原件",(target/json.loads(taken.stdout)["items"][0]["readable_path"]).read_text(encoding="utf8"))
+            self.assertFalse((local/"AR/story-src/state.json").exists())
+            r_status = _run(cli + ["status","--feature","LOCAL-S02","--json"],target)
             self.assertEqual(0, r_status.returncode, r_status.stdout + r_status.stderr)
             self.assertEqual("local", json.loads(r_status.stdout)["source"])
             entries = devops / "base/skills/story-adaptation/scripts/entries.mjs"
@@ -175,7 +174,7 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             delivered = {rel: (devops / rel).read_bytes() for rel in packed}
             r_bad = _ext_run(target, "install", "--source", str(staging))
             self.assertNotEqual(0, r_bad.returncode, "同源同版本的来源内容已变化必须被拒")
-            self.assertIn("同源同版本", r_bad.stderr + r_bad.stdout)
+            self.assertIn(_dev_version(), r_bad.stderr + r_bad.stdout)
             self.assertEqual(delivered, {rel: (devops / rel).read_bytes() for rel in packed})
 
             # 6) 坏件对照：人工改过的宿主桥不被安装覆盖，并在回执里被点名
