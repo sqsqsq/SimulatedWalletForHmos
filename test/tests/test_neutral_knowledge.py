@@ -52,3 +52,24 @@ class ActiveKnowledge(unittest.TestCase):
             self.assertEqual({(KNOWLEDGE/p).as_posix() for p in (missing["path"], broken["path"], "manifest.yaml")},
                              {issue["path"] for issue in result["issues"]})
             self.assertEqual(data["enabled"][2:], result["enabled"])
+
+    def test_same_exception_in_each_position(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            folder = root/KNOWLEDGE
+            manifest = folder/"manifest.yaml"
+            rows = yaml.safe_load(manifest.read_bytes())
+            target = "constraints/general.md"
+            rows["entries"].append({"path":target,"enabled":True})
+            manifest.write_text(yaml.safe_dump(rows),encoding="utf8")
+            header = "---\nname: general\nkind: constraints\nform: entries\napplies_when: 对外展示标识时\n---\n"
+            exception = "短值同样不得出现在提示中。"
+            background = "其余情形沿用现有展示范围。📚\n" * 1100
+            for i in range(3):
+                body = [background,background]
+                body.insert(i,exception)
+                (folder/target).write_text(header+"".join(body),encoding="utf8")
+                item = query(root,"coding","unknown")["enabled"][-1]
+                self.assertEqual((target,"对外展示标识时"),(item["id"],item["applies_when"]))
+                self.assertEqual(header+"".join(body),(root/item["path"]).read_text(encoding="utf8"))
