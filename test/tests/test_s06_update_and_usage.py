@@ -177,10 +177,32 @@ class Update(unittest.TestCase):
         initial=task()
         self.assertEqual("awaiting_host",initial["status"])
         self.assertEqual(self.story.read_bytes(),initial["story"].encode("utf8"))
+        contract=self.root/"doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
+        source=json.loads(contract.read_bytes())
         self.assertEqual(10,len(initial["chapters"]))
+        self.assertEqual(sha(basis),initial["basis"][0]["sha256"])
+        def check_reader(payload):
+            self.assertEqual("awaiting_host",payload["status"])
+            self.assertEqual(source["verdicts"]["chapter_dimensions"],payload["chapter_dimensions"])
+            self.assertEqual([{k:row[k] for k in ("title","guide","boundary","questions")}
+                              for row in source["chapters"]],payload["chapters"])
+        check_reader(initial)
+        previous=initial
+        for change in ("whole","chapter"):
+            if change=="whole":
+                source["verdicts"]["chapter_dimensions"][0]+="。换读者身份重新判断。"
+            else:
+                source["chapters"][1]["boundary"]+="。核对同一词在不同时间的含义。"
+            contract.write_text(json.dumps(source,ensure_ascii=False),encoding="utf8")
+            changed=task()
+            check_reader(changed)
+            self.assertNotEqual(previous["edition"]["edition_id"],changed["edition"]["edition_id"])
+            self.assertEqual(previous["story"],changed["story"])
+            self.assertEqual(previous["figures"],changed["figures"])
+            previous=changed
         self.assertEqual({sha(dep),sha(art)},{r["sha256"] for r in initial["figures"]})
         dep.write_bytes((REPO_ROOT/"test/cases/car-key-sharing/visual-sources/accept-page.png").read_bytes())
-        self.assertNotEqual(initial["edition"]["edition_id"],task()["edition"]["edition_id"])
+        self.assertNotEqual(previous["edition"]["edition_id"],task()["edition"]["edition_id"])
         dep.unlink()
         with self.assertRaisesRegex(AssertionError,"part.png"):
             task()
