@@ -817,7 +817,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                     "work_remaining_reasons": ["construction_open"],
                 }
                 sb_rel = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
-                with mock.patch.object(end_target, "story_delivery", return_value=(True, [])), \
+                with mock.patch.object(end_target, "story_delivery", return_value={"ok":True,"problems":[],"review_status":"unverified_local_draft","review_verified":False,"story_sha256":None}), \
                         mock.patch.object(end_target, "blueprint_of", return_value="bp-car"):
                     with mock.patch.object(end_target, "observe_native", return_value=fake_native_unk):
                         obs_unk = end_target.observe(ws_car, "doc/features", cases[car]["feature"],
@@ -998,6 +998,8 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 (run_car / rc.CONCLUDE_FILE).unlink(missing_ok=True)
 
                 # 7) 系统类 update_inputs 前置条件 & gate_phase_ready('archived') 与远端冲突检测
+                from ext_workspace import installed_package
+                shutil.copytree(installed_package()/"doc/extensions", ws_auto/"doc/extensions",dirs_exist_ok=True)
                 ok_pre, missing_pre, meta_pre = rc.check_update_preconditions(auto, cases[auto]["feature"], ws_auto, system_dir=root / "sys-missing")
                 self.assertFalse(ok_pre)
                 self.assertTrue(meta_pre["requires_submitted"])
@@ -1015,11 +1017,6 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 story_bytes = (ws_auto / "doc/features/AR90006/AR/story.md").read_bytes()
                 story_sha = hashlib.sha256(story_bytes).hexdigest()
                 ar_src = ws_auto / "doc/features/AR90006/AR/story-src"
-                (ar_src / "state.json").write_text(json.dumps({
-                    "schema": 1,
-                    "story": {"registered_at": "2026-12-14T10:00:00Z", "story_sha256": story_sha},
-                    "publish_state": {"status": "submitted", "archive_id": "a1", "registered_story_sha256": story_sha},
-                }), encoding="utf-8")
                 (ar_src / "publish.json").write_text(json.dumps({
                     "schema": 1,
                     "archive": {"id": "a1", "completed_at": "2026-12-14T10:01:00Z", "registered_story_sha256": story_sha,
@@ -1113,7 +1110,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
 
             # 1) R1: 原生 delivery_projection 返回 COMPLETED + complete=True + next_action=delivery_completed -> has_remaining=False；
             #    且即便 story_delivery 未关（target_closed=False），只要 reading=complete 且 product_status=known，正常收工允许
-            with mock.patch.object(end_target, "story_delivery", return_value={"ok": False, "review_status": "missing", "review_verified": False, "problems": ["缺失观察项"]}), \
+            with mock.patch.object(end_target, "story_delivery", return_value={"ok": False, "review_status": "missing", "review_verified": False, "story_sha256":None, "problems": ["缺失观察项"]}), \
                     mock.patch.object(end_target, "blueprint_of", return_value=None), \
                     mock.patch.object(end_target, "observe_native", return_value={
                         "framework_verified": True, "blueprint": None, "units": [],
@@ -1147,7 +1144,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertTrue(ok_fin, why_fin)
 
             # 2) 只换外层 end_at（blueprint vs design_handoff vs story:local）时，同一原生业务事实与 available_next 不变
-            with mock.patch.object(end_target, "story_delivery", return_value={"ok": True, "review_status": "unverified_local_draft", "review_verified": False, "problems": []}), \
+            with mock.patch.object(end_target, "story_delivery", return_value={"ok": True, "review_status": "unverified_local_draft", "review_verified": False, "story_sha256":None, "problems": []}), \
                     mock.patch.object(end_target, "blueprint_of", return_value="bp-1"), \
                     mock.patch.object(end_target, "observe_native", return_value={
                         "framework_verified": True,
@@ -1203,10 +1200,13 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertTrue(obs_zero_cu["unknown"])
             self.assertIsNone(obs_zero_cu["product_work_remaining"]["has_remaining"])
 
-            # story_submitted 脱离 state.json，publish.json 缺少 completed_at 时拒收
+            # 已有读回仍缺 completed_at 时不能算整次归档。
+            from ext_workspace import installed_package
+            shutil.copytree(installed_package()/"doc/extensions",ws/"doc/extensions",dirs_exist_ok=True)
             story_sha_r1 = hashlib.sha256((ws / "doc/features/AR90006/AR/story.md").read_bytes()).hexdigest()
             (ws / "doc/features/AR90006/AR/story-src/publish.json").write_text(json.dumps({
-                "schema": 1, "archive": {"id": "a1", "registered_story_sha256": story_sha_r1},
+                "schema": 1,"feature":"AR90006","archive":{"id":"a1",
+                "items":{"AR-design.md":{"local_sha256":story_sha_r1,"readback":{"sha256":story_sha_r1}}}},
             }), encoding="utf-8")
             sub_errs = end_target.story_submitted(ws, "doc/features", "AR90006", None)
             self.assertTrue(any("completed_at" in e for e in sub_errs), sub_errs)

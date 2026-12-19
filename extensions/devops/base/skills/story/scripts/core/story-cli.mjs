@@ -4,7 +4,7 @@ import path from 'node:path';
 import { resolveProjectPaths, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import { MaterialError, acquire, importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
-import { readingWork, switchView } from './figures.mjs';
+import { readingWork, switchView, structureSource } from './figures.mjs';
 import { publicationStatus, publish, feedback } from './publish.mjs';
 import { recordUsage } from './usage.mjs';
 import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore } from './update.mjs';
@@ -17,7 +17,7 @@ const commands = {
   view: '--feature <编号> --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
   update: '--feature <编号> --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入',
-  publish: '--feature <编号> --status|--archive|--restore',
+  publish: '--feature <编号> --status|--archive [--sha256 <摘要>]|--restore [--archive-id <归档号>] [--cancel-conflict <版本>]',
 };
 
 function fail(rule, observed, file = '') {
@@ -121,7 +121,7 @@ function run() {
     return importSources(projectRoot,feature);
   }
   if (cmd === 'status') return {ok:true, feature, source:paths.source, story:fs.existsSync(paths.storyPath)};
-  if (cmd === 'check') return checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : []);
+  if (cmd === 'check') return checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
   if (cmd === 'view') {
     const mode = values.get('--mode') ?? 'status';
     return mode === 'status' ? readingWork(paths.featureRoot) : switchView(paths.featureRoot, mode, {id:values.get('--id')});

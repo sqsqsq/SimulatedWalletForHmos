@@ -240,6 +240,7 @@ scenarios:
   layer: L2
   nodes:
   - test_s03_story_and_svg.py::StoryDraft::test_readonly_structure_and_local_observer
+  - test_s06_update_and_usage.py::Update::test_edition_inputs_and_request_boundaries
 - id: S7-2
   stage: S7
   title: 图的损坏、失鲜与阅读态
@@ -257,11 +258,12 @@ scenarios:
   nodes: []
 - id: S8-1
   stage: S8
-  title: 质询移交与投影
-  trigger: 原生投影 CLI 交付人读件业务图；失鲜与损坏 CU
-  consequence: 人读件有当前图与对应文段；旧图不靠改摘要通过
+  title: 独立读者任务备料
+  trigger: 候选整篇正文、图面与依据生成任务
+  consequence: 同版可读，缺件阻断，调度收件未接
   layer: L2
-  nodes: []
+  nodes:
+  - test_s06_update_and_usage.py::Update::test_reader_task_is_bound_to_real_images_and_basis
 - id: S8-2
   stage: S8
   title: 归档全链
@@ -293,15 +295,15 @@ scenarios:
   - test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_s01_stall_dedup_first_non_reset_and_coexisting_blocker
 - id: S10-1
   stage: S10
-  title: update 轮
-  trigger: 材料版本变化；真实 fetch 产出 review_out；同票无变化复用与上游变化更新
-  consequence: 相关多 CU 反馈失鲜、其余保持；回执与 H/B 判定由产品作出；两种轮次都走得通
+  title: 增量更新及撤回
+  trigger: 原单收到材料、意见或撤回要求
+  consequence: 保留决定与人改，按本轮实物核收
   layer: L2
   nodes:
-  - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_material_replacement_superseded_hint_and_multi_cu_stale_feedback
-  - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_r4_real_fetch_review_out_dir_h_self_as_b_rejection_unproven_b_and_not_carried
-  - test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_same_ticket_update_materials_documents_and_no_change_reuse
   - test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s20_ownership_isolation_resolution_and_independent_resume_closure
+  - test_s06_update_and_usage.py::Update::test_material_opinion_and_decision
+  - test_s06_update_and_usage.py::Update::test_restore_media_and_human_paragraph
+  - test_s06_update_and_usage.py::Update::test_reviewed_version_is_not_the_working_copy
 - id: S11-1
   stage: S11
   title: 归档写入与读回
@@ -312,6 +314,8 @@ scenarios:
   - test_requirement_system.py::TestArchive::test_local_change_missing_delivery_set_and_local_ticket_stop_without_writing
   - test_requirement_system.py::TestArchive::test_the_delivery_is_written_and_read_back
   - test_s04_review_and_publish.py::NativePublication::test_verified_receipt_and_pending_recovery
+  - test_s04_review_and_publish.py::ChannelBoundary::test_backup_failure_identical_and_absent
+  - test_s04_review_and_publish.py::ChannelBoundary::test_feedback_transfers_original_message
 - id: S11-2
   stage: S11
   title: 恢复与冲突
@@ -321,6 +325,7 @@ scenarios:
   nodes:
   - test_requirement_system.py::TestRestore::test_restore_guards_missing_prep_remote_change_and_already_at_target
   - test_requirement_system.py::TestRestore::test_restore_returns_the_previous_body_and_leaves_the_attachments
+  - test_s04_review_and_publish.py::ChannelBoundary::test_archive_restore_original_while_local_moves_on
 - id: S11-3
   stage: S11
   title: 发布身份保护
@@ -329,17 +334,15 @@ scenarios:
   layer: L2
   nodes:
   - test_requirement_system.py::TestPublishIdentityAndReceiptRecovery::test_seven_states_identity_protection_and_recovery
+  - test_s04_review_and_publish.py::ChannelBoundary::test_reentry_and_conflict_cancellation
 - id: S12-1
   stage: S12
-  title: 用量记录
-  trigger: 真实命令与 harness 记 begin/finalize；update 一轮
-  consequence: 未闭拒、旧关闭拒、结算到闭环时刻；只结本轮；harness check 不算开始
+  title: 独立更新结算与旧账保护
+  trigger: 更新完成后同次交回
+  consequence: 查询不入账，失败只补记录
   layer: L2
   nodes:
-  - test_usage.py::Completion::test_story_runs_from_its_begin_to_each_successful_registration
-  - test_usage.py::TheExtensionClosesTheStep::test_every_phase_can_be_the_last_one_through_the_cli
   - test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing
-  - test_usage_entries.py::TheRealHarnessRecordsUse::test_a_harness_check_is_not_the_start_of_work
 - id: S12-2
   stage: S12
   title: 写保护与失败收敛
@@ -347,9 +350,8 @@ scenarios:
   consequence: 四条需求都在；坏记录不覆盖；重跑恰好结算一次
   layer: L2
   nodes:
-  - test_usage.py::TheExtensionClosesTheStep::test_failures_converge_by_retrying_the_finalize
-  - test_usage.py::WriteProtection::test_a_broken_conflicted_or_old_record_is_never_overwritten
   - test_usage.py::WriteProtection::test_two_requirements_written_at_once_both_survive
+  - test_usage.py::WriteProtection::test_no_authority_for_managed_or_unfinished_work
 - id: S12-3
   stage: S12
   title: 统计归属
@@ -358,6 +360,8 @@ scenarios:
   layer: L1
   nodes:
   - test_usage_stats.py::Attribution::test_commit_attribution_mixed_and_merge_rules
+  - test_usage_stats.py::MixedTotals::test_project_counts_the_full_commit_once
+  - test_usage_stats.py::EvidenceGaps::test_corrupt_parent_and_shallow_checkout
 - id: S13-1
   stage: S13
   title: 门结论与派发判定

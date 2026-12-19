@@ -4,6 +4,7 @@ import json
 import shutil
 import subprocess
 import os
+import end_target
 import tempfile
 import unittest
 from pathlib import Path
@@ -136,11 +137,16 @@ class ChannelBoundary(unittest.TestCase):
         self.assertEqual([{"sha256":hashlib.sha256(b"A").hexdigest(),"path":sent["backupPath"]},None,None],query)
         self.assertEqual(b"A",backup.read_bytes())
         self.assertEqual(b"B",self.remote.read_bytes())
+        def submitted():
+            return end_target.story_submitted(self.root,"doc/features","AR17",self.remote.parents[1])
+        self.assertEqual([],submitted())
         self.story.write_bytes(b"C")
+        self.assertTrue(submitted())
         self.assertEqual("review_required",self.publish("--archive",ok=False)["reason"])
         self.assertTrue(self.publish("--restore","--archive-id","first")["verified"])
         self.assertEqual((b"A",b"C"),(self.remote.read_bytes(),self.story.read_bytes()))
         self.assertEqual("restore",self.publish("--status")["last_confirmed"]["kind"])
+        self.assertTrue(submitted())
         backup.unlink()
         self.publish("--restore","--archive-id","first",ok=False)
         self.assertEqual(b"A",self.remote.read_bytes())

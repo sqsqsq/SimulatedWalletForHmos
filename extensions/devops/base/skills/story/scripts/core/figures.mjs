@@ -78,6 +78,19 @@ function inspect(featureRoot, rawOverride = undefined) {
   return { raw, lines, blocks, problems };
 }
 
+/** 显示视图不改变业务图的结构。只在内存还原同一块，仍要核实实际展示的 SVG。 */
+export function structureSource(featureRoot,story) {
+  const {blocks,lines,problems} = inspect(featureRoot,story);
+  for (const b of blocks.reverse()) {
+    if (b.problem) { problems.push(b.problem); continue; }
+    if (b.form!=='svg') continue;
+    const gap = svgGap(featureRoot,b.id);
+    if (gap) problems.push(gap.reason);
+    lines.splice(b.from+1,b.to-b.from-1,...mermaidBody(b.src));
+  }
+  return {text:lines.join('\n'),problems};
+}
+
 export function formalFigures(storyText) {
   const lines = String(storyText ?? '').split(/\r?\n/);
   const blocks = markPairs(lines, FIGURE_MARK, '图块').spans;

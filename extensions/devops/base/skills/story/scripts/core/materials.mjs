@@ -487,7 +487,7 @@ function registeredLookup(manifest) {
   return { byPath, acquired };
 }
 
-export function fillScopeItems(featureDir, projectRoot, wanted) {
+function fillScopeItems(featureDir, projectRoot, wanted) {
   const manifest = readMaterialManifest(featureDir);
   if (!manifest) throw new MaterialError('AR/story-src/materials.json 不存在，先导入材料');
   const { byPath, acquired } = registeredLookup(manifest), featRel = posix(path.relative(path.resolve(projectRoot), path.resolve(featureDir)));
@@ -544,10 +544,6 @@ export function materializeScope(projectRoot, feature, wanted, { blueprintId = f
   return { ok: true, materialization: posix(path.relative(projectRoot, dest)), current_scope_items: items, issues };
 }
 
-export function requiredAnswers(ctx) {
-  try { readMaterialManifest(ctx.featureRoot); } catch (err) { return { files: [], problems: [err.message] }; }
-  return { files: [], problems: [] };
-}
 function joinPosix(base, ref) {
   const parts = String(base ?? '').split('/').filter(p => p && p !== '.');
   for (const seg of String(ref ?? '').split(/[\\/]/)) { if (seg === '..') parts.pop(); else if (seg && seg !== '.') parts.push(seg); }

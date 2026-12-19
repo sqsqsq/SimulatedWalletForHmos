@@ -1796,23 +1796,24 @@ def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: s
 
 
 def update_round(feature: str) -> dict:
-    """这个单的更新操作现在什么样 —— 读 `AR/story-src/state.json` 的 `update`，**不读模型的说明**。
-
-    第二段的终点靠它判：`open` 归零、`last_closed`（或 `closed_rounds[-1].id`）换了一个新 id，才叫「这一轮写完了」。
-    模型说「更新完成」不算数——它说完还可能继续写；而这份状态由脚本写入，
-    只有 `update --action close` 能把它关掉。
-    """
-    path = REPO_ROOT / FEATURES_DIR / feature / "AR" / "story-src" / "state.json"
+    """取该原单的实际轮次。缺证、多个变化或另一个未结轮次均不猜最近一次。"""
+    folder = REPO_ROOT / FEATURES_DIR / feature / "AR/story-src/updates"
+    closed, opened = [], []
     try:
-        st = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001
-        return {"readable": False, "open": None, "last_closed": None}
-    upd = st.get("update") or {}
-    open_val = upd.get("open")
-    open_id = open_val.get("id") if isinstance(open_val, dict) else open_val
-    closed = upd.get("closed_rounds")
-    last_closed = (closed[-1].get("id") if isinstance(closed, list) and closed and isinstance(closed[-1], dict) else None) or upd.get("last_closed")
-    return {"readable": True, "open": open_id, "last_closed": last_closed}
+        for path in sorted(folder.glob("*/record.json")):
+            record = json.loads(path.read_bytes())
+            key = path.parent.name
+            if record.get("feature") != feature or record.get("update_id") != key:
+                raise ValueError("记录与原单或轮次不符")
+            if record.get("status") == "restored":
+                continue
+            if record.get("status") == "closed" and record.get("closed_at") and record.get("pending") == []:
+                closed.append(key)
+            else:
+                opened.append(key)
+    except (OSError, ValueError, AttributeError) as exc:
+        return {"readable": False, "error": str(exc)}
+    return {"readable": True, "open": opened, "closed": closed}
 
 
 def wait_for_resume(out_dir: Path, feed, runlog, state: dict, *, turn: int,
@@ -3106,25 +3107,18 @@ def _gate_diagnosis(cp: subprocess.CompletedProcess, *, command: list[str] | Non
 
 
 def _story_build_verdict(r: subprocess.CompletedProcess | None) -> str | None:
-    """story-cli check --deliver --json 的结论；区分产物不通过与命令/回执失效。"""
+    """只认本版结构检查结果，命令失败或回件矛盾不计成内容结论。"""
     if r is None:
         return None
-    out = (r.stdout or "") + (r.stderr or "")
-    rows = [line for line in (r.stdout or "").splitlines() if line.strip().startswith("{")]
-    if rows:
-        try:
-            data = json.loads(rows[-1])
-            if isinstance(data, dict) and isinstance(data.get("deliverable"), bool):
-                if r.returncode == 0 and data["deliverable"] is True:
-                    return "pass"
-                if r.returncode in (0, 1) and data["deliverable"] is False:
-                    return "fail"
-        except ValueError:
-            pass
-    if r.returncode == 0 and "[story-build check] 通过" in out:
-        return "pass"
-    if r.returncode == 1 and ("[story-build" in out or "[story check]" in out):
-        return "fail"
+    try:
+        data = json.loads(r.stdout)
+    except (ValueError, TypeError):
+        return None
+    if isinstance(data,dict) and isinstance(data.get("structure_ok"),bool) and data["structure_ok"] is data.get("ok"):
+        if r.returncode == 0 and data["structure_ok"] and not data.get("problems"):
+            return "pass"
+        if r.returncode == 1 and not data["structure_ok"] and data.get("problems"):
+            return "fail"
     return None
 
 
@@ -3158,7 +3152,7 @@ def _story_gate_inputs(feature: str) -> str | None:
 
 
 def _run_story_gates(feature: str, out_dir: Path, feed=None) -> dict[str, str]:
-    """需求交付门（`story-build check --deliver`，只读）。绿 ≠ 语义达标。
+    """需求交付门（`story-cli check`，只读）。绿 ≠ 语义达标。
 
     阶段续跑不调用本函数，因而不会重复解释既有 Story。
 
@@ -3185,7 +3179,7 @@ def _run_story_gates(feature: str, out_dir: Path, feed=None) -> dict[str, str]:
     diagnostics: dict[str, Any] = {}
     story_build = CFG["gates"].get("story_build")
     if story_build:
-        build_command = ["node", str(REPO_ROOT / story_build), "check", "--deliver", "--json", "--feature", feature,
+        build_command = ["node", str(REPO_ROOT / story_build), "check", "--json", "--feature", feature,
                          "--project-root", str(REPO_ROOT)]
         build_log = out_dir / "gate_story_build.log"
         r3, build_diagnosis = _run_logged_gate(
@@ -3373,7 +3367,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
             checkpoint_stage="update",
             authorize_update=True,
             cli_session_id=resume_session_id,
-            update_entry_round=entry.get("last_closed"),
+            update_entry_rounds=entry.get("closed"),
             resumed_from_initial_run_id=resume_initial_doc.get("source_run_id"),
             resumed_at=now_iso(),
         )
@@ -3645,7 +3639,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     # 进第二段：记下此刻的更新操作，第二段的终点靠它与之后的比。
                     entry = update_round(feature)
                     state.update(status="running", checkpoint_stage="update",
-                                 update_entry_round=entry.get("last_closed"),
+                                 update_entry_rounds=entry.get("closed"),
                                  resumed_at=now_iso(),
                                  awaiting_kind=None, awaiting_prompt=None, pending_question=None)
                     refresh_worker_lease(out_dir, state, force=True, event="resume_update")
@@ -3656,10 +3650,11 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 if state.get("checkpoint_stage") == "update":
                     # 第二段的终点**看契约不看说辞**：这一轮 update 关掉了，才算写完。
                     now_round = update_round(feature)
-                    closed = now_round.get("last_closed")
+                    prior = state.get("update_entry_rounds")
+                    new = set(now_round.get("closed", [])) - set(prior or [])
                     why = None
-                    if (not now_round.get("open") and closed
-                            and closed != state.get("update_entry_round")):
+                    if prior is not None and now_round["readable"] and not now_round["open"] and len(new) == 1:
+                        closed = new.pop()
                         state["update_closed_round"] = closed
                         result["update_round"] = closed
                         why = f"更新 {closed} 已收口"

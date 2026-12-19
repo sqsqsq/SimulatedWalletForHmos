@@ -654,71 +654,6 @@ nodes:
     parallel_risk: 无
     note: 保留为流程性；末段改成经真实 CLI（python publish_to_demo.py）或原生 install 观察阻断与原件保留。
     scenario: S0-5
-  ? test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_material_replacement_superseded_hint_and_multi_cu_stale_feedback
-  : group: E
-    clauses:
-    - C4
-    - E1
-    - E2
-    - E3
-    - E4
-    - E5
-    stage: S10
-    capability: 变更及关闭用量｜story-cli.mjs → 更新、回件与 stats
-    guard: TSV 判据：E1/C4 材料版本变化令相关多 CU 反馈失鲜，其余保持。保留独有故障判别。
-    entry: 真实 story-cli update --action inputs/status/feedback/prepare/close + decide + import（基线经真实链登记）
-    upstream: 基线与材料索引是真实链产物；新 PRD 与 .classify.json 手写（外部输入）；多 CU 段由 _sync_bp_and_cu 手写注入 CU/蓝图并直调 Framework refreshBlueprintFingerprints，stale CU 的 spec/reports/summary.json 是手写（harness-runner 产物替身）；design-feedback.json 手写（作者产物）
-    consequence: 真实 story-cli update 入口下同路径改版 PRD 触发 superseded_hint、导入后 materials.json 出 v2 且 v1 原件留存；多 CU 夹具（_sync_bp_and_cu 手写注入）下 update --action status 的 stale_units 只点名缺 fresh 证据的那个 CU；design-feedback 引 AR/story.md 被判不合格、改引材料原件后放行；后果在 status/feedback 回执与 close 状态上可观察
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 32 次 node 子进程）
-    parallel_risk: 固定临时目录名 <系统临时目录>/story-framework-under-test/<key>
-    note: 保留主体；多 CU 段要么换成真实产物（CU 与蓝图经真实入口产出，stale CU 的 summary.json 由真实 harness-runner/门禁产出，或用真实 review --prepare/--receive 造「有回件但缺 fresh 证据」的态），要么删掉；「技术佐证」「不在需求目录」文案断言改成核 eligible 与 problems 非空
-    scenario: S10-1
-  ? test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_r4_real_fetch_review_out_dir_h_self_as_b_rejection_unproven_b_and_not_carried
-  : group: E
-    clauses:
-    - A3
-    - C4
-    - C5
-    - E1
-    - E2
-    - E3
-    - E4
-    - E5
-    stage: S10
-    capability: 变更及关闭用量｜story-cli.mjs → 更新、回件与 stats
-    guard: R4 专项：真实 adapter fetch 产出 review_out 批次与回执，H/B 判定、未证与不继承由产品作出；
-    entry: 真实 story-cli publish --archive（形成 B）→真实 adapter fetch（产 review_out 批次与真实读失败件）→update --action prepare/inputs/feedback/close + decide
-    upstream: 真实归档、真实 fetch 回执与批次、真实 publish.json；需求系统上的 H 文件由测试播种（外部系统）；两件坏底稿主张是 fetch 后手改 inbox/review/<批>/.receipt.json 加进去的
-    consequence: 真实归档形成 B 后，真实 adapter fetch 产出 review_out 批次（含真实读失败件），被拒的 prepare 不启动用量（usage.json 字节与 .usage-state.json 起点不变）；prepare 判 AR-design.md 已固定底稿、H 自指与未登记副本均 unresolved、失败件无底稿；feedback 核快照字节、prepare 后晚到的批注不继承进收口；后果在 updates/<轮>/record.json、before/.base/、H 原件、close 回执与 usage 文件上可观察
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 32 次 node 子进程）
-    parallel_risk: 固定临时目录名 <系统临时目录>/story-framework-under-test/<key>
-    note: 保留；两件坏底稿主张改由需求系统侧给出（让真实 fetch 带回带底稿主张的批次回执），不在 fetch 后手改 .receipt.json；「已核发布副本」「保留 L 与 H 原件」「摘要漂移」「技术佐证」文案断言改成核 status、base_sha256 与 problems 非空
-    scenario: S10-1
-  test_s06_update_and_usage.py::S06UpdateAndUsageTests::test_same_ticket_update_materials_documents_and_no_change_reuse:
-    group: E
-    clauses:
-    - E1
-    - E2
-    - E3
-    - E4
-    - E5
-    - C4
-    stage: S10
-    capability: 变更及关闭用量｜story-cli.mjs → 更新、回件与 stats
-    guard: 同一票真实更新：无变化复用、上游变化后的物料与正文更新两种轮次都走得通；开启的轮次从原轮续，恢复只认本轮引用。
-    entry: 真实 story-cli 链（登记基线→三轮 update --action inputs/prepare/close/restore + decide + import --retire + next）与真实 adapter fetch
-    upstream: 真实链产物（updates/<轮>/record.json、materials.json、state.json）；update-notes.md、story 正文、审查回件、答复手写（模型替身）；需求系统 PRD 变更由测试直接改系统目录（外部系统）；时钟经 USAGE_NOW_ISO 替身
-    consequence: 真实 story-cli 从登记基线起走三轮 update：无变化轮收口标 no_change_reused 且 usage rounds=1，上游 PRD 真变后 fetch→inputs→decide→retire→import 出 v2、prepare 判 changed、改稿重审登记后收口 rounds=2，第三轮人工改稿后 restore 先冲突保护再还原且不新增轮次；后果在 state.json、updates/<轮>/record.json、materials.json 版本、story.md 字节、doc/usage.json 与退出码上可观察
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 60 次 node 子进程）
-    parallel_risk: 固定临时目录名 <系统临时目录>/story-framework-under-test/<key>（setUp link_framework）
-    note: 保留；next 卡 token 断言（phases/update.md、updates/<轮>/record.json、before/、update-notes.md、上一轮引用不出现）改成核 open 轮记录与 before/ 快照的实际内容，不锁卡面措辞
-    scenario: S10-1
   ? test_s07_observer_and_harness_chain.py::S07ObserverBriefTests::test_observer_brief_two_case_limit_readonly_and_initial_boundary
   : group: G
     clauses:
@@ -736,23 +671,6 @@ nodes:
     parallel_risk: 改模块全局 rmc.SUITES_ROOT（with 块还原）；只读仓内 OBSERVER-BRIEF.md
     note: 保留；四种坏件拒绝（手造案页加锁「缺少观察者通用职责页」等措辞）改成点名缺哪个文件或哪一段，或删；update 变体改成经真实 command_resume_update --authorize-update 成功后登记的段；如要更实，suite 经真实 start 建
     scenario: X1-2
-  ? test_s07_observer_and_harness_chain.py::S07ProbeDedupAndStallTests::test_f5_observer_neutral_shares_bounded_stall_limit_and_progress_reset
-  : group: G
-    clauses:
-    - G2
-    - G4
-    stage: S13
-    capability: run_case.py / run_multi_case.py → 宿主和交回
-    guard: F5：真实 worker 的阅读停等下，观察者 neutral 与有界停轮共用同一段窗口——同一前态连续三窗才交宿主；
-    entry: rc.foreground 加真实停等循环；宿主经真实 rmc.command_poll、rmc.command_reply、rc.cmd_conclude
-    upstream: 真实消费工程里真实 story-cli 判的阅读态（模型补图经真实 story-cli 登记）、真实 case.yaml 与 loader 案记录、真实 run 目录与 suite.json；模型 CLI 是替身；阅读停等的前提「终点已闭环」是 observe_target 替身的手写 dict（reached=True），门禁与阶段结果是替身
-    consequence: 真实 worker 六轮停等里宿主走真实 command_poll、command_reply 与 cmd_conclude，模型补图经真实 story-cli 登记成新事实；后果落在 suite.json 的 stall 窗口、派给 worker 的回话序列、送进同一会话的答复原文与 worker 终态回执；弱点是终点观测用替身、合成说明锁了本地阅读还没完成这句装置措辞
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（1 个真实工程加 6 轮真实链，含 node 登记新图）
-    parallel_risk: 固定临时目录名 %TEMP%\story-framework-under-test\<key>（link_framework 共享树）；改全局环境变量（set_suite_environment 写 os.environ，with 块还原）；改模块全局 rc.OUT_ROOT 与 rc.REPO_ROOT
-    note: 保留；把 reached=True 替身换成真实终点观测（工程需真实到达终点），或删掉依赖它的 target_complete 断言；「本地阅读还没完成」改成点名图 ID 与产品给的待办；终态 status 受替身门禁影响，如要核终态需让真实门禁跑
-    scenario: S9-2
   ? test_s07_observer_and_harness_chain.py::S07ProbeDedupAndStallTests::test_r3_non_empty_stop_turn_prompts_reach_observer_without_keyword_filter
   : group: G
     clauses:
@@ -808,164 +726,6 @@ nodes:
     parallel_risk: 无
     note: 保留为流程性；第 3 段静态扫描移出本节点（并入机制层机械回归或删），别让流程节点背锁源码 token 的断言。
     scenario: S0-5
-  test_usage.py::Completion::test_story_runs_from_its_begin_to_each_successful_registration:
-    group: I
-    clauses:
-    - I2
-    - I3
-    - I4
-    - I1
-    - I7
-    - I8
-    stage: S12
-    capability: 用量记录｜usage.mjs → Story/阶段关闭及 stats
-    guard: TSV 判据：原位增强。I2/I3/I4 Story 真实 begin 到成功登记计时，失败不计、以后未知不擦账；版本按最后一次活动读取。先验证实际结果与副作用，再退出指向本节点的条目。
-    entry: ''
-    upstream: ''
-    consequence: 真实 story-cli next、import、decide、蓝图准入、project、check、review 收件、publish --register 全链，核未成文登记被拒不留完成、登记成功计 900 秒、重复登记幂等、版本取真实插件清单与末次 summary，最后由真实 stats.py collect 事实层核逐需求与汇总
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒；两个需求各走完整 Story 流程，约 37 次 node 子进程）
-    parallel_risk: 固定临时目录名（同上）
-    note: 保留
-    scenario: S12-1
-  test_usage.py::TheExtensionClosesTheStep::test_every_phase_can_be_the_last_one_through_the_cli:
-    group: I
-    clauses:
-    - I3
-    - I8
-    - I1
-    - I2
-    - I4
-    - I7
-    stage: S12
-    capability: 用量记录｜usage.mjs → Story/阶段关闭及 stats
-    guard: TSV 判据：原位增强。I3/I8 真 finalize 各合法末阶段，未闭拒、重做保最早时刻，毫秒级算到最终关闭。先验证实际结果与副作用，再退出指向本节点的条目。
-    entry: ''
-    upstream: ''
-    consequence: 六个阶段各经真实 usage.mjs --begin 与 --finalize 收尾，核未闭拒、旧关闭（回执缺失）拒、毫秒级结算到闭环提交时刻、重做保最早起点、无 begin 记 timing_gap，后果在回执 JSON、退出码与 doc/usage.json；上游 summary.json 与回执是手写的原生形状
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 40 次 node 子进程，含 12 次原生证据清单）
-    parallel_risk: 固定临时目录名（同上）
-    note: 保留
-    scenario: S12-1
-  test_usage.py::TheExtensionClosesTheStep::test_failures_converge_by_retrying_the_finalize:
-    group: I
-    clauses:
-    - I7
-    - I1
-    - I2
-    - I3
-    - I4
-    - I8
-    stage: S12
-    capability: 用量记录｜usage.mjs → Story/阶段关闭及 stats
-    guard: TSV 判据：原位增强。I7 真实失败写入带明确诊断，重跑同次 finalize/close 收敛恰好一次且 pending 只带当前变化。先验证实际结果与副作用，再退出指向本节点的条目。
-    entry: ''
-    upstream: ''
-    consequence: 用只读位与目录占用制造真实写失败，经真实 finalize 入口核退出码 1、诊断点名文件与重跑办法、旧字节不变、pending 只带本次结算，重跑两次恰好结算一次；update close 失败重试后轮次只落一次
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 19 次 node 子进程）
-    parallel_risk: 固定临时目录名（同上）
-    note: 保留
-    scenario: S12-2
-  test_usage.py::WriteProtection::test_a_broken_conflicted_or_old_record_is_never_overwritten:
-    group: I
-    clauses:
-    - I7
-    - I1
-    - I2
-    - I3
-    - I4
-    - I8
-    stage: S12
-    capability: 用量记录｜usage.mjs → Story/阶段关闭及 stats
-    guard: TSV 判据：原位增强。I7 坏、冲突、旧 usage 不能改写；实际 ensure 首次有文件、重试不写，权限拒绝安全。先验证实际结果与副作用，再退出指向本节点的条目。
-    entry: ''
-    upstream: ''
-    consequence: 锁文件只读、坏 JSON、冲突标记、旧合同四种前态经真实 usage.mjs ensure 与 init 入口，核拒绝时点名原因且 doc/usage.json 字节不变、doc/ 下不留临时件；前态文件是手写的
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 9 次 node 子进程）
-    parallel_risk: 固定临时目录名（同上）
-    note: 保留
-    scenario: S12-2
-  test_usage.py::WriteProtection::test_two_requirements_written_at_once_both_survive:
-    group: I
-    clauses:
-    - I7
-    - I1
-    - I2
-    - I3
-    - I4
-    - I8
-    stage: S12
-    capability: 用量记录｜usage.mjs → Story/阶段关闭及 stats
-    guard: TSV 判据：I7 并发两需求在真实持久写入中均保留。保留独有故障判别。
-    entry: ''
-    upstream: ''
-    consequence: 四个线程同时经真实 usage.mjs begin 写同一临时工程，核四条需求最终都在 doc/usage.json 里（失败的经重试补上）；不读下游统计
-    legal_variant: 未记录
-    status: 有效
-    timing: 快
-    parallel_risk: 固定临时目录名（同上）
-    note: 保留
-    scenario: S12-2
-  test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing:
-    group: I
-    clauses:
-    - I3
-    - I8
-    - I1
-    stage: S12
-    capability: 真用量入口｜story-cli.mjs / 原生 harness → usage 记录
-    guard: TSV 判据：原位增强。I3/I8 真实 inputs begin 到 close 只结本轮开始阶段，清本地重刷不加轮次，区别 Story 登记计时。先验证实际结果与副作用，再退出指向本节点的条目。
-    entry: ''
-    upstream: ''
-    consequence: 真实 story-cli update inputs、prepare、close 一轮，核 doc/usage.json 只结本轮开始的 plan（按闭环提交时刻）、spec 有闭环无 begin 不计、update close 不动 Story 起点、登记失败不写 Story 完成、清运行态重刷不加轮；plan 的 begin 是直接调记录器而非产品命令
-    legal_variant: 未记录
-    status: 有效
-    timing: 中（约 15 次 node 子进程）
-    parallel_risk: 固定临时目录名（同上）
-    note: 保留
-    scenario: S12-1
-  test_usage_entries.py::TheRealHarnessRecordsUse::test_a_harness_check_is_not_the_start_of_work:
-    group: I
-    clauses:
-    - I8
-    - I1
-    - I3
-    stage: S12
-    capability: 真用量入口｜story-cli.mjs / 原生 harness → usage 记录
-    guard: TSV 判据：原位增强。I8 真 harness check/prepare/status 仅据状态未启实际工作，不写产品 begin 或完成。先验证实际结果与副作用，再退出指向本节点的条目。
-    entry: ''
-    upstream: ''
-    consequence: 真实 harness-runner coding 阶段只据状态拒绝、真实 story-cli status 与 dispatch --prepare-only 零写、对照的正式 dispatch 记 begin，最后真实 stats.py collect 事实层核只有两条需求且统计不改 usage 与状态字节；末段 begin 与 .usage-input.json 是手工垫的
-    legal_variant: 未记录
-    status: 有效
-    timing: 慢（>30 秒；复制整棵 framework + ts-node 真跑 harness + 原生 change-unit accept；未配 demo 工具链时整类跳过）
-    parallel_risk: 固定临时目录名（framework_under_test() 共享树；临时工程内另建指向 demo node_modules 的 junction）
-    note: 保留
-    scenario: S12-1
-  test_usage_stats.py::Attribution::test_commit_attribution_mixed_and_merge_rules:
-    group: I
-    clauses:
-    - I5
-    - I6
-    stage: S12
-    capability: Git 统计｜story-stats/scripts/stats.py → 维护报告
-    guard: 提交按需求节点归属，混合提交全量计入并标 mixed，merge 只计相对所有父提交的新增改动。
-    entry: ''
-    upstream: ''
-    consequence: 真实临时 Git 仓七笔提交含侧枝与带冲突解决的 merge，经 stats.py 的 main() 入口出 facts，核提交归属、混合提交整笔计入两个需求、merge 不重计侧枝、汇总与真实 git show --numstat 对得上、脚本不写报告；usage.json 是手写夹具而非真实记录器产物
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 改全局环境变量（_run_stats 进程内改 os.environ 并暂换 sys.argv、sys.stdout、sys.stderr）
-    note: 保留
-    scenario: S12-3
   ? test_verifier_chain_in_workspace.py::ASecondEmptyDirectoryRebuildsTheSameCombination::test_the_assembly_leaves_demo_untouched_and_records_its_inputs
   : group: T
     clauses:
@@ -1319,22 +1079,6 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 离线行为，语义和实跑另核
     scenario: S2-2
-  test_figure_view.py::ExistingFigures::test_inline_and_authorized_view:
-    group: B
-    clauses:
-    - B5
-    stage: S7
-    capability: 图的损坏、失鲜与阅读态
-    guard: 读操作写入或损坏图源
-    entry: story-cli view
-    upstream: 固定版 Maison 与隔离消费仓
-    consequence: 原件可读、切换须明确动作
-    legal_variant: 内嵌与已备图
-    status: 有效
-    timing: 中
-    parallel_risk: 无
-    note: 2.0.10 离线行为，语义和实跑另核
-    scenario: S7-2
   test_knowledge_task.py::InstalledKnowledge::test_discovery_and_methods_open_real_inputs:
     group: D
     clauses:
@@ -1453,3 +1197,294 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 离线行为，语义和实跑另核
     scenario: S2-5
+  test_figure_view.py::ExistingFigures::test_inline_and_authorized_view:
+    group: B
+    clauses:
+    - B3
+    stage: S7
+    capability: 图的损坏、失鲜与阅读态
+    guard: 同图编辑来源断链
+    entry: view 视图实际切换
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 图源读回与缺件保护
+    legal_variant: 内嵌和单图增强
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S7-2
+  test_s04_review_and_publish.py::ChannelBoundary::test_archive_restore_original_while_local_moves_on:
+    group: F
+    clauses:
+    - F2
+    - F4
+    stage: S11
+    capability: 恢复与冲突
+    guard: 恢复误传当前稿
+    entry: 目录系统 archiveOne 与独立 restore
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 远端回到旧稿且本地后改保留
+    legal_variant: 无备份明确拒绝
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S11-2
+  test_s04_review_and_publish.py::ChannelBoundary::test_backup_failure_identical_and_absent:
+    group: F
+    clauses:
+    - F2
+    - F3
+    stage: S11
+    capability: 归档写入与读回
+    guard: 覆盖前备份失败
+    entry: 目录系统 archiveOne
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 备份失败远端不变
+    legal_variant: 首次与同文免备份
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S11-1
+  test_s04_review_and_publish.py::ChannelBoundary::test_feedback_transfers_original_message:
+    group: F
+    clauses:
+    - F5
+    stage: S11
+    capability: 归档写入与读回
+    guard: 错报外发或丢原话
+    entry: feedback 与隔离接收端
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 无服务、失败、模拟、接收回执可辨
+    legal_variant: 保留空白、多行和引号
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S11-1
+  test_s04_review_and_publish.py::ChannelBoundary::test_reentry_and_conflict_cancellation:
+    group: F
+    clauses:
+    - F3
+    - F4
+    stage: S11
+    capability: 发布身份保护
+    guard: 断联重复传或覆盖第三方
+    entry: 真实渠道写后丢回执与再次核对
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 旧结果补回、冲突取消按目标版本保持
+    legal_variant: 版本再变重新判断
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S11-3
+  test_s06_update_and_usage.py::Update::test_edition_inputs_and_request_boundaries:
+    group: B
+    clauses:
+    - B7
+    stage: S7
+    capability: 成文与视图
+    guard: 同名换图、漏调或升档
+    entry: describeEdition 与 decideStory
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 按实际身份算版次与本地稿决定
+    legal_variant: 仅单测，未签原生接入
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S7-1
+  test_s06_update_and_usage.py::Update::test_material_opinion_and_decision:
+    group: E
+    clauses:
+    - E1
+    - E3
+    - E4
+    - E5
+    - C5
+    stage: S10
+    capability: 增量更新及撤回
+    guard: 未决被采纳或实物没改
+    entry: 实际 Word 批次与独立更新
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 只读比对后按实物关闭
+    legal_variant: 纯意见与有效决定
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_reader_task_is_bound_to_real_images_and_basis:
+    group: B
+    clauses:
+    - B8
+    - B3
+    stage: S8
+    capability: 独立读者任务备料
+    guard: 独审读到异版或缺依赖
+    entry: buildReaderReviewTask
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 逐图回读与版次失效
+    legal_variant: 未调度，未签收
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S8-1
+  test_s06_update_and_usage.py::Update::test_restore_media_and_human_paragraph:
+    group: E
+    clauses:
+    - E6
+    - B3
+    - B6
+    stage: S10
+    capability: 增量更新及撤回
+    guard: 同图换字节、断链及人改覆盖
+    entry: 本轮 close、restore 与视图切换
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 先核全部实物再撤回，恢复可编辑图源
+    legal_variant: 人工追加和同段冲突
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_reviewed_version_is_not_the_working_copy:
+    group: E
+    clauses:
+    - E2
+    - C3
+    - C4
+    stage: S10
+    capability: 增量更新及撤回
+    guard: 人改、批注与底稿争用
+    entry: 真实评审意见与现场原件
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 冲突暂存、越界拒绝
+    legal_variant: 缺原件与同段变更
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S10-1
+  ? test_s07_observer_and_harness_chain.py::S07ProbeDedupAndStallTests::test_f5_observer_neutral_shares_bounded_stall_limit_and_progress_reset
+  : group: G
+    clauses:
+    - G2
+    stage: S9
+    capability: 停轮与原样送达
+    guard: 中性续行重复或停滞误清
+    entry: 实际 worker 与宿主停轮
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 修复一图并新增另一阻断按对象识别
+    legal_variant: 已授权和未知分开
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S9-2
+  test_usage.py::WriteProtection::test_no_authority_for_managed_or_unfinished_work:
+    group: I
+    clauses:
+    - I2
+    - I8
+    stage: S12
+    capability: 写保护与失败收敛
+    guard: 无权或未完成误记
+    entry: recordUsage 输入
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 未接受管与旧步骤均拒记
+    legal_variant: 等待与验证结束不能代签施工
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S12-2
+  test_usage.py::WriteProtection::test_two_requirements_written_at_once_both_survive:
+    group: I
+    clauses:
+    - I4
+    - I7
+    stage: S12
+    capability: 写保护与失败收敛
+    guard: 并行写丢账
+    entry: 并行独立更新交回
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 锁超时仅补原记录、两单并存
+    legal_variant: 明确执行者与身份缺口分列
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S12-2
+  test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing:
+    group: I
+    clauses:
+    - I1
+    - I2
+    - I3
+    - I7
+    stage: S12
+    capability: 独立更新结算与旧账保护
+    guard: 重复、坏账与查询副作用
+    entry: story-cli update close
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 原件不动并可恢复累计
+    legal_variant: 旧步骤留存和两轮合并
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S12-1
+  test_usage_stats.py::Attribution::test_commit_attribution_mixed_and_merge_rules:
+    group: I
+    clauses:
+    - I5
+    - I6
+    stage: S12
+    capability: 统计归属
+    guard: 多父和混合提交重复累加
+    entry: 真实 Git 与 stats collect
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 项目按哈希、明细按归属
+    legal_variant: 仓内子目录与侧枝已有变更
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S12-3
+  test_usage_stats.py::MixedTotals::test_project_counts_the_full_commit_once:
+    group: I
+    clauses:
+    - I5
+    stage: S12
+    capability: 统计归属
+    guard: 混合提交重复统计
+    entry: 真实 Git 和账本
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 两条需求各列、项目只加一笔
+    legal_variant: 精确 +100/-20
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S12-3
+  test_usage_stats.py::EvidenceGaps::test_corrupt_parent_and_shallow_checkout:
+    group: I
+    clauses:
+    - I5
+    - I6
+    stage: S12
+    capability: 统计归属
+    guard: 浅仓和坏历史伪造根提交
+    entry: 实际浅克隆与坏账提交
+    upstream: 固定版 Maison 与隔离消费仓
+    consequence: 定位原提交并保留缺证
+    legal_variant: 工作区和 Git 零写
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 离线行为，语义和实跑另核
+    scenario: S12-3

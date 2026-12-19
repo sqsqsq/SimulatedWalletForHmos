@@ -23,8 +23,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 from unittest import mock
 from urllib.parse import unquote
-from ext_workspace import DEV_EXT
-from flow_steps import ensure_framework
+from ext_workspace import DEV_EXT, ensure_framework
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "test" / "scripts"

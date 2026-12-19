@@ -70,7 +70,7 @@ function storyCheck(document, chapters, assets = [], applicableIds = []) {
   return { ok: !problems.length, structure_ok: !problems.length, problems };
 }
 
-export function checkFile(paths, applicableIds = []) {
+export function checkFile(paths, applicableIds, display) {
   const contract = JSON.parse(fs.readFileSync(new URL('../../contracts/story-chapters.json', import.meta.url), 'utf8'));
   const doc = parseDocument(fs.readFileSync(paths.storyPath, 'utf8'), contract.chapters);
   const images = [];
@@ -84,7 +84,10 @@ export function checkFile(paths, applicableIds = []) {
       images.push({path: img.target, ok: !!stat && stat.isFile() && stat.size > 0});
     }
   });
-  const result = storyCheck(doc, contract.chapters, images, applicableIds);
+  const structure = display(paths.featureRoot,doc.text);
+  for (const problem of structure.problems) images.push({problem});
+  const result = storyCheck(structure.text===doc.text ? doc : parseDocument(structure.text,contract.chapters),
+    contract.chapters, images, applicableIds);
   return { ...result, feature: paths.feature, acceptance_checked: applicableIds.length > 0,
     review_verified: false, review_status: 'unverified_local_draft', decide_story: 'decide_story_uncalled',
     visual_review: '仅核结构与本地引用，图面未实看' };

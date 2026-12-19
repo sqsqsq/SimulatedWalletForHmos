@@ -19,7 +19,6 @@ import unittest
 from pathlib import Path
 
 from ext_workspace import DEV_EXT, link_framework
-import shared_state
 
 STATS = DEV_EXT / "base" / "skills" / "story-stats" / "scripts" / "stats.py"
 

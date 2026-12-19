@@ -104,7 +104,6 @@ rules:
     paths:
       - "test/tests/conftest.py"
       - "test/tests/shared_state.py"
-      - "test/tests/designed_fixture.py"
       - "test/tests/node_host_bridge.py"
       - "test/tests/node_host.mjs"
       - "test/tests/node_host_loader.mjs"

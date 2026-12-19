@@ -68,7 +68,7 @@ FULL_WORKERS, FAILURE_JOBS, CLI_WORKERS = 8, 8, 1
 CLASS_BUDGET = 45
 #: 第二次从空目录重建：装配专项，只在被测 Framework 登记、本地补丁或模板装配代码变了时跑；full 不选它
 SECOND_REBUILD = "test/tests/test_verifier_chain_in_workspace.py::ASecondEmptyDirectoryRebuildsTheSameCombination"
-#: 两条重型链：各自真实跑完整阶段链。日常 full 不选它们；完整 handback 与升级到 full 的组合照常选。
+#: 两项专项装配：真实工作单元与外部来源，替代已退出的全阶段链。日常 full 不选它们；完整 handback 与升级到 full 的组合照常选。
 HEAVY_CHAINS = (
     "test/tests/test_s05_cu_short_request_and_phases.py::WorkUnitInputs",
     "test/tests/test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_auto_topup_external_fetch_source_and_maison_31_validation",

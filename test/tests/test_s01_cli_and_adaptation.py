@@ -110,26 +110,19 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         self.assertEqual(leg_before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
                          "旧 2.x 现场被拒时不应新建 state.json 或改写任何文件")
 
-        # 旧版 schema 5 materials.json：import、requiredAnswers 与 imagesIn 统一明拒，不静默归一化为 schema 5
+        # 旧版 schema 5 materials.json：import 与 imagesIn 统一明拒，不静默归一化为 schema 5
         sch5_dir = self.root / "doc" / "features" / "LEGACY-MAT" / "AR" / "story-src"
         sch5_dir.mkdir(parents=True, exist_ok=True)
         (sch5_dir / "materials.json").write_text('{"schema":5,"feature":"LEGACY-MAT","sources":[],"materials":[]}\n', encoding="utf-8")
         r_sch5_imp = _run(["node", str(CLI), "import", "--feature", "LEGACY-MAT", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(1, r_sch5_imp.returncode, r_sch5_imp.stdout + r_sch5_imp.stderr)
         self.assertIn("schema 1", r_sch5_imp.stdout + r_sch5_imp.stderr)
-        mat_mod = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "materials.mjs").resolve().as_uri()
-        fig_mod = (DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "figures.mjs").resolve().as_uri()
-        probe = (
-            "const [mUrl, fUrl, root, feat] = process.argv.slice(1);"
-            "const m = await import(mUrl); const f = await import(fUrl);"
-            "const ans = m.requiredAnswers({ projectRoot: root, featureRoot: root + '/doc/features/' + feat, args: { feature: feat } });"
-            "const img = f.imagesIn({ schema: 5, materials: [] });"
-            "process.stdout.write(JSON.stringify({ ans, img }));"
-        )
-        r_probe = _run(["node", "--input-type=module", "-e", probe, mat_mod, fig_mod, str(self.root), "LEGACY-MAT"], self.root)
-        self.assertEqual(0, r_probe.returncode, r_probe.stderr)
-        p_res = json.loads(r_probe.stdout)
-        self.assertTrue(any("schema" in x for x in p_res["ans"]["problems"]), p_res)
+        fig_mod = (DEV_EXT/"base/skills/story/scripts/core/figures.mjs").resolve().as_uri()
+        probe = ("const {imagesIn} = await import(process.argv[1]);"
+                 "process.stdout.write(JSON.stringify({img:imagesIn({schema:5,materials:[]})}));")
+        r_probe = _run(["node","--input-type=module","-e",probe,fig_mod],self.root)
+        self.assertEqual(0,r_probe.returncode,r_probe.stderr)
+        p_res=json.loads(r_probe.stdout)
         self.assertIn("schema 1", p_res["img"]["gap"], p_res)
 
         # S03 init：仅拉取/转换本地材料即止，不创建 state.json、不建蓝图、不写 doc/usage.json

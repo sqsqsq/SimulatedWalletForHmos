@@ -156,12 +156,6 @@ def _sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _lf_sha256_hex(data: bytes) -> str:
-    return hashlib.sha256(
-        data.decode("utf-8", errors="replace").lstrip("\ufeff").replace("\r\n", "\n").encode("utf-8")
-    ).hexdigest()
-
-
 def system_requirement(feature: str) -> bool:
     """只有 AR 开头的需求挂在需求系统上。"""
     return str(feature).startswith("AR")
@@ -243,91 +237,12 @@ def story_delivery(root: Path, features_dir: str, feature: str, story_build: str
     }
 
 
-def _unpack_story_delivery(result: Any) -> dict[str, Any]:
-    """兼容旧单测对 `story_delivery` 打桩返回 `(bool, list[str])` 与现行 dict 返回。"""
-    if isinstance(result, dict):
-        return {
-            "ok": bool(result.get("ok")),
-            "review_status": str(result.get("review_status") or "unverified_local_draft"),
-            "review_verified": bool(result.get("review_verified")),
-            "story_sha256": result.get("story_sha256"),
-            "problems": list(result.get("problems") or []),
-        }
-    ok, probs = result
-    return {
-        "ok": bool(ok),
-        "review_status": "unverified_local_draft",
-        "review_verified": False,
-        "story_sha256": None,
-        "problems": list(probs or []),
-    }
-
-
-def story_product_status(root: Path, features_dir: str, feature: str, story_build: str | None) -> dict[str, Any]:
-    """只读读取产品 `story-cli status --json`：不可得或损坏时显式标 unknown，不从旧字段补造状态。"""
-    sb = str(story_build or "").strip()
-    cli = (root / sb) if sb else None
-    if cli is None or not cli.is_file():
-        return {"state": "unknown", "unknown": True, "available": False, "error": "story_cli_not_found"}
-    try:
-        proc = subprocess.run(
-            ["node", str(cli), "status", "--feature", feature, "--project-root", str(root), "--json"],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30, cwd=str(root),
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        return {"state": "unknown", "unknown": True, "available": True, "error": f"status_exec_error:{exc}"}
-    rows = [line.strip() for line in (proc.stdout or "").splitlines() if line.strip().startswith("{")]
-    if proc.returncode != 0 or not rows:
-        said = (rows[-1] if rows else (proc.stderr or proc.stdout or f"exit_{proc.returncode}")[-400:])
-        return {"state": "unknown", "unknown": True, "available": True, "returncode": proc.returncode,
-                "error": said or "malformed_status_output"}
-    try:
-        data = json.loads(rows[-1])
-    except ValueError as exc:
-        return {"state": "unknown", "unknown": True, "available": True, "error": f"malformed_json:{exc}"}
-    if not isinstance(data, dict) or data.get("ok") is False:
-        return {"state": "unknown", "unknown": True, "available": True,
-                "error": str((data or {}).get("error") or "status_not_ok")}
-    pending = data.get("pending_question") if isinstance(data.get("pending_question"), dict) else {}
-    wr = data.get("work_remaining")
-    ps = data.get("publish_state") if isinstance(data.get("publish_state"), dict) else None
-    return {
-        "state": "known",
-        "unknown": False,
-        "available": True,
-        "stage": data.get("stage"),
-        "outcome": data.get("outcome"),
-        "kind": data.get("kind") or pending.get("kind"),
-        "next": data.get("next"),
-        "reason": data.get("reason"),
-        "question": data.get("question") or pending.get("id"),
-        "basis": data.get("basis") or pending.get("basis"),
-        "publish_state": ps,
-        "work_remaining": wr,
-    }
-
-
-def _publish_state_claims_submitted(ps: dict[str, Any]) -> tuple[bool, str | None]:
-    ps_status = str(ps.get("status") or "").strip().lower()
-    restored_flag = bool(ps.get("restored")) or ps_status == "restored"
-    if restored_flag:
-        return False, "产品 publish_state 显示本次归档已恢复（restored），不算当前已送审"
-    if ps_status in ("submitted", "published", "archived") or ps.get("submitted") is True or ps.get("archived") is True or ps.get("published") is True:
-        return True, None
-    if ps_status:
-        return False, f"产品 publish_state 显示当前未送审（status={ps_status}）"
-    if ps.get("submitted") is False or ps.get("archived") is False or ps.get("published") is False:
-        return False, "产品 publish_state 显示当前未送审"
-    return False, "缺少有效的 publish_state 状态声明：当前版本送审/归档状态未核实"
-
-
 def story_submitted(
     root: Path,
     features_dir: str,
     feature: str,
     system_dir: Path | None,
     *,
-    product_status: dict[str, Any] | None = None,
     story_build: str | None = None,
 ) -> list[str]:
     """脱离 `state.json`：核 `AR/story-src/publish.json` 最后确认读回、模拟需求系统正文与当前 `AR/story.md` SHA-256 三方一致。只读。"""
@@ -340,38 +255,18 @@ def story_submitted(
     except OSError as exc:
         return [f"读不出 AR/story.md（{exc}）"]
     story_sha = _sha256_hex(story_bytes)
-    story_lf_sha = _lf_sha256_hex(story_bytes)
-    valid_shas = {story_sha, story_lf_sha}
-
-    if product_status is not None:
-        if not isinstance(product_status, dict) or product_status.get("state") != "known" or bool(product_status.get("unknown")):
-            err = (product_status.get("error") if isinstance(product_status, dict) else None) or "story_cli_status_unknown"
-            return [f"story-cli status 返回未知（{err}），无法核实当前版本送审/归档状态"]
-        ps = product_status.get("publish_state") if isinstance(product_status.get("publish_state"), dict) else None
-        if ps is not None:
-            claims_submitted, ps_reason = _publish_state_claims_submitted(ps)
-            if not claims_submitted:
-                if system_dir is not None:
-                    remote_design = system_dir / feature / "design.md"
-                    try:
-                        if remote_design.is_file() and remote_design.read_bytes() == story_bytes:
-                            return [f"{ps_reason}，但远端需求系统已存在匹配正文（mismatch）"]
-                    except OSError:
-                        pass
-                return [ps_reason or "产品 publish_state 未确认已送审"]
-
+    cli = root / (story_build or "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs")
     try:
-        pub = json.loads((ar / "story-src" / "publish.json").read_text(encoding="utf-8").lstrip("\ufeff"))
-    except (OSError, ValueError) as exc:
-        return [f"缺少或读不出发布回执 AR/story-src/publish.json（{exc}）"]
-    if not isinstance(pub, dict) or pub.get("schema") != 1 or not isinstance(pub.get("archive"), dict):
-        return ["AR/story-src/publish.json 格式损坏或缺少 archive 对象"]
-    arch = pub["archive"]
+        proc = subprocess.run(["node",str(cli),"publish","--status","--feature",feature,
+                               "--project-root",str(root)],capture_output=True,timeout=30,cwd=root,check=True)
+        status = json.loads(proc.stdout)
+        arch = status.get("last_confirmed") or {}
+        if status.get("pending") or arch.get("kind") != "archive":
+            return ["本单没有已确认的归档或仍有待核写入"]
+    except (OSError,ValueError,subprocess.SubprocessError,AttributeError) as exc:
+        return [f"无法核实渠道历史 {exc}"]
     if not arch.get("completed_at"):
         return ["publish.json archive.completed_at 为空：远端未全部读回确认"]
-    rest = pub.get("restore")
-    if isinstance(rest, dict) and rest.get("completed_at") and rest.get("archive_id") == arch.get("id"):
-        return ["本次归档已执行远端恢复（publish.json restore.completed_at），当前未处于已归档态"]
     items = arch.get("items") or {}
     if not isinstance(items, dict) or "AR-design.md" not in items:
         return ["publish.json archive.items 缺 Story 正文 AR-design.md：不算送到"]
@@ -380,7 +275,7 @@ def story_submitted(
     local_sha = entry.get("local_sha256")
     readback_sha = (entry.get("readback") or {}).get("sha256")
     missing: list[str] = []
-    if local_sha not in valid_shas or readback_sha not in valid_shas:
+    if local_sha != story_sha or readback_sha != story_sha:
         missing.append(f"publish.json 中 AR-design.md 的本地或读回摘要与当前 AR/story.md（{story_sha[:16]}）不符")
 
     design = "design-review.md" in items
@@ -406,7 +301,7 @@ def story_submitted(
     except OSError:
         missing.append("需求系统上没有这张单的正文（design.md）（mismatch）")
     else:
-        if _sha256_hex(remote_body) not in valid_shas:
+        if _sha256_hex(remote_body) != story_sha:
             missing.append("需求系统上的正文（design.md）与当前 AR/story.md SHA-256 不一致：归档不一致（mismatch）")
     return missing
 
@@ -936,11 +831,11 @@ def observe(
         return facts
 
     if kind == "story":
-        sd = _unpack_story_delivery(story_delivery(root, features_dir, feature, story_build))
+        sd = story_delivery(root, features_dir, feature, story_build)
         if sd["ok"] and end_at["delivery"] == "submitted":
             missing = story_submitted(
                 root, features_dir, feature, system_dir,
-                product_status=None, story_build=story_build,
+                story_build=story_build,
             )
         else:
             missing = list(sd["problems"])

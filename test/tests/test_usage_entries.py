@@ -3,6 +3,8 @@ import hashlib
 import json
 import tempfile
 import unittest
+from unittest import mock
+import run_case
 from pathlib import Path
 
 from test_knowledge_task import consumer
@@ -31,6 +33,8 @@ class StoryCommandsRecordUse(unittest.TestCase):
             self.assertFalse(list(home.rglob(".usage*")))
             update("inputs","--request","仅改第一处文案")
             update("prepare")
+            with mock.patch.object(run_case,"REPO_ROOT",root):
+                self.assertEqual(["one"],run_case.update_round("T1")["open"])
             update("close",ok=False)
             self.assertFalse(ledger.exists())
             self.assertFalse(list(home.rglob(".usage*")))
@@ -64,4 +68,6 @@ class StoryCommandsRecordUse(unittest.TestCase):
             results["AR/story.md"]["sha256"]=hashlib.sha256(story.read_bytes()).hexdigest()
             update("close","--data",json.dumps(results),uid="two")
             self.assertFalse(update("close")["usage"]["changed"])
+            with mock.patch.object(run_case,"REPO_ROOT",root):
+                self.assertEqual(["one","two"],run_case.update_round("T1")["closed"])
             self.assertEqual(2,json.loads(ledger.read_bytes())["requirements"][key]["steps"]["story update"]["rounds"])
