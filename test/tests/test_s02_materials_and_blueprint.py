@@ -155,6 +155,25 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             self.assertEqual(doc.read_bytes(), (ws / row["original_path"]).read_bytes())
         self.assertCountEqual(with_media, [(ws / a["path"]).read_bytes() for a in init_res["images"]])
 
+        # 仅读取件交回的正文路径。由原生独立预期入口找关联图，不额外塞图片参数。
+        git_init_excluding_framework(ws)
+        sources = [item["readable_path"] for item in init_res["items"]]
+        heard = _run(["node", "-r", "ts-node/register/transpile-only", "-e", """
+          const [projectRoot, ...refs] = process.argv.slice(1);
+          const {prepareInitialDesignRun} = require('./scripts/utils/initial-design-delivery');
+          const {independentRequestSources} = require('./scripts/utils/independent-request-observations');
+          const {manifest} = prepareInitialDesignRun({projectRoot, frameworkRoot:projectRoot+'/framework',
+            feature:'ISSUE-206', adapter:'claude', requirement:'请开发 ISSUE-206 数字车钥匙分享需求。',
+            requirementSourceFiles:refs});
+          console.log(JSON.stringify(independentRequestSources(projectRoot, manifest)));
+        """, str(ws), *sources], ws / "framework/harness")
+        self.assertEqual(0, heard.returncode, heard.stderr)
+        seen = {item["source_ref"]: item for item in json.loads(heard.stdout)}
+        for source in sources:
+            self.assertEqual((ws / source).read_bytes(), seen[source]["text"].encode())
+        for image in init_res["images"]:
+            self.assertEqual("sha256:" + image["sha256"], seen[image["path"]]["sha256"])
+
         # 4) 已退出 next 子命令明拒
         p_next = _run(["node", str(cli), "next", "--feature", "ISSUE-206", "--project-root", str(ws), "--json"], ws)
         self.assertEqual(1, p_next.returncode)
@@ -269,6 +288,37 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
                 self.assertEqual(baseline, accepted["remote_baseline"])
                 auth = next(r["authority"] for r in records if r["item_id"] == "ar-AR90006")
                 self.assertEqual({"owner": "甲方", "formality": "non_formal_maintenance"}, auth)
+
+        # 单独取件不进入 Goal。真实 --prepare-source 结果交主观察入口，原件失效后不得沿用。
+        import end_target
+        import run_case as rc
+        from unittest import mock
+        root = _make_workspace(self.root / "only", with_adapters=True)
+        git_init_excluding_framework(root)
+        (sys_dir / "AR90006/design.md").write_bytes(original)
+        session.write_text(json.dumps({"type":"user", "uuid":"input", "sessionId":"offline", "cwd":str(root),
+                                      "timestamp":"2026-12-01T12:00:00Z",
+                                      "message":{"role":"user", "content":"请只拉取需求系统 AR90006 的材料。"}}) + "\n",
+                           encoding="utf8")
+        intent = {"user_id":"input","source":{"locator":"AR90006"},"publication":"none","source_only":True}
+        cmd = ["node", "-r", "ts-node/register/transpile-only", "scripts/check-component-blueprint.ts",
+               "--project-root", str(root), "--blueprint", "AR90006", "--prepare-source", "--session-ref",
+               str(session) + "#input", "--design-intent", json.dumps(intent), "--json"]
+        before = end_target.acquisition_snapshot(root, "doc/features", sys_dir)
+        only = _run(cmd, root / "framework/harness", env=env)
+        self.assertEqual(0, only.returncode, only.stderr + only.stdout)
+        trace = self.root / "trace"
+        trace.mkdir()
+        (trace / "events.jsonl").write_text(json.dumps({"type":"tool", "tool_name":"pwsh", "tool_call_id":"acquire",
+                                            "tool_input":{"command":subprocess.list2cmdline(cmd)},
+                                            "tool_status":"completed", "tool_output":only.stdout}), encoding="utf8")
+        with mock.patch.object(rc, "REPO_ROOT", root), mock.patch.dict(os.environ, env):
+            def observe():
+                return rc.observe_target("AR90006", {"kind":"source_only"}, None, out_dir=trace, before=before)
+            actual = observe()
+            self.assertTrue(actual["reached"], actual["missing"])
+            (root / actual["materials"]["batches"][0]["files"][0]).write_bytes(b"changed")
+            self.assertFalse(observe()["reached"])
 
         # 对接回 same 时只能从指定旧件读，校验的是渠道本次摘要。回件替身只模拟外部提供方。
         adapter = ws / "doc/extensions/devops/adapters/scripts/story.js"

@@ -4,7 +4,7 @@
 
 | kind | 到达的判据 |
 |---|---|
-| source_only | 材料批次已落盘（inbox / materials / fetched.json / materials.json），且不存在蓝图准入、工作单元施工、旧阶段 state.json 或远端上传副作用 |
+| source_only | 本次受理或 init 交回可读实物，逐件验摘要，旧单、工程和系统无越界变化 |
 | blueprint | 蓝图已准入，评审投影与这一版有效；不要求 Story 或施工单位 |
 | design_handoff | 蓝图已准入，至少一个活动施工单位，且每个都被原生判为可施工；不要求施工 |
 | delivery | 仅认同次原请求的 Maison 3.1 正式工程交付：初始设计投影 `complete=true`、`status=COMPLETED`、`next_action=delivery_completed`（排除只设计、只验、受阻和旧候选），对应工作单元和组合结论均有实际验收原件且无 counterexample / missing_evidence / 阻断质量缺陷；无蓝图/无拆分时按真实适用范围核（不签 B7、B8 或受管 I8） |
@@ -99,6 +99,7 @@ def observe_native(
     *,
     feature: str | None = None,
     run_id: str | None = None,
+    source_requests: tuple[str, ...] = (),
     story_initiated: bool = False,
     expected_results: list[str] | tuple[str, ...] | None = None,
 ) -> dict:
@@ -108,6 +109,8 @@ def observe_native(
         extra.extend(["--feature", feature])
     if run_id:
         extra.extend(["--run-id", run_id])
+    for request in source_requests:
+        extra.extend(["--source-request", request])
     if story_initiated:
         extra.append("--story-initiated")
     if expected_results:
@@ -414,72 +417,174 @@ DONE = ("closed", "reused", "not_applicable", "not_in_scope")
 def phase_state(phase: str, native: dict) -> tuple[str, list[str]]:
     """一个施工单位一个 3.1 作者方法的原生事实 → `(结论, 缺口)`。"""
     kind = native.get("kind")
-    if kind == "executed":
-        done = native.get("completion") or {}
-        if not done.get("summary"):
-            return "open", [f"{phase} 没有身份相符的原生完成证据"]
-        if not done.get("closure"):
-            return "open", [f"{phase} 还没正式收口（closure_status 不是 closed）"]
-        if done.get("verdict") != "PASS":
-            return "open", [f"{phase} 已收口但质量结论是 {done.get('verdict') or '缺失'}"]
-        fresh = native.get("freshness")
-        if fresh is not None and fresh.get("verdict") != "fresh":
-            changed = "、".join(fresh.get("changed_paths") or []) or "无物证清单"
-            return "open", [f"{phase} 的阶段物证不再新鲜（{fresh.get('verdict')}：{changed}）"]
-        return "closed", []
-    if kind == "satisfied":
-        why = [f"必需义务 {o} 不在执行链上，也没有承接证据" for o in native.get("unsatisfied") or []]
-        why += list(native.get("issues") or [])
-        return ("open", why) if why else ("reused", [])
+    if kind == "author":
+        return ("closed", []) if native.get("accepted") else ("open", ["本次作者工作尚未通过工作单元验收"])
+    if kind == "tool":
+        return ("closed", []) if native.get("successful") else ("open", [f"{phase} 当前候选的检查未通过"])
     if kind in ("not_applicable", "not_in_scope"):
         return kind, []
     return "open", [f"{phase} 没有原生事实（{kind or '未知'}）"]
 
 
-def _evaluate_source_only(root: Path, features_dir: str, feature: str, native: dict | None) -> tuple[bool, list[str], dict[str, Any]]:
-    """纯取材终点：材料批次已落盘，且零蓝图准入、零工作单元施工、零旧 state.json、零远端上传副作用。"""
-    mat = (native or {}).get("materials")
-    if not isinstance(mat, dict):
-        fdir = root / features_dir / feature
-        inbox = fdir / "inbox"
-        inbox_files = [
-            p.relative_to(inbox).as_posix()
-            for p in inbox.rglob("*")
-            if p.is_file() and not p.name.startswith(".") and p.name.lower() != "readme.md"
-            and "review" not in p.relative_to(inbox).parts[:1]
-        ] if inbox.is_dir() else []
-        mat_dir = fdir / "materials"
-        batch_files = [
-            p.relative_to(mat_dir).as_posix()
-            for p in mat_dir.rglob("*")
-            if p.is_file() and not p.name.startswith(".")
-        ] if mat_dir.is_dir() else []
-        mat = {
-            "has_batch": bool(inbox_files or batch_files or (fdir / "AR/story-src/materials.json").is_file() or (fdir / "AR/story-src/fetched.json").is_file()),
-            "inbox_files": sorted(inbox_files),
-            "batch_files": sorted(batch_files),
-            "materials_json": (fdir / "AR/story-src/materials.json").is_file(),
-            "fetched_json": (fdir / "AR/story-src/fetched.json").is_file(),
-            "has_blueprint": (fdir / "blueprint/component-blueprint.yaml").is_file(),
-            "has_goal_runs": (fdir / "goal-runs").is_dir() and any(p.is_dir() for p in (fdir / "goal-runs").iterdir()),
-            "has_state_json": (fdir / "AR/story-src/state.json").is_file(),
-            "has_publish_json": (fdir / "AR/story-src/publish.json").is_file(),
-        }
-    missing: list[str] = []
-    if not mat.get("has_batch"):
-        missing.append("尚未发现落盘的材料批次（inbox/、materials/、fetched.json 或 materials.json 均为空）")
-    if mat.get("has_blueprint"):
-        missing.append("纯取材终点不应产生蓝图副作用（已出现 blueprint/component-blueprint.yaml）")
-    if mat.get("has_goal_runs"):
-        missing.append("纯取材终点不应产生施工/设计运行副作用（已出现 goal-runs/）")
-    if mat.get("has_state_json"):
-        missing.append("纯取材终点不应创建旧阶段状态（已出现 AR/story-src/state.json）")
-    if mat.get("has_publish_json"):
-        missing.append("纯取材终点不应触发远端上传副作用（已出现 AR/story-src/publish.json）")
-    return not missing, missing, mat
+def acquisition_snapshot(root: Path, features_dir: str, system: Path | None = None) -> dict[str, str]:
+    """取件前后核本地原件、交付目录、业务源码与模拟系统。排除框架、工具缓存和维护日志。"""
+    from run_multi_case import snapshot_workspace_sources
+
+    files = {}
+    for label, base in ((features_dir, root / features_dir), ("doc/reports", root / "doc/reports"),
+                        ("@system", system)):
+        if base and base.is_dir():
+            for path in base.rglob("*"):
+                if path.is_file():
+                    files[f"{label}/{path.relative_to(base).as_posix()}"] = _sha256_hex(path.read_bytes())
+    for key, value in snapshot_workspace_sources(root)["files"].items():
+        files[key] = value["sha256"]
+    for key in ("doc/usage.json", "framework.config.json"):
+        if (root / key).is_file():
+            files[key] = _sha256_hex((root / key).read_bytes())
+    return files
 
 
-def _check_work_unit_results(label_prefix: str, disp: dict[str, Any] | None) -> list[str]:
+def _argument(cmd: list[str], name: str) -> str | None:
+    for i, word in enumerate(cmd):
+        if word == name and i + 1 < len(cmd):
+            return cmd[i + 1]
+        if word.startswith(name + "="):
+            return word.split("=", 1)[1]
+    return None
+
+
+def current_handoff(events_path: Path, feature: str) -> tuple[str | None, list[tuple[list[str], dict]]]:
+    """同一 Case 本轮的实际受理与取件回件。外层运行号和只读查看均不授予交付身份。"""
+    from measure_run import _iter_events, invocation, receipt, tool_call_view
+
+    run_id = None
+    batches = []
+    if not events_path.is_file():
+        return run_id, batches
+    calls, _ = tool_call_view(list(_iter_events(events_path)))
+    for call in calls:
+        cmd = invocation(call)
+        if not cmd:
+            continue
+        data = receipt(call)
+        if cmd[:2] == ["story-cli.mjs", "init"]:
+            if (_argument(cmd, "--feature") or (cmd[2] if len(cmd) > 2 else None)) == feature:
+                batches.append((cmd, data))
+            continue
+        if cmd[0] not in {"goal-mode-entry.ts", "goal-runner.ts", "check-component-blueprint.ts"}:
+            continue
+        subject = _argument(cmd, "--feature") or _argument(cmd, "--blueprint") or data.get("feature")
+        if subject is None and data.get("type") == "goal_run_prepared" and data.get("manifest"):
+            path = Path(data["manifest"])
+            if path.parent.name == data.get("run_id") and path.parent.parent.name == "goal-runs":
+                subject = path.parent.parent.parent.name
+        if subject and subject != feature:
+            continue
+        if "--prepare-source" in cmd or data.get("type") in {"design_source_prepared", "design_source_waiting"}:
+            batches.append((cmd, data))
+        if cmd[0] == "check-component-blueprint.ts" or "--observe" in cmd:
+            continue
+        if "--prepare-run" in cmd or "--next" in cmd:
+            run_id = None
+        if not any(flag in cmd for flag in ("--prepare-run", "--next", "--report-result", "--resume", "--detach")):
+            continue
+        if data.get("type") not in {"goal_run_prepared", "goal_session_result", "phase_execute_request",
+                                    "goal_session_report_received", "goal_detach_result"}:
+            continue
+        ref = data.get("delivery_run_id") or data.get("run_id")
+        if subject == feature and isinstance(ref, str) and ref and Path(ref).name == ref:
+            run_id = ref
+    return run_id, batches
+
+
+def _evaluate_source_only(root: Path, features_dir: str, feature: str, before: dict | None,
+                          batches: list, system: Path | None, native: dict) -> tuple[bool, list[str], dict]:
+    if before is None or not batches:
+        return False, ["缺少本次取件前快照或实际取件回件"], {}
+    after = acquisition_snapshot(root, features_dir, system)
+    changed = {k for k in before.keys() | after.keys() if before.get(k) != after.get(k)}
+    accepted, gaps, allowed = [], [], set()
+    problems = []
+
+    def checked(filename, sha=None):
+        file = (root / filename).resolve()
+        rel = file.relative_to(root.resolve()).as_posix()
+        if not file.is_file() or not file.stat().st_size:
+            raise ValueError("材料缺失或为空 " + rel)
+        digest = _sha256_hex(file.read_bytes())
+        if sha is not None and digest != sha.removeprefix("sha256:"):
+            raise ValueError("材料与回件摘要不符 " + rel)
+        return rel, digest
+
+    for cmd, data in batches:
+        try:
+            paths = []
+            if cmd[:2] == ["story-cli.mjs", "init"]:
+                if data.get("feature") != feature or not data.get("ok") or data.get("status") not in ("complete", "partial"):
+                    raise ValueError(data.get("unlock_condition") or "缺少本次 init 完整可读回件")
+                dest = (root / data["destination"]).resolve().relative_to(root.resolve()).as_posix()
+                explicit = _argument(cmd, "--out")
+                if explicit:
+                    if (root / explicit).resolve() != (root / dest).resolve():
+                        raise ValueError("批次与本次指定的位置不一致")
+                elif not dest.startswith(f"{features_dir}/{feature}/materials/batch-"):
+                    raise ValueError("回件不是本单取件目录")
+                if dest in ("", ".", features_dir, f"{features_dir}/{feature}") or dest.startswith("@system/"):
+                    raise ValueError("无独立批次")
+                for doc in data["items"]:
+                    if not doc.get("original_sha256") or not doc.get("original_path"):
+                        raise ValueError("缺原件路径或摘要")
+                    if not doc.get("readable_path"):
+                        continue
+                    if not doc.get("readable_sha256"):
+                        raise ValueError("缺可读稿摘要")
+                    for kind in ("original", "readable"):
+                        paths.append(checked(doc[kind + "_path"], doc[kind + "_sha256"])[0])
+                for image in data["images"]:
+                    if not image.get("sha256"):
+                        raise ValueError("缺图片摘要")
+                    paths.append(checked(image["path"], image["sha256"])[0])
+                for review in data.get("reviews", []):
+                    checked(review["path"], review["sha256"])
+                gaps.extend(data["missing"])
+            else:
+                if data.get("type") != "design_source_prepared" and data.get("status") != "PREPARED":
+                    raise ValueError("未取得本轮原生取件成功回件")
+                src = data["external_source"]
+                verified = next((item for item in native.get("sources", [])
+                                 if item["request_file"] == data["request_file"] and item["external_source"] == src), None)
+                if not verified:
+                    raise ValueError("取件回件与原生签收不符")
+                dest = Path(src["materialization"]).parent.as_posix()
+                paths = verified["files"]
+                allowed.add(verified["request_file"])
+                allowed.update(path for path in verified["inputs"] if path not in before)
+                gaps.extend(src.get("missing_materials", []))
+            if not paths or any(not f.startswith(dest + "/") for f in paths):
+                raise ValueError("缺少本批可读材料或文件越界")
+            # 已有原件不允许借指定 --out 重写。独立取件只允许新增本批材料。
+            for key in changed:
+                if not key.startswith(dest + "/") or key in before:
+                    continue
+                child = key[len(dest) + 1:].split("/", 1)[0]
+                if child in ("originals", "readable", "media", "requirement-source-materialization.json") or child.startswith("remote-"):
+                    allowed.add(key)
+            accepted.append({"destination": dest, "files": paths, "reused": all(f in before for f in paths)})
+        except (KeyError, TypeError, OSError, ValueError, AttributeError) as error:
+            problems.append(str(error))
+    unexpected = sorted(changed - allowed)
+    if unexpected:
+        problems.append("取件越界或改动已有文件：" + "、".join(unexpected[:10]))
+    return bool(accepted) and not problems, problems, {
+        "has_batch": bool(accepted), "batches": accepted, "missing": gaps,
+        "status": "partial" if accepted and gaps else "complete" if accepted else "unavailable",
+        "unexpected_changes": unexpected,
+    }
+
+
+def _check_work_unit_results(label_prefix: str, disp: dict[str, Any] | None, run_id: str | None, *,
+                             parent: bool = False, direct: bool = False) -> list[str]:
     """核查工作单元或整单 current_disposition 的实际验收原件与独核结果。"""
     if not isinstance(disp, dict):
         return [f"{label_prefix}缺少原生 current_disposition 核验原件"]
@@ -488,8 +593,14 @@ def _check_work_unit_results(label_prefix: str, disp: dict[str, Any] | None) -> 
         reasons = [str(r) for r in (disp.get("reasons") or []) if str(r).strip()]
         issues.append(f"{label_prefix}未通过原生完成准入（completionEligible=false）：{'；'.join(reasons) or '无细项'}")
     results = disp.get("workUnitResults")
-    if isinstance(results, list):
-        if len(results) == 0:
+    if not run_id or disp.get("run_id") != run_id:
+        issues.append(label_prefix + " 缺少原单关联的当前工作单元")
+    if not parent and (not disp.get("candidateSha256") or disp.get("verificationComplete") is not True):
+        issues.append(label_prefix + " 缺当前候选或适用验收结论")
+    if not isinstance(results, list):
+        issues.append(label_prefix + " 缺少 workUnitResults 验收原件")
+    else:
+        if not results and not direct:
             issues.append(f"{label_prefix}的 workUnitResults 为空：缺少独立验收原件")
         for idx, item in enumerate(results, start=1):
             st = str((item or {}).get("status") or "unknown")
@@ -500,6 +611,8 @@ def _check_work_unit_results(label_prefix: str, disp: dict[str, Any] | None) -> 
             elif st == "missing_evidence":
                 actual = str((item or {}).get("actual") or "").strip()
                 issues.append(f"{label_prefix}缺少独立验收证据（#{num} missing_evidence）：{actual or '未取证'}")
+            elif st == "satisfied" and (not item.get("actual") or not item.get("evidence")):
+                issues.append(f"{label_prefix}验收项 #{num} 没有实际结果或证据")
             elif st != "satisfied":
                 issues.append(f"{label_prefix}验收项 #{num} 状态为 {st}（未达到 satisfied）")
     defects = disp.get("qualityDefects")
@@ -511,67 +624,51 @@ def _check_work_unit_results(label_prefix: str, disp: dict[str, Any] | None) -> 
     return issues
 
 
-def _evaluate_delivery(native: dict[str, Any], feature: str) -> tuple[bool, list[str]]:
-    """3.1 工程闭环终点：只认同次原请求的正式工程交付，排除只设计、只验、受阻、等待与未过独核。"""
+def _evaluate_delivery(native: dict[str, Any], feature: str, run_id: str | None = None) -> tuple[bool, list[str]]:
+    """原单投影已经合入适用的组装结论。无组合承诺时父单没有独立的候选摘要。"""
     missing = list(native.get("problems") or [])
-    if native.get("framework_verified") is False:
+    if native.get("framework_verified") is not True:
         return False, missing or ["隔离工作区固定包身份未通过只读核验"]
-
     dp = native.get("delivery_projection")
     if not isinstance(dp, dict):
-        return False, [*missing, f"需求 {feature} 尚未产生 Maison 3.1 原生运行投影（goal-runs 缺失或尚未受理）"]
-
-    dp_feature = str(dp.get("feature") or "")
-    if dp_feature and dp_feature != feature:
-        missing.append(f"原生投影归属 feature={dp_feature} 与本单 {feature} 不一致")
-
-    kind = str(dp.get("kind") or "")
-    if kind == "initial_design_delivery":
-        target = dp.get("completion_target")
-        if target == "verification":
-            missing.append("当前运行为仅验证终点（completion_target=verification），不算正式工程交付")
-        elif target == "design":
-            missing.append("当前运行为仅设计终点（completion_target=design），尚未完成工程施工交付")
-        status = str(dp.get("status") or "")
-        if status != "COMPLETED":
-            missing.append(f"原生初始设计交付状态为 {status or 'UNKNOWN'}（非 COMPLETED）")
-        if dp.get("complete") is not True:
-            missing.append("原生初始设计交付投影 complete != true")
-        next_action = str(dp.get("next_action") or "")
-        if next_action and next_action != "delivery_completed":
-            missing.append(f"原生交付仍待后续动作（next_action={next_action}），退出码 0 亦可能是等待/恢复")
-        for iss in dp.get("issues") or []:
-            if str(iss).strip():
-                missing.append(f"原生交付缺口：{iss}")
-        disp = dp.get("current_disposition")
-        missing.extend(_check_work_unit_results("原单", disp))
-        # 若有蓝图及活动施工单位，逐个关联核查其设计与工作单元验收原件
-        bp = native.get("blueprint") or {}
-        if bp.get("status") == "ok" and not bp.get("admitted"):
-            missing.append(f"蓝图 {native.get('blueprint_id') or feature} 尚未准入")
-        for unit in native.get("units") or []:
-            cid = unit.get("change_unit_id") or unit.get("feature_id") or "CU"
-            verdict = (unit.get("design") or {}).get("verdict")
-            if verdict != "constructable":
-                missing.append(f"施工单位 {cid} 设计判定为 {verdict}")
-            wue = unit.get("work_unit_evidence")
-            if isinstance(wue, dict):
-                if wue.get("error"):
-                    missing.append(f"施工单位 {cid} 工作单元原件不可读：{wue['error']}")
-                else:
-                    missing.extend(_check_work_unit_results(f"施工单位 {cid} ", wue))
-    elif kind == "goal_run":
-        status = str(dp.get("status") or "")
-        if status not in ("COMPLETED", "CHAIN_SLICE_COMPLETED"):
-            missing.append(f"原生运行状态为 {status or 'UNKNOWN'}（未完成）")
-        if dp.get("complete") is not True:
-            missing.append("原生 feature 完成评估未通过（complete != true）")
-        for iss in dp.get("issues") or []:
-            if str(iss).strip():
-                missing.append(f"原生运行缺口：{iss}")
-    else:
-        missing.append(f"无法识别的原生交付投影类型：{kind or '缺失'}")
-
+        return False, [*missing, f"需求 {feature} 尚未产生可核的本次原生运行投影"]
+    current = dp.get("run_id")
+    if (not run_id or dp.get("request_run_id") != run_id or not current
+            or current != native.get("run_id") or dp.get("feature") != feature):
+        missing.append("缺本次原请求与正式运行身份，不能沿用其他运行")
+    end = dp.get("run_end") or {}
+    target = dp.get("completion_target") or end.get("completion_target")
+    if end.get("completion_target") in ("design", "verification", "source_only"):
+        target = end["completion_target"]
+    if target not in (None, "feature", "request", "direct"):
+        label = {"verification": "仅验证", "design": "仅设计", "source_only": "仅取件"}.get(target, "其他")
+        missing.append(f"{label} completion_target={target}，不签工程交付")
+    if dp.get("origin_gap"):
+        missing.append("原始请求不可核：" + str(dp["origin_gap"]))
+    if end.get("run_id") != current or end.get("status") != "COMPLETED":
+        missing.append("本单缺少有效的工程 run_end")
+    if dp.get("status") != "COMPLETED" or dp.get("complete") is not True or dp.get("current"):
+        missing.append(f"原生交付状态为 {dp.get('status')}，未完成或仍在执行")
+    if dp.get("kind") == "initial_design_delivery":
+        if dp.get("next_action") != "delivery_completed":
+            missing.append(f"原单仍待后续动作 {dp.get('next_action')}")
+    elif dp.get("kind") != "goal_run":
+        missing.append("缺少原生交付类别")
+    missing.extend(str(issue) for issue in dp.get("issues") or [])
+    units = native.get("units") or []
+    owned = dp.get("owned_runs") or {}
+    bp = native.get("blueprint") or {}
+    if bp.get("status") not in (None, "missing") and not bp.get("admitted"):
+        missing.append("蓝图尚未准入")
+    if owned and not units:
+        missing.append("已绑定施工单元但缺少当前设计与验收原件")
+    missing.extend(_check_work_unit_results("原单", dp.get("current_disposition"), current,
+                                            parent=bool(units), direct=dp.get("direct") is True))
+    for unit in units:
+        label = "施工单位 " + str(unit.get("change_unit_id"))
+        if (unit.get("design") or {}).get("verdict") != "constructable":
+            missing.append(label + " 设计未准入")
+        missing.extend(_check_work_unit_results(label, unit.get("work_unit_evidence"), owned.get(unit["feature_id"])))
     return not missing, missing
 
 
@@ -606,7 +703,7 @@ def _native_business_facts(native: dict | None) -> tuple[dict[str, Any], dict[st
     if isinstance(dp, dict):
         status = str(dp.get("status") or "")
         next_action = str(dp.get("next_action") or "")
-        complete = bool(dp.get("complete")) and status in ("COMPLETED", "CHAIN_SLICE_COMPLETED")
+        complete = bool(dp.get("complete")) and status == "COMPLETED"
         if dp.get("kind") == "initial_design_delivery":
             complete = complete and next_action == "delivery_completed"
         if complete:
@@ -661,14 +758,24 @@ def observe(
     system_dir: Path | None = None,
     user_choice_evidence: dict | None = None,
     run_id: str | None = None,
+    before: dict | None = None,
+    batches: list | None = None,
+    assembly: dict | None = None,
 ) -> dict:
     """终点到了没有：`{end_at, reached, missing, delivery_projection, product_status, publish_state,
     product_work_remaining, unknown, available_next, blueprint_id, blueprint, units, delivery?, materials?}`。"""
     blueprint = blueprint_of(root, features_dir, feature, case)
     phases = responsible_phases(end_at, start_phase)
+    requests = tuple(data["request_file"] for _, data in batches or [] if isinstance(data.get("request_file"), str)
+                     and (root / data["request_file"]).resolve().is_relative_to(root.resolve()))
     native = observe_native(
         root, blueprint or "", phases, settle=settle, feature=feature, run_id=run_id,
+        source_requests=requests if end_at["kind"] == "source_only" else (),
     )
+    if assembly is not None and any(not assembly.get(k) or assembly[k] != (native.get("framework_pin") or {}).get(k)
+                                    for k in ("tree_oid", "release_commit", "source_commit")):
+        native["framework_verified"] = False
+        native.setdefault("problems", []).append("本次装配回执与工作区固定包不符")
     product_status, product_work_remaining, prod_unknown = _native_business_facts(native)
     publish_state: dict[str, Any] = {"state": "not_applicable", "applicable": False, "status": None}
     dp = native.get("delivery_projection") if isinstance(native, dict) else None
@@ -688,6 +795,7 @@ def observe(
         "blueprint": native.get("blueprint") if isinstance(native, dict) else None,
         "delivery_projection": dp,
         "run_id": native.get("run_id") if isinstance(native, dict) else None,
+        "framework_pin": native.get("framework_pin") if isinstance(native, dict) else None,
         "units": [],
         "materials": native.get("materials") if isinstance(native, dict) else None,
         "product_status": product_status,
@@ -702,8 +810,20 @@ def observe(
 
     kind = end_at["kind"]
     if kind == "source_only":
-        reached, missing, mat = _evaluate_source_only(root, features_dir, feature, native)
-        facts.update(reached=reached, missing=missing, materials=mat)
+        reached, missing, mat = _evaluate_source_only(root, features_dir, feature, before, batches or [], system_dir, native)
+        if native.get("framework_verified") is not True or native.get("problems"):
+            reached = False
+            missing.extend(native.get("problems") or ["隔离包身份未核"])
+        if run_id:
+            reached = False
+            missing.append("本次已受理工程运行，超出纯取件范围")
+        known = native.get("framework_verified") is True and bool(reached or missing and batches)
+        facts.update(reached=reached, missing=missing, materials=mat, unknown=not known,
+                     product_status={"state": "known" if known else "unknown", "unknown": not known,
+                                     "outcome": "complete" if reached else "blocked", "work_remaining": not reached},
+                     product_work_remaining={"known": known, "unknown": not known,
+                                             "has_remaining": not reached if known else None, "reasons": missing},
+                     available_next=[])
         return facts
 
     if kind == "story":
@@ -729,7 +849,12 @@ def observe(
         return facts
 
     if kind == "delivery":
-        reached, missing = _evaluate_delivery(native, feature)
+        reached, missing = _evaluate_delivery(native, feature, run_id)
+        if not reached and product_status.get("outcome") == "complete":
+            product_status.update(outcome="blocked", next="inspect", work_remaining=True)
+            product_work_remaining.update(has_remaining=True, reasons=missing)
+        facts.update(engineering_completed=reached, available_next=_build_neutral_next(
+            unknown=prod_unknown, product_work_remaining=product_work_remaining, product_status=product_status))
         for unit in native.get("units") or []:
             scope = unit.get("scope") or {}
             row = {

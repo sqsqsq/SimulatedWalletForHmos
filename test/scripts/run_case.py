@@ -1775,27 +1775,24 @@ def collect_segment_user_choice_evidence(case_id: str, *, run_id: str = "", segm
 
 
 def observe_target(feature: str, end_at: dict, case: dict | None, start_phase: str = "intake", *,
-                   user_choice_evidence: dict | None = None) -> dict:
+                   user_choice_evidence: dict | None = None, out_dir: Path | None = None,
+                   before: dict | None = None) -> dict:
     """终点的原生观测（见 end_target.observe）：到没到、缺什么、逐施工单位的身份与各阶段结论。
 
     阶段完成读原生完成证据与执行范围，不跑会写回执的 check-receipt；无关的提交不影响结论，材料与绑定变了才失效（原生新鲜度判）。
     """
     system = os.environ.get("STORY_REQUIREMENT_SYSTEM_DIR", "").strip()
+    run_id, batches = end_target.current_handoff(out_dir / "events.jsonl", feature) if out_dir else (None, [])
+    assembly = None
+    if out_dir and out_dir.parent.parent.name == "cases":
+        boundary = out_dir.parents[2] / "workspace-boundary.json"
+        if boundary.exists():
+            assembly = json.loads(boundary.read_bytes()).get("framework") or {}
     return end_target.observe(REPO_ROOT, FEATURES_DIR, feature, end_at, case=case,
+                              run_id=run_id, before=before, batches=batches, assembly=assembly,
                               story_build=str(CFG["gates"]["story_build"]), start_phase=start_phase,
                               system_dir=Path(system) if system else None,
                               user_choice_evidence=user_choice_evidence)
-
-
-def story_registered(feature: str) -> bool:
-    """需求成文登记过没有（读 schema: 1 state.json）——续话分流用；交付门是否通过由终点观测判。"""
-    state_file = REPO_ROOT / FEATURES_DIR / feature / "AR" / "story-src" / "state.json"
-    try:
-        doc = json.loads(state_file.read_text(encoding="utf-8").lstrip("\ufeff"))
-        story = doc.get("story") or {}
-        return doc.get("schema") == 1 and bool(story.get("registered_at")) and bool(story.get("story_sha256"))
-    except (OSError, ValueError):
-        return False
 
 
 def update_round(feature: str) -> dict:
@@ -1998,7 +1995,8 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
             case_dir=(out_dir.parent if out_dir is not None else None),
             run_dir=out_dir,
         )
-    seen = observe_target(feature, end_at, case, start_phase, user_choice_evidence=user_choice_evidence)
+    seen = observe_target(feature, end_at, case, start_phase, user_choice_evidence=user_choice_evidence,
+                          out_dir=out_dir, before=(state or {}).get("acquisition_before"))
     responsible = end_target.responsible_phases(end_at, start_phase)
     later = () if end_at["kind"] == "delivery" else PHASE_ORDER
     beyond = [f"{phase}@{u['change_unit_id']}" for u in seen["units"] for phase in later
@@ -2017,9 +2015,13 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
     facts = {
         "end_at": end_target.label(end_at),
         "target_closed": seen["reached"],
+        "engineering_completed": seen.get("engineering_completed", False),
+        "maison_run_id": seen.get("run_id"),
+        "framework_pin": seen.get("framework_pin"),
         # 本地阅读按产品自己的派生结果记，与业务闭环分开；读不出如实记 unknown，不当完成
-        "reading": reading_facts(REPO_ROOT / FEATURES_DIR / feature,
-                                 story_required=end_at["kind"] == "story" and bool(seen["reached"])),
+        "reading": ({"state": "not_applicable", "why": "仅取件不处理旧稿"} if end_at["kind"] == "source_only"
+                    else reading_facts(REPO_ROOT / FEATURES_DIR / feature,
+                                       story_required=end_at["kind"] == "story" and bool(seen["reached"]))),
         "target_missing": seen["missing"],
         "blueprint_id": seen.get("blueprint_id"),
         "blueprint": seen.get("blueprint"),
@@ -2034,7 +2036,6 @@ def closure_facts(feature: str, start_phase: str, end_at: dict, case: dict | Non
         "product_work_remaining": pwr,
         "unknown": prod_unknown,
         "available_next": list(seen.get("available_next") or []),
-        "story_registered": story_registered(feature),
         "beyond_target_evidence": beyond,
         "responsible_phases": list(responsible),
     }
@@ -2236,8 +2237,8 @@ def build_phase_results(feature: str, start_phase: str, gates: dict[str, str],
                         facts: dict) -> dict[str, dict[str, Any]]:
     """每个结果一份记录：需求交付（story 起跑时）与每个施工单位的每个负责阶段（`<阶段>@<施工单位>`）。"""
     output: dict[str, dict[str, Any]] = {}
-    if start_phase in ("intake", "story"):
-        registered = story_registered(feature)
+    if str(facts.get("end_at", "")).startswith("story:"):
+        registered = (facts.get("delivery") or {}).get("ok") is True
         output["story"] = {
             "phase": "story", "applicable": True,
             "execution_status": "completed" if registered else "not_reached",
@@ -2251,7 +2252,7 @@ def build_phase_results(feature: str, start_phase: str, gates: dict[str, str],
         for phase, row in (unit.get("phases") or {}).items():
             key = f"{phase}@{unit['change_unit_id']}"
             native = row.get("native") or {}
-            executed = native.get("kind") == "executed" and (native.get("completion") or {}).get("summary")
+            executed = native.get("kind") in ("author", "tool") and row["state"] == "closed"
             output[key] = {
                 "phase": phase, "change_unit_id": unit["change_unit_id"], "feature_id": unit["feature_id"],
                 "applicable": True,
@@ -3082,22 +3083,6 @@ def _run_logged_gate(command: list[str], *, cwd: Path, log_path: Path,
         log_path=log_path)
 
 
-def run_phase_harness(feature: str, phase: str,
-                      out_dir: Path, tag: str | None = None) -> tuple[str, dict[str, Any]]:
-    """跑 framework 自己的阶段 harness；只调用发布件，不修改 framework。
-
-    需求交付门只认识需求与成文，对施工单位的契约、源码一无所知。真正判这些的是 framework 的
-    `harness-runner.ts --phase <p>`，它按 workflow 的规则集跑。
-    """
-    command = ["npx", "ts-node", "harness-runner.ts", "--phase", phase,
-               "--feature", feature]
-    cwd = REPO_ROOT / "framework" / "harness"
-    log_path = out_dir / f"gate_harness_{phase}{'_' + tag if tag else ''}.log"
-    completed, diagnosis = _run_logged_gate(
-        command, cwd=cwd, log_path=log_path, shell=(os.name == "nt"))
-    return ("pass" if completed is not None and completed.returncode == 0 else "fail"), diagnosis
-
-
 def _gate_diagnosis(cp: subprocess.CompletedProcess, *, command: list[str] | None = None,
                     cwd: Path | None = None, elapsed_sec: float = 0,
                     log_path: Path | None = None) -> dict:
@@ -3247,42 +3232,19 @@ def run_gates(feature: str, out_dir: Path, facts: dict, *,
     diagnostics: dict[str, Any] = {}
     diagnostics_path = out_dir / "gate_diagnostics.json"
 
-    if start_phase in ("intake", "story"):
-        gates.update(_run_story_gates(feature, out_dir, feed))
-        try:
-            diagnostics.update(json.loads(diagnostics_path.read_text(encoding="utf-8")))
-        except (OSError, json.JSONDecodeError):
-            diagnostics["story_gates"] = {"status": "diagnostics_unavailable"}
-
-    # 只为**本轮负责且实际到达过**的阶段跑 harness。没执行过的阶段跑出来的 FAIL
-    # 只说明“没跑过”，还会污染 framework 的全局阶段槽。
+    # 观察采用该次结构检查和受管工作单元结果，不重复签发或为纯取件另跑成文检查。
+    if "story_build_check" in expected_gate_names(start_phase, facts):
+        delivery = facts.get("delivery") or {}
+        if "ok" in delivery:
+            gates["story_build_check"] = "pass" if delivery["ok"] else "fail"
+        diagnostics["story_build_check"] = delivery
     for unit in facts.get("units") or []:
-        for phase in facts.get("responsible_phases") or []:
-            name = f"harness_{phase}@{unit['change_unit_id']}"
-            row = (unit.get("phases") or {}).get(phase) or {}
-            native = row.get("native") or {}
-            if native.get("kind") != "executed":
-                gates[name] = "skipped"
-                diagnostics[name] = {"status": "skipped", "reason": f"冻结范围不执行这一阶段（{row.get('state')}）：{'；'.join(row.get('missing') or []) or '原生事实成立'}"}
-                continue
-            if not (native.get("completion") or {}).get("summary"):
-                gates[name] = "skipped"
-                diagnostics[name] = {"status": "skipped", "reason": "原生没有这一阶段身份相符的完成证据：阶段还没执行完，不为它空跑 harness"}
-                continue
-            # **已闭环的阶段不重跑**：harness 每跑一次都重新派生 verifier subject，
-            # 跑完 summary 记的就是一个没有报告的 subject——观察动作改了被观察物。
-            # 它自己定稿的那份 summary 已经回答了「这个阶段过没过」，读它就够。
-            if row.get("state") == "closed":
-                gates[name] = "pass"
-                diagnostics[name] = {
-                    "status": "pass", "source": "existing_summary",
-                    "reason": "阶段已闭环（原生完成证据身份相符、收口且通过，物证新鲜），读既有结论；"
-                              "重跑 harness 会换掉 verifier subject，把被观察的产物改成未闭环",
-                }
-                continue
-            gate_status, diagnosis = run_phase_harness(unit["feature_id"], phase, out_dir, tag=unit["change_unit_id"])
-            gates[name] = gate_status
-            diagnostics[name] = diagnosis
+        for method in facts.get("responsible_phases") or []:
+            name = f"harness_{method}@{unit['change_unit_id']}"
+            row = (unit.get("phases") or {}).get(method) or {}
+            observed = (row.get("native") or {}).get("kind") in ("author", "tool")
+            gates[name] = ("pass" if row.get("state") == "closed" else "fail") if observed else "skipped"
+            diagnostics[name] = row or {"status": "未观察到该方法的签发或执行"}
 
     if start_phase not in ("intake", "story"):
         current = compute_upstream_fingerprint(feature, start_phase, facts.get("units") or [])
@@ -3422,6 +3384,10 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                   initial_digest=resume_initial_doc.get("initial_digest"),
                   text=observe.shorten(str(resume_initial_doc.get("text") or ""), 300))
         runlog.event("会话续更", f"复用原 session {resume_session_id} 与原工作区从初段进入 update 段")
+    elif end_at["kind"] == "source_only":
+        # 取件可以在已有单上执行，历史稿和用户输入必须留在原位。
+        if not (REPO_ROOT / FEATURES_DIR / feature).exists():
+            result["workspace_seeded"] = seed_case_workspace(case_id, feature)
     elif should_migrate_feature_history(start_phase):
         result["feature_history"] = migrate_feature_history(feature, start_phase, out_dir, resolved_run_id)
         feed.emit("feature_history_migrated", **result["feature_history"])
@@ -3493,7 +3459,10 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                 "source_baseline_ready",
                 digest=source_manifest["pre_fingerprint"]["digest"][:16],
                 source_dirs=source_manifest["source_dirs"])
-        with (out_dir / "events.jsonl").open("w", encoding="utf-8") as fh:
+        if end_at["kind"] == "source_only":
+            state["acquisition_before"] = end_target.acquisition_snapshot(
+                REPO_ROOT, FEATURES_DIR, Path(req_sys_dir) if req_sys_dir else None)
+        with (out_dir / "events.jsonl").open("w", encoding="utf-8", buffering=1) as fh:
             initial_prompt = (
                 str(resume_initial_doc["text"]).strip()
                 if resume_initial_doc is not None
@@ -3633,9 +3602,11 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     feed.emit("host_concluded", turn=turns, reason=result["conclude_reason"])
                     break
                 if facts["target_closed"] and state.get("checkpoint_stage") != "update":
-                    follow = reading_turn(feature, start_phase in ("intake", "story"), reading_seen, result, interactive=interactive,
-                                          can_continue=run.get("status") == "succeeded" and bool(session_id),
-                                          ask=reading_reply)
+                    follow = None
+                    if end_at["kind"] != "source_only":
+                        follow = reading_turn(feature, end_at["kind"] == "story", reading_seen, result,
+                                              interactive=interactive, ask=reading_reply,
+                                              can_continue=run.get("status") == "succeeded" and bool(session_id))
                     if follow:
                         if interactive:
                             feed.emit("reply_consumed", turn=turns,
@@ -3751,7 +3722,7 @@ def foreground(case_id: str, *, prepared: bool, run_id: str | None = None,
                     # 交付之后还要施工设计时必须指名下一步（交付门的推荐链路是「评审→归档」，
                     # 笼统说「按推荐走」会让模型去归档然后宣布全链交付）。
                     reply_source = "auto_continue"
-                    done = story_registered(feature)
+                    done = (facts.get("delivery") or {}).get("ok") is True
                     nxt = end_target.first_open(facts) if done else None
                     stuck_turns = stuck_turns + 1 if nxt == stuck_phase else 1
                     stuck_phase = nxt

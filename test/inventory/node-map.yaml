@@ -1086,84 +1086,6 @@ nodes:
     parallel_risk: 无
     note: 保留为功能性；help 行数、status JSON 全等、error.rule 枚举与短卡关键词这几段删掉，或改成核「点名了哪个文件、给了哪条命令」。
     scenario: S0-6
-  test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_import_gate_decide_and_materialization_flow:
-    group: A
-    clauses:
-    - A2
-    - A5
-    - A8
-    - G3
-    stage: S1
-    capability: 物料与蓝图准入｜story-cli.mjs → 蓝图作者、独审及 Maison CU
-    guard: TSV 判据：A2/A5 真实 import/decide 材料未满足拒绝、有效采用后才物化。保留独有故障判别。
-    entry: story-cli.mjs next/import/decide/status（命令入口，含 --scope、--caption-image、--retire）；docx-svg.py --preview（脚本入口，只核退出码，L221）
-    upstream: ''
-    consequence: story-cli 从 inbox 取材批次与本地件 import，人答确认后重导不再重开材料门，import --scope 才写出 requirement-source-materialization.json；后果在 materials.json 与物化件上，其中 docx-svg.py --preview 只核退出码
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树链接）
-    note: 保留；docx-svg.py --preview 一段只核退出码，可并入材料导入断言或删去
-    scenario: S1-5
-  ? test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r1_and_r7_same_candidate_admission_and_reader_task
-  : group: A
-    clauses:
-    - G3
-    - A2
-    - A5
-    - A8
-    stage: S1
-    capability: 物料与蓝图准入｜story-cli.mjs → 蓝图作者、独审及 Maison CU
-    guard: R1 + R7：同名材料 + 换版人答进入 task.md；同一派单候选禁止手改 YAML，拦截无收件/错候选/过期回件/blocker，成功发布含 review_original 且重试幂等。
-    entry: story-cli.mjs next/import/decide/status/review --prepare/--receive/--admit/project（命令入口）；蓝图由 design_fixture.install_blueprint 放置（内部 materializeBlueprintReview/refreshBlueprintFingerprints 直调）；质询回件是测试手写的宿主回话替身
-    upstream: ''
-    consequence: story-cli 走换版人答与 review --prepare/--receive/--admit，无收件、错候选、过期回件与 blocker 都被拒且正式蓝图与投影字节不变，成功发布后正式蓝图带本轮 review_original、重试幂等
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树链接）；写仓内固定路径 output/evidence/2.0.9-b01-rework/r1-r7-replay.json（仅当 STORY_EXPORT_REWORK_EVIDENCE=1）
-    note: 保留
-    scenario: S2-1
-  test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r3_and_r4_material_gates_and_duplicate_meetings:
-    group: A
-    clauses:
-    - A5
-    - A6
-    - C5
-    - A2
-    - A8
-    - G3
-    stage: S1
-    capability: 物料与蓝图准入｜story-cli.mjs → 蓝图作者、独审及 Maison CU
-    guard: R3 + R4：本地/系统双线 S2 门禁、未签发拒收、补件停等、换版重问与走出 S2；
-    entry: story-cli.mjs next/import/decide/status/review --prepare/--receive/--admit/project/check（命令入口，含 --scope、--meeting-corrections）；蓝图由 design_fixture.install_blueprint 放置
-    upstream: ''
-    consequence: 本地与系统两条线的材料门（未签发拒收、补件停等、换版重问、--scope 后出 S2）、异目录同名会议独立版本与历史、纠偏合法与非法草稿的逐字节保全，最后经真实准入、Story 与读者任务送达已采纳依据
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树链接）；写仓内固定路径 output/evidence/2.0.9-b01-rework/r3-r4-gates-meetings.json（仅当 STORY_EXPORT_REWORK_EVIDENCE=1）
-    note: 保留
-    scenario: S1-5
-  ? test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_rc8_r1_blueprint_review_single_dispatch_incremental_scopes_and_four_states
-  : group: A
-    clauses:
-    - G3
-    - A2
-    - A5
-    - A8
-    stage: S1
-    capability: 物料与蓝图准入｜story-cli.mjs → 蓝图作者、独审及 Maison CU
-    guard: rc.8 R1：S3 唯一派单 task.md 自带审查规程与写操作四态；首轮全范围后两次局部修订都按受影响范围增量复派；
-    entry: story-cli.mjs next/status/review --prepare/--receive/--admit/project（命令入口）；开头另读产品文件 hooks/blueprint/author.md 的示例（L958-962）与 reviewer.md 的用字（L982-984）
-    upstream: ''
-    consequence: 三轮派审里后两轮只按受影响范围增量复派、派审中公共命令不重派，正式蓝图两轮后首轮结论一条不丢且本轮带 review_original；但开头读 author.md 示例核字段集、读 reviewer.md 与 next 卡核「写操作四态」用字，属锁提示词
-    legal_variant: 未记录
-    status: 有效
-    timing: 中
-    parallel_risk: 固定临时目录名（%TEMP%\story-framework-under-test 共享 Framework 树链接）
-    note: 当前红：抓出产品缺陷 R4（蓝图质询第三轮用局部回件代已收累计历史）；保留；删去读 author.md/reviewer.md 与 next 卡、task.md 用字的断言，只保留增量范围、结论不丢与 review_original
-    scenario: S2-4
   ? test_s02_s03_plugin_and_report_governance.py::S02ProviderAndPackagingTests::test_native_install_bridges_survive_removal_of_staged_source
   : group: H
     clauses:
@@ -1864,21 +1786,123 @@ nodes:
     parallel_risk: 无
     note: S01 保留
     scenario: S9-2
-  ? test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_collect_reader_sources_strict_matching_traceability_and_gaps
-  : group: A
-    clauses:
-    - A2
-    - A5
-    - A6
-    stage: S1
-    capability: 同单采用、用途分组与写前即分流
-    guard: 严格按单匹配无 [0] 兜底，冲突图不升格为采用图、双用途保留两条，坏源/缺件在 next 与 project 写前阻断且零落盘
-    entry: story-cli review --prepare / next / project 与 resolveAdoptedMaterials
-    upstream: 隔离模板真实导入、候选蓝图、冲突图与双用途图
-    consequence: 质询任务用途分清，坏源阻断写前零写入并指明责任
-    legal_variant: 合法采用与双用途引用
+  ? test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s02_maison31_manifest_readonly_entries_and_lossless_209_upgrade
+  : group: H
+    clauses: [H1, H2, H4]
+    stage: S0
+    capability: 升级后的实际调度
+    guard: 旧清单首次新增绑定
+    entry: install_extension、entries、adapt-scan、acquireExternalDesignSource
+    upstream: 本次隔离工程与实际回件
+    consequence: 取材和索引可用，坏件与漂移不签就绪
+    legal_variant: 保留停用选择与自有资产
     status: 有效
     timing: 中
-    parallel_risk: 无
-    note: S02 保留
+    parallel_risk: 隔离临时根
+    note: 原生安装回执与最终调度分别核对
+    scenario: S0-2
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_car_key_sharing_local_acquire_docx_media_and_init_stop
+  : group: A
+    clauses: [A2, A3, A4]
+    stage: S1
+    capability: 本地取件与原图
+    guard: 同名 Word 和后送图片
+    entry: story-cli init
+    upstream: 本次隔离工程与实际回件
+    consequence: 逐件打开并核对图文和换版
+    legal_variant: 保持旧版引用
+    status: 有效
+    timing: 中
+    parallel_risk: 隔离临时根
+    note: 本地来源不走外部单
+    scenario: S1-3
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_auto_topup_external_fetch_source_and_maison_31_validation
+  : group: A
+    clauses: [A1, A3, A8]
+    stage: S1
+    capability: 正式性和取材写界
+    guard: 外部单、无修订、缺本单正文
+    entry: prepareDesignRequestWithSource、independentRequestSources
+    upstream: 本次隔离工程与实际回件
+    consequence: 独立读者读到全部来源，仅明示件为正式要求
+    legal_variant: 无正式项也能读原件
+    status: 有效
+    timing: 中
+    parallel_risk: 隔离临时根
+    note: 原生消息为离线输入
+    scenario: S1-1
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_fetch_source_waiting_gates_256kib_unreadable_and_empty
+  : group: A
+    clauses: [A2, A4, A5]
+    stage: S1
+    capability: 可读性及材料缺失
+    guard: 超限、坏 Word、图片换版
+    entry: story-cli init、hook-runner
+    upstream: 本次隔离工程与实际回件
+    consequence: 受管件等待且保持原件，单独取件交回缺口
+    legal_variant: 部分可读与原样复用
+    status: 有效
+    timing: 中
+    parallel_risk: 隔离临时根
+    note: 按可读稿大小判限
+    scenario: S1-5
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_materials_import_and_resolve_adopted_without_state_json
+  : group: A
+    clauses: [A2, A3, A6]
+    stage: S1
+    capability: 同名会议更正与版本
+    guard: 不同来源同名材料
+    entry: story-cli import、resolveAdoptedMaterials
+    upstream: 本次隔离工程与实际回件
+    consequence: 按实际版本纠偏并保留历史原件
+    legal_variant: 不同目录下同名文档
+    status: 有效
+    timing: 中
+    parallel_risk: 隔离临时根
+    note: 只核更正绑定和原件保持
     scenario: S1-2
+  ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_four_class_delivery_and_source_only_endpoints_and_legacy_phase_rejection
+  : group: G
+    clauses: [G2, G4]
+    stage: S9
+    capability: 工程与纯取件终点
+    guard: 预置输入、旧进度和缺验收原件
+    entry: run_case.observe_target、end_target.observe
+    upstream: 本次隔离工程与实际回件
+    consequence: 验本次写集与同次工程验收
+    legal_variant: 无 CU 交付及已有单复用
+    status: 有效
+    timing: 中
+    parallel_risk: 隔离临时根
+    note: 工程完成不代签独审和使用记录
+    scenario: S9-1
+  ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_observe_target_is_strictly_read_only_and_checks_isolated_framework
+  : group: G
+    clauses: [G2, G4]
+    stage: S9
+    capability: 原单身份和只读投影
+    guard: 受理、候选变更及只验
+    entry: goal-mode-entry、run_case.closure_facts
+    upstream: 本次隔离工程与实际回件
+    consequence: 当前候选的适用检查有效才可交回
+    legal_variant: 直接变更按适用检查
+    status: 有效
+    timing: 中
+    parallel_risk: 隔离临时根
+    note: 使用隔离工具回件，不代表应用编译
+    scenario: S9-1
+  ? test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_cases_zero_leak_and_phase_state_and_measure_run_31_events
+  : group: G
+    clauses: [G4, G5]
+    stage: S13
+    capability: 测量与进度
+    guard: 只提及、重复和截断回件
+    entry: phase_state、measure_run.measure
+    upstream: 本次隔离工程与实际回件
+    consequence: 签发、实际动作和核验分列，输入缺证不补零
+    legal_variant: 零输入与缓存分列
+    status: 有效
+    timing: 中
+    parallel_risk: 隔离临时根
+    note: 未知的决定位置须现场复核
+    scenario: S13-1

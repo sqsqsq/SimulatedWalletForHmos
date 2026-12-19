@@ -42,26 +42,16 @@ def _has_local_story(workspace: Path, feature: str) -> bool:
 
 
 def _stage(workspace: Path, feature: str, closure: dict) -> str:
-    dp = closure.get("delivery_projection") if isinstance(closure.get("delivery_projection"), dict) else None
-    if isinstance(dp, dict):
-        kind = str(dp.get("kind") or "")
-        if kind == "initial_design_delivery":
-            if dp.get("complete") is True and dp.get("status") == "COMPLETED" and dp.get("next_action") == "delivery_completed":
-                return "completed"
-            stage = str(dp.get("stage") or "")
-            if stage in ("construction", "scope"):
-                return "construction"
-            if stage == "decompose":
-                return "design_handoff"
-            if stage in ("discovery", "blueprint", "design"):
-                return "blueprint"
-        elif kind == "goal_run":
-            if dp.get("complete") is True and dp.get("status") in ("COMPLETED", "CHAIN_SLICE_COMPLETED"):
-                return "completed"
-            return "construction"
-
-    if closure.get("target_closed") is True and str(closure.get("end_at") or "") == "delivery":
+    if closure.get("engineering_completed") is True:
         return "completed"
+    dp = closure.get("delivery_projection") or {}
+    stage = dp.get("stage")
+    if stage in ("construction", "scope") or dp.get("kind") == "goal_run":
+        return "construction"
+    if stage == "decompose":
+        return "design_handoff"
+    if stage in ("discovery", "blueprint", "design"):
+        return "blueprint"
 
     units = closure.get("units") or []
     if units:
@@ -83,15 +73,6 @@ def _stage(workspace: Path, feature: str, closure: dict) -> str:
 
     mat = closure.get("materials") if isinstance(closure.get("materials"), dict) else {}
     if mat.get("has_batch"):
-        return "source_acquired"
-    fdir = workspace / "doc/features" / feature
-    if (fdir / "AR" / "story-src" / "materials.json").is_file() or (fdir / "AR" / "story-src" / "fetched.json").is_file():
-        return "source_acquired"
-    inbox = fdir / "inbox"
-    if inbox.is_dir() and any(
-        p.is_file() and not p.name.startswith(".") and p.name.lower() != "readme.md"
-        for p in inbox.rglob("*")
-    ):
         return "source_acquired"
     return "intake"
 

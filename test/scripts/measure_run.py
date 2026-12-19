@@ -71,6 +71,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -192,8 +193,6 @@ REVIEW_CHECK_RE = re.compile(r"(?:story-build\.mjs\S*\s+review\b[^\n]*--action\s
 REVIEW_RECEIVE_RE = re.compile(r"(?:story-build|story-cli)\.mjs\S*\s+review\b[^\n]*--receive\b")
 REVIEW_ADMIT_RE = re.compile(r"(?:(?:story-build|story-cli)\.mjs\S*\s+review\b[^\n]*--admit\b|check[:-]component-blueprint\b[^\n]*--admit\b)")
 #: Maison 3.1 原生动作与独核事件识别
-FETCH_SOURCE_RE = re.compile(r"fetch-source\.mjs\b")
-ARCHIVE_STORY_RE = re.compile(r"archive-story\.mjs\b")
 WORK_UNIT_VERIFIER_RE = re.compile(r"work[-_]unit[-_]verifier\b", re.IGNORECASE)
 #: 审查结论：`review --action check` 输出里的 result
 REVIEW_RESULT_RE = re.compile(r"\"result\":\s*\"([a-z_]+)\"")
@@ -435,23 +434,108 @@ def _complete_from_native(call: dict, native: dict[str, list[dict]]) -> None:
         call["shortened"] = any(e is not None and e.get("source_truncated") is True for e in (call["start"], call["end"]))
 
 
+def invocation(call: dict) -> list[str]:
+    """只识别工具实际执行的入口。打印、查看、帮助、脚本字符串和有歧义的复合命令均不作执行证据。"""
+    event = call["start"]
+    if call["name"] not in SHELL_TOOLS or event.get("source_truncated") or call.get("conflict"):
+        return []
+    raw = event.get("tool_input")
+    if isinstance(raw, dict):
+        raw = next((raw[k] for k in ("command", "cmd", "script") if isinstance(raw.get(k), str)), None)
+    if not isinstance(raw, str):
+        return []
+    statements = [s.strip() for s in _split_shell_statements(_norm_path(raw)) if s.strip()
+                  and not re.match(r"(?i)^\s*(?:cd|set-location)\s", s)]
+    if len(statements) != 1:
+        return []
+    try:
+        words = shlex.split(statements[0].removeprefix("& ").strip())
+    except ValueError:
+        return []
+    if not words or any(w in words for w in ("--help", "-h", "--dry-run", "--check-syntax")):
+        return []
+
+    def name(v):
+        return v.rsplit("/", 1)[-1].lower().removesuffix(".exe").removesuffix(".cmd")
+
+    runner = name(words.pop(0))
+    if runner == "npm":
+        while words and words[0] in ("--silent", "--prefix"):
+            del words[:2 if words[0] == "--prefix" else 1]
+        if len(words) < 2 or words[0] != "run":
+            return []
+        script = {"check:component-blueprint": "check-component-blueprint.ts", "goal": "goal-runner.ts"}.get(words[1])
+        return [script, *words[2:]] if script else []
+    if runner == "npx" and words:
+        runner = name(words.pop(0))
+    if runner not in ("node", "ts-node"):
+        return []
+    if runner == "node" and words and words[0].endswith("/ts-node/dist/bin.js"):
+        words.pop(0)
+    while words and words[0] in ("-r", "--require", "--transpile-only", "--project"):
+        del words[:1 if words[0] == "--transpile-only" else 2]
+    if words and name(words[0]) == "hook-runner.mjs":
+        words.pop(0)
+    return [name(words[0]), *words[1:]] if words and not words[0].startswith("-") else []
+
+
+def receipt(call: dict) -> dict:
+    """只消费同次完整的工具结果。允许 CLI 在完整 JSON 前打印命令，在末尾附退出码。"""
+    raw = _result(call)
+    if not raw or str(call["end"].get("tool_status") or "").lower() not in SUCCESS_STATUSES:
+        return {}
+    if any(int(code) != 0 for code in EXIT_CODE_RE.findall(raw)):
+        return {}
+    raw = EXIT_CODE_RE.sub("", raw).strip()
+    if raw.startswith("[story init] "):
+        header, *lines = raw.splitlines()
+        fields = header.split()
+        if len(fields) != 5:
+            return {}
+        result = {"feature": fields[4], "mode": fields[3], "status": fields[2], "items": [], "images": [],
+                  "ok": fields[2] in {"complete", "partial"}, "missing": []}
+        for line in lines:
+            if line.startswith("批次 "):
+                result["destination"] = line[3:]
+            elif line.startswith("缺项 "):
+                result["missing"].append(line[3:])
+            elif match := re.fullmatch(r"(原件|可读稿|图片) (.+) sha256=([a-f0-9]{64})(?: .*)?", line):
+                role, path, digest = match.groups()
+                if role == "原件":
+                    result["items"].append({"original_path": path, "original_sha256": digest})
+                elif role == "图片":
+                    result["images"].append({"path": path, "sha256": digest})
+                elif result["items"]:
+                    result["items"][-1].update(readable_path=path, readable_sha256=digest)
+        return result
+    start = re.search(r"(?m)^\s*\{", raw)
+    if not start:
+        return {}
+    try:
+        doc = json.loads(raw[start.start():])
+    except ValueError:
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
 def _is_verifier(call: dict) -> bool:
-    if call["name"] == "verifier":
+    if call["name"] == "verifier" or WORK_UNIT_VERIFIER_RE.fullmatch(call["name"]):
         return True
     inp = call["start"].get("tool_input") or {}
-    subagent = str(inp.get("subagent_type") or inp.get("role") or inp.get("label") or "").lower()
-    if call["name"] in DELEGATION_TOOLS and (subagent == "verifier" or WORK_UNIT_VERIFIER_RE.search(subagent)):
+    if not isinstance(inp, dict):
+        return False
+    subagent = str(inp.get("subagent_type") or inp.get("role") or "").lower()
+    if call["name"] in DELEGATION_TOOLS and (subagent == "verifier" or WORK_UNIT_VERIFIER_RE.fullmatch(subagent)):
         return True
-    return call["name"] in SHELL_TOOLS and bool(WORK_UNIT_VERIFIER_RE.search(_request_text(call["start"])))
+    return False
 
 
 def _call_kind(call: dict) -> str:
     """调用在做什么：harness / story_register / fetch_source / archive_story / verifier / delegation / authoring / other。"""
     name, request = call["name"], _request_text(call["start"])
-    if name in SHELL_TOOLS and FETCH_SOURCE_RE.search(request):
-        return "fetch_source"
-    if name in SHELL_TOOLS and ARCHIVE_STORY_RE.search(request):
-        return "archive_story"
+    command = invocation(call)
+    if command and command[0] in {"fetch-source.mjs", "archive-story.mjs"}:
+        return command[0][:-4].replace("-", "_")
     if name in SHELL_TOOLS and HARNESS_CMD_RE.search(request):
         return "harness"
     if name in SHELL_TOOLS and STORY_REGISTER_RE.search(request):
@@ -1223,6 +1307,136 @@ def _closing_valid_receipt(prompt: str, reply: dict, settled: str, row: dict,
     return "unknown"
 
 
+def _input_metrics(events: list[dict]) -> dict:
+    """只加明确的用量，context_total 是占用。缓存命中也不等于本次第一次看到的内容。"""
+    totals = Counter()
+    known = Counter()
+    snapshots = []
+    count = 0
+    for event in events:
+        if event.get("type") != "usage":
+            continue
+        count += 1
+        usage = event.get("usage")
+        if not isinstance(usage, dict):
+            usage = {}
+
+        def token(key, other):
+            value = usage.get(key, event.get(other))
+            return value if type(value) is int and value >= 0 and not event.get("source_truncated") else None
+
+        sample = token("context_total", "context_tokens")
+        if sample is not None:
+            snapshots.append(sample)
+        for label, value in (("input_tokens", token("input", "input_tokens")),
+                             ("new_input_tokens", token("new_input", "new_input_tokens")),
+                             ("cache_read_tokens", token("cache_read", "cache_read_tokens"))):
+            if value is not None:
+                totals[label] += value
+                known[label] += 1
+    return {"usage_events": count, "context_snapshots": snapshots,
+            **{label: totals[label] if count and known[label] == count else None
+               for label in ("input_tokens", "new_input_tokens", "cache_read_tokens")},
+            "observed_tokens": dict(totals), "unknown_input_events": count - known["input_tokens"]}
+
+
+def _action_metrics(events: list[dict], calls: list[dict]) -> tuple[dict, dict]:
+    counts = {kind: dict(started=0, ended=0, valid=0, accepted=0, issued=0, unknown=0)
+              for kind in ("fetch_source", "archive_story", "work_unit_verifier")}
+    accepted, issued, seen_invocations, reads = set(), set(), set(), Counter()
+    first = None
+    for call in calls:
+        cmd = invocation(call)
+        kind = call["kind"]
+        data = receipt(call) if cmd or kind == "verifier" else {}
+        if call["name"] in ("read", "read_file", "read_image") and _result(call) and not _gate_failed(call, _result(call)):
+            reads[_facts(call["start"])] += 1
+        params = call["start"].get("tool_input")
+        params = params if isinstance(params, dict) else {}
+        if kind == "verifier" and WORK_UNIT_VERIFIER_RE.fullmatch(
+                str(params.get("subagent_type") or params.get("role") or call["name"])):
+            kind = "work_unit_verifier"
+        if kind in counts:
+            row = counts[kind]
+            row["started"] += 1
+            end = call["end"] or {}
+            ended = bool(end.get("tool_status") or end.get("tool_output") is not None)
+            row["ended"] += int(ended)
+            row["unknown"] += int(not ended or _result(call) is None)
+            valid = (kind == "fetch_source" and data.get("status") == "success" and data.get("materialization")
+                     or kind == "archive_story" and data.get("status") == "success" and data.get("receipt")
+                     or kind == "work_unit_verifier" and data.get("results"))
+            row["valid"] += int(bool(valid))
+        if not cmd or not data:
+            continue
+        if cmd[0] in ("goal-mode-entry.ts", "goal-runner.ts", "check-component-blueprint.ts"):
+            src = data.get("external_source") or {}
+            if not isinstance(src, dict):
+                continue
+            if (("--prepare-source" in cmd or "--prepare-run" in cmd)
+                    and src.get("materialization") and re.fullmatch("[a-f0-9]{64}", str(src.get("materialization_sha256")))
+                    and not src.get("waiting")
+                    and (data.get("type") == "design_source_prepared" or data.get("status") == "PREPARED")):
+                key = ("fetch_source", src["materialization"], src["materialization_sha256"])
+                if key not in accepted:
+                    accepted.add(key)
+                    counts["fetch_source"]["accepted"] += 1
+            if ("--deliver-publication" in cmd and data.get("status") == "archived" and data.get("document")
+                    and isinstance(data.get("receipt"), str) and data["receipt"]):
+                key = ("archive_story", data["receipt"])
+                if key not in accepted:
+                    accepted.add(key)
+                    counts["archive_story"]["accepted"] += 1
+            run = data.get("run_id")
+            if not run:
+                continue
+            row = counts["work_unit_verifier"]
+            if (data.get("phase") == "work-unit-verifier" and data.get("type") == "phase_execute_request"
+                    and data.get("attempt_id")):
+                key = (run, data["attempt_id"])
+                if key not in issued:
+                    issued.add(key)
+                    row["issued"] += 1
+            observation = data.get("observation") or {}
+            if not isinstance(observation, dict) or data.get("duplicate"):
+                continue
+            fact = observation.get("invocation") or {}
+            invoke_id = observation.get("invoke_id")
+            if (not isinstance(fact, dict) or not invoke_id or fact.get("invoke_id") != invoke_id
+                    or fact.get("phase") != "work-unit-verifier"):
+                continue
+            key = ("work_unit_verifier", run, invoke_id)
+            if fact.get("type") in ("agent_invoke_start", "agent_invoke_end") and key not in seen_invocations:
+                seen_invocations.add(key)
+                row["started"] += 1
+            if observation.get("settled") and fact.get("type") == "agent_invoke_end":
+                if (*key, "end") not in seen_invocations:
+                    seen_invocations.add((*key, "end"))
+                    row["ended"] += 1
+                    row["valid"] += int(fact.get("status") == "passed" and not fact.get("write_evidence_rejected"))
+                if data.get("type") == "goal_session_report_received" and key not in accepted:
+                    accepted.add(key)
+                    row["accepted"] += 1
+        # 有正式采用结果的选择才定位决定。无法证明的场合留给人读原件。
+        answer = data.get("answer") or {}
+        if (first is None and cmd[:2] == ["story-cli.mjs", "decide"] and data.get("ok") is True
+                and data.get("idempotent") is False and isinstance(answer, dict) and answer.get("basis")
+                and answer.get("choice") and (data.get("gate") or {}).get("decision") == answer["choice"]):
+            first = call["start_index"]
+    before = _input_metrics(events[:first]) if first is not None else {}
+    return counts, {
+        "first_tool_event_index": calls[0]["start_index"] if calls else None,
+        "decision_event_index": first, "needs_review": first is None,
+        "decision_basis": "accepted_material_choice" if first is not None else "需核实接收者实际选择和使用的原件",
+        "tool_calls_before": sum(c["start_index"] < first for c in calls) if first is not None else None,
+        "usage_events_before": before.get("usage_events"),
+        "cumulative_input_tokens_before": before.get("input_tokens"),
+        "new_input_tokens_before": before.get("new_input_tokens"),
+        "cache_read_tokens_before": before.get("cache_read_tokens"),
+        "repeated_reads": sum(n - 1 for n in reads.values()),
+    }
+
+
 def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
     target_run = run_dir or events_path.parent
     checkpoint_integrity: dict | None = None
@@ -1503,17 +1717,8 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
         and (not isolation["pending_host_check"])
     )
     story_regs = []
-    action_events_31 = {"fetch_source": 0, "archive_story": 0, "work_unit_verifier": 0}
-    first_decision_idx = None
-    for call in sorted(calls, key=lambda c: c["end_index"] if c["end_index"] is not None else c["start_index"]):
-        if call["kind"] == "fetch_source":
-            action_events_31["fetch_source"] += 1
-        elif call["kind"] == "archive_story":
-            action_events_31["archive_story"] += 1
-        elif call["kind"] == "verifier" and WORK_UNIT_VERIFIER_RE.search(_request_text(call["start"])):
-            action_events_31["work_unit_verifier"] += 1
-        if first_decision_idx is None and call["kind"] in ("authoring", "harness", "fetch_source", "archive_story"):
-            first_decision_idx = call["start_index"]
+    action_events_31, decision = _action_metrics(events, calls)
+    for call in calls:
         if call["kind"] != "story_register":
             continue
         out = _result(call)
@@ -1525,30 +1730,9 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
             "status": "completed" if ok else ("unknown" if out is None else "failed"),
         })
 
-    # 首次有效决定前的累计输入与工具读取摘要（不猜未提供字段）
-    pre_decision_usage_input = 0
-    pre_decision_usage_events = 0
-    pre_decision_tool_calls = 0
-    if first_decision_idx is not None:
-        pre_decision_tool_calls = sum(1 for c in calls if c["start_index"] < first_decision_idx)
-        for ev_idx, ev in enumerate(events):
-            if ev_idx >= first_decision_idx:
-                break
-            if ev.get("type") == "usage":
-                inp_val = ev.get("input_tokens") or ev.get("context_tokens") or 0
-                if isinstance(inp_val, (int, float)):
-                    pre_decision_usage_input += int(inp_val)
-                    pre_decision_usage_events += 1
-    first_effective_decision_input = {
-        "decision_event_index": first_decision_idx,
-        "tool_calls_before": pre_decision_tool_calls,
-        "usage_events_before": pre_decision_usage_events,
-        "cumulative_input_tokens_before": pre_decision_usage_input if pre_decision_usage_events else None,
-    }
-    del_block = delegations.get("delegations") if isinstance(delegations.get("delegations"), dict) else {}
     native_subsession_delegations = {
-        "total_children": len(del_block.get("children") or []) if isinstance(del_block.get("children"), list) else None,
-        "work_unit_verifier_calls": action_events_31["work_unit_verifier"],
+        "total_children": child_counts["sessions"],
+        "work_unit_verifier_calls": action_events_31["work_unit_verifier"]["started"],
         "unresolved_count": sum(1 for c in calls if c["kind"] == "delegation"),
     }
 
@@ -1578,7 +1762,8 @@ def measure(events_path: Path, *, run_dir: Path | None = None) -> dict:
         "review_results": dict(review_results),
         "story_registration_times": story_regs,
         "native_3_1_actions": action_events_31,
-        "first_effective_decision_input": first_effective_decision_input,
+        "first_effective_decision_input": decision,
+        "parent_input": _input_metrics(events),
         "native_subsession_delegations": native_subsession_delegations,
         "isolation_boundary": isolation,
         "checkpoint_integrity": checkpoint_integrity,
@@ -3998,8 +4183,13 @@ def render(result: dict) -> str:
         f"    **读 checker 源码：                         {result['reads_checker_source']} 次   目标 0**",
         "",
         "  ── 上下文 ──",
+        f"    父会话输入 {result['parent_input']['input_tokens']}，新增 {result['parent_input']['new_input_tokens']}，"
+        f"缓存读取 {result['parent_input']['cache_read_tokens']}，输入不明 {result['parent_input']['unknown_input_events']} 次",
+        f"    首次工具 / 可核决定事件下标 {result['first_effective_decision_input']['first_tool_event_index']} / "
+        f"{result['first_effective_decision_input']['decision_event_index']}（None 须复核原件）",
+        f"    观察到的动作 {result['native_3_1_actions']}",
         f"    context_total：{result['context_first']} → {result['context_last']}"
-        f"（首末两次请求读数之差 {result['context_growth']}，不是单阶段净增）   spec 阶段目标 ≤150K",
+        f"（首末两次占用读数之差 {result['context_growth']}）",
         "",
         "  ── 门禁 ──",
         f"    harness 运行 {result['harness_runs']} 次",

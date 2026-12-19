@@ -12,10 +12,11 @@ scenarios:
 - id: S0-2
   stage: S0
   title: 升级与旧机制退出
-  trigger: 从旧版本升级（1.9.8 清理、1.x 迁移）
+  trigger: 旧版清理、1.x 迁移或真实 2.0.9 选择升级
   consequence: 旧入口不迁移、退场字段不被接受；冲突现场保留且处置后可重入
   layer: L2
   nodes:
+  - test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s02_maison31_manifest_readonly_entries_and_lossless_209_upgrade
   - test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_real_198_legacy_cleanup_native_install_adapt_deferred_scan_and_2x_upgrade
   - test_s01_cli_and_adaptation.py::S01IsolatedInstallAnd1xMigrationTests::test_new_install_1x_migration_conflict_protection_and_reentry
 - id: S0-3
@@ -47,8 +48,8 @@ scenarios:
 - id: S0-6
   stage: S0
   title: CLI 入口只读与幂等
-  trigger: help / 只读 status / 首 next / 旧 2.x flow
-  consequence: 只读命令零写盘；首 next 初始化、重入幂等；旧 flow 明拒并保原件
+  trigger: help / 只读 status / init / 旧 2.x flow
+  consequence: 只读命令无写入，init 交回本批即止，旧 flow 明拒并保原件
   layer: L1
   nodes:
   - test_s01_cli_and_adaptation.py::StoryCliStatusAndNextTests::test_next_initializes_idempotently_and_rejects_legacy_2x_flow
@@ -59,6 +60,7 @@ scenarios:
   consequence: 一批落三种原件与票据；缺源不伪造；附件独立批、失败回执如实
   layer: L2
   nodes:
+  - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_auto_topup_external_fetch_source_and_maison_31_validation
   - test_requirement_system.py::TestFetch::test_pulls_three_documents_into_one_batch
   - test_requirement_system.py::TestFetch::test_review_attachments_are_inputs_in_their_own_batch
 - id: S1-2
@@ -68,8 +70,8 @@ scenarios:
   consequence: 三消费端按原字节识别；错声明或删改失败
   layer: L2
   nodes:
+  - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_materials_import_and_resolve_adopted_without_state_json
   - test_knowledge_task.py::AdoptedSourcesAreReadThroughOneReader::test_an_older_adopted_version_is_listed_not_the_newest
-  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_collect_reader_sources_strict_matching_traceability_and_gaps
 - id: S1-3
   stage: S1
   title: 补料与图片链
@@ -77,6 +79,7 @@ scenarios:
   consequence: 阅读链读到这一次的附录与新图；只抽图不采用正文、落地并推版本
   layer: L2
   nodes:
+  - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_car_key_sharing_local_acquire_docx_media_and_init_stop
   - test_material_delivery.py::MarkdownKeepsItsPictures::test_a_new_picture_reaches_the_top_of_the_reading_chain
   - test_material_delivery.py::SupplementForImagesOnlyLeavesTheTextAlone::test_the_text_is_not_adopted_the_figure_lands_and_version_moves
 - id: S1-4
@@ -91,21 +94,16 @@ scenarios:
   stage: S1
   title: 材料充分性与澄清
   trigger: 材料未满足；本地/系统双线；补件停等；换版重问
-  consequence: 未满足拒绝、采用后才物化；补件停等与换版重问后走出 S2
+  consequence: 只取件区分部分与完整，受管取材在必要材料不可读时等待
   layer: L2
-  nodes:
-  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_import_gate_decide_and_materialization_flow
-  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r3_and_r4_material_gates_and_duplicate_meetings
+  nodes: []
 - id: S2-1
   stage: S2
   title: 蓝图准入与读者任务
   trigger: 同名材料 + 换版人答；候选被手改；无收件/错候选/过期回件/blocker
   consequence: task.md 拿到人答；手改被拦；成功发布含 review_origin
   layer: L2
-  nodes:
-  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_r1_and_r7_same_candidate_admission_and_reader_task
-  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_rc8_r1_blueprint_review_single_dispatch_incremental_scopes_and_four_states
-  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_s02_collect_reader_sources_strict_matching_traceability_and_gaps
+  nodes: []
 - id: S2-2
   stage: S2
   title: CU 划分与义务
@@ -113,6 +111,7 @@ scenarios:
   consequence: 有待定责任的 CU 不得开工
   layer: L1
   nodes:
+  - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_fetch_source_waiting_gates_256kib_unreadable_and_empty
   - test_blueprint_case_closure.py::TheCandidatesClaimTheRequiredObligations::test_an_open_decision_the_unit_carries_refuses_construction
 - id: S2-3
   stage: S2
@@ -131,8 +130,7 @@ scenarios:
   trigger: 首轮全范围后两次局部修订
   consequence: 按受影响范围增量复派；未改结论一项不丢（当前红：产品缺陷 R4）
   layer: L2
-  nodes:
-  - test_s02_materials_and_blueprint.py::S02MaterialsAndBlueprintTests::test_rc8_r1_blueprint_review_single_dispatch_incremental_scopes_and_four_states
+  nodes: []
 - id: S2-5
   stage: S2
   title: 知识按阶段收窄
@@ -300,6 +298,8 @@ scenarios:
   consequence: 未闭环拒 conclude；有据提前结束才放行；逐案强停只停目标案
   layer: L2
   nodes:
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_observe_target_is_strictly_read_only_and_checks_isolated_framework
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_four_class_delivery_and_source_only_endpoints_and_legacy_phase_rejection
   - test_multi_case_cli.py::S10ControlSurfacePromptSegmentStopAndSourceGuard::test_conclude_gate_single_case_stop_and_checkpoint_review_bundle
   - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_r1_r4_product_status_complete_early_end_guard_and_derive_case_action
   - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_worker_pop_conclude_rejects_drift_missing_digest_queued_reply_and_same_invocation_coding
@@ -386,6 +386,7 @@ scenarios:
   consequence: 门结论进同一汇总；进度查询不算派发；未落报告不算完成
   layer: L2
   nodes:
+  - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_cases_zero_leak_and_phase_state_and_measure_run_31_events
   - test_run_measurement.py::GateConclusionsAreCountedByKind::test_gate_conclusions_are_counted_by_kind_and_unknown_when_truncated
   - test_run_measurement.py::S07DelegationAndObservationTests::test_s16_progress_query_with_paths_and_damaged_or_manifest_only_parent_unknown
 - id: S13-2

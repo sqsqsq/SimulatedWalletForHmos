@@ -1,18 +1,7 @@
-/**
- * 用例终点的原生事实 —— 只读，给 `end_target.py` 判终点用（Maison 3.1 口径）。
- *
- * 只使用当次隔离工程内的固定包只读接口（`<root>/framework/harness`）：
- * 1. 先核 `<root>/framework/harness/package.json` 与 `scripts/goal-status.ts` 存在且可读，缺身份或不可读时报告不可核，
- *    不从维护仓、最近目录或产品私有状态拼答案；
- * 2. 原单运行从本单 `<feature>/goal-runs/<run_id>` 读取原生 `goal-status --json` 同源投影（`projectInitialDesignDelivery`
- *    或 `buildLiveGoalStatusSnapshot` + `assessFeature`），只投影已有字段（`kind / status / complete / completion_target /
- *    next_action / issues / publication / current_disposition`），不假设宿主投影带 `work_unit_summary`；
- * 3. 另沿实际被接受的目标引用只读核查蓝图准入、活动施工单位原件与工作单元完成/验证原件；
- * 4. 脱离旧 S1–S6 `PHASE_DOC`（`spec.md` / `plan.md`）和 `AR/story-src/state.json` 交付门，作者方法至多识别
- *    `coding` / `ut` / `testing`。全程零写盘。
- *
- * 用法：node observe_target.mjs <工程根> <蓝图 id，可为空> <逗号分隔阶段，可为空> [--settle] [--feature <id>] [--run-id <id>] [--expected-results <列表>]
- */
+// 只读观察已受理的原请求。仅沿 Maison 的正式接续与所属关系找当前运行。
+import { createHash } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
@@ -24,13 +13,13 @@ const LEGACY_PHASES = new Set(['spec', 'plan', 'review']);
 const rawArgs = process.argv.slice(2);
 const [rootArg = '', blueprintId = '', phaseList = ''] = rawArgs;
 const root = path.resolve(rootArg || '.');
-let settle = false;
 let targetFeature = '';
+const sourceRequests = [];
 let explicitRunId = '';
 for (let i = 3; i < rawArgs.length; i += 1) {
-  if (rawArgs[i] === '--settle') settle = true;
-  else if (rawArgs[i] === '--feature') { targetFeature = String(rawArgs[i + 1] ?? '').trim(); i += 1; }
+  if (rawArgs[i] === '--feature') { targetFeature = String(rawArgs[i + 1] ?? '').trim(); i += 1; }
   else if (rawArgs[i] === '--run-id') { explicitRunId = String(rawArgs[i + 1] ?? '').trim(); i += 1; }
+  else if (rawArgs[i] === '--source-request') sourceRequests.push(rawArgs[++i]);
   else if (rawArgs[i] === '--expected-results') { i += 1; }
   else if (rawArgs[i] === '--story-initiated') { /* 兼容旧调用参数，3.1 不再依赖 state.json 硬门 */ }
 }
@@ -78,6 +67,22 @@ function loadIsolatedNative(projectRoot) {
   if (!fs.existsSync(pkgPath) || !fs.existsSync(goalStatusPath)) {
     throw new Error(`被测隔离工程缺少固定包只读接口（${path.relative(projectRoot, goalStatusPath).replace(/\\/g, '/')}）`);
   }
+  // 只读核实隔离安装与固定发布树，核验先于加载受检代码。
+  const cwd = fileURLToPath(new URL('../../', import.meta.url));
+  const pin = JSON.parse(fs.readFileSync(path.join(cwd, 'test/config/framework-under-test.json'), 'utf8'));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+  const tree = git('rev-parse', pin.release_commit + ':' + pin.framework_path).trim();
+  if (tree !== pin.tree_oid || pin.local_patch) throw new Error('固定发布树或本地补丁与本次受检包不符');
+  const expected = git('cat-file', 'blob', tree + ':RELEASE-MANIFEST.json');
+  if (expected !== fs.readFileSync(path.join(frameworkRoot, 'RELEASE-MANIFEST.json'), 'utf8')) {
+    throw new Error('隔离工程发布清单与固定包不符');
+  }
+  const release = JSON.parse(expected);
+  for (const entry of release.files.filter(row => row.path.startsWith('harness/'))) {
+    const actual = createHash('sha256').update(fs.readFileSync(path.join(frameworkRoot, entry.path))).digest('hex');
+    if (actual !== entry.sha256) throw new Error('固定包文件漂移：' + entry.path);
+  }
+  out.framework_pin = { tree_oid: tree, release_commit: pin.release_commit, source_commit: release.source_commit };
   const accessCandidates = [
     path.join(projectRoot, 'doc', 'extensions', 'devops', 'base', 'hooks', 'shared', 'framework-access.mjs'),
     path.join(projectRoot, 'doc', 'extensions', 'base', 'hooks', 'shared', 'framework-access.mjs'),
@@ -91,64 +96,6 @@ function loadIsolatedNative(projectRoot) {
     harness,
     accessPath,
     module: rel => req(path.join(harness, ...rel.split('/'))),
-  };
-}
-
-function inspectMaterialsReadOnly(projectRoot, featuresDirRel, featureId) {
-  if (!featureId) {
-    return {
-      has_batch: false, inbox_files: [], materials_json: false, fetched_json: false,
-      has_blueprint: false, has_goal_runs: false, has_state_json: false, has_publish_json: false,
-    };
-  }
-  const fDir = path.join(projectRoot, ...featuresDirRel.split(/[\\/]/).filter(Boolean), featureId);
-  const inboxDir = path.join(fDir, 'inbox');
-  const inboxFiles = [];
-  const walkInbox = (dir) => {
-    if (!fs.existsSync(dir)) return;
-    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (ent.name.startsWith('.')) continue;
-      const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) {
-        if (dir === inboxDir && ent.name === 'review') continue;
-        walkInbox(full);
-      } else if (ent.isFile() && ent.name.toLowerCase() !== 'readme.md') {
-        inboxFiles.push(path.relative(inboxDir, full).replace(/\\/g, '/'));
-      }
-    }
-  };
-  walkInbox(inboxDir);
-  const materialsJson = fs.existsSync(path.join(fDir, 'AR', 'story-src', 'materials.json'));
-  const fetchedJson = fs.existsSync(path.join(fDir, 'AR', 'story-src', 'fetched.json'));
-  const materialsDir = path.join(fDir, 'materials');
-  let batchFiles = [];
-  if (fs.existsSync(materialsDir) && fs.statSync(materialsDir).isDirectory()) {
-    const walkMat = (dir) => {
-      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (ent.name.startsWith('.')) continue;
-        const full = path.join(dir, ent.name);
-        if (ent.isDirectory()) walkMat(full);
-        else if (ent.isFile()) batchFiles.push(path.relative(materialsDir, full).replace(/\\/g, '/'));
-      }
-    };
-    walkMat(materialsDir);
-  }
-  const bpFile = path.join(fDir, 'blueprint', 'component-blueprint.yaml');
-  const goalRunsDir = path.join(fDir, 'goal-runs');
-  let hasGoalRuns = false;
-  if (fs.existsSync(goalRunsDir) && fs.statSync(goalRunsDir).isDirectory()) {
-    hasGoalRuns = fs.readdirSync(goalRunsDir, { withFileTypes: true }).some(e => e.isDirectory());
-  }
-  return {
-    has_batch: inboxFiles.length > 0 || batchFiles.length > 0 || materialsJson || fetchedJson,
-    inbox_files: inboxFiles.sort(),
-    batch_files: batchFiles.sort(),
-    materials_json: materialsJson,
-    fetched_json: fetchedJson,
-    has_blueprint: fs.existsSync(bpFile),
-    has_goal_runs: hasGoalRuns,
-    has_state_json: fs.existsSync(path.join(fDir, 'AR', 'story-src', 'state.json')),
-    has_publish_json: fs.existsSync(path.join(fDir, 'AR', 'story-src', 'publish.json')),
   };
 }
 
@@ -166,7 +113,8 @@ function projectWorkUnitResults(results) {
 function projectDisposition(disp) {
   if (!disp || typeof disp !== 'object') return null;
   const base = {
-    completionEligible: Boolean(disp.completionEligible),
+    run_id: disp.runId,
+    completionEligible: disp.completionEligible === true,
     ...(disp.verdict !== undefined ? { verdict: disp.verdict } : {}),
     reasons: Array.isArray(disp.reasons) ? disp.reasons : [],
     ...(typeof disp.candidateSha256 === 'string' ? { candidateSha256: disp.candidateSha256 } : {}),
@@ -179,169 +127,81 @@ function projectDisposition(disp) {
 }
 
 function observeGoalStatusProjection(native, featuresDirRel, featureId, reqRunId) {
-  if (!featureId) return { runId: null, source: null, projection: null, error: null };
-  const goalRunsDir = path.join(native.root, ...featuresDirRel.split(/[\\/]/).filter(Boolean), featureId, 'goal-runs');
-  if (!fs.existsSync(goalRunsDir) || !fs.statSync(goalRunsDir).isDirectory()) {
-    return { runId: null, source: null, projection: null, error: null };
+  if (!featureId || !reqRunId) return { runId: null, source: null, projection: null };
+  const projectRoot = native.root, frameworkRoot = native.frameworkRoot;
+  const util = name => native.module('scripts/utils/' + name + '.ts');
+  const submitted = util('goal-manifest').loadGoalRunManifestFromRun(projectRoot, reqRunId,
+    { feature: featureId, featuresDir: featuresDirRel });
+  const manifest = util('delivery-origin').originalDeliveryForManifest(projectRoot, submitted) ?? submitted;
+  const { run_id: runId, feature } = manifest;
+  if (feature !== featureId) throw new Error('受理的原单身份与被测需求不符');
+  const events = util('goal-runner-phase').loadAuthoritativeEvents(path.join(projectRoot, manifest.report_dir, 'events.jsonl'));
+  const end = util('goal-runner-phase').resolveEffectiveRunEnd(events);
+  const start = events.find(e => e.type === 'work_unit_start');
+  const initial = util('goal-manifest').isInitialDesignManifest(manifest);
+  const work = util('work-unit-completion');
+  const owned = initial ? work.readWorkUnitOwnedRuns(projectRoot, manifest) : new Map();
+  const input = { projectRoot, frameworkRoot, manifest };
+  const design = util('initial-design-delivery');
+  const source = initial ? design.readInitialDesignSource(projectRoot, frameworkRoot, manifest) : null;
+  const intent = source?.intake?.design_intent;
+  const target = intent?.source_only ? 'source_only' : intent?.design_only ? 'design'
+    : initial && design.initialDesignVerificationOnly(manifest) ? 'verification' : end?.completion_target;
+  const run = {
+    kind: initial ? 'initial_design_delivery' : 'goal_run', feature, run_id: runId,
+    request_run_id: reqRunId, completion_target: target,
+    run_end: end && { run_id: end.run_id, status: end.status, completion_target: end.completion_target },
+    direct: start?.completion_target === 'direct', owned_runs: Object.fromEntries(owned),
+    origin_gap: source?.originGap,
+  };
+  if (initial) {
+    const raw = design.projectInitialDesignDelivery(input);
+    if (raw.run_id !== runId || raw.feature !== feature) throw new Error('读取期间原生交付身份发生变化');
+    return { runId, source: 'original_request', projection: {
+      ...run, status: raw.status, stage: raw.stage, complete: raw.complete, next_action: raw.next_action,
+      issues: raw.issues, publication: raw.publication, halt_reason: raw.halt_reason,
+      interruption: raw.interruption, recovery: raw.recovery, current: raw.current,
+      current_disposition: projectDisposition(raw.current_disposition),
+    } };
   }
-  const { resolveLatestRunId, buildLiveGoalStatusSnapshot } = native.module('scripts/utils/goal-progress.ts');
-  const { isInitialDesignManifest, loadGoalRunManifestFromRun } = native.module('scripts/utils/goal-manifest.ts');
-  const { projectInitialDesignDelivery } = native.module('scripts/utils/initial-design-delivery.ts');
   const { resolveWorkflowSpec, workflowForExistingRun } = native.module('workflow-loader.ts');
-  const { assessFeature, assessmentReasons } = native.module('scripts/utils/feature-assessment.ts');
-  const { loadFrameworkConfig } = native.module('config.ts');
-
-  let runId = reqRunId || '';
-  let source = reqRunId ? 'explicit' : null;
-  if (!runId) {
-    runId = resolveLatestRunId(native.root, featuresDirRel, featureId) || '';
-    if (runId) source = 'resolved';
-  }
-  if (!runId) return { runId: null, source: null, projection: null, error: null };
-
-  const manifestFile = path.join(goalRunsDir, runId, 'manifest.json');
-  if (!fs.existsSync(manifestFile)) {
-    return { runId, source, projection: null, error: `goal-runs/${runId}/manifest.json 不存在` };
-  }
-
-  const manifest = loadGoalRunManifestFromRun(native.root, runId, { feature: featureId, featuresDir: featuresDirRel });
-  if (isInitialDesignManifest(manifest)) {
-    const raw = projectInitialDesignDelivery({ projectRoot: native.root, frameworkRoot: native.frameworkRoot, manifest });
-    return {
-      runId: raw.run_id ?? runId,
-      source,
-      error: null,
-      projection: {
-        kind: raw.kind,
-        feature: raw.feature,
-        run_id: raw.run_id,
-        status: raw.status,
-        stage: raw.stage,
-        complete: Boolean(raw.complete),
-        ...(raw.completion_target !== undefined ? { completion_target: raw.completion_target } : {}),
-        next_action: raw.next_action,
-        issues: Array.isArray(raw.issues) ? raw.issues : [],
-        ...(raw.publication !== undefined ? { publication: raw.publication } : {}),
-        ...(raw.halt_reason !== undefined ? { halt_reason: raw.halt_reason } : {}),
-        ...(raw.interruption !== undefined ? { interruption: raw.interruption } : {}),
-        ...(raw.recovery !== undefined ? { recovery: raw.recovery } : {}),
-        current_disposition: projectDisposition(raw.current_disposition),
-      },
-    };
-  }
-
-  const cfg = loadFrameworkConfig(native.root);
-  const baseWf = resolveWorkflowSpec(native.root, { config: cfg, frameworkRoot: native.frameworkRoot });
-  const wf = workflowForExistingRun(baseWf, manifest, native.frameworkRoot, native.root);
-  const snap = buildLiveGoalStatusSnapshot({
-    projectRoot: native.root, manifest, workflow: wf, featuresDir: featuresDirRel, feature: featureId, runId,
-  });
-  let assessed = null;
-  let assessErr = null;
-  try {
-    assessed = assessFeature(native.root, featureId, { frameworkRoot: native.frameworkRoot, runId });
-  } catch (e) {
-    assessErr = String(e?.message ?? e);
-  }
-  const reasons = assessed ? (assessmentReasons(assessed) ?? []) : (assessErr ? [assessErr] : []);
-  return {
-    runId,
-    source,
-    error: null,
-    projection: {
-      kind: 'goal_run',
-      feature: featureId,
-      run_id: runId,
-      status: snap.status,
-      run_disposition: snap.run_disposition,
-      ...(snap.run_wait_kind !== undefined ? { run_wait_kind: snap.run_wait_kind } : {}),
-      complete: Boolean(assessed?.complete),
-      issues: reasons,
-    },
-  };
+  const workflow = workflowForExistingRun(resolveWorkflowSpec(projectRoot, { frameworkRoot }), manifest, frameworkRoot, projectRoot);
+  const snap = util('goal-progress').buildLiveGoalStatusSnapshot({ ...input, workflow, featuresDir: featuresDirRel, feature, runId });
+  const evidence = work.readWorkUnitCompletion(projectRoot, feature, runId);
+  return { runId, source: 'accepted_run', projection: {
+    ...run, status: snap.status, run_disposition: snap.run_disposition, run_wait_kind: snap.run_wait_kind,
+    complete: evidence?.completionEligible === true, issues: evidence?.reasons ?? [],
+    current_disposition: projectDisposition(evidence),
+  } };
 }
 
-function completionEvidence(native, featureId, phase, runId) {
-  const res = { summary: false, closure: false, verdict: null };
-  try {
-    const { featurePhaseReportsDir } = native.module('config.ts');
-    const dir = featurePhaseReportsDir(native.root, featureId, phase);
-    const file = dir ? path.join(dir, 'summary.json') : null;
-    if (file && fs.existsSync(file)) {
-      const doc = JSON.parse(fs.readFileSync(file, 'utf8'));
-      const runMatches = runId ? doc.run_id === runId : !doc.run_id;
-      res.summary = doc.phase === phase && doc.feature === featureId && runMatches;
-      if (typeof doc.verdict === 'string') res.verdict = doc.verdict;
-      const receiptOk = doc.receipt_status === undefined || doc.receipt_status === 'passed';
-      res.closure = doc.closure_status === 'closed' && receiptOk;
-    }
-  } catch {
-    res.summary = false; res.closure = false; res.verdict = null;
+function observeUnit(native, row, runId) {
+  if (!runId) return;
+  const work = native.module('scripts/utils/work-unit-completion.ts');
+  const creation = native.module('scripts/utils/goal-run-creation.ts');
+  const events = creation.loadAuthoritativeRunEvents(native.root, row.feature_id, runId);
+  const source = creation.resolveEffectiveScopeSource(native.root, row.feature_id, runId);
+  const current = work.readWorkUnitCompletion(native.root, row.feature_id, runId);
+  row.work_unit_evidence = projectDisposition(current);
+  const methods = (source?.scope.phase_chain ?? []).filter(p => AUTHOR_METHODS.has(p));
+  row.scope = { status: source ? 'frozen' : 'not_frozen', run_id: runId, phase_chain: methods,
+    source: source?.source, completion_target: source?.scope.completion_target,
+    requested_results: source?.scope.requested_results ?? [] };
+  const checks = current?.candidateSha256
+    ? work.readCurrentWorkUnitTools(native.root, row.feature_id, runId, events, current.candidateSha256) : [];
+  const author = events.some(e => e.type === 'agent_invoke_start' && e.phase === 'work-unit-author');
+  for (const method of new Set([...methods, ...phases])) {
+    const tool = checks.filter(t => t.operation === method).at(-1);
+    if (tool) row.phases[method] = { kind: 'tool', invoke_id: tool.invoke_id, successful: tool.successful };
+    else if (method === 'coding' && author) row.phases[method] = { kind: 'author', accepted: current?.completionEligible === true };
+    else row.phases[method] = { kind: methods.includes(method) ? 'unobserved' : 'not_in_scope' };
   }
-  return { ...res, missing: [...(res.summary ? [] : ['summary']), ...(res.closure ? [] : ['closure_status'])] };
-}
-
-function phaseFacts31(native, featureId, scope, phase, runId, events) {
-  const verdict = events.filter(e => e.type === 'phase_verdict' && e.phase === phase).at(-1);
-  const ev = completionEvidence(native, featureId, phase, runId);
-  if (scope.phase_chain.includes(phase) || verdict) {
-    if (verdict && verdict.verdict !== 'PASS') ev.verdict = verdict.verdict;
-    const entry = {
-      kind: 'executed',
-      completion: { summary: ev.summary, closure: ev.closure, verdict: ev.verdict ?? null, missing: ev.missing },
-    };
-    if (settle && ev.summary && ev.closure) {
-      const { recomputePhaseEvidenceStaleness } = native.module('scripts/utils/phase-evidence-manifest.ts');
-      const { computeRunRequirementSha } = native.module('scripts/utils/fidelity-shared.ts');
-      const reqSha = computeRunRequirementSha(native.root, featureId, runId);
-      const [fresh] = recomputePhaseEvidenceStaleness(native.root, featureId, [phase], {
-        frameworkRoot: native.frameworkRoot,
-        ...(runId ? { runId } : {}),
-        ...(reqSha != null ? { currentRequirementSha: reqSha } : {}),
-      });
-      entry.freshness = { verdict: fresh?.verdict ?? 'missing', changed_paths: fresh?.changed_paths ?? [] };
-    }
-    return entry;
-  }
-  const ownedObls = (scope.obligations ?? []).filter(o => o.owner_phase === phase);
-  const reused = (scope.reused_phases ?? []).find(r => r.phase === phase);
-  const required = ownedObls.filter(o => o.applicability === 'required');
-  if (!required.length && !reused) {
-    return ownedObls.length ? { kind: 'not_applicable', obligations: ownedObls.map(o => o.id) } : { kind: 'not_in_scope' };
-  }
-  const ids = new Set([...required.map(o => o.id), ...(reused?.obligation_ids ?? [])]);
-  const { executionScopeEvidenceIssues } = native.module('scripts/utils/verify-feature-completion.ts');
-  return {
-    kind: 'satisfied',
-    obligations: [...ids],
-    unsatisfied: required.filter(o => !o.satisfied_by?.length).map(o => o.id),
-    issues: executionScopeEvidenceIssues(native.root, featureId, scope, ids, runId),
-  };
-}
-
-function observeUnitCompletion(native, featuresDirRel, unit) {
-  const goalRunsDir = path.join(native.root, ...featuresDirRel.split(/[\\/]/).filter(Boolean),
-    ...native.module('scripts/utils/feature-identity.js').featureRelativePath(unit.feature_id).split(/[\\/]/), 'goal-runs');
-  if (!fs.existsSync(goalRunsDir) || !fs.statSync(goalRunsDir).isDirectory()) return null;
-  try {
-    const { resolveLatestRunId } = native.module('scripts/utils/goal-progress.ts');
-    const runId = resolveLatestRunId(native.root, featuresDirRel, unit.feature_id);
-    if (!runId) return null;
-    const { readWorkUnitCompletion } = native.module('scripts/utils/work-unit-completion.ts');
-    if (typeof readWorkUnitCompletion === 'function') {
-      const comp = readWorkUnitCompletion(native.root, unit.feature_id, runId);
-      if (comp) return { run_id: runId, ...projectDisposition(comp) };
-    }
-  } catch (e) {
-    return { error: String(e?.message ?? e) };
-  }
-  return null;
 }
 
 const cfg = readConfigSafe(root);
 const featuresDirRel = typeof cfg?.paths?.features_dir === 'string' && cfg.paths.features_dir.trim()
   ? cfg.paths.features_dir.trim() : 'doc/features';
-out.materials = inspectMaterialsReadOnly(root, featuresDirRel, feature);
+
 
 let native = null;
 try {
@@ -352,6 +212,32 @@ try {
   out.problems.push(String(e?.message ?? e));
   process.stdout.write(JSON.stringify(out));
   process.exit(0);
+}
+
+// 只取外部材料也有原生受理文件和用户原话，没有工程运行。用固定包复核原件与辅助件。
+for (const rel of new Set(sourceRequests)) {
+  try {
+    const requestFile = path.resolve(root, rel);
+    const request = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
+    const intake = request.intake_context;
+    const intent = intake.design_intent;
+    if (!intent.source_only || intent.publication !== 'none' || intent.source.locator !== feature
+        || request.external_source.user_id !== intent.evidence.user_id) throw new Error('原请求未授权仅取本单');
+    const context = { projectRoot: root, frameworkRoot: native.frameworkRoot, requestFile,
+      reportDir: path.dirname(requestFile), blueprintId: intent.blueprint_id, intake };
+    const material = native.module('scripts/utils/design-source-acquisition.ts').verifyExternalDesignSource(
+      context, request.external_source);
+    const users = (intake.user_messages ?? [intake.user]).map(user => user.text);
+    const inputs = request.requirement_sources.filter(ref => {
+      const file = path.resolve(root, ref);
+      return path.dirname(file) === context.reportDir && path.basename(file).startsWith('user-')
+        && users.includes(fs.readFileSync(file, 'utf8'));
+    });
+    (out.sources ??= []).push({ request_file: rel, external_source: request.external_source, inputs,
+      files: [...material.items.map(row => row.source_ref.split('#')[0]), ...material.materialSources] });
+  } catch (error) {
+    out.problems.push('原生取件未通过复核：' + error.message);
+  }
 }
 
 // 1. 原生 goal-status 投影（只读）
@@ -396,9 +282,11 @@ if (blueprintId) {
           projStatus = diffs.length === 0 ? 'valid' : 'stale';
         }
       } catch { projStatus = 'invalid'; }
-      const activeUnits = admitted ? (cuPath.enumerateCanonicalChangeUnits(native.root, blueprintId) ?? []).filter(u => u?.changeUnit?.status !== 'retired').map(u => ({
+      const retired = native.module('scripts/utils/component-closure-inputs.ts').retiredChangeUnitIds(native.root, blueprintId);
+      const activeUnits = admitted ? cuPath.enumerateCanonicalChangeUnits(native.root, blueprintId)
+        .filter(u => !retired.has(u.changeUnit.change_unit_id)).map(u => ({
         change_unit_id: u.changeUnit.change_unit_id,
-        feature_id: `${blueprintId}--${u.changeUnit.change_unit_id}`,
+        feature_id: cuPath.deriveChangeUnitFeatureId(blueprintId, u.changeUnit.change_unit_id),
         path: path.relative(native.root, path.dirname(u.canonicalPath)).replace(/\\/g, '/'),
       })) : [];
       read = {
@@ -433,73 +321,35 @@ if (read.status === 'ok' && read.admitted) {
   const cuPath = native.module('scripts/utils/change-unit-path.ts');
   const gate = native.module('scripts/utils/change-unit-design-gate.ts');
   const { readFeatureFrozenScope, currentFeatureScopeTransfer } = native.module('scripts/utils/feature-execution-scope.ts');
-  const { resolveEffectiveScopeSource, loadAuthoritativeRunEvents } = native.module('scripts/utils/goal-run-creation.ts');
 
   for (const unit of read.units ?? []) {
     const loaded = cuPath.loadCanonicalChangeUnit(native.root, blueprintId, unit.change_unit_id);
     const design = gate.validateChangeUnitDesign(native.root, loaded.changeUnit);
+    const ownedId = out.delivery_projection?.owned_runs?.[unit.feature_id];
     const row = {
       change_unit_id: unit.change_unit_id,
       feature_id: unit.feature_id,
       feature_path: unit.path,
       design: { verdict: String(design.verdict), issues: (design.issues ?? []).map(i => i.id) },
       scope: null,
-      work_unit_evidence: observeUnitCompletion(native, featuresDirRel, unit),
+      work_unit_evidence: null,
       phases: {},
     };
-    let source = null;
-    let events = [];
     try {
-      const record = readFeatureFrozenScope(native.root, unit.feature_id);
-      const unitRunId = record ? (currentFeatureScopeTransfer(record)?.run_id || undefined) : undefined;
-      source = resolveEffectiveScopeSource(native.root, unit.feature_id, unitRunId);
-      if (source?.run_id) events = loadAuthoritativeRunEvents(native.root, unit.feature_id, source.run_id);
-    } catch (e) {
-      row.scope = { status: 'invalid', detail: String(e?.message ?? e) };
-    }
-    if (source && !row.scope) {
-      row.scope = {
-        status: 'frozen',
-        source: source.source,
-        ...(source.run_id ? { run_id: source.run_id } : {}),
-        completion_target: source.scope.completion_target ?? null,
-        phase_chain: (source.scope.phase_chain ?? []).filter(p => AUTHOR_METHODS.has(p)),
-        requested_results: Array.isArray(source.scope.requested_results) ? [...source.scope.requested_results] : [],
-      };
-      const effectiveMethods = [...new Set([...row.scope.phase_chain, ...phases])].filter(p => AUTHOR_METHODS.has(p));
-      for (const method of effectiveMethods) {
-        row.phases[method] = phaseFacts31(native, unit.feature_id, source.scope, method, source.run_id ?? undefined, events);
-      }
-    } else if (!row.scope) {
-      row.scope = { status: 'not_frozen' };
+      const record = !explicitRunId && readFeatureFrozenScope(native.root, unit.feature_id);
+      observeUnit(native, row, ownedId ?? (record ? currentFeatureScopeTransfer(record)?.run_id : undefined));
+      row.scope ??= { status: 'not_frozen' };
+    } catch (error) {
+      row.scope = { status: 'invalid', detail: error.message };
+      out.problems.push(unit.feature_id + ' 原单关联或验收原件不可核：' + error.message);
     }
     out.units.push(row);
   }
 }
 
-// 3. 合成只读 work_remaining（仅据原生投影与蓝图/单元事实，不依赖 end_at）
-if (out.delivery_projection) {
-  const dp = out.delivery_projection;
-  if (dp.kind === 'initial_design_delivery') {
-    const completeDelivery = dp.complete === true && dp.status === 'COMPLETED' && dp.next_action === 'delivery_completed';
-    out.work_remaining = !completeDelivery;
-    out.work_remaining_reasons = completeDelivery ? [] : (dp.issues?.length ? dp.issues : [`initial_design_${dp.status}_${dp.next_action}`]);
-  } else {
-    out.work_remaining = !dp.complete;
-    out.work_remaining_reasons = dp.complete ? [] : (dp.issues?.length ? dp.issues : [`goal_run_${dp.status}`]);
-  }
-} else if (read.status === 'ok' && !read.admitted) {
+// 只有受理投影可以证明整单关闭。无原单时，蓝图只给出已知待办。
+if (!out.delivery_projection && read.status === 'ok' && !read.admitted) {
   out.work_remaining = true;
   out.work_remaining_reasons = ['blueprint_not_admitted'];
-} else if (read.status === 'ok' && read.admitted) {
-  const unitIssues = out.units.filter(u => u.design?.verdict !== 'constructable' || u.work_unit_evidence?.completionEligible !== true);
-  out.work_remaining = out.units.length === 0 ? true : unitIssues.length > 0;
-  out.work_remaining_reasons = out.units.length === 0
-    ? ['no_active_change_units']
-    : unitIssues.map(u => `${u.change_unit_id}: ${u.design?.verdict !== 'constructable' ? 'design_not_constructable' : 'work_unit_incomplete'}`);
-} else {
-  out.work_remaining = null;
-  out.work_remaining_reasons = out.problems.length ? out.problems : ['no_native_delivery_record'];
 }
-
 process.stdout.write(JSON.stringify(out));

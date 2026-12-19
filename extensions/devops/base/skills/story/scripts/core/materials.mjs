@@ -1617,7 +1617,8 @@ function readBatch(root, dir, files, batch) {
       const docx = ext === '.docx';
       if (docx || MD_EXTS.has(ext)) {
         const from = path.posix.dirname(origin);
-        const output = 'readable/' + (docx ? origin + '.md' : origin);
+        // 独立读者会从登记正文的同层取图，每版 Word 独占一个目录。
+        const output = 'readable/' + (docx ? origin + '.' + original.sha256.slice(0, 16) + '/document.md' : origin);
         const to = path.dirname(path.resolve(dir, output));
         let text;
         const media = new Map();
@@ -1625,7 +1626,7 @@ function readBatch(root, dir, files, batch) {
           const result = runDocxSvg(['--convert', path.resolve(root, original.path), '--asset-ref', '@media']);
           text = result.text;
           for (const [name, encoded] of Object.entries(result.media_base64)) {
-            const asset = save('media/' + derivedName(origin) + '/' + name, Buffer.from(encoded, 'base64'));
+            const asset = save(path.posix.join(path.posix.dirname(output), name), Buffer.from(encoded, 'base64'));
             const img = { ...asset, name, origin: origin + '#' + name, id: item.id + '#' + name, kind: batch.mode };
             media.set('@media/' + name, img);
             images.push(img);

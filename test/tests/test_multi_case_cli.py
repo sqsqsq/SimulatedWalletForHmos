@@ -1622,32 +1622,56 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             (fdir / "inbox").mkdir(parents=True)
             (fdir / "inbox" / "数字车钥匙分享.docx").write_bytes(b"mock-docx")
 
-            # ① 仅完成 /story init 取件：source_only=True，delivery=False 并报缺原生运行投影
-            native_1 = {
-                "framework_verified": True, "blueprint_id": "", "blueprint": {"status": "missing", "admitted": False},
-                "delivery_projection": None, "units": [],
-                "materials": {
-                    "has_batch": True, "inbox_files": ["数字车钥匙分享.docx"], "batch_files": [],
-                    "materials_json": False, "fetched_json": False,
-                    "has_blueprint": False, "has_goal_runs": False, "has_state_json": False, "has_publish_json": False,
-                },
-                "work_remaining": None, "work_remaining_reasons": ["no_native_delivery_record"], "problems": [],
-            }
-            with mock.patch.object(end_target, "blueprint_of", return_value=None), \
-                    mock.patch.object(end_target, "observe_native", return_value=native_1):
-                obs_src = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "source_only"}, case=None, story_build="")
-                obs_1 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
-            self.assertTrue(obs_src["reached"], obs_src)
-            self.assertFalse(obs_1["reached"], obs_1)
-            self.assertTrue(any("尚未产生" in m or "goal-runs" in m for m in obs_1["missing"]), obs_1["missing"])
+            from ext_workspace import link_framework, installed_package
+            import run_case as rc
+            link_framework(root)
+            shutil.copytree(installed_package() / "doc/extensions", root / "doc/extensions")
+            cli = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+            old = fdir / "goal-runs/old/manifest.json"
+            old.parent.mkdir(parents=True)
+            old.write_text("{}", encoding="utf8")
+            out_dir = root / "trace"
+            out_dir.mkdir()
+            event = out_dir / "events.jsonl"
 
-            # 反例：source_only 出现 state.json 或 blueprint 副作用必须判 False
-            native_1_dirty = {**native_1, "materials": {**native_1["materials"], "has_state_json": True}}
-            with mock.patch.object(end_target, "blueprint_of", return_value=None), \
-                    mock.patch.object(end_target, "observe_native", return_value=native_1_dirty):
-                obs_src_dirty = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "source_only"}, case=None, story_build="")
-            self.assertFalse(obs_src_dirty["reached"])
-            self.assertTrue(any("state.json" in m for m in obs_src_dirty["missing"]))
+            def observe():
+                with mock.patch.object(rc, "REPO_ROOT", root):
+                    return rc.observe_target("ISSUE-206", {"kind": "source_only"}, None,
+                                             out_dir=out_dir, before=before)
+
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            self.assertFalse(observe()["reached"], "预放 inbox 不构成本次取件")
+            for i in range(3):
+                cmd = ["node", cli, "init", "ISSUE-206", "--out", "doc/features/ISSUE-206/materials/batch-known"]
+                if i != 2:
+                    cmd.append("--json")
+                if i == 1:
+                    (fdir / "inbox/story.md").write_text("本次业务原件", encoding="utf8")
+                before = end_target.acquisition_snapshot(root, "doc/features")
+                result = subprocess.run(cmd, cwd=root, text=True, encoding="utf8", capture_output=True)
+                event.write_text(json.dumps({"type": "tool", "tool_call_id": "c", "tool_name": "pwsh",
+                                             "tool_input": {"command": " ".join(cmd)}, "tool_output": result.stdout,
+                                             "tool_status": "completed" if not result.returncode else "error"}), encoding="utf8")
+                obs = observe()
+                self.assertEqual(i > 0, obs["reached"], obs)
+                if i:
+                    self.assertEqual("partial", obs["materials"]["status"])
+                    self.assertFalse(obs["unknown"])
+                    self.assertEqual(i == 2, obs["materials"]["batches"][0]["reused"])
+            story = fdir / "AR/story.md"
+            story.parent.mkdir()
+            story.write_text("旧单保留稿", encoding="utf8")
+            before = end_target.acquisition_snapshot(root, "doc/features")
+            with mock.patch.object(rc, "REPO_ROOT", root):
+                retained = rc.closure_facts("ISSUE-206", "intake", {"kind":"source_only"}, None,
+                                            out_dir=out_dir, state={"acquisition_before":before}, user_choice_evidence={})
+                self.assertTrue(retained["target_complete"], retained)
+                self.assertEqual({}, rc.run_gates("ISSUE-206", out_dir, retained))
+                self.assertEqual({}, rc.build_phase_results("ISSUE-206", "intake", {}, retained))
+            old.write_text('{"edited":true}', encoding="utf8")
+            self.assertFalse(observe()["reached"])
+            self.assertFalse(end_target.observe(root, "doc/features", "ISSUE-206", {"kind":"delivery"},
+                                                case=None, story_build="")["reached"])
 
             # ② 蓝图准入但工作单元未跑 work-unit-verifier（RUNNING / completionEligible=False / missing_evidence）
             native_2 = {
@@ -1737,12 +1761,36 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                 }],
                 "work_remaining": False, "work_remaining_reasons": [], "problems": [],
             }
+            native_4["run_id"] = "r-4"
+            dp = native_4["delivery_projection"]
+            dp.update(request_run_id="r-4", owned_runs={"ISSUE-206--cu-1": "r-cu-1"},
+                      run_end={"run_id":"r-4", "status":"COMPLETED"})
+            dp["current_disposition"]["run_id"] = "r-4"
+            for row in dp["current_disposition"]["workUnitResults"]:
+                row["evidence"] = ["result.md"]
+            cu = native_4["units"][0]
+            cu["work_unit_evidence"].update(run_id="r-cu-1", candidateSha256="a"*64, verificationComplete=True,
+                                             workUnitResults=[dp["current_disposition"]["workUnitResults"][0]])
             with mock.patch.object(end_target, "blueprint_of", return_value="ISSUE-206"), \
                     mock.patch.object(end_target, "observe_native", return_value=native_4):
-                obs_4 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="")
+                obs_4 = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"}, case=None, story_build="", run_id="r-4")
             self.assertTrue(obs_4["reached"], obs_4["missing"])
             self.assertEqual([], obs_4["missing"])
             self.assertIn("B8_same_version_review", obs_4["unverified_upstream_boundaries"])
+            def reached():
+                return end_target._evaluate_delivery(native_4, "ISSUE-206", "r-4")[0]
+            for patch in ({"run_end": {"status":"COMPLETED","completion_target":"design","run_id":"r-4"}},
+                          {"kind":"goal_run", "status":"CHAIN_SLICE_COMPLETED"}, {"run_id":"old"},
+                          {"current_disposition":{"completionEligible":True}}, {"owned_runs": {}}):
+                with mock.patch.dict(dp, patch):
+                    self.assertFalse(reached(), patch)
+            with mock.patch.dict(cu, work_unit_evidence=None):
+                self.assertFalse(reached())
+            with mock.patch.dict(native_4, units=[]), mock.patch.dict(dp, owned_runs={}):
+                self.assertFalse(reached())
+                with mock.patch.dict(dp["current_disposition"], candidateSha256="b"*64):
+                    self.assertTrue(reached(), "合法未拆分工程")
+
 
     def test_s01_observe_target_is_strictly_read_only_and_checks_isolated_framework(self) -> None:
         """S01 §5 完成条件 2：observe_target.mjs 运行前后被测目录无任何文件、时间戳或字节变化，缺隔离 framework 时明确报不可核。"""
@@ -1793,8 +1841,101 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             doc = json.loads(p_ok.stdout)
             self.assertTrue(doc["framework_verified"])
             self.assertIsNone(doc["delivery_projection"])
-            self.assertTrue(doc["materials"]["has_batch"])
-            self.assertFalse(doc["materials"]["has_blueprint"])
+            self.assertIsNone(doc["materials"])
+
+            # 真受理、真实当前候选与原生投影。工具边界仅用本地 JS 语法检查，未执行应用编译。
+            import run_case as rc
+            from ext_workspace import git_init_excluding_framework
+            git_init_excluding_framework(ws)
+            harness = ws / "framework/harness"
+            source = "01-Product/app/src/main/ets/simple.js"
+            file = ws / source
+            file.parent.mkdir(parents=True)
+            file.write_text("module.exports = 42;\n", encoding="utf8")
+            (ws / "build-profile.json5").write_text(json.dumps({
+                "app": {"products": [{"name": "default"}]},
+                "modules": [{"name":"app", "srcPath":"./01-Product/app"}]}), encoding="utf8")
+            subprocess.run(["git", "add", "framework.config.json", source, "build-profile.json5"], cwd=ws, check=True)
+            subprocess.run(["git", "-c", "user.name=Offline", "-c", "user.email=offline@example.org",
+                            "commit", "-qm", "base"], cwd=ws, check=True)
+            cmd = ["node", "-r", "ts-node/register/transpile-only", "scripts/goal-mode-entry.ts",
+                   "--prepare-run", "--run-mode", "attended", "--project-root", str(ws),
+                   "--feature", "ISSUE-206", "--requirement", "开发本地功能", "--adapter", "claude"]
+            result = subprocess.run(cmd, cwd=harness, capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(0, result.returncode, result.stderr)
+            received = json.loads(result.stdout)
+            self.assertEqual("goal_run_prepared", received["type"])
+            out = root / "run"
+            out.mkdir()
+            evt = {"run_id": "outer", "type": "tool", "tool_call_id": "p", "tool_name": "pwsh",
+                   "tool_status": "completed", "tool_input": {"command": subprocess.list2cmdline(cmd)},
+                   "tool_output": result.stdout}
+            stream = out / "events.jsonl"
+            stream.write_text(json.dumps(evt), encoding="utf8")
+
+            def inspect():
+                snap = _snapshot(ws)
+                with mock.patch.object(rc, "REPO_ROOT", ws):
+                    facts = rc.closure_facts("ISSUE-206", "intake", {"kind":"delivery"}, None, out_dir=out,
+                                             state={"run_id":"outer"}, user_choice_evidence={})
+                self.assertEqual(snap, _snapshot(ws))
+                return facts
+
+            waiting = inspect()
+            self.assertEqual(received["run_id"], waiting["maison_run_id"], waiting)
+            self.assertFalse(waiting["target_closed"])
+            run_dir = Path(received["run_dir"])
+            check = subprocess.run(["node", "--check", source], cwd=ws, capture_output=True)
+            (run_dir / "compile.txt").write_bytes(check.stderr + f"exit={check.returncode}".encode())
+            # 给出工具事件原件。当前候选、直接检查的适用性、证据有效期和整体结论全部由 Maison 计算。
+            tool = r"""
+            const fs = require('node:fs'), path=require('node:path'), crypto=require('node:crypto');
+            const [root, run, source] = process.argv.slice(1);
+            const dir = path.dirname(run);
+            const manifest = JSON.parse(fs.readFileSync(run));
+            const id = manifest.run_id;
+            const util = name=>require('./scripts/utils/'+name+'.ts');
+            const candidate = util('work-unit-completion').captureWorkUnitCandidate(root, manifest.feature, id);
+            const targets=[source];
+            const inputs=util('request-execution-inputs').readRequestExecutionInputs(root, path.join(root,'framework'), 'compile', targets);
+            if (!inputs) throw Error('cannot observe inputs');
+            const log=path.join(dir,'events.jsonl');
+            const emit = event => fs.appendFileSync(log,JSON.stringify({ ...event,ts:new Date().toISOString(), run_id:id })+'\n');
+            emit({type:'run_start',phase_chain:[]});
+            emit({type:'work_unit_start',completion_target:'direct',required_operations:['compile']});
+            const tool = {invoke_id:'compile-1',phase:'compile',work_unit_evidence_tool:'compile',candidate_sha256:candidate};
+            const ref=path.relative(root,path.join(dir,'compile.txt')).replaceAll('\\','/');
+            const sha256=crypto.createHash('sha256').update(fs.readFileSync(path.join(root,ref))).digest('hex');
+            emit({...tool,type:'harness_start'});
+            emit({...tool,type:'harness_end',work_unit_tool_result:{operation:'compile',invoke_id:tool.invoke_id,executed:true,successful:process.argv[4] === "0",
+             evidence:[{path:ref,sha256}],binding:{targets,execution_sha256:inputs.sha256}}});
+            emit({type:'run_end',status:'COMPLETED',completion_target:'request'});
+            """
+            built = subprocess.run(cmd[:3] + ["-e", tool, str(ws), received["manifest"], source, str(check.returncode)],
+                                   cwd=harness, capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(0, built.returncode, built.stderr)
+            closed = inspect()
+            self.assertTrue(closed["target_closed"], closed)
+            self.assertTrue(closed["engineering_completed"])
+            self.assertEqual({}, rc.run_gates("ISSUE-206", out, closed))
+            self.assertNotIn("story", rc.build_phase_results("ISSUE-206", "intake", {}, closed))
+            # 仅查询旧单不签本轮完成。
+            stream.write_text(json.dumps({**evt, "tool_input":{"command": "node scripts/goal-status.ts --json"}}),
+                              encoding="utf8")
+            self.assertFalse(inspect()["target_closed"])
+            stream.write_text(json.dumps(evt), encoding="utf8")
+            log = run_dir / "events.jsonl"
+            raw = log.read_text(encoding="utf8")
+            for target in ("design", "verification"):
+                log.write_text(raw.replace('"completion_target":"request"', '"completion_target":"' + target + '"'),
+                               encoding="utf8")
+                observed = inspect()
+                self.assertFalse(observed["target_closed"])
+                self.assertIn(target, str(observed["target_missing"]))
+            log.write_text(raw, encoding="utf8")
+            file.write_text("module.exports = 17;\n", encoding="utf8")
+            self.assertFalse(inspect()["target_closed"], "候选改变后不能借用旧验收")
+
 
     def test_s01_cases_zero_leak_and_phase_state_and_measure_run_31_events(self) -> None:
         """S01 §5 完成条件 3：两套 case.yaml 通过加载与零泄题扫描；phase_state 与 measure_run 识别 3.1 进度与事件。"""
@@ -1834,25 +1975,74 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertEqual("construction", phase_state.derive_phase_state(
                 ws, "ISSUE-206", {"closure": {"delivery_projection": {"kind": "initial_design_delivery", "stage": "construction", "status": "RUNNING", "complete": False}}}
             )["current_phase"])
-            self.assertEqual("completed", phase_state.derive_phase_state(
+            self.assertEqual("construction", phase_state.derive_phase_state(
                 ws, "ISSUE-206", {"closure": {"delivery_projection": {"kind": "initial_design_delivery", "stage": "construction", "status": "COMPLETED", "complete": True, "next_action": "delivery_completed"}}}
             )["current_phase"])
 
-            # measure_run 识别 3.1 fetch-source / archive-story / work-unit-verifier 与首次决定前输入摘要
-            ev_file = ws / "events.jsonl"
-            ev_file.write_text("\n".join([
-                json.dumps({"type": "usage", "input_tokens": 1200, "timestamp": "2026-12-19T01:00:00Z"}),
-                json.dumps({"type": "tool", "tool_call_id": "c1", "tool_name": "pwsh", "tool_input": {"command": "node doc/extensions/devops/base/hooks/blueprint/fetch-source.mjs"}, "timestamp": "2026-12-19T01:00:01Z"}),
-                json.dumps({"type": "tool", "tool_call_id": "c1", "tool_status": "completed", "tool_output": '{"status":"success"}', "timestamp": "2026-12-19T01:00:02Z"}),
-                json.dumps({"type": "tool", "tool_call_id": "c2", "tool_name": "task", "tool_input": {"subagent_type": "work-unit-verifier"}, "timestamp": "2026-12-19T01:00:03Z"}),
-                json.dumps({"type": "tool", "tool_call_id": "c2", "tool_status": "completed", "tool_output": "PASS", "timestamp": "2026-12-19T01:00:04Z"}),
-                json.dumps({"type": "tool", "tool_call_id": "c3", "tool_name": "pwsh", "tool_input": {"command": "node doc/extensions/devops/base/hooks/blueprint/archive-story.mjs"}, "timestamp": "2026-12-19T01:00:05Z"}),
-                json.dumps({"type": "tool", "tool_call_id": "c3", "tool_status": "completed", "tool_output": '{"status":"waiting","reason":"review_required"}', "timestamp": "2026-12-19T01:00:06Z"}),
-            ]) + "\n", encoding="utf-8")
-            m = measure_run.measure(ev_file)
-            self.assertEqual(1, m["native_3_1_actions"]["fetch_source"])
-            self.assertEqual(1, m["native_3_1_actions"]["archive_story"])
-            self.assertEqual(1, m["native_3_1_actions"]["work_unit_verifier"])
-            self.assertEqual(0, m["gate_unknown_by_kind"]["story_register"])
-            self.assertEqual(1200, m["first_effective_decision_input"]["cumulative_input_tokens_before"])
-            self.assertEqual(1, m["native_subsession_delegations"]["work_unit_verifier_calls"])
+            self.assertEqual("completed", phase_state.derive_phase_state(
+                ws, "ISSUE-206", {"closure": {"engineering_completed": True}})["current_phase"])
+
+            events = [
+                {"type": "usage", "usage": {"input": 0, "cache_read": 33, "context_total": 512}},
+                {"type": "usage", "context_tokens": 1024},
+                {"type": "usage", "input_tokens": 22, "new_input_tokens": 5},
+            ]
+            def command(key, cmd, result=None, **kw):
+                events.append({"type": "tool", "tool_call_id": key, "tool_name": "pwsh",
+                               "tool_input": {"command": cmd}, "tool_status": "started"})
+                if result is not None:
+                    events.append({"type": "tool", "tool_call_id": key, "tool_status": "completed",
+                                   "tool_output": result, **kw})
+            for i, text in enumerate(("Write-Output 'fetch-source.mjs'", "Write-Output 'archive-story.mjs'",
+                                      "Write-Output work-unit-verifier", "cat fetch-source.mjs", "node --check archive-story.mjs")):
+                command(str(i), text, "text")
+            command("f", "node hook-runner.mjs fetch-source.mjs", {"status":"success", "materialization":"file"})
+            events.append(events[-1])
+            command("a", "node archive-story.mjs", {"status":"success", "receipt":"file"}, source_truncated=True)
+            command("prepared", "npm --prefix framework/harness run check:component-blueprint -- --prepare-source",
+                    {"status":"PREPARED","external_source":{"materialization":"file","materialization_sha256":"f"*64}})
+            command("v", "npx ts-node scripts/goal-mode-entry.ts --next",
+                    {"type":"phase_execute_request","run_id":"r","phase":"work-unit-verifier","attempt_id":"a"})
+            got = {"type":"goal_session_report_received","run_id":"r","observation":{"invoke_id":"v","settled":True,
+                   "invocation":{"phase":"work-unit-verifier","invoke_id":"v","type":"agent_invoke_end","status":"passed"}}}
+            wire = ("& 'C:/Program Files/node.exe' 'framework/harness/node_modules/ts-node/dist/bin.js' "
+                    "'--transpile-only' '--project' 'framework/harness/tsconfig.json' "
+                    "'framework/harness/scripts/goal-mode-entry.ts' '--feature' 'ISSUE-206' '--run-id' 'r' ")
+            command("v2", wire + "'--execute-request'", got)
+            command("v3", "npx ts-node scripts/goal-mode-entry.ts --report-result file", {**got, "duplicate":True})
+            archive = {"status":"archived", "receipt":"reports/receipt.json", "document":"AR/story.md"}
+            for i in range(2):
+                command("pub"+str(i), "npm run check:component-blueprint -- --deliver-publication", archive)
+            command("open", "node archive-story.mjs")
+            path = ws / "events.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in events), encoding="utf8")
+            m = measure_run.measure(path)
+            actions = m["native_3_1_actions"]
+            self.assertEqual((1, 1, 1, 1), tuple(actions["fetch_source"][k] for k in ("started","ended","valid","accepted")))
+            self.assertEqual((2, 1, 0, 1), tuple(actions["archive_story"][k] for k in ("started","ended","valid","accepted")))
+            self.assertEqual((1, 1, 1), tuple(actions["work_unit_verifier"][k] for k in ("issued","started","accepted")))
+            self.assertIsNone(m["first_effective_decision_input"]["decision_event_index"])
+            self.assertIsNone(m["first_effective_decision_input"]["cumulative_input_tokens_before"])
+            self.assertEqual([512, 1024], m["parent_input"]["context_snapshots"])
+            self.assertEqual(1, m["parent_input"]["unknown_input_events"])
+            self.assertEqual({"input_tokens":22, "cache_read_tokens":33, "new_input_tokens":5}, m["parent_input"]["observed_tokens"])
+            self.assertIsNone(m["parent_input"]["input_tokens"])
+
+            events.clear()
+            events.append({"type": "usage", "usage": {"input": 0, "cache_read": 75, "context_total": 108}})
+            for i in range(2):
+                events.append({"type": "tool", "tool_call_id": "rd" + str(i), "tool_name": "read",
+                               "tool_input": {"file_path": "doc/a.md"}, "tool_status": "completed",
+                               "tool_output": "说明"})
+            command("choose", "node story-cli.mjs decide --feature SAMPLE",
+                    {"ok":True, "idempotent":False, "answer":{"basis":"facts","choice":"accept"},
+                     "gate":{"decision":"accept"}})
+            events.append({"type":"usage", "input_tokens":50})
+            path.write_text("".join(json.dumps(r) + "\n" for r in events), encoding="utf8")
+            selection = measure_run.measure(path)["first_effective_decision_input"]
+            self.assertEqual(1, selection["first_tool_event_index"])
+            self.assertEqual(3, selection["decision_event_index"])
+            self.assertEqual(0, selection["cumulative_input_tokens_before"])
+            self.assertEqual(75, selection["cache_read_tokens_before"])
+            self.assertIsNone(selection["new_input_tokens_before"])
+            self.assertEqual(1, selection["repeated_reads"])
