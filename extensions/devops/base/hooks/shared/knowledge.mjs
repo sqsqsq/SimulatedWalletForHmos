@@ -77,7 +77,7 @@ function frontmatterOf(fm) {
     if (e?.name !== 'YAMLParseError') throw e;
     fail(`frontmatter 不是合法 YAML（${e.message.split(/\r?\n/)[0]}）——frontmatter 按 YAML 读成映射，kind、form、name、applies_when 从中取值`);
   }
-  if (typeof value !== 'object' || Array.isArray(value)) fail('frontmatter 读出来不是「键: 值」映射——kind、form、name、applies_when 按键从这个映射取值');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail('frontmatter 读出来不是「键: 值」映射——kind、form、name、applies_when 按键从这个映射取值');
   return value;
 }
 
@@ -392,7 +392,7 @@ export function comparePackageVersions(a, b) {
   return pa.rc === pb.rc ? 0 : pa.rc === null ? 1 : pb.rc === null ? -1 : pa.rc - pb.rc;
 }
 
-export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(projectRoot), manifestPath = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/'))) {
+export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(projectRoot), manifestPath = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/')), issues = null) {
   const raw = readTextOrNull(manifestPath);
   if (raw === null) {
     fail(`${relDisplay(projectRoot, manifestPath)}：读不到业务知识清单——请先运行 story adapt 建立或迁移业务知识清单`);
@@ -417,7 +417,7 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
   const knowRoot = path.join(root, 'devops', 'knowledge');
   const seen = new Set();
   const out = [];
-  for (const [idx, item] of doc.entries.entries()) {
+  function register(item, idx) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       fail(`${disp} 第 ${idx + 1} 项须为 {path: string, enabled: boolean}（读到 ${item === null ? 'null' : Array.isArray(item) ? 'array' : typeof item}）`);
     }
@@ -446,6 +446,13 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
       }
     }
     out.push({ path: norm, file: `devops/knowledge/${norm}`, enabled: item.enabled });
+  }
+  for (const [idx, item] of doc.entries.entries()) {
+    try { register(item, idx); }
+    catch (error) {
+      if (!issues) throw error;
+      issues.push({ path: disp, code: 'invalid_entry', message: error.message });
+    }
   }
   return {
     entries: out,
@@ -485,6 +492,23 @@ function knowledgeRegistrations(projectRoot) {
   fail(`${relDisplay(projectRoot, manifestPath)}：不支持 1.x 旧清单格式——业务知识唯一真源为 devops/knowledge/manifest.yaml，请先运行 story adapt 迁移至 2.0 布局`);
 }
 
+/** 发现与完整适配共读一个头部。正文约束只在适配自检解析。 */
+export function knowledgeSource(root, file) {
+  const text = readTextOrNull(path.join(root, file));
+  if (text === null) fail(file + ' 文件读不到，请核清单路径与权限');
+  const { frontmatter, body } = splitFrontmatter(text);
+  let fm;
+  try { fm = frontmatterOf(frontmatter); }
+  catch (error) { fail(file + ' 的 ' + error.message); }
+  const kind = fmText(fm.kind), form = fmText(fm.form);
+  if (!KNOWLEDGE_KINDS.includes(kind)) fail(file + ' 的 kind 缺失或不支持 ' + kind);
+  if (!FORMS[kind].includes(form)) fail(file + ' 的 kind 与 form 不匹配 ' + kind + '/' + form);
+  if (!fmText(fm.name)) fail(file + ' 的 frontmatter 缺 name');
+  const appliesWhen = typeof fm.applies_when === 'string' ? fm.applies_when.trim() : '';
+  if (!appliesWhen) fail(file + ' 的 applies_when 应写明适用条件');
+  return { fm, body, kind, form, appliesWhen };
+}
+
 /**
  * 读激活清单并派生知识。
  *
@@ -504,55 +528,12 @@ function knowledgeRegistrations(projectRoot) {
 export function activeKnowledge(projectRoot) {
   const root = extensionRoot(projectRoot);
   const out = { facts: [], constraints: [], patterns: [] };
-  const seen = new Set();
-  // 不合协议的条目收齐再一次报：知识所有者升级机制之后要逐条改，不该改一条撞一条。
   const bad = [];
   for (const relPosix of knowledgeFiles(projectRoot)) {
-    if (seen.has(relPosix)) { bad.push(`${relPosix} 在激活清单里重复登记——激活按清单逐项读文件，一个文件登记一次`); continue; }
-    seen.add(relPosix);
-
-    const abs = path.join(root, ...relPosix.split('/').filter(Boolean));
-    const text = readTextOrNull(abs);
-    if (text === null) { bad.push(`激活清单登记的文件读不到 —— ${relPosix}（知识只读清单登记的文件，登记了读不到按读取失败报，不当作空）`); continue; }
-
-    const { frontmatter, body } = splitFrontmatter(text);
-    let fm;
-    try {
-      fm = frontmatterOf(frontmatter);
-    } catch (e) {
-      if (!(e instanceof KnowledgeError)) throw e;
-      bad.push(`${relPosix} 的 ${e.message}`);
-      continue;
-    }
-    const kind = fmText(fm.kind);
-    if (!kind) {
-      bad.push(`${relPosix} 的 frontmatter 缺 kind —— 它决定这个文件按哪类知识解析，`
-        + `不能靠目录或文件名去猜（可用：${KNOWLEDGE_KINDS.join(' / ')}）`);
-      continue;
-    }
-    if (!KNOWLEDGE_KINDS.includes(kind)) {
-      bad.push(`${relPosix} 的 kind="${kind}" 不在封闭集合里（知识三类：${KNOWLEDGE_KINDS.join(' / ')}，`
-        + `写法见 ${PROTOCOL_DOC}）`);
-      continue;
-    }
-    if (!fmText(fm.name)) {
-      bad.push(`${relPosix} 的 frontmatter 缺 name —— 登记与引用都按它认这份知识（写法见 ${PROTOCOL_DOC}）`);
-      continue;
-    }
-    const form = fmText(fm.form);
-    if (!(FORMS[kind] ?? []).includes(form)) {
-      bad.push(`${relPosix} ${form ? `的 kind: ${kind} 与 form: ${form} 不是合法组合` : '的 frontmatter 缺 form'}`
-        + ` —— ${kind} 可用的形态：${FORMS[kind].join(' / ')}（四格见 ${PROTOCOL_DOC}）`);
-      continue;
-    }
-    const raw = fm.applies_when;
-    const appliesWhen = typeof raw === 'string' ? raw.trim() : '';
-    if (!appliesWhen) {
-      const got = raw === undefined || raw === null ? '的 frontmatter 缺 applies_when'
-        : typeof raw === 'string' ? '的 applies_when 是空的' : `的 applies_when 不是文字（读到 ${typeof raw}）`;
-      bad.push(`${relPosix} ${got} —— 用一句话写这份知识何时读、回答什么，`
-        + `知识任务与审查按它把知识交给当前阶段（写法见 ${PROTOCOL_DOC}）`);
-    }
+    let source;
+    try { source = knowledgeSource(root, relPosix); }
+    catch (error) { bad.push(error.message); continue; }
+    const { fm, body, kind, form, appliesWhen } = source;
     // 本文件的结构错误（条目表零行、缺角色等）记下后接着核下一份：维护者一轮看到全部问题。
     try {
       if (kind === 'constraints') {

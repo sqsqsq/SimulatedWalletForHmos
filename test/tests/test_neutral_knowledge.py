@@ -38,3 +38,17 @@ class ActiveKnowledge(unittest.TestCase):
             self.assertEqual([off["path"]],[i["id"] for i in data["disabled"]])
             self.assertEqual([i["path"] for i in doc["entries"][1:]],[i["id"] for i in data["enabled"]])
             self.assertEqual(before,{p:p.read_bytes() for p in (root/KNOWLEDGE).rglob("*") if p.is_file()})
+
+            missing, broken = doc["entries"][1:3]
+            (root/KNOWLEDGE/missing["path"]).unlink()
+            file = root/KNOWLEDGE/broken["path"]
+            file.write_text("---\nkind: bad\n---\n", encoding="utf8")
+            doc["entries"].append({"path":"../outside.md","enabled":True})
+            manifest.write_text(yaml.safe_dump(doc,allow_unicode=True),encoding="utf8")
+            result = query(root)
+            self.assertEqual("incomplete", result["status"])
+            self.assertEqual(result, query(root,"blueprint","unknown-new-feature"))
+            self.assertEqual(data["disabled"], result["disabled"])
+            self.assertEqual({(KNOWLEDGE/p).as_posix() for p in (missing["path"], broken["path"], "manifest.yaml")},
+                             {issue["path"] for issue in result["issues"]})
+            self.assertEqual(data["enabled"][2:], result["enabled"])

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { activeKnowledge, BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest } from './knowledge.mjs';
+import { knowledgeSource, BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest } from './knowledge.mjs';
 import { extensionRoot, relDisplay } from './paths.mjs';
 
 export function listKnowledge(projectRoot, subject) {
@@ -9,15 +9,17 @@ export function listKnowledge(projectRoot, subject) {
   const manifest = relDisplay(projectRoot, path.join(root, BIZ_KNOWLEDGE_MANIFEST));
   const result = { manifest_path: manifest, enabled: [], disabled: [], issues: [] };
   try {
-    const { entries } = parseBizKnowledgeManifest(projectRoot);
-    const { facts, constraints, patterns } = activeKnowledge(projectRoot);
-    const known = new Map([...facts, ...constraints, ...patterns].map(row => [row.file, row]));
+    const { entries } = parseBizKnowledgeManifest(projectRoot, root, path.resolve(projectRoot,manifest), result.issues);
     for (const entry of entries) {
       const ref = { id: entry.path, path: relDisplay(projectRoot, path.join(root, entry.file)) };
       if (!entry.enabled) result.disabled.push(ref);
       else {
-        const row = known.get(entry.file);
-        result.enabled.push({ ...ref, kind: row.kind, form: row.form, applies_when: row.appliesWhen });
+        try {
+          const {kind, form, appliesWhen} = knowledgeSource(root, entry.file);
+          result.enabled.push({ ...ref, kind, form, applies_when: appliesWhen });
+        } catch (error) {
+          result.issues.push({path: ref.path, code: 'knowledge_unavailable', message: error.message});
+        }
       }
     }
   } catch (error) {
