@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1490" viewBox="0 0 1440 1490" role="img" aria-labelledby="title desc">
   <title id="title">DevOps 能力与架构全景</title>
-  <desc id="desc">中央为 DevOps 的九组职责。上方是 Maison 的协作接口，两侧是人、目标工程、读者与需求系统。资源接入后分成知识、材料、成稿、交付和使用记录。字母与设计目标和项目标准对应，箭头表示交接，不代表阶段顺序。</desc>
+  <desc id="desc">中央为 DevOps 的九组目标职责。上方是 Maison 的协作接口，两侧是人、目标工程、读者与需求系统。资源接入后分成知识、材料、成稿、交付和使用记录。字母与设计目标和项目标准对应，箭头表示交接，不代表阶段顺序。</desc>
   <defs>
     <marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#436781"/></marker>
     <marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#ac5620"/></marker>
@@ -65,8 +65,8 @@
     <rect x="768" y="575" width="40" height="37" rx="8" fill="#1c7281"/>
     <text x="788" y="602" class="label">D</text>
     <text x="822" y="603" class="module">知识选用与传递</text>
-    <text x="769" y="647" class="line">识别事实、规约和模式何时适用</text>
-    <text x="769" y="685" class="note">落实到责任实体、调用和验收条件</text>
+    <text x="769" y="647" class="line">插件列举，作者核条件与例外</text>
+    <text x="769" y="685" class="note">核实际调用、接收结果与验收</text>
     <path d="M692 640h52" class="wire"/>
     <rect x="30" y="576" width="192" height="126" rx="12" class="out"/>
     <text x="126" y="613" text-anchor="middle" class="actor">目标工程</text>
@@ -110,7 +110,7 @@
     <rect x="312" y="943" width="40" height="37" rx="8" fill="#405497"/>
     <text x="332" y="970" class="label">B</text>
     <text x="366" y="971" class="module indigo">成文与独立读稿</text>
-    <text x="313" y="1015" class="line">按需求号和档位判应写或免写</text>
+    <text x="313" y="1015" class="line">核需求号、规模和要稿意图</text>
     <text x="313" y="1052" class="note">核每章、图义和全篇一致性</text>
     <rect x="768" y="943" width="40" height="37" rx="8" fill="#405497"/>
     <text x="788" y="970" class="label">E</text>
@@ -136,9 +136,9 @@
     <rect x="312" y="1134" width="40" height="37" rx="8" fill="#a55121"/>
     <text x="332" y="1161" class="label">F</text>
     <text x="366" y="1162" class="module warm">需求归档</text>
-    <text x="313" y="1205" class="line">脚本上传本地 Story</text>
-    <text x="313" y="1241" class="note">对接目标需求系统，核对归档结果</text>
-    <text x="313" y="1282" class="note bold warm">评审意见由需求更新处理</text>
+    <text x="313" y="1205" class="line">查原操作，核新写权限</text>
+    <text x="313" y="1241" class="note">指定稿与有效独审必须同版</text>
+    <text x="313" y="1282" class="note bold warm">覆盖先备份，写后逐件读回</text>
     <rect x="768" y="1134" width="40" height="37" rx="8" fill="#a55121"/>
     <text x="788" y="1161" class="label">I</text>
     <text x="822" y="1162" class="module warm">使用记录与统计</text>

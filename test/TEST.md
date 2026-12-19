@@ -391,15 +391,13 @@ python test/scripts/run_multi_case.py conclude --suite-id story-suite-20260822-1
 | 检查器给出不通过结论 | `gate_failed` | 1 | 被测对象的账 |
 | 进程真的不在了 | `worker_lost` | — | 进程丢失 |
 
-story 门禁按产品的阶段顺序跑：先派发 `pre_phase` 的视图钩子把 story 放回正式形态（Mermaid 按源、阅读槽置空），再跑 spec 门禁——
-本地阅读图展开时直接读，会读到与登记不同的那一份。`gate_diagnostics.json` 里四种情形分开记：没到达的阶段 `skipped`、检查没跑成 `not_run`、
-已闭环只读复核 `pass`（`source: existing_summary`）、harness 自己的结论；完整输出在对应的 `gate_*.log`。
+本地稿结构检查由 [run_case.py](scripts/run_case.py) 的 `_run_story_gates` 运行 `story-cli check --json`。同一检查输入可以复用已有结果，输入变化须重验。查 `gate_diagnostics.json` 和相应 `gate_*.log`，分清不适用、未跑成、复用已有结果和本次检查结论。不能把装置失败当作正文不合格，也不能把结构通过当作语义签收。
 
 **本域不设时限与轮次上限**：`soft_timeout` / `hard_timeout` / `phase_hard_timeout` / `max_turns` / `reply_wait_sec` 写进配置会被
 `run_case.py` 启动即拒绝。worker 停在 `awaiting_reply` 会一直等，每 5 分钟发一条 `awaiting_reply_stale` 事件、Case 条目带 `waited_sec`，
 出口只有宿主回话或 `conclude`。出现 `timed_out` 说明有人把时限重新引进来了。
 
-权威状态只来自 `state.json` 和运行事件；同仓多个会话并存时，状态归属以本会话实际执行命令的 transcript 与状态写入事件为证据。
+测试进程和 Case 状态从本轮 `state.json` 与运行事件核实。业务进度另由 [phase_state.py](scripts/phase_state.py) 读本轮观测结果。同仓多会话按实际命令、事件和工作区归属。
 历史清理的 `completed_with_warnings` 不是 Case 失败。典型目录：
 
 ```text
