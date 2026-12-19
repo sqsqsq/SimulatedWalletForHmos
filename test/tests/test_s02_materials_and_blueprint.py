@@ -96,6 +96,29 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.addCleanup(self._tmp.cleanup)
         self.root = Path(self._tmp.name)
 
+    def assert_native_sources(self, ws, feature, items, expected_images):
+        # 从取件回件只传正文，实际选图和读回均由原生入口完成。
+        sources = [item["readable_path"] for item in items]
+        heard = _run(["node", "-r", "ts-node/register/transpile-only", "-e", """
+          const [projectRoot, feature, ...refs] = process.argv.slice(1);
+          const {prepareInitialDesignRun} = require('./scripts/utils/initial-design-delivery');
+          const {independentRequestSources} = require('./scripts/utils/independent-request-observations');
+          const {manifest} = prepareInitialDesignRun({projectRoot, frameworkRoot:projectRoot+'/framework',
+            feature, adapter:'claude', requirement:'请按本单材料开发 ' + feature,
+            requirementSourceFiles:refs});
+          console.log(JSON.stringify(independentRequestSources(projectRoot, manifest)));
+        """, str(ws), feature, *sources], ws / "framework/harness")
+        self.assertEqual(0, heard.returncode, heard.stderr)
+        seen = json.loads(heard.stdout)
+        for source in sources:
+            row = next(r for r in seen if r["source_ref"] == source)
+            self.assertEqual((ws / source).read_bytes(), row["text"].encode())
+        images = [r for r in seen if Path(r["source_ref"]).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")]
+        self.assertCountEqual(["sha256:" + hashlib.sha256(raw).hexdigest() for raw in expected_images],
+                              [row["sha256"] for row in images])
+        self.assertCountEqual([img["path"] for item in items for img in item["assets"]],
+                              [row["source_ref"] for row in images])
+
     def test_s03_car_key_sharing_local_acquire_docx_media_and_init_stop(self) -> None:
         """S03 §5.1 & §5.4：car-key-sharing（2 份真实 .docx 共 4 张内嵌图）离线取材与 story-cli init ISSUE-206 即止。"""
         ws = _make_workspace(self.root / "car-key-ws", with_adapters=False)
@@ -157,22 +180,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
 
         # 仅读取件交回的正文路径。由原生独立预期入口找关联图，不额外塞图片参数。
         git_init_excluding_framework(ws)
-        sources = [item["readable_path"] for item in init_res["items"]]
-        heard = _run(["node", "-r", "ts-node/register/transpile-only", "-e", """
-          const [projectRoot, ...refs] = process.argv.slice(1);
-          const {prepareInitialDesignRun} = require('./scripts/utils/initial-design-delivery');
-          const {independentRequestSources} = require('./scripts/utils/independent-request-observations');
-          const {manifest} = prepareInitialDesignRun({projectRoot, frameworkRoot:projectRoot+'/framework',
-            feature:'ISSUE-206', adapter:'claude', requirement:'请开发 ISSUE-206 数字车钥匙分享需求。',
-            requirementSourceFiles:refs});
-          console.log(JSON.stringify(independentRequestSources(projectRoot, manifest)));
-        """, str(ws), *sources], ws / "framework/harness")
-        self.assertEqual(0, heard.returncode, heard.stderr)
-        seen = {item["source_ref"]: item for item in json.loads(heard.stdout)}
-        for source in sources:
-            self.assertEqual((ws / source).read_bytes(), seen[source]["text"].encode())
-        for image in init_res["images"]:
-            self.assertEqual("sha256:" + image["sha256"], seen[image["path"]]["sha256"])
+        self.assert_native_sources(ws, "ISSUE-206", init_res["items"], with_media)
 
         # 4) 已退出 next 子命令明拒
         p_next = _run(["node", str(cli), "next", "--feature", "ISSUE-206", "--project-root", str(ws), "--json"], ws)
@@ -420,6 +428,15 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             (folder / "spec.md").write_text("![业务图](<截图 1.png>)\n", encoding="utf8")
             (folder / "截图 1.png").write_bytes(PNG_1X1 + key.encode())
 
+        git_init_excluding_framework(ws)
+        nested = src / "a/子 目录/截图 1.png"
+        nested.parent.mkdir()
+        nested.write_bytes(PNG_1X1 + b"nested")
+        (src / "a/spec.md").write_text("![业务图](<截图 1.png>)\n![子图](子%20目录/截图%201.png)\n"
+                                       "![再引用](<截图 1.png>)\n", encoding="utf8")
+        (src / "a/无关.png").write_bytes(PNG_1X1 + b"unrelated")
+        (src / "a/说明.md").write_text("不需要配图。", encoding="utf8")
+
         def fetch(state):
             result = _run(cmd + ["--json"], ws)
             self.assertEqual(int(state == "unavailable"), result.returncode, result.stdout + result.stderr)
@@ -427,25 +444,47 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             self.assertEqual(state, doc["status"])
             return doc
 
-        def inspect_links(batch):
-            for row in batch["items"]:
-                if row["status"] != "ok":
-                    continue
-                original = src / row["origin"]
-                self.assertEqual(original.read_bytes(), (ws / row["original_path"]).read_bytes())
-                md = ws / row["readable_path"]
-                target = re.search(r"\]\(<(.+)>\)", md.read_text(encoding="utf8"))[1]
-                self.assertEqual((original.parent / "截图 1.png").read_bytes(), (md.parent / target).read_bytes())
+        def by_origin(batch, origin):
+            return next(item for item in batch["items"] if item["origin"] == origin)
 
+        def inspect_links(batch, raw):
+            record = by_origin(batch, "a/spec.md")
+            md = ws / record["readable_path"]
+            self.assertEqual((src / "a/spec.md").read_bytes(), (ws / record["original_path"]).read_bytes())
+            targets = re.findall(r"!\[[^\]]*\]\(([^)]+)\)", md.read_text(encoding="utf8"))
+            files = [(md.parent / unquote(name.strip("<>"))).resolve() for name in targets]
+            self.assertEqual([raw, nested.read_bytes(), raw], [file.read_bytes() for file in files])
+            self.assertEqual(2, len(set(files)))
+            return record
+
+        input_bytes = {p: p.read_bytes() for p in src.rglob("*") if p.is_file()}
         first = fetch("complete")
-        inspect_links(first)
+        self.assertEqual(input_bytes, {p: p.read_bytes() for p in input_bytes})
+        v1 = input_bytes[src / "a/截图 1.png"]
+        prior = inspect_links(first, v1)
+        self.assert_native_sources(ws, "READ-A", [prior], [v1, nested.read_bytes()])
+        self.assert_native_sources(ws, "READ-NO-IMAGE", [by_origin(first, "a/说明.md")], [])
         self.assertEqual(first["items"], fetch("complete")["items"])
+        (src / "a/无关.png").write_bytes(PNG_1X1 + b"other change")
+        self.assertEqual(first["items"], fetch("complete")["items"], "未引用图片变化不改变稿件身份")
         old = {p: p.read_bytes() for p in dst.rglob("*") if p.is_file()}
-        (src / "a/截图 1.png").write_bytes(PNG_1X1 + b"changed")
+        v2 = PNG_1X1 + b"changed"
+        (src / "a/截图 1.png").write_bytes(v2)
         changed = fetch("complete")
-        inspect_links(changed)
+        latest = inspect_links(changed, v2)
+        self.assertEqual(prior["original_sha256"], latest["original_sha256"])
+        self.assertNotEqual(prior["readable_path"], latest["readable_path"])
+        self.assertEqual(by_origin(first, "b/spec.md"), by_origin(changed, "b/spec.md"))
+        self.assert_native_sources(ws, "READ-NEW", [latest], [v2, nested.read_bytes()])
+        self.assert_native_sources(ws, "READ-OLD", [prior], [v1, nested.read_bytes()])
+        inspect_links(first, v1)
         self.assertEqual(old, {p: p.read_bytes() for p in old})
-        current = ws / changed["items"][0]["readable_path"]
+        current = ws / latest["readable_path"]
+        extra = current.parent / "manual.png"
+        extra.write_bytes(PNG_1X1)
+        self.assertIn("其他图片", str(fetch("partial")["missing"]))
+        self.assertEqual(extra.read_bytes(), PNG_1X1)
+        extra.unlink()
         current.write_text("人工修订", encoding="utf8")
         gap = fetch("partial")
         self.assertIn("已被修改", str(gap["missing"]))
@@ -458,6 +497,9 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         for gap in partial["missing"]:
             self.assertIn(gap["reason"], plain.stdout)
         self.assertIn("图片缺失", str(partial["missing"]))
+        incomplete = by_origin(partial, "a/spec.md")
+        self.assertEqual("partial", incomplete["status"])
+        self.assert_native_sources(ws, "READ-INCOMPLETE", [incomplete], [nested.read_bytes()])
         payload = {"project_root": str(ws), "plugin_id": "devops", "locator": "local:source",
                    "blueprint_id": "DOC", "component_id": "app", "material_dir": "checked"}
         assert_valid_waiting(_run_hook_fetch(ws, payload)[1], "source_unreadable")

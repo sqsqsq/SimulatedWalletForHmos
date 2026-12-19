@@ -1560,7 +1560,8 @@ const BATCH_IMAGES = new Set([...IMG_EXTS, '.gif', '.svg']);
 function saveBatchFile(root, dir, name, bytes) {
   const ref = suffix => resolveAuthorizedPath(root, [dir], path.join(dir, suffix));
   let target = ref(name);
-  if (fs.existsSync(target) && !fs.readFileSync(target).equals(bytes)) {
+  // 可读件的目录已固定版本。遇到人工改动时保留现场，不能在同层再放另一张同名异版图。
+  if (name.startsWith('originals/') && fs.existsSync(target) && !fs.readFileSync(target).equals(bytes)) {
     target = ref(path.join(path.dirname(name), storedName(name, bytes)));
   }
   const rel = relDisplay(root, target);
@@ -1600,15 +1601,14 @@ function readBatch(root, dir, files, batch) {
     const { origin, bytes } = file;
     const stored = file.stored ?? save('originals/' + origin, bytes);
     const original = { ...stored, origin, kind: batch.mode, id: file.id };
-    refs.set(origin, original);
-    if (BATCH_IMAGES.has(path.extname(origin).toLowerCase())) images.push(original);
-    else originals.push(original);
+    refs.set(origin, { original, bytes });
+    originals.push(original);
   }
   for (const { bytes, stored, ...source } of files) {
     const { origin } = source;
     const ext = path.extname(origin).toLowerCase();
     if (BATCH_IMAGES.has(ext)) continue;
-    const original = refs.get(origin);
+    const { original } = refs.get(origin);
     const item = { ...source, kind: batch.mode, original_path: original.path, original_sha256: original.sha256,
       readable_path: null, readable_sha256: null, readable_bytes: 0, assets: [] };
     items.push(item);
@@ -1617,30 +1617,53 @@ function readBatch(root, dir, files, batch) {
       const docx = ext === '.docx';
       if (docx || MD_EXTS.has(ext)) {
         const from = path.posix.dirname(origin);
-        // 独立读者会从登记正文的同层取图，每版 Word 独占一个目录。
-        const output = 'readable/' + (docx ? origin + '.' + original.sha256.slice(0, 16) + '/document.md' : origin);
-        const to = path.dirname(path.resolve(dir, output));
-        let text;
+        const keyOf = target => docx ? target : path.posix.join(from, target);
+        // 读取者只会扫描登记正文的同层。先按原文找出真正引用的图，再确定这版的目录。
         const media = new Map();
+        let text;
         if (docx) {
           const result = runDocxSvg(['--convert', path.resolve(root, original.path), '--asset-ref', '@media']);
           text = result.text;
           for (const [name, encoded] of Object.entries(result.media_base64)) {
-            const asset = save(path.posix.join(path.posix.dirname(output), name), Buffer.from(encoded, 'base64'));
-            const img = { ...asset, name, origin: origin + '#' + name, id: item.id + '#' + name, kind: batch.mode };
-            media.set('@media/' + name, img);
-            images.push(img);
+            media.set('@media/' + name, { name, bytes: Buffer.from(encoded, 'base64'),
+              origin: origin + '#' + name, id: item.id + '#' + name });
           }
         } else {
           text = new TextDecoder('utf8', { fatal: true, ignoreBOM: true }).decode(bytes);
+          for (const line of text.split(/\r?\n/)) {
+            for (const link of imageLinks(line).images) {
+              if (!isLocalRef(link.path)) continue;
+              const key = keyOf(link.path);
+              const ref = refs.get(key);
+              const suffix = path.posix.extname(key);
+              if (!ref || !BATCH_IMAGES.has(suffix.toLowerCase())) continue;
+              media.set(key, { name: derivedName(key) + suffix, bytes: ref.bytes, origin: key,
+                id: ref.original.id, original_path: ref.original.path, sha256: ref.original.sha256 });
+            }
+          }
+        }
+        const version = docx || !media.size ? original.sha256 :
+          sha256Hex(canonicalJson([original.sha256, ...Array.from(media, ([key, img]) => [key, img.sha256])]));
+        const folder = 'readable/' + origin + '.' + version.slice(0, 16);
+        const to = path.resolve(dir, folder);
+        const assets = new Map();
+        for (const { bytes: body, ...meta } of media.values()) {
+          const asset = { ...meta, ...save(folder + '/' + meta.name, body), kind: batch.mode };
+          assets.set(asset.path, asset);
         }
         const linked = relinkMd(text, target => {
-          const ref = docx ? media.get(target) : refs.get(path.posix.join(from, target));
-          return ref ? posix(path.relative(to, path.resolve(root, ref.path))) : null;
+          const key = keyOf(target);
+          if (media.has(key)) return media.get(key).name;
+          const ref = !docx && refs.get(key);
+          return ref ? posix(path.relative(to, path.resolve(root, ref.original.path))) : null;
         });
         if (!linked.trim() || linked.includes('\0')) throw new MaterialError('没有可读正文');
-        readable = save(output, Buffer.from(linked));
+        readable = save(folder + '/document.md', Buffer.from(linked));
         const delivered = fs.readFileSync(path.resolve(root, readable.path), 'utf8');
+        // 复用目录时也要核宿主实际会看到的同层图，人工添加的文件留在原处。
+        const extra = fs.readdirSync(to).filter(name => BATCH_IMAGES.has(path.extname(name).toLowerCase())
+          && !assets.has(relDisplay(root, path.join(to, name))));
+        if (extra.length) throw new MaterialError('本版目录含其他图片，请保留现场并更换批次：' + extra.join('、'));
         const gaps = [];
         for (const line of delivered.split(/\r?\n/)) {
           const links = imageLinks(line);
@@ -1648,11 +1671,12 @@ function readBatch(root, dir, files, batch) {
           for (const link of links.images) {
             if (link.external) continue;
             const file = link.path && path.resolve(to, link.path);
-            const img = images.find(v => path.resolve(root, v.path) === file);
+            const img = file && assets.get(relDisplay(root, file));
             if (!img || !img.bytes || fileDigest(file) !== img.sha256) gaps.push(link.target);
             else if (!item.assets.includes(img)) item.assets.push(img);
           }
         }
+        images.push(...assets.values());
         if (gaps.length) item.error = '图片缺失或不可读：' + gaps.join('、');
       } else if (!isTextUtf8(bytes) || bytes.includes(0) || !bytes.toString('utf8').trim()) {
         throw new MaterialError('正文为空或不是可读 UTF-8 文件');
@@ -1664,6 +1688,11 @@ function readBatch(root, dir, files, batch) {
       item.error = err.message;
     }
     if (item.error) missing.push({ kind: origin, status: item.status, reason: item.error });
+  }
+  // 独立交回未被正文引用的原图，保留为库存，不放到任何可读稿旁。
+  const linked = new Set(images.map(img => img.origin));
+  for (const ref of originals) {
+    if (BATCH_IMAGES.has(path.extname(ref.origin).toLowerCase()) && !linked.has(ref.origin)) images.push(ref);
   }
   const read = items.some(item => item.readable_path);
   const obtained = read || (!items.length && images.some(img => img.bytes));
