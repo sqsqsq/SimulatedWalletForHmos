@@ -5,7 +5,7 @@ Story Extension 把同一份需求交给两类读者。业务人员从 Story 看
 | 你要做什么 | 从哪里开始 |
 |---|---|
 | **正式版 1.9.9** | 搭配 Framework 3.0.0。安装和操作请读 [1.9.9 使用指南](https://github.com/sqsqsq/SimulatedWalletForHmos/blob/89c384b2f6e1c345f110a803c3ed583564ee8d7d/README.md)及 [1.9.9 发布说明](doc/release/1.9.9.md)。 |
-| 查看 2.x 接入方法 | [使用与接入](doc/project/collaboration/2026-12-03-对外说明/Story-Extension-2.x-完整介绍.md) · [需求交付流程](doc/project/collaboration/2026-12-03-对外说明/需求交付流程.md)。**2.x 未发布。** [2.0.9 已冻结](doc/spec/2.0.9/00-版本范围.md)，[2.0.10](doc/spec/2.0.10/00-版本范围.md) 已形成三项需求的 Spec 与 Plan 设计稿，未进入实施，旧插件不能直接装入新的 Maison 发布件。 |
+| 查看 2.x 接入方法 | [使用与接入](doc/project/collaboration/2026-12-03-对外说明/Story-Extension-2.x-完整介绍.md) · [需求交付流程](doc/project/collaboration/2026-12-03-对外说明/需求交付流程.md)。**2.x 未发布。** [2.0.9 已冻结](doc/spec/2.0.9/00-版本范围.md)，[2.0.10](doc/spec/2.0.10/00-版本范围.md) 第一批复评通过，后五批获准连续实施，正式实装与 CLI 未授权，旧插件不能直接装入新的 Maison 发布件。 |
 | 查找历史行为 | 按[版本规划](doc/spec/版本规划.md)找到对应提交。旧的 2.x 操作说明可在本仓用 `git show 2.0.9-frozen:README.md` 回查。 |
 
 ## 项目资料索引
