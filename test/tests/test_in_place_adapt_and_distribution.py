@@ -523,7 +523,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual([], ent["retired_overlays"])
         active_ids = {b["id"] for b in ent["active_bindings"]}
         self.assertEqual(
-            {"story-update-entry", "project-knowledge-entry", "blueprint-knowledge",
+            {"story-update-entry", "project-knowledge-entry", "blueprint-fetch-source", "blueprint-knowledge",
              "coding-author-knowledge", "ut-author-knowledge", "testing-author-knowledge"},
             active_ids,
         )

@@ -1,19 +1,17 @@
-/** Unified materials owner: imports, materials.json (schema 1), image notes, retire, Maison materialization & S02 transition helpers. */
+/** Unified materials owner: acquire(source, destination), imports, materials.json (schema 1), image notes, retire & Maison materialization. */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadNative, readBlueprint, sourcesIdentity } from '../../../../hooks/shared/framework-access.mjs';
-import { blueprintKnowledge } from '../../../../hooks/shared/knowledge-application.mjs';
 import { knowledgeRegistrations } from '../../../../hooks/shared/knowledge.mjs';
-import { extensionRoot, featureRoot as resolveFeatureRoot, readJsonOrNull, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import {
-  atomicWriteJson, canonicalJson, computeMaterialBasisFromDoc, isSystemRequirement, loadStateForFeature,
-  readJson, readText, resolveProjectPaths, sha256Hex, SHELL, shellArg,
-} from './next-driver.mjs';
+  atomicWriteJson, canonicalJson, extensionRoot, featureRoot as resolveFeatureRoot,
+  readJsonOrNull, readTextOrNull, relDisplay, resolveAuthorizedPath, resolveProjectPaths, sha256Hex,
+} from '../../../../hooks/shared/paths.mjs';
 import { imagesIn } from './figures.mjs';
-import { inspectStoryQualificationReadOnly } from './review.mjs';
 import { markdownLinks, markdownTarget } from './story-check.mjs';
 import { appendixChapter, materialSubsectionName, normalizeHeading, parseDocument, subsectionSpan } from './story-doc.mjs';
 
@@ -38,15 +36,15 @@ const isLocalRef = t => Boolean(t) && !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.star
 const fileDigest = p => (fs.existsSync(p) && fs.statSync(p).isFile() ? sha256Hex(fs.readFileSync(p)) : null);
 const isTextUtf8 = b => { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; } };
 
-function loadStateSafe(projectRoot, feature, featureDir) {
-  const paths = resolveProjectPaths(projectRoot, feature);
-  if (featureDir) {
-    paths.statePath = path.join(featureDir, 'AR', 'story-src', 'state.json');
-    paths.legacyFlowPath = path.join(featureDir, 'AR', 'story-src', 'story-flow.json');
-    paths.stateRel = relDisplay(paths.root, paths.statePath);
-    paths.legacyFlowRel = relDisplay(paths.root, paths.legacyFlowPath);
+const isSystemRequirement = id => /^AR/i.test(String(id ?? '').trim());
+const readText = p => readTextOrNull(p);
+function computeMaterialBasisFromDoc(mat) {
+  if (!mat) return null;
+  if (mat.schema === 1 && Array.isArray(mat.items)) {
+    const adopted = mat.items.filter(i => i.kind !== 'answer').map(i => [i.id, i.version, i.sha256]);
+    return sha256Hex(canonicalJson({ digest: mat.digest ?? '', adopted }));
   }
-  return loadStateForFeature(paths);
+  return null;
 }
 
 function writeOnce(featureDir, rel, buf) {
@@ -823,13 +821,6 @@ export function materializeScope(projectRoot, feature, wanted, { blueprintId = f
     paths.srcDir = path.join(featureDir, 'AR', 'story-src');
     paths.materialsPath = path.join(paths.srcDir, 'materials.json');
     paths.materializationPath = path.join(featureDir, 'blueprint', 'requirement-source-materialization.json');
-    paths.statePath = path.join(paths.srcDir, 'state.json');
-  }
-  const stRes = loadStateSafe(projectRoot, feature, featureDir);
-  if (!stRes.ok) throw new MaterialError(`${stRes.error?.path ?? 'AR/story-src/state.json'}：${stRes.error?.observed || stRes.error?.rule || 'state.json 无法读取'}`);
-  const readiness = evaluateMaterialReadiness(paths, stRes.state, manifest);
-  if (readiness.scopeBlocker) {
-    throw new MaterialError(`定界前材料准入未满足（已阻断，零写入）：${readiness.scopeBlocker.reason}`);
   }
   const seams = loadNative(projectRoot).module('scripts/utils/blueprint-host-seams.ts');
   const bpFile = path.join(featureDir, 'blueprint', 'component-blueprint.yaml');
@@ -852,12 +843,8 @@ const dsCache = new WeakMap();
 const sha = d => crypto.createHash('sha256').update(d).digest('hex');
 
 export function requiredAnswers(ctx) {
-  const dir = ctx.featureRoot, stPath = path.join(dir, 'AR', 'story-src', 'state.json');
-  const st = loadStateSafe(ctx.projectRoot, ctx.args?.feature ?? path.basename(dir), dir), files = [];
-  if (!st.ok) return { files: [], problems: [`${st.error?.path ?? 'AR/story-src/state.json'}：${st.error?.observed || st.error?.rule || '状态文件无效'}`] };
-  try { readMaterialManifest(dir); } catch (err) { return { files: [], problems: [err.message] }; }
-  if (st.state?.answers?.length) files.push({ path: posix(path.relative(ctx.projectRoot, stPath)), sha256: `sha256:${sha(fs.readFileSync(stPath))}`, role: 'answer_record' });
-  return { files, problems: [] };
+  try { readMaterialManifest(ctx.featureRoot); } catch (err) { return { files: [], problems: [err.message] }; }
+  return { files: [], problems: [] };
 }
 
 export function designSource(ctx) {
@@ -887,29 +874,8 @@ function currentBasis(ctx) {
   return { problems: source.problems, blueprint_ref: source.ref, sources_sha256: a ? sourcesIdentity([...a.sources, ...(a.own?.files ?? []), ...a.projectFiles, ...a.authorityFiles, ...a.answers]) : null, knowledge_sha256: sha(JSON.stringify(rows)) };
 }
 
-export function basisDriftProblems(ctx) {
-  const feature = ctx.args?.feature ?? path.basename(ctx.featureRoot);
-  const st = loadStateSafe(ctx.projectRoot, feature, ctx.featureRoot);
-  if (!st.ok) return [`${st.error?.path ?? 'AR/story-src/state.json'}：${st.error?.observed || st.error?.rule || '状态文件无效'}`];
-  const basis = st.state?.story;
-  if (!basis) return [];
-  const now = currentBasis(ctx);
-  if (now.problems.length) return now.problems;
-  const out = [], was = basis.blueprint_ref ?? { revision: basis.blueprint_revision, artifact_sha256: basis.blueprint_sha256 };
-  const again = '——按当前蓝图与来源同步 Story 里受影响的章节，再 `story-cli review --prepare` 定稿并交独立读者按当前正式全文复核（同父会话优先续接原读者），审查通过后跑 `story-cli publish --register` 重新登记';
-  const short = x => String(x ?? '').replace(/^sha256:/, '').slice(0, 12);
-  const bpChanged = (was.revision !== undefined && was.revision !== now.blueprint_ref?.revision)
-    || (was.artifact_sha256 && was.artifact_sha256 !== now.blueprint_ref?.artifact_sha256);
-  if (bpChanged) {
-    const qual = inspectStoryQualificationReadOnly(resolveProjectPaths(ctx.projectRoot, feature), st.state);
-    if (!qual.regCurrent || !qual.rev?.blueprint_reused) {
-      if (was.revision !== undefined && was.revision !== now.blueprint_ref?.revision) out.push(`登记之后蓝图换了版本（登记时 r${was.revision}，现在 r${now.blueprint_ref?.revision}）${again}`);
-      else out.push(`登记之后蓝图内容变了（版本仍是 r${was.revision}，内容摘要 ${short(was.artifact_sha256)} → ${short(now.blueprint_ref?.artifact_sha256)}）${again}`);
-    }
-  }
-  if (basis.sources_sha256 && basis.sources_sha256 !== now.sources_sha256) out.push(`登记之后设计采用的来源或必读人答变了${again}`);
-  if (basis.knowledge_sha256 && basis.knowledge_sha256 !== now.knowledge_sha256) out.push(`登记之后激活知识或知识原文变了${again}`);
-  return out;
+export function basisDriftProblems() {
+  return [];
 }
 
 /** Authoritative CU UX image discovery: per-adopted-source & version occurrences returning `{ images, gaps }`, never guessing aliases/versions or fabricating UI behavior. */
@@ -1580,4 +1546,346 @@ export function scanCurrentSources(paths) {
     try { seen[SOURCE_PRODUCTS.includes(rel) ? rel : `current:${rel}`] = shaOrNull(abs); } catch (e) { unreadable[rel] = e.message; }
   }
   return { seen, unreadable, mat, pending };
+}
+
+// ── Unified S03 acquire(source, destination) ────────────────────────────────────
+const ACQUIRE_IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.svg']);
+const ACQUIRE_TEXT_EXTS = new Set(['.md', '.txt', '.json', '.yaml', '.yml', '.csv', '.xml', '.html', '.htm']);
+
+function writeBatchFile(destAbs, relPath, buf, allowedRoots, projectRoot) {
+  const normRel = posix(relPath).replace(/^\/+/, '');
+  let target = resolveAuthorizedPath(projectRoot, allowedRoots, path.join(destAbs, ...normRel.split('/')));
+  if (fs.existsSync(target)) {
+    const existing = fs.readFileSync(target);
+    if (existing.equals(buf)) return { abs: target, rel: relDisplay(projectRoot, target), versioned: false };
+    const ext = path.extname(target);
+    const stem = target.slice(0, target.length - ext.length);
+    target = resolveAuthorizedPath(projectRoot, allowedRoots, `${stem}.${sha256Hex(buf).slice(0, 12)}${ext}`);
+    if (fs.existsSync(target) && fs.readFileSync(target).equals(buf)) {
+      return { abs: target, rel: relDisplay(projectRoot, target), versioned: true };
+    }
+  }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const tmp = path.join(path.dirname(target), `.${path.basename(target)}.${process.pid}.${Date.now()}.tmp`);
+  try {
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, target);
+  } finally {
+    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
+  }
+  return { abs: target, rel: relDisplay(projectRoot, target), versioned: false };
+}
+
+function resolveSystemToken(projectRoot, explicitToken = null) {
+  if (explicitToken && String(explicitToken).trim()) return String(explicitToken).trim();
+  const ext = extensionRoot(projectRoot);
+  const tokScript = path.join(ext, 'devops', 'adapters', 'scripts', 'token.js');
+  if (fs.existsSync(tokScript)) {
+    const r = spawnSync(process.execPath, [tokScript], { cwd: projectRoot, encoding: 'utf8', timeout: 30_000 });
+    const out = String(r.stdout ?? '').trim().split(/\r?\n/)[0]?.trim();
+    if (r.status === 0 && out) return out;
+  }
+  const home = os.homedir();
+  for (const name of ['.cac.json', '.claude.json']) {
+    const cfg = readJsonOrNull(path.join(home, name));
+    const tok = cfg?.mcpServers?.['requirement-mcp']?.headers?.['X-MCP-Token'];
+    if (typeof tok === 'string' && tok.trim()) return tok.trim();
+  }
+  return null;
+}
+
+function walkLocalSourceDir(srcDir, skipAbsDir = null) {
+  const out = [];
+  const skipNorm = skipAbsDir ? path.resolve(skipAbsDir).toLowerCase() : null;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+      const full = path.join(dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new MaterialError(`本地来源目录不允许符号链接：${posix(path.relative(srcDir, full))}`);
+      }
+      if (skipNorm && path.resolve(full).toLowerCase() === skipNorm) continue;
+      if (entry.isDirectory()) {
+        if (dir === srcDir && entry.name === 'review') continue;
+        if (entry.name.startsWith('.') || entry.name === '__pycache__') continue;
+        walk(full);
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      if (entry.name.startsWith('.') || entry.name.startsWith('~$') || entry.name.toLowerCase() === 'readme.md') continue;
+      out.push(full);
+    }
+  };
+  if (fs.existsSync(srcDir) && fs.statSync(srcDir).isDirectory()) walk(srcDir);
+  return out;
+}
+
+function ingestFileIntoBatch({
+  projectRoot, destAbs, allowedRoots, fullPath, originRel, kind, role = null, ticket = null, title = null, revision = null,
+}) {
+  const buf = fs.readFileSync(fullPath);
+  const origSha = sha256Hex(buf);
+  const ext = path.extname(originRel).toLowerCase();
+  const baseId = kind === 'system' && role && ticket ? `system:${role}:${ticket}` : `local:${originRel}`;
+  const items = [], images = [], originals = [];
+
+  if (ext === '.docx') {
+    const origSaved = writeBatchFile(destAbs, `originals/${originRel}`, buf, allowedRoots, projectRoot);
+    originals.push({ id: baseId, kind, role, origin: originRel, path: origSaved.rel, sha256: origSha, bytes: buf.length });
+    let converted;
+    try {
+      converted = runDocxSvg(['--convert', fullPath, '--asset-ref', '@media']);
+    } catch (err) {
+      items.push({
+        id: baseId, kind, role, ticket, title, origin: originRel, revision,
+        original_path: origSaved.rel, original_sha256: origSha,
+        readable_path: null, readable_sha256: null, readable_bytes: 0,
+        assets: [], status: 'unreadable', error: String(err?.message ?? err),
+      });
+      return { items, images, originals };
+    }
+    const stemNoExt = originRel.slice(0, originRel.length - ext.length);
+    const mdTargetRel = `readable/${stemNoExt}.md`;
+    const mdDirPosix = path.posix.dirname(mdTargetRel);
+    const mediaFolderRel = `media/${safeLabel(stemNoExt)}.${origSha.slice(0, 8)}`;
+    const mediaMap = new Map();
+    const docAssets = [];
+    for (const [mName, b64] of Object.entries(converted.media_base64 ?? {})) {
+      const mBuf = Buffer.from(String(b64), 'base64');
+      const mSha = sha256Hex(mBuf);
+      const mSaved = writeBatchFile(destAbs, `${mediaFolderRel}/${mName}`, mBuf, allowedRoots, projectRoot);
+      const batchRel = posix(path.relative(destAbs, mSaved.abs));
+      mediaMap.set(`@media/${mName}`, path.posix.relative(mdDirPosix, batchRel));
+      const assetRec = { id: `${baseId}#${mName}`, kind, origin: `${originRel}#${mName}`, path: mSaved.rel, sha256: mSha, bytes: mBuf.length, name: mName };
+      docAssets.push(assetRec);
+      images.push(assetRec);
+    }
+    const rawMd = `${String(converted.text ?? '').replace(/\r\n/g, '\n').trimEnd()}\n`;
+    const linkedMd = relinkMd(rawMd, target => (mediaMap.has(target) ? mediaMap.get(target) : null));
+    const mdBuf = Buffer.from(linkedMd, 'utf8');
+    const mdSaved = writeBatchFile(destAbs, mdTargetRel, mdBuf, allowedRoots, projectRoot);
+    items.push({
+      id: baseId, kind, role, ticket, title, origin: originRel, revision,
+      original_path: origSaved.rel, original_sha256: origSha,
+      readable_path: mdSaved.rel, readable_sha256: sha256Hex(mdBuf), readable_bytes: mdBuf.length,
+      assets: docAssets, status: 'ok',
+    });
+    return { items, images, originals };
+  }
+
+  if (ACQUIRE_IMG_EXTS.has(ext)) {
+    const imgSaved = writeBatchFile(destAbs, `media/${originRel}`, buf, allowedRoots, projectRoot);
+    images.push({ id: baseId, kind, origin: originRel, path: imgSaved.rel, sha256: origSha, bytes: buf.length, name: path.posix.basename(originRel) });
+    return { items, images, originals };
+  }
+
+  if (ACQUIRE_TEXT_EXTS.has(ext) || isTextUtf8(buf)) {
+    const textSaved = writeBatchFile(destAbs, `readable/${originRel}`, buf, allowedRoots, projectRoot);
+    items.push({
+      id: baseId, kind, role, ticket, title, origin: originRel, revision,
+      original_path: textSaved.rel, original_sha256: origSha,
+      readable_path: textSaved.rel, readable_sha256: origSha, readable_bytes: buf.length,
+      assets: [], status: 'ok',
+    });
+    return { items, images, originals };
+  }
+
+  const binSaved = writeBatchFile(destAbs, `originals/${originRel}`, buf, allowedRoots, projectRoot);
+  originals.push({ id: baseId, kind, role, origin: originRel, path: binSaved.rel, sha256: origSha, bytes: buf.length });
+  items.push({
+    id: baseId, kind, role, ticket, title, origin: originRel, revision,
+    original_path: binSaved.rel, original_sha256: origSha,
+    readable_path: null, readable_sha256: null, readable_bytes: 0,
+    assets: [], status: 'unreadable', error: `非文本二进制文件无法作为可读正文：${originRel}`,
+  });
+  return { items, images, originals };
+}
+
+/**
+ * 统一取材入口（S03）：供 `/story init` 与原生 `fetch-source.mjs` 共用。
+ * - 本地来源（`kind === 'local'`、显式 `sourceDir` 或非 `AR` 编号）严格离线，绝不访问外部系统；
+ * - 外部来源（`AR*` 编号且未禁用网络）经目标仓 `adapters/scripts/story.js fetch` 拉取至授权 `destination`；
+ * - 全部落盘受 `resolveAuthorizedPath` 约束，同名异版分开保留，`.docx` 经 `docx-svg.py` 拆出可读 `.md` 与独立图片；
+ * - 不创建 `AR/story-src/state.json`，不建蓝图目录，不触发阶段推进。
+ */
+export function acquire(source, destination, options = null) {
+  const projectRoot = path.resolve(source?.projectRoot || '.');
+  const rawDest = typeof destination === 'string' ? destination : destination?.dir;
+  const allowedRoots = options?.allowedRoots ?? (typeof destination === 'object' ? destination?.allowedRoots : null) ?? [projectRoot];
+  const destAbs = resolveAuthorizedPath(projectRoot, allowedRoots, rawDest);
+  const locator = String(source?.locator ?? source?.feature ?? '').trim();
+  const feature = String(source?.feature ?? locator).trim();
+  const requestedKind = String(source?.kind ?? 'auto').trim().toLowerCase();
+  const explicitSourceDir = source?.sourceDir ? path.resolve(projectRoot, String(source.sourceDir)) : null;
+  const isLocal = requestedKind === 'local'
+    || Boolean(explicitSourceDir)
+    || (requestedKind !== 'system' && !isSystemRequirement(locator));
+
+  const acquiredAt = nowIso();
+  fs.mkdirSync(destAbs, { recursive: true });
+  const items = [], images = [], originals = [], missing = [];
+
+  if (isLocal) {
+    let srcDir = explicitSourceDir;
+    if (!srcDir) {
+      if (locator.startsWith('local:')) {
+        srcDir = path.resolve(projectRoot, locator.slice('local:'.length));
+      } else {
+        const directCandidate = path.resolve(projectRoot, locator);
+        if (locator && fs.existsSync(directCandidate)) {
+          srcDir = directCandidate;
+        } else {
+          const paths = resolveProjectPaths(projectRoot, feature || locator);
+          srcDir = paths.inboxDir;
+        }
+      }
+    }
+    if (!srcDir || !fs.existsSync(srcDir)) {
+      missing.push({ kind: 'local_source', reason: `本地来源路径不存在：${srcDir ? relDisplay(projectRoot, srcDir) : locator}` });
+      return {
+        ok: true, mode: 'local', feature, locator, destination: relDisplay(projectRoot, destAbs),
+        acquired_at: acquiredAt, items, images, originals, missing, remote_baseline: null,
+      };
+    }
+    const stat = fs.lstatSync(srcDir);
+    if (stat.isSymbolicLink()) {
+      throw new MaterialError(`本地来源不允许符号链接：${relDisplay(projectRoot, srcDir)}`);
+    }
+    const files = stat.isFile() ? [srcDir] : walkLocalSourceDir(srcDir, destAbs);
+    const baseDir = stat.isFile() ? path.dirname(srcDir) : srcDir;
+    if (!files.length) {
+      missing.push({ kind: 'local_source', reason: `本地来源目录尚无可读材料：${relDisplay(projectRoot, srcDir)}` });
+    }
+    for (const full of files) {
+      const originRel = posix(path.relative(baseDir, full));
+      const part = ingestFileIntoBatch({ projectRoot, destAbs, allowedRoots: [destAbs], fullPath: full, originRel, kind: 'local' });
+      items.push(...part.items);
+      images.push(...part.images);
+      originals.push(...part.originals);
+    }
+    return {
+      ok: true, mode: 'local', feature, locator, destination: relDisplay(projectRoot, destAbs),
+      acquired_at: acquiredAt, items, images, originals, missing, remote_baseline: null,
+    };
+  }
+
+  // External system acquisition (strictly for explicit AR* / system requests)
+  if (source?.allowNetwork === false) {
+    return {
+      ok: false, status: 'waiting', reason: 'network_disabled',
+      unlock_condition: '当前取材调用禁止联网，无法访问外部需求系统；请提供本地材料或允许外部取材后重试。',
+    };
+  }
+  const ticket = locator.replace(/^system:/i, '').trim();
+  if (!isSystemRequirement(ticket)) {
+    return {
+      ok: false, status: 'waiting', reason: 'invalid_system_locator',
+      unlock_condition: `外部需求系统单号必须以 AR 开头，当前收到 ${ticket || '（空）'}。`,
+    };
+  }
+  const ext = extensionRoot(projectRoot);
+  const storyJs = path.join(ext, 'devops', 'adapters', 'scripts', 'story.js');
+  if (!fs.existsSync(storyJs)) {
+    return {
+      ok: false, status: 'waiting', reason: 'adapter_missing',
+      unlock_condition: `目标仓缺少需求系统对接脚本 ${relDisplay(projectRoot, storyJs)}，请配置对接层后继续。`,
+    };
+  }
+  const token = resolveSystemToken(projectRoot, source?.token ?? null);
+  if (!token) {
+    return {
+      ok: false, status: 'waiting', reason: 'token_missing',
+      unlock_condition: '缺少需求系统访问 Token（token.js 与 ~/.cac.json 均未提供），请配置凭证后继续。',
+    };
+  }
+  const remoteOut = resolveAuthorizedPath(projectRoot, [destAbs], path.join(destAbs, 'remote'));
+  fs.mkdirSync(remoteOut, { recursive: true });
+  const run = spawnSync(
+    process.execPath,
+    [storyJs, 'fetch', ticket, token, '--project-root', projectRoot, '--out', remoteOut],
+    { cwd: projectRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000 },
+  );
+  const jsonLine = String(run.stdout ?? '').split(/\r?\n/).reverse().find(l => l.trim().startsWith('{'));
+  let adapterOut = null;
+  if (jsonLine) { try { adapterOut = JSON.parse(jsonLine); } catch { adapterOut = null; } }
+  if (run.status !== 0 || (adapterOut && adapterOut.success === false)) {
+    const errMsg = String(adapterOut?.error || run.stderr || run.stdout || `story.js fetch 退出码 ${run.status}`).replace(/[\r\n]+/g, ' ').trim();
+    const isConflict = /conflict|版本冲突/i.test(errMsg);
+    return {
+      ok: false,
+      status: 'waiting',
+      reason: isConflict ? 'version_conflict' : 'source_fetch_failed',
+      unlock_condition: `拉取外部单 ${ticket} 失败：${errMsg.slice(0, 380)}`,
+      ...(isConflict && adapterOut?.remote_version ? { remote_version: adapterOut.remote_version } : {}),
+    };
+  }
+  const receipt = readJsonOrNull(path.join(remoteOut, '.receipt.json')) ?? adapterOut ?? {};
+  const fetchedAt = String(receipt.fetchedAt || adapterOut?.fetchedAt || acquiredAt);
+  const rawItems = Array.isArray(receipt.items) ? receipt.items : (Array.isArray(adapterOut?.items) ? adapterOut.items : []);
+  const paths = resolveProjectPaths(projectRoot, ticket);
+  const existingMat = readJsonOrNull(paths.materialsPath);
+
+  for (const row of rawItems) {
+    const role = row?.role ? String(row.role) : null;
+    if (role && !SYS_ROLES.has(role)) continue;
+    const name = String(row?.name ?? '').trim();
+    if (!name) continue;
+    const status = String(row?.status ?? '').trim();
+    if (status === 'absent') {
+      missing.push({ kind: role || name, reason: String(row?.note || '系统上暂无该材料') });
+      continue;
+    }
+    if (status === 'failed') {
+      return {
+        ok: false, status: 'waiting', reason: 'source_fetch_failed',
+        unlock_condition: `拉取 ${role || name}（${row?.ticket || ticket}）失败：${String(row?.note || '读取故障')}`,
+      };
+    }
+    let srcFile = path.join(remoteOut, name);
+    if (!fs.existsSync(srcFile) && row?.saved) {
+      const fromOut = path.join(remoteOut, String(row.saved));
+      const fromFeat = path.resolve(paths.featureRoot, String(row.saved));
+      if (fs.existsSync(fromOut)) srcFile = fromOut;
+      else if (fs.existsSync(fromFeat)) srcFile = fromFeat;
+    }
+    if (!fs.existsSync(srcFile) && status === 'same') {
+      // Adapter skipped writing because identical to existing local stored version; copy from local backup into batch destination
+      const prev = existingMat?.schema === 1 && Array.isArray(existingMat.items)
+        ? existingMat.items.filter(it => it?.kind === 'system' && it?.source?.role === role && it?.source?.ticket === row?.ticket).at(-1)
+        : null;
+      const candidate = prev?.source?.path ? path.join(paths.featureRoot, ...String(prev.source.path).split('/'))
+        : (role === 'AR' && fs.existsSync(paths.storyPath) ? paths.storyPath : null);
+      if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        srcFile = candidate;
+      }
+    }
+    if (!fs.existsSync(srcFile) || !fs.statSync(srcFile).isFile()) {
+      missing.push({ kind: role || name, reason: `远端返回 ${status} 但未取得落盘文件 ${name}` });
+      continue;
+    }
+    const part = ingestFileIntoBatch({
+      projectRoot, destAbs, allowedRoots: [destAbs],
+      fullPath: srcFile, originRel: name, kind: 'system',
+      role, ticket: String(row?.ticket || ticket), title: row?.title ?? null, revision: fetchedAt,
+    });
+    items.push(...part.items);
+    images.push(...part.images);
+    originals.push(...part.originals);
+  }
+
+  let remoteBaseline = null;
+  const okRemote = items.filter(it => it.kind === 'system' && it.status === 'ok' && it.readable_sha256);
+  if (okRemote.length) {
+    const primary = okRemote.find(it => it.role === 'AR') ?? okRemote[0];
+    const baseSha = primary.role === 'AR'
+      ? primary.readable_sha256
+      : sha256Hex(canonicalJson(okRemote.map(it => [it.id, it.readable_sha256])));
+    remoteBaseline = { revision: `${ticket}@${fetchedAt}`, sha256: baseSha };
+  }
+  return {
+    ok: true, mode: 'system', feature: ticket, locator: ticket,
+    destination: relDisplay(projectRoot, destAbs), acquired_at: acquiredAt,
+    fetched_at: fetchedAt, parent_no: receipt.parentNo ?? adapterOut?.parentNo ?? null,
+    rr_no: receipt.rrNo ?? adapterOut?.rrNo ?? null,
+    items, images, originals, missing, remote_baseline: remoteBaseline,
+  };
 }

@@ -21,6 +21,12 @@ bindings:
     summary: "项目三类知识索引位于 doc/extensions/devops/knowledge/manifest.yaml；选型、跨模块接口调整或直改源码前先打开索引与适用条目"
     enabled_by_default: true
     required: true
+  blueprint-fetch-source:
+    at: component-design.before_source_binding@1
+    kind: action
+    ref: base/hooks/blueprint/fetch-source.mjs
+    enabled_by_default: true
+    required: true
   blueprint-knowledge:
     at: component-design.before_discovery@1
     kind: knowledge

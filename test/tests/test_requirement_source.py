@@ -74,12 +74,13 @@ class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
             mcp_token = tok.stdout.strip()
             self.assertTrue(mcp_token)
 
-            # 1) core 侧：遗留登记不改来源，建骨架只给本地动作，不产生取材回执
-            code, nxt, err = core("next", "--feature", "ISSUE-206")
+            # 1) core 侧：遗留登记不改来源，story-cli init 走离线本地取材即止，不创建 state.json / blueprint / fetched.json
+            code, init_out, err = core("init", "ISSUE-206")
             self.assertEqual(0, code, err)
-            self.assertEqual(("local", "import"), (nxt["source"], nxt["next"]))
-            state = json.loads((feat / "AR" / "story-src" / "state.json").read_text(encoding="utf-8"))
-            self.assertEqual((1, "ISSUE-206"), (state["schema"], state["feature"]))
+            self.assertEqual("local", init_out["mode"])
+            self.assertIsNone(init_out["remote_baseline"])
+            self.assertFalse((feat / "AR" / "story-src" / "state.json").exists(), "init 不得创建 state.json")
+            self.assertFalse((feat / "blueprint").exists(), "init 不得创建 blueprint 目录")
             self.assertEqual(leftover, (feat / "AR" / "detail.json").read_bytes(), "遗留登记被改写")
             self.assertFalse((feat / "AR" / "story-src" / "fetched.json").exists(), "本地需求不该有取材回执")
 
@@ -96,15 +97,15 @@ class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
             self.assertFalse((feat / "AR" / "story-src" / "fetched.json").exists())
             self.assertEqual(system_before, snapshot(system), "拒绝本地票时动了需求系统")
 
-            # 3) 显式 AR 编号照常走真实系统：只读 status 判系统且零写盘，next 给取材动作，真实 fetch 把系统原件逐字节取回
+            # 3) 显式 AR 编号照常走真实系统：只读 status 判系统且零写盘，已退出的 next 明拒，真实 fetch 把系统原件逐字节取回
             before_status = snapshot(root)
             code, st, err = core("status", "--feature", "AR90006")
             self.assertEqual(0, code, err)
             self.assertEqual("system", st["source"])
             self.assertEqual(before_status, snapshot(root), "只读 status 写了盘")
-            code, sys_next, err = core("next", "--feature", "AR90006")
-            self.assertEqual(0, code, err)
-            self.assertEqual(("system", "fetch"), (sys_next["source"], sys_next["next"]))
+            code, retired_next, _ = core("next", "--feature", "AR90006")
+            self.assertEqual(1, code)
+            self.assertEqual("retired_command", retired_next["error"]["rule"])
             code, out, err = run_story("fetch", "AR90006", mcp_token, "--out", "doc/features/AR90006/inbox/fetch-1",
                                        "--project-root", str(root), system=system)
             self.assertEqual(0, code, err)

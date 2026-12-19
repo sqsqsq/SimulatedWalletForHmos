@@ -4,12 +4,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import {
-  canonicalJson, CommandFailure, createContext, driveNext, failResult, inspectCuDeliveryTarget,
-  LAUNCH_PIN_FLAGS, loadStateForFeature, readStatus, readText, resolveProjectPaths,
-  S6_DECIDE_GUIDANCE, S6_ROUTING_SENTENCE, sha256Hex,
+  CommandFailure, createContext, failResult, inspectCuDeliveryTarget,
+  LAUNCH_PIN_FLAGS, loadStateForFeature, readStatus, readText,
+  S6_DECIDE_GUIDANCE, S6_ROUTING_SENTENCE,
 } from './next-driver.mjs';
+import { canonicalJson, resolveProjectPaths, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 import {
-  applyMeetingCorrections, designSource, importSources, MaterialError,
+  acquire, applyMeetingCorrections, designSource, importSources, MaterialError,
   materializeScope, previewSource, resolveAdoptedMaterials, retireSource,
 } from './materials.mjs';
 import {
@@ -34,7 +35,7 @@ import { afterCommand, recordUsage } from './usage.mjs';
 import { loadNative } from '../../../../hooks/shared/framework-access.mjs';
 import { prepareCuRequirement, verifyDispatchUxAndImages } from '../../../../hooks/shared/knowledge-task.mjs';
 
-const COMMANDS = ['status', 'next', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
+const COMMANDS = ['init', 'status', 'import', 'decide', 'project', 'check', 'view', 'review', 'publish', 'update', 'dispatch'];
 function runStep(cmd, args, cwd) {
   const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
   const line = String(r.stdout ?? '').split(/\r?\n/).reverse().find(l => l.trim().startsWith('{'));
@@ -54,8 +55,8 @@ const HELP_GENERAL = [
   'story-cli — Story Extension 统一命令行前台',
   '用法: node .../story-cli.mjs <命令> --feature <编号> [--project-root <根>] [选项]',
   '命令:',
+  '  init    <编号> [--source-dir <目录>]    仅拉取/转换本批材料即止（零 state.json、零蓝图）',
   '  status  --feature ID --json             只读查当前门与等待状态（<=5s）',
-  '  next    --feature ID                    初始化/重入当前门，输出单张短卡',
   '  import  --feature ID                    导入 inbox/ 与取单批次入 materials.json',
   '  decide  --feature ID --input <json>     校验并记录人答进 state.json',
   '  project / check / view                  蓝图投影、Story 交付与图视图状态',
@@ -66,8 +67,8 @@ const HELP_GENERAL = [
   '运行 `<命令> --help` 查看单条命令参数。',
 ].join('\n');
 const HELP_BY_CMD = {
+  init: '用法: story-cli init <编号> [--feature <编号>] [--source-dir <本地目录>] [--out <批次目录>] [--token <t>] [--project-root <根>] [--json]\n仅拉取/转换本批材料并输出原件、可读稿、图片与缺项后立即退出；不创建 state.json 或蓝图目录。',
   status: '用法: story-cli status --feature <编号> [--project-root <根>] [--json]\n只读查询当前阶段、来源与等待状态；零写盘。',
-  next: '用法: story-cli next --feature <编号> [--project-root <根>] [--json]\n首次建骨架与 state.json；/story init 发起本单开发。登记后按真实依赖继续施工、验证与收尾。已有请求或运行时，先取当前持有者的下一动作。只就影响业务结果的歧义或缺少的实际许可向有权人提问。',
   import: '用法: story-cli import --feature <编号> [--scope <json>] [--meeting-corrections [--meeting <路径>]] [--retire <key>] [--preview <p>] [--json]',
   decide: '用法: story-cli decide --feature <编号> --input <json> [--project-root <根>] [--json]\n核验问号与基线摘要后原子写入 state.json。',
   project: '用法: story-cli project --feature <编号> [--project-root <根>] [--json]\n初始化或幂等同步十章 AR/story.md、正式图 .mmd 源、附录机器区与全篇编号。',
@@ -110,7 +111,7 @@ function parseArgs(argv) {
     } else if (a === '-h') flags.add('--help');
     else positionals.push(a);
   }
-  return { cmd: positionals[0] || null, flags, values, multiValues };
+  return { cmd: positionals[0] || null, positionals, flags, values, multiValues };
 }
 const emit = (payload, jsonMode, text = null) => process.stdout.write(jsonMode || !text ? `${JSON.stringify(payload)}\n` : text);
 const readJsonArg = (raw, root) => {
@@ -171,9 +172,14 @@ async function runWithView(featureRoot, fn) {
 }
 
 async function main() {
-  const { cmd, flags, values, multiValues } = parseArgs(process.argv.slice(2));
-  const jsonMode = flags.has('--json'), projectRoot = path.resolve(values.get('--project-root') || '.'), feature = values.get('--feature') || '';
+  const { cmd, positionals, flags, values, multiValues } = parseArgs(process.argv.slice(2));
+  const jsonMode = flags.has('--json'), projectRoot = path.resolve(values.get('--project-root') || '.');
+  const feature = values.get('--feature') || (cmd === 'init' ? (positionals[1] || '') : '');
   if (!cmd || (flags.has('--help') && !COMMANDS.includes(cmd))) { process.stdout.write(`${HELP_GENERAL}\n`); return 0; }
+  if (cmd === 'next') {
+    emit(failResult('story-cli', 'retired_command', 'next 已随 Maison 3.1 退出', '普通需求开发由 Maison 原生受理；仅需单独拉取材料请用 story-cli init <编号>'), true);
+    return 1;
+  }
   if (!COMMANDS.includes(cmd)) { emit(failResult('story-cli', 'unknown_command', cmd, `使用 ${COMMANDS.join(' / ')} 之一`), true); return 1; }
   if (flags.has('--help')) { process.stdout.write(`${HELP_BY_CMD[cmd]}\n`); return 0; }
   if (cmd === 'import' && values.get('--preview')) {
@@ -181,9 +187,38 @@ async function main() {
       emit(failResult(values.get('--preview'), 'preview_failed', String(e?.message ?? e), '提供合法文本或 .docx'), true); return 1;
     }
   }
-  if (!feature) { emit(failResult('story-cli', 'missing_feature', '缺少 --feature <编号>', '传入 --feature <编号>'), true); return 1; }
+  if (!feature) { emit(failResult('story-cli', 'missing_feature', '缺少需求编号（--feature <编号>）', '传入 --feature <编号> 或 init <编号>'), true); return 1; }
   try {
     const paths = resolveProjectPaths(projectRoot, feature);
+    if (cmd === 'init') {
+      const explicitOut = values.get('--out') || null;
+      const sourceDir = values.get('--source-dir') || null;
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const destDir = explicitOut ? path.resolve(projectRoot, explicitOut) : path.join(paths.featureRoot, 'materials', `batch-${stamp}`);
+      const allowedRoots = explicitOut ? [destDir] : [paths.featureRoot];
+      const res = acquire(
+        {
+          projectRoot,
+          feature,
+          locator: feature,
+          kind: sourceDir ? 'local' : 'auto',
+          ...(sourceDir ? { sourceDir } : {}),
+          ...(values.get('--token') ? { token: values.get('--token') } : {}),
+        },
+        destDir,
+        { allowedRoots },
+      );
+      const text = res.ok
+        ? [
+          `[story init] feature=${res.feature} mode=${res.mode} destination=${res.destination}`,
+          ...res.items.map(it => `  doc: ${it.origin} -> ${it.readable_path ?? '(unreadable)'} (${it.readable_bytes ?? 0}B, status=${it.status})`),
+          ...res.images.map(im => `  img: ${im.origin} -> ${im.path} (${im.bytes}B)`),
+          ...res.missing.map(m => `  missing: ${m.kind} (${m.reason})`),
+        ].join('\n') + '\n'
+        : `[story init] waiting (${res.reason}): ${res.unlock_condition}\n`;
+      emit(res, jsonMode, text);
+      return res.ok ? 0 : 1;
+    }
     const statusOpts = {
       _bpCache: {},
       _s2Cache: {},
@@ -199,27 +234,6 @@ async function main() {
     if (cmd === 'status') {
       const res = readStatus(projectRoot, feature, statusOpts);
       emit(res, jsonMode, res.ok ? `${res.feature}: stage=${res.stage} outcome=${res.outcome} next=${res.next}\n` : null);
-      return res.ok ? 0 : 1;
-    }
-    if (cmd === 'next') {
-      if (flags.has('--delivery') || values.has('--delivery')) {
-        throw new GateError('next 不支持 --delivery 参数：/story init 发起本单开发，登记后按真实依赖继续施工、验证与收尾');
-      }
-      let res = driveNext(projectRoot, feature, statusOpts);
-      if (res.ok && res.stage === 'S2' && res.outcome === 'action' && res.next === 'decide') {
-        const invData = statusOpts._s2Cache?.invData;
-        if (invData && Array.isArray(invData.missing)) {
-          prepareMaterialGate(projectRoot, feature, {
-            missing: invData.missing,
-            why: invData.why ?? '',
-            preloaded: statusOpts._s2Cache,
-          });
-          statusOpts._bpCache = {};
-          statusOpts._s2Cache = {};
-          res = driveNext(projectRoot, feature, statusOpts);
-        }
-      }
-      emit(res, jsonMode, res.ok ? res.card : null);
       return res.ok ? 0 : 1;
     }
     if (cmd === 'import') {

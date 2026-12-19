@@ -52,7 +52,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         }, indent=2) + "\n", encoding="utf-8")
 
     def test_next_initializes_idempotently_and_rejects_legacy_2x_flow(self) -> None:
-        """G2：新工程上 help、只读 status 与参数校验全部零写盘；首 next 初始化、重入幂等；旧 2.x flow 明拒并保原件，按公开恢复路线可重起。"""
+        """S03/G2：help、只读 status 与参数校验零写盘；已退出 next 明拒；init 仅取材即止（零 state.json/蓝图/usage）；旧 2.x flow 与 schema 5 明拒并保原件。"""
         usage_file = self.root / "doc" / "usage.json"
         before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
 
@@ -60,12 +60,13 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         h_all = _run(["node", str(CLI), "--help"], self.root)
         self.assertEqual(0, h_all.returncode)
         self.assertLessEqual(len(h_all.stdout.splitlines()), 20)
-        for sub in ("status", "next", "import", "decide", "project", "check", "view", "review", "publish", "update", "dispatch"):
+        for sub in ("init", "status", "import", "decide", "project", "check", "view", "review", "publish", "update", "dispatch"):
             h_sub = _run(["node", str(CLI), sub, "--help"], self.root)
             self.assertEqual(0, h_sub.returncode, sub)
             self.assertLessEqual(len(h_sub.stdout.splitlines()), 20, sub)
         for args, rule in (
             (["status", "--project-root", str(self.root), "--json"], "missing_feature"),
+            (["next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], "retired_command"),
             (["frobnicate", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], "unknown_command"),
             (["status", "--feature", "bad id", "--project-root", str(self.root), "--json"], "invalid_feature_id"),
         ):
@@ -73,7 +74,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             self.assertEqual(1, bad.returncode, bad.stdout + bad.stderr)
             self.assertEqual(rule, json.loads(bad.stdout)["error"]["rule"], bad.stdout)
 
-        # 未初始化 status 严格只读：连续两次同字节，本地单与系统单同一 S1 起点；help、status 与参数校验整棵树零写盘
+        # 未初始化 status 严格只读：连续两次同字节，help、status 与参数校验整棵树零写盘
         for feat, expected_src in (("LOCAL-17", "local"), ("AR90001", "system")):
             r1 = _run(["node", str(CLI), "status", "--feature", feat, "--project-root", str(self.root), "--json"], self.root)
             r2 = _run(["node", str(CLI), "status", "--feature", feat, "--project-root", str(self.root), "--json"], self.root)
@@ -82,42 +83,22 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             doc = json.loads(r1.stdout)
             self.assertEqual({"ok": True, "feature": feat, "source": expected_src,
                               "stage": "S1", "outcome": "action", "work_remaining": True, "next": "next", "evidence": []}, doc)
-            # 同一次只读 status 交业务待办读取：有待办且可执行给 continue_work；仅有待办而已受阻（blocked）绝不给续行
-            import end_target  # noqa: PLC0415
-            self.assertEqual("continue_work", end_target._build_neutral_next(
-                unknown=False,
-                product_work_remaining={"has_remaining": doc["work_remaining"], "reasons": ["s1_open"]},
-                product_status=doc,
-            )[0]["action"])
-            self.assertEqual([], end_target._build_neutral_next(
-                unknown=False,
-                product_work_remaining={"has_remaining": True, "reasons": ["external_blocked"]},
-                product_status={**doc, "outcome": "blocked"},
-            ), "仅有待办而已受阻时不得给出 continue_work 续行")
         self.assertEqual(before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
                          "help / 只读 status / 参数校验都不应写盘或建 usage")
 
-        # next --preview：照实建骨架并如实报已初始化，但不记 usage
-        r_prev = _run(["node", str(CLI), "next", "--feature", "LOCAL-PREV", "--preview", "--project-root", str(self.root), "--json"], self.root)
-        self.assertEqual(0, r_prev.returncode)
-        self.assertTrue(json.loads(r_prev.stdout)["initialized"])
-        self.assertFalse(usage_file.exists(), "next --preview 不应私自写 doc/usage.json")
-
-        # 旧版 2.x story-flow.json：status 与 next 都明拒、原件与现场零改动；按公开恢复路线清理后 next 可重起
+        # 旧版 2.x story-flow.json：status 明拒、原件与现场零改动
         leg_dir = self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story-src"
         leg_dir.mkdir(parents=True, exist_ok=True)
         leg_file = leg_dir / "story-flow.json"
         leg_bytes = b'{"schema":7,"status":"gathering"}\n'
         leg_file.write_bytes(leg_bytes)
         leg_before = sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*"))
-        for cmd in ("status", "next"):
-            r_leg = _run(["node", str(CLI), cmd, "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
-            self.assertEqual(1, r_leg.returncode, r_leg.stdout + r_leg.stderr)
-            err = json.loads(r_leg.stdout)
-            self.assertFalse(err["ok"])
-            self.assertEqual("legacy_2x_flow_unsupported", err["error"]["rule"])
-            self.assertEqual("doc/features/LEGACY-1/AR/story-src/story-flow.json", err["error"]["path"])
-            self.assertIn("story-cli next", err["error"]["action"], "拒绝时须指回公开的重起命令")
+        r_leg = _run(["node", str(CLI), "status", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
+        self.assertEqual(1, r_leg.returncode, r_leg.stdout + r_leg.stderr)
+        err = json.loads(r_leg.stdout)
+        self.assertFalse(err["ok"])
+        self.assertEqual("legacy_2x_flow_unsupported", err["error"]["rule"])
+        self.assertEqual("doc/features/LEGACY-1/AR/story-src/story-flow.json", err["error"]["path"])
         # check --deliver 同样统一经过 loadStateForFeature，不走旧 fallback 并点名 story-flow.json
         (self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story.md").write_text("# LEGACY-1 旧稿\n", encoding="utf-8")
         r_chk_del = _run(["node", str(CLI), "check", "--deliver", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
@@ -133,7 +114,6 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         # 旧版 schema 5 materials.json：import、requiredAnswers 与 imagesIn 统一明拒，不静默归一化为 schema 5
         sch5_dir = self.root / "doc" / "features" / "LEGACY-MAT" / "AR" / "story-src"
         sch5_dir.mkdir(parents=True, exist_ok=True)
-        (sch5_dir / "state.json").write_text('{"schema":1,"feature":"LEGACY-MAT"}\n', encoding="utf-8")
         (sch5_dir / "materials.json").write_text('{"schema":5,"feature":"LEGACY-MAT","sources":[],"materials":[]}\n', encoding="utf-8")
         r_sch5_imp = _run(["node", str(CLI), "import", "--feature", "LEGACY-MAT", "--project-root", str(self.root), "--json"], self.root)
         self.assertEqual(1, r_sch5_imp.returncode, r_sch5_imp.stdout + r_sch5_imp.stderr)
@@ -152,70 +132,20 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         p_res = json.loads(r_probe.stdout)
         self.assertTrue(any("schema" in x for x in p_res["ans"]["problems"]), p_res)
         self.assertIn("schema 1", p_res["img"]["gap"], p_res)
-        leg_file.unlink()
-        r_restart = _run(["node", str(CLI), "next", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
-        self.assertEqual(0, r_restart.returncode, r_restart.stdout + r_restart.stderr)
-        self.assertTrue(json.loads(r_restart.stdout)["initialized"])
-        self.assertEqual({"schema": 1, "feature": "LEGACY-1"}, json.loads((leg_dir / "state.json").read_text(encoding="utf-8")))
 
-        # 首 next 初始化：建骨架与 state.json、写 usage begin，五槽短卡不超限
-        r1 = _run(["node", str(CLI), "next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
-        self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
-        d1 = json.loads(r1.stdout)
-        self.assertTrue(d1["ok"])
-        self.assertTrue(d1["initialized"])
-        card = d1["card"]
-        self.assertLessEqual(len(card.encode("utf-8")), 4096)
-        self.assertLessEqual(len(card.splitlines()), 35)
-        for slot in ("当前阶段与唯一目标", "必读输入", "产出与硬条件", "合法豁免", "完成后的命令"):
-            self.assertIn(slot, card)
-        state_file = self.root / "doc" / "features" / "LOCAL-17" / "AR" / "story-src" / "state.json"
-        self.assertTrue(state_file.is_file())
-        self.assertEqual({"schema": 1, "feature": "LOCAL-17"}, json.loads(state_file.read_text(encoding="utf-8")))
-        readme_file = self.root / "doc" / "features" / "LOCAL-17" / "inbox" / "README.md"
-        self.assertTrue(readme_file.is_file())
-        self.assertFalse(usage_file.exists(), "关联项2：仅 next 取卡不得预写 doc/usage.json begin")
-        state_bytes, readme_bytes = state_file.read_bytes(), readme_file.read_bytes()
-
-        # 重入幂等：不重复初始化，state.json 与收件箱说明原字节不变，同一张卡
-        r2 = _run(["node", str(CLI), "next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
-        self.assertEqual(0, r2.returncode)
-        d2 = json.loads(r2.stdout)
-        self.assertFalse(d2["initialized"])
-        self.assertEqual((d1["stage"], d1["next"], d1["card"]), (d2["stage"], d2["next"], d2["card"]))
-        self.assertEqual(state_bytes, state_file.read_bytes(), "重入 next 不应改写 state.json")
-        self.assertEqual(readme_bytes, readme_file.read_bytes())
-
-        # 已初始化后 status 仍只读
-        s1 = _run(["node", str(CLI), "status", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
-        s2 = _run(["node", str(CLI), "status", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
-        self.assertEqual(0, s1.returncode)
-        self.assertEqual(s1.stdout, s2.stdout)
-        self.assertFalse(usage_file.exists(), "status 不应新建 doc/usage.json")
-        self.assertEqual(state_bytes, state_file.read_bytes(), "status 不应修改 state.json")
-
-
-        # 导入材料、确认并推进到 S2 import --scope：卡片统一指向 rules/inbox_import.md（不再引用已退场 init_analysis.md）
-        self.assertIn("rules/inbox_import.md", d1["card"])
-        ar_inbox = self.root / "doc" / "features" / "AR90009" / "inbox"
-        ar_inbox.mkdir(parents=True, exist_ok=True)
-        (ar_inbox / "prd.md").write_text("# 需求\n", encoding="utf-8")
-        (ar_inbox / ".classify.json").write_text('{"prd.md":"RR"}\n', encoding="utf-8")
-        self.assertEqual(0, _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root).returncode)
-        self.assertFalse(usage_file.exists(), "next 取卡不预记 usage")
-        self.assertEqual(0, _run(["node", str(CLI), "import", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root).returncode)
-        self.assertTrue(usage_file.is_file(), "import 真实开工取材才写入 doc/usage.json begin")
-        import design_fixture  # noqa: PLC0415
-        design_fixture.write_gaps(self.root / "doc" / "features" / "AR90009" / "AR" / "story-src")
-        r_s2q = _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root)
-        d_s2q = json.loads(r_s2q.stdout)
-        self.assertEqual((0, "S2"), (r_s2q.returncode, d_s2q["stage"]), d_s2q)
-        self.assertEqual(0, _run(["node", str(CLI), "decide", "--feature", "AR90009", "--id", d_s2q["question"], "--basis", d_s2q["basis"], "--choice", "confirm_scope", "--reply", "确认", "--project-root", str(self.root), "--json"], self.root).returncode)
-        r_s2 = _run(["node", str(CLI), "next", "--feature", "AR90009", "--project-root", str(self.root), "--json"], self.root)
-        d_s2 = json.loads(r_s2.stdout)
-        self.assertEqual((0, "S2", "import --scope"), (r_s2.returncode, d_s2["stage"], d_s2["next"]), d_s2)
-        self.assertIn("rules/inbox_import.md", d_s2["card"])
-        self.assertNotIn("init_analysis.md", d_s2["card"])
+        # S03 init：仅拉取/转换本地材料即止，不创建 state.json、不建蓝图、不写 doc/usage.json
+        loc_inbox = self.root / "doc" / "features" / "LOCAL-17" / "inbox"
+        loc_inbox.mkdir(parents=True, exist_ok=True)
+        (loc_inbox / "prd.md").write_text("# 本地需求\n\n支持数字车钥匙分享。\n", encoding="utf-8")
+        r_init = _run(["node", str(CLI), "init", "LOCAL-17", "--project-root", str(self.root), "--json"], self.root)
+        self.assertEqual(0, r_init.returncode, r_init.stdout + r_init.stderr)
+        d_init = json.loads(r_init.stdout)
+        self.assertTrue(d_init["ok"])
+        self.assertEqual("local", d_init["mode"])
+        self.assertEqual(1, len(d_init["items"]))
+        self.assertFalse((self.root / "doc" / "features" / "LOCAL-17" / "AR" / "story-src" / "state.json").exists())
+        self.assertFalse((self.root / "doc" / "features" / "LOCAL-17" / "blueprint").exists())
+        self.assertFalse(usage_file.exists(), "story-cli init 仅取材，不预写 doc/usage.json")
 
 
 class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):

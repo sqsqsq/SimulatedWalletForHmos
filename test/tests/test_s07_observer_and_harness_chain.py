@@ -160,11 +160,7 @@ def _reading_workspace(td: Path, fid: str = "AR90006") -> tuple[Path, str]:
     (feat / "inbox" / ".classify.json").write_text('{"RR/prd.md":"RR"}', encoding="utf-8")
     _cli_json(root, "import", "--feature", fid)
     design_fixture.write_gaps(feat / "AR" / "story-src")
-    nxt = _cli_json(root, "next", "--feature", fid)
-    if nxt.get("stage") == "S2" and nxt.get("question"):
-        ans = feat / "AR" / "story-src" / "_reading-ans.json"
-        ans.write_text(json.dumps({"id": nxt["question"], "basis": nxt["basis"], "choice": "confirm_scope", "reply": "确认材料"}), encoding="utf-8")
-        _cli_json(root, "decide", "--feature", fid, "--input", str(ans))
+    (feat / "AR" / "story-src" / "state.json").write_text(json.dumps({"schema": 1, "feature": fid}, indent=2) + "\n", encoding="utf-8")
     mat_doc = json.loads((feat / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
     scope_file = feat / "AR" / "story-src" / "_reading-scope.json"
     scope_file.write_text(json.dumps([{
