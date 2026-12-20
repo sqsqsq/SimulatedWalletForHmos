@@ -275,7 +275,9 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
                                          "authority": {"owner": "甲方", "formality": label}}}
             detail_file.write_text(json.dumps(detail), encoding="utf8")
         original = (sys_dir / "AR90006/design.md").read_bytes()
-        baseline = {"revision": "AR90006-v3", "sha256": hashlib.sha256(original).hexdigest()}
+        doc_sha = hashlib.sha256(original).hexdigest()
+        composite_empty = hashlib.sha256(json.dumps([doc_sha, []], separators=(",", ":")).encode("utf-8")).hexdigest()
+        baseline = {"revision": "AR90006-v3", "sha256": composite_empty}
         for case in ("version", "same", "missing"):
             new = _make_workspace(self.root / case, with_adapters=True)
             git_init_excluding_framework(new)
@@ -337,7 +339,8 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         adapter = ws / "doc/extensions/devops/adapters/scripts/story.js"
         adapter.write_text("""
             const out = process.argv[process.argv.indexOf('--batch-dir') + 1];
-            console.log(JSON.stringify({mode:'fetch', reqNo:'AR90006', success:true, out, items:[{
+            console.log(JSON.stringify({mode:'fetch', reqNo:'AR90006', success:true, out,
+              remote_attachments_complete:true, remote_attachments:[], items:[{
               name:'AR-design.md', role:'AR', ticket:'AR90006', status:'same', saved:'archive/original.md',
               revision:'AR90006-v3', sha256:process.env.REMOTE_SHA
             }]}));
@@ -347,7 +350,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         prev.write_bytes(original)
         payload = {"project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
                    "blueprint_id": "AR90006", "component_id": "app", "material_dir": "reuse"}
-        reuse = _run_hook_fetch(ws, payload, env={"REMOTE_SHA": baseline["sha256"]})[1]
+        reuse = _run_hook_fetch(ws, payload, env={"REMOTE_SHA": doc_sha})[1]
         self.assertEqual(baseline, reuse["remote_baseline"])
         prev.write_bytes(b"local edits")
         payload["material_dir"] = "changed"
@@ -1033,6 +1036,162 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual("doc/reports/direct-req-1", bus["rel"])
         self.assertTrue(bus["escaped"])
         self.assertTrue(bus["junctionEscaped"])
+
+    def test_s03_composite_baseline_oversized_split_and_managed_status(self) -> None:
+        """S03：组合远端基线三向对照、超限忠实拆分与非正式维护件降级、纯受管 status 与旧清单隔离。"""
+        ws = _make_workspace(self.root / "s03-adv", with_adapters=True)
+        git_init_excluding_framework(ws)
+        sys_dir = self.root / "s03-req-sys"
+        shutil.copytree(REQ_SYS_SRC, sys_dir)
+        env = {"STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)}
+
+        # 1) 组合远端基线：同正文 + 双附件 -> 换同名附件应变、无权读附件不声称基线
+        ar_body = (sys_dir / "AR90006/design.md").read_bytes()
+        ar_sha = hashlib.sha256(ar_body).hexdigest()
+        detail_file = sys_dir / "AR90006/detail.json"
+        detail = json.loads(detail_file.read_bytes())
+        detail["sources"] = {"design.md": {"sha256": ar_sha, "revision": "AR90006-v1",
+                                           "authority": {"owner": "甲方", "formality": "formal_requirement"}}}
+        detail_file.write_text(json.dumps(detail), encoding="utf-8")
+        att_dir = sys_dir / "AR90006/attachments"
+        att_dir.mkdir(exist_ok=True)
+        att_a, att_b1, att_b2 = PNG_1X1 + b"att-a", PNG_1X1 + b"att-b-v1", PNG_1X1 + b"att-b-v2"
+        (att_dir / "a.png").write_bytes(att_a)
+        (att_dir / "b.png").write_bytes(att_b1)
+
+        def calc_composite(doc_hex: str, pairs: list[tuple[str, bytes]]) -> str:
+            norm = sorted([{"remote_name": n, "sha256": hashlib.sha256(b).hexdigest()} for n, b in pairs],
+                          key=lambda x: x["remote_name"])
+            return hashlib.sha256(json.dumps([doc_hex, norm], separators=(",", ":")).encode("utf-8")).hexdigest()
+
+        batch1 = ws / "doc/features/AR90006/b1"
+        batch1.mkdir(parents=True)
+        rc1, res1, err1 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/req.json", "blueprint_id": "AR90006",
+            "component_id": "wallet-main", "material_dir": "doc/features/AR90006/b1",
+        }, env=env)
+        self.assertEqual(0, rc1, err1)
+        self.assertEqual("success", res1["status"], res1)
+        want_sha1 = calc_composite(ar_sha, [("b.png", att_b1), ("a.png", att_a)])
+        self.assertEqual({"revision": "AR90006-v1", "sha256": want_sha1}, res1["remote_baseline"])
+
+        # 只换同名附件 b.png，正文不变 -> 组合摘要必须变化
+        (att_dir / "b.png").write_bytes(att_b2)
+        batch2 = ws / "doc/features/AR90006/b2"
+        batch2.mkdir(parents=True)
+        rc2, res2, err2 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/req.json", "blueprint_id": "AR90006",
+            "component_id": "wallet-main", "material_dir": "doc/features/AR90006/b2",
+        }, env=env)
+        self.assertEqual(0, rc2, err2)
+        self.assertEqual("success", res2["status"], res2)
+        want_sha2 = calc_composite(ar_sha, [("a.png", att_a), ("b.png", att_b2)])
+        self.assertEqual(want_sha2, res2["remote_baseline"]["sha256"])
+        self.assertNotEqual(want_sha1, want_sha2)
+
+        # 移去读附件权 -> 保留可用材料但不得声称取得 remote_baseline，且交回基线缺口
+        detail["attachments_unreadable"] = True
+        detail_file.write_text(json.dumps(detail), encoding="utf-8")
+        batch3 = ws / "doc/features/AR90006/b3"
+        batch3.mkdir(parents=True)
+        rc3, res3, err3 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/req.json", "blueprint_id": "AR90006",
+            "component_id": "wallet-main", "material_dir": "doc/features/AR90006/b3",
+        }, env=env)
+        self.assertEqual(0, rc3, err3)
+        self.assertEqual("success", res3["status"], res3)
+        self.assertNotIn("remote_baseline", res3, "无权读附件不得伪造空附件基线")
+        self.assertTrue(any(m.get("kind") == "remote_baseline" for m in res3.get("missing_materials", [])), res3)
+
+        # 2) 超限 >256KiB 可按自然标题/段落边界忠实拆分 -> success 且拼接与原文逐字节一致
+        split_src = ws / "split-src"
+        split_src.mkdir()
+        sections = [f"## 第 {i} 节 业务约束\n\n" + (f"条款 {i} 约束正文内容。\n" * 60) + "\n" for i in range(1, 220)]
+        full_md = "# 超大但可拆分需求文档\n\n" + "".join(sections)
+        self.assertGreater(len(full_md.encode("utf-8")), 262144)
+        (split_src / "splittable.md").write_text(full_md, encoding="utf-8")
+        split_batch = ws / "doc/features/SPLIT-1/b1"
+        split_batch.mkdir(parents=True)
+        rc_s, res_s, err_s = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:split-src",
+            "request_ref": "doc/features/SPLIT-1/req.json", "blueprint_id": "SPLIT-1",
+            "component_id": "wallet-main", "material_dir": "doc/features/SPLIT-1/b1",
+        })
+        self.assertEqual(0, rc_s, err_s)
+        self.assertEqual("success", res_s["status"], res_s)
+        mat_s = json.loads((ws / res_s["materialization"]).read_text(encoding="utf-8"))
+        self.assertGreaterEqual(len(mat_s["items"]), 2)
+        rejoined = "".join((ws / it["source_ref"]).read_text(encoding="utf-8") for it in mat_s["items"])
+        self.assertEqual(full_md, rejoined, "分件拼接必须与原可读正文逐字节一致")
+        for it in mat_s["items"]:
+            self.assertLessEqual((ws / it["source_ref"]).stat().st_size, 262144)
+
+        # 3) 同一不可拆超限件：标记为 non_formal_maintenance 且有主件时降级进 missing_materials；标记 formal/unspecified 时必须阻断
+        detail.pop("attachments_unreadable", None)
+        huge_line = "# 不可拆超限\n" + ("单行超限数据。" * 20000)
+        (sys_dir / "SR90006/design.md").write_text(huge_line, encoding="utf-8")
+        sr_sha = hashlib.sha256(huge_line.encode("utf-8")).hexdigest()
+        sr_detail_file = sys_dir / "SR90006/detail.json"
+        sr_detail = json.loads(sr_detail_file.read_bytes())
+
+        for formality, expect_status in (("formal_requirement", "waiting"), ("unspecified", "waiting"), ("non_formal_maintenance", "success")):
+            sr_detail["sources"] = {"design.md": {"sha256": sr_sha, "revision": "SR-v1",
+                                                  "authority": {"owner": "维护组", "formality": formality}}}
+            sr_detail_file.write_text(json.dumps(sr_detail), encoding="utf-8")
+            detail_file.write_text(json.dumps(detail), encoding="utf-8")
+            bdir = ws / f"doc/features/AR90006/formality-{formality}"
+            bdir.mkdir(parents=True)
+            rc_f, res_f, err_f = _run_hook_fetch(ws, {
+                "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+                "request_ref": "doc/features/AR90006/req.json", "blueprint_id": "AR90006",
+                "component_id": "wallet-main", "material_dir": f"doc/features/AR90006/formality-{formality}",
+            }, env=env)
+            self.assertEqual(0, rc_f, err_f)
+            self.assertEqual(expect_status, res_f["status"], (formality, res_f))
+            if expect_status == "waiting":
+                self.assertEqual("source_too_large", res_f["reason"])
+            else:
+                self.assertTrue(any("SR-design.md" in str(m.get("kind")) for m in res_f.get("missing_materials", [])), res_f)
+
+        # 4) 纯受管无本地 materials.json 时 story-cli status 仍能读到受管请求，且与独立导入清单不串用
+        (sys_dir / "SR90006/design.md").write_text("# 恢复后的 SR 设计\n\n接口说明。\n", encoding="utf-8")
+        sr_detail.pop("sources", None)
+        sr_detail_file.write_text(json.dumps(sr_detail), encoding="utf-8")
+        home = self.root / "s03-host"
+        session = home / "projects/s03.jsonl"
+        session.parent.mkdir(parents=True)
+        session.write_text(json.dumps({
+            "type": "user", "uuid": "u1", "sessionId": "s03", "cwd": str(ws),
+            "timestamp": "2026-12-19T12:00:00Z",
+            "message": {"role": "user", "content": "请按需求系统的 AR90006 准备设计并给本地 Story 稿。"},
+        }) + "\n", encoding="utf-8")
+        prep_probe = (
+            "const [projectRoot, sess] = process.argv.slice(1);"
+            "const { prepareDesignRequestWithSource } = require('./scripts/utils/automatic-request.ts');"
+            "(async () => {"
+            "  const r = await prepareDesignRequestWithSource({"
+            "    projectRoot, frameworkRoot: projectRoot + '/framework', blueprintId: 'AR90006',"
+            "    sessionRef: sess + '#u1', designIntent: { user_id: 'u1', source: { locator: 'AR90006' }, publication: 'local' }"
+            "  });"
+            "  if (r.originGap || !r.externalSource?.materialization) throw new Error(JSON.stringify(r));"
+            "  console.log(JSON.stringify({ requestFile: r.requestFile }));"
+            "})().catch(e => { console.error(e); process.exitCode = 1; });"
+        )
+        p_prep = _run(["node", "-r", "ts-node/register/transpile-only", "-e", prep_probe, str(ws), str(session)],
+                      ws / "framework/harness", env={**env, "CLAUDE_CONFIG_DIR": str(home)})
+        self.assertEqual(0, p_prep.returncode, p_prep.stdout + p_prep.stderr)
+        self.assertFalse((ws / "doc/features/AR90006/AR/story-src/materials.json").exists())
+
+        cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+        p_st = _run(["node", str(cli), "status", "--feature", "AR90006", "--json"], ws, env={"CLAUDE_CONFIG_DIR": str(home)})
+        self.assertEqual(0, p_st.returncode, p_st.stdout + p_st.stderr)
+        st = json.loads(p_st.stdout)
+        self.assertTrue(st.get("managed", {}).get("requests"), f"无本地 materials.json 时 status 必须返回受管请求：{st}")
+        self.assertEqual("AR90006", st["managed"]["requests"][0]["locator"])
+        self.assertTrue(st["managed"]["requests"][0]["source_refs"])
 
 
 if __name__ == "__main__":

@@ -1710,6 +1710,28 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 S02 离线实证
     scenario: S1-2
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_composite_baseline_oversized_split_and_managed_status
+  : group: A
+    clauses:
+    - A4
+    - A5
+    - A6
+    - A7
+    - A8
+    - C1
+    - G2
+    stage: S1
+    capability: 组合远端基线、超限忠实拆分与受管状态隔离
+    guard: 仅按正文算基线、无附件权伪造空基线、维护件与正式件混判、无本地索引漏受管状态
+    entry: fetch-source.mjs、story-cli status、framework-access.mjs
+    upstream: 离线候选 Maison 3.1.0 与隔离消费仓
+    consequence: 同正文换附件改变组合基线，无权不声称基线，可拆超限逐字节无损，纯受管无本地索引仍可读
+    legal_variant: non_formal_maintenance 超限降级 vs formal/unspecified 阻断
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S03 离线实证
+    scenario: S1-3
   test_figure_view.py::ExistingFigures::test_first_enhancement_from_status_and_back:
     group: B
     clauses:

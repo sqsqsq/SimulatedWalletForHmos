@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, resolveInitTarget, resolveProjectPaths, relDisplay } from '../../../../hooks/shared/paths.mjs';
-import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
+import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest } from '../../../../hooks/shared/framework-access.mjs';
 import {
   MaterialError, resolveAdoptedMaterials, acquire, importSources,
   previewSource, applyMeetingCorrections, retireSource, materializeScope,
@@ -177,10 +177,49 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
   }
 }
 
-function handleStatus(projectRoot, feature, paths) {
+function handleStatus(projectRoot, feature, paths, values) {
   const status = { ok: true, feature, source: paths.source, story: fs.existsSync(paths.storyPath) };
+  const explicitRequest = values?.get('--request-file') || null;
+  const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
+
+  // 1) 受管状态先认原生请求及实际准入，不因缺少独立 AR/story-src/materials.json 提早返回空状态
+  if (hasFramework) {
+    try {
+      const reqs = findManagedDesignRequests(projectRoot, { feature, locator: feature, requestFile: explicitRequest });
+      if (reqs.length) {
+        status.managed = {
+          requests: reqs.map(row => {
+            const bpId = row.subject_id || feature;
+            try {
+              const detail = readManagedDesignRequest(projectRoot, { blueprintId: bpId, requestFile: row.request_file });
+              return {
+                request_file: detail.request_file,
+                subject_id: row.subject_id,
+                locator: row.locator,
+                external_source: detail.external_source,
+                source_refs: detail.source_refs,
+                material_sources: detail.material_sources,
+                publication: detail.publication,
+                completion: detail.completion,
+                archive_pending: detail.archive_pending,
+                origin_gap: detail.origin_gap,
+              };
+            } catch (e) {
+              return { request_file: row.request_file, subject_id: row.subject_id, locator: row.locator, error: String(e?.message ?? e) };
+            }
+          }),
+        };
+      }
+    } catch (e) {
+      status.managed_error = String(e?.message ?? e);
+    }
+  }
+
+  const designRead = hasFramework && fs.existsSync(paths.blueprintPath) ? readBlueprint(projectRoot, feature) : null;
+  if (designRead) status.design_admitted = designRead.admitted === true;
+
+  // 2) 独立导入索引仅在存在 AR/story-src/materials.json 时读取，与受管状态严格分开
   if (!fs.existsSync(paths.materialsPath)) return status;
-  const designRead = fs.existsSync(paths.blueprintPath) ? readBlueprint(projectRoot, feature) : null;
   const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead });
   return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead?.admitted === true };
 }
@@ -240,7 +279,7 @@ async function run() {
     return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
   }
   if (cmd === 'import') return handleImport(projectRoot, feature, paths, flags, values, jsonMode);
-  if (cmd === 'status') return handleStatus(projectRoot, feature, paths);
+  if (cmd === 'status') return handleStatus(projectRoot, feature, paths, values);
   if (cmd === 'check') return checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
   if (cmd === 'view') {
     if (flags.has('--id') || values.get('--id') === '') return fail('invalid_figure_id', '缺图号，请先查 view --mode status');

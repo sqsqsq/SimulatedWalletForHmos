@@ -16,7 +16,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, isSystemRequirement, relDisplay, resolveAuthorizedPath } from '../shared/paths.mjs';
+import { atomicWriteJson, isSystemRequirement, relDisplay, resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { acquire } from '../../skills/story/scripts/core/materials.mjs';
 
 const MAX_READABLE_BYTES = 262144; // 256 KiB (aligned with Maison independent-request-observations.ts)
@@ -78,6 +78,76 @@ function resolveAcquireSource(ctx, projectRoot) {
   return { error: makeWaiting('invalid_locator', '请指明外部单号，本地原件由原请求直接读取。') };
 }
 
+/**
+ * 忠实按自然段落/标题边界拆分超过 256 KiB 的可读 Markdown，不破坏代码块且不截断任何字节。
+ * 若存在单个不可拆分的超限块（如单行 > 256 KiB）或拼接无法逐字节还原，则返回 null。
+ */
+function splitOversizedMarkdown(text, maxBytes) {
+  const rawLines = text.split(/(?<=\n)/);
+  const blocks = [];
+  let current = '';
+  let inFence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
+
+  const flush = () => {
+    if (current) {
+      blocks.push(current);
+      current = '';
+    }
+  };
+
+  for (const line of rawLines) {
+    const trimmed = line.replace(/\r?\n$/, '');
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})/.exec(trimmed);
+    if (!inFence) {
+      if (fenceMatch) {
+        flush();
+        inFence = true;
+        fenceChar = fenceMatch[1][0];
+        fenceLen = fenceMatch[1].length;
+        current += line;
+        continue;
+      }
+      if (/^#{1,6}\s/.test(trimmed) && current) {
+        flush();
+      }
+      current += line;
+      if (trimmed === '') {
+        flush();
+      }
+    } else {
+      current += line;
+      const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeRe.test(trimmed)) {
+        inFence = false;
+        flush();
+      }
+    }
+  }
+  flush();
+
+  const chunks = [];
+  let buf = '';
+  let bufBytes = 0;
+  for (const block of blocks) {
+    const bBytes = Buffer.byteLength(block, 'utf8');
+    if (bBytes > maxBytes) return null;
+    if (buf && bufBytes + bBytes > maxBytes) {
+      chunks.push(buf);
+      buf = block;
+      bufBytes = bBytes;
+    } else {
+      buf += block;
+      bufBytes += bBytes;
+    }
+  }
+  if (buf) chunks.push(buf);
+  if (chunks.length < 2 || chunks.join('') !== text) return null;
+  if (chunks.some(c => Buffer.byteLength(c, 'utf8') > maxBytes)) return null;
+  return chunks;
+}
+
 export default async function fetchSource(ctx) {
   try {
     const projectRootRaw = String(ctx?.project_root ?? '').trim();
@@ -108,16 +178,46 @@ export default async function fetchSource(ctx) {
     if (failed.length) return makeWaiting('source_fetch_failed', failed.map(row => row.reason).join('、'));
     const unreadable = [];
     const oversized = [];
+    const maintenanceGaps = [];
     const readableItems = [];
     for (const item of batch.items ?? []) {
+      const formality = item.authority?.formality ?? 'unspecified';
+      if (!['formal_requirement', 'non_formal_maintenance', 'unspecified'].includes(formality)) {
+        throw new Error('请渠道核实该件正式性：' + item.origin);
+      }
+      const isMaintenanceAux = formality === 'non_formal_maintenance';
       if (item.status !== 'ok' || !item.readable_path) {
-        unreadable.push(`${item.origin}（${item.error || '无法提取可读正文'}）`);
+        const msg = `${item.origin}（${item.error || '无法提取可读正文'}）`;
+        if (isMaintenanceAux) maintenanceGaps.push({ kind: item.origin, reason: `维护辅助件不可读：${msg}` });
+        else unreadable.push(msg);
         continue;
       }
       const abs = resolveAuthorizedPath(projectRoot, [materialDirAbs], item.readable_path);
       const size = fs.statSync(abs).size;
       if (size > MAX_READABLE_BYTES) {
-        oversized.push(`${item.origin}（${size} 字节）`);
+        const fullText = fs.readFileSync(abs, 'utf8');
+        const parts = splitOversizedMarkdown(fullText, MAX_READABLE_BYTES);
+        if (parts) {
+          const baseDir = path.dirname(abs);
+          parts.forEach((partText, idx) => {
+            const partBuf = Buffer.from(partText, 'utf8');
+            const partName = `part-${String(idx + 1).padStart(2, '0')}.md`;
+            const partAbs = resolveAuthorizedPath(projectRoot, [materialDirAbs], path.join(baseDir, partName));
+            fs.writeFileSync(partAbs, partBuf);
+            readableItems.push({
+              ...item,
+              readable_path: relDisplay(projectRoot, partAbs),
+              readable_sha256: sha256Hex(partBuf),
+              actual_bytes: partBuf.length,
+              split_part: idx + 1,
+              split_total: parts.length,
+            });
+          });
+          continue;
+        }
+        const msg = `${item.origin}（${size} 字节，无法按自然边界忠实拆分）`;
+        if (isMaintenanceAux) maintenanceGaps.push({ kind: item.origin, reason: `维护辅助件超过 256KiB 上限且不可忠实拆分：${msg}` });
+        else oversized.push(msg);
         continue;
       }
       readableItems.push({ ...item, actual_bytes: size });
@@ -136,6 +236,12 @@ export default async function fetchSource(ctx) {
       );
     }
     if (!readableItems.length) {
+      if (maintenanceGaps.length) {
+        return makeWaiting(
+          'source_too_large',
+          `无可用主件可承接本次交付，且维护件不可用（${maintenanceGaps.map(g => g.reason).join('；')}）。`,
+        );
+      }
       return makeWaiting(
         'source_empty',
         '本次取材未取得任何可读需求正文，无法建立蓝图来源绑定；请核对单号或补充可读需求材料后续办。',
@@ -144,15 +250,14 @@ export default async function fetchSource(ctx) {
 
     const usedIds = new Set();
     const manifestItems = readableItems.map((item, idx) => {
-      const itemId = makeStableItemId(item, idx, usedIds);
+      const baseItemId = makeStableItemId(item, idx, usedIds);
+      const itemId = item.split_part ? `${baseItemId}-p${String(item.split_part).padStart(2, '0')}` : baseItemId;
+      usedIds.add(itemId);
       const sourceRef = String(item.readable_path).replace(/\\/g, '/');
       const sourceSha = `sha256:${item.readable_sha256}`;
       const rev = typeof item.revision === 'string' && item.revision.trim() ? item.revision.trim() : null;
       const isDocx = String(item.original_path ?? '').toLowerCase().endsWith('.docx');
       const formality = item.authority?.formality ?? 'unspecified';
-      if (!['formal_requirement', 'non_formal_maintenance', 'unspecified'].includes(formality)) {
-        throw new Error('请渠道核实该件正式性：' + item.origin);
-      }
       const provenance = {
         source_kind: item.source_kind || 'local_document',
         source_ref: sourceRef,
@@ -205,7 +310,16 @@ export default async function fetchSource(ctx) {
     }
     const materialSources = [...auxSet].sort();
 
-    const gaps = [...batch.missing];
+    // 返回 success 前核实 materialization 与所有 material_sources 均落盘在本批
+    if (!fs.existsSync(manifestAbs)) {
+      return makeWaiting('source_acquisition_error', '物化清单未能落盘至授权批次目录');
+    }
+    for (const srcRel of materialSources) {
+      const srcAbs = resolveAuthorizedPath(projectRoot, [materialDirAbs], srcRel);
+      if (!fs.existsSync(srcAbs)) return makeWaiting('source_acquisition_error', `辅助材料未落盘在本批：${srcRel}`);
+    }
+
+    const gaps = [...batch.missing, ...maintenanceGaps];
     if (batch.baseline_gap) gaps.push({ kind: 'remote_baseline', reason: batch.baseline_gap });
     const result = {
       status: 'success',

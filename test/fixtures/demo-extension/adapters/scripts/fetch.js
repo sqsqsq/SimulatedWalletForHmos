@@ -222,11 +222,35 @@ async function fetchUpstream(reqNo, mcpToken, { outDir, batchOnly = false }) {
     items.push({ ...id, status: 'fetched', saved: path.relative(root, path.join(outDir, w.saveAs ?? w.name)).split(path.sep).join('/'), ...facts });
   }
   const fetchedAt = new Date().toISOString();
+  // 对本单远端受管范围核读附件列表，并与正文读取一致性核对；无权或失败时如实报缺口，不伪造空列表
+  let remoteAttachments = null;
+  let remoteAttachmentsComplete = false;
+  let remoteAttachmentsError = null;
+  const arRow = items.find(i => i.role === 'AR' && ['fetched', 'same'].includes(i.status) && i.revision);
+  if (arRow) {
+    try {
+      const list = await callMcp(ATTACHMENT_URL, 'listAttachments', { reqNo }, mcpToken);
+      const afterBody = await getBody(reqNo, 'design.md', mcpToken);
+      const afterSha = afterBody === null ? null : crypto.createHash('sha256').update(afterBody).digest('hex');
+      if (!Array.isArray(list) || afterSha !== arRow.sha256) {
+        remoteAttachmentsError = '读取正文与附件期间远端版本发生变化或附件列表不可核，不具备覆盖基线';
+      } else {
+        remoteAttachments = list;
+        remoteAttachmentsComplete = true;
+      }
+    } catch (e) {
+      remoteAttachmentsError = `无法读取 ${reqNo} 远端受管附件范围（${e.message}），不具备覆盖基线`;
+    }
+  }
   const reviewOut = reviewItems.some(i => i.status !== 'absent') ? path.relative(root, reviewDir).split(path.sep).join('/') : null;
   const receipt = {
     mode: 'fetch', reqNo, parentNo: srNo, rrNo, fetchedAt,
     delivery_requirements: { design_reference: detail.design_reference_required === true },
     items,
+    ...(arRow ? {
+      remote_attachments_complete: remoteAttachmentsComplete,
+      ...(remoteAttachmentsComplete ? { remote_attachments: remoteAttachments } : { remote_attachments_error: remoteAttachmentsError }),
+    } : {}),
     ...(reviewOut ? { review_out: reviewOut } : {}),
     ...(published ? { delivery_return: true } : {}),
   };

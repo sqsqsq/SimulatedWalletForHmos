@@ -89,6 +89,33 @@ export function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
+/** 规范化远端受管附件列表：去重、校验名称与 64 位小写 hex 摘要，并按 remote_name 字典序排序。 */
+export function normalizeRemoteAttachments(attachments) {
+  if (!Array.isArray(attachments)) return null;
+  const seen = new Set();
+  const normalized = [];
+  for (const entry of attachments) {
+    const name = typeof entry?.remote_name === 'string' ? entry.remote_name.trim() : '';
+    const sha = typeof entry?.sha256 === 'string' ? entry.sha256 : '';
+    if (!name || !/^[a-f0-9]{64}$/.test(sha) || seen.has(name)) return null;
+    seen.add(name);
+    normalized.push({ remote_name: name, sha256: sha });
+  }
+  normalized.sort((a, b) => (a.remote_name < b.remote_name ? -1 : a.remote_name > b.remote_name ? 1 : 0));
+  return normalized;
+}
+
+/**
+ * 与 Maison 3.1.0 候选（design-publication.ts:555）及 S13 共用的远端受管范围组合摘要：
+ * `SHA256(stableStringify([documentSha256, normalizedAttachments]))`。
+ */
+export function computeRemoteBaselineSha256(documentSha256, attachments) {
+  if (typeof documentSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(documentSha256)) return null;
+  const normalized = normalizeRemoteAttachments(attachments);
+  if (!normalized) return null;
+  return sha256Hex(canonicalJson([documentSha256, normalized]));
+}
+
 /** 将尚未存在的目标路径解析到最深已存在祖先的真实物理路径再拼接余下片段（防止符号链接/junction 逃逸）。 */
 function realResolvedPath(absTarget) {
   const resolved = path.resolve(absTarget);

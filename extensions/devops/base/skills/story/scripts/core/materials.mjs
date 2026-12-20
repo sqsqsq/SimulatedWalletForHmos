@@ -7,8 +7,8 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadNative } from '../../../../hooks/shared/framework-access.mjs';
 import {
-  atomicWriteJson, canonicalJson, extensionRoot, featureRoot as resolveFeatureRoot,
-  isReadableUtf8Text, isSystemRequirement, readJsonOrNull, readTextOrNull, relDisplay,
+  atomicWriteJson, canonicalJson, computeRemoteBaselineSha256, extensionRoot, featureRoot as resolveFeatureRoot,
+  isReadableUtf8Text, isSystemRequirement, normalizeRemoteAttachments, readJsonOrNull, readTextOrNull, relDisplay,
   resolveAuthorizedPath, resolveProjectPaths, sha256Hex,
 } from '../../../../hooks/shared/paths.mjs';
 const DOCX_SVG = path.join(path.dirname(fileURLToPath(import.meta.url)), 'docx-svg.py');
@@ -1266,9 +1266,22 @@ export function acquire(source, destination, options = null) {
     const revision = typeof row.revision === 'string' ? row.revision.trim() || null : null;
     files.push({ origin: name, bytes, stored, id: 'system:' + role + ':' + row.ticket, role, ticket: row.ticket,
       title: row.title, revision, authority: row.authority, source_kind: row.source_kind || role, reused: status === 'same' });
-    if (role === 'AR' && revision && bytes.length) batch.remote_baseline = { revision, sha256 };
+    if (role === 'AR' && revision && bytes.length) {
+      if (receipt.remote_attachments_complete === true) {
+        const normalizedAtts = normalizeRemoteAttachments(receipt.remote_attachments);
+        const compositeSha = normalizedAtts ? computeRemoteBaselineSha256(sha256, normalizedAtts) : null;
+        if (compositeSha) {
+          batch.remote_baseline = { revision, sha256: compositeSha };
+          batch.remote_attachments = normalizedAtts;
+        } else {
+          batch.baseline_gap = '远端受管附件清单格式异常，不具备覆盖基线';
+        }
+      } else {
+        batch.baseline_gap = receipt.remote_attachments_error || '本次仅取得正文但未确认远端受管附件范围，不具备覆盖基线';
+      }
+    }
   }
-  if (!batch.remote_baseline) batch.baseline_gap = '本次未取得可核的本单远端正文和版本，不具备覆盖依据';
+  if (!batch.remote_baseline && !batch.baseline_gap) batch.baseline_gap = '本次未取得可核的本单远端正文和版本，不具备覆盖依据';
   return readBatch(projectRoot, destAbs, files, { ...batch, fetched_at: receipt.fetchedAt,
     parent_no: receipt.parentNo, rr_no: receipt.rrNo });
 }
