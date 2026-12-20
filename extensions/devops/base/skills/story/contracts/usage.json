@@ -1,9 +1,10 @@
 {
-  "_note": "schema 1 保留历史步骤。独立更新只在实际完成交回时记 story update。受管结算待宿主开放。身份时刻沿用本单 .usage-id。",
+  "_note": "schema 1 保留历史步骤并新增 design。独立更新在关闭时记 story update，受管运行与直接请求由主会话在交付或提交前经 usage --finalize 结算。身份时刻沿用本单 .usage-id。",
   "schema": 1,
   "record": "doc/usage.json",
   "identity_file": ".usage-id",
   "steps": [
+    "design",
     "story",
     "story update",
     "spec",

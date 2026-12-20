@@ -21,6 +21,12 @@ bindings:
     summary: "选型或直改前打开本行指引。取本行路径中 `/devops/base/` 前的目录代入 `<ext>/devops/knowledge/manifest.yaml`，按启用条件读原文和例外"
     enabled_by_default: true
     required: true
+  usage-entry:
+    at: project.entry@1
+    kind: knowledge
+    ref: base/skills/story/SKILL.md
+    summary: "交付正式结果或相关提交前，按本页「使用记录」结清本轮（含免稿工程与本地稿即止），不以统计补写"
+    enabled_by_default: true
   blueprint-fetch-source:
     at: component-design.before_source_binding@1
     kind: action

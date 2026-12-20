@@ -1946,3 +1946,75 @@ nodes:
     parallel_risk: 无
     note: S10 离线验证
     scenario: S10-1
+  test_usage.py::WriteProtection::test_s14_usage_entry_toggle_and_independent_version_parsing:
+    group: I
+    clauses:
+    - I1
+    - I2
+    - I7
+    stage: S14
+    capability: 项目入口绑定与独立版本解析
+    guard: 停用 usage-entry 误关更新/知识，或手工参数注入、单边配置损坏清空另一版本
+    entry: extension.ts disable usage-entry、story-cli usage --finalize 与 readEnvironmentVersions
+    upstream: 候选版 Maison 与隔离消费仓
+    consequence: 13 项绑定就位，停用 usage-entry 零连带影响，禁用标志零写入，YAML/JSON 版本各自独立
+    legal_variant: 仅损坏 manifest.yaml 时 Framework 版本仍完整保留
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S14 离线回归
+    scenario: S14-1
+  test_usage.py::WriteProtection::test_s14_direct_micro_edit_candidate_conflict_and_timing_gap:
+    group: I
+    clauses:
+    - I2
+    - I3
+    - I5
+    - I8
+    stage: S14
+    capability: 主会话直接微改结算与候选保护
+    guard: 缺起点伪造耗时或写零、纯验证入账、重复累加或改写被验候选账本
+    entry: story-cli usage --finalize --direct --evidence
+    upstream: 候选版 Maison 与隔离消费仓
+    consequence: 无开工事件保完成行并报 timing_gap，配对事件累计真实秒数，候选冲突停写保现场
+    legal_variant: 同工号幂等零增量，无 Story 无提交亦可当次结算
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S14 离线回归
+    scenario: S14-1
+  test_usage_entries.py::StoryCommandsRecordUse::test_s14_direct_publication_finalize_reuse_revision_and_unreviewed_guard:
+    group: I
+    clauses:
+    - I2
+    - I4
+    - I8
+    stage: S14
+    capability: 原请求直接交稿结算
+    guard: 本地已审稿无法入账、复用旧稿重复记账或 required=false 误记成文
+    entry: 候选 Maison deliverDesignPublication 与 story-cli usage --finalize --request-file
+    upstream: 候选版 Maison 与隔离消费仓
+    consequence: 首次结算记入 story 与 review，复用零增量，免稿请求跳过零写入
+    legal_variant: 保持严格 schema 1，不写入私有字段
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S14 离线回归
+    scenario: S14-1
+  test_usage_stats.py::EvidenceGaps::test_s14_design_step_and_readonly_stats_attribution:
+    group: I
+    clauses:
+    - I6
+    - I7
+    stage: S14
+    capability: design 步骤统计与只读归属
+    guard: 新增 design 步骤不识别、合同外键放行或统计写脏目标仓
+    entry: stats.py collect 含 design/story/review/coding 混合提交
+    upstream: 隔离 Git 仓
+    consequence: design 汇总准确、混合提交项目层去重一次、未知步骤键拒收且目标仓零写入
+    legal_variant: 同仓区分无计时、明确零秒与有据累计
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 S14 离线回归
+    scenario: S14-1

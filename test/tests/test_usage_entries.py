@@ -124,3 +124,125 @@ class StoryCommandsRecordUse(unittest.TestCase):
                     self.assertFalse(call("r2","close")["usage"]["changed"])
                     self.assertEqual(ledger.read_bytes(),settled)
                 self.assertEqual(story.read_bytes(),original)
+
+    def test_s14_direct_publication_finalize_reuse_revision_and_unreviewed_guard(self):
+        import os, subprocess
+        from ext_workspace import git_init_excluding_framework
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            harness = root / "framework" / "harness"
+            ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+            en = subprocess.run(
+                ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
+                cwd=str(harness), capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+            home = Path(tmp) / "host"
+            session = home / "projects" / "offline.jsonl"
+            session.parent.mkdir(parents=True)
+            msgs = [
+                ("u_local", "按特别简单流程处理 AR-S14-PUB，只需本地交付业务 Story，不要归档。"),
+                ("u_exempt", "按特别简单流程修复 local-exempt 按钮文案，不要写 Story。"),
+            ]
+            session.write_text(
+                "\n".join(json.dumps({
+                    "type": "user", "uuid": uid, "sessionId": "offline", "cwd": str(root),
+                    "timestamp": "2026-12-01T12:00:00Z", "message": {"role": "user", "content": text},
+                }, ensure_ascii=False) for uid, text in msgs) + "\n",
+                encoding="utf8",
+            )
+            env = {**os.environ, "CLAUDE_CONFIG_DIR": str(home)}
+            # 1) 本地稿即止（已过原生独立审读）→ usage --finalize --request-file 记入 story 与 review
+            script = r"""
+              const auto = utils('automatic-request');
+              const pub = utils('design-publication');
+              const wb = utils('phase-write-boundary');
+              const cfg = JSON.parse(args[0]);
+              (async () => {
+                const prep = await auto.prepareDesignRequestWithSource({
+                  projectRoot, frameworkRoot, blueprintId: 'AR-S14-PUB',
+                  sessionRef: cfg.session + '#u_local', fixedScale: 'trivial',
+                  designIntent: { user_id: 'u_local', publication: 'local' },
+                });
+                const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');
+                const rt = path.join(projectRoot, 'doc', 'reports', 'rt-s14');
+                const makeInv = (role, output, guard) => {
+                  const id = `${role}-1`;
+                  const rdir = path.join(rt, 'phases', role, id); fs.mkdirSync(rdir, { recursive: true });
+                  const rep = path.join(rdir, 'report.md'); fs.writeFileSync(rep, output, 'utf8');
+                  return {
+                    ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
+                    reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
+                    preSnapshot: guard.pre, postSnapshot: wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options),
+                  };
+                };
+                const author = async (_i, guard) => {
+                  const storyFile = path.resolve(projectRoot, guard.storyScope.document);
+                  fs.mkdirSync(path.dirname(storyFile), { recursive: true });
+                  fs.writeFileSync(storyFile, cfg.draft, 'utf8');
+                  return makeInv('design-publication-author', JSON.stringify({ status: 'ready', document: guard.storyScope.document, resources: [], editor_sources: [], view_paths: [] }), guard);
+                };
+                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR-S14-PUB', requestFile: rf }, 'direct', author, rt, verifier);
+
+                // 同时准备一份无需成文（required=false）的本地小请求
+                const prepEx = await auto.prepareDesignRequestWithSource({
+                  projectRoot, frameworkRoot, blueprintId: 'local-exempt',
+                  sessionRef: cfg.session + '#u_exempt', fixedScale: 'trivial',
+                  designIntent: { user_id: 'u_exempt', publication: 'none' },
+                });
+                const rfEx = path.relative(projectRoot, prepEx.requestFile).split(path.sep).join('/');
+                await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'local-exempt', requestFile: rfEx });
+                console.log(JSON.stringify({ res, rf, rfEx }));
+              })();
+            """
+            run_js = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e",
+                 "const [projectRoot, ...args] = process.argv.slice(1);"
+                 "const frameworkRoot = projectRoot + '/framework';"
+                 "const fs = require('node:fs'), path = require('node:path');"
+                 "const utils = name => require('./scripts/utils/' + name + '.ts');\n" + script,
+                 str(root), json.dumps({"session": str(session), "draft": DRAFT})],
+                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, run_js.returncode, run_js.stdout + run_js.stderr)
+            info = json.loads(run_js.stdout.strip().splitlines()[-1])
+            self.assertEqual("local", info["res"]["status"], info)
+
+            # 首次结算写入 story 与 review
+            from test_s03_story_and_svg import CLI
+            fin1 = subprocess.run(
+                ["node", CLI, "usage", "--finalize", "--request-file", info["rf"], "--json"],
+                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, fin1.returncode, fin1.stdout + fin1.stderr)
+            out1 = json.loads(fin1.stdout)
+            self.assertTrue(out1["recorded"] and out1["changed"])
+            ledger = json.loads((root / "doc/usage.json").read_text(encoding="utf8"))
+            steps = ledger["requirements"][out1["key"]]["steps"]
+            self.assertIn("story", steps)
+            self.assertIn("review", steps)
+
+            # 复用同一稿件再次结算：零增量
+            before_bytes = (root / "doc/usage.json").read_bytes()
+            fin2 = subprocess.run(
+                ["node", CLI, "usage", "--finalize", "--request-file", info["rf"], "--json"],
+                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, fin2.returncode, fin2.stdout + fin2.stderr)
+            self.assertFalse(json.loads(fin2.stdout)["changed"])
+            self.assertEqual(before_bytes, (root / "doc/usage.json").read_bytes())
+
+            # required=false 请求：跳过不写账
+            fin_ex = subprocess.run(
+                ["node", CLI, "usage", "--finalize", "--request-file", info["rfEx"], "--json"],
+                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, fin_ex.returncode, fin_ex.stdout + fin_ex.stderr)
+            out_ex = json.loads(fin_ex.stdout)
+            self.assertFalse(out_ex["changed"])
+            self.assertEqual("not_required", out_ex["skipped"])
+            self.assertEqual(before_bytes, (root / "doc/usage.json").read_bytes())

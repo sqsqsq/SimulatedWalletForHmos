@@ -10,7 +10,7 @@ import {
 import { checkFile } from './story-check.mjs';
 import { readingWork, switchView, structureSource } from './figures.mjs';
 import { publicationStatus, publish } from './publish.mjs';
-import { recordUsage } from './usage.mjs';
+import { recordUsage, finalizeUsage } from './usage.mjs';
 import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore } from './update.mjs';
 
 const COMMANDS = {
@@ -22,6 +22,7 @@ const COMMANDS = {
   update: '--feature <编号> --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
   publish: '--feature <编号> --status|--archive [--sha256 <摘要>] [--request-file <原请求>]|--restore [--archive-id <归档号>] [--cancel-conflict <版本>]',
+  usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --direct (--request-file <原请求>|--feature <编号>) --evidence <检查结果>) [--candidate <路径>]',
 };
 
 const VALUE_FLAGS = new Set([
@@ -29,6 +30,11 @@ const VALUE_FLAGS = new Set([
   '--preview', '--meeting', '--retire', '--scope', '--blueprint', '--component',
   '--acceptance', '--mode', '--id', '--update-id', '--action', '--request', '--data',
   '--text', '--sha256', '--archive-id', '--cancel-conflict', '--request-file',
+  '--run-id', '--evidence', '--candidate', '--agent', '--model',
+]);
+
+const FORBIDDEN_USAGE_FLAGS = new Set([
+  '--spent', '--duration', '--seconds', '--success', '--author', '--committer', '--steps', '--elapsed',
 ]);
 
 const RETIRED_COMMANDS = new Set(['next', 'decide', 'project', 'review', 'dispatch']);
@@ -264,6 +270,31 @@ async function run() {
   if (cmd === 'feedback') {
     const text = values.has('--text') ? values.get('--text') : fs.readFileSync(0, 'utf8');
     return resolveFeedbackHandoff(projectRoot, text);
+  }
+  if (cmd === 'usage') {
+    for (const rawArg of process.argv.slice(2)) {
+      if (FORBIDDEN_USAGE_FLAGS.has(rawArg.split('=', 1)[0])) {
+        return fail('forbidden_usage_flag', `usage --finalize 不接收手工参数 ${rawArg}：只从真实原件与配对事件结算`);
+      }
+    }
+    if (!flags.has('--finalize')) {
+      return fail('missing_finalize', 'usage 子命令目前仅支持 --finalize 结算入口');
+    }
+    const candidates = values.has('--candidate')
+      ? String(values.get('--candidate')).split(',').map(s => s.trim()).filter(Boolean)
+      : [];
+    const actor = (values.has('--agent') || values.has('--model'))
+      ? { agent: values.get('--agent') || null, model: values.get('--model') || null }
+      : null;
+    return finalizeUsage(projectRoot, {
+      feature: values.get('--feature') || null,
+      runId: values.get('--run-id') || null,
+      requestFile: values.get('--request-file') || null,
+      direct: flags.has('--direct'),
+      evidencePath: values.get('--evidence') || null,
+      candidates,
+      actor,
+    });
   }
   if (cmd === 'import' && values.has('--preview')) {
     return previewSource(path.resolve(projectRoot, values.get('--preview')));

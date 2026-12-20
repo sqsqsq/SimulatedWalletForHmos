@@ -69,3 +69,117 @@ class WriteProtection(unittest.TestCase):
             self.assertEqual(["UsageError"]*12,results)
             self.assertFalse((root/"doc/usage.json").exists())
             self.assertFalse(list((root/"doc/features").rglob(".usage*")))
+
+    def test_s14_usage_entry_toggle_and_independent_version_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            # 1) usage-entry 随 manifest.yaml 登记（共 13 条绑定），停用 usage-entry 不影响更新与工程知识
+            harness = root / "framework" / "harness"
+            ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+            dis = subprocess.run(
+                ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+                 "disable", "--project-root", str(root), "--ability", "devops", "--binding", "usage-entry"],
+                cwd=str(harness), capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, dis.returncode, dis.stdout + dis.stderr)
+            checked = native(root, r"""
+              const url = require("node:url").pathToFileURL(path.join(projectRoot,
+                "doc/extensions/devops/base/skills/story-adaptation/scripts/entries.mjs"));
+              import(url).then(({ evaluateDevopsEntries }) => {
+                const res = evaluateDevopsEntries(projectRoot, null, { purpose: "general" });
+                console.log(JSON.stringify({
+                  total: res.selected_bindings.length,
+                  usage_entry: res.selected_bindings.find(b => b.id === "usage-entry"),
+                  update_entry: res.selected_bindings.find(b => b.id === "story-update-entry"),
+                  knowledge_entry: res.selected_bindings.find(b => b.id === "project-knowledge-entry"),
+                  problems: res.problems,
+                }));
+              });
+            """)
+            self.assertEqual(13, checked["total"])
+            self.assertFalse(checked["usage_entry"]["selected"])
+            self.assertTrue(checked["update_entry"]["selected"] and checked["update_entry"]["scheduled"])
+            self.assertTrue(checked["knowledge_entry"]["selected"] and checked["knowledge_entry"]["scheduled"])
+            self.assertEqual([], checked["problems"])
+
+            # 2) 拒绝手工耗时/成功/提交人参数，零写入
+            for bad_flag in ("--spent", "--duration", "--success", "--author", "--steps"):
+                proc = subprocess.run(
+                    ["node", CLI, "usage", "--finalize", "--feature", "AR1", "--direct", bad_flag, "12", "--json"],
+                    cwd=root, capture_output=True, text=True, encoding="utf8", timeout=40,
+                )
+                self.assertNotEqual(0, proc.returncode, bad_flag)
+                self.assertEqual("forbidden_usage_flag", json.loads(proc.stdout)["error"]["rule"])
+            self.assertFalse((root / "doc/usage.json").exists())
+
+            # 3) completedBy / readEnvironmentVersions 独立解析 YAML 与 JSON：坏一个不清空另一个
+            manifest = root / "doc/extensions/devops/manifest.yaml"
+            orig_mf = manifest.read_bytes()
+            manifest.write_text(":::broken_yaml:::\n  [", encoding="utf8")
+            broken_ext = native(root, r"""
+              const url = require("node:url").pathToFileURL(path.join(projectRoot,
+                "doc/extensions/devops/base/skills/story/scripts/core/usage.mjs"));
+              import(url).then(({ readEnvironmentVersions }) => {
+                console.log(JSON.stringify(readEnvironmentVersions(projectRoot, { agent: "host", model: "m1" })));
+              });
+            """)
+            self.assertIsNone(broken_ext["ext"])
+            self.assertEqual("3.1.0", broken_ext["fw"])
+            self.assertTrue(any("Extension" in g for g in broken_ext["gaps"]))
+            manifest.write_bytes(orig_mf)
+
+    def test_s14_direct_micro_edit_candidate_conflict_and_timing_gap(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            ledger = root / "doc/usage.json"
+            # 1) 纯验证或失败证据拒绝记账
+            bad_ev = root / "verify-only.json"
+            bad_ev.write_text(json.dumps({"ok": True, "verification_only": True}), encoding="utf8")
+            res_bad = invoke(root, "usage", "--finalize", "--direct", "--feature", "LOCAL-MICRO-1", "--evidence", "verify-only.json", ok=False)
+            self.assertEqual("evidence_not_completed", res_bad["reason"])
+            self.assertFalse(ledger.exists())
+
+            # 2) 无开工工具事件（仅有用户消息时间）：保完成行且不写 spent、报告 timing_gaps，无 Story 无提交即刻落账
+            ev1 = root / "check-1.json"
+            ev1.write_text(json.dumps({
+                "ok": True, "work_id": "edit-round-1",
+                "user_message_at": "2026-12-01T10:00:00Z",
+                "targets": ["src/button.ts"],
+            }), encoding="utf8")
+            first = invoke(root, "usage", "--finalize", "--direct", "--feature", "LOCAL-MICRO-1", "--evidence", "check-1.json", "--agent", "cli", "--model", "neon")
+            self.assertTrue(first["recorded"] and first["changed"])
+            self.assertTrue(first["timing_gaps"])
+            data1 = json.loads(ledger.read_text(encoding="utf8"))
+            node1 = data1["requirements"][first["key"]]
+            self.assertEqual({}, node1["steps"]["coding"])
+            self.assertEqual(("cli", "neon"), (node1["agent"], node1["model"]))
+
+            # 3) 同工号重跑幂等不重计
+            again = invoke(root, "usage", "--finalize", "--direct", "--feature", "LOCAL-MICRO-1", "--evidence", "check-1.json")
+            self.assertTrue(again["recorded"])
+            self.assertFalse(again["changed"])
+
+            # 4) 第二轮带真实配对工具事件（45 秒）：累计真实耗时
+            ev2 = root / "check-2.json"
+            ev2.write_text(json.dumps({
+                "ok": True, "work_id": "edit-round-2",
+                "events": [
+                    {"type": "tool_start", "id": "t1", "ts": "2026-12-01T10:05:00Z"},
+                    {"type": "tool_end", "id": "t1", "ts": "2026-12-01T10:05:45Z"},
+                ],
+                "targets": ["src/button.ts"],
+            }), encoding="utf8")
+            second = invoke(root, "usage", "--finalize", "--direct", "--feature", "LOCAL-MICRO-1", "--evidence", "check-2.json")
+            self.assertTrue(second["changed"])
+            data2 = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertEqual({"spent": 45}, data2["requirements"][first["key"]]["steps"]["coding"])
+
+            # 5) 候选保护：明确把 doc/usage.json 作为候选被验输入时停写并保留原字节
+            before_bytes = ledger.read_bytes()
+            ev3 = root / "check-3.json"
+            ev3.write_text(json.dumps({"ok": True, "work_id": "edit-round-3", "targets": ["doc/usage.json"]}), encoding="utf8")
+            conflict = invoke(root, "usage", "--finalize", "--direct", "--feature", "LOCAL-MICRO-1", "--evidence", "check-3.json", ok=False)
+            self.assertEqual("candidate_conflict", conflict["reason"])
+            self.assertEqual(before_bytes, ledger.read_bytes())

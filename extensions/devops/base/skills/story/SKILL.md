@@ -43,4 +43,11 @@ description: /story 独立操作入口：只拉取转换材料（init）、整�
 
 ## 使用记录
 
-主会话在交付正式结果或相关代码提交前承担本轮使用记录收尾职责（免写 Story、仅交本地稿或无后续轮次同样需要结算）。只读统计（`/story stats`）、归档操作与普通查询不替代本轮结算。
+你把本轮结果交给用户，或要先提交相关代码时，先用原单核账。原生任务还在推进就沿原命令继续；收到正式结果并确认写权释放后，按下面选一个收尾入口在答复用户或提交代码前结清（免写 Story、仅交本地稿或无后续轮次同样适用），核返回的新增、已记和缺口，不以 `/story stats` 补写：
+
+- **原生运行已交回**（`goal_session_result.run_id`）：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" usage --finalize --feature <原主体> --run-id <实际运行号> --json`
+- **原请求直接交稿即止**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" usage --finalize --request-file <原受理文件> --json`
+- **主会话直接微改（无运行号）**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" usage --finalize --direct --request-file <原受理文件> --evidence <实际检查结果> --json`（已有项目身份时可用 `--feature <原主体>` 替代 `--request-file`）
+- **独立更新现稿**：由 `update --action close` 直接结算 `story update`，主会话不重复结算。
+
+命令只收定位参数与真实证据路径，不接收手工耗时、成功标志或 Git 提交人；若 `doc/usage.json` 属于本单候选被验输入或只读，先报告冲突并停写。只读统计、归档与查询不调用本命令。

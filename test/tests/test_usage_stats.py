@@ -297,6 +297,35 @@ class EvidenceGaps(GitRepo):
         self.git("clone","-q","--depth=1",self.root.as_uri(),str(shallow))
         read_only(shallow)
 
+    def test_s14_design_step_and_readonly_stats_attribution(self):
+        self.make_repo()
+        # 1) 合法含 design 与历史 spec/plan 的混合提交，只读统计且项目汇总按提交去重一次
+        self.commit("init", {"README.md": "hello\n"})
+        c_mix = self.commit("design-and-code", {
+            "doc/usage.json": usage({
+                A: node({"design": {"spent": 120}, "story": {}, "review": {"spent": 0}}),
+                B: node({"design": {"spent": 30}, "coding": {"spent": 60}}),
+            }),
+            "src/a.txt": "line\n" * 10,
+        })
+        snap_before = {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+        out = self.collect(self.root)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(snap_before, {p: p.read_bytes() for p in self.root.rglob("*") if p.is_file()})
+        facts = json.loads(Path(out["facts"]).read_text(encoding="utf-8"))
+        steps = facts["summary"]["steps"]
+        self.assertEqual({"completed": 2, "timed": 2, "spent_total": 150}, steps["design"])
+        self.assertEqual({"completed": 1, "timed": 0, "spent_total": 0}, steps["story"])
+        self.assertEqual({"completed": 1, "timed": 1, "spent_total": 0}, steps["review"])
+        self.assertEqual(1, facts["summary"]["commits"])
+        self.assertTrue(all(c["sha"] == c_mix and c["mixed"] for r in facts["requirements"] for c in r["commits"]))
+
+        # 2) 合同外未知步骤键仍被拒绝，原文件不改写
+        (self.root / "doc/usage.json").write_text(usage({A: node({"bogus_step": {"spent": 1}})}), encoding="utf-8")
+        bad_out = self.collect(self.root)
+        self.assertFalse(bad_out["ok"])
+        self.assertIn("bogus_step", bad_out["error"])
+
 
 if __name__ == "__main__":
     unittest.main()
