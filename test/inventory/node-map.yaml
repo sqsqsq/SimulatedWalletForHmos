@@ -1192,6 +1192,24 @@ nodes:
     parallel_risk: 无
     note: 按原件核上、下篇和实际调用，未代签模型首次选择
     scenario: S5-7
+  test_cu_knowledge_chain.py::DesignEvidence::test_s07_blueprint_author_consolidates_evidence_rules_and_scope_divergence:
+    group: D
+    clauses:
+    - D2
+    - D3
+    - D6
+    stage: S07
+    capability: 设计发现与规格交接
+    guard: S07：并入工程核实方法、撤空指针 evidence-rules.md、核设计发现装配交付
+    entry: assembleKnowledge(design-knowledge)
+    upstream: 候选 Maison 与隔离消费仓
+    consequence: 设计发现页自足交付知识入口、实调核验与规模分流，零悬空引用与零样例特征
+    legal_variant: 不同规模按各自依据交付
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: S07 离线验证
+    scenario: S07-1
   test_neutral_knowledge.py::ActiveKnowledge::test_same_exception_in_each_position:
     group: D
     clauses:

@@ -144,3 +144,30 @@ class DesignEvidence(unittest.TestCase):
             self.assertEqual([["peer"],["exposure"],["events"],[],[]],
                              [issues(row,key,calls) for row,key,calls in zip(receipts["attempts"],
                               ["ABC1234","AB","ABC1234","AB","ABC1234"],[1,1,1,2,1],strict=True)])
+
+    def test_s07_blueprint_author_consolidates_evidence_rules_and_scope_divergence(self):
+        """S07：并入工程核实方法、撤空指针 evidence-rules.md、核设计发现装配交付与外方建设本端回传对照。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            base = root / "doc/extensions/devops/base"
+            self.assertFalse((base / "skills/story/reference/evidence-rules.md").exists(), "无接收者的 evidence-rules.md 必须退出")
+            for p in base.rglob("*.md"):
+                self.assertNotIn("evidence-rules.md", p.read_text(encoding="utf8"), f"残留失效引用: {p}")
+
+            assembled = native(root, """
+              const page = knowledge.assembleKnowledge({
+                projectRoot, frameworkRoot, extensionBundle: bundle, role: "author", subject: "component-design"
+              }, "design-knowledge");
+              const entry = page.entries.find(e => e.kind === "extension");
+              console.log(JSON.stringify({ path: entry.path, text: entry.content ?? read(entry.path) }));
+            """)
+            text = assembled["text"]
+            self.assertIn('knowledge-task.mjs" --project-root "."', text)
+            self.assertIn("manifest.yaml", text)
+            self.assertIn("真实调用、入参、返回和接收者", text)
+            self.assertIn("外方负责建设", text)
+            self.assertIn("微型单", text)
+            self.assertIn("design_refs", text)
+            for forbidden in ("MaskUtil", "WalletHAManager", "AR90006", "next-driver", "evidence-rules"):
+                self.assertNotIn(forbidden, text)
