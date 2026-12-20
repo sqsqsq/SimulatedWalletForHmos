@@ -156,7 +156,15 @@ class StoryDraft(unittest.TestCase):
                 self.assertEqual(["AC-1"],observed["ids"])
                 feature="compact-title-change"
                 self.assertIn("issued",observed,observed["result"])
-                self.assertEqual(["doc/features/compact-title-change/AR/story.md"],observed["issued"]["writable"])
+                self.assertEqual([
+                    "doc/features/compact-title-change/AR/story.md",
+                    "doc/features/compact-title-change/AR/story-src/figures",
+                    "doc/features/compact-title-change/AR/story-src/views",
+                    "doc/features/compact-title-change/AR/figures/local",
+                    "doc/features/compact-title-change/AR/figures/publish",
+                    "doc/features/compact-title-change/AR/figures/original",
+                    "doc/features/compact-title-change/AR/attachments",
+                ], observed["issued"]["writable"])
                 instruction=observed["issued"]["instruction"]
                 self.assertIn(observed["requestFile"],instruction)
                 page=next(line.split("：")[-1].rstrip("。") for line in instruction.splitlines() if "story-write.md" in line)

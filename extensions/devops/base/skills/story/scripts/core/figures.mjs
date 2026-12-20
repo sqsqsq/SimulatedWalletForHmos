@@ -26,10 +26,34 @@ const shaHex = bytes => createHash('sha256').update(bytes).digest('hex');
 const readOr = (file) => { try { return fs.readFileSync(file, 'utf-8'); } catch { return null; } };
 const lf = text => (text === null ? null : text.replace(/\r\n/g, '\n'));
 const srcPath = (featureRoot, id) => path.join(featureRoot, 'AR', 'story-src', 'figures', `${id}.mmd`);
-const enhanced = (featureRoot, id, extraIds = null) => fs.existsSync(path.join(featureRoot, 'AR', 'figures', `${id}.svg`))
+const canonicalSvgRel = id => `AR/figures/publish/${id}.svg`;
+const legacySvgRel = id => `AR/figures/${id}.svg`;
+const refLine = (id, ref = `figures/publish/${id}.svg`) => `![${id}](${ref})`;
+
+function resolveSvgLocation(featureRoot, id) {
+  const pubRel = canonicalSvgRel(id), legRel = legacySvgRel(id);
+  const pubAbs = path.join(featureRoot, ...pubRel.split('/'));
+  const legAbs = path.join(featureRoot, ...legRel.split('/'));
+  const hasPub = fs.existsSync(pubAbs), hasLeg = fs.existsSync(legAbs);
+  if (hasPub && hasLeg) {
+    try {
+      if (!fs.readFileSync(pubAbs).equals(fs.readFileSync(legAbs))) {
+        return {
+          rel: pubRel, ref: `figures/publish/${id}.svg`, abs: pubAbs, exists: true, legacy: false,
+          conflict: `同时存在新版 ${pubRel} 与旧版 ${legRel} 且内容不同：请保留确认版本后重试`,
+        };
+      }
+    } catch {}
+  }
+  if (hasPub) return { rel: pubRel, ref: `figures/publish/${id}.svg`, abs: pubAbs, exists: true, legacy: false, conflict: null };
+  if (hasLeg) return { rel: legRel, ref: `figures/${id}.svg`, abs: legAbs, exists: true, legacy: true, conflict: null };
+  return { rel: pubRel, ref: `figures/publish/${id}.svg`, abs: pubAbs, exists: false, legacy: false, conflict: null };
+}
+
+const enhanced = (featureRoot, id, extraIds = null) => resolveSvgLocation(featureRoot, id).exists
   || Boolean(extraIds?.has?.(id));
 const mermaidBody = src => ['```mermaid', ...src.replace(/\r?\n$/, '').split(/\r?\n/), '```'];
-function svgFacts(featureRoot, id, file = path.join(featureRoot, 'AR', 'figures', id + '.svg')) {
+function svgFacts(featureRoot, id, file = resolveSvgLocation(featureRoot, id).abs) {
   if (!fs.existsSync(file)) return { missing: true };
   const result = runPython(DOCX_SVG, ['--check-svg', file, ...id ? ['--id', id] : [], '--json']);
   try {
@@ -42,14 +66,16 @@ function svgFacts(featureRoot, id, file = path.join(featureRoot, 'AR', 'figures'
 const ID_RE = /^[A-Za-z0-9][\w-]*$/;
 const OLD_SLOT = /^<!-- story-reading:[A-Za-z0-9][\w-]*:(begin|end) -->$/;
 const rowsOf = x => Array.from({ length: x.to - x.from + 1 }, (_, k) => x.from + k);
-const refLine = id => `![${id}](figures/${id}.svg)`;
 
 function formOf(block) {
   const b = block.body;
   const fences = fenceRanges(b);
   if (b[0] === '```mermaid' && b[b.length - 1] === '```' && fences.length === 1
       && fences[0].closed && fences[0].from === 0 && fences[0].to === b.length - 1) return 'mermaid';
-  if (b.length === 1 && b[0].trim() === refLine(block.id)) return 'svg';
+  if (b.length === 1) {
+    const line = b[0].trim();
+    if (line === refLine(block.id, `figures/publish/${block.id}.svg`) || line === refLine(block.id, `figures/${block.id}.svg`)) return 'svg';
+  }
   return null;
 }
 
@@ -110,8 +136,10 @@ export function formalFigures(storyText) {
 }
 
 function svgGap(featureRoot, id) {
-  const facts = svgFacts(featureRoot, id);
-  if (facts.missing) return { state: 'no-svg', reason: `还没有增强阅读图 AR/figures/${id}.svg：按 reference/svg.md 依 ${id}.mmd 制作` };
+  const loc = resolveSvgLocation(featureRoot, id);
+  if (loc.conflict) return { state: 'svg-invalid', reason: loc.conflict };
+  const facts = svgFacts(featureRoot, id, loc.abs);
+  if (facts.missing) return { state: 'no-svg', reason: `还没有增强阅读图 ${loc.rel}：按 reference/svg.md 依 ${id}.mmd 制作` };
   return facts.error || facts.problems.length ? {
     state: 'svg-invalid',
     reason: facts.error ? `结构检查跑不起来（${facts.error}）` : `结构检查没过：${facts.problems.join('；')}`,
@@ -127,8 +155,9 @@ function viewPlan(featureRoot,raw,extraIds) {
   v.blocks=[...v.blocks.map(b=>({...b,prepared:true})),...plain].sort((a,b)=>a.from-b.from);
   for (const b of v.blocks) {
     const {id,prepared,form}=b;
-    const paths={story:'AR/story.md',source:'AR/story-src/figures/'+id+'.mmd',svg:'AR/figures/'+id+'.svg'};
-    const hasSvg=enhanced(featureRoot,id,extraIds);
+    const svgLoc=resolveSvgLocation(featureRoot,id);
+    const paths={story:'AR/story.md',source:'AR/story-src/figures/'+id+'.mmd',svg:svgLoc.rel};
+    const hasSvg=svgLoc.exists || Boolean(extraIds?.has?.(id));
     let state, reason;
     if (!prepared) {
       const occupied=fs.existsSync(srcPath(featureRoot,id)) || hasSvg;
@@ -218,7 +247,10 @@ export function switchView(featureRoot,mode,{id='',figureEligibility=null}={}) {
       if (gap) {
         out.kept.push({id:b.id,reason:gap.reason});
         if (b.form==='svg') edit(b,['',...mermaidBody(b.src),'']);
-      } else if (b.form!=='svg') edit(b,['',refLine(b.id),'']);
+      } else if (b.form!=='svg') {
+        const svgLoc = resolveSvgLocation(featureRoot, b.id);
+        edit(b,['',refLine(b.id, svgLoc.ref),'']);
+      }
     }
   }
   if (out.problems.length) return {...out,notes:[]};
@@ -279,7 +311,10 @@ export function figureReferences(story) {
     const {id} = block, form = formOf(block);
     if (!form) throw new Error('正式图块损坏 '+id);
     refs.push({id,path:'AR/story-src/figures/'+id+'.mmd'});
-    if (form==='mermaid') refs.push({id,path:'AR/figures/'+id+'.svg',optional:true});
+    if (form==='mermaid') {
+      refs.push({id,path:canonicalSvgRel(id),optional:true});
+      refs.push({id,path:legacySvgRel(id),optional:true});
+    }
   }
   lines.forEach((line,i)=>{
     if (skip.has(i)) return;
@@ -312,9 +347,10 @@ export function figureFiles(featureRoot,ref) {
   if (/\.svg$/i.test(file)) {
     const info=svgFacts(featureRoot,null,file);
     if (!info.deps || info.problems?.length) throw new Error(ref.path+' '+(info.error || info.problems?.join('，') || '依赖不可读'));
+    const depBase = info.base ? path.resolve(info.base) : path.resolve(path.dirname(file), '..');
     for (const dep of info.deps) {
-      const target=path.resolve(path.dirname(file),'..',dep);
-      files.push(read(path.relative(featureRoot,target).split(path.sep).join('/')));
+      const target = path.resolve(depBase, dep);
+      files.push(read(path.relative(featureRoot, target).split(path.sep).join('/')));
     }
   }
   return files;
@@ -331,4 +367,40 @@ export function figureAssets(featureRoot,story) {
       throw new Error('图源与正文不一致 '+b.id);
   }
   return [...rows.values()];
+}
+
+/**
+ * 核实受管草稿中内嵌图块、编辑源片段定位与镜像一致性（补充宿主文件级摘要检查）。
+ * 检查：重复图号、缺片段（#id）、旧镜像漂移、错位同名图及显示副本/PNG 冒充编辑源。
+ */
+export function validateDraftFigureSources(featureRoot, storyText, editorSources = []) {
+  const problems = [];
+  const inspected = inspect(featureRoot, storyText);
+  problems.push(...inspected.problems);
+  const blockIds = new Set(inspected.blocks.map(b => b.id));
+  for (const b of inspected.blocks) {
+    if (b.problem) problems.push(b.problem);
+    if (b.drift) problems.push(`图块 ${b.id} 正文与镜像 AR/story-src/figures/${b.id}.mmd 不一致`);
+    const loc = resolveSvgLocation(featureRoot, b.id);
+    if (loc.conflict) problems.push(loc.conflict);
+  }
+  const byResource = new Set();
+  for (const rel of editorSources ?? []) {
+    const res = String(rel?.resource ?? '').replace(/\\/g, '/');
+    const src = String(rel?.source ?? '').replace(/\\/g, '/');
+    if (!res || !src) { problems.push('editor_sources 条目缺少 resource 或 source'); continue; }
+    if (byResource.has(res)) problems.push(`editor_sources 重复声明成果：${res}`);
+    byResource.add(res);
+    const [srcFile, fragment] = src.split('#');
+    if (/\.(?:png|jpe?g|webp|gif)$/i.test(srcFile) || /\/AR\/(?:figures\/(?:publish|local|original)|story-src\/views)\//i.test(`/${srcFile}`)) {
+      problems.push(`显示副本或 PNG 不得反充编辑源：${src}`);
+      continue;
+    }
+    if (fragment) {
+      if (srcFile.endsWith('AR/story.md') && !blockIds.has(fragment)) {
+        problems.push(`内嵌编辑源片段不存在：${src}（正文中未找到图块 ${fragment}）`);
+      }
+    }
+  }
+  return { ok: !problems.length, problems };
 }

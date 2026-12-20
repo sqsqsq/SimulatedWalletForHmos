@@ -108,7 +108,7 @@ class ExistingFigures(unittest.TestCase):
                 self.assertEqual("no-svg",again["figures"][0]["state"])
                 self.assertTrue(story.read_bytes().endswith(tail))
                 self.assertFalse((home/other["paths"]["source"]).exists())
-                art.parent.mkdir(exist_ok=True)
+                art.parent.mkdir(parents=True,exist_ok=True)
                 art.write_text(svg(),encoding="utf8")
                 guide=(root/CLI).parents[2]/"reference/svg.md"
                 command=next(line for line in guide.read_text(encoding="utf8").splitlines() if line.startswith("python "))
@@ -149,3 +149,150 @@ class ExistingFigures(unittest.TestCase):
                 story.write_bytes(original.replace(b"flowchart LR",b"flowchart BT"))
                 view("prepare",*selected,ok=False)
                 self.assertFalse(art.exists())
+
+    def test_s10_managed_write_paths_story_tool_and_rejection_boundaries(self):
+        """S10：受管 6 写域与 story-local-tool 渲染/复制、应传集分离（publish+attachments vs local）及各类拒收边界。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            feat = "FIG-S10"
+            froot = root / "doc/features" / feat
+            src_fig = froot / "AR/story-src/figures"
+            src_fig.mkdir(parents=True, exist_ok=True)
+            proto_in = root / "proto.png"
+            proto_bytes = b"\x89PNG\r\n\x1a\n" + b"proto-payload-s10"
+            proto_in.write_bytes(proto_bytes)
+
+            f1 = src_fig / "flow-1.svg"
+            f2 = src_fig / "flow-2.svg"
+            floc = src_fig / "local-only.svg"
+            fbad = src_fig / "bad-script.svg"
+            f1.write_text(svg('<rect x="0" y="0" width="20" height="20"/>'), encoding="utf8")
+            f2.write_text(svg('<circle cx="10" cy="10" r="8"/>'), encoding="utf8")
+            floc.write_text(svg('<line x1="0" y1="0" x2="10" y2="10"/>'), encoding="utf8")
+            fbad.write_text(svg('<script>alert(1)</script>'), encoding="utf8")
+
+            # 1) 无本地 sharp 时请求 PNG：必须返回 renderer_unavailable 且不生成占位 PNG
+            no_sharp = native(root, r"""
+              const url = require('node:url').pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/blueprint/story-tool.mjs'));
+              import(url).then(async ({ default: tool }) => {
+                const feat = args[0];
+                const allowed = [
+                  { path: `doc/features/${feat}/AR/figures/publish`, match: 'prefix' },
+                  { path: `doc/features/${feat}/AR/story-src/views`, match: 'prefix' },
+                  { path: `doc/features/${feat}/AR/figures/local`, match: 'prefix' },
+                  { path: `doc/features/${feat}/AR/attachments`, match: 'prefix' },
+                ];
+                const base = { project_root: projectRoot, output_root: `doc/features/${feat}`, allowed_writes: allowed };
+                const noRenderer = await tool({ ...base, input: [`doc/features/${feat}/AR/story-src/figures/flow-1.svg`],
+                  output: [`doc/features/${feat}/AR/figures/publish/flow-1.svg`, `doc/features/${feat}/AR/story-src/views/flow-1.png`] });
+                const badSvg = await tool({ ...base, input: [`doc/features/${feat}/AR/story-src/figures/bad-script.svg`],
+                  output: [`doc/features/${feat}/AR/figures/publish/bad.svg`] });
+                const crossFeat = await tool({ ...base, input: [`doc/features/${feat}/AR/story-src/figures/flow-1.svg`],
+                  output: ['doc/features/OTHER/AR/figures/publish/flow-1.svg'] });
+                console.log(JSON.stringify({ noRenderer, badSvg, crossFeat }));
+              });
+            """, feat)
+            self.assertEqual("waiting", no_sharp["noRenderer"]["status"])
+            self.assertEqual("renderer_unavailable", no_sharp["noRenderer"]["reason"])
+            self.assertFalse((froot / "AR/story-src/views/flow-1.png").exists(), "无渲染器不得写占位 PNG")
+            self.assertEqual("waiting", no_sharp["badSvg"]["status"])
+            self.assertEqual("invalid_svg_source", no_sharp["badSvg"]["reason"])
+            self.assertEqual("waiting", no_sharp["crossFeat"]["status"])
+            self.assertEqual("output_outside_scope", no_sharp["crossFeat"]["reason"])
+
+            # 2) 在隔离目标工程根安装本地 sharp 模块：story-tool 经 createRequire 解析生成真实 PNG + 复制 publish/local/attachments
+            sharp_dir = root / "node_modules/sharp"
+            sharp_dir.mkdir(parents=True, exist_ok=True)
+            (root / "package.json").write_text('{"name":"s10-target"}\n', encoding="utf8")
+            (sharp_dir / "package.json").write_text('{"name":"sharp","version":"0.33.0","main":"index.js"}\n', encoding="utf8")
+            (sharp_dir / "index.js").write_text(
+                "module.exports = function sharp(buf) {\n"
+                "  return {\n"
+                "    png() { return { async toBuffer() { return Buffer.concat([Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]), Buffer.from(String(buf.length))]); } }; },\n"
+                "    async metadata() { return { width: 400, height: 200 }; }\n"
+                "  };\n"
+                "};\n"
+                "module.exports.versions = { sharp: '0.33.0' };\n",
+                encoding="utf8",
+            )
+
+            delivered = native(root, r"""
+              const toolUrl = require('node:url').pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/blueprint/story-tool.mjs'));
+              const figUrl = require('node:url').pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/figures.mjs'));
+              const artifacts = utils('story-publication-artifacts');
+              const author = bundle.bindings.find(b => b.enabled && b.id === 'story-write-knowledge');
+              (async () => {
+                const { default: tool } = await import(toolUrl);
+                const { validateDraftFigureSources } = await import(figUrl);
+                const feat = args[0];
+                const outRoot = path.join(projectRoot, 'doc/features', feat);
+                const scope = artifacts.resolveStoryWriteScope(projectRoot, outRoot, author, 'design-publication-author', [author.absPath], [], [], []);
+                const allowed = scope.domains.map(d => ({ path: d.path, match: d.match }));
+                const common = { project_root: projectRoot, output_root: scope.outputRoot, allowed_writes: allowed };
+
+                const r1 = await tool({ ...common, input: [`doc/features/${feat}/AR/story-src/figures/flow-1.svg`],
+                  output: [`doc/features/${feat}/AR/figures/publish/flow-1.svg`, `doc/features/${feat}/AR/story-src/views/flow-1.png`] });
+                const r2 = await tool({ ...common, input: [`doc/features/${feat}/AR/story-src/figures/flow-2.svg`],
+                  output: [`doc/features/${feat}/AR/figures/publish/flow-2.svg`, `doc/features/${feat}/AR/story-src/views/flow-2.png`] });
+                const r3 = await tool({ ...common, input: [`doc/features/${feat}/AR/story-src/figures/local-only.svg`],
+                  output: [`doc/features/${feat}/AR/figures/local/local-only.svg`] });
+                const r4 = await tool({ ...common, input: ['proto.png'], output: [`doc/features/${feat}/AR/attachments/proto.png`] });
+
+                const storyBody = args[1]
+                  + "\n![flow-1](figures/publish/flow-1.svg)\n![flow-2](figures/publish/flow-2.svg)\n![proto](attachments/proto.png)\n";
+                fs.writeFileSync(path.join(projectRoot, scope.document), storyBody, 'utf8');
+
+                const ready = {
+                  document: scope.document,
+                  resources: [
+                    `doc/features/${feat}/AR/figures/publish/flow-1.svg`,
+                    `doc/features/${feat}/AR/figures/publish/flow-2.svg`,
+                    `doc/features/${feat}/AR/figures/local/local-only.svg`,
+                    `doc/features/${feat}/AR/attachments/proto.png`,
+                  ],
+                  editor_sources: [
+                    { resource: `doc/features/${feat}/AR/figures/publish/flow-1.svg`, source: `doc/features/${feat}/AR/story-src/figures/flow-1.svg` },
+                    { resource: `doc/features/${feat}/AR/figures/publish/flow-2.svg`, source: `doc/features/${feat}/AR/story-src/figures/flow-2.svg` },
+                    { resource: `doc/features/${feat}/AR/figures/local/local-only.svg`, source: `doc/features/${feat}/AR/story-src/figures/local-only.svg` },
+                  ],
+                  view_paths: [`doc/features/${feat}/AR/story-src/views/flow-1.png`, `doc/features/${feat}/AR/story-src/views/flow-2.png`],
+                };
+                const draft = artifacts.collectStoryDraft(scope, 'basis-s10', ready, 'inv-1');
+                const archiveItems = artifacts.storyArchiveAttachments(draft);
+                const srcOk = validateDraftFigureSources(outRoot, storyBody, ready.editor_sources);
+                const badPngSrc = validateDraftFigureSources(outRoot, storyBody, [
+                  { resource: ready.resources[0], source: ready.view_paths[0] }
+                ]);
+                const badFrag = validateDraftFigureSources(outRoot, storyBody, [
+                  { resource: ready.resources[0], source: `${scope.document}#no-such-block` }
+                ]);
+
+                // 缺编辑源必须被 collectStoryDraft 拒收
+                let missingEditorErr = null;
+                try { artifacts.collectStoryDraft(scope, 'basis-s10', { ...ready, editor_sources: ready.editor_sources.slice(0, 1) }); }
+                catch (e) { missingEditorErr = e.message; }
+
+                // 重复远端名（publish/dup.png 与 attachments/dup.png）必须拒收
+                fs.writeFileSync(path.join(outRoot, 'AR/attachments/flow-1.svg'), '<svg/>', 'utf8');
+                let dupRemoteErr = null;
+                try { artifacts.collectStoryDraft(scope, 'basis-s10', ready); }
+                catch (e) { dupRemoteErr = e.message; }
+
+                console.log(JSON.stringify({ r1, r2, r3, r4, archiveItems, srcOk, badPngSrc, badFrag, missingEditorErr, dupRemoteErr }));
+              })();
+            """, feat, DRAFT)
+
+            self.assertEqual("success", delivered["r1"]["status"])
+            self.assertEqual("success", delivered["r2"]["status"])
+            self.assertEqual("success", delivered["r3"]["status"])
+            self.assertEqual("success", delivered["r4"]["status"])
+            self.assertEqual(proto_bytes, (froot / "AR/attachments/proto.png").read_bytes())
+            # 应传集只包含 publish/ 与 attachments/，不包含 local/
+            remote_names = [item["remote_name"] for item in delivered["archiveItems"]]
+            self.assertEqual(["flow-1.svg", "flow-2.svg", "proto.png"], remote_names)
+            self.assertTrue(delivered["srcOk"]["ok"], delivered["srcOk"])
+            self.assertFalse(delivered["badPngSrc"]["ok"])
+            self.assertFalse(delivered["badFrag"]["ok"])
+            self.assertIn("编辑源", delivered["missingEditorErr"] or "")
+            self.assertIn("名称重复", delivered["dupRemoteErr"] or "")

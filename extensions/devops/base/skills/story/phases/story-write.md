@@ -16,7 +16,9 @@
 - **异常恢复与验收**：正常受限与真正异常分开，说清部分生效、失败、未知、重试身份与恢复凭据；验收保留原始编号并交代前置、动作、应见与禁见、通过条件与验证环境。
 - **交付上线与附录**：交代启用依赖顺序、存量与在途回退、交付接收方与未交处；附录按正文动作精确回查接口、字段、存储、配置、依赖风险、规约判定、埋点口径与采用材料贡献（含仅取图材料）。
 
-图前先点明读者要分辨的疑问，正文内嵌 Mermaid 优先；已有普通图能正确判断时保原形。图后只补图内未表达的限制。若获准配套写域与本地图形工具，按[同图增强](../reference/svg.md)在同次写作内完成增强、生成查看件并核实实际画面；无权或无渲染器时只交纯正文并注明未实看范围，不写未授权目录。
+图前先点明读者要分辨的疑问，正文内嵌 Mermaid 优先；已有普通图能正确判断时保原形。图后只补图内未表达的限制。若获准配套写域与本地图形工具，按[同图增强](../reference/svg.md)在同次写作内完成增强、生成查看件并核实实际画面：
+- 随正文交付的增强图放入 `AR/figures/publish/`（正文以 `figures/publish/<id>.svg` 引用），可编辑图源放 `AR/story-src/figures/`，同版查看件放 `AR/story-src/views/`；原型或授权随稿原件副本放 `AR/attachments/`；明确不随稿的本地增强图或只读原件副本放 `AR/figures/local/`、`AR/figures/original/`。显示副本和 PNG 不得反当 `editor_sources`。
+- DSH 调用 `story_tool("story-local-tool", input, output)`（示例：`input: "<root>/AR/story-src/figures/flow.svg"`，`output: ["<root>/AR/figures/publish/flow.svg", "<root>/AR/story-src/views/flow.png"]`，路径均相对工程根）；其他已获命令权的客户端从同一 `story-tool.mjs` 直接入口传 `--project-root / --output-root / --allowed-write / --input / --output` 调用。无渲染器时保留正式 Mermaid 或已有已核图并交代未实看范围，不写占位图或越界目录。
 
 有统计依据时，据产品要求和正式设计说明指标口径、分子分母、去重、迟到跨日与取数方；诊断日志或本端已发不等于远端已计入，无依据不新增运营采集。
 

@@ -161,18 +161,40 @@ def _svg_refs(root: ET.Element) -> list[str]:
     return refs
 
 
-def check_svg(svg: Path, fid: str | None = None) -> tuple[list[str], list[str]]:
-    out = [f"文件名 {svg.name} 与正式图 ID {fid} 不一致：增强阅读 SVG 按 AR/figures/<ID>.svg 认"] if fid and svg.stem != fid else []
+def _ar_root_for_svg(svg: Path) -> Path:
+    cur = svg.parent.resolve()
+    for _ in range(4):
+        if cur.name == "AR":
+            return cur
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return svg.parent.parent.resolve()
+
+
+def check_svg(svg: Path, fid: str | None = None) -> tuple[list[str], list[str], Path]:
+    out = [f"文件名 {svg.name} 与正式图 ID {fid} 不一致：增强阅读 SVG 按 <ID>.svg 认"] if fid and svg.stem != fid else []
+    base = _ar_root_for_svg(svg)
     try: root = ET.parse(svg).getroot()
-    except (ET.ParseError, OSError) as exc: return [], out + [f"不是合法 XML（{exc}）"]
+    except (ET.ParseError, OSError) as exc: return [], out + [f"不是合法 XML（{exc}）"], base
     if root.tag != f"{SVG_NS}svg":
         hint = "缺 SVG 命名空间（xmlns=\"http://www.w3.org/2000/svg\"），按图片打开时不渲染" if root.tag == "svg" else "不是 svg"
-        return [], out + [f"根元素是 {root.tag}，{hint}"]
+        return [], out + [f"根元素是 {root.tag}，{hint}"], base
+    for elem in root.iter():
+        local_tag = elem.tag.split("}", 1)[-1].lower()
+        if local_tag == "script":
+            out.append("SVG 含禁止的 <script> 元素")
+            break
+        for attr in elem.attrib:
+            attr_name = attr.split("}", 1)[-1].lower()
+            if attr_name.startswith("on"):
+                out.append(f"SVG 含禁止的事件属性「{attr_name}」")
+                break
     try: nums = [float(x) for x in (root.get("viewBox") or "").replace(",", " ").split()]
     except ValueError: nums = []
     if len(nums) != 4 or not all(math.isfinite(n) for n in nums) or nums[2] <= 0 or nums[3] <= 0:
         out.append(f"viewBox「{root.get('viewBox') or '（缺）'}」要是四个有限数、宽高为正：缩放与裁切按它算")
-    base, deps, seen = svg.parent.parent.resolve(), [], set()
+    deps, seen = [], set()
     q = [(svg.parent, r) for r in _svg_refs(root)]
     first = lambda m: next((g for g in m.groups() if g is not None), "").strip()
     while q:
@@ -191,7 +213,7 @@ def check_svg(svg: Path, fid: str | None = None) -> tuple[list[str], list[str]]:
         elif tgt.suffix.lower() == ".svg":
             try: q.extend((tgt.parent, r) for r in _svg_refs(ET.parse(tgt).getroot()))
             except ET.ParseError as exc: out.append(f"嵌套的「{ref}」不是合法 XML（{exc}），它的依赖确定不了")
-    return deps, out
+    return deps, out, base
 
 
 def main() -> int:
@@ -223,9 +245,9 @@ def main() -> int:
             if not svg.is_file():
                 print(json.dumps({"ok": False, "error": f"读不到 {svg}"}) if args.json else f"读不到 {svg}")
                 return 2
-            deps, probs = check_svg(svg, args.id)
+            deps, probs, base_dir = check_svg(svg, args.id)
             if args.json:
-                print(json.dumps({"ok": not probs, "problems": probs, "deps": deps}, ensure_ascii=False))
+                print(json.dumps({"ok": not probs, "problems": probs, "deps": deps, "base": str(base_dir)}, ensure_ascii=False))
             else:
                 print("\n".join(probs) if probs else "结构检查通过（文字可读、与图源一致与增强效果仍要实际显示与独立审查）")
             return 1 if probs else 0

@@ -45,8 +45,20 @@ bindings:
     ref: base/skills/story/phases/story-write.md
     summary: 按本次原件和设计写单文件业务稿，保留人工改动与待核部分
     document: AR/story.md
+    write_paths:
+      - {path: AR/story-src/figures, match: directory, delivery: production, purpose: 正式图源}
+      - {path: AR/story-src/views, match: directory, delivery: production, purpose: 同版查看件}
+      - {path: AR/figures/local, match: directory, delivery: local, purpose: 本地增强图, editor_source_required: true}
+      - {path: AR/figures/publish, match: directory, delivery: archive, purpose: 归档正文用图, editor_source_required: true}
+      - {path: AR/figures/original, match: directory, delivery: local, purpose: 本地只读图副本}
+      - {path: AR/attachments, match: directory, delivery: archive, purpose: 获准随稿提交的原件副本}
     enabled_by_default: true
     required: true
+  story-local-tool:
+    at: story.local_tool@1
+    kind: action
+    ref: base/hooks/blueprint/story-tool.mjs
+    enabled_by_default: true
   story-archive-action:
     at: component-design.after_design_completion@1
     kind: action

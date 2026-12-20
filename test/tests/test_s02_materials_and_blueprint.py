@@ -714,7 +714,9 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             self.assertEqual("installed", res.status, res.problems)
             self.assertEqual([], insp.get("manifestErrors") or [], insp.get("manifestErrors"))
             sched = [r["bindingId"] for r in insp.get("rows", []) if r.get("ability") == "devops" and r.get("state") == "scheduled"]
-            self.assertEqual(9, len(sched), sched)
+            declared = (yaml.safe_load((DEV_SOURCE / "devops" / "manifest.yaml").read_text(encoding="utf-8")) or {}).get("bindings") or {}
+            expected_sched = [bid for bid, spec in declared.items() if (spec or {}).get("enabled_by_default", True) is not False]
+            self.assertEqual(set(expected_sched), set(sched), sched)
             harness = inst_root / "framework" / "harness"
             dis = _run(
                 ["node", "-r", str(harness / "node_modules/ts-node/register/transpile-only"),
@@ -726,17 +728,17 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             dis_insp = json.loads(dis.stdout)["inspection"]
             self.assertEqual([], dis_insp.get("manifestErrors") or [])
             sched_after = [r["bindingId"] for r in dis_insp.get("rows", []) if r.get("ability") == "devops" and r.get("state") == "scheduled"]
-            self.assertEqual(8, len(sched_after), sched_after)
+            self.assertEqual(set(expected_sched) - {"story-archive-action"}, set(sched_after), sched_after)
             self.assertFalse((inst_root / "doc/extensions/devops/base/skills/story/templates/inbox-readme.md").exists())
 
             # 3) 错配对照 A：旧清单（document 挂在 story-archive-action）装入新候选必须报 2 处原生 manifestErrors
             old_src = self.root / "old-manifest-src"
             shutil.copytree(DEV_SOURCE / "devops", old_src / "devops")
             old_m = old_src / "devops" / "manifest.yaml"
-            old_text = old_m.read_text(encoding="utf-8")
-            old_text = old_text.replace("    document: AR/story.md\n    enabled_by_default: true\n    required: true\n  story-archive-action:\n    at: component-design.after_design_completion@1\n    kind: action\n    ref: base/hooks/blueprint/archive-story.mjs\n",
-                                        "    enabled_by_default: true\n    required: true\n  story-archive-action:\n    at: component-design.after_design_completion@1\n    kind: action\n    ref: base/hooks/blueprint/archive-story.mjs\n    document: AR/story.md\n")
-            old_m.write_text(old_text, encoding="utf-8")
+            old_doc = yaml.safe_load(old_m.read_text(encoding="utf-8"))
+            old_doc["bindings"]["story-write-knowledge"].pop("document", None)
+            old_doc["bindings"]["story-archive-action"]["document"] = "AR/story.md"
+            old_m.write_text(yaml.safe_dump(old_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
             old_on_new = self.root / "s01-old-on-new"
             link_framework(old_on_new)
             res_a = publish_to_demo.install_extension(old_src, old_on_new)
@@ -763,7 +765,9 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             self.assertEqual(0, p_b.returncode, p_b.stderr)
             res_b = json.loads(p_b.stdout)
             self.assertEqual("write_failed", res_b["status"], res_b)
-            self.assertEqual(2, len(res_b["errors"]), res_b)
+            self.assertGreaterEqual(len(res_b["errors"]), 2, res_b)
+            err_ids = {e.get("bindingId") for e in res_b["errors"]}
+            self.assertTrue({"story-write-knowledge", "story-archive-action"}.issubset(err_ids), res_b)
 
             # 5) 拒绝旧框架的 STORY_TEST_INSTALLED_PACKAGE 缓存混用
             stale_pkg = self.root / "stale-pkg"

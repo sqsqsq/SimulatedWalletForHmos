@@ -1837,3 +1837,21 @@ nodes:
     parallel_risk: 无
     note: 仅核程序、原文和实际文件，视觉效果另按具体图面判断
     scenario: S7-2
+  test_figure_view.py::ExistingFigures::test_s10_managed_write_paths_story_tool_and_rejection_boundaries:
+    group: B
+    clauses:
+    - B3
+    - B6
+    - E6
+    stage: S10
+    capability: 图义与显示可逆
+    guard: S10：受管 6 写域、story-local-tool 渲染与原件复制、应传集分离及拒收边界
+    entry: story-tool.mjs、resolveStoryWriteScope、collectStoryDraft 与 validateDraftFigureSources
+    upstream: 候选 Maison 与隔离消费仓
+    consequence: 仅 publish 与 attachments 进入归档集，local 不上传；缺渲染器不写占位图；越界/脚本/缺编辑源/重名均拒收
+    legal_variant: 保留旧 AR/figures/<id>.svg 兼容识别不自动挪图
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: S10 离线验证
+    scenario: S10-1
