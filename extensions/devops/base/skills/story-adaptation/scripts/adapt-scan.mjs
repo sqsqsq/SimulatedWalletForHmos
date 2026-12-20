@@ -42,6 +42,7 @@ const KNOWLEDGE_FORMS = { facts: ['facets', 'halves'], constraints: ['entries'],
 const argv = process.argv.slice(2);
 const mode = MODES.find(m => argv.includes(m));
 const opt = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null; };
+const PURPOSE = opt('--purpose') ?? 'general';
 const die = (msg, code = 2, category = 'input') => {
   if (mode === '--status') console.log(JSON.stringify({ mode: 'status', error: { category, message: msg } }));
   else console.error(`[adapt-scan] ${msg}`);
@@ -195,19 +196,6 @@ function changeEntries() {
 
 const CHANGE_ENTRIES = changeEntries();
 
-function missingGitignoreLines(root) {
-  const [dir, name] = [dirname(USAGE.record), basename(USAGE.record)];
-  const wants = [
-    [`/${USAGE.record}.lock`, `${USAGE.record}.lock`],
-    [`/${USAGE.record}.lock.held`, `${USAGE.record}.lock.held`],
-    [`/${dir}/.${name}.*.tmp`, `${dir}/.${name}.1.tmp`],
-  ];
-  const f = join(root, '.gitignore');
-  const have = existsSync(f) ? read(f).split(/\r?\n/).map(l => l.trim()) : [];
-  return wants.filter(([want, probe]) => !have.includes(want)
-    && !git(root, ['check-ignore', '-q', '--no-index', probe]).ok).map(([want]) => want);
-}
-
 function blockedByGitignore(root, relPath) {
   const r = git(root, ['check-ignore', '-v', '--no-index', relPath]);
   const rule = r.ok ? r.out.trim().split('\t')[0] : '';
@@ -226,7 +214,8 @@ async function usageWriter(baseRootDir, action) {
 }
 
 async function ensureUsage() {
-  const r = await usageWriter(BASE_DIR, 'ensure');
+  const inspected = await usageWriter(BASE_DIR, 'inspect');
+  const r = inspected.ok ? { ok: true, changed: false, errors: [] } : await usageWriter(BASE_DIR, 'ensure');
   const still = usageBlockedBy(TARGET);
   const lines = [];
   if (r.ok) {
@@ -240,8 +229,7 @@ async function ensureUsage() {
       + ` --ensure --project-root ${shellArg(TARGET)}`);
   }
   if (still) {
-    lines.push(`[adapt-scan] ${USAGE.record} 仍被 ${still} 挡住，使用记录进不了库：`
-      + '放行它的父路径与这个文件（其余过程目录保持忽略），或按规则来源找它的维护者；未解决前适配不算完成');
+    lines.push(`[adapt-scan] 使用记录 ${USAGE.record} 被项目忽略规则挡住（冲突来源：${still}），影响：使用记录无法随普通 git add 入库；脚本不改写目标根 .gitignore 也不擅自追加反向规则，请由项目规则负责方调整后重跑 --check`);
   }
   return { ok: r.ok && !still, lines };
 }
@@ -389,31 +377,6 @@ function publishExclusive(dstFile, buf, expectedSha = sha256Buf(buf)) {
     try { if (existsSync(tmpFile)) rmSync(tmpFile, { force: true }); } catch {}
   }
   return sha256Buf(readFileSync(dstFile)) === expectedSha ? { ok: true } : { ok: false, reason: 'readback_mismatch' };
-}
-
-function appendGitignoreLines(root, linesToAdd) {
-  if (!linesToAdd.length) return [];
-  const f = join(root, '.gitignore');
-  const body = `${linesToAdd.join('\n')}\n`;
-  let fd = null;
-  try {
-    fd = openSync(f, 'wx');
-    writeSync(fd, body, 'utf8');
-    fsyncSync(fd);
-    return linesToAdd;
-  } catch (e) {
-    if (e?.code !== 'EEXIST') throw e;
-  } finally {
-    if (fd !== null) { try { closeSync(fd); } catch {} fd = null; }
-  }
-  fd = openSync(f, 'a');
-  try {
-    writeSync(fd, `\n${body}`, 'utf8');
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  return linesToAdd;
 }
 
 function classifyKnowledgeDoc(absPath, rootReal) {
@@ -604,11 +567,6 @@ async function followUp(adaptation = targetAdaptation()) {
 
 function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdaptation()) {
   const pendingReasons = [], nextActions = [];
-  const retiredOverlays = entryEval?.retired_overlays ?? [];
-  if (retiredOverlays.length) {
-    pendingReasons.push(`retired_overlays:${retiredOverlays.length}`);
-    nextActions.push(`清理已退出的旧受管 overlay 桥引用（重新执行原生 extension.ts install / materialize，保留 knowledge/ 与 adapters/）：${retiredOverlays.join('；')}`);
-  }
   if (entryEval?.problems?.length) {
     pendingReasons.push(`plugin_entries:${entryEval.problems.length}`);
     nextActions.push(`修复宿主入口/桥接问题：${entryEval.problems.join('；')}`);
@@ -691,10 +649,11 @@ function patchBizManifestFields(rawText, updates) {
 
 function evaluatePluginEntries(adaptation) {
   try {
-    return evaluateDevopsEntries(TARGET, adaptation);
+    return evaluateDevopsEntries(TARGET, adaptation, { purpose: PURPOSE });
   } catch (e) {
     return {
       status: 'corrupt_manifest',
+      purpose: PURPOSE,
       enabled: false,
       disabled: false,
       state: 'error',
@@ -702,12 +661,32 @@ function evaluatePluginEntries(adaptation) {
       present_bridges: [],
       active_bindings: [],
       selected_bindings: [],
-      retired_overlays: [],
+      unselected_bindings: [],
+      broken_bindings: [],
+      missing_for_purpose: [],
       unsupported: [],
       problems: [`宿主入口核不了（${e.message}）`],
       warnings: [],
     };
   }
+}
+
+function summarizeCapabilities(entryEval) {
+  const byId = new Map((entryEval?.selected_bindings ?? []).map(b => [b.id, b]));
+  const stateOf = (id) => {
+    const b = byId.get(id);
+    if (!b) return 'not_declared';
+    if (b.scheduled) return 'scheduled';
+    if (b.selected) return 'broken';
+    const unsel = (entryEval?.unselected_bindings ?? []).find(u => u.id === id);
+    return unsel?.reason ?? 'not_selected';
+  };
+  return {
+    story_policy: stateOf('story-policy'),
+    story_write: stateOf('story-write-knowledge'),
+    story_review: stateOf('story-review'),
+    story_archive: stateOf('story-archive-action'),
+  };
 }
 
 function adaptIgnoreStatus(root = TARGET) {
@@ -903,6 +882,7 @@ if (mode === '--status') {
       reviewed_knowledge_digest: adaptation.doc.reviewed_knowledge_digest ?? null,
     },
     entries: entryEval,
+    capabilities: summarizeCapabilities(entryEval),
     history: 'unknown：升级前所装版本与历次已完成的适配读不到，以上次交回为准；items 只按当前游标推导',
     items: f.items,
     knowledge: f.check,
@@ -969,9 +949,6 @@ if (mode === '--apply') {
   }
   if (dryRun) { console.log('[adapt-scan] 写前预检通过（dry-run，目标零字节写入）'); process.exit(0); }
   const written = [...kSync.written];
-  const missing = missingGitignoreLines(TARGET);
-  if (usageBlockedBy(TARGET).startsWith('.gitignore:')) missing.push(`!/${USAGE.record}`);
-  if (appendGitignoreLines(TARGET, missing).length) written.push('.gitignore');
   const preState = await inspectAdaptState();
   if ((!preState.evalRes.complete || existsSync(join(TDIR, 'devops', '.adapt'))) && ensureAdaptDir()) {
     written.push('devops/.adapt/.gitignore');
@@ -991,9 +968,8 @@ if (!existsSync(BIZ_MANIFEST)) bad.push(`② 目标没有 ${BIZ_KNOWLEDGE_MANIFE
 else if (adaptation.error) bad.push(`② 业务知识清单不合法：${adaptation.error}`);
 const entryEval = evaluatePluginEntries(adaptation);
 for (const p of entryEval.problems) bad.push(`③ 宿主入口：${p}`);
-for (const line of missingGitignoreLines(TARGET)) bad.push(`④ 工作件没被 .gitignore 挡住：补一行 ${line}`);
 const blocked = usageBlockedBy(TARGET);
-if (blocked) bad.push(`④ 使用记录 ${USAGE.record} 被 ${blocked} 挡住：它归目标，要能随普通 git add 入库`);
+if (blocked) bad.push(`④ 使用记录 ${USAGE.record} 被项目忽略规则挡住（冲突来源：${blocked}），影响：使用记录无法随普通 git add 入库；请由规则负责方调整，脚本不改写目标根 .gitignore`);
 if (existsSync(join(TDIR, 'devops', '.adapt'))) {
   const adaptDirAbs = join(TDIR, 'devops', '.adapt');
   const adSt = lstatSync(adaptDirAbs);

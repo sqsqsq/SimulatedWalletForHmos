@@ -93,7 +93,10 @@ class ActiveKnowledge(unittest.TestCase):
                                     cwd=root,capture_output=True)
                 self.assertTrue(proc.stdout,proc.stderr)
                 return json.loads(proc.stdout)["knowledge"]
-            manifest.write_text("entries:\n  - {path: rules.md, enabled: true}\n  - {path: method.md, enabled: true}\n",encoding="utf8")
+            manifest.write_text(
+                "entries:\n  - {path: rules.md, enabled: true}\n  - {path: method.md, enabled: true}\n  - {path: pattern.md, enabled: true}\n",
+                encoding="utf8",
+            )
             (folder/"rules.md").write_text("""---
 name: delivery
 kind: constraints
@@ -106,11 +109,15 @@ applies_when: 提交
 |NT-02|核读回|必须|发送|取回执|读回队列|
 """,encoding="utf8")
             (folder/"method.md").write_text("---\nname: queue\nkind: facts\nform: halves\napplies_when: 通知\n---\n# 上篇\n# 下篇\n",encoding="utf8")
+            (folder/"pattern.md").write_text(
+                "---\nname: missing-roles\nkind: patterns\nform: halves\napplies_when: 编排\n---\n# 上篇 · 边界\n## 入口\n正文\n# 下篇 · 协作\n## 交接\n正文\n",
+                encoding="utf8",
+            )
             self.assertEqual("ok",query(root)["status"])
             bad=status()
             self.assertEqual("FAIL",bad["status"])
             message="\n".join(bad["problems"])
-            for value in ("N1","必须","读回队列","上篇","下篇"):
+            for value in ("N1","必须","读回队列","上篇","下篇","roles"):
                 self.assertIn(value,message)
             guide=adapt/"reference/knowledge-adaptation.md"
             self.assertIn(guide.relative_to(root).as_posix(),message)

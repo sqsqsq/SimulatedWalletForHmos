@@ -16,10 +16,10 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
 import publish_to_demo  # noqa: E402
+from ext_workspace import link_framework as _link_fw  # noqa: E402
 
 DEV_EXT = REPO_ROOT / "extensions"
 DEMO_EXT = REPO_ROOT / "demo" / "doc" / "extensions"
-FW_SRC = REPO_ROOT / "demo" / "framework"
 NPX = "npx.cmd" if os.name == "nt" else "npx"
 
 
@@ -46,16 +46,6 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> subpro
     return subprocess.run(
         cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False, env=env,
     )
-
-
-def _link_fw(target: Path) -> None:
-    dst = target / "framework"
-    if dst.exists():
-        return
-    if os.name == "nt":
-        subprocess.run(["cmd", "/c", "mklink", "/J", str(dst), str(FW_SRC)], check=True, capture_output=True)
-    else:
-        dst.symlink_to(FW_SRC, target_is_directory=True)
 
 
 def _init_repo(root: Path, adapters: list[str] | None = None) -> None:
@@ -504,11 +494,11 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
 
 def _exercise_init(case, repo, skill, feature):
     # 通过实际物化的桥运行只取件命令，不能依赖已退的 next 创建阶段状态。
-    entry = re.search(r"node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs", skill)
+    entry = re.search(r'node\s+"?(<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs)"?', skill)
     case.assertIsNotNone(entry)
     config = json.loads((repo / "framework.config.json").read_text(encoding="utf8"))
     ext = config.get("paths", {}).get("extension_dir") or "doc/extensions"
-    cli = entry.group().replace("<ext>", ext).split()
+    cli = ["node", entry.group(1).replace("<ext>", ext)]
     home = repo / "doc/features" / feature
     (home / "inbox").mkdir(parents=True)
     (home / "inbox/text.md").write_text("本地材料", encoding="utf8")
@@ -639,7 +629,8 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             self.assertEqual(work_bytes, work_note.read_bytes())
 
             # 5) S41 证据组 1：干净克隆 + prepare-skill + 只读 --status → 零 .adapt/ 创建，已就绪且零脏文件；二次运行仍稳定
-            _run(["git", "add", ".gitignore", "doc/usage.json", "doc/extensions", ".opencode", ".dsh"], repo_a)
+            self.assertFalse((repo_a / ".gitignore").exists(), "S05：--apply 不得创建或改写目标根 .gitignore")
+            _run(["git", "add", "doc/usage.json", "doc/extensions", ".opencode", ".dsh"], repo_a)
             self.assertEqual(0, _run(["git", "commit", "-m", "adapted 2.0.8"], repo_a).returncode)
             clone_a = root / "clone-a"
             self.assertEqual(0, _run(["git", "clone", "-c", "core.autocrlf=false", str(repo_a), str(clone_a)], root).returncode)

@@ -225,6 +225,69 @@ class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
             "知识改过之后旧结论还盖着新内容",
         )
 
+    def test_s05_apply_preserves_root_gitignore_reports_usage_block_and_leaves_features_untouched(self) -> None:
+        """S05：--apply 不改写目标根 .gitignore、使用记录被挡仅报来源与影响、在途旧需求目录零扫描零改动、按用途状态同步。"""
+        # 1) 旧需求目录加只读哨兵，确认整个适配周期不扫描、不修改在途旧需求
+        old_feat = self.target / "doc" / "features" / "AR-OLD-S05"
+        sentinel = old_feat / "AR" / "story-src" / "story-flow.json"
+        sentinel.parent.mkdir(parents=True, exist_ok=True)
+        sentinel_bytes = b'{"schema": 6, "feature": "AR-OLD-S05"}\n'
+        sentinel.write_bytes(sentinel_bytes)
+
+        # 2) 删除根 .gitignore 后执行 --apply：不得创建或追加锁/报告/反向规则到根 .gitignore
+        root_gi = self.target / ".gitignore"
+        root_gi.unlink(missing_ok=True)
+        self.commit("remove root gitignore and add old feature sentinel")
+
+        p_apply_clean = self.adapt("--apply")
+        self.assertEqual(0, p_apply_clean.returncode, self.out(p_apply_clean))
+        self.assertFalse(root_gi.exists(), "--apply 不得创建目标根 .gitignore")
+        self.assertTrue((self.plugin / ".adapt" / ".gitignore").is_file(), "devops/.adapt/.gitignore 应按需创建")
+        ci_rev = self.git("check-ignore", "-q", "--no-index", "doc/extensions/devops/.adapt/knowledge-review.md")
+        self.assertEqual(0, ci_rev.returncode, "devops/.adapt/knowledge-review.md 必须被 git 有效忽略")
+        self.assertEqual(sentinel_bytes, sentinel.read_bytes())
+
+        # 3) 当项目根 .gitignore 挡住 doc/usage.json 时：--apply 与 --check 均报冲突来源与影响，且根 .gitignore 逐字节不变
+        blocked_rule = b"doc/usage.json\n"
+        root_gi.write_bytes(blocked_rule)
+        self.commit("block usage ledger in root gitignore")
+
+        p_apply_blk = self.adapt("--apply")
+        self.assertEqual(1, p_apply_blk.returncode, self.out(p_apply_blk))
+        self.assertEqual(blocked_rule, root_gi.read_bytes(), "--apply 不得向目标根 .gitignore 擅自写入反向规则")
+        self.assertIn(".gitignore:1:doc/usage.json", self.out(p_apply_blk))
+        self.assertIn("无法随普通 git add 入库", self.out(p_apply_blk))
+
+        p_chk_blk = self.adapt("--check")
+        self.assertEqual(1, p_chk_blk.returncode, self.out(p_chk_blk))
+        self.assertEqual(blocked_rule, root_gi.read_bytes())
+        self.assertIn(".gitignore:1:doc/usage.json", self.out(p_chk_blk))
+
+        # 4) 放行后完成独审与 --mark-adapted，并验证 --status --purpose archive 反映停用归档而不阻塞 general
+        root_gi.unlink()
+        self.commit("unblock usage ledger")
+        self.write_review()
+        self.assertEqual(0, self.mark().returncode)
+        self.assertEqual(sentinel_bytes, sentinel.read_bytes())
+
+        harness = self.target / "framework" / "harness"
+        ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+        p_dis = subprocess.run(
+            ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+             "disable", "--project-root", str(self.target), "--ability", "devops", "--binding", "story-archive-action"],
+            cwd=str(harness), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        )
+        self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
+        st_gen = json.loads(self.adapt("--status", "--purpose", "general").stdout)
+        self.assertEqual("ready", st_gen["entries"]["status"], st_gen["entries"])
+        self.assertEqual("explicitly_disabled", st_gen["capabilities"]["story_archive"])
+        st_arc_proc = self.adapt("--status", "--purpose", "archive")
+        self.assertEqual(1, st_arc_proc.returncode, st_arc_proc.stdout + st_arc_proc.stderr)
+        st_arc = json.loads(st_arc_proc.stdout)
+        self.assertEqual("binding_unavailable", st_arc["entries"]["status"], st_arc["entries"])
+        self.assertTrue(any("story-archive-action" in m for m in st_arc["entries"]["missing_for_purpose"]))
+        self.assertEqual(sentinel_bytes, sentinel.read_bytes(), "在途旧需求目录在整个适配流程中必须零修改")
+
 
 if __name__ == "__main__":
     unittest.main()

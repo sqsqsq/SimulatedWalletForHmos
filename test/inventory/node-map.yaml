@@ -78,6 +78,18 @@ nodes:
     entry: node adapt-scan.mjs --status / --mark-adapted / --check（子进程；脚本入口本身）
     upstream: ''
     consequence: '真实 --status/--mark-adapted 驱动：缺审、过期、漏一份、判 FAIL、重复盖住 FAIL 与坏知识六种都退出 2 且业务清单字节不变，独审通过后 adapted_for 与 reviewed_knowledge_digest 写入、--check 通过、知识改动后转 stale；但独审报告是手写 YAML 块（executor: subagent-run-1、固定 evidence 文案），并锁了 missing/stale/incomplete 三个状态词。'
+  ? test_adapt_ownership.py::TheAdaptedVersionIsWrittenByTheScript::test_s05_apply_preserves_root_gitignore_reports_usage_block_and_leaves_features_untouched
+  : group: H
+    clauses:
+    - H1
+    - H3
+    - H4
+    stage: S05
+    capability: 安装适配与目标所有权
+    guard: S05：--apply 零改写目标根 .gitignore、使用记录被挡仅报来源与影响、旧需求只读哨兵与按用途状态
+    entry: node adapt-scan.mjs --apply / --check / --status / --mark-adapted
+    upstream: ''
+    consequence: '--apply 不创建也不追加规则到根 .gitignore，根规则挡住 doc/usage.json 时仅报冲突来源与影响且逐字节保留根 .gitignore；在途旧需求零修改；--status --purpose archive 与 general 按用途区分。'
     legal_variant: 未记录
     status: 有效
     timing: 中

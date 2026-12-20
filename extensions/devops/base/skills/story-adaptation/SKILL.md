@@ -5,7 +5,7 @@ description: /story adapt——在已安装 `<ext>/devops/base/` 的业务工程
 
 # story adapt — 业务工程内就地安装与升级
 
-从正在运行 adapt 的业务工程定位目标。用项目实际文件决定哪些知识成立并登记；已有知识保留有依据的差异。只有目标知识能被实际入口取得、独审通过且对接已核，再完成本次适配。
+先在当前业务工程只读运行 `adapt-scan.mjs --status` 核实际工程根、绑定可用性与已登记知识，不把只读查询与 `--apply` 混在一路。用项目实际文件决定哪些知识成立并登记；已有知识保留有依据的差异。只有目标知识能被实际入口取得、独审通过且对接已核，再完成本次适配。
 
 路径相对目标工程 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`）。
 
@@ -42,7 +42,7 @@ description: /story adapt——在已安装 `<ext>/devops/base/` 的业务工程
 node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --apply
 ```
 
-脚本向上找 `framework.config.json` 定位当前业务工程：首次无清单时按内容筛选并独占发布合法旧知识至 `<ext>/devops/knowledge/` 与 `manifest.yaml`（目标优先、忽略无关 Markdown）；已有清单时先按严格布尔契约校验并保持原字节绝不覆盖，无缺项则零写入，确有待补项则仅独占发布目标正文并列出待追加的 `{path, enabled}` 行交知识维护者在编辑器中保留最新顺序与启停后重跑同一 `--apply`；以追加方式补齐 Story 运行期 `.gitignore` 项，并确保 `doc/usage.json` 合法且不被 `.gitignore` 挡住。
+脚本向上找 `framework.config.json` 定位当前业务工程：首次无清单时按内容筛选并独占发布合法旧知识至 `<ext>/devops/knowledge/` 与 `manifest.yaml`（目标优先、忽略无关 Markdown）；已有清单时先按严格布尔契约校验并保持原字节绝不覆盖，无缺项则零写入，确有待补项则仅独占发布目标正文并列出待追加的 `{path, enabled}` 行交知识维护者在编辑器中保留最新顺序与启停后重跑同一 `--apply`；仅按需维护 `<ext>/devops/.adapt/.gitignore` 忽略本机临时工作件，不改写目标根 `.gitignore`；同时核 `doc/usage.json` 合法性，若被项目忽略规则挡住则报冲突来源与影响，不擅自追加反向规则。
 
 ### 2 知识适配与独立审查（按情景分流）
 
