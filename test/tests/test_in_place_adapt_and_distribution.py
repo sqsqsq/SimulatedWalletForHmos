@@ -557,7 +557,9 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         ent = json.loads(r_ent.stdout)
         self.assertEqual("not_adapted", ent["status"], "2.0.9 游标升级到 2.0.10-rc.1 后应区分 reporting not_adapted")
         self.assertEqual([], ent["problems"])
-        self.assertEqual([], ent["retired_overlays"])
+        self.assertNotIn("retired_overlays", ent)
+        self.assertEqual([], ent["broken_bindings"])
+        self.assertEqual([], ent["missing_for_purpose"])
         active_ids = {b["id"] for b in ent["active_bindings"]}
         self.assertEqual(
             {*additions, "blueprint-knowledge",
@@ -688,3 +690,129 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual(0, r_guard.returncode, r_guard.stdout + r_guard.stderr)
         g = json.loads(r_guard.stdout)
         self.assertEqual({"escaped": True, "okInside": True, "badYaml": True}, g)
+
+    def test_s04_non_default_root_purpose_check_and_9_to_13_upgrade(self) -> None:
+        """S04：非默认 extension_dir=pkg、按用途区分停用/默认关闭/缺失、同号异内容拒绝升级、九项→十三项升级保停用与 yaml 三分返回。"""
+        import design_fixture
+
+        # 1) 非默认扩展根 pkg：原生安装 -> 停用归档剩 8 项 -> general/local_story 通过而 archive 报缺
+        ws = self.root / "s04-pkg"
+        ws.mkdir()
+        link_framework(ws)
+        cfg = json.loads((ws / "framework.config.json").read_text(encoding="utf-8"))
+        cfg.setdefault("paths", {})["extension_dir"] = "pkg"
+        (ws / "framework.config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        res = pub.install_extension(DEV_SOURCE, ws)
+        self.assertEqual("installed", res.status, res.problems)
+        harness = ws / "framework" / "harness"
+        reg_ts = str(harness / "node_modules/ts-node/register/transpile-only")
+
+        r_dis = run_clean(
+            ["node", "-r", reg_ts, "scripts/extension.ts", "disable", "--project-root", str(ws),
+             "--ability", "devops", "--binding", "story-archive-action", "--json"],
+            harness,
+        )
+        self.assertEqual(0, r_dis.returncode, r_dis.stdout + r_dis.stderr)
+        entries_mjs = ws / "pkg/devops/base/skills/story-adaptation/scripts/entries.mjs"
+
+        # general 与 local_story 不因主动停用的归档动作全局失败
+        for purpose in ("general", "local_story"):
+            chk = run_clean(["node", str(entries_mjs), "--project-root", str(ws), "--action", "check", "--purpose", purpose], ws)
+            self.assertEqual(0, chk.returncode, chk.stdout + chk.stderr)
+            doc = json.loads(chk.stdout)
+            self.assertEqual("not_adapted", doc["status"])
+            self.assertEqual([], doc["problems"])
+            self.assertEqual(8, len(doc["active_bindings"]))
+            self.assertTrue(any(u["id"] == "story-archive-action" and u["reason"] == "explicitly_disabled"
+                                for u in doc["unselected_bindings"]), doc["unselected_bindings"])
+
+        # purpose=archive 必须指出 story-archive-action 未启用
+        chk_arch = run_clean(["node", str(entries_mjs), "--project-root", str(ws), "--action", "check", "--purpose", "archive"], ws)
+        self.assertEqual(1, chk_arch.returncode, chk_arch.stdout)
+        arch_doc = json.loads(chk_arch.stdout)
+        self.assertEqual("binding_unavailable", arch_doc["status"])
+        self.assertTrue(any("story-archive-action" in m for m in arch_doc["missing_for_purpose"]), arch_doc)
+
+        # 2) 同号异内容不得静默覆盖升级（R02）
+        same_ver_src = self.root / "same-ver-src"
+        shutil.copytree(DEV_SOURCE / "devops", same_ver_src / "devops")
+        skill_f = same_ver_src / "devops/base/skills/story/SKILL.md"
+        skill_f.write_text(skill_f.read_text(encoding="utf-8") + "\n<!-- modified same version -->\n", encoding="utf-8")
+        res_same = pub.install_extension(same_ver_src, ws)
+        self.assertNotEqual("installed", res_same.status, "同号异内容必须拒绝覆盖升级")
+
+        # 3) 隔离样件：九项停归档（8 项调度）→ 升级到十三项最终布局（版本号递增），仍保持 8 项调度、原归档保持停用，逐项启用后递增
+        if design_fixture.offline_framework_override() is not None:
+            v13_src = self.root / "v13-src"
+            shutil.copytree(DEV_SOURCE / "devops", v13_src / "devops")
+            (v13_src / "devops/base/hooks/blueprint/story-policy.mjs").write_text("export default async function() { return { status: 'skip' }; }\n", encoding="utf-8")
+            (v13_src / "devops/base/hooks/blueprint/story-tool.mjs").write_text("export default async function() { return { ok: true }; }\n", encoding="utf-8")
+            (v13_src / "devops/base/skills/story/phases/story-review.md").write_text("# 独立读稿\n", encoding="utf-8")
+            mf_path = v13_src / "devops/manifest.yaml"
+            mf = yaml.safe_load(mf_path.read_text(encoding="utf-8"))
+            mf["version"] = "2.0.10-rc.2"
+            mf["bindings"]["usage-entry"] = {
+                "at": "project.entry@1", "kind": "knowledge", "ref": "base/skills/story/SKILL.md",
+                "summary": "主会话收尾按使用记录办理", "enabled_by_default": True,
+            }
+            mf["bindings"]["story-policy"] = {
+                "at": "story.publication_requirement@1", "kind": "action",
+                "ref": "base/hooks/blueprint/story-policy.mjs", "enabled_by_default": False,
+            }
+            mf["bindings"]["story-write-knowledge"]["write_paths"] = [
+                {"path": "AR/story-src/figures", "match": "directory", "delivery": "production", "purpose": "正式图源"},
+                {"path": "AR/story-src/views", "match": "directory", "delivery": "production", "purpose": "同版查看件"},
+                {"path": "AR/figures/local", "match": "directory", "delivery": "local", "purpose": "本地增强图", "editor_source_required": True},
+                {"path": "AR/figures/publish", "match": "directory", "delivery": "archive", "purpose": "归档正文用图", "editor_source_required": True},
+                {"path": "AR/figures/original", "match": "directory", "delivery": "local", "purpose": "本地只读图副本"},
+                {"path": "AR/attachments", "match": "directory", "delivery": "archive", "purpose": "获准随稿提交的原件副本"},
+            ]
+            mf["bindings"]["story-local-tool"] = {
+                "at": "story.local_tool@1", "kind": "action",
+                "ref": "base/hooks/blueprint/story-tool.mjs", "enabled_by_default": True,
+            }
+            mf["bindings"]["story-review"] = {
+                "at": "story.review@1", "kind": "knowledge",
+                "ref": "base/skills/story/phases/story-review.md", "enabled_by_default": True,
+            }
+            mf_path.write_text(yaml.safe_dump(mf, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+            up13 = pub.install_extension(v13_src, ws)
+            self.assertEqual("installed", up13.status, up13.problems)
+            insp13 = up13.install_receipt["inspection"]
+            self.assertEqual([], insp13.get("manifestErrors") or [])
+            sched13 = [r["bindingId"] for r in insp13["rows"] if r.get("ability") == "devops" and r.get("state") == "scheduled"]
+            self.assertEqual(8, len(sched13), f"升级前 8 项调度升级后应仍为 8 项：{sched13}")
+            self.assertNotIn("story-archive-action", sched13)
+
+            # 逐项启用 story-review、story-policy -> 9、10 项，story-archive-action 仍停用
+            for expected_n, bid in ((9, "story-review"), (10, "story-policy")):
+                r_en = run_clean(
+                    ["node", "-r", reg_ts, "scripts/extension.ts", "enable", "--project-root", str(ws),
+                     "--ability", "devops", "--binding", bid, "--json"],
+                    harness,
+                )
+                self.assertEqual(0, r_en.returncode, r_en.stdout + r_en.stderr)
+                en_sched = [r["bindingId"] for r in json.loads(r_en.stdout)["inspection"]["rows"]
+                            if r.get("ability") == "devops" and r.get("state") == "scheduled"]
+                self.assertEqual(expected_n, len(en_sched), en_sched)
+                self.assertNotIn("story-archive-action", en_sched)
+
+        # 4) yaml.mjs 三分返回：合法空配置返回 {}、坏语法 category=syntax、缺依赖工程根 category=environment
+        yaml_mjs = ws / "pkg/devops/base/hooks/shared/yaml.mjs"
+        no_fw = self.root / "no-fw"
+        no_fw.mkdir()
+        (no_fw / "framework.config.json").write_text("{}\n", encoding="utf-8")
+        yaml_probe = (
+            "import { pathToFileURL } from 'node:url';"
+            "const { parseYaml } = await import(pathToFileURL(process.argv[1]).href);"
+            "const empty = parseYaml('   \\n', { projectRoot: process.argv[2] });"
+            "let syn = null, env = null;"
+            "try { parseYaml('a: [1, 2', { filePath: 'x.yaml', projectRoot: process.argv[2] }); } catch (e) { syn = e.category; }"
+            "try { parseYaml('a: 1', { projectRoot: process.argv[3] }); } catch (e) { env = e.category; }"
+            "console.log(JSON.stringify({ empty, syn, env }));"
+        )
+        r_y = run_clean(["node", "--input-type=module", "-e", yaml_probe, str(yaml_mjs), str(ws), str(no_fw)], ws)
+        self.assertEqual(0, r_y.returncode, r_y.stdout + r_y.stderr)
+        self.assertEqual({"empty": {}, "syn": "syntax", "env": "environment"}, json.loads(r_y.stdout))

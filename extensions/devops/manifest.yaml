@@ -47,7 +47,6 @@ bindings:
     kind: action
     ref: base/hooks/blueprint/archive-story.mjs
     enabled_by_default: true
-    required: true
   coding-author-knowledge:
     at: feature.before_phase_work@1
     phase: coding

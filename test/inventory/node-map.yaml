@@ -1732,6 +1732,26 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 S03 离线实证
     scenario: S1-3
+  ? test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s04_non_default_root_purpose_check_and_9_to_13_upgrade
+  : group: H
+    clauses:
+    - H1
+    - H2
+    - H3
+    - H4
+    - D9
+    stage: S0
+    capability: 非默认根安装、按用途诊断、同号异内容拒绝与九项升十三项保选择
+    guard: 停用归档/默认关闭规则误报全局失败、同号覆盖与升级擅启旧停用项
+    entry: publish_to_demo.install_extension、entries.mjs --purpose、yaml.mjs
+    upstream: 离线候选 Maison 3.1.0 与隔离消费仓
+    consequence: 主动停归档后本地与通用检查通过而归档用途报缺，升级保持 8 项调度且逐项启用递增
+    legal_variant: 非默认 extension_dir=pkg、yaml 空配置/语法错/缺环境三分返回
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S04 离线实证
+    scenario: S0-4
   test_figure_view.py::ExistingFigures::test_first_enhancement_from_status_and_back:
     group: B
     clauses:

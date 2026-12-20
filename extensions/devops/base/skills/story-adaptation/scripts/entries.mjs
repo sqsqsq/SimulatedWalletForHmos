@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 只读 inspectInstanceExtensions。CLI inspect 和 prepare-skill 可能触发清理写盘。
+// 纯只读 inspectInstanceExtensions，按用途区分未选择、已选但损坏/未调度、本次需要而缺失。零写盘。
 import { parseBizKnowledgeManifest } from '../../../hooks/shared/knowledge.mjs';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -8,7 +8,7 @@ import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 import { sha256Hex } from '../../../hooks/shared/paths.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 
-const RETIRED_OVERLAY_RE = /^base\/rules\/[a-z0-9_-]+-rules\.overlay\.yaml$/i;
+const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'policy']);
 
 function readManifestReadOnly(absPath, projectRoot) {
   if (!fs.existsSync(absPath)) return { exists: false, doc: null, error: null };
@@ -33,8 +33,15 @@ export function readAdaptation(root, dir, manifest) {
   }
 }
 
-/** 通过 Framework 原生纯只读 `inspectInstanceExtensions` 核启用态、待升状态、已选绑定摘要、已选宿主桥与 findings（零写副作用）。 */
-export function evaluateDevopsEntries(root, adaptation = null) {
+/**
+ * 通过 Framework 原生纯只读 `inspectInstanceExtensions` 核启用态、待升状态、已选绑定、宿主桥与 findings（零写盘）。
+ * 分开三类状态：
+ * - `unselected_bindings`：未启用/默认关闭/主动停用的项（如停用归档、默认关闭的成文规则），不令通用安装或本地取件全局失败；
+ * - `broken_bindings`：已选但磁盘缺件、摘要漂移或未调度；
+ * - `missing_for_purpose`：按 `options.purpose`（general / local_story / archive / policy）核本次实际需要而缺失的项。
+ */
+export function evaluateDevopsEntries(root, adaptation = null, options = null) {
+  const purpose = VALID_PURPOSES.has(options?.purpose) ? options.purpose : 'general';
   const native = loadNative(root);
   const inspect = native.module('scripts/utils/extension-inspect.ts').inspectInstanceExtensions(native.root, native.frameworkRoot, { ability: 'devops' });
   const extDir = inspect.extensionRoot;
@@ -70,9 +77,27 @@ export function evaluateDevopsEntries(root, adaptation = null) {
   const declaredBindings = pluginParsed.doc?.bindings && typeof pluginParsed.doc.bindings === 'object' ? pluginParsed.doc.bindings : {};
   const scheduledSet = new Set(activeBindings.map(b => b.id));
 
-  // 即使版本号相同，也逐项只读核对已选绑定的磁盘文件存在性与 SHA-256（与宿主清单 files 摘要交叉核对）
   const selectedBindings = [];
-  const bindingDigestProblems = [], unavailable = [];
+  const unselectedBindings = [];
+  const bindingDigestProblems = [];
+  const brokenSelected = [];
+  const missingForPurpose = [];
+
+  const requiredForPurpose = (id, decl) => {
+    if (purpose === 'archive') {
+      if (id === 'story-archive-action' || id === 'story-write-knowledge' || id === 'story-review') return true;
+      return decl?.required === true;
+    }
+    if (purpose === 'policy') {
+      return id === 'story-policy' || decl?.required === true;
+    }
+    if (purpose === 'local_story') {
+      return id === 'story-write-knowledge' || id === 'story-review' || decl?.required === true;
+    }
+    // general：仅声明 required: true 的核心项未启用才视作缺口；默认关闭项与明确停用的可选归档不阻塞通用可用性
+    return decl?.required === true;
+  };
+
   for (const [id, decl] of Object.entries(declaredBindings)) {
     const selected = hostBindings[id] === true;
     const ref = typeof decl?.ref === 'string' ? decl.ref : null;
@@ -81,58 +106,57 @@ export function evaluateDevopsEntries(root, adaptation = null) {
     const fileSha = exists ? sha256Hex(fs.readFileSync(absRef)) : null;
     const recordedSha = ref && typeof hostFiles[ref] === 'string' ? hostFiles[ref] : null;
     const digestMatchesHost = recordedSha ? fileSha === recordedSha : null;
+    const rowStatus = bindingRows.find(row => row.bindingId === id)?.status ?? null;
+    const scheduled = scheduledSet.has(id);
+    const enableCmd = `extension.ts enable --ability devops --binding ${id}`;
+
     selectedBindings.push({
       id,
       at: decl?.at ?? null,
       phase: decl?.phase ?? null,
       kind: decl?.kind ?? null,
       ref,
+      required: decl?.required === true,
+      enabled_by_default: decl?.enabled_by_default !== false,
       selected,
-      scheduled: scheduledSet.has(id),
+      scheduled,
       file_sha256: fileSha,
       digest_matches_host: digestMatchesHost,
     });
     if (inst?.state !== 'enabled') continue;
+
     if (!selected) {
-      const action = 'extension.ts enable --ability devops --binding ' + id;
-      unavailable.push(id + ' 未启用（' + ref + '）。保留原选择，仅在获准时执行 ' + action);
+      const reason = decl?.enabled_by_default === false
+        ? 'default_off'
+        : (hostBindings[id] === false ? 'explicitly_disabled' : 'not_selected');
+      const note = `${id} 未启用（${reason}，${ref}）。保留原选择，仅在获准时执行 ${enableCmd}`;
+      unselectedBindings.push({ id, ref, at: decl?.at ?? null, reason, enable_command: enableCmd, message: note });
+      if (requiredForPurpose(id, decl)) {
+        missingForPurpose.push(note);
+      }
     } else if (!exists) {
       bindingDigestProblems.push(`已选绑定 ${id} 引用的文件缺失：${ref}`);
     } else if (!digestMatchesHost) {
       bindingDigestProblems.push(`已选绑定 ${id} 文件摘要与宿主受管记录不一致：${ref}`);
-    } else if (!scheduledSet.has(id)) {
-      const reason = bindingRows.find(row => row.bindingId === id)?.status;
-      unavailable.push(id + ' 已选但未调度，请核对绑定与宿主时点：' + (reason ?? ref));
+    } else if (!scheduled) {
+      brokenSelected.push(`${id} 已选但未调度，请核对绑定与宿主时点：${rowStatus ?? ref}`);
     }
   }
 
-  // 检测已退出的旧 2.0.9 phase_rules_overlays / harness.* 残留
-  const retiredOverlays = [];
-  for (const row of rows) {
-    if (row.ability === 'devops' && row.type === 'phase_rules_overlay') {
-      retiredOverlays.push(`overlay 绑定未退出：${row.source}`);
-    } else if (row.ability === 'devops' && typeof row.at === 'string' && row.at.startsWith('harness.')) {
-      retiredOverlays.push(`已退出的 harness 绑定残留：${row.bindingId ?? row.source}（${row.at}）`);
+  // 若按用途明确要求某个能力但连清单里都没有登记（如未实装独审时请求归档），单独指出缺口
+  if (inst?.state === 'enabled') {
+    if (purpose === 'archive' && !Object.hasOwn(declaredBindings, 'story-archive-action')) {
+      missingForPurpose.push('缺少 story-archive-action 归档绑定声明');
     }
-  }
-  for (const relFile of Object.keys(hostFiles)) {
-    if (RETIRED_OVERLAY_RE.test(relFile)) {
-      retiredOverlays.push(`宿主清单仍记录已退出 overlay 文件：${relFile}`);
-    }
-  }
-  const rulesDir = path.join(pluginDir, 'base', 'rules');
-  if (fs.existsSync(rulesDir) && fs.statSync(rulesDir).isDirectory()) {
-    for (const name of fs.readdirSync(rulesDir)) {
-      if (RETIRED_OVERLAY_RE.test(`base/rules/${name}`)) {
-        retiredOverlays.push(`磁盘残留已退出 overlay 文件：base/rules/${name}`);
-      }
+    if (purpose === 'policy' && !Object.hasOwn(declaredBindings, 'story-policy')) {
+      missingForPurpose.push('缺少 story-policy 企业成文规则绑定声明');
     }
   }
 
   const manifestErrors = [
     ...(inspect.manifestErrors ?? []).map(e => `manifest：${e.code} ${e.message}`),
     ...(pluginParsed.error ? [`插件清单损坏：${pluginParsed.error}`] : []),
-    ...(bizParsed.error ? ['知识清单损坏：' + bizParsed.error] : []),
+    ...(bizParsed.error ? [`知识清单损坏：${bizParsed.error}`] : []),
     ...(hostParsed.error ? [`宿主清单损坏：${hostParsed.error}`] : []),
   ];
 
@@ -155,8 +179,8 @@ export function evaluateDevopsEntries(root, adaptation = null) {
     ...findings.filter(f => f.code && f.code !== 'extension_bridge_adapter_unsupported').map(fmtFinding),
     ...(!isDisabled ? bridgeRows.filter(r => r.status !== 'present' && !findingPaths.has(r.source)).map(r => `扩展 Skill 桥接未就位（status=${r.status}）：${r.source}`) : []),
     ...bindingDigestProblems,
-    ...unavailable,
-    ...retiredOverlays,
+    ...brokenSelected,
+    ...missingForPurpose,
   );
   if (inst?.state === 'enabled' && !presentBridges.length) {
     problems.push(unsupported.length
@@ -178,13 +202,18 @@ export function evaluateDevopsEntries(root, adaptation = null) {
   else if (isDisabled) status = 'disabled';
   else if (hasBridgeIssue) status = 'missing_bridge';
   else if (bindingDigestProblems.length) status = 'binding_drift';
-  else if (unavailable.length) status = 'binding_unavailable';
+  else if (brokenSelected.length || missingForPurpose.length) status = 'binding_unavailable';
   else if (problems.length) status = 'unavailable';
   else if (!adaptedFor || adaptedFor !== pkgVersion) status = 'not_adapted';
   else status = 'ready';
 
+  const optionalWarnings = unselectedBindings
+    .filter(u => !missingForPurpose.includes(u.message))
+    .map(u => u.message);
+
   return {
     status,
+    purpose,
     enabled: Boolean(inst && inst.state === 'enabled' && !inst.pendingUpgrade),
     disabled: isDisabled,
     state: isDisabled ? 'disabled' : (inst?.state ?? 'missing'),
@@ -194,20 +223,22 @@ export function evaluateDevopsEntries(root, adaptation = null) {
     present_bridges: presentBridges,
     active_bindings: activeBindings,
     selected_bindings: selectedBindings,
-    retired_overlays: retiredOverlays,
+    unselected_bindings: unselectedBindings,
+    broken_bindings: [...bindingDigestProblems, ...brokenSelected],
+    missing_for_purpose: missingForPurpose,
     unsupported,
     problems,
-    warnings: unsupported,
+    warnings: [...unsupported, ...optionalWarnings],
   };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const argv = process.argv.slice(2), opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
-  const root = opt('--project-root'), action = opt('--action');
+  const root = opt('--project-root'), action = opt('--action'), purpose = opt('--purpose') ?? 'general';
   try {
     if (action === 'plan' || action === 'materialize') throw new Error(`已退出旧 1.x --action ${action}：2.0 宿主入口物化由 Framework 原生 extension.ts install/materialize 承担，本脚本仅保留只读 --action check`);
-    if (!root || action !== 'check') throw new Error('用法：--project-root <工程根> --action check');
-    const res = evaluateDevopsEntries(root);
+    if (!root || action !== 'check') throw new Error('用法：--project-root <工程根> --action check [--purpose general|local_story|archive|policy]');
+    const res = evaluateDevopsEntries(root, null, { purpose });
     process.stdout.write(argv.includes('--text')
       ? [res.status, ...res.problems, ...res.warnings].join('\n') + '\n'
       : JSON.stringify(res, null, 1) + '\n');
