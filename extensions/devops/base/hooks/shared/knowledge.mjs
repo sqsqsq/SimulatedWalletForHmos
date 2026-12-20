@@ -449,7 +449,7 @@ function knowledgeRegistrations(projectRoot) {
   if (manifest?.kind === 'host' && fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) {
     return readBizKnowledgeManifest(projectRoot, root, bizManifest);
   }
-  fail(`${relDisplay(projectRoot, manifestPath)}：不支持 1.x 旧清单格式——业务知识唯一真源为 devops/knowledge/manifest.yaml，请先运行 story adapt 迁移至 2.0 布局`);
+  fail(`${relDisplay(projectRoot, manifestPath)}：不支持当前根清单格式——业务知识唯一真源为 devops/knowledge/manifest.yaml，请先运行 story adapt 迁移`);
 }
 
 /** 发现与完整适配共读一个头部。正文约束只在适配自检解析。 */

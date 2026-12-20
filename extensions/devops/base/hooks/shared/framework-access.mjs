@@ -805,6 +805,133 @@ export function resolveStoryContext(projectRoot, { feature = null, locator = nul
   };
 }
 
+export function extractWorkUnitAcceptedActivities(projectRoot, {
+  runId, feature, reportDir, events = [], runEnd = null, evidence = null, tools = [], deliveredChanges = [],
+}) {
+  const parseReplyJson = (text) => {
+    const s = String(text ?? '').trim();
+    if (!s) return null;
+    try { return JSON.parse(s); } catch {}
+    const fenced = /```json\s*([\s\S]*?)```/i.exec(s);
+    if (fenced) { try { return JSON.parse(fenced[1]); } catch {} }
+    const start = s.indexOf('{'), end = s.lastIndexOf('}');
+    if (start >= 0 && end > start) { try { return JSON.parse(s.slice(start, end + 1)); } catch {} }
+    return null;
+  };
+  const eventOwnedPaths = (ev, phaseName) => {
+    const paths = [];
+    for (const arr of [ev.owned, ev.produced]) {
+      if (Array.isArray(arr)) {
+        for (const row of arr) if (typeof row?.path === 'string') paths.push(row.path.replace(/\\/g, '/'));
+      }
+    }
+    if (Array.isArray(ev.observations)) {
+      for (const row of ev.observations) {
+        if (row?.owner === phaseName && typeof row?.path === 'string') paths.push(row.path.replace(/\\/g, '/'));
+      }
+    }
+    return paths;
+  };
+  const out = [];
+  const isVerifyOnly = runEnd?.completion_target === 'verification';
+  const runDir = path.resolve(projectRoot, reportDir);
+
+  if (!isVerifyOnly && evidence?.completionEligible === true) {
+    const deliveredSet = new Set((deliveredChanges ?? []).map(row => String(typeof row === 'string' ? row : (row?.path ?? '')).replace(/\\/g, '/')).filter(Boolean));
+    if (deliveredSet.size > 0) {
+      const seenAuthor = new Set();
+      const authorInvokes = [];
+      for (const ev of events ?? []) {
+        if (!ev || ev.type !== 'phase_write_observed' || ev.phase !== 'work-unit-author') continue;
+        const invId = typeof ev.invoke_id === 'string' && ev.invoke_id.trim() ? ev.invoke_id.trim() : null;
+        if (!invId || seenAuthor.has(invId)) continue;
+        if (eventOwnedPaths(ev, 'work-unit-author').some(p => deliveredSet.has(p))) {
+          seenAuthor.add(invId);
+          authorInvokes.push(invId);
+        }
+      }
+      if (authorInvokes.length) {
+        for (const invId of authorInvokes) {
+          out.push({ id: `invoke:${runId}:${invId}`, step: 'coding', invoke_id: invId, kind: 'invoke' });
+        }
+      } else {
+        out.push({
+          id: `coding:${feature}:${runId}:${evidence.candidateSha256 || 'current'}`,
+          step: 'coding',
+          invoke_id: null,
+          kind: 'unattributed',
+          timing_gap: `工作单元 ${runId} 存在已交付变更，但宿主未将其归属到具体作者调用，保留 coding 完成行而不填零`,
+        });
+      }
+    }
+  }
+
+  const acceptedResults = (Array.isArray(evidence?.workUnitResults) ? evidence.workUnitResults : [])
+    .filter(r => r && (r.status === 'satisfied' || r.status === 'counterexample'));
+  const acceptedQuality = (Array.isArray(evidence?.qualityDefects) && evidence.qualityDefects.length > 0)
+    || (Array.isArray(evidence?.qualitySuggestions) && evidence.qualitySuggestions.length > 0);
+  if (acceptedResults.length > 0 || acceptedQuality) {
+    const resultByNum = new Map(acceptedResults.map(r => [r.expectation_number, r]));
+    const issuesByInvoke = evidence?.judgmentIssues && typeof evidence.judgmentIssues === 'object'
+      ? evidence.judgmentIssues : {};
+    const acceptedVerifierInvokes = [];
+    const seenVerifiers = new Set();
+    for (const ev of events ?? []) {
+      if (!ev || ev.type !== 'work_unit_evidence' || typeof ev.invoke_id !== 'string' || !ev.invoke_id.trim()) continue;
+      const invId = ev.invoke_id.trim();
+      if (seenVerifiers.has(invId)) continue;
+      if (evidence?.candidateSha256 && ev.candidate_sha256 && ev.candidate_sha256 !== evidence.candidateSha256) continue;
+      if (!ev.original?.path || !ev.original?.sha256) continue;
+      const origAbs = path.resolve(runDir, ev.original.path);
+      if (!fs.existsSync(origAbs) || !fs.statSync(origAbs).isFile()) continue;
+      const origBytes = fs.readFileSync(origAbs);
+      if (sha256Hex(origBytes) !== ev.original.sha256) continue;
+      const parsed = parseReplyJson(origBytes.toString('utf8'));
+      const replyRows = Array.isArray(parsed?.results) ? parsed.results : [];
+      const hasIssues = Array.isArray(issuesByInvoke[invId]) && issuesByInvoke[invId].length > 0;
+      const matchedAcceptedRow = replyRows.some(row => {
+        if (!row || (row.status !== 'satisfied' && row.status !== 'counterexample')) return false;
+        const target = resultByNum.get(row.expectation);
+        if (!target || target.status !== row.status) return false;
+        if (!hasIssues) return true;
+        const rowEv = new Set(Array.isArray(row.evidence) ? row.evidence : []);
+        return Array.isArray(target.evidence) && target.evidence.some(e => rowEv.has(e));
+      });
+      const matchedQuality = !hasIssues && acceptedQuality && parsed?.quality_review && typeof parsed.quality_review === 'object';
+      if (matchedAcceptedRow || matchedQuality) {
+        seenVerifiers.add(invId);
+        acceptedVerifierInvokes.push(invId);
+      }
+    }
+    if (acceptedVerifierInvokes.length) {
+      for (const invId of acceptedVerifierInvokes) {
+        out.push({ id: `invoke:${runId}:${invId}`, step: 'review', invoke_id: invId, kind: 'invoke' });
+      }
+    } else {
+      out.push({
+        id: `review:${feature}:${runId}:${evidence?.candidateSha256 || 'current'}`,
+        step: 'review',
+        invoke_id: null,
+        kind: 'unattributed',
+        timing_gap: `工作单元 ${runId} 已有被采信的独立判词，但宿主未将判词归属到具体核验调用，保留 review 完成行而不填零`,
+      });
+    }
+  }
+
+  for (const tool of tools ?? []) {
+    if (!tool || tool.executed !== true || tool.successful !== true) continue;
+    if (tool.operation !== 'ut' && tool.operation !== 'testing') continue;
+    out.push({
+      id: `tool:${runId}:${tool.operation}:${tool.invoke_id}`,
+      step: tool.operation,
+      invoke_id: tool.invoke_id,
+      operation: tool.operation,
+      kind: 'tool',
+    });
+  }
+  return out;
+}
+
 /**
  * 严格只读查询受管运行（Goal / 直接设计请求）的已完成事实（零写盘）。
  */
@@ -828,6 +955,83 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
     const readRunTools = (rFeature, rRunId, rEvents, candidateSha) => {
       if (!candidateSha || typeof work.readCurrentWorkUnitTools !== 'function') return [];
       return work.readCurrentWorkUnitTools(native.root, rFeature, rRunId, rEvents, candidateSha) ?? [];
+    };
+    const extractInitialAcceptedActivities = ({ rRunId, rFeature, rEvents, designAccepted, designKind, bpRead, pubDetail }) => {
+      const eventOwnedPaths = (ev, phaseName) => {
+        const paths = [];
+        for (const arr of [ev.owned, ev.produced]) {
+          if (Array.isArray(arr)) {
+            for (const row of arr) if (typeof row?.path === 'string') paths.push(row.path.replace(/\\/g, '/'));
+          }
+        }
+        if (Array.isArray(ev.observations)) {
+          for (const row of ev.observations) {
+            if (row?.owner === phaseName && typeof row?.path === 'string') paths.push(row.path.replace(/\\/g, '/'));
+          }
+        }
+        return paths;
+      };
+      const out = [];
+      if (designAccepted && designKind !== 'none') {
+        const seen = new Set();
+        const designInvokes = [];
+        for (const ev of rEvents ?? []) {
+          if (!ev || ev.type !== 'phase_write_observed' || ev.phase !== 'initial-design-author') continue;
+          const invId = typeof ev.invoke_id === 'string' && ev.invoke_id.trim() ? ev.invoke_id.trim() : null;
+          if (!invId || seen.has(invId)) continue;
+          if (eventOwnedPaths(ev, 'initial-design-author').length > 0) {
+            seen.add(invId);
+            designInvokes.push(invId);
+          }
+        }
+        if (designInvokes.length) {
+          for (const invId of designInvokes) {
+            out.push({ id: `invoke:${rRunId}:${invId}`, step: 'design', invoke_id: invId, kind: 'invoke' });
+          }
+        } else {
+          out.push({
+            id: `design:${rFeature}:${rRunId}`,
+            step: 'design',
+            invoke_id: null,
+            kind: 'unattributed',
+            timing_gap: `正式设计（${rRunId}）已准入，但宿主未将设计交回归属到具体调用，保留 design 完成行而不填零`,
+          });
+        }
+        const qInfo = designKind === 'full' ? bpRead?.blueprint?.review_summary?.questioning : null;
+        if (qInfo && typeof qInfo === 'object') {
+          const qSrc = typeof qInfo.source === 'string' ? qInfo.source : (typeof qInfo.source?.path === 'string' ? qInfo.source.path : '');
+          const qMatch = /phases\/(?:initial-design-questioning|design-repair-questioning)\/([^/]+)\//.exec(qSrc.replace(/\\/g, '/'));
+          if (qMatch?.[1]) {
+            out.push({ id: `invoke:${rRunId}:${qMatch[1]}`, step: 'review', invoke_id: qMatch[1], kind: 'invoke' });
+          } else {
+            out.push({
+              id: `design-questioning:${rFeature}:${rRunId}`,
+              step: 'review',
+              invoke_id: null,
+              kind: 'unattributed',
+              timing_gap: `设计独立质询（${rRunId}）已采信，但原件未提供具体调用号，保留 review 完成行而不填零`,
+            });
+          }
+        }
+      }
+      const pubDoc = pubDetail?.publication_doc;
+      if (pubDetail?.completion?.required && pubDetail?.completion?.complete && pubDoc?.draft?.document?.sha256
+        && pubDoc.draft.status !== 'needs_owner') {
+        const authorInv = typeof pubDoc.draft.author_invocation === 'string' && pubDoc.draft.author_invocation.trim()
+          ? pubDoc.draft.author_invocation.trim() : null;
+        out.push({
+          id: `invoke:${authorInv || `draft:${pubDoc.draft.document.sha256}`}`,
+          step: 'story',
+          invoke_id: authorInv,
+          kind: authorInv ? 'invoke' : 'unattributed',
+          ...(authorInv ? {} : { timing_gap: '成文缺少具体调用号，保留 story 完成行而不填零' }),
+        });
+        const rev = pubDoc.review;
+        if (rev?.verdict?.status === 'ready' && rev?.invoke_id) {
+          out.push({ id: `invoke:${rev.invoke_id}`, step: 'review', invoke_id: rev.invoke_id, kind: 'invoke' });
+        }
+      }
+      return out;
     };
     const collectRunCandidateInputs = (rEvents) => {
       const inputs = [];
@@ -869,32 +1073,12 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
         ? deliveryActivity.runs
         : [{ manifest, events }];
       const candidateInputs = new Set();
-      runs = rawRuns.map(r => {
-        const rIsInitial = gm.isInitialDesignManifest(r.manifest);
-        const rEvents = Array.isArray(r.events) ? r.events : [];
-        const rEnd = runner.resolveEffectiveRunEnd(rEvents);
-        const rEvidence = rIsInitial ? null : work.readWorkUnitCompletion(native.root, r.manifest.feature, r.manifest.run_id);
-        const rTools = rEvidence?.candidateSha256
-          ? readRunTools(r.manifest.feature, r.manifest.run_id, rEvents, rEvidence.candidateSha256)
-          : [];
-        for (const p of collectRunCandidateInputs(rEvents)) candidateInputs.add(p);
-        return {
-          run_id: r.manifest.run_id,
-          feature: r.manifest.feature,
-          report_dir: r.manifest.report_dir,
-          is_initial: rIsInitial,
-          actor: manifestActor(r.manifest),
-          run_end: rEnd ?? null,
-          evidence: rEvidence ?? null,
-          tools: rTools,
-          events: rEvents,
-        };
-      });
 
       let sourceInfo = null;
       let pubDetail = null;
       let designAccepted = false;
       let designKind = 'none';
+      let bpRead = null;
       try {
         const src = design.readInitialDesignSource(native.root, native.frameworkRoot, manifest);
         if (src?.intake && !src.originGap) {
@@ -915,7 +1099,7 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
               ? Boolean(pubMod.compactPublicationBound(reqOpts)) : false;
           } else if (bpPolicy !== 'none' && bpPolicy !== 'trivial') {
             designKind = 'full';
-            const bpRead = readBlueprint(native.root, manifest.feature, 'draft');
+            bpRead = readBlueprint(native.root, manifest.feature, 'draft');
             designAccepted = Boolean(bpRead.status === 'ok' && bpRead.admitted && bpRead.blueprint?.review_summary?.admission?.status === 'pass');
           }
           sourceInfo = {
@@ -928,12 +1112,47 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
         }
       } catch {}
 
+      runs = rawRuns.map(r => {
+        const rIsInitial = gm.isInitialDesignManifest(r.manifest);
+        const rEvents = Array.isArray(r.events) ? r.events : [];
+        const rEnd = runner.resolveEffectiveRunEnd(rEvents);
+        const rEvidence = rIsInitial ? null : work.readWorkUnitCompletion(native.root, r.manifest.feature, r.manifest.run_id);
+        const rTools = rEvidence?.candidateSha256
+          ? readRunTools(r.manifest.feature, r.manifest.run_id, rEvents, rEvidence.candidateSha256)
+          : [];
+        for (const p of collectRunCandidateInputs(rEvents)) candidateInputs.add(p);
+        const accepted = rIsInitial
+          ? extractInitialAcceptedActivities({
+            rRunId: r.manifest.run_id, rFeature: r.manifest.feature, rEvents,
+            designAccepted, designKind, bpRead, pubDetail,
+          })
+          : extractWorkUnitAcceptedActivities(native.root, {
+            runId: r.manifest.run_id, feature: r.manifest.feature, reportDir: r.manifest.report_dir,
+            events: rEvents, runEnd: rEnd, evidence: rEvidence, tools: rTools,
+            deliveredChanges: typeof work.authorChanges === 'function' ? (work.authorChanges(native.root, rEvents) ?? []) : [],
+          });
+        return {
+          run_id: r.manifest.run_id,
+          feature: r.manifest.feature,
+          report_dir: r.manifest.report_dir,
+          created_at: r.manifest.created_at ?? null,
+          is_initial: rIsInitial,
+          actor: manifestActor(r.manifest),
+          run_end: rEnd ?? null,
+          evidence: rEvidence ?? null,
+          tools: rTools,
+          accepted_activities: accepted,
+          events: rEvents,
+        };
+      });
+
       return {
         kind: 'initial_design_delivery',
         feature: manifest.feature,
         run_id: manifest.run_id,
         request_run_id: runId,
         report_dir: manifest.report_dir,
+        created_at: manifest.created_at ?? null,
         actor: manifestActor(manifest),
         verification_only: Boolean(design.initialDesignVerificationOnly(manifest)),
         complete: proj.complete === true,
@@ -961,12 +1180,18 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
       ? readRunTools(manifest.feature, manifest.run_id, events, evidence.candidateSha256)
       : [];
     const candidateInputs = [...new Set(collectRunCandidateInputs(events))];
+    const accepted = extractWorkUnitAcceptedActivities(native.root, {
+      runId: manifest.run_id, feature: manifest.feature, reportDir: manifest.report_dir,
+      events, runEnd: end, evidence, tools,
+      deliveredChanges: typeof work.authorChanges === 'function' ? (work.authorChanges(native.root, events) ?? []) : [],
+    });
     return {
       kind: 'goal_run',
       feature: manifest.feature,
       run_id: manifest.run_id,
       request_run_id: runId,
       report_dir: manifest.report_dir,
+      created_at: manifest.created_at ?? null,
       actor: manifestActor(manifest),
       verification_only: end?.completion_target === 'verification',
       complete: evidence?.completionEligible === true,
@@ -979,11 +1204,13 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
         run_id: manifest.run_id,
         feature: manifest.feature,
         report_dir: manifest.report_dir,
+        created_at: manifest.created_at ?? null,
         is_initial: false,
         actor: manifestActor(manifest),
         run_end: end ?? null,
         evidence: evidence ?? null,
         tools,
+        accepted_activities: accepted,
         events,
       }],
       run_end: end ?? null,
