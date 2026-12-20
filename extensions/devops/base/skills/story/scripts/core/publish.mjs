@@ -104,7 +104,7 @@ function collectStoryReferencedAbs(docAbs, docText) {
   return referenced;
 }
 
-export function computeSelectionSha256(locator, requestFile, document, attachments) {
+function computeSelectionSha256(locator, requestFile, document, attachments) {
   const sortedAtts = (attachments ?? [])
     .map(a => ({ path: a.path, remote_name: a.remote_name, sha256: a.sha256 }))
     .sort((a, b) => (a.remote_name < b.remote_name ? -1 : a.remote_name > b.remote_name ? 1 : 0));
@@ -739,13 +739,13 @@ export async function managedArchive(input) {
   if (hasFramework(root)) {
     const entries = evaluateDevopsEntries(root, null, { purpose: 'archive' });
     const policyRow = entries.selected_bindings.find(b => b.id === 'story-policy');
-    if (!['ready', 'not_adapted'].includes(entries.status) || entries.problems.length > 0) {
-      recordUnsent();
-      return waiting('binding_unavailable', `本单归档所需安装绑定未就位（${entries.status}），保留原件，未发送。`);
-    }
     if (!policyRow || !policyRow.selected || !policyRow.scheduled) {
       recordUnsent();
       return waiting('policy_required', '当前安装尚未启用企业独审成文规则（story-policy），受管归档未开放，保留原件，未发送。');
+    }
+    if (!['ready', 'not_adapted'].includes(entries.status) || entries.problems.length > 0) {
+      recordUnsent();
+      return waiting('binding_unavailable', `本单归档所需安装绑定未就位（${entries.status}），保留原件，未发送。`);
     }
 
     try {

@@ -2018,3 +2018,122 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 S14 离线回归
     scenario: S14-1
+  test_figure_view.py::ExistingFigures::test_rework_r04_r15_source_binding_stale_mirror_and_exact_cli_write:
+    group: C
+    clauses:
+    - C4
+    - E4
+    stage: S10
+    capability: 受管成图源绑定、旧图失效与精确 CLI 写域
+    guard: 改源后仍复判旧 SVG 为可用、普通 prepare 静默覆写损坏块或 CLI 写域越界写兄弟文件
+    entry: story-tool.mjs write-figure 与 story-cli view --mode status/prepare
+    upstream: 候选版 Maison 与隔离消费仓
+    consequence: 二输入打源摘要，改源并同步后旧 SVG 标 svg-stale，普通 prepare 拒覆写损坏块，精确写域拦兄弟文件
+    legal_variant: 同源未变时显示件仍为 display_ready
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 1 R04/R15 对照
+    scenario: S10-1
+  test_neutral_knowledge.py::ActiveKnowledge::test_rework_r17_no_false_positive_on_project_hooks_or_prose_table:
+    group: D
+    clauses:
+    - D9
+    stage: S06
+    capability: 项目知识自检防误报
+    guard: 合法项目路径 src/hooks/ 与普通阶段词对比表被误拒，同时真实插件机制坐标仍被拦截
+    entry: adapt-scan.mjs --status
+    upstream: 隔离消费仓与项目知识清单
+    consequence: 项目路径与普通对照表通过 selfCheck，真实插件机制路径 base/hooks/blueprint/author.md 仍判 FAIL
+    legal_variant: 正常项目知识不变仍为 PASS
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 1 R17 对照
+    scenario: S06-1
+  test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_group1_rework_r13_r14_explicit_review_gif_svg_receipt_and_footnotes:
+    group: A
+    clauses:
+    - A1
+    - A2
+    stage: S02
+    capability: 取材与回执核验、脚注提取与个人凭据隔离
+    guard: 显式本地目录误排 review/、gif/svg 类型分裂、篡改回执文件冒认系统原件、Word 脚注静默丢失或读取宿主个人配置
+    entry: story-cli init / import / fetch-source.mjs / docx-svg.py
+    upstream: 隔离消费仓与含脚注 Word / gif / svg 夹具
+    consequence: 显式目录保 review/、gif/svg 统一归图、篡改回执拒收、脚注写入可读稿、移除个人凭据回退
+    legal_variant: 默认 inbox 仍排除 review/，真实有效回执仍通过
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 1 R13/R14 对照
+    scenario: S02-1
+  test_s03_story_and_svg.py::StoryDraft::test_rework_r08_r10_policy_casing_titles_comments_and_code_placeholders:
+    group: B
+    clauses:
+    - B2
+    - B7
+    stage: S09
+    capability: 规则单号大小写还原与宽松结构校验
+    guard: 小写单号误判免稿、等价章名被硬比字面、HTML 注释内验收号冒充可见或代码模板语法误判占位词
+    entry: story-policy.mjs 与 story-cli check --json
+    upstream: 隔离消费仓与十章样例稿
+    consequence: user_messages 还原 ARX17、area-picker 仍免稿、等价章名与代码模板放行、HTML 注释内验收号不计数、裸占位词仍拦
+    legal_variant: 原有十章标准标题与可见验收编号仍通过
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 1 R08/R10 对照
+    scenario: S09-1
+  test_s06_update_and_usage.py::Update::test_rework_r12_external_missing_version_and_editable_views_attachments:
+    group: E
+    clauses:
+    - E1
+    - E2
+    stage: S12
+    capability: 外来批注版本核验与图预览/附件编辑白名单
+    guard: 外来批注缺 64 位 version 凭相同锚点绕过冲突，或 AR/story-src/views 与 AR/attachments 被拒绝作为更新目标
+    entry: story-cli update --action inputs
+    upstream: 隔离消费仓与现稿
+    consequence: 缺 version 外来批注标冲突并转 original_request，views 与 attachments 可作为合法 targets
+    legal_variant: 同稿局部措辞无 external 标记仍按作者路径推进
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 1 R12 对照
+    scenario: S12-1
+  test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_rework_r07_observer_direct_trivial_policy_required_and_review_verified_boundary:
+    group: G
+    clauses:
+    - G1
+    - G3
+    stage: S15
+    capability: 观察端直接微型成文识别与独立审读边界
+    guard: 无蓝图且原话无 local/archive 字面时漏读直接请求，或由 archived/插件自报反推已审
+    entry: observe_target.mjs 与 end_target.story_delivery
+    upstream: 候选版 Maison 直接出版与隔离消费仓
+    consequence: 无蓝图规则成文可解析同请求与输出根，缺宿主原件记未核，archived 缺 ready 判词不记 review_verified
+    legal_variant: 真实已审直接稿报告 structure_ok、native_accepted 与 review_verified 均为 True
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 1 R07 对照
+    scenario: S15-1
+  test_usage.py::WriteProtection::test_rework_r05_r06_direct_evidence_stable_id_actor_preservation_and_no_second_ledger:
+    group: I
+    clauses:
+    - I2
+    - I4
+    - I8
+    stage: S14
+    capability: 直接微改结构化证据、稳定工号与旧轮补记保身份
+    guard: 纯文本编译日志或无目标 JSON 冒充完成、同活重编译重复计账、平行耗时账本残留或旧轮补记覆盖新身份
+    entry: story-cli usage --finalize --direct
+    upstream: 隔离消费仓与检查结果原件
+    consequence: 文本日志与缺正证/缺目标 JSON 被拒，同目标重编译幂等，仅写 usage-pending.json，旧轮补记不覆盖较新 agent/model
+    legal_variant: 新工作 ID 正常累计并保持严格 schema 1
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 1 R05/R06 对照
+    scenario: S14-1

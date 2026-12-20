@@ -14,15 +14,7 @@
 
 先看当前路径、条件和结果哪里容易读错。图义错误先改正式源；现有内嵌 Mermaid 已能正确判断就保留。需要重排时，按[如何组织图面](../reference/svg.md#如何组织图面)在本次获准写域内制作同义图和查看件，同宽对读后随本稿交回。**不要在这次受管写作中运行 `view / update` 或另办一次独立更新。**
 
-- 签发正文路径去掉末尾 `/AR/story.md` 即为下例目录前缀（仍从工程根起算）。以图号 `flow` 为例，在正文中使用同号图块并保留正式 Mermaid 原文在 `<前缀>/AR/story-src/figures/flow.mmd`、可编辑增强稿在 `<前缀>/AR/story-src/figures/flow.svg`：
-
-```text
-<!-- story-figure:flow:begin -->
-
-![flow](figures/publish/flow.svg)
-
-<!-- story-figure:flow:end -->
-```
+- 签发正文路径去掉末尾 `/AR/story.md` 即为下例目录前缀（仍从工程根起算）。以图号 `flow` 为例，在正文中使用同号图块（首尾标注 `<!-- story-figure:flow:begin -->` 与 `<!-- story-figure:flow:end -->`，中间放指向相对 `AR/story.md` 的 `figures/publish/flow.svg` 的 Markdown 图片引用），并保留正式 Mermaid 原文在 `<前缀>/AR/story-src/figures/flow.mmd`、可编辑增强稿在 `<前缀>/AR/story-src/figures/flow.svg`。
 
 - 在同次许可内调用 `story_tool("story-local-tool", ["<前缀>/AR/story-src/figures/flow.svg", "<前缀>/AR/story-src/figures/flow.mmd"], ["<前缀>/AR/figures/publish/flow.svg", "<前缀>/AR/story-src/views/flow.png"])` 一次生成带图源绑定的正式显示副本与 PNG 查看件（实际目录前缀与图号按本次实物替换）。原型或授权随稿原件副本经同一工具同字节复制到 `AR/attachments/`；不随稿的本地增强图或只读原件副本放 `AR/figures/local/`、`AR/figures/original/`。显示副本和 PNG 不得反充 `editor_sources`。无本地渲染器时保留正式 Mermaid 或已有已核图并交代未实看范围，不写占位图或越界目录。
 

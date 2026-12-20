@@ -811,11 +811,7 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
 
     const readRunTools = (rFeature, rRunId, rEvents, candidateSha) => {
       if (!candidateSha || typeof work.readCurrentWorkUnitTools !== 'function') return [];
-      try {
-        return work.readCurrentWorkUnitTools(native.root, rFeature, rRunId, rEvents, candidateSha) ?? [];
-      } catch {
-        return [];
-      }
+      return work.readCurrentWorkUnitTools(native.root, rFeature, rRunId, rEvents, candidateSha) ?? [];
     };
     const collectRunCandidateInputs = (rEvents) => {
       const inputs = [];

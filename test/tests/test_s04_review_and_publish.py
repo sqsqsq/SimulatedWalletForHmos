@@ -180,11 +180,16 @@ class NativePublication(unittest.TestCase):
                   const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
                   const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
                   const locDir = path.join(outRoot, 'AR', 'figures', 'local');
+                  const srcDir = path.join(outRoot, 'AR', 'story-src', 'figures');
                   fs.mkdirSync(pubDir, { recursive: true });
                   fs.mkdirSync(locDir, { recursive: true });
+                  fs.mkdirSync(srcDir, { recursive: true });
                   fs.writeFileSync(path.join(pubDir, 'f1.svg'), cfg.svg1, 'utf8');
                   fs.writeFileSync(path.join(pubDir, 'f2.svg'), cfg.svg2, 'utf8');
                   fs.writeFileSync(path.join(locDir, 'l1.svg'), cfg.svgLocal, 'utf8');
+                  fs.writeFileSync(path.join(srcDir, 'f1.svg'), cfg.svg1, 'utf8');
+                  fs.writeFileSync(path.join(srcDir, 'f2.svg'), cfg.svg2, 'utf8');
+                  fs.writeFileSync(path.join(srcDir, 'l1.svg'), cfg.svgLocal, 'utf8');
                   const storyFile = path.resolve(projectRoot, guard.storyScope.document);
                   fs.mkdirSync(path.dirname(storyFile), { recursive: true });
                   const body = cfg.draft + '\n\n![f1](figures/publish/f1.svg)\n![f2](figures/publish/f2.svg)\n![l1](figures/local/l1.svg)\n';
@@ -203,9 +208,9 @@ class NativePublication(unittest.TestCase):
                     document: guard.storyScope.document,
                     resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg')), rel(path.join(locDir, 'l1.svg'))],
                     editor_sources: [
-                      { resource: rel(path.join(pubDir, 'f1.svg')), source: guard.storyScope.document + '#fig-1' },
-                      { resource: rel(path.join(pubDir, 'f2.svg')), source: guard.storyScope.document + '#fig-2' },
-                      { resource: rel(path.join(locDir, 'l1.svg')), source: guard.storyScope.document + '#loc-1' },
+                      { resource: rel(path.join(pubDir, 'f1.svg')), source: rel(path.join(srcDir, 'f1.svg')) },
+                      { resource: rel(path.join(pubDir, 'f2.svg')), source: rel(path.join(srcDir, 'f2.svg')) },
+                      { resource: rel(path.join(locDir, 'l1.svg')), source: rel(path.join(srcDir, 'l1.svg')) },
                     ],
                     view_paths: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg'))],
                   });
@@ -310,10 +315,14 @@ class NativePublication(unittest.TestCase):
                   const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
                   const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
                   const locDir = path.join(outRoot, 'AR', 'figures', 'local');
-                  fs.mkdirSync(pubDir, { recursive: true }); fs.mkdirSync(locDir, { recursive: true });
+                  const srcDir = path.join(outRoot, 'AR', 'story-src', 'figures');
+                  fs.mkdirSync(pubDir, { recursive: true }); fs.mkdirSync(locDir, { recursive: true }); fs.mkdirSync(srcDir, { recursive: true });
                   fs.writeFileSync(path.join(pubDir, 'f1.svg'), cfg.svg1, 'utf8');
                   fs.writeFileSync(path.join(pubDir, 'f2.svg'), cfg.svg2, 'utf8');
                   fs.writeFileSync(path.join(locDir, 'l1.svg'), cfg.svgLocal, 'utf8');
+                  fs.writeFileSync(path.join(srcDir, 'f1.svg'), cfg.svg1, 'utf8');
+                  fs.writeFileSync(path.join(srcDir, 'f2.svg'), cfg.svg2, 'utf8');
+                  fs.writeFileSync(path.join(srcDir, 'l1.svg'), cfg.svgLocal, 'utf8');
                   const storyFile = path.resolve(projectRoot, guard.storyScope.document);
                   fs.mkdirSync(path.dirname(storyFile), { recursive: true });
                   fs.writeFileSync(storyFile, cfg.draft + '\n\n![f1](figures/publish/f1.svg)\n![f2](figures/publish/f2.svg)\n![l1](figures/local/l1.svg)\n', 'utf8');
@@ -322,9 +331,9 @@ class NativePublication(unittest.TestCase):
                     status: 'ready', document: guard.storyScope.document,
                     resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg')), rel(path.join(locDir, 'l1.svg'))],
                     editor_sources: [
-                      { resource: rel(path.join(pubDir, 'f1.svg')), source: guard.storyScope.document + '#f1' },
-                      { resource: rel(path.join(pubDir, 'f2.svg')), source: guard.storyScope.document + '#f2' },
-                      { resource: rel(path.join(locDir, 'l1.svg')), source: guard.storyScope.document + '#l1' },
+                      { resource: rel(path.join(pubDir, 'f1.svg')), source: rel(path.join(srcDir, 'f1.svg')) },
+                      { resource: rel(path.join(pubDir, 'f2.svg')), source: rel(path.join(srcDir, 'f2.svg')) },
+                      { resource: rel(path.join(locDir, 'l1.svg')), source: rel(path.join(srcDir, 'l1.svg')) },
                     ],
                     view_paths: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg'))],
                   }), guard);
@@ -393,9 +402,13 @@ class NativePublication(unittest.TestCase):
                 const author = async (_i, guard) => {
                   const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
                   const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
+                  const srcDir = path.join(outRoot, 'AR', 'story-src', 'figures');
                   fs.mkdirSync(pubDir, { recursive: true });
+                  fs.mkdirSync(srcDir, { recursive: true });
                   fs.writeFileSync(path.join(pubDir, 'f1.svg'), cfg.svg1, 'utf8');
                   fs.writeFileSync(path.join(pubDir, 'unref-old.svg'), cfg.svg2, 'utf8');
+                  fs.writeFileSync(path.join(srcDir, 'f1.svg'), cfg.svg1, 'utf8');
+                  fs.writeFileSync(path.join(srcDir, 'unref-old.svg'), cfg.svg2, 'utf8');
                   const storyFile = path.resolve(projectRoot, guard.storyScope.document);
                   fs.mkdirSync(path.dirname(storyFile), { recursive: true });
                   fs.writeFileSync(storyFile, cfg.draft + '\n\n![f1](figures/publish/f1.svg)\n', 'utf8');
@@ -404,8 +417,8 @@ class NativePublication(unittest.TestCase):
                     status: 'ready', document: guard.storyScope.document,
                     resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'unref-old.svg'))],
                     editor_sources: [
-                      { resource: rel(path.join(pubDir, 'f1.svg')), source: guard.storyScope.document + '#f1' },
-                      { resource: rel(path.join(pubDir, 'unref-old.svg')), source: guard.storyScope.document + '#old' },
+                      { resource: rel(path.join(pubDir, 'f1.svg')), source: rel(path.join(srcDir, 'f1.svg')) },
+                      { resource: rel(path.join(pubDir, 'unref-old.svg')), source: rel(path.join(srcDir, 'unref-old.svg')) },
                     ],
                     view_paths: [rel(path.join(pubDir, 'f1.svg'))],
                   }), guard);
