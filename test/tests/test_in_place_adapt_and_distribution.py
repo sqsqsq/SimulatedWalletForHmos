@@ -19,7 +19,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
 import publish_to_demo as pub  # noqa: E402
 import shared_state  # noqa: E402
-from ext_workspace import DEV_SOURCE, link_framework  # noqa: E402
+from ext_workspace import DEV_SOURCE, git_init_excluding_framework, link_framework  # noqa: E402
 
 HARNESS = REPO_ROOT / "demo" / "framework" / "harness"
 REG_TS = str(HARNESS / "node_modules" / "ts-node" / "register" / "transpile-only")
@@ -809,6 +809,8 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             run_clean(["node", "-r", reg_ts, "scripts/extension.ts", "disable", "--project-root", str(git_ws),
                        "--ability", "devops", "--binding", "story-archive-action"], git_ws / "framework/harness")
             git_init_excluding_framework(git_ws)
+            run_clean(["git", "-C", str(git_ws), "add", "pkg/manifest.yaml"], git_ws)
+            run_clean(["git", "-C", str(git_ws), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "pre-upgrade"], git_ws)
             self.assertEqual("installed", pub.install_extension(DEV_SOURCE, git_ws).status)
             git_ent = json.loads(run_clean(
                 ["node", str(git_ws / "pkg/devops/base/skills/story-adaptation/scripts/entries.mjs"),

@@ -611,4 +611,4 @@ class StoryDraft(unittest.TestCase):
             story.write_text(mis_tagged, encoding="utf8")
             bad_tag = invoke(root, "check", "--feature", "R10CHK", ok=False)
             self.assertFalse(bad_tag["structure_ok"], bad_tag)
-            self.assertTrue(any("标记" in p or "为空" in p for p in bad_tag["problems"]), bad_tag["problems"])
+            self.assertTrue(any("缺少正文" in p or "标记" in p for p in bad_tag["problems"]), bad_tag["problems"])

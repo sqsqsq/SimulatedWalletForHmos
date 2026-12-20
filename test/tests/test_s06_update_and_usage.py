@@ -495,7 +495,7 @@ class Update(unittest.TestCase):
         self.action("inputs", "--request", "未交回即撤回", uid="unconfirmed-rst", data={"targets": [STORY]})
         unknown_edit = self.story.read_text(encoding="utf8") + "\n外部未确认改动。\n"
         self.story.write_text(unknown_edit, encoding="utf8")
-        blocked_rst = self.action("restore", uid="unconfirmed-rst", ok=True)
+        blocked_rst = self.action("restore", uid="unconfirmed-rst", ok=False)
         self.assertEqual("restore_blocked", blocked_rst["status"], blocked_rst)
         self.assertEqual("no_confirmed_after_snapshot", blocked_rst["reason"], blocked_rst)
         self.assertEqual(unknown_edit, self.story.read_text(encoding="utf8"), "未知改动不得被自动覆盖")

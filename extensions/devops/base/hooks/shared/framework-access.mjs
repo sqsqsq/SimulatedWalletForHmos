@@ -4,6 +4,7 @@
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
+import { sha256Hex } from './paths.mjs';
 import { markdownLinks } from '../../skills/story/scripts/core/story-check.mjs';
 
 const loaded = new Map();
@@ -618,16 +619,16 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
     const r = path.relative(outAbs, docAbs);
     if (!r || r.startsWith('..') || path.isAbsolute(r)) outputRootMismatch = true;
   }
-  const explicitDeliverables = new Set();
+  const explicitAttachments = new Set();
   for (const list of [
-    prepared.intake?.deliverables,
-    prepared.intake?.explicit_deliverables,
-    pubDoc?.explicit_deliverables,
+    prepared.intake?.authorized_attachments,
+    prepared.intake?.explicit_attachments,
+    pubDoc?.explicit_attachments,
   ]) {
     if (!Array.isArray(list)) continue;
     for (const entry of list) {
       const name = typeof entry === 'string' ? entry.trim() : (typeof entry?.remote_name === 'string' ? entry.remote_name.trim() : '');
-      if (name) explicitDeliverables.add(name);
+      if (name) explicitAttachments.add(name);
     }
   }
   return {
@@ -640,7 +641,7 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
     material_sources: prepared.materialSources ?? [],
     current_scope_items: prepared.currentScopeItems ?? [],
     formal_requirement_items: prepared.formalRequirementItems ?? [],
-    explicit_deliverables: [...explicitDeliverables],
+    explicit_attachments: [...explicitAttachments],
     policy: prepared.intake?.policy ?? null,
     design_intent: prepared.intake?.design_intent ?? null,
     output_root: outputRoot,

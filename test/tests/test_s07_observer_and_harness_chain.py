@@ -172,7 +172,11 @@ def _repair_first_figure_and_add_second(root: Path, first_fig: str, fid: str = "
         raise AssertionError(f"新增第二张正式图异常：before={before}, after={after}")
     second_fig = added[0]
     (feat / "AR" / "figures" / f"{second_fig}.svg").write_text("<svg>", encoding="utf-8")
-    (feat / "AR" / "figures" / f"{first_fig}.svg").write_text(_SVG_DRAFT, encoding="utf-8")
+    first_mmd = (feat / "AR" / "story-src" / "figures" / f"{first_fig}.mmd").read_text(encoding="utf-8").replace("\r\n", "\n")
+    first_sha = _sha(first_mmd.encode("utf-8"))
+    (feat / "AR" / "figures" / f"{first_fig}.svg").write_text(
+        f"<!-- story-figure-source-sha256:{first_sha} -->\n" + _SVG_DRAFT, encoding="utf-8"
+    )
     return second_fig
 
 

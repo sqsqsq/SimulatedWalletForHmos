@@ -37,8 +37,8 @@ export function readAdaptation(root, dir, manifest) {
 function readPriorHostManifest(projectRoot, extDir, currentHostText) {
   const topRes = spawnSync('git', ['-C', projectRoot, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
   if (topRes.status !== 0 || !topRes.stdout) return null;
-  const gitTop = path.resolve(topRes.stdout.trim());
-  const relRoot = path.relative(gitTop, path.resolve(projectRoot)).split(path.sep).join('/');
+  const gitTop = fs.realpathSync(topRes.stdout.trim());
+  const relRoot = path.relative(gitTop, fs.realpathSync(projectRoot)).split(path.sep).join('/');
   if (relRoot.startsWith('..')) return null;
   const prefix = relRoot && relRoot !== '.' ? `${relRoot}/` : '';
   const relManifest = `${prefix}${extDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/manifest.yaml`;

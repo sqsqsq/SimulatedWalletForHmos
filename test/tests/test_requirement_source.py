@@ -129,7 +129,7 @@ class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
                 self.assertEqual((1, "local", "source_empty"), (code, empty["mode"], empty["reason"]), err)
             adapter_refused = []
             for fid in LOCAL:
-                code, out, err = run_story("fetch", fid, mcp_token, "--out", f"doc/features/{fid}/inbox/fetch-probe",
+                code, out, err = run_story("fetch", fid, "--out", f"doc/features/{fid}/inbox/fetch-probe",
                                            "--project-root", str(root), system=system)
                 adapter_refused.append(code != 0 and out is None and "本地需求" in err)
             self.assertEqual([True] * len(LOCAL), adapter_refused)

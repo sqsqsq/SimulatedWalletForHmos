@@ -164,9 +164,10 @@ export function readPublishHistory(featureRoot, query = {}) {
   const archives = confirmed.filter(op => {
     const item = op.items[target];
     const original = item.before?.sha256;
+    const expectedWrittenSha = item.expected_remote_body_sha256 ?? item.local_sha256;
     if (op.kind !== 'archive' || item.mode === 'verify_readback' || !item.before?.path
-      || !HEX64.test(String(original ?? '')) || original === item.local_sha256
-      || item.local_sha256 !== observed(op).sha256) return false;
+      || !HEX64.test(String(original ?? '')) || original === expectedWrittenSha
+      || expectedWrittenSha !== observed(op).sha256) return false;
     return Boolean(item.written_at || (item.readback.after_pending && item.expected_remote_sha256 === original));
   });
   const archive = query.archive_id ? archives.find(op => op.id === query.archive_id) : archives.at(-1);
@@ -226,9 +227,10 @@ function findCrossRootConfirmedSameRemote(root, locator, primaryRoot, docSha, at
     try { h = readPublishHistory(dir, { feature: locator }); } catch { continue; }
     for (const op of [...h.all].reverse()) {
       if (op.kind !== 'archive' || op.status === 'not_written') continue;
-      if (op.items?.[BODY]?.readback?.sha256 !== docSha) continue;
+      const expDoc = op.items?.[BODY]?.expected_remote_body_sha256 ?? docSha;
+      if (op.items?.[BODY]?.local_sha256 !== docSha || op.items?.[BODY]?.readback?.sha256 !== expDoc) continue;
       const cr = op.composite_readback;
-      if (cr?.document?.sha256 === docSha && Array.isArray(cr.attachments)
+      if (cr?.document?.sha256 === expDoc && Array.isArray(cr.attachments)
         && wanted.every(w => cr.attachments.some(a => a.remote_name === w.remote_name && a.sha256 === w.sha256))) {
         return { root: dir, op };
       }
@@ -376,7 +378,7 @@ function validatePayloadShape(payload) {
   return null;
 }
 
-function checkLocalDeliverables(root, featureRoot, document, attachments, basis, options = {}) {
+function checkLocalArtifacts(root, featureRoot, document, attachments, basis, options = {}) {
   const docAbs = resolveAuthorizedPath(root, [featureRoot], path.resolve(root, document.path));
   if (!fs.existsSync(docAbs) || !fs.statSync(docAbs).isFile()) {
     return { ok: false, reason: 'document_missing', message: `本地正文缺失：${document.path}` };
@@ -801,10 +803,10 @@ export async function managedArchive(input) {
   }
 
   // 5) 核实际正文与附件字节、用途及交付目录无未获准旧件
-  const localCheck = checkLocalDeliverables(root, feature, document, attachments, basis, {
+  const localCheck = checkLocalArtifacts(root, feature, document, attachments, basis, {
     subjectId: subject_id,
     editorSources: managed?.publication_doc?.draft?.editor_sources ?? [],
-    explicitlyNamedRemotes: new Set(managed?.explicit_deliverables ?? []),
+    explicitlyNamedRemotes: new Set(managed?.explicit_attachments ?? []),
   });
   if (!localCheck.ok) {
     recordUnsent();
@@ -1006,7 +1008,7 @@ export async function publish(paths, flags, values) {
     const pubFileAbs = managed.publication_file ? path.resolve(root, managed.publication_file) : null;
     const pubBeforeBytes = pubFileAbs && fs.existsSync(pubFileAbs) ? fs.readFileSync(pubFileAbs) : null;
 
-    const localCheck = checkLocalDeliverables(
+    const localCheck = checkLocalArtifacts(
       root,
       outputRootAbs,
       draft.document,
@@ -1015,7 +1017,7 @@ export async function publish(paths, flags, values) {
       {
         subjectId: ctx.subject_id || null,
         editorSources: draft.editor_sources ?? [],
-        explicitlyNamedRemotes: new Set(managed.explicit_deliverables ?? []),
+        explicitlyNamedRemotes: new Set(managed.explicit_attachments ?? []),
       },
     );
     if (!localCheck.ok) {

@@ -71,6 +71,10 @@ class NativePublication(unittest.TestCase):
             item.clear()
             item["readback"]={"revision":"2","sha256":doc_sha}
             history.write_text(json.dumps(doc),encoding="utf8")
+            # R02: 缺全范围 composite_readback 且远端不可核时，不得用正文+空数组臆拼全范围
+            self.assertEqual("write_state_unknown",action(True)["reason"])
+            doc["archive"]["composite_readback"]={"revision":"2","sha256":comp_base,"document":{"sha256":doc_sha},"attachments":[]}
+            history.write_text(json.dumps(doc),encoding="utf8")
             before=history.read_bytes()
             self.assertEqual("success",action(True)["status"])
             written_receipt = json.loads(receipt.read_bytes())

@@ -51,7 +51,11 @@ const MODES = ['archive', 'restore', 'fetch'];
 function resolveAdapterToken() {
   const tokScript = path.join(__dirname, 'token.js');
   if (!fs.existsSync(tokScript)) return null;
-  const r = spawnSync(process.execPath, [tokScript], { cwd: PROJECT_ROOT, encoding: 'utf8', timeout: 30000 });
+  const r = spawnSync(process.execPath, [tokScript], {
+    cwd: fs.existsSync(PROJECT_ROOT) ? PROJECT_ROOT : __dirname,
+    encoding: 'utf8',
+    timeout: 30000,
+  });
   const out = String(r.stdout || '').trim().split(/\r?\n/)[0]?.trim();
   return r.status === 0 && out ? out : null;
 }
