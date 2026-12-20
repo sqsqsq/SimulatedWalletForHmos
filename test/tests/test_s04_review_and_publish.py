@@ -30,12 +30,20 @@ class NativePublication(unittest.TestCase):
             request = report/"request.json"
             request.write_text("{}",encoding="utf8")
             receipt = report/"publication-test.receipt.json"
-            payload = dict(locator="AR17",blueprint_id="AR17",component_id="main",
-                           request_file=request.relative_to(root).as_posix(),
-                           design={"kind":"compact","revision":1,"sha256":"d"*64},
-                           document={"path":story.relative_to(root).as_posix(),
-                                     "sha256":hashlib.sha256(story.read_bytes()).hexdigest()},
-                           baseline={"revision":"1","sha256":"b"*64})
+            doc_sha = hashlib.sha256(story.read_bytes()).hexdigest()
+            comp_base = hashlib.sha256(json.dumps([doc_sha, []], separators=(",", ":")).encode("utf8")).hexdigest()
+            payload = dict(
+                locator="AR17",
+                subject_id="AR17",
+                request_file=request.relative_to(root).as_posix(),
+                basis={"kind":"compact","sha256":"c"*64,"design":{"revision":1,"sha256":"d"*64,"review_sha256":"e"*64}},
+                document={"path":story.relative_to(root).as_posix(),"sha256":doc_sha},
+                attachments=[],
+                baseline={"revision":"1","sha256":"b"*64},
+            )
+            op_id = hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf8")).hexdigest()
+            # 启用 story-policy 使新写走到原生独审校验（未启用时则先返回 policy_required）
+            self._set_binding(root, "story-policy", True)
             def action(recover):
                 return native(root, """
                   const api=utils('design-extension-action');
@@ -43,7 +51,8 @@ class NativePublication(unittest.TestCase):
                     'devops',frameworkRoot).filter(b=>b.kind==='action' && b.enabled);
                   api.runDesignExtensionAction(projectRoot,action,{project_root:projectRoot,...JSON.parse(args[0])},
                     {frameworkRoot}).then(res=>console.log(JSON.stringify(res)));
-                """,json.dumps(dict(payload,feature_dir="doc/features/AR17",receipt_path=receipt.relative_to(root).as_posix(),
+                """,json.dumps(dict(payload,output_root="doc/features/AR17",operation_id=op_id,
+                                    receipt_path=receipt.relative_to(root).as_posix(),
                                     recover_only=recover)))
             self.assertEqual("write_state_unknown", action(True)["reason"])
             self.assertEqual("review_required",action(False)["reason"])
@@ -53,28 +62,351 @@ class NativePublication(unittest.TestCase):
             self.assertEqual("not_written",action(True)["reason"])
             history = feature/"AR/story-src/publish.json"
             item={"pending":True}
-            doc={"schema":1,"feature":"AR17","archive":{"id":"archive-1","seq":1,"payload":payload,
+            doc={"schema":1,"feature":"AR17","archive":{"id":"archive-1","seq":1,"operation_id":op_id,"payload":payload,
                                                          "items":{"AR-design.md":item}}}
             history.write_text(json.dumps(doc),encoding="utf8")
             self.assertEqual("write_state_unknown",action(False)["reason"])
             self.assertEqual("write_state_unknown",action(True)["reason"])
             self.assertFalse(receipt.exists())
             item.clear()
-            item["readback"]={"revision":"2","sha256":payload["document"]["sha256"]}
+            item["readback"]={"revision":"2","sha256":doc_sha}
             history.write_text(json.dumps(doc),encoding="utf8")
             before=history.read_bytes()
             self.assertEqual("success",action(True)["status"])
-            self.assertEqual({**payload,"readback":item["readback"]},json.loads(receipt.read_bytes()))
+            written_receipt = json.loads(receipt.read_bytes())
+            self.assertEqual(op_id, written_receipt["operation_id"])
+            self.assertEqual(doc_sha, written_receipt["expected_document_sha256"])
+            self.assertEqual(comp_base, written_receipt["readback"]["sha256"])
             readback = native(root, """
               const accept = internal('utils/design-publication','readReceipt');
               const pending = JSON.parse(args[0]);
               const right = accept(projectRoot, pending);
-              pending.payload.design.revision++;
+              pending.payload.basis.design.revision++;
               console.log(JSON.stringify([right,accept(projectRoot,pending)]));
             """, json.dumps({"payload":payload,"receipt":receipt.relative_to(root).as_posix(),"plugin":"devops"}))
-            self.assertEqual([item["readback"],None],readback)
+            self.assertEqual([{"revision":"2","sha256":comp_base},None],readback)
             self.assertEqual(before,history.read_bytes())
             self.assertEqual("人改稿 v2",story.read_text(encoding="utf8"))
+
+    def _set_binding(self, root, binding, enabled):
+        harness = root / "framework" / "harness"
+        ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+        cmd = "enable" if enabled else "disable"
+        proc = subprocess.run(
+            ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+             cmd, "--project-root", str(root), "--ability", "devops", "--binding", binding],
+            cwd=str(harness), capture_output=True, text=True, encoding="utf8", timeout=60,
+        )
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+
+    def _setup_system_repo(self, ticket, body_text=b"Remote Original A"):
+        from ext_workspace import git_init_excluding_framework
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name) / "proj"
+        consumer(root)
+        shutil.copytree(ADAPTERS, root/"doc/extensions/devops/adapters")
+        git_init_excluding_framework(root)
+        sys_dir = Path(temp.name) / "system"
+        tdir = sys_dir / ticket
+        tdir.mkdir(parents=True)
+        (tdir/"design.md").write_bytes(body_text)
+        body_sha = hashlib.sha256(body_text).hexdigest()
+        (tdir/"detail.json").write_text(json.dumps({
+            "reqNo": ticket, "type": "AR", "title": f"{ticket} 标题",
+            "sources": {"design.md": {"revision": "v1", "sha256": body_sha}},
+        }), encoding="utf8")
+        home = Path(temp.name) / "host"
+        session = home / "projects" / "offline.jsonl"
+        session.parent.mkdir(parents=True)
+        msgs = [
+            ("m_archive_0", f"按特别简单流程处理 {ticket}，请写业务 Story 并归档到需求系统。"),
+            ("m_archive_1", f"按特别简单流程处理 {ticket} 批次二，请写业务 Story 并归档到需求系统。"),
+            ("m_archive_2", f"按特别简单流程处理 {ticket} 批次三，请写业务 Story 并归档到需求系统。"),
+            ("m_archive_3", f"按特别简单流程处理 {ticket} 批次四，请写业务 Story 并归档到需求系统。"),
+            ("m_local_0", f"按特别简单流程处理 {ticket} 仅本地，只需本地交付业务 Story，不要归档。"),
+            ("m_local_1", f"按特别简单流程处理 {ticket} 独审本地，只需本地交付业务 Story，不要归档。"),
+        ]
+        session.write_text(
+            "\n".join(json.dumps({
+                "type": "user", "uuid": uid, "sessionId": "offline", "cwd": str(root),
+                "timestamp": "2026-12-01T12:00:00Z", "message": {"role": "user", "content": text},
+            }, ensure_ascii=False) for uid, text in msgs) + "\n",
+            encoding="utf8",
+        )
+        return root, sys_dir, tdir, home, session
+
+    def test_s13_managed_archive_e2e_attachments_conflict_and_policy_guard(self):
+        from test_figure_view import svg
+        root, sys_dir, tdir, home, session = self._setup_system_repo("AR17", b"Remote Original A")
+        env = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir), "CLAUDE_CONFIG_DIR": str(home)}
+        svg1 = svg()
+        svg2 = svg().replace("400", "420")
+        svg_local = svg().replace("400", "440")
+
+        def run_managed(uid, enable_policy, extra_rogue=False, mutate_remote=False):
+            self._set_binding(root, "story-policy", enable_policy)
+            script = r"""
+              const auto = utils('automatic-request');
+              const pub = utils('design-publication');
+              const wb = utils('phase-write-boundary');
+              const cfg = JSON.parse(args[0]);
+              (async () => {
+                const prep = await auto.prepareDesignRequestWithSource({
+                  projectRoot, frameworkRoot, blueprintId: 'AR17',
+                  sessionRef: cfg.session + '#' + cfg.uid,
+                  fixedScale: 'trivial',
+                  designIntent: { user_id: cfg.uid, publication: 'archive', archive_locator: 'AR17', source: { plugin_id: 'devops', locator: 'AR17' } },
+                });
+                const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');
+                const runtimeDir = path.join(projectRoot, 'doc', 'reports', 'rt-' + cfg.uid);
+                let authorCalls = 0, reviewCalls = 0;
+                const makeInv = (role, output, guard) => {
+                  const id = `${role}-${Date.now()}-${Math.random().toString(16).slice(2,6)}`;
+                  const rdir = path.join(runtimeDir, 'phases', role, id);
+                  fs.mkdirSync(rdir, { recursive: true });
+                  const rep = path.join(rdir, 'report.md');
+                  fs.writeFileSync(rep, output, 'utf8');
+                  const postSnapshot = wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                  return {
+                    ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
+                    reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
+                    preSnapshot: guard.pre, postSnapshot,
+                  };
+                };
+                const author = async (_instr, guard) => {
+                  authorCalls++;
+                  const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
+                  const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
+                  const locDir = path.join(outRoot, 'AR', 'figures', 'local');
+                  fs.mkdirSync(pubDir, { recursive: true });
+                  fs.mkdirSync(locDir, { recursive: true });
+                  fs.writeFileSync(path.join(pubDir, 'f1.svg'), cfg.svg1, 'utf8');
+                  fs.writeFileSync(path.join(pubDir, 'f2.svg'), cfg.svg2, 'utf8');
+                  fs.writeFileSync(path.join(locDir, 'l1.svg'), cfg.svgLocal, 'utf8');
+                  const storyFile = path.resolve(projectRoot, guard.storyScope.document);
+                  fs.mkdirSync(path.dirname(storyFile), { recursive: true });
+                  const body = cfg.draft + '\n\n![f1](figures/publish/f1.svg)\n![f2](figures/publish/f2.svg)\n![l1](figures/local/l1.svg)\n';
+                  fs.writeFileSync(storyFile, body, 'utf8');
+                  if (cfg.extraRogue) {
+                    const attDir = path.join(outRoot, 'AR', 'attachments');
+                    fs.mkdirSync(attDir, { recursive: true });
+                    fs.writeFileSync(path.join(attDir, 'rogue.txt'), 'unapproved', 'utf8');
+                  }
+                  if (cfg.mutateRemote) {
+                    fs.writeFileSync(path.join(cfg.tdir, 'design.md'), 'Remote Modified Externally', 'utf8');
+                  }
+                  const rel = p => path.relative(projectRoot, p).split(path.sep).join('/');
+                  const out = JSON.stringify({
+                    status: 'ready',
+                    document: guard.storyScope.document,
+                    resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg')), rel(path.join(locDir, 'l1.svg'))],
+                    editor_sources: [
+                      { resource: rel(path.join(pubDir, 'f1.svg')), source: guard.storyScope.document + '#fig-1' },
+                      { resource: rel(path.join(pubDir, 'f2.svg')), source: guard.storyScope.document + '#fig-2' },
+                      { resource: rel(path.join(locDir, 'l1.svg')), source: guard.storyScope.document + '#loc-1' },
+                    ],
+                    view_paths: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg'))],
+                  });
+                  return makeInv('design-publication-author', out, guard);
+                };
+                const verifier = async (_instr, guard) => {
+                  reviewCalls++;
+                  return makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                };
+                const res = await pub.deliverDesignPublication(
+                  { projectRoot, frameworkRoot, blueprintId: 'AR17', requestFile: rf },
+                  'direct', author, runtimeDir, verifier,
+                );
+                const res2 = res.status === 'archived'
+                  ? await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR17', requestFile: rf }, 'direct', author, runtimeDir, verifier)
+                  : null;
+                console.log(JSON.stringify({ res, res2, authorCalls, reviewCalls, requestFile: rf }));
+              })();
+            """
+            harness = root / "framework" / "harness"
+            proc = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e",
+                 "const [projectRoot, ...args] = process.argv.slice(1);"
+                 "const frameworkRoot = projectRoot + '/framework';"
+                 "const fs = require('node:fs'), path = require('node:path');"
+                 "const utils = name => require('./scripts/utils/' + name + '.ts');\n" + script,
+                 str(root), json.dumps({
+                     "uid": uid, "session": str(session), "extraRogue": extra_rogue, "mutateRemote": mutate_remote,
+                     "draft": DRAFT, "svg1": svg1, "svg2": svg2, "svgLocal": svg_local, "tdir": str(tdir),
+                 })],
+                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+
+        # (a) 缺 story-policy：拒绝归档且远端不变
+        no_pol = run_managed("m_archive_0", False)
+        self.assertEqual("waiting", no_pol["res"]["status"])
+        self.assertIn("policy_required", str(no_pol["res"]))
+        self.assertEqual(b"Remote Original A", (tdir/"design.md").read_bytes())
+
+        # (b) AR/attachments/ 含未获准文件：写前拒绝且远端不变
+        rogue = run_managed("m_archive_1", True, extra_rogue=True)
+        self.assertEqual("waiting", rogue["res"]["status"])
+        self.assertIn("unapproved_attachment", str(rogue["res"]))
+        self.assertEqual(b"Remote Original A", (tdir/"design.md").read_bytes())
+
+        # (c) 远端基线被第三方改写：返回 version_conflict 且保留双方
+        conflict = run_managed("m_archive_2", True, mutate_remote=True)
+        self.assertEqual("waiting", conflict["res"]["status"])
+        self.assertIn("version_conflict", str(conflict["res"]))
+        self.assertEqual(b"Remote Modified Externally", (tdir/"design.md").read_bytes())
+
+        # (d) 恢复远端回原基线，正常受管归档：2 张发布图上传、第 3 张本地图不传、写前备份、原生回执有效、重入零重写
+        (tdir/"design.md").write_bytes(b"Remote Original A")
+        ok_run = run_managed("m_archive_3", True)
+        self.assertEqual("archived", ok_run["res"]["status"], ok_run)
+        self.assertEqual("archived", ok_run["res2"]["status"])
+        self.assertEqual(1, ok_run["authorCalls"])
+        self.assertEqual(1, ok_run["reviewCalls"])
+        self.assertEqual(svg1.encode("utf8"), (tdir/"attachments/f1.svg").read_bytes())
+        self.assertEqual(svg2.encode("utf8"), (tdir/"attachments/f2.svg").read_bytes())
+        self.assertFalse((tdir/"attachments/l1.svg").exists())
+        self.assertIn("![f1](figures/publish/f1.svg)", (tdir/"design.md").read_text(encoding="utf8"))
+
+    def test_s13_standalone_archive_succeeds_for_reviewed_local_draft_and_rejects_unreviewed(self):
+        from test_figure_view import svg
+        root, sys_dir, tdir, home, session = self._setup_system_repo("AR18", b"Remote Original A")
+        env = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir), "CLAUDE_CONFIG_DIR": str(home)}
+        svg1 = svg()
+        svg2 = svg().replace("400", "430")
+        svg_local = svg().replace("400", "460")
+
+        def build_local_draft(uid, enable_policy):
+            self._set_binding(root, "story-policy", enable_policy)
+            script = r"""
+              const auto = utils('automatic-request');
+              const pub = utils('design-publication');
+              const wb = utils('phase-write-boundary');
+              const cfg = JSON.parse(args[0]);
+              (async () => {
+                const prep = await auto.prepareDesignRequestWithSource({
+                  projectRoot, frameworkRoot, blueprintId: 'AR18',
+                  sessionRef: cfg.session + '#' + cfg.uid,
+                  fixedScale: 'trivial',
+                  designIntent: { user_id: cfg.uid, publication: 'local', source: { plugin_id: 'devops', locator: 'AR18' } },
+                });
+                const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');
+                const runtimeDir = path.join(projectRoot, 'doc', 'reports', 'rt-' + cfg.uid);
+                const makeInv = (role, output, guard) => {
+                  const id = `${role}-${Date.now()}-${Math.random().toString(16).slice(2,6)}`;
+                  const rdir = path.join(runtimeDir, 'phases', role, id); fs.mkdirSync(rdir, { recursive: true });
+                  const rep = path.join(rdir, 'report.md'); fs.writeFileSync(rep, output, 'utf8');
+                  const postSnapshot = wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                  return {
+                    ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
+                    reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
+                    preSnapshot: guard.pre, postSnapshot,
+                  };
+                };
+                const author = async (_i, guard) => {
+                  const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
+                  const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
+                  const locDir = path.join(outRoot, 'AR', 'figures', 'local');
+                  fs.mkdirSync(pubDir, { recursive: true }); fs.mkdirSync(locDir, { recursive: true });
+                  fs.writeFileSync(path.join(pubDir, 'f1.svg'), cfg.svg1, 'utf8');
+                  fs.writeFileSync(path.join(pubDir, 'f2.svg'), cfg.svg2, 'utf8');
+                  fs.writeFileSync(path.join(locDir, 'l1.svg'), cfg.svgLocal, 'utf8');
+                  const storyFile = path.resolve(projectRoot, guard.storyScope.document);
+                  fs.mkdirSync(path.dirname(storyFile), { recursive: true });
+                  fs.writeFileSync(storyFile, cfg.draft + '\n\n![f1](figures/publish/f1.svg)\n![f2](figures/publish/f2.svg)\n![l1](figures/local/l1.svg)\n', 'utf8');
+                  const rel = p => path.relative(projectRoot, p).split(path.sep).join('/');
+                  return makeInv('design-publication-author', JSON.stringify({
+                    status: 'ready', document: guard.storyScope.document,
+                    resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg')), rel(path.join(locDir, 'l1.svg'))],
+                    editor_sources: [
+                      { resource: rel(path.join(pubDir, 'f1.svg')), source: guard.storyScope.document + '#f1' },
+                      { resource: rel(path.join(pubDir, 'f2.svg')), source: guard.storyScope.document + '#f2' },
+                      { resource: rel(path.join(locDir, 'l1.svg')), source: guard.storyScope.document + '#l1' },
+                    ],
+                    view_paths: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg'))],
+                  }), guard);
+                };
+                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR18', requestFile: rf }, 'direct', author, runtimeDir, verifier);
+                console.log(JSON.stringify({
+                  res, requestFile: rf,
+                  pubFile: path.relative(projectRoot, path.join(path.dirname(prep.requestFile), 'publication.json')).split(path.sep).join('/'),
+                }));
+              })();
+            """
+            harness = root / "framework" / "harness"
+            proc = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e",
+                 "const [projectRoot, ...args] = process.argv.slice(1);"
+                 "const frameworkRoot = projectRoot + '/framework';"
+                 "const fs = require('node:fs'), path = require('node:path');"
+                 "const utils = name => require('./scripts/utils/' + name + '.ts');\n" + script,
+                 str(root), json.dumps({"uid": uid, "session": str(session), "draft": DRAFT, "svg1": svg1, "svg2": svg2, "svgLocal": svg_local})],
+                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            return json.loads(proc.stdout.strip().splitlines()[-1])
+
+        # 1) 未审但 local/complete 的稿（未启用 story-policy）：独立归档必须拒绝
+        unrev = build_local_draft("m_local_0", False)
+        self.assertEqual("local", unrev["res"]["status"], unrev)
+        proc_unrev = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", unrev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_unrev.returncode)
+        self.assertEqual("review_required", json.loads(proc_unrev.stdout)["reason"])
+        self.assertEqual(b"Remote Original A", (tdir/"design.md").read_bytes())
+
+        # 2) 已独审的本地稿：独立 publish --archive 直接写入正文与两张发布图、不传本地图、留覆盖备份、request/publication 原样不变
+        rev = build_local_draft("m_local_1", True)
+        self.assertEqual("local", rev["res"]["status"])
+        req_bytes = (root/rev["requestFile"]).read_bytes()
+        pub_bytes = (root/rev["pubFile"]).read_bytes()
+        proc_ok = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, proc_ok.returncode, proc_ok.stdout + proc_ok.stderr)
+        out = json.loads(proc_ok.stdout)
+        self.assertTrue(out["ok"])
+        self.assertEqual("standalone_archive", out["mode"])
+        self.assertTrue(out["verified"])
+        self.assertEqual(svg1.encode("utf8"), (tdir/"attachments/f1.svg").read_bytes())
+        self.assertEqual(svg2.encode("utf8"), (tdir/"attachments/f2.svg").read_bytes())
+        self.assertFalse((tdir/"attachments/l1.svg").exists())
+        self.assertEqual(req_bytes, (root/rev["requestFile"]).read_bytes())
+        self.assertEqual(pub_bytes, (root/rev["pubFile"]).read_bytes())
+        # 幂等重跑不再重复写
+        proc_again = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, proc_again.returncode, proc_again.stdout + proc_again.stderr)
+        self.assertTrue(json.loads(proc_again.stdout).get("reused"))
+
+        # 3) 审后改正文或同名换图：必须被拒
+        story_abs = root / rev["res"]["document"]
+        orig_story = story_abs.read_bytes()
+        story_abs.write_bytes(orig_story + b"\npost-review edit\n")
+        proc_edited = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_edited.returncode)
+        self.assertEqual("review_required", json.loads(proc_edited.stdout)["reason"])
+        story_abs.write_bytes(orig_story)
+
+        f1_abs = story_abs.parent / "figures" / "publish" / "f1.svg"
+        f1_abs.write_text(svg1.replace("400", "499"), encoding="utf8")
+        proc_swapped = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_swapped.returncode)
+        self.assertEqual("review_required", json.loads(proc_swapped.stdout)["reason"])
 
 
 class ChannelBoundary(unittest.TestCase):
@@ -145,6 +477,15 @@ class ChannelBoundary(unittest.TestCase):
         self.assertEqual([{"sha256":hashlib.sha256(b"A").hexdigest(),"path":sent["backupPath"]},None,None],query)
         self.assertEqual(b"A",backup.read_bytes())
         self.assertEqual(b"B",self.remote.read_bytes())
+        # 归档 A->B 后不补 .backups/published/story.md 直接 fetchUpstream，应能认回本人回流
+        self.assertFalse((self.home/".backups/published/story.md").exists())
+        fetch_after_archive = self.call(
+            str(self.adapter/"scripts/story.js"), "fetch", self.ticket, "tok",
+            "--project-root", str(self.root), "--batch-dir", str(self.root/"batch-after-archive"),
+        )
+        self.assertTrue(fetch_after_archive.get("delivery_return"))
+        ar_ret = next(i for i in fetch_after_archive["items"] if i["name"] == "AR-design.md")
+        self.assertTrue(ar_ret.get("same_as_archived"))
         def submitted():
             return end_target.story_submitted(self.root,"doc/features",self.ticket,self.remote.parents[1])
         self.assertEqual([],submitted())
@@ -154,6 +495,14 @@ class ChannelBoundary(unittest.TestCase):
         self.assertTrue(self.publish("--restore","--archive-id","first")["verified"])
         self.assertEqual((b"A",b"C"),(self.remote.read_bytes(),self.story.read_bytes()))
         self.assertEqual("restore",self.publish("--status")["last_confirmed"]["kind"])
+        # 恢复 A 后再次 fetchUpstream，不得再沿用旧的回流标识
+        fetch_after_restore = self.call(
+            str(self.adapter/"scripts/story.js"), "fetch", self.ticket, "tok",
+            "--project-root", str(self.root), "--batch-dir", str(self.root/"batch-after-restore"),
+        )
+        self.assertNotIn("delivery_return", fetch_after_restore)
+        ar_orig = next(i for i in fetch_after_restore["items"] if i["name"] == "AR-design.md")
+        self.assertEqual("AR", ar_orig.get("role"))
         self.assertTrue(submitted())
         backup.unlink()
         self.publish("--restore","--archive-id","first",ok=False)
@@ -207,25 +556,38 @@ class ChannelBoundary(unittest.TestCase):
         self.publish("--restore",ok=False)
 
     def test_feedback_transfers_original_message(self):
+        # F5：通用 CLI 不猜测目标脚本名，在解析需求编号前分流并原样交接给目标 adapters/skills/feedback/SKILL.md
         msg='  多行问题\n"原话"  '
         folder=self.adapter/"skills/feedback"
         def submit(ok=True):
             return self.call(CLI,"feedback","--text",msg,ok=ok)
-        receipt=submit()
-        self.assertEqual("mock",receipt["status"])
-        self.assertEqual(msg,json.loads(Path(receipt["receipt"]["saved_to"]).read_bytes())["message"])
-        service=folder/"record.mjs"
-        service.write_text("throw Error('offline')",encoding="utf8")
-        self.assertEqual("failed",submit(False)["status"])
-        service.write_text("""
-          import fs from 'node:fs';
-          fs.writeFileSync('received.txt',fs.readFileSync(0));
-          console.log(JSON.stringify({sent:true,id:"received"}));
-        """,encoding="utf8")
-        self.assertEqual("received",submit()["status"])
-        self.assertEqual(msg.encode(),(self.root/"received.txt").read_bytes())
+        # 1) 有目标反馈 Skill：返回 handoff、保留原话与 Skill 路径、不提前声称已发送
+        handoff=submit()
+        self.assertEqual("handoff",handoff["status"])
+        self.assertFalse(handoff["sent"])
+        self.assertEqual(msg,handoff["message"])
+        self.assertTrue(handoff["skill_path"].endswith("adapters/skills/feedback/SKILL.md"))
+        # 2) 按目标 Skill 实际调用隔离 mock 脚本：原样保消息且 sent=false
+        mock_proc=subprocess.run(
+            ["node",str(folder/"record-mock.mjs")],cwd=self.root,env=self.env,
+            input=handoff["message"].encode("utf8"),capture_output=True,timeout=30,
+        )
+        self.assertEqual(0,mock_proc.returncode,mock_proc.stderr.decode("utf8",errors="replace"))
+        mock_receipt=json.loads(mock_proc.stdout.decode("utf8"))
+        self.assertEqual("mock",mock_receipt["mode"])
+        self.assertFalse(mock_receipt["sent"])
+        self.assertEqual(msg,json.loads(Path(mock_receipt["saved_to"]).read_bytes())["message"])
+        # 3) 只有 Skill 无脚本时仍可交接给目标 Skill
+        (folder/"record-mock.mjs").unlink()
+        skill_only=submit()
+        self.assertEqual("handoff",skill_only["status"])
+        self.assertEqual(msg,skill_only["message"])
+        # 4) 缺失目标 Skill 时返回 unconfigured，无需单号且未发送
         (folder/"SKILL.md").unlink()
-        self.assertEqual("unconfigured",submit()["status"])
+        unconf=submit()
+        self.assertEqual("unconfigured",unconf["status"])
+        self.assertFalse(unconf["sent"])
+        self.assertEqual(msg,unconf["message"])
 
     def test_put_response_lost_then_recovered_and_restored(self):
         self.send("lost",fault="""

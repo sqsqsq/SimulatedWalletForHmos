@@ -629,23 +629,24 @@ class TestPublishIdentityAndReceiptRecovery(SystemCase):
         published_copy.parent.mkdir(parents=True, exist_ok=True)
         published_copy.write_bytes(story_bytes)
 
+        # 有效发布：仅凭 AR/story-src/publish.json（退出 .backups/published/story.md 准入要求）即可认回交付回流
         proc = self.fetch_into("fetch-published")
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         published = next(i for i in receipt_of(proc)["items"] if i["name"] == "AR-design.md")
         self.assertNotIn("role", published)
+        self.assertTrue(published.get("same_as_archived"))
         self.assertEqual("inbox/review/fetch-published/AR-design.md", published["saved"])
 
-        # 无法验证的痕迹一：台账说已完成归档，发布副本却不在——不得读成新采用
+        # 无 .backups/published/story.md 副本时仍凭 publish.json 正常识别回流，不报错也不补造副本
         published_copy.unlink()
-        before, fetched_before = tree(self.feature), (self.feature / "AR" / "story-src" / "fetched.json").read_bytes()
-        proc = self.fetch_into("fetch-lost-copy")
-        self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
-        self.assertIn(".backups/published/story.md", receipt_of(proc)["error"])
-        self.assertEqual(before, tree(self.feature))
-        self.assertEqual(fetched_before, (self.feature / "AR" / "story-src" / "fetched.json").read_bytes())
-        published_copy.write_bytes(story_bytes)
+        proc = self.fetch_into("fetch-no-second-copy")
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        no_copy = next(i for i in receipt_of(proc)["items"] if i["name"] == "AR-design.md")
+        self.assertNotIn("role", no_copy)
+        self.assertTrue(self.receipt_file()["delivery_return"])
+        self.assertFalse(published_copy.exists())
 
-        # 无法验证的痕迹二：发布台账读不出来——不得按任何身份取材
+        # 无法验证的痕迹：发布台账读不出来——不得按任何身份取材
         kept_manifest = self.manifest.read_bytes()
         self.manifest.write_text('{"schema": 1, "archive": ', encoding="utf-8")
         before = tree(self.feature)
@@ -656,9 +657,8 @@ class TestPublishIdentityAndReceiptRecovery(SystemCase):
         self.assertEqual('{"schema": 1, "archive": ', self.manifest.read_text("utf-8"))
         self.manifest.write_bytes(kept_manifest)
 
-        # 恢复后身份还原：远端回到覆盖前的正文、撤销发布副本并记已完成恢复，再取材是上游原件而不是交付回流
+        # 恢复后身份还原：远端回到覆盖前的正文并记已完成恢复，再取材是上游原件而不是交付回流
         self.remote_draft.write_bytes(original)
-        published_copy.unlink()
         restored_doc = self.manifest_doc()
         restored_doc["restore"] = {
             "archive_id": "pub-s39-1",

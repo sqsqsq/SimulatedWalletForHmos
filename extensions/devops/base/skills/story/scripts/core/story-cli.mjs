@@ -21,7 +21,7 @@ const COMMANDS = {
   view: '--feature <编号> --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
   update: '--feature <编号> --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
-  publish: '--feature <编号> --status|--archive [--sha256 <摘要>]|--restore [--archive-id <归档号>] [--cancel-conflict <版本>]',
+  publish: '--feature <编号> --status|--archive [--sha256 <摘要>] [--request-file <原请求>]|--restore [--archive-id <归档号>] [--cancel-conflict <版本>]',
 };
 
 const VALUE_FLAGS = new Set([
@@ -288,7 +288,7 @@ async function run() {
     return { feature_dir: paths.featureRel, ...result };
   }
   if (cmd === 'update') return handleUpdate(projectRoot, paths, values);
-  if (flags.has('--status')) return publicationStatus(paths);
+  if (flags.has('--status')) return publicationStatus(paths, values);
   return publish(paths, flags, values);
 }
 

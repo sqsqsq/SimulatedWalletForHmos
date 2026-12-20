@@ -532,30 +532,46 @@ export function readManagedDesignRequest(projectRoot, { blueprintId, requestFile
   const native = loadNative(projectRoot);
   const autoReq = native.module('scripts/utils/automatic-request.ts');
   const pubMod = native.module('scripts/utils/design-publication.ts');
+  const artifactsMod = (() => {
+    try { return native.module('scripts/utils/story-publication-artifacts.ts'); } catch { return null; }
+  })();
   const options = { projectRoot: native.root, frameworkRoot: native.frameworkRoot, blueprintId, requestFile };
   const prepared = autoReq.prepareDesignRequest({ ...options, readonly: true });
+  const pubPath = path.join(path.dirname(prepared.requestFile), 'publication.json');
+  const readPubRaw = () => {
+    if (!fs.existsSync(pubPath)) return null;
+    try { return fs.readFileSync(pubPath); } catch { return null; }
+  };
+  const beforePub = readPubRaw();
   const publication = typeof pubMod.describeDesignPublication === 'function'
     ? pubMod.describeDesignPublication(options) : null;
   const completion = typeof pubMod.readPublicationCompletion === 'function'
     ? pubMod.readPublicationCompletion(options) : null;
   const archivePending = typeof pubMod.publicationArchivePending === 'function'
     ? Boolean(pubMod.publicationArchivePending(options)) : false;
+  const afterPub = readPubRaw();
+  const stale = Boolean((beforePub === null) !== (afterPub === null) || (beforePub && afterPub && !beforePub.equals(afterPub)));
 
-  const pubPath = path.join(path.dirname(prepared.requestFile), 'publication.json');
   let pubDoc = null;
-  if (fs.existsSync(pubPath)) {
-    try { pubDoc = JSON.parse(fs.readFileSync(pubPath, 'utf8')); } catch { pubDoc = null; }
+  if (afterPub) {
+    try { pubDoc = JSON.parse(afterPub.toString('utf8')); } catch { pubDoc = null; }
   }
   let attachments = [];
-  if (pubDoc?.draft && typeof pubMod.storyArchiveAttachments === 'function') {
-    try { attachments = pubMod.storyArchiveAttachments(pubDoc.draft) ?? []; } catch { attachments = []; }
+  if (pubDoc?.draft && typeof artifactsMod?.storyArchiveAttachments === 'function') {
+    attachments = artifactsMod.storyArchiveAttachments(pubDoc.draft) ?? [];
+  } else if (pubDoc?.draft && typeof pubMod.storyArchiveAttachments === 'function') {
+    attachments = pubMod.storyArchiveAttachments(pubDoc.draft) ?? [];
   } else if (pubDoc?.draft?.resources) {
-    // 兼容未导出 storyArchiveAttachments 的场景：只取显式标记应传的资源
     attachments = (pubDoc.draft.resources ?? []).filter(r => r?.remote_name && r?.sha256);
   }
+  const requiresRefEvidence = Boolean(
+    pubDoc?.draft && typeof artifactsMod?.storyRequiresArchiveReferenceEvidence === 'function'
+      && (() => { try { return artifactsMod.storyRequiresArchiveReferenceEvidence(native.root, pubDoc.draft); } catch { return false; } })(),
+  );
   return {
     request_file: rel(native.root, prepared.requestFile),
     blueprint_id: blueprintId,
+    stale,
     origin_gap: prepared.originGap ?? null,
     external_source: prepared.externalSource ?? null,
     source_refs: prepared.sourceRefs ?? [],
@@ -567,8 +583,10 @@ export function readManagedDesignRequest(projectRoot, { blueprintId, requestFile
     publication,
     completion,
     archive_pending: archivePending,
+    publication_file: fs.existsSync(pubPath) ? rel(native.root, pubPath) : null,
     publication_doc: pubDoc,
     attachments,
+    requires_reference_evidence: requiresRefEvidence,
   };
 }
 

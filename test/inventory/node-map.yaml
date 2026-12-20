@@ -1157,6 +1157,42 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 离线行为，语义和实跑另核
     scenario: S11-1
+  test_s04_review_and_publish.py::NativePublication::test_s13_managed_archive_e2e_attachments_conflict_and_policy_guard:
+    group: F
+    clauses:
+    - F1
+    - F2
+    - F3
+    stage: S13
+    capability: 受管归档全链路与远端范围保护
+    guard: 缺企业独审规则、未获准附件、远端基线冲突或重复写入
+    entry: 候选 Maison deliverDesignPublication 经 archive-story.mjs 与目录渠道
+    upstream: 候选版 Maison 与隔离目录需求系统
+    consequence: 仅传获准发布图与正文，写前备份，生成组合摘要回执，重入零新增写
+    legal_variant: 缺 policy、多余附件与 version_conflict 均写前拦截
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S13 离线回归
+    scenario: S13-1
+  test_s04_review_and_publish.py::NativePublication::test_s13_standalone_archive_succeeds_for_reviewed_local_draft_and_rejects_unreviewed:
+    group: F
+    clauses:
+    - F1
+    - F2
+    - F3
+    stage: S13
+    capability: 独立归档已审本地稿
+    guard: 未审本地稿、审后改稿或同名换图绕过审查，或独立归档误重派作者
+    entry: story-cli publish --archive 经原生只读审查核对与 archiveOne
+    upstream: 候选版 Maison 与隔离目录需求系统
+    consequence: 已审本地稿直接备份上传读回且零新增作者/审读调用，未审/改稿/换图全部拒发
+    legal_variant: 同版幂等重跑复用已有结果，request.json 与 publication.json 零改动
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S13 离线回归
+    scenario: S13-1
   test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author:
     group: D
     clauses:

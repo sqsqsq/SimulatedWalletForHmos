@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { callMcp, REQUIREMENT_URL } = require('./mcp');
-const { featureDir } = require('./dirs');
+const { resolveFeatureRoot } = require('./dirs');
 
 const PUBLISH_REL = path.join('AR', 'story-src', 'publish.json');
 const sha256Hex = bufOrStr => crypto.createHash('sha256').update(bufOrStr).digest('hex');
@@ -15,7 +15,7 @@ const sha256Hex = bufOrStr => crypto.createHash('sha256').update(bufOrStr).diges
 const {startOperation,atomicWriteJson,recoverOne,readback}=require('./archive');
 
 async function restoreOne(reqNo, mcpToken, options) {
-  const root=featureDir(reqNo);
+  const root=resolveFeatureRoot(reqNo, options?.featureRoot);
   const pubFile=path.join(root,PUBLISH_REL);
   let pub=JSON.parse(fs.readFileSync(pubFile,'utf8'));
   if (pub.feature!==reqNo) throw new Error('恢复单号不符');
@@ -29,23 +29,23 @@ async function restoreOne(reqNo, mcpToken, options) {
     if (conflict && prior.some(op=>op.status==='cancelled' && op.archive_id===archive.id &&
         op.conflict_version===observed)) return {status:'cancelled',archive_id:archive.id,conflict_version:observed};
     const id=crypto.randomUUID();
-    const op={id,archive_id:archive.id,items:{'AR-design.md':{backup,remote_path:'design.md',observed_remote_sha256:observed}}};
+    const op={id,archive_id:archive.id,feature:reqNo,items:{'AR-design.md':{backup,remote_path:'design.md',observed_remote_sha256:observed}}};
     if (conflict) {
       const version=observed ?? 'absent';
       if (cancel && cancel===version) {
-        startOperation(root,'restore',{...op,status:'cancelled',conflict_version:observed});
+        startOperation(root,'restore',{...op,status:'cancelled',conflict_version:observed},reqNo);
         return {status:'cancelled',archive_id:archive.id,conflict_version:observed};
       }
       return {ok:false,status:'conflict',archive_id:archive.id,conflict_version:version,expected:body.readback.sha256};
     }
     if (cancel) throw new Error('当前冲突版本已变，取消不授予恢复写入');
-    pub=startOperation(root,'restore',op);
+    pub=startOperation(root,'restore',op,reqNo);
   }
   const item = pub?.restore?.items?.['AR-design.md'];
   if (!item?.backup?.path || !/^[0-9a-f]{64}$/.test(String(item.backup?.sha256 ?? ''))) {
     throw new Error('publish.json 缺少有效的 restore.items[AR-design.md] 恢复准备与 64 位备份摘要');
   }
-  if (item.pending || item.written_at && !item.readback) return recoverOne(reqNo,mcpToken,'restore',pub.restore.id);
+  if (item.pending || item.written_at && !item.readback) return recoverOne(reqNo,mcpToken,'restore',pub.restore.id,{featureRoot:root});
   if (!/^\.backups\/cloud\/[^/\\]+\.md$/.test(item.backup.path)) throw new Error('备份路径不属本单');
   const backupAbs = path.join(root, ...String(item.backup.path).split('/'));
   if (!fs.existsSync(backupAbs)) throw new Error(`备份文件 ${item.backup.path} 不存在，无法恢复`);

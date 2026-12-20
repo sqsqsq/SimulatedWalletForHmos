@@ -1,13 +1,13 @@
 /**
- * fetch.js（候选 S04/S08 模拟版）— 取单据：取件只写授权批次，更新另登记需求目录和评审件。
- * `publishedBefore` 与 `delivery_return` 从 AR/story-src/publish.json（schema: 1）与 .backups/published/ 推导，不读写 story-flow.json / body_write。
+ * fetch.js — 取单据：取件只写授权批次，更新另登记需求目录和评审件。
+ * `publishedBefore` 与 `delivery_return` 仅从 AR/story-src/publish.json（schema: 1）与 publish-history/*.json 推导，退出 .backups/published/story.md 第二份副本准入要求。
  */
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { callMcp, REQUIREMENT_URL, ATTACHMENT_URL } = require('./mcp');
-const { featureDir } = require('./dirs');
+const { resolveFeatureRoot } = require('./dirs');
 
 const log = msg => console.error(`[fetch.js] ${msg}`);
 const text = v => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -60,13 +60,7 @@ function readJsonStrict(root, rel, reason) {
 
 function publishedBefore(root, reqNo) {
   const pubRel = 'AR/story-src/publish.json';
-  const backupRel = '.backups/published/story.md';
   const pub = readJsonStrict(root, pubRel, '无法核清发布身份，不能按首次 AR 取材');
-  const backupProbe = probeRelativeFile(root, backupRel);
-  if (backupProbe.state === 'invalid') {
-    throw new Error(`${backupProbe.at} ${backupProbe.why}（检查 ${backupRel} 时发现）：发布副本状态非法`);
-  }
-  const hasBackup = backupProbe.state === 'file';
   if (pub !== null) {
     if (pub.schema !== 1 || pub.feature !== reqNo) {
       throw new Error(`${pubRel} 格式或单号与 ${reqNo} 不匹配`);
@@ -89,7 +83,7 @@ function publishedBefore(root, reqNo) {
     }
   }
 
-  // 按操作单调序号 seq（兼容老记录退回时间戳）找出最新一次已读回的正文恢复界；界之前已完成的归档副本义务结束
+  // 按操作单调序号 seq（兼容老记录退回时间戳）找出最新一次已读回的正文恢复界；界前归档义务结束
   const opRank = (op, rec, times) => ({
     seq: Number.isInteger(op?.seq) ? op.seq : (Number.isInteger(rec?.seq) ? rec.seq : null),
     ms: maxMs(times),
@@ -113,9 +107,11 @@ function publishedBefore(root, reqNo) {
 
   let completedAfterBoundary = false;
   let bodyActiveAfterBoundary = false;
+  let latestArchiveRank = null;
+  let lastConfirmedBodySha = null;
   for (const rec of records) {
     const arch = rec?.archive;
-    if (!arch) continue;
+    if (!arch || arch.status === 'not_written') continue;
     const archId = String(arch.id ?? '');
     const bItem = arch.items?.['AR-design.md'] ?? null;
     const archCompleteRank = opRank(arch, rec, [arch.completed_at]);
@@ -127,21 +123,19 @@ function publishedBefore(root, reqNo) {
     const bodyMutatedOrVerified = Boolean(bItem && (bItem.written_at || bItem.readback?.sha256));
     if (bodyMutatedOrVerified && !isThisRestored && isAfterBoundary(bodyEventRank, latestRestoreRank)) {
       bodyActiveAfterBoundary = true;
+      if (bItem?.readback?.sha256 && (!latestArchiveRank || isAfterBoundary(bodyEventRank, latestArchiveRank))) {
+        latestArchiveRank = bodyEventRank;
+        lastConfirmedBodySha = bItem.readback.sha256;
+      }
     }
   }
 
-  if (completedAfterBoundary && !hasBackup) {
-    throw new Error(`${pubRel} 已完成归档但 ${backupRel} 缺失：发布身份不完整`);
-  }
-  if (hasBackup && !completedAfterBoundary) {
-    throw new Error(`${backupRel} 已存在但 ${pubRel} 无未恢复的已完成归档：发布身份冲突`);
-  }
-  return { published: completedAfterBoundary || bodyActiveAfterBoundary };
+  return { published: completedAfterBoundary || bodyActiveAfterBoundary, lastConfirmedBodySha };
 }
 
-async function fetchUpstream(reqNo, mcpToken, { outDir, batchOnly = false }) {
-  const root = featureDir(reqNo);
-  const { published } = publishedBefore(root, reqNo);
+async function fetchUpstream(reqNo, mcpToken, { outDir, batchOnly = false, featureRoot = null }) {
+  const root = resolveFeatureRoot(reqNo, featureRoot);
+  const { published, lastConfirmedBodySha } = publishedBefore(root, reqNo);
   const detail = await getDetail(reqNo, mcpToken);
   const srNo = text(detail.parentNo), srDetail = srNo ? await getDetail(srNo, mcpToken) : null;
   const rrNo = text(detail.rrNo) ?? text(srDetail?.parentNo) ?? text(srDetail?.rrNo);
@@ -198,9 +192,11 @@ async function fetchUpstream(reqNo, mcpToken, { outDir, batchOnly = false }) {
       fs.mkdirSync(reviewDir, { recursive: true });
       const saved = path.relative(batchOnly ? outDir : root, path.join(reviewDir, w.name)).split(path.sep).join('/');
       fs.writeFileSync(path.join(reviewDir, w.name), body, 'utf-8');
+      const sameArchived = Boolean(w.name === 'AR-design.md' && lastConfirmedBodySha && hash === lastConfirmedBodySha);
       const row = {
         name: id.name, review: true,
-        label: w.name === 'AR-design.md' ? '交付回流的 Story（被改交付件）' : w.name === 'design-review.md' ? '系统上的设计参考附件' : w.label,
+        ...(w.name === 'AR-design.md' ? { same_as_archived: sameArchived } : {}),
+        label: w.name === 'AR-design.md' ? (sameArchived ? '交付回流的 Story（原样回传）' : '交付回流的 Story（被改交付件）') : w.name === 'design-review.md' ? '系统上的设计参考附件' : w.label,
         ticket: id.ticket, ...(id.title ? { title: id.title } : {}), status: 'fetched', saved, ...facts,
       };
       items.push(row);
@@ -208,6 +204,7 @@ async function fetchUpstream(reqNo, mcpToken, { outDir, batchOnly = false }) {
       continue;
     }
     if (batchOnly) {
+      fs.mkdirSync(outDir, { recursive: true });
       const file = path.join(outDir, w.name);
       fs.writeFileSync(file, body, { flag: 'wx' });
       items.push({ ...id, status: 'fetched', saved: w.name, ...facts });

@@ -44,9 +44,15 @@ function featureDir(reqNo) {
   return path.join(FEATURES_DIR, reqNo);
 }
 
-/** 需求系统拉取内容的备份目录：`<features>/<AR>/.backups/cloud`。 */
-function cloudBackupDir(reqNo) {
-  return path.join(featureDir(reqNo), '.backups', 'cloud');
+/** 支持自定义业务根（如直接微型请求的输出目录），未指定时退回默认需求目录。 */
+function resolveFeatureRoot(reqNo, overrideDir = null) {
+  if (typeof overrideDir === 'string' && overrideDir.trim()) return path.resolve(overrideDir);
+  return featureDir(reqNo);
+}
+
+/** 需求系统拉取内容的备份目录：`<业务根>/.backups/cloud`。 */
+function cloudBackupDir(reqNo, overrideDir = null) {
+  return path.join(resolveFeatureRoot(reqNo, overrideDir), '.backups', 'cloud');
 }
 
 /** 本地时间戳（备份文件名用），形如 20260924123456。 */
@@ -57,4 +63,4 @@ function timestamp() {
     + `${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
-module.exports = { PROJECT_ROOT, featureDir, cloudBackupDir, timestamp };
+module.exports = { PROJECT_ROOT, featureDir, resolveFeatureRoot, cloudBackupDir, timestamp };
