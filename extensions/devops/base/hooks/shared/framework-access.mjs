@@ -1,8 +1,5 @@
 /**
- * 只读对接 Maison 原生宿主：身份解析、蓝图与独立采用读取、原生受管请求与出版查询、受管运行只读投影。
- *
- * 移出受管主路径重演蓝图准入的 scopeConsumption / authorityOf 及旧阶段报告目录；
- * 保留独立导入真实使用的原件与版本展开，并统一 S03 / S13 / S14 的原生只读入口。
+ * 只读对接原生宿主：身份解析、蓝图与独立采用读取、受管请求与出版查询、受管运行只读投影。
  */
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -455,25 +452,56 @@ function walkRequestFiles(rootDir, out = []) {
   return out;
 }
 
+function resolveBlueprintIdFromTarget(native, targetPath, featuresDir) {
+  if (typeof targetPath !== 'string' || !targetPath.trim()) return null;
+  const norm = targetPath.trim().replace(/\\/g, '/').replace(/^\.\//, '');
+  const prefix = `${String(featuresDir || 'doc/features').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/`;
+  if (!norm.startsWith(prefix)) return null;
+  const rest = norm.slice(prefix.length);
+  const m = /^([^/]+)\/blueprint\/component-blueprint\.yaml$/.exec(rest);
+  if (!m) return null;
+  const candidate = m[1];
+  try {
+    const bpPathMod = native.module('scripts/utils/component-blueprint-path.ts');
+    const expected = bpPathMod.componentBlueprintPath(native.root, candidate);
+    if (path.resolve(native.root, norm) === path.resolve(expected)) return candidate;
+  } catch {}
+  return null;
+}
+
 /**
- * 严格只读定位原生 component-design 原请求（供 S03 status、S13 独立归档、S14 末轮结算共用）。
- * 按 design_target / blueprint.blueprint_id / origin_request 原 Goal / external_source.locator 交叉核对身份，
- * 绝不按最新时间或正文上一级目录名猜测内部主体。
+ * 严格只读定位原生 component-design 原请求。
+ * 按 blueprint_id / design_intent / origin_request 原 Goal / 正向核回的 design_target 路径 / external_source.locator 核对身份；
+ * 显式 requestFile 只缩小候选，仍校验目标匹配，不按时间或目录名猜单。
  */
-export function findManagedDesignRequests(projectRoot, { feature = null, locator = null, requestFile = null } = {}) {
+export function findManagedDesignRequests(projectRoot, { feature = null, locator = null, requestFile = null, includeMismatched = false } = {}) {
   const native = loadNative(projectRoot);
   const autoReq = native.module('scripts/utils/automatic-request.ts');
   const { loadFrameworkConfig } = native.module('config.ts');
   const cfg = loadFrameworkConfig(native.root);
+  const featuresDir = cfg?.paths?.features_dir ?? 'doc/features';
   const candidates = [];
   if (requestFile) {
-    const abs = path.isAbsolute(requestFile) ? path.resolve(requestFile) : path.resolve(native.root, requestFile);
-    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) candidates.push(abs);
+    if (path.isAbsolute(requestFile)) {
+      const resolved = path.resolve(requestFile);
+      const relCheck = path.relative(native.root, resolved);
+      if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        throw new Error(`--request-file 必须位于当前工程内：${requestFile}`);
+      }
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) candidates.push(resolved);
+    } else {
+      const abs = path.resolve(native.root, requestFile);
+      const relCheck = path.relative(native.root, abs);
+      if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
+        throw new Error(`--request-file 越出工程目录：${requestFile}`);
+      }
+      if (fs.existsSync(abs) && fs.statSync(abs).isFile()) candidates.push(abs);
+    }
   } else {
     const roots = new Set([
       path.join(native.root, 'doc', 'reports', 'request'),
       ...(cfg?.paths?.reports_dir ? [path.resolve(native.root, cfg.paths.reports_dir)] : []),
-      path.resolve(native.root, cfg?.paths?.features_dir ?? 'doc/features'),
+      path.resolve(native.root, featuresDir),
     ]);
     for (const r of roots) walkRequestFiles(r, candidates);
   }
@@ -500,24 +528,32 @@ export function findManagedDesignRequests(projectRoot, { feature = null, locator
         originFeature = null;
       }
     }
-    const subjectId = doc.design_target?.blueprint_id
-      ?? doc.blueprint?.blueprint_id
+    const targetBpId = resolveBlueprintIdFromTarget(
+      native,
+      typeof doc.design_target === 'string' ? doc.design_target : null,
+      featuresDir,
+    );
+    const subjectId = doc.blueprint?.blueprint_id
       ?? doc.intake_context?.design_intent?.blueprint_id
       ?? originFeature
+      ?? targetBpId
       ?? null;
     const extLocator = doc.external_source?.locator ?? doc.intake_context?.design_intent?.source?.locator ?? null;
-    if (!requestFile) {
-      const hitFeature = Boolean(feature && (subjectId === feature || originFeature === feature || extLocator === feature));
-      const hitLocator = Boolean(locator && extLocator === locator);
-      if ((feature || locator) && !hitFeature && !hitLocator) continue;
-    }
+    const hitFeature = Boolean(feature && (subjectId === feature || originFeature === feature || extLocator === feature));
+    const hitLocator = Boolean(locator && extLocator === locator);
+    const targetMatches = locator
+      ? hitLocator
+      : (feature ? hitFeature : true);
+    if (!targetMatches && !includeMismatched) continue;
     matched.push({
       request_file: reqRel,
       subject_id: subjectId,
+      design_target: typeof doc.design_target === 'string' ? doc.design_target : null,
       origin_feature: originFeature,
       origin_request: doc.origin_request ?? null,
       external_source: doc.external_source ?? null,
       locator: extLocator,
+      target_matches: targetMatches,
       publication_file: fs.existsSync(path.join(path.dirname(abs), 'publication.json'))
         ? rel(native.root, path.join(path.dirname(abs), 'publication.json')) : null,
     });
@@ -526,16 +562,21 @@ export function findManagedDesignRequests(projectRoot, { feature = null, locator
 }
 
 /**
- * 严格只读查询单个受管设计请求的来源、出版资格、完成态与应传附件（供 S03 status 与 S13 独立归档共用）。
+ * 严格只读查询单个受管设计请求的来源、出版资格、完成态与应传附件。
  */
-export function readManagedDesignRequest(projectRoot, { blueprintId, requestFile }) {
+export function readManagedDesignRequest(projectRoot, { blueprintId = null, requestFile }) {
   const native = loadNative(projectRoot);
   const autoReq = native.module('scripts/utils/automatic-request.ts');
   const pubMod = native.module('scripts/utils/design-publication.ts');
   const artifactsMod = (() => {
     try { return native.module('scripts/utils/story-publication-artifacts.ts'); } catch { return null; }
   })();
-  const options = { projectRoot: native.root, frameworkRoot: native.frameworkRoot, blueprintId, requestFile };
+  let effectiveBpId = blueprintId;
+  if (!effectiveBpId) {
+    const found = findManagedDesignRequests(native.root, { requestFile, includeMismatched: true });
+    effectiveBpId = found[0]?.subject_id || found[0]?.locator || '';
+  }
+  const options = { projectRoot: native.root, frameworkRoot: native.frameworkRoot, blueprintId: String(effectiveBpId ?? ''), requestFile };
   const prepared = autoReq.prepareDesignRequest({ ...options, readonly: true });
   const pubPath = path.join(path.dirname(prepared.requestFile), 'publication.json');
   const readPubRaw = () => {
@@ -568,9 +609,18 @@ export function readManagedDesignRequest(projectRoot, { blueprintId, requestFile
     pubDoc?.draft && typeof artifactsMod?.storyRequiresArchiveReferenceEvidence === 'function'
       && (() => { try { return artifactsMod.storyRequiresArchiveReferenceEvidence(native.root, pubDoc.draft); } catch { return false; } })(),
   );
+  const outputRoot = pubDoc?.output_root ?? publication?.output_root ?? null;
+  const documentPath = completion?.result?.document ?? pubDoc?.draft?.document?.path ?? publication?.document ?? null;
+  let outputRootMismatch = false;
+  if (outputRoot && documentPath) {
+    const outAbs = path.resolve(native.root, outputRoot);
+    const docAbs = path.resolve(native.root, documentPath);
+    const r = path.relative(outAbs, docAbs);
+    if (!r || r.startsWith('..') || path.isAbsolute(r)) outputRootMismatch = true;
+  }
   return {
     request_file: rel(native.root, prepared.requestFile),
-    blueprint_id: blueprintId,
+    blueprint_id: effectiveBpId || null,
     stale,
     origin_gap: prepared.originGap ?? null,
     external_source: prepared.externalSource ?? null,
@@ -580,6 +630,9 @@ export function readManagedDesignRequest(projectRoot, { blueprintId, requestFile
     formal_requirement_items: prepared.formalRequirementItems ?? [],
     policy: prepared.intake?.policy ?? null,
     design_intent: prepared.intake?.design_intent ?? null,
+    output_root: outputRoot,
+    document_path: documentPath,
+    output_root_mismatch: outputRootMismatch,
     publication,
     completion,
     archive_pending: archivePending,
@@ -590,8 +643,154 @@ export function readManagedDesignRequest(projectRoot, { blueprintId, requestFile
   };
 }
 
+/** 核验蓝图评审投影（用于独立归档核对 design-review.md）。 */
+export function validateReviewProjection(projectRoot, blueprintId) {
+  if (!blueprintId) return { ok: false, exists: false, path: null, sha256: null, issues: ['缺少蓝图主体标识'] };
+  const native = loadNative(projectRoot);
+  const revMod = native.module('scripts/utils/blueprint-review-materialization.ts');
+  const seamsMod = native.module('scripts/utils/blueprint-host-seams.ts');
+  const projPath = revMod.blueprintReviewPath(native.root, blueprintId);
+  const projRel = rel(native.root, projPath);
+  if (!fs.existsSync(projPath) || !fs.statSync(projPath).isFile()) {
+    return { ok: false, exists: false, path: projRel, sha256: null, issues: [`蓝图评审投影不存在：${projRel}`] };
+  }
+  const bytes = fs.readFileSync(projPath);
+  const text = bytes.toString('utf8');
+  const issues = seamsMod.validateBlueprintReviewPublication(text, native.root, blueprintId) ?? [];
+  const crypto = native.require('node:crypto');
+  const sha = crypto.createHash('sha256').update(bytes).digest('hex');
+  return {
+    ok: issues.length === 0,
+    exists: true,
+    path: projRel,
+    sha256: sha,
+    issues: issues.map(i => (typeof i === 'string' ? i : i.message || String(i))),
+  };
+}
+
 /**
- * 严格只读查询受管运行（Goal / 直接设计请求）的已完成事实（供 S14 当次结算共用，零写盘）。
+ * 统一定位单次操作对应的实际业务根与受管原请求（供 status / check / view / update / publish / usage 共用）。
+ * 显式 requestFile 必须相对工程根且与操作目标一致；多候选返回实际选择列表，不按时间猜稿。
+ */
+export function resolveStoryContext(projectRoot, { feature = null, locator = null, requestFile = null, requireExternalLocator = false } = {}) {
+  const root = path.resolve(projectRoot || '.');
+  const hasFw = fs.existsSync(path.join(root, 'framework', 'harness', 'package.json'));
+  if (requestFile) {
+    if (path.isAbsolute(requestFile)) {
+      return { ok: false, reason: 'invalid_request_file', message: `--request-file 必须使用相对工程根路径：${requestFile}` };
+    }
+    const absReq = path.resolve(root, requestFile);
+    const relReq = path.relative(root, absReq);
+    if (relReq.startsWith('..') || path.isAbsolute(relReq)) {
+      return { ok: false, reason: 'invalid_request_file', message: `--request-file 越出工程目录：${requestFile}` };
+    }
+    if (!fs.existsSync(absReq) || !fs.statSync(absReq).isFile()) {
+      return { ok: false, reason: 'request_not_found', message: `原请求文件不存在：${requestFile}` };
+    }
+    if (!hasFw) {
+      return { ok: false, reason: 'framework_unavailable', message: '当前工程未接入受管宿主，无法读取原请求' };
+    }
+    const rows = findManagedDesignRequests(root, {
+      feature: requireExternalLocator ? null : feature,
+      locator: requireExternalLocator ? (locator || feature) : locator,
+      requestFile,
+      includeMismatched: true,
+    });
+    if (!rows.length) {
+      return { ok: false, reason: 'invalid_request_file', message: `不是有效的 component-design 原请求：${requestFile}` };
+    }
+    const row = rows[0];
+    if (!row.target_matches) {
+      const targetLabel = requireExternalLocator ? (locator || feature) : (locator || feature);
+      return {
+        ok: false,
+        reason: 'request_target_mismatch',
+        message: `原请求 ${row.request_file} 对应主体/外部单（subject=${row.subject_id ?? '无'}，locator=${row.locator ?? '无'}）与本次指定目标 ${targetLabel} 不符，已停止操作`,
+        request: row,
+      };
+    }
+    const bpId = row.subject_id || row.locator || feature || '';
+    const detail = readManagedDesignRequest(root, { blueprintId: bpId, requestFile: row.request_file });
+    if (detail.output_root_mismatch) {
+      return { ok: false, reason: 'output_root_mismatch', message: `原请求 ${row.request_file} 的正文路径与 output_root 不一致` };
+    }
+    return {
+      ok: true,
+      managed: true,
+      row,
+      detail,
+      output_root: detail.output_root,
+      document_path: detail.document_path,
+      subject_id: row.subject_id,
+      locator: row.locator,
+    };
+  }
+
+  if (!hasFw) {
+    if (requireExternalLocator) {
+      return { ok: false, reason: 'framework_unavailable', message: '当前工程未接入受管宿主，无法核验原请求' };
+    }
+    return { ok: true, managed: false, row: null, detail: null, output_root: null, document_path: null, subject_id: feature, locator };
+  }
+
+  const rows = findManagedDesignRequests(root, {
+    feature: requireExternalLocator ? null : feature,
+    locator: requireExternalLocator ? (locator || feature) : locator,
+  });
+  if (!rows.length) {
+    if (requireExternalLocator) {
+      return { ok: false, reason: 'request_not_found', message: `未找到与外部单 ${locator || feature} 匹配的原生原请求` };
+    }
+    return { ok: true, managed: false, row: null, detail: null, output_root: null, document_path: null, subject_id: feature, locator };
+  }
+  const enriched = rows.map(row => {
+    const bpId = row.subject_id || row.locator || feature || '';
+    try {
+      const detail = readManagedDesignRequest(root, { blueprintId: bpId, requestFile: row.request_file });
+      return { row, detail, error: null };
+    } catch (error) {
+      return { row, detail: null, error: String(error?.message ?? error) };
+    }
+  });
+  if (enriched.length > 1) {
+    const distinctRoots = new Set(enriched.map(e => e.detail?.output_root || e.row.request_file));
+    if (requireExternalLocator || distinctRoots.size > 1) {
+      return {
+        ok: false,
+        reason: 'ambiguous_request',
+        message: '找到多个候选原请求，请用 --request-file 明确指定',
+        candidates: enriched.map(e => ({
+          request_file: e.row.request_file,
+          subject_id: e.row.subject_id,
+          locator: e.row.locator,
+          output_root: e.detail?.output_root ?? null,
+          document_path: e.detail?.document_path ?? null,
+          document_sha256: e.detail?.publication_doc?.draft?.document?.sha256 ?? null,
+        })),
+      };
+    }
+  }
+  const chosen = enriched[0];
+  if (!chosen.detail) {
+    return { ok: true, managed: false, row: chosen.row, detail: null, output_root: null, document_path: null, subject_id: chosen.row.subject_id, locator: chosen.row.locator };
+  }
+  if (chosen.detail.output_root_mismatch) {
+    return { ok: false, reason: 'output_root_mismatch', message: `原请求 ${chosen.row.request_file} 的正文路径与 output_root 不一致` };
+  }
+  return {
+    ok: true,
+    managed: true,
+    row: chosen.row,
+    detail: chosen.detail,
+    output_root: chosen.detail.output_root,
+    document_path: chosen.detail.document_path,
+    subject_id: chosen.row.subject_id,
+    locator: chosen.row.locator,
+  };
+}
+
+/**
+ * 严格只读查询受管运行（Goal / 直接设计请求）的已完成事实（零写盘）。
  */
 export function readManagedRunState(projectRoot, { feature = null, runId = null, requestFile = null } = {}) {
   const native = loadNative(projectRoot);
@@ -611,6 +810,40 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
     if (initial) {
       const proj = design.projectInitialDesignDelivery({ projectRoot: native.root, frameworkRoot: native.frameworkRoot, manifest });
       const owned = Object.fromEntries(work.readWorkUnitOwnedRuns(native.root, manifest));
+      let deliveryActivity = null;
+      let runs = [];
+      try {
+        deliveryActivity = origin.readOriginalDeliveryActivity(native.root, manifest);
+      } catch {
+        deliveryActivity = null;
+      }
+      if (deliveryActivity?.runs?.length) {
+        runs = deliveryActivity.runs.map(r => {
+          const rIsInitial = gm.isInitialDesignManifest(r.manifest);
+          const rEvents = Array.isArray(r.events) ? r.events : [];
+          const rEnd = runner.resolveEffectiveRunEnd(rEvents);
+          const rEvidence = rIsInitial ? null : work.readWorkUnitCompletion(native.root, r.manifest.feature, r.manifest.run_id);
+          return {
+            run_id: r.manifest.run_id,
+            feature: r.manifest.feature,
+            report_dir: r.manifest.report_dir,
+            is_initial: rIsInitial,
+            run_end: rEnd ?? null,
+            evidence: rEvidence ?? null,
+            events: rEvents,
+          };
+        });
+      } else {
+        runs = [{
+          run_id: manifest.run_id,
+          feature: manifest.feature,
+          report_dir: manifest.report_dir,
+          is_initial: true,
+          run_end: end ?? null,
+          evidence: null,
+          events,
+        }];
+      }
       return {
         kind: 'initial_design_delivery',
         feature: manifest.feature,
@@ -623,6 +856,10 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
         stage: proj.stage,
         publication: proj.publication ?? null,
         owned_runs: owned,
+        runs,
+        delivery_activity: deliveryActivity
+          ? { calls: deliveryActivity.calls, active_ms: deliveryActivity.active_ms, first_start_ms: deliveryActivity.firstAuthoritativeStartMs }
+          : null,
         run_end: end ?? null,
         events,
       };
@@ -639,17 +876,29 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
       status: end?.status ?? null,
       completion_target: end?.completion_target ?? null,
       evidence: evidence ?? null,
+      runs: [{
+        run_id: manifest.run_id,
+        feature: manifest.feature,
+        report_dir: manifest.report_dir,
+        is_initial: false,
+        run_end: end ?? null,
+        evidence: evidence ?? null,
+        events,
+      }],
       run_end: end ?? null,
       events,
     };
   }
   if (requestFile) {
-    const found = findManagedDesignRequests(native.root, { requestFile });
+    const found = findManagedDesignRequests(native.root, { requestFile, includeMismatched: true });
     if (!found.length) throw new Error(`找不到受管原请求：${requestFile}`);
     const row = found[0];
     const bpId = feature || row.subject_id || row.locator;
     return {
       kind: 'direct_design_request',
+      subject_id: row.subject_id,
+      design_target: row.design_target,
+      locator: row.locator,
       ...readManagedDesignRequest(native.root, { blueprintId: bpId, requestFile: row.request_file }),
     };
   }

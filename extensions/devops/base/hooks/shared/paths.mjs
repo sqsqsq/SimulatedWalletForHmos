@@ -106,8 +106,7 @@ export function normalizeRemoteAttachments(attachments) {
 }
 
 /**
- * 与 Maison 3.1.0 候选（design-publication.ts:555）及 S13 共用的远端受管范围组合摘要：
- * `SHA256(stableStringify([documentSha256, normalizedAttachments]))`。
+ * 远端受管范围组合摘要：`SHA256(canonicalJson([documentSha256, normalizedAttachments]))`。
  */
 export function computeRemoteBaselineSha256(documentSha256, attachments) {
   if (typeof documentSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(documentSha256)) return null;
@@ -270,8 +269,8 @@ export function resolveProjectPaths(projectRoot, feature, { outputRoot = null } 
   }
   const featDir = outputRoot
     ? resolveAuthorizedPath(root, [root], outputRoot)
-    : path.join(root, ...`${featuresDir}/${feature}`.split('/'));
-  const fRel = outputRoot ? relDisplay(root, featDir) : `${featuresDir}/${feature}`;
+    : featureRoot(root, feature);
+  const fRel = relDisplay(root, featDir);
   const srcDir = path.join(featDir, 'AR', 'story-src');
   return {
     root, feature, source: isSystemRequirement(feature) ? 'system' : 'local', featuresDir, extensionDir,

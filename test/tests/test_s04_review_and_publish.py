@@ -126,6 +126,7 @@ class NativePublication(unittest.TestCase):
             ("m_archive_3", f"按特别简单流程处理 {ticket} 批次四，请写业务 Story 并归档到需求系统。"),
             ("m_local_0", f"按特别简单流程处理 {ticket} 仅本地，只需本地交付业务 Story，不要归档。"),
             ("m_local_1", f"按特别简单流程处理 {ticket} 独审本地，只需本地交付业务 Story，不要归档。"),
+            ("m_local_2", f"按特别简单流程处理 {ticket} 独审本地二，只需本地交付业务 Story，不要归档。"),
         ]
         session.write_text(
             "\n".join(json.dumps({
@@ -360,9 +361,80 @@ class NativePublication(unittest.TestCase):
         self.assertEqual("review_required", json.loads(proc_unrev.stdout)["reason"])
         self.assertEqual(b"Remote Original A", (tdir/"design.md").read_bytes())
 
-        # 2) 已独审的本地稿：独立 publish --archive 直接写入正文与两张发布图、不传本地图、留覆盖备份、request/publication 原样不变
+        # 2) 已独审的本地稿 + 含未引用发布图的对照稿（在首次上传前从同一远端原件建立）
         rev = build_local_draft("m_local_1", True)
         self.assertEqual("local", rev["res"]["status"])
+
+        def build_with_unreferenced_pub_fig():
+            self._set_binding(root, "story-policy", True)
+            script = r"""
+              const auto = utils('automatic-request');
+              const pub = utils('design-publication');
+              const wb = utils('phase-write-boundary');
+              const cfg = JSON.parse(args[0]);
+              (async () => {
+                const prep = await auto.prepareDesignRequestWithSource({
+                  projectRoot, frameworkRoot, blueprintId: 'AR18',
+                  sessionRef: cfg.session + '#m_local_2',
+                  fixedScale: 'trivial',
+                  designIntent: { user_id: 'm_local_2', publication: 'local', source: { plugin_id: 'devops', locator: 'AR18' } },
+                });
+                const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');
+                const runtimeDir = path.join(projectRoot, 'doc', 'reports', 'rt-unref');
+                const makeInv = (role, output, guard) => {
+                  const id = `${role}-${Date.now()}-${Math.random().toString(16).slice(2,6)}`;
+                  const rdir = path.join(runtimeDir, 'phases', role, id); fs.mkdirSync(rdir, { recursive: true });
+                  const rep = path.join(rdir, 'report.md'); fs.writeFileSync(rep, output, 'utf8');
+                  const postSnapshot = wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                  return { ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
+                    reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
+                    preSnapshot: guard.pre, postSnapshot };
+                };
+                const author = async (_i, guard) => {
+                  const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
+                  const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
+                  fs.mkdirSync(pubDir, { recursive: true });
+                  fs.writeFileSync(path.join(pubDir, 'f1.svg'), cfg.svg1, 'utf8');
+                  fs.writeFileSync(path.join(pubDir, 'unref-old.svg'), cfg.svg2, 'utf8');
+                  const storyFile = path.resolve(projectRoot, guard.storyScope.document);
+                  fs.mkdirSync(path.dirname(storyFile), { recursive: true });
+                  fs.writeFileSync(storyFile, cfg.draft + '\n\n![f1](figures/publish/f1.svg)\n', 'utf8');
+                  const rel = p => path.relative(projectRoot, p).split(path.sep).join('/');
+                  return makeInv('design-publication-author', JSON.stringify({
+                    status: 'ready', document: guard.storyScope.document,
+                    resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'unref-old.svg'))],
+                    editor_sources: [
+                      { resource: rel(path.join(pubDir, 'f1.svg')), source: guard.storyScope.document + '#f1' },
+                      { resource: rel(path.join(pubDir, 'unref-old.svg')), source: guard.storyScope.document + '#old' },
+                    ],
+                    view_paths: [rel(path.join(pubDir, 'f1.svg'))],
+                  }), guard);
+                };
+                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR18', requestFile: rf }, 'direct', author, runtimeDir, verifier);
+                console.log(JSON.stringify({ requestFile: rf }));
+              })();
+            """
+            p = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e",
+                 "const [projectRoot, ...args] = process.argv.slice(1);"
+                 "const frameworkRoot = projectRoot + '/framework';"
+                 "const fs = require('node:fs'), path = require('node:path');"
+                 "const utils = name => require('./scripts/utils/' + name + '.ts');\n" + script,
+                 str(root), json.dumps({"session": str(session), "draft": DRAFT, "svg1": svg1, "svg2": svg2})],
+                cwd=str(root / "framework" / "harness"), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, p.returncode, p.stdout + p.stderr)
+            return json.loads(p.stdout.strip().splitlines()[-1])["requestFile"]
+
+        unref_rf = build_with_unreferenced_pub_fig()
+        proc_unref = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", unref_rf, "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_unref.returncode)
+        self.assertEqual("unapproved_attachment", json.loads(proc_unref.stdout)["reason"], proc_unref.stdout)
+
         req_bytes = (root/rev["requestFile"]).read_bytes()
         pub_bytes = (root/rev["pubFile"]).read_bytes()
         proc_ok = subprocess.run(
@@ -400,6 +472,7 @@ class NativePublication(unittest.TestCase):
         story_abs.write_bytes(orig_story)
 
         f1_abs = story_abs.parent / "figures" / "publish" / "f1.svg"
+        orig_f1 = f1_abs.read_bytes()
         f1_abs.write_text(svg1.replace("400", "499"), encoding="utf8")
         proc_swapped = subprocess.run(
             ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"], "--json"],
@@ -407,6 +480,117 @@ class NativePublication(unittest.TestCase):
         )
         self.assertNotEqual(0, proc_swapped.returncode)
         self.assertEqual("review_required", json.loads(proc_swapped.stdout)["reason"])
+        f1_abs.write_bytes(orig_f1)
+
+        # 4) R01: --request-file 指向 AR18 但命令授权目标是 AR99，必须在访问渠道前以 request_target_mismatch 拒绝
+        proc_wrong_target = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR99", "--archive", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_wrong_target.returncode)
+        wrong_out = json.loads(proc_wrong_target.stdout)
+        self.assertEqual("request_target_mismatch", wrong_out.get("error", {}).get("rule") or wrong_out.get("reason"))
+        self.assertFalse((sys_dir / "AR99").exists())
+
+        # 5) R02: AR/figures/publish/ 审后新增旧图也被拦下
+        stale_fig = story_abs.parent / "figures" / "publish" / "stale.svg"
+        stale_fig.write_text(svg1, encoding="utf8")
+        proc_stale = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_stale.returncode)
+        stale_fig.unlink()
+
+        # 6) R01/R02: 远端在审稿后发生第三方改稿 -> version_conflict；错误 selection_sha256 -> selection_mismatch；
+        # 显式 --selection-sha256 + --confirm-remote 才允许覆盖，且读回使用渠道实证 reference_evidence
+        (tdir / "design.md").write_bytes(b"Third-Party Remote Edit V2")
+        proc_drift = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_drift.returncode)
+        drift_out = json.loads(proc_drift.stdout)
+        self.assertEqual("version_conflict", drift_out["reason"])
+        self.assertEqual(b"Third-Party Remote Edit V2", (tdir / "design.md").read_bytes())
+
+        st_proc = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--status", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, st_proc.returncode, st_proc.stdout + st_proc.stderr)
+        st_out = json.loads(st_proc.stdout)
+        sel_sha = st_out["candidates"][0]["selection_sha256"]
+        self.assertRegex(sel_sha, r"^[0-9a-f]{64}$")
+        proc_bad_sel = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"],
+             "--selection-sha256", "0" * 64, "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_bad_sel.returncode)
+        self.assertEqual("selection_mismatch", json.loads(proc_bad_sel.stdout)["reason"])
+
+        proc_confirm = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"],
+             "--selection-sha256", sel_sha, "--confirm-remote", json.dumps(drift_out["remote_version"]), "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, proc_confirm.returncode, proc_confirm.stdout + proc_confirm.stderr)
+        confirm_out = json.loads(proc_confirm.stdout)
+        self.assertTrue(confirm_out["ok"])
+        ref_ev = confirm_out["readback"].get("reference_evidence", "")
+        self.assertTrue(ref_ev and "local-directory-channel" not in ref_ev, confirm_out["readback"])
+
+        # 7) R03: 直接稿的实际 output_root 对 status / view / publish --restore 贯通，恢复不改本地稿
+        p_st_cli = subprocess.run(
+            ["node", CLI, "status", "--feature", "AR18", "--request-file", rev["requestFile"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, p_st_cli.returncode, p_st_cli.stdout + p_st_cli.stderr)
+        st_cli = json.loads(p_st_cli.stdout)
+        self.assertTrue(st_cli["story"])
+        self.assertEqual(rev["res"]["document"], st_cli["story_path"])
+
+        p_view_cli = subprocess.run(
+            ["node", CLI, "view", "--feature", "AR18", "--request-file", rev["requestFile"], "--mode", "status", "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, p_view_cli.returncode, p_view_cli.stdout + p_view_cli.stderr)
+        self.assertEqual(st_cli["output_root"], json.loads(p_view_cli.stdout)["feature_dir"])
+
+        p_restore = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--restore", "--request-file", rev["requestFile"],
+             "--archive-id", confirm_out["archive_id"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, p_restore.returncode, p_restore.stdout + p_restore.stderr)
+        self.assertEqual(b"Third-Party Remote Edit V2", (tdir / "design.md").read_bytes())
+        self.assertEqual(orig_story, story_abs.read_bytes())
+
+        # 8) R16: 缺少渠道适配器时 archive-story.mjs 返回 adapter_missing，不误报 write_state_unknown
+        adapter_file = root / "doc/extensions/devops/adapters/scripts/archive.js"
+        adapter_backup = adapter_file.read_bytes()
+        adapter_file.unlink()
+        try:
+            p_missing = subprocess.run(
+                ["node", "doc/extensions/devops/base/hooks/blueprint/archive-story.mjs"],
+                cwd=root, env=env,
+                input=json.dumps({
+                    "project_root": str(root), "output_root": st_cli["output_root"],
+                    "receipt_path": str(Path(rev["requestFile"]).parent / "missing.receipt.json").replace("\\", "/"),
+                    "recover_only": False, "locator": "AR18", "subject_id": "AR18",
+                    "request_file": rev["requestFile"],
+                    "basis": {"kind": "trivial", "sha256": "a" * 64},
+                    "document": {"path": rev["res"]["document"], "sha256": hashlib.sha256(orig_story).hexdigest()},
+                    "attachments": [],
+                    "baseline": {"revision": "r1", "sha256": "b" * 64},
+                }),
+                capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, p_missing.returncode, p_missing.stderr)
+            self.assertEqual("adapter_missing", json.loads(p_missing.stdout)["reason"])
+        finally:
+            adapter_file.write_bytes(adapter_backup)
 
 
 class ChannelBoundary(unittest.TestCase):

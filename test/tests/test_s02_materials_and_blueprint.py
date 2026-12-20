@@ -1197,6 +1197,95 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual("AR90006", st["managed"]["requests"][0]["locator"])
         self.assertTrue(st["managed"]["requests"][0]["source_refs"])
 
+    def test_group1_rework_r13_r14_explicit_review_gif_svg_receipt_and_footnotes(self):
+        """第一组返修反例（R13/R14）：显式目录包含 review/ 与 gif/svg 图片、篡改系统回执被拒、docx 脚注提取与缺件报错、无个人凭据回退。"""
+        ws = _make_workspace(self.root / "g1-r13-r14", with_adapters=True)
+        cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+
+        # 1) R14: 显式本地目录中的 review/ 子目录不被收件箱规则排除，且 gif / svg 统一按图片留存
+        src = ws / "local-pack"
+        (src / "review").mkdir(parents=True)
+        (src / "review" / "notes.md").write_text("# 评审背景\n\n必须保留的业务条件。\n", encoding="utf-8")
+        (src / "anim.gif").write_bytes(b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;")
+        (src / "diagram.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>', encoding="utf-8")
+        p_init = _run(["node", str(cli), "init", "LOCAL-G1", "--source-dir", "local-pack", "--out", "batch-g1", "--json"], ws)
+        self.assertEqual(0, p_init.returncode, p_init.stdout + p_init.stderr)
+        res = json.loads(p_init.stdout)
+        self.assertIn("review/notes.md", [it["origin"] for it in res["items"]], res)
+        img_origins = {im["origin"] for im in res["images"]}
+        self.assertTrue({"anim.gif", "diagram.svg"} <= img_origins, res)
+
+        # 独立导入同样将 gif / svg 识别为图片（归 UX），不按非 UTF-8 文本拒绝
+        inbox = ws / "doc/features/LOCAL-G1/inbox"
+        inbox.mkdir(parents=True)
+        shutil.copy2(src / "anim.gif", inbox / "anim.gif")
+        shutil.copy2(src / "diagram.svg", inbox / "diagram.svg")
+        (inbox / ".classify.json").write_text(json.dumps({"anim.gif": "UX", "diagram.svg": "UX"}), encoding="utf-8")
+        p_imp_img = _run(["node", str(cli), "import", "--feature", "LOCAL-G1", "--json"], ws)
+        self.assertEqual(0, p_imp_img.returncode, p_imp_img.stdout + p_imp_img.stderr)
+
+        # 2) R14: 篡改 .receipt.json 对应文件字节后，import 必须拒绝，不按旧系统身份采纳
+        batch_dir = inbox / "fetch-b1"
+        batch_dir.mkdir(parents=True)
+        orig_text = "# 系统原件\n\n原内容。\n"
+        (batch_dir / "RR-prd.md").write_text("# 人工改过的版本\n\n未核实修改。\n", encoding="utf-8")
+        (batch_dir / ".receipt.json").write_text(json.dumps({
+            "mode": "fetch", "reqNo": "LOCAL-G1", "fetchedAt": "2026-12-20T00:00:00Z",
+            "items": [{
+                "name": "RR-prd.md", "role": "RR", "ticket": "RR001", "status": "fetched",
+                "saved": "inbox/fetch-b1/RR-prd.md",
+                "sha256": hashlib.sha256(orig_text.encode("utf-8")).hexdigest(),
+            }],
+        }), encoding="utf-8")
+        p_tamper = _run(["node", str(cli), "import", "--feature", "LOCAL-G1", "--json"], ws)
+        self.assertNotEqual(0, p_tamper.returncode)
+        self.assertIn("回执", p_tamper.stdout)
+
+        # 3) R14: docx-svg.py 提取被引用的脚注并保留锚点，缺 footnotes.xml 时明确报错不静默丢失
+        docx_svg = ws / "doc/extensions/devops/base/skills/story/scripts/core/docx-svg.py"
+        doc_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:body><w:p><w:r><w:t>主体规则</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p></w:body>'
+            '</w:document>'
+        )
+        fn_xml = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+            '<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+            '<w:footnote w:type="separator" w:id="0"><w:p><w:r><w:t>---</w:t></w:r></w:p></w:footnote>'
+            '<w:footnote w:id="1"><w:p><w:r><w:t>关键例外条件</w:t></w:r></w:p></w:footnote>'
+            '</w:footnotes>'
+        )
+        ok_docx = ws / "with-fn.docx"
+        with zipfile.ZipFile(ok_docx, "w") as zf:
+            zf.writestr("word/document.xml", doc_xml)
+            zf.writestr("word/footnotes.xml", fn_xml)
+        p_fn_ok = _run(["python", "-X", "utf8", str(docx_svg), "--preview", str(ok_docx)], ws)
+        self.assertEqual(0, p_fn_ok.returncode, p_fn_ok.stdout + p_fn_ok.stderr)
+        fn_out = json.loads(p_fn_ok.stdout)
+        self.assertIn("[^fn-1]", fn_out["text"])
+        self.assertIn("关键例外条件", fn_out["text"])
+
+        missing_fn_docx = ws / "missing-fn.docx"
+        with zipfile.ZipFile(missing_fn_docx, "w") as zf:
+            zf.writestr("word/document.xml", doc_xml)
+        p_fn_bad = _run(["python", "-X", "utf8", str(docx_svg), "--preview", str(missing_fn_docx)], ws)
+        self.assertNotEqual(0, p_fn_bad.returncode)
+        self.assertIn("footnote:1", p_fn_bad.stdout)
+
+        # 4) R13: 去掉目标仓 token.js 后，即使 HOME 下存在 .cac.json，也不得回退读取个人配置
+        adapters = ws / "doc/extensions/devops/adapters"
+        (adapters / "scripts/token.js").unlink()
+        fake_home = self.root / "fake-home-r13"
+        fake_home.mkdir(parents=True)
+        (fake_home / ".cac.json").write_text(json.dumps({"mcpServers": {"requirement-mcp": {"headers": {"X-MCP-Token": "leaked-personal-token"}}}}), encoding="utf-8")
+        p_tok = _run(["node", str(cli), "init", "AR90099", "--out", "batch-no-tok", "--json"], ws,
+                     env={"HOME": str(fake_home), "USERPROFILE": str(fake_home)})
+        self.assertNotEqual(0, p_tok.returncode)
+        tok_out = json.loads(p_tok.stdout)
+        self.assertEqual("token_missing", tok_out.get("reason"), tok_out)
+        self.assertNotIn(".cac.json", tok_out.get("unlock_condition", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

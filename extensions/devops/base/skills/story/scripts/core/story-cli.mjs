@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, resolveInitTarget, resolveProjectPaths, relDisplay } from '../../../../hooks/shared/paths.mjs';
-import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest } from '../../../../hooks/shared/framework-access.mjs';
+import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, resolveInitTarget, resolveProjectPaths, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
 import {
   MaterialError, resolveAdoptedMaterials, acquire, importSources,
   previewSource, applyMeetingCorrections, retireSource, materializeScope,
@@ -15,21 +15,21 @@ import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose,
 
 const COMMANDS = {
   init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>]',
-  status: '--feature <编号>（只读，含已登记会议、引用版本和缺件）',
+  status: '--feature <编号> [--request-file <原请求>]（只读，含真实输出根、已登记会议、引用版本和缺件）',
   import: '--feature <编号> [--meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
-  check: '--feature <编号> [--acceptance <JSON>]',
-  view: '--feature <编号> --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
-  update: '--feature <编号> --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
+  check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
+  view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
+  update: '--feature <编号> [--request-file <原请求>] --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
-  publish: '--feature <编号> --status|--archive [--sha256 <摘要>] [--request-file <原请求>]|--restore [--archive-id <归档号>] [--cancel-conflict <版本>]',
+  publish: '--feature <编号> --status|--archive [--request-file <原请求>] [--sha256 <摘要>] [--selection-sha256 <集合摘要>] [--confirm-remote <JSON>]|--restore [--request-file <原请求>] [--archive-id <归档号>] [--cancel-conflict <版本>]',
   usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --direct (--request-file <原请求>|--feature <编号>) --evidence <检查结果>) [--candidate <路径>]',
 };
 
 const VALUE_FLAGS = new Set([
-  '--project-root', '--feature', '--source-dir', '--out', '--token',
+  '--project-root', '--feature', '--source-dir', '--out',
   '--preview', '--meeting', '--retire', '--scope', '--blueprint', '--component',
   '--acceptance', '--mode', '--id', '--update-id', '--action', '--request', '--data',
-  '--text', '--sha256', '--archive-id', '--cancel-conflict', '--request-file',
+  '--text', '--sha256', '--selection-sha256', '--confirm-remote', '--archive-id', '--cancel-conflict', '--request-file',
   '--run-id', '--evidence', '--candidate', '--agent', '--model',
 ]);
 
@@ -138,7 +138,6 @@ function handleInit(projectRoot, feature, values, jsonMode) {
       locator: target.locator,
       kind: target.kind,
       ...(target.sourceDir ? { sourceDir: target.sourceDir } : {}),
-      ...(values.get('--token') ? { token: values.get('--token') } : {}),
     },
     target.destDir,
     { allowedRoots: [projectRoot] },
@@ -167,11 +166,10 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
   try {
     return importSources(projectRoot, feature);
   } catch (error) {
-    if (error instanceof MaterialError && String(error.message).includes('inbox/.classify.json')) {
+    if (error instanceof MaterialError && error.details?.rule === 'import_classification_required') {
       const classifyPath = relDisplay(projectRoot, path.join(paths.featureRoot, 'inbox', '.classify.json'));
       const guide = relDisplay(projectRoot, path.join(extensionRoot(projectRoot), 'devops/base/skills/story/rules/inbox_import.md'));
-      const unclassified = [...String(error.message).matchAll(/「([^」]+)」未在 inbox\/\.classify\.json 归类/g)]
-        .map(m => ({ key: m[1], preview_path: `${paths.featureRel}/inbox/${m[1]}` }));
+      const unclassified = Array.isArray(error.details.unclassified) ? error.details.unclassified : [];
       return fail('import_classification_required', error.message, classifyPath, {
         classify_path: classifyPath,
         guide,
@@ -183,25 +181,40 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
   }
 }
 
-function handleStatus(projectRoot, feature, paths, values) {
-  const status = { ok: true, feature, source: paths.source, story: fs.existsSync(paths.storyPath) };
+function handleStatus(projectRoot, feature, paths, values, ctx = null) {
+  const storyExists = fs.existsSync(paths.storyPath);
+  const status = {
+    ok: true,
+    feature,
+    source: paths.source,
+    output_root: paths.featureRel,
+    story_path: relDisplay(projectRoot, paths.storyPath),
+    story: storyExists,
+    ...(storyExists ? { story_sha256: sha256Hex(fs.readFileSync(paths.storyPath)) } : {}),
+  };
+  if (ctx?.reason === 'ambiguous_request') {
+    status.ambiguous = true;
+    status.candidates = ctx.candidates;
+  }
   const explicitRequest = values?.get('--request-file') || null;
   const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
 
   // 1) 受管状态先认原生请求及实际准入，不因缺少独立 AR/story-src/materials.json 提早返回空状态
   if (hasFramework) {
     try {
-      const reqs = findManagedDesignRequests(projectRoot, { feature, locator: feature, requestFile: explicitRequest });
+      const reqs = findManagedDesignRequests(projectRoot, { feature, requestFile: explicitRequest });
       if (reqs.length) {
         status.managed = {
           requests: reqs.map(row => {
-            const bpId = row.subject_id || feature;
+            const bpId = row.subject_id || row.locator || feature;
             try {
               const detail = readManagedDesignRequest(projectRoot, { blueprintId: bpId, requestFile: row.request_file });
               return {
                 request_file: detail.request_file,
                 subject_id: row.subject_id,
                 locator: row.locator,
+                output_root: detail.output_root,
+                document_path: detail.document_path,
                 external_source: detail.external_source,
                 source_refs: detail.source_refs,
                 material_sources: detail.material_sources,
@@ -304,13 +317,40 @@ async function run() {
     return fail('invalid_feature_id', `无效需求编号：${feature}`);
   }
   if (cmd === 'init') return handleInit(projectRoot, feature, values, jsonMode);
+  if (cmd === 'import') {
+    const paths = resolveProjectPaths(projectRoot, feature);
+    if (fs.existsSync(paths.legacyFlowPath)) {
+      return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
+    }
+    return handleImport(projectRoot, feature, paths, flags, values, jsonMode);
+  }
 
-  const paths = resolveProjectPaths(projectRoot, feature);
+  const explicitRequest = values.get('--request-file') || null;
+  const isPublishArchive = cmd === 'publish' && flags.has('--archive');
+  const ctx = resolveStoryContext(projectRoot, {
+    feature,
+    locator: isPublishArchive && explicitRequest ? feature : null,
+    requestFile: explicitRequest,
+    requireExternalLocator: Boolean(isPublishArchive && explicitRequest),
+  });
+  if (!ctx.ok) {
+    if (cmd === 'status' && !explicitRequest && ctx.reason === 'ambiguous_request') {
+      const defPaths = resolveProjectPaths(projectRoot, feature);
+      return handleStatus(projectRoot, feature, defPaths, values, ctx);
+    }
+    if (cmd === 'publish' && flags.has('--status') && !explicitRequest && ctx.reason === 'ambiguous_request') {
+      const defPaths = resolveProjectPaths(projectRoot, feature);
+      return await publicationStatus(defPaths, values);
+    }
+    return fail(ctx.reason, ctx.message, explicitRequest ?? '', {
+      ...(ctx.candidates ? { candidates: ctx.candidates } : {}),
+    });
+  }
+  const paths = resolveProjectPaths(projectRoot, feature, { outputRoot: ctx.output_root });
   if (fs.existsSync(paths.legacyFlowPath)) {
     return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
   }
-  if (cmd === 'import') return handleImport(projectRoot, feature, paths, flags, values, jsonMode);
-  if (cmd === 'status') return handleStatus(projectRoot, feature, paths, values);
+  if (cmd === 'status') return handleStatus(projectRoot, feature, paths, values, ctx);
   if (cmd === 'check') return checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
   if (cmd === 'view') {
     if (flags.has('--id') || values.get('--id') === '') return fail('invalid_figure_id', '缺图号，请先查 view --mode status');
@@ -319,7 +359,7 @@ async function run() {
     return { feature_dir: paths.featureRel, ...result };
   }
   if (cmd === 'update') return handleUpdate(projectRoot, paths, values);
-  if (flags.has('--status')) return publicationStatus(paths, values);
+  if (flags.has('--status')) return await publicationStatus(paths, values);
   return publish(paths, flags, values);
 }
 

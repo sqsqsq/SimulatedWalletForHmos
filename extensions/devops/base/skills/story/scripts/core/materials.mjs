@@ -1,25 +1,29 @@
 /** Unified materials owner: acquire(source, destination), imports, materials.json (schema 1), image notes, retire & Maison materialization. */
 import { imageLinks, markdownLinks, markdownTarget } from './story-check.mjs';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadNative } from '../../../../hooks/shared/framework-access.mjs';
 import {
   atomicWriteJson, canonicalJson, computeRemoteBaselineSha256, extensionRoot, featureRoot as resolveFeatureRoot,
-  isReadableUtf8Text, isSystemRequirement, normalizeRemoteAttachments, readJsonOrNull, readTextOrNull, relDisplay,
+  isReadableUtf8Text, isSystemRequirement, normalizeRemoteAttachments, readTextOrNull, relDisplay,
   resolveAuthorizedPath, resolveProjectPaths, sha256Hex,
 } from '../../../../hooks/shared/paths.mjs';
 const DOCX_SVG = path.join(path.dirname(fileURLToPath(import.meta.url)), 'docx-svg.py');
 const CLASSES = ['RR', 'SR', 'AR', 'UX', 'IMAGES', 'MEETING'];
 const SYS_ROLES = new Set(['RR', 'SR', 'AR']);
-const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp']);
+const IMG_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.svg']);
 const DIRECT = { 'RR/prd.md': 'RR', 'SR/design.md': 'SR', 'AR/design.md': 'AR' };
 const DRAFT_CLS = { 'RR/prd.md': 'RR', 'SR/design.md': 'SR', 'AR/design.md': 'AR', 'AR/story-src/upstream.md': 'AR', 'assets/ux/README.md': 'UX' };
 const GEN_MARK = '<!-- 本文件由 story-cli import 按收件箱与已取得的系统材料生成；直接改了它，导入时登记为直接原文、不再覆盖 -->';
 
-export class MaterialError extends Error {}
+export class MaterialError extends Error {
+  constructor(message, details = null) {
+    super(message);
+    if (details) this.details = details;
+  }
+}
 
 const posix = p => String(p ?? '').split(path.sep).join('/');
 const nowIso = () => new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
@@ -90,14 +94,14 @@ function relinkMd(text, mover) {
 const reroot = (txt, fromD, toD) => relinkMd(txt, p => path.posix.relative(toD, path.posix.normalize(path.posix.join(fromD, p))));
 const demote = (md, shift) => md.split(/\r?\n/).map(l => { const m = /^(#{1,6})(\s)/.exec(l); return m ? `${'#'.repeat(Math.min(m[1].length + shift, 6))}${l.slice(m[1].length)}` : l; }).join('\n');
 
-function scanInbox(inbox, { destination, filesOnly = false } = {}) {
+function scanInbox(inbox, { destination, filesOnly = false, excludeReviewDir = true } = {}) {
   if (!fs.existsSync(inbox)) return { sources: [], receipts: {}, classify: {} };
   const receipts = {};
   const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((e) => {
     if (e.isSymbolicLink()) throw new MaterialError(`收件箱不允许符号链接：${posix(path.relative(inbox, path.join(dir, e.name)))}`);
     const full = path.join(dir, e.name);
     if (e.isDirectory()) {
-      if ((dir === inbox && e.name === 'review') || e.name.startsWith('.') || full === destination) return [];
+      if ((excludeReviewDir && dir === inbox && e.name === 'review') || e.name.startsWith('.') || full === destination) return [];
       return walk(full);
     }
     if (!e.isFile()) return [];
@@ -256,14 +260,29 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
   const manifest = readMaterialManifest(featureDir) ?? { schema: 1, feature, digest: null, items: [], drafts: {}, notes: {} };
   const inbox = path.join(featureDir, 'inbox'), { sources, receipts, classify } = scanInbox(inbox);
-  const problems = [], keyMap = new Map();
+  const problems = [], unclassified = [], keyMap = new Map();
   for (const full of sources) {
     const key = posix(path.relative(inbox, full)), ext = path.extname(full).toLowerCase();
     keyMap.set(key, full);
-    const cls = receipts[key]?.role ?? (CLASSES.includes(classify[key]) ? classify[key] : null);
-    if (ext !== '.docx' && !IMG_EXTS.has(ext) && !isTextUtf8(fs.readFileSync(full))) problems.push(`「${key}」不是可读 UTF-8 文本、.docx 或图片`);
-    if (key in receipts) continue;
-    if (!classify[key]) problems.push(`「${key}」未在 inbox/.classify.json 归类（${CLASSES.join('/')}）`);
+    const rawBuf = fs.readFileSync(full);
+    const actualSha = sha256Hex(rawBuf);
+    const r = receipts[key];
+    const cls = r?.role ?? (CLASSES.includes(classify[key]) ? classify[key] : null);
+    if (ext !== '.docx' && !IMG_EXTS.has(ext) && !isTextUtf8(rawBuf)) problems.push(`「${key}」不是可读 UTF-8 文本、.docx 或图片`);
+    if (r) {
+      if (r.reqNo && r.reqNo !== feature) {
+        problems.push(`「${key}」的系统回执归属单号 ${r.reqNo} 与当前单号 ${feature} 不符，保留两版并由责任人核实来源`);
+      } else if (!/^[a-f0-9]{64}$/.test(String(r.sha256 ?? '')) || r.sha256 !== actualSha) {
+        problems.push(`「${key}」实际字节（${actualSha.slice(0, 12)}）与系统回执 .receipt.json（${String(r.sha256 ?? '缺失').slice(0, 12)}）不一致，保留两版并由责任人辨认，不按旧系统身份或手填分类直接采纳`);
+      } else if (r.saved && posix(r.saved) !== `inbox/${key}` && posix(r.saved) !== key) {
+        problems.push(`「${key}」路径与系统回执记录的 ${r.saved} 不符，请核对来源回执`);
+      }
+      continue;
+    }
+    if (!classify[key]) {
+      problems.push(`「${key}」未在 inbox/.classify.json 归类（${CLASSES.join('/')}）`);
+      unclassified.push({ key, preview_path: `${relDisplay(projectRoot, inbox)}/${key}` });
+    }
     else if (!CLASSES.includes(classify[key])) problems.push(`「${key}」归类「${classify[key]}」非法`);
     else if (cls === 'MEETING' && ext !== '.docx') problems.push(`「${key}」为 MEETING 但只收 .docx`);
     else if (IMG_EXTS.has(ext) && cls !== 'UX') problems.push(`「${key}」为图片，只能归 UX`);
@@ -280,7 +299,12 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     }
     if (cls !== 'MEETING' && MD_EXTS.has(path.extname(full).toLowerCase())) problems.push(...missingMdImageProblems(key, full, keyMap, manifest.items));
   }
-  if (problems.length) throw new MaterialError(problems.join('\n'));
+  if (problems.length) {
+    throw new MaterialError(
+      problems.join('\n'),
+      unclassified.length ? { rule: 'import_classification_required', unclassified } : null,
+    );
+  }
 
   const destByInboxKey = new Map();
   for (const it of manifest.items) {
@@ -452,7 +476,7 @@ export function previewSource(filePath) {
   const ext = path.extname(full).toLowerCase();
   if (ext === '.docx') return runDocxSvg(['--preview', full]);
   const buf = fs.readFileSync(full);
-  if (BATCH_IMAGES.has(ext)) {
+  if (IMG_EXTS.has(ext)) {
     return {
       ok: true, file: path.basename(full), path: full, kind: 'image',
       bytes: buf.length, sha256: sha256Hex(buf), images: [path.basename(full)],
@@ -990,8 +1014,6 @@ export function resolveAdoptedMaterials(projectRoot, feature, { designRead = nul
   };
 }
 
-const BATCH_IMAGES = new Set([...IMG_EXTS, '.gif', '.svg']);
-
 function saveBatchFile(root, dir, name, bytes) {
   const ref = suffix => resolveAuthorizedPath(root, [dir], path.join(dir, suffix));
   let target = ref(name);
@@ -1009,24 +1031,6 @@ function saveBatchFile(root, dir, name, bytes) {
   return { path: rel, sha256: sha256Hex(bytes), bytes: bytes.length };
 }
 
-function resolveSystemToken(projectRoot, explicitToken = null) {
-  if (explicitToken && String(explicitToken).trim()) return String(explicitToken).trim();
-  const ext = extensionRoot(projectRoot);
-  const tokScript = path.join(ext, 'devops', 'adapters', 'scripts', 'token.js');
-  if (fs.existsSync(tokScript)) {
-    const r = spawnSync(process.execPath, [tokScript], { cwd: projectRoot, encoding: 'utf8', timeout: 30_000 });
-    const out = String(r.stdout ?? '').trim().split(/\r?\n/)[0]?.trim();
-    if (r.status === 0 && out) return out;
-  }
-  const home = os.homedir();
-  for (const name of ['.cac.json', '.claude.json']) {
-    const cfg = readJsonOrNull(path.join(home, name));
-    const tok = cfg?.mcpServers?.['requirement-mcp']?.headers?.['X-MCP-Token'];
-    if (typeof tok === 'string' && tok.trim()) return tok.trim();
-  }
-  return null;
-}
-
 // 原件先落到真实版本路径，再据该路径生成可读稿。相邻图片同名换版也会改变引用它的稿件。
 function readBatch(root, dir, files, batch) {
   const { images, originals, items, missing } = batch;
@@ -1042,7 +1046,7 @@ function readBatch(root, dir, files, batch) {
   for (const { bytes, stored, ...source } of files) {
     const { origin } = source;
     const ext = path.extname(origin).toLowerCase();
-    if (BATCH_IMAGES.has(ext)) continue;
+    if (IMG_EXTS.has(ext)) continue;
     const { original } = refs.get(origin);
     const item = { ...source, kind: batch.mode, original_path: original.path, original_sha256: original.sha256,
       readable_path: null, readable_sha256: null, readable_bytes: 0, assets: [] };
@@ -1071,7 +1075,7 @@ function readBatch(root, dir, files, batch) {
               const key = keyOf(link.path);
               const ref = refs.get(key);
               const suffix = path.posix.extname(key);
-              if (!ref || !BATCH_IMAGES.has(suffix.toLowerCase())) continue;
+              if (!ref || !IMG_EXTS.has(suffix.toLowerCase())) continue;
               media.set(key, { name: derivedName(key) + suffix, bytes: ref.bytes, origin: key,
                 id: ref.original.id, original_path: ref.original.path, sha256: ref.original.sha256 });
             }
@@ -1096,7 +1100,7 @@ function readBatch(root, dir, files, batch) {
         readable = save(folder + '/document.md', Buffer.from(linked));
         const delivered = fs.readFileSync(path.resolve(root, readable.path), 'utf8');
         // 复用目录时也要核宿主实际会看到的同层图，人工添加的文件留在原处。
-        const extra = fs.readdirSync(to).filter(name => BATCH_IMAGES.has(path.extname(name).toLowerCase())
+        const extra = fs.readdirSync(to).filter(name => IMG_EXTS.has(path.extname(name).toLowerCase())
           && !assets.has(relDisplay(root, path.join(to, name))));
         if (extra.length) throw new MaterialError('本版目录含其他图片，请保留现场并更换批次：' + extra.join('、'));
         const gaps = [];
@@ -1127,7 +1131,7 @@ function readBatch(root, dir, files, batch) {
   // 独立交回未被正文引用的原图，保留为库存，不放到任何可读稿旁。
   const linked = new Set(images.map(img => img.origin));
   for (const ref of originals) {
-    if (BATCH_IMAGES.has(path.extname(ref.origin).toLowerCase()) && !linked.has(ref.origin)) images.push(ref);
+    if (IMG_EXTS.has(path.extname(ref.origin).toLowerCase()) && !linked.has(ref.origin)) images.push(ref);
   }
   // 本地登记正文时宿主只自动附带这四种同层图。保留其他格式的原图，交读者逐件核可见性。
   if (batch.mode === 'local') {
@@ -1171,11 +1175,12 @@ export function acquire(source, destination, options = null) {
     missing: [], remote_baseline: null };
   const files = [];
   if (isLocal) {
+    const isExplicitLocalDir = Boolean(explicitSourceDir || locator.startsWith('local:'));
     const src = explicitSourceDir ?? (locator.startsWith('local:') ? path.resolve(projectRoot, locator.slice(6))
       : resolveProjectPaths(projectRoot, feature).inboxDir);
     const stat = fs.lstatSync(src, { throwIfNoEntry: false });
     if (stat?.isSymbolicLink()) throw new MaterialError('本地来源不允许符号链接：' + relDisplay(projectRoot, src));
-    const paths = stat?.isFile() ? [src] : scanInbox(src, { destination: destAbs, filesOnly: true }).sources;
+    const paths = stat?.isFile() ? [src] : scanInbox(src, { destination: destAbs, filesOnly: true, excludeReviewDir: !isExplicitLocalDir }).sources;
     if (!paths.length) batch.missing.push({ kind: 'local_source',
       reason: (stat ? '没有材料：' : '来源不存在：') + relDisplay(projectRoot, src) });
     for (const file of paths) {
@@ -1211,20 +1216,19 @@ export function acquire(source, destination, options = null) {
       unlock_condition: `目标仓缺少需求系统对接脚本 ${relDisplay(projectRoot, storyJs)}，请配置对接层后继续。`,
     };
   }
-  const token = resolveSystemToken(projectRoot, source?.token ?? null);
-  if (!token) {
-    return {
-      ok: false, status: 'waiting', reason: 'token_missing',
-      unlock_condition: '缺少需求系统访问 Token（token.js 与 ~/.cac.json 均未提供），请配置凭证后继续。',
-    };
-  }
-  // 旧更新适配器缺少 --out 时会在写前拒绝，不能向其传入可能越界的更新命令。
+  // 凭据由目标渠道在获权进程内部自行解析，通用层不探测个人配置也不向命令传递密钥
   const remoteOut = fs.mkdtempSync(path.join(destAbs, 'remote-'));
   const run = spawnSync(process.execPath,
-    [storyJs, 'fetch', ticket, token, '--project-root', projectRoot, '--batch-dir', remoteOut],
+    [storyJs, 'fetch', ticket, '--project-root', projectRoot, '--batch-dir', remoteOut],
     { cwd: projectRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, timeout: 120_000 });
   let receipt;
   try { receipt = JSON.parse(run.stdout); } catch { /* 没有完整回件 */ }
+  if (receipt?.reason === 'token_missing') {
+    return {
+      ok: false, status: 'waiting', reason: 'token_missing',
+      unlock_condition: receipt.error || `目标仓对接层未配置访问凭据，请在 ${relDisplay(projectRoot, path.dirname(storyJs))} 完成环境授权后继续。`,
+    };
+  }
   if (receipt?.reason === 'version_conflict' && receipt.remote_version) {
     return { ok: false, status: 'waiting', reason: 'version_conflict', remote_version: receipt.remote_version,
       unlock_condition: '本单远端版本冲突，请核对渠道当前版本后继续。' };

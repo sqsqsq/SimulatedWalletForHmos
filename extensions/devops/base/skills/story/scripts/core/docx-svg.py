@@ -35,13 +35,26 @@ def _walk(node: ET.Element, want: set[str], gaps: set[str]):
         elif ch.tag not in SKIP and any(n.tag in CONTENT for n in ch.iter()): gaps.add(ch.tag.split("}")[-1])
 
 
-def _run_text(run: ET.Element, rels: dict[str, str], aref: str) -> str:
+def _run_text(run: ET.Element, rels: dict[str, str], aref: str,
+              fn_refs: list[str] | None = None, en_refs: list[str] | None = None) -> str:
     pts = []
     for n in run:
         if n.tag == f"{W}t": pts.append(n.text or "")
         elif n.tag in (f"{W}br", f"{W}cr"): pts.append("\n")
         elif n.tag == f"{W}tab": pts.append("\t")
         elif n.tag == f"{W}noBreakHyphen": pts.append("-")
+        elif n.tag == f"{W}footnoteReference":
+            fid = n.get(f"{W}id", "").strip()
+            if fid:
+                if fn_refs is not None:
+                    fn_refs.append(fid)
+                pts.append(f"[^fn-{fid}]")
+        elif n.tag == f"{W}endnoteReference":
+            eid = n.get(f"{W}id", "").strip()
+            if eid:
+                if en_refs is not None:
+                    en_refs.append(eid)
+                pts.append(f"[^en-{eid}]")
         elif n.tag in (f"{W}drawing", f"{W}pict", f"{W}object"):
             ids = [rels.get(b.get(f"{R}embed", "")) for b in n.iter(f"{A}blip")] + [rels.get(d.get(f"{R}id", "")) for d in n.iter(f"{V}imagedata")]
             pts.extend(f"![{nm}]({md_tgt(f'{aref}/{nm}')})" for nm in ids if nm)
@@ -51,11 +64,12 @@ def _run_text(run: ET.Element, rels: dict[str, str], aref: str) -> str:
     return f"*{txt}*" if rpr.find(f"{W}i") is not None else txt
 
 
-def _blocks(node: ET.Element, styles: dict[str, str], rels: dict[str, str], aref: str, gaps: set[str]) -> list[str]:
+def _blocks(node: ET.Element, styles: dict[str, str], rels: dict[str, str], aref: str, gaps: set[str],
+            fn_refs: list[str] | None = None, en_refs: list[str] | None = None) -> list[str]:
     out = []
     for it in _walk(node, {f"{W}p", f"{W}tbl"}, gaps):
         if it.tag == f"{W}p":
-            txt = "".join(_run_text(r, rels, aref) for r in _walk(it, {f"{W}r"}, gaps)).strip()
+            txt = "".join(_run_text(r, rels, aref, fn_refs, en_refs) for r in _walk(it, {f"{W}r"}, gaps)).strip()
             if not txt: continue
             ppr = it.find(f"{W}pPr")
             st = ppr.find(f"{W}pStyle") if ppr is not None else None
@@ -70,13 +84,38 @@ def _blocks(node: ET.Element, styles: dict[str, str], rels: dict[str, str], aref
             else: out.append(txt)
         else:
             rows = [["<br>".join(c for c in (re.sub(r"^\s*(?:#{1,6}\s+|-\s+)", "", ln).replace("|", "\\|").strip()
-                                             for b in _blocks(tc, styles, rels, aref, gaps) for ln in b.split("\n")) if c)
+                                             for b in _blocks(tc, styles, rels, aref, gaps, fn_refs, en_refs) for ln in b.split("\n")) if c)
                      for tc in _walk(tr, {f"{W}tc"}, gaps)] for tr in _walk(it, {f"{W}tr"}, gaps)]
             if rows := [r for r in rows if r]:
                 w = max(len(r) for r in rows)
                 rows = [r + [""] * (w - len(r)) for r in rows]
                 out.append("\n".join(["| " + " | ".join(rows[0]) + " |", "|" + "---|" * w] + ["| " + " | ".join(r) + " |" for r in rows[1:]]))
     return out
+
+
+def _extract_notes_map(zf: zipfile.ZipFile, member: str, tag: str) -> dict[str, str] | None:
+    if member not in zf.namelist():
+        return None
+    try:
+        root = ET.fromstring(zf.read(member))
+    except (KeyError, ET.ParseError):
+        return None
+    mapping: dict[str, str] = {}
+    for item in root.findall(f"{W}{tag}"):
+        if item.get(f"{W}type", "") in ("separator", "continuationSeparator"):
+            continue
+        nid = item.get(f"{W}id", "").strip()
+        if not nid:
+            continue
+        parts = []
+        for p in item.findall(f"{W}p"):
+            line = "".join((t.text or "") for t in p.iter(f"{W}t")).strip()
+            if line:
+                parts.append(line)
+        body = " ".join(parts).strip()
+        if body:
+            mapping[nid] = body
+    return mapping
 
 
 def _extract_comments(zf: zipfile.ZipFile) -> list[str]:
@@ -115,12 +154,32 @@ def docx_to_markdown(path: Path, aref: str) -> tuple[str, dict[str, bytes]]:
                       for st in (ET.fromstring(zf.read("word/styles.xml")).findall(f"{W}style") if "word/styles.xml" in zf.namelist() else [])
                       if st.find(f"{W}name") is not None}
             comments = _extract_comments(zf)
+            footnotes_map = _extract_notes_map(zf, "word/footnotes.xml", "footnote")
+            endnotes_map = _extract_notes_map(zf, "word/endnotes.xml", "endnote")
     except (zipfile.BadZipFile, KeyError, ET.ParseError, OSError) as exc:
         raise ValueError(f"「{path.name}」无法解析（{type(exc).__name__}）") from exc
     if body is None: raise ValueError(f"「{path.name}」正文缺失")
     gaps: set[str] = set()
-    blocks = _blocks(body, styles, rels, aref, gaps)
-    if gaps: raise ValueError(f"「{path.name}」含无法转换结构：{'、'.join(sorted(gaps))}")
+    fn_refs: list[str] = []
+    en_refs: list[str] = []
+    blocks = _blocks(body, styles, rels, aref, gaps, fn_refs, en_refs)
+    fn_lines: list[str] = []
+    for fid in dict.fromkeys(fn_refs):
+        if footnotes_map is None or fid not in footnotes_map:
+            gaps.add(f"footnote:{fid}")
+        else:
+            fn_lines.append(f"- [^fn-{fid}] {footnotes_map[fid]}")
+    en_lines: list[str] = []
+    for eid in dict.fromkeys(en_refs):
+        if endnotes_map is None or eid not in endnotes_map:
+            gaps.add(f"endnote:{eid}")
+        else:
+            en_lines.append(f"- [^en-{eid}] {endnotes_map[eid]}")
+    if gaps: raise ValueError(f"「{path.name}」含无法转换结构或缺失引用：{'、'.join(sorted(gaps))}")
+    if fn_lines:
+        blocks.append("## 脚注\n\n" + "\n".join(fn_lines))
+    if en_lines:
+        blocks.append("## 尾注\n\n" + "\n".join(en_lines))
     if comments:
         blocks.append("## 批注\n\n" + "\n".join(comments))
     return "\n\n".join(blocks), {n: blobs[n] for n in sorted({v for v in rels.values() if v in blobs})}

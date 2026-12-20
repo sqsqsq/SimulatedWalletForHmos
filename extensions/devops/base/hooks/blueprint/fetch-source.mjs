@@ -1,16 +1,14 @@
 #!/usr/bin/env node
 /**
- * Maison 3.1 原生外部取材动作（binding: `blueprint-fetch-source`, at: `component-design.before_source_binding@1`）。
+ * 外部取材动作（binding: `blueprint-fetch-source`, at: `component-design.before_source_binding@1`）。
  *
- * 协议（见 `demo/framework/harness/scripts/utils/design-source-acquisition.ts`、`design-extension-action.ts`、
- * `independent-request-observations.ts:513` 与 `hook-runner.mjs`）：
  * - 输入载荷：`{ project_root, plugin_id, locator, request_ref, blueprint_id, component_id, material_dir }`；
  * - 所有写入严格限定在宿主传入的 `material_dir` 内（经 `resolveAuthorizedPath` 强制约束）；
  * - 经 `materials.acquire` 取得原件并用 `docx-svg.py` 拆出可读 `.md` 与外置图片；
  * - `materialization` 指向 `material_dir` 下单一 `requirement-source-materialization@1` JSON 文件，其 `items[]` 仅登记可读正文；
  * - 抽出的图片等辅助件进入 `material_sources`，与 `materialization.items[].source_ref` 路径交集严格为空，原始 `.docx` 不冒充可读正文；
  * - 任一承载本单决定的可读非图片单件 > 262144 字节（256 KiB）或转换/读取失败时，严禁截断或拼空清单伪报 `success`，
- *   必须返回合法原生 `waiting`（`reason` 匹配 `^[a-z][a-z0-9_-]{0,63}$`，`unlock_condition` 单行脱敏 `<= 500` UTF-16 代码单元）；
+ *   必须返回合法 `waiting`（`reason` 匹配 `^[a-z][a-z0-9_-]{0,63}$`，`unlock_condition` 单行脱敏 `<= 500` UTF-16 代码单元）；
  * - 仅在外部系统真实拉取时附带 `remote_baseline: { revision, sha256 }`（64 位小写 hex）。
  */
 import * as fs from 'node:fs';
@@ -19,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { atomicWriteJson, isSystemRequirement, relDisplay, resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { acquire } from '../../skills/story/scripts/core/materials.mjs';
 
-const MAX_READABLE_BYTES = 262144; // 256 KiB (aligned with Maison independent-request-observations.ts)
+const MAX_READABLE_BYTES = 262144; // 256 KiB 单件可读正文上限
 const REASON_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const STABLE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 

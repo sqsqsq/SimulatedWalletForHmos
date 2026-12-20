@@ -36,15 +36,25 @@
  * mcp-token：token.js 取得。本替身不校验内容、不使用。
  */
 'use strict';
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
 const { fetchUpstream } = require('./fetch');
 const { archiveOne } = require('./archive');
 const { restoreOne } = require('./restore');
 const { PROJECT_ROOT } = require('./dirs');
-const path = require('node:path');
 
-const USAGE = '用法：node story.js <archive|restore|fetch> <AR单号> <mcp-token> '
-  + '[--project-root <abs>] [--out <取材批次目录>（fetch 必填）]';
+const USAGE = '用法：node story.js <archive|restore|fetch> <AR单号> [<mcp-token>] '
+  + '[--project-root <abs>] [--out <取材批次目录> | --batch-dir <批次目录>]';
 const MODES = ['archive', 'restore', 'fetch'];
+
+function resolveAdapterToken() {
+  const tokScript = path.join(__dirname, 'token.js');
+  if (!fs.existsSync(tokScript)) return null;
+  const r = spawnSync(process.execPath, [tokScript], { cwd: PROJECT_ROOT, encoding: 'utf8', timeout: 30000 });
+  const out = String(r.stdout || '').trim().split(/\r?\n/)[0]?.trim();
+  return r.status === 0 && out ? out : null;
+}
 
 function usageError(reason) {
   console.error(`[story.js] ${reason}\n${USAGE}`);
@@ -56,7 +66,7 @@ function option(name) {
   return at >= 0 ? process.argv[at + 1] : undefined;
 }
 
-const [mode, reqNo, mcpToken] = process.argv.slice(2);
+const [mode, reqNo, rawThird] = process.argv.slice(2);
 
 async function main() {
   if (!MODES.includes(mode)) usageError(`不认识的命令：${mode ?? '（缺）'}`);
@@ -65,7 +75,11 @@ async function main() {
     usageError(`${reqNo} 是本地需求：只有 AR 开头的需求挂在需求系统上，${mode} 不适用（不访问系统）。`
       + '本地需求的材料由人直接放进 inbox/');
   }
-  if (!mcpToken || mcpToken.startsWith('--')) usageError('缺 mcp-token');
+  const mcpToken = (rawThird && !rawThird.startsWith('--')) ? rawThird : resolveAdapterToken();
+  if (!mcpToken) {
+    console.log(JSON.stringify({ mode, reqNo, success: false, reason: 'token_missing', error: '目标环境未配置访问凭据（token.js 未返回有效凭据）' }));
+    process.exit(1);
+  }
 
   if (mode === 'archive' || mode === 'restore') {
     const result = await (mode === 'archive' ? archiveOne(reqNo, mcpToken) : restoreOne(reqNo, mcpToken));

@@ -88,9 +88,10 @@ function startOperation(root, kind, operation, featureName = null) {
 const readback = sha256 => ({ revision: `sha256:${sha256}`, sha256, at: new Date().toISOString() });
 
 /**
- * 读取远端受管范围（正文 design.md + 全部受管附件）并计算与 Maison 3.1.0 对齐的组合摘要。
+ * 读取远端受管范围（正文 design.md + 全部受管附件）并计算组合摘要。
+ * 传入 expectedReferences 时仅在实际远端附件中逐件核实存在且字节一致后才返回脱敏 reference_evidence。
  */
-async function readRemoteScope(reqNo, mcpToken) {
+async function readRemoteScope(reqNo, mcpToken, opts = {}) {
   const detail = await callMcp(REQUIREMENT_URL, 'getDetail', { reqNo }, mcpToken);
   const body = await callMcp(REQUIREMENT_URL, 'getBody', { reqNo, name: 'design.md' }, mcpToken);
   const list = await callMcp(ATTACHMENT_URL, 'listAttachments', { reqNo }, mcpToken);
@@ -107,12 +108,30 @@ async function readRemoteScope(reqNo, mcpToken) {
   const revision = (meta?.sha256 === docSha && typeof meta?.revision === 'string' && meta.revision.trim())
     ? meta.revision.trim()
     : (compositeSha ? `sha256:${compositeSha}` : 'absent');
+  let referenceEvidence = null;
+  const expectedRefs = Array.isArray(opts?.expectedReferences) ? opts.expectedReferences : null;
+  if (docSha !== null && expectedRefs && expectedRefs.length > 0) {
+    const allMatched = expectedRefs.every(ref => attachments.some(a => a.remote_name === ref.remote_name && a.sha256 === ref.sha256));
+    if (allMatched) {
+      const summary = expectedRefs
+        .map(a => `${a.remote_name}@${String(a.sha256).slice(0, 12)}`)
+        .sort()
+        .join(', ');
+      referenceEvidence = `remote-readback: verified ${expectedRefs.length} attachment(s) [${summary}]`;
+    }
+  } else if (docSha !== null && !expectedRefs && attachments.length > 0) {
+    const summary = attachments
+      .map(a => `${a.remote_name}@${String(a.sha256).slice(0, 12)}`)
+      .join(', ');
+    referenceEvidence = `remote-readback: observed ${attachments.length} attachment(s) [${summary}]`;
+  }
   return {
     revision,
     sha256: compositeSha,
     document_sha256: docSha,
     document: docSha ? { sha256: docSha } : null,
     attachments,
+    ...(referenceEvidence ? { reference_evidence: referenceEvidence } : {}),
   };
 }
 
@@ -272,6 +291,21 @@ async function archiveOne(reqNo, mcpToken, operation, opts = {}) {
   }
 
   pub.archive.completed_at ??= new Date().toISOString();
+  try {
+    const expectedRefs = Array.isArray(operation?.expected_references)
+      ? operation.expected_references
+      : order.filter(k => k !== BODY_KEY).map(k => ({ remote_name: itemsMap[k].remote_path, sha256: itemsMap[k].local_sha256 }));
+    const scope = await readRemoteScope(reqNo, mcpToken, { expectedReferences: expectedRefs });
+    if (scope?.document_sha256 === itemsMap[BODY_KEY].local_sha256) {
+      pub.archive.composite_readback = {
+        revision: scope.revision,
+        sha256: scope.sha256,
+        document: scope.document,
+        attachments: scope.attachments,
+        ...(scope.reference_evidence ? { reference_evidence: scope.reference_evidence } : {}),
+      };
+    }
+  } catch {}
   atomicWriteJson(pubFile, pub);
   return {
     archived: true,
@@ -279,6 +313,7 @@ async function archiveOne(reqNo, mcpToken, operation, opts = {}) {
     backupPath: itemsMap[BODY_KEY]?.before?.path ?? null,
     verified: true,
     items: order.map(k => ({ name: k, remote_path: itemsMap[k].remote_path, readback: itemsMap[k].readback })),
+    ...(pub.archive.composite_readback ? { composite_readback: pub.archive.composite_readback } : {}),
   };
 }
 
