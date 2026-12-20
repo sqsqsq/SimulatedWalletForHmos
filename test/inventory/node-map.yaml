@@ -1590,6 +1590,25 @@ nodes:
     parallel_risk: 无
     note: S09 离线验证
     scenario: S09-1
+  test_s03_story_and_svg.py::StoryDraft::test_s11_structure_check_boundaries_and_native_independent_review_loop:
+    group: B
+    clauses:
+    - B1
+    - B4
+    - B5
+    - B8
+    stage: S11
+    capability: 结构检查与原生独立读稿
+    guard: S11：精确编号边界、免刚性图/表限制、退场旧 reader-review-task，以及原生独审否决→补证→复审→复用→仅换审读重审
+    entry: story-cli check 与 deliverDesignPublication(story.review@1)
+    upstream: 候选 Maison 与隔离消费仓
+    consequence: AC-1 不与 AC-10 或代码块混认；拒作者读者同会话；仅改审读指引只重审不重派作者；无变化重入零新增调用
+    legal_variant: 无流程图与无字面交付物标题的简单稿可过结构检查
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: S11 离线验证
+    scenario: S11-1
   test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check:
     group: B
     clauses:

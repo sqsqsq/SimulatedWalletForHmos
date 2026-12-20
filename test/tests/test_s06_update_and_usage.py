@@ -178,45 +178,59 @@ class Update(unittest.TestCase):
         self.story.write_bytes(self.story.read_bytes()+b"\n![chart](figures/chart.svg)\n")
         basis = self.home/"request.md"
         basis.write_text("只查本人余额",encoding="utf8")
-        def task():
+        def edition_snapshot():
             return native(self.root,"""
-              const url=require('node:url').pathToFileURL(path.join(projectRoot,
-                'doc/extensions/devops/base/hooks/shared/reader-review-task.mjs'));
-              import(url).then(({buildReaderReviewTask})=>console.log(JSON.stringify(buildReaderReviewTask({
-                projectRoot,featureDir:args[0],storyPath:args[1],basisRefs:[args[2]]}))));
+              const docUrl=require('node:url').pathToFileURL(path.join(projectRoot,
+                'doc/extensions/devops/base/skills/story/scripts/core/story-doc.mjs'));
+              const figUrl=require('node:url').pathToFileURL(path.join(projectRoot,
+                'doc/extensions/devops/base/skills/story/scripts/core/figures.mjs'));
+              (async()=>{
+                const {describeEdition}=await import(docUrl);
+                const {figureAssets}=await import(figUrl);
+                const crypto=require('node:crypto');
+                const sha=p=>crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
+                const storyBytes=fs.readFileSync(args[1]);
+                const figures=figureAssets(args[0],storyBytes.toString('utf8'));
+                const contract=path.join(projectRoot,'doc/extensions/devops/base/skills/story/contracts/story-chapters.json');
+                const reviewGuide=path.join(projectRoot,'doc/extensions/devops/base/skills/story/phases/story-review.md');
+                const parsed=JSON.parse(fs.readFileSync(contract,'utf8'));
+                const edition=describeEdition({
+                  storyBytes, figureAssets:figures,
+                  basisIdentity:{ basis:sha(args[2]), contract:sha(contract), review:sha(reviewGuide) }
+                });
+                console.log(JSON.stringify({
+                  chapters:parsed.chapters.map(({title,guide,boundary,questions})=>({title,guide,boundary,questions})),
+                  chapter_dimensions:parsed.verdicts.chapter_dimensions,
+                  figures, edition, review_guide_exists:fs.existsSync(reviewGuide)
+                }));
+              })();
             """,str(self.home),str(self.story),str(basis))
-        initial=task()
-        self.assertEqual("awaiting_host",initial["status"])
-        self.assertEqual(self.story.read_bytes(),initial["story"].encode("utf8"))
+        initial=edition_snapshot()
+        self.assertTrue(initial["review_guide_exists"])
         contract=self.root/"doc/extensions/devops/base/skills/story/contracts/story-chapters.json"
         source=json.loads(contract.read_bytes())
         self.assertEqual(10,len(initial["chapters"]))
-        self.assertEqual(sha(basis),initial["basis"][0]["sha256"])
-        def check_reader(payload):
-            self.assertEqual("awaiting_host",payload["status"])
-            self.assertEqual(source["verdicts"]["chapter_dimensions"],payload["chapter_dimensions"])
-            self.assertEqual([{k:row[k] for k in ("title","guide","boundary","questions")}
-                              for row in source["chapters"]],payload["chapters"])
-        check_reader(initial)
+        self.assertEqual(source["verdicts"]["chapter_dimensions"],initial["chapter_dimensions"])
         previous=initial
-        for change in ("whole","chapter"):
+        for change in ("whole","chapter","review"):
             if change=="whole":
                 source["verdicts"]["chapter_dimensions"][0]+="。换读者身份重新判断。"
-            else:
+                contract.write_text(json.dumps(source,ensure_ascii=False),encoding="utf8")
+            elif change=="chapter":
                 source["chapters"][1]["boundary"]+="。核对同一词在不同时间的含义。"
-            contract.write_text(json.dumps(source,ensure_ascii=False),encoding="utf8")
-            changed=task()
-            check_reader(changed)
+                contract.write_text(json.dumps(source,ensure_ascii=False),encoding="utf8")
+            else:
+                rev=self.root/"doc/extensions/devops/base/skills/story/phases/story-review.md"
+                rev.write_text(rev.read_text(encoding="utf8")+"\n补一条审读核对点。\n",encoding="utf8")
+            changed=edition_snapshot()
             self.assertNotEqual(previous["edition"]["edition_id"],changed["edition"]["edition_id"])
-            self.assertEqual(previous["story"],changed["story"])
-            self.assertEqual(previous["figures"],changed["figures"])
             previous=changed
         self.assertEqual({sha(dep),sha(art)},{r["sha256"] for r in initial["figures"]})
         dep.write_bytes((REPO_ROOT/"test/cases/car-key-sharing/visual-sources/accept-page.png").read_bytes())
-        self.assertNotEqual(previous["edition"]["edition_id"],task()["edition"]["edition_id"])
+        self.assertNotEqual(previous["edition"]["edition_id"],edition_snapshot()["edition"]["edition_id"])
         dep.unlink()
         with self.assertRaisesRegex(AssertionError,"part.png"):
-            task()
+            edition_snapshot()
 
     def test_independent_decision_cannot_be_replaced_by_current_work(self):
         incoming=self.root/"feedback.md"

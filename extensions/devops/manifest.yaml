@@ -59,6 +59,11 @@ bindings:
     kind: action
     ref: base/hooks/blueprint/story-tool.mjs
     enabled_by_default: true
+  story-review:
+    at: story.review@1
+    kind: knowledge
+    ref: base/skills/story/phases/story-review.md
+    enabled_by_default: true
   story-archive-action:
     at: component-design.after_design_completion@1
     kind: action

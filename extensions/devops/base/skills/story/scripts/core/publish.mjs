@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { buildReaderReviewTask } from '../../../../hooks/shared/reader-review-task.mjs';
+import { describeEdition } from './story-doc.mjs';
+import { figureAssets } from './figures.mjs';
 import { createRequire } from 'node:module';
 import { extensionRoot } from '../../../../hooks/shared/paths.mjs';
 import fs from 'node:fs';
@@ -111,13 +112,17 @@ export async function managedArchive(input) {
   return archiveEligibility(root,feature,[request],document.sha256);
 }
 
-// 固定宿主尚无同版签收。旧发布记录与本地任务都不能签发新写入。
+// S11 过渡保护：独立发布在 S13 接回原生同版审查资格前，仅以实际版次核验并保留等待。
 function archiveEligibility(root,feature,refs,expected) {
   let gap;
   try {
-    const task=buildReaderReviewTask({projectRoot:root,featureDir:feature,storyPath:path.join(feature,'AR/story.md'),basisRefs:refs});
-    gap=expected && task.edition.story_sha256!==expected ? '当前稿与所选版本不同'
-      : '版次 '+task.edition.edition_id+' 未取得原调用的同版独立终答及签收';
+    const file = path.join(feature,'AR/story.md');
+    const storyBytes = fs.readFileSync(file);
+    const figures = figureAssets(feature, storyBytes.toString('utf8'));
+    const basisIdentity = { refs: (refs ?? []).map(r => String(r)) };
+    const edition = describeEdition({ storyBytes, figureAssets: figures, basisIdentity });
+    gap = expected && edition.story_sha256 !== expected ? '当前稿与所选版本不同'
+      : '版次 ' + edition.edition_id + ' 未取得原调用的同版独立终答及签收';
   } catch (error) { gap=error.message; }
   return waiting('review_required',gap+'。保留本单和原件，未发送。');
 }

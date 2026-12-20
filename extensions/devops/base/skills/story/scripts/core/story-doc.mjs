@@ -4,12 +4,6 @@ export function norm(s) {
   return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
 }
 
-const DIAGRAM_LANGS = new Set(['mermaid', 'plantuml', 'puml', 'dot', 'graphviz']);
-const DIAGRAM_SYNTAXES = Object.fromEntries([
-  ['flowchart', '流程图', 'graph'], ['sequenceDiagram', '时序图'], ['stateDiagram', '状态图', 'stateDiagram-v2'],
-  ['classDiagram', '类图'], ['erDiagram', '实体关系图'], ['journey', '旅程图'], ['gantt', '甘特图'], ['mindmap', '思维导图'],
-].map(([key, name, ...alias]) => [key, { name, heads: [key, ...alias] }]));
-
 const CLOSING = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/;
 const CHAPTER_TAG = /^<!-- story-build:chapter ([0-9A-Za-z][\w-]*) -->\s*$/;
 const NUMBER_PREFIX = /^(?:\d+(?:\.\d+)+|\d+\.)\s*/;
@@ -85,17 +79,6 @@ export function parseDocument(text, chapters = []) {
   return { text: String(text ?? ''), lines, fenced, fences, headings, tables };
 }
 
-function findByName(items, name, { exact: only = false } = {}) {
-  const want = normalizeHeading(name), list = items ?? [];
-  const exact = list.filter(x => x.name === want);
-  if (exact.length === 1) return { hit: exact[0], ambiguous: null };
-  if (exact.length > 1) return { hit: null, ambiguous: exact.map(x => x.raw ?? x.name) };
-  if (only) return { hit: null, ambiguous: null };
-  const loose = list.filter(x => x.name.includes(want));
-  if (loose.length === 1) return { hit: loose[0], ambiguous: null };
-  return { hit: null, ambiguous: loose.length > 1 ? loose.map(x => x.raw ?? x.name) : null };
-}
-
 function zoneBody(lines, at) {
   let from = at.start + 1, to = at.end - 1;
   while (from < to && !lines[from].trim()) from += 1;
@@ -144,33 +127,6 @@ export function parseChapter(text) {
   return { text: doc.text, lines: doc.lines, fenced: doc.fenced, fences: doc.fences, sections, tables };
 }
 
-function scopeSpan(view, at = '', under = '') {
-  if (!at) return { from: 0, to: (view?.lines ?? []).length };
-  const { hit } = findByName(view?.sections, at);
-  if (!hit) return null;
-  if (!under) return { from: hit.from + 1, to: hit.to };
-  const subs = hit.subs ?? [], sub = findByName(subs, under).hit;
-  if (!sub) return null;
-  const k = subs.indexOf(sub);
-  return { from: sub.at + 1, to: subs[k + 1]?.at ?? hit.to };
-}
-const scopeLines = (view, span) => (view?.lines ?? []).slice(span.from, span.to).filter((_, k) => !view.fenced.has(span.from + k));
-function sectionBody(view, name) { const s = name ? scopeSpan(view, name) : null; return s ? scopeLines(view, s).join('\n') : null; }
-const tablesInSpan = (view, span) => (view?.tables ?? []).filter(t => t.line >= span.from && t.line < span.to);
-function tablesIn(view, name) {
-  if (!name) return (view?.tables ?? []).map(t => t.header);
-  const s = scopeSpan(view, name);
-  return s ? tablesInSpan(view, s).map(t => t.header) : null;
-}
-function hasDiagram(view, name = '', syntax = '', under = '') {
-  const drawn = (view?.fences ?? []).filter(f => DIAGRAM_LANGS.has(f.lang)
-    && (!syntax || (f.lang === 'mermaid' && (DIAGRAM_SYNTAXES[syntax]?.heads ?? []).includes(String(f.head ?? '').split(/\s/)[0]))));
-  if (!name) return drawn.length > 0;
-  const span = scopeSpan(view, name, under);
-  return span ? drawn.some(f => f.from >= span.from && f.from < span.to) : null;
-}
-const ambiguousSection = (view, name) => findByName(view?.sections, name).ambiguous;
-
 function normalizeHeading(title) {
   return String(title ?? '').trim().replace(NUMBER_PREFIX, '').trim();
 }
@@ -206,37 +162,6 @@ export function placeholderProblems(text, where = '', at = null) {
     out.push(`${at ? at(i + 1) : `${where}第 ${i + 1} 行`}：还留着模板占位符「${hit[0]}」——\`{{…}}\` 是模板留给作者写的位置，留着按没写完判`);
   });
   return out;
-}
-
-export function chapterStructureProblems(ch, view) {
-  const problems = [], tables = ch?.structure?.tables ?? [];
-  for (const want of ch?.structure?.h3 ?? []) {
-    if (sectionBody(view, want.title) !== null) continue;
-    const amb = ambiguousSection(view, want.title);
-    problems.push(amb
-      ? `「${ch.title}」：「${want.title}」同时像${amb.map(n => `「${n}」`).join('、')}这几节——必要小节按标题名认（先精确、再包含），同时包含它的有好几节时认不出是哪一节`
-      : `「${ch.title}」缺「${want.title}」这一节——章节合同要这一节，按标题名认（先精确、再包含）`);
-  }
-  for (const slot of tables) {
-    const scope = tablesIn(view, slot.at);
-    if (scope === null) continue;
-    const groups = (slot.anchors ?? []).map(g => (Array.isArray(g) ? g : [g]));
-    if (!groups.length) continue;
-    const has = (cols, g) => g.some(a => cols.some(c => c.includes(norm(a))));
-    const where = slot.at ? `「${ch.title}·${slot.at}」` : `「${ch.title}」`;
-    const cands = scope.filter(cols => has(cols, groups[0]));
-    if (cands.some(cols => groups.every(g => has(cols, g)))) continue;
-    if (!cands.length) {
-      problems.push(`${where}缺一张表（表头含「${groups[0][0]}」，另外这几列也要有：${groups.slice(1).map(g => g[0]).join('、') || '无'}）——章节合同要求这张表，按锚列认，列名可以换说法`);
-    } else {
-      const best = cands.map(cols => groups.slice(1).filter(g => !has(cols, g))).sort((a, b) => a.length - b.length)[0];
-      problems.push(`${where}「${groups[0][0]}」那张表缺 ${best.map(g => `「${g[0]}」`).join('、')}这几列——列名可以按本需求换说法，但这几件事读者要在同一张表里看到`);
-    }
-  }
-  if (ch?.structure?.diagram && !hasDiagram(view)) {
-    problems.push(`「${ch.title}」没有图——章节合同要这一章有一张覆盖主路径与全部分支去向的总览图；按画图语言的围栏认，位置不限（章首那段或总览小节），代码围栏不算`);
-  }
-  return problems;
 }
 
 /** 用实际字节与有序依据标识同一版。嵌入图已经包含在正文中。 */

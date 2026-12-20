@@ -87,7 +87,7 @@ class StoryDraft(unittest.TestCase):
                 report = invoke(root,"check","--feature","F1","--acceptance",'["AC-001"]',ok=not problem)
                 self.assertEqual(not problem,report["structure_ok"])
                 self.assertFalse(report["review_verified"])
-                self.assertEqual("decide_story_uncalled",report["decide_story"])
+                self.assertEqual("not_provided",report["decide_story"])
                 self.assertIn(problem,str(report["problems"]))
                 self.assertEqual(original,story.read_bytes())
                 self.assertEqual([story],list(story.parent.rglob("*")))
@@ -292,6 +292,13 @@ class StoryDraft(unittest.TestCase):
                 )
                 self.assertEqual(0, en.returncode, en.stdout + en.stderr)
 
+                # 显式停用 story-review 以验证 S09/S11 约定：缺审读绑定时 review_required 保留原生等待
+                dis_rev = subprocess.run(
+                    ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+                     "disable", "--project-root", str(root), "--ability", "devops", "--binding", "story-review"],
+                    cwd=str(harness), capture_output=True, text=True, encoding="utf8",
+                )
+                self.assertEqual(0, dis_rev.returncode, dis_rev.stdout + dis_rev.stderr)
                 matrix = native(root, r"""
                   const api = utils("automatic-request");
                   const pub = utils("design-publication");
@@ -357,6 +364,191 @@ class StoryDraft(unittest.TestCase):
                 self.assertTrue(d_med["rule"]["required"])
                 self.assertTrue(d_med["review_required"])
                 self.assertNotEqual(matrix["beforeHash"], matrix["afterHash"])
-                # S09 未装 story-review 时，review_required 必须保留原生等待，不能静默放行
+                # 停用 story-review 时，review_required 必须保留原生等待，不能静默放行
                 self.assertEqual("waiting", matrix["delivered"]["status"], matrix["delivered"])
                 self.assertIn("独立审读", matrix["delivered"].get("reason", ""))
+
+    def test_s11_structure_check_boundaries_and_native_independent_review_loop(self):
+        """S11：精确编号边界、免刚性图/表/标题限制、退场旧 reader-review-task，以及原生独审否决→补证→复审→复用→仅换审读重审闭环。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            base = root / "doc/extensions/devops/base"
+            self.assertFalse((base / "hooks/shared/reader-review-task.mjs").exists())
+            self.assertFalse((base / "rules/story-reader-rules.yaml").exists())
+            self.assertTrue((base / "skills/story/phases/story-review.md").is_file())
+
+            # 1) 结构检查边界：无流程图、无「### 交付物」、等义列表式验收可过；AC-1 不与 AC-10 或代码块内示例混认
+            story = root / "doc/features/S11CHK/AR/story.md"
+            story.parent.mkdir(parents=True)
+            simple_story = """# 简单文案调整
+## 1. 背景
+把按钮旧文案改为新文案。
+## 2. 术语
+仅涉及主按钮文案。
+## 3. 范围
+只改首页主按钮。
+## 4. 业务方案
+直接更新按钮文案资源。
+## 5. 业务流程
+用户进入首页即可看到新文案，无多分支流程。
+## 6. 功能说明
+首页按钮展示新文案。
+## 7. 异常与恢复
+文案资源缺失时按默认兜底。
+## 8. 验收
+- AC-1：进入首页显示新文案，不显示旧文案。
+## 9. 交付与上线
+首页版本发布即生效。
+## 10. 附录
+无新增接口。
+"""
+            story.write_text(simple_story, encoding="utf8")
+            ok_rep = invoke(root, "check", "--feature", "S11CHK", "--acceptance", '["AC-1"]')
+            self.assertTrue(ok_rep["structure_ok"], ok_rep)
+            self.assertEqual("not_provided", ok_rep["decide_story"])
+            self.assertTrue(ok_rep["acceptance_checked"])
+
+            # AC-10 不能冒充 AC-1
+            story.write_text(simple_story.replace("AC-1", "AC-10"), encoding="utf8")
+            bad_prefix = invoke(root, "check", "--feature", "S11CHK", "--acceptance", '["AC-1"]', ok=False)
+            self.assertIn("AC-1", str(bad_prefix["problems"]))
+
+            # 代码围栏中的 AC-1 不能冒充正式验收
+            story.write_text(simple_story.replace("- AC-1：进入首页显示新文案，不显示旧文案。", "```text\nAC-1 示例\n```\n正文说明。"), encoding="utf8")
+            bad_fence = invoke(root, "check", "--feature", "S11CHK", "--acceptance", '["AC-1"]', ok=False)
+            self.assertIn("AC-1", str(bad_fence["problems"]))
+
+            # 2) 原生独审闭环：先否决（双反例）→ 拒作者与读者同会话 → 原责任人补答 + 作者改稿 → 独立读者通过 → 重入零调用 → 只换 story-review.md 仅重审
+            home = Path(tmp) / "host"
+            session = home / "projects" / "offline.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text(json.dumps({
+                "type": "user", "uuid": "u1", "sessionId": "offline", "cwd": str(root),
+                "timestamp": "2026-12-01T12:00:00Z",
+                "message": {"role": "user", "content": "按特别简单流程调整 S11-REVIEW 提示文案，交一份本地 Story。"},
+            }, ensure_ascii=False) + "\n", encoding="utf8")
+            harness = root / "framework" / "harness"
+            ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+            en = subprocess.run(
+                ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
+                cwd=str(harness), capture_output=True, text=True, encoding="utf8",
+            )
+            self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+            (root / "owner-proof.md").write_text("原责任人核实：已确认补充例外说明。\n", encoding="utf8")
+
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                loop = native(root, r"""
+                  const api = utils("automatic-request");
+                  const pub = utils("design-publication");
+                  const wb = utils("phase-write-boundary");
+                  (async () => {
+                    const bpId = "AR-S11-REV";
+                    const prep = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: bpId, sessionRef: args[0] + "#u1",
+                      designIntent: { user_id: "u1", publication: "local" }
+                    });
+                    const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join("/");
+                    const runtimeDir = path.join(projectRoot, "doc/reports/s11-rt");
+                    const writeReport = (role, invId, text) => {
+                      const p = path.join(runtimeDir, "phases", role, invId, "report.md");
+                      fs.mkdirSync(path.dirname(p), { recursive: true });
+                      fs.writeFileSync(p, text, "utf8");
+                      return path.relative(projectRoot, p).split(path.sep).join("/");
+                    };
+                    let authorCalls = 0, verifierCalls = 0, draftBody = args[1];
+                    let authorMode = "write";
+                    const author = async (instruction, guard) => {
+                      authorCalls++;
+                      const invId = "auth-" + authorCalls;
+                      const postSnapshotBefore = wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                      if (authorMode === "escalate_owner") {
+                        const escalate = {
+                          status: "needs_owner",
+                          findings: [{ kind: "counterexample", problem: "原请求未明示例外场景", evidence: ["AR/story.md"], close_condition: "原责任人提供例外说明" }],
+                        };
+                        const reportRef = writeReport("design-publication-author", invId, JSON.stringify(escalate));
+                        return {
+                          ok: true, started: true, invokeId: invId, providerSessionId: "sess-author",
+                          reportRef, output: JSON.stringify(escalate), preSnapshot: guard.pre, postSnapshot: postSnapshotBefore,
+                        };
+                      }
+                      const target = path.join(projectRoot, guard.resolution.domains[0].path);
+                      fs.mkdirSync(path.dirname(target), { recursive: true });
+                      fs.writeFileSync(target, draftBody, "utf8");
+                      const postSnapshot = wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                      const reportRef = writeReport("design-publication-author", invId, "authored " + authorCalls);
+                      return {
+                        ok: true, started: true, invokeId: invId, providerSessionId: "sess-author",
+                        reportRef, output: '{"status":"ready"}', preSnapshot: guard.pre, postSnapshot,
+                      };
+                    };
+                    let nextVerdict = {
+                      status: "needs_owner",
+                      findings: [
+                        { kind: "counterexample", problem: "漏写异常恢复条件", evidence: ["AR/story.md#7"], close_condition: "补齐异常恢复说明" },
+                        { kind: "counterexample", problem: "漏写例外场景", evidence: ["AR/story.md#6"], close_condition: "补齐例外说明" },
+                      ],
+                    };
+                    let verifierSession = "";
+                    const verifier = async (instruction, guard) => {
+                      verifierCalls++;
+                      const invId = "ver-" + verifierCalls;
+                      const postSnapshot = wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                      const reportRef = writeReport("design-publication-verifier", invId, JSON.stringify(nextVerdict));
+                      return {
+                        ok: true, started: true, invokeId: invId, providerSessionId: verifierSession,
+                        reportRef, output: JSON.stringify(nextVerdict), preSnapshot: guard.pre, postSnapshot,
+                      };
+                    };
+
+                    // Round 0: 缺独立会话身份（空 providerSessionId）必须被拒（waiting）
+                    verifierSession = "";
+                    const noSess = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf }, "direct", author, runtimeDir, verifier);
+
+                    // Round 1: 独立读者否决双反例 → 作者无权擅定原决定而带半稿上交 needs_owner
+                    verifierSession = "sess-verifier";
+                    authorMode = "escalate_owner";
+                    const rejected = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf }, "direct", author, runtimeDir, verifier);
+
+                    // Round 2: 原责任人补答 + 作者改稿 + 独立读者通过
+                    authorMode = "write";
+                    draftBody = args[1] + "\n补充异常恢复与例外说明。\n";
+                    nextVerdict = { status: "ready", findings: [] };
+                    const approved = await pub.deliverDesignPublication({
+                      projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf,
+                      publicationResponse: {
+                        feedback_invoke_id: rejected.feedback_invoke_id,
+                        explanation: "已按原件补齐两处说明",
+                        evidence_refs: ["owner-proof.md"],
+                      },
+                    }, "direct", author, runtimeDir, verifier);
+                    const comp = pub.readPublicationCompletion({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf });
+
+                    // Round 3: 无变化重入零新增调用
+                    const callsBeforeReuse = { authorCalls, verifierCalls };
+                    const reused = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf }, "direct", author, runtimeDir, verifier);
+                    const callsAfterReuse = { authorCalls, verifierCalls };
+
+                    // Round 4: 仅改 story-review.md → 只重审、不重派作者
+                    const revFile = path.join(projectRoot, "doc/extensions/devops/base/skills/story/phases/story-review.md");
+                    fs.writeFileSync(revFile, fs.readFileSync(revFile, "utf8") + "\n<!-- review-rule-updated -->\n", "utf8");
+                    const reReviewed = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf }, "direct", author, runtimeDir, verifier);
+                    const callsAfterReviewOnly = { authorCalls, verifierCalls };
+
+                    console.log(JSON.stringify({ noSess, rejected, approved, comp, reused, reReviewed, callsBeforeReuse, callsAfterReuse, callsAfterReviewOnly }));
+                  })();
+                """, str(session), simple_story)
+
+                self.assertEqual("waiting", loop["noSess"]["status"], loop["noSess"])
+                self.assertEqual("needs_owner", loop["rejected"]["status"], loop["rejected"])
+                self.assertEqual(1, len(loop["rejected"]["findings"]))
+                self.assertEqual("local", loop["approved"]["status"], loop["approved"])
+                self.assertTrue(loop["comp"]["required"] and loop["comp"]["complete"], loop["comp"])
+                self.assertEqual("local", loop["reused"]["status"])
+                self.assertEqual(loop["callsBeforeReuse"], loop["callsAfterReuse"], "无变化重入必须零新增调用")
+                self.assertEqual("local", loop["reReviewed"]["status"])
+                self.assertEqual(loop["callsAfterReuse"]["authorCalls"], loop["callsAfterReviewOnly"]["authorCalls"], "仅改审读知识不得重派作者")
+                self.assertEqual(loop["callsAfterReuse"]["verifierCalls"] + 1, loop["callsAfterReviewOnly"]["verifierCalls"], "仅改审读知识必须触发一次重审")
