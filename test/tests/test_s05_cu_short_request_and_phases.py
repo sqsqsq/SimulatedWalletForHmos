@@ -83,4 +83,10 @@ class WorkUnitInputs(unittest.TestCase):
             self.assertEqual(len(paragraphs),len(set(paragraphs)))
             for name in ("MaskUtil","WalletHAManager","chartBuilder","vocBuilder","AR90006","ISSUE-206"):
                 self.assertNotIn(name,pages["design"]+text)
+            # S08：确认工程三种方法保持职责边界，不把写稿、审读、图形工具、平台凭据或结算职责塞给施工作者
+            for non_eng in ("story-write.md", "story-review.md", "story-tool.mjs", "archive-story.mjs", "usage --finalize", "--mcp-token"):
+                self.assertNotIn(non_eng, text, f"工程方法误混入非工程职责: {non_eng}")
+            self.assertIn('knowledge-task.mjs" --project-root "."', "\n".join(pages["methods"][0]["instructions"]))
+            self.assertIn("manifest.yaml", "\n".join(pages["methods"][1]["instructions"]))
+            self.assertIn("manifest.yaml", "\n".join(pages["methods"][2]["instructions"]))
             print(json.dumps(lengths(pages)))
