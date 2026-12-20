@@ -68,22 +68,62 @@ function loadIsolatedNative(projectRoot) {
   if (!fs.existsSync(pkgPath) || !fs.existsSync(goalStatusPath)) {
     throw new Error(`被测隔离工程缺少固定包只读接口（${path.relative(projectRoot, goalStatusPath).replace(/\\/g, '/')}）`);
   }
-  // 只读核实隔离安装与固定发布树，核验先于加载受检代码。
+  // 只读核实隔离安装与固定发布树（或离线显式候选），核验先于加载受检代码。
   const cwd = fileURLToPath(new URL('../../', import.meta.url));
-  const pin = JSON.parse(fs.readFileSync(path.join(cwd, 'test/config/framework-under-test.json'), 'utf8'));
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
-  const tree = git('rev-parse', pin.release_commit + ':' + pin.framework_path).trim();
-  if (tree !== pin.tree_oid || pin.local_patch) throw new Error('固定发布树或本地补丁与本次受检包不符');
-  const expected = git('cat-file', 'blob', tree + ':RELEASE-MANIFEST.json');
-  if (expected !== fs.readFileSync(path.join(frameworkRoot, 'RELEASE-MANIFEST.json'), 'utf8')) {
-    throw new Error('隔离工程发布清单与固定包不符');
+  const overrideRaw = process.env.STORY_TEST_FRAMEWORK_ROOT;
+  if (overrideRaw !== undefined) {
+    const cleaned = String(overrideRaw).trim();
+    if (!cleaned || !path.isAbsolute(cleaned) || !fs.existsSync(cleaned)) {
+      throw new Error('离线候选 STORY_TEST_FRAMEWORK_ROOT 无效或不存在');
+    }
+    const overrideRoot = fs.realpathSync(cleaned);
+    const demoRoot = fs.realpathSync(path.join(cwd, 'demo'));
+    if (overrideRoot === demoRoot || overrideRoot.startsWith(demoRoot + path.sep)) {
+      throw new Error('离线候选 STORY_TEST_FRAMEWORK_ROOT 不得直接指向 demo/');
+    }
+    const expectedPath = path.join(overrideRoot, 'RELEASE-MANIFEST.json');
+    const sidecarPath = path.join(overrideRoot, 'RELEASE-MANIFEST.sha256');
+    if (!fs.existsSync(expectedPath) || !fs.existsSync(sidecarPath)) {
+      throw new Error('离线候选缺少 RELEASE-MANIFEST.json 或 RELEASE-MANIFEST.sha256');
+    }
+    const expectedBuf = fs.readFileSync(expectedPath);
+    const manifestSha = createHash('sha256').update(expectedBuf).digest('hex');
+    const sidecarToken = fs.readFileSync(sidecarPath, 'utf8').trim().split(/\s+/)[0];
+    if (!sidecarToken || sidecarToken !== manifestSha) {
+      throw new Error('离线候选 RELEASE-MANIFEST.sha256 与发布清单摘要不符');
+    }
+    const actualManifestBuf = fs.readFileSync(path.join(frameworkRoot, 'RELEASE-MANIFEST.json'));
+    if (!expectedBuf.equals(actualManifestBuf)) {
+      throw new Error('隔离工程发布清单与离线候选不符');
+    }
+    const release = JSON.parse(expectedBuf.toString('utf8'));
+    for (const entry of (release.files ?? []).filter(row => row.path.startsWith('harness/'))) {
+      const actual = createHash('sha256').update(fs.readFileSync(path.join(frameworkRoot, entry.path))).digest('hex');
+      if (actual !== entry.sha256) throw new Error('离线候选文件漂移：' + entry.path);
+    }
+    out.framework_pin = {
+      mode: 'offline_candidate_override',
+      framework_root: overrideRoot,
+      manifest_sha256: manifestSha,
+      version: release.version ?? null,
+      source_commit: release.source_commit ?? null,
+    };
+  } else {
+    const pin = JSON.parse(fs.readFileSync(path.join(cwd, 'test/config/framework-under-test.json'), 'utf8'));
+    const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+    const tree = git('rev-parse', pin.release_commit + ':' + pin.framework_path).trim();
+    if (tree !== pin.tree_oid || pin.local_patch) throw new Error('固定发布树或本地补丁与本次受检包不符');
+    const expected = git('cat-file', 'blob', tree + ':RELEASE-MANIFEST.json');
+    if (expected !== fs.readFileSync(path.join(frameworkRoot, 'RELEASE-MANIFEST.json'), 'utf8')) {
+      throw new Error('隔离工程发布清单与固定包不符');
+    }
+    const release = JSON.parse(expected);
+    for (const entry of release.files.filter(row => row.path.startsWith('harness/'))) {
+      const actual = createHash('sha256').update(fs.readFileSync(path.join(frameworkRoot, entry.path))).digest('hex');
+      if (actual !== entry.sha256) throw new Error('固定包文件漂移：' + entry.path);
+    }
+    out.framework_pin = { tree_oid: tree, release_commit: pin.release_commit, source_commit: release.source_commit };
   }
-  const release = JSON.parse(expected);
-  for (const entry of release.files.filter(row => row.path.startsWith('harness/'))) {
-    const actual = createHash('sha256').update(fs.readFileSync(path.join(frameworkRoot, entry.path))).digest('hex');
-    if (actual !== entry.sha256) throw new Error('固定包文件漂移：' + entry.path);
-  }
-  out.framework_pin = { tree_oid: tree, release_commit: pin.release_commit, source_commit: release.source_commit };
   const ext = readConfigSafe(projectRoot).paths?.extension_dir ?? 'doc/extensions';
   const access = path.resolve(projectRoot,ext,'devops/base/hooks/shared/framework-access.mjs');
   const accessPath = fs.existsSync(access) && fs.realpathSync(access).startsWith(fs.realpathSync(projectRoot)+path.sep)
@@ -223,7 +263,8 @@ for (const rel of new Set(storyInitiated ? [] : sourceRequests)) {
     const request = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
     const intake = request.intake_context;
     const intent = intake.design_intent;
-    if (!intent.source_only || intent.publication !== 'none' || intent.source.locator !== feature
+    const expectedSourceOnlyPub = process.env.STORY_TEST_FRAMEWORK_ROOT !== undefined ? 'unspecified' : 'none';
+    if (!intent.source_only || intent.publication !== expectedSourceOnlyPub || intent.source.locator !== feature
         || request.external_source.user_id !== intent.evidence.user_id) throw new Error('原请求未授权仅取本单');
     const context = { projectRoot: root, frameworkRoot: native.frameworkRoot, requestFile,
       reportDir: path.dirname(requestFile), blueprintId: intent.blueprint_id, intake };

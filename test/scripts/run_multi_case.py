@@ -405,7 +405,40 @@ def _copy_workspace_tree(source: Path, destination: Path, *, commit: str | None 
     return copied
 
 
-def demo_check() -> str:
+def _dirty_matches_offline_framework_override(dirty: list[str]) -> bool:
+    """检查 demo 未提交改动是否全部位于 demo/framework/ 且与已核的离线候选完全同源。"""
+    if not dirty:
+        return True
+    try:
+        from design_fixture import offline_framework_override  # noqa: PLC0415
+        ov = offline_framework_override()
+    except RuntimeError:
+        return False
+    if ov is None:
+        return False
+    ov_root: Path = ov["root"]
+    manifest = json.loads((ov_root / "RELEASE-MANIFEST.json").read_text(encoding="utf-8"))
+    allowed = {f["path"] for f in manifest["files"]} | {"RELEASE-MANIFEST.json", "RELEASE-MANIFEST.sha256"}
+    for line in dirty:
+        raw_p = line[3:].strip() if len(line) > 3 else line.strip()
+        if " -> " in raw_p:
+            return False
+        rel = raw_p.strip('"').replace("\\", "/")
+        if rel.startswith("demo/"):
+            rel = rel[len("demo/"):]
+        if not rel.startswith("framework/"):
+            return False
+        sub = rel[len("framework/"):]
+        if sub not in allowed:
+            return False
+        demo_f = DEMO_ROOT / rel
+        ov_f = ov_root / sub
+        if not demo_f.is_file() or not ov_f.is_file() or demo_f.read_bytes() != ov_f.read_bytes():
+            return False
+    return True
+
+
+def demo_check(*, allow_candidate_framework_dirty: bool = False) -> str:
     """demo 是发布基线：顶层不许有维护目录、不存需求产物，非忽略的 git 状态必须干净，git 查询要成功。返回当前提交。"""
     drift = sorted(p.name for p in DEMO_ROOT.iterdir() if p.is_dir() and p.name in MAINTENANCE_TOP_LEVEL)
     if drift:
@@ -417,7 +450,7 @@ def demo_check() -> str:
         dirty = publish_to_demo.git_dirty(DEMO_ROOT)
     except publish_to_demo.InputError as exc:
         raise SystemExit(f"[multi] demo 的 git 状态查不出，不装配：{exc}") from exc
-    if dirty:
+    if dirty and not (allow_candidate_framework_dirty and _dirty_matches_offline_framework_override(dirty)):
         raise SystemExit("[multi] demo 有没提交的改动，不装配（先核对、提交或处理）：" + "；".join(dirty[:10]))
     if (DEMO_ROOT / ".git").exists():
         raise SystemExit(f"[multi] demo 根出现 .git（维护/外仓指针混入消费工程）: {DEMO_ROOT / '.git'}")
@@ -1027,13 +1060,77 @@ def _allocate_neutral_workspace(*, exclude_parents: set[Path] = frozenset()) -> 
     raise SystemExit("[multi] 无法分配互不共父的短随机全中性工作区路径")
 
 
+def _install_offline_framework_override(template: Path) -> dict[str, Any]:
+    """离线开发源模板专用：用已核验的 `STORY_TEST_FRAMEWORK_ROOT` 候选替换 template/framework 并原生物化。"""
+    from design_fixture import offline_framework_override  # noqa: PLC0415
+    try:
+        ov = offline_framework_override()
+    except RuntimeError as exc:
+        raise SystemExit(f"[multi] {exc}") from exc
+    if ov is None:
+        raise SystemExit("[multi] 缺少 STORY_TEST_FRAMEWORK_ROOT 离线候选")
+    ov_root: Path = ov["root"]
+    framework = template / "framework"
+    if not (framework / "harness" / "node_modules").is_dir():
+        raise SystemExit("[multi] template 没带 framework/harness/node_modules：先按维护环境准备装 harness 依赖")
+    if _harness_dependencies((ov_root / "harness" / "package.json").read_bytes()) != _harness_dependencies((framework / "harness" / "package.json").read_bytes()):
+        raise SystemExit("[multi] 离线候选 Framework 的 harness 依赖声明与 template 已装的不同")
+    for dirpath, _dirs, files in os.walk(framework, topdown=False):
+        for name in files:
+            rel = (Path(dirpath) / name).relative_to(framework).as_posix()
+            if not rel.startswith(FRAMEWORK_RUNTIME_KEEP):
+                (Path(dirpath) / name).unlink()
+        if Path(dirpath) != framework and not os.listdir(dirpath):
+            os.rmdir(dirpath)
+    manifest_bytes = (ov_root / "RELEASE-MANIFEST.json").read_bytes()
+    manifest = json.loads(manifest_bytes.decode("utf-8"))
+    for rel in ("RELEASE-MANIFEST.json", "RELEASE-MANIFEST.sha256", *(f["path"] for f in manifest["files"])):
+        src = ov_root / rel
+        if not src.is_file():
+            raise SystemExit(f"[multi] 离线候选缺少清单文件：{rel}")
+        dst = framework / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+    config_path = template / "framework.config.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    adapters = list(dict.fromkeys([*config.get("materialized_adapters", []), "deepseek-harness"]))
+    if adapters != config.get("materialized_adapters"):
+        config["materialized_adapters"] = adapters
+        config_path.write_bytes((json.dumps(config, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    clean_env = _clean_subprocess_env(ceiling=template.parent, drop_node_options=True)
+    init = subprocess.run(
+        ["npx", "ts-node", "scripts/init-orchestrate.ts", "--scope", "project", "--project-root", str(template),
+         "--execute", "--smart-auto", "--materialized-adapters", ",".join(adapters)],
+        cwd=str(framework / "harness"), capture_output=True, text=True, encoding="utf-8", errors="replace",
+        shell=os.name == "nt", env=clean_env,
+    )
+    run_log = re.search(r"run-log: (.+run-log\.json)", init.stdout + init.stderr)
+    if init.returncode != 0:
+        raise SystemExit(f"[multi] 离线候选 Framework 原生 UPDATE 失败（退出 {init.returncode}）："
+                         f"{run_log.group(1) if run_log else (init.stdout + init.stderr)[-800:]}")
+    return {
+        "mode": "offline_candidate_override",
+        "framework_root": str(ov_root),
+        "manifest_sha256": ov["manifest_sha256"],
+        "version": manifest.get("version"),
+        "source_commit": manifest.get("source_commit"),
+        "built_at": manifest.get("built_at"),
+        "materialized_adapters": adapters,
+        "init_run_log": run_log.group(1) if run_log else None,
+    }
+
+
 def create_workspace_template(suite_root: Path, suite_id: str, *, offline_dev_source: bool = False) -> tuple[Path, Path]:
     """建一份短路径全中性的工作区模板：demo 消费工程减去运行态，换上被测 Framework，再装上当前开发源。
 
     顺序固定：核 demo（结构正确、git 干净）→ 分配短随机中性目录 → 复制 → 换被测 Framework 并原生物化 → 装开发源 → 核同源 →
     核 demo 仍干净。任一步不成立即停，template 作废、不建 Case。发布基线（demo）与开发版（template）不混装。
     """
-    demo_head = demo_check()
+    use_offline_override = os.environ.get("STORY_TEST_FRAMEWORK_ROOT") is not None
+    if use_offline_override and not offline_dev_source:
+        raise SystemExit("[multi] 正式 CLI 与发布流程不接受 STORY_TEST_FRAMEWORK_ROOT 离线覆盖变量")
+    demo_head = demo_check(allow_candidate_framework_dirty=use_offline_override)
+    demo_dirty_before = publish_to_demo.git_dirty(DEMO_ROOT) if use_offline_override else []
     template, workspace_root = _allocate_neutral_workspace()
     if not template.is_relative_to(workspace_root):
         raise SystemExit(f"[multi] workspace template 越界: {template}")
@@ -1059,10 +1156,12 @@ def create_workspace_template(suite_root: Path, suite_id: str, *, offline_dev_so
         )
         if rewritten != raw_hooks:
             codex_hooks.write_bytes(rewritten.encode("utf-8"))
-    framework = install_framework_under_test(template)
+    framework = _install_offline_framework_override(template) if use_offline_override else install_framework_under_test(template)
     installed = install_dev_source(template, offline_dev_source=offline_dev_source)
-    if demo_check() != demo_head:
-        raise SystemExit("[multi] 装配前后 demo 的提交变了：装配只应写 template，先查清是谁动了 demo")
+    if demo_check(allow_candidate_framework_dirty=use_offline_override) != demo_head or (
+        use_offline_override and publish_to_demo.git_dirty(DEMO_ROOT) != demo_dirty_before
+    ):
+        raise SystemExit("[multi] 装配前后 demo 的状态变了：装配只应写 template，先查清是谁动了 demo")
     write_json(suite_root / "workspace-boundary.json", {
         "schema_version": 4,
         "assembly_mode": "offline_dev_source" if offline_dev_source else "formal_demo_candidate",

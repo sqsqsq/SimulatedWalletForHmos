@@ -475,14 +475,17 @@ class Shared:
         import tempfile  # noqa: PLC0415
         sys.path.insert(0, str(HERE))
         import publish_to_demo  # noqa: PLC0415
-        from design_fixture import link_framework  # noqa: PLC0415
+        from design_fixture import installed_package_matches_framework, link_framework  # noqa: PLC0415
 
         root = Path(tempfile.mkdtemp(prefix="story-installed-")) / "package"
         self.cleanup.append(root.parent)
         link_framework(root)
         result = publish_to_demo.install_extension(REPO / "extensions", root)
-        if result.status != "installed":
-            raise RuntimeError(f"开发源装不进共享安装包：{result.status} {result.problems or result.failed}")
+        manifest_errors = ((result.install_receipt or {}).get("inspection") or {}).get("manifestErrors") or []
+        if result.status != "installed" or manifest_errors:
+            raise RuntimeError(f"开发源装不进共享安装包：{result.status} {result.problems or manifest_errors or result.failed}")
+        if not installed_package_matches_framework(root):
+            raise RuntimeError(f"共享安装包与当前被测 Framework 不同源：{root}")
         self.env["STORY_TEST_INSTALLED_PACKAGE"] = str(root)
 
     def clear(self) -> None:
@@ -663,6 +666,21 @@ def candidate_identity() -> dict:
         pin = json.loads(FRAMEWORK_PIN.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pin = None
+    fw_override = None
+    if os.environ.get("STORY_TEST_FRAMEWORK_ROOT") is not None:
+        try:
+            sys.path.insert(0, str(HERE))
+            from design_fixture import offline_framework_override  # noqa: PLC0415
+            ov = offline_framework_override()
+            if ov is not None:
+                fw_override = {
+                    "root": str(ov["root"]),
+                    "version": ov.get("version"),
+                    "source_commit": ov.get("source_commit"),
+                    "manifest_sha256": ov.get("manifest_sha256"),
+                }
+        except RuntimeError:
+            fw_override = {"error": "invalid_override", "raw": os.environ.get("STORY_TEST_FRAMEWORK_ROOT")}
     return {
         "head": head,
         "branch": branch,
@@ -673,6 +691,7 @@ def candidate_identity() -> dict:
             "tree_oid": pin.get("tree_oid"),
             "local_patch": pin.get("local_patch"),
         } if isinstance(pin, dict) else None,
+        **({"framework_override": fw_override} if fw_override is not None else {}),
         "dirty": bool(dirty_lines),
         "dirty_files_count": len(dirty_lines),
         "dirty_tested": bool(dirty_tested_paths),
@@ -1369,7 +1388,7 @@ def _first_path_gate(args: argparse.Namespace, delta: dict, history) -> str | No
                                       and not any(_selects_node(target, _normalize_target_token(node))
                                                   for node in checked.get("skipped_nodes", []))
                                       and any(_selects_node(selected, target) for selected in signature.get("targets", []))
-                                      and any(node.startswith(target + "[") for node in passed)):
+                                      and any(_selects_node(target, node) for node in passed)):
                 seen.add(target)
                 missing.remove(target)
         if seen == required.keys():
@@ -1720,6 +1739,12 @@ def compare_runs(dir_a: str, dir_b: str, coverage_map: dict[str, list[str]] | No
     if ca.get("extensions_tree") != cb.get("extensions_tree"):
         incomparable.append(f"产品 extensions 树不同：{ca.get('extensions_tree')} vs {cb.get('extensions_tree')}")
     fpa, fpb = ca.get("framework_pin") or {}, cb.get("framework_pin") or {}
+    foa, fob = ca.get("framework_override"), cb.get("framework_override")
+    if (foa is None) != (fob is None):
+        incomparable.append(f"离线候选 Framework 覆盖不一致：A={foa} vs B={fob}")
+    elif foa is not None and fob is not None:
+        if foa.get("manifest_sha256") != fob.get("manifest_sha256") or foa.get("source_commit") != fob.get("source_commit"):
+            incomparable.append(f"离线候选 Framework 身份不同：{foa} vs {fob}")
     if fpa.get("release_commit") != fpb.get("release_commit"):
         incomparable.append(f"Framework pin 不同：{fpa.get('release_commit')} vs {fpb.get('release_commit')}")
     else:
@@ -2090,6 +2115,19 @@ def main(argv: list[str] | None = None) -> int:
         diff = compare_runs(args.run_a, args.run_b, coverage_map=cmap)
         print(json.dumps(diff, ensure_ascii=False, indent=2) if args.as_json else format_report(diff), flush=True)
         return 0
+
+    if os.environ.get("STORY_TEST_FRAMEWORK_ROOT") is not None:
+        if args.scenario == "cases":
+            raise SystemExit("[verify] 正式 CLI/cases 场景不接受 STORY_TEST_FRAMEWORK_ROOT 离线覆盖变量")
+        sys.path.insert(0, str(HERE))
+        from design_fixture import offline_framework_override  # noqa: PLC0415
+        try:
+            ov = offline_framework_override()
+        except RuntimeError as exc:
+            raise SystemExit(f"[verify] {exc}") from exc
+        if ov is not None:
+            print(f"[verify] 离线候选 Framework：{ov['root']}（version={ov.get('version')}，"
+                  f"source_commit={str(ov.get('source_commit') or '')[:12]}）", flush=True)
 
     if args.scenario == "affected":
         if args.repeat_reason is not None:

@@ -311,7 +311,9 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
                                       "timestamp":"2026-12-01T12:00:00Z",
                                       "message":{"role":"user", "content":"请只拉取需求系统 AR90006 的材料。"}}) + "\n",
                            encoding="utf8")
-        intent = {"user_id":"input","source":{"locator":"AR90006"},"publication":"none","source_only":True}
+        import design_fixture
+        source_only_pub = "unspecified" if design_fixture.offline_framework_override() is not None else "none"
+        intent = {"user_id":"input","source":{"locator":"AR90006"},"publication":source_only_pub,"source_only":True}
         cmd = ["node", "-r", "ts-node/register/transpile-only", "scripts/check-component-blueprint.ts",
                "--project-root", str(root), "--blueprint", "AR90006", "--prepare-source", "--session-ref",
                str(session) + "#input", "--design-intent", json.dumps(intent), "--json"]
@@ -683,6 +685,223 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertFalse(next(m for m in damaged["meetings"] if m["adopted"])["evidencePath"])
         (first/"raw.md").unlink()
         self.assertIn("raw.md",str(query()["adopted_gaps"]))
+
+    def test_s01_candidate_install_first_reading_draft_and_handoff(self) -> None:
+        """S01：联验宿主隔离接入、清单双向错配对照、未预填分类的首对真实阅读稿、互换对照、只取件与反馈交接。"""
+        import design_fixture
+        import publish_to_demo
+
+        # 1) 离线候选宿主选择与无效路径拒回退校验
+        ov = design_fixture.offline_framework_override()
+        if ov is not None:
+            self.assertEqual(ov["root"], design_fixture.framework_under_test().resolve())
+            bad_env = {**os.environ, "STORY_TEST_FRAMEWORK_ROOT": str(REPO_ROOT / "demo" / "framework")}
+            bad_proc = _run(
+                [sys.executable, "-X", "utf8", "-c",
+                 "import sys; sys.path.insert(0, 'test/scripts'); import design_fixture; design_fixture.framework_under_test()"],
+                REPO_ROOT, env=bad_env,
+            )
+            self.assertNotEqual(0, bad_proc.returncode, "指向 demo/framework 必须报错且不得静默回退")
+
+            # 2) 原生安装新清单到候选（9 项调度，停用旧归档后 8 项调度，零 manifestErrors）
+            inst_root = self.root / "s01-installed"
+            link_framework(inst_root)
+            res = publish_to_demo.install_extension(DEV_SOURCE, inst_root)
+            insp = (res.install_receipt or {}).get("inspection") or {}
+            self.assertEqual("installed", res.status, res.problems)
+            self.assertEqual([], insp.get("manifestErrors") or [], insp.get("manifestErrors"))
+            sched = [r["bindingId"] for r in insp.get("rows", []) if r.get("ability") == "devops" and r.get("state") == "scheduled"]
+            self.assertEqual(9, len(sched), sched)
+            harness = inst_root / "framework" / "harness"
+            dis = _run(
+                ["node", "-r", str(harness / "node_modules/ts-node/register/transpile-only"),
+                 "scripts/extension.ts", "disable", "--project-root", str(inst_root),
+                 "--ability", "devops", "--binding", "story-archive-action", "--json"],
+                harness,
+            )
+            self.assertEqual(0, dis.returncode, dis.stdout + dis.stderr)
+            dis_insp = json.loads(dis.stdout)["inspection"]
+            self.assertEqual([], dis_insp.get("manifestErrors") or [])
+            sched_after = [r["bindingId"] for r in dis_insp.get("rows", []) if r.get("ability") == "devops" and r.get("state") == "scheduled"]
+            self.assertEqual(8, len(sched_after), sched_after)
+            self.assertFalse((inst_root / "doc/extensions/devops/base/skills/story/templates/inbox-readme.md").exists())
+
+            # 3) 错配对照 A：旧清单（document 挂在 story-archive-action）装入新候选必须报 2 处原生 manifestErrors
+            old_src = self.root / "old-manifest-src"
+            shutil.copytree(DEV_SOURCE / "devops", old_src / "devops")
+            old_m = old_src / "devops" / "manifest.yaml"
+            old_text = old_m.read_text(encoding="utf-8")
+            old_text = old_text.replace("    document: AR/story.md\n    enabled_by_default: true\n    required: true\n  story-archive-action:\n    at: component-design.after_design_completion@1\n    kind: action\n    ref: base/hooks/blueprint/archive-story.mjs\n",
+                                        "    enabled_by_default: true\n    required: true\n  story-archive-action:\n    at: component-design.after_design_completion@1\n    kind: action\n    ref: base/hooks/blueprint/archive-story.mjs\n    document: AR/story.md\n")
+            old_m.write_text(old_text, encoding="utf-8")
+            old_on_new = self.root / "s01-old-on-new"
+            link_framework(old_on_new)
+            res_a = publish_to_demo.install_extension(old_src, old_on_new)
+            self.assertEqual("write_failed", res_a.status)
+            errs_a = ((res_a.install_receipt or {}).get("inspection") or {}).get("manifestErrors") or []
+            self.assertEqual(2, len(errs_a), errs_a)
+
+            # 4) 错配对照 B：新清单装入旧固定包（清掉 STORY_TEST_FRAMEWORK_ROOT）同样报原生 manifestErrors
+            env_old_pin = {k: v for k, v in os.environ.items() if k not in ("STORY_TEST_FRAMEWORK_ROOT", "STORY_TEST_INSTALLED_PACKAGE")}
+            new_on_old_script = (
+                "import json, sys, tempfile, pathlib;"
+                "sys.path.insert(0, 'test/scripts');"
+                "import design_fixture, publish_to_demo;"
+                "tmp = pathlib.Path(tempfile.mkdtemp(prefix='s01-no-'));"
+                "root = tmp / 'p';"
+                "design_fixture.link_framework(root);"
+                "res = publish_to_demo.install_extension(pathlib.Path('extensions'), root);"
+                "print(json.dumps({'status': res.status, 'errors': ((res.install_receipt or {}).get('inspection') or {}).get('manifestErrors') or []}, ensure_ascii=False))"
+            )
+            p_b = subprocess.run(
+                [sys.executable, "-X", "utf8", "-c", new_on_old_script],
+                cwd=str(REPO_ROOT), env=env_old_pin, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
+            )
+            self.assertEqual(0, p_b.returncode, p_b.stderr)
+            res_b = json.loads(p_b.stdout)
+            self.assertEqual("write_failed", res_b["status"], res_b)
+            self.assertEqual(2, len(res_b["errors"]), res_b)
+
+            # 5) 拒绝旧框架的 STORY_TEST_INSTALLED_PACKAGE 缓存混用
+            stale_pkg = self.root / "stale-pkg"
+            (stale_pkg / "doc/extensions").mkdir(parents=True)
+            (stale_pkg / "doc/extensions/manifest.yaml").write_text("schema_version: '2.0'\nkind: host\n", encoding="utf-8")
+            (stale_pkg / "framework").mkdir(parents=True)
+            (stale_pkg / "framework/RELEASE-MANIFEST.json").write_text('{"version":"3.1.0","source_commit":"stale"}', encoding="utf-8")
+            stale_env = {**os.environ, "STORY_TEST_INSTALLED_PACKAGE": str(stale_pkg)}
+            p_stale = _run(
+                [sys.executable, "-X", "utf8", "-c",
+                 "import sys; sys.path.insert(0, 'test/tests'); import ext_workspace; ext_workspace.installed_package()"],
+                REPO_ROOT, env=stale_env,
+            )
+            self.assertNotEqual(0, p_stale.returncode, "旧框架的 STORY_TEST_INSTALLED_PACKAGE 必须被拒绝")
+        else:
+            inst_root = _make_workspace(self.root / "s01-ws", with_adapters=False)
+
+        # 6) 非默认路径配置（extension_dir=pkg, features_dir=work）与实际安装页核对
+        ws = self.root / "s01-custom"
+        ws.mkdir(parents=True)
+        link_framework(ws)
+        cfg = json.loads((ws / "framework.config.json").read_text(encoding="utf-8"))
+        cfg.setdefault("paths", {})["extension_dir"] = "pkg"
+        cfg["paths"]["features_dir"] = "work"
+        (ws / "framework.config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        shutil.copytree(inst_root / "doc/extensions/devops", ws / "pkg/devops")
+        installed_skill = (ws / "pkg/devops/base/skills/story/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("rules/inbox_import.md", installed_skill)
+        installed_guide = (ws / "pkg/devops/base/skills/story/rules/inbox_import.md").read_text(encoding="utf-8")
+        for cls_name in ("RR", "SR", "AR", "UX", "IMAGES", "MEETING"):
+            self.assertIn(f"`{cls_name}`", installed_guide)
+        m_example = re.search(r"```json\s*(\{.*?\})\s*```", installed_guide, re.S)
+        self.assertIsNotNone(m_example, "实装材料页必须提供可复制的最小 .classify.json 示例")
+        self.assertIsInstance(json.loads(m_example.group(1)), dict)
+
+        cli = ws / "pkg/devops/base/skills/story/scripts/core/story-cli.mjs"
+        rr_text = "# 用户卡包余额不足自动补齐诉求\n\n用户在余额低于阈值时希望自动完成充值并收到提醒。\n"
+        sr_text = "# 网关与清分系统接口时序\n\n钱包服务调用网关鉴权接口，清分中心返回权威入账状态。\n"
+
+        # 7) 正向首对真实阅读稿：不预填 .classify.json，先验未分类失败零写入，再预览并按内容归类导入
+        f1 = "K17"
+        inbox1 = ws / "work" / f1 / "inbox"
+        (inbox1 / "a").mkdir(parents=True)
+        (inbox1 / "b").mkdir(parents=True)
+        (inbox1 / "a/说明.md").write_text(rr_text, encoding="utf-8")
+        (inbox1 / "b/说明.md").write_text(sr_text, encoding="utf-8")
+        before_snap = {p: p.read_bytes() for p in (ws / "work" / f1).rglob("*") if p.is_file()}
+
+        p_uncls = _run(["node", str(cli), "import", "--feature", f1, "--json"], ws)
+        self.assertNotEqual(0, p_uncls.returncode)
+        uncls_data = json.loads(p_uncls.stdout)
+        self.assertEqual("import_classification_required", uncls_data["error"]["rule"])
+        self.assertEqual("work/K17/inbox/.classify.json", uncls_data["classify_path"])
+        self.assertEqual("pkg/devops/base/skills/story/rules/inbox_import.md", uncls_data["guide"])
+        self.assertEqual(["a/说明.md", "b/说明.md"], [u["key"] for u in uncls_data["unclassified"]])
+        self.assertEqual(before_snap, {p: p.read_bytes() for p in (ws / "work" / f1).rglob("*") if p.is_file()})
+
+        prev_a = _run(["node", str(cli), "import", "--feature", f1, "--preview", "work/K17/inbox/a/说明.md", "--json"], ws)
+        prev_b = _run(["node", str(cli), "import", "--feature", f1, "--preview", "work/K17/inbox/b/说明.md", "--json"], ws)
+        self.assertEqual(0, prev_a.returncode, prev_a.stdout + prev_a.stderr)
+        self.assertEqual(0, prev_b.returncode, prev_b.stdout + prev_b.stderr)
+        self.assertIn("余额低于阈值", json.loads(prev_a.stdout)["text"])
+        self.assertIn("网关鉴权接口", json.loads(prev_b.stdout)["text"])
+
+        (inbox1 / ".classify.json").write_text(json.dumps({"a/说明.md": "RR", "b/说明.md": "SR"}, ensure_ascii=False), encoding="utf-8")
+        p_imp1 = _run(["node", str(cli), "import", "--feature", f1, "--json"], ws)
+        self.assertEqual(0, p_imp1.returncode, p_imp1.stdout + p_imp1.stderr)
+        imp1 = json.loads(p_imp1.stdout)
+        self.assertTrue((ws / imp1["inventory_path"]).is_file())
+        prd1 = (ws / "work" / f1 / "RR/prd.md").read_text(encoding="utf-8")
+        sr1 = (ws / "work" / f1 / "SR/design.md").read_text(encoding="utf-8")
+        self.assertIn("余额低于阈值", prd1)
+        self.assertNotIn("网关鉴权接口", prd1)
+        self.assertIn("网关鉴权接口", sr1)
+        self.assertNotIn("余额低于阈值", sr1)
+
+        # 8) 互换对照：相同中性路径 a/说明.md 与 b/说明.md 互换内容，阅读归属随内容交换
+        f2 = "K18"
+        inbox2 = ws / "work" / f2 / "inbox"
+        (inbox2 / "a").mkdir(parents=True)
+        (inbox2 / "b").mkdir(parents=True)
+        (inbox2 / "a/说明.md").write_text(sr_text, encoding="utf-8")
+        (inbox2 / "b/说明.md").write_text(rr_text, encoding="utf-8")
+        (inbox2 / ".classify.json").write_text(json.dumps({"a/说明.md": "SR", "b/说明.md": "RR"}, ensure_ascii=False), encoding="utf-8")
+        p_imp2 = _run(["node", str(cli), "import", "--feature", f2, "--json"], ws)
+        self.assertEqual(0, p_imp2.returncode, p_imp2.stdout + p_imp2.stderr)
+        prd2 = (ws / "work" / f2 / "RR/prd.md").read_text(encoding="utf-8")
+        sr2 = (ws / "work" / f2 / "SR/design.md").read_text(encoding="utf-8")
+        self.assertIn("## b/说明.md", prd2)
+        self.assertIn("余额低于阈值", prd2)
+        self.assertIn("## a/说明.md", sr2)
+        self.assertIn("网关鉴权接口", sr2)
+
+        # 9) 只取件分流对照：同材料执行 init --json，不得产生分类或阅读稿
+        f3 = "K19"
+        inbox3 = ws / "work" / f3 / "inbox"
+        (inbox3 / "a").mkdir(parents=True)
+        (inbox3 / "b").mkdir(parents=True)
+        (inbox3 / "a/说明.md").write_text(rr_text, encoding="utf-8")
+        (inbox3 / "b/说明.md").write_text(sr_text, encoding="utf-8")
+        p_init3 = _run(["node", str(cli), "init", "--json", f3], ws)
+        self.assertEqual(0, p_init3.returncode, p_init3.stdout + p_init3.stderr)
+        init3 = json.loads(p_init3.stdout)
+        self.assertTrue(init3["ok"])
+        self.assertEqual(2, len(init3["items"]))
+        self.assertFalse((inbox3 / ".classify.json").exists())
+        self.assertFalse((ws / "work" / f3 / "RR/prd.md").exists())
+        self.assertFalse((ws / "work" / f3 / "SR/design.md").exists())
+        self.assertFalse((ws / "work" / f3 / "AR/story-src/materials.json").exists())
+
+        # 10) 回稿混入普通子目录：缺分类失败，指明原件，保留原字节不擅自移动
+        (inbox1 / "sub").mkdir(parents=True)
+        mixed = inbox1 / "sub/review-notes.md"
+        mixed_bytes = "# 评审意见\n\n请把第 3 章改成异步回调。\n".encode("utf-8")
+        mixed.write_bytes(mixed_bytes)
+        p_mix = _run(["node", str(cli), "import", "--feature", f1, "--json"], ws)
+        self.assertNotEqual(0, p_mix.returncode)
+        mix_data = json.loads(p_mix.stdout)
+        self.assertIn("sub/review-notes.md", [u["key"] for u in mix_data.get("unclassified", [])])
+        self.assertEqual(mixed_bytes, mixed.read_bytes())
+        self.assertFalse((inbox1 / "review/review-notes.md").exists())
+
+        # 11) 工具反馈无单号分流：仅有目标 Skill 返回 handoff（不再按脚本名猜服务），缺 Skill 返回 unconfigured
+        raw_msg = '  --flag 开头的多行工具问题\n"原话保真"  '
+        p_fb_none = _run(["node", str(cli), "feedback", "--text", raw_msg], ws)
+        self.assertEqual(0, p_fb_none.returncode, p_fb_none.stdout + p_fb_none.stderr)
+        fb_none = json.loads(p_fb_none.stdout)
+        self.assertEqual("unconfigured", fb_none["status"])
+        self.assertFalse(fb_none["sent"])
+        self.assertEqual(raw_msg, fb_none["message"])
+
+        fb_skill = ws / "pkg/devops/adapters/skills/feedback/SKILL.md"
+        fb_skill.parent.mkdir(parents=True)
+        fb_skill.write_text("# 仅目标 Skill\n", encoding="utf-8")
+        p_fb_skill = _run(["node", str(cli), "feedback", "--text", raw_msg], ws)
+        self.assertEqual(0, p_fb_skill.returncode, p_fb_skill.stdout + p_fb_skill.stderr)
+        fb_skill_res = json.loads(p_fb_skill.stdout)
+        self.assertEqual("handoff", fb_skill_res["status"])
+        self.assertFalse(fb_skill_res["sent"])
+        self.assertEqual("pkg/devops/adapters/skills/feedback/SKILL.md", fb_skill_res["skill_path"])
+        self.assertEqual(raw_msg, fb_skill_res["message"])
 
 
 if __name__ == "__main__":

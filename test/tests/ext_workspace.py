@@ -31,14 +31,14 @@ DEV_SOURCE = REPO_ROOT / "extensions"
 sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
 import publish_to_demo  # noqa: E402
 from design_fixture import (  # noqa: E402,F401  接 Framework 的做法与失效形态运行器共用一份
-    ensure_framework, link_framework, overlay_framework, project_root_of)
+    ensure_framework, framework_identity_key, framework_under_test,
+    installed_package_matches_framework, link_framework, overlay_framework, project_root_of)
 
 
 def link_harness_yaml(root: Path) -> Path:
     """让临时工程根像一个接入了 framework 的工程：`framework.config.json`（缺则写空配置，扩展对空配置
-    一律取默认路径）、指向真实 `yaml` 包的 `framework/harness/node_modules/yaml` 链接，并补接 demo Framework
-    缺的部分（阶段钩子按原生身份找施工单位目录）；已存在的都不动。返回 yaml 链接路径。"""
-    from design_fixture import overlay_framework  # noqa: PLC0415
+    一律取默认路径）、指向被测 Framework 真实 `yaml` 包的 `framework/harness/node_modules/yaml` 链接，并补接
+    Framework 缺的部分（阶段钩子按原生身份找施工单位目录）；已存在的都不动。返回 yaml 链接路径。"""
     root = Path(root)
     root.mkdir(parents=True, exist_ok=True)
     config = root / "framework.config.json"
@@ -47,7 +47,7 @@ def link_harness_yaml(root: Path) -> Path:
     target = root / "framework" / "harness" / "node_modules" / "yaml"
     if not target.exists():
         target.parent.mkdir(parents=True, exist_ok=True)
-        source = HARNESS / "node_modules" / "yaml"
+        source = framework_under_test() / "harness" / "node_modules" / "yaml"
         if sys.platform == "win32":
             import _winapi
             _winapi.CreateJunction(str(source), str(target))
@@ -122,26 +122,43 @@ DEV_ROOT = DEV_EXT_ROOT.parents[1]
 
 
 _INSTALLED: Path | None = None
+_INSTALLED_KEY: str | None = None
 
 
 def installed_package() -> Path:
-    """用正式安装动作把开发源装进一个接入了 demo Framework 的临时消费工程（扩展与各宿主入口都到位），返回工程根。
+    """用正式安装动作把开发源装进一个接入了被测 Framework 的临时消费工程（扩展与各宿主入口都到位），返回工程根。
 
     adapt 按运行态执行：它的包是装好了的工程，从包里的脚本起跑。交回与全量时父进程已按同一合同装好一份
     （`STORY_TEST_INSTALLED_PACKAGE`），worker 只读它；要改包的用例先复制。否则每个进程建一次。
+    共享安装包必须与当前被测 Framework（含 `STORY_TEST_FRAMEWORK_ROOT` 离线选择）严格同源，拒绝复用旧包或旧链接。
     """
-    global _INSTALLED
+    global _INSTALLED, _INSTALLED_KEY
+    key = framework_identity_key()
     shared = os.environ.get("STORY_TEST_INSTALLED_PACKAGE")
-    if _INSTALLED is None and shared and Path(shared, "doc", "extensions", "manifest.yaml").is_file():
-        _INSTALLED = Path(shared)
+    if shared:
+        shared_path = Path(shared)
+        if not installed_package_matches_framework(shared_path):
+            raise RuntimeError(
+                f"STORY_TEST_INSTALLED_PACKAGE 与当前被测 Framework 不同源，拒绝复用旧安装包：{shared}"
+            )
+        _INSTALLED = shared_path
+        _INSTALLED_KEY = key
+        return _INSTALLED
+    if _INSTALLED is not None and (_INSTALLED_KEY != key or not installed_package_matches_framework(_INSTALLED)):
+        _INSTALLED = None
+        _INSTALLED_KEY = None
     if _INSTALLED is None:
         root = Path(tempfile.mkdtemp(prefix="story-installed-")) / "package"
         atexit.register(shutil.rmtree, root.parent, True)
         link_framework(root)
         result = publish_to_demo.install_extension(DEV_SOURCE, root)
-        if result.status != "installed":
-            raise RuntimeError(f"开发源装不进临时工程：{result.status} {result.problems or result.failed}")
+        manifest_errors = ((result.install_receipt or {}).get("inspection") or {}).get("manifestErrors") or []
+        if result.status != "installed" or manifest_errors:
+            raise RuntimeError(f"开发源装不进临时工程：{result.status} {result.problems or manifest_errors or result.failed}")
+        if not installed_package_matches_framework(root):
+            raise RuntimeError(f"临时安装工程与当前被测 Framework 不同源：{root}")
         _INSTALLED = root
+        _INSTALLED_KEY = key
     return _INSTALLED
 
 

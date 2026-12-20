@@ -45,7 +45,13 @@ def digest(*inputs: Path | str) -> str:
 
 
 def framework_version() -> str:
-    """被测 Framework 的身份：登记的固定发布树与本地宿主补丁（`test/config/framework-under-test.json`）。"""
+    """被测 Framework 的身份：离线显式候选覆盖时按候选清单摘要隔离，否则按登记固定发布树与本地补丁计算。"""
+    import sys  # noqa: PLC0415
+    sys.path.insert(0, str(REPO_ROOT / "test" / "scripts"))
+    from design_fixture import offline_framework_override  # noqa: PLC0415
+    ov = offline_framework_override()
+    if ov is not None:
+        return digest(f"override:{ov['manifest_sha256']}:{ov.get('source_commit') or ''}:{ov.get('version') or ''}")
     return digest(REPO_ROOT / "test" / "config" / "framework-under-test.json",
                   REPO_ROOT / "test" / "fixtures" / "framework-local")
 

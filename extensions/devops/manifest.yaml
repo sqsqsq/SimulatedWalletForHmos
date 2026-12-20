@@ -39,13 +39,13 @@ bindings:
     kind: knowledge
     ref: base/skills/story/phases/story-write.md
     summary: 按本次原件和设计写单文件业务稿，保留人工改动与待核部分
+    document: AR/story.md
     enabled_by_default: true
     required: true
   story-archive-action:
     at: component-design.after_design_completion@1
     kind: action
     ref: base/hooks/blueprint/archive-story.mjs
-    document: AR/story.md
     enabled_by_default: true
     required: true
   coding-author-knowledge:

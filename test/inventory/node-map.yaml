@@ -1668,6 +1668,27 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 实装输入与脚本实证，人的语义判断与真实消费另核
     scenario: S1-5
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s01_candidate_install_first_reading_draft_and_handoff
+  : group: A
+    clauses:
+    - A1
+    - A2
+    - A3
+    - A5
+    - F1
+    - G1
+    stage: S1
+    capability: 候选安装、首对独立阅读稿与只取件分流
+    guard: 测错旧宿主、清单错配、预填分类掩盖缺失、混放回稿与反馈猜脚本
+    entry: publish_to_demo.install_extension、实装 SKILL/rules、story-cli import/init/feedback
+    upstream: 离线候选 Maison 3.1.0 与隔离消费仓
+    consequence: 同名材料互换内容时阅读归属随内容交换，只取件零导入写入，工具反馈按目标 Skill 交接
+    legal_variant: 非默认 extension_dir/features_dir、仅有反馈 Skill 与混入子目录回稿
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S01 离线实装实证，消费模型自主归类另证
+    scenario: S1-1
   test_figure_view.py::ExistingFigures::test_first_enhancement_from_status_and_back:
     group: B
     clauses:
