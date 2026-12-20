@@ -25,7 +25,7 @@ DevOps 是 Maison 的 Story Extension。它让消费模型在需要作决定时�
 从本次委托和[版本规划](doc/spec/版本规划.md)认清角色、工作树、在途改动、允许动作和停点。续办时核生效的需求规格（Spec）、实施方案（Plan）、最新裁定和实际交回。分支头、交回记录和被验候选可能是三个提交。
 
 - **分工。** Astra、Carbon 可独立设计、主笔和互审。具体需求的开发、测试实现、返修和提交只交获准工程与会话内的 Neon（High）。资格不代表本轮派工。指定执行者暂不可达时保留原会话与现场，只停依赖交接的部分。
-- **协作。** 调查和独审按[协作手册](tools/collaboration/README.md)选获准的 DSH 组合。默认不开 Codex、AntiGravity 内置子代理，用户明确批准的当次例外除外。内网成果、源码、文档、日志和凭据不外传。
+- **协作。** Astra 和 Carbon 在分工前都先读[跨宿主协作与收件](tools/collaboration/README.md)。两位设计者负责分析、方案和互审，繁重的调查、核实与中低难度工作交 DSH。默认不开 Codex、AntiGravity 原生子代理，例外须用户当次明确批准。内网成果、源码、文档、日志和凭据不外传。
 - **现场。** 只维护 interactive。按[固定包](test/config/framework-under-test.json)和[宿主配置](test/config/test.yaml)分别查[开发源](extensions/devops/)与[实际安装](demo/)。根目录不挂 Framework 钩子，`demo/framework/` 只读。接入或核版本差异时按 [Framework 接入协议](doc/release/维护操作.md#5-framework-接入操作流程)办。
 
 <a id="3-不变量"></a>
