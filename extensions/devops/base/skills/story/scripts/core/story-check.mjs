@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAuthorizedPath } from '../../../../hooks/shared/paths.mjs';
 import { parseDocument, storySections, placeholderProblems, pendingChapters } from './story-doc.mjs';
+import { validateDraftFigureSources } from './figures.mjs';
 
 export function markdownLinks(line) {
   const s = String(line ?? ''), links = [], bad = [];
@@ -49,11 +50,17 @@ function escapeRegex(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function acceptanceSectionContainsId(sectionText, id) {
+function visibleAcceptanceText(sectionText) {
   const doc = parseDocument(sectionText ?? '');
   const unfenced = doc.lines.filter((_, i) => !doc.fenced.has(i)).join('\n');
+  // 去掉 HTML 注释中的不可见文本，仅在读者可见的正文内容中核对验收编号
+  return unfenced.replace(/<!--[\s\S]*?-->/g, '');
+}
+
+function acceptanceSectionContainsId(sectionText, id) {
+  const visible = visibleAcceptanceText(sectionText);
   const pattern = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegex(id)}(?![A-Za-z0-9_-])`);
-  return pattern.test(unfenced);
+  return pattern.test(visible);
 }
 
 function storyCheck(document, chapters, assets = [], applicableIds = []) {
@@ -61,19 +68,32 @@ function storyCheck(document, chapters, assets = [], applicableIds = []) {
   const sections = storySections(parsed.text);
   if (!Array.isArray(applicableIds) || applicableIds.some(id => typeof id !== 'string' || !id.trim())) throw new Error('验收编号须来自本单有效依据');
   const problems = placeholderProblems(parsed.text);
+  const byTag = new Map();
+  const seenTags = new Set();
+  for (const sec of sections) {
+    if (!sec.chapterId) continue;
+    if (seenTags.has(sec.chapterId)) problems.push(`章节标记重复：${sec.chapterId}`);
+    seenTags.add(sec.chapterId);
+    byTag.set(sec.chapterId, sec);
+  }
+  const matchedChapters = new Map();
   for (const [index, chapter] of chapters.entries()) {
-    const section = sections[index];
-    if (section?.title !== chapter.title) {
-      problems.push('第 ' + (index + 1) + ' 章应为「' + chapter.title + '」，读到「' + (section?.title ?? '缺章') + '」');
+    const section = byTag.get(chapter.id) ?? sections[index] ?? null;
+    if (!section) {
+      problems.push(`第 ${index + 1} 章（${chapter.title}）缺失`);
       continue;
     }
-    if (!section.text.replace(/<!--[\s\S]*?-->/g, '').trim()) problems.push(chapter.title + ' 缺少正文');
+    matchedChapters.set(chapter.id, section);
+    if (!section.text.replace(/<!--[\s\S]*?-->/g, '').trim()) {
+      problems.push(`${chapter.title}（${section.title}）缺少正文`);
+    }
   }
-  if (sections.length !== chapters.length) problems.push('章节数量与合同不符');
+  if (sections.length !== chapters.length) problems.push(`章节数量与合同不符（期望 ${chapters.length} 章，读到 ${sections.length} 章）`);
   for (const title of pendingChapters(parsed.text)) problems.push('尚未写完：' + title);
   for (const fence of parsed.fences) if (!fence.closed) problems.push('未闭合的围栏，第 ' + (fence.from + 1) + ' 行');
   for (const asset of assets) if (!asset.ok) problems.push(asset.problem || '图片不可读：' + asset.path);
-  const acceptance = sections.find(row => row.title === '验收');
+  const accDef = chapters.find(c => c.acceptance === true);
+  const acceptance = accDef ? matchedChapters.get(accDef.id) ?? null : null;
   for (const id of applicableIds) {
     if (!acceptance || !acceptanceSectionContainsId(acceptance.text, id)) {
       problems.push('验收未列正式编号 ' + id);
@@ -98,6 +118,10 @@ export function checkFile(paths, applicableIds, display) {
   });
   const structure = display(paths.featureRoot,doc.text);
   for (const problem of structure.problems) images.push({problem});
+  const figureCheck = validateDraftFigureSources(paths.featureRoot, doc.text);
+  for (const problem of figureCheck.problems) {
+    if (!images.some(it => it.problem === problem)) images.push({ problem });
+  }
   const result = storyCheck(structure.text===doc.text ? doc : parseDocument(structure.text,contract.chapters),
     contract.chapters, images, applicableIds);
   return { ...result, feature: paths.feature, acceptance_checked: applicableIds.length > 0,

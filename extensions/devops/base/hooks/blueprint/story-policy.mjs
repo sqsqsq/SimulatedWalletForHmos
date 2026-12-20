@@ -22,6 +22,7 @@ export default async function evaluateStoryPolicy(payload = {}) {
   const result = decideStory({
     source: payload?.source ?? null,
     subject_id: payload?.subject_id ?? null,
+    user_messages: payload?.user_messages ?? null,
     scale: payload?.scale ?? 'unknown',
     fixed_scale: payload?.fixed_scale ?? null,
     intent: payload?.intent?.publication ?? 'unspecified',

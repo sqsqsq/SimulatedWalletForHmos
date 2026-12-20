@@ -1,17 +1,8 @@
-# 查看、切换或改善本地图
-
-## 先定位，再决定是否改
-
-从工程根运行 `node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" view --feature <原单> --mode status --json`。把本页路径中 `/devops/base/` 前的目录代入 `<ext>`。按 figures 的 line、id 找到正文位置，核邻文和同版图源。feature_dir 相对工程根，paths 里的 story、source、svg 相对该需求目录。查询不创建文件。
-
-读者指出困难或你主动发现问题时，先具体说出哪一步难判断。沿原图跟一遍条件、方向和结果。含义有误先回正式依据，由获准作者改正文。简单图能追清就保留内嵌。只有交叉多、回边难找、角色混淆等显示问题确实妨碍判断，且已获配套编辑权，才做同义重排。
-
-- inline 表示普通围栏可读，图号为拟用值。只查看到此即止。首次增强先按[更新方法](../phases/update.md)用 inputs 留存本轮写前实物，再把查询命令中的 status 换成 `prepare --id <图号>`。它建立标记和源镜像。不能先 prepare 再补备份。
-- 已准备且只需切换时，核对图号、授权与实际内容，用同一命令换成 `svg --id <图号>` 或 `mermaid --id <图号>`。toggle 在两种形态间切换。源是正文的 Mermaid，显示时由同号镜像保留编辑内容。改图义前先留前像、切回 mermaid，编辑正文后再 prepare 同步，别直接改镜像。
-- source-conflict 或图号失效时保住现场，重查 status，核实文件归属和本次写集。source-drift 时先核哪边有人改。确认正文为准且有权覆盖镜像后才同步。块边界仍在但显示内容损坏时，只在已核实镜像和恢复许可后按 ID 重建。镜像同步不代表旧 SVG 仍与新源同义。
-- no-svg 时可沿用正文。缺源、结构或依赖出错先按 reason 修复相应原件。切换后核 writes、kept、notes 与实际正文，未切换的图说明原因。ready 仅表示结构具备切换条件，图义、实看效果和独立签收分别说明。
+# 本地图面方法与独立切换
 
 ## 如何组织图面
+
+读者指出困难或你主动发现问题时，先具体说出哪一步难判断。沿原图跟一遍条件、方向和结果。含义有误先回正式依据，由获准作者改正文。简单图能追清就保留内嵌 Mermaid；只有交叉多、回边难找、角色混淆等显示问题确实妨碍判断，且已获配套写域或编辑权，才做同义重排。
 
 | 图在讲什么 | SVG 怎么组织 | 中性示例 | 必须保住（审查也核这些） |
 |---|---|---|---|
@@ -30,12 +21,23 @@
 
 例如，资料不全退回填写，审批要求复核退回核对。原图的往返标签挤在一起时，可把填写、核对、审批、办结从左到右排开。上方回线从核对指向填写，标明资料不全。下方回线从审批指向核对，标明需复核。读者能分辨谁重新填写、谁只需复核。也可以保留纵向主线，把两条回路分置左右，关键是不能合并两个出口。
 
-对照 `source` 制作同一图号的 SVG（新图放入 `AR/figures/publish/<id>.svg`，正文引用 `figures/publish/<id>.svg`；已有旧路径 `AR/figures/<id>.svg` 保持原位识别、不自动挪图）。根元素用 SVG 命名空间，`viewBox` 宽高为正，禁用外链与 `<script>`，外部依赖限 `AR/` 内相对路径并列入写集。受管写作时优先通过 `story-local-tool`（`story-tool.mjs`）校验并渲染同版 PNG 至 `AR/story-src/views/` 实看；无权增加文件或无本地渲染器时保留正文并交代限制。
+对照同号正式图源制作 SVG（随正文发布的增强图放 `AR/figures/publish/<id>.svg`，正文引用 `figures/publish/<id>.svg`；已有旧路径 `AR/figures/<id>.svg` 保持原位识别、不自动挪图）。根元素用 SVG 命名空间，`viewBox` 宽高为正，禁用外链与 `<script>`，外部依赖限 `AR/` 内相对路径并列入写集。受管写作时用 `story-local-tool` 一次生成绑定图源摘要的正式 SVG 与 `AR/story-src/views/<id>.png` 查看件；无权增加文件或无本地渲染器时保留正文并交代限制。
 
-从工程根代入 status 的 feature_dir、所选图的 paths.svg 和 id，运行
+把原图和新图放在相同阅读宽度，带着同一个问题逐支实看。对照邻文，核角色、起点、箭头落点、例外、交叉、标签遮挡、裁切和回切后的可编辑性。增益不足就保留更清楚的形态。不能渲染或只看到部分图时，逐处说明已核的源码和仍看不到的分支或画面，不能宣称视觉改善。
+
+## 独立查看与切换（仅后续维护既有稿件）
+
+> 本节仅供独立维护既有稿件时使用；受管首次写作不走本节命令。
+
+从工程根运行 `node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" view --feature <原单> [--request-file <原请求>] --mode status --json`。把本页路径中 `/devops/base/` 前的目录代入 `<ext>`。按 `figures` 的 `line`、`id` 找到正文位置，核邻文和同版图源。`feature_dir` 相对工程根，`paths` 里的 `story`、`source`、`svg` 相对该需求目录。查询不创建文件。
+
+- `inline` 表示普通围栏可读，图号为拟用值。只查看到此即止。首次增强先按[更新方法](../phases/update.md)用 `inputs` 留存本轮写前实物，再把查询命令中的 `status` 换成 `prepare --id <图号>` 建立标记和源镜像。不能先 `prepare` 再补备份。
+- 已准备且只需切换时，核对图号、授权与同版绑定，用同一命令换成 `svg --id <图号>` 或 `mermaid --id <图号>`（`toggle` 在两种形态间切换）。改图义前先留前像、切回 `mermaid`，编辑正文后再 `prepare` 同步镜像，别直接改镜像。源变更后旧图若绑定旧源摘要会标为 `svg-stale`（保留旧图供对照），须重新生成同版显示件后再切换。
+- `source-conflict` 或图号失效时保住现场，重查 `status`，核实文件归属和本次写集。块内容损坏时普通 `prepare --id` 不擅自覆盖正文；仅在核实镜像且取得明确恢复许可后带 `--recover-mirror` 重建。
+- 校验单个 SVG 结构可从工程根代入 `status` 的 `feature_dir`、`paths.svg` 和 `id`，运行：
 
 ```text
 python "<ext>/devops/base/skills/story/scripts/core/docx-svg.py" --check-svg "<feature_dir>/<paths.svg>" --id "<id>" --json
 ```
 
-这只检查 XML、文件名、视框和引用。把原图和新图放在相同阅读宽度，带着同一个问题逐支实看。对照邻文，核角色、起点、箭头落点、例外、交叉、标签遮挡、裁切和回切后的可编辑性。增益不足就保留更清楚的形态。不能渲染或只看到部分图时，逐处说明已核的源码和仍看不到的分支或画面，不能宣称视觉改善。完成获准改动后按原更新编号核实物并 close。
+完成获准改动后按原更新编号核实物并 `close`。

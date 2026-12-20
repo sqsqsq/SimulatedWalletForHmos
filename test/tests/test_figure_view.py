@@ -296,3 +296,63 @@ class ExistingFigures(unittest.TestCase):
             self.assertFalse(delivered["badFrag"]["ok"])
             self.assertIn("编辑源", delivered["missingEditorErr"] or "")
             self.assertIn("名称重复", delivered["dupRemoteErr"] or "")
+
+    def test_rework_r04_r15_source_binding_stale_mirror_and_exact_cli_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            feat = "R04FIG"
+            froot = root / "doc/features" / feat
+            story = froot / "AR/story.md"
+            story.parent.mkdir(parents=True, exist_ok=True)
+            story.write_text(DRAFT, encoding="utf8")
+
+            # 1) 登记正式图并用 story-tool.mjs 二输入模式写入带源摘要的 SVG
+            invoke(root, "view", "--feature", feat, "--mode", "prepare")
+            st0 = invoke(root, "view", "--feature", feat, "--mode", "status")
+            fid = st0["figures"][0]["id"]
+            src_mmd = froot / "AR/story-src/figures" / f"{fid}.mmd"
+            self.assertTrue(src_mmd.is_file())
+            draft_svg = froot / "AR/story-src/figures" / f"{fid}.svg"
+            draft_svg.write_text(svg(), encoding="utf8")
+            pub_svg_rel = f"doc/features/{feat}/AR/figures/{fid}.svg"
+            tool = root / "doc/extensions/devops/base/hooks/blueprint/story-tool.mjs"
+            # CLI --allowed-write 精确文件路径不能越权写同目录兄弟文件
+            sibling_rel = f"doc/features/{feat}/AR/figures/sibling.svg"
+            bad_write = subprocess.run(
+                ["node", str(tool), "--project-root", str(root), "--action", "write-figure",
+                 "--input", str(draft_svg.relative_to(root).as_posix()),
+                 "--input", str(src_mmd.relative_to(root).as_posix()),
+                 "--output", sibling_rel, "--allowed-write", pub_svg_rel],
+                cwd=root, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertNotEqual(0, bad_write.returncode, bad_write.stdout + bad_write.stderr)
+            self.assertFalse((root / sibling_rel).exists())
+
+            # 正常二输入写入同图 SVG（打上 story-figure-source-sha256）
+            ok_write = subprocess.run(
+                ["node", str(tool), "--project-root", str(root), "--action", "write-figure",
+                 "--input", str(draft_svg.relative_to(root).as_posix()),
+                 "--input", str(src_mmd.relative_to(root).as_posix()),
+                 "--output", pub_svg_rel, "--allowed-write", pub_svg_rel],
+                cwd=root, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, ok_write.returncode, ok_write.stdout + ok_write.stderr)
+            self.assertIn("story-figure-source-sha256:", (root / pub_svg_rel).read_text(encoding="utf8"))
+
+            st_fresh = invoke(root, "view", "--feature", feat, "--mode", "status")
+            self.assertTrue(st_fresh["figures"][0]["display_ready"], st_fresh)
+            # 修改正文中的 Mermaid 源并 prepare --id 同步镜像后，旧 SVG 立即失效（svg-stale / display_ready=False）
+            story.write_text(story.read_text(encoding="utf8").replace("B[刷新余额]", "B[校验额度]\n B --> C[结束]"), encoding="utf8")
+            invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid)
+            st_stale = invoke(root, "view", "--feature", feat, "--mode", "status")
+            self.assertEqual("svg-stale", st_stale["figures"][0]["state"], st_stale)
+            self.assertFalse(st_stale["figures"][0]["display_ready"], st_stale)
+
+            # 2) 正文图块损坏时，普通 prepare --id 拒绝静默用镜像覆写
+            damaged_text = story.read_text(encoding="utf8").replace("```mermaid\n", "", 1)
+            story.write_text(damaged_text, encoding="utf8")
+            before_bytes = story.read_bytes()
+            bad_prep = invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid, ok=False)
+            self.assertEqual(before_bytes, story.read_bytes(), "普通 prepare 不得静默覆写损坏块")
+            self.assertTrue(bad_prep, bad_prep)

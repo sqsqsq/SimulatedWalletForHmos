@@ -10,6 +10,7 @@ import {
 } from '../../../../hooks/shared/framework-access.mjs';
 import { evaluateDevopsEntries } from '../../../story-adaptation/scripts/entries.mjs';
 import { markdownLinks } from './story-check.mjs';
+import { validateDraftFigureSources } from './figures.mjs';
 
 const BODY = 'AR-design.md';
 const HEX64 = /^[0-9a-f]{64}$/;
@@ -375,6 +376,10 @@ function checkLocalDeliverables(root, featureRoot, document, attachments, basis,
     return { ok: false, reason: 'document_changed', message: `本地正文与本次授权摘要不符：${document.path}` };
   }
   const docText = docBuf.toString('utf8');
+  const figCheck = validateDraftFigureSources(featureRoot, docText, options.editorSources ?? []);
+  if (!figCheck.ok) {
+    return { ok: false, reason: 'invalid_figure_sources', message: `正式图源与编辑关系校验失败：${figCheck.problems.join('；')}` };
+  }
   const referencedAbsSet = collectStoryReferencedAbs(docAbs, docText);
   const dedicatedDir = realOrResolved(path.join(featureRoot, 'AR', 'attachments'));
   const publishFiguresDir = realOrResolved(path.join(featureRoot, 'AR', 'figures', 'publish'));
@@ -770,7 +775,10 @@ export async function managedArchive(input) {
   }
 
   // 5) 核实际正文与附件字节、用途及交付目录无未获准旧件
-  const localCheck = checkLocalDeliverables(root, feature, document, attachments, basis, { subjectId: subject_id });
+  const localCheck = checkLocalDeliverables(root, feature, document, attachments, basis, {
+    subjectId: subject_id,
+    editorSources: managed?.publication_doc?.draft?.editor_sources ?? [],
+  });
   if (!localCheck.ok) {
     recordUnsent();
     return waiting(localCheck.reason, `${localCheck.message}。保留现状，未发送。`);
@@ -930,7 +938,7 @@ export async function publish(paths, flags, values) {
       draft.document,
       managed.attachments,
       managed.publication_doc?.basis ?? null,
-      { subjectId: ctx.subject_id || null },
+      { subjectId: ctx.subject_id || null, editorSources: draft.editor_sources ?? [] },
     );
     if (!localCheck.ok) {
       return { ok: false, ...waiting(localCheck.reason, `${localCheck.message}。保留现场，未发送。`) };

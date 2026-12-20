@@ -355,7 +355,9 @@ async function run() {
   if (cmd === 'view') {
     if (flags.has('--id') || values.get('--id') === '') return fail('invalid_figure_id', '缺图号，请先查 view --mode status');
     const mode = values.get('--mode') ?? 'status';
-    const result = mode === 'status' ? readingWork(paths.featureRoot) : switchView(paths.featureRoot, mode, { id: values.get('--id') });
+    const result = mode === 'status'
+      ? readingWork(paths.featureRoot)
+      : switchView(paths.featureRoot, mode, { id: values.get('--id'), recoverFromMirror: flags.has('--recover-mirror') });
     return { feature_dir: paths.featureRel, ...result };
   }
   if (cmd === 'update') return handleUpdate(projectRoot, paths, values);

@@ -96,6 +96,17 @@ function writeVerifiedBytes(absOut, bytes) {
   return wantSha;
 }
 
+function stampSourceBinding(svgBuf, mmdSha) {
+  const text = svgBuf.toString('utf8');
+  const marker = `<!-- story-figure-source-sha256:${mmdSha} -->`;
+  const cleaned = text.replace(/\s*<!--\s*story-figure-source-sha256:[0-9a-f]{64}\s*-->\s*/gi, '\n');
+  const idx = cleaned.lastIndexOf('</svg>');
+  const stamped = idx >= 0
+    ? `${cleaned.slice(0, idx)}${marker}\n${cleaned.slice(idx)}`
+    : `${cleaned.replace(/\s*$/, '')}\n${marker}\n`;
+  return Buffer.from(stamped, 'utf8');
+}
+
 export default async function runStoryLocalTool(payload = {}) {
   const projectRoot = typeof payload?.project_root === 'string' && payload.project_root.trim()
     ? fs.realpathSync(payload.project_root) : null;
@@ -109,6 +120,9 @@ export default async function runStoryLocalTool(payload = {}) {
 
   if (!rawInputs.length || !rawOutputs.length) {
     return waiting('invalid_tool_input', '必须同时提供非空的 input 与 output 工程相对路径。');
+  }
+  if (!allowedWrites.length && !scratchDir) {
+    return waiting('output_outside_scope', '缺少真实获准写域 allowed_writes，拒绝写入。');
   }
 
   let inputs, outputs;
@@ -129,19 +143,41 @@ export default async function runStoryLocalTool(payload = {}) {
   }
 
   const observations = [];
-  const primaryIn = inputs[0];
-  const primaryExt = path.extname(primaryIn.rel).toLowerCase();
+  const exts = inputs.map(i => path.extname(i.rel).toLowerCase());
+  const svgInputs = inputs.filter((_, i) => exts[i] === '.svg');
+  const mmdInputs = inputs.filter((_, i) => exts[i] === '.mmd');
+  const isSvgPairWithMmd = svgInputs.length === 1 && mmdInputs.length === 1 && inputs.length === 2;
+  const isPureSvg = svgInputs.length === inputs.length;
 
-  // 情况 1：输入为 SVG（单 SVG → 1 个或多个 .svg/.png 输出，或 1:1 多 SVG 处理）
-  if (primaryExt === '.svg') {
-    const svgInputs = inputs.every(i => path.extname(i.rel).toLowerCase() === '.svg') ? inputs : [primaryIn];
+  // 情况 1：同号 [SVG, MMD] 增强交付，或单/多 SVG 校验与渲染（拒绝无用途的多输入错配）
+  if (isSvgPairWithMmd || isPureSvg) {
+    if (isSvgPairWithMmd) {
+      const svgStem = path.basename(svgInputs[0].rel, '.svg');
+      const mmdStem = path.basename(mmdInputs[0].rel, '.mmd');
+      if (svgStem !== mmdStem) {
+        return waiting('figure_id_mismatch', `SVG 与 Mermaid 源图号不一致：${svgInputs[0].rel} vs ${mmdInputs[0].rel}`);
+      }
+    } else if (svgInputs.length > 1 && svgInputs.length !== outputs.length) {
+      return waiting('io_count_mismatch', `多 SVG 输入数量（${svgInputs.length}）与输出数量（${outputs.length}）不匹配，每份输入须有明确输出。`);
+    }
+
+    let boundMmdSha = null;
+    if (isSvgPairWithMmd) {
+      const mmdText = fs.readFileSync(mmdInputs[0].abs, 'utf8').replace(/\r\n/g, '\n');
+      if (!mmdText.trim()) {
+        return waiting('empty_input', `关联 Mermaid 源为空：${mmdInputs[0].rel}`);
+      }
+      boundMmdSha = sha256Hex(Buffer.from(mmdText, 'utf8'));
+    }
+
     const verifiedSvgs = new Map();
     for (const inp of svgInputs) {
       const check = checkSvgFile(inp.abs);
       if (!check.ok || check.problems?.length) {
         return waiting('invalid_svg_source', `SVG 安检未通过（${inp.rel}）：${(check.problems ?? ['结构无效']).join('；')}`);
       }
-      verifiedSvgs.set(inp.rel, fs.readFileSync(inp.abs));
+      const rawBytes = fs.readFileSync(inp.abs);
+      verifiedSvgs.set(inp.rel, boundMmdSha ? stampSourceBinding(rawBytes, boundMmdSha) : rawBytes);
     }
 
     const needsPng = outputs.some(o => path.extname(o.rel).toLowerCase() === '.png');
@@ -165,7 +201,7 @@ export default async function runStoryLocalTool(payload = {}) {
       if (outExt === '.svg') {
         const sha = writeVerifiedBytes(out.abs, svgBytes);
         produced.push(out.rel);
-        observations.push(`${out.rel}：已校验并写入正式 SVG（sha256:${sha.slice(0, 16)}）`);
+        observations.push(`${out.rel}：已校验并写入正式 SVG（sha256:${sha.slice(0, 16)}${boundMmdSha ? `，绑定图源 ${boundMmdSha.slice(0, 12)}` : ''}）`);
       } else if (outExt === '.png') {
         try {
           const instance = sharpLoader.sharp(svgBytes);
@@ -224,7 +260,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     scratch_dir: one('--scratch-dir'),
     input: all('--input'),
     output: all('--output'),
-    allowed_writes: all('--allowed-write').map(p => ({ path: p, match: 'prefix' })),
+    // 精确文件授权默认 exact，仅显式目录前缀（以 / 结尾）按目录匹配，不把单文件授权扩成整棵目录
+    allowed_writes: all('--allowed-write').map(p => ({
+      path: p,
+      match: /[\\/]$/.test(String(p)) ? 'prefix' : 'exact',
+    })),
   };
   runStoryLocalTool(payload).then((res) => {
     process.stdout.write(`${JSON.stringify(res, null, 2)}\n`);

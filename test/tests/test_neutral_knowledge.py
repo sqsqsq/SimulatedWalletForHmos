@@ -144,3 +144,40 @@ applies_when: 提交
             self.assertEqual("PASS",fixed["status"],fixed)
             self.assertEqual({"facts × facets":1,"facts × halves":1,"constraints × entries":1,"patterns × halves":1},fixed["counts"])
             self.assertEqual([row["path"] for row in rows],[row["id"] for row in query(root)["enabled"]])
+
+    def test_rework_r17_no_false_positive_on_project_hooks_or_prose_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            adapt = root / "doc/extensions/devops/base/skills/story-adaptation"
+            scan = adapt / "scripts/adapt-scan.mjs"
+            folder = root / "doc/extensions/devops/knowledge"
+            folder.mkdir(parents=True, exist_ok=True)
+            good_md = folder / "project-ui-hooks.md"
+            good_md.write_text(
+                "---\nname: ui-hooks\nkind: facts\nform: facets\napplies_when: 页面状态钩子与提交流程\n---\n"
+                "## hooks\n调用 `src/hooks/useSelection.ts` 保持多选状态。\n\n"
+                "| 主题 | plan | coding | testing |\n|---|---|---|---|\n| 多选 | 记录范围 | 实现状态 | 校验边界 |\n",
+                encoding="utf8",
+            )
+            (folder / "manifest.yaml").write_text(
+                "entries:\n  - path: project-ui-hooks.md\n    enabled: true\n",
+                encoding="utf8",
+            )
+            def check():
+                out = subprocess.run(
+                    ["node", str(scan), "--status", "--target", str(root)],
+                    cwd=root, capture_output=True, text=True, encoding="utf8", timeout=60,
+                )
+                return json.loads(out.stdout)["knowledge"]
+
+            ok = check()
+            self.assertEqual("PASS", ok["status"], ok)
+
+            # 对照：引用真实存在的插件机制路径仍被拦截
+            good_md.write_text(
+                good_md.read_text(encoding="utf8") + "\n参见 `base/hooks/blueprint/author.md`。\n",
+                encoding="utf8",
+            )
+            bad = check()
+            self.assertEqual("FAIL", bad["status"], bad)

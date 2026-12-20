@@ -574,7 +574,10 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         r_st = run_clean(["node", str(scan_mjs), "--status", "--target", str(repo)], repo)
         self.assertEqual(0, r_st.returncode, r_st.stdout + r_st.stderr)
         st = json.loads(r_st.stdout)
-        self.assertTrue(any("2.0.10-rc.1" in item for item in st["items"]["知识"]), "2.0.9 -> 2.0.10-rc.1 应列出 2.0.10-rc.1 升级指引")
+        self.assertEqual("default_off", st["capabilities"]["story_policy"])
+        self.assertEqual("scheduled", st["capabilities"]["story_local_tool"])
+        self.assertEqual("scheduled", st["capabilities"]["usage_entry"])
+        self.assertFalse((ext / "base/skills/story-adaptation/reference/upgrade-changes.md").exists(), "R18: upgrade-changes.md 应已退出发布包")
         r_chk = run_clean(["node", str(scan_mjs), "--check", "--target", str(repo)], repo)
         self.assertIn(r_chk.returncode, (0, 1))
         self.assertEqual(snap_before, tree_snapshot(repo), "只读检查（entries / --status / --check）严禁修改任何文件")
@@ -727,7 +730,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             self.assertEqual("not_adapted", doc["status"])
             self.assertEqual([], doc["problems"])
             self.assertEqual(11, len(doc["active_bindings"]))
-            self.assertTrue(any(u["id"] == "story-archive-action" and u["reason"] == "explicitly_disabled"
+            self.assertTrue(any(u["id"] == "story-archive-action" and u["reason"] == "not_selected"
                                 for u in doc["unselected_bindings"]), doc["unselected_bindings"])
 
         # purpose=archive 必须指出 story-archive-action 未启用
@@ -754,7 +757,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             (v13_src / "devops/base/skills/story/phases/story-review.md").write_text("# 独立读稿\n", encoding="utf-8")
             mf_path = v13_src / "devops/manifest.yaml"
             mf = yaml.safe_load(mf_path.read_text(encoding="utf-8"))
-            mf["version"] = "2.0.10-rc.2"
+            mf["version"] = "2.0.10-rc.9"
             mf["bindings"]["usage-entry"] = {
                 "at": "project.entry@1", "kind": "knowledge", "ref": "base/skills/story/SKILL.md",
                 "summary": "主会话收尾按使用记录办理", "enabled_by_default": True,

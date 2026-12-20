@@ -1,7 +1,7 @@
 schema_version: "2.0"
 kind: plugin
 name: devops
-version: "2.0.10-rc.1"
+version: "2.0.10-rc.2"
 description: Story 独立操作、三类知识路由与 Maison 3.1 原生设计生命周期扩展插件
 provides:
   skills:
@@ -49,7 +49,7 @@ bindings:
     at: component-design.after_design_completion@1
     kind: knowledge
     ref: base/skills/story/phases/story-write.md
-    summary: 按本次原件和设计写单文件业务稿，保留人工改动与待核部分
+    summary: 按本单已核依据交正文及实际需要的获准资源，保留人工改动与待核部分
     document: AR/story.md
     write_paths:
       - {path: AR/story-src/figures, match: directory, delivery: production, purpose: 正式图源}

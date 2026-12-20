@@ -101,13 +101,22 @@ function inspect(featureRoot, rawOverride = undefined) {
   return { raw, lines, blocks, problems };
 }
 
+const SOURCE_BINDING_RE = /<!--\s*story-figure-source-sha256:([0-9a-f]{64})\s*-->/i;
+
+function readSvgSourceBinding(absFile) {
+  const raw = readOr(absFile);
+  if (raw === null) return null;
+  const m = SOURCE_BINDING_RE.exec(raw);
+  return m ? m[1].toLowerCase() : null;
+}
+
 /** 显示视图不改变业务图的结构。只在内存还原同一块，仍要核实实际展示的 SVG。 */
 export function structureSource(featureRoot,story) {
   const {blocks,lines,problems} = inspect(featureRoot,story);
   for (const b of blocks.reverse()) {
     if (b.problem) { problems.push(b.problem); continue; }
     if (b.form!=='svg') continue;
-    const gap = svgGap(featureRoot,b.id);
+    const gap = svgGap(featureRoot,b.id,b.src);
     if (gap) problems.push(gap.reason);
     lines.splice(b.from+1,b.to-b.from-1,...mermaidBody(b.src));
   }
@@ -135,15 +144,28 @@ export function formalFigures(storyText) {
     .map(({id,source,from,prepared})=>({id,source,line:from+1,prepared}));
 }
 
-function svgGap(featureRoot, id) {
+function svgGap(featureRoot, id, expectedMmd = null) {
   const loc = resolveSvgLocation(featureRoot, id);
   if (loc.conflict) return { state: 'svg-invalid', reason: loc.conflict };
   const facts = svgFacts(featureRoot, id, loc.abs);
   if (facts.missing) return { state: 'no-svg', reason: `还没有增强阅读图 ${loc.rel}：按 reference/svg.md 依 ${id}.mmd 制作` };
-  return facts.error || facts.problems.length ? {
-    state: 'svg-invalid',
-    reason: facts.error ? `结构检查跑不起来（${facts.error}）` : `结构检查没过：${facts.problems.join('；')}`,
-  } : null;
+  if (facts.error || facts.problems.length) {
+    return {
+      state: 'svg-invalid',
+      reason: facts.error ? `结构检查跑不起来（${facts.error}）` : `结构检查没过：${facts.problems.join('；')}`,
+    };
+  }
+  const boundSha = readSvgSourceBinding(loc.abs);
+  if (boundSha && expectedMmd !== null) {
+    const currentSha = shaHex(Buffer.from(lf(expectedMmd), 'utf8'));
+    if (boundSha !== currentSha) {
+      return {
+        state: 'svg-stale',
+        reason: `图源 ${id}.mmd 已变化（当前 ${currentSha.slice(0, 12)}，现有 ${loc.rel} 绑定旧源 ${boundSha.slice(0, 12)}），保留旧图供对照，请重新制作同版显示件后再切换`,
+      };
+    }
+  }
+  return null;
 }
 
 // 先保留已分配的图号，再按正文顺序为普通围栏分配。查询和实际动作使用同一现场。
@@ -178,7 +200,7 @@ function viewPlan(featureRoot,raw,extraIds) {
       state='no-svg';
       reason='镜像已同步，未制作增强图。可继续使用内嵌图';
     } else {
-      const gap=svgGap(featureRoot,id);
+      const gap=svgGap(featureRoot,id,b.src);
       state=gap?.state ?? 'ready';
       reason=gap?.reason ?? '仅结构可切换，图义与实际显示效果待人核对';
     }
@@ -198,7 +220,7 @@ export function readingWork(featureRoot,rawOverride=undefined,{extraFigureIds=nu
     next:gaps.length ? gaps.join('。') : null};
 }
 
-export function switchView(featureRoot,mode,{id='',figureEligibility=null}={}) {
+export function switchView(featureRoot,mode,{id='',figureEligibility=null,recoverFromMirror=false}={}) {
   const out={changed:false,problems:[],notes:[],kept:[],counts:{mermaid:0,svg:0},writes:[]};
   if (!['prepare','mermaid','svg','toggle'].includes(mode)) throw new Error('未知显示方式 '+mode);
   const v=viewPlan(featureRoot);
@@ -224,7 +246,8 @@ export function switchView(featureRoot,mode,{id='',figureEligibility=null}={}) {
   }
   for (const b of [...selected].reverse()) {
     const info=b.info;
-    const recover=mode==='prepare' && id && b.problem && b.src!==null;
+    // 普通 prepare 只准备，不擅自拿旧镜像覆盖写坏的正文块；仅在显式恢复许可（recoverFromMirror）下重建
+    const recover=mode==='prepare' && Boolean(recoverFromMirror) && id && b.problem && b.src!==null;
     if (info.state==='source-conflict' || (b.problem && !recover) || (info.state==='source-drift' && mode!=='prepare')) {
       out.problems.push(b.id+'：'+info.reason);
       continue;

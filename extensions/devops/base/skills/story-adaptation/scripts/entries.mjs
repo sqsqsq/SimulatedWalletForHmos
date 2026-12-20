@@ -8,7 +8,7 @@ import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 import { sha256Hex } from '../../../hooks/shared/paths.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 
-const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'policy']);
+const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'policy', 'tools', 'usage']);
 
 function readManifestReadOnly(absPath, projectRoot) {
   if (!fs.existsSync(absPath)) return { exists: false, doc: null, error: null };
@@ -83,20 +83,30 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
   const brokenSelected = [];
   const missingForPurpose = [];
 
-  const requiredForPurpose = (id, decl) => {
+  const requiredIdsForPurpose = () => {
+    const req = new Set(
+      Object.entries(declaredBindings)
+        .filter(([, decl]) => decl?.required === true)
+        .map(([id]) => id),
+    );
     if (purpose === 'archive') {
-      if (id === 'story-archive-action' || id === 'story-write-knowledge' || id === 'story-review') return true;
-      return decl?.required === true;
+      req.add('story-policy');
+      req.add('story-write-knowledge');
+      req.add('story-review');
+      req.add('story-archive-action');
+    } else if (purpose === 'policy') {
+      req.add('story-policy');
+    } else if (purpose === 'local_story') {
+      req.add('story-write-knowledge');
+      req.add('story-review');
+    } else if (purpose === 'tools') {
+      req.add('story-local-tool');
+    } else if (purpose === 'usage') {
+      req.add('usage-entry');
     }
-    if (purpose === 'policy') {
-      return id === 'story-policy' || decl?.required === true;
-    }
-    if (purpose === 'local_story') {
-      return id === 'story-write-knowledge' || id === 'story-review' || decl?.required === true;
-    }
-    // general：仅声明 required: true 的核心项未启用才视作缺口；默认关闭项与明确停用的可选归档不阻塞通用可用性
-    return decl?.required === true;
+    return req;
   };
+  const purposeRequired = requiredIdsForPurpose();
 
   for (const [id, decl] of Object.entries(declaredBindings)) {
     const selected = hostBindings[id] === true;
@@ -126,12 +136,11 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
     if (inst?.state !== 'enabled') continue;
 
     if (!selected) {
-      const reason = decl?.enabled_by_default === false
-        ? 'default_off'
-        : (hostBindings[id] === false ? 'explicitly_disabled' : 'not_selected');
-      const note = `${id} 未启用（${reason}，${ref}）。保留原选择，仅在获准时执行 ${enableCmd}`;
+      // 宿主升级新增项与原停用项在 manifest 中均为 false；无升前记录时不猜测来源，仅区分默认关闭与尚未启用
+      const reason = decl?.enabled_by_default === false ? 'default_off' : 'not_selected';
+      const note = `${id} 未启用（${reason}，${ref}）。保留现状，仅在获准时执行 ${enableCmd}`;
       unselectedBindings.push({ id, ref, at: decl?.at ?? null, reason, enable_command: enableCmd, message: note });
-      if (requiredForPurpose(id, decl)) {
+      if (purposeRequired.has(id)) {
         missingForPurpose.push(note);
       }
     } else if (!exists) {
@@ -143,13 +152,12 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
     }
   }
 
-  // 若按用途明确要求某个能力但连清单里都没有登记（如未实装独审时请求归档），单独指出缺口
+  // 按用途列出需要但连清单中都未声明的绑定
   if (inst?.state === 'enabled') {
-    if (purpose === 'archive' && !Object.hasOwn(declaredBindings, 'story-archive-action')) {
-      missingForPurpose.push('缺少 story-archive-action 归档绑定声明');
-    }
-    if (purpose === 'policy' && !Object.hasOwn(declaredBindings, 'story-policy')) {
-      missingForPurpose.push('缺少 story-policy 企业成文规则绑定声明');
+    for (const reqId of purposeRequired) {
+      if (!Object.hasOwn(declaredBindings, reqId)) {
+        missingForPurpose.push(`缺少当前用途（${purpose}）所需的绑定声明：${reqId}`);
+      }
     }
   }
 
@@ -198,8 +206,10 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
 
   let status;
   if (manifestErrors.length) status = 'corrupt_manifest';
-  else if (inst?.pendingUpgrade) status = 'pending_upgrade';
+  else if (!inst) status = 'not_installed';
+  else if (inst.pendingUpgrade) status = 'pending_upgrade';
   else if (isDisabled) status = 'disabled';
+  else if (inst.state !== 'enabled') status = 'unavailable';
   else if (hasBridgeIssue) status = 'missing_bridge';
   else if (bindingDigestProblems.length) status = 'binding_drift';
   else if (brokenSelected.length || missingForPurpose.length) status = 'binding_unavailable';
@@ -237,7 +247,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const root = opt('--project-root'), action = opt('--action'), purpose = opt('--purpose') ?? 'general';
   try {
     if (action === 'plan' || action === 'materialize') throw new Error(`已退出旧 1.x --action ${action}：2.0 宿主入口物化由 Framework 原生 extension.ts install/materialize 承担，本脚本仅保留只读 --action check`);
-    if (!root || action !== 'check') throw new Error('用法：--project-root <工程根> --action check [--purpose general|local_story|archive|policy]');
+    if (!root || action !== 'check') throw new Error('用法：--project-root <工程根> --action check [--purpose general|local_story|archive|policy|tools|usage]');
     const res = evaluateDevopsEntries(root, null, { purpose });
     process.stdout.write(argv.includes('--text')
       ? [res.status, ...res.problems, ...res.warnings].join('\n') + '\n'

@@ -552,3 +552,53 @@ class StoryDraft(unittest.TestCase):
                 self.assertEqual("local", loop["reReviewed"]["status"])
                 self.assertEqual(loop["callsAfterReuse"]["authorCalls"], loop["callsAfterReviewOnly"]["authorCalls"], "仅改审读知识不得重派作者")
                 self.assertEqual(loop["callsAfterReuse"]["verifierCalls"] + 1, loop["callsAfterReviewOnly"]["verifierCalls"], "仅改审读知识必须触发一次重审")
+
+    def test_rework_r08_r10_policy_casing_titles_comments_and_code_placeholders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            # R08: user_messages 精确还原 ARX17 大小写，非 AR 前缀 area-picker 保持免稿
+            policy_res = native(root, r"""
+              const url = require("node:url").pathToFileURL(path.join(projectRoot,
+                "doc/extensions/devops/base/hooks/blueprint/story-policy.mjs"));
+              import(url).then(async ({ default: evaluateStoryPolicy }) => {
+                const arRes = await evaluateStoryPolicy({
+                  subject_id: "arx17",
+                  scale: "trivial",
+                  user_messages: [{ text: "请按常规需求处理 ARX17 的结算流程" }],
+                  intent: { publication: "unspecified" },
+                });
+                const localRes = await evaluateStoryPolicy({
+                  subject_id: "area-picker",
+                  scale: "trivial",
+                  user_messages: [{ text: "修复 area-picker 滚轮回弹" }],
+                  intent: { publication: "unspecified" },
+                });
+                console.log(JSON.stringify({ arRes, localRes }));
+              });
+            """)
+            self.assertTrue(policy_res["arRes"]["required"], policy_res["arRes"])
+            self.assertIn("ARX17", policy_res["arRes"]["reason"], policy_res["arRes"])
+            self.assertFalse(policy_res["localRes"]["required"], policy_res["localRes"])
+
+            # R10: 等价章名放行；HTML 注释内验收号不计可见；围栏/行内代码模板语法不误判占位词
+            story = root / "doc/features/R10CHK/AR/story.md"
+            story.parent.mkdir(parents=True)
+            equiv_draft = (
+                DRAFT.replace("## 概览", "## 需求概览")
+                .replace("## 验收", "## 验收口径")
+                + "\n示例模板：`{{user_id}}`\n\n```handlebars\n<div>{{order_no}}</div>\n```\n"
+            )
+            story.write_text(equiv_draft, encoding="utf8")
+            ok_equiv = invoke(root, "check", "--feature", "R10CHK", ok=True)
+            self.assertTrue(ok_equiv["ok"], ok_equiv)
+
+            # HTML 注释中的 <!-- AC-1 --> 不能通过 --acceptance 核查
+            story.write_text(equiv_draft + "\n<!-- AC-1 -->\n", encoding="utf8")
+            hidden_ac = invoke(root, "check", "--feature", "R10CHK", "--acceptance", '["AC-1"]', ok=False)
+            self.assertIn("AC-1", str(hidden_ac["problems"]))
+
+            # 裸正文占位词 {{TBD}} 依然被拦
+            story.write_text(equiv_draft + "\n正文仍待补：{{TBD}}\n", encoding="utf8")
+            bare_ph = invoke(root, "check", "--feature", "R10CHK", ok=False)
+            self.assertTrue(any("占位" in p for p in bare_ph["problems"]), bare_ph["problems"])

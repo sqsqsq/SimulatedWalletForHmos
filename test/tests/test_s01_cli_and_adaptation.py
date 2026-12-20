@@ -81,7 +81,14 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
             self.assertEqual(r1.stdout, r2.stdout, "连续两次只读 status 输出不一致")
             doc = json.loads(r1.stdout)
-            self.assertEqual({"ok": True, "feature": feat, "source": expected_src, "story": False}, doc)
+            self.assertEqual({
+                "ok": True,
+                "feature": feat,
+                "source": expected_src,
+                "story": False,
+                "output_root": f"doc/features/{feat}",
+                "story_path": f"doc/features/{feat}/AR/story.md",
+            }, doc)
         self.assertEqual(before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
                          "help / 只读 status / 参数校验都不应写盘或建 usage")
 

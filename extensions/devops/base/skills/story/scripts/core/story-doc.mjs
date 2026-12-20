@@ -133,10 +133,21 @@ function normalizeHeading(title) {
 
 export function storySections(storyText) {
   const doc = parseDocument(storyText), h2s = doc.headings.filter(h => h.level === 2);
-  return h2s.map((h, k) => ({
-    title: h.name, raw: h.raw, at: h.at,
-    text: doc.lines.slice(h.at + 1, h2s[k + 1]?.at ?? doc.lines.length).filter(l => !CHAPTER_TAG.test(l)).join('\n'),
-  }));
+  return h2s.map((h, k) => {
+    let chapterId = null;
+    for (let j = h.at - 1; j >= 0; j -= 1) {
+      const t = doc.lines[j].trim();
+      if (!t) continue;
+      const m = CHAPTER_TAG.exec(t);
+      if (m) chapterId = m[1];
+      break;
+    }
+    return {
+      chapterId,
+      title: h.name, raw: h.raw, at: h.at,
+      text: doc.lines.slice(h.at + 1, h2s[k + 1]?.at ?? doc.lines.length).filter(l => !CHAPTER_TAG.test(l)).join('\n'),
+    };
+  });
 }
 
 function pendingMarksIn(text) {
@@ -154,10 +165,16 @@ export function pendingChapters(storyText) {
   return secs.length ? secs.filter(s => pendingMarksIn(s.text).length).map(s => s.title) : pendingMarksIn(storyText);
 }
 
+function stripInlineCode(line) {
+  return String(line ?? '').replace(/(`+)([^`]*?)\1/g, '');
+}
+
 export function placeholderProblems(text, where = '', at = null) {
   const out = [];
-  String(text ?? '').split(/\r?\n/).forEach((line, i) => {
-    const hit = /\{\{[^}]*\}\}/.exec(line);
+  const doc = parseDocument(text);
+  doc.lines.forEach((line, i) => {
+    if (doc.fenced.has(i)) return;
+    const hit = /\{\{[^}]*\}\}/.exec(stripInlineCode(line));
     if (!hit) return;
     out.push(`${at ? at(i + 1) : `${where}第 ${i + 1} 行`}：还留着模板占位符「${hit[0]}」——\`{{…}}\` 是模板留给作者写的位置，留着按没写完判`);
   });
@@ -196,9 +213,22 @@ function matchesRequiredPrefix(id, prefixes) {
     : id.startsWith(prefix) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)));
 }
 
+function restoreCasingFromMessages(subjectId, userMessages) {
+  if (!subjectId || !Array.isArray(userMessages) || !userMessages.length) return subjectId;
+  const escaped = subjectId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const exactTokenRe = new RegExp(`(?<![A-Za-z0-9._-])${escaped}(?![A-Za-z0-9._-])`, 'ig');
+  const found = new Set();
+  for (const msg of userMessages) {
+    const text = typeof msg === 'string' ? msg : (typeof msg?.text === 'string' ? msg.text : '');
+    if (!text) continue;
+    for (const m of text.matchAll(exactTokenRe)) found.add(m[0]);
+  }
+  return found.size === 1 ? [...found][0] : subjectId;
+}
+
 /**
- * 纯只读成文规则判断：判据统一来自 story-chapters.json#publication，移除旧 micro、意图覆写企业义务与自决上传分支。
- * 接受对象参数 `{ originalId, scale, intent, source, subject_id, fixed_scale, contractUrl }`
+ * 纯只读成文规则判断：判据统一来自 story-chapters.json#publication。
+ * 接受对象参数 `{ originalId, scale, intent, source, subject_id, user_messages, fixed_scale, contractUrl }`
  * 或三参形式 `(originalId, scale, intent)`。
  */
 export function decideStory(inputOrId, scaleArg, intentArg) {
@@ -220,7 +250,8 @@ export function decideStory(inputOrId, scaleArg, intentArg) {
   const rawSubject = typeof opts.originalId === 'string' && opts.originalId.trim()
     ? opts.originalId.trim()
     : (typeof opts.subject_id === 'string' && opts.subject_id.trim() ? opts.subject_id.trim() : null);
-  const originalId = rawLocator ?? rawSubject;
+  const resolvedSubject = rawSubject ? restoreCasingFromMessages(rawSubject, opts.user_messages) : null;
+  const originalId = rawLocator ?? resolvedSubject;
   const scale = typeof opts.fixed_scale === 'string' && opts.fixed_scale.trim()
     ? opts.fixed_scale.trim()
     : (typeof opts.scale === 'string' && opts.scale.trim() ? opts.scale.trim() : 'unknown');

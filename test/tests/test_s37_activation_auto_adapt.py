@@ -217,7 +217,7 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
             d_st = json.loads(p_st.stdout) if p_st.stdout.strip().startswith("{") else None
             p_mark = _run(["node", str(scan_mjs), "--mark-adapted", "--target", str(repo)], repo)
             p_app = _run(["node", str(scan_mjs), "--apply", "--target", str(repo)], repo)
-            m_follow = re.search(r"^\[adapt-scan\] 按版本跟进：(\{.*\})$", p_app.stdout, re.M)
+            m_follow = re.search(r"^\[adapt-scan\] (?:当前差异与状态|按版本跟进)：(\{.*\})$", p_app.stdout, re.M)
             d_follow = json.loads(m_follow.group(1)) if m_follow else None
             return {
                 "entries": (p_ent, d_ent),

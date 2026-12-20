@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import { parseYaml } from '../../../../hooks/shared/yaml.mjs';
 import { spawnSync } from 'node:child_process';
-import { figureAssets, figureReferences, figureFiles } from './figures.mjs';
+import { figureAssets, figureReferences, figureFiles, validateDraftFigureSources } from './figures.mjs';
 import { fenceRanges } from './story-doc.mjs';
 import { markdownLinks } from './story-check.mjs';
 import path from 'node:path';
@@ -102,7 +102,9 @@ export function updatePrepare(paths,change) {
     const base = reviewed ?? (!input.base && !row.external ? before[STORY] : null);
     const find = entry => textOf(entry).split(/\r?\n/).filter(line=>line.includes(row.anchor));
     const original = find(base), local = find(current[STORY]);
-    const conflict = !base || row.version && row.version !== hash(base) ? '缺被评版或版次不符'
+    const missingExternalVersion = Boolean(row.external && !/^[0-9a-f]{64}$/i.test(String(row.version ?? '')));
+    const conflict = !base || missingExternalVersion || (row.version && row.version !== hash(base))
+      ? '外来批注缺被评版底稿或被评版本摘要不符'
       : original.length !== 1 || local.length !== 1 || original[0] !== local[0] ? '定位不唯一或同段已改' : null;
     const decision = decisions[index];
     let pending=!decision || decision.outcome==='pending';
@@ -198,8 +200,12 @@ export function updateClose(paths,id,results) {
     }
   }
   if (!pending.length) {
-    try { figureAssets(paths.featureRoot,fs.readFileSync(paths.storyPath,'utf8')); }
-    catch (error) { pending.push(error.message); }
+    try {
+      const storyText = fs.readFileSync(paths.storyPath,'utf8');
+      figureAssets(paths.featureRoot, storyText);
+      const figCheck = validateDraftFigureSources(paths.featureRoot, storyText);
+      if (!figCheck.ok) pending.push(...figCheck.problems);
+    } catch (error) { pending.push(error.message); }
   }
   record.pending=pending;
   if (!pending.length) {

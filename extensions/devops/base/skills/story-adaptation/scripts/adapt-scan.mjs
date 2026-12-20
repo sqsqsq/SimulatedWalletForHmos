@@ -21,7 +21,7 @@ import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluateDevopsEntries, readAdaptation } from './entries.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
-import { BIZ_KNOWLEDGE_MANIFEST, comparePackageVersions, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
+import { BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 
 const shellArg = s => (process.platform === 'win32'
   ? `"${String(s).replace(/"/g, '\\"')}"`
@@ -32,8 +32,6 @@ const RETIRED_FLAGS = ['--prepare-init', '--check-base', '--source-base', '--pac
 const ADAPTER_SCRIPTS = 'adapters/scripts';
 const ADAPTER_FEEDBACK = 'adapters/skills/feedback/SKILL.md';
 const KNOWLEDGE = 'knowledge';
-const CHANGES = 'skills/story-adaptation/reference/upgrade-changes.md';
-const BLOCKS = ['知识', '对接层'];
 const DIGEST_RE = /^sha256:[a-f0-9]{16}$/;
 const REVIEW_DIMENSIONS = ['granularity', 'fact_use', 'duplication', 'coding_boundary'];
 const REVIEW_VERDICTS = ['PASS', 'WARN', 'FAIL', 'UNKNOWN', 'SKIP'];
@@ -170,31 +168,6 @@ const USAGE = JSON.parse(read(join(BASE_DIR, 'skills', 'story', 'contracts', 'us
 function targetAdaptation() {
   return readAdaptation(TARGET, TDIR, BIZ_MANIFEST);
 }
-
-function changeEntries() {
-  const file = join(BASE_DIR, ...CHANGES.split('/'));
-  if (!existsSync(file)) die(`包里没有升级演进记录：${CHANGES}`, 2, 'package');
-  const out = [];
-  let version = null;
-  read(file).split(/\r?\n/).forEach((line, i) => {
-    const head = line.match(/^##\s+(.+?)\s*$/);
-    if (head) {
-      if (!parsePackageVersion(head[1])) {
-        die(`${CHANGES} 第 ${i + 1} 行版本标题无法识别「${head[1]}」：须为数字版本或 -rc.N（如 2.0.8、2.0.8-rc.1）`, 2, 'package');
-      }
-      version = head[1];
-      return;
-    }
-    if (version && /^\s+-\s/.test(line)) die(`${CHANGES} 第 ${i + 1} 行是缩进的子项：演进记录每条一行、不用子项`, 2, 'package');
-    if (!version || !/^-\s+\S/.test(line)) return;
-    const m = line.match(/^-\s+\[([^\]]+)\]\s*(.+)$/);
-    if (!m || !BLOCKS.includes(m[1])) die(`${CHANGES} 第 ${i + 1} 行没有块标签（${BLOCKS.map(b => `[${b}]`).join(' / ')}）`, 2, 'package');
-    out.push({ version, block: m[1], text: m[2].trim() });
-  });
-  return out;
-}
-
-const CHANGE_ENTRIES = changeEntries();
 
 function blockedByGitignore(root, relPath) {
   const r = git(root, ['check-ignore', '-v', '--no-index', relPath]);
@@ -552,17 +525,20 @@ function pendingKnowledgeState(preParsedEntries = null) {
   return { pending, conflicts };
 }
 
-async function followUp(adaptation = targetAdaptation()) {
+async function followUp(adaptation = targetAdaptation(), preMigration = null) {
   const since = adaptation.doc.adapted_for ?? null;
-  const items = Object.fromEntries(BLOCKS.map(b => [b, []]));
-  for (const e of CHANGE_ENTRIES) {
-    if ((since === null || comparePackageVersions(e.version, since) > 0)
-        && comparePackageVersions(e.version, PKG_VERSION) <= 0
-        && items[e.block]) {
-      items[e.block].push(`${e.version}：${e.text}`);
-    }
+  const adapters = adaptersStatus();
+  const check = await knowledgeCheck();
+  const kMig = preMigration ?? pendingKnowledgeState(adaptation.entries ?? null);
+  const items = { 知识: [], 对接层: [] };
+  if (check.status !== 'PASS') {
+    for (const p of check.problems ?? []) items.知识.push(p);
   }
-  return { since: since ?? '0', installed: PKG_VERSION, items, adapters: adaptersStatus(), check: await knowledgeCheck() };
+  for (const c of kMig.conflicts ?? []) items.知识.push(`待迁冲突：${c}`);
+  for (const p of kMig.pending ?? []) items.知识.push(`待登记旧知识：${p}`);
+  const adGap = adapterGap(adapters);
+  if (adGap) items.对接层.push(adGap);
+  return { since: since ?? '0', installed: PKG_VERSION, items, adapters, check };
 }
 
 function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdaptation()) {
@@ -594,11 +570,10 @@ function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdapta
     pendingReasons.push(`adapters:${f.adapters.status}`);
     nextActions.push('补齐 devops/adapters/scripts/{story.js,token.js} 环境对接脚本');
   }
-  const hasTopics = Object.values(f.items).some(l => l.length);
   const adaptedFor = adaptation.doc.adapted_for ?? null;
   const reviewedDigest = adaptation.doc.reviewed_knowledge_digest ?? null;
   const knowledgeReady = f.check.status === 'PASS' && !kMig.conflicts.length && !kMig.pending.length && revStatus === 'valid';
-  const canReuseLocalReview = !hasTopics && knowledgeReady && localReviewValid;
+  const canReuseLocalReview = knowledgeReady && localReviewValid;
   let reuseLocalReview = false;
   if (adaptedFor !== PKG_VERSION) {
     reuseLocalReview = canReuseLocalReview && adaptedFor != null;
@@ -618,10 +593,6 @@ function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdapta
         ? `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；先解决入口/对接待办，再执行 adapt-scan.mjs --check 与 --mark-adapted 更新 reviewed_knowledge_digest`
         : `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；直接执行 adapt-scan.mjs --check 与 --mark-adapted 更新 reviewed_knowledge_digest`)
       : '完成当前知识独立审查后执行 adapt-scan.mjs --mark-adapted 更新 reviewed_knowledge_digest');
-  }
-  if (hasTopics) {
-    pendingReasons.push('pending_upgrade_topics');
-    nextActions.push('核对晚于当前游标的升级演进主题');
   }
   return { complete: pendingReasons.length === 0, pendingReasons, nextActions, reuseLocalReview, localReviewValid, knowledgeReady };
 }
@@ -681,12 +652,29 @@ function summarizeCapabilities(entryEval) {
     const unsel = (entryEval?.unselected_bindings ?? []).find(u => u.id === id);
     return unsel?.reason ?? 'not_selected';
   };
-  return {
-    story_policy: stateOf('story-policy'),
-    story_write: stateOf('story-write-knowledge'),
-    story_review: stateOf('story-review'),
-    story_archive: stateOf('story-archive-action'),
-  };
+  const defs = [
+    ['story_policy', 'story-policy', '企业 AR 必交与免写规则（未启用不执行企业规则裁定）'],
+    ['story_write', 'story-write-knowledge', '正式 Story 写作指引与写域'],
+    ['story_review', 'story-review', '同包独立审读方法（与企业规则配套生效）'],
+    ['story_local_tool', 'story-local-tool', '本地图形渲染与同字节复制工具'],
+    ['story_archive', 'story-archive-action', '受管需求系统归档动作（仅本地稿可保持关闭）'],
+    ['usage_entry', 'usage-entry', '主会话交付后结算使用记录入口'],
+  ];
+  const summary = {};
+  const missing = [];
+  for (const [key, id, impact] of defs) {
+    const st = stateOf(id);
+    summary[key] = st;
+    if (st !== 'scheduled') {
+      missing.push({
+        id,
+        state: st,
+        impact,
+        enable_command: `npx ts-node scripts/extension.ts enable --ability devops --binding ${id} --project-root ${shellArg(TARGET)}`,
+      });
+    }
+  }
+  return { ...summary, missing };
 }
 
 function adaptIgnoreStatus(root = TARGET) {
@@ -823,7 +811,7 @@ function reviewGap(f) {
 async function printFollowUp() {
   const { adaptation, f, kMig, entryEval, evalRes } = await inspectAdaptState();
   const adGap = adapterGap(f.adapters), rGap = reviewGap(f), kItems = f.items.知识 ?? [], kFiles = f.check.files ?? [];
-  const hasTopics = Object.values(f.items).some(l => l.length);
+  const hasDiffs = Object.values(f.items).some(l => l.length);
   const kState = adaptation.error ? '清单损坏' : (evalRes.knowledgeReady || evalRes.reuseLocalReview) ? '知识可用' : (kFiles.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
   console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / 入口 ${entryEval.status} / ${kState}（登记 ${kFiles.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${f.adapters.status}`);
   if (!evalRes.complete) {
@@ -842,29 +830,28 @@ async function printFollowUp() {
       const prefix = entryEval.problems.length || adGap
         ? `入口或对接尚有待办（${evalRes.nextActions.filter(a => !a.startsWith('复用本机')).join('；')}），`
         : '';
-      console.log(`[adapt-scan] 下一步：${prefix}游标或持久摘要待同步（当前 ${f.since} → ${PKG_VERSION}），无晚于游标的演进主题，且本机 ${REVIEW_REL} 与当前知识摘要（${f.check.digest}）一致且有效——直接复用该本机独审报告，无需重审；确认后执行 --check 与 --mark-adapted 更新 adapted_for 与 reviewed_knowledge_digest`);
-    } else if (evalRes.knowledgeReady && !hasTopics && cursorMatches) {
+      console.log(`[adapt-scan] 下一步：${prefix}游标或持久摘要待同步（当前 ${f.since} → ${PKG_VERSION}），当前知识与结构均符合现行协议，且本机 ${REVIEW_REL} 与当前知识摘要（${f.check.digest}）一致且有效——直接复用该本机独审报告，无需重审；确认后执行 --check 与 --mark-adapted 更新 adapted_for 与 reviewed_knowledge_digest`);
+    } else if (evalRes.knowledgeReady && !hasDiffs && cursorMatches) {
       console.log(`[adapt-scan] 下一步：知识、独审结论与版本游标（${PKG_VERSION}）已就绪，无需重写或重审知识；仅待解决：${evalRes.nextActions.join('；')}`);
     } else {
       const branch = f.since === '0'
         ? (!kFiles.length
-          ? '首次安装且正式知识为空：先从仓内一个常规业务操作起手，走 knowledge-adaptation.md「首次安装作者」与 knowledge-topics.md 取证起草（下方演进条目作查漏清单）'
+          ? '首次安装且正式知识为空：先从仓内一个常规业务操作起手，走 knowledge-adaptation.md「首次安装作者」与 knowledge-topics.md 取证起草'
           : f.check.status === 'PASS'
-            ? '无游标但已有正式知识可读：走 knowledge-adaptation.md「无游标已有知识」，从基线核覆盖并保留有效原文与编号，不自行推测游标'
+            ? '无游标但已有正式知识可读：走 knowledge-adaptation.md「无游标已有知识」，核对当前工程真源并保留有效原文与编号，不自行推测游标'
             : '无游标且已有知识登记但加载失败：先按上面错误修好已有知识或登记并保住现稿，不派首次重写')
         : (!kItems.length
           ? (evalRes.localReviewValid
-            ? `已适配 ${f.since}，无新增知识主题且本机 ${REVIEW_REL} 与当前摘要一致且有效（可复用，无需重审）：完成其余待办后执行 --check 与 --mark-adapted`
+            ? `已适配 ${f.since}，当前无结构差异且本机 ${REVIEW_REL} 与当前摘要一致且有效（可复用，无需重审）：完成其余待办后执行 --check 与 --mark-adapted`
             : `已有知识缺少可复用的同摘要本机有效独审报告：保留游标 ${f.since}，先用 --status 获取当前摘要并按 reference/knowledge-review.md 交独立审查后执行 --mark-adapted`)
-          : `已适配 ${f.since}，只看晚于游标的变更：走 knowledge-adaptation.md「已有知识的升级作者」定向修订`);
-      console.log(`[adapt-scan] 下一步（条目是待判断的适配主题，不表示目标仓已采用）：${branch}；按块摆出来，停一次问人「现在做这些适配吗」；`
-        + '选稍后就不写任何东西；选中的知识（含独审）与对接适配交回后跑 --mark-adapted 记 adapted_for 与 reviewed_knowledge_digest');
+          : `已适配 ${f.since}，按当前实测差异走 knowledge-adaptation.md「已有知识的升级作者」定向修订`);
+      console.log(`[adapt-scan] 下一步：${branch}；确认获准后改动目标仓；选中的知识（含独审）与对接适配交回后跑 --mark-adapted 记 adapted_for 与 reviewed_knowledge_digest`);
     }
   } else {
     console.log(`[adapt-scan] 目标已按包的版本适配，入口、知识与对接（${f.adapters.status}）已核，adapted_for 已为 ${PKG_VERSION}`);
     if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示（不影响已完成宿主的适配）：${entryEval.warnings.join('；')}`);
   }
-  console.log(`[adapt-scan] 按版本跟进：${JSON.stringify({ ...f, entries: entryEval, adaptation_complete: evalRes.complete, pending_reasons: evalRes.pendingReasons })}`);
+  console.log(`[adapt-scan] 当前差异与状态：${JSON.stringify({ ...f, entries: entryEval, adaptation_complete: evalRes.complete, pending_reasons: evalRes.pendingReasons })}`);
   return f.check.status === 'PASS' && !entryEval.problems.length;
 }
 
@@ -883,7 +870,6 @@ if (mode === '--status') {
     },
     entries: entryEval,
     capabilities: summarizeCapabilities(entryEval),
-    history: 'unknown：升级前所装版本与历次已完成的适配读不到，以上次交回为准；items 只按当前游标推导',
     items: f.items,
     knowledge: f.check,
     adaptation_complete: evalRes.complete,

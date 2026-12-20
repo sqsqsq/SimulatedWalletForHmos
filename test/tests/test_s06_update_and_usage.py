@@ -462,3 +462,25 @@ class Update(unittest.TestCase):
         self.assertIn("单日上限 200 元。".encode("utf8"), final_bytes)
         self.assertIn("[详图](figures/detail.svg)".encode("utf8"), final_bytes)
         self.assertFalse((self.home/"AR/story-src/publish.json").exists())
+
+    def test_rework_r12_external_missing_version_and_editable_views_attachments(self):
+        # 1) 外来批注缺 64 位 version 即使锚点相同也必须标冲突并交 original_request
+        base = self.root / "reviewed-base.md"
+        base.write_text(self.story.read_text(encoding="utf8"), encoding="utf8")
+        facts = self.action(
+            "inputs", "--request", "核对外来意见", uid="ext-novers",
+            data={
+                "base": "reviewed-base.md",
+                "opinions": [{"text": "改文案", "anchor": "最新余额", "kind": "wording", "external": True}],
+            },
+        )
+        self.assertEqual("original_request", facts["opinions"][0]["route"], facts["opinions"])
+        self.assertIn("缺被评版", facts["opinions"][0]["conflict"] or "", facts["opinions"])
+
+        # 2) AR/story-src/views/** 与 AR/attachments/** 可作为 update 合法编辑目标
+        views_targets = [STORY, "AR/story-src/views/flow.png", "AR/attachments/spec.md"]
+        ok_targets = self.action(
+            "inputs", "--request", "同步图预览与附件", uid="views-att",
+            data={"targets": views_targets},
+        )
+        self.assertEqual(views_targets, ok_targets["targets"])
