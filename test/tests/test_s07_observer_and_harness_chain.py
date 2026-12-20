@@ -1124,6 +1124,119 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             self.assertEqual(prep_co["coexisting_blockers"], rec_co["stall_blockers"])
             self.assertEqual(prep_co["coexisting_blockers"], prep_co["stall"].get("coexisting_blockers"))
 
+    def test_rework_r07_observer_direct_trivial_policy_required_and_review_verified_boundary(self):
+        import end_target
+        from test_knowledge_task import consumer
+        from test_s03_story_and_svg import DRAFT
+        from ext_workspace import git_init_excluding_framework
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            harness = root / "framework" / "harness"
+            ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+            en = subprocess.run(
+                ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
+                cwd=str(harness), capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+            home = Path(tmp) / "host"
+            session = home / "projects" / "offline.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text(
+                json.dumps({
+                    "type": "user", "uuid": "u_r07", "sessionId": "offline", "cwd": str(root),
+                    "timestamp": "2026-12-01T12:00:00Z",
+                    "message": {"role": "user", "content": "按特别简单流程处理 AR-R07-OBS，只需调整按钮文字"},
+                }, ensure_ascii=False) + "\n",
+                encoding="utf8",
+            )
+            env = {**os.environ, "CLAUDE_CONFIG_DIR": str(home)}
+            # 原话未写 local/archive（publication=unspecified），但 story-policy 对 AR 前缀要求成文且无蓝图
+            script = r"""
+              const auto = utils('automatic-request');
+              const pub = utils('design-publication');
+              const wb = utils('phase-write-boundary');
+              const cfg = JSON.parse(args[0]);
+              (async () => {
+                const prep = await auto.prepareDesignRequestWithSource({
+                  projectRoot, frameworkRoot, blueprintId: 'AR-R07-OBS',
+                  sessionRef: cfg.session + '#u_r07', fixedScale: 'trivial',
+                  designIntent: { user_id: 'u_r07', publication: 'unspecified' },
+                });
+                const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');
+                const rt = path.join(projectRoot, 'doc', 'reports', 'rt-r07');
+                const makeInv = (role, output, guard) => {
+                  const id = `${role}-1`;
+                  const rdir = path.join(rt, 'phases', role, id); fs.mkdirSync(rdir, { recursive: true });
+                  const rep = path.join(rdir, 'report.md'); fs.writeFileSync(rep, output, 'utf8');
+                  return {
+                    ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
+                    reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
+                    preSnapshot: guard.pre, postSnapshot: wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options),
+                  };
+                };
+                const author = async (_i, guard) => {
+                  const storyFile = path.resolve(projectRoot, guard.storyScope.document);
+                  fs.mkdirSync(path.dirname(storyFile), { recursive: true });
+                  fs.writeFileSync(storyFile, cfg.draft, 'utf8');
+                  return makeInv('design-publication-author', JSON.stringify({ status: 'ready', document: guard.storyScope.document, resources: [], editor_sources: [], view_paths: [] }), guard);
+                };
+                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR-R07-OBS', requestFile: rf }, 'direct', author, rt, verifier);
+                console.log(JSON.stringify({ res, rf }));
+              })();
+            """
+            run_js = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e",
+                 "const [projectRoot, ...args] = process.argv.slice(1);"
+                 "const frameworkRoot = projectRoot + '/framework';"
+                 "const fs = require('node:fs'), path = require('node:path');"
+                 "const utils = name => require('./scripts/utils/' + name + '.ts');\n" + script,
+                 str(root), json.dumps({"session": str(session), "draft": DRAFT})],
+                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, run_js.returncode, run_js.stdout + run_js.stderr)
+            info = json.loads(run_js.stdout.strip().splitlines()[-1])
+            self.assertEqual("local", info["res"]["status"], info)
+
+            # 1) observe_target.mjs 在无蓝图且原话无 local/archive 字面时仍须解析直接请求与出版态
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                obs = end_target.observe_native(
+                    root, "", (), feature="AR-R07-OBS", source_requests=(info["rf"],), story_initiated=True,
+                )
+            self.assertTrue(obs["framework_verified"], obs)
+            sp = obs.get("story_publication") or {}
+            self.assertEqual("local_reviewed", sp.get("state"), sp)
+            self.assertTrue(sp.get("complete") and sp.get("review_required") and sp.get("review_verified"), sp)
+            self.assertEqual(info["rf"], sp.get("request_file"), sp)
+
+            # 2) story_delivery 用同一 --request-file 检查同一输出根下的正文，且不把缺失宿主原件当成已审
+            cli_rel = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                sd = end_target.story_delivery(root, "doc/features", "AR-R07-OBS", cli_rel, obs.get("story_acceptance"), native_publication=sp)
+            self.assertTrue(sd["ok"] and sd["structure_ok"] and sd["native_accepted"] and sd["review_verified"], sd)
+            self.assertEqual(info["rf"], sd["request_file"])
+
+            # 3) 对照：无宿主 native_publication 时记 unobserved_native / review_verified=False（绝不拿插件自报替代）
+            sd_unobs = end_target.story_delivery(root, "doc/features", "AR-R07-OBS", cli_rel, None, native_publication=None)
+            self.assertEqual("missing", sd_unobs["review_status"])
+            self.assertFalse(sd_unobs["review_verified"])
+
+            # 4) 对照：把 publication.json 改为 archived 但缺有效独立审读判词时，archived 不得反推 review_verified=True
+            pub_path = (root / info["rf"]).parent / "publication.json"
+            pub_doc = json.loads(pub_path.read_text(encoding="utf8"))
+            pub_doc["review"] = {"verdict": {"status": "needs_revision", "findings": []}}
+            pub_doc["delivery"] = {"status": "archived"}
+            pub_path.write_text(json.dumps(pub_doc, ensure_ascii=False, indent=2), encoding="utf8")
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                obs_arch_unrev = end_target.observe_native(
+                    root, "", (), feature="AR-R07-OBS", source_requests=(info["rf"],), story_initiated=True,
+                )
+            self.assertFalse((obs_arch_unrev.get("story_publication") or {}).get("review_verified"), obs_arch_unrev)
+
 
 if __name__ == "__main__":
     unittest.main()

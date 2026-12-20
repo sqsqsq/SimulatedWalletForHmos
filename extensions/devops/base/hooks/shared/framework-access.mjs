@@ -802,61 +802,141 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
     const runner = native.module('scripts/utils/goal-runner-phase.ts');
     const work = native.module('scripts/utils/work-unit-completion.ts');
     const design = native.module('scripts/utils/initial-design-delivery.ts');
+    const pubMod = native.module('scripts/utils/design-publication.ts');
     const submitted = gm.loadGoalRunManifestFromRun(native.root, runId, { feature, featuresDir });
     const manifest = origin.originalDeliveryForManifest(native.root, submitted) ?? submitted;
     const events = runner.loadAuthoritativeEvents(path.join(native.root, manifest.report_dir, 'events.jsonl'));
     const end = runner.resolveEffectiveRunEnd(events);
     const initial = gm.isInitialDesignManifest(manifest);
+
+    const readRunTools = (rFeature, rRunId, rEvents, candidateSha) => {
+      if (!candidateSha || typeof work.readCurrentWorkUnitTools !== 'function') return [];
+      try {
+        return work.readCurrentWorkUnitTools(native.root, rFeature, rRunId, rEvents, candidateSha) ?? [];
+      } catch {
+        return [];
+      }
+    };
+    const collectRunCandidateInputs = (rEvents) => {
+      const inputs = [];
+      for (const ev of rEvents ?? []) {
+        if (!ev || typeof ev !== 'object') continue;
+        const subj = ev.work_unit_subject;
+        if (Array.isArray(subj?.inputs)) {
+          for (const item of subj.inputs) {
+            if (typeof item === 'string') inputs.push(item);
+            else if (typeof item?.path === 'string') inputs.push(item.path);
+          }
+        }
+        const bindingTargets = ev.work_unit_tool_result?.binding?.targets;
+        if (Array.isArray(bindingTargets)) {
+          for (const t of bindingTargets) if (typeof t === 'string') inputs.push(t);
+        }
+      }
+      return inputs;
+    };
+    const manifestActor = (m) => {
+      const agent = typeof m?.adapter === 'string' && m.adapter.trim() ? m.adapter.trim() : null;
+      const model = typeof m?.adapter_model_pin?.model === 'string' && m.adapter_model_pin.model.trim()
+        ? m.adapter_model_pin.model.trim() : null;
+      return (agent || model) ? { agent, model } : null;
+    };
+
     if (initial) {
       const proj = design.projectInitialDesignDelivery({ projectRoot: native.root, frameworkRoot: native.frameworkRoot, manifest });
       const owned = Object.fromEntries(work.readWorkUnitOwnedRuns(native.root, manifest));
       let deliveryActivity = null;
       let runs = [];
+      let childReadError = null;
       try {
         deliveryActivity = origin.readOriginalDeliveryActivity(native.root, manifest);
-      } catch {
-        deliveryActivity = null;
+      } catch (error) {
+        childReadError = String(error?.message ?? error);
       }
-      if (deliveryActivity?.runs?.length) {
-        runs = deliveryActivity.runs.map(r => {
-          const rIsInitial = gm.isInitialDesignManifest(r.manifest);
-          const rEvents = Array.isArray(r.events) ? r.events : [];
-          const rEnd = runner.resolveEffectiveRunEnd(rEvents);
-          const rEvidence = rIsInitial ? null : work.readWorkUnitCompletion(native.root, r.manifest.feature, r.manifest.run_id);
-          return {
-            run_id: r.manifest.run_id,
-            feature: r.manifest.feature,
-            report_dir: r.manifest.report_dir,
-            is_initial: rIsInitial,
-            run_end: rEnd ?? null,
-            evidence: rEvidence ?? null,
-            events: rEvents,
+      const rawRuns = deliveryActivity?.runs?.length
+        ? deliveryActivity.runs
+        : [{ manifest, events }];
+      const candidateInputs = new Set();
+      runs = rawRuns.map(r => {
+        const rIsInitial = gm.isInitialDesignManifest(r.manifest);
+        const rEvents = Array.isArray(r.events) ? r.events : [];
+        const rEnd = runner.resolveEffectiveRunEnd(rEvents);
+        const rEvidence = rIsInitial ? null : work.readWorkUnitCompletion(native.root, r.manifest.feature, r.manifest.run_id);
+        const rTools = rEvidence?.candidateSha256
+          ? readRunTools(r.manifest.feature, r.manifest.run_id, rEvents, rEvidence.candidateSha256)
+          : [];
+        for (const p of collectRunCandidateInputs(rEvents)) candidateInputs.add(p);
+        return {
+          run_id: r.manifest.run_id,
+          feature: r.manifest.feature,
+          report_dir: r.manifest.report_dir,
+          is_initial: rIsInitial,
+          actor: manifestActor(r.manifest),
+          run_end: rEnd ?? null,
+          evidence: rEvidence ?? null,
+          tools: rTools,
+          events: rEvents,
+        };
+      });
+
+      let sourceInfo = null;
+      let pubDetail = null;
+      let designAccepted = false;
+      let designKind = 'none';
+      try {
+        const src = design.readInitialDesignSource(native.root, native.frameworkRoot, manifest);
+        if (src?.intake && !src.originGap) {
+          const reqOpts = design.initialDesignRequestOptions(native.root, native.frameworkRoot, manifest);
+          const bpPolicy = src.intake?.policy?.blueprint ?? 'full';
+          for (const t of src.intake?.targets ?? []) if (typeof t === 'string') candidateInputs.add(t);
+          if (src.requestFile && fs.existsSync(src.requestFile)) {
+            try {
+              const reqDoc = JSON.parse(fs.readFileSync(src.requestFile, 'utf8'));
+              for (const t of reqDoc?.intake_context?.targets ?? reqDoc?.targets ?? []) {
+                if (typeof t === 'string') candidateInputs.add(t);
+              }
+            } catch {}
+          }
+          if (bpPolicy === 'compact') {
+            designKind = 'compact';
+            designAccepted = typeof pubMod.compactPublicationBound === 'function'
+              ? Boolean(pubMod.compactPublicationBound(reqOpts)) : false;
+          } else if (bpPolicy !== 'none' && bpPolicy !== 'trivial') {
+            designKind = 'full';
+            const bpRead = readBlueprint(native.root, manifest.feature, 'draft');
+            designAccepted = Boolean(bpRead.status === 'ok' && bpRead.admitted && bpRead.blueprint?.review_summary?.admission?.status === 'pass');
+          }
+          sourceInfo = {
+            request_file: rel(native.root, src.requestFile),
+            blueprint_policy: bpPolicy,
           };
-        });
-      } else {
-        runs = [{
-          run_id: manifest.run_id,
-          feature: manifest.feature,
-          report_dir: manifest.report_dir,
-          is_initial: true,
-          run_end: end ?? null,
-          evidence: null,
-          events,
-        }];
-      }
+          if (reqOpts?.requestFile) {
+            pubDetail = readManagedDesignRequest(native.root, { blueprintId: manifest.feature, requestFile: reqOpts.requestFile });
+          }
+        }
+      } catch {}
+
       return {
         kind: 'initial_design_delivery',
         feature: manifest.feature,
         run_id: manifest.run_id,
         request_run_id: runId,
         report_dir: manifest.report_dir,
+        actor: manifestActor(manifest),
         verification_only: Boolean(design.initialDesignVerificationOnly(manifest)),
         complete: proj.complete === true,
         status: proj.status,
         stage: proj.stage,
+        next_action: proj.next_action ?? null,
         publication: proj.publication ?? null,
+        publication_detail: pubDetail,
+        design_source: sourceInfo,
+        design_accepted: designAccepted,
+        design_kind: designKind,
         owned_runs: owned,
+        child_read_error: childReadError,
         runs,
+        candidate_inputs: [...candidateInputs],
         delivery_activity: deliveryActivity
           ? { calls: deliveryActivity.calls, active_ms: deliveryActivity.active_ms, first_start_ms: deliveryActivity.firstAuthoritativeStartMs }
           : null,
@@ -865,24 +945,33 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
       };
     }
     const evidence = work.readWorkUnitCompletion(native.root, manifest.feature, manifest.run_id);
+    const tools = evidence?.candidateSha256
+      ? readRunTools(manifest.feature, manifest.run_id, events, evidence.candidateSha256)
+      : [];
+    const candidateInputs = [...new Set(collectRunCandidateInputs(events))];
     return {
       kind: 'goal_run',
       feature: manifest.feature,
       run_id: manifest.run_id,
       request_run_id: runId,
       report_dir: manifest.report_dir,
+      actor: manifestActor(manifest),
       verification_only: end?.completion_target === 'verification',
       complete: evidence?.completionEligible === true,
       status: end?.status ?? null,
       completion_target: end?.completion_target ?? null,
       evidence: evidence ?? null,
+      tools,
+      candidate_inputs: candidateInputs,
       runs: [{
         run_id: manifest.run_id,
         feature: manifest.feature,
         report_dir: manifest.report_dir,
         is_initial: false,
+        actor: manifestActor(manifest),
         run_end: end ?? null,
         evidence: evidence ?? null,
+        tools,
         events,
       }],
       run_end: end ?? null,

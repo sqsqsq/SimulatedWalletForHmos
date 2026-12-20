@@ -183,3 +183,53 @@ class WriteProtection(unittest.TestCase):
             conflict = invoke(root, "usage", "--finalize", "--direct", "--feature", "LOCAL-MICRO-1", "--evidence", "check-3.json", ok=False)
             self.assertEqual("candidate_conflict", conflict["reason"])
             self.assertEqual(before_bytes, ledger.read_bytes())
+
+    def test_rework_r05_r06_direct_evidence_stable_id_actor_preservation_and_no_second_ledger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            ledger = root / "doc/usage.json"
+            # 1) 纯文本编译日志、缺正证 JSON、缺变更目标范围均必须拒收，零写盘
+            (root / "build.log").write_text("BUILD SUCCESSFUL\n", encoding="utf8")
+            r_txt = invoke(root, "usage", "--finalize", "--direct", "--feature", "R05-DIRECT", "--evidence", "build.log", ok=False)
+            self.assertEqual("evidence_unstructured", r_txt["reason"])
+            (root / "ambig.json").write_text(json.dumps({"targets": ["src/a.ts"]}), encoding="utf8")
+            r_amb = invoke(root, "usage", "--finalize", "--direct", "--feature", "R05-DIRECT", "--evidence", "ambig.json", ok=False)
+            self.assertEqual("evidence_not_completed", r_amb["reason"])
+            (root / "notarget.json").write_text(json.dumps({"ok": True}), encoding="utf8")
+            r_nt = invoke(root, "usage", "--finalize", "--direct", "--feature", "R05-DIRECT", "--evidence", "notarget.json", ok=False)
+            self.assertEqual("evidence_missing_targets", r_nt["reason"])
+            self.assertFalse(ledger.exists())
+
+            # 2) 无 work_id 时按主体+目标生成稳定身份：同活重编译（文件字节不同、时间戳不同）不得重复计入
+            (root / "compile-1.json").write_text(json.dumps({
+                "ok": True, "targets": ["src/a.ts"],
+                "tool_started_at": "2026-12-02T10:00:00Z", "tool_ended_at": "2026-12-02T10:00:30Z",
+                "log_note": "first run",
+            }), encoding="utf8")
+            first = invoke(root, "usage", "--finalize", "--direct", "--feature", "R05-DIRECT", "--evidence", "compile-1.json", "--agent", "new-agent", "--model", "new-model")
+            self.assertTrue(first["recorded"] and first["changed"])
+            self.assertFalse((root / "doc/features/R05-DIRECT/AR/story-src/usage-settlements.json").exists(), "不应再写平行耗时账本 usage-settlements.json")
+            self.assertTrue((root / "doc/features/R05-DIRECT/AR/story-src/usage-pending.json").is_file())
+            before_bytes = ledger.read_bytes()
+
+            (root / "compile-2.json").write_text(json.dumps({
+                "ok": True, "targets": ["src/a.ts"],
+                "tool_started_at": "2026-12-02T10:02:00Z", "tool_ended_at": "2026-12-02T10:02:40Z",
+                "log_note": "second recompile same targets",
+            }), encoding="utf8")
+            recomp = invoke(root, "usage", "--finalize", "--direct", "--feature", "R05-DIRECT", "--evidence", "compile-2.json")
+            self.assertTrue(recomp["recorded"])
+            self.assertFalse(recomp["changed"], "同一工作重新编译不得因日志摘要变化而重复记账")
+            self.assertEqual(before_bytes, ledger.read_bytes())
+
+            # 3) 较早时点补记或空执行者不得冲掉较新已知的 agent/model
+            (root / "earlier-backfill.json").write_text(json.dumps({
+                "ok": True, "work_id": "earlier-1", "targets": ["src/b.ts"],
+                "tool_started_at": "2026-12-01T08:00:00Z", "tool_ended_at": "2026-12-01T08:00:10Z",
+            }), encoding="utf8")
+            back = invoke(root, "usage", "--finalize", "--direct", "--feature", "R05-DIRECT", "--evidence", "earlier-backfill.json", "--agent", "old-agent", "--model", "old-model")
+            self.assertTrue(back["changed"])
+            node = json.loads(ledger.read_text(encoding="utf8"))["requirements"][first["key"]]
+            self.assertEqual(("new-agent", "new-model"), (node["agent"], node["model"]), "旧轮补记不得冲掉较新已知身份")
+            self.assertEqual({"spent": 40}, node["steps"]["coding"])

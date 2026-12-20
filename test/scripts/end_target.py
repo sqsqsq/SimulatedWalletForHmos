@@ -164,14 +164,35 @@ def system_requirement(feature: str) -> bool:
 def story_delivery(root: Path, features_dir: str, feature: str, story_build: str,
                    acceptance: dict | None = None,
                    native_publication: dict | None = None) -> dict[str, Any]:
-    """本地停点核真实结构。已取得的本单正式编号与原生只读出版态一并核对，未取得时明确未核。"""
+    """本地停点核真实结构、原生接收、要求独审与本版审查状态。使用同一请求与同一正文根，不以插件自报替代宿主原件。"""
     basis = acceptance or {}
     ids = basis.get("ids")
-    result = {"ok": False, "review_status": "unobserved_local_check", "review_verified": False,
-              "story_sha256": None, "acceptance_checked": False, "acceptance_source": basis.get("source"),
-              "acceptance_gap": basis.get("gap") or "未取得本单正式验收编号"}
-    doc_rel = (native_publication or {}).get("document")
-    story_path = (root / doc_rel) if isinstance(doc_rel, str) and doc_rel.strip() else (root / features_dir / feature / "AR/story.md")
+    pub = native_publication if isinstance(native_publication, dict) else None
+    req_rel = pub.get("request_file") if pub and isinstance(pub.get("request_file"), str) and pub.get("request_file").strip() else None
+    out_root_rel = pub.get("output_root") if pub and isinstance(pub.get("output_root"), str) and pub.get("output_root").strip() else None
+    doc_rel = pub.get("document") if pub and isinstance(pub.get("document"), str) and pub.get("document").strip() else None
+    if doc_rel:
+        story_path = root / doc_rel
+    elif out_root_rel:
+        story_path = root / out_root_rel / "AR/story.md"
+    else:
+        story_path = root / features_dir / feature / "AR/story.md"
+    result: dict[str, Any] = {
+        "ok": False,
+        "structure_ok": False,
+        "native_accepted": False,
+        "review_required": None,
+        "review_status": "unobserved_native",
+        "review_verified": False,
+        "archive_pending": False,
+        "request_file": req_rel,
+        "output_root": out_root_rel,
+        "story_path": story_path.resolve().relative_to(root.resolve()).as_posix() if story_path.resolve().is_relative_to(root.resolve()) else str(story_path),
+        "story_sha256": None,
+        "acceptance_checked": False,
+        "acceptance_source": basis.get("source"),
+        "acceptance_gap": basis.get("gap") or "未取得本单正式验收编号",
+    }
     if not story_path.is_file():
         return {**result, "review_status": "missing", "problems": ["本地 Story 文件不存在（AR/story.md）"]}
     story = story_path.read_bytes()
@@ -182,6 +203,8 @@ def story_delivery(root: Path, features_dir: str, feature: str, story_build: str
     if not cli.is_file():
         return {**result, "problems": [f"找不到只读结构检查入口 {story_build}"]}
     cmd = ["node", str(cli), "check", "--json", "--feature", feature, "--project-root", str(root)]
+    if req_rel:
+        cmd.extend(["--request-file", req_rel])
     if ids:
         cmd.extend(["--acceptance", json.dumps(ids, ensure_ascii=False)])
         result["acceptance_gap"] = "检查器未确认核过已提供的编号"
@@ -194,18 +217,26 @@ def story_delivery(root: Path, features_dir: str, feature: str, story_build: str
         return {**result, "problems": [f"结构检查未取得有效回件 {exc}"]}
     if ids and parsed.get("acceptance_checked") is True:
         result.update(acceptance_checked=True, acceptance_gap=None)
-    if isinstance(native_publication, dict) and native_publication.get("state") in ("local_reviewed", "local_unreviewed", "pending", "archived", "not_required"):
-        result["review_status"] = native_publication["state"]
-        result["review_verified"] = native_publication.get("review_verified") is True
+    # 宿主原件可读时严格采用宿主真实出版与审读结论；宿主不可读时记未核，绝不拿插件自报替代
+    if pub and pub.get("state") in ("local_reviewed", "local_unreviewed", "pending", "archived", "not_required"):
+        result["review_status"] = pub["state"]
+        result["native_accepted"] = pub.get("complete") is True
+        result["review_required"] = pub.get("review_required") is True
+        result["review_verified"] = pub.get("review_verified") is True
+        result["archive_pending"] = pub.get("archive_pending") is True
     else:
-        result["review_verified"] = parsed.get("review_verified") is True
-        result["review_status"] = parsed.get("review_status") or result["review_status"]
+        result["review_status"] = "unobserved_native"
+        result["native_accepted"] = False
+        result["review_required"] = None
+        result["review_verified"] = False
     problems = list(parsed.get("problems") or [])
     if ids and not result["acceptance_checked"]:
         problems.append(result["acceptance_gap"])
     if not problems and (proc.returncode != 0 or parsed.get("ok") is not True):
         problems.append(f"结构检查未通过，退出码 {proc.returncode} {proc.stderr[:300]}")
-    return {**result, "ok": not problems, "problems": problems}
+    structure_ok = not problems
+    result["structure_ok"] = structure_ok
+    return {**result, "ok": structure_ok, "problems": problems}
 
 
 def story_submitted(
@@ -215,26 +246,39 @@ def story_submitted(
     system_dir: Path | None,
     *,
     story_build: str | None = None,
+    native_publication: dict | None = None,
 ) -> list[str]:
-    """脱离 `state.json`：核 `AR/story-src/publish.json` 最后确认读回、模拟需求系统正文与当前 `AR/story.md` SHA-256 三方一致。只读。"""
+    """脱离 `state.json`：按同一请求与同一业务根核 `AR/story-src/publish.json` 最后确认读回、模拟需求系统正文与当前 `AR/story.md` SHA-256 三方一致。只读。"""
     if not system_requirement(feature):
         return [f"{feature} 是本地需求（只有 AR 开头的需求挂在需求系统上）：送审终点只对系统单成立"]
-    feature_root = root / features_dir / feature
-    ar = feature_root / "AR"
+    pub = native_publication if isinstance(native_publication, dict) else None
+    req_rel = pub.get("request_file") if pub and isinstance(pub.get("request_file"), str) and pub.get("request_file").strip() else None
+    out_root_rel = pub.get("output_root") if pub and isinstance(pub.get("output_root"), str) and pub.get("output_root").strip() else None
+    doc_rel = pub.get("document") if pub and isinstance(pub.get("document"), str) and pub.get("document").strip() else None
+    if out_root_rel:
+        feature_root = root / out_root_rel
+    elif doc_rel:
+        story_p = root / doc_rel
+        feature_root = story_p.parent.parent if story_p.parent.name == "AR" else story_p.parent
+    else:
+        feature_root = root / features_dir / feature
+    story_file = (root / doc_rel) if doc_rel else (feature_root / "AR" / "story.md")
     try:
-        story_bytes = (ar / "story.md").read_bytes()
+        story_bytes = story_file.read_bytes()
     except OSError as exc:
         return [f"读不出 AR/story.md（{exc}）"]
     story_sha = _sha256_hex(story_bytes)
     cli = root / (story_build or "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs")
+    status_cmd = ["node", str(cli), "publish", "--status", "--feature", feature, "--project-root", str(root)]
+    if req_rel:
+        status_cmd.extend(["--request-file", req_rel])
     try:
-        proc = subprocess.run(["node",str(cli),"publish","--status","--feature",feature,
-                               "--project-root",str(root)],capture_output=True,timeout=30,cwd=root,check=True)
+        proc = subprocess.run(status_cmd, capture_output=True, timeout=30, cwd=root, check=True)
         status = json.loads(proc.stdout)
         arch = status.get("last_confirmed") or {}
         if status.get("pending") or arch.get("kind") != "archive":
             return ["本单没有已确认的归档或仍有待核写入"]
-    except (OSError,ValueError,subprocess.SubprocessError,AttributeError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError, AttributeError) as exc:
         return [f"无法核实渠道历史 {exc}"]
     if not arch.get("completed_at"):
         return ["publish.json archive.completed_at 为空：远端未全部读回确认"]
@@ -251,7 +295,9 @@ def story_submitted(
 
     design = "design-review.md" in items
     if design:
-        proj_path = feature_root / "blueprint" / "component-blueprint.review.md"
+        proj_path = (root / features_dir / feature / "blueprint" / "component-blueprint.review.md")
+        if not proj_path.is_file():
+            proj_path = feature_root / "blueprint" / "component-blueprint.review.md"
         try:
             proj_bytes = proj_path.read_bytes()
         except OSError as exc:
@@ -757,7 +803,8 @@ def observe(
             continue
         if "--deliver-publication" in cmd:
             if end_at["kind"] == "story" and not run_id and isinstance(data.get("document"), str):
-                if (root / data["document"]).resolve() == (root / features_dir / feature / "AR/story.md").resolve():
+                doc_p = (root / data["document"]).resolve()
+                if doc_p.is_relative_to(root.resolve()) and doc_p.name == "story.md":
                     requests.append((root / ref).resolve().relative_to(root.resolve()).as_posix())
         elif end_at["kind"] == "source_only":
             requests.append(ref)
@@ -816,13 +863,14 @@ def observe(
         return facts
 
     if kind == "story":
-        basis = native.get("story_acceptance") if native.get("framework_verified") is True else {"gap":"固定包身份未核实"}
+        basis = native.get("story_acceptance") if native.get("framework_verified") is True else {"gap": "固定包身份未核实"}
         pub_facts = native.get("story_publication") if native.get("framework_verified") is True else None
         sd = story_delivery(root, features_dir, feature, story_build, basis, native_publication=pub_facts)
         if sd["ok"] and end_at["delivery"] == "submitted":
             missing = story_submitted(
                 root, features_dir, feature, system_dir,
                 story_build=story_build,
+                native_publication=pub_facts,
             )
         else:
             missing = list(sd["problems"])

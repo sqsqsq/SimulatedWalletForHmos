@@ -361,46 +361,80 @@ out.blueprint = {
   issues: issueText(read.issues),
 };
 
-// 短设计只能用本次原请求核准的子集。完整设计读取同单、已准入正式对象的类型化验收。
-function storyAcceptance() {
-  if (!blueprintId || blueprintId!==feature || read.status!=='ok' || read.blueprint?.blueprint_id!==feature)
-    return {gap:'没有可核实的同单正式设计'};
-  const util = name=>native.module('scripts/utils/'+name+'.ts');
-  if (explicitRunId && (!storyRequest || out.delivery_projection?.feature!==feature))
-    return {gap:'当前运行缺少可核实的原设计请求'};
-  if (!explicitRunId && sourceRequests.length) {
-    if (new Set(sourceRequests).size!==1) return {gap:'本次有多份独立交稿请求，无法唯一定位原件'};
-    const options={projectRoot:root,frameworkRoot:native.frameworkRoot,blueprintId,requestFile:sourceRequests[0]};
-    const source=util('automatic-request').prepareDesignRequest({...options,readonly:true});
-    if (!source.intake || source.originGap || !['local','archive'].includes(source.intake.design_intent?.publication))
-      return {gap:'本次独立交稿的原请求不可核'};
-    storyRequest={options,source};
+// 先解析独立/受管成文原请求（与是否存在蓝图解耦），再读原生出版态与验收编号。
+function resolveStoryRequest() {
+  if (storyRequest) return { ok: true, request: storyRequest };
+  if (explicitRunId) {
+    return { ok: false, gap: '当前运行缺少可核实的原设计请求' };
   }
-  const source=storyRequest?.source;
-  if (source?.intake.policy.blueprint==='compact') {
-    const file=source.requestFile;
-    const original=fs.readFileSync(file,'utf8');
-    if (!util('design-publication').compactPublicationBound(storyRequest.options) ||
-        fs.readFileSync(file,'utf8')!==original) return {gap:'短蓝图缺本单同版验收绑定'};
-    return {ids:JSON.parse(original).blueprint.acceptance_ids,source:storyRequest.options.requestFile};
+  if (!sourceRequests.length) {
+    return { ok: false, gap: null };
   }
-  const bp=read.blueprint;
-  if (!read.admitted || bp.review_summary?.admission?.status!=='pass') return {gap:'完整设计尚未准入'};
+  const uniqueReqs = [...new Set(sourceRequests)];
+  if (uniqueReqs.length !== 1) {
+    return { ok: false, gap: '本次有多份独立交稿请求，无法唯一定位原件' };
+  }
+  const util = name => native.module('scripts/utils/' + name + '.ts');
+  const options = {
+    projectRoot: root,
+    frameworkRoot: native.frameworkRoot,
+    blueprintId: blueprintId || feature,
+    requestFile: uniqueReqs[0],
+  };
+  const source = util('automatic-request').prepareDesignRequest({ ...options, readonly: true });
+  if (!source.intake || source.originGap) {
+    return { ok: false, gap: '本次独立交稿的原请求不可核' };
+  }
+  storyRequest = { options, source };
+  return { ok: true, request: storyRequest };
+}
+
+// 短设计只能用本次原请求核准的子集。完整设计读取同单、已准入正式对象的类型化验收。直接微型无蓝图时明确无适用编号。
+function storyAcceptance(reqState) {
+  const source = storyRequest?.source;
+  const bpPolicy = source?.intake?.policy?.blueprint ?? null;
+  if ((!blueprintId || read.status === 'missing') && source && (bpPolicy === 'none' || bpPolicy === 'trivial')) {
+    return { applicable: false, gap: '直接微型请求无适用蓝图验收编号' };
+  }
+  if (!blueprintId || blueprintId !== feature || read.status !== 'ok' || read.blueprint?.blueprint_id !== feature) {
+    return { gap: reqState?.gap || '没有可核实的同单正式设计' };
+  }
+  const util = name => native.module('scripts/utils/' + name + '.ts');
+  if (explicitRunId && (!storyRequest || out.delivery_projection?.feature !== feature)) {
+    return { gap: '当前运行缺少可核实的原设计请求' };
+  }
+  if (!explicitRunId && sourceRequests.length && !storyRequest) {
+    return { gap: reqState?.gap || '本次独立交稿的原请求不可核' };
+  }
+  if (source?.intake.policy.blueprint === 'compact') {
+    const file = source.requestFile;
+    const original = fs.readFileSync(file, 'utf8');
+    if (!util('design-publication').compactPublicationBound(storyRequest.options)
+        || fs.readFileSync(file, 'utf8') !== original) {
+      return { gap: '短蓝图缺本单同版验收绑定' };
+    }
+    return { ids: JSON.parse(original).blueprint.acceptance_ids, source: storyRequest.options.requestFile };
+  }
+  const bp = read.blueprint;
+  if (!read.admitted || bp.review_summary?.admission?.status !== 'pass') return { gap: '完整设计尚未准入' };
   if (source) {
-    const scope=util('blueprint-requirement-traceability').currentScopeItems(bp);
-    if (!source.currentScopeItems.length || source.currentScopeItems.some(item=>!scope.some(entry=>
-      entry.item_id===item.item_id && entry.source_ref===item.source_ref && entry.source_sha256===item.source_sha256)))
-      return {gap:'完整设计和本单当前来源不一致'};
+    const scope = util('blueprint-requirement-traceability').currentScopeItems(bp);
+    if (!source.currentScopeItems.length || source.currentScopeItems.some(item => !scope.some(entry =>
+      entry.item_id === item.item_id && entry.source_ref === item.source_ref && entry.source_sha256 === item.source_sha256))) {
+      return { gap: '完整设计和本单当前来源不一致' };
+    }
   }
-  const {acceptance}=util('blueprint-skill-projection').selectBlueprintRequestContent(bp);
-  const ids=new Set(['criteria','boundaries','performance'].flatMap(key=>
-    Array.isArray(acceptance?.[key]) ? acceptance[key].map(item=>item.id).filter(id=>typeof id==='string' && id.trim()) : []));
-  return ids.size ? {ids:[...ids],source:read.canonical_path} : {gap:'正式设计未列可核的验收编号'};
+  const { acceptance } = util('blueprint-skill-projection').selectBlueprintRequestContent(bp);
+  const ids = new Set(['criteria', 'boundaries', 'performance'].flatMap(key =>
+    Array.isArray(acceptance?.[key]) ? acceptance[key].map(item => item.id).filter(id => typeof id === 'string' && id.trim()) : []));
+  return ids.size ? { ids: [...ids], source: read.canonical_path } : { gap: '正式设计未列可核的验收编号' };
 }
 
 if (storyInitiated) {
-  try { out.story_acceptance=storyAcceptance(); }
-  catch (error) { out.story_acceptance={gap:'本单验收依据不可读 '+error.message}; }
+  let reqState = { ok: false, gap: null };
+  try { reqState = resolveStoryRequest(); }
+  catch (error) { reqState = { ok: false, gap: '原请求不可核 ' + error.message }; }
+
   try {
     const util = name => native.module('scripts/utils/' + name + '.ts');
     const pub = util('design-publication');
@@ -408,26 +442,42 @@ if (storyInitiated) {
       const desc = typeof pub.describeDesignPublication === 'function' ? pub.describeDesignPublication(storyRequest.options) : null;
       const comp = pub.readPublicationCompletion(storyRequest.options);
       const pending = typeof pub.publicationArchivePending === 'function' ? Boolean(pub.publicationArchivePending(storyRequest.options)) : false;
+      const reviewRequired = Boolean(desc?.review_required);
+      let pubDoc = null;
+      try {
+        const pubFile = path.join(path.dirname(storyRequest.source.requestFile), 'publication.json');
+        if (fs.existsSync(pubFile)) pubDoc = JSON.parse(fs.readFileSync(pubFile, 'utf8'));
+      } catch {
+        pubDoc = null;
+      }
+      // 本版独立审读已证必须来自宿主真实审读判词（review.verdict.status === 'ready'），不能由 archived 反推，无审读要求时不记已审
+      const reviewVerified = Boolean(reviewRequired && comp?.complete && pubDoc?.review?.verdict?.status === 'ready');
       let state = 'pending';
       if (!comp?.required) state = 'not_required';
       else if (comp.complete && comp.result?.status === 'archived') state = 'archived';
-      else if (comp.complete && comp.result?.status === 'local') state = desc?.review_required ? 'local_reviewed' : 'local_unreviewed';
+      else if (comp.complete && comp.result?.status === 'local') state = reviewVerified ? 'local_reviewed' : 'local_unreviewed';
+      const reqRel = path.relative(root, path.resolve(root, storyRequest.options.requestFile)).replace(/\\/g, '/');
       out.story_publication = {
-        request_file: storyRequest.options.requestFile,
+        request_file: reqRel,
         state,
         required: Boolean(comp?.required),
         complete: Boolean(comp?.complete),
-        review_required: Boolean(desc?.review_required),
-        review_verified: state === 'archived' || state === 'local_reviewed',
+        review_required: reviewRequired,
+        review_verified: reviewVerified,
         archive_pending: pending,
-        output_root: desc?.output_root ?? null,
-        document: comp?.result?.document ?? desc?.document ?? null,
+        output_root: desc?.output_root ?? pubDoc?.output_root ?? null,
+        document: comp?.result?.document ?? desc?.document ?? pubDoc?.draft?.document?.path ?? null,
         result_status: comp?.result?.status ?? null,
       };
+    } else if (reqState.gap) {
+      out.story_publication = { state: 'unreadable', error: reqState.gap };
     }
   } catch (error) {
     out.story_publication = { state: 'unreadable', error: String(error?.message ?? error) };
   }
+
+  try { out.story_acceptance = storyAcceptance(reqState); }
+  catch (error) { out.story_acceptance = { gap: '本单验收依据不可读 ' + error.message }; }
 }
 
 if (read.status === 'ok' && read.admitted) {

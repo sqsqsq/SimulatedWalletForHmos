@@ -158,7 +158,7 @@ if (existsSync(tgtManifest) && manifestValue(read(tgtManifest), 'kind') !== 'hos
 
 const PKG_VERSION = String(PKG_DOC.version ?? '');
 if (!parsePackageVersion(PKG_VERSION)) {
-  die(`插件清单 version 非法（须为数字版本或 -rc.N，如 2.0.8、2.0.8-rc.1）：${JSON.stringify(PKG_VERSION)}（${devopsManifest}）`, 2, 'package');
+  die(`插件清单 version 非法（须为数字版本或 -rc.N，如 1.0.0、1.0.0-rc.1）：${JSON.stringify(PKG_VERSION)}（${devopsManifest}）`, 2, 'package');
 }
 const OWNER_DIR = join(TDIR, 'devops');
 const BIZ_MANIFEST = join(TDIR, ...BIZ_KNOWLEDGE_MANIFEST.split('/'));

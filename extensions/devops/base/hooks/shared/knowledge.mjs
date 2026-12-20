@@ -367,7 +367,7 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
   }
   const disp = relDisplay(projectRoot, manifestPath);
   if (doc.adapted_for !== undefined && !parsePackageVersion(doc.adapted_for)) {
-    fail(`${disp} 的 adapted_for 须为有效版本字符串（如 "2.0.8" 或 "2.0.8-rc.1"），读到 ${JSON.stringify(doc.adapted_for)}`);
+    fail(`${disp} 的 adapted_for 须为有效版本字符串（如 "1.0.0" 或 "1.0.0-rc.1"），读到 ${JSON.stringify(doc.adapted_for)}`);
   }
   if (doc.reviewed_knowledge_digest !== undefined && (typeof doc.reviewed_knowledge_digest !== 'string' || !BIZ_DIGEST_RE.test(doc.reviewed_knowledge_digest))) {
     fail(`${disp} 的 reviewed_knowledge_digest 须为 sha256:<16位小写十六进制>，读到 ${JSON.stringify(doc.reviewed_knowledge_digest)}`);
