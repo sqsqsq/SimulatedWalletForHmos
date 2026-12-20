@@ -253,16 +253,94 @@ export function describeEdition({storyBytes, figureAssets, basisIdentity}) {
   return {...edition, figures, edition_id:digest(edition)};
 }
 
-/** 仅供原请求确认后的意图调用，绝不由文件是否存在反推委托。 */
-export function decideStory(originalId, scale, intent) {
-  if (typeof originalId!=='string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(originalId) || !['micro','small','medium','complex'].includes(scale)
-      || !['unspecified','local_story','archive','exclude','write'].includes(intent))
-    return {status:'missing_input'};
-  const answer = {escalate_scale:false};
-  if (intent === 'archive') return {...answer,should_write:false,route:'standalone_archive'};
-  if (intent === 'local_story') return {...answer,should_write:true,stop_at:'local_story'};
-  const required = isSystemRequirement(originalId) || ['medium','complex'].includes(scale);
-  if (intent === 'exclude' && required) return {status:'conflict'};
-  if (required || intent === 'write') return {...answer,should_write:true};
-  return {...answer,should_write:false,reason:'scale_exempt'};
+export function loadPublicationPolicy(contractUrl = new URL('../../contracts/story-chapters.json', import.meta.url)) {
+  const raw = JSON.parse(fs.readFileSync(contractUrl, 'utf-8').replace(/^\uFEFF/, ''));
+  const pub = raw?.publication;
+  if (!pub || typeof pub !== 'object' || !Array.isArray(pub.required_prefixes)
+    || !Array.isArray(pub.required_scales) || !Array.isArray(pub.exempt_scales)
+    || !Array.isArray(pub.rule_refs) || !pub.rule_refs.length) {
+    throw new Error('章节合同缺少合法的 publication 规则段');
+  }
+  return pub;
+}
+
+function matchesRequiredPrefix(id, prefixes) {
+  if (typeof id !== 'string' || !id) return false;
+  return prefixes.some(prefix => (prefix === 'AR'
+    ? isSystemRequirement(id)
+    : id.startsWith(prefix) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)));
+}
+
+/**
+ * 纯只读成文规则判断：判据统一来自 story-chapters.json#publication，移除旧 micro、意图覆写企业义务与自决上传分支。
+ * 接受对象参数 `{ originalId, scale, intent, source, subject_id, fixed_scale, contractUrl }`
+ * 或三参形式 `(originalId, scale, intent)`。
+ */
+export function decideStory(inputOrId, scaleArg, intentArg) {
+  const opts = inputOrId && typeof inputOrId === 'object'
+    ? inputOrId
+    : { originalId: inputOrId, scale: scaleArg, intent: intentArg };
+  let policy;
+  try {
+    policy = loadPublicationPolicy(opts.contractUrl);
+  } catch (err) {
+    return {
+      status: 'waiting',
+      reason: 'policy_contract_unreadable',
+      unlock_condition: `恢复本包 story-chapters.json#publication 规则段可读性后重判（${err.message}）。`,
+    };
+  }
+
+  const rawLocator = typeof opts.source?.locator === 'string' && opts.source.locator.trim() ? opts.source.locator.trim() : null;
+  const rawSubject = typeof opts.originalId === 'string' && opts.originalId.trim()
+    ? opts.originalId.trim()
+    : (typeof opts.subject_id === 'string' && opts.subject_id.trim() ? opts.subject_id.trim() : null);
+  const originalId = rawLocator ?? rawSubject;
+  const scale = typeof opts.fixed_scale === 'string' && opts.fixed_scale.trim()
+    ? opts.fixed_scale.trim()
+    : (typeof opts.scale === 'string' && opts.scale.trim() ? opts.scale.trim() : 'unknown');
+  const intent = typeof opts.intent === 'string' && opts.intent.trim() ? opts.intent.trim() : 'unspecified';
+
+  const validIntents = new Set(['unspecified', 'none', 'local', 'archive']);
+  if (!validIntents.has(intent)) {
+    return {
+      status: 'waiting',
+      reason: 'invalid_publication_intent',
+      unlock_condition: `成文意图 ${JSON.stringify(intent)} 不在允许集合（unspecified / none / local / archive）内，请沿原请求核实。`,
+    };
+  }
+  if (rawLocator && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(rawLocator)) {
+    return {
+      status: 'waiting',
+      reason: 'invalid_source_locator',
+      unlock_condition: `外部来源单号 ${JSON.stringify(rawLocator)} 格式不可识别，请沿原请求核实真实单号。`,
+    };
+  }
+
+  const ruleRefs = [...policy.rule_refs];
+  const reviewWhenPublished = policy.review_required_when_published !== false;
+  const isRequiredId = originalId ? matchesRequiredPrefix(originalId, policy.required_prefixes) : false;
+
+  let required;
+  let reason;
+  if (isRequiredId) {
+    required = true;
+    reason = `原单 ${originalId} 命中必交前缀，${scale === 'trivial' ? '微型也须交稿' : `按企业规则（规模 ${scale}）须交 Story`}`;
+  } else if (policy.required_scales.includes(scale)) {
+    required = true;
+    reason = `本单${originalId ? `（${originalId}）` : ''}规模为 ${scale}，按企业规则须交 Story`;
+  } else if (policy.exempt_scales.includes(scale)) {
+    required = false;
+    reason = `非必交前缀${originalId ? `（${originalId}）` : ''}且规模为 ${scale}，按企业规则可免交 Story`;
+  } else {
+    return {
+      status: 'waiting',
+      reason: 'scale_unknown',
+      unlock_condition: '本单非必交前缀且实际规模尚未核定，请核定规模（trivial / small / medium / complex）后重判。',
+    };
+  }
+
+  const willPublish = required || intent === 'local' || intent === 'archive';
+  const review_required = Boolean(reviewWhenPublished && willPublish);
+  return { status: 'success', required, review_required, reason, rule_refs: ruleRefs };
 }

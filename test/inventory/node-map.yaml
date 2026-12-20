@@ -1572,6 +1572,24 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
     scenario: S7-1
+  test_s03_story_and_svg.py::StoryDraft::test_s09_story_policy_adoption_conflict_trivial_and_rule_invalidation:
+    group: B
+    clauses:
+    - B1
+    - B2
+    - B7
+    stage: S09
+    capability: 企业成文规则与单文件稿
+    guard: S09：story-policy 默认关闭、显式启用矩阵、拒稿冲突、规则出处失效缓存及直出微型单
+    entry: prepareDesignPublication 与 deliverDesignPublication
+    upstream: 候选 Maison 与隔离消费仓
+    consequence: AR 全档与非 AR 中大型必交、area-picker 不误判、规则原件改动令决策失效、缺独审保留原生等待
+    legal_variant: 未启用规则不强加企业义务
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: S09 离线验证
+    scenario: S09-1
   test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check:
     group: B
     clauses:

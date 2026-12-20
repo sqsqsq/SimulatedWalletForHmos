@@ -34,6 +34,11 @@ bindings:
     summary: 按启用原件和实际调用决定设计与验收
     enabled_by_default: true
     required: true
+  story-policy:
+    at: story.publication_requirement@1
+    kind: action
+    ref: base/hooks/blueprint/story-policy.mjs
+    enabled_by_default: false
   story-write-knowledge:
     at: component-design.after_design_completion@1
     kind: knowledge

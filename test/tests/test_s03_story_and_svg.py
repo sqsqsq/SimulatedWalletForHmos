@@ -61,13 +61,24 @@ class StoryDraft(unittest.TestCase):
             story = root/"doc/features/F1/AR/story.md"
             story.parent.mkdir(parents=True)
             guard = native(root, """
-              const binding = bundle.bindings.find(b=>b.enabled && b.id==='story-archive-action');
               const author = bundle.bindings.find(b=>b.enabled && b.id==='story-write-knowledge');
-              const guard = utils('design-publication').publicationWriteGuard({projectRoot},args[0],[author.absPath]);
-              console.log(JSON.stringify({domains:guard.resolution.domains,document:binding.document}));
+              const archive = bundle.bindings.find(b=>b.enabled && b.id==='story-archive-action');
+              const scope = {
+                outputRoot: 'doc/features/F1',
+                document: 'doc/features/F1/' + author.document,
+                declarations: [],
+                domains: [{ owner: 'design-publication-author', kind: 'artifact', match: 'exact', path: 'doc/features/F1/' + author.document, source: 'test' }],
+                sources: [author.absPath],
+              };
+              const guard = utils('design-publication').publicationWriteGuard(
+                { projectRoot, frameworkRoot, blueprintId: 'F1', requestFile: 'doc/reports/request/F1/component-design/request.json' },
+                scope, [author.absPath], []
+              );
+              console.log(JSON.stringify({domains:guard.resolution.domains,document:author.document,archive_doc:archive?.document ?? null}));
             """,str(story))
             self.assertEqual(["doc/features/F1/AR/story.md"],[d["path"] for d in guard["domains"]])
             self.assertEqual("AR/story.md",guard["document"])
+            self.assertIsNone(guard["archive_doc"])
             for source, problem in [(DRAFT,""),(DRAFT.replace("## 2. 术语","### 术语"),"章"),
                                     (DRAFT+"![缺图](absent.png)","absent.png"),
                                     (DRAFT.replace("AC-001","AC-002"),"AC-001")]:
@@ -134,7 +145,7 @@ class StoryDraft(unittest.TestCase):
                        issued={instruction,writable:guard.resolution.domains.map(d=>d.path)};
                        fs.writeFileSync(abs(issued.writable[0]),args[1]);
                        const postSnapshot=utils("phase-write-boundary").capturePhaseInvocationSnapshot(guard.resolution,guard.options);
-                       return {ok:true,started:true,preSnapshot:guard.pre,postSnapshot};
+                       return {ok:true,started:true,output:'{"status":"ready"}',preSnapshot:guard.pre,postSnapshot};
                      });
                    console.log(JSON.stringify({run:manifest.run_id,requestFile,ids:binding.acceptance_ids,
                      projection:projection.status,valid:publication.compactPublicationBound({...opts,requestFile}),
@@ -220,3 +231,124 @@ class StoryDraft(unittest.TestCase):
             self.assertTrue(valid["reached"],valid["missing"])
             self.assertTrue(valid["delivery"]["acceptance_checked"])
             self.assertEqual(valid["blueprint"]["canonical_path"],valid["delivery"]["acceptance_source"])
+
+    def test_s09_story_policy_adoption_conflict_trivial_and_rule_invalidation(self):
+        """S09：默认关闭企业规则、显式启用后按前缀/规模/意图判必交与拒稿冲突、规则原件改动失效缓存及直出微型单。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            home = Path(tmp) / "host"
+            session = home / "projects" / "offline.jsonl"
+            session.parent.mkdir(parents=True)
+            msgs = [
+                ("m_ar_unspec", "按特别简单流程处理 AR90006 余额刷新"),
+                ("m_ar_none", "按特别简单流程处理 AR90006，不要写 Story"),
+                ("m_area_unspec", "按特别简单流程修复 area-picker 文案，参考 AR90006"),
+                ("m_arx_small", "按小型流程处理 ARX 逻辑"),
+                ("m_med_unspec", "按中型流程重构 local-medium 模块"),
+                ("m_unk_local", "调整 local-unknown 提示文案"),
+            ]
+            session.write_text(
+                "\n".join(json.dumps({
+                    "type": "user", "uuid": uid, "sessionId": "offline", "cwd": str(root),
+                    "timestamp": "2026-12-01T12:00:00Z", "message": {"role": "user", "content": text},
+                }, ensure_ascii=False) for uid, text in msgs) + "\n",
+                encoding="utf8",
+            )
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                # 1) 默认关闭 story-policy：AR90006 unspecified 不产生企业规则强制要求
+                before_enable = native(root, r"""
+                  const api = utils("automatic-request");
+                  const pub = utils("design-publication");
+                  (async () => {
+                    const prep = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: "AR90006", sessionRef: args[0] + "#m_ar_unspec",
+                      fixedScale: "trivial", designIntent: { user_id: "m_ar_unspec", publication: "unspecified" }
+                    });
+                    const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join("/");
+                    await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90006", requestFile: rf });
+                    const desc = pub.describeDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90006", requestFile: rf });
+                    console.log(JSON.stringify({ rf, desc }));
+                  })();
+                """, str(session))
+                self.assertIsNone(before_enable["desc"].get("rule") if before_enable["desc"] else None)
+
+                # 2) 原生显式启用 story-policy 后验证全套矩阵与规则出处失效
+                harness = root / "framework" / "harness"
+                ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only")
+                en = subprocess.run(
+                    ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+                     "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
+                    cwd=str(harness), capture_output=True, text=True, encoding="utf8",
+                )
+                self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+
+                matrix = native(root, r"""
+                  const api = utils("automatic-request");
+                  const pub = utils("design-publication");
+                  const readPub = rf => JSON.parse(fs.readFileSync(path.join(projectRoot, path.dirname(rf), "publication.json"), "utf8"));
+                  (async () => {
+                    async function runCase(bpId, uid, fixedScale, publication, extra = {}) {
+                      const prep = await api.prepareDesignRequestWithSource({
+                        projectRoot, frameworkRoot, blueprintId: bpId, sessionRef: args[0] + "#" + uid,
+                        ...(fixedScale ? { fixedScale } : {}),
+                        designIntent: { user_id: uid, publication }, ...extra
+                      });
+                      const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join("/");
+                      await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf });
+                      return { rf, state: readPub(rf) };
+                    }
+                    const arTrivial = await runCase("AR90006", "m_ar_unspec", "trivial", "unspecified");
+                    const arNone = await runCase("AR90006-none", "m_ar_none", "trivial", "none");
+                    const areaLocal = await runCase("area-picker", "m_area_unspec", "trivial", "unspecified");
+                    const arxSmall = await runCase("ARX", "m_arx_small", "small", "unspecified");
+                    const medLocal = await runCase("local-medium", "m_med_unspec", "medium", "unspecified");
+
+                    // 仅改规则出处 svg.md 必须令缓存 decision.input_sha256 失效并重算
+                    const beforeHash = arTrivial.state.decision.input_sha256;
+                    const svgDoc = path.join(projectRoot, "doc/extensions/devops/base/skills/story/reference/svg.md");
+                    const origSvg = fs.readFileSync(svgDoc, "utf8");
+                    fs.writeFileSync(svgDoc, origSvg + "\n<!-- rule-ref-change -->\n", "utf8");
+                    await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90006", requestFile: arTrivial.rf });
+                    const afterHash = readPub(arTrivial.rf).decision.input_sha256;
+                    fs.writeFileSync(svgDoc, origSvg, "utf8");
+
+                    // 直接微型单交纯正文 {"status":"ready"}，因未接 story-review 保留待审 waiting
+                    const delivered = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "AR90006", requestFile: arTrivial.rf },
+                      "direct",
+                      async (instruction, guard) => {
+                        const target = path.join(projectRoot, guard.resolution.domains[0].path);
+                        fs.mkdirSync(path.dirname(target), { recursive: true });
+                        fs.writeFileSync(target, args[1], "utf8");
+                        const postSnapshot = utils("phase-write-boundary").capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                        return { ok: true, started: true, output: '{"status":"ready"}', preSnapshot: guard.pre, postSnapshot };
+                      }
+                    );
+                    console.log(JSON.stringify({ arTrivial, arNone, areaLocal, arxSmall, medLocal, beforeHash, afterHash, delivered }));
+                  })();
+                """, str(session), DRAFT)
+
+                d_ar = matrix["arTrivial"]["state"]["decision"]
+                self.assertEqual("local", d_ar["mode"])
+                self.assertTrue(d_ar["rule"]["required"])
+                self.assertTrue(d_ar["review_required"])
+                d_none = matrix["arNone"]["state"]["decision"]
+                self.assertTrue(d_none["rule"]["required"])
+                self.assertIn("本单明确不要稿", d_none.get("reason", ""))
+                d_area = matrix["areaLocal"]["state"]["decision"]
+                self.assertEqual("none", d_area["mode"])
+                self.assertFalse(d_area["rule"]["required"])
+                self.assertFalse(d_area["review_required"])
+                d_arx = matrix["arxSmall"]["state"]["decision"]
+                self.assertEqual("local", d_arx["mode"])
+                self.assertTrue(d_arx["rule"]["required"])
+                d_med = matrix["medLocal"]["state"]["decision"]
+                self.assertEqual("local", d_med["mode"])
+                self.assertTrue(d_med["rule"]["required"])
+                self.assertTrue(d_med["review_required"])
+                self.assertNotEqual(matrix["beforeHash"], matrix["afterHash"])
+                # S09 未装 story-review 时，review_required 必须保留原生等待，不能静默放行
+                self.assertEqual("waiting", matrix["delivered"]["status"], matrix["delivered"])
+                self.assertIn("独立审读", matrix["delivered"].get("reason", ""))

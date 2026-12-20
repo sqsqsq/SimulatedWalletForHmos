@@ -1,4 +1,14 @@
 {
+  "publication": {
+    "required_prefixes": ["AR"],
+    "required_scales": ["medium", "complex"],
+    "exempt_scales": ["trivial", "small"],
+    "review_required_when_published": true,
+    "rule_refs": [
+      "base/skills/story/contracts/story-chapters.json#publication",
+      "base/skills/story/reference/svg.md"
+    ]
+  },
   "sources": {
     "RR": {"label": "产品需求", "required_for": "system"},
     "SR": {"label": "系统设计", "required_for": "system"},
@@ -86,7 +96,9 @@
         "有人机交互的流程：从哪进入、依次经过哪些页面、每页做什么、可见反馈与去向（抽去截图说明是否仍可执行）"
       ],
       "structure": {
-        "diagram": true
+        "applicability": "存在跨方交互、分支流转或人机界面操作时",
+        "reading_goal": "读者能沿可达入口走通主路径、分支、刷新接回与终态，抽去截图说明仍可执行",
+        "default_expression": "先给覆盖主路径与分支的总览图，再按交互场景用页面流转或调用步骤展开"
       },
       "starter": {
         "relation": "核 canonical scenarios/runtime 视图内节点、runtime_data_flows、已生成蓝图关系图与采用原型，沿原生 ID 回查关联验收",
@@ -140,10 +152,9 @@
         "质量门槛与上线指标分别是什么，来源是上游约束还是工程设定，分子分母与取数方由谁承担"
       ],
       "structure": {
-        "tables": [
-          {"header": "编号|前置|动作|应见及禁见|通过条件|观察点|责任与环境",
-           "anchors": [["编号"], ["通过条件", "通过判据", "算通过", "算完成"]], "seed": "table"}
-        ]
+        "applicability": "每次需求均须列出本单生效的正式验收与可观察判据",
+        "reading_goal": "读者能按编号、前置、动作、应见与禁见分辨只做对一半或相邻中间态",
+        "default_expression": "按主路、边界恢复与专项组织验收表，列名可按业务等义表达"
       },
       "starter": {
         "relation": "核 canonical 各视图节点 acceptance（criteria/boundaries/performance）与 quality_attributes，保留原始编号、前置、动作、可观察通过条件与验证位置",
@@ -164,12 +175,9 @@
         "交付物有哪些、给谁、做什么用、什么时候要"
       ],
       "structure": {
-        "h3": [{"title": "交付物"}],
-        "tables": [
-          {"header": "交付物|给谁|做什么用|什么时候要", "at": "交付物", "seed": "table",
-           "anchors": [["交付物", "交付件"], ["给谁", "接收方", "谁在等"],
-                       ["做什么用", "用途", "拿去做什么"]]}
-        ]
+        "applicability": "涉及跨方交付、依赖启用顺序、存量兼容或关停回退时",
+        "reading_goal": "读者能看清交付接收方、启用依赖门槛及停用回退后在途工作如何收尾",
+        "default_expression": "列出交付项与接收方/用途/时点，并交代启用依赖顺序与回退路径"
       },
       "starter": {
         "relation": "核部署与协作决定、交付物和待决条件",
