@@ -397,7 +397,7 @@ flowchart TD
 | `fetch-source.mjs` | 读原生 `project_root/plugin_id/locator/request_ref/blueprint_id/component_id/material_dir`。同样调用 `acquire`，所有本批文件以宿主给的目录为准 | 按取材协议交 `materialization`、`material_sources`，可证才附 `remote_baseline`。主件与辅助件保留各自原始边界。按下文判断不可读来源，不能用空清单报成功 |
 | `materials.acquire(source, destination)` | 外部单经 `adapters/scripts/story.js` 调 `fetch.js`，以目标进程权限读原单和关联原件。本地输入直接读原件。`docx-svg.py` 只做需要的文档图转换 | 回原件、可读稿、图片位置、版本及未读原因。在授权批次里以相对来源、原件版本和内容认件。相同原件和转换可复用。改名、改类或重新转换不改旧引用指向的字节。新件另落本批可写位置，旧稿引用的原件保留 |
 | 获准整理已有单据的 `inbox` | 设计入口为 `story/SKILL.md` → `rules/inbox_import.md`。沿用系统回执。人工件由[模型按内容归类](project/maintenance/软件实现设计/模型任务设计.md#独立整理材料)，再交 `materials.importSources` 核登记与读取 | 从项目根打开 `inventory_path`，从单据目录打开 `drafts` 中的稿。分开核 `imported`、`reused` 和 `held`。有保留项时说明哪份人改稿未覆盖，即使整体返回 `ok` |
-| 已登记的本地材料 `materials.resolveAdoptedMaterials(projectRoot, feature, options)` | 已有材料索引和实际采用关系时，沿独立入口交回原话、版本、纠偏原件和冲突位置。模型核明示采用及排除的依据 | 独立导入或更新的作者能从结果打开对应原件，草稿更正不能替代已采纳内容。旧归档回流和评审意见交更新，不自动成为需求正文 |
+| 已登记的本地材料 `materials.resolveAdoptedMaterials(projectRoot, feature, options)` | 已有材料索引和实际采用关系时，沿独立入口交回原话、版本、纠偏原件和冲突位置。模型核明示采用及排除的依据 | 独立导入或更新的作者能从结果打开对应原件，草稿更正不能替代已采纳内容。旧归档回流和用户提交的改稿意见交更新，不自动成为需求正文 |
 | 受管设计作者收到会议记录 | `blueprint/author.md` 在有会议时指到 `meeting-read.md` 的原件读法。按本次可读稿、来源位置和有效裁决区分话题、字面纠偏、业务分歧与未决。此路径不要求先建本地导入索引 | 采用结果进入本单正式责任对象与验收。外方负责建设时仍核本端条件。只取件的请求在回件处结束 |
 
 **从取回文件到正式采用，依次核四件事。**
