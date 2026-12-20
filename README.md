@@ -74,7 +74,7 @@ flowchart TB
     Q -->|实现偏离| F["改出错的实现"]
     Q -->|验证失真| G["修验法，保留有效证据"]
     Q -->|等价可用| H["沿用成果"]
-    E & F & G --> J["有权就改原处，再验正反场景"]
+    E & F & G --> J["按权限修正<br/>复验原错和合法例外"]
     classDef expect fill:#e7f1ff,stroke:#3569ac,color:#15365c
     classDef keep fill:#e1f4e9,stroke:#28825a,color:#16452d
     class P,Q expect
