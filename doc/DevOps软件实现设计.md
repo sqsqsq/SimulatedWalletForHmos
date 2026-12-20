@@ -373,6 +373,12 @@ flowchart TD
     I["只取材料"] --> C["story-cli"]
     D["开发时绑定来源"] --> H["fetch-source"]
     U["要求更新材料"] --> V["update"]
+    A["整理已有单据"] --> N{"核来源和本次写权"}
+    N -->|评审意见| V
+    N -->|缺写权| K["保留现场，说明缺什么"]
+    N -->|获准导入| G["认回执，预览并归类人工件"]
+    G --> J["importSources 核登记"]
+    J --> W["核阅读稿、复用与保留项"]
     C --> M["materials"]
     H --> M
     V --> M
@@ -390,7 +396,7 @@ flowchart TD
 | `story-cli.mjs` 的 `init` | 用户指定的来源和本次目录，调用 `materials.acquire`。本地目录沿 `inbox_import.md` 递归、保相对路径，不联网 | 返回原件位置和缺项即停止。不得借用会创建阶段状态的旧 `next` |
 | `fetch-source.mjs` | 读原生 `project_root/plugin_id/locator/request_ref/blueprint_id/component_id/material_dir`。同样调用 `acquire`，所有本批文件以宿主给的目录为准 | 按取材协议交 `materialization`、`material_sources`，可证才附 `remote_baseline`。主件与辅助件保留各自原始边界。按下文判断不可读来源，不能用空清单报成功 |
 | `materials.acquire(source, destination)` | 外部单经 `adapters/scripts/story.js` 调 `fetch.js`，以目标进程权限读原单和关联原件。本地输入直接读原件。`docx-svg.py` 只做需要的文档图转换 | 回原件、可读稿、图片位置、版本及未读原因。在授权批次里以相对来源、原件版本和内容认件。相同原件和转换可复用。改名、改类或重新转换不改旧引用指向的字节。新件另落本批可写位置，旧稿引用的原件保留 |
-| 获准整理已有单据的 `inbox` | `story/SKILL.md` 在用户要求独立导入时指向 `rules/inbox_import.md`。沿用系统回执。模型预览人工原件，按完整相对路径把内容归到 RR、SR、AR、UX、IMAGES 或 MEETING，`materials.importSources` 核对应登记和读取 | 作者从实际输出找到原件、可读版、独立图片、保留项和冲突。仅取图时确认文字义务已有归属，独有事实留在正文。评审回件交更新。一般取件和原生开发不要求先办独立导入 |
+| 获准整理已有单据的 `inbox` | 设计入口为 `story/SKILL.md` → `rules/inbox_import.md`。沿用系统回执。人工件由[模型按内容归类](project/maintenance/软件实现设计/模型任务设计.md#独立整理材料)，再交 `materials.importSources` 核登记与读取 | 从项目根打开 `inventory_path`，从单据目录打开 `drafts` 中的稿。分开核 `imported`、`reused` 和 `held`。有保留项时说明哪份人改稿未覆盖，即使整体返回 `ok` |
 | 已登记的本地材料 `materials.resolveAdoptedMaterials(projectRoot, feature, options)` | 已有材料索引和实际采用关系时，沿独立入口交回原话、版本、纠偏原件和冲突位置。模型核明示采用及排除的依据 | 独立导入或更新的作者能从结果打开对应原件，草稿更正不能替代已采纳内容。旧归档回流和评审意见交更新，不自动成为需求正文 |
 | 受管设计作者收到会议记录 | `blueprint/author.md` 在有会议时指到 `meeting-read.md` 的原件读法。按本次可读稿、来源位置和有效裁决区分话题、字面纠偏、业务分歧与未决。此路径不要求先建本地导入索引 | 采用结果进入本单正式责任对象与验收。外方负责建设时仍核本端条件。只取件的请求在回件处结束 |
 
