@@ -130,11 +130,104 @@ export function resolveAuthorizedPath(root, allowedRoots, target) {
   return realTarget;
 }
 
+/** 合法可续办需求编号：CLI 与原生动作共用。 */
+export const VALID_FEATURE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+export const isValidFeatureId = id => typeof id === 'string' && VALID_FEATURE_ID_RE.test(id);
+
+/** 统一文本可读性判断：严格 UTF-8 解码且不含 NUL 字节，避免把二进制文件误当文本预览或导入。 */
+export function isReadableUtf8Text(buf) {
+  if (!Buffer.isBuffer(buf)) return false;
+  if (buf.includes(0)) return false;
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(buf);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 取材、成文和渠道共用系统单身份。显式本地来源由取材入口优先处理。 */
-export const isSystemRequirement = id => typeof id==='string' && /^AR[A-Za-z0-9._-]*$/.test(id);
+export const isSystemRequirement = id => typeof id === 'string' && /^AR[A-Za-z0-9._-]*$/.test(id);
+
+/**
+ * 解析本次实际业务根与读写边界：将实际业务根（受管 `output_root` / `material_dir` 或独立 Feature 目录）与原单号分开。
+ * 直接微型单可落在请求报告下，不强拼 Feature 目录；所有结果均经 `resolveAuthorizedPath` 校验防逃逸。
+ */
+export function resolveBusinessRoot(projectRoot, { feature = null, outputRoot = null, materialDir = null, allowedRoots = null } = {}) {
+  const root = path.resolve(projectRoot || '.');
+  const bounds = allowedRoots?.length ? allowedRoots : [root];
+  if (materialDir) {
+    const abs = resolveAuthorizedPath(root, bounds, materialDir);
+    return { root, kind: 'material_dir', feature: feature || null, businessRoot: abs, businessRel: relDisplay(root, abs) };
+  }
+  if (outputRoot) {
+    const abs = resolveAuthorizedPath(root, bounds, outputRoot);
+    return { root, kind: 'output_root', feature: feature || null, businessRoot: abs, businessRel: relDisplay(root, abs) };
+  }
+  if (!isValidFeatureId(feature)) {
+    throw new Error(`无效需求编号「${feature ?? ''}」：请提供合法单号或显式 outputRoot / materialDir`);
+  }
+  const abs = resolveAuthorizedPath(root, bounds, featureRoot(root, feature));
+  return { root, kind: 'feature', feature, businessRoot: abs, businessRel: relDisplay(root, abs) };
+}
+
+/**
+ * 解析 `story-cli init` 的来源与批次目标：区分可续办单号、显式 `--source-dir` 与仅目录取件（支持含空格目录）。
+ * 目录名不能直接作单号且未提供 `--out` 时，在写前报错并给出可用 `--source-dir` 命令，不伪造虚假可续办单号。
+ */
+export function resolveInitTarget(projectRoot, { locator = '', sourceDir = null, outDir = null } = {}) {
+  const root = path.resolve(projectRoot || '.');
+  const rawLocator = String(locator ?? '').trim();
+  const rawSourceDir = sourceDir ? String(sourceDir).trim() : null;
+  const rawOutDir = outDir ? String(outDir).trim() : null;
+  if (!rawLocator && !rawSourceDir) {
+    throw new Error('请指定需求编号或现有本地材料目录');
+  }
+  const looksLikePath = Boolean(rawLocator && (/[\\/]/.test(rawLocator) || /\s/.test(rawLocator)));
+  const existingLocal = Boolean(rawLocator && !isSystemRequirement(rawLocator) && fs.existsSync(path.resolve(root, rawLocator)));
+  const effectiveSourceDir = rawSourceDir || ((looksLikePath || existingLocal) ? rawLocator : null);
+  const directoryOnly = Boolean(effectiveSourceDir && !rawSourceDir);
+
+  let feature = null;
+  if (!directoryOnly) {
+    if (!isValidFeatureId(rawLocator)) {
+      throw new Error(`无效需求编号「${rawLocator}」：请使用字母数字开头的单号（可含 _ . -），如：story-cli init <单号> --source-dir "${effectiveSourceDir || rawLocator}"`);
+    }
+    feature = rawLocator;
+  } else {
+    const base = path.basename(path.resolve(root, effectiveSourceDir));
+    if (isValidFeatureId(base)) {
+      feature = base;
+    } else if (!rawOutDir) {
+      throw new Error(
+        `目录名「${base}」不能直接作为可续办单号，请指定显式单号并配合 --source-dir（例如：story-cli init <单号> --source-dir "${effectiveSourceDir}"），或通过 --out <批次目录> 指定仅目录取件落点`,
+      );
+    }
+  }
+
+  const resolvedSourceAbs = effectiveSourceDir ? resolveAuthorizedPath(root, [root], effectiveSourceDir) : null;
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  let destAbs;
+  if (rawOutDir) {
+    destAbs = resolveAuthorizedPath(root, [root], rawOutDir);
+  } else {
+    const home = resolveProjectPaths(root, feature).featureRoot;
+    destAbs = resolveAuthorizedPath(root, [root], path.join(home, 'materials', `batch-${stamp}`));
+  }
+  return {
+    root,
+    locator: rawLocator || effectiveSourceDir,
+    feature,
+    resumableFeature: feature,
+    directoryOnly,
+    kind: resolvedSourceAbs ? 'local' : 'auto',
+    sourceDir: resolvedSourceAbs,
+    destDir: destAbs,
+  };
+}
 
 /** 按目标工程 `framework.config.json` 解析需求/Story 常用路径集合（不含写副作用）。 */
-export function resolveProjectPaths(projectRoot, feature) {
+export function resolveProjectPaths(projectRoot, feature, { outputRoot = null } = {}) {
   const root = path.resolve(projectRoot || '.');
   let featuresDir = 'doc/features', extensionDir = 'doc/extensions', configError = null;
   const cfgPath = path.join(root, 'framework.config.json');
@@ -148,13 +241,15 @@ export function resolveProjectPaths(projectRoot, feature) {
       configError = String(e?.message ?? e);
     }
   }
-  const fRel = `${featuresDir}/${feature}`;
-  const featDir = path.join(root, ...fRel.split('/'));
+  const featDir = outputRoot
+    ? resolveAuthorizedPath(root, [root], outputRoot)
+    : path.join(root, ...`${featuresDir}/${feature}`.split('/'));
+  const fRel = outputRoot ? relDisplay(root, featDir) : `${featuresDir}/${feature}`;
   const srcDir = path.join(featDir, 'AR', 'story-src');
   return {
     root, feature, source: isSystemRequirement(feature) ? 'system' : 'local', featuresDir, extensionDir,
     cliCommand: `node ${extensionDir}/devops/base/skills/story/scripts/core/story-cli.mjs`,
-    configError, featureRel: fRel, featureRoot: featDir, srcDir,
+    configError, featureRel: fRel, featureRoot: featDir, outputRoot: featDir, srcDir,
     inboxDir: path.join(featDir, 'inbox'), inboxReadmePath: path.join(featDir, 'inbox', 'README.md'),
     legacyFlowPath: path.join(srcDir, 'story-flow.json'), legacyFlowRel: `${fRel}/AR/story-src/story-flow.json`,
     materialsPath: path.join(srcDir, 'materials.json'), materialsRel: `${fRel}/AR/story-src/materials.json`,

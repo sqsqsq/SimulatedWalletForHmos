@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { loadNative } from '../../../../hooks/shared/framework-access.mjs';
 import {
   atomicWriteJson, canonicalJson, extensionRoot, featureRoot as resolveFeatureRoot,
-  isSystemRequirement, readJsonOrNull, readTextOrNull, relDisplay, resolveAuthorizedPath, resolveProjectPaths, sha256Hex,
+  isReadableUtf8Text, isSystemRequirement, readJsonOrNull, readTextOrNull, relDisplay,
+  resolveAuthorizedPath, resolveProjectPaths, sha256Hex,
 } from '../../../../hooks/shared/paths.mjs';
 const DOCX_SVG = path.join(path.dirname(fileURLToPath(import.meta.url)), 'docx-svg.py');
 const CLASSES = ['RR', 'SR', 'AR', 'UX', 'IMAGES', 'MEETING'];
@@ -29,7 +30,7 @@ const derivedName = k => `${path.posix.basename(k, path.posix.extname(k))}.${sha
 const readPath = (c, l, v, ext = '.md') => `.backups/local/${c}/${l}-v${v}${ext}`;
 const isLocalRef = t => Boolean(t) && !/^[a-z][a-z0-9+.-]*:/i.test(t) && !t.startsWith('#') && !t.startsWith('/');
 const fileDigest = p => (fs.existsSync(p) && fs.statSync(p).isFile() ? sha256Hex(fs.readFileSync(p)) : null);
-const isTextUtf8 = b => { try { new TextDecoder('utf-8', { fatal: true }).decode(b); return true; } catch { return false; } };
+const isTextUtf8 = b => isReadableUtf8Text(b);
 
 const readText = p => readTextOrNull(p);
 function computeMaterialBasisFromDoc(mat) {
@@ -148,7 +149,25 @@ function saveMeetingVersion(featureDir, srcPath, key) {
   if (fs.existsSync(metaPath)) {
     const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));
     if (meta.sha256 !== sha) throw new MaterialError(`会议版本目录 ${folderRel} 已被不同字节占用`);
-    return { folderRel, sha, rawRel: `${folderRel}/raw.md`, rawSha: meta.text_sha256, origRel: `${folderRel}/original.docx`, assets: meta.assets ?? [], reused: true };
+    const origAbs = path.join(folder, 'original.docx');
+    const rawAbs = path.join(folder, 'raw.md');
+    const assetsOk = (meta.assets ?? []).every(a => fileDigest(path.join(featureDir, ...a.path.split('/'))) === a.sha256);
+    if (fileDigest(origAbs) === sha && fileDigest(rawAbs) === meta.text_sha256 && assetsOk) {
+      return { folderRel, sha, rawRel: `${folderRel}/raw.md`, rawSha: meta.text_sha256, origRel: `${folderRel}/original.docx`, assets: meta.assets ?? [], reused: true };
+    }
+    // 原件字节不变但派生阅读件或媒体缺失：只重建缺失件，不改动版本与元数据身份
+    if (!fs.existsSync(origAbs)) fs.writeFileSync(origAbs, blob);
+    const res = runDocxSvg(['--convert', origAbs, '--asset-ref', 'media']);
+    const text = res.text.endsWith('\n') ? res.text : `${res.text}\n`;
+    if (!fs.existsSync(rawAbs)) fs.writeFileSync(rawAbs, text, 'utf-8');
+    for (const [name, b64] of Object.entries(res.media_base64 ?? {})) {
+      const mAbs = path.join(folder, 'media', name);
+      if (!fs.existsSync(mAbs)) {
+        fs.mkdirSync(path.dirname(mAbs), { recursive: true });
+        fs.writeFileSync(mAbs, Buffer.from(b64, 'base64'));
+      }
+    }
+    return { folderRel, sha, rawRel: `${folderRel}/raw.md`, rawSha: meta.text_sha256, origRel: `${folderRel}/original.docx`, assets: meta.assets ?? [], reused: true, repaired: true };
   }
   const res = runDocxSvg(['--convert', srcPath, '--asset-ref', 'media']), text = res.text.endsWith('\n') ? res.text : `${res.text}\n`;
   fs.mkdirSync(folder, { recursive: true });
@@ -178,22 +197,38 @@ function writeCombinedDrafts(featureDir, manifest) {
     if (!groups.has(tgt)) groups.set(tgt, []);
     groups.get(tgt).push({ sort: `${it.kind === 'system' ? 0 : 1}:${title}`, title, body, comp: `${it.id}@${it.version}` });
   }
-  const written = [], held = [];
+  const written = [], held = [], heldDetails = [];
   for (const [tgt, list] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
     list.sort((a, b) => a.sort.localeCompare(b.sort));
     const text = `${[GEN_MARK, '', ...list.flatMap(x => [`## ${x.title}`, '', demote(x.body.trim(), 2), ''])].join('\n').trimEnd()}\n`;
     const buf = Buffer.from(text, 'utf-8'), sha = sha256Hex(buf), comps = list.map(x => x.comp);
     const prevList = manifest.drafts[tgt]?.versions ?? [], last = prevList.at(-1) ?? null, tPath = path.join(featureDir, ...tgt.split('/')), have = fileDigest(tPath);
-    if (have && have !== sha && have !== last?.current_sha256) { held.push(tgt); continue; }
+    if (have && have !== sha && have !== last?.current_sha256) {
+      held.push(tgt);
+      heldDetails.push({
+        path: tgt,
+        human_sha256: have,
+        previous_generated_sha256: last?.current_sha256 ?? null,
+        incoming_sha256: sha,
+        incoming_components: comps,
+      });
+      continue;
+    }
     if (have !== sha) { fs.mkdirSync(path.dirname(tPath), { recursive: true }); fs.writeFileSync(tPath, buf); written.push(tgt); }
-    if (last && last.current_sha256 === sha && canonicalJson(last.components) === canonicalJson(comps)) continue;
+    if (last && last.current_sha256 === sha && canonicalJson(last.components) === canonicalJson(comps)) {
+      if (last.readable?.path && fileDigest(path.join(featureDir, ...last.readable.path.split('/'))) !== last.readable.sha256) {
+        const proj = Buffer.from(reroot(text, path.posix.dirname(tgt), path.posix.dirname(last.readable.path)), 'utf-8');
+        writeOnce(featureDir, last.readable.path, proj);
+      }
+      continue;
+    }
     const ver = (last?.version ?? 0) + 1, stable = readPath(DRAFT_CLS[tgt], `${safeLabel(path.posix.basename(tgt, '.md'))}-聚合`, ver);
     const proj = Buffer.from(reroot(text, path.posix.dirname(tgt), path.posix.dirname(stable)), 'utf-8');
     writeOnce(featureDir, stable, proj);
     manifest.drafts[tgt] = { versions: [...prevList, { version: ver, current_sha256: sha, readable: { path: stable, sha256: sha256Hex(proj) }, components: comps, generated_at: nowIso() }] };
     for (const it of manifest.items) if (comps.includes(`${it.id}@${it.version}`)) it.adopted = { ...(it.adopted ?? {}), draft: tgt, stable_draft: stable, stable_sha256: sha256Hex(proj) };
   }
-  return { written, held };
+  return { written, held, heldDetails };
 }
 
 const MD_EXTS = new Set(['.md', '.markdown']);
@@ -239,7 +274,10 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     const prev = manifest.items.find(it => (r
       ? it.id === `system:${r.role}:${r.ticket}`
       : (it.source?.inbox_path === key || it.id === `local:${key}` || it.id === `meeting:${key}`)));
-    if (prev && prev.class !== cls) problems.push(`「${key}」已作为 ${prev.class} 导入（${prev.id}），不可直接改归为 ${cls}`);
+    if (prev && prev.class !== cls) {
+      const usage = prev.adopted?.draft ? `，关联草稿 ${prev.adopted.draft}` : '';
+      problems.push(`「${key}」已作为 ${prev.class} 导入（${prev.id}@v${prev.version}${usage}），不可借同键或 --retire 直接改归为 ${cls}；如需建立独立新来源请另存为新路径并按新采用决定办理`);
+    }
     if (cls !== 'MEETING' && MD_EXTS.has(path.extname(full).toLowerCase())) problems.push(...missingMdImageProblems(key, full, keyMap, manifest.items));
   }
   if (problems.length) throw new MaterialError(problems.join('\n'));
@@ -269,7 +307,43 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
       continue;
     }
     if (sameSrc) {
-      reused.push({ file: key, id: sid, version: cur.version }); continue;
+      // 复用原件前核实原件留存、转换阅读件与关联图片仍可打开；仅当缺失时按同版原件重建缺件，不升版、不覆盖人改
+      const repaired = [];
+      if (cur.source?.path && fileDigest(path.join(featureDir, ...cur.source.path.split('/'))) !== cur.source.sha256) {
+        writeOnce(featureDir, cur.source.path, blob);
+        repaired.push(cur.source.path);
+      }
+      const readingMissing = Boolean(cur.reading?.path && fileDigest(path.join(featureDir, ...cur.reading.path.split('/'))) !== cur.reading.sha256);
+      const assetsMissing = (cur.assets ?? []).some(a => fileDigest(path.join(featureDir, ...a.path.split('/'))) !== a.sha256);
+      if (readingMissing || assetsMissing) {
+        if (IMG_EXTS.has(ext) && cur.assets?.[0]?.path) {
+          writeOnce(featureDir, cur.assets[0].path, blob);
+          repaired.push(cur.assets[0].path);
+        } else if (ext === '.docx') {
+          const converted = runDocxSvg(['--convert', full, '--asset-ref', '@media']);
+          const folder = `assets/${derivedName(r ? label : key)}`, mNames = {};
+          for (const [mName, b64] of Object.entries(converted.media_base64 ?? {})) {
+            const mBuf = Buffer.from(b64, 'base64'), mRel = `${folder}/${storedName(mName, mBuf)}`;
+            mNames[mName] = mRel;
+            if (fileDigest(path.join(featureDir, ...mRel.split('/'))) !== sha256Hex(mBuf)) {
+              writeOnce(featureDir, mRel, mBuf);
+              repaired.push(mRel);
+            }
+          }
+          if (readingMissing && cur.reading?.path) {
+            const hereDir = path.posix.dirname(cur.reading.path);
+            const md = relinkMd(converted.text, p => (p.startsWith('@media/') && mNames[p.slice(7)] ? path.posix.relative(hereDir, mNames[p.slice(7)]) : null));
+            const rBuf = Buffer.from(md.endsWith('\n') ? md : `${md}\n`, 'utf-8');
+            writeOnce(featureDir, cur.reading.path, rBuf);
+            repaired.push(cur.reading.path);
+          }
+        } else if (readingMissing && cur.reading?.path) {
+          writeOnce(featureDir, cur.reading.path, blob);
+          repaired.push(cur.reading.path);
+        }
+      }
+      reused.push({ file: key, id: sid, version: cur.version, ...(repaired.length ? { repaired } : {}) });
+      continue;
     }
     const ver = (cur?.version ?? 0) + 1, hereDir = `.backups/local/${cls}`, assets = [];
     let origRel = keptPath(key, blob), readingObj = null;
@@ -325,7 +399,20 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     }
   }
   for (const m of mdEntries) {
-    if (!mdChanged.has(m.key)) { reused.push({ file: m.key, id: m.sid, version: m.cur.version }); continue; }
+    if (!mdChanged.has(m.key)) {
+      const repaired = [];
+      if (m.cur?.source?.path && fileDigest(path.join(featureDir, ...m.cur.source.path.split('/'))) !== m.cur.source.sha256) {
+        writeOnce(featureDir, m.cur.source.path, m.blob);
+        repaired.push(m.cur.source.path);
+      }
+      if (m.cur?.reading?.path && fileDigest(path.join(featureDir, ...m.cur.reading.path.split('/'))) !== m.cur.reading.sha256) {
+        const { rRel, rBuf } = renderMdBuf(m);
+        writeOnce(featureDir, rRel, rBuf);
+        repaired.push(rRel);
+      }
+      reused.push({ file: m.key, id: m.sid, version: m.cur.version, ...(repaired.length ? { repaired } : {}) });
+      continue;
+    }
     const ver = (m.cur?.version ?? 0) + 1, origRel = keptPath(m.key, m.blob);
     writeOnce(featureDir, origRel, m.blob);
     const { rRel, rBuf } = renderMdBuf(m), rSha = sha256Hex(rBuf);
@@ -346,21 +433,35 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     manifest.items = [...manifest.items.filter(it => it.id !== id), { id, kind: 'direct', class: cls, label, version: ver, dir: `${label}-v${ver}`, sha256: sha, acquired_at: nowIso(), source: { path: rel, direct_path: rel, sha256: sha }, reading: { path: readRel, sha256: sha }, assets: [], history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [] }];
     direct.push(rel);
   }
-  const { written: drafts, held } = writeCombinedDrafts(featureDir, manifest);
+  const { written: drafts, held, heldDetails } = writeCombinedDrafts(featureDir, manifest);
   manifest.items.sort((a, b) => a.id.localeCompare(b.id));
   const digestRows = manifest.items.filter(it => it.kind !== 'answer').map(it => (it.kind === 'meeting' ? [it.id, it.source?.sha256] : [it.id, it.source?.sha256, it.reading?.sha256 ?? null, (it.assets ?? []).map(a => a.sha256).sort()])).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
   manifest.digest = `sha256:${sha256Hex(canonicalJson(digestRows)).slice(0, 16)}`;
   atomicWriteJson(path.join(featureDir, 'AR', 'story-src', 'materials.json'), manifest);
   const materialBasis = computeMaterialBasisFromDoc(manifest);
   const inventoryPath = `${posix(path.relative(path.resolve(projectRoot), featureDir))}/AR/story-src/materials.json`;
-  return { ok: true, feature, digest: manifest.digest, material_basis: materialBasis, inventory_path: inventoryPath, imported, reused, meetings, drafts, held, direct };
+  return {
+    ok: true, feature, digest: manifest.digest, material_basis: materialBasis, inventory_path: inventoryPath,
+    imported, reused, meetings, drafts, held, ...(heldDetails.length ? { held_details: heldDetails } : {}), direct,
+  };
 }
 
 export function previewSource(filePath) {
   const full = path.resolve(filePath);
   if (!fs.existsSync(full) || !fs.statSync(full).isFile()) throw new MaterialError(`「${filePath}」不存在`);
-  return path.extname(full).toLowerCase() === '.docx' ? runDocxSvg(['--preview', full])
-    : { ok: true, file: path.basename(full), kind: 'text', text: fs.readFileSync(full, 'utf-8'), images: [] };
+  const ext = path.extname(full).toLowerCase();
+  if (ext === '.docx') return runDocxSvg(['--preview', full]);
+  const buf = fs.readFileSync(full);
+  if (BATCH_IMAGES.has(ext)) {
+    return {
+      ok: true, file: path.basename(full), path: full, kind: 'image',
+      bytes: buf.length, sha256: sha256Hex(buf), images: [path.basename(full)],
+    };
+  }
+  if (!isReadableUtf8Text(buf)) {
+    throw new MaterialError(`「${filePath}」包含无效字节或非 UTF-8 文本，无法作为文本预览`);
+  }
+  return { ok: true, file: path.basename(full), kind: 'text', text: buf.toString('utf-8'), images: [] };
 }
 
 export function retireSource(projectRoot, feature, key, { featureDir: explicitDir = null } = {}) {
@@ -1056,7 +1157,7 @@ export function acquire(source, destination, options = null) {
   const destAbs = resolveAuthorizedPath(projectRoot, allowedRoots, rawDest);
   if (destAbs === projectRoot) throw new MaterialError('请指定工程内独立批次目录');
   const locator = String(source?.locator ?? source?.feature ?? '').trim();
-  const feature = String(source?.feature ?? locator).trim();
+  const feature = source?.feature === null ? null : String(source?.feature ?? locator).trim() || null;
   const requestedKind = String(source?.kind ?? 'auto').trim().toLowerCase();
   const explicitSourceDir = source?.sourceDir ? path.resolve(projectRoot, String(source.sourceDir)) : null;
   const isLocal = requestedKind === 'local'
@@ -1065,7 +1166,7 @@ export function acquire(source, destination, options = null) {
 
   const acquiredAt = nowIso();
   fs.mkdirSync(destAbs, { recursive: true });
-  const batch = { mode: isLocal ? 'local' : 'system', feature, locator, acquired_at: acquiredAt,
+  const batch = { mode: isLocal ? 'local' : 'system', feature, resumable_feature: feature, locator, acquired_at: acquiredAt,
     destination: relDisplay(projectRoot, destAbs), items: [], images: [], originals: [], reviews: [],
     missing: [], remote_baseline: null };
   const files = [];

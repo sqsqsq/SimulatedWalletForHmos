@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { extensionRoot, resolveAuthorizedPath, resolveProjectPaths, relDisplay } from '../../../../hooks/shared/paths.mjs';
+import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, resolveInitTarget, resolveProjectPaths, relDisplay } from '../../../../hooks/shared/paths.mjs';
 import { readBlueprint } from '../../../../hooks/shared/framework-access.mjs';
 import {
   MaterialError, resolveAdoptedMaterials, acquire, importSources,
@@ -120,28 +120,24 @@ function resolveFeedbackHandoff(projectRoot, rawMessage) {
 }
 
 function handleInit(projectRoot, feature, values, jsonMode) {
-  const paths = resolveProjectPaths(projectRoot, feature);
-  const explicitOut = values.get('--out') || null;
-  const sourceDir = values.get('--source-dir')
-    || (/[\\/]/.test(feature) || (paths.source === 'local' && fs.existsSync(path.resolve(projectRoot, feature))) ? feature : null);
-  const id = sourceDir === feature ? path.basename(path.resolve(projectRoot, feature)) : feature;
-  if (!id || /[\\/\0]/.test(id) || ['.', '..'].includes(id)) throw new MaterialError('请输入有效编号或现有材料目录');
-  const home = resolveProjectPaths(projectRoot, id).featureRoot;
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const destDir = explicitOut ? path.resolve(projectRoot, explicitOut) : path.join(home, 'materials', `batch-${stamp}`);
+  const target = resolveInitTarget(projectRoot, {
+    locator: feature,
+    sourceDir: values.get('--source-dir') || null,
+    outDir: values.get('--out') || null,
+  });
   const res = acquire(
     {
       projectRoot,
-      feature: id,
-      locator: feature,
-      kind: sourceDir ? 'local' : 'auto',
-      ...(sourceDir ? { sourceDir } : {}),
+      feature: target.feature,
+      locator: target.locator,
+      kind: target.kind,
+      ...(target.sourceDir ? { sourceDir: target.sourceDir } : {}),
       ...(values.get('--token') ? { token: values.get('--token') } : {}),
     },
-    destDir,
+    target.destDir,
     { allowedRoots: [projectRoot] },
   );
-  emit(res, jsonMode, formatInitText(res, id));
+  emit(res, jsonMode, formatInitText(res, target.feature ?? target.locator));
   return res.ok ? 0 : 1;
 }
 
@@ -234,7 +230,7 @@ async function run() {
     return previewSource(path.resolve(projectRoot, values.get('--preview')));
   }
   if (!feature) return fail('missing_feature', '请指定 --feature 或取件目录');
-  if (cmd !== 'init' && !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(feature)) {
+  if (cmd !== 'init' && !isValidFeatureId(feature)) {
     return fail('invalid_feature_id', `无效需求编号：${feature}`);
   }
   if (cmd === 'init') return handleInit(projectRoot, feature, values, jsonMode);

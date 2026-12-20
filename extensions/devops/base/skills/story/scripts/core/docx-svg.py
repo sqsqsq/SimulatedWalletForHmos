@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import json
 import math
 import re
@@ -11,6 +12,8 @@ import sys
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg"}
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 R, A, V = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}", "{http://schemas.openxmlformats.org/drawingml/2006/main}", "{urn:schemas-microsoft-com:vml}"
@@ -76,6 +79,30 @@ def _blocks(node: ET.Element, styles: dict[str, str], rels: dict[str, str], aref
     return out
 
 
+def _extract_comments(zf: zipfile.ZipFile) -> list[str]:
+    if "word/comments.xml" not in zf.namelist():
+        return []
+    try:
+        root = ET.fromstring(zf.read("word/comments.xml"))
+    except (KeyError, ET.ParseError):
+        return []
+    notes = []
+    for cm in root.findall(f"{W}comment"):
+        cid = cm.get(f"{W}id", "").strip()
+        author = cm.get(f"{W}author", "").strip()
+        date = cm.get(f"{W}date", "").strip()
+        parts = []
+        for p in cm.findall(f"{W}p"):
+            line = "".join((t.text or "") for t in p.iter(f"{W}t")).strip()
+            if line:
+                parts.append(line)
+        body = " ".join(parts).strip()
+        if body:
+            meta = " ".join(x for x in (f"#{cid}" if cid else "", author, date) if x)
+            notes.append(f"- [{meta}] {body}" if meta else f"- {body}")
+    return notes
+
+
 def docx_to_markdown(path: Path, aref: str) -> tuple[str, dict[str, bytes]]:
     try:
         with zipfile.ZipFile(path) as zf:
@@ -87,13 +114,36 @@ def docx_to_markdown(path: Path, aref: str) -> tuple[str, dict[str, bytes]]:
             styles = {st.get(f"{W}styleId", ""): st.find(f"{W}name").get(f"{W}val", "")
                       for st in (ET.fromstring(zf.read("word/styles.xml")).findall(f"{W}style") if "word/styles.xml" in zf.namelist() else [])
                       if st.find(f"{W}name") is not None}
+            comments = _extract_comments(zf)
     except (zipfile.BadZipFile, KeyError, ET.ParseError, OSError) as exc:
         raise ValueError(f"「{path.name}」无法解析（{type(exc).__name__}）") from exc
     if body is None: raise ValueError(f"「{path.name}」正文缺失")
     gaps: set[str] = set()
     blocks = _blocks(body, styles, rels, aref, gaps)
     if gaps: raise ValueError(f"「{path.name}」含无法转换结构：{'、'.join(sorted(gaps))}")
+    if comments:
+        blocks.append("## 批注\n\n" + "\n".join(comments))
     return "\n\n".join(blocks), {n: blobs[n] for n in sorted({v for v in rels.values() if v in blobs})}
+
+
+def preview_file(p: Path) -> dict:
+    if not p.is_file():
+        raise ValueError(f"「{p}」不存在")
+    ext = p.suffix.lower()
+    if ext == ".docx":
+        txt, blobs = docx_to_markdown(p, ".")
+        return {"ok": True, "file": p.name, "kind": "docx", "text": txt, "images": sorted(blobs)}
+    raw = p.read_bytes()
+    if ext in IMAGE_EXTS:
+        return {"ok": True, "file": p.name, "kind": "image", "bytes": len(raw),
+                "sha256": hashlib.sha256(raw).hexdigest(), "images": [p.name]}
+    if b"\x00" in raw:
+        raise ValueError(f"「{p.name}」包含 NUL 二进制字节，不是可读 UTF-8 文本")
+    try:
+        txt = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"「{p.name}」包含无效 UTF-8 字节，无法作为文本预览（{exc.reason}）") from exc
+    return {"ok": True, "file": p.name, "kind": "text", "text": txt, "images": []}
 
 
 def _svg_refs(root: ET.Element) -> list[str]:
@@ -155,13 +205,7 @@ def main() -> int:
         except (AttributeError, ValueError): pass
     try:
         if args.preview:
-            p = Path(args.preview)
-            if not p.is_file(): raise ValueError(f"「{p}」不存在")
-            if p.suffix.lower() != ".docx":
-                print(json.dumps({"ok": True, "file": p.name, "kind": "text", "text": p.read_text(encoding="utf-8", errors="replace"), "images": []}, ensure_ascii=False))
-            else:
-                txt, blobs = docx_to_markdown(p, ".")
-                print(json.dumps({"ok": True, "file": p.name, "kind": "docx", "text": txt, "images": sorted(blobs)}, ensure_ascii=False))
+            print(json.dumps(preview_file(Path(args.preview)), ensure_ascii=False))
             return 0
         if args.convert:
             txt, blobs = docx_to_markdown(Path(args.convert), args.asset_ref)

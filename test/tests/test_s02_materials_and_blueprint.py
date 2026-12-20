@@ -903,6 +903,137 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual("pkg/devops/adapters/skills/feedback/SKILL.md", fb_skill_res["skill_path"])
         self.assertEqual(raw_msg, fb_skill_res["message"])
 
+    def test_s02_source_identity_lossless_preview_and_repair(self) -> None:
+        """S02：带空格目录身份、二进制拒预览、图片预览、Word 批注无损转换、缺件重建、人改保护与 retire 防改类。"""
+        ws = _make_workspace(self.root / "s02-ws", with_adapters=False)
+        cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+        docx_svg = ws / "doc/extensions/devops/base/skills/story/scripts/core/docx-svg.py"
+
+        # 1) 带空格目录：无 --out 拒绝且给出 --source-dir 命令；有 --out 仅目录取件不造假单号；显式单号 + --source-dir 正常
+        space_dir = ws / "my docs" / "需求 说明"
+        space_dir.mkdir(parents=True)
+        (space_dir / "说明 1.md").write_text("# 带空格目录正文\n\n余额告警阈值 50 元。\n", encoding="utf-8")
+
+        p_no_out = _run(["node", str(cli), "init", "my docs/需求 说明", "--json"], ws)
+        self.assertNotEqual(0, p_no_out.returncode)
+        no_out_data = json.loads(p_no_out.stdout)
+        self.assertIn("--source-dir", no_out_data["error"]["observed"])
+
+        p_dir_only = _run(["node", str(cli), "init", "my docs/需求 说明", "--out", "batches/dir-only", "--json"], ws)
+        self.assertEqual(0, p_dir_only.returncode, p_dir_only.stdout + p_dir_only.stderr)
+        dir_only = json.loads(p_dir_only.stdout)
+        self.assertTrue(dir_only["ok"])
+        self.assertIsNone(dir_only["resumable_feature"])
+        self.assertEqual("my docs/需求 说明", dir_only["locator"])
+        self.assertEqual(1, len(dir_only["items"]))
+        self.assertIn("余额告警阈值", (ws / dir_only["items"][0]["readable_path"]).read_text(encoding="utf-8"))
+
+        p_named = _run(["node", str(cli), "init", "K20", "--source-dir", "my docs/需求 说明", "--json"], ws)
+        self.assertEqual(0, p_named.returncode, p_named.stdout + p_named.stderr)
+        named_res = json.loads(p_named.stdout)
+        self.assertEqual("K20", named_res["resumable_feature"])
+
+        # 2) 二进制不可解码文件：story-cli --preview 与 docx-svg.py --preview 均须报错，严禁把替换字符当成功
+        fid = "S02CASE"
+        inbox = ws / "doc/features" / fid / "inbox"
+        inbox.mkdir(parents=True)
+        bad_bin = inbox / "corrupt.txt"
+        bad_bin.write_bytes(b"\xff\xfe\x00\x80bad-binary")
+        p_prev_bin = _run(["node", str(cli), "import", "--feature", fid, "--preview", f"doc/features/{fid}/inbox/corrupt.txt", "--json"], ws)
+        self.assertNotEqual(0, p_prev_bin.returncode)
+        self.assertFalse(json.loads(p_prev_bin.stdout)["ok"])
+        p_py_bin = _run([sys.executable, "-X", "utf8", str(docx_svg), "--preview", str(bad_bin)], ws)
+        self.assertNotEqual(0, p_py_bin.returncode)
+        self.assertFalse(json.loads(p_py_bin.stdout)["ok"])
+        self.assertFalse((ws / "doc/features" / fid / "AR/story-src/materials.json").exists(), "预览不得建立登记")
+        bad_bin.unlink()
+
+        # 3) 图片预览返回 kind=image 与真实字节摘要，不按文本解码
+        img_file = inbox / "screen.png"
+        img_file.write_bytes(PNG_1X1)
+        p_prev_img = _run(["node", str(cli), "import", "--feature", fid, "--preview", f"doc/features/{fid}/inbox/screen.png", "--json"], ws)
+        self.assertEqual(0, p_prev_img.returncode, p_prev_img.stdout + p_prev_img.stderr)
+        img_meta = json.loads(p_prev_img.stdout)
+        self.assertEqual("image", img_meta["kind"])
+        self.assertEqual(hashlib.sha256(PNG_1X1).hexdigest(), img_meta["sha256"])
+
+        # 4) 含批注 .docx 无损转换保留正文与批注
+        docx_path = inbox / "spec.docx"
+        with zipfile.ZipFile(docx_path, "w") as zf:
+            zf.writestr("word/document.xml", (
+                '<?xml version="1.0"?>'
+                '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:body><w:p><w:r><w:t>主体条款：单日限额 200 元</w:t></w:r></w:p></w:body></w:document>'
+            ))
+            zf.writestr("word/comments.xml", (
+                '<?xml version="1.0"?>'
+                '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:comment w:id="1" w:author="产品负责人"><w:p><w:r><w:t>灰度阶段先按 100 元控制</w:t></w:r></w:p></w:comment>'
+                '</w:comments>'
+            ))
+        p_prev_docx = _run(["node", str(cli), "import", "--feature", fid, "--preview", f"doc/features/{fid}/inbox/spec.docx", "--json"], ws)
+        self.assertEqual(0, p_prev_docx.returncode, p_prev_docx.stdout + p_prev_docx.stderr)
+        docx_prev = json.loads(p_prev_docx.stdout)
+        self.assertIn("单日限额 200 元", docx_prev["text"])
+        self.assertIn("灰度阶段先按 100 元控制", docx_prev["text"])
+
+        # 5) 导入后：原件不变但派生阅读件丢失 -> 只重建缺件且不升版；人工改写阅读稿 -> 进入 held 与 held_details 不覆盖
+        (inbox / ".classify.json").write_text(json.dumps({"spec.docx": "RR", "screen.png": "UX"}), encoding="utf-8")
+        p_imp1 = _run(["node", str(cli), "import", "--feature", fid, "--json"], ws)
+        self.assertEqual(0, p_imp1.returncode, p_imp1.stdout + p_imp1.stderr)
+        mat_path = ws / "doc/features" / fid / "AR/story-src/materials.json"
+        mat1 = json.loads(mat_path.read_text(encoding="utf-8"))
+        spec_item = next(it for it in mat1["items"] if it["id"] == "local:spec.docx")
+        reading_file = ws / "doc/features" / fid / spec_item["reading"]["path"]
+        saved_reading = reading_file.read_bytes()
+        reading_file.unlink()
+        self.assertFalse(reading_file.exists())
+
+        # 人工改动聚合稿 RR/prd.md，同时验证缺件重建与人改保留
+        prd_file = ws / "doc/features" / fid / "RR/prd.md"
+        human_prd = "# 人工补充后的 PRD\n\n保留人工裁决。\n"
+        prd_file.write_text(human_prd, encoding="utf-8")
+        p_imp2 = _run(["node", str(cli), "import", "--feature", fid, "--json"], ws)
+        self.assertEqual(0, p_imp2.returncode, p_imp2.stdout + p_imp2.stderr)
+        imp2 = json.loads(p_imp2.stdout)
+        self.assertTrue(reading_file.is_file(), "原件未变、阅读件丢失时应只重建缺件")
+        self.assertEqual(saved_reading, reading_file.read_bytes())
+        reused_spec = next(r for r in imp2["reused"] if r["id"] == "local:spec.docx")
+        self.assertEqual(1, reused_spec["version"], "重建缺件不得错误升版")
+        self.assertIn(spec_item["reading"]["path"], reused_spec.get("repaired", []))
+        self.assertEqual(human_prd, prd_file.read_text(encoding="utf-8"), "人工改动不得被缓存覆盖")
+        self.assertIn("RR/prd.md", imp2["held"])
+        self.assertTrue(any(d["path"] == "RR/prd.md" and d["human_sha256"] and d["incoming_sha256"] for d in imp2.get("held_details", [])))
+
+        # 6) --retire 移出收件箱后，不抹登记、不许同键强改类别
+        p_ret = _run(["node", str(cli), "import", "--feature", fid, "--retire", "spec.docx", "--json"], ws)
+        self.assertEqual(0, p_ret.returncode, p_ret.stdout + p_ret.stderr)
+        self.assertFalse(docx_path.exists())
+        (inbox / "spec.docx").write_bytes((ws / "doc/features" / fid / json.loads(p_ret.stdout)["backup"]).read_bytes())
+        (inbox / ".classify.json").write_text(json.dumps({"spec.docx": "SR", "screen.png": "UX"}), encoding="utf-8")
+        p_reclass = _run(["node", str(cli), "import", "--feature", fid, "--json"], ws)
+        self.assertNotEqual(0, p_reclass.returncode, "--retire 后不得借同键强改类别")
+        self.assertIn("已作为 RR 导入", p_reclass.stdout)
+
+        # 7) paths.mjs resolveBusinessRoot 将受管 output_root 与单号分开并拦截越界与联接逃逸
+        paths_mjs = (ws / "doc/extensions/devops/base/hooks/shared/paths.mjs").resolve().as_uri()
+        probe = (
+            "const { resolveBusinessRoot } = await import(process.argv[1]);"
+            "const root = process.argv[2];"
+            "const direct = resolveBusinessRoot(root, { feature: 'AR1', outputRoot: 'doc/reports/direct-req-1' });"
+            "let escaped = false, junctionEscaped = false;"
+            "try { resolveBusinessRoot(root, { feature: 'AR1', outputRoot: '../outside' }); } catch { escaped = true; }"
+            "try { resolveBusinessRoot(root, { feature: 'AR1', outputRoot: 'framework/harness/reports/req-1' }); } catch { junctionEscaped = true; }"
+            "console.log(JSON.stringify({ kind: direct.kind, rel: direct.businessRel, escaped, junctionEscaped }));"
+        )
+        p_bus = _run(["node", "--input-type=module", "-e", probe, paths_mjs, str(ws)], ws)
+        self.assertEqual(0, p_bus.returncode, p_bus.stdout + p_bus.stderr)
+        bus = json.loads(p_bus.stdout)
+        self.assertEqual("output_root", bus["kind"])
+        self.assertEqual("doc/reports/direct-req-1", bus["rel"])
+        self.assertTrue(bus["escaped"])
+        self.assertTrue(bus["junctionEscaped"])
+
 
 if __name__ == "__main__":
     unittest.main()

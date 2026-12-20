@@ -1689,6 +1689,27 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 S01 离线实装实证，消费模型自主归类另证
     scenario: S1-1
+  ? test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s02_source_identity_lossless_preview_and_repair
+  : group: A
+    clauses:
+    - A1
+    - A2
+    - A3
+    - A4
+    - E1
+    - H3
+    stage: S1
+    capability: 来源身份、无损转换与缺件重建
+    guard: 带空格目录造假单号、二进制误预览、缺件假复用、人改被覆盖与 retire 改类
+    entry: story-cli init/import/--preview/--retire、docx-svg.py、paths.mjs resolveBusinessRoot
+    upstream: 离线候选 Maison 3.1.0 与隔离消费仓
+    consequence: 二进制拒预览、批注与图无损保留、缺阅读件仅重建不升版、人改保留于 held_details
+    legal_variant: 带空格目录显式 --out 与 --source-dir、图片预览、直接 output_root 越界拦截
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S02 离线实证
+    scenario: S1-2
   test_figure_view.py::ExistingFigures::test_first_enhancement_from_status_and_back:
     group: B
     clauses:
