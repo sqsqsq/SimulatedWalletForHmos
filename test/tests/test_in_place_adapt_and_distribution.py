@@ -231,7 +231,7 @@ class S10DistributionAndFrameworkContractTests(unittest.TestCase):
         self.assertEqual(0, p_tok.returncode, p_tok.stdout + p_tok.stderr)
         mcp_token = p_tok.stdout.strip()
         self.assertTrue(mcp_token)
-        p_local = run_clean(["node", str(biz_scripts / "story.js"), "fetch", "ISSUE-1", mcp_token, "--project-root", str(biz)], biz)
+        p_local = run_clean(["node", str(biz_scripts / "story.js"), "fetch", "ISSUE-1", "--project-root", str(biz)], biz)
         self.assertNotEqual(0, p_local.returncode)
         self.assertIn("本地需求", p_local.stderr)
         self.assertEqual(before_sha, tree(biz_devops / "adapters"))

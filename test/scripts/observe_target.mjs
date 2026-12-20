@@ -457,6 +457,15 @@ if (storyInitiated) {
       else if (comp.complete && comp.result?.status === 'archived') state = 'archived';
       else if (comp.complete && comp.result?.status === 'local') state = reviewVerified ? 'local_reviewed' : 'local_unreviewed';
       const reqRel = path.relative(root, path.resolve(root, storyRequest.options.requestFile)).replace(/\\/g, '/');
+      let attachments = [];
+      try {
+        const artifactsMod = native.module('scripts/utils/story-publication-artifacts.ts');
+        if (pubDoc?.draft && typeof artifactsMod?.storyArchiveAttachments === 'function') {
+          attachments = artifactsMod.storyArchiveAttachments(pubDoc.draft) ?? [];
+        }
+      } catch {
+        attachments = (pubDoc?.draft?.resources ?? []).filter(r => r?.remote_name && r?.sha256);
+      }
       out.story_publication = {
         request_file: reqRel,
         state,
@@ -468,6 +477,7 @@ if (storyInitiated) {
         output_root: desc?.output_root ?? pubDoc?.output_root ?? null,
         document: comp?.result?.document ?? desc?.document ?? pubDoc?.draft?.document?.path ?? null,
         result_status: comp?.result?.status ?? null,
+        attachments: attachments.map(a => ({ path: a.path ?? null, remote_name: a.remote_name, sha256: a.sha256 })),
       };
     } else if (reqState.gap) {
       out.story_publication = { state: 'unreadable', error: reqState.gap };

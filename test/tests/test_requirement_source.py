@@ -75,7 +75,7 @@ class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
 
             # 2) 对接层侧：系统可达时也在访问系统之前拒绝本地票，批次目录与取材回执都不产生
             for cmd in ("fetch", "archive", "restore"):
-                code, out, err = run_story(cmd, "ISSUE-206", mcp_token, "--out", "doc/features/ISSUE-206/inbox/fetch-local",
+                code, out, err = run_story(cmd, "ISSUE-206", "--out", "doc/features/ISSUE-206/inbox/fetch-local",
                                            "--project-root", str(root), system=system)
                 self.assertNotEqual(0, code, cmd)
                 self.assertIsNone(out, cmd)
@@ -95,7 +95,7 @@ class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
             code, retired_next, _ = core("next", "--feature", "AR90006")
             self.assertEqual(1, code)
             self.assertEqual("retired_command", retired_next["error"]["rule"])
-            code, out, err = run_story("fetch", "AR90006", mcp_token, "--out", "doc/features/AR90006/inbox/fetch-1",
+            code, out, err = run_story("fetch", "AR90006", "--out", "doc/features/AR90006/inbox/fetch-1",
                                        "--project-root", str(root), system=system)
             self.assertEqual(0, code, err)
             self.assertEqual((True, 3, 0, "SR90006", "RR90006"),
@@ -113,7 +113,7 @@ class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
             self.assertFalse((feat / "AR" / "story-src" / "fetched.json").exists())
 
             # 4) 系统上查无此单的 AR 编号仍是系统票的失败，不降级成本地
-            code, out, err = run_story("fetch", "AR-not-exist", mcp_token, "--out", "doc/features/AR-not-exist/inbox/fetch-1",
+            code, out, err = run_story("fetch", "AR-not-exist", "--out", "doc/features/AR-not-exist/inbox/fetch-1",
                                        "--project-root", str(root), system=system)
             self.assertNotEqual(0, code)
             self.assertFalse(out["success"])

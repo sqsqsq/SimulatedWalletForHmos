@@ -288,29 +288,24 @@ def story_submitted(
 
     entry = items.get("AR-design.md") or {}
     local_sha = entry.get("local_sha256")
+    expected_remote_doc_sha = entry.get("expected_remote_body_sha256") or story_sha
     readback_sha = (entry.get("readback") or {}).get("sha256")
     missing: list[str] = []
-    if local_sha != story_sha or readback_sha != story_sha:
-        missing.append(f"publish.json 中 AR-design.md 的本地或读回摘要与当前 AR/story.md（{story_sha[:16]}）不符")
+    if local_sha != story_sha or readback_sha != expected_remote_doc_sha:
+        missing.append(f"publish.json 中 AR-design.md 的本地或读回摘要与当前正文（{story_sha[:16]}）不符")
 
-    design = "design-review.md" in items
-    if design:
-        proj_path = (root / features_dir / feature / "blueprint" / "component-blueprint.review.md")
-        if not proj_path.is_file():
-            proj_path = feature_root / "blueprint" / "component-blueprint.review.md"
-        try:
-            proj_bytes = proj_path.read_bytes()
-        except OSError as exc:
-            missing.append(f"发布记录包含设计参考附件，但读不出 blueprint/component-blueprint.review.md（{exc}）")
-            proj_bytes = None
-        if proj_bytes is not None:
-            proj_sha = _sha256_hex(proj_bytes)
-            d_entry = items.get("design-review.md") or {}
-            if d_entry.get("local_sha256") != proj_sha or (d_entry.get("readback") or {}).get("sha256") != proj_sha:
-                missing.append(f"publish.json 中 design-review.md 的本地或读回摘要与当前投影（{proj_sha[:16]}）不符")
+    # 逐项核对宿主草稿声明的应传附件与 publish.json 附件项（含 design-review.md 与普通图/附件）
+    expected_atts: dict[str, dict[str, Any]] = {}
+    for att in (pub.get("attachments") if pub and isinstance(pub.get("attachments"), list) else []):
+        rname = str((att or {}).get("remote_name") or "").strip()
+        if rname:
+            expected_atts[rname] = att
+    for rname, row in items.items():
+        if rname != "AR-design.md" and rname not in expected_atts:
+            expected_atts[rname] = {"remote_name": rname, "path": (row or {}).get("local_path"), "sha256": (row or {}).get("local_sha256")}
 
     if system_dir is None:
-        missing.append("没有独立需求系统（STORY_REQUIREMENT_SYSTEM_DIR 未设）：无法三方核实远端正文")
+        missing.append("没有独立需求系统（STORY_REQUIREMENT_SYSTEM_DIR 未设）：无法三方核实远端正文与附件")
         return missing
     ticket = system_dir / feature
     try:
@@ -318,8 +313,44 @@ def story_submitted(
     except OSError:
         missing.append("需求系统上没有这张单的正文（design.md）（mismatch）")
     else:
-        if _sha256_hex(remote_body) != story_sha:
-            missing.append("需求系统上的正文（design.md）与当前 AR/story.md SHA-256 不一致：归档不一致（mismatch）")
+        if _sha256_hex(remote_body) != expected_remote_doc_sha:
+            missing.append("需求系统上的正文（design.md）与预期远端正文 SHA-256 不一致：归档不一致（mismatch）")
+
+    for rname, att in sorted(expected_atts.items()):
+        if rname not in items:
+            missing.append(f"publish.json archive.items 缺少应传附件 {rname}：不算整单送到")
+            continue
+        a_entry = items.get(rname) or {}
+        if rname == "design-review.md":
+            proj_path = root / features_dir / feature / "blueprint" / "component-blueprint.review.md"
+            if not proj_path.is_file():
+                proj_path = feature_root / "blueprint" / "component-blueprint.review.md"
+            try:
+                expected_sha = _sha256_hex(proj_path.read_bytes())
+            except OSError as exc:
+                missing.append(f"发布记录包含设计参考附件，但读不出 blueprint/component-blueprint.review.md（{exc}）")
+                continue
+        else:
+            att_path = None
+            raw_path = att.get("path") or a_entry.get("local_path")
+            if isinstance(raw_path, str) and raw_path.strip():
+                cand = (root / raw_path) if a_entry.get("local_path_base") == "project_root" or (root / raw_path).is_file() else (feature_root / raw_path)
+                if cand.is_file():
+                    att_path = cand
+            expected_sha = _sha256_hex(att_path.read_bytes()) if att_path else (att.get("sha256") or a_entry.get("local_sha256"))
+            if not expected_sha:
+                missing.append(f"无法核实应传附件 {rname} 的本地原件摘要")
+                continue
+        if a_entry.get("local_sha256") != expected_sha or (a_entry.get("readback") or {}).get("sha256") != expected_sha:
+            missing.append(f"publish.json 中附件 {rname} 的本地或读回摘要与原件（{str(expected_sha)[:16]}）不符")
+        remote_att_path = ticket / "attachments" / rname
+        try:
+            remote_att_bytes = remote_att_path.read_bytes()
+        except OSError:
+            missing.append(f"需求系统上缺少应传附件 attachments/{rname}（mismatch）")
+        else:
+            if _sha256_hex(remote_att_bytes) != expected_sha:
+                missing.append(f"需求系统上附件 attachments/{rname} 与原件 SHA-256 不一致（mismatch）")
     return missing
 
 
@@ -398,7 +429,7 @@ def current_handoff(events_path: Path, feature: str) -> tuple[str | None, list[t
             continue
         if cmd[0] == "check-component-blueprint.ts" and "--deliver-publication" in cmd:
             request = _argument(cmd, "--request-file")
-            if subject == feature and request and data.get("status") in {"local","archived"} and isinstance(data.get("document"), str):
+            if subject == feature and request:
                 batches.append((cmd, {**data, "request_file": request}))
         if cmd[0] == "check-component-blueprint.ts" or "--observe" in cmd:
             continue
@@ -802,10 +833,8 @@ def observe(
         if not isinstance(ref, str) or not (root / ref).resolve().is_relative_to(root.resolve()):
             continue
         if "--deliver-publication" in cmd:
-            if end_at["kind"] == "story" and not run_id and isinstance(data.get("document"), str):
-                doc_p = (root / data["document"]).resolve()
-                if doc_p.is_relative_to(root.resolve()) and doc_p.name == "story.md":
-                    requests.append((root / ref).resolve().relative_to(root.resolve()).as_posix())
+            if end_at["kind"] == "story" and not run_id:
+                requests.append((root / ref).resolve().relative_to(root.resolve()).as_posix())
         elif end_at["kind"] == "source_only":
             requests.append(ref)
     native = observe_native(

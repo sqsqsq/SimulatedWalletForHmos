@@ -109,8 +109,15 @@ function scanInbox(inbox, { destination, filesOnly = false, excludeReviewDir = t
       const relDir = posix(path.relative(inbox, dir)) || '.';
       let d; try { d = JSON.parse(fs.readFileSync(full, 'utf-8').replace(/^\uFEFF/, '')); } catch (err) { throw new MaterialError(`inbox/${relDir}/.receipt.json 非法 JSON（${err.message}）`); }
       for (const it of d?.items ?? []) {
-        if (it?.status === 'fetched' && SYS_ROLES.has(it?.role) && it?.ticket && it?.name) {
-          receipts[relDir === '.' ? String(it.name) : `${relDir}/${it.name}`] = { ...it, batch: relDir, reqNo: d.reqNo, parentNo: d.parentNo, rrNo: d.rrNo, fetchedAt: d.fetchedAt };
+        if (it?.status === 'fetched' && it?.name) {
+          receipts[relDir === '.' ? String(it.name) : `${relDir}/${it.name}`] = {
+            ...it,
+            batch: relDir,
+            reqNo: d.reqNo ?? null,
+            parentNo: d.parentNo ?? null,
+            rrNo: d.rrNo ?? null,
+            fetchedAt: d.fetchedAt ?? null,
+          };
         }
       }
       return [];
@@ -270,12 +277,15 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     const cls = r?.role ?? (CLASSES.includes(classify[key]) ? classify[key] : null);
     if (ext !== '.docx' && !IMG_EXTS.has(ext) && !isTextUtf8(rawBuf)) problems.push(`「${key}」不是可读 UTF-8 文本、.docx 或图片`);
     if (r) {
-      if (r.reqNo && r.reqNo !== feature) {
-        problems.push(`「${key}」的系统回执归属单号 ${r.reqNo} 与当前单号 ${feature} 不符，保留两版并由责任人核实来源`);
+      const expectedTicket = ({ AR: feature, SR: r.parentNo, RR: r.rrNo })[r.role];
+      if (!r.reqNo || r.reqNo !== feature) {
+        problems.push(`「${key}」的系统回执归属单号（${r.reqNo ?? '缺失'}）与当前单号 ${feature} 不符，保留两版并由责任人核实来源，不得转手工分类绕过`);
+      } else if (!SYS_ROLES.has(r.role) || !r.ticket || !expectedTicket || r.ticket !== expectedTicket) {
+        problems.push(`「${key}」的系统回执角色与关联单号不符（role=${r.role ?? '缺失'}，ticket=${r.ticket ?? '缺失'}，期望 ${expectedTicket ?? '缺失'}），保留原件与差异`);
+      } else if (!r.saved || (posix(r.saved) !== `inbox/${key}` && posix(r.saved) !== key)) {
+        problems.push(`「${key}」路径与系统回执记录（${r.saved ?? '缺失'}）不符，保留原件并核对来源回执`);
       } else if (!/^[a-f0-9]{64}$/.test(String(r.sha256 ?? '')) || r.sha256 !== actualSha) {
         problems.push(`「${key}」实际字节（${actualSha.slice(0, 12)}）与系统回执 .receipt.json（${String(r.sha256 ?? '缺失').slice(0, 12)}）不一致，保留两版并由责任人辨认，不按旧系统身份或手填分类直接采纳`);
-      } else if (r.saved && posix(r.saved) !== `inbox/${key}` && posix(r.saved) !== key) {
-        problems.push(`「${key}」路径与系统回执记录的 ${r.saved} 不符，请核对来源回执`);
       }
       continue;
     }

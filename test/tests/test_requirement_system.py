@@ -120,7 +120,7 @@ class TestFetch(SystemCase):
 
     def fetch_into(self, ticket: str = AR, system: Path | None = None, out: Path | None = None) -> subprocess.CompletedProcess:
         return subprocess.run(
-            ["node", str(STORY_JS), "fetch", ticket, "token", "--out", str(out or self.batch()),
+            ["node", str(STORY_JS), "fetch", ticket, "--out", str(out or self.batch()),
              "--project-root", str(self.project)],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
             env={**_env(), "STORY_REQUIREMENT_SYSTEM_DIR": str(self.system if system is None else system)})
@@ -163,7 +163,7 @@ class TestFetch(SystemCase):
             (installed / source.name).write_bytes(source.read_bytes())
         (self.project / "framework.config.json").write_text('{"paths": {"features_dir": "doc/features"}}\n', encoding="utf-8")
         default = subprocess.run(
-            ["node", str(installed / "story.js"), "fetch", AR, "token", "--out", f"doc/features/{AR}/inbox/fetch-default"],
+            ["node", str(installed / "story.js"), "fetch", AR, "--out", f"doc/features/{AR}/inbox/fetch-default"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=installed,
             env={**_env(), "STORY_REQUIREMENT_SYSTEM_DIR": str(self.system)})
         self.assertEqual(0, default.returncode, default.stderr)
@@ -177,7 +177,7 @@ class TestFetch(SystemCase):
         (self.project / "framework.config.json").unlink()
         before = tree(self.project)
         no_cfg = subprocess.run(
-            ["node", str(installed / "story.js"), "fetch", AR, "token", "--out", f"doc/features/{AR}/inbox/fetch-no-cfg"],
+            ["node", str(installed / "story.js"), "fetch", AR, "--out", f"doc/features/{AR}/inbox/fetch-no-cfg"],
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=installed,
             env={**_env(), "STORY_REQUIREMENT_SYSTEM_DIR": str(self.system)})
         self.assertNotEqual(0, no_cfg.returncode, no_cfg.stdout + no_cfg.stderr)
@@ -308,7 +308,7 @@ class TestArchive(SystemCase):
         business = {rel: (self.feature / rel).read_bytes() for rel in (
             "AR/story.md", "AR/story-src/materials.json", "AR/story-src/fetched.json", "blueprint/component-blueprint.yaml")}
 
-        proc = self.adapter("archive", AR, TOKEN)
+        proc = self.adapter("archive", AR)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         archive = receipt_of(proc)
         self.assertEqual((True, True, True), (archive["archived"], archive["verified"], archive["success"]))
@@ -335,7 +335,7 @@ class TestArchive(SystemCase):
             retry_doc["archive"]["items"][k]["expected_remote_sha256"] = sha256_hex(expected)
         retry_doc["archive"]["items"]["design-review.md"].pop("readback", None)
         self.write_manifest(retry_doc)
-        again = self.adapter("archive", AR, TOKEN)
+        again = self.adapter("archive", AR)
         self.assertEqual(1, again.returncode, again.stdout + again.stderr)
         err = receipt_of(again).get("error", "")
         self.assertIn("design-review.md", err)
@@ -349,7 +349,7 @@ class TestArchive(SystemCase):
         system_before = tree(self.system)
 
         # 缺交付清单
-        proc = self.adapter("archive", AR, TOKEN)
+        proc = self.adapter("archive", AR)
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         receipt = receipt_of(proc)
         self.assertFalse(receipt["success"])
@@ -372,7 +372,7 @@ class TestArchive(SystemCase):
 
         # 登记原件在准备之后被改动
         body_local.write_bytes(story_bytes + "核对之后补的一句\n".encode("utf-8"))
-        proc = self.adapter("archive", AR, TOKEN)
+        proc = self.adapter("archive", AR)
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         error = receipt_of(proc)["error"]
         self.assertIn(body_rel, error)
@@ -382,7 +382,7 @@ class TestArchive(SystemCase):
 
         # 清单列到的登记投影附件此刻缺盘
         ref_local.unlink()
-        proc = self.adapter("archive", AR, TOKEN)
+        proc = self.adapter("archive", AR)
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         error = receipt_of(proc)["error"]
         self.assertIn(ref_rel, error)
@@ -395,7 +395,7 @@ class TestArchive(SystemCase):
         (local / "AR").mkdir(parents=True)
         (local / "AR" / "story.md").write_text("# 叙事件\n", encoding="utf-8")
         local_before = tree(local)
-        proc = self.adapter("archive", "ISSUE-70002", TOKEN)
+        proc = self.adapter("archive", "ISSUE-70002")
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         self.assertEqual({}, receipt_of(proc), "本地单不应产生系统回执")
         self.assertIn("本地需求", proc.stderr)
@@ -404,7 +404,7 @@ class TestArchive(SystemCase):
         self.assertEqual(local_before, tree(local))
 
         # 合法变体：清单与登记原件原样时，同一条请求照常写入并读回，本地 CRLF/BOM 仍原样
-        proc = self.adapter("archive", AR, TOKEN)
+        proc = self.adapter("archive", AR)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         receipt = receipt_of(proc)
         self.assertEqual((True, True), (receipt["archived"], receipt["verified"]))
@@ -483,7 +483,7 @@ class TestRestore(SystemCase):
         # 真实主体写失败：系统正文只读，写不进去
         self.remote_draft.chmod(stat.S_IREAD)
         self.addCleanup(self.remote_draft.chmod, stat.S_IREAD | stat.S_IWRITE)
-        proc_fail = self.adapter("restore", AR, TOKEN)
+        proc_fail = self.adapter("restore", AR)
         self.assertEqual(1, proc_fail.returncode, proc_fail.stdout + proc_fail.stderr)
         fail_rec = receipt_of(proc_fail)
         self.assertFalse(fail_rec["success"])
@@ -497,7 +497,7 @@ class TestRestore(SystemCase):
 
         # 解除后再次恢复：远端读回旧正文，本地稿、远端附件与云备份原样
         self.remote_draft.chmod(stat.S_IREAD | stat.S_IWRITE)
-        proc_ok = self.adapter("restore", AR, TOKEN)
+        proc_ok = self.adapter("restore", AR)
         self.assertEqual(0, proc_ok.returncode, proc_ok.stdout + proc_ok.stderr)
         ok_rec = receipt_of(proc_ok)
         self.assertEqual((True, True), (ok_rec["restored"], ok_rec["verified"]))
@@ -516,7 +516,7 @@ class TestRestore(SystemCase):
         self._seed_restorable_state(published_bytes=published, with_restore_prep=False)
 
         # 缺恢复准备
-        proc = self.adapter("restore", AR, TOKEN)
+        proc = self.adapter("restore", AR)
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         receipt = receipt_of(proc)
         self.assertFalse(receipt["success"])
@@ -527,7 +527,7 @@ class TestRestore(SystemCase):
         # 有恢复准备后，外部在系统上又改了正文
         self._seed_restorable_state(published_bytes=published, with_restore_prep=True, original_bytes=original)
         self.remote_draft.write_text("评审人后来改的正文\n", encoding="utf-8")
-        proc = self.adapter("restore", AR, TOKEN)
+        proc = self.adapter("restore", AR)
         self.assertEqual(1, proc.returncode, proc.stdout + proc.stderr)
         error = receipt_of(proc)["error"]
         self.assertIn("于恢复准备后已变动", error)
@@ -543,7 +543,7 @@ class TestRestore(SystemCase):
         doc["restore"]["items"]["AR-design.md"]["observed_remote_sha256"] = sha256_hex(original)
         self.write_manifest(doc)
         before = self.remote_draft.stat().st_mtime_ns
-        proc = self.adapter("restore", AR, TOKEN)
+        proc = self.adapter("restore", AR)
         self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
         receipt = receipt_of(proc)
         self.assertEqual((True, True), (receipt["restored"], receipt["verified"]))
@@ -558,7 +558,7 @@ class TestPublishIdentityAndReceiptRecovery(SystemCase):
     """S39：发布身份与取材回执写前保护——未发布、部分发布、已发布、无法验证的痕迹与恢复后的身份还原。"""
 
     def fetch_into(self, batch_name: str = "fetch-s39") -> subprocess.CompletedProcess:
-        return self.adapter("fetch", AR, TOKEN, "--out", str(self.feature / "inbox" / batch_name))
+        return self.adapter("fetch", AR, "--out", str(self.feature / "inbox" / batch_name))
 
     def test_seven_states_identity_protection_and_recovery(self) -> None:
         """A3/F2/F4：同一张外部票走初拉、部分写与重观察、有效发布、无法验证的痕迹与恢复后的身份还原。"""

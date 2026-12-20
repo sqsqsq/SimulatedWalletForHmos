@@ -88,8 +88,94 @@ function startOperation(root, kind, operation, featureName = null) {
 const readback = sha256 => ({ revision: `sha256:${sha256}`, sha256, at: new Date().toISOString() });
 
 /**
+ * 解析 Markdown 正文（跳过围栏代码块）中的相对链接与图片目标。
+ * 供渠道写前转换与读回实解共用。
+ */
+function parseMarkdownRelativeTargets(markdown) {
+  const results = [];
+  const rows = String(markdown ?? '').split(/\r?\n/);
+  let fence = null;
+  for (const line of rows) {
+    const fm = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fm) {
+      const ch = fm[1][0], len = fm[1].length;
+      if (!fence) fence = { ch, len };
+      else if (fence.ch === ch && len >= fence.len) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    for (const m of line.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)) {
+      const raw = String(m[1] ?? '').trim();
+      const target = raw.startsWith('<') && raw.includes('>')
+        ? raw.slice(1, raw.indexOf('>')).trim()
+        : raw.split(/\s+/)[0].replace(/^<|>$/g, '');
+      if (!target || /^[a-z][a-z0-9+.-]*:/i.test(target) || target.startsWith('#') || target.startsWith('/')) continue;
+      const clean = target.split(/[?#]/, 1)[0];
+      let decoded;
+      try { decoded = decodeURIComponent(clean); } catch { continue; }
+      if (decoded) results.push({ raw: target, normalized: path.posix.normalize(decoded.replace(/\\/g, '/')) });
+    }
+  }
+  return results;
+}
+
+/**
+ * 写前正文链接转换：将本地获准交付附件链接（如 figures/publish/<name>）转换为目标渠道可打开路径 attachments/<name>。
+ * 转换在发送前由获准原件确定预期正文与摘要，绝不从读回反推预期。
+ */
+function prepareRemoteDocument(localMarkdown, attachments = []) {
+  const byLocalRel = new Map();
+  for (const att of attachments ?? []) {
+    const rName = typeof att?.remote_name === 'string' ? att.remote_name.trim() : '';
+    const lPath = typeof att?.local_path === 'string' ? att.local_path : (typeof att?.path === 'string' ? att.path : '');
+    if (!rName || !lPath) continue;
+    const norm = lPath.replace(/\\/g, '/');
+    const idx = norm.lastIndexOf('/AR/');
+    const relFromAr = idx >= 0 ? norm.slice(idx + 4) : norm.replace(/^AR\//, '');
+    byLocalRel.set(path.posix.normalize(relFromAr), `attachments/${rName}`);
+  }
+  if (!byLocalRel.size) {
+    const buf = Buffer.from(String(localMarkdown ?? ''), 'utf8');
+    return { body: String(localMarkdown ?? ''), sha256: sha256Hex(buf), transformed: false };
+  }
+  const rows = String(localMarkdown ?? '').split(/(\r?\n)/);
+  let fence = null;
+  let transformed = false;
+  for (let i = 0; i < rows.length; i += 2) {
+    const line = rows[i];
+    const fm = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fm) {
+      const ch = fm[1][0], len = fm[1].length;
+      if (!fence) fence = { ch, len };
+      else if (fence.ch === ch && len >= fence.len) fence = null;
+      continue;
+    }
+    if (fence) continue;
+    rows[i] = line.replace(/(!?\[[^\]]*\]\()([^)]+)(\))/g, (whole, pre, inner, post) => {
+      const trimmed = inner.trim();
+      const matchTarget = trimmed.startsWith('<') && trimmed.includes('>')
+        ? trimmed.slice(1, trimmed.indexOf('>')).trim()
+        : trimmed.split(/\s+/)[0];
+      if (!matchTarget || /^[a-z][a-z0-9+.-]*:/i.test(matchTarget) || matchTarget.startsWith('#') || matchTarget.startsWith('/')) {
+        return whole;
+      }
+      const [clean, suffix = ''] = matchTarget.split(/(?=[?#])/, 2);
+      let decoded;
+      try { decoded = decodeURIComponent(clean); } catch { return whole; }
+      const norm = path.posix.normalize(decoded.replace(/\\/g, '/'));
+      const mapped = byLocalRel.get(norm);
+      if (!mapped || mapped === norm) return whole;
+      transformed = true;
+      return `${pre}${inner.replace(matchTarget, `${mapped}${suffix}`)}${post}`;
+    });
+  }
+  const body = rows.join('');
+  return { body, sha256: sha256Hex(Buffer.from(body, 'utf8')), transformed };
+}
+
+/**
  * 读取远端受管范围（正文 design.md + 全部受管附件）并计算组合摘要。
- * 传入 expectedReferences 时仅在实际远端附件中逐件核实存在且字节一致后才返回脱敏 reference_evidence。
+ * 传入 expectedReferences 时，从读回正文解析真实相对链接并逐件定位到远端附件字节核验后，才给出 reference_evidence。
  */
 async function readRemoteScope(reqNo, mcpToken, opts = {}) {
   const detail = await callMcp(REQUIREMENT_URL, 'getDetail', { reqNo }, mcpToken);
@@ -108,22 +194,32 @@ async function readRemoteScope(reqNo, mcpToken, opts = {}) {
   const revision = (meta?.sha256 === docSha && typeof meta?.revision === 'string' && meta.revision.trim())
     ? meta.revision.trim()
     : (compositeSha ? `sha256:${compositeSha}` : 'absent');
+
   let referenceEvidence = null;
+  let referenceGaps = [];
   const expectedRefs = Array.isArray(opts?.expectedReferences) ? opts.expectedReferences : null;
   if (docSha !== null && expectedRefs && expectedRefs.length > 0) {
-    const allMatched = expectedRefs.every(ref => attachments.some(a => a.remote_name === ref.remote_name && a.sha256 === ref.sha256));
-    if (allMatched) {
-      const summary = expectedRefs
-        .map(a => `${a.remote_name}@${String(a.sha256).slice(0, 12)}`)
-        .sort()
-        .join(', ');
-      referenceEvidence = `remote-readback: verified ${expectedRefs.length} attachment(s) [${summary}]`;
+    const parsedLinks = parseMarkdownRelativeTargets(body);
+    const resolvedLinks = new Set(parsedLinks.map(l => l.normalized));
+    const verifiedPairs = [];
+    for (const ref of expectedRefs) {
+      const expectedTarget = `attachments/${ref.remote_name}`;
+      if (!resolvedLinks.has(expectedTarget)) {
+        referenceGaps.push(`读回正文未包含可打开的远端引用 ${expectedTarget}`);
+        continue;
+      }
+      const remoteBytes = await callMcp(ATTACHMENT_URL, 'getAttachment', { reqNo, name: ref.remote_name, binary: true }, mcpToken);
+      const actualBuf = remoteBytes === null ? null : (Buffer.isBuffer(remoteBytes) ? remoteBytes : Buffer.from(remoteBytes, 'utf8'));
+      const actualSha = actualBuf ? sha256Hex(actualBuf) : null;
+      if (!actualSha || actualSha !== ref.sha256) {
+        referenceGaps.push(`远端链接 ${expectedTarget} 目标字节与期望摘要不符`);
+        continue;
+      }
+      verifiedPairs.push(`${expectedTarget}@${actualSha.slice(0, 12)}`);
     }
-  } else if (docSha !== null && !expectedRefs && attachments.length > 0) {
-    const summary = attachments
-      .map(a => `${a.remote_name}@${String(a.sha256).slice(0, 12)}`)
-      .join(', ');
-    referenceEvidence = `remote-readback: observed ${attachments.length} attachment(s) [${summary}]`;
+    if (!referenceGaps.length && verifiedPairs.length === expectedRefs.length) {
+      referenceEvidence = `remote-readback: resolved ${verifiedPairs.length} body link(s) [${verifiedPairs.sort().join(', ')}]`;
+    }
   }
   return {
     revision,
@@ -132,6 +228,7 @@ async function readRemoteScope(reqNo, mcpToken, opts = {}) {
     document: docSha ? { sha256: docSha } : null,
     attachments,
     ...(referenceEvidence ? { reference_evidence: referenceEvidence } : {}),
+    ...(referenceGaps.length ? { reference_gaps: referenceGaps } : {}),
   };
 }
 
@@ -147,7 +244,7 @@ async function recoverOne(reqNo, mcpToken, kind, id, opts = {}) {
     const spec = specFor(key, item);
     if (!(item.pending || item.written_at)) throw new Error('有尚未发出的交付件 ' + key);
     const actual = await callMcp(spec.url, spec.get, { reqNo, name: item.remote_path, ...(spec.binary ? { binary: true } : {}) }, mcpToken);
-    const expected = kind === 'restore' ? item.backup.sha256 : item.local_sha256;
+    const expected = kind === 'restore' ? item.backup.sha256 : (item.expected_remote_body_sha256 ?? item.local_sha256);
     const actualSha = actual === null ? null : sha256Hex(Buffer.isBuffer(actual) ? actual : Buffer.from(actual, 'utf8'));
     if (actualSha !== expected) throw new Error('原写入尚无一致读回 ' + key);
     item.readback = { ...readback(expected), after_pending: true };
@@ -215,7 +312,17 @@ async function archiveOne(reqNo, mcpToken, operation, opts = {}) {
     if (sha256Hex(rawBuf) !== item.local_sha256) {
       throw new Error(`${item.local_path} 在发布准备后已被修改（期望 ${item.local_sha256}）：一件都未写`);
     }
-    localPayloads[k] = spec.binary ? rawBuf : rawBuf.toString('utf8');
+    if (k === BODY_KEY) {
+      const attMeta = order.filter(x => x !== BODY_KEY).map(x => ({
+        remote_name: itemsMap[x].remote_path,
+        local_path: itemsMap[x].local_path,
+      }));
+      const preparedDoc = prepareRemoteDocument(rawBuf.toString('utf8'), attMeta);
+      item.expected_remote_body_sha256 = preparedDoc.sha256;
+      localPayloads[k] = preparedDoc.body;
+    } else {
+      localPayloads[k] = spec.binary ? rawBuf : rawBuf.toString('utf8');
+    }
   }
 
   for (const k of order) {
@@ -223,7 +330,8 @@ async function archiveOne(reqNo, mcpToken, operation, opts = {}) {
     const spec = specs[k];
     const payloadData = localPayloads[k];
     const payloadBuf = Buffer.isBuffer(payloadData) ? payloadData : Buffer.from(payloadData, 'utf8');
-    if (item.readback?.sha256 === item.local_sha256) continue;
+    const expectedAfterSha = item.expected_remote_body_sha256 ?? item.local_sha256;
+    if (item.readback?.sha256 === expectedAfterSha) continue;
 
     const current = await callMcp(spec.url, spec.get, { reqNo, name: item.remote_path, ...(spec.binary ? { binary: true } : {}) }, mcpToken);
     const curBuf = current === null ? null : (Buffer.isBuffer(current) ? current : Buffer.from(current, 'utf8'));
@@ -296,7 +404,8 @@ async function archiveOne(reqNo, mcpToken, operation, opts = {}) {
       ? operation.expected_references
       : order.filter(k => k !== BODY_KEY).map(k => ({ remote_name: itemsMap[k].remote_path, sha256: itemsMap[k].local_sha256 }));
     const scope = await readRemoteScope(reqNo, mcpToken, { expectedReferences: expectedRefs });
-    if (scope?.document_sha256 === itemsMap[BODY_KEY].local_sha256) {
+    const expectedDocSha = itemsMap[BODY_KEY].expected_remote_body_sha256 ?? itemsMap[BODY_KEY].local_sha256;
+    if (scope?.document_sha256 === expectedDocSha) {
       pub.archive.composite_readback = {
         revision: scope.revision,
         sha256: scope.sha256,
@@ -330,4 +439,4 @@ function recordNotWritten(root, payload, featureName = null) {
   fs.writeFileSync(dest, `${JSON.stringify(record)}\n`, { flag: 'wx' });
 }
 
-module.exports = { archiveOne, recordNotWritten, startOperation, atomicWriteJson, recoverOne, readback, readRemoteScope };
+module.exports = { archiveOne, recordNotWritten, startOperation, atomicWriteJson, recoverOne, readback, readRemoteScope, prepareRemoteDocument };

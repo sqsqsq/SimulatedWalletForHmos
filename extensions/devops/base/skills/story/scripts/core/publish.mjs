@@ -24,12 +24,23 @@ class PreSendChannelError extends Error {
   }
 }
 
-function channel(root, name) {
+function channel(root, name, { phase = 'pre_send' } = {}) {
   const file = resolveAuthorizedPath(root, [root], path.join(extensionRoot(root), 'devops/adapters/scripts', `${name}.js`));
+  const disp = relDisplay(root, file);
   if (!fs.existsSync(file)) {
-    throw new PreSendChannelError('adapter_missing', `目标仓未配置渠道脚本 ${relDisplay(root, file)}，尚未发送任何外部请求。`);
+    if (phase === 'recover') {
+      throw new Error(`原写入仍待核实，但目标仓缺少渠道脚本 ${disp}；请先恢复对接环境后再核原操作，不得重发。`);
+    }
+    throw new PreSendChannelError('adapter_missing', `目标仓未配置渠道脚本 ${disp}，尚未发送任何外部请求。`);
   }
-  return requireChannel(file);
+  try {
+    return requireChannel(file);
+  } catch (err) {
+    if (phase === 'recover') {
+      throw new Error(`原写入仍待核实，但渠道脚本 ${disp} 加载失败（${err?.message ?? err}）；请先修复对接环境后再核原操作，不得重发。`);
+    }
+    throw new PreSendChannelError('adapter_load_failed', `渠道脚本 ${disp} 加载失败（${err?.message ?? err}），尚未发送任何外部请求。`);
+  }
 }
 
 function isSafeRemoteName(name) {
@@ -560,36 +571,46 @@ async function executeChannelArchive({
     return { ok: false, preSend: true, reason: 'remote_unavailable', message: `无法读取远端当前正文与受管附件范围（${e?.message ?? e}），保留现状，未发送。` };
   }
 
-  const sameAsTarget = liveScope.document_sha256 === documentSha
+  const localBodyText = fs.readFileSync(docAbs, 'utf8');
+  const preparedRemote = typeof adapter.prepareRemoteDocument === 'function'
+    ? adapter.prepareRemoteDocument(localBodyText, checkedAttachments)
+    : { body: localBodyText, sha256: documentSha, transformed: false };
+  const expectedRemoteDocSha = preparedRemote.sha256;
+
+  const sameAsTarget = liveScope.document_sha256 === expectedRemoteDocSha
     && attachments.every(att => liveScope.attachments.some(a => a.remote_name === att.remote_name && a.sha256 === att.sha256));
 
   if (sameAsTarget) {
-    const priorSame = findCrossRootConfirmedSameRemote(root, locator, featureRoot, documentSha, attachments);
+    const priorSame = findCrossRootConfirmedSameRemote(root, locator, featureRoot, expectedRemoteDocSha, attachments)
+      ?? findCrossRootConfirmedSameRemote(root, locator, featureRoot, documentSha, attachments);
     if (priorSame) {
       const reusedReadback = buildCompositeReadback(
         priorSame.op.composite_readback ?? liveScope,
-        documentSha,
+        expectedRemoteDocSha,
         attachments,
         needsRefEvidence,
       );
       if (reusedReadback) {
-        return { ok: true, reused: true, archive_id: priorSame.op.id, compositeReadback: reusedReadback };
+        return {
+          ok: true,
+          reused: true,
+          archive_id: priorSame.op.id,
+          expectedRemoteDocSha,
+          compositeReadback: reusedReadback,
+        };
       }
     }
   }
 
   const remoteIsEmpty = liveScope.document_sha256 === null && liveScope.attachments.length === 0;
   let baselineOk = false;
-  if (expectedBaseline) {
+  if (confirmRemote) {
+    // 用户明确确认某个远端版本时，必须严格匹配该组 revision 与 sha256，不回退到旧基线放行
+    baselineOk = confirmRemote.revision === liveScope.revision && confirmRemote.sha256 === liveScope.sha256;
+  } else if (expectedBaseline) {
     baselineOk = liveScope.sha256 === expectedBaseline.sha256;
   } else {
     baselineOk = remoteIsEmpty;
-  }
-
-  if (!baselineOk && confirmRemote) {
-    if (confirmRemote.revision === liveScope.revision && confirmRemote.sha256 === liveScope.sha256) {
-      baselineOk = true;
-    }
   }
 
   if (!baselineOk && !sameAsTarget) {
@@ -598,9 +619,11 @@ async function executeChannelArchive({
       ok: false,
       preSend: true,
       reason: 'version_conflict',
-      message: expectedBaseline
-        ? '远端受管范围自取材或上次确认后已变化，请核对当前远端版本并取得覆盖确认后再继续。'
-        : '缺少可证远端覆盖基线且远端当前非空，请先通过 --status 核对当前远端版本并以 --confirm-remote 明确确认。',
+      message: confirmRemote
+        ? '远端当前版本与你确认的 --confirm-remote 不一致，已停写保护，请重新核对远端版本。'
+        : (expectedBaseline
+          ? '远端受管范围自取材或上次确认后已变化，请核对当前远端版本并取得覆盖确认后再继续。'
+          : '缺少可证远端覆盖基线且远端当前非空，请先通过 --status 核对当前远端版本并以 --confirm-remote 明确确认。'),
       remote_version: { revision: liveScope.revision, sha256: liveScope.sha256 },
     };
   }
@@ -614,17 +637,19 @@ async function executeChannelArchive({
   };
   const result = await adapter.archiveOne(locator, undefined, operation, { featureRoot, projectRoot: root });
   const postScope = await adapter.readRemoteScope(locator, undefined, { expectedReferences: referencedAttachments });
-  const compositeReadback = buildCompositeReadback(postScope, documentSha, attachments, needsRefEvidence);
+  const compositeReadback = buildCompositeReadback(postScope, expectedRemoteDocSha, attachments, needsRefEvidence);
   if (!compositeReadback) {
     return {
       ok: false,
       preSend: false,
       reason: 'readback_incomplete',
-      message: '写入后远端组合读回或必要引用证据不完整，已保留逐件记录，不宣布整体成功。',
+      message: postScope?.reference_gaps?.length
+        ? `写入后远端引用核验未通过（${postScope.reference_gaps.join('；')}），已保留逐件记录，不宣布整体成功。`
+        : '写入后远端组合读回或必要引用证据不完整，已保留逐件记录，不宣布整体成功。',
       result,
     };
   }
-  return { ok: true, reused: false, archive_id: operation.id, result, compositeReadback };
+  return { ok: true, reused: false, archive_id: operation.id, result, expectedRemoteDocSha, compositeReadback };
 }
 
 export async function managedArchive(input) {
@@ -659,21 +684,25 @@ export async function managedArchive(input) {
   ));
   const sent = matched.filter(op => op.status !== 'not_written');
 
-  // 1) 已有同操作发送记录：优先核查/恢复，不重发、不覆盖备份
+  // 1) 已有同操作发送记录：优先核查/恢复，不重发、不覆盖备份；适配器不可用时绝不误报未发送
   if (sent.length) {
     if (sent.length !== 1) return unknown();
     let op = sent[0];
-    const adapter = channel(root, 'archive');
+    const adapter = channel(root, 'archive', { phase: 'recover' });
     if (history.pending.includes(op)) {
       if (!adapter.recoverOne || !op.items?.[BODY]?.local_sha256) return unknown();
       await adapter.recoverOne(locator, undefined, 'archive', op.id, { featureRoot: feature });
       op = readPublishHistory(feature, { feature: locator }).all.find(row => row.kind === 'archive' && row.id === op.id);
     }
-    if (!op || Object.values(op.items).some(it => !it.readback || (it.local_sha256 && it.readback.sha256 !== it.local_sha256))) {
+    const expectedDocSha = op?.items?.[BODY]?.expected_remote_body_sha256 ?? document.sha256;
+    if (!op || Object.entries(op.items).some(([k, it]) => {
+      const exp = k === BODY ? expectedDocSha : it.local_sha256;
+      return !it.readback || (exp && it.readback.sha256 !== exp);
+    })) {
       return unknown();
     }
     const bodyReadback = op.items[BODY]?.readback;
-    if (!bodyReadback?.revision?.trim() || bodyReadback.sha256 !== document.sha256) return unknown();
+    if (!bodyReadback?.revision?.trim() || bodyReadback.sha256 !== expectedDocSha) return unknown();
 
     let needsRef = attachments.length > 0;
     if (hasFramework(root)) {
@@ -684,24 +713,21 @@ export async function managedArchive(input) {
     }
 
     let rawComposite = op.composite_readback ?? null;
-    if (!rawComposite) {
-      if (typeof adapter.readRemoteScope === 'function') {
-        try {
-          const expectedRefs = attachments.map(a => ({ remote_name: a.remote_name, sha256: a.sha256 }));
-          const live = await adapter.readRemoteScope(locator, undefined, { expectedReferences: expectedRefs });
-          if (live?.document_sha256 === document.sha256) rawComposite = live;
-        } catch {}
-      }
-      if (!rawComposite && attachments.length === 0) {
-        rawComposite = { revision: bodyReadback.revision, document: { sha256: document.sha256 }, attachments: [] };
-      }
+    if (!rawComposite && typeof adapter.readRemoteScope === 'function') {
+      try {
+        const expectedRefs = Array.isArray(op.expected_references)
+          ? op.expected_references
+          : attachments.map(a => ({ remote_name: a.remote_name, sha256: a.sha256 }));
+        const live = await adapter.readRemoteScope(locator, undefined, { expectedReferences: expectedRefs });
+        if (live?.document_sha256 === expectedDocSha) rawComposite = live;
+      } catch {}
     }
-    const compositeReadback = buildCompositeReadback(rawComposite, document.sha256, attachments, needsRef);
+    const compositeReadback = buildCompositeReadback(rawComposite, expectedDocSha, attachments, needsRef);
     if (!compositeReadback) return unknown();
     const actual = {
       operation_id: computedOpId,
       payload,
-      expected_document_sha256: document.sha256,
+      expected_document_sha256: expectedDocSha,
       readback: compositeReadback,
     };
     if (!writeOrVerifyReceipt(receipt, actual)) return unknown();
@@ -778,6 +804,7 @@ export async function managedArchive(input) {
   const localCheck = checkLocalDeliverables(root, feature, document, attachments, basis, {
     subjectId: subject_id,
     editorSources: managed?.publication_doc?.draft?.editor_sources ?? [],
+    explicitlyNamedRemotes: new Set(managed?.explicit_deliverables ?? []),
   });
   if (!localCheck.ok) {
     recordUnsent();
@@ -811,7 +838,7 @@ export async function managedArchive(input) {
   const actual = {
     operation_id: computedOpId,
     payload,
-    expected_document_sha256: document.sha256,
+    expected_document_sha256: exec.expectedRemoteDocSha ?? document.sha256,
     readback: exec.compositeReadback,
   };
   if (!writeOrVerifyReceipt(receipt, actual)) return unknown();
@@ -852,7 +879,7 @@ export async function publish(paths, flags, values) {
   const explicitRequest = values.get('--request-file') || null;
   if (flags.has('--archive') === flags.has('--restore')) throw new Error('归档与恢复须按本次委托单独执行');
 
-  // 1) 待核操作检查（覆盖关联输出根）
+  // 1) 待核操作检查（覆盖关联输出根）：逐件区分已证、待核与尚未发，并经同一组合读回核实整单，不授予重发权
   const crossPending = findCrossRootPending(root, feature, featureRoot);
   if (crossPending.length) {
     const first = crossPending[0];
@@ -861,10 +888,49 @@ export async function publish(paths, flags, values) {
       || (archiveId && (op.kind === 'archive' ? op.id : op.archive_id) !== archiveId) || paths.source !== 'system') {
       return { ok: false, status: 'write_state_unknown', reason: '原操作须由原调用核实，未重传' };
     }
+    const partitionItems = (itemsObj = {}) => {
+      const confirmed = [], pending = [], unsent = [];
+      for (const [k, row] of Object.entries(itemsObj)) {
+        if (row?.readback) confirmed.push(k);
+        else if (row?.pending || row?.written_at) pending.push(k);
+        else unsent.push(k);
+      }
+      return { confirmed, pending, unsent };
+    };
     try {
-      return await channel(root, 'archive').recoverOne(feature, undefined, op.kind, op.id, { featureRoot: first.root });
+      const adapter = channel(root, 'archive', { phase: 'recover' });
+      const rec = await adapter.recoverOne(feature, undefined, op.kind, op.id, { featureRoot: first.root });
+      if (op.kind !== 'archive') return rec;
+      const afterOp = readPublishHistory(first.root, { feature }).all.find(row => row.kind === 'archive' && row.id === op.id);
+      const split = partitionItems(afterOp?.items ?? {});
+      if (split.pending.length || split.unsent.length || typeof adapter.readRemoteScope !== 'function') {
+        return {
+          ok: false,
+          status: 'write_state_unknown',
+          reason: '多件归档仅完成部分读回，保留已证项与现场，不自动补发',
+          ...split,
+        };
+      }
+      const expectedDocSha = afterOp.items?.[BODY]?.expected_remote_body_sha256 ?? afterOp.items?.[BODY]?.local_sha256;
+      const expectedAtts = Object.entries(afterOp.items ?? {})
+        .filter(([k]) => k !== BODY)
+        .map(([, row]) => ({ remote_name: row.remote_path, sha256: row.local_sha256 }));
+      const expectedRefs = Array.isArray(afterOp.expected_references) ? afterOp.expected_references : expectedAtts;
+      const liveScope = await adapter.readRemoteScope(feature, undefined, { expectedReferences: expectedRefs });
+      const composite = buildCompositeReadback(liveScope, expectedDocSha, expectedAtts, expectedRefs.length > 0);
+      if (!composite) {
+        return {
+          ok: false,
+          status: 'write_state_unknown',
+          reason: '逐件核回后整单组合读回或引用证据仍不完整，保留已证项，不宣布整单成功',
+          ...split,
+        };
+      }
+      return { ok: true, ...rec, verified: true, readback: composite, ...split };
     } catch (error) {
-      return { ok: false, status: 'write_state_unknown', reason: error.message };
+      const latest = readPublishHistory(first.root, { feature }).all.find(row => row.kind === op.kind && row.id === op.id);
+      const split = partitionItems(latest?.items ?? op.items ?? {});
+      return { ok: false, status: 'write_state_unknown', reason: error.message, ...split };
     }
   }
 
@@ -923,6 +989,14 @@ export async function publish(paths, flags, values) {
     }
     const selectionSha = computeSelectionSha256(targetLocator, managed.request_file, draft.document, managed.attachments);
     const wantedSelectionSha = values.get('--selection-sha256') || null;
+    if (wantedSha && !wantedSelectionSha && managed.attachments.length > 0) {
+      return {
+        ok: false,
+        ...waiting('selection_required', '本单包含受管附件，仅指定 --sha256 不能固定附件集合；请先用 --status 取得 selection_sha256 并以 --selection-sha256 确认。', {
+          selection_sha256: selectionSha,
+        }),
+      };
+    }
     if (wantedSelectionSha && wantedSelectionSha !== selectionSha) {
       return { ok: false, ...waiting('selection_mismatch', '指定的 --selection-sha256 与当前已审正文及附件集合不一致，请重新通过 --status 核对。') };
     }
@@ -938,7 +1012,11 @@ export async function publish(paths, flags, values) {
       draft.document,
       managed.attachments,
       managed.publication_doc?.basis ?? null,
-      { subjectId: ctx.subject_id || null, editorSources: draft.editor_sources ?? [] },
+      {
+        subjectId: ctx.subject_id || null,
+        editorSources: draft.editor_sources ?? [],
+        explicitlyNamedRemotes: new Set(managed.explicit_deliverables ?? []),
+      },
     );
     if (!localCheck.ok) {
       return { ok: false, ...waiting(localCheck.reason, `${localCheck.message}。保留现场，未发送。`) };

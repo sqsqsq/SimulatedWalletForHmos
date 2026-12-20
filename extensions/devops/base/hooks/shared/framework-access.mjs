@@ -618,6 +618,18 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
     const r = path.relative(outAbs, docAbs);
     if (!r || r.startsWith('..') || path.isAbsolute(r)) outputRootMismatch = true;
   }
+  const explicitDeliverables = new Set();
+  for (const list of [
+    prepared.intake?.deliverables,
+    prepared.intake?.explicit_deliverables,
+    pubDoc?.explicit_deliverables,
+  ]) {
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      const name = typeof entry === 'string' ? entry.trim() : (typeof entry?.remote_name === 'string' ? entry.remote_name.trim() : '');
+      if (name) explicitDeliverables.add(name);
+    }
+  }
   return {
     request_file: rel(native.root, prepared.requestFile),
     blueprint_id: effectiveBpId || null,
@@ -628,6 +640,7 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
     material_sources: prepared.materialSources ?? [],
     current_scope_items: prepared.currentScopeItems ?? [],
     formal_requirement_items: prepared.formalRequirementItems ?? [],
+    explicit_deliverables: [...explicitDeliverables],
     policy: prepared.intake?.policy ?? null,
     design_intent: prepared.intake?.design_intent ?? null,
     output_root: outputRoot,
@@ -752,28 +765,31 @@ export function resolveStoryContext(projectRoot, { feature = null, locator = nul
       return { row, detail: null, error: String(error?.message ?? error) };
     }
   });
+  const unreadable = enriched.filter(e => e.error);
+  if (unreadable.length) {
+    return {
+      ok: false,
+      reason: 'request_unreadable',
+      message: `已找到受管原请求但无法读取：${unreadable.map(e => `${e.row.request_file}（${e.error}）`).join('；')}`,
+      candidates: unreadable.map(e => ({ request_file: e.row.request_file, error: e.error })),
+    };
+  }
   if (enriched.length > 1) {
-    const distinctRoots = new Set(enriched.map(e => e.detail?.output_root || e.row.request_file));
-    if (requireExternalLocator || distinctRoots.size > 1) {
-      return {
-        ok: false,
-        reason: 'ambiguous_request',
-        message: '找到多个候选原请求，请用 --request-file 明确指定',
-        candidates: enriched.map(e => ({
-          request_file: e.row.request_file,
-          subject_id: e.row.subject_id,
-          locator: e.row.locator,
-          output_root: e.detail?.output_root ?? null,
-          document_path: e.detail?.document_path ?? null,
-          document_sha256: e.detail?.publication_doc?.draft?.document?.sha256 ?? null,
-        })),
-      };
-    }
+    return {
+      ok: false,
+      reason: 'ambiguous_request',
+      message: '找到多个受管原请求（含同目录多请求），请用 --request-file 明确指定',
+      candidates: enriched.map(e => ({
+        request_file: e.row.request_file,
+        subject_id: e.row.subject_id,
+        locator: e.row.locator,
+        output_root: e.detail?.output_root ?? null,
+        document_path: e.detail?.document_path ?? null,
+        document_sha256: e.detail?.publication_doc?.draft?.document?.sha256 ?? null,
+      })),
+    };
   }
   const chosen = enriched[0];
-  if (!chosen.detail) {
-    return { ok: true, managed: false, row: chosen.row, detail: null, output_root: null, document_path: null, subject_id: chosen.row.subject_id, locator: chosen.row.locator };
-  }
   if (chosen.detail.output_root_mismatch) {
     return { ok: false, reason: 'output_root_mismatch', message: `原请求 ${chosen.row.request_file} 的正文路径与 output_root 不一致` };
   }

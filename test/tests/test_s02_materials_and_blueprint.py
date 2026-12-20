@@ -1286,6 +1286,31 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual("token_missing", tok_out.get("reason"), tok_out)
         self.assertNotIn(".cac.json", tok_out.get("unlock_condition", ""))
 
+        # 5) R03: 仅目录取件缺 --out 时不得用目录名推断单号
+        plain_dir = ws / "plain-folder"
+        plain_dir.mkdir(parents=True)
+        (plain_dir / "note.md").write_text("# 说明\n正文\n", encoding="utf-8")
+        p_dir_no_out = _run(["node", str(cli), "init", "plain-folder", "--json"], ws)
+        self.assertNotEqual(0, p_dir_no_out.returncode)
+        self.assertIn("--out", p_dir_no_out.stdout)
+
+        # 6) R14: 回执角色正确但票据号与关联单不符时，保留差异且不得转 .classify.json 绕过
+        bad_ticket_inbox = ws / "doc/features/AR88002/inbox/b1"
+        bad_ticket_inbox.mkdir(parents=True)
+        sr_body = b"# SR doc\n"
+        (bad_ticket_inbox / "SR-design.md").write_bytes(sr_body)
+        (bad_ticket_inbox / ".receipt.json").write_text(json.dumps({
+            "reqNo": "AR88002", "parentNo": "SR88002", "rrNo": "RR88002",
+            "items": [{
+                "name": "SR-design.md", "role": "SR", "ticket": "SR99999", "status": "fetched",
+                "saved": "inbox/b1/SR-design.md", "sha256": hashlib.sha256(sr_body).hexdigest(),
+            }],
+        }), encoding="utf-8")
+        (ws / "doc/features/AR88002/inbox/.classify.json").write_text(json.dumps({"b1/SR-design.md": "SR"}), encoding="utf-8")
+        p_bad_t = _run(["node", str(cli), "import", "--feature", "AR88002", "--json"], ws)
+        self.assertNotEqual(0, p_bad_t.returncode)
+        self.assertIn("SR88002", p_bad_t.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

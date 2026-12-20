@@ -8,8 +8,8 @@
  *     └─ restore.js  restore（restoreOne，照取材回执里的恢复准备写回那次覆盖前的正文）
  *   mcp.js（需求系统访问层）  dirs.js（路径）  token.js（取 token，独立入口）
  *
- * 命令接口（SKILL 按此调用）：
- *   node story.js <archive|restore|fetch> <AR单号> <mcp-token> [--project-root <abs>] [--out <取材批次目录>]
+ * 命令接口（目标仓对接入口，凭据由同目录 token.js 在进程内解析，不经命令行传密钥）：
+ *   node story.js <archive|restore|fetch> <AR单号> [--project-root <abs>] [--out <取材批次目录> | --batch-dir <批次目录>]
  *
  *   人类可读日志走 stderr；命令执行完 stdout 最后一行是单行 JSON：
  *   archive → {"mode":"archive","reqNo":"...","archived":true,"backupPath":"...","verified":true,
@@ -28,12 +28,12 @@
  *             系统上查无此单即失败；有 failed 时 success 为 false、退出码非 0。一个业务文件都不写。
  *
  *   两层错误：
- *   - 参数错（缺命令、缺单号、缺 token、单号不是 AR 开头、fetch 缺 --out）→ 用法与原因写 stderr，
+ *   - 参数错（缺命令、缺单号、多余位置参数、单号不是 AR 开头、fetch 缺 --out/--batch-dir）→ 用法与原因写 stderr，
  *     退出码 1，**不写 stdout JSON**。只有 AR 开头的单挂在需求系统上，其余是本地需求，
  *     在访问系统之前就在这里失败。
- *   - 命令执行出错 → 顶层 catch 写 {"mode":"...","reqNo":"...","success":false,"error":"..."}，退出码 1。
+ *   - 凭据缺失或命令执行出错 → 写 {"mode":"...","reqNo":"...","success":false,"error":"..."}，退出码 1。
  *
- * mcp-token：token.js 取得。本替身不校验内容、不使用。
+ * 凭据由同目录 token.js 在进程内解析，不接受命令行位置密钥参数。
  */
 'use strict';
 const { spawnSync } = require('node:child_process');
@@ -44,7 +44,7 @@ const { archiveOne } = require('./archive');
 const { restoreOne } = require('./restore');
 const { PROJECT_ROOT } = require('./dirs');
 
-const USAGE = '用法：node story.js <archive|restore|fetch> <AR单号> [<mcp-token>] '
+const USAGE = '用法：node story.js <archive|restore|fetch> <AR单号> '
   + '[--project-root <abs>] [--out <取材批次目录> | --batch-dir <批次目录>]';
 const MODES = ['archive', 'restore', 'fetch'];
 
@@ -66,18 +66,27 @@ function option(name) {
   return at >= 0 ? process.argv[at + 1] : undefined;
 }
 
-const [mode, reqNo, rawThird] = process.argv.slice(2);
+const [mode, reqNo, maybeExtra] = process.argv.slice(2);
 
 async function main() {
   if (!MODES.includes(mode)) usageError(`不认识的命令：${mode ?? '（缺）'}`);
   if (!reqNo) usageError('缺单号');
+  if (maybeExtra && !maybeExtra.startsWith('--')) {
+    usageError('不接受位置密钥或多余位置参数；凭据由同目录 token.js 在进程内解析');
+  }
   if (!reqNo.startsWith('AR')) {
     usageError(`${reqNo} 是本地需求：只有 AR 开头的需求挂在需求系统上，${mode} 不适用（不访问系统）。`
       + '本地需求的材料由人直接放进 inbox/');
   }
-  const mcpToken = (rawThird && !rawThird.startsWith('--')) ? rawThird : resolveAdapterToken();
+  const mcpToken = resolveAdapterToken();
   if (!mcpToken) {
-    console.log(JSON.stringify({ mode, reqNo, success: false, reason: 'token_missing', error: '目标环境未配置访问凭据（token.js 未返回有效凭据）' }));
+    console.log(JSON.stringify({
+      mode,
+      reqNo,
+      success: false,
+      reason: 'token_missing',
+      error: `目标环境未配置访问凭据（请检查 ${path.relative(PROJECT_ROOT, path.join(__dirname, 'token.js')).replace(/\\/g, '/')}）`,
+    }));
     process.exit(1);
   }
 

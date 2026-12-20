@@ -274,7 +274,8 @@ class NativePublication(unittest.TestCase):
         self.assertEqual(svg1.encode("utf8"), (tdir/"attachments/f1.svg").read_bytes())
         self.assertEqual(svg2.encode("utf8"), (tdir/"attachments/f2.svg").read_bytes())
         self.assertFalse((tdir/"attachments/l1.svg").exists())
-        self.assertIn("![f1](figures/publish/f1.svg)", (tdir/"design.md").read_text(encoding="utf8"))
+        self.assertIn("![f1](attachments/f1.svg)", (tdir/"design.md").read_text(encoding="utf8"))
+        self.assertNotIn("figures/publish/f1.svg", (tdir/"design.md").read_text(encoding="utf8"))
 
     def test_s13_standalone_archive_succeeds_for_reviewed_local_draft_and_rejects_unreviewed(self):
         from test_figure_view import svg
@@ -543,6 +544,26 @@ class NativePublication(unittest.TestCase):
         self.assertNotEqual(0, proc_bad_sel.returncode)
         self.assertEqual("selection_mismatch", json.loads(proc_bad_sel.stdout)["reason"])
 
+        # R01: 含受管附件时仅传 --sha256 而不传 --selection-sha256 必须拒绝（selection_required）
+        story_sha_hex = hashlib.sha256(orig_story).hexdigest()
+        proc_only_sha = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"],
+             "--sha256", story_sha_hex, "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_only_sha.returncode)
+        self.assertEqual("selection_required", json.loads(proc_only_sha.stdout)["reason"], proc_only_sha.stdout)
+
+        # R01: 显式 --confirm-remote 指向另一版本即使远端回到旧基线也不得放行覆盖
+        stale_confirm = {"revision": "sha256:" + ("1" * 64), "sha256": "1" * 64}
+        proc_bad_confirm = subprocess.run(
+            ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"],
+             "--selection-sha256", sel_sha, "--confirm-remote", json.dumps(stale_confirm), "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertNotEqual(0, proc_bad_confirm.returncode)
+        self.assertEqual("version_conflict", json.loads(proc_bad_confirm.stdout)["reason"], proc_bad_confirm.stdout)
+
         proc_confirm = subprocess.run(
             ["node", CLI, "publish", "--feature", "AR18", "--archive", "--request-file", rev["requestFile"],
              "--selection-sha256", sel_sha, "--confirm-remote", json.dumps(drift_out["remote_version"]), "--json"],
@@ -552,7 +573,21 @@ class NativePublication(unittest.TestCase):
         confirm_out = json.loads(proc_confirm.stdout)
         self.assertTrue(confirm_out["ok"])
         ref_ev = confirm_out["readback"].get("reference_evidence", "")
-        self.assertTrue(ref_ev and "local-directory-channel" not in ref_ev, confirm_out["readback"])
+        self.assertTrue(ref_ev and "resolved" in ref_ev and "attachments/f1.svg" in ref_ev, confirm_out["readback"])
+
+        # R07: end_target.story_submitted 逐件核对附件，远端删掉 f2.svg 时即使正文一致也必须报错
+        with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+            obs_sub = end_target.observe_native(
+                root, "", (), feature="AR18", source_requests=(rev["requestFile"],), story_initiated=True,
+            )
+        pub_sub = obs_sub.get("story_publication")
+        self.assertEqual([], end_target.story_submitted(root, "doc/features", "AR18", sys_dir, story_build=CLI, native_publication=pub_sub))
+        f2_remote = tdir / "attachments" / "f2.svg"
+        f2_bytes = f2_remote.read_bytes()
+        f2_remote.unlink()
+        missing_att = end_target.story_submitted(root, "doc/features", "AR18", sys_dir, story_build=CLI, native_publication=pub_sub)
+        self.assertTrue(any("f2.svg" in m for m in missing_att), missing_att)
+        f2_remote.write_bytes(f2_bytes)
 
         # 7) R03: 直接稿的实际 output_root 对 status / view / publish --restore 贯通，恢复不改本地稿
         p_st_cli = subprocess.run(
@@ -677,7 +712,7 @@ class ChannelBoundary(unittest.TestCase):
         # 归档 A->B 后不补 .backups/published/story.md 直接 fetchUpstream，应能认回本人回流
         self.assertFalse((self.home/".backups/published/story.md").exists())
         fetch_after_archive = self.call(
-            str(self.adapter/"scripts/story.js"), "fetch", self.ticket, "tok",
+            str(self.adapter/"scripts/story.js"), "fetch", self.ticket,
             "--project-root", str(self.root), "--batch-dir", str(self.root/"batch-after-archive"),
         )
         self.assertTrue(fetch_after_archive.get("delivery_return"))
@@ -694,7 +729,7 @@ class ChannelBoundary(unittest.TestCase):
         self.assertEqual("restore",self.publish("--status")["last_confirmed"]["kind"])
         # 恢复 A 后再次 fetchUpstream，不得再沿用旧的回流标识
         fetch_after_restore = self.call(
-            str(self.adapter/"scripts/story.js"), "fetch", self.ticket, "tok",
+            str(self.adapter/"scripts/story.js"), "fetch", self.ticket,
             "--project-root", str(self.root), "--batch-dir", str(self.root/"batch-after-restore"),
         )
         self.assertNotIn("delivery_return", fetch_after_restore)

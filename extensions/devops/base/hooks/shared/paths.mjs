@@ -1,8 +1,7 @@
 /**
  * 路径解析与受控原子读写 —— 扩展根、feature 根（原生身份）、授权路径边界、摘要与原子 JSON 写入。
  *
- * 所有路径从 `framework.config.json` 现取，取不到用框架默认值；**不写死任何工程路径**
- * （硬编码路径会在配置变更时静默失效）。
+ * 所有路径从 `framework.config.json` 现取，取不到时使用框架默认值。
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -220,15 +219,10 @@ export function resolveInitTarget(projectRoot, { locator = '', sourceDir = null,
       throw new Error(`无效需求编号「${rawLocator}」：请使用字母数字开头的单号（可含 _ . -），如：story-cli init <单号> --source-dir "${effectiveSourceDir || rawLocator}"`);
     }
     feature = rawLocator;
-  } else {
-    const base = path.basename(path.resolve(root, effectiveSourceDir));
-    if (isValidFeatureId(base)) {
-      feature = base;
-    } else if (!rawOutDir) {
-      throw new Error(
-        `目录名「${base}」不能直接作为可续办单号，请指定显式单号并配合 --source-dir（例如：story-cli init <单号> --source-dir "${effectiveSourceDir}"），或通过 --out <批次目录> 指定仅目录取件落点`,
-      );
-    }
+  } else if (!rawOutDir) {
+    throw new Error(
+      `仅指定目录「${effectiveSourceDir}」时不能以目录名推断单号，请用 --out <批次目录> 指定落点，或提供显式单号配合 --source-dir（例如：story-cli init <单号> --source-dir "${effectiveSourceDir}"）`,
+    );
   }
 
   const resolvedSourceAbs = effectiveSourceDir ? resolveAuthorizedPath(root, [root], effectiveSourceDir) : null;
