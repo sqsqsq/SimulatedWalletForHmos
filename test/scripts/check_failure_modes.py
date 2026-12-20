@@ -43,6 +43,7 @@ import subprocess
 import tempfile
 import sys
 from concurrent.futures import ProcessPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
@@ -474,6 +475,34 @@ def m17_dangling_knowledge_reference(root: Path, ctx: Ctx) -> Outcome:
     return Outcome(True, "机制层引用的知识标识全部在册")
 
 
+@contextmanager
+def _with_framework(project_root: Path, *, ensure_config: bool = False):
+    """确保传给真实脚本的夹具工程根带有 framework 链接（真实目标已具备时原样使用）。"""
+    if (project_root / "framework" / "harness" / "package.json").is_file() and (
+        not ensure_config or (project_root / "framework.config.json").is_file()
+    ):
+        yield project_root
+        return
+    with tempfile.TemporaryDirectory() as td:
+        staged = Path(td) / "proj"
+        shutil.copytree(project_root, staged)
+        _link_framework(staged)
+        if ensure_config and not (staged / "framework.config.json").is_file():
+            (staged / "framework.config.json").write_text(
+                json.dumps({"paths": {"extension_dir": "doc/extensions"}}, indent=2) + "\n",
+                encoding="utf-8",
+            )
+        try:
+            yield staged
+        finally:
+            link = staged / "framework"
+            if link.exists() or link.is_symlink():
+                try:
+                    os.rmdir(link) if sys.platform == "win32" else os.unlink(link)
+                except OSError:
+                    pass
+
+
 @checker
 def m18_knowledge_boundary_leak(root: Path, ctx: Ctx) -> Outcome:
     """知识文件越出自己的边界。
@@ -492,11 +521,12 @@ def m18_knowledge_boundary_leak(root: Path, ctx: Ctx) -> Outcome:
     project_root = ctx.project_root
     if project_root is None or not (project_root / "framework.config.json").is_file():
         return Outcome(False, f"消费工程根下没有 framework.config.json：{project_root}")
-    proc = subprocess.run(
-        ["node", str(runner), str(project_root), str(executor_ext())],
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        cwd=str(REPO_ROOT),
-    )
+    with _with_framework(project_root) as staged_root:
+        proc = subprocess.run(
+            ["node", str(runner), str(staged_root), str(executor_ext())],
+            capture_output=True, text=True, encoding="utf-8", errors="replace",
+            cwd=str(REPO_ROOT),
+        )
     if proc.returncode == 2:
         return Outcome(False, f"知识派生失败（不当作通过）：{proc.stderr.strip() or proc.stdout.strip()}")
     problems = [l.strip() for l in split_lines(proc.stdout) if l.strip()]
@@ -1587,12 +1617,13 @@ def r02_knowledge_row_missing(root: Path, ctx: Ctx) -> Outcome:
     if not sample.is_file():
         return Outcome(True, "仅核独立历史判断样例")
     script = executor_base() / "hooks/shared/knowledge-task.mjs"
-    run = subprocess.run(["node", str(script)], cwd=root, capture_output=True, text=True, encoding="utf8")
-    listing = json.loads(run.stdout)
-    if listing["issues"]:
-        return Outcome(False, str(listing["issues"]), infra=True)
-    expected = {row[0] for item in listing["enabled"] if item["kind"] == "constraints"
-                for _, row in md_table_rows(read_text(root / item["path"]), ["编号", "约束"]) if row}
+    with _with_framework(root, ensure_config=True) as staged_root:
+        run = subprocess.run(["node", str(script)], cwd=staged_root, capture_output=True, text=True, encoding="utf8")
+        listing = json.loads(run.stdout)
+        if listing["issues"]:
+            return Outcome(False, str(listing["issues"]), infra=True)
+        expected = {row[0] for item in listing["enabled"] if item["kind"] == "constraints"
+                    for _, row in md_table_rows(read_text(staged_root / item["path"]), ["编号", "约束"]) if row}
     seen = {r.get("unit") for r in json.loads(read_text(sample))["knowledge_judgements"]}
     if not expected:
         return Outcome(False, "没有取得启用规约原文", infra=True)
@@ -1625,39 +1656,34 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [core, hooks, root, feature, op, a, b] = process.argv.slice(1);
 const mod = async (base, rel) => import(pathToFileURL(path.join(base, rel)).href);
-const {storySections, parseChapter, chapterStructureProblems} = await mod(core, 'story-doc.mjs');
+const {storySections, parseChapter} = await mod(core, 'story-doc.mjs');
 const {imageLinks} = await mod(core, 'story-check.mjs');
 const {imagesIn} = await mod(core, 'figures.mjs');
 const ar = path.join(root,'doc/features',feature,'AR');
 const contract = JSON.parse(fs.readFileSync(path.join(core,'../../contracts/story-chapters.json'),'utf8'));
 const out = [];
-if (op === 'chapter') {
-  const ch = contract.chapters.find(c=>c.title===a);
-  out.push(...chapterStructureProblems(ch,parseChapter(fs.readFileSync(b,'utf8'))));
+const sections = storySections(fs.readFileSync(path.join(ar,'story.md'),'utf8'));
+const links = text => text.split(/\\r?\\n/).flatMap(line=>imageLinks(line).images);
+if (op === 'appendix') {
+  const def = contract.chapters.at(-1);
+  const appendix = sections.find(sec=>sec.title===def.title);
+  const view = parseChapter(appendix.text);
+  for(const sub of view.sections) if(!def.subsections.includes(sub.name)) out.push(sub.name+' 不是合同约定的节');
+  if(view.fences.some(f=>f.lang!=='mermaid')) out.push('附录有非图示围栏块');
+  if(links(appendix.text).length) out.push('附录含 '+links(appendix.text).length+' 张图（正文未承接）');
 } else {
-  const sections = storySections(fs.readFileSync(path.join(ar,'story.md'),'utf8'));
-  const links = text => text.split(/\\r?\\n/).flatMap(line=>imageLinks(line).images);
-  if (op === 'appendix') {
-    const def = contract.chapters.at(-1);
-    const appendix = sections.find(sec=>sec.title===def.title);
-    const view = parseChapter(appendix.text);
-    for(const sub of view.sections) if(!def.subsections.includes(sub.name)) out.push(sub.name+' 不是合同约定的节');
-    if(view.fences.some(f=>f.lang!=='mermaid')) out.push('附录有非图示围栏块');
-    if(links(appendix.text).length) out.push('附录含 '+links(appendix.text).length+' 张图（正文未承接）');
-  } else {
-    const {images,gap} = imagesIn(JSON.parse(fs.readFileSync(path.join(ar,'story-src/materials.json'),'utf8')));
-    if(gap) throw new Error(gap);
-    const seen = new Map();
-    for(const img of sections.flatMap(sec=>links(sec.text))) {
-      const rel = path.relative(path.dirname(ar),path.resolve(ar,img.path)).split(path.sep).join('/');
-      const item = images.find(asset=>asset.paths.includes(rel));
-      if(!item) {
-        const same = images.flatMap(asset=>asset.paths).find(p=>path.basename(p).replace(/\\.[a-f0-9]{16}(?=\\.[^.]+$)/i,'')===path.basename(rel));
-        out.push(rel+' 不在材料的图片登记里'+(same?'，同名的登记引用是 '+same:''));
-      } else if(seen.has(item.sha256) && seen.get(item.sha256)!==rel) {
-        out.push('同一张图被两个路径引用 '+rel);
-      } else seen.set(item.sha256,rel);
-    }
+  const {images,gap} = imagesIn(JSON.parse(fs.readFileSync(path.join(ar,'story-src/materials.json'),'utf8')));
+  if(gap) throw new Error(gap);
+  const seen = new Map();
+  for(const img of sections.flatMap(sec=>links(sec.text))) {
+    const rel = path.relative(path.dirname(ar),path.resolve(ar,img.path)).split(path.sep).join('/');
+    const item = images.find(asset=>asset.paths.includes(rel));
+    if(!item) {
+      const same = images.flatMap(asset=>asset.paths).find(p=>path.basename(p).replace(/\\.[a-f0-9]{16}(?=\\.[^.]+$)/i,'')===path.basename(rel));
+      out.push(rel+' 不在材料的图片登记里'+(same?'，同名的登记引用是 '+same:''));
+    } else if(seen.has(item.sha256) && seen.get(item.sha256)!==rel) {
+      out.push('同一张图被两个路径引用 '+rel);
+    } else seen.set(item.sha256,rel);
   }
 }
 process.stdout.write(JSON.stringify(out));
@@ -1727,62 +1753,6 @@ def s11_image_two_names(root: Path, ctx: Ctx) -> Outcome:
     后一张没有任何说明段——读者以为看漏了什么，其实是同一张图。判据要真的执行过（不是「材料清单不在、未执行」）。
     """
     return _story_case(root, "images", ("同一张图被两个路径引用",), "同一张图只引一次", "同图两名被点名")
-
-
-@checker
-def s01_diagram_degraded(root: Path, ctx: Ctx) -> Outcome:
-    """流程图压成「A → B → C」箭头文字：这一章一张图也没有。
-
-    判的是**这一章有没有真正的图**，不是图在第几行：总览放在章首那段或一个总览小节里
-    都合法，按位置推断它是不是总览会拦住合法产物；它讲没讲清整条业务归语义审查。
-    """
-    return _chapter_case(
-        "业务流程",
-        "主路径：进入页面 → 查询资格 → 风险确认 → 提交 → 查询结果。\n\n"
-        "### 主路径\n\n1. 进入页面查询资格。\n2. 确认风险后提交。",
-        "一次挂失从卡包进入，到看到真实结果结束：\n\n"
-        "```mermaid\nflowchart TD\n  A[进入页面] --> B[查询资格]\n  B --> C[风险确认]\n"
-        "  C --> D[提交]\n  D --> E[查询冻结结果]\n```\n\n"
-        "### 主路径\n\n1. 进入页面查询资格。\n2. 确认风险后提交。",
-        "没有图")
-
-
-@checker
-def s14_acceptance_bulleted(root: Path, ctx: Ctx) -> Outcome:
-    """验收写成 bullet——编号与通过条件挤在一行文字里，没法逐条比对。"""
-    return _chapter_case(
-        "验收",
-        "### 主流程\n\n"
-        "- AC-R1：正常用户完成提交，只创建一次申请。\n"
-        "- AC-1：未确认时提交不可用。",
-        "### 主流程\n\n"
-        "| 编号 | 可观察的通过条件 |\n|---|---|\n"
-        "| AC-R1 | 正常用户完成提交，只创建一次申请。 |\n"
-        "| AC-1 | 未确认时提交不可用，确认后可进入提交中。 |",
-        "缺一张表")
-
-
-#: 章级形态的工程底样：有章节合同与激活知识即可，章正文由各形态给正反两段
-FORM_BASE = (REPO_ROOT / "test" / "fixtures" / "failure-modes"
-             / "R01-verdict-echo" / "good")
-
-
-def _chapter_case(chapter: str, bad: str, good: str, needle: str) -> Outcome:
-    """章级必要结构：直接调 `chapterStructureProblems`，反例必须报出这一条，正例这一章不报。两头都验。"""
-    outs = {}
-    with tempfile.TemporaryDirectory() as tmp:
-        for kind, body in (("bad", bad), ("good", good)):
-            path = Path(tmp) / f"{kind}.md"
-            path.write_text(body, encoding="utf-8")
-            got, err = _story_rule(FORM_BASE, "chapter", chapter, str(path))
-            if got is None:
-                return Outcome(False, f"判据没跑成：{err}", infra=True)
-            outs[kind] = got
-    if not any(needle in x for x in outs["bad"]):
-        return Outcome(False, f"反例没被点名（找「{needle}」）：{outs['bad'][:2]}", infra=True)
-    if outs["good"]:
-        return Outcome(False, f"正例被章级结构判据拦下：{outs['good'][:2]}", infra=True)
-    return Outcome(True, "反例被点名、正例放行")
 
 
 @checker

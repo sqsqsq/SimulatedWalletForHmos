@@ -162,14 +162,16 @@ def system_requirement(feature: str) -> bool:
 
 
 def story_delivery(root: Path, features_dir: str, feature: str, story_build: str,
-                   acceptance: dict | None = None) -> dict[str, Any]:
-    """本地停点核真实结构。已取得的本单正式编号一并核对，未取得时明确未核。"""
+                   acceptance: dict | None = None,
+                   native_publication: dict | None = None) -> dict[str, Any]:
+    """本地停点核真实结构。已取得的本单正式编号与原生只读出版态一并核对，未取得时明确未核。"""
     basis = acceptance or {}
     ids = basis.get("ids")
-    result = {"ok": False, "review_status": "unverified_local_draft", "review_verified": False,
+    result = {"ok": False, "review_status": "unobserved_local_check", "review_verified": False,
               "story_sha256": None, "acceptance_checked": False, "acceptance_source": basis.get("source"),
               "acceptance_gap": basis.get("gap") or "未取得本单正式验收编号"}
-    story_path = root / features_dir / feature / "AR/story.md"
+    doc_rel = (native_publication or {}).get("document")
+    story_path = (root / doc_rel) if isinstance(doc_rel, str) and doc_rel.strip() else (root / features_dir / feature / "AR/story.md")
     if not story_path.is_file():
         return {**result, "review_status": "missing", "problems": ["本地 Story 文件不存在（AR/story.md）"]}
     story = story_path.read_bytes()
@@ -192,8 +194,12 @@ def story_delivery(root: Path, features_dir: str, feature: str, story_build: str
         return {**result, "problems": [f"结构检查未取得有效回件 {exc}"]}
     if ids and parsed.get("acceptance_checked") is True:
         result.update(acceptance_checked=True, acceptance_gap=None)
-    result["review_verified"] = parsed.get("review_verified") is True
-    result["review_status"] = parsed.get("review_status") or result["review_status"]
+    if isinstance(native_publication, dict) and native_publication.get("state") in ("local_reviewed", "local_unreviewed", "pending", "archived", "not_required"):
+        result["review_status"] = native_publication["state"]
+        result["review_verified"] = native_publication.get("review_verified") is True
+    else:
+        result["review_verified"] = parsed.get("review_verified") is True
+        result["review_status"] = parsed.get("review_status") or result["review_status"]
     problems = list(parsed.get("problems") or [])
     if ids and not result["acceptance_checked"]:
         problems.append(result["acceptance_gap"])
@@ -811,7 +817,8 @@ def observe(
 
     if kind == "story":
         basis = native.get("story_acceptance") if native.get("framework_verified") is True else {"gap":"固定包身份未核实"}
-        sd = story_delivery(root, features_dir, feature, story_build, basis)
+        pub_facts = native.get("story_publication") if native.get("framework_verified") is True else None
+        sd = story_delivery(root, features_dir, feature, story_build, basis, native_publication=pub_facts)
         if sd["ok"] and end_at["delivery"] == "submitted":
             missing = story_submitted(
                 root, features_dir, feature, system_dir,

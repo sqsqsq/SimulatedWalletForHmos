@@ -208,7 +208,7 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
   else status = 'ready';
 
   const optionalWarnings = unselectedBindings
-    .filter(u => !missingForPurpose.includes(u.message))
+    .filter(u => u.reason !== 'default_off' && !missingForPurpose.includes(u.message))
     .map(u => u.message);
 
   return {

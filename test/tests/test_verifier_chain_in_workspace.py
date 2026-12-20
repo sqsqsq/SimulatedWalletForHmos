@@ -145,14 +145,24 @@ class AssembledFromTheFixedInputs:
         self.assertEqual(self.demo_before, self.demo_after, "装配前后 demo 的提交或工作区变了")
         boundary = json.loads((self.suite_root / "workspace-boundary.json").read_text(encoding="utf-8"))
         record = boundary["framework"]
-        for key in ("release_commit", "tree_oid", "local_patch"):
-            with self.subTest(key):
-                self.assertEqual(self.cfg[key], record[key])
-        self.assertIsNone(record["local_patch"])
-        self.assertEqual("none", record["local_patch_sha256"])
-        self.assertEqual(self.cfg["patch_sha256"], record["local_patch_sha256"])
-        self.assertEqual([], record["patched_files"])
-        self.assertEqual({}, record["subagents"])
+        if os.environ.get("STORY_TEST_FRAMEWORK_ROOT") is not None:
+            from design_fixture import offline_framework_override  # noqa: PLC0415
+            ov = offline_framework_override()
+            self.assertIsNotNone(ov)
+            self.assertEqual("offline_candidate_override", record.get("mode"))
+            self.assertEqual(ov["root"].resolve(), Path(record["framework_root"]).resolve())
+            self.assertEqual(ov["manifest_sha256"], record.get("manifest_sha256"))
+            self.assertEqual(ov.get("version"), record.get("version"))
+            self.assertEqual(ov.get("source_commit"), record.get("source_commit"))
+        else:
+            for key in ("release_commit", "tree_oid", "local_patch"):
+                with self.subTest(key):
+                    self.assertEqual(self.cfg[key], record[key])
+            self.assertIsNone(record["local_patch"])
+            self.assertEqual("none", record["local_patch_sha256"])
+            self.assertEqual(self.cfg["patch_sha256"], record["local_patch_sha256"])
+            self.assertEqual([], record["patched_files"])
+            self.assertEqual({}, record["subagents"])
         self.assertIn("deepseek-harness", record["materialized_adapters"])
         self.assertNotIn("dsh", record["materialized_adapters"])
         # 输入回执：装配记下的 demo 提交就是它实际复制的那个提交，装配之后 demo 仍停在它
@@ -160,14 +170,21 @@ class AssembledFromTheFixedInputs:
         self.assertEqual(self.demo_before[0], demo_state()[0], "装配之后 demo 的提交变了")
 
     def _assert_framework_pin_and_sidecar_read_back(self) -> None:
-        """同一次装配读回被测 Framework 的固定身份：发布清单、侧车与全量文件摘要逐字节等于固定发布提交，零本地补丁。"""
+        """同一次装配读回被测 Framework 的固定身份：发布清单、侧车与全量文件摘要逐字节等于固定发布提交（或离线候选），零本地补丁。"""
         import hashlib
-        manifest_bytes = framework_blob(self.cfg, "RELEASE-MANIFEST.json")
-        sidecar_bytes = framework_blob(self.cfg, "RELEASE-MANIFEST.sha256")
+        if os.environ.get("STORY_TEST_FRAMEWORK_ROOT") is not None:
+            from design_fixture import offline_framework_override  # noqa: PLC0415
+            ov = offline_framework_override()
+            self.assertIsNotNone(ov)
+            manifest_bytes = (ov["root"] / "RELEASE-MANIFEST.json").read_bytes()
+            sidecar_bytes = (ov["root"] / "RELEASE-MANIFEST.sha256").read_bytes()
+        else:
+            manifest_bytes = framework_blob(self.cfg, "RELEASE-MANIFEST.json")
+            sidecar_bytes = framework_blob(self.cfg, "RELEASE-MANIFEST.sha256")
+            expected = framework_plus_patch(self.cfg)
+            self.assertEqual({}, expected, "S10 起应保持零本地 Framework 补丁")
         self.assertEqual(manifest_bytes, (self.template / "framework/RELEASE-MANIFEST.json").read_bytes())
         self.assertEqual(sidecar_bytes, (self.template / "framework/RELEASE-MANIFEST.sha256").read_bytes())
-        expected = framework_plus_patch(self.cfg)
-        self.assertEqual({}, expected, "S10 起应保持零本地 Framework 补丁")
         manifest = json.loads(manifest_bytes.decode("utf-8"))
         differ = [f["path"] for f in manifest["files"]
                   if hashlib.sha256((self.template / "framework" / f["path"]).read_bytes()).hexdigest() != f["sha256"]]

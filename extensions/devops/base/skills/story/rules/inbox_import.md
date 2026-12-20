@@ -25,7 +25,7 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 
 | 原件主要回答什么 | 登记值与接收处 | 改变分类的条件 |
 |---|---|---|
-| 用户要解决的问题、业务动作和要求 | `RR`，`RR/prd.md` | 接口分工和时序为主时走 `SR` |
+| 用户要解决的问题、关键场景和要求 | `RR`，`RR/prd.md` | 接口分工和时序为主时走 `SR` |
 | 多方怎么交接、谁给权威结果 | `SR`，`SR/design.md` | 只约束本部件的补充说明走 `AR` |
 | 本部件侧的要求、业务边界和历史决定 | `AR`，人工件进 `AR/story-src/upstream.md` | 需求系统正文仍在 `AR/design.md`，不得用人工件覆盖 |
 | 页面、原型、控件、动作和反馈 | `UX`，页面说明与图片进入 `assets/ux/` 的实际阅读位置 | 独立图片归 `UX`。若图文还有唯一业务限制，必须保留该限制的正文去向 |

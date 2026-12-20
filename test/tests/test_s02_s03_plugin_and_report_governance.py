@@ -146,9 +146,9 @@ class S02ProviderAndPackagingTests(unittest.TestCase):
             source_rel = m_src.group(1)
             self.assertEqual("doc/extensions/devops/base/skills/story/SKILL.md", source_rel)
             skill_txt = (target / Path(*source_rel.split("/"))).read_text(encoding="utf-8")
-            m_cli = re.search(r"node\s+<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs", skill_txt)
+            m_cli = re.search(r'node\s+"?<ext>/devops/base/skills/story/scripts/core/story-cli\.mjs"?', skill_txt)
             self.assertIsNotNone(m_cli)
-            cli = m_cli.group().replace("<ext>", "doc/extensions").split()
+            cli = m_cli.group().replace('"', '').replace("<ext>", "doc/extensions").split()
             local = target / "doc/features/LOCAL-S02"
             (local/"inbox").mkdir(parents=True)
             (local/"inbox/note.md").write_text("需求原件", encoding="utf8")

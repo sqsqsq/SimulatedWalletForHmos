@@ -859,13 +859,12 @@ modes:
     applicable_when: always
     severity: BLOCKER
     status: fixed
-    checker: s01_diagram_degraded
-    self_check: internal
-    approved_by: 用户（2026-09-03 D10 修订签字）
+    responsibility: observed
+    approved_by: 用户（2026-09-03 D10 修订签字；2.0.10 S11 退除章级硬门禁）
     reason: >
-      当前脚本只检查业务流程章具备正式图形，保留原章节结构回归。旧的源图张数守恒已退场。图义和阅读效果由独立读者按上下文判断。
+      2.0.10 S11 已退除 `story-doc.mjs` 中按章强制要求图/表的硬结构门禁，纯文本短稿不再因无图被脚本拒收。流程图是否被降级为箭头文字由独立审读者结合业务复杂度判断。
     observed_by: >
-      真实 Story 独审核源图关系、当前正式图和邻文；维护评审按 B3、B8 核实际发现与改稿。
+      Maison 原生 `design-publication-verifier` 经 `story.review@1`（`base/skills/story/phases/story-review.md`）按读者目标与源材料核图义和表达形态；维护评审按 B3、B8 核实际发现与改稿。
     scope_note: >
       AR90005 曾漏掉材料中的整条流程。合并、拆图与数量变化不单独判错，验收要能追到决定动作的条件和结果。
 
@@ -1160,13 +1159,12 @@ modes:
     applicable_when: always
     severity: BLOCKER
     status: fixed
-    checker: s14_acceptance_bulleted
-    self_check: internal
-    approved_by: 用户（2026-09-03 D10 修订签字；步骤 9 小段 3 评审 B2）
+    responsibility: observed
+    approved_by: 用户（2026-09-03 D10 修订签字；2.0.10 S11 退除章级硬门禁）
     reason: >
-      保留验收章合同的表格结构检查。已退场的是用固定形式替代语义判断，不按组名、分节数和段长判实际验收质量。
+      2.0.10 S11 已退除 `chapterStructureProblems` 对验收章强制成表的硬门禁，结构脚本保留围栏外按边界匹配正式验收编号（不误命中子串），验收呈现形式与逐条可核性归还独立审读者。
     observed_by: >
-      独立读者从原始验收编号追到场景、主责和可观察结果，指明遗漏或歧义。
+      Maison 原生 `design-publication-verifier` 经 `story.review@1`（`base/skills/story/phases/story-review.md`）从原始验收编号追到场景、主责和可观察结果，指明遗漏或歧义。
     scope_note: >
       脚本只证符合当前验收表结构，不能证明每条条件可判或责任正确。
 

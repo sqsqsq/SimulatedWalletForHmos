@@ -401,6 +401,33 @@ function storyAcceptance() {
 if (storyInitiated) {
   try { out.story_acceptance=storyAcceptance(); }
   catch (error) { out.story_acceptance={gap:'本单验收依据不可读 '+error.message}; }
+  try {
+    const util = name => native.module('scripts/utils/' + name + '.ts');
+    const pub = util('design-publication');
+    if (storyRequest?.options && typeof pub.readPublicationCompletion === 'function') {
+      const desc = typeof pub.describeDesignPublication === 'function' ? pub.describeDesignPublication(storyRequest.options) : null;
+      const comp = pub.readPublicationCompletion(storyRequest.options);
+      const pending = typeof pub.publicationArchivePending === 'function' ? Boolean(pub.publicationArchivePending(storyRequest.options)) : false;
+      let state = 'pending';
+      if (!comp?.required) state = 'not_required';
+      else if (comp.complete && comp.result?.status === 'archived') state = 'archived';
+      else if (comp.complete && comp.result?.status === 'local') state = desc?.review_required ? 'local_reviewed' : 'local_unreviewed';
+      out.story_publication = {
+        request_file: storyRequest.options.requestFile,
+        state,
+        required: Boolean(comp?.required),
+        complete: Boolean(comp?.complete),
+        review_required: Boolean(desc?.review_required),
+        review_verified: state === 'archived' || state === 'local_reviewed',
+        archive_pending: pending,
+        output_root: desc?.output_root ?? null,
+        document: comp?.result?.document ?? desc?.document ?? null,
+        result_status: comp?.result?.status ?? null,
+      };
+    }
+  } catch (error) {
+    out.story_publication = { state: 'unreadable', error: String(error?.message ?? error) };
+  }
 }
 
 if (read.status === 'ok' && read.admitted) {

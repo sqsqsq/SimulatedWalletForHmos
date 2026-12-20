@@ -178,7 +178,7 @@ export function describeEdition({storyBytes, figureAssets, basisIdentity}) {
   return {...edition, figures, edition_id:digest(edition)};
 }
 
-export function loadPublicationPolicy(contractUrl = new URL('../../contracts/story-chapters.json', import.meta.url)) {
+function loadPublicationPolicy(contractUrl = new URL('../../contracts/story-chapters.json', import.meta.url)) {
   const raw = JSON.parse(fs.readFileSync(contractUrl, 'utf-8').replace(/^\uFEFF/, ''));
   const pub = raw?.publication;
   if (!pub || typeof pub !== 'object' || !Array.isArray(pub.required_prefixes)

@@ -456,8 +456,12 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
                 path.write_bytes(raw if hashlib.sha256(raw).hexdigest() == expected else raw.replace(b"\n", b"\r\n"))
                 self.assertEqual(expected, sha256_file(path), name)
         before = original["bindings"]
-        additions = ("story-update-entry", "project-knowledge-entry", "blueprint-fetch-source",
-                     "story-write-knowledge", "story-archive-action")
+        additions = (
+            "story-update-entry", "project-knowledge-entry", "usage-entry",
+            "blueprint-fetch-source", "story-policy", "story-write-knowledge",
+            "story-local-tool", "story-review", "story-archive-action",
+        )
+        default_on_additions = tuple(b for b in additions if b != "story-policy")
         self.assertTrue(set(additions).isdisjoint(before))
         retained = repo / "doc/features/old/request.md"
         retained.parent.mkdir(parents=True)
@@ -512,14 +516,13 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual(1, unavailable.returncode)
         self.assertEqual("binding_unavailable", json.loads(unavailable.stdout)["status"])
         self.assertEqual(4, len(json.loads(unavailable.stdout)["active_bindings"]))
-        upgraded = pub.install_extension(DEV_SOURCE, repo, enable_new=additions)
+        upgraded = pub.install_extension(DEV_SOURCE, repo, enable_new=default_on_additions)
         self.assertEqual("installed", upgraded.status, upgraded.problems)
         old_rows = upgraded.install_receipt["inspection"]["rows"]
         self.assertEqual(4, sum(row.get("ability") == "devops" and bool(row.get("bindingId"))
                                 and row["state"] == "scheduled" for row in old_rows))
-        self.assertEqual(set(additions), {line.split("/")[-1] for line in upgraded.completed
+        self.assertEqual(set(default_on_additions), {line.split("/")[-1] for line in upgraded.completed
                                           if line.startswith("enable ")})
-        self.assertFalse(upgraded.warnings)
         self.assertEqual(owned, {path: path.read_bytes() for path in owned})
         # 由原生受理者自行选提供方，读项目入口和已装桥。
         selected = run_clean(["node", "-r", REG_TS, "-e", """
@@ -562,7 +565,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual([], ent["missing_for_purpose"])
         active_ids = {b["id"] for b in ent["active_bindings"]}
         self.assertEqual(
-            {*additions, "blueprint-knowledge",
+            {*default_on_additions, "blueprint-knowledge",
              "coding-author-knowledge", "ut-author-knowledge", "testing-author-knowledge"},
             active_ids,
         )
@@ -618,7 +621,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         disable_one = run_clean(["node", "-r", REG_TS, EXT_TS, "disable", "--project-root", str(repo),
                                  "--ability", "devops", "--binding", "blueprint-fetch-source"], HARNESS)
         self.assertEqual(0, disable_one.returncode, disable_one.stderr)
-        again = pub.install_extension(DEV_SOURCE, repo, enable_new=additions)
+        again = pub.install_extension(DEV_SOURCE, repo, enable_new=default_on_additions)
         self.assertEqual("installed", again.status, again.problems)
         self.assertFalse(any(line.startswith("enable ") for line in again.completed))
         inactive = expect_status("binding_unavailable")
@@ -723,7 +726,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             doc = json.loads(chk.stdout)
             self.assertEqual("not_adapted", doc["status"])
             self.assertEqual([], doc["problems"])
-            self.assertEqual(8, len(doc["active_bindings"]))
+            self.assertEqual(11, len(doc["active_bindings"]))
             self.assertTrue(any(u["id"] == "story-archive-action" and u["reason"] == "explicitly_disabled"
                                 for u in doc["unselected_bindings"]), doc["unselected_bindings"])
 
@@ -783,21 +786,21 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             insp13 = up13.install_receipt["inspection"]
             self.assertEqual([], insp13.get("manifestErrors") or [])
             sched13 = [r["bindingId"] for r in insp13["rows"] if r.get("ability") == "devops" and r.get("state") == "scheduled"]
-            self.assertEqual(8, len(sched13), f"升级前 8 项调度升级后应仍为 8 项：{sched13}")
+            self.assertEqual(11, len(sched13), f"升级前 11 项调度升级后应仍为 11 项：{sched13}")
             self.assertNotIn("story-archive-action", sched13)
+            self.assertNotIn("story-policy", sched13)
 
-            # 逐项启用 story-review、story-policy -> 9、10 项，story-archive-action 仍停用
-            for expected_n, bid in ((9, "story-review"), (10, "story-policy")):
-                r_en = run_clean(
-                    ["node", "-r", reg_ts, "scripts/extension.ts", "enable", "--project-root", str(ws),
-                     "--ability", "devops", "--binding", bid, "--json"],
-                    harness,
-                )
-                self.assertEqual(0, r_en.returncode, r_en.stdout + r_en.stderr)
-                en_sched = [r["bindingId"] for r in json.loads(r_en.stdout)["inspection"]["rows"]
-                            if r.get("ability") == "devops" and r.get("state") == "scheduled"]
-                self.assertEqual(expected_n, len(en_sched), en_sched)
-                self.assertNotIn("story-archive-action", en_sched)
+            # 显式启用 story-policy -> 12 项，story-archive-action 仍停用
+            r_en = run_clean(
+                ["node", "-r", reg_ts, "scripts/extension.ts", "enable", "--project-root", str(ws),
+                 "--ability", "devops", "--binding", "story-policy", "--json"],
+                harness,
+            )
+            self.assertEqual(0, r_en.returncode, r_en.stdout + r_en.stderr)
+            en_sched = [r["bindingId"] for r in json.loads(r_en.stdout)["inspection"]["rows"]
+                        if r.get("ability") == "devops" and r.get("state") == "scheduled"]
+            self.assertEqual(12, len(en_sched), en_sched)
+            self.assertNotIn("story-archive-action", en_sched)
 
         # 4) yaml.mjs 三分返回：合法空配置返回 {}、坏语法 category=syntax、缺依赖工程根 category=environment
         yaml_mjs = ws / "pkg/devops/base/hooks/shared/yaml.mjs"

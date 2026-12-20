@@ -158,7 +158,7 @@ export function resolveAuthorizedPath(root, allowedRoots, target) {
 }
 
 /** 合法可续办需求编号：CLI 与原生动作共用。 */
-export const VALID_FEATURE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const VALID_FEATURE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 export const isValidFeatureId = id => typeof id === 'string' && VALID_FEATURE_ID_RE.test(id);
 
 /** 统一文本可读性判断：严格 UTF-8 解码且不含 NUL 字节，避免把二进制文件误当文本预览或导入。 */
