@@ -1697,6 +1697,42 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
     scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_s12_partial_close_ownership_conflict_deletion_and_idempotent_close:
+    group: E
+    clauses:
+    - E1
+    - E2
+    - E5
+    - C3
+    stage: S12
+    capability: 增量更新与写后归属
+    guard: 补交现场摘要覆盖既有写后像或已确认删除归属
+    entry: 真实 story-cli update 分步 close 与重收
+    upstream: 候选版 Maison 与隔离消费仓
+    consequence: 分叉保留原像与现场且不结算，未变复收幂等不重计
+    legal_variant: 仅补缺件正常关轮与已确认删除归属保护
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S12 离线回归
+    scenario: S12-1
+  test_s06_update_and_usage.py::Update::test_s12_restore_skips_fenced_blocks_and_preserves_ordinary_markdown_links:
+    group: E
+    clauses:
+    - E6
+    - C4
+    stage: S12
+    capability: 增量更新三方撤回
+    guard: 围栏内空行标题误切与普通 Markdown 相对链接资产被误删
+    entry: 真实 story-cli update restore 含围栏与普通链接
+    upstream: 候选版 Maison 与隔离消费仓
+    consequence: 围栏与混合换行完整保留，普通链接及其 SVG 依赖留存，未引用删除件清理
+    legal_variant: 同一现场兼有普通链接保留件与无人引用删除件
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 S12 离线回归
+    scenario: S12-1
   test_usage_entries.py::StoryCommandsRecordUse::test_late_settlement_keeps_completion_version_and_last_actor:
     group: I
     clauses:

@@ -341,3 +341,124 @@ class Update(unittest.TestCase):
         self.assertEqual("closed",result["status"])
         self.assertTrue(result["usage"]["recorded"])
         self.assertFalse((self.home/"AR/story-src/publish.json").exists())
+
+    def test_s12_partial_close_ownership_conflict_deletion_and_idempotent_close(self):
+        # 1) 旧输入甲乙：先只交甲，随后人在甲增独有信息，第二次同交甲现场摘要与乙仍须报甲冲突、原像不变、账本不增
+        doc_b = self.home/"AR/story-src/doc-refresh.md"
+        targets = [STORY, "AR/story-src/doc-refresh.md"]
+        self.action("inputs", "--request", "同步甲乙两文件", uid="conflict1", data={"targets": targets})
+        self.story.write_text(self.story.read_text(encoding="utf8").replace("200", "300"), encoding="utf8")
+        sha_a1 = sha(self.story)
+        first = self.action("close", uid="conflict1", data={STORY: {"sha256": sha_a1}}, ok=False)
+        self.assertEqual("open", first["status"])
+        self.assertEqual(sha_a1, first["ownedAfter"][STORY])
+        self.assertFalse((self.root/"doc/usage.json").exists())
+
+        # 人在甲追加独有信息，同时交回乙与甲的新摘要
+        human_text = self.story.read_text(encoding="utf8") + "\n人工补充的独有约束。\n"
+        self.story.write_text(human_text, encoding="utf8")
+        sha_a2 = sha(self.story)
+        doc_b.parent.mkdir(parents=True, exist_ok=True)
+        doc_b.write_text("补充材料正文\n", encoding="utf8")
+        sha_b = sha(doc_b)
+        second = self.action(
+            "close", uid="conflict1",
+            data={STORY: {"sha256": sha_a2}, "AR/story-src/doc-refresh.md": {"sha256": sha_b}},
+            ok=False,
+        )
+        self.assertEqual("open", second["status"])
+        self.assertTrue(any(STORY in p and "分叉" in p for p in second["pending"]), second["pending"])
+        self.assertEqual(sha_a1, second["ownedAfter"][STORY])
+        self.assertEqual(sha_b, second["ownedAfter"]["AR/story-src/doc-refresh.md"])
+        self.assertEqual(human_text, self.story.read_text(encoding="utf8"))
+        self.assertFalse((self.root/"doc/usage.json").exists())
+
+        # 2) 仅补乙且甲未变应正常关闭，关闭后重收幂等不重计
+        doc_b.unlink()
+        self.story.write_text(DRAFT + "\n单日上限 200 元。\n", encoding="utf8")
+        self.action("inputs", "--request", "分步交付甲乙", uid="clean1", data={"targets": targets})
+        self.story.write_text(DRAFT + "\n单日上限 350 元。\n", encoding="utf8")
+        sha_clean_a = sha(self.story)
+        partial = self.action("close", uid="clean1", data={STORY: {"sha256": sha_clean_a}}, ok=False)
+        self.assertEqual("open", partial["status"])
+        doc_b.write_text("第二批补件\n", encoding="utf8")
+        done = self.action("close", uid="clean1", data={"AR/story-src/doc-refresh.md": {"sha256": sha(doc_b)}})
+        self.assertEqual("closed", done["status"])
+        self.assertTrue(done["usage"]["recorded"])
+        usage_after_first = json.loads((self.root/"doc/usage.json").read_text(encoding="utf8"))
+        self.assertEqual(1, len(usage_after_first["requirements"]))
+        first_rounds = next(iter(usage_after_first["requirements"].values()))["steps"]["story update"]["rounds"]
+        self.assertEqual(1, first_rounds)
+        again = self.action("close", uid="clean1", data={})
+        self.assertEqual("closed", again["status"])
+        usage_after_second = json.loads((self.root/"doc/usage.json").read_text(encoding="utf8"))
+        self.assertEqual(1, len(usage_after_second["requirements"]))
+        self.assertEqual(1, next(iter(usage_after_second["requirements"].values()))["steps"]["story update"]["rounds"])
+
+        # 3) 已确认删除也有所有权语义：非正文删除后若现场被重新创建，后续 close 不得覆盖旧归属
+        obsolete = self.home/"AR/figures/obsolete.png"
+        obsolete.parent.mkdir(parents=True, exist_ok=True)
+        obsolete.write_bytes(b"old-asset-bytes")
+        self.action("inputs", "--request", "退场旧图并改正文", uid="del1",
+                    data={"targets": [STORY, "AR/figures/obsolete.png"]})
+        obsolete.unlink()
+        step1 = self.action("close", uid="del1", data={"AR/figures/obsolete.png": {"sha256": None, "deleted": True}}, ok=False)
+        self.assertEqual("open", step1["status"])
+        self.assertIn("AR/figures/obsolete.png", step1["ownedAfter"])
+        self.assertIsNone(step1["ownedAfter"]["AR/figures/obsolete.png"])
+        # 现场又被人重建同名文件
+        obsolete.write_bytes(b"human-recreated-bytes")
+        self.story.write_text(DRAFT + "\n单日上限 400 元。\n", encoding="utf8")
+        step2 = self.action(
+            "close", uid="del1",
+            data={STORY: {"sha256": sha(self.story)}, "AR/figures/obsolete.png": {"sha256": sha(obsolete)}},
+            ok=False,
+        )
+        self.assertEqual("open", step2["status"])
+        self.assertTrue(any("obsolete.png" in p and "分叉" in p for p in step2["pending"]), step2["pending"])
+        self.assertIsNone(step2["ownedAfter"]["AR/figures/obsolete.png"])
+
+    def test_s12_restore_skips_fenced_blocks_and_preserves_ordinary_markdown_links(self):
+        from test_figure_view import svg
+        # 混合换行 + 围栏内包含空行与 # 标题，以及普通 Markdown 链接与未引用删除文件的对照
+        fenced_block = (
+            "```python\r\n"
+            "# 围栏内标题不得被当成 Markdown 章节切分\r\n"
+            "\r\n"
+            "limit = 200\r\n"
+            "```\r\n"
+        )
+        before_bytes = (DRAFT + "\r\n单日上限 200 元。\r\n\r\n" + fenced_block + "\n尾段说明。\n").encode("utf8")
+        self.story.write_bytes(before_bytes)
+        fig_dir = self.home/"AR/figures"
+        fig_dir.mkdir(parents=True, exist_ok=True)
+        detail = fig_dir/"detail.svg"
+        unused = fig_dir/"unused.svg"
+        part = fig_dir/"part.png"
+        part_bytes = (REPO_ROOT/"test/cases/car-key-sharing/visual-sources/key-card-detail.png").read_bytes()
+        targets = [STORY, "AR/figures/detail.svg", "AR/figures/unused.svg", "AR/figures/part.png"]
+        self.action("inputs", "--request", "更新限额并新增详图与草图", uid="fence1", data={"targets": targets})
+        self.story.write_bytes(before_bytes.replace(b"\xe5\x8d\x95\xe6\x97\xa5\xe4\xb8\x8a\xe9\x99\x90 200", b"\xe5\x8d\x95\xe6\x97\xa5\xe4\xb8\x8a\xe9\x99\x90 300"))
+        part.write_bytes(part_bytes)
+        detail.write_text(svg('<image href="part.png"/>'), encoding="utf8")
+        unused.write_text(svg(), encoding="utf8")
+        self.action("close", uid="fence1", data={
+            STORY: {"sha256": sha(self.story)},
+            "AR/figures/detail.svg": {"sha256": sha(detail)},
+            "AR/figures/unused.svg": {"sha256": sha(unused)},
+            "AR/figures/part.png": {"sha256": sha(part)},
+        })
+        # 人在尾段后追加仅通过普通 Markdown 链接（非 ![]）指向 detail.svg 的说明
+        self.story.write_bytes(self.story.read_bytes() + "\n\n补充阅读入口：[详图](figures/detail.svg)\n".encode("utf8"))
+        restored = self.action("restore", uid="fence1")
+        self.assertEqual("restored", restored["status"])
+        self.assertIn("AR/figures/detail.svg", restored["kept"])
+        self.assertIn("AR/figures/part.png", restored["kept"])
+        self.assertTrue(detail.is_file())
+        self.assertTrue(part.is_file())
+        self.assertFalse(unused.exists())
+        final_bytes = self.story.read_bytes()
+        self.assertIn(fenced_block.encode("utf8"), final_bytes)
+        self.assertIn("单日上限 200 元。".encode("utf8"), final_bytes)
+        self.assertIn("[详图](figures/detail.svg)".encode("utf8"), final_bytes)
+        self.assertFalse((self.home/"AR/story-src/publish.json").exists())

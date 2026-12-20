@@ -3,6 +3,8 @@ import os from 'node:os';
 import { parseYaml } from '../../../../hooks/shared/yaml.mjs';
 import { spawnSync } from 'node:child_process';
 import { figureAssets, figureReferences, figureFiles } from './figures.mjs';
+import { fenceRanges } from './story-doc.mjs';
+import { markdownLinks } from './story-check.mjs';
 import path from 'node:path';
 import { atomicWriteJson, canonicalJson, resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 
@@ -149,7 +151,9 @@ function completedBy(root,actor) {
   const gaps=[];
   const version=(file,name)=>{
     try {
-      const value=text(parseYaml(fs.readFileSync(file,'utf8'),{projectRoot:root})?.version);
+      const raw=fs.readFileSync(file,'utf8');
+      const parsed=String(file).endsWith('.json') ? JSON.parse(raw) : parseYaml(raw,{projectRoot:root});
+      const value=text(parsed?.version);
       if (!value) gaps.push(name+' 缺版本');
       return value;
     } catch (error) {
@@ -171,14 +175,22 @@ export function updateClose(paths,id,results) {
   for (const rel of prep.targets) {
     const item = snapshot(target(paths,rel));
     const result = results?.[rel];
+    if (Object.hasOwn(record.ownedAfter,rel)) {
+      const ownedHash = hash(record.ownedAfter[rel]);
+      const currentHash = hash(item);
+      if (currentHash!==ownedHash) {
+        pending.push(rel+' 已确认写后像与现场分叉（已确认 '+(ownedHash ?? '已删除')+'，现场 '+(currentHash ?? '已删除')+'），保留原归属与现场待核');
+      } else if (result && result.sha256!==undefined && result.sha256!==ownedHash) {
+        pending.push(rel+' 传入摘要与已确认写后像不符');
+      }
+      continue;
+    }
     if (result && result.sha256===hash(item) && (item?.bytes || (rel!==STORY && result.deleted===true))) {
       if (hash(record.before[rel])!==hash(item)) record.ownedAfter[rel]=item;
-      else {
-        delete record.ownedAfter[rel];
-        if (!result.kept?.trim()) pending.push(rel+' 未变，请说明保留依据');
-      }
-    } else if (!Object.hasOwn(record.ownedAfter,rel) || hash(record.ownedAfter[rel])!==hash(item))
+      else if (!result.kept?.trim()) pending.push(rel+' 未变，请说明保留依据');
+    } else {
       pending.push(rel+' 缺本轮写后实物或摘要不符');
+    }
   }
   for (const row of prep.opinions.filter(r=>r.decision?.outcome==='accepted')) {
     for (const rel of row.targets ?? [STORY]) {
@@ -206,14 +218,58 @@ function verifiedBytes(entry,rel) {
   return buf;
 }
 
-// 按空行分段，每段作为一次合并单位。只采用无冲突的结果，不写冲突标记。
+// 跳过围栏内的标题与空行分段，保留原始换行，每段作为一次合并单位。只采用无冲突的结果，不写冲突标记。
+function splitStoryParagraphs(text) {
+  const rawLines = text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const plainLines = rawLines.map(line => line.replace(/\r?\n$/, ''));
+  const fenced = new Set();
+  for (const f of fenceRanges(plainLines)) {
+    for (let i = f.from; i <= f.to; i++) fenced.add(i);
+  }
+  const parts = [];
+  let buf = '';
+  const flush = () => { if (buf) { parts.push(buf); buf = ''; } };
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i];
+    const plain = plainLines[i];
+    if (fenced.has(i)) { buf += raw; continue; }
+    if (/^[ \t]*$/.test(plain)) { flush(); parts.push(raw); continue; }
+    if (/^#{1,6} /.test(plain)) flush();
+    buf += raw;
+  }
+  flush();
+  return parts;
+}
+
+function ordinaryLinkReferences(story) {
+  const lines = String(story ?? '').split(/\r?\n/);
+  const fenced = new Set();
+  for (const f of fenceRanges(lines)) {
+    for (let i = f.from; i <= f.to; i++) fenced.add(i);
+  }
+  const refs = [];
+  lines.forEach((line, i) => {
+    if (fenced.has(i)) return;
+    for (const link of markdownLinks(line).links) {
+      if (link.image || /^(?:https?:|mailto:|data:|#)/i.test(link.target)) continue;
+      let decoded = null;
+      try { decoded = decodeURIComponent(link.target.split(/[?#]/)[0]); } catch { continue; }
+      if (!decoded || path.isAbsolute(decoded)) continue;
+      const rel = path.posix.normalize('AR/' + decoded.replace(/\\/g, '/'));
+      if (!rel || rel === 'AR' || rel.startsWith('..') || rel === STORY) continue;
+      refs.push({ id: rel, path: rel });
+    }
+  });
+  return refs;
+}
+
 function retainedStory(before,owned,current,temp) {
   if (!current) throw new Error('现场正文不存在，先核对后续删除');
   if (!owned || hash(before)===hash(current)) return verifiedBytes(current,STORY);
   if (hash(owned)===hash(current)) return verifiedBytes(before,STORY);
   const files = [current,owned,before].map((entry,i)=>{
     const file = path.join(temp,String(i));
-    const parts = verifiedBytes(entry,STORY).toString('utf8').split(/(?<=\n)(?=[ \t]*\r?\n|#{1,6} )|(?<=\n\n)|(?<=\r\n\r\n)/);
+    const parts = splitStoryParagraphs(verifiedBytes(entry,STORY).toString('utf8'));
     fs.writeFileSync(file,parts.filter(Boolean).map(p=>JSON.stringify(p)+'\n\n').join(''));
     return file;
   });
@@ -275,6 +331,23 @@ export function updateRestore(paths,id) {
       if (match>=0) oldRefs.splice(match,1);
       const from=match<0 ? paths.featureRoot : mirror;
       for (const asset of figureFiles(from,ref)) {
+        const prior=wanted.get(asset.path);
+        if (prior && prior.sha256!==asset.sha256)
+          throw new Error('图版本冲突 '+prior.owner+' 与 '+ref.path+' 需要不同版本的 '+asset.path+'，请分开引用后再撤回');
+        wanted.set(asset.path,{owner:ref.path,sha256:asset.sha256,retain:match<0 || prior?.retain});
+      }
+    }
+    const oldLinks=ordinaryLinkReferences(textOf(before[STORY]));
+    for (const ref of ordinaryLinkReferences(retained)) {
+      const match=oldLinks.findIndex(old=>old.path===ref.path);
+      if (match>=0) oldLinks.splice(match,1);
+      const from=match<0 ? paths.featureRoot : (fs.existsSync(path.resolve(mirror,ref.path)) ? mirror : paths.featureRoot);
+      const filePath=path.resolve(from,ref.path);
+      if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) continue;
+      const assets=/\.svg$/i.test(ref.path)
+        ? figureFiles(from,ref)
+        : [{id:ref.id,path:ref.path,sha256:sha256Hex(fs.readFileSync(filePath))}];
+      for (const asset of assets) {
         const prior=wanted.get(asset.path);
         if (prior && prior.sha256!==asset.sha256)
           throw new Error('图版本冲突 '+prior.owner+' 与 '+ref.path+' 需要不同版本的 '+asset.path+'，请分开引用后再撤回');
