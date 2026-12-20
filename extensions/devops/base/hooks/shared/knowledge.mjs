@@ -96,8 +96,7 @@ function splitCells(row) {
 }
 
 /**
- * 抽出表头含全部关键词的 Markdown 表。
- * **按列名定位，不按列序**——列序会随编辑漂移，列名是契约。
+ * 抽出表头含全部关键词的 Markdown 表，按列名定位单元格。
  */
 function markdownTable(text, headerKeywords) {
   const rows = lines(text);
@@ -535,9 +534,8 @@ export function selfCheck(projectRoot, knowledge) {
     ...allFiles.map(f => path.posix.basename(f, '.md')),
   ].filter(Boolean));
 
-  // 1. 知识不维护调用阶段路由矩阵：仅当表格明确以阶段列映射知识加载/消费时才判定
+  // 1. 知识不维护调用阶段路由矩阵：仅当表格明确以阶段列映射在册知识标识或路径时判定
   const phaseWords = ['spec', 'plan', 'coding', 'review', 'testing'];
-  const routingRowMarkers = ['✓', '√', '必须', '加载', '读取', '注入', '消费'];
   for (const file of allFiles) {
     const fileLines = lines(readRel(file));
     for (let i = 0; i < fileLines.length; i += 1) {
@@ -551,7 +549,7 @@ export function selfCheck(projectRoot, knowledge) {
       let mapsKnowledge = false;
       for (let j = i + 2; j < fileLines.length && fileLines[j].trim().startsWith('|'); j += 1) {
         const row = fileLines[j];
-        if ([...knowledgeNames].some(n => row.includes(n)) || routingRowMarkers.some(m => row.includes(m))) {
+        if ([...knowledgeNames].some(n => row.includes(n))) {
           mapsKnowledge = true;
           break;
         }

@@ -14,8 +14,23 @@
 
 先看当前路径、条件和结果哪里容易读错。图义错误先改正式源；现有内嵌 Mermaid 已能正确判断就保留。需要重排时，按[如何组织图面](../reference/svg.md#如何组织图面)在本次获准写域内制作同义图和查看件，同宽对读后随本稿交回。**不要在这次受管写作中运行 `view / update` 或另办一次独立更新。**
 
-- 签发正文路径去掉末尾 `/AR/story.md` 即为下例目录前缀（仍从工程根起算）。以图号 `flow` 为例，在正文中使用同号图块（首尾标注 `<!-- story-figure:flow:begin -->` 与 `<!-- story-figure:flow:end -->`，中间放指向相对 `AR/story.md` 的 `figures/publish/flow.svg` 的 Markdown 图片引用），并保留正式 Mermaid 原文在 `<前缀>/AR/story-src/figures/flow.mmd`、可编辑增强稿在 `<前缀>/AR/story-src/figures/flow.svg`。
+- 签发正文路径去掉末尾 `/AR/story.md` 即为下例目录前缀（仍从工程根起算）。以图号 `flow` 为例，在正文中按同号图块引用（图片替代文字可用有意义的业务图名，目标相对 `AR/story.md`）：
 
-- 在同次许可内调用 `story_tool("story-local-tool", ["<前缀>/AR/story-src/figures/flow.svg", "<前缀>/AR/story-src/figures/flow.mmd"], ["<前缀>/AR/figures/publish/flow.svg", "<前缀>/AR/story-src/views/flow.png"])` 一次生成带图源绑定的正式显示副本与 PNG 查看件（实际目录前缀与图号按本次实物替换）。原型或授权随稿原件副本经同一工具同字节复制到 `AR/attachments/`；不随稿的本地增强图或只读原件副本放 `AR/figures/local/`、`AR/figures/original/`。显示副本和 PNG 不得反充 `editor_sources`。无本地渲染器时保留正式 Mermaid 或已有已核图并交代未实看范围，不写占位图或越界目录。
+```text
+<!-- story-figure:flow:begin -->
+![业务流程总览](figures/publish/flow.svg)
+<!-- story-figure:flow:end -->
+```
+
+  同时保留正式 Mermaid 原文在 `<前缀>/AR/story-src/figures/flow.mmd`、可编辑增强稿在 `<前缀>/AR/story-src/figures/flow.svg`。
+
+- **原生 `story_tool` 可用时**：在同次许可内调用 `story_tool("story-local-tool", ["<前缀>/AR/story-src/figures/flow.svg", "<前缀>/AR/story-src/figures/flow.mmd"], ["<前缀>/AR/figures/publish/flow.svg", "<前缀>/AR/story-src/views/flow.png"])` 一次生成带图源绑定的正式显示副本与 PNG 查看件（实际目录前缀与图号按本次实物替换；已走原生工具时不要再重复跑命令行）。
+- **其他具备命令执行权且无原生 `story_tool` 的客户端**：以工程根为 `cwd`，直接调用本次工具绑定的实际脚本（`<ext>/devops/base/hooks/blueprint/story-tool.mjs`），传真实 `--output-root <前缀>`，两个编辑源各传一次 `--input`，显示副本和 PNG 各传一次 `--output`，并把本次签发获准写域内需要落盘的确切文件各传一次 `--allowed-write`（取不到本次签发写域范围时禁止执行工具写入）：
+
+```text
+node "<ext>/devops/base/hooks/blueprint/story-tool.mjs" --output-root "<前缀>" --input "<前缀>/AR/story-src/figures/flow.svg" --input "<前缀>/AR/story-src/figures/flow.mmd" --output "<前缀>/AR/figures/publish/flow.svg" --output "<前缀>/AR/story-src/views/flow.png" --allowed-write "<前缀>/AR/figures/publish/flow.svg" --allowed-write "<前缀>/AR/story-src/views/flow.png"
+```
+
+- 原型或授权随稿原件副本经同一工具同字节复制到 `AR/attachments/`；不随稿的本地增强图或只读原件副本放 `AR/figures/local/`、`AR/figures/original/`。显示副本和 PNG 不得反充 `editor_sources`。无本地渲染器时保留正式 Mermaid 或已有已核图并交代未实看范围，不写占位图或越界目录。
 
 逐章以陌生读者能作出的决定试读，并用同一合同的 `verdicts.chapter_dimensions` 核全篇；合并近似段落前保住唯一条件、数值、依据与恢复责任。纯正文及必需事实就绪后按宿主签发回报唯一终答（含配套资源时一并回报 `document / resources / editor_sources / view_paths`）；发现需原责任方裁决的实质依据冲突或阻塞缺证时保留已有半稿按签发协议交回原责任方。不调用外部平台、归档脚本或越界改写其他文件。

@@ -49,7 +49,7 @@ const die = (msg, code = 2, category = 'input') => {
 
 const retiredHit = RETIRED_FLAGS.find(f => argv.includes(f));
 if (retiredHit) {
-  die(`已退出旧版安装参数 ${retiredHit}：2.0 插件安装与升级由 Framework 原生 extension.ts install 承担，本脚本仅保留 --apply / --check / --mark-adapted / --status。目标零写入`, 2, 'retired');
+  die(`不支持参数 ${retiredHit}：插件安装与升级由 Framework 原生 extension.ts install 承担，本脚本仅支持 --apply / --check / --mark-adapted / --status。目标零写入`, 2, 'retired');
 }
 if (!mode) die(`缺模式：${MODES.join(' | ')}`);
 
@@ -134,7 +134,7 @@ if (!existsSync(join(harness, 'package.json'))) {
 }
 
 if (!existsSync(devopsManifest)) {
-  die(`目标缺少 2.0 插件清单 ${extDir(TARGET)}/devops/manifest.yaml：请先通过 Framework 原生 extension.ts install 安装正式 devops 插件（旧版 1.x 安装写入口已退出）。目标零写入`, 2, 'layout');
+  die(`目标缺少插件清单 ${extDir(TARGET)}/devops/manifest.yaml：请先通过 Framework 原生 extension.ts install 安装正式 devops 插件。目标零写入`, 2, 'layout');
 }
 const PKG_MANIFEST_TEXT = read(devopsManifest);
 const PKG_DOC = (() => {
@@ -153,7 +153,7 @@ const PKG_DOC = (() => {
   }
 })();
 if (existsSync(tgtManifest) && manifestValue(read(tgtManifest), 'kind') !== 'host') {
-  die(`目标根清单 ${extDir(TARGET)}/manifest.yaml 不是 2.0 host 清单（存在旧 1.x 或混合来源）：请先清理旧布局并由 Framework 原生 extension.ts install 安装。目标零写入`, 2, 'layout');
+  die(`目标根清单 ${extDir(TARGET)}/manifest.yaml 缺少合法的 kind: host 声明：请清理无效根清单并由 Framework 原生 extension.ts install 安装。目标零写入`, 2, 'layout');
 }
 
 const PKG_VERSION = String(PKG_DOC.version ?? '');
@@ -650,7 +650,7 @@ function summarizeCapabilities(entryEval) {
     if (b.scheduled) return 'scheduled';
     if (b.selected) return 'broken';
     const unsel = (entryEval?.unselected_bindings ?? []).find(u => u.id === id);
-    return unsel?.reason ?? 'not_selected';
+    return unsel?.reason ?? 'unselected_origin_unknown';
   };
   const defs = [
     ['story_policy', 'story-policy', '企业 AR 必交与免写规则（未启用不执行企业规则裁定）'],

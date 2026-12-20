@@ -17,6 +17,12 @@ def svg(extra=""):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><text x="10" y="20">提交</text>{extra}</svg>\n'
 
 
+def bound_svg(mmd_path, extra=""):
+    norm = mmd_path.read_text(encoding="utf8").replace("\r\n", "\n").encode("utf8")
+    digest = hashlib.sha256(norm).hexdigest()
+    return f'<!-- story-figure-source-sha256:{digest} -->\n' + svg(extra)
+
+
 class ExistingFigures(unittest.TestCase):
     def test_inline_and_authorized_view(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -41,7 +47,7 @@ class ExistingFigures(unittest.TestCase):
             mirror, = (ar/"story-src/figures").glob("*.mmd")
             picture = ar/"figures"/(mirror.stem + ".svg")
             picture.parent.mkdir()
-            picture.write_text(svg(),encoding="utf8")
+            picture.write_text(bound_svg(mirror),encoding="utf8")
             view("svg")
             self.assertIn(picture.name,file.read_text(encoding="utf8"))
             before=file.read_bytes()
@@ -109,7 +115,7 @@ class ExistingFigures(unittest.TestCase):
                 self.assertTrue(story.read_bytes().endswith(tail))
                 self.assertFalse((home/other["paths"]["source"]).exists())
                 art.parent.mkdir(parents=True,exist_ok=True)
-                art.write_text(svg(),encoding="utf8")
+                art.write_text(bound_svg(mirror),encoding="utf8")
                 guide=(root/CLI).parents[2]/"reference/svg.md"
                 command=next(line for line in guide.read_text(encoding="utf8").splitlines() if line.startswith("python "))
                 for key,value in {"ext":Path(CLI).parents[6].as_posix(),"id":first["id"],
@@ -132,7 +138,7 @@ class ExistingFigures(unittest.TestCase):
                 self.assertIn(b"flowchart LR",mirror.read_bytes())
                 view("prepare",*selected)
                 self.assertIn(b"flowchart TD",mirror.read_bytes())
-                art.write_text(svg().replace("400 200","200 400"),encoding="utf8")
+                art.write_text(bound_svg(mirror).replace("400 200","200 400"),encoding="utf8")
                 view("svg",*selected)
                 self.assertTrue(story.read_bytes().endswith(tail))
                 self.assertIn(art.name,story.read_text(encoding="utf8"))
@@ -356,3 +362,54 @@ class ExistingFigures(unittest.TestCase):
             bad_prep = invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid, ok=False)
             self.assertEqual(before_bytes, story.read_bytes(), "普通 prepare 不得静默覆写损坏块")
             self.assertTrue(bad_prep, bad_prep)
+
+            # 3) R15: 缺少源绑定的旧 SVG 保留在盘但标 svg-unbound（不可自动切入）
+            story.write_text(DRAFT, encoding="utf8")
+            (froot / "AR/figures" / f"{fid}.svg").unlink(missing_ok=True)
+            (froot / "AR/story-src/figures" / f"{fid}.mmd").unlink(missing_ok=True)
+            invoke(root, "view", "--feature", feat, "--mode", "prepare")
+            fid2 = invoke(root, "view", "--feature", feat, "--mode", "status")["figures"][0]["id"]
+            unbound_svg = froot / "AR/figures/publish" / f"{fid2}.svg"
+            unbound_svg.parent.mkdir(parents=True, exist_ok=True)
+            unbound_svg.write_text(svg(), encoding="utf8")
+            st_unbound = invoke(root, "view", "--feature", feat, "--mode", "status")
+            self.assertEqual("svg-unbound", st_unbound["figures"][0]["state"], st_unbound)
+            self.assertFalse(st_unbound["figures"][0]["display_ready"])
+            kept_res = invoke(root, "view", "--feature", feat, "--mode", "svg", "--id", fid2)
+            self.assertTrue(kept_res["kept"], kept_res)
+            self.assertTrue(unbound_svg.is_file(), "旧无绑定图必须保留供对照")
+
+            # 4) R04: 有意义的中文替代文字可被接受并在 svg -> mermaid -> svg 切换间保留
+            mmd2 = froot / "AR/story-src/figures" / f"{fid2}.mmd"
+            unbound_svg.write_text(bound_svg(mmd2), encoding="utf8")
+            invoke(root, "view", "--feature", feat, "--mode", "svg", "--id", fid2)
+            story.write_text(
+                story.read_text(encoding="utf8").replace(f"![{fid2}](", "![用户办理流程]("),
+                encoding="utf8",
+            )
+            self.assertTrue(invoke(root, "check", "--feature", feat)["structure_ok"])
+            invoke(root, "view", "--feature", feat, "--mode", "mermaid", "--id", fid2)
+            invoke(root, "view", "--feature", feat, "--mode", "svg", "--id", fid2)
+            self.assertIn(f"![用户办理流程](figures/publish/{fid2}.svg)", story.read_text(encoding="utf8"))
+
+            # 5) R15: 跨图片段（flow-a.svg 指到 #flow-b）须被 validateDraftFigureSources 拒绝
+            cross_res = native(root, r"""
+              const url = require('node:url').pathToFileURL(path.join(projectRoot,
+                'doc/extensions/devops/base/skills/story/scripts/core/figures.mjs'));
+              import(url).then(({ validateDraftFigureSources }) => {
+                const fr = path.join(projectRoot, 'doc/features', args[0]);
+                const md = [
+                  '<!-- story-figure:flow-a:begin -->', '```mermaid', 'flowchart LR', 'A-->B', '```', '<!-- story-figure:flow-a:end -->',
+                  '<!-- story-figure:flow-b:begin -->', '```mermaid', 'flowchart LR', 'C-->D', '```', '<!-- story-figure:flow-b:end -->',
+                ].join('\n') + '\n';
+                fs.writeFileSync(path.join(fr, 'AR/story-src/figures/flow-a.mmd'), 'flowchart LR\nA-->B\n');
+                fs.writeFileSync(path.join(fr, 'AR/story-src/figures/flow-b.mmd'), 'flowchart LR\nC-->D\n');
+                const res = validateDraftFigureSources(fr, md, [{
+                  resource: `doc/features/${args[0]}/AR/figures/publish/flow-a.svg`,
+                  source: `doc/features/${args[0]}/AR/story.md#flow-b`,
+                }]);
+                console.log(JSON.stringify(res));
+              });
+            """, feat)
+            self.assertFalse(cross_res["ok"], cross_res)
+            self.assertTrue(any("跨图" in p for p in cross_res["problems"]), cross_res)

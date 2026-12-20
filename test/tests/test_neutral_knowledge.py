@@ -157,7 +157,7 @@ applies_when: 提交
             good_md.write_text(
                 "---\nname: ui-hooks\nkind: facts\nform: facets\napplies_when: 页面状态钩子与提交流程\n---\n"
                 "## hooks\n调用 `src/hooks/useSelection.ts` 保持多选状态。\n\n"
-                "| 主题 | plan | coding | testing |\n|---|---|---|---|\n| 多选 | 记录范围 | 实现状态 | 校验边界 |\n",
+                "| 主题 | plan | coding | review | testing |\n|---|---|---|---|---|\n| 多选 | 必须记录范围 | ✓ 实现状态 | 核对回退 | 校验边界 |\n",
                 encoding="utf8",
             )
             (folder / "manifest.yaml").write_text(

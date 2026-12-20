@@ -15,7 +15,7 @@
 | 交什么 | 从哪取 |
 |---|---|
 | 目标根路径、激活清单与当前摘要 | `adapt-scan --status` 的 `knowledge.digest` |
-| 已定适配范围、按主题三态盘点与本次演进主题 | `knowledge-adaptation.md` 盘点、`--status` 的 `items.知识` |
+| 已定适配范围、按主题三态盘点与当前待处理知识差异 | `knowledge-adaptation.md` 盘点、`--status` 的 `items.知识` |
 | 激活知识文件与对应源码/规范位置 | `<ext>/devops/knowledge/manifest.yaml` 与取证记录 |
 | 本次正常检查需求（及条件变化的邻近需求） | 作者走读所用需求 |
 | 质量标准与同用途候选 | [四类成品](knowledge-adaptation.md#四类成品的内容标准与拒收对照)、knowledge-topics.md、[消费读法](../../story/reference/knowledge/protocol.md)、--status 的 knowledge.sameUse |

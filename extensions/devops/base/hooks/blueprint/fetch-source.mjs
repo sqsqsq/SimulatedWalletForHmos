@@ -224,7 +224,7 @@ export default async function fetchSource(ctx) {
     if (oversized.length) {
       return makeWaiting(
         'source_too_large',
-        `本单来源转换后仍超过独立预期的 256KiB 单文件上限（${oversized.join('；')}），无法核实其中验收条件；请提供完整可读拆分稿或待宿主放宽限制后续办。`,
+        `本单来源转换后超过 256KiB 单文件上限（${oversized.join('；')}），无法完整读取其中验收条件；请提供完整可读拆分稿后继续。`,
       );
     }
     if (unreadable.length) {

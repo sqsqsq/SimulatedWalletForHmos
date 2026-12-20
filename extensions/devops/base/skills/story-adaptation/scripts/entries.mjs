@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 纯只读 inspectInstanceExtensions，按用途区分未选择、已选但损坏/未调度、本次需要而缺失。零写盘。
 import { parseBizKnowledgeManifest } from '../../../hooks/shared/knowledge.mjs';
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,6 +31,29 @@ export function readAdaptation(root, dir, manifest) {
     return { doc, entries, error: null };
   } catch (error) {
     return { doc: {}, entries: null, error: error.message };
+  }
+}
+
+function readPriorHostManifest(projectRoot, extDir, currentHostText) {
+  const topRes = spawnSync('git', ['-C', projectRoot, 'rev-parse', '--show-toplevel'], { encoding: 'utf8' });
+  if (topRes.status !== 0 || !topRes.stdout) return null;
+  const gitTop = path.resolve(topRes.stdout.trim());
+  const relRoot = path.relative(gitTop, path.resolve(projectRoot)).split(path.sep).join('/');
+  if (relRoot.startsWith('..')) return null;
+  const prefix = relRoot && relRoot !== '.' ? `${relRoot}/` : '';
+  const relManifest = `${prefix}${extDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/manifest.yaml`;
+  const blobRes = spawnSync('git', ['-C', gitTop, 'cat-file', '-p', `HEAD:${relManifest}`], { encoding: 'utf8' });
+  if (blobRes.status !== 0 || typeof blobRes.stdout !== 'string' || !blobRes.stdout.trim()) return null;
+  if (currentHostText !== null && blobRes.stdout.replace(/\r\n/g, '\n') === currentHostText.replace(/\r\n/g, '\n')) {
+    return null;
+  }
+  try {
+    const doc = parseYaml(blobRes.stdout, { filePath: `HEAD:${relManifest}`, projectRoot });
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return null;
+    const prevBindings = doc.plugins?.devops?.bindings;
+    return prevBindings && typeof prevBindings === 'object' ? prevBindings : null;
+  } catch {
+    return null;
   }
 }
 
@@ -71,6 +95,8 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
     .filter(r => r.state === 'scheduled')
     .map(r => ({ id: r.bindingId, at: r.at ?? null, phase: r.phase ?? null, type: r.type, source: r.source }));
 
+  const hostManifestText = fs.existsSync(hostManifestPath) ? fs.readFileSync(hostManifestPath, 'utf-8') : null;
+  const priorHostBindings = readPriorHostManifest(native.root, extDir, hostManifestText);
   const hostPlugin = hostParsed.doc?.plugins?.devops ?? null;
   const hostFiles = hostPlugin && typeof hostPlugin.files === 'object' ? hostPlugin.files : {};
   const hostBindings = hostPlugin && typeof hostPlugin.bindings === 'object' ? hostPlugin.bindings : {};
@@ -136,8 +162,12 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
     if (inst?.state !== 'enabled') continue;
 
     if (!selected) {
-      // 宿主升级新增项与原停用项在 manifest 中均为 false；无升前记录时不猜测来源，仅区分默认关闭与尚未启用
-      const reason = decl?.enabled_by_default === false ? 'default_off' : 'not_selected';
+      let reason = 'unselected_origin_unknown';
+      if (priorHostBindings) {
+        if (!Object.hasOwn(priorHostBindings, id)) reason = 'upgrade_new';
+        else if (priorHostBindings[id] === false) reason = 'previously_disabled';
+        else if (priorHostBindings[id] === true) reason = 'disabled';
+      }
       const note = `${id} 未启用（${reason}，${ref}）。保留现状，仅在获准时执行 ${enableCmd}`;
       unselectedBindings.push({ id, ref, at: decl?.at ?? null, reason, enable_command: enableCmd, message: note });
       if (purposeRequired.has(id)) {
@@ -218,7 +248,7 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
   else status = 'ready';
 
   const optionalWarnings = unselectedBindings
-    .filter(u => u.reason !== 'default_off' && !missingForPurpose.includes(u.message))
+    .filter(u => !missingForPurpose.includes(u.message))
     .map(u => u.message);
 
   return {
@@ -246,7 +276,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const argv = process.argv.slice(2), opt = k => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : undefined; };
   const root = opt('--project-root'), action = opt('--action'), purpose = opt('--purpose') ?? 'general';
   try {
-    if (action === 'plan' || action === 'materialize') throw new Error(`已退出旧 1.x --action ${action}：2.0 宿主入口物化由 Framework 原生 extension.ts install/materialize 承担，本脚本仅保留只读 --action check`);
+    if (action === 'plan' || action === 'materialize') throw new Error(`不支持 --action ${action}：宿主入口物化由 Framework 原生 extension.ts install/materialize 承担，本脚本仅提供只读 --action check`);
     if (!root || action !== 'check') throw new Error('用法：--project-root <工程根> --action check [--purpose general|local_story|archive|policy|tools|usage]');
     const res = evaluateDevopsEntries(root, null, { purpose });
     process.stdout.write(argv.includes('--text')

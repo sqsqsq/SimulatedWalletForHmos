@@ -28,7 +28,13 @@ const lf = text => (text === null ? null : text.replace(/\r\n/g, '\n'));
 const srcPath = (featureRoot, id) => path.join(featureRoot, 'AR', 'story-src', 'figures', `${id}.mmd`);
 const canonicalSvgRel = id => `AR/figures/publish/${id}.svg`;
 const legacySvgRel = id => `AR/figures/${id}.svg`;
-const refLine = (id, ref = `figures/publish/${id}.svg`) => `![${id}](${ref})`;
+const refLine = (id, ref = `figures/publish/${id}.svg`, alt = id) => `![${alt || id}](${ref})`;
+function beginMarker(id, alt) {
+  const clean = String(alt ?? '').replace(/["\r\n]/g, ' ').replace(/-->/g, '—>').trim();
+  return clean && clean !== id
+    ? `<!-- story-figure:${id}:begin alt="${clean}" -->`
+    : `<!-- story-figure:${id}:begin -->`;
+}
 
 function resolveSvgLocation(featureRoot, id) {
   const pubRel = canonicalSvgRel(id), legRel = legacySvgRel(id);
@@ -67,15 +73,24 @@ const ID_RE = /^[A-Za-z0-9][\w-]*$/;
 const OLD_SLOT = /^<!-- story-reading:[A-Za-z0-9][\w-]*:(begin|end) -->$/;
 const rowsOf = x => Array.from({ length: x.to - x.from + 1 }, (_, k) => x.from + k);
 
+function parseFigureImageLine(line, blockId) {
+  const trimmed = String(line ?? '').trim();
+  const m = /^!\[([^\]]*)\]\(\s*([^)\s]+)\s*\)$/.exec(trimmed);
+  if (!m) return null;
+  const alt = m[1];
+  const target = m[2].replace(/\\/g, '/');
+  if (target === `figures/publish/${blockId}.svg` || target === `figures/${blockId}.svg`) {
+    return { alt, target };
+  }
+  return null;
+}
+
 function formOf(block) {
   const b = block.body;
   const fences = fenceRanges(b);
   if (b[0] === '```mermaid' && b[b.length - 1] === '```' && fences.length === 1
       && fences[0].closed && fences[0].from === 0 && fences[0].to === b.length - 1) return 'mermaid';
-  if (b.length === 1) {
-    const line = b[0].trim();
-    if (line === refLine(block.id, `figures/publish/${block.id}.svg`) || line === refLine(block.id, `figures/${block.id}.svg`)) return 'svg';
-  }
+  if (b.length === 1 && parseFigureImageLine(b[0], block.id)) return 'svg';
   return null;
 }
 
@@ -87,16 +102,17 @@ function inspect(featureRoot, rawOverride = undefined) {
   const fenced = new Set(fenceRanges(lines).flatMap(rowsOf));
   const old = lines.findIndex((l, i) => !fenced.has(i) && OLD_SLOT.test(l.trim()));
   if (old >= 0) {
-    problems.push(`第 ${old + 1} 行是旧版的补充阅读槽：本版的增强阅读是正式图的同图 SVG，不再有阅读槽——`
-      + '用旧版 `view --mode mermaid` 收起后在旧版收口，或从 init 重起');
+    problems.push(`第 ${old + 1} 行存在不受支持的补充阅读槽标记：当前仅支持同号图块（story-figure），请先在原版本收口或移除后再继续`);
   }
   for (const b of blocks) {
     b.form = formOf(b);
+    b.imgMeta = b.form === 'svg' ? parseFigureImageLine(b.body[0], b.id) : null;
+    b.alt = b.imgMeta?.alt || b.markAlt || b.id;
     b.src = lf(readOr(srcPath(featureRoot, b.id)));
     b.drift = b.form==='mermaid' && b.src!==null && mermaidBody(b.src).join('\n')!==b.body.join('\n');
     const at = `图块 ${b.id}（第 ${b.from + 1}–${b.to + 1} 行）`;
     b.problem = b.src === null ? `${at} 的源 AR/story-src/figures/${b.id}.mmd 不在：从备份或真实依据恢复源`
-      : b.form ? null : `${at} 里不是一个 Mermaid 围栏，也不是 ${refLine(b.id)} 这一行`;
+      : b.form ? null : `${at} 里不是一个 Mermaid 围栏，也不是指向 figures/publish/${b.id}.svg（或 figures/${b.id}.svg）的单行图片引用`;
   }
   return { raw, lines, blocks, problems };
 }
@@ -156,8 +172,14 @@ function svgGap(featureRoot, id, expectedMmd = null) {
     };
   }
   const boundSha = readSvgSourceBinding(loc.abs);
-  if (boundSha && expectedMmd !== null) {
+  if (expectedMmd !== null) {
     const currentSha = shaHex(Buffer.from(lf(expectedMmd), 'utf8'));
+    if (!boundSha) {
+      return {
+        state: 'svg-unbound',
+        reason: `现有增强图 ${loc.rel} 缺少与当前图源 ${id}.mmd（${currentSha.slice(0, 12)}）的同版绑定摘要，保留旧图供对照但不能自动切换；请通过 story-tool.mjs 重新生成带同版源绑定的显示件后再切换`,
+      };
+    }
     if (boundSha !== currentSha) {
       return {
         state: 'svg-stale',
@@ -264,15 +286,32 @@ export function switchView(featureRoot,mode,{id='',figureEligibility=null,recove
       }
       out.notes.push(b.id+' 的镜像不证明原 SVG 仍适用，切换前核对同版图义和画面');
     } else if (mode==='mermaid') {
-      if (b.form==='svg') edit(b,['',...mermaidBody(b.src),'']);
+      if (b.form==='svg') {
+        if (b.alt && b.alt !== b.id) {
+          edit(b, [beginMarker(b.id, b.alt), '', ...mermaidBody(b.src), '', `<!-- story-figure:${b.id}:end -->`], true);
+        } else {
+          edit(b, ['', ...mermaidBody(b.src), '']);
+        }
+      }
     } else {
       const gap=!info.display_ready ? info : figureEligibility?.(b.id);
       if (gap) {
         out.kept.push({id:b.id,reason:gap.reason});
-        if (b.form==='svg') edit(b,['',...mermaidBody(b.src),'']);
+        if (b.form==='svg') {
+          if (b.alt && b.alt !== b.id) {
+            edit(b, [beginMarker(b.id, b.alt), '', ...mermaidBody(b.src), '', `<!-- story-figure:${b.id}:end -->`], true);
+          } else {
+            edit(b, ['', ...mermaidBody(b.src), '']);
+          }
+        }
       } else if (b.form!=='svg') {
         const svgLoc = resolveSvgLocation(featureRoot, b.id);
-        edit(b,['',refLine(b.id, svgLoc.ref),'']);
+        const line = refLine(b.id, svgLoc.ref, b.alt || b.id);
+        if (b.markAlt !== undefined) {
+          edit(b, [`<!-- story-figure:${b.id}:begin -->`, '', line, '', `<!-- story-figure:${b.id}:end -->`], true);
+        } else {
+          edit(b, ['', line, '']);
+        }
       }
     }
   }
@@ -406,6 +445,11 @@ export function validateDraftFigureSources(featureRoot, storyText, editorSources
     if (b.drift) problems.push(`图块 ${b.id} 正文与镜像 AR/story-src/figures/${b.id}.mmd 不一致`);
     const loc = resolveSvgLocation(featureRoot, b.id);
     if (loc.conflict) problems.push(loc.conflict);
+    // 已在正文中显示的同号增强图必须通过同版图源绑定核验；未切入的旧图不阻塞有效 Mermaid
+    if (b.form === 'svg' && !b.problem) {
+      const gap = svgGap(featureRoot, b.id, b.src);
+      if (gap) problems.push(`图块 ${b.id}：${gap.reason}`);
+    }
   }
   const byResource = new Set();
   for (const rel of editorSources ?? []) {
@@ -419,9 +463,14 @@ export function validateDraftFigureSources(featureRoot, storyText, editorSources
       problems.push(`显示副本或 PNG 不得反充编辑源：${src}`);
       continue;
     }
+    const resStem = path.posix.basename(res, path.posix.extname(res));
     if (fragment) {
-      if (srcFile.endsWith('AR/story.md') && !blockIds.has(fragment)) {
-        problems.push(`内嵌编辑源片段不存在：${src}（正文中未找到图块 ${fragment}）`);
+      if (srcFile.endsWith('AR/story.md')) {
+        if (!blockIds.has(fragment)) {
+          problems.push(`内嵌编辑源片段不存在：${src}（正文中未找到图块 ${fragment}）`);
+        } else if (resStem && blockIds.has(resStem) && fragment !== resStem) {
+          problems.push(`显示副本 ${res} 的编辑源片段 #${fragment} 与图号 ${resStem} 跨图不符`);
+        }
       }
     }
   }

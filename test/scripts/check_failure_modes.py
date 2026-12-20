@@ -2049,7 +2049,18 @@ def r03_author_chain_dangling(root: Path, ctx: Ctx) -> Outcome:
     """
     hits = []
     for src in sorted(set(_chain_files(root))):
+        fence = None
         for n, line in enumerate(split_lines(read_text(src)), start=1):
+            fm = re.match(r"^\s*(`{3,}|~{3,})", line)
+            if fm:
+                mark = fm.group(1)
+                if fence is None:
+                    fence = mark
+                elif mark[0] == fence[0] and len(mark) >= len(fence):
+                    fence = None
+                continue
+            if fence is not None:
+                continue
             refs = [r for r in _CHAIN_LINK.findall(line)
                     if not r.startswith(("http", "mailto:", "#"))]
             refs += [r for r in _CHAIN_SCRIPT.findall(line) if r.startswith(_CHAIN_OWNED)]

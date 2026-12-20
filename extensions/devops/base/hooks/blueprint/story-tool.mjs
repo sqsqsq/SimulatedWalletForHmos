@@ -245,7 +245,7 @@ export default async function runStoryLocalTool(payload = {}) {
   return { status: 'success', outputs: produced, observations };
 }
 
-// 非 DSH 客户端直接命令行调用入口（与默认导出共用同一校验与渲染逻辑，严禁自报扩大写权）
+// 命令行直接调用入口（与默认导出共用同一校验与渲染逻辑，仅接收实际获准写域）
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const all = flag => {

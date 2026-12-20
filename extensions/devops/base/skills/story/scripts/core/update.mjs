@@ -99,11 +99,12 @@ export function updatePrepare(paths,change) {
     return {path:ref,sha256:hash(raw),status:!raw?'missing':'acquired'};
   });
   const opinions = input.opinions.map((row,index)=>{
-    const base = reviewed ?? (!input.base && !row.external ? before[STORY] : null);
+    const hasExternalBase = Boolean(input.base || row.external);
+    const base = reviewed ?? (!hasExternalBase ? before[STORY] : null);
     const find = entry => textOf(entry).split(/\r?\n/).filter(line=>line.includes(row.anchor));
     const original = find(base), local = find(current[STORY]);
-    const missingExternalVersion = Boolean(row.external && !/^[0-9a-f]{64}$/i.test(String(row.version ?? '')));
-    const conflict = !base || missingExternalVersion || (row.version && row.version !== hash(base))
+    const missingBaseVersion = Boolean(hasExternalBase && !/^[0-9a-f]{64}$/i.test(String(row.version ?? '')));
+    const conflict = !base || missingBaseVersion || (row.version && row.version !== hash(base))
       ? '外来批注缺被评版底稿或被评版本摘要不符'
       : original.length !== 1 || local.length !== 1 || original[0] !== local[0] ? '定位不唯一或同段已改' : null;
     const decision = decisions[index];
@@ -302,8 +303,28 @@ export function updateRestore(paths,id) {
   if (record.status==='restored') return updatePrepare(paths,record);
   const {before,ownedAfter,originalAssets} = record;
   if (!before[STORY]?.bytes) throw new Error('缺少本轮写前正文');
-  if (!Object.keys(ownedAfter).length) throw new Error('本轮没有已核实的写后实物');
   const current = capture(paths,Object.keys(before));
+  if (!Object.keys(ownedAfter).length) {
+    // 仅有写前快照而无已核实写后实物时，逐件汇报前像与未知差异，不自动覆盖未知人改，也不写关闭或记账
+    const files = Object.keys(before).map(rel => {
+      const bSha = hash(before[rel]);
+      const cSha = hash(current[rel]);
+      return {
+        path: rel,
+        before_sha256: bSha,
+        current_sha256: cSha,
+        ownership: bSha === cSha ? 'unchanged' : 'unknown_unowned',
+      };
+    });
+    return {
+      ...updatePrepare(paths, record),
+      ok: false,
+      status: 'restore_blocked',
+      reason: 'no_confirmed_after_snapshot',
+      message: '本轮仅有写前快照而无已核实的写后归属，保留现场且不自动覆盖未知差异；请先逐件核对后决定保留或手工回退',
+      files,
+    };
+  }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(),'story-restore-'));
   try {
     const story = retainedStory(before[STORY],ownedAfter[STORY],current[STORY],temp);

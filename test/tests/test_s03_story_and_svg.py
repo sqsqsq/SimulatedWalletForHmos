@@ -602,3 +602,13 @@ class StoryDraft(unittest.TestCase):
             story.write_text(equiv_draft + "\n正文仍待补：{{TBD}}\n", encoding="utf8")
             bare_ph = invoke(root, "check", "--feature", "R10CHK", ok=False)
             self.assertTrue(any("占位" in p for p in bare_ph["problems"]), bare_ph["problems"])
+
+            # R10 返修2: 第七章为空且第八章误标第七章标记时，不得复用第八章掩盖第七章为空
+            mis_tagged = DRAFT.replace(
+                "## 7. 异常与恢复\n请求失败时提示并允许重试。\n## 8. 验收",
+                "## 7. 异常与恢复\n\n## 8. 验收\n<!-- story-build:chapter exceptions -->",
+            )
+            story.write_text(mis_tagged, encoding="utf8")
+            bad_tag = invoke(root, "check", "--feature", "R10CHK", ok=False)
+            self.assertFalse(bad_tag["structure_ok"], bad_tag)
+            self.assertTrue(any("标记" in p or "为空" in p for p in bad_tag["problems"]), bad_tag["problems"])

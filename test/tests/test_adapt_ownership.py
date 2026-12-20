@@ -280,7 +280,7 @@ class TheAdaptedVersionIsWrittenByTheScript(AdaptCase):
         self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
         st_gen = json.loads(self.adapt("--status", "--purpose", "general").stdout)
         self.assertEqual("ready", st_gen["entries"]["status"], st_gen["entries"])
-        self.assertEqual("not_selected", st_gen["capabilities"]["story_archive"])
+        self.assertEqual("disabled", st_gen["capabilities"]["story_archive"])
         self.assertEqual("scheduled", st_gen["capabilities"]["story_local_tool"])
         self.assertEqual("scheduled", st_gen["capabilities"]["usage_entry"])
         self.assertTrue(any(m["id"] == "story-archive-action" for m in st_gen["capabilities"]["missing"]))

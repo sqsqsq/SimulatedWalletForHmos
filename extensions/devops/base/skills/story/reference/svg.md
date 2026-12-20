@@ -32,7 +32,13 @@
 从工程根运行 `node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" view --feature <原单> [--request-file <原请求>] --mode status --json`。把本页路径中 `/devops/base/` 前的目录代入 `<ext>`。按 `figures` 的 `line`、`id` 找到正文位置，核邻文和同版图源。`feature_dir` 相对工程根，`paths` 里的 `story`、`source`、`svg` 相对该需求目录。查询不创建文件。
 
 - `inline` 表示普通围栏可读，图号为拟用值。只查看到此即止。首次增强先按[更新方法](../phases/update.md)用 `inputs` 留存本轮写前实物，再把查询命令中的 `status` 换成 `prepare --id <图号>` 建立标记和源镜像。不能先 `prepare` 再补备份。
-- 已准备且只需切换时，核对图号、授权与同版绑定，用同一命令换成 `svg --id <图号>` 或 `mermaid --id <图号>`（`toggle` 在两种形态间切换）。改图义前先留前像、切回 `mermaid`，编辑正文后再 `prepare` 同步镜像，别直接改镜像。源变更后旧图若绑定旧源摘要会标为 `svg-stale`（保留旧图供对照），须重新生成同版显示件后再切换。
+- 已准备且只需切换时，核对图号、授权与同版绑定，用同一命令换成 `svg --id <图号>` 或 `mermaid --id <图号>`（`toggle` 在两种形态间切换）。改图义前先留前像、切回 `mermaid`，编辑正文后再 `prepare` 同步镜像，别直接改镜像。源变更后旧图若绑定旧源摘要会标为 `svg-stale`，缺少同版源绑定的旧图会标为 `svg-unbound`（均保留旧图供对照且不能自动切入），须生成同版显示件后再切换。
+- 独立维护中实际改图或重制同版显示件时，先将需要落盘的显示件与查看件列入本轮 `update inputs` 的 `targets`，再从工程根运行同一本地工具脚本（把 `status` 的 `feature_dir` 与图号 `<id>` 代入，仅对本次获准 `targets` 内的确切落盘文件逐一传 `--allowed-write`），一次产出带同版图源绑定的正式显示 SVG 与 PNG 查看件，同宽对读后再切入 `svg`：
+
+```text
+node "<ext>/devops/base/hooks/blueprint/story-tool.mjs" --output-root "<feature_dir>" --input "<feature_dir>/AR/story-src/figures/<id>.svg" --input "<feature_dir>/AR/story-src/figures/<id>.mmd" --output "<feature_dir>/AR/figures/publish/<id>.svg" --output "<feature_dir>/AR/story-src/views/<id>.png" --allowed-write "<feature_dir>/AR/figures/publish/<id>.svg" --allowed-write "<feature_dir>/AR/story-src/views/<id>.png"
+```
+
 - `source-conflict` 或图号失效时保住现场，重查 `status`，核实文件归属和本次写集。块内容损坏时普通 `prepare --id` 不擅自覆盖正文；仅在核实镜像且取得明确恢复许可后带 `--recover-mirror` 重建。
 - 校验单个 SVG 结构可从工程根代入 `status` 的 `feature_dir`、`paths.svg` 和 `id`，运行：
 

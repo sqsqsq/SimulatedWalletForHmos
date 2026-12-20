@@ -423,7 +423,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             extra = [str(vendor)] if retired in ("--source-base", "--package") else []
             p_ret = run_clean(["node", str(scan), retired, *extra, "--target", str(repo)], repo)
             self.assertEqual(2, p_ret.returncode, f"{retired}: {p_ret.stdout}{p_ret.stderr}")
-            self.assertIn("已退出", p_ret.stderr)
+            self.assertIn("不支持参数", p_ret.stderr)
         self.assertEqual(mf_before, biz_mf.read_bytes())
 
     def test_s02_maison31_manifest_readonly_entries_and_lossless_209_upgrade(self) -> None:
@@ -574,7 +574,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         r_st = run_clean(["node", str(scan_mjs), "--status", "--target", str(repo)], repo)
         self.assertEqual(0, r_st.returncode, r_st.stdout + r_st.stderr)
         st = json.loads(r_st.stdout)
-        self.assertEqual("default_off", st["capabilities"]["story_policy"])
+        self.assertEqual("unselected_origin_unknown", st["capabilities"]["story_policy"])
         self.assertEqual("scheduled", st["capabilities"]["story_local_tool"])
         self.assertEqual("scheduled", st["capabilities"]["usage_entry"])
         self.assertFalse((ext / "base/skills/story-adaptation/reference/upgrade-changes.md").exists(), "R18: upgrade-changes.md 应已退出发布包")
@@ -730,7 +730,7 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             self.assertEqual("not_adapted", doc["status"])
             self.assertEqual([], doc["problems"])
             self.assertEqual(11, len(doc["active_bindings"]))
-            self.assertTrue(any(u["id"] == "story-archive-action" and u["reason"] == "not_selected"
+            self.assertTrue(any(u["id"] == "story-archive-action" and u["reason"] == "unselected_origin_unknown"
                                 for u in doc["unselected_bindings"]), doc["unselected_bindings"])
 
         # purpose=archive 必须指出 story-archive-action 未启用
@@ -792,6 +792,31 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
             self.assertEqual(11, len(sched13), f"升级前 11 项调度升级后应仍为 11 项：{sched13}")
             self.assertNotIn("story-archive-action", sched13)
             self.assertNotIn("story-policy", sched13)
+
+            # R08 对照：git 仓内提交旧清单（含原停用项，无新增项）后升级，entries.mjs 如实区分 previously_disabled 与 upgrade_new
+            git_ws = self.root / "git-upgrade-origin"
+            git_ws.mkdir()
+            link_framework(git_ws)
+            (git_ws / "framework.config.json").write_text(json.dumps(cfg, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            old_src = self.root / "v-old-src"
+            shutil.copytree(DEV_SOURCE / "devops", old_src / "devops")
+            old_mf_path = old_src / "devops/manifest.yaml"
+            old_mf = yaml.safe_load(old_mf_path.read_text(encoding="utf-8"))
+            old_mf["version"] = "2.0.9"
+            old_mf["bindings"].pop("story-policy", None)
+            old_mf_path.write_text(yaml.safe_dump(old_mf, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            self.assertEqual("installed", pub.install_extension(old_src, git_ws).status)
+            run_clean(["node", "-r", reg_ts, "scripts/extension.ts", "disable", "--project-root", str(git_ws),
+                       "--ability", "devops", "--binding", "story-archive-action"], git_ws / "framework/harness")
+            git_init_excluding_framework(git_ws)
+            self.assertEqual("installed", pub.install_extension(DEV_SOURCE, git_ws).status)
+            git_ent = json.loads(run_clean(
+                ["node", str(git_ws / "pkg/devops/base/skills/story-adaptation/scripts/entries.mjs"),
+                 "--project-root", str(git_ws), "--action", "check"], git_ws,
+            ).stdout)
+            unsel_map = {u["id"]: u["reason"] for u in git_ent["unselected_bindings"]}
+            self.assertEqual("previously_disabled", unsel_map.get("story-archive-action"), unsel_map)
+            self.assertEqual("upgrade_new", unsel_map.get("story-policy"), unsel_map)
 
             # 显式启用 story-policy -> 12 项，story-archive-action 仍停用
             r_en = run_clean(

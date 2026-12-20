@@ -125,7 +125,7 @@ class Update(unittest.TestCase):
         self.assertEqual("waiting",data["invalid_intent"]["status"])
 
     def test_restore_media_and_human_paragraph(self):
-        from test_figure_view import svg
+        from test_figure_view import svg, bound_svg
         def view(mode):
             return invoke(self.root,"view","--feature",self.feature,"--mode",mode)
         view("prepare")
@@ -134,7 +134,7 @@ class Update(unittest.TestCase):
         art.parent.mkdir(parents=True,exist_ok=True)
         pic = art.parent/"asset.png"
         pic.write_bytes((REPO_ROOT/"test/cases/car-key-sharing/visual-sources/accept-page.png").read_bytes())
-        art.write_text(svg('<image href="asset.png"/>'),encoding="utf8")
+        art.write_text(bound_svg(mirror, '<image href="asset.png"/>'),encoding="utf8")
         view("svg")
         old = [p.read_bytes() for p in [self.story,art,mirror,pic]]
         new = art.parent/"added.png"
@@ -142,7 +142,7 @@ class Update(unittest.TestCase):
         self.action("inputs","--request","更新图和限额",data={"targets":list(targets)})
         self.story.write_bytes(old[0].replace(b"200",b"300"))
         mirror.write_bytes(old[2].replace(b"LR",b"TD"))
-        art.write_bytes(old[1].replace(b"400",b"450"))
+        art.write_text(bound_svg(mirror, '<image href="asset.png"/>').replace("400","450"),encoding="utf8")
         new.write_bytes(old[3])
         pic.write_bytes((REPO_ROOT/"test/cases/car-key-sharing/visual-sources/key-card-detail.png").read_bytes())
         self.action("close",data={r:{"sha256":sha(p)} for r,p in targets.items()})
@@ -325,7 +325,10 @@ class Update(unittest.TestCase):
     def test_installed_update_example_is_actionable(self):
         page=self.root/"doc/extensions/devops/base/skills/story/phases/update.md"
         doc=page.read_text(encoding="utf8")
-        inputs,feedback,close=[json.loads(body) for body in re.findall(r"\x60\x60\x60json\n(.*?)\n\x60\x60\x60",doc,re.S)]
+        inputs,feedback,close,ext_example=[json.loads(body) for body in re.findall(r"\x60\x60\x60json\n(.*?)\n\x60\x60\x60",doc,re.S)]
+        self.assertIn("base", ext_example)
+        self.assertTrue(ext_example["opinions"][0]["external"])
+        self.assertIn("version", ext_example["opinions"][0])
         request=re.search(r'--action inputs --request "([^"]+)"',doc)[1]
         self.story.write_text(DRAFT+"\n返回列表\n",encoding="utf8")
         self.action("inputs","--request",request,data=inputs)
@@ -477,7 +480,28 @@ class Update(unittest.TestCase):
         self.assertEqual("original_request", facts["opinions"][0]["route"], facts["opinions"])
         self.assertIn("缺被评版", facts["opinions"][0]["conflict"] or "", facts["opinions"])
 
-        # 2) AR/story-src/views/** 与 AR/attachments/** 可作为 update 合法编辑目标
+        # 2) 顶层存在 base 但行上漏写 external:true 时，仍须强制校验 64 位 version 不得绕过
+        facts_no_flag = self.action(
+            "inputs", "--request", "漏标外部标志", uid="ext-noflag",
+            data={
+                "base": "reviewed-base.md",
+                "opinions": [{"text": "改文案", "anchor": "最新余额", "kind": "wording"}],
+            },
+        )
+        self.assertEqual("original_request", facts_no_flag["opinions"][0]["route"], facts_no_flag["opinions"])
+        self.assertIn("缺被评版", facts_no_flag["opinions"][0]["conflict"] or "", facts_no_flag["opinions"])
+
+        # 3) 仅留前像而尚无本轮已确认写后像时，restore 返回 restore_blocked 保留未知改动且不落账
+        self.action("inputs", "--request", "未交回即撤回", uid="unconfirmed-rst", data={"targets": [STORY]})
+        unknown_edit = self.story.read_text(encoding="utf8") + "\n外部未确认改动。\n"
+        self.story.write_text(unknown_edit, encoding="utf8")
+        blocked_rst = self.action("restore", uid="unconfirmed-rst", ok=True)
+        self.assertEqual("restore_blocked", blocked_rst["status"], blocked_rst)
+        self.assertEqual("no_confirmed_after_snapshot", blocked_rst["reason"], blocked_rst)
+        self.assertEqual(unknown_edit, self.story.read_text(encoding="utf8"), "未知改动不得被自动覆盖")
+        self.assertFalse((self.root / "doc/usage.json").exists(), "撤回受阻不得落账")
+
+        # 4) AR/story-src/views/** 与 AR/attachments/** 可作为 update 合法编辑目标
         views_targets = [STORY, "AR/story-src/views/flow.png", "AR/attachments/spec.md"]
         ok_targets = self.action(
             "inputs", "--request", "同步图预览与附件", uid="views-att",

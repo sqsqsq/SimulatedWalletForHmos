@@ -68,20 +68,23 @@ function storyCheck(document, chapters, assets = [], applicableIds = []) {
   const sections = storySections(parsed.text);
   if (!Array.isArray(applicableIds) || applicableIds.some(id => typeof id !== 'string' || !id.trim())) throw new Error('验收编号须来自本单有效依据');
   const problems = placeholderProblems(parsed.text);
-  const byTag = new Map();
   const seenTags = new Set();
-  for (const sec of sections) {
-    if (!sec.chapterId) continue;
-    if (seenTags.has(sec.chapterId)) problems.push(`章节标记重复：${sec.chapterId}`);
-    seenTags.add(sec.chapterId);
-    byTag.set(sec.chapterId, sec);
-  }
   const matchedChapters = new Map();
+  // 按合同十章顺位逐一消费各节：有章标则核对是否与本位一致且不重复，缺章标按顺位绑定，不复用同一节填多个章
   for (const [index, chapter] of chapters.entries()) {
-    const section = byTag.get(chapter.id) ?? sections[index] ?? null;
+    const section = sections[index] ?? null;
     if (!section) {
       problems.push(`第 ${index + 1} 章（${chapter.title}）缺失`);
       continue;
+    }
+    if (section.chapterId) {
+      if (seenTags.has(section.chapterId)) {
+        problems.push(`章节标记重复：${section.chapterId}`);
+      }
+      seenTags.add(section.chapterId);
+      if (section.chapterId !== chapter.id) {
+        problems.push(`第 ${index + 1} 章顺位应为 ${chapter.id}（${chapter.title}），但实际标记为 ${section.chapterId}`);
+      }
     }
     matchedChapters.set(chapter.id, section);
     if (!section.text.replace(/<!--[\s\S]*?-->/g, '').trim()) {

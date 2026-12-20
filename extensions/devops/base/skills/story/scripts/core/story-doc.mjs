@@ -7,7 +7,7 @@ export function norm(s) {
 const CLOSING = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/;
 const CHAPTER_TAG = /^<!-- story-build:chapter ([0-9A-Za-z][\w-]*) -->\s*$/;
 const NUMBER_PREFIX = /^(?:\d+(?:\.\d+)+|\d+\.)\s*/;
-export const FIGURE_MARK = /^<!-- story-figure:([A-Za-z0-9][\w-]*):(begin|end) -->$/;
+export const FIGURE_MARK = /^<!-- story-figure:([A-Za-z0-9][\w-]*):(begin|end)(?:\s+alt="([^"]*)")? -->$/;
 
 let _pendingMark = null;
 function pendingMarkText() {
@@ -93,10 +93,10 @@ export function markPairs(lines, mark, noun) {
   lines.forEach((line, i) => {
     const m = !fenced.has(i) && mark.exec(line.trim());
     if (!m) return;
-    const [, id, side] = m;
+    const [, id, side, altAttr] = m;
     if (side === 'begin') {
       if (open) problems.push(`第 ${open.from + 1} 行的${noun} ${open.id} 没有结束标记就又开了 ${id}`);
-      open = { id, from: i };
+      open = { id, from: i, ...(altAttr !== undefined ? { markAlt: altAttr } : {}) };
     } else if (!open || open.id !== id) {
       problems.push(`第 ${i + 1} 行是${noun} ${id} 的结束标记，前面没有对应的开始标记`);
     } else {
