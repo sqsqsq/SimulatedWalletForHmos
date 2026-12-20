@@ -52,10 +52,10 @@ function splitFrontmatter(text) {
  * frontmatter 按 YAML 读成映射：与 manifest 同一读取器，引号、转义、折叠与保留换行都按 YAML 的真实含义取值。
  * 读不出或不是映射时抛 KnowledgeError，由调用方记在该文件名下。
  */
-function frontmatterOf(fm) {
+function frontmatterOf(fm, projectRoot = null) {
   let value;
   try {
-    value = parseYaml(fm);
+    value = parseYaml(fm, projectRoot ? { projectRoot } : undefined);
   } catch (e) {
     if (e?.name !== 'YAMLParseError') throw e;
     fail(`frontmatter 不是合法 YAML（${e.message.split(/\r?\n/)[0]}）——frontmatter 按 YAML 读成映射，kind、form、name、applies_when 从中取值`);
@@ -381,7 +381,7 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
     fail(`${relDisplay(projectRoot, manifestPath)}：读不到业务知识清单——请先运行 story adapt 建立或迁移业务知识清单`);
   }
   let doc;
-  try { doc = parseYaml(raw); } catch (e) {
+  try { doc = parseYaml(raw, { filePath: manifestPath, projectRoot }); } catch (e) {
     fail(`${relDisplay(projectRoot, manifestPath)}：业务知识清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`);
   }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.entries)) {
@@ -466,7 +466,7 @@ function knowledgeRegistrations(projectRoot) {
     fail(`${relDisplay(projectRoot, manifestPath)}：读不到激活清单——业务知识只按 devops/knowledge/manifest.yaml 读取`);
   }
   let manifest;
-  try { manifest = parseYaml(raw); } catch (e) {
+  try { manifest = parseYaml(raw, { filePath: manifestPath, projectRoot }); } catch (e) {
     fail(`${relDisplay(projectRoot, manifestPath)}：激活清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`);
   }
   if (manifest?.kind === 'host' && fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) {
@@ -476,12 +476,12 @@ function knowledgeRegistrations(projectRoot) {
 }
 
 /** 发现与完整适配共读一个头部。正文约束只在适配自检解析。 */
-export function knowledgeSource(root, file) {
+export function knowledgeSource(root, file, projectRoot = null) {
   const text = readTextOrNull(path.join(root, file));
   if (text === null) fail(file + ' 文件读不到，请核清单路径与权限');
   const { frontmatter, body } = splitFrontmatter(text);
   let fm;
-  try { fm = frontmatterOf(frontmatter); }
+  try { fm = frontmatterOf(frontmatter, projectRoot); }
   catch (error) { fail(file + ' 的 ' + error.message); }
   const kind = fmText(fm.kind), form = fmText(fm.form);
   if (!KNOWLEDGE_KINDS.includes(kind)) fail(file + ' 的 kind 缺失或不支持 ' + kind);
@@ -514,7 +514,7 @@ export function activeKnowledge(projectRoot) {
   const bad = [];
   for (const relPosix of knowledgeFiles(projectRoot)) {
     let source;
-    try { source = knowledgeSource(root, relPosix); }
+    try { source = knowledgeSource(root, relPosix, projectRoot); }
     catch (error) { bad.push(error.message); continue; }
     const { fm, body, kind, form, appliesWhen } = source;
     // 本文件的结构错误（条目表零行、缺角色等）记下后接着核下一份：维护者一轮看到全部问题。

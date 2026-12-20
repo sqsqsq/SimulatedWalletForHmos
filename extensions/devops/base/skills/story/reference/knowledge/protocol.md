@@ -1,11 +1,9 @@
 # 在决定前找项目依据
 
-本页路径中 `/devops/base/` 之前的目录就是 `<ext>`。也可从工程根的 `framework.config.json` 读 `paths.extension_dir`，未配置时用 `doc/extensions`。选型、跨模块协作或直接改代码前，替换目录后在工程根运行 `node "<ext>/devops/base/hooks/shared/knowledge-task.mjs"`。默认安装可直接运行 `node doc/extensions/devops/base/hooks/shared/knowledge-task.mjs`。
+从本次安装位置找到启用清单：本页路径中 `/devops/base/` 之前的目录就是 `<ext>`（也可读工程根 `framework.config.json` 的 `paths.extension_dir`，未配置时用 `doc/extensions`）。允许运行查询时，替换 `<ext>` 后从真实工程根运行 `node "<ext>/devops/base/hooks/shared/knowledge-task.mjs" --project-root "."`，先看 `enabled` 和 `issues`——即使退出码非零（`status: "incomplete"`）也要消费有效路径并核仍可用的项，不能因坏件吞掉合法项或推断无约束。工具返回的 `path` 以工程根为准；无命令权限时直接打开 `<ext>/devops/knowledge/manifest.yaml`，仅读 `enabled: true` 的条目，这里的 `path` 按清单所在目录解析（停用项不采用）。按用途找会改变当前选择的原文，读到末尾相邻例外；只有摘要或遇截断时回原件按标题或行号续读。
 
-即使退出码非零也读输出。按 enabled 中的 applies_when 找会改变眼前决定的原件，path 相对工程根。对照 issues 的路径说明哪项选择缺依据，有据部分继续。无脚本权限就读 `<ext>/devops/knowledge/manifest.yaml`，仅打开 enabled 为 true 的文件，这里的 path 相对清单目录。读文件头的 kind 和 applies_when，再读完适用段及末尾例外。遇截断按标题或行号续读。
+- **项目事实（`facts`）**：查接口、能力边界和实际用法；查询头部通过不签正文，项目实际采用哪个方法仍须回工程真实调用核参数、返回和副作用。
+- **项目规约（`constraints`）**：先读生效条件、强制力、验证责任与真正例外。红线命中即落实；基线例外须有依据与补偿；建议按实际取舍。纯人工评审条目（处置以 `（评审动作）` 起头）交人工责任方，不造代码义务或假单测。带编号的落法附注随该条，未带编号的域内通则按全域核。
+- **模式与方法（`patterns` / `facts × halves`）**：从上篇适用与排除条件追到对应下篇的角色、实际接口、交接次序与验证，不得止于清单上的名字。
 
-- facts 给接口、能力边界和实际用法。沿工程调用核参数、返回和副作用。
-- constraints 给条件、限制和例外。把触发条件与相邻合法输入分别代入。
-- patterns 给协作角色和交接。核前提是否成立，再定谁发起、谁持有结果、谁负责恢复。
-
-遇到上下篇，先对照上篇的适用和排除条件，再按同一条件读下篇的做法、责任和验证。把改变选择的原件位置、适用结果和例外交给正式设计对象及验收。直改在实现与验证中兑现。知识提到的旧阶段或表格说明要交什么内容，只在原委托点名时另交独立规格或方案。
+企业成文规则的 `rule_refs` 随原请求交接，不加入项目知识目录；工程知识与企业成文策略各自独立启停、互不影响。把改变选择的原件位置、适用结果与例外交给正式设计对象及验收，直改在实现与验证中兑现；知识提到的旧阶段或表格只在原委托点名时另交独立规格或方案。

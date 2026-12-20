@@ -15,7 +15,7 @@ export function listKnowledge(projectRoot, subject) {
       if (!entry.enabled) result.disabled.push(ref);
       else {
         try {
-          const {kind, form, appliesWhen} = knowledgeSource(root, entry.file);
+          const { kind, form, appliesWhen } = knowledgeSource(root, entry.file, projectRoot);
           result.enabled.push({ ...ref, kind, form, applies_when: appliesWhen });
         } catch (error) {
           result.issues.push({path: ref.path, code: 'knowledge_unavailable', message: error.message});
@@ -31,7 +31,8 @@ export function listKnowledge(projectRoot, subject) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const args = process.argv.slice(2);
   const root = args.indexOf('--project-root');
-  const result = listKnowledge(path.resolve(root < 0 ? '.' : args[root + 1]));
+  const rootArg = root >= 0 && args[root + 1] ? args[root + 1] : '.';
+  const result = listKnowledge(path.resolve(rootArg));
   console.log(JSON.stringify(result));
   if (result.issues.length) process.exitCode = 1;
 }

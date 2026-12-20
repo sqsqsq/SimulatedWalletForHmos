@@ -156,7 +156,7 @@ class InstalledKnowledge(unittest.TestCase):
                 self.assertEqual(("pkg","/devops/base/"),(prefix,sep))
                 # 按签发路径代入入口，实际打开清单并执行脚本，不用开发源兜底。
                 body=page["body"].replace("<ext>",prefix)
-                paths=re.findall(r"\x60(?:node )?\"?([^\"\x60\n ]+/devops/(?:knowledge/manifest.yaml|base/hooks/shared/knowledge-task.mjs))\"?\x60",body)
+                paths=re.findall(r'\x60(?:node )?"?([^"\x60\n ]+/devops/(?:knowledge/manifest\.yaml|base/hooks/shared/knowledge-task\.mjs))"?(?:\s+--project-root\s+"?[^"\x60\n]+"?)?\x60',body)
                 manifests=[root/ref for ref in paths if ref.endswith(".yaml")]
                 self.assertTrue(manifests,page["phase"])
                 for manifest in manifests:
@@ -178,3 +178,45 @@ class InstalledKnowledge(unittest.TestCase):
             self.assertNotEqual(0,code)
             self.assertEqual(lost,partial["issues"][0]["path"])
             self.assertEqual(listing["enabled"][1:],partial["enabled"])
+
+    def test_s06_project_root_cli_header_vs_body_split_and_policy_independence(self):
+        """S06：--project-root "." 可执行、头部查询与正文深检分离、企业成文 rule_refs 与工程知识启停隔离。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            manifest = root / KNOWLEDGE / "manifest.yaml"
+            doc = yaml.safe_load(manifest.read_bytes())
+            # 1) 停用一份工程知识，同时新增一份「头部合法但正文损坏」的规约：
+            #    knowledge-task 只查头（status=ok），深检归 adapt-scan / activeKnowledge
+            doc["entries"][0]["enabled"] = False
+            broken_body = "constraints/broken-body.md"
+            (root / KNOWLEDGE / broken_body).write_text(
+                "---\nname: broken-body\nkind: constraints\nform: entries\napplies_when: 测试正文深检分离\n---\n# 空正文\n",
+                encoding="utf8",
+            )
+            doc["entries"].append({"path": broken_body, "enabled": True})
+            manifest.write_text(yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf8")
+
+            script = "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
+            proc = subprocess.run(
+                ["node", script, "--project-root", "."],
+                cwd=root, capture_output=True, text=True, encoding="utf8",
+            )
+            self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+            listing = json.loads(proc.stdout)
+            self.assertEqual("ok", listing["status"])
+            self.assertEqual([doc["entries"][0]["path"]], [d["id"] for d in listing["disabled"]])
+            self.assertIn(broken_body, [e["id"] for e in listing["enabled"]])
+            # 企业成文规则（story-chapters.json）绝不混入项目知识目录
+            self.assertFalse(any("story-chapters.json" in e["path"] for e in listing["enabled"]))
+            self.assertFalse(any("story-chapters.json" in d["path"] for d in listing["disabled"]))
+
+            # 2) 深检（activeKnowledge）必须拒收正文损坏的 constraints 文件，证明职责未并入查询
+            scan = root / "doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs"
+            deep = subprocess.run(
+                ["node", str(scan), "--status", "--target", str(root)],
+                cwd=root, capture_output=True, text=True, encoding="utf8",
+            )
+            deep_json = json.loads(deep.stdout)
+            self.assertEqual("FAIL", deep_json["knowledge"]["status"])
+            self.assertIn(broken_body, "\n".join(deep_json["knowledge"]["problems"]))

@@ -1518,6 +1518,24 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 合审返修。仅签实际离线行为，Flash 消费效果未实跑
     scenario: X3-1
+  test_knowledge_task.py::InstalledKnowledge::test_s06_project_root_cli_header_vs_body_split_and_policy_independence:
+    group: D
+    clauses:
+    - D1
+    - D2
+    - D9
+    stage: S06
+    capability: 知识按登记送达
+    guard: S06：--project-root CLI、头部查询与正文深检分离及企业 rule_refs 隔离
+    entry: node knowledge-task.mjs --project-root "." 与 adapt-scan.mjs --status
+    upstream: 候选 Maison 与隔离消费仓
+    consequence: 头部合法但正文损坏不阻塞只读发现而由深检拒收；企业规则不混入项目知识目录且与工程知识启停独立
+    legal_variant: 停用工程知识不改变企业规则隔离
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: S06 离线验证
+    scenario: S06-1
   test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance:
     group: B
     clauses:
