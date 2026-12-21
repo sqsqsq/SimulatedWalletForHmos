@@ -6,6 +6,8 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
+import { parseYaml } from '../shared/yaml.mjs';
+import { checkStoryInMemory, markdownTarget } from '../../skills/story/scripts/core/story-check.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DOCX_SVG = path.resolve(HERE, '..', '..', 'skills', 'story', 'scripts', 'core', 'docx-svg.py');
@@ -107,6 +109,242 @@ function stampSourceBinding(svgBuf, mmdSha) {
   return Buffer.from(stamped, 'utf8');
 }
 
+function classifyScratchInputs(inputs, { projectRoot, docRel, reqRel }) {
+  const out = [];
+  for (const inp of inputs) {
+    const bytes = fs.readFileSync(inp.abs);
+    const sha = sha256Hex(bytes);
+    const ext = path.extname(inp.rel).toLowerCase();
+    const base = { rel: inp.rel, abs: inp.abs, bytes, sha256: sha, ext, role: 'material', parsed: null, parseError: null };
+    if (docRel && comparable(inp.rel) === comparable(docRel)) {
+      base.role = 'story_document';
+      out.push(base);
+      continue;
+    }
+    if (ext === '.json') {
+      try {
+        const obj = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, ''));
+        base.parsed = obj;
+        if (obj?.artifact === 'requirement-source-materialization@1' && Array.isArray(obj.items)) {
+          base.role = 'materialization';
+        } else if ((reqRel && comparable(inp.rel) === comparable(reqRel))
+          || (obj && typeof obj === 'object' && !Array.isArray(obj) && ('intake' in obj || 'external_source' in obj || 'blueprint_binding' in obj))) {
+          base.role = 'request';
+        } else if (obj && typeof obj === 'object' && !Array.isArray(obj) && ('design_views' in obj || 'discovery' in obj)) {
+          base.role = 'blueprint';
+        } else {
+          base.role = 'json_input';
+        }
+      } catch (err) {
+        base.role = 'json_invalid';
+        base.parseError = String(err?.message ?? err);
+      }
+      out.push(base);
+      continue;
+    }
+    if (ext === '.yaml' || ext === '.yml') {
+      try {
+        const obj = parseYaml(bytes.toString('utf8'), { filePath: inp.abs, projectRoot });
+        base.parsed = obj;
+        if (obj && typeof obj === 'object' && !Array.isArray(obj) && Array.isArray(obj.entries)) {
+          base.role = 'knowledge_manifest';
+        } else if (obj && typeof obj === 'object' && !Array.isArray(obj) && ('design_views' in obj || 'discovery' in obj)) {
+          base.role = 'blueprint';
+        } else {
+          base.role = 'yaml_input';
+        }
+      } catch (err) {
+        base.role = 'yaml_invalid';
+        base.parseError = String(err?.message ?? err);
+      }
+      out.push(base);
+      continue;
+    }
+    if (ext === '.mmd') base.role = 'figure_source';
+    else if (ext === '.svg') base.role = 'figure_svg';
+    else if (/\.(?:png|jpe?g|webp|gif|bmp)$/i.test(ext)) base.role = 'image';
+    out.push(base);
+  }
+  return out;
+}
+
+function collectBlueprintAcceptanceIds(bp) {
+  const ids = [];
+  const seen = new Set();
+  const pushId = (val) => {
+    const s = typeof val === 'string' ? val.trim() : '';
+    if (s && !seen.has(s)) { seen.add(s); ids.push(s); }
+  };
+  const views = Array.isArray(bp?.design_views) ? bp.design_views : Object.values(bp?.design_views ?? {});
+  for (const vw of views) {
+    for (const nd of vw?.nodes ?? []) {
+      for (const c of nd?.acceptance?.criteria ?? []) pushId(c?.id);
+      for (const ref of nd?.verification_refs ?? []) pushId(ref);
+    }
+  }
+  return ids;
+}
+
+function collectApplicableIdsFromInputs(classified) {
+  const ids = [];
+  const seen = new Set();
+  const add = (val) => {
+    const s = typeof val === 'string' ? val.trim() : '';
+    if (s && !seen.has(s)) { seen.add(s); ids.push(s); }
+  };
+  for (const entry of classified) {
+    if (entry.role === 'request') {
+      for (const id of entry.parsed?.blueprint_binding?.acceptance_ids ?? []) add(id);
+    } else if (entry.role === 'blueprint') {
+      for (const id of collectBlueprintAcceptanceIds(entry.parsed)) add(id);
+    }
+  }
+  return ids;
+}
+
+function relLinkFrom(storyDir, targetRel) {
+  const clean = normPosix(String(targetRel ?? '').split('#', 1)[0]);
+  if (!clean) return '';
+  const rel = path.posix.relative(storyDir || '.', clean);
+  return markdownTarget(rel || path.posix.basename(clean));
+}
+
+function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
+  const storyPath = docRel || (outputRoot ? normPosix(`${outputRoot}/AR/story.md`) : 'AR/story.md');
+  const storyDir = path.posix.dirname(storyPath);
+  const inputMap = new Map(classified.map(c => [comparable(c.rel), c]));
+  const statusOf = (p) => {
+    const clean = normPosix(String(p ?? '').split('#', 1)[0]);
+    const hit = clean ? inputMap.get(comparable(clean)) : null;
+    return hit
+      ? { verified: true, label: `verified_in_input (${hit.sha256.slice(0, 12)})`, link: relLinkFrom(storyDir, clean) }
+      : { verified: false, label: 'unverified_not_in_input', link: null };
+  };
+  const lines = [
+    '# 写前材料定位与相对链接视图（临时辅助）',
+    '',
+    `- 基准正文路径：\`${storyPath}\`（相对链接起点：\`${storyDir}\`）`,
+    '- 边界说明：本视图仅解析本次显式传入的输入，未传入的文件统一标记为 `unverified_not_in_input`（不递归读盘，不代表材料范围已全，不进入交付清单）。',
+    '',
+    '## 已传入输入',
+    '',
+    '| 角色 | 工程相对路径 | SHA-256（前 12 位） |',
+    '|---|---|---|',
+    ...classified.map(c => `| ${c.role} | \`${c.rel}\` | \`${c.sha256.slice(0, 12)}\` |`),
+  ];
+
+  for (const entry of classified) {
+    if (entry.role === 'materialization' && entry.parsed) {
+      const mat = entry.parsed;
+      lines.push('', `## 物化清单（\`${entry.rel}\`）`, '');
+      lines.push(`- blueprint_id: \`${mat.blueprint_id ?? ''}\`，component_id: \`${mat.component_id ?? ''}\`，条目数：${(mat.items ?? []).length}`);
+      lines.push('', '| item_id | 原件名与分片 | 版本或摘要 | 相对链接（仅已传入给已核链接） | 状态 |', '|---|---|---|---|---|');
+      for (const it of mat.items ?? []) {
+        const ref = String(it.source_ref ?? '');
+        const st = statusOf(ref);
+        const orig = it.origin ?? {};
+        const partLabel = orig.part ? `（${orig.part}/${orig.total_parts}）` : '';
+        const origLabel = orig.name ? `${orig.name}${partLabel}` : ref;
+        const verLabel = [it.source_revision ? `rev=${it.source_revision}` : null, orig.sha256 ? `orig=${String(orig.sha256).slice(0, 19)}` : null, it.source_sha256 ? `read=${String(it.source_sha256).slice(0, 19)}` : null].filter(Boolean).join(' / ');
+        const linkCell = st.verified ? `[${origLabel}](${st.link})` : `\`${ref}\`（未传入）`;
+        lines.push(`| \`${it.item_id ?? ''}\` | ${origLabel} | ${verLabel} | ${linkCell} | \`${st.label}\` |`);
+        for (const img of orig.images ?? []) {
+          const ist = statusOf(img.path);
+          const ilink = ist.verified ? `[${img.source || img.path}](${ist.link})` : `\`${img.path}\`（未传入）`;
+          lines.push(`| \`${it.item_id ?? ''}#img\` | ${img.source || img.path} | \`${String(img.sha256 ?? '').slice(0, 19)}\` | ${ilink} | \`${ist.label}\` |`);
+        }
+      }
+      const standalone = Array.isArray(mat.standalone_images) ? mat.standalone_images : [];
+      if (standalone.length) {
+        lines.push('', '### 独立图片（`standalone_images`）', '', '| 来源 | 路径与链接 | 摘要 | 状态 |', '|---|---|---|---|');
+        for (const img of standalone) {
+          const ist = statusOf(img.path);
+          const ilink = ist.verified ? `[${img.source || img.path}](${ist.link})` : `\`${img.path}\`（未传入）`;
+          lines.push(`| ${img.source || ''} | ${ilink} | \`${String(img.sha256 ?? '').slice(0, 19)}\` | \`${ist.label}\` |`);
+        }
+      }
+    } else if (entry.role === 'request' && entry.parsed) {
+      const req = entry.parsed;
+      lines.push('', `## 原请求（\`${entry.rel}\`）`, '');
+      if (req.blueprint_id) lines.push(`- blueprint_id: \`${req.blueprint_id}\``);
+      if (req.external_source?.locator) lines.push(`- external_source.locator: \`${req.external_source.locator}\``);
+      const accIds = req.blueprint_binding?.acceptance_ids ?? [];
+      if (accIds.length) lines.push(`- 绑定验收编号：${accIds.map(id => `\`${id}\``).join('、')}`);
+      const matRef = req.external_source?.materialization;
+      if (matRef) {
+        const st = statusOf(matRef);
+        lines.push(`- 物化清单引用：\`${matRef}\`（\`${st.label}\`）`);
+      }
+      for (const ms of req.external_source?.material_sources ?? []) {
+        const st = statusOf(ms);
+        lines.push(`- 辅助材料：${st.verified ? `[${ms}](${st.link})` : `\`${ms}\``}（\`${st.label}\`）`);
+      }
+      for (const gap of req.external_source?.missing_materials ?? []) {
+        lines.push(`- 缺件记录：${gap.kind ?? 'unknown'} — ${gap.reason ?? ''}`);
+      }
+    } else if (entry.role === 'blueprint' && entry.parsed) {
+      const bp = entry.parsed;
+      const accIds = collectBlueprintAcceptanceIds(bp);
+      lines.push('', `## 正式设计（\`${entry.rel}\`）`, '');
+      if (bp.blueprint_id) lines.push(`- blueprint_id: \`${bp.blueprint_id}\``);
+      if (accIds.length) lines.push(`- 正式验收编号：${accIds.map(id => `\`${id}\``).join('、')}`);
+      for (const sc of bp.discovery?.inputs?.current_scope_items ?? []) {
+        const ref = String(sc.source_ref ?? sc.provenance?.source_ref ?? '');
+        const st = statusOf(ref);
+        lines.push(`- 范围条目 \`${sc.item_id ?? ''}\`：${st.verified ? `[${ref}](${st.link})` : `\`${ref}\``}（\`${st.label}\`）`);
+      }
+    } else if (entry.role === 'knowledge_manifest' && entry.parsed) {
+      const manifestDir = path.posix.dirname(entry.rel);
+      lines.push('', `## 项目知识清单（\`${entry.rel}\`）`, '');
+      lines.push('| 条目路径 | 状态 | 相对链接与传入校验 |', '|---|---|---|');
+      for (const row of entry.parsed.entries ?? []) {
+        const relPath = normPosix(path.posix.join(manifestDir, String(row?.path ?? '')));
+        const st = statusOf(relPath);
+        const linkCell = st.verified ? `[${row.path}](${st.link})` : `\`${relPath}\`（\`${st.label}\`）`;
+        lines.push(`| \`${row?.path ?? ''}\` | ${row?.enabled ? 'enabled' : 'disabled'} | ${linkCell} |`);
+      }
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function buildPrecheckScratchJson(classified, docEntry) {
+  const providedFiles = new Map(classified.map(c => [c.rel, c.bytes]));
+  const applicableIds = collectApplicableIdsFromInputs(classified);
+  const check = checkStoryInMemory({
+    storyText: docEntry.bytes.toString('utf8'),
+    storyPath: docEntry.rel,
+    providedFiles,
+    applicableIds,
+  });
+  const unverifiedScope = [
+    '临时自查不进入正式交付清单，也不替代宿主收件与独立审读',
+    '自查后若修改正文、图或依据，旧 checked_document_sha256 即失效，须重新核对',
+  ];
+  if (check.acceptance_gap) unverifiedScope.push(check.acceptance_gap);
+  if (check.unverified_not_in_input.length) {
+    unverifiedScope.push(`有 ${check.unverified_not_in_input.length} 项正文引用的本地文件或图源未随本次输入传入，已记入 unverified_not_in_input 且未读盘`);
+  }
+  for (const c of classified) {
+    if (c.parseError) unverifiedScope.push(`输入 ${c.rel} 解析失败（${c.parseError}），未参与结构对照`);
+  }
+  return {
+    kind: 'story_precheck_scratch_view',
+    document: docEntry.rel,
+    checked_document_sha256: docEntry.sha256,
+    checked_inputs: classified.map(c => ({ path: c.rel, role: c.role, sha256: c.sha256 })),
+    ok: check.ok,
+    structure_ok: check.structure_ok,
+    problems: check.problems,
+    acceptance_checked: check.acceptance_checked,
+    acceptance_ids_checked: applicableIds,
+    acceptance_gap: check.acceptance_gap,
+    checked_links: check.checked_links,
+    unverified_not_in_input: check.unverified_not_in_input,
+    unverified_scope: unverifiedScope,
+  };
+}
+
 export default async function runStoryLocalTool(payload = {}) {
   const projectRoot = typeof payload?.project_root === 'string' && payload.project_root.trim()
     ? fs.realpathSync(payload.project_root) : null;
@@ -144,6 +382,54 @@ export default async function runStoryLocalTool(payload = {}) {
 
   const observations = [];
   const exts = inputs.map(i => path.extname(i.rel).toLowerCase());
+  const singleScratchOut = outputs.length === 1 && Boolean(scratchDir && within(outputs[0].rel, scratchDir));
+  const singleOutExt = outputs.length === 1 ? path.extname(outputs[0].rel).toLowerCase() : '';
+  const isSameExtSingleCopy = inputs.length === 1 && exts[0] === singleOutExt;
+
+  // 情况 0：受管临时目录（scratch_dir）内的两种派生辅助视图（正式目录绝不触发；同扩展名一对一仍走原件复制）
+  if (singleScratchOut && (singleOutExt === '.md' || singleOutExt === '.json') && !isSameExtSingleCopy) {
+    const docRel = typeof payload?.document === 'string' && payload.document.trim()
+      ? normPosix(payload.document)
+      : (outputRoot ? normPosix(`${outputRoot}/AR/story.md`) : null);
+    const reqRel = typeof payload?.request_file === 'string' && payload.request_file.trim()
+      ? normPosix(payload.request_file)
+      : null;
+    const classified = classifyScratchInputs(inputs, { projectRoot, docRel, reqRel });
+    const docEntry = classified.find(c => c.role === 'story_document') ?? null;
+
+    if (singleOutExt === '.json') {
+      if (!docEntry) {
+        return waiting(
+          'missing_story_document',
+          '交前结构自查必须显式传入本次签发正文路径（与签发 document 一致），不按普通文件名猜测正文身份。',
+        );
+      }
+      const report = buildPrecheckScratchJson(classified, docEntry);
+      const reportBuf = Buffer.from(`${JSON.stringify(report, null, 2)}\n`, 'utf8');
+      const sha = writeVerifiedBytes(outputs[0].abs, reportBuf);
+      observations.push(
+        `${outputs[0].rel}：已生成交前结构自查视图（sha256:${sha.slice(0, 16)}，checked_document_sha256:${report.checked_document_sha256.slice(0, 16)}，problems=${report.problems.length}，unverified=${report.unverified_not_in_input.length}）`,
+      );
+      return { status: 'success', outputs: [outputs[0].rel], observations };
+    }
+
+    const structuredRoles = new Set(['materialization', 'request', 'blueprint', 'knowledge_manifest']);
+    const hasStructured = classified.some(c => structuredRoles.has(c.role));
+    if (!hasStructured) {
+      return waiting(
+        'unsupported_scratch_input',
+        '写前定位视图需要至少传入一份已识别的物化清单、原请求、正式设计或知识清单（禁止按文件名猜身份）。',
+      );
+    }
+    const mdText = buildPrewriteScratchMarkdown(classified, { docRel, outputRoot });
+    const mdBuf = Buffer.from(mdText, 'utf8');
+    const sha = writeVerifiedBytes(outputs[0].abs, mdBuf);
+    observations.push(
+      `${outputs[0].rel}：已生成写前相对链接与定位视图（sha256:${sha.slice(0, 16)}，输入 ${classified.length} 份，未传入文件均标 unverified_not_in_input）`,
+    );
+    return { status: 'success', outputs: [outputs[0].rel], observations };
+  }
+
   const svgInputs = inputs.filter((_, i) => exts[i] === '.svg');
   const mmdInputs = inputs.filter((_, i) => exts[i] === '.mmd');
   const isSvgPairWithMmd = svgInputs.length === 1 && mmdInputs.length === 1 && inputs.length === 2;
@@ -277,6 +563,8 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const payload = {
     project_root: one('--project-root') ?? process.cwd(),
     output_root: one('--output-root'),
+    document: one('--document'),
+    request_file: one('--request-file'),
     scratch_dir: one('--scratch-dir'),
     input: all('--input'),
     output: all('--output'),

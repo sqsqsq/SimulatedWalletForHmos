@@ -612,3 +612,318 @@ class StoryDraft(unittest.TestCase):
             bad_tag = invoke(root, "check", "--feature", "R10CHK", ok=False)
             self.assertFalse(bad_tag["structure_ok"], bad_tag)
             self.assertTrue(any("缺少正文" in p or "标记" in p for p in bad_tag["problems"]), bad_tag["problems"])
+
+    def test_r8_1_check_reuses_detail_and_distinguishes_standalone_unreviewed_verified_drift_ambiguous(self):
+        """8.1：check 复用已解析的 ctx.row/detail，区分独立文件、受管未签发/未审、独审已通过、正文换版与多候选。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+
+            # 1) 普通独立文件（无受管原请求）
+            standalone = root / "doc/features/LOCAL-SOLO/AR/story.md"
+            standalone.parent.mkdir(parents=True)
+            standalone.write_text(DRAFT, encoding="utf8")
+            r_solo = invoke(root, "check", "--feature", "LOCAL-SOLO", ok=True)
+            self.assertFalse(r_solo["request_present"])
+            self.assertFalse(r_solo["request_signed"])
+            self.assertFalse(r_solo["publication_issued"])
+            self.assertIsNone(r_solo["host_review_verified"])
+            self.assertTrue(any("未关联受管原请求" in s for s in r_solo["unverified_scope"]), r_solo)
+
+            # 2) 受管原请求存在但尚未签发草稿（请求存在 != 正式签发）
+            harness = root / "framework" / "harness"
+            ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
+            subprocess.run(
+                ["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
+                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
+                cwd=str(harness), capture_output=True, text=True, encoding="utf8", check=True,
+            )
+            home = Path(tmp) / "host"
+            session = home / "projects/r8-1.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text(
+                json.dumps({
+                    "type": "user", "uuid": "u1", "sessionId": "r8-1", "cwd": str(root),
+                    "timestamp": "2026-12-21T01:00:00Z",
+                    "message": {"role": "user", "content": "按特别简单流程调整 AR88100 提示文案，交一份本地 Story。"},
+                }, ensure_ascii=False) + "\n",
+                encoding="utf8",
+            )
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                prep = native(root, r"""
+                  const api = utils("automatic-request");
+                  const pub = utils("design-publication");
+                  const opts = { projectRoot, frameworkRoot, blueprintId: "AR88100" };
+                  (async () => {
+                    const p1 = await api.prepareDesignRequestWithSource({
+                      ...opts, sessionRef: args[0] + "#u1",
+                      designIntent: { user_id: "u1", publication: "local" },
+                    });
+                    const rf1 = path.relative(projectRoot, p1.requestFile).split(path.sep).join("/");
+                    await pub.prepareDesignPublication({ ...opts, requestFile: rf1 });
+                    const desc = pub.describeDesignPublication({ ...opts, requestFile: rf1 });
+                    console.log(JSON.stringify({ rf1, output_root: desc?.output_root ?? null }));
+                  })();
+                """, str(session))
+                rf1 = prep["rf1"]
+                out_root = prep["output_root"] or "doc/features/AR88100"
+                ar_story = root / out_root / "AR/story.md"
+                ar_story.parent.mkdir(parents=True, exist_ok=True)
+                ar_story.write_text(DRAFT, encoding="utf8")
+                r_unissued = invoke(root, "check", "--feature", "AR88100", "--request-file", rf1, ok=True)
+                self.assertTrue(r_unissued["request_present"], r_unissued)
+                self.assertEqual(rf1, r_unissued["request_file"])
+                self.assertFalse(r_unissued["publication_issued"], "请求存在不等于正式签发")
+                self.assertFalse(r_unissued["request_signed"], "无已签发草稿不得标 request_signed=True")
+                self.assertFalse(r_unissued["host_review_verified"], r_unissued)
+                self.assertTrue(any("请求存在不等于正式签发" in s for s in r_unissued["unverified_scope"]), r_unissued)
+
+                # 3) 经宿主完整签发并独立审读通过
+                delivered = native(root, r"""
+                  const pub = utils("design-publication");
+                  const pwb = utils("phase-write-boundary");
+                  const bpId = "AR88100";
+                  const rf = args[0];
+                  const runtimeDir = path.join(projectRoot, "doc/reports/r8-1-rt");
+                  const writeReport = (role, invId, text) => {
+                    const p = path.join(runtimeDir, "phases", role, invId, "report.md");
+                    fs.mkdirSync(path.dirname(p), { recursive: true });
+                    fs.writeFileSync(p, text, "utf8");
+                    return path.relative(projectRoot, p).split(path.sep).join("/");
+                  };
+                  const author = async (_ins, guard) => {
+                    const target = path.join(projectRoot, guard.resolution.domains[0].path);
+                    fs.mkdirSync(path.dirname(target), { recursive: true });
+                    fs.writeFileSync(target, args[1], "utf8");
+                    const out = '{"status":"ready"}';
+                    const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                    return { ok: true, started: true, invokeId: "r8-a1", providerSessionId: "s-author", reportRef: writeReport("design-publication-author", "r8-a1", out), output: out, preSnapshot: guard.pre, postSnapshot };
+                  };
+                  const verifier = async (_ins, guard) => {
+                    const out = '{"status":"ready","findings":[]}';
+                    const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                    return { ok: true, started: true, invokeId: "r8-v1", providerSessionId: "s-verifier", reportRef: writeReport("design-publication-verifier", "r8-v1", out), output: out, preSnapshot: guard.pre, postSnapshot };
+                  };
+                  (async () => {
+                    const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf }, "direct", author, runtimeDir, verifier);
+                    const desc = pub.describeDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf });
+                    console.log(JSON.stringify({ res, document: desc?.document ?? null }));
+                  })();
+                """, rf1, DRAFT)
+                self.assertEqual("local", delivered["res"]["status"], delivered)
+                actual_story = root / delivered["document"]
+                r_verified = invoke(root, "check", "--feature", "AR88100", "--request-file", rf1, ok=True)
+                self.assertTrue(r_verified["publication_issued"], r_verified)
+                self.assertTrue(r_verified["draft_sha256_matches"], r_verified)
+                self.assertTrue(r_verified["host_review_required"], r_verified)
+                self.assertTrue(r_verified["host_review_verified"], r_verified)
+                self.assertTrue(r_verified["host_accepted"], r_verified)
+
+                # 4) 磁盘正文换版（改动 1 字）：旧独审与接受必须立即失效
+                actual_story.write_text(DRAFT + "\n补充未审句子。\n", encoding="utf8")
+                r_drifted = invoke(root, "check", "--feature", "AR88100", "--request-file", rf1, ok=True)
+                self.assertFalse(r_drifted["draft_sha256_matches"], r_drifted)
+                self.assertFalse(r_drifted["host_review_verified"], r_drifted)
+                self.assertFalse(r_drifted["host_accepted"], r_drifted)
+                self.assertTrue(any("换版" in s for s in r_drifted["unverified_scope"]), r_drifted)
+
+                # 5) 多候选原请求未传 --request-file 时返回 ambiguous_request，不猜稿
+                dup_req = (root / rf1).parent.parent / "alt-req" / "component-design" / "request.json"
+                dup_req.parent.mkdir(parents=True, exist_ok=True)
+                dup_req.write_text((root / rf1).read_text(encoding="utf8"), encoding="utf8")
+                r_amb = invoke(root, "check", "--feature", "AR88100", ok=False)
+                self.assertEqual("ambiguous_request", r_amb["error"]["rule"], r_amb)
+                self.assertGreaterEqual(len(r_amb.get("candidates", [])), 2, r_amb)
+
+    def test_r8_3_8_4_chapters_guides_and_story_tool_scratch_helpers(self):
+        """8.3/8.4：十章与七类附录查阅、写作/独审/图面指引，以及 story-tool 的写前与交前临时辅助（纯内存零扫盘、正式目录不触发、同扩展复制与 SVG 保留）。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            base_story = root / "doc/extensions/devops/base/skills/story"
+            chapters_doc = json.loads((base_story / "contracts/story-chapters.json").read_text(encoding="utf8"))
+            self.assertEqual(10, len(chapters_doc["chapters"]))
+            app_sections = chapters_doc["chapters"][9]["starter"]["sections"]
+            self.assertEqual(7, len(app_sections), "第 10 章应提供 7 类可选查阅分项")
+            write_md = (base_story / "phases/story-write.md").read_text(encoding="utf8")
+            review_md = (base_story / "phases/story-review.md").read_text(encoding="utf8")
+            svg_md = (base_story / "reference/svg.md").read_text(encoding="utf8")
+            self.assertIn("已收到", write_md)
+            self.assertIn("needs_owner", write_md)
+            self.assertIn("unverified_not_in_input", write_md)
+            self.assertIn("checked_document_sha256", write_md)
+            self.assertIn("三步独立读稿", review_md)
+            self.assertIn("仅有 SVG 转 PNG", svg_md)
+
+            # 构造深层目录与受管 scratch_dir
+            doc_rel = "work/deep/sub/AR/story.md"
+            story_path = root / doc_rel
+            story_path.parent.mkdir(parents=True)
+            mat_dir = root / "doc/reports/request/DEEP/external-source/batch-1"
+            mat_dir.mkdir(parents=True)
+            read_md = mat_dir / "readable/prd.md"
+            read_md.parent.mkdir(parents=True)
+            read_md.write_text("# 产品原件\n\n单笔限额 100 元。\n", encoding="utf8")
+            unpassed_md = mat_dir / "readable/unpassed.md"
+            unpassed_md.write_text("# 未传入原件\n", encoding="utf8")
+            mat_file = mat_dir / "requirement-source-materialization.json"
+            mat_file.write_text(json.dumps({
+                "artifact": "requirement-source-materialization@1",
+                "blueprint_id": "DEEP",
+                "component_id": "DEEP",
+                "items": [
+                    {
+                        "item_id": "src-1", "kind": "requirement",
+                        "source_ref": "doc/reports/request/DEEP/external-source/batch-1/readable/prd.md",
+                        "source_revision": "v3",
+                        "source_sha256": "sha256:" + "a" * 64,
+                        "origin": {"name": "prd.docx", "sha256": "sha256:" + "b" * 64, "bytes": 1234},
+                    },
+                    {
+                        "item_id": "src-2", "kind": "requirement",
+                        "source_ref": "doc/reports/request/DEEP/external-source/batch-1/readable/unpassed.md",
+                        "source_sha256": "sha256:" + "c" * 64,
+                        "origin": {"name": "extra.docx", "sha256": "sha256:" + "d" * 64, "bytes": 567},
+                    },
+                ],
+                "standalone_images": [
+                    {"source": "ui.png", "path": "doc/reports/request/DEEP/external-source/batch-1/originals/ui.png", "sha256": "sha256:" + "e" * 64},
+                ],
+            }, ensure_ascii=False), encoding="utf8")
+            req_file = root / "doc/reports/request/DEEP/component-design/request.json"
+            req_file.parent.mkdir(parents=True)
+            req_file.write_text(json.dumps({
+                "blueprint_id": "DEEP",
+                "blueprint_binding": {"acceptance_ids": ["AC-001", "AC-009"]},
+            }, ensure_ascii=False), encoding="utf8")
+            scratch_rel = "doc/features/DEEP/runtime/phases/design-publication-author/inv1/scratch"
+            (root / scratch_rel).mkdir(parents=True)
+
+            # 磁盘上放一个未传入的 .mmd，用于证明纯内存自查绝不扫盘
+            unpassed_mmd = root / "work/deep/sub/AR/story-src/figures/flow.mmd"
+            unpassed_mmd.parent.mkdir(parents=True)
+            unpassed_mmd.write_text("flowchart LR\nA-->B\n", encoding="utf8")
+            story_with_fig = (
+                DRAFT
+                + "\n[产品原件](../../../../doc/reports/request/DEEP/external-source/batch-1/readable/prd.md)\n"
+                + "\n![未传图](figures/missing-pic.png)\n"
+                + "\n<!-- story-figure:flow:begin -->\n```mermaid\nflowchart LR\nA-->B\n```\n<!-- story-figure:flow:end -->\n"
+            )
+            story_path.write_text(story_with_fig, encoding="utf8")
+
+            tool_url = (root / "doc/extensions/devops/base/hooks/blueprint/story-tool.mjs").resolve().as_uri()
+            def call_tool(payload):
+                probe = (
+                    "const [url, raw] = process.argv.slice(1);\n"
+                    "const { default: runTool } = await import(url);\n"
+                    "const res = await runTool(JSON.parse(raw));\n"
+                    "process.stdout.write(JSON.stringify(res));\n"
+                )
+                p = subprocess.run(
+                    ["node", "--input-type=module", "-e", probe, tool_url, json.dumps(payload, ensure_ascii=False)],
+                    cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
+                )
+                return json.loads(p.stdout)
+
+            # 1) Helper A：写前相对链接视图（跨深层目录计算精确相对路径，未传入文件标 unverified_not_in_input）
+            r_prewrite = call_tool({
+                "project_root": str(root),
+                "output_root": "work/deep/sub",
+                "document": doc_rel,
+                "request_file": "doc/reports/request/DEEP/component-design/request.json",
+                "scratch_dir": scratch_rel,
+                "input": [
+                    "doc/reports/request/DEEP/external-source/batch-1/requirement-source-materialization.json",
+                    "doc/reports/request/DEEP/external-source/batch-1/readable/prd.md",
+                    "doc/reports/request/DEEP/component-design/request.json",
+                ],
+                "output": [f"{scratch_rel}/my-links.md"],
+                "allowed_writes": [],
+            })
+            self.assertEqual("success", r_prewrite["status"], r_prewrite)
+            pw_text = (root / scratch_rel / "my-links.md").read_text(encoding="utf8")
+            self.assertIn("../../../../doc/reports/request/DEEP/external-source/batch-1/readable/prd.md", pw_text)
+            self.assertIn("verified_in_input", pw_text)
+            self.assertIn("unverified_not_in_input", pw_text)
+            self.assertIn("AC-009", pw_text)
+            # 未传入的 unpassed.md 只能标未传入，不得给已核链接
+            self.assertNotIn("](../../../../doc/reports/request/DEEP/external-source/batch-1/readable/unpassed.md)", pw_text)
+
+            # 2) Helper B：交前结构自查（纯内存、检出缺号 AC-009、未传图源/图片记 unverified_not_in_input 而不扫盘）
+            r_check = call_tool({
+                "project_root": str(root),
+                "output_root": "work/deep/sub",
+                "document": doc_rel,
+                "request_file": "doc/reports/request/DEEP/component-design/request.json",
+                "scratch_dir": scratch_rel,
+                "input": [
+                    doc_rel,
+                    "doc/reports/request/DEEP/component-design/request.json",
+                    "doc/reports/request/DEEP/external-source/batch-1/readable/prd.md",
+                ],
+                "output": [f"{scratch_rel}/self-check.json"],
+                "allowed_writes": [],
+            })
+            self.assertEqual("success", r_check["status"], r_check)
+            chk1 = json.loads((root / scratch_rel / "self-check.json").read_text(encoding="utf8"))
+            self.assertFalse(chk1["ok"], chk1)
+            self.assertTrue(any("AC-009" in p for p in chk1["problems"]), chk1)
+            self.assertTrue(any(u.get("kind") == "figure_source" and u.get("id") == "flow" for u in chk1["unverified_not_in_input"]), chk1)
+            self.assertTrue(any(u.get("kind") == "image" and "missing-pic.png" in u.get("target", "") for u in chk1["unverified_not_in_input"]), chk1)
+            self.assertTrue(any(l.get("resolved", "").endswith("readable/prd.md") and l.get("ok") for l in chk1["checked_links"]), chk1)
+            sha_before_edit = chk1["checked_document_sha256"]
+
+            # 查后改稿：新自查的 checked_document_sha256 立即改变
+            story_path.write_text(story_with_fig + "\n修改一行。\n", encoding="utf8")
+            r_check2 = call_tool({
+                "project_root": str(root),
+                "output_root": "work/deep/sub",
+                "document": doc_rel,
+                "scratch_dir": scratch_rel,
+                "input": [doc_rel],
+                "output": [f"{scratch_rel}/self-check-2.json"],
+                "allowed_writes": [],
+            })
+            self.assertEqual("success", r_check2["status"], r_check2)
+            chk2 = json.loads((root / scratch_rel / "self-check-2.json").read_text(encoding="utf8"))
+            self.assertNotEqual(sha_before_edit, chk2["checked_document_sha256"])
+
+            # 3) 不按文件名猜正文：传普通 .md 而不传签发 document -> 拒绝
+            r_no_doc = call_tool({
+                "project_root": str(root),
+                "output_root": "work/deep/sub",
+                "document": doc_rel,
+                "scratch_dir": scratch_rel,
+                "input": ["doc/reports/request/DEEP/external-source/batch-1/readable/prd.md"],
+                "output": [f"{scratch_rel}/bad-check.json"],
+                "allowed_writes": [],
+            })
+            self.assertEqual("waiting", r_no_doc["status"], r_no_doc)
+            self.assertEqual("missing_story_document", r_no_doc["reason"])
+
+            # 4) 同扩展名一对一（.md -> .md）在 scratch 内仍按原件同字节复制
+            r_copy = call_tool({
+                "project_root": str(root),
+                "output_root": "work/deep/sub",
+                "document": doc_rel,
+                "scratch_dir": scratch_rel,
+                "input": ["doc/reports/request/DEEP/external-source/batch-1/readable/prd.md"],
+                "output": [f"{scratch_rel}/copied.md"],
+                "allowed_writes": [],
+            })
+            self.assertEqual("success", r_copy["status"], r_copy)
+            self.assertEqual(read_md.read_bytes(), (root / scratch_rel / "copied.md").read_bytes())
+
+            # 5) 正式目录（AR/attachments/）输出 .json 绝不触发 scratch 辅助（走原件复制校验，拒绝改扩展名）
+            r_formal = call_tool({
+                "project_root": str(root),
+                "output_root": "work/deep/sub",
+                "document": doc_rel,
+                "scratch_dir": scratch_rel,
+                "input": [doc_rel],
+                "output": ["work/deep/sub/AR/attachments/check.json"],
+                "allowed_writes": [{"path": "work/deep/sub/AR/attachments", "match": "prefix"}],
+            })
+            self.assertEqual("waiting", r_formal["status"], r_formal)
+            self.assertEqual("extension_mismatch", r_formal["reason"])

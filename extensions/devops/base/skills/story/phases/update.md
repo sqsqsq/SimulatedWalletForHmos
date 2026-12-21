@@ -21,7 +21,7 @@
 - `targets` 从本单输出根定位，列本轮获准改的全部文件，默认仅 `AR/story.md`。意见的 `targets` 与 `close` 的路径键也以该输出根为准。原件、备份、登记和设计不能列作改稿目标。
 - `opinions` 每项保留 `text` 原话、`anchor` 唯一定位文字、`kind`（`wording` 或 `behavior`），可给 `targets`。外来批注须在顶层 `--data` 传 `base`，并在对应意见项带 `external: true` 与 64 位 `version`（被评底稿 SHA-256）；只要存在顶层 `base` 或该项标为 `external: true`，均强制核验该底稿的 64 位 `version`。已知执行者与模型时用 `actor` 的 `agent`、`model` 记录，未知留空。
 
-`prepare` 只读。沿 `inspect` 的位置核同一前提涉及的图文、异常、验收和不变项。按 `opinions` 的 `index` 和 `route` 逐项 `feedback`，给 `reason` 和 `outcome`（`accepted` 采纳、`equivalent` 已等价、`retained` 留原判、`pending` 未决）。回原决定方的意见收到有效裁定后给 `authority`，核明谁有权、原决定覆盖什么。依据换版按 `issues` 回查后重交该条意见。
+`prepare` 只读。沿 `inspect` 的位置核同一前提涉及的图文、操作、恢复、验收、附录与同版审查资格（一个业务决定改变时须逐处同步受影响的图、操作、恢复、验收、附录并重核同版资格；纯措辞修改只局部处理，不重做全单）。按 `opinions` 的 `index` 和 `route` 逐项 `feedback`，给 `reason` 和 `outcome`（`accepted` 采纳、`equivalent` 已等价、`retained` 留原判、`pending` 未决）。回原决定方的意见收到有效裁定后给 `authority`，核明谁有权、原决定覆盖什么。依据换版按 `issues` 回查后重交该条意见。
 
 核实 `inputs` 回件 `before` 与现场相同后，才可用 `view --feature <原单> [--request-file <原请求>] --mode prepare --id <图号>` 准备选中图。图号或原件变化先停写并重核。按同图读法制作和校验，再按 ID 切换。读回实际形态、改动文件和未改项，按下述 `close` 办理。仅看图无需更新。
 

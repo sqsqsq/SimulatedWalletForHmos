@@ -470,3 +470,82 @@ export function validateDraftFigureSources(featureRoot, storyText, editorSources
   }
   return { ok: !problems.length, problems };
 }
+
+/**
+ * 纯内存图块与图源一致性核对（零磁盘扫描，仅读取显式传入的已授权字节）。
+ * 未随本次输入传入的 .mmd / .svg 记入 unverified_not_in_input，绝不越界读盘。
+ */
+export function validateDraftFigureSourcesInMemory(storyText, providedFiles = new Map(), editorSources = [], storyDirRel = 'AR') {
+  const problems = [];
+  const unverified = [];
+  const lines = String(storyText ?? '').split(/\r?\n/);
+  const { spans: blocks, problems: markProblems } = markPairs(lines, FIGURE_MARK, '图块');
+  problems.push(...markProblems);
+  const fenced = new Set(fenceRanges(lines).flatMap(rowsOf));
+  const old = lines.findIndex((l, i) => !fenced.has(i) && OLD_SLOT.test(l.trim()));
+  if (old >= 0) {
+    problems.push(`第 ${old + 1} 行存在不受支持的补充阅读槽标记：当前仅支持同号图块（story-figure），请先在原版本收口或移除后再继续`);
+  }
+  const cleanDir = String(storyDirRel || 'AR').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const joinStoryDir = rel => (cleanDir && cleanDir !== '.' ? `${cleanDir}/${rel}` : rel);
+  const readMemUtf8 = (rel) => {
+    const buf = providedFiles.get(rel);
+    return buf ? lf(Buffer.isBuffer(buf) ? buf.toString('utf8') : String(buf)) : null;
+  };
+  const blockIds = new Set(blocks.map(b => b.id));
+  for (const b of blocks) {
+    const form = formOf(b);
+    const at = `图块 ${b.id}（第 ${b.from + 1}–${b.to + 1} 行）`;
+    if (!form) {
+      problems.push(`${at} 里不是一个 Mermaid 围栏，也不是指向 figures/publish/${b.id}.svg（或 figures/${b.id}.svg）的单行图片引用`);
+      continue;
+    }
+    const mmdRel = joinStoryDir(`story-src/figures/${b.id}.mmd`);
+    const mmdText = readMemUtf8(mmdRel);
+    if (mmdText === null) {
+      unverified.push({ kind: 'figure_source', id: b.id, path: mmdRel, status: 'unverified_not_in_input' });
+    } else if (form === 'mermaid') {
+      if (mermaidBody(mmdText).join('\n') !== b.body.join('\n')) {
+        problems.push(`图块 ${b.id} 正文与传入镜像 ${mmdRel} 不一致`);
+      }
+    } else if (form === 'svg') {
+      const imgMeta = parseFigureImageLine(b.body[0], b.id);
+      const svgRel = joinStoryDir(imgMeta?.target || `figures/publish/${b.id}.svg`);
+      const svgText = readMemUtf8(svgRel);
+      if (svgText === null) {
+        unverified.push({ kind: 'figure_svg', id: b.id, path: svgRel, status: 'unverified_not_in_input' });
+      } else {
+        const m = SOURCE_BINDING_RE.exec(svgText);
+        const boundSha = m ? m[1].toLowerCase() : null;
+        const currentSha = shaHex(Buffer.from(mmdText, 'utf8'));
+        if (!boundSha) {
+          problems.push(`图块 ${b.id}：传入显示件 ${svgRel} 缺少同版图源绑定摘要`);
+        } else if (boundSha !== currentSha) {
+          problems.push(`图块 ${b.id}：传入显示件 ${svgRel} 绑定旧源 ${boundSha.slice(0, 12)}，与 ${mmdRel}（${currentSha.slice(0, 12)}）不符`);
+        }
+      }
+    }
+  }
+  const byResource = new Set();
+  for (const rel of editorSources ?? []) {
+    const res = String(rel?.resource ?? '').replace(/\\/g, '/');
+    const src = String(rel?.source ?? '').replace(/\\/g, '/');
+    if (!res || !src) { problems.push('editor_sources 条目缺少 resource 或 source'); continue; }
+    if (byResource.has(res)) problems.push(`editor_sources 重复声明成果：${res}`);
+    byResource.add(res);
+    const [srcFile, fragment] = src.split('#');
+    if (/\.(?:png|jpe?g|webp|gif)$/i.test(srcFile) || /\/AR\/(?:figures\/(?:publish|local|original)|story-src\/views)\//i.test(`/${srcFile}`)) {
+      problems.push(`显示副本或 PNG 不得反充编辑源：${src}`);
+      continue;
+    }
+    const resStem = path.posix.basename(res, path.posix.extname(res));
+    if (fragment && srcFile.endsWith('AR/story.md')) {
+      if (!blockIds.has(fragment)) {
+        problems.push(`内嵌编辑源片段不存在：${src}（正文中未找到图块 ${fragment}）`);
+      } else if (resStem && blockIds.has(resStem) && fragment !== resStem) {
+        problems.push(`显示副本 ${res} 的编辑源片段 #${fragment} 与图号 ${resStem} 跨图不符`);
+      }
+    }
+  }
+  return { ok: !problems.length, problems, unverified_not_in_input: unverified };
+}
