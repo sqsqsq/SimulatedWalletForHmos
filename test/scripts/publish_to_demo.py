@@ -911,7 +911,7 @@ def main(argv: list[str] | None = None) -> int:
             raise InputError(["目标有没提交的改动，先核对、提交或处理后再装：" + "；".join(dirty[:10])])
         result = install_extension(Path(args.source), target,
                                    overlay=Path(args.overlay) if args.overlay else None,
-                                   dry_run=args.dry_run, enable_new=tuple(args.enable_new))
+                                   dry_run=args.dry_run, enable_new=tuple(args.enable_new_binding))
         if not args.dry_run and result.status == "installed" and result.install_receipt is not None:
             result.adapt_followup = run_post_install_adapt_prompt(
                 result.install_receipt,

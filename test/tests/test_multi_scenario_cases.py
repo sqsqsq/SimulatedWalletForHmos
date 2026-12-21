@@ -1025,5 +1025,197 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertTrue(old["isolation_boundary"].get("host_confirmed_contaminated"))
 
 
+class Batch1RolePreflightAndRuntimeCacheTests(unittest.TestCase):
+    """7.2：只读三角色预检在清理/起跑前拦截，与编译易变缓存写域隔离。"""
+
+    def _candidate_framework_root(self) -> Path:
+        import os  # noqa: PLC0415
+        override = os.environ.get("STORY_TEST_FRAMEWORK_ROOT", "").strip()
+        candidates = [
+            Path(override) if override else None,
+            ROOT / "output" / "scratch" / "s16-1adf" / "demo" / "framework",
+            ROOT / "demo" / "framework",
+        ]
+        for cand in candidates:
+            if cand and (cand / "harness" / "scripts" / "utils" / "adapter-model.ts").is_file() \
+                    and (cand / "harness" / "node_modules" / "ts-node").is_dir():
+                return cand.resolve()
+        self.skipTest("缺少带 ts-node 与 adapter-model.ts 的候选 Framework")
+        raise AssertionError("unreachable")
+
+    def test_7_2_role_preflight_blocks_start_before_cleanup_and_uses_native_verifier(self) -> None:
+        import os  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+
+        if shutil.which("node") is None:
+            self.skipTest("需要 node")
+        fw_root = self._candidate_framework_root()
+        sys.path.insert(0, str(ROOT / "test" / "scripts"))
+        import run_multi_case as rmc  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="preflight-72-") as td:
+            root = Path(td)
+            dsh_home = root / "dsh-home"
+            prof_dir = dsh_home / "profiles" / "batch-build"
+            prof_dir.mkdir(parents=True)
+            secret_marker = "SECRET_TOKEN_SHOULD_NEVER_APPEAR_9981"
+            (prof_dir / "cordis.patch.yml").write_text(
+                "- id: llm-pi-ai\n"
+                "  config:\n"
+                "    providers:\n"
+                "      bailian:\n"
+                "        api: openai-completions\n"
+                "        baseURL: https://example.invalid/v1\n"
+                "        apiKeyEnv: BAILIAN_API_KEY\n"
+                "        models:\n"
+                "          - id: deepseek-v4.1-flash-1017\n"
+                "            contextWindow: 128000\n"
+                "            input: [text]\n",
+                encoding="utf-8",
+            )
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            fake_script = fake_bin / "fake-dsh.js"
+            scope_url = (fw_root / "agents" / "deepseek-harness" / "managed-read-scope.cjs").resolve().as_uri()
+            fake_script.write_text(
+                "const mode = process.env.FAKE_DSH_MODE || 'clean';\n"
+                "const args = process.argv.slice(2);\n"
+                "if (args.includes('--version')) { console.log('dsh 0.0.0-test'); process.exit(0); }\n"
+                "if (!args.includes('--dump-config')) { process.exit(1); }\n"
+                "const hasRO = args.some(a => a.toLowerCase().includes('readonly'));\n"
+                "const permMode = hasRO ? 'read-only' : 'workspace-write';\n"
+                f"const scopeUrl = {json.dumps(scope_url)};\n"
+                "const items = [\n"
+                "  { id: 'llm-pi-ai', name: '@deepseek-ai/dsh-llm-pi-ai', config: { providers: { bailian: { api: 'openai-completions', baseURL: 'https://example.invalid/v1', apiKeyEnv: 'BAILIAN_API_KEY', models: [{ id: 'deepseek-v4.1-flash-1017', contextWindow: 128000, input: ['text'] }] } } } },\n"
+                "  { id: 'agent-default-model', name: '@deepseek-ai/dsh-agent-default-model', config: { provider: 'bailian', model: 'deepseek-v4.1-flash-1017' } },\n"
+                "  { id: 'permission', name: '@deepseek-ai/dsh-permission-presets', config: { defaultPreset: permMode, presets: { [permMode]: { sandbox: permMode, approval: 'never' } } } },\n"
+                "  { id: 'sandbox-policy', name: '@deepseek-ai/dsh-sandbox-policy', config: { mode: permMode, workspaceRoot: process.cwd() } },\n"
+                "  { id: 'approval', name: '@deepseek-ai/dsh-user-approval', config: { policy: 'never' } },\n"
+                "  { id: 'fs-sandbox', name: '@deepseek-ai/dsh-fs-sandbox' },\n"
+                "  { id: 'tool-fs', name: '@deepseek-ai/dsh-tool-fs', config: { read: true, readImage: true, write: !hasRO, edit: !hasRO, applyPatch: !hasRO } },\n"
+                "  { id: 'tool-fs-search', name: '@deepseek-ai/dsh-tool-fs-search' },\n"
+                "  { id: 'tool-registry-native', name: '@deepseek-ai/dsh-tool-registry-native' },\n"
+                "  { id: 'maison-managed-read-scope', name: scopeUrl },\n"
+                "  { id: 'headless-runner', name: '@deepseek-ai/dsh-headless', inject: ['headlessStartup', 'maisonManagedReadScope'] },\n"
+                "];\n"
+                "if (mode === 'extra_plugin') items.push({ id: 'subagent-model-selection-settings', name: '@deepseek-ai/dsh-subagent-model-selection-settings' });\n"
+                "process.stdout.write(JSON.stringify(items) + '\\n');\n",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                wrapper = fake_bin / "dsh.cmd"
+                wrapper.write_text(f'@echo off\r\nnode "{fake_script}" %*\r\n', encoding="utf-8")
+            else:
+                wrapper = fake_bin / "dsh"
+                wrapper.write_text(f'#!/bin/sh\nexec node "{fake_script}" "$@"\n', encoding="utf-8")
+                wrapper.chmod(0o755)
+
+            cfg = [{"id": "dsh-test", "name": "dsh", "model": "bailian/deepseek-v4.1-flash-1017", "profile": "build"}]
+            base_env = {
+                **os.environ,
+                "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '')}",
+                "DSH_HOME": str(dsh_home),
+                "DSH_PROFILE_DIR": str(prof_dir),
+                "BAILIAN_API_KEY": secret_marker,
+            }
+
+            # 1) 干净隔离组合：前台、受管作者、只读审读三者均可用，且不泄露凭据或配置全文
+            clean_res = rmc.preflight_cli_roles(
+                cfg, framework_root=fw_root, cwd=root, env={**base_env, "FAKE_DSH_MODE": "clean"},
+            )
+            serialized_clean = json.dumps(clean_res, ensure_ascii=False)
+            self.assertTrue(clean_res["ready"], clean_res)
+            self.assertEqual({"foreground", "managed_author", "managed_readonly_reviewer"},
+                             {r["role"] for r in clean_res["configurations"][0]["roles"]})
+            self.assertTrue(all(r["available"] for r in clean_res["configurations"][0]["roles"]), clean_res)
+            self.assertEqual("batch-build", clean_res["configurations"][0]["roles"][0]["source"]["actual_profile"])
+            self.assertNotIn(secret_marker, serialized_clean)
+            self.assertNotIn("llm-pi-ai", serialized_clean)
+
+            # 2) 含附加选型组件组合：前台可用，但受管作者与只读审读被原生校验拒绝，整体 ready=False
+            blocked_res = rmc.preflight_cli_roles(
+                cfg, framework_root=fw_root, cwd=root, env={**base_env, "FAKE_DSH_MODE": "extra_plugin"},
+            )
+            self.assertFalse(blocked_res["ready"], blocked_res)
+            by_role = {r["role"]: r for r in blocked_res["configurations"][0]["roles"]}
+            self.assertTrue(by_role["foreground"]["available"], blocked_res)
+            self.assertFalse(by_role["managed_author"]["available"], blocked_res)
+            self.assertFalse(by_role["managed_readonly_reviewer"]["available"], blocked_res)
+            self.assertIn("provider_authorization_unsupported", by_role["managed_author"]["reason"] or "")
+            self.assertIn("provider_authorization_unsupported", by_role["managed_readonly_reviewer"]["reason"] or "")
+
+            # 3) command_start 在清理临时现场与建 suite 之前先拦截
+            with mock.patch.object(rmc, "preflight_cli_roles", return_value=blocked_res), \
+                    mock.patch.object(rmc, "create_suite") as mock_create:
+                with self.assertRaises(SystemExit) as ctx:
+                    rmc.command_start(rmc.select_cases(["car-key-sharing"], False), "suite-blocked", 1,
+                                      non_sandbox_authorized=True)
+                self.assertIn("只读角色预检未通过", str(ctx.exception))
+                mock_create.assert_not_called()
+
+    def test_7_2_runtime_cache_isolation_avoids_write_boundary_false_fail_and_catches_real_violation(self) -> None:
+        import os  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        import subprocess  # noqa: PLC0415
+        import tempfile  # noqa: PLC0415
+
+        if shutil.which("node") is None:
+            self.skipTest("需要 node")
+        fw_root = self._candidate_framework_root()
+        sys.path.insert(0, str(ROOT / "test" / "scripts"))
+        import run_case as rc  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="rcache-72-") as td:
+            case_parent = Path(td)
+            ws = case_parent / "wallet"
+            out_dir = case_parent / "out"
+            (ws / "02-Feature" / "WalletMain").mkdir(parents=True)
+            (ws / "02-Feature" / "WalletMain" / "App.ets").write_text("export const a = 1;\n", encoding="utf-8")
+            (ws / "doc" / "features" / "AR1" / "AR").mkdir(parents=True)
+            (ws / "doc" / "features" / "AR1" / "AR" / "story.md").write_text("# Story\n", encoding="utf-8")
+            out_dir.mkdir(parents=True)
+
+            env = rc.build_cli_env(out_dir, cli_name="dsh", workspace=ws)
+            self.assertEqual(str((ws / ".tmp").resolve()), env["TMP"])
+            self.assertEqual(str((ws / ".tmp").resolve()), env["TEMP"])
+            self.assertTrue((ws / ".tool-output").is_dir())
+            self.assertIn("-XX:-UsePerfData", env["JAVA_TOOL_OPTIONS"])
+            self.assertIn("-Djava.io.tmpdir=", env["JAVA_TOOL_OPTIONS"])
+            cache_dir = Path(env["NODE_COMPILE_CACHE"]).parent.resolve()
+            self.assertFalse(cache_dir.is_relative_to(ws.resolve()), "编译易变缓存必须位于工作区外")
+            self.assertTrue(cache_dir.is_relative_to(case_parent.resolve()), "编译易变缓存必须由本案独占")
+
+            # 用真实候选 phase-write-boundary.ts 核对：工作区外易变缓存写入不误报，业务目录越权照常报 changed
+            probe_js = (
+                "const fs = require('fs'); const path = require('path');\n"
+                "const [fw, ws, javaTmp, nodeCache] = process.argv.slice(1);\n"
+                "const harness = path.join(fw, 'harness');\n"
+                "require(path.join(harness, 'node_modules', 'ts-node')).register({ project: path.join(harness, 'tsconfig.json'), transpileOnly: true });\n"
+                "const pwb = require(path.join(harness, 'scripts/utils/phase-write-boundary.ts'));\n"
+                "const res = { projectRoot: ws, protectedRoots: [], executionRole: 'author' };\n"
+                "const pre = pwb.capturePhaseInvocationSnapshot(res, { wholeProject: true });\n"
+                "fs.writeFileSync(path.join(javaTmp, 'hvigor-temp.bin'), 'cache');\n"
+                "fs.writeFileSync(path.join(nodeCache, 'cache.bin'), 'v8');\n"
+                "const postClean = pwb.capturePhaseInvocationSnapshot(res, { wholeProject: true });\n"
+                "const diffClean = pwb.diffPhaseInvocationSnapshots(pre, postClean);\n"
+                "fs.writeFileSync(path.join(ws, '02-Feature/WalletMain/Leak.ets'), 'export const leak = 1;\\n');\n"
+                "const postLeak = pwb.capturePhaseInvocationSnapshot(res, { wholeProject: true });\n"
+                "const diffLeak = pwb.diffPhaseInvocationSnapshots(pre, postLeak);\n"
+                "process.stdout.write(JSON.stringify({ diffClean, diffLeak }));\n"
+            )
+            java_tmp = str(cache_dir / "java-tmp")
+            proc = subprocess.run(
+                ["node", "-e", probe_js, str(fw_root), str(ws), java_tmp, env["NODE_COMPILE_CACHE"]],
+                env={**os.environ, **env}, capture_output=True, text=True, encoding="utf-8", check=False,
+            )
+            self.assertEqual(0, proc.returncode, proc.stderr or proc.stdout)
+            out = json.loads(proc.stdout)
+            self.assertEqual("clean", out["diffClean"]["kind"], out)
+            self.assertEqual("changed", out["diffLeak"]["kind"], out)
+            self.assertEqual(["02-Feature/WalletMain/Leak.ets"], [c["path"] for c in out["diffLeak"]["changes"]])
+
+
 if __name__ == "__main__":
     unittest.main()

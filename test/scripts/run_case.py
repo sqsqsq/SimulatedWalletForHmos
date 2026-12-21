@@ -35,6 +35,7 @@ import shutil
 from datetime import datetime, timezone
 import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -2507,6 +2508,7 @@ def tool_output_root(workspace: Path | None = None) -> Path:
 
 
 PRIVATE_TMP_DIR = ".tmp"
+RUNTIME_CACHE_DIR = "runtime-cache"
 
 
 def case_tmp_root(workspace: Path | None = None) -> Path:
@@ -2516,6 +2518,39 @@ def case_tmp_root(workspace: Path | None = None) -> Path:
     if target.parent != root:
         raise SystemExit(f"[runner] 私有临时目录越出 Case 工作区: {target}（工作区 {root}）")
     return target
+
+
+def case_runtime_cache_root(out_dir: Path, workspace: Path | None = None) -> Path:
+    """单 Case 独占、位于工作区外的易变编译/运行缓存目录（与业务稿写域快照隔离）。
+
+    - 隔离中性工作区（`<temp>/<8hex>/wallet`）落在同一 Case 独占父目录 `<temp>/<8hex>/runtime-cache`，
+      不进工作区（不触发 Maison wholeProject 写域比较），不与兄弟 Case 共享，也不回落到共享系统 TEMP，
+      随该 Case 中性父目录一同回收。
+    - 非隔离或自定义临时父目录退到 `<out_dir>/runtime-cache`，仍为本轮独占且在工作区外。
+    """
+    if workspace is not None:
+        ws = Path(workspace).resolve()
+        temp_root = Path(tempfile.gettempdir()).resolve()
+        if ws.parent != temp_root and ws.parent.is_relative_to(temp_root):
+            candidate = (ws.parent / RUNTIME_CACHE_DIR).resolve()
+            if not candidate.is_relative_to(ws):
+                return candidate
+        fallback = (Path(out_dir).resolve() / RUNTIME_CACHE_DIR).resolve()
+        if fallback.is_relative_to(ws):
+            raise SystemExit(f"[runner] 编译运行缓存落在工作区内，无法隔离写域: {fallback}（工作区 {ws}）")
+        return fallback
+    return (Path(out_dir).resolve() / RUNTIME_CACHE_DIR).resolve()
+
+
+def _merge_java_tool_options(existing: str, java_tmp: Path) -> str:
+    """沿已有 JAVA_TOOL_OPTIONS 附加 JVM 易变缓存隔离项：禁用工作区 TMP 内 hsperfdata，并将 java.io.tmpdir 指向工作区外。"""
+    parts = [tok for tok in existing.split() if tok]
+    if not any(tok.startswith("-XX:-UsePerfData") or tok.startswith("-XX:+UsePerfData") for tok in parts):
+        parts.append("-XX:-UsePerfData")
+    if not any(tok.startswith("-Djava.io.tmpdir=") for tok in parts):
+        tmp_text = str(java_tmp)
+        parts.append(f'-Djava.io.tmpdir="{tmp_text}"' if " " in tmp_text else f"-Djava.io.tmpdir={tmp_text}")
+    return " ".join(parts)
 
 
 def _exclude_tool_output_from_case_git(workspace: Path) -> None:
@@ -2608,6 +2643,17 @@ def build_cli_env(out_dir: Path, cli_name: str | None = None, model: str | None 
     private_tmp.mkdir(parents=True, exist_ok=True)
     _grant_private_tmp_ownership_rights(private_tmp)
     env["TMP"] = env["TEMP"] = str(private_tmp)
+    runtime_cache = case_runtime_cache_root(out_dir, workspace=workspace)
+    java_tmp = runtime_cache / "java-tmp"
+    node_cache = runtime_cache / "node-compile-cache"
+    v8_cache = runtime_cache / "v8-compile-cache"
+    for d in (runtime_cache, java_tmp, node_cache, v8_cache):
+        d.mkdir(parents=True, exist_ok=True)
+    _grant_private_tmp_ownership_rights(runtime_cache)
+    existing_java_opts = env.get("JAVA_TOOL_OPTIONS") or os.environ.get("JAVA_TOOL_OPTIONS") or ""
+    env["JAVA_TOOL_OPTIONS"] = _merge_java_tool_options(existing_java_opts, java_tmp)
+    env["NODE_COMPILE_CACHE"] = str(node_cache)
+    env["V8_COMPILE_CACHE_CACHE_DIR"] = str(v8_cache)
     if cli_name != "opencode":
         return env
     env["XDG_CONFIG_HOME"] = str(out_dir / "opencode-xdg-config")

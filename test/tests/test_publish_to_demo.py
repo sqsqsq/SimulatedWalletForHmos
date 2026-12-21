@@ -69,12 +69,13 @@ class PublishCase(unittest.TestCase):
         self.git("add", "-A")
         self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "baseline")
 
-    def cli(self, *, stdin_text: str = "later\n") -> tuple[int, dict]:
+    def cli(self, *extra: str, source: Path | None = None, stdin_text: str = "later\n") -> tuple[int, dict]:
         proc = subprocess.run(
             [sys.executable, str(REPO_ROOT / "test/scripts/publish_to_demo.py"),
-             "--source", str(self.source), "--target", str(self.target)],
+             "--source", str(source or self.source), "--target", str(self.target), *extra],
             input=stdin_text, capture_output=True, text=True, encoding="utf-8",
         )
+        self.assertTrue(proc.stdout.strip(), f"publish_to_demo.py 无标准输出，stderr={proc.stderr}")
         return proc.returncode, json.loads(proc.stdout)
 
 class APublishTargetInGitMustBeClean(PublishCase):
@@ -106,4 +107,69 @@ class APublishTargetInGitMustBeClean(PublishCase):
         self.assertEqual((2, "preflight_failed"), (code, result["status"]))
         self.assertTrue(any("没提交的改动" in p for p in result["problems"]))
         self.assertEqual(before, self.snapshot())
+
+    def test_cli_main_dry_run_and_isolated_upgrade_binding_controls(self) -> None:
+        """7.1：正常 CLI main 入口可完成干净 dry-run 与真实隔离升级，未授权新增项不启用、原停用项不重开。"""
+        self.commit()
+        before = self.snapshot()
+        code, planned = self.cli("--dry-run")
+        self.assertEqual((0, "planned"), (code, planned["status"]), planned)
+        self.assertEqual(before, self.snapshot(), "--dry-run 不应写入目标")
+
+        # 首次通过正式 CLI main 安装
+        code, installed = self.cli(stdin_text="later\n")
+        self.assertEqual((0, "installed"), (code, installed["status"]), installed)
+        host_mf_path = self.target / "doc" / "extensions" / "manifest.yaml"
+        self.assertTrue(host_mf_path.is_file())
+        host_mf = yaml.safe_load(host_mf_path.read_text(encoding="utf-8"))
+        # 停用已有绑定并提交，核升级不会重开旧停用项
+        self.assertIn("story-archive-action", host_mf["plugins"]["devops"]["bindings"])
+        host_mf["plugins"]["devops"]["bindings"]["story-archive-action"] = False
+        host_mf_path.write_text(yaml.safe_dump(host_mf, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        self.git("add", "-A")
+        self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "disable-archive")
+
+        # 构造带新增可选绑定的同源升级包
+        src_v2 = self.root / "ext-v2"
+        shutil.copytree(self.source / "devops", src_v2 / "devops",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        mf_v2_path = src_v2 / "devops" / "manifest.yaml"
+        mf_v2 = yaml.safe_load(mf_v2_path.read_text(encoding="utf-8"))
+        mf_v2["version"] = "2.0.10-rc.99"
+        mf_v2["bindings"]["extra-opt-note"] = {
+            "at": "project.entry@1",
+            "kind": "knowledge",
+            "ref": "base/skills/story/SKILL.md",
+            "summary": "新增可选绑定测试",
+            "enabled_by_default": True,
+            "required": False,
+        }
+        mf_v2_path.write_text(yaml.safe_dump(mf_v2, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        # 不传 --enable-new-binding：旧停用项不重开，未授权新增项保持关闭
+        code, up1 = self.cli(source=src_v2 / "devops", stdin_text="later\n")
+        self.assertEqual((0, "installed"), (code, up1["status"]), up1)
+        host_after1 = yaml.safe_load(host_mf_path.read_text(encoding="utf-8"))["plugins"]["devops"]["bindings"]
+        self.assertFalse(host_after1["story-archive-action"], "原停用项不得重开")
+        self.assertFalse(host_after1["extra-opt-note"], "未授权新增项不得自动启用")
+        self.git("add", "-A")
+        self.git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "after-up1")
+
+        # 显式传 --enable-new-binding：只启用获准新增项，原停用项与此前未授权的新增项均不重开
+        mf_v2["version"] = "2.0.10-rc.100"
+        mf_v2["bindings"]["extra-opt-note-2"] = {
+            "at": "project.entry@1",
+            "kind": "knowledge",
+            "ref": "base/skills/story/SKILL.md",
+            "summary": "新增可选绑定测试2",
+            "enabled_by_default": True,
+            "required": False,
+        }
+        mf_v2_path.write_text(yaml.safe_dump(mf_v2, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        code, up2 = self.cli("--enable-new-binding", "extra-opt-note-2", source=src_v2 / "devops", stdin_text="later\n")
+        self.assertEqual((0, "installed"), (code, up2["status"]), up2)
+        host_after2 = yaml.safe_load(host_mf_path.read_text(encoding="utf-8"))["plugins"]["devops"]["bindings"]
+        self.assertFalse(host_after2["story-archive-action"], "原停用项仍不得重开")
+        self.assertFalse(host_after2["extra-opt-note"], "上次未授权已落盘停用的项不得重开")
+        self.assertTrue(host_after2["extra-opt-note-2"], "显式授权的新增项应启用")
 

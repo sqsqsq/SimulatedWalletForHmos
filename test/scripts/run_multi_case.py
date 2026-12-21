@@ -4954,6 +4954,7 @@ def prepare_suite_preflight(path: Path, suite: dict[str, Any]) -> None:
     checks: dict[str, Any] = {
         "status": "running",
         "suite_id": suite["suite_id"],
+        "role_preflight": suite.get("role_preflight"),
         "cases": [],
         "forbidden_workspace_entries": [*sorted(MAINTENANCE_TOP_LEVEL), "doc/features (history)"],
         "capabilities": {name: host_capabilities(Path(str(suite.get("workspace_template", ""))), CLI_ADAPTER_MAP.get(name, name))
@@ -5409,6 +5410,409 @@ def print_summary(suite: dict[str, Any]) -> None:
     print(json.dumps(summary(suite), ensure_ascii=False, indent=2), flush=True)
 
 
+_ROLE_PREFLIGHT_NODE_SCRIPT = r"""
+const fs = require('fs');
+const path = require('path');
+const { spawnSync } = require('child_process');
+
+const input = JSON.parse(process.argv[1]);
+const frameworkRoot = path.resolve(input.framework_root);
+const harnessRoot = path.join(frameworkRoot, 'harness');
+const cwd = path.resolve(input.cwd);
+const result = {
+  foreground_model_ok: false,
+  foreground_model_reason: null,
+  managed_roles: [],
+  framework_interface_gap: null,
+};
+
+function sanitizeReason(text) {
+  const s = String(text || '').trim();
+  return s.length > 400 ? s.slice(0, 400) + '...' : s;
+}
+
+try {
+  const tsNodePath = path.join(harnessRoot, 'node_modules', 'ts-node');
+  if (!fs.existsSync(tsNodePath)) {
+    result.framework_interface_gap = `framework harness 缺少 ts-node：${tsNodePath}`;
+    process.stdout.write(JSON.stringify(result));
+    process.exit(0);
+  }
+  const tsn = require(tsNodePath);
+  tsn.register({ project: path.join(harnessRoot, 'tsconfig.json'), transpileOnly: true });
+  const ai = require(path.join(harnessRoot, 'scripts/utils/agent-invoke.ts'));
+  const am = require(path.join(harnessRoot, 'scripts/utils/adapter-model.ts'));
+
+  if (input.adapter === 'deepseek-harness') {
+    const requiredAi = ['defaultHeadlessInvokePlan', 'withNativeReadonlyPlan', 'withInvocationAuthorization'];
+    const requiredAm = ['adapterModelBinding', 'dshSourceMetadata', 'freezeModelPin', 'verifyDshModelConfig'];
+    const missing = [
+      ...requiredAi.filter(k => typeof ai[k] !== 'function').map(k => `agent-invoke.${k}`),
+      ...requiredAm.filter(k => typeof am[k] !== 'function').map(k => `adapter-model.${k}`),
+    ];
+    if (missing.length) {
+      result.framework_interface_gap = `候选 Framework 缺少只读校验接口：${missing.join(', ')}`;
+      process.stdout.write(JSON.stringify(result));
+      process.exit(0);
+    }
+
+    const probeEnv = { ...process.env };
+    if (input.profile_dir) probeEnv.DSH_PROFILE_DIR = input.profile_dir;
+    if (input.dsh_home) probeEnv.DSH_HOME = input.dsh_home;
+    const pin = {
+      adapter: 'deepseek-harness',
+      provider: input.provider,
+      value: input.model_id,
+      source: 'explicit',
+      config_source: input.config_source,
+    };
+
+    try {
+      am.dshSourceMetadata(input.config_source, pin);
+      result.foreground_model_ok = true;
+    } catch (err) {
+      result.foreground_model_ok = false;
+      result.foreground_model_reason = sanitizeReason(err && err.message ? err.message : err);
+    }
+
+    let frozen = null;
+    let freezeErr = null;
+    try {
+      frozen = am.freezeModelPin(pin, cwd, probeEnv, Date.now() + 20000);
+    } catch (err) {
+      freezeErr = sanitizeReason(err && err.message ? err.message : err);
+    }
+
+    for (const readonly of [false, true]) {
+      const role = readonly ? 'managed_readonly_reviewer' : 'managed_author';
+      if (freezeErr || !frozen) {
+        result.managed_roles.push({
+          role,
+          adapter: 'deepseek-harness',
+          available: false,
+          source: {
+            cli: input.cli_name,
+            profile: 'headless',
+            model: input.model_spec,
+            config_source: input.config_source,
+            readonly,
+          },
+          reason: freezeErr || '无法冻结 DSH 模型来源',
+        });
+        continue;
+      }
+      try {
+        const base = ai.defaultHeadlessInvokePlan(
+          'deepseek-harness', '', '', am.adapterModelBinding(frozen), undefined, { cwd, env: probeEnv },
+        );
+        const ro = ai.withNativeReadonlyPlan(base, frameworkRoot, readonly);
+        const auth = ai.withInvocationAuthorization(ro, {
+          authorization: { managed_execution_only: true, approval_mode: 'never' },
+          readonlyInvocation: readonly,
+        });
+        const err = am.verifyDshModelConfig(auth.argv, frozen, probeEnv, cwd, Date.now() + 20000, readonly, true);
+        result.managed_roles.push({
+          role,
+          adapter: 'deepseek-harness',
+          available: !err,
+          source: {
+            cli: input.cli_name,
+            profile: 'headless',
+            model: input.model_spec,
+            config_source: frozen.config_source || input.config_source,
+            readonly,
+          },
+          reason: err ? sanitizeReason(err) : null,
+        });
+      } catch (err) {
+        result.managed_roles.push({
+          role,
+          adapter: 'deepseek-harness',
+          available: false,
+          source: {
+            cli: input.cli_name,
+            profile: 'headless',
+            model: input.model_spec,
+            config_source: frozen.config_source || input.config_source,
+            readonly,
+          },
+          reason: sanitizeReason(err && err.message ? err.message : err),
+        });
+      }
+    }
+  } else {
+    result.foreground_model_ok = true;
+    const hasPlan = typeof ai.defaultHeadlessInvokePlan === 'function'
+      && typeof ai.validateHeadlessBinaryForPlan === 'function';
+    for (const readonly of [false, true]) {
+      const role = readonly ? 'managed_readonly_reviewer' : 'managed_author';
+      if (!hasPlan) {
+        result.managed_roles.push({
+          role,
+          adapter: input.adapter,
+          available: false,
+          source: { cli: input.cli_name, profile: input.profile_name, model: input.model_spec, readonly },
+          reason: '候选 Framework 缺少 validateHeadlessBinaryForPlan 只读校验接口',
+        });
+        continue;
+      }
+      try {
+        const plan = ai.defaultHeadlessInvokePlan(input.adapter, '', '', input.model_spec, undefined, { cwd, env: process.env });
+        const check = ai.validateHeadlessBinaryForPlan(plan, { env: process.env });
+        result.managed_roles.push({
+          role,
+          adapter: input.adapter,
+          available: Boolean(check && check.ok !== false),
+          source: { cli: input.cli_name, profile: input.profile_name, model: input.model_spec, readonly },
+          reason: check && check.ok === false ? sanitizeReason(check.reason || check.message || 'binary_unavailable') : null,
+        });
+      } catch (err) {
+        result.managed_roles.push({
+          role,
+          adapter: input.adapter,
+          available: false,
+          source: { cli: input.cli_name, profile: input.profile_name, model: input.model_spec, readonly },
+          reason: sanitizeReason(err && err.message ? err.message : err),
+        });
+      }
+    }
+  }
+} catch (err) {
+  result.framework_interface_gap = sanitizeReason(err && err.message ? err.message : err);
+}
+process.stdout.write(JSON.stringify(result));
+"""
+
+
+def _extract_dsh_foreground_launcher(cfg: dict[str, Any], central: dict[str, Any],
+                                     dsh_patch: Path | None = None) -> dict[str, Any]:
+    """从正式启动器注册表解析前台 dsh 的实际 profile、patch 与可执行名（不猜 build 等于 headless）。"""
+    snap = registry_snapshot([cfg], central, dsh_patch=dsh_patch) or {}
+    entry = (snap.get("clis") or {}).get("dsh") or (central.get("clis") or {}).get("dsh") or {}
+    profile_key = str(cfg.get("profile") or "build")
+    profile_def = (entry.get("profiles") or {}).get(profile_key) or {}
+    argv = list(profile_def.get("args") or [])
+    actual_profile = profile_key
+    if "--profile" in argv:
+        idx = argv.index("--profile")
+        if idx + 1 < len(argv):
+            actual_profile = str(argv[idx + 1])
+    patches: list[str] = []
+    for i, tok in enumerate(argv):
+        if tok == "--patch" and i + 1 < len(argv):
+            patches.append(str(argv[i + 1]))
+    return {
+        "executable": str(entry.get("executable") or "dsh"),
+        "profile_key": profile_key,
+        "actual_profile": actual_profile,
+        "patches": patches,
+    }
+
+
+def _split_model_spec(model_spec: str) -> tuple[str, str]:
+    text = str(model_spec or "").strip()
+    if "/" in text:
+        provider, model_id = text.split("/", 1)
+        return provider.strip(), model_id.strip()
+    if ":" in text:
+        provider, model_id = text.split(":", 1)
+        return provider.strip(), model_id.strip()
+    return "", text
+
+
+def preflight_cli_roles(
+    configurations: list[dict[str, Any]] | None = None,
+    *,
+    framework_root: Path | None = None,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    central_registry: dict[str, Any] | None = None,
+    dsh_patch: Path | None = None,
+) -> dict[str, Any]:
+    """只读预检前台、受管作者与只读审读三种角色的有效配置组合（零凭据输出、零模型请求、不改用户配置）。"""
+    cfgs = list(configurations if configurations is not None else CLI_CONFIGURATIONS)
+    fw_root = Path(framework_root or (DEMO_ROOT / "framework")).resolve()
+    work_cwd = Path(cwd or DEMO_ROOT).resolve()
+    eff_env = dict(os.environ if env is None else env)
+    try:
+        central = central_registry if central_registry is not None else json.loads(
+            CENTRAL_CLI_REGISTRY.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return {
+            "ready": False,
+            "checked_at": now(),
+            "framework_root": str(fw_root),
+            "configurations": [],
+            "blockers": [f"无法读取中央 CLI 注册表：{exc}"],
+        }
+
+    config_reports: list[dict[str, Any]] = []
+    all_blockers: list[str] = []
+
+    for cfg in cfgs:
+        cli_name = str(cfg.get("name") or "").strip()
+        adapter = CLI_ADAPTER_MAP.get(cli_name, cli_name)
+        model_spec = str(cfg.get("model") or "").strip()
+        profile_name = str(cfg.get("profile") or "").strip()
+        roles: list[dict[str, Any]] = []
+
+        if cli_name == "dsh":
+            launcher = _extract_dsh_foreground_launcher(cfg, central, dsh_patch=dsh_patch)
+            exe_name = launcher["executable"]
+            resolved_exe = shutil.which(exe_name, path=eff_env.get("PATH"))
+            actual_profile = launcher["actual_profile"]
+            patches = launcher["patches"]
+            dsh_home = str(eff_env.get("DSH_HOME") or (Path.home() / ".dsh"))
+            profile_dir = str(eff_env.get("DSH_PROFILE_DIR")
+                              or (Path(dsh_home) / "profiles" / actual_profile))
+            config_source = str((Path(profile_dir) / "cordis.patch.yml").resolve())
+            provider, model_id = _split_model_spec(model_spec)
+
+            fg_source = {
+                "cli": cli_name,
+                "executable": exe_name,
+                "profile_key": profile_name,
+                "actual_profile": actual_profile,
+                "patches": patches,
+                "model": model_spec,
+                "config_source": config_source,
+            }
+            fg_ok = False
+            fg_reason: str | None = None
+            if not resolved_exe:
+                fg_reason = f"PATH 中找不到前台可执行文件 {exe_name}"
+            elif not Path(config_source).is_file():
+                fg_reason = f"前台 DSH 配置文件不存在：{config_source}"
+            else:
+                dump_cmd = [resolved_exe, "--profile", actual_profile]
+                for p in patches:
+                    dump_cmd.extend(["--patch", p])
+                dump_cmd.append("--dump-config")
+                try:
+                    proc = subprocess.run(
+                        dump_cmd, cwd=str(work_cwd), env=eff_env,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=20, check=False,
+                    )
+                    if proc.returncode == 0:
+                        fg_ok = True
+                    else:
+                        first_err = next((l.strip() for l in (proc.stderr or "").splitlines() if l.strip()), "")
+                        fg_reason = f"前台 dsh --profile {actual_profile} --dump-config 退出 {proc.returncode}" + (
+                            f"：{first_err[:200]}" if first_err else "")
+                except (OSError, subprocess.TimeoutExpired) as exc:
+                    fg_reason = f"前台 dsh 只读配置检查失败：{exc}"
+
+            # 复用候选 Framework 的原生只读校验（agent-invoke.ts + adapter-model.ts），不复制安全白名单
+            probe_payload = {
+                "framework_root": str(fw_root),
+                "cwd": str(work_cwd),
+                "adapter": adapter,
+                "cli_name": cli_name,
+                "profile_name": actual_profile,
+                "model_spec": model_spec,
+                "provider": provider,
+                "model_id": model_id,
+                "dsh_home": dsh_home,
+                "profile_dir": profile_dir,
+                "config_source": config_source,
+            }
+            probe_res: dict[str, Any] = {}
+            node_bin = shutil.which("node", path=eff_env.get("PATH"))
+            if not node_bin:
+                probe_res = {"framework_interface_gap": "PATH 中找不到 node，无法调用候选 Framework 只读校验"}
+            else:
+                try:
+                    p_node = subprocess.run(
+                        [node_bin, "-e", _ROLE_PREFLIGHT_NODE_SCRIPT, json.dumps(probe_payload, ensure_ascii=False)],
+                        cwd=str(work_cwd), env=eff_env,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace",
+                        timeout=30, check=False,
+                    )
+                    if p_node.returncode == 0 and p_node.stdout.strip():
+                        probe_res = json.loads(p_node.stdout)
+                    else:
+                        err_line = next((l.strip() for l in (p_node.stderr or p_node.stdout or "").splitlines() if l.strip()), "")
+                        probe_res = {"framework_interface_gap": f"候选 Framework 只读预检进程退出 {p_node.returncode}：{err_line[:240]}"}
+                except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+                    probe_res = {"framework_interface_gap": f"候选 Framework 只读预检执行失败：{exc}"}
+
+            if fg_ok and not probe_res.get("framework_interface_gap") and not probe_res.get("foreground_model_ok"):
+                fg_ok = False
+                fg_reason = probe_res.get("foreground_model_reason") or "前台 DSH 配置与所选模型不匹配"
+
+            roles.append({
+                "role": "foreground",
+                "adapter": adapter,
+                "available": fg_ok,
+                "source": fg_source,
+                "reason": fg_reason,
+            })
+
+            gap = probe_res.get("framework_interface_gap")
+            if gap:
+                for role_name, ro in (("managed_author", False), ("managed_readonly_reviewer", True)):
+                    roles.append({
+                        "role": role_name,
+                        "adapter": adapter,
+                        "available": False,
+                        "source": {
+                            "cli": cli_name,
+                            "profile": "headless",
+                            "model": model_spec,
+                            "config_source": config_source,
+                            "readonly": ro,
+                        },
+                        "reason": str(gap),
+                    })
+            else:
+                roles.extend(probe_res.get("managed_roles") or [])
+        else:
+            entry = (central.get("clis") or {}).get(cli_name) or {}
+            exe_name = str(entry.get("executable") or cli_name)
+            resolved_exe = shutil.which(exe_name, path=eff_env.get("PATH"))
+            fg_ok = bool(resolved_exe)
+            roles.append({
+                "role": "foreground",
+                "adapter": adapter,
+                "available": fg_ok,
+                "source": {"cli": cli_name, "executable": exe_name, "profile": profile_name, "model": model_spec},
+                "reason": None if fg_ok else f"PATH 中找不到可执行文件 {exe_name}",
+            })
+            for role_name, ro in (("managed_author", False), ("managed_readonly_reviewer", True)):
+                roles.append({
+                    "role": role_name,
+                    "adapter": adapter,
+                    "available": fg_ok,
+                    "source": {"cli": cli_name, "executable": exe_name, "profile": profile_name, "model": model_spec, "readonly": ro},
+                    "reason": None if fg_ok else f"PATH 中找不到可执行文件 {exe_name}",
+                })
+
+        cfg_blockers = [
+            f"{cfg.get('id') or cli_name}/{r['role']}: {r.get('reason') or 'unavailable'}"
+            for r in roles if not r.get("available")
+        ]
+        all_blockers.extend(cfg_blockers)
+        config_reports.append({
+            "cli_config_id": cfg.get("id"),
+            "cli": cli_name,
+            "adapter": adapter,
+            "model": model_spec,
+            "ready": not cfg_blockers,
+            "roles": roles,
+            "blockers": cfg_blockers,
+        })
+
+    ready = bool(config_reports) and any(item["ready"] for item in config_reports)
+    return {
+        "ready": ready,
+        "checked_at": now(),
+        "framework_root": str(fw_root),
+        "configurations": config_reports,
+        "blockers": all_blockers,
+    }
+
+
 def command_plan(plans: list[CasePlan], jobs: int,
                  base_end_at: str | None = None,
                  continue_case: str | None = None,
@@ -5417,6 +5821,7 @@ def command_plan(plans: list[CasePlan], jobs: int,
     if jobs < len(plans):
         raise SystemExit(
             f"[multi] 隔离并行 plan 要求 jobs >= Case 数量（{jobs} < {len(plans)}）")
+    role_preflight = preflight_cli_roles(CLI_CONFIGURATIONS)
     print(json.dumps({
         "cases": [
             {**plan.as_dict(), "requested_end_at": requested_end_at(
@@ -5425,6 +5830,7 @@ def command_plan(plans: list[CasePlan], jobs: int,
         ],
         "jobs": jobs,
         "workspace": str(DEMO_ROOT),
+        "role_preflight": role_preflight,
         "policy": {
             "initial_start": "sequential_confirmed_then_parallel_run",
             "start_max_attempts": START_MAX_ATTEMPTS,
@@ -5453,11 +5859,20 @@ def command_start(plans: list[CasePlan], suite_id: str, jobs: int,
                   non_sandbox_authorized: bool = False,
                   preserve_current_features: bool = False,
                   authorize_update: bool = False) -> int:
+    # 只读后台角色预检在任何临时现场清理、doc/features 迁移或业务尝试前完成
+    role_preflight = preflight_cli_roles(CLI_CONFIGURATIONS)
+    if not role_preflight.get("ready"):
+        detail = "；".join(role_preflight.get("blockers") or ["无可用角色组合"])
+        raise SystemExit(
+            f"[multi] 启动前只读角色预检未通过（未清理临时现场、未启动业务尝试）：{detail}"
+        )
     path, suite = create_suite(plans, suite_id, jobs, base_end_at,
                                continue_case, continue_end_at,
                                non_sandbox_authorized,
                                preserve_current_features,
                                authorize_update=authorize_update)
+    suite["role_preflight"] = role_preflight
+    save_suite(path / "suite.json", suite)
     prepare_suite_preflight(path, suite)
     schedule_pending(suite)
     suite["status"] = finalize_suite_status(suite)
