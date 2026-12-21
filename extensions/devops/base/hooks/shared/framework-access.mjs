@@ -748,6 +748,7 @@ export function resolveStoryContext(projectRoot, { feature = null, locator = nul
     return {
       ok: true,
       managed: true,
+      request_file: row.request_file,
       row,
       detail,
       output_root: detail.output_root,
@@ -761,7 +762,7 @@ export function resolveStoryContext(projectRoot, { feature = null, locator = nul
     if (requireExternalLocator) {
       return { ok: false, reason: 'framework_unavailable', message: '当前工程未接入受管宿主，无法核验原请求' };
     }
-    return { ok: true, managed: false, row: null, detail: null, output_root: null, document_path: null, subject_id: feature, locator };
+    return { ok: true, managed: false, request_file: null, row: null, detail: null, output_root: null, document_path: null, subject_id: feature, locator };
   }
 
   const rows = findManagedDesignRequests(root, {
@@ -772,7 +773,7 @@ export function resolveStoryContext(projectRoot, { feature = null, locator = nul
     if (requireExternalLocator) {
       return { ok: false, reason: 'request_not_found', message: `未找到与外部单 ${locator || feature} 匹配的原生原请求` };
     }
-    return { ok: true, managed: false, row: null, detail: null, output_root: null, document_path: null, subject_id: feature, locator };
+    return { ok: true, managed: false, request_file: null, row: null, detail: null, output_root: null, document_path: null, subject_id: feature, locator };
   }
   const enriched = rows.map(row => {
     const bpId = row.subject_id || row.locator || feature || '';
@@ -814,6 +815,7 @@ export function resolveStoryContext(projectRoot, { feature = null, locator = nul
   return {
     ok: true,
     managed: true,
+    request_file: chosen.row.request_file,
     row: chosen.row,
     detail: chosen.detail,
     output_root: chosen.detail.output_root,

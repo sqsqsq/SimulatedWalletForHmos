@@ -2,11 +2,12 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decideStory } from '../../skills/story/scripts/core/story-doc.mjs';
+import { decideStory, willPublishStory } from '../../skills/story/scripts/core/story-doc.mjs';
 import { knowledgeSource, parseBizKnowledgeManifest } from '../shared/knowledge.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(HERE, '..', '..', '..');
+const ALLOWED_KNOWLEDGE_KINDS = new Set(['constraints', 'facts', 'patterns']);
 
 function verifyRuleRefsReadable(ruleRefs) {
   for (const ref of ruleRefs) {
@@ -19,7 +20,7 @@ function verifyRuleRefsReadable(ruleRefs) {
   return null;
 }
 
-function collectEnabledConstraintRuleRefs(payload) {
+function collectEnabledKnowledgeRuleRefs(payload) {
   const manifestPath = path.join(PLUGIN_ROOT, 'knowledge', 'manifest.yaml');
   if (!fs.existsSync(manifestPath)) return { refs: [], problem: null };
   const extRoot = path.dirname(PLUGIN_ROOT);
@@ -31,41 +32,54 @@ function collectEnabledConstraintRuleRefs(payload) {
   try {
     parsed = parseBizKnowledgeManifest(projectRoot, extRoot, manifestPath, issues);
   } catch (err) {
-    return { refs: [], problem: `项目知识清单不可读：${err?.message ?? err}` };
+    return { refs: [], problem: `项目知识清单不可读（knowledge/manifest.yaml）：${err?.message ?? err}` };
   }
-  const constraintRefs = [];
+  if (issues.length) {
+    const details = issues.map(i => `${i.path || 'knowledge/manifest.yaml'}：${i.message}`).join('；');
+    return { refs: [], problem: `项目知识清单存在无效项：${details}` };
+  }
+  const enabledRefs = [];
+  const broken = [];
   for (const entry of parsed.entries ?? []) {
     if (!entry.enabled) continue;
     try {
       const src = knowledgeSource(extRoot, entry.file, projectRoot);
-      if (src.kind === 'constraints') {
-        constraintRefs.push(`knowledge/${entry.path}`);
+      if (ALLOWED_KNOWLEDGE_KINDS.has(src.kind)) {
+        enabledRefs.push(`knowledge/${entry.path}`);
+      } else {
+        broken.push(`knowledge/${entry.path}（不支持的知识类型 ${src.kind}）`);
       }
     } catch (err) {
-      issues.push({ path: entry.file, message: String(err?.message ?? err) });
+      broken.push(`knowledge/${entry.path}（${err?.message ?? err}）`);
     }
   }
-  if (!constraintRefs.length) return { refs: [], problem: null };
-  constraintRefs.sort();
-  return { refs: ['knowledge/manifest.yaml', ...constraintRefs], problem: null };
+  if (broken.length) {
+    return { refs: [], problem: `已启用项目知识不可读或损坏：${broken.join('；')}` };
+  }
+  const uniqueSorted = [...new Set(enabledRefs)].sort();
+  return { refs: ['knowledge/manifest.yaml', ...uniqueSorted], problem: null };
 }
 
 export default async function evaluateStoryPolicy(payload = {}) {
+  const intent = payload?.intent?.publication ?? 'unspecified';
   const result = decideStory({
     source: payload?.source ?? null,
     subject_id: payload?.subject_id ?? null,
     user_messages: payload?.user_messages ?? null,
     scale: payload?.scale ?? 'unknown',
     fixed_scale: payload?.fixed_scale ?? null,
-    intent: payload?.intent?.publication ?? 'unspecified',
+    intent,
   });
   if (result.status !== 'success') return result;
-  const knowledgeRefs = result.required ? collectEnabledConstraintRuleRefs(payload) : { refs: [], problem: null };
+  const shouldBindKnowledge = willPublishStory(result.required, intent);
+  const knowledgeRefs = shouldBindKnowledge
+    ? collectEnabledKnowledgeRuleRefs(payload)
+    : { refs: [], problem: null };
   if (knowledgeRefs.problem) {
     return {
       status: 'waiting',
       reason: 'policy_reference_unreadable',
-      unlock_condition: `${knowledgeRefs.problem}，请修复项目知识清单后重判。`,
+      unlock_condition: `${knowledgeRefs.problem}，请修复对应项目知识后重判。`,
     };
   }
   const ruleRefs = [...new Set([...(result.rule_refs ?? []), ...knowledgeRefs.refs])];

@@ -1059,7 +1059,7 @@ function readBatch(root, dir, files, batch) {
     if (IMG_EXTS.has(ext)) continue;
     const { original } = refs.get(origin);
     const item = { ...source, kind: batch.mode, original_path: original.path, original_sha256: original.sha256,
-      readable_path: null, readable_sha256: null, readable_bytes: 0, assets: [] };
+      original_bytes: original.bytes, readable_path: null, readable_sha256: null, readable_bytes: 0, assets: [] };
     items.push(item);
     try {
       let readable = original;

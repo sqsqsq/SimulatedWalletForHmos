@@ -226,6 +226,11 @@ function restoreCasingFromMessages(subjectId, userMessages) {
   return found.size === 1 ? [...found][0] : subjectId;
 }
 
+export function willPublishStory(required, intent = 'unspecified') {
+  const mode = typeof intent === 'string' && intent.trim() ? intent.trim() : 'unspecified';
+  return Boolean(required) || mode === 'local' || mode === 'archive';
+}
+
 /**
  * 纯只读成文规则判断：判据统一来自 story-chapters.json#publication。
  * 接受对象参数 `{ originalId, scale, intent, source, subject_id, user_messages, fixed_scale, contractUrl }`
@@ -296,7 +301,7 @@ export function decideStory(inputOrId, scaleArg, intentArg) {
     };
   }
 
-  const willPublish = required || intent === 'local' || intent === 'archive';
+  const willPublish = willPublishStory(required, intent);
   const review_required = Boolean(reviewWhenPublished && willPublish);
   return { status: 'success', required, review_required, reason, rule_refs: ruleRefs };
 }

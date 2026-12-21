@@ -746,7 +746,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             errs_a = ((res_a.install_receipt or {}).get("inspection") or {}).get("manifestErrors") or []
             self.assertEqual(2, len(errs_a), errs_a)
 
-            # 4) 错配对照 B：新清单装入旧固定包（清掉 STORY_TEST_FRAMEWORK_ROOT）同样报原生 manifestErrors
+            # 4) 错配对照 B：清掉 STORY_TEST_FRAMEWORK_ROOT 按当前固定包安装——旧 3.0 固定包报原生 manifestErrors，已升级至 3.1.0 的固定包应干净安装
             env_old_pin = {k: v for k, v in os.environ.items() if k not in ("STORY_TEST_FRAMEWORK_ROOT", "STORY_TEST_INSTALLED_PACKAGE")}
             new_on_old_script = (
                 "import json, sys, tempfile, pathlib;"
@@ -755,8 +755,9 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
                 "tmp = pathlib.Path(tempfile.mkdtemp(prefix='s01-no-'));"
                 "root = tmp / 'p';"
                 "design_fixture.link_framework(root);"
+                "mf = json.loads((root / 'framework' / 'RELEASE-MANIFEST.json').read_text(encoding='utf-8'));"
                 "res = publish_to_demo.install_extension(pathlib.Path('extensions'), root);"
-                "print(json.dumps({'status': res.status, 'errors': ((res.install_receipt or {}).get('inspection') or {}).get('manifestErrors') or []}, ensure_ascii=False))"
+                "print(json.dumps({'version': mf.get('version'), 'status': res.status, 'errors': ((res.install_receipt or {}).get('inspection') or {}).get('manifestErrors') or []}, ensure_ascii=False))"
             )
             p_b = subprocess.run(
                 [sys.executable, "-X", "utf8", "-c", new_on_old_script],
@@ -764,10 +765,14 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             )
             self.assertEqual(0, p_b.returncode, p_b.stderr)
             res_b = json.loads(p_b.stdout)
-            self.assertEqual("write_failed", res_b["status"], res_b)
-            self.assertGreaterEqual(len(res_b["errors"]), 2, res_b)
-            err_ids = {e.get("bindingId") for e in res_b["errors"]}
-            self.assertTrue({"story-write-knowledge", "story-archive-action"}.issubset(err_ids), res_b)
+            if str(res_b.get("version", "")).startswith("3.1."):
+                self.assertEqual("installed", res_b["status"], res_b)
+                self.assertEqual([], res_b["errors"], res_b)
+            else:
+                self.assertEqual("write_failed", res_b["status"], res_b)
+                self.assertGreaterEqual(len(res_b["errors"]), 2, res_b)
+                err_ids = {e.get("bindingId") for e in res_b["errors"]}
+                self.assertTrue({"story-write-knowledge", "story-archive-action"}.issubset(err_ids), res_b)
 
             # 5) 拒绝旧框架的 STORY_TEST_INSTALLED_PACKAGE 缓存混用
             stale_pkg = self.root / "stale-pkg"
@@ -1310,6 +1315,83 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         p_bad_t = _run(["node", str(cli), "import", "--feature", "AR88002", "--json"], ws)
         self.assertNotEqual(0, p_bad_t.returncode)
         self.assertIn("SR88002", p_bad_t.stdout)
+
+    def test_r8_2_materialization_origin_standalone_images_and_split_fidelity(self):
+        """8.2：fetch-source 保留 items[].origin（原件摘要与拆片序号、图归属）与顶层 standalone_images，同时通过 Maison 校验且辅助集保持纯图片。"""
+        ws = _make_workspace(self.root / "r8-mat-origin", with_adapters=False)
+        src_dir = ws / "input-pack"
+        src_dir.mkdir(parents=True)
+        # 1) 真实 .docx（含内嵌图，原件与转换件摘要不同） + 一张独立未引用图片（standalone_images） + 一份 >256KiB 可拆分的 Markdown
+        docx_src = sorted(CAR_KEY_SUPP.glob("*.docx"))[0]
+        shutil.copy2(docx_src, src_dir / docx_src.name)
+        (src_dir / "solo-proto.png").write_bytes(PNG_1X1)
+        big_section = "## 章节\n\n" + ("本段说明业务条件与验收要求。\n" * 600) + "\n"
+        big_md = "\n".join(f"# 第 {i} 节\n\n{big_section}" for i in range(1, 20))
+        self.assertGreater(len(big_md.encode("utf-8")), 262144)
+        (src_dir / "large-spec.md").write_text(big_md, encoding="utf-8")
+
+        mat_dir = "doc/reports/request/R8MAT/external-source/batch-r8"
+        rc, out, err = _run_hook_fetch(ws, {
+            "project_root": str(ws),
+            "plugin_id": "devops",
+            "locator": "local:input-pack",
+            "blueprint_id": "R8MAT",
+            "component_id": "R8MAT",
+            "material_dir": mat_dir,
+        })
+        self.assertEqual(0, rc, err)
+        self.assertEqual("success", out.get("status"), out)
+        mat_doc = json.loads((ws / out["materialization"]).read_text(encoding="utf-8"))
+        # 通过 Maison 3.1.0 真实 schema 与规则校验（扩展字段不丢且不触发 schema 拒绝）
+        issues = _validate_with_maison31(ws, out["materialization"], "R8MAT", "R8MAT")
+        self.assertEqual([], issues, issues)
+
+        # 辅助集合保持纯图片且与正式 source_ref 交集为空
+        item_refs = {it["source_ref"].split("#")[0] for it in mat_doc["items"]}
+        aux_sources = out.get("material_sources") or []
+        self.assertTrue(aux_sources, out)
+        self.assertTrue(item_refs.isdisjoint(set(aux_sources)))
+        for s in aux_sources:
+            self.assertIn(Path(s).suffix.lower(), {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".svg"}, s)
+
+        # docx 条目：origin.sha256 为原件摘要且与转换后可读稿 source_sha256 不同，保留 origin.images
+        docx_item = next(it for it in mat_doc["items"] if it.get("origin", {}).get("name") == docx_src.name)
+        self.assertEqual("sha256:" + hashlib.sha256(docx_src.read_bytes()).hexdigest(), docx_item["origin"]["sha256"])
+        self.assertNotEqual(docx_item["origin"]["sha256"], docx_item["source_sha256"])
+        self.assertEqual(docx_src.stat().st_size, docx_item["origin"]["bytes"])
+        self.assertTrue(docx_item["origin"].get("images"), docx_item)
+
+        # 拆片大 Markdown：每个分片均保留同一原件名与原件摘要，part/total_parts 完整且合并还原逐字节一致
+        split_items = [it for it in mat_doc["items"] if it.get("origin", {}).get("name") == "large-spec.md"]
+        self.assertGreaterEqual(len(split_items), 2, split_items)
+        split_items.sort(key=lambda it: it["origin"]["part"])
+        self.assertEqual(list(range(1, len(split_items) + 1)), [it["origin"]["part"] for it in split_items])
+        self.assertTrue(all(it["origin"]["total_parts"] == len(split_items) for it in split_items))
+        merged = "".join((ws / it["source_ref"]).read_text(encoding="utf-8") for it in split_items)
+        self.assertEqual(big_md, merged)
+
+        # 顶层 standalone_images 保留独立未引用图片，且也在 material_sources 中
+        standalone = mat_doc.get("standalone_images") or []
+        self.assertEqual(1, len(standalone), mat_doc)
+        self.assertEqual("solo-proto.png", standalone[0]["source"])
+        self.assertEqual("sha256:" + hashlib.sha256(PNG_1X1).hexdigest(), standalone[0]["sha256"])
+        self.assertIn(standalone[0]["path"], aux_sources)
+
+        # 对照：整批只有图片、无可读正文 -> 返回 waiting (source_empty)，不伪造条目
+        only_img_dir = ws / "only-img"
+        only_img_dir.mkdir(parents=True)
+        (only_img_dir / "only.png").write_bytes(PNG_1X1)
+        rc2, out2, err2 = _run_hook_fetch(ws, {
+            "project_root": str(ws),
+            "plugin_id": "devops",
+            "locator": "local:only-img",
+            "blueprint_id": "R8IMG",
+            "component_id": "R8IMG",
+            "material_dir": "doc/reports/request/R8IMG/external-source/batch-empty",
+        })
+        self.assertEqual(0, rc2, err2)
+        self.assertEqual("waiting", out2.get("status"), out2)
+        self.assertEqual("source_empty", out2.get("reason"), out2)
 
 
 if __name__ == "__main__":

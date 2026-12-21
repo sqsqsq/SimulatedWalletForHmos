@@ -199,8 +199,24 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
   const explicitRequest = values?.get('--request-file') || null;
   const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
 
-  // 1) 受管状态先认原生请求及实际准入，不因缺少独立 AR/story-src/materials.json 提早返回空状态
-  if (hasFramework) {
+  // 1) 受管状态先认已解析的同一原生请求与实际准入，避免按 feature 重查另一主体
+  const formatManagedEntry = (row, detail) => ({
+    request_file: detail.request_file,
+    subject_id: row.subject_id,
+    locator: row.locator,
+    output_root: detail.output_root,
+    document_path: detail.document_path,
+    external_source: detail.external_source,
+    source_refs: detail.source_refs,
+    material_sources: detail.material_sources,
+    publication: detail.publication,
+    completion: detail.completion,
+    archive_pending: detail.archive_pending,
+    origin_gap: detail.origin_gap,
+  });
+  if (ctx?.managed && ctx.row && ctx.detail) {
+    status.managed = { requests: [formatManagedEntry(ctx.row, ctx.detail)] };
+  } else if (hasFramework) {
     try {
       const reqs = findManagedDesignRequests(projectRoot, { feature, requestFile: explicitRequest });
       if (reqs.length) {
@@ -209,20 +225,7 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
             const bpId = row.subject_id || row.locator || feature;
             try {
               const detail = readManagedDesignRequest(projectRoot, { blueprintId: bpId, requestFile: row.request_file });
-              return {
-                request_file: detail.request_file,
-                subject_id: row.subject_id,
-                locator: row.locator,
-                output_root: detail.output_root,
-                document_path: detail.document_path,
-                external_source: detail.external_source,
-                source_refs: detail.source_refs,
-                material_sources: detail.material_sources,
-                publication: detail.publication,
-                completion: detail.completion,
-                archive_pending: detail.archive_pending,
-                origin_gap: detail.origin_gap,
-              };
+              return formatManagedEntry(row, detail);
             } catch (e) {
               return { request_file: row.request_file, subject_id: row.subject_id, locator: row.locator, error: String(e?.message ?? e) };
             }
@@ -353,30 +356,61 @@ async function run() {
   if (cmd === 'status') return handleStatus(projectRoot, feature, paths, values, ctx);
   if (cmd === 'check') {
     const res = checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
-    const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
-    const reqFile = ctx.request_file || null;
-    const context = {
-      check_scope: 'local_structure_only',
-      request_signed: Boolean(reqFile),
-      request_file: reqFile,
-      host_review_required: null,
-      host_review_verified: null,
-      host_accepted: null,
-      host_receipt: null,
-    };
-    if (hasFramework && reqFile) {
-      try {
-        const detail = readManagedDesignRequest(projectRoot, { blueprintId: feature, requestFile: reqFile });
-        const comp = detail.completion;
-        const pub = detail.publication;
-        context.host_review_required = typeof pub?.review_required === 'boolean' ? pub.review_required : null;
-        context.host_review_verified = Boolean(pub?.review_required && comp?.complete && detail.publication_doc?.review?.verdict?.status === 'ready');
-        context.host_accepted = typeof comp?.complete === 'boolean' ? comp.complete : null;
-        context.host_receipt = comp?.result?.receipt ?? null;
-      } catch (e) {
-        context.host_context_error = String(e?.message ?? e);
+    const reqFile = ctx.row?.request_file ?? ctx.detail?.request_file ?? null;
+    const detail = ctx.detail ?? null;
+    const diskStorySha = fs.existsSync(paths.storyPath) ? sha256Hex(fs.readFileSync(paths.storyPath)) : null;
+    const pub = detail?.publication ?? null;
+    const comp = detail?.completion ?? null;
+    const pubDoc = detail?.publication_doc ?? null;
+    const recordedDraft = pubDoc?.draft ?? null;
+    const recordedDocSha = recordedDraft?.document?.sha256 ?? null;
+    const recordedDocPath = recordedDraft?.document?.path ?? null;
+    const draftShaMatches = recordedDocSha && diskStorySha ? (diskStorySha === recordedDocSha) : null;
+    const reviewVerdictStatus = pubDoc?.review?.verdict?.status ?? null;
+    const sameEditionVerified = Boolean(
+      pub?.review_required === true
+      && comp?.complete === true
+      && draftShaMatches === true
+      && reviewVerdictStatus === 'ready',
+    );
+    const hostAccepted = typeof comp?.complete === 'boolean'
+      ? Boolean(comp.complete && (draftShaMatches !== false))
+      : null;
+    const unverifiedScope = ['本地结构检查不替代独立业务语义与视觉实看'];
+    if (!reqFile || !detail) {
+      unverifiedScope.push('未关联受管原请求：未核宿主成文决定、独立审读与正式接收');
+    } else {
+      if (detail.origin_gap) unverifiedScope.push(`原请求存在来源缺口：${detail.origin_gap}`);
+      if (!recordedDocPath) {
+        unverifiedScope.push('已找到原请求但尚未形成宿主已签发草稿（请求存在不等于正式签发）');
+      } else if (draftShaMatches === false) {
+        unverifiedScope.push('当前磁盘正文摘要与宿主已记录草稿不一致（正文已换版，既有审读与接收不再适用）');
+      }
+      if (pub?.review_required === true && !sameEditionVerified) {
+        unverifiedScope.push(reviewVerdictStatus
+          ? `本单要求独立审读，当前同版审读未通过（记录结论：${reviewVerdictStatus}）`
+          : '本单要求独立审读，尚未取得同版独立通过判词');
       }
     }
+    const context = {
+      check_scope: 'local_structure_only',
+      request_file: reqFile,
+      request_present: Boolean(reqFile),
+      request_signed: Boolean(reqFile && recordedDocPath),
+      subject_id: ctx.row?.subject_id ?? ctx.subject_id ?? feature,
+      publication_mode: pub?.mode ?? null,
+      publication_required: typeof pub?.required === 'boolean' ? pub.required : null,
+      publication_issued: Boolean(recordedDocPath),
+      story_sha256: diskStorySha,
+      recorded_draft_sha256: recordedDocSha,
+      draft_sha256_matches: draftShaMatches,
+      host_review_required: typeof pub?.review_required === 'boolean' ? pub.review_required : null,
+      host_review_status: reviewVerdictStatus,
+      host_review_verified: reqFile && detail ? sameEditionVerified : null,
+      host_accepted: reqFile && detail ? hostAccepted : null,
+      host_receipt: comp?.result?.receipt ?? null,
+      unverified_scope: unverifiedScope,
+    };
     return { ...res, ...context };
   }
   if (cmd === 'view') {

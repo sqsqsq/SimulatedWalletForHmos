@@ -206,7 +206,7 @@ applies_when: 提交
             self.assertEqual("FAIL", bad["status"], bad)
 
     def test_7_4_story_policy_rule_refs_four_arrival_points(self):
-        """7.4：story-policy 复用真实知识清单与启用规约进入 rule_refs，核四个到达点与无知识项目兼容。"""
+        """8.2：story-policy 按真实成文意图（含可免但明确要稿）绑定清单及全部启用三类知识，零启用仍绑清单，损坏回 waiting。"""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             link_framework(root)
@@ -214,16 +214,20 @@ applies_when: 提交
             git_init_excluding_framework(root)
             policy_url = (root / "doc/extensions/devops/base/hooks/blueprint/story-policy.mjs").resolve().as_uri()
             probe = (
-                "const [url, projectRoot] = process.argv.slice(1);\n"
+                "const [url, projectRoot, subjectId, scale, intentPub] = process.argv.slice(1);\n"
                 "const { default: evalPolicy } = await import(url);\n"
-                "const res = await evalPolicy({ project_root: projectRoot, subject_id: 'AR90001', scale: 'medium', intent: { publication: 'unspecified' } });\n"
+                "const res = await evalPolicy({ project_root: projectRoot, subject_id: subjectId, scale, intent: { publication: intentPub } });\n"
                 "process.stdout.write(JSON.stringify(res));\n"
             )
+            def eval_policy(subject_id="AR90001", scale="medium", intent_pub="unspecified"):
+                proc = subprocess.run(
+                    ["node", "--input-type=module", "-e", probe, policy_url, str(root), subject_id, scale, intent_pub],
+                    cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
+                )
+                return json.loads(proc.stdout)
 
             # 1) 无知识清单的合法项目：正常通过，仅返回基础 2 条 rule_refs，不凭空失败
-            r0 = subprocess.run(["node", "--input-type=module", "-e", probe, policy_url, str(root)],
-                                cwd=root, capture_output=True, text=True, encoding="utf8", check=True)
-            res0 = json.loads(r0.stdout)
+            res0 = eval_policy()
             self.assertEqual("success", res0["status"], res0)
             self.assertTrue(res0["required"])
             self.assertEqual([
@@ -231,11 +235,30 @@ applies_when: 提交
                 "base/skills/story/reference/svg.md",
             ], res0["rule_refs"])
 
-            # 2) 配置启用规约（constraints）、启用事实（facts）与停用规约（disabled）：
-            #    只带入清单与启用规约；非规约与停用项不变成硬规则
+            # 2) 零启用清单也交 knowledge/manifest.yaml（以便后续启用某项时触发换版）
             know = root / "doc/extensions/devops/knowledge"
             (know / "constraints").mkdir(parents=True, exist_ok=True)
             (know / "facts").mkdir(parents=True, exist_ok=True)
+            (know / "patterns").mkdir(parents=True, exist_ok=True)
+            (know / "manifest.yaml").write_text("entries: []\n", encoding="utf8")
+            res_zero = eval_policy("ISSUE-1", "small", "local")
+            self.assertEqual("success", res_zero["status"], res_zero)
+            self.assertFalse(res_zero["required"])
+            self.assertTrue(res_zero["review_required"])
+            self.assertIn("knowledge/manifest.yaml", res_zero["rule_refs"])
+
+            # 真免稿（非必交 + unspecified / none）：不带入项目知识清单
+            res_exempt = eval_policy("ISSUE-1", "small", "unspecified")
+            self.assertEqual("success", res_exempt["status"], res_exempt)
+            self.assertFalse(res_exempt["required"])
+            self.assertFalse(res_exempt["review_required"])
+            self.assertNotIn("knowledge/manifest.yaml", res_exempt["rule_refs"])
+            res_none = eval_policy("ISSUE-1", "small", "none")
+            self.assertEqual("success", res_none["status"], res_none)
+            self.assertNotIn("knowledge/manifest.yaml", res_none["rule_refs"])
+
+            # 3) 配置启用 constraints / facts / patterns 与停用项：
+            #    实际要稿（必交或明确 local/archive）稳定排序带入清单与全部启用三类知识，停用项不带入
             sec_file = know / "constraints" / "sec.md"
             sec_file.write_text(
                 "---\nname: sec\nkind: constraints\nform: entries\napplies_when: 对外展示敏感字段\n---\n"
@@ -243,7 +266,8 @@ applies_when: 提交
                 "| SC-01 | 脱敏展示 | 红线 | 展示账号 | 掩码处理 | 模型：核对脱敏；例外：仅限脱敏后尾号 |\n",
                 encoding="utf8",
             )
-            (know / "constraints" / "off.md").write_text(
+            off_file = know / "constraints" / "off.md"
+            off_file.write_text(
                 "---\nname: off\nkind: constraints\nform: entries\napplies_when: 停用\n---\n"
                 "| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证 |\n|---|---|---|---|---|---|\n"
                 "| OF-01 | 停用项 | 建议 | 无 | 无 | 人工：核对 |\n",
@@ -254,23 +278,40 @@ applies_when: 提交
                 "---\nname: api\nkind: facts\nform: facets\napplies_when: 查模块接口\n---\n## 入口\n仅事实。\n",
                 encoding="utf8",
             )
+            pat_file = know / "patterns" / "sync.md"
+            pat_file.write_text(
+                "---\nname: sync\nkind: patterns\nform: halves\napplies_when: 异步回查\nroles: [client, server]\n---\n"
+                "# 上篇 · 场景\n## 入口\n说明。\n# 下篇 · 落实\n## 实现\n落点。\n",
+                encoding="utf8",
+            )
             (know / "manifest.yaml").write_text(
                 "entries:\n"
+                "  - path: patterns/sync.md\n    enabled: true\n"
                 "  - path: constraints/sec.md\n    enabled: true\n"
                 "  - path: constraints/off.md\n    enabled: false\n"
                 "  - path: facts/api.md\n    enabled: true\n",
                 encoding="utf8",
             )
-            r1 = subprocess.run(["node", "--input-type=module", "-e", probe, policy_url, str(root)],
-                                cwd=root, capture_output=True, text=True, encoding="utf8", check=True)
-            res1 = json.loads(r1.stdout)
+            res1 = eval_policy("AR90001", "medium", "unspecified")
             self.assertEqual("success", res1["status"], res1)
-            self.assertIn("knowledge/manifest.yaml", res1["rule_refs"])
-            self.assertIn("knowledge/constraints/sec.md", res1["rule_refs"])
+            expected_refs = [
+                "base/skills/story/contracts/story-chapters.json#publication",
+                "base/skills/story/reference/svg.md",
+                "knowledge/manifest.yaml",
+                "knowledge/constraints/sec.md",
+                "knowledge/facts/api.md",
+                "knowledge/patterns/sync.md",
+            ]
+            self.assertEqual(expected_refs, res1["rule_refs"])
             self.assertNotIn("knowledge/constraints/off.md", res1["rule_refs"])
-            self.assertNotIn("knowledge/facts/api.md", res1["rule_refs"])
 
-            # 3) 经候选 Framework 实际解析路径与摘要：受限角色可直接读到规则和末尾例外，单改启用规约即让原规则摘要失效，改非规约不影响
+            # 非必交但明确 local / archive 走同一规则引用路径
+            res_local = eval_policy("ISSUE-1", "small", "local")
+            res_archive = eval_policy("ISSUE-1", "trivial", "archive")
+            self.assertEqual(expected_refs, res_local["rule_refs"])
+            self.assertEqual(expected_refs, res_archive["rule_refs"])
+
+            # 4) 经候选 Framework 实际解析路径与摘要：改启用 facts/patterns/constraints 均使摘要失效，改停用项不影响
             fw_harness = root / "framework" / "harness"
             if (fw_harness / "node_modules" / "ts-node").is_dir():
                 digest_probe = (
@@ -287,24 +328,36 @@ applies_when: 提交
                     "});\n"
                     "process.stdout.write(JSON.stringify(resolved));\n"
                 )
-                d_before = json.loads(subprocess.run(
-                    ["node", "-e", digest_probe, str(root), json.dumps(res1["rule_refs"])],
-                    cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
-                ).stdout)
+                def digest_refs(refs):
+                    return json.loads(subprocess.run(
+                        ["node", "-e", digest_probe, str(root), json.dumps(refs)],
+                        cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
+                    ).stdout)
+                d_before = digest_refs(res1["rule_refs"])
                 sec_entry = next(x for x in d_before if x["path"].endswith("knowledge/constraints/sec.md"))
+                fact_entry = next(x for x in d_before if x["path"].endswith("knowledge/facts/api.md"))
                 self.assertTrue(sec_entry["hasException"], d_before)
-                # 改不适用 facts：rule_refs 摘要不变
+                # 改停用项：rule_refs 摘要不变
+                off_file.write_text(off_file.read_text(encoding="utf8") + "\n补充停用。\n", encoding="utf8")
+                self.assertEqual(d_before, digest_refs(res1["rule_refs"]))
+                # 改启用 facts：摘要变化
                 facts_file.write_text(facts_file.read_text(encoding="utf8") + "\n补充事实。\n", encoding="utf8")
-                d_after_fact = json.loads(subprocess.run(
-                    ["node", "-e", digest_probe, str(root), json.dumps(res1["rule_refs"])],
-                    cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
-                ).stdout)
-                self.assertEqual(d_before, d_after_fact)
-                # 改启用规约条件：摘要立即变化（宿主 publicationDecisionInput / publicationDraftBasis 判旧判词失效）
+                d_after_fact = digest_refs(res1["rule_refs"])
+                self.assertNotEqual(fact_entry["sha256"], next(x for x in d_after_fact if x["path"].endswith("knowledge/facts/api.md"))["sha256"])
+                # 改启用 constraints：摘要变化
                 sec_file.write_text(sec_file.read_text(encoding="utf8").replace("仅限脱敏后尾号", "禁止任何明文展示"), encoding="utf8")
-                d_after_rule = json.loads(subprocess.run(
-                    ["node", "-e", digest_probe, str(root), json.dumps(res1["rule_refs"])],
-                    cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
-                ).stdout)
-                sec_after = next(x for x in d_after_rule if x["path"].endswith("knowledge/constraints/sec.md"))
-                self.assertNotEqual(sec_entry["sha256"], sec_after["sha256"])
+                d_after_rule = digest_refs(res1["rule_refs"])
+                self.assertNotEqual(sec_entry["sha256"], next(x for x in d_after_rule if x["path"].endswith("knowledge/constraints/sec.md"))["sha256"])
+
+            # 5) 启用项损坏或清单解析错误：必须返回 waiting 并给出位置，不能当空清单放行
+            pat_file.write_text("---\nkind: broken\n---\n", encoding="utf8")
+            res_broken_entry = eval_policy("ISSUE-1", "small", "local")
+            self.assertEqual("waiting", res_broken_entry["status"], res_broken_entry)
+            self.assertEqual("policy_reference_unreadable", res_broken_entry["reason"])
+            self.assertIn("patterns/sync.md", res_broken_entry["unlock_condition"])
+
+            (know / "manifest.yaml").write_text("entries:\n  - path: ../escape.md\n    enabled: true\n", encoding="utf8")
+            res_broken_manifest = eval_policy("AR90001", "medium", "unspecified")
+            self.assertEqual("waiting", res_broken_manifest["status"], res_broken_manifest)
+            self.assertEqual("policy_reference_unreadable", res_broken_manifest["reason"])
+            self.assertIn("manifest.yaml", res_broken_manifest["unlock_condition"])

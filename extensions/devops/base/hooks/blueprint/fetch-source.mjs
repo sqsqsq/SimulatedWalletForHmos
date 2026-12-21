@@ -264,6 +264,32 @@ export default async function fetchSource(ctx) {
         evidence_strength: 'observed',
         extraction_method: isDocx ? 'docx-to-markdown' : (item.kind === 'system' ? 'requirement-system-fetch' : 'local-source-acquire'),
       };
+      const originName = String(item.origin ?? path.posix.basename(item.original_path || sourceRef)).replace(/\\/g, '/');
+      const originBytes = Number.isInteger(item.original_bytes)
+        ? item.original_bytes
+        : (item.original_path
+          ? fs.statSync(resolveAuthorizedPath(projectRoot, [materialDirAbs], item.original_path)).size
+          : item.actual_bytes);
+      const originImages = [];
+      const seenOriginImgs = new Set();
+      for (const asset of item.assets ?? []) {
+        const assetPath = String(asset?.path ?? '').replace(/\\/g, '/');
+        if (!assetPath || seenOriginImgs.has(assetPath)) continue;
+        seenOriginImgs.add(assetPath);
+        originImages.push({
+          source: String(asset.origin ?? path.posix.basename(assetPath)).replace(/\\/g, '/'),
+          path: assetPath,
+          sha256: `sha256:${asset.sha256}`,
+        });
+      }
+      originImages.sort((a, b) => a.path.localeCompare(b.path));
+      const originInfo = {
+        name: originName,
+        sha256: `sha256:${item.original_sha256}`,
+        bytes: originBytes,
+        ...(item.split_part ? { part: item.split_part, total_parts: item.split_total } : {}),
+        ...(originImages.length ? { images: originImages } : {}),
+      };
       return {
         item_id: itemId,
         kind: 'requirement',
@@ -275,8 +301,27 @@ export default async function fetchSource(ctx) {
           owner: item.authority?.owner || item.ticket || item.origin,
           formality,
         },
+        origin: originInfo,
       };
     });
+
+    const linkedAssetPaths = new Set(
+      readableItems.flatMap(it => (it.assets ?? []).map(a => String(a?.path ?? '').replace(/\\/g, '/')).filter(Boolean)),
+    );
+    const standaloneImages = [];
+    const seenStandalone = new Set();
+    for (const img of batch.images ?? []) {
+      const rel = String(img?.path ?? '').replace(/\\/g, '/');
+      if (!rel || linkedAssetPaths.has(rel) || seenStandalone.has(rel)) continue;
+      seenStandalone.add(rel);
+      standaloneImages.push({
+        source: String(img.origin ?? path.posix.basename(rel)).replace(/\\/g, '/'),
+        path: rel,
+        sha256: `sha256:${img.sha256}`,
+        ...(Number.isInteger(img.bytes) ? { bytes: img.bytes } : {}),
+      });
+    }
+    standaloneImages.sort((a, b) => a.path.localeCompare(b.path));
 
     const manifestAbs = resolveAuthorizedPath(
       projectRoot,
@@ -293,6 +338,7 @@ export default async function fetchSource(ctx) {
         materialized_at: batch.acquired_at,
       },
       items: manifestItems,
+      standalone_images: standaloneImages,
     };
     atomicWriteJson(manifestAbs, manifestDoc, { root: projectRoot, allowedRoots: [materialDirAbs] });
 
