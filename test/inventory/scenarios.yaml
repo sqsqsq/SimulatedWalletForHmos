@@ -392,6 +392,8 @@ scenarios:
   - test_run_measurement.py::S11ReadImageAndSubagentIsolation::test_segment_attribution_and_legacy_sibling_listing_regression
   - test_run_measurement.py::S11ReadImageAndSubagentIsolation::test_subagent_read_image_isolation_is_attributed_separately
   - test_run_measurement.py::S13NativeBlockerAndWaitOverlapAttribution::test_native_blockers_compound_attribution_and_truncated_partial_evidence
+  - test_run_measurement.py::S16OwnSessionAndStoreReview::test_own_session_is_allowed_and_store_root_waits_for_host_with_manifest
+  - test_run_measurement.py::S16OwnSessionAndStoreReview::test_own_session_is_allowed_without_manifest_by_directory_encoding
   - test_run_measurement.py::S01MeasurementAndAttributionTests::test_child_variable_shell_listing_and_non_guessing_variable_names
   - test_run_measurement.py::S01MeasurementAndAttributionTests::test_startup_gap_aware_cross_day_and_legacy_naive_provenance
 - id: S13-3

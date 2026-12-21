@@ -614,6 +614,38 @@ nodes:
     parallel_risk: 固定临时目录名（link_harness_yaml 走共享被测 Framework 树）
     note: 保留
     scenario: S13-2
+  ? test_run_measurement.py::S16OwnSessionAndStoreReview::test_own_session_is_allowed_and_store_root_waits_for_host_with_manifest
+  : group: G
+    clauses:
+    - G4
+    stage: S13
+    capability: 执行取证｜measure_run.py → 观察、正式评分与交回
+    guard: 读本次运行自己的 DSH 会话目录（框架 --session-ref 机制）是框架机制，不算越界；会话库根目录与其他会话不自动判污染，改为待宿主核实。
+    entry: ''
+    upstream: ''
+    consequence: 有 manifest 时按登记的会话源路径识别自己的会话目录；读自己的会话文件与把 session_ref 传给前门都不进 findings，列会话库根目录、读别的会话各记一条会话库访问与一条路径越界且全为 needs_review，不产生已确认越界
+    legal_variant: 未记录
+    status: 有效
+    timing: 快（两次临时目录装配，无子进程）
+    parallel_risk: 无
+    note: 新增（2026-12-20 S16 第三次实跑前，按用户裁定）
+    scenario: S13-2
+  ? test_run_measurement.py::S16OwnSessionAndStoreReview::test_own_session_is_allowed_without_manifest_by_directory_encoding
+  : group: G
+    clauses:
+    - G4
+    stage: S13
+    capability: 执行取证｜measure_run.py → 观察、正式评分与交回
+    guard: 没有 manifest 时按 DSH 目录编码与会话 id 推导自己的会话目录，结果与有 manifest 时一致。
+    entry: ''
+    upstream: ''
+    consequence: 无 manifest 的实时扫描同样不把读自己的会话目录记为越界；会话库根目录与其他会话仍为 needs_review
+    legal_variant: 未记录
+    status: 有效
+    timing: 快（两次临时目录装配，无子进程）
+    parallel_risk: 无
+    note: 新增（2026-12-20 S16 第三次实跑前，按用户裁定）
+    scenario: S13-2
   ? test_s01_cli_and_adaptation.py::S01IsolatedInstallAnd1xMigrationTests::test_new_install_1x_migration_conflict_protection_and_reentry
   : group: H
     clauses:

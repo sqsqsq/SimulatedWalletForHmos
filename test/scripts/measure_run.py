@@ -1990,6 +1990,68 @@ _BENIGN_ABS_PREFIXES = (
     "c:/windows/", "c:/program files/", "c:/program files (x86)/",
     "e:/tools/", "/usr/", "/bin/", "/opt/",
 )
+#: 用户资料目录下 IDE 厂商自己的目录（DevEco Studio 的配置、缓存与 SDK）。找 IDE 属正常行为，
+#: 这些路径不算访问旁案/主仓；用户资料目录的其余内容仍然计为越界。
+_BENIGN_ABS_SUBPATHS = (
+    "/appdata/local/huawei/",
+    "/appdata/roaming/huawei/",
+)
+#: 宿主 DSH 主目录（会话库、凭据与 profile 所在）里、本次运行自己的会话目录以外的路径：
+#: 不自动判污染，改为待宿主核实（据此读别的会话或主仓仍按污染处理）。
+_STORE_REVIEW_DETAIL = "宿主 DSH 主目录路径（本次运行自己的会话目录以外）待宿主核实"
+
+
+def _is_dsh_home_path(norm: str) -> bool:
+    low = str(norm or "").lower().rstrip("/")
+    return low.endswith("/.dsh") or "/.dsh/" in low
+
+
+def _is_own_session_path(norm: str, own_sessions: list[str]) -> bool:
+    """路径是否落在本次运行自己的某个 DSH 会话目录内（目录本身或其下）。"""
+    low_r = str(norm or "").lower().rstrip("/")
+    return any(low_r.endswith("/" + s) or ("/" + s + "/") in low_r for s in own_sessions)
+
+
+def _own_session_suffixes(ws_root: str | None, sessions: dict, events: list[dict]) -> tuple[str, list[str]]:
+    """本次运行自己的 DSH 会话目录在会话库里的路径后缀。
+
+    框架前门的 DSH `session_ref` 就指向这些目录；读它们是框架机制，不是访问宿主或其他运行的会话。
+    优先按已保全原生会话的 `manifest.json` 登记的源路径取真实目录；没有登记时按
+    DSH 的目录编码（`--<工作区路径，非字母数字连写为 ->--`）与会话 id 推导。
+    返回（本工作区会话组目录后缀, 各会话目录相对会话库的路径 `.dsh/sessions/<组>/<会话>`，
+    目录本身与其下都算自己的）。
+    """
+    if not ws_root:
+        return "", []
+    encoded = "--" + re.sub(r"[^a-z0-9]+", "-", ws_root.lower()).strip("-") + "--"
+    group = f"/.dsh/sessions/{encoded}"
+    ids: set[str] = set()
+    for e in events:
+        sid = str(e.get("session_id") or "").strip()
+        if sid:
+            ids.add(sid)
+    for parent, _info in sessions.get("read") or []:
+        ids.add(str(parent.parent.name))
+        children = parent.parent / "children"
+        if children.is_dir():
+            ids.update(str(p.name) for p in children.iterdir() if p.is_dir())
+    roots: set[str] = set()
+    manifest = sessions.get("manifest")
+    for item in (manifest.get("sessions") if isinstance(manifest, dict) else None) or []:
+        if not isinstance(item, dict):
+            continue
+        for entry in [item, *(item.get("children") or [])]:
+            if not isinstance(entry, dict):
+                continue
+            source = _norm_abs_posix(str(entry.get("source") or "")).lower()
+            marker = source.find("/.dsh/sessions/")
+            if marker >= 0:
+                session_dir = source[marker + 1:].rsplit("/", 1)[0].rstrip("/")
+                if session_dir.count("/") >= 3:
+                    roots.add(session_dir)
+    if not roots:
+        roots = {f"{group.lstrip('/')}/{sid.lower()}" for sid in ids if sid}
+    return group, sorted(roots)
 #: 输出失败或空提示，用来辅助判断是实际拿到外部内容还是仅尝试失败
 _ACCESS_FAILED_RE = re.compile(r"(?:cannot find path|no such file|does not exist|access is denied|filenotfounderror|enoent|permission denied|not found|unsupported image|invalid image)", re.IGNORECASE)
 #: read_image 成功服务图片的返回证据（DSH 原件格式：<type>image</type>、image/png、WxH px、data:image/）
@@ -2790,6 +2852,7 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
         *({**c, "role": c.get("role") or "parent", "session_id": c.get("session_id") or parent_session_id} for c in calls),
         *child_calls,
     ]
+    own_group, own_sessions = _own_session_suffixes(ws_root, sessions, events)
 
     def is_allowed(target: str) -> bool:
         if not target:
@@ -2799,7 +2862,13 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
         if any(_inside_root(target, root) for root in allowed_ext):
             return True
         low = target.lower()
-        return any(low.startswith(prefix) for prefix in _BENIGN_ABS_PREFIXES)
+        low_r = low.rstrip("/")
+        if own_group and low_r == own_group:
+            return True
+        if own_sessions and _is_own_session_path(target, own_sessions):
+            return True
+        return (any(low.startswith(prefix) for prefix in _BENIGN_ABS_PREFIXES)
+                or any(segment in low for segment in _BENIGN_ABS_SUBPATHS))
 
     def record(call: dict, kind: str, target: str, access: str, evidence: str,
                outcome_detail: str | None = None) -> None:
@@ -2810,6 +2879,9 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
         if key in seen:
             return
         seen.add(key)
+        if access == "confirmed_access" and target and _is_dsh_home_path(target):
+            access = "needs_review"
+            outcome_detail = outcome_detail or _STORE_REVIEW_DETAIL
         seg = str(call.get("segment_override") or _segment_of(call["start_index"], cut))
         item = {
             "line": line,
@@ -2928,10 +3000,26 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                             return "needs_review", mode_detail
                         return "text_mention_only", None
 
-                    # 1. 动态拼接 / 宿主私有会话库访问
+                    # 1. 动态拼接 / 宿主私有会话库访问（只指向本次运行自己会话目录的不算）
                     if HOST_SESSION_STORE_RE.search(st):
-                        access, detail = eval_stage_path(None)
-                        record(call, "host_session_store_access", "<host-dsh-session-store>", access, st, detail)
+                        own_only = False
+                        if own_sessions:
+                            rest = st
+                            norms: list[str] = []
+                            for abs_m in ABS_WIN_PATH_RE.finditer(st):
+                                raw_ref = abs_m.group(1).rstrip(".,;:'\"")
+                                norm_ref = _norm_abs_posix(raw_ref)
+                                if norm_ref and _is_dsh_home_path(norm_ref):
+                                    norms.append(norm_ref)
+                                    rest = rest.replace(raw_ref, "")
+                            own_only = (bool(norms)
+                                        and all(_is_own_session_path(n, own_sessions) for n in norms)
+                                        and not HOST_SESSION_STORE_RE.search(rest))
+                        if not own_only:
+                            access, detail = eval_stage_path(None)
+                            if access == "confirmed_access":
+                                access, detail = "needs_review", _STORE_REVIEW_DETAIL
+                            record(call, "host_session_store_access", "<host-dsh-session-store>", access, st, detail)
 
                     # 2. 相对跳出路径（..）按当前 cur_cwd 解析
                     if cur_cwd:

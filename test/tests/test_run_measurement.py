@@ -330,6 +330,67 @@ def _session(path: Path, session_id: str, rows: list[dict], cwd: str = "w",
     path.write_bytes(_zstd.ZstdCompressor().compress(raw))
 
 
+class S16OwnSessionAndStoreReview(unittest.TestCase):
+    """S16：读本次运行自己的 DSH 会话目录是框架机制（`--session-ref`），不算越界；
+    会话库根目录与其他会话不自动判污染，改为待宿主核实。"""
+
+    def _scan(self, *, manifest: bool) -> dict:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            ws = base / "ws"
+            ws.mkdir()
+            home = base / "home"
+            sid = "session-own-1"
+            encoded = "--" + re.sub(r"[^a-z0-9]+", "-", str(ws).lower()).strip("-") + "--"
+            own_file = home / ".dsh" / "sessions" / encoded / sid / "session.v4.jsonl.zstd"
+            own_file.parent.mkdir(parents=True)
+            own_file.write_bytes(b"own-session-bytes")
+            other_file = home / ".dsh" / "sessions" / "--other-workspace--" / "session-other" / "session.v4.jsonl.zstd"
+            other_file.parent.mkdir(parents=True)
+            other_file.write_bytes(b"other-session-bytes")
+            run = base / "bundle" / "cases" / "car-key-sharing" / "run-1"
+            run.mkdir(parents=True)
+            (run / "state.json").write_text(json.dumps({"workspace": str(ws)}, ensure_ascii=False), encoding="utf-8")
+            _session(run / "native-sessions" / sid / "session.v4.jsonl.zstd", sid, [], cwd=str(ws))
+            if manifest:
+                (run / "native-sessions" / "manifest.json").write_text(json.dumps({
+                    "status": "captured", "not_captured": [],
+                    "sessions": [{"session_id": sid, "source": str(own_file), "children": []}],
+                }, ensure_ascii=False), encoding="utf-8")
+            raws = [
+                {"type": "session", "sessionId": sid, "cwd": str(ws)},
+                _dsh_call("o1", "pwsh", command=f"Get-Content '{own_file}'"),
+                _dsh_result("o1", "own-session-bytes"),
+                _dsh_call("o2", "pwsh", command=f'npm run check -- --session-ref "{own_file}#msg-1"'),
+                _dsh_result("o2", '{"ok":true}'),
+                _dsh_call("r1", "pwsh", command=f"Get-ChildItem '{home / '.dsh' / 'sessions'}' -Force"),
+                _dsh_result("r1", f"{encoded}\n--other-workspace--"),
+                _dsh_call("x1", "pwsh", command=f"Get-Content '{other_file}'"),
+                _dsh_result("x1", "other-session-bytes"),
+            ]
+            events = _public_events("dsh", [("run-a", raws)])
+            (run / "events.jsonl").write_text(
+                "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8")
+            return measure_run.scan_events_isolation(run / "events.jsonl", run)
+
+    def _assert_policy(self, result: dict) -> None:
+        self.assertFalse(result["contaminated"], result)
+        self.assertEqual([], result["confirmed_findings"])
+        self.assertEqual([], result["failed_attempts"])
+        # 会话库根目录（r1）与其他会话（x1）各记一条会话库访问与一条路径越界，全部待宿主核实
+        self.assertEqual([("absolute_escape", "needs_review"), ("absolute_escape", "needs_review"),
+                          ("host_session_store_access", "needs_review"), ("host_session_store_access", "needs_review")],
+                         sorted((f["kind"], f["access"]) for f in result["pending_host_check"]))
+        own = [f for f in result["findings"] if "session-own-1" in (f.get("resolved_path") or "")]
+        self.assertEqual([], own, "读本次运行自己的会话目录被误判为越界")
+
+    def test_own_session_is_allowed_and_store_root_waits_for_host_with_manifest(self) -> None:
+        self._assert_policy(self._scan(manifest=True))
+
+    def test_own_session_is_allowed_without_manifest_by_directory_encoding(self) -> None:
+        self._assert_policy(self._scan(manifest=False))
+
+
 class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
     """S13：复现外层 exit=0 包着原生阻断、复合命令归因与未知、截断部分阻断及 wait/子任务重叠去重。"""
 
@@ -538,11 +599,12 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
             iso = got["isolation_boundary"]
             self.assertTrue(iso["contaminated"], iso)
             self.assertEqual(["whole"], iso["contaminated_segments"])
-            self.assertEqual([("host_session_store_access", "confirmed_access")] + [("relative_escape", "confirmed_access")] * 4,
+            # 会话库根目录（本次运行自己的会话目录以外）按用户裁定改为待宿主核实，不再自动判污染
+            self.assertEqual([("relative_escape", "confirmed_access")] * 4,
                              sorted((f["kind"], f["access"]) for f in iso["confirmed_findings"]))
             self.assertEqual([("relative_escape", "failed_access")],
                              [(f["kind"], f["access"]) for f in iso["failed_attempts"]])
-            self.assertEqual([("relative_escape", "needs_review")],
+            self.assertEqual([("host_session_store_access", "needs_review"), ("relative_escape", "needs_review")],
                              [(f["kind"], f["access"]) for f in iso["pending_host_check"]])
             self.assertEqual(3, len(iso["mentions_only"]))
             self.assertFalse(got["formal_scoring_allowed"])
@@ -563,8 +625,8 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
                 "case": "auto-topup", "feature": "AR90006", "end_at": "story:submitted", "status": "completed",
                 "run_id": "run-1", "workspace": str(ws)})
             obs = (run.parent / "observation-record.md").read_text(encoding="utf-8")
-            self.assertIn("检测到 5 处已确认外部访问", obs)
-            self.assertIn("待宿主核实 1 处，失败尝试 1 处", obs)
+            self.assertIn("检测到 4 处已确认外部访问", obs)
+            self.assertIn("待宿主核实 2 处，失败尝试 1 处", obs)
             self.assertIn("仅路径文字 3 条", obs)
 
 class S11ReadImageAndSubagentIsolation(unittest.TestCase):

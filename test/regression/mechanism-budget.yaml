@@ -958,3 +958,128 @@ total:
   target: 19211
   approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
   reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 19608、期末 19326。
+
+# 当前全量重写。原止点和旧版估算保留，逐步差额只用于复核实际职责。
+# G、X 为修订 4 的点估计。S01 前移的清单调整仍计 S04。测试与适配样件单列。
+# S15 合验和 S16 另行授权的实跑没有独立机制文件，见实施方案。
+active_review:
+  base: "73ef4b9ba"
+  source: "doc/plan/2.0.10/2026-12-19-DevOps全量重写/00-实施方案.md"
+  steps:
+    S01:
+      paths:
+        - devops/base/skills/story/SKILL.md
+        - devops/base/skills/story/rules/inbox_import.md
+        - devops/base/skills/story/scripts/core/story-cli.mjs
+        - devops/base/skills/story/templates/inbox-readme.md
+      G: [86, 86]
+      X: [36, 36]
+      first: test/tests/test_s02_materials_and_blueprint.py
+    S02:
+      paths:
+        - devops/base/hooks/shared/paths.mjs
+        - devops/base/skills/story/scripts/core/docx-svg.py
+        - devops/base/skills/story/scripts/core/materials.mjs
+      G: [890, 890]
+      X: [860, 860]
+      first: test/tests/test_s02_materials_and_blueprint.py
+    S03:
+      paths:
+        - devops/base/hooks/blueprint/fetch-source.mjs
+        - devops/base/hooks/shared/framework-access.mjs
+        - devops/base/skills/story/phases/meeting-read.md
+      G: [440, 440]
+      X: [560, 560]
+      first: test/tests/test_s02_materials_and_blueprint.py
+    S04:
+      paths:
+        - devops/base/hooks/shared/yaml.mjs
+        - devops/base/skills/story-adaptation/scripts/entries.mjs
+        - devops/manifest.yaml
+      G: [299, 299]
+      X: [249, 249]
+      first: test/tests/test_s01_cli_and_adaptation.py
+    S05:
+      paths:
+        - devops/base/skills/story-adaptation/SKILL.md
+        - devops/base/skills/story-adaptation/reference/knowledge-adaptation.md
+        - devops/base/skills/story-adaptation/reference/knowledge-review.md
+        - devops/base/skills/story-adaptation/reference/knowledge-topics.md
+        - devops/base/skills/story-adaptation/reference/upgrade-changes.md
+        - devops/base/skills/story-adaptation/scripts/adapt-scan.mjs
+      G: [858, 858]
+      X: [834, 834]
+      first: test/tests/test_adapt_ownership.py
+    S06:
+      paths:
+        - devops/base/hooks/shared/knowledge-task.mjs
+        - devops/base/hooks/shared/knowledge.mjs
+        - devops/base/skills/story/reference/knowledge/protocol.md
+      G: [395, 395]
+      X: [373, 373]
+      first: test/tests/test_knowledge_task.py
+    S07:
+      paths:
+        - devops/base/hooks/blueprint/author.md
+        - devops/base/skills/story/reference/evidence-rules.md
+      G: [44, 44]
+      X: [12, 12]
+      first: test/tests/test_knowledge_task.py
+    S08:
+      paths:
+        - devops/base/hooks/coding/author.md
+        - devops/base/hooks/testing/author.md
+        - devops/base/hooks/ut/author.md
+      G: [43, 43]
+      X: [15, 15]
+      first: test/tests/test_s05_cu_short_request_and_phases.py
+    S09:
+      paths:
+        - devops/base/skills/story/contracts/story-chapters.json
+        - devops/base/skills/story/phases/story-write.md
+        - devops/base/skills/story/scripts/core/story-doc.mjs
+        - devops/base/hooks/blueprint/story-policy.mjs
+      G: [464, 464]
+      X: [382, 382]
+      first: test/tests/test_s03_story_and_svg.py
+    S10:
+      paths:
+        - devops/base/skills/story/reference/svg.md
+        - devops/base/skills/story/scripts/core/figures.mjs
+        - devops/base/hooks/blueprint/story-tool.mjs
+      G: [422, 422]
+      X: [287, 287]
+      first: test/tests/test_figure_view.py
+    S11:
+      paths:
+        - devops/base/hooks/shared/reader-review-task.mjs
+        - devops/base/rules/story-reader-rules.yaml
+        - devops/base/skills/story/scripts/core/story-check.mjs
+        - devops/base/skills/story/phases/story-review.md
+      G: [170, 170]
+      X: [133, 133]
+      first: test/tests/test_s03_story_and_svg.py
+    S12:
+      paths:
+        - devops/base/skills/story/phases/update.md
+        - devops/base/skills/story/scripts/core/update.mjs
+      G: [362, 362]
+      X: [282, 282]
+      first: test/tests/test_s06_update_and_usage.py
+    S13:
+      paths:
+        - devops/base/hooks/blueprint/archive-story.mjs
+        - devops/base/skills/story/scripts/core/publish.mjs
+      G: [285, 285]
+      X: [164, 164]
+      first: test/tests/test_s04_review_and_publish.py
+    S14:
+      paths:
+        - devops/base/skills/story-stats/SKILL.md
+        - devops/base/skills/story-stats/scripts/stats.py
+        - devops/base/skills/story-stats/templates/report.md
+        - devops/base/skills/story/contracts/usage.json
+        - devops/base/skills/story/scripts/core/usage.mjs
+      G: [518, 518]
+      X: [384, 384]
+      first: test/tests/test_usage.py
