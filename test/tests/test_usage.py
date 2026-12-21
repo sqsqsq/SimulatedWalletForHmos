@@ -371,3 +371,195 @@ class WriteProtection(unittest.TestCase):
                 {"id": "invoke:run-c:inv-ac1", "step": "coding", "invoke_id": "inv-ac1", "kind": "invoke"},
                 {"id": "invoke:run-c:inv-vc1", "step": "review", "invoke_id": "inv-vc1", "kind": "invoke"},
             ], r05["actsC"])
+
+    def test_7_5_real_producer_reports_strict_r05_and_no_settlement_clock(self):
+        """7.5：用固定包真实无模型生产路径产出 compile-report.json 与 summary.json，验严格 R05 唯一归属、无目标/无改动/中大型阻断/缺原时间均零写入。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            ledger = root / "doc/usage.json"
+            src_w = root / "src/widget.ts"
+            src_w.parent.mkdir(parents=True, exist_ok=True)
+            src_w.write_text("export const widget = 'v1';\n", encoding="utf8")
+
+            # 构造真实的原生会话原件（供 compile.ts:runCompile 与 report-generator.ts:generateRequestScriptReport 使用）
+            claude_home = root / ".claude-home"
+            sess_file = claude_home / "projects" / "real-prod.jsonl"
+            sess_file.parent.mkdir(parents=True, exist_ok=True)
+            sess_file.write_text(
+                json.dumps({
+                    "type": "user", "uuid": "u-micro-1", "sessionId": "real-prod", "cwd": str(root),
+                    "timestamp": "2026-12-05T08:00:00Z",
+                    "message": {"role": "user", "content": "请直接修复 src/widget.ts 文案，不需要写 Story"},
+                }, ensure_ascii=False) + "\n",
+                encoding="utf8",
+            )
+            env_claude = {**os.environ, "CLAUDE_CONFIG_DIR": str(claude_home)}
+
+            # 1) 真实无模型生产者 1：runCompile --architecture-only（无 request_file，输出 intake_context.targets 与 intake_context.content_fingerprint）
+            harness = root / "framework" / "harness"
+            run_compile_js = (
+                "const [projectRoot, sessRef] = process.argv.slice(1);\n"
+                "const frameworkRoot = projectRoot + '/framework';\n"
+                "const { runCompile } = require('./scripts/compile.ts');\n"
+                "const res = runCompile({ projectRoot, frameworkRoot, sessionRef: sessRef, targets: ['src/widget.ts'], architectureOnly: true, reportDir: 'doc/reports/compile/real-1' });\n"
+                "console.log(JSON.stringify({ reportDir: res.reportDir, arch: res.architectureAnalyzed }));\n"
+            )
+            p_c1 = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e", run_compile_js, str(root), f"{sess_file}#u-micro-1"],
+                cwd=str(harness), env=env_claude, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, p_c1.returncode, p_c1.stdout + p_c1.stderr)
+            rep_real_rel = "doc/reports/compile/real-1/compile-report.json"
+            rep_real = json.loads((root / rep_real_rel).read_text(encoding="utf8"))
+            self.assertNotIn("request_file", rep_real)
+            self.assertNotIn("targets", rep_real, "无 request_file 时真实 compile.ts 不写顶层 targets，只写 intake_context.targets")
+            self.assertEqual(["src/widget.ts"], rep_real["intake_context"]["targets"])
+
+            s1 = invoke(root, "usage", "--finalize", "--direct", "--feature", "REAL-MICRO", "--evidence", rep_real_rel)
+            self.assertTrue(s1["recorded"] and s1["changed"], s1)
+            self.assertEqual("compile_report", s1["producer"])
+            self.assertIn("20261205T080000.000Z", s1["key"])
+            before_bytes = ledger.read_bytes()
+            # 同一份报告重收 -> 零增量
+            s1_dup = invoke(root, "usage", "--finalize", "--direct", "--feature", "REAL-MICRO", "--evidence", rep_real_rel)
+            self.assertFalse(s1_dup["changed"], s1_dup)
+            self.assertEqual(before_bytes, ledger.read_bytes())
+
+            # 修改同一文件后再次走真实 runCompile -> 新指纹产生增量
+            src_w.write_text("export const widget = 'v2-updated';\n", encoding="utf8")
+            p_c2 = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e",
+                 run_compile_js.replace("real-1", "real-2"), str(root), f"{sess_file}#u-micro-1"],
+                cwd=str(harness), env=env_claude, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, p_c2.returncode, p_c2.stdout + p_c2.stderr)
+            s2 = invoke(root, "usage", "--finalize", "--direct", "--feature", "REAL-MICRO", "--evidence", "doc/reports/compile/real-2/compile-report.json")
+            self.assertTrue(s2["changed"], s2)
+
+            # 2) 真实无模型生产者 2：report-generator.ts:generateRequestScriptReport 产出真实 summary.json + script-report.json
+            gen_req_js = (
+                "const fs = require('fs'), path = require('path'), crypto = require('crypto');\n"
+                "const [projectRoot] = process.argv.slice(1);\n"
+                "const frameworkRoot = projectRoot + '/framework';\n"
+                "const { generateRequestScriptReport } = require('./scripts/utils/report-generator.ts');\n"
+                "const reqDir = path.join(projectRoot, 'doc/reports/request/REAL-REQ/ut');\n"
+                "fs.mkdirSync(reqDir, { recursive: true });\n"
+                "const reqFile = path.join(reqDir, 'request.json');\n"
+                "const wPath = path.join(projectRoot, 'src/widget.ts');\n"
+                "const wSha = crypto.createHash('sha256').update(fs.readFileSync(wPath)).digest('hex');\n"
+                "const reqBody = { created_at: '2026-12-06T09:00:00Z', blueprint: { ref: { blueprint_id: 'REAL-REQ' } }, targets: ['src/widget.ts'] };\n"
+                "fs.writeFileSync(reqFile, JSON.stringify(reqBody, null, 2));\n"
+                "const reqSha = crypto.createHash('sha256').update(fs.readFileSync(reqFile)).digest('hex');\n"
+                "const ctx = {\n"
+                "  projectRoot, frameworkRoot, phase: 'ut', reportDir: reqDir,\n"
+                "  request: { requestFile: reqFile, request_sha256: reqSha, requested_result: 'implementation', baseline: null,\n"
+                "    bindings: [{ path: 'src/widget.ts', sha256: wSha }], inputs: {} },\n"
+                "  resolvedInputs: { values: {} },\n"
+                "};\n"
+                "const out = generateRequestScriptReport(ctx, [{ id: 'ut_pass', name: 'UT', status: 'PASS', severity: 'BLOCKER', details: 'ok' }]);\n"
+                "console.log(JSON.stringify(out));\n"
+            )
+            p_req = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e", gen_req_js, str(root)],
+                cwd=str(harness), env=env_claude, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, p_req.returncode, p_req.stdout + p_req.stderr)
+            sr_res = invoke(root, "usage", "--finalize", "--direct",
+                            "--request-file", "doc/reports/request/REAL-REQ/ut/request.json",
+                            "--evidence", "doc/reports/request/REAL-REQ/ut/summary.json")
+            self.assertTrue(sr_res["recorded"] and sr_res["changed"], sr_res)
+            self.assertEqual("request_report", sr_res["producer"])
+            sr_dup = invoke(root, "usage", "--finalize", "--direct",
+                            "--feature", "REAL-REQ",
+                            "--evidence", "doc/reports/request/REAL-REQ/ut/summary.json")
+            self.assertFalse(sr_dup["changed"], sr_dup)
+
+            # 3) 零写反例：无目标编译、无改动编译（comparison_candidates=[]）、中大型受阻交付借 --direct、无原时间开户
+            before_neg = ledger.read_bytes()
+            # (a) 无目标 compile-report
+            (root / "no-target.json").write_text(json.dumps({
+                "checks": [{"id": "coding_compile", "status": "PASS", "severity": "BLOCKER"}],
+                "execution": {"executed": True, "exitCode": 0, "durationMs": 5000},
+                "intake_context": {"session_id": "s1", "user": {"id": "u1", "timestamp": "2026-12-06T10:00:00Z"}, "targets": [], "content_fingerprint": "a" * 64},
+            }), encoding="utf8")
+            self.assertEqual("evidence_missing_targets", invoke(root, "usage", "--finalize", "--direct", "--feature", "NEG-1", "--evidence", "no-target.json", ok=False)["reason"])
+            # (b) 无改动 compile-report (comparison_candidates: [])
+            (root / "unchanged.json").write_text(json.dumps({
+                "checks": [{"id": "coding_compile", "status": "PASS", "severity": "BLOCKER"}],
+                "execution": {"executed": True, "exitCode": 0, "durationMs": 5000},
+                "comparison_candidates": [],
+                "intake_context": {"session_id": "s1", "user": {"id": "u1", "timestamp": "2026-12-06T10:00:00Z"}, "targets": ["src/widget.ts"], "content_fingerprint": "b" * 64},
+            }), encoding="utf8")
+            self.assertEqual("no_effective_changes", invoke(root, "usage", "--finalize", "--direct", "--feature", "NEG-2", "--evidence", "unchanged.json", ok=False)["reason"])
+            # (c) 中型完整交付借 --direct 结算 -> 拒绝
+            med_req = root / "doc/reports/request/MED-1/component-design/request.json"
+            med_req.parent.mkdir(parents=True, exist_ok=True)
+            med_req.write_text(json.dumps({
+                "created_at": "2026-12-06T10:00:00Z",
+                "blueprint": {"blueprint_id": "MED-1"},
+                "intake_context": {"session_id": "s1", "user": {"id": "u1", "timestamp": "2026-12-06T10:00:00Z"}, "policy": {"selected": "medium"}, "targets": ["src/widget.ts"]},
+            }), encoding="utf8")
+            (root / "med-comp.json").write_text(json.dumps({
+                "request_file": "doc/reports/request/MED-1/component-design/request.json",
+                "targets": ["src/widget.ts"], "content_fingerprint": "c" * 64,
+                "checks": [{"id": "coding_compile", "status": "PASS", "severity": "BLOCKER"}],
+                "execution": {"executed": True, "exitCode": 0, "durationMs": 5000},
+            }), encoding="utf8")
+            self.assertEqual("full_delivery_cannot_use_direct", invoke(root, "usage", "--finalize", "--direct", "--request-file", "doc/reports/request/MED-1/component-design/request.json", "--evidence", "med-comp.json", ok=False)["reason"])
+            # (d) 缺可信原始时间且无既有 .usage-id -> 拒绝以结算时刻开户
+            (root / "no-ts.json").write_text(json.dumps({
+                "checks": [{"id": "coding_compile", "status": "PASS", "severity": "BLOCKER"}],
+                "execution": {"executed": True, "exitCode": 0, "durationMs": 5000},
+                "intake_context": {"session_id": "s1", "user": {"id": "u1"}, "targets": ["src/widget.ts"], "content_fingerprint": "d" * 64},
+            }), encoding="utf8")
+            self.assertEqual("missing_origin_timestamp", invoke(root, "usage", "--finalize", "--direct", "--feature", "NEG-NOTS", "--evidence", "no-ts.json", ok=False)["reason"])
+            self.assertFalse((root / "doc/features/NEG-NOTS/.usage-id").exists(), "缺原时间绝不能按结算时刻建 .usage-id")
+            self.assertEqual(before_neg, ledger.read_bytes(), "四个零写反例均不得改动账本")
+
+            # 4) R05 严格归属：多条记录结果行相同、同作者会话或任意 quality_review 均不得误归因
+            strict_r05 = native(root, r"""
+              const faUrl = require("node:url").pathToFileURL(path.join(projectRoot,
+                "doc/extensions/devops/base/hooks/shared/framework-access.mjs"));
+              import(faUrl).then(({ extractWorkUnitAcceptedActivities }) => {
+                const mkOut = (runRel, invId, obj) => {
+                  const p = path.join(projectRoot, runRel, 'phases', 'work-unit-verifier', invId, 'construction-output.txt');
+                  fs.mkdirSync(path.dirname(p), { recursive: true });
+                  const text = JSON.stringify(obj);
+                  fs.writeFileSync(p, text, 'utf8');
+                  return {
+                    path: `phases/work-unit-verifier/${invId}/construction-output.txt`,
+                    sha256: require('node:crypto').createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex'),
+                  };
+                };
+                const runRel = 'doc/features/R05-AMB/goal-runs/run-amb';
+                const o1 = mkOut(runRel, 'inv-1', { results: [{ expectation: 0, status: 'satisfied', actual: 'a', evidence: ['x'] }] });
+                const o2 = mkOut(runRel, 'inv-2', { results: [{ expectation: 0, status: 'satisfied', actual: 'b', evidence: ['y'] }] });
+                const evs = [
+                  { type: 'agent_invoke_end', phase: 'work-unit-verifier', invoke_id: 'inv-1', provider_session_id: 'vs-1' },
+                  { type: 'work_unit_evidence', invoke_id: 'inv-1', candidate_sha256: 'cand-1', original: o1 },
+                  { type: 'agent_invoke_end', phase: 'work-unit-verifier', invoke_id: 'inv-2', provider_session_id: 'vs-2' },
+                  { type: 'work_unit_evidence', invoke_id: 'inv-2', candidate_sha256: 'cand-1', original: o2 },
+                ];
+                const amb = extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: 'run-amb', feature: 'R05-AMB', reportDir: runRel, events: evs,
+                  evidence: { candidateSha256: 'cand-1', completionEligible: true, workUnitResults: [{ expectation_number: 0, status: 'satisfied', evidence: ['x'] }] },
+                });
+                // 同作者会话的 verifier 不能归属
+                const evSame = [
+                  { type: 'agent_invoke_end', phase: 'work-unit-author', invoke_id: 'inv-a', provider_session_id: 'shared-sess' },
+                  { type: 'agent_invoke_end', phase: 'work-unit-verifier', invoke_id: 'inv-1', provider_session_id: 'shared-sess' },
+                  { type: 'work_unit_evidence', invoke_id: 'inv-1', candidate_sha256: 'cand-1', original: o1 },
+                ];
+                const sameSess = extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: 'run-amb', feature: 'R05-AMB', reportDir: runRel, events: evSame,
+                  evidence: { candidateSha256: 'cand-1', completionEligible: true, workUnitResults: [{ expectation_number: 0, status: 'satisfied', evidence: ['x'] }] },
+                });
+                console.log(JSON.stringify({ amb, sameSess }));
+              });
+            """)
+            self.assertEqual(1, len(strict_r05["amb"]))
+            self.assertEqual("unattributed", strict_r05["amb"][0]["kind"], strict_r05["amb"])
+            self.assertIsNone(strict_r05["amb"][0]["invoke_id"])
+            self.assertEqual(1, len(strict_r05["sameSess"]))
+            self.assertEqual("unattributed", strict_r05["sameSess"][0]["kind"], strict_r05["sameSess"])

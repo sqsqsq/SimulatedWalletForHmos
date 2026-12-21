@@ -413,3 +413,40 @@ class ExistingFigures(unittest.TestCase):
             """, feat)
             self.assertFalse(cross_res["ok"], cross_res)
             self.assertTrue(any("跨图" in p for p in cross_res["problems"]), cross_res)
+
+            # 6) 7.6 / R15: 已显示的 SVG 变成缺绑定（svg-unbound）后再次请求 --mode svg：保留原正文与原 SVG 不动，不写成 Mermaid 后宣称 kept
+            story_before_kept = story.read_text(encoding="utf8")
+            self.assertIn(f"![用户办理流程](figures/publish/{fid2}.svg)", story_before_kept)
+            unbound_svg.write_text(svg(), encoding="utf8")  # 移除 source-sha256 绑定
+            kept_displayed = invoke(root, "view", "--feature", feat, "--mode", "svg", "--id", fid2)
+            self.assertTrue(kept_displayed["kept"], kept_displayed)
+            self.assertFalse(kept_displayed["changed"], "缺同版依据时不得改写已显示 SVG 的正文块")
+            self.assertEqual(story_before_kept, story.read_text(encoding="utf8"), "已显示 SVG 保留原件，不回写成 Mermaid")
+
+            # 7) 7.6 / R02: story-tool 多输出依赖同一输入时先核可生成性，PNG 不可渲染时不落盘半截 SVG
+            tool_script = root / "doc/extensions/devops/base/hooks/blueprint/story-tool.mjs"
+            src_svg = froot / "AR/story-src/figures/atom.svg"
+            src_mmd = froot / "AR/story-src/figures/atom.mmd"
+            src_svg.write_text(svg(), encoding="utf8")
+            src_mmd.write_text("flowchart LR\nA-->B\n", encoding="utf8")
+            out_svg = froot / "AR/figures/publish/atom.svg"
+            out_bad = froot / "AR/story-src/views/atom.webp"
+            out_svg.unlink(missing_ok=True)
+            out_bad.unlink(missing_ok=True)
+            p_tool = subprocess.run(
+                [
+                    "node", str(tool_script),
+                    "--project-root", str(root),
+                    "--output-root", f"doc/features/{feat}",
+                    "--input", f"doc/features/{feat}/AR/story-src/figures/atom.svg",
+                    "--input", f"doc/features/{feat}/AR/story-src/figures/atom.mmd",
+                    "--output", f"doc/features/{feat}/AR/figures/publish/atom.svg",
+                    "--output", f"doc/features/{feat}/AR/story-src/views/atom.webp",
+                    "--allowed-write", f"doc/features/{feat}/AR/figures/publish/atom.svg",
+                    "--allowed-write", f"doc/features/{feat}/AR/story-src/views/atom.webp",
+                ],
+                cwd=root, capture_output=True, text=True, encoding="utf8", timeout=30,
+            )
+            self.assertNotEqual(0, p_tool.returncode)
+            self.assertEqual("unsupported_output_format", json.loads(p_tool.stdout)["reason"])
+            self.assertFalse(out_svg.exists(), "前置校验失败时不得先落盘第一个 SVG")

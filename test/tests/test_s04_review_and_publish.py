@@ -850,3 +850,65 @@ class ChannelBoundary(unittest.TestCase):
         self.assertEqual([backup],list(backup.parent.glob("*.md")))
         self.assertTrue(self.publish("--restore","--archive-id","lost")["verified"])
         self.assertEqual((b"A",b"C"),(self.remote.read_bytes(),self.story.read_bytes()))
+
+    def test_7_6_archive_story_preserves_safe_recovery_adapter_missing_reason(self):
+        """7.6 / R16：恢复渠道适配器缺失时保留安全原因与修复环境指引，不坍塌成 write_state_unknown 且不泄密。"""
+        archive_hook = self.root / "doc/extensions/devops/base/hooks/blueprint/archive-story.mjs"
+        # 先构造一次真实 pending 历史，再移除适配器测试恢复路径
+        self.send("rec-miss", fault="""
+          const call=m.callMcp;
+          m.callMcp=async (...args)=>{
+            const receipt=await call(...args);
+            if(args[1]==="putBody") throw Error("response lost");
+            return receipt;
+          };
+        """, ok=False)
+        pending_op = self.publish("--status")["pending"][0]
+        self.assertTrue(pending_op["id"])
+        adapter_dir = self.root / "doc/extensions/devops/adapters"
+        shutil.rmtree(adapter_dir)
+        core_payload = {
+            "locator": self.ticket,
+            "subject_id": self.ticket,
+            "request_file": "doc/reports/request/r1/component-design/request.json",
+            "basis": {"kind": "trivial", "sha256": "a" * 64},
+            "document": {"path": f"doc/features/{self.ticket}/AR/story.md", "sha256": hashlib.sha256(self.story.read_bytes()).hexdigest()},
+            "attachments": [],
+            "baseline": {"revision": "r1", "sha256": "b" * 64},
+        }
+        computed_op_id = hashlib.sha256(
+            json.dumps(core_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf8")
+        ).hexdigest()
+        (self.root / "doc/reports/request/r1/component-design").mkdir(parents=True, exist_ok=True)
+        payload = {
+            **core_payload,
+            "project_root": str(self.root),
+            "output_root": f"doc/features/{self.ticket}",
+            "operation_id": computed_op_id,
+            "receipt_path": "doc/reports/request/r1/component-design/archive.receipt.json",
+            "recover_only": True,
+        }
+        # 把 pending 记录挂上对应 operation_id 以命中最先恢复分支（同时覆盖 publish.json 与 publish-history/*.json）
+        src_dir = self.home / "AR/story-src"
+        candidates = list((src_dir / "publish-history").glob("*.json")) if (src_dir / "publish-history").is_dir() else []
+        if (src_dir / "publish.json").is_file():
+            candidates.append(src_dir / "publish.json")
+        patched = False
+        for hf in candidates:
+            doc = json.loads(hf.read_text(encoding="utf8"))
+            if doc.get("archive", {}).get("id") == pending_op["id"]:
+                doc["archive"]["operation_id"] = payload["operation_id"]
+                hf.write_text(json.dumps(doc), encoding="utf8")
+                patched = True
+        self.assertTrue(patched, f"未找到 pending_op={pending_op['id']} 对应历史文件: {candidates}")
+        proc = subprocess.run(
+            ["node", str(archive_hook)],
+            cwd=self.root, env=self.env, input=json.dumps(payload),
+            capture_output=True, text=True, encoding="utf8", timeout=30,
+        )
+        self.assertEqual(0, proc.returncode, proc.stderr)
+        res = json.loads(proc.stdout)
+        self.assertEqual("waiting", res["status"], res)
+        self.assertEqual("adapter_missing", res["reason"], res)
+        self.assertIn("修复", res["unlock_condition"])
+        self.assertIn("原件", res["unlock_condition"])

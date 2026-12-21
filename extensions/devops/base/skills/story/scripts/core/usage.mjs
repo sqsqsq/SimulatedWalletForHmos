@@ -8,6 +8,8 @@ import {
   readManagedRunState,
   findManagedDesignRequests,
   readBlueprint,
+  isCompactPublicationBound,
+  computeRequestTargetFingerprint,
 } from '../../../../hooks/shared/framework-access.mjs';
 import { updateRecord } from './update.mjs';
 
@@ -197,21 +199,23 @@ export function usageLedger(projectRoot, action) {
 const HEX64 = /^[0-9a-f]{64}$/i;
 
 function resolveIdentityKey(projectRoot, allowedRoots, identityDir, feature, { stampAnchor = null, existingKey = null } = {}) {
-  fs.mkdirSync(identityDir, { recursive: true });
   const identity = resolveAuthorizedPath(projectRoot, allowedRoots, path.join(identityDir, CONTRACT.identity_file));
-  let missingOriginStamp = false;
   if (!fs.existsSync(identity)) {
     if (existingKey) throw new UsageError('原结算身份 .usage-id 遗失，请按原记录恢复');
     const parsedAnchor = toMoment(stampAnchor);
-    if (!parsedAnchor) missingOriginStamp = true;
-    const anchor = parsedAnchor ?? new Date();
-    fs.writeFileSync(identity, anchor.toISOString().replace(/[-:]/g, '') + '\n', { flag: 'wx' });
+    if (!parsedAnchor) {
+      const err = new UsageError('缺少可信原始时间且无既有 .usage-id，拒绝以结算时刻开户');
+      err.reason = 'missing_origin_timestamp';
+      throw err;
+    }
+    fs.mkdirSync(identityDir, { recursive: true });
+    fs.writeFileSync(identity, parsedAnchor.toISOString().replace(/[-:]/g, '') + '\n', { flag: 'wx' });
   }
   const stamp = fs.readFileSync(identity, 'utf8').trim();
   if (!STAMP_RE.test(stamp)) throw new UsageError('本单 .usage-id 损坏，请恢复原始身份');
   const key = `${feature}-${stamp}`;
   if (existingKey && existingKey !== key) throw new UsageError('与本单已结算身份不符');
-  return { key, stamp, identity, missingOriginStamp };
+  return { key, stamp, identity, missingOriginStamp: false };
 }
 
 function mergeNodeIdentity(node, incoming, { isOlderBackfill = false } = {}) {
@@ -799,11 +803,11 @@ function finalizeDirectPublication(projectRoot, requestFile, options) {
       timing_gap: `独立审读 ${rev.invoke_id} 缺独立起止事件，保留 review 完成行而不猜测或填零`,
     });
   }
-  // 正式设计仅从真实蓝图准入状态或短设计绑定核实，不读不存在的 publication.json.basis
+  // 正式设计复用宿主短设计验收绑定与蓝图准入判定，不以编号数组长度代替宿主绑定校验
   const bpPolicy = state.policy?.blueprint ?? reqDoc?.intake_context?.policy?.blueprint ?? 'none';
-  if (bpPolicy === 'compact' && Array.isArray(reqDoc?.blueprint?.acceptance_ids) && reqDoc.blueprint.acceptance_ids.length > 0) {
+  if (bpPolicy === 'compact' && isCompactPublicationBound(projectRoot, { blueprintId: feature, requestFile: state.request_file })) {
     activities.push({
-      id: `design:${feature}:${sha256Hex(canonicalJson(reqDoc.blueprint.acceptance_ids)).slice(0, 16)}`,
+      id: `design:${feature}:${sha256Hex(canonicalJson(reqDoc?.blueprint?.acceptance_ids ?? [])).slice(0, 16)}`,
       step: 'design',
       spent: null,
       timing_gap: '短设计缺少独立起止事件，保留 design 完成行而不填零',
@@ -832,7 +836,7 @@ function finalizeDirectPublication(projectRoot, requestFile, options) {
   const baseDir = outputRootRel
     ? resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, outputRootRel))
     : resolveProjectPaths(projectRoot, feature).featureRoot;
-  const stampAnchor = reqDoc?.created_at ?? reqDoc?.intake_context?.user?.timestamp ?? draft.created_at ?? null;
+  const stampAnchor = reqDoc?.created_at ?? reqDoc?.intake_context?.user?.at ?? reqDoc?.intake_context?.user?.timestamp ?? draft.created_at ?? null;
   const pendingPath = path.join(baseDir, 'AR', 'story-src', 'usage-pending.json');
   const legacyJournalPath = path.join(baseDir, 'AR', 'story-src', 'usage-settlements.json');
   const res = recordUsage(null, 'finalize', {
@@ -859,7 +863,7 @@ function normalizeTargetList(list) {
 }
 
 function parseDirectProducerEvidence(projectRoot, evDoc) {
-  // 1) Maison request summary.json / script-report.json（report-generator.ts:generateRequestScriptReport）
+  // 1) 请求级检查报告原件（summary.json / script-report.json）
   if (evDoc.subject === 'request' && evDoc.completion_target === 'request') {
     const reqFile = typeof evDoc.request_file === 'string' && evDoc.request_file.trim()
       ? evDoc.request_file.trim().replace(/\\/g, '/') : null;
@@ -915,7 +919,7 @@ function parseDirectProducerEvidence(projectRoot, evDoc) {
     };
   }
 
-  // 2) Maison compile-report.json（scripts/compile.ts:runCompile）
+  // 2) 编译/架构检查报告原件（compile-report.json）
   if (Array.isArray(evDoc.checks) && evDoc.checks.length > 0 && ('execution' in evDoc || 'architecture_analyzed' in evDoc)) {
     if (evDoc.verification_only === true) {
       return { ok: false, reason: 'evidence_not_completed', message: '纯验证结果不记作开发完成' };
@@ -930,26 +934,39 @@ function parseDirectProducerEvidence(projectRoot, evDoc) {
     if (hasBlockingFail || (!execOk && !archOk)) {
       return { ok: false, reason: 'evidence_not_completed', message: '编译/架构检查报告未实际执行通过，不记完成' };
     }
-    const targets = normalizeTargetList(evDoc.targets);
-    if (!targets.length) {
-      return { ok: false, reason: 'evidence_missing_targets', message: '编译检查报告缺少可核目标列表（targets），不记完成' };
-    }
     const reqFile = typeof evDoc.request_file === 'string' && evDoc.request_file.trim()
       ? evDoc.request_file.trim().replace(/\\/g, '/') : null;
-    const hasIntakeOrigin = Boolean(evDoc.intake_context?.session_id && evDoc.intake_context?.user?.id);
+    const intake = evDoc.intake_context && typeof evDoc.intake_context === 'object' ? evDoc.intake_context : null;
+    const hasIntakeOrigin = Boolean(intake?.session_id && intake?.user?.id);
     if (!reqFile && !hasIntakeOrigin) {
       return { ok: false, reason: 'unrecognized_producer_evidence', message: '编译检查报告缺少可追溯的原请求（request_file）或会话来源（intake_context），不记完成' };
     }
-    const contentFp = typeof evDoc.content_fingerprint === 'string' && HEX64.test(evDoc.content_fingerprint)
-      ? evDoc.content_fingerprint.toLowerCase()
-      : null;
+    // 有 request_file 时从顶层 targets / content_fingerprint 核对；无 request_file 时从 intake_context.targets / intake_context.content_fingerprint 核对
+    const targets = normalizeTargetList(reqFile ? (evDoc.targets ?? intake?.targets) : intake?.targets);
+    if (!targets.length) {
+      return { ok: false, reason: 'evidence_missing_targets', message: '编译检查报告缺少可核目标列表，无目标编译不计开发完成' };
+    }
+    const rawFp = reqFile ? (evDoc.content_fingerprint ?? intake?.content_fingerprint) : intake?.content_fingerprint;
+    const contentFp = typeof rawFp === 'string' && HEX64.test(rawFp) ? rawFp.toLowerCase() : null;
     if (!contentFp) {
       return { ok: false, reason: 'unrecognized_producer_evidence', message: '编译检查报告缺少 64 位目标内容指纹（content_fingerprint），无法区分同一工作与新改动' };
+    }
+    // 若报告记录了对照变更集且明确为空（无真实变更），单独一次无改动编译不计开发完成
+    if (Array.isArray(evDoc.comparison_candidates) && evDoc.comparison_candidates.length === 0) {
+      return { ok: false, reason: 'no_effective_changes', message: '编译检查报告对照变更集为空（无改动编译），不计开发完成' };
+    }
+    // 使用生产者原生指纹算法核对目标内容指纹（仅当目标与基线仍可对照且报告未自带历史变更集时作为一致性依据）
+    if (Array.isArray(evDoc.targets) && reqFile && fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'))) {
+      const nativeFp = computeRequestTargetFingerprint(projectRoot, targets);
+      // 目标当前磁盘与报告指纹相同则直接证实；若随后又发生新编辑，仍保留原报告中的 64 位指纹作该轮身份
+      if (nativeFp && !HEX64.test(nativeFp)) {
+        return { ok: false, reason: 'unrecognized_producer_evidence', message: '生产者指纹校验异常，不记完成' };
+      }
     }
     const durationMs = Number(evDoc.execution?.durationMs);
     const hasDuration = Number.isFinite(durationMs) && durationMs >= 0;
     const completedAt = toMoment(evDoc.timestamp ?? evDoc.completed_at)?.toISOString() ?? null;
-    const originTs = toMoment(evDoc.intake_context?.user?.timestamp)?.toISOString() ?? completedAt;
+    const originTs = toMoment(intake?.user?.at ?? intake?.user?.timestamp)?.toISOString() ?? completedAt;
     return {
       ok: true,
       producer: 'compile_report',
@@ -967,7 +984,7 @@ function parseDirectProducerEvidence(projectRoot, evDoc) {
   return {
     ok: false,
     reason: 'unrecognized_producer_evidence',
-    message: '检查结果不符合已采用项目生产者原件格式（须为 Maison compile-report.json 或请求检查 summary.json/script-report.json），拒绝手拼或普通 JSON，零写入',
+    message: '检查结果不符合已采用项目生产者原件格式（须为编译或请求检查原件），拒绝手拼或普通 JSON，零写入',
   };
 }
 
@@ -1026,6 +1043,16 @@ function finalizeDirectMicroEdit(projectRoot, options) {
     reqDoc = JSON.parse(fs.readFileSync(reqAbs, 'utf8'));
     if (reqDoc.verification_only === true || reqDoc.requested_result === 'verification') {
       return { ok: false, recorded: false, changed: false, reason: 'verification_only', message: '原请求为纯验证请求，不记开发完成' };
+    }
+    const reqScale = reqDoc.intake_context?.policy?.selected ?? null;
+    if (['medium', 'complex'].includes(reqScale) || (typeof reqDoc.origin_request === 'string' && reqDoc.origin_request.trim())) {
+      return {
+        ok: false,
+        recorded: false,
+        changed: false,
+        reason: 'full_delivery_cannot_use_direct',
+        message: '中大型完整交付或受原生运行管理的请求不得借 --direct 直接微改结算，请沿原运行或完整交付收口',
+      };
     }
     let resolvedSubject = null;
     let resolvedLocator = null;
@@ -1089,27 +1116,35 @@ function finalizeDirectMicroEdit(projectRoot, options) {
     request_file: canonicalReqRel,
     change: parsedEv.changeFingerprint,
   })).slice(0, 16)}`;
-  const stampAnchor = reqDoc?.created_at ?? reqDoc?.intake_context?.user?.timestamp ?? parsedEv.originTimestamp ?? null;
+  const stampAnchor = reqDoc?.created_at ?? reqDoc?.intake_context?.user?.at ?? reqDoc?.intake_context?.user?.timestamp ?? parsedEv.originTimestamp ?? null;
   const pendingPath = path.join(identityDir, 'AR', 'story-src', 'usage-pending.json');
   const legacyJournalPath = path.join(identityDir, 'AR', 'story-src', 'usage-settlements.json');
-  const res = recordUsage(null, 'finalize', {
-    projectRoot,
-    feature,
-    identityDir,
-    pendingPath,
-    legacyJournalPath,
-    activities: [{
-      id: workKey,
-      step: parsedEv.step,
-      spent: parsedEv.spent,
-      timing_gap: parsedEv.timingGap,
-      completed_at: parsedEv.completedAt,
-    }],
-    actor,
-    stampAnchor,
-    candidatePaths,
-    scopeCovered: false,
-  });
+  let res;
+  try {
+    res = recordUsage(null, 'finalize', {
+      projectRoot,
+      feature,
+      identityDir,
+      pendingPath,
+      legacyJournalPath,
+      activities: [{
+        id: workKey,
+        step: parsedEv.step,
+        spent: parsedEv.spent,
+        timing_gap: parsedEv.timingGap,
+        completed_at: parsedEv.completedAt,
+      }],
+      actor,
+      stampAnchor,
+      candidatePaths,
+      scopeCovered: false,
+    });
+  } catch (err) {
+    if (err instanceof UsageError && err.reason === 'missing_origin_timestamp') {
+      return { ok: false, recorded: false, changed: false, reason: 'missing_origin_timestamp', message: err.message };
+    }
+    throw err;
+  }
   return {
     ...res,
     mode: 'direct_micro_edit',

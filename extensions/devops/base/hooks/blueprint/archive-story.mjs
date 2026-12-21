@@ -14,6 +14,13 @@ export default async function archive(input) {
         unlock_condition: String(error.message || '发送前条件未满足，未发出写入。'),
       };
     }
+    if (['adapter_missing', 'adapter_load_failed'].includes(error?.reason)) {
+      return {
+        status: 'waiting',
+        reason: error.reason,
+        unlock_condition: '目标环境渠道适配器不可用；请先修复环境适配器后再按原操作核对远端原件，保留现状且不重复发送。',
+      };
+    }
     return {
       status: 'waiting',
       reason: 'write_state_unknown',

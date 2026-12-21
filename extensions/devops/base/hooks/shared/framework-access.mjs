@@ -619,18 +619,6 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
     const r = path.relative(outAbs, docAbs);
     if (!r || r.startsWith('..') || path.isAbsolute(r)) outputRootMismatch = true;
   }
-  const explicitAttachments = new Set();
-  for (const list of [
-    prepared.intake?.authorized_attachments,
-    prepared.intake?.explicit_attachments,
-    pubDoc?.explicit_attachments,
-  ]) {
-    if (!Array.isArray(list)) continue;
-    for (const entry of list) {
-      const name = typeof entry === 'string' ? entry.trim() : (typeof entry?.remote_name === 'string' ? entry.remote_name.trim() : '');
-      if (name) explicitAttachments.add(name);
-    }
-  }
   return {
     request_file: rel(native.root, prepared.requestFile),
     blueprint_id: effectiveBpId || null,
@@ -641,7 +629,6 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
     material_sources: prepared.materialSources ?? [],
     current_scope_items: prepared.currentScopeItems ?? [],
     formal_requirement_items: prepared.formalRequirementItems ?? [],
-    explicit_attachments: [...explicitAttachments],
     policy: prepared.intake?.policy ?? null,
     design_intent: prepared.intake?.design_intent ?? null,
     output_root: outputRoot,
@@ -655,6 +642,36 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
     attachments,
     requires_reference_evidence: requiresRefEvidence,
   };
+}
+
+/** 复用宿主短设计验收绑定判定，不另行按编号数组长度推断。 */
+export function isCompactPublicationBound(projectRoot, { blueprintId = null, requestFile }) {
+  if (!requestFile) return false;
+  try {
+    const native = loadNative(projectRoot);
+    const pubMod = native.module('scripts/utils/design-publication.ts');
+    if (typeof pubMod.compactPublicationBound !== 'function') return false;
+    return Boolean(pubMod.compactPublicationBound({
+      projectRoot: native.root,
+      frameworkRoot: native.frameworkRoot,
+      blueprintId: String(blueprintId ?? ''),
+      requestFile,
+    }));
+  } catch {
+    return false;
+  }
+}
+
+/** 复用生产者原生目标指纹算法核对目标集合。 */
+export function computeRequestTargetFingerprint(projectRoot, files = []) {
+  try {
+    const native = loadNative(projectRoot);
+    const intakeMod = native.module('scripts/utils/request-intake.ts');
+    if (typeof intakeMod.requestTargetFingerprint !== 'function') return null;
+    return intakeMod.requestTargetFingerprint(native.root, files);
+  } catch {
+    return null;
+  }
 }
 
 /** 核验蓝图评审投影（用于独立归档核对 design-review.md）。 */
@@ -840,19 +857,29 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
   if (!isVerifyOnly && evidence?.completionEligible === true) {
     const deliveredSet = new Set((deliveredChanges ?? []).map(row => String(typeof row === 'string' ? row : (row?.path ?? '')).replace(/\\/g, '/')).filter(Boolean));
     if (deliveredSet.size > 0) {
-      const seenAuthor = new Set();
-      const authorInvokes = [];
+      const invByPath = new Map();
       for (const ev of events ?? []) {
         if (!ev || ev.type !== 'phase_write_observed' || ev.phase !== 'work-unit-author') continue;
         const invId = typeof ev.invoke_id === 'string' && ev.invoke_id.trim() ? ev.invoke_id.trim() : null;
-        if (!invId || seenAuthor.has(invId)) continue;
-        if (eventOwnedPaths(ev, 'work-unit-author').some(p => deliveredSet.has(p))) {
-          seenAuthor.add(invId);
-          authorInvokes.push(invId);
+        if (!invId) continue;
+        for (const p of eventOwnedPaths(ev, 'work-unit-author')) {
+          if (!deliveredSet.has(p)) continue;
+          if (!invByPath.has(p)) invByPath.set(p, new Set());
+          invByPath.get(p).add(invId);
         }
       }
-      if (authorInvokes.length) {
-        for (const invId of authorInvokes) {
+      // 只有每个已交付路径能唯一归属到单次作者调用，才按调用归时；同路径多调用无法分摊时记未归属+计时缺口
+      const uniqueAuthors = new Set();
+      let authorAmbiguous = invByPath.size === 0;
+      for (const invs of invByPath.values()) {
+        if (invs.size !== 1) {
+          authorAmbiguous = true;
+          break;
+        }
+        uniqueAuthors.add([...invs][0]);
+      }
+      if (!authorAmbiguous && uniqueAuthors.size > 0) {
+        for (const invId of uniqueAuthors) {
           out.push({ id: `invoke:${runId}:${invId}`, step: 'coding', invoke_id: invId, kind: 'invoke' });
         }
       } else {
@@ -861,7 +888,7 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
           step: 'coding',
           invoke_id: null,
           kind: 'unattributed',
-          timing_gap: `工作单元 ${runId} 存在已交付变更，但宿主未将其归属到具体作者调用，保留 coding 完成行而不填零`,
+          timing_gap: `工作单元 ${runId} 存在已交付变更，但无法从原生记录唯一归属到具体作者调用，保留 coding 完成行而不填零`,
         });
       }
     }
@@ -869,52 +896,101 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
 
   const acceptedResults = (Array.isArray(evidence?.workUnitResults) ? evidence.workUnitResults : [])
     .filter(r => r && (r.status === 'satisfied' || r.status === 'counterexample'));
-  const acceptedQuality = (Array.isArray(evidence?.qualityDefects) && evidence.qualityDefects.length > 0)
-    || (Array.isArray(evidence?.qualitySuggestions) && evidence.qualitySuggestions.length > 0);
+  const acceptedDefects = Array.isArray(evidence?.qualityDefects) ? evidence.qualityDefects : [];
+  const acceptedSuggestions = Array.isArray(evidence?.qualitySuggestions) ? evidence.qualitySuggestions : [];
+  const acceptedQuality = acceptedDefects.length > 0 || acceptedSuggestions.length > 0;
   if (acceptedResults.length > 0 || acceptedQuality) {
-    const resultByNum = new Map(acceptedResults.map(r => [r.expectation_number, r]));
+    const candidateSha = typeof evidence?.candidateSha256 === 'string' && evidence.candidateSha256.trim()
+      ? evidence.candidateSha256.trim() : null;
     const issuesByInvoke = evidence?.judgmentIssues && typeof evidence.judgmentIssues === 'object'
       ? evidence.judgmentIssues : {};
-    const acceptedVerifierInvokes = [];
-    const seenVerifiers = new Set();
+    const authorSessions = new Set(
+      (events ?? [])
+        .filter(e => e?.phase === 'work-unit-author' && typeof e?.provider_session_id === 'string' && e.provider_session_id.trim())
+        .map(e => e.provider_session_id.trim()),
+    );
+    const verifierEnds = new Map();
+    const verifierSettled = new Map();
     for (const ev of events ?? []) {
-      if (!ev || ev.type !== 'work_unit_evidence' || typeof ev.invoke_id !== 'string' || !ev.invoke_id.trim()) continue;
-      const invId = ev.invoke_id.trim();
-      if (seenVerifiers.has(invId)) continue;
-      if (evidence?.candidateSha256 && ev.candidate_sha256 && ev.candidate_sha256 !== evidence.candidateSha256) continue;
-      if (!ev.original?.path || !ev.original?.sha256) continue;
-      const origAbs = path.resolve(runDir, ev.original.path);
-      if (!fs.existsSync(origAbs) || !fs.statSync(origAbs).isFile()) continue;
-      const origBytes = fs.readFileSync(origAbs);
-      if (sha256Hex(origBytes) !== ev.original.sha256) continue;
-      const parsed = parseReplyJson(origBytes.toString('utf8'));
-      const replyRows = Array.isArray(parsed?.results) ? parsed.results : [];
-      const hasIssues = Array.isArray(issuesByInvoke[invId]) && issuesByInvoke[invId].length > 0;
-      const matchedAcceptedRow = replyRows.some(row => {
-        if (!row || (row.status !== 'satisfied' && row.status !== 'counterexample')) return false;
-        const target = resultByNum.get(row.expectation);
-        if (!target || target.status !== row.status) return false;
-        if (!hasIssues) return true;
-        const rowEv = new Set(Array.isArray(row.evidence) ? row.evidence : []);
-        return Array.isArray(target.evidence) && target.evidence.some(e => rowEv.has(e));
-      });
-      const matchedQuality = !hasIssues && acceptedQuality && parsed?.quality_review && typeof parsed.quality_review === 'object';
-      if (matchedAcceptedRow || matchedQuality) {
+      if (!ev || typeof ev.invoke_id !== 'string' || !ev.invoke_id.trim()) continue;
+      const id = ev.invoke_id.trim();
+      if (ev.type === 'agent_invoke_end' && ev.phase === 'work-unit-verifier') verifierEnds.set(id, ev);
+      if (ev.type === 'agent_process_settled') verifierSettled.set(id, ev);
+    }
+    const hasLifecycleEnds = verifierEnds.size > 0;
+
+    // 仅收集具备候选摘要匹配、独立会话、无判词缺陷且原件摘要校验通过的候审核验调用
+    const candidates = [];
+    const seenVerifiers = new Set();
+    if (candidateSha) {
+      for (const ev of events ?? []) {
+        if (!ev || ev.type !== 'work_unit_evidence' || typeof ev.invoke_id !== 'string' || !ev.invoke_id.trim()) continue;
+        const invId = ev.invoke_id.trim();
+        if (seenVerifiers.has(invId)) continue;
+        if (ev.candidate_sha256 !== candidateSha) continue;
+        if (Array.isArray(issuesByInvoke[invId]) && issuesByInvoke[invId].length > 0) continue;
+        if (hasLifecycleEnds) {
+          const endEv = verifierEnds.get(invId);
+          if (!endEv) continue;
+          const vSess = endEv.provider_session_id ?? verifierSettled.get(invId)?.provider_session_id ?? null;
+          if (vSess && authorSessions.has(vSess)) continue;
+        }
+        if (!ev.original?.path || !ev.original?.sha256) continue;
+        const origAbs = path.resolve(runDir, ev.original.path);
+        if (!fs.existsSync(origAbs) || !fs.statSync(origAbs).isFile()) continue;
+        const origBytes = fs.readFileSync(origAbs);
+        if (sha256Hex(origBytes) !== ev.original.sha256) continue;
+        const parsed = parseReplyJson(origBytes.toString('utf8'));
+        if (!parsed || typeof parsed !== 'object') continue;
         seenVerifiers.add(invId);
-        acceptedVerifierInvokes.push(invId);
+        candidates.push({ invId, parsed });
       }
     }
-    if (acceptedVerifierInvokes.length) {
-      for (const invId of acceptedVerifierInvokes) {
+
+    // 按被采信结果逐条检查是否能唯一归属到单次调用；多条记录结果行相同或仅有任意 quality_review 时一律判不可归属
+    const attributedInvokes = new Set();
+    let verifierAmbiguous = false;
+    for (const target of acceptedResults) {
+      const owners = candidates.filter(({ parsed }) => {
+        const rows = Array.isArray(parsed.results) ? parsed.results : [];
+        return rows.some(row => row && row.expectation === target.expectation_number && row.status === target.status);
+      });
+      if (owners.length === 1) {
+        attributedInvokes.add(owners[0].invId);
+      } else {
+        verifierAmbiguous = true;
+      }
+    }
+    if (acceptedQuality) {
+      const defectKeys = new Set(acceptedDefects.map(d => String(d?.counterexample ?? d?.location ?? '').trim()).filter(Boolean));
+      const suggKeys = new Set(acceptedSuggestions.map(s => String(s?.suggestion ?? s?.location ?? '').trim()).filter(Boolean));
+      const qOwners = candidates.filter(({ parsed }) => {
+        const qr = parsed.quality_review;
+        if (!qr || typeof qr !== 'object') return false;
+        const defs = Array.isArray(qr.defects) ? qr.defects : [];
+        const sugs = Array.isArray(qr.suggestions) ? qr.suggestions : [];
+        const hitDef = defectKeys.size > 0 && defs.some(d => defectKeys.has(String(d?.counterexample ?? d?.location ?? '').trim()));
+        const hitSug = suggKeys.size > 0 && sugs.some(s => suggKeys.has(String(s?.suggestion ?? s?.location ?? '').trim()));
+        return hitDef || hitSug;
+      });
+      if (qOwners.length === 1) {
+        attributedInvokes.add(qOwners[0].invId);
+      } else {
+        verifierAmbiguous = true;
+      }
+    }
+
+    if (!verifierAmbiguous && attributedInvokes.size > 0) {
+      for (const invId of attributedInvokes) {
         out.push({ id: `invoke:${runId}:${invId}`, step: 'review', invoke_id: invId, kind: 'invoke' });
       }
     } else {
       out.push({
-        id: `review:${feature}:${runId}:${evidence?.candidateSha256 || 'current'}`,
+        id: `review:${feature}:${runId}:${candidateSha || 'current'}`,
         step: 'review',
         invoke_id: null,
         kind: 'unattributed',
-        timing_gap: `工作单元 ${runId} 已有被采信的独立判词，但宿主未将判词归属到具体核验调用，保留 review 完成行而不填零`,
+        timing_gap: `工作单元 ${runId} 已有被采信的独立判词，但无法从原生记录唯一归属到具体核验调用，保留 review 完成行而不填零`,
       });
     }
   }

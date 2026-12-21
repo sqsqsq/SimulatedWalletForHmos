@@ -180,6 +180,14 @@ export default async function runStoryLocalTool(payload = {}) {
       verifiedSvgs.set(inp.rel, boundMmdSha ? stampSourceBinding(rawBytes, boundMmdSha) : rawBytes);
     }
 
+    // 先对所有目标格式与依赖同一输入的可生成性做前置预检，全部通过后再落盘，失败时清晰报告任何已落盘件
+    for (const out of outputs) {
+      const outExt = path.extname(out.rel).toLowerCase();
+      if (outExt !== '.svg' && outExt !== '.png') {
+        return waiting('unsupported_output_format', `SVG 输入仅支持输出 .svg 或 .png，读到：${out.rel}`);
+      }
+    }
+
     const needsPng = outputs.some(o => path.extname(o.rel).toLowerCase() === '.png');
     let sharpLoader = null;
     if (needsPng) {
@@ -192,35 +200,47 @@ export default async function runStoryLocalTool(payload = {}) {
       }
     }
 
-    const produced = [];
+    const plannedWrites = [];
     for (let idx = 0; idx < outputs.length; idx++) {
       const out = outputs[idx];
       const src = svgInputs.length === outputs.length ? svgInputs[idx] : svgInputs[0];
       const svgBytes = verifiedSvgs.get(src.rel);
       const outExt = path.extname(out.rel).toLowerCase();
       if (outExt === '.svg') {
-        const sha = writeVerifiedBytes(out.abs, svgBytes);
-        produced.push(out.rel);
-        observations.push(`${out.rel}：已校验并写入正式 SVG（sha256:${sha.slice(0, 16)}${boundMmdSha ? `，绑定图源 ${boundMmdSha.slice(0, 12)}` : ''}）`);
-      } else if (outExt === '.png') {
+        plannedWrites.push({ out, src, kind: 'svg', bytes: svgBytes });
+      } else {
         try {
           const instance = sharpLoader.sharp(svgBytes);
           const pngBuf = await instance.png().toBuffer();
           if (!pngBuf?.length) {
-            return waiting('render_failed', `本地 sharp 渲染 ${src.rel} 返回空字节，未写入占位图。`);
+            return waiting('render_failed', `本地 sharp 渲染 ${src.rel} 返回空字节，未写入任何目标文件。`);
           }
           const meta = typeof sharpLoader.sharp(pngBuf).metadata === 'function'
             ? await sharpLoader.sharp(pngBuf).metadata().catch(() => ({}))
             : {};
           const dims = meta?.width && meta?.height ? `${meta.width}x${meta.height}` : `${pngBuf.length}B`;
-          writeVerifiedBytes(out.abs, pngBuf);
-          produced.push(out.rel);
-          observations.push(`${out.rel}：已由 ${src.rel} 经本地 sharp 渲染为 PNG（${dims}），请按交付宽度核对文字与裁切`);
+          plannedWrites.push({ out, src, kind: 'png', bytes: pngBuf, dims });
         } catch (e) {
-          return waiting('render_failed', `本地 sharp 渲染 ${src.rel} 失败（${e?.message ?? e}），保留原图未写入占位图。`);
+          return waiting('render_failed', `本地 sharp 渲染 ${src.rel} 失败（${e?.message ?? e}），未写入任何目标文件。`);
         }
-      } else {
-        return waiting('unsupported_output_format', `SVG 输入仅支持输出 .svg 或 .png，读到：${out.rel}`);
+      }
+    }
+
+    const produced = [];
+    for (const plan of plannedWrites) {
+      try {
+        const sha = writeVerifiedBytes(plan.out.abs, plan.bytes);
+        produced.push(plan.out.rel);
+        if (plan.kind === 'svg') {
+          observations.push(`${plan.out.rel}：已校验并写入正式 SVG（sha256:${sha.slice(0, 16)}${boundMmdSha ? `，绑定图源 ${boundMmdSha.slice(0, 12)}` : ''}）`);
+        } else {
+          observations.push(`${plan.out.rel}：已由 ${plan.src.rel} 经本地 sharp 渲染为 PNG（${plan.dims}），请按交付宽度核对文字与裁切`);
+        }
+      } catch (e) {
+        return {
+          ...waiting('write_failed', `写入 ${plan.out.rel} 失败（${e?.message ?? e}）${produced.length ? `；已落盘文件：${produced.join('、')}` : '；尚未写入文件'}`),
+          written_outputs: produced,
+        };
       }
     }
     return { status: 'success', outputs: produced, observations };

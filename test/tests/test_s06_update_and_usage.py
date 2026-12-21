@@ -508,3 +508,33 @@ class Update(unittest.TestCase):
             data={"targets": views_targets},
         )
         self.assertEqual(views_targets, ok_targets["targets"])
+
+        # 5) 7.6 / R12: 部分交件（附件有 ownedAfter 而 AR/story.md 发生无归属改动）时 restore 阻断并保留现场，绝不标整轮 restored
+        att = self.home / "AR/attachments/part.md"
+        att.parent.mkdir(parents=True, exist_ok=True)
+        att.write_text("before-part\n", encoding="utf8")
+        self.action("inputs", "--request", "部分交件测试", uid="partial-own", data={"targets": [STORY, "AR/attachments/part.md"]})
+        att.write_text("after-part\n", encoding="utf8")
+        self.story.write_text(self.story.read_text(encoding="utf8") + "\n人工未登记改稿。\n", encoding="utf8")
+        # 只提交附件的写后摘要（故意不提交 AR/story.md），close 会把附件记入 ownedAfter 而保持未关闭
+        self.action(
+            "close", uid="partial-own", ok=False,
+            data={"AR/attachments/part.md": {"sha256": sha(att)}},
+        )
+        partial_rst = self.action("restore", uid="partial-own", ok=False)
+        self.assertEqual("restore_blocked", partial_rst["status"], partial_rst)
+        self.assertEqual("partial_unowned_changes", partial_rst["reason"], partial_rst)
+        self.assertIn("人工未登记改稿", self.story.read_text(encoding="utf8"), "未知人改必须原样保留")
+        self.assertEqual("after-part\n", att.read_text(encoding="utf8"), "阻断时不得改写任何文件")
+
+        # 6) 7.6 / R12: 原已引用资产发生未纳入写集的变化，close 必须拦截真实冲突而不能关成可撤回
+        ref_svg = self.home / "AR/figures/publish/ref-only.svg"
+        ref_svg.parent.mkdir(parents=True, exist_ok=True)
+        ref_svg.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>v1</text></svg>\n", encoding="utf8")
+        self.story.write_text(self.story.read_text(encoding="utf8") + "\n![参考图](figures/publish/ref-only.svg)\n", encoding="utf8")
+        self.action("inputs", "--request", "仅改正文不动图", uid="asset-drift", data={"targets": [STORY]})
+        self.story.write_text(self.story.read_text(encoding="utf8") + "\n正文小改。\n", encoding="utf8")
+        ref_svg.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>v2-outside-target</text></svg>\n", encoding="utf8")
+        drift_close = self.action("close", uid="asset-drift", ok=False, data={STORY: {"sha256": sha(self.story)}})
+        self.assertNotEqual("closed", drift_close["status"], drift_close)
+        self.assertTrue(any("ref-only.svg" in p for p in drift_close["pending"]), drift_close)

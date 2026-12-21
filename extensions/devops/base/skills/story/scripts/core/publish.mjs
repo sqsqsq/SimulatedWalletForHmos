@@ -29,7 +29,9 @@ function channel(root, name, { phase = 'pre_send' } = {}) {
   const disp = relDisplay(root, file);
   if (!fs.existsSync(file)) {
     if (phase === 'recover') {
-      throw new Error(`原写入仍待核实，但目标仓缺少渠道脚本 ${disp}；请先恢复对接环境后再核原操作，不得重发。`);
+      const e = new Error(`原写入仍待核实，但目标仓缺少渠道脚本 ${disp}；请先恢复对接环境后再核原操作，不得重发。`);
+      e.reason = 'adapter_missing';
+      throw e;
     }
     throw new PreSendChannelError('adapter_missing', `目标仓未配置渠道脚本 ${disp}，尚未发送任何外部请求。`);
   }
@@ -37,7 +39,9 @@ function channel(root, name, { phase = 'pre_send' } = {}) {
     return requireChannel(file);
   } catch (err) {
     if (phase === 'recover') {
-      throw new Error(`原写入仍待核实，但渠道脚本 ${disp} 加载失败（${err?.message ?? err}）；请先修复对接环境后再核原操作，不得重发。`);
+      const e = new Error(`原写入仍待核实，但渠道脚本 ${disp} 加载失败；请先修复对接环境后再核原操作，不得重发。`);
+      e.reason = 'adapter_load_failed';
+      throw e;
     }
     throw new PreSendChannelError('adapter_load_failed', `渠道脚本 ${disp} 加载失败（${err?.message ?? err}），尚未发送任何外部请求。`);
   }
@@ -440,15 +444,12 @@ function checkLocalArtifacts(root, featureRoot, document, attachments, basis, op
       } else {
         return { ok: false, reason: 'design_review_mismatch', message: '缺少正式设计评审依据，不能上传 design-review.md' };
       }
-    } else {
-      const explicitlyNamed = Boolean(options.explicitlyNamedRemotes?.has(att.remote_name));
-      if (!isReferenced && !explicitlyNamed) {
-        return {
-          ok: false,
-          reason: 'unapproved_attachment',
-          message: `附件 ${att.path}（${att.remote_name}）未被当前正文引用且无本次明确交付合同授权，拒绝照单全传`,
-        };
-      }
+    } else if (!isReferenced) {
+      return {
+        ok: false,
+        reason: 'unapproved_attachment',
+        message: `附件 ${att.path}（${att.remote_name}）未被当前正文引用；当前原生请求合同尚无非正文点名副本的授权载体（需上游提供带身份与用途声明的正式授权字段），保留现状且未自动上传`,
+      };
     }
     authorizedAttachmentReal.add(attReal);
     checkedAttachments.push({ ...att, abs: attReal, referenced: isReferenced });
@@ -690,7 +691,18 @@ export async function managedArchive(input) {
   if (sent.length) {
     if (sent.length !== 1) return unknown();
     let op = sent[0];
-    const adapter = channel(root, 'archive', { phase: 'recover' });
+    let adapter;
+    try {
+      adapter = channel(root, 'archive', { phase: 'recover' });
+    } catch (err) {
+      if (['adapter_missing', 'adapter_load_failed'].includes(err?.reason)) {
+        return waiting(
+          err.reason,
+          '恢复通道当前不可用（目标环境渠道适配器缺失或加载失败）；请先修复目标环境适配器，再按原操作核对远端原件，严禁重发写入。',
+        );
+      }
+      throw err;
+    }
     if (history.pending.includes(op)) {
       if (!adapter.recoverOne || !op.items?.[BODY]?.local_sha256) return unknown();
       await adapter.recoverOne(locator, undefined, 'archive', op.id, { featureRoot: feature });
@@ -806,7 +818,6 @@ export async function managedArchive(input) {
   const localCheck = checkLocalArtifacts(root, feature, document, attachments, basis, {
     subjectId: subject_id,
     editorSources: managed?.publication_doc?.draft?.editor_sources ?? [],
-    explicitlyNamedRemotes: new Set(managed?.explicit_attachments ?? []),
   });
   if (!localCheck.ok) {
     recordUnsent();
@@ -900,7 +911,18 @@ export async function publish(paths, flags, values) {
       return { confirmed, pending, unsent };
     };
     try {
-      const adapter = channel(root, 'archive', { phase: 'recover' });
+      let adapter;
+    try {
+      adapter = channel(root, 'archive', { phase: 'recover' });
+    } catch (err) {
+      if (['adapter_missing', 'adapter_load_failed'].includes(err?.reason)) {
+        return waiting(
+          err.reason,
+          '恢复通道当前不可用（目标环境渠道适配器缺失或加载失败）；请先修复目标环境适配器，再按原操作核对远端原件，严禁重发写入。',
+        );
+      }
+      throw err;
+    }
       const rec = await adapter.recoverOne(feature, undefined, op.kind, op.id, { featureRoot: first.root });
       if (op.kind !== 'archive') return rec;
       const afterOp = readPublishHistory(first.root, { feature }).all.find(row => row.kind === 'archive' && row.id === op.id);
@@ -1017,7 +1039,6 @@ export async function publish(paths, flags, values) {
       {
         subjectId: ctx.subject_id || null,
         editorSources: draft.editor_sources ?? [],
-        explicitlyNamedRemotes: new Set(managed.explicit_attachments ?? []),
       },
     );
     if (!localCheck.ok) {

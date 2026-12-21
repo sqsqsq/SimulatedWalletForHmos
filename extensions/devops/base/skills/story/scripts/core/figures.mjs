@@ -296,14 +296,8 @@ export function switchView(featureRoot,mode,{id='',figureEligibility=null,recove
     } else {
       const gap=!info.display_ready ? info : figureEligibility?.(b.id);
       if (gap) {
+        // 请求 SVG 但当前缺同版依据时：保留已有正文块与原 SVG 不动，只报告缺口原因，绝不改写成 Mermaid 后宣称 kept
         out.kept.push({id:b.id,reason:gap.reason});
-        if (b.form==='svg') {
-          if (b.alt && b.alt !== b.id) {
-            edit(b, [beginMarker(b.id, b.alt), '', ...mermaidBody(b.src), '', `<!-- story-figure:${b.id}:end -->`], true);
-          } else {
-            edit(b, ['', ...mermaidBody(b.src), '']);
-          }
-        }
       } else if (b.form!=='svg') {
         const svgLoc = resolveSvgLocation(featureRoot, b.id);
         const line = refLine(b.id, svgLoc.ref, b.alt || b.id);

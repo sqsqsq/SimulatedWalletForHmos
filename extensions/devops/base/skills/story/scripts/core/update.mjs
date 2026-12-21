@@ -208,6 +208,19 @@ export function updateClose(paths,id,results) {
       if (!figCheck.ok) pending.push(...figCheck.problems);
     } catch (error) { pending.push(error.message); }
   }
+  // 原已引用资产发生未纳入本轮写集的变化时，不能关成可撤回，先列出真实冲突并保留前像与人改
+  const targetSet = new Set(prep.targets);
+  for (const asset of record.originalAssets ?? []) {
+    if (!asset?.path || targetSet.has(asset.path)) continue;
+    try {
+      const cur = snapshot(resolveAuthorizedPath(paths.root, [paths.featureRoot], path.resolve(paths.featureRoot, asset.path)));
+      if (!cur || cur.sha256 !== asset.sha256) {
+        pending.push(`原已引用资产 ${asset.path} 在本轮写集之外发生变化（写前 ${String(asset.sha256).slice(0, 12)}，现件 ${cur?.sha256 ? cur.sha256.slice(0, 12) : '缺失'}），保留前像与人改，不能关成可撤回`);
+      }
+    } catch (error) {
+      pending.push(`原已引用资产 ${asset.path} 不可核实（${error.message}）`);
+    }
+  }
   record.pending=pending;
   if (!pending.length) {
     record.status='closed';
@@ -304,25 +317,30 @@ export function updateRestore(paths,id) {
   const {before,ownedAfter,originalAssets} = record;
   if (!before[STORY]?.bytes) throw new Error('缺少本轮写前正文');
   const current = capture(paths,Object.keys(before));
-  if (!Object.keys(ownedAfter).length) {
-    // 仅有写前快照而无已核实写后实物时，逐件汇报前像与未知差异，不自动覆盖未知人改，也不写关闭或记账
-    const files = Object.keys(before).map(rel => {
-      const bSha = hash(before[rel]);
-      const cSha = hash(current[rel]);
-      return {
-        path: rel,
-        before_sha256: bSha,
-        current_sha256: cSha,
-        ownership: bSha === cSha ? 'unchanged' : 'unknown_unowned',
-      };
-    });
+  // 逐件比较 before、可证 ownedAfter 与现件：未触碰件不挡其他项；任一已变目标缺少可证 ownedAfter 时一律阻断，不能标整轮已撤回
+  const perFile = Object.keys(before).map(rel => {
+    const bSha = hash(before[rel]);
+    const oSha = Object.hasOwn(ownedAfter, rel) ? hash(ownedAfter[rel]) : null;
+    const cSha = hash(current[rel]);
+    let ownership;
+    if (bSha === cSha) ownership = 'unchanged';
+    else if (!Object.hasOwn(ownedAfter, rel)) ownership = 'unknown_unowned';
+    else if (cSha === oSha) ownership = 'owned_match';
+    else ownership = 'owned_human_edited';
+    return { path: rel, before_sha256: bSha, owned_after_sha256: oSha, current_sha256: cSha, ownership };
+  });
+  const unownedChanged = perFile.filter(f => f.ownership === 'unknown_unowned');
+  if (!Object.keys(ownedAfter).length || unownedChanged.length > 0) {
+    const reason = !Object.keys(ownedAfter).length ? 'no_confirmed_after_snapshot' : 'partial_unowned_changes';
     return {
       ...updatePrepare(paths, record),
       ok: false,
       status: 'restore_blocked',
-      reason: 'no_confirmed_after_snapshot',
-      message: '本轮仅有写前快照而无已核实的写后归属，保留现场且不自动覆盖未知差异；请先逐件核对后决定保留或手工回退',
-      files,
+      reason,
+      message: unownedChanged.length
+        ? `存在缺少已核写后归属的现场变化（${unownedChanged.map(f => f.path).join('、')}），保留现场且不得标整轮已撤回；请逐件核对后决定保留或手工回退`
+        : '本轮仅有写前快照而无已核实的写后归属，保留现场且不自动覆盖未知差异；请先逐件核对后决定保留或手工回退',
+      files: perFile,
     };
   }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(),'story-restore-'));
