@@ -21,16 +21,17 @@ function verifyRuleRefsReadable(ruleRefs) {
 
 function collectEnabledConstraintRuleRefs(payload) {
   const manifestPath = path.join(PLUGIN_ROOT, 'knowledge', 'manifest.yaml');
-  if (!fs.existsSync(manifestPath)) return [];
+  if (!fs.existsSync(manifestPath)) return { refs: [], problem: null };
   const extRoot = path.dirname(PLUGIN_ROOT);
   const projectRoot = typeof payload?.project_root === 'string' && payload.project_root.trim()
     ? path.resolve(payload.project_root)
     : path.resolve(extRoot, '..', '..');
+  const issues = [];
   let parsed;
   try {
-    parsed = parseBizKnowledgeManifest(projectRoot, extRoot, manifestPath, []);
-  } catch {
-    return [];
+    parsed = parseBizKnowledgeManifest(projectRoot, extRoot, manifestPath, issues);
+  } catch (err) {
+    return { refs: [], problem: `项目知识清单不可读：${err?.message ?? err}` };
   }
   const constraintRefs = [];
   for (const entry of parsed.entries ?? []) {
@@ -40,13 +41,13 @@ function collectEnabledConstraintRuleRefs(payload) {
       if (src.kind === 'constraints') {
         constraintRefs.push(`knowledge/${entry.path}`);
       }
-    } catch {
-      // 单个非规约或未修复条目交适配自检处置，不阻断合法规则判定
+    } catch (err) {
+      issues.push({ path: entry.file, message: String(err?.message ?? err) });
     }
   }
-  if (!constraintRefs.length) return [];
+  if (!constraintRefs.length) return { refs: [], problem: null };
   constraintRefs.sort();
-  return ['knowledge/manifest.yaml', ...constraintRefs];
+  return { refs: ['knowledge/manifest.yaml', ...constraintRefs], problem: null };
 }
 
 export default async function evaluateStoryPolicy(payload = {}) {
@@ -59,8 +60,15 @@ export default async function evaluateStoryPolicy(payload = {}) {
     intent: payload?.intent?.publication ?? 'unspecified',
   });
   if (result.status !== 'success') return result;
-  const extraRefs = result.required ? collectEnabledConstraintRuleRefs(payload) : [];
-  const ruleRefs = [...new Set([...(result.rule_refs ?? []), ...extraRefs])];
+  const knowledgeRefs = result.required ? collectEnabledConstraintRuleRefs(payload) : { refs: [], problem: null };
+  if (knowledgeRefs.problem) {
+    return {
+      status: 'waiting',
+      reason: 'policy_reference_unreadable',
+      unlock_condition: `${knowledgeRefs.problem}，请修复项目知识清单后重判。`,
+    };
+  }
+  const ruleRefs = [...new Set([...(result.rule_refs ?? []), ...knowledgeRefs.refs])];
   const missingRef = verifyRuleRefsReadable(ruleRefs);
   if (missingRef) {
     return {
