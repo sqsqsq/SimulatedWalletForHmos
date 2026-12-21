@@ -1227,6 +1227,9 @@ function publishedQuestioningBaseline(projectRoot: string, canonicalPath: string
 
 export interface DesignRepairInvocationGuard {
   imageInputs?: readonly HandoffReference[];
+  storyTools?: import('./goal-phase-executor').StoryToolGrant;
+  /** Direct Story tool invocations bind to the existing publication lock owner. */
+  storyPublicationOwner?: string;
   pre: ReturnType<typeof capturePhaseInvocationSnapshot>;
   resolution: Parameters<typeof capturePhaseInvocationSnapshot>[0]
     & Pick<Partial<import('./phase-write-boundary').PhaseWriteBoundaryResolution>, 'domains'>;

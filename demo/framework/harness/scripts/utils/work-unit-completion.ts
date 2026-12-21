@@ -7,8 +7,11 @@ import { resolveProbeFrameworkRoot } from '../../repo-layout';
 import { readInvokeFinalText, supportsProviderSessionResume } from './agent-invoke';
 import { type CurrentDisposition, type CurrentDispositionProblem, resolveCurrentDisposition } from './check-disposition';
 import type { ChangeUnitArtifact } from './change-unit-model';
-import { asChangeUnitArtifact, enumerateCanonicalChangeUnits, loadCanonicalChangeUnit } from './change-unit-path';
+import { asChangeUnitArtifact, enumerateCanonicalChangeUnits, inspectDerivedFeatureBinding, loadCanonicalChangeUnit } from './change-unit-path';
+import type { ChangeUnitReadySet } from './change-unit-ready-set';
+import type { ChangeUnitCompletionObservation } from './change-unit-completion';
 import { originalDeliveryForManifest, readOriginalDeliveryRuns } from './delivery-origin';
+import { readRunControl } from './goal-run-control';
 import { tryParseCuFeatureId } from './feature-identity';
 import { classifyGoalRunsDir } from './goal-runner-phase';
 import { isInitialDesignManifest, loadGoalRunManifestFromRun, type GoalRunManifest, type InitialDesignGoalManifest } from './goal-manifest';
@@ -167,6 +170,7 @@ export function accountOffered(offered: readonly QualityDefect[], quality: Quali
 interface WorkUnitConstructionEvidence extends WorkUnitCompletion {
   childRuns?: ReadonlyMap<string, string>;
   combinationResults?: WorkUnitEvidenceResult[];
+  readySet?: ChangeUnitReadySet;
 }
 
 type WorkUnitRunEvent = GoalRunEvent & {
@@ -376,13 +380,14 @@ function rootInputs(projectRoot: string, manifest: InitialDesignGoalManifest) {
     verifierSession: comparison?.providerSessionId ?? expected?.providerSessionId };
 }
 
-export function readWorkUnitExpectations(projectRoot: string, feature: string, runId: string) {
+type WorkUnitExpectationRead = ReturnType<typeof resolveWorkUnitCriteria> & { missing: string[]; root?: { feature: string; runId: string } };
+
+function workUnitExpectationsFromRead(projectRoot: string, manifest: GoalRunManifest, origin: InitialDesignGoalManifest | null,
+  root?: ReturnType<typeof rootInputs>, events?: WorkUnitRunEvent[]): WorkUnitExpectationRead {
   try {
-    const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
-    const origin = originalDeliveryForManifest(projectRoot, manifest);
-    const current = origin && rootInputs(projectRoot, origin);
+    const current = root ?? (origin && rootInputs(projectRoot, origin));
     if (!origin || !current?.expectations.length) return { ...resolveWorkUnitCriteria([], [], [], [], new Set(), []), missing: ['缺原始用户来源的独立可观察预期'] };
-    const identity = tryParseCuFeatureId(feature);
+    const identity = tryParseCuFeatureId(manifest.feature);
     const numbers = current.expectations.flatMap((_item, number) => {
       const owner = current.owners.get(number);
       const applicable = identity ? owner && typeof owner !== 'string' && owner.change_unit_id === identity.changeUnitId
@@ -391,9 +396,18 @@ export function readWorkUnitExpectations(projectRoot: string, feature: string, r
     });
     const runDir = path.resolve(projectRoot, manifest.report_dir);
     return { ...resolveWorkUnitCriteria(numbers.map(number => current.expectations[number]), numbers, current.sources,
-      readWorkUnitJudgments(manifest, eventsForRun(runDir), runDir), current.applied, current.corrections, current.verifierSession,
+      readWorkUnitJudgments(manifest, events ?? eventsForRun(runDir), runDir), new Set(current.applied), current.corrections, current.verifierSession,
       current.pendingUserSources, current.continuationImpacts, current.conditionProblems, current.designCorrectionProblems),
       missing: identity && !numbers.length ? ['正式 CU 缺其负责的独立预期归属'] : [], root: { feature: origin.feature, runId: origin.run_id } };
+  } catch (error) {
+    return { ...resolveWorkUnitCriteria([], [], [], [], new Set(), []), missing: [String(error)] };
+  }
+}
+
+export function readWorkUnitExpectations(projectRoot: string, feature: string, runId: string): WorkUnitExpectationRead {
+  try {
+    const manifest = loadGoalRunManifestFromRun(projectRoot, runId, { feature });
+    return workUnitExpectationsFromRead(projectRoot, manifest, originalDeliveryForManifest(projectRoot, manifest));
   } catch (error) {
     return { ...resolveWorkUnitCriteria([], [], [], [], new Set(), []), missing: [String(error)] };
   }
@@ -634,7 +648,7 @@ function addsNewSourceObservation(previous: Iterable<EvidenceObservation>, obser
 }
 
 function observationAt(projectRoot: string, ref: string, files: ReadonlySet<string>, toolOriginal = false,
-  screenshots: ReadonlyMap<string, DeviceScreenshot> = new Map()): EvidenceObservation | undefined {
+  screenshots: ReadonlyMap<string, DeviceScreenshot> = new Map(), parsedOriginals?: Map<string, unknown>): EvidenceObservation | undefined {
   const separator = ref.indexOf('#');
   const file = ref.slice(0, separator < 0 ? ref.length : separator).replace(/\\/g, '/');
   if (!files.has(file)) return;
@@ -647,9 +661,9 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
   const locator = ref.slice(separator + 1);
   try {
     const original = path.resolve(projectRoot, file);
-    const content = fs.readFileSync(original, 'utf8');
     if (!locator.startsWith('/')) {
       if (toolOriginal && path.extname(file) === '.json') return;
+      const content = fs.readFileSync(original, 'utf8');
       // A verifier quotes the original verbatim, or names lines `L12`/`L12-L14`, optionally with a wrapped quote such as
       // `L12 \`text\`` (spaces for tabs) and an unwrapped note after. A bare quote must appear in the file and a quote
       // after lines within those lines, whitespace aside; lines without a wrapped quote read back as written; a paraphrase
@@ -684,7 +698,13 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
       if (artifactDescriptor(value)) return verifyDescriptor(value);
       return !value || typeof value !== 'object' || Object.values(value).every(nestedArtifactsValid);
     };
-    let value: unknown = JSON.parse(content);
+    // Only the caller's current digest-checked tool batch can supply a parsed native original.
+    let value: unknown;
+    if (toolOriginal && parsedOriginals?.has(original)) value = parsedOriginals.get(original);
+    else {
+      value = JSON.parse(fs.readFileSync(original, 'utf8'));
+      if (toolOriginal) parsedOriginals?.set(original, value);
+    }
     const utCase = toolOriginal ? utCaseAt(value, locator) : undefined;
     const observeCase = (object: unknown): void => {
       if (!object || typeof object !== 'object') return;
@@ -841,8 +861,7 @@ export interface WorkUnitAuthorityObservation {
   caseId: string;
 }
 
-function nativeVerificationPassed(item: CaseResultV1, frameworkRoot: string): boolean {
-  const schema = loadHylyreOutputSchema(frameworkRoot);
+function nativeVerificationPassed(item: CaseResultV1, schema: ReturnType<typeof loadHylyreOutputSchema>): boolean {
   if (!schema.ok || validateLiteSchema(item, { $ref: '#/$defs/caseResultV1', $defs: schema.schema.$defs }).length) return false;
   const reduced = reduceCase(item);
   return reduced.execution === 'completed' && reduced.verification === 'passed' && reduced.evidence === 'complete'
@@ -857,6 +876,7 @@ export function readWorkUnitAuthorityObservations(projectRoot: string, feature: 
   const toolFacts = readActualTools(projectRoot, events);
   const references = [...new Set(results.filter(item => item.status === 'satisfied').flatMap(item => item.evidence))];
   const frameworkRoot = resolveProbeFrameworkRoot(projectRoot);
+  let nativeSchema: ReturnType<typeof loadHylyreOutputSchema> | undefined;
   return [...toolFacts].flatMap(([id, { tool }]) => {
     if (!tool.successful || tool.operation === 'compile' || !tool.binding) return [];
     const subject = events.find(event => event.type === 'harness_start' && event.invoke_id === id)?.work_unit_subject;
@@ -866,14 +886,22 @@ export function readWorkUnitAuthorityObservations(projectRoot: string, feature: 
     const { checks } = JSON.parse(fs.readFileSync(reportFile, 'utf8')) as { checks?: CheckResult[] };
     const originals = readableToolObservations(projectRoot, tool);
     const screenshots = workUnitDeviceScreenshots(projectRoot, tool);
-    const cited = references.flatMap(ref => observationAt(projectRoot, ref, originals, true, screenshots) ?? []);
+    const parsedOriginals = new Map<string, unknown>();
+    const cited = references.flatMap(ref => observationAt(projectRoot, ref, originals, true, screenshots, parsedOriginals) ?? []);
     const citingFiles = new Set(cited.map(item => item.ref.split('#')[0]));
     const nativeByFile = new Map<string, Set<string>>();
     if (tool.operation === 'testing') {
+      const checkedCases = new WeakMap<CaseResultV1, boolean>();
       for (const item of cited) {
         const file = item.ref.split('#')[0];
         const native = item.nativeCase;
-        if (!native || !nativeVerificationPassed(native, frameworkRoot)) continue;
+        if (!native) continue;
+        let passed = checkedCases.get(native);
+        if (passed === undefined) {
+          passed = nativeVerificationPassed(native, nativeSchema ??= loadHylyreOutputSchema(frameworkRoot));
+          checkedCases.set(native, passed);
+        }
+        if (!passed) continue;
         const caseIds = nativeByFile.get(file) ?? new Set<string>();
         caseIds.add(native.id);
         nativeByFile.set(file, caseIds);
@@ -1589,6 +1617,36 @@ export function readWorkUnitOwnedRuns(projectRoot: string, original: InitialDesi
   return new Map(scoped.map(({ manifest }) => [manifest.feature, manifest.run_id]));
 }
 
+/** Reuse only a VALID observation of the very same canonical CU, owned run and current candidate. */
+function currentReadyUnit(projectRoot: string, unit: ChangeUnitArtifact, ownedRuns: ReadonlyMap<string, string>, readySet: ChangeUnitReadySet): ChangeUnitCompletionObservation | undefined {
+  const observed = readySet.units.find(item => item.changeUnit.change_unit_id === unit.change_unit_id);
+  const completion = observed?.completion;
+  const work = completion?.workUnit;
+  if (completion?.state !== 'VALID' || !work?.completionEligible || !work.candidateSha256
+    || ownedRuns.get(completion.featureId) !== work.runId || !observed
+    || stableStringify(observed.changeUnit) !== stableStringify(unit)) return undefined;
+  try {
+    const runDir = featureFilePath(projectRoot, completion.featureId, `goal-runs/${work.runId}`);
+    const owner = readRunControl(runDir, work.runId)?.owner;
+    if (owner?.state === 'active' || owner?.state === 'orphaned_session') return undefined;
+    const binding = inspectDerivedFeatureBinding(projectRoot, unit.blueprint_id, unit.change_unit_id, unit.component_id);
+    if (binding.status !== 'conflict' && captureWorkUnitCandidate(projectRoot, completion.featureId, work.runId) === work.candidateSha256) return completion;
+  } catch { /* The normal path handles unobservable current inputs. */ }
+}
+
+/** Only used by the progress projection after the authoritative construction read in the same call. */
+export function currentReadySetForProjection(projectRoot: string, units: ChangeUnitArtifact[], ownedRuns: ReadonlyMap<string, string>, readySet: ChangeUnitReadySet): ChangeUnitReadySet | undefined {
+  if (readySet.allCompleted && readySet.units.length === units.length && units.every(unit => currentReadyUnit(projectRoot, unit, ownedRuns, readySet))) return readySet;
+}
+
+/** Used only for closure assembly immediately following this function's actual construction read. */
+export function observeCurrentClosureCompletion(evidence: WorkUnitConstructionEvidence | undefined) {
+  if (!evidence?.readySet || !evidence.childRuns) return undefined;
+  const { readySet, childRuns } = evidence;
+  return (root: string, unit: ChangeUnitArtifact) => currentReadyUnit(root, unit, childRuns, readySet)
+    ?? (require('./change-unit-completion') as typeof import('./change-unit-completion')).observeChangeUnitCompletion(root, unit, { ownedRuns: childRuns });
+}
+
 export function readCurrentWorkUnitOwnedRuns(projectRoot: string, feature: string): ReadonlyMap<string, string> | undefined {
   const runId = currentRunId(projectRoot, feature);
   if (!runId) return;
@@ -1652,6 +1710,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   let verificationComplete = false;
   let parent = false;
   let childRuns: ReadonlyMap<string, string> | undefined;
+  let readySet: ChangeUnitReadySet | undefined;
   let combinationResults: WorkUnitEvidenceResult[] | undefined;
   let quality: Pick<WorkUnitCompletion, 'qualityDefects' | 'qualitySuggestions'> = {};
   let satisfiedWithoutPostActionScreen: NonNullable<WorkUnitCompletion['satisfiedWithoutPostActionScreen']> = [];
@@ -1659,14 +1718,15 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   let pendingChallenges: WorkUnitCompletion['pendingChallenges'];
   let judgmentIssues: WorkUnitCompletion['judgmentIssues'];
   let evidenceCounts: WorkUnitCompletion['evidenceCounts'];
+  let currentRoot: ReturnType<typeof rootInputs> | undefined;
 
   if (isInitialDesignManifest(manifest) && origin) {
-    const { expectations, owners, units, pendingUserSources } = rootInputs(projectRoot, origin);
+    const { expectations, owners, units, pendingUserSources } = currentRoot = rootInputs(projectRoot, origin);
     if (units.length) {
       parent = true;
       const { deriveChangeUnitReadySet } = require('./change-unit-ready-set') as typeof import('./change-unit-ready-set');
       childRuns = readWorkUnitOwnedRuns(projectRoot, origin);
-      const ready = deriveChangeUnitReadySet(projectRoot, feature, { completion: { ownedRuns: childRuns } });
+      const ready = readySet = deriveChangeUnitReadySet(projectRoot, feature, { completion: { ownedRuns: childRuns } });
       const children = new Map(ready.units.map(unit => [unit.changeUnit.change_unit_id, unit.completion.workUnit]));
       if (!expectations.length) problems.push(missingProblem('缺原始用户来源的独立可观察预期', 'component-design'));
       if (pendingUserSources.length) problems.push(missingProblem(`独立设计对照尚缺原请求用户补充的判断：${pendingUserSources.join('、')}`, 'component-design'));
@@ -1686,7 +1746,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
         try {
         const current = readCandidate(projectRoot, feature, runId);
         candidate = current.sha256;
-          const observed = readActualResults(projectRoot, feature, runId, events, readWorkUnitExpectations(projectRoot, feature, runId), current, collectReadbackFacts);
+          const observed = readActualResults(projectRoot, feature, runId, events, workUnitExpectationsFromRead(projectRoot, manifest, origin, currentRoot, events), current, collectReadbackFacts);
           results = observed.results;
           combinationResults = observed.results;
           satisfiedWithoutPostActionScreen = observed.satisfiedWithoutPostActionScreen;
@@ -1737,7 +1797,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       }
     } catch (error) { problems.push(missingProblem(String(error))); }
   } else if (!parent) {
-    const inputs = readWorkUnitExpectations(projectRoot, feature, runId);
+    const inputs = workUnitExpectationsFromRead(projectRoot, manifest, origin, currentRoot, events);
     for (const detail of inputs.missing) problems.push(missingProblem(detail));
     try {
       const current = readCandidate(projectRoot, feature, runId);
@@ -1778,7 +1838,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   const writeConflicts = phaseWriteConflictProblems(projectRoot, events, { feature, runId });
   return { ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [],
     additionalProblems: [...evidenceProblems, ...writeConflicts] }), runId,
-    ...(candidate ? { candidateSha256: candidate } : {}), ...(childRuns ? { childRuns } : {}),
+    ...(candidate ? { candidateSha256: candidate } : {}), ...(childRuns ? { childRuns, readySet } : {}),
     ...(combinationResults ? { combinationResults } : {}), ...quality, workUnitResults: results,
     ...(satisfiedWithoutPostActionScreen?.length ? { satisfiedWithoutPostActionScreen } : {}),
     ...(previousCandidateEvidenceGaps.length ? { previousCandidateEvidenceGaps } : {}),
@@ -1790,18 +1850,22 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
 
 /** The common delivery outcome joins current observations and the formal component assembly, when applicable. */
 export function readWorkUnitCompletion(projectRoot: string, feature: string, runId?: string,
-  collectReadbackFacts?: CollectReadbackFacts): WorkUnitCompletion | undefined {
+  collectReadbackFacts?: CollectReadbackFacts, onReadySet?: (readySet: ChangeUnitReadySet) => void): WorkUnitCompletion | undefined {
   const evidence = readWorkUnitConstructionEvidence(projectRoot, feature, runId, collectReadbackFacts);
   if (!evidence) return;
-  const { childRuns, combinationResults: _combinationResults, ...current } = evidence;
-  if (!childRuns || !current.completionEligible) return current;
-  const { evaluateComponentClosure } = require('./component-closure-validator') as typeof import('./component-closure-validator');
-  try {
-    const closure = evaluateComponentClosure(projectRoot, feature, { constructionEvidence: evidence });
-    return { ...current, ...closure.currentDisposition };
-  } catch (error) {
-    return { ...current, ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [], additionalProblems: [
-      ...current.problems, missingProblem(`正式组装无法核验：${String(error)}`, 'component-closure'),
-    ] }) };
+  const { childRuns, combinationResults: _combinationResults, readySet: _readySet, ...current } = evidence;
+  let result: WorkUnitCompletion = current;
+  if (childRuns && current.completionEligible) {
+    const { evaluateComponentClosure } = require('./component-closure-validator') as typeof import('./component-closure-validator');
+    try {
+      const closure = evaluateComponentClosure(projectRoot, feature, { constructionEvidence: evidence, observeCompletion: observeCurrentClosureCompletion(evidence) });
+      result = { ...current, ...closure.currentDisposition };
+    } catch (error) {
+      result = { ...current, ...resolveCurrentDisposition({ endpoint: 'feature-completion', phases: [], additionalProblems: [
+        ...current.problems, missingProblem(`正式组装无法核验：${String(error)}`, 'component-closure'),
+      ] }) };
+    }
   }
+  if (_readySet) onReadySet?.(_readySet);
+  return result;
 }

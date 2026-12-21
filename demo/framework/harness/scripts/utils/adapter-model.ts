@@ -568,7 +568,8 @@ export function launchStageVerifierModelPin(argv: Record<string, any>, adapter: 
 }
 
 /** An issued independent context retains its route across resume and local config changes. */
-export function independentVerifierSelection(projectRoot: string, manifest: import('./goal-manifest').GoalRunManifest,
+export function independentVerifierSelection(projectRoot: string,
+  manifest: Pick<import('./goal-manifest').GoalRunManifest, 'adapter' | 'adapter_model_pin' | 'user_deadline_at'>,
   prior?: { adapter: string; adapterModel?: string }): { adapter: string; pin?: AdapterModelPin } {
   if (prior) return { adapter: prior.adapter, pin: parseAdapterModelBinding(prior.adapter, prior.adapterModel) };
   const { loadLocalConfig } = require('./framework-local-config') as typeof import('./framework-local-config');

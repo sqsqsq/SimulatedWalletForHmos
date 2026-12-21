@@ -184,6 +184,7 @@ export interface DesignRequestOptions {
   originRequest?: string;
   externalSource?: ExternalDesignSource;
   userDeadlineAt?: string;
+  publicationSources?: boolean;
 }
 export interface PreparedDesignRequest {
   requestFile: string; reportDir: string; intake?: RequestIntake;
@@ -194,6 +195,8 @@ export interface PreparedDesignRequest {
   externalSource?: ExternalDesignSource; materialSources?: string[]; formalRequirementItems?: string[];
   replacedSourceItems?: CurrentScopeItem[];
   intentOnly?: true;
+  publicationSourceRefs?: string[];
+  publicationUsers?: { id: string; text: string }[];
 }
 
 /** External I/O belongs to the front door. Ordinary checks only revalidate the accepted batch. */
@@ -216,7 +219,10 @@ export async function prepareDesignRequestWithSource(options: DesignRequestOptio
   }
   const proposed = parseDesignIntent(options.designIntent);
   if (proposed && (managed || options.originRequest || !located.intake)) throw new Error('未核到独立原请求入口的真实用户消息指认。');
+  const retainedRequest = proposed && fs.existsSync(located.requestFile) ? JSON.parse(fs.readFileSync(located.requestFile, 'utf8')) : undefined;
   const accepted = proposed && located.intake ? acceptDesignIntent({ ...options, intake: located.intake, proposal: proposed,
+    hasPreparedOriginal: retainedRequest?.intake_context?.session_ref === located.intake.session_ref
+      && retainedRequest?.intake_context?.user?.id === located.intake.user.id,
     resolveSource: quote => resolveDesignSourceSelection(options, proposed.source, quote, located.intake?.design_intent?.source),
   }) : located.intake?.design_intent;
   if (accepted?.blueprint_id !== undefined && accepted.blueprint_id !== options.blueprintId) throw new Error('本次设计意图已绑定其它蓝图。');
@@ -369,6 +375,39 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     const relative = path.relative(root, source).replace(/\\/g, '/');
     if (!sourceRefs.includes(relative)) sourceRefs.push(relative);
   }
+  // Publication may need a genuine supplemental business decision even when the
+  // normal design source projector excludes a publication-control correction.
+  // Use the same immutable user material, without changing design traceability.
+  const publicationUsers = [...nativeUsers];
+  const evidence = intake?.design_intent?.evidence;
+  if (evidence && !publicationUsers.some(user => user.id === evidence.user_id)) {
+    publicationUsers.push({ id: evidence.user_id, text: evidence.quote, line: 0 });
+  }
+  for (const control of origin?.controls ?? []) if (control.user && !publicationUsers.some(user => user.id === control.user!.id)) {
+    publicationUsers.push({ ...control.user, line: 0 });
+  }
+  const publicationSourceRefs: string[] = [];
+  const writePublicationSources = !options.readonly && (options.publicationSources
+    || intake?.design_intent?.publication === 'local' || intake?.design_intent?.publication === 'archive');
+  for (const message of publicationUsers) {
+    let controlText = message.text;
+    for (const token of [options.blueprintId, externalSource?.locator, intake?.user.id].filter((value): value is string => Boolean(value))) {
+      controlText = controlText.split(token).join('');
+    }
+    controlText = controlText.replace(/\b(?:[A-Z]+-\d+|v\d+|SHA-256|Story|[0-9a-f]{64})\b/gi, '')
+      .replace(/[\s“”「」"'`，。！？、：；.,;:!?]/g, '');
+    const controlOnly = message.id !== intake?.user.id && /^(?:继续|接续|恢复|暂停|取消|撤回|批准|确认|同意|授权|不同意|不再|不用|无需|不需要|不要|本单|本次|原请求|原|现有|请|的|仍需|只|按|特别简单|小型|中型|复杂|处理|归档|上传|送审|回传|远端|正文|覆盖|版本|摘要|基线|施工|开工|开发|等待|并行|不影响|已完成|保持|不变|范围|和|为|用|取|我|可|以|但|第三方|产品|已|先|后|才|允许)+$/u.test(controlText);
+    if (controlOnly) continue;
+    const file = realProjectPath(root, path.relative(root, path.join(reportDir, nativeSourceName(message))), 'publication native user input');
+    if (writePublicationSources) {
+      fs.mkdirSync(reportDir, { recursive: true });
+      if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== message.text) publish(file, message.text);
+    }
+    publicationSourceRefs.push(path.relative(root, file).replace(/\\/g, '/'));
+    if (previous && writePublicationSources && (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== message.text)) {
+      sourceGaps.push('本单出版业务原话尚不可读。');
+    }
+  }
   if (sourceGaps.length) originGap = sourceGaps.join('；');
   const localItems = prepareBlueprintSourceItems(root, sourceRefs, intake?.user.at
     ?? (verifiedExternal ? String(verifiedExternal.items[0].provenance.observed_at) : new Date().toISOString()));
@@ -392,7 +431,8 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     } catch (error) { if (old) fs.writeFileSync(requestFile, old); else if (fs.existsSync(requestFile)) fs.unlinkSync(requestFile); throw error; }
   } else if (!previous) originGap = originGap ?? '原component-design request尚不存在';
   const items = [...verifiedExternal?.items ?? [], ...localItems];
-  return { requestFile, reportDir, intake, sourceRefs: [...new Set([...verifiedExternal?.items.map(item => item.source_ref) ?? [], ...sourceRefs])],
+  return { requestFile, reportDir, intake, sourceRefs: [...new Set([...verifiedExternal?.items.map(item => item.source_ref) ?? [], ...sourceRefs])], publicationSourceRefs,
+    publicationUsers: publicationUsers.map(({ id, text }) => ({ id, text })),
     currentScopeItems: items, ...(originGap ? { originGap } : {}), ...(origin ? { originRequest: origin.reference } : {}),
     ...(userDeadlineAt ? { userDeadlineAt } : {}),
     ...(externalSource ? { externalSource } : {}),

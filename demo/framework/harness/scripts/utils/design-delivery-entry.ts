@@ -5,13 +5,14 @@ import { featurePhasesFromWorkflow } from './phase-transition-policy';
 import { readRequestIntake, type DesignIntentProposal } from './request-intake';
 import { prepareDesignRequest, prepareDesignRequestWithSource, type PreparedDesignRequest } from './automatic-request';
 import { checkDesignSourceTransport } from './design-source-acquisition';
-import { designPublicationSummary } from './design-publication';
+import { describeDesignPublication, designPublicationSummary, hasSelectedPublicationRule, prepareDesignPublication } from './design-publication';
 import * as path from 'path';
 
 export async function prepareDesignDeliverySource(input: {
   projectRoot: string; frameworkRoot: string; feature: string; sessionRef?: string;
   designIntent?: string | DesignIntentProposal;
   externalSourceTransport?: string; requirementSourceFiles?: string[]; deadline?: string; signal?: AbortSignal;
+  verificationOnly?: boolean; requestedPhases?: string[]; startPhase?: string; endPhase?: string;
 }): Promise<PreparedDesignRequest | undefined> {
   const supplied = input.designIntent !== undefined || input.externalSourceTransport !== undefined;
   if (!designSubjectAvailable(input.projectRoot, input.feature)) {
@@ -21,12 +22,17 @@ export async function prepareDesignDeliverySource(input: {
   const request = { ...input, blueprintId: input.feature, requirementSources: input.requirementSourceFiles };
   if (!supplied) try { readRequestIntake(input); } catch { return undefined; }
   const known = prepareDesignRequest({ ...request, readonly: true });
-  if (!supplied && !known.intake?.design_intent) return undefined;
+  if (!supplied && !known.intake?.design_intent && (input.verificationOnly || explicitRequestVerificationPhases(input).length
+    || !hasSelectedPublicationRule(input, known))) return undefined;
   if (known.originRequest && input.designIntent === undefined) {
     checkDesignSourceTransport(input.externalSourceTransport, known.intake?.design_intent?.source);
     return known;
   }
-  return prepareDesignRequestWithSource(request);
+  const prepared = await prepareDesignRequestWithSource(request);
+  if (!prepared.originGap && !prepared.intake?.design_intent?.source_only) {
+    await prepareDesignPublication({ ...request, sessionRef: undefined, requestFile: path.relative(input.projectRoot, prepared.requestFile), deadline: prepared.userDeadlineAt });
+  }
+  return prepared;
 }
 
 export function designSubjectAvailable(projectRoot: string, feature: string): boolean {
@@ -106,12 +112,24 @@ export function designDeliveryNextStep(input: {
   const designOnly = intake?.design_intent?.design_only === true;
   if (!input.verificationOnly && !managed && !intake?.control.exempt && !designOnly
     && selected && !selected.some(phase => phase === 'coding')) return null;
-  if (intake?.control.exempt || !input.verificationOnly && !input.externalRequest && !managed && intake?.policy.blueprint === 'none') return {
+  const publication = input.externalRequest && !input.externalRequest.originGap ? describeDesignPublication({ projectRoot, frameworkRoot,
+    blueprintId: feature, requestFile: path.relative(projectRoot, input.externalRequest.requestFile) }) : undefined;
+  const managedPublication = !!intake?.control.transport && (!!input.externalRequest?.externalSource || !!publication && (publication.mode !== 'none' || !!publication.reason));
+  if (intake?.control.exempt || !input.verificationOnly && !managed && !designOnly && !managedPublication && intake?.policy.blueprint === 'none') return {
     type: 'direct_change' as const, feature,
     reason: intake.control.exempt ? '真实user已明确豁免本请求，不创建Maison设计/CU/run。' : '同源规则判定为特别简单：直接修改，不创建蓝图、CU或Feature身份。',
-    materials: { requirement: intake.user.text, session_ref: intake.session_ref },
-    next: intake.control.exempt ? '沿用户本请求范围继续；不扩大真实授权和硬预算。' : '同一作者继续本请求。先核实不可逆存量变换与真实授权，再执行相应动作；修改后调用现有compile，执行实际影响适用的review、UT、testing及架构检查。',
-    steps: intake.control.exempt ? [] : [{ command: `npm run compile -- --project-root ${JSON.stringify(projectRoot)} --session-ref ${JSON.stringify(intake.session_ref)} --json` }],
+    materials: { requirement: intake.user.text, session_ref: intake.session_ref, ...(input.externalRequest ? {
+      request_file: path.relative(projectRoot, input.externalRequest.requestFile).replace(/\\/g, '/'), source_refs: input.externalRequest.sourceRefs } : {}) },
+    ...(publication ? { publication } : {}),
+    next: intake.control.exempt ? '沿用户本请求范围继续；不扩大真实授权和硬预算。' : publication?.construction_waits_for_approval
+      ? '原用户要求批准后施工。先沿原请求取得真实批准，重新核对前门后再实施。'
+      : (publication?.construction_command ? '先执行本单前置归档，只有真实读回放行后才能施工。' : '')
+        + '同一作者继续本请求。先核实不可逆存量变换与真实授权，再执行相应动作；修改后调用现有compile，执行实际影响适用的review、UT、testing及架构检查。',
+    steps: intake.control.exempt ? [] : publication?.construction_waits_for_approval ? [{ action: '原用户要求批准后施工，先沿原请求取得批准。' }] : [
+      ...(publication?.construction_command ? [{ command: publication.construction_command }] : []),
+      { command: `npm run compile -- --project-root ${JSON.stringify(projectRoot)} --session-ref ${JSON.stringify(intake.session_ref)} --json` },
+      ...(publication && (publication.mode !== 'none' || publication.reason) && publication.command ? [{ command: publication.command }] : []),
+    ],
   };
 
   const requirementArguments = input.requirementSourceFiles?.length === 1

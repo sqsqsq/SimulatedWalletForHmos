@@ -27,7 +27,7 @@
 
 叠加顺序：**framework 默认 → profile → workflow → instance extensions**。详见 [docs/concepts/extensibility.md](docs/concepts/extensibility.md)。
 
-使用 `/extension install` 从本地来源安装所需插件。包清单和资源位于 `doc/extensions/<插件ID>/`，宿主选择位于 `doc/extensions/manifest.yaml`。发布件带有时点表、可安装示例和启停自测命令。[Extension 接入协议](docs/evolution/extension-protocol-v1.md) · [旧版扩展手工接入](MIGRATION.md#310-实例扩展按插件组织与手工接入)
+使用 `/extension install` 从本地来源安装所需插件。包清单和资源位于 `doc/extensions/<插件ID>/`，宿主选择位于 `doc/extensions/manifest.yaml`。发布件带有时点表、适配示例和启停自测命令。Story 按实际规模（含微型）交付所需正文及配套成果；项目已采纳的规则可决定成文及独审义务，有独审要求时核当前完整成果，问题回原请求的责任方接续；明确授权同单归档时核实实际远端读回。[Extension 接入协议](docs/evolution/extension-protocol-v1.md) · [Story 宿主接入](docs/operations/component-design-host-adaptation.md#7-story-类扩展的职责映射) · [旧版扩展手工接入](MIGRATION.md#310-实例扩展按插件组织与手工接入)
 
 ### Profile 加载顺序
 

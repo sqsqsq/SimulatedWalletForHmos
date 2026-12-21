@@ -11,6 +11,7 @@ import type {
   ExtensionPlugin,
   ExtensionValidationError,
   ExtensionMcpAction,
+  ExtensionStoryWritePath,
 } from './scripts/utils/types';
 import { normalizeCapabilityKey, normalizeCapabilitiesMap } from './scripts/utils/capability-alias';
 import { ordinaryFile, ordinaryPath } from './scripts/utils/extension-files';
@@ -31,10 +32,14 @@ const SAFE_SKILL = /^[a-zA-Z0-9_-]+$/;
 export const EXTENSION_LOCAL_DIRECTORIES: readonly string[] = ['node_modules', '.npm-cache'];
 export const DESIGN_SOURCE_TIMING = 'component-design.before_source_binding@1';
 export const DESIGN_PUBLICATION_TIMING = 'component-design.after_design_completion@1';
+export const STORY_PUBLICATION_REQUIREMENT_TIMING = 'story.publication_requirement@1';
+export const STORY_LOCAL_TOOL_TIMING = 'story.local_tool@1';
+export const STORY_REVIEW_TIMING = 'story.review@1';
 const FRAMEWORK_ROOT = path.resolve(__dirname, '..');
 
 function isDesignPlatformTiming(at: string): boolean {
-  return at === DESIGN_SOURCE_TIMING || at === DESIGN_PUBLICATION_TIMING;
+  return at === DESIGN_SOURCE_TIMING || at === DESIGN_PUBLICATION_TIMING || at === STORY_PUBLICATION_REQUIREMENT_TIMING
+    || at === STORY_LOCAL_TOOL_TIMING || at === STORY_REVIEW_TIMING;
 }
 
 type TimingResource = NonNullable<ExtensionBinding['resource']>;
@@ -318,6 +323,46 @@ function bindingResource(timing: ExtensionTiming | undefined, binding: Extension
   return 'skill';
 }
 
+function storyRelativePath(projectRoot: string, value: unknown, label: string): string {
+  const raw = optionalString(value);
+  if (!raw || /[:\x00-\x1f\x7f]/.test(raw)) throw new Error(`${label} 须为本单输出根相对路径`);
+  const normalized = path.posix.normalize(validateProjectRelativePath(projectRoot, raw, label));
+  if (normalized === '.') throw new Error(`${label} 不得指向整个本单输出根`);
+  return normalized;
+}
+
+function storyWritePaths(projectRoot: string, document: string, raw: unknown): ExtensionStoryWritePath[] {
+  if (!Array.isArray(raw)) throw new Error('write_paths 须为本单资源声明数组');
+  const result: ExtensionStoryWritePath[] = [];
+  const comparable = (value: string) => process.platform === 'win32' ? value.toLowerCase() : value;
+  const within = (file: string, parent: string) => comparable(file) === comparable(parent)
+    || comparable(file).startsWith(comparable(parent) + '/');
+  for (const entry of raw) {
+    if (!isRecord(entry) || unknownKeys(entry, ['path', 'match', 'purpose', 'delivery', 'required', 'editor_source_required', 'remote_name']).length
+      || (entry.match !== 'exact' && entry.match !== 'directory')
+      || !optionalString(entry.purpose) || (entry.delivery !== undefined && entry.delivery !== 'production' && entry.delivery !== 'local' && entry.delivery !== 'archive')
+      || (entry.required !== undefined && (typeof entry.required !== 'boolean' || entry.delivery === 'production'))
+      || (entry.editor_source_required !== undefined && (entry.editor_source_required !== true || entry.delivery === 'production'))
+      || (entry.remote_name !== undefined && (entry.delivery !== 'archive' || entry.match !== 'exact'))) {
+      throw new Error('write_paths 项须声明 path、match、purpose 及适用的 delivery、required、editor_source_required、remote_name');
+    }
+    const target = storyRelativePath(projectRoot, entry.path, 'write_paths.path');
+    if (within(target, document) || within(document, target) || result.some(item => within(target, item.path) || within(item.path, target))) {
+      throw new Error(`Story 正文及资源声明不得重叠：${target}`);
+    }
+    const delivery = (entry.delivery ?? 'local') as ExtensionStoryWritePath['delivery'];
+    const remote_name = entry.remote_name === undefined ? undefined : storyRelativePath(projectRoot, entry.remote_name, 'write_paths.remote_name');
+    if (remote_name !== undefined && result.some(item => item.remote_name === remote_name)) {
+      throw new Error(`Story 归档资源的 remote_name 不得重复：${remote_name}`);
+    }
+    result.push({ path: target, match: entry.match, purpose: optionalString(entry.purpose)!, delivery,
+      ...(entry.required !== undefined ? { required: entry.required as boolean } : {}),
+      ...(entry.editor_source_required === true ? { editor_source_required: true } : {}),
+      ...(remote_name !== undefined ? { remote_name } : {}) });
+  }
+  return result;
+}
+
 function readPlugin(
   bundle: ExtensionBundle, context: ReturnType<typeof loadContext>, rootDir: string, id: string, raw: Record<string, unknown>,
   selection: Registration, unavailable?: string,
@@ -445,7 +490,7 @@ function readPlugin(
     let code = 'extension_binding_invalid';
     try {
       if (!SAFE_ID.test(bindingId) || !at || !kind || !ref
-        || unknownKeys(data, ['at', 'kind', 'ref', 'phase', 'enabled_by_default', 'required', 'summary', 'document']).length
+        || unknownKeys(data, ['at', 'kind', 'ref', 'phase', 'enabled_by_default', 'required', 'summary', 'document', 'write_paths']).length
         || data.phase !== undefined && !phase || data.summary !== undefined && (!summary || kind !== 'knowledge')
         || data.required !== undefined && typeof data.required !== 'boolean'
         || data.enabled_by_default !== undefined && typeof data.enabled_by_default !== 'boolean') {
@@ -453,15 +498,19 @@ function readPlugin(
       }
       if (override !== undefined && !binding.override) throw new Error('宿主时点覆盖须含 at 和适用的 phase');
       if (at !== binding.at && (isDesignPlatformTiming(at) || isDesignPlatformTiming(binding.at))) {
-        throw new Error('设计取材和归档绑定只能由各自的原时点消费');
+        throw new Error('设计取材与 Story 专用绑定只能由各自的原时点消费');
       }
-      if (at === DESIGN_PUBLICATION_TIMING && kind === 'action') {
-        if (!document || !/\.md$/i.test(document) || document.includes(':')) {
-          throw new Error('归档动作须声明需求目录相对的 Markdown 正文 document');
+      if (at === STORY_PUBLICATION_REQUIREMENT_TIMING && data.enabled_by_default === true) {
+        throw new Error('Story 成文规则须由宿主显式启用');
+      }
+      if (at === DESIGN_PUBLICATION_TIMING && kind === 'knowledge') {
+        if (!document || !/\.md$/i.test(document)) {
+          throw new Error('Story 写作知识须声明本单输出根相对的 Markdown 正文 document');
         }
-        binding.document = path.posix.normalize(validateProjectRelativePath(context.projectRoot, document, 'document'));
-      } else if (data.document !== undefined) {
-        throw new Error('仅设计完成后的归档动作可声明 document');
+        binding.document = storyRelativePath(context.projectRoot, document, 'document');
+        if (data.write_paths !== undefined) binding.writePaths = storyWritePaths(context.projectRoot, binding.document, data.write_paths);
+      } else if (data.document !== undefined || data.write_paths !== undefined) {
+        throw new Error('仅 Story 写作知识可声明 document 和 write_paths');
       }
       if (!timing) {
         code = 'extension_binding_unknown_timing';
@@ -480,12 +529,12 @@ function readPlugin(
       } else {
         const platformTiming = isDesignPlatformTiming(binding.at);
         if (platformTiming && kind === 'knowledge' && !/\.md$/i.test(ref)) {
-          throw new Error('归档知识须引用包内的 Markdown 写作说明');
+          throw new Error('Story 专用知识须引用包内的 Markdown 说明');
         }
         binding.absPath = platformTiming ? ordinaryFile(rootDir, ref) : safeResolve(rootDir, ref);
         const declaredOutput = relativeRef(binding.absPath);
         if (platformTiming && (fs.lstatSync(binding.absPath, { throwIfNoEntry: false })?.nlink ?? 0) > 1) {
-          throw new Error('设计取材和归档资源不接受硬链接');
+          throw new Error('设计取材与 Story 专用资源不接受硬链接');
         }
         if (isExtensionActivationOutput(localSteps, declaredOutput)) binding.localOutput = true;
         if (binding.at === 'project.entry@1' && binding.localOutput) throw new Error('项目入口索引只能引用随仓知识');

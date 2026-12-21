@@ -1,7 +1,7 @@
 ---
 
 name: component-design
-description: Create or continue component design using the unified request envelope. Small requests use a compact form of the same blueprint without a CU, independent questioning or review document; medium/complex handoff retains admitted design and CU readiness. Complete only the requested work; never enter the P2 selector, Goal Mode or P3 closure.
+description: Create or continue component design using the unified request envelope. Trivial changes keep their direct path and any Story obligation. Small requests use a compact form of the same blueprint and its review document; medium/complex handoff retains admitted design and applicable CU readiness. Complete only the requested work; never enter the P2 selector, Goal Mode or P3 closure.
 ---
 
 # Component design（创建或继续部件设计）
@@ -42,9 +42,11 @@ description: Create or continue component design using the unified request envel
 
 完整规则与判例只在 [project-entry.md](../../../docs/operations/project-entry.md)。所有产品修改先核原始请求、已确认范围、已有预期/设计及实际源码，在首次选路、设计写入或产品写入前，把七项值、具体理由和可读路径发在正常可见助手文本。起步需要完整设计时，先取得 admitted 设计与真实 CU 准入再施工。未知须说明所缺依据，获准完整开发时沿原入口继续设计准备。只有影响正确交付、查证后仍无法解决的业务决定才沿原确认点求解。
 
-- **原请求入口**。只有前门主 Agent 在首次判档前根据真实用户原话一并指认单据和出版选择。直接用 `check:component-blueprint --prepare-source --session-ref <原生用户来源> --design-intent <JSON> --json`，受管新开入口使用同样的证据，字段和实例见 [统一入口](../../../docs/operations/project-entry.md)。用户正文可直接写出单号，也可用成对的行内引号或反引号只包住单号。整句引文、包含单号的行内代码命令、代码块和块引用都不能作为取材依据。归档另须有未引用的“归档”或“送审”。确认输出 `publication` 中的选择、交付终点和原话，读取 `source_refs` 和 `material_sources`，在同一原生对话公开七项、理由和本批实际文件出处，再继续同一个 request 或 Goal。受管作者和复核阶段只读已受理材料及选择。
+- **原请求入口**。前门主 Agent 根据真实用户原话指认单据和稿件原意。直接用 `check:component-blueprint --prepare-source --session-ref <原生用户来源> --design-intent <JSON> --json`，受管新开入口使用同样的证据，字段和实例见 [统一入口](../../../docs/operations/project-entry.md)。未提稿件为 `unspecified`，明确拒绝稿件才是 `none`，明确要稿为 `local`，获准同单归档为 `archive`。用户只说不上传时仍可按项目规则成文。用户正文可直接写出单号，也可用成对的行内引号或反引号只包住单号。整句引文、包含单号的行内代码命令、代码块和块引用都不能作为取材依据。归档另须有未引用的“归档”或“送审”。读取 `source_refs` 和 `material_sources`，在同一原生对话公开七项、理由和本批实际文件出处，再继续同一个 request 或 Goal。根据本单已核来源、实际规模和宿主选择准备适用的企业规则决定。规则启用的普通本地请求也消费该决定，即使没有 `design_intent`。
 - **设计终点与施工待批**。普通“做设计”沿原交付终点，原话明确“只做设计”“不要实现”等止步限制才提交 `design_only: true`。只有用户明确要求未经批准不能开工，才提交 `construction_waits_for_approval: true`。归档待批只暂停归档，独立且已获授权的施工沿原请求继续。同单用户明确批准施工时提交 `construction_waits_for_approval: false`，省略该字段沿用原值。提交更正时外层 `--session-ref` 可省略或仍传原请求引用，更正引用放在 `--design-intent` JSON 的 `session_ref`。
-- **本单要求 Story 或归档**。受理时查本单写作和回传绑定，报告缺失项和续办入口。有材料支持的设计继续。短蓝图检查通过、原请求正式写入蓝图身份与验收绑定后，执行 checker 返回的 `publication.command`。完整设计通过机器检查并生成同版八章后，从 `framework/harness` 执行 `npm run check:component-blueprint -- --project-root <宿主根> --blueprint <blueprint-id> --request-file <原请求路径> --deliver-publication --json`。受管 Goal 自动调用协调器。明确只要本地稿按本地交付结束。归档以真实读回为完成依据，原请求同时要求施工时，首次读回后开工。用户之后批准、更正或撤回时先回原请求入口用同单的较新真实原话更新选择，再续办原交付命令或原 Goal。
+- **本单需要 Story**。消费协调器准备的本单决定，核对写作提供方、正文位置及缺失项。仅实际需要归档时检查回传绑定。特别简单的直接修改保留原档位，按前门返回的 `publication.output_root`、`publication.document` 和 `steps` 执行。有施工前归档依赖时执行 `publication.construction_command`，即普通交付命令附 `--publication-before-construction`，获得实际读回 `archived` 或有效的 `released` 后继续获准工程动作。用户要求施工待批时按前门先取得真实批准。适用工程检查完成后、本单答复前执行普通 `publication.command` 收尾。短蓝图正式绑定或完整设计准入后可用同一普通命令 `npm run check:component-blueprint -- --project-root <宿主根> --blueprint <本单ID> --request-file <原请求路径> --deliver-publication --json`（在 `framework/harness` 执行），受管 Goal 沿原工作循环协调。只交本地稿不需要回传绑定。用户之后批准、更正或撤回时先回原请求入口用同单的较新真实原话更新原意及有效授权，再续办原交付命令或原 Goal。[前台调用](../../../docs/operations/project-entry.md#前台调用取材与归档)
+- **本单需要图形等配套资源**。专用业务稿作者按本次签发的正文和专业资源写域工作；已签专业工具按需使用，受管 DSH 通过 `story_tool(binding_id, input, output)` 调用，并查看本次实际图像或可靠查看件，必要时修正确切编辑源后重新生成。作者交回 `ready` 时注明实际正文、资源、图源与查看关系，协调器按宿主采用的 `write_paths` 和实际实物核正式交付集合。工具成功、正文存在或作者漏列资源都不能代替必要实物核对。原请求的工程义务继续从原有依据读，只有明确授权的归档子集外写。[专业资源和工具](../../../docs/operations/component-design-host-adaptation.md#73-含图等专业资源的本地交付)
+- **本单需整稿独审或有未了问题**。真实用户要求或已采用规则的 `review_required` 生效时，业务稿及必要资源就绪后由独立只读角色审当前整稿，覆盖原始依据、业务含义和必要实际图像。适用结论通过后才签收或首次外写。稿件作者可以保留写作中断的半稿，交回无法自行解决的实际问题。独立反例默认交原稿作者处理；真正涉及工程或正式设计的责任问题由原请求有权方处理。直接无 Goal 收到 `needs_owner` 时，主 Agent 完整消费 `findings`、反馈 ID 和原请求，按实际原件调查、修正或有据解释，再以 `--publication-response` 续原交付命令。纯缺证的 `waiting` 先取得必要证据；已经受管时沿原 Goal 续接，由原工作循环运输意见、处理事实和复核，不并发另派。[原请求续办](../../../docs/operations/project-entry.md#story-问题交回与续办)
 
 用户明确升/降档、豁免或验证限制优先，须核真实 user 原文与请求关联；保留真实失败、授权及硬预算。无用户固定选择仅凭新依据双向调整，不能改说法或删除 FAIL 降档。特别简单无新增设计文件/CU，转直接 compile/架构及适用 request 能力，本 Skill 不强建蓝图。**小型写改动点、可检验验收、已知文件与必要局部选择，保留原身份及来源。同一 renderer 由蓝图生成八章。小型和中型单结果由原作者继续同一请求。** 首次授权设计准备与同一 check/request 的核源、inline 稳定原文底稿、只读不落盘边界见 [蓝图设计输入](../../../docs/concepts/blueprint-design-inputs.md#小型请求的首次准备与消费)；首次已有 check 用 `--session-ref` 准备真实 component-design request，只有授权机器来源写入才加 `--prepare-source`，后续 `--request-file` 默认只读重验；短结构通过不冒充完整 admitted。
 
@@ -130,7 +132,7 @@ npm run check:change-unit -- --project-root <host> --blueprint <blueprint-id> --
 
 生成、刷新或检查文档时，按 [P1 工作流第 5 节](../../reference/app-component-blueprint-workflow.md#5-写作检查与本地交付) 核八章阅读、图、分支终态和恢复表。首次质询先从用户来源确定动作、对象和可观察结果，再用这些预期对照八章正文。返修先核源，再核受影响正文、图及消费者。机器检查与文档生成分别报告，明示业务行为的更改按原授权边界处理。最后链接当前文档并列仍待处理的设计缺口。
 
-- **publication（Maison → 宿主，按本单要求）**：完整设计的人读评审投影 `derived_from` 绑定当前准入蓝图与有效 CU，使用 `--projection <path>` 核验证据。要求 Story 时，受限作者使用短设计的已绑定 YAML 与验收，或完整设计的 YAML 与整份同版评审稿，按业务文体写正文。回传只在协调器核本单授权后发生，分别报告本地稿、归档读回与各自未完成项。[宿主交付协议](../../../docs/operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)
+- **publication（Maison → 宿主，按本单要求）**：完整设计的人读评审投影 `derived_from` 绑定当前准入蓝图与有效 CU，使用 `--projection <path>` 核验证据。需要 Story 时，受限作者按本单规模读真实依据，微型使用原请求的已核原话、改动对象和可观察预期，短设计使用已绑定 YAML 与验收，完整设计使用 YAML 与整份同版评审稿。业务文稿及其资源不建立新的工程承诺。回传仅在协调器核本单明确授权后发生，分别报告本地稿及正式资源、实际归档正文和应传附件读回与各自未完成项。[宿主交付协议](../../../docs/operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)
 - **feedback（宿主 → Maison，optional）**：结构化评审反馈必须区分**意见 / 事实补充 / 建议 / 授权裁决**四类。只有同时具备 `authority`、`source_revision` 与明确 `decision` 语义的 `authoritative_ruling` 才能进入 `decided_with_authority`。**校验只判候选资格，不代表已被 接受**——是否接受由蓝图 write owner 裁决；被接受的事实补充与授权裁决才按既有 reconciliation 生成**新** revision，**不得回写旧 revision**；意见与建议永不触发 revision 递进。契约 schema `framework/harness/schemas/blueprint-review-feedback.schema.json`；校验：`--feedback <path>`。
 
 ## 完成边界

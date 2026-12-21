@@ -23,7 +23,7 @@ import { selectBlueprintRequestContent } from './utils/blueprint-skill-projectio
 import type { AcceptanceSpec } from './utils/types';
 import { prepareDesignExtensions, renderDesignExtensionPreparation } from './utils/design-extension-preparation';
 import { inspectBlueprintReview, materializeBlueprintReview } from './utils/blueprint-review-materialization';
-import { describeDesignPublication, designPublicationSummary } from './utils/design-publication';
+import { describeDesignPublication, designPublicationSummary, prepareDesignPublication, type PublicationResponse } from './utils/design-publication';
 import { deliverDirectDesignPublication } from './utils/direct-design-publication';
 import {
   validateBlueprintReviewFeedback,
@@ -59,6 +59,8 @@ interface CliArgs {
   'prepare-source'?: boolean;
   'questioning-output'?: string;
   'deliver-publication'?: boolean;
+  'publication-response'?: string;
+  'publication-before-construction'?: boolean;
 }
 
 
@@ -286,24 +288,36 @@ function preparedDesignBlueprintId(projectRoot: string, request?: BlueprintRecor
 }
 
 async function main(): Promise<void> {
+  const rawArgs = process.argv.slice(2);
+  if (rawArgs.includes('--story-tool')) {
+    await (await import('./utils/story-local-tool')).runStoryToolCli(rawArgs);
+    return;
+  }
   const args = minimist<CliArgs>(process.argv.slice(2), {
     alias: { 'material-source': 'ux-source' },
     string: ['project-root', 'blueprint', 'ref', 'materialization', 'projection', 'feedback', 'session-ref', 'request-file', 'report-dir', 'framework-root', 'requirement-source', 'target', 'material-source', 'skip-extension-action', 'design-intent', 'external-source', 'user-deadline-at', 'questioning-output',
-      'adapter', 'adapter-model', 'adapter-provider', 'adapter-reasoning', 'adapter-model-config', 'frontend-request-file', 'frontend-session-id', 'frontend-request-id'],
-    boolean: ['json', 'write-review', 'design-knowledge', 'prepare-design', 'prepare-source', 'deliver-publication'],
+      'adapter', 'adapter-model', 'adapter-provider', 'adapter-reasoning', 'adapter-model-config', 'frontend-request-file', 'frontend-session-id', 'frontend-request-id', 'publication-response'],
+    boolean: ['json', 'write-review', 'design-knowledge', 'prepare-design', 'prepare-source', 'deliver-publication', 'publication-before-construction'],
     default: { 'project-root': process.cwd(), json: false },
   });
   if (!args.blueprint && !(args['prepare-design'] && args['request-file'])) {
     console.error('用法：check-component-blueprint --project-root <root> --blueprint <blueprint-id> [--ref <json>]'
       + ' [--session-ref <native>#<user-id> | --request-file <component-design request>] [--report-dir <host-relative-dir>] [--target <file>] [--requirement-source <file>] [--prepare-source [--design-intent <json>] [--external-source <plugin-id>:<locator>]]'
-      + ' [--design-knowledge | --write-review | --deliver-publication | --materialization <path> | --projection <path> | --feedback <path>] [--json]');
+      + ' [--design-knowledge | --write-review | --deliver-publication [--publication-before-construction] [--publication-response <json>] | --materialization <path> | --projection <path> | --feedback <path>] [--json]');
     console.error('设计前准备：--prepare-design [--blueprint <blueprint-id>] [--session-ref <native>#<user-id> | --request-file <已准备请求>] [--requirement-source <path>] [--material-source <path>] [--skip-extension-action <能力ID:绑定ID>]');
     process.exit(2);
   }
   let prepared: ReturnType<typeof prepareDesignRequest> | undefined;
   let context: ComponentBlueprintValidationContext = {};
   const preparation = createDesignPreparationWrite();
+  const preparationCancellation = args['prepare-source'] ? new AbortController() : undefined;
+  let publicationCancelled = false;
+  const preparationSignals = ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const;
+  const stopPreparation = () => preparationCancellation?.abort();
+  if (preparationCancellation) preparationSignals.forEach(signal => process.once(signal, stopPreparation));
   try {
+    if (args['publication-before-construction'] && !args['deliver-publication']) throw new Error('--publication-before-construction 只用于本单明确前置归档的交付命令。');
+    if (args['publication-response'] !== undefined && !args['deliver-publication']) throw new Error('--publication-response 只用于本单原请求的 --deliver-publication 续办。');
     if ((args['design-intent'] !== undefined || args['external-source'] !== undefined) && (!args['prepare-source'] || args['write-review']
       || args['prepare-design'] || args['design-knowledge'] || args['deliver-publication'] || args['questioning-output'] || args.materialization || args.projection || args.feedback || args.ref)) {
       throw new Error('--design-intent 和 --external-source 只用于原请求入口的独立 --prepare-source。');
@@ -315,17 +329,27 @@ async function main(): Promise<void> {
         throw new Error('--deliver-publication 是独立交付模式，须指定 --blueprint 和 --request-file。');
       }
       const root = fs.realpathSync(args['project-root']!);
+      let publicationResponse: PublicationResponse | undefined;
+      if (args['publication-response'] !== undefined) {
+        if (typeof args['publication-response'] !== 'string') throw new Error('--publication-response 须为一个 JSON 对象。');
+        const parsed: unknown = JSON.parse(args['publication-response']);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('--publication-response 须为一个 JSON 对象。');
+        publicationResponse = parsed as PublicationResponse;
+      }
       const controller = new AbortController();
       const stop = () => controller.abort();
       const signals = ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const;
       signals.forEach(signal => process.once(signal, stop));
       const result = await deliverDirectDesignPublication({ projectRoot: root,
         frameworkRoot: args['framework-root'] ?? resolveProbeFrameworkRoot(root, __dirname), blueprintId: args.blueprint, requestFile: args['request-file'],
-        sessionRef: args['session-ref'], deadline: args['user-deadline-at'], signal: controller.signal }, args)
-        .finally(() => signals.forEach(signal => process.removeListener(signal, stop)));
+        sessionRef: args['session-ref'], deadline: args['user-deadline-at'], signal: controller.signal,
+        beforeConstruction: args['publication-before-construction'], publicationResponse }, args)
+        .finally(() => { publicationCancelled = controller.signal.aborted; signals.forEach(signal => process.removeListener(signal, stop)); });
       console.log(args.json ? JSON.stringify(result, null, 2) : [result.status, result.document, result.receipt,
-        result.reason, result.unlock_condition, result.next_command].filter(Boolean).join('\n'));
-      process.exitCode = controller.signal.aborted ? 130 : result.status === 'waiting' ? 1 : 0;
+        result.reason, result.unlock_condition, result.request_file, result.feedback_invoke_id,
+        result.findings && JSON.stringify(result.findings, null, 2), result.next_command].filter(Boolean).join('\n'));
+      process.exitCode = publicationCancelled ? 130 : result.status === 'handoff' ? 3
+        : result.status === 'waiting' || result.status === 'needs_owner' ? 1 : 0;
       return;
     }
     if (args['design-knowledge'] || args['prepare-design']) {
@@ -415,7 +439,7 @@ async function main(): Promise<void> {
       prepared = args['prepare-source']
         ? await prepareDesignRequestWithSource({ ...requestOptions, externalSourceTransport: args['external-source'],
           designIntent: args['design-intent'],
-          allowExternalAcquisition, deadline: parseUserDeadlineAt(args['user-deadline-at']), write: preparation.write })
+          allowExternalAcquisition, deadline: parseUserDeadlineAt(args['user-deadline-at']), signal: preparationCancellation?.signal, write: preparation.write })
         : prepareDesignRequest({ ...requestOptions, readonly: readonlyDesign, write: preparation.write });
       context = { requestIntake: prepared.intake, requestSourceItems: prepared.currentScopeItems, requestExternalSource: Boolean(prepared.externalSource),
         replacedSourceItems: prepared.replacedSourceItems };
@@ -427,7 +451,9 @@ async function main(): Promise<void> {
         return;
       }
       if (args['prepare-source'] && !prepared.originGap) {
-        if (prepared.intentOnly || !fs.existsSync(componentBlueprintPath(root, args.blueprint))) {
+        if (!prepared.intake?.design_intent?.source_only) await prepareDesignPublication({ ...requestOptions,
+          requestFile: path.relative(root, prepared.requestFile).replace(/\\/g, '/'), sessionRef: undefined, deadline: prepared.userDeadlineAt, signal: preparationCancellation?.signal });
+        if (prepared.intake?.design_intent?.source_only || prepared.intentOnly || !fs.existsSync(componentBlueprintPath(root, args.blueprint))) {
           preparation.commit();
           const requestFile = path.relative(root, prepared.requestFile).replace(/\\/g, '/');
           const publication = describeDesignPublication({ ...requestOptions, requestFile, sessionRef: undefined });
@@ -436,7 +462,8 @@ async function main(): Promise<void> {
             external_source: prepared.externalSource, formal_requirement_items: prepared.formalRequirementItems,
             design_policy: prepared.intake?.policy, design_facts: prepared.intake?.facts, publication }, null, 2));
           else {
-            console.log(prepared.intentOnly ? '同单意图已更新。' : `原请求来源已准备，请在 ${componentBlueprintPath(root, args.blueprint)} 编写本请求蓝图。`);
+            console.log(prepared.intake?.design_intent?.source_only ? '已取得本单原件，原请求到取材为止。' : prepared.intentOnly ? '同单意图已更新。' : prepared.intake?.policy.selected === 'trivial'
+              ? '原请求来源已准备。沿特别简单的实际范围直接办理及续办本单业务稿。' : `原请求来源已准备，请在 ${componentBlueprintPath(root, args.blueprint)} 编写本请求蓝图。`);
             if (prepared.intake?.design_intent) console.log(JSON.stringify(prepared.intake.design_intent));
           }
           if (!args.json && publication) console.log(publication.summary);
@@ -544,6 +571,8 @@ async function main(): Promise<void> {
     else console.error(`❌ ${code}: ${(error as Error).message}`);
     process.exitCode = 1;
   } finally {
+    if (preparationCancellation) preparationSignals.forEach(signal => process.removeListener(signal, stopPreparation));
+    if (preparationCancellation?.signal.aborted || publicationCancelled) process.exitCode = 130;
     preparation.rollback();
   }
 }

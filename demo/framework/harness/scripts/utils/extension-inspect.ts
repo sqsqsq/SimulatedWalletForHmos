@@ -12,7 +12,7 @@ import { inspectExtensionProduce } from './extension-runtime';
 import { inspectExtensionActivation, type ExtensionActivationResult } from './extension-activation';
 import { extensionActivationContext, pendingExtensionUpgrades } from './extension-lifecycle';
 import { extensionRequestsUsingAbility } from './extension-requests';
-import type { ExtensionValidationError } from './types';
+import type { ExtensionStoryWritePath, ExtensionValidationError } from './types';
 
 export type ExtensionStrength = 'available' | 'scheduled' | 'evidenced';
 
@@ -31,6 +31,7 @@ export interface ExtensionInspectRow {
   at?: string;
   phase?: string;
   document?: string;
+  writePaths?: ExtensionStoryWritePath[];
   packageSource?: string;
 }
 
@@ -160,6 +161,7 @@ export function inspectInstanceExtensions(
       status: scheduled ? 'declared' : `未启用：${readiness ?? binding.reason ?? `工具 ${action?.tool} 当前不可见（agent 自报）`}`,
       ability: binding.ability, bindingId: binding.id, at: binding.at, phase: binding.phase, packageSource: binding.source,
       ...(binding.document ? { document: binding.document } : {}),
+      ...(binding.writePaths?.length ? { writePaths: binding.writePaths } : {}),
     });
   }
   for (const [plugin, action] of Object.values(effective.plugins).flatMap(plugin => Object.values(plugin.mcpActions).map(action => [plugin.id, action] as const))) {
@@ -262,7 +264,8 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
     ...inspection.rows.map(row => {
       const source = row.pluginId && row.skillId && row.skillPath
         ? `${row.source} · ${row.pluginId}/${row.skillId}（${row.skillPath}）` : row.source;
-      return `| ${row.type} | ${source}${row.document ? ` · 正文 ${row.document}` : ''} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
+      const resources = row.writePaths?.map(item => `${item.path} (${item.delivery})`).join('、');
+      return `| ${row.type} | ${source}${row.document ? ` · 正文 ${row.document}` : ''}${resources ? ` · 资源 ${resources}` : ''} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
     }),
   );
   if (inspection.rows.length === 0) lines.push('| — | — | — | — | — | empty |');

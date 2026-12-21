@@ -28,7 +28,7 @@ import { deriveComponentClosureVerdict } from './component-closure-verdict';
 import { resolveCurrentDisposition, type CurrentDisposition } from './check-disposition';
 import { stableJson } from './blueprint-discovery';
 import { resolveComponentBlueprintRef } from './component-blueprint-path';
-import { readWorkUnitConstructionEvidence } from './work-unit-completion';
+import { observeCurrentClosureCompletion, readWorkUnitConstructionEvidence } from './work-unit-completion';
 
 export interface ComponentClosureEvaluationOptions extends ComponentClosureInputOptions {
   evaluatedAt?: string;
@@ -52,9 +52,11 @@ export function evaluateComponentClosure(
 ): ComponentClosureEvaluation {
   const construction = options.constructionEvidence ?? readWorkUnitConstructionEvidence(projectRoot, blueprintId);
   const childRuns = construction?.childRuns;
+  const observeCompletion = options.observeCompletion ?? (!options.constructionEvidence ? observeCurrentClosureCompletion(construction) : undefined);
   const inputs = resolveComponentClosureInputs(projectRoot, blueprintId, { ...options, constructionEvidence: construction,
+    ...(observeCompletion ? { observeCompletion } : {}),
     ...(childRuns ? { completion: { ...options.completion, ownedRuns: childRuns } } : {}) });
-  const { childRuns: _scope, combinationResults: _combination, ...currentUnit } = construction ?? {};
+  const { childRuns: _scope, combinationResults: _combination, readySet: _readySet, ...currentUnit } = construction ?? {};
   const obligations = deriveComponentClosureObligations(inputs);
   let rows = deriveComponentClosureCoverage(projectRoot, inputs, obligations);
   const providers = deriveClosureProviderObservations(projectRoot, inputs, rows, options.evidenceProviders);

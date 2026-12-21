@@ -1,6 +1,6 @@
 import type { HeadlessInvokePlan, AgentInvokeOptions, AgentInvokeResult } from './agent-invoke';
 import { DSH_CONTEXT_WINDOW_REBUILD_REASON, invokeAgentHeadless, isRecoverableProviderSessionReason, readProviderSessionId,
-  providerSessionRebuildReason, supportsNativeReadonlyInvocation } from './agent-invoke';
+  providerSessionRebuildReason, supportsNativeReadonlyInvocation, withNativeReadonlyPlan, withVerifierImageInputs } from './agent-invoke';
 import { invocationCompleted, invocationWaitingDetail } from './invocation-completion';
 import type { RunFenceToken, RunOwnerKind } from './goal-run-control';
 import type { UnattendedContract, GoalRunManifest } from './goal-manifest';
@@ -14,14 +14,23 @@ import { executionRequestForInvoke, hasReadonlySnapshotScope, managedWriteReques
 import { createCodexTerminalScanner, extractProviderSessionId, isProviderToolResult, resolveTerminalEventParser } from './codex-terminal-events';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from './phase-write-boundary';
 import { problemIdentity, type CompletionEvaluation } from './goal-failure-classifier';
-import { realProjectPath } from './project-relative-path';
-import { sha256File } from './evidence-bytes';
+
+export interface StoryToolGrant {
+  readonly plugin_id: string;
+  readonly request_file: string;
+  readonly output_root: string;
+  readonly document: string;
+  readonly read_paths: readonly string[];
+  readonly scratch_dir?: string;
+  readonly bindings: readonly { readonly id: string; readonly ref: string; readonly sha256: string }[];
+}
 
 export interface WorkUnitInput {
   readonly material: {
     readonly purpose: string;
     readonly segments: readonly unknown[];
     readonly imageInputs?: readonly HandoffReference[];
+    readonly storyTools?: StoryToolGrant;
     readonly repairNotes?: import('./goal-failure-classifier').ArtifactSnapshot;
     readonly designDeclines?: readonly string[];
     readonly acceptanceReview?: Readonly<Record<string, readonly string[]>>;
@@ -119,13 +128,13 @@ export interface WorkUnitExecutionControls {
 export function workUnitExecutionRole(context: Pick<WorkUnitExecutionContext, 'phase' | 'executionRole'>, purpose?: string): 'author' | 'verifier' {
   if (context.executionRole) return context.executionRole;
   const responsibility = purpose ?? context.phase;
-  return ['questioning', 'verifier_format_repair', 'initial-design-questioning', 'design-repair-questioning', 'work-unit-verifier', 'review'].includes(responsibility)
+  return ['questioning', 'verifier_format_repair', 'initial-design-questioning', 'design-repair-questioning', 'work-unit-verifier', 'design-publication-verifier', 'review'].includes(responsibility)
     || responsibility.endsWith('-verifier-format-repair') ? 'verifier' : 'author';
 }
 
 export function workUnitNativeReadonly(context: Pick<WorkUnitExecutionContext, 'phase'>, purpose?: string): boolean {
   return ['questioning', 'initial-design-questioning', 'design-repair-questioning', 'work-unit-verifier'].includes(purpose ?? context.phase)
-    || ['initial-design-expectations', 'initial-design-comparison'].includes(context.phase)
+    || ['initial-design-expectations', 'initial-design-comparison', 'design-publication-verifier'].includes(context.phase)
     || context.phase === 'work-unit-verifier';
 }
 
@@ -380,24 +389,9 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
     } }, resolveTerminalEventParser(context.adapter)) : null;
     const readonly = workUnitNativeReadonly(context)
       && (supportsNativeReadonlyInvocation(context.adapter) || !hasReadonlySnapshotScope(originalRequest?.request));
-    const plan: HeadlessInvokePlan = { ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel };
-    const imageFlag = context.adapter === 'codex' ? '--image' : context.adapter === 'opencode' ? '--file' : undefined;
-    if (imageFlag && workUnitExecutionRole(context) === 'verifier') {
-      const images = (context.workInput?.material.imageInputs ?? []).flatMap(ref => {
-        try {
-          const file = realProjectPath(context.projectRoot, ref.path, '独立验收图片');
-          return sha256File(file) === ref.sha256 ? [imageFlag, file] : [];
-        } catch { return []; }
-      });
-      plan.argv = [...plan.argv, ...images];
-    }
-    if (readonly && context.adapter === 'deepseek-harness' && !plan.readonlyInvocation) {
-      plan.readonlyInvocation = true;
-      // Launcher patches must precede --json; the DSH launcher hands every later argument to the inner app.
-      const json = plan.argv.indexOf('--json');
-      const at = json < 0 ? plan.argv.length : json;
-      plan.argv = [...plan.argv.slice(0, at), '--patch', path.resolve(context.frameworkRoot, 'agents/deepseek-harness/visual-readonly-patch.yaml'), ...plan.argv.slice(at)];
-    }
+    let plan: HeadlessInvokePlan = { ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel };
+    if (workUnitExecutionRole(context) === 'verifier') plan = withVerifierImageInputs(plan, context.projectRoot, context.workInput?.material.imageInputs);
+    plan = withNativeReadonlyPlan(plan, context.frameworkRoot, readonly);
     let result: AgentInvokeResult & Partial<Pick<GoalPhaseExecutorResult, 'status' | 'details'>> = await this.invoke(plan, invocation.cwd, { ...options,
       extraEnv: { ...options.extraEnv, ...managedWriteRequestEnv(context.runDir, originalRequest) },
       providerSessionId: context.provider_session_id,

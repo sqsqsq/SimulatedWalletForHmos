@@ -1,16 +1,16 @@
 {
   "schema_version": "1.0",
   "version": "3.1.0",
-  "source_commit": "8a75452264fcd23c571ee73fd42e987d2f1d09b0",
-  "built_at": "2026-12-17T04:06:54.100Z",
+  "source_commit": "7a7708f7bb900f79a501ced0cc6d06977df853b5",
+  "built_at": "2026-12-21T09:42:12.028Z",
   "files": [
     {
       "path": "MIGRATION.md",
-      "sha256": "b16372959809e3b5954ceb92b8c34eec79222e06e9f93b06c8130f50cd8eebce"
+      "sha256": "f661852e895f98ad68f4e60bd596be12476408ee12175230f3d305cebdd64b85"
     },
     {
       "path": "README.md",
-      "sha256": "7a14c950e2f20e7c8bcaaf8dd525d74b9132d62fa071cd42a2770c5af6f46f85"
+      "sha256": "ab5fadbee3459153e1a3a90282bf9c990fdd461683f8b72a13927aeae1a28766"
     },
     {
       "path": "agents/README.md",
@@ -302,7 +302,11 @@
     },
     {
       "path": "agents/deepseek-harness/managed-read-scope.cjs",
-      "sha256": "f899f251bd84758af999ee17d7fbbae6ec54e02d5d4b63b85e5ea591f1799165"
+      "sha256": "3dbbd07277972f1d3188ceb05789e7efb45b2153644dff6569cac4b74d655298"
+    },
+    {
+      "path": "agents/deepseek-harness/story-tool.cjs",
+      "sha256": "dc628647fa7a269cde5269c7884f3546eb7806cc99816a518233c79755d576b1"
     },
     {
       "path": "agents/deepseek-harness/visual-readonly-patch.yaml",
@@ -450,7 +454,7 @@
     },
     {
       "path": "docs/concepts/blueprint-design-inputs.md",
-      "sha256": "d4c9c5df900d954605121c83f28d5a6da58a1c41c4134cf3fb07fe1f0a27ef24"
+      "sha256": "da5138242d78b8f46cd20e665303b8ce5f0a7f9fa3fa45429a6186d880fe1389"
     },
     {
       "path": "docs/concepts/capability-degradation.md",
@@ -470,7 +474,7 @@
     },
     {
       "path": "docs/concepts/extensibility.md",
-      "sha256": "4c26d8baac6c79085e01db90f1090be133a09c823191201d75f1eb492130f82d"
+      "sha256": "fff06641f7ae9f2893058207d525671c946c61a3731eed0c7e6b741e55816891"
     },
     {
       "path": "docs/concepts/phase-terminology.md",
@@ -506,7 +510,7 @@
     },
     {
       "path": "docs/evolution/extension-protocol-v1.md",
-      "sha256": "e4a3c2c8c9ed03b6693373a885594fa5afdc314c1ea10cb8aaa8620e9c50ae6c"
+      "sha256": "e7667a3bd749418455a7dd4d29dd5a6d6f10235dadab2c50bd01c1dc15dd09f6"
     },
     {
       "path": "docs/modality-framework-roadmap.md",
@@ -522,11 +526,11 @@
     },
     {
       "path": "docs/operations/component-design-host-adaptation.md",
-      "sha256": "8f6d407fd05d549a6cce73e642ee05e7b383597c3eff0fe8b69c67c2c088766b"
+      "sha256": "8a79c90ae81493201af6daffc714cfe9ed7b38cf38b7d7ab5ada0f6b399e908c"
     },
     {
       "path": "docs/operations/goal-mode-runbook.md",
-      "sha256": "a7453b5bea24a50657749d5410d1106d6a01c49794faf2dcf119520db4b78d1c"
+      "sha256": "a6274b7aa350ff62e7c972c344d900e40238cad35ca8f41d830812db80da0442"
     },
     {
       "path": "docs/operations/harness-runbook.md",
@@ -534,7 +538,7 @@
     },
     {
       "path": "docs/operations/project-entry.md",
-      "sha256": "b5a8f16671ca77ae57d9eaf9b3635df33aec49f02319de07b0866113e1c3271e"
+      "sha256": "624795402eefb9e8a343a45f302584974f3ee151b92caf157e8c2df775612fdd"
     },
     {
       "path": "docs/operations/release-checklist.md",
@@ -658,7 +662,7 @@
     },
     {
       "path": "harness/extension-loader.ts",
-      "sha256": "0573d75fcf1750b714d2680c25be89821c89a4128d6e3507708b7d4cf4b676f5"
+      "sha256": "0e77424d82fd9ed0d6122d9f94b948475859bf0c726a15e7eec397659f11445d"
     },
     {
       "path": "harness/graph-extractor/types.ts",
@@ -782,7 +786,7 @@
     },
     {
       "path": "harness/scripts/check-component-blueprint.ts",
-      "sha256": "34e1f285d5afd7fed1fd9252783a1f02a579cf96ff6dd26954a1e7e85036fa2f"
+      "sha256": "0d01eefafaf46a1b83eaa3950a2396400fb998d352fb63ff944221ae1bc0d373"
     },
     {
       "path": "harness/scripts/check-component-closure.ts",
@@ -870,7 +874,7 @@
     },
     {
       "path": "harness/scripts/goal-mode-entry.ts",
-      "sha256": "e158d91eccf8582760132a380a5c9c6c2a0c1ec3e7a5c050c673e30fab7c78f1"
+      "sha256": "e20a8726ba190852dc3adb9f4557143c230fcb998e700cb6c3f187bde76a875e"
     },
     {
       "path": "harness/scripts/goal-monitor.ts",
@@ -878,7 +882,7 @@
     },
     {
       "path": "harness/scripts/goal-phase-runtime.ts",
-      "sha256": "5540fcbd784ef20ae95c4ac58bd2398c2928d2e49ac87f49a7487193b1f4550c"
+      "sha256": "1c6331968dbcfaf176e3d1221b372505fb753c64c6eb622abe73499680525a27"
     },
     {
       "path": "harness/scripts/goal-runner.ts",
@@ -950,7 +954,7 @@
     },
     {
       "path": "harness/scripts/utils/adapter-model.ts",
-      "sha256": "58d639ea7c3fac850bfd279a330aa0ec962414373cd485202e361284e505de13"
+      "sha256": "1edf06c71d110c48b5c993670a601066f671ecb3fc72050496e555f0dd37283e"
     },
     {
       "path": "harness/scripts/utils/adhoc-canonical-paths.ts",
@@ -1014,7 +1018,7 @@
     },
     {
       "path": "harness/scripts/utils/agent-invoke.ts",
-      "sha256": "e25a8f5b01dee9db1336e845d43b20dcb2ea531f3f88bb0ef42394a0c6e926ba"
+      "sha256": "e027a8bbdde1aa44215f532d7c41aef53aca62f3eaf27e861ac326fb502efd91"
     },
     {
       "path": "harness/scripts/utils/app-snapshot-cache-hint.ts",
@@ -1042,7 +1046,7 @@
     },
     {
       "path": "harness/scripts/utils/automatic-request.ts",
-      "sha256": "e06a91ee6655e0253a6a55fdd4a6c4f86990ed337a1f91fb5fb9583bf1dc06bd"
+      "sha256": "fdcc3c5c5f29b73318c8bb3d09d5393bc4bfc4001f23f72af8ee5aea69f8fae4"
     },
     {
       "path": "harness/scripts/utils/await-confirm-guidance.ts",
@@ -1322,7 +1326,7 @@
     },
     {
       "path": "harness/scripts/utils/component-closure-validator.ts",
-      "sha256": "b66aa0dc1db2a0d666bb4b4e37f703d97a01c697dc3f63ff1b2f52f890a3ae93"
+      "sha256": "c76f23fe8d8262c908a81e4a15ca5b01dfb2050f67e98745270ccf7c86493678"
     },
     {
       "path": "harness/scripts/utils/component-closure-verdict.ts",
@@ -1410,11 +1414,11 @@
     },
     {
       "path": "harness/scripts/utils/design-delivery-entry.ts",
-      "sha256": "26baa546cef9e4ab3b89e211aa2b6ac0eb8e0d293e3d2448703c56a3ad6186fc"
+      "sha256": "91b54e78e44d9412696a9e2744d5486e2792fcdc08b4c54730a27ad3452add57"
     },
     {
       "path": "harness/scripts/utils/design-extension-action.ts",
-      "sha256": "3a6f8dcb68282f92736f4723f873fc03424f0f47915334622af89f603996e565"
+      "sha256": "a57029206128f1833533aa1aaceefe14cb1997f8a332567b4f488ea4589a555a"
     },
     {
       "path": "harness/scripts/utils/design-extension-preparation.ts",
@@ -1422,7 +1426,7 @@
     },
     {
       "path": "harness/scripts/utils/design-publication.ts",
-      "sha256": "52c37352f99f2dfbd209ff3bfa0cad41bead0c34da6a7d94ede77caf2d4a6e72"
+      "sha256": "ac11b05e1c8a9dc8f62007e9270b96444b2993b6d3838e70526d73940a4fb9ca"
     },
     {
       "path": "harness/scripts/utils/design-questioning-construction.ts",
@@ -1434,7 +1438,7 @@
     },
     {
       "path": "harness/scripts/utils/design-repair-unattended.ts",
-      "sha256": "1f609454ff54ad75e6e6a4ebdeb5590b342e6f140d5a27fb8049a0279180ad4e"
+      "sha256": "2d1b12e27298196ea92410556c815ae1acbda77ca208f66ce1bd999613c613d1"
     },
     {
       "path": "harness/scripts/utils/design-source-acquisition.ts",
@@ -1478,7 +1482,7 @@
     },
     {
       "path": "harness/scripts/utils/direct-design-publication.ts",
-      "sha256": "b327e90d43b4f5dbd293a4cb661a48fafdb90d32045ff4c60163f7cde208a195"
+      "sha256": "467b99d076954852bad09fb1777f0d09a7d145a4fd82b00c3cb09987085c2762"
     },
     {
       "path": "harness/scripts/utils/doc-freshness.ts",
@@ -1526,11 +1530,11 @@
     },
     {
       "path": "harness/scripts/utils/extension-inspect.ts",
-      "sha256": "259b3c7697a148c6b3f953c7fe827b972523c62e51fad7a6028b47f067cbfbdc"
+      "sha256": "535ed290d47176c79f10df8dca740eec739b5c6fba32a2cba23e2435553ec1d7"
     },
     {
       "path": "harness/scripts/utils/extension-lifecycle.ts",
-      "sha256": "dec9ea2ac93925f59d725cc283091f4577ab796314469516fed207ecadffccb3"
+      "sha256": "1819e568798f45355c208237480da0eb35e27e20c76c4089a37dc3f400104768"
     },
     {
       "path": "harness/scripts/utils/extension-requests.ts",
@@ -1650,7 +1654,7 @@
     },
     {
       "path": "harness/scripts/utils/goal-phase-executor.ts",
-      "sha256": "4841b7c7189fc542bcf118c63e413c21af3e669d014685d1413be837d25cac92"
+      "sha256": "387f16c0c69371d942afc32a9efb67bc34bae216cfa651a067e1cd8a291dceae"
     },
     {
       "path": "harness/scripts/utils/goal-phase-runtime.ts",
@@ -1798,7 +1802,7 @@
     },
     {
       "path": "harness/scripts/utils/initial-design-delivery.ts",
-      "sha256": "f7b83875e05c1640dd8d61ec9cb678daecb004af8e36cb92d2ab60b498e91dd9"
+      "sha256": "b2a6f38fedce6cd51827c3e6a93ca4b3aee82f98099cf7397a63c913ec5ffdda"
     },
     {
       "path": "harness/scripts/utils/instance-skill-bridge.ts",
@@ -1962,7 +1966,7 @@
     },
     {
       "path": "harness/scripts/utils/request-intake.ts",
-      "sha256": "a6c390aab841c960ef2d01cc30894cf57a78d720de92d40c9e4fb3aead6c870f"
+      "sha256": "f8decdf24ad0487ea9ff3a19e9b824db1797c590f75eabf78d69fbdc09d5e706"
     },
     {
       "path": "harness/scripts/utils/request-phase.ts",
@@ -2029,6 +2033,22 @@
       "sha256": "1112d968b465f433f876e83010d83554dac8605ceb427a0570ba8d6b9324c42d"
     },
     {
+      "path": "harness/scripts/utils/story-local-tool.ts",
+      "sha256": "202670afd7a10b6a7bc7c7405ffc0e00d04d3805a5c28f3a91f7d75ac6193ebe"
+    },
+    {
+      "path": "harness/scripts/utils/story-publication-artifacts.ts",
+      "sha256": "ee4ef0171df33583fe9ffe09c3f0cce995ac3e489efa0ce8a5e344e1e06728cc"
+    },
+    {
+      "path": "harness/scripts/utils/story-publication-reply.ts",
+      "sha256": "3cfcf866fcfe78c4e0b55a44ba84cfd7a9b24eac4184d72226149792559c5f44"
+    },
+    {
+      "path": "harness/scripts/utils/story-publication-review.ts",
+      "sha256": "d7bf76872f4ea32c558c66f2edd3e3cc3df9a0e44ad00097cd7156c4216d410a"
+    },
+    {
       "path": "harness/scripts/utils/summary-blockers.ts",
       "sha256": "70ee3617d556825b4b035773019b76230359efaa981cf2887a74123337723170"
     },
@@ -2054,7 +2074,7 @@
     },
     {
       "path": "harness/scripts/utils/types.ts",
-      "sha256": "c031ad12850c286cd6cbd26e73f67f88e770ebe77e290e61533fd70db078212c"
+      "sha256": "605edab24e2d84bc38a2c71292570ae49a222ffec1206badb868f7cf4a79eca4"
     },
     {
       "path": "harness/scripts/utils/ui-scope-gate.ts",
@@ -2106,11 +2126,11 @@
     },
     {
       "path": "harness/scripts/utils/work-unit-completion.ts",
-      "sha256": "b48685521a8b43f72d56b0d1b46774f544dd914d27537d0e4a15266a68a31a00"
+      "sha256": "2fbd701bb016f65c015fe8bde6004163ae511aae5b762d9e38a36a7e8db0dc57"
     },
     {
       "path": "harness/scripts/utils/work-unit-construction.ts",
-      "sha256": "649585a438d8b592e58d03c6883344bcbde02c437f2f68aeccd246056913fe10"
+      "sha256": "a45e7ace64f505bfd1b238dc0e126ba53b10cbec01d116645d25ae89dcbbe60b"
     },
     {
       "path": "harness/scripts/utils/work-unit-evidence-view.ts",
@@ -2118,7 +2138,7 @@
     },
     {
       "path": "harness/scripts/utils/work-unit-tools.ts",
-      "sha256": "5000578fb71dab0df6c153a9e036d51052224c246b7afcbcfaf642f4b7df6dac"
+      "sha256": "341c88998b0a8484df3b4762072b76f5f7fe93c1a90ef8747587c73c79450abb"
     },
     {
       "path": "harness/scripts/utils/work-unit-ut-view.ts",
@@ -4218,7 +4238,7 @@
     },
     {
       "path": "skills/project/component-design/SKILL.md",
-      "sha256": "f933ab02523304125f27f24e08adda9ef6947a84cb06cdebef4b44f71b942781"
+      "sha256": "98d1a9cc7f22f46c1c94e71cdc099149625be4e6a8cca84e5d892f045a0ccc37"
     },
     {
       "path": "skills/project/conventions-bootstrap/SKILL.md",
@@ -4234,7 +4254,7 @@
     },
     {
       "path": "skills/project/extension/SKILL.md",
-      "sha256": "f60210afbb806ea613a3b794d15d19dd0783b02ae28ad3a52e136740ed57fea7"
+      "sha256": "1de261483693ec479f714a1b181aa59ed6eae83b83dc9477acf5daff43a84fb0"
     },
     {
       "path": "skills/project/extension/templates/extension-skeleton/manifest.yaml.template",
@@ -4298,7 +4318,7 @@
     },
     {
       "path": "skills/project/goal-mode/SKILL.md",
-      "sha256": "f4285e9892b1a0f17c2f326d2ccea725e54a3e14bc0a3e1213236cbc4c4cadc3"
+      "sha256": "8a6d15b5e2b599510edbe437844fd973f6dcc20d6c5366844a63b716059f2a37"
     },
     {
       "path": "skills/reference/agent-behavioral-principles.md",
@@ -4470,11 +4490,11 @@
     },
     {
       "path": "specs/instance-extension-manifest.schema.yaml",
-      "sha256": "bd9151d07ec2f43a7ce7e66c9e749a818c5b913e933c72d00d80485d7677499d"
+      "sha256": "67078135bff5d18c0d641e1ae6967d0e70cdb5f86fdef3d50c5c4556b83fe182"
     },
     {
       "path": "specs/lifecycle-hooks-schema.yaml",
-      "sha256": "48e806b450841915bcb248ec973d9591848be787cd970f7c0bef4593bdc0a53f"
+      "sha256": "7facd3d899cedb7f601ded010c7f5d7a60b246e448b0187997515214cbbd23db"
     },
     {
       "path": "specs/phase-rules/catalog-rules.yaml",
@@ -4538,7 +4558,7 @@
     },
     {
       "path": "templates/AGENTS.md.template",
-      "sha256": "233e38f139f74fc6eb4cbe3f39e079cf26499704db525a0a51525014ad322ed8"
+      "sha256": "b6cc7b06b7d3df83a66789bbaf14c5905960706d10d419c014ce36c2b4cf045b"
     },
     {
       "path": "templates/framework.config.template.json",

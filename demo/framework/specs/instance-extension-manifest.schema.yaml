@@ -130,19 +130,48 @@ $defs:
             ref:
               type: string
               minLength: 1
-              description: 知识、lifecycle hook 及设计取材和归档动作填插件根相对路径。设计取材和归档脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。
+              description: 知识、lifecycle hook、设计取材及 Story 专用资源填插件根相对路径。专用动作脚本须为 .mjs。作者 Skill 或 checker MCP 贡献填对应 ID。
             summary: { type: string, description: 显示在知识索引中的摘要。 }
             document:
               type: string
               pattern: '\.[mM][dD]$'
-              x-required: 仅 component-design.after_design_completion@1 的 action 必填
-              description: 归档动作声明的单一 Markdown 正文路径，相对本需求目录。其他绑定不可声明。
-            enabled_by_default: { type: boolean, default: false, description: 插件首装并启用时采用的绑定开关。 }
+              x-required: 仅 component-design.after_design_completion@1 的 knowledge 必填
+              description: Story 写作知识声明的 Markdown 正文路径，相对本单 output_root。其他绑定不可声明。
+            write_paths:
+              type: array
+              x-required: 仅 component-design.after_design_completion@1 的 knowledge 可选
+              description: 正文之外的本单专业写入位置与成果用途，按实际需要核定并签发。
+              items:
+                type: object
+                additionalProperties: false
+                required: [path, match, purpose]
+                properties:
+                  path: { type: string, minLength: 1, description: 相对本单 output_root 的文件或专属资源目录，不得与正文或其他声明重叠。 }
+                  match: { type: string, enum: [exact, directory], description: 精确文件或本单独占子目录。 }
+                  purpose: { type: string, minLength: 1, description: 此资源的业务用途。 }
+                  delivery: { type: string, enum: [production, local, archive], default: local, description: 生产输入、正式本地成果或正式且应归档的资源，外写仍需用户明确授权。 }
+                  required: { type: boolean, x-required: 仅正式成果可选, description: 本次适用声明下需要实际存在的资源。 }
+                  editor_source_required: { const: true, x-required: 仅正式成果可选, description: 此正式资源每个实际文件须具有唯一且有内容的本单编辑源，允许源内嵌在正文。 }
+                  remote_name: { type: string, minLength: 1, x-required: 仅 archive 精确文件可选, description: 归档附件的确定名称，目录项使用目录内相对路径。 }
+                allOf:
+                  - if:
+                      required: [delivery]
+                      properties: { delivery: { const: production } }
+                    then:
+                      properties: { required: false, editor_source_required: false }
+                  - if:
+                      required: [delivery]
+                      properties:
+                        delivery: { const: archive }
+                        match: { const: exact }
+                    else:
+                      properties: { remote_name: false }
+            enabled_by_default: { type: boolean, default: false, description: 插件首装并启用时采用的绑定开关，Story 成文规则必须由宿主显式启用。 }
             required: { type: boolean, default: false, description: 选中后资源不可用时，在实际消费者处报告依赖缺口。 }
           allOf:
             - if:
                 properties:
-                  at: { enum: [component-design.before_source_binding@1, component-design.after_design_completion@1] }
+                  at: { enum: [component-design.before_source_binding@1, component-design.after_design_completion@1, story.publication_requirement@1, story.local_tool@1] }
                   kind: { const: action }
               then:
                 properties:
@@ -150,10 +179,29 @@ $defs:
             - if:
                 properties:
                   at: { const: component-design.after_design_completion@1 }
-                  kind: { const: action }
+                  kind: { const: knowledge }
               then: { required: [document] }
               else:
-                properties: { document: false }
+                properties: { document: false, write_paths: false }
+            - if:
+                properties:
+                  at: { const: story.publication_requirement@1 }
+              then:
+                properties:
+                  kind: { const: action }
+                  enabled_by_default: { const: false }
+            - if:
+                properties:
+                  at: { const: story.local_tool@1 }
+              then:
+                properties: { kind: { const: action } }
+            - if:
+                properties:
+                  at: { const: story.review@1 }
+              then:
+                properties:
+                  kind: { const: knowledge }
+                  ref: { pattern: '\.[mM][dD]$' }
 
       activation:
         type: object

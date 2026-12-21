@@ -179,7 +179,7 @@ export function prepareGoalModeRun(options: PrepareGoalModeRunOptions): {
   if (!initial && !next) throw new Error('[goal-mode-entry] 请从原始需求发起新版交付，或使用具名专项入口。');
   const prepared = prepareInitialDesignRun({ ...options, feature, ...(options.verificationOnly ? { requestedPhases: checks } : {}),
     sessionRef: (next?.materials.session_ref ?? options.sessionRef?.trim()) || undefined,
-    ...(options.externalRequest?.intake?.design_intent && !options.externalRequest.originRequest
+    ...(options.externalRequest?.intake && !options.externalRequest.originRequest
       ? { sourceRequestFile: path.relative(options.projectRoot, options.externalRequest.requestFile).replace(/\\/g, '/') } : {}) });
   const continuation: RunContinuationDecision = prepared.created
     ? prepared.continuation ?? { kind: 'fresh', explicit: false, reason: '原始请求进入共同交付' }
@@ -416,7 +416,7 @@ function resolveOriginalDeliveryRequest(projectRoot: string, original: InitialDe
   return issued;
 }
 
-function goalHarnessCommand(frameworkRoot: string, script: string, args: string[]): string {
+export function goalHarnessCommand(frameworkRoot: string, script: string, args: string[]): string {
   const quote = (value: string): string => `'${value.replace(/'/g, process.platform === 'win32' ? "''" : "'\\''")}'`;
   const harness = path.join(frameworkRoot, 'harness');
   const argv = [process.execPath, path.join(harness, 'node_modules/ts-node/dist/bin.js'), '--transpile-only', '--project', path.join(harness, 'tsconfig.json'),
@@ -1096,11 +1096,17 @@ async function main(): Promise<void> {
     };
     const existingDesign = await afterInitialBirth(() => findInitialDesignRun({ projectRoot, feature, requirement: prepareOptions.requirement }));
     if (!existingDesign || prepareOptions.supersede?.length) {
+      const sourceCancellation = new AbortController();
+      const cancelSource = () => sourceCancellation.abort();
+      const signals = ['SIGINT', 'SIGTERM', 'SIGBREAK'] as const;
+      signals.forEach(signal => process.once(signal, cancelSource));
       const externalRequest = await prepareDesignDeliverySource({ ...prepareOptions, externalSourceTransport: argv['external-source'], designIntent: argv['design-intent'],
-        deadline: parseUserDeadlineAt(prepareOptions.userDeadlineAt) });
+        deadline: parseUserDeadlineAt(prepareOptions.userDeadlineAt), signal: sourceCancellation.signal })
+        .finally(() => signals.forEach(signal => process.removeListener(signal, cancelSource)));
+      if (sourceCancellation.signal.aborted) { process.exitCode = 130; return; }
       const frontDoor = !externalRequest?.originRequest ? designSourceFrontDoorResult(projectRoot, externalRequest) : undefined;
       if (frontDoor) { console.log(JSON.stringify(frontDoor, null, 2)); return; }
-      if (externalRequest?.intake?.design_intent) {
+      if (externalRequest?.intake) {
         prepareOptions.externalRequest = externalRequest;
         prepareOptions.sessionRef = externalRequest.intake?.session_ref;
         if (externalRequest.externalSource || !prepareOptions.requirement.trim()) {

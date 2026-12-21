@@ -57,7 +57,8 @@ export interface DesignIntentProposal {
   user_id: string;
   session_ref?: string;
   source?: { plugin_id?: string; locator: string };
-  publication: 'none' | 'local' | 'archive';
+  publication: 'unspecified' | 'none' | 'local' | 'archive';
+  review_required?: true;
   archive_locator?: string;
   archive_override?: { revision: string; sha256: string };
   design_only?: true;
@@ -70,6 +71,8 @@ export interface AcceptedDesignIntent extends Omit<DesignIntentProposal, 'user_i
   source?: { plugin_id: string; locator: string };
   construction_waits_for_approval?: true;
   evidence: { session_ref: string; user_id: string; quote: string };
+  archive_evidence?: AcceptedDesignIntent['evidence'];
+  review_evidence?: AcceptedDesignIntent['evidence'];
 }
 
 const designPluginId = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -80,7 +83,7 @@ export function parseDesignIntent(value: unknown): DesignIntentProposal | undefi
   const input = (typeof value === 'string' ? JSON.parse(value) : value) as DesignIntentProposal;
   if (!input || typeof input !== 'object' || !nonblank(input.user_id) || /[#\r\n\0]/.test(input.user_id)
     || input.session_ref !== undefined && (!nonblank(input.session_ref) || !input.session_ref.includes('#'))
-    || !['none', 'local', 'archive'].includes(input.publication)
+    || !['unspecified', 'none', 'local', 'archive'].includes(input.publication)
     || (input.publication === 'archive' ? !nonblank(input.archive_locator) : input.archive_locator !== undefined)
     || input.archive_override !== undefined && (input.publication !== 'archive' || !input.archive_override
       || !nonblank(input.archive_override.revision) || /[\r\n\0]/.test(input.archive_override.revision)
@@ -88,7 +91,8 @@ export function parseDesignIntent(value: unknown): DesignIntentProposal | undefi
     || input.source !== undefined && (!input.source || !nonblank(input.source.locator) || input.source.locator !== input.source.locator.trim()
       || /[\r\n\0]/.test(input.source.locator) || input.source.plugin_id !== undefined && (!nonblank(input.source.plugin_id) || !designPluginId.test(input.source.plugin_id)))
     || input.design_only !== undefined && input.design_only !== true
-    || input.source_only !== undefined && (input.source_only !== true || input.publication !== 'none' || input.design_only || input.construction_waits_for_approval)
+    || input.review_required !== undefined && input.review_required !== true
+    || input.source_only !== undefined && (input.source_only !== true || input.publication !== 'unspecified' || input.design_only || input.construction_waits_for_approval || input.review_required)
     || input.construction_waits_for_approval !== undefined && typeof input.construction_waits_for_approval !== 'boolean') {
     throw new Error('--design-intent 需要原生 user_id、publication 及本单的合法来源指认。');
   }
@@ -143,7 +147,7 @@ function validateDesignIntentQuote(proposal: DesignIntentProposal, quote: string
     throw new Error('已核用户原话未逐字、未引用地指向本单。请沿原请求使用在正文直接写出同一蓝图 ID 的真实用户消息。');
   }
   const prose = unquotedDesignText(quote);
-  if (proposal.publication === 'archive' && !/归档|送审/.test(prose)) {
+  if (proposal.publication === 'archive' && (!/归档|送审/.test(prose) || withdrawsArchive(prose))) {
     throw new Error('归档指认缺少未引用的用户原话“归档”或“送审”。');
   }
   if (proposal.archive_override) {
@@ -154,6 +158,21 @@ function validateDesignIntentQuote(proposal: DesignIntentProposal, quote: string
       throw new Error('覆盖冲突须在真实用户原话核对明确同意、远端版本和摘要。');
     }
   }
+}
+
+function withdrawsArchive(text: string): boolean {
+  return /(?:不(?:再|用|必|需要|要)?|无需|撤回|取消|禁止|拒绝|停止)\s*(?:本单|本次|此次|继续|重新|再|进行|执行|对外|远端|平台)?\s*(?:归档|送审|上传|回传)|(?:归档|送审|上传|回传)[^。！？!?；;]{0,8}(?:取消|撤回)/u.test(text);
+}
+
+function requestsStoryReview(text: string): boolean {
+  const prose = unquotedDesignText(text);
+  return /(?:独审|独立(?:审稿|审读|审阅|检视|评审|复核|审查)|independent (?:review|reader))/iu.test(prose)
+    && !/(?:无需|不用|不需要|不必|取消|撤回|不要)\s*(?:本单)?\s*(?:独审|独立(?:审稿|审读|审阅|检视|评审|复核|审查))/u.test(prose);
+}
+
+function declinesStory(text: string): boolean {
+  const prose = unquotedDesignText(text);
+  return /(?:不(?:再|用|必|需要|要)?|无需|别|取消|撤回|拒绝)\s*(?:本单|本次|此次|额外)?\s*(?:生成|交付|输出|编写|撰写|写|产出|做|制作|形成)?\s*(?:本地|业务)?\s*(?:Story|story|文稿|稿件|文档|文案|稿)|(?:Story|story|业务稿|文稿|稿件)[^。！？!?；;]{0,6}(?:不要|不用|不需要|取消|免交)/u.test(prose);
 }
 
 function designIntentMessage(root: string, originSession: NativeSession, origin: NativeMessage, userId: string, reference?: string) {
@@ -179,20 +198,47 @@ function readAcceptedDesignIntent(root: string, session: NativeSession, origin: 
     throw new Error('本单已受理意图的原生用户证据与原话不一致。');
   }
   const correction = evidence.reference !== `${session.file}#${origin.id}`;
-  validateDesignIntentQuote(proposal, evidence.user.text, accepted.source?.locator, correction ? accepted.blueprint_id : undefined);
+  if (accepted.review_required) {
+    const review = accepted.review_evidence ?? accepted.evidence;
+    const verified = designIntentMessage(root, session, origin, review.user_id, review.session_ref);
+    if (verified.reference !== review.session_ref || verified.user.text !== review.quote || !requestsStoryReview(review.quote)) {
+      throw new Error('本单独审要求缺少明确真实用户原话。');
+    }
+  }
+  const archive = accepted.archive_evidence;
+  if (archive) {
+    if (accepted.publication !== 'archive') throw new Error('非归档意图不得保留外写授权。');
+    const prior = designIntentMessage(root, session, origin, archive.user_id, archive.session_ref);
+    if (prior.reference !== archive.session_ref || prior.user.text !== archive.quote || withdrawsArchive(unquotedDesignText(evidence.user.text))) {
+      throw new Error('本单归档授权已经变化或不可核实。');
+    }
+    validateDesignIntentQuote(proposal, archive.quote, accepted.source?.locator);
+    validateDesignIntentQuote({ ...proposal, publication: 'unspecified', archive_locator: undefined, archive_override: undefined }, evidence.user.text, accepted.source?.locator, correction ? accepted.blueprint_id : undefined);
+  } else validateDesignIntentQuote(proposal, evidence.user.text, accepted.source?.locator, correction ? accepted.blueprint_id : undefined);
   return accepted;
 }
 
 /** Only the independent request entry calls this. The proposal supplies an interpretation, never the evidence. */
 export function acceptDesignIntent(input: { projectRoot: string; blueprintId: string; intake: RequestIntake; proposal: DesignIntentProposal;
-  resolveSource: (quote: string) => AcceptedDesignIntent['source']; }): AcceptedDesignIntent {
+  hasPreparedOriginal?: boolean; resolveSource: (quote: string) => AcceptedDesignIntent['source']; }): AcceptedDesignIntent {
   const { projectRoot, blueprintId, intake, proposal } = input;
   const session = native.readNativeSession(intake.session_ref, projectRoot);
   const prior = intake.design_intent;
   if (prior && prior.blueprint_id !== blueprintId) throw new Error('设计意图已经受理到其它蓝图，须回到原请求。');
   const evidence = designIntentMessage(projectRoot, session, session.request, proposal.user_id, proposal.session_ref);
   const { user } = evidence;
-  if (!prior && evidence.reference !== intake.session_ref) throw new Error('未核到本次原请求的真实用户消息指认。');
+  const proposedPublication = proposal.publication === 'none' && !declinesStory(user.text) ? 'unspecified' : proposal.publication;
+  if (proposal.review_required && !prior?.review_required && !requestsStoryReview(user.text)) throw new Error('本单独审要求缺少明确真实用户原话。');
+  const retainedArchive = prior?.publication === 'archive' && !withdrawsArchive(unquotedDesignText(user.text))
+    && !/归档|送审/.test(unquotedDesignText(user.text)) && !proposal.source_only && !proposal.archive_override
+    && (proposedPublication === 'unspecified' || proposedPublication === 'archive');
+  const validation = retainedArchive ? { ...proposal, publication: 'unspecified' as const, archive_override: undefined, archive_locator: undefined } : proposal;
+  if (!prior && evidence.reference !== intake.session_ref) {
+    if (!input.hasPreparedOriginal || user.id !== evidence.session.messages.filter(message => message.role === 'user').at(-1)?.id) {
+      throw new Error('未核到本次原请求的真实用户消息指认。');
+    }
+    validateDesignIntentQuote(validation, user.text, proposal.source?.locator, blueprintId);
+  }
   if (prior && prior.evidence.session_ref !== evidence.reference) {
     const old = designIntentMessage(projectRoot, session, session.request, prior.evidence.user_id, prior.evidence.session_ref);
     const after = native.samePath(evidence.session.file, old.session.file) ? user.line > old.user.line
@@ -200,20 +246,29 @@ export function acceptDesignIntent(input: { projectRoot: string; blueprintId: st
     if (!after || user.id !== evidence.session.messages.filter(message => message.role === 'user').at(-1)?.id) {
       throw new Error('设计意图更正须指向原请求之后最新的真实用户消息。');
     }
-    validateDesignIntentQuote(proposal, user.text, prior.source?.locator, blueprintId);
+    validateDesignIntentQuote(validation, user.text, prior.source?.locator, blueprintId);
   }
-  validateDesignIntentQuote(proposal, user.text, proposal.source?.locator ?? prior?.source?.locator);
+  validateDesignIntentQuote(validation, user.text, proposal.source?.locator ?? prior?.source?.locator);
   const source = input.resolveSource(user.text);
+  if (retainedArchive && (source?.locator !== prior.source?.locator || source?.plugin_id !== prior.source?.plugin_id)) {
+    throw new Error('原归档授权不能用于其他单据。');
+  }
   if (proposal.publication === 'archive' && proposal.archive_locator !== source?.locator) throw new Error('归档指认与本请求选用的单号不一致。');
   if (proposal.archive_override && (!prior?.source || prior.source.locator !== source?.locator || prior.source.plugin_id !== source.plugin_id
     || prior.evidence.session_ref === evidence.reference && !prior.archive_override)) throw new Error('覆盖确认须沿已受理的同一外部单提交较新的真实用户原话。');
-  validateDesignIntentQuote(proposal, user.text, source?.locator);
+  validateDesignIntentQuote(validation, user.text, source?.locator);
   if (proposal.source_only && !source) throw new Error('仅取材须明确指认外部单。');
-  const accepted: AcceptedDesignIntent = { blueprint_id: blueprintId, publication: proposal.publication,
-    ...(source ? { source } : {}), ...(proposal.design_only ?? prior?.design_only ? { design_only: true } : {}),
+  const publication = retainedArchive ? 'archive' : proposedPublication === 'unspecified' && !proposal.source_only
+    && prior && prior.publication !== 'archive' ? prior.publication : proposedPublication;
+  const accepted: AcceptedDesignIntent = { blueprint_id: blueprintId, publication,
+    ...(source ? { source } : {}), ...(!proposal.source_only && (proposal.design_only ?? prior?.design_only) ? { design_only: true } : {}),
     ...(proposal.source_only ? { source_only: true } : {}),
-    ...(proposal.archive_override ? { archive_override: proposal.archive_override } : {}),
-    ...(proposal.construction_waits_for_approval ?? prior?.construction_waits_for_approval ? { construction_waits_for_approval: true } : {}),
+    ...(!proposal.source_only && (proposal.review_required || prior?.review_required) ? { review_required: true,
+      ...(prior?.review_required && (prior.review_evidence || prior.evidence.session_ref !== evidence.reference)
+        ? { review_evidence: prior.review_evidence ?? prior.evidence } : {}) } : {}),
+    ...(retainedArchive ? { archive_evidence: prior.archive_evidence ?? prior.evidence, ...(prior.archive_override ? { archive_override: prior.archive_override } : {}) }
+      : proposal.archive_override ? { archive_override: proposal.archive_override } : {}),
+    ...(!proposal.source_only && (proposal.construction_waits_for_approval ?? prior?.construction_waits_for_approval) ? { construction_waits_for_approval: true } : {}),
     evidence: { session_ref: evidence.reference, user_id: user.id, quote: user.text } };
   if (prior?.evidence.session_ref === evidence.reference && JSON.stringify(prior) !== JSON.stringify(accepted)) {
     throw new Error('该原生用户消息已经受理，请用新的同单原话更正。');

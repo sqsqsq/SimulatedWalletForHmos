@@ -59,6 +59,8 @@ interface Input {
   tool: WorkUnitToolOperation;
   compileForTesting?: boolean;
   explicitSelection?: boolean;
+  /** The current Story finding disputes this earlier observation, so only the exact resumed execution is reusable. */
+  freshObservation?: boolean;
   deadline?: string;
   signal?: AbortSignal;
   retryAfter?: string;
@@ -681,7 +683,7 @@ export async function runWorkUnitTool(input: Input): Promise<WorkUnitToolObserva
           || previous.includes(event))
         && workUnitToolCurrent(projectRoot, frameworkRoot, event.work_unit_tool_result));
       const original = matching?.work_unit_tool_result;
-      if (original && !(input.explicitSelection && !previous.length && workUnitUtErrorFacts(projectRoot, original))) return original;
+      if (original && !input.freshObservation && !(input.explicitSelection && !previous.length && workUnitUtErrorFacts(projectRoot, original))) return original;
     }
     // A managed tool reads its targets from the signed start below; listing a whole released layer here could overflow the command line.
     if (!bound) for (const target of scopedTargets) args.push('--target', target);

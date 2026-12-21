@@ -79,13 +79,28 @@ contribution_timings:
     description: 绑定蓝图、需求来源和写入范围后，P1 事实发现与首次设计写作前。
     consumer: component-design 作者（直接或受管入口）
     resources: [knowledge_file, skill]
+  - id: story.publication_requirement@1
+    scope: project
+    description: 原请求来源与实际规模已核定、决定是否交付本地业务稿之前，由宿主显式启用的规则判断本单要求。
+    consumer: 原请求出版协调器（直接或受管入口）
+    resources: [hook_script]
   - id: component-design.after_design_completion@1
     scope: project
-    description: 本单要求故事稿或归档时，在短设计正式绑定或完整设计准入后交付。
+    description: 原请求需要业务稿时，以微型事实或适用正式设计为依据，按实际交付依赖写作和归档。
     consumers:
       knowledge_file: 受限的 Story 写作作者
-      hook_script: 设计交付协调器核权后调用
+      hook_script: 出版协调器仅在本单明确归档获准时调用
     resources: [knowledge_file, hook_script]
+  - id: story.local_tool@1
+    scope: project
+    description: 本单受限 Story 作者在签发写入范围和原请求截止内按需调用专业本地工具。
+    consumer: 本单受管 Story 写作作者
+    resources: [hook_script]
+  - id: story.review@1
+    scope: project
+    description: 本单需要独审时，成稿的实际正文和必要资源交给独立方核验当前版本。
+    consumer: 本单独立审读者
+    resources: [knowledge_file]
 
 hook_ctx:
   type: object

@@ -982,8 +982,10 @@ export interface ExtensionBinding {
   absPath?: string;
   action?: ExtensionMcpAction;
   summary?: string;
-  /** 相对本需求目录的归档正文路径。 */
+  /** Story 写作知识声明的本单输出根相对正文路径。 */
   document?: string;
+  /** 同一 Story 的专业写入与成果声明，相对本单输出根。 */
+  writePaths?: ExtensionStoryWritePath[];
   enabled: boolean;
   selected: boolean;
   localOutput?: true;
@@ -993,6 +995,16 @@ export interface ExtensionBinding {
   severity?: 'MAJOR' | 'BLOCKER';
   issue?: string;
   reason?: string;
+}
+
+export interface ExtensionStoryWritePath {
+  path: string;
+  match: 'exact' | 'directory';
+  purpose: string;
+  delivery: 'production' | 'local' | 'archive';
+  required?: boolean;
+  editor_source_required?: true;
+  remote_name?: string;
 }
 
 export interface ExtensionMcpAction {

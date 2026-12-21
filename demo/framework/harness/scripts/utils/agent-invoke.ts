@@ -23,6 +23,9 @@ import { deleteEnvKeyCaseInsensitive, sanitizeSpawnEnv, stripTrustAnchorEnv } fr
 import { createDshUsageCapture, deriveInvokeUsage, type AgentInvokeUsage, type UsageCaptureMethod } from './usage-capture';
 import { extractClaudeFinalResultText, extractCursorFinalResultText, parseEnvelopeLine } from './claude-envelope';
 import { parseAdapterModelBinding, assertModelReplay, dshModelSource, dshModelHome, openCodeModelHome, verifyOpenCodeModelConfig, verifyNativeModelCatalogue, nativeOpenCodeModelMismatch, assertClaudeModelRoute, modelMismatch, observedMainModel, verifyDshModelConfig, nativeDshModelMismatch, nativeCodexSessionFile, nativeCodexModelMismatch } from './adapter-model';
+import { realProjectPath } from './project-relative-path';
+import { sha256File } from './evidence-bytes';
+import type { HandoffReference } from './session-execution-handoff';
 import {
   createCodexTerminalScanner,
   extractCodexAgentMessageText,
@@ -458,6 +461,28 @@ export function providerSessionUnavailableReason(
 
 export function supportsNativeReadonlyInvocation(adapter?: string): boolean {
   return adapter === 'codex' || adapter === 'claude' || adapter === 'deepseek-harness';
+}
+
+/** Bind DSH's native read-only patch before the launcher hands arguments through to the app. */
+export function withNativeReadonlyPlan(plan: HeadlessInvokePlan, frameworkRoot: string, readonly: boolean): HeadlessInvokePlan {
+  if (!readonly || plan.adapterName !== 'deepseek-harness' || plan.readonlyInvocation) return plan;
+  const json = plan.argv.indexOf('--json');
+  const at = json < 0 ? plan.argv.length : json;
+  return { ...plan, readonlyInvocation: true, argv: [...plan.argv.slice(0, at), '--patch',
+    path.resolve(frameworkRoot, 'agents/deepseek-harness/visual-readonly-patch.yaml'), ...plan.argv.slice(at)] };
+}
+
+export function withVerifierImageInputs(plan: HeadlessInvokePlan, projectRoot: string,
+  imageInputs: readonly HandoffReference[] = []): HeadlessInvokePlan {
+  const flag = plan.adapterName === 'codex' ? '--image' : plan.adapterName === 'opencode' ? '--file' : undefined;
+  if (!flag || !imageInputs.length) return plan;
+  const images = imageInputs.flatMap(ref => {
+    try {
+      const file = realProjectPath(projectRoot, ref.path, '独立验收图片');
+      return sha256File(file) === ref.sha256 ? [flag, file] : [];
+    } catch { return []; }
+  });
+  return { ...plan, argv: [...plan.argv, ...images] };
 }
 
 export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: AgentInvokeOptions): HeadlessInvokePlan {

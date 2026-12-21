@@ -18,7 +18,7 @@ npm run check:component-blueprint -- --project-root <host> --blueprint <blueprin
 
 准备时蓝图地址尚不存在，`--prepare-source` 可先保留原请求和来源，再在该地址编写草稿。只读检查用当前字节。用户已提供草稿时，按真实原话、附件、身份和来源指纹核验；更新机器来源需要原 request 绑定、用户明确指向或合法设计修订。已签蓝图的验收或契约变更由原 request 的专项 review 对照原话和已核更正，记录丢失或削弱的条目。通过后按当前版本重签。
 
-用户在原请求指明外部单据时，`--prepare-source --external-source <plugin-id>:<locator>` 在首次判档前准备和验证本单物化原件，供短设计和完整设计共同消费。以返回的 `source_refs` 和 `material_sources` 核项目内出处，再在原生对话公开七项并继续同一原请求。联络平台与归档由请求专用时点处理。[入口和宿主边界](../operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)
+用户在原请求指明外部单据时，`--prepare-source --session-ref <原生用户引用> --design-intent <JSON>` 在首次判档前准备和验证本单物化原件，供微型、短设计及完整设计共同消费。`--external-source` 如使用，须与已核用户指认吻合。以返回的 `source_refs` 和 `material_sources` 核项目内出处，再在原生对话公开七项并继续同一原请求。实际规模和来源核定后前门消费适用 Story 规则，微型只须真实改动依据即可成文。已启用项目规则的普通本地请求也准备本单决定。联络平台与明确授权的归档由请求专用时点处理。[入口和宿主边界](../operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)
 
 可选 `--target <已知项目文件>`、`--requirement-source <已有项目内权威需求文件>` 均可重复；`--report-dir <宿主内相对目录>` 选择原独立报告目录。已有来源必须与原用户引用或已读调研关联；不提供需求文件时由 writer 保存必要原文底稿。JSON 在通过或具体失败时可返回 `request_file`、`source_refs` 与 `origin_gap`，作者沿真实结果补缺口；成功小型设计的 `design_scope` 为 `small-request-design`，另有 `summary`、`content_impact`，不是完整 admitted 或产品完成。
 

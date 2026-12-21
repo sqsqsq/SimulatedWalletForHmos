@@ -7,6 +7,7 @@ const { createRequire } = require('node:module');
 const { pathToFileURL } = require('node:url');
 const { CONSTRUCTION_PRODUCT_DOMAIN_SOURCE, workUnitMayWritePath, workUnitWriteDisposition } = require('../shared/work-unit-write-authority.cjs');
 const { IMAGE_RESOURCE_TOOL, registerImageResourceTool } = require('./image-resource-tool.cjs');
+const { STORY_TOOL, registerStoryTool } = require('./story-tool.cjs');
 
 const localTools = new Set([
   'list_agents', 'send_message', 'wait_agent', 'subagent', 'subagent_fork',
@@ -72,8 +73,8 @@ function trustedRun(root, raw) {
     fs.realpathSync.native(context.projectRoot) !== root || context.authority?.managed_execution_only !== true) {
     throw new Error(denial);
   }
-  return { run, images: context.workInput?.material?.imageInputs, boundary: request.write_boundary,
-    writeOptions: request.snapshot_options };
+  return { run, file, request, images: context.workInput?.material?.imageInputs, boundary: request.write_boundary,
+    writeOptions: request.snapshot_options, storyTools: context.workInput?.material?.storyTools };
 }
 
 function scopedPath(root, input) {
@@ -188,6 +189,51 @@ function createScope(root, run, spillRoot, opaque = {}, images = []) {
     observeSpill, restoreSpill, searchExclusions };
 }
 
+function isStoryAuthor(authority) {
+  return authority?.request?.context?.phase === 'design-publication-author' && authority.boundary?.executionRole === 'author';
+}
+
+function storyMayWrite(root, scope, authority, input) {
+  if (!isStoryAuthor(authority)) return false;
+  const file = scope.resolve(input);
+  if (!file || path.relative(file, physical(file)) !== '') return false;
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.nlink !== 1)) return false;
+  return path.relative(root, authority.boundary.projectRoot) === '' &&
+    workUnitMayWritePath(authority.boundary, file, authority.writeOptions, !stat);
+}
+
+function storyToolPaths(root, scope, authority, args) {
+  const grant = authority?.storyTools;
+  if (!isStoryAuthor(authority) || !grant?.bindings?.some(binding => binding.id === args.binding_id)
+    || typeof grant.output_root !== 'string' || typeof grant.scratch_dir !== 'string') return;
+  const asPaths = value => typeof value === 'string' ? [value] : Array.isArray(value) ? value : undefined;
+  const inputs = asPaths(args.input);
+  const outputs = asPaths(args.output);
+  if (!inputs || !outputs?.length) return;
+  const readPaths = grant.read_paths.map(file => path.resolve(root, file));
+  const outputRoot = path.resolve(root, grant.output_root);
+  const scratch = path.resolve(root, grant.scratch_dir);
+  const inStoryOutput = file => within(outputRoot, file) || within(scratch, file);
+  const normalize = file => path.relative(root, file).split(path.sep).join('/');
+  const actualInputs = [];
+  const actualOutputs = [];
+  for (const input of inputs) {
+    const file = scope.resolve(input);
+    if (!file || path.relative(file, physical(file)) !== '' || !fs.statSync(file, { throwIfNoEntry: false })?.isFile()
+      || !readPaths.some(read => path.relative(read, file) === '') && !(inStoryOutput(file) && storyMayWrite(root, scope, authority, input))) return;
+    actualInputs.push(normalize(file));
+  }
+  for (const output of outputs) {
+    const target = scope.resolve(output);
+    if (!target || !inStoryOutput(target) || !storyMayWrite(root, scope, authority, output)) return;
+    const file = normalize(target);
+    if (actualOutputs.some(prior => path.relative(path.resolve(root, prior), path.resolve(root, file)) === '')) return;
+    actualOutputs.push(file);
+  }
+  return { input: actualInputs, output: actualOutputs };
+}
+
 async function apply(ctx) {
   const root = fs.realpathSync.native(process.cwd());
   const authority = trustedRun(root, process.env.MAISON_MANAGED_WRITE_REQUEST);
@@ -202,11 +248,14 @@ async function apply(ctx) {
   const rgPath = await resolveRgPath();
   const scope = createScope(root, run, spillRoot, opaque, authority?.images);
   const framework = fs.realpathSync.native(path.resolve(__dirname, '../..'));
+  const storyAuthor = isStoryAuthor(authority);
+  const canUseStoryTool = storyAuthor && Array.isArray(authority.storyTools?.bindings) && authority.storyTools.bindings.length > 0;
   function mayWrite(input) {
     const file = scope.resolve(input);
     if (!file) return false;
     const actual = physical(file);
     if (within(framework, actual)) return false;
+    if (storyAuthor) return storyMayWrite(root, scope, authority, input);
     if (!run || !within(run, actual)) return true;
     const boundary = authority?.boundary;
     return boundary?.executionRole === 'author' &&
@@ -266,6 +315,7 @@ async function apply(ctx) {
       const cwd = exec.agent?.session?.header?.cwd;
       if (!cwd || fs.realpathSync.native(cwd) !== root || exec.host !== undefined) return denial;
       if (exec.name === IMAGE_RESOURCE_TOOL) return canCrop ? undefined : denial;
+      if (exec.name === STORY_TOOL) return canUseStoryTool && storyToolPaths(root, scope, authority, exec.arguments) ? undefined : denial;
       if (fileTools.has(exec.name)) {
         const file = exec.arguments.file_path;
         if (exec.name === 'read') scope.restoreSpill(exec.agent.session, file);
@@ -299,7 +349,9 @@ async function apply(ctx) {
     return cwd && fs.realpathSync.native(cwd) === root ? next() : { kind: 'reject' };
   });
   if (canCrop) await registerImageResourceTool(ctx, native, scope, mayWriteResource);
+  if (canUseStoryTool) await registerStoryTool(ctx, native, root, args => storyToolPaths(root, scope, authority, args));
   ctx.provide('maisonManagedReadScope', true);
 }
 
-module.exports = { name: 'maison-managed-read-scope', inject: ['tools', 'fs', 'subprocess', 'spillStore', 'sandboxPolicy'], apply, createScope };
+module.exports = { name: 'maison-managed-read-scope', inject: ['tools', 'fs', 'subprocess', 'spillStore', 'sandboxPolicy'], apply, createScope,
+  trustedRun, isStoryAuthor, storyToolPaths };
