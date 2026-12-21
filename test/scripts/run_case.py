@@ -4110,6 +4110,7 @@ def cmd_poll(case_id: str, cursor: int, model_cursor: int, wait_sec: int, max_ch
                     "highest_phase_reached": state.get("highest_phase_reached"),
                     "phase_source": state.get("phase_source"),
                     "phase_observed_at": state.get("phase_observed_at"),
+                    "story_draft_seen_at": state.get("story_draft_seen_at"),
                     "story_done_at": state.get("story_done_at"),
                     "closure": state.get("closure"),
                     "last_event": state.get("last_event"),

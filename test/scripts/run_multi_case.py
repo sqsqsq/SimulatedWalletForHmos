@@ -2253,7 +2253,7 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
     record["run_id"] = state.get("run_id")
     record["worker_pid"] = state.get("pid")
     for key in ("last_phase", "current_phase", "highest_phase_reached",
-                "phase_source", "phase_observed_at", "story_done_at"):
+                "phase_source", "phase_observed_at", "story_draft_seen_at", "story_done_at"):
         if state.get(key) is not None:
             record[key] = state.get(key)
     record["awaiting_since"] = state.get("awaiting_since")
@@ -2377,7 +2377,7 @@ def reconcile_record_phase(record: dict[str, Any]) -> dict[str, Any]:
     if not workspace_text:
         return {}
     keys = ("current_phase", "highest_phase_reached", "phase_source",
-            "phase_observed_at", "last_phase", "story_done_at")
+            "phase_observed_at", "last_phase", "story_draft_seen_at", "story_done_at")
     before = {key: record.get(key) for key in keys}
     record.update(derive_phase_state(Path(workspace_text),
                                      str(record.get("feature") or ""), record,
@@ -4267,6 +4267,7 @@ def update_automation_stability(suite: dict[str, Any],
             "current_phase": record.get("current_phase"),
             "highest_phase_reached": record.get("highest_phase_reached"),
             "phase_source": record.get("phase_source"),
+            "story_draft_seen_at": record.get("story_draft_seen_at"),
             "story_done_at": record.get("story_done_at"),
             "stable": _case_is_stably_automatic(record),
         }
@@ -4324,6 +4325,7 @@ def poll_one(record: dict[str, Any], wait_sec: int, max_chars: int,
             "highest_phase_reached": run.get("highest_phase_reached"),
             "phase_source": run.get("phase_source"),
             "phase_observed_at": run.get("phase_observed_at"),
+            "story_draft_seen_at": run.get("story_draft_seen_at"),
             "story_done_at": run.get("story_done_at"),
             "next_cursor": payload.get("next_cursor"),
             "next_model_cursor": payload.get("next_model_cursor"),
@@ -4374,7 +4376,7 @@ def poll_suite(suite: dict[str, Any], wait_sec: int, max_chars: int,
             if result.get("status"):
                 record["status"] = result["status"]
             for key in ("last_phase", "current_phase", "highest_phase_reached",
-                        "phase_source", "phase_observed_at", "story_done_at"):
+                        "phase_source", "phase_observed_at", "story_draft_seen_at", "story_done_at"):
                 if result.get(key) is not None:
                     record[key] = result[key]
             phase_correction = reconcile_record_phase(record)
@@ -4734,6 +4736,7 @@ def summary(suite: dict[str, Any]) -> dict[str, Any]:
                     (record.get("closure") or {}).get("user_choice_evidence")),
                 "phase_source": record.get("phase_source"),
                 "phase_observed_at": record.get("phase_observed_at"),
+                "story_draft_seen_at": record.get("story_draft_seen_at"),
                 "story_done_at": record.get("story_done_at"),
                 "awaiting_since": record.get("awaiting_since"),
             "events_idle_sec": record.get("events_idle_sec"),
@@ -5262,6 +5265,7 @@ def progress_snapshot(suite: dict[str, Any]) -> dict[str, dict[str, Any]]:
             "interaction_state": record.get("interaction_state"),
             "reply_status": record.get("last_reply_status"),
             "last_error": record.get("last_error"),
+            "story_draft_seen_at": record.get("story_draft_seen_at"),
             "story_done_at": record.get("story_done_at"),
         }
         for record in suite.get("case_states", {}).values()
@@ -5288,6 +5292,93 @@ def progress_changes(before: dict[str, dict[str, Any]],
     return changes
 
 
+def _build_host_wait_diagnosis(record: dict[str, Any], action: str) -> dict[str, Any] | None:
+    """区分缺失原生投影、真实业务提问、已知剩余工作与授权早停，不自动回复、不凭自报文本签完。"""
+    status = str(record.get("status") or "")
+    closure = record.get("closure") or {}
+    awaiting = record.get("last_awaiting") or {}
+    dp = closure.get("delivery_projection")
+    pwr = closure.get("product_work_remaining") or {}
+    pub = closure.get("publish_state") or {}
+    if status in {"concluded_by_host", "stopped"} and (record.get("stop_kind") or record.get("early_end_ref")):
+        return {
+            "category": "authorized_early_stop",
+            "stop_kind": record.get("stop_kind"),
+            "early_end_ref": record.get("early_end_ref"),
+            "missing_items": list(closure.get("target_missing") or []),
+            "next_verifiable_fact": "已按授权提前收口，保留现场与未达交付事实",
+        }
+    if status != WAITING_STATUS:
+        return None
+    missing_items: list[str] = []
+    if dp is None:
+        missing_items.append("native_delivery_projection")
+    if pub.get("state") == "unknown":
+        missing_items.append(f"publish_state_unknown:{pub.get('reason') or 'missing_request'}")
+    elif pub.get("required") is True and pub.get("complete") is not True:
+        missing_items.append("story_publication_incomplete")
+        if pub.get("review_required") is True and pub.get("review_verified") is not True:
+            missing_items.append("story_independent_review_missing")
+    real_pending = [str(x) for x in (closure.get("target_missing") or []) if str(x).strip()]
+    if not real_pending and isinstance(pwr.get("reasons"), list):
+        real_pending = [str(x) for x in pwr["reasons"] if str(x).strip()]
+    existing_draft = {
+        "draft_seen_at": record.get("story_draft_seen_at"),
+        "official_accepted_at": record.get("story_done_at"),
+        "native_accepted": bool(pub.get("complete") is True or (closure.get("delivery") or {}).get("native_accepted") is True),
+    }
+    no_question = awaiting.get("no_question") is True or record.get("stall_unknown_reason") == "authorized_work_remaining_unverified"
+    if no_question and dp is None and pwr.get("unknown") is True:
+        return {
+            "category": "missing_native_projection",
+            "missing_items": missing_items or ["native_delivery_projection", "native_work_remaining_unknown"],
+            "existing_draft": existing_draft,
+            "real_pending": real_pending,
+            "next_verifiable_fact": (
+                "本轮无真实待答业务问题，但完整交付缺原生运行投影且剩余工作未知；"
+                "不凭自报文本签完也不自动续发，请先核实原生运行/出版回执缺失原因，再由授权人决定继续或按 stop_kind 收工"
+            ),
+        }
+    if pwr.get("has_remaining") is True:
+        return {
+            "category": "known_remaining_work",
+            "missing_items": missing_items,
+            "existing_draft": existing_draft,
+            "real_pending": real_pending,
+            "next_verifiable_fact": "存在已知未完成业务工作，按实际提问或已知待办推进",
+        }
+    if action == "answer_question":
+        return {
+            "category": "business_question",
+            "missing_items": missing_items,
+            "existing_draft": existing_draft,
+            "real_pending": real_pending,
+            "next_verifiable_fact": "等待主持核对本轮真实业务原问后作答",
+        }
+    return None
+
+
+def _case_qualifications(record: dict[str, Any]) -> tuple[str, str]:
+    """隔离资格与交付资格分列：隔离干净不等于交付达成，本地草稿不等于正式交付。"""
+    import run_case as rc  # noqa: PLC0415
+    iso = _effective_isolation(record)
+    seg = current_segment(record)
+    if rc.isolation_applies_to_segment(iso, segment=seg):
+        iso_qual = "contaminated"
+    elif _pending_host_check_count(record) > 0 and not _pending_host_check_resolved(record):
+        iso_qual = "pending_host_check"
+    else:
+        iso_qual = "clean"
+    closure = record.get("closure") or {}
+    if closure.get("target_closed") is True:
+        deliv_qual = "reached"
+    elif closure.get("unknown") is True or not closure:
+        deliv_qual = "unknown"
+    else:
+        deliv_qual = "not_reached"
+    return iso_qual, deliv_qual
+
+
 def control_payload(suite: dict[str, Any], *,
                     interactions: list[dict[str, Any]] | None = None,
                     changes: list[dict[str, Any]] | None = None,
@@ -5299,7 +5390,9 @@ def control_payload(suite: dict[str, Any], *,
     any_actionable = False
     for record in records:
         action = derive_case_action(record)
-        if action in ACTIONABLE_CASE_ACTIONS:
+        wait_diag = _build_host_wait_diagnosis(record, action)
+        iso_qual, deliv_qual = _case_qualifications(record)
+        if action in ACTIONABLE_CASE_ACTIONS or (wait_diag and wait_diag.get("category") == "missing_native_projection"):
             any_actionable = True
         awaiting = record.get("last_awaiting") or {}
         closure = record.get("closure") or {}
@@ -5314,6 +5407,11 @@ def control_payload(suite: dict[str, Any], *,
             "run_id": record.get("run_id"), "status": record.get("status"),
             "segment": current_segment(record),
             "action": action,
+            "isolation_qualification": iso_qual,
+            "delivery_qualification": deliv_qual,
+            **({"host_wait_diagnosis": wait_diag} if wait_diag is not None else {}),
+            "story_draft_seen_at": record.get("story_draft_seen_at"),
+            "story_done_at": record.get("story_done_at"),
             "observation_end_at": record.get("effective_end_at") or record.get("end_at"),
             "after_initial": record.get("after_initial"),
             "authorize_update": bool(record.get("authorize_update")),

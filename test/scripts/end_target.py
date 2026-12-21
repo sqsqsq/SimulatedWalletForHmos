@@ -294,15 +294,20 @@ def story_submitted(
     if local_sha != story_sha or readback_sha != expected_remote_doc_sha:
         missing.append(f"publish.json 中 AR-design.md 的本地或读回摘要与当前正文（{story_sha[:16]}）不符")
 
-    # 逐项核对宿主草稿声明的应传附件与 publish.json 附件项（含 design-review.md 与普通图/附件）
+    # R10：应传附件只按原生声明与获准目标定，不把渠道自报多传项并入应传集，缺失本地原件绝不回退到渠道自报摘要
     expected_atts: dict[str, dict[str, Any]] = {}
     for att in (pub.get("attachments") if pub and isinstance(pub.get("attachments"), list) else []):
         rname = str((att or {}).get("remote_name") or "").strip()
         if rname:
             expected_atts[rname] = att
-    for rname, row in items.items():
-        if rname != "AR-design.md" and rname not in expected_atts:
-            expected_atts[rname] = {"remote_name": rname, "path": (row or {}).get("local_path"), "sha256": (row or {}).get("local_sha256")}
+    # 兼容独立归档无原生 pub 声明时：若正文自身绑定了受核 design-review.md（且处于 archive_selection 中），仅按已核蓝图评审投影核对；
+    # 渠道里额外出现的其他附件一律单列为渠道多报项，不混入应传集。
+    channel_extra_atts = sorted(
+        rname for rname in items.keys()
+        if rname != "AR-design.md" and rname not in expected_atts
+    )
+    if channel_extra_atts:
+        missing.append(f"publish.json 存在未在原生声明中授权的渠道多报附件：{'、'.join(channel_extra_atts)}")
 
     if system_dir is None:
         missing.append("没有独立需求系统（STORY_REQUIREMENT_SYSTEM_DIR 未设）：无法三方核实远端正文与附件")
@@ -332,15 +337,18 @@ def story_submitted(
                 continue
         else:
             att_path = None
-            raw_path = att.get("path") or a_entry.get("local_path")
+            raw_path = att.get("path")
             if isinstance(raw_path, str) and raw_path.strip():
-                cand = (root / raw_path) if a_entry.get("local_path_base") == "project_root" or (root / raw_path).is_file() else (feature_root / raw_path)
+                cand = (root / raw_path) if (root / raw_path).is_file() else (feature_root / raw_path)
                 if cand.is_file():
                     att_path = cand
-            expected_sha = _sha256_hex(att_path.read_bytes()) if att_path else (att.get("sha256") or a_entry.get("local_sha256"))
-            if not expected_sha:
-                missing.append(f"无法核实应传附件 {rname} 的本地原件摘要")
+            if att_path is None:
+                missing.append(f"应传附件 {rname} 缺少可读本地原件（{raw_path or '未声明路径'}），拒绝回退到渠道自报摘要")
                 continue
+            expected_sha = _sha256_hex(att_path.read_bytes())
+            declared_sha = att.get("sha256")
+            if declared_sha and declared_sha != expected_sha:
+                missing.append(f"应传附件 {rname} 本地原件摘要（{expected_sha[:16]}）与原生声明摘要（{str(declared_sha)[:16]}）不符")
         if a_entry.get("local_sha256") != expected_sha or (a_entry.get("readback") or {}).get("sha256") != expected_sha:
             missing.append(f"publish.json 中附件 {rname} 的本地或读回摘要与原件（{str(expected_sha)[:16]}）不符")
         remote_att_path = ticket / "attachments" / rname
@@ -833,7 +841,7 @@ def observe(
         if not isinstance(ref, str) or not (root / ref).resolve().is_relative_to(root.resolve()):
             continue
         if "--deliver-publication" in cmd:
-            if end_at["kind"] == "story" and not run_id:
+            if end_at["kind"] in ("story", "delivery") and not run_id:
                 requests.append((root / ref).resolve().relative_to(root.resolve()).as_posix())
         elif end_at["kind"] == "source_only":
             requests.append(ref)
@@ -849,8 +857,32 @@ def observe(
     product_status, product_work_remaining, prod_unknown = _native_business_facts(native)
     publish_state: dict[str, Any] = {"state": "not_applicable", "applicable": False, "status": None}
     dp = native.get("delivery_projection") if isinstance(native, dict) else None
+    sp = native.get("story_publication") if isinstance(native, dict) and isinstance(native.get("story_publication"), dict) else None
     if isinstance(dp, dict) and isinstance(dp.get("publication"), dict):
         publish_state = {"state": "known", "applicable": True, **dp["publication"]}
+    elif sp is not None:
+        if sp.get("state") in ("pending", "local_reviewed", "local_unreviewed", "archived", "not_required"):
+            publish_state = {
+                **sp,
+                "state": "known",
+                "publication_state": sp.get("state"),
+                "applicable": bool(sp.get("required")),
+                "status": sp.get("result_status") or sp.get("state"),
+            }
+        else:
+            publish_state = {
+                "state": "unknown",
+                "applicable": None,
+                "status": None,
+                "reason": sp.get("error") or sp.get("state") or "direct_request_unreadable",
+            }
+    elif end_at["kind"] == "delivery" and dp is None:
+        publish_state = {
+            "state": "unknown",
+            "applicable": None,
+            "status": None,
+            "reason": "no_native_delivery_projection_or_request",
+        }
 
     available_next = _build_neutral_next(
         unknown=prod_unknown,

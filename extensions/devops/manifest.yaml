@@ -11,14 +11,14 @@ bindings:
     at: project.entry@1
     kind: knowledge
     ref: base/skills/story/phases/update.md
-    summary: "已有单收到新材料或业务意见，用 /story update 同步。只拉材料用 /story init"
+    summary: "开发需求时从本次原请求取得 Maison 返回的启动或继续动作并沿其交回，本地已有材料按受理直接读；既有单新材料或业务意见用 /story update，只取材料用 /story init"
     enabled_by_default: true
     required: true
   project-knowledge-entry:
     at: project.entry@1
     kind: knowledge
     ref: base/skills/story/reference/knowledge/protocol.md
-    summary: "选型或直改前打开本行指引。取本行路径中 `/devops/base/` 前的目录代入 `<ext>/devops/knowledge/manifest.yaml`，按启用条件读原文和例外"
+    summary: "在决定或直改前打开本行指引，按适用范围直接以 UTF-8 读启用原文与末尾例外（只读角色用获准文件读取工具）；取 `/devops/base/` 前目录代入 `<ext>/devops/knowledge/manifest.yaml`"
     enabled_by_default: true
     required: true
   usage-entry:

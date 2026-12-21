@@ -2121,3 +2121,172 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
             self.assertEqual(75, selection["cache_read_tokens_before"])
             self.assertIsNone(selection["new_input_tokens_before"])
             self.assertEqual(1, selection["repeated_reads"])
+
+
+class Batch2ObservationClockAndWaitingTests(unittest.TestCase):
+    """7.4：时钟分离、渠道应传集诚实核对、直接请求出版态不误标 not_applicable 与无问缺原生投影诊断。"""
+
+    def test_phase_state_separates_draft_seen_from_official_story_done_at(self) -> None:
+        import phase_state  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory(prefix="ps-74-") as td:
+            ws = Path(td)
+            custom_story = ws / "doc/reports/request/r1/story/AR/story.md"
+            custom_story.parent.mkdir(parents=True)
+            custom_story.write_text("# 实际输出根草稿\n", encoding="utf-8")
+
+            # 1) 仅有非空本地草稿（实际输出根优先）、无原生接收：只记 story_draft_seen_at，绝不写 story_done_at
+            st1 = phase_state.derive_phase_state(
+                ws, "AR90001",
+                {"closure": {"publish_state": {"state": "known", "required": True, "complete": False,
+                                               "review_required": True, "review_verified": False,
+                                               "output_root": "doc/reports/request/r1/story"}}},
+                observed_at="2026-12-20 09:04:37",
+            )
+            self.assertEqual("2026-12-20 09:04:37", st1.get("story_draft_seen_at"))
+            self.assertIsNone(st1.get("story_done_at"))
+
+            # 2) 同一请求获原生正式接收且独立审读已证：才记 story_done_at
+            st2 = phase_state.derive_phase_state(
+                ws, "AR90001",
+                {
+                    "story_draft_seen_at": st1["story_draft_seen_at"],
+                    "closure": {"publish_state": {"state": "known", "required": True, "complete": True,
+                                                   "review_required": True, "review_verified": True,
+                                                   "output_root": "doc/reports/request/r1/story"}},
+                },
+                observed_at="2026-12-20 09:12:00",
+            )
+            self.assertEqual("2026-12-20 09:04:37", st2.get("story_draft_seen_at"))
+            self.assertEqual("2026-12-20 09:12:00", st2.get("story_done_at"))
+
+            # 3) 旧记录已有 story_done_at：原样保留当时含义
+            st_legacy = phase_state.derive_phase_state(
+                ws, "AR90001",
+                {"story_done_at": "2026-12-13 23:52:31", "closure": {}},
+                observed_at="2026-12-20 10:00:00",
+            )
+            self.assertEqual("2026-12-13 23:52:31", st_legacy.get("story_done_at"))
+
+    def test_story_submitted_rejects_channel_extra_and_missing_local_original(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="sub-74-") as td:
+            root = Path(td)
+            story_path = root / "doc/features/AR90001/AR/story.md"
+            story_path.parent.mkdir(parents=True)
+            story_bytes = b"# AR90001 Story\n"
+            story_path.write_bytes(story_bytes)
+            story_sha = hashlib.sha256(story_bytes).hexdigest()
+
+            sys_dir = root / "req-sys"
+            (sys_dir / "AR90001" / "attachments").mkdir(parents=True)
+            (sys_dir / "AR90001" / "design.md").write_bytes(story_bytes)
+            fake_att_sha = hashlib.sha256(b"fake").hexdigest()
+            (sys_dir / "AR90001" / "attachments" / "extra.png").write_bytes(b"fake")
+            (sys_dir / "AR90001" / "attachments" / "missing-local.svg").write_bytes(b"fake")
+
+            fake_cli = root / "fake-cli.mjs"
+            fake_cli.write_text(
+                "console.log(JSON.stringify({"
+                "pending: null,"
+                "last_confirmed: {"
+                "  kind: 'archive', completed_at: '2026-12-20T09:00:00Z',"
+                "  items: {"
+                f"    'AR-design.md': {{ local_sha256: '{story_sha}', readback: {{ sha256: '{story_sha}' }} }},"
+                f"    'extra.png': {{ local_path: 'AR/attachments/extra.png', local_sha256: '{fake_att_sha}', readback: {{ sha256: '{fake_att_sha}' }} }},"
+                f"    'missing-local.svg': {{ local_path: 'AR/figures/publish/missing-local.svg', local_sha256: '{fake_att_sha}', readback: {{ sha256: '{fake_att_sha}' }} }}"
+                "  }"
+                "}"
+                "}));\n",
+                encoding="utf-8",
+            )
+            errs = end_target.story_submitted(
+                root, "doc/features", "AR90001", sys_dir,
+                story_build="fake-cli.mjs",
+                native_publication={
+                    "attachments": [
+                        {"remote_name": "missing-local.svg", "path": "doc/features/AR90001/AR/figures/publish/missing-local.svg", "sha256": fake_att_sha},
+                    ],
+                },
+            )
+            joined = "\n".join(errs)
+            self.assertIn("渠道多报附件", joined, errs)
+            self.assertIn("extra.png", joined, errs)
+            self.assertIn("缺少可读本地原件", joined, errs)
+            self.assertIn("missing-local.svg", joined, errs)
+
+    def test_delivery_observe_preserves_direct_request_pub_state_and_host_wait_diagnosis(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="obs-74-") as td:
+            root = Path(td)
+            # 1) 完整开发缺原生 run，但有真实 direct request 出版态（required=true, complete=false）-> 不误报 not_applicable
+            fake_native_direct = {
+                "framework_verified": True,
+                "delivery_projection": None,
+                "story_publication": {
+                    "request_file": "doc/reports/request/r1/component-design/request.json",
+                    "source": "direct_request",
+                    "state": "pending",
+                    "required": True,
+                    "complete": False,
+                    "review_required": True,
+                    "review_verified": False,
+                    "archive_pending": False,
+                    "output_root": "doc/features/ISSUE-206",
+                    "document": "doc/features/ISSUE-206/AR/story.md",
+                    "result_status": None,
+                    "attachments": [],
+                },
+                "blueprint": {"status": "ok", "admitted": True},
+                "units": [],
+                "problems": [],
+            }
+            with mock.patch.object(end_target, "observe_native", return_value=fake_native_direct):
+                obs = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"},
+                                         case=None, story_build="story-cli.mjs")
+            self.assertEqual("known", obs["publish_state"]["state"], obs["publish_state"])
+            self.assertTrue(obs["publish_state"]["required"])
+            self.assertFalse(obs["publish_state"]["complete"])
+
+            # 2) 完整开发既无原生 run 也无请求 -> publish_state 明示 unknown，不是 not_applicable
+            fake_native_missing = {
+                "framework_verified": True, "delivery_projection": None,
+                "story_publication": {"state": "unknown", "error": "missing_native_request"},
+                "blueprint": {"status": "missing", "admitted": False}, "units": [], "problems": [],
+            }
+            with mock.patch.object(end_target, "observe_native", return_value=fake_native_missing):
+                obs_unk = end_target.observe(root, "doc/features", "ISSUE-206", {"kind": "delivery"},
+                                             case=None, story_build="story-cli.mjs")
+            self.assertEqual("unknown", obs_unk["publish_state"]["state"], obs_unk["publish_state"])
+
+            # 3) control_payload：无业务提问 + 缺原生运行投影 + 剩余工作未知 -> 明示缺失项与现有未审稿，隔离与交付资格分列
+            suite = {
+                "suite_id": "s-74", "status": "awaiting_reply",
+                "case_states": {
+                    "car-key-sharing": {
+                        "case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "r1",
+                        "status": run_multi_case.WAITING_STATUS,
+                        "story_draft_seen_at": "2026-12-20 09:04:37",
+                        "story_done_at": None,
+                        "last_awaiting": {"kind": "story_gate", "turn": 1, "no_question": True, "prompt_complete": True},
+                        "closure": {
+                            "end_at": {"kind": "delivery"}, "target_closed": False, "unknown": True,
+                            "delivery_projection": None,
+                            "product_work_remaining": {"known": False, "unknown": True, "has_remaining": None, "reasons": ["native_work_remaining_unknown"]},
+                            "publish_state": obs["publish_state"],
+                            "target_missing": ["需求 ISSUE-206 尚未产生可核的本次原生运行投影"],
+                        },
+                        "isolation": {"contaminated": False, "pending_host_check": []},
+                    },
+                },
+            }
+            payload = run_multi_case.control_payload(suite, read_only=True)
+            case_view = payload["cases"][0]
+            self.assertEqual("clean", case_view["isolation_qualification"])
+            self.assertEqual("unknown", case_view["delivery_qualification"])
+            diag = case_view.get("host_wait_diagnosis")
+            self.assertIsNotNone(diag)
+            self.assertEqual("missing_native_projection", diag["category"])
+            self.assertIn("native_delivery_projection", diag["missing_items"])
+            self.assertIn("story_publication_incomplete", diag["missing_items"])
+            self.assertEqual("2026-12-20 09:04:37", diag["existing_draft"]["draft_seen_at"])
+            self.assertIsNone(diag["existing_draft"]["official_accepted_at"])
+            self.assertEqual("host_action_required", payload["next_action"])

@@ -351,7 +351,34 @@ async function run() {
     return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
   }
   if (cmd === 'status') return handleStatus(projectRoot, feature, paths, values, ctx);
-  if (cmd === 'check') return checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
+  if (cmd === 'check') {
+    const res = checkFile(paths, values.has('--acceptance') ? readJsonArg(values.get('--acceptance'), projectRoot) : [], structureSource);
+    const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
+    const reqFile = ctx.request_file || null;
+    const context = {
+      check_scope: 'local_structure_only',
+      request_signed: Boolean(reqFile),
+      request_file: reqFile,
+      host_review_required: null,
+      host_review_verified: null,
+      host_accepted: null,
+      host_receipt: null,
+    };
+    if (hasFramework && reqFile) {
+      try {
+        const detail = readManagedDesignRequest(projectRoot, { blueprintId: feature, requestFile: reqFile });
+        const comp = detail.completion;
+        const pub = detail.publication;
+        context.host_review_required = typeof pub?.review_required === 'boolean' ? pub.review_required : null;
+        context.host_review_verified = Boolean(pub?.review_required && comp?.complete && detail.publication_doc?.review?.verdict?.status === 'ready');
+        context.host_accepted = typeof comp?.complete === 'boolean' ? comp.complete : null;
+        context.host_receipt = comp?.result?.receipt ?? null;
+      } catch (e) {
+        context.host_context_error = String(e?.message ?? e);
+      }
+    }
+    return { ...res, ...context };
+  }
   if (cmd === 'view') {
     if (flags.has('--id') || values.get('--id') === '') return fail('invalid_figure_id', '缺图号，请先查 view --mode status');
     const mode = values.get('--mode') ?? 'status';

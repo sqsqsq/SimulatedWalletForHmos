@@ -1,6 +1,6 @@
 # 在决定前找项目依据
 
-从本次安装位置找到启用清单：本页路径中 `/devops/base/` 之前的目录就是 `<ext>`（也可读工程根 `framework.config.json` 的 `paths.extension_dir`，未配置时用 `doc/extensions`）。允许运行查询时，替换 `<ext>` 后从真实工程根运行 `node "<ext>/devops/base/hooks/shared/knowledge-task.mjs" --project-root "."`，先看 `enabled` 和 `issues`——即使退出码非零（`status: "incomplete"`）也要消费有效路径并核仍可用的项，不能因坏件吞掉合法项或推断无约束。工具返回的 `path` 以工程根为准；无命令权限时直接打开 `<ext>/devops/knowledge/manifest.yaml`，仅读 `enabled: true` 的条目，这里的 `path` 按清单所在目录解析（停用项不采用）。按用途找会改变当前选择的原文，读到末尾相邻例外；只有摘要或遇截断时回原件按标题或行号续读。
+从本次安装位置找到启用清单：本页路径中 `/devops/base/` 之前的目录就是 `<ext>`（也可读工程根 `framework.config.json` 的 `paths.extension_dir`，未配置时用 `doc/extensions`）。允许运行查询时，替换 `<ext>` 后从真实工程根运行 `node "<ext>/devops/base/hooks/shared/knowledge-task.mjs" --project-root "."`，先看 `enabled` 和 `issues`——即使退出码非零（`status: "incomplete"`）也要消费有效路径并核仍可用的项，不能因坏件吞掉合法项或推断无约束。工具返回的 `path` 以工程根为准；只读角色或无命令权限时用获准的文件读取工具直接打开 `<ext>/devops/knowledge/manifest.yaml`，仅读 `enabled: true` 的条目，这里的 `path` 按清单所在目录解析（停用项不采用）。在首次会改变行为的选择前，按 `applies_when` 直接以 UTF-8 读完整适用段与末尾相邻例外；遇乱码或截断时定位到原件具体章节或行号直接续读，不遍历整仓猜关键词。
 
 - **项目事实（`facts`）**：查接口、能力边界和实际用法；查询头部通过不签正文，项目实际采用哪个方法仍须回工程真实调用核参数、返回和副作用。
 - **项目规约（`constraints`）**：先读生效条件、强制力、验证责任与真正例外。红线命中即落实；基线例外须有依据与补偿；建议按实际取舍。纯人工评审条目（处置以 `（评审动作）` 起头）交人工责任方，不造代码义务或假单测。带编号的落法附注随该条，未带编号的域内通则按全域核。

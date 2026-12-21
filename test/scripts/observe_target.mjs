@@ -362,16 +362,48 @@ out.blueprint = {
 };
 
 // 先解析独立/受管成文原请求（与是否存在蓝图解耦），再读原生出版态与验收编号。
-function resolveStoryRequest() {
-  if (storyRequest) return { ok: true, request: storyRequest };
+function discoverDirectDesignRequests() {
+  if (access?.findManagedDesignRequests) {
+    try {
+      const rows = access.findManagedDesignRequests(root, { feature: blueprintId || feature });
+      return [...new Set(rows.map(r => r.request_file).filter(Boolean))];
+    } catch {
+      return [];
+    }
+  }
+  const reqRoot = path.join(root, 'doc', 'reports', 'request');
+  if (!fs.existsSync(reqRoot)) return [];
+  const found = [];
+  try {
+    for (const entry of fs.readdirSync(reqRoot, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const cand = path.join(reqRoot, entry.name, 'component-design', 'request.json');
+      if (!fs.existsSync(cand)) continue;
+      try {
+        const doc = JSON.parse(fs.readFileSync(cand, 'utf8'));
+        const subj = doc?.blueprint?.blueprint_id ?? doc?.intake_context?.design_intent?.blueprint_id
+          ?? doc?.external_source?.locator ?? doc?.intake_context?.design_intent?.source?.locator ?? null;
+        if (subj && (subj === feature || subj === blueprintId)) {
+          found.push(path.relative(root, cand).replace(/\\/g, '/'));
+        }
+      } catch {}
+    }
+  } catch {}
+  return [...new Set(found)];
+}
+
+function resolveStoryRequest({ allowDiscoverDirect = false } = {}) {
+  if (storyRequest) return { ok: true, request: storyRequest, source_kind: 'goal_run' };
   if (explicitRunId) {
     return { ok: false, gap: '当前运行缺少可核实的原设计请求' };
   }
-  if (!sourceRequests.length) {
+  const candidates = sourceRequests.length
+    ? [...new Set(sourceRequests)]
+    : (allowDiscoverDirect ? discoverDirectDesignRequests() : []);
+  if (!candidates.length) {
     return { ok: false, gap: null };
   }
-  const uniqueReqs = [...new Set(sourceRequests)];
-  if (uniqueReqs.length !== 1) {
+  if (candidates.length !== 1) {
     return { ok: false, gap: '本次有多份独立交稿请求，无法唯一定位原件' };
   }
   const util = name => native.module('scripts/utils/' + name + '.ts');
@@ -379,14 +411,14 @@ function resolveStoryRequest() {
     projectRoot: root,
     frameworkRoot: native.frameworkRoot,
     blueprintId: blueprintId || feature,
-    requestFile: uniqueReqs[0],
+    requestFile: candidates[0],
   };
   const source = util('automatic-request').prepareDesignRequest({ ...options, readonly: true });
   if (!source.intake || source.originGap) {
     return { ok: false, gap: '本次独立交稿的原请求不可核' };
   }
   storyRequest = { options, source };
-  return { ok: true, request: storyRequest };
+  return { ok: true, request: storyRequest, source_kind: 'direct_request' };
 }
 
 // 短设计只能用本次原请求核准的子集。完整设计读取同单、已准入正式对象的类型化验收。直接微型无蓝图时明确无适用编号。
@@ -430,9 +462,10 @@ function storyAcceptance(reqState) {
   return ids.size ? { ids: [...ids], source: read.canonical_path } : { gap: '正式设计未列可核的验收编号' };
 }
 
-if (storyInitiated) {
+const shouldObserveDirectPub = storyInitiated || !out.delivery_projection;
+if (shouldObserveDirectPub) {
   let reqState = { ok: false, gap: null };
-  try { reqState = resolveStoryRequest(); }
+  try { reqState = resolveStoryRequest({ allowDiscoverDirect: !storyInitiated && !out.delivery_projection }); }
   catch (error) { reqState = { ok: false, gap: '原请求不可核 ' + error.message }; }
 
   try {
@@ -468,6 +501,7 @@ if (storyInitiated) {
       }
       out.story_publication = {
         request_file: reqRel,
+        source: reqState.source_kind || 'direct_request',
         state,
         required: Boolean(comp?.required),
         complete: Boolean(comp?.complete),
@@ -481,13 +515,17 @@ if (storyInitiated) {
       };
     } else if (reqState.gap) {
       out.story_publication = { state: 'unreadable', error: reqState.gap };
+    } else if (!storyInitiated && !out.delivery_projection) {
+      out.story_publication = { state: 'unknown', error: 'missing_native_request' };
     }
   } catch (error) {
     out.story_publication = { state: 'unreadable', error: String(error?.message ?? error) };
   }
 
-  try { out.story_acceptance = storyAcceptance(reqState); }
-  catch (error) { out.story_acceptance = { gap: '本单验收依据不可读 ' + error.message }; }
+  if (storyInitiated) {
+    try { out.story_acceptance = storyAcceptance(reqState); }
+    catch (error) { out.story_acceptance = { gap: '本单验收依据不可读 ' + error.message }; }
+  }
 }
 
 if (read.status === 'ok' && read.admitted) {

@@ -33,12 +33,62 @@ def phase_rank(phase: object) -> int:
         return -1
 
 
-def _has_local_story(workspace: Path, feature: str) -> bool:
-    story_file = workspace / "doc/features" / feature / "AR" / "story.md"
-    try:
-        return story_file.is_file() and bool(story_file.read_text(encoding="utf-8", errors="replace").strip())
-    except OSError:
+def _story_file_candidates(workspace: Path, feature: str, closure: dict[str, Any]) -> list[Path]:
+    """实际根优先：先取本次同单原生出版声明的 document / output_root，缺席才回退默认 doc/features/<feature>/AR/story.md。"""
+    candidates: list[Path] = []
+    for source in (closure.get("delivery"), closure.get("publish_state")):
+        if not isinstance(source, dict):
+            continue
+        doc_rel = source.get("story_path") or source.get("document")
+        if isinstance(doc_rel, str) and doc_rel.strip():
+            candidates.append(workspace / doc_rel.strip())
+        out_root = source.get("output_root")
+        if isinstance(out_root, str) and out_root.strip():
+            candidates.append(workspace / out_root.strip() / "AR" / "story.md")
+    candidates.append(workspace / "doc/features" / feature / "AR" / "story.md")
+    seen: set[str] = set()
+    unique: list[Path] = []
+    for cand in candidates:
+        key = str(cand)
+        if key not in seen:
+            seen.add(key)
+            unique.append(cand)
+    return unique
+
+
+def _has_local_story(workspace: Path, feature: str, closure: dict[str, Any] | None = None) -> bool:
+    for story_file in _story_file_candidates(workspace, feature, closure or {}):
+        try:
+            if story_file.is_file() and bool(story_file.read_text(encoding="utf-8", errors="replace").strip()):
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _has_official_story_receipt(closure: dict[str, Any] | None) -> bool:
+    """正式时点只认同一请求、同版原生接收结果（绝不凭本地非空草稿文件写 story_done_at）。"""
+    if not isinstance(closure, dict):
         return False
+    delivery = closure.get("delivery")
+    if isinstance(delivery, dict) and delivery.get("native_accepted") is True:
+        if delivery.get("review_required") is True:
+            return delivery.get("review_verified") is True
+        return True
+    pub = closure.get("publish_state")
+    if isinstance(pub, dict) and pub.get("state") == "known":
+        if pub.get("complete") is True and pub.get("required") is True:
+            if pub.get("review_required") is True:
+                return pub.get("review_verified") is True
+            return True
+        if pub.get("status") in ("local", "archived") and pub.get("review_required") is not True:
+            return True
+    dp = closure.get("delivery_projection")
+    if isinstance(dp, dict) and isinstance(dp.get("publication"), dict):
+        dp_pub = dp["publication"]
+        if dp_pub.get("status") in ("local", "archived") and dp_pub.get("complete", True) is not False:
+            return True
+    return False
 
 
 def _stage(workspace: Path, feature: str, closure: dict) -> str:
@@ -102,8 +152,15 @@ def derive_phase_state(
         "phase_observed_at": state.get("phase_observed_at") if previous == current and state.get("phase_observed_at") else observed,
         "last_phase": current,
     }
+    closure = state.get("closure") or {}
+    # 区分「首次观察到非空草稿」与「正式同单原生接收」两个时钟；旧记录已写入的 story_done_at 保留原值。
+    if state.get("story_draft_seen_at"):
+        result["story_draft_seen_at"] = state["story_draft_seen_at"]
+    elif _has_local_story(workspace, feature, closure):
+        result["story_draft_seen_at"] = observed
+
     if state.get("story_done_at"):
         result["story_done_at"] = state["story_done_at"]
-    elif _has_local_story(workspace, feature):
+    elif _has_official_story_receipt(closure):
         result["story_done_at"] = observed
     return result

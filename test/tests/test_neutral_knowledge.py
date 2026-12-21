@@ -174,10 +174,137 @@ applies_when: 提交
             ok = check()
             self.assertEqual("PASS", ok["status"], ok)
 
+            # R17 修订：普通职责表即使正文提及在册知识名称也不误拦；只有明确以阶段列映射在册知识的路由矩阵才拦
+            good_md.write_text(
+                "---\nname: ui-hooks\nkind: facts\nform: facets\napplies_when: 页面状态钩子与提交流程\n---\n"
+                "## hooks\n调用 `src/hooks/useSelection.ts` 保持多选状态。\n\n"
+                "| 主题 | plan | coding | review | testing |\n|---|---|---|---|---|\n"
+                "| 多选说明 | 参考 ui-hooks 记录范围 | 落实页面状态 | 核对回退逻辑 | 校验边界值 |\n",
+                encoding="utf8",
+            )
+            ok_prose = check()
+            self.assertEqual("PASS", ok_prose["status"], ok_prose)
+
+            # 真正的路由矩阵：主体列是在册知识路径/名称，阶段列含显式路由加载标记 -> 必须拦截
+            good_md.write_text(
+                "---\nname: ui-hooks\nkind: facts\nform: facets\napplies_when: 页面状态钩子与提交流程\n---\n"
+                "## hooks\n| 知识文件 | spec | plan | coding | review | testing |\n|---|---|---|---|---|---|\n"
+                "| `project-ui-hooks.md` | 必读 | 必读 | 核对 | 核对 | - |\n",
+                encoding="utf8",
+            )
+            bad_matrix = check()
+            self.assertEqual("FAIL", bad_matrix["status"], bad_matrix)
+            self.assertTrue(any("路由矩阵" in p for p in bad_matrix["problems"]), bad_matrix)
+
             # 对照：引用真实存在的插件机制路径仍被拦截
             good_md.write_text(
-                good_md.read_text(encoding="utf8") + "\n参见 `base/hooks/blueprint/author.md`。\n",
+                "---\nname: ui-hooks\nkind: facts\nform: facets\napplies_when: 页面状态钩子与提交流程\n---\n"
+                "## hooks\n参见 `base/hooks/blueprint/author.md`。\n",
                 encoding="utf8",
             )
             bad = check()
             self.assertEqual("FAIL", bad["status"], bad)
+
+    def test_7_4_story_policy_rule_refs_four_arrival_points(self):
+        """7.4：story-policy 复用真实知识清单与启用规约进入 rule_refs，核四个到达点与无知识项目兼容。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            link_framework(root)
+            shutil.copytree(installed_package() / "doc/extensions", root / "doc/extensions")
+            git_init_excluding_framework(root)
+            policy_url = (root / "doc/extensions/devops/base/hooks/blueprint/story-policy.mjs").resolve().as_uri()
+            probe = (
+                "const [url, projectRoot] = process.argv.slice(1);\n"
+                "const { default: evalPolicy } = await import(url);\n"
+                "const res = await evalPolicy({ project_root: projectRoot, subject_id: 'AR90001', scale: 'medium', intent: { publication: 'unspecified' } });\n"
+                "process.stdout.write(JSON.stringify(res));\n"
+            )
+
+            # 1) 无知识清单的合法项目：正常通过，仅返回基础 2 条 rule_refs，不凭空失败
+            r0 = subprocess.run(["node", "--input-type=module", "-e", probe, policy_url, str(root)],
+                                cwd=root, capture_output=True, text=True, encoding="utf8", check=True)
+            res0 = json.loads(r0.stdout)
+            self.assertEqual("success", res0["status"], res0)
+            self.assertTrue(res0["required"])
+            self.assertEqual([
+                "base/skills/story/contracts/story-chapters.json#publication",
+                "base/skills/story/reference/svg.md",
+            ], res0["rule_refs"])
+
+            # 2) 配置启用规约（constraints）、启用事实（facts）与停用规约（disabled）：
+            #    只带入清单与启用规约；非规约与停用项不变成硬规则
+            know = root / "doc/extensions/devops/knowledge"
+            (know / "constraints").mkdir(parents=True, exist_ok=True)
+            (know / "facts").mkdir(parents=True, exist_ok=True)
+            sec_file = know / "constraints" / "sec.md"
+            sec_file.write_text(
+                "---\nname: sec\nkind: constraints\nform: entries\napplies_when: 对外展示敏感字段\n---\n"
+                "| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证 |\n|---|---|---|---|---|---|\n"
+                "| SC-01 | 脱敏展示 | 红线 | 展示账号 | 掩码处理 | 模型：核对脱敏；例外：仅限脱敏后尾号 |\n",
+                encoding="utf8",
+            )
+            (know / "constraints" / "off.md").write_text(
+                "---\nname: off\nkind: constraints\nform: entries\napplies_when: 停用\n---\n"
+                "| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证 |\n|---|---|---|---|---|---|\n"
+                "| OF-01 | 停用项 | 建议 | 无 | 无 | 人工：核对 |\n",
+                encoding="utf8",
+            )
+            facts_file = know / "facts" / "api.md"
+            facts_file.write_text(
+                "---\nname: api\nkind: facts\nform: facets\napplies_when: 查模块接口\n---\n## 入口\n仅事实。\n",
+                encoding="utf8",
+            )
+            (know / "manifest.yaml").write_text(
+                "entries:\n"
+                "  - path: constraints/sec.md\n    enabled: true\n"
+                "  - path: constraints/off.md\n    enabled: false\n"
+                "  - path: facts/api.md\n    enabled: true\n",
+                encoding="utf8",
+            )
+            r1 = subprocess.run(["node", "--input-type=module", "-e", probe, policy_url, str(root)],
+                                cwd=root, capture_output=True, text=True, encoding="utf8", check=True)
+            res1 = json.loads(r1.stdout)
+            self.assertEqual("success", res1["status"], res1)
+            self.assertIn("knowledge/manifest.yaml", res1["rule_refs"])
+            self.assertIn("knowledge/constraints/sec.md", res1["rule_refs"])
+            self.assertNotIn("knowledge/constraints/off.md", res1["rule_refs"])
+            self.assertNotIn("knowledge/facts/api.md", res1["rule_refs"])
+
+            # 3) 经候选 Framework 实际解析路径与摘要：受限角色可直接读到规则和末尾例外，单改启用规约即让原规则摘要失效，改非规约不影响
+            fw_harness = root / "framework" / "harness"
+            if (fw_harness / "node_modules" / "ts-node").is_dir():
+                digest_probe = (
+                    "const fs = require('fs'); const path = require('path'); const crypto = require('crypto');\n"
+                    "const [root, refsJson] = process.argv.slice(1);\n"
+                    "const refs = JSON.parse(refsJson);\n"
+                    "const bindingRoot = path.join(root, 'doc/extensions/devops');\n"
+                    "const resolved = refs.map(ref => {\n"
+                    "  const file = ref.split('#', 1)[0];\n"
+                    "  const abs = path.resolve(bindingRoot, file);\n"
+                    "  const rel = path.relative(root, abs).replace(/\\\\/g, '/');\n"
+                    "  const buf = fs.readFileSync(abs);\n"
+                    "  return { path: rel, sha256: crypto.createHash('sha256').update(buf).digest('hex'), hasException: buf.toString('utf8').includes('例外：仅限脱敏后尾号') };\n"
+                    "});\n"
+                    "process.stdout.write(JSON.stringify(resolved));\n"
+                )
+                d_before = json.loads(subprocess.run(
+                    ["node", "-e", digest_probe, str(root), json.dumps(res1["rule_refs"])],
+                    cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
+                ).stdout)
+                sec_entry = next(x for x in d_before if x["path"].endswith("knowledge/constraints/sec.md"))
+                self.assertTrue(sec_entry["hasException"], d_before)
+                # 改不适用 facts：rule_refs 摘要不变
+                facts_file.write_text(facts_file.read_text(encoding="utf8") + "\n补充事实。\n", encoding="utf8")
+                d_after_fact = json.loads(subprocess.run(
+                    ["node", "-e", digest_probe, str(root), json.dumps(res1["rule_refs"])],
+                    cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
+                ).stdout)
+                self.assertEqual(d_before, d_after_fact)
+                # 改启用规约条件：摘要立即变化（宿主 publicationDecisionInput / publicationDraftBasis 判旧判词失效）
+                sec_file.write_text(sec_file.read_text(encoding="utf8").replace("仅限脱敏后尾号", "禁止任何明文展示"), encoding="utf8")
+                d_after_rule = json.loads(subprocess.run(
+                    ["node", "-e", digest_probe, str(root), json.dumps(res1["rule_refs"])],
+                    cwd=root, capture_output=True, text=True, encoding="utf8", check=True,
+                ).stdout)
+                sec_after = next(x for x in d_after_rule if x["path"].endswith("knowledge/constraints/sec.md"))
+                self.assertNotEqual(sec_entry["sha256"], sec_after["sha256"])

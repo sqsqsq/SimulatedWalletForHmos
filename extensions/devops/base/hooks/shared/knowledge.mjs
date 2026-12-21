@@ -527,15 +527,19 @@ export function selfCheck(projectRoot, knowledge) {
     ...knowledge.constraints, ...knowledge.facts, ...knowledge.patterns,
   ].map(k => k.file);
 
-  const knowledgeNames = new Set([
+  // 1. 知识不维护调用阶段路由矩阵：仅当表格明确以多个阶段作独立列头，且行首主体格指向在册知识标识/路径并在阶段列给出路由加载标记时判定；
+  //    一般项目职责表或普通说明表格交由独立读者判断，不按阶段词数量加整行子串硬判。
+  const phaseWordRe = /^\s*(?:`?)(spec|plan|coding|review|testing)(?:`?)\s*$/i;
+  const routingCellRe = /^(?:必读|加载|调用|读取|适用|核对|查阅|必须|可选|选读|跳过|不读|否|无|✓|√|✔|×|✗|yes|no|y|n|true|false|-|—|N\/A)$/i;
+  const knowledgeIds = new Set([
     ...knowledge.constraints.map(k => k.name),
     ...knowledge.facts.map(k => k.name),
     ...knowledge.patterns.map(k => k.name),
+    ...allFiles,
+    ...allFiles.map(f => path.posix.basename(f)),
     ...allFiles.map(f => path.posix.basename(f, '.md')),
-  ].filter(Boolean));
-
-  // 1. 知识不维护调用阶段路由矩阵：仅当表格明确以阶段列映射在册知识标识或路径时判定
-  const phaseWords = ['spec', 'plan', 'coding', 'review', 'testing'];
+  ].filter(Boolean).map(s => String(s).toLowerCase()));
+  const splitRowCells = row => row.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
   for (const file of allFiles) {
     const fileLines = lines(readRel(file));
     for (let i = 0; i < fileLines.length; i += 1) {
@@ -543,19 +547,37 @@ export function selfCheck(projectRoot, knowledge) {
       if (!line.startsWith('|')) continue;
       const sepLine = (fileLines[i + 1] ?? '').trim();
       if (!/^\|[\s|:-]+\|$/.test(sepLine)) continue;
-      const lowerHeader = line.toLowerCase();
-      const headerHits = phaseWords.filter(w => new RegExp(`\\b${w}\\b`).test(lowerHeader));
-      if (headerHits.length < 3) continue;
-      let mapsKnowledge = false;
+      const headers = splitRowCells(line);
+      const phaseColIndices = [];
+      const phaseColNames = [];
+      headers.forEach((cell, idx) => {
+        const m = phaseWordRe.exec(cell);
+        if (m) {
+          phaseColIndices.push(idx);
+          phaseColNames.push(m[1].toLowerCase());
+        }
+      });
+      if (phaseColIndices.length < 3) continue;
+      const nonPhaseIndices = headers.map((_, idx) => idx).filter(idx => !phaseColIndices.includes(idx));
+      if (!nonPhaseIndices.length) continue;
+      let isRoutingMatrix = false;
       for (let j = i + 2; j < fileLines.length && fileLines[j].trim().startsWith('|'); j += 1) {
-        const row = fileLines[j];
-        if ([...knowledgeNames].some(n => row.includes(n))) {
-          mapsKnowledge = true;
+        const cells = splitRowCells(fileLines[j]);
+        const subjectMatchesKnowledge = nonPhaseIndices.some(idx => {
+          const raw = (cells[idx] ?? '').replace(/[`*'"]/g, '').trim();
+          const linkTarget = /\[[^\]]*\]\(([^)]+)\)/.exec(cells[idx] ?? '')?.[1]?.trim() ?? '';
+          const candidates = [raw, linkTarget, path.posix.basename(raw), path.posix.basename(raw, '.md')].filter(Boolean);
+          return candidates.some(c => knowledgeIds.has(c.toLowerCase()));
+        });
+        if (!subjectMatchesKnowledge) continue;
+        const routingHits = phaseColIndices.filter(idx => routingCellRe.test((cells[idx] ?? '').replace(/[`*]/g, '').trim()));
+        if (routingHits.length >= 2) {
+          isRoutingMatrix = true;
           break;
         }
       }
-      if (mapsKnowledge) {
-        problems.push(`${file} 出现阶段消费路由矩阵（表头含 ${headerHits.join('/')}）：调用时机归各阶段规则，知识不维护阶段矩阵`);
+      if (isRoutingMatrix) {
+        problems.push(`${file} 出现阶段消费路由矩阵（阶段列 ${phaseColNames.join('/')} 映射在册知识）：调用时机归各阶段规则，知识不维护阶段矩阵`);
         break;
       }
     }
