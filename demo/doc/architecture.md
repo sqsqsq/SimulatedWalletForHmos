@@ -1,4 +1,4 @@
-# SimulatedWalletForHmos — 模块与分层架构
+# Wallet — 模块与分层架构
 
 > 本文档描述本工程的模块分层与依赖约定，是架构设计的单一事实源之一。  
 > **机器可读结构**见工程根目录 [framework.config.json](../framework.config.json) 的 `architecture` 段；修改分层后请同步更新本文与 config。

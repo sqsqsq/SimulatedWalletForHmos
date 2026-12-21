@@ -1,4 +1,4 @@
-# SimulatedWalletForHmos
+# Wallet
 
 本仓库具有**双重身份**：
 

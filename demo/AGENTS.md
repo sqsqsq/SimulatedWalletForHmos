@@ -1,4 +1,4 @@
-# AGENTS.md — SimulatedWalletForHmos（应用工程）全局指令
+# AGENTS.md — Wallet（应用工程）全局指令
 
 > 由 `framework/skills/project/framework-init` 基于 `framework/templates/AGENTS.md.template` 实例化生成，是本工程所有 AI coding agent 的**全局系统指令**。每次对话开始：先读完这里的全局约束，再按当前任务跳到对应 Skill 执行。**这里只列清单，不复述细节**——展开文本见 [framework/skills/reference/agents-entry-detail.md](framework/skills/reference/agents-entry-detail.md)（条件加载：需要某条红线的完整判据文本时读）。
 
@@ -8,7 +8,7 @@
 
 | 维度 | 取值 |
 |------|------|
-| 项目名 | `SimulatedWalletForHmos` |
+| 项目名 | `Wallet` |
 | 项目类型 | `app` |
 | project profile | `hmos-app`（子型：`app`） |
 | Framework 接入方式 | `framework/` 子目录（Maison 发布件 zip 解压集成，非 git submodule） |

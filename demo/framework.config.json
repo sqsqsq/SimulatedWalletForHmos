@@ -1,6 +1,6 @@
 {
   "schema_version": "1.1",
-  "project_name": "SimulatedWalletForHmos",
+  "project_name": "Wallet",
   "project_profile": {
     "name": "hmos-app",
     "sub_variant": "app"
