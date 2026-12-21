@@ -12,6 +12,7 @@ import { blueprintReviewPath, materializeBlueprintReview } from './blueprint-rev
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
 import { DESIGN_PUBLICATION_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_REVIEW_TIMING, resolveDesignExtensionBindings, runDesignExtensionAction } from './design-extension-action';
 import { releaseLock, tryAcquireLock } from './goal-run-lock';
+import { managedDshPreflightDetail } from './invocation-completion';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, phaseWriteWindows } from './phase-write-boundary';
 import type { DesignRepairInvocationGuard, DesignRepairInvokeOutcome } from './design-repair-unattended';
 import { stableStringify } from './evidence-bytes';
@@ -110,7 +111,7 @@ function nextCommand(input: DesignPublicationRequest): string {
 }
 
 function waiting(input: DesignPublicationRequest, reason: string, unlock_condition: string, wait_kind: 'external' | 'human' = 'external'): DesignPublicationResult {
-  return { status: 'waiting', reason, unlock_condition, wait_kind, next_command: nextCommand(input) };
+  return { status: 'waiting', reason, unlock_condition, wait_kind, request_file: input.requestFile, next_command: nextCommand(input) };
 }
 
 function readObject(file: string): Record<string, unknown> {
@@ -791,12 +792,20 @@ export function publicationInvocationMatches(request: SessionExecutionRequest, g
 function checkHandback(outcome: DesignRepairInvokeOutcome, guard: PublicationInvocationGuard): string | undefined {
   if (!outcome.preSnapshot || !outcome.postSnapshot) return '缺少写作调用或实际交回的文件依据。';
   const windows = phaseWriteWindows(outcome.preSnapshot, outcome.bindingSnapshot ?? null, outcome.postSnapshot);
-  if (windows.kind === 'unverifiable') return '本次写作范围不可核实。';
+  if (windows.kind === 'unverifiable') return managedDshPreflightDetail(outcome) || (!outcome.ok && guard.resolution.executionRole === 'verifier')
+    ? undefined : '本次写作范围不可核实。';
   const outside = [...windows.beforeBinding, ...windows.returned].filter(change =>
     workUnitWriteDisposition(guard.resolution, change.path, guard.options, change.how === 'added') !== 'allowed');
   if (outside.length) return (guard.storyScope.declarations.length ? '写作窗口发现本单获准写域之外的变化：' : '写作窗口发现本单正文以外的变化：')
     + [...new Set(outside.map(change => change.path))].join('、');
   return undefined;
+}
+
+function publicationInvocationWaiting(input: DesignPublicationRequest, outcome: DesignRepairInvokeOutcome, independent = false): DesignPublicationResult {
+  const preflight = managedDshPreflightDetail(outcome);
+  return waiting(input, outcome.detail || (independent ? '本单独立审读尚未实际交回。' : '本单专用写作尚未交回。'),
+    preflight ? '按所报条件核正本次受管角色配置或原模型绑定，沿本单原请求及已有合法成果继续。'
+      : independent ? '接回准确独立读者并取得实际整稿结论。' : '恢复同一写作运输后继续本单交付。');
 }
 
 function publicationScratch(guard: PublicationInvocationGuard, outcome: DesignRepairInvokeOutcome): string | undefined {
@@ -1013,10 +1022,10 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           fs.mkdirSync(path.dirname(target), { recursive: true });
           const outcome = await author(instruction, guard, input.deadline);
           if (outcome.handoff) return { status: 'handoff' };
-          if (!outcome.ok && (!outcome.preSnapshot || !outcome.postSnapshot)) return waiting(input, outcome.detail || '本单专用写作尚未交回。', '恢复同一写作运输后继续本单交付。');
+          if (!outcome.ok && (!outcome.preSnapshot || !outcome.postSnapshot)) return publicationInvocationWaiting(input, outcome);
           const violation = checkHandback(outcome, guard);
           if (violation) return waiting(input, violation, '保全现场，由实际写入方恢复本单获准写域以外的越界写入。', 'human');
-          if (!outcome.ok) return waiting(input, outcome.detail || '本单专用写作尚未交回。', '恢复同一写作运输后继续本单交付。');
+          if (!outcome.ok) return publicationInvocationWaiting(input, outcome);
           const needsOwner = parsePublicationVerdict(outcome.output, 'author');
           if (needsOwner) {
             const evidence = publicationInvocationEvidence(root, DESIGN_PUBLICATION_AUTHOR, outcome, runtimeDir);
@@ -1077,9 +1086,10 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
             guard.material = [instruction, { story_review: { scope_sha256: material.scope_sha256, draft, sources, review_knowledge: material.knowledgePath, views: material.views } }];
             const outcome = await verifier(instruction, guard, input.deadline);
             if (outcome.handoff) return { status: 'handoff' };
-            if (!outcome.ok) return waiting(input, outcome.detail || '本单独立审读尚未实际交回。', '接回准确独立读者并取得实际整稿结论。');
+            if (!outcome.ok && (!outcome.preSnapshot || !outcome.postSnapshot)) return publicationInvocationWaiting(input, outcome, true);
             const violation = checkHandback(outcome, guard);
             if (violation) return waiting(input, violation, '恢复被改动的当前受验原件并接回独立读者。', 'human');
+            if (!outcome.ok) return publicationInvocationWaiting(input, outcome, true);
             const verdict = parsePublicationVerdict(outcome.output, 'verifier');
             const evidence = publicationInvocationEvidence(root, DESIGN_PUBLICATION_VERIFIER, outcome, runtimeDir, true);
             if (!verdict || !evidence) return waiting(input, '本单独立审读的实际身份、报告或业务结论不可核实。', '保留现稿，恢复准确独立调用并交回唯一完整 status/findings JSON；可在末尾唯一 JSON 围栏前附说明。');

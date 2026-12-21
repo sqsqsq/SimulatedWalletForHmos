@@ -58,7 +58,7 @@ docs:
     role: 框架全景介绍 / 对外宣讲材料
     audience: 跨部门同事 / 新接入工程的开发者 / 决策者
     sources:
-      # overview 本轮保留原文；P3只清理旧执行流程，保留三层分离、能力拆解与常见问题教训。
+      # overview 面向使用者说明请求、独立核验、反馈与业务交付。
       - framework/docs/architecture.md
       - framework/skills/project/framework-init/SKILL.md
       - framework/skills/project/catalog-bootstrap/SKILL.md
@@ -74,7 +74,7 @@ docs:
       - framework/profiles/generic/skills/skill-assets.yaml
       # docs 阶段规约（含 profile_skill_assets_resolvable，与 skills/README 交叉引用）
       - framework/specs/phase-rules/docs-rules.yaml
-      # 配置与 DSL 校验（overview 写到了架构 DSL）
+      # 工程配置与能力选择
       - framework/harness/config.ts
       # adapter 协议（见 overview + agents/README）
       - framework/agents/adapter-schema.yaml
@@ -92,8 +92,8 @@ docs:
       - 新增 / 替换 / 删除 agent_adapter
       - 新增 / 删除 BLOCKER 级 harness 规则
       - docs-rules.yaml 中 profile_skill_assets_resolvable 或 docs 阶段追溯规则变更
-      - 三层分离 / 双 harness 等核心设计理念调整
-      - workflow DAG（`spec-driven.workflow.yaml`）或 feature-compat 能力与 overview `1.3.1 / `2 叙事不一致
+      - 需求分工、独立核验或反馈方式调整
+      - 业务成果、插件授权或旧需求处理方式发生变化
       - 四条总原则或架构文档的定位与状态改变
 
   # --------------------------------------------------------------------------

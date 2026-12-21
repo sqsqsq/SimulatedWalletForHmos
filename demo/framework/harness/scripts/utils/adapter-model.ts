@@ -114,10 +114,23 @@ export function dshModelSource(pin: AdapterModelPin, env: NodeJS.ProcessEnv = pr
 }
 export function dshModelHome(pin: AdapterModelPin): string {
   const file = pin.config_source;
-  if (!file || path.basename(file) !== 'cordis.patch.yml' || path.basename(path.dirname(path.dirname(file))) !== 'profiles') {
+  const comparable = process.platform === 'win32' ? file?.toLowerCase() : file;
+  if (!file || !comparable || path.basename(comparable) !== 'cordis.patch.yml' || path.basename(path.dirname(path.dirname(comparable))) !== 'profiles') {
     throw modelSelectionWait('DSH 来源须指向前台原生 DSH_HOME/profiles/<profile>/cordis.patch.yml，才能保留同一凭据来源');
   }
   return path.dirname(path.dirname(path.dirname(file)));
+}
+
+export function dshModelSourceIsHeadless(pin: AdapterModelPin): boolean {
+  const source = dshModelSource(pin);
+  const headless = path.join(dshModelHome(pin), 'profiles', 'headless', 'cordis.patch.yml');
+  if (nativeRequest.samePath(source, headless)) return true;
+  try {
+    const left = fs.statSync(source, { bigint: true }), right = fs.statSync(headless, { bigint: true });
+    return left.ino !== 0n && left.ino === right.ino && left.dev === right.dev;
+  } catch {
+    return false;
+  }
 }
 export function openCodeModelHome(pin: AdapterModelPin): string {
   const dir = pin.config_source;
@@ -752,48 +765,99 @@ const DSH_MANAGED_NATIVE_TOOLS = new Set([
 const dshManagedReadScopeModule = (): string =>
   pathToFileURL(path.resolve(__dirname, '../../../agents/deepseek-harness/managed-read-scope.cjs')).href;
 
-function verifyDshManagedConfig(entries: ReturnType<typeof dshEntries>, cwd: string, readonly: boolean): string | undefined {
-  const refuse = (reason: string) => `provider_authorization_unsupported: DSH 受管执行限定${reason}；未启动模型请求`;
+function dshManagedRefusal(readonly: boolean, details: string): string {
+  return `provider_authorization_unsupported: DSH 受管执行（${readonly ? '只读独审/read-only' : '作者/workspace-write'}）${details}\n`
+    + '请按上述条件核对本地来源，待配置与原签发一致后沿本单原授权入口续办。未启动模型请求。';
+}
+
+/** Early exceptions can contain raw source paths, model candidates or parser output. */
+export function dshManagedPreflightFailure(role: 'author' | 'verifier', error: unknown): string {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  let detail = '模型选择尚未确定或不能准确回放；请核对正式 provider/model、推理设置、原生 profile 来源及冻结路由身份。';
+  if (/私密输入范围/.test(message)) detail = '无法核对本项目的私密输入范围，请恢复本单已签材料与项目控制资料的读取边界。';
+  else if (/permission options|permission patch|non-interactive|readonly invocation|visual readonly patch|启动参数/.test(message)) {
+    detail = '受管角色启动参数或授权不符；请核对标准 headless、对应角色补丁、非交互审批及原签发权限。';
+  } else if (/CLI 版本|内置 provider|原生配置子进程|原生模型配置或清单读取|CLI 身份/.test(message)) {
+    detail = '原生 CLI 身份或配置读取无法核实；请核对有效 DSH 版本、可执行入口、原生 home 与冻结路由。';
+  } else if (/DSH_PROFILE_DIR|前台模型来源|原生配置来源|DSH 来源须|DSH_HOME|ENOENT|EACCES|配置不是原生 entry list/.test(message)
+    || error instanceof Error && error.name.startsWith('YAML')) {
+    detail = '原生模型来源配置无法核实；请核对前台 DSH_HOME/profiles/<profile>/cordis.patch.yml、provider/model 及文件可读性。';
+  } else if (/路由未冻结|路由.*变化|动态表达式/.test(message)) {
+    detail = '冻结来源路由声明无法匹配；请核对前台 profile 与 headless/home 原生覆盖层的 API 路由、模型输入声明和原绑定。';
+  }
+  return dshManagedRefusal(role === 'verifier', detail);
+}
+
+function safeDshEntryIdentifier(value: unknown, name = false): string | undefined {
+  if (typeof value !== 'string' || value.length > 96) return undefined;
+  // Permit ordinary IDs and package/plugin names, excluding paths, URIs and token-like segments.
+  const part = '[A-Za-z][A-Za-z0-9]*(?:[-_.][A-Za-z0-9]+)*';
+  const pattern = name ? new RegExp(`^(?:@${part}/${part}(?:/${part})*|${part})$`) : new RegExp(`^${part}$`);
+  if (!pattern.test(value) || /(?:token|secret|password|credential|api[-_.]?key|bearer|(?:^|[^a-z0-9])(?:sk|ghp|gho|ghu|ghs|ghr)[-_.]|eyJ[A-Za-z0-9]+|[A-Za-z0-9]{25,})/i.test(value)) return undefined;
+  return value;
+}
+
+function dshEntryIdentity(row: any): string {
+  return `id=${safeDshEntryIdentifier(row.id) ?? '（已脱敏，宿主本地核对）'}，name=${safeDshEntryIdentifier(row.name, true) ?? '（已脱敏，宿主本地核对）'}`;
+}
+
+function verifyDshManagedConfig(entries: ReturnType<typeof dshEntries>, allEntries: ReturnType<typeof dshEntries>, cwd: string, readonly: boolean): string | undefined {
   const native = '@deepseek-ai/dsh-';
-  const required = {
+  const issues: string[] = [];
+  const required: Record<string, string> = {
     permission: 'permission-presets', 'sandbox-policy': 'sandbox-policy', approval: 'user-approval',
     'fs-sandbox': 'fs-sandbox', 'tool-fs': 'tool-fs', 'tool-fs-search': 'tool-fs-search', 'tool-registry-native': 'tool-registry-native',
   };
+  const confirmed = new Map<string, any>();
   for (const [id, plugin] of Object.entries(required)) {
     const matches = entries.filter(row => row.id === id || row.name === native + plugin);
     if (matches.length !== 1 || matches[0].id !== id || matches[0].name !== native + plugin) {
-      return refuse(`缺少唯一原生组件 ${id}`);
+      issues.push(`必需组件 id=${id}，name=${native + plugin} 缺失、错名或重复；实际活动项：${matches.map(dshEntryIdentity).join('；') || '无'}。请恢复唯一正确的原生组件。`);
+    } else {
+      confirmed.set(id, matches[0]);
     }
   }
   const mode = readonly ? 'read-only' : 'workspace-write';
-  const permission = entries.find(row => row.id === 'permission')!.config;
+  const permission = confirmed.get('permission')?.config;
   const preset = permission?.presets?.[mode];
-  const policy = entries.find(row => row.id === 'sandbox-policy')!.config;
+  const policy = confirmed.get('sandbox-policy')?.config;
   const workspace = policy?.workspaceRoot;
-  if (permission?.defaultPreset !== mode || Object.keys(permission?.presets ?? {}).length !== 1
-    || preset?.sandbox !== mode || preset?.approval !== 'never' || policy?.mode !== mode
-    || !(workspace?.__jsExpr === 'process.cwd()' || typeof workspace === 'string' && path.resolve(workspace) === path.resolve(cwd))
-    || policy?.additionalWritableRoots !== undefined && (!Array.isArray(policy.additionalWritableRoots) || policy.additionalWritableRoots.length)
-    || entries.find(row => row.id === 'approval')?.config?.policy !== 'never') return refuse('的工作区或审批设置与签发不符');
-  const fsTools = entries.find(row => row.id === 'tool-fs')!.config;
-  if (fsTools?.read !== true || fsTools?.readImage !== true
-    || ['write', 'edit', 'applyPatch'].some(key => fsTools?.[key] !== !readonly)) return refuse('的原生文件工具与签发不符');
+  if (confirmed.has('permission')) {
+    if (permission?.defaultPreset !== mode) issues.push(`permission.defaultPreset 必须为 ${mode}。`);
+    if (Object.keys(permission?.presets ?? {}).length !== 1 || preset?.sandbox !== mode || preset?.approval !== 'never') {
+      issues.push(`permission.presets 必须仅有 ${mode}，其 sandbox=${mode}、approval=never。`);
+    }
+  }
+  if (confirmed.has('sandbox-policy')) {
+    if (policy?.mode !== mode) issues.push(`sandbox-policy.mode 必须为 ${mode}。`);
+    if (!(workspace?.__jsExpr === 'process.cwd()' || typeof workspace === 'string' && path.resolve(workspace) === path.resolve(cwd))) {
+      issues.push('sandbox-policy.workspaceRoot 必须为本单项目根。');
+    }
+    if (policy?.additionalWritableRoots !== undefined && (!Array.isArray(policy.additionalWritableRoots) || policy.additionalWritableRoots.length)) {
+      issues.push('sandbox-policy.additionalWritableRoots 必须为空或未设置。');
+    }
+  }
+  if (confirmed.has('approval') && confirmed.get('approval').config?.policy !== 'never') issues.push('approval.policy 必须为 never。');
+  if (confirmed.has('tool-fs')) {
+    const fsTools = confirmed.get('tool-fs').config;
+    for (const [key, expected] of Object.entries({ read: true, readImage: true, write: !readonly, edit: !readonly, applyPatch: !readonly })) {
+      if (fsTools?.[key] !== expected) issues.push(`tool-fs.${key} 必须为 ${expected}。`);
+    }
+  }
   const scopes = entries.filter(row => row.id === 'maison-managed-read-scope');
   const runner = entries.filter(row => row.id === 'headless-runner' || row.name === native + 'headless');
   const module = dshManagedReadScopeModule();
   const skills = entries.filter(row => row.id === 'skill-filesystem' || row.name === native + 'skill-filesystem');
-  if (scopes.length !== 1 || scopes[0].name !== module
-    || runner.length !== 1 || runner[0].name !== native + 'headless'
-    || JSON.stringify(runner[0].inject) !== '["headlessStartup","maisonManagedReadScope"]') {
-    return refuse('缺少发布件内已绑定的原生读取范围');
-  }
+  if (scopes.length !== 1 || scopes[0].name !== module) issues.push(`maison-managed-read-scope 必须唯一并使用发布件内读取守卫；实际活动项：${scopes.map(dshEntryIdentity).join('；') || '无'}。`);
+  if (runner.length !== 1 || runner[0].name !== native + 'headless') issues.push(`headless-runner 必须唯一并使用原生 headless 组件；实际活动项：${runner.map(dshEntryIdentity).join('；') || '无'}。`);
+  else if (JSON.stringify(runner[0].inject) !== '["headlessStartup","maisonManagedReadScope"]') issues.push('headless-runner.inject 必须绑定 headlessStartup 与 maisonManagedReadScope。');
   if (skills.length > 1 || skills.some(row => row.id !== 'skill-filesystem' || row.name !== native + 'skill-filesystem'
     || row.config?.includeDefaultRoots !== false || row.config?.bundledSkillDir !== undefined
     || JSON.stringify(row.config?.customSkillDirs) !== '[".dsh/skills",".agents/skills"]')
     || entries.some(row => row.name === native + 'upstream-skills')) {
-    return refuse('的技能来源超出本次项目范围');
+    issues.push(`skill-filesystem 来源须仅为本项目 .dsh/skills、.agents/skills，禁止默认根、bundledSkillDir 与 upstream-skills；相关活动项：${[...skills, ...entries.filter(row => row.name === native + 'upstream-skills')].map(dshEntryIdentity).join('；') || '无'}。`);
   }
-  const source = entries.find(row => {
+  const unapproved = entries.filter(row => {
     if (row === scopes[0]) return false;
     if (row.group && Array.isArray(row.config) && row.name === undefined) return false;
     if (row.name === '@deepseek-ai/cordis-plugin-timer') return false;
@@ -803,50 +867,94 @@ function verifyDshManagedConfig(entries: ReturnType<typeof dshEntries>, cwd: str
       || /^(?:hmr|mcp-|exec-host|fs-exec-host|agent-preset$|agent-preset\/|workflow-|ptc-|terminal-|computer-use|cua-|app-cast|subagent-(?!spawn-in-process$|fork-in-process$))/u.test(plugin)) return true;
     return plugin.startsWith('tool-') && !DSH_MANAGED_NATIVE_TOOLS.has(plugin);
   });
-  if (source) return refuse('包含未获准的原生或外部工具组件');
-  const delegation = entries.filter(row => row.name === native + 'tool-subagent').some(row => {
+  for (const row of unapproved) {
+    const id = safeDshEntryIdentifier(row.id), name = safeDshEntryIdentifier(row.name, true);
+    const settings = row.name === native + 'tool-subagent/model-selection-settings';
+    const action = typeof row.name === 'string' && DSH_READONLY_ACTION_PLUGINS.test(row.name);
+    const matches = typeof row.id === 'string' && row.id ? allEntries.filter(entry => entry.id === row.id) : [];
+    const requiredIdentity = Object.prototype.hasOwnProperty.call(required, row.id)
+      || Object.values(required).some(plugin => row.name === native + plugin)
+      || scopes.includes(row) || runner.includes(row) || skills.includes(row)
+      || row.id === 'subagent-model-selection-settings' && !settings;
+    const category = settings ? '子代理模型选择，受管子会话须继承本次冻结模型'
+      : action ? '禁止的原生动作入口' : '本角色许可范围之外的原生或外部组件';
+    let remedy = '请核实本地组件用途及来源，恢复已签角色的许可组合或反馈 Maison。';
+    if (matches.length > 1) remedy = '同一 ID 有多份 entry，请核对 headless、home 和前台来源的重复插入及实际活动项，解除冲突。';
+    else if (settings && id !== 'subagent-model-selection-settings') remedy = '请核对其引用及能否恢复为标准 ID subagent-model-selection-settings；确认无 ID 冲突、普通模型选择能力不受损后，经宿主授权纠正，或反馈 Maison 适配实际已知项。';
+    if (id && name && matches.length === 1 && !requiredIdentity && (settings || action)) {
+      remedy += '\n以下精确覆盖仅供本地核实或反馈 Maison；如已有适用的本次受管专用覆盖入口，可经授权使用该入口：\n'
+        + YAML.stringify([{ id, name, disabled: true }]).trimEnd();
+    }
+    issues.push(`未获准的活动组件 ${dshEntryIdentity(row)}：${category}。${remedy}`);
+  }
+  for (const row of entries.filter(row => row.name === native + 'tool-subagent')) {
     const provider = row.config?.provider;
-    return !['spawn', 'fork'].includes(provider)
-      || entries.filter(entry => entry.name === `${native}subagent-${provider}-in-process`
-        && entry.config?.providerName === provider).length !== 1
-      || row.config?.agentOptions !== undefined || row.config?.agentPreset !== undefined || row.config?.allowedAgentPresets !== undefined
-      || ![undefined, false].includes(row.config?.modelSelection) || ![undefined, false].includes(row.config?.modelDiscovery);
-  });
-  if (delegation) return refuse('包含可另选子会话执行组合的委派');
-  return undefined;
+    const conditions: string[] = [];
+    if (!['spawn', 'fork'].includes(provider)) conditions.push('provider 必须为 spawn 或 fork');
+    else if (entries.filter(entry => entry.name === `${native}subagent-${provider}-in-process`
+      && entry.config?.providerName === provider).length !== 1) conditions.push(`provider=${provider} 必须有唯一匹配的原生 subagent-${provider}-in-process`);
+    for (const key of ['agentOptions', 'agentPreset', 'allowedAgentPresets']) {
+      if (row.config?.[key] !== undefined) conditions.push(`${key} 必须未设置`);
+    }
+    for (const key of ['modelSelection', 'modelDiscovery']) {
+      if (![undefined, false].includes(row.config?.[key])) conditions.push(`${key} 必须为 false 或未设置`);
+    }
+    if (conditions.length) issues.push(`委派组件 ${dshEntryIdentity(row)}：${conditions.join('；')}。请恢复本角色的进程内委派及模型继承。`);
+  }
+  return issues.length ? dshManagedRefusal(readonly, `的最终有效配置不符：\n- ${issues.join('\n- ')}`) : undefined;
 }
 
 /** Final native composition, after authorization/resume transforms; never a credential precheck. */
 export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: NodeJS.ProcessEnv, cwd: string, deadline = Infinity,
   readonlyInvocation = false, managedExecutionOnly = false): string | undefined {
-  assertModelReplay(pin, cwd, env, deadline);
-  // The first inner-app option ends the launcher's profile and patch arguments.
-  const appArgs = argv.findIndex(arg => arg === '--json' || arg === '--session-id');
-  const args = argv.slice(1, appArgs < 0 ? undefined : appArgs);
-  const config = readNativeModelMetadata(argv[0], [...args, '--dump-config'], env, cwd, deadline);
+  const role = readonlyInvocation ? 'verifier' : 'author';
+  const mismatch = (reason: string, recovery: string) => managedExecutionOnly
+    ? dshManagedRefusal(readonlyInvocation, `的${reason}。${recovery}`) : reason;
+  const routeRecovery = '请核对原生 headless/home 级覆盖与冻结前台 profile 的模型路由及输入声明，按原来源契约对齐。';
+  let config: string;
   try {
-    const entries = dshEntries(parseDshConfiguration(config), readonlyInvocation || managedExecutionOnly);
+    assertModelReplay(pin, cwd, env, deadline);
+    // The first inner-app option ends the launcher's profile and patch arguments.
+    const appArgs = argv.findIndex(arg => arg === '--json' || arg === '--session-id');
+    const args = argv.slice(1, appArgs < 0 ? undefined : appArgs);
+    config = readNativeModelMetadata(argv[0], [...args, '--dump-config'], env, cwd, deadline);
+  } catch (error) {
+    if (managedExecutionOnly) return dshManagedPreflightFailure(role, error);
+    throw error;
+  }
+  try {
+    const parsed = parseDshConfiguration(config);
+    const entries = dshEntries(parsed, readonlyInvocation || managedExecutionOnly);
     const selection = entries.find(row => row.id === 'agent-default-model')?.config;
     const expected = { provider: pin.provider, model: pin.value, reasoningEffort: pin.reasoning_effort };
     const expr = (key: string) => `JSON.parse(process.env.MAISON_GOAL_MODEL_PIN).${key}`;
-    for (const [key, value] of Object.entries(expected)) {
+    const differentSelection = Object.entries(expected).filter(([key, value]) => {
       const configKey = key === 'model' ? 'value' : key === 'reasoningEffort' ? 'reasoning_effort' : key;
-      if (selection?.[key]?.__jsExpr !== expr(configKey) && selection?.[key] !== value) return `DSH 最终模型配置 ${key} 与冻结绑定不同`;
-    }
+      return selection?.[key]?.__jsExpr !== expr(configKey) && selection?.[key] !== value;
+    }).map(([key]) => key);
+    if (differentSelection.length) return mismatch(`DSH 最终模型配置 ${managedExecutionOnly ? differentSelection.join('、') : differentSelection[0]} 与冻结绑定不同`, '请核对 agent-default-model 中的正式 provider/model 及推理设置，恢复与本次 pin 一致的绑定。');
     const source = dshSourceMetadata(dshModelSource(pin, env), pin);
     const provider = entries.find(row => row.id === 'llm-pi-ai')?.config?.providers?.[pin.provider!];
     const model = provider?.models?.find((row: any) => row.id === pin.value);
     if (source.builtin) {
-      if (dshBuiltinRouteIdentity(pin, builtinConfiguredURL(entries, pin), argv[0], env, cwd, deadline) !== pin.route_identity) return 'DSH 内置路由版本或 endpoint 与冻结身份不同';
+      if (dshBuiltinRouteIdentity(pin, builtinConfiguredURL(entries, pin), argv[0], env, cwd, deadline) !== pin.route_identity) return mismatch('DSH 内置路由版本或 endpoint 与冻结身份不同', '请核对原生 CLI 精确版本与冻结路由。' + routeRecovery);
     } else {
-      if (dshRouteIdentity(provider, model) !== pin.route_identity) return 'DSH 最终有效来源与冻结路由身份不同';
+      if (managedExecutionOnly) {
+        if (!provider || !model) return mismatch('DSH 最终 provider/model 未匹配冻结来源声明', routeRecovery);
+        const different = ['api', 'baseURL', 'apiKeyEnv'].filter(key => JSON.stringify(provider?.[key]) !== JSON.stringify(source.provider[key]));
+        different.push(...['contextWindow', 'input'].filter(key => JSON.stringify(model?.[key]) !== JSON.stringify(source.model[key])));
+        if (different.length) return mismatch(`DSH 最终有效来源字段 ${different.join('、')} 与冻结路由身份不同`, routeRecovery);
+      }
+      if (dshRouteIdentity(provider, model) !== pin.route_identity) return mismatch('DSH 最终有效来源与冻结路由身份不同', routeRecovery);
       for (const key of ['api', 'baseURL', 'apiKeyEnv']) if (JSON.stringify(provider?.[key]) !== JSON.stringify(source.provider[key])) return `DSH 来源 ${key} 不一致`;
       for (const key of ['contextWindow', 'input']) if (JSON.stringify(model?.[key]) !== JSON.stringify(source.model[key])) return `DSH 模型来源 ${key} 不一致`;
       if (!model) return 'DSH 模型来源未生效';
     }
-    if (managedExecutionOnly) return verifyDshManagedConfig(entries, cwd, readonlyInvocation);
+    if (managedExecutionOnly) return verifyDshManagedConfig(entries, dshEntries(parsed), cwd, readonlyInvocation);
     if (readonlyInvocation) return verifyDshReadonlyConfig(entries);
     if (entries.find(row => row.id === 'permission')?.config?.defaultPreset !== 'danger-full-access') return 'DSH 框架权限补丁未生效';
-  } catch { return 'DSH 最终配置无法与前台模型来源精确核对'; }
+  } catch {
+    return mismatch('DSH 最终配置无法与前台模型来源精确核对', '请核对最终 dump 的原生 entry list、准确 CLI 版本和冻结前台来源的可读性。');
+  }
   return undefined;
 }

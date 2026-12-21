@@ -3,12 +3,13 @@ import * as path from 'path';
 import { createHash, randomUUID } from 'crypto';
 import { loadFrameworkConfig } from '../../config';
 import { loadGoalCapability } from './goal-adapter-capability';
-import { adapterModelBinding, assertModelReplay, independentVerifierSelection, launchDesignPublicationModelPin, parseAdapterModelBinding } from './adapter-model';
+import { loadLocalConfig } from './framework-local-config';
+import { adapterModelBinding, assertModelReplay, dshManagedPreflightFailure, independentVerifierSelection, launchDesignPublicationModelPin, parseAdapterModelBinding } from './adapter-model';
 import { effectiveHeadlessUnattended } from './goal-manifest';
 import { prepareDesignRequest, readDesignGoalOrigin } from './automatic-request';
 import { agentEventsLogPath, invokeAgentHeadless, isRecoverableProviderSessionReason, providerSessionRebuildReason, readInvokeFinalText,
   readProviderSessionId, resolveHeadlessInvokePlan, supportsNativeReadonlyInvocation, withNativeReadonlyPlan, withVerifierImageInputs } from './agent-invoke';
-import { invocationCompleted } from './invocation-completion';
+import { invocationCompleted, managedDshPreflightDetail } from './invocation-completion';
 import { capturePhaseInvocationSnapshot, completedInvocationWritePaths, phaseWriteWindows } from './phase-write-boundary';
 import { cleanReadonlyWriteWindow, hasReadonlySnapshotScope, phaseBindingCapture, managedWriteRequestEnv, readHandoffMaterial,
   writePhaseExecutionRequestMaterial, type SessionExecutionRequest } from './session-execution-handoff';
@@ -44,17 +45,21 @@ function directInvocations(input: DesignPublicationRequest, runtimeDir: string, 
       const dir = path.join(directory, invokeId);
       const requestBytes = fs.readFileSync(path.join(dir, 'request-e1.json'));
       const request = JSON.parse(requestBytes.toString('utf8')) as SessionExecutionRequest;
-      const binding = JSON.parse(fs.readFileSync(path.join(dir, 'binding-e1.json'), 'utf8'));
+      const requestSha = createHash('sha256').update(requestBytes).digest('hex');
+      const bindingPath = path.join(dir, 'binding-e1.json');
+      const binding = fs.existsSync(bindingPath) ? JSON.parse(fs.readFileSync(bindingPath, 'utf8')) : undefined;
       const context = request.context;
       const reportPath = path.join(dir, 'design-result.json');
       const report = fs.existsSync(reportPath) ? JSON.parse(fs.readFileSync(reportPath, 'utf8')) as {
-        outcome: PublicationInvocationOutcome; nativeSessionRebuildReason?: string;
+        outcome: PublicationInvocationOutcome; nativeSessionRebuildReason?: string; request_sha256?: string;
       } : undefined;
+      const managedDsh = context.adapter === 'deepseek-harness' && context.authority?.managed_execution_only;
+      const preflight = managedDsh && report && managedDshPreflightDetail(report.outcome) && report.request_sha256 === requestSha;
       const role = phase === DESIGN_PUBLICATION_AUTHOR ? 'author' : 'verifier';
       if (request.type !== 'phase_execute_request' || request.invoke_id !== invokeId || context.attemptId !== invokeId
         || context.phase !== phase || request.write_boundary?.executionRole !== role || context.feature !== input.blueprintId
         || !same(context.projectRoot, input.projectRoot) || !same(context.runDir, runtimeDir) || !same(context.frameworkRoot, input.frameworkRoot)
-        || binding.request_sha256 !== createHash('sha256').update(requestBytes).digest('hex')
+        || (binding ? binding.request_sha256 !== requestSha : !preflight)
         || report && report.outcome.invokeId !== invokeId) return [];
       const log = path.join(dir, 'agent-output.log');
       const events = agentEventsLogPath(log);
@@ -65,10 +70,12 @@ function directInvocations(input: DesignPublicationRequest, runtimeDir: string, 
       catch { conflict = true; }
       const returned = report?.outcome.providerSessionId;
       conflict ||= Boolean(observed && returned && observed !== returned);
+      conflict ||= Boolean(preflight && (observed ?? returned) && (observed ?? returned) !== context.provider_session_id);
       const actualSession = conflict ? undefined : observed ?? returned;
       // A failed continuation may have no new native session observation. Its
       // original signed SID can still be resumed after the actual failure clears.
-      const providerSessionId = conflict ? undefined : actualSession ?? context.provider_session_id;
+      const continuation = !managedDsh || preflight;
+      const providerSessionId = conflict ? undefined : actualSession ?? (continuation ? context.provider_session_id : undefined);
       if (!report) return [{ request, providerSessionId, rebuildReason: conflict ? 'provider_session_id_conflict' : undefined,
         outcome: { started: true, ok: false, invokeId, detail: '原签发调用尚无实际交回报告。' } }];
       const nativeReview = phase !== DESIGN_PUBLICATION_VERIFIER || Boolean(actualSession && fs.existsSync(stream) && report.outcome.output
@@ -123,14 +130,26 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
       : sameRole.find(item => item.request.invoke_id === baseGuard.resumeInvocationId);
     // The author's frozen model is also the default for a first independent reader.
     const frozenAuthor = authors[0]?.request.context;
-    const authorPin = launchDesignPublicationModelPin(argv, authorAdapter, projectRoot, { blueprintId, requestFile },
-      frozenAuthor ? parseAdapterModelBinding(frozenAuthor.adapter, frozenAuthor.adapterModel) : undefined);
-    const { adapter, pin } = verifier ? independentVerifierSelection(projectRoot,
-      { adapter: authorAdapter, adapter_model_pin: authorPin, user_deadline_at: deadline }, previous?.request.context ?? latest?.request.context)
-      : { adapter: authorAdapter, pin: authorPin };
+    let adapter = authorAdapter;
+    let pin: ReturnType<typeof launchDesignPublicationModelPin>;
+    const preflightFailure = (error: unknown): PublicationInvocationOutcome => ({ started: false, ok: false, skipped: true, status: 'waiting',
+      detail: dshManagedPreflightFailure(executionRole, error) });
+    try {
+      const authorPin = launchDesignPublicationModelPin(argv, authorAdapter, projectRoot, { blueprintId, requestFile },
+        frozenAuthor ? parseAdapterModelBinding(frozenAuthor.adapter, frozenAuthor.adapterModel) : undefined);
+      if (verifier) {
+        const previousReader = previous?.request.context ?? latest?.request.context;
+        adapter = previousReader?.adapter ?? loadLocalConfig(projectRoot)?.independent_verifier?.adapter ?? authorAdapter;
+        ({ adapter, pin } = independentVerifierSelection(projectRoot,
+          { adapter: authorAdapter, adapter_model_pin: authorPin, user_deadline_at: deadline }, previousReader));
+      } else pin = authorPin;
+      assertModelReplay(pin, projectRoot, process.env, deadline ? Date.parse(deadline) : Infinity);
+    } catch (error) {
+      if (adapter === 'deepseek-harness') return preflightFailure(error);
+      throw error;
+    }
     const loaded = loadGoalCapability(frameworkRoot, adapter);
     if (!loaded.valid || !loaded.capability) throw new Error('当前宿主 adapter 无法运行本单专业调用：' + loaded.issues.join('；'));
-    assertModelReplay(pin, projectRoot, process.env, deadline ? Date.parse(deadline) : Infinity);
     const model = adapterModelBinding(pin);
     const authority = { ...effectiveHeadlessUnattended(undefined), ...(adapter === 'deepseek-harness' ? { managed_execution_only: true as const } : {}) };
     const priorContext = previous?.request.context;
@@ -161,15 +180,24 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
         gateTimeoutMs: 0, cleanupReserveMs: 0, preSnapshot: guard.pre, writeBoundary: boundary, snapshotOptions: guard.options });
       const binding = phaseBindingCapture(context, original);
       const readonly = verifier && (supportsNativeReadonlyInvocation(adapter) || !hasReadonlySnapshotScope(original.request));
-      const nativePlan = resolveHeadlessInvokePlan(adapter, loaded.capability!, authority, text, { PROMPT: text, PROMPT_FILE: promptFile,
-        PROJECT_ROOT: projectRoot, FRAMEWORK_ROOT: frameworkRoot, FEATURE: blueprintId, PHASE: phase,
-        SKILL_PATH: path.join(frameworkRoot, 'skills', 'project', 'component-design', 'SKILL.md') }, model);
-      const plan = withNativeReadonlyPlan(verifier ? withVerifierImageInputs(nativePlan, projectRoot, guard.imageInputs) : nativePlan, frameworkRoot, readonly);
       const log = path.join(dir, 'agent-output.log');
-      const result = await invokeAgentHeadless(plan, projectRoot, { authorization: authority, executionRole, readonlyInvocation: readonly,
-        providerSessionId, userDeadlineAt: deadline, signal: input.signal, extraEnv: managedWriteRequestEnv(runtimeDir, original),
-        beforeSpawn: binding.beforeSpawn, outputLogPath: log, toolEventCapture: loaded.capability!.tool_event_provenance,
-        usageCapture: loaded.capability!.usage_capture, containment: { runId, invokeId } });
+      const invokeNative = async () => {
+        let plan: ReturnType<typeof resolveHeadlessInvokePlan>;
+        try {
+          const nativePlan = resolveHeadlessInvokePlan(adapter, loaded.capability!, authority, text, { PROMPT: text, PROMPT_FILE: promptFile,
+            PROJECT_ROOT: projectRoot, FRAMEWORK_ROOT: frameworkRoot, FEATURE: blueprintId, PHASE: phase,
+            SKILL_PATH: path.join(frameworkRoot, 'skills', 'project', 'component-design', 'SKILL.md') }, model);
+          plan = withNativeReadonlyPlan(verifier ? withVerifierImageInputs(nativePlan, projectRoot, guard.imageInputs) : nativePlan, frameworkRoot, readonly);
+        } catch (error) {
+          if (adapter !== 'deepseek-harness') throw error;
+          return { exitCode: 1, stdout: '', stderr: dshManagedPreflightFailure(executionRole, error), command: 'dsh', skipped: true };
+        }
+        return invokeAgentHeadless(plan, projectRoot, { authorization: authority, executionRole, readonlyInvocation: readonly,
+          providerSessionId, userDeadlineAt: deadline, signal: input.signal, extraEnv: managedWriteRequestEnv(runtimeDir, original),
+          beforeSpawn: binding.beforeSpawn, outputLogPath: log, toolEventCapture: loaded.capability!.tool_event_provenance,
+          usageCapture: loaded.capability!.usage_capture, containment: { runId, invokeId } });
+      };
+      const result: Awaited<ReturnType<typeof invokeAgentHeadless>> = await invokeNative();
       const post = capturePhaseInvocationSnapshot(boundary, guard.options);
       const reference = binding.fields().binding_snapshot;
       const bound = reference ? readHandoffMaterial<{ request_sha256: string; snapshot: typeof guard.pre }>(runtimeDir, reference) : undefined;
@@ -185,18 +213,22 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
         && (result.readonly_enforced === true || !readonly && hasReadonlySnapshotScope(original.request))
         && completedInvocationWritePaths(projectRoot, adapter, raw).size === 0;
       const report = path.join(dir, 'design-result.json');
-      const outcome: PublicationInvocationOutcome = { started: true, ok: invocationCompleted(result) && verified && roleSessionValid,
-        detail: result.stderr.startsWith('provider_authorization_unsupported:') ? result.stderr
-          : !roleSessionValid ? '本单专业写作和独立审读不能共用原生会话。'
+      const preflight = managedDshPreflightDetail(result);
+      const outcome: PublicationInvocationOutcome = { started: !result.skipped, ok: invocationCompleted(result) && verified && roleSessionValid,
+        ...(result.skipped ? { skipped: true, status: 'waiting' as const } : {}),
+        detail: !roleSessionValid ? '本单专业写作和独立审读不能共用原生会话。'
+          : preflight ?? (result.interrupted || result.timed_out ? '本单原请求已取消或到硬截止；保留实际成果。'
+          : result.stderr.startsWith('provider_authorization_unsupported:') ? result.stderr
           : verifier && !verified ? '本单独立审读缺少准确原生结论、独立身份或有效只读交回。'
-            : verifier ? '独立业务稿审读交回' : '专用业务写作交回',
-        output, invokeId, preSnapshot: guard.pre, bindingSnapshot, postSnapshot: post,
+            : verifier ? '独立业务稿审读交回' : '专用业务写作交回'),
+        output: result.skipped ? undefined : output, invokeId, preSnapshot: guard.pre, bindingSnapshot, postSnapshot: post,
         ...(session ? { providerSessionId: session } : {}), reportRef: relative(projectRoot, report) };
-      fs.writeFileSync(report, JSON.stringify({ outcome, nativeSessionRebuildReason: result.nativeSessionRebuildReason }) + '\n', { flag: 'wx' });
-      return { outcome, rebuildReason: result.nativeSessionRebuildReason, cleanWindow };
+      fs.writeFileSync(report, JSON.stringify({ outcome, nativeSessionRebuildReason: result.nativeSessionRebuildReason,
+        ...(preflight ? { request_sha256: original.reference.sha256 } : {}) }) + '\n', { flag: 'wx' });
+      return { outcome, rebuildReason: result.interrupted || result.timed_out ? undefined : result.nativeSessionRebuildReason, cleanWindow };
     };
     const returned = await invoke(priorSession);
-    if (!returned.outcome.ok && priorSession && returned.cleanWindow && !expired() && !input.signal?.aborted
+    if (!returned.outcome.ok && !returned.outcome.skipped && priorSession && returned.cleanWindow && !expired() && !input.signal?.aborted
       && isRecoverableProviderSessionReason(returned.rebuildReason)) return (await invoke()).outcome;
     return returned.outcome;
   };

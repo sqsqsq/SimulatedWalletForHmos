@@ -29,8 +29,16 @@ export function invocationWaitingDetail(facts: InvocationCompletionFacts & { det
   return detail?.trim() ? detail : '执行者报告等待，尚未提供具体解除条件；补齐真实条件后继续原请求。';
 }
 
+/** Only the managed DSH transport's safe, pre-request rejection can carry a signed SID across an empty native stream. */
+export function managedDshPreflightDetail(facts: InvocationCompletionFacts & { exit_code?: number; stderr?: string; details?: string; detail?: string }): string | undefined {
+  if (facts.skipped !== true || (facts.exitCode ?? facts.exit_code) === 0 || facts.interrupted || facts.timed_out || facts.model_binding_mismatch) return undefined;
+  const detail = facts.details ?? facts.detail ?? facts.stderr;
+  return detail?.startsWith('provider_authorization_unsupported: DSH 受管执行') ? detail : undefined;
+}
+
 /** Project the same native end facts into process, waiting and accepted-session records. */
-export function invocationEndFacts(facts: Partial<AgentInvokeResult> & { exit_code?: number; kill_reason?: string }) {
+export function invocationEndFacts(facts: Partial<AgentInvokeResult> & { exit_code?: number; kill_reason?: string; details?: string; detail?: string }) {
+  const preflight = managedDshPreflightDetail(facts);
   return {
     exit_code: facts.exitCode ?? facts.exit_code,
     skipped: facts.skipped, timed_out: facts.timed_out, silent_killed: facts.silent_killed,
@@ -41,6 +49,7 @@ export function invocationEndFacts(facts: Partial<AgentInvokeResult> & { exit_co
     kill_reason: facts.kill_reason ?? (facts.timed_out === true ? 'agent_timeout' : undefined),
     provider_session_id: facts.provider_session_id, nativeSessionRebuildReason: facts.nativeSessionRebuildReason,
     readonly_enforced: facts.readonly_enforced, readonly_diagnostic: facts.readonly_diagnostic,
+    ...(preflight ? { detail: preflight } : {}),
     ...(facts.usage !== undefined ? { usage: facts.usage } : {}),
   };
 }

@@ -22,7 +22,7 @@ import { MAISON_GOAL_HEADLESS_ENV, MAISON_GOAL_MODEL_PIN_ENV, applyGoalModelPinE
 import { deleteEnvKeyCaseInsensitive, sanitizeSpawnEnv, stripTrustAnchorEnv } from './process-integrity';
 import { createDshUsageCapture, deriveInvokeUsage, type AgentInvokeUsage, type UsageCaptureMethod } from './usage-capture';
 import { extractClaudeFinalResultText, extractCursorFinalResultText, parseEnvelopeLine } from './claude-envelope';
-import { parseAdapterModelBinding, assertModelReplay, dshModelSource, dshModelHome, openCodeModelHome, verifyOpenCodeModelConfig, verifyNativeModelCatalogue, nativeOpenCodeModelMismatch, assertClaudeModelRoute, modelMismatch, observedMainModel, verifyDshModelConfig, nativeDshModelMismatch, nativeCodexSessionFile, nativeCodexModelMismatch } from './adapter-model';
+import { parseAdapterModelBinding, assertModelReplay, dshModelSource, dshModelHome, dshModelSourceIsHeadless, dshManagedPreflightFailure, openCodeModelHome, verifyOpenCodeModelConfig, verifyNativeModelCatalogue, nativeOpenCodeModelMismatch, assertClaudeModelRoute, modelMismatch, observedMainModel, verifyDshModelConfig, nativeDshModelMismatch, nativeCodexSessionFile, nativeCodexModelMismatch } from './adapter-model';
 import { realProjectPath } from './project-relative-path';
 import { sha256File } from './evidence-bytes';
 import type { HandoffReference } from './session-execution-handoff';
@@ -545,8 +545,18 @@ export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: A
       if (argv[1] !== '--profile' || argv[2] !== 'headless' || json !== argv.length - 1) {
         throw new Error('provider_authorization_unsupported: 受管执行限定需要标准 DSH headless 启动参数');
       }
-      argv.splice(json, 0,
+      const pin = parseAdapterModelBinding('deepseek-harness', plan.modelBinding);
+      if (!pin || argv[3] !== '--patch' || argv[4] !== dshModelSource(pin)) {
+        throw new Error('provider_authorization_unsupported: 受管执行限定需要准确的 DSH 前台模型来源');
+      }
+      const subagentPatch = path.resolve(__dirname, '../../../agents/deepseek-harness/managed-subagent-model-patch.yaml');
+      // The native headless profile already loads its own patch. A different source
+      // can insert the same settings ID again, so disable it on both sides of that layer.
+      if (dshModelSourceIsHeadless(pin)) argv.splice(3, 2);
+      else argv.splice(3, 0, '--patch', subagentPatch);
+      argv.splice(argv.indexOf('--json'), 0,
         ...(!readonly ? ['--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-author-patch.yaml')] : []),
+        '--patch', subagentPatch,
         '--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-read-patch.yaml'));
       argv.push('--permission-mode', readonly ? 'read-only' : 'workspace-write', '--approval-policy', 'never');
       return { ...plan, argv, managedExecutionOnly: true };
@@ -1923,8 +1933,25 @@ export async function invokeAgentHeadless(
   }
   const invokeDeadline = Math.min(opts?.userDeadlineAt ? Date.parse(opts.userDeadlineAt) : Infinity,
     opts?.timeoutMs && opts.timeoutMs > 0 ? startedAt + opts.timeoutMs : Infinity, opts?.deadlineMs ?? Infinity);
+  const managedDsh = plan.adapterName === 'deepseek-harness' && opts?.authorization?.managed_execution_only === true;
+  const managedRole = plan.readonlyInvocation || opts?.readonlyInvocation ? 'verifier' : 'author';
+  const managedRejection = async (stderr: string, spawnError?: AgentInvokeResult['spawn_error']): Promise<AgentInvokeResult> => {
+    // The DSH metadata subprocess is synchronous. Let pending cancellation events run before reporting its result.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (opts?.signal?.aborted || Date.now() >= invokeDeadline) return { exitCode: 1, stdout: '', stderr: '', command, skipped: true,
+      ...(opts?.signal?.aborted ? { interrupted: true } : { timed_out: true }) };
+    return { exitCode: 1, stdout: '', stderr, command, skipped: true,
+      ...(spawnError ? { spawn_error: { code: spawnError.code, message: stderr } } : {}) };
+  };
   try {
-    plan = withProviderSession(withInvocationAuthorization(plan, opts ?? {}), opts?.providerSessionId);
+    plan = withInvocationAuthorization(plan, opts ?? {});
+  } catch (error) {
+    if (managedDsh) return managedRejection(dshManagedPreflightFailure(managedRole, error));
+    const reason = (error as Error).message;
+    return { exitCode: 1, stdout: '', stderr: reason, command, nativeSessionRebuildReason: reason };
+  }
+  try {
+    plan = withProviderSession(plan, opts?.providerSessionId);
   } catch (error) {
     const reason = (error as Error).message;
     return { exitCode: 1, stdout: '', stderr: reason, command,
@@ -1935,6 +1962,8 @@ export async function invokeAgentHeadless(
   }
 
   if (plan.resolvedBinary && !headlessBinarySpawnable(plan.resolvedBinary)) {
+    if (managedDsh) return managedRejection(dshManagedPreflightFailure(managedRole, '原生配置子进程无法启动'),
+      { code: 'resolved_binary_unspawnable', message: '' });
     const adapterGuess = diagnoseAdapterForBinaryIssue(plan);
     const candidates = STRUCTURED_BINARY_CANDIDATES[adapterGuess] ?? [...CURSOR_HEADLESS_BINARY_CANDIDATES];
     const stderr = formatHeadlessBinaryIssue(adapterGuess, [...candidates], plan.resolvedBinary);
@@ -1989,7 +2018,10 @@ export async function invokeAgentHeadless(
         }
         const failure = verifyDshModelConfig(plan.argv, pin,
           buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, readonly, managed), cwd, invokeDeadline, readonly, managed);
-        if (failure) throw new Error(failure);
+        if (failure) {
+          if (managed) return managedRejection(failure);
+          throw new Error(failure);
+        }
       } else if (plan.resolvedBinary && ['codex', 'claude', 'codeagent', 'cursor'].includes(pin.adapter)) {
         const failure = await verifyNativeModelCatalogue(plan.argv[0], pin, buildAgentSpawnEnv(process.env, opts.extraEnv, pin.adapter, plan.readonlyInvocation === true), cwd, invokeDeadline, opts.signal);
         if (failure) throw new Error(failure);
@@ -1998,6 +2030,7 @@ export async function invokeAgentHeadless(
       if (opts?.signal?.aborted || Date.now() >= invokeDeadline) return { exitCode: 1, stdout: '', stderr: '', command, skipped: true,
         ...(opts?.signal?.aborted ? { interrupted: true } : { timed_out: true }) };
       const spawnError = (error as { spawn_error?: AgentInvokeResult['spawn_error'] }).spawn_error;
+      if (managedDsh) return managedRejection(dshManagedPreflightFailure(managedRole, error), spawnError);
       if (spawnError) return { exitCode: 1, stdout: '', stderr: spawnError.message, command, spawn_error: spawnError };
       return { exitCode: 1, stdout: '', stderr: (error as Error).message, command, skipped: true };
     }

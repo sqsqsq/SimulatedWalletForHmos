@@ -221,6 +221,7 @@ export interface GoalRunEvent {
   work_unit_tool_result?: import('./work-unit-tools').WorkUnitToolObservation;
   interrupted?: boolean;
   command?: string;
+  detail?: string;
   handoff_request?: import('./session-execution-handoff').HandoffReference;
   handoff_report?: import('./session-execution-handoff').HandoffReference & { request_sha256: string };
   /** Facts admitted before this exact phase invocation; source ownership is runtime-derived. */

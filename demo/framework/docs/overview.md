@@ -1,54 +1,258 @@
-# Framework 全景介绍
+# AgentMaison 架构全景
 
-> 当前架构与验收边界见 [architecture.md](architecture.md)。
-> **文档角色**：面向**没接触过本 framework**的同事 / 跨部门协作者的**对外讲解**材料。
->
-> **不是**：使用手册（使用手册见 [`../README.md`](../README.md) 与各 [`../skills/*/SKILL.md`](../skills/)）；
->
-> **读完之后你会知道**：我们为什么要做这个 framework、它解决什么问题、怎么接入、常见问题与当前使用边界。
->
-> **维护规则**：本文是跨 Skill 的综述材料，不承担字段级 changelog（版本发布摘要随正式发布单独提供，迁移见 [`../MIGRATION.md`](../MIGRATION.md)）。文档新鲜度由 [`DOC_INVENTORY.yaml`](DOC_INVENTORY.yaml) + harness `--phase docs` 跟踪。
+把需求交给 AI 后，最费心的往往是最后几步。代码改好了，用户遇到的问题还在吗？测试覆盖了出错的那条路径吗？发现差距后，谁能带着现场信息继续修？
 
----
+AgentMaison 把这几件事连在同一项需求里。你提供原始要求、参考材料和授权。AI 在项目里完成工作，独立核验方检查你最终会拿到的版本，发现问题后把具体差距交回负责这部分工作的 AI 作者。你可以从报告追到实际代码、测试结果和设备原件。
 
-## 目录
+[架构总览](#架构总览) · [需求分解](#从一个请求到多个交付单元) · [协作与恢复](#作者工具和独立方怎样协作) · [首次安装](../README.md#第一次接入) · [使用示例](#从一次订单重试说起) · [阅读交付结果](#怎样判断完成) · [能力边界](#能力边界)
 
-- [一、为什么做这个 framework](#一为什么做这个-framework)
-- [二、framework 全貌与使用方式](#二framework-全貌与使用方式)
-- [三、常见问题与解决方案](#三常见问题与解决方案)
-- [四、使用边界与已知局限](#四使用边界与已知局限)
-- [附录 · 关键文件索引](#附录--关键文件索引)
+## 架构总览
 
----
+Maison 安装在业务工程里。它使用你选定的 AI 客户端和模型，也使用工程自己的编译器、测试工具、设备和业务系统。**客户端负责与人交互，作者决定怎样解决问题，工具提供实际运行结果，独立方核对用户要求，协调器据此判断还缺什么。**
 
-## 一、为什么做这个 framework
+下面以完整需求为主线。箭头表示请求、成果和反馈的去向。同一个部件在一项需求中可能被多次调用。
 
-### 1.1 背景：要解决什么问题
+```mermaid
+%%{init: {"flowchart": {"rankSpacing": 36, "padding": 10}}}%%
+flowchart TB
+    U["用户<br/>原始需求、附件与授权"]
+    E["项目入口<br/>客户端与 Adapter"]
+    C["Goal 完成协调器<br/>分派工作、判断完成"]
+    D["设计单元<br/>蓝图与契约"]
+    A["工作单元作者<br/>实现与测试"]
+    P["当前交付版本<br/>代码、配置与业务成果"]
+    T["工程工具<br/>构建、单测与设备检查"]
+    V["独立核验方<br/>对照原始要求检查实物"]
 
-在"**真实大型工程 + 弱模型 + 业务专有术语**"的约束下，AI 辅助开发面临的不是"能不能用"，而是"**用起来能不能不出事故**"。具体表现为三重挑战：
+    U <--> E
+    E <--> C
+    C <--> D
+    C <-->|交验与反馈| A
+    A --> P
+    P --> T
+    T -->|检查原件| V
+    P --> V
+    U -.->|原始来源| V
+    C <-->|执行与结果| T
+    C <-->|核验与反馈| V
 
-| #   | 挑战                          | 典型表现                                                                                                                                |
-| --- | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| C1  | **弱模型** + 超大代码仓        | 上下文 200K 量级；工程数十万 LOC；**单个一级模块都装不进上下文**                                                                         |
-| C2  | **业务专有术语** 的字面相似陷阱 | 自然语言术语（如行业内"刷卡 / 卡管理 / 我的"）和模块名字面相似但归属不同；AI 没有业务先验，只能按字面相似度猜                              |
-| C3  | **过程产物质量抖动**           | 同一份 Prompt + 同一份输入，不同模型产出质量差异大；弱模型还会**吞字反转语义**（"不要覆盖" 吞成 "要覆盖"），语法仍通顺、语义完全相反         |
+    classDef core fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e,stroke-width:2px
+    classDef evidence fill:#ecfdf5,stroke:#0f766e,color:#134e4a
+    class C core
+    class T,V evidence
+```
 
-这三项叠加的直接后果：
+图里有两条值得单独看的路径。第一条从用户直达独立核验方，让它能发现设计稿和实现共同漏掉的要求。第二条从工具与独立方回到协调器，再回到作者。它让作者能看到真实失败、修改当前成果，随后对改动部分重新取证。
 
-- 自然语言需求 → AI 选错模块 → spec / plan / coding 内部都对得上，但整条链路都在错的方向上往下走
-- 写代码时因上下文缺失频繁跑偏，到 code review 阶段才发现
-- UT 覆盖率看起来 80%+，线上一遇业务流程异常就炸（"声明覆盖"陷阱：`expect(list.length > 0)` 能过，业务流完全没跑）
-- 凭直觉"加强校验"而不控制边界，架构文档被每个 feature 改动污染成变更日志
+### 框架、业务工程和 AI 客户端如何配合
 
-### 1.2 设计目标与核心约束
+| 部分 | 在哪里 | 对一项需求有什么用 |
+|---|---|---|
+| 客户端适配器（Adapter） | `framework/agents/` 和初始化生成的客户端入口 | 让客户端找到 Skill，传递请求、恢复会话并返回执行结果。不同客户端支持的交互方式可以不同 |
+| 工作方法（Skill） | `framework/skills/` | 告诉 AI 怎样调查、设计、施工、审查和取证。作者可以根据任务选用相应方法 |
+| 规则与执行（Harness） | `framework/specs/`、`framework/workflows/`、`framework/harness/` | 规定输入输出，准备工具参数，检查授权，执行检查，核对结果并推进仍未完成的工作 |
+| 工程适配（Profile） | `framework/profiles/` 和工程根的 `framework.config.json` | 把“编译”“运行单测”“安装到设备”等通用请求接到具体工具链，说明哪些能力可用 |
+| 工程知识 | 工程里的架构说明、部件目录、术语表、约定和源码 | 帮助 AI 查清哪个部件负责、哪些接口已有消费者、业务词汇在本项目中如何使用 |
+| 实例扩展（Extension） | 默认在工程的 `doc/extensions/` | 由项目选装，提供单据读取、写作知识、制图等专业能力和项目已采纳的交付要求 |
+| 需求与运行记录 | 工程配置的需求目录，默认在 `doc/features/` 下 | 保留原始来源、设计、执行记录、检查原件与交付结论，供查看和恢复 |
 
-做 framework 时强行画了几条红线，这些红线**反过来决定了 framework 的形态**：
+例如，换一个 AI 客户端时重点看 Adapter。把同一套方法接入另一种构建工具时，重点看 Profile。要求某类工单必须附一份业务稿时，重点看项目规则和 Extension。三种选择可以分别调整，具体能否执行还要看实际工具和授权。
 
-1. **按需装配上下文** —— 最初以 200K 上下文中辅助资源不超过 30K 为设计目标。本版按实际模型和任务装配资源，为需求与证据留足空间。
-2. **框架资源本地可用** —— 规约、检索和执行协调器使用本地工程资源；模型调用及外部 provider 依当前配置和服务可用性。
-3. **必须显式可审** —— AI 的每一步决策过程都可以被人类快速复查，禁止"黑盒告诉你答案"
-4. **模型无关 / 厂商无关 / IDE 无关** —— Spec 是 YAML、Prompt 是 Markdown、脚本是 TypeScript，不绑定任何 agent / 任何 IDE / 任何模型；同一套资产可在任意已接入的宿主中运行（接入方式见 [`agents/README.md`](../agents/README.md)）
-5. **显式对抗字面相似 > 更强大的检索** —— 字面相似陷阱只能靠"显式枚举反例"对抗，不能靠相似度算掉（embedding 会把意思相反但字面相近的术语算得很近，反而助长误映射）
+### 工程知识如何进入一次决策
+
+假设你要求“订单超时时沿用项目现有的错误提示”。作者要先弄清楚“超时”在项目里对应哪些错误，再找负责展示的模块，最后判断已有组件是否适合这次交互。不同资料回答不同的问题。
+
+- **术语表、模块目录和代码关系**帮助定位业务含义、实现归属和受影响的调用方。当前源码和接口约定用来核实这些资料是否仍然适用。
+- **工程惯例**记录团队确认过的做法和适用范围。普通审查可以提出值得保留的经验，由团队通过 [conventions-bootstrap](../skills/project/conventions-bootstrap/SKILL.md) 逐项确认。
+- **共享 UI 组件索引和选用指南**区分“项目里能找到这个组件”和“这个场景适合用它”。例如会自动消失的提示条未必适合承载必须由用户点选的重试操作。当前 [component-catalog-bootstrap](../skills/project/component-catalog-bootstrap/SKILL.md) 的组件提取能力由 `hmos-app` 提供。
+
+这些资料帮助 AI 选方案。组件是否真的按要求显示、用户能否重试，最终仍需在这次改动上检查。
+
+### 谁决定什么
+
+**用户决定目标和权限。** 原话、附件和后续明确决定共同说明应当交付什么。工程已有规则可以补充项目要求。设计和测试里对需求的转述不能擅自缩小原承诺。读取一张单据、修改工程和写回平台是不同的操作，授权分别判断。
+
+**设计方决定协作边界。** 它把工程事实、方案、接口契约、可执行场景和责任范围写入蓝图。独立方先依据原始来源形成预期，再对照一次设计，指出遗漏及怎样确认已补齐。设计方处理这些意见。设计对照本身既不替用户作决定，也不能提前证明实现已经达标。
+
+**作者决定怎样解题。** 正式施工由当前工作单元的专用作者负责，可以在权限内调查、修改代码和测试、细化本单元设计、申请检查或提出有证据的异议。涉及其他单元依赖的共同接口时，交回负责该契约的设计方。作者请来的帮手可以协作，正式独立核验另由 Maison 发起。
+
+**协调器决定接下来还需要什么。** 它核对本次请求、允许的动作、当前实物、真实检查结果和独立结论。工具没有运行、运行后发现错误、缺少必要授权，分别需要补执行、返修和请有权的人决定。主会话显示进度，报告呈现结论，客户端退出或自动停止都不能单独决定交付完成。
+
+## 从一个请求到多个交付单元
+
+### 先判断需要多深的设计
+
+用户只需讲清想要的结果。入口会检查工程来源，判断是否有影响用户或其他模块的设计选择、能否在本次改动内验证全部影响、是否涉及不可逆的存量变换，以及有没有多个相互依赖的交付结果。
+
+| 工作规模 | 典型情形 | 形成什么，怎样继续 |
+|---|---|---|
+| 特别简单 | 指定位置的错字，目标文字明确，改法唯一，影响可核实 | 直接修改并做适用检查。项目已要求的业务成果仍需交付 |
+| 小型 | 一个模块内有局部实现选择，外部行为和契约明确 | 短蓝图说明改动、验收、文件和局部选择，由同一蓝图生成八章人读稿，沿原请求施工 |
+| 中型 | 要决定超时后的交互，或改动影响仓外调用方、涉及不可逆数据变换 | 在完整蓝图中说明取舍、依赖和验证办法。只有一个交付结果时仍沿原请求施工 |
+| 复杂 | 两个部件都要交付改动，或本次有相互依赖、需要分别验收的结果 | 设计共享契约和依赖。确有多个可分结果时拆成 CU，各自核验后再组合验收 |
+
+小型和完整设计使用同一套蓝图结构。机器读取蓝图，团队阅读由它生成的同版八章稿。`hmos-app` 还提供面向应用的专用设计视角，其他工程可用通用视图描述部件、契约和行为。依据不足时先标明未知，获准完整开发的请求可以继续调查和准备设计。详见[项目入口](operations/project-entry.md)和[蓝图输入](concepts/blueprint-design-inputs.md)。
+
+### 一个结果沿原请求完成，多个结果还要验证组合
+
+变更单元（Change Unit，简称 CU）代表可以分别交付和验收的一部分工作。拆分的依据是交付责任。一个页面经过多个目录、调用已有接口，或者需要另外写单测，都不足以说明应该拆分。
+
+假设同一项需求已授权同时修改订单服务和客户端，而且两端都要独立交付。以下是这项需求可能形成的结构。
+
+```mermaid
+%%{init: {"flowchart": {"rankSpacing": 36, "padding": 10}}}%%
+flowchart TB
+    R["原请求<br/>超时重试只生成一笔订单"]
+    B["共同设计<br/>请求标识、重试与错误处理"]
+    R --> B
+    B --> S["服务端 CU<br/>按标识识别重复请求"]
+    B --> A["客户端 CU<br/>重试时沿用原标识"]
+    S --> ST["服务端核验<br/>重复请求返回同一笔订单"]
+    A --> AT["客户端核验<br/>重试复用，新购买换标识"]
+    ST --> J["组合验收<br/>首次已入账但响应丢失<br/>从客户端重试"]
+    AT --> J
+    J --> F["对照原请求<br/>核对订单数量和页面状态"]
+
+    classDef shared fill:#e0f2fe,stroke:#0369a1,color:#0c4a6e,stroke-width:2px
+    classDef evidence fill:#ecfdf5,stroke:#0f766e,color:#134e4a
+    class B,J shared
+    class ST,AT,F evidence
+```
+
+每个 CU 都沿用同一套作者、工具和独立核验机制。上层负责共同约定、依赖是否满足，以及把各部分放在一起后才能观察到的行为。例如两端各自的测试都通过，但客户端把标识放在请求头，服务端却从正文读取，组合时仍可能重复下单。
+
+出现这类差距时，先判断是哪一方没遵守约定，还是共同约定本身含糊。前者交回对应单元，后者回到共同设计。修正后复验受影响的单元和组合行为，仍然适用的结果可以保留。
+
+## 作者、工具和独立方怎样协作
+
+正式施工中，作者可以先选一部分要求请求独立核验。在最终交验时，协调器要核对当前版本上全部适用的要求、实际检查和仍未关闭的问题。局部结论只能覆盖它实际检查的范围。
+
+| 遇到的情况 | 接下来怎样处理 |
+|---|---|
+| 测试在启动前就缺了依赖 | 先恢复工具条件，说明哪些项目尚未执行 |
+| 检查确实运行并发现错误 | 把失败输入、实际输出和原件位置交给作者 |
+| 独立方发现反例 | 交回可复现动作、影响和关闭条件，修正后由独立方核对新版 |
+| 代码未变，独立方缺少一项必要观察 | 优先补取缺失证据，避免让作者重写已有实现 |
+| 作者有证据表明判词用错了输入 | 将异议和原件交独立方核实，未解决的分歧继续保留 |
+| 工作需要额外写入权限 | 标出需要的动作和影响，等待有权的人决定，继续其他已获准的工作 |
+
+### 为什么可以中断后继续
+
+有人在场和无人值守共用同一协调器。前者由对话接收下一项工作并交回结果，后者由运行器在后台推进。两者对同一份成果使用相同的完成条件。
+
+恢复时先确认上次调用是否还在运行、是否已经返回有效结果。能续接原生会话时，按准确的会话身份继续。原调用已经结束且会话无法恢复时，使用原始要求、当前成果、有效证据和未完项重建专用上下文。这样，进度页可以重新生成，已完成的检查也不必仅因会话中断而全部重跑。
+
+[执行内核与职责清单](architecture.md#3-部件职责与唯一事实归属) · [运行与恢复操作](operations/goal-mode-runbook.md#恢复与控制)
+
+## 从一次订单重试说起
+
+假设你在维护一款购物应用，收到一条反馈。
+
+> 提交订单后一直转圈，提示超时。我点了重试，订单列表里出现了两笔。
+
+如果只让 AI “防止重复点击”，它可能在请求期间禁用按钮。第一次请求已经成功、但响应丢失时，按钮恢复后再次提交，仍可能生成第二笔订单。
+
+你可以把想保留的行为也说出来。
+
+> 请修复超时重试导致的重复下单。用户仍能重试，同一次购买只产生一笔订单。确认上一笔完成后，用户应能再次购买相同商品。可以改客户端和测试，先不要改服务端。
+
+与上图两端都要交付改动的情形相比，这一次只允许改客户端。这个限制会直接影响设计和验收。
+
+### 先弄清楚需要解决什么
+
+AI 会查找相关代码、接口约定、现有测试和项目规则。这里有两个容易混淆的动作，分别是重试上一次购买和发起一次新购买。即便商品相同，预期也不同。
+
+如果服务端已经支持用同一个请求标识识别重试，作者可以在授权范围内利用它。如果现有接口无法区分两次操作，AI 应说明限制和需要谁来决定的接口变化。用户只授权了客户端修改，服务端写入仍要另外确认。
+
+### 在客户端范围内设计和实现
+
+这次你只授权了客户端修改。假设服务端已有可用的重试接口，设计就要说明请求标识何时生成、超时后存在哪里、什么情况下可以换新。订单页、网络层和本地存储可能都要改，但它们共同交付一个客户端行为，可以沿原请求处理。
+
+### 让独立方检查最终结果
+
+核验方直接读取原始要求、参考图和你后来的明确决定。它可以利用设计和测试定位检查对象，同时要判断这些检查能否证明原始要求。下面是这个例子中值得区分的三个结果。
+
+| 要确认的事 | 具体怎样看 | 哪种证据还不够 |
+|---|---|---|
+| 超时后仍能重试 | 触发超时，点击重试，观察请求和页面反馈 | 静态截图里有重试按钮 |
+| 同一次购买只有一笔订单 | 首次请求已入账但响应丢失，再重试，核对两次请求对应的订单记录 | 客户端只显示一条成功提示 |
+| 用户还能再次购买 | 上一笔完成后重新购买同一商品，确认产生另一笔独立订单 | 只测了重复点击 |
+
+如果你还给了页面参考图，核验方会结合相同状态下的实际截图检查布局、关键控件和相对位置。对还原精度有明确要求时，请随原图一起说明。
+
+### 发现问题后继续修
+
+假设核验方发现，切到后台再回来会丢掉请求标识。它应把复现动作、两笔订单的依据和修好后应看到的结果交回负责这部分的作者。作者在已有授权内修正，核验方再检查修正版，并确认相关行为没有受影响。
+
+如果问题出在接口约定，工作就回到有权调整约定的一方。如果缺的是测试账号，报告应指出受影响的检查，其他可以完成的工作继续推进。你无需手工把每一轮审查意见复制给作者。
+
+## 怎样判断完成
+
+打开需求首页，找到本次运行的 `goal-report.md`。需要程序读取时使用同一次运行的 `goal-report.json`。先对照原始要求看结论，再查看报告引用的实际结果。
+
+| 看到的情况 | 对你意味着什么 |
+|---|---|
+| 有证据支持满足 | 核对受测版本、输入和观察是否覆盖你关心的使用场景 |
+| 有具体反例 | 可以按记录的动作复现，查看差距交给了谁、修正版复验结果如何 |
+| 缺少必要证据 | 结论仍然开放。例如没有订单查询权限，就不能确认服务端只有一笔记录 |
+
+如果后来改了代码、换了安装包或更新了参考图，先确认原来的证据是否仍适用。上一版的截图不能证明新版页面已经修好。
+
+### 从工具结果到发布就绪
+
+同一份运行记录会出现在不同层次的结论中。读报告时，先看这条结论回答的是哪个问题。
+
+| 层次 | 要回答的问题 | 还要注意什么 |
+|---|---|---|
+| 工具执行 | 这次用哪个输入、在哪个环境运行了哪些检查？ | 编译成功不涉及下单行为，设备用例也只覆盖实际执行的动作 |
+| 工作单元 | 当前实现是否满足分给它的要求？ | 客户端可以证明沿用了标识，无法单独证明服务端只生成一笔订单 |
+| 部件组装与原请求 | 各部分接起来后，用户要求的行为是否成立？ | 有组装义务时要看实际组装结果，原请求还要覆盖跨单元的要求和必要业务成果 |
+| 发布就绪 | 交付对象是否还满足适用的发布条件？ | 完成一项需求不会自动批准发布，缺少必要事实时仍然保留未知 |
+
+完整交付、只核验和专项检查可以使用相同的原件，但各自的结束条件不同。只核验任务交出一份有据可查的缺陷报告，就可能完成了用户交办的检查。缺陷本身仍然存在。
+
+## 不同工作可以停在不同地方
+
+- **只想选方案**时，要求“只做设计”。你可以先看方案、限制和未决问题，再决定是否实施。
+- **只想确认现状**时，要求“按原需求只核验，不改代码”。提供原始需求、参考材料和要检查的版本。
+- **只做一项检查**时，点明编译目标、审查范围、单测用例或设备动作。只跑具名设备用例时，保存的截图和控件树可供你检查版式。若要独立判断是否符合原图，请明确提出这项交付要求。
+- **需要完整交付**时，说明想要的最终行为与限制。让 Maison 把设计、改动、适用检查和独立核验连起来。
+
+[各类请求的入口](../README.md#按你需要的结果提问) · [专项检查手册](operations/request-harness.md)
+
+## 团队的要求怎样参与交付
+
+[工程配置](../profiles/README.md)告诉 Maison 如何编译和测试，[客户端适配器](../agents/README.md)负责接入 AI 工具。项目自己的术语、部件归属、接口约定和操作手册帮助作者理解现有系统。团队还可以[选装扩展](concepts/extensibility.md)，接入单据、业务写作知识和专用工具。
+
+例如，项目要求某类单据交付一份供产品和测试人员阅读的业务说明（Story）。即使只改了一个提示词，这项要求也可能适用。
+
+| 你说的话 | 在已接入相应插件的项目里 |
+|---|---|
+| 开发 AR-123 | 读取该单，按项目已采纳的规则判断是否需要业务稿 |
+| 开发 AR-123，并交本地 Story | 按实际规模准备正文和必要图件，保存在本地 |
+| 开发 AR-123，不要 Story | 明确保留你不要稿件的决定 |
+| 开发 AR-123，并把 Story 归档到 AR-123 | 核对同一单据的写入授权，写入后读回远端内容，确认是否与本次交付一致 |
+
+有独立审读要求时，读者要查看最终正文和实际图件。例如正文写着“重试沿用原订单”，流程图却画成“新建订单”，这就是需要返修的差距。改图后还要看新版图。**本地稿件通过审读和远端归档成功是两个不同结果。**
+
+## 什么时候需要你参与
+
+你可以留在对话中随时补充要求，也可以在环境支持时选择无人值守执行。两种方式沿用同一份授权和验收要求。若有明确截止时间，请在启动时说明。
+
+遇到中断，先查看本次运行的状态和建议的下一步，确认已有操作是否完成。特别是外部写入后断连，应先核对原操作，避免重复提交。继续同一需求时使用原运行的接续入口。跨版本升级请另看[升级指南](../MIGRATION.md)。
+
+[有人在场与无人值守的操作](operations/goal-mode-runbook.md)
+
+## 能力边界
+
+- 工程能做哪些检查，取决于工具链、测试数据、设备、账号和授权。系统工具会执行项目代码，请在合适的环境中运行。
+- 编译、局部审查、业务单测和真机操作都有明确入口。不同客户端对自然语言请求的识别仍有差异，必要时直接指定 Skill。
+- 本地 Story 可以生成、独立审读、返修并复验。企业 DevOps 插件和真实远端归档需要在目标系统另行验证。
+- 完整应用从零交付、多端联动和复杂多单元组合尚未全面验证。独立方也可能误读需求或漏测。关键业务请核对原始证据，尤其是支付、数据写入和授权范围。
+
+## 设计取舍
+
+下面四条原则解释 Maison 为什么允许作者自主修正，又为什么在扩大权限时需要回到原来的决定者。
 
 #### 1.2.1 四条总设计原则
 
@@ -57,393 +261,6 @@
 3. **回退重签**：**允许发现、自动回退、重新签发；禁止原地自我授权。** 下游阶段可以发现上游遗漏，但权限、范围或契约的扩展必须回到权责所属阶段重新裁决，再由 runner 产生新一代权威状态；旧代只失效或被 supersede，不被原地改写洗白。无人值守只改变回退是否自动执行，不降低这条边界。
 4. **协作可恢复**：AgentMaison 将 agent 视为可能犯错的协作者，而非需要持续对抗的攻击者；优先保证 AI 稳定推进并通过独立 review、测试与最终验收产出高水准结果，不追求 100% 自动化或过程文件绝对防篡改。证据、缓存或状态被误改时应丢弃、重建或回责任阶段重跑，不为此引入常态钥匙、签名、receipt 或人工确认；硬门禁只保留给真实秘密、不可逆操作、明确人类授权和硬预算。
 
-四者共同约束 framework 演进：先问“怎样以最低成本达到足够准确”，再问“能否用已有机制更简单地完成”，然后判断“这是回到权责阶段重新签发，还是下游正在给自己授权”，最后判断“这是必须对抗的真实高风险，还是应靠恢复与真实反馈吸收的协作失误”。
+在上面的订单例子里，修正客户端重试逻辑属于已授权工作。扩大到服务端接口、改变用户对重复购买的要求，都需要有权决定的人重新确认。各项职责如何分配，见[执行架构](architecture.md)。
 
-四条原则在新建需求上的交付口径如下。用户原文、参考图和真实裁决决定承诺；单元作者可在已有授权内修订派生设计、实现和测试。范围、权限、用户明确承诺或其他单元、团队依赖的契约发生变化时，仍由有权方决定。独立方应先从用户来源写出可区分读法的观察，再在同一最终候选上核验。每项承诺按满足、有可核对的反例或缺必需证据处置。需要修正时，差距、证据和关闭条件一起交回能处理的作者。整单核验包含适用通读；通读发现的确定性错误、真实越权、硬预算失守或已承诺完成与自动恢复确定性失败，即使没有承诺编号也保持未完成并交回作者，其余只作建议。用户明示时限、取消及工具、设备和写入保护继续生效。
-
-独立方可能遗漏要求、误读来源或选择不足以区分真实结果的证据。当前工具职责、完成规则与验证边界见[执行架构](architecture.md#2-总图与执行循环)。
-
-### 1.3 交付如何推进
-
-用户原话、指定原文和参考图给出本次承诺。特别简单的任务直接修改。进入设计时，`component-design` 交付可施工的机器蓝图与同版八章。一个结果沿原请求施工，确有多个可单独交付及验证的结果时，按设计关系接受和推进 Change Unit。
-
-`goal-mode` 维持同一请求、负责人和完成判定。正式施工由专用作者会话承担负责人职责，可按需自查，请独立方核验全部或部分承诺，也可拿原件质疑一项已满足的结论。独立方依据用户来源和当前原件判断。结论、差距、原件位置与关闭条件回到负责人，由它决定接下来怎么做。
-
-交验覆盖最终候选上的全部适用承诺和实际检查，独立性与父层组合义务照常生效。有人在场时，主会话可统筹、通过下一步领取执行和反馈，业务写权仍归专用作者。无人值守由运行器推进原请求。两种方式保留原授权、截止和有效结果。
-
-### 1.3.1 默认 workflow 按实际工作选择方法
-
-[默认工作流](../workflows/obligation-driven.workflow.yaml) 登记项目检查与可用的施工和验证方法。作者根据当前设计、依赖和实际条件安排施工、编译、审查和适用的测试。项目维护的目录、术语、Code Graph 和文档检查可以各自执行。
-
-### 1.3.2 四层扩展：framework → profile → workflow → 实例 extensions
-
-除「Spec / Skill / Harness」三层外，运行时还有 **四层叠加扩展模型**（争权顺序：**后者覆盖前者**）：
-
-```
-framework 默认 → project_profile → active_workflow YAML → doc/extensions（实例根）
-```
-
-| 层 | 物理位置 | 职责 |
-|----|----------|------|
-| **framework 核心** | `skills/`、`specs/`、`harness/` | 通用阶段流程与脚本门禁 |
-| **profile** | `profiles/<name>/` | 宿主 toolchain（如 hmos-app 的 hvigor/hdc/Hylyre）、phase-rules overlay、Skill addendum |
-| **workflow** | `workflows/*.yaml` | 阶段声明与输入依赖（默认 obligation-driven；旧定义仅供恢复） |
-| **instance extension** | 实例根 `doc/extensions/` | 宿主登记，包内业务 Skill、知识、lifecycle hooks、MCP 产物与时点绑定 |
-
-实现入口：`profile-loader.ts`、`extension-loader.ts`、`capability-registry.ts`。协议 SSOT 见 [`concepts/extensibility.md`](concepts/extensibility.md)。
-
-### 1.4 演进里程碑
-
-framework 经历了多波演进。本节只回溯历史设计和已出现的能力变化。
-
-| 波次                      | 核心主题            | 主要交付                                                                                                                                              |
-| ------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **初建**                  | 三层骨架            | `skills/` + `specs/phase-rules/` + `harness/` 首版；6 个阶段 Skill 打通端到端                                                                          |
-| **第一波**                | 弱模型友好          | **三阶段 Scope 守门**（spec 声明 / plan 继承 / coding diff 比对）；**宿主语言**易错手册（由 profile 提供；如 `hmos-app` 为 ArkTS）+ 逐文件 lint                                                   |
-| **第二波**                | 术语守门            | `module-catalog.yaml` + `glossary.yaml` 双 SSOT；spec 新增术语映射表 Step 1.5；三道 BLOCKER 防线                                                       |
-| **第二三波**              | catalog-bootstrap 自举        | `/catalog-bootstrap` / `/glossary-bootstrap` 建档流程；护栏 A–D；种子词技术词 allowlist                                                                |
-| **通用化**                | framework 脱耦      | 从原宿主工程剥离出 `framework/` 作为独立资产；架构 DSL 化（分层可配置）；[`agent adapter`](../agents/README.md) 插件化；`framework-init` Skill |
-| **架构文档收窄**          | 边界划清            | `architecture.md` 改为**架构级契约文档**（只记 `dsl_change`/`module_set_change`/`responsibility_rewrite` 三类事件），不再承担 feature 级变更日志       |
-| **UT 分层 v2 → v2.1**     | 刻骨教训            | v2 强制抽 `UseCase` 类 + `Port` 接口 → 简单 feature 翻车；v2.1 回退为**规约驱动**（UseCase 降级为 YAML 规约，代码形态 coding 自选）                   |
-| **v2.2 真实编译/真机（hmos-app）**    | 假 PASS 三道护栏    | `coding_hvigor_build` / `ut_hvigor_build` / `ut_hvigor_test`（适用能力下须提供真实构建或执行结果）；源码变化按实际验收与授权影响复核                     |
-| **v2.3 工具链识别（hmos-app）**       | DevEco 适配         | DevEco Studio 路径配置化、`detect-deveco.ts` 自动检测；`ut_hvigor_test` 改用 `genOnDeviceTestHap` + `hdc install` + `hdc shell aa test`                |
-| **v2.4 文档体系**         | 对外材料长期化      | `framework/docs/` 文档树 + `DOC_INVENTORY.yaml` + `--phase docs` 自动检查文档新鲜度（即本目录）                                                       |
-| **当前交付核验** | 结果缺证或提前停步 | 原始用户来源和当前候选由独立方核验。已绑定会话的 Stop hook 可读取同一 Goal 的结果与续接信息。见 [适配器说明](../agents/README.md) |
-| **init 体检脚本化**       | 反 LLM 幻觉         | 10 项 `check-init.ts` 全脚本化；`--phase init --adapter <name>`；init-diff Hallucination Ban |
-| **v2.5 可扩展**           | workflow + 实例扩展 | `workflows/spec-driven.workflow.yaml`；全局 `--phase extensions`；`doc/extensions/` manifest + lifecycle hooks；`render-agents-md` 桥接扩展 Skill |
-| **v3.1 extension 2.0** | 宿主输入通道 | `/extension` 管理按插件组织的业务 Skill 和时点绑定，负责本地产物准备与 M7 接缝取用 |
-| **Profile 宿主解耦（2.0）** | 根目录中性化        | `profiles/hmos-app` / `generic`；`capability-registry` 按 profile 调度 `coding.compile` / `device_test.*`；宿主模板迁入 profile addendum |
-| **v2.6 compat**           | 升级撞墙过渡        | `doc/features/<feature>/compat.yaml` 可过期降级；`npm run backfill:context`；见 [`evolution/compat-protocol-v1.md`](evolution/compat-protocol-v1.md) |
-| **v2.7 hvigor 加速 + product 自动探测（hmos-app）** | hvigor 命令拼装 BLOCKER 与编译性能 | `profiles/hmos-app/harness/hvigor-runner.ts` 装配 flag；`detectProduct`；详见 [`profiles/hmos-app-harness-toolchain.md`](profiles/hmos-app-harness-toolchain.md) |
-| **v2.8 Stop hook 跨会话隔离** | CLI 重启 / 多任务切换 | `state_machine.{grace_period_minutes, ttl_hours}`；`evaluateSessionStaleness`；`--clear-state`；[`operations/harness-runbook.md `10`](operations/harness-runbook.md) |
-| **Stop hook 逃生阀（弱模型死锁）** | 未闭环阶段反复"继续"→ 空回复死循环 | `state_machine.max_consecutive_blocks`（默认 3）；连续 N 次「同一组 blocker + harness 未重跑 + 零进展」后 hook `exit 0` 放行 + 二选一提示，交还用户；放行不改 verdict/receipt、不绕过闭环；与 goal 模式 `shouldHaltNoProgress` 同语义 |
-| **v2.8.1 全局阶段豁免**     | init 中途被 hook 拦截 | `isGlobalPhase` skip；全局 phase 不参与 feature 闭环判据 |
-| **v2.8.2 多问题决策结构化** | framework-init 多个 y/n 并排 | Step 0.3.4 结构化收集；`multi-question single-y Ban` |
-| **v2.8.3 弱模型 tool-call 兜底** | init 渲染 entry-file 卡死 | `render-agents-md.mjs` 升为首选路径；`tool-call retry-loop Ban` |
-| **reports 外置**            | feature 产物与 framework 发布件分离 | `paths.reports_dir_pattern` → 默认 `doc/features/<feature>/<phase>/reports/` |
-| **v2.9 Karpathy 四原则**    | Agent 行为 + 探索量化 | [`agent-behavioral-principles.md`](../skills/reference/agent-behavioral-principles.md)；`context-exploration.md` schema **1.1.0**；verifier `behavior_*` 维度 |
-| **v2.10 exploration_strategy** | 大仓深度探索      | plan/coding **default-on subagent**；spec/review/ut **复合评分**；`sequential` 等价路径 |
-| **Hylyre 真机闭环（2.0）**  | device-testing 端到端      | `device_test.build` / `install` / `run`；Maison vendor 源码树 + venv（运行时代码兼容外部 legacy wheel）；标准 feature + 即席 `_adhoc`（`npm run adhoc-device-test`） |
-| **v3.1 merge-framework-config** | UPDATE 补缺       | `merge-framework-config.mjs` 字段级「只补缺不覆盖」；含 `tools.hylyre.*` |
-| **v3.2–v3.4 确认 UX**     | 全 Skill 统一确认   | [`user-confirmation-ux.md`](../skills/reference/user-confirmation-ux.md) + registry schema 2.0；adapter interaction-renderer；`check-skills-confirmation-ux.ts` |
-| **早期视觉验收** | 随真实来源与候选核对 | 早期自动评级与专用视觉链由独立方直接读取原图及真机截图的当前做法替代。 |
-| **发布 3.0.0 · 机器事实唯一** | 删掉「签字放行」本身 | **人签质量通行证整体退役**（`confirmed_by` 家族不再影响任何裁决，停等点按机器事实重投影为责任阶段回修）；**Goal 运行时归一**（单一 `GoalPhaseRuntime` + run 出生契约 + `run_base_sha` write-once + run-control fencing）；**Skill 契约化 + assess 调和循环**（`contract.yaml`、`next.json` 为投影、`assurance` 取代 depth、verifier 能力化三态 + 短 request）；**反假 PASS 证据链**（负面裁决阻断、上游裁决门、closure attestation、证据身份绑定）；**testing 证据收编**（Hylyre StepResult v1 三轴 + `execution_channel`）；**一次减法**（强制 UI kit 撤销，产品组件归属唯一归宿主）；**运行时与宿主 Git/hash 解耦** |
-
-更多「**形态 / 宿主**默认假设」的剥离方向见 [`modality-framework-roadmap.md`](modality-framework-roadmap.md)。
-
-**最重要的两条经验**（演进到今天才明白的）：
-
-1. **"做 framework 最大的风险不是做不出来，是做多了"** —— v2 把端口/适配器架构硬塞进简单 feature，简单场景被强抽出 UseCase + Port，framework 会**系统性地诱导后续 feature 重复犯错**。v2.1 删除多条硬规则，新增 3 条，才把路走正。
-2. **"显式对抗字面相似" > "更强大的检索"** —— 在 L1（Domain Glossary）/ L2（Module Catalog）/ L3（Repo Map）/ L4（Embedding RAG）/ L5（Symbol Graph）五种方案里，真正解决术语误映射的是 L1+L2 而不是 L4+L5；embedding 会把字面相似词算得很近，反而助长错误。详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md)。
-
----
-
-## 二、framework 全貌与使用方式
-
-### 2.1 总览图
-
-```
-目标工程根
-├── framework/                      ← Maison 已验证发布件的落盘目录
-│   ├── README.md                     入门 + 命令清单
-│   ├── MIGRATION.md                  升级 / 迁移指引
-│   ├── RELEASE-NOTES-v*.md           大版本发布说明
-│   ├── docs/                         对外讲解 + 演进材料（本目录）
-│   ├── skills/                       入口和专业方法（framework-init · catalog-bootstrap+glossary · spec/plan/coding/code-review/business-ut/device-testing）
-│   ├── specs/phase-rules/            阶段级规约 YAML
-│   ├── profiles/                     宿主 profile（hmos-app / generic）：toolchain provider + overlay
-│   ├── workflows/                    workflow DAG（默认 obligation-driven.workflow.yaml）
-│   ├── harness/                      验证层：check-*.ts + verify-*.md + harness-runner.ts
-│   ├── agents/                       可插拔 adapter（Claude / Cursor / generic）
-│   └── templates/                    AGENTS.md.template 等实例化模板
-│
-├── 全局入口 Markdown（文件名因 adapter 而异）   ← 由 adapter 生成
-├── framework.config.json           ← 架构 DSL + project_profile + 路径 + adapter + 工具链
-├── doc/
-│   ├── architecture.md             ← 架构级 SSOT（只记架构级变更）
-│   ├── extensions/                 ← 可选：实例扩展（宿主登记及插件子目录）
-│   ├── module-catalog.yaml         ← 模块画像 SSOT
-│   ├── glossary.yaml               ← 业务术语 SSOT
-│   └── features/<feature>/         ← 原请求工作区、运行原件和适用的 CU 目录
-├── adapter 产物目录（.claude/ · .cursor/ 等）  ← slash / 跳板 / rules / hooks
-└── 业务代码                         ← 按 architecture.md 的层级组织
-```
-
-### 2.2 公开入口
-
-| 用户要做什么 | 入口 | 交回内容 |
-|---|---|---|
-| 首次接入或升级 | `framework-init` | 配置与当前 adapter 的原生入口 |
-| 设计并交回 | `component-design` | 源自原请求的蓝图及同版八章 |
-| 完整交付或按原请求独立核验现有对象 | `goal-mode` | 当前候选实际核验、剩余差距及续点 |
-| 已知的局部实现、修复、编译 | `coding` | 受权修改与实际编译结果 |
-| 按范围审查 | `code-review` | 可定位的发现与核验依据 |
-| 跑或维护指定单测 | `business-ut` | 实际用例、结果或缺口 |
-| 具名实机操作 | `device-testing` | 当前包和实际用例的步骤、断言、截图及控件树 |
-
-### 2.3 蓝图、施工与验收证据
-
-通用蓝图承载当前工程、方案责任、原始承诺、契约与可执行用例。支持专用 lens 的 profile 可以用领域视角补齐真实约束。需求和 CU 消费现行设计，不用阶段稿或三份施工中间文件充当输入引用。`compile`、专项 request 和工具原件记录真实执行。独立方核对用户点名的页面布局、重要控件与相对位置，并按用户实际要求核查动作后的观察。缺设备、能力或原件时定位缺口，其他可做工作照常进行。
-
-### 2.4 可插拔 Agent Adapter
-
-不同宿主对「如何加载指令、如何触发命令」约定不同，但 Skill **正文唯一 SSOT** 仍在 `framework/skills/`。差异由 `framework/agents/<adapter>/` 封装——**对照表、路径与 Layer 3 行为**只维护在 [`agents/README.md`](../agents/README.md)。
-
-**新增 adapter**：在 `framework/agents/<name>/` 下建目录、按 `adapter-schema.yaml` 写 `adapter.yaml`、放模板。Skill 本身无需改一行。
-
-### 2.5 关键能力拆解
-
-#### A. 架构 DSL 与 project_profile
-
-`framework.config.json → architecture` 声明工程的分层（外层 + 内层）+ 依赖矩阵；`project_profile.name` 选择宿主 profile（默认 `hmos-app`）。编译与具名专项按 profile 调度实际宿主 capability，工作单元读取本次工具原件。
-
-- 极简 3 层 App：改 `outer_layers` / `module_inner_layers` 即可，framework 核心一行不改
-- 元规则不可配：依赖方向自上而下、层级图须为 DAG、跨模块只许通过 `cross_module_exports_file`
-- 详见 [`../profiles/README.md`](../profiles/README.md) 与 [`concepts/extensibility.md`](concepts/extensibility.md)
-
-#### B. 术语表 + 模块画像（自然语言 → 技术模块）
-
-详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md)。
-
-#### C. 工作单元的写域
-
-原请求授权、同源设计及适用 CU 的职责共同确定产品和测试输入的允许修改范围。运行器派发前核对实际能力、可写目录和受保护的原件，沿调用事实检测与归因越权写入。共享设计或外部契约修改交原责任方，影响用户授权的动作先取得真实批准。
-
-#### D. 按行为风险选择 UT 和现场验证
-
-工具消费实际候选、已验证输入及原始观察。单测可独立证明适合在隔离条件下判定的结果。需要真实安装、设备行为或视觉检查的承诺，须用对应实物和原件取得当前证据。方法说明见 [业务级 UT](../skills/feature/business-ut/SKILL.md)。
-
-#### E. 从承诺到实证
-
-```text
-原始需求和有效裁决 → 独立预期及可观察的关闭条件
-                       ↓
-同源设计与适用 CU → 当前候选 → 真实工具和独立取证 → 共同处置
-```
-
-设计投影的验收、测试计划、代码引用和日志仍可说明如何施工、实际执行了什么。必要结果以用户来源和同一候选上的证据核实。证据须支持共同要求和一种完整的有据读法才可判满足。共同要求被违反或所有有据读法均被实证排除时记反例。执行未发生、对象失配或必要原件不存在计缺证。
-
-### 2.6 使用方式（发布件唯一集成）
-
-Maison 在源仓完成 pack/release verify，交付 `framework-<semver>.zip`。接入方在目标工程根解压，得到 `framework/`，然后执行 `/framework-init` 完成 `npm install`、S3 `run-global-phases` 与 harness 验证；DevEco 路径由 personal setup 写入 `framework.local.json`。详见 [`../MIGRATION.md`](../MIGRATION.md)。
-
-升级时备份并移出旧 `framework/`，将新的已验证发布 ZIP 解压到工程根，再运行 `/framework-init UPDATE`。宿主是否使用 Git、是否 add/stage/commit、HEAD 是否仍是旧版本均不是 Maison 前置；package version/source_commit/manifest SHA 用于非阻断身份呈现。framework 不是 Git submodule，也不支持第二种 Git 布局。
-
-#### 日常需求
-
-从宿主自然语言入口提出原始需求、参考材料和希望得到的结果。特别简单的工作直接修改并执行适用检查。走设计链时，作者交同版机器蓝图和八章人读稿，独立方从原始来源提可观察预期并对照设计一次。单结果按原请求施工；有多个独立交付结果时按正式 CU 的依赖与安全中间态推进。两种施工共用当前候选验收与原生作者回交。结果按实际被验的需求或 CU 落在 `<步骤>/reports/<执行>/`，需求根的 `README.md` 在每次结果落盘后重建，从这里可点到作者预计安排、实跑结果、未验项和独立结论。
-
-用户可授权专项核验或只观察结果。被动 `--observe` 只读取，主动只核验会执行授权取证并报告真实结果，不触发自动修复。完整入口和宿主产物见 [统一入口](operations/project-entry.md)。
-
-需求进行中，真实用户裁决可以订正受影响的承诺。只有独立方在设计对照时明确确认这条补充不影响任何承诺，才可沿用同一候选上的结论。原候选和原件仍须有效。影响未说明时沿原核验要求。交付后的更正作为新请求提出，只核验本次改动。查询或续跑旧请求时，交付结果和当时的有效裁决仍可查，并说明相应新消息未并入。原结论只适用于交付时的候选。候选变化后如需重验，另发请求。
-
-### 2.7 为什么这个 framework 是"工程级资产"
-
-> 你可以把它看成一套**给 AI 的"企业规约"** —— 把对软件研发的经验、约定、红线、追溯要求，从"人脑隐性知识"转成了 **机器可读 + 机器可验 + 模型无关**的显式契约。新同事接手、新模型上线、新工程接入，都按同一套流程走，不会"每个 AI 一个风格"。
-
----
-
-## 三、常见问题与解决方案
-
-以下是实践中最频繁遇到的痛点 + 当前 framework 的解法。
-
-### 3.1 Scope creep（AI 擅自扩大改动范围）
-
-**症状**：AI 顺手改了无关模块；review 阶段才发现 git diff 范围远超预期。
-
-**根因**是实际写域没有从原请求、正式 CU 或授权变更中得到核对，施工者按“相关性”猜测。
-
-动作前从当前工作单元解析并落实真实写域；作者只能在获准范围修实现和测试输入。涉及共享、外部或授权变化时回实际责任方。发现越界时记录主体、影响和恢复条件，保全未受影响的成果。
-
-落地可查 [调用写界](../harness/scripts/utils/phase-write-boundary.ts) 与 [设计授权](operations/project-entry.md)。
-
-### 3.2 术语误映射（"字面相似但语义不同"）
-
-详见 [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md)。
-
-### 3.3 UT 的"声明覆盖陷阱"
-
-**症状**：UT 报告 80%+ 覆盖率，但线上一遇业务流异常就炸。打开看，UT 写成了 `expect(repo.getList().length > 0)` —— 业务流程完全没跑。
-
-**根因**：UT 变成了"数据接口测试"，而不是"业务流端到端驱动"。
-
-**解法**：详见 [`skills/business-ut.md`](skills/business-ut.md) 的业务入口与测试方法。
-
-### 3.4 UI mock 泥潭
-
-**症状**：为了让 UT 能跑 onClick → Navigation → Toast 这一连串 UI 副作用，造了一堆 `FakeNavPathStack` / `FakePromptAction`。SDK 一升级全红。
-
-**根因**：ArkTS 的 `@Component struct` 是编译期语法糖，hypium 下无法实例化；试图在 UT 里验证 UI 交互是反人性的。
-
-**解法（彻底禁 UI import）**：详见 [`skills/business-ut.md`](skills/business-ut.md) 的业务与设备分工。
-
-### 3.5 UT "假 PASS"（v2.2 三道护栏）
-
-**症状**：弱模型生成的 UT 大量 `tsc` 编译不过、或 hvigor 报错、或在没设备的 CI 上"无设备 → SKIP → PASS"，但 harness 全绿。
-
-**根因**：v2.1 之前 harness 只做静态结构扫描，缺少"真编译 / 真运行"出口。
-
-**历史解法（v2.2，随后引入profile解耦）**：下表保留防假PASS的规则来源；当前严重度/处置以真实检查报告和共同处置为准，不从旧阶段身份推写权。
-
-| 规则                  | 落点                                                                 | 严重度  | 触发逻辑                                                                                                |
-| --------------------- | -------------------------------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `ut_tsc_compiles`     | `check-ut.ts` + profile `ts-compile.ts`（hmos-app 经 shim 亦可从根 `scripts/utils/ts-compile.ts` 导入） | BLOCKER | TypeScript Compiler API 对 `*.test.ets` 做 `noEmit` 扫描；零 Error 才通过                               |
-| `coding_hvigor_build` | `check-coding.ts` → **`capability-registry`** → `profiles/<name>/harness/hvigor-runner.ts` | BLOCKER | 对每个业务模块跑 `assembleHap`；解析 ArkTS:ERROR / TSxxxx 即 FAIL；工具链缺失也是 FAIL（不 SKIP）       |
-| `ut_hvigor_build`     | `check-ut.ts` → profile `hvigor-runner.ts`                           | BLOCKER | 对 `<module>@ohosTest` 跑 `assembleHap`；兜底 tsc 漏过的跨文件类型违约                                  |
-| `ut_hvigor_test`      | `check-ut.ts` → profile `hdc-runner.ts`                              | BLOCKER | `genOnDeviceTestHap` + `hdc install` + `hdc shell aa test`；解析 hypium `OHOS_REPORT_RESULT`            |
-| `ut_no_src_mutation`  | `check-ut.ts` + `scripts/utils/closure-attestation.ts` | 复核提示 | 保留真实写入归因及受检源码变化，按现授权和风险分级复核；同unit作者可合法修实现与测试输入，实际工具/独核不能越权改源码或正式结果。旧版按阶段漂移一律FAIL/回coding的规则已退役 |
-
-**调度模型**：根 `check-coding` / `check-ut` / `check-device-request` 只做编排；宿主 toolchain 由 **`project_profile`** 注册 capability（`coding.compile`、`ut.compile`、`ut.run`、`device_test.*`），经 **`capability-registry.ts`** 动态加载 `profiles/<name>/harness/providers/*`。generic profile 可声明 SKIP，脚本层返回 SKIP 而非假 PASS。
-
-**历史配套与现职责**：
-
-- 保留“真编译、真运行、读原日志”的方法；当前Agent通过框架compile/check执行，不裸调宿主工具或把未执行当PASS，环境失败和产品失败分别归因。
-- v2.2曾把business-ut“不修改业务源码”升级HARD STOP。当前同unit专用作者可在真实授权内修实现和测试输入；测试工具与独立核验不能修改正式结果、自签PASS或越权。
-- 原verifier防“为测试便利掩盖缺陷”的教训仍有效：核对真实契约、行为、断言与写入归因，不能只因helper名字/目录或phase标签判违规。
-
-### 3.6 弱模型吞字反转语义
-
-**症状**：同一份模板，弱模型落地后关键词"不 / 禁 / 严 / 仅"经常被吞掉，语法仍通顺，语义完全反转。
-
-**示例**：
-
-| 原文                      | 落地                  | 后果                  |
-| ------------------------- | --------------------- | --------------------- |
-| "本 Skill **不**会覆盖" | "本 Skill 会覆盖"   | 下次重跑毁资产        |
-| "**严禁**未确认前覆盖"  | "未确认前覆盖"      | 绕过人工门禁          |
-| "**禁止**逆向依赖"      | "允许逆向依赖"      | 架构契约失效          |
-
-**根因**：中文"不"字单字吞掉后语法仍然通顺，无法被语法校验发现；让 LLM "重写整段模板长文本"就会给它吞字机会。
-
-**现有做法**：adapter 拷贝、`render-agents-md.mjs` 占位符渲染、`merge-framework-config.mjs` 等由脚本完成，初始化按 `check-init.ts` 核对相关产物。交付时独立方读取原始来源及实际观察；对模型编写的内容仍须核对原始否定、限定及适用条件。
-
-### 3.7 过度架构化（v2 UseCase 翻车）
-
-详见 [`skills/business-ut.md`](skills/business-ut.md) 的行为与接口说明。
-
-**教训（值得记到墓志铭上）**：
-
-> 做 framework 时最怕的不是功能不够，是把某种架构风格强塞进所有场景。
-
-### 3.8 架构文档被 feature 级变更污染
-
-**症状**：`doc/architecture.md` 被每一个 feature 改动拿来追加一行变更记录，几个月后变成了 git blame 的彩色版 —— 每一行都跟当前架构没关系。
-
-**解法**：
-
-- plan.md 新增**"架构影响声明"**章节，必填 `architecture_impact ∈ {none, dsl_change, module_set_change, responsibility_rewrite}`
-- 只有后三种才触发 architecture.md 更新；`impact: none` 是 90% 场景的缺省值
-- `check-plan.ts` 的 `checkDesignToArchitecture` 按 `impact` 字段条件式 SKIP
-- architecture.md 定位收窄为**架构级契约文档**；模块职责 / 公共能力 / 易混点移到 `module-catalog.yaml`
-
-### 3.9 端到端"一键完成"的误区
-
-**症状**：期望 `harness-runner` 能一键跑完 spec → plan → coding → review → UT → testing。
-
-**历史背景与现解法**：旧版checker/AI prompt生成器只负责每步检查与材料装配，曾由各阶段AI与人工推进；这解释了当时“一次harness命令不等于端到端开发”的教训。当前checker仍是工具，Goal内核实际调用各工作单元专用会话及真实独立核验，按当前差额持续到原请求终点。模型无关来自adapter/统一输入输出，不是“不调用模型”；阶段回执、作者退出或全部检查族跑过都不替代同一完成评估及正式原件。
-
----
-
-## 四、使用边界与已知局限
-
-### 4.1 已知局限（3.1.0）
-
-| 类别 | 边界与使用建议 |
-| --- | --- |
-| 工程术语和架构 | 种子资料不足以覆盖真实工程，需在项目中维护术语、模块归属和真实依赖，并按统一入口明确本次范围。 |
-| 独立核验质量 | 模型可能遗漏来源、误读判据或选择不足的观察。对关键行为核对原承诺、实际证据与未完成项。 |
-| 检查范围 | 编译或 UT 仅证明实际运行的检查，界面效果按相应动作及观察确认。精确要求执行具名 UT 清单时用单阶段专项的 `--test-target`。 |
-| Profile 和设备能力 | 本版提供 `hmos-app` 和 `generic`；设备检查及安装取决于 profile 的实际能力、工程环境和真实用户授权。未提供的执行通道保留缺口。 |
-| 内容比较 | 普通内容影响按当前 HEAD 与工作区；历史区间可显式传 `HARNESS_DIFF_BASE_REF`。实际检查仍依本次候选及对应输入。 |
-| 写保护和协作 | 适配器的原生工具权限及守卫有实际覆盖范围。DSH 受管模式限制本次调用的文件范围与命令通道，受权构建、测试和外部普通进程仍按所在执行环境的权限运行。 |
-| 本版实证范围 | 工程编译、局部审查、补测及实机验证入口已实现。四类自然语言请求尚未经过本次正式包的完整真实宿主验收；完整应用交付、多端及多 CU 全面验证尚未达成。具体产品仍按本次请求的实际验收交回。 |
-| 旧需求升级 | 新版适用于新建需求。继续旧版 Feature 时，按用户选择保留记录、清理对应旧 Feature 并从原始需求重新发起。 |
-
-可执行入口见 [Goal 手册](operations/goal-mode-runbook.md) 与 [统一入口](operations/project-entry.md)。
-
----
-
-## 附录 · 关键文件索引
-
-### 顶层入口
-
-- [`../README.md`](../README.md) · framework 静态使用说明
-- [`../skills/README.md`](../skills/README.md) · Skill 索引
-- [`../MIGRATION.md`](../MIGRATION.md) · 升级与迁移说明
-- 正式发布说明随版本单独提供。
-
-### 核心 SSOT（实例工程侧）
-
-- `framework.config.json` · 架构 DSL + `project_profile` + 路径 + adapter + 工具链
-- `doc/architecture.md` · 架构级契约文档
-- `doc/module-catalog.yaml` · 模块画像 SSOT
-- `doc/glossary.yaml` · 业务术语 SSOT
-- `doc/extensions/` · 可选实例扩展（宿主登记及各插件的清单与资源）
-
-### Skill 正文
-
-- [`../skills/project/framework-init/SKILL.md`](../skills/project/framework-init/SKILL.md)
-- [`../skills/project/extension/SKILL.md`](../skills/project/extension/SKILL.md)
-- [`../skills/project/catalog-bootstrap/SKILL.md`](../skills/project/catalog-bootstrap/SKILL.md)
-- [`../skills/project/component-design/SKILL.md`](../skills/project/component-design/SKILL.md)
-- [`../skills/project/goal-mode/SKILL.md`](../skills/project/goal-mode/SKILL.md)
-- [`../skills/feature/coding/SKILL.md`](../skills/feature/coding/SKILL.md)
-- [`../skills/feature/code-review/SKILL.md`](../skills/feature/code-review/SKILL.md)
-- [`../skills/feature/business-ut/SKILL.md`](../skills/feature/business-ut/SKILL.md)
-- [`../skills/feature/device-testing/SKILL.md`](../skills/feature/device-testing/SKILL.md)
-
-### 规约与门禁
-
-- [`../specs/phase-rules/`](../specs/phase-rules/) · **11** 份阶段规约 YAML（含 extensions / init / docs 等全局 phase）
-- [`../harness/scripts/`](../harness/scripts/) · 脚本 Harness
-- [`../harness/prompts/`](../harness/prompts/) · AI Harness prompt
-- [`../skills/reference/agent-behavioral-principles.md`](../skills/reference/agent-behavioral-principles.md) · Karpathy 四原则 SSOT
-- [`../profiles/README.md`](../profiles/README.md) · profile 宿主解耦说明
-
-### 同目录深读
-
-- [`concepts/terminology-guarding.md`](concepts/terminology-guarding.md) · 术语守门：为什么 catalog + glossary 比 RAG 更直打问题
-- [`concepts/extensibility.md`](concepts/extensibility.md) · 四层扩展模型（framework → profile → workflow → extensions）
-- [`concepts/acceptance-layering.md`](concepts/acceptance-layering.md) · acceptance `ut_layer` / `device_focus` 与 UT / 真机分工
-- [`evolution/compat-protocol-v1.md`](evolution/compat-protocol-v1.md) · 存量 feature 升级过渡协议
-- [`skills/business-ut.md`](skills/business-ut.md) · 业务测试方法、预期来源与实际执行结果
-- [`profiles/hmos-app-harness-toolchain.md`](profiles/hmos-app-harness-toolchain.md) · hmos-app hvigor / hdc / Hylyre 能力链
-- [`operations/harness-runbook.md`](operations/harness-runbook.md) · Harness（默认 **11** 项 phase / spec-driven DAG）的命令、报告、排错速查
-
----
-
-## 历史维护记录（2026-09-03 · 3.0.0）
-
-以下为 3.0.0 当时的执行与升级口径。3.1.0 的入口、独立证据和迁移以本篇现行章节及 [MIGRATION](../MIGRATION.md) 为准。
-
-**3.0.0 当时新增/变更**：
-
-- **人签放行通道全部关闭**：`confirmed_by` / `human_confirmed` / `visual-confirm` 等 confirmation receipt 只读可审计，不再影响 verdict、phase 推进或完成判定；停等 run 恢复时按当前机器事实重投影为责任阶段 repair / capability defer / 明确诊断——补签与 resume 都不能把 FAIL 改成 PASS。
-- **Goal 单一运行时**：attended 与 detached 共用 `GoalPhaseRuntime`；新 run 须同时具备 `manifest.json` 与唯一 `run_created`，含 coding/ut 的链出生冻结 `manifest.run_base_sha`（write-once）；`run-control.json` 持有 epoch 与 owner，**不要删除或重置它来「解锁」**。
-- **Skill 契约与保证等级**：`skills/feature/<skill>/contract.yaml` 声明 inputs/capabilities/produces/checks；`next.json` 是 `assess@1` 的投影不可手改；`depth` 家族删除，改用 `assurance` + `capability_resolutions`（summary 1.3）；verifier 按能力三态启用，投递改短 request JSON。
-- **testing 执行通道**：顶层 `test-plan.md` 每条 TC 必须声明 `execution_channel`（`hylyre | visual | manual:<gap_class> | provider:<capability-id>`）；known manual gap / inactive provider 才是 `unsupported_gap`，其余非法 manual/provider 在跑机前失败；派生器无 skip 决策权；证据消费改 Hylyre StepResult v1 三轴（execution / verification / evidence）。
-- **强制 UI kit 已撤销**：`profiles/hmos-app/ui-kit/**`、kit 目标目录配置、ui-spec `block` 字段与全部 `ui_kit_*` check 删除；selector 回归裸 ui-spec 节点 id；盲档结构地板改由「ui-spec P0 节点 → visual-parity → contracts.components → contracts.files」组件所有权链承接。
-- **运行时与宿主 Git/hash 解耦**：不再生产 `framework_integrity` / 逐文件漂移结论，`integrity.drift_allowlist` 读取即忽略；宿主是不是 Git 仓、是否 clean 均不影响任何裁决；包 hash 仍由 `release:pack` / `release:verify` 与显式 updater 守住。
-- **`docs/vendor/**` 不再进发布件**（vendor 交接材料，不参与运行）。
-
-**3.0.0 当时沿用**：
-
-- **Profile 解耦**：`project_profile` 下宿主实现包括 `harness/ut-host-impl.ts`、`harness/coding-host-rules.ts`、`hvigor-runner.ts`、`hdc-runner.ts` 等；根 `check-ut` / `check-coding` / `check-device-request` 经 **`capability-registry.ts`** 调度，generic profile 可 SKIP。
-- **Hylyre 真机**：device-testing `device_test.build` / `install` / `run`；标准 feature + 即席 `_adhoc`（`npm run adhoc-device-test`）；报告默认 `doc/features/<feature>/testing/reports/<ts>/hylyre/`。
-- **Agent 行为 + 探索**：[`agent-behavioral-principles.md`](../skills/reference/agent-behavioral-principles.md)；`context-exploration.md` schema **1.1.0**；`exploration_strategy` 复合评分 / subagent 默认路径。
-- **确认 UX**：[`user-confirmation-ux.md`](../skills/reference/user-confirmation-ux.md) + registry schema 2.0；adapter **interaction-renderer** 统一注入。
-- **reports 外置**：`paths.reports_dir_pattern` 默认 `doc/features/<feature>/<phase>/reports/`。
-- **升级工具**：`merge-framework-config.mjs` 字段级补缺；`compat.yaml` + `npm run backfill:context` 过渡存量 feature。
-- **Framework-init**：`framework.config.json` 在 **S3 执行** 落盘，须早于 `render-agents-md`；`render-agents-md.mjs` 为弱模型首选渲染路径。
-- **acceptance 分层 SSOT**：`acceptance.yaml` 的 `ut_layer` + `device_focus`；`device-testing-todo.md` 已废弃。
-
----
-
-## 一句话总结
-
-Maison 通过统一入口、原始来源、适用检查和独立核验，让授权内的设计、施工、反馈与实际产品交付保持一致。
-
-<!--
-  last-synced: 3.1.0 (统一请求、独立核验、升级与现行能力边界)
-  Skill 与中台文档路径变更后同步维护同步段落（doc_freshness）。
--->
+<!-- last-synced: 3.1.0 -->

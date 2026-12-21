@@ -1,11 +1,12 @@
 import type { HeadlessInvokePlan, AgentInvokeOptions, AgentInvokeResult } from './agent-invoke';
 import { DSH_CONTEXT_WINDOW_REBUILD_REASON, invokeAgentHeadless, isRecoverableProviderSessionReason, readProviderSessionId,
   providerSessionRebuildReason, supportsNativeReadonlyInvocation, withNativeReadonlyPlan, withVerifierImageInputs } from './agent-invoke';
-import { invocationCompleted, invocationWaitingDetail } from './invocation-completion';
+import { invocationCompleted, invocationWaitingDetail, managedDshPreflightDetail } from './invocation-completion';
+import { dshManagedPreflightFailure } from './adapter-model';
 import type { RunFenceToken, RunOwnerKind } from './goal-run-control';
 import type { UnattendedContract, GoalRunManifest } from './goal-manifest';
 import { loadGoalRunManifestFromRun, effectiveHeadlessUnattended } from './goal-manifest';
-import { loadAuthoritativeEvents } from './goal-runner-phase';
+import { loadAuthoritativeEvents, type GoalRunEvent } from './goal-runner-phase';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
@@ -138,17 +139,34 @@ export function workUnitNativeReadonly(context: Pick<WorkUnitExecutionContext, '
     || context.phase === 'work-unit-verifier';
 }
 
-export function workUnitExecutionInputs(manifest: GoalRunManifest, purpose?: string, projectRoot?: string): Partial<WorkUnitExecutionContext> {
+export function workUnitExecutionInputs(manifest: GoalRunManifest, purpose?: string, projectRoot?: string,
+  execution?: Pick<WorkUnitExecutionContext, 'phase' | 'adapter'>): Partial<WorkUnitExecutionContext> {
   const origin = projectRoot && manifest.delivery_origin && (manifest.delivery_origin.feature !== manifest.feature || manifest.delivery_origin.run_id !== manifest.run_id)
     ? (require('./delivery-origin') as typeof import('./delivery-origin')).originalDeliveryForManifest(projectRoot, manifest) : undefined;
   const declared = origin?.unattended ?? manifest.unattended;
   const { write_mode, approval_mode, allowed_tools, managed_execution_only } = (purpose === 'work-unit-author' || purpose === 'author') && declared?.write_mode && declared.approval_mode
     ? declared : effectiveHeadlessUnattended(declared);
   const deadline = origin?.user_deadline_at ?? manifest.user_deadline_at;
-  return { authority: { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}),
+  const storyAuthority = execution?.adapter === 'deepseek-harness' && ['design-publication-author', 'design-publication-verifier'].includes(execution.phase)
+    ? { ...effectiveHeadlessUnattended(manifest.unattended), managed_execution_only: true as const } : undefined;
+  return { authority: storyAuthority ?? { write_mode, approval_mode, ...(allowed_tools ? { allowed_tools } : {}),
     ...(managed_execution_only === true ? { managed_execution_only } : {}) },
     ...(deadline ? { user_deadline_at: deadline } : {}),
     ...(purpose ? { executionRole: workUnitExecutionRole({ phase: purpose }, purpose) } : {}) };
+}
+
+/** Recover only the signed role SID from a positively identified pre-request configuration rejection. */
+export function managedDshPreflightSession(previous: WorkUnitExecutionContext, end: GoalRunEvent | undefined, events: readonly GoalRunEvent[]): string | undefined {
+  if (previous.adapter !== 'deepseek-harness' || !previous.authority?.managed_execution_only || !previous.provider_session_id
+    || !end?.invoke_id || end.status !== 'waiting' || end.exit_code === undefined || !managedDshPreflightDetail(end)
+    || end.provider_session_id && end.provider_session_id !== previous.provider_session_id
+    || isRecoverableProviderSessionReason((end as Record<string, unknown>).nativeSessionRebuildReason)
+    || events.some(row => row.invoke_id === end.invoke_id && ['agent_process_bound', 'phase_write_violation'].includes(row.type ?? ''))) return undefined;
+  try {
+    const observed = readProviderSessionId(path.join(previous.runDir, 'phases', previous.phase, end.invoke_id, 'agent-events.jsonl'), previous.adapter);
+    if (observed && observed !== previous.provider_session_id) return undefined;
+  } catch { return undefined; }
+  return previous.provider_session_id;
 }
 
 function deepFreezeContext(input: WorkUnitExecutionContext): WorkUnitExecutionContext {
@@ -284,7 +302,8 @@ export function observeWorkUnitProviderSession(context: WorkUnitExecutionContext
     const reason = providerSessionRebuildReason(context.adapter, { previousAuthorization: previous.authority, authorization: context.authority });
     if (reason) { recovered = rebuildWorkUnitExecutionContext(context, reason); continue; }
     try {
-      const id = readProviderSessionId(path.join(dir, 'agent-events.jsonl'), context.adapter);
+      const id = ended && managedDshPreflightDetail(ended)
+        ? managedDshPreflightSession(previous, ended, events) : readProviderSessionId(path.join(dir, 'agent-events.jsonl'), context.adapter);
       recovered = id ? { provider_session_id: id } : rebuildWorkUnitExecutionContext(context, '上一调用未留下可恢复的原生ID，不猜最近会话');
     } catch (error) {
       if (!(error as Error).message.startsWith('provider_session_id_conflict:')) throw error;
@@ -365,7 +384,14 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
   async execute(context: WorkUnitExecutionContext, controls?: WorkUnitExecutionControls): Promise<GoalPhaseExecutorResult> {
     const stopped = stoppedBeforeExecution(context, controls);
     if (stopped) return stopped;
-    const invocation = this.resolveInvocation(context);
+    const managedDsh = context.adapter === 'deepseek-harness' && context.authority?.managed_execution_only;
+    const refuse = (error: unknown): GoalPhaseExecutorResult => {
+      const detail = dshManagedPreflightFailure(workUnitExecutionRole(context), error);
+      return { status: 'waiting', phase: context.phase, exitCode: 1, stdout: '', stderr: detail, details: detail, command: 'dsh', skipped: true };
+    };
+    let invocation: DetachedInvocation;
+    try { invocation = this.resolveInvocation(context); }
+    catch (error) { if (managedDsh) return refuse(error); throw error; }
     if (!invocation.options?.dryRun && fs.existsSync(path.join(context.runDir, 'run-control.json'))) {
       assertFencedOwner(context.runDir, context.owner, 'work_unit_execution');
     }
@@ -390,8 +416,10 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
     const readonly = workUnitNativeReadonly(context)
       && (supportsNativeReadonlyInvocation(context.adapter) || !hasReadonlySnapshotScope(originalRequest?.request));
     let plan: HeadlessInvokePlan = { ...invocation.plan, adapterName: context.adapter, modelBinding: context.adapterModel };
-    if (workUnitExecutionRole(context) === 'verifier') plan = withVerifierImageInputs(plan, context.projectRoot, context.workInput?.material.imageInputs);
-    plan = withNativeReadonlyPlan(plan, context.frameworkRoot, readonly);
+    try {
+      if (workUnitExecutionRole(context) === 'verifier') plan = withVerifierImageInputs(plan, context.projectRoot, context.workInput?.material.imageInputs);
+      plan = withNativeReadonlyPlan(plan, context.frameworkRoot, readonly);
+    } catch (error) { if (managedDsh) return refuse(error); throw error; }
     let result: AgentInvokeResult & Partial<Pick<GoalPhaseExecutorResult, 'status' | 'details'>> = await this.invoke(plan, invocation.cwd, { ...options,
       extraEnv: { ...options.extraEnv, ...managedWriteRequestEnv(context.runDir, originalRequest) },
       providerSessionId: context.provider_session_id,
@@ -409,7 +437,8 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
       },
     });
     if (result.skipped && result.exitCode !== 0) return { ...result, phase: context.phase, status: 'waiting',
-      nativeSessionRebuildReason: undefined, details: result.stderr || '模型请求前提尚未满足；保留原请求与成果，条件补齐后继续。' };
+      nativeSessionRebuildReason: undefined, details: result.stderr || (result.interrupted || result.timed_out
+        ? '原请求已取消或到硬截止；保留实际成果。' : '模型请求前提尚未满足；保留原请求与成果，条件补齐后继续。') };
     if (resumeScanner) {
       if (!envelopeObserved) resumeScanner.push(result.stdout);
       resumeScanner.flush();

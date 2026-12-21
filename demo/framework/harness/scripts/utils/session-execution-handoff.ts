@@ -15,7 +15,7 @@ import { readProviderSessionId } from './agent-invoke';
 import { createCodexTerminalScanner, resolveTerminalEventParser } from './codex-terminal-events';
 import { reconcileGuardianOwnership, terminateGuardianProcessOnly, awaitGuardianGone } from './goal-containment-reconcile';
 import { defaultProcessProbe } from './device-session';
-import { invocationCompleted, invocationEndFacts } from './invocation-completion';
+import { invocationCompleted, invocationEndFacts, managedDshPreflightDetail } from './invocation-completion';
 import { modelMismatchInEvents } from './adapter-model';
 
 export interface HandoffReference { path: string; sha256: string }
@@ -648,7 +648,8 @@ export function acceptSessionExecution(input: {
           pre_sha256: write.preSha256, post_sha256: write.postSha256, owner: write.owner, roles: write.roles })),
       });
     }
-    if (!rejectedWrites && hasReadonlySnapshotScope(issued.request) && nativeEnd?.readonly_enforced !== true && !cleanReadonlyWriteWindow(windows)) {
+    if (!rejectedWrites && !(nativeEnd && managedDshPreflightDetail(nativeEnd)) && hasReadonlySnapshotScope(issued.request)
+      && nativeEnd?.readonly_enforced !== true && !cleanReadonlyWriteWindow(windows)) {
       rejectedWrites = windows.kind === 'unverifiable' ? windows.reason : '独立交回的当前前后像有变化，不能采信。';
     }
     if (windows.kind === 'checked') {

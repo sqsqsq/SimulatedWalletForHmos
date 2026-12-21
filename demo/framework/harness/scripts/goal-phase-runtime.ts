@@ -1,13 +1,13 @@
 #!/usr/bin/env ts-node
 import { goalStatusWaitCommand,DEFAULT_GOAL_WAIT_TIMEOUT_MS } from './utils/goal-status-wait';
-import { adapterModelBinding,freezeModelPin,independentVerifierSelection,launchModelPin,modelMismatchInEvents,rebindTaskModel } from './utils/adapter-model';
+import { adapterModelBinding,dshManagedPreflightFailure,freezeModelPin,independentVerifierSelection,launchModelPin,modelMismatchInEvents,rebindTaskModel } from './utils/adapter-model';
 import { isDesignQuestioningWriteRecovery } from './utils/design-repair-unattended';
 import { issueSessionExecution, writePhaseExecutionRequestMaterial, resignSessionExecution, readSessionExecution, inspectSessionExecutionBeforeRuntime, executionRequestForInvoke, readExecutionRequestOriginal, sessionExecutionForInvoke, readHandoffMaterial, acceptedSessionReport, handbackInvocationCompleted, acceptSessionExecution, readPhaseBinding, type IssuedSessionExecution, type SessionExecutionReport } from './utils/session-execution-handoff';
 import { cleanReadonlyWriteWindow, hasReadonlySnapshotScope, readIndependentProcessOutcome, sessionExecutionTransportInstructionSuffix, sessionToolEventsLogPath, verifiedReadonlyReturn } from './utils/session-execution-handoff';
-import { observeWorkUnitProviderSession, rebuildWorkUnitExecutionContext, workUnitFeedbackDelivered, type WorkUnitInput } from './utils/goal-phase-executor';
+import { managedDshPreflightSession, observeWorkUnitProviderSession, rebuildWorkUnitExecutionContext, workUnitFeedbackDelivered, type WorkUnitInput } from './utils/goal-phase-executor';
 import { launchStandaloneRequestWorker, spawnIndependentWorker } from './utils/goal-worker-launch';
 import { phaseBindingCapture } from './utils/session-execution-handoff';
-import { invocationCompleted,invocationEndFacts,invocationWaitingDetail } from './utils/invocation-completion';
+import { invocationCompleted,invocationEndFacts,invocationWaitingDetail,managedDshPreflightDetail } from './utils/invocation-completion';
 
 function recoverableProviderSessionFailure(context: WorkUnitExecutionContext, result: Pick<GoalPhaseExecutorResult, 'nativeSessionRebuildReason'>): boolean {
   return !!context.provider_session_id && isRecoverableProviderSessionReason(result.nativeSessionRebuildReason);
@@ -58,7 +58,7 @@ currentDesignPublication,deliveryDesignHalt,readOriginalDeliveryActivity,readOri
 type DeliveryExternalWait
 } from './utils/delivery-origin';
 import { writeCanonicalComponentClosure } from './check-component-closure';
-import { isInitialDesignManifest,loadGoalRunManifestFromRun,hasBuildInstallVerificationPhase,verificationInstallSwitchPresent,effectiveHeadlessUnattended,type InitialDesignGoalManifest,type GoalRunManifest } from './utils/goal-manifest';
+import { isInitialDesignManifest,loadGoalRunManifestFromRun,hasBuildInstallVerificationPhase,verificationInstallSwitchPresent,type InitialDesignGoalManifest,type GoalRunManifest } from './utils/goal-manifest';
 import { loadCanonicalBlueprint,componentBlueprintPath } from './utils/component-blueprint-path';
 import { stableAddressIndex } from './utils/blueprint-addressing';
 import { asRecord } from './utils/component-blueprint-model';
@@ -128,7 +128,7 @@ generateGoalReportJson,
 writeGoalReport,
 type GoalPhaseOutcome,
 } from './utils/goal-report-generator';
-import { DSH_CONTEXT_WINDOW_REBUILD_REASON, invokeAgentHeadless, agentEventsLogPath, isRecoverableProviderSessionReason,
+import { DSH_CONTEXT_WINDOW_REBUILD_REASON, invokeAgentHeadless, agentEventsLogPath, isRecoverableProviderSessionReason, providerSessionRebuildReason,
   providerSessionUnavailableReason, readInvokeFinalText, resolveHeadlessInvokePlan, supportsNativeReadonlyInvocation, supportsProviderSessionResume } from './utils/agent-invoke';
 import {
 createWorkUnitExecutionContext,
@@ -3161,7 +3161,7 @@ ${handback}` : instruction,
           if (isPublicationPhase(event.phase) && (event.type === 'agent_invoke_end' || event.type === 'agent_process_settled')) appendDesignEvent(event);
           else emit(event);
         };
-        const publicationExecutor = (label: typeof DESIGN_PUBLICATION_AUTHOR | typeof DESIGN_PUBLICATION_VERIFIER): PublicationExecutor => async (instruction, guard) => {
+        const publicationExecutor = (label: typeof DESIGN_PUBLICATION_AUTHOR | typeof DESIGN_PUBLICATION_VERIFIER, signal: AbortSignal): PublicationExecutor => async (instruction, guard) => {
           const events = history();
           const independent = label === DESIGN_PUBLICATION_VERIFIER;
           const last = [...events].reverse().find(event => event.type === 'agent_invoke_end' && event.phase === label);
@@ -3169,10 +3169,17 @@ ${handback}` : instruction,
           const previousContext = written ? written.request.context : undefined;
           const resumed = guard.resumeInvocationId ? events.find(event => event.type === 'agent_invoke_end' && event.phase === label && event.invoke_id === guard.resumeInvocationId) : last;
           const resumedContext = resumed?.invoke_id && readExecutionRequestOriginal(runDir, resumed.invoke_id, events)?.request.context;
-          const previousProviderSession = resumedContext && resumed?.provider_session_id
+          const resumedSession = resumedContext && resumed && (managedDshPreflightDetail(resumed)
+            ? managedDshPreflightSession(resumedContext, resumed, events) : resumed.provider_session_id);
+          const previousProviderSession = resumedContext && resumedSession && resumedContext.phase === label
+            && resumedContext.runId === manifest.run_id && resumedContext.feature === manifest.feature
             && (independent || resumedContext.adapter === manifest.adapter && resumedContext.adapterModel === adapterModelBinding(manifest.adapter_model_pin))
-            && (!independent || !publicationVerifierHasAuthorSession(events, resumed.provider_session_id))
-            ? resumed.provider_session_id : undefined;
+            && !providerSessionRebuildReason(resumedContext.adapter, { previousAuthorization: resumedContext.authority,
+              authorization: workUnitExecutionInputs(manifest, independent ? 'questioning' : 'author', projectRoot, resumedContext).authority })
+            && !(resumed as Record<string, unknown>).model_binding_mismatch
+            && !isRecoverableProviderSessionReason((resumed as Record<string, unknown>).nativeSessionRebuildReason)
+            && (!independent || !publicationVerifierHasAuthorSession(events, resumedSession))
+            ? resumedSession : undefined;
           const withReport = (outcome: DesignRepairInvokeOutcome) => {
             if (!outcome.invokeId) return outcome;
             const records = history();
@@ -3194,7 +3201,7 @@ ${handback}` : instruction,
             if (returned && reusablePublicationHandback(returned, guard)) return returned;
           }
           const outcome = await this.invokeDesignOwner(manifest, projectRoot, frameworkRoot, token!, independent ? 'questioning' : 'author',
-            instruction, guard, publicationEmit, true, current?.request.context.phase === label ? this.acceptedSessionInvokeId : undefined, label, previousProviderSession);
+            instruction, guard, publicationEmit, true, current?.request.context.phase === label ? this.acceptedSessionInvokeId : undefined, label, previousProviderSession, signal);
           return withReport(outcome);
         };
         const runPublication = async (stage: 'construction' | 'closeout' | 'direct'): Promise<number | DesignPublicationResult | undefined> => {
@@ -3202,7 +3209,7 @@ ${handback}` : instruction,
             const cancellation = new AbortController();
             const signal = publicationRequest.signal ? AbortSignal.any([publicationRequest.signal, cancellation.signal]) : cancellation.signal;
             const work = deliverDesignPublication({ ...publicationRequest, signal }, stage,
-              publicationExecutor(DESIGN_PUBLICATION_AUTHOR), runDir, publicationExecutor(DESIGN_PUBLICATION_VERIFIER));
+              publicationExecutor(DESIGN_PUBLICATION_AUTHOR, signal), runDir, publicationExecutor(DESIGN_PUBLICATION_VERIFIER, signal));
             const cancel = async () => { cancellation.abort(); await work; };
             activeHarnessKill = cancel;
             const publication = await work.finally(() => { if (activeHarnessKill === cancel) activeHarnessKill = null; });
@@ -3213,10 +3220,19 @@ ${handback}` : instruction,
               console.log('[initial-design] 归档待核，继续原用户已授权施工。 ' + JSON.stringify(publication));
               return;
             }
-            if (publication.status === 'waiting') return conclude(publication.reason?.startsWith('no_progress_guard:') ? 'no_progress_guard' : 'executor_waiting',
-              `${stage === 'closeout' ? '设计和已完成的施工保留，归档项待续办。' : '正式设计保留，待交付条件满足后继续原请求。'} ${publication.reason} ${publication.unlock_condition}`
-                + (publication.next_command ? '\n' + publication.next_command : ''),
-              { run_disposition: 'WAITING', run_wait_kind: publication.wait_kind, publication });
+            if (publication.status === 'waiting') {
+              if (publication.wait_kind === 'external' && publication.reason?.startsWith('provider_authorization_unsupported: DSH 受管执行')) {
+                const { goalHarnessCommand } = require('./goal-mode-entry') as typeof import('./goal-mode-entry');
+                const roots = ['--project-root', projectRoot, '--framework-root', frameworkRoot, '--feature', manifest.feature];
+                publication.next_command = transport === 'session'
+                  ? goalHarnessCommand(frameworkRoot, 'goal-mode-entry.ts', [...roots, '--run-id', manifest.run_id, '--adapter', manifest.adapter ?? 'generic', '--run-mode', 'attended', '--next'])
+                  : goalHarnessCommand(frameworkRoot, 'goal-runner.ts', [...roots, '--resume', manifest.run_id, '--detach']);
+              }
+              return conclude(publication.reason?.startsWith('no_progress_guard:') ? 'no_progress_guard' : 'executor_waiting',
+                `${stage === 'closeout' ? '设计和已完成的施工保留，归档项待续办。' : '正式设计保留，待交付条件满足后继续原请求。'} ${publication.reason} ${publication.unlock_condition}`
+                  + (publication.next_command ? '\n' + publication.next_command : ''),
+                { run_disposition: 'WAITING', run_wait_kind: publication.wait_kind, publication });
+            }
             if (publication.status === 'archived' || publication.status === 'local' || stage === 'direct' && publication.status === 'skipped') {
               console.log('[initial-design] design publication ' + JSON.stringify(publication));
               if (stage === 'direct') {
@@ -3859,10 +3875,11 @@ ${handback}` : instruction,
          const authorSession = label === DESIGN_PUBLICATION_VERIFIER && publicationVerifierHasAuthorSession(events, received.event.provider_session_id);
          const completed = readonly && !authorSession && handbackInvocationCompleted(runDir, issued!, received.event, events);
          const status = authorSession || received.event.status === 'failed' && !completed ? 'failed' : received.report.status;
+         const preflight = status === 'waiting' && managedDshPreflightDetail({ ...received.event, detail: received.report.details });
         return { started: true, ok: completed,
            invokeId: request.invoke_id, status, detail: authorSession ? '独立 Story 审读实际使用了原作者会话，不能采信。'
-             : readonly ? received.report.details ?? status : '独立交回缺少无写入的当前前后像，不能采信。',
-          output: received.report.details ?? '', preSnapshot: request.pre_snapshot, postSnapshot: saved.post_snapshot,
+             : preflight || (readonly ? received.report.details ?? status : '独立交回缺少无写入的当前前后像，不能采信。'),
+          ...(preflight ? { skipped: true } : {}), output: preflight ? undefined : received.report.details ?? '', preSnapshot: request.pre_snapshot, postSnapshot: saved.post_snapshot,
           bindingSnapshot: readPhaseBinding(runDir, issued!, events) ?? undefined };
       }
       } catch (error) {
@@ -3900,8 +3917,16 @@ ${handback}` : instruction,
         const observations = source && readIndependentRequestExpectations(projectRoot, source);
         if (source && observations) previousActor = readExecutionRequestOriginal(path.resolve(projectRoot, source.report_dir), observations.invokeId)?.request.context;
       }
-      try { ({ adapter, pin } = independentVerifierSelection(projectRoot, manifest, previousActor)); }
-      catch (error) { return { started: false, ok: false, status: 'waiting', detail: (error as Error).message }; }
+      let selectedAdapter = previousActor?.adapter ?? adapter;
+      try {
+        if (!previousActor) selectedAdapter = loadFrameworkLocalConfig(projectRoot)?.independent_verifier?.adapter ?? adapter;
+        ({ adapter, pin } = independentVerifierSelection(projectRoot, manifest, previousActor));
+      }
+      catch (error) {
+        const managed = selectedAdapter === 'deepseek-harness' && (story || manifest.unattended?.managed_execution_only);
+        return { started: false, ok: false, status: 'waiting', ...(managed ? { skipped: true } : {}),
+          detail: managed ? dshManagedPreflightFailure('verifier', error) : (error as Error).message };
+      }
     }
     const activity = readOriginalDeliveryActivity(projectRoot, manifest) ?? readExecutionActivity(events);
     const timeoutMs = 0;
@@ -3913,10 +3938,9 @@ ${handback}` : instruction,
     const kind = this.options.sessionHandoff || this.options.executor ? 'session' : 'process';
     const childEnv: Record<string, string> = { MAISON_GOAL_RUN_ID: manifest.run_id, MAISON_GOAL_ATTEMPT: invokeId, MAISON_GOAL_ATTEMPT_PHASE: label,
       ...(pin ? { [MAISON_GOAL_MODEL_PIN_ENV]: adapterModelBinding(pin)! } : {}) };
-    const executionInputs = workUnitExecutionInputs(manifest, requestPurpose, projectRoot);
-    const storyAuthority = story && adapter === 'deepseek-harness'
-      ? { ...effectiveHeadlessUnattended(manifest.unattended), managed_execution_only: true as const } : executionInputs.authority;
-    let prepared = this.prepareExecutionContext({ ...executionInputs, authority: storyAuthority, runId: manifest.run_id, feature: manifest.feature, workflowId: 'obligation-driven', track: 'full', chain: [label], phase: label,
+    if (backgroundSignal?.aborted) return { started: false, ok: false, status: 'waiting', detail: '原请求已取消；保留成果，不派发新调用。' };
+    const executionInputs = workUnitExecutionInputs(manifest, requestPurpose, projectRoot, { phase: label, adapter });
+    let prepared = this.prepareExecutionContext({ ...executionInputs, runId: manifest.run_id, feature: manifest.feature, workflowId: 'obligation-driven', track: 'full', chain: [label], phase: label,
       attemptId: invokeId, owner: { ...token, kind }, projectRoot, frameworkRoot, runDir, reportDir: manifest.report_dir,
        adapter, adapterModel: adapterModelBinding(pin), instruction: invocationText,
        workInput: { material: { purpose: requestPurpose, ...(guard?.imageInputs?.length ? { imageInputs: guard.imageInputs } : {}),
@@ -3988,7 +4012,7 @@ ${handback}` : instruction,
           usageCapture: capability.capability.usage_capture, toolEventCapture: capability.capability.tool_event_provenance,
           beforeSpawn: binding.beforeSpawn,
           onActiveChild: ({ pid, kill }) => {
-            if (backgroundSignal) {
+            if (backgroundSignal && !story) {
               backgroundKill = async () => { await kill(); };
               activeHarnessKill = backgroundKill;
             } else activeAgentKill = async () => { await kill(); };
@@ -3999,7 +4023,7 @@ ${handback}` : instruction,
               ...(ownership?.ok ? { started_at_ms: ownership.identity.startedAtMs, executable: ownership.identity.executable } : {}), ...binding.fields() });
           }, onChildExit: () => {
             childExited = true;
-            if (backgroundSignal) { if (activeHarnessKill === backgroundKill) activeHarnessKill = null; }
+            if (backgroundSignal && !story) { if (activeHarnessKill === backgroundKill) activeHarnessKill = null; }
             else activeAgentKill = null;
           } } };
     }, injectedInvokeAgent ?? invokeAgentHeadless);
@@ -4007,7 +4031,7 @@ ${handback}` : instruction,
     const controls = backgroundSignal ? { ...this.options.executionControls, signal: this.options.executionControls?.signal
       ? AbortSignal.any([this.options.executionControls.signal, backgroundSignal]) : backgroundSignal } : this.options.executionControls;
     const result = await this.executeExecutor(context, executor, controls);
-    if (!backgroundSignal) activeAgentKill = null;
+    if (!backgroundSignal || story) activeAgentKill = null;
     if (containmentError && containmentAlive) return { started: true, ok: false, containmentUnresolved: true, detail: containmentError };
     const post = guard ? capturePhaseInvocationSnapshot(guard.resolution, guard.options) : undefined;
     const endEvent = { ...invocationEndFacts(result), type: 'agent_invoke_end', phase: label, purpose: requestPurpose, invoke_id: invokeId, status: result.status, exit_code: result.exitCode, command: result.command,
@@ -4027,9 +4051,11 @@ ${handback}` : instruction,
       ? independentNativeFinal(fs.existsSync(audit) ? fs.readFileSync(audit, 'utf8') : result.stdout, context.adapter, context.adapterModel, result.provider_session_id)
       : undefined;
     const hardCli = resolveInvokeHardCliFailure(result);
+    const preflight = managedDshPreflightDetail(result);
     const outcome: DesignRepairInvokeOutcome = { started: true, invokeId,
       ok: invocationCompleted(result) && !containmentError && !hardCli && (!independentDesign || !!nativeAnswer), status: authorSession ? 'failed' : result.status,
-      ...(purpose === 'questioning' || construction || story || publicationInquiry ? { output: independentDesign ? nativeAnswer ?? undefined
+      ...(preflight ? { skipped: true } : {}),
+      ...(!result.skipped && (purpose === 'questioning' || construction || story || publicationInquiry) ? { output: independentDesign ? nativeAnswer ?? undefined
         : label === DESIGN_PUBLICATION_AUTHOR ? readInvokeFinalText(result.stdout, path.join(dir, 'agent-output.log'), context.adapter) ?? result.details ?? ''
           : result.details ?? readInvokeFinalText(result.stdout, path.join(dir, 'agent-output.log'), context.adapter) ?? '' } : {}),
       detail: authorSession ? '独立 Story 审读实际使用了原作者会话，不能采信。' : containmentError ?? hardCli ?? result.details ?? `exit=${result.exitCode}`, preSnapshot: guard?.pre, postSnapshot: post,
@@ -4052,7 +4078,7 @@ ${handback}` : instruction,
           violations: violations.map(item => ({ path: item.path, how: item.how, violation: item.violation, window: item.window,
             authority_confirmed: item.authority_confirmed, pre_sha256: item.preSha256, post_sha256: item.postSha256, owner: item.owner, roles: item.roles })) });
       }
-      if (independent && result.readonly_enforced !== true && (!hasReadonlySnapshotScope(original?.request) || !cleanReadonlyWriteWindow(windows))) {
+      if (independent && !preflight && result.readonly_enforced !== true && (!hasReadonlySnapshotScope(original?.request) || !cleanReadonlyWriteWindow(windows))) {
         writeWindowRejected = true;
         outcome.ok = false;
         outcome.detail = windows.kind === 'unverifiable' ? windows.reason : '独立交回缺少无写入的当前前后像，不能采信。';

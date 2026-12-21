@@ -1,7 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
-import { adapterModelBinding, independentVerifierSelection, launchModelPin } from './utils/adapter-model';
+import { adapterModelBinding, dshManagedPreflightFailure, independentVerifierSelection, launchModelPin } from './utils/adapter-model';
 import { resolveInvokeHardCliFailure } from './utils/agent-invoke';
 import { warnRetiredModelAlternatives } from './utils/framework-local-config';
 import { readSessionExecution,acceptedSessionReport,acceptSessionExecution,normalizeSessionReport,inspectSessionExecutionBeforeRuntime,sessionRunMaterialPath,sessionReportInputPath,executionRequestForInvoke,observeSessionExecution,stopBoundExecution,sessionExecutionDeadlineMs,capturePhaseBinding,phaseBindingStarted,uncommittedSessionReport,type HandoffReference,type IssuedSessionExecution,type SessionExecutionReport } from './utils/session-execution-handoff';
@@ -18,10 +18,10 @@ import { CONSTRUCTION_AUTHOR, CONSTRUCTION_VERIFIER } from './utils/work-unit-co
 import { readHandoffRequest, writeHandoffRequest, yieldRuntimeHandoff } from './utils/goal-handoff';
 import { DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE } from './utils/independent-request-observations';
 import { readWorkUnitCompletion } from './utils/work-unit-completion';
-import { AttendedGoalPhaseExecutor,DetachedGoalPhaseExecutor,createWorkUnitExecutionContext,observeWorkUnitProviderSession,workUnitExecutionInputs } from './utils/goal-phase-executor';
+import { AttendedGoalPhaseExecutor,DetachedGoalPhaseExecutor,createWorkUnitExecutionContext,observeWorkUnitProviderSession,workUnitExecutionInputs,workUnitExecutionRole } from './utils/goal-phase-executor';
 import { loadEventsJsonl,loadAuthoritativeEvents,readSupersededAncestorRuns,resolveEffectiveRunEnd } from './utils/goal-runner-phase';
 import { resolveHeadlessInvokePlan,resolveSessionBinary,extractProviderFinalText,readInvokeFinalText } from './utils/agent-invoke';
-import { invocationCompleted,invocationEndFacts } from './utils/invocation-completion';
+import { invocationCompleted,invocationEndFacts,managedDshPreflightDetail } from './utils/invocation-completion';
 import { reconcileGuardianOwnership } from './utils/goal-containment-reconcile';
 import { defaultProcessProbe } from './utils/device-session';
 import { RUN_LOCK_NAME,tryAcquireLock,releaseLock,touchLock,readLockRecord,isLockStale,isPidAlive } from './utils/goal-run-lock';
@@ -765,14 +765,16 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
   const currentManifest = loadGoalRunManifestFromRun(options.projectRoot, issued.request.context.runId, { feature: issued.request.context.feature });
   const origin = originalDeliveryForManifest(options.projectRoot, currentManifest);
   const signed = issued.request.context;
-  const independent = [CONSTRUCTION_VERIFIER, DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE].includes(signed.phase);
+  const independent = [CONSTRUCTION_VERIFIER, DESIGN_COMPARISON_PHASE, REQUEST_EXPECTATIONS_PHASE, 'design-publication-verifier'].includes(signed.phase);
   const modelBinding = adapterModelBinding(independent
     ? independentVerifierSelection(options.projectRoot, origin ?? currentManifest, signed).pin
     : (origin ?? currentManifest).adapter_model_pin);
   const started = loadAuthoritativeEvents(path.join(actualRunDir, 'events.jsonl')).some(event => event.type === 'agent_process_bound' && event.invoke_id === issued.request.invoke_id)
     || phaseBindingStarted(actualRunDir, issued) || ['agent-events.jsonl', 'agent-output.log'].some(name => fs.existsSync(path.join(actualRunDir, path.dirname(issued.reference.path), name)));
   if ((!modelBinding || modelBinding !== issued.request.context.adapterModel) && !started) return { ...view(), status: 'waiting',
-    detail: '旧请求的模型绑定缺失或已失效；保留已接受成果，通过原任务授权入口补绑并重新签发未执行请求。未启动模型请求。' };
+    detail: signed.adapter === 'deepseek-harness' && signed.authority?.managed_execution_only
+      ? dshManagedPreflightFailure(workUnitExecutionRole(signed, issued.request.purpose), '旧请求的模型绑定缺失或已失效')
+      : '旧请求的模型绑定缺失或已失效；保留已接受成果，通过原任务授权入口补绑并重新签发未执行请求。未启动模型请求。' };
   const original = issued.request.context;
   if (original.owner.kind !== 'session') throw new Error('[goal-mode-entry] a process owner already executes its request');
   const lockPath = path.join(actualRunDir, RUN_LOCK_NAME);
@@ -808,7 +810,7 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
         report = { status: completed ? 'passed' : settled?.status === 'waiting' || settled?.interrupted === true ? 'waiting' : 'failed', phase: original.phase,
           details: completed && fs.existsSync(raw)
             ? extractProviderFinalText(fs.readFileSync(raw, 'utf8'), original.adapter, 'final') ?? '原生调用已完成，继续正式核验。'
-            : '上次原生执行已停止；沿原结束事实保留失败或未完成，不从裸终态文本签通过，也不重复启动作者。' };
+            : (settled && managedDshPreflightDetail(settled)) ?? '上次原生执行已停止；沿原结束事实保留失败或未完成，不从裸终态文本签通过，也不重复启动作者。' };
       } else {
         const directory = path.resolve(actualRunDir, path.dirname(issued.reference.path));
         if (phaseBindingStarted(actualRunDir, issued) || ['agent-output.log', 'agent-events.jsonl'].some(name => fs.existsSync(path.join(directory, name)))) return { ...view(), status: 'waiting',
@@ -828,29 +830,28 @@ async function runGoalExecutionAction(options: Parameters<typeof runGoalModeSess
           return { ...view(), status: 'waiting', status_line: foregroundWaiting,
             detail: `原交回的写界冲突仍需对应责任方核对：${[...conflicts.keys()].join('、')}` };
         }
-        const current = workUnitExecutionInputs(manifest, issued.request.purpose, options.projectRoot);
+        const current = workUnitExecutionInputs(manifest, issued.request.purpose, options.projectRoot, original);
         if (current.authority?.managed_execution_only !== original.authority?.managed_execution_only) return { ...view(), status: 'waiting',
           detail: '原执行请求的受管限定与当前授权不同。请沿原请求重新签发，未启动模型请求。' };
         const input = { ...original, ...current, authority: original.authority ?? current.authority };
         const observed = observeWorkUnitProviderSession(input);
         if ('status' in observed) return { ...view(), status: 'waiting', detail: observed.details,
           ...(observed.provider_session_id ? { provider_session_id: observed.provider_session_id } : {}) };
-        const context = createWorkUnitExecutionContext(input, (original.phase === DESIGN_COMPARISON_PHASE || original.phase === CONSTRUCTION_VERIFIER ||
-          original.phase === REQUEST_EXPECTATIONS_PHASE) && original.provider_session_id
+        const context = createWorkUnitExecutionContext(input, independent && original.provider_session_id
           ? { ...observed, provider_session_id: original.provider_session_id } : observed);
         const capability = loadGoalCapability(context.frameworkRoot, context.adapter);
         if (!capability.valid || !capability.capability) throw new Error(capability.issues.join('; '));
         const promptFile = path.join(directory, 'execution-prompt.md');
         fs.writeFileSync(promptFile, context.instruction ?? '', 'utf8');
-        const plan = resolveHeadlessInvokePlan(context.adapter, capability.capability, manifest.unattended, context.instruction ?? '', {
-          PROMPT: context.instruction ?? '', PROMPT_FILE: promptFile, PROJECT_ROOT: context.projectRoot, FRAMEWORK_ROOT: context.frameworkRoot,
-          FEATURE: context.feature, PHASE: context.phase, SKILL_PATH: '',
-        }, context.adapterModel);
         const heartbeat = setInterval(() => { try { touchLock(lockPath, lock.ownerId); renewSessionLease(actualRunDir, context.owner, 60_000); } catch { /* Fence changes prevent the result from being accepted. */ } }, 30_000);
         let bindingError: string | undefined, bindingStillAlive = false;
         let bindingSnapshot: HandoffReference | undefined;
         try {
-          const result = await new GoalPhaseRuntime().executeExecutor(context, new DetachedGoalPhaseExecutor(() => ({ plan, cwd: context.projectRoot,
+          const result = await new GoalPhaseRuntime().executeExecutor(context, new DetachedGoalPhaseExecutor(() => ({
+            plan: resolveHeadlessInvokePlan(context.adapter, capability.capability!, manifest.unattended, context.instruction ?? '', {
+              PROMPT: context.instruction ?? '', PROMPT_FILE: promptFile, PROJECT_ROOT: context.projectRoot, FRAMEWORK_ROOT: context.frameworkRoot,
+              FEATURE: context.feature, PHASE: context.phase, SKILL_PATH: '',
+            }, context.adapterModel), cwd: context.projectRoot,
             options: { outputLogPath: path.join(directory, 'agent-output.log'), extraEnv: { ...context.childEnv },
               usageCapture: capability.capability!.usage_capture, toolEventCapture: capability.capability!.tool_event_provenance,
               ...(process.platform === 'win32' ? { containment: { runId: context.runId, invokeId: issued.request.invoke_id } } : {}),
