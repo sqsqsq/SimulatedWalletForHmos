@@ -152,6 +152,31 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         self.assertFalse((self.root / "doc" / "features" / "LOCAL-17" / "AR" / "story-src" / "state.json").exists())
         self.assertFalse((self.root / "doc" / "features" / "LOCAL-17" / "blueprint").exists())
         self.assertFalse(usage_file.exists(), "story-cli init 仅取材，不预写 doc/usage.json")
+        self.assertNotIn("confirmation_handoff", d_init, "独立 init 不带 --session-ref 时不附加确认交接块")
+
+        # S01 返修3：带 --session-ref 时 init 直接返回 confirmation_handoff（免额外 status 往返），
+        # 且 --request-file 缺失时 status 与 import 均明拒，不降级猜最近或默认单
+        r_init_s = _run(
+            ["node", str(CLI), "init", "LOCAL-17", "--session-ref", "s1#u1", "--project-root", str(self.root), "--json"],
+            self.root,
+        )
+        self.assertEqual(0, r_init_s.returncode, r_init_s.stdout + r_init_s.stderr)
+        d_init_s = json.loads(r_init_s.stdout)
+        handoff = d_init_s.get("confirmation_handoff") or {}
+        self.assertEqual("s1#u1", handoff.get("session_ref"))
+        self.assertEqual("u1", handoff.get("user_id"))
+        self.assertEqual("doc/features/LOCAL-17/inbox", handoff.get("inbox_rel"))
+        self.assertEqual(["import", "--feature", "LOCAL-17", "--session-ref", "s1#u1", "--json"], handoff.get("next_import_args"))
+        self.assertEqual(1, len(handoff.get("inbox_items") or []))
+
+        for sub in ("status", "import"):
+            bad_req = _run(
+                ["node", str(CLI), sub, "--feature", "LOCAL-17", "--request-file", "doc/features/LOCAL-17/missing-request.json",
+                 "--project-root", str(self.root), "--json"],
+                self.root,
+            )
+            self.assertEqual(1, bad_req.returncode, f"{sub} 对无效 --request-file 必须明拒：{bad_req.stdout}{bad_req.stderr}")
+            self.assertFalse(json.loads(bad_req.stdout)["ok"], bad_req.stdout)
 
 
 class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
