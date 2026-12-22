@@ -564,6 +564,110 @@ class WriteProtection(unittest.TestCase):
             self.assertEqual(1, len(strict_r05["sameSess"]))
             self.assertEqual("unattributed", strict_r05["sameSess"][0]["kind"], strict_r05["sameSess"])
 
+            # 5) S03 返修3 反例：有效/无效 CU 身份边界、缺结束事件不归属、只有建议不新建完成活动、
+            #    质量缺陷须由原生 parseQualityReview 归属（不手抄替代分支）、反例归属保留
+            s03_extra = native(root, r"""
+              const { pathToFileURL } = require("node:url");
+              const work = utils("work-unit-completion");
+              const fi = require("./scripts/utils/feature-identity.js");
+              const cuMod = utils("change-unit-path");
+              Promise.all([
+                import(pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/framework-access.mjs")).href),
+                import(pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/feature-paths.mjs")).href),
+              ]).then(([fa, fp]) => {
+                // 5a) 有效 CU vs 无效 CU：无效 CU 不得给出可用目录，featureRoot/resolveProjectPaths 必须在读写前抛错
+                const bpId = "wallet-balance-refresh";
+                const validUnits = cuMod.enumerateCanonicalChangeUnits(projectRoot, bpId);
+                const validCuFid = validUnits.length ? fi.encodeCuFeatureId(bpId, validUnits[0].changeUnit.change_unit_id) : null;
+                const validIdent = validCuFid ? fa.featureIdentity(projectRoot, validCuFid) : null;
+                const validDir = validCuFid ? fa.featureDir(projectRoot, validCuFid) : null;
+                const validRoot = validCuFid ? fp.featureRoot(projectRoot, validCuFid) : null;
+
+                const badCuFid = fi.encodeCuFeatureId(bpId, "cu-nonexistent-ghost");
+                const badIdent = fa.featureIdentity(projectRoot, badCuFid);
+                const badDir = fa.featureDir(projectRoot, badCuFid);
+                let badRootErr = null;
+                try { fp.featureRoot(projectRoot, badCuFid); } catch (e) { badRootErr = String(e.message); }
+                let badPathsErr = null;
+                try { fp.resolveProjectPaths(projectRoot, badCuFid); } catch (e) { badPathsErr = String(e.message); }
+
+                const mkOut = (runRel, invId, obj) => {
+                  const p = path.join(projectRoot, runRel, 'phases', 'work-unit-verifier', invId, 'construction-output.txt');
+                  fs.mkdirSync(path.dirname(p), { recursive: true });
+                  const text = JSON.stringify(obj);
+                  fs.writeFileSync(p, text, 'utf8');
+                  return {
+                    path: `phases/work-unit-verifier/${invId}/construction-output.txt`,
+                    sha256: require('node:crypto').createHash('sha256').update(Buffer.from(text, 'utf8')).digest('hex'),
+                  };
+                };
+                const runRel = 'doc/features/S03-EXTRA/goal-runs/run-s03';
+                // 5b) 缺 agent_invoke_end（只有 start + evidence）-> 不可归属为已完成 invoke
+                const oOpen = mkOut(runRel, 'inv-open', { results: [{ expectation: 0, status: 'satisfied', actual: 'ok', evidence: ['a'] }] });
+                const missingEnd = fa.extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: 'run-s03', feature: 'S03-EXTRA', reportDir: runRel,
+                  events: [
+                    { type: 'agent_invoke_start', phase: 'work-unit-verifier', invoke_id: 'inv-open', ts: '2026-12-03T10:00:00Z' },
+                    { type: 'work_unit_evidence', invoke_id: 'inv-open', candidate_sha256: 'cand-s03', original: oOpen },
+                  ],
+                  evidence: { candidateSha256: 'cand-s03', completionEligible: true, workUnitResults: [{ expectation_number: 0, status: 'satisfied', evidence: ['a'] }] },
+                });
+
+                // 5c) 只有建议文字（无 results、无 defects）-> 不产生新完成活动
+                const oSug = mkOut(runRel, 'inv-sug', { results: [], quality_review: { defects: [], suggestions: ['建议调整命名'] } });
+                const suggestionsOnly = fa.extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: 'run-s03', feature: 'S03-EXTRA', reportDir: runRel,
+                  events: [
+                    { type: 'agent_invoke_start', phase: 'work-unit-verifier', invoke_id: 'inv-sug' },
+                    { type: 'agent_invoke_end', phase: 'work-unit-verifier', invoke_id: 'inv-sug', status: 'passed' },
+                    { type: 'work_unit_evidence', invoke_id: 'inv-sug', candidate_sha256: 'cand-s03', original: oSug },
+                  ],
+                  evidence: { candidateSha256: 'cand-s03', completionEligible: false, workUnitResults: [], qualityDefects: [], qualitySuggestions: ['建议调整命名'] },
+                  parseQualityReview: typeof work.parseQualityReview === 'function' ? work.parseQualityReview : null,
+                });
+
+                // 5d) 质量缺陷：传入原生 parseQualityReview 精确归属；不传原生解析器时不手抄替代分支，返回 unattributed
+                const defectObj = { location: 'src/a.ts:10', counterexample: '空输入未拦', close_condition: '空输入报错', consequence: 'correctness' };
+                const oDef = mkOut(runRel, 'inv-def', { results: [], review: { defects: [defectObj], suggestions: [] } });
+                const evDef = [
+                  { type: 'agent_invoke_start', phase: 'work-unit-verifier', invoke_id: 'inv-def' },
+                  { type: 'agent_invoke_end', phase: 'work-unit-verifier', invoke_id: 'inv-def', status: 'passed' },
+                  { type: 'work_unit_evidence', invoke_id: 'inv-def', candidate_sha256: 'cand-s03', original: oDef },
+                ];
+                const defNoNative = fa.extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: 'run-s03', feature: 'S03-EXTRA', reportDir: runRel, events: evDef,
+                  evidence: { candidateSha256: 'cand-s03', completionEligible: false, workUnitResults: [], qualityDefects: [defectObj] },
+                  parseQualityReview: null,
+                });
+                const defWithNative = fa.extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: 'run-s03', feature: 'S03-EXTRA', reportDir: runRel, events: evDef,
+                  evidence: { candidateSha256: 'cand-s03', completionEligible: false, workUnitResults: [], qualityDefects: [defectObj] },
+                  parseQualityReview: typeof work.parseQualityReview === 'function' ? work.parseQualityReview : null,
+                });
+
+                console.log(JSON.stringify({
+                  validCuFid, validStatus: validIdent?.status ?? null, validDirOk: Boolean(validDir && validRoot === validDir),
+                  badStatus: badIdent.status, badDir, badRootErr, badPathsErr,
+                  missingEnd, suggestionsOnly, defNoNative, defWithNative,
+                  hasNativeParser: typeof work.parseQualityReview === 'function',
+                }));
+              });
+            """)
+            self.assertEqual("invalid", s03_extra["badStatus"])
+            self.assertIsNone(s03_extra["badDir"], "无效 CU 的 featureDir 必须为 null")
+            self.assertTrue(s03_extra["badRootErr"], "无效 CU 的 featureRoot 必须在读写前报错")
+            self.assertTrue(s03_extra["badPathsErr"], "无效 CU 的 resolveProjectPaths 必须在读写前报错")
+            self.assertTrue(s03_extra["validCuFid"], "夹具必须存在真实合法 CU")
+            self.assertEqual("ok", s03_extra["validStatus"])
+            self.assertTrue(s03_extra["validDirOk"])
+            self.assertEqual(1, len(s03_extra["missingEnd"]))
+            self.assertEqual("unattributed", s03_extra["missingEnd"][0]["kind"], "缺结束事件不可归属为已完成 invoke")
+            self.assertEqual([], s03_extra["suggestionsOnly"], "只有建议文字不得新建完成活动")
+            self.assertEqual("unattributed", s03_extra["defNoNative"][0]["kind"], "缺少原生 parseQualityReview 时不得靠手抄分支替代")
+            self.assertTrue(s03_extra["hasNativeParser"], "固定包应导出原生 parseQualityReview")
+            self.assertEqual("invoke", s03_extra["defWithNative"][0]["kind"], s03_extra["defWithNative"])
+            self.assertEqual("inv-def", s03_extra["defWithNative"][0]["invoke_id"])
+
     def test_s07_update_completion_preserved_when_start_missing_and_unattributable_rejected(self):
         """S07：已关闭且由既有 .usage-id 唯一归属的更新缺起点时保留完成与轮次、耗时未取得；缺身份又缺起点则拒猜钟；stats 分开表达完成与计时缺失。"""
         with tempfile.TemporaryDirectory() as tmp:

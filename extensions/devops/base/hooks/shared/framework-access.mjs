@@ -161,12 +161,13 @@ export function featureIdentity(projectRoot, feature) {
     const unit = native.module('scripts/utils/change-unit-path.ts').loadCanonicalChangeUnit(native.root, parts.kind.blueprintId, parts.kind.changeUnitId).changeUnit;
     return { ...out, design_refs: unit.design_refs ?? [], blueprint_ref: unit.component_blueprint_ref };
   } catch (e) {
-    return { ...out, ...failure('invalid', e) };
+    return { ...out, dir: null, ...failure('invalid', e) };
   }
 }
 
 export function featureDir(projectRoot, feature) {
-  return featureIdentity(projectRoot, feature).dir ?? null;
+  const ident = featureIdentity(projectRoot, feature);
+  return ident.status === 'ok' ? (ident.dir ?? null) : null;
 }
 
 function requirementIndex(native, root) {
@@ -907,8 +908,7 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
   const acceptedResults = (Array.isArray(evidence?.workUnitResults) ? evidence.workUnitResults : [])
     .filter(r => r && (r.status === 'satisfied' || r.status === 'counterexample'));
   const acceptedDefects = Array.isArray(evidence?.qualityDefects) ? evidence.qualityDefects : [];
-  const acceptedSuggestions = Array.isArray(evidence?.qualitySuggestions) ? evidence.qualitySuggestions : [];
-  const acceptedQuality = acceptedDefects.length > 0 || acceptedSuggestions.length > 0;
+  const acceptedQuality = acceptedDefects.length > 0;
   if (acceptedResults.length > 0 || acceptedQuality) {
     const candidateSha = typeof evidence?.candidateSha256 === 'string' && evidence.candidateSha256.trim()
       ? evidence.candidateSha256.trim() : null;
@@ -919,15 +919,17 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
         .filter(e => e?.phase === 'work-unit-author' && typeof e?.provider_session_id === 'string' && e.provider_session_id.trim())
         .map(e => e.provider_session_id.trim()),
     );
+    const verifierStarts = new Set();
     const verifierEnds = new Map();
     const verifierSettled = new Map();
     for (const ev of events ?? []) {
       if (!ev || typeof ev.invoke_id !== 'string' || !ev.invoke_id.trim()) continue;
       const id = ev.invoke_id.trim();
+      if (ev.type === 'agent_invoke_start' && ev.phase === 'work-unit-verifier') verifierStarts.add(id);
       if (ev.type === 'agent_invoke_end' && ev.phase === 'work-unit-verifier') verifierEnds.set(id, ev);
       if (ev.type === 'agent_process_settled') verifierSettled.set(id, ev);
     }
-    const hasLifecycleEnds = verifierEnds.size > 0;
+    const hasVerifierLifecycle = verifierStarts.size > 0 || verifierEnds.size > 0;
 
     // 仅收集具备候选摘要匹配、独立会话、无判词缺陷且原件摘要校验通过的候审核验调用
     const candidates = [];
@@ -939,7 +941,7 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
         if (seenVerifiers.has(invId)) continue;
         if (ev.candidate_sha256 !== candidateSha) continue;
         if (Array.isArray(issuesByInvoke[invId]) && issuesByInvoke[invId].length > 0) continue;
-        if (hasLifecycleEnds) {
+        if (hasVerifierLifecycle) {
           const endEv = verifierEnds.get(invId);
           if (!endEv) continue;
           const vSess = endEv.provider_session_id ?? verifierSettled.get(invId)?.provider_session_id ?? null;
@@ -953,29 +955,7 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
         const origText = origBytes.toString('utf8');
         const parsed = parseReplyJson(origText);
         if (!parsed || typeof parsed !== 'object') continue;
-        const parsedQuality = typeof parseQualityReview === 'function'
-          ? (parseQualityReview(origText) ?? null)
-          : (() => {
-            const qr = (parsed.review && typeof parsed.review === 'object' && !Array.isArray(parsed.review))
-              ? parsed.review
-              : ((parsed.quality_review && typeof parsed.quality_review === 'object' && !Array.isArray(parsed.quality_review))
-                ? parsed.quality_review : null);
-            if (!qr) return null;
-            const rawDefs = Array.isArray(qr.defects) ? qr.defects : [];
-            const defs = [];
-            const sugs = (Array.isArray(qr.suggestions) ? qr.suggestions : [])
-              .map(s => (typeof s === 'string' ? s.trim() : String(s?.suggestion ?? s?.location ?? '').trim()))
-              .filter(Boolean);
-            for (const row of rawDefs) {
-              const loc = String(row?.location ?? '').trim();
-              const ce = String(row?.counterexample ?? '').trim();
-              const cc = String(row?.close_condition ?? '').trim();
-              const cons = String(row?.consequence ?? '').trim();
-              if (loc && ce && cc && cons) defs.push(row);
-              else if (loc || ce) sugs.push([loc, ce].filter(Boolean).join('：'));
-            }
-            return { defects: defs, suggestions: sugs };
-          })();
+        const parsedQuality = typeof parseQualityReview === 'function' ? (parseQualityReview(origText) ?? null) : null;
         seenVerifiers.add(invId);
         candidates.push({ invId, parsed, parsedQuality });
       }
@@ -1000,29 +980,20 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
       const ce = String(d?.counterexample ?? '').trim();
       return (loc || ce) ? `${loc}\0${ce}` : '';
     };
-    const suggestionTextOf = (s) => (typeof s === 'string'
-      ? s.trim()
-      : String(s?.suggestion ?? s?.location ?? '').trim());
     if (acceptedQuality) {
-      for (const targetDef of acceptedDefects) {
-        const targetKey = defectKeyOf(targetDef);
-        if (!targetKey) { verifierAmbiguous = true; continue; }
-        const dOwners = candidates.filter(({ parsedQuality }) => {
-          const defs = Array.isArray(parsedQuality?.defects) ? parsedQuality.defects : [];
-          return defs.some(d => defectKeyOf(d) === targetKey);
-        });
-        if (dOwners.length === 1) attributedInvokes.add(dOwners[0].invId);
-        else verifierAmbiguous = true;
-      }
-      for (const targetSug of acceptedSuggestions) {
-        const targetText = suggestionTextOf(targetSug);
-        if (!targetText) { verifierAmbiguous = true; continue; }
-        const sOwners = candidates.filter(({ parsedQuality }) => {
-          const sugs = Array.isArray(parsedQuality?.suggestions) ? parsedQuality.suggestions : [];
-          return sugs.some(s => suggestionTextOf(s) === targetText);
-        });
-        if (sOwners.length === 1) attributedInvokes.add(sOwners[0].invId);
-        else verifierAmbiguous = true;
+      if (typeof parseQualityReview !== 'function') {
+        verifierAmbiguous = true;
+      } else {
+        for (const targetDef of acceptedDefects) {
+          const targetKey = defectKeyOf(targetDef);
+          if (!targetKey) { verifierAmbiguous = true; continue; }
+          const dOwners = candidates.filter(({ parsedQuality }) => {
+            const defs = Array.isArray(parsedQuality?.defects) ? parsedQuality.defects : [];
+            return defs.some(d => defectKeyOf(d) === targetKey);
+          });
+          if (dOwners.length === 1) attributedInvokes.add(dOwners[0].invId);
+          else verifierAmbiguous = true;
+        }
       }
     }
 

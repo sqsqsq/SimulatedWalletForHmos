@@ -291,6 +291,9 @@ class DesignEvidence(unittest.TestCase):
 
               const signedKnowledge = readExtensionVerifierKnowledge(projectRoot, frameworkRoot, ['ut']);
               const signedRulePath = signedKnowledge.bindings.find(b => b.selected && b.enabled && b.path)?.path ?? null;
+              if (!signedRulePath) {
+                throw new Error('临时目标工程必须实际选中至少一条有效 UT 独核知识原件，不得静默跳过签入与漂移验证');
+              }
               const secondaryLeafRel = 'doc/extensions/devops/knowledge/constraints/security-privacy.md';
 
               function runCase({ events, verdictStatus, evidenceRefs, materialCandidate = candSha, candidateOverride = currentCandidate, materialTools = [], knowledgeCurrent = true, customKnowledge = signedKnowledge }) {
@@ -452,21 +455,27 @@ class DesignEvidence(unittest.TestCase):
                 evidenceRefs: [`${secondaryLeafRel}#L1`],
                 materialTools: [passTool],
               });
-              const savedRuleBytes = signedRulePath ? fs.readFileSync(path.join(projectRoot, signedRulePath)) : null;
+              const savedRuleBytes = fs.readFileSync(path.join(projectRoot, signedRulePath));
               let stateKnowledgeDrifted = null;
-              if (signedRulePath && savedRuleBytes) {
-                fs.writeFileSync(path.join(projectRoot, signedRulePath), savedRuleBytes.toString('utf8') + '\n<!-- changed -->\n', 'utf8');
-                try {
-                  stateKnowledgeDrifted = runCase({
-                    events: makeUtEvents(passTool),
-                    verdictStatus: 'satisfied',
-                    evidenceRefs: [`${passUtObs.path}#/testResult/passed_tests/0`, `${signedRulePath}#L1`],
-                    materialTools: [passTool],
-                  });
-                } finally {
-                  fs.writeFileSync(path.join(projectRoot, signedRulePath), savedRuleBytes);
-                }
+              fs.writeFileSync(path.join(projectRoot, signedRulePath), savedRuleBytes.toString('utf8') + '\n<!-- changed -->\n', 'utf8');
+              try {
+                stateKnowledgeDrifted = runCase({
+                  events: makeUtEvents(passTool),
+                  verdictStatus: 'satisfied',
+                  evidenceRefs: [`${passUtObs.path}#/testResult/passed_tests/0`, `${signedRulePath}#L1`],
+                  materialTools: [passTool],
+                });
+              } finally {
+                fs.writeFileSync(path.join(projectRoot, signedRulePath), savedRuleBytes);
               }
+              // 合法无知识对照：无扩展知识绑定时仍可独立完成 UT 采信
+              const stateLegalNoKnowledge = runCase({
+                events: makeUtEvents(passTool),
+                verdictStatus: 'satisfied',
+                evidenceRefs: [`${passUtObs.path}#/testResult/passed_tests/0`],
+                materialTools: [passTool],
+                customKnowledge: { bindings: [] },
+              });
 
               // D) 多 CU 归属：用真实蓝图地址核实合法指派、伪造 CU、漏指派与单结果 combination 拒收
               const { blueprint: bp } = utils('component-blueprint-path').loadCanonicalBlueprint(projectRoot, args[0], { allowUnboundDraft: true });
@@ -499,6 +508,7 @@ class DesignEvidence(unittest.TestCase):
                   invokeMismatch: stateInvokeMismatch,
                   secondaryLeaf: stateSecondaryLeaf,
                   knowledgeDrifted: stateKnowledgeDrifted,
+                  legalNoKnowledge: stateLegalNoKnowledge,
                 },
                 ownership,
               }));
@@ -517,8 +527,8 @@ class DesignEvidence(unittest.TestCase):
             self.assertTrue(st["pass"]["verificationComplete"], st["pass"])
             self.assertEqual([], st["pass"]["missingOperations"], st["pass"])
             self.assertTrue(any("#/testResult/passed_tests/0" in e for e in st["pass"]["evidence"]), st["pass"])
-            if probe["signedRulePath"]:
-                self.assertTrue(any(r["evidence"] and probe["signedRulePath"] in r["evidence"] for r in st["pass"]["citedKnowledgeRefs"]), st["pass"])
+            self.assertTrue(probe["signedRulePath"], "必须实际选中有效已签知识原件")
+            self.assertTrue(any(r["evidence"] and probe["signedRulePath"] in r["evidence"] for r in st["pass"]["citedKnowledgeRefs"]), st["pass"])
 
             # 2) 仅 executed=false，保留完全相同的通过断言文本 -> 真实接收必须拒收
             self.assertEqual([], st["notExecuted"]["currentToolOps"], st["notExecuted"])
@@ -551,13 +561,16 @@ class DesignEvidence(unittest.TestCase):
             self.assertEqual("missing_evidence", st["invokeMismatch"]["status"], st["invokeMismatch"])
             self.assertEqual([], st["invokeMismatch"]["currentToolOps"], st["invokeMismatch"])
 
-            # 7) 二级未签入叶文件不得伪造 knowledge_evidence；已签入知识变更后触发重核
+            # 7) 二级未签入叶文件不得伪造 knowledge_evidence；已签入知识变更后必须触发重核（零条件跳过）；合法无知识另测
             self.assertEqual([], st["secondaryLeaf"]["citedKnowledgeRefs"], "未签入二级叶文件不得进入 knowledge_evidence")
             self.assertEqual("missing_evidence", st["secondaryLeaf"]["status"], st["secondaryLeaf"])
-            if st["knowledgeDrifted"] is not None:
-                self.assertTrue(st["knowledgeDrifted"]["knowledgeRecheckNeeded"], st["knowledgeDrifted"])
-                self.assertEqual("missing_evidence", st["knowledgeDrifted"]["status"], st["knowledgeDrifted"])
-                self.assertFalse(st["knowledgeDrifted"]["verificationComplete"], st["knowledgeDrifted"])
+            self.assertIsNotNone(st["knowledgeDrifted"], "已签入知识漂移验证必须真实执行")
+            self.assertTrue(st["knowledgeDrifted"]["knowledgeRecheckNeeded"], st["knowledgeDrifted"])
+            self.assertEqual("missing_evidence", st["knowledgeDrifted"]["status"], st["knowledgeDrifted"])
+            self.assertFalse(st["knowledgeDrifted"]["verificationComplete"], st["knowledgeDrifted"])
+            self.assertEqual("satisfied", st["legalNoKnowledge"]["status"], st["legalNoKnowledge"])
+            self.assertTrue(st["legalNoKnowledge"]["verificationComplete"], st["legalNoKnowledge"])
+            self.assertEqual([], st["legalNoKnowledge"]["citedKnowledgeRefs"], st["legalNoKnowledge"])
 
             self.assertEqual({"change_unit_id": "cu-1"}, probe["ownership"][0]["owner"])
             self.assertEqual("unassigned", probe["ownership"][1]["owner"])

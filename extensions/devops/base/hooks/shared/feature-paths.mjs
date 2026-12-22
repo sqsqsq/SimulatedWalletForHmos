@@ -5,7 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { featureDir, featureIdentity } from './framework-access.mjs';
+import { featureIdentity } from './framework-access.mjs';
 import {
   CU_PREFIX, isSystemRequirement, isValidFeatureId, readConfig, relDisplay, resolveAuthorizedPath,
 } from './paths.mjs';
@@ -13,7 +13,7 @@ import {
 /**
  * 某个逻辑 Feature 的物理目录。施工单位（`cu-` 前缀）按原生身份解析到它的蓝图下；其余身份在原生规则里是
  * `paths.features_dir` 下的同名目录（`featureRelativePath` 原样返回），直接按配置取，不为此加载原生模块。
- * 施工单位身份认不出时照原生的问题抛错，不回落默认目录。
+ * 施工单位身份认不出或原生读取 invalid 时立刻抛错，绝不回落默认目录或返回可写路径。
  */
 export function featureRoot(projectRoot, feature) {
   if (!String(feature).startsWith(CU_PREFIX)) {
@@ -21,12 +21,12 @@ export function featureRoot(projectRoot, feature) {
     const dir = typeof rel === 'string' && rel.trim() ? rel.trim() : 'doc/features';
     return path.join(projectRoot, ...dir.split(/[\\/]/).filter(Boolean), String(feature));
   }
-  const dir = featureDir(projectRoot, feature);
-  if (!dir) {
-    const why = featureIdentity(projectRoot, feature).issues?.map(i => i.message).join('；');
+  const ident = featureIdentity(projectRoot, feature);
+  if (ident.status !== 'ok' || !ident.dir) {
+    const why = ident.issues?.map(i => i.message).join('；');
     throw new Error(`Feature ${feature} 的原生身份认不出${why ? `（${why}）` : ''}`);
   }
-  return dir;
+  return ident.dir;
 }
 
 /**
