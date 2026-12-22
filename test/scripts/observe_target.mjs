@@ -488,13 +488,24 @@ if (shouldObserveDirectPub) {
       } catch {
         pubDoc = null;
       }
-      // 本版独立审读已证必须来自宿主真实审读判词（review.verdict.status === 'ready'），不能由 archived 反推，无审读要求时不记已审
-      const reviewVerified = Boolean(reviewRequired && comp?.complete && pubDoc?.review?.verdict?.status === 'ready');
+      // 本版独立审读已证必须来自宿主真实审读判词（review.verdict.status === 'ready' 且非 incomplete），不能由 archived 反推，无审读要求时不记已审
+      const reviewVerified = Boolean(reviewRequired && comp?.complete && !pubDoc?.review?.incomplete && pubDoc?.review?.verdict?.status === 'ready');
       let state = 'pending';
       if (!comp?.required) state = 'not_required';
       else if (comp.complete && comp.result?.status === 'archived') state = 'archived';
       else if (comp.complete && comp.result?.status === 'local') state = reviewVerified ? 'local_reviewed' : 'local_unreviewed';
       const reqRel = path.relative(root, path.resolve(root, storyRequest.options.requestFile)).replace(/\\/g, '/');
+      const acceptedInvocations = [];
+      if (comp?.required && comp?.complete) {
+        const acceptedAuthorInv = String(pubDoc?.draft?.author_invocation ?? pubDoc?.author?.invoke_id ?? '').trim();
+        if (acceptedAuthorInv) {
+          acceptedInvocations.push({ role: 'design-publication-author', invoke_id: acceptedAuthorInv });
+        }
+        const acceptedReviewInv = String(pubDoc?.review?.invoke_id ?? '').trim();
+        if (reviewVerified && acceptedReviewInv) {
+          acceptedInvocations.push({ role: 'design-publication-verifier', invoke_id: acceptedReviewInv });
+        }
+      }
       let attachments = [];
       try {
         const artifactsMod = native.module('scripts/utils/story-publication-artifacts.ts');
@@ -510,12 +521,14 @@ if (shouldObserveDirectPub) {
         state,
         required: Boolean(comp?.required),
         complete: Boolean(comp?.complete),
+        authoritative_completion: true,
         review_required: reviewRequired,
         review_verified: reviewVerified,
         archive_pending: pending,
         output_root: desc?.output_root ?? pubDoc?.output_root ?? null,
         document: comp?.result?.document ?? desc?.document ?? pubDoc?.draft?.document?.path ?? null,
         result_status: comp?.result?.status ?? null,
+        accepted_invocations: acceptedInvocations,
         attachments: attachments.map(a => ({ path: a.path ?? null, remote_name: a.remote_name, sha256: a.sha256 })),
       };
     } else if (reqState.gap) {

@@ -866,7 +866,12 @@ def observe(
     dp = native.get("delivery_projection") if isinstance(native, dict) else None
     sp = native.get("story_publication") if isinstance(native, dict) and isinstance(native.get("story_publication"), dict) else None
     if isinstance(dp, dict) and isinstance(dp.get("publication"), dict):
-        publish_state = {"state": "known", "applicable": True, **dp["publication"]}
+        pub_extra: dict[str, Any] = {}
+        if sp is not None and sp.get("authoritative_completion") is True:
+            for k in ("request_file", "complete", "required", "authoritative_completion", "accepted_invocations"):
+                if k in sp:
+                    pub_extra[k] = sp[k]
+        publish_state = {"state": "known", "applicable": True, **dp["publication"], **pub_extra}
     elif sp is not None:
         if sp.get("state") in ("pending", "local_reviewed", "local_unreviewed", "archived", "not_required"):
             publish_state = {

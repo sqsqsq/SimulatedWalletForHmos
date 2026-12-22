@@ -1182,13 +1182,18 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                     preSnapshot: guard.pre, postSnapshot: wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options),
                   };
                 };
+                let docRelObs = null;
                 const author = async (_i, guard) => {
-                  const storyFile = path.resolve(projectRoot, guard.storyScope.document);
+                  docRelObs = guard.storyScope.document;
+                  const storyFile = path.resolve(projectRoot, docRelObs);
                   fs.mkdirSync(path.dirname(storyFile), { recursive: true });
                   fs.writeFileSync(storyFile, cfg.draft, 'utf8');
-                  return makeInv('design-publication-author', JSON.stringify({ status: 'ready', document: guard.storyScope.document, resources: [], editor_sources: [], view_paths: [] }), guard);
+                  return makeInv('design-publication-author', JSON.stringify({ status: 'ready', document: docRelObs, resources: [], editor_sources: [], view_paths: [] }), guard);
                 };
-                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({
+                  status: 'ready', findings: [],
+                  observations: [{ subject: docRelObs + '#mermaid-1', basis: 'source', evidence: [docRelObs + '#mermaid-1'], finding: '核对内联 Mermaid 流程源与正文一致；无显示要求，未实看渲染画面。' }],
+                }), guard);
                 const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR-R07-OBS', requestFile: rf }, 'direct', author, rt, verifier);
                 console.log(JSON.stringify({ res, rf }));
               })();
@@ -1215,7 +1220,32 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             sp = obs.get("story_publication") or {}
             self.assertEqual("local_reviewed", sp.get("state"), sp)
             self.assertTrue(sp.get("complete") and sp.get("review_required") and sp.get("review_verified"), sp)
+            self.assertTrue(sp.get("authoritative_completion"), sp)
+            self.assertEqual(2, len(sp.get("accepted_invocations") or []), sp)
             self.assertEqual(info["rf"], sp.get("request_file"), sp)
+
+            # 1b) S08 端到端闭环：真实 S05 受控交付的 observe_target 权威接收投影 -> measure_run 与最终报告一致；
+            #     撤走权威接收投影后仅有 ready 不得判 known/2
+            import measure_run
+            real_run_dir = Path(tmp) / "real-s08-run"
+            pres_dir = real_run_dir / "native-requests" / "r-obs"
+            pres_dir.mkdir(parents=True)
+            req_abs = root / info["rf"]
+            req_copied = json.loads(req_abs.read_text(encoding="utf8"))
+            req_copied["request_file"] = info["rf"]
+            (pres_dir / "request.json").write_text(json.dumps(req_copied, ensure_ascii=False), encoding="utf8")
+            shutil.copy2(req_abs.parent / "publication.json", pres_dir / "publication.json")
+            # 无 state.json 权威接收投影：仅凭 publication.json 的 ready 不得判 known 或 accepted_final=2
+            n_bare = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=real_run_dir)["delegations"]["native_invocations"]
+            self.assertEqual("partial", n_bare["status"], n_bare)
+            self.assertIsNone(n_bare["accepted_final"], n_bare)
+            # 写入真实 observe_target 产出的 story_publication 权威接收投影 -> known 且 accepted_final=2
+            (real_run_dir / "state.json").write_text(json.dumps({"closure": {"publish_state": sp}}, ensure_ascii=False), encoding="utf8")
+            n_auth = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=real_run_dir)["delegations"]["native_invocations"]
+            self.assertEqual("known", n_auth["status"], n_auth)
+            self.assertEqual(2, n_auth["accepted_final"], n_auth)
+            self.assertEqual({x["invoke_id"] for x in sp["accepted_invocations"]},
+                             {x["invoke_id"] for x in n_auth["items"] if x["accepted_final"] is True})
 
             # 2) story_delivery 用同一 --request-file 检查同一输出根下的正文，且不把缺失宿主原件当成已审
             cli_rel = "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"

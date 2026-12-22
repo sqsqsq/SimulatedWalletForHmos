@@ -2727,6 +2727,24 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 返修 2 S05 对照（R10 / R11 / R12）
     scenario: S9-1
+  test_s03_story_and_svg.py::StoryDraft::test_s05_r09_per_figure_observations_and_acceptance_boundaries:
+    group: B
+    clauses:
+    - B3
+    - B6
+    - B8
+    stage: S9
+    capability: Maison f9d1757f 逐图 observations 协议（缺图块/重复/无对应/纯文本免 observations）与全单验收无 CU 猜测
+    guard: 含图稿裸 ready 被错误放行、缺图块 observations 放行、重复/伪造 subject 放行、或按 change-units 文件名猜测缩窄验收分母
+    entry: design-publication.ts + story-acceptance.mjs + story-review.md
+    upstream: 含内联 Mermaid 与独立图块的受管稿、纯文本对照稿与含无关 change-units/ 路径的验收输入
+    consequence: 含图稿缺 observations 停 waiting、逐图完整 observations 放行、重复或编造 subject 拒收、纯文本无图零 observations 正常放行、story-acceptance 不按文件名猜 CU 缩窄分母
+    legal_variant: 纯文本无图稿与完整逐图 observations 含图稿均正常放行
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 返修 3 S05 对照（R09 / 会审 F）
+    scenario: S9-1
   test_s06_update_and_usage.py::Update::test_s06_r02_same_second_material_swap_figure_ref_stability_and_restored_baseline_skip:
     group: E
     clauses:

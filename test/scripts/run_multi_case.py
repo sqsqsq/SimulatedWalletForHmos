@@ -7682,18 +7682,24 @@ def write_case_observation_record(suite: dict[str, Any],
                     elif nst == "not_applicable":
                         lines.append("- 原生调用统计：不适用（全部原请求均明确无成文或委派义务）")
                     elif nst == "partial":
+                        ver = ninv.get("verified_requests") or []
                         unv = ninv.get("unverified_requests") or []
                         probs = ninv.get("problems") or []
-                        gap_txt = "；".join((unv[:3] or probs[:3])) or "存在未核请求或缺口"
+                        gap_txt = "；".join((unv[:3] + probs[:2])[:3]) or "存在未核请求或问题"
+                        acc_val = ninv.get("accepted_final")
+                        acc_min = ninv.get("accepted_final_min")
+                        acc_txt = _fmt_cnt(acc_val) if acc_val is not None else (f"未知（已知下界 ≥{acc_min}）" if isinstance(acc_min, int) and acc_min > 0 else "未知")
+                        dup_val = ninv.get("duplicate_deliveries")
+                        dup_min = ninv.get("duplicate_deliveries_min")
+                        dup_txt = _fmt_cnt(dup_val) if dup_val is not None else (f"未知（已知下界 ≥{dup_min}）" if isinstance(dup_min, int) else "未知")
                         lines.append(
-                            f"- 原生调用统计（partial 部分覆盖，仅含已核请求 {len(ninv.get('verified_requests') or [])} 个；"
-                            f"未核/缺口 {len(unv) or len(probs)} 项：{gap_txt}）："
+                            f"- 原生调用统计（partial 部分覆盖，已核请求 {len(ver)} 个、未核请求 {len(unv)} 个、问题 {len(probs)} 条：{gap_txt}）："
                             f"派发 {_fmt_cnt(ninv.get('dispatched'))} 次、"
                             f"启动 {_fmt_cnt(ninv.get('started'))} 次、"
                             f"有效终答 {_fmt_cnt(ninv.get('final_replies'))} 份、"
-                            f"末版签收 {_fmt_cnt(ninv.get('accepted_final'))} 份、"
+                            f"末版签收 {acc_txt} 份、"
                             f"独立会话 {_fmt_cnt(ninv.get('unique_sessions'))} 个、"
-                            f"重复交回 {_fmt_cnt(ninv.get('duplicate_deliveries'))} 次"
+                            f"重复交回 {dup_txt} 次"
                         )
                     else:
                         lines.append(
