@@ -14,10 +14,11 @@
 
 ## 写前定位与交前自查（受管临时辅助）
 
-原生 `story_tool` 可用时，可沿本次签发原文中的工具绑定 `story-local-tool` 与本调用核准的临时目录 `<scratch_dir>` 取得两类只读派生视图（输出任意 `.md` 或 `.json` 文件名于 `<scratch_dir>/` 下；**不写入正式目录、不进交付清单、不替代宿主收件或独立审读**）：
+原生 `story_tool` 可用时，可沿本次签发原文中的工具绑定 `story-local-tool` 与本调用核准的临时目录 `<scratch_dir>` 取得两类只读派生视图（输出任意 `.md` 或 `.json` 文件名于 `<scratch_dir>/` 下；**不写入正式目录、不进交付清单、不替代宿主收件或独立审读**）。单文件调用直接传裸路径字符串；确需传入多个已核文件时才使用真正的 JSON 数组（严禁把数组序列化成单个字符串）。工具被拒时核对原生请求中的已签来源与写域，不试探未授权路径：
 
-- **写前定位视图（`<scratch_dir>/prewrite.md`）**：多份材料或深层目录难以直接算相对链接时，传入签入的物化清单、原请求、正式设计或知识清单路径：`story_tool("story-local-tool", ["<物化清单>", "<原请求或知识清单>"], ["<scratch_dir>/prewrite.md"])`。工具按签发正文所在目录计算到各阅读件与图的相对链接并列原件版本与编号；未传入的文件标为 `unverified_not_in_input`，绝不递归读未传入文件。短原话可直接读，无需强调。
-- **交前结构自查（`<scratch_dir>/precheck.json`）**：交稿前或改稿后，传入当前正文及本次要比的正式依据或图源：`story_tool("story-local-tool", ["<签发正文>", "<原请求或蓝图>", "<图源.mmd>"], ["<scratch_dir>/precheck.json"])`。返回 `checked_document_sha256`、`checked_inputs`、章序/验收编号/图文引用差异与 `unverified_scope`。**自查后再改稿会使旧报告失效**；工具不可用时按已签原件直核并保留未核范围。
+- **写前定位视图（`<scratch_dir>/prewrite.md`）**：多份材料或深层目录难以直接算相对链接时，先用最小已签入口调用：`story_tool("story-local-tool", "<已签原请求或物化清单路径>", "<scratch_dir>/prewrite.md")`。工具按签发正文所在目录计算到各阅读件与图的相对链接并列原件版本与编号；未传入的文件标为 `unverified_not_in_input`，绝不递归读未传入文件。短原话可直接读，无需强求。
+- **交前结构自查（`<scratch_dir>/precheck.json`）**：交稿前或改稿后，先以当前正文裸路径调用：`story_tool("story-local-tool", "<已签正文路径>", "<scratch_dir>/precheck.json")`；需一并核对获权图源或已签蓝图时，再以真实路径数组传入对应已签文件。返回 `checked_document_sha256`、`checked_inputs`、章序/验收编号/图文引用差异与 `unverified_scope`。**自查后再改稿会使旧报告失效**；工具不可用时按已签原件直核并保留未核范围。
+- **材料用图复制**：图来自本次已签材料且需随正文呈现时，在获准工具写域内同字节复制到声明的本地或归档资源目录，并就近引用相邻正文；缺查看件、未签入与没有原件须分别报告，临时视图不入正文。
 
 ## 同次写作中的图面与配套资源
 

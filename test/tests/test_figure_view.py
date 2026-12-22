@@ -450,3 +450,66 @@ class ExistingFigures(unittest.TestCase):
             self.assertNotEqual(0, p_tool.returncode)
             self.assertEqual("unsupported_output_format", json.loads(p_tool.stdout)["reason"])
             self.assertFalse(out_svg.exists(), "前置校验失败时不得先落盘第一个 SVG")
+
+    def test_s02_story_tool_paths_native_authorization_matrix(self):
+        """S02：通过真实 Maison storyToolPaths 对照裸路径、真数组、含未签 SR、字符串化数组与用户禁写文件。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            feat = "S02PATH"
+            froot = root / "doc/features" / feat
+            (froot / "AR/story-src/figures").mkdir(parents=True)
+            (froot / "AR/story.md").write_text("# Story\n", encoding="utf8")
+            (froot / "AR/story-src/figures/fig1.svg").write_text(svg(), encoding="utf8")
+            (froot / "SR").mkdir(parents=True)
+            (froot / "SR/unsigned.md").write_text("# Unsigned SR\n", encoding="utf8")
+            (froot / "AR/readonly.md").write_text("# Readonly\n", encoding="utf8")
+
+            res = native(root, r"""
+              const scopeMod = require(path.join(projectRoot, 'framework/agents/deepseek-harness/managed-read-scope.cjs'));
+              const feat = args[0];
+              const rootReal = fs.realpathSync.native(projectRoot);
+              const storyDoc = `doc/features/${feat}/AR/story.md`;
+              const figSrc = `doc/features/${feat}/AR/story-src/figures/fig1.svg`;
+              const pubOut = `doc/features/${feat}/AR/figures/publish/fig1.svg`;
+              const unsignedSr = `doc/features/${feat}/SR/unsigned.md`;
+              const readonlyOut = `doc/features/${feat}/AR/readonly.md`;
+              const runDir = path.join(rootReal, 'doc/reports/run-s02');
+              const spillDir = path.join(rootReal, 'doc/reports/spill-s02');
+              const scope = scopeMod.createScope(rootReal, runDir, spillDir, {});
+              const authority = {
+                run: runDir,
+                request: { context: { phase: 'design-publication-author' } },
+                boundary: {
+                  projectRoot: rootReal,
+                  executionRole: 'author',
+                  domains: [
+                    { owner: 'design-publication-author', kind: 'artifact', match: 'exact', path: storyDoc },
+                    { owner: 'design-publication-author', kind: 'artifact', match: 'prefix', path: `doc/features/${feat}/AR/figures/publish` },
+                    { owner: 'design-publication-author', kind: 'artifact', match: 'prefix', path: `doc/features/${feat}/AR/story-src/figures` },
+                  ],
+                  excluded: [readonlyOut],
+                },
+                storyTools: {
+                  plugin_id: 'devops',
+                  request_file: `doc/features/${feat}/request.json`,
+                  output_root: `doc/features/${feat}`,
+                  scratch_dir: `doc/features/${feat}/AR/story-src/views`,
+                  read_paths: [storyDoc, figSrc],
+                  bindings: [{ id: 'story-local-tool', ref: 'base/hooks/blueprint/story-tool.mjs' }],
+                },
+              };
+              const call = (input, output) => scopeMod.storyToolPaths(rootReal, scope, authority, { binding_id: 'story-local-tool', input, output }) ?? null;
+              console.log(JSON.stringify({
+                bare: call(figSrc, pubOut),
+                realArray: call([figSrc], [pubOut]),
+                withUnsignedSr: call([figSrc, unsignedSr], [pubOut]),
+                stringifiedArray: call(JSON.stringify([figSrc]), pubOut),
+                writeExcluded: call(figSrc, readonlyOut),
+              }));
+            """, feat)
+            self.assertIsNotNone(res["bare"], "合法单文件裸路径应获准")
+            self.assertEqual(res["bare"], res["realArray"], "真数组与单文件裸路径等价")
+            self.assertIsNone(res["withUnsignedSr"], "包含未签 SR 路径的数组必须被拒")
+            self.assertIsNone(res["stringifiedArray"], "把数组序列化为单个字符串必须被拒")
+            self.assertIsNone(res["writeExcluded"], "写入用户明示禁写文件必须被拒")

@@ -263,8 +263,7 @@ for (const rel of new Set(storyInitiated ? [] : sourceRequests)) {
     const request = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
     const intake = request.intake_context;
     const intent = intake.design_intent;
-    const expectedSourceOnlyPub = process.env.STORY_TEST_FRAMEWORK_ROOT !== undefined ? 'unspecified' : 'none';
-    if (!intent.source_only || intent.publication !== expectedSourceOnlyPub || intent.source.locator !== feature
+    if (!intent.source_only || intent.publication !== 'unspecified' || intent.source.locator !== feature
         || request.external_source.user_id !== intent.evidence.user_id) throw new Error('原请求未授权仅取本单');
     const context = { projectRoot: root, frameworkRoot: native.frameworkRoot, requestFile,
       reportDir: path.dirname(requestFile), blueprintId: intent.blueprint_id, intake };

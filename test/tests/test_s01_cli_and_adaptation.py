@@ -88,6 +88,13 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
                 "story": False,
                 "output_root": f"doc/features/{feat}",
                 "story_path": f"doc/features/{feat}/AR/story.md",
+                "inventory": {
+                    "inbox": "inbox",
+                    "exists": False,
+                    "items": [],
+                    "missing": [],
+                    "gaps": [],
+                },
             }, doc)
         self.assertEqual(before, sorted(p.relative_to(self.root).as_posix() for p in self.root.rglob("*")),
                          "help / 只读 status / 参数校验都不应写盘或建 usage")

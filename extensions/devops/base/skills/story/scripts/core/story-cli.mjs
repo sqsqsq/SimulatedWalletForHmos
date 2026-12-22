@@ -4,7 +4,7 @@ import path from 'node:path';
 import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, resolveInitTarget, resolveProjectPaths, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
 import {
-  MaterialError, resolveAdoptedMaterials, acquire, importSources,
+  MaterialError, resolveAdoptedMaterials, acquire, importSources, inspectInboxInventory,
   previewSource, applyMeetingCorrections, retireSource, materializeScope,
 } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
@@ -16,7 +16,7 @@ import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose,
 const COMMANDS = {
   init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>]',
   status: '--feature <编号> [--request-file <原请求>]（只读，含真实输出根、已登记会议、引用版本和缺件）',
-  import: '--feature <编号> [--meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
+  import: '--feature <编号> [--data <JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
   view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
   update: '--feature <编号> [--request-file <原请求>] --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
@@ -140,7 +140,7 @@ function handleInit(projectRoot, feature, values, jsonMode) {
       ...(target.sourceDir ? { sourceDir: target.sourceDir } : {}),
     },
     target.destDir,
-    { allowedRoots: [projectRoot] },
+    { allowedRoots: [projectRoot], saveBatchReceipt: target.kind !== 'local' },
   );
   emit(res, jsonMode, formatInitText(res, target.feature ?? target.locator));
   return res.ok ? 0 : 1;
@@ -163,8 +163,9 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
     emit(materializeScope(projectRoot, feature, wanted, { blueprintId: values.get('--blueprint') || feature, componentId: values.get('--component') || null }), jsonMode);
     return 0;
   }
+  const selectionData = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : null;
   try {
-    return importSources(projectRoot, feature);
+    return importSources(projectRoot, feature, { selectionData });
   } catch (error) {
     if (error instanceof MaterialError && error.details?.rule === 'import_classification_required') {
       const classifyPath = relDisplay(projectRoot, path.join(paths.featureRoot, 'inbox', '.classify.json'));
@@ -195,6 +196,8 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
   if (ctx?.reason === 'ambiguous_request') {
     status.ambiguous = true;
     status.candidates = ctx.candidates;
+  } else {
+    status.inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
   }
   const explicitRequest = values?.get('--request-file') || null;
   const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
@@ -204,11 +207,15 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
     request_file: detail.request_file,
     subject_id: row.subject_id,
     locator: row.locator,
+    origin_request: row.origin_request ?? null,
+    design_intent: detail.design_intent ?? null,
+    policy: detail.policy ?? null,
     output_root: detail.output_root,
     document_path: detail.document_path,
     external_source: detail.external_source,
     source_refs: detail.source_refs,
     material_sources: detail.material_sources,
+    publication_sources: detail.external_source?.publication_sources ?? [],
     publication: detail.publication,
     completion: detail.completion,
     archive_pending: detail.archive_pending,
@@ -242,7 +249,8 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
 
   // 2) 独立导入索引仅在存在 AR/story-src/materials.json 时读取，与受管状态严格分开
   if (!fs.existsSync(paths.materialsPath)) return status;
-  const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead });
+  const storyText = storyExists ? fs.readFileSync(paths.storyPath, 'utf8') : null;
+  const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText });
   return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead?.admitted === true };
 }
 
@@ -374,7 +382,7 @@ async function run() {
       && reviewVerdictStatus === 'ready',
     );
     const hostAccepted = typeof comp?.complete === 'boolean'
-      ? Boolean(comp.complete && (draftShaMatches !== false))
+      ? Boolean(comp.complete && (draftShaMatches !== false) && (pub?.review_required !== true || sameEditionVerified))
       : null;
     const unverifiedScope = ['本地结构检查不替代独立业务语义与视觉实看'];
     if (!reqFile || !detail) {
