@@ -361,9 +361,23 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             self.assertIn("base/skills/story/reference/knowledge/protocol.md", routes_on)
             self.assertNotIn("base/skills/story/phases/update.md", routes_on)
             self.assertNotIn("base/skills/story/SKILL.md", routes_on)
-            self.assertIn("开发由 Maison 受理", routes_on)
-            self.assertIn("请人确认是否补料", routes_on)
+            self.assertIn("开发或更新一张需求单，先查原运行", routes_on)
+            self.assertIn("材料确认段取件盘点", routes_on)
+            self.assertIn("完整开发继续原请求，只有单独取件才到此结束", routes_on)
             self.assertIn("按已装 Story Skill 的使用记录段结算", routes_on)
+
+            # 核已装 SKILL.md 覆盖五类入口分流且导入细节仅留 rules/inbox_import.md
+            skill_text = (repo / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
+            for required_clause in (
+                "已有运行沿原请求接续",
+                "保留发起委托时的原生引用",
+                "无单日常微改",
+                "只有明确单号或明确目录才走单据盘点与补料确认",
+                "--prepare-run --run-mode attended",
+                "rules/inbox_import.md",
+                "只取材料，交本批即止",
+            ):
+                self.assertIn(required_clause, skill_text, f"已装 SKILL.md 缺少入口分流要素：{required_clause}")
 
             vk_on = {b["id"]: b for b in both_on["vk"]["bindings"] if b["ability"] == "devops"}
             self.assertTrue(vk_on["story-update-entry"]["enabled"])
@@ -402,7 +416,8 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             self._toggle_binding(repo, "disable", "story-update-entry")
             only_usg = self._inspect_entry_and_verifier(repo)
             self.assertNotIn("story-update-entry.md", only_usg["routes"])
-            self.assertNotIn("请人确认是否补料", only_usg["routes"])
+            self.assertNotIn("材料确认段取件盘点", only_usg["routes"])
+            self.assertNotIn("先查原运行", only_usg["routes"])
             self.assertIn("usage-entry.md", only_usg["routes"])
             vk_only_usg = {b["id"]: b for b in only_usg["vk"]["bindings"] if b["ability"] == "devops"}
             self.assertFalse(vk_only_usg["story-update-entry"]["selected"])
