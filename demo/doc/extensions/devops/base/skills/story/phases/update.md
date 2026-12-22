@@ -29,14 +29,14 @@
 
 `prepare` 默认只读，返回 `inspect`、`comparison`、`candidate_dir` 与 `numbering`（确定性编号、图题与唯一内链差异）。需要应用确定性编号重排时，仅在未结案轮次带 `--renumber`（可选 `--candidate <路径>`），脚本只在 `candidate_dir`（`AR/story-src/updates/<本轮编号>/candidates/`）内的作者候选写入并返回新摘要，绝不改正式正文或已关闭轮次。沿 `inspect` 与 `comparison` 核同一前提涉及的图文、操作、恢复、验收、附录与同版审查资格（一个业务决定改变时须逐处同步受影响的图、操作、恢复、验收、附录并重核同版资格；纯措辞修改只局部处理，不重做全单）。按 `opinions` 的 `index` 和 `route` 逐项 `feedback`，给 `reason` 和 `outcome`（`accepted` 采纳、`equivalent` 已等价、`retained` 留原判、`pending` 未决）。每条 `retained`/`equivalent` 决定均绑定被评版与当时唯一对应区段；之后若原位置被改写、定位变歧义、锚点消失或裁定依据变化，旧确认立即失效并须重新核对 `feedback`，而异段人改不受误覆盖且不认领为本轮写后归属。回原决定方的意见收到有效裁定后给 `authority`，核明谁有权、原决定覆盖什么。依据换版按 `issues` 回查后重交该条意见。
 
-逐件核实与作者归属：`inputs` 冻结前像 B 并给出 `candidate_dir`；涉及新增、删除、整段替换或与异段人改并存的改稿，作者以冻结前像 B 在 `candidate_dir` 内生成独立候选 A，合并落入现场 L 后在 `close` 传 `author_candidate` 与 `base_sha256`（不得复制现场 L 冒充作者候选，脚本将核实 A 已无损落入 L，仅把 A 归入 `ownedAfter`，把异段人改记入 `preservedExternal`）。简单就地改稿有唯一已采纳锚点时，脚本按锚点段差异从 B 合成 A 并保留异段人改；未改或异段存在非本轮人改时附 `kept` 说明保留依据。首次带实际交件结果的 `close` 会锁定已交件的写后像（含已确认删除），后续补交缺件时先核现场是否仍与锁定像一致，分叉则拒绝覆盖。获准删除用 `null` 摘要和 `deleted` 为 `true`。关闭前自动复核最终编号、图题与图源（失序报行号与预期值，不静默偷改），并将已处理材料与最终引用图快照随 `record.json` 存盘供下轮对比。只有有效采纳或未决行为变化才标 `needs_engineering_recheck`，不凭 `kind` 误判。收口交代变化项、重要不变项及理由、未决对象、接手人与复核义务：本地 `closed` 不代表工程已验或平台签收，关闭不授权施工或上传。`usage` 未结算只修原因并按同编号再 `close`，不重做业务。
+逐件核实与作者归属：`inputs` 冻结前像 B 并使用 B 初始化唯一作者候选 `candidate_path`（`AR/story-src/updates/<本轮编号>/candidates/story.md`，同轮重入不覆盖已编辑候选）。本地授权改稿一律只在 `candidate_path` 上编辑作者改动 A（如需重排执行 `prepare --renumber`），再执行 `--action apply` 对现场 L 做只读三方计算 `merge(L, B, A)`、无冲突且写前 L 未变化才原子合入并读回（已签受管稿须走 Maison 原生作者，不得走独立 `apply`；不得复制现场 L 冒充 A；冲突与工具失败零冲突标记落盘）。`close` 仅核结果与审查状态、不改稿，将 `ownedAfter["AR/story.md"]` 记为独立候选 A 而把异段人改记入 `preservedExternal`；无候选或无 `apply` 凭据时仅靠现场摘要不得取得正文撤回权；无需改稿或仅保留异段人改时附 `kept`（不授予撤回权）。二进制资源沿用原写集与字节冲突保护，不做文本自动合并。首次带实际交件结果的 `close` 会锁定已交件的写后像（含已确认删除），后续补交缺件时先核现场是否仍与锁定像一致，分叉则拒绝覆盖。获准删除用 `null` 摘要和 `deleted` 为 `true`。关闭前自动复核最终编号、图题与图源（失序报行号与预期值，不静默偷改），并将已处理材料与最终引用图快照随 `record.json` 存盘供下轮对比。只有有效采纳或未决行为变化才标 `needs_engineering_recheck`，不凭 `kind` 误判。收口交代变化项、重要不变项及理由、未决对象、接手人与复核义务：本地 `closed` 不代表工程已验或平台签收，关闭不授权施工或上传。`usage` 未结算只修原因并按同编号再 `close`，不重做业务。
 
-核实 `inputs` 回件 `before` 与现场相同后，才可用 `view --feature <原单> [--request-file <原请求>] --mode prepare --id <图号>` 准备选中图。图号或原件变化先停写并重核。按同图读法制作和校验，再按 ID 切换。读回实际形态、改动文件和未改项，按下述 `close` 办理。仅看图无需更新。
+核实 `inputs` 回件 `before` 与现场相同后，在本轮更新中统一带 `--candidate <candidate_path>` 运行 `view --feature <原单> [--request-file <原请求>] --mode prepare --id <图号> --candidate <candidate_path>` 准备选中图（只改本轮作者候选、不直接覆写现场正文）。图号或原件变化先停写并重核。按同图读法制作和校验，再带同一 `--candidate` 按 ID 切入 `svg`，随后执行 `update --action apply` 三方合入现场并读回实际形态、改动文件和未改项，最后按下述 `close` 办理。仅看图无需更新。
 
 ## 参数形态示例
 
-1. **同稿局部措辞**：假设现稿只有一处“返回列表”，用户要求改称“返回清单”。
-   先执行 `--action inputs --request "将返回列表改为返回清单"`，附 `--data`：
+1. **一次候选编辑与三方合入（含同稿局部措辞与异段人改并存）**：假设现稿只有一处“返回列表”，用户要求改称“返回清单”。
+   先执行 `--action inputs --request "将返回列表改为返回清单"`，附 `--data`（回件同时冻结前像 B 并初始化 `candidate_path`）：
 
 ```json
 {"opinions":[{"text":"将返回列表改为返回清单","anchor":"返回列表","kind":"wording"}]}
@@ -48,10 +48,16 @@
 {"index":0,"outcome":"accepted","reason":"仅统一名称，返回位置不变"}
 ```
 
-   改稿并读回写后摘要后执行 `--action close`，附 `--data`：
+   只在 `candidate_path`（`AR/story-src/updates/<本轮编号>/candidates/story.md`）编辑作者改动 A（如需确定性重排，先跑 `--action prepare --renumber`），再执行 `--action apply` 原子合入现场（保留异段人改、同段冲突零落盘）：
+
+```text
+node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" update --feature <原单> --update-id <本轮编号> --action apply --json
+```
+
+   合入并读回后执行 `--action close`，附 `--data`（可传 `author_candidate` 与 `base_sha256`，或直接沿用本轮已验证的 `apply` 凭据）：
 
 ```json
-{"AR/story.md":{"sha256":"<写后正文的64位SHA256>"}}
+{"AR/story.md":{"author_candidate":"AR/story-src/updates/round1/candidates/story.md","base_sha256":"<前像B的64位SHA256>"}}
 ```
 
 2. **外来批注（带被评底稿与版本）**：顶层传 `base` 与 `sources`，并在对应 `opinions` 条目中带 `"external": true` 和 64 位 `"version"`（被评底稿实际 SHA-256）：
@@ -62,12 +68,4 @@
 
    按 `prepare` 返回的每条 `route` 办理 `feedback`：仅当 `route` 为 `original_request`（如行为变化或需原责任方核定）时才须附原决定方独立依据 `authority`；被评底稿或版本不符时保留冲突与原件，不得绕过。
 
-3. **独立作者候选与编号重排（含异段人改并存）**：先从 `inputs` 回件读取 `before["AR/story.md"]`（前像 B 摘要）与 `candidate_dir`（`AR/story-src/updates/<本轮编号>/candidates`）；以冻结前像 B 在 `<candidate_dir>/story.md` 编辑作者改动 A，如需确定性重排可执行：
-
-```text
-node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" update --feature <原单> --update-id <本轮编号> --action prepare --renumber --candidate "<candidate_dir>/story.md" --json
-```
-
-   作者核现场未冲突后将改动合入 `AR/story.md`，再在 `close` 的 `--data` 中对 `"AR/story.md"` 传 `author_candidate`（指向 `<candidate_dir>/story.md`）与 `base_sha256`（前像 B 摘要），后续若 `restore` 则以 A 为共同基准逆向应用 `(A → B)`，撤回作者改动而逐字节保留异段人改。
-
-用户明确撤回这轮本地更新才用原编号执行 `restore`。若仅留有前像而尚无本轮已确认的写后归属，`restore` 返回 `restore_blocked` 及逐文件前像与现场差异，不自动覆盖未知改动，也不做成功关闭或记账。撤回先跳过围栏内的标题与空行，同时核保留正文中的图片链接与普通 Markdown 相对链接（保留仍被引用的图、源与依赖，清理已授权删除且无人引用的文件）。发生冲突时对照 `AR/story-src/updates/<本轮编号>/record.json` 与现场处理，不访问远端；恢复远端正文另走 `/story restore`。
+用户明确撤回这轮本地更新才用原编号执行 `restore`（沿同一三方函数 `merge(当前现场, A, B)` 只逆转本轮差异、逐字节保留异段人改）。若仅留有前像而尚无本轮已确认的写后归属，`restore` 返回 `restore_blocked` 及逐文件前像与现场差异，不自动覆盖未知改动，也不做成功关闭或记账。撤回先跳过围栏内的标题与空行，同时核保留正文中的图片链接与普通 Markdown 相对链接（保留仍被引用的图、源与依赖，清理已授权删除且无人引用的文件）。发生冲突时对照 `AR/story-src/updates/<本轮编号>/record.json` 与现场处理，不访问远端；恢复远端正文另走 `/story restore`。

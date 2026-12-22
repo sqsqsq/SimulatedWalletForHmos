@@ -25,9 +25,9 @@ description: /story adapt——在已安装 `<ext>/devops/base/` 的业务工程
 
 先查项目实际采用了哪些能力。要求企业成文时，核对 `story-policy`、同包写作和 `story-review`，需要图形工具时再查 `story-local-tool`，需要正式机械终稿校验时按授权核对 `story-validation`（默认关闭）。按已获授权补齐缺项并重新读取实际选择。未采用规则，不能把没有调用说成已判免写。只用本地稿无需打开归档。
 
-执行 `/extension install` 或升级机制包前，先核对目标工程 `git status --porcelain -uall`，确认无未提交修改会被覆盖；旧仓首迁前保全已有 `knowledge/`。升级前对照旧插件清单与宿主的绑定选择：安装保留旧选择，新增项默认尚未启用。用已装的 `scripts/entries.mjs --project-root <工程根> --action check`（必要时加 `--purpose local_story|policy|validation|archive|tools|usage`）核对，只对获准启用的缺项逐项执行原生 `extension.ts enable --ability devops --binding <id>` 并复查 `active_bindings`、去重后的宿主桥路径与各 adapter 选择。保留原来停用的项，没有授权时不擅开。
+执行 `/extension install` 或升级机制包前，先核对目标工程 `git status --porcelain -uall`，确认无未提交修改会被覆盖；旧仓首迁前保全已有 `knowledge/`。升级前对照旧插件清单与宿主的绑定选择：安装保留旧选择，新增项默认尚未启用。用已装的 `scripts/entries.mjs --project-root <工程根> --action check`（必要时加 `--purpose fetch|local_story|archive|restore|policy|validation|tools|usage`）核对，只对获准启用的缺项逐项执行原生 `extension.ts enable --ability devops --binding <id>` 并复查 `active_bindings`、去重后的宿主桥路径与各 adapter 选择。保留原来停用的项，没有授权时不擅开。
 
-对接层按实际用途核 `story.js`（`fetch --batch-dir` 与进程内凭据）、`token.js`、`archive.js`（`archiveOne`）与 `restore.js`（`restoreFromArchive`）的非空与接口相容性；仅有文件存在不能推断远端已验，未配置远端不阻塞本地适配与局部知识工作。首次建档有历史材料时优先沿用旧知识清单登记，无可靠启用依据的候选一律保留原件并列明待确认，不自动标 `enabled: true` 或提前删除旧源。
+对接层按实际用途仅做普通文件在场检查（`general` 仅核基本安装与项目知识，不要求本地工程具备外部服务；`local_story`、`usage` 等无渠道操作标不适用；`fetch` 核 `story.js` 与 `token.js`，`archive` 核 `token.js` 与 `archive.js`，`restore` 核 `token.js` 与 `restore.js`）。脚本非空（即使仅含注释或帮助文本）最多证明文件存在，不解析源码预测行为、不主动执行未知脚本，也不以 `adapted_for` 将新脚本标为已验；所查渠道的实际有效性仅由真实使用入口（`init`、`publish --archive`、`publish --restore`）的当次参数、回执与读回判定。缺归档不阻塞本地稿、纯取件或另有依据的恢复。首次建档有历史材料时优先沿用旧知识清单登记，无可靠启用依据的候选一律保留原件并列明待确认，不自动标 `enabled: true` 或提前删除旧源。
 
 同会话安装/启用返回后仅在用户选择「现在适配」或显式输入 `/story adapt` 时，才通过 `prepare-skill --plugin devops --skill story` 取得已装 `/story` 入口、按 `/story adapt` 子路由实时运行 `--status` 核当前真源（选择「稍后」、停用、干净克隆或普通 `/story` 均零业务与零临时目录写入）：
 - 已适配当前版本（`adapted_for` 等于插件版本且持久 `reviewed_knowledge_digest` 匹配当前知识摘要）、无待登记旧知识或当前结构差异且对接有效时，即使干净克隆缺失本机 `.adapt/knowledge-review.md` 也直接以现状收口；

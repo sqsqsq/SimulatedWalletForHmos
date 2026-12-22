@@ -10,11 +10,11 @@ description: /story 独立操作入口：只拉取转换材料（init）、整�
 - **首次办理与材料确认**：
   1. 按当前安装的 `framework/harness/scripts/goal-mode-entry.ts` 帮助先查同单原运行；已有专用任务先核已发未收，不遍历用户会话目录查入口。
   2. 新需求单或已有单变更先按 `framework/docs/operations/project-entry.md` 保留发起委托时的原生引用（取最后一个 `#` 后的消息 ID，补料回复不替代起始消息）。只有明确单号或明确目录才走单据盘点与补料确认；无单日常微改、局部修辞、只查状态、现稿直接操作、纯取件或用户明确只依据指定工程文件时，不创建假单、不追问补料。
-  3. 办理需求单或更新且尚未确认本轮材料时，先盘点：AR 先取或复用本轮系统件，非 AR 看本地单目录与 `<实际单目录>/inbox/`；已有本轮明确答复直接采用，不再重复询问。向用户只说明实际已到、缺项、收件箱路径和补充选择，不询问技术参数：
+  3. 办理需求单或更新且尚未确认本轮材料时，先按[本地导入方法](rules/inbox_import.md)取得当轮盘点与确认定位（AR 经 `init --session-ref` 直接带回执与盘点，非 AR 只读本地盘点；已有本轮明确答复直接采用，不重复询问）。向用户只说明实际已到、缺项、收件箱路径和补充选择，不询问技术参数：
      > 已取得……，尚缺……。本轮若有补充，请放入 `<实际单目录>/inbox/`，可以放整个目录。
      > 1. 已放入，请导入。
      > 2. 现有材料就是全部，开始分析。
-     具体预览、归类、导入与无补料确认命令只在[本地导入方法](rules/inbox_import.md)维护（更新入口指向同一处）。选 1 按该页导入；选 2 仍须先处理已收到的待导入件或按已核系统回执建立本轮选择，未处理完前不提前做需求分析、方案、编码或最终差异比较。受限角色缺本轮确认时退回原请求。
+     预览、归类、导入与不补料确认命令均只在[本地导入方法](rules/inbox_import.md)维护；先完成本轮选择落地，再进入需求分析、编码或差异比较。受限角色缺本轮确认时退回原请求。
   4. 受理完整开发时，按授权、真实档位（见 `framework/docs/operations/project-entry.md`）与 `framework/skills/project/goal-mode/SKILL.md` 的准备动作从 `--prepare-run --run-mode attended` 进入，按原生返回领取 `--next`、执行 `execute_command` 与 `next_command`。仅有 `--prepare-source`、蓝图校验或本地稿件时，不得主会话自行编码或签完整交付。需要 Story 成文时随 Maison 原生设计完成节点执行，不把未提写稿当拒绝写稿，缺权限返回等待条件。
 - **CLI 与定位约定**：以下命令均从**实际工程根**运行：`<ext>` 取签发的扩展安装根，或读 `framework.config.json > paths.extension_dir`（缺省 `doc/extensions`）；`<单目录>` 取已核主体对应的实际目录（直接交付稿或存在多候选时给 `status / check / view / update / publish` 传同一工程相对 `--request-file`，由原请求定位实际 `output_root`）。CLI 入口：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" <子命令> [参数]`。
 
@@ -25,7 +25,7 @@ description: /story 独立操作入口：只拉取转换材料（init）、整�
 | `/story init <编号或目录>`（只要原件与可读副本） | **只取材料，交本批即止**：运行 `story-cli.mjs init <编号或目录> [--source-dir <本地目录>] [--out <批次目录>] [--json]`。输出原件位置、转换后可读 `.md` 与图片位置、版本及缺项后立即结束，**不建分类、不写阅读稿、不建蓝图**。明确本地目录时只读本地；按单号取件时 `AR` 前缀走系统对接，其余仅读本地 |
 | 已有单收件箱整理归入阅读稿 | 有明确整理授权时，按[本地导入方法](rules/inbox_import.md)先预览内容、核 `.receipt.json` 与 `inbox/.classify.json`，再运行 `story-cli.mjs import --feature <原单> --json`；不发明新斜杠命令，不自动启动需求开发 |
 | 查看、切换或改善已有图 | 按[本地图](reference/svg.md)先运行 `story-cli.mjs view --feature <原单> [--request-file <原请求>] --mode status`；查看不写盘，切换只处理指定图，另获配套编辑权才沿 update 留存前像并增强（仅限后续独立维护既有稿件，受管写作不走本入口） |
-| `/story update <编号>`（新材料、评审回流或改稿） | 按 [phases/update.md](phases/update.md) 执行 `story-cli.mjs update --feature <编号> [--request-file <原请求>] --update-id <本轮编号> --action inputs\|prepare\|status\|feedback\|close\|restore` |
+| `/story update <编号>`（新材料、评审回流或改稿） | 按 [phases/update.md](phases/update.md) 执行 `story-cli.mjs update --feature <编号> [--request-file <原请求>] --update-id <本轮编号> --action inputs\|prepare\|status\|feedback\|apply\|close\|restore` |
 | `/story archive <AR>` 或“把这份现稿上传” | 均先运行 `story-cli.mjs publish --feature <AR> --status` 核目标、原请求、正文与应传集（`selection_sha256`）及远端现版（`remote_version`）；多候选时选定具体 `--request-file`。核通过后按本次授权执行 `story-cli.mjs publish --feature <AR> --archive --request-file <原请求> --sha256 <摘要> --selection-sha256 <集合摘要>`；远端已变且取得用户对所见远端版的明确覆盖许可后才带 `--confirm-remote <JSON>`。不把独立委托追加到成文请求，也不绕过 `publish` 直接调适配器；只有受管归档已接手本次操作时才沿原调用查结果 |
 | `/story restore <AR>` | 仅按本次明确授权执行 `story-cli.mjs publish --feature <AR> --restore [--request-file <原请求>] [--archive-id <id>]` 恢复覆盖前远端正文，保留本地稿；第三方已改交回差异，用户取消冲突才带 `--cancel-conflict <版本>` |
 | `/story adapt` | 转读 [../story-adaptation/SKILL.md](../story-adaptation/SKILL.md) 完成当前仓只读检查、知识适配与游标登记 |

@@ -6,28 +6,15 @@
 const unique = list => [...new Set(list.filter(Boolean))];
 const normRel = p => String(p ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
 const isCanonicalBlueprintPath = rel => /(?:^|\/)component-blueprint\.(?:ya?ml|json)$/i.test(normRel(rel));
-const isCanonicalChangeUnitPath = rel => /(?:^|\/)change-units\/[^/]+\.(?:ya?ml|json)$/i.test(normRel(rel));
-
-function targetAddressOf(ref) {
-  const t = ref?.target ?? ref;
-  if (!t || typeof t !== 'object') return null;
-  const kind = typeof t.kind === 'string' ? t.kind.trim() : '';
-  const id = typeof t.id === 'string' ? t.id.trim() : '';
-  const viewId = typeof t.view_id === 'string' ? t.view_id.trim() : '';
-  if (!kind || !id) return null;
-  if ((kind === 'node' || kind === 'flow') && viewId) return `view:${viewId}/${kind}:${id}`;
-  return `${kind}:${id}`;
-}
 
 /**
  * 从单份结构化组件蓝图提取全部适用正式验收编号（覆盖每个视图内的 nodes 与 runtime_data_flows，
  * 同时读取 acceptance.criteria 与 acceptance.boundaries 的完整 id；绝不把 verification_refs 当作验收编号）。
  */
-export function extractAcceptanceFromBlueprint(bp, { scopedAddresses = null } = {}) {
+export function extractAcceptanceFromBlueprint(bp) {
   const items = [];
   const ids = [];
   const seen = new Set();
-  const scopeSet = scopedAddresses instanceof Set && scopedAddresses.size > 0 ? scopedAddresses : null;
 
   const collectFromAcceptance = (acc, meta) => {
     if (!acc || typeof acc !== 'object') return;
@@ -52,14 +39,12 @@ export function extractAcceptanceFromBlueprint(bp, { scopedAddresses = null } = 
     if (!vw || typeof vw !== 'object') continue;
     const viewId = String(vw.view_id ?? vw.id ?? `view-${vi}`).trim();
     const viewAddr = `view:${viewId}`;
-    const viewScoped = !scopeSet || scopeSet.has(viewAddr);
 
     for (let ni = 0; ni < (Array.isArray(vw.nodes) ? vw.nodes.length : 0); ni++) {
       const nd = vw.nodes[ni];
       if (!nd || typeof nd !== 'object') continue;
       const nodeId = String(nd.node_id ?? nd.id ?? `node-${ni}`).trim();
       const addr = `${viewAddr}/node:${nodeId}`;
-      if (scopeSet && !viewScoped && !scopeSet.has(addr)) continue;
       collectFromAcceptance(nd.acceptance, {
         view_id: viewId,
         target_kind: 'node',
@@ -73,7 +58,6 @@ export function extractAcceptanceFromBlueprint(bp, { scopedAddresses = null } = 
       if (!fl || typeof fl !== 'object') continue;
       const flowId = String(fl.flow_id ?? fl.id ?? `flow-${fi}`).trim();
       const addr = `${viewAddr}/flow:${flowId}`;
-      if (scopeSet && !viewScoped && !scopeSet.has(addr)) continue;
       collectFromAcceptance(fl.acceptance, {
         view_id: viewId,
         target_kind: 'flow',
@@ -169,24 +153,34 @@ export function resolveApplicableAcceptance({
     };
   }
 
-  // from_sources：仅从本次传入/签入的原件确定正式设计、适用范围与验收分母
+  // from_sources：仅从同单签入且可唯一确定的正式设计提取整单验收分母，绝不凭文件名/cu-前缀/局部过滤猜单元范围
   const expectedSha = typeof basis?.design?.sha256 === 'string' && basis.design.sha256.trim()
     ? basis.design.sha256.trim() : null;
   const effSubject = typeof subjectId === 'string' && subjectId.trim() ? subjectId.trim() : null;
 
+  if (effSubject && effSubject.startsWith('cu-')) {
+    return {
+      status: 'missing_evidence',
+      mode: 'from_sources',
+      ids: [],
+      items: [],
+      evidence_files: [],
+      scope_reason: `主体 ${effSubject} 为局部变更单元，未获宿主显式绑定（bound）验收集合，不猜单元范围`,
+      gaps: [{
+        kind: 'missing_evidence',
+        problem: `变更单元 ${effSubject} 缺少宿主显式签入的 bound 验收范围，校验端不凭目录或文件名自造单元过滤`,
+        close_condition: '由宿主按权威单元归属签入 acceptance(kind=bound) 或改核完整主体正式蓝图',
+      }],
+      ignored_references: [],
+      unverified_scope: ['局部变更单元缺少宿主显式绑定范围，未猜选验收分母'],
+    };
+  }
+
   const blueprints = [];
   const parseErrors = [];
   const ignoredRefs = [];
-  const changeUnits = [];
 
   for (const src of Array.isArray(sources) ? sources : []) {
-    const rel = normRel(src?.rel);
-    if (src?.doc && typeof src.doc === 'object' && !Array.isArray(src.doc)
-      && typeof src.doc.change_unit_id === 'string' && Array.isArray(src.doc.design_refs)
-      && (isCanonicalChangeUnitPath(rel) || src.doc.blueprint_id)) {
-      changeUnits.push({ rel, doc: src.doc });
-      continue;
-    }
     const cls = classifyBlueprintSource(src, { expectedSha256: expectedSha, subjectId: effSubject });
     if (cls.kind === 'blueprint') blueprints.push(cls);
     else if (cls.kind === 'parse_error') parseErrors.push(cls);
@@ -271,57 +265,23 @@ export function resolveApplicableAcceptance({
   }
 
   const bp = blueprints[0];
-  let scopedAddresses = null;
-  const cuEvidence = [];
-
-  // 若本次明确为单个 CU 主体且签入来源包含该 CU 文件，则按其 design_refs 确定责任对象范围；完整单覆盖蓝图全部适用节点与运行流
-  if (effSubject && effSubject.startsWith('cu-') && changeUnits.length) {
-    const cuSuffix = effSubject.includes('--') ? effSubject.split('--').slice(1).join('--') : null;
-    const matchedCus = changeUnits.filter(u =>
-      u.doc.change_unit_id === effSubject || (cuSuffix && u.doc.change_unit_id === cuSuffix));
-    if (matchedCus.length === 1) {
-      const addrs = new Set();
-      for (const ref of matchedCus[0].doc.design_refs ?? []) {
-        const addr = targetAddressOf(ref);
-        if (addr) addrs.add(addr);
-      }
-      if (addrs.size) {
-        scopedAddresses = addrs;
-        cuEvidence.push(matchedCus[0].rel);
-      }
-    }
-  }
-
-  const extracted = extractAcceptanceFromBlueprint(bp.doc, { scopedAddresses });
-  const traceCount = Array.isArray(bp.doc?.discovery?.requirement_traceability)
-    ? bp.doc.discovery.requirement_traceability.length : 0;
-  const scopeCount = Array.isArray(scopeItems) && scopeItems.length
-    ? scopeItems.length
-    : (Array.isArray(bp.doc?.discovery?.inputs?.current_scope_items) ? bp.doc.discovery.inputs.current_scope_items.length : 0);
-
+  const extracted = extractAcceptanceFromBlueprint(bp.doc);
   const scopeNote = [
-    scopedAddresses ? `按 CU 责任范围（${scopedAddresses.size} 项设计定位）` : '覆盖全部视图节点与运行数据流',
-    scopeCount ? `范围条目 ${scopeCount} 项` : null,
-    traceCount ? `需求追溯 ${traceCount} 条` : null,
+    '覆盖已签正式蓝图全部视图节点与运行数据流',
     ignoredRefs.length ? `已排除无关参考件 ${ignoredRefs.length} 份` : null,
   ].filter(Boolean).join('，');
-
-  const unverified = [];
-  if (partialInput && !scopedAddresses && changeUnits.length > 0) {
-    unverified.push(`临时工具仅传入 ${changeUnits.length} 份变更单元局部文件，本次按传入蓝图全量视图核对`);
-  }
 
   return {
     status: 'ok',
     mode: 'from_sources',
     ids: extracted.ids,
     items: extracted.items,
-    evidence_files: unique([bp.rel, ...cuEvidence]),
+    evidence_files: unique([bp.rel]),
     scope_reason: extracted.ids.length
       ? `从本次签入正式设计 ${bp.rel} 提取 ${extracted.ids.length} 条正式验收编号（${scopeNote}）`
       : `已核本次签入正式设计 ${bp.rel}（${scopeNote}），当前结构化节点与运行流无独立验收编号`,
     gaps: [],
     ignored_references: ignoredRefs,
-    unverified_scope: unverified,
+    unverified_scope: [],
   };
 }

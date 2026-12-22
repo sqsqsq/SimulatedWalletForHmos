@@ -35,8 +35,8 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 ## 4. 本轮确认交接、执行导入与撤出旧件
 
 按单开发或更新办理材料确认时，先保留发起委托的原生 `--session-ref`（最后一个 `#` 后为消息 ID）：
-- **AR 首轮取件**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" init <原单> --session-ref "<起始引用>" --json`（保留返回的 `batch_receipt_path`）；非 AR 不联网。
-- **只读盘点与下一步参数**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" status --feature <原单> --session-ref "<起始引用>" [--receipt "<回执路径>"] --json`，从 `confirmation_handoff` 取得已到件、缺项与可直接复用的 `next_import_args`。
+- **AR 首轮取件**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" init <原单> --session-ref "<起始引用>" --json`；回件中的 `confirmation_handoff` 直接给出本批 `receipt_path`、已到件、缺项与可直接复用的 `next_import_args`，无需再补查一次 `status`。非 AR 不联网。
+- **非 AR 首轮盘点或续办复核**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" status --feature <原单> [--request-file "<原请求>"] --session-ref "<起始引用>" [--receipt "<回执路径>"] --json`，同样从 `confirmation_handoff` 取盘点与 `next_import_args`。
 
 用户答“已放入”后，模型预览并按内容归类人工件，在 `<单目录>/inbox/.classify.json` 写入新增键（相对 `inbox/` 的完整 POSIX 路径，不含 `inbox/` 前缀，保留其他有效选择）：
 

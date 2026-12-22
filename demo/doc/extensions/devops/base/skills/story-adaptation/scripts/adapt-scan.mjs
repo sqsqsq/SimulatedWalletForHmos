@@ -19,8 +19,8 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { evaluateDevopsEntries, readAdaptation, VALID_PURPOSES } from './entries.mjs';
-import { evaluateAdapterContract, formatAdapterGap } from './adapter-contract.mjs';
+import { evaluateDevopsEntries, readAdaptation } from './entries.mjs';
+import { evaluateAdapterContract, formatAdapterGap, VALID_PURPOSES } from './adapter-contract.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 
@@ -932,7 +932,7 @@ if (mode === '--mark-adapted') {
   if (adGap) die(`${adGap}；适配未完成，adapted_for 不写`, 2);
   const w = writeBizManifestCursor(f.check.digest, preManifestBuf, preReviewBuf);
   if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示：${entryEval.warnings.join('；')}`);
-  console.log(`[adapt-scan] 目标知识读回与本机独审通过，对接状态 ${f.adapters.status}（${f.adapters.dir}），${w.changed ? '已写入' : '已一致零写入'} ${BIZ_KNOWLEDGE_MANIFEST}（adapted_for=${PKG_VERSION}，reviewed_knowledge_digest=${f.check.digest}）`);
+  console.log(`[adapt-scan] 目标知识读回与本机独审通过，对接文件状态 ${f.adapters.status}（契约验证：${f.adapters.verification}，${f.adapters.dir}；adapted_for 仅记录版本与知识适配游标，不代表外部脚本契约已验证），${w.changed ? '已写入' : '已一致零写入'} ${BIZ_KNOWLEDGE_MANIFEST}（adapted_for=${PKG_VERSION}，reviewed_knowledge_digest=${f.check.digest}）`);
   process.exit(0);
 }
 
@@ -1010,5 +1010,5 @@ if (bad.length) {
   bad.forEach(b => console.error(`  ${b}`));
   process.exit(1);
 }
-console.log(`[adapt-scan] 核对通过（仅核安装结构、知识可读、无待登记旧知识与对接就位；不含游标签收）：2.0 插件布局与宿主入口成立 / 使用记录合法 / 目标知识可读 / 对接 ${ad.status}（${ad.dir}）`);
+console.log(`[adapt-scan] 核对通过（仅核安装结构、知识可读、无待登记旧知识与当前用途 ${PURPOSE} 所需对接文件在场；不含游标签收，也不代表外部脚本运行契约已验证）：2.0 插件布局与宿主入口成立 / 使用记录合法 / 目标知识可读 / 对接 ${ad.status}（契约验证：${ad.verification}，${ad.dir}）`);
 process.exit(0);

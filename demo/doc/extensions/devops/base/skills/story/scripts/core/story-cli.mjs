@@ -12,15 +12,15 @@ import { checkFile } from './story-check.mjs';
 import { readingWork, switchView, structureSource } from './figures.mjs';
 import { publicationStatus, publish } from './publish.mjs';
 import { recordUsage, finalizeUsage } from './usage.mjs';
-import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
+import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateApply, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
 
 const COMMANDS = {
   init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>] [--session-ref <起始引用>]',
   status: '--feature <编号> [--request-file <原请求>] [--session-ref <起始引用>] [--receipt <回执路径>]（只读，含真实输出根、盘点与本轮确认定位）',
   import: '--feature <编号> [--session-ref <起始引用>] [--receipt <回执路径>] [--request-file <原请求>] [--data <差异JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
-  view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--sync story|mirror]',
-  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|close|restore [--session-ref <起始引用>] [--receipt <回执路径>] [--renumber] [--candidate <候选路径>] [--request <原话>] [--data <JSON或文件>]',
+  view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--candidate <候选正文>] [--sync story|mirror]',
+  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|apply|close|restore [--session-ref <起始引用>] [--receipt <回执路径>] [--renumber] [--candidate <候选路径>] [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
   publish: '--feature <编号> --status|--archive [--request-file <原请求>] [--sha256 <摘要>] [--selection-sha256 <集合摘要>] [--confirm-remote <JSON>]|--restore [--request-file <原请求>] [--archive-id <归档号>] [--cancel-conflict <版本>]',
   usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --direct (--request-file <原请求>|--feature <编号>) --evidence <检查结果>) [--candidate <路径>]',
@@ -140,6 +140,42 @@ function readRequestSessionRef(projectRoot, requestFile) {
   }
 }
 
+function buildConfirmationHandoff(projectRoot, feature, paths, { sessionRef = null, explicitReceipt = null, inventory = null, initMissing = [] } = {}) {
+  const inv = inventory ?? inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
+  let receiptInfo = null;
+  let receiptError = null;
+  let receiptCandidates = null;
+  if (explicitReceipt) {
+    const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt, { expectedSessionRef: sessionRef || null });
+    if (checked.ok) receiptInfo = checked.receipt;
+    else receiptError = checked.error;
+  } else if (sessionRef) {
+    const found = findMatchingBatchReceipts(projectRoot, paths.featureRoot, feature, sessionRef);
+    if (found.matches.length === 1) receiptInfo = found.matches[0];
+    else if (found.matches.length > 1) receiptCandidates = found.matches.map(m => m.project_path);
+    else if (found.invalid.length) receiptError = found.invalid.map(i => `${i.path}（${i.reason}）`).join('；');
+  }
+  const nextArgs = ['import', '--feature', feature];
+  if (sessionRef) nextArgs.push('--session-ref', sessionRef);
+  if (receiptInfo?.project_path) nextArgs.push('--receipt', receiptInfo.project_path);
+  nextArgs.push('--json');
+  const receiptMissing = receiptInfo?.missing ?? initMissing ?? [];
+  return {
+    session_ref: sessionRef,
+    user_id: sessionRef ? parseSessionUserId(sessionRef) : null,
+    inbox_rel: `${paths.featureRel}/inbox`,
+    receipt_path: receiptInfo?.project_path ?? null,
+    ...(receiptCandidates ? { receipt_ambiguous: receiptCandidates } : {}),
+    ...(receiptError ? { receipt_error: receiptError } : {}),
+    arrived_system: (receiptInfo?.items ?? []).map(it => ({ origin: it.origin, role: it.role, ticket: it.ticket, revision: it.revision, sha256: it.original_sha256, status: it.status })),
+    inbox_items: inv.items,
+    pending: inv.items.filter(it => it.state === 'pending'),
+    excluded: inv.items.filter(it => it.state === 'excluded'),
+    missing: [...receiptMissing, ...inv.missing, ...inv.gaps],
+    next_import_args: nextArgs,
+  };
+}
+
 function handleInit(projectRoot, feature, values, jsonMode) {
   const target = resolveInitTarget(projectRoot, {
     locator: feature,
@@ -158,7 +194,22 @@ function handleInit(projectRoot, feature, values, jsonMode) {
     target.destDir,
     { allowedRoots: [projectRoot], saveBatchReceipt: target.kind !== 'local', sessionRef },
   );
-  emit(res, jsonMode, formatInitText(res, target.feature ?? target.locator));
+  let payload = res;
+  if (sessionRef && target.feature) {
+    const paths = resolveProjectPaths(projectRoot, target.feature);
+    const inventory = inspectInboxInventory(projectRoot, target.feature, { featureDir: paths.featureRoot });
+    payload = {
+      ...res,
+      inventory,
+      confirmation_handoff: buildConfirmationHandoff(projectRoot, target.feature, paths, {
+        sessionRef,
+        explicitReceipt: res.batch_receipt_path || null,
+        inventory,
+        initMissing: res.missing ?? [],
+      }),
+    };
+  }
+  emit(payload, jsonMode, formatInitText(res, target.feature ?? target.locator));
   return res.ok ? 0 : 1;
 }
 
@@ -221,37 +272,11 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
       || (ctx?.detail?.request_file ? readRequestSessionRef(projectRoot, ctx.detail.request_file) : null);
     const explicitReceipt = values?.get('--receipt') || null;
     if (reqSessionRef || explicitReceipt) {
-      let receiptInfo = null;
-      let receiptError = null;
-      let receiptCandidates = null;
-      if (explicitReceipt) {
-        const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt);
-        if (checked.ok) receiptInfo = checked.receipt;
-        else receiptError = checked.error;
-      } else if (reqSessionRef) {
-        const found = findMatchingBatchReceipts(projectRoot, paths.featureRoot, feature, reqSessionRef);
-        if (found.matches.length === 1) receiptInfo = found.matches[0];
-        else if (found.matches.length > 1) receiptCandidates = found.matches.map(m => m.project_path);
-        else if (found.invalid.length) receiptError = found.invalid.map(i => `${i.path}（${i.reason}）`).join('；');
-      }
-      const nextArgs = ['import', '--feature', feature];
-      if (reqSessionRef) nextArgs.push('--session-ref', reqSessionRef);
-      if (receiptInfo?.project_path) nextArgs.push('--receipt', receiptInfo.project_path);
-      nextArgs.push('--json');
-      status.confirmation_handoff = {
-        session_ref: reqSessionRef,
-        user_id: reqSessionRef ? parseSessionUserId(reqSessionRef) : null,
-        inbox_rel: `${paths.featureRel}/inbox`,
-        receipt_path: receiptInfo?.project_path ?? null,
-        ...(receiptCandidates ? { receipt_ambiguous: receiptCandidates } : {}),
-        ...(receiptError ? { receipt_error: receiptError } : {}),
-        arrived_system: (receiptInfo?.items ?? []).map(it => ({ origin: it.origin, role: it.role, ticket: it.ticket, revision: it.revision, sha256: it.original_sha256, status: it.status })),
-        inbox_items: status.inventory.items,
-        pending: status.inventory.items.filter(it => it.state === 'pending'),
-        excluded: status.inventory.items.filter(it => it.state === 'excluded'),
-        missing: [...(receiptInfo?.missing ?? []), ...status.inventory.missing, ...status.inventory.gaps],
-        next_import_args: nextArgs,
-      };
+      status.confirmation_handoff = buildConfirmationHandoff(projectRoot, feature, paths, {
+        sessionRef: reqSessionRef,
+        explicitReceipt,
+        inventory: status.inventory,
+      });
     }
   }
   const explicitRequest = values?.get('--request-file') || null;
@@ -368,6 +393,14 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
       return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef });
     }
     case 'feedback': return updateFeedback(paths, id, data);
+    case 'apply': {
+      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
+      return updateApply(paths, id, {
+        candidatePath: candidatePath || data.author_candidate || null,
+        baseSha: data.base_sha256 || null,
+        hostContext,
+      });
+    }
     case 'restore': return updateRestore(paths, id);
     case 'close': {
       const result = updateClose(paths, id, data);
@@ -459,7 +492,14 @@ async function run() {
   }
   if (cmd === 'init') return handleInit(projectRoot, feature, values, jsonMode);
   if (cmd === 'import') {
-    const paths = resolveProjectPaths(projectRoot, feature);
+    const explicitRequest = values.get('--request-file') || null;
+    let outputRoot = null;
+    if (explicitRequest) {
+      const impCtx = resolveStoryContext(projectRoot, { feature, requestFile: explicitRequest });
+      if (!impCtx.ok) return fail(impCtx.reason, impCtx.message, explicitRequest, { ...(impCtx.candidates ? { candidates: impCtx.candidates } : {}) });
+      outputRoot = impCtx.output_root;
+    }
+    const paths = resolveProjectPaths(projectRoot, feature, outputRoot ? { outputRoot } : {});
     if (fs.existsSync(paths.legacyFlowPath)) {
       return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
     }
@@ -481,7 +521,7 @@ async function run() {
     }
     if (cmd === 'update' && values.get('--action') === 'status' && !values.get('--update-id') && !explicitRequest && ctx.reason === 'ambiguous_request') {
       const defPaths = resolveProjectPaths(projectRoot, feature);
-      return handleUpdate(projectRoot, feature, defPaths, values, ctx);
+      return handleUpdate(projectRoot, feature, defPaths, values, flags, ctx);
     }
     if (cmd === 'publish' && flags.has('--status') && !explicitRequest && ctx.reason === 'ambiguous_request') {
       const defPaths = resolveProjectPaths(projectRoot, feature);
@@ -558,14 +598,16 @@ async function run() {
   if (cmd === 'view') {
     if (flags.has('--id') || values.get('--id') === '') return fail('invalid_figure_id', '缺图号，请先查 view --mode status');
     const mode = values.get('--mode') ?? 'status';
+    const storyRel = values.get('--candidate') || 'AR/story.md';
     const result = mode === 'status'
-      ? readingWork(paths.featureRoot)
+      ? readingWork(paths.featureRoot, undefined, { storyRel })
       : switchView(paths.featureRoot, mode, {
           id: values.get('--id'),
           recoverFromMirror: flags.has('--recover-mirror'),
           syncFrom: values.get('--sync') || null,
           expectedStorySha: values.get('--expected-story-sha') || null,
           expectedMirrorSha: values.get('--expected-mirror-sha') || null,
+          storyRel,
         });
     return { feature_dir: paths.featureRel, ...result };
   }

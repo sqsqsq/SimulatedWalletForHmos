@@ -384,6 +384,16 @@ export function acquire(source, destination, options = null) {
         original_sha256: it.original_sha256,
         readable_path: it.readable_path,
         readable_sha256: it.readable_sha256,
+        ...(Array.isArray(it.assets) && it.assets.length
+          ? {
+            assets: it.assets.map(a => ({
+              origin: a.origin ?? null,
+              path: a.path,
+              sha256: a.sha256,
+              bytes: a.bytes ?? null,
+            })),
+          }
+          : {}),
       })),
       ...receiptStatusRows.filter(r => !r.review),
     ];
@@ -428,8 +438,9 @@ export function acquire(source, destination, options = null) {
   return result;
 }
 
-/** 读取并核验指定批次回执（严格只读、校验授权边界、单号与所有已取得原件字节摘要）。 */
-export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, receiptPath) {
+/** 读取并核验指定批次回执（严格只读、校验授权边界、批次目录、期望会话、单号与所有已取得原件字节摘要）。 */
+export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, receiptPath, options = null) {
+  const { expectedSessionRef = null, allowHistorical = false } = options ?? {};
   const recRaw = String(receiptPath ?? '').trim();
   if (!recRaw) return { ok: false, error: '回执路径为空' };
   let recAbs;
@@ -457,6 +468,27 @@ export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, recei
     return { ok: false, error: `系统回执单号（${recDoc.reqNo}）与当前单号（${feature}）不符` };
   }
   const recDir = path.dirname(recAbs);
+  if (typeof recDoc.batch_dir === 'string' && recDoc.batch_dir.trim()) {
+    let declaredBatchDir;
+    try {
+      declaredBatchDir = resolveAuthorizedPath(projectRoot, [featureDir], recDoc.batch_dir.trim());
+    } catch (err) {
+      return { ok: false, error: `系统回执批次目录越界（${recDoc.batch_dir}）：${err.message}` };
+    }
+    if (path.resolve(declaredBatchDir) !== path.resolve(recDir)) {
+      return { ok: false, error: `系统回执声明的批次目录（${recDoc.batch_dir}）与回执实际所在目录不符` };
+    }
+  }
+  const wantSession = typeof expectedSessionRef === 'string' && expectedSessionRef.trim() ? expectedSessionRef.trim() : null;
+  const recSession = typeof recDoc.session_ref === 'string' && recDoc.session_ref.trim() ? recDoc.session_ref.trim() : null;
+  if (wantSession && !allowHistorical) {
+    if (!recSession) {
+      return { ok: false, error: `系统回执缺少发起会话引用（独立 init 取件），不可冒充本轮系统取件（期望 ${wantSession}）` };
+    }
+    if (recSession !== wantSession) {
+      return { ok: false, error: `系统回执属于会话 ${recSession}，与本轮期望会话 ${wantSession} 不一致` };
+    }
+  }
   const recItems = [];
   const absentOrFailed = [];
   const problems = [];
@@ -489,6 +521,28 @@ export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, recei
       problems.push(`系统回执原件 ${relOrig} 缺失或字节已变化，不可复用`);
       continue;
     }
+    const verifiedAssets = [];
+    for (const a of Array.isArray(it.assets) ? it.assets : []) {
+      if (!a?.path || !/^[a-f0-9]{64}$/.test(String(a.sha256 ?? ''))) continue;
+      let aAbs;
+      try {
+        aAbs = resolveAuthorizedPath(projectRoot, [featureDir], a.path);
+      } catch (err) {
+        problems.push(`系统回执附带图片越界（${a.path}）：${err.message}`);
+        continue;
+      }
+      const aSha = fileDigest(aAbs);
+      if (!aSha || aSha !== a.sha256) {
+        problems.push(`系统回执附带图片 ${a.path} 缺失或字节已变化，不可复用`);
+        continue;
+      }
+      verifiedAssets.push({
+        origin: a.origin ?? path.basename(aAbs),
+        path: relDisplay(projectRoot, aAbs),
+        sha256: aSha,
+        bytes: fs.statSync(aAbs).size,
+      });
+    }
     recItems.push({
       origin: it.origin ?? it.name ?? path.basename(origAbs),
       role: it.role ?? null,
@@ -502,6 +556,7 @@ export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, recei
       original_sha256: actualSha,
       readable_path: it.readable_path ?? null,
       readable_sha256: it.readable_sha256 ?? null,
+      ...(verifiedAssets.length ? { assets: verifiedAssets } : {}),
     });
   }
   if (problems.length) return { ok: false, error: problems.join('；'), problems };
@@ -510,13 +565,14 @@ export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, recei
     receipt: {
       path: relDisplay(featureDir, recAbs),
       project_path: relDisplay(projectRoot, recAbs),
+      batch_dir: relDisplay(projectRoot, recDir),
       sha256: sha256Hex(fs.readFileSync(recAbs)),
       reqNo: recDoc.reqNo ?? feature,
       parentNo: recDoc.parentNo ?? null,
       rrNo: recDoc.rrNo ?? null,
       fetched_at: recDoc.fetchedAt ?? recDoc.fetched_at ?? null,
       acquired_at: recDoc.acquired_at ?? null,
-      session_ref: recDoc.session_ref ?? null,
+      session_ref: recSession,
       user_id: recDoc.user_id ?? null,
       status: recDoc.status ?? (recDoc.ok === false ? 'partial_failed' : 'complete'),
       ok: recDoc.ok !== false,
@@ -554,7 +610,7 @@ export function findMatchingBatchReceipts(projectRoot, featureDir, feature, sess
       continue;
     }
     if (String(raw?.session_ref ?? '').trim() !== want) continue;
-    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, relDisplay(projectRoot, candAbs));
+    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, relDisplay(projectRoot, candAbs), { expectedSessionRef: want });
     if (checked.ok) matches.push(checked.receipt);
     else invalid.push({ path: relDisplay(projectRoot, candAbs), reason: checked.error });
   }

@@ -345,14 +345,25 @@ function stripSectionPrefix(raw, counters) {
 
 const FIG_PREFIX_RE = /^(图\s*\d+(?:[-.\u2014]\d+)*)\s*([:：\-—]?\s*)(.*)$/;
 const CAPTION_WRAP_RE = /^(\*{1,2})?(图\s*\d+(?:[-.\u2014]\d+)*\s*[:：\-—]?\s*.*?)(\1)?$/;
-const IMG_LINE_RE = /^(!\[)([^\]]*)(\]\((?:<[^>]+>|[^)\s]+)(?:\s+[^)]*)?\))(.*)$/;
+const IMG_LINE_RE = /^(!\[)([^\]]*)(\]\(((?:<[^>]+>|[^)\s]+))(?:\s+[^)]*)?\))(.*)$/;
+
+function classifyStoryImageTarget(rawTarget) {
+  const unwrapped = String(rawTarget ?? '').trim().replace(/^<|>$/g, '').trim();
+  const clean = unwrapped.split(/[?#]/, 1)[0].replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!clean) return 'source';
+  if (/^[a-z][a-z0-9+.-]*:/i.test(clean) || clean.startsWith('../')) return 'source';
+  if (/^(?:attachments|figures\/original|assets)\//i.test(clean)) return 'source';
+  if (/^(?:figures\/(?:publish|local)|story-src\/figures)\//i.test(clean)) return 'business';
+  if (/^figures\//i.test(clean)) return 'business';
+  return 'source';
+}
 
 /**
  * 确定性正文与业务图题编号（纯内存，零写盘，供临时预览、校验与受权更新事务复用）。
- * - 在同一 H2 章内顺序重排 H3–H6 编号；跳级仅报 gaps，绝不虚构空父节；
+ * - 在同一 H2 章内顺序重排 H3–H6 编号；混用按同一父节下的同级兄弟判定（上级有号、下级整体无号不误报同级错误）；跳级仅报 gaps，绝不虚构空父节；
  * - 跳过所有围栏块（含 ASCII text 围栏），保护自然业务数字开头标题；
  * - 按唯一可辨旧锚点映射同步文内 `#anchor` 链接，歧义旧锚点保留不动并记入 ambiguous_links；
- * - 业务图（Mermaid 与 Markdown 图片，不含 ASCII text 围栏）图题/带前缀 alt 重排为 `图 C-k ...`，无前缀 alt 与无题注图保持原样。
+ * - 区分自制业务图（Mermaid 与 figures/publish、figures/local 等）与外部/来源原型图（attachments、figures/original、assets、../）；原型图保留原题注、原号与链接，不占业务图序号。
  */
 export function renumberStory(storyText, options = {}) {
   const text = String(storyText ?? '');
@@ -372,7 +383,7 @@ export function renumberStory(storyText, options = {}) {
     if (slug) oldSlugCounts.set(slug, (oldSlugCounts.get(slug) ?? 0) + 1);
   }
 
-  // 1) H2 章节与 H3–H6 层级编号（跳级仅报 gaps 不造父节；同层重复编号无跳级亦确定重排）
+  // 1) H2 章节与 H3–H6 层级编号（单趟收集同父兄弟统计；跳级仅报 gaps 不造父节）
   let chapterNum = 0;
   let h2Ordinal = 0;
   const subCounters = [0, 0, 0, 0]; // H3..H6
@@ -381,38 +392,8 @@ export function renumberStory(storyText, options = {}) {
 
   const headingByLine = new Map(doc.headings.map(h => [h.at, h]));
   const explicitPrefixRe = /^(\d+(?:\.\d+)+|\d+\.)\s+/;
-  const seenExplicitInChapter = new Map();
-  const chapterHasNumbered = new Map();
-  const chapterHasUnnumbered = new Map();
-  let scanCh = 0;
-  let scanOrd = 0;
-  for (let i = 0; i < doc.lines.length; i++) {
-    const h = headingByLine.get(i);
-    if (!h) continue;
-    if (h.level === 2) {
-      scanOrd += 1;
-      const mNum = /^(\d+)\.\s+/.exec(h.raw);
-      let tagOrder = null;
-      if (contractChapters) {
-        for (let j = i - 1; j >= 0; j -= 1) {
-          const prev = doc.lines[j].trim();
-          if (!prev) continue;
-          const tm = CHAPTER_TAG.exec(prev);
-          if (tm) {
-            const idx = contractChapters.findIndex(c => c?.id === tm[1]);
-            if (idx >= 0) tagOrder = idx + 1;
-          }
-          break;
-        }
-      }
-      scanCh = tagOrder ?? (mNum ? Number(mNum[1]) : (contractChapters ? scanOrd : scanCh + 1));
-    } else if (h.level >= 3 && h.level <= 6 && scanCh > 0) {
-      const clean = stripSectionPrefix(h.raw, counters);
-      const hadExplicit = clean !== h.raw.trim() && explicitPrefixRe.test(h.raw.trim());
-      if (hadExplicit) chapterHasNumbered.set(scanCh, true);
-      else chapterHasUnnumbered.set(scanCh, true);
-    }
-  }
+  const seenExplicitInParent = new Map();
+  const siblingStats = new Map();
 
   for (let i = 0; i < doc.lines.length; i++) {
     const h = headingByLine.get(i);
@@ -448,30 +429,32 @@ export function renumberStory(storyText, options = {}) {
             reason: `第 ${i + 1} 行标题「${h.raw}」为 H${h.level}，缺少上级 H${prevDepth + 3} 父节（未自动虚构空父节）`,
           });
         } else {
+          const parentKey = `ch${chapterNum}:${subCounters.slice(0, depth - 1).join('.') || 'root'}:H${h.level}`;
           subCounters[depth - 1] += 1;
           for (let d = depth; d < 4; d++) subCounters[d] = 0;
           prevDepth = depth;
           const cleanTitle = stripSectionPrefix(h.raw, counters);
           const hadExplicit = cleanTitle !== h.raw.trim() && explicitPrefixRe.test(h.raw.trim());
+          const stat = siblingStats.get(parentKey) ?? { hasNumbered: false, hasUnnumbered: false };
+          if (hadExplicit) stat.hasNumbered = true;
+          else stat.hasUnnumbered = true;
+          siblingStats.set(parentKey, stat);
           const rawPrefix = hadExplicit ? explicitPrefixRe.exec(h.raw.trim())[1].replace(/\.$/, '') : null;
-          const dupKey = rawPrefix ? `${chapterNum}:H${h.level}:${rawPrefix}` : null;
-          const isDuplicate = Boolean(dupKey && seenExplicitInChapter.has(dupKey));
-          if (dupKey) seenExplicitInChapter.set(dupKey, i + 1);
-          const mixedChapter = Boolean(chapterHasNumbered.get(chapterNum) && chapterHasUnnumbered.get(chapterNum));
+          const dupKey = rawPrefix ? `${parentKey}:${rawPrefix}` : null;
+          const isDuplicate = Boolean(dupKey && seenExplicitInParent.has(dupKey));
+          if (dupKey) seenExplicitInParent.set(dupKey, i + 1);
           const prefix = [chapterNum, ...subCounters.slice(0, depth)].join('.');
           const nextRaw = `${prefix} ${cleanTitle}`;
           const nextLine = `${'#'.repeat(h.level)} ${nextRaw}`;
-          const errorKind = isDuplicate
-            ? 'duplicate_number'
-            : (hadExplicit ? 'sequence_mismatch' : (mixedChapter ? 'mixed_numbering' : 'unnumbered_style'));
           headingOps.push({
             line: i,
             oldRaw: h.raw,
             newRaw: nextRaw,
             oldLine: outLines[i],
             newLine: nextLine,
-            error: isDuplicate || hadExplicit || mixedChapter,
-            errorKind,
+            parentKey,
+            hadExplicit,
+            isDuplicate,
           });
         }
       }
@@ -482,13 +465,19 @@ export function renumberStory(storyText, options = {}) {
   const anchorMap = new Map();
   const ambiguousAnchors = new Set();
   for (const op of headingOps) {
+    const stat = siblingStats.get(op.parentKey);
+    const mixedSiblings = Boolean(stat?.hasNumbered && stat?.hasUnnumbered);
+    const errorKind = op.isDuplicate
+      ? 'duplicate_number'
+      : (op.hadExplicit ? 'sequence_mismatch' : (mixedSiblings ? 'mixed_numbering' : 'unnumbered_style'));
+    const isError = op.isDuplicate || op.hadExplicit || mixedSiblings;
     if (op.newLine !== op.oldLine) {
       outLines[op.line] = op.newLine;
       changes.push({
         line: op.line + 1,
         kind: 'heading',
-        error: op.error,
-        error_kind: op.errorKind,
+        error: isError,
+        error_kind: errorKind,
         before: op.oldLine,
         after: op.newLine,
       });
@@ -509,7 +498,7 @@ export function renumberStory(storyText, options = {}) {
     }
   }
 
-  // 2) 业务图题顺序重排（仅可见的 Mermaid 围栏与 Markdown 图片；跳过 ASCII text、代码围栏与 HTML 注释内假图）
+  // 2) 自制业务图题顺序重排（可见 Mermaid 围栏与自制业务图；外部/原型图保留原题注与原号，不占业务图序号）
   const fenceStartMap = new Map(doc.fences.map(f => [f.from, f]));
   const figureSpans = [];
   for (let i = 0; i < doc.lines.length; i++) {
@@ -518,7 +507,7 @@ export function renumberStory(storyText, options = {}) {
     const fence = fenceStartMap.get(i);
     if (fence) {
       if (fence.lang === 'mermaid') {
-        figureSpans.push({ chapter: ch, start: fence.from, end: fence.to, kind: 'mermaid', imgLine: null });
+        figureSpans.push({ chapter: ch, start: fence.from, end: fence.to, kind: 'mermaid', role: 'business', imgLine: null });
       }
       i = fence.to;
       continue;
@@ -526,8 +515,10 @@ export function renumberStory(storyText, options = {}) {
     if (doc.fenced.has(i)) continue;
     const visTrimmed = doc.visibleLines[i].trim();
     if (!visTrimmed) continue;
-    if (IMG_LINE_RE.test(visTrimmed)) {
-      figureSpans.push({ chapter: ch, start: i, end: i, kind: 'image', imgLine: i });
+    const imgMatch = IMG_LINE_RE.exec(visTrimmed);
+    if (imgMatch) {
+      const role = classifyStoryImageTarget(imgMatch[4]);
+      figureSpans.push({ chapter: ch, start: i, end: i, kind: 'image', role, imgLine: i });
     }
   }
 
@@ -547,7 +538,15 @@ export function renumberStory(storyText, options = {}) {
     return -1;
   };
 
+  // 先锁定所有来源/原型图的相邻原题注，避免被紧邻业务图误认领
   for (const fig of figureSpans) {
+    if (fig.role !== 'source') continue;
+    const after = findAdjacentCaption(fig.end, 1);
+    if (after >= 0) touchedCaptionLines.add(after);
+  }
+
+  for (const fig of figureSpans) {
+    if (fig.role !== 'business') continue;
     const num = (figCountByChapter.get(fig.chapter) ?? 0) + 1;
     figCountByChapter.set(fig.chapter, num);
     const label = `图 ${fig.chapter}-${num}`;
@@ -561,7 +560,7 @@ export function renumberStory(storyText, options = {}) {
         if (pm) {
           const rest = pm[3].trim();
           const nextAlt = rest ? `${label} ${rest}` : label;
-          const nextLine = `${leadWs}${m[1]}${nextAlt}${m[3]}${m[4]}`;
+          const nextLine = `${leadWs}${m[1]}${nextAlt}${m[3]}${m[5]}`;
           if (nextLine !== orig) {
             outLines[fig.imgLine] = nextLine;
             changes.push({ line: fig.imgLine + 1, kind: 'figure_alt', error: true, error_kind: 'figure_numbering_mismatch', before: orig, after: nextLine });

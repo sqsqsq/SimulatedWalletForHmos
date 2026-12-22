@@ -1,572 +1,191 @@
 /**
- * 业务工程对接层静态合同与分用途评估器（严格只读、零写盘、不执行未知企业脚本）。
+ * 目标仓业务对接脚本（`<ext>/devops/adapters/scripts/`）只读在场检查与唯一用途需求定义。
  *
- * 证据层次分开表达：
- *   1. file_exists / non_empty / executable_non_empty（先剥除 JS 注释再判可执行体，注释写参数绝不充当静态合同）
- *   2. static_interpretable / static_contract（按单脚本可执行入口核静态相容性，不依赖旧错误文案）
- *   3. controlled_contract_verified（仅采信外部传入的受控目录契约实证，本模块不主动运行未知企业脚本）
- *   4. live_verified（仅采信外部传入的获准远端实证，默认 false）
- *
- * 用途严格隔离：局部缺陷仅阻断真正依赖该能力的用途，绝不以全局问题串染其他用途。
+ * 原则：
+ * - 只核对固定路径上的普通文件状态（missing / empty / invalid_type / present），绝不解析 JS 源码猜测行为；
+ * - 绝不主动执行未知外部脚本、不要求凭据、不凭文件存在或注释/常量宣称运行契约已验；
+ * - 实际渠道行为有效性只能由真实使用入口（init / publish --archive / publish --restore）的当次执行与读回证明；
+ * - 未知用途在模块直接调用与 CLI 均显式拒绝，不回退到 general。
  */
-import { lstatSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-const ADAPTER_SCRIPTS_REL = 'adapters/scripts';
-const ADAPTER_FEEDBACK_REL = 'adapters/skills/feedback/SKILL.md';
-
-const PURPOSE_CAPABILITIES = Object.freeze({
-  general: Object.freeze(['fetch', 'credentials']),
-  local_story: Object.freeze([]),
-  archive: Object.freeze(['credentials', 'archive']),
-  restore: Object.freeze(['credentials', 'restore']),
-  policy: Object.freeze([]),
-  validation: Object.freeze([]),
-  tools: Object.freeze([]),
-  usage: Object.freeze([]),
+const CHANNEL_FILES = Object.freeze({
+  story: 'story.js',
+  token: 'token.js',
+  archive: 'archive.js',
+  restore: 'restore.js',
 });
 
-const REGEX_PREV_RE = /(?:^|[\n\r=([{,;:!?&|~^+\-*%<>]|\b(?:return|case|throw|in|of|typeof|void|delete|yield|await|new|else|do))\s*$/;
-
 /**
- * 剥除 JS 单行/块级注释，保留字符串字面量与模板字面量中的内容，避免注释里的参数名或符号名冒充可执行代码。
+ * 唯一用途需求表（`entries.mjs`、`adapt-scan.mjs` 与本模块共用）：
+ * - `general` 仅核基本安装与本项目知识适配，不要求所有本地工程具备外部服务脚本；
+ * - `local_story` / `policy` / `validation` / `tools` / `usage` 不依赖外部渠道脚本；
+ * - `fetch` / `archive` / `restore` 分别显式声明各自所需的渠道脚本。
  */
-function stripJsComments(source) {
-  const text = String(source ?? '');
-  let out = '';
-  let i = 0;
-  const n = text.length;
-  while (i < n) {
-    const ch = text[i];
-    const next = text[i + 1];
-    // 单引号 / 双引号字符串
-    if (ch === '\'' || ch === '"') {
-      const quote = ch;
-      out += ch;
-      i += 1;
-      while (i < n) {
-        const c = text[i];
-        out += c;
-        i += 1;
-        if (c === '\\' && i < n) {
-          out += text[i];
-          i += 1;
-        } else if (c === quote) {
-          break;
-        }
-      }
-      continue;
-    }
-    // 模板字面量
-    if (ch === '`') {
-      out += ch;
-      i += 1;
-      while (i < n) {
-        const c = text[i];
-        out += c;
-        i += 1;
-        if (c === '\\' && i < n) {
-          out += text[i];
-          i += 1;
-        } else if (c === '`') {
-          break;
-        }
-      }
-      continue;
-    }
-    // 单行注释
-    if (ch === '/' && next === '/') {
-      i += 2;
-      while (i < n && text[i] !== '\n') i += 1;
-      continue;
-    }
-    // 块级注释
-    if (ch === '/' && next === '*') {
-      i += 2;
-      while (i < n && !(text[i] === '*' && text[i + 1] === '/')) {
-        if (text[i] === '\n') out += '\n';
-        i += 1;
-      }
-      if (i < n) i += 2;
-      out += ' ';
-      continue;
-    }
-    // 正则字面量（按前导 token 区分除法，防止 /https?:\/\// 被误作注释）
-    if (ch === '/' && next !== '/' && next !== '*' && REGEX_PREV_RE.test(out)) {
-      out += ch;
-      i += 1;
-      let inClass = false;
-      while (i < n) {
-        const c = text[i];
-        out += c;
-        i += 1;
-        if (c === '\\' && i < n) {
-          out += text[i];
-          i += 1;
-        } else if (c === '[') {
-          inClass = true;
-        } else if (c === ']') {
-          inClass = false;
-        } else if (c === '/' && !inClass) {
-          break;
-        } else if (c === '\n') {
-          break;
-        }
-      }
-      continue;
-    }
-    out += ch;
-    i += 1;
+export const PURPOSE_REQUIREMENTS = Object.freeze({
+  general: Object.freeze({ adapters: Object.freeze([]), bindings: Object.freeze([]) }),
+  fetch: Object.freeze({ adapters: Object.freeze(['story', 'token']), bindings: Object.freeze([]) }),
+  local_story: Object.freeze({ adapters: Object.freeze([]), bindings: Object.freeze(['story-write-knowledge', 'story-review']) }),
+  archive: Object.freeze({
+    adapters: Object.freeze(['token', 'archive']),
+    bindings: Object.freeze(['story-policy', 'story-write-knowledge', 'story-review', 'story-archive-action']),
+  }),
+  restore: Object.freeze({ adapters: Object.freeze(['token', 'restore']), bindings: Object.freeze([]) }),
+  policy: Object.freeze({ adapters: Object.freeze([]), bindings: Object.freeze(['story-policy']) }),
+  validation: Object.freeze({ adapters: Object.freeze([]), bindings: Object.freeze(['story-validation']) }),
+  tools: Object.freeze({ adapters: Object.freeze([]), bindings: Object.freeze(['story-local-tool']) }),
+  usage: Object.freeze({ adapters: Object.freeze([]), bindings: Object.freeze(['usage-entry']) }),
+});
+
+export const VALID_PURPOSES = new Set(Object.keys(PURPOSE_REQUIREMENTS));
+
+export function assertValidPurpose(purpose = 'general') {
+  const norm = purpose === undefined || purpose === null ? 'general' : String(purpose).trim();
+  if (!VALID_PURPOSES.has(norm)) {
+    throw new Error(`不支持的 --purpose「${norm}」：有效值为 ${[...VALID_PURPOSES].join('|')}`);
   }
-  return out;
+  return norm;
 }
 
-function inspectOrdinaryFile(absPath, { js = true } = {}) {
-  const st = lstatSync(absPath, { throwIfNoEntry: false });
-  if (!st || st.isSymbolicLink() || !st.isFile()) {
-    return {
-      file_exists: false,
-      non_empty: false,
-      executable_non_empty: false,
-      static_interpretable: false,
-      raw: null,
-      code: '',
-    };
+function inspectFilePresence(absPath) {
+  if (!existsSync(absPath)) return 'missing';
+  try {
+    const st = lstatSync(absPath);
+    if (st.isSymbolicLink() || !st.isFile()) return 'invalid_type';
+    const text = readFileSync(absPath, 'utf8');
+    return text.trim().length > 0 ? 'present' : 'empty';
+  } catch {
+    return 'invalid_type';
   }
-  const raw = readFileSync(absPath, 'utf8');
-  const nonEmpty = raw.trim().length > 0;
-  const code = js ? stripJsComments(raw) : raw;
-  const execNonEmpty = code.trim().length > 0;
-  return {
-    file_exists: true,
-    non_empty: nonEmpty,
-    executable_non_empty: execNonEmpty,
-    static_interpretable: execNonEmpty,
-    raw,
-    code,
-  };
 }
 
-function inspectFetchContract(file, ev = null) {
-  const controlled = ev?.controlled_contract_verified === true;
-  const live = ev?.live_verified === true;
-  if (!file.file_exists) {
-    return {
-      capability: 'fetch',
-      script: 'story.js',
-      file_exists: false,
-      non_empty: false,
-      executable_non_empty: false,
-      static_interpretable: false,
-      static_contract: 'missing',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: '缺少需求系统取材脚本 story.js',
-      unlock_action: '在 adapters/scripts/ 提供实现 fetch --batch-dir 协议的 story.js',
-    };
-  }
-  if (!file.executable_non_empty) {
-    return {
-      capability: 'fetch',
-      script: 'story.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: false,
-      static_interpretable: false,
-      static_contract: 'empty',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: 'story.js 无可执行代码（空白或仅含注释），不能承担取材入口',
-      unlock_action: '在 story.js 实现可执行的 fetch 与 --batch-dir 批次取材协议（注释不能代替实现）',
-    };
-  }
-  const code = file.code;
-  const hasBatchDir = /['"`]--batch-dir['"`]/.test(code);
-  const hasFetchEntry = /['"`]fetch['"`]|\bfetchUpstream\b/.test(code);
-  const hasLegacyOutOnly = /['"`]--out['"`]/.test(code) && !hasBatchDir;
-  if (hasBatchDir && hasFetchEntry) {
-    return {
-      capability: 'fetch',
-      script: 'story.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: true,
-      static_interpretable: true,
-      static_contract: 'static_contract_ok',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: null,
-      unlock_action: null,
-    };
-  }
-  if (hasLegacyOutOnly) {
-    return {
-      capability: 'fetch',
-      script: 'story.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: true,
-      static_interpretable: true,
-      static_contract: 'incompatible',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: 'story.js 仅声明旧 --out 参数而缺少 --batch-dir 批次取材协议支持',
-      unlock_action: '按现行批次取材契约在 story.js 补齐 fetch --batch-dir 支持（凭据在进程内由 token.js 解析）',
-    };
-  }
-  return {
-    capability: 'fetch',
-    script: 'story.js',
-    file_exists: true,
-    non_empty: file.non_empty,
-    executable_non_empty: true,
-    static_interpretable: true,
-    static_contract: 'presence_only',
-    controlled_contract_verified: controlled,
-    live_verified: live,
-    issue: 'story.js 可执行代码未声明 fetch 与 --batch-dir 批次取材协议入口（仅存在非空脚本，不能判为可用）',
-    unlock_action: '在 story.js 可执行代码实现 fetch --batch-dir 批次取材入口并复核',
-  };
-}
-
-function inspectCredentialsContract(file, ev = null) {
-  const controlled = ev?.controlled_contract_verified === true;
-  const live = ev?.live_verified === true;
-  if (!file.file_exists) {
-    return {
-      capability: 'credentials',
-      script: 'token.js',
-      file_exists: false,
-      non_empty: false,
-      executable_non_empty: false,
-      static_interpretable: false,
-      static_contract: 'missing',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: '缺少进程内凭据脚本 token.js',
-      unlock_action: '在 adapters/scripts/ 提供输出有效凭据的 token.js（凭据不经模型或命令行位置参数传递）',
-    };
-  }
-  if (!file.executable_non_empty) {
-    return {
-      capability: 'credentials',
-      script: 'token.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: false,
-      static_interpretable: false,
-      static_contract: 'empty',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: 'token.js 无可执行代码（空白或仅含注释），无法提供进程内凭据入口',
-      unlock_action: '在 token.js 实现可执行的凭据读取与标准输出（或导出）逻辑',
-    };
-  }
-  const hasOutputOrExport = /\b(?:process\.stdout\.write|console\.log|writeSync|module\.exports|exports\.)\b|\bexport\s+(?:default|function|const|async|\{)/.test(file.code);
-  if (hasOutputOrExport) {
-    return {
-      capability: 'credentials',
-      script: 'token.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: true,
-      static_interpretable: true,
-      static_contract: 'static_contract_ok',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: null,
-      unlock_action: null,
-    };
-  }
-  return {
-    capability: 'credentials',
-    script: 'token.js',
-    file_exists: true,
-    non_empty: file.non_empty,
-    executable_non_empty: true,
-    static_interpretable: true,
-    static_contract: 'presence_only',
-    controlled_contract_verified: controlled,
-    live_verified: live,
-    issue: 'token.js 可执行代码未声明凭据标准输出或模块导出入口',
-    unlock_action: '在 token.js 输出纯文本凭据到 stdout 或导出凭据解析入口',
-  };
-}
-
-function inspectArchiveContract(file, ev = null) {
-  const controlled = ev?.controlled_contract_verified === true;
-  const live = ev?.live_verified === true;
-  if (!file.file_exists) {
-    return {
-      capability: 'archive',
-      script: 'archive.js',
-      file_exists: false,
-      non_empty: false,
-      executable_non_empty: false,
-      static_interpretable: false,
-      static_contract: 'missing',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: '缺少归档对接脚本 archive.js（导出 archiveOne）',
-      unlock_action: '如需平台归档，在 adapters/scripts/ 提供导出 archiveOne 的 archive.js（仅本地稿无需配置）',
-    };
-  }
-  if (!file.executable_non_empty) {
-    return {
-      capability: 'archive',
-      script: 'archive.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: false,
-      static_interpretable: false,
-      static_contract: 'empty',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: 'archive.js 无可执行代码（空白或仅含注释），缺少 archiveOne 导出',
-      unlock_action: '在 archive.js 实现并导出 archiveOne 契约入口',
-    };
-  }
-  const code = file.code;
-  const exportsArchiveOne = /\bexports\.archiveOne\s*=/.test(code)
-    || /\bmodule\.exports\s*=\s*\{[^}]*\barchiveOne\b/.test(code)
-    || /\bexport\s+(?:async\s+)?function\s+archiveOne\b/.test(code)
-    || /\bexport\s+(?:const|let|var)\s+archiveOne\b/.test(code)
-    || /\bexport\s*\{[^}]*\barchiveOne\b/.test(code);
-  if (exportsArchiveOne) {
-    return {
-      capability: 'archive',
-      script: 'archive.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: true,
-      static_interpretable: true,
-      static_contract: 'static_contract_ok',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: null,
-      unlock_action: null,
-    };
-  }
-  const hasModuleExports = /\bmodule\.exports\b|\bexports\.|\bexport\s+/.test(code);
-  return {
-    capability: 'archive',
-    script: 'archive.js',
-    file_exists: true,
-    non_empty: file.non_empty,
-    executable_non_empty: true,
-    static_interpretable: true,
-    static_contract: hasModuleExports ? 'incompatible' : 'presence_only',
-    controlled_contract_verified: controlled,
-    live_verified: live,
-    issue: hasModuleExports
-      ? 'archive.js 未导出 archiveOne 契约入口'
-      : 'archive.js 仅存在非空脚本，可执行代码未导出 archiveOne 契约入口',
-    unlock_action: '在 archive.js 导出 archiveOne（含当前目标核对、覆盖前备份与同件读回）',
-  };
-}
-
-function inspectRestoreContract(file, ev = null) {
-  const controlled = ev?.controlled_contract_verified === true;
-  const live = ev?.live_verified === true;
-  if (!file.file_exists) {
-    return {
-      capability: 'restore',
-      script: 'restore.js',
-      file_exists: false,
-      non_empty: false,
-      executable_non_empty: false,
-      static_interpretable: false,
-      static_contract: 'missing',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: '缺少平台恢复对接脚本 restore.js（导出 restoreFromArchive）',
-      unlock_action: '如需平台远端恢复，在 adapters/scripts/ 提供导出 restoreFromArchive 的 restore.js',
-    };
-  }
-  if (!file.executable_non_empty) {
-    return {
-      capability: 'restore',
-      script: 'restore.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: false,
-      static_interpretable: false,
-      static_contract: 'empty',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: 'restore.js 无可执行代码（空白或仅含注释），缺少 restoreFromArchive 导出',
-      unlock_action: '在 restore.js 实现并导出 restoreFromArchive 契约入口',
-    };
-  }
-  const code = file.code;
-  const exportsRestore = /\bexports\.restoreFromArchive\s*=/.test(code)
-    || /\bmodule\.exports\s*=\s*\{[^}]*\brestoreFromArchive\b/.test(code)
-    || /\bexport\s+(?:async\s+)?function\s+restoreFromArchive\b/.test(code)
-    || /\bexport\s+(?:const|let|var)\s+restoreFromArchive\b/.test(code)
-    || /\bexport\s*\{[^}]*\brestoreFromArchive\b/.test(code);
-  if (exportsRestore) {
-    return {
-      capability: 'restore',
-      script: 'restore.js',
-      file_exists: true,
-      non_empty: file.non_empty,
-      executable_non_empty: true,
-      static_interpretable: true,
-      static_contract: 'static_contract_ok',
-      controlled_contract_verified: controlled,
-      live_verified: live,
-      issue: null,
-      unlock_action: null,
-    };
-  }
-  const hasIncompatibleMarker = /\bmodule\.exports\b|\bexports\.|\bexport\s+|\brestoreOne\b/.test(code);
-  return {
-    capability: 'restore',
-    script: 'restore.js',
-    file_exists: true,
-    non_empty: file.non_empty,
-    executable_non_empty: true,
-    static_interpretable: true,
-    static_contract: hasIncompatibleMarker ? 'incompatible' : 'presence_only',
-    controlled_contract_verified: controlled,
-    live_verified: live,
-    issue: hasIncompatibleMarker
-      ? 'restore.js 未导出 restoreFromArchive 契约入口'
-      : 'restore.js 仅存在非空脚本，可执行代码未导出 restoreFromArchive 契约入口',
-    unlock_action: '在 restore.js 导出 restoreFromArchive（按指定原操作核对冲突与读回）',
-  };
-}
-
-function summarizePurpose(purpose, requiredCaps, layers) {
-  if (!requiredCaps.length) {
+function evaluatePurposeFiles(purpose, fileStates, scriptsDirRel) {
+  const reqKeys = PURPOSE_REQUIREMENTS[purpose].adapters;
+  if (!reqKeys.length) {
     return {
       purpose,
-      required: [],
-      ready: true,
+      applicable: false,
       status: 'not_required',
+      files_ready: true,
+      required_files: [],
+      missing_files: [],
+      empty_files: [],
+      invalid_files: [],
+      verification: 'not_applicable',
       gaps: [],
       unlock_actions: [],
-      controlled_contract_verified: true,
-      live_verified: false,
-      note: '当前用途不要求外部需求平台凭据、取件或归档脚本',
     };
   }
-  const reqLayers = requiredCaps.map(c => layers[c]);
-  const allMissing = reqLayers.every(l => l.static_contract === 'missing');
-  const anyMissingOrEmpty = reqLayers.some(l => l.static_contract === 'missing' || l.static_contract === 'empty');
-  const anyUnmet = reqLayers.some(l => l.static_contract !== 'static_contract_ok');
-  const gaps = reqLayers.filter(l => l.static_contract !== 'static_contract_ok').map(l => l.issue).filter(Boolean);
-  const unlockActions = reqLayers.filter(l => l.static_contract !== 'static_contract_ok').map(l => l.unlock_action).filter(Boolean);
-  let status;
-  if (allMissing) status = 'missing';
-  else if (anyMissingOrEmpty) status = 'partial';
-  else if (anyUnmet) status = 'incompatible';
-  else status = 'present';
+  const requiredFiles = reqKeys.map(k => CHANNEL_FILES[k]);
+  const missingFiles = reqKeys.filter(k => fileStates[k] === 'missing').map(k => CHANNEL_FILES[k]);
+  const emptyFiles = reqKeys.filter(k => fileStates[k] === 'empty').map(k => CHANNEL_FILES[k]);
+  const invalidFiles = reqKeys.filter(k => fileStates[k] === 'invalid_type').map(k => CHANNEL_FILES[k]);
+  const presentCount = reqKeys.filter(k => fileStates[k] === 'present').length;
+  const filesReady = presentCount === reqKeys.length;
 
-  const controlledAll = !anyUnmet && reqLayers.every(l => l.controlled_contract_verified);
-  const liveAll = !anyUnmet && reqLayers.every(l => l.live_verified);
+  let status;
+  if (filesReady) status = 'present';
+  else if (missingFiles.length === reqKeys.length) status = 'missing';
+  else if (invalidFiles.length) status = 'invalid_type';
+  else if (presentCount === 0 && emptyFiles.length) status = 'empty';
+  else status = 'partial';
+
+  const gaps = [];
+  if (missingFiles.length) gaps.push(`缺少 ${missingFiles.map(f => `${scriptsDirRel}/${f}`).join('、')}`);
+  if (emptyFiles.length) gaps.push(`空文件 ${emptyFiles.map(f => `${scriptsDirRel}/${f}`).join('、')}`);
+  if (invalidFiles.length) gaps.push(`非普通文件（拒绝链接或目录）${invalidFiles.map(f => `${scriptsDirRel}/${f}`).join('、')}`);
+
   return {
     purpose,
-    required: [...requiredCaps],
-    ready: !anyUnmet,
+    applicable: true,
     status,
+    files_ready: filesReady,
+    required_files: requiredFiles,
+    missing_files: missingFiles,
+    empty_files: emptyFiles,
+    invalid_files: invalidFiles,
+    verification: 'unverified',
     gaps,
-    unlock_actions: unlockActions,
-    controlled_contract_verified: controlledAll,
-    live_verified: liveAll,
-    note: !anyUnmet
-      ? (liveAll
-        ? '当前用途所需对接脚本已核静态相容并具有获准远端实证'
-        : (controlledAll
-          ? '当前用途所需对接脚本已核静态相容与受控契约实证；未执行真实远端读写验证'
-          : '当前用途所需对接脚本已核存在、可执行且静态入口相容；未执行真实远端读写验证'))
-      : null,
+    unlock_actions: gaps.length ? [`按当前环境补齐用途 ${purpose} 所需的非空对接脚本（${scriptsDirRel}/），并通过真实使用入口执行核验`] : [],
   };
 }
 
-/**
- * 评估目标仓 `<ext>/devops/adapters/` 的静态合同与逐用途状态（纯只读）。
- */
-export function evaluateAdapterContract(ownerDir, extDirRel, { purpose = 'general', evidence = null } = {}) {
-  const normPurpose = Object.hasOwn(PURPOSE_CAPABILITIES, purpose) ? purpose : 'general';
-  const scriptsDir = join(ownerDir, ...ADAPTER_SCRIPTS_REL.split('/'));
-  const storyFile = inspectOrdinaryFile(join(scriptsDir, 'story.js'), { js: true });
-  const tokenFile = inspectOrdinaryFile(join(scriptsDir, 'token.js'), { js: true });
-  const archiveFile = inspectOrdinaryFile(join(scriptsDir, 'archive.js'), { js: true });
-  const restoreFile = inspectOrdinaryFile(join(scriptsDir, 'restore.js'), { js: true });
-  const feedbackFile = inspectOrdinaryFile(join(ownerDir, ...ADAPTER_FEEDBACK_REL.split('/')), { js: false });
+export function evaluateAdapterContract(ownerDir, extDirRel, { purpose = 'general' } = {}) {
+  const normPurpose = assertValidPurpose(purpose);
+  const relBase = String(extDirRel ?? 'doc/extensions').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const scriptsDirRel = `${relBase}/devops/adapters/scripts`;
+  const scriptsDirAbs = join(ownerDir, 'adapters', 'scripts');
 
-  const layers = {
-    fetch: inspectFetchContract(storyFile, evidence?.fetch),
-    credentials: inspectCredentialsContract(tokenFile, evidence?.credentials),
-    archive: inspectArchiveContract(archiveFile, evidence?.archive),
-    restore: inspectRestoreContract(restoreFile, evidence?.restore),
+  const files = {
+    story: inspectFilePresence(join(scriptsDirAbs, CHANNEL_FILES.story)),
+    token: inspectFilePresence(join(scriptsDirAbs, CHANNEL_FILES.token)),
+    archive: inspectFilePresence(join(scriptsDirAbs, CHANNEL_FILES.archive)),
+    restore: inspectFilePresence(join(scriptsDirAbs, CHANNEL_FILES.restore)),
   };
+  const feedback = inspectFilePresence(join(ownerDir, 'adapters', 'skills', 'feedback', 'SKILL.md')) === 'present';
 
   const byPurpose = {};
-  for (const [p, reqCaps] of Object.entries(PURPOSE_CAPABILITIES)) {
-    byPurpose[p] = summarizePurpose(p, reqCaps, layers);
+  for (const p of VALID_PURPOSES) {
+    byPurpose[p] = evaluatePurposeFiles(p, files, scriptsDirRel);
   }
   const activeEval = byPurpose[normPurpose];
-  const activeRequiredSet = new Set(activeEval.required);
 
-  // 非当前用途的已存在脚本若静态不兼容，仅列为非阻断提示（advisories），绝不跨用途阻断
   const advisories = [];
-  for (const [cap, info] of Object.entries(layers)) {
-    if (activeRequiredSet.has(cap)) continue;
-    if (info.file_exists && info.static_contract !== 'static_contract_ok' && info.issue) {
-      advisories.push({ capability: cap, script: info.script, static_contract: info.static_contract, issue: info.issue });
+  for (const p of ['fetch', 'archive', 'restore']) {
+    const ev = byPurpose[p];
+    if (!ev.files_ready) {
+      advisories.push({
+        purpose: p,
+        kind: 'files_incomplete',
+        status: ev.status,
+        missing_files: ev.missing_files,
+        empty_files: ev.empty_files,
+        invalid_files: ev.invalid_files,
+        verification: 'unverified',
+        message: `用途 ${p}：${ev.gaps.join('；')}（渠道运行契约未验）`,
+      });
+    } else {
+      advisories.push({
+        purpose: p,
+        kind: 'contract_unverified',
+        status: 'present',
+        verification: 'unverified',
+        message: `用途 ${p} 所需脚本（${ev.required_files.join('、')}）已在场，但仅文件存在不能证明运行契约有效；须由真实使用入口的当次执行与同版读回确认`,
+      });
     }
   }
 
+  let status;
+  if (normPurpose === 'general') {
+    if (files.story === 'present' && files.token === 'present') status = 'present';
+    else if (Object.values(files).every(s => s === 'missing')) status = 'missing';
+    else status = 'partial';
+  } else {
+    status = activeEval.status;
+  }
+
   return {
-    dir: `${extDirRel}/devops/${ADAPTER_SCRIPTS_REL}`,
+    dir: scriptsDirRel,
     purpose: normPurpose,
-    story: storyFile.executable_non_empty,
-    token: tokenFile.executable_non_empty,
-    feedback: feedbackFile.non_empty,
-    status: activeEval.status,
-    verified_live: activeEval.live_verified,
-    controlled_contract_verified: activeEval.controlled_contract_verified,
-    files: {
-      story: { exists: storyFile.file_exists, non_empty: storyFile.non_empty, executable_non_empty: storyFile.executable_non_empty },
-      token: { exists: tokenFile.file_exists, non_empty: tokenFile.non_empty, executable_non_empty: tokenFile.executable_non_empty },
-      archive: { exists: archiveFile.file_exists, non_empty: archiveFile.non_empty, executable_non_empty: archiveFile.executable_non_empty },
-      restore: { exists: restoreFile.file_exists, non_empty: restoreFile.non_empty, executable_non_empty: restoreFile.executable_non_empty },
-      feedback: { exists: feedbackFile.file_exists, non_empty: feedbackFile.non_empty, required: false },
-    },
-    capabilities: {
-      fetch: layers.fetch.static_contract,
-      credentials: layers.credentials.static_contract,
-      archive: layers.archive.static_contract,
-      restore: layers.restore.static_contract,
-    },
-    evidence_layers: {
-      fetch: layers.fetch,
-      credentials: layers.credentials,
-      archive: layers.archive,
-      restore: layers.restore,
-      feedback: {
-        capability: 'feedback',
-        file_exists: feedbackFile.file_exists,
-        non_empty: feedbackFile.non_empty,
-        required: false,
-        note: '可选工具使用反馈入口，独立于业务审查意见，缺件不阻断任何用途',
-      },
-    },
+    status,
+    verification: activeEval.verification,
+    story: files.story === 'present',
+    token: files.token === 'present',
+    archive: files.archive === 'present',
+    restore: files.restore === 'present',
+    feedback,
+    files,
     purpose_evaluation: activeEval,
     by_purpose: byPurpose,
     advisories,
-    note: activeEval.note,
+    note: '只读检查仅报告固定路径上普通文件的缺失、空或在场状态，不从脚本源码推断契约有效性，也不主动运行外部脚本；渠道实际可用性仅由真实使用入口的当次参数、回执与读回判定。',
   };
 }
 
-/**
- * 按指定用途格式化当前真正阻断该用途的对接缺口；非依赖能力的缺陷不阻断。
- */
 export function formatAdapterGap(adapterResult, purpose = adapterResult?.purpose ?? 'general') {
-  const evalForPurpose = adapterResult?.by_purpose?.[purpose] ?? adapterResult?.purpose_evaluation;
-  if (!evalForPurpose || evalForPurpose.ready) return null;
-  const dir = adapterResult?.dir ?? 'adapters/scripts';
-  return `用途 ${evalForPurpose.purpose} 对接未就位（${evalForPurpose.status}，${dir}）：${evalForPurpose.gaps.join('；')}——${evalForPurpose.unlock_actions.join('；')}`;
+  const normPurpose = assertValidPurpose(purpose);
+  const ev = adapterResult?.by_purpose?.[normPurpose] ?? adapterResult?.purpose_evaluation;
+  if (!ev || !ev.applicable || ev.files_ready) return null;
+  return `用途 ${normPurpose} 所需环境对接文件未就位（${ev.status}）：${ev.gaps.join('；')}`;
 }
