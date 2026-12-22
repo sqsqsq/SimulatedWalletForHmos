@@ -146,14 +146,9 @@ function buildConfirmationHandoff(projectRoot, feature, paths, { sessionRef = nu
   let receiptError = null;
   let receiptCandidates = null;
   if (explicitReceipt) {
-    const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt);
-    if (!checked.ok) {
-      receiptError = checked.error;
-    } else if (sessionRef && checked.receipt.session_ref !== sessionRef) {
-      receiptError = `批次回执属于会话 ${checked.receipt.session_ref ?? '无（独立 init）'}，与本轮 --session-ref ${sessionRef} 不一致`;
-    } else {
-      receiptInfo = checked.receipt;
-    }
+    const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt, { expectedSessionRef: sessionRef || null });
+    if (checked.ok) receiptInfo = checked.receipt;
+    else receiptError = checked.error;
   } else if (sessionRef) {
     const found = findMatchingBatchReceipts(projectRoot, paths.featureRoot, feature, sessionRef);
     if (found.matches.length === 1) receiptInfo = found.matches[0];

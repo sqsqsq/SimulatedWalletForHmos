@@ -185,7 +185,7 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
   let verifiedReceipt = null;
   const explicitRec = String(cliReceiptPath ?? data.receipt ?? '').trim();
   if (explicitRec) {
-    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, explicitRec);
+    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, explicitRec, { expectedSessionRef: sessionRef || null });
     if (!checked.ok) problems.push(checked.error);
     else verifiedReceipt = checked.receipt;
   } else if (sessionRef) {
@@ -199,89 +199,130 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
     }
   }
 
-  // 解析显式排除列表（同时支持字符串与 {path, sha256, reason}，可用于本地件或系统回执件）
+  const receiptKeyOf = (it) => (it?.role && it?.ticket ? `system:${it.role}:${it.ticket}` : `system:${it?.origin ?? ''}`);
+  const matchReceiptItems = (spec) => (verifiedReceipt?.items ?? []).filter(it =>
+    it.origin === spec || it.original_path === spec || `${it.role}:${it.ticket}` === spec || it.ticket === spec);
+
+  const resolveEntrySource = (rawKey, wantSha = null) => {
+    const raw = posix(String(rawKey ?? '').trim());
+    if (!raw) return { error: '包含空路径' };
+    if (raw.startsWith('local:')) {
+      const localKey = raw.slice('local:'.length).replace(/^inbox\//, '');
+      const full = keyMap.get(localKey);
+      if (!full) return { error: `引用的本地来源不在当前单收件箱内：${raw}` };
+      const actualSha = sha256Hex(fs.readFileSync(full));
+      if (wantSha && wantSha !== actualSha) return { error: `「${raw}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` };
+      return { kind: 'local', id: `local:${localKey}`, key: localKey, sha256: actualSha, from_receipt: false, receipt_item: null };
+    }
+    if (raw.startsWith('system:') || raw.startsWith('receipt:')) {
+      const stripped = raw.replace(/^(?:system|receipt):/, '');
+      const matches = matchReceiptItems(stripped);
+      if (!matches.length) return { error: `引用的系统来源不在已核回执内：${raw}` };
+      if (matches.length > 1) {
+        return { error: `系统来源「${raw}」匹配到多项（${matches.map(receiptKeyOf).join('、')}），请使用明确来源键` };
+      }
+      const recMatch = matches[0];
+      if (wantSha && wantSha !== recMatch.original_sha256) return { error: `「${raw}」摘要与已核系统回执不一致` };
+      return { kind: 'system', id: receiptKeyOf(recMatch), key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch };
+    }
+    const key = raw.replace(/^inbox\//, '');
+    const full = keyMap.get(key);
+    const recMatches = matchReceiptItems(key);
+    if (full && recMatches.length) {
+      const sysHints = recMatches.map(receiptKeyOf).join('、');
+      return { error: `存在同名本地件与系统回执件「${key}」，请使用明确来源键 local:${key} 或 ${sysHints}` };
+    }
+    if (full) {
+      const actualSha = sha256Hex(fs.readFileSync(full));
+      if (wantSha && wantSha !== actualSha) return { error: `「${key}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` };
+      return { kind: 'local', id: `local:${key}`, key, sha256: actualSha, from_receipt: false, receipt_item: null };
+    }
+    if (recMatches.length === 1) {
+      const recMatch = recMatches[0];
+      if (wantSha && wantSha !== recMatch.original_sha256) return { error: `「${key}」摘要与已核系统回执不一致` };
+      return { kind: 'system', id: receiptKeyOf(recMatch), key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch };
+    }
+    if (recMatches.length > 1) {
+      return { error: `来源「${key}」匹配到多项系统回执（${recMatches.map(receiptKeyOf).join('、')}），请使用明确来源键` };
+    }
+    return { error: `引用的来源不在当前单收件箱或已核系统回执内：${raw}`, not_found: true };
+  };
+
+  // 解析显式排除列表（按明确来源身份键区分本地与系统同名件）
   const excludedMap = new Map();
+  const excludedSlot = (kind, key) => `${kind === 'system' ? 'system' : 'local'}:${key}`;
   const recordExcluded = (rawEntry, fallbackReason = '本轮明确排除') => {
     const rawKey = typeof rawEntry === 'string' ? rawEntry : rawEntry?.path;
-    const key = posix(String(rawKey ?? '').trim()).replace(/^inbox\//, '');
-    if (!key) return;
-    const full = keyMap.get(key);
-    const inRec = !full ? verifiedReceipt?.items?.find(it => it.origin === key || it.original_path.endsWith(`/${key}`)) : null;
-    const diskSha = full ? sha256Hex(fs.readFileSync(full)) : (inRec?.original_sha256 ?? null);
+    const trimmed = posix(String(rawKey ?? '').trim());
+    if (!trimmed) return;
     const wantSha = typeof rawEntry === 'object' && rawEntry?.sha256 ? String(rawEntry.sha256) : null;
-    if (wantSha && diskSha && wantSha !== diskSha) {
-      problems.push(`排除项「${key}」摘要与当前原件不一致（原件已变更，请重新确认）`);
+    const reason = (typeof rawEntry === 'object' && rawEntry?.reason) ? String(rawEntry.reason) : fallbackReason;
+    const resolved = resolveEntrySource(trimmed, wantSha);
+    if (resolved.error) {
+      if (!resolved.not_found) {
+        problems.push(`排除项 ${resolved.error}`);
+        return;
+      }
+      const fallbackKey = trimmed.replace(/^(?:local:|system:|receipt:)/, '').replace(/^inbox\//, '');
+      const fallbackKind = trimmed.startsWith('system:') || trimmed.startsWith('receipt:') ? 'system' : 'local';
+      excludedMap.set(excludedSlot(fallbackKind, fallbackKey), {
+        kind: fallbackKind,
+        id: `${fallbackKind}:${fallbackKey}`,
+        path: fallbackKey,
+        sha256: wantSha,
+        reason,
+      });
       return;
     }
-    excludedMap.set(key, {
-      path: key,
-      sha256: diskSha ?? wantSha,
-      reason: (typeof rawEntry === 'object' && rawEntry?.reason) ? String(rawEntry.reason) : fallbackReason,
-      ...(inRec ? { from_receipt: true, id: inRec.role && inRec.ticket ? `system:${inRec.role}:${inRec.ticket}` : null } : {}),
+    excludedMap.set(excludedSlot(resolved.kind, resolved.key), {
+      kind: resolved.kind,
+      id: resolved.id,
+      path: resolved.key,
+      sha256: resolved.sha256,
+      reason,
+      ...(resolved.from_receipt ? { from_receipt: true } : {}),
     });
   };
   for (const ex of Array.isArray(data.excluded) ? data.excluded : []) recordExcluded(ex);
 
   const normalizedSelected = [];
-  const resolveEntrySource = (rawKey, wantSha = null) => {
-    const key = posix(String(rawKey ?? '').trim()).replace(/^inbox\//, '');
-    if (!key) return { error: '包含空路径' };
-    const full = keyMap.get(key);
-    const inRec = verifiedReceipt?.items?.find(it => it.origin === key || it.original_path.endsWith(`/${key}`));
-    // 若同时存在同名本地件和系统件，显式前缀 `system:` 或 `receipt:` 指系统件，普通相对键指收件箱本地件
-    const forceSystem = key.startsWith('system:') || key.startsWith('receipt:');
-    if (forceSystem) {
-      const stripped = key.replace(/^(?:system|receipt):/, '');
-      const recMatch = verifiedReceipt?.items?.find(it =>
-        it.origin === stripped || `${it.role}:${it.ticket}` === stripped || it.ticket === stripped || it.original_path.endsWith(`/${stripped}`));
-      if (!recMatch) return { error: `引用的系统来源不在已核回执内：${key}` };
-      if (wantSha && wantSha !== recMatch.original_sha256) return { error: `「${key}」摘要与已核系统回执不一致` };
-      return { key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch };
-    }
-    if (full) {
-      const actualSha = sha256Hex(fs.readFileSync(full));
-      if (wantSha && wantSha !== actualSha) return { error: `「${key}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` };
-      return { key, sha256: actualSha, from_receipt: false, receipt_item: null };
-    }
-    if (inRec) {
-      if (wantSha && wantSha !== inRec.original_sha256) return { error: `「${key}」摘要与已核系统回执不一致` };
-      return { key: inRec.origin, sha256: inRec.original_sha256, from_receipt: true, receipt_item: inRec };
-    }
-    return { error: `引用的来源不在当前单收件箱或已核系统回执内：${key}` };
-  };
 
   if (Array.isArray(data.items)) {
-    // 显式全量/指定列表模式（兼容显式 items: [] 全排除）
+    // 显式全量/指定列表模式（兼容显式 items: [] 全排除，支持同一源拆成多个非冲突用途）
     const explicitReceiptOrigins = new Set();
     for (const entry of data.items) {
       const rawKey = typeof entry === 'string' ? entry : entry?.path;
-      const usage = typeof entry === 'object' && entry?.usage ? String(entry.usage).trim() : 'engineering';
-      if (!VALID_USAGES.has(usage)) {
-        problems.push(`--data.items[${rawKey}] 用途非法：${usage}`);
+      const usageList = Array.isArray(entry?.usages)
+        ? entry.usages.map(u => String(u ?? '').trim()).filter(Boolean)
+        : [typeof entry === 'object' && entry?.usage ? String(entry.usage).trim() : 'engineering'];
+      if (!usageList.length || usageList.some(u => !VALID_USAGES.has(u))) {
+        problems.push(`--data.items[${rawKey}] 用途非法：${usageList.join(',')}`);
         continue;
       }
       const wantSha = typeof entry === 'object' && entry?.sha256 ? String(entry.sha256) : null;
       const resolved = resolveEntrySource(rawKey, wantSha);
       if (resolved.error) { problems.push(`--data.items ${resolved.error}`); continue; }
       if (resolved.from_receipt) explicitReceiptOrigins.add(resolved.key);
-      if (usage === 'excluded') {
-        recordExcluded({ path: resolved.key, sha256: resolved.sha256, reason: entry?.reason ?? '本轮明确排除' });
-        continue;
+      for (const usage of usageList) {
+        if (usage === 'excluded') {
+          recordExcluded({ path: `${resolved.kind}:${resolved.key}`, sha256: resolved.sha256, reason: entry?.reason ?? '本轮明确排除' });
+          continue;
+        }
+        if (excludedMap.has(excludedSlot(resolved.kind, resolved.key))) continue;
+        normalizedSelected.push({
+          path: resolved.key,
+          sha256: resolved.sha256,
+          usage,
+          reason: entry?.reason ?? null,
+          from_receipt: resolved.from_receipt,
+          receipt_item: resolved.receipt_item,
+        });
       }
-      if (excludedMap.has(resolved.key)) continue;
-      normalizedSelected.push({
-        path: resolved.key,
-        sha256: resolved.sha256,
-        usage,
-        reason: entry?.reason ?? null,
-        from_receipt: resolved.from_receipt,
-        receipt_item: resolved.receipt_item,
-      });
     }
-    // 若存在已核系统回执且未在 items 中显式指定全部系统件：当且仅当 items 非空且未将所有系统件排除时，补入未排除的回执件（保证历史仅列本地件的 --data 兼容，同时保留全排除 items:[] 语义）
+    // 若存在已核系统回执且 items 非空：补入未显式列出的未排除系统件（保留全排除 items:[] 语义）
     if (verifiedReceipt && data.items.length > 0) {
       for (const recIt of verifiedReceipt.items) {
-        if (explicitReceiptOrigins.has(recIt.origin) || excludedMap.has(recIt.origin)) continue;
+        if (explicitReceiptOrigins.has(recIt.origin) || excludedMap.has(excludedSlot('system', recIt.origin))) continue;
         normalizedSelected.push({
           path: recIt.origin,
           sha256: recIt.original_sha256,
@@ -295,64 +336,75 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
   } else {
     // 默认/差异模式：由脚本从已核系统回执和已归类收件箱自动装配，--data 只表达 overrides / excluded / image_decisions 差异
     const overrideMap = new Map();
+    const recordOverride = (rawKey, usageList, wantSha, reason, label) => {
+      if (!rawKey || !usageList.length || usageList.some(u => !VALID_USAGES.has(u))) {
+        problems.push(`${label} 条目无效：${rawKey ?? ''}`);
+        return;
+      }
+      const resolved = resolveEntrySource(rawKey, wantSha);
+      if (resolved.error) { problems.push(`${label} ${resolved.error}`); return; }
+      const mapKey = excludedSlot(resolved.kind, resolved.key);
+      overrideMap.set(mapKey, { usages: usageList, reason });
+      if (usageList.includes('excluded')) {
+        recordExcluded({ path: `${resolved.kind}:${resolved.key}`, sha256: resolved.sha256, reason: reason ?? '本轮明确排除' });
+      }
+    };
     const rawOverrides = Array.isArray(data.overrides) ? data.overrides : [];
     for (const ov of rawOverrides) {
       const rawKey = typeof ov === 'string' ? ov : ov?.path;
-      const usage = typeof ov === 'object' && ov?.usage ? String(ov.usage).trim() : null;
-      if (!rawKey || !usage || !VALID_USAGES.has(usage)) {
-        problems.push(`--data.overrides 条目无效：${JSON.stringify(ov)}`);
-        continue;
-      }
+      const usageList = Array.isArray(ov?.usages)
+        ? ov.usages.map(u => String(u ?? '').trim()).filter(Boolean)
+        : (typeof ov === 'object' && ov?.usage ? [String(ov.usage).trim()] : []);
       const wantSha = typeof ov === 'object' && ov?.sha256 ? String(ov.sha256) : null;
-      const resolved = resolveEntrySource(rawKey, wantSha);
-      if (resolved.error) { problems.push(`--data.overrides ${resolved.error}`); continue; }
-      const mapKey = `${resolved.from_receipt ? 'receipt' : 'local'}:${resolved.key}`;
-      overrideMap.set(mapKey, { usage, reason: ov?.reason ?? null });
-      if (usage === 'excluded') {
-        recordExcluded({ path: resolved.key, sha256: resolved.sha256, reason: ov?.reason ?? '本轮明确排除' });
-      }
+      recordOverride(rawKey, usageList, wantSha, ov?.reason ?? null, '--data.overrides');
     }
     if (data.usage_overrides && typeof data.usage_overrides === 'object' && !Array.isArray(data.usage_overrides)) {
       for (const [rawKey, usageRaw] of Object.entries(data.usage_overrides)) {
-        const usage = String(usageRaw ?? '').trim();
-        if (!VALID_USAGES.has(usage)) { problems.push(`--data.usage_overrides[${rawKey}] 用途非法：${usage}`); continue; }
-        const resolved = resolveEntrySource(rawKey, null);
-        if (resolved.error) { problems.push(`--data.usage_overrides ${resolved.error}`); continue; }
-        const mapKey = `${resolved.from_receipt ? 'receipt' : 'local'}:${resolved.key}`;
-        overrideMap.set(mapKey, { usage, reason: null });
-        if (usage === 'excluded') recordExcluded({ path: resolved.key, sha256: resolved.sha256, reason: '本轮明确排除' });
+        const usageList = Array.isArray(usageRaw)
+          ? usageRaw.map(u => String(u ?? '').trim()).filter(Boolean)
+          : [String(usageRaw ?? '').trim()];
+        recordOverride(rawKey, usageList, null, null, `--data.usage_overrides[${rawKey}]`);
       }
     }
     // 1) 已核系统回执件
     for (const recIt of verifiedReceipt?.items ?? []) {
-      const ov = overrideMap.get(`receipt:${recIt.origin}`);
-      const usage = ov?.usage ?? 'engineering';
-      if (usage === 'excluded' || excludedMap.has(recIt.origin)) continue;
-      normalizedSelected.push({
-        path: recIt.origin,
-        sha256: recIt.original_sha256,
-        usage,
-        reason: ov?.reason ?? null,
-        from_receipt: true,
-        receipt_item: recIt,
-      });
+      const slot = excludedSlot('system', recIt.origin);
+      const ov = overrideMap.get(slot);
+      const usages = ov?.usages ?? ['engineering'];
+      if (excludedMap.has(slot)) continue;
+      for (const usage of usages) {
+        if (usage === 'excluded') continue;
+        normalizedSelected.push({
+          path: recIt.origin,
+          sha256: recIt.original_sha256,
+          usage,
+          reason: ov?.reason ?? null,
+          from_receipt: true,
+          receipt_item: recIt,
+        });
+      }
     }
     // 2) 收件箱已核本地/系统文件（未归类已在前面被 problems 拦截，绝不默认放行未判断材料）
     for (const [key, full] of [...keyMap.entries()].sort((a, b) => cmpStr(a[0], b[0]))) {
-      const ov = overrideMap.get(`local:${key}`);
+      const slot = excludedSlot('local', key);
+      const ov = overrideMap.get(slot);
       const r = receipts[key];
       const cls = r?.role ?? classify[key] ?? null;
       const defaultUsage = cls === 'IMAGES' ? 'images_only' : 'engineering';
-      const usage = ov?.usage ?? defaultUsage;
-      if (usage === 'excluded' || excludedMap.has(key)) continue;
-      normalizedSelected.push({
-        path: key,
-        sha256: sha256Hex(fs.readFileSync(full)),
-        usage,
-        reason: ov?.reason ?? null,
-        from_receipt: false,
-        receipt_item: null,
-      });
+      const usages = ov?.usages ?? [defaultUsage];
+      if (excludedMap.has(slot)) continue;
+      const fileSha = sha256Hex(fs.readFileSync(full));
+      for (const usage of usages) {
+        if (usage === 'excluded') continue;
+        normalizedSelected.push({
+          path: key,
+          sha256: fileSha,
+          usage,
+          reason: ov?.reason ?? null,
+          from_receipt: false,
+          receipt_item: null,
+        });
+      }
     }
   }
 
@@ -679,12 +731,12 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
       const byInboxPath = new Map(manifest.items.filter(it => it.source?.inbox_path).map(it => [it.source.inbox_path, it]));
       const selectedItems = verifiedSelection.selected_entries.map(ent => {
         if (ent.from_receipt) {
-          const recIt = ent.receipt_item ?? verifiedSelection.receipt?.items?.find(it => it.origin === ent.path || it.original_path.endsWith(`/${ent.path}`));
+          const recIt = ent.receipt_item ?? verifiedSelection.receipt?.items?.find(it => it.origin === ent.path);
           return {
             path: ent.path,
             kind: 'system',
             id: recIt?.role && recIt?.ticket ? `system:${recIt.role}:${recIt.ticket}` : `receipt:${ent.path}`,
-            version: 1,
+            version: recIt?.revision ?? (ent.sha256 ? `sha256:${ent.sha256.slice(0, 12)}` : null),
             role: recIt?.role ?? null,
             ticket: recIt?.ticket ?? null,
             title: recIt?.title ?? null,
@@ -693,6 +745,9 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
             source_kind: recIt?.source_kind ?? recIt?.role ?? null,
             original_path: recIt?.original_path ?? null,
             original_sha256: ent.sha256,
+            readable_path: recIt?.readable_path ?? null,
+            readable_sha256: recIt?.readable_sha256 ?? null,
+            ...(Array.isArray(recIt?.assets) && recIt.assets.length ? { assets: recIt.assets } : {}),
             usage: ent.usage,
             ...(ent.reason ? { reason: ent.reason } : {}),
             from_receipt: true,

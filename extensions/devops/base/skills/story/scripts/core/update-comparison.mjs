@@ -70,7 +70,7 @@ function resolveSystemBatchReceipt(paths, { receiptPath = null, sessionRef = nul
   const missing = [];
   let loaded = null;
   if (receiptPath) {
-    const check = readVerifiedBatchReceipt(paths.root, paths.featureRoot, paths.feature, receiptPath);
+    const check = readVerifiedBatchReceipt(paths.root, paths.featureRoot, paths.feature, receiptPath, { expectedSessionRef: sessionRef || null });
     if (!check.ok) {
       missing.push(`指定系统取材回执不可核实（${receiptPath}）：${check.error ?? '未知原因'}`);
       return { systemFetch: null, missing };

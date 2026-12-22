@@ -191,12 +191,6 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         ws = _make_workspace(self.root / "auto-topup-ws", with_adapters=True)
         sys_dir = self.root / "req-sys-copy"
         shutil.copytree(REQ_SYS_SRC, sys_dir)
-        # 在本地 supplements 放文件，验证外部 fetch-source 绝不把后续本地补件混入本次远端快照
-        later_inbox = ws / "doc" / "features" / "AR90006" / "inbox"
-        later_inbox.mkdir(parents=True, exist_ok=True)
-        for f in AUTO_TOPUP_SUPP.glob("*.docx"):
-            shutil.copy2(f, later_inbox / f.name)
-
         # 主单和关联单由原生受理读回，评审件只进批次，原系统不写。
         (sys_dir / "AR90006/review-feedback.md").write_text("待评审", encoding="utf8")
         git_init_excluding_framework(ws)
@@ -209,6 +203,42 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
                                        "message": {"role": "user", "content": quote}}) + "\n", encoding="utf8")
         env = {"STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir), "CLAUDE_CONFIG_DIR": str(home)}
         harness = ws / "framework/harness"
+        cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+
+        # 返修3：未确认本轮范围前，AR 普通开发请求必须停在 source_selection_required，不直接拉取
+        pre_probe = """
+        const projectRoot = process.argv[1], frameworkRoot = projectRoot + '/framework';
+        const native = name => require('./scripts/utils/' + name + '.ts');
+        (async () => {
+          const prepared = await native('automatic-request').prepareDesignRequestWithSource({
+            projectRoot, frameworkRoot, blueprintId: 'AR90006', sessionRef: process.argv[2] + '#input',
+            designIntent: {user_id: 'input', source: { locator: 'AR90006' }, publication: 'local'}
+          });
+          console.log(JSON.stringify({ waiting: prepared.externalSource?.waiting ?? null, gap: prepared.originGap ?? null }));
+        })().catch(err => { console.error(err); process.exitCode = 1; });
+        """
+        pre_run = _run(["node", "-r", "ts-node/register/transpile-only", "-e", pre_probe, str(ws), str(session)],
+                       harness, env=env)
+        self.assertEqual(0, pre_run.returncode, pre_run.stdout + pre_run.stderr)
+        pre_res = json.loads(pre_run.stdout)
+        self.assertEqual("source_selection_required", (pre_res.get("waiting") or {}).get("reason"), pre_res)
+
+        def confirm_ar(target_ws: Path, sess_path: Path) -> None:
+            tcli = target_ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+            sref = f"{sess_path}#input"
+            r_in = _run(["node", str(tcli), "init", "AR90006", "--session-ref", sref, "--json"], target_ws, env=env)
+            self.assertEqual(0, r_in.returncode, r_in.stdout + r_in.stderr)
+            handoff = json.loads(r_in.stdout)["confirmation_handoff"]
+            r_im = _run(["node", str(tcli), *handoff["next_import_args"]], target_ws, env=env)
+            self.assertEqual(0, r_im.returncode, r_im.stdout + r_im.stderr)
+
+        # 完成本轮仅系统件确认后再向本地 inbox 放入未确认的后续补件，验证 fetch-source 绝不混入未确认补件
+        confirm_ar(ws, session)
+        later_inbox = ws / "doc" / "features" / "AR90006" / "inbox"
+        later_inbox.mkdir(parents=True, exist_ok=True)
+        for f in AUTO_TOPUP_SUPP.glob("*.docx"):
+            shutil.copy2(f, later_inbox / f.name)
+
         probe = """
         const projectRoot = process.argv[1], frameworkRoot = projectRoot + '/framework';
         const native = name => require('./scripts/utils/' + name + '.ts');
@@ -282,6 +312,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             ws = new
             if case == "missing":
                 (sys_dir / "AR90006/design.md").unlink()
+            confirm_ar(ws, session)
             result = _run(["node", "-r", "ts-node/register/transpile-only", "-e", probe, str(ws), str(session)],
                           ws / "framework/harness", env=env)
             self.assertEqual(0, result.returncode, result.stderr)
@@ -342,7 +373,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         prev = ws / "doc/features/AR90006/archive/original.md"
         prev.parent.mkdir(parents=True)
         prev.write_bytes(original)
+        so_req = ws / "doc/features/AR90006/source-only-req.json"
+        so_req.write_text(json.dumps({"intake_context": {"design_intent": {"source_only": True}}}), encoding="utf8")
         payload = {"project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+                   "request_ref": "doc/features/AR90006/source-only-req.json",
                    "blueprint_id": "AR90006", "component_id": "app", "material_dir": "reuse"}
         reuse = _run_hook_fetch(ws, payload, env={"REMOTE_SHA": doc_sha})[1]
         self.assertEqual(baseline, reuse["remote_baseline"])
@@ -1069,6 +1103,9 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
 
         batch1 = ws / "doc/features/AR90006/b1"
         batch1.mkdir(parents=True)
+        (ws / "doc/features/AR90006/req.json").write_text(
+            json.dumps({"intake_context": {"design_intent": {"source_only": True}}}), encoding="utf-8",
+        )
         rc1, res1, err1 = _run_hook_fetch(ws, {
             "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
             "request_ref": "doc/features/AR90006/req.json", "blueprint_id": "AR90006",
@@ -1169,7 +1206,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         session.write_text(json.dumps({
             "type": "user", "uuid": "u1", "sessionId": "s03", "cwd": str(ws),
             "timestamp": "2026-12-19T12:00:00Z",
-            "message": {"role": "user", "content": "请按需求系统的 AR90006 准备设计并给本地 Story 稿。"},
+            "message": {"role": "user", "content": "请只拉取需求系统 AR90006 的材料。"},
         }) + "\n", encoding="utf-8")
         prep_probe = (
             "const [projectRoot, sess] = process.argv.slice(1);"
@@ -1177,7 +1214,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             "(async () => {"
             "  const r = await prepareDesignRequestWithSource({"
             "    projectRoot, frameworkRoot: projectRoot + '/framework', blueprintId: 'AR90006',"
-            "    sessionRef: sess + '#u1', designIntent: { user_id: 'u1', source: { locator: 'AR90006' }, publication: 'local' }"
+            "    sessionRef: sess + '#u1', designIntent: { user_id: 'u1', source: { locator: 'AR90006' }, publication: 'unspecified', source_only: true }"
             "  });"
             "  if (r.originGap || !r.externalSource?.materialization) throw new Error(JSON.stringify(r));"
             "  console.log(JSON.stringify({ requestFile: r.requestFile }));"
@@ -1628,7 +1665,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         pub_set = {p["path"] for p in ext_src.get("publication_sources") or []}
         self.assertTrue(aux_set, "sup.docx 与 old-draft.docx 抽出图片均应进入 material_sources")
         self.assertTrue(any(p.endswith("sup.docx") for p in pub_set), pub_set)
-        self.assertTrue(any(p.endswith("publication/ref-guide.md") for p in pub_set), pub_set)
+        self.assertTrue(any(p.endswith("publication/local/ref-guide.md") for p in pub_set), pub_set)
         self.assertEqual(set(), mat_files & aux_set)
         self.assertEqual(set(), mat_files & pub_set)
         self.assertEqual(set(), aux_set & pub_set)
@@ -1660,20 +1697,53 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual("selection_identity_mismatch", res_cross["reason"], res_cross)
         self.assertEqual("1", count_file.read_text(encoding="utf-8"), "跨会话不匹配时应停在 waiting，不得悄悄回退宽扫描或重拉")
 
+        # 返修3：ctx.source_only 注入不得绕过会话身份校验，且同会话文件不同消息(#u2)也不得借 user_messages 冒用 #u1
+        same_file_other_turn = ws / "doc/features/AR90006/same-file-u2-req.json"
+        same_file_other_turn.write_text(json.dumps({
+            "intake_context": {
+                "session_ref": f"{session}#u2",
+                "user": {"id": "u2", "text": "重新开始另一轮开发"},
+                "user_messages": [
+                    {"id": "u1", "text": "旧轮次"},
+                    {"id": "u2", "text": "重新开始另一轮开发"},
+                ],
+            }
+        }), encoding="utf-8")
+        rc_s2, res_s2, err_s2 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/same-file-u2-req.json",
+            "blueprint_id": "AR90006", "component_id": "AR90006",
+            "material_dir": "doc/features/AR90006/same-file-u2-batch",
+            "source_only": True,
+        }, env=env)
+        self.assertEqual(0, rc_s2, err_s2)
+        self.assertEqual("waiting", res_s2["status"], res_s2)
+        self.assertEqual("selection_identity_mismatch", res_s2["reason"], res_s2)
+        self.assertEqual("1", count_file.read_text(encoding="utf-8"), "ctx.source_only 注入与同会话不同消息均不得绕过校验或触发拉取")
+
+        # 真实 request.json 的 source_only: true 可跨会话独立拉取最新系统件(count -> 2)不带旧补件
+        so_req_cross = ws / "doc/features/AR90006/other-source-only-req.json"
+        so_req_cross.write_text(json.dumps({
+            "intake_context": {
+                "session_ref": f"{session2}#u2",
+                "user": {"id": "u2", "text": "请只拉取 AR90006 的最新系统材料"},
+                "design_intent": {"source_only": True},
+            }
+        }), encoding="utf-8")
         rc_so, res_so, err_so = _run_hook_fetch(ws, {
             "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
-            "request_ref": "doc/features/AR90006/other-req.json",
+            "request_ref": "doc/features/AR90006/other-source-only-req.json",
             "blueprint_id": "AR90006", "component_id": "AR90006",
             "material_dir": "doc/features/AR90006/cross-source-only",
-            "source_only": True,
         }, env=env)
         self.assertEqual(0, rc_so, err_so)
         self.assertEqual("success", res_so["status"], res_so)
-        self.assertEqual("2", count_file.read_text(encoding="utf-8"), "source_only 跨会话可独立拉取最新系统件")
+        self.assertEqual("2", count_file.read_text(encoding="utf-8"), "真实 request.json source_only 跨会话可独立拉取最新系统件")
         cross_mat = json.loads((ws / res_so["materialization"]).read_text(encoding="utf-8"))
         self.assertFalse(any("sup.docx" in str(it.get("origin", {}).get("name", "")) for it in cross_mat["items"]))
 
-        # Step 5: 否定词（不要重新拉取）绝不触发重取（count 保持 2）；显式肯定刷新消息才触发真实重取（count -> 3）
+        # Step 5: 返修3——删除刷新关键词词表：无论消息是否含“不要重新拉取”或“请重新拉取”，fetch-source 均不靠猜词重拉；
+        # 只有经用户授权走 init --session-ref 取新批 + import --receipt 绑定新回执后，再走同一路装配才送达新版！
         neg_req = ws / "doc/features/AR90006/neg-refresh-req.json"
         neg_req.write_text(json.dumps({
             "intake_context": {
@@ -1706,6 +1776,28 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
                 ],
             }
         }), encoding="utf-8")
+        rc_no_guess, res_no_guess, err_no_guess = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/refresh-req.json",
+            "blueprint_id": "AR90006", "component_id": "AR90006",
+            "material_dir": "doc/features/AR90006/no-guess-batch",
+        }, env=env)
+        self.assertEqual(0, rc_no_guess, err_no_guess)
+        self.assertEqual("success", res_no_guess["status"], res_no_guess)
+        self.assertEqual("2", count_file.read_text(encoding="utf-8"), "正式 action 不得因历史消息文本私自发起第二次远端拉取")
+
+        # 真实授权刷新：远端 AR 正文换版 -> story-cli init --session-ref 取新批(count -> 3) -> import --receipt 绑定新回执 -> 同一路装配交付新版(count 保持 3)
+        new_ar_text = "# AR90006 刷新后新版\n\n新增授权刷新后的自动充值上限校验规则。\n"
+        (sys_dir / "AR90006/design.md").write_text(new_ar_text, encoding="utf-8")
+        p_ref_init = _run(["node", str(cli), "init", "AR90006", "--session-ref", session_ref, "--json"], ws, env=env)
+        self.assertEqual(0, p_ref_init.returncode, p_ref_init.stdout + p_ref_init.stderr)
+        ref_init_doc = json.loads(p_ref_init.stdout)
+        self.assertEqual("3", count_file.read_text(encoding="utf-8"))
+        ref_handoff = ref_init_doc["confirmation_handoff"]
+        self.assertEqual(ref_init_doc["batch_receipt_path"], ref_handoff["receipt_path"])
+        p_ref_imp = _run(["node", str(cli), *ref_handoff["next_import_args"], "--data", json.dumps(diff_data, ensure_ascii=False)], ws, env=env)
+        self.assertEqual(0, p_ref_imp.returncode, p_ref_imp.stdout + p_ref_imp.stderr)
+
         rc_ref, res_ref, err_ref = _run_hook_fetch(ws, {
             "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
             "request_ref": "doc/features/AR90006/refresh-req.json",
@@ -1714,7 +1806,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         }, env=env)
         self.assertEqual(0, rc_ref, err_ref)
         self.assertEqual("success", res_ref["status"], res_ref)
-        self.assertEqual("3", count_file.read_text(encoding="utf-8"), "显式要求刷新必须重新拉取远端")
+        self.assertEqual("3", count_file.read_text(encoding="utf-8"), "绑定新回执后同一路装配零额外拉取")
+        ref_mat = json.loads((ws / res_ref["materialization"]).read_text(encoding="utf-8"))
+        ar_ref_item = next(it for it in ref_mat["items"] if it["item_id"] == "ar-AR90006")
+        self.assertIn("新增授权刷新后的自动充值上限校验规则", (ws / ar_ref_item["source_ref"]).read_text(encoding="utf-8"))
 
         # Step 6: 确认后修改本地原件 -> waiting (source_changed_after_confirmation)
         (inbox / "sup.docx").write_bytes((inbox / "sup.docx").read_bytes() + b"tamper")
@@ -1928,6 +2023,168 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual(0, p_sc_ok.returncode, p_sc_ok.stdout + p_sc_ok.stderr)
         formal_mat = ws / json.loads(p_sc_ok.stdout)["materialization"]
         self.assertTrue(formal_mat.exists(), formal_mat)
+
+        # 6) 返修3 反例集：
+        # 6a) 显式 --receipt 跨会话套用 & 独立 init 回执套用 -> import 与 status 均明拒
+        standalone_rec = json.loads(p_standalone.stdout)["batch_receipt_path"]
+        empty_rec = json.loads(p_init2.stdout)["batch_receipt_path"]
+        for bad_rec, desc in ((empty_rec, "跨会话旧回执"), (standalone_rec, "无身份独立 init 回执")):
+            p_bad_imp = _run([
+                "node", str(cli), "import", "--feature", "AR90006",
+                "--session-ref", "sess-new#n9", "--receipt", bad_rec, "--json",
+            ], ws, env=env)
+            self.assertNotEqual(0, p_bad_imp.returncode, f"显式传 {desc} 必须被 import 拒绝：{p_bad_imp.stdout}")
+            p_bad_st = _run([
+                "node", str(cli), "status", "--feature", "AR90006",
+                "--session-ref", "sess-new#n9", "--receipt", bad_rec, "--json",
+            ], ws, env=env)
+            self.assertEqual(0, p_bad_st.returncode, p_bad_st.stdout + p_bad_st.stderr)
+            st_ho = json.loads(p_bad_st.stdout)["confirmation_handoff"]
+            self.assertIsNone(st_ho.get("receipt_path"), f"{desc} 不得进入 receipt_path：{st_ho}")
+            self.assertTrue(st_ho.get("receipt_error"), f"{desc} 须明确报 receipt_error：{st_ho}")
+
+        # 6b) 核 selected_items 系统项版本不再硬写 1（取真实修订或摘要）
+        sel_all = json.loads((ws / "doc/features/AR90006/AR/story-src/materials.json").read_text(encoding="utf-8"))["notes"]["source_selection"]["selected_items"]
+        sys_entry = next(it for it in sel_all if it["kind"] == "system")
+        self.assertNotEqual(1, sys_entry["version"], f"无系统 revision 时不得硬写 1：{sys_entry}")
+        self.assertTrue(str(sys_entry["version"]).startswith("sha256:"), sys_entry)
+
+        # 6c) 同名本地件与系统件（AR-design.md）：裸名明拒并给可复用键；按 local:/system: 精确排除互不误伤
+        (inbox / "AR-design.md").write_text("# 本地同名 AR 设计\n\n本地独有条款。\n", encoding="utf-8")
+        cls_map = json.loads((inbox / ".classify.json").read_text(encoding="utf-8"))
+        cls_map["AR-design.md"] = "AR"
+        (inbox / ".classify.json").write_text(json.dumps(cls_map, ensure_ascii=False), encoding="utf-8")
+        p_amb = _run([
+            "node", str(cli), *handoff2["next_import_args"],
+            "--data", json.dumps({"excluded": ["AR-design.md"]}, ensure_ascii=False),
+        ], ws, env=env)
+        self.assertNotEqual(0, p_amb.returncode, f"同名本地与系统件裸名排除必须报歧义：{p_amb.stdout}")
+        self.assertIn("local:AR-design.md", p_amb.stdout)
+        self.assertIn("system:AR:AR90006", p_amb.stdout)
+
+        p_dis = _run([
+            "node", str(cli), *handoff2["next_import_args"],
+            "--data", json.dumps({"excluded": ["local:AR-design.md"]}, ensure_ascii=False),
+        ], ws, env=env)
+        self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
+        rc_dis, res_dis, err_dis = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/req-empty.json",
+            "blueprint_id": "AR90006", "component_id": "AR90006",
+            "material_dir": "doc/features/AR90006/disambig-batch",
+        }, env=env)
+        self.assertEqual(0, rc_dis, err_dis)
+        self.assertEqual("success", res_dis["status"], res_dis)
+        mat_dis = json.loads((ws / res_dis["materialization"]).read_text(encoding="utf-8"))
+        dis_origins = {it["origin"]["name"] for it in mat_dis["items"]}
+        self.assertIn("AR-design.md", dis_origins, "排除 local:AR-design.md 不得误杀系统 AR-design.md")
+        self.assertNotIn("local-supplements/AR-design.md", dis_origins)
+
+        # 6d) 两子目录同名图片（dirA/pic.png 与 dirB/pic.png，异字节）在 aux-images 下共存且逐字节校验；
+        # 纯文本标 images_only 不进 materialization，只出版单独选定时返回 source_empty
+        png_a = PNG_1X1
+        png_b = PNG_1X1 + b"\x00extra-b"
+        (inbox / "dirA").mkdir(parents=True, exist_ok=True)
+        (inbox / "dirB").mkdir(parents=True, exist_ok=True)
+        (inbox / "dirA/pic.png").write_bytes(png_a)
+        (inbox / "dirB/pic.png").write_bytes(png_b)
+        (inbox / "old-text.md").write_text("# 过期纯文本\n\n绝对不可进入工程物化清单。\n", encoding="utf-8")
+        cls_map.update({"dirA/pic.png": "UX", "dirB/pic.png": "UX", "old-text.md": "RR"})
+        (inbox / ".classify.json").write_text(json.dumps(cls_map, ensure_ascii=False), encoding="utf-8")
+        p_imgs = _run([
+            "node", str(cli), *handoff2["next_import_args"],
+            "--data", json.dumps({
+                "excluded": ["local:AR-design.md"],
+                "overrides": [
+                    {"path": "dirA/pic.png", "usage": "images_only"},
+                    {"path": "dirB/pic.png", "usage": "images_only"},
+                    {"path": "old-text.md", "usage": "images_only"},
+                ],
+            }, ensure_ascii=False),
+        ], ws, env=env)
+        self.assertEqual(0, p_imgs.returncode, p_imgs.stdout + p_imgs.stderr)
+        rc_img, res_img, err_img = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/req-empty.json",
+            "blueprint_id": "AR90006", "component_id": "AR90006",
+            "material_dir": "doc/features/AR90006/two-subdir-imgs",
+        }, env=env)
+        self.assertEqual(0, rc_img, err_img)
+        self.assertEqual("success", res_img["status"], res_img)
+        mat_img = json.loads((ws / res_img["materialization"]).read_text(encoding="utf-8"))
+        self.assertFalse(any("old-text.md" in str(it.get("origin", {}).get("name", "")) for it in mat_img["items"]),
+                         "无图纯文本标 images_only 绝不得将正文放进 materialization")
+        aux_shas = {hashlib.sha256((ws / p).read_bytes()).hexdigest() for p in res_img.get("material_sources") or []}
+        self.assertIn(hashlib.sha256(png_a).hexdigest(), aux_shas, res_img.get("material_sources"))
+        self.assertIn(hashlib.sha256(png_b).hexdigest(), aux_shas, res_img.get("material_sources"))
+        self.assertTrue(any("old-text.md" in str(m.get("kind")) for m in res_img.get("missing_materials") or []), res_img)
+
+        # 仅出版单选 -> waiting(source_empty)
+        p_pub_only = _run([
+            "node", str(cli), *handoff2["next_import_args"],
+            "--data", json.dumps({"items": [{"path": "local:local-eng.md", "usage": "publication_only"}],
+                                  "excluded": ["system:AR:AR90006", "system:SR:SR90006", "system:RR:RR90006"]}, ensure_ascii=False),
+        ], ws, env=env)
+        self.assertEqual(0, p_pub_only.returncode, p_pub_only.stdout + p_pub_only.stderr)
+        rc_po, res_po, err_po = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/req-empty.json",
+            "blueprint_id": "AR90006", "component_id": "AR90006",
+            "material_dir": "doc/features/AR90006/pub-only-batch",
+        }, env=env)
+        self.assertEqual(0, rc_po, err_po)
+        self.assertEqual("waiting", res_po["status"], res_po)
+        self.assertEqual("source_empty", res_po["reason"], res_po)
+
+        # 6e) 系统 Word 标 images_only：从系统 .docx 抽出图片进 material_sources，正文绝不泄漏进 materialization
+        ws_sysdoc = _make_workspace(self.root / "s02-sys-docx-img", with_adapters=True)
+        git_init_excluding_framework(ws_sysdoc)
+        docx_with_imgs = sorted(CAR_KEY_SUPP.glob("*.docx"))[0]
+        sys_docx_bytes = docx_with_imgs.read_bytes()
+        sys_docx_sha = hashlib.sha256(sys_docx_bytes).hexdigest()
+        sr_md_bytes = b"# SR90006 \xe6\x9d\x83\xe5\xa8\x81\xe5\xb7\xa5\xe7\xa8\x8b\xe8\xa7\x84\xe6\xa0\xbc\n\n\xe5\xb7\xa5\xe7\xa8\x8b\xe6\xad\xa3\xe6\x96\x87\xe3\x80\x82\n"
+        sr_md_sha = hashlib.sha256(sr_md_bytes).hexdigest()
+        (ws_sysdoc / "doc/extensions/devops/adapters/scripts/story.js").write_text(
+            "const fs = require('node:fs'), path = require('node:path');\n"
+            "const out = process.argv[process.argv.indexOf('--batch-dir') + 1];\n"
+            f"fs.copyFileSync({json.dumps(str(docx_with_imgs))}, path.join(out, 'AR-proto.docx'));\n"
+            f"fs.writeFileSync(path.join(out, 'SR-spec.md'), Buffer.from({json.dumps(sr_md_bytes.hex())}, 'hex'));\n"
+            "console.log(JSON.stringify({\n"
+            "  mode:'fetch', reqNo:'AR90006', parentNo:'SR90006', success:true, out,\n"
+            "  items:[\n"
+            f"    {{ name:'AR-proto.docx', role:'AR', ticket:'AR90006', status:'fetched', saved:'AR-proto.docx', revision:'AR-rev-9', sha256:{json.dumps(sys_docx_sha)} }},\n"
+            f"    {{ name:'SR-spec.md', role:'SR', ticket:'SR90006', status:'fetched', saved:'SR-spec.md', revision:'SR-rev-2', sha256:{json.dumps(sr_md_sha)} }}\n"
+            "  ]\n"
+            "}));\n",
+            encoding="utf-8",
+        )
+        sd_cli = ws_sysdoc / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+        sd_sess = "sess-sysdoc#d1"
+        p_sd_in = _run(["node", str(sd_cli), "init", "AR90006", "--session-ref", sd_sess, "--json"], ws_sysdoc)
+        self.assertEqual(0, p_sd_in.returncode, p_sd_in.stdout + p_sd_in.stderr)
+        sd_ho = json.loads(p_sd_in.stdout)["confirmation_handoff"]
+        p_sd_im = _run([
+            "node", str(sd_cli), *sd_ho["next_import_args"],
+            "--data", json.dumps({"overrides": [{"path": "system:AR:AR90006", "usage": "images_only"}]}, ensure_ascii=False),
+        ], ws_sysdoc)
+        self.assertEqual(0, p_sd_im.returncode, p_sd_im.stdout + p_sd_im.stderr)
+        sd_req = ws_sysdoc / "doc/features/AR90006/sd-req.json"
+        sd_req.write_text(json.dumps({
+            "intake_context": {"session_ref": sd_sess, "user": {"id": "d1", "text": "AR 仅取图，以 SR 为工程正文"}}
+        }), encoding="utf-8")
+        rc_sd, res_sd, err_sd = _run_hook_fetch(ws_sysdoc, {
+            "project_root": str(ws_sysdoc), "plugin_id": "devops", "locator": "AR90006",
+            "request_ref": "doc/features/AR90006/sd-req.json",
+            "blueprint_id": "AR90006", "component_id": "AR90006",
+            "material_dir": "doc/features/AR90006/sysdoc-batch",
+        })
+        self.assertEqual(0, rc_sd, err_sd)
+        self.assertEqual("success", res_sd["status"], res_sd)
+        sd_mat = json.loads((ws_sysdoc / res_sd["materialization"]).read_text(encoding="utf-8"))
+        sd_origins = [it["origin"]["name"] for it in sd_mat["items"]]
+        self.assertEqual(["SR-spec.md"], sd_origins, f"系统 Word 标 images_only 绝不得把正文装进 materialization：{sd_origins}")
+        sd_aux = res_sd.get("material_sources") or []
+        self.assertTrue(any("aux-images/system/AR-proto.docx/" in p for p in sd_aux), f"系统 Word 图片应抽出进 aux-images：{sd_aux}")
         saved_bytes = formal_mat.read_bytes()
 
         bad_scope = [{"item_id": "INVALID ID WITH SPACES!", "kind": "requirement", "source": "doc/features/AR90006/AR/story-src/upstream.md",
