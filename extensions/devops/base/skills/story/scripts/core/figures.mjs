@@ -94,8 +94,21 @@ function formOf(block) {
   return null;
 }
 
-function inspect(featureRoot, rawOverride = undefined) {
-  const raw = rawOverride !== undefined ? rawOverride : readOr(path.join(featureRoot, 'AR', 'story.md'));
+function normalizeStoryTarget(featureRoot, storyRel = 'AR/story.md') {
+  const clean = String(storyRel ?? 'AR/story.md').replace(/\\/g, '/').trim() || 'AR/story.md';
+  if (clean === 'AR/story.md') return clean;
+  if (!/^AR\/story-src\/updates\/[A-Za-z0-9._-]+\/candidates\/[^/\\]+\.md$/.test(clean)) {
+    throw new Error(`view --candidate 仅允许指向本轮授权候选正文（AR/story-src/updates/<id>/candidates/*.md）：${clean}`);
+  }
+  const abs = resolveAuthorizedPath(featureRoot, [featureRoot], path.resolve(featureRoot, clean));
+  const expected = path.relative(fs.realpathSync(featureRoot), abs).split(path.sep).join('/');
+  if (expected !== clean) throw new Error(`拒绝通过链接访问候选正文：${clean}`);
+  return clean;
+}
+
+function inspect(featureRoot, rawOverride = undefined, storyRel = 'AR/story.md') {
+  const targetRel = normalizeStoryTarget(featureRoot, storyRel);
+  const raw = rawOverride !== undefined ? rawOverride : readOr(path.join(featureRoot, ...targetRel.split('/')));
   if (raw === null) return { raw };
   const lines = raw.split(/\r?\n/);
   const { spans: blocks, problems } = markPairs(lines, FIGURE_MARK, '图块');
@@ -191,8 +204,8 @@ function svgGap(featureRoot, id, expectedMmd = null) {
 }
 
 // 先保留已分配的图号，再按正文顺序为普通围栏分配。查询和实际动作使用同一现场。
-function viewPlan(featureRoot,raw,extraIds) {
-  const v=inspect(featureRoot,raw);
+function viewPlan(featureRoot,raw,extraIds,storyRel='AR/story.md') {
+  const v=inspect(featureRoot,raw,storyRel);
   if (v.raw===null) return {...v,blocks:[],problems:[]};
   const plain=diagrams(v.lines,v.blocks).filter(f=>!f.prepared)
     .map(f=>({...f,form:'mermaid',src:lf(readOr(srcPath(featureRoot,f.id)))}));
@@ -239,8 +252,8 @@ function viewPlan(featureRoot,raw,extraIds) {
   return v;
 }
 
-export function readingWork(featureRoot,rawOverride=undefined,{extraFigureIds=null}={}) {
-  const {blocks,problems}=viewPlan(featureRoot,rawOverride,extraFigureIds);
+export function readingWork(featureRoot,rawOverride=undefined,{extraFigureIds=null,storyRel='AR/story.md'}={}) {
+  const {blocks,problems}=viewPlan(featureRoot,rawOverride,extraFigureIds,storyRel);
   const figures=blocks.map(b=>b.info);
   const items=figures.filter(f=>f.state!=='inline' && !(f.state==='no-svg' && f.form==='mermaid'))
     .map(({id,line,form,state,reason,display_ready})=>({id,line,form,state,reason,display_ready,display_state:state}));
@@ -250,13 +263,14 @@ export function readingWork(featureRoot,rawOverride=undefined,{extraFigureIds=nu
     next:gaps.length ? gaps.join('。') : null};
 }
 
-export function switchView(featureRoot,mode,{id='',figureEligibility=null,recoverFromMirror=false,syncFrom=null,expectedStorySha=null,expectedMirrorSha=null}={}) {
+export function switchView(featureRoot,mode,{id='',figureEligibility=null,recoverFromMirror=false,syncFrom=null,expectedStorySha=null,expectedMirrorSha=null,storyRel='AR/story.md'}={}) {
   const out={changed:false,problems:[],notes:[],kept:[],counts:{mermaid:0,svg:0},writes:[]};
   if (!['prepare','mermaid','svg','toggle'].includes(mode)) throw new Error('未知显示方式 '+mode);
   if (syncFrom && !['story', 'mirror'].includes(syncFrom)) throw new Error('无效同步方向 ' + syncFrom + '（仅支持 story 或 mirror）');
-  const v=viewPlan(featureRoot);
+  const targetRel = normalizeStoryTarget(featureRoot, storyRel);
+  const v=viewPlan(featureRoot,undefined,null,targetRel);
   if (v.raw===null) {
-    if (mode!=='mermaid') out.problems.push('AR/story.md 不在');
+    if (mode!=='mermaid') out.problems.push(`${targetRel} 不在`);
     return out;
   }
   const selected=v.blocks.filter(b=>!id || b.id===id);
@@ -337,15 +351,15 @@ export function switchView(featureRoot,mode,{id='',figureEligibility=null,recove
   }
   if (out.problems.length) return {...out,notes:[]};
   const after=chunks.join('');
-  if (after!==v.raw) writes.push(['AR/story.md',after]);
+  if (after!==v.raw) writes.push([targetRel,after]);
   for (const [rel,text] of writes) {
     const file=path.join(featureRoot,rel);
     if (path.relative(fs.realpathSync(featureRoot),resolveAuthorizedPath(featureRoot,[featureRoot],file)).split(path.sep).join('/')!==rel)
       throw new Error('拒绝通过链接覆盖 '+rel);
     const before=fs.existsSync(file)?fs.readFileSync(file):null;
-    if (rel==='AR/story.md' && before?.toString('utf8')!==v.raw)
+    if (rel===targetRel && before?.toString('utf8')!==v.raw)
       throw new Error('正文在准备期间已变，请保留现场并重新查询');
-    if (rel!=='AR/story.md') {
+    if (rel!==targetRel) {
       const selectedSource=selected.find(b=>b.info.paths.source===rel);
       if ((before && !selectedSource.prepared) || lf(before?.toString('utf8') ?? null)!==selectedSource.src)
         throw new Error('图源在准备期间已变，请重新核对 '+rel);

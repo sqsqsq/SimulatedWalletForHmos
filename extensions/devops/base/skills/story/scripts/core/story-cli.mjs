@@ -12,15 +12,15 @@ import { checkFile } from './story-check.mjs';
 import { readingWork, switchView, structureSource } from './figures.mjs';
 import { publicationStatus, publish } from './publish.mjs';
 import { recordUsage, finalizeUsage } from './usage.mjs';
-import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
+import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateApply, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
 
 const COMMANDS = {
   init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>] [--session-ref <起始引用>]',
   status: '--feature <编号> [--request-file <原请求>] [--session-ref <起始引用>] [--receipt <回执路径>]（只读，含真实输出根、盘点与本轮确认定位）',
   import: '--feature <编号> [--session-ref <起始引用>] [--receipt <回执路径>] [--request-file <原请求>] [--data <差异JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
-  view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--sync story|mirror]',
-  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|close|restore [--session-ref <起始引用>] [--receipt <回执路径>] [--renumber] [--candidate <候选路径>] [--request <原话>] [--data <JSON或文件>]',
+  view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--candidate <候选正文>] [--sync story|mirror]',
+  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|apply|close|restore [--session-ref <起始引用>] [--receipt <回执路径>] [--renumber] [--candidate <候选路径>] [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
   publish: '--feature <编号> --status|--archive [--request-file <原请求>] [--sha256 <摘要>] [--selection-sha256 <集合摘要>] [--confirm-remote <JSON>]|--restore [--request-file <原请求>] [--archive-id <归档号>] [--cancel-conflict <版本>]',
   usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --direct (--request-file <原请求>|--feature <编号>) --evidence <检查结果>) [--candidate <路径>]',
@@ -393,6 +393,14 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
       return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef });
     }
     case 'feedback': return updateFeedback(paths, id, data);
+    case 'apply': {
+      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
+      return updateApply(paths, id, {
+        candidatePath: candidatePath || data.author_candidate || null,
+        baseSha: data.base_sha256 || null,
+        hostContext,
+      });
+    }
     case 'restore': return updateRestore(paths, id);
     case 'close': {
       const result = updateClose(paths, id, data);
@@ -590,14 +598,16 @@ async function run() {
   if (cmd === 'view') {
     if (flags.has('--id') || values.get('--id') === '') return fail('invalid_figure_id', '缺图号，请先查 view --mode status');
     const mode = values.get('--mode') ?? 'status';
+    const storyRel = values.get('--candidate') || 'AR/story.md';
     const result = mode === 'status'
-      ? readingWork(paths.featureRoot)
+      ? readingWork(paths.featureRoot, undefined, { storyRel })
       : switchView(paths.featureRoot, mode, {
           id: values.get('--id'),
           recoverFromMirror: flags.has('--recover-mirror'),
           syncFrom: values.get('--sync') || null,
           expectedStorySha: values.get('--expected-story-sha') || null,
           expectedMirrorSha: values.get('--expected-mirror-sha') || null,
+          storyRel,
         });
     return { feature_dir: paths.featureRel, ...result };
   }

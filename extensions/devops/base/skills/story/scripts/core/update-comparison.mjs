@@ -209,6 +209,8 @@ export function compareUpdateBaseline(paths, {
       changed.push({ kind: 'story', path: STORY, reason: '原正文在当前工作区缺失', before_sha256: baseStorySha, current_sha256: null });
     }
 
+    const closedStoryEqBefore = Boolean(baseStorySha && hashOf(lastClosedRecord.before?.[STORY]) === baseStorySha);
+    const noAssetOwnedAfter = !Object.keys(lastClosedRecord.ownedAfter ?? {}).some(k => k !== STORY);
     if (Array.isArray(lastClosedRecord.closed_figures)) {
       const baseMap = new Map(lastClosedRecord.closed_figures.filter(a => a?.path).map(a => [a.path, a.sha256]));
       const curMap = new Map(currentAssets.map(a => [a.path, a.sha256]));
@@ -221,8 +223,8 @@ export function compareUpdateBaseline(paths, {
       for (const [p, prevSha] of baseMap) {
         if (!curMap.has(p)) changed.push({ kind: 'figure', path: p, reason: '原引用图已移除或不再引用', before_sha256: prevSha, current_sha256: null });
       }
-    } else if (Array.isArray(lastClosedRecord.originalAssets) && currentStorySha === baseStorySha && !Object.keys(lastClosedRecord.ownedAfter ?? {}).some(k => k !== STORY)) {
-      // 兼容旧版未保存 closed_figures 且正文与图均无写后变更的历史记录：仅用其可证明的 originalAssets
+    } else if (Array.isArray(lastClosedRecord.originalAssets) && closedStoryEqBefore && noAssetOwnedAfter) {
+      // 兼容旧版未保存 closed_figures 且可证明关闭正文相对写前未变、无相关资产写后变更的历史记录：仅用其可证明的 originalAssets
       const baseMap = new Map(lastClosedRecord.originalAssets.filter(a => a?.path).map(a => [a.path, a.sha256]));
       const curMap = new Map(currentAssets.map(a => [a.path, a.sha256]));
       for (const [p, curSha] of curMap) {
@@ -333,8 +335,8 @@ export function compareUpdateBaseline(paths, {
     for (const item of systemFetch.fetched) {
       const isDeliveryReturn = systemFetch.delivery_return && (item.role === 'AR' || item.name === 'AR-design.md');
       const prevSha = prevSysByKey.get(item.name) ?? (item.role && item.ticket ? prevSysByKey.get(`system:${item.role}:${item.ticket}`) : null);
-      if (!isDeliveryReturn && prevSha && item.sha256 && prevSha === item.sha256) {
-        unchanged.push({ kind: 'system_fetch', path: item.saved ?? item.name, sha256: item.sha256 });
+      if (prevSha && item.sha256 && prevSha === item.sha256) {
+        unchanged.push({ kind: isDeliveryReturn ? 'delivery_return' : 'system_fetch', path: item.saved ?? item.name, sha256: item.sha256 });
       } else {
         changed.push({
           kind: isDeliveryReturn ? 'delivery_return' : 'system_fetch',

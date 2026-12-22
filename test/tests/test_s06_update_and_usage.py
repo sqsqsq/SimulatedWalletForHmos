@@ -34,6 +34,17 @@ class Update(unittest.TestCase):
         flag = ["--data",json.dumps(data,ensure_ascii=False)] if data is not None else []
         return invoke(self.root,"update","--feature",self.feature,"--update-id",uid,"--action",name,*args,*flag,ok=ok)
 
+    def candidate(self, uid="round1"):
+        return self.home / "AR/story-src/updates" / uid / "candidates/story.md"
+
+    def apply_story(self, content, uid="round1"):
+        cand = self.candidate(uid)
+        if isinstance(content, bytes):
+            cand.write_bytes(content)
+        else:
+            cand.write_text(content, encoding="utf8")
+        return self.action("apply", uid=uid)
+
     def test_material_opinion_and_decision(self):
         files = REPO_ROOT/"test/cases/auto-topup/update-inputs"
         shutil.copytree(files,self.root/"batch")
@@ -55,7 +66,7 @@ class Update(unittest.TestCase):
         (self.root/"decision.md").write_text("本单确认单日 300 元。",encoding="utf8")
         self.action("feedback",data={**decision,"authority":"decision.md"})
         self.assertTrue(self.action("close",data={},ok=False)["pending"])
-        self.story.write_text(self.story.read_text(encoding="utf8").replace("200","300"),encoding="utf8")
+        self.apply_story(self.story.read_text(encoding="utf8").replace("200","300"))
         done = self.action("close",data={STORY:{"sha256":sha(self.story)}})
         self.assertEqual("closed",done["status"])
         self.assertEqual(sha(self.story),done["ownedAfter"][STORY])
@@ -140,7 +151,7 @@ class Update(unittest.TestCase):
         new = art.parent/"added.png"
         targets = {p.relative_to(self.home).as_posix():p for p in (self.story,mirror,art,pic,new)}
         self.action("inputs","--request","更新图和限额",data={"targets":list(targets)})
-        self.story.write_bytes(old[0].replace(b"200",b"300"))
+        self.apply_story(old[0].replace(b"200",b"300"))
         mirror.write_bytes(old[2].replace(b"LR",b"TD"))
         art.write_text(bound_svg(mirror, '<image href="asset.png"/>').replace("400","450"),encoding="utf8")
         new.write_bytes(old[3])
@@ -238,7 +249,7 @@ class Update(unittest.TestCase):
         data={"sources":["feedback.md"],"base":"submitted.md","opinions":[
             {"kind":"behavior","text":"改为 300","anchor":"单日上限","external":True}]}
         self.action("inputs","--request","核对批注",data=data)
-        self.story.write_bytes(self.story.read_bytes().replace(b"200",b"300"))
+        self.candidate().write_bytes(self.story.read_bytes().replace(b"200",b"300"))
         def decide(ref,ok):
             return self.action("feedback",data={"index":0,"outcome":"accepted","reason":"按原决定","authority":ref},ok=ok)
         attempted=self.story.relative_to(self.root).as_posix()
@@ -253,6 +264,7 @@ class Update(unittest.TestCase):
         proof=self.root/"decision.md"
         proof.write_bytes(incoming.read_bytes())  # 两份独立原件允许采纳同一原话
         decide("decision.md",True)
+        self.action("apply")
         changed={STORY:{"sha256":sha(self.story)}}
         proof.write_bytes(b"new revision")
         self.assertTrue(self.action("prepare")["opinions"][0]["pending"])
@@ -270,7 +282,7 @@ class Update(unittest.TestCase):
             {"text":"统一措辞","anchor":"单日上限","kind":"wording"}]})
         self.assertEqual("author",plain["opinions"][0]["route"])
         self.action("feedback",uid="wording",data={"index":0,"outcome":"accepted","reason":"措辞调整"})
-        self.story.write_bytes(self.story.read_bytes().replace("单日上限".encode(),"每日上限".encode()))
+        self.apply_story(self.story.read_bytes().replace("单日上限".encode(),"每日上限".encode()), uid="wording")
         self.assertEqual("closed",self.action("close",uid="wording",data={STORY:{"sha256":sha(self.story)}})["status"])
 
     def test_restore_shared_dependency_preserves_both_versions(self):
@@ -285,7 +297,7 @@ class Update(unittest.TestCase):
         before=self.story.read_bytes()+b"\n\n![original](figures/original.svg)\n"
         self.story.write_bytes(before)
         self.action("inputs","--request","更新说明和示意图",data={"targets":[STORY,"AR/figures/shared.png"]})
-        self.story.write_bytes(before.replace(b"200",b"300"))
+        self.apply_story(before.replace(b"200",b"300"))
         shared.write_bytes(new)
         self.action("close",data={STORY:{"sha256":sha(self.story)},"AR/figures/shared.png":{"sha256":sha(shared)}})
         manual=folder/"manual.svg"
@@ -313,7 +325,7 @@ class Update(unittest.TestCase):
         nested.write_text(svg('<image href="shared.png"/>'),encoding="utf8")
         self.story.write_bytes(before)
         self.action("inputs","--request","只改限额与图片",uid="second",data={"targets":[STORY,"AR/figures/shared.png"]})
-        self.story.write_bytes(before.replace(b"200",b"300"))
+        self.apply_story(before.replace(b"200",b"300"), uid="second")
         shared.write_bytes(new)
         self.action("close",uid="second",data={STORY:{"sha256":sha(self.story)},"AR/figures/shared.png":{"sha256":sha(shared)}})
         self.story.write_bytes(self.story.read_bytes().replace(b"original.svg",b"manual.svg"))
@@ -329,18 +341,24 @@ class Update(unittest.TestCase):
         self.assertIn("base", ext_example)
         self.assertTrue(ext_example["opinions"][0]["external"])
         self.assertIn("version", ext_example["opinions"][0])
+        self.assertIn("author_candidate", close[STORY])
+        self.assertIn("--action apply", doc)
         request=re.search(r'--action inputs --request "([^"]+)"',doc)[1]
         self.story.write_text(DRAFT+"\n返回列表\n",encoding="utf8")
-        self.action("inputs","--request",request,data=inputs)
+        prep_in=self.action("inputs","--request",request,data=inputs)
         ready=self.action("prepare")
         self.assertEqual("author",ready["opinions"][feedback["index"]]["route"])
         self.action("feedback",data=feedback)
-        self.story.write_bytes(self.story.read_bytes().replace("返回列表".encode(),"返回清单".encode()))
+        cand=self.home/prep_in["candidate_path"]
+        self.assertTrue(cand.is_file(), "inputs 必须使用前像 B 初始化候选 A")
+        cand.write_bytes(cand.read_bytes().replace("返回列表".encode(),"返回清单".encode()))
+        ap=self.action("apply")
+        self.assertTrue(ap["applied"], ap)
         current=self.action("prepare")["current"]
         self.assertEqual(sha(self.story),current[STORY])
-        close[STORY]["sha256"]=current[STORY]
+        close[STORY]["base_sha256"]=prep_in["before"][STORY]
         result=self.action("close",data=close)
-        self.assertEqual({STORY:current[STORY]},result["ownedAfter"])
+        self.assertEqual({STORY:sha(cand)},result["ownedAfter"])
         self.assertEqual("closed",result["status"])
         self.assertTrue(result["usage"]["recorded"])
         self.assertFalse((self.home/"AR/story-src/publish.json").exists())
@@ -350,7 +368,7 @@ class Update(unittest.TestCase):
         doc_b = self.home/"AR/story-src/doc-refresh.md"
         targets = [STORY, "AR/story-src/doc-refresh.md"]
         self.action("inputs", "--request", "同步甲乙两文件", uid="conflict1", data={"targets": targets})
-        self.story.write_text(self.story.read_text(encoding="utf8").replace("200", "300"), encoding="utf8")
+        self.apply_story(self.story.read_text(encoding="utf8").replace("200", "300"), uid="conflict1")
         sha_a1 = sha(self.story)
         first = self.action("close", uid="conflict1", data={STORY: {"sha256": sha_a1}}, ok=False)
         self.assertEqual("open", first["status"])
@@ -380,7 +398,7 @@ class Update(unittest.TestCase):
         doc_b.unlink()
         self.story.write_text(DRAFT + "\n单日上限 200 元。\n", encoding="utf8")
         self.action("inputs", "--request", "分步交付甲乙", uid="clean1", data={"targets": targets})
-        self.story.write_text(DRAFT + "\n单日上限 350 元。\n", encoding="utf8")
+        self.apply_story(DRAFT + "\n单日上限 350 元。\n", uid="clean1")
         sha_clean_a = sha(self.story)
         partial = self.action("close", uid="clean1", data={STORY: {"sha256": sha_clean_a}}, ok=False)
         self.assertEqual("open", partial["status"])
@@ -411,7 +429,7 @@ class Update(unittest.TestCase):
         self.assertIsNone(step1["ownedAfter"]["AR/figures/obsolete.png"])
         # 现场又被人重建同名文件
         obsolete.write_bytes(b"human-recreated-bytes")
-        self.story.write_text(DRAFT + "\n单日上限 400 元。\n", encoding="utf8")
+        self.apply_story(DRAFT + "\n单日上限 400 元。\n", uid="del1")
         step2 = self.action(
             "close", uid="del1",
             data={STORY: {"sha256": sha(self.story)}, "AR/figures/obsolete.png": {"sha256": sha(obsolete)}},
@@ -441,7 +459,7 @@ class Update(unittest.TestCase):
         part_bytes = (REPO_ROOT/"test/cases/car-key-sharing/visual-sources/key-card-detail.png").read_bytes()
         targets = [STORY, "AR/figures/detail.svg", "AR/figures/unused.svg", "AR/figures/part.png"]
         self.action("inputs", "--request", "更新限额并新增详图与草图", uid="fence1", data={"targets": targets})
-        self.story.write_bytes(before_bytes.replace(b"\xe5\x8d\x95\xe6\x97\xa5\xe4\xb8\x8a\xe9\x99\x90 200", b"\xe5\x8d\x95\xe6\x97\xa5\xe4\xb8\x8a\xe9\x99\x90 300"))
+        self.apply_story(before_bytes.replace(b"\xe5\x8d\x95\xe6\x97\xa5\xe4\xb8\x8a\xe9\x99\x90 200", b"\xe5\x8d\x95\xe6\x97\xa5\xe4\xb8\x8a\xe9\x99\x90 300"), uid="fence1")
         part.write_bytes(part_bytes)
         detail.write_text(svg('<image href="part.png"/>'), encoding="utf8")
         unused.write_text(svg(), encoding="utf8")
@@ -533,7 +551,7 @@ class Update(unittest.TestCase):
         ref_svg.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>v1</text></svg>\n", encoding="utf8")
         self.story.write_text(self.story.read_text(encoding="utf8") + "\n![参考图](figures/publish/ref-only.svg)\n", encoding="utf8")
         self.action("inputs", "--request", "仅改正文不动图", uid="asset-drift", data={"targets": [STORY]})
-        self.story.write_text(self.story.read_text(encoding="utf8") + "\n正文小改。\n", encoding="utf8")
+        self.apply_story(self.story.read_text(encoding="utf8") + "\n正文小改。\n", uid="asset-drift")
         ref_svg.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>v2-outside-target</text></svg>\n", encoding="utf8")
         drift_close = self.action("close", uid="asset-drift", ok=False, data={STORY: {"sha256": sha(self.story)}})
         self.assertNotEqual("closed", drift_close["status"], drift_close)
@@ -719,7 +737,7 @@ class Update(unittest.TestCase):
         self.action("inputs", "--request", "采纳改词", uid="acc-ok",
                     data={"opinions": [{"text": "单日上限改为每日上限", "anchor": "单日上限", "kind": "wording"}]})
         self.action("feedback", uid="acc-ok", data={"index": 0, "outcome": "accepted", "reason": "统一措辞"})
-        self.story.write_text(base_text.replace("单日上限 200 元。", "每日上限 200 元。"), encoding="utf8")
+        self.apply_story(base_text.replace("单日上限 200 元。", "每日上限 200 元。"), uid="acc-ok")
         p_acc = self.action("prepare", uid="acc-ok")
         self.assertFalse(p_acc["opinions"][0]["pending"], "获准 accepted 改写同段不应误判失效")
         c_acc = self.action("close", uid="acc-ok", data={STORY: {"sha256": sha(self.story)}})
@@ -744,7 +762,7 @@ class Update(unittest.TestCase):
 
         # 轮 1：仅在正文新增对既有图 f2.svg 的引用并关闭（不修改 f2 文件本身）
         self.action("inputs", "--request", "增加已有图引用", uid="r-fig1", data={"targets": [STORY]})
-        self.story.write_text(DRAFT + "\n![图一](figures/f1.svg)\n![图二](figures/f2.svg)\n", encoding="utf8")
+        self.apply_story(DRAFT + "\n![图一](figures/f1.svg)\n![图二](figures/f2.svg)\n", uid="r-fig1")
         c1 = self.action("close", uid="r-fig1", data={STORY: {"sha256": sha(self.story)}})
         self.assertEqual("closed", c1["status"])
 
@@ -755,7 +773,7 @@ class Update(unittest.TestCase):
 
         # 轮 2：取消对 f1.svg 的引用（但不删除磁盘文件），关闭后再查 status 不重报移除
         self.action("inputs", "--request", "取消旧图引用", uid="r-fig2", data={"targets": [STORY]})
-        self.story.write_text(DRAFT + "\n![图二](figures/f2.svg)\n", encoding="utf8")
+        self.apply_story(DRAFT + "\n![图二](figures/f2.svg)\n", uid="r-fig2")
         c2 = self.action("close", uid="r-fig2", data={STORY: {"sha256": sha(self.story)}})
         self.assertEqual("closed", c2["status"])
         self.assertTrue(fig1.is_file())
@@ -770,7 +788,7 @@ class Update(unittest.TestCase):
 
         # 轮 3 关闭后撤回 -> 下一轮 status 基线回退到 r-fig2（跳过已 restored 的 r-fig3）
         self.action("inputs", "--request", "临时改词随后撤回", uid="r-fig3", data={"targets": [STORY]})
-        self.story.write_text(self.story.read_text(encoding="utf8") + "\n临时句。\n", encoding="utf8")
+        self.apply_story(self.story.read_text(encoding="utf8") + "\n临时句。\n", uid="r-fig3")
         self.action("close", uid="r-fig3", data={STORY: {"sha256": sha(self.story)}})
         self.action("restore", uid="r-fig3")
         st_after_restore = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
@@ -785,25 +803,219 @@ class Update(unittest.TestCase):
         )
         self.story.write_text(base_text, encoding="utf8")
 
-        # 1) 甲段被采纳（wording）且乙段并发人改（无 author_candidate 就地合成 A）-> close 拆分 ownedAfter(A) 与 preservedExternal；restore 撤甲保乙逐字节一致
-        self.action("inputs", "--request", "将单日上限改为 300 元", uid="r-synth",
-                    data={"opinions": [{"text": "单日上限 200 改为 300", "anchor": "单日上限 200 元", "kind": "wording"}]})
-        self.action("feedback", uid="r-synth", data={"index": 0, "outcome": "accepted", "reason": "统一示例限额"})
-        # 作者改甲段，同时人工改乙段并追加一段人工注释
-        merged_live = base_text.replace("单日上限 200 元。", "单日上限 300 元。").replace("营业时间 09:00-18:00。", "营业时间 08:30-20:00。") + "\n人工补充：节假日顺延。\n"
-        self.story.write_text(merged_live, encoding="utf8")
-        c_synth = self.action("close", uid="r-synth", data={STORY: {"sha256": sha(self.story)}})
-        self.assertEqual("closed", c_synth["status"], c_synth)
-        self.assertNotEqual(sha(self.story), c_synth["ownedAfter"][STORY], "ownedAfter 只能记录作者改动 A，不得认领整份含人改的现场 L")
-        self.assertIn(STORY, c_synth["preservedExternal"])
-        self.assertEqual("synthesized_from_accepted_anchor", c_synth["preservedExternal"][STORY]["mode"])
+        # 1) S06 返修3 核心反例（会审 B）：用户只要求改甲段、无 opinions，同时乙段发生并发人改
+        #    a) 仅凭现场摘要直接 close 必须拒收（绝不认领 ownedAfter）
+        #    b) 在 inputs 初始化的候选 A 中只改甲段 -> 同轮重入 inputs 不覆盖已改候选 -> --action apply 无冲突合入并保留乙段人改
+        #    c) 重复 --action apply 幂等不重写 -> close 仅将 A 记入 ownedAfter（不等于 L），随后再有丙段人改 -> restore 只撤甲段、逐字节保乙段与丙段
+        p_no_op = self.action("inputs", "--request", "将单日上限改为 300 元", uid="r-apply-no-op", data={"targets": [STORY]})
+        cand_no_op = self.home / p_no_op["candidate_path"]
+        self.assertEqual(base_text, cand_no_op.read_text(encoding="utf8"), "inputs 须由前像 B 初始化候选 A")
+        # 现场发生并发乙段人改
+        human_live = base_text.replace("营业时间 09:00-18:00。", "营业时间 08:30-20:00。")
+        self.story.write_text(human_live, encoding="utf8")
+        # 无候选/无 apply 仅传现场 sha256 -> 严禁认领 ownedAfter
+        bare_denied = self.action("close", uid="r-apply-no-op", ok=False, data={STORY: {"sha256": sha(self.story)}})
+        self.assertEqual("open", bare_denied["status"])
+        self.assertEqual({}, bare_denied["ownedAfter"], "仅凭现场摘要绝不能取得正文写后归属")
+        self.assertTrue(any("候选" in p or "apply" in p for p in bare_denied["pending"]), bare_denied["pending"])
 
-        rst_synth = self.action("restore", uid="r-synth")
-        self.assertEqual("restored", rst_synth["status"], rst_synth)
+        # 作者只改候选 A 的甲段；重入 inputs 不覆盖已编辑候选 A
+        cand_edited = base_text.replace("单日上限 200 元。", "单日上限 300 元。")
+        cand_no_op.write_text(cand_edited, encoding="utf8")
+        self.action("inputs", "--request", "将单日上限改为 300 元", uid="r-apply-no-op", data={"targets": [STORY]})
+        self.assertEqual(cand_edited, cand_no_op.read_text(encoding="utf8"), "同轮重入 inputs 不得覆盖已编辑候选 A")
+
+        # 显式 apply 合入现场 L（保乙段人改）+ 重复 apply 幂等不重写
+        ap1 = self.action("apply", uid="r-apply-no-op")
+        self.assertTrue(ap1["ok"] and ap1["applied"] and ap1["preserved_human_edits"], ap1)
+        merged_after_apply = self.story.read_text(encoding="utf8")
+        self.assertIn("单日上限 300 元。", merged_after_apply)
+        self.assertIn("营业时间 08:30-20:00。", merged_after_apply)
+        self.assertEqual(cand_edited, cand_no_op.read_text(encoding="utf8"), "apply 绝不得把现场 L 回写覆盖候选 A")
+        ap2 = self.action("apply", uid="r-apply-no-op")
+        self.assertTrue(ap2["ok"] and ap2["already_applied"] and not ap2["applied"], ap2)
+        self.assertEqual(merged_after_apply, self.story.read_text(encoding="utf8"))
+
+        # close 仅将 A 记入 ownedAfter，preservedExternal 保留乙段人改
+        c_ap = self.action("close", uid="r-apply-no-op", data={})
+        self.assertEqual("closed", c_ap["status"], c_ap)
+        self.assertEqual(sha(cand_no_op), c_ap["ownedAfter"][STORY])
+        self.assertNotEqual(sha(self.story), c_ap["ownedAfter"][STORY])
+        self.assertEqual("merged_with_human_edits", c_ap["preservedExternal"][STORY]["mode"])
+
+        # 关闭后再次追加丙段人改 -> restore 只逆转甲段（300 -> 200），逐字节保留乙段和丙段人改
+        self.story.write_text(merged_after_apply + "\n人工补充：节假日顺延。\n", encoding="utf8")
+        rst_ap = self.action("restore", uid="r-apply-no-op")
+        self.assertEqual("restored", rst_ap["status"], rst_ap)
         after_rst = self.story.read_text(encoding="utf8")
         self.assertIn("单日上限 200 元。", after_rst, "甲段作者修改必须逆转回 B")
         self.assertIn("营业时间 08:30-20:00。", after_rst, "乙段人改必须逐字节保留")
-        self.assertIn("人工补充：节假日顺延。", after_rst, "人工新增段落必须逐字节保留")
+        self.assertIn("人工补充：节假日顺延。", after_rst, "关闭后新增的丙段人改必须逐字节保留")
+
+        # 1b) apply 同段冲突：零冲突标记落盘，现场逐字节不变；另验仅补图（正文 kept）不授予正文 ownedAfter
+        self.story.write_text(base_text, encoding="utf8")
+        self.action("inputs", "--request", "同段冲突测试", uid="r-apply-conf", data={"targets": [STORY]})
+        self.candidate("r-apply-conf").write_text(base_text.replace("单日上限 200 元。", "单日上限 300 元。"), encoding="utf8")
+        live_conflict = base_text.replace("单日上限 200 元。", "单日上限 500 元（人改）。")
+        self.story.write_text(live_conflict, encoding="utf8")
+        ap_conf = self.action("apply", uid="r-apply-conf", ok=False)
+        self.assertEqual("apply_blocked", ap_conf["status"], ap_conf)
+        self.assertEqual("merge_conflict", ap_conf["reason"], ap_conf)
+        self.assertEqual(live_conflict, self.story.read_text(encoding="utf8"), "冲突时严禁向现场落入冲突标记")
+        self.assertNotIn("<<<<<<<", self.story.read_text(encoding="utf8"))
+
+        # 只补图（正文 kept）
+        self.story.write_text(base_text, encoding="utf8")
+        only_fig = self.home / "AR/figures/only-new.svg"
+        only_fig.parent.mkdir(parents=True, exist_ok=True)
+        self.action("inputs", "--request", "只补图不改正文", uid="r-fig-only", data={"targets": [STORY, "AR/figures/only-new.svg"]})
+        only_fig.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'/>\n", encoding="utf8")
+        c_fig = self.action("close", uid="r-fig-only", data={STORY: {"sha256": sha(self.story), "kept": "本轮只补图"}, "AR/figures/only-new.svg": {"sha256": sha(only_fig)}})
+        self.assertEqual("closed", c_fig["status"], c_fig)
+        self.assertNotIn(STORY, c_fig["ownedAfter"])
+        self.assertEqual(sha(only_fig), c_fig["ownedAfter"]["AR/figures/only-new.svg"])
+
+        # 1c) update-comparison 返修3：旧记录缺 closed_figures 且关闭正文 != 写前正文 -> missing_evidence；相同摘要二次系统 delivery_return 进 unchanged
+        ret_dir = self.home / "AR/story-src/system/batch-r3"
+        ret_dir.mkdir(parents=True, exist_ok=True)
+        ret_file = ret_dir / "AR-design.md"
+        ret_file.write_text("# 回流审阅稿\n无新改动。\n", encoding="utf8")
+        ret_sha = sha(ret_file)
+        ret_receipt = ret_dir / ".batch-receipt.json"
+        ret_receipt.write_text(json.dumps({
+            "schema": 1, "feature": self.feature, "session_ref": "sess-r3#u1",
+            "mode": "system", "delivery_return": True,
+            "items": [{
+                "role": "AR", "ticket": self.feature, "name": "AR-design.md", "status": "fetched",
+                "original_path": f"doc/features/{self.feature}/AR/story-src/system/batch-r3/AR-design.md",
+                "original_sha256": ret_sha,
+            }],
+            "missing": [],
+        }), encoding="utf8")
+        legacy_dir = self.home / "AR/story-src/updates/zz-legacy"
+        legacy_dir.mkdir(parents=True, exist_ok=True)
+        (legacy_dir / "record.json").write_text(json.dumps({
+            "feature": self.feature, "update_id": "zz-legacy", "status": "closed",
+            "closed_at": "2099-01-01T00:00:00Z", "input": {"request": "旧记录", "targets": [STORY], "sources": [], "opinions": [], "base": None},
+            "before": {STORY: {"sha256": "0" * 64, "bytes": ""}},
+            "ownedAfter": {STORY: {"sha256": sha(self.story), "bytes": ""}},
+            "originalAssets": [], "closed_story_sha256": sha(self.story),
+            "closed_materials": {"digest": "d", "items": [
+                {"id": f"system:AR:{self.feature}", "key": "AR-design.md", "kind": "system", "version": 1, "usage": "delivery_return", "source_sha256": ret_sha, "reading_sha256": ret_sha},
+            ]},
+        }), encoding="utf8")
+        st_leg = invoke(self.root, "update", "--feature", self.feature, "--action", "status",
+                        "--session-ref", "sess-r3#u1",
+                        "--receipt", f"doc/features/{self.feature}/AR/story-src/system/batch-r3/.batch-receipt.json")
+        self.assertTrue(any("closed_figures" in m for m in st_leg["comparison"]["missing_evidence"]), st_leg["comparison"])
+        self.assertTrue(any(x.get("kind") == "delivery_return" and x.get("sha256") == ret_sha for x in st_leg["comparison"]["unchanged"]), st_leg["comparison"])
+        self.assertFalse(any(x.get("kind") == "delivery_return" for x in st_leg["comparison"]["changed"]), st_leg["comparison"])
+        shutil.rmtree(legacy_dir)
+        shutil.rmtree(ret_dir)
+
+        # 1d) 合并工具不可用（空 PATH）-> 返回 merge_tool_failed 且零写盘；已签受管稿被 apply 拒绝
+        import os, subprocess
+        self.story.write_text(base_text, encoding="utf8")
+        self.action("inputs", "--request", "无git工具测试", uid="r-nogit", data={"targets": [STORY]})
+        self.candidate("r-nogit").write_text(base_text.replace("单日上限 200 元。", "单日上限 250 元。"), encoding="utf8")
+        p_nogit = subprocess.run(
+            [shutil.which("node"), "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+             "update", "--feature", self.feature, "--update-id", "r-nogit", "--action", "apply", "--json"],
+            cwd=self.root, env={**os.environ, "PATH": ""}, capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertNotEqual(0, p_nogit.returncode, p_nogit.stdout + p_nogit.stderr)
+        nogit_out = json.loads(p_nogit.stdout)
+        self.assertEqual("merge_tool_failed", nogit_out.get("reason"), nogit_out)
+        self.assertEqual(base_text, self.story.read_text(encoding="utf8"))
+
+        # 已签受管稿禁止独立 apply（经真实 Maison deliverDesignPublication 签发受管草稿）
+        host_mf = self.root / "doc/extensions/manifest.yaml"
+        host_mf_orig = host_mf.read_bytes()
+        mf_doc = yaml.safe_load(host_mf_orig.decode("utf8"))
+        for ext_item in mf_doc.get("extensions") or []:
+            if ext_item.get("id") == "devops":
+                ext_item.setdefault("bindings", {})["story-policy"] = True
+        host_mf.write_text(yaml.safe_dump(mf_doc, allow_unicode=True, sort_keys=False), encoding="utf8")
+        sess_home = self.root / "tmp-s06-host"
+        sess_file = sess_home / "projects" / "offline.jsonl"
+        sess_file.parent.mkdir(parents=True, exist_ok=True)
+        sess_file.write_text(json.dumps({
+            "type": "user", "uuid": "u1", "sessionId": "offline", "cwd": str(self.root),
+            "timestamp": "2026-12-01T12:00:00Z",
+            "message": {"role": "user", "content": f"按特别简单流程处理 {self.feature}，只需本地交付业务 Story，不要归档。"},
+        }, ensure_ascii=False) + "\n", encoding="utf8")
+        mgd_info = native(self.root, r"""
+          process.env.CLAUDE_CONFIG_DIR = args[3];
+          const autoReq = utils('automatic-request');
+          const pub = utils('design-publication');
+          const wb = utils('phase-write-boundary');
+          const feat = args[0], storyText = args[1], sessRef = args[2];
+          (async () => {
+            const prep = await autoReq.prepareDesignRequestWithSource({
+              projectRoot, frameworkRoot, blueprintId: feat,
+              sessionRef: sessRef,
+              fixedScale: 'trivial',
+              designTarget: `doc/features/${feat}/AR`,
+              designIntent: { user_id: 'u1', publication: 'local' },
+            });
+            const rf = path.relative(projectRoot, prep.requestFile).replace(/\\/g, '/');
+            const runtimeDir = path.join(projectRoot, 'tmp-s06-rt');
+            fs.mkdirSync(runtimeDir, { recursive: true });
+            const makeInv = (role, output, guard) => {
+              const id = `inv-${role}`;
+              const rdir = path.join(runtimeDir, 'phases', role, id);
+              fs.mkdirSync(rdir, { recursive: true });
+              const rep = path.join(rdir, 'report.md');
+              fs.writeFileSync(rep, output, 'utf8');
+              return {
+                ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
+                reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
+                preSnapshot: guard.pre,
+                postSnapshot: wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options),
+              };
+            };
+            let docRel = null;
+            const author = async (_instr, guard) => {
+              docRel = guard.storyScope.document;
+              fs.writeFileSync(path.resolve(projectRoot, docRel), storyText, 'utf8');
+              return makeInv('design-publication-author', JSON.stringify({
+                status: 'ready', document: docRel, resources: [], editor_sources: [], view_paths: [],
+              }), guard);
+            };
+            const verifier = async (_instr, guard) => makeInv('design-publication-verifier', JSON.stringify({
+              status: 'ready', findings: [],
+              observations: [{ subject: docRel + '#mermaid-1', basis: 'source', evidence: [docRel + '#mermaid-1'], finding: '核对内联 Mermaid 源与正文一致；无显示要求，未实看渲染画面。' }],
+            }), guard);
+            const res = await pub.deliverDesignPublication(
+              { projectRoot, frameworkRoot, blueprintId: feat, requestFile: rf },
+              'direct', author, runtimeDir, verifier,
+            );
+            console.log(JSON.stringify({ request_file: rf, status: res.status, reason: res.reason ?? null }));
+          })();
+        """, self.feature, base_text, f"{sess_file}#u1", str(sess_home))
+        self.assertEqual("local", mgd_info["status"], mgd_info)
+        mgd_env = {**os.environ, "CLAUDE_CONFIG_DIR": str(sess_home)}
+        p_mgd_in = subprocess.run(
+            [shutil.which("node"), "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+             "update", "--feature", self.feature, "--request-file", mgd_info["request_file"],
+             "--update-id", "r-mgd", "--action", "inputs", "--request", "尝试独立改写受管稿",
+             "--data", json.dumps({"targets": [STORY]}), "--json"],
+            cwd=self.root, env=mgd_env, capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertEqual(0, p_mgd_in.returncode, p_mgd_in.stdout + p_mgd_in.stderr)
+        p_mgd_proc = subprocess.run(
+            [shutil.which("node"), "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs",
+             "update", "--feature", self.feature, "--request-file", mgd_info["request_file"],
+             "--update-id", "r-mgd", "--action", "apply", "--json"],
+            cwd=self.root, env=mgd_env, capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertNotEqual(0, p_mgd_proc.returncode, p_mgd_proc.stdout + p_mgd_proc.stderr)
+        p_mgd = json.loads(p_mgd_proc.stdout)
+        self.assertEqual("managed_draft_forbidden", p_mgd.get("reason"), p_mgd)
+        host_mf.write_bytes(host_mf_orig)
+        shutil.rmtree(self.root / "doc/reports/request", ignore_errors=True)
+        shutil.rmtree(self.root / "tmp-s06-rt", ignore_errors=True)
+        shutil.rmtree(sess_home, ignore_errors=True)
 
         # 2) 独立作者候选 author_candidate + prepare --renumber + 异段人改 + close 编号拦截 + 逆向三方撤回
         misnum_base = (
@@ -823,17 +1035,20 @@ class Update(unittest.TestCase):
         self.assertGreater(prep_m["numbering"]["error_count"], 0, prep_m["numbering"])
         cand_rel = prep_m["candidate_dir"] + "/story.md"
 
-        # 未修正重复 6.1 直接 close -> 被确定性编号检查拦截，且不偷改正文
-        self.story.write_text(misnum_base.replace("返回首页立即请求。", "返回首页立即触发查询。"), encoding="utf8")
-        bad_num_close = self.action("close", uid="r-cand", ok=False, data={STORY: {"sha256": sha(self.story)}})
+        # 未修正重复 6.1 经独立候选尝试 close -> 被确定性编号检查拦截，且不偷改正文、不提前锁死归属
+        cand_abs = self.home / cand_rel
+        cand_abs.parent.mkdir(parents=True, exist_ok=True)
+        misnum_edited = misnum_base.replace("返回首页立即请求。", "返回首页立即触发查询。")
+        cand_abs.write_text(misnum_edited, encoding="utf8")
+        self.story.write_text(misnum_edited, encoding="utf8")
+        bad_num_close = self.action("close", uid="r-cand", ok=False,
+                                    data={STORY: {"author_candidate": cand_rel, "base_sha256": base_sha}})
         self.assertEqual("open", bad_num_close["status"])
+        self.assertEqual({}, bad_num_close["ownedAfter"])
         self.assertTrue(any("编号" in p and "6.2 展示余额" in p for p in bad_num_close["pending"]), bad_num_close["pending"])
         self.assertIn("### 6.1 展示余额", self.story.read_text(encoding="utf8"), "close 不得偷改正文")
 
-        # 在本轮授权候选目录准备作者改动并运行 prepare --renumber（不碰正式 AR/story.md）
-        cand_abs = self.home / cand_rel
-        cand_abs.parent.mkdir(parents=True, exist_ok=True)
-        cand_abs.write_text(misnum_base.replace("返回首页立即请求。", "返回首页立即触发查询。"), encoding="utf8")
+        # 在本轮授权候选目录运行 prepare --renumber（不碰正式 AR/story.md）
         live_before_renum = self.story.read_bytes()
         renum_res = self.action("prepare", "--renumber", "--candidate", cand_rel, uid="r-cand")
         self.assertTrue(renum_res["renumber_applied"]["applied"], renum_res)
@@ -872,7 +1087,7 @@ class Update(unittest.TestCase):
         self.action("inputs", "--request", "改单日上限为 350 元", uid="r-conflict",
                     data={"opinions": [{"text": "上限改为 350", "anchor": "单日上限 200 元", "kind": "wording"}]})
         self.action("feedback", uid="r-conflict", data={"index": 0, "outcome": "accepted", "reason": "调整示例"})
-        self.story.write_text(base_text.replace("单日上限 200 元。", "单日上限 350 元。"), encoding="utf8")
+        self.apply_story(base_text.replace("单日上限 200 元。", "单日上限 350 元。"), uid="r-conflict")
         self.action("close", uid="r-conflict", data={STORY: {"sha256": sha(self.story)}})
         human_conflict = base_text.replace("单日上限 200 元。", "单日上限 450 元（人工二次定稿）。")
         self.story.write_text(human_conflict, encoding="utf8")
