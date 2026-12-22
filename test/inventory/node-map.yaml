@@ -2633,18 +2633,151 @@ nodes:
   test_run_measurement.py::S01MeasurementAndAttributionTests::test_s08_native_invocations_dedup_waiting_not_passed_and_no_unknown_as_zero:
     group: G
     clauses:
-    - G1
-    - G2
     - G3
+    - G4
+    - G5
+    - I8
     stage: S13
-    capability: 原生出版与设计调用按 invoke_id 去重及未知不按零计数
-    guard: 按旧委派名统计归零、同会话多调用混作多独立会话、两轮 waiting 计通过或损坏原件填 0
+    capability: 原生出版与设计调用按权威请求与 invoke_id 归并、三源 0 重复及部分覆盖
+    guard: 三源合并误计重复交回、按 feature/run 猜请求、end status 代签 accepted、后轮 ready 倒推前轮或免稿掩盖另一请求缺证
     entry: measure_run.native_delegations + _collect_native_request_invocations
-    upstream: 模拟原生 publication.json 与事件流夹具
-    consequence: 精确分开派发/启动/有效终答/末版签收/独立会话/重复交回，两轮 waiting 签收为 0，required=false 报 not_applicable，损坏 JSON 报 unknown 且计数为 None
-    legal_variant: 正常 ready 判词与交付态计入 accepted_final
+    upstream: 对齐 Maison 3.1 真实 PublicationState / design-result.json 与事件流夹具
+    consequence: 三源观测与重复日志计 0 重复，真实二次交回计 1，终答未签 accepted=0，免稿与另一缺证并存报 partial，缺失投递身份与损坏原件报 None 不填 0
+    legal_variant: 末版 ready 仅签收当前 draft 作者与当轮审读，纯免稿报 not_applicable
     status: 有效
     timing: 快
     parallel_risk: 无
-    note: 2.0.10 闭环 S08 对照
+    note: 2.0.10 返修 2 S08 对照（R08）
     scenario: S13-1
+  test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s02_r01_ar_empty_inbox_system_overrides_all_excluded_and_public_scope_cli:
+    group: A
+    clauses:
+    - A2
+    - A3
+    - A4
+    - A5
+    - C2
+    stage: S2
+    capability: AR 空收件箱自然确认交接、系统件单件用途与全排除无静默回退及公开 CLI 校验
+    guard: 无确认退回整目录扫旧稿、全排除仍装旧稿、否定词触发重拉或依赖私有 loadNative
+    entry: story-cli init / status / import + fetch-source.mjs + materializeScope
+    upstream: 隔离消费仓与真实目录对接脚本及公开 check:component-blueprint CLI
+    consequence: 显式目录/系统单/本地单严格分离，空收件箱与全排除不回退整目录，系统件逐件用途兑现，公开 CLI 完成材料化校验
+    legal_variant: 正常自然确认导入与显式独立目录均正常签入
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 返修 2 S02 对照（R01 / R11）
+    scenario: S2-1
+  test_cu_knowledge_chain.py::DesignEvidence::test_s03_host_boundary_load_native_withdrawn_projection_unified_and_knowledge_faults:
+    group: D
+    clauses:
+    - D4
+    - D5
+    - D6
+    - D7
+    - D8
+    stage: S5
+    capability: 收回 loadNative 导出、统一评审投影校验与知识清单异常对照
+    guard: 业务模块越界加载宿主任意内部模块、投影与蓝图读口分叉或损坏知识清单静默通过
+    entry: framework-access.mjs + entries.mjs + knowledge.mjs
+    upstream: 隔离消费仓与 Maison 3.1 固定包
+    consequence: loadNative 仅作内部私有，inspectHostExtension 与 inspectBlueprintReviewProjection 统一入口，混合/损坏/停用知识清单准确阻断或排除
+    legal_variant: 合法启用知识清单与有效蓝图投影正常通过
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 返修 2 S03 对照（R06 / 内部依赖边界）
+    scenario: S5-1
+  test_s03_story_and_svg.py::StoryDraft::test_s04_r04_r10_r12_visible_text_duplicate_numbering_ambiguous_candidates_and_svg_first_guide:
+    group: B
+    clauses:
+    - B1
+    - B3
+    - B6
+    stage: S9
+    capability: 统一可见文本视图、无跳级重复编号重排、歧义候选列明与单处 SVG-first 示范
+    guard: HTML 注释与围栏假标题污染编号/内链、同层重复 5.1 漏检或文档强绑 PNG+SVG
+    entry: markdown-links.mjs + story-doc.mjs renumberStory + svg.md / story-write.md
+    upstream: 隔离消费仓与含注释/围栏/重复编号的正文夹具
+    consequence: 注释与围栏不误报，同层重复编号准确重排，歧义内链列出 candidates 交作者，写作指引单处提供 SVG-first 示范
+    legal_variant: 自然一致的无序号子节与合法内链不受误伤
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 2 S04 对照（R04 / R10 / R12）
+    scenario: S9-1
+  test_s03_story_and_svg.py::StoryDraft::test_s05_r04_r10_r11_r12_unified_acceptance_svg_scope_svg_only_and_pure_closure:
+    group: B
+    clauses:
+    - B1
+    - B3
+    - B6
+    - B7
+    - B8
+    stage: S9
+    capability: 统一验收分母提取（节点+流、criteria+boundaries）、SVG 交付域检查与纯校验闭包
+    guard: 漏提取流验收与边界条目、无关参考件污染分母、外链逃逸交付域或纯校验加载 framework-access
+    entry: story-acceptance.mjs + story-validate.mjs + story-tool.mjs
+    upstream: 含视图流/边界的蓝图、SVG 图源与 manifest validation_inputs
+    consequence: 节点与流的两类条款统一提取且排除 verification_refs，仅保留交付域资源与片内锚点，无 sharp 可出正式 SVG，静态闭包零 framework-access
+    legal_variant: bound / none / from_sources 合法范围与合法同域引用均正常放行
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 返修 2 S05 对照（R10 / R11 / R12）
+    scenario: S9-1
+  test_s06_update_and_usage.py::Update::test_s06_r02_same_second_material_swap_figure_ref_stability_and_restored_baseline_skip:
+    group: E
+    clauses:
+    - E1
+    - E5
+    stage: S10
+    capability: 无时间戳更新基线对比、同秒换件检出、引用图集稳定与跳过已撤回基线
+    guard: 依赖 imported_at/fetched.json 漏报同秒换件、新增/取消引用图跨轮重报或把已撤回轮次当基线
+    entry: update-comparison.mjs + story-cli update status / close / restore
+    upstream: 隔离消费仓、真实目录对接与收件箱换版夹具
+    consequence: 按 closed_figures 与 closed_materials 摘要精准对比，同秒换件立即可检，已撤回轮次自动回退上一有效关闭基线
+    legal_variant: 未改动正文与图集重查时均归入 unchanged 且零重报
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 2 S06 对照（R02 / R05）
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_s06_r03_r04_r05_three_way_ownership_author_candidate_renumber_and_behavior_recheck:
+    group: E
+    clauses:
+    - E2
+    - E4
+    - E5
+    - E6
+    stage: S10
+    capability: 甲段采纳与乙段人改三方拆分、author_candidate、prepare --renumber 与非改行为不误报重验
+    guard: 采纳改稿认领整份含人改现场、撤回抹除乙段人改、close 偷改正文或 retained 行为意见误标工程重验
+    entry: story-cli update inputs / prepare --renumber / feedback / close / restore
+    upstream: 隔离消费仓与甲乙双段并发修改夹具
+    consequence: 就地合成与独立候选均准确分离 ownedAfter 与 preservedExternal，逆向三方撤回撤甲保乙逐字节一致，同段冲突保现场，retained behavior 不误标重验
+    legal_variant: 修正编号后经 author_candidate 正常关闭并可逆撤回
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 2 S06 对照（R03 / R04 / R05）
+    scenario: S10-1
+  test_usage.py::WriteProtection::test_s07_verifier_review_attribution_and_no_dead_target_fingerprint_export:
+    group: I
+    clauses:
+    - I1
+    - I2
+    - I8
+    stage: S12
+    capability: 移除无消费者 computeRequestTargetFingerprint 与工作单元 review 建议归属修正
+    guard: 残留无效原生指纹回算、附带字符串建议的唯一核验被误判 unattributed 或同结果多次调用被乱归属
+    entry: framework-access.mjs extractWorkUnitAcceptedActivities + Maison work-unit-completion.ts parseQualityReview
+    upstream: 隔离消费仓与三路核验原件（无建议/含字符串与降级建议/双调用同结果）
+    consequence: computeRequestTargetFingerprint 已撤除，单次含建议核验唯一归属，双调用同结果保留 unattributed 与 timing_gap
+    legal_variant: 单次无建议核验仍唯一归属到对应 invoke_id
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 返修 2 S07 对照（内部依赖边界）
+    scenario: S12-1

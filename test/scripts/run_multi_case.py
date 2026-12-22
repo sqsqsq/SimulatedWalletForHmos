@@ -7680,7 +7680,21 @@ def write_case_observation_record(suite: dict[str, Any],
                         n_why = "；".join((ninv.get("problems") or [])[:3]) or "原生请求原件损坏或缺失"
                         lines.append(f"- 原生调用统计：未知（不按 0 记：{n_why}）")
                     elif nst == "not_applicable":
-                        lines.append("- 原生调用统计：不适用（原请求明确无成文或委派义务）")
+                        lines.append("- 原生调用统计：不适用（全部原请求均明确无成文或委派义务）")
+                    elif nst == "partial":
+                        unv = ninv.get("unverified_requests") or []
+                        probs = ninv.get("problems") or []
+                        gap_txt = "；".join((unv[:3] or probs[:3])) or "存在未核请求或缺口"
+                        lines.append(
+                            f"- 原生调用统计（partial 部分覆盖，仅含已核请求 {len(ninv.get('verified_requests') or [])} 个；"
+                            f"未核/缺口 {len(unv) or len(probs)} 项：{gap_txt}）："
+                            f"派发 {_fmt_cnt(ninv.get('dispatched'))} 次、"
+                            f"启动 {_fmt_cnt(ninv.get('started'))} 次、"
+                            f"有效终答 {_fmt_cnt(ninv.get('final_replies'))} 份、"
+                            f"末版签收 {_fmt_cnt(ninv.get('accepted_final'))} 份、"
+                            f"独立会话 {_fmt_cnt(ninv.get('unique_sessions'))} 个、"
+                            f"重复交回 {_fmt_cnt(ninv.get('duplicate_deliveries'))} 次"
+                        )
                     else:
                         lines.append(
                             f"- 原生调用统计：派发 {_fmt_cnt(ninv.get('dispatched'))} 次、"
@@ -7693,7 +7707,8 @@ def write_case_observation_record(suite: dict[str, Any],
                 if deleg.get("delegation_counts_known") is False and not deleg.get("items"):
                     probs = list(deleg.get("problems") or [])
                     why = "；".join(probs[:3]) if probs else "缺少可读历史父会话原件"
-                    lines.append(f"- 历史派审统计：未知（原生父会话不可读或缺失，不按 0 记：{why}）")
+                    hist_note = "；独立历史资料，不与原生调用相加" if isinstance(ninv, dict) else ""
+                    lines.append(f"- 历史派审统计：未知（原生父会话不可读或缺失，不按 0 记{hist_note}：{why}）")
                 else:
                     q_unk = deleg.get("questioning_unknown_settled")
                     s_unk = deleg.get("story_review_unknown_settled")
@@ -7713,6 +7728,8 @@ def write_case_observation_record(suite: dict[str, Any],
                     if s_unk:
                         s_part += f"、未确认收尾 {s_unk} 次"
                     extra = []
+                    if isinstance(ninv, dict):
+                        extra.append("仅作历史参考，不与原生调用相加")
                     if deleg.get("delegation_counts_known") is False:
                         extra.append("部分父会话不可读，计数仅含已读会话")
                     if st_cnt:
@@ -7723,7 +7740,8 @@ def write_case_observation_record(suite: dict[str, Any],
                         extra.append(f"忽略非派发通信 {len(deleg.get('non_dispatch_messages') or [])} 条")
                     if probs:
                         extra.append(f"原件问题 {len(probs)} 项")
-                    lines.append(f"- 派审统计：{q_part}；{s_part}" + (f"（{'；'.join(extra)}）" if extra else ""))
+                    hist_label = "历史派审统计" if isinstance(ninv, dict) else "派审统计"
+                    lines.append(f"- {hist_label}：{q_part}；{s_part}" + (f"（{'；'.join(extra)}）" if extra else ""))
         except Exception as exc:  # noqa: BLE001
             lines.extend(["", "## 隔离边界与审阅观测（只读回放）", "", f"- 回放失败（保留现场）：`{exc}`"])
     lines.extend([

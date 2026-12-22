@@ -1429,46 +1429,164 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
                              [(f["call_id"], f["access"]) for f in iso["mentions_only"]], iso)
 
     def test_s08_native_invocations_dedup_waiting_not_passed_and_no_unknown_as_zero(self) -> None:
-        """S08：原生出版/design-result 调用按 (request_file, role, invoke_id) 去重，分开派发/启动/有效终答/末版签收/独立会话/重复交回；两轮 waiting 不计通过；缺证/损坏为未知不填 0。"""
+        """S08 / R08：按权威请求正规定位归并三源观测（0 重复）、重复日志去重、真实二次交回单计、终答成功未签不计 accepted、未启动与缺源单列、免稿与另一请求缺证并存报 partial。"""
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
+            req_canon = "doc/features/AR90006/blueprint/requests/req-1/request.json"
+            doc_sha = "a" * 64
+            rep_a1 = "b" * 64
+            rep_a1_dup = "c" * 64
+            rep_v1 = "d" * 64
+            rep_v2 = "e" * 64
 
-            # 1) 同会话不同调用 + 重复日志 + 发出未收 + 两轮 waiting 不计通过
+            # 1) 同一调用三源（start + end + publication.json）经 request.json 归一到同一 canonical_request -> 0 重复；
+            #    完全相同日志重复出现 -> 0 重复；可区分第二次交回 -> 1 重复；
+            #    成功结束事件（未获宿主 ready/success 签收）-> final_replies 计、accepted_final=0；
+            #    派发未启动 -> dispatched 计、started=0；后一轮 ready 不倒推前序轮次签收。
             run1 = base / "run-1"
-            pub_dir = run1 / "native-requests" / "req-a"
+            pub_dir = run1 / "native-requests" / "preserved-req-1"
             pub_dir.mkdir(parents=True)
-            (pub_dir / "publication.json").write_text(json.dumps({
-                "decision": {"required": True},
-                "draft": {"status": "waiting", "document": {"path": "AR/story.md", "sha256": "a" * 64}},
-                "author": {"invoke_id": "inv-a1", "provider_session_id": "sess-shared"},
-                "review": {"invoke_id": "inv-v1", "provider_session_id": "sess-v", "verdict": {"status": "needs_revision", "findings": []}},
-                "invocations": [
-                    {"role": "design-publication-author", "invoke_id": "inv-a1", "provider_session_id": "sess-shared", "status": "waiting"},
-                    {"role": "design-publication-author", "invoke_id": "inv-a2", "provider_session_id": "sess-shared", "status": "waiting"},
-                ],
+            (pub_dir / "request.json").write_text(json.dumps({
+                "request_file": req_canon,
+                "feature": "AR90006",
             }, ensure_ascii=False), encoding="utf-8")
-            events = [
-                {"type": "agent_invoke_start", "request_file": "req-a", "role": "design-publication-author", "invoke_id": "inv-a1", "provider_session_id": "sess-shared"},
-                {"type": "agent_invoke_start", "request_file": "req-a", "role": "design-publication-author", "invoke_id": "inv-a3", "provider_session_id": "sess-shared"},
+            # 真实 Maison 3.1 PublicationState 形状（无虚构 delivery.status 与自写 invocations 数组）
+            (pub_dir / "publication.json").write_text(json.dumps({
+                "decision": {
+                    "input_sha256": "1" * 64,
+                    "mode": "local",
+                    "review_required": True,
+                    "rule": {"plugin": "devops", "binding": "story-policy", "required": True, "review_required": True},
+                },
+                "draft": {
+                    "basis": "2" * 64,
+                    "document": {"path": "doc/features/AR90006/AR/story.md", "sha256": doc_sha},
+                    "resources": [], "editor_sources": [], "view_paths": [],
+                    "author_invocation": "inv-a1",
+                },
+                "author": {"invoke_id": "inv-a1", "provider_session_id": "sess-author", "report_sha256": rep_a1},
+                "review": {
+                    "invoke_id": "inv-v1",
+                    "provider_session_id": "sess-verifier",
+                    "report_sha256": rep_v1,
+                    "scope_sha256": "3" * 64,
+                    "verdict": {
+                        "status": "waiting",
+                        "findings": [{"kind": "missing_evidence", "problem": "缺显示证据", "evidence": ["AR/story.md"], "close_condition": "补齐显示证据"}],
+                    },
+                },
+            }, ensure_ascii=False), encoding="utf-8")
+            # 真实 design-result.json 形状（{ outcome: { invokeId, ok, exitCode, output, providerSessionId } }）——不能单独判 accepted_final
+            dr_dir = pub_dir / "phases" / "design-publication-author" / "inv-a2"
+            dr_dir.mkdir(parents=True)
+            (dr_dir / "design-result.json").write_text(json.dumps({
+                "outcome": {
+                    "invokeId": "inv-a2",
+                    "ok": True,
+                    "exitCode": 0,
+                    "output": "{\"status\":\"ready\"}",
+                    "providerSessionId": "sess-author",
+                },
+            }, ensure_ascii=False), encoding="utf-8")
+
+            ev_a1_end = {
+                "type": "agent_invoke_end", "request_file": req_canon,
+                "role": "design-publication-author", "invoke_id": "inv-a1",
+                "status": "passed", "exit_code": 0, "provider_session_id": "sess-author",
+                "handoff_report": {"sha256": rep_a1}, "timestamp": "2026-12-22T01:00:05Z",
+            }
+            events1 = [
+                # inv-a1: start + end + 相同重复日志 + publication.json -> 合并为 1 次调用、0 重复交回
+                {"type": "agent_invoke_start", "request_file": req_canon, "role": "design-publication-author", "invoke_id": "inv-a1", "provider_session_id": "sess-author"},
+                ev_a1_end,
+                dict(ev_a1_end),  # 完全相同的日志重放，必须去重不计 duplicate_deliveries
+                # inv-v1: waiting 状态下收到一次可区分的第二次交回 -> 计 1 次 duplicate_deliveries
+                {"type": "agent_invoke_start", "request_file": req_canon, "role": "design-publication-verifier", "invoke_id": "inv-v1", "provider_session_id": "sess-verifier"},
+                {"type": "agent_invoke_end", "request_file": req_canon, "role": "design-publication-verifier", "invoke_id": "inv-v1", "status": "passed", "exit_code": 0, "provider_session_id": "sess-verifier", "report_sha256": rep_v1, "timestamp": "2026-12-22T01:01:00Z"},
+                {"type": "agent_invoke_end", "request_file": req_canon, "role": "design-publication-verifier", "invoke_id": "inv-v1", "status": "passed", "exit_code": 0, "provider_session_id": "sess-verifier", "report_sha256": rep_a1_dup, "timestamp": "2026-12-22T01:01:10Z"},
+                # inv-a3: 仅派发未启动 -> dispatched 计、started 不计、final_replies 不计
+                {"type": "phase_execute_request", "request_file": req_canon, "role": "design-publication-author", "invoke_id": "inv-a3"},
             ]
-            d1 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run1, events=events)["delegations"]
+            d1 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run1, events=events1)["delegations"]
             n1 = d1["native_invocations"]
             self.assertEqual("known", n1["status"], n1)
-            self.assertEqual(4, n1["dispatched"], f"inv-a1/a2/a3 + inv-v1 共 4 个不同调用：{n1}")
-            self.assertEqual(2, n1["unique_sessions"], f"同会话 3 次调用仍仅计 1 个作者会话 + 1 个审读会话：{n1}")
-            self.assertGreaterEqual(n1["duplicate_deliveries"], 2, "重复日志与同调用回件须单列重复次数")
-            self.assertEqual(0, n1["accepted_final"], "两轮 waiting 与 needs_revision 绝不计末版签收通过")
-            self.assertEqual(1, n1["final_replies"], "仅 inv-v1 交回了有效终答(needs_revision)，inv-a3 发出未收不计终答")
+            self.assertEqual(4, n1["dispatched"], f"inv-a1/a2/a3 + inv-v1 共 4 个调用：{n1}")
+            self.assertEqual(3, n1["started"], f"inv-a3 仅派发未启动不得补 started：{n1}")
+            self.assertEqual(2, n1["unique_sessions"], f"sess-author 与 sess-verifier 共 2 个独立会话：{n1}")
+            self.assertEqual(1, n1["duplicate_deliveries"], f"三源合并与重复日志为 0，仅 inv-v1 的第二次不同交回计 1：{n1}")
+            self.assertEqual(0, n1["accepted_final"], f"review=waiting 且 end status=passed 不得代签 accepted_final：{n1}")
+            self.assertEqual(3, n1["final_replies"], f"inv-a1/inv-a2/inv-v1 有有效终答，inv-a3 无终答：{n1}")
+            by_inv = {item["invoke_id"]: item for item in n1["items"]}
+            self.assertEqual(0, by_inv["inv-a1"]["duplicate_deliveries"])
+            self.assertEqual(1, by_inv["inv-v1"]["duplicate_deliveries"])
+            self.assertFalse(by_inv["inv-a3"]["started"])
 
-            # 2) 明确无义务 (required=false) -> not_applicable
+            # 1b) 末版 ready（inv-v2）只签收当前 draft 作者与 inv-v2，绝不倒推前序 waiting 的 inv-v1 也签收
+            (pub_dir / "publication.json").write_text(json.dumps({
+                "decision": {"input_sha256": "1" * 64, "mode": "local", "review_required": True},
+                "draft": {
+                    "basis": "2" * 64,
+                    "document": {"path": "doc/features/AR90006/AR/story.md", "sha256": doc_sha},
+                    "resources": [], "editor_sources": [], "view_paths": [],
+                    "author_invocation": "inv-a1",
+                },
+                "author": {"invoke_id": "inv-a1", "provider_session_id": "sess-author", "report_sha256": rep_a1},
+                "review": {
+                    "invoke_id": "inv-v2",
+                    "provider_session_id": "sess-verifier-2",
+                    "report_sha256": rep_v2,
+                    "scope_sha256": "3" * 64,
+                    "verdict": {"status": "ready", "findings": []},
+                },
+            }, ensure_ascii=False), encoding="utf-8")
+            d1b = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run1, events=events1)["delegations"]
+            n1b = d1b["native_invocations"]
+            by_inv_b = {item["invoke_id"]: item for item in n1b["items"]}
+            self.assertTrue(by_inv_b["inv-a1"]["accepted_final"], n1b)
+            self.assertTrue(by_inv_b["inv-v2"]["accepted_final"], n1b)
+            self.assertFalse(by_inv_b["inv-v1"]["accepted_final"], "末次 ready 不得倒推前序 inv-v1 已签收")
+            self.assertFalse(by_inv_b["inv-a2"]["accepted_final"], "非当前 draft 作者 inv-a2 不得被倒推签收")
+
+            # 2) 纯免稿 (mode=none / required=false) -> not_applicable
             run2 = base / "run-2"
             p2 = run2 / "native-requests" / "req-none"
             p2.mkdir(parents=True)
-            (p2 / "publication.json").write_text(json.dumps({"decision": {"required": False}}), encoding="utf-8")
+            (p2 / "publication.json").write_text(json.dumps({"decision": {"mode": "none", "rule": {"required": False}}}), encoding="utf-8")
             d2 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run2)["delegations"]
             self.assertEqual("not_applicable", d2["native_invocations"]["status"])
 
-            # 3) 采集失败 / 损坏 JSON -> status=unknown 且计数全为 None（不填 0）
+            # 3) 混合多请求：一个明确免稿 + 另一个有义务请求缺 publication.json / 损坏 -> 必须报 partial 而非 not_applicable
+            run_mix = base / "run-mix"
+            pm_none = run_mix / "native-requests" / "req-exempt"
+            pm_none.mkdir(parents=True)
+            (pm_none / "publication.json").write_text(json.dumps({"decision": {"mode": "none", "rule": {"required": False}}}), encoding="utf-8")
+            pm_obl = run_mix / "native-requests" / "req-obligated"
+            pm_obl.mkdir(parents=True)
+            (pm_obl / "request.json").write_text(json.dumps({"request_file": "doc/features/AR90007/requests/r2/request.json"}), encoding="utf-8")
+            d_mix = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run_mix)["delegations"]
+            n_mix = d_mix["native_invocations"]
+            self.assertEqual("partial", n_mix["status"], f"免稿只影响自己，另一有义务请求缺证必须报 partial：{n_mix}")
+            self.assertEqual(1, n_mix["not_applicable_requests"])
+            self.assertIn("doc/features/AR90007/requests/r2/request.json", n_mix["unverified_requests"])
+
+            # 4) 事件缺权威 request_file（仅带 feature）-> 不按 feature 或 "run" 猜同一请求，留缺证报 partial/unknown
+            ev_unmapped = [
+                {"type": "agent_invoke_start", "feature": "AR90006", "role": "design-publication-author", "invoke_id": "inv-orphan", "provider_session_id": "sess-x"},
+            ]
+            d_orphan = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run1, events=ev_unmapped)["delegations"]
+            self.assertEqual("partial", d_orphan["native_invocations"]["status"], d_orphan["native_invocations"])
+            self.assertIn("unattributed_event:inv-orphan", d_orphan["native_invocations"]["unverified_requests"])
+
+            # 5) 多次不同结束事件缺少可靠投递身份 -> duplicate_deliveries 记 None（不伪报 0），状态 partial
+            ev_no_deliv_id = [
+                {"type": "agent_invoke_end", "request_file": req_canon, "role": "design-publication-author", "invoke_id": "inv-noid", "status": "passed", "exit_code": 0, "timestamp": "2026-12-22T01:02:00Z"},
+                {"type": "agent_invoke_end", "request_file": req_canon, "role": "design-publication-author", "invoke_id": "inv-noid", "status": "passed", "exit_code": 0, "timestamp": "2026-12-22T01:02:30Z"},
+            ]
+            d_noid = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=None, events=ev_no_deliv_id)["delegations"]
+            self.assertEqual("partial", d_noid["native_invocations"]["status"], d_noid["native_invocations"])
+            self.assertIsNone(d_noid["native_invocations"]["duplicate_deliveries"])
+
+            # 6) 采集失败 / 损坏 JSON -> status=unknown 且计数全为 None（不填 0）
             run3 = base / "run-3"
             p3 = run3 / "native-requests" / "req-bad"
             p3.mkdir(parents=True)

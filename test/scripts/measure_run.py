@@ -3423,50 +3423,180 @@ def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
 
 
 def _collect_native_request_invocations(run_dir: Path | None, events: list[dict] | None = None) -> dict | None:
-    """优先从本单请求目录（native-requests/ 或 run_dir 下保全的 publication.json、design-result.json、request.json 与原生事件）
-    按 (request_file, role, invoke_id) 合并统计派发、启动、有效终答、独立会话、重复交回与末版签收；
-    两轮 waiting 不计通过，采集失败/原件损坏返回 status=unknown 且计数为 None（不填 0）。"""
+    """按同一原请求的正规定位 (canonical_request, role, invoke_id) 合并原生保全件与原生事件流。
+
+    - 仅凭原生身份或真实映射（request.json / publication.json / manifest.json）归一请求路径，
+      绝不以同名 feature、目录末段或字符串 "run" 猜同一请求；无法唯一定位时记缺证。
+    - 合法 start、end、publication / design-result 三类观测合到同一调用各补事实，不计重复交回；
+      重复日志去重，只有可区分的再次交回才计 duplicate_deliveries；缺可靠投递身份时记 None。
+    - 严格分开派发、启动、终答、等待与宿主同版采信：不以 end status 正常或不存在的 delivery.status 代签，
+      不从末次 ready 倒推此前轮次已签收；未要求稿件仅影响自身，另一有义务请求缺证时标 partial。
+    """
+    hex64_re = re.compile(r"^[a-f0-9]{64}$", re.IGNORECASE)
     records: dict[tuple[str, str, str], dict[str, Any]] = {}
     problems: list[str] = []
-    duplicate_deliveries = 0
-    not_applicable_requests = 0
+    unverified_requests: set[str] = set()
+    not_applicable_reqs: set[str] = set()
+    verified_reqs: set[str] = set()
     found_any_native_source = False
+    delivery_identity_unknown = False
 
-    def _upsert(req_key: str, role: str, inv_id: str, *, started: bool = False,
-                final_reply: bool = False, accepted: bool = False, waiting: bool = False,
-                session_id: str | None = None, source: str = "native") -> None:
-        nonlocal duplicate_deliveries
-        key = (req_key, role, inv_id)
-        ex = records.get(key)
-        if ex is None:
-            ex = {
-                "request_file": req_key, "role": role, "invoke_id": inv_id,
-                "started": False, "final_reply": False, "accepted_final": False,
-                "waiting": False, "sessions": set(), "sources": set(), "deliveries": 0,
-            }
-            records[key] = ex
-        else:
-            duplicate_deliveries += 1
-        ex["deliveries"] += 1
-        if started:
-            ex["started"] = True
-        if final_reply:
-            ex["final_reply"] = True
-        if accepted:
-            ex["accepted_final"] = True
-        if waiting:
-            ex["waiting"] = True
-        if session_id and str(session_id).strip():
-            ex["sessions"].add(str(session_id).strip())
-        ex["sources"].add(source)
+    def _norm_rel(raw: str | None) -> str | None:
+        if not isinstance(raw, str):
+            return None
+        s = raw.strip().replace("\\", "/")
+        while s.startswith("./"):
+            s = s[2:]
+        s = re.sub(r"/+", "/", s).rstrip("/")
+        return s or None
 
-    # 1) 扫描原生保全目录中的 publication.json / design-result.json
+    def _canon_req_path(raw: str | None) -> str | None:
+        s = _norm_rel(raw)
+        if not s:
+            return None
+        for prefix in ("native-requests/", "reports/"):
+            if s.startswith(prefix):
+                s = s[len(prefix):]
+        if s.endswith("/publication.json") or s.endswith("/design-result.json"):
+            s = s.rsplit("/", 1)[0]
+        if s.endswith("/request.json"):
+            return s
+        return f"{s}/request.json"
+
+    def _safe_json(fp: Path, label: str) -> dict | None:
+        try:
+            doc = json.loads(fp.read_text(encoding="utf-8"))
+            if not isinstance(doc, dict):
+                raise ValueError("顶层不是 JSON 对象")
+            return doc
+        except (OSError, ValueError) as exc:
+            problems.append(f"{label} 不可读或损坏：{exc}")
+            return None
+
+    # 0) 收集保全根并建立 目录/run_id -> 权威 canonical_request 映射（每物理文件仅扫描一次）
     roots: list[Path] = []
     if run_dir is not None:
         for cand in (run_dir / "native-requests", run_dir / "reports", run_dir):
             if cand.is_dir() and cand not in roots:
                 roots.append(cand)
+
+    dir_to_req: dict[Path, str] = {}
+    run_id_to_req: dict[str, str] = {}
+    seen_req_files: set[Path] = set()
+    request_docs: dict[Path, tuple[str, dict]] = {}
+
+    for base in roots:
+        for fname in ("request.json", "manifest.json"):
+            for fp in sorted(base.rglob(fname)):
+                resolved = fp.resolve()
+                if resolved in seen_req_files:
+                    continue
+                seen_req_files.add(resolved)
+                rel_dir = _norm_rel(str(fp.parent.relative_to(base))) or "."
+                label = f"{rel_dir}/{fname}"
+                doc = _safe_json(fp, label)
+                if doc is None:
+                    found_any_native_source = True
+                    unverified_requests.add(_canon_req_path(rel_dir) or label)
+                    continue
+                if fname == "request.json":
+                    found_any_native_source = True
+                    explicit = doc.get("request_file") or doc.get("origin_request")
+                    canon = _canon_req_path(explicit) if isinstance(explicit, str) and explicit.strip() else _canon_req_path(rel_dir)
+                    if canon:
+                        dir_to_req[fp.parent.resolve()] = canon
+                        request_docs[fp.parent.resolve()] = (canon, doc)
+                        rid = doc.get("run_id")
+                        if isinstance(rid, str) and rid.strip():
+                            run_id_to_req[rid.strip()] = canon
+                elif fname == "manifest.json":
+                    rid = doc.get("run_id")
+                    req_ref = doc.get("request_file") or doc.get("origin_request")
+                    if isinstance(rid, str) and rid.strip() and isinstance(req_ref, str) and req_ref.strip():
+                        canon = _canon_req_path(req_ref)
+                        if canon:
+                            run_id_to_req[rid.strip()] = canon
+                            dir_to_req[fp.parent.resolve()] = canon
+
+    def _resolve_dir_request(target_dir: Path, base: Path, doc: dict | None = None) -> str | None:
+        cur = target_dir.resolve()
+        # 优先使用同目录或祖先目录中已核的 request.json / manifest.json 权威映射
+        base_res = base.resolve()
+        probe = cur
+        while True:
+            if probe in dir_to_req:
+                return dir_to_req[probe]
+            if probe == base_res or probe.parent == probe:
+                break
+            probe = probe.parent
+        # 次选文档自身携带的权威 request_file（如 Maison PublicationState.pending/success.payload.request_file）
+        if isinstance(doc, dict):
+            for cand in (
+                doc.get("request_file"),
+                ((doc.get("success") or {}).get("payload") or {}).get("request_file") if isinstance(doc.get("success"), dict) else None,
+                ((doc.get("pending") or {}).get("payload") or {}).get("request_file") if isinstance(doc.get("pending"), dict) else None,
+            ):
+                if isinstance(cand, str) and cand.strip():
+                    canon = _canon_req_path(cand)
+                    if canon:
+                        dir_to_req[cur] = canon
+                        return canon
+        # 若位于 native-requests/ 或 reports/ 下明确子目录，按其归一化相对路径形成正规请求位
+        rel = _norm_rel(str(target_dir.relative_to(base)))
+        if rel and rel != "." and base.name in ("native-requests", "reports"):
+            # 去掉 phases/<role>/<invoke_id> 尾部回到请求目录
+            parts = rel.split("/")
+            if "phases" in parts:
+                pidx = parts.index("phases")
+                rel = "/".join(parts[:pidx])
+            if rel:
+                canon = _canon_req_path(rel)
+                if canon:
+                    dir_to_req[cur] = canon
+                    return canon
+        return None
+
+    def _get_rec(req_key: str, role: str, inv_id: str) -> dict[str, Any]:
+        key = (req_key, role, inv_id)
+        ex = records.get(key)
+        if ex is None:
+            ex = {
+                "request_file": req_key,
+                "role": role,
+                "invoke_id": inv_id,
+                "started": False,
+                "final_reply": False,
+                "accepted_final": False,
+                "waiting": False,
+                "sessions": set(),
+                "sources": set(),
+                "seen_events": set(),
+                "delivery_ids": set(),
+                "anonymous_deliveries": 0,
+                "explicit_duplicate_deliveries": 0,
+            }
+            records[key] = ex
+        return ex
+
+    def _add_session(rec: dict[str, Any], sess: Any) -> None:
+        if isinstance(sess, str) and sess.strip():
+            rec["sessions"].add(sess.strip())
+
+    def _record_delivery(rec: dict[str, Any], delivery_id: str | None, *, explicit_duplicate: bool = False) -> None:
+        nonlocal delivery_identity_unknown
+        if explicit_duplicate:
+            rec["explicit_duplicate_deliveries"] += 1
+            return
+        if delivery_id:
+            rec["delivery_ids"].add(delivery_id)
+        else:
+            rec["anonymous_deliveries"] += 1
+            if rec["anonymous_deliveries"] > 1 or (rec["anonymous_deliveries"] >= 1 and len(rec["delivery_ids"]) >= 1):
+                delivery_identity_unknown = True
+
+    # 1) 扫描原生保全目录中的 publication.json / design-result.json（每个物理文件只读一次）
     seen_files: set[Path] = set()
+    pub_dirs_seen: set[Path] = set()
     for base in roots:
         for fname in ("publication.json", "design-result.json"):
             for fp in sorted(base.rglob(fname)):
@@ -3475,88 +3605,286 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
                     continue
                 seen_files.add(resolved)
                 found_any_native_source = True
-                rel_req = str(fp.parent.relative_to(base)).replace("\\", "/")
-                try:
-                    doc = json.loads(fp.read_text(encoding="utf-8"))
-                    if not isinstance(doc, dict):
-                        raise ValueError("顶层不是 JSON 对象")
-                except (OSError, ValueError) as exc:
-                    problems.append(f"{rel_req}/{fname} 不可读或损坏：{exc}")
+                rel_label = _norm_rel(str(fp.relative_to(base))) or fname
+                doc = _safe_json(fp, rel_label)
+                if doc is None:
+                    req_guess = _resolve_dir_request(fp.parent, base, None) or rel_label
+                    unverified_requests.add(req_guess)
                     continue
-                if fname == "publication.json":
-                    dec = doc.get("decision") if isinstance(doc.get("decision"), dict) else {}
-                    if dec.get("required") is False and not doc.get("author") and not doc.get("review"):
-                        not_applicable_requests += 1
-                        continue
-                    draft_doc = doc.get("draft") if isinstance(doc.get("draft"), dict) else {}
-                    author = doc.get("author") if isinstance(doc.get("author"), dict) else {}
-                    if author.get("invoke_id"):
-                        a_inv = str(author["invoke_id"])
-                        a_status = str(draft_doc.get("status") or "").lower()
-                        is_wait = a_status in ("waiting", "needs_owner")
-                        has_doc = bool((draft_doc.get("document") or {}).get("sha256")) and not is_wait
-                        _upsert(rel_req, "design-publication-author", a_inv, started=True,
-                                final_reply=has_doc, accepted=has_doc and doc.get("delivery", {}).get("status") in ("local", "archived"),
-                                waiting=is_wait, session_id=author.get("provider_session_id"), source="publication.json")
-                    rev = doc.get("review") if isinstance(doc.get("review"), dict) else {}
-                    if rev.get("invoke_id"):
-                        r_inv = str(rev["invoke_id"])
-                        verdict = str(((rev.get("verdict") or {}).get("status")) or "").lower()
-                        is_wait = verdict in ("waiting", "needs_owner", "needs_revision", "")
-                        is_ready = verdict == "ready"
-                        _upsert(rel_req, "design-publication-verifier", r_inv, started=True,
-                                final_reply=verdict in ("ready", "needs_revision", "needs_owner"),
-                                accepted=is_ready, waiting=is_wait,
-                                session_id=rev.get("provider_session_id"), source="publication.json")
-                    # 处理历史尝试列表（如 attempts / invocations）
-                    for att in (doc.get("invocations") or doc.get("attempts") or []):
-                        if not isinstance(att, dict) or not att.get("invoke_id"):
-                            continue
-                        role = str(att.get("role") or "design-publication-author")
-                        st = str(att.get("status") or "").lower()
-                        is_wait = st in ("waiting", "needs_owner", "needs_revision", "failed", "error")
-                        _upsert(rel_req, role, str(att["invoke_id"]),
-                                started=att.get("started") is not False,
-                                final_reply=st in ("ready", "passed", "satisfied", "completed", "needs_revision", "needs_owner"),
-                                accepted=st in ("ready", "passed", "satisfied", "completed"),
-                                waiting=is_wait, session_id=att.get("provider_session_id"), source="publication.json")
-                elif fname == "design-result.json":
-                    inv_id = doc.get("invoke_id") or doc.get("invocation_id")
-                    if inv_id:
-                        st = str(doc.get("status") or "").lower()
-                        is_wait = st in ("waiting", "needs_owner", "failed", "error")
-                        _upsert(rel_req, str(doc.get("role") or "blueprint-author"), str(inv_id),
-                                started=True, final_reply=st in ("ready", "completed", "admitted", "needs_owner"),
-                                accepted=st in ("ready", "completed", "admitted"),
-                                waiting=is_wait, session_id=doc.get("provider_session_id"), source="design-result.json")
+                req_key = _resolve_dir_request(fp.parent, base, doc)
+                if not req_key:
+                    problems.append(f"{rel_label} 缺少可唯一归属的原请求定位，留为缺证")
+                    unverified_requests.add(rel_label)
+                    continue
 
-    # 2) 合并原生事件流中的 agent_invoke_start / agent_invoke_end（按 invoke_id 去重）
+                if fname == "publication.json":
+                    pub_dirs_seen.add(fp.parent.resolve())
+                    dec = doc.get("decision") if isinstance(doc.get("decision"), dict) else {}
+                    rule = dec.get("rule") if isinstance(dec.get("rule"), dict) else {}
+                    mode = str(dec.get("mode") or "").strip().lower()
+                    dec_not_required = (mode == "none") or (rule.get("required") is False) or (dec.get("required") is False)
+                    author = doc.get("author") if isinstance(doc.get("author"), dict) else {}
+                    rev = doc.get("review") if isinstance(doc.get("review"), dict) else {}
+                    fb = doc.get("feedback") if isinstance(doc.get("feedback"), dict) else {}
+                    corr = doc.get("correction") if isinstance(doc.get("correction"), dict) else {}
+                    draft_doc = doc.get("draft") if isinstance(doc.get("draft"), dict) else {}
+                    val_doc = doc.get("validation") if isinstance(doc.get("validation"), dict) else {}
+                    succ_doc = doc.get("success") if isinstance(doc.get("success"), dict) else {}
+                    has_any_pub_inv = bool(
+                        author.get("invoke_id") or rev.get("invoke_id")
+                        or fb.get("feedback_invoke_id")
+                        or (isinstance(corr.get("author"), dict) and corr["author"].get("invoke_id"))
+                    )
+                    if dec_not_required and not has_any_pub_inv:
+                        not_applicable_reqs.add(req_key)
+                        continue
+
+                    # 按真实 Maison PublicationState 判定本单当前有效草稿、复核与归档接受态（严禁使用不存在的 delivery.status）
+                    draft_sha = str((draft_doc.get("document") or {}).get("sha256") or "").strip() if isinstance(draft_doc.get("document"), dict) else ""
+                    has_valid_draft = bool(hex64_re.match(draft_sha))
+                    draft_author_inv = str(draft_doc.get("author_invocation") or "").strip() or None
+                    open_feedback = bool(fb) and fb.get("closed") is not True
+                    val_status = str(val_doc.get("status") or "").strip().lower()
+                    val_failed = bool(val_doc) and val_status not in ("", "pass", "passed", "ok")
+                    rev_verdict = rev.get("verdict") if isinstance(rev.get("verdict"), dict) else {}
+                    rev_status = str(rev_verdict.get("status") or "").strip().lower()
+                    rev_findings = rev_verdict.get("findings") if isinstance(rev_verdict.get("findings"), list) else []
+                    review_ready = (rev_status == "ready") and (len(rev_findings) == 0) and not val_failed
+                    review_required = dec.get("review_required") is not False
+                    succ_payload = succ_doc.get("payload") if isinstance(succ_doc.get("payload"), dict) else {}
+                    succ_doc_sha = str((succ_payload.get("document") or {}).get("sha256") or "").strip() if isinstance(succ_payload.get("document"), dict) else ""
+                    archive_succeeded = bool(succ_doc) and bool(succ_doc.get("receipt")) and has_valid_draft and (succ_doc_sha == draft_sha)
+                    corr_paused = bool(corr) and (corr.get("paused") is True or not corr.get("ready"))
+
+                    # 识别本单最终实际接受的作者调用号（绝不把后续修订的接受倒推给前序作者调用）
+                    draft_accepted = False
+                    if has_valid_draft and not open_feedback and not val_failed and not corr_paused:
+                        if mode == "archive":
+                            draft_accepted = archive_succeeded and (not review_required or review_ready)
+                        elif mode == "local" or mode == "":
+                            draft_accepted = (not review_required) or review_ready
+
+                    if author.get("invoke_id"):
+                        a_inv = str(author["invoke_id"]).strip()
+                        rec = _get_rec(req_key, "design-publication-author", a_inv)
+                        rec["sources"].add("publication.json")
+                        _add_session(rec, author.get("provider_session_id"))
+                        has_author_exec = bool(author.get("provider_session_id") or author.get("report_sha256") or author.get("report_ref") or has_valid_draft)
+                        if has_author_exec:
+                            rec["started"] = True
+                        if has_valid_draft and (draft_author_inv is None or draft_author_inv == a_inv):
+                            rec["final_reply"] = True
+                            if author.get("report_sha256"):
+                                _record_delivery(rec, f"report:{author['report_sha256']}")
+                            if draft_accepted:
+                                rec["accepted_final"] = True
+                        elif open_feedback and fb.get("feedback_invoke_id") == a_inv:
+                            rec["waiting"] = True
+                            rec["final_reply"] = True
+                            if fb.get("report_sha256"):
+                                _record_delivery(rec, f"report:{fb['report_sha256']}")
+                        elif not has_valid_draft:
+                            rec["waiting"] = True
+                        verified_reqs.add(req_key)
+
+                    if isinstance(corr.get("author"), dict) and corr["author"].get("invoke_id"):
+                        c_author = corr["author"]
+                        c_inv = str(c_author["invoke_id"]).strip()
+                        rec = _get_rec(req_key, "design-publication-author", c_inv)
+                        rec["sources"].add("publication.json")
+                        _add_session(rec, c_author.get("provider_session_id"))
+                        if c_author.get("provider_session_id") or c_author.get("report_sha256") or c_author.get("report_ref"):
+                            rec["started"] = True
+                        if corr.get("ready"):
+                            rec["final_reply"] = True
+                            if c_author.get("report_sha256"):
+                                _record_delivery(rec, f"report:{c_author['report_sha256']}")
+                            if draft_accepted and draft_author_inv == c_inv:
+                                rec["accepted_final"] = True
+                        if corr.get("paused") is True:
+                            rec["waiting"] = True
+                        verified_reqs.add(req_key)
+
+                    if rev.get("invoke_id"):
+                        r_inv = str(rev["invoke_id"]).strip()
+                        rec = _get_rec(req_key, "design-publication-verifier", r_inv)
+                        rec["sources"].add("publication.json")
+                        _add_session(rec, rev.get("provider_session_id"))
+                        if rev.get("provider_session_id") or rev.get("report_sha256") or rev.get("report_ref") or rev_status:
+                            rec["started"] = True
+                        if rev_status in ("ready", "needs_owner"):
+                            rec["final_reply"] = True
+                            if rev.get("report_sha256"):
+                                _record_delivery(rec, f"report:{rev['report_sha256']}")
+                        if rev_status in ("waiting", "needs_owner", ""):
+                            rec["waiting"] = True
+                        if review_ready and not (open_feedback and fb.get("feedback_invoke_id") == r_inv):
+                            rec["accepted_final"] = True
+                        verified_reqs.add(req_key)
+
+                    if fb.get("feedback_invoke_id"):
+                        fb_inv = str(fb["feedback_invoke_id"]).strip()
+                        fb_role = "design-publication-verifier" if fb.get("role") == "verifier" else "design-publication-author"
+                        rec = _get_rec(req_key, fb_role, fb_inv)
+                        rec["sources"].add("publication.json")
+                        _add_session(rec, fb.get("provider_session_id"))
+                        if fb.get("provider_session_id") or fb.get("report_sha256") or fb.get("report_ref"):
+                            rec["started"] = True
+                        rec["final_reply"] = True
+                        if fb.get("report_sha256"):
+                            _record_delivery(rec, f"report:{fb['report_sha256']}")
+                        if not fb.get("closed"):
+                            rec["waiting"] = True
+                        verified_reqs.add(req_key)
+
+                    if not has_any_pub_inv and not dec_not_required:
+                        problems.append(f"{req_key} 的 publication.json 未免稿但尚无任何可核调用记录")
+                        unverified_requests.add(req_key)
+
+                elif fname == "design-result.json":
+                    # 对齐 Maison 3.1 session-execution-handoff.ts 的 { outcome: { invokeId, ok, exitCode, output, providerSessionId, reportRef, ... } }
+                    outcome = doc.get("outcome") if isinstance(doc.get("outcome"), dict) else doc
+                    inv_id = str(outcome.get("invokeId") or outcome.get("invoke_id") or outcome.get("invocation_id") or "").strip()
+                    if not inv_id:
+                        problems.append(f"{rel_label} 缺少 invokeId，留为缺证")
+                        unverified_requests.add(req_key)
+                        continue
+                    role = str(doc.get("phase") or doc.get("role") or outcome.get("phase") or outcome.get("role") or "").strip()
+                    if not role:
+                        # 若处于 phases/<role>/<invoke_id>/design-result.json 权威目录结构，从父目录取角色
+                        parent_parts = fp.parent.parts
+                        if len(parent_parts) >= 3 and parent_parts[-3] == "phases" and parent_parts[-1] == inv_id:
+                            role = parent_parts[-2]
+                        else:
+                            role = "design-author"
+                    rec = _get_rec(req_key, role, inv_id)
+                    rec["sources"].add("design-result.json")
+                    _add_session(rec, outcome.get("providerSessionId") or outcome.get("provider_session_id"))
+                    has_exec = (
+                        outcome.get("exitCode") is not None
+                        or outcome.get("exit_code") is not None
+                        or bool(outcome.get("providerSessionId") or outcome.get("provider_session_id"))
+                        or bool(outcome.get("durationMs") is not None)
+                        or bool(isinstance(outcome.get("output"), str) and outcome["output"].strip())
+                    )
+                    if has_exec:
+                        rec["started"] = True
+                    out_text = outcome.get("output") if isinstance(outcome.get("output"), str) else ""
+                    if outcome.get("ok") is True and out_text.strip():
+                        rec["final_reply"] = True
+                        deliv_sha = outcome.get("report_sha256") or doc.get("report_sha256") or hashlib.sha256(out_text.encode("utf-8")).hexdigest()
+                        _record_delivery(rec, f"report:{deliv_sha}")
+                    elif outcome.get("ok") is False:
+                        rec["waiting"] = True
+                    # 注意：design-result.json 本身只代表进程/会话输出，绝不单独判 accepted_final=True
+                    verified_reqs.add(req_key)
+
+    # 检查存在 request.json 但缺失 publication.json 且非明确免稿的有义务请求（标为未核，不得被其他免稿请求掩盖）
+    for req_dir, (req_key, rdoc) in request_docs.items():
+        if req_key in not_applicable_reqs or req_key in verified_reqs or req_key in unverified_requests:
+            continue
+        if req_dir not in pub_dirs_seen:
+            pol = rdoc.get("policy") if isinstance(rdoc.get("policy"), dict) else {}
+            if pol.get("publication_required") is False:
+                not_applicable_reqs.add(req_key)
+            else:
+                problems.append(f"{req_key} 有请求原件但缺少可核的 publication.json 或调用记录")
+                unverified_requests.add(req_key)
+
+    # 2) 合并原生事件流（phase_execute_request / agent_invoke_start / agent_invoke_end / goal_session_report_received）
     for ev in events or []:
         if not isinstance(ev, dict):
             continue
-        etype = str(ev.get("type") or ev.get("event") or "")
-        if etype not in ("agent_invoke_start", "agent_invoke_end"):
-            continue
-        inv_id = str(ev.get("invoke_id") or ev.get("invokeId") or "").strip()
-        if not inv_id:
+        etype = str(ev.get("type") or ev.get("event") or "").strip()
+        if etype not in ("phase_execute_request", "agent_invoke_start", "agent_invoke_end", "goal_session_report_received"):
             continue
         found_any_native_source = True
+        inv_id = str(ev.get("invoke_id") or ev.get("invokeId") or ((ev.get("observation") or {}).get("invoke_id") if isinstance(ev.get("observation"), dict) else "") or "").strip()
+        if not inv_id:
+            problems.append(f"原生事件 {etype} 缺少 invoke_id，留为缺证")
+            continue
+        raw_req = ev.get("request_file") or ev.get("requestFile")
+        req_key = _canon_req_path(raw_req) if isinstance(raw_req, str) and raw_req.strip() else None
+        if not req_key:
+            rid = str(ev.get("run_id") or "").strip()
+            if rid and rid in run_id_to_req:
+                req_key = run_id_to_req[rid]
+        if not req_key:
+            problems.append(f"原生事件 {etype}（invoke_id={inv_id}）缺少权威 request_file 或 run_id 映射，不按 feature/run 猜测")
+            unverified_requests.add(f"unattributed_event:{inv_id}")
+            continue
         role = str(ev.get("role") or ev.get("phase") or "unknown").strip()
-        req_key = str(ev.get("request_file") or ev.get("feature") or "run").strip()
+        rec = _get_rec(req_key, role, inv_id)
+        verified_reqs.add(req_key)
         sess = ev.get("provider_session_id") or ev.get("providerSessionId")
-        if etype == "agent_invoke_start":
-            _upsert(req_key, role, inv_id, started=True, session_id=sess, source="event_start")
-        else:
-            st = str(ev.get("status") or "").lower()
-            is_wait = st in ("waiting", "needs_owner", "needs_revision", "failed", "error", "timeout") or ev.get("ok") is False
-            is_final = st in ("ready", "passed", "completed", "satisfied", "needs_revision", "needs_owner") and ev.get("ok") is not False
-            is_acc = st in ("ready", "passed", "completed", "satisfied") and ev.get("ok") is not False
-            _upsert(req_key, role, inv_id, started=True, final_reply=is_final,
-                    accepted=is_acc, waiting=is_wait, session_id=sess, source="event_end")
+        _add_session(rec, sess)
+
+        # 事件级严格去重：完全相同的日志行只计一次，绝不充当 duplicate_deliveries
+        sig_payload = {
+            "type": etype,
+            "request_file": req_key,
+            "role": role,
+            "invoke_id": inv_id,
+            "status": ev.get("status"),
+            "ok": ev.get("ok"),
+            "exit_code": ev.get("exit_code"),
+            "provider_session_id": sess,
+            "delivery_id": ev.get("delivery_id") or ev.get("attempt_id"),
+            "report_sha256": ev.get("report_sha256") or ev.get("independent_output_sha256") or ((ev.get("handoff_report") or {}).get("sha256") if isinstance(ev.get("handoff_report"), dict) else None),
+            "timestamp": ev.get("timestamp") or ev.get("at"),
+            "duplicate": ev.get("duplicate"),
+            "write_evidence_rejected": ev.get("write_evidence_rejected"),
+        }
+        ev_sig = json.dumps(sig_payload, sort_keys=True, ensure_ascii=False)
+        if ev_sig in rec["seen_events"]:
+            continue
+        rec["seen_events"].add(ev_sig)
+
+        if etype == "phase_execute_request":
+            rec["sources"].add("event_dispatch")
+        elif etype == "agent_invoke_start":
+            rec["sources"].add("event_start")
+            rec["started"] = True
+        elif etype == "agent_invoke_end":
+            rec["sources"].add("event_end")
+            if (
+                ev.get("duration_ms") is not None
+                or ev.get("exit_code") is not None
+                or bool(sess)
+                or bool(ev.get("handoff_report"))
+                or bool(ev.get("independent_output_sha256"))
+                or bool(ev.get("report_sha256"))
+            ):
+                rec["started"] = True
+            st = str(ev.get("status") or "").strip().lower()
+            rejected = bool(ev.get("write_evidence_rejected")) or ev.get("interrupted") is True or ev.get("timed_out") is True
+            exit_bad = isinstance(ev.get("exit_code"), int) and ev.get("exit_code") != 0
+            is_wait = rejected or exit_bad or ev.get("ok") is False or st in ("waiting", "needs_owner", "needs_revision", "failed", "error", "timeout")
+            is_final = (not rejected) and (not exit_bad) and (ev.get("ok") is not False) and st in ("passed", "completed", "ready", "satisfied", "needs_owner", "needs_revision")
+            if is_final:
+                rec["final_reply"] = True
+            if is_wait:
+                rec["waiting"] = True
+            # 严禁从 agent_invoke_end.status 正常直接推定 accepted_final=True
+            handoff_sha = ((ev.get("handoff_report") or {}).get("sha256") if isinstance(ev.get("handoff_report"), dict) else None)
+            raw_deliv_id = ev.get("delivery_id") or ev.get("report_sha256") or handoff_sha or ev.get("independent_output_sha256")
+            if isinstance(raw_deliv_id, str) and raw_deliv_id.strip():
+                norm_did = raw_deliv_id.strip()
+                if norm_did.startswith("sha256:"):
+                    norm_did = norm_did[7:]
+                did = f"report:{norm_did}" if hex64_re.match(norm_did) else f"delivery:{norm_did}"
+            else:
+                did = None
+            _record_delivery(rec, did, explicit_duplicate=ev.get("duplicate") is True)
+        elif etype == "goal_session_report_received":
+            rec["sources"].add("event_receipt")
+            if ev.get("duplicate") is True:
+                _record_delivery(rec, None, explicit_duplicate=True)
 
     if not found_any_native_source:
         return None
-    if problems and not records:
+    has_gaps = bool(problems or unverified_requests)
+    if has_gaps and not records and not not_applicable_reqs:
         return {
             "status": "unknown",
             "dispatched": None,
@@ -3565,11 +3893,14 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
             "accepted_final": None,
             "unique_sessions": None,
             "duplicate_deliveries": None,
+            "not_applicable_requests": 0,
+            "verified_requests": [],
+            "unverified_requests": sorted(unverified_requests),
             "by_role": None,
             "problems": problems,
             "items": [],
         }
-    if not records and not_applicable_requests > 0:
+    if not records and not_applicable_reqs and not has_gaps:
         return {
             "status": "not_applicable",
             "dispatched": 0,
@@ -3578,15 +3909,24 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
             "accepted_final": 0,
             "unique_sessions": 0,
             "duplicate_deliveries": 0,
+            "not_applicable_requests": len(not_applicable_reqs),
+            "verified_requests": sorted(not_applicable_reqs),
+            "unverified_requests": [],
             "by_role": {},
-            "problems": problems,
+            "problems": [],
             "items": [],
         }
+
     all_sessions: set[str] = set()
     by_role: dict[str, dict[str, Any]] = {}
     items: list[dict[str, Any]] = []
+    total_dup_deliveries = 0
     for row in sorted(records.values(), key=lambda r: (r["request_file"], r["role"], r["invoke_id"])):
         all_sessions.update(row["sessions"])
+        distinct_deliveries = len(row["delivery_ids"]) + (1 if (not row["delivery_ids"] and row["anonymous_deliveries"] > 0) else 0)
+        row_dups = max(0, len(row["delivery_ids"]) - 1) + row["explicit_duplicate_deliveries"]
+        if not delivery_identity_unknown:
+            total_dup_deliveries += row_dups
         rb = by_role.setdefault(row["role"], {
             "dispatched": 0, "started": 0, "final_replies": 0, "accepted_final": 0,
             "waiting_only": 0, "unique_sessions": set(),
@@ -3610,19 +3950,25 @@ def _collect_native_request_invocations(run_dir: Path | None, events: list[dict]
             "accepted_final": row["accepted_final"],
             "waiting": row["waiting"],
             "sessions": sorted(row["sessions"]),
-            "deliveries": row["deliveries"],
+            "deliveries": distinct_deliveries,
+            "duplicate_deliveries": None if delivery_identity_unknown else row_dups,
             "sources": sorted(row["sources"]),
         })
     for rb in by_role.values():
         rb["unique_sessions"] = len(rb["unique_sessions"])
+    if delivery_identity_unknown:
+        problems.append("存在多次结束事件缺少可靠投递身份（delivery_id/report_sha256），duplicate_deliveries 记为未知而非 0")
     return {
-        "status": "partial" if problems else "known",
+        "status": "partial" if (has_gaps or delivery_identity_unknown) else "known",
         "dispatched": len(items),
         "started": sum(1 for r in items if r["started"]),
         "final_replies": sum(1 for r in items if r["final_reply"]),
         "accepted_final": sum(1 for r in items if r["accepted_final"]),
         "unique_sessions": len(all_sessions),
-        "duplicate_deliveries": duplicate_deliveries,
+        "duplicate_deliveries": None if delivery_identity_unknown else total_dup_deliveries,
+        "not_applicable_requests": len(not_applicable_reqs),
+        "verified_requests": sorted(verified_reqs | not_applicable_reqs),
+        "unverified_requests": sorted(unverified_requests),
         "by_role": by_role,
         "problems": problems,
         "items": items,
