@@ -7,6 +7,7 @@ import { ExtensionWriteBusyError, extensionLocation, pendingExtensionUpgrades, w
 import type { ExtensionBundle } from './types';
 import { loadInstanceExtensions } from '../../extension-loader';
 import { realProjectPath } from './project-relative-path';
+import { currentExtensionVerifierMaterial, type ExtensionVerifierKnowledge } from './extension-runtime';
 
 interface ExtensionAuthorSelection {
   projectRoot: string;
@@ -89,6 +90,36 @@ export async function publishExtensionAuthorRequest<T>(
     return { kind: 'issued', value: publish() };
   }
 
+  return publishExtensionRequest(selection.projectRoot, selection.frameworkRoot, () => {
+    if (manifestRevision(selection.manifest) !== selection.revision || [...(selection.materials ?? [])].some(([file, frozen]) => {
+      const current = manifestRevision(file);
+      return current === null || current !== frozen.revision || frozen.sha256 !== undefined && !current?.endsWith(':' + frozen.sha256);
+    })) return false;
+    return ![...pendingExtensionUpgrades(selection.view).keys()].some(id => selection.materials?.has(selection.view.plugins[id].manifestPath));
+  }, publish, controls);
+}
+
+export async function publishExtensionVerifierRequest<T>(projectRoot: string, frameworkRoot: string, knowledge: ExtensionVerifierKnowledge,
+  publish: () => T, controls: ExtensionAuthorControls): Promise<ExtensionAuthorPublication<T>> {
+  const current = () => currentExtensionVerifierMaterial(projectRoot, frameworkRoot, knowledge);
+  // An ordinary host without a configured extension tree needs no management directory or lock.
+  let manageable = false;
+  if (knowledge.host_status === 'usable') try {
+    manageable = fs.statSync(extensionLocation(projectRoot, frameworkRoot).root, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch { /* The loader reports its actual state. */ }
+  if (!manageable) {
+    controls.assertOwner();
+    if (controls.signal?.aborted || controls.deadline && Date.now() >= Date.parse(controls.deadline)) {
+      return { kind: 'stopped', detail: '当前请求已取消或明示时限已到；成果与未完项保留。' };
+    }
+    return current() ? { kind: 'issued', value: publish() } : { kind: 'changed' };
+  }
+  return publishExtensionRequest(projectRoot, frameworkRoot, current, publish, controls);
+}
+
+async function publishExtensionRequest<T>(projectRoot: string, frameworkRoot: string, current: () => boolean,
+  publish: () => T, controls: ExtensionAuthorControls): Promise<ExtensionAuthorPublication<T>> {
+
   const deadline = controls.deadline ? Date.parse(controls.deadline) : Infinity;
   const stopped = (): StoppedPublication | undefined => {
     controls.assertOwner();
@@ -106,17 +137,11 @@ export async function publishExtensionAuthorRequest<T>(
     if (boundary) return boundary;
     let entered = false;
     try {
-      const publication = withExtensionWrite(selection.projectRoot, selection.frameworkRoot, (): ExtensionAuthorPublication<T> => {
+      const publication = withExtensionWrite(projectRoot, frameworkRoot, (): ExtensionAuthorPublication<T> => {
         entered = true;
-        const revision = manifestRevision(selection.manifest);
         const boundary = stopped();
         if (boundary) return boundary;
-        if (revision !== selection.revision || [...(selection.materials ?? [])].some(([file, frozen]) => {
-          const current = manifestRevision(file);
-          return current === null || current !== frozen.revision || frozen.sha256 !== undefined && !current?.endsWith(':' + frozen.sha256);
-        })) return { kind: 'changed' };
-        const pending = pendingExtensionUpgrades(selection.view);
-        if ([...pending.keys()].some(id => selection.materials?.has(selection.view.plugins[id].manifestPath))) return { kind: 'changed' };
+        if (!current()) return { kind: 'changed' };
         return { kind: 'issued', value: publish() };
       });
       if (publication.kind === 'changed' && controls.selectionChanges > 0) {

@@ -48,11 +48,13 @@ export function designSourceFrontDoorResult(root: string, prepared?: PreparedDes
   if (!prepared || !prepared.externalSource && !prepared.originGap) return undefined;
   const designRequested = prepared.intake?.design_intent?.source_only !== true;
   if (!prepared.originGap && designRequested) return undefined;
-  return { type: prepared.originGap ? 'design_source_waiting' : 'design_source_prepared',
+  const gap = prepared.originGap ?? prepared.publicationMaterialGap;
+  return { type: gap ? 'design_source_waiting' : 'design_source_prepared',
     request_file: path.relative(root, prepared.requestFile).replace(/\\/g, '/'),
     source_refs: prepared.sourceRefs, material_sources: prepared.materialSources, formal_requirement_items: prepared.formalRequirementItems,
+    publication_sources: prepared.publicationMaterialSources, publication_gap: prepared.publicationMaterialGap,
     external_source: prepared.externalSource, design_policy: prepared.intake?.policy, publication: designPublicationSummary(prepared),
-    reason: prepared.originGap ?? '已取得本单原件。原用户请求到取材为止。' };
+    reason: gap ?? '已取得本单原件。原用户请求到取材为止。' };
 }
 
 export function isRequestVerificationPhase(phase: string): boolean {

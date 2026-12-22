@@ -251,7 +251,7 @@ export type PhaseWriteWindow = 'before_binding' | 'execution_window' | 'unverifi
 
 interface ExtensionManagementWindow {
   projectRoot: string;
-  phase: 'initial-design-author' | 'work-unit-author';
+  phase: string;
   events: readonly GoalRunEvent[];
   invokeId: string;
   owner: Pick<import('./goal-run-control').RunFenceToken, 'owner_id' | 'epoch'>;

@@ -72,6 +72,81 @@ export const PROJECT_ENTRY_AT = 'project.entry@1';
 export const FEATURE_AUTHOR_AT = 'feature.before_phase_work@1';
 export const DESIGN_PREPARATION_AT = 'component-design.before_discovery@1';
 
+export interface ExtensionVerifierKnowledgeBinding {
+  ability: string;
+  version: string;
+  id: string;
+  plugin_manifest?: string;
+  at: string;
+  phase?: string;
+  selected: boolean;
+  enabled: boolean;
+  path?: string;
+  resource_sha256?: string;
+  summary?: string;
+  reason?: string;
+}
+
+export interface ExtensionVerifierKnowledge {
+  phases: readonly string[];
+  host_manifest?: string;
+  host_status: 'absent' | 'usable' | 'unreadable';
+  bindings: readonly ExtensionVerifierKnowledgeBinding[];
+  diagnostics?: readonly string[];
+}
+
+export interface ExtensionVerifierKnowledgeSegment {
+  extension_verifier_knowledge: ExtensionVerifierKnowledge;
+}
+
+export function isExtensionKnowledgeVerifierPhase(phase: string): boolean {
+  return ['initial-design-comparison', 'initial-design-questioning', 'design-repair-questioning', 'work-unit-verifier'].includes(phase);
+}
+
+/** Those calls share the attributed management window; the repair transaction keeps its own event writer. */
+export function observesVerifierExtensionManagement(phase: string, segments: readonly unknown[]): boolean {
+  if (phase !== 'initial-design-comparison' && phase !== 'work-unit-verifier') return false;
+  try { return readSignedExtensionVerifierKnowledge(segments) !== undefined; } catch { return false; }
+}
+
+const knowledgeRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+/** Only the validated, actual request segment may identify independent knowledge. */
+export function readSignedExtensionVerifierKnowledge(segments: readonly unknown[]): ExtensionVerifierKnowledge | undefined {
+  const fields = segments.map(knowledgeRecord).filter(row => row && Object.prototype.hasOwnProperty.call(row, 'extension_verifier_knowledge'));
+  if (!fields.length) return;
+  if (fields.length !== 1 || !validExtensionVerifierKnowledge(fields[0]?.extension_verifier_knowledge)) {
+    throw new Error('独立核验的扩展知识签发材料不可读取。');
+  }
+  return fields[0]!.extension_verifier_knowledge as ExtensionVerifierKnowledge;
+}
+
+export function validExtensionVerifierKnowledge(value: unknown): value is ExtensionVerifierKnowledge {
+  const row = knowledgeRecord(value);
+  const optString = (field: unknown) => field === undefined || typeof field === 'string';
+  return !!row && ['absent', 'usable', 'unreadable'].includes(String(row.host_status))
+    && optString(row.host_manifest) && Array.isArray(row.phases) && row.phases.every(phase => typeof phase === 'string')
+    && Array.isArray(row.bindings) && row.bindings.every(raw => {
+      const binding = knowledgeRecord(raw);
+      return !!binding && [binding.ability, binding.version, binding.id, binding.at].every(field => typeof field === 'string' && field.length > 0)
+        && typeof binding.selected === 'boolean' && typeof binding.enabled === 'boolean'
+        && [binding.plugin_manifest, binding.phase, binding.summary, binding.reason, binding.path].every(optString)
+        && (binding.enabled ? binding.selected && typeof binding.path === 'string' && typeof binding.resource_sha256 === 'string'
+          && /^[a-f0-9]{64}$/.test(binding.resource_sha256) : binding.resource_sha256 === undefined);
+    });
+}
+
+export function extensionVerifierKnowledgeFiles(knowledge: ExtensionVerifierKnowledge): string[] {
+  return [...new Set(knowledge.bindings.flatMap(binding => binding.enabled && binding.selected && binding.path && binding.resource_sha256
+    ? [binding.path] : []))].sort();
+}
+
+export function renderExtensionVerifierKnowledge(knowledge: ExtensionVerifierKnowledge): string {
+  return ['当前宿主共同查阅的工程知识（只读）。按原始要求及实际设计/候选独立判断哪些知识适用。打开相关可读原件并核实际差距；启用、定位或摘要不证明已读或新增用户承诺。',
+    JSON.stringify(knowledge, null, 2)].join('\n');
+}
+
 export function renderExtensionPhaseInputs(bundle: ExtensionBundle | undefined, phase: string, root: string): string {
   const bindings = bundle?.bindings.filter(binding => binding.enabled && binding.phase === phase && binding.at === FEATURE_AUTHOR_AT);
   if (!bindings?.length) return '';

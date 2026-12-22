@@ -986,6 +986,8 @@ export interface ExtensionBinding {
   document?: string;
   /** 同一 Story 的专业写入与成果声明，相对本单输出根。 */
   writePaths?: ExtensionStoryWritePath[];
+  /** Story 正式专业校验声明的包根相对依赖文件。 */
+  validationInputs?: string[];
   enabled: boolean;
   selected: boolean;
   localOutput?: true;

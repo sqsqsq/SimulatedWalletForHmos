@@ -47,7 +47,7 @@ npx ts-node scripts/extension.ts <操作及其参数> --project-root "<宿主工
 ## 维护操作及手写声明
 
 - `init / materialize / verify` 可用原 `--action` 参数。初始化为干净的根补齐骨架，物化按项目 `materialized_adapters[]` 刷新生成入口。校验也由 `harness-runner.ts --phase extensions --feature _global` 消费。
-- 修改自有包时，在包清单的 `bindings.<绑定ID>` 维护时点，并按需要升版。项目常驻知识用 `project.entry@1`，单据取材用 `component-design.before_source_binding@1`，既有作者知识和动作使用 `component-design.before_discovery@1`。Story 企业成文规则使用 `story.publication_requirement@1` 的包内只读 action，默认关闭，项目明确采纳后启用具体绑定。Story 写作知识和归档 action 共用 `component-design.after_design_completion@1`；正文 `document` 及可选 `write_paths` 由写作知识声明，纯本地包无需配置归档 action。专业生产工具用 `story.local_tool@1` 的包内 .mjs action，由同一专用作者按实际签发范围使用。独立整稿审读方法用 `story.review@1` knowledge，仅本单真实用户或已采纳规则要求独审时由独立读者消费。Feature 和 harness 时点按有效阶段选择。[Extension 接入协议](../../../docs/evolution/extension-protocol-v1.md)
+- 修改自有包时，在包清单的 `bindings.<绑定ID>` 维护时点，并按需要升版。项目常驻知识用 `project.entry@1`，单据取材用 `component-design.before_source_binding@1`，既有作者知识和动作使用 `component-design.before_discovery@1`。Story 企业成文规则使用 `story.publication_requirement@1` 的包内只读 action，默认关闭，项目明确采纳后启用具体绑定。Story 写作知识和归档 action 共用 `component-design.after_design_completion@1`；正文 `document` 及可选 `write_paths` 由写作知识声明，纯本地包无需配置归档 action。专业生产工具用 `story.local_tool@1` 的包内 .mjs action，由同一专用作者按实际签发范围使用。正式专业末版校验使用 `story.validate@1` 的包内 .mjs 只读 action，默认关闭，宿主显式采纳具体绑定后由协调器执行。以可选 `validation_inputs` 声明影响检查的包内确切规则及实现文件。独立整稿审读方法用 `story.review@1` knowledge，仅本单真实用户或已采纳规则要求独审时由独立读者消费。Feature 和 harness 时点按有效阶段选择。[Extension 接入协议](../../../docs/evolution/extension-protocol-v1.md)
 - 根项目入口与分流见 [project-entry](../../../docs/operations/project-entry.md)。
 
 ### 按描述接入裸 Skill 或静态资源
@@ -62,6 +62,9 @@ npx ts-node scripts/extension.ts <操作及其参数> --project-root "<宿主工
 - `usage` 只写人读操作说明，不参与 artifact 类型判断；只有产物实际 `artifact` 被识别并通过既有 validator，inspect 才显示 M7 consumer/evidenced。
 - 调用 action 前由当前 agent 检查 `tool` 是否可见，并把本轮结果通过 inspect 的 `--tool-visible <action-id>` / `--tool-missing <action-id>` 参数展示；该值不落盘，数据源固定标为 `agent_self_report`。
 - `requirement-source-materialization@1` 与 `blueprint-review-feedback@1` 必须复用 `check:component-blueprint --materialization/--feedback`。Maison 的设计评审投影按 canonical 确定性生成。Story 规则由原请求前门消费，文稿按已核微型依据或正式设计成文；作者按已签正文、专业资源和具体工具范围生产并查看实际稿。正式本地与归档资源取自已采纳的 `write_paths` 和实际文件；作者回报或调用工具不授予外写权。适用整稿独审由当前原请求的独立只读方完成，反例和缺证沿原业务任务处理。归档 action 只消费已经满足适用签收要求且获准的本单正文及应传附件和当前远端基线。
+- 取材 action 区分正式需求物化、工程 `material_sources` 和可选的专供 Story 查阅 `publication_sources`。原件实际写入本单取材批次，由框架核定项目相对路径及字节摘要，取材脚本不得自报其它位置或把工程正式材料改为仅成文材料。成文知识可引导作者利用已签只读原件，必要的固定阅读件和真实出版资源按其用途分别处理。[取材用途与换版](../../../docs/evolution/extension-protocol-v1.md#取材用途成文原件及换版)
+- 项目入口、设计前及相关工程 phase 动笔的 `kind: knowledge` 文件可供授权内作者与现有工程独立核验共同查阅，应提供方将公共工程事实、术语和已采纳规则与作者操作步骤、Story 专用知识及私密材料拆分。实际启停、有效时点、版本和原件可用性由 loader 核定，独立方自行判断适用性；知识本身不产生用户承诺，动作及工具声明不获得独立执行权。[工程共享知识及当前性](../../../docs/evolution/extension-protocol-v1.md#工程独立核验的共享知识)
+- 正式专业检查结果须针对已签当前稿件、实际适用范围和现行规则依赖交回。运输 `status:success` 仅表示实际执行交回；业务 `validation` 另给通过或反例、实际检查及可核原件。无正式编号、无适用规则与缺少必要依据分别处理。实际脚本故障或缺证报告具体续办条件；作者此前自查、正式程序通过或结果同版可复用均不代替适用独立审读与同单外写授权。[正式末版检查契约](../../../docs/evolution/extension-protocol-v1.md#原生收件纠错与正式专业终稿校验)
 - 不碰 Goal Mode events / receipt / evidence，不新增完成裁决入口，不代签用户授权，不把 agent 自报工具可见性当机器证据。
 - 不修改或接管宿主 Story extension；这里只提供 Maison 输入协议和桥接入口。
 

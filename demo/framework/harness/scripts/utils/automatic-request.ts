@@ -22,7 +22,8 @@ import { loadFrameworkConfig } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import { dispatchRequestTargetProbe } from '../../capability-registry';
 import { parseUserDeadlineAt } from './goal-manifest';
-import { acquireExternalDesignSource, checkDesignSourceTransport, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, type ExternalDesignSource } from './design-source-acquisition';
+import { acquireExternalDesignSource, checkDesignSourceTransport, readExternalDesignSource, replacedMaterializationItems, resolveDesignSourceSelection, verifyExternalDesignSource, verifyExternalPublicationSources, type ExternalDesignSource } from './design-source-acquisition';
+import { publicationReferenceCandidates, type PublicationReferenceCandidate } from './publication-originals';
 
 /** Project original request obligations from the same acceptance and current product impact. */
 export function requestTestingScope(projectRoot: string, intake: RequestIntake | undefined, acceptance: AcceptanceSpec, acceptanceIds: readonly string[], comparison?: RequestComparison) {
@@ -196,7 +197,20 @@ export interface PreparedDesignRequest {
   replacedSourceItems?: CurrentScopeItem[];
   intentOnly?: true;
   publicationSourceRefs?: string[];
+  publicationReferenceCandidates?: PublicationReferenceCandidate[];
+  publicationMaterialSources?: string[];
+  publicationMaterialGap?: string;
   publicationUsers?: { id: string; text: string }[];
+}
+
+/** Only an existing publication obligation (or explicit fetch-only request) requires publication material recovery. */
+export function publicationAcquisitionRequired(prepared: PreparedDesignRequest, intent = prepared.intake?.design_intent): boolean {
+  if (!prepared.intake || prepared.intake.control.exempt) return false;
+  if (intent?.source_only || intent?.publication === 'local' || intent?.publication === 'archive') return true;
+  if (intent?.publication === 'none') return false;
+  const { designPublicationSummary } = require('./design-publication') as typeof import('./design-publication');
+  const summary = designPublicationSummary(prepared);
+  return summary?.mode === 'local' || summary?.mode === 'archive';
 }
 
 /** External I/O belongs to the front door. Ordinary checks only revalidate the accepted batch. */
@@ -232,7 +246,9 @@ export async function prepareDesignRequestWithSource(options: DesignRequestOptio
     reportDir: path.relative(root, located.reportDir), readonly: false };
   const sameSource = accepted?.source?.locator === located.externalSource?.locator
     && accepted?.source?.plugin_id === located.externalSource?.plugin_id;
-  if (proposed && located.intake?.design_intent && sameSource && (!located.externalSource || located.componentId)) {
+  const refreshPublication = publicationAcquisitionRequired(located, accepted);
+  if (proposed && located.intake?.design_intent && sameSource && (!located.externalSource || located.componentId)
+    && !(refreshPublication && located.publicationMaterialGap)) {
     return { ...prepareDesignRequestInternal(stable, accepted), intentOnly: true };
   }
   if (located.originRequest && !options.originRequest) {
@@ -242,10 +258,15 @@ export async function prepareDesignRequestWithSource(options: DesignRequestOptio
   if (!accepted?.source || !located.intake) return prepareDesignRequestInternal(stable, accepted);
   const intake = { ...located.intake, design_intent: accepted };
   const externalSource = await acquireExternalDesignSource({ ...located, intake, projectRoot: root, frameworkRoot: options.frameworkRoot, blueprintId: options.blueprintId }, {
-    retained: located.externalSource, deadline: located.userDeadlineAt, signal: options.signal,
+    retained: located.externalSource, deadline: located.userDeadlineAt, signal: options.signal, refreshPublication,
     persist: source => { prepareDesignRequestInternal({ ...stable, write: undefined, externalSource: source }, accepted); },
   });
   const prepared = prepareDesignRequestInternal({ ...stable, write: undefined, externalSource }, accepted);
+  // A publication-only recovery keeps the already bound design source. The
+  // direct front door must not prepare an existing canonical blueprint again.
+  if (refreshPublication && sameSource && located.publicationMaterialGap && located.componentId
+    && externalSource?.materialization === located.externalSource?.materialization
+    && externalSource?.materialization_sha256 === located.externalSource?.materialization_sha256) prepared.intentOnly = true;
   return prepared.userDeadlineAt && Date.parse(prepared.userDeadlineAt) <= Date.now() && !prepared.originGap
     ? { ...prepared, originGap: '原请求硬截止已到' } : prepared;
 }
@@ -326,10 +347,16 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     throw new Error('本次取材已绑定其它蓝图，须用原请求的蓝图地址');
   }
   let verifiedExternal: ReturnType<typeof verifyExternalDesignSource> | undefined;
+  let publicationMaterialGap: string | undefined;
   const externalContext = { projectRoot: root, frameworkRoot: options.frameworkRoot, blueprintId: options.blueprintId, requestFile, reportDir, intake };
   if (externalSource) try {
     verifiedExternal = verifyExternalDesignSource(externalContext, externalSource);
   } catch (error) { sourceGaps.push((error as Error).message); }
+  if (externalSource && verifiedExternal) try {
+    verifyExternalPublicationSources(externalContext, externalSource);
+  } catch (error) {
+    publicationMaterialGap = [(error as Error).message, externalSource.waiting?.reason, externalSource.waiting?.unlock_condition].filter(Boolean).join('；');
+  }
   if (intake && verifiedExternal && !intake.control.fixed && !hasCurrentSourceJudgments(intake, externalSource!, verifiedExternal)) {
     const { resolveDeliveryPolicy } = require('./execution-scope') as typeof import('./execution-scope');
     const facts = Object.fromEntries(Object.keys(intake.facts).map(key => [key,
@@ -432,6 +459,9 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   } else if (!previous) originGap = originGap ?? '原component-design request尚不存在';
   const items = [...verifiedExternal?.items ?? [], ...localItems];
   return { requestFile, reportDir, intake, sourceRefs: [...new Set([...verifiedExternal?.items.map(item => item.source_ref) ?? [], ...sourceRefs])], publicationSourceRefs,
+    publicationReferenceCandidates: publicationReferenceCandidates(root, publicationUsers, intake),
+    ...(externalSource?.publication_sources ? { publicationMaterialSources: externalSource.publication_sources.map(item => item.path) } : {}),
+    ...(publicationMaterialGap ? { publicationMaterialGap } : {}),
     publicationUsers: publicationUsers.map(({ id, text }) => ({ id, text })),
     currentScopeItems: items, ...(originGap ? { originGap } : {}), ...(origin ? { originRequest: origin.reference } : {}),
     ...(userDeadlineAt ? { userDeadlineAt } : {}),

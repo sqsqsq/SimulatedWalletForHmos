@@ -220,7 +220,7 @@ export function handbackInvocationCompleted(runDir: string, issued: IssuedSessio
     });
   });
   if (signedDrift) return false;
-  const native = events.find(event => event.type === 'agent_process_settled' && event.invoke_id === issued.request.invoke_id);
+  const native = [...events].reverse().find(event => event.type === 'agent_process_settled' && event.invoke_id === issued.request.invoke_id);
   let accepted: ReturnType<typeof acceptedSessionReport> = null;
   try { accepted = acceptedSessionReport(runDir, issued, events); }
   catch { /* A damaged report cannot replace the actual process settlement. */ }
@@ -461,9 +461,11 @@ function readSessionWriteWindowEvidence(runDir: string, issued: IssuedSessionExe
     const { phase, projectRoot, owner } = request.context;
     const authorPhase = (phase === 'initial-design-author' && request.purpose === 'author')
       || (phase === 'work-unit-author' && request.write_boundary?.executionRole === 'author');
+    const extensionVerifier = request.write_boundary?.executionRole === 'verifier'
+      && (require('./knowledge-context') as typeof import('./knowledge-context')).observesVerifierExtensionManagement(phase, request.context.workInput?.material.segments ?? []);
     const binding = readPhaseBinding(runDir, issued, events);
     const windows = phaseWriteWindows(request.pre_snapshot!, binding, post,
-      authorPhase ? { projectRoot, events, invokeId: request.invoke_id, owner, phase } : undefined);
+      authorPhase || extensionVerifier ? { projectRoot, events, invokeId: request.invoke_id, owner, phase } : undefined);
     return { windows, binding };
   }
   catch (error) { return { windows: { kind: 'unverifiable' as const, reason: (error as Error).message }, binding: null }; }
@@ -472,6 +474,22 @@ function readSessionWriteWindowEvidence(runDir: string, issued: IssuedSessionExe
 export function readSessionWriteWindows(runDir: string, issued: IssuedSessionExecution, post: PhaseInvocationSnapshot,
   events: readonly GoalRunEvent[]) {
   return readSessionWriteWindowEvidence(runDir, issued, post, events)?.windows ?? null;
+}
+
+/** Re-read the actual rejected handback without turning it into a valid independent return. */
+export function rejectedExtensionVerifierKnowledgeDrift(runDir: string, issued: IssuedSessionExecution, end: GoalRunEvent,
+  report: SessionExecutionReport, post: PhaseInvocationSnapshot, events: readonly GoalRunEvent[]): boolean {
+  const endFacts = end as Record<string, unknown>;
+  if (report.status !== 'passed' || end.status !== 'failed' || typeof endFacts.write_evidence_rejected !== 'string'
+    || end.interrupted || end.timed_out || end.skipped || end.terminal_failure_observed || endFacts.spawn_error) return false;
+  const native = events.find(event => event.type === 'agent_process_settled' && event.invoke_id === issued.request.invoke_id);
+  if (!native || native.exit_code !== 0 || !invocationCompleted({ ...native, exitCode: native.exit_code })) return false;
+  const rejected = events.filter(event => event.type === 'phase_write_violation' && event.invoke_id === issued.request.invoke_id)
+    .map(event => (event as Record<string, unknown>).violations);
+  if (!rejected.length || rejected.some(rows => !Array.isArray(rows) || !rows.length)) return false;
+  const violations = rejected.flatMap(rows => rows as Array<{ path: unknown; violation: unknown; authority_confirmed?: unknown }>);
+  const { onlyExtensionVerifierKnowledgeDrift } = require('./extension-runtime') as typeof import('./extension-runtime');
+  return onlyExtensionVerifierKnowledgeDrift(issued.request, readSessionWriteWindows(runDir, issued, post, events), post, violations);
 }
 
 export function hasReadonlySnapshotScope(request?: SessionExecutionRequest): boolean {

@@ -166,12 +166,17 @@ $defs:
                         match: { const: exact }
                     else:
                       properties: { remote_name: false }
-            enabled_by_default: { type: boolean, default: false, description: 插件首装并启用时采用的绑定开关，Story 成文规则必须由宿主显式启用。 }
+            validation_inputs:
+              type: array
+              x-required: 仅 story.validate@1 可选
+              description: 正式专业校验实际依赖的包根相对确切文件路径数组，宿主核真实普通文件和摘要。
+              items: { type: string, minLength: 1 }
+            enabled_by_default: { type: boolean, default: false, description: 插件首装并启用时采用的绑定开关，Story 成文规则和正式专业校验必须由宿主显式启用。 }
             required: { type: boolean, default: false, description: 选中后资源不可用时，在实际消费者处报告依赖缺口。 }
           allOf:
             - if:
                 properties:
-                  at: { enum: [component-design.before_source_binding@1, component-design.after_design_completion@1, story.publication_requirement@1, story.local_tool@1] }
+                  at: { enum: [component-design.before_source_binding@1, component-design.after_design_completion@1, story.publication_requirement@1, story.local_tool@1, story.validate@1] }
                   kind: { const: action }
               then:
                 properties:
@@ -185,11 +190,19 @@ $defs:
                 properties: { document: false, write_paths: false }
             - if:
                 properties:
-                  at: { const: story.publication_requirement@1 }
+                  at: { enum: [story.publication_requirement@1, story.validate@1] }
               then:
                 properties:
                   kind: { const: action }
                   enabled_by_default: { const: false }
+            - if:
+                properties:
+                  at: { const: story.validate@1 }
+              then:
+                properties:
+                  phase: false
+              else:
+                properties: { validation_inputs: false }
             - if:
                 properties:
                   at: { const: story.local_tool@1 }

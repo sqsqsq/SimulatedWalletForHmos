@@ -10,7 +10,8 @@ import type { CheckResult } from './types';
 import { acceptedSessionReport, handbackInvocationCompleted, readExecutionRequestOriginal, verifiedReadonlyReturn } from './session-execution-handoff';
 import type { GoalRunEvent } from './goal-runner-phase';
 import { accountOffered, authorChanges, captureWorkUnitCandidate, HELD, observedWorkUnitDeviceCases, parseQualityReview, qualityKey, readReplyObject, readWorkUnitCompletion, readWorkUnitExpectations, readCurrentWorkUnitTools, selectedWorkUnitToolRows, TOOL_READBACK_NOTICE, UNOBSERVED_WORK_UNIT_EXPECTATION,
-  type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
+  workUnitKnowledgeBasePhases, workUnitKnowledgePhases, workUnitKnowledgeRead, type QualityDefect, type WorkUnitEvidenceResult, type WorkUnitExpectation } from './work-unit-completion';
+import type { ExtensionVerifierKnowledge } from './knowledge-context';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
 import type { PublicationFeedback, PublicationResponse } from './design-publication';
 import { currentWorkUnitVerificationTools, independentDeviceCases, prepareWorkUnitSelection, workUnitToolCurrent, workUnitToolDir, workUnitUtErrorFacts, workUnitUtExecutedFiles, workUnitUtScope, type ToolSubject, type WorkUnitToolOperation, type WorkUnitToolObservation } from './work-unit-tools';
@@ -60,7 +61,8 @@ type Material = AuthorInput | { candidate_sha256: string; user_sources?: string[
   challenges?: ExpectationChallenge[];
   owner_self_checks?: WorkUnitToolObservation[];
   rejected_operations?: string[];
-  review_files?: Array<{ path: string; how: string }>; open_defects?: QualityDefect[] };
+  review_files?: Array<{ path: string; how: string }>; open_defects?: QualityDefect[];
+  extension_verifier_knowledge?: ExtensionVerifierKnowledge };
 export interface ExpectationChallenge { expectation: number; reason: string; evidence: string[] }
 export interface OwnerVerification {
   author_invoke_id: string;
@@ -85,6 +87,7 @@ interface ConstructionOptions {
   allowRepair: boolean;
   managedExecutionOnly?: boolean;
   requestedTools: Array<WorkUnitToolOperation['operation']> | (() => Array<WorkUnitToolOperation['operation']>);
+  verifierKnowledgeBasePhases?: readonly string[];
   allowedTools?: readonly WorkUnitToolOperation['operation'][];
   authorTestingNeedsCompile?: boolean;
   installedTestingBundle?: string | null;
@@ -663,6 +666,7 @@ function invocationRecords(input: Pick<ConstructionOptions, 'runDir' | 'history'
       outputPath: handback?.event.handoff_report?.path ? path.join(input.runDir, handback.event.handoff_report.path)
         : fs.existsSync(archived) ? archived : log,
        authorReturn, usableReturn: archivedOutcome?.ok !== false,
+       segments: original.request.context.workInput?.material.segments ?? [],
       material: original.request.context.workInput?.material.segments.at(-1) as Material | undefined, output }];
   });
 }
@@ -841,10 +845,16 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
   const reportPath = (at: string) => path.relative(input.projectRoot, path.resolve(input.runDir, at)).replace(/\\/g, '/');
   const mayRetry = (at?: string) => !!input.retryAfter && (!at || Date.parse(at) < Date.parse(input.retryAfter));
   const ownerLed = input.allowAuthor && !input.direct && !input.verifyOnly && !input.combination;
+  const knowledgeBase = input.verifierKnowledgeBasePhases ?? workUnitKnowledgeBasePhases([], !!input.verifyOnly, !!input.combination);
+  const invokeVerifier = (prompt: string, sent: Material, session?: string) => {
+    if (!('tools' in sent)) throw new Error('独立核验缺少实际核验材料。');
+    const knowledge = workUnitKnowledgeRead(input.projectRoot, input.frameworkRoot).current(workUnitKnowledgePhases(knowledgeBase, sent));
+    return input.invoke(CONSTRUCTION_VERIFIER, prompt, { ...sent, extension_verifier_knowledge: knowledge }, session);
+  };
   if (stopped()) return pause('原请求已取消或明示时限已到；保留当前候选及未完成事项。');
   if (!input.history().some(event => event.type === 'work_unit_start')) input.emit({ type: 'work_unit_start', phase: CONSTRUCTION_AUTHOR,
     ...(input.direct ? { completion_target: 'direct', required_operations: requestedTools(input) } : {}) });
-  for (;;) {
+  constructionRounds: for (;;) {
     if (input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
     if (stopped()) return pause('原请求已取消或明示时限已到；保留当前候选及未完成事项。');
     const required = requestedTools(input);
@@ -904,6 +914,8 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       readbackFacts.set(invokeId, issues);
     });
     const feedback = current?.workUnitResults ?? [];
+    const knowledgeRecheck = !!current?.knowledgeRecheckNeeded && (!input.combination
+      || !!current.knowledgeRecheckNumbers?.some(number => numbers.includes(number)));
     const authorReply = response(lastAuthor?.output);
     const choice = ownerLed && lastAuthor && prior ? verificationChoice(input.projectRoot, authorReply, numbers, prior.feedback) : undefined;
     const choiceProblems = ownerLed ? [...choice?.problems ?? [], ...toolChoiceProblems(authorReply)] : [];
@@ -913,24 +925,31 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const lastRequired = criteria.judgments.filter(item => !item.awaitingFinal && item.material.candidate_sha256 === candidate).at(-1)?.material.required_operations;
     const operationKey = acceptanceOperations;
     const sameRequirements = input.direct || !lastRequired || operationKey(lastRequired) === operationKey(required);
-    const hasCurrentWholeJudgment = input.direct || !effectiveUserSources.length || criteria.judgments.some(judgment =>
+    const hasCurrentWholeJudgment = input.direct || !knowledgeRecheck && (!effectiveUserSources.length || criteria.judgments.some(judgment =>
       judgment.material.candidate_sha256 === candidate && !judgment.awaitingFinal
-      && sameUserSources(judgment.material) && stableStringify(judgment.numbers) === stableStringify(numbers));
+      && judgment.knowledgeCurrent && sameUserSources(judgment.material) && stableStringify(judgment.numbers) === stableStringify(numbers)));
     const judgments = new Map(criteria.judgments.map(judgment => [judgment.id, judgment]));
     const candidateCalls = (sha: string, recorded: ReturnType<typeof invocationRecords>) => recorded.filter(call => call.material && 'required_operations' in call.material
       && (call.material.candidate_sha256 === sha || call.material.selection && history.some(event => event.type === 'harness_start'
         && event.candidate_sha256 === sha && event.invoke_id?.startsWith(`${call.invokeId}-tool-`))));
     const allCalls = (recorded = invocationRecords(input, CONSTRUCTION_VERIFIER)) => candidateCalls(candidate, recorded);
-    const matchedVerifier = (call: ReturnType<typeof invocationRecords>[number]) => {
+    const currentKnowledge = (call: ReturnType<typeof invocationRecords>[number], knowledge: ReturnType<typeof workUnitKnowledgeRead>) =>
+      !!call.material && 'tools' in call.material && knowledge.matches(call.segments,
+        workUnitKnowledgePhases(knowledgeBase, call.material), workUnitKnowledgePhases(knowledgeBase, call.material));
+    const matchedVerifier = (call: ReturnType<typeof invocationRecords>[number], knowledge: ReturnType<typeof workUnitKnowledgeRead>) => {
       if (!call.material || !('tools' in call.material)) return false;
       const issued = judgments.get(call.invokeId)?.expectations ?? call.material.expectations;
       const issuedNumbers = call.material.expectation_numbers ?? numbers;
-      return sameUserSources(call.material, issuedNumbers) && issued.length === issuedNumbers.length && issuedNumbers.every((number, index) => {
+      return currentKnowledge(call, knowledge) && sameUserSources(call.material, issuedNumbers) && issued.length === issuedNumbers.length && issuedNumbers.every((number, index) => {
         const at = numbers.indexOf(number);
         return at >= 0 && stableStringify(issued[index]) === stableStringify(expectations[at]);
       });
     };
-    const calls = () => allCalls().filter(matchedVerifier);
+    const matchingCalls = (recorded: ReturnType<typeof invocationRecords>) => {
+      const knowledge = workUnitKnowledgeRead(input.projectRoot, input.frameworkRoot);
+      return recorded.filter(call => matchedVerifier(call, knowledge));
+    };
+    const calls = () => matchingCalls(allCalls());
     const defects = current?.qualityDefects ?? [];
     // A held dispute stays open and reported but is not sent back; only the verifier's new facts send it again.
     const sendable = defects.filter(defect => !defect.held);
@@ -950,16 +969,31 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       return then && now && stableStringify(then) === stableStringify(now.expectation)
         ? [{ expectation: item.expectation, attempted, reason }] : [];
     }) : [];
-    const unresolvedAuthorNotes = blocked.filter(note => !criteria.judgments.some(judgment => judgment.material.candidate_sha256 === candidate
+    const unresolvedAuthorNotes = blocked.filter(note => !criteria.judgments.some(judgment => judgment.knowledgeCurrent && judgment.material.candidate_sha256 === candidate
       && judgment.material.author_unavailable?.some(item => stableStringify(item) === stableStringify(note))));
-    const readThrough = criteria.judgments.filter(item => !item.material.owner_verification || item.numbers.length === numbers.length)
+    const readThrough = criteria.judgments.filter(item => item.knowledgeCurrent && (!item.material.owner_verification || item.numbers.length === numbers.length))
       .filter(item => !!parseQualityReview(item.output)?.coverage.read.length).at(-1);
     const review: ReviewScope | undefined = input.direct || input.verifyOnly || input.combination ? undefined
       : { files: authorChanges(input.projectRoot, history, (readThrough?.index ?? -1) + 1), open: defects,
         ...(pendingDisputes ? { disputes } : {}) };
     const recordedCalls = invocationRecords(input, CONSTRUCTION_VERIFIER);
     const currentCandidateCalls = allCalls(recordedCalls);
-    const matched = currentCandidateCalls.filter(matchedVerifier);
+    const matched = matchingCalls(currentCandidateCalls);
+    const staleKnowledgeCall = (recorded: ReturnType<typeof invocationRecords>) => {
+      const knowledge = workUnitKnowledgeRead(input.projectRoot, input.frameworkRoot);
+      return recorded.filter(call => call.usableReturn && call.material && 'tools' in call.material && typeof call.material.candidate_sha256 === 'string'
+        && !currentKnowledge(call, knowledge) && !history.some(event => event.type === 'work_unit_evidence' && event.invoke_id === call.invokeId)
+        && !unreadable(call.output)).at(-1);
+    };
+    const retainStaleReturn = (call: ReturnType<typeof invocationRecords>[number]) => {
+      if (call.usableReturn && call.material && 'tools' in call.material && typeof call.material.candidate_sha256 === 'string'
+        && !input.history().some(event => event.type === 'work_unit_evidence' && event.invoke_id === call.invokeId) && !unreadable(call.output)) {
+        publishEvidence(input, call.material.candidate_sha256, call);
+      }
+    };
+    // A returned old scope remains real historical evidence, including user-grounded corrections. Its selections are not executed.
+    const staleReturn = staleKnowledgeCall(currentCandidateCalls);
+    if (staleReturn) { retainStaleReturn(staleReturn); continue; }
     const publicationJudgments = publication && publicationReply ? matched.filter(call => {
       const material = call.material;
       const judgment = judgments.get(call.invokeId);
@@ -978,6 +1012,17 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       const [before, latest] = publicationJudgments.slice(-2);
       const judgment = (call: typeof latest) => stableStringify({ result: response(call.output), problems: current?.judgmentIssues?.[call.invokeId] ?? [] });
       if (!mayRetry(latest.at) && judgment(before) === judgment(latest)) return pause(`独立复验已交回但同一 Story 未了问题没有新的可采信证据：${JSON.stringify(publication?.findings)}`, true);
+    }
+    if (knowledgeRecheck) {
+      const staleIndex = criteria.judgments.filter(judgment => !judgment.knowledgeCurrent).at(-1)?.index ?? -1;
+      const returned = matched.filter(call => {
+        const judgment = judgments.get(call.invokeId);
+        return judgment && !judgment.awaitingFinal && judgment.index > staleIndex;
+      }).slice(-2);
+      if (returned.length === 2 && !mayRetry(returned[1].at) && stableStringify(response(returned[0].output)) === stableStringify(response(returned[1].output))
+        && stableStringify(current?.judgmentIssues?.[returned[0].invokeId] ?? []) === stableStringify(current?.judgmentIssues?.[returned[1].invokeId] ?? [])) {
+        return pause('独立知识重核反复交回相同未闭结果，当前候选仍缺可采信的当期判词或通读。', true);
+      }
     }
     const currentToolResults = ownerRequest ? readCurrentWorkUnitTools(input.projectRoot, input.feature, input.runId, history, candidate) : [];
     let ownerResponse = ownerRequest && matched.filter(call => {
@@ -1060,7 +1105,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       return notedSources.has(locator) || !!expectedRef && locator === sourcePath(expectedRef)
         || rows(authorReply?.cannot_continue).some(item => item.responsibility === 'authorization' && item.expectation === note.expectation);
     });
-    const recheck = publicationRecheck || reselect || (pendingDisputes || (ownerLed ? requestedNotes : unresolvedAuthorNotes).length > 0) && !!lastJudgment;
+    const recheck = knowledgeRecheck || publicationRecheck || reselect || (pendingDisputes || (ownerLed ? requestedNotes : unresolvedAuthorNotes).length > 0) && !!lastJudgment;
     const evidenceCalls = new Set(matched.filter(call =>
       call.material && 'tools' in call.material
       && call.material.tools.every(tool => tool.executed
@@ -1197,7 +1242,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       newUtSelfCheckFacts = utSelfCheckChange(selfChecks);
     }
     const ownerDelivering = ownerLed && ownerHasCurrentSources && !!lastAuthor && !ownerRequest && !choiceProblems.length && !authorStaysInProgress && !selfCheckHandback;
-    if (!publicationPending && (ownerDelivering || publicationVerification && authorReply?.deliver === true && !choiceProblems.length && !selfCheckHandback)
+    const originalCompletedWithoutAuthor = !lastAuthor && criteria.judgments.some(judgment => !judgment.knowledgeCurrent)
+      && history.some(event => event.type === 'run_end' && (event.status === 'CHAIN_SLICE_COMPLETED' || event.status === 'COMPLETED'));
+    if (!publicationPending && (ownerDelivering || originalCompletedWithoutAuthor || publicationVerification && authorReply?.deliver === true && !choiceProblems.length && !selfCheckHandback)
       && hasCurrentWholeJudgment && !recheck && sameRequirements && current?.completionEligible && current.candidateSha256 === candidate)
       return { status: 'complete', detail: ['当前候选已按独立预期核验。', reviewNotice].filter(Boolean).join('\n'), publicationResponse: publicationReply };
     let toolFeedback: WorkUnitToolObservation[] = [];
@@ -1226,14 +1273,14 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
     const fallbackChallenges = ownerDelivering ? current?.pendingChallenges ?? [] : [];
     const retryChallenges = fallbackChallenges.some(challenge => !matched.some(call => call.material && 'tools' in call.material
       && judgments.has(call.invokeId) && call.material.challenges?.some(previous => stableStringify(previous) === stableStringify(challenge))));
-    const unseenVerdict = !!published?.invoke_id && sameUserSources(lastJudgment?.material)
+    const unseenVerdict = !!published?.invoke_id && matched.some(call => call.invokeId === published.invoke_id) && sameUserSources(lastJudgment?.material)
       && judgments.has(published.invoke_id) && evidenceIndex > (lastAuthor?.index ?? -1);
-    const needsVerification = !publicationNeedsAuthor && (publicationRecheck || (ownerLed ? !!ownerRequest && !ownerResponse
+    const needsVerification = !publicationNeedsAuthor && (knowledgeRecheck || publicationRecheck || (ownerLed ? !!ownerRequest && !ownerResponse
       || ownerDelivering && (recheck || retryChallenges || !unseenVerdict && !finalSaved) : !saved));
-    if (!input.direct && !selfCheckHandback && needsVerification && (prior || !input.allowAuthor)) {
+    if (!input.direct && !selfCheckHandback && needsVerification && (prior || !input.allowAuthor || knowledgeRecheck)) {
       if (!expectations.length) return pause(missing.join('；') || '原请求尚无独立可观察预期。');
       // A fresh observation can settle this missing promise without reopening other verdicts that cited the same case.
-      const focusNumbers = ownerRequest?.numbers
+      const focusNumbers = knowledgeRecheck ? numbers : ownerRequest?.numbers
         ?? (deviceGaps.length ? numbers.filter(number => deviceGaps.some(gap => gap.numbers.includes(number))) : numbers);
       const focusExpectations = focusNumbers.map(number => expectations[numbers.indexOf(number)]);
       const issuedReview = focusNumbers.length === numbers.length ? review : undefined;
@@ -1261,7 +1308,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       type VerifierCall = ReturnType<typeof calls>[number];
       // A return that cannot be read back goes once to the same independent session with where and why; two such returns wait.
       const verifierReturn = async (prompt: string, sent: Material, returned: () => VerifierCall[], saved: string, name: string,
-        session = criteria.verifierSession): Promise<VerifierCall | Outcome> => {
+        session = criteria.verifierSession): Promise<VerifierCall | Outcome | { knowledgeChanged: true }> => {
         for (;;) {
           const known = returned();
           const last = known.at(-1);
@@ -1272,12 +1319,17 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
           }
           const feedback = problem ? `上次交回不能读回（JSON 正文）：${problem}。请在本会话按同一说明重交完整 JSON。`
             : '';
-          const result = await input.invoke(CONSTRUCTION_VERIFIER, feedback && last
+          const result = await invokeVerifier(feedback && last
             ? `${prompt}\n\n${feedback}原提交 ${constructionReturnRef(last.dir, input.managedExecutionOnly)}。` : prompt,
           sent, feedback && last ? last.session : session);
           if (result.handoff) return { status: 'handoff', detail: saved };
           if (!result.ok) return pause(result.detail);
-          if (returned().length <= known.length) return pause(`${name}没有可信的交回原件。`);
+          const received = returned();
+          if (!received.some(call => call.invokeId === result.invokeId) && received.length <= known.length) {
+            const stale = staleKnowledgeCall(allCalls());
+            if (stale && (!result.invokeId || stale.invokeId === result.invokeId)) return { knowledgeChanged: true };
+            return pause(`${name}没有可信的交回原件。`);
+          }
         }
       };
       // The author may have run self-checks after the round's initial event snapshot.
@@ -1335,6 +1387,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         + (obstacles.length || rejections.length ? '\n\n此前未取得可复用原件的操作和实际原因（原件供定位）：\n'
           + [...new Set(rejections), ...(obstacles.length ? [renderToolEvidence(obstacles.map(tool => ({ ...tool, observations: undefined })))] : [])].join('\n') : '')
         + readback
+        + (knowledgeRecheck ? '\n\n原候选的工程独核知识依据已变化。请按本次签发的现行知识与原始用户依据重新判断当前产品，仍有效的实际工具原件可以直接引用。既有用户订正和真实反例不能仅因知识启停而消失。' : '')
         + (publication && publicationReply ? `\n\n原 Story 反馈与责任方处理事实（按实际受影响承诺观察，当前候选须重新给出明确结果；旧通过不可代替本次判断）：\n${JSON.stringify({ feedback: publication, response: publicationReply })}` : '')
         + (evidenceFollowup ? `\n\n${evidenceGapFollowup} 对照上述差异和缺口，在现有授权内复用原件、改选观察或说明限制。实证足够时用 results 交回结论及引用，取不到的事实写明原因。`
           + (canCheckEvidence && missingResults.some(item => item.author_action) ? ' 本次只有核验授权。先考虑能否靠已有原件或获准检查补证，确需写入时保留缺证。' : '') : '')
@@ -1349,7 +1402,9 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         ownerRequest?.challenges ?? fallbackChallenges) + selectionContext(reusable);
       const selected = await verifierReturn(pickPrompt, { ...material, tools: reusable, selection: true }, picks,
         '已保存当前候选的独立核验请求。', '独立取证操作', deviceGaps.length || hasNewRejection ? lastJudgment?.session : criteria.verifierSession);
+      if ('knowledgeChanged' in selected) continue;
       if ('status' in selected) return selected;
+      if (!currentKnowledge(selected, workUnitKnowledgeRead(input.projectRoot, input.frameworkRoot))) { retainStaleReturn(selected); continue; }
       const registeredSelection = rows(response(selected.output)?.corrections).length
         && capture() === candidate && !judgments.has(selected.invokeId) ? publishEvidence(input, candidate, selected) : undefined;
       const afterSelection = readWorkUnitExpectations(input.projectRoot, input.feature, input.runId);
@@ -1414,7 +1469,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         const prompt = verifierPrompt(roundInput, candidate, finalMaterial.expectations, scope, undefined, reselect ? correctionFocus : undefined,
           known, issuedReview, [], afterSelection.corrections.filter(item => focusNumbers.includes(item.expectation)), verifierNotes, ownerRequest,
           ownerRequest?.challenges ?? fallbackChallenges) + selectionContext(known, skipped);
-        const result = await input.invoke(CONSTRUCTION_VERIFIER, `${prompt}\n\n上次预检发现的可补正事项：\n${[...new Set(correctable)].join('\n')}`
+        const result = await invokeVerifier(`${prompt}\n\n上次预检发现的可补正事项：\n${[...new Set(correctable)].join('\n')}`
           + (otherRejections.length ? `\n\n本次未运行的其它选择：\n${otherRejections.join('\n')}` : '')
           + '\n请在本会话重交完整 JSON，按原授权补齐或改正可修正的选证，复用仍有效的实际原件。按工具回执说明仍未取得的观察和原因。',
           { ...finalMaterial, tools: known, selection: true, rejected_operations: correctable }, selected.session);
@@ -1437,6 +1492,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
       const reusedUt = new Set<string>();
       for (const [index, { runnable: selectedOperation }] of prepared.entries()) {
         if (!selectedOperation) continue;
+        if (!currentKnowledge(selected, workUnitKnowledgeRead(input.projectRoot, input.frameworkRoot))) { retainStaleReturn(selected); continue constructionRounds; }
         if (input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
         if (stopped()) return pause('原请求已取消或明示时限已到；保留已经取得的正式原件。');
         const explicitSelection = selectedOperation.operation === 'ut' && reportedUt;
@@ -1472,11 +1528,15 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         const byInvocation = (observations: readonly WorkUnitToolObservation[]) =>
           stableStringify([...observations].sort((left, right) => left.invoke_id.localeCompare(right.invoke_id)));
         const evaluatedTools = byInvocation(tools);
-        const finished = () => allCalls().filter(call => call.index > selected.index && call.material && 'tools' in call.material && !call.material.selection
+        const finished = () => {
+          const knowledge = workUnitKnowledgeRead(input.projectRoot, input.frameworkRoot);
+          return allCalls().filter(call => call.index > selected.index && call.material && 'tools' in call.material && !call.material.selection
+          && currentKnowledge(call, knowledge)
           && sameUserSources(call.material, focusNumbers)
           && stableStringify(call.material.expectations) === stableStringify(finalMaterial.expectations)
           && stableStringify(call.material.expectation_numbers) === stableStringify(finalMaterial.expectation_numbers)
           && byInvocation(call.material.tools) === evaluatedTools);
+        };
         if (!finished().length && input.yieldAtBoundary?.()) return { status: 'transferred', detail: '原工作单元已在安全边界移交。' };
         const finalPrompt = verifierPrompt(roundInput, candidate, finalMaterial.expectations,
           verificationScope(afterSelection.conditionProblems, selected.instruction, [], tools, settledHistory), tools,
@@ -1486,6 +1546,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
             ? `\n\n所选 UT 沿用先前执行原件（调用 ${[...reusedUt].join('、')}），本次未重新执行这些检查。` : '');
         const final = await verifierReturn(finalPrompt, { ...finalMaterial, tools, rejected_operations: skipped }, finished, '已保存真实工具原件及独立终验请求。', '独立终验',
           afterSelection.verifierSession ?? selected.session);
+        if ('knowledgeChanged' in final) continue;
         if ('status' in final) return final;
         const nextTools = selectedTools(response(final.output), [], new Map());
         const toolChoices = (choices: readonly WorkUnitToolOperation[]) => stableStringify(choices.map(tool => selectUtTargets(tool).tool));
@@ -1505,7 +1566,7 @@ export async function runWorkUnitConstruction(input: ConstructionOptions): Promi
         const judged = issuedReview?.open.length ? parseQualityReview(final.output) : undefined;
         const unaccounted = judged ? accountOffered(issuedReview!.open, judged).unaccounted : [];
         if (judged?.coverage.read.length && unaccounted.length && finished().filter(call => !unreadable(call.output)).length < 2) {
-          const result = await input.invoke(CONSTRUCTION_VERIFIER, `${finalPrompt}\n\n上次交回的通读没有交代完开放缺陷序号 ${JSON.stringify(unaccounted)}。请在本会话重交完整 JSON，把每条写进 review.closed 或 review.open。`,
+          const result = await invokeVerifier(`${finalPrompt}\n\n上次交回的通读没有交代完开放缺陷序号 ${JSON.stringify(unaccounted)}。请在本会话重交完整 JSON，把每条写进 review.closed 或 review.open。`,
             { ...finalMaterial, tools }, final.session);
           if (result.handoff) return { status: 'handoff', detail: '已保存真实工具原件及独立终验请求。' };
           if (!result.ok) return pause(result.detail);

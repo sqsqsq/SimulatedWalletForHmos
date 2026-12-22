@@ -109,7 +109,7 @@ export function deriveChangeUnitReadySet(
     completionById.set(unit.change_unit_id, completion);
     carryForwardById.set(
       unit.change_unit_id,
-      completion.state === 'VALID'
+      completion.state === 'VALID' || completion.workUnit?.knowledgeRecheckNeeded
         ? evaluateChangeUnitCarryForward(projectRoot, unit)
         : { allowed: false, reasons: [`completion=${completion.state}`] },
     );

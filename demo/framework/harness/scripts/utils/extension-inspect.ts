@@ -32,6 +32,7 @@ export interface ExtensionInspectRow {
   phase?: string;
   document?: string;
   writePaths?: ExtensionStoryWritePath[];
+  validationInputs?: string[];
   packageSource?: string;
 }
 
@@ -162,6 +163,7 @@ export function inspectInstanceExtensions(
       ability: binding.ability, bindingId: binding.id, at: binding.at, phase: binding.phase, packageSource: binding.source,
       ...(binding.document ? { document: binding.document } : {}),
       ...(binding.writePaths?.length ? { writePaths: binding.writePaths } : {}),
+      ...(binding.validationInputs?.length ? { validationInputs: binding.validationInputs } : {}),
     });
   }
   for (const [plugin, action] of Object.values(effective.plugins).flatMap(plugin => Object.values(plugin.mcpActions).map(action => [plugin.id, action] as const))) {
@@ -265,7 +267,8 @@ export function formatExtensionInspection(inspection: ExtensionInspection): stri
       const source = row.pluginId && row.skillId && row.skillPath
         ? `${row.source} · ${row.pluginId}/${row.skillId}（${row.skillPath}）` : row.source;
       const resources = row.writePaths?.map(item => `${item.path} (${item.delivery})`).join('、');
-      return `| ${row.type} | ${source}${row.document ? ` · 正文 ${row.document}` : ''}${resources ? ` · 资源 ${resources}` : ''} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
+      const validationInputs = row.validationInputs?.join('、');
+      return `| ${row.type} | ${source}${row.document ? ` · 正文 ${row.document}` : ''}${resources ? ` · 资源 ${resources}` : ''}${validationInputs ? ` · 校验依赖 ${validationInputs}` : ''} | ${row.timing} | ${row.consumer} | ${row.state} | ${row.status} |`;
     }),
   );
   if (inspection.rows.length === 0) lines.push('| — | — | — | — | — | empty |');

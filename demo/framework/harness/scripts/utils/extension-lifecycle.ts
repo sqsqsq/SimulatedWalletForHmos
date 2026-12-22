@@ -7,7 +7,7 @@ import * as YAML from 'yaml';
 import { loadFrameworkConfig } from '../../config';
 import {
   EXTENSION_LOCAL_DIRECTORIES, isExtensionLocalPath, loadInstanceExtensions, parseExtensionRegistration, readExtensionTimings,
-  resolveExtensionSkills, STORY_PUBLICATION_REQUIREMENT_TIMING, validateExtensionManifestRoot,
+  resolveExtensionSkills, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_VALIDATE_TIMING, validateExtensionManifestRoot,
 } from '../../extension-loader';
 import { harnessRootFromLayout, inferRepoLayout } from '../../repo-layout';
 import {
@@ -446,7 +446,8 @@ function sourceForInstall(options: ChangeOptions, root: string, registrations: D
     validateExtensionActivationFiles(sourceRoot, id, steps, files.keys());
   }
   const defaults = Object.fromEntries(Object.entries(mapping(raw.bindings)).map(([key, value]) =>
-    [key, mapping(value).at !== STORY_PUBLICATION_REQUIREMENT_TIMING && mapping(value).enabled_by_default === true]));
+    [key, mapping(value).at !== STORY_PUBLICATION_REQUIREMENT_TIMING && mapping(value).at !== STORY_VALIDATE_TIMING
+      && mapping(value).enabled_by_default === true]));
   return { id, source, sourceRoot, version: String(raw.version), files, defaults, steps, inPlace };
 }
 

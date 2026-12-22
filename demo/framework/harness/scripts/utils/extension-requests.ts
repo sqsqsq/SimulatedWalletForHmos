@@ -13,6 +13,7 @@ import { realProjectPath } from './project-relative-path';
 import { readPhaseRecoveryFile } from './phase-write-boundary';
 import { workUnitMayWritePath } from './repair-responsibility';
 import { acceptedSessionReport, readExecutionRequestOriginal, readSessionWriteWindows, type IssuedSessionExecution } from './session-execution-handoff';
+import { isExtensionKnowledgeVerifierPhase, observesVerifierExtensionManagement, readSignedExtensionVerifierKnowledge } from './knowledge-context';
 
 
 type Data = Record<string, unknown>;
@@ -31,6 +32,10 @@ function directories(root: string): string[] {
 const AUTHOR_PHASES = new Set(['initial-design-author', 'work-unit-author']);
 
 function signedExtensionBindings(phase: string, segments: readonly unknown[]): Data[] {
+  if (isExtensionKnowledgeVerifierPhase(phase)) {
+    try { return readSignedExtensionVerifierKnowledge(segments)?.bindings.filter(item => item.selected && item.enabled).map(item => ({ ...item })) ?? []; }
+    catch { return []; }
+  }
   if (!AUTHOR_PHASES.has(phase)) return [];
   return segments.flatMap(segment => {
     const data = record(segment);
@@ -92,7 +97,7 @@ function* issuedExtensionRequests(projectRoot: string, requested?: string, unset
       const events = loadAuthoritativeEvents(path.join(runDir, 'events.jsonl'));
       const finished = new Set(events.filter(event => event.type === 'agent_invoke_end').map(event => event.invoke_id));
       const starts = events.filter(event => event.type === 'agent_invoke_start' && event.invoke_id
-        && event.phase && AUTHOR_PHASES.has(event.phase));
+        && event.phase && (AUTHOR_PHASES.has(event.phase) || isExtensionKnowledgeVerifierPhase(event.phase)));
       for (const start of starts) {
         const requestId = start.invoke_id!;
         if (unsettledOnly && finished.has(requestId)) continue;
@@ -100,6 +105,7 @@ function* issuedExtensionRequests(projectRoot: string, requested?: string, unset
         const issued = readExecutionRequestOriginal(runDir, requestId, events);
         if (!issued || issued.request.invoke_id !== requestId || issued.request.context.runId !== runId
           || issued.request.context.phase !== start.phase) continue;
+        if (isExtensionKnowledgeVerifierPhase(issued.request.context.phase) && issued.request.write_boundary?.executionRole !== 'verifier') continue;
         const requestFile = relativeExtensionPath(projectRoot, path.join(runDir, issued.reference.path));
         if (requested && requested !== requestId && requested !== `${runId}:${requestId}` && requested !== requestFile) continue;
         const segments = issued.request.context.workInput?.material.segments ?? [];
@@ -221,7 +227,8 @@ export function recordExtensionManagementWrites<T>(
   const active = [...issuedExtensionRequests(projectRoot, undefined, true)].filter(actor => {
     const { request } = actor.issued;
     return (request.context.phase === 'initial-design-author' || (request.context.phase === 'work-unit-author'
-      && !request.purpose && request.write_boundary?.executionRole === 'author')) && !inactiveReason(actor);
+      && !request.purpose && request.write_boundary?.executionRole === 'author') || request.write_boundary?.executionRole === 'verifier'
+      && observesVerifierExtensionManagement(request.context.phase, request.context.workInput?.material.segments ?? [])) && !inactiveReason(actor);
   });
   if (!active.length) return work();
   const produced: ExtensionFileChange[] = [];

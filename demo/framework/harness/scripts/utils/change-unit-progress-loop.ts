@@ -89,6 +89,17 @@ export function deriveChangeUnitProgressionDecision(
   if (activeRuns.length > 0) {
     return { action: 'resume_active', activeRun: activeRuns[0], reasons: ['已有 Goal Mode run 未终局。'], readySet };
   }
+  // A changed verification basis reopens the original CU's judgment, not its canonical design or construction authority.
+  const knowledgeUnit = selectNextChangeUnit(readySet.units.filter(item => item.completion.state === 'INCOMPLETE'
+    && item.completion.workUnit?.knowledgeRecheckNeeded
+    && item.blockers.every(blocker => blocker.id === 'change_unit_completion_incomplete')
+    && readySet.carryForwardById.get(item.changeUnit.change_unit_id)?.allowed).map(item => item.changeUnit));
+  if (knowledgeUnit) {
+    const completion = readySet.completionById.get(knowledgeUnit.change_unit_id)!;
+    const runId = completion.workUnit!.runId;
+    return { action: 'resume_active', activeRun: { featureId: completion.featureId, runId },
+      reasons: ['原 CU 的工程独立知识依据已变化，沿同一运行重新核验当前候选。'], readySet };
+  }
   if (readySet.allCompleted) {
     return { action: 'ready_for_component_closure', reasons: ['所有 CU completion VALID 且历史 targets 当前仍获准；仅交给 P3 评估。'], readySet };
   }

@@ -96,6 +96,11 @@ contribution_timings:
     description: 本单受限 Story 作者在签发写入范围和原请求截止内按需调用专业本地工具。
     consumer: 本单受管 Story 写作作者
     resources: [hook_script]
+  - id: story.validate@1
+    scope: project
+    description: 本单显式采用的专业校验在原生收件及身份核对后、独审或正式签收前检查当前稿件和正式依据。
+    consumer: 原请求出版协调器（直接或受管入口，只读）
+    resources: [hook_script]
   - id: story.review@1
     scope: project
     description: 本单需要独审时，成稿的实际正文和必要资源交给独立方核验当前版本。

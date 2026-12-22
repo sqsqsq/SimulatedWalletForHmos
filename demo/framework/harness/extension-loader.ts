@@ -34,12 +34,13 @@ export const DESIGN_SOURCE_TIMING = 'component-design.before_source_binding@1';
 export const DESIGN_PUBLICATION_TIMING = 'component-design.after_design_completion@1';
 export const STORY_PUBLICATION_REQUIREMENT_TIMING = 'story.publication_requirement@1';
 export const STORY_LOCAL_TOOL_TIMING = 'story.local_tool@1';
+export const STORY_VALIDATE_TIMING = 'story.validate@1';
 export const STORY_REVIEW_TIMING = 'story.review@1';
 const FRAMEWORK_ROOT = path.resolve(__dirname, '..');
 
 function isDesignPlatformTiming(at: string): boolean {
   return at === DESIGN_SOURCE_TIMING || at === DESIGN_PUBLICATION_TIMING || at === STORY_PUBLICATION_REQUIREMENT_TIMING
-    || at === STORY_LOCAL_TOOL_TIMING || at === STORY_REVIEW_TIMING;
+    || at === STORY_LOCAL_TOOL_TIMING || at === STORY_VALIDATE_TIMING || at === STORY_REVIEW_TIMING;
 }
 
 type TimingResource = NonNullable<ExtensionBinding['resource']>;
@@ -363,6 +364,22 @@ function storyWritePaths(projectRoot: string, document: string, raw: unknown): E
   return result;
 }
 
+/** A formal validator can only depend on exact, readable, single-link package files. */
+export function storyValidationInputFile(rootDir: string, value: string): string {
+  if (typeof value !== 'string' || !value.trim() || value !== value.trim() || /[:*?\[\]{}\x00-\x1f\x7f]/.test(value)) {
+    throw new Error('validation_inputs 须声明包根相对的确切文件路径');
+  }
+  const relative = validateProjectRelativePath(rootDir, value, 'validation_inputs');
+  if (relative.split('/').some(part => part.toLowerCase() === '.git')) {
+    throw new Error(`validation_inputs 不得引用 Git 管理资料：${value}`);
+  }
+  const file = ordinaryFile(rootDir, relative);
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.nlink !== 1) throw new Error(`validation_inputs 引用须为存在的单链接普通文件：${value}`);
+  fs.closeSync(fs.openSync(file, 'r'));
+  return file;
+}
+
 function readPlugin(
   bundle: ExtensionBundle, context: ReturnType<typeof loadContext>, rootDir: string, id: string, raw: Record<string, unknown>,
   selection: Registration, unavailable?: string,
@@ -490,7 +507,7 @@ function readPlugin(
     let code = 'extension_binding_invalid';
     try {
       if (!SAFE_ID.test(bindingId) || !at || !kind || !ref
-        || unknownKeys(data, ['at', 'kind', 'ref', 'phase', 'enabled_by_default', 'required', 'summary', 'document', 'write_paths']).length
+        || unknownKeys(data, ['at', 'kind', 'ref', 'phase', 'enabled_by_default', 'required', 'summary', 'document', 'write_paths', 'validation_inputs']).length
         || data.phase !== undefined && !phase || data.summary !== undefined && (!summary || kind !== 'knowledge')
         || data.required !== undefined && typeof data.required !== 'boolean'
         || data.enabled_by_default !== undefined && typeof data.enabled_by_default !== 'boolean') {
@@ -502,6 +519,15 @@ function readPlugin(
       }
       if (at === STORY_PUBLICATION_REQUIREMENT_TIMING && data.enabled_by_default === true) {
         throw new Error('Story 成文规则须由宿主显式启用');
+      }
+      if (at === STORY_VALIDATE_TIMING && data.enabled_by_default === true) {
+        throw new Error('Story 正式专业校验须由宿主显式启用');
+      }
+      if (data.validation_inputs !== undefined) {
+        if (at !== STORY_VALIDATE_TIMING || !Array.isArray(data.validation_inputs)) {
+          throw new Error('仅 Story 正式专业校验可声明 validation_inputs 文件路径数组');
+        }
+        binding.validationInputs = [...new Set(data.validation_inputs.map(value => relativeRef(storyValidationInputFile(rootDir, value))))];
       }
       if (at === DESIGN_PUBLICATION_TIMING && kind === 'knowledge') {
         if (!document || !/\.md$/i.test(document)) {

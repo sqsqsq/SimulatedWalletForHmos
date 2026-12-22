@@ -1,8 +1,7 @@
 import * as path from 'path';
 import * as fs from 'fs';
-import { loadFrameworkConfig } from '../../config';
 import { loadInstanceExtensions } from '../../extension-loader';
-import { isInsideProjectRoot } from './project-relative-path';
+import { ordinaryFile, relativeExtensionPath } from './extension-files';
 
 import type {
   CheckResult,
@@ -15,8 +14,22 @@ import {
   checkMaterializationOnly,
 } from '../check-component-blueprint';
 import { MATERIALIZATION_ARTIFACT, REVIEW_FEEDBACK_ARTIFACT } from './blueprint-host-seams';
-import { ExtensionWriteBusyError, pendingExtensionUpgrades, prepareExtensionPlugins, withExtensionWrite } from './extension-lifecycle';
-import { FEATURE_AUTHOR_AT, extensionResourceSha256 } from './knowledge-context';
+import { pendingExtensionUpgrades, prepareExtensionPlugins } from './extension-lifecycle';
+import { DESIGN_PREPARATION_AT, FEATURE_AUTHOR_AT, PROJECT_ENTRY_AT, extensionResourceSha256, validExtensionVerifierKnowledge,
+  type ExtensionVerifierKnowledge, type ExtensionVerifierKnowledgeBinding } from './knowledge-context';
+import { readOpaqueRequestBuildInputs } from './request-execution-inputs';
+import { stableStringify } from './evidence-bytes';
+import { collectDeviceScopeIds, collectUnitScopeIds } from './acceptance-layering';
+import { resolveWorkflowSpec } from '../../workflow-loader';
+import { featurePhasesFromWorkflow } from './phase-transition-policy';
+import type { InitialDesignGoalManifest } from './goal-manifest';
+import type { BlueprintRecord } from './component-blueprint-model';
+import type { AcceptanceSpec } from './types';
+import type { PhaseInvocationSnapshot, phaseWriteWindows } from './phase-write-boundary';
+import type { SessionExecutionRequest } from './session-execution-handoff';
+
+export { extensionVerifierKnowledgeFiles, renderExtensionVerifierKnowledge, readSignedExtensionVerifierKnowledge } from './knowledge-context';
+export type { ExtensionVerifierKnowledge, ExtensionVerifierKnowledgeBinding, ExtensionVerifierKnowledgeSegment } from './knowledge-context';
 
 type ExtensionUse = 'author' | 'check' | 'standalone';
 
@@ -62,43 +75,126 @@ export function phaseExtensionMaterialFiles(bundle: ExtensionBundle | undefined,
   return [...files].sort();
 }
 
-type VerifierFile = { path: string; sha256: string | null };
-
-function extensionVerifierFiles(projectRoot: string, files: readonly VerifierFile[]): VerifierFile[] {
-  const relative = loadFrameworkConfig(projectRoot).paths.extension_dir ?? 'doc/extensions';
-  const root = path.resolve(projectRoot, relative);
-  return files.filter(file => isInsideProjectRoot(root, path.resolve(projectRoot, file.path)));
-}
-
-export function currentExtensionVerifierMaterial(
-  projectRoot: string, frameworkRoot: string, files: readonly VerifierFile[],
-): boolean {
-  const used = extensionVerifierFiles(projectRoot, files);
-  if (!used.length) return true;
+/** The independent index reads the actual host selection without preparing or running plugins. */
+export function readExtensionVerifierKnowledge(projectRoot: string, frameworkRoot: string, phases: readonly string[]): ExtensionVerifierKnowledge {
   const view = loadInstanceExtensions(projectRoot, undefined, { frameworkRoot });
+  const scope = [...new Set(phases)].sort();
+  const common = view.bindings.filter(binding => binding.kind === 'knowledge' && binding.resource === 'knowledge_file'
+    && (binding.at === PROJECT_ENTRY_AT || binding.at === DESIGN_PREPARATION_AT
+      || binding.at === FEATURE_AUTHOR_AT && !!binding.phase && scope.includes(binding.phase)));
+  const root = fs.realpathSync(projectRoot);
+  let readPath: (file: string) => string | undefined = () => undefined;
+  if (view.manifestPath) {
+    try {
+      const { createScope } = require('../../../agents/deepseek-harness/managed-read-scope.cjs') as {
+        createScope(root: string, run: undefined, spillRoot: string, opaque: unknown): { resolve(file: string): string | undefined };
+      };
+      const readable = createScope(root, undefined, root, readOpaqueRequestBuildInputs(root, frameworkRoot));
+      readPath = file => {
+        try {
+          const relative = relativeExtensionPath(root, file);
+          return readable.resolve(relative) && ordinaryFile(root, relative) ? relative : undefined;
+        } catch { return undefined; }
+      };
+    } catch { /* An unavailable actual read scope is not an authorization grant. */ }
+  }
+  const readableFile = (file: string): string | undefined => {
+    const relative = readPath(file);
+    try { return relative && fs.lstatSync(path.resolve(root, relative), { throwIfNoEntry: false })?.isFile() ? relative : undefined; }
+    catch { return undefined; }
+  };
+  const manifest = view.manifestPath && readableFile(view.manifestPath);
   const pending = pendingExtensionUpgrades(view);
-  return view.manifestUsable && used.every(file => {
-    const absolute = path.resolve(projectRoot, file.path);
-    return ![...pending.keys()].some(id => isInsideProjectRoot(view.plugins[id].rootDir, absolute))
-      && (extensionResourceSha256(absolute) ?? null) === file.sha256;
-  });
+  const bindings = common.map((binding): ExtensionVerifierKnowledgeBinding => {
+    const plugin = view.plugins[binding.ability];
+    const pluginManifest = readableFile(plugin.manifestPath);
+    const located = binding.selected && binding.absPath ? readPath(binding.absPath) : undefined;
+    const source = binding.selected && binding.enabled && manifest && pluginManifest && !pending.has(binding.ability) && binding.absPath
+      ? readableFile(binding.absPath) : undefined;
+    const digest = source && extensionResourceSha256(path.resolve(root, source));
+    const enabled = !!source && !!digest;
+    return { ability: binding.ability, version: plugin.version, id: binding.id, at: binding.at,
+      ...(binding.phase ? { phase: binding.phase } : {}), ...(pluginManifest ? { plugin_manifest: pluginManifest } : {}),
+      selected: binding.selected, enabled,
+      ...(enabled ? { path: source, resource_sha256: digest, ...(binding.summary ? { summary: binding.summary } : {}) }
+        : { reason: !binding.selected ? '未启用' : pending.get(binding.ability)
+          ?? (located && binding.reason ? binding.reason : binding.enabled ? '本次只读原件不可用' : '已选知识原件未就绪') }) };
+  }).sort((a, b) => a.ability.localeCompare(b.ability) || a.id.localeCompare(b.id));
+  // Loader diagnostics may name a private path or source. Keep only actual diagnostic identity here.
+  const diagnostics = view.errors.map(error => [error.ability, error.bindingId, error.code].filter(Boolean).join(':')).sort();
+  return { phases: scope, ...(manifest ? { host_manifest: manifest } : {}),
+    host_status: !view.manifestUsable || view.manifestPath && !manifest ? 'unreadable' : view.manifestPath ? 'usable' : 'absent', bindings,
+    ...(diagnostics.length ? { diagnostics } : {}) };
 }
 
-export function issueWithExtensionVerifierMaterial<T>(
-  projectRoot: string, frameworkRoot: string, files: readonly VerifierFile[], issue: () => T,
-): T | null {
-  if (!extensionVerifierFiles(projectRoot, files).length) return issue();
+function verifierKnowledgeBasis(knowledge: ExtensionVerifierKnowledge) {
+  const rows = knowledge.bindings.filter(binding => binding.selected).map(({ ability, version, id, at, phase, enabled, path, resource_sha256 }) =>
+    ({ ability, version, id, at, phase, enabled, path, resource_sha256 }));
+  return { unreadable: knowledge.host_status === 'unreadable',
+    bindings: rows.sort((a, b) => a.ability.localeCompare(b.ability) || a.id.localeCompare(b.id)) };
+}
+
+export function sameExtensionVerifierKnowledge(issued: ExtensionVerifierKnowledge | undefined, current: ExtensionVerifierKnowledge): boolean {
+  if (!validExtensionVerifierKnowledge(current)) return false;
+  if (issued === undefined) return current.host_status !== 'unreadable' && !current.bindings.some(binding => binding.selected);
+  return validExtensionVerifierKnowledge(issued) && stableStringify(verifierKnowledgeBasis(issued)) === stableStringify(verifierKnowledgeBasis(current));
+}
+
+export function currentExtensionVerifierMaterial(projectRoot: string, frameworkRoot: string, issued: ExtensionVerifierKnowledge): boolean {
+  return sameExtensionVerifierKnowledge(issued, readExtensionVerifierKnowledge(projectRoot, frameworkRoot, issued.phases));
+}
+
+/** A rejected return may be reissued when the observed difference is only the signed knowledge input.
+ * Neither the old return nor the unknown writer gains authority from this classification. */
+export function onlyExtensionVerifierKnowledgeDrift(request: SessionExecutionRequest,
+  windows: ReturnType<typeof phaseWriteWindows> | null, post: PhaseInvocationSnapshot,
+  violations: readonly { path: unknown; violation: unknown; authority_confirmed?: unknown }[]): boolean {
+  const { projectRoot, frameworkRoot, phase } = request.context;
+  const pre = request.pre_snapshot;
+  if (request.write_boundary?.executionRole !== 'verifier' || !request.snapshot_options?.wholeProject || !request.snapshot_options.strictRead
+    || !pre || pre.failureReason || post.failureReason || windows?.kind !== 'checked' || !violations.length
+    || (phase !== 'initial-design-comparison' && phase !== 'work-unit-verifier')) return false;
   try {
-    return withExtensionWrite(projectRoot, frameworkRoot, () => {
-      if (currentExtensionVerifierMaterial(projectRoot, frameworkRoot, files)) return issue();
-      console.warn('[verifier-request] 参与的扩展材料已变化，请重跑当前检查。');
-      return null;
+    const { readSignedExtensionVerifierKnowledge } = require('./knowledge-context') as typeof import('./knowledge-context');
+    const issued = readSignedExtensionVerifierKnowledge(request.context.workInput?.material.segments ?? []);
+    if (!issued) return false;
+    const changes = [...windows.beforeBinding, ...windows.returned];
+    const changedPaths = new Set(changes.map(change => change.path));
+    if (!changes.length || changes.some(change => change.how !== 'modified' || !change.preSha256 || !change.postSha256)
+      || violations.some(row => typeof row.path !== 'string' || !changedPaths.has(row.path)
+        || row.authority_confirmed !== false || row.violation !== 'signed_input_drift')
+      || [...changedPaths].some(file => !violations.some(row => row.path === file))) return false;
+    const signedFiles = new Map(issued.bindings.flatMap(row => row.selected && row.enabled && row.path && row.resource_sha256
+      ? [[row.path, row.resource_sha256] as const] : []));
+    const current = readExtensionVerifierKnowledge(projectRoot, frameworkRoot, issued.phases);
+    if (sameExtensionVerifierKnowledge(issued, current)) return false;
+    const currentFiles = new Map(current.bindings.flatMap(row => row.selected && row.enabled && row.path && row.resource_sha256
+      ? [[row.path, row.resource_sha256] as const] : []));
+    return [...changedPaths].every(file => {
+      const before = pre.entries.find(entry => entry.path === file && entry.kind === 'file')?.sha256;
+      const after = post.entries.find(entry => entry.path === file && entry.kind === 'file')?.sha256;
+      return !!before && !!after && before !== after && signedFiles.get(file) === before && currentFiles.get(file) === after;
     });
-  } catch (error) {
-    if (!(error instanceof ExtensionWriteBusyError)) throw error;
-    console.warn('[verifier-request] ' + error.message);
-    return null;
+  } catch { return false; }
+}
+
+/** Scope known to the original design, rather than all phases exposed by the workflow or plugins. */
+export function designVerifierKnowledgePhases(projectRoot: string, frameworkRoot: string,
+  manifest: InitialDesignGoalManifest, blueprint?: BlueprintRecord): string[] {
+  const phases = new Set(['coding', 'review', ...manifest.initial_design.requested_phases]);
+  if (blueprint) {
+    const { selectBlueprintRequestContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
+    // Different CUs may have local identifiers or contracts which cannot be merged as a single-result request.
+    // Determine actual check channels per design target; the original design checker owns merge conflicts.
+    const { selected } = selectBlueprintRequestContent(blueprint, () => undefined);
+    for (const { target } of selected) {
+      const acceptance = target.acceptance as AcceptanceSpec | undefined;
+      if (acceptance && collectUnitScopeIds(acceptance).length) phases.add('ut');
+      if (acceptance && collectDeviceScopeIds(acceptance).length) phases.add('testing');
+    }
   }
+  const domain = new Set<string>(featurePhasesFromWorkflow(resolveWorkflowSpec(projectRoot, { frameworkRoot })));
+  return [...phases].filter(phase => domain.has(phase)).sort();
 }
 
 export function checkExtensionManifest(bundle: ExtensionBundle | undefined): CheckResult[] {

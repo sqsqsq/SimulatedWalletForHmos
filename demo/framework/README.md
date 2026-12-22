@@ -43,6 +43,8 @@ npm run compile -- --project-root "<工程根目录绝对路径>" --json
 
 专项请求到指定的结果就结束。要让 Maison 接着修复并核验，请把目标和允许修改的范围一起说清楚。
 
+从脚本驱动完整需求时，有人在场通过 `--next` 领取并实际运行返回的 `execute_command`，交回后按 `next_command` 继续。只有已签请求已在外部实际执行并取得原始结果，才在请求指定位置写入实际结果，并用返回的 `--report-result` 命令提交。无人值守用 `goal-runner --detach`。[运行与恢复](docs/operations/goal-mode-runbook.md)
+
 ## 接入团队自己的业务要求
 
 用 `/extension install <本地包目录>` 选装独立分发的插件。例如，团队可以接入单据系统，约定哪些需求要附业务说明和图件。你仍然可以说“开发 AR-123”。需要写回外部系统时，另行明确授权和目标单据。[了解插件接入](docs/concepts/extensibility.md)

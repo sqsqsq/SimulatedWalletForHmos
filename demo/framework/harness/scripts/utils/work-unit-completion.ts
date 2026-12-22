@@ -34,6 +34,9 @@ import { applicableContinuationSources, continuationSourceBindings, imageRequire
 import type { ExpectationChallenge, OwnerVerification } from './work-unit-construction';
 import { rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
 import { isProductTarget } from './request-intake';
+import { readSignedExtensionVerifierKnowledge, type ExtensionVerifierKnowledge } from './knowledge-context';
+import { readExtensionVerifierKnowledge, sameExtensionVerifierKnowledge } from './extension-runtime';
+import { ordinaryFile } from './extension-files';
 
 export { rebuildableSource } from './request-execution-inputs';
 
@@ -50,6 +53,8 @@ export interface WorkUnitEvidenceResult {
   status: 'satisfied' | 'counterexample' | 'missing_evidence';
   actual: string;
   evidence: string[];
+  /** Exact references in the current, signed knowledge originals; never product or tool observations. */
+  knowledge_evidence?: string[];
   author_action?: boolean;
 }
 
@@ -65,6 +70,9 @@ export interface WorkUnitCompletion extends CurrentDisposition {
   judgmentIssues?: Record<string, string[]>;
   evidenceCounts?: { independentDeviceBatches: number; promisesUsingAuthorOriginals: number; expiredOriginalsRejected: number };
   verificationComplete: boolean;
+  /** A current candidate has a retained independent return whose knowledge basis requires a new judgment. */
+  knowledgeRecheckNeeded?: true;
+  knowledgeRecheckNumbers?: number[];
   /** Open defects from the independent read-through that have consequences but no expectation number. */
   qualityDefects?: QualityDefect[];
   /** Non-blocking read-through suggestions; they never start a repair round. */
@@ -395,8 +403,12 @@ function workUnitExpectationsFromRead(projectRoot: string, manifest: GoalRunMani
       return applicable ? [number] : [];
     });
     const runDir = path.resolve(projectRoot, manifest.report_dir);
+    const phases = origin.initial_design.requested_phases;
+    const combination = isInitialDesignManifest(manifest) && current.units.length > 0;
+    const verifyOnly = combination || phases.length > 0 && phases.every(phase => ['compile', 'review', 'ut', 'testing'].includes(phase));
+    const base = workUnitKnowledgeBasePhases(phases, verifyOnly, combination);
     return { ...resolveWorkUnitCriteria(numbers.map(number => current.expectations[number]), numbers, current.sources,
-      readWorkUnitJudgments(manifest, events ?? eventsForRun(runDir), runDir), new Set(current.applied), current.corrections, current.verifierSession,
+      readWorkUnitJudgments(projectRoot, manifest, events ?? eventsForRun(runDir), runDir, base), new Set(current.applied), current.corrections, current.verifierSession,
       current.pendingUserSources, current.continuationImpacts, current.conditionProblems, current.designCorrectionProblems),
       missing: identity && !numbers.length ? ['正式 CU 缺其负责的独立预期归属'] : [], root: { feature: origin.feature, runId: origin.run_id } };
   } catch (error) {
@@ -648,7 +660,7 @@ function addsNewSourceObservation(previous: Iterable<EvidenceObservation>, obser
 }
 
 function observationAt(projectRoot: string, ref: string, files: ReadonlySet<string>, toolOriginal = false,
-  screenshots: ReadonlyMap<string, DeviceScreenshot> = new Map(), parsedOriginals?: Map<string, unknown>): EvidenceObservation | undefined {
+  screenshots: ReadonlyMap<string, DeviceScreenshot> = new Map(), parsedOriginals?: Map<string, unknown>, verifiedContent?: string): EvidenceObservation | undefined {
   const separator = ref.indexOf('#');
   const file = ref.slice(0, separator < 0 ? ref.length : separator).replace(/\\/g, '/');
   if (!files.has(file)) return;
@@ -663,7 +675,7 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
     const original = path.resolve(projectRoot, file);
     if (!locator.startsWith('/')) {
       if (toolOriginal && path.extname(file) === '.json') return;
-      const content = fs.readFileSync(original, 'utf8');
+      const content = verifiedContent ?? fs.readFileSync(original, 'utf8');
       // A verifier quotes the original verbatim, or names lines `L12`/`L12-L14`, optionally with a wrapped quote such as
       // `L12 \`text\`` (spaces for tabs) and an unwrapped note after. A bare quote must appear in the file and a quote
       // after lines within those lines, whitespace aside; lines without a wrapped quote read back as written; a paraphrase
@@ -702,7 +714,7 @@ function observationAt(projectRoot: string, ref: string, files: ReadonlySet<stri
     let value: unknown;
     if (toolOriginal && parsedOriginals?.has(original)) value = parsedOriginals.get(original);
     else {
-      value = JSON.parse(fs.readFileSync(original, 'utf8'));
+      value = JSON.parse(verifiedContent ?? fs.readFileSync(original, 'utf8'));
       if (toolOriginal) parsedOriginals?.set(original, value);
     }
     const utCase = toolOriginal ? utCaseAt(value, locator) : undefined;
@@ -968,11 +980,80 @@ interface IndependentMaterial {
   open_defects?: QualityDefect[];
   /** Indices of open_defects the author disputed with facts before this check. */
   disputed?: number[];
+  extension_verifier_knowledge?: ExtensionVerifierKnowledge;
+}
+
+/** Scope is actual original work and checks, never the set of merely available tools. */
+export function workUnitKnowledgeBasePhases(phases: readonly string[], verifyOnly: boolean, combination: boolean): string[] {
+  return [...new Set([...(!verifyOnly && !combination ? ['coding', 'review'] : []), ...phases.filter(phase => phase === 'review')])].sort();
+}
+
+export function workUnitKnowledgePhases(base: readonly string[], material: Pick<IndependentMaterial, 'required_operations' | 'available_operations' | 'tools'>): string[] {
+  return [...new Set([...base, ...material.required_operations ?? [], ...material.tools?.filter(tool => tool.executed
+    || material.required_operations?.includes(tool.operation) || material.available_operations?.includes(tool.operation)).map(tool => tool.operation) ?? []])].sort();
+}
+
+/** One synchronous read may examine many signed returns from the same actual scope. */
+export function workUnitKnowledgeRead(projectRoot: string, frameworkRoot: string) {
+  const projections = new Map<string, ExtensionVerifierKnowledge>();
+  const current = (phases: readonly string[]) => {
+    const key = stableStringify([...new Set(phases)].sort());
+    if (!projections.has(key)) projections.set(key, readExtensionVerifierKnowledge(projectRoot, frameworkRoot, phases));
+    return projections.get(key)!;
+  };
+  return { current, matches(segments: readonly unknown[], fallbackPhases: readonly string[], requiredPhases?: readonly string[]): boolean {
+    try {
+      const issued = readSignedExtensionVerifierKnowledge(segments);
+      return sameExtensionVerifierKnowledge(issued, current(requiredPhases ?? issued?.phases ?? fallbackPhases));
+    } catch { return false; }
+  } };
 }
 
 function parseIndependentResults(text: string): IndependentResult[] {
   const rows = readReplyObject(text).value?.results;
   return Array.isArray(rows) ? rows.filter(item => item && typeof item === 'object') : [];
+}
+
+interface KnowledgeReference {
+  evidence?: string;
+  note: string;
+  unread?: true;
+}
+
+/** Read only actual signed knowledge. Its locator is an auxiliary basis, never a product observation. */
+function readWorkUnitKnowledgeReferences(projectRoot: string, issued: ExtensionVerifierKnowledge | undefined,
+  current: boolean, output: string): { current: boolean; references: ReadonlyMap<string, KnowledgeReference> } {
+  const references = new Map<string, KnowledgeReference>();
+  if (!issued) return { current, references };
+  const rules = new Map(issued.bindings.flatMap(binding => binding.selected && binding.enabled && binding.path && binding.resource_sha256
+    ? [[binding.path, binding.resource_sha256] as const] : []));
+  const navigation = new Set([issued.host_manifest, ...issued.bindings.map(binding => binding.plugin_manifest)].filter(Boolean));
+  if (!rules.size && !navigation.size) return { current, references };
+  const originals = new Map<string, string | undefined>();
+  const ruleReferences = new Map<string, string>();
+  for (const row of parseIndependentResults(output)) for (const reference of Array.isArray(row.evidence) ? row.evidence : []) {
+    if (typeof reference !== 'string') continue;
+    const file = reference.split('#', 1)[0].replace(/\\/g, '/');
+    if (rules.has(file)) ruleReferences.set(reference, file);
+    else if (navigation.has(file)) references.set(reference, { note: `扩展清单定位 ${reference} 仅供查找已签选择及来源，未签其原文摘要。` });
+  }
+  if (current) for (const file of new Set(ruleReferences.values())) {
+    try {
+      const bytes = fs.readFileSync(ordinaryFile(projectRoot, file));
+      if (createHash('sha256').update(bytes).digest('hex') === rules.get(file)) originals.set(file, bytes.toString('utf8'));
+      else current = false;
+    } catch { current = false; }
+  }
+  for (const [reference, file] of ruleReferences) {
+    const content = originals.get(file);
+    const found = current && content !== undefined
+      ? observationAt(projectRoot, reference, new Set([file]), false, undefined, undefined, content) : undefined;
+    references.set(reference, found
+      ? { evidence: found.ref, note: `已读回本次签发的工程知识依据（辅助）：${found.ref}。` }
+      : { unread: true, note: `工程知识依据 ${reference} 未能核实：${current ? '定位与签发原件不匹配，请使用实际行号、逐字引用或 JSON Pointer。'
+        : '签发知识的当前选择、版本、路径或原件摘要已变化，或原件不可读取，须按当前依据重核。'}` });
+  }
+  return { current, references };
 }
 
 export function selectedWorkUnitToolRows(value: unknown): Array<Record<string, unknown> & Pick<WorkUnitToolOperation, 'operation'>> {
@@ -990,9 +1071,13 @@ interface WorkUnitJudgment {
   session: string;
   adapter: string;
   rebuiltFrom?: string;
+  knowledgeCurrent: boolean;
+  knowledgeReferences: ReadonlyMap<string, KnowledgeReference>;
 }
 
-function readWorkUnitJudgments(manifest: GoalRunManifest, events: readonly WorkUnitRunEvent[], runDir: string): WorkUnitJudgment[] {
+function readWorkUnitJudgments(projectRoot: string, manifest: GoalRunManifest, events: readonly WorkUnitRunEvent[], runDir: string,
+  verifierBasePhases: readonly string[]): WorkUnitJudgment[] {
+  const knowledge = workUnitKnowledgeRead(projectRoot, resolveProbeFrameworkRoot(projectRoot));
   const authorSessions = new Set(events.filter(event => event.phase === 'work-unit-author').map(event => event.provider_session_id).filter(Boolean));
   const completedVerifiers = new Map<string, WorkUnitRunEvent>();
   const handled = new Set<string>();
@@ -1038,8 +1123,13 @@ function readWorkUnitJudgments(manifest: GoalRunManifest, events: readonly WorkU
       const rebuiltFrom = failedResume?.provider_session_id && failedResume.adapter === context.adapter && failedResume.adapterModel === context.adapterModel
         && failedResume.runId === context.runId && failedResume.feature === context.feature
         && stableStringify(failedResume.workInput?.material.segments.at(-1)) === stableStringify(saved) ? failedResume.provider_session_id : undefined;
+      const segments = issued.request.context.workInput!.material.segments;
+      let signedKnowledge: ExtensionVerifierKnowledge | undefined;
+      try { signedKnowledge = readSignedExtensionVerifierKnowledge(segments); } catch { /* The existing currentness check rejects malformed material. */ }
+      const citedKnowledge = readWorkUnitKnowledgeReferences(projectRoot, signedKnowledge,
+        knowledge.matches(segments, workUnitKnowledgePhases(verifierBasePhases, saved)), output);
       judgments.push({ id, index, original: event.original, output, material: saved, session: verifierSession, adapter: context.adapter,
-        rebuiltFrom });
+        rebuiltFrom, knowledgeCurrent: citedKnowledge.current, knowledgeReferences: citedKnowledge.references });
       handled.add(id);
     } catch { continue; }
   }
@@ -1118,7 +1208,7 @@ function resolveWorkUnitCriteria(expectations: WorkUnitExpectation[], numbers: n
 
 function readActualResults(projectRoot: string, feature: string, runId: string, events: readonly WorkUnitRunEvent[], criteria: ReturnType<typeof resolveWorkUnitCriteria>,
   currentCandidate: ReturnType<typeof readCandidate>, collectReadbackFacts?: CollectReadbackFacts): { results: WorkUnitEvidenceResult[]; missingOperations: string[]; verificationComplete: boolean;
-    missingWholeVerification: boolean; pendingUserSources: string[];
+    missingWholeVerification: boolean; knowledgeRecheckNeeded: boolean; knowledgeRecheckNumbers: number[]; pendingUserSources: string[];
     qualityDefects: QualityDefect[]; qualitySuggestions: string[];
     pendingChallenges: ExpectationChallenge[]; ownerInvestigating: boolean; judgmentIssues: NonNullable<WorkUnitCompletion['judgmentIssues']>;
     satisfiedWithoutPostActionScreen: NonNullable<WorkUnitCompletion['satisfiedWithoutPostActionScreen']>;
@@ -1129,7 +1219,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const { sha256: candidate, files } = currentCandidate;
   const results = new Map<number, { result: WorkUnitEvidenceResult; observations: ReadonlyMap<string, EvidenceObservation>; observedAt: number;
     judgedAt: number; superseded?: boolean; failedSource?: boolean; candidate?: string; provisionalSelection?: number; postActionScreen?: boolean;
-    authorOriginal?: boolean; withdrawnSatisfaction?: true; verifier?: string; sourceHistory?: ReadonlyMap<string, EvidenceObservation> }>();
+    authorOriginal?: boolean; withdrawnSatisfaction?: true; verifier?: string; sourceHistory?: ReadonlyMap<string, EvidenceObservation>; knowledgeCurrent: boolean }>();
   const previousCandidate = criteria.judgments.filter(judgment => !judgment.awaitingFinal
     && judgment.material.candidate_sha256 !== candidate).at(-1)?.material.candidate_sha256;
   const previousGaps = new Map<number, WorkUnitEvidenceResult>();
@@ -1155,7 +1245,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   };
   const successfulOperations = new Set<WorkUnitToolObservation['operation']>();
   const observedOperations = new Set<WorkUnitToolObservation['operation']>();
-  const currentJudgments = criteria.judgments.filter(judgment => matches(judgment.material.candidate_sha256, judgment.index));
+  const currentJudgments = criteria.judgments.filter(judgment => judgment.knowledgeCurrent && matches(judgment.material.candidate_sha256, judgment.index));
   const wholeScope = (supplied: readonly number[]) => supplied.length === numbers.length && numbers.every(number => supplied.includes(number));
   const hasPartialRequest = currentJudgments.some(judgment => judgment.material.owner_verification && !wholeScope(judgment.numbers));
   let wholeJudgment = false;
@@ -1197,14 +1287,21 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const answeredChallenges = new Set<string>();
   const verifierContinuity = new Map<string, string>();
   const judgmentIssues: NonNullable<WorkUnitCompletion['judgmentIssues']> = {};
-  for (const { id, index, original, material, output, adapter, session, rebuiltFrom, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued } of criteria.judgments) {
+  const pendingKnowledge = new Set<number>();
+  const answeredKnowledge = new Set<number>();
+  let pendingReviewKnowledge = false;
+  for (const { id, index, original, material, output, adapter, session, rebuiltFrom, rejectedCorrections, rejectedBases, sameBasis, awaitingFinal, selectedOperations, numbers: supplied, expectations: issued, knowledgeCurrent, knowledgeReferences } of criteria.judgments) {
     const sessionKey = stableStringify([adapter, session]);
     const previousSession = rebuiltFrom ? stableStringify([adapter, rebuiltFrom]) : sessionKey;
     const verifier = verifierContinuity.get(previousSession) ?? previousSession;
     verifierContinuity.set(sessionKey, verifier);
     const judgingCurrentCandidate = matches(material.candidate_sha256, index);
-    const finalCurrent = judgingCurrentCandidate && !awaitingFinal && sameBasis;
+    const finalCurrent = judgingCurrentCandidate && !awaitingFinal && sameBasis && knowledgeCurrent;
     const wholeCurrent = finalCurrent && wholeScope(supplied);
+    if (judgingCurrentCandidate && !knowledgeCurrent) for (const number of supplied) if (numbers.includes(number)) {
+      pendingKnowledge.add(number);
+      answeredKnowledge.delete(number);
+    }
     const reject = (detail: string) => {
       if (!judgingCurrentCandidate) return;
       const issues = judgmentIssues[id] ??= [];
@@ -1212,12 +1309,14 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     };
     const answerChallenges = (number: number) => {
       if (!finalCurrent) return;
+      pendingKnowledge.delete(number);
+      answeredKnowledge.add(number);
       for (const challenge of material.owner_verification?.challenges ?? material.challenges ?? []) {
         if (challenge.expectation === number) answeredChallenges.add(stableStringify(challenge));
       }
     };
     const trackingPreviousGaps = !judgingCurrentCandidate && !awaitingFinal && material.candidate_sha256 === previousCandidate;
-    if (judgingCurrentCandidate && material.selection) {
+    if (judgingCurrentCandidate && knowledgeCurrent && material.selection) {
       for (const number of supplied) {
         const prior = selections.get(number);
         if (awaitingFinal) selections.set(number, {
@@ -1229,13 +1328,18 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     const response = parseIndependentResults(output);
     const quality = parseQualityReview(output);
     if (quality && (!material.owner_verification || wholeScope(supplied))) {
-      if (wholeCurrent && (quality.coverage.read.length || material.review_files?.length === 0)) wholeJudgment = true;
+      if (judgingCurrentCandidate && !knowledgeCurrent) pendingReviewKnowledge = true;
+      if (wholeCurrent && (quality.coverage.read.length || material.review_files?.length === 0)) {
+        wholeJudgment = true;
+        pendingReviewKnowledge = false;
+      }
       // Only the verifier closes a defect, re-checked against its original close condition on a later candidate.
       // Each offered claim stays open until the verifier closes its index; new claims always join (plan 0dad87e7 实施记录).
       const offered = Array.isArray(material.open_defects) ? material.open_defects : [];
       const disputed = new Set(Array.isArray(material.disputed) ? material.disputed : []);
       const account = accountOffered(offered, quality);
       for (const index of account.closed) {
+        if (!knowledgeCurrent) continue;
         closedOn.set(qualityKey(offered[index]), material.candidate_sha256);
         openDefects.delete(qualityKey(offered[index]));
       }
@@ -1308,7 +1412,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       }
       const prior = results.get(number);
       const selection = selections.get(number);
-      if (judgingCurrentCandidate && !awaitingFinal && selection
+      if (judgingCurrentCandidate && knowledgeCurrent && !awaitingFinal && selection
         && (row.status === 'satisfied' || row.status === 'counterexample' || row.status === 'missing_evidence')) selection.finalized = true;
       if (awaitingFinal && row.status === 'satisfied' && prior?.result.status === 'satisfied'
         && prior.candidate === material.candidate_sha256 && prior.provisionalSelection === undefined) continue;
@@ -1316,7 +1420,12 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       const canUseSource = judgingCurrentCandidate || needsDeviceFacts;
       // Request originals explain the acceptance criteria. Referencing them alongside
       // an observation does not introduce another candidate observation to read back.
-      const references = row.evidence.filter(reference => typeof reference !== 'string' || !sourceFiles.has(sourceFile(reference)));
+      const externalReferences = row.evidence.filter(reference => typeof reference !== 'string' || !sourceFiles.has(sourceFile(reference)));
+      const knowledge = externalReferences.flatMap(reference => typeof reference === 'string' ? knowledgeReferences.get(reference) ?? [] : []);
+      const knowledgeEvidence = [...new Set(knowledge.flatMap(reference => reference.evidence ?? []))];
+      const knowledgeNotes = [...new Set(knowledge.map(reference => reference.note))];
+      const unreadKnowledge = [...new Set(knowledge.filter(reference => reference.unread).map(reference => reference.note))];
+      const references = externalReferences.filter(reference => typeof reference !== 'string' || !knowledgeReferences.has(reference));
       const confirmed = row.source_requirements;
       const changedBasis = row.status === 'satisfied' ? rejectedBases.get(number) : undefined;
       const unconfirmed = rejectedCorrections.has(number) && row.status === 'satisfied' && Array.isArray(confirmed) && confirmed.length
@@ -1482,6 +1591,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         if (locators.length) referenceHelp.push(`当前候选已签发的 UT 原件和定位格式：${locators.join('、')}。请按承诺选择实际用例索引或行号。`);
       }
       const observationNotes = [
+        ...knowledgeNotes,
         ...referenceHelp,
         separateAssertions ? '已读回成功的原生断言，其结果可单独核对，不能替代对应操作后的画面。' : '',
         ...[...assertionAnchors].map(([screen, step]) => `${screen.ref} 采于第 ${step} 步操作前。第 ${step} 步及之后的结果需另核。`),
@@ -1505,7 +1615,9 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         const priorSatisfaction = prior?.result.status === 'satisfied' || prior?.withdrawnSatisfaction;
         const reread = finalCurrent && currentPrior && priorSatisfaction && !!prior && !!newFact
           && [...prior.observations.values()].some(old => observed.some(item => old.ref.split('#', 1)[0] === item.ref.split('#', 1)[0]));
-        if (prior && !reread && !scopedAuthorDecision && (priorSatisfaction || prior.observations.size === observations.size)
+        // The same still-readable counterexample may be confirmed under the newly current knowledge, without rerunning its observation.
+        const reconfirmed = finalCurrent && currentPrior && prior?.result.status === 'counterexample' && !prior.knowledgeCurrent;
+        if (prior && !reread && !reconfirmed && !scopedAuthorDecision && (priorSatisfaction || prior.observations.size === observations.size)
           && [...observations.keys()].every(key => prior.observations.has(key))) {
           if (priorSatisfaction) reject(`独立预期 ${number} 缺少能推翻先前满足结论的新事实。可在 new_fact 写出同一原件中未采用的具体事实。`);
           if (!finalCurrent || !currentPrior || prior.result.status !== 'satisfied') continue;
@@ -1531,7 +1643,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
         else {
           const prefix = `独立预期 ${number} 的${claimed ? '反例' : '满足'}未采信：`;
           if (finalCurrent && temporalGap && gapReason === temporalGap) {
-            const issue = prefix + [temporalGap, ...referenceHelp].join('\n');
+            const issue = prefix + [temporalGap, ...referenceHelp, ...unreadKnowledge].join('\n');
             reject(issue);
             collectReadbackFacts?.(id, issue, timingCauses.map(reason => stableStringify([number, 'device-timing', reason])));
           } else {
@@ -1539,16 +1651,17 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
               ? '未给出能关闭现有反例的新观察' + (sourceCounterexample
                 ? '。复核同一份源码时，引用同文件此前未采用且足以推翻原判的事实，在 new_fact 说明原观察为何不能支撑反例。' : '')
               : missingDetail;
-            reject(prefix + [reason, ...referenceHelp].join('；'));
+            reject(prefix + [reason, ...referenceHelp, ...unreadKnowledge].join('；'));
           }
         }
         if (!prior || prior.result.status === 'missing_evidence' || withdrawsSatisfaction) results.set(number, { candidate: material.candidate_sha256,
-          judgedAt: index,
+          judgedAt: index, knowledgeCurrent,
           observedAt: withdrawnBasis?.observedAt ?? -1, observations: withdrawnBasis?.observations ?? new Map(),
           ...(withdrawnBasis ? { withdrawnSatisfaction: true as const } : {}), result: {
           ...missingEvidence(current, [gap, ...observationNotes].filter(Boolean).join('\n')),
           ...(judgingCurrentCandidate && (keepEvidenceGap || observed.some(item => item.operation !== undefined))
             ? { evidence: evidencePaths(observed) } : {}),
+          ...(knowledgeEvidence.length ? { knowledge_evidence: knowledgeEvidence } : {}),
           ...(row.status === 'missing_evidence' && row.author_action === true ? { author_action: true } : {}),
         } });
         continue;
@@ -1563,8 +1676,8 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           ? prior.sourceHistory ?? [] : []), ...observations])
         : undefined;
       if (row.status === 'satisfied' || row.status === 'counterexample') results.set(number, { observations, sourceHistory,
-        candidate: material.candidate_sha256, judgedAt: index, postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
-        ...(finalCurrent && row.status === 'counterexample' ? { verifier } : {}),
+        candidate: material.candidate_sha256, judgedAt: index, knowledgeCurrent, postActionScreen: postActionScreens.length > 0, authorOriginal: observed.some(item => item.author),
+        ...(judgingCurrentCandidate && !awaitingFinal && sameBasis && row.status === 'counterexample' ? { verifier } : {}),
         provisionalSelection: row.status === 'satisfied' && awaitingFinal && judgingCurrentCandidate ? selection?.index : undefined,
         superseded, failedSource: row.status === 'counterexample' && (!!oldImageReading || Array.isArray(row.source_requirements)
           && !!expectation.source_requirements?.some(item => row.source_requirements?.includes(item))),
@@ -1573,6 +1686,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
           ? `${actual}\n新事实：${newFact}` : actual,
         ...(row.status === 'counterexample' && scopedAuthorDecision ? { author_action: row.author_action } : {}),
         evidence: evidencePaths(observed),
+        ...(knowledgeEvidence.length ? { knowledge_evidence: knowledgeEvidence } : {}),
       } });
     }
     if (coversUserBasis && needsNewJudgment.every(number => answeredOnUserBasis.has(number))) currentUserBasis = true;
@@ -1583,7 +1697,9 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
     const selection = selections.get(number);
     const pending = selection && !selection.finalized && entry?.provisionalSelection === selection.index;
     const result = pending ? missingEvidence(expectation, '已选取核验操作，缺同一候选的独立终判')
-      : entry?.result ?? missingEvidence(expectation, UNOBSERVED_WORK_UNIT_EXPECTATION);
+      : entry?.result.status === 'satisfied' && (!entry.knowledgeCurrent || pendingKnowledge.has(number))
+        ? { ...missingEvidence(expectation, '原独立满足结论的工程知识依据已变化，须在当前候选上重核。'), evidence: entry.result.evidence }
+        : entry?.result ?? missingEvidence(expectation, UNOBSERVED_WORK_UNIT_EXPECTATION);
     return { ...result, expectation_number: number };
   });
   const pendingOperations = [...selections.values()].filter(selection => !selection.finalized).flatMap(selection => selection.operations);
@@ -1593,8 +1709,11 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
   const pendingChallenges = [...new Map(owner.challenges
     .filter(item => matches(item.candidate, item.index) && !answeredChallenges.has(stableStringify(item.challenge)))
     .map(({ challenge }) => [stableStringify(challenge), challenge])).values()];
+  const knowledgeRecheckNumbers = [...new Set([...pendingKnowledge, ...(pendingReviewKnowledge ? numbers : []), ...[...results]
+    .flatMap(([number, item]) => !item.knowledgeCurrent && !answeredKnowledge.has(number) ? [number] : [])])];
+  const knowledgeRecheckNeeded = pendingReviewKnowledge || knowledgeRecheckNumbers.length > 0;
   return { results: outcomes, qualityDefects: [...openDefects.values()], qualitySuggestions: [...suggestions],
-    pendingChallenges, ownerInvestigating: owner.investigating, judgmentIssues,
+    pendingChallenges, ownerInvestigating: owner.investigating, judgmentIssues, knowledgeRecheckNeeded, knowledgeRecheckNumbers,
     missingWholeVerification: hasPartialRequest && !wholeJudgment,
     pendingUserSources: currentUserBasis ? [] : userBasis.map(source => source.source_ref),
     satisfiedWithoutPostActionScreen: deviceEvidence ? outcomes.flatMap(({ status, expectation_number, evidence }) =>
@@ -1605,7 +1724,7 @@ function readActualResults(projectRoot: string, feature: string, runId: string, 
       promisesUsingAuthorOriginals: outcomes.filter(result => result.status !== 'missing_evidence' && results.get(result.expectation_number)?.authorOriginal).length,
       expiredOriginalsRejected: expired.size },
     missingOperations: operations.filter(operation => !successfulOperations.has(operation)),
-    verificationComplete: currentUserBasis && !(hasPartialRequest && !wholeJudgment) && !pendingChallenges.length && outcomes.length > 0
+    verificationComplete: !knowledgeRecheckNeeded && currentUserBasis && !(hasPartialRequest && !wholeJudgment) && !pendingChallenges.length && outcomes.length > 0
       && outcomes.every(result => result.status !== 'missing_evidence')
       && operations.every(operation => observedOperations.has(operation)) };
 }
@@ -1715,6 +1834,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
   let quality: Pick<WorkUnitCompletion, 'qualityDefects' | 'qualitySuggestions'> = {};
   let satisfiedWithoutPostActionScreen: NonNullable<WorkUnitCompletion['satisfiedWithoutPostActionScreen']> = [];
   let previousCandidateEvidenceGaps: WorkUnitEvidenceResult[] = [];
+  let knowledgeRecheckNeeded = false;
+  const knowledgeRecheckNumbers = new Set<number>();
   let pendingChallenges: WorkUnitCompletion['pendingChallenges'];
   let judgmentIssues: WorkUnitCompletion['judgmentIssues'];
   let evidenceCounts: WorkUnitCompletion['evidenceCounts'];
@@ -1732,6 +1853,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       if (pendingUserSources.length) problems.push(missingProblem(`独立设计对照尚缺原请求用户补充的判断：${pendingUserSources.join('、')}`, 'component-design'));
       for (const unit of ready.units) {
         const child = unit.completion.workUnit;
+        knowledgeRecheckNeeded ||= !!child?.knowledgeRecheckNeeded;
+        child?.knowledgeRecheckNumbers?.forEach(number => knowledgeRecheckNumbers.add(number));
         const id = unit.changeUnit.change_unit_id;
         if (!child?.completionEligible) {
           problems.push(...(child?.completionBlocking.length ? child.completionBlocking : [missingProblem(
@@ -1754,6 +1877,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
           judgmentIssues = observed.judgmentIssues;
           evidenceCounts = observed.evidenceCounts;
           verificationComplete = observed.verificationComplete;
+          knowledgeRecheckNeeded ||= observed.knowledgeRecheckNeeded;
+          observed.knowledgeRecheckNumbers.forEach(number => knowledgeRecheckNumbers.add(number));
           problems.push(...observed.missingOperations.map(operation => missingProblem(`缺当前候选的 ${operation} 实际检查`, 'component-closure')));
         } catch (error) { problems.push(missingProblem(String(error), 'component-closure')); }
       }
@@ -1810,6 +1935,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
       judgmentIssues = observed.judgmentIssues;
       evidenceCounts = observed.evidenceCounts;
       quality = { qualityDefects: observed.qualityDefects, qualitySuggestions: observed.qualitySuggestions };
+      knowledgeRecheckNeeded ||= observed.knowledgeRecheckNeeded;
+      observed.knowledgeRecheckNumbers.forEach(number => knowledgeRecheckNumbers.add(number));
       problems.push(...observed.qualityDefects.map(qualityProblem));
       verificationComplete = observed.verificationComplete;
       problems.push(...observed.pendingChallenges.map(item => missingProblem(
@@ -1825,6 +1952,7 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
     }
     problems.push(...results.flatMap(result => problemFor(result)));
   }
+  if (knowledgeRecheckNeeded) problems.push(missingProblem('当前候选的独立工程知识依据已变化，须由原核验责任方重核。', parent ? 'component-closure' : verifier));
   // The result can block product completion even when this request has no owner authorized to repair it.
   const evidenceProblems = verificationOnly ? problems.map((problem): CurrentDispositionProblem => {
     if (problem.id === 'open_finding') {
@@ -1844,8 +1972,8 @@ export function readWorkUnitConstructionEvidence(projectRoot: string, feature: s
     ...(previousCandidateEvidenceGaps.length ? { previousCandidateEvidenceGaps } : {}),
     ...(pendingChallenges?.length ? { pendingChallenges } : {}),
     ...(judgmentIssues && Object.keys(judgmentIssues).length ? { judgmentIssues } : {}),
-    ...(evidenceCounts ? { evidenceCounts } : {}),
-    verificationComplete: verificationComplete && writeConflicts.length === 0 };
+    ...(evidenceCounts ? { evidenceCounts } : {}), ...(knowledgeRecheckNeeded ? { knowledgeRecheckNeeded: true as const, knowledgeRecheckNumbers: [...knowledgeRecheckNumbers] } : {}),
+    verificationComplete: !knowledgeRecheckNeeded && verificationComplete && writeConflicts.length === 0 };
 }
 
 /** The common delivery outcome joins current observations and the formal component assembly, when applicable. */

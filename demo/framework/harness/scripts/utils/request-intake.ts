@@ -487,8 +487,8 @@ export function readRequestIntake(options: { projectRoot: string; frameworkRoot:
     ...(legacyBaseline?.base ? { base: legacyBaseline.base } : {}),
     detail: '内容影响另用当前 HEAD 比较；保留原请求已记录的身份', initial_dirty: 'unknown',
   };
-  const writeExclusions = [...namedRequestPaths(root, allUsers.filter(message => relatedUsers.has(message.id)).map(message => message.text).join('\n'))]
-    .filter(([, item]) => item.write === 'excluded').map(([file]) => file);
+  const userWritePaths = requestWritePaths(root, allUsers.filter(user => relatedUsers.has(user.id)));
+  const writeExclusions = [...userWritePaths].filter(([, write]) => write === 'excluded').map(([file]) => file);
   const comparable = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
   const targets = [...new Set([...explicit, ...projectReferences(root, origin.text).filter(file => {
     const value = comparable(file);
@@ -578,6 +578,9 @@ export function checkRequirementQuote(quote: unknown, requirementText: string): 
 }
 
 const REFERENCE_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+export function isRequirementReferenceImage(file: string): boolean {
+  return REFERENCE_IMAGE_EXTENSIONS.has(path.extname(file).toLowerCase());
+}
 
 /** Same anchored extraction, with the match position for callers that also read the surrounding clause. */
 export function requirementPathRefMatches(requirement: string, projectRoot: string): Array<{ index: number; text: string; file: string }> {
@@ -607,7 +610,7 @@ export function resolveRequirementReferenceImages(
   opts?: { requirementSourceFiles?: string[]; explicitSourcePaths?: string[] },
 ): string[] {
   const found = new Set<string>();
-  const isImagePath = (file: string) => REFERENCE_IMAGE_EXTENSIONS.has(path.extname(file).toLowerCase());
+  const isImagePath = isRequirementReferenceImage;
   const addImage = (file: string) => {
     try {
       const actual = resolveRequestSourceFile(projectRoot, file);
@@ -750,36 +753,74 @@ export function readInstalledVerificationTarget(sources: readonly string[]): Ins
 }
 
 /** Read roles from the actual user clause. A path can name a source, an output, or neither. */
-export function namedRequestPaths(projectRoot: string, text: string) {
-  const paths = new Map<string, { file: string; role: NamedPathRole; write?: 'excluded' | 'only' }>();
+export function namedRequestPaths(projectRoot: string, text: string, options?: { preserveInputPath?: boolean }) {
+  const paths = new Map<string, { file: string; role: NamedPathRole; write?: 'excluded' | 'only'; writeTarget?: true; explicitReference?: true }>();
   const token = /(?<![\p{L}\p{N}\p{M}_.:\\/-])(?:(?:[\p{L}\p{N}\p{M}_.-]+[\\/])+[\p{L}\p{N}\p{M}_.-]*|[\p{L}\p{N}\p{M}_.-]*\.[a-z][a-z0-9]*)(?![\p{L}\p{N}\p{M}_.\\/-])/giu;
   for (const clause of text.split(/[。！？；，!?;,\r\n]/u)) {
     let role: NamedPathRole = 'mentioned';
     let write: 'excluded' | 'only' | undefined;
+    let writeTarget = false;
+    let explicitReference = false;
     let lastPathEnd = 0;
     // Prose glued to an anchored features path ("请按doc/features/…") introduces the path; it is not a segment.
     const anchored = requirementPathRefMatches(clause, projectRoot);
     for (const match of clause.matchAll(token)) {
       const end = match.index + match[0].length;
       const anchor = anchored.find(row => row.index >= match.index && row.index < end);
-      const attachedWrite = /^(?:(?:请勿|不要|不得|禁止)(?:修改|编辑|写入|改动|改|动)|(?:只|仅)(?:修改|编辑|写入|改动|改))/u.exec(match[0]);
+      const attachedWrite = /^(?:(?:请勿|不要|不得|禁止|不能|不可|不许|不允许|无需|不需要|不必|不用)(?:修改|编辑|写入|改动|更改|替换|改|动)|(?:只|仅)(?:修改|编辑|写入|改动|改))/u.exec(match[0]);
       const start = anchor?.index ?? match.index + (attachedWrite?.[0].length ?? 0);
       const named = clause.slice(start, end);
       const introduction = clause.slice(lastPathEnd, start).replace(/[\s`"“]+$/u, '');
+      const parallel = lastPathEnd > 0 && /^(?:[\s`"'“”‘’]|、|和|与|及|以及|或|或者|\band\b|\bor\b)*$/iu.test(introduction);
       lastPathEnd = end;
-      if (/(?:请勿|不要|不得|禁止)(?:修改|编辑|写入|改动|改|动)$|\b(?:do not edit|do not change|do not write to|exclude)$/iu.test(introduction)) write = 'excluded';
+      // Only the exact publication-image projection narrows inherited roles.
+      // Ordinary authorization parsing retains the existing clause-wide write restrictions.
+      if (options?.preserveInputPath && !parallel) {
+        role = 'mentioned';
+        write = undefined;
+        writeTarget = false;
+        explicitReference = false;
+      }
+      const writeDenied = /(?:请勿|不要|不得|禁止|不能|不可|不许|不允许)(?:修改|编辑|写入|改动|更改|替换|改|动)$|\b(?:(?:do not|don't|don’t|must not|cannot) (?:edit|modify|change|replace|write to)|exclude)$/iu.test(introduction);
+      const writeUnneeded = /(?:无需|不需要|不必|不用)(?:修改|编辑|写入|改动|更改|替换|改|动)$|\b(?:do not need to|don't need to|need not) (?:edit|modify|change|replace|write to)$/iu.test(introduction);
+      if (writeDenied) write = 'excluded';
       else if (/(?:只|仅)(?:修改|编辑|写入|改动|改)$|\b(?:only edit|only change|only write to)$/iu.test(introduction)) write = 'only';
       if (/(?:请勿|不要|不得)(?:把|将|使用|参考|依据)?$|(?:输出|写入|保存|归档)(?:到|至|为)?$|\b(?:do not use|write to|save to|output to)$/iu.test(introduction)) role = 'excluded';
       else if (/(?:按(?:照)?|根据|参考|依据|参照)$|\b(?:according to|based on|refer to)$/iu.test(introduction)
         || introduction.endsWith('以') && clause.indexOf('为准', lastPathEnd) >= 0) role = 'source';
+      explicitReference ||= role === 'source' || /(?:参考图[：:]?|布局参见|像素级还原)$|\bto match$/iu.test(introduction);
+      if (options?.preserveInputPath) {
+        if (explicitReference || write === 'excluded' || writeUnneeded) writeTarget = false;
+        else if (write === 'only' || /(?:修改|编辑|写入|改动|更改|替换|改)$|\b(?:edit|modify|change|replace)$/iu.test(introduction)) writeTarget = true;
+      }
       try {
         const exact = realProjectPath(projectRoot, named, '原请求指定来源');
         // Like the shared extraction, glued trailing prose backs off to the real path; a named file keeps its own path.
-        const file = anchor && !fs.existsSync(exact) && !/\.[a-z][a-z0-9]*$/i.test(named) ? anchor.file : exact;
+        const file = anchor && !fs.existsSync(exact) && !/\.[a-z][a-z0-9]*$/i.test(named) ? anchor.file : options?.preserveInputPath ? path.resolve(projectRoot, named) : exact;
         const ref = path.relative(projectRoot, file).split(path.sep).join('/');
         const prior = paths.get(ref);
-        paths.set(ref, { file, role: role === 'mentioned' ? prior?.role ?? role : role, ...(write || prior?.write ? { write: write ?? prior?.write } : {}) });
+        paths.set(ref, { file, role: role === 'mentioned' ? prior?.role ?? role : role, ...(write || prior?.write ? { write: prior?.write === 'excluded' || write === 'excluded' ? 'excluded' : write ?? prior?.write } : {}),
+          ...(writeTarget ? { writeTarget: true as const } : {}),
+          ...(options?.preserveInputPath && role !== 'excluded' && (explicitReference || prior?.explicitReference) ? { explicitReference: true as const } : {}) });
       } catch { /* This is not a safe project path. */ }
+    }
+  }
+  return paths;
+}
+
+/** Merge already accepted user messages. A later explicit file selection may
+ * correct an older denial; mere reference to a file within a writable directory cannot. */
+export function requestWritePaths(projectRoot: string, messages: readonly { text: string }[]): Map<string, 'excluded' | 'only'> {
+  const paths = new Map<string, 'excluded' | 'only'>();
+  for (const message of messages) {
+    let exact: ReturnType<typeof namedRequestPaths> | undefined;
+    for (const [file, item] of namedRequestPaths(projectRoot, message.text)) {
+      if (!item.write) continue;
+      if (item.write === 'only' && paths.get(file) === 'excluded') {
+        exact ??= namedRequestPaths(projectRoot, message.text, { preserveInputPath: true });
+        if (exact.get(file)?.write !== 'only') continue;
+      }
+      paths.set(file, item.write);
     }
   }
   return paths;

@@ -12,7 +12,7 @@
 ## 选项 B：极简三外层（`preset_minimal_3`）
 
 - **何时用**：新工程、目录简单、希望少层级。
-- **怎样做**：S2 选 `init.architecture_preset=preset_minimal_3`；使用 [preset-minimal-3-layer.sample.json](../../../../templates/preset-minimal-3-layer.sample.json) 的 `architecture` 段。
+- **怎样做**：S2 选 `init.architecture_preset=preset_minimal_3`；将 [preset-minimal-3-layer.sample.json](../templates/preset-minimal-3-layer.sample.json) 中的对象作为 `architecture` 段。
 - **同层策略（BLOCKER）**：须 `init.intra_layer_deps` 逐层确认（registry matrix），不得静默代入。
 - **说明**：外层 id 为示例名；若需重命名 → 选项 D 手动编辑 `can_depend_on` 与整图 DAG。
 

@@ -382,7 +382,8 @@ async function main(): Promise<void> {
       const result = prepareDesignExtensions({ projectRoot, frameworkRoot, blueprintId, lookupOnly, requestFile: preparedRequest ?? requestFile,
         requirement: original?.intake?.user.text ?? (typeof request?.requested_result === 'string' ? request.requested_result : undefined),
         requirementSources: [...original?.sourceRefs ?? [], ...requirementSources],
-        materialSources: [...original?.materialSources ?? [], ...argumentList(args['material-source']) ?? []], skipActions: argumentList(args['skip-extension-action']) });
+        materialSources: [...original?.materialSources ?? [], ...argumentList(args['material-source']) ?? []], externalSource: original?.externalSource, preparedRequest: original,
+        skipActions: argumentList(args['skip-extension-action']) });
       const boundMaterial = original?.externalSource ? { component_id: original.componentId, request_scope_items: original.currentScopeItems,
         formal_requirement_items: original.formalRequirementItems } : undefined;
       const preparedOrigin = original && asRecord(JSON.parse(fs.readFileSync(original.requestFile, 'utf8')));
@@ -443,10 +444,11 @@ async function main(): Promise<void> {
         : prepareDesignRequest({ ...requestOptions, readonly: readonlyDesign, write: preparation.write });
       context = { requestIntake: prepared.intake, requestSourceItems: prepared.currentScopeItems, requestExternalSource: Boolean(prepared.externalSource),
         replacedSourceItems: prepared.replacedSourceItems };
-      if (args['prepare-source'] && prepared.externalSource && prepared.originGap) {
+      if (args['prepare-source'] && prepared.externalSource && (prepared.originGap || prepared.intake?.design_intent?.source_only && prepared.publicationMaterialGap)) {
         const details = { status: 'WAITING', request_file: path.relative(root, prepared.requestFile).replace(/\\/g, '/'),
-          external_source: prepared.externalSource, publication: designPublicationSummary(prepared), origin_gap: prepared.originGap };
-        console.log(args.json ? JSON.stringify(details, null, 2) : prepared.originGap);
+          external_source: prepared.externalSource, publication: designPublicationSummary(prepared), origin_gap: prepared.originGap,
+          publication_sources: prepared.publicationMaterialSources, publication_gap: prepared.publicationMaterialGap };
+        console.log(args.json ? JSON.stringify(details, null, 2) : prepared.originGap ?? prepared.publicationMaterialGap);
         process.exitCode = 1;
         return;
       }
@@ -459,6 +461,7 @@ async function main(): Promise<void> {
           const publication = describeDesignPublication({ ...requestOptions, requestFile, sessionRef: undefined });
           if (args.json) console.log(JSON.stringify({ status: 'PREPARED', request_file: requestFile,
             component_id: prepared.componentId, source_refs: prepared.sourceRefs, current_scope_items: prepared.currentScopeItems, material_sources: prepared.materialSources,
+            publication_sources: prepared.publicationMaterialSources, publication_gap: prepared.publicationMaterialGap,
             external_source: prepared.externalSource, formal_requirement_items: prepared.formalRequirementItems,
             design_policy: prepared.intake?.policy, design_facts: prepared.intake?.facts, publication }, null, 2));
           else {
@@ -538,6 +541,7 @@ async function main(): Promise<void> {
         request_file: prepared ? path.relative(path.resolve(args['project-root']!), prepared.requestFile).replace(/\\/g, '/') : undefined, source_refs: prepared?.sourceRefs, origin_gap: prepared?.originGap,
         external_source: prepared?.externalSource, design_intent: prepared?.intake?.design_intent,
         material_sources: prepared?.materialSources, formal_requirement_items: prepared?.formalRequirementItems,
+        publication_sources: prepared?.publicationMaterialSources, publication_gap: prepared?.publicationMaterialGap,
         ...(prepared && failed ? { current_scope_items: prepared.currentScopeItems } : {}),
         content_impact: prepared?.intake ? deriveContentImpact(root, prepared.intake) : undefined,
         ...(publication ? { publication } : {}),

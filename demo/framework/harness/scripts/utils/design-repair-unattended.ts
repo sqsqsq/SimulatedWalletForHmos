@@ -78,10 +78,10 @@ import {
 } from './phase-write-boundary';
 import { stableStringify } from './evidence-bytes';
 import { readableIssueEvidence, REPAIR_DECLINE_GATE_PREFIX, verifiedDeclineBasis } from './repair-candidates';
-import { isInitialDesignManifest, loadGoalRunManifestFromRun } from './goal-manifest';
+import { isInitialDesignManifest, loadGoalRunManifestFromRun, type InitialDesignGoalManifest } from './goal-manifest';
 import { readOriginalDeliveryActivity, type DeliveryRunFacts } from './delivery-origin';
 import { workUnitExecutionInputs } from './goal-phase-executor';
-import { readSupersededAncestorRuns, type GoalRunEvent } from './goal-runner-phase';
+import { loadAuthoritativeEvents, readSupersededAncestorRuns, type GoalRunEvent } from './goal-runner-phase';
 import { relFeaturesDir } from '../../config';
 import { retiredChangeUnitIds } from './component-closure-inputs';
 import { readCurrentDispositionInput } from './current-disposition-input';
@@ -1475,6 +1475,21 @@ export function refreshBlueprintFingerprints(draft: BlueprintRecord): void {
   if (Array.isArray(draft.derived_results)) draft.derived_results = reconcileP1DerivedResults(asRecords(draft.derived_results), Number(draft.revision), String(draft.source_fingerprint), String(draft.decision_fingerprint));
 }
 
+/** The actual repair publication is a stable reason to re-read the design once in the existing comparison.
+ * Ordinary author revisions after that comparison do not create a new repair fact. */
+export function designRepairPublicationKnowledgeBasis(projectRoot: string, manifest: InitialDesignGoalManifest,
+  current: ReturnType<typeof loadCanonicalBlueprint>): { revision: number; artifact_sha256: string } | undefined {
+  const events = loadAuthoritativeEvents(path.resolve(projectRoot, manifest.report_dir, 'events.jsonl'));
+  for (const event of [...events].reverse()) {
+    const row = asRecord(event);
+    if (row?.type !== 'design_authority_repair' || row.stage !== 'published' || row.blueprint_id !== manifest.feature
+      || typeof row.new_revision !== 'number' || row.new_revision > Number(current.blueprint.revision)
+      || typeof row.published_blueprint_sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(row.published_blueprint_sha256)) continue;
+    const artifact_sha256 = `sha256:${row.published_blueprint_sha256}`;
+    return { revision: row.new_revision, artifact_sha256 };
+  }
+}
+
 export function renderDesignAuthorityBoundary(purpose: 'author' | 'questioning'): string[] {
   return purpose === 'author' ? [
     '区分用户原文/人工裁决与当前技术施工范围：前者必须遵守，后者可在原需求内经设计修订重签；不把局部要求扩成全局限制。',
@@ -2551,6 +2566,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       throw new AttemptFailure('publish', `发布写出失败（canonical 保持原字节）：${(error as Error).message}`);
     }
     published = { revision };
+    evidence.published_blueprint_sha256 = sha256Hex(Buffer.from(text));
     if (compact && input.requestSource) {
       const { bindDesignRequestBlueprint } = require('./automatic-request') as typeof import('./automatic-request');
       bindDesignRequestBlueprint({ projectRoot, frameworkRoot, blueprintId, requestFile: relOf(input.requestSource.requestFile) });
@@ -2670,8 +2686,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
           after_sha256: sha256Hex(loadCanonicalChangeUnit(projectRoot, blueprintId, id).bytes),
         }];
       });
-      Object.assign(evidence, { bumped: result.bumped, skipped: result.skipped,
-        published_blueprint_sha256: sha256Hex(Buffer.from(text)), rebound_change_units: reboundChangeUnits });
+      Object.assign(evidence, { bumped: result.bumped, skipped: result.skipped, rebound_change_units: reboundChangeUnits });
     } catch (error) {
       reconciled = false;
       reconcileNote = `调和失败：${(error as Error).message}`;
