@@ -97,7 +97,7 @@ class WriteProtection(unittest.TestCase):
                 }));
               });
             """)
-            self.assertEqual(13, checked["total"])
+            self.assertEqual(14, checked["total"])
             self.assertFalse(checked["usage_entry"]["selected"])
             self.assertTrue(checked["update_entry"]["selected"] and checked["update_entry"]["scheduled"])
             self.assertTrue(checked["knowledge_entry"]["selected"] and checked["knowledge_entry"]["scheduled"])
@@ -563,3 +563,94 @@ class WriteProtection(unittest.TestCase):
             self.assertIsNone(strict_r05["amb"][0]["invoke_id"])
             self.assertEqual(1, len(strict_r05["sameSess"]))
             self.assertEqual("unattributed", strict_r05["sameSess"][0]["kind"], strict_r05["sameSess"])
+
+    def test_s07_update_completion_preserved_when_start_missing_and_unattributable_rejected(self):
+        """S07：已关闭且由既有 .usage-id 唯一归属的更新缺起点时保留完成与轮次、耗时未取得；缺身份又缺起点则拒猜钟；stats 分开表达完成与计时缺失。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            ledger = root / "doc/usage.json"
+            home = root / "doc/features/AR90701"
+            story = home / "AR/story.md"
+            story.parent.mkdir(parents=True)
+            story.write_text(DRAFT + "\n旧限额 200。\n", encoding="utf8")
+
+            # 1) 预先存在可信 .usage-id（例如由原需求起单建立），但更新记录缺失 started_at
+            (home / ".usage-id").write_text("20261210T090000.000Z\n", encoding="utf8")
+            rec_dir = home / "AR/story-src/updates/u-nostart"
+            rec_dir.mkdir(parents=True)
+            rec_file = rec_dir / "record.json"
+            rec_file.write_text(json.dumps({
+                "feature": "AR90701",
+                "update_id": "u-nostart",
+                "input": {"request": "补记缺起点更新", "targets": ["AR/story.md"], "sources": [], "opinions": [], "base": None, "actor": {"agent": "cli", "model": None}},
+                "started_at": None,
+                "status": "closed",
+                "closed_at": "2026-12-10T09:15:00.000Z",
+                "pending": [],
+                "completed_by": {"agent": "cli", "model": None, "ext": "2.0.10-rc.5", "fw": "3.1.0", "gaps": []},
+                "before": {}, "ownedAfter": {}, "originalAssets": [], "reviewed": None, "incoming": {}, "decisions": [],
+            }, ensure_ascii=False), encoding="utf8")
+
+            res = native(root, r"""
+              const uUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/skills/story/scripts/core/usage.mjs"));
+              const pUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/paths.mjs"));
+              Promise.all([import(uUrl), import(pUrl)]).then(([{ recordUsage }, { resolveProjectPaths }]) => {
+                const paths = resolveProjectPaths(projectRoot, "AR90701");
+                const r1 = recordUsage(paths, "story update", {
+                  feature: "AR90701", update_id: "u-nostart", status: "closed", closed_at: "2026-12-10T09:15:00.000Z",
+                });
+                // 重入幂等：轮次不重复累加
+                const r2 = recordUsage(paths, "story update", {
+                  feature: "AR90701", update_id: "u-nostart", status: "closed", closed_at: "2026-12-10T09:15:00.000Z",
+                });
+                console.log(JSON.stringify({ r1, r2 }));
+              });
+            """)
+            self.assertTrue(res["r1"]["recorded"] and res["r1"]["changed"], res["r1"])
+            self.assertTrue(res["r1"]["timing_missing"], res["r1"])
+            self.assertEqual("AR90701-20261210T090000.000Z", res["r1"]["key"])
+            self.assertFalse(res["r2"]["changed"], "重入补记不得重复计数")
+            node = json.loads(ledger.read_text(encoding="utf8"))["requirements"]["AR90701-20261210T090000.000Z"]
+            self.assertEqual({"rounds": 1}, node["steps"]["story update"], "缺起点时只保留 rounds=1，绝不填 spent=0")
+
+            # 2) 反例：既无 .usage-id 又缺 started_at -> 无法归属，拒绝猜钟，账本不变
+            before_bytes = ledger.read_bytes()
+            home2 = root / "doc/features/AR90702"
+            rec2 = home2 / "AR/story-src/updates/u-noid/record.json"
+            rec2.parent.mkdir(parents=True)
+            rec2.write_text(json.dumps({
+                "feature": "AR90702", "update_id": "u-noid",
+                "input": {"request": "无身份更新", "targets": ["AR/story.md"], "sources": [], "opinions": [], "base": None, "actor": None},
+                "started_at": None, "status": "closed", "closed_at": "2026-12-10T09:20:00.000Z", "pending": [],
+                "before": {}, "ownedAfter": {}, "originalAssets": [], "reviewed": None, "incoming": {}, "decisions": [],
+            }, ensure_ascii=False), encoding="utf8")
+            denied = native(root, r"""
+              const uUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/skills/story/scripts/core/usage.mjs"));
+              const pUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/paths.mjs"));
+              Promise.all([import(uUrl), import(pUrl)]).then(([{ recordUsage }, { resolveProjectPaths }]) => {
+                try {
+                  recordUsage(resolveProjectPaths(projectRoot, "AR90702"), "story update", {
+                    feature: "AR90702", update_id: "u-noid", status: "closed", closed_at: "2026-12-10T09:20:00.000Z",
+                  });
+                  console.log(JSON.stringify({ ok: true }));
+                } catch (e) {
+                  console.log(JSON.stringify({ ok: false, reason: e.reason ?? null, message: e.message }));
+                }
+              });
+            """)
+            self.assertFalse(denied["ok"])
+            self.assertEqual("missing_origin_timestamp", denied["reason"])
+            self.assertEqual(before_bytes, ledger.read_bytes())
+
+            # 3) stats.py collect 分别表达 completed=1, timed=0, rounds_total=1
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "add", "doc/usage.json"], cwd=root, check=True)
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "usage"], cwd=root, check=True)
+            stats_py = root / "doc/extensions/devops/base/skills/story-stats/scripts/stats.py"
+            p_st = subprocess.run(["python", "-X", "utf8", str(stats_py), "collect", "--project-root", str(root)],
+                                  cwd=root, capture_output=True, text=True, encoding="utf8", check=True)
+            st_out = json.loads(p_st.stdout)
+            facts = json.loads(Path(st_out["facts"]).read_text(encoding="utf8"))
+            upd_stats = facts["summary"]["steps"]["story update"]
+            self.assertEqual({"completed": 1, "timed": 0, "spent_total": 0, "rounds_total": 1}, upd_stats)

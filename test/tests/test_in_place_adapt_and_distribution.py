@@ -317,9 +317,20 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
                       (repo / ".opencode/skill/story/SKILL.md").read_text(encoding="utf-8"))
 
         scan = ext / "devops/base/skills/story-adaptation/scripts/adapt-scan.mjs"
+        # S07：首次建档无旧知识清单时绝不无条件写 enabled: true 或提前删旧源，先列明待确认
+        r_apply_unconf = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
+        self.assertEqual(1, r_apply_unconf.returncode, r_apply_unconf.stdout + r_apply_unconf.stderr)
+        biz_mf = ext / "devops/knowledge/manifest.yaml"
+        self.assertEqual([], yaml.safe_load(biz_mf.read_text(encoding="utf-8"))["entries"], "无可靠旧登记时不得自动写 true")
+        for rel in legacy_knowledge:
+            self.assertTrue((ext / "knowledge" / rel).is_file(), f"未确认前不得提前删除旧源：{rel}")
+        # 维护者核对并在清单显式确认启停后重跑 --apply：核同字节并逐件清理已迁入旧源
+        biz_mf.write_text(
+            "entries:\n" + "".join(f"  - {{path: {rel}, enabled: true}}\n" for rel in legacy_knowledge),
+            encoding="utf-8",
+        )
         r_apply = run_clean(["node", str(scan), "--apply", "--target", str(repo)], repo)
         self.assertEqual(0, r_apply.returncode, r_apply.stdout + r_apply.stderr)
-        biz_mf = ext / "devops/knowledge/manifest.yaml"
         entries = yaml.safe_load(biz_mf.read_text(encoding="utf-8"))["entries"]
         self.assertEqual(sorted(legacy_knowledge), sorted(e["path"] for e in entries))
         for rel, orig_sha in legacy_knowledge_sha.items():
@@ -851,3 +862,95 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         r_y = run_clean(["node", "--input-type=module", "-e", yaml_probe, str(yaml_mjs), str(ws), str(no_fw)], ws)
         self.assertEqual(0, r_y.returncode, r_y.stdout + r_y.stderr)
         self.assertEqual({"empty": {}, "syn": "syntax", "env": "environment"}, json.loads(r_y.stdout))
+
+    def test_s07_adapter_contract_bridge_dedup_purpose_and_demo_fetch(self) -> None:
+        """S07：桥路径去重保各 adapter 选择、adapt-scan --purpose 透传与拒未知、旧/空对接合同拦截、初建知识优先旧登记不自动 true、真实 demo story.js 接通 S02 取材。"""
+        ws = self.root / "s07-ws"
+        make_consumer(ws, "S07Proj", ["codex", "opencode"])
+        link_framework(ws)
+        init_commit(ws)
+        inst = pub.install_extension(DEV_SOURCE, ws)
+        self.assertEqual("installed", inst.status, inst.problems)
+        ext = ws / "doc/extensions/devops"
+        entries_mjs = ext / "base/skills/story-adaptation/scripts/entries.mjs"
+        scan_mjs = ext / "base/skills/story-adaptation/scripts/adapt-scan.mjs"
+
+        # 1) 桥路径去重且保留 bridge_adapters 逐 adapter 状态
+        ent_raw = run_clean(["node", str(entries_mjs), "--project-root", str(ws), "--action", "check"], ws)
+        self.assertEqual(0, ent_raw.returncode, ent_raw.stdout + ent_raw.stderr)
+        ent = json.loads(ent_raw.stdout)
+        self.assertEqual(len(ent["present_bridges"]), len(set(ent["present_bridges"])), "present_bridges 必须去重")
+        self.assertTrue(len(ent["bridge_adapters"]) >= 1, ent["bridge_adapters"])
+
+        # 2) adapt-scan --purpose 透传给 entries.mjs：general 通过、validation 报缺、误拼退出 2 不伪报 corrupt_manifest
+        st_gen = run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "general"], ws)
+        self.assertEqual("general", json.loads(st_gen.stdout)["entries"]["purpose"])
+        st_val = run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "validation"], ws)
+        self.assertEqual(1, st_val.returncode)
+        st_val_doc = json.loads(st_val.stdout)
+        self.assertEqual("validation", st_val_doc["entries"]["purpose"])
+        self.assertEqual("binding_unavailable", st_val_doc["entries"]["status"])
+        st_bad = run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "bogus_p"], ws)
+        self.assertEqual(2, st_bad.returncode, st_bad.stdout + st_bad.stderr)
+        self.assertEqual("input", json.loads(st_bad.stdout)["error"]["category"])
+
+        # 3) syncBizKnowledgeManifest：优先沿用旧 knowledge/manifest.yaml 的 false 与顺序，无旧登记时不自动标 true
+        leg_dir = ws / "doc/extensions/knowledge"
+        (leg_dir / "facts").mkdir(parents=True, exist_ok=True)
+        (leg_dir / "facts/k-on.md").write_text("---\nname: On\nkind: facts\nform: facets\napplies_when: 开\n---\n\n## 面\n\n开。\n", encoding="utf-8")
+        (leg_dir / "facts/k-off.md").write_text("---\nname: Off\nkind: facts\nform: facets\napplies_when: 关\n---\n\n## 面\n\n关。\n", encoding="utf-8")
+        (leg_dir / "facts/k-unconf.md").write_text("---\nname: Unconf\nkind: facts\nform: facets\napplies_when: 待定\n---\n\n## 面\n\n待定。\n", encoding="utf-8")
+        (leg_dir / "manifest.yaml").write_text(
+            "entries:\n  - {path: facts/k-off.md, enabled: false}\n  - {path: facts/k-on.md, enabled: true}\n",
+            encoding="utf-8",
+        )
+        p_app = run_clean(["node", str(scan_mjs), "--apply", "--target", str(ws)], ws)
+        self.assertEqual(1, p_app.returncode, "存在未确认候选 k-unconf.md 时 --apply 应列明待确认")
+        self.assertIn("facts/k-unconf.md", p_app.stderr)
+        biz_mf = yaml.safe_load((ext / "knowledge/manifest.yaml").read_text(encoding="utf-8"))
+        self.assertEqual([
+            {"path": "facts/k-off.md", "enabled": False},
+            {"path": "facts/k-on.md", "enabled": True},
+        ], biz_mf["entries"], "旧登记顺序与 enabled:false 须完整保留，未确认候选不得自动 true")
+        self.assertTrue((leg_dir / "facts/k-unconf.md").is_file(), "未确认候选旧源不得提前清理")
+        self.assertFalse((leg_dir / "facts/k-on.md").exists(), "已由旧登记确认且同字节迁入的旧源可清理")
+
+        # 4) 对接合同检测：空脚本、旧 --out 缺 --batch-dir 均报不兼容；同步主仓 demo 真实对接后通过且 S02 materials.acquire 真实取件成功
+        ad_dir = ext / "adapters/scripts"
+        ad_dir.mkdir(parents=True, exist_ok=True)
+        (ad_dir / "story.js").write_text("   \n", encoding="utf-8")
+        (ad_dir / "token.js").write_text("process.stdout.write('tok\\n');\n", encoding="utf-8")
+        st_empty = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
+        self.assertEqual("partial", st_empty["target"]["adapters"]["status"])
+        self.assertEqual("empty", st_empty["target"]["adapters"]["capabilities"]["fetch"])
+
+        (ad_dir / "story.js").write_text("if (!mcpToken || mcpToken.startsWith('--')) usageError('缺 mcp-token'); const out = option('--out'); fetchUpstream();\n", encoding="utf-8")
+        st_old = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
+        self.assertEqual("incompatible", st_old["target"]["adapters"]["status"])
+        self.assertEqual("incompatible", st_old["target"]["adapters"]["capabilities"]["fetch"])
+        chk_old = run_clean(["node", str(scan_mjs), "--check", "--target", str(ws)], ws)
+        self.assertEqual(1, chk_old.returncode)
+        self.assertIn("--batch-dir", chk_old.stderr)
+
+        # 使用主仓 demo/doc/extensions/devops/adapters/scripts/ 真实对接脚本验证静态相容 + S02 acquire 实际取件
+        demo_adapters = REPO_ROOT / "demo/doc/extensions/devops/adapters/scripts"
+        for js_file in demo_adapters.glob("*.js"):
+            shutil.copy2(js_file, ad_dir / js_file.name)
+        st_ok = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
+        self.assertEqual("present", st_ok["target"]["adapters"]["status"], st_ok["target"]["adapters"])
+        self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["fetch"])
+        self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["archive"])
+        self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["restore"])
+        self.assertFalse(st_ok["target"]["adapters"]["verified_live"])
+
+        # 实测主仓 demo story.js 通过 S02 story-cli init (materials.acquire) 取 AR90006
+        cli_mjs = ext / "base/skills/story/scripts/core/story-cli.mjs"
+        env_sys = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(REPO_ROOT / "test/requirement-system")}
+        p_init = subprocess.run(
+            ["node", str(cli_mjs), "init", "AR90006", "--json"],
+            cwd=str(ws), env=env_sys, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(0, p_init.returncode, p_init.stdout + p_init.stderr)
+        init_doc = json.loads(p_init.stdout)
+        self.assertTrue(init_doc["ok"], init_doc)
+        self.assertGreaterEqual(len(init_doc["items"]), 1)

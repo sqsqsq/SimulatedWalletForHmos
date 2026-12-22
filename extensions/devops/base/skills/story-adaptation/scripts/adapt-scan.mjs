@@ -19,7 +19,7 @@ import {
 } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { evaluateDevopsEntries, readAdaptation } from './entries.mjs';
+import { evaluateDevopsEntries, readAdaptation, VALID_PURPOSES } from './entries.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 
@@ -40,7 +40,8 @@ const KNOWLEDGE_FORMS = { facts: ['facets', 'halves'], constraints: ['entries'],
 const argv = process.argv.slice(2);
 const mode = MODES.find(m => argv.includes(m));
 const opt = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null; };
-const PURPOSE = opt('--purpose') ?? 'general';
+const rawPurpose = opt('--purpose');
+const PURPOSE = rawPurpose === null ? 'general' : String(rawPurpose).trim();
 const die = (msg, code = 2, category = 'input') => {
   if (mode === '--status') console.log(JSON.stringify({ mode: 'status', error: { category, message: msg } }));
   else console.error(`[adapt-scan] ${msg}`);
@@ -52,6 +53,9 @@ if (retiredHit) {
   die(`不支持参数 ${retiredHit}：插件安装与升级由 Framework 原生 extension.ts install 承担，本脚本仅支持 --apply / --check / --mark-adapted / --status。目标零写入`, 2, 'retired');
 }
 if (!mode) die(`缺模式：${MODES.join(' | ')}`);
+if (!VALID_PURPOSES.has(PURPOSE)) {
+  die(`不支持的 --purpose「${PURPOSE}」：有效值为 ${[...VALID_PURPOSES].join('|')}`, 2, 'input');
+}
 
 const read = f => readFileSync(f, 'utf8');
 const rel = (base, f) => relative(base, f).split(sep).join('/');
@@ -207,18 +211,126 @@ async function ensureUsage() {
   return { ok: r.ok && !still, lines };
 }
 
-function adaptersStatus() {
-  const ownScripts = join(OWNER_DIR, ...ADAPTER_SCRIPTS.split('/'));
-  const story = existsSync(join(ownScripts, 'story.js')), token = existsSync(join(ownScripts, 'token.js'));
-  const feedback = existsSync(join(OWNER_DIR, ...ADAPTER_FEEDBACK.split('/')));
-  const status = story && token ? 'present' : story || token ? 'partial' : 'missing';
-  return { dir: `${extDir(TARGET)}/devops/${ADAPTER_SCRIPTS}`, story, token, feedback, status };
+function inspectAdapterScript(absPath) {
+  const st = lstatSync(absPath, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isFile()) return { exists: false, non_empty: false, text: null };
+  const txt = read(absPath);
+  return { exists: true, non_empty: txt.trim().length > 0, text: txt };
 }
 
-function adapterGap(ad = adaptersStatus()) {
-  if (ad.story && ad.token) return null;
-  const miss = [!ad.story && 'story.js', !ad.token && 'token.js'].filter(Boolean);
-  return `对接层未就位（${ad.status}，${ad.dir} 缺 ${miss.join('、')}）——补齐对接文件并核验`;
+function adaptersStatus() {
+  const ownScripts = join(OWNER_DIR, ...ADAPTER_SCRIPTS.split('/'));
+  const storyFile = inspectAdapterScript(join(ownScripts, 'story.js'));
+  const tokenFile = inspectAdapterScript(join(ownScripts, 'token.js'));
+  const archiveFile = inspectAdapterScript(join(ownScripts, 'archive.js'));
+  const restoreFile = inspectAdapterScript(join(ownScripts, 'restore.js'));
+  const feedbackFile = inspectAdapterScript(join(OWNER_DIR, ...ADAPTER_FEEDBACK.split('/')));
+
+  const contractIssues = [];
+  let fetchCap = 'missing';
+  if (storyFile.exists) {
+    if (!storyFile.non_empty) {
+      fetchCap = 'empty';
+      contractIssues.push('story.js 为空脚本，不能承担取材入口');
+    } else if (/--batch-dir/.test(storyFile.text) && !/usageError\(['"]缺\s*mcp-token['"]\)/.test(storyFile.text)) {
+      fetchCap = 'static_contract_ok';
+    } else if (/缺\s*mcp-token|fetchUpstream/.test(storyFile.text) && /--out/.test(storyFile.text) && !/--batch-dir/.test(storyFile.text)) {
+      fetchCap = 'incompatible';
+      contractIssues.push('story.js 仅支持旧 --out 或要求命令行位置凭据，缺少 fetch --batch-dir 协议支持');
+    } else {
+      fetchCap = 'presence_only';
+    }
+  }
+
+  let credCap = 'missing';
+  if (tokenFile.exists) {
+    if (!tokenFile.non_empty) {
+      credCap = 'empty';
+      contractIssues.push('token.js 为空脚本，无法提供凭据入口');
+    } else {
+      credCap = 'present';
+    }
+  }
+
+  let archiveCap = 'missing';
+  if (archiveFile.exists) {
+    if (!archiveFile.non_empty) {
+      archiveCap = 'empty';
+      contractIssues.push('archive.js 为空脚本，缺少 archiveOne 实现');
+    } else if (/\barchiveOne\b/.test(archiveFile.text)) {
+      archiveCap = 'static_contract_ok';
+    } else if (/module\.exports/.test(archiveFile.text)) {
+      archiveCap = 'incompatible';
+      contractIssues.push('archive.js 未导出 archiveOne 契约入口');
+    } else {
+      archiveCap = 'presence_only';
+    }
+  }
+
+  let restoreCap = 'missing';
+  if (restoreFile.exists) {
+    if (!restoreFile.non_empty) {
+      restoreCap = 'empty';
+      contractIssues.push('restore.js 为空脚本，缺少 restoreFromArchive 实现');
+    } else if (/\brestoreFromArchive\b/.test(restoreFile.text)) {
+      restoreCap = 'static_contract_ok';
+    } else if (/module\.exports|\brestoreOne\b/.test(restoreFile.text)) {
+      restoreCap = 'incompatible';
+      contractIssues.push('restore.js 未导出 restoreFromArchive 契约入口');
+    } else {
+      restoreCap = 'presence_only';
+    }
+  }
+
+  const story = storyFile.non_empty;
+  const token = tokenFile.non_empty;
+  const feedback = feedbackFile.non_empty;
+  let status;
+  if (!storyFile.exists && !tokenFile.exists) status = 'missing';
+  else if (!story || !token) status = 'partial';
+  else if (contractIssues.length) status = 'incompatible';
+  else status = 'present';
+
+  return {
+    dir: `${extDir(TARGET)}/devops/${ADAPTER_SCRIPTS}`,
+    story,
+    token,
+    feedback,
+    status,
+    verified_live: false,
+    files: {
+      story: { exists: storyFile.exists, non_empty: storyFile.non_empty },
+      token: { exists: tokenFile.exists, non_empty: tokenFile.non_empty },
+      archive: { exists: archiveFile.exists, non_empty: archiveFile.non_empty },
+      restore: { exists: restoreFile.exists, non_empty: restoreFile.non_empty },
+      feedback: { exists: feedbackFile.exists, non_empty: feedbackFile.non_empty },
+    },
+    capabilities: { fetch: fetchCap, credentials: credCap, archive: archiveCap, restore: restoreCap },
+    contract_issues: contractIssues,
+    note: status === 'present'
+      ? (fetchCap === 'static_contract_ok'
+        ? '已核对接脚本存在、非空且静态入口与当前协议相容；未执行真实远端读写验证'
+        : '仅核对接脚本存在且非空，未核远端真实运行回件')
+      : null,
+  };
+}
+
+function adapterGap(ad = adaptersStatus(), purpose = PURPOSE) {
+  const gaps = [];
+  if (!ad.story || !ad.token) {
+    const miss = [
+      !ad.files?.story?.exists ? '缺 story.js' : (!ad.story ? 'story.js 为空' : null),
+      !ad.files?.token?.exists ? '缺 token.js' : (!ad.token ? 'token.js 为空' : null),
+    ].filter(Boolean);
+    gaps.push(`对接层未就位（${ad.status}，${ad.dir}：${miss.join('、')}）——补齐对接文件并核验`);
+  }
+  if (ad.contract_issues?.length) {
+    gaps.push(`对接合同不兼容（${ad.dir}）：${ad.contract_issues.join('；')}——按当前协议补齐对应入口后再核验`);
+  }
+  if (purpose === 'archive' && ad.capabilities?.archive !== 'static_contract_ok') {
+    gaps.push(`归档用途需要有效的 archive.js（导出 archiveOne），当前状态：${ad.capabilities?.archive ?? 'missing'}`);
+  }
+  return gaps.length ? gaps.join('；') : null;
 }
 
 function knowledgeDigest(entries) {
@@ -503,21 +615,46 @@ function syncBizKnowledgeManifest(dryRun = false, preParsedEntries = null) {
 
   // 已有清单直接走登记分支，不扫描整个 devops/knowledge 目录；仅首次缺清单建档时分类目录
   if (existsSync(bizManifest)) return handleExisting();
+  // 优先读取旧知识清单（<ext>/knowledge/manifest.yaml）中的明确启停与顺序；无可靠启用依据的候选不得无条件写 true 或提前清理旧源
+  const legacyManifest = join(legacyRoot, 'manifest.yaml');
+  let priorEntries = [];
+  if (existsSync(legacyManifest)) {
+    try {
+      const lmDoc = parseYaml(read(legacyManifest), { filePath: legacyManifest, projectRoot: TARGET });
+      if (lmDoc && typeof lmDoc === 'object' && Array.isArray(lmDoc.entries)) {
+        for (const item of lmDoc.entries) {
+          if (item && typeof item.path === 'string' && item.path.trim() && typeof item.enabled === 'boolean') {
+            priorEntries.push({ path: item.path.trim().replace(/\\/g, '/'), enabled: item.enabled });
+          }
+        }
+      }
+    } catch (e) {
+      conflicts.push(`旧知识清单 knowledge/manifest.yaml 读取失败（${e.message}）：保留原件`);
+    }
+  }
+  const priorKnown = new Set(priorEntries.map(e => e.path.toLowerCase()));
   inspectOrPublish(legacy.valid, !dryRun);
   if (conflicts.length) return { created: false, written, reused, pending: [], conflicts, cleaned: [] };
-  if (dryRun) return { created: false, written: [], reused, pending: [], conflicts: [], cleaned: [] };
   const existing = scanKnowledgeDocs(bizRoot);
-  const ordered = [...new Set([...existing.valid, ...legacy.valid])].sort();
-  const text = ordered.length ? `entries:\n${ordered.map(p => `  - {path: ${yamlStr(p)}, enabled: true}`).join('\n')}\n` : 'entries: []\n';
+  const allValid = [...new Set([...existing.valid, ...legacy.valid])].sort();
+  const validSet = new Set(allValid.map(p => p.toLowerCase()));
+  const confirmedEntries = priorEntries.filter(e => validSet.has(e.path.toLowerCase()));
+  const confirmedSet = new Set(confirmedEntries.map(e => e.path.toLowerCase()));
+  const unconfirmed = allValid.filter(p => !confirmedSet.has(p.toLowerCase())).sort();
+  if (dryRun) return { created: false, written: [], reused, pending: unconfirmed, conflicts: [], cleaned: [] };
+  const text = confirmedEntries.length
+    ? `entries:\n${confirmedEntries.map(e => `  - {path: ${yamlStr(e.path)}, enabled: ${e.enabled ? 'true' : 'false'}}`).join('\n')}\n`
+    : 'entries: []\n';
   const pub = publishExclusive(bizManifest, Buffer.from(text, 'utf8'));
   if (pub.reason === 'target_exists') return handleExisting();
   if (!pub.ok) { conflicts.push(`devops/knowledge/manifest.yaml 原子发布失败（${pub.reason}）：保留原件`); return { created: false, written, reused, pending: [], conflicts, cleaned: [] }; }
   let createdEntries = [];
   try { createdEntries = parseBizKnowledgeManifest(TARGET, TDIR, bizManifest).entries; } catch (e) {
-    return { created: false, written: [...written, 'devops/knowledge/manifest.yaml'], reused, pending: [], conflicts: [e.message], cleaned: [] };
+    return { created: false, written: [...written, 'devops/knowledge/manifest.yaml'], reused, pending: unconfirmed, conflicts: [e.message], cleaned: [] };
   }
-  cleanupMigratedLegacy(new Set(createdEntries.map(e => e.path.toLowerCase())));
-  return { created: true, written: [...written, 'devops/knowledge/manifest.yaml'], reused, pending: [], conflicts: [], cleaned };
+  // 仅清理已有可靠旧登记且同字节迁入的旧源；未确认候选的旧源原样保留待确认
+  cleanupMigratedLegacy(new Set(createdEntries.map(e => e.path.toLowerCase()).filter(p => priorKnown.has(p))));
+  return { created: true, written: [...written, 'devops/knowledge/manifest.yaml'], reused, pending: unconfirmed, conflicts: [], cleaned };
 }
 
 function pendingKnowledgeState(preParsedEntries = null) {
@@ -656,6 +793,7 @@ function summarizeCapabilities(entryEval) {
     ['story_policy', 'story-policy', '企业 AR 必交与免写规则（未启用不执行企业规则裁定）'],
     ['story_write', 'story-write-knowledge', '正式 Story 写作指引与写域'],
     ['story_review', 'story-review', '同包独立审读方法（与企业规则配套生效）'],
+    ['story_validation', 'story-validation', 'Story 末稿确定性专业校验（默认关闭，获准启用后生效）'],
     ['story_local_tool', 'story-local-tool', '本地图形渲染与同字节复制工具'],
     ['story_archive', 'story-archive-action', '受管需求系统归档动作（仅本地稿可保持关闭）'],
     ['usage_entry', 'usage-entry', '主会话交付后结算使用记录入口'],
@@ -859,6 +997,7 @@ if (mode === '--status') {
   const { adaptation, f, kMig, entryEval, evalRes } = await inspectAdaptState();
   const out = {
     mode: 'status',
+    purpose: PURPOSE,
     package: { version: PKG_VERSION },
     target: {
       installed: entryEval.state !== 'missing', state: entryEval.status, version: PKG_VERSION,

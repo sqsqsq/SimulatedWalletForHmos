@@ -203,12 +203,23 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
             self.assertEqual(target_shared, (biz_k / "shared.md").read_bytes(), "同名已有目标内容必须优先保留")
             self.assertTrue((leg_k / "shared.md").is_file(), "分歧旧件必须保留供人工合入")
 
-            # 人工合入后移除分歧旧件，重跑 --apply：迁入 from-1x.md、读回验证一致且登记后清理已迁旧源与空目录
+            # 人工合入后移除分歧旧件，重跑 --apply：无旧登记清单时绝不无条件写 enabled: true 或提前删旧源，列明待确认；人工登记后再重跑清理已迁旧源与空目录
             (leg_k / "shared.md").unlink()
+            r_unconf = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
+            self.assertEqual(1, r_unconf.returncode, r_unconf.stdout + r_unconf.stderr)
+            self.assertIn("facts/from-1x.md", r_unconf.stderr)
+            self.assertEqual(from_1x_bytes, (biz_k / "from-1x.md").read_bytes())
+            self.assertTrue((leg_k / "from-1x.md").is_file(), "S07: 未确认旧源不得在首次自动删源")
+            self.assertEqual(target_shared, (biz_k / "shared.md").read_bytes(), "同名已有目标内容必须优先保留")
+            # 维护者在清单显式确认启停后重跑 --apply：核同字节并清理已登记旧源与空目录
+            (ext / "devops" / "knowledge" / "manifest.yaml").write_text(
+                "entries:\n  - {path: facts/from-1x.md, enabled: true}\n  - {path: facts/shared.md, enabled: true}\n",
+                encoding="utf-8",
+            )
             r1 = _run(["node", str(scan), "--apply", "--target", str(repo)], repo)
             self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
             self.assertEqual(from_1x_bytes, (biz_k / "from-1x.md").read_bytes())
-            self.assertFalse((leg_k / "from-1x.md").exists(), "已验证同字节迁入并登记的旧源应清理")
+            self.assertFalse((leg_k / "from-1x.md").exists(), "已验证同字节迁入并显式登记的旧源应清理")
             self.assertFalse((ext / "knowledge").exists(), "S07 §3.1: 迁空后的旧知识空目录应由 rmdirSync 真实清理")
             self.assertEqual(target_shared, (biz_k / "shared.md").read_bytes(), "同名已有目标内容必须优先保留")
             self.assertEqual(b"// target story adapter\n", (ad_dir / "story.js").read_bytes())

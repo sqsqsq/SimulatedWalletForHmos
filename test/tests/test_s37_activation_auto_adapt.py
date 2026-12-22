@@ -240,7 +240,8 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
             ex0 = run_exits(clone_a)
             self.assertEqual(0, ex0["entries"][0].returncode, ex0["entries"][0].stdout)
             self.assertEqual([], ex0["entries"][1]["problems"])
-            self.assertEqual([], ex0["entries"][1]["warnings"])
+            self.assertEqual([], ex0["entries"][1]["unsupported"])
+            self.assertTrue(all("未启用" in w for w in ex0["entries"][1]["warnings"]), ex0["entries"][1]["warnings"])
             self.assertEqual(0, ex0["check"][0].returncode, ex0["check"][0].stderr)
             self.assertEqual(0, ex0["status"][0].returncode, ex0["status"][0].stdout)
             self.assertTrue(ex0["status"][1]["adaptation_complete"])
@@ -260,9 +261,10 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
             self.assertEqual(0, ex_mix["entries"][0].returncode, ex_mix["entries"][0].stdout)
             self.assertEqual([], ex_mix["entries"][1]["problems"])
             self.assertEqual([".opencode/skill/story/SKILL.md"], ex_mix["entries"][1]["present_bridges"])
-            self.assertEqual(1, len(ex_mix["entries"][1]["warnings"]))
-            self.assertIn("unsupported-host", ex_mix["entries"][1]["warnings"][0])
-            self.assertIn("通过宿主根入口导航读取 Skill", ex_mix["entries"][1]["warnings"][0])
+            self.assertEqual(1, len(ex_mix["entries"][1]["unsupported"]), ex_mix["entries"][1]["unsupported"])
+            self.assertIn("unsupported-host", ex_mix["entries"][1]["unsupported"][0])
+            self.assertIn("通过宿主根入口导航读取 Skill", ex_mix["entries"][1]["unsupported"][0])
+            self.assertIn(ex_mix["entries"][1]["unsupported"][0], ex_mix["entries"][1]["warnings"])
             self.assertEqual(0, ex_mix["check"][0].returncode, ex_mix["check"][0].stderr)
             self.assertIn("宿主入口限制提示", ex_mix["check"][0].stdout)
             self.assertIn("unsupported-host", ex_mix["check"][0].stdout)
@@ -270,7 +272,7 @@ class _S37ActivationAutoAdaptBase(unittest.TestCase):
             self.assertTrue(ex_mix["status"][1]["adaptation_complete"], ex_mix["status"][1])
             self.assertEqual([], ex_mix["status"][1]["pending_reasons"])
             self.assertEqual([".opencode/skill/story/SKILL.md"], ex_mix["status"][1]["entries"]["present_bridges"])
-            self.assertEqual(ex_mix["entries"][1]["warnings"], ex_mix["status"][1]["entries"]["unsupported"])
+            self.assertEqual(ex_mix["entries"][1]["unsupported"], ex_mix["status"][1]["entries"]["unsupported"])
             self.assertEqual(ex_mix["entries"][1]["warnings"], ex_mix["status"][1]["entries"]["warnings"])
             self.assertEqual(0, ex_mix["apply"][0].returncode, ex_mix["apply"][0].stdout + ex_mix["apply"][0].stderr)
             self.assertIn("零写入", ex_mix["apply"][0].stdout)
@@ -592,6 +594,11 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
 
             # 3) 在 repo_a 显式 adapt（--apply 按需创建 .adapt/.gitignore + 独审 + 对接 + 游标 2.0.8）
             shutil.copytree(REPO_ROOT / "test" / "fixtures" / "demo-extension" / "knowledge", ext_a / "knowledge")
+            k_rel_files = sorted(p.relative_to(ext_a / "knowledge").as_posix() for p in (ext_a / "knowledge").rglob("*.md"))
+            (ext_a / "knowledge" / "manifest.yaml").write_text(
+                "entries:\n" + "".join(f"  - {{path: {p}, enabled: true}}\n" for p in k_rel_files),
+                encoding="utf-8",
+            )
             ad_dir = ext_a / "devops" / "adapters" / "scripts"
             ad_dir.mkdir(parents=True, exist_ok=True)
             (ad_dir / "story.js").write_text("module.exports = { ok: true };\n", encoding="utf-8")

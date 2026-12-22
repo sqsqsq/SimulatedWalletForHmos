@@ -9,7 +9,7 @@ import { loadNative } from '../../../hooks/shared/framework-access.mjs';
 import { sha256Hex } from '../../../hooks/shared/paths.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 
-const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'policy', 'validation', 'tools', 'usage']);
+export const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'policy', 'validation', 'tools', 'usage']);
 
 function readManifestReadOnly(absPath, projectRoot) {
   if (!fs.existsSync(absPath)) return { exists: false, doc: null, error: null };
@@ -93,7 +93,22 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
   const findingPaths = new Set(findings.map(f => f.path).filter(Boolean));
   const rows = inspect.rows ?? [];
   const bridgeRows = rows.filter(r => r.type === 'bridge' && r.ability === 'devops');
-  const presentBridges = bridgeRows.filter(r => r.status === 'present').map(r => r.source);
+  const bridgeEntries = bridgeRows.map(r => {
+    const m = /^adapter=([^\s]+)/.exec(String(r.timing ?? ''));
+    return { adapter: m ? m[1] : null, path: r.source, status: r.status, consumer: r.consumer ?? null };
+  });
+  const pathAdapters = new Map();
+  for (const b of bridgeEntries) {
+    if (!b.path) continue;
+    const list = pathAdapters.get(b.path) ?? [];
+    if (b.adapter && !list.includes(b.adapter)) list.push(b.adapter);
+    pathAdapters.set(b.path, list);
+  }
+  const presentBridges = [...new Set(bridgeRows.filter(r => r.status === 'present').map(r => r.source))];
+  const bridgeAdapters = bridgeEntries.map(b => ({
+    ...b,
+    shared_with: (pathAdapters.get(b.path) ?? []).filter(a => a !== b.adapter),
+  }));
   const bindingRows = rows.filter(r => r.ability === 'devops' && Boolean(r.bindingId));
   const activeBindings = bindingRows
     .filter(r => r.state === 'scheduled')
@@ -231,7 +246,7 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
   if (inst?.activation?.failure) problems.push(inst.activation.failure);
   problems.push(
     ...findings.filter(f => f.code && f.code !== 'extension_bridge_adapter_unsupported').map(fmtFinding),
-    ...(!isDisabled ? bridgeRows.filter(r => r.status !== 'present' && !findingPaths.has(r.source)).map(r => `扩展 Skill 桥接未就位（status=${r.status}）：${r.source}`) : []),
+    ...(!isDisabled ? [...new Set(bridgeRows.filter(r => r.status !== 'present' && !findingPaths.has(r.source)).map(r => `扩展 Skill 桥接未就位（status=${r.status}）：${r.source}`))] : []),
     ...bindingDigestProblems,
     ...brokenSelected,
     ...missingForPurpose,
@@ -277,6 +292,7 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
     adapted_for: adaptedFor,
     pending_upgrade: inst?.pendingUpgrade ?? null,
     present_bridges: presentBridges,
+    bridge_adapters: bridgeAdapters,
     active_bindings: activeBindings,
     selected_bindings: selectedBindings,
     unselected_bindings: unselectedBindings,
