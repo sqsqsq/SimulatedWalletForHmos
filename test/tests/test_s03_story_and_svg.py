@@ -1190,6 +1190,58 @@ class StoryDraft(unittest.TestCase):
             self.assertEqual(1, len(amb_res["ambiguous_links"]), amb_res["ambiguous_links"])
             self.assertEqual(2, len(amb_res["ambiguous_links"][0]["candidates"]), amb_res["ambiguous_links"])
 
+            # 4) S04 返修3：两张自制业务图中间夹带原图号的原型图（attachments / figures/original / ../assets）-> 原型图题注、原号、链接完全不动且不占业务图号；
+            #    上级有号、下级整体无号不误报同级 mixed_numbering；同父兄弟真正混用则报 mixed_numbering
+            proto_and_sib_md = (
+                "## 5. 业务流程\n"
+                "### 5.1 办理主流程\n"
+                "#### 入口校验\n"
+                "#### 结果回调\n"
+                "![图 5-9 办理主路](figures/publish/flow.svg)\n"
+                "**图 5-9 办理主路**\n"
+                "![图 2-3 首页原型](attachments/home-proto.png)\n"
+                "*图 2-3 首页原图题注*\n"
+                "![图 7-1 本地原图副本](figures/original/raw-ui.png)\n"
+                "![图 8-4 上级资产原型](../assets/ux/legacy.png)\n"
+                "![图 5-8 异常分支](figures/local/err.svg)\n"
+                "**图 5-8 异常分支**\n"
+                "## 6. 混用对照\n"
+                "### 6.1 有号首节\n"
+                "### 无号兄弟\n"
+            )
+            ps_res = native(root, r"""
+              const { pathToFileURL } = require('node:url');
+              import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/story-doc.mjs')).href)
+                .then(({ renumberStory }) => {
+                  const r1 = renumberStory(args[0]);
+                  const r2 = renumberStory(r1.text);
+                  console.log(JSON.stringify({ r1, r2 }));
+                });
+            """, proto_and_sib_md)
+            ps1, ps2 = ps_res["r1"], ps_res["r2"]
+            self.assertFalse(ps2["changed"], "原型与同级兄弟场景二次 renumberStory 必须严格幂等")
+            self.assertEqual(ps1["text"], ps2["text"])
+            # 业务图 1 与业务图 2 紧邻排序为 5-1 与 5-2，中间三张原型/外来图完全保原号与原题注
+            self.assertIn("![图 5-1 办理主路](figures/publish/flow.svg)", ps1["text"])
+            self.assertIn("**图 5-1 办理主路**", ps1["text"])
+            self.assertIn("![图 2-3 首页原型](attachments/home-proto.png)", ps1["text"])
+            self.assertIn("*图 2-3 首页原图题注*", ps1["text"])
+            self.assertIn("![图 7-1 本地原图副本](figures/original/raw-ui.png)", ps1["text"])
+            self.assertIn("![图 8-4 上级资产原型](../assets/ux/legacy.png)", ps1["text"])
+            self.assertIn("![图 5-2 异常分支](figures/local/err.svg)", ps1["text"])
+            self.assertIn("**图 5-2 异常分支**", ps1["text"])
+            # 第 5 章 H3 有号而其下 H4 整体无号：H4 不得被误报为 error / mixed_numbering
+            h4_changes = [c for c in ps1["changes"] if c["kind"] == "heading" and c["before"].startswith("#### ")]
+            self.assertEqual(2, len(h4_changes), h4_changes)
+            for c in h4_changes:
+                self.assertFalse(c["error"], f"上级有号、下级整体无号不应误报同级错误：{c}")
+                self.assertEqual("unnumbered_style", c["error_kind"], c)
+            # 第 6 章同一父节下 H3 真正混用（6.1 + 无号兄弟）-> 报 error=True, mixed_numbering
+            ch6_mixed = [c for c in ps1["changes"] if c["kind"] == "heading" and "无号兄弟" in c["before"]]
+            self.assertEqual(1, len(ch6_mixed), ch6_mixed)
+            self.assertTrue(ch6_mixed[0]["error"], ch6_mixed)
+            self.assertEqual("mixed_numbering", ch6_mixed[0]["error_kind"], ch6_mixed)
+
     def test_s05_story_validate_protocol_coordinator_entries_and_dependency_invalidation(self):
         """S05：story.validate@1 生产动作、entries --purpose validation、bound/none/from_sources、counterexample vs missing_evidence、依赖改版失效与协调器真闭环。"""
         with tempfile.TemporaryDirectory() as tmp:
