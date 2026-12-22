@@ -31,14 +31,16 @@ class StoryCommandsRecordUse(unittest.TestCase):
             invoke(root,"publish","--feature","T1","--status")
             self.assertFalse(ledger.exists())
             self.assertFalse(list(home.rglob(".usage*")))
-            update("inputs","--request","仅改第一处文案")
+            inp1=update("inputs","--request","仅改第一处文案")
             update("prepare")
             with mock.patch.object(run_case,"REPO_ROOT",root):
                 self.assertEqual(["one"],run_case.update_round("T1")["open"])
             update("close",ok=False)
             self.assertFalse(ledger.exists())
             self.assertFalse(list(home.rglob(".usage*")))
-            story.write_bytes(story.read_bytes().replace("最新余额".encode(),"可用余额".encode(),1))
+            cand1=home/inp1["candidate_path"]
+            cand1.write_bytes(cand1.read_bytes().replace("最新余额".encode(),"可用余额".encode(),1))
+            update("apply")
             results={"AR/story.md":{"sha256":hashlib.sha256(story.read_bytes()).hexdigest()}}
             for invalid in (b"{oops",b"<<<<<<< merge",b'{"schema":0}',b"\xff"):
                 ledger.write_bytes(invalid)
@@ -65,8 +67,10 @@ class StoryCommandsRecordUse(unittest.TestCase):
             update("status")
             self.assertEqual(first,ledger.read_bytes())
             self.assertEqual(b"later manual work",story.read_bytes())
-            update("inputs","--request","补正文",uid="two")
-            story.write_bytes(DRAFT.encode())
+            inp2=update("inputs","--request","补正文",uid="two")
+            cand2=home/inp2["candidate_path"]
+            cand2.write_bytes(DRAFT.encode())
+            update("apply",uid="two")
             results["AR/story.md"]["sha256"]=hashlib.sha256(story.read_bytes()).hexdigest()
             update("close","--data",json.dumps(results),uid="two")
             self.assertFalse(update("close")["usage"]["changed"])
@@ -90,9 +94,11 @@ class StoryCommandsRecordUse(unittest.TestCase):
                 def call(uid,name,*args):
                     return invoke(root,"update","--feature","T1","--update-id",uid,"--action",name,*args)
                 def complete(n):
-                    call("r"+n,"inputs","--request","补充说明","--data",json.dumps(
+                    inp = call("r"+n,"inputs","--request","补充说明","--data",json.dumps(
                         {"actor":{"agent":"a"+n,"model":"m"+n}}))
-                    story.write_bytes(story.read_bytes()+n.encode())
+                    cand = root/"doc/features/T1"/inp["candidate_path"]
+                    cand.write_bytes(cand.read_bytes()+n.encode())
+                    call("r"+n,"apply")
                     return call("r"+n,"close","--data",json.dumps(
                         {"AR/story.md":{"sha256":hashlib.sha256(story.read_bytes()).hexdigest()}}))
                 ledger.write_bytes(b"{broken")
@@ -179,13 +185,18 @@ class StoryCommandsRecordUse(unittest.TestCase):
                     preSnapshot: guard.pre, postSnapshot: wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options),
                   };
                 };
+                let docRelS14 = null;
                 const author = async (_i, guard) => {
-                  const storyFile = path.resolve(projectRoot, guard.storyScope.document);
+                  docRelS14 = guard.storyScope.document;
+                  const storyFile = path.resolve(projectRoot, docRelS14);
                   fs.mkdirSync(path.dirname(storyFile), { recursive: true });
                   fs.writeFileSync(storyFile, cfg.draft, 'utf8');
-                  return makeInv('design-publication-author', JSON.stringify({ status: 'ready', document: guard.storyScope.document, resources: [], editor_sources: [], view_paths: [] }), guard);
+                  return makeInv('design-publication-author', JSON.stringify({ status: 'ready', document: docRelS14, resources: [], editor_sources: [], view_paths: [] }), guard);
                 };
-                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({
+                  status: 'ready', findings: [],
+                  observations: [{ subject: docRelS14 + '#mermaid-1', basis: 'source', evidence: [docRelS14 + '#mermaid-1'], finding: '核对内联 Mermaid 流程源与正文一致；无显示要求，未实看渲染画面。' }],
+                }), guard);
                 const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR-S14-PUB', requestFile: rf }, 'direct', author, rt, verifier);
 
                 // 同时准备一份无需成文（required=false）的本地小请求
