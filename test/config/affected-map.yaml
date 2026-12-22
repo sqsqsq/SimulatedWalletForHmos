@@ -92,6 +92,7 @@ rules:
     paths:
       - "extensions/devops/manifest.yaml"
       - "extensions/devops/base/hooks/shared/paths.mjs"
+      - "extensions/devops/base/hooks/shared/feature-paths.mjs"
       - "extensions/devops/base/hooks/shared/framework-access.mjs"
       - "extensions/devops/base/hooks/shared/yaml.mjs"
       - "extensions/devops/base/skills/story/contracts/"
@@ -153,6 +154,9 @@ rules:
     paths:
       - "extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
       - "extensions/devops/base/skills/story/scripts/core/materials.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/material-batch.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/material-inventory.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/material-adoption.mjs"
       - "extensions/devops/base/skills/story/scripts/core/docx-svg.py"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
       - "extensions/devops/base/skills/story/scripts/core/update.mjs"

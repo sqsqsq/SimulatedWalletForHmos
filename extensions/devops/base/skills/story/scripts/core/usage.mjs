@@ -2,7 +2,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { resolveAuthorizedPath, canonicalJson, sha256Hex, resolveProjectPaths } from '../../../../hooks/shared/paths.mjs';
+import { resolveAuthorizedPath, canonicalJson, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
 import { parseYaml } from '../../../../hooks/shared/yaml.mjs';
 import {
   readManagedRunState,

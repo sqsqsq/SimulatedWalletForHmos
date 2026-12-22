@@ -3,8 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   extensionRoot, sha256Hex, canonicalJson, resolveAuthorizedPath,
-  computeRemoteBaselineSha256, resolveProjectPaths, relDisplay,
+  computeRemoteBaselineSha256, relDisplay,
 } from '../../../../hooks/shared/paths.mjs';
+import { resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
 import {
   findManagedDesignRequests, readManagedDesignRequest, resolveStoryContext, validateReviewProjection,
 } from '../../../../hooks/shared/framework-access.mjs';

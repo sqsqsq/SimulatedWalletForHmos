@@ -14,8 +14,8 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, isSystemRequirement, isValidFeatureId, relDisplay, resolveAuthorizedPath, resolveProjectPaths, sha256Hex } from '../shared/paths.mjs';
-import { acquire, readBatch } from '../../skills/story/scripts/core/materials.mjs';
+import { atomicWriteJson, CU_PREFIX, isSystemRequirement, isValidFeatureId, plainFeatureRoot, relDisplay, resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
+import { acquire, readBatch } from '../../skills/story/scripts/core/material-batch.mjs';
 
 const MAX_READABLE_BYTES = 262144; // 256 KiB 单件可读正文上限
 const REASON_RE = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -73,17 +73,19 @@ function resolveAcquireSource(ctx, projectRoot) {
     return { source: { projectRoot, feature: blueprintId || path.basename(abs), locator, kind: 'local', sourceDir: abs, allowNetwork: false } };
   }
   if (isSystemRequirement(locator)) {
-    const fPaths = resolveProjectPaths(projectRoot, locator);
-    return { source: { projectRoot, feature: locator, locator, kind: 'system', featureRoot: fPaths.featureRoot, allowNetwork: true } };
+    const fRoot = plainFeatureRoot(projectRoot, locator);
+    return { source: { projectRoot, feature: locator, locator, kind: 'system', featureRoot: fRoot, allowNetwork: true } };
   }
-  if (isValidFeatureId(locator)) {
-    const fPaths = resolveProjectPaths(projectRoot, locator);
-    const hasLocalRoot = fs.existsSync(fPaths.inboxDir) || fs.existsSync(fPaths.materialsPath);
+  if (isValidFeatureId(locator) && !locator.startsWith(CU_PREFIX)) {
+    const fRoot = plainFeatureRoot(projectRoot, locator);
+    const inboxDir = path.join(fRoot, 'inbox');
+    const materialsPath = path.join(fRoot, 'AR', 'story-src', 'materials.json');
+    const hasLocalRoot = fs.existsSync(inboxDir) || fs.existsSync(materialsPath);
     if (hasLocalRoot) {
       return {
         source: {
           projectRoot, feature: locator, locator, kind: 'local',
-          sourceDir: fPaths.inboxDir, featureRoot: fPaths.featureRoot, allowNetwork: false,
+          sourceDir: inboxDir, featureRoot: fRoot, allowNetwork: false,
         },
       };
     }

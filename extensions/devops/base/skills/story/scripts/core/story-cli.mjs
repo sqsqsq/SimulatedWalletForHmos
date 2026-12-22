@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, resolveInitTarget, resolveProjectPaths, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { resolveInitTarget, resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
 import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
-import {
-  MaterialError, resolveAdoptedMaterials, acquire, importSources, inspectInboxInventory,
-  previewSource, applyMeetingCorrections, retireSource, materializeScope,
-} from './materials.mjs';
+import { MaterialError, inspectInboxInventory } from './material-inventory.mjs';
+import { acquire } from './material-batch.mjs';
+import { resolveAdoptedMaterials } from './material-adoption.mjs';
+import { importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
 import { readingWork, switchView, structureSource } from './figures.mjs';
 import { publicationStatus, publish } from './publish.mjs';
@@ -250,7 +251,7 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
   // 2) 独立导入索引仅在存在 AR/story-src/materials.json 时读取，与受管状态严格分开
   if (!fs.existsSync(paths.materialsPath)) return status;
   const storyText = storyExists ? fs.readFileSync(paths.storyPath, 'utf8') : null;
-  const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText });
+  const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText, featureRoot: paths.featureRoot });
   return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead?.admitted === true };
 }
 

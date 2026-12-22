@@ -1,15 +1,15 @@
 /**
- * 路径解析与受控原子读写 —— 扩展根、feature 根（原生身份）、授权路径边界、摘要与原子 JSON 写入。
+ * 纯基础路径、配置、摘要与授权边界工具 —— 不导入宿主接入层，不按 CU 加载原生模块。
  *
  * 所有路径从 `framework.config.json` 现取，取不到时使用框架默认值。
+ * 需要解析 CU 原生身份或单据完整路径集合的调用方，请单向导入 `./feature-paths.mjs`。
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { featureDir, featureIdentity } from './framework-access.mjs';
 
 /** 读实例配置；文件缺失或坏 JSON 都返回 null，由调用方决定降级还是出声。 */
-function readConfig(projectRoot) {
+export function readConfig(projectRoot) {
   try {
     return JSON.parse(fs.readFileSync(path.join(projectRoot, 'framework.config.json'), 'utf-8'));
   } catch {
@@ -24,25 +24,23 @@ export function extensionRoot(projectRoot) {
 }
 
 //: 原生 `feature-identity.js` 的施工单位前缀：只有带它的身份才编码了蓝图与施工单位
-const CU_PREFIX = 'cu-';
+export const CU_PREFIX = 'cu-';
 
 /**
- * 某个逻辑 Feature 的物理目录。施工单位（`cu-` 前缀）按原生身份解析到它的蓝图下；其余身份在原生规则里是
- * `paths.features_dir` 下的同名目录（`featureRelativePath` 原样返回），直接按配置取，不为此加载原生模块。
- * 施工单位身份认不出时照原生的问题抛错，不回落默认目录。
+ * 普通单（非 `cu-` 施工单位）的物理目录，按目标工程 `framework.config.json > paths.features_dir` 解析。
+ * 遇到 `cu-` 施工单位身份直接拒绝，避免纯路径/取材层隐式加载原生宿主模块。
  */
-export function featureRoot(projectRoot, feature) {
-  if (!String(feature).startsWith(CU_PREFIX)) {
-    const rel = readConfig(projectRoot)?.paths?.features_dir;
-    const dir = typeof rel === 'string' && rel.trim() ? rel.trim() : 'doc/features';
-    return path.join(projectRoot, ...dir.split(/[\\/]/).filter(Boolean), String(feature));
+export function plainFeatureRoot(projectRoot, feature) {
+  const raw = String(feature ?? '').trim();
+  if (!raw || !isValidFeatureId(raw)) {
+    throw new Error(`无效普通需求单号「${raw}」`);
   }
-  const dir = featureDir(projectRoot, feature);
-  if (!dir) {
-    const why = featureIdentity(projectRoot, feature).issues?.map(i => i.message).join('；');
-    throw new Error(`Feature ${feature} 的原生身份认不出${why ? `（${why}）` : ''}`);
+  if (raw.startsWith(CU_PREFIX)) {
+    throw new Error(`施工单位身份 ${raw} 须经 feature-paths.mjs 按原生身份解析，不能作为普通单路径处理`);
   }
-  return dir;
+  const rel = readConfig(projectRoot)?.paths?.features_dir;
+  const dir = typeof rel === 'string' && rel.trim() ? rel.trim() : 'doc/features';
+  return resolveAuthorizedPath(projectRoot, [projectRoot], path.join(projectRoot, ...dir.split(/[\\/]/).filter(Boolean), raw));
 }
 
 /** 相对仓库根的展示路径（报错文案里用，跨平台统一正斜杠）。 */
@@ -173,113 +171,6 @@ export function isReadableUtf8Text(buf) {
 
 /** 取材、成文和渠道共用系统单身份。显式本地来源由取材入口优先处理。 */
 export const isSystemRequirement = id => typeof id === 'string' && /^AR[A-Za-z0-9._-]*$/.test(id);
-
-/**
- * 解析本次实际业务根与读写边界：将实际业务根（受管 `output_root` / `material_dir` 或独立 Feature 目录）与原单号分开。
- * 直接微型单可落在请求报告下，不强拼 Feature 目录；所有结果均经 `resolveAuthorizedPath` 校验防逃逸。
- */
-export function resolveBusinessRoot(projectRoot, { feature = null, outputRoot = null, materialDir = null, allowedRoots = null } = {}) {
-  const root = path.resolve(projectRoot || '.');
-  const bounds = allowedRoots?.length ? allowedRoots : [root];
-  if (materialDir) {
-    const abs = resolveAuthorizedPath(root, bounds, materialDir);
-    return { root, kind: 'material_dir', feature: feature || null, businessRoot: abs, businessRel: relDisplay(root, abs) };
-  }
-  if (outputRoot) {
-    const abs = resolveAuthorizedPath(root, bounds, outputRoot);
-    return { root, kind: 'output_root', feature: feature || null, businessRoot: abs, businessRel: relDisplay(root, abs) };
-  }
-  if (!isValidFeatureId(feature)) {
-    throw new Error(`无效需求编号「${feature ?? ''}」：请提供合法单号或显式 outputRoot / materialDir`);
-  }
-  const abs = resolveAuthorizedPath(root, bounds, featureRoot(root, feature));
-  return { root, kind: 'feature', feature, businessRoot: abs, businessRel: relDisplay(root, abs) };
-}
-
-/**
- * 解析 `story-cli init` 的来源与批次目标：区分可续办单号、显式 `--source-dir` 与仅目录取件（支持含空格目录）。
- * 目录名不能直接作单号且未提供 `--out` 时，在写前报错并给出可用 `--source-dir` 命令，不伪造虚假可续办单号。
- */
-export function resolveInitTarget(projectRoot, { locator = '', sourceDir = null, outDir = null } = {}) {
-  const root = path.resolve(projectRoot || '.');
-  const rawLocator = String(locator ?? '').trim();
-  const rawSourceDir = sourceDir ? String(sourceDir).trim() : null;
-  const rawOutDir = outDir ? String(outDir).trim() : null;
-  if (!rawLocator && !rawSourceDir) {
-    throw new Error('请指定需求编号或现有本地材料目录');
-  }
-  const looksLikePath = Boolean(rawLocator && (/[\\/]/.test(rawLocator) || /\s/.test(rawLocator)));
-  const existingLocal = Boolean(rawLocator && !isSystemRequirement(rawLocator) && fs.existsSync(path.resolve(root, rawLocator)));
-  const effectiveSourceDir = rawSourceDir || ((looksLikePath || existingLocal) ? rawLocator : null);
-  const directoryOnly = Boolean(effectiveSourceDir && !rawSourceDir);
-
-  let feature = null;
-  if (!directoryOnly) {
-    if (!isValidFeatureId(rawLocator)) {
-      throw new Error(`无效需求编号「${rawLocator}」：请使用字母数字开头的单号（可含 _ . -），如：story-cli init <单号> --source-dir "${effectiveSourceDir || rawLocator}"`);
-    }
-    feature = rawLocator;
-  } else if (!rawOutDir) {
-    throw new Error(
-      `仅指定目录「${effectiveSourceDir}」时不能以目录名推断单号，请用 --out <批次目录> 指定落点，或提供显式单号配合 --source-dir（例如：story-cli init <单号> --source-dir "${effectiveSourceDir}"）`,
-    );
-  }
-
-  const resolvedSourceAbs = effectiveSourceDir ? resolveAuthorizedPath(root, [root], effectiveSourceDir) : null;
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  let destAbs;
-  if (rawOutDir) {
-    destAbs = resolveAuthorizedPath(root, [root], rawOutDir);
-  } else {
-    const home = resolveProjectPaths(root, feature).featureRoot;
-    destAbs = resolveAuthorizedPath(root, [root], path.join(home, 'materials', `batch-${stamp}`));
-  }
-  return {
-    root,
-    locator: rawLocator || effectiveSourceDir,
-    feature,
-    resumableFeature: feature,
-    directoryOnly,
-    kind: resolvedSourceAbs ? 'local' : 'auto',
-    sourceDir: resolvedSourceAbs,
-    destDir: destAbs,
-  };
-}
-
-/** 按目标工程 `framework.config.json` 解析需求/Story 常用路径集合（不含写副作用）。 */
-export function resolveProjectPaths(projectRoot, feature, { outputRoot = null } = {}) {
-  const root = path.resolve(projectRoot || '.');
-  let featuresDir = 'doc/features', extensionDir = 'doc/extensions', configError = null;
-  const cfgPath = path.join(root, 'framework.config.json');
-  if (fs.existsSync(cfgPath)) {
-    try {
-      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-      const clean = s => s.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
-      if (typeof cfg?.paths?.features_dir === 'string' && cfg.paths.features_dir.trim()) featuresDir = clean(cfg.paths.features_dir);
-      if (typeof cfg?.paths?.extension_dir === 'string' && cfg.paths.extension_dir.trim()) extensionDir = clean(cfg.paths.extension_dir);
-    } catch (e) {
-      configError = String(e?.message ?? e);
-    }
-  }
-  const featDir = outputRoot
-    ? resolveAuthorizedPath(root, [root], outputRoot)
-    : featureRoot(root, feature);
-  const fRel = relDisplay(root, featDir);
-  const srcDir = path.join(featDir, 'AR', 'story-src');
-  return {
-    root, feature, source: isSystemRequirement(feature) ? 'system' : 'local', featuresDir, extensionDir,
-    cliCommand: `node ${extensionDir}/devops/base/skills/story/scripts/core/story-cli.mjs`,
-    configError, featureRel: fRel, featureRoot: featDir, outputRoot: featDir, srcDir,
-    inboxDir: path.join(featDir, 'inbox'), inboxReadmePath: path.join(featDir, 'inbox', 'README.md'),
-    legacyFlowPath: path.join(srcDir, 'story-flow.json'), legacyFlowRel: `${fRel}/AR/story-src/story-flow.json`,
-    materialsPath: path.join(srcDir, 'materials.json'), materialsRel: `${fRel}/AR/story-src/materials.json`,
-    fetchedPath: path.join(srcDir, 'fetched.json'), fetchedRel: `${fRel}/AR/story-src/fetched.json`,
-    materializationPath: path.join(featDir, 'blueprint', 'requirement-source-materialization.json'),
-    blueprintPath: path.join(featDir, 'blueprint', 'component-blueprint.yaml'),
-    reviewProjectionPath: path.join(featDir, 'blueprint', 'component-blueprint.review.md'),
-    storyPath: path.join(featDir, 'AR', 'story.md'), publishPath: path.join(srcDir, 'publish.json'),
-  };
-}
 
 /** 原子写入 JSON；提供 `allowedRoots` 时写前经 `resolveAuthorizedPath` 强制校验落点边界。 */
 export function atomicWriteJson(filePath, doc, opts = null) {

@@ -1025,8 +1025,8 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertNotEqual(0, p_reclass.returncode, "--retire 后不得借同键强改类别")
         self.assertIn("已作为 RR 导入", p_reclass.stdout)
 
-        # 7) paths.mjs resolveBusinessRoot 将受管 output_root 与单号分开并拦截越界与联接逃逸
-        paths_mjs = (ws / "doc/extensions/devops/base/hooks/shared/paths.mjs").resolve().as_uri()
+        # 7) feature-paths.mjs resolveBusinessRoot 将受管 output_root 与单号分开并拦截越界与联接逃逸
+        paths_mjs = (ws / "doc/extensions/devops/base/hooks/shared/feature-paths.mjs").resolve().as_uri()
         probe = (
             "const { resolveBusinessRoot } = await import(process.argv[1]);"
             "const root = process.argv[2];"

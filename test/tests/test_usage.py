@@ -594,7 +594,7 @@ class WriteProtection(unittest.TestCase):
 
             res = native(root, r"""
               const uUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/skills/story/scripts/core/usage.mjs"));
-              const pUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/paths.mjs"));
+              const pUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/feature-paths.mjs"));
               Promise.all([import(uUrl), import(pUrl)]).then(([{ recordUsage }, { resolveProjectPaths }]) => {
                 const paths = resolveProjectPaths(projectRoot, "AR90701");
                 const r1 = recordUsage(paths, "story update", {
@@ -627,7 +627,7 @@ class WriteProtection(unittest.TestCase):
             }, ensure_ascii=False), encoding="utf8")
             denied = native(root, r"""
               const uUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/skills/story/scripts/core/usage.mjs"));
-              const pUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/paths.mjs"));
+              const pUrl = require("node:url").pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/feature-paths.mjs"));
               Promise.all([import(uUrl), import(pUrl)]).then(([{ recordUsage }, { resolveProjectPaths }]) => {
                 try {
                   recordUsage(resolveProjectPaths(projectRoot, "AR90702"), "story update", {
