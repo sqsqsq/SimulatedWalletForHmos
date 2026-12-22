@@ -3,7 +3,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { markdownLinks } from './story-check.mjs';
+import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import {
   plainFeatureRoot, readTextOrNull, relDisplay, resolveAuthorizedPath,
 } from '../../../../hooks/shared/paths.mjs';

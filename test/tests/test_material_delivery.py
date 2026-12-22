@@ -29,7 +29,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPTS = REPO_ROOT / "test" / "scripts"
 sys.path.insert(0, str(REPO_ROOT))
 STORY_CLI = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-cli.mjs"
-STORY_CHECK_MJS = DEV_EXT / "base" / "skills" / "story" / "scripts" / "core" / "story-check.mjs"
+MARKDOWN_LINKS_MJS = DEV_EXT / "base" / "hooks" / "shared" / "markdown-links.mjs"
 sys.path.insert(0, str(SCRIPTS))
 import run_multi_case  # noqa: E402
 
@@ -179,7 +179,7 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
         return json.loads((self.feature_root / "AR" / "story-src" / "materials.json").read_text(encoding="utf-8"))
 
     def follow(self, reading: Path) -> dict[str, Path]:
-        """阅读稿里每个本地链接按链接写法解析到的文件（用产品的同一读法 story-check.mjs:markdownLinks）。"""
+        """阅读稿里每个本地链接按链接写法解析到的文件（用产品的同一读法 shared/markdown-links.mjs:markdownLinks）。"""
         js = (
             "const fs = await import('node:fs');"
             "const { markdownLinks } = await import(process.argv[1]);"
@@ -187,7 +187,7 @@ class MarkdownKeepsItsPictures(unittest.TestCase):
             "process.stdout.write(JSON.stringify(lines.flatMap(l => markdownLinks(l).links.map(x => x.target))));"
         )
         proc = subprocess.run(
-            ["node", "--input-type=module", "-e", js, STORY_CHECK_MJS.as_uri(), str(reading)],
+            ["node", "--input-type=module", "-e", js, MARKDOWN_LINKS_MJS.as_uri(), str(reading)],
             capture_output=True, text=True, encoding="utf-8", check=True, timeout=60,
         )
         out = {}

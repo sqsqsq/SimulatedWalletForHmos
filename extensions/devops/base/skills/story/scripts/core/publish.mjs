@@ -10,7 +10,7 @@ import {
   findManagedDesignRequests, readManagedDesignRequest, resolveStoryContext, validateReviewProjection,
 } from '../../../../hooks/shared/framework-access.mjs';
 import { evaluateDevopsEntries } from '../../../story-adaptation/scripts/entries.mjs';
-import { markdownLinks } from './story-check.mjs';
+import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import { validateDraftFigureSources } from './figures.mjs';
 
 const BODY = 'AR-design.md';

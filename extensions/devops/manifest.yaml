@@ -76,6 +76,7 @@ bindings:
       - base/skills/story/scripts/core/story-doc.mjs
       - base/skills/story/scripts/core/figures.mjs
       - base/hooks/shared/paths.mjs
+      - base/hooks/shared/markdown-links.mjs
       - base/hooks/shared/yaml.mjs
   story-review:
     at: story.review@1

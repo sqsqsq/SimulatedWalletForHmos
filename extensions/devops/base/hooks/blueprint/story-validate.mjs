@@ -3,7 +3,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
-import { checkStoryInMemory, markdownLinks } from '../../skills/story/scripts/core/story-check.mjs';
+import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
+import { markdownLinks } from '../shared/markdown-links.mjs';
 import { parseDocument, renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
 
 const waiting = (reason, unlock_condition) => ({ status: 'waiting', reason, unlock_condition });

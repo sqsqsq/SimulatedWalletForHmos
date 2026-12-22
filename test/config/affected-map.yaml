@@ -92,6 +92,7 @@ rules:
     paths:
       - "extensions/devops/manifest.yaml"
       - "extensions/devops/base/hooks/shared/paths.mjs"
+      - "extensions/devops/base/hooks/shared/markdown-links.mjs"
       - "extensions/devops/base/hooks/shared/feature-paths.mjs"
       - "extensions/devops/base/hooks/shared/framework-access.mjs"
       - "extensions/devops/base/hooks/shared/yaml.mjs"

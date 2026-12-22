@@ -4,7 +4,7 @@ import { parseYaml } from '../../../../hooks/shared/yaml.mjs';
 import { spawnSync } from 'node:child_process';
 import { figureAssets, figureReferences, figureFiles, validateDraftFigureSources } from './figures.mjs';
 import { fenceRanges } from './story-doc.mjs';
-import { markdownLinks } from './story-check.mjs';
+import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import path from 'node:path';
 import { atomicWriteJson, canonicalJson, resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 

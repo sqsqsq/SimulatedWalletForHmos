@@ -7,7 +7,8 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
-import { checkStoryInMemory, markdownTarget } from '../../skills/story/scripts/core/story-check.mjs';
+import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
+import { markdownTarget } from '../shared/markdown-links.mjs';
 import { renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

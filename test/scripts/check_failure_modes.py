@@ -1674,7 +1674,7 @@ import { pathToFileURL } from 'node:url';
 const [core, hooks, root, feature, op, a, b] = process.argv.slice(1);
 const mod = async (base, rel) => import(pathToFileURL(path.join(base, rel)).href);
 const {storySections, parseChapter} = await mod(core, 'story-doc.mjs');
-const {imageLinks} = await mod(core, 'story-check.mjs');
+const {imageLinks} = await mod(hooks, 'shared/markdown-links.mjs');
 const {imagesIn} = await mod(core, 'figures.mjs');
 const ar = path.join(root,'doc/features',feature,'AR');
 const contract = JSON.parse(fs.readFileSync(path.join(core,'../../contracts/story-chapters.json'),'utf8'));

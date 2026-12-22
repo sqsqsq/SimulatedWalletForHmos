@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { imageLinks } from './story-check.mjs';
+import { imageLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import {
   atomicWriteJson, canonicalJson, computeRemoteBaselineSha256, extensionRoot, isSystemRequirement,
   normalizeRemoteAttachments, plainFeatureRoot, relDisplay, resolveAuthorizedPath, sha256Hex,

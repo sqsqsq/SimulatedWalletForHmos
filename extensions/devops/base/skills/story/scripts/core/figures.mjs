@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import {
   fenceRanges, FIGURE_MARK, markPairs,
 } from './story-doc.mjs';
-import { imageLinks } from './story-check.mjs';
+import { imageLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import { resolveAuthorizedPath } from '../../../../hooks/shared/paths.mjs';
 
 function runPython(script, args = []) {

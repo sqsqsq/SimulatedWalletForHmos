@@ -2,7 +2,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { markdownLinks } from './story-check.mjs';
+import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import { featureRoot as resolveFeatureRoot } from '../../../../hooks/shared/feature-paths.mjs';
 import {
   atomicWriteJson, canonicalJson, isReadableUtf8Text, readJsonOrNull, relDisplay,

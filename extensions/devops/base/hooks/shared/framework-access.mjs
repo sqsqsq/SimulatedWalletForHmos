@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
 import { sha256Hex } from './paths.mjs';
-import { markdownLinks } from '../../skills/story/scripts/core/story-check.mjs';
+import { markdownLinks } from './markdown-links.mjs';
 
 const loaded = new Map();
 

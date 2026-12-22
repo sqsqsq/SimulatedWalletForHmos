@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { markdownLinks } from './story-check.mjs';
+import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import {
   canonicalJson, isReadableUtf8Text, plainFeatureRoot, sha256Hex,
 } from '../../../../hooks/shared/paths.mjs';
