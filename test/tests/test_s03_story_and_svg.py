@@ -140,13 +140,19 @@ class StoryDraft(unittest.TestCase):
                    const binding=api.bindDesignRequestBlueprint({...opts,requestFile,acceptanceIds:["AC-1"]});
                    const publication=utils("design-publication");
                    let issued;
+                   const runtimeDir=abs("doc/reports/compact-rt");
                    const result=await publication.deliverDesignPublication({...opts,requestFile},"direct",
                      async (instruction,guard)=>{
                        issued={instruction,writable:guard.resolution.domains.map(d=>d.path)};
                        fs.writeFileSync(abs(issued.writable[0]),args[1]);
+                       const invId="compact-auth-1";
+                       const repAbs=path.join(runtimeDir,"phases","design-publication-author",invId,"report.md");
+                       fs.mkdirSync(path.dirname(repAbs),{recursive:true});
+                       fs.writeFileSync(repAbs,'{"status":"ready"}',"utf8");
+                       const reportRef=path.relative(projectRoot,repAbs).split(path.sep).join('/');
                        const postSnapshot=utils("phase-write-boundary").capturePhaseInvocationSnapshot(guard.resolution,guard.options);
-                       return {ok:true,started:true,output:'{"status":"ready"}',preSnapshot:guard.pre,postSnapshot};
-                     });
+                       return {ok:true,started:true,invokeId:invId,providerSessionId:"sess-compact-auth",reportRef,output:'{"status":"ready"}',preSnapshot:guard.pre,postSnapshot};
+                     }, runtimeDir);
                    console.log(JSON.stringify({run:manifest.run_id,requestFile,ids:binding.acceptance_ids,
                      projection:projection.status,valid:publication.compactPublicationBound({...opts,requestFile}),
                      issued,result}));
@@ -330,6 +336,7 @@ class StoryDraft(unittest.TestCase):
                     fs.writeFileSync(svgDoc, origSvg, "utf8");
 
                     // 直接微型单交纯正文 {"status":"ready"}，因未接 story-review 保留待审 waiting
+                    const runtimeDir = path.join(projectRoot, "doc/reports/s09-rt");
                     const delivered = await pub.deliverDesignPublication(
                       { projectRoot, frameworkRoot, blueprintId: "AR90006", requestFile: arTrivial.rf },
                       "direct",
@@ -337,9 +344,15 @@ class StoryDraft(unittest.TestCase):
                         const target = path.join(projectRoot, guard.resolution.domains[0].path);
                         fs.mkdirSync(path.dirname(target), { recursive: true });
                         fs.writeFileSync(target, args[1], "utf8");
+                        const invId = "s09-auth-1";
+                        const repAbs = path.join(runtimeDir, "phases", "design-publication-author", invId, "report.md");
+                        fs.mkdirSync(path.dirname(repAbs), { recursive: true });
+                        fs.writeFileSync(repAbs, '{"status":"ready"}', "utf8");
+                        const reportRef = path.relative(projectRoot, repAbs).split(path.sep).join("/");
                         const postSnapshot = utils("phase-write-boundary").capturePhaseInvocationSnapshot(guard.resolution, guard.options);
-                        return { ok: true, started: true, output: '{"status":"ready"}', preSnapshot: guard.pre, postSnapshot };
-                      }
+                        return { ok: true, started: true, invokeId: invId, providerSessionId: "sess-s09-auth", reportRef, output: '{"status":"ready"}', preSnapshot: guard.pre, postSnapshot };
+                      },
+                      runtimeDir
                     );
                     console.log(JSON.stringify({ arTrivial, arNone, areaLocal, arxSmall, medLocal, beforeHash, afterHash, delivered }));
                   })();
@@ -927,3 +940,133 @@ class StoryDraft(unittest.TestCase):
             })
             self.assertEqual("waiting", r_formal["status"], r_formal)
             self.assertEqual("extension_mismatch", r_formal["reason"])
+
+    def test_s04_chapters_ascii_and_deterministic_renumbering(self):
+        """S04：十章合同七类附录唯一定义、ASCII 短图说明、确定性 H3-H6/图题重排、跳级报缺、自然数字保护、锚点同步与分片写前汇总。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+
+            # 1) 合同唯一分类与 story-write.md 核心表达
+            contract = json.loads((root / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json").read_text(encoding="utf8"))
+            ch10 = next(c for c in contract["chapters"] if c["id"] == "10-appendix")
+            self.assertNotIn("subsections", ch10, "旧四类 subsections 必须退出，统一以 starter.sections 七类为准")
+            self.assertEqual(7, len(ch10["starter"]["sections"]))
+            write_md = (root / "doc/extensions/devops/base/skills/story/phases/story-write.md").read_text(encoding="utf8")
+            self.assertIn("ASCII 短图", write_md)
+            self.assertIn("ASCII 不进入图源镜像、SVG 切换或归档附件", write_md)
+            self.assertIn("提交申请后，页面显示“已收到”仅说明受理", write_md)
+            self.assertIn("来源侧", write_md)
+
+            # 2) renumberStory：H3-H6 编号、自然数字保护、跳级不虚构、ASCII 跳过、业务图题重排、唯一锚点同步与歧义保留、二次幂等与 CRLF 保持
+            sample_md = (
+                "# 标题\r\n"
+                "## 5. 业务流程\r\n"
+                "参考 [首节](#59-提交申请) 与同名 [细节](#细节)。\r\n"
+                "### 5.9 提交申请\r\n"
+                "#### 细节\r\n"
+                "```text\r\n"
+                "### 围栏内伪标题\r\n"
+                "图 9-9 ASCII 短链\r\n"
+                "A --> B\r\n"
+                "```\r\n"
+                "```mermaid\r\n"
+                "flowchart LR\r\n"
+                "A-->B\r\n"
+                "```\r\n"
+                "**图 9-3 办理主路**\r\n"
+                "### 3种支付方式\r\n"
+                "#### 细节\r\n"
+                "<!-- story-figure:flow:begin -->\r\n"
+                "![图 8-2 业务总览](figures/publish/flow.svg)\r\n"
+                "<!-- story-figure:flow:end -->\r\n"
+                "![无前缀普通图](attachments/proto.png)\r\n"
+                "### 2.5%手续费说明\r\n"
+                "## 6. 功能说明\r\n"
+                "#### 跳级无父节\r\n"
+                "### 30天有效期\r\n"
+            )
+            res = native(root, r"""
+              const url = require('node:url').pathToFileURL(path.join(projectRoot,
+                'doc/extensions/devops/base/skills/story/scripts/core/story-doc.mjs'));
+              import(url).then(({ renumberStory }) => {
+                const r1 = renumberStory(args[0]);
+                const r2 = renumberStory(r1.text);
+                console.log(JSON.stringify({ r1, r2 }));
+              });
+            """, sample_md)
+            r1, r2 = res["r1"], res["r2"]
+            self.assertTrue(r1["changed"])
+            self.assertFalse(r2["changed"], "二次执行 renumberStory 必须严格幂等")
+            self.assertEqual(r1["text"], r2["text"])
+            self.assertIn("\r\n", r1["text"], "应保持原始 CRLF 行尾")
+            out = r1["text"]
+            self.assertIn("### 5.1 提交申请", out)
+            self.assertIn("#### 5.1.1 细节", out)
+            self.assertIn("### 5.2 3种支付方式", out, "自然数字开头不得被当旧编号剥掉")
+            self.assertIn("#### 5.2.1 细节", out)
+            self.assertIn("### 5.3 2.5%手续费说明", out, "百分数开头不得被剥掉")
+            self.assertIn("### 6.1 30天有效期", out, "自然天数开头不得被剥掉")
+            # 围栏内完全不动，ASCII 不计为业务图
+            self.assertIn("### 围栏内伪标题", out)
+            self.assertIn("图 9-9 ASCII 短链", out)
+            # 业务图题顺序重排：Mermaid 为图 5-1，其后带前缀图片为图 5-2，无前缀图片保持原 alt
+            self.assertIn("**图 5-1 办理主路**", out)
+            self.assertIn("![图 5-2 业务总览](figures/publish/flow.svg)", out)
+            self.assertIn("![无前缀普通图](attachments/proto.png)", out)
+            # 唯一锚点同步，同名歧义锚点保留不动并报告
+            self.assertIn("[首节](#51-提交申请)", out)
+            self.assertIn("[细节](#细节)", out)
+            self.assertEqual(1, len(r1["updated_links"]))
+            self.assertEqual(1, len(r1["ambiguous_links"]))
+            # 跳级标题不虚构父节，仅在 gaps 报缺
+            self.assertIn("#### 跳级无父节", out)
+            self.assertEqual(1, len(r1["gaps"]))
+            self.assertEqual("heading_level_skip", r1["gaps"][0]["kind"])
+
+            # 3) story-tool 临时视图：分片材料汇总（提示末片未传入）与 precheck.json 附带 numbering 报告（零改动正文）
+            batch_dir = root / "doc/reports/request/SHARD/external-source/batch-1"
+            (batch_dir / "readable").mkdir(parents=True)
+            p1 = batch_dir / "readable/spec.part1.md"
+            p1.write_text("# 第一片\n正文\n", encoding="utf8")
+            mat_file = batch_dir / "requirement-source-materialization.json"
+            mat_file.write_text(json.dumps({
+                "artifact": "requirement-source-materialization@1",
+                "blueprint_id": "SHARD", "component_id": "SHARD",
+                "items": [
+                    {"item_id": "s-1", "source_ref": "doc/reports/request/SHARD/external-source/batch-1/readable/spec.part1.md",
+                     "origin": {"name": "spec.md", "sha256": "sha256:" + "a" * 64, "part": 1, "total_parts": 2}},
+                    {"item_id": "s-2", "source_ref": "doc/reports/request/SHARD/external-source/batch-1/readable/spec.part2.md",
+                     "origin": {"name": "spec.md", "sha256": "sha256:" + "a" * 64, "part": 2, "total_parts": 2}},
+                ],
+            }), encoding="utf8")
+            story_rel = "doc/features/SHARD/AR/story.md"
+            story_abs = root / story_rel
+            story_abs.parent.mkdir(parents=True)
+            story_abs.write_bytes(sample_md.encode("utf8"))
+            orig_bytes = story_abs.read_bytes()
+            scratch_rel = "doc/reports/request/SHARD/scratch"
+            tool_out = native(root, r"""
+              const url = require('node:url').pathToFileURL(path.join(projectRoot,
+                'doc/extensions/devops/base/hooks/blueprint/story-tool.mjs'));
+              import(url).then(async ({ default: runTool }) => {
+                const pw = await runTool({
+                  project_root: projectRoot, output_root: 'doc/features/SHARD', document: args[0], scratch_dir: args[1],
+                  input: [args[2], args[3]], output: [args[1] + '/prewrite.md'], allowed_writes: [],
+                });
+                const pc = await runTool({
+                  project_root: projectRoot, output_root: 'doc/features/SHARD', document: args[0], scratch_dir: args[1],
+                  input: [args[0]], output: [args[1] + '/precheck.json'], allowed_writes: [],
+                });
+                console.log(JSON.stringify({ pw, pc }));
+              });
+            """, story_rel, scratch_rel, "doc/reports/request/SHARD/external-source/batch-1/requirement-source-materialization.json",
+               "doc/reports/request/SHARD/external-source/batch-1/readable/spec.part1.md")
+            self.assertEqual("success", tool_out["pw"]["status"])
+            self.assertEqual("success", tool_out["pc"]["status"])
+            self.assertEqual(orig_bytes, story_abs.read_bytes(), "临时自查不得改写正式正文")
+            pw_md = (root / scratch_rel / "prewrite.md").read_text(encoding="utf8")
+            self.assertIn("末片未传入，不得定尾部例外", pw_md)
+            pc_json = json.loads((root / scratch_rel / "precheck.json").read_text(encoding="utf8"))
+            self.assertTrue(pc_json["numbering"]["changed"])
+            self.assertEqual(1, len(pc_json["numbering"]["gaps"]))

@@ -1685,7 +1685,8 @@ if (op === 'appendix') {
   const def = contract.chapters.at(-1);
   const appendix = sections.find(sec=>sec.title===def.title);
   const view = parseChapter(appendix.text);
-  for(const sub of view.sections) if(!def.subsections.includes(sub.name)) out.push(sub.name+' 不是合同约定的节');
+  const allowed = (def.starter?.sections ?? []).map(s => s.title);
+  for(const sub of view.sections) if(!allowed.includes(sub.name)) out.push(sub.name+' 不是合同约定的节');
   if(view.fences.some(f=>f.lang!=='mermaid')) out.push('附录有非图示围栏块');
   if(links(appendix.text).length) out.push('附录含 '+links(appendix.text).length+' 张图（正文未承接）');
 } else {
