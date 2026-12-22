@@ -14,12 +14,14 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { atomicWriteJson, isSystemRequirement, relDisplay, resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
-import { acquire } from '../../skills/story/scripts/core/materials.mjs';
+import { atomicWriteJson, isSystemRequirement, isValidFeatureId, relDisplay, resolveAuthorizedPath, resolveProjectPaths, sha256Hex } from '../shared/paths.mjs';
+import { acquire, readBatch } from '../../skills/story/scripts/core/materials.mjs';
 
 const MAX_READABLE_BYTES = 262144; // 256 KiB 单件可读正文上限
 const REASON_RE = /^[a-z][a-z0-9_-]{0,63}$/;
 const STABLE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
+const cmpStr = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+const posix = p => String(p ?? '').split(path.sep).join('/');
 
 function sanitizeUnlockCondition(text) {
   const cleaned = String(text ?? '')
@@ -71,9 +73,214 @@ function resolveAcquireSource(ctx, projectRoot) {
     return { source: { projectRoot, feature: blueprintId || path.basename(abs), locator, kind: 'local', sourceDir: abs, allowNetwork: false } };
   }
   if (isSystemRequirement(locator)) {
-    return { source: { projectRoot, feature: locator, locator, kind: 'system', allowNetwork: true } };
+    const fPaths = resolveProjectPaths(projectRoot, locator);
+    return { source: { projectRoot, feature: locator, locator, kind: 'system', featureRoot: fPaths.featureRoot, allowNetwork: true } };
   }
-  return { error: makeWaiting('invalid_locator', '请指明外部单号，本地原件由原请求直接读取。') };
+  if (isValidFeatureId(locator)) {
+    const fPaths = resolveProjectPaths(projectRoot, locator);
+    const hasLocalRoot = fs.existsSync(fPaths.inboxDir) || fs.existsSync(fPaths.materialsPath);
+    if (hasLocalRoot) {
+      return {
+        source: {
+          projectRoot, feature: locator, locator, kind: 'local',
+          sourceDir: fPaths.inboxDir, featureRoot: fPaths.featureRoot, allowNetwork: false,
+        },
+      };
+    }
+  }
+  return { error: makeWaiting('invalid_locator', '请指明外部单号或已存在的本地单号，本地原件由原请求直接读取。') };
+}
+
+function readRequestIdentity(projectRoot, requestRef) {
+  const raw = String(requestRef ?? '').trim();
+  if (!raw) return null;
+  let reqAbs;
+  try {
+    reqAbs = resolveAuthorizedPath(projectRoot, [projectRoot], raw);
+  } catch {
+    return null;
+  }
+  if (!fs.existsSync(reqAbs) || !fs.statSync(reqAbs).isFile()) return null;
+  let doc;
+  try {
+    doc = JSON.parse(fs.readFileSync(reqAbs, 'utf8'));
+  } catch {
+    return null;
+  }
+  const intake = doc?.intake_context ?? {};
+  const sessionRef = intake.session_ref ?? intake.design_intent?.evidence?.session_ref ?? null;
+  const userId = intake.user?.id ?? intake.design_intent?.evidence?.user_id ?? null;
+  const userMessages = Array.isArray(intake.user_messages)
+    ? intake.user_messages
+    : (intake.user ? [intake.user] : []);
+  const hasRefreshRequest = (sinceUserId) => {
+    const idx = sinceUserId ? userMessages.findIndex(m => m?.id === sinceUserId) : -1;
+    const after = idx >= 0 ? userMessages.slice(idx + 1) : userMessages.filter(m => m?.id !== sinceUserId);
+    return after.some(m => /(?:重取|重新拉取|刷新来源|换新版|强制刷新)/.test(String(m?.text ?? '')));
+  };
+  return { session_ref: sessionRef, user_id: userId, user_messages: userMessages, hasRefreshRequest };
+}
+
+function copyBatchFile(projectRoot, materialDirAbs, relInsideBatch, srcAbs, expectedSha = null) {
+  const bytes = fs.readFileSync(srcAbs);
+  const actualSha = sha256Hex(bytes);
+  if (expectedSha && actualSha !== expectedSha) return null;
+  const targetAbs = resolveAuthorizedPath(projectRoot, [materialDirAbs], path.join(materialDirAbs, ...relInsideBatch.split('/')));
+  if (fs.existsSync(targetAbs)) {
+    if (!fs.readFileSync(targetAbs).equals(bytes)) return null;
+  } else {
+    fs.mkdirSync(path.dirname(targetAbs), { recursive: true });
+    fs.writeFileSync(targetAbs, bytes, { flag: 'wx' });
+  }
+  return { path: relDisplay(projectRoot, targetAbs), sha256: actualSha, bytes: bytes.length, rawBytes: bytes };
+}
+
+function loadSameTurnBatch(projectRoot, materialDirAbs, source, reqIdentity) {
+  if (!reqIdentity?.session_ref || !reqIdentity?.user_id || !source?.featureRoot) return null;
+  const matPath = path.join(source.featureRoot, 'AR', 'story-src', 'materials.json');
+  if (!fs.existsSync(matPath)) return null;
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(matPath, 'utf8'));
+  } catch {
+    return null;
+  }
+  const sel = manifest?.notes?.source_selection;
+  if (!sel || typeof sel !== 'object') return null;
+  if (sel.locator !== source.locator) return null;
+  const sessionBase = s => String(s ?? '').split('#', 1)[0];
+  const exactSession = sel.session_ref === reqIdentity.session_ref;
+  const sameSessionFile = Boolean(sel.session_ref && reqIdentity.session_ref && sessionBase(sel.session_ref) === sessionBase(reqIdentity.session_ref));
+  const userMatched = sel.user_id === reqIdentity.user_id || reqIdentity.user_messages.some(m => m?.id === sel.user_id);
+  if (!userMatched || (!exactSession && !sameSessionFile)) return null;
+
+  const explicitRefresh = reqIdentity.hasRefreshRequest(sel.user_id);
+  const excludedSet = new Set((sel.excluded ?? []).map(e => posix(String(e?.path ?? '').replace(/^inbox\//, ''))));
+  const files = [];
+  const pubOnlyPaths = [];
+  const extraImages = [];
+  const batchMeta = {
+    mode: source.kind === 'system' ? 'system' : 'local',
+    feature: source.feature,
+    resumable_feature: source.feature,
+    locator: source.locator,
+    acquired_at: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    destination: relDisplay(projectRoot, materialDirAbs),
+    items: [],
+    images: [],
+    originals: [],
+    reviews: [],
+    missing: [],
+    remote_baseline: null,
+  };
+
+  let usedReceipt = false;
+  if (source.kind === 'system' && sel.receipt && !explicitRefresh) {
+    const rec = sel.receipt;
+    if (rec.reqNo !== source.feature) {
+      return { error: makeWaiting('source_changed_after_confirmation', '本轮登记的系统回执单号与当前请求不符，请回原请求重新核对来源。') };
+    }
+    const recItems = Array.isArray(rec.items) ? rec.items : [];
+    for (const it of recItems) {
+      if (!it?.original_path || !it?.original_sha256) continue;
+      let abs;
+      try {
+        abs = resolveAuthorizedPath(projectRoot, [source.featureRoot], it.original_path);
+      } catch {
+        return { error: makeWaiting('source_changed_after_confirmation', `系统回执原件路径越界：${it.original_path}`) };
+      }
+      if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+        return { error: makeWaiting('source_changed_after_confirmation', `本轮系统回执原件已缺失：${it.origin}`) };
+      }
+      const bytes = fs.readFileSync(abs);
+      if (sha256Hex(bytes) !== it.original_sha256) {
+        return { error: makeWaiting('source_changed_after_confirmation', `本轮系统回执原件在确认后发生变化：${it.origin}`) };
+      }
+      files.push({
+        origin: it.origin,
+        bytes,
+        id: it.role && it.ticket ? `system:${it.role}:${it.ticket}` : `system:${it.origin}`,
+        role: it.role,
+        ticket: it.ticket,
+        title: it.title,
+        revision: it.revision,
+        authority: it.authority,
+        source_kind: it.source_kind || it.role,
+        reused: true,
+      });
+    }
+    batchMeta.remote_baseline = rec.remote_baseline ?? null;
+    batchMeta.remote_attachments = rec.remote_attachments ?? null;
+    batchMeta.baseline_gap = rec.baseline_gap ?? null;
+    batchMeta.fetched_at = rec.fetched_at ?? null;
+    batchMeta.parent_no = rec.parentNo ?? null;
+    batchMeta.rr_no = rec.rrNo ?? null;
+    usedReceipt = recItems.length > 0;
+  }
+
+  for (const ent of sel.selected_items ?? []) {
+    if (!ent || ent.from_receipt) continue;
+    const relKey = posix(String(ent.path ?? '').replace(/^inbox\//, ''));
+    if (!relKey || excludedSet.has(relKey) || ent.usage === 'excluded') continue;
+    const inboxAbs = path.join(source.featureRoot, 'inbox', ...relKey.split('/'));
+    const origCandidate = fs.existsSync(inboxAbs) ? inboxAbs
+      : (ent.original_path ? resolveAuthorizedPath(projectRoot, [source.featureRoot], ent.original_path) : null);
+    if (!origCandidate || !fs.existsSync(origCandidate) || !fs.statSync(origCandidate).isFile()) {
+      return { error: makeWaiting('source_changed_after_confirmation', `已确认本地补件缺失：${relKey}，请回原请求重新核对材料。`) };
+    }
+    const rawBytes = fs.readFileSync(origCandidate);
+    if (ent.original_sha256 && sha256Hex(rawBytes) !== ent.original_sha256) {
+      return { error: makeWaiting('source_changed_after_confirmation', `已确认本地补件在确认后发生变化：${relKey}，请回原请求重新核对新版。`) };
+    }
+    if (ent.usage === 'publication_only') {
+      const copied = copyBatchFile(projectRoot, materialDirAbs, `publication/${relKey}`, origCandidate, ent.original_sha256);
+      if (!copied) return { error: makeWaiting('source_changed_after_confirmation', `出版查阅件校验失败：${relKey}`) };
+      pubOnlyPaths.push(copied.path);
+      continue;
+    }
+    if (ent.usage === 'images_only' || ent.class === 'IMAGES') {
+      for (const a of ent.assets ?? []) {
+        const aAbs = resolveAuthorizedPath(projectRoot, [source.featureRoot], a.path);
+        const copied = copyBatchFile(projectRoot, materialDirAbs, `aux-images/${path.posix.basename(a.path)}`, aAbs, a.sha256);
+        if (!copied) return { error: makeWaiting('source_changed_after_confirmation', `仅取图资产在确认后变化或缺失：${a.path}`) };
+        extraImages.push({ origin: `${relKey}#${path.posix.basename(a.path)}`, path: copied.path, sha256: copied.sha256, bytes: copied.bytes, kind: 'local' });
+      }
+      continue;
+    }
+    files.push({
+      origin: `local-supplements/${relKey}`,
+      bytes: rawBytes,
+      id: ent.id || `local:${relKey}`,
+      source_kind: 'local_document',
+    });
+  }
+
+  if (source.kind === 'system' && !usedReceipt) {
+    // 需重新拉取远端（如用户显式要求刷新），再合并本地已确认补件
+    const fresh = acquire(source, materialDirAbs, { allowedRoots: [materialDirAbs] });
+    if (!fresh.ok) return { batch: fresh, pubOnlyPaths };
+    if (files.length || extraImages.length) {
+      const extra = readBatch(projectRoot, materialDirAbs, files, {
+        ...batchMeta,
+        mode: 'local',
+        items: [],
+        images: [],
+        originals: [],
+        reviews: [],
+        missing: [],
+      });
+      fresh.items.push(...extra.items);
+      fresh.images.push(...extra.images, ...extraImages);
+      fresh.originals.push(...extra.originals);
+      fresh.missing.push(...extra.missing);
+    }
+    return { batch: fresh, pubOnlyPaths };
+  }
+
+  if (!files.length && !extraImages.length && !pubOnlyPaths.length) return null;
+  const built = readBatch(projectRoot, materialDirAbs, files, batchMeta);
+  if (extraImages.length) built.images.push(...extraImages);
+  return { batch: built, pubOnlyPaths };
 }
 
 /**
@@ -166,7 +373,11 @@ export default async function fetchSource(ctx) {
     const resolved = resolveAcquireSource(ctx, projectRoot);
     if (resolved.error) return resolved.error;
 
-    const batch = acquire(resolved.source, materialDirAbs, { allowedRoots: [materialDirAbs] });
+    const reqIdentity = readRequestIdentity(projectRoot, ctx?.request_ref);
+    const sameTurn = loadSameTurnBatch(projectRoot, materialDirAbs, resolved.source, reqIdentity);
+    if (sameTurn?.error) return sameTurn.error;
+    const batch = sameTurn?.batch ?? acquire(resolved.source, materialDirAbs, { allowedRoots: [materialDirAbs] });
+    const explicitPubOnlyPaths = sameTurn?.pubOnlyPaths ?? [];
     if (!batch.ok) {
       return makeWaiting(batch.reason || 'source_fetch_failed', batch.unlock_condition || '外部来源拉取失败，请核对单号与对接层后重试。', batch);
     }
@@ -342,25 +553,45 @@ export default async function fetchSource(ctx) {
     };
     atomicWriteJson(manifestAbs, manifestDoc, { root: projectRoot, allowedRoots: [materialDirAbs] });
 
-    // Strictly empty intersection between materialization.items[].source_ref (file part) and material_sources
-    const itemRefFiles = new Set(manifestItems.map(it => it.source_ref.split('#')[0]));
+    // Strictly empty intersection between materialization.items[].source_ref (file part), material_sources, and publication_sources
+    const itemRefFiles = new Set([relDisplay(projectRoot, manifestAbs), ...manifestItems.map(it => it.source_ref.split('#')[0])]);
     const auxSet = new Set();
     for (const img of batch.images) {
       const rel = String(img?.path ?? '').replace(/\\/g, '/');
       if (!rel || itemRefFiles.has(rel)) continue;
       const abs = resolveAuthorizedPath(projectRoot, [materialDirAbs], rel);
-      if (!fs.statSync(abs).isFile() || !img.bytes) return makeWaiting('source_unreadable', '本次图片不可读：' + rel);
+      const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1 || !img.bytes) return makeWaiting('source_unreadable', '本次图片不可读：' + rel);
       auxSet.add(relDisplay(projectRoot, abs));
     }
-    const materialSources = [...auxSet].sort();
+    const materialSources = [...auxSet].sort(cmpStr);
 
-    // 返回 success 前核实 materialization 与所有 material_sources 均落盘在本批
+    // 仅供出版查阅的独立原件：已有正式阅读件的 .docx 同批原件 + 明确指定仅出版查阅的文件
+    const pubSet = new Set();
+    const tryAddPubSource = (rawRel) => {
+      const norm = String(rawRel ?? '').replace(/\\/g, '/');
+      if (!norm || itemRefFiles.has(norm) || auxSet.has(norm)) return;
+      const abs = resolveAuthorizedPath(projectRoot, [materialDirAbs], norm);
+      const st = fs.lstatSync(abs, { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || !st.isFile() || st.nlink !== 1) return;
+      const disp = relDisplay(projectRoot, abs);
+      if (!itemRefFiles.has(disp) && !auxSet.has(disp)) pubSet.add(disp);
+    };
+    for (const item of readableItems) {
+      if (String(item.original_path ?? '').toLowerCase().endsWith('.docx')) {
+        tryAddPubSource(item.original_path);
+      }
+    }
+    for (const p of explicitPubOnlyPaths) tryAddPubSource(p);
+    const publicationSources = [...pubSet].sort(cmpStr);
+
+    // 返回 success 前核实 materialization、material_sources 与 publication_sources 均落盘在本批
     if (!fs.existsSync(manifestAbs)) {
       return makeWaiting('source_acquisition_error', '物化清单未能落盘至授权批次目录');
     }
-    for (const srcRel of materialSources) {
+    for (const srcRel of [...materialSources, ...publicationSources]) {
       const srcAbs = resolveAuthorizedPath(projectRoot, [materialDirAbs], srcRel);
-      if (!fs.existsSync(srcAbs)) return makeWaiting('source_acquisition_error', `辅助材料未落盘在本批：${srcRel}`);
+      if (!fs.existsSync(srcAbs)) return makeWaiting('source_acquisition_error', `批次材料未落盘在本批：${srcRel}`);
     }
 
     const gaps = [...batch.missing, ...maintenanceGaps];
@@ -369,6 +600,7 @@ export default async function fetchSource(ctx) {
       status: 'success',
       materialization: relDisplay(projectRoot, manifestAbs),
       ...(materialSources.length ? { material_sources: materialSources } : {}),
+      ...(publicationSources.length ? { publication_sources: publicationSources } : {}),
       ...(batch.mode === 'system' && batch.remote_baseline ? { remote_baseline: batch.remote_baseline } : {}),
       ...(gaps.length ? { missing_materials: gaps } : {}),
     };

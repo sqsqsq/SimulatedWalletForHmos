@@ -4,7 +4,7 @@ export function norm(s) {
   return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
 }
 
-const CLOSING = /^[ \t]*(?:`{3,}|~{3,})[ \t]*$/;
+const CLOSING = /^[ \t]*(?:`{3,}|~{3,})[ \t\r]*$/;
 const CHAPTER_TAG = /^<!-- story-build:chapter ([0-9A-Za-z][\w-]*) -->\s*$/;
 const NUMBER_PREFIX = /^(?:\d+(?:\.\d+)+|\d+\.)\s*/;
 export const FIGURE_MARK = /^<!-- story-figure:([A-Za-z0-9][\w-]*):(begin|end)(?:\s+alt="([^"]*)")? -->$/;
@@ -304,4 +304,267 @@ export function decideStory(inputOrId, scaleArg, intentArg) {
   const willPublish = willPublishStory(required, intent);
   const review_required = Boolean(reviewWhenPublished && willPublish);
   return { status: 'success', required, review_required, reason, rule_refs: ruleRefs };
+}
+
+let _headingCounters = null;
+function loadHeadingCounters(explicit = null) {
+  if (Array.isArray(explicit)) return explicit;
+  if (_headingCounters !== null) return _headingCounters;
+  try {
+    const raw = JSON.parse(fs.readFileSync(new URL('../../contracts/story-chapters.json', import.meta.url), 'utf8').replace(/^\uFEFF/, ''));
+    _headingCounters = Array.isArray(raw?.heading_counters) ? raw.heading_counters : [];
+  } catch {
+    _headingCounters = [];
+  }
+  return _headingCounters;
+}
+
+function slugifyHeading(text) {
+  return String(text ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[`*_~]/g, '')
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/\s+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
+
+function stripSectionPrefix(raw, counters) {
+  const s = String(raw ?? '').trim();
+  // 保护自然业务数字开头（如「3种方式」「2.5%费率」「30天有效」「5G」等），仅剥离明确的层次章节编号前缀
+  const unitSet = new Set([...counters, '%', '‰', '℃', '年', '月', '日', '小时', '分钟', 'ms', 'px', 'KB', 'MB', 'GB', 'G']);
+  const dotted = /^(\d+(?:\.\d+)+)\s+(.+)$/.exec(s);
+  if (dotted) return dotted[2].trim();
+  const single = /^(\d+)\.\s+(.+)$/.exec(s);
+  if (single) return single[2].trim();
+  const numLead = /^(\d+(?:\.\d+)?)\s*([^\s\d.,:：、]+)/.exec(s);
+  if (numLead && unitSet.has(numLead[2][0])) return s;
+  return s;
+}
+
+const FIG_PREFIX_RE = /^(图\s*\d+(?:[-.\u2014]\d+)*)\s*([:：\-—]?\s*)(.*)$/;
+const CAPTION_WRAP_RE = /^(\*{1,2})?(图\s*\d+(?:[-.\u2014]\d+)*\s*[:：\-—]?\s*.*?)(\1)?$/;
+const IMG_LINE_RE = /^(!\[)([^\]]*)(\]\((?:<[^>]+>|[^)\s]+)(?:\s+[^)]*)?\))(.*)$/;
+
+/**
+ * 确定性正文与业务图题编号（纯内存，零写盘，供临时预览、校验与受权更新事务复用）。
+ * - 在同一 H2 章内顺序重排 H3–H6 编号；跳级仅报 gaps，绝不虚构空父节；
+ * - 跳过所有围栏块（含 ASCII text 围栏），保护自然业务数字开头标题；
+ * - 按唯一可辨旧锚点映射同步文内 `#anchor` 链接，歧义旧锚点保留不动并记入 ambiguous_links；
+ * - 业务图（Mermaid 与 Markdown 图片，不含 ASCII text 围栏）图题/带前缀 alt 重排为 `图 C-k ...`，无前缀 alt 与无题注图保持原样。
+ */
+export function renumberStory(storyText, options = {}) {
+  const text = String(storyText ?? '');
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const counters = loadHeadingCounters(options?.headingCounters ?? null);
+  const doc = parseDocument(text);
+  const outLines = [...doc.lines];
+  const changes = [];
+  const gaps = [];
+  const oldSlugCounts = new Map();
+  const headingOps = [];
+
+  for (const h of doc.headings) {
+    const slug = slugifyHeading(h.raw);
+    if (slug) oldSlugCounts.set(slug, (oldSlugCounts.get(slug) ?? 0) + 1);
+  }
+
+  // 1) H2 章节与 H3–H6 层级编号（跳过跳级标题，仅报缺口不造父节）
+  let chapterNum = 0;
+  const subCounters = [0, 0, 0, 0]; // H3..H6
+  let prevDepth = 0; // 0 = at H2 (or before H2), 1 = H3, 2 = H4, 3 = H5, 4 = H6
+  const chapterByLine = new Array(doc.lines.length).fill(0);
+
+  const headingByLine = new Map(doc.headings.map(h => [h.at, h]));
+  for (let i = 0; i < doc.lines.length; i++) {
+    const h = headingByLine.get(i);
+    if (h) {
+      if (h.level === 2) {
+        const mNum = /^(\d+)\.\s+/.exec(h.raw);
+        chapterNum = mNum ? Number(mNum[1]) : chapterNum + 1;
+        subCounters.fill(0);
+        prevDepth = 0;
+      } else if (h.level >= 3 && h.level <= 6 && chapterNum > 0) {
+        const depth = h.level - 2; // 1..4
+        if (depth > prevDepth + 1) {
+          gaps.push({
+            kind: 'heading_level_skip',
+            line: i + 1,
+            level: h.level,
+            expected_max_level: prevDepth + 3,
+            heading: h.raw,
+            reason: `第 ${i + 1} 行标题「${h.raw}」为 H${h.level}，缺少上级 H${prevDepth + 3} 父节（未自动虚构空父节）`,
+          });
+        } else {
+          subCounters[depth - 1] += 1;
+          for (let d = depth; d < 4; d++) subCounters[d] = 0;
+          prevDepth = depth;
+          const cleanTitle = stripSectionPrefix(h.raw, counters);
+          const prefix = [chapterNum, ...subCounters.slice(0, depth)].join('.');
+          const nextRaw = `${prefix} ${cleanTitle}`;
+          const nextLine = `${'#'.repeat(h.level)} ${nextRaw}`;
+          headingOps.push({ line: i, oldRaw: h.raw, newRaw: nextRaw, oldLine: outLines[i], newLine: nextLine });
+        }
+      }
+    }
+    chapterByLine[i] = chapterNum;
+  }
+
+  const anchorMap = new Map();
+  const ambiguousAnchors = new Set();
+  for (const op of headingOps) {
+    if (op.newLine !== op.oldLine) {
+      outLines[op.line] = op.newLine;
+      changes.push({ line: op.line + 1, kind: 'heading', before: op.oldLine, after: op.newLine });
+    }
+    const oldSlug = slugifyHeading(op.oldRaw);
+    const newSlug = slugifyHeading(op.newRaw);
+    if (oldSlug && newSlug && oldSlug !== newSlug) {
+      if ((oldSlugCounts.get(oldSlug) ?? 0) === 1) {
+        anchorMap.set(oldSlug, newSlug);
+      } else {
+        ambiguousAnchors.add(oldSlug);
+      }
+    }
+  }
+
+  // 2) 业务图题顺序重排（仅 Mermaid 围栏与 Markdown 图片；跳过 ASCII text 及其他代码围栏）
+  const fenceStartMap = new Map(doc.fences.map(f => [f.from, f]));
+  const figureSpans = [];
+  for (let i = 0; i < doc.lines.length; i++) {
+    const ch = chapterByLine[i];
+    if (ch <= 0) continue;
+    const fence = fenceStartMap.get(i);
+    if (fence) {
+      if (fence.lang === 'mermaid') {
+        figureSpans.push({ chapter: ch, start: fence.from, end: fence.to, kind: 'mermaid', imgLine: null });
+      }
+      i = fence.to;
+      continue;
+    }
+    if (doc.fenced.has(i)) continue;
+    const trimmed = outLines[i].trim();
+    if (IMG_LINE_RE.test(trimmed)) {
+      figureSpans.push({ chapter: ch, start: i, end: i, kind: 'image', imgLine: i });
+    }
+  }
+
+  const figCountByChapter = new Map();
+  const touchedCaptionLines = new Set();
+  const findAdjacentCaption = (idx, dir) => {
+    let cur = idx + dir;
+    while (cur >= 0 && cur < outLines.length) {
+      if (doc.fenced.has(cur)) return -1;
+      const t = outLines[cur].trim();
+      if (!t || FIGURE_MARK.test(t)) { cur += dir; continue; }
+      const m = CAPTION_WRAP_RE.exec(t);
+      if (m && FIG_PREFIX_RE.test(m[2])) return cur;
+      return -1;
+    }
+    return -1;
+  };
+
+  for (const fig of figureSpans) {
+    const num = (figCountByChapter.get(fig.chapter) ?? 0) + 1;
+    figCountByChapter.set(fig.chapter, num);
+    const label = `图 ${fig.chapter}-${num}`;
+
+    if (fig.imgLine !== null) {
+      const orig = outLines[fig.imgLine];
+      const leadWs = orig.slice(0, orig.length - orig.trimStart().length);
+      const m = IMG_LINE_RE.exec(orig.trim());
+      if (m) {
+        const pm = FIG_PREFIX_RE.exec(m[2].trim());
+        if (pm) {
+          const rest = pm[3].trim();
+          const nextAlt = rest ? `${label} ${rest}` : label;
+          const nextLine = `${leadWs}${m[1]}${nextAlt}${m[3]}${m[4]}`;
+          if (nextLine !== orig) {
+            outLines[fig.imgLine] = nextLine;
+            changes.push({ line: fig.imgLine + 1, kind: 'figure_alt', before: orig, after: nextLine });
+          }
+        }
+      }
+    }
+
+    const capIdx = (() => {
+      const after = findAdjacentCaption(fig.end, 1);
+      if (after >= 0 && !touchedCaptionLines.has(after)) return after;
+      const before = findAdjacentCaption(fig.start, -1);
+      if (before >= 0 && !touchedCaptionLines.has(before)) return before;
+      return -1;
+    })();
+    if (capIdx >= 0) {
+      touchedCaptionLines.add(capIdx);
+      const orig = outLines[capIdx];
+      const leadWs = orig.slice(0, orig.length - orig.trimStart().length);
+      const wm = CAPTION_WRAP_RE.exec(orig.trim());
+      const pm = wm ? FIG_PREFIX_RE.exec(wm[2]) : null;
+      if (wm && pm) {
+        const wrap = wm[1] ?? '';
+        const rest = pm[3].trim();
+        const body = rest ? `${label} ${rest}` : label;
+        const nextLine = `${leadWs}${wrap}${body}${wrap}`;
+        if (nextLine !== orig) {
+          outLines[capIdx] = nextLine;
+          changes.push({ line: capIdx + 1, kind: 'figure_caption', before: orig, after: nextLine });
+        }
+      }
+    }
+  }
+
+  // 3) 仅同步唯一可辨文内锚点链接；歧义旧锚点保留不动并报告
+  const updated_links = [];
+  const ambiguous_links = [];
+  if (anchorMap.size || ambiguousAnchors.size) {
+    const linkRe = /(\[[^\]]*\]\(#)([^)\s]+)(\))/g;
+    for (let i = 0; i < outLines.length; i++) {
+      if (doc.fenced.has(i)) continue;
+      const orig = outLines[i];
+      if (!orig.includes('](#')) continue;
+      // 跳过行内代码段
+      let pos = 0;
+      let rebuilt = '';
+      const codeSpans = [];
+      for (const cm of orig.matchAll(/(`+)[^`]*?\1/g)) {
+        codeSpans.push([cm.index, cm.index + cm[0].length]);
+      }
+      const inCode = idx => codeSpans.some(([s, e]) => idx >= s && idx < e);
+      let lineChanged = false;
+      for (const m of orig.matchAll(linkRe)) {
+        const start = m.index;
+        const end = start + m[0].length;
+        if (inCode(start)) continue;
+        let decodedAnchor = m[2];
+        try { decodedAnchor = decodeURIComponent(m[2]); } catch { /* 保留原样 */ }
+        const lookup = decodedAnchor.toLowerCase();
+        if (ambiguousAnchors.has(lookup)) {
+          ambiguous_links.push({ line: i + 1, anchor: m[2], reason: '存在多个同名旧标题锚点，未自动替换，请人工核对目标节' });
+          continue;
+        }
+        const replacement = anchorMap.get(lookup);
+        if (replacement) {
+          rebuilt += orig.slice(pos, start) + m[1] + replacement + m[3];
+          pos = end;
+          lineChanged = true;
+          updated_links.push({ line: i + 1, old_anchor: m[2], new_anchor: replacement });
+        }
+      }
+      if (lineChanged) {
+        rebuilt += orig.slice(pos);
+        outLines[i] = rebuilt;
+        changes.push({ line: i + 1, kind: 'internal_link', before: orig, after: rebuilt });
+      }
+    }
+  }
+
+  const nextText = outLines.join(eol);
+  return {
+    text: nextText,
+    changed: nextText !== text,
+    changes,
+    updated_links,
+    ambiguous_links,
+    gaps,
+  };
 }

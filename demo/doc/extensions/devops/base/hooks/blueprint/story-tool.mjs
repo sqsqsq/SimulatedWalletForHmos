@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
 import { checkStoryInMemory, markdownTarget } from '../../skills/story/scripts/core/story-check.mjs';
+import { renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DOCX_SVG = path.resolve(HERE, '..', '..', 'skills', 'story', 'scripts', 'core', 'docx-svg.py');
@@ -254,6 +255,27 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
           lines.push(`| \`${it.item_id ?? ''}#img\` | ${img.source || img.path} | \`${String(img.sha256 ?? '').slice(0, 19)}\` | ${ilink} | \`${ist.label}\` |`);
         }
       }
+      const shardGroups = new Map();
+      for (const it of mat.items ?? []) {
+        const orig = it.origin ?? {};
+        if (orig.part && orig.total_parts && orig.name) {
+          const gKey = `${orig.name}|${orig.sha256 ?? ''}`;
+          const grp = shardGroups.get(gKey) ?? { name: orig.name, sha256: orig.sha256 ?? '', total: orig.total_parts, received: [], missing: [] };
+          const st = statusOf(String(it.source_ref ?? ''));
+          if (st.verified) grp.received.push({ part: orig.part, ref: String(it.source_ref ?? '') });
+          else grp.missing.push({ part: orig.part, ref: String(it.source_ref ?? '') });
+          shardGroups.set(gKey, grp);
+        }
+      }
+      if (shardGroups.size) {
+        lines.push('', '### 分片材料核对（须确认末片再定尾部例外）', '');
+        for (const grp of shardGroups.values()) {
+          const gotParts = grp.received.map(x => `${x.part}/${grp.total}`).join('、') || '无';
+          const missParts = grp.missing.map(x => `${x.part}/${grp.total}（\`${x.ref}\`）`).join('、');
+          const tailNote = grp.missing.some(x => x.part === grp.total) ? '；**末片未传入，不得定尾部例外**' : '';
+          lines.push(`- \`${grp.name}\`（总 ${grp.total} 片，orig=${String(grp.sha256).slice(0, 19)}）：已传入 [${gotParts}]${missParts ? `；未传入 [${missParts}]（unverified_not_in_input）` : '；全部已传入'}${tailNote}`);
+        }
+      }
       const standalone = Array.isArray(mat.standalone_images) ? mat.standalone_images : [];
       if (standalone.length) {
         lines.push('', '### 独立图片（`standalone_images`）', '', '| 来源 | 路径与链接 | 摘要 | 状态 |', '|---|---|---|---|');
@@ -311,12 +333,14 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
 function buildPrecheckScratchJson(classified, docEntry) {
   const providedFiles = new Map(classified.map(c => [c.rel, c.bytes]));
   const applicableIds = collectApplicableIdsFromInputs(classified);
+  const storyText = docEntry.bytes.toString('utf8');
   const check = checkStoryInMemory({
-    storyText: docEntry.bytes.toString('utf8'),
+    storyText,
     storyPath: docEntry.rel,
     providedFiles,
     applicableIds,
   });
+  const numbering = renumberStory(storyText);
   const unverifiedScope = [
     '临时自查不进入正式交付清单，也不替代宿主收件与独立审读',
     '自查后若修改正文、图或依据，旧 checked_document_sha256 即失效，须重新核对',
@@ -340,6 +364,13 @@ function buildPrecheckScratchJson(classified, docEntry) {
     acceptance_ids_checked: applicableIds,
     acceptance_gap: check.acceptance_gap,
     checked_links: check.checked_links,
+    numbering: {
+      changed: numbering.changed,
+      changes: numbering.changes,
+      updated_links: numbering.updated_links,
+      ambiguous_links: numbering.ambiguous_links,
+      gaps: numbering.gaps,
+    },
     unverified_not_in_input: check.unverified_not_in_input,
     unverified_scope: unverifiedScope,
   };

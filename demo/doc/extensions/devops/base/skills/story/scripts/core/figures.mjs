@@ -216,8 +216,16 @@ function viewPlan(featureRoot,raw,extraIds) {
       state='blocked';
       reason=b.problem;
     } else if (b.drift) {
-      state='source-drift';
-      reason='正文与镜像不同，保留双方。先核人改和授权，再 prepare --id '+id+' 并重核显示件';
+      const storySource = b.body.slice(1, -1).join('\n') + '\n';
+      const mirrorSource = b.src ?? '';
+      state = 'source-drift';
+      reason = '正文与镜像不同，保留双方。先核双方差异与人改，再用 --sync story 或 --sync mirror 明确同步方向并重核显示件';
+      b.driftDiff = {
+        story_sha256: shaHex(Buffer.from(storySource, 'utf8')),
+        mirror_sha256: shaHex(Buffer.from(mirrorSource, 'utf8')),
+        story_source: storySource,
+        mirror_source: mirrorSource,
+      };
     } else if (form!=='svg' && !hasSvg) {
       state='no-svg';
       reason='镜像已同步，未制作增强图。可继续使用内嵌图';
@@ -226,7 +234,7 @@ function viewPlan(featureRoot,raw,extraIds) {
       state=gap?.state ?? 'ready';
       reason=gap?.reason ?? '仅结构可切换，图义与实际显示效果待人核对';
     }
-    b.info={id,line:b.from+1,form,prepared,paths,state,reason,display_ready:state==='ready'};
+    b.info={id,line:b.from+1,form,prepared,paths,state,reason,display_ready:state==='ready',...(b.driftDiff ? {drift_diff:b.driftDiff} : {})};
   }
   return v;
 }
@@ -242,9 +250,10 @@ export function readingWork(featureRoot,rawOverride=undefined,{extraFigureIds=nu
     next:gaps.length ? gaps.join('。') : null};
 }
 
-export function switchView(featureRoot,mode,{id='',figureEligibility=null,recoverFromMirror=false}={}) {
+export function switchView(featureRoot,mode,{id='',figureEligibility=null,recoverFromMirror=false,syncFrom=null,expectedStorySha=null,expectedMirrorSha=null}={}) {
   const out={changed:false,problems:[],notes:[],kept:[],counts:{mermaid:0,svg:0},writes:[]};
   if (!['prepare','mermaid','svg','toggle'].includes(mode)) throw new Error('未知显示方式 '+mode);
+  if (syncFrom && !['story', 'mirror'].includes(syncFrom)) throw new Error('无效同步方向 ' + syncFrom + '（仅支持 story 或 mirror）');
   const v=viewPlan(featureRoot);
   if (v.raw===null) {
     if (mode!=='mermaid') out.problems.push('AR/story.md 不在');
@@ -282,7 +291,24 @@ export function switchView(featureRoot,mode,{id='',figureEligibility=null,recove
         edit(b,['<!-- story-figure:'+b.id+':begin -->','',...mermaidBody(b.source+'\n'),'','<!-- story-figure:'+b.id+':end -->'],true);
         if (b.src===null) writes.push([info.paths.source,b.source+'\n']);
       } else if (info.state==='source-drift') {
-        writes.push([info.paths.source,b.body.slice(1,-1).join('\n')+'\n']);
+        if (!syncFrom) {
+          out.drift_details = [...(out.drift_details ?? []), { id: b.id, write_set: [info.paths.story, info.paths.source], ...b.driftDiff }];
+          out.problems.push(`${b.id}：正文与镜像存在差异（正文 ${b.driftDiff.story_sha256.slice(0, 12)}，镜像 ${b.driftDiff.mirror_sha256.slice(0, 12)}），普通 prepare 不覆盖人改；请核对双方后以 --sync story 或 --sync mirror 明确选择同步方向`);
+          continue;
+        }
+        if (expectedStorySha && expectedStorySha !== b.driftDiff.story_sha256) {
+          out.problems.push(`${b.id}：正文图源在同步前已再次变化（期望 ${expectedStorySha.slice(0, 12)}，当前 ${b.driftDiff.story_sha256.slice(0, 12)}），保留双方未覆盖`);
+          continue;
+        }
+        if (expectedMirrorSha && expectedMirrorSha !== b.driftDiff.mirror_sha256) {
+          out.problems.push(`${b.id}：镜像图源在同步前已再次变化（期望 ${expectedMirrorSha.slice(0, 12)}，当前 ${b.driftDiff.mirror_sha256.slice(0, 12)}），保留双方未覆盖`);
+          continue;
+        }
+        if (syncFrom === 'story') {
+          writes.push([info.paths.source, b.driftDiff.story_source]);
+        } else {
+          edit(b, ['', ...mermaidBody(b.driftDiff.mirror_source), '']);
+        }
       }
       out.notes.push(b.id+' 的镜像不证明原 SVG 仍适用，切换前核对同版图义和画面');
     } else if (mode==='mermaid') {

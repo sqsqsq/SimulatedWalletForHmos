@@ -269,10 +269,11 @@ export function recordUsage(request, activity, outcome) {
       throw new UsageError('本单原件未完成或已换版');
     }
     const start = toMoment(record.started_at), end = toMoment(record.closed_at);
-    if (!start || !end || end < start) throw new UsageError('缺有效起止时间，未猜测耗时');
+    if (!end) throw new UsageError('缺有效完成时间，无法确认本轮更新完成事实');
     const { data } = snapshot(file);
+    // 已关闭且有既有 .usage-id 时即使起点缺失也保留完成与轮次；无既有身份且缺起点时由 resolveIdentityKey 拒绝猜钟
     const { key } = resolveIdentityKey(request.root, [request.featureRoot], request.featureRoot, request.feature, {
-      stampAnchor: record.started_at,
+      stampAnchor: start ? record.started_at : null,
       existingKey: record.usage?.key ?? null,
     });
     const node = data.requirements[key] ??= { ext: null, fw: null, agent: null, model: null, steps: {} };
@@ -281,9 +282,18 @@ export function recordUsage(request, activity, outcome) {
     const warnings = [...gaps];
     if (!agent || !model) warnings.push('本次执行者或模型未获确证');
     if (!record.completed_by) warnings.push('原完成记录没有版本依据，不能从补记环境推断');
-    const elapsed = Math.round((end - start) / 1000);
-    if (!elapsed) warnings.push('本轮耗时不足可记精度');
-    const result = { recorded: true, changed: false, key, warnings, timing: '本轮起止间的经过时间，含等待和中断' };
+    const hasValidRange = Boolean(start && end >= start);
+    const elapsed = hasValidRange ? Math.round((end - start) / 1000) : null;
+    if (!hasValidRange) warnings.push('本轮缺少有效起点时间，已保留完成与轮次，耗时记为未取得');
+    else if (!elapsed) warnings.push('本轮耗时不足可记精度');
+    const result = {
+      recorded: true,
+      changed: false,
+      key,
+      warnings,
+      timing_missing: !hasValidRange,
+      timing: hasValidRange ? '本轮起止间的经过时间，含等待和中断' : '起点缺失或无效，已保留本轮完成与轮次，耗时未取得',
+    };
     if (record.usage?.recorded) {
       if (prior.rounds > record.usage.after.rounds || canonicalJson(prior) === canonicalJson(record.usage.after)) return result;
       throw new UsageError('账本与已确认的原轮记录不符，保留现场，请核原账');
@@ -307,7 +317,7 @@ export function recordUsage(request, activity, outcome) {
     }
     const isOlder = settled.some(other => other.end >= end) || Boolean(latestFinalized && latestFinalized >= end);
     const after = { ...prior, rounds: (prior.rounds ?? 0) + 1 };
-    if (elapsed > 0) after.spent = (prior.spent ?? 0) + elapsed;
+    if (Number.isInteger(elapsed) && elapsed > 0) after.spent = (prior.spent ?? 0) + elapsed;
     record.usage = { key, before: prior, after };
     writeJsonAtomic(original, record);
     node.steps[UPDATE] = after;

@@ -29,12 +29,12 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 | 多方怎么交接、谁给权威结果 | `SR`，`SR/design.md` | 只约束本部件的补充说明走 `AR` |
 | 本部件侧的要求、业务边界和历史决定 | `AR`，人工件进 `AR/story-src/upstream.md` | 需求系统正文仍在 `AR/design.md`，不得用人工件覆盖 |
 | 页面、原型、控件、动作和反馈 | `UX`，页面说明与图片进入 `assets/ux/` 的实际阅读位置 | 独立图片归 `UX`。若图文还有唯一业务限制，必须保留该限制的正文去向 |
-| 授权只抽图，且可说明正文由哪份有效材料承接或明确不采用 | `IMAGES`，按实际转换结果核提取的图片 | 给含图 Word。先核全文，若有独立规则或例外则保正文。无图不能当作抽图成功 |
+| 仅抽图且可说明正文由哪份定稿承接或明确不采用 | `IMAGES`，按实际转换结果核提取的图片 | 给含图 Word；按正文承担者判定，无须为用户已放入的文件另问能否解析。先核全文，仍有独立规则或例外须保留正文去向，禁止把过期旧正文并入正式要求；无图不能当作抽图成功 |
 | 带发言与来回讨论的会议 | `MEETING`，按原始 Word 版本留原文和行号 | 在[读会页](../phases/meeting-read.md)处理纠偏与权威，普通受管会议不要求先建导入记录 |
 
-## 4. 登记分类并执行导入
+## 4. 登记分类、执行导入与撤出旧件
 
-首次确认允许整理时，在 `<单目录>/inbox/.classify.json` 写入 JSON 对象；若该文件已存在，只并入新增人工件，保留其他有效选择。键必须是**相对 `inbox/` 的完整 POSIX 路径**（正斜杠，不含 `inbox/` 前缀），值为上表六类之一。下例仅展示最小结构，实际类别必须由执行时读到的原件内容决定：
+用户在本轮材料确认答“已放入”或给出明确整理委托后，模型直接预览并按内容归类，在 `<单目录>/inbox/.classify.json` 写入 JSON 对象；若该文件已存在，只并入新增人工件，保留其他有效选择。键必须是**相对 `inbox/` 的完整 POSIX 路径**（正斜杠，不含 `inbox/` 前缀），值为上表六类之一。下例仅展示最小结构，实际类别必须由执行时读到的原件内容决定：
 
 ```json
 {
@@ -43,10 +43,16 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 }
 ```
 
-登记完成后，在工程根运行导入命令：
+登记完成后，在工程根运行导入命令（需要将本轮系统原件与人工补件合入同一确认选择时，附可选 `--data <JSON或文件>` 传 `locator`、`session_ref`、`user_id`、`items` 及本单系统回执相对路径 `receipt`，不在导入阶段用 `--scope` 提前生成蓝图物化件）：
 
 ```text
-node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> --json
+node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> [--data <选择JSON或文件>] --json
+```
+
+明确以新件替代收件箱中的旧原件后，才执行撤出命令将其移至 `.backups/local/inbox/` 并移除该键（保留历史版本与其他分类，不自动变更正式采用结论）：
+
+```text
+node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> --retire "<相对inbox的POSIX键>" --json
 ```
 
 按返回的 `inventory_path`、`imported`、`reused`、`drafts`、`held`、`meetings`、`direct` 逐项核对：

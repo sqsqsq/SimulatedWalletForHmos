@@ -1,7 +1,7 @@
 schema_version: "2.0"
 kind: plugin
 name: devops
-version: "2.0.10-rc.5"
+version: "2.0.10-rc.6"
 description: Story 独立操作、三类知识路由与 Maison 3.1 原生设计生命周期扩展插件
 provides:
   skills:
@@ -10,8 +10,8 @@ bindings:
   story-update-entry:
     at: project.entry@1
     kind: knowledge
-    ref: base/skills/story/phases/update.md
-    summary: "开发需求时从本次原请求取得 Maison 返回的启动或继续动作并沿其交回，本地已有材料按受理直接读；既有单新材料或业务意见用 /story update，只取材料用 /story init"
+    ref: base/hooks/shared/story-update-entry.md
+    summary: "开发由 Maison 受理。办理需求单和 Story 更新先盘点，AR 先取系统件，其他单看本地；请人确认是否补料，答已放入即导入本单 inbox，之后才分析。已有单变更沿 Story 更新入口办理。"
     enabled_by_default: true
     required: true
   project-knowledge-entry:
@@ -24,8 +24,8 @@ bindings:
   usage-entry:
     at: project.entry@1
     kind: knowledge
-    ref: base/skills/story/SKILL.md
-    summary: "交付正式结果或相关提交前，按本页「使用记录」结清本轮（含免稿工程与本地稿即止），不以统计补写"
+    ref: base/hooks/shared/usage-entry.md
+    summary: "正式交付或相关提交前由主会话按已装 Story Skill 的使用记录段结算。"
     enabled_by_default: true
   blueprint-fetch-source:
     at: component-design.before_source_binding@1
@@ -65,6 +65,18 @@ bindings:
     kind: action
     ref: base/hooks/blueprint/story-tool.mjs
     enabled_by_default: true
+  story-validation:
+    at: story.validate@1
+    kind: action
+    ref: base/hooks/blueprint/story-validate.mjs
+    enabled_by_default: false
+    validation_inputs:
+      - base/skills/story/contracts/story-chapters.json
+      - base/skills/story/scripts/core/story-check.mjs
+      - base/skills/story/scripts/core/story-doc.mjs
+      - base/skills/story/scripts/core/figures.mjs
+      - base/hooks/shared/paths.mjs
+      - base/hooks/shared/yaml.mjs
   story-review:
     at: story.review@1
     kind: knowledge

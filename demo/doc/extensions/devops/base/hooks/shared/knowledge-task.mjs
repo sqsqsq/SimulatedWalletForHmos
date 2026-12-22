@@ -4,6 +4,16 @@ import { fileURLToPath } from 'node:url';
 import { knowledgeSource, BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest } from './knowledge.mjs';
 import { extensionRoot, relDisplay } from './paths.mjs';
 
+function classifyKnowledgeIssue(targetPath, error) {
+  if (error?.category === 'environment') {
+    return { path: targetPath, code: 'yaml_parser_unavailable', category: 'environment', owner: 'environment', message: error.message };
+  }
+  if (error?.category === 'syntax') {
+    return { path: targetPath, code: 'yaml_syntax_error', category: 'syntax', owner: 'knowledge_author', message: error.message };
+  }
+  return { path: targetPath, code: 'knowledge_unavailable', category: error?.category ?? 'content', message: error.message };
+}
+
 export function listKnowledge(projectRoot, subject) {
   const root = extensionRoot(projectRoot);
   const manifest = relDisplay(projectRoot, path.join(root, BIZ_KNOWLEDGE_MANIFEST));
@@ -18,12 +28,12 @@ export function listKnowledge(projectRoot, subject) {
           const { kind, form, appliesWhen } = knowledgeSource(root, entry.file, projectRoot);
           result.enabled.push({ ...ref, kind, form, applies_when: appliesWhen });
         } catch (error) {
-          result.issues.push({path: ref.path, code: 'knowledge_unavailable', message: error.message});
+          result.issues.push(classifyKnowledgeIssue(ref.path, error));
         }
       }
     }
   } catch (error) {
-    result.issues.push({ path: manifest, code: 'knowledge_unavailable', message: error.message });
+    result.issues.push(classifyKnowledgeIssue(manifest, error));
   }
   return { status: result.issues.length ? 'incomplete' : 'ok', ...result };
 }
