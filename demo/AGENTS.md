@@ -51,7 +51,7 @@
 
 所有产品修改默认消费开头的前门顺序，普通自然语言、维护、补测试同样适用；只有真实用户明确豁免才跳过。先答本轮**范围**与**验收语义**两问；「不改实现」只回答范围，不免除验收语义。判类前**先查已有依据**（既有 acceptance、蓝图、[doc/module-catalog.yaml](doc/module-catalog.yaml)、约束知识及源码），查到即复用并写明引用；查完仍存在影响断言或交付的语义缺口时，**只就该缺口**问用户。机器从事实派生外框，不能只填档位名，不新增分类命令/模型/表单/确认，不按行数或文件数分类。规则、判例、用户覆盖与 unknown 恢复只维护在[统一入口规则](framework/docs/operations/project-entry.md)。编辑 hook 保留 framework 发布件保护及适用的受管写界。Shell、脚本和场外进程依赖执行环境隔离。真实能力见 [adapter 说明](framework/agents/README.md#前门规则与真实客户端证据)。用户可升/降档、限定验证；真实 user 原文及请求边界优先，assistant 转述/引用/代码块不授豁免。默认豁免限本请求与续作，新请求恢复 Maison；明确本会话豁免才扩大，撤销即恢复。无固定选择仅新依据或有据纠错能双向调整，保留代码、有效证据及真实 FAIL；未执行不作 PASS，权限/秘密/不可逆动作/硬预算沿原边界。新完整开发请求返回 unknown 时，按入口给出的完整设计步骤继续；同一作者可在启动前补事实后调用同一入口，不等待用户、不新增分类轮次。仅设计、局部验证、真实用户指定与已有 run 仍沿原终点。
 
-**按起步深度交付**：特别简单直接修改。小型的短蓝图记录改动点、可观察验收、已知文件与必要局部选择。小型、中型与复杂需求共用蓝图协议和同版八章稿。独立方先读原始来源确定可观察结果，再对照同版设计一次。设计对照提供具体差距和关闭条件，产品写入按当前有效授权和必要设计依据进行。新事实可使短蓝图在原路径扩充，用户固定外框时按原范围处理。各档根据实际影响运行编译、架构、适用专项和独立核验。
+**按起步深度交付**：特别简单直接修改。小型的短蓝图记录改动点、可观察验收、已知文件与必要局部选择。小型、中型与复杂需求共用蓝图协议和同版八章稿。独立方先读原始来源确定可观察结果，再对照同版设计一次。设计对照提供具体差距和关闭条件，产品写入按当前有效授权和必要设计依据进行。新事实可使短蓝图在原路径扩充，用户固定外框时按原范围处理。各档根据实际影响运行编译、架构、适用专项和独立核验。Story 按真实用户要求和已启用项目规则确定本单义务（含特别简单、普通本地请求），以已核实的实际成文原件为依据；仅供成文的原件不扩大工程义务。当前稿件须通过实际收件及适用专业校验和独审，归档须有明确同单授权。直接无 Goal 的 Story 原责任方反馈由原主 Agent 沿同一原请求处理、提交处理事实并续办；已有 Goal 由原工作循环交回实际有权方。见[统一本单交付入口](framework/docs/operations/project-entry.md#本单-story-交付决定)。
 
 **主 Agent 的前置责任**：把本次请求接入对应执行路径。同一交付单元的下游产出必须以**已具备的上游依据和有效范围**为输入——不得边补前置边提前施工，不得要求设计追认已写好的实现。**委派不豁免你**：子 Agent 的边界是它那个 Skill 的边界，不解除你自己的前置责任。已有有效输入与证据按规则复用，缺口交回责任方。compile/request/设计入口从可用原生环境自动核真实 user、会话与项目，不要求先编辑或手配引用；已有原 request/Goal 或显式交接沿返回的 `session_ref` 原样传给 `--session-ref`（支持 JSONL/DSH 消息引用及 OpenCode 原生 SQLite 引用），追加消息不换原锚，自动准备同 schema request，不手写 JSON/假 Feature/内部脚本，细则见 [request CLI](framework/docs/operations/request-harness.md)。**准备工作（读代码、看截图、查依据）可以并行**，禁的只是依赖未满足就提前施工。**局部 review / UT / testing 请求**先按终点用共享方法；只审查/解释/设计用例不要求 request、facts 或报告，实际写/跑测试或要求 checker 校验报告才走 request，不强迫建蓝图或 Feature；**无 Feature 的独立测试请求，落笔写测试之前完成载体与允许写界准备；自动准备并入首次能力调用**，显式 request-file 仍可先跑 `--prepare-request`；**正式工作单元内的测试沿本单元有效范围和当前候选执行**，不得把正式交付中的测试拆成独立请求。**恢复已有任务**复用既有有效范围与证据，不因本节重跑完整链。任何需要编译或跑测试的校验一律经框架执行器（纯编译用 `npm run compile`，测试用专项 request CLI）；不裸调 hvigor，也不引导用户去运行宿主自带脚本。执行器会从 `framework.local.json` 补齐工具链环境（`DEVECO_SDK_HOME` / JBR）——裸调不会执行这段补齐逻辑，`framework/` 只读保护始终优先。
 
@@ -86,7 +86,6 @@
 | 局部实现、审查、业务 UT、真机 | [coding、code-review、business-ut、device-testing](framework/docs/operations/request-harness.md) |
 
 
-<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION 850956cf8131cd7a534d65ce854d46cfab79de41e4ab2e483dc75b9d0250304f -->
 ### 实例扩展 Skill
 
 调用对应桥接入口先准备本工作区，再读取插件 Skill。
@@ -103,10 +102,7 @@
 | devops | [doc/extensions/devops/base/hooks/shared/story-update-entry.md](<doc/extensions/devops/base/hooks/shared/story-update-entry.md>) | 开发或更新一张需求单，先查原运行。首次绑定前按已装 Story 的材料确认段取件盘点，已有本轮答复直接用。完整开发继续原请求，只有单独取件才到此结束。 |
 | devops | [doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md](<doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md>) | 在决定或直改前打开本行指引，按适用范围直接以 UTF-8 读启用原文与末尾例外（只读角色用获准文件读取工具）；取 `/devops/base/` 前目录代入 `<ext>/devops/knowledge/manifest.yaml` |
 | devops | [doc/extensions/devops/base/hooks/shared/usage-entry.md](<doc/extensions/devops/base/hooks/shared/usage-entry.md>) | 正式交付或相关提交前由主会话按已装 Story Skill 的使用记录段结算。 |
-<!-- /agent-maison:instance-extension:EXTENSION_SKILL_SECTION -->
 
-
-<!-- agent-maison:instance-extension:COMPONENT_DESIGN_KNOWLEDGE e074c7403832e56727d4b19b7328a06333e8f378a6c4ac254696aa002cfc43ce -->
 ### component-design 设计前知识
 
 动笔前读取适用原文；索引/候选不是事实确认或已读证明。维护写入须沿原授权与时点，不在 run 内擅自刷新图谱。
@@ -121,12 +117,11 @@
 - `framework/profiles/hmos-app/skills/README.md` — 当前 profile 知识与 Skill 资产协议
 - `<module>/code-graph.yaml` — 按相关模块替换 <module>；无图回源码，不自动建图（文件缺失 / 未启用；不声称已消费）
 - component-design knowledge：未声明可选 profile 资产。
-<!-- /agent-maison:instance-extension:COMPONENT_DESIGN_KNOWLEDGE -->
 > **catalog-bootstrap（catalog+glossary）**：正式需求的术语消歧与模块 Scope 消费相应资料；独立编译不要求先建 Catalog/Glossary，专项请求只补实际缺少的输入。
 
 **执行规则**：按当前真实问题读取适用Skill方法；条件加载资料只在触发时读。phase选择工具检查族，不是作者资格。工作单元作者持续修实现与测试输入，正式检查、核验与完成原件由原producer/writer产生。
 
-**作者与核验职责**。独立方先据原始来源确定可观察预期，再核对当前设计和候选。原单元作者收到具体差距、原件和关闭条件，在实际写界内继续。主会话负责接入、执行入口命令、观察和汇报。
+**作者与核验职责**。独立方先据原始用户来源和实际明确指认规范确定可观察预期，再核对当前设计和候选，并从本次签发的当前工程共享知识查阅原件、独立判断适用性。项目将共同查阅的工程规则与作者操作指导分开；知识不自行增加用户承诺。原单元作者收到具体差距、原件和关闭条件，在实际写界内继续。主会话负责接入、执行入口命令、观察和汇报。相关工程知识换版时，仍在办理的原请求重核受影响的独立结论，保留由当前原件支持的工程结果。
 
 **实例扩展与生命周期钩子**：通过 `/extension` 安装和管理业务 Skill、知识与阶段钩子。各插件位于 `doc/extensions/<插件ID>/`，宿主选择记录在扩展根的 `manifest.yaml`（由 `paths.extension_dir` 配置）。协议见 reference。
 

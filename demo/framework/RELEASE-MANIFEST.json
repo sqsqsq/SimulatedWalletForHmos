@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "version": "3.1.0",
-  "source_commit": "7ab78b7598a9899b6f2ec64be88888555a1dcb65",
-  "built_at": "2026-12-22T02:09:16.328Z",
+  "source_commit": "f9d1757f24468dd97398cff90a085450acc809a2",
+  "built_at": "2026-12-22T09:56:04.151Z",
   "files": [
     {
       "path": "MIGRATION.md",
@@ -514,7 +514,7 @@
     },
     {
       "path": "docs/evolution/extension-protocol-v1.md",
-      "sha256": "b773b55511b0e070595a79a92f4c5fb88061352ea32cf7e2bc6655f0db315c10"
+      "sha256": "2c4dbd672170927f6c4068ec341ae09a5ba1b84c37bc88fd63e8b55d9274cfd5"
     },
     {
       "path": "docs/modality-framework-roadmap.md",
@@ -530,7 +530,7 @@
     },
     {
       "path": "docs/operations/component-design-host-adaptation.md",
-      "sha256": "a275285ee5f84ad41363f8dcd10e3ba7e8d10e501de3ea7d04c05b89d11ec60d"
+      "sha256": "0ab6c91647888e4a6e8f7ce8098619b0312aae920750de7ddc6bf19e98220543"
     },
     {
       "path": "docs/operations/goal-mode-runbook.md",
@@ -542,7 +542,7 @@
     },
     {
       "path": "docs/operations/project-entry.md",
-      "sha256": "0a3da9c5565791ec0f9b0aae6ab1644aa01ecb8ef809abaa3fa70964a5319666"
+      "sha256": "1b90c0e0ee4169578ba071529bf7d8e66ad1b381e91bb4d97b52099b63b2f5c3"
     },
     {
       "path": "docs/operations/release-checklist.md",
@@ -886,7 +886,7 @@
     },
     {
       "path": "harness/scripts/goal-phase-runtime.ts",
-      "sha256": "5902cb7be3563cfa46f755792cb13468084c37db3e75c7468d4bcdd4c4619b75"
+      "sha256": "fb49788c577ae9fce13a72323977d773241456c9a7354e2a96253e7dbd2afa8d"
     },
     {
       "path": "harness/scripts/goal-runner.ts",
@@ -958,7 +958,7 @@
     },
     {
       "path": "harness/scripts/utils/adapter-model.ts",
-      "sha256": "4d9f92388c4beb184c36569e0083d50ab55c14d4eeceddf543d5a4a181c9d73b"
+      "sha256": "58875bde85944b012cfc2926b1aa59d2d8177d09634705eab542371b9775f40e"
     },
     {
       "path": "harness/scripts/utils/adhoc-canonical-paths.ts",
@@ -1430,7 +1430,7 @@
     },
     {
       "path": "harness/scripts/utils/design-publication.ts",
-      "sha256": "2d804780ec916011c485243d13c2aaf03572a23fcc8543b9ad17ba3fa74632c0"
+      "sha256": "147430e146b9b978d83cd4ef6a2921b2fc4b65566e4c80df1d9577d8d3cb31f5"
     },
     {
       "path": "harness/scripts/utils/design-questioning-construction.ts",
@@ -1442,7 +1442,7 @@
     },
     {
       "path": "harness/scripts/utils/design-repair-unattended.ts",
-      "sha256": "af2e6c35f6f31585286bbc95f8bdb5420216af373d6149b98842274220b09f4b"
+      "sha256": "1bcb0e37daf94537a0772dcc2f6c12e19f9b0e7ae223b0c7e98cba98c47a16c4"
     },
     {
       "path": "harness/scripts/utils/design-source-acquisition.ts",
@@ -1486,7 +1486,7 @@
     },
     {
       "path": "harness/scripts/utils/direct-design-publication.ts",
-      "sha256": "bf00d18e2f4929e341a13a09eee9ff7e2c788317c21f5cb667e48cfaa9abd03a"
+      "sha256": "e20885ebd0ca4a2b0f8858f6b9e5d70db18810f60cfe8542d820838326d81762"
     },
     {
       "path": "harness/scripts/utils/doc-freshness.ts",
@@ -1658,7 +1658,7 @@
     },
     {
       "path": "harness/scripts/utils/goal-phase-executor.ts",
-      "sha256": "756a18aeda7429ee3dca2e0ddc3136f04d0b920cebdb0d9fe290c4c8db9a8507"
+      "sha256": "1bcc34ffb4a05238a85b3fbfdbbca183576986f6ff2808ac410e44e2e4680cf1"
     },
     {
       "path": "harness/scripts/utils/goal-phase-runtime.ts",
@@ -1782,7 +1782,7 @@
     },
     {
       "path": "harness/scripts/utils/independent-request-observations.ts",
-      "sha256": "06a6479bf5c2fbb856abc4ac6ea65cfa3de62b4cb23aab077c6ce18d902d05cd"
+      "sha256": "4221043a16f9e0bfb260e452f8391926c17f806436e50e06f0ceea9a822cafac"
     },
     {
       "path": "harness/scripts/utils/index.ts",
@@ -1806,7 +1806,7 @@
     },
     {
       "path": "harness/scripts/utils/initial-design-delivery.ts",
-      "sha256": "48d14f3c618e911348fd4bebe8a0061589594351c5dc959475ed1bd0a936d6c5"
+      "sha256": "a73c52dfbbd09138892241f6052bf9a6b355c96be89ede6a03b39ad454ad6623"
     },
     {
       "path": "harness/scripts/utils/instance-skill-bridge.ts",
@@ -1974,7 +1974,7 @@
     },
     {
       "path": "harness/scripts/utils/request-intake.ts",
-      "sha256": "12989212a2dbbce694e8e08a29cbf83439a11c668c740d770ab62161aea8db47"
+      "sha256": "d1a1f2af07732c0c8900b87165b2c5355331396226a0090dc7ec1ce8fd9d733d"
     },
     {
       "path": "harness/scripts/utils/request-phase.ts",
@@ -2041,12 +2041,16 @@
       "sha256": "1112d968b465f433f876e83010d83554dac8605ceb427a0570ba8d6b9324c42d"
     },
     {
+      "path": "harness/scripts/utils/story-correction-progress.ts",
+      "sha256": "f2e0d37ad2c65dda44bd621a84fc70c05b7531a1e62958a5602ddb47c1556bed"
+    },
+    {
       "path": "harness/scripts/utils/story-local-tool.ts",
       "sha256": "202670afd7a10b6a7bc7c7405ffc0e00d04d3805a5c28f3a91f7d75ac6193ebe"
     },
     {
       "path": "harness/scripts/utils/story-publication-artifacts.ts",
-      "sha256": "2350e5aebbcfed28f4fe0275baa574a78a706023110c3923950bd9f325bf3db1"
+      "sha256": "e40eb64b99b2518e5fe8edc424e3a10ab8ba453bfb608e79700db128b1d2fbdd"
     },
     {
       "path": "harness/scripts/utils/story-publication-reply.ts",
@@ -2054,11 +2058,19 @@
     },
     {
       "path": "harness/scripts/utils/story-publication-review.ts",
-      "sha256": "d7bf76872f4ea32c558c66f2edd3e3cc3df9a0e44ad00097cd7156c4216d410a"
+      "sha256": "fca34f35b67730dbbf8be047e439781a860aaaa87780d3b9c449c1be6287f717"
     },
     {
       "path": "harness/scripts/utils/story-publication-validation.ts",
       "sha256": "b0d7ab52882125659c3cc5504e1f174d7b8304749277f6cac187b8a92f65cb65"
+    },
+    {
+      "path": "harness/scripts/utils/story-review-access.ts",
+      "sha256": "5944b1ac6bf3f4c0cdb60c89dd6ac92fb4aeacce6b2cd65ea4d319e5d8338452"
+    },
+    {
+      "path": "harness/scripts/utils/story-review-observations.ts",
+      "sha256": "7aed6b34e1bf8110bc46f03aeafc8b369c75e50918976ed5433080436e65110a"
     },
     {
       "path": "harness/scripts/utils/summary-blockers.ts",
@@ -2138,7 +2150,7 @@
     },
     {
       "path": "harness/scripts/utils/work-unit-completion.ts",
-      "sha256": "6b1eb8ee815419d86abf43043992251b685813fc9581e88d2647e02ff527c054"
+      "sha256": "65433c118d17fd3b30dde3f5328ea40c19b16a85d93bf3f77ec801050e91665d"
     },
     {
       "path": "harness/scripts/utils/work-unit-construction.ts",

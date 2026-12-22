@@ -110,7 +110,7 @@ function authoredMarkdownProse(text: string): string {
     .replace(/^[\x20\t]*(?:>|&gt;).*|^(?: {4}|\t).*/gm, '\n');
 }
 
-function unquotedDesignText(text: string, locator?: string): string {
+export function unquotedDesignText(text: string, locator?: string): string {
   const prose = authoredMarkdownProse(text);
   if (locator === undefined) return prose.replace(designQuotedSpans, '\n');
   return prose.replace(designLocatorQuotedSpans, (span: string, backticks?: string) => {

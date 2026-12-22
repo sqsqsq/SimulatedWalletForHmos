@@ -6,6 +6,10 @@ import { parseStoryReplyObject } from './story-publication-reply';
 import { realProjectPath } from './project-relative-path';
 import { stableStringify } from './evidence-bytes';
 import type { DesignRepairInvokeOutcome } from './design-repair-unattended';
+import type { StoryReviewAccess } from './story-review-access';
+
+export { storyReviewProjection, publicationReviewObservationIssues } from './story-review-observations';
+export type { StoryReviewProjection, StoryReviewSubject } from './story-review-observations';
 
 export interface PublicationFinding {
   kind: 'counterexample' | 'missing_evidence';
@@ -32,7 +36,15 @@ export interface PublicationInvocationEvidence {
   provider_session_id?: string;
 }
 
-export type PublicationVerdict = { status: 'ready' | 'needs_owner' | 'waiting'; findings: PublicationFinding[] };
+export interface PublicationObservation {
+  subject: string;
+  basis: 'source' | 'display';
+  evidence: string[];
+  finding: string;
+}
+
+export type PublicationVerdict = { status: 'ready' | 'needs_owner' | 'waiting'; findings: PublicationFinding[];
+  observations?: PublicationObservation[]; invalid_observations?: true };
 export interface PublicationFeedback {
   feedback_invoke_id: string;
   role: 'author' | 'verifier';
@@ -51,6 +63,8 @@ export interface PublicationFeedback {
 export interface PublicationReview extends PublicationInvocationEvidence {
   scope_sha256: string;
   verdict: PublicationVerdict;
+  access?: StoryReviewAccess;
+  incomplete?: { findings: PublicationFinding[]; retried: boolean };
 }
 
 const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
@@ -75,7 +89,21 @@ export function parsePublicationVerdict(output: string | undefined, role: 'autho
     if (raw.status === 'ready' && findings.length || raw.status !== 'ready' && !findings.length) return undefined;
     if (role === 'verifier' && raw.status === 'waiting' && findings.some(finding => finding.kind !== 'missing_evidence')) return undefined;
     if (role === 'verifier' && raw.status === 'needs_owner' && !findings.some(finding => finding.kind === 'counterexample')) return undefined;
-    return { status: raw.status, findings };
+    const verdict: PublicationVerdict = { status: raw.status, findings };
+    if (role === 'verifier' && raw.observations !== undefined) {
+      verdict.observations = [];
+      if (!Array.isArray(raw.observations)) verdict.invalid_observations = true;
+      else for (const item of raw.observations) {
+        const row = asRecord(item);
+        if (!row || !nonempty(row.subject) || (row.basis !== 'source' && row.basis !== 'display')
+          || !strings(row.evidence) || !row.evidence.length || !nonempty(row.finding)) {
+          verdict.invalid_observations = true;
+          continue;
+        }
+        verdict.observations.push({ subject: row.subject, basis: row.basis, evidence: row.evidence, finding: row.finding });
+      }
+    }
+    return verdict;
   } catch { return undefined; }
 }
 

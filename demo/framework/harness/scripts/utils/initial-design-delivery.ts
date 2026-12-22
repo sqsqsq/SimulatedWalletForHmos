@@ -40,7 +40,7 @@ import { invocationCompleted } from './invocation-completion';
 import { assessDesignQuestioning, renderDesignAuthorityBoundary, writeBackAdmission, refreshBlueprintFingerprints, latestUsableDesignQuestioning, publishedDesignQuestioning, publishBlueprintQuestioning } from './design-repair-unattended';
 import { prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from './blueprint-discovery';
 import { readCurrentDispositionInput } from './current-disposition-input';
-import { currentReadySetForProjection, readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns } from './work-unit-completion';
+import { currentReadySetForProjection, readWorkUnitCompletion, readWorkUnitExpectations, readWorkUnitOwnedRuns, type WorkUnitCompletion } from './work-unit-completion';
 import type { IndependentDesignComparison } from './independent-request-observations';
 import { isBlockingCheck, isRequiredCheckGap, resolveCurrentDisposition, type CurrentDisposition, type CurrentDispositionProblem } from './check-disposition';
 import { resolveBlockerActionability } from './goal-failure-classifier';
@@ -937,7 +937,7 @@ export function initialDesignAuthorInstruction(input: { projectRoot: string; fra
   const { applyExpectationCorrections, readIndependentRequestExpectations, readIndependentDesignComparison } =
     require('./independent-request-observations') as typeof import('./independent-request-observations');
   const expectations = readIndependentRequestExpectations(projectRoot, manifest);
-  const comparison = readIndependentDesignComparison(projectRoot, manifest, frameworkRoot);
+  const comparison = readIndependentDesignComparison(projectRoot, manifest, undefined, frameworkRoot);
   const items = [...expectations?.items ?? []];
   applyExpectationCorrections(items, items.map((_item, number) => number), comparison?.corrections ?? [], new Set());
   const correctionProblems = comparison?.imageCorrectionProblems;
@@ -1301,7 +1301,8 @@ function initialDesignWriteProblems(projectRoot: string, manifest: InitialDesign
 }
 
 /** Root completion consumes the same design, CU and formal assembly facts as their own endpoints. */
-type InitialDesignCompletionInput = { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation?: InitialDesignObservation };
+type InitialDesignCompletionInput = { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest; observation?: InitialDesignObservation;
+  currentCompletion?: WorkUnitCompletion };
 
 function initialDesignComparisonProblem(input: InitialDesignCompletionInput): CurrentDispositionProblem[] {
   const { initialDesignComparisonKnowledgePending } = require('./independent-request-observations') as typeof import('./independent-request-observations');
@@ -1313,7 +1314,9 @@ function initialDesignComparisonProblem(input: InitialDesignCompletionInput): Cu
 
 export function readInitialDesignCompletionDisposition(input: InitialDesignCompletionInput): CurrentDisposition {
   const writes = [...initialDesignWriteProblems(input.projectRoot, input.manifest), ...initialDesignComparisonProblem(input)];
-  return initialDesignDispositionFromRead(input, writes, readWorkUnitCompletion(input.projectRoot, input.manifest.feature, input.manifest.run_id));
+  const current = input.currentCompletion?.runId === input.manifest.run_id ? input.currentCompletion
+    : readWorkUnitCompletion(input.projectRoot, input.manifest.feature, input.manifest.run_id);
+  return initialDesignDispositionFromRead(input, writes, current);
 }
 
 function initialDesignDispositionFromRead(input: InitialDesignCompletionInput, writes: CurrentDispositionProblem[],
@@ -1361,7 +1364,8 @@ function initialDesignDispositionFromRead(input: InitialDesignCompletionInput, w
 }
 
 /** One original-request projection for status/monitor/assess; none of those consumers schedule work. */
-export function projectInitialDesignDelivery(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest }): InitialDesignDeliveryProjection {
+export function projectInitialDesignDelivery(input: { projectRoot: string; frameworkRoot: string; manifest: InitialDesignGoalManifest;
+  currentCompletion?: WorkUnitCompletion; currentReadySet?: ChangeUnitReadySet }): InitialDesignDeliveryProjection {
   const { projectRoot } = input;
   const manifest = currentOriginalDelivery(projectRoot, input.manifest);
   const runDir = path.resolve(projectRoot, manifest.report_dir);
@@ -1373,8 +1377,9 @@ export function projectInitialDesignDelivery(input: { projectRoot: string; frame
   const source = designEnd ? readInitialDesignSource(projectRoot, input.frameworkRoot, manifest) : undefined;
   const designOnly = source?.intake?.design_intent?.design_only === true && !source.originGap;
   // Derive the authoritative engineering facts first. Reuse its current readiness only for this progress projection.
-  let projectedReadySet: ChangeUnitReadySet | undefined;
-  const current = designOnly ? undefined : readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id, undefined,
+  const currentCompletion = input.currentCompletion?.runId === manifest.run_id ? input.currentCompletion : undefined;
+  let projectedReadySet = currentCompletion && input.currentReadySet;
+  const current = designOnly ? undefined : currentCompletion ?? readWorkUnitCompletion(projectRoot, manifest.feature, manifest.run_id, undefined,
     readySet => { projectedReadySet = readySet; });
   const observed = readInitialDesignDeliveryFromRead({ projectRoot, frameworkRoot: input.frameworkRoot, manifest }, projectedReadySet);
   const comparisonProblems = initialDesignComparisonProblem({ ...input, manifest, observation: observed });

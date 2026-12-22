@@ -21,6 +21,7 @@ import { DESIGN_PUBLICATION_AUTHOR, DESIGN_PUBLICATION_VERIFIER, deliverDesignPu
 import type { WorkUnitExecutionContext } from './goal-phase-executor';
 import { independentNativeFinal } from './independent-request-observations';
 import { stableStringify } from './evidence-bytes';
+import { storyReviewAccessForInvocation, storyReviewCapability } from './story-review-access';
 
 const { nativeStore } = require('../../../agents/shared/native-request.cjs') as { nativeStore(file: string): string };
 
@@ -181,6 +182,7 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
       const binding = phaseBindingCapture(context, original);
       const readonly = verifier && (supportsNativeReadonlyInvocation(adapter) || !hasReadonlySnapshotScope(original.request));
       const log = path.join(dir, 'agent-output.log');
+      let actualPlan: ReturnType<typeof resolveHeadlessInvokePlan> | undefined;
       const invokeNative = async () => {
         let plan: ReturnType<typeof resolveHeadlessInvokePlan>;
         try {
@@ -188,6 +190,7 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
             PROJECT_ROOT: projectRoot, FRAMEWORK_ROOT: frameworkRoot, FEATURE: blueprintId, PHASE: phase,
             SKILL_PATH: path.join(frameworkRoot, 'skills', 'project', 'component-design', 'SKILL.md') }, model);
           plan = withNativeReadonlyPlan(verifier ? withVerifierImageInputs(nativePlan, projectRoot, guard.imageInputs) : nativePlan, frameworkRoot, readonly);
+          actualPlan = plan;
         } catch (error) {
           if (adapter !== 'deepseek-harness') throw error;
           return { exitCode: 1, stdout: '', stderr: dshManagedPreflightFailure(executionRole, error), command: 'dsh', skipped: true };
@@ -214,6 +217,8 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
         && completedInvocationWritePaths(projectRoot, adapter, raw).size === 0;
       const report = path.join(dir, 'design-result.json');
       const preflight = managedDshPreflightDetail(result);
+      const storyReviewAccess = verifier && verified && roleSessionValid && invocationCompleted(result)
+        ? storyReviewAccessForInvocation(original.request, session, raw, actualPlan?.argv) : undefined;
       const outcome: PublicationInvocationOutcome = { started: !result.skipped, ok: invocationCompleted(result) && verified && roleSessionValid,
         ...(result.skipped ? { skipped: true, status: 'waiting' as const } : {}),
         detail: !roleSessionValid ? '本单专业写作和独立审读不能共用原生会话。'
@@ -222,6 +227,7 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
           : verifier && !verified ? '本单独立审读缺少准确原生结论、独立身份或有效只读交回。'
             : verifier ? '独立业务稿审读交回' : '专用业务写作交回'),
         output: result.skipped ? undefined : output, invokeId, preSnapshot: guard.pre, bindingSnapshot, postSnapshot: post,
+        ...(storyReviewAccess ? { storyReviewAccess } : {}),
         ...(session ? { providerSessionId: session } : {}), reportRef: relative(projectRoot, report) };
       fs.writeFileSync(report, JSON.stringify({ outcome, nativeSessionRebuildReason: result.nativeSessionRebuildReason,
         ...(preflight ? { request_sha256: original.reference.sha256 } : {}) }) + '\n', { flag: 'wx' });
@@ -232,6 +238,10 @@ export async function deliverDirectDesignPublication(input: DesignPublicationReq
       && isRecoverableProviderSessionReason(returned.rebuildReason)) return (await invoke()).outcome;
     return returned.outcome;
   };
-  return await deliverDesignPublication(input, input.beforeConstruction ? 'construction' : 'direct', executor(DESIGN_PUBLICATION_AUTHOR),
+  const reviewCapability = () => {
+    const reader = directInvocations(input, runtimeDir, DESIGN_PUBLICATION_VERIFIER)[0]?.request.context;
+    return reader && storyReviewCapability(reader.adapter, reader.adapterModel);
+  };
+  return await deliverDesignPublication({ ...input, reviewRestart: true, reviewCapability }, input.beforeConstruction ? 'construction' : 'direct', executor(DESIGN_PUBLICATION_AUTHOR),
     runtimeDir, executor(DESIGN_PUBLICATION_VERIFIER));
 }

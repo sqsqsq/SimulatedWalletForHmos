@@ -1,5 +1,5 @@
 import type { HeadlessInvokePlan, AgentInvokeOptions, AgentInvokeResult } from './agent-invoke';
-import { DSH_CONTEXT_WINDOW_REBUILD_REASON, invokeAgentHeadless, isRecoverableProviderSessionReason, readProviderSessionId,
+import { agentEventsLogPath, DSH_CONTEXT_WINDOW_REBUILD_REASON, invokeAgentHeadless, isRecoverableProviderSessionReason, readProviderSessionId,
   providerSessionRebuildReason, supportsNativeReadonlyInvocation, withNativeReadonlyPlan, withVerifierImageInputs } from './agent-invoke';
 import { invocationCompleted, invocationWaitingDetail, managedDshPreflightDetail } from './invocation-completion';
 import { dshManagedPreflightFailure } from './adapter-model';
@@ -15,6 +15,7 @@ import { executionRequestForInvoke, hasReadonlySnapshotScope, managedWriteReques
 import { createCodexTerminalScanner, extractProviderSessionId, isProviderToolResult, resolveTerminalEventParser } from './codex-terminal-events';
 import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots } from './phase-write-boundary';
 import { problemIdentity, type CompletionEvaluation } from './goal-failure-classifier';
+import { storyReviewAccessForInvocation, type StoryReviewAccess } from './story-review-access';
 
 export interface StoryToolGrant {
   readonly plugin_id: string;
@@ -114,6 +115,7 @@ export interface GoalPhaseExecutorResult {
   readonly nativeSessionRebuildReason?: string;
   readonly readonly_enforced?: boolean;
   readonly readonly_diagnostic?: string;
+  readonly storyReviewAccess?: StoryReviewAccess;
 }
 
 export interface GoalPhaseExecutor {
@@ -478,8 +480,17 @@ export class DetachedGoalPhaseExecutor implements GoalPhaseExecutor {
       && (event.invoke_id === originalRequest?.request.invoke_id || event.invoke_id === context.attemptId || event.invoke_id === `${context.phase}-${context.attemptId}`));
     if (interrupted && !invocationCompleted(result)) result = { ...result, interrupted: true };
     const waitingDetail = invocationWaitingDetail(result);
+    let storyReviewAccess: StoryReviewAccess | undefined;
+    if (context.phase === 'design-publication-verifier' && originalRequest && invocationCompleted(result)) {
+      let raw = result.stdout;
+      try {
+        if (options.outputLogPath) raw = fs.readFileSync(agentEventsLogPath(options.outputLogPath), 'utf8');
+      } catch { /* Missing event originals cannot supply additional native observations. */ }
+      storyReviewAccess = storyReviewAccessForInvocation(originalRequest.request, result.provider_session_id, raw, plan.argv);
+    }
     return {
       ...result,
+      ...(storyReviewAccess ? { storyReviewAccess } : {}),
       status: waitingDetail || result.interrupted && !invocationCompleted(result) ? 'waiting' : invocationCompleted(result) ? 'passed' : 'failed',
       ...(waitingDetail ? { details: waitingDetail } : result.interrupted ? { details: '当前执行已中断；实际调用流和合法成果已保留，可按原请求继续。' } : {}),
       phase: context.phase,

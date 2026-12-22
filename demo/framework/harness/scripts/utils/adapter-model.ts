@@ -211,7 +211,7 @@ export function dshSourceMetadata(file: string, pin: AdapterModelPin): { provide
 }
 
 /** Freeze only non-secret provider/model declarations inside the existing pin. */
-function dshRouteIdentity(provider: any, model: any): string {
+export function dshRouteIdentity(provider: any, model: any): string {
   return createHash('sha256').update(JSON.stringify({ api: provider?.api, baseURL: provider?.baseURL,
     apiKeyEnv: provider?.apiKeyEnv, contextWindow: model?.contextWindow, input: model?.input })).digest('hex');
 }

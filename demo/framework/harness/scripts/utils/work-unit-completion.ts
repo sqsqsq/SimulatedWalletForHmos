@@ -365,7 +365,7 @@ export function captureWorkUnitCandidate(projectRoot: string, feature: string, r
 function rootInputs(projectRoot: string, manifest: InitialDesignGoalManifest) {
   const { readIndependentRequestExpectations, readIndependentDesignComparison, applyExpectationCorrections } = require('./independent-request-observations') as typeof import('./independent-request-observations');
   const expected = readIndependentRequestExpectations(projectRoot, manifest);
-  const comparison = expected && readIndependentDesignComparison(projectRoot, manifest);
+  const comparison = expected && readIndependentDesignComparison(projectRoot, manifest, expected);
   const expectations = [...expected?.items ?? []];
   const corrections = comparison?.corrections ?? [];
   const applied = new Set<string>();

@@ -761,8 +761,9 @@ export function resolveIndependentDesignOwnership(count: number, blueprint: Blue
 }
 
 export function readIndependentDesignComparison(projectRoot: string, manifest: InitialDesignGoalManifest,
-  frameworkRoot = resolveProbeFrameworkRoot(projectRoot)): IndependentDesignComparison | undefined {
-  const expectations = readIndependentRequestExpectations(projectRoot, manifest);
+  currentExpectations?: IndependentRequestExpectations, frameworkRoot = resolveProbeFrameworkRoot(projectRoot)): IndependentDesignComparison | undefined {
+  // A caller may supply the original expectations it has just read in the same synchronous observation.
+  const expectations = currentExpectations ?? readIndependentRequestExpectations(projectRoot, manifest);
   if (!expectations) return;
   try {
     const current = independentComparisonMaterial(projectRoot, manifest, expectations, [], frameworkRoot);
@@ -938,7 +939,7 @@ export function initialDesignComparisonKnowledgePending(projectRoot: string, fra
   try {
     const { initialDesignVerificationOnly, readInitialDesignRequest } = require('./initial-design-delivery') as typeof import('./initial-design-delivery');
     if (initialDesignVerificationOnly(manifest) || readInitialDesignRequest(projectRoot, frameworkRoot, manifest)?.frame === 'trivial') return false;
-    const comparison = readIndependentDesignComparison(projectRoot, manifest, frameworkRoot);
+    const comparison = readIndependentDesignComparison(projectRoot, manifest, undefined, frameworkRoot);
     if (comparison) return comparison.knowledgeCurrent === false;
     const { blueprint } = loadCanonicalBlueprint(projectRoot, manifest.feature);
     const knowledge = readExtensionVerifierKnowledge(projectRoot, frameworkRoot, designVerifierKnowledgePhases(projectRoot, frameworkRoot, manifest, blueprint));
