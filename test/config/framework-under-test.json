@@ -1,7 +1,7 @@
 {
-    "release_commit":  "5a58da9b8263a945a27fd9cc778eed703caa10fb",
+    "release_commit":  "bf42249ca3b35c4419520c96d9a899a0ded8f15e",
     "framework_path":  "demo/framework",
-    "tree_oid":  "e8185aac1b88d1d6c57f61a4754c9d91515db0d4",
+    "tree_oid":  "d2f4db1d9fa313c7113be95e1ab940c5b78ec16c",
     "local_patch":  null,
     "materialized_adapters":  [
                                   "deepseek-harness"
