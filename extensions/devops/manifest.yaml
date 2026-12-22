@@ -72,6 +72,7 @@ bindings:
     enabled_by_default: false
     validation_inputs:
       - base/skills/story/contracts/story-chapters.json
+      - base/skills/story/scripts/core/story-acceptance.mjs
       - base/skills/story/scripts/core/story-check.mjs
       - base/skills/story/scripts/core/story-doc.mjs
       - base/skills/story/scripts/core/figures.mjs

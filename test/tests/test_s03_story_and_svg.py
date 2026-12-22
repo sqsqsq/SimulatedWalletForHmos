@@ -1442,3 +1442,262 @@ class StoryDraft(unittest.TestCase):
                 self.assertEqual(["BD-7"], res["parsedWithBp"]["applicable_acceptance_ids"])
                 self.assertTrue(res["parsedWithBp"]["scope_reason"])
                 self.assertNotEqual(res["scopeBefore"], res["scopeAfter"], "修改 validation_inputs 必须使旧校验 scope_sha256 失效")
+
+    def test_s05_r04_r10_r11_r12_unified_acceptance_svg_scope_svg_only_and_pure_closure(self):
+        """S05/R04/R10/R11/R12：统一验收提取（仅流/仅边界/排除verification_refs与无关参考件/歧义）、无跳级重号反例、SVG交付域引用、无sharp仅SVG分支与五条纯路径零framework-access闭环。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            harness = root / "framework/harness"
+            ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
+            for bind in ("story-policy", "story-validation"):
+                en = subprocess.run(["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
+                                     "enable", "--project-root", str(root), "--ability", "devops", "--binding", bind],
+                                    cwd=str(harness), capture_output=True, text=True, encoding="utf8")
+                self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+
+            # 1) 静态验证五条纯路径（取材、成文、校验、图形工具、知识）均零传递依赖 framework-access / feature-paths，且 validation_inputs 精确覆盖校验闭包
+            ext_root = root / "doc/extensions/devops"
+            def static_closure(rel_entry: str) -> set[str]:
+                seen, stack = set(), [(ext_root / rel_entry).resolve()]
+                while stack:
+                    cur = stack.pop()
+                    if cur in seen or not cur.exists():
+                        continue
+                    seen.add(cur)
+                    for m in re.finditer(r"(?:from|import)\s*\(?['\"](\.[^'\"]+)['\"]", cur.read_text(encoding="utf8")):
+                        tgt = (cur.parent / m.group(1)).resolve()
+                        if tgt.exists():
+                            stack.append(tgt)
+                return {p.relative_to(ext_root.resolve()).as_posix() for p in seen}
+
+            for pure_entry in (
+                "base/hooks/blueprint/fetch-source.mjs",
+                "base/hooks/blueprint/story-validate.mjs",
+                "base/hooks/blueprint/story-tool.mjs",
+                "base/hooks/shared/knowledge-task.mjs",
+                "base/skills/story/scripts/core/story-doc.mjs",
+                "base/skills/story/scripts/core/story-acceptance.mjs",
+                "base/skills/story/scripts/core/figures.mjs",
+            ):
+                cl = static_closure(pure_entry)
+                self.assertFalse(any("framework-access" in x or "feature-paths" in x for x in cl), f"{pure_entry} 误带宿主加载器：{cl}")
+
+            import yaml
+            mf = yaml.safe_load((ext_root / "manifest.yaml").read_text(encoding="utf8"))
+            declared_val_inputs = set(mf["bindings"]["story-validation"]["validation_inputs"])
+            actual_val_deps = (static_closure("base/hooks/blueprint/story-validate.mjs") - {"base/hooks/blueprint/story-validate.mjs"}) | {"base/skills/story/contracts/story-chapters.json"}
+            self.assertEqual(actual_val_deps, declared_val_inputs, "manifest.validation_inputs 必须精确等于 story-validate 的真实依赖闭包")
+
+            # 2) 构造含「仅视图内 runtime_data_flows 编号 + 仅 boundaries 编号 + verification_refs（不得作分母）」的正式蓝图，
+            #    以及一份碰巧含同名 design_views 字段的无关参考文档（不得污染分母）
+            bp_rel = "doc/features/FLOWBP/blueprint/component-blueprint.yaml"
+            bp_abs = root / bp_rel
+            bp_abs.parent.mkdir(parents=True, exist_ok=True)
+            bp_doc = {
+                "blueprint_id": "FLOWBP",
+                "component_id": "FLOWBP",
+                "design_views": [{
+                    "view_id": "v1",
+                    "nodes": [{
+                        "node_id": "n-edge",
+                        "verification_refs": ["VR-NOT-AN-ACCEPTANCE-ID"],
+                        "acceptance": {
+                            "criteria": [],
+                            "boundaries": [{"id": "BD-BOUNDARY-1", "condition": "余额不足"}],
+                        },
+                    }],
+                    "runtime_data_flows": [{
+                        "flow_id": "f-sync",
+                        "verification_refs": ["VR-FLOW-ONLY"],
+                        "acceptance": {
+                            "criteria": [{"id": "FL-FLOW-1", "expected_result": "异步回查一致"}],
+                            "boundaries": [{"id": "FL-BOUND-2", "condition": "超时重试"}],
+                        },
+                    }],
+                }],
+            }
+            bp_abs.write_text(yaml.safe_dump(bp_doc, allow_unicode=True, sort_keys=False), encoding="utf8")
+
+            noise_rel = "doc/features/FLOWBP/materials/unrelated-ref.yaml"
+            noise_abs = root / noise_rel
+            noise_abs.parent.mkdir(parents=True, exist_ok=True)
+            noise_abs.write_text(yaml.safe_dump({
+                "blueprint_id": "OTHER-REF",
+                "design_views": [{"view_id": "v9", "nodes": [{"node_id": "n9", "acceptance": {"criteria": [{"id": "NOISE-999"}]}}]}],
+            }, allow_unicode=True), encoding="utf8")
+
+            story_rel = "doc/features/FLOWBP/AR/story.md"
+            story_abs = root / story_rel
+            story_abs.parent.mkdir(parents=True, exist_ok=True)
+            good_story = DRAFT.replace("AC-001", "BD-BOUNDARY-1 / FL-FLOW-1 / FL-BOUND-2")
+            story_abs.write_text(good_story, encoding="utf8")
+
+            # 同层重复编号（无跳级）+ 图题错序稿件
+            dup_story_rel = "doc/features/FLOWBP/AR/story-dup.md"
+            dup_story = good_story.replace(
+                "## 6. 功能说明\n返回首页立即请求，刷新中保留旧值。",
+                "## 6. 功能说明\n### 6.1 发起请求\n说明甲。\n### 6.1 展示结果\n说明乙。\n**图 6-9 错号图**\n```mermaid\nflowchart LR\nA-->B\n```",
+            )
+            (root / dup_story_rel).write_text(dup_story, encoding="utf8")
+
+            # SVG 资源对照：合法片内引用 + 同版授权相对图 vs 越出交付范围 ../../outside.png vs 未声明缺依赖
+            icon_rel = "doc/features/FLOWBP/AR/attachments/icon.png"
+            (root / icon_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / icon_rel).write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
+            svg_ok_rel = "doc/features/FLOWBP/AR/figures/publish/ok.svg"
+            (root / svg_ok_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / svg_ok_rel).write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">'
+                '<defs><linearGradient id="g1"/></defs>'
+                '<rect fill="url(#g1)" width="100" height="60"/>'
+                '<image href="../../attachments/icon.png" width="16" height="16"/>'
+                '</svg>\n',
+                encoding="utf8",
+            )
+            svg_escape_rel = "doc/features/FLOWBP/AR/figures/publish/escape.svg"
+            (root / svg_escape_rel).write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">'
+                '<image href="../../../../outside.png" width="16" height="16"/>'
+                '</svg>\n',
+                encoding="utf8",
+            )
+            svg_undecl_rel = "doc/features/FLOWBP/AR/figures/publish/undecl.svg"
+            (root / svg_undecl_rel).write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">'
+                '<image href="../../attachments/missing.png" width="16" height="16"/>'
+                '</svg>\n',
+                encoding="utf8",
+            )
+
+            req_rel = "doc/reports/request/FLOWBP/component-design/request.json"
+            (root / req_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / req_rel).write_text(json.dumps({"blueprint_id": "FLOWBP"}), encoding="utf8")
+
+            # 3) 通过真实 Maison storyValidationMaterial + runDesignExtensionAction + parseStoryValidationResult 验证
+            probe = native(root, r"""
+              const crypto = require('node:crypto');
+              const valMod = utils('story-publication-validation');
+              const actMod = utils('design-extension-action');
+              const { pathToFileURL } = require('node:url');
+              const sha = rel => crypto.createHash('sha256').update(fs.readFileSync(path.join(projectRoot, rel))).digest('hex');
+
+              (async () => {
+                const sel = valMod.selectStoryValidation(projectRoot, frameworkRoot, 'devops');
+                const [reqRel, bpRel, noiseRel, storyRel, dupRel, iconRel, svgOkRel, svgEscRel, svgUndRel] = args;
+                const bpSha = sha(bpRel), noiseSha = sha(noiseRel);
+
+                async function runVal(docPath, resources, extraSources = []) {
+                  const draft = { basis: 'b1', document: { path: docPath, sha256: sha(docPath) }, resources: resources.map(r => ({ path: r, sha256: sha(r) })), editor_sources: [], view_paths: [] };
+                  const mat = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                    project_root: projectRoot, plugin_id: 'devops', request_file: reqRel,
+                    basis: { kind: 'full', sha256: 'bf1', design: { revision: 1, sha256: bpSha } },
+                    rule_refs: [],
+                    sources: [{ path: bpRel, sha256: bpSha }, { path: noiseRel, sha256: noiseSha }, ...extraSources],
+                    acceptance: { kind: 'from_sources', ids: [] },
+                  }, draft, null);
+                  const raw = await actMod.runDesignExtensionAction(projectRoot, sel.binding, mat.input, {
+                    frameworkRoot, expectedSha256: mat.implementation.script.sha256,
+                    expectedValidationInputs: mat.implementation.validation_inputs,
+                  });
+                  return { mat, raw, parsed: valMod.parseStoryValidationResult(raw, mat) };
+                }
+
+                const okRes = await runVal(storyRel, [svgOkRel, iconRel]);
+                const dupRes = await runVal(dupRel, []);
+                const escRes = await runVal(storyRel, [svgEscRel]);
+                const undRes = await runVal(storyRel, [svgUndRel]);
+
+                // 缺 story-chapters.json 时必须 waiting，不暗读工作区合同
+                const validateFn = (await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/blueprint/story-validate.mjs')).href)).default;
+                const noContract = await validateFn({
+                  project_root: projectRoot, scope_sha256: 's1',
+                  document: { path: storyRel, sha256: sha(storyRel) },
+                  validation_inputs: [],
+                });
+
+                // 改无关运行模块 framework-access.mjs 不改变 scope_sha256；改 story-acceptance.mjs 立即改变 scope_sha256
+                const faPath = path.join(projectRoot, 'doc/extensions/devops/base/hooks/shared/framework-access.mjs');
+                const faOrig = fs.readFileSync(faPath, 'utf8');
+                fs.writeFileSync(faPath, faOrig + '\n// noop\n', 'utf8');
+                const afterFa = (await runVal(storyRel, [svgOkRel, iconRel])).mat.scope_sha256;
+                fs.writeFileSync(faPath, faOrig, 'utf8');
+
+                const accPath = path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/story-acceptance.mjs');
+                const accOrig = fs.readFileSync(accPath, 'utf8');
+                fs.writeFileSync(accPath, accOrig + '\n// changed\n', 'utf8');
+                const afterAcc = (await runVal(storyRel, [svgOkRel, iconRel])).mat.scope_sha256;
+                fs.writeFileSync(accPath, accOrig, 'utf8');
+
+                // story-tool 同口径提取验收编号 + 无 sharp 时 SVG-only 分支成功而 PNG 返回 renderer_unavailable
+                const toolFn = (await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/blueprint/story-tool.mjs')).href)).default;
+                const scratchRel = 'doc/reports/request/FLOWBP/scratch';
+                fs.mkdirSync(path.join(projectRoot, scratchRel), { recursive: true });
+                const preRes = await toolFn({
+                  project_root: projectRoot, output_root: 'doc/features/FLOWBP', document: dupRel, request_file: reqRel,
+                  scratch_dir: scratchRel, input: [dupRel, reqRel, bpRel, noiseRel], output: [scratchRel + '/precheck.json'], allowed_writes: [],
+                });
+                const precheck = JSON.parse(fs.readFileSync(path.join(projectRoot, scratchRel, 'precheck.json'), 'utf8'));
+
+                const srcSvgRel = 'doc/features/FLOWBP/AR/story-src/figures/f1.svg';
+                const srcMmdRel = 'doc/features/FLOWBP/AR/story-src/figures/f1.mmd';
+                fs.mkdirSync(path.dirname(path.join(projectRoot, srcSvgRel)), { recursive: true });
+                fs.writeFileSync(path.join(projectRoot, srcSvgRel), '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><rect width="120" height="60"/></svg>\n', 'utf8');
+                fs.writeFileSync(path.join(projectRoot, srcMmdRel), 'flowchart LR\nA-->B\n', 'utf8');
+                const outSvgRel = 'doc/features/FLOWBP/AR/figures/publish/f1.svg';
+                const svgOnly = await toolFn({
+                  project_root: projectRoot, output_root: 'doc/features/FLOWBP',
+                  input: [srcSvgRel, srcMmdRel], output: [outSvgRel],
+                  allowed_writes: [{ path: outSvgRel, match: 'exact' }],
+                });
+                const outSvgText = fs.readFileSync(path.join(projectRoot, outSvgRel), 'utf8');
+
+                console.log(JSON.stringify({
+                  okParsed: okRes.parsed,
+                  dupParsed: dupRes.parsed,
+                  escParsed: escRes.parsed,
+                  undParsed: undRes.parsed,
+                  noContract,
+                  scopeBase: okRes.mat.scope_sha256,
+                  afterFa,
+                  afterAcc,
+                  preRes,
+                  precheckIds: precheck.acceptance_ids_checked,
+                  precheckChanges: precheck.numbering.changes,
+                  svgOnly,
+                  svgHasBinding: outSvgText.includes('story-figure-source-sha256:'),
+                }));
+              })().catch(e => { console.error(e); process.exitCode = 1; });
+            """, req_rel, bp_rel, noise_rel, story_rel, dup_story_rel, icon_rel, svg_ok_rel, svg_escape_rel, svg_undecl_rel)
+
+            # 验收分母：包含边界与运行流编号，绝不包含 verification_refs 或无关参考文档的 NOISE-999
+            expected_ids = ["BD-BOUNDARY-1", "FL-FLOW-1", "FL-BOUND-2"]
+            self.assertEqual("pass", probe["okParsed"]["status"], probe["okParsed"])
+            self.assertEqual(expected_ids, probe["okParsed"]["applicable_acceptance_ids"])
+            self.assertEqual(expected_ids, probe["precheckIds"], "story-tool 与 story-validate 验收分母必须同源一致")
+
+            # 同层重复 6.1（无跳级）+ 图 6-9 错序 -> story-validate 产出具体 counterexample（含行号与预期值）
+            self.assertEqual("findings", probe["dupParsed"]["status"], probe["dupParsed"])
+            dup_probs = [f["problem"] for f in probe["dupParsed"]["findings"]]
+            self.assertTrue(any("同层重复编号" in p and "6.2 展示结果" in p for p in dup_probs), dup_probs)
+            self.assertTrue(any("图题编号错序" in p and "图 6-1" in p for p in dup_probs), dup_probs)
+            self.assertTrue(all(f["kind"] == "counterexample" for f in probe["dupParsed"]["findings"]))
+
+            # SVG 交付域检查：合法片内+同版声明图通过；越出交付范围与未声明相对依赖均按 counterexample 拒收
+            self.assertEqual("findings", probe["escParsed"]["status"], probe["escParsed"])
+            self.assertTrue(any("越出当前交付范围" in f["problem"] for f in probe["escParsed"]["findings"]))
+            self.assertEqual("findings", probe["undParsed"]["status"], probe["undParsed"])
+            self.assertTrue(any("未随本次交付声明" in f["problem"] for f in probe["undParsed"]["findings"]))
+
+            # 缺 validation_inputs 章节合同时必须 waiting，不暗读磁盘
+            self.assertEqual("waiting", probe["noContract"]["status"])
+            self.assertEqual("missing_chapter_contract", probe["noContract"]["reason"])
+
+            # 依赖精准失效：改无关运行模块 framework-access 不影响 scope_sha256；改 story-acceptance 立即失效
+            self.assertEqual(probe["scopeBase"], probe["afterFa"], "改无关运行状态模块不得导致旧校验失效")
+            self.assertNotEqual(probe["scopeBase"], probe["afterAcc"], "改校验依赖 story-acceptance.mjs 必须使旧校验失效")
+
+            # R12 SVG-only 分支不依赖 sharp 即可生成带图源绑定的正式 SVG
+            self.assertEqual("success", probe["svgOnly"]["status"], probe["svgOnly"])
+            self.assertTrue(probe["svgHasBinding"])

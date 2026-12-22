@@ -183,6 +183,7 @@ rules:
       - "extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
       - "extensions/devops/base/skills/story/scripts/core/figures.mjs"
       - "extensions/devops/base/skills/story/scripts/core/story-doc.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/story-acceptance.mjs"
       - "extensions/devops/base/skills/story/scripts/core/story-check.mjs"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
       - "extensions/devops/base/skills/story/phases/story-write.md"

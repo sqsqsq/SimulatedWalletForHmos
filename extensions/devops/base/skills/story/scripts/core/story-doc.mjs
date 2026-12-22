@@ -380,6 +380,40 @@ export function renumberStory(storyText, options = {}) {
   const chapterByLine = new Array(doc.lines.length).fill(0);
 
   const headingByLine = new Map(doc.headings.map(h => [h.at, h]));
+  const explicitPrefixRe = /^(\d+(?:\.\d+)+|\d+\.)\s+/;
+  const seenExplicitInChapter = new Map();
+  const chapterHasNumbered = new Map();
+  const chapterHasUnnumbered = new Map();
+  let scanCh = 0;
+  let scanOrd = 0;
+  for (let i = 0; i < doc.lines.length; i++) {
+    const h = headingByLine.get(i);
+    if (!h) continue;
+    if (h.level === 2) {
+      scanOrd += 1;
+      const mNum = /^(\d+)\.\s+/.exec(h.raw);
+      let tagOrder = null;
+      if (contractChapters) {
+        for (let j = i - 1; j >= 0; j -= 1) {
+          const prev = doc.lines[j].trim();
+          if (!prev) continue;
+          const tm = CHAPTER_TAG.exec(prev);
+          if (tm) {
+            const idx = contractChapters.findIndex(c => c?.id === tm[1]);
+            if (idx >= 0) tagOrder = idx + 1;
+          }
+          break;
+        }
+      }
+      scanCh = tagOrder ?? (mNum ? Number(mNum[1]) : (contractChapters ? scanOrd : scanCh + 1));
+    } else if (h.level >= 3 && h.level <= 6 && scanCh > 0) {
+      const clean = stripSectionPrefix(h.raw, counters);
+      const hadExplicit = clean !== h.raw.trim() && explicitPrefixRe.test(h.raw.trim());
+      if (hadExplicit) chapterHasNumbered.set(scanCh, true);
+      else chapterHasUnnumbered.set(scanCh, true);
+    }
+  }
+
   for (let i = 0; i < doc.lines.length; i++) {
     const h = headingByLine.get(i);
     if (h) {
@@ -418,10 +452,27 @@ export function renumberStory(storyText, options = {}) {
           for (let d = depth; d < 4; d++) subCounters[d] = 0;
           prevDepth = depth;
           const cleanTitle = stripSectionPrefix(h.raw, counters);
+          const hadExplicit = cleanTitle !== h.raw.trim() && explicitPrefixRe.test(h.raw.trim());
+          const rawPrefix = hadExplicit ? explicitPrefixRe.exec(h.raw.trim())[1].replace(/\.$/, '') : null;
+          const dupKey = rawPrefix ? `${chapterNum}:H${h.level}:${rawPrefix}` : null;
+          const isDuplicate = Boolean(dupKey && seenExplicitInChapter.has(dupKey));
+          if (dupKey) seenExplicitInChapter.set(dupKey, i + 1);
+          const mixedChapter = Boolean(chapterHasNumbered.get(chapterNum) && chapterHasUnnumbered.get(chapterNum));
           const prefix = [chapterNum, ...subCounters.slice(0, depth)].join('.');
           const nextRaw = `${prefix} ${cleanTitle}`;
           const nextLine = `${'#'.repeat(h.level)} ${nextRaw}`;
-          headingOps.push({ line: i, oldRaw: h.raw, newRaw: nextRaw, oldLine: outLines[i], newLine: nextLine });
+          const errorKind = isDuplicate
+            ? 'duplicate_number'
+            : (hadExplicit ? 'sequence_mismatch' : (mixedChapter ? 'mixed_numbering' : 'unnumbered_style'));
+          headingOps.push({
+            line: i,
+            oldRaw: h.raw,
+            newRaw: nextRaw,
+            oldLine: outLines[i],
+            newLine: nextLine,
+            error: isDuplicate || hadExplicit || mixedChapter,
+            errorKind,
+          });
         }
       }
     }
@@ -433,7 +484,14 @@ export function renumberStory(storyText, options = {}) {
   for (const op of headingOps) {
     if (op.newLine !== op.oldLine) {
       outLines[op.line] = op.newLine;
-      changes.push({ line: op.line + 1, kind: 'heading', before: op.oldLine, after: op.newLine });
+      changes.push({
+        line: op.line + 1,
+        kind: 'heading',
+        error: op.error,
+        error_kind: op.errorKind,
+        before: op.oldLine,
+        after: op.newLine,
+      });
     }
     const oldSlug = slugifyHeading(op.oldRaw);
     const newSlug = slugifyHeading(op.newRaw);
@@ -506,7 +564,7 @@ export function renumberStory(storyText, options = {}) {
           const nextLine = `${leadWs}${m[1]}${nextAlt}${m[3]}${m[4]}`;
           if (nextLine !== orig) {
             outLines[fig.imgLine] = nextLine;
-            changes.push({ line: fig.imgLine + 1, kind: 'figure_alt', before: orig, after: nextLine });
+            changes.push({ line: fig.imgLine + 1, kind: 'figure_alt', error: true, error_kind: 'figure_numbering_mismatch', before: orig, after: nextLine });
           }
         }
       }
@@ -532,7 +590,7 @@ export function renumberStory(storyText, options = {}) {
         const nextLine = `${leadWs}${wrap}${body}${wrap}`;
         if (nextLine !== orig) {
           outLines[capIdx] = nextLine;
-          changes.push({ line: capIdx + 1, kind: 'figure_caption', before: orig, after: nextLine });
+          changes.push({ line: capIdx + 1, kind: 'figure_caption', error: true, error_kind: 'figure_numbering_mismatch', before: orig, after: nextLine });
         }
       }
     }
@@ -581,7 +639,7 @@ export function renumberStory(storyText, options = {}) {
       if (lineChanged) {
         rebuilt += orig.slice(pos);
         outLines[i] = rebuilt;
-        changes.push({ line: i + 1, kind: 'internal_link', before: orig, after: rebuilt });
+        changes.push({ line: i + 1, kind: 'internal_link', error: true, error_kind: 'internal_link_outdated', before: orig, after: rebuilt });
       }
     }
   }

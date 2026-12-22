@@ -10,6 +10,7 @@ import { parseYaml } from '../shared/yaml.mjs';
 import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
 import { markdownTarget } from '../shared/markdown-links.mjs';
 import { renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
+import { extractAcceptanceFromBlueprint, resolveApplicableAcceptance } from '../../skills/story/scripts/core/story-acceptance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DOCX_SVG = path.resolve(HERE, '..', '..', 'skills', 'story', 'scripts', 'core', 'docx-svg.py');
@@ -170,38 +171,26 @@ function classifyScratchInputs(inputs, { projectRoot, docRel, reqRel }) {
   return out;
 }
 
-function collectBlueprintAcceptanceIds(bp) {
-  const ids = [];
-  const seen = new Set();
-  const pushId = (val) => {
-    const s = typeof val === 'string' ? val.trim() : '';
-    if (s && !seen.has(s)) { seen.add(s); ids.push(s); }
-  };
-  const views = Array.isArray(bp?.design_views) ? bp.design_views : Object.values(bp?.design_views ?? {});
-  for (const vw of views) {
-    for (const nd of vw?.nodes ?? []) {
-      for (const c of nd?.acceptance?.criteria ?? []) pushId(c?.id);
-      for (const ref of nd?.verification_refs ?? []) pushId(ref);
-    }
+function resolveScratchAcceptance(classified) {
+  const reqEntry = classified.find(c => c.role === 'request' && c.parsed) ?? null;
+  const boundIds = Array.isArray(reqEntry?.parsed?.blueprint_binding?.acceptance_ids)
+    ? reqEntry.parsed.blueprint_binding.acceptance_ids : [];
+  if (boundIds.length) {
+    return resolveApplicableAcceptance({ mode: 'bound', boundIds, partialInput: true });
   }
-  return ids;
-}
-
-function collectApplicableIdsFromInputs(classified) {
-  const ids = [];
-  const seen = new Set();
-  const add = (val) => {
-    const s = typeof val === 'string' ? val.trim() : '';
-    if (s && !seen.has(s)) { seen.add(s); ids.push(s); }
-  };
-  for (const entry of classified) {
-    if (entry.role === 'request') {
-      for (const id of entry.parsed?.blueprint_binding?.acceptance_ids ?? []) add(id);
-    } else if (entry.role === 'blueprint') {
-      for (const id of collectBlueprintAcceptanceIds(entry.parsed)) add(id);
-    }
-  }
-  return ids;
+  const subjectId = reqEntry?.parsed?.blueprint?.blueprint_id
+    ?? reqEntry?.parsed?.blueprint_id
+    ?? reqEntry?.parsed?.external_source?.locator
+    ?? null;
+  const sourceDescriptors = classified
+    .filter(c => c.ext === '.yaml' || c.ext === '.yml' || c.ext === '.json')
+    .map(c => ({ rel: c.rel, sha256: c.sha256, doc: c.parsed, parseError: c.parseError }));
+  return resolveApplicableAcceptance({
+    mode: 'from_sources',
+    subjectId,
+    sources: sourceDescriptors,
+    partialInput: true,
+  });
 }
 
 function relLinkFrom(storyDir, targetRel) {
@@ -307,7 +296,7 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
       }
     } else if (entry.role === 'blueprint' && entry.parsed) {
       const bp = entry.parsed;
-      const accIds = collectBlueprintAcceptanceIds(bp);
+      const accIds = extractAcceptanceFromBlueprint(bp).ids;
       lines.push('', `## 正式设计（\`${entry.rel}\`）`, '');
       if (bp.blueprint_id) lines.push(`- blueprint_id: \`${bp.blueprint_id}\``);
       if (accIds.length) lines.push(`- 正式验收编号：${accIds.map(id => `\`${id}\``).join('、')}`);
@@ -333,7 +322,8 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
 
 function buildPrecheckScratchJson(classified, docEntry) {
   const providedFiles = new Map(classified.map(c => [c.rel, c.bytes]));
-  const applicableIds = collectApplicableIdsFromInputs(classified);
+  const accRes = resolveScratchAcceptance(classified);
+  const applicableIds = accRes.ids;
   const storyText = docEntry.bytes.toString('utf8');
   const check = checkStoryInMemory({
     storyText,
@@ -345,7 +335,9 @@ function buildPrecheckScratchJson(classified, docEntry) {
   const unverifiedScope = [
     '临时自查不进入正式交付清单，也不替代宿主收件与独立审读',
     '自查后若修改正文、图或依据，旧 checked_document_sha256 即失效，须重新核对',
+    ...accRes.unverified_scope,
   ];
+  for (const g of accRes.gaps) unverifiedScope.push(g.problem);
   if (check.acceptance_gap) unverifiedScope.push(check.acceptance_gap);
   if (check.unverified_not_in_input.length) {
     unverifiedScope.push(`有 ${check.unverified_not_in_input.length} 项正文引用的本地文件或图源未随本次输入传入，已记入 unverified_not_in_input 且未读盘`);
