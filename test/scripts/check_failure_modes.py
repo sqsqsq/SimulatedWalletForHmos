@@ -1492,7 +1492,8 @@ def a03_author_channel_broken(root: Path, ctx: Ctx) -> Outcome:
 
     本条守能确定检查的作者与独立质询通道：2.0 原生绑定通过 `component-design.before_discovery@1` 与
     `feature.before_phase_work@1`（`kind: knowledge`）将对应 `author.md` 送达作者上下文；
-    `hooks/**/*.md` 只能是 `author.md` 或 `reviewer.md`，且至少一个阶段有 `author.md`。
+    阶段目录 `hooks/<phase>/*.md` 只能是 `author.md` 或 `reviewer.md`，`hooks/shared/*.md` 仅允许
+    经 `manifest.yaml` 绑定在 `project.entry@1`（`kind: knowledge`）的入口边界页，且至少一个阶段有 `author.md`。
     判定基准派生自 `hooks/` 的阶段目录，不写死阶段名。
     """
     hooks_dir = _mech_root(root) / "hooks"
@@ -1501,14 +1502,30 @@ def a03_author_channel_broken(root: Path, ctx: Ctx) -> Outcome:
     phases = sorted(p.name for p in hooks_dir.iterdir() if p.is_dir() and p.name != "shared")
     if not phases:
         return Outcome(False, "判定基准派生为空（hooks/ 下没有阶段目录），不当作通过")
-    hits = [f"{md.relative_to(root).as_posix()} 是给作者的文本却放在 hooks 里——它只进 ai-prompt，作者读不到"
-            for md in sorted(hooks_dir.rglob("*.md")) if md.name not in ("author.md", "reviewer.md")]
+    entry_bound: set[Path] = set()
+    for mf_cand in (root / "devops" / "manifest.yaml", root / "manifest.yaml"):
+        if mf_cand.is_file():
+            try:
+                mf_doc = yaml.safe_load(read_text(mf_cand)) or {}
+                for b in (mf_doc.get("bindings") or {}).values():
+                    if isinstance(b, dict) and b.get("at") == "project.entry@1" and b.get("kind") == "knowledge" and isinstance(b.get("ref"), str):
+                        entry_bound.add((mf_cand.parent / b["ref"]).resolve())
+            except yaml.YAMLError:
+                pass
+            break
+    hits = []
+    for md in sorted(hooks_dir.rglob("*.md")):
+        rel_parts = md.relative_to(hooks_dir).parts
+        if rel_parts and rel_parts[0] == "shared" and md.resolve() in entry_bound:
+            continue
+        if md.name not in ("author.md", "reviewer.md"):
+            hits.append(f"{md.relative_to(root).as_posix()} 是给作者的文本却放在 hooks 里——它只进 ai-prompt，作者读不到")
     if hits:
         return Outcome(False, "；".join(hits[:6]))
     covered = [p for p in phases if (hooks_dir / p / "author.md").exists()]
     if not covered:
         return Outcome(False, f"{len(phases)} 个阶段一个 author.md 都没有——作者面通道不存在")
-    return Outcome(True, f"hooks 下只有作者页与审查页；{len(covered)}/{len(phases)} 个阶段有 author.md")
+    return Outcome(True, f"hooks 下只有作者页、审查页与已绑定 project.entry 边界页；{len(covered)}/{len(phases)} 个阶段有 author.md")
 
 
 @checker

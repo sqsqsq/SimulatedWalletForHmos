@@ -283,5 +283,160 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
                 cfg_path.write_text(cfg_orig, encoding="utf-8")
 
 
+class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
+    """S01：首屏入口路由、四态开关对照、readExtensionVerifierKnowledge 隔离与升级保留。"""
+
+    def _run_harness(self, repo: Path, script: str, *args: str) -> dict:
+        harness = repo / "framework" / "harness"
+        ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only.js")
+        res = _run(["node", "-r", ts_reg, "-e", script, str(repo), *args], harness)
+        self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+        return json.loads(res.stdout)
+
+    def _inspect_entry_and_verifier(self, repo: Path) -> dict:
+        return self._run_harness(
+            repo,
+            """
+            const projectRoot = process.argv[1];
+            const frameworkRoot = projectRoot + '/framework';
+            const model = require('./extension-loader').loadInstanceExtensions(projectRoot, undefined, { frameworkRoot });
+            const routes = require('./scripts/utils/knowledge-context').renderExtensionKnowledgeRoutes(model, projectRoot);
+            const vk = require('./scripts/utils/extension-runtime').readExtensionVerifierKnowledge(projectRoot, frameworkRoot, ['coding', 'review']);
+            console.log(JSON.stringify({ routes, vk }));
+            """,
+        )
+
+    def _toggle_binding(self, repo: Path, action: str, binding: str) -> None:
+        harness = repo / "framework" / "harness"
+        ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only.js")
+        res = _run(
+            ["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+             action, "--project-root", str(repo), "--ability", "devops", "--binding", binding],
+            harness,
+        )
+        self.assertEqual(0, res.returncode, res.stdout + res.stderr)
+
+    def test_s01_entry_routes_four_toggle_states_verifier_isolation_and_upgrade(self) -> None:
+        if shutil.which("node") is None or shutil.which("git") is None:
+            self.skipTest("需要 node 与 git")
+        with tempfile.TemporaryDirectory(prefix="s01-entry-") as td:
+            repo = Path(td) / "proj"
+            repo.mkdir()
+            (repo / "framework.config.json").write_text(json.dumps({
+                "schema_version": "2.0", "project_name": "S01Entry", "profile": "hmos-app", "workflow": "full",
+                "materialized_adapters": ["deepseek-harness", "opencode"],
+                "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+            }, indent=2) + "\n", encoding="utf-8")
+            _init_git(repo)
+            link_framework(repo)
+
+            inst = publish_to_demo.install_extension(DEV_SOURCE, repo)
+            self.assertEqual("installed", inst.status, inst.problems)
+            dsh_bridge = repo / ".dsh" / "skills" / "story" / "SKILL.md"
+            self.assertTrue(dsh_bridge.is_file(), "目标 adapter 桥必须就位")
+
+            # 1) 两项全开：物化索引与独核绑定均指向独立边界页，绝不直指 update.md 或 SKILL.md
+            both_on = self._inspect_entry_and_verifier(repo)
+            routes_on = both_on["routes"]
+            self.assertIn("base/hooks/shared/story-update-entry.md", routes_on)
+            self.assertIn("base/hooks/shared/usage-entry.md", routes_on)
+            self.assertIn("base/skills/story/reference/knowledge/protocol.md", routes_on)
+            self.assertNotIn("base/skills/story/phases/update.md", routes_on)
+            self.assertNotIn("base/skills/story/SKILL.md", routes_on)
+            self.assertIn("开发由 Maison 受理", routes_on)
+            self.assertIn("请人确认是否补料", routes_on)
+            self.assertIn("按已装 Story Skill 的使用记录段结算", routes_on)
+
+            vk_on = {b["id"]: b for b in both_on["vk"]["bindings"] if b["ability"] == "devops"}
+            self.assertTrue(vk_on["story-update-entry"]["enabled"])
+            self.assertTrue(vk_on["usage-entry"]["enabled"])
+            self.assertNotEqual(vk_on["story-update-entry"]["path"], vk_on["usage-entry"]["path"])
+            self.assertTrue(vk_on["story-update-entry"]["path"].endswith("base/hooks/shared/story-update-entry.md"))
+            self.assertTrue(vk_on["usage-entry"]["path"].endswith("base/hooks/shared/usage-entry.md"))
+            for b in vk_on.values():
+                p = b.get("path") or ""
+                self.assertFalse(p.endswith("phases/update.md"), b)
+                self.assertFalse(p.endswith("skills/story/SKILL.md"), b)
+
+            # 两份边界页正文核查：仅流程边界，不含命令、不互相夹带动作、不产生业务验收要求
+            upd_body = (repo / vk_on["story-update-entry"]["path"]).read_text(encoding="utf-8")
+            usg_body = (repo / vk_on["usage-entry"]["path"]).read_text(encoding="utf-8")
+            for body, name in ((upd_body, "story-update-entry.md"), (usg_body, "usage-entry.md")):
+                self.assertIn("不产生业务需求或工程验收要求", body, name)
+                for forbidden in ("story-cli", "--prepare-run", "--finalize", "/story "):
+                    self.assertNotIn(forbidden, body, f"{name} 不应含命令 {forbidden}")
+            self.assertNotIn("结算", upd_body, "story-update-entry.md 不得夹带使用记录结算")
+            self.assertNotIn("补料", usg_body, "usage-entry.md 不得夹带补料动作")
+
+            # 2) 仅关 usage-entry：物化入口与独核集合均少 usage-entry，开发提示保持不受影响
+            self._toggle_binding(repo, "disable", "usage-entry")
+            only_upd = self._inspect_entry_and_verifier(repo)
+            self.assertIn("story-update-entry.md", only_upd["routes"])
+            self.assertNotIn("usage-entry.md", only_upd["routes"])
+            self.assertNotIn("使用记录段结算", only_upd["routes"])
+            vk_only_upd = {b["id"]: b for b in only_upd["vk"]["bindings"] if b["ability"] == "devops"}
+            self.assertTrue(vk_only_upd["story-update-entry"]["enabled"])
+            self.assertFalse(vk_only_upd["usage-entry"]["selected"])
+            self.assertFalse(vk_only_upd["usage-entry"]["enabled"])
+
+            # 3) 仅开 usage-entry（关闭 story-update-entry）：只读结算页不得触发补料，且独核集合少 story-update-entry
+            self._toggle_binding(repo, "enable", "usage-entry")
+            self._toggle_binding(repo, "disable", "story-update-entry")
+            only_usg = self._inspect_entry_and_verifier(repo)
+            self.assertNotIn("story-update-entry.md", only_usg["routes"])
+            self.assertNotIn("请人确认是否补料", only_usg["routes"])
+            self.assertIn("usage-entry.md", only_usg["routes"])
+            vk_only_usg = {b["id"]: b for b in only_usg["vk"]["bindings"] if b["ability"] == "devops"}
+            self.assertFalse(vk_only_usg["story-update-entry"]["selected"])
+            self.assertTrue(vk_only_usg["usage-entry"]["enabled"])
+
+            # 4) 两项全关：物化入口与独核均不含这两项，独立 Skill 桥仍可用
+            self._toggle_binding(repo, "disable", "usage-entry")
+            both_off = self._inspect_entry_and_verifier(repo)
+            self.assertNotIn("story-update-entry.md", both_off["routes"])
+            self.assertNotIn("usage-entry.md", both_off["routes"])
+            self.assertTrue(dsh_bridge.is_file(), "关闭入口知识绑定后独立 /story 桥仍须可用")
+
+            # 5) 升级保留选择对照：模拟旧版（story-update-entry=true，usage-entry=false，旧 ref）升至新版
+            up_repo = Path(td) / "proj-upgrade"
+            up_repo.mkdir()
+            (up_repo / "framework.config.json").write_text(json.dumps({
+                "schema_version": "2.0", "project_name": "S01Upgrade", "profile": "hmos-app", "workflow": "full",
+                "materialized_adapters": ["deepseek-harness"],
+                "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+            }, indent=2) + "\n", encoding="utf-8")
+            _init_git(up_repo)
+            link_framework(up_repo)
+            old_src = Path(td) / "old-pkg"
+            shutil.copytree(DEV_SOURCE / "devops", old_src / "devops")
+            old_mf_p = old_src / "devops" / "manifest.yaml"
+            old_mf = yaml.safe_load(old_mf_p.read_text(encoding="utf-8"))
+            old_mf["version"] = "2.0.10-rc.4"
+            old_mf["bindings"]["story-update-entry"]["ref"] = "base/skills/story/phases/update.md"
+            old_mf["bindings"]["usage-entry"]["ref"] = "base/skills/story/SKILL.md"
+            old_mf_p.write_text(yaml.safe_dump(old_mf, allow_unicode=True, sort_keys=False), encoding="utf-8")
+            self.assertEqual("installed", publish_to_demo.install_extension(old_src, up_repo).status)
+            self._toggle_binding(up_repo, "disable", "usage-entry")
+            # 升至当前开发源（版本不同，升级保留 usage-entry=false，且 story-update-entry 切换到独立边界页）
+            up_res = publish_to_demo.install_extension(DEV_SOURCE, up_repo)
+            self.assertEqual("installed", up_res.status, up_res.problems)
+            up_state = self._inspect_entry_and_verifier(up_repo)
+            self.assertIn("base/hooks/shared/story-update-entry.md", up_state["routes"])
+            self.assertNotIn("base/skills/story/phases/update.md", up_state["routes"])
+            self.assertNotIn("usage-entry.md", up_state["routes"], "升级后原停用的 usage-entry 必须保持关闭")
+
+            # 6) 实装 Skill 与共用材料确认对齐核查
+            skill_text = (up_repo / "doc/extensions/devops/base/skills/story/SKILL.md").read_text(encoding="utf-8")
+            update_text = (up_repo / "doc/extensions/devops/base/skills/story/phases/update.md").read_text(encoding="utf-8")
+            bp_author_text = (up_repo / "doc/extensions/devops/base/hooks/blueprint/author.md").read_text(encoding="utf-8")
+            self.assertIn("framework/docs/operations/project-entry.md", skill_text)
+            self.assertIn("framework/skills/project/goal-mode/SKILL.md", skill_text)
+            self.assertIn("--prepare-run --run-mode attended", skill_text)
+            self.assertIn("已放入，请导入", skill_text)
+            self.assertIn("现有材料就是全部，开始分析", skill_text)
+            self.assertIn("已放入，请导入", update_text)
+            self.assertIn("rules/inbox_import.md", bp_author_text)
+
+
 if __name__ == "__main__":
     unittest.main()

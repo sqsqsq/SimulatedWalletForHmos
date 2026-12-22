@@ -536,7 +536,9 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual(0, selected.returncode, selected.stderr)
         delivered = json.loads(selected.stdout)
         self.assertEqual({"plugin_id": "devops", "locator": "AR90006"}, delivered["source"])
-        self.assertIn("/story update", delivered["routes"])
+        self.assertIn("base/hooks/shared/story-update-entry.md", delivered["routes"])
+        self.assertIn("开发由 Maison 受理", delivered["routes"])
+        self.assertNotIn("base/skills/story/phases/update.md", delivered["routes"])
         from test_knowledge_task import project_knowledge
         guide,actual_manifest=project_knowledge(repo,delivered["routes"])
         self.assertTrue(guide.is_file())
