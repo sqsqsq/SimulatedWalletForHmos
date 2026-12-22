@@ -645,11 +645,47 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertIn("enable --ability devops --binding blueprint-fetch-source", " ".join(inactive["problems"]))
         self.assertEqual(active_ids - {"blueprint-fetch-source"}, {b["id"] for b in inactive["active_bindings"]})
 
-        # 目标仓自行迁移渠道后，沿本次升级出的原生时点实际取回并复读。
+        # 目标仓自行迁移渠道后：未确认先拦 source_selection_required，经本轮 init/import 确认后沿原生时点实际取回并复读。
         enable = run_clean(["node", "-r", REG_TS, EXT_TS, "enable", "--project-root", str(repo),
                             "--ability", "devops", "--binding", "blueprint-fetch-source"], HARNESS)
         self.assertEqual(0, enable.returncode, enable.stderr)
         shutil.copytree(pub.DEMO_OVERLAY / "adapters", ext / "adapters", dirs_exist_ok=True)
+        unconfirmed = run_clean(["node", "-r", REG_TS, "-e", """
+          const [projectRoot, system] = process.argv.slice(1);
+          process.env.STORY_REQUIREMENT_SYSTEM_DIR = system;
+          const api = require('./scripts/utils/design-source-acquisition');
+          const ctx = {projectRoot, frameworkRoot: projectRoot + '/framework', blueprintId: 'AR90006',
+            reportDir: projectRoot + '/doc/reports/request/upgrade/component-design',
+            requestFile: projectRoot + '/doc/reports/request/upgrade/component-design/request.json'};
+          const source = api.resolveDesignSourceSelection(ctx, {locator:'AR90006'}, '请开发 AR90006');
+          ctx.intake = {design_intent:{source, blueprint_id:ctx.blueprintId, evidence:{user_id:'request'}}};
+          api.acquireExternalDesignSource(ctx, {persist() {}}).then(result => console.log(JSON.stringify(result)));
+        """, str(repo), str(REPO_ROOT / "test/requirement-system")], HARNESS)
+        self.assertEqual(0, unconfirmed.returncode, unconfirmed.stderr)
+        self.assertEqual("source_selection_required", json.loads(unconfirmed.stdout).get("waiting", {}).get("reason"))
+        self.assertFalse((repo / "doc/features/AR90006").exists())
+
+        cli_upg = ext / "base/skills/story/scripts/core/story-cli.mjs"
+        env_upg = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(REPO_ROOT / "test/requirement-system")}
+        p_upg_init = subprocess.run(
+            ["node", str(cli_upg), "init", "AR90006", "--session-ref", "upgrade#request", "--json"],
+            cwd=str(repo), env=env_upg, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(0, p_upg_init.returncode, p_upg_init.stdout + p_upg_init.stderr)
+        upg_handoff = json.loads(p_upg_init.stdout)["confirmation_handoff"]
+        p_upg_imp = subprocess.run(
+            ["node", str(cli_upg), *upg_handoff["next_import_args"]],
+            cwd=str(repo), env=env_upg, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(0, p_upg_imp.returncode, p_upg_imp.stdout + p_upg_imp.stderr)
+
+        upg_req_file = repo / "doc/reports/request/upgrade/component-design/request.json"
+        upg_req_file.parent.mkdir(parents=True, exist_ok=True)
+        upg_req_file.write_text(json.dumps({
+            "phase": "component-design",
+            "intake_context": {"session_ref": "upgrade#request", "user": {"id": "request"}},
+        }), encoding="utf-8")
+
         accepted = run_clean(["node", "-r", REG_TS, "-e", """
           const [projectRoot, system] = process.argv.slice(1);
           process.env.STORY_REQUIREMENT_SYSTEM_DIR = system;
@@ -669,7 +705,6 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual(3, len(refs))
         self.assertIn((REPO_ROOT / "test/requirement-system/AR90006/design.md").read_bytes(),
                       [(repo / ref).read_bytes() for ref in refs])
-        self.assertFalse((repo / "doc/features/AR90006").exists())
 
         # 5) 禁用插件时 entries.mjs 准确报 disabled 且绑定不装载
         r_dis = run_clean(["node", "-r", REG_TS, EXT_TS, "disable", "--project-root", str(repo), "--ability", "devops"], HARNESS)
@@ -916,79 +951,95 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertTrue((leg_dir / "facts/k-unconf.md").is_file(), "未确认候选旧源不得提前清理")
         self.assertFalse((leg_dir / "facts/k-on.md").exists(), "已由旧登记确认且同字节迁入的旧源可清理")
 
-        # 4) R07 对接合同与分用途评估：注释写参数/非空哑脚本均不得判可用；取件正常+归档损坏不阻断 general/local_story，仅阻断 archive；仅本地稿不要求平台凭据或归档
+        # 4) R07 / 会审 C：删除源码猜测后，只读扫描仅核文件在场/空/缺失，按用途分流，实际契约仅由真实使用入口判定
         ad_dir = ext / "adapters/scripts"
         ad_dir.mkdir(parents=True, exist_ok=True)
-        # 4a) 仅本地稿用途（无任何 story.js / token.js / archive.js）：不要求平台凭据或归档脚本
-        st_local = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "local_story"], ws).stdout)
-        self.assertEqual("not_required", st_local["target"]["adapters"]["status"], st_local["target"]["adapters"])
-        self.assertTrue(st_local["target"]["adapters"]["purpose_evaluation"]["ready"])
-        self.assertEqual([], st_local["target"]["adapters"]["purpose_evaluation"]["gaps"])
-        self.assertFalse(any(r.startswith("adapters:") for r in st_local["pending_reasons"]), st_local["pending_reasons"])
+        # 4a) 未知用途在直接模块调用与 CLI 均拒绝（绝不回退 general）
+        direct_bad = run_clean([
+            "node", "-e",
+            "const u=require('node:url').pathToFileURL(process.argv[1]).href;"
+            "import(u).then(m=>{try{m.evaluateAdapterContract(process.argv[2],'doc/extensions',{purpose:'bogus_x'});"
+            "console.log('NO_THROW');process.exit(1);}catch(e){console.log(e.message);}});",
+            str(ext / "base/skills/story-adaptation/scripts/adapter-contract.mjs"),
+            str(ext),
+        ], ws)
+        self.assertEqual(0, direct_bad.returncode, direct_bad.stdout + direct_bad.stderr)
+        self.assertIn("不支持的 --purpose", direct_bad.stdout)
 
-        # 4b) 空脚本、仅注释写 --batch-dir、非空但未实现合同的哑脚本均被阻断
+        # 4b) 无渠道用途（general / local_story / usage）在缺外部脚本时不阻塞，且绝不伪报 controlled=true
+        for p_local in ("general", "local_story", "usage"):
+            st_nc = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", p_local], ws).stdout)
+            ad_nc = st_nc["target"]["adapters"]
+            self.assertEqual("not_required", ad_nc["purpose_evaluation"]["status"], ad_nc)
+            self.assertEqual("not_applicable", ad_nc["verification"], ad_nc)
+            self.assertNotIn("controlled_contract_verified", ad_nc)
+            self.assertEqual([], ad_nc["purpose_evaluation"]["gaps"])
+            self.assertFalse(any(r.startswith("adapters:") for r in st_nc["pending_reasons"]), st_nc["pending_reasons"])
+        # 显式 --purpose fetch 在缺文件时必须阻断 --check
+        chk_fetch_miss = run_clean(["node", str(scan_mjs), "--check", "--target", str(ws), "--purpose", "fetch"], ws)
+        self.assertEqual(1, chk_fetch_miss.returncode, chk_fetch_miss.stdout + chk_fetch_miss.stderr)
+        self.assertIn("story.js", chk_fetch_miss.stderr)
+
+        # 4c) 仅空白 -> empty（阻断 fetch）；仅注释或仅帮助常量 -> 最多证明文件 present，契约明确 unverified（绝无 static_contract_ok）
         (ad_dir / "story.js").write_text("   \n", encoding="utf-8")
         (ad_dir / "token.js").write_text("process.stdout.write('tok\\n');\n", encoding="utf-8")
-        st_empty = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
-        self.assertEqual("partial", st_empty["target"]["adapters"]["status"])
-        self.assertEqual("empty", st_empty["target"]["adapters"]["capabilities"]["fetch"])
+        st_empty = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "fetch"], ws).stdout)
+        self.assertEqual("partial", st_empty["target"]["adapters"]["status"], st_empty["target"]["adapters"])
+        self.assertEqual("empty", st_empty["target"]["adapters"]["files"]["story"])
+        self.assertFalse(st_empty["target"]["adapters"]["purpose_evaluation"]["files_ready"])
+        self.assertEqual(1, run_clean(["node", str(scan_mjs), "--check", "--target", str(ws), "--purpose", "fetch"], ws).returncode)
 
-        (ad_dir / "story.js").write_text("// fetch --batch-dir\n/* fetchUpstream --batch-dir */\n", encoding="utf-8")
-        st_comment_only = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
-        self.assertEqual("partial", st_comment_only["target"]["adapters"]["status"], st_comment_only["target"]["adapters"])
-        self.assertEqual("empty", st_comment_only["target"]["adapters"]["capabilities"]["fetch"])
-        self.assertFalse(st_comment_only["target"]["adapters"]["evidence_layers"]["fetch"]["static_interpretable"])
-        self.assertFalse(st_comment_only["target"]["adapters"]["purpose_evaluation"]["ready"])
+        (ad_dir / "story.js").write_text("// fetch --batch-dir\n/* only comments */\n", encoding="utf-8")
+        st_comment_only = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "fetch"], ws).stdout)
+        ad_co = st_comment_only["target"]["adapters"]
+        self.assertEqual("present", ad_co["files"]["story"], ad_co)
+        self.assertEqual("unverified", ad_co["verification"], ad_co)
+        self.assertNotIn("static_contract_ok", json.dumps(ad_co))
+        self.assertNotIn("controlled_contract_verified", ad_co)
 
-        (ad_dir / "story.js").write_text("// --batch-dir fetch\nconsole.log('noop');\n", encoding="utf-8")
-        st_comment_param = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
-        self.assertEqual("presence_only", st_comment_param["target"]["adapters"]["capabilities"]["fetch"])
-        self.assertEqual("incompatible", st_comment_param["target"]["adapters"]["status"])
-        self.assertFalse(st_comment_param["target"]["adapters"]["purpose_evaluation"]["ready"])
-        chk_comment_param = run_clean(["node", str(scan_mjs), "--check", "--target", str(ws)], ws)
-        self.assertEqual(1, chk_comment_param.returncode)
+        # 会审 C 原反例：仅含帮助常量数组与打印帮助的 token.js -> 文件 present，契约 unverified；由真实 story-cli init 暴露回件错
+        (ad_dir / "story.js").write_text("const HELP = ['fetch', '--batch-dir']; console.log(HELP.join(' '));\n", encoding="utf-8")
+        (ad_dir / "token.js").write_text("console.log('help: token');\n", encoding="utf-8")
+        st_help = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "fetch"], ws).stdout)
+        self.assertEqual("present", st_help["target"]["adapters"]["status"], st_help["target"]["adapters"])
+        self.assertEqual("unverified", st_help["target"]["adapters"]["verification"], st_help["target"]["adapters"])
+        self.assertTrue(any(a["kind"] == "contract_unverified" and a["purpose"] == "fetch" for a in st_help["target"]["adapters"]["advisories"]))
+        cli_mjs = ext / "base/skills/story/scripts/core/story-cli.mjs"
+        p_bad_init = subprocess.run(
+            ["node", str(cli_mjs), "init", "AR90006", "--json"],
+            cwd=str(ws), env={**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(REPO_ROOT / "test/requirement-system")},
+            capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertNotEqual(0, p_bad_init.returncode, p_bad_init.stdout + p_bad_init.stderr)
+        bad_init_doc = json.loads(p_bad_init.stdout)
+        self.assertFalse(bad_init_doc["ok"], bad_init_doc)
 
-        # 4c) 旧 --out 缺 --batch-dir（不依赖旧错误文案）报 incompatible
-        (ad_dir / "story.js").write_text("const out = option('--out'); fetchUpstream(out);\n", encoding="utf-8")
-        st_old = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
-        self.assertEqual("incompatible", st_old["target"]["adapters"]["status"])
-        self.assertEqual("incompatible", st_old["target"]["adapters"]["capabilities"]["fetch"])
-        chk_old = run_clean(["node", str(scan_mjs), "--check", "--target", str(ws)], ws)
-        self.assertEqual(1, chk_old.returncode)
-        self.assertIn("--batch-dir", chk_old.stderr)
-
-        # 4d) 取件正常 + archive.js 仅注释含 archiveOne（坏归档）-> general 与 local_story 均不被污染，仅 archive 明确阻断
+        # 4d) 缺 archive.js（具备 story.js/token.js/restore.js）：只阻断 archive，绝不影响 general / local_story / fetch / restore
         demo_adapters = REPO_ROOT / "demo/doc/extensions/devops/adapters/scripts"
         for js_file in demo_adapters.glob("*.js"):
             shutil.copy2(js_file, ad_dir / js_file.name)
-        (ad_dir / "archive.js").write_text("// archiveOne\nmodule.exports = { wrongExport() {} };\n", encoding="utf-8")
-        st_gen_bad_arch = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "general"], ws).stdout)
-        self.assertEqual("present", st_gen_bad_arch["target"]["adapters"]["status"], st_gen_bad_arch["target"]["adapters"])
-        self.assertTrue(st_gen_bad_arch["target"]["adapters"]["purpose_evaluation"]["ready"])
-        self.assertEqual("incompatible", st_gen_bad_arch["target"]["adapters"]["capabilities"]["archive"])
-        self.assertFalse(any(r.startswith("adapters:") for r in st_gen_bad_arch["pending_reasons"]), st_gen_bad_arch["pending_reasons"])
-        self.assertTrue(any(a["capability"] == "archive" for a in st_gen_bad_arch["target"]["adapters"]["advisories"]))
+        (ad_dir / "archive.js").unlink()
+        for ok_p in ("general", "local_story", "fetch", "restore"):
+            st_p = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", ok_p], ws).stdout)
+            self.assertTrue(st_p["target"]["adapters"]["purpose_evaluation"]["files_ready"], (ok_p, st_p["target"]["adapters"]))
+            self.assertFalse(any(r.startswith("adapters:") for r in st_p["pending_reasons"]), (ok_p, st_p["pending_reasons"]))
+        st_arch_miss = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "archive"], ws).stdout)
+        self.assertEqual("partial", st_arch_miss["target"]["adapters"]["status"], st_arch_miss["target"]["adapters"])
+        self.assertFalse(st_arch_miss["target"]["adapters"]["purpose_evaluation"]["files_ready"])
+        self.assertIn("archive.js", st_arch_miss["target"]["adapters"]["purpose_evaluation"]["missing_files"])
+        self.assertEqual(1, run_clean(["node", str(scan_mjs), "--check", "--target", str(ws), "--purpose", "archive"], ws).returncode)
 
-        st_arch_bad = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "archive"], ws).stdout)
-        self.assertEqual("incompatible", st_arch_bad["target"]["adapters"]["status"], st_arch_bad["target"]["adapters"])
-        self.assertFalse(st_arch_bad["target"]["adapters"]["purpose_evaluation"]["ready"])
-        self.assertTrue(any("archiveOne" in g for g in st_arch_bad["target"]["adapters"]["purpose_evaluation"]["gaps"]))
-
-        # 4e) 同步完整主仓 demo 真实对接脚本后各用途静态相容且 live_verified 保持 false + S02 acquire 实际取件成功
+        # 4e) 补回完整主仓 demo 真实对接脚本后：文件均 present、契约仍诚实标 unverified，经真实目录 story-cli init + 读回验证
         shutil.copy2(demo_adapters / "archive.js", ad_dir / "archive.js")
-        st_ok = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
+        st_ok = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "fetch"], ws).stdout)
         self.assertEqual("present", st_ok["target"]["adapters"]["status"], st_ok["target"]["adapters"])
-        self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["fetch"])
-        self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["archive"])
-        self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["restore"])
-        self.assertFalse(st_ok["target"]["adapters"]["verified_live"])
-        self.assertFalse(st_ok["target"]["adapters"]["controlled_contract_verified"])
-        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["archive"]["ready"])
-        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["restore"]["ready"])
-        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["local_story"]["ready"])
+        self.assertEqual("unverified", st_ok["target"]["adapters"]["verification"], st_ok["target"]["adapters"])
+        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["archive"]["files_ready"])
+        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["restore"]["files_ready"])
+        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["local_story"]["files_ready"])
+        self.assertEqual("not_applicable", st_ok["target"]["adapters"]["by_purpose"]["local_story"]["verification"])
 
-        # 实测主仓 demo story.js 通过 S02 story-cli init (materials.acquire) 取 AR90006
-        cli_mjs = ext / "base/skills/story/scripts/core/story-cli.mjs"
+        # 实测主仓 demo story.js 通过 S02 story-cli init (materials.acquire) 真实目录取 AR90006 并读回
         env_sys = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(REPO_ROOT / "test/requirement-system")}
         p_init = subprocess.run(
             ["node", str(cli_mjs), "init", "AR90006", "--json"],
@@ -998,3 +1049,4 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         init_doc = json.loads(p_init.stdout)
         self.assertTrue(init_doc["ok"], init_doc)
         self.assertGreaterEqual(len(init_doc["items"]), 1)
+        self.assertTrue((ws / init_doc["items"][0]["original_path"]).is_file())

@@ -9,7 +9,9 @@ import { inspectHostExtension } from '../../../hooks/shared/framework-access.mjs
 import { sha256Hex } from '../../../hooks/shared/paths.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 
-export const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'restore', 'policy', 'validation', 'tools', 'usage']);
+import { assertValidPurpose, PURPOSE_REQUIREMENTS, VALID_PURPOSES } from './adapter-contract.mjs';
+
+export { PURPOSE_REQUIREMENTS, VALID_PURPOSES };
 
 function readManifestReadOnly(absPath, projectRoot) {
   if (!fs.existsSync(absPath)) return { exists: false, doc: null, error: null };
@@ -65,11 +67,7 @@ function readPriorHostManifest(projectRoot, extDir, currentHostText) {
  * - `missing_for_purpose`：按 `options.purpose`（general / local_story / archive / policy）核本次实际需要而缺失的项。
  */
 export function evaluateDevopsEntries(root, adaptation = null, options = null) {
-  const rawPurpose = options?.purpose === undefined || options?.purpose === null ? 'general' : String(options.purpose).trim();
-  if (!VALID_PURPOSES.has(rawPurpose)) {
-    throw new Error(`不支持的 --purpose「${rawPurpose}」：有效值为 ${[...VALID_PURPOSES].join('|')}`);
-  }
-  const purpose = rawPurpose;
+  const purpose = assertValidPurpose(options?.purpose);
   const { root: nativeRoot, inspect } = inspectHostExtension(root, 'devops');
   const extDir = inspect.extensionRoot;
   const pluginDir = extDir ? path.join(nativeRoot, ...extDir.split('/'), 'devops') : null;
@@ -133,23 +131,7 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
         .filter(([, decl]) => decl?.required === true)
         .map(([id]) => id),
     );
-    if (purpose === 'archive') {
-      req.add('story-policy');
-      req.add('story-write-knowledge');
-      req.add('story-review');
-      req.add('story-archive-action');
-    } else if (purpose === 'policy') {
-      req.add('story-policy');
-    } else if (purpose === 'validation') {
-      req.add('story-validation');
-    } else if (purpose === 'local_story') {
-      req.add('story-write-knowledge');
-      req.add('story-review');
-    } else if (purpose === 'tools') {
-      req.add('story-local-tool');
-    } else if (purpose === 'usage') {
-      req.add('usage-entry');
-    }
+    for (const id of PURPOSE_REQUIREMENTS[purpose]?.bindings ?? []) req.add(id);
     return req;
   };
   const purposeRequired = requiredIdsForPurpose();
@@ -308,7 +290,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const root = opt('--project-root'), action = opt('--action'), purpose = opt('--purpose') ?? 'general';
   try {
     if (action === 'plan' || action === 'materialize') throw new Error(`不支持 --action ${action}：宿主入口物化由 Framework 原生 extension.ts install/materialize 承担，本脚本仅提供只读 --action check`);
-    if (!root || action !== 'check') throw new Error('用法：--project-root <工程根> --action check [--purpose general|local_story|archive|policy|validation|tools|usage]');
+    if (!root || action !== 'check') throw new Error(`用法：--project-root <工程根> --action check [--purpose ${[...VALID_PURPOSES].join('|')}]`);
     const res = evaluateDevopsEntries(root, null, { purpose });
     process.stdout.write(argv.includes('--text')
       ? [res.status, ...res.problems, ...res.warnings].join('\n') + '\n'

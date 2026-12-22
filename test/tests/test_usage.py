@@ -23,9 +23,11 @@ class WriteProtection(unittest.TestCase):
                 story.parent.mkdir(parents=True)
                 story.write_bytes(DRAFT.encode())
                 args=["update","--feature",feature,"--update-id","change","--action"]
-                invoke(root,*args,"inputs","--request","修订名称","--data",json.dumps(
+                inp=invoke(root,*args,"inputs","--request","修订名称","--data",json.dumps(
                     {"actor":{"agent":"host","model":"example"}}))
-                story.write_bytes(story.read_bytes()+feature.encode())
+                cand=home/inp["candidate_path"]
+                cand.write_bytes(cand.read_bytes()+feature.encode())
+                invoke(root,*args,"apply")
                 data=json.dumps({"AR/story.md":{"sha256":hashlib.sha256(story.read_bytes()).hexdigest()}})
                 commands.append(["node",CLI,*args,"close","--data",data])
             held=ledger.with_name("usage.json.lock.held")
