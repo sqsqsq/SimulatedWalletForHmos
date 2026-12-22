@@ -85,14 +85,39 @@ const METHODS = {
     write(path.join(ticketDir(reqNo), name), content);
     return { saved: `${reqNo}/${name}` };
   },
-  /** { reqNo, name, content } → 上传附件 */
-  putAttachment({ reqNo, name, content }) {
-    write(path.join(ticketDir(reqNo), 'attachments', name), content);
+  /** { reqNo, name, content, encoding? } → 上传附件（支持 utf8 文本、Buffer 或 base64 二进制） */
+  putAttachment({ reqNo, name, content, encoding }) {
+    const file = path.join(ticketDir(reqNo), 'attachments', name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    if (Buffer.isBuffer(content)) fs.writeFileSync(file, content);
+    else if (encoding === 'base64') fs.writeFileSync(file, Buffer.from(String(content), 'base64'));
+    else fs.writeFileSync(file, String(content), 'utf-8');
     return { saved: `${reqNo}/attachments/${name}` };
   },
-  /** { reqNo, name } → 附件文本；没有返回 null（archive 核对上传结果用） */
-  getAttachment({ reqNo, name }) {
-    return readOrNull(path.join(ticketDir(reqNo), 'attachments', name));
+  /** { reqNo, name, binary? } → 附件文本或原始 Buffer；没有返回 null */
+  getAttachment({ reqNo, name, binary = false }) {
+    const file = path.join(ticketDir(reqNo), 'attachments', name);
+    if (!fs.existsSync(file)) return null;
+    return binary ? fs.readFileSync(file) : fs.readFileSync(file, 'utf-8');
+  },
+  /** { reqNo } → 远端受管附件清单 [{ remote_name, sha256 }]（不含评审记录 review.md） */
+  listAttachments({ reqNo }) {
+    const dir = ticketDir(reqNo);
+    let detail = {};
+    try { detail = JSON.parse(fs.readFileSync(path.join(dir, 'detail.json'), 'utf-8')); } catch {}
+    if (detail.attachments_unreadable === true) {
+      throw failure('permission_denied', `缺少读取 ${reqNo} 远端附件列表权限`);
+    }
+    const attDir = path.join(dir, 'attachments');
+    if (!fs.existsSync(attDir)) return [];
+    const crypto = require('node:crypto');
+    return fs.readdirSync(attDir, { withFileTypes: true })
+      .filter(e => e.isFile() && e.name !== 'review.md')
+      .map(e => {
+        const buf = fs.readFileSync(path.join(attDir, e.name));
+        return { remote_name: e.name, sha256: crypto.createHash('sha256').update(buf).digest('hex') };
+      })
+      .sort((a, b) => (a.remote_name < b.remote_name ? -1 : a.remote_name > b.remote_name ? 1 : 0));
   },
 };
 

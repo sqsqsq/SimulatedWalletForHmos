@@ -1,13 +1,13 @@
 /**
- * fetch.js（候选 S04/S08 模拟版）— 取单据：只写 inbox/ 与 AR/story-src/fetched.json；
- * `publishedBefore` 与 `delivery_return` 从 AR/story-src/publish.json（schema: 1）与 .backups/published/ 推导，不读写 story-flow.json / body_write。
+ * fetch.js — 取单据：取件只写授权批次，更新另登记需求目录和评审件。
+ * `publishedBefore` 与 `delivery_return` 仅从 AR/story-src/publish.json（schema: 1）与 publish-history/*.json 推导，退出 .backups/published/story.md 第二份副本准入要求。
  */
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { callMcp, REQUIREMENT_URL, ATTACHMENT_URL } = require('./mcp');
-const { featureDir } = require('./dirs');
+const { resolveFeatureRoot } = require('./dirs');
 
 const log = msg => console.error(`[fetch.js] ${msg}`);
 const text = v => (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -21,7 +21,7 @@ function latestStored(root, role, ticket) {
   if (index?.schema !== 1 || !Array.isArray(index.items)) return null;
   const v = index.items.filter(it => it?.kind === 'system' && it?.source?.role === role && it?.source?.ticket === ticket).at(-1);
   return v?.source?.path
-    ? { dir: v.source.inbox_path ?? v.source.path, body: readOr(path.join(root, ...String(v.source.path).split('/'))) }
+    ? { dir: v.source.inbox_path ?? v.source.path, path: v.source.path, body: readOr(path.join(root, ...String(v.source.path).split('/'))) }
     : null;
 }
 
@@ -60,62 +60,89 @@ function readJsonStrict(root, rel, reason) {
 
 function publishedBefore(root, reqNo) {
   const pubRel = 'AR/story-src/publish.json';
-  const backupRel = '.backups/published/story.md';
   const pub = readJsonStrict(root, pubRel, '无法核清发布身份，不能按首次 AR 取材');
-  const backupProbe = probeRelativeFile(root, backupRel);
-  if (backupProbe.state === 'invalid') {
-    throw new Error(`${backupProbe.at} ${backupProbe.why}（检查 ${backupRel} 时发现）：发布副本状态非法`);
-  }
-  const hasBackup = backupProbe.state === 'file';
   if (pub !== null) {
     if (pub.schema !== 1 || pub.feature !== reqNo) {
       throw new Error(`${pubRel} 格式或单号与 ${reqNo} 不匹配`);
     }
   }
-  const isRestored = rec => Boolean(
-    rec?.restore?.completed_at
-    && rec.restore.archive_id === rec?.archive?.id
-    && rec.restore.items?.['AR-design.md']?.readback?.sha256,
-  );
-  const isCompletedUnrestored = rec => Boolean(rec?.archive?.completed_at && !isRestored(rec));
-  let completedRec = isCompletedUnrestored(pub) ? pub : null;
-  if (!completedRec && !isRestored(pub)) {
-    const histDir = path.join(root, 'AR', 'story-src', 'publish-history');
-    if (fs.existsSync(histDir)) {
-      for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort().reverse()) {
-        const h = readJsonStrict(root, `AR/story-src/publish-history/${f}`, '读取历史发布回执失败');
-        if (isCompletedUnrestored(h)) { completedRec = h; break; }
-        if (isRestored(h)) break;
+  const toMs = v => (typeof v === 'string' && /(?:Z|[+-]\d{2}:\d{2})$/i.test(v.trim()) ? Date.parse(v) : NaN);
+  const maxMs = list => {
+    let best = -Infinity;
+    for (const v of list) { const ms = toMs(v); if (!Number.isNaN(ms) && ms > best) best = ms; }
+    return best;
+  };
+  const records = [];
+  if (pub !== null) records.push(pub);
+  const histDir = path.join(root, 'AR', 'story-src', 'publish-history');
+  if (fs.existsSync(histDir)) {
+    for (const f of fs.readdirSync(histDir).filter(x => x.endsWith('.json')).sort()) {
+      const h = readJsonStrict(root, `AR/story-src/publish-history/${f}`, '读取历史发布回执失败');
+      if (h.schema !== 1 || (h.feature && h.feature !== reqNo)) continue;
+      records.push(h);
+    }
+  }
+
+  // 按操作单调序号 seq（兼容老记录退回时间戳）找出最新一次已读回的正文恢复界；界前归档义务结束
+  const opRank = (op, rec, times) => ({
+    seq: Number.isInteger(op?.seq) ? op.seq : (Number.isInteger(rec?.seq) ? rec.seq : null),
+    ms: maxMs(times),
+  });
+  const isAfterBoundary = (opR, boundR) => {
+    if (!boundR) return true;
+    if (opR.seq !== null && boundR.seq !== null) return opR.seq > boundR.seq;
+    return opR.ms > boundR.ms;
+  };
+  let latestRestoreRank = null;
+  const restoredArchiveIds = new Set();
+  for (const rec of records) {
+    const r = rec?.restore;
+    const rItem = r?.items?.['AR-design.md'];
+    if (r?.completed_at && rItem?.readback?.sha256) {
+      const rank = opRank(r, rec, [r.completed_at, rItem.readback.at, rItem.written_at, r.prepared_at]);
+      if (!latestRestoreRank || isAfterBoundary(rank, latestRestoreRank)) latestRestoreRank = rank;
+      if (r.archive_id) restoredArchiveIds.add(String(r.archive_id));
+    }
+  }
+
+  let completedAfterBoundary = false;
+  let bodyActiveAfterBoundary = false;
+  let latestArchiveRank = null;
+  let lastConfirmedBodySha = null;
+  for (const rec of records) {
+    const arch = rec?.archive;
+    if (!arch || arch.status === 'not_written') continue;
+    const archId = String(arch.id ?? '');
+    const bItem = arch.items?.['AR-design.md'] ?? null;
+    const archCompleteRank = opRank(arch, rec, [arch.completed_at]);
+    const bodyEventRank = opRank(arch, rec, [bItem?.readback?.at, bItem?.written_at, arch.completed_at]);
+    const isThisRestored = Boolean(latestRestoreRank && restoredArchiveIds.has(archId) && !isAfterBoundary(archCompleteRank, latestRestoreRank));
+    if (arch.completed_at && !isThisRestored && isAfterBoundary(archCompleteRank, latestRestoreRank)) {
+      completedAfterBoundary = true;
+    }
+    const bodyMutatedOrVerified = Boolean(bItem && (bItem.written_at || bItem.readback?.sha256));
+    if (bodyMutatedOrVerified && !isThisRestored && isAfterBoundary(bodyEventRank, latestRestoreRank)) {
+      bodyActiveAfterBoundary = true;
+      if (bItem?.readback?.sha256 && (!latestArchiveRank || isAfterBoundary(bodyEventRank, latestArchiveRank))) {
+        latestArchiveRank = bodyEventRank;
+        lastConfirmedBodySha = bItem.readback.sha256;
       }
     }
   }
-  const completedArch = Boolean(completedRec);
-  const arch = pub?.archive ?? completedRec?.archive;
-  const bodyItem = arch?.items?.['AR-design.md'] ?? null;
-  const activeRestored = Boolean(
-    pub?.restore?.completed_at
-    && pub.restore.archive_id === pub?.archive?.id
-    && pub.restore.items?.['AR-design.md']?.readback?.sha256,
-  );
-  if (completedArch && !hasBackup) {
-    throw new Error(`${pubRel} 已完成归档但 ${backupRel} 缺失：发布身份不完整`);
-  }
-  if (hasBackup && !completedArch) {
-    throw new Error(`${backupRel} 已存在但 ${pubRel} 无未恢复的已完成归档：发布身份冲突`);
-  }
-  const writtenOrVerified = Boolean(bodyItem && (bodyItem.written_at || bodyItem.readback?.sha256) && !activeRestored);
-  return { published: completedArch || writtenOrVerified };
+
+  return { published: completedAfterBoundary || bodyActiveAfterBoundary, lastConfirmedBodySha };
 }
 
-async function fetchUpstream(reqNo, mcpToken, { outDir }) {
-  const root = featureDir(reqNo);
-  const { published } = publishedBefore(root, reqNo);
+async function fetchUpstream(reqNo, mcpToken, { outDir, batchOnly = false, featureRoot = null }) {
+  const root = resolveFeatureRoot(reqNo, featureRoot);
+  const { published, lastConfirmedBodySha } = publishedBefore(root, reqNo);
   const detail = await getDetail(reqNo, mcpToken);
   const srNo = text(detail.parentNo), srDetail = srNo ? await getDetail(srNo, mcpToken) : null;
   const rrNo = text(detail.rrNo) ?? text(srDetail?.parentNo) ?? text(srDetail?.rrNo);
   const rrDetail = rrNo ? await getDetail(rrNo, mcpToken) : null;
   const src = path.join(root, 'AR', 'story-src');
-  const reviewDir = path.join(root, 'inbox', 'review', path.basename(outDir));
+  const reviewDir = batchOnly ? path.join(outDir, 'review') : path.join(root, 'inbox', 'review', path.basename(outDir));
+  const details = { AR: detail, SR: srDetail, RR: rrDetail };
   const wanted = [
     { name: 'AR-design.md', role: 'AR', label: '开发需求正文（本单）', no: reqNo, title: text(detail.title), body: 'design.md', local: ['AR/story.md'] },
     { name: 'SR-design.md', role: 'SR', label: '系统设计正文', no: srNo, title: text(srDetail?.title), body: 'design.md', local: [], missing: '本单详情没有给出上一级系统设计单号' },
@@ -150,7 +177,12 @@ async function fetchUpstream(reqNo, mcpToken, { outDir }) {
       continue;
     }
     const hash = crypto.createHash('sha256').update(body).digest('hex');
+    // 只转交本单、本件的显式元数据。正文版本须与本次字节一致。
+    const meta = details[w.role]?.sources?.[w.body];
     const facts = {
+      ...(meta?.sha256 === hash && text(meta?.revision) ? { revision: text(meta.revision) } : {}),
+      ...(meta?.authority ? { authority: meta.authority } : {}),
+      ...(meta?.source_kind ? { source_kind: meta.source_kind } : {}),
       digest: `sha256:${hash.slice(0, 16)}`,
       sha256: hash,
       origin: `${w.no}/${w.attachment ? `attachments/${w.attachment}` : w.body}`,
@@ -158,33 +190,71 @@ async function fetchUpstream(reqNo, mcpToken, { outDir }) {
     };
     if (reviewInput) {
       fs.mkdirSync(reviewDir, { recursive: true });
-      const saved = path.relative(root, path.join(reviewDir, w.name)).split(path.sep).join('/');
+      const saved = path.relative(batchOnly ? outDir : root, path.join(reviewDir, w.name)).split(path.sep).join('/');
       fs.writeFileSync(path.join(reviewDir, w.name), body, 'utf-8');
+      const sameArchived = Boolean(w.name === 'AR-design.md' && lastConfirmedBodySha && hash === lastConfirmedBodySha);
       const row = {
-        name: id.name,
-        label: w.name === 'AR-design.md' ? '交付回流的 Story（被改交付件）' : w.name === 'design-review.md' ? '系统上的设计参考附件' : w.label,
+        name: id.name, review: true,
+        ...(w.name === 'AR-design.md' ? { same_as_archived: sameArchived } : {}),
+        label: w.name === 'AR-design.md' ? (sameArchived ? '交付回流的 Story（原样回传）' : '交付回流的 Story（被改交付件）') : w.name === 'design-review.md' ? '系统上的设计参考附件' : w.label,
         ticket: id.ticket, ...(id.title ? { title: id.title } : {}), status: 'fetched', saved, ...facts,
       };
       items.push(row);
       reviewItems.push(row);
       continue;
     }
+    if (batchOnly) {
+      fs.mkdirSync(outDir, { recursive: true });
+      const file = path.join(outDir, w.name);
+      fs.writeFileSync(file, body, { flag: 'wx' });
+      items.push({ ...id, status: 'fetched', saved: w.name, ...facts });
+      continue;
+    }
     const last = w.role ? latestStored(root, w.role, w.no) : null;
-    if (last && last.body === body) { items.push({ ...id, status: 'same', note: `与来源 ${last.dir} 逐字相同`, ...facts }); continue; }
+    if (last && last.body === body) { items.push({ ...id, status: 'same', saved: last.path, note: `与来源 ${last.dir} 逐字相同`, ...facts }); continue; }
     const same = w.local.find(rel => readOr(path.join(root, rel)) === body);
-    if (same) { items.push({ ...id, status: 'same', note: `与本地 ${same} 逐字相同`, ...facts }); continue; }
+    if (same) { items.push({ ...id, status: 'same', saved: same, note: `与本地 ${same} 逐字相同`, ...facts }); continue; }
     fs.mkdirSync(outDir, { recursive: true });
     fs.writeFileSync(path.join(outDir, w.saveAs ?? w.name), body, 'utf-8');
     items.push({ ...id, status: 'fetched', saved: path.relative(root, path.join(outDir, w.saveAs ?? w.name)).split(path.sep).join('/'), ...facts });
   }
   const fetchedAt = new Date().toISOString();
+  // 对本单远端受管范围核读附件列表，并与正文读取一致性核对；无权或失败时如实报缺口，不伪造空列表
+  let remoteAttachments = null;
+  let remoteAttachmentsComplete = false;
+  let remoteAttachmentsError = null;
+  const arRow = items.find(i => i.role === 'AR' && ['fetched', 'same'].includes(i.status) && i.revision);
+  if (arRow) {
+    try {
+      const list = await callMcp(ATTACHMENT_URL, 'listAttachments', { reqNo }, mcpToken);
+      const afterBody = await getBody(reqNo, 'design.md', mcpToken);
+      const afterSha = afterBody === null ? null : crypto.createHash('sha256').update(afterBody).digest('hex');
+      if (!Array.isArray(list) || afterSha !== arRow.sha256) {
+        remoteAttachmentsError = '读取正文与附件期间远端版本发生变化或附件列表不可核，不具备覆盖基线';
+      } else {
+        remoteAttachments = list;
+        remoteAttachmentsComplete = true;
+      }
+    } catch (e) {
+      remoteAttachmentsError = `无法读取 ${reqNo} 远端受管附件范围（${e.message}），不具备覆盖基线`;
+    }
+  }
   const reviewOut = reviewItems.some(i => i.status !== 'absent') ? path.relative(root, reviewDir).split(path.sep).join('/') : null;
   const receipt = {
     mode: 'fetch', reqNo, parentNo: srNo, rrNo, fetchedAt,
     delivery_requirements: { design_reference: detail.design_reference_required === true },
     items,
+    ...(arRow ? {
+      remote_attachments_complete: remoteAttachmentsComplete,
+      ...(remoteAttachmentsComplete ? { remote_attachments: remoteAttachments } : { remote_attachments_error: remoteAttachmentsError }),
+    } : {}),
     ...(reviewOut ? { review_out: reviewOut } : {}),
     ...(published ? { delivery_return: true } : {}),
+  };
+  const failed = items.filter(i => i.status === 'failed').length;
+  if (batchOnly) return {
+    ...receipt, out: outDir, failed, fetched: items.filter(i => i.status === 'fetched').length,
+    ...(reviewOut ? { review_out: 'review' } : {}),
   };
   fs.mkdirSync(src, { recursive: true });
   fs.writeFileSync(path.join(src, 'fetched.json'), `${JSON.stringify(receipt, null, 2)}\n`, 'utf-8');
@@ -197,7 +267,6 @@ async function fetchUpstream(reqNo, mcpToken, { outDir }) {
     fs.mkdirSync(reviewDir, { recursive: true });
     fs.writeFileSync(path.join(reviewDir, '.receipt.json'), `${JSON.stringify({ ...receipt, items: reviewItems }, null, 2)}\n`, 'utf-8');
   }
-  const failed = items.filter(i => i.status === 'failed').length;
   log(`取回 ${upstream.length} 份上游正文到 ${outDir}${reviewItems.length ? `、${reviewItems.length} 份交付回流到 ${reviewDir}` : ''}${failed ? `，${failed} 份失败` : ''}`);
   return { out: outDir, fetched: items.filter(i => i.status === 'fetched').length, failed, parentNo: srNo, rrNo, items, ...(reviewOut ? { review_out: reviewDir } : {}) };
 }
