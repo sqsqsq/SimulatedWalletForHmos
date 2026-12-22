@@ -5,7 +5,8 @@ Story Extension 把同一份需求交给两类读者。业务人员从 Story 看
 | 你要做什么 | 从哪里开始 |
 |---|---|
 | **正式版 1.9.9** | 搭配 Framework 3.0.0。安装和操作请读 [1.9.9 使用指南](https://github.com/sqsqsq/SimulatedWalletForHmos/blob/89c384b2f6e1c345f110a803c3ed583564ee8d7d/README.md)及 [1.9.9 发布说明](doc/release/1.9.9.md)。 |
-| 评估 2.x 接入 | **尚未发布。** 先查[环境与可用范围](doc/project/collaboration/2026-12-03-对外说明/Story-Extension-2.x-完整介绍.md)，再按[交付流程](doc/project/collaboration/2026-12-03-对外说明/需求交付流程.md)区分取材、开发、初稿和归档。 |
+| **2.x 适配（未发布）** | 在 `story-2.0` 分支，配套 Maison 3.1.0。先查[环境与可用范围](doc/project/collaboration/2026-12-03-对外说明/Story-Extension-2.x-完整介绍.md)，再按[交付流程](doc/project/collaboration/2026-12-03-对外说明/需求交付流程.md)区分取材、开发、初稿和归档。 |
+| **3.0 演进（开发中）** | 在 `story` 分支，配套 Maison 主干 `main`（3.2.0）。当前代码、demo 与测试固定输入仍是 2.0.10-rc.8／Maison 3.1.0 的分支起点，3.2.0 适配尚未实施；见[版本线与配套](doc/spec/版本规划.md#版本线与配套)。 |
 | 接手在途工作 | 从[当前维护](doc/spec/版本规划.md#当前维护)找到最新授权、评审和交回。用[维护契约](AGENTS.md)核角色与可写范围。 |
 | 查找历史行为 | 按[版本规划](doc/spec/版本规划.md)找到对应提交。旧的 2.x 操作说明可在本仓用 `git show 2.0.9-frozen:README.md` 回查。 |
 
