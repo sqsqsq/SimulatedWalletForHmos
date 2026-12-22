@@ -13,20 +13,25 @@
 | 使用框架的需求数 | <summary.requirements> |
 | 开发人（提交人去重） | <summary.developers 的人数> |
 | 关联提交数（去重） | <summary.commits> |
-| 关联提交新增 / 删除行数（按需求累加） | +<summary.added> / −<summary.deleted> |
+| 关联提交新增 / 删除行数（按提交去重，仅计可核行数） | +<summary.added> / −<summary.deleted> |
 
-各功能步骤：每个步骤一行，列「做完过的需求数 completed」「有耗时的需求数 timed」「累计耗时 spent_total（秒换成时:分:秒，表头写明单位）」；
-`story update` 另列收口轮数 rounds_total。`summary.identities` 按 agent / 模型列需求数，`summary.versions` 按 Extension / Framework 版本列需求数，
-值为 null 的写「未知」。
+按 summary.steps 逐步列出完成记录覆盖的需求数 completed、有计时的需求数 timed、可证累计 spent_total（时:分:秒）。按以下顺序解释。
+
+- completed 为零时写“无可见完成记录”，耗时未知。
+- completed 大于零而 timed 为零时写“已记录完成，耗时未知”。空集合求和得到的零不作实测。
+- timed 大于零才列已知累计，包括明确记录的 0 秒。若 timed 小于 completed，同时说明只覆盖其中多少个需求。
+
+独立更新另列 rounds_total。timed 数的是有计时的需求，不能据此确定其中每一轮都计时。只给合计时不拆分各轮，轮次覆盖不明就注明。按 summary.identities 和 summary.versions 分组报告，空值写未知。
 
 ## 2. 逐需求明细
 
 每个需求一小节，标题写「<number>（启动于 <stamp>）」，节点键 key 写在标题下一行。依次写：
-提交人、agent / 模型、Extension / Framework 版本；做完过的步骤与各自耗时（时:分:秒；有 rounds 的写轮数，没有 spent 的写「耗时未知」，没有行的步骤不写）；
-关联提交逐笔一行（短 SHA、提交人、时间、+/− 行数，`mixed` 为真的标「混合提交」）与合计；`gaps` 非空时逐项写出。
+提交人、agent / 模型、Extension / Framework 版本；做完过的步骤与各自耗时（时:分:秒；有 rounds 的写轮数，没有 spent 的写「耗时未知」，没有行的步骤只表示无可见记录，不归因）；
+关联提交逐笔一行（短 SHA、提交人、时间、+/− 行数，`mixed` 为真的标「混合提交，不能跨需求相加」）与合计；`gaps` 非空时逐项写出。
 
 ## 3. 统计口径
 
-- 步骤行存在表示该步骤做完过；spent 是可核实轮次的日历跨度之和，含轮内等待与中断，步骤之间可以重叠，不相加成需求总耗时。
-- 提交归属看 `doc/usage.json` 的变更：新增或改动某个需求节点的提交算这个需求的；一笔提交带几个需求就各计整笔并标混合提交；汇总行数是逐需求行数之和，混合提交在每个相关需求里各计一次。
+- 步骤行仅证明账本记有完成（合同允许 `design`、`story`、`story update`、`spec`、`plan`、`coding`、`review`、`ut`、`testing`）。受管与直接请求按配对调用或工具事件归属耗时，缺起点时保完成行而不填零；独立更新按原完成时点归属身份和版本，`spent` 只累计有据的起止间隔，含等待与中断。不能当作纯模型耗时或跨步骤相加。
+- 提交归属看 `doc/usage.json` 的变更：新增或改动某个需求节点的提交算这个需求的；一笔提交带几个需求就各计整笔并标混合提交；项目汇总按哈希只计一次。
+- 缺证见 `evidence_gaps`，逐项列提交和原因。不可分摊的合并只列独有节点，行数未知写未证。
 - 需求以编号与启动身份区分，不取名称；agent 与模型是模型自报，没有自报的写身份未知。

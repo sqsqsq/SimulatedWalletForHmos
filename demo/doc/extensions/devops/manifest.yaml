@@ -1,56 +1,86 @@
 schema_version: "2.0"
 kind: plugin
 name: devops
-version: "2.0.9-rc.10"
-description: Story 需求开发流程、三类知识路由与阶段生命周期钩子插件
+version: "2.0.10-rc.5"
+description: Story 独立操作、三类知识路由与 Maison 3.1 原生设计生命周期扩展插件
 provides:
   skills:
     story: base/skills/story/SKILL.md
-  phase_rules_overlays:
-    spec: base/rules/spec-rules.overlay.yaml
-    plan: base/rules/plan-rules.overlay.yaml
-    coding: base/rules/coding-rules.overlay.yaml
-    review: base/rules/review-rules.overlay.yaml
-    ut: base/rules/ut-rules.overlay.yaml
-    testing: base/rules/testing-rules.overlay.yaml
 bindings:
+  story-update-entry:
+    at: project.entry@1
+    kind: knowledge
+    ref: base/skills/story/phases/update.md
+    summary: "开发需求时从本次原请求取得 Maison 返回的启动或继续动作并沿其交回，本地已有材料按受理直接读；既有单新材料或业务意见用 /story update，只取材料用 /story init"
+    enabled_by_default: true
+    required: true
+  project-knowledge-entry:
+    at: project.entry@1
+    kind: knowledge
+    ref: base/skills/story/reference/knowledge/protocol.md
+    summary: "在决定或直改前打开本行指引，按适用范围直接以 UTF-8 读启用原文与末尾例外（只读角色用获准文件读取工具）；取 `/devops/base/` 前目录代入 `<ext>/devops/knowledge/manifest.yaml`"
+    enabled_by_default: true
+    required: true
+  usage-entry:
+    at: project.entry@1
+    kind: knowledge
+    ref: base/skills/story/SKILL.md
+    summary: "交付正式结果或相关提交前，按本页「使用记录」结清本轮（含免稿工程与本地稿即止），不以统计补写"
+    enabled_by_default: true
+  blueprint-fetch-source:
+    at: component-design.before_source_binding@1
+    kind: action
+    ref: base/hooks/blueprint/fetch-source.mjs
+    enabled_by_default: true
+    required: true
   blueprint-knowledge:
     at: component-design.before_discovery@1
     kind: knowledge
     ref: base/hooks/blueprint/author.md
-    summary: 蓝图 P1 发现与设计动笔前取当前蓝图的知识任务（激活知识、已成立判断、规约义务与模式角色）
+    summary: 按启用原件和实际调用决定设计与验收
     enabled_by_default: true
     required: true
-  spec-author-knowledge:
-    at: feature.before_phase_work@1
-    phase: spec
+  story-policy:
+    at: story.publication_requirement@1
+    kind: action
+    ref: base/hooks/blueprint/story-policy.mjs
+    enabled_by_default: false
+  story-write-knowledge:
+    at: component-design.after_design_completion@1
     kind: knowledge
-    ref: base/hooks/spec/author.md
-    summary: spec 阶段作者动笔前直读规格与验收边界及当前 CU 知识任务
+    ref: base/skills/story/phases/story-write.md
+    summary: 按本单已核依据交正文及实际需要的获准资源，保留人工改动与待核部分
+    document: AR/story.md
+    write_paths:
+      - {path: AR/story-src/figures, match: directory, delivery: production, purpose: 正式图源}
+      - {path: AR/story-src/views, match: directory, delivery: production, purpose: 同版查看件}
+      - {path: AR/figures/local, match: directory, delivery: local, purpose: 本地增强图, editor_source_required: true}
+      - {path: AR/figures/publish, match: directory, delivery: archive, purpose: 归档正文用图, editor_source_required: true}
+      - {path: AR/figures/original, match: directory, delivery: local, purpose: 本地只读图副本}
+      - {path: AR/attachments, match: directory, delivery: archive, purpose: 获准随稿提交的原件副本}
     enabled_by_default: true
     required: true
-  plan-author-knowledge:
-    at: feature.before_phase_work@1
-    phase: plan
+  story-local-tool:
+    at: story.local_tool@1
+    kind: action
+    ref: base/hooks/blueprint/story-tool.mjs
+    enabled_by_default: true
+  story-review:
+    at: story.review@1
     kind: knowledge
-    ref: base/hooks/plan/author.md
-    summary: plan 阶段作者动笔前直读方案设计边界、四态及当前 CU 知识任务
+    ref: base/skills/story/phases/story-review.md
     enabled_by_default: true
-    required: true
+  story-archive-action:
+    at: component-design.after_design_completion@1
+    kind: action
+    ref: base/hooks/blueprint/archive-story.mjs
+    enabled_by_default: true
   coding-author-knowledge:
     at: feature.before_phase_work@1
     phase: coding
     kind: knowledge
     ref: base/hooks/coding/author.md
-    summary: coding 阶段作者动笔前直读实现边界、探针约束及当前 CU 知识任务
-    enabled_by_default: true
-    required: true
-  review-author-knowledge:
-    at: feature.before_phase_work@1
-    phase: review
-    kind: knowledge
-    ref: base/hooks/review/author.md
-    summary: review 阶段作者动笔前直读独立审查对照及当前 CU 知识任务
+    summary: 沿原请求和设计落实实现与例外
     enabled_by_default: true
     required: true
   ut-author-knowledge:
@@ -58,7 +88,7 @@ bindings:
     phase: ut
     kind: knowledge
     ref: base/hooks/ut/author.md
-    summary: ut 阶段作者动笔前直读单测适用分派及当前 CU 知识任务
+    summary: 从确认的行为查调用方实得
     enabled_by_default: true
     required: true
   testing-author-knowledge:
@@ -66,132 +96,6 @@ bindings:
     phase: testing
     kind: knowledge
     ref: base/hooks/testing/author.md
-    summary: testing 阶段作者动笔前直读设备验收适用分派及当前 CU 知识任务
-    enabled_by_default: true
-    required: true
-  spec-story-view:
-    at: harness.pre_phase@1
-    phase: spec
-    kind: action
-    ref: base/hooks/shared/story-view.mjs
-    enabled_by_default: true
-    required: true
-  plan-story-view:
-    at: harness.pre_phase@1
-    phase: plan
-    kind: action
-    ref: base/hooks/shared/story-view.mjs
-    enabled_by_default: true
-    required: true
-  coding-story-view:
-    at: harness.pre_phase@1
-    phase: coding
-    kind: action
-    ref: base/hooks/shared/story-view.mjs
-    enabled_by_default: true
-    required: true
-  review-story-view:
-    at: harness.pre_phase@1
-    phase: review
-    kind: action
-    ref: base/hooks/shared/story-view.mjs
-    enabled_by_default: true
-    required: true
-  ut-story-view:
-    at: harness.pre_phase@1
-    phase: ut
-    kind: action
-    ref: base/hooks/shared/story-view.mjs
-    enabled_by_default: true
-    required: true
-  testing-story-view:
-    at: harness.pre_phase@1
-    phase: testing
-    kind: action
-    ref: base/hooks/shared/story-view.mjs
-    enabled_by_default: true
-    required: true
-  spec-checks:
-    at: harness.post_check@1
-    phase: spec
-    kind: action
-    ref: base/hooks/spec/post_check.mjs
-    enabled_by_default: true
-    required: true
-  plan-checks:
-    at: harness.post_check@1
-    phase: plan
-    kind: action
-    ref: base/hooks/plan/post_check.mjs
-    enabled_by_default: true
-    required: true
-  coding-checks:
-    at: harness.post_check@1
-    phase: coding
-    kind: action
-    ref: base/hooks/coding/post_check.mjs
-    enabled_by_default: true
-    required: true
-  review-checks:
-    at: harness.post_check@1
-    phase: review
-    kind: action
-    ref: base/hooks/review/post_check.mjs
-    enabled_by_default: true
-    required: true
-  ut-checks:
-    at: harness.post_check@1
-    phase: ut
-    kind: action
-    ref: base/hooks/ut/post_check.mjs
-    enabled_by_default: true
-    required: true
-  testing-checks:
-    at: harness.post_check@1
-    phase: testing
-    kind: action
-    ref: base/hooks/testing/post_check.mjs
-    enabled_by_default: true
-    required: true
-  spec-verifier-knowledge:
-    at: harness.pre_verifier@1
-    phase: spec
-    kind: action
-    ref: base/hooks/shared/pre_verifier.mjs
-    enabled_by_default: true
-    required: true
-  plan-verifier-knowledge:
-    at: harness.pre_verifier@1
-    phase: plan
-    kind: action
-    ref: base/hooks/shared/pre_verifier.mjs
-    enabled_by_default: true
-    required: true
-  coding-verifier-knowledge:
-    at: harness.pre_verifier@1
-    phase: coding
-    kind: action
-    ref: base/hooks/shared/pre_verifier.mjs
-    enabled_by_default: true
-    required: true
-  review-verifier-knowledge:
-    at: harness.pre_verifier@1
-    phase: review
-    kind: action
-    ref: base/hooks/shared/pre_verifier.mjs
-    enabled_by_default: true
-    required: true
-  ut-verifier-knowledge:
-    at: harness.pre_verifier@1
-    phase: ut
-    kind: action
-    ref: base/hooks/shared/pre_verifier.mjs
-    enabled_by_default: true
-    required: true
-  testing-verifier-knowledge:
-    at: harness.pre_verifier@1
-    phase: testing
-    kind: action
-    ref: base/hooks/shared/pre_verifier.mjs
+    summary: 区分实测与模拟边界
     enabled_by_default: true
     required: true

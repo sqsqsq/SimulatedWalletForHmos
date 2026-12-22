@@ -1,6 +1,6 @@
 # 知识主题取证与写法
 
-> 读者：执行 `/story adapt` 的作者与独立审查者。先按 `knowledge-adaptation.md` 确定情景与作业顺序，按需查对应主题。各主题的文件名与是否立项由目标仓决定；四格结构语法见 `base/skills/story/reference/knowledge/protocol.md`。
+> 适配作者与独立读者按适用主题取证（以下主题为常见起手线索而非封闭目录；凡有目标仓采用处与协作证据的模式或约束均可据实纳入，无依据则判不适用）。起草和核格式见[四类成品](knowledge-adaptation.md#四类成品的内容标准与拒收对照)。
 
 ## 1. 部件画像（`facts × facets`）
 

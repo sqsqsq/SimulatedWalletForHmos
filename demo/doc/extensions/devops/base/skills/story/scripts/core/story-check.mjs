@@ -1,47 +1,9 @@
-/**
- * Story 全篇/章内确定性检查、归档件语言/路径/图片红线、以及成文阶段首屏续行卡。
- */
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { activeKnowledge } from '../../../../hooks/shared/knowledge.mjs';
-import { baseRoot, relDisplay } from '../../../../hooks/shared/paths.mjs';
-import {
-  DIAGRAM_LANGS, EMPTY_SECTION_TEXT, ZONE_BEGIN, appendixChapter,
-  appendixStructureProblems, appendixZoneProblems, authoredText, chapterStructureProblems, headingEnd,
-  headingNumberProblems, isUnwrittenChapter, norm, normalizeHeading, parseChapter, parseDocument,
-  pendingChapters, storySections, tableCells, zonesByLine, placeholderProblems,
-} from './story-doc.mjs';
-import {
-  canonicalStoryBytes, chapterImageProblems, imageProblems, strayReadingLinks,
-} from './figures.mjs';
-import {
-  CommandFailure, fail, loadStateForFeature, readJson, resolveProjectPaths, shellArg,
-} from './next-driver.mjs';
-import { checkStoryReview, computeReviewIdentity, isRegistrationCurrent } from './review.mjs';
-import {
-  adoptedUpstreamTexts, basisDriftProblems, designSource, materialListProblems,
-  redactMaterialLinks, relFromFeature, sourceProblems,
-} from './materials.mjs';
-
-const AR_ROOT_FILES = ['design.md', 'story.md'];
-
-function activeKnowledgeEntries(ctx) {
-  try { return activeKnowledge(ctx.projectRoot).entries ?? []; } catch (e) {
-    fail(`激活知识派生失败（${e.message}）——附录·规约表按激活清单逐条核，派生不出时不按「没有规约」放行`);
-    return [];
-  }
-}
-
-function strayFileProblems(ctx) {
-  const arDir = path.join(ctx.featureRoot, 'AR');
-  if (!fs.existsSync(arDir)) return [];
-  return fs.readdirSync(arDir, { withFileTypes: true })
-    .filter(e => e.isFile() && !AR_ROOT_FILES.includes(e.name) && e.name !== ctx.contract.local_reading_entry)
-    .map(e => `AR/${e.name} 不该在这一层——AR 根下的独立文件按白名单判，只有交付文档与单据身份（${AR_ROOT_FILES.join('、')}），辅助件的落点是 AR/story-src/；目录不受这条限制`);
-}
-
-const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+import { resolveAuthorizedPath } from '../../../../hooks/shared/paths.mjs';
+import { parseDocument, storySections, placeholderProblems, pendingChapters } from './story-doc.mjs';
+import { validateDraftFigureSources, validateDraftFigureSourcesInMemory } from './figures.mjs';
+import { sha256Hex } from '../../../../hooks/shared/paths.mjs';
 
 export function markdownLinks(line) {
   const s = String(line ?? ''), links = [], bad = [];
@@ -85,387 +47,235 @@ export function markdownTarget(file) {
   return /[\s()]/.test(s) ? `<${s}>` : s;
 }
 
-const GENERIC_PATH_ALTS = [
-  String.raw`\bdoc\/(?:extensions|features)\/[\w./-]+`,
-  String.raw`\bframework\/[\w./-]+`,
-  String.raw`\b(?:RR|SR|AR)\/[\w.-]+\.\w+`,
-];
-function readCfg(projectRoot) {
-  if (!projectRoot) return {};
-  const p = path.join(projectRoot, 'framework.config.json');
-  if (!fs.existsSync(p)) return {};
-  try { return JSON.parse(fs.readFileSync(p, 'utf-8')); }
-  catch (e) { console.error(`[language] framework.config.json 解析失败：${e.message}——所有从它派生的形态判据将退回通用段`); return {}; }
-}
-function localPathRe(projectRoot) {
-  const layers = readCfg(projectRoot)?.architecture?.outer_layers;
-  const ids = Array.isArray(layers) ? layers.map(l => l?.id).filter(id => typeof id === 'string' && id.trim()) : [];
-  return new RegExp(`(?:${[...(ids.length ? [String.raw`\b(?:${ids.map(escapeRe).join('|')})\/[\w./-]+`] : []), ...GENERIC_PATH_ALTS].join('|')})`, 'g');
-}
-function scanLocalPaths(text, projectRoot) {
-  const re = localPathRe(projectRoot), hits = [];
-  text.split(/\r?\n/).forEach((line, i) => {
-    for (const m of line.matchAll(re)) hits.push({ line: i + 1, path: m[0], text: line.trim().slice(0, 100) });
-  });
-  return hits;
+function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const CAMEL_CASE_RE = /\b[a-z]{2,}[a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/g;
-const SNAKE_CASE_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}\b/g;
-const INLINE_CODE_RE = /`([^`\n]+)`/g;
-const isCodeLikeInline = (inner) => {
-  const s = String(inner ?? '').trim();
-  return Boolean(s) && (/\b[a-z]{2,}[a-z0-9]*(?:[A-Z][a-z0-9]+)+\b/.test(s)
-    || /\b[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+|[A-Z]+(?=[A-Z][a-z])){2,}\b/.test(s)
-    || /\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b/.test(s)
-    || /[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*|::[A-Za-z_][A-Za-z0-9_]*|\([^)]*\))/.test(s)
-    || /(?=[A-Za-z0-9_./-]*[A-Za-z])(?:[A-Za-z0-9_-]+\/){2,}[A-Za-z0-9_.-]+/.test(s)
-    || /[A-Za-z_][A-Za-z0-9_-]*\/[A-Za-z0-9_.-]+\.[A-Za-z]{2,5}\b/.test(s));
-};
-const DOC_COORDINATE_HEAD = { re: /\b(?:spec|SR|RR|PRD|AR)\s*§\s*[\d.]*/g, hint: '文档坐标指向不随归档的文件或会随重编号漂移的章节号，评审人拿到的只有归档件，打不开它' };
-const FRAMEWORK_ARTIFACT_NAMES = ['acceptance', 'spec', 'impact', 'review'];
-function docCoordinateForms(projectRoot) {
-  let kNames = [];
-  if (projectRoot) {
-    try {
-      const k = activeKnowledge(projectRoot);
-      kNames = [...k.constraints, ...k.patterns, ...k.facts].map(x => x.file.split('/').pop().replace(/\.md$/, ''));
-    } catch (e) { console.error(`[language] 知识文件名派生失败，文件名形态退回为任意 .md 与框架产物名：${e.message}`); }
-  }
-  const names = [...new Set([...kNames, ...FRAMEWORK_ARTIFACT_NAMES])];
-  return [
-    DOC_COORDINATE_HEAD,
-    { re: /\b[a-z][a-z0-9-]*:[A-Z]{2,10}-\d{2}\b/g, hint: '按仓内文件名加编号判：编号只在附录的规约表里合法，正文用中文规约名' },
-    { re: new RegExp(String.raw`\b(?:[\w-]+\.md|(?:${names.map(escapeRe).join('|')})\.(?:ya?ml|json))\b`, 'g'), hint: '按文档文件名判：这些文件不随归档，评审人拿到的只有归档件，打不开它' },
-    { re: /§\s*\d[\d.]*/g, hint: '按章节号判：章节号随重编号漂移，归档件里指不回原处' },
-  ];
+function visibleAcceptanceText(sectionText) {
+  const doc = parseDocument(sectionText ?? '');
+  const unfenced = doc.lines.filter((_, i) => !doc.fenced.has(i)).join('\n');
+  // 去掉 HTML 注释中的不可见文本，仅在读者可见的正文内容中核对验收编号
+  return unfenced.replace(/<!--[\s\S]*?-->/g, '');
 }
-const FORMS = {
-  repo_identifier: { label: '工程标识', hint: '主叙事给评审人读，工程标识只在附录合法：反引号里的代码标识符、驼峰与下划线形态的词都按工程标识判' },
-  rule_id: { label: '规约编号', hint: '主叙事给评审人读，规约编号只在附录的规约表里合法' },
-  doc_coordinate: { label: '文档坐标', hint: DOC_COORDINATE_HEAD.hint },
-};
-function commentLines(lines) {
-  const out = new Set();
-  let open = false;
-  lines.forEach((line, i) => {
-    if (open || line.includes('<!--')) out.add(i);
-    if (line.includes('<!--')) open = !line.slice(line.lastIndexOf('<!--')).includes('-->');
-    else if (open && line.includes('-->')) open = false;
-  });
-  return out;
+
+function acceptanceSectionContainsId(sectionText, id) {
+  const visible = visibleAcceptanceText(sectionText);
+  const pattern = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegex(id)}(?![A-Za-z0-9_-])`);
+  return pattern.test(visible);
 }
-function scanLanguageRedline(text, opts = {}) {
-  const scopes = new Map();
-  for (const decl of opts.kinds ?? []) {
-    const kind = typeof decl === 'string' ? decl : decl?.kind;
-    if (!FORMS[kind]) throw new Error(`章节合同 language_redline.kinds 里的「${kind}」不是认得的红线类别（${Object.keys(FORMS).join(' / ')}）`);
-    scopes.set(kind, (typeof decl === 'object' && decl.scope) || 'non_appendix');
-  }
-  const ruleIds = (opts.ruleIds ?? []).filter(id => typeof id === 'string' && id.trim());
-  const coordForms = scopes.has('doc_coordinate') ? docCoordinateForms(opts.projectRoot) : [];
-  const doc = parseDocument(text), comments = commentLines(doc.lines);
-  const appendix = opts.appendixTitle ? doc.headings.find(h => h.level === 2 && h.name === normalizeHeading(opts.appendixTitle)) : null;
-  const appendixEnd = appendix ? headingEnd(doc, appendix) : -1;
-  const out = [];
-  doc.lines.forEach((raw, i) => {
-    if (doc.fenced.has(i) || comments.has(i)) return;
-    const inAppendix = Boolean(appendix && i > appendix.at && i < appendixEnd), found = new Map();
-    const add = (kind, hit, hint = FORMS[kind].hint, why = '') => {
-      const sc = scopes.get(kind);
-      if (!sc || (inAppendix && sc !== 'all')) return;
-      const f = found.get(kind) ?? { hits: [], hint, whys: new Set() };
-      if (!f.hits.some(x => x.includes(hit))) f.hits.push(hit);
-      if (why) f.whys.add(why);
-      found.set(kind, f);
-    };
-    for (const m of raw.matchAll(INLINE_CODE_RE)) if (isCodeLikeInline(m[1])) add('repo_identifier', m[1], undefined, '写在反引号里');
-    const outside = raw.replace(INLINE_CODE_RE, ' ');
-    for (const re of [CAMEL_CASE_RE, SNAKE_CASE_RE]) for (const m of outside.matchAll(re)) add('repo_identifier', m[0], undefined, '驼峰或下划线形态');
-    for (const id of ruleIds) if (raw.includes(id)) add('rule_id', id);
-    for (const { re, hint } of coordForms) for (const m of raw.matchAll(re)) add('doc_coordinate', m[0].trim(), hint);
-    for (const [kind, f] of found) out.push({ line: i + 1, kind, label: FORMS[kind].label, hits: f.hits, hint: f.hint, why: [...f.whys].join('、'), text: raw.trim().slice(0, 100) });
-  });
-  return out;
-}
-function scanBrokenImages(text, baseDir) {
-  const hits = [];
-  String(text ?? '').split(/\r?\n/).forEach((line, i) => {
-    for (const img of imageLinks(line).images) {
-      if (!img.external && (img.path === null || !fs.existsSync(path.resolve(baseDir, img.path)))) hits.push({ line: i + 1, path: img.target });
+
+function storyCheck(document, chapters, assets = [], applicableIds = []) {
+  const parsed = typeof document === 'string' ? parseDocument(document) : document;
+  const sections = storySections(parsed.text);
+  if (!Array.isArray(applicableIds) || applicableIds.some(id => typeof id !== 'string' || !id.trim())) throw new Error('验收编号须来自本单有效依据');
+  const problems = placeholderProblems(parsed.text);
+  const seenTags = new Set();
+  const matchedChapters = new Map();
+  // 按合同十章顺位逐一消费各节：有章标则核对是否与本位一致且不重复，缺章标按顺位绑定，不复用同一节填多个章
+  for (const [index, chapter] of chapters.entries()) {
+    const section = sections[index] ?? null;
+    if (!section) {
+      problems.push(`第 ${index + 1} 章（${chapter.title}）缺失`);
+      continue;
     }
-  });
-  return hits;
-}
-const formatHits = hits => hits.map(h => `第 ${h.line} 行：含仓内路径「${h.path}」（${h.text}）——评审人手上没有这个仓，仓内路径在归档件里打不开`);
-
-function withoutDiagramBodies(view) {
-  const lines = view.text.split(/\r?\n/);
-  for (const f of view.fences ?? []) if (DIAGRAM_LANGS.has(f.lang)) for (let i = f.from; i <= f.to && i < lines.length; i++) lines[i] = '';
-  return lines.join('\n');
-}
-function chapterRedlineProblems(ctx, text, scan, line) {
-  const redline = ctx.contract.language_redline ?? {};
-  if (!Array.isArray(redline.kinds) || !redline.kinds.length) return [];
-  return scanLanguageRedline(scan, {
-    kinds: redline.kinds, appendixTitle: appendixChapter(ctx.contract)?.title,
-    ruleIds: activeKnowledgeEntries(ctx).map(e => e.id), projectRoot: ctx.projectRoot,
-  }).map(h => `${line(h.line)}：${h.label}「${h.hits.join('」「')}」${h.why || ''}——${h.hint}`);
-}
-
-function chapterProblems(ctx, chapter, candidateBody, getView = null, where = null, { languageOnly = false } = {}) {
-  const out = [], body = String(candidateBody ?? ''), at = where ?? (n => `「${chapter.title}」第 ${n} 行`);
-  const bodyLines = body.split(/\r?\n/), zones = zonesByLine(bodyLines), line = n => at(n - 1);
-  const text = [`## ${chapter.title}`, ...bodyLines.map((l, i) => (zones.has(i) ? '' : l))].join('\n');
-  const scan = redactMaterialLinks(text, ctx);
-  if (languageOnly) return chapterRedlineProblems(ctx, text, scan, line);
-  const authored = authoredText(body);
-  if (!norm(authored) || norm(authored) === norm(EMPTY_SECTION_TEXT)) {
-    return [`「${chapter.title}」：${norm(authored) ? `只写了通用空句「${EMPTY_SECTION_TEXT}」` : '只有标题没有正文'}——不涉及的章也在原位写明本需求不适用的具体依据，不能交空章或无依据空句`];
-  }
-  const view = getView ? getView() : parseChapter(body);
-  for (const f of view.fences ?? []) {
-    if (!f.closed) out.push(`${at(f.from + 1)}：围栏没有闭合——同种标记、不短于开启标记、标记之后到行末只有空白，才算关上；没关上时之后的正文都算在围栏里`);
-  }
-  out.push(...placeholderProblems(body, '', at));
-  if (pendingChapters(body).length) out.push(`「${chapter.title}」：还带着待写 marker——它是骨架给这一章留的记号，带着它的章按「还没写」计`);
-  if (!chapter.reason || chapter.appendix) out.push(...chapterStructureProblems(chapter, view));
-  const seen = new Set();
-  for (const s of view.sections ?? []) {
-    if (seen.has(s.name)) out.push(`「${chapter.title}」：有两个「${s.raw}」小节——小节按标题名认，同名的两节读者分不清哪一节讲哪件事`);
-    seen.add(s.name);
-    if (!(view.fences ?? []).some(f => f.from > s.from && f.from < s.to) && !s.body.some(l => l.trim())) {
-      out.push(`「${chapter.title}」：「${s.raw}」小节下面没有正文也没有图——只有标题的小节读者读不到内容`);
+    if (section.chapterId) {
+      if (seenTags.has(section.chapterId)) {
+        problems.push(`章节标记重复：${section.chapterId}`);
+      }
+      seenTags.add(section.chapterId);
+      if (section.chapterId !== chapter.id) {
+        problems.push(`第 ${index + 1} 章顺位应为 ${chapter.id}（${chapter.title}），但实际标记为 ${section.chapterId}`);
+      }
+    }
+    matchedChapters.set(chapter.id, section);
+    if (!section.text.replace(/<!--[\s\S]*?-->/g, '').trim()) {
+      problems.push(`${chapter.title}（${section.title}）缺少正文`);
     }
   }
-  const upstream = ctx.idShapes?.drop?.length ? adoptedUpstreamTexts(ctx) : [];
-  const fromUpstream = id => upstream.some(t => new RegExp(`(?<![A-Za-z0-9-])${escapeRe(id)}(?![A-Za-z0-9])`).test(t));
-  for (const re of ctx.idShapes?.drop ?? []) {
-    const hits = [...withoutDiagramBodies(view).matchAll(re)].map(m => m[0]).filter(id => !fromUpstream(id));
-    if (hits.length) out.push(`「${chapter.title}」：出现了仓内工作编号 ${[...new Set(hits)].slice(0, 6).join('、')}——编号形态按章节合同 id_shapes 判（图的围栏里不判），评审人手上没有这些编号的对照`);
+  if (sections.length !== chapters.length) problems.push(`章节数量与合同不符（期望 ${chapters.length} 章，读到 ${sections.length} 章）`);
+  for (const title of pendingChapters(parsed.text)) problems.push('尚未写完：' + title);
+  for (const fence of parsed.fences) if (!fence.closed) problems.push('未闭合的围栏，第 ' + (fence.from + 1) + ' 行');
+  for (const asset of assets) if (!asset.ok) problems.push(asset.problem || '图片不可读：' + asset.path);
+  const accDef = chapters.find(c => c.acceptance === true);
+  const acceptance = accDef ? matchedChapters.get(accDef.id) ?? null : null;
+  for (const id of applicableIds) {
+    if (!acceptance || !acceptanceSectionContainsId(acceptance.text, id)) {
+      problems.push('验收未列正式编号 ' + id);
+    }
   }
-  for (const h of scanBrokenImages(body, path.dirname(ctx.storyPath))) {
-    out.push(`${at(h.line)}：图片引用「${h.path}」按 AR/story.md 所在目录解析不到文件——归档件里的图按这个相对路径打开`);
-  }
-  out.push(...chapterImageProblems(ctx, text, line));
-  for (const h of scanLocalPaths(scan, ctx.projectRoot)) {
-    out.push(`${line(h.line)}：含仓内路径「${h.path}」——评审人手上没有这个仓，仓内路径在归档件里打不开；材料清单里的原文链接是唯一允许的位置`);
-  }
-  out.push(...chapterRedlineProblems(ctx, text, scan, line));
-  return out;
+  return { ok: !problems.length, structure_ok: !problems.length, problems };
 }
 
-function groupedProblems(problems, marks) {
-  const bounds = [{ from: 0, label: '其它' }].concat(marks.filter(m => m.from < problems.length));
-  const out = [];
-  for (let i = 0; i < bounds.length; i += 1) {
-    const from = bounds[i].from, to = i + 1 < bounds.length ? bounds[i + 1].from : problems.length;
-    if (to > from) out.push({ label: bounds[i].label, items: problems.slice(from, to) });
+function decodeLinkPath(rawTarget) {
+  const clean = String(rawTarget ?? '').trim();
+  if (!clean || /^(?:https?:|data:|mailto:|#)/i.test(clean)) return { external: true, path: null };
+  const filePart = clean.split(/[?#]/, 1)[0];
+  if (!filePart) return { external: true, path: null };
+  try {
+    return { external: false, path: decodeURIComponent(filePart) };
+  } catch {
+    return { external: false, path: null, invalid: true };
   }
-  return out;
 }
 
-export function storyCheck(ctx, { registration = true, numbered = false, draft = false, languageOnly = false, skipNativeZones = false } = {}) {
-  const stateLoad = loadStateForFeature({
-    ...resolveProjectPaths(ctx.projectRoot, ctx.args.feature),
-    statePath: path.join(ctx.srcDir, 'state.json'),
-    legacyFlowPath: ctx.flowPath,
-    ...(ctx.featureRoot ? { stateRel: relDisplay(ctx.projectRoot, path.join(ctx.srcDir, 'state.json')), legacyFlowRel: relDisplay(ctx.projectRoot, ctx.flowPath) } : {}),
-  });
-  const problems = [], marks = [], notes = [], mark = label => marks.push({ from: problems.length, label });
-  const canon = canonicalStoryBytes(ctx.featureRoot);
-  if (canon.problems.length) fail(`读 story 之前要先还原正式形态（图块按源的 Mermaid），还原不了：\n  ${canon.problems.join('\n  ')}`);
-  const storyText = canon.text === null ? null : canon.text.replace(/^\uFEFF/, '');
-  if (storyText === null) fail(`读不到 ${ctx.storyPath}`);
+/**
+ * 纯内存正文结构、编号、图文链接与图源一致性核对（零工作区读盘）。
+ * 仅供受管临时自查等只读显式输入场景使用；未传入的引用文件明确记入 unverified_not_in_input。
+ */
+export function checkStoryInMemory({
+  storyText,
+  storyPath = 'AR/story.md',
+  chapters = null,
+  providedFiles = new Map(),
+  applicableIds = [],
+  editorSources = [],
+}) {
+  const contractChapters = Array.isArray(chapters)
+    ? chapters
+    : JSON.parse(fs.readFileSync(new URL('../../contracts/story-chapters.json', import.meta.url), 'utf8')).chapters;
+  const normStoryPath = String(storyPath || 'AR/story.md').replace(/\\/g, '/').replace(/^\/+/, '');
+  const storyDir = path.posix.dirname(normStoryPath);
+  const doc = parseDocument(String(storyText ?? ''), contractChapters);
+  const linkProblems = [];
+  const checkedLinks = [];
+  const unverified = [];
+  const seenUnverified = new Set();
+  const addUnverified = (entry) => {
+    const key = `${entry.kind}:${entry.resolved ?? entry.path}:${entry.target ?? ''}`;
+    if (seenUnverified.has(key)) return;
+    seenUnverified.add(key);
+    unverified.push(entry);
+  };
 
-  const sections = storySections(storyText), sectionText = new Map(sections.map(s2 => [s2.title, s2.text]));
-  const isUnwritten = ch => Boolean(draft && ch && isUnwrittenChapter(sectionText.get(ch.title) ?? '', { appendix: Boolean(ch.appendix) }));
-  const parsed = new Map(), viewOf = t => (parsed.has(t) ? parsed.get(t) : parsed.set(t, parseChapter(sectionText.get(t) ?? '')).get(t));
-  const titles = sections.map(s2 => s2.title), want = (ctx.contract.chapters ?? []).map(c => c.title);
-
-  if (!languageOnly) {
-    mark('⓪a 声明的来源都在');
-    { const out = sourceProblems(ctx); problems.push(...out.problems); notes.push(...out.notes); }
-
-    mark('⓪b 台账没在登记之后被换过');
-    if (registration) {
-      if (!stateLoad.ok) problems.push(`${stateLoad.error?.path ?? 'AR/story-src/state.json'}：${stateLoad.error?.observed || stateLoad.error?.rule || '状态文件无效'}`);
-      else if (stateLoad.state?.story?.story_sha256) {
-        const stRaw = stateLoad.state;
-        if (canon.bytes) {
-          const curHex = crypto.createHash('sha256').update(Buffer.from((canon.text ?? canon.bytes.toString('utf8')).replace(/^\uFEFF/, '').replace(/\r\n/g, '\n'), 'utf8')).digest('hex');
-          const exp = String(stRaw.story.story_sha256);
-          if (exp !== curHex && exp !== `sha256:${curHex}`) {
-            problems.push('AR/story.md 在成文登记之后改过（与登记记下的指纹不同）——改完先 `story-cli review --prepare` 定稿复审并重新登记');
-          }
+  doc.lines.forEach((line, i) => {
+    if (doc.fenced.has(i)) return;
+    const parsedLine = markdownLinks(line);
+    for (const bad of parsedLine.bad) {
+      linkProblems.push(`第 ${i + 1} 行${bad.text.startsWith('!') ? '图片' : ''}引用损坏：${bad.text}`);
+    }
+    for (const link of parsedLine.links) {
+      const dec = decodeLinkPath(link.target);
+      if (dec.external) continue;
+      if (dec.invalid || !dec.path) {
+        linkProblems.push(`第 ${i + 1} 行引用路径无法解码：${link.target}`);
+        continue;
+      }
+      if (path.isAbsolute(dec.path) || /^[A-Za-z]:/.test(dec.path)) {
+        linkProblems.push(`第 ${i + 1} 行引用必须为相对路径：${link.target}`);
+        continue;
+      }
+      const joined = storyDir && storyDir !== '.'
+        ? path.posix.normalize(`${storyDir}/${dec.path.replace(/\\/g, '/')}`)
+        : path.posix.normalize(dec.path.replace(/\\/g, '/'));
+      if (!joined || joined === '..' || joined.startsWith('../')) {
+        linkProblems.push(`第 ${i + 1} 行引用越出工程根目录：${link.target}`);
+        continue;
+      }
+      if (providedFiles.has(joined)) {
+        const bytes = providedFiles.get(joined);
+        const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(String(bytes ?? ''), 'utf8');
+        if (!buf.length) {
+          linkProblems.push(`第 ${i + 1} 行引用文件为空：${link.target}（${joined}）`);
+        } else {
+          checkedLinks.push({
+            kind: link.image ? 'image' : 'material',
+            line: i + 1,
+            target: link.target,
+            resolved: joined,
+            sha256: sha256Hex(buf),
+            ok: true,
+          });
         }
-        problems.push(...basisDriftProblems(ctx));
+      } else {
+        addUnverified({
+          kind: link.image ? 'image' : 'material',
+          line: i + 1,
+          target: link.target,
+          resolved: joined,
+          status: 'unverified_not_in_input',
+        });
       }
     }
+  });
 
-    mark('① 章标题与顺序');
-    if (titles.join('\n') !== want.join('\n')) {
-      const missing = want.filter(t => !titles.includes(t)), extra = titles.filter(t => !want.includes(t));
-      problems.push(`story.md：章节标题与合同不一致：${missing.length ? `缺 ${missing.join('、')}` : ''}${extra.length ? ` 多 ${extra.join('、')}` : ''}${!missing.length && !extra.length ? '（顺序不对）' : ''}——章按章节合同登记的固定十章标题与顺序认`);
-    }
+  const figCheck = validateDraftFigureSourcesInMemory(doc.text, providedFiles, editorSources, storyDir);
+  for (const item of figCheck.unverified_not_in_input) addUnverified(item);
 
-    mark('①b 大标题带需求编号');
-    const h1 = String(storyText).split(/\r?\n/).find(l => /^#\s+\S/.test(l.trim())), h1Text = h1 ? h1.trim().replace(/^#\s+/, '') : '';
-    if (!h1Text) problems.push('story.md 第 1 行：没有大标题——归档件的大标题是 `# <需求编号> <需求名称>`');
-    else if (!h1Text.includes(ctx.args.feature)) problems.push(`story.md 大标题：缺需求编号 ${ctx.args.feature}——归档件流转出去之后，读者靠这个编号回到需求系统；大标题的形态是 \`# <需求编号> <需求名称>\``);
-    else if (!h1Text.replace(ctx.args.feature, '').trim()) {
-      const h1Msg = `story.md 大标题：只有需求编号、没有需求名——只有编号，读者在需求系统外认不出这是哪件事；直接改 AR/story.md 第 1 行，写成 \`# ${ctx.args.feature} <需求名>\``;
-      (draft ? notes : problems).push(h1Msg);
-    }
-
-    mark('①c 定稿标题字面编号');
-    if (numbered) problems.push(...headingNumberProblems(storyText, ctx.contract.chapters ?? [], ctx.contract.heading_counters ?? []));
-
-    mark('③ 验收编号落在验收章');
-    problems.push(...(ctx.idShapes?.problems ?? []));
-    const accCh = ctx.contract.chapters.find(c => c.acceptance);
-    const accSec = accCh ? sections.find(s => normalizeHeading(s.title) === normalizeHeading(accCh.title)) : null;
-    const keep = ctx.idShapes?.keep ?? [];
-    if (!isUnwritten(accCh)) {
-      if (keep.length && !keep.some(re => [...storyText.matchAll(re)].length)) {
-        notes.push(`story.md：没有合同 id_shapes.keep 形态（${keep.map(re => re.source).join('、')}）的验收编号，验收编号全集这一条没有可核对象——上游用别的编号写法时，原始验收是否逐条承接由独立审查对照采用的原文判`);
-      }
-      for (const re of keep) {
-        const inStory = new Set([...storyText.matchAll(re)].map(m => m[0]));
-        if (!inStory.size) continue;
-        if (!accSec) { problems.push(`story.md：有验收编号，却没有承担验收的那一章（本需求叫「${accCh?.title ?? '验收'}」）——验收编号按章节合同 id_shapes 认，出现过的都要落在验收章`); continue; }
-        const missed = [...inStory].filter(id => !accSec.text.includes(id));
-        if (missed.length) problems.push(`story.md「${accSec.title}」：没有出现验收编号 ${missed.join('、')}——正文里出现过的验收编号（按章节合同 id_shapes 认）都要在验收章里有`);
-      }
-    }
-
-    mark('④ 图片身份');
-    { const out = imageProblems(ctx, storyText, { allowUncited: draft }); problems.push(...out.problems); notes.push(...out.notes); }
+  const core = storyCheck(doc, contractChapters, [], applicableIds);
+  const allProblems = [...core.problems];
+  for (const p of [...linkProblems, ...figCheck.problems]) {
+    if (!allProblems.includes(p)) allProblems.push(p);
   }
-
-  mark('⑨ 归档件红线');
-  const storyForPaths = redactMaterialLinks(storyText, ctx), storyLines = storyText.split(/\r?\n/);
-  const zones = zonesByLine(storyLines), zoneHits = [], firstChapter = sections.length ? sections[0].at + 1 : storyLines.length + 1;
-  const authored = (hits, what, hitOf) => hits.filter((h) => { const z = zones.get(h.line - 1); if (z) zoneHits.push({ zone: z, line: h.line, what, hit: hitOf(h) }); return !z && h.line < firstChapter; });
-  if (!languageOnly) {
-    const pathHits = authored(scanLocalPaths(storyForPaths, ctx.projectRoot), '仓内路径', h => h.path);
-    if (pathHits.length) problems.push(`story.md 出现仓内路径 ${pathHits.length} 处：${formatHits(pathHits)}`);
-  }
-
-  const kEntries = activeKnowledgeEntries(ctx), redline = ctx.contract.language_redline ?? {}, appendix = appendixChapter(ctx.contract);
-  mark('⑩ 语言红线');
-  if (Array.isArray(redline.kinds) && redline.kinds.length) {
-    const own = authored(scanLanguageRedline(storyForPaths, { kinds: redline.kinds, appendixTitle: appendix?.title, ruleIds: kEntries.map(e => e.id), projectRoot: ctx.projectRoot }), '', h => h);
-    const groups = new Map();
-    for (const h of own) { const key = `${h.kind}|${h.hint}`; if (!groups.has(key)) groups.set(key, []); groups.get(key).push(h); }
-    for (const list of groups.values()) {
-      const all = list.map(h => `${h.line} 行「${h.hits.join('」「')}」`).join('，');
-      const why = [...new Set(list.map(h => h.why).filter(Boolean))].join('、');
-      problems.push(`story.md 出现${list[0].label} ${list.length} 处（${all}）${why ? `，${why}` : ''}——${list[0].hint}`);
-    }
-  }
-
-  if (!languageOnly) {
-    mark('⑩b 机器区里的红线（改真源）');
-    const byZone = new Map();
-    for (const z of zoneHits) {
-      const hit = typeof z.hit === 'string' ? { what: z.what, words: [z.hit] } : { what: z.hit.label, words: z.hit.hits };
-      const raw = storyLines[z.line - 1] ?? '', row = raw.trim().startsWith('|') ? tableCells(raw)[0] : raw.trim().slice(0, 30);
-      if (!byZone.has(z.zone.name)) byZone.set(z.zone.name, { source: z.zone.source, items: [] });
-      byZone.get(z.zone.name).items.push(`${z.line} 行${hit.what}「${hit.words.join('」「')}」（那一行：${row}）`);
-    }
-    for (const [name, { source, items }] of byZone) {
-      problems.push(`${source}（投影到 story.md 附录「${name}」）：有 ${items.length} 处红线：${items.slice(0, 5).join('；')}${items.length > 5 ? ' …' : ''}——附录机器区由 \`story-cli project\` 从真源按行投影，问题出在真源里对应的那几行；手改机器区会被下一次投影覆盖`);
-    }
-  }
-
-  mark('⑪ 章内判据（直接在 AR/story.md 修正已写章节，再运行 `story-cli project` 与 `check`）');
-  for (const ch of ctx.contract.chapters ?? []) {
-    const text = sectionText.get(ch.title);
-    if (text === undefined || isUnwritten(ch)) continue;
-    const head = sections.find(s2 => s2.title === ch.title)?.at ?? 0;
-    problems.push(...chapterProblems(ctx, ch, text, () => viewOf(ch.title), n => `story.md「${ch.title}」第 ${head + 1 + n} 行`, { languageOnly }));
-  }
-  if (languageOnly) return { problems, marks, notes, chapters: sections.length };
-  const preamble = storyText.split(/\r?\n##\s/)[0];
-  problems.push(...placeholderProblems(preamble, 'story.md 大标题一段'));
-  if (pendingChapters(preamble).length) problems.push('story.md 大标题一段：还带着待写 marker——正文之前不能留待写记号');
-
-  mark('⑫ 附录结构');
-  if (!appendix || !isUnwritten(appendix)) {
-    problems.push(...appendixStructureProblems(ctx, sections, viewOf));
-  }
-  mark('⑫b 机器区与真源一致');
-  if (!skipNativeZones) problems.push(...appendixZoneProblems(ctx, storyText));
-  mark('⑫c 材料清单');
-  if (!appendix || !isUnwritten(appendix)) {
-    const out = materialListProblems(ctx, storyText); problems.push(...out.problems); notes.push(...out.notes);
-  }
-  mark('⑫e 正式稿不带本地阅读图');
-  problems.push(...strayReadingLinks(ctx, storyText));
-  mark('⑮ AR 根下只有交付文档');
-  problems.push(...strayFileProblems(ctx));
-  return { problems, marks, notes, chapters: sections.length };
+  return {
+    ok: !allProblems.length,
+    structure_ok: !allProblems.length,
+    problems: allProblems,
+    checked_links: checkedLinks,
+    unverified_not_in_input: unverified,
+    acceptance_checked: applicableIds.length > 0,
+    acceptance_gap: applicableIds.length === 0 ? '未提供本单正式验收编号集合，结构检查不自建验收分母' : null,
+  };
 }
 
-export async function cmdCheck(ctx, { registering = Boolean(ctx.args.registering) } = {}) {
-  const draft = Boolean(ctx.args.draft);
-  if (draft && (ctx.args.deliver || registering)) fail('check：--draft 仅用于撰写中途增量检查，不能与 --deliver 或 --registering 同时使用');
-  const { problems, marks, notes, chapters } = storyCheck(ctx, {
-    registration: !registering && !draft, numbered: Boolean(registering || ctx.args.deliver), draft,
-  });
-  if (ctx.args.deliver) {
-    const stateLoad = loadStateForFeature({
-      ...resolveProjectPaths(ctx.projectRoot, ctx.args.feature),
-      statePath: path.join(ctx.srcDir, 'state.json'),
-      legacyFlowPath: ctx.flowPath,
-      ...(ctx.featureRoot ? { stateRel: relDisplay(ctx.projectRoot, path.join(ctx.srcDir, 'state.json')), legacyFlowRel: relDisplay(ctx.projectRoot, ctx.flowPath) } : {}),
-    });
-    if (!stateLoad.ok) {
-      marks.push({ from: problems.length, label: '⑭ 交付门' });
-      problems.push(`${stateLoad.error?.path ?? 'AR/story-src/state.json'}：${stateLoad.error?.observed || stateLoad.error?.rule || '状态文件无效'}`);
-    } else {
-      const st = stateLoad.state;
-      const paths = resolveProjectPaths(ctx.projectRoot, ctx.args.feature);
-      const id = computeReviewIdentity(ctx.projectRoot, ctx.args.feature);
-      const rev = checkStoryReview(ctx.projectRoot, ctx.args.feature, id);
-      if (!st?.story?.registered_at || !st?.story?.story_sha256) {
-        marks.push({ from: problems.length, label: '⑭ 交付门' });
-        problems.push('尚未登记当前正式 Story（AR/story-src/state.json 缺有效 story 登记）');
-      } else if (!rev.deliverable) {
-        marks.push({ from: problems.length, label: '⑭ 交付门' });
-        problems.push(...rev.problems);
-      } else if (!isRegistrationCurrent(paths, st, id, rev)) {
-        marks.push({ from: problems.length, label: '⑭ 交付门' });
-        problems.push('当前正式稿、蓝图、图资产或审查身份与最近一次正式登记不一致，请重审后重新运行 publish --register');
+export function checkFile(paths, applicableIds, display) {
+  const contract = JSON.parse(fs.readFileSync(new URL('../../contracts/story-chapters.json', import.meta.url), 'utf8'));
+  const doc = parseDocument(fs.readFileSync(paths.storyPath, 'utf8'), contract.chapters);
+  const images = [];
+  const materialLinks = [];
+  doc.lines.forEach((line, i) => {
+    if (doc.fenced.has(i)) return;
+    const links = markdownLinks(line);
+    for (const bad of links.bad) {
+      images.push({ problem: '第 ' + (i + 1) + (bad.text.startsWith('!') ? ' 行图片引用损坏：' : ' 行链接引用损坏：') + bad.text });
+    }
+    for (const link of links.links) {
+      const dec = decodeLinkPath(link.target);
+      if (dec.external) continue;
+      if (dec.invalid || !dec.path) {
+        images.push({ problem: `第 ${i + 1} 行引用路径无效：${link.target}` });
+        continue;
+      }
+      if (path.isAbsolute(dec.path) || /^[A-Za-z]:/.test(dec.path)) {
+        images.push({ problem: `第 ${i + 1} 行引用不得使用绝对路径：${link.target}` });
+        continue;
+      }
+      const abs = path.resolve(path.dirname(paths.storyPath), dec.path);
+      let authorizedAbs = null;
+      try {
+        authorizedAbs = resolveAuthorizedPath(paths.root, [paths.root], abs);
+      } catch (err) {
+        images.push({ problem: `第 ${i + 1} 行引用越出工程根目录：${link.target}（${err?.message ?? err}）` });
+        continue;
+      }
+      const stat = fs.statSync(authorizedAbs, { throwIfNoEntry: false });
+      const ok = Boolean(stat && stat.isFile() && stat.size > 0);
+      if (link.image) {
+        images.push({ path: link.target, ok });
+      } else {
+        if (!ok) {
+          images.push({ path: link.target, ok: false, problem: `第 ${i + 1} 行普通材料链接不可达或为空：${link.target}` });
+        } else {
+          materialLinks.push({
+            line: i + 1,
+            target: link.target,
+            resolved: path.relative(paths.root, authorizedAbs).split(path.sep).join('/'),
+            sha256: sha256Hex(fs.readFileSync(authorizedAbs)),
+          });
+        }
       }
     }
+  });
+  const structure = display(paths.featureRoot,doc.text);
+  for (const problem of structure.problems) images.push({problem});
+  const figureCheck = validateDraftFigureSources(paths.featureRoot, doc.text);
+  for (const problem of figureCheck.problems) {
+    if (!images.some(it => it.problem === problem)) images.push({ problem });
   }
-  if (ctx.args.json) {
-    process.stdout.write(`${JSON.stringify({ ok: problems.length === 0, deliver: Boolean(ctx.args.deliver), chapters, notes, problems })}\n`);
-    if (problems.length) process.exitCode = 1;
-    return;
-  }
-  if (notes.length) { process.stdout.write('[story check] 记一笔（不拦）：\n'); notes.forEach(n => process.stdout.write(`  · ${n}\n`)); }
-  if (problems.length) {
-    const groups = groupedProblems(problems, marks);
-    process.stderr.write(`[story check] ${problems.length} 处未通过，分属 ${groups.length} 类：\n`);
-    for (const g of groups) process.stderr.write(`  [${g.label}] ${g.items.length} 处\n`);
-    process.stderr.write('\n');
-    let n = 0;
-    for (const g of groups) {
-      process.stderr.write(`  [${g.label}]\n`);
-      for (const item of g.items) process.stderr.write(`  ${++n}. ${item}\n`);
-    }
-    throw new CommandFailure('check 未通过');
-  }
-  process.stdout.write(`[story check] 通过：${chapters} 章\n`);
-  if (ctx.args.deliver) {
-    const canon = canonicalStoryBytes(ctx.featureRoot);
-    const svgActive = Boolean(canon && !canon.problems.length && canon.bytes && !fs.readFileSync(ctx.storyPath).equals(canon.bytes));
-    const remote = String(ctx.args.feature ?? '').startsWith('AR');
-    process.stdout.write(svgActive
-      ? `\n[story-cli check] SVG 阅读视图激活：先 \`story-cli view --mode mermaid\` 再跑 \`--deliver\` 制备短 CU 请求（${remote ? '系统' : '本地'}需求）。\n`
-      : `\n[story-cli check] 交付门通过（${remote ? '系统' : '本地'}需求）；按 CU 制备 \`cu-requirement.md\` 后走 \`goal-mode-entry.ts --prepare-scope --requirement-file <cu>/cu-requirement.md\`。\n`);
-  }
+  const result = storyCheck(structure.text===doc.text ? doc : parseDocument(structure.text,contract.chapters),
+    contract.chapters, images, applicableIds);
+  return { ...result, feature: paths.feature, acceptance_checked: applicableIds.length > 0,
+    acceptance_gap: applicableIds.length === 0 ? '未提供本单正式验收编号集合，结构检查不自建验收分母' : null,
+    checked_material_links: materialLinks,
+    review_verified: false, review_status: 'unobserved_local_check', decide_story: 'not_provided',
+    visual_review: '仅核结构与本地引用，图面未实看' };
 }

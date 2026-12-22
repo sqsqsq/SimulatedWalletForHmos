@@ -8,17 +8,17 @@
 
 ## 为什么要独立
 
-写知识的上下文已装着作者的预设，自查无法发现盲区。审查必须由不共享作者上下文的独立只读执行体完成（原生独立只读子代理，或独立会话/维护者并在交回写明未审）；同一上下文自查不能代签，阶段 verifier 协议也不替代本次审查。
+写知识的上下文已装着作者的预设，自查无法发现盲区。审查必须由不共享作者上下文的独立只读执行体完成（原生独立只读子代理，或独立会话/维护者）；同一上下文自查不能代签，阶段 verifier 协议也不替代本次审查。若当前环境无法发起独立审查，保留已装机制并在交回中明确写出未审与缺口，不写入适配游标。
 
 ## 发起：把这些交给审查者
 
 | 交什么 | 从哪取 |
 |---|---|
 | 目标根路径、激活清单与当前摘要 | `adapt-scan --status` 的 `knowledge.digest` |
-| 已定适配范围、按主题三态盘点与本次演进主题 | `knowledge-adaptation.md` 盘点、`--status` 的 `items.知识` |
+| 已定适配范围、按主题三态盘点与当前待处理知识差异 | `knowledge-adaptation.md` 盘点、`--status` 的 `items.知识` |
 | 激活知识文件与对应源码/规范位置 | `<ext>/devops/knowledge/manifest.yaml` 与取证记录 |
 | 本次正常检查需求（及条件变化的邻近需求） | 作者走读所用需求 |
-| 质量标准与同用途候选 | `knowledge-adaptation.md` 四格标准、`knowledge-topics.md`、`protocol.md`、`--status` 的 `knowledge.sameUse` |
+| 质量标准与同用途候选 | [四类成品](knowledge-adaptation.md#四类成品的内容标准与拒收对照)、knowledge-topics.md、[消费读法](../../story/reference/knowledge/protocol.md)、--status 的 knowledge.sameUse |
 
 ## 审查步骤与判退边界
 

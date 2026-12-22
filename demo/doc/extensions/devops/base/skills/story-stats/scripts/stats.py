@@ -4,7 +4,7 @@
 最后一步由记录端在交付与提交之前收尾，没有 `doc/features/` 的代码仓同样能统计。需求按 usage 键里的编号与启动身份展示。
 Git 归属看 usage 的变更：一笔提交新增了某个节点、或改了某个节点的记录内容，就是这个需求的提交（比的是提交前后的
 JSON 对象，不看行数与排版）；merge 只把与每个父提交都不同的那部分算作它自己的改动。一笔提交带了几个需求，
-每个需求都计整笔并标「混合提交」，汇总行数按需求累加，不按提交去重；人与提交的个数照常去重。事实写进系统临时目录下
+每个需求都计整笔并标「混合提交」，汇总行数按提交哈希去重；人与提交的个数照常去重。事实写进系统临时目录下
 本次独有的 `story-stats-*` 目录的 facts.json，同目录的 report.md 由模型写；目标工程里一个文件都不写。
 
     python stats.py collect --project-root <目标仓>
@@ -124,9 +124,11 @@ class History:
 
     def __init__(self, root: Path, record: str):
         self.root, self.record, self.nodes, self.stats = root, record, {}, {}
+        self.gaps = []
+        self.merges = set()
 
     def at(self, sha: str) -> dict:
-        """这一版的节点：这一版确实没有文件是空的；Git 查不了、文件在却读不出或不合合同，统计停下，不当作空表。"""
+        """这一版的节点：这一版确实没有文件是空的；Git 查不了、文件在却读不出或不合合同，报告缺证，不当作空表。"""
         if sha not in self.nodes:
             where = f"提交 {sha[:12]} 的 {self.record}"
             try:
@@ -138,11 +140,13 @@ class History:
                 self.nodes[sha] = _parse_usage(blob, where)["requirements"] if blob is not None else {}
             except UsageError as exc:
                 raise StatsError(f"{exc}——这一版读不出，它之后那笔提交改了哪些需求就算不出；"
-                                 "本次不出统计，按提交号核对那一版的记录") from exc
+                                 "按提交号核对那一版的记录") from exc
         return self.nodes[sha]
 
-    def numstat(self, sha: str) -> tuple[int, int]:
-        """这笔提交自己的加减行（merge 是它相对各父提交的合并差异，不含父分支已有的改动）。"""
+    def numstat(self, sha: str) -> tuple[int | None, int | None]:
+        """合并提交只归属各父版均无的账本变化，不分摊整笔行数。"""
+        if sha in self.merges:
+            return None, None
         if sha not in self.stats:
             added = deleted = 0
             for line in (git(self.root, "show", "--numstat", "--format=", sha) or "").splitlines():
@@ -158,9 +162,23 @@ class History:
         log = git(self.root, "log", "--full-history", "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%cI", head, "--", self.record)
         for line in log.splitlines():
             sha, parents, name, email, when = line.split("\x1f")
-            after, before = self.at(sha), [self.at(p) for p in parents.split()] or [{}]
+            # 限路径的历史和浅仓都会隐去父边，必须用提交原件区分根与不可达父版。
+            header = git(self.root, "cat-file", "-p", sha).split("\n\n",1)[0]
+            actual = [row[7:] for row in header.splitlines() if row.startswith("parent ")]
+            versions = []
+            for ref in [sha,*actual]:
+                try:
+                    versions.append(self.at(ref))
+                except StatsError as exc:
+                    self.gaps.append({"sha":ref,"affected":sha,"reason":str(exc)})
+            if len(versions)!=len(actual)+1:
+                continue
+            after, before = versions[0], versions[1:] or [{}]
             keys = sorted(k for k, v in after.items() if all(b.get(k) != v for b in before))
             if keys:
+                if len(actual)>1:
+                    self.merges.add(sha)
+                    self.gaps.append({"sha":sha,"parents":actual,"reason":"合并仅核相对全部父版的独有节点，整笔行数不可分摊"})
                 out.append({"sha": sha, "author": name, "email": email.lower(), "committed_at": when, "keys": keys})
         return out
 
@@ -179,7 +197,10 @@ def collect(root: Path) -> dict:
     tracked = head is not None and git(root, "cat-file", "-e", f"{head}:./{record}", ok=True) is not None
     history = History(root, record)
     commits = history.touched(head) if head else []
-    rows, devs, shas = [], {}, set()
+    rows, devs, totals = [], {}, {}
+    def counted(entries, field):
+        values = [row[field] for row in entries if row[field] is not None]
+        return sum(values) if values else None
     for key, node in sorted(data["requirements"].items()):
         number, stamp = KEY_RE.fullmatch(key).groups()
         mine = []
@@ -188,13 +209,13 @@ def collect(root: Path) -> dict:
             mine.append({"sha": c["sha"], "author": c["author"], "email": c["email"], "committed_at": c["committed_at"],
                          "added": added, "deleted": deleted, "mixed": len(c["keys"]) > 1})
             devs.setdefault(c["email"], c["author"])
-            shas.add(c["sha"])
+            totals[c["sha"]] = mine[-1]
         gaps = [g for g, miss in (("文件未入库", not tracked), ("无提交", not mine),
                                   ("身份未知", node["agent"] is None and node["model"] is None)) if miss]
         rows.append({"key": key, "number": number, "stamp": stamp,
                      "committers": sorted({(c["author"], c["email"]) for c in mine}), "steps": node["steps"],
                      "agent": node["agent"], "model": node["model"], "ext": node["ext"], "fw": node["fw"],
-                     "commits": mine, "added": sum(c["added"] for c in mine), "deleted": sum(c["deleted"] for c in mine),
+                     "commits": mine, "added": counted(mine, "added"), "deleted": counted(mine, "deleted"),
                      "gaps": gaps})
     steps = {}
     for step in STEPS:
@@ -204,17 +225,20 @@ def collect(root: Path) -> dict:
                        **({"rounds_total": sum(x.get("rounds", 0) for x in done)} if step == UPDATE else {})}
     return {"project": root.name, "collected_at": datetime.now().astimezone().isoformat(timespec="seconds"),
             "head": head, "record": record, "record_tracked": tracked, "usage_sha256": hashlib.sha256(raw).hexdigest(),
-            "requirements": rows,
+            "requirements": rows, "evidence_gaps": history.gaps,
             "summary": {"requirements": len(rows), "developers": [{"author": n, "email": e} for e, n in sorted(devs.items())],
-                        "commits": len(shas), "added": sum(r["added"] for r in rows),
-                        "deleted": sum(r["deleted"] for r in rows), "steps": steps,
+                        "commits": len(totals), "added": counted(totals.values(), "added"),
+                        "deleted": counted(totals.values(), "deleted"), "steps": steps,
                         "identities": groups(rows, "agent", "model"), "versions": groups(rows, "ext", "fw")}}
 
 
 def run(root: Path) -> dict:
     """事实写进本次独有的临时目录（不与别的统计共用，不用锁）；报告由模型按模板写到同目录。"""
     facts = collect(root)
-    folder = Path(tempfile.mkdtemp(prefix="story-stats-"))
+    temp = Path(tempfile.gettempdir()).resolve()
+    if temp.is_relative_to(root.resolve()):
+        raise StatsError("系统临时目录位于工程内，请改用工程外的临时目录")
+    folder = Path(tempfile.mkdtemp(prefix="story-stats-",dir=temp))
     (folder / "facts.json").write_text(json.dumps(facts, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return {"facts": (folder / "facts.json").as_posix(), "report": (folder / "report.md").as_posix(),
             "template": TEMPLATE.as_posix()}

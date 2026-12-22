@@ -86,6 +86,7 @@
 | 局部实现、审查、业务 UT、真机 | [coding、code-review、business-ut、device-testing](framework/docs/operations/request-harness.md) |
 
 
+<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION 59e52078828448662fb2c006e30f67a0568f00fcd51c6ad45f3819f91536d884 -->
 ### 实例扩展 Skill
 
 调用对应桥接入口先准备本工作区，再读取插件 Skill。
@@ -95,6 +96,17 @@
 | `story` | devops | doc/extensions/devops/base/skills/story/SKILL.md |
 
 
+### 实例知识索引
+
+| 插件 | 路径 | 摘要 |
+|---|---|---|
+| devops | [doc/extensions/devops/base/skills/story/phases/update.md](<doc/extensions/devops/base/skills/story/phases/update.md>) | 开发需求时从本次原请求取得 Maison 返回的启动或继续动作并沿其交回，本地已有材料按受理直接读；既有单新材料或业务意见用 /story update，只取材料用 /story init |
+| devops | [doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md](<doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md>) | 在决定或直改前打开本行指引，按适用范围直接以 UTF-8 读启用原文与末尾例外（只读角色用获准文件读取工具）；取 `/devops/base/` 前目录代入 `<ext>/devops/knowledge/manifest.yaml` |
+| devops | [doc/extensions/devops/base/skills/story/SKILL.md](<doc/extensions/devops/base/skills/story/SKILL.md>) | 交付正式结果或相关提交前，按本页「使用记录」结清本轮（含免稿工程与本地稿即止），不以统计补写 |
+<!-- /agent-maison:instance-extension:EXTENSION_SKILL_SECTION -->
+
+
+<!-- agent-maison:instance-extension:COMPONENT_DESIGN_KNOWLEDGE e074c7403832e56727d4b19b7328a06333e8f378a6c4ac254696aa002cfc43ce -->
 ### component-design 设计前知识
 
 动笔前读取适用原文；索引/候选不是事实确认或已读证明。维护写入须沿原授权与时点，不在 run 内擅自刷新图谱。
@@ -108,8 +120,8 @@
 - `framework/docs/README.md` — 框架背景索引，按当前任务跟随相关原始链接
 - `framework/profiles/hmos-app/skills/README.md` — 当前 profile 知识与 Skill 资产协议
 - `<module>/code-graph.yaml` — 按相关模块替换 <module>；无图回源码，不自动建图（文件缺失 / 未启用；不声称已消费）
-- extension 局部输入不可用：phase_rules_overlays_entry: devops：spec：阶段或路径非法；phase_rules_overlays_entry: devops：plan：阶段或路径非法；extension_binding_invalid: devops：spec-author-knowledge (feature.before_phase_work@1)：时点 feature.before_phase_work@1 的 phase 不可用：spec；extension_binding_invalid: devops：plan-author-knowledge (feature.before_phase_work@1)：时点 feature.before_phase_work@1 的 phase 不可用：plan；extension_binding_invalid: devops：spec-story-view (harness.pre_phase@1)：时点 harness.pre_phase@1 的 phase 不可用：spec；extension_binding_invalid: devops：plan-story-view (harness.pre_phase@1)：时点 harness.pre_phase@1 的 phase 不可用：plan；extension_binding_invalid: devops：spec-checks (harness.post_check@1)：时点 harness.post_check@1 的 phase 不可用：spec；extension_binding_invalid: devops：plan-checks (harness.post_check@1)：时点 harness.post_check@1 的 phase 不可用：plan；extension_binding_invalid: devops：spec-verifier-knowledge (harness.pre_verifier@1)：时点 harness.pre_verifier@1 的 phase 不可用：spec；extension_binding_invalid: devops：plan-verifier-knowledge (harness.pre_verifier@1)：时点 harness.pre_verifier@1 的 phase 不可用：plan
 - component-design knowledge：未声明可选 profile 资产。
+<!-- /agent-maison:instance-extension:COMPONENT_DESIGN_KNOWLEDGE -->
 > **catalog-bootstrap（catalog+glossary）**：正式需求的术语消歧与模块 Scope 消费相应资料；独立编译不要求先建 Catalog/Glossary，专项请求只补实际缺少的输入。
 
 **执行规则**：按当前真实问题读取适用Skill方法；条件加载资料只在触发时读。phase选择工具检查族，不是作者资格。工作单元作者持续修实现与测试输入，正式检查、核验与完成原件由原producer/writer产生。
