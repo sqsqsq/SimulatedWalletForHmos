@@ -1,5 +1,20 @@
 # Maison 3.1.0 联验反馈与 DevOps 接入结论
 
+## 当前结论 · Br_release_3.1.0 的 7ab78b75
+
+当前主仓 demo 及固定测试树已同步该分支构建。下方早期请求留作历史依据，不再以原文重复提交。正式发布、候选包校验、DevOps 接入与模型表现分别认定。
+
+| 项 | 上游交付与本地证据 | 余下工作 |
+|---|---|---|
+| M1 末稿 | `7416116e` 起有原生收件纠错和 [story.validate@1](../../../../demo/framework/docs/evolution/extension-protocol-v1.md#原生收件纠错与正式专业终稿校验) | 上游已支持。现装 DevOps rc.5 未注册正式校验。由插件实现，项目选择后才能验漏调、查后改稿与同版重核 |
+| M2 受管配置 | 旧修复已合入，新包前台、受管作者和只读者按同一测试配置预检通过 | 不再要求改个人配置。历史实跑只证明当时的出版角色可启动。新包真实流程未跑 |
+| M3 出版来源 | `279fef4f` 起支持[取材方成文专属文件及实际指认图](../../../../demo/framework/docs/evolution/extension-protocol-v1.md#取材用途成文原件及换版) | 外部批次由 DevOps 交 `publication_sources`。本地只回复已放入、未逐字点名的原件与派生图另查。不能推定已签入 |
+| M4 共享知识 | `aed31989` 起按实际作用域给工程独立角色 [extension_verifier_knowledge](../../../../demo/framework/docs/evolution/extension-protocol-v1.md#工程独立核验的共享知识) | 实装只读核到六项直接绑定，包含更新与收尾操作页。由插件分离角色。未承诺递归覆盖动态清单条目 |
+
+[本地补料](../2026-12-21-本地补交材料与正式来源.md)归 DevOps，撤回该咨询。[图义与显示证据](../2026-12-21-Story图义与显示证据.md)已获授权提交 [Maison #5](https://github.com/sqsqsq/agent-maison/issues/5)，只涉及受管 Story 审读，待上游回应。后续按 [Issue 流程](../Maison-Issue协作.md)办理。
+
+## 历史联验与原请求
+
 Maison 团队好，
 
 感谢提供联验包。我们已对照 `Br_release_3.1.0` 分支提交 `7a7708f7` 的 candidate-05 收据，联验包、构建来源和内层清单一致。**原请求 1–4 已有可用机制。第 5 项由 DevOps 在现有交互流程中完成，撤回新增回调请求。本次新增的四个场景见下文，原五项结论不变。**

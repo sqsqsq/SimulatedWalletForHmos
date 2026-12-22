@@ -85,7 +85,7 @@
     <rect x="312" y="759" width="40" height="37" rx="8" fill="#006b5e"/>
     <text x="332" y="786" class="label">A</text>
     <text x="366" y="787" class="module green">取材与采用</text>
-    <text x="313" y="831" class="line">取原件、辨版本、核会议与图</text>
+    <text x="313" y="831" class="line">取件盘点，确认补料后分析</text>
     <text x="313" y="869" class="note">只取件到此结束，不自动启动开发</text>
     <rect x="768" y="759" width="40" height="37" rx="8" fill="#006b5e"/>
     <text x="788" y="786" class="label">C</text>

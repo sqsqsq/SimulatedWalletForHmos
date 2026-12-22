@@ -33,9 +33,16 @@ flowchart TD
     class T,C source
 ```
 
-例如“审了几轮仍漏掉异常”。从[目标 B](doc/DevOps设计目标.md#goal-b) 和 [G](doc/DevOps设计目标.md#goal-g)核读者与作者各要做成什么。在[架构](doc/DevOps能力与架构全景.md#谁能退回哪一件)分清设计、稿件和工程各归谁改。按[软件实现](doc/project/maintenance/软件实现设计/模型任务设计.md#成稿怎么审)查哪份原件在何时交给谁、否决是否送回。最后用[标准](doc/DevOps评价标准.md#怎样评价模型流程与交互)区分首稿漏报与改稿新错。
-只改装配，在实现设计更新接口。职责改变，同时核全景图。用户期望改变，先修目标，再复核实现和标准。测试规程解释怎么取证，应交范围以用户委托为准。
-只改装配就更新实现设计，改了责任边界同时改全景。用户期望有变，先修目标，再复核标准和两层设计。测试规程负责取证，不能以已有用例反推应交范围。
+**新会话从[当前维护](doc/spec/版本规划.md#当前维护)找到唯一在办需求。** 先用用户结果确定要查的职责，再沿本次进入的模块读到第一个实际接收者。以补料为例，几份资料分别回答以下问题。
+
+| 谁在做什么决定 | 怎样用资料 | 什么会改变决定 |
+|---|---|---|
+| 设计者定范围 | 从[原始要求](doc/DevOps原始诉求.md)和[目标 A](doc/DevOps设计目标.md#goal-a)识别办理需求单与无单直改的差别 | 非 AR 本地单也要办理。普通文本微改没有单据，不凭空建单 |
+| 设计者定交接 | 从[架构分工](doc/DevOps能力与架构全景.md#本次委托走到哪里)定位主会话，再看[调用](doc/DevOps软件实现设计.md#独立操作的调用与回件)和[首次输入](doc/project/maintenance/软件实现设计/模型任务设计.md#最终交给模型的任务由什么组成) | 只给后置作者补料说明，主会话可能已经分析了错误的版本。先改实际选路处 |
+| 实现者接手 | 用当次规格和负责步骤定位现有源码，再从安装后的项目入口和真实权限走一次 | 开关未选、给错角色、文件换版分别处理。旧逻辑承担的用途在接收端有据才退出 |
+| 评审者独立判断 | 先用[A5](doc/DevOps评价标准.md#a5-材料充分性)建立预期，再对照首次决定、正式接收与未证部分 | 预填分类跳过了用户首次选择，只能说明后段。换成已答复、不补和只取件，判断能否适时停止 |
+
+原话与有效裁定决定目标，目标决定分工与判据。接口变化修实现设计，投递变化修任务设计，版本方案只写本次差距、替换和验证。测试规程负责取证。历史回件用来解释曾经漏判的原因，不作为另一个执行入口。
 
 | 读者要解决的问题 | 维护位置 |
 |---|---|
@@ -48,7 +55,7 @@ flowchart TD
 | 评价标准 | [Story 十章](doc/DevOps评价标准.md#b2-完整业务与用户旅程) · [Spec 和 Plan](doc/DevOps评价标准.md#四工程规格与实施方案的内容标准) · [图文与阅读质量](doc/DevOps评价标准.md#图文与阅读质量) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) |
 | 当前做到哪里，有哪些实际限制 | [版本规划](doc/spec/版本规划.md) · [发布记录](doc/release/) · [诊断](doc/diagnosis/) |
 | 为什么作出这些选择 | [演进记录](doc/EVOLUTION.md) · [维护经验](doc/LESSONS.md) · [历史归档](doc/archive/README.md) |
-| 怎样向 Maison 对齐能力 | [给 Maison 作者的五项联验结论](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) · [当时的接入协议](doc/project/collaboration/2026-12-04-上游资料与接入协议/) · [当前固定包协议](demo/framework/docs/evolution/extension-protocol-v1.md) |
+| 怎样向 Maison 对齐能力 | [Maison Issue 协作](doc/project/collaboration/Maison-Issue协作.md) · [给 Maison 作者的五项联验结论](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) · [当时的接入协议](doc/project/collaboration/2026-12-04-上游资料与接入协议/) · [当前固定包协议](demo/framework/docs/evolution/extension-protocol-v1.md) |
 | 如何分工和发行 | [共建方案](doc/project/collaboration/2026-10-20-Maison共建讨论/README.md) · [演进汇报](doc/project/collaboration/2026-10-15-Framework与Extension演进/README.md) · [协作资料](doc/project/collaboration/) |
 | 查早期用户诉求、能力和方法 | [1.x 目标态](doc/project/maintenance/2026-12-15-1.x目标态.md) · [历版功能来源](doc/project/maintenance/2026-11-23-历版功能来源与待裁定清单.md) · [维护资料](doc/project/maintenance/) · [三版问卷](doc/project/survey/2026-11-01-问卷调查/) |
 
