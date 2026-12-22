@@ -20,6 +20,7 @@ import {
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluateDevopsEntries, readAdaptation, VALID_PURPOSES } from './entries.mjs';
+import { evaluateAdapterContract, formatAdapterGap } from './adapter-contract.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 import { BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 
@@ -29,8 +30,6 @@ const shellArg = s => (process.platform === 'win32'
 
 const MODES = ['--apply', '--check', '--mark-adapted', '--status'];
 const RETIRED_FLAGS = ['--prepare-init', '--check-base', '--source-base', '--package'];
-const ADAPTER_SCRIPTS = 'adapters/scripts';
-const ADAPTER_FEEDBACK = 'adapters/skills/feedback/SKILL.md';
 const KNOWLEDGE = 'knowledge';
 const DIGEST_RE = /^sha256:[a-f0-9]{16}$/;
 const REVIEW_DIMENSIONS = ['granularity', 'fact_use', 'duplication', 'coding_boundary'];
@@ -211,126 +210,12 @@ async function ensureUsage() {
   return { ok: r.ok && !still, lines };
 }
 
-function inspectAdapterScript(absPath) {
-  const st = lstatSync(absPath, { throwIfNoEntry: false });
-  if (!st || st.isSymbolicLink() || !st.isFile()) return { exists: false, non_empty: false, text: null };
-  const txt = read(absPath);
-  return { exists: true, non_empty: txt.trim().length > 0, text: txt };
+function adaptersStatus(purpose = PURPOSE) {
+  return evaluateAdapterContract(OWNER_DIR, extDir(TARGET), { purpose });
 }
 
-function adaptersStatus() {
-  const ownScripts = join(OWNER_DIR, ...ADAPTER_SCRIPTS.split('/'));
-  const storyFile = inspectAdapterScript(join(ownScripts, 'story.js'));
-  const tokenFile = inspectAdapterScript(join(ownScripts, 'token.js'));
-  const archiveFile = inspectAdapterScript(join(ownScripts, 'archive.js'));
-  const restoreFile = inspectAdapterScript(join(ownScripts, 'restore.js'));
-  const feedbackFile = inspectAdapterScript(join(OWNER_DIR, ...ADAPTER_FEEDBACK.split('/')));
-
-  const contractIssues = [];
-  let fetchCap = 'missing';
-  if (storyFile.exists) {
-    if (!storyFile.non_empty) {
-      fetchCap = 'empty';
-      contractIssues.push('story.js 为空脚本，不能承担取材入口');
-    } else if (/--batch-dir/.test(storyFile.text) && !/usageError\(['"]缺\s*mcp-token['"]\)/.test(storyFile.text)) {
-      fetchCap = 'static_contract_ok';
-    } else if (/缺\s*mcp-token|fetchUpstream/.test(storyFile.text) && /--out/.test(storyFile.text) && !/--batch-dir/.test(storyFile.text)) {
-      fetchCap = 'incompatible';
-      contractIssues.push('story.js 仅支持旧 --out 或要求命令行位置凭据，缺少 fetch --batch-dir 协议支持');
-    } else {
-      fetchCap = 'presence_only';
-    }
-  }
-
-  let credCap = 'missing';
-  if (tokenFile.exists) {
-    if (!tokenFile.non_empty) {
-      credCap = 'empty';
-      contractIssues.push('token.js 为空脚本，无法提供凭据入口');
-    } else {
-      credCap = 'present';
-    }
-  }
-
-  let archiveCap = 'missing';
-  if (archiveFile.exists) {
-    if (!archiveFile.non_empty) {
-      archiveCap = 'empty';
-      contractIssues.push('archive.js 为空脚本，缺少 archiveOne 实现');
-    } else if (/\barchiveOne\b/.test(archiveFile.text)) {
-      archiveCap = 'static_contract_ok';
-    } else if (/module\.exports/.test(archiveFile.text)) {
-      archiveCap = 'incompatible';
-      contractIssues.push('archive.js 未导出 archiveOne 契约入口');
-    } else {
-      archiveCap = 'presence_only';
-    }
-  }
-
-  let restoreCap = 'missing';
-  if (restoreFile.exists) {
-    if (!restoreFile.non_empty) {
-      restoreCap = 'empty';
-      contractIssues.push('restore.js 为空脚本，缺少 restoreFromArchive 实现');
-    } else if (/\brestoreFromArchive\b/.test(restoreFile.text)) {
-      restoreCap = 'static_contract_ok';
-    } else if (/module\.exports|\brestoreOne\b/.test(restoreFile.text)) {
-      restoreCap = 'incompatible';
-      contractIssues.push('restore.js 未导出 restoreFromArchive 契约入口');
-    } else {
-      restoreCap = 'presence_only';
-    }
-  }
-
-  const story = storyFile.non_empty;
-  const token = tokenFile.non_empty;
-  const feedback = feedbackFile.non_empty;
-  let status;
-  if (!storyFile.exists && !tokenFile.exists) status = 'missing';
-  else if (!story || !token) status = 'partial';
-  else if (contractIssues.length) status = 'incompatible';
-  else status = 'present';
-
-  return {
-    dir: `${extDir(TARGET)}/devops/${ADAPTER_SCRIPTS}`,
-    story,
-    token,
-    feedback,
-    status,
-    verified_live: false,
-    files: {
-      story: { exists: storyFile.exists, non_empty: storyFile.non_empty },
-      token: { exists: tokenFile.exists, non_empty: tokenFile.non_empty },
-      archive: { exists: archiveFile.exists, non_empty: archiveFile.non_empty },
-      restore: { exists: restoreFile.exists, non_empty: restoreFile.non_empty },
-      feedback: { exists: feedbackFile.exists, non_empty: feedbackFile.non_empty },
-    },
-    capabilities: { fetch: fetchCap, credentials: credCap, archive: archiveCap, restore: restoreCap },
-    contract_issues: contractIssues,
-    note: status === 'present'
-      ? (fetchCap === 'static_contract_ok'
-        ? '已核对接脚本存在、非空且静态入口与当前协议相容；未执行真实远端读写验证'
-        : '仅核对接脚本存在且非空，未核远端真实运行回件')
-      : null,
-  };
-}
-
-function adapterGap(ad = adaptersStatus(), purpose = PURPOSE) {
-  const gaps = [];
-  if (!ad.story || !ad.token) {
-    const miss = [
-      !ad.files?.story?.exists ? '缺 story.js' : (!ad.story ? 'story.js 为空' : null),
-      !ad.files?.token?.exists ? '缺 token.js' : (!ad.token ? 'token.js 为空' : null),
-    ].filter(Boolean);
-    gaps.push(`对接层未就位（${ad.status}，${ad.dir}：${miss.join('、')}）——补齐对接文件并核验`);
-  }
-  if (ad.contract_issues?.length) {
-    gaps.push(`对接合同不兼容（${ad.dir}）：${ad.contract_issues.join('；')}——按当前协议补齐对应入口后再核验`);
-  }
-  if (purpose === 'archive' && ad.capabilities?.archive !== 'static_contract_ok') {
-    gaps.push(`归档用途需要有效的 archive.js（导出 archiveOne），当前状态：${ad.capabilities?.archive ?? 'missing'}`);
-  }
-  return gaps.length ? gaps.join('；') : null;
+function adapterGap(ad = adaptersStatus(PURPOSE), purpose = PURPOSE) {
+  return formatAdapterGap(ad, purpose);
 }
 
 function knowledgeDigest(entries) {
@@ -702,10 +587,11 @@ function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdapta
     pendingReasons.push(`knowledge_review:${revStatus}`);
     nextActions.push('按 story-adaptation/reference/knowledge-review.md 完成独立知识审查并落盘 devops/.adapt/knowledge-review.md');
   }
-  const adGap = adapterGap(f.adapters);
+  const adGap = adapterGap(f.adapters, PURPOSE);
   if (adGap) {
-    pendingReasons.push(`adapters:${f.adapters.status}`);
-    nextActions.push('补齐 devops/adapters/scripts/{story.js,token.js} 环境对接脚本');
+    pendingReasons.push(`adapters:${PURPOSE}:${f.adapters.status}`);
+    const unlocks = f.adapters.purpose_evaluation?.unlock_actions ?? [];
+    nextActions.push(unlocks.length ? unlocks.join('；') : `补齐用途 ${PURPOSE} 所需的环境对接脚本`);
   }
   const adaptedFor = adaptation.doc.adapted_for ?? null;
   const reviewedDigest = adaptation.doc.reviewed_knowledge_digest ?? null;

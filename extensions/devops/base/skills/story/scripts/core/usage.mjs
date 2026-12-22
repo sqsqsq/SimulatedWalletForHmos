@@ -10,7 +10,6 @@ import {
   findManagedDesignRequests,
   readBlueprint,
   isCompactPublicationBound,
-  computeRequestTargetFingerprint,
 } from '../../../../hooks/shared/framework-access.mjs';
 import { updateRecord } from './update.mjs';
 
@@ -965,14 +964,6 @@ function parseDirectProducerEvidence(projectRoot, evDoc) {
     // 若报告记录了对照变更集且明确为空（无真实变更），单独一次无改动编译不计开发完成
     if (Array.isArray(evDoc.comparison_candidates) && evDoc.comparison_candidates.length === 0) {
       return { ok: false, reason: 'no_effective_changes', message: '编译检查报告对照变更集为空（无改动编译），不计开发完成' };
-    }
-    // 使用生产者原生指纹算法核对目标内容指纹（仅当目标与基线仍可对照且报告未自带历史变更集时作为一致性依据）
-    if (Array.isArray(evDoc.targets) && reqFile && fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'))) {
-      const nativeFp = computeRequestTargetFingerprint(projectRoot, targets);
-      // 目标当前磁盘与报告指纹相同则直接证实；若随后又发生新编辑，仍保留原报告中的 64 位指纹作该轮身份
-      if (nativeFp && !HEX64.test(nativeFp)) {
-        return { ok: false, reason: 'unrecognized_producer_evidence', message: '生产者指纹校验异常，不记完成' };
-      }
     }
     const durationMs = Number(evDoc.execution?.durationMs);
     const hasDuration = Number.isFinite(durationMs) && durationMs >= 0;

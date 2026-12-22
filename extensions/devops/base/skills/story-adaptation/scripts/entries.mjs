@@ -9,7 +9,7 @@ import { inspectHostExtension } from '../../../hooks/shared/framework-access.mjs
 import { sha256Hex } from '../../../hooks/shared/paths.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 
-export const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'policy', 'validation', 'tools', 'usage']);
+export const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'restore', 'policy', 'validation', 'tools', 'usage']);
 
 function readManifestReadOnly(absPath, projectRoot) {
   if (!fs.existsSync(absPath)) return { exists: false, doc: null, error: null };

@@ -689,18 +689,6 @@ export function isCompactPublicationBound(projectRoot, { blueprintId = null, req
   }
 }
 
-/** 复用生产者原生目标指纹算法核对目标集合。 */
-export function computeRequestTargetFingerprint(projectRoot, files = []) {
-  try {
-    const native = loadNative(projectRoot);
-    const intakeMod = native.module('scripts/utils/request-intake.ts');
-    if (typeof intakeMod.requestTargetFingerprint !== 'function') return null;
-    return intakeMod.requestTargetFingerprint(native.root, files);
-  } catch {
-    return null;
-  }
-}
-
 /** 核验蓝图评审投影（用于独立归档核对 design-review.md），与 readBlueprint 共用同一权威定位、校验与摘要计算。 */
 export function validateReviewProjection(projectRoot, blueprintId) {
   if (!blueprintId) return { ok: false, exists: false, path: null, sha256: null, issues: ['缺少蓝图主体标识'] };
@@ -846,6 +834,7 @@ export function resolveStoryContext(projectRoot, { feature = null, locator = nul
 
 export function extractWorkUnitAcceptedActivities(projectRoot, {
   runId, feature, reportDir, events = [], runEnd = null, evidence = null, tools = [], deliveredChanges = [],
+  parseQualityReview = null,
 }) {
   const parseReplyJson = (text) => {
     const s = String(text ?? '').trim();
@@ -961,14 +950,38 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
         if (!fs.existsSync(origAbs) || !fs.statSync(origAbs).isFile()) continue;
         const origBytes = fs.readFileSync(origAbs);
         if (sha256Hex(origBytes) !== ev.original.sha256) continue;
-        const parsed = parseReplyJson(origBytes.toString('utf8'));
+        const origText = origBytes.toString('utf8');
+        const parsed = parseReplyJson(origText);
         if (!parsed || typeof parsed !== 'object') continue;
+        const parsedQuality = typeof parseQualityReview === 'function'
+          ? (parseQualityReview(origText) ?? null)
+          : (() => {
+            const qr = (parsed.review && typeof parsed.review === 'object' && !Array.isArray(parsed.review))
+              ? parsed.review
+              : ((parsed.quality_review && typeof parsed.quality_review === 'object' && !Array.isArray(parsed.quality_review))
+                ? parsed.quality_review : null);
+            if (!qr) return null;
+            const rawDefs = Array.isArray(qr.defects) ? qr.defects : [];
+            const defs = [];
+            const sugs = (Array.isArray(qr.suggestions) ? qr.suggestions : [])
+              .map(s => (typeof s === 'string' ? s.trim() : String(s?.suggestion ?? s?.location ?? '').trim()))
+              .filter(Boolean);
+            for (const row of rawDefs) {
+              const loc = String(row?.location ?? '').trim();
+              const ce = String(row?.counterexample ?? '').trim();
+              const cc = String(row?.close_condition ?? '').trim();
+              const cons = String(row?.consequence ?? '').trim();
+              if (loc && ce && cc && cons) defs.push(row);
+              else if (loc || ce) sugs.push([loc, ce].filter(Boolean).join('：'));
+            }
+            return { defects: defs, suggestions: sugs };
+          })();
         seenVerifiers.add(invId);
-        candidates.push({ invId, parsed });
+        candidates.push({ invId, parsed, parsedQuality });
       }
     }
 
-    // 按被采信结果逐条检查是否能唯一归属到单次调用；多条记录结果行相同或仅有任意 quality_review 时一律判不可归属
+    // 按被采信结果逐条检查是否能唯一归属到单次调用；多条记录结果行相同或无法唯一归属时一律判不可归属
     const attributedInvokes = new Set();
     let verifierAmbiguous = false;
     for (const target of acceptedResults) {
@@ -982,22 +995,34 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
         verifierAmbiguous = true;
       }
     }
+    const defectKeyOf = (d) => {
+      const loc = String(d?.location ?? '').trim();
+      const ce = String(d?.counterexample ?? '').trim();
+      return (loc || ce) ? `${loc}\0${ce}` : '';
+    };
+    const suggestionTextOf = (s) => (typeof s === 'string'
+      ? s.trim()
+      : String(s?.suggestion ?? s?.location ?? '').trim());
     if (acceptedQuality) {
-      const defectKeys = new Set(acceptedDefects.map(d => String(d?.counterexample ?? d?.location ?? '').trim()).filter(Boolean));
-      const suggKeys = new Set(acceptedSuggestions.map(s => String(s?.suggestion ?? s?.location ?? '').trim()).filter(Boolean));
-      const qOwners = candidates.filter(({ parsed }) => {
-        const qr = parsed.quality_review;
-        if (!qr || typeof qr !== 'object') return false;
-        const defs = Array.isArray(qr.defects) ? qr.defects : [];
-        const sugs = Array.isArray(qr.suggestions) ? qr.suggestions : [];
-        const hitDef = defectKeys.size > 0 && defs.some(d => defectKeys.has(String(d?.counterexample ?? d?.location ?? '').trim()));
-        const hitSug = suggKeys.size > 0 && sugs.some(s => suggKeys.has(String(s?.suggestion ?? s?.location ?? '').trim()));
-        return hitDef || hitSug;
-      });
-      if (qOwners.length === 1) {
-        attributedInvokes.add(qOwners[0].invId);
-      } else {
-        verifierAmbiguous = true;
+      for (const targetDef of acceptedDefects) {
+        const targetKey = defectKeyOf(targetDef);
+        if (!targetKey) { verifierAmbiguous = true; continue; }
+        const dOwners = candidates.filter(({ parsedQuality }) => {
+          const defs = Array.isArray(parsedQuality?.defects) ? parsedQuality.defects : [];
+          return defs.some(d => defectKeyOf(d) === targetKey);
+        });
+        if (dOwners.length === 1) attributedInvokes.add(dOwners[0].invId);
+        else verifierAmbiguous = true;
+      }
+      for (const targetSug of acceptedSuggestions) {
+        const targetText = suggestionTextOf(targetSug);
+        if (!targetText) { verifierAmbiguous = true; continue; }
+        const sOwners = candidates.filter(({ parsedQuality }) => {
+          const sugs = Array.isArray(parsedQuality?.suggestions) ? parsedQuality.suggestions : [];
+          return sugs.some(s => suggestionTextOf(s) === targetText);
+        });
+        if (sOwners.length === 1) attributedInvokes.add(sOwners[0].invId);
+        else verifierAmbiguous = true;
       }
     }
 
@@ -1228,6 +1253,7 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
             runId: r.manifest.run_id, feature: r.manifest.feature, reportDir: r.manifest.report_dir,
             events: rEvents, runEnd: rEnd, evidence: rEvidence, tools: rTools,
             deliveredChanges: typeof work.authorChanges === 'function' ? (work.authorChanges(native.root, rEvents) ?? []) : [],
+            parseQualityReview: typeof work.parseQualityReview === 'function' ? work.parseQualityReview : null,
           });
         return {
           run_id: r.manifest.run_id,
@@ -1282,6 +1308,7 @@ export function readManagedRunState(projectRoot, { feature = null, runId = null,
       runId: manifest.run_id, feature: manifest.feature, reportDir: manifest.report_dir,
       events, runEnd: end, evidence, tools,
       deliveredChanges: typeof work.authorChanges === 'function' ? (work.authorChanges(native.root, events) ?? []) : [],
+      parseQualityReview: typeof work.parseQualityReview === 'function' ? work.parseQualityReview : null,
     });
     return {
       kind: 'goal_run',

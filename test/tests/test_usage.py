@@ -654,3 +654,91 @@ class WriteProtection(unittest.TestCase):
             facts = json.loads(Path(st_out["facts"]).read_text(encoding="utf8"))
             upd_stats = facts["summary"]["steps"]["story update"]
             self.assertEqual({"completed": 1, "timed": 0, "spent_total": 0, "rounds_total": 1}, upd_stats)
+
+    def test_s07_verifier_review_attribution_and_no_dead_target_fingerprint_export(self):
+        """S07：核对 framework-access 已移除无消费者 computeRequestTargetFingerprint，且工作单元核验归属兼容 Maison 3.1 review 字符串建议并在多调用同结果时保持 unattributed。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            run_dir = root / "doc/features/AR90710/goal-runs/run-1"
+            run_dir.mkdir(parents=True)
+
+            # 构造三份原件：v-plain（无建议）、v-sugg（含 Maison 3.1 `review` 字符串建议与降级缺陷）、v-dup（同结果重复调用）
+            plain_reply = json.dumps({"results": [{"expectation": 1, "status": "satisfied"}]}, ensure_ascii=False).encode("utf8")
+            sugg_reply = json.dumps({
+                "results": [{"expectation": 1, "status": "satisfied"}],
+                "review": {
+                    "coverage": {"read": ["a.ets"], "unread": []},
+                    "defects": [{"location": "a.ets:10", "counterexample": "未写 close_condition 应降级为建议"}],
+                    "suggestions": ["建议补充异常分支注释"],
+                },
+            }, ensure_ascii=False).encode("utf8")
+            (run_dir / "v-plain.txt").write_bytes(plain_reply)
+            (run_dir / "v-sugg.txt").write_bytes(sugg_reply)
+            (run_dir / "v-dup.txt").write_bytes(sugg_reply)
+
+            res = native(root, r"""
+              const crypto = require("node:crypto");
+              const { pathToFileURL } = require("node:url");
+              const faUrl = pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/shared/framework-access.mjs"));
+              const { parseQualityReview } = utils("work-unit-completion");
+              const sha = b => crypto.createHash("sha256").update(b).digest("hex");
+              const rDir = "doc/features/AR90710/goal-runs/run-1";
+              const plainSha = sha(fs.readFileSync(path.join(projectRoot, rDir, "v-plain.txt")));
+              const suggSha = sha(fs.readFileSync(path.join(projectRoot, rDir, "v-sugg.txt")));
+              const cand = "a".repeat(64);
+              import(faUrl).then((fa) => {
+                // 1) computeRequestTargetFingerprint 必须已退出导出
+                const hasDeadFp = Object.hasOwn(fa, "computeRequestTargetFingerprint");
+                // 2) 单次完成核验（无建议）-> 唯一归属 inv-plain
+                const actPlain = fa.extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: "run-1", feature: "AR90710", reportDir: rDir,
+                  events: [
+                    { type: "agent_invoke_end", phase: "work-unit-verifier", invoke_id: "inv-plain", provider_session_id: "s-v1" },
+                    { type: "work_unit_evidence", invoke_id: "inv-plain", candidate_sha256: cand, original: { path: "v-plain.txt", sha256: plainSha } },
+                  ],
+                  evidence: { candidateSha256: cand, workUnitResults: [{ expectation_number: 1, status: "satisfied" }], qualityDefects: [], qualitySuggestions: [] },
+                  parseQualityReview,
+                });
+                // 3) 单次完成核验（含 review 字符串建议 + 降级建议）-> 仍唯一归属 inv-sugg，不误判 unattributed
+                const actSugg = fa.extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: "run-1", feature: "AR90710", reportDir: rDir,
+                  events: [
+                    { type: "agent_invoke_end", phase: "work-unit-verifier", invoke_id: "inv-sugg", provider_session_id: "s-v2" },
+                    { type: "work_unit_evidence", invoke_id: "inv-sugg", candidate_sha256: cand, original: { path: "v-sugg.txt", sha256: suggSha } },
+                  ],
+                  evidence: {
+                    candidateSha256: cand,
+                    workUnitResults: [{ expectation_number: 1, status: "satisfied" }],
+                    qualityDefects: [],
+                    qualitySuggestions: ["建议补充异常分支注释", "a.ets:10：未写 close_condition 应降级为建议"],
+                  },
+                  parseQualityReview,
+                });
+                // 4) 同结果两次核验调用 -> 无法唯一归属，必须保留 unattributed + timing_gap，不得乱记
+                const actDup = fa.extractWorkUnitAcceptedActivities(projectRoot, {
+                  runId: "run-1", feature: "AR90710", reportDir: rDir,
+                  events: [
+                    { type: "agent_invoke_end", phase: "work-unit-verifier", invoke_id: "inv-sugg", provider_session_id: "s-v2" },
+                    { type: "agent_invoke_end", phase: "work-unit-verifier", invoke_id: "inv-dup", provider_session_id: "s-v3" },
+                    { type: "work_unit_evidence", invoke_id: "inv-sugg", candidate_sha256: cand, original: { path: "v-sugg.txt", sha256: suggSha } },
+                    { type: "work_unit_evidence", invoke_id: "inv-dup", candidate_sha256: cand, original: { path: "v-dup.txt", sha256: suggSha } },
+                  ],
+                  evidence: {
+                    candidateSha256: cand,
+                    workUnitResults: [{ expectation_number: 1, status: "satisfied" }],
+                    qualityDefects: [],
+                    qualitySuggestions: ["建议补充异常分支注释"],
+                  },
+                  parseQualityReview,
+                });
+                console.log(JSON.stringify({ hasDeadFp, actPlain, actSugg, actDup }));
+              });
+            """)
+            self.assertFalse(res["hasDeadFp"], "computeRequestTargetFingerprint 应已删除")
+            self.assertEqual([{"id": "invoke:run-1:inv-plain", "step": "review", "invoke_id": "inv-plain", "kind": "invoke"}], res["actPlain"])
+            self.assertEqual([{"id": "invoke:run-1:inv-sugg", "step": "review", "invoke_id": "inv-sugg", "kind": "invoke"}], res["actSugg"])
+            self.assertEqual(1, len(res["actDup"]))
+            self.assertEqual("unattributed", res["actDup"][0]["kind"])
+            self.assertIsNone(res["actDup"][0]["invoke_id"])
+            self.assertTrue(res["actDup"][0].get("timing_gap"))

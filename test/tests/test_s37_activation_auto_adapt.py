@@ -601,8 +601,8 @@ class S37ActivationAutoAdaptTests(_S37ActivationAutoAdaptBase):
             )
             ad_dir = ext_a / "devops" / "adapters" / "scripts"
             ad_dir.mkdir(parents=True, exist_ok=True)
-            (ad_dir / "story.js").write_text("module.exports = { ok: true };\n", encoding="utf-8")
-            (ad_dir / "token.js").write_text("module.exports = { token: 'ok' };\n", encoding="utf-8")
+            (ad_dir / "story.js").write_text("const m = process.argv[2]; if (m === 'fetch' && process.argv.includes('--batch-dir')) process.stdout.write('{}');\n", encoding="utf-8")
+            (ad_dir / "token.js").write_text("process.stdout.write('ok\\n');\n", encoding="utf-8")
             scan_a = ext_a / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
             self.assertEqual(0, _run(["node", str(scan_a), "--apply", "--target", str(repo_a)], repo_a).returncode)
             adapt_gi = ext_a / "devops" / ".adapt" / ".gitignore"

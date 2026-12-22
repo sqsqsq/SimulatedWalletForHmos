@@ -283,11 +283,11 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         cfg = json.loads((repo / "framework.config.json").read_text(encoding="utf-8"))
         cfg["materialized_adapters"] = ["opencode", "claude"]
         (repo / "framework.config.json").write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-        # 构造模拟目标自有对接脚本（放在 devops/adapters/scripts/，验证全程保留）
+        # 构造模拟目标自有对接脚本（放在 devops/adapters/scripts/，验证全程保留且符合静态合同）
         biz_adapters = ext / "devops" / "adapters" / "scripts"
         biz_adapters.mkdir(parents=True, exist_ok=True)
-        (biz_adapters / "story.js").write_text("// real biz story adapter\n", encoding="utf-8")
-        (biz_adapters / "token.js").write_text("// real biz token adapter\n", encoding="utf-8")
+        (biz_adapters / "story.js").write_text("const mode = process.argv[2]; if (mode === 'fetch' && process.argv.includes('--batch-dir')) process.stdout.write('{}');\n", encoding="utf-8")
+        (biz_adapters / "token.js").write_text("process.stdout.write('biz-token\\n');\n", encoding="utf-8")
         ad_sha = {n: sha256_file(biz_adapters / n) for n in ("story.js", "token.js")}
         init_commit(repo)
 
@@ -916,16 +916,40 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertTrue((leg_dir / "facts/k-unconf.md").is_file(), "未确认候选旧源不得提前清理")
         self.assertFalse((leg_dir / "facts/k-on.md").exists(), "已由旧登记确认且同字节迁入的旧源可清理")
 
-        # 4) 对接合同检测：空脚本、旧 --out 缺 --batch-dir 均报不兼容；同步主仓 demo 真实对接后通过且 S02 materials.acquire 真实取件成功
+        # 4) R07 对接合同与分用途评估：注释写参数/非空哑脚本均不得判可用；取件正常+归档损坏不阻断 general/local_story，仅阻断 archive；仅本地稿不要求平台凭据或归档
         ad_dir = ext / "adapters/scripts"
         ad_dir.mkdir(parents=True, exist_ok=True)
+        # 4a) 仅本地稿用途（无任何 story.js / token.js / archive.js）：不要求平台凭据或归档脚本
+        st_local = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "local_story"], ws).stdout)
+        self.assertEqual("not_required", st_local["target"]["adapters"]["status"], st_local["target"]["adapters"])
+        self.assertTrue(st_local["target"]["adapters"]["purpose_evaluation"]["ready"])
+        self.assertEqual([], st_local["target"]["adapters"]["purpose_evaluation"]["gaps"])
+        self.assertFalse(any(r.startswith("adapters:") for r in st_local["pending_reasons"]), st_local["pending_reasons"])
+
+        # 4b) 空脚本、仅注释写 --batch-dir、非空但未实现合同的哑脚本均被阻断
         (ad_dir / "story.js").write_text("   \n", encoding="utf-8")
         (ad_dir / "token.js").write_text("process.stdout.write('tok\\n');\n", encoding="utf-8")
         st_empty = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
         self.assertEqual("partial", st_empty["target"]["adapters"]["status"])
         self.assertEqual("empty", st_empty["target"]["adapters"]["capabilities"]["fetch"])
 
-        (ad_dir / "story.js").write_text("if (!mcpToken || mcpToken.startsWith('--')) usageError('缺 mcp-token'); const out = option('--out'); fetchUpstream();\n", encoding="utf-8")
+        (ad_dir / "story.js").write_text("// fetch --batch-dir\n/* fetchUpstream --batch-dir */\n", encoding="utf-8")
+        st_comment_only = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
+        self.assertEqual("partial", st_comment_only["target"]["adapters"]["status"], st_comment_only["target"]["adapters"])
+        self.assertEqual("empty", st_comment_only["target"]["adapters"]["capabilities"]["fetch"])
+        self.assertFalse(st_comment_only["target"]["adapters"]["evidence_layers"]["fetch"]["static_interpretable"])
+        self.assertFalse(st_comment_only["target"]["adapters"]["purpose_evaluation"]["ready"])
+
+        (ad_dir / "story.js").write_text("// --batch-dir fetch\nconsole.log('noop');\n", encoding="utf-8")
+        st_comment_param = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
+        self.assertEqual("presence_only", st_comment_param["target"]["adapters"]["capabilities"]["fetch"])
+        self.assertEqual("incompatible", st_comment_param["target"]["adapters"]["status"])
+        self.assertFalse(st_comment_param["target"]["adapters"]["purpose_evaluation"]["ready"])
+        chk_comment_param = run_clean(["node", str(scan_mjs), "--check", "--target", str(ws)], ws)
+        self.assertEqual(1, chk_comment_param.returncode)
+
+        # 4c) 旧 --out 缺 --batch-dir（不依赖旧错误文案）报 incompatible
+        (ad_dir / "story.js").write_text("const out = option('--out'); fetchUpstream(out);\n", encoding="utf-8")
         st_old = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
         self.assertEqual("incompatible", st_old["target"]["adapters"]["status"])
         self.assertEqual("incompatible", st_old["target"]["adapters"]["capabilities"]["fetch"])
@@ -933,16 +957,35 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual(1, chk_old.returncode)
         self.assertIn("--batch-dir", chk_old.stderr)
 
-        # 使用主仓 demo/doc/extensions/devops/adapters/scripts/ 真实对接脚本验证静态相容 + S02 acquire 实际取件
+        # 4d) 取件正常 + archive.js 仅注释含 archiveOne（坏归档）-> general 与 local_story 均不被污染，仅 archive 明确阻断
         demo_adapters = REPO_ROOT / "demo/doc/extensions/devops/adapters/scripts"
         for js_file in demo_adapters.glob("*.js"):
             shutil.copy2(js_file, ad_dir / js_file.name)
+        (ad_dir / "archive.js").write_text("// archiveOne\nmodule.exports = { wrongExport() {} };\n", encoding="utf-8")
+        st_gen_bad_arch = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "general"], ws).stdout)
+        self.assertEqual("present", st_gen_bad_arch["target"]["adapters"]["status"], st_gen_bad_arch["target"]["adapters"])
+        self.assertTrue(st_gen_bad_arch["target"]["adapters"]["purpose_evaluation"]["ready"])
+        self.assertEqual("incompatible", st_gen_bad_arch["target"]["adapters"]["capabilities"]["archive"])
+        self.assertFalse(any(r.startswith("adapters:") for r in st_gen_bad_arch["pending_reasons"]), st_gen_bad_arch["pending_reasons"])
+        self.assertTrue(any(a["capability"] == "archive" for a in st_gen_bad_arch["target"]["adapters"]["advisories"]))
+
+        st_arch_bad = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws), "--purpose", "archive"], ws).stdout)
+        self.assertEqual("incompatible", st_arch_bad["target"]["adapters"]["status"], st_arch_bad["target"]["adapters"])
+        self.assertFalse(st_arch_bad["target"]["adapters"]["purpose_evaluation"]["ready"])
+        self.assertTrue(any("archiveOne" in g for g in st_arch_bad["target"]["adapters"]["purpose_evaluation"]["gaps"]))
+
+        # 4e) 同步完整主仓 demo 真实对接脚本后各用途静态相容且 live_verified 保持 false + S02 acquire 实际取件成功
+        shutil.copy2(demo_adapters / "archive.js", ad_dir / "archive.js")
         st_ok = json.loads(run_clean(["node", str(scan_mjs), "--status", "--target", str(ws)], ws).stdout)
         self.assertEqual("present", st_ok["target"]["adapters"]["status"], st_ok["target"]["adapters"])
         self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["fetch"])
         self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["archive"])
         self.assertEqual("static_contract_ok", st_ok["target"]["adapters"]["capabilities"]["restore"])
         self.assertFalse(st_ok["target"]["adapters"]["verified_live"])
+        self.assertFalse(st_ok["target"]["adapters"]["controlled_contract_verified"])
+        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["archive"]["ready"])
+        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["restore"]["ready"])
+        self.assertTrue(st_ok["target"]["adapters"]["by_purpose"]["local_story"]["ready"])
 
         # 实测主仓 demo story.js 通过 S02 story-cli init (materials.acquire) 取 AR90006
         cli_mjs = ext / "base/skills/story/scripts/core/story-cli.mjs"

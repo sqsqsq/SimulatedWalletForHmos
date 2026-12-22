@@ -1417,8 +1417,8 @@ def _install_clean_20_target(tmp: Path, pkg_src: Path) -> Path:
     (kdir / "manifest.yaml").write_text("entries:\n  - {path: facts/sample.md, enabled: true}\n", encoding="utf-8")
     ad = ext / "devops" / "adapters" / "scripts"
     ad.mkdir(parents=True, exist_ok=True)
-    (ad / "story.js").write_text("module.exports = {};\n", encoding="utf-8")
-    (ad / "token.js").write_text("module.exports = {};\n", encoding="utf-8")
+    (ad / "story.js").write_text("if (process.argv[2] === 'fetch' && process.argv.includes('--batch-dir')) process.stdout.write('{}');\n", encoding="utf-8")
+    (ad / "token.js").write_text("process.stdout.write('probe-token\\n');\n", encoding="utf-8")
     scan = ext / "devops" / "base" / "skills" / "story-adaptation" / "scripts" / "adapt-scan.mjs"
     p_app = subprocess.run(["node", str(scan), "--apply", "--target", str(target)],
                            cwd=str(target), capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
