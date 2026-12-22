@@ -10,10 +10,11 @@ import { markdownLinks } from '../../skills/story/scripts/core/story-check.mjs';
 const loaded = new Map();
 
 /**
+ * 内部宿主加载器（不对外导出）：仅限本接入模块按具名只读能力调用原生固定包。
  * @param {string} projectRoot 消费工程根（含 framework.config.json 与 framework/）
  * @returns {{ root: string, frameworkRoot: string, harness: string, require: (id: string) => any, module: (rel: string) => any }}
  */
-export function loadNative(projectRoot) {
+function loadNative(projectRoot) {
   const root = path.resolve(projectRoot);
   if (loaded.has(root)) return loaded.get(root);
   const frameworkRoot = path.join(root, 'framework');
@@ -101,13 +102,39 @@ function activeUnits(native, projectRoot, blueprintId) {
     });
 }
 
-function readProjection(native, checked, blueprintId) {
-  const file = path.join(path.dirname(checked.canonicalPath), 'component-blueprint.review.md');
-  const out = { path: rel(native.root, file) };
-  if (!fs.existsSync(file)) return { ...out, status: 'missing', issues: [] };
-  const issues = native.module('scripts/utils/blueprint-host-seams.ts')
-    .validateBlueprintReviewPublication(fs.readFileSync(file, 'utf8'), native.root, String(blueprintId));
-  return { ...out, status: issues.length ? 'stale' : 'valid', issues };
+/**
+ * 只读读取固定包原生扩展检查结果（`extension-inspect.ts`，零写盘副作用，不调用带清理动作的 extension.ts CLI）。
+ */
+export function inspectHostExtension(projectRoot, ability = 'devops') {
+  const native = loadNative(projectRoot);
+  const inspect = native.module('scripts/utils/extension-inspect.ts')
+    .inspectInstanceExtensions(native.root, native.frameworkRoot, { ability });
+  return { root: native.root, frameworkRoot: native.frameworkRoot, inspect };
+}
+
+function inspectBlueprintReviewProjection(native, blueprintId) {
+  const revMod = native.module('scripts/utils/blueprint-review-materialization.ts');
+  const seamsMod = native.module('scripts/utils/blueprint-host-seams.ts');
+  const projPath = revMod.blueprintReviewPath(native.root, String(blueprintId));
+  const projRel = rel(native.root, projPath);
+  if (!fs.existsSync(projPath) || !fs.statSync(projPath).isFile()) {
+    return { ok: false, exists: false, status: 'missing', path: projRel, sha256: null, issues: [] };
+  }
+  const bytes = fs.readFileSync(projPath);
+  const issues = seamsMod.validateBlueprintReviewPublication(bytes.toString('utf8'), native.root, String(blueprintId)) ?? [];
+  return {
+    ok: issues.length === 0,
+    exists: true,
+    status: issues.length ? 'stale' : 'valid',
+    path: projRel,
+    sha256: sha256Hex(bytes),
+    issues,
+  };
+}
+
+function readProjection(native, _checked, blueprintId) {
+  const res = inspectBlueprintReviewProjection(native, blueprintId);
+  return { path: res.path, status: res.status, issues: res.issues };
 }
 
 function resolveIdentityParts(native, feature) {
@@ -674,28 +701,20 @@ export function computeRequestTargetFingerprint(projectRoot, files = []) {
   }
 }
 
-/** 核验蓝图评审投影（用于独立归档核对 design-review.md）。 */
+/** 核验蓝图评审投影（用于独立归档核对 design-review.md），与 readBlueprint 共用同一权威定位、校验与摘要计算。 */
 export function validateReviewProjection(projectRoot, blueprintId) {
   if (!blueprintId) return { ok: false, exists: false, path: null, sha256: null, issues: ['缺少蓝图主体标识'] };
   const native = loadNative(projectRoot);
-  const revMod = native.module('scripts/utils/blueprint-review-materialization.ts');
-  const seamsMod = native.module('scripts/utils/blueprint-host-seams.ts');
-  const projPath = revMod.blueprintReviewPath(native.root, blueprintId);
-  const projRel = rel(native.root, projPath);
-  if (!fs.existsSync(projPath) || !fs.statSync(projPath).isFile()) {
-    return { ok: false, exists: false, path: projRel, sha256: null, issues: [`蓝图评审投影不存在：${projRel}`] };
+  const res = inspectBlueprintReviewProjection(native, blueprintId);
+  if (!res.exists) {
+    return { ok: false, exists: false, path: res.path, sha256: null, issues: [`蓝图评审投影不存在：${res.path}`] };
   }
-  const bytes = fs.readFileSync(projPath);
-  const text = bytes.toString('utf8');
-  const issues = seamsMod.validateBlueprintReviewPublication(text, native.root, blueprintId) ?? [];
-  const crypto = native.require('node:crypto');
-  const sha = crypto.createHash('sha256').update(bytes).digest('hex');
   return {
-    ok: issues.length === 0,
+    ok: res.ok,
     exists: true,
-    path: projRel,
-    sha256: sha,
-    issues: issues.map(i => (typeof i === 'string' ? i : i.message || String(i))),
+    path: res.path,
+    sha256: res.sha256,
+    issues: res.issues.map(i => (typeof i === 'string' ? i : i.message || String(i))),
   };
 }
 
