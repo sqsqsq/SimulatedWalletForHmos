@@ -18,7 +18,7 @@ const COMMANDS = {
   status: '--feature <编号> [--request-file <原请求>]（只读，含真实输出根、已登记会议、引用版本和缺件）',
   import: '--feature <编号> [--data <JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
-  view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>]',
+  view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--sync story|mirror]',
   update: '--feature <编号> [--request-file <原请求>] --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
   publish: '--feature <编号> --status|--archive [--request-file <原请求>] [--sha256 <摘要>] [--selection-sha256 <集合摘要>] [--confirm-remote <JSON>]|--restore [--request-file <原请求>] [--archive-id <归档号>] [--cancel-conflict <版本>]',
@@ -28,7 +28,7 @@ const COMMANDS = {
 const VALUE_FLAGS = new Set([
   '--project-root', '--feature', '--source-dir', '--out',
   '--preview', '--meeting', '--retire', '--scope', '--blueprint', '--component',
-  '--acceptance', '--mode', '--id', '--update-id', '--action', '--request', '--data',
+  '--acceptance', '--mode', '--id', '--sync', '--expected-story-sha', '--expected-mirror-sha', '--update-id', '--action', '--request', '--data',
   '--text', '--sha256', '--selection-sha256', '--confirm-remote', '--archive-id', '--cancel-conflict', '--request-file',
   '--run-id', '--evidence', '--candidate', '--agent', '--model',
 ]);
@@ -426,7 +426,13 @@ async function run() {
     const mode = values.get('--mode') ?? 'status';
     const result = mode === 'status'
       ? readingWork(paths.featureRoot)
-      : switchView(paths.featureRoot, mode, { id: values.get('--id'), recoverFromMirror: flags.has('--recover-mirror') });
+      : switchView(paths.featureRoot, mode, {
+          id: values.get('--id'),
+          recoverFromMirror: flags.has('--recover-mirror'),
+          syncFrom: values.get('--sync') || null,
+          expectedStorySha: values.get('--expected-story-sha') || null,
+          expectedMirrorSha: values.get('--expected-mirror-sha') || null,
+        });
     return { feature_dir: paths.featureRel, ...result };
   }
   if (cmd === 'update') return handleUpdate(projectRoot, paths, values);

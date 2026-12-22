@@ -1070,3 +1070,256 @@ class StoryDraft(unittest.TestCase):
             pc_json = json.loads((root / scratch_rel / "precheck.json").read_text(encoding="utf8"))
             self.assertTrue(pc_json["numbering"]["changed"])
             self.assertEqual(1, len(pc_json["numbering"]["gaps"]))
+
+    def test_s05_story_validate_protocol_coordinator_entries_and_dependency_invalidation(self):
+        """S05：story.validate@1 生产动作、entries --purpose validation、bound/none/from_sources、counterexample vs missing_evidence、依赖改版失效与协调器真闭环。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            harness = root / "framework/harness"
+            ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
+            entries_mjs = root / "doc/extensions/devops/base/skills/story-adaptation/scripts/entries.mjs"
+
+            # 先配置 materialized_adapters 并物化 claude 宿主入口桥，使 entries 能准确区分桥接与绑定启停
+            cfg_path = root / "framework.config.json"
+            cfg_obj = json.loads(cfg_path.read_text(encoding="utf8"))
+            cfg_obj["materialized_adapters"] = ["claude"]
+            cfg_path.write_text(json.dumps(cfg_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf8")
+            mat_cmd = subprocess.run(["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
+                                      "materialize", "--project-root", str(root)],
+                                     cwd=str(harness), capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(0, mat_cmd.returncode, mat_cmd.stdout + mat_cmd.stderr)
+
+            # 1) 默认关闭 story-validation：local_story 不把 validation 当必选；validation 报 binding_unavailable；未知 purpose 显式报错不回退 general；selectStoryValidation 为空
+            p_loc = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check", "--purpose", "local_story"],
+                                   cwd=str(root), capture_output=True, text=True, encoding="utf8")
+            loc_out = json.loads(p_loc.stdout)
+            self.assertEqual([], loc_out["missing_for_purpose"], loc_out)
+
+            p_val_off = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check", "--purpose", "validation"],
+                                       cwd=str(root), capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(1, p_val_off.returncode, p_val_off.stdout + p_val_off.stderr)
+            val_off = json.loads(p_val_off.stdout)
+            self.assertEqual("binding_unavailable", val_off["status"], val_off)
+            self.assertTrue(any("story-validation" in m for m in val_off["missing_for_purpose"]))
+
+            unselected_check = native(root, r"""
+              const sel = utils("story-publication-validation").selectStoryValidation(projectRoot, frameworkRoot, "devops");
+              console.log(JSON.stringify({ selected: Boolean(sel) }));
+            """)
+            self.assertFalse(unselected_check["selected"], "默认关闭时宿主不得选中 story-validation")
+
+            p_bogus = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check", "--purpose", "unknown_x"],
+                                     cwd=str(root), capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(2, p_bogus.returncode, p_bogus.stdout + p_bogus.stderr)
+            self.assertIn("不支持的 --purpose", p_bogus.stderr)
+
+            # 2) 原生启用 story-validation 与 story-policy，核 entries --purpose validation 通过
+            for bind in ("story-policy", "story-validation"):
+                en = subprocess.run(["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
+                                     "enable", "--project-root", str(root), "--ability", "devops", "--binding", bind],
+                                    cwd=str(harness), capture_output=True, text=True, encoding="utf8")
+                self.assertEqual(0, en.returncode, en.stdout + en.stderr)
+            p_val_on = subprocess.run(["node", str(entries_mjs), "--project-root", str(root), "--action", "check", "--purpose", "validation"],
+                                      cwd=str(root), capture_output=True, text=True, encoding="utf8")
+            val_on = json.loads(p_val_on.stdout)
+            self.assertEqual([], val_on["missing_for_purpose"], val_on)
+            self.assertEqual([], val_on["broken_bindings"], val_on)
+
+            # 3) 真实 Maison selectStoryValidation + storyValidationMaterial + runDesignExtensionAction + parseStoryValidationResult + deliverDesignPublication 协调器闭环
+            home = Path(tmp) / "host"
+            session = home / "projects/s05.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text("\n".join(json.dumps({
+                "type": "user", "uuid": uid, "sessionId": "s05", "cwd": str(root),
+                "timestamp": "2026-12-21T12:00:00Z", "message": {"role": "user", "content": msg},
+            }, ensure_ascii=False) for uid, msg in (
+                ("u_bound", "按小型流程处理 compact-s05 变更，交一份本地 Story。"),
+                ("u_stuck", "按小型流程处理 compact-stuck 变更，交一份本地 Story。"),
+                ("u_trivial", "按特别简单流程处理 AR90501 提示文案，交一份本地 Story。"),
+            )) + "\n", encoding="utf8")
+
+            broken_draft = DRAFT.replace("AC-001", "AC-OTHER").replace("## 6. 功能说明", "## 6. 功能说明\n#### 跳级标题\n参考 [断链](#no-such-heading)")
+            fixed_draft = DRAFT.replace("AC-001", "BD-7")
+
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                res = native(root, r"""
+                  const api = utils("automatic-request");
+                  const pub = utils("design-publication");
+                  const valMod = utils("story-publication-validation");
+                  const actMod = utils("design-extension-action");
+                  const pwb = utils("phase-write-boundary");
+
+                  async function setupCompact(bpId, uid, accIds) {
+                    const prep = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: bpId, sessionRef: args[0] + "#" + uid,
+                      designIntent: { user_id: uid, publication: "local" },
+                    });
+                    const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join("/");
+                    const bp = require("yaml").parse(read("framework/harness/schemas/examples/compact-blueprint.yaml"));
+                    bp.blueprint_id = bpId;
+                    const owner = bp.design_views[0].nodes[0];
+                    owner.acceptance.criteria[0].id = accIds[0];
+                    owner.verification_refs = [...accIds];
+                    const item = prep.currentScopeItems[0];
+                    bp.discovery.inputs.current_scope_items = prep.currentScopeItems;
+                    bp.discovery.requirement_traceability[0].item_id = item.item_id;
+                    owner.provenance.source_ref = item.source_ref;
+                    bp.source_fingerprint = utils("blueprint-discovery").fingerprintBlueprintSources(bp);
+                    const bpFile = path.join(projectRoot, "doc/features", bpId, "blueprint/component-blueprint.yaml");
+                    fs.mkdirSync(path.dirname(bpFile), { recursive: true });
+                    fs.writeFileSync(bpFile, require("yaml").stringify(bp), "utf8");
+                    utils("blueprint-review-materialization").materializeBlueprintReview(projectRoot, bpId, {}, { requireTrustedSources: true });
+                    api.bindDesignRequestBlueprint({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf, acceptanceIds: accIds });
+                    return { rf, bpFile: path.relative(projectRoot, bpFile).split(path.sep).join("/") };
+                  }
+
+                  (async () => {
+                    const runtimeDir = path.join(projectRoot, "doc/reports/s05-rt");
+                    const writeRep = (role, invId, txt) => {
+                      const p = path.join(runtimeDir, "phases", role, invId, "report.md");
+                      fs.mkdirSync(path.dirname(p), { recursive: true });
+                      fs.writeFileSync(p, txt, "utf8");
+                      return path.relative(projectRoot, p).split(path.sep).join("/");
+                    };
+
+                    // Case A: 无身份离线替身必须先被拒（waiting），证明非放宽校验
+                    const c1 = await setupCompact("compact-s05", "u_bound", ["BD-7"]);
+                    const noIdAuthor = async (_ins, guard) => {
+                      fs.writeFileSync(path.join(projectRoot, guard.resolution.domains[0].path), args[2], "utf8");
+                      const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                      return { ok: true, started: true, output: '{"status":"ready"}', preSnapshot: guard.pre, postSnapshot };
+                    };
+                    const rejectedNoId = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "compact-s05", requestFile: c1.rf }, "direct", noIdAuthor, runtimeDir
+                    );
+
+                    // Case B: bound 验收编号 BD-7（非 AC 前缀）——第 1 轮交坏稿(漏BD-7/跳级/断链) -> validator 返 counterexample -> 宿主自动退回作者 -> 第 2 轮改好 -> validator pass -> 独立读者通过
+                    let aCalls = 0, vCalls = 0;
+                    const fixingAuthor = async (_ins, guard) => {
+                      aCalls++;
+                      const invId = "s05-a-" + aCalls;
+                      const body = aCalls === 1 ? args[1] : args[2];
+                      fs.writeFileSync(path.join(projectRoot, guard.resolution.domains[0].path), body, "utf8");
+                      const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                      return {
+                        ok: true, started: true, invokeId: invId, providerSessionId: "sess-a",
+                        reportRef: writeRep("design-publication-author", invId, '{"status":"ready"}'),
+                        output: '{"status":"ready"}', preSnapshot: guard.pre, postSnapshot,
+                      };
+                    };
+                    const okVerifier = async (_ins, guard) => {
+                      vCalls++;
+                      const invId = "s05-v-" + vCalls;
+                      const out = '{"status":"ready","findings":[]}';
+                      const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                      return {
+                        ok: true, started: true, invokeId: invId, providerSessionId: "sess-v",
+                        reportRef: writeRep("design-publication-verifier", invId, out),
+                        output: out, preSnapshot: guard.pre, postSnapshot,
+                      };
+                    };
+                    const fixedLoop = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "compact-s05", requestFile: c1.rf }, "direct", fixingAuthor, runtimeDir, okVerifier
+                    );
+                    const state1 = JSON.parse(fs.readFileSync(path.join(projectRoot, path.dirname(c1.rf), "publication.json"), "utf8"));
+
+                    // Case C: 同一反例无进展 -> 暂停并保留原反例（不无限循环）
+                    const c2 = await setupCompact("compact-stuck", "u_stuck", ["BD-7"]);
+                    let stuckCalls = 0;
+                    const stuckAuthor = async (_ins, guard) => {
+                      stuckCalls++;
+                      const invId = "stuck-a-" + stuckCalls;
+                      fs.writeFileSync(path.join(projectRoot, guard.resolution.domains[0].path), args[1], "utf8");
+                      const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+                      return {
+                        ok: true, started: true, invokeId: invId, providerSessionId: "sess-stuck",
+                        reportRef: writeRep("design-publication-author", invId, '{"status":"ready"}'),
+                        output: '{"status":"ready"}', preSnapshot: guard.pre, postSnapshot,
+                      };
+                    };
+                    const stuckRes = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "compact-stuck", requestFile: c2.rf }, "direct", stuckAuthor, runtimeDir, okVerifier
+                    );
+
+                    // Case D: 直接用 selectStoryValidation + storyValidationMaterial + runDesignExtensionAction + parseStoryValidationResult 核 from_sources（缺蓝图 -> missing_evidence；有蓝图 -> 提取真实编号）及依赖改动改 scope_sha256
+                    const sel = valMod.selectStoryValidation(projectRoot, frameworkRoot, "devops");
+                    const docPath = "doc/features/compact-s05/AR/story.md";
+                    const docSha = require("crypto").createHash("sha256").update(fs.readFileSync(path.join(projectRoot, docPath))).digest("hex");
+                    const draft = { basis: "b1", document: { path: docPath, sha256: docSha }, resources: [], editor_sources: [], view_paths: [] };
+                    const bpSha = require("crypto").createHash("sha256").update(fs.readFileSync(path.join(projectRoot, c1.bpFile))).digest("hex");
+
+                    const matNone = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                      project_root: projectRoot, plugin_id: "devops", request_file: c1.rf,
+                      basis: { kind: "trivial", sha256: "t1" },
+                      rule_refs: [], sources: [], acceptance: { kind: "none", ids: [] },
+                    }, draft, null);
+                    const rawNone = await actMod.runDesignExtensionAction(projectRoot, sel.binding, matNone.input, {
+                      frameworkRoot, expectedSha256: matNone.implementation.script.sha256,
+                      expectedValidationInputs: matNone.implementation.validation_inputs,
+                    });
+                    const parsedNone = valMod.parseStoryValidationResult(rawNone, matNone);
+
+                    const matMissing = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                      project_root: projectRoot, plugin_id: "devops", request_file: c1.rf,
+                      basis: { kind: "full", sha256: "x", design: { revision: 1, sha256: bpSha } },
+                      rule_refs: [], sources: [], acceptance: { kind: "from_sources", ids: [] },
+                    }, draft, null);
+                    const rawMissing = await actMod.runDesignExtensionAction(projectRoot, sel.binding, matMissing.input, {
+                      frameworkRoot, expectedSha256: matMissing.implementation.script.sha256,
+                      expectedValidationInputs: matMissing.implementation.validation_inputs,
+                    });
+                    const parsedMissing = valMod.parseStoryValidationResult(rawMissing, matMissing);
+
+                    const matWithBp = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                      project_root: projectRoot, plugin_id: "devops", request_file: c1.rf,
+                      basis: { kind: "full", sha256: "x", design: { revision: 1, sha256: bpSha } },
+                      rule_refs: [], sources: [{ path: c1.bpFile, sha256: bpSha }], acceptance: { kind: "from_sources", ids: [] },
+                    }, draft, null);
+                    const rawWithBp = await actMod.runDesignExtensionAction(projectRoot, sel.binding, matWithBp.input, {
+                      frameworkRoot, expectedSha256: matWithBp.implementation.script.sha256,
+                      expectedValidationInputs: matWithBp.implementation.validation_inputs,
+                    });
+                    const parsedWithBp = valMod.parseStoryValidationResult(rawWithBp, matWithBp);
+
+                    // 修改 validation_inputs 里的 story-chapters.json -> scope_sha256 立即变化
+                    const chFile = path.join(projectRoot, "doc/extensions/devops/base/skills/story/contracts/story-chapters.json");
+                    const chOrig = fs.readFileSync(chFile, "utf8");
+                    fs.writeFileSync(chFile, chOrig + " \n", "utf8");
+                    const matAfterDep = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                      project_root: projectRoot, plugin_id: "devops", request_file: c1.rf,
+                      basis: { kind: "full", sha256: "x", design: { revision: 1, sha256: bpSha } },
+                      rule_refs: [], sources: [{ path: c1.bpFile, sha256: bpSha }], acceptance: { kind: "from_sources", ids: [] },
+                    }, draft, null);
+                    fs.writeFileSync(chFile, chOrig, "utf8");
+
+                    console.log(JSON.stringify({
+                      rejectedNoId, aCalls, vCalls, fixedLoop,
+                      valState: state1.validation?.result?.validation,
+                      stuckCalls, stuckRes,
+                      parsedNone, parsedMissing, parsedWithBp,
+                      scopeBefore: matWithBp.scope_sha256, scopeAfter: matAfterDep.scope_sha256,
+                    }));
+                  })().catch(e => { console.error(e); process.exitCode = 1; });
+                """, str(session), broken_draft, fixed_draft)
+
+                self.assertEqual("waiting", res["rejectedNoId"]["status"], "无身份替身必须被宿主拒收")
+                self.assertEqual(2, res["aCalls"], f"第 1 轮坏稿须由专业校验退回作者修正，第 2 轮通过: {res['fixedLoop']} val={res.get('valState')}")
+                self.assertEqual(1, res["vCalls"], "仅校验通过后的稿件进入独立读者")
+                self.assertEqual("local", res["fixedLoop"]["status"], res["fixedLoop"])
+                self.assertEqual("pass", res["valState"]["status"], res["valState"])
+                self.assertEqual(["BD-7"], res["valState"]["applicable_acceptance_ids"])
+                self.assertFalse(any("story-validate.mjs" in e for e in res["valState"]["evidence_refs"]))
+
+                self.assertEqual(2, res["stuckCalls"], "相同反例无进展须暂停而非死循环")
+                self.assertEqual("waiting", res["stuckRes"]["status"], res["stuckRes"])
+
+                self.assertEqual("pass", res["parsedNone"]["status"])
+                self.assertEqual([], res["parsedNone"]["applicable_acceptance_ids"])
+                self.assertEqual("findings", res["parsedMissing"]["status"])
+                self.assertEqual("missing_evidence", res["parsedMissing"]["findings"][0]["kind"])
+                self.assertEqual("pass", res["parsedWithBp"]["status"])
+                self.assertEqual(["BD-7"], res["parsedWithBp"]["applicable_acceptance_ids"])
+                self.assertTrue(res["parsedWithBp"]["scope_reason"])
+                self.assertNotEqual(res["scopeBefore"], res["scopeAfter"], "修改 validation_inputs 必须使旧校验 scope_sha256 失效")

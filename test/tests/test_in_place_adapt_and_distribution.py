@@ -459,9 +459,9 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         additions = (
             "story-update-entry", "project-knowledge-entry", "usage-entry",
             "blueprint-fetch-source", "story-policy", "story-write-knowledge",
-            "story-local-tool", "story-review", "story-archive-action",
+            "story-local-tool", "story-validation", "story-review", "story-archive-action",
         )
-        default_on_additions = tuple(b for b in additions if b != "story-policy")
+        default_on_additions = tuple(b for b in additions if b not in ("story-policy", "story-validation"))
         self.assertTrue(set(additions).isdisjoint(before))
         retained = repo / "doc/features/old/request.md"
         retained.parent.mkdir(parents=True)

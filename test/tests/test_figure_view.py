@@ -136,7 +136,9 @@ class ExistingFigures(unittest.TestCase):
                 view("svg",*selected,ok=False)
                 self.assertEqual(drift,story.read_bytes())
                 self.assertIn(b"flowchart LR",mirror.read_bytes())
-                view("prepare",*selected)
+                view("prepare",*selected,ok=False)
+                self.assertIn(b"flowchart LR",mirror.read_bytes())
+                view("prepare",*selected,"--sync","story")
                 self.assertIn(b"flowchart TD",mirror.read_bytes())
                 art.write_text(bound_svg(mirror).replace("400 200","200 400"),encoding="utf8")
                 view("svg",*selected)
@@ -350,7 +352,8 @@ class ExistingFigures(unittest.TestCase):
             self.assertTrue(st_fresh["figures"][0]["display_ready"], st_fresh)
             # 修改正文中的 Mermaid 源并 prepare --id 同步镜像后，旧 SVG 立即失效（svg-stale / display_ready=False）
             story.write_text(story.read_text(encoding="utf8").replace("B[刷新余额]", "B[校验额度]\n B --> C[结束]"), encoding="utf8")
-            invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid)
+            invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid, ok=False)
+            invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid, "--sync", "story")
             st_stale = invoke(root, "view", "--feature", feat, "--mode", "status")
             self.assertEqual("svg-stale", st_stale["figures"][0]["state"], st_stale)
             self.assertFalse(st_stale["figures"][0]["display_ready"], st_stale)
@@ -513,3 +516,59 @@ class ExistingFigures(unittest.TestCase):
             self.assertIsNone(res["withUnsignedSr"], "包含未签 SR 路径的数组必须被拒")
             self.assertIsNone(res["stringifiedArray"], "把数组序列化为单个字符串必须被拒")
             self.assertIsNone(res["writeExcluded"], "写入用户明示禁写文件必须被拒")
+
+    def test_s05_source_drift_protection_human_mirror_sync_and_stale_svg(self):
+        """S05：正文不动仅镜像被人改的 source-drift：普通 prepare 拒覆盖、展示双方差异、核写前摘要防并发改写、显式双向同步且旧 SVG 不沿用。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            feat = "S05DRIFT"
+            froot = root / "doc/features" / feat
+            story = froot / "AR/story.md"
+            story.parent.mkdir(parents=True)
+            story.write_text(DRAFT, encoding="utf8")
+
+            invoke(root, "view", "--feature", feat, "--mode", "prepare")
+            st0 = invoke(root, "view", "--feature", feat, "--mode", "status")
+            fid = st0["figures"][0]["id"]
+            mirror = froot / "AR/story-src/figures" / f"{fid}.mmd"
+            pub_svg = froot / "AR/figures/publish" / f"{fid}.svg"
+            pub_svg.parent.mkdir(parents=True, exist_ok=True)
+            pub_svg.write_text(bound_svg(mirror), encoding="utf8")
+            self.assertTrue(invoke(root, "view", "--feature", feat, "--mode", "status")["figures"][0]["display_ready"])
+
+            # 仅人工修改镜像，正文保持不动 -> source-drift
+            story_before = story.read_bytes()
+            human_mirror = "flowchart LR\n A[返回首页] --> B[人工修订节点]\n"
+            mirror.write_text(human_mirror, encoding="utf8")
+            st_drift = invoke(root, "view", "--feature", feat, "--mode", "status")
+            fig_info = st_drift["figures"][0]
+            self.assertEqual("source-drift", fig_info["state"])
+            self.assertFalse(fig_info["display_ready"])
+            diff = fig_info["drift_diff"]
+            self.assertIn("人工修订节点", diff["mirror_source"])
+            self.assertIn("刷新余额", diff["story_source"])
+
+            # 普通 prepare 不得静默以正文覆盖人改镜像
+            refused = invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid, ok=False)
+            self.assertTrue(refused.get("drift_details"), refused)
+            self.assertEqual(human_mirror, mirror.read_text(encoding="utf8"), "普通 prepare 必须保护人改镜像")
+            self.assertEqual(story_before, story.read_bytes())
+
+            # 写前摘要不匹配时拒绝同步
+            stale_sync = invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid,
+                                "--sync", "mirror", "--expected-mirror-sha", "0" * 64, ok=False)
+            self.assertIn("再次变化", str(stale_sync["problems"]))
+            self.assertEqual(story_before, story.read_bytes())
+
+            # 明确选择 --sync mirror 且核前像一致 -> 将人改镜像同步回正文，且旧 SVG 自动标 svg-stale 不可切入
+            ok_sync = invoke(root, "view", "--feature", feat, "--mode", "prepare", "--id", fid,
+                             "--sync", "mirror", "--expected-story-sha", diff["story_sha256"],
+                             "--expected-mirror-sha", diff["mirror_sha256"])
+            self.assertTrue(ok_sync["changed"])
+            self.assertIn("人工修订节点", story.read_text(encoding="utf8"))
+            st_after = invoke(root, "view", "--feature", feat, "--mode", "status")
+            self.assertEqual("svg-stale", st_after["figures"][0]["state"])
+            self.assertFalse(st_after["figures"][0]["display_ready"])
+            kept = invoke(root, "view", "--feature", feat, "--mode", "svg", "--id", fid)
+            self.assertTrue(kept["kept"], "旧 SVG 不得被切入正文")

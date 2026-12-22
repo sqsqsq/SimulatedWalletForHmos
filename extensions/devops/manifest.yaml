@@ -65,6 +65,18 @@ bindings:
     kind: action
     ref: base/hooks/blueprint/story-tool.mjs
     enabled_by_default: true
+  story-validation:
+    at: story.validate@1
+    kind: action
+    ref: base/hooks/blueprint/story-validate.mjs
+    enabled_by_default: false
+    validation_inputs:
+      - base/skills/story/contracts/story-chapters.json
+      - base/skills/story/scripts/core/story-check.mjs
+      - base/skills/story/scripts/core/story-doc.mjs
+      - base/skills/story/scripts/core/figures.mjs
+      - base/hooks/shared/paths.mjs
+      - base/hooks/shared/yaml.mjs
   story-review:
     at: story.review@1
     kind: knowledge
