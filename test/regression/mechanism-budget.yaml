@@ -959,12 +959,12 @@ total:
   approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
   reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 19608、期末 19326。
 
-# 需求受理与交付闭环。新单起点与步前分别计量，原全量重写从 73ef4b9ba 起的历史成本保留。
-# 原全量重写估算见 5333c89ec。接收复审原估 S01 G18–38、S02 G40–97/X12–52。
-# 两份独立索引及来源选择、只读盘点与 CLI 交接另估。story-cli 的 S06 复改按步前拆分。
-# S08 和 S09 只负责装置与安装，独立列账，首验见总方案所列 S09。
+# 需求受理与交付闭环修订 3。从主树已集成的新框架 a7d6bbc88 起算。
+# 修订 2 的原估与实绩保存在 9852c0fdf 第 04 批交回 §6，需求起点 5333c89ec。
+# S02 退出重复分派，S06 退出归属猜测，S07 退出静态源码解释。估计为机制行数，非验收硬门。
+# 复改按实际步前分列，S08 测量装置、S09 实装单列，保留测试原错与相反输入。
 active_review:
-  base: "5333c89ec"
+  base: "a7d6bbc88"
   source: "doc/plan/2.0.10/2026-12-21-需求受理与交付闭环/00-实施方案.md"
   steps:
     S01:
@@ -973,8 +973,8 @@ active_review:
         - devops/base/skills/story/SKILL.md
         - devops/base/hooks/shared/story-update-entry.md
         - devops/base/hooks/shared/usage-entry.md
-      G: [22, 46]
-      X: [10, 28]
+      G: [4, 20]
+      X: [6, 28]
       first: test/tests/test_s01_cli_and_adaptation.py
     S02:
       paths:
@@ -982,8 +982,11 @@ active_review:
         - devops/base/skills/story/scripts/core/materials.mjs
         - devops/base/skills/story/rules/inbox_import.md
         - devops/base/skills/story/scripts/core/story-cli.mjs
-      G: [95, 205]
-      X: [18, 72]
+        - devops/base/skills/story/scripts/core/material-*.mjs
+        - devops/base/hooks/shared/paths.mjs
+        - devops/base/hooks/shared/feature-paths.mjs
+      G: [72, 176]
+      X: [170, 350]
       first: test/tests/test_s02_materials_and_blueprint.py
     S03:
       paths:
@@ -994,16 +997,17 @@ active_review:
         - devops/base/hooks/shared/knowledge*.mjs
         - devops/base/skills/story/reference/knowledge/protocol.md
         - devops/base/skills/story/phases/meeting-read.md
-      G: [50, 95]
-      X: [36, 82]
+        - devops/base/hooks/shared/framework-access.mjs
+      G: [8, 34]
+      X: [25, 82]
       first: test/tests/test_cu_knowledge_chain.py
     S04:
       paths:
         - devops/base/skills/story/phases/story-write.md
         - devops/base/skills/story/contracts/story-chapters.json
         - devops/base/skills/story/scripts/core/story-doc.mjs
-      G: [105, 206]
-      X: [56, 153]
+      G: [12, 44]
+      X: [12, 55]
       first: test/tests/test_s03_story_and_svg.py
     S05:
       paths:
@@ -1013,15 +1017,18 @@ active_review:
         - devops/base/skills/story/scripts/core/figures.mjs
         - devops/base/skills/story/reference/svg.md
         - devops/base/skills/story/phases/story-review.md
-      G: [130, 255]
-      X: [28, 102]
+        - devops/base/skills/story/scripts/core/story-acceptance.mjs
+        - devops/base/hooks/shared/markdown-links.mjs
+      G: [18, 76]
+      X: [40, 130]
       first: test/tests/test_figure_view.py
     S06:
       paths:
         - devops/base/skills/story/phases/update.md
         - devops/base/skills/story/scripts/core/update.mjs
-      G: [90, 195]
-      X: [35, 90]
+        - devops/base/skills/story/scripts/core/update-comparison.mjs
+      G: [65, 165]
+      X: [115, 235]
       first: test/tests/test_s06_update_and_usage.py
     S07:
       paths:
@@ -1030,6 +1037,7 @@ active_review:
         - devops/base/skills/story-adaptation/scripts/entries.mjs
         - devops/base/skills/story/scripts/core/usage.mjs
         - devops/base/skills/story-stats/scripts/stats.py
-      G: [40, 108]
-      X: [15, 58]
+        - devops/base/skills/story-adaptation/scripts/adapter-contract.mjs
+      G: [45, 125]
+      X: [390, 520]
       first: test/tests/test_in_place_adapt_and_distribution.py
