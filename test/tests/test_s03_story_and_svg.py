@@ -1,4 +1,5 @@
 """真实发布写界下的十章初稿与本地结构校验。"""
+import base64
 import json
 import subprocess
 import tempfile
@@ -705,8 +706,10 @@ class StoryDraft(unittest.TestCase):
                     fs.writeFileSync(p, text, "utf8");
                     return path.relative(projectRoot, p).split(path.sep).join("/");
                   };
+                  let writtenDoc = null;
                   const author = async (_ins, guard) => {
-                    const target = path.join(projectRoot, guard.resolution.domains[0].path);
+                    writtenDoc = guard.resolution.domains[0].path;
+                    const target = path.join(projectRoot, writtenDoc);
                     fs.mkdirSync(path.dirname(target), { recursive: true });
                     fs.writeFileSync(target, args[1], "utf8");
                     const out = '{"status":"ready"}';
@@ -714,7 +717,17 @@ class StoryDraft(unittest.TestCase):
                     return { ok: true, started: true, invokeId: "r8-a1", providerSessionId: "s-author", reportRef: writeReport("design-publication-author", "r8-a1", out), output: out, preSnapshot: guard.pre, postSnapshot };
                   };
                   const verifier = async (_ins, guard) => {
-                    const out = '{"status":"ready","findings":[]}';
+                    const mmdRef = writtenDoc + "#mermaid-1";
+                    const out = JSON.stringify({
+                      status: "ready",
+                      findings: [],
+                      observations: [{
+                        subject: mmdRef,
+                        basis: "source",
+                        evidence: [mmdRef],
+                        finding: "核对内联 Mermaid 流程图源：A 到 B 的流程方向与正文一致；本单无显示要求，未实看渲染画面。",
+                      }],
+                    });
                     const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
                     return { ok: true, started: true, invokeId: "r8-v1", providerSessionId: "s-verifier", reportRef: writeReport("design-publication-verifier", "r8-v1", out), output: out, preSnapshot: guard.pre, postSnapshot };
                   };
@@ -1367,12 +1380,13 @@ class StoryDraft(unittest.TestCase):
                     );
 
                     // Case B: bound 验收编号 BD-7（非 AC 前缀）——第 1 轮交坏稿(漏BD-7/跳级/断链) -> validator 返 counterexample -> 宿主自动退回作者 -> 第 2 轮改好 -> validator pass -> 独立读者通过
-                    let aCalls = 0, vCalls = 0;
+                    let aCalls = 0, vCalls = 0, lastDoc = null;
                     const fixingAuthor = async (_ins, guard) => {
                       aCalls++;
                       const invId = "s05-a-" + aCalls;
                       const body = aCalls === 1 ? args[1] : args[2];
-                      fs.writeFileSync(path.join(projectRoot, guard.resolution.domains[0].path), body, "utf8");
+                      lastDoc = guard.resolution.domains[0].path;
+                      fs.writeFileSync(path.join(projectRoot, lastDoc), body, "utf8");
                       const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
                       return {
                         ok: true, started: true, invokeId: invId, providerSessionId: "sess-a",
@@ -1383,7 +1397,17 @@ class StoryDraft(unittest.TestCase):
                     const okVerifier = async (_ins, guard) => {
                       vCalls++;
                       const invId = "s05-v-" + vCalls;
-                      const out = '{"status":"ready","findings":[]}';
+                      const mmdRef = lastDoc + "#mermaid-1";
+                      const out = JSON.stringify({
+                        status: "ready",
+                        findings: [],
+                        observations: [{
+                          subject: mmdRef,
+                          basis: "source",
+                          evidence: [mmdRef],
+                          finding: "核对内联 Mermaid 流程图源：节点 A 到 B 符合正文条件；无显示要求，未实看渲染画面。",
+                        }],
+                      });
                       const postSnapshot = pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
                       return {
                         ok: true, started: true, invokeId: invId, providerSessionId: "sess-v",
@@ -1753,3 +1777,225 @@ class StoryDraft(unittest.TestCase):
             # R12 SVG-only 分支不依赖 sharp 即可生成带图源绑定的正式 SVG
             self.assertEqual("success", probe["svgOnly"]["status"], probe["svgOnly"])
             self.assertTrue(probe["svgHasBinding"])
+
+    def test_s05_r09_per_figure_observations_and_acceptance_boundaries(self):
+        """S05/R09（f9d1757f）：无图最小回件、三图漏一张拦截、沿原 feedback_invoke_id 补齐、无进展复用不循环、只改查看件重审、必要显示缺证拒收、CU 缺 bound 不猜范围。"""
+        from test_figure_view import svg
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            harness = root / "framework/harness"
+            ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
+            subprocess.run(
+                ["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
+                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
+                cwd=str(harness), capture_output=True, text=True, encoding="utf8", check=True,
+            )
+
+            home = Path(tmp) / "host"
+            session = home / "projects/r09.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text("\n".join(json.dumps({
+                "type": "user", "uuid": uid, "sessionId": "r09", "cwd": str(root),
+                "timestamp": "2026-12-22T01:00:00Z", "message": {"role": "user", "content": msg},
+            }, ensure_ascii=False) for uid, msg in (
+                ("u_textonly", "按特别简单流程处理 AR90901，调整文案，交一份无图本地 Story。"),
+                ("u_three", "按特别简单流程处理 AR90902，更新业务主流程与异常图，交一份本地 Story。"),
+                ("u_display", "按特别简单流程处理 AR90903，交一份本地 Story，请目视检查 Story 流程图是否有裁切。"),
+            )) + "\n", encoding="utf8")
+
+            text_only_draft = re.sub(r"(?:```|~~~)mermaid[\s\S]*?(?:```|~~~)\s*", "", DRAFT)
+            self.assertNotIn("mermaid", text_only_draft)
+            svg1 = svg()
+            svg2 = svg().replace("400", "420")
+            png_v1 = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + b"\x00" * 16 + b"V1"
+            png_v2 = b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\rIHDR" + b"\x00" * 16 + b"V2"
+
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                res = native(root, r"""
+                  const api = utils("automatic-request");
+                  const pub = utils("design-publication");
+                  const pwb = utils("phase-write-boundary");
+                  const { pathToFileURL } = require("node:url");
+                  const cfg = JSON.parse(args[0]);
+
+                  (async () => {
+                    const rt = path.join(projectRoot, "doc/reports/r09-rt");
+                    const makeInv = (role, invId, output, guard) => {
+                      const p = path.join(rt, "phases", role, invId, "report.md");
+                      fs.mkdirSync(path.dirname(p), { recursive: true });
+                      fs.writeFileSync(p, output, "utf8");
+                      return {
+                        ok: true, started: true, invokeId: invId, providerSessionId: `sess-${role}`,
+                        reportRef: path.relative(projectRoot, p).split(path.sep).join("/"),
+                        output, preSnapshot: guard.pre,
+                        postSnapshot: pwb.capturePhaseInvocationSnapshot(guard.resolution, guard.options),
+                      };
+                    };
+                    const rel = p => path.relative(projectRoot, p).split(path.sep).join("/");
+
+                    // 1) 无图稿：最小 {"status":"ready","findings":[]} 直接通过为 local
+                    const pText = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: "AR90901", sessionRef: cfg.session + "#u_textonly",
+                      fixedScale: "trivial", designIntent: { user_id: "u_textonly", publication: "local" },
+                    });
+                    const rfText = rel(pText.requestFile);
+                    const resText = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "AR90901", requestFile: rfText }, "direct",
+                      async (_i, g) => {
+                        const f = path.resolve(projectRoot, g.storyScope.document);
+                        fs.mkdirSync(path.dirname(f), { recursive: true });
+                        fs.writeFileSync(f, cfg.textOnlyDraft, "utf8");
+                        return makeInv("design-publication-author", "t-a1", JSON.stringify({ status: "ready", document: g.storyScope.document, resources: [], editor_sources: [], view_paths: [] }), g);
+                      },
+                      rt,
+                      async (_i, g) => makeInv("design-publication-verifier", "t-v1", JSON.stringify({ status: "ready", findings: [] }), g),
+                    );
+
+                    // 2) 三张图（#mermaid-1、f1.svg、f2.svg）：
+                    //    第 1 轮漏 f2.svg 观察 -> waiting + feedback_invoke_id；
+                    //    第 2 轮重复同样漏 f2.svg（无进展）-> 仍 waiting 不放行；
+                    //    第 3 轮沿原 feedback_invoke_id 补齐三图观察 -> local（作者零重写）；
+                    //    第 4 轮无改动重入 -> 复用既有结果（作者 0 次、读者 0 次）；
+                    //    第 5 轮只改查看件 views/f1.png 字节（正文与 f1/f2.svg 均不动）-> 触发复审
+                    const pThree = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: "AR90902", sessionRef: cfg.session + "#u_three",
+                      fixedScale: "trivial", designIntent: { user_id: "u_three", publication: "local" },
+                    });
+                    const rfThree = rel(pThree.requestFile);
+                    let aThree = 0, vThree = 0, threePaths = null, threeMode = "missing_one";
+                    const authorThree = async (_i, g) => {
+                      aThree++;
+                      const outRoot = path.resolve(projectRoot, g.storyScope.outputRoot);
+                      const pubDir = path.join(outRoot, "AR", "figures", "publish");
+                      const srcDir = path.join(outRoot, "AR", "story-src", "figures");
+                      const viewDir = path.join(outRoot, "AR", "story-src", "views");
+                      fs.mkdirSync(pubDir, { recursive: true }); fs.mkdirSync(srcDir, { recursive: true }); fs.mkdirSync(viewDir, { recursive: true });
+                      fs.writeFileSync(path.join(pubDir, "f1.svg"), cfg.svg1, "utf8");
+                      fs.writeFileSync(path.join(pubDir, "f2.svg"), cfg.svg2, "utf8");
+                      fs.writeFileSync(path.join(srcDir, "f1.svg"), cfg.svg1, "utf8");
+                      fs.writeFileSync(path.join(srcDir, "f2.svg"), cfg.svg2, "utf8");
+                      fs.writeFileSync(path.join(viewDir, "f1.png"), Buffer.from(cfg.pngV1, "base64"));
+                      const storyFile = path.resolve(projectRoot, g.storyScope.document);
+                      fs.mkdirSync(path.dirname(storyFile), { recursive: true });
+                      fs.writeFileSync(storyFile, cfg.draft + "\n\n![f1](figures/publish/f1.svg)\n![f2](figures/publish/f2.svg)\n", "utf8");
+                      threePaths = {
+                        doc: g.storyScope.document,
+                        f1: rel(path.join(pubDir, "f1.svg")),
+                        f2: rel(path.join(pubDir, "f2.svg")),
+                        s1: rel(path.join(srcDir, "f1.svg")),
+                        s2: rel(path.join(srcDir, "f2.svg")),
+                        v1: rel(path.join(viewDir, "f1.png")),
+                      };
+                      return makeInv("design-publication-author", "th-a-" + aThree, JSON.stringify({
+                        status: "ready", document: threePaths.doc,
+                        resources: [threePaths.f1, threePaths.f2],
+                        editor_sources: [{ resource: threePaths.f1, source: threePaths.s1 }, { resource: threePaths.f2, source: threePaths.s2 }],
+                        view_paths: [threePaths.v1],
+                      }), g);
+                    };
+                    const verifierThree = async (_i, g) => {
+                      vThree++;
+                      const obs = [
+                        { subject: threePaths.doc + "#mermaid-1", basis: "source", evidence: [threePaths.doc + "#mermaid-1"], finding: "核对内联 Mermaid 源：A 到 B 方向正确；无显示要求，未实看渲染画面。" },
+                        { subject: threePaths.f1, basis: "source", evidence: [threePaths.f1, threePaths.s1], finding: "核对 f1.svg 与同版图源：业务步骤与正文一致；无显示要求，未实看画面。" },
+                      ];
+                      if (threeMode === "complete") {
+                        obs.push({ subject: threePaths.f2, basis: "source", evidence: [threePaths.f2, threePaths.s2], finding: "核对 f2.svg 与同版图源：异常回退分支与正文一致；无显示要求，未实看画面。" });
+                      }
+                      return makeInv("design-publication-verifier", "th-v-" + vThree, JSON.stringify({ status: "ready", findings: [], observations: obs }), g);
+                    };
+                    const rMiss = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90902", requestFile: rfThree }, "direct", authorThree, rt, verifierThree);
+                    const aAfterMiss = aThree, vAfterMiss = vThree;
+                    // 无进展重入（不交新证据也不改变模式）
+                    const rNoProg = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90902", requestFile: rfThree }, "direct", authorThree, rt, verifierThree);
+                    const vAfterNoProg = vThree;
+                    // 沿原 feedback_invoke_id 续办并补齐第 3 张图观察
+                    threeMode = "complete";
+                    const rFixed = await pub.deliverDesignPublication(
+                      {
+                        projectRoot, frameworkRoot, blueprintId: "AR90902", requestFile: rfThree,
+                        publicationResponse: { feedback_invoke_id: rMiss.feedback_invoke_id, explanation: "已补齐 f2.svg 源观察", evidence_refs: [threePaths.f2] },
+                      },
+                      "direct", authorThree, rt, verifierThree,
+                    );
+                    const aAfterFixed = aThree, vAfterFixed = vThree;
+                    // 已完成后无变动重入 -> 复用，零新增作者与读者调用
+                    const rReuse = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90902", requestFile: rfThree }, "direct", authorThree, rt, verifierThree);
+                    const aAfterReuse = aThree, vAfterReuse = vThree;
+                    // 只改查看件 views/f1.png（正文与 f1/f2.svg 字节不变）-> 不得沿用旧审核
+                    fs.writeFileSync(path.join(projectRoot, threePaths.v1), Buffer.from(cfg.pngV2, "base64"));
+                    const descAfterViewEdit = pub.describeDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90902", requestFile: rfThree });
+                    const rAfterViewEdit = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: "AR90902", requestFile: rfThree }, "direct", authorThree, rt, verifierThree);
+                    const vAfterViewEdit = vThree;
+
+                    // 3) 必要显示缺证：用户要求目视检查流程图裁切，但读者仅交 basis:"source" -> waiting(missing_evidence) 绝不放行
+                    const pDisp = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: "AR90903", sessionRef: cfg.session + "#u_display",
+                      fixedScale: "trivial", designIntent: { user_id: "u_display", publication: "local" },
+                    });
+                    const rfDisp = rel(pDisp.requestFile);
+                    let dispDoc = null;
+                    const rDispWait = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "AR90903", requestFile: rfDisp }, "direct",
+                      async (_i, g) => {
+                        dispDoc = g.storyScope.document;
+                        const f = path.resolve(projectRoot, dispDoc);
+                        fs.mkdirSync(path.dirname(f), { recursive: true });
+                        fs.writeFileSync(f, cfg.draft, "utf8");
+                        return makeInv("design-publication-author", "d-a1", JSON.stringify({ status: "ready", document: dispDoc, resources: [], editor_sources: [], view_paths: [] }), g);
+                      },
+                      rt,
+                      async (_i, g) => makeInv("design-publication-verifier", "d-v1", JSON.stringify({
+                        status: "ready", findings: [],
+                        observations: [{ subject: dispDoc + "#mermaid-1", basis: "source", evidence: [dispDoc + "#mermaid-1"], finding: "仅核对源码：A 到 B 方向正确，但未实看渲染画面。" }],
+                      }), g),
+                    );
+
+                    // 4) 清理后的 story-acceptance.mjs：cu- 主体走 from_sources（无宿主 bound）直接报 missing_evidence，不凭目录/文件名猜单元范围
+                    const accMod = await import(pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/skills/story/scripts/core/story-acceptance.mjs")).href);
+                    const cuFromSrc = accMod.resolveApplicableAcceptance({
+                      mode: "from_sources",
+                      subjectId: "cu-FLOWBP--unit-a",
+                      sources: [{ rel: "doc/features/FLOWBP/change-units/unit-a.yaml", doc: { change_unit_id: "unit-a", design_refs: [] } }],
+                    });
+
+                    console.log(JSON.stringify({
+                      resText, rMiss, aAfterMiss, vAfterMiss, rNoProg, vAfterNoProg,
+                      rFixed, aAfterFixed, vAfterFixed, rReuse, aAfterReuse, vAfterReuse,
+                      viewCompleteBeforeRedeliver: descAfterViewEdit?.completion?.complete ?? null,
+                      rAfterViewEdit, vAfterViewEdit,
+                      rDispWait, cuFromSrc,
+                    }));
+                  })().catch(e => { console.error(e); process.exitCode = 1; });
+                """, json.dumps({
+                    "session": str(session),
+                    "draft": DRAFT,
+                    "textOnlyDraft": text_only_draft,
+                    "svg1": svg1, "svg2": svg2,
+                    "pngV1": base64.b64encode(png_v1).decode("ascii"),
+                    "pngV2": base64.b64encode(png_v2).decode("ascii"),
+                }))
+
+                # 1) 无图最小回件直接 local
+                self.assertEqual("local", res["resText"]["status"], res["resText"])
+                # 2) 三图漏 f2.svg -> waiting 且点名 f2.svg；无进展不伪放行；沿原 feedback_invoke_id 补齐后 local 且作者零重写；已完成重入零调用
+                self.assertEqual("waiting", res["rMiss"]["status"], res["rMiss"])
+                self.assertTrue(res["rMiss"].get("feedback_invoke_id"), res["rMiss"])
+                self.assertTrue(any("f2.svg" in str(f.get("problem")) for f in res["rMiss"].get("findings") or []), res["rMiss"])
+                self.assertEqual("waiting", res["rNoProg"]["status"], res["rNoProg"])
+                self.assertEqual(res["vAfterMiss"], res["vAfterNoProg"], "无新证据续办时宿主必须复用既有缺证暂停，不重复派读者")
+                self.assertEqual("local", res["rFixed"]["status"], res["rFixed"])
+                self.assertEqual(res["aAfterMiss"], res["aAfterFixed"], "补齐读者观察不得重派作者重写正文")
+                self.assertEqual("local", res["rReuse"]["status"], res["rReuse"])
+                self.assertEqual(res["aAfterFixed"], res["aAfterReuse"], "已接受稿无改动重入不得重派作者")
+                self.assertEqual(res["vAfterFixed"], res["vAfterReuse"], "已接受稿无改动重入不得重派读者")
+                # 只改查看件 PNG -> 旧审核失效，必须触发新审核
+                self.assertFalse(res["viewCompleteBeforeRedeliver"], "修改查看件后旧同版审核必须立即失效")
+                self.assertGreater(res["vAfterViewEdit"], res["vAfterReuse"], "修改查看件后必须重新审读")
+                # 3) 必要显示缺证 -> waiting 且点名缺必要实际显示观察
+                self.assertEqual("waiting", res["rDispWait"]["status"], res["rDispWait"])
+                self.assertTrue(any("实际显示" in str(f.get("problem")) for f in res["rDispWait"].get("findings") or []), res["rDispWait"])
+                # 4) story-acceptance.mjs 对 cu- 主体无 bound 时明报 missing_evidence，不猜单元范围
+                self.assertEqual("missing_evidence", res["cuFromSrc"]["status"], res["cuFromSrc"])

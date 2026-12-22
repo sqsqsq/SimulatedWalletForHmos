@@ -141,6 +141,20 @@ class NativePublication(unittest.TestCase):
         )
         return root, sys_dir, tdir, home, session
 
+    def _confirm_ar(self, root, ticket, session_ref, env):
+        cli = root / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+        p_init = subprocess.run(
+            ["node", str(cli), "init", ticket, "--session-ref", session_ref, "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, p_init.returncode, p_init.stdout + p_init.stderr)
+        handoff = json.loads(p_init.stdout)["confirmation_handoff"]
+        p_imp = subprocess.run(
+            ["node", str(cli), *handoff["next_import_args"]],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, p_imp.returncode, p_imp.stdout + p_imp.stderr)
+
     def test_s13_managed_archive_e2e_attachments_conflict_and_policy_guard(self):
         from test_figure_view import svg
         root, sys_dir, tdir, home, session = self._setup_system_repo("AR17", b"Remote Original A")
@@ -151,6 +165,7 @@ class NativePublication(unittest.TestCase):
 
         def run_managed(uid, enable_policy, extra_rogue=False, mutate_remote=False):
             self._set_binding(root, "story-policy", enable_policy)
+            self._confirm_ar(root, "AR17", f"{session}#{uid}", env)
             script = r"""
               const auto = utils('automatic-request');
               const pub = utils('design-publication');
@@ -179,6 +194,7 @@ class NativePublication(unittest.TestCase):
                     preSnapshot: guard.pre, postSnapshot,
                   };
                 };
+                let writtenPaths = null;
                 const author = async (_instr, guard) => {
                   authorCalls++;
                   const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
@@ -207,22 +223,33 @@ class NativePublication(unittest.TestCase):
                     fs.writeFileSync(path.join(cfg.tdir, 'design.md'), 'Remote Modified Externally', 'utf8');
                   }
                   const rel = p => path.relative(projectRoot, p).split(path.sep).join('/');
+                  writtenPaths = {
+                    doc: guard.storyScope.document,
+                    f1: rel(path.join(pubDir, 'f1.svg')), f2: rel(path.join(pubDir, 'f2.svg')), l1: rel(path.join(locDir, 'l1.svg')),
+                    s1: rel(path.join(srcDir, 'f1.svg')), s2: rel(path.join(srcDir, 'f2.svg')), sl1: rel(path.join(srcDir, 'l1.svg')),
+                  };
                   const out = JSON.stringify({
                     status: 'ready',
-                    document: guard.storyScope.document,
-                    resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg')), rel(path.join(locDir, 'l1.svg'))],
+                    document: writtenPaths.doc,
+                    resources: [writtenPaths.f1, writtenPaths.f2, writtenPaths.l1],
                     editor_sources: [
-                      { resource: rel(path.join(pubDir, 'f1.svg')), source: rel(path.join(srcDir, 'f1.svg')) },
-                      { resource: rel(path.join(pubDir, 'f2.svg')), source: rel(path.join(srcDir, 'f2.svg')) },
-                      { resource: rel(path.join(locDir, 'l1.svg')), source: rel(path.join(srcDir, 'l1.svg')) },
+                      { resource: writtenPaths.f1, source: writtenPaths.s1 },
+                      { resource: writtenPaths.f2, source: writtenPaths.s2 },
+                      { resource: writtenPaths.l1, source: writtenPaths.sl1 },
                     ],
-                    view_paths: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg'))],
+                    view_paths: [writtenPaths.f1, writtenPaths.f2],
                   });
                   return makeInv('design-publication-author', out, guard);
                 };
                 const verifier = async (_instr, guard) => {
                   reviewCalls++;
-                  return makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                  const obs = [
+                    { subject: writtenPaths.doc + '#mermaid-1', basis: 'source', evidence: [writtenPaths.doc + '#mermaid-1'], finding: '核对内联 Mermaid 流程源：主路径 A 指向 B 符合正文；无显示要求，未实看渲染画面。' },
+                    { subject: writtenPaths.f1, basis: 'source', evidence: [writtenPaths.f1, writtenPaths.s1], finding: '核对发布图 f1.svg 与同版图源：流程节点与正文一致；无显示要求，未实看渲染画面。' },
+                    { subject: writtenPaths.f2, basis: 'source', evidence: [writtenPaths.f2, writtenPaths.s2], finding: '核对发布图 f2.svg 与同版图源：分支条件与正文一致；无显示要求，未实看渲染画面。' },
+                    { subject: writtenPaths.l1, basis: 'source', evidence: [writtenPaths.l1, writtenPaths.sl1], finding: '核对本地图 l1.svg 与同版图源：补充视图与正文一致；无显示要求，未实看渲染画面。' },
+                  ];
+                  return makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [], observations: obs }), guard);
                 };
                 const res = await pub.deliverDesignPublication(
                   { projectRoot, frameworkRoot, blueprintId: 'AR17', requestFile: rf },
@@ -291,6 +318,7 @@ class NativePublication(unittest.TestCase):
 
         def build_local_draft(uid, enable_policy):
             self._set_binding(root, "story-policy", enable_policy)
+            self._confirm_ar(root, "AR18", f"{session}#{uid}", env)
             script = r"""
               const auto = utils('automatic-request');
               const pub = utils('design-publication');
@@ -316,6 +344,7 @@ class NativePublication(unittest.TestCase):
                     preSnapshot: guard.pre, postSnapshot,
                   };
                 };
+                let writtenLocal = null;
                 const author = async (_i, guard) => {
                   const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
                   const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
@@ -332,18 +361,31 @@ class NativePublication(unittest.TestCase):
                   fs.mkdirSync(path.dirname(storyFile), { recursive: true });
                   fs.writeFileSync(storyFile, cfg.draft + '\n\n![f1](figures/publish/f1.svg)\n![f2](figures/publish/f2.svg)\n![l1](figures/local/l1.svg)\n', 'utf8');
                   const rel = p => path.relative(projectRoot, p).split(path.sep).join('/');
+                  writtenLocal = {
+                    doc: guard.storyScope.document,
+                    f1: rel(path.join(pubDir, 'f1.svg')), f2: rel(path.join(pubDir, 'f2.svg')), l1: rel(path.join(locDir, 'l1.svg')),
+                    s1: rel(path.join(srcDir, 'f1.svg')), s2: rel(path.join(srcDir, 'f2.svg')), sl1: rel(path.join(srcDir, 'l1.svg')),
+                  };
                   return makeInv('design-publication-author', JSON.stringify({
-                    status: 'ready', document: guard.storyScope.document,
-                    resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg')), rel(path.join(locDir, 'l1.svg'))],
+                    status: 'ready', document: writtenLocal.doc,
+                    resources: [writtenLocal.f1, writtenLocal.f2, writtenLocal.l1],
                     editor_sources: [
-                      { resource: rel(path.join(pubDir, 'f1.svg')), source: rel(path.join(srcDir, 'f1.svg')) },
-                      { resource: rel(path.join(pubDir, 'f2.svg')), source: rel(path.join(srcDir, 'f2.svg')) },
-                      { resource: rel(path.join(locDir, 'l1.svg')), source: rel(path.join(srcDir, 'l1.svg')) },
+                      { resource: writtenLocal.f1, source: writtenLocal.s1 },
+                      { resource: writtenLocal.f2, source: writtenLocal.s2 },
+                      { resource: writtenLocal.l1, source: writtenLocal.sl1 },
                     ],
-                    view_paths: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'f2.svg'))],
+                    view_paths: [writtenLocal.f1, writtenLocal.f2],
                   }), guard);
                 };
-                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({
+                  status: 'ready', findings: [],
+                  observations: [
+                    { subject: writtenLocal.doc + '#mermaid-1', basis: 'source', evidence: [writtenLocal.doc + '#mermaid-1'], finding: '核对内联 Mermaid 源：A 到 B 方向正确；无显示要求，未实看渲染画面。' },
+                    { subject: writtenLocal.f1, basis: 'source', evidence: [writtenLocal.f1, writtenLocal.s1], finding: '核对 f1.svg 与同版图源：主路与正文一致；无显示要求，未实看渲染画面。' },
+                    { subject: writtenLocal.f2, basis: 'source', evidence: [writtenLocal.f2, writtenLocal.s2], finding: '核对 f2.svg 与同版图源：次路径与正文一致；无显示要求，未实看渲染画面。' },
+                    { subject: writtenLocal.l1, basis: 'source', evidence: [writtenLocal.l1, writtenLocal.sl1], finding: '核对 l1.svg 与同版图源：本地视图与正文一致；无显示要求，未实看渲染画面。' },
+                  ],
+                }), guard);
                 const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR18', requestFile: rf }, 'direct', author, runtimeDir, verifier);
                 console.log(JSON.stringify({
                   res, requestFile: rf,
@@ -381,6 +423,7 @@ class NativePublication(unittest.TestCase):
 
         def build_with_unreferenced_pub_fig():
             self._set_binding(root, "story-policy", True)
+            self._confirm_ar(root, "AR18", f"{session}#m_local_2", env)
             script = r"""
               const auto = utils('automatic-request');
               const pub = utils('design-publication');
@@ -404,6 +447,7 @@ class NativePublication(unittest.TestCase):
                     reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
                     preSnapshot: guard.pre, postSnapshot };
                 };
+                let writtenUnref = null;
                 const author = async (_i, guard) => {
                   const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
                   const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
@@ -418,17 +462,29 @@ class NativePublication(unittest.TestCase):
                   fs.mkdirSync(path.dirname(storyFile), { recursive: true });
                   fs.writeFileSync(storyFile, cfg.draft + '\n\n![f1](figures/publish/f1.svg)\n', 'utf8');
                   const rel = p => path.relative(projectRoot, p).split(path.sep).join('/');
+                  writtenUnref = {
+                    doc: guard.storyScope.document,
+                    f1: rel(path.join(pubDir, 'f1.svg')), unref: rel(path.join(pubDir, 'unref-old.svg')),
+                    s1: rel(path.join(srcDir, 'f1.svg')), sunref: rel(path.join(srcDir, 'unref-old.svg')),
+                  };
                   return makeInv('design-publication-author', JSON.stringify({
-                    status: 'ready', document: guard.storyScope.document,
-                    resources: [rel(path.join(pubDir, 'f1.svg')), rel(path.join(pubDir, 'unref-old.svg'))],
+                    status: 'ready', document: writtenUnref.doc,
+                    resources: [writtenUnref.f1, writtenUnref.unref],
                     editor_sources: [
-                      { resource: rel(path.join(pubDir, 'f1.svg')), source: rel(path.join(srcDir, 'f1.svg')) },
-                      { resource: rel(path.join(pubDir, 'unref-old.svg')), source: rel(path.join(srcDir, 'unref-old.svg')) },
+                      { resource: writtenUnref.f1, source: writtenUnref.s1 },
+                      { resource: writtenUnref.unref, source: writtenUnref.sunref },
                     ],
-                    view_paths: [rel(path.join(pubDir, 'f1.svg'))],
+                    view_paths: [writtenUnref.f1],
                   }), guard);
                 };
-                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({ status: 'ready', findings: [] }), guard);
+                const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({
+                  status: 'ready', findings: [],
+                  observations: [
+                    { subject: writtenUnref.doc + '#mermaid-1', basis: 'source', evidence: [writtenUnref.doc + '#mermaid-1'], finding: '核对内联 Mermaid 源：A 到 B 方向正确；无显示要求，未实看渲染画面。' },
+                    { subject: writtenUnref.f1, basis: 'source', evidence: [writtenUnref.f1, writtenUnref.s1], finding: '核对 f1.svg 与同版图源：正文引用与图义一致；无显示要求，未实看渲染画面。' },
+                    { subject: writtenUnref.unref, basis: 'source', evidence: [writtenUnref.unref, writtenUnref.sunref], finding: '核对 unref-old.svg 与同版图源：图源有效但正文未引用；无显示要求，未实看渲染画面。' },
+                  ],
+                }), guard);
                 await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR18', requestFile: rf }, 'direct', author, runtimeDir, verifier);
                 console.log(JSON.stringify({ requestFile: rf }));
               })();
