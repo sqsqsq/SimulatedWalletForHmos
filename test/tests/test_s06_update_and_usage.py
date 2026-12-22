@@ -538,3 +538,164 @@ class Update(unittest.TestCase):
         drift_close = self.action("close", uid="asset-drift", ok=False, data={STORY: {"sha256": sha(self.story)}})
         self.assertNotEqual("closed", drift_close["status"], drift_close)
         self.assertTrue(any("ref-only.svg" in p for p in drift_close["pending"]), drift_close)
+
+    def test_s06_readonly_status_inventory_no_draft_path_and_concurrent_resume(self):
+        """S06：不带 --update-id 只读 status 盘点、无记录零写盘、无稿路径不造空稿不记账、多在途列明差异、系统回流/失败与仅图变对比。"""
+        # 1) 首次不带 --update-id 跑只读 status：零写盘、不建 updates 目录、报缺基线且列出收件箱待导入件
+        inbox_file = self.home / "inbox" / "patch-note.md"
+        inbox_file.parent.mkdir(parents=True, exist_ok=True)
+        inbox_file.write_text("# 补料说明\n新增异常提示。\n", encoding="utf8")
+        def tree_snap(base):
+            return {p.relative_to(base).as_posix(): sha(p) for p in sorted(base.rglob("*")) if p.is_file()}
+        snap_before = tree_snap(self.home)
+
+        inv = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+        self.assertEqual(snap_before, tree_snap(self.home), "只读 status 盘点不得写入任何文件")
+        self.assertFalse((self.home / "AR/story-src/updates").exists(), "无记录时不得偷偷创建 updates 目录")
+        self.assertEqual("draft_inventory", inv["mode"])
+        self.assertTrue(inv["has_story"])
+        self.assertIsNone(inv["update_id"])
+        self.assertEqual([], inv["open_updates"])
+        self.assertFalse(inv["comparison"]["has_prior_closed_baseline"])
+        self.assertTrue(inv["comparison"]["missing_evidence"])
+        self.assertTrue(any(p["path"] == "patch-note.md" for p in inv["comparison"]["pending_inbox"]), inv["comparison"])
+        # 具名查询不存在编号仍精确报错
+        invoke(self.root, "update", "--feature", self.feature, "--update-id", "absent-id", "--action", "status", ok=False)
+
+        # 2) 先导入补料再一次 inputs 冻结，单在途给出 resume_point；多在途列差异且不猜单
+        (self.home / "inbox" / ".classify.json").write_text(json.dumps({"patch-note.md": "AR"}, ensure_ascii=False), encoding="utf8")
+        imp = invoke(self.root, "import", "--feature", self.feature)
+        self.assertTrue(imp.get("ok", True), imp)
+        self.action("inputs", "--request", "合并补料", uid="u1", data={"targets": [STORY]})
+        one_open = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+        self.assertEqual("u1", one_open["resume_point"]["update_id"])
+        self.assertEqual(1, len(one_open["open_updates"]))
+        self.assertEqual([], one_open["comparison"]["pending_inbox"])
+
+        self.action("inputs", "--request", "并发修改术语", uid="u2", data={"targets": [STORY]})
+        two_open = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+        self.assertIsNone(two_open["resume_point"])
+        self.assertEqual({"u1", "u2"}, {r["update_id"] for r in two_open["open_updates"]})
+
+        # 3) 关闭一轮后仅改引用图，再加系统回流与失败条目，只读 status 准确区分变化/不变/缺证
+        fig = self.home / "AR/figures/flow.svg"
+        fig.parent.mkdir(parents=True, exist_ok=True)
+        fig.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>v1</text></svg>\n", encoding="utf8")
+        self.story.write_text(self.story.read_text(encoding="utf8") + "\n![流程](figures/flow.svg)\n", encoding="utf8")
+        self.action("inputs", "--request", "挂图基线", uid="u3", data={"targets": [STORY]})
+        self.action("close", uid="u3", data={STORY: {"sha256": sha(self.story), "kept": "建立基线"}})
+        # 仅改动引用图，不动正文
+        fig.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>v2</text></svg>\n", encoding="utf8")
+        (self.home / "AR/story-src/fetched.json").write_text(json.dumps({
+            "mode": "fetch", "reqNo": self.feature, "fetchedAt": "2026-12-21T10:00:00Z", "delivery_return": True,
+            "items": [
+                {"name": "AR-design.md", "status": "fetched", "saved": "inbox/review/b1/AR-design.md", "sha256": "a" * 64},
+                {"name": "SR-design.md", "status": "same", "sha256": "b" * 64},
+                {"name": "RR-prd.md", "status": "absent", "note": "系统暂无"},
+                {"name": "review.md", "status": "failed", "note": "网络超时"},
+            ],
+        }, ensure_ascii=False), encoding="utf8")
+        after_fig = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+        self.assertTrue(after_fig["comparison"]["has_prior_closed_baseline"])
+        self.assertTrue(any(c["kind"] == "figure" and c["path"] == "AR/figures/flow.svg" for c in after_fig["comparison"]["changed"]), after_fig["comparison"])
+        self.assertTrue(any(u["kind"] == "story" for u in after_fig["comparison"]["unchanged"]), after_fig["comparison"])
+        self.assertTrue(after_fig["comparison"]["system_fetch"]["delivery_return"])
+        self.assertEqual(1, len(after_fig["comparison"]["system_fetch"]["failed"]))
+        self.assertTrue(any("系统件取得失败" in m for m in after_fig["comparison"]["missing_evidence"]))
+
+        # 4) 无稿路径：仅有收件箱材料、没有 AR/story.md —— 只读 status 成功，零写盘、不造空稿、不分配编号、不写 usage.json
+        usage_before = (self.root / "doc/usage.json").read_bytes() if (self.root / "doc/usage.json").exists() else None
+        nodraft = self.root / "doc/features/NODRAFT-1"
+        (nodraft / "inbox").mkdir(parents=True, exist_ok=True)
+        (nodraft / "inbox/spec.md").write_text("仅有前期材料，尚无 Story。\n", encoding="utf8")
+        nd_snap = tree_snap(nodraft)
+        nd_res = invoke(self.root, "update", "--feature", "NODRAFT-1", "--action", "status")
+        self.assertEqual("no_draft_inventory", nd_res["mode"])
+        self.assertFalse(nd_res["has_story"])
+        self.assertIsNone(nd_res["update_id"])
+        self.assertTrue(any(p["path"] == "spec.md" for p in nd_res["comparison"]["pending_inbox"]))
+        self.assertEqual(nd_snap, tree_snap(nodraft), "无稿盘点不得创建空稿或任何目录")
+        self.assertFalse((nodraft / STORY).exists())
+        self.assertEqual(usage_before, (self.root / "doc/usage.json").read_bytes() if (self.root / "doc/usage.json").exists() else None)
+        # 无稿直接 inputs 必须报错，绝不造空稿开轮
+        nd_bad = invoke(self.root, "update", "--feature", "NODRAFT-1", "--update-id", "nd1", "--action", "inputs",
+                        "--request", "尝试无稿开轮", "--data", json.dumps({"targets": [STORY]}), ok=False)
+        self.assertIn("当前稿缺失", nd_bad["error"]["observed"])
+        self.assertFalse((nodraft / STORY).exists())
+
+    def test_s06_retained_decision_binding_four_way_and_accepted_preserved(self):
+        """S06：retained/equivalent 绑定被评版与唯一段落；四路对照（原貌/异段人改/同段改动/锚点消失与歧义）与 accepted 采纳保留。"""
+        base_text = DRAFT + "\n单日上限 200 元。\n\n## 补充说明\n原段落说明。\n"
+        self.story.write_text(base_text, encoding="utf8")
+
+        # 对照 1：原貌 -> retained 有效，带 kept 可正常关闭，不认领 ownedAfter
+        self.action("inputs", "--request", "核对限额意见-原貌", uid="ret-same",
+                    data={"opinions": [{"text": "确认是否调整限额", "anchor": "单日上限", "kind": "wording"}]})
+        self.action("feedback", uid="ret-same", data={"index": 0, "outcome": "retained", "reason": "按现行规则维持 200 元"})
+        p_same = self.action("prepare", uid="ret-same")
+        self.assertFalse(p_same["opinions"][0]["pending"])
+        c_same = self.action("close", uid="ret-same", data={STORY: {"sha256": sha(self.story), "kept": "维持原判未改稿"}})
+        self.assertEqual("closed", c_same["status"])
+        self.assertEqual({}, c_same["ownedAfter"])
+        self.assertEqual("no_draft_edit_retained", c_same["review_checks"]["outcome_category"])
+
+        # 对照 2：异段人改 -> 保留决定仍有效不必再问；无 kept 拒认领人改；带 kept 关闭后保护人改且 restore 绝不抹除
+        self.action("inputs", "--request", "核对限额意见-异段人改", uid="ret-other",
+                    data={"opinions": [{"text": "确认是否调整限额", "anchor": "单日上限", "kind": "wording"}]})
+        self.action("feedback", uid="ret-other", data={"index": 0, "outcome": "retained", "reason": "维持 200 元"})
+        human_edited = base_text + "\n人工异段补充：节假日顺延处理。\n"
+        self.story.write_text(human_edited, encoding="utf8")
+        p_other = self.action("prepare", uid="ret-other")
+        self.assertFalse(p_other["opinions"][0]["pending"], f"异段人改不应使原段 retained 失效: {p_other}")
+        # 仅传现件 sha256 不带 kept -> 不能把异段人改认领为本轮写后归属
+        claim_denied = self.action("close", uid="ret-other", ok=False, data={STORY: {"sha256": sha(self.story)}})
+        self.assertEqual("open", claim_denied["status"])
+        self.assertEqual({}, claim_denied["ownedAfter"])
+        # 带 kept 说明保留原段 -> 正常关闭且不认领 ownedAfter，保留异段人改；restore 阻断绝不清人改
+        c_other = self.action("close", uid="ret-other", data={STORY: {"sha256": sha(self.story), "kept": "维持原段，保留异段人改"}})
+        self.assertEqual("closed", c_other["status"])
+        self.assertEqual({}, c_other["ownedAfter"])
+        self.assertIn(STORY, c_other["preservedExternal"])
+        rst_other = self.action("restore", uid="ret-other", ok=False)
+        self.assertEqual("restore_blocked", rst_other["status"])
+        self.assertEqual(human_edited, self.story.read_text(encoding="utf8"))
+
+        # 对照 3：同段改动 -> 原 retained 立即失效，不能因旧 decision.conflict 为空而关闭
+        self.story.write_text(base_text, encoding="utf8")
+        self.action("inputs", "--request", "核对限额意见-同段改", uid="ret-samepara",
+                    data={"opinions": [{"text": "确认是否调整限额", "anchor": "单日上限", "kind": "wording"}]})
+        self.action("feedback", uid="ret-samepara", data={"index": 0, "outcome": "retained", "reason": "维持 200 元"})
+        self.story.write_text(base_text.replace("单日上限 200 元。", "单日上限 200 元（按自然日计）。"), encoding="utf8")
+        p_para = self.action("prepare", uid="ret-samepara")
+        self.assertTrue(p_para["opinions"][0]["pending"], "同段改写后旧 retained 必须失效")
+        self.assertIn("同段", p_para["opinions"][0]["conflict"])
+        c_para = self.action("close", uid="ret-samepara", ok=False, data={STORY: {"sha256": sha(self.story), "kept": "误用旧决定"}})
+        self.assertEqual("open", c_para["status"])
+
+        # 对照 4：锚点消失 与 锚点重复歧义 -> 原 equivalent/retained 立即失效
+        self.story.write_text(base_text, encoding="utf8")
+        self.action("inputs", "--request", "核对限额意见-锚点消失", uid="ret-gone",
+                    data={"opinions": [{"text": "确认等价表述", "anchor": "单日上限", "kind": "wording"}]})
+        self.action("feedback", uid="ret-gone", data={"index": 0, "outcome": "equivalent", "reason": "现有表达等价"})
+        self.story.write_text(base_text.replace("单日上限 200 元。", "限额已移至配置中心。"), encoding="utf8")
+        p_gone = self.action("prepare", uid="ret-gone")
+        self.assertTrue(p_gone["opinions"][0]["pending"], "锚点消失后旧 equivalent 必须失效")
+        self.assertIn("消失", p_gone["opinions"][0]["conflict"])
+        # 锚点重复出现导致歧义同样失效
+        self.story.write_text(base_text + "\n单日上限另见说明。\n", encoding="utf8")
+        p_dup = self.action("prepare", uid="ret-gone")
+        self.assertTrue(p_dup["opinions"][0]["pending"], "锚点定位不再唯一时必须失效")
+        self.assertIn("不再唯一", p_dup["opinions"][0]["conflict"])
+
+        # 对照 5：accepted 正常改写同段不误判失效，可正常闭环且明确标记本地关闭不等于平台签收
+        self.story.write_text(base_text, encoding="utf8")
+        self.action("inputs", "--request", "采纳改词", uid="acc-ok",
+                    data={"opinions": [{"text": "单日上限改为每日上限", "anchor": "单日上限", "kind": "wording"}]})
+        self.action("feedback", uid="acc-ok", data={"index": 0, "outcome": "accepted", "reason": "统一措辞"})
+        self.story.write_text(base_text.replace("单日上限 200 元。", "每日上限 200 元。"), encoding="utf8")
+        p_acc = self.action("prepare", uid="acc-ok")
+        self.assertFalse(p_acc["opinions"][0]["pending"], "获准 accepted 改写同段不应误判失效")
+        c_acc = self.action("close", uid="acc-ok", data={STORY: {"sha256": sha(self.story)}})
+        self.assertEqual("closed", c_acc["status"])
+        self.assertEqual(sha(self.story), c_acc["ownedAfter"][STORY])
+        self.assertTrue(c_acc["review_checks"]["local_closed_not_platform_accepted"])

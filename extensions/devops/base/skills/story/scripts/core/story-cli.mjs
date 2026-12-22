@@ -11,7 +11,7 @@ import { checkFile } from './story-check.mjs';
 import { readingWork, switchView, structureSource } from './figures.mjs';
 import { publicationStatus, publish } from './publish.mjs';
 import { recordUsage, finalizeUsage } from './usage.mjs';
-import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore } from './update.mjs';
+import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
 
 const COMMANDS = {
   init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>]',
@@ -19,7 +19,7 @@ const COMMANDS = {
   import: '--feature <编号> [--data <JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
   view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--sync story|mirror]',
-  update: '--feature <编号> [--request-file <原请求>] --update-id <本轮编号> --action inputs|prepare|status|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
+  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
   publish: '--feature <编号> --status|--archive [--request-file <原请求>] [--sha256 <摘要>] [--selection-sha256 <集合摘要>] [--confirm-remote <JSON>]|--restore [--request-file <原请求>] [--archive-id <归档号>] [--cancel-conflict <版本>]',
   usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --direct (--request-file <原请求>|--feature <编号>) --evidence <检查结果>) [--candidate <路径>]',
@@ -254,22 +254,92 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
   return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead?.admitted === true };
 }
 
-function handleUpdate(projectRoot, paths, values) {
+function buildUpdateHostContext(projectRoot, feature, paths, ctx) {
+  let designRead = null;
+  if (fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'))) {
+    try { designRead = readBlueprint(projectRoot, feature, 'draft'); } catch { designRead = null; }
+  }
+  const detail = ctx?.detail ?? null;
+  const reqFile = ctx?.row?.request_file ?? detail?.request_file ?? null;
+  const pub = detail?.publication ?? null;
+  const comp = detail?.completion ?? null;
+  const pubDoc = detail?.publication_doc ?? null;
+  const recordedDocSha = pubDoc?.draft?.document?.sha256 ?? null;
+  const diskStorySha = fs.existsSync(paths.storyPath) ? sha256Hex(fs.readFileSync(paths.storyPath)) : null;
+  const draftMatches = recordedDocSha && diskStorySha ? diskStorySha === recordedDocSha : null;
+  const reviewStatus = pubDoc?.review?.verdict?.status ?? null;
+  const sameEditionVerified = Boolean(
+    pub?.review_required === true && comp?.complete === true && draftMatches === true && reviewStatus === 'ready',
+  );
+  return {
+    request_file: reqFile,
+    subject_id: ctx?.row?.subject_id ?? ctx?.subject_id ?? feature,
+    ambiguous_request: ctx?.ok === false && ctx?.reason === 'ambiguous_request',
+    candidates: ctx?.candidates ?? null,
+    design_status: designRead?.status ?? 'absent',
+    design_admitted: designRead?.status === 'ok' ? designRead.admitted === true : null,
+    canonical_cu_ids: Array.isArray(designRead?.units) ? designRead.units.map(u => u.id ?? u.change_unit_id).filter(Boolean) : [],
+    origin_request: detail?.origin_request ?? ctx?.row?.origin_request ?? null,
+    publication_mode: pub?.mode ?? null,
+    publication_required: typeof pub?.required === 'boolean' ? pub.required : null,
+    host_review_required: typeof pub?.review_required === 'boolean' ? pub.review_required : null,
+    host_review_status: reviewStatus,
+    host_review_verified: reqFile && detail ? sameEditionVerified : null,
+    recorded_draft_sha256: recordedDocSha,
+    draft_sha256_matches: draftMatches,
+  };
+}
+
+function handleUpdate(projectRoot, feature, paths, values, ctx = null) {
   const id = values.get('--update-id');
+  const action = values.get('--action');
   const data = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : {};
-  switch (values.get('--action')) {
+  switch (action) {
     case 'inputs': return updateInputs(paths, id, values.get('--request'), data);
-    case 'prepare':
-    case 'status': return updatePrepare(paths, updateRecord(paths, id).record);
+    case 'prepare': return updatePrepare(paths, updateRecord(paths, id).record);
+    case 'status': {
+      if (id) return updatePrepare(paths, updateRecord(paths, id).record);
+      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
+      const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
+      let adoptedMaterials = null;
+      if (fs.existsSync(paths.materialsPath)) {
+        const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : null;
+        try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { storyText }); } catch { adoptedMaterials = null; }
+      }
+      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials });
+    }
     case 'feedback': return updateFeedback(paths, id, data);
     case 'restore': return updateRestore(paths, id);
     case 'close': {
       const result = updateClose(paths, id, data);
-      if (result.status !== 'closed') return result;
+      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
+      const hasBehavior = (result.opinions ?? []).some(o => o.kind === 'behavior');
+      const storyModified = Boolean(result.ownedAfter && Object.hasOwn(result.ownedAfter, 'AR/story.md'));
+      const figuresModified = Object.keys(result.ownedAfter ?? {}).some(k => k !== 'AR/story.md');
+      const reviewChecks = {
+        needs_engineering_recheck: hasBehavior,
+        needs_story_recheck: Boolean((storyModified || figuresModified) && hostContext.host_review_verified !== true),
+        local_closed_not_platform_accepted: true,
+        outcome_category: result.status !== 'closed'
+          ? 'open_pending'
+          : hasBehavior
+            ? 'behavior_updated_recheck_required'
+            : (!storyModified && !figuresModified)
+              ? 'no_draft_edit_retained'
+              : hostContext.host_review_required === true
+                ? 'local_updated_review_required'
+                : 'local_wording_updated',
+      };
+      if (result.status !== 'closed') return { ...result, host_context: hostContext, review_checks: reviewChecks };
       try {
-        return { ...result, usage: recordUsage(paths, 'story update', result) };
+        return { ...result, host_context: hostContext, review_checks: reviewChecks, usage: recordUsage(paths, 'story update', result) };
       } catch (error) {
-        return { ...result, usage: { recorded: false, reason: error.message, action: '修复账本后用同一编号 close 只补记录，不重做业务' } };
+        return {
+          ...result,
+          host_context: hostContext,
+          review_checks: reviewChecks,
+          usage: { recorded: false, reason: error.message, action: '修复账本后用同一编号 close 只补记录，不重做业务' },
+        };
       }
     }
     default: return fail('invalid_update', '请指定本次更新动作');
@@ -348,6 +418,10 @@ async function run() {
     if (cmd === 'status' && !explicitRequest && ctx.reason === 'ambiguous_request') {
       const defPaths = resolveProjectPaths(projectRoot, feature);
       return handleStatus(projectRoot, feature, defPaths, values, ctx);
+    }
+    if (cmd === 'update' && values.get('--action') === 'status' && !values.get('--update-id') && !explicitRequest && ctx.reason === 'ambiguous_request') {
+      const defPaths = resolveProjectPaths(projectRoot, feature);
+      return handleUpdate(projectRoot, feature, defPaths, values, ctx);
     }
     if (cmd === 'publish' && flags.has('--status') && !explicitRequest && ctx.reason === 'ambiguous_request') {
       const defPaths = resolveProjectPaths(projectRoot, feature);
@@ -435,7 +509,7 @@ async function run() {
         });
     return { feature_dir: paths.featureRel, ...result };
   }
-  if (cmd === 'update') return handleUpdate(projectRoot, paths, values);
+  if (cmd === 'update') return handleUpdate(projectRoot, feature, paths, values, ctx);
   if (flags.has('--status')) return await publicationStatus(paths, values);
   return publish(paths, flags, values);
 }
