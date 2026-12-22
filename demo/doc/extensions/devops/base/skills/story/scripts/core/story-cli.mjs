@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, resolveInitTarget, resolveProjectPaths, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { resolveInitTarget, resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
 import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
-import {
-  MaterialError, resolveAdoptedMaterials, acquire, importSources, inspectInboxInventory,
-  previewSource, applyMeetingCorrections, retireSource, materializeScope,
-} from './materials.mjs';
+import { MaterialError, inspectInboxInventory } from './material-inventory.mjs';
+import { acquire, findMatchingBatchReceipts, parseSessionUserId, readVerifiedBatchReceipt } from './material-batch.mjs';
+import { resolveAdoptedMaterials } from './material-adoption.mjs';
+import { importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
 import { readingWork, switchView, structureSource } from './figures.mjs';
 import { publicationStatus, publish } from './publish.mjs';
@@ -14,19 +15,19 @@ import { recordUsage, finalizeUsage } from './usage.mjs';
 import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
 
 const COMMANDS = {
-  init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>]',
-  status: '--feature <编号> [--request-file <原请求>]（只读，含真实输出根、已登记会议、引用版本和缺件）',
-  import: '--feature <编号> [--data <JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
+  init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>] [--session-ref <起始引用>]',
+  status: '--feature <编号> [--request-file <原请求>] [--session-ref <起始引用>] [--receipt <回执路径>]（只读，含真实输出根、盘点与本轮确认定位）',
+  import: '--feature <编号> [--session-ref <起始引用>] [--receipt <回执路径>] [--request-file <原请求>] [--data <差异JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
   view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--sync story|mirror]',
-  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
+  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|close|restore [--session-ref <起始引用>] [--receipt <回执路径>] [--renumber] [--candidate <候选路径>] [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
   publish: '--feature <编号> --status|--archive [--request-file <原请求>] [--sha256 <摘要>] [--selection-sha256 <集合摘要>] [--confirm-remote <JSON>]|--restore [--request-file <原请求>] [--archive-id <归档号>] [--cancel-conflict <版本>]',
   usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --direct (--request-file <原请求>|--feature <编号>) --evidence <检查结果>) [--candidate <路径>]',
 };
 
 const VALUE_FLAGS = new Set([
-  '--project-root', '--feature', '--source-dir', '--out',
+  '--project-root', '--feature', '--source-dir', '--out', '--session-ref', '--receipt',
   '--preview', '--meeting', '--retire', '--scope', '--blueprint', '--component',
   '--acceptance', '--mode', '--id', '--sync', '--expected-story-sha', '--expected-mirror-sha', '--update-id', '--action', '--request', '--data',
   '--text', '--sha256', '--selection-sha256', '--confirm-remote', '--archive-id', '--cancel-conflict', '--request-file',
@@ -125,12 +126,27 @@ function resolveFeedbackHandoff(projectRoot, rawMessage) {
   };
 }
 
+function readRequestSessionRef(projectRoot, requestFile) {
+  const raw = String(requestFile ?? '').trim();
+  if (!raw) return null;
+  try {
+    const abs = resolveAuthorizedPath(projectRoot, [projectRoot], raw);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+    const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+    const ref = doc?.intake_context?.session_ref ?? doc?.intake_context?.design_intent?.evidence?.session_ref ?? null;
+    return typeof ref === 'string' && ref.trim() ? ref.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function handleInit(projectRoot, feature, values, jsonMode) {
   const target = resolveInitTarget(projectRoot, {
     locator: feature,
     sourceDir: values.get('--source-dir') || null,
     outDir: values.get('--out') || null,
   });
+  const sessionRef = values.get('--session-ref') || null;
   const res = acquire(
     {
       projectRoot,
@@ -140,7 +156,7 @@ function handleInit(projectRoot, feature, values, jsonMode) {
       ...(target.sourceDir ? { sourceDir: target.sourceDir } : {}),
     },
     target.destDir,
-    { allowedRoots: [projectRoot], saveBatchReceipt: target.kind !== 'local' },
+    { allowedRoots: [projectRoot], saveBatchReceipt: target.kind !== 'local', sessionRef },
   );
   emit(res, jsonMode, formatInitText(res, target.feature ?? target.locator));
   return res.ok ? 0 : 1;
@@ -164,8 +180,10 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
     return 0;
   }
   const selectionData = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : null;
+  const sessionRef = values.get('--session-ref') || (values.get('--request-file') ? readRequestSessionRef(projectRoot, values.get('--request-file')) : null);
+  const receiptPath = values.get('--receipt') || null;
   try {
-    return importSources(projectRoot, feature, { selectionData });
+    return importSources(projectRoot, feature, { selectionData, sessionRef, receiptPath });
   } catch (error) {
     if (error instanceof MaterialError && error.details?.rule === 'import_classification_required') {
       const classifyPath = relDisplay(projectRoot, path.join(paths.featureRoot, 'inbox', '.classify.json'));
@@ -198,6 +216,43 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
     status.candidates = ctx.candidates;
   } else {
     status.inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
+    const reqSessionRef = values?.get('--session-ref')
+      || (values?.get('--request-file') ? readRequestSessionRef(projectRoot, values.get('--request-file')) : null)
+      || (ctx?.detail?.request_file ? readRequestSessionRef(projectRoot, ctx.detail.request_file) : null);
+    const explicitReceipt = values?.get('--receipt') || null;
+    if (reqSessionRef || explicitReceipt) {
+      let receiptInfo = null;
+      let receiptError = null;
+      let receiptCandidates = null;
+      if (explicitReceipt) {
+        const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt);
+        if (checked.ok) receiptInfo = checked.receipt;
+        else receiptError = checked.error;
+      } else if (reqSessionRef) {
+        const found = findMatchingBatchReceipts(projectRoot, paths.featureRoot, feature, reqSessionRef);
+        if (found.matches.length === 1) receiptInfo = found.matches[0];
+        else if (found.matches.length > 1) receiptCandidates = found.matches.map(m => m.project_path);
+        else if (found.invalid.length) receiptError = found.invalid.map(i => `${i.path}（${i.reason}）`).join('；');
+      }
+      const nextArgs = ['import', '--feature', feature];
+      if (reqSessionRef) nextArgs.push('--session-ref', reqSessionRef);
+      if (receiptInfo?.project_path) nextArgs.push('--receipt', receiptInfo.project_path);
+      nextArgs.push('--json');
+      status.confirmation_handoff = {
+        session_ref: reqSessionRef,
+        user_id: reqSessionRef ? parseSessionUserId(reqSessionRef) : null,
+        inbox_rel: `${paths.featureRel}/inbox`,
+        receipt_path: receiptInfo?.project_path ?? null,
+        ...(receiptCandidates ? { receipt_ambiguous: receiptCandidates } : {}),
+        ...(receiptError ? { receipt_error: receiptError } : {}),
+        arrived_system: (receiptInfo?.items ?? []).map(it => ({ origin: it.origin, role: it.role, ticket: it.ticket, revision: it.revision, sha256: it.original_sha256, status: it.status })),
+        inbox_items: status.inventory.items,
+        pending: status.inventory.items.filter(it => it.state === 'pending'),
+        excluded: status.inventory.items.filter(it => it.state === 'excluded'),
+        missing: [...(receiptInfo?.missing ?? []), ...status.inventory.missing, ...status.inventory.gaps],
+        next_import_args: nextArgs,
+      };
+    }
   }
   const explicitRequest = values?.get('--request-file') || null;
   const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
@@ -250,7 +305,7 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
   // 2) 独立导入索引仅在存在 AR/story-src/materials.json 时读取，与受管状态严格分开
   if (!fs.existsSync(paths.materialsPath)) return status;
   const storyText = storyExists ? fs.readFileSync(paths.storyPath, 'utf8') : null;
-  const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText });
+  const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText, featureRoot: paths.featureRoot });
   return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead?.admitted === true };
 }
 
@@ -290,39 +345,44 @@ function buildUpdateHostContext(projectRoot, feature, paths, ctx) {
   };
 }
 
-function handleUpdate(projectRoot, feature, paths, values, ctx = null) {
+function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
   const id = values.get('--update-id');
   const action = values.get('--action');
+  const receiptPath = values.get('--receipt') || null;
+  const sessionRef = values.get('--session-ref') || null;
+  const renumber = Boolean(flags?.has('--renumber'));
+  const candidatePath = values.get('--candidate') || null;
   const data = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : {};
   switch (action) {
     case 'inputs': return updateInputs(paths, id, values.get('--request'), data);
-    case 'prepare': return updatePrepare(paths, updateRecord(paths, id).record);
+    case 'prepare': return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, renumber, candidatePath });
     case 'status': {
-      if (id) return updatePrepare(paths, updateRecord(paths, id).record);
+      if (id) return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef });
       const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
       const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
       let adoptedMaterials = null;
       if (fs.existsSync(paths.materialsPath)) {
         const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : null;
-        try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { storyText }); } catch { adoptedMaterials = null; }
+        try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { storyText, featureRoot: paths.featureRoot }); } catch { adoptedMaterials = null; }
       }
-      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials });
+      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef });
     }
     case 'feedback': return updateFeedback(paths, id, data);
     case 'restore': return updateRestore(paths, id);
     case 'close': {
       const result = updateClose(paths, id, data);
       const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
-      const hasBehavior = (result.opinions ?? []).some(o => o.kind === 'behavior');
+      const hasEffectiveBehaviorChange = (result.opinions ?? []).some(o =>
+        o.kind === 'behavior' && (o.decision?.outcome === 'accepted' || o.pending || Boolean(o.conflict && o.decision?.outcome !== 'retained' && o.decision?.outcome !== 'equivalent')));
       const storyModified = Boolean(result.ownedAfter && Object.hasOwn(result.ownedAfter, 'AR/story.md'));
       const figuresModified = Object.keys(result.ownedAfter ?? {}).some(k => k !== 'AR/story.md');
       const reviewChecks = {
-        needs_engineering_recheck: hasBehavior,
+        needs_engineering_recheck: hasEffectiveBehaviorChange,
         needs_story_recheck: Boolean((storyModified || figuresModified) && hostContext.host_review_verified !== true),
         local_closed_not_platform_accepted: true,
         outcome_category: result.status !== 'closed'
           ? 'open_pending'
-          : hasBehavior
+          : hasEffectiveBehaviorChange
             ? 'behavior_updated_recheck_required'
             : (!storyModified && !figuresModified)
               ? 'no_draft_edit_retained'
@@ -509,7 +569,7 @@ async function run() {
         });
     return { feature_dir: paths.featureRel, ...result };
   }
-  if (cmd === 'update') return handleUpdate(projectRoot, feature, paths, values, ctx);
+  if (cmd === 'update') return handleUpdate(projectRoot, feature, paths, values, flags, ctx);
   if (flags.has('--status')) return await publicationStatus(paths, values);
   return publish(paths, flags, values);
 }

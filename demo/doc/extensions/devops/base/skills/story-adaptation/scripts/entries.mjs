@@ -5,11 +5,11 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { loadNative } from '../../../hooks/shared/framework-access.mjs';
+import { inspectHostExtension } from '../../../hooks/shared/framework-access.mjs';
 import { sha256Hex } from '../../../hooks/shared/paths.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
 
-export const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'policy', 'validation', 'tools', 'usage']);
+export const VALID_PURPOSES = new Set(['general', 'local_story', 'archive', 'restore', 'policy', 'validation', 'tools', 'usage']);
 
 function readManifestReadOnly(absPath, projectRoot) {
   if (!fs.existsSync(absPath)) return { exists: false, doc: null, error: null };
@@ -70,21 +70,20 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
     throw new Error(`不支持的 --purpose「${rawPurpose}」：有效值为 ${[...VALID_PURPOSES].join('|')}`);
   }
   const purpose = rawPurpose;
-  const native = loadNative(root);
-  const inspect = native.module('scripts/utils/extension-inspect.ts').inspectInstanceExtensions(native.root, native.frameworkRoot, { ability: 'devops' });
+  const { root: nativeRoot, inspect } = inspectHostExtension(root, 'devops');
   const extDir = inspect.extensionRoot;
-  const pluginDir = extDir ? path.join(native.root, ...extDir.split('/'), 'devops') : null;
+  const pluginDir = extDir ? path.join(nativeRoot, ...extDir.split('/'), 'devops') : null;
   const pluginManifestPath = pluginDir ? path.join(pluginDir, 'manifest.yaml') : null;
   if (!extDir || !pluginManifestPath || !fs.existsSync(pluginManifestPath)) {
     const dirErr = (inspect.manifestErrors ?? []).find(e => e.code === 'extension_dir_path')?.message;
     throw new Error(dirErr ?? `未检测到 2.0 插件清单 ${extDir ?? 'doc/extensions'}/devops/manifest.yaml：请由 Framework 原生 extension.ts install 安装正式插件`);
   }
 
-  const hostManifestPath = path.join(native.root, ...extDir.split('/'), 'manifest.yaml');
+  const hostManifestPath = path.join(nativeRoot, ...extDir.split('/'), 'manifest.yaml');
   const bizManifestPath = path.join(pluginDir, 'knowledge', 'manifest.yaml');
-  const pluginParsed = readManifestReadOnly(pluginManifestPath, native.root);
-  const hostParsed = readManifestReadOnly(hostManifestPath, native.root);
-  const bizParsed = adaptation ?? readAdaptation(native.root, path.dirname(pluginDir), bizManifestPath);
+  const pluginParsed = readManifestReadOnly(pluginManifestPath, nativeRoot);
+  const hostParsed = readManifestReadOnly(hostManifestPath, nativeRoot);
+  const bizParsed = adaptation ?? readAdaptation(nativeRoot, path.dirname(pluginDir), bizManifestPath);
 
   const inst = (inspect.installations ?? []).find(item => item.ability === 'devops') ?? null;
   const fmtFinding = f => `${f.message}${f.suggestion ? `（${f.suggestion}）` : ''}`;
@@ -115,7 +114,7 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
     .map(r => ({ id: r.bindingId, at: r.at ?? null, phase: r.phase ?? null, type: r.type, source: r.source }));
 
   const hostManifestText = fs.existsSync(hostManifestPath) ? fs.readFileSync(hostManifestPath, 'utf-8') : null;
-  const priorHostBindings = readPriorHostManifest(native.root, extDir, hostManifestText);
+  const priorHostBindings = readPriorHostManifest(nativeRoot, extDir, hostManifestText);
   const hostPlugin = hostParsed.doc?.plugins?.devops ?? null;
   const hostFiles = hostPlugin && typeof hostPlugin.files === 'object' ? hostPlugin.files : {};
   const hostBindings = hostPlugin && typeof hostPlugin.bindings === 'object' ? hostPlugin.bindings : {};

@@ -1,4 +1,5 @@
 import { canonicalJson, isSystemRequirement, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { maskNonVisibleLines } from '../../../../hooks/shared/markdown-links.mjs';
 import * as fs from 'node:fs';
 export function norm(s) {
   return String(s ?? '').replace(/[\s，。、；：!?！？（）()「」【】]/g, '');
@@ -65,18 +66,21 @@ export function parseDocument(text, chapters = []) {
   const lines = String(text ?? '').split(/\r?\n/);
   const fences = fenceRanges(lines).map(f => ({ ...f, head: firstStatement(lines, f) }));
   const fenced = maskOf(lines, fences);
+  const visibleLines = maskNonVisibleLines(lines, fenced, { maskInlineCode: false });
   const headings = [], tables = [];
   let table = null;
   lines.forEach((line, i) => {
     if (fenced.has(i)) { table = null; return; }
-    const t = line.trim();
+    const vis = visibleLines[i];
+    const t = vis.trim();
+    if (!t) { table = null; return; }
     const h = /^(#{1,6})\s+(.+?)\s*$/.exec(t);
     if (h) { headings.push({ level: h[1].length, raw: h[2].trim(), name: normalizeHeading(h[2]), at: i }); table = null; return; }
     if (!t.startsWith('|')) { table = null; return; }
     if (table) { if (!isSeparatorRow(t)) table.rows.push(tableCells(t)); return; }
-    if (!fenced.has(i + 1) && isSeparatorRow(lines[i + 1])) { table = { header: tableCells(t), rows: [], line: i }; tables.push(table); }
+    if (!fenced.has(i + 1) && isSeparatorRow(visibleLines[i + 1])) { table = { header: tableCells(t), rows: [], line: i }; tables.push(table); }
   });
-  return { text: String(text ?? ''), lines, fenced, fences, headings, tables };
+  return { text: String(text ?? ''), lines, visibleLines, fenced, fences, headings, tables };
 }
 
 function zoneBody(lines, at) {
@@ -165,16 +169,13 @@ export function pendingChapters(storyText) {
   return secs.length ? secs.filter(s => pendingMarksIn(s.text).length).map(s => s.title) : pendingMarksIn(storyText);
 }
 
-function stripInlineCode(line) {
-  return String(line ?? '').replace(/(`+)([^`]*?)\1/g, '');
-}
-
 export function placeholderProblems(text, where = '', at = null) {
   const out = [];
   const doc = parseDocument(text);
-  doc.lines.forEach((line, i) => {
+  const masked = maskNonVisibleLines(doc.lines, doc.fenced, { maskInlineCode: true });
+  masked.forEach((line, i) => {
     if (doc.fenced.has(i)) return;
-    const hit = /\{\{[^}]*\}\}/.exec(stripInlineCode(line));
+    const hit = /\{\{[^}]*\}\}/.exec(line);
     if (!hit) return;
     out.push(`${at ? at(i + 1) : `${where}第 ${i + 1} 行`}：还留着模板占位符「${hit[0]}」——\`{{…}}\` 是模板留给作者写的位置，留着按没写完判`);
   });
@@ -357,11 +358,13 @@ export function renumberStory(storyText, options = {}) {
   const text = String(storyText ?? '');
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const counters = loadHeadingCounters(options?.headingCounters ?? null);
-  const doc = parseDocument(text);
+  const contractChapters = Array.isArray(options?.chapters) ? options.chapters : null;
+  const doc = parseDocument(text, contractChapters ?? []);
   const outLines = [...doc.lines];
   const changes = [];
   const gaps = [];
   const oldSlugCounts = new Map();
+  const oldSlugTargets = new Map();
   const headingOps = [];
 
   for (const h of doc.headings) {
@@ -369,19 +372,68 @@ export function renumberStory(storyText, options = {}) {
     if (slug) oldSlugCounts.set(slug, (oldSlugCounts.get(slug) ?? 0) + 1);
   }
 
-  // 1) H2 章节与 H3–H6 层级编号（跳过跳级标题，仅报缺口不造父节）
+  // 1) H2 章节与 H3–H6 层级编号（跳级仅报 gaps 不造父节；同层重复编号无跳级亦确定重排）
   let chapterNum = 0;
+  let h2Ordinal = 0;
   const subCounters = [0, 0, 0, 0]; // H3..H6
   let prevDepth = 0; // 0 = at H2 (or before H2), 1 = H3, 2 = H4, 3 = H5, 4 = H6
   const chapterByLine = new Array(doc.lines.length).fill(0);
 
   const headingByLine = new Map(doc.headings.map(h => [h.at, h]));
+  const explicitPrefixRe = /^(\d+(?:\.\d+)+|\d+\.)\s+/;
+  const seenExplicitInChapter = new Map();
+  const chapterHasNumbered = new Map();
+  const chapterHasUnnumbered = new Map();
+  let scanCh = 0;
+  let scanOrd = 0;
+  for (let i = 0; i < doc.lines.length; i++) {
+    const h = headingByLine.get(i);
+    if (!h) continue;
+    if (h.level === 2) {
+      scanOrd += 1;
+      const mNum = /^(\d+)\.\s+/.exec(h.raw);
+      let tagOrder = null;
+      if (contractChapters) {
+        for (let j = i - 1; j >= 0; j -= 1) {
+          const prev = doc.lines[j].trim();
+          if (!prev) continue;
+          const tm = CHAPTER_TAG.exec(prev);
+          if (tm) {
+            const idx = contractChapters.findIndex(c => c?.id === tm[1]);
+            if (idx >= 0) tagOrder = idx + 1;
+          }
+          break;
+        }
+      }
+      scanCh = tagOrder ?? (mNum ? Number(mNum[1]) : (contractChapters ? scanOrd : scanCh + 1));
+    } else if (h.level >= 3 && h.level <= 6 && scanCh > 0) {
+      const clean = stripSectionPrefix(h.raw, counters);
+      const hadExplicit = clean !== h.raw.trim() && explicitPrefixRe.test(h.raw.trim());
+      if (hadExplicit) chapterHasNumbered.set(scanCh, true);
+      else chapterHasUnnumbered.set(scanCh, true);
+    }
+  }
+
   for (let i = 0; i < doc.lines.length; i++) {
     const h = headingByLine.get(i);
     if (h) {
       if (h.level === 2) {
+        h2Ordinal += 1;
         const mNum = /^(\d+)\.\s+/.exec(h.raw);
-        chapterNum = mNum ? Number(mNum[1]) : chapterNum + 1;
+        let tagOrder = null;
+        if (contractChapters) {
+          for (let j = i - 1; j >= 0; j -= 1) {
+            const prev = doc.lines[j].trim();
+            if (!prev) continue;
+            const tm = CHAPTER_TAG.exec(prev);
+            if (tm) {
+              const idx = contractChapters.findIndex(c => c?.id === tm[1]);
+              if (idx >= 0) tagOrder = idx + 1;
+            }
+            break;
+          }
+        }
+        chapterNum = tagOrder ?? (mNum ? Number(mNum[1]) : (contractChapters ? h2Ordinal : chapterNum + 1));
         subCounters.fill(0);
         prevDepth = 0;
       } else if (h.level >= 3 && h.level <= 6 && chapterNum > 0) {
@@ -400,10 +452,27 @@ export function renumberStory(storyText, options = {}) {
           for (let d = depth; d < 4; d++) subCounters[d] = 0;
           prevDepth = depth;
           const cleanTitle = stripSectionPrefix(h.raw, counters);
+          const hadExplicit = cleanTitle !== h.raw.trim() && explicitPrefixRe.test(h.raw.trim());
+          const rawPrefix = hadExplicit ? explicitPrefixRe.exec(h.raw.trim())[1].replace(/\.$/, '') : null;
+          const dupKey = rawPrefix ? `${chapterNum}:H${h.level}:${rawPrefix}` : null;
+          const isDuplicate = Boolean(dupKey && seenExplicitInChapter.has(dupKey));
+          if (dupKey) seenExplicitInChapter.set(dupKey, i + 1);
+          const mixedChapter = Boolean(chapterHasNumbered.get(chapterNum) && chapterHasUnnumbered.get(chapterNum));
           const prefix = [chapterNum, ...subCounters.slice(0, depth)].join('.');
           const nextRaw = `${prefix} ${cleanTitle}`;
           const nextLine = `${'#'.repeat(h.level)} ${nextRaw}`;
-          headingOps.push({ line: i, oldRaw: h.raw, newRaw: nextRaw, oldLine: outLines[i], newLine: nextLine });
+          const errorKind = isDuplicate
+            ? 'duplicate_number'
+            : (hadExplicit ? 'sequence_mismatch' : (mixedChapter ? 'mixed_numbering' : 'unnumbered_style'));
+          headingOps.push({
+            line: i,
+            oldRaw: h.raw,
+            newRaw: nextRaw,
+            oldLine: outLines[i],
+            newLine: nextLine,
+            error: isDuplicate || hadExplicit || mixedChapter,
+            errorKind,
+          });
         }
       }
     }
@@ -415,10 +484,22 @@ export function renumberStory(storyText, options = {}) {
   for (const op of headingOps) {
     if (op.newLine !== op.oldLine) {
       outLines[op.line] = op.newLine;
-      changes.push({ line: op.line + 1, kind: 'heading', before: op.oldLine, after: op.newLine });
+      changes.push({
+        line: op.line + 1,
+        kind: 'heading',
+        error: op.error,
+        error_kind: op.errorKind,
+        before: op.oldLine,
+        after: op.newLine,
+      });
     }
     const oldSlug = slugifyHeading(op.oldRaw);
     const newSlug = slugifyHeading(op.newRaw);
+    if (oldSlug) {
+      const list = oldSlugTargets.get(oldSlug) ?? [];
+      list.push({ line: op.line + 1, heading: op.newRaw, anchor: newSlug });
+      oldSlugTargets.set(oldSlug, list);
+    }
     if (oldSlug && newSlug && oldSlug !== newSlug) {
       if ((oldSlugCounts.get(oldSlug) ?? 0) === 1) {
         anchorMap.set(oldSlug, newSlug);
@@ -428,7 +509,7 @@ export function renumberStory(storyText, options = {}) {
     }
   }
 
-  // 2) 业务图题顺序重排（仅 Mermaid 围栏与 Markdown 图片；跳过 ASCII text 及其他代码围栏）
+  // 2) 业务图题顺序重排（仅可见的 Mermaid 围栏与 Markdown 图片；跳过 ASCII text、代码围栏与 HTML 注释内假图）
   const fenceStartMap = new Map(doc.fences.map(f => [f.from, f]));
   const figureSpans = [];
   for (let i = 0; i < doc.lines.length; i++) {
@@ -443,8 +524,9 @@ export function renumberStory(storyText, options = {}) {
       continue;
     }
     if (doc.fenced.has(i)) continue;
-    const trimmed = outLines[i].trim();
-    if (IMG_LINE_RE.test(trimmed)) {
+    const visTrimmed = doc.visibleLines[i].trim();
+    if (!visTrimmed) continue;
+    if (IMG_LINE_RE.test(visTrimmed)) {
       figureSpans.push({ chapter: ch, start: i, end: i, kind: 'image', imgLine: i });
     }
   }
@@ -455,9 +537,10 @@ export function renumberStory(storyText, options = {}) {
     let cur = idx + dir;
     while (cur >= 0 && cur < outLines.length) {
       if (doc.fenced.has(cur)) return -1;
-      const t = outLines[cur].trim();
-      if (!t || FIGURE_MARK.test(t)) { cur += dir; continue; }
-      const m = CAPTION_WRAP_RE.exec(t);
+      const rawT = outLines[cur].trim();
+      const visT = doc.visibleLines[cur].trim();
+      if (!rawT || FIGURE_MARK.test(rawT) || !visT) { cur += dir; continue; }
+      const m = CAPTION_WRAP_RE.exec(visT);
       if (m && FIG_PREFIX_RE.test(m[2])) return cur;
       return -1;
     }
@@ -481,7 +564,7 @@ export function renumberStory(storyText, options = {}) {
           const nextLine = `${leadWs}${m[1]}${nextAlt}${m[3]}${m[4]}`;
           if (nextLine !== orig) {
             outLines[fig.imgLine] = nextLine;
-            changes.push({ line: fig.imgLine + 1, kind: 'figure_alt', before: orig, after: nextLine });
+            changes.push({ line: fig.imgLine + 1, kind: 'figure_alt', error: true, error_kind: 'figure_numbering_mismatch', before: orig, after: nextLine });
           }
         }
       }
@@ -507,53 +590,56 @@ export function renumberStory(storyText, options = {}) {
         const nextLine = `${leadWs}${wrap}${body}${wrap}`;
         if (nextLine !== orig) {
           outLines[capIdx] = nextLine;
-          changes.push({ line: capIdx + 1, kind: 'figure_caption', before: orig, after: nextLine });
+          changes.push({ line: capIdx + 1, kind: 'figure_caption', error: true, error_kind: 'figure_numbering_mismatch', before: orig, after: nextLine });
         }
       }
     }
   }
 
-  // 3) 仅同步唯一可辨文内锚点链接；歧义旧锚点保留不动并报告
+  // 3) 仅在可见正文（排除围栏、HTML 注释与行内代码）同步唯一可辨文内锚点链接；歧义旧锚点保留不动并报告候选
   const updated_links = [];
   const ambiguous_links = [];
   if (anchorMap.size || ambiguousAnchors.size) {
+    const maskedForLinks = maskNonVisibleLines(outLines, doc.fenced, { maskInlineCode: true });
     const linkRe = /(\[[^\]]*\]\(#)([^)\s]+)(\))/g;
     for (let i = 0; i < outLines.length; i++) {
       if (doc.fenced.has(i)) continue;
+      const masked = maskedForLinks[i];
+      if (!masked.includes('](#')) continue;
       const orig = outLines[i];
-      if (!orig.includes('](#')) continue;
-      // 跳过行内代码段
       let pos = 0;
       let rebuilt = '';
-      const codeSpans = [];
-      for (const cm of orig.matchAll(/(`+)[^`]*?\1/g)) {
-        codeSpans.push([cm.index, cm.index + cm[0].length]);
-      }
-      const inCode = idx => codeSpans.some(([s, e]) => idx >= s && idx < e);
       let lineChanged = false;
-      for (const m of orig.matchAll(linkRe)) {
+      for (const m of masked.matchAll(linkRe)) {
         const start = m.index;
         const end = start + m[0].length;
-        if (inCode(start)) continue;
-        let decodedAnchor = m[2];
-        try { decodedAnchor = decodeURIComponent(m[2]); } catch { /* 保留原样 */ }
+        const origPrefix = orig.slice(start, start + m[1].length);
+        const origAnchor = orig.slice(start + m[1].length, end - m[3].length);
+        const origSuffix = orig.slice(end - m[3].length, end);
+        let decodedAnchor = origAnchor;
+        try { decodedAnchor = decodeURIComponent(origAnchor); } catch { /* 保留原样 */ }
         const lookup = decodedAnchor.toLowerCase();
         if (ambiguousAnchors.has(lookup)) {
-          ambiguous_links.push({ line: i + 1, anchor: m[2], reason: '存在多个同名旧标题锚点，未自动替换，请人工核对目标节' });
+          ambiguous_links.push({
+            line: i + 1,
+            anchor: origAnchor,
+            candidates: oldSlugTargets.get(lookup) ?? [],
+            reason: '存在多个同名旧标题锚点，未自动替换，请人工核对目标节',
+          });
           continue;
         }
         const replacement = anchorMap.get(lookup);
         if (replacement) {
-          rebuilt += orig.slice(pos, start) + m[1] + replacement + m[3];
+          rebuilt += orig.slice(pos, start) + origPrefix + replacement + origSuffix;
           pos = end;
           lineChanged = true;
-          updated_links.push({ line: i + 1, old_anchor: m[2], new_anchor: replacement });
+          updated_links.push({ line: i + 1, old_anchor: origAnchor, new_anchor: replacement });
         }
       }
       if (lineChanged) {
         rebuilt += orig.slice(pos);
         outLines[i] = rebuilt;
-        changes.push({ line: i + 1, kind: 'internal_link', before: orig, after: rebuilt });
+        changes.push({ line: i + 1, kind: 'internal_link', error: true, error_kind: 'internal_link_outdated', before: orig, after: rebuilt });
       }
     }
   }

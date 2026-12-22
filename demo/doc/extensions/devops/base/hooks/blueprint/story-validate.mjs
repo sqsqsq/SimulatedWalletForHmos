@@ -3,12 +3,21 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
-import { checkStoryInMemory, markdownLinks } from '../../skills/story/scripts/core/story-check.mjs';
+import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
+import { markdownLinks, maskNonVisibleLines } from '../shared/markdown-links.mjs';
 import { parseDocument, renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
+import { resolveApplicableAcceptance } from '../../skills/story/scripts/core/story-acceptance.mjs';
 
 const waiting = (reason, unlock_condition) => ({ status: 'waiting', reason, unlock_condition });
 const normRel = p => String(p ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
 const unique = list => [...new Set(list.filter(Boolean))];
+const comparable = p => (process.platform === 'win32' ? p.toLowerCase() : p);
+const withinDir = (fileRel, dirRel) => {
+  const f = comparable(normRel(fileRel).replace(/\/+$/, ''));
+  const d = comparable(normRel(dirRel).replace(/\/+$/, ''));
+  if (!d || d === '.') return Boolean(f && !f.startsWith('..'));
+  return f === d || f.startsWith(`${d}/`);
+};
 
 function slugify(text) {
   return String(text ?? '')
@@ -39,7 +48,21 @@ function readSignedFile(projectRoot, relPath, expectedSha = null) {
   return { ok: true, rel, abs, bytes, sha256: actualSha };
 }
 
-function checkSvgInMemory(relPath, text) {
+function extractSvgReferences(raw) {
+  const refs = [];
+  for (const m of raw.matchAll(/\b(?:xlink:)?href\s*=\s*["']([^"']+)["']/gi)) refs.push(m[1].trim());
+  for (const m of raw.matchAll(/<image\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) refs.push(m[1].trim());
+  for (const m of raw.matchAll(/url\(\s*["']?([^"')]+?)["']?\s*\)/gi)) refs.push(m[1].trim());
+  for (const m of raw.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/gi)) refs.push(m[1].trim());
+  return refs.filter(Boolean);
+}
+
+/**
+ * 纯内存 SVG 结构、安全与交付范围引用校验（零外部子进程，不启动 Python 或渲染器）：
+ * - 仅允许片内 `#fragment` 引用与交付范围（`storyDir`）内已声明的同版相对资源；
+ * - 越出交付范围、未在本次签入资源中声明或外部网络/脚本引用均按 counterexample 拒收。
+ */
+function checkSvgInMemory(relPath, text, { storyDir = '', providedFiles = new Map() } = {}) {
   const problems = [];
   const raw = String(text ?? '');
   if (!/<svg\b/i.test(raw)) {
@@ -61,8 +84,46 @@ function checkSvgInMemory(relPath, text) {
   if (/<script\b/i.test(raw) || /\bon[a-z]{2,}\s*=/i.test(raw) || /javascript:/i.test(raw)) {
     problems.push(`SVG 资源 ${relPath} 含有禁止的脚本或事件处理器`);
   }
-  if (/(?:xlink:)?href\s*=\s*["']\s*https?:/i.test(raw) || /<image\b[^>]*\bsrc\s*=\s*["']\s*https?:/i.test(raw)) {
-    problems.push(`SVG 资源 ${relPath} 含有禁止的外部网络引用`);
+
+  const svgDir = path.posix.dirname(normRel(relPath));
+  const seenRefs = new Set();
+  for (const ref of extractSvgReferences(raw)) {
+    if (seenRefs.has(ref)) continue;
+    seenRefs.add(ref);
+    if (ref.startsWith('#')) continue; // 片内片段引用合法
+    if (/^(?:https?:|ftp:|file:|\/\/)/i.test(ref)) {
+      problems.push(`SVG 资源 ${relPath} 含有禁止的外部网络或协议引用：${ref}`);
+      continue;
+    }
+    if (/^javascript:/i.test(ref)) {
+      problems.push(`SVG 资源 ${relPath} 含有禁止的脚本引用：${ref}`);
+      continue;
+    }
+    if (/^data:/i.test(ref)) {
+      if (/^data:\s*image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(ref)) continue;
+      problems.push(`SVG 资源 ${relPath} 含有不受支持的 data URI 引用`);
+      continue;
+    }
+    const filePart = ref.split(/[?#]/, 1)[0];
+    let decoded;
+    try {
+      decoded = decodeURIComponent(filePart);
+    } catch {
+      problems.push(`SVG 资源 ${relPath} 引用路径无法解码：${ref}`);
+      continue;
+    }
+    if (!decoded || decoded.startsWith('/') || /^[A-Za-z]:/.test(decoded)) {
+      problems.push(`SVG 资源 ${relPath} 外部依赖必须为交付范围内相对路径：${ref}`);
+      continue;
+    }
+    const joined = normRel(path.posix.normalize(svgDir && svgDir !== '.' ? `${svgDir}/${decoded}` : decoded));
+    if (!joined || joined === '..' || joined.startsWith('../') || (storyDir && !withinDir(joined, storyDir))) {
+      problems.push(`SVG 资源 ${relPath} 引用了越出当前交付范围（${storyDir || 'AR'}）的资源：${ref}（解析为 ${joined}）`);
+      continue;
+    }
+    if (!providedFiles.has(joined)) {
+      problems.push(`SVG 资源 ${relPath} 引用的相对依赖未随本次交付声明或不可读：${ref}（${joined}）`);
+    }
   }
   return problems;
 }
@@ -77,9 +138,9 @@ function checkInternalAnchors(storyText) {
     if (bare) validSlugs.add(bare);
   }
   const broken = [];
-  doc.lines.forEach((line, i) => {
+  const maskedLines = maskNonVisibleLines(doc.lines, doc.fenced, { maskInlineCode: true });
+  maskedLines.forEach((stripped, i) => {
     if (doc.fenced.has(i)) return;
-    const stripped = line.replace(/(`+)[^`]*?\1/g, m => ' '.repeat(m.length));
     for (const link of markdownLinks(stripped).links) {
       if (link.image || !link.target.startsWith('#')) continue;
       let anchor = link.target.slice(1);
@@ -93,94 +154,66 @@ function checkInternalAnchors(storyText) {
   return broken;
 }
 
-function extractBlueprintCriteriaIds(bp) {
-  const ids = [];
-  const seen = new Set();
-  const push = (val) => {
-    const s = typeof val === 'string' ? val.trim() : '';
-    if (s && !seen.has(s)) { seen.add(s); ids.push(s); }
-  };
-  const views = Array.isArray(bp?.design_views) ? bp.design_views : Object.values(bp?.design_views ?? {});
-  for (const vw of views) {
-    for (const nd of vw?.nodes ?? []) {
-      for (const c of nd?.acceptance?.criteria ?? []) push(c?.id);
+function loadSignedChapterContract(projectRoot, validationInputs) {
+  const inputs = Array.isArray(validationInputs) ? validationInputs : [];
+  const entry = inputs.find(it => {
+    const p = normRel(typeof it === 'string' ? it : it?.path);
+    return p.endsWith('/contracts/story-chapters.json') || p === 'story-chapters.json';
+  });
+  if (!entry) {
+    return {
+      error: waiting(
+        'missing_chapter_contract',
+        '签入的 validation_inputs 缺少同版 story-chapters.json 章节合同，未暗读工作区其他合同；请核对扩展声明后重试。',
+      ),
+    };
+  }
+  const rel = typeof entry === 'string' ? entry : entry?.path;
+  const expectedSha = typeof entry === 'object' ? entry?.sha256 : null;
+  const read = readSignedFile(projectRoot, rel, expectedSha);
+  if (!read.ok) {
+    return { error: waiting('validation_input_drift', `同版章节合同 ${rel} 不可读或摘要漂移（${read.reason}），请重核后重试。`) };
+  }
+  try {
+    const doc = JSON.parse(read.bytes.toString('utf8').replace(/^\uFEFF/, ''));
+    if (!Array.isArray(doc?.chapters) || !doc.chapters.length) {
+      return { error: waiting('invalid_chapter_contract', `章节合同 ${rel} 缺少有效 chapters 定义`) };
     }
+    return { rel: read.rel, doc };
+  } catch (err) {
+    return { error: waiting('invalid_chapter_contract', `章节合同 ${rel} 解析失败：${err.message}`) };
   }
-  for (const flow of bp?.runtime_data_flows ?? []) {
-    for (const c of flow?.acceptance?.criteria ?? []) push(c?.id);
-  }
-  return ids;
 }
 
-function resolveAcceptanceFromSources(projectRoot, payload, loadedSources, baseEvidence, findings) {
-  const blueprints = [];
-  const parseErrors = [];
-  for (const src of loadedSources) {
+function parseSourceDescriptors(projectRoot, loadedSources) {
+  return loadedSources.map(src => {
     const ext = path.extname(src.rel).toLowerCase();
-    const isBlueprintName = /component-blueprint\.(?:ya?ml|json)$/i.test(src.rel);
-    if (ext !== '.yaml' && ext !== '.yml' && ext !== '.json') continue;
-    let parsed = null;
+    if (ext !== '.yaml' && ext !== '.yml' && ext !== '.json') {
+      return { rel: src.rel, sha256: src.sha256, doc: null, parseError: null };
+    }
     try {
-      parsed = ext === '.json'
+      const doc = ext === '.json'
         ? JSON.parse(src.bytes.toString('utf8').replace(/^\uFEFF/, ''))
         : parseYaml(src.bytes.toString('utf8'), { filePath: src.abs, projectRoot });
+      return { rel: src.rel, sha256: src.sha256, doc, parseError: null };
     } catch (err) {
-      if (isBlueprintName) parseErrors.push({ rel: src.rel, reason: String(err?.message ?? err) });
-      continue;
+      return { rel: src.rel, sha256: src.sha256, doc: null, parseError: String(err?.message ?? err) };
     }
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-      && (Array.isArray(parsed.design_views) || isBlueprintName)) {
-      if (!Array.isArray(parsed.design_views)) {
-        parseErrors.push({ rel: src.rel, reason: '缺少结构化 design_views 节点' });
-      } else {
-        blueprints.push({ rel: src.rel, doc: parsed });
-      }
-    }
-  }
+  });
+}
 
-  if (parseErrors.length) {
-    for (const pe of parseErrors) {
-      findings.push({
-        kind: 'missing_evidence',
-        problem: `已签正式设计原件 ${pe.rel} 无法解析验收条款（${pe.reason}），未从作者表格反推正式编号`,
-        evidence: unique([...baseEvidence, pe.rel]),
-        close_condition: `修复或补签可读的结构化正式设计原件 ${pe.rel} 后重新校验`,
-      });
-    }
-    return { ids: [], scopeReason: `已签设计原件解析失败（${parseErrors.map(e => e.rel).join('、')}），待补正结构化来源` };
+function extractSubjectIdFromRequest(reqFile) {
+  if (!reqFile?.ok) return null;
+  try {
+    const doc = JSON.parse(reqFile.bytes.toString('utf8').replace(/^\uFEFF/, ''));
+    return doc?.blueprint?.blueprint_id
+      ?? doc?.blueprint_id
+      ?? doc?.intake_context?.design_intent?.blueprint_id
+      ?? doc?.external_source?.locator
+      ?? null;
+  } catch {
+    return null;
   }
-  if (blueprints.length > 1) {
-    const paths = blueprints.map(b => b.rel);
-    findings.push({
-      kind: 'missing_evidence',
-      problem: `本次签入来源存在多份正式设计蓝图（${paths.join('、')}），验收分母存在歧义`,
-      evidence: unique([...baseEvidence, ...paths]),
-      close_condition: '在原请求明确唯一生效的正式设计来源后重新校验',
-    });
-    return { ids: [], scopeReason: `签入来源含多份正式设计（${paths.join('、')}），存在歧义` };
-  }
-  if (!blueprints.length) {
-    if (payload?.basis?.kind === 'full' || payload?.basis?.design) {
-      findings.push({
-        kind: 'missing_evidence',
-        problem: '当前为设计关联稿件但本次签入 sources 中缺少可读的结构化正式设计蓝图，无法确定正式验收编号分母',
-        evidence: unique(baseEvidence),
-        close_condition: '将本单正式设计蓝图随签入来源交入后重新校验，不得从正文表格反推编号',
-      });
-      return { ids: [], scopeReason: '签入来源缺少结构化正式设计蓝图，无法确定正式验收分母' };
-    }
-    return { ids: [], scopeReason: '已核本次签入来源不含结构化正式设计蓝图，本单无独立正式验收编号集合' };
-  }
-
-  const bp = blueprints[0];
-  const ids = extractBlueprintCriteriaIds(bp.doc);
-  return {
-    ids,
-    evidenceFile: bp.rel,
-    scopeReason: ids.length
-      ? `从本次签入正式设计 ${bp.rel} 提取 ${ids.length} 条正式验收编号`
-      : `已核本次签入正式设计 ${bp.rel}，当前结构化节点无独立验收编号`,
-  };
 }
 
 export default async function validateStory(payload = {}) {
@@ -193,13 +226,19 @@ export default async function validateStory(payload = {}) {
     return waiting('invalid_validation_input', '缺少有效的 project_root、scope_sha256 或已签正文定位，请由宿主重签后重试。');
   }
 
+  // 严格通过已声明 validation_inputs 定位并校验同版章节合同，禁止缺失时暗读工作区其他合同
+  const contractRes = loadSignedChapterContract(projectRoot, payload.validation_inputs);
+  if (contractRes.error) return contractRes.error;
+  const contractChapters = contractRes.doc.chapters;
+  const headingCounters = Array.isArray(contractRes.doc.heading_counters) ? contractRes.doc.heading_counters : [];
+
   const docRead = readSignedFile(projectRoot, docSpec.path, docSpec.sha256);
   if (!docRead.ok) {
     return waiting('document_drift', `本次已签正文 ${docSpec.path} 不可读或已变化（${docRead.reason}），请核对同版实物后重试。`);
   }
 
   const providedFiles = new Map([[docRead.rel, docRead.bytes]]);
-  const evidencePool = new Set([docRead.rel]);
+  const evidencePool = new Set([docRead.rel, contractRes.rel]);
 
   const reqFile = typeof payload.request_file === 'string' && payload.request_file.trim()
     ? readSignedFile(projectRoot, payload.request_file) : null;
@@ -234,27 +273,41 @@ export default async function validateStory(payload = {}) {
 
   const baseEvidence = unique([docRead.rel, reqFile?.ok ? reqFile.rel : null]);
   const findings = [];
-  const checked = ['chapters_structure', 'heading_hierarchy', 'internal_anchors', 'figure_sources'];
+  const checked = ['chapters_structure', 'heading_hierarchy', 'deterministic_numbering', 'internal_anchors', 'figure_sources'];
   const evidenceRefs = new Set(baseEvidence);
 
   const acc = payload.acceptance ?? { kind: 'none', ids: [] };
-  let applicableIds = [];
-  let scopeReason = null;
-  if (acc.kind === 'bound') {
-    applicableIds = unique(Array.isArray(acc.ids) ? acc.ids : []);
-    checked.push('acceptance_ids');
-  } else if (acc.kind === 'from_sources') {
-    const resolved = resolveAcceptanceFromSources(projectRoot, payload, srcLoad.loaded, baseEvidence, findings);
-    applicableIds = resolved.ids;
-    scopeReason = resolved.scopeReason;
-    if (resolved.evidenceFile) evidenceRefs.add(resolved.evidenceFile);
-    checked.push('acceptance_ids');
+  const subjectId = extractSubjectIdFromRequest(reqFile);
+  const accRes = resolveApplicableAcceptance({
+    mode: acc.kind ?? 'none',
+    boundIds: acc.ids ?? [],
+    subjectId,
+    basis: payload.basis ?? null,
+    sources: acc.kind === 'from_sources' ? parseSourceDescriptors(projectRoot, srcLoad.loaded) : [],
+    scopeItems: Array.isArray(payload.current_scope_items) ? payload.current_scope_items : null,
+    partialInput: false,
+  });
+
+  const applicableIds = accRes.ids;
+  const scopeReason = acc.kind === 'from_sources' ? accRes.scope_reason : null;
+  if (acc.kind === 'bound' || acc.kind === 'from_sources') checked.push('acceptance_ids');
+  for (const ef of accRes.evidence_files) if (evidencePool.has(ef)) evidenceRefs.add(ef);
+  for (const gap of accRes.gaps) {
+    const gapFiles = unique([...baseEvidence, gap.file, ...(gap.files ?? [])]).filter(p => evidencePool.has(p));
+    findings.push({
+      kind: 'missing_evidence',
+      problem: gap.problem,
+      evidence: gapFiles.length ? gapFiles : [docRead.rel],
+      close_condition: gap.close_condition,
+    });
   }
 
   const storyText = docRead.bytes.toString('utf8');
+  const storyDir = path.posix.dirname(docRead.rel);
   const mem = checkStoryInMemory({
     storyText,
     storyPath: docRead.rel,
+    chapters: contractChapters,
     providedFiles,
     applicableIds,
     editorSources: Array.isArray(payload.editor_sources) ? payload.editor_sources : [],
@@ -271,14 +324,26 @@ export default async function validateStory(payload = {}) {
     });
   }
 
-  // 仅报真正跳级缺口（如 H2 下直挂 H4），自然业务标题与无小节正文均放行
-  const numbering = renumberStory(storyText);
+  // 确定性编号、图题与唯一内链反例校验（严格只读）：跳级缺口与确定性编号/图题/内链错误均交 counterexample
+  const numbering = renumberStory(storyText, { chapters: contractChapters, headingCounters });
   for (const gap of numbering.gaps) {
     findings.push({
       kind: 'counterexample',
       problem: gap.reason,
       evidence: [docRead.rel],
       close_condition: `在 ${docRead.rel} 第 ${gap.line} 行补齐上级标题层级或调整该标题级别`,
+    });
+  }
+  for (const chg of numbering.changes) {
+    if (!chg.error) continue;
+    const label = chg.kind === 'heading'
+      ? (chg.error_kind === 'duplicate_number' ? '同层重复编号' : chg.error_kind === 'mixed_numbering' ? '同章混用编号与无编号小节' : '小节编号错序')
+      : (chg.kind === 'figure_caption' || chg.kind === 'figure_alt' ? '图题编号错序' : '可确定同步的文内旧锚点');
+    findings.push({
+      kind: 'counterexample',
+      problem: `${docRead.rel} 第 ${chg.line} 行存在${label}：当前「${chg.before.trim()}」，应为「${chg.after.trim()}」`,
+      evidence: [docRead.rel],
+      close_condition: `将 ${docRead.rel} 第 ${chg.line} 行调整为「${chg.after.trim()}」并同步受影响的文内锚点后重核`,
     });
   }
 
@@ -291,24 +356,26 @@ export default async function validateStory(payload = {}) {
     });
   }
 
-  // 对本次已签的正式 SVG 资源做纯内存结构与安全检查（不拉起外部子进程）
+  // 对本次已签的正式 SVG 资源做纯内存结构、安全与交付范围依赖检查（不拉起外部子进程）
   const svgResources = resLoad.loaded.filter(r => r.rel.toLowerCase().endsWith('.svg'));
   if (svgResources.length) {
     checked.push('svg_safety');
     for (const svgRes of svgResources) {
       evidenceRefs.add(svgRes.rel);
-      for (const prob of checkSvgInMemory(svgRes.rel, svgRes.bytes.toString('utf8'))) {
+      for (const prob of checkSvgInMemory(svgRes.rel, svgRes.bytes.toString('utf8'), { storyDir, providedFiles })) {
         findings.push({
           kind: 'counterexample',
           problem: prob,
           evidence: unique([docRead.rel, svgRes.rel]),
-          close_condition: `修复 ${svgRes.rel} 的 SVG 根属性、viewBox 或移除禁止的脚本/外链`,
+          close_condition: `修复 ${svgRes.rel} 的 SVG 根属性、viewBox、禁止脚本/外链或将外部依赖收敛至交付范围内同版声明资源`,
         });
       }
     }
   }
 
   for (const ed of edLoad.loaded) evidenceRefs.add(ed.rel);
+  for (const vw of viewLoad.loaded) evidenceRefs.add(vw.rel);
+  for (const rl of ruleLoad.loaded) evidenceRefs.add(rl.rel);
 
   return {
     status: 'success',

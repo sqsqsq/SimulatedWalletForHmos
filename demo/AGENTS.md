@@ -86,7 +86,7 @@
 | 局部实现、审查、业务 UT、真机 | [coding、code-review、business-ut、device-testing](framework/docs/operations/request-harness.md) |
 
 
-<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION 29476b255314c6ddb9afcfda91cf91ec80bcf99b818503ea6174c8744b43cf93 -->
+<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION 850956cf8131cd7a534d65ce854d46cfab79de41e4ab2e483dc75b9d0250304f -->
 ### 实例扩展 Skill
 
 调用对应桥接入口先准备本工作区，再读取插件 Skill。
@@ -100,7 +100,7 @@
 
 | 插件 | 路径 | 摘要 |
 |---|---|---|
-| devops | [doc/extensions/devops/base/hooks/shared/story-update-entry.md](<doc/extensions/devops/base/hooks/shared/story-update-entry.md>) | 开发由 Maison 受理。办理需求单和 Story 更新先盘点，AR 先取系统件，其他单看本地；请人确认是否补料，答已放入即导入本单 inbox，之后才分析。已有单变更沿 Story 更新入口办理。 |
+| devops | [doc/extensions/devops/base/hooks/shared/story-update-entry.md](<doc/extensions/devops/base/hooks/shared/story-update-entry.md>) | 开发或更新一张需求单，先查原运行。首次绑定前按已装 Story 的材料确认段取件盘点，已有本轮答复直接用。完整开发继续原请求，只有单独取件才到此结束。 |
 | devops | [doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md](<doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md>) | 在决定或直改前打开本行指引，按适用范围直接以 UTF-8 读启用原文与末尾例外（只读角色用获准文件读取工具）；取 `/devops/base/` 前目录代入 `<ext>/devops/knowledge/manifest.yaml` |
 | devops | [doc/extensions/devops/base/hooks/shared/usage-entry.md](<doc/extensions/devops/base/hooks/shared/usage-entry.md>) | 正式交付或相关提交前由主会话按已装 Story Skill 的使用记录段结算。 |
 <!-- /agent-maison:instance-extension:EXTENSION_SKILL_SECTION -->

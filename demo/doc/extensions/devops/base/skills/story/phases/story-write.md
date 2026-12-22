@@ -23,13 +23,12 @@
             --[结果未知]--> 按原单号回查（禁止重复提交）
    ```
    当参与方超过三方、存在多条交叉回边/并行状态或同页多入口跳转时，拆图或改用 Mermaid；涉及真实页面布局与文案位置时必须就近引用真实原型局部图，不得用 ASCII 替代原型。
-2. **Mermaid 正式图与同图增强 SVG**：图义错误先改正式源；正式 Mermaid 已能独立读懂就保留原图。太宽先减重复步骤，太长按读者动作拆图。确需精排时在本次获准写域内生成带图源绑定的正式显示副本（`figures/publish/<id>.svg` 或 `figures/local/<id>.svg`），并在正文以同号图块引用（图片替代文字写有意义的业务名）：
+2. **Mermaid 正式图与同图增强 SVG**：图义错误先改正式源；正式 Mermaid 已能独立读懂就保留原图。太宽先减重复步骤，太长按读者动作拆图。确需精排时保留正式 Mermaid 源（`<前缀>/AR/story-src/figures/<id>.mmd`）与可编辑增强稿（`<前缀>/AR/story-src/figures/<id>.svg`），按[工具分支示范](../reference/svg.md#工具分支示范)在获准写域内产出带同版图源绑定的正式显示副本（`figures/publish/<id>.svg` 或 `figures/local/<id>.svg`），仅在确需同宽实看且本地渲染器可用时再增 PNG 查看件；无本地渲染器时只交正式 SVG 并交代未实看范围，不下载依赖、不写占位 PNG，也不在受管写作中运行 `view / update`。正文以同号图块引用（图片替代文字写有意义的业务名）：
    ```text
    <!-- story-figure:flow:begin -->
    ![业务流程总览](figures/publish/flow.svg)
    <!-- story-figure:flow:end -->
    ```
-   同时保留正式 Mermaid 源在 `<前缀>/AR/story-src/figures/flow.mmd`、可编辑增强稿在 `<前缀>/AR/story-src/figures/flow.svg`（`<前缀>` 为签发正文路径去掉末尾 `/AR/story.md`）。原生 `story_tool` 可用时，调用 `story_tool("story-local-tool", ["<前缀>/AR/story-src/figures/flow.svg", "<前缀>/AR/story-src/figures/flow.mmd"], ["<前缀>/AR/figures/publish/flow.svg", "<前缀>/AR/story-src/views/flow.png"])`；有渲染器时可同宽核查看件，无本地渲染器时只核图源与结构并交代未实看范围，不下载依赖、不写占位 PNG，也**不在受管写作中运行 `view / update`**。无原生 `story_tool` 且获准运行命令的客户端按同路径直接调用 `<ext>/devops/base/hooks/blueprint/story-tool.mjs` 并逐一传入 `--output-root`、`--input`、`--output` 与 `--allowed-write`。
 3. **外来原型与授权原件副本**：经同一工具同字节复制到声明的 `AR/attachments/`（归档随稿）或 `AR/figures/original/`（本地只读），就近引用相邻正文；显示副本与 PNG 查看件不得反充 `editor_sources`。
 
 ## 写前定位与交前自查（受管临时辅助）

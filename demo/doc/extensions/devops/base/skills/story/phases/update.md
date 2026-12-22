@@ -2,7 +2,7 @@
 
 把你收到的意见指到这份原稿。只改表达就改相关段落和引用图；改变行为先回有权人；需要正式新版时，在动笔前选定本次作者和收件处，不要让独立编辑和受管作者各改一次。只拉材料用 `/story init`。Maison 原生独审退回的 `feedback_invoke_id` 或工程独核退修沿原调用处理，不另开 `/story update` 绕过否决。
 
-**先盘点、确认补料，再比较与冻结写集。** 收到已有单更新或新材料请求时，先运行不带 `--update-id` 的只读查询 `update --feature <原单> [--request-file <原请求>] --action status --json`（零写盘、不建记录）：先核在途更新记录（唯一未结指出续办位置，多项列明差异，无记录不报错），同时取收件箱待导入清单、当前正文与引用图摘要、系统取材/回流状态及上次有效版本的只读对照（缺历史或取材失败不得误报未变）。AR 另先核本轮系统件并复用同轮批次。**未收件前不得抢先以空 `sources` 调用 `inputs` 开轮**。向用户展示已取得、尚缺与 `<实际单目录>/inbox/` 路径并请其选择「1. 已放入，请导入」「2. 现有材料就是全部，开始分析」（已有本轮明确答复直接采用，支持同义答复）。答 1 或仍有待导入件时先按[本地导入方法](../rules/inbox_import.md)预览、归类、导入并复盘，确认无剩余待导入件后才比较差异与调用一次 `inputs` 冻结本轮；已收补料但仍缺关键原件时先报实得、只追问新出现或剩余缺口，不无条件重复整道问题。
+**先盘点、确认补料，再比较与冻结写集。** 收到已有单更新或新材料请求时，先运行不带 `--update-id` 的只读查询 `update --feature <原单> [--request-file <原请求>] [--session-ref <起始引用>] [--receipt <本轮回执>] --action status --json`（零写盘、不建记录）：先核在途更新记录（唯一未结指出续办位置，多项列明差异，无记录不报错），同时取收件箱待导入清单、当前正文与最终引用图摘要、本轮已核系统取材回执与上一有效未撤回关闭记录的只读对照（按材料身份/版本/原件摘要比较，不按时间猜新旧；缺历史或取材失败不得误报未变）。AR 需先经 `init <原单> --session-ref <起始引用>` 取得本轮批次回执，再持该回执定位跑 `update --action status`。**未收件前不得抢先以空 `sources` 调用 `inputs` 开轮**。向用户展示已取得、尚缺与 `<实际单目录>/inbox/` 路径并请其选择「1. 已放入，请导入」「2. 现有材料就是全部，开始分析」（已有本轮明确答复直接采用，支持同义答复）。答 1 或仍有待导入件时先按[本地导入方法](../rules/inbox_import.md)预览、归类、导入并复盘，确认无剩余待导入件后才比较差异与调用一次 `inputs` 冻结本轮；已收补料但仍缺关键原件时先报实得、只追问新出现或剩余缺口，不无条件重复整道问题。
 
 **只有材料或正式设计、尚无已落盘 Story 正文时（无稿路径）**，由只读 `status` 回件列出主体、已取得的材料变更、未决项、原 `request_file` 及可继续动作，直接将新事实沿原生下一步交回原请求或设计责任方并核真实接收——**绝不创建空 `AR/story.md` 开轮，不分配 `--update-id`，不调用 `inputs`/`prepare`/`close`，也不把只读盘点记作一次更新完成**。
 
@@ -27,9 +27,9 @@
 - `targets` 从本单输出根定位，列本轮获准改的全部文件，默认仅 `AR/story.md`。意见的 `targets` 与 `close` 的路径键也以该输出根为准。原件、备份、登记和设计不能列作改稿目标。
 - `opinions` 每项保留 `text` 原话、`anchor` 唯一定位文字、`kind`（`wording` 或 `behavior`），可给 `targets`。外来批注须在顶层 `--data` 传 `base`，并在对应意见项带 `external: true` 与 64 位 `version`（被评底稿 SHA-256）；只要存在顶层 `base` 或该项标为 `external: true`，均强制核验该底稿的 64 位 `version`。已知执行者与模型时用 `actor` 的 `agent`、`model` 记录，未知留空。
 
-`prepare` 只读。沿 `inspect` 与 `comparison` 核同一前提涉及的图文、操作、恢复、验收、附录与同版审查资格（一个业务决定改变时须逐处同步受影响的图、操作、恢复、验收、附录并重核同版资格；纯措辞修改只局部处理，不重做全单）。按 `opinions` 的 `index` 和 `route` 逐项 `feedback`，给 `reason` 和 `outcome`（`accepted` 采纳、`equivalent` 已等价、`retained` 留原判、`pending` 未决）。每条 `retained`/`equivalent` 决定均绑定被评版与当时唯一对应区段；之后若原位置被改写、定位变歧义、锚点消失或裁定依据变化，旧确认立即失效并须重新核对 `feedback`，而异段人改不受误覆盖且不认领为本轮写后归属。回原决定方的意见收到有效裁定后给 `authority`，核明谁有权、原决定覆盖什么。依据换版按 `issues` 回查后重交该条意见。
+`prepare` 默认只读，返回 `inspect`、`comparison`、`candidate_dir` 与 `numbering`（确定性编号、图题与唯一内链差异）。需要应用确定性编号重排时，仅在未结案轮次带 `--renumber`（可选 `--candidate <路径>`），脚本只在 `candidate_dir`（`AR/story-src/updates/<本轮编号>/candidates/`）内的作者候选写入并返回新摘要，绝不改正式正文或已关闭轮次。沿 `inspect` 与 `comparison` 核同一前提涉及的图文、操作、恢复、验收、附录与同版审查资格（一个业务决定改变时须逐处同步受影响的图、操作、恢复、验收、附录并重核同版资格；纯措辞修改只局部处理，不重做全单）。按 `opinions` 的 `index` 和 `route` 逐项 `feedback`，给 `reason` 和 `outcome`（`accepted` 采纳、`equivalent` 已等价、`retained` 留原判、`pending` 未决）。每条 `retained`/`equivalent` 决定均绑定被评版与当时唯一对应区段；之后若原位置被改写、定位变歧义、锚点消失或裁定依据变化，旧确认立即失效并须重新核对 `feedback`，而异段人改不受误覆盖且不认领为本轮写后归属。回原决定方的意见收到有效裁定后给 `authority`，核明谁有权、原决定覆盖什么。依据换版按 `issues` 回查后重交该条意见。
 
-逐件核实：首次带实际交件结果的 `close` 会锁定已交件的写后像（含已确认删除），后续补交缺件时先核既有写后像是否仍与现场一致——若现场已被他人修改，拒绝用新摘要覆盖旧归属，保留双方与未决项且不结算；现场未变则直接复用，只补尚缺件。未改或异段存在非本轮人改时附 `kept` 说明保留依据（绝不把异段人改认领进 `ownedAfter`，传现件摘要不等于归属）；获准删除用 `null` 摘要和 `deleted` 为 `true`。收口一并交代变化项、重要不变项及理由、未决对象、接手人与是否需要工程/稿件复核：本地 `closed` 不代表工程已验或平台签收，关闭不授权施工或上传。`usage` 未结算只修原因并按同编号再 `close`，不重做业务。
+逐件核实与作者归属：`inputs` 冻结前像 B 并给出 `candidate_dir`；涉及新增、删除、整段替换或与异段人改并存的改稿，作者以冻结前像 B 在 `candidate_dir` 内生成独立候选 A，合并落入现场 L 后在 `close` 传 `author_candidate` 与 `base_sha256`（不得复制现场 L 冒充作者候选，脚本将核实 A 已无损落入 L，仅把 A 归入 `ownedAfter`，把异段人改记入 `preservedExternal`）。简单就地改稿有唯一已采纳锚点时，脚本按锚点段差异从 B 合成 A 并保留异段人改；未改或异段存在非本轮人改时附 `kept` 说明保留依据。首次带实际交件结果的 `close` 会锁定已交件的写后像（含已确认删除），后续补交缺件时先核现场是否仍与锁定像一致，分叉则拒绝覆盖。获准删除用 `null` 摘要和 `deleted` 为 `true`。关闭前自动复核最终编号、图题与图源（失序报行号与预期值，不静默偷改），并将已处理材料与最终引用图快照随 `record.json` 存盘供下轮对比。只有有效采纳或未决行为变化才标 `needs_engineering_recheck`，不凭 `kind` 误判。收口交代变化项、重要不变项及理由、未决对象、接手人与复核义务：本地 `closed` 不代表工程已验或平台签收，关闭不授权施工或上传。`usage` 未结算只修原因并按同编号再 `close`，不重做业务。
 
 核实 `inputs` 回件 `before` 与现场相同后，才可用 `view --feature <原单> [--request-file <原请求>] --mode prepare --id <图号>` 准备选中图。图号或原件变化先停写并重核。按同图读法制作和校验，再按 ID 切换。读回实际形态、改动文件和未改项，按下述 `close` 办理。仅看图无需更新。
 
@@ -61,5 +61,13 @@
 ```
 
    按 `prepare` 返回的每条 `route` 办理 `feedback`：仅当 `route` 为 `original_request`（如行为变化或需原责任方核定）时才须附原决定方独立依据 `authority`；被评底稿或版本不符时保留冲突与原件，不得绕过。
+
+3. **独立作者候选与编号重排（含异段人改并存）**：先从 `inputs` 回件读取 `before["AR/story.md"]`（前像 B 摘要）与 `candidate_dir`（`AR/story-src/updates/<本轮编号>/candidates`）；以冻结前像 B 在 `<candidate_dir>/story.md` 编辑作者改动 A，如需确定性重排可执行：
+
+```text
+node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" update --feature <原单> --update-id <本轮编号> --action prepare --renumber --candidate "<candidate_dir>/story.md" --json
+```
+
+   作者核现场未冲突后将改动合入 `AR/story.md`，再在 `close` 的 `--data` 中对 `"AR/story.md"` 传 `author_candidate`（指向 `<candidate_dir>/story.md`）与 `base_sha256`（前像 B 摘要），后续若 `restore` 则以 A 为共同基准逆向应用 `(A → B)`，撤回作者改动而逐字节保留异段人改。
 
 用户明确撤回这轮本地更新才用原编号执行 `restore`。若仅留有前像而尚无本轮已确认的写后归属，`restore` 返回 `restore_blocked` 及逐文件前像与现场差异，不自动覆盖未知改动，也不做成功关闭或记账。撤回先跳过围栏内的标题与空行，同时核保留正文中的图片链接与普通 Markdown 相对链接（保留仍被引用的图、源与依赖，清理已授权删除且无人引用的文件）。发生冲突时对照 `AR/story-src/updates/<本轮编号>/record.json` 与现场处理，不访问远端；恢复远端正文另走 `/story restore`。
