@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
-import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
+import { markdownLinks, maskNonVisibleLines } from '../../../../hooks/shared/markdown-links.mjs';
 import { parseDocument, storySections, placeholderProblems, pendingChapters } from './story-doc.mjs';
 import { validateDraftFigureSources, validateDraftFigureSourcesInMemory } from './figures.mjs';
 
@@ -11,9 +11,7 @@ function escapeRegex(s) {
 
 function visibleAcceptanceText(sectionText) {
   const doc = parseDocument(sectionText ?? '');
-  const unfenced = doc.lines.filter((_, i) => !doc.fenced.has(i)).join('\n');
-  // 去掉 HTML 注释中的不可见文本，仅在读者可见的正文内容中核对验收编号
-  return unfenced.replace(/<!--[\s\S]*?-->/g, '');
+  return maskNonVisibleLines(doc.lines, doc.fenced, { maskInlineCode: false }).join('\n');
 }
 
 function acceptanceSectionContainsId(sectionText, id) {
@@ -105,7 +103,8 @@ export function checkStoryInMemory({
     unverified.push(entry);
   };
 
-  doc.lines.forEach((line, i) => {
+  const visibleForLinks = maskNonVisibleLines(doc.lines, doc.fenced, { maskInlineCode: true });
+  visibleForLinks.forEach((line, i) => {
     if (doc.fenced.has(i)) return;
     const parsedLine = markdownLinks(line);
     for (const bad of parsedLine.bad) {
@@ -180,7 +179,8 @@ export function checkFile(paths, applicableIds, display) {
   const doc = parseDocument(fs.readFileSync(paths.storyPath, 'utf8'), contract.chapters);
   const images = [];
   const materialLinks = [];
-  doc.lines.forEach((line, i) => {
+  const visibleForLinks = maskNonVisibleLines(doc.lines, doc.fenced, { maskInlineCode: true });
+  visibleForLinks.forEach((line, i) => {
     if (doc.fenced.has(i)) return;
     const links = markdownLinks(line);
     for (const bad of links.bad) {

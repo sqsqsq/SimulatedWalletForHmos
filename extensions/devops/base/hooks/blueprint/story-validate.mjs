@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
 import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
-import { markdownLinks } from '../shared/markdown-links.mjs';
+import { markdownLinks, maskNonVisibleLines } from '../shared/markdown-links.mjs';
 import { parseDocument, renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
 
 const waiting = (reason, unlock_condition) => ({ status: 'waiting', reason, unlock_condition });
@@ -78,9 +78,9 @@ function checkInternalAnchors(storyText) {
     if (bare) validSlugs.add(bare);
   }
   const broken = [];
-  doc.lines.forEach((line, i) => {
+  const maskedLines = maskNonVisibleLines(doc.lines, doc.fenced, { maskInlineCode: true });
+  maskedLines.forEach((stripped, i) => {
     if (doc.fenced.has(i)) return;
-    const stripped = line.replace(/(`+)[^`]*?\1/g, m => ' '.repeat(m.length));
     for (const link of markdownLinks(stripped).links) {
       if (link.image || !link.target.startsWith('#')) continue;
       let anchor = link.target.slice(1);

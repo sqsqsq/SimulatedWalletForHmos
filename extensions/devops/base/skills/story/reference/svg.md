@@ -32,7 +32,19 @@
 
 例如，资料不全退回填写，审批要求复核退回核对。原图的往返标签挤在一起时，可把填写、核对、审批、办结从左到右排开。上方回线从核对指向填写，标明资料不全。下方回线从审批指向核对，标明需复核。读者能分辨谁重新填写、谁只需复核。也可以保留纵向主线，把两条回路分置左右，关键是不能合并两个出口。
 
-对照同号正式图源制作 SVG（随正文发布的增强图放 `AR/figures/publish/<id>.svg`，正文引用 `figures/publish/<id>.svg`；已有旧路径 `AR/figures/<id>.svg` 保持原位识别、不自动挪图）。根元素用 SVG 命名空间，`viewBox` 宽高为正，禁用外链与 `<script>`，外部依赖限 `AR/` 内相对路径并列入写集。受管写作时用 `story-local-tool` 一次生成绑定图源摘要的正式 SVG 与 `AR/story-src/views/<id>.png` 查看件；无权增加文件或无本地渲染器时保留正文并交代限制。
+对照同号正式图源制作 SVG（随正文发布的增强图放 `AR/figures/publish/<id>.svg`，正文引用 `figures/publish/<id>.svg`；已有旧路径 `AR/figures/<id>.svg` 保持原位识别、不自动挪图）。根元素用 SVG 命名空间，`viewBox` 宽高为正，禁用外链与 `<script>`，外部依赖限交付范围（`AR/`）内获准相对路径并列入写集。
+
+## 工具分支示范
+
+`<前缀>` 为签发正文路径去掉末尾 `/AR/story.md`（独立维护时取 `view --mode status` 的 `feature_dir`）。先按实际需要与本机渲染条件二选一，不将 PNG 查看件设为完成增强 SVG 的前提：
+
+1. **默认分支（仅产出带同版图源绑定的正式 SVG，无 `sharp` 亦可交付）**：
+   - 原生 `story_tool` 可用时：`story_tool("story-local-tool", ["<前缀>/AR/story-src/figures/<id>.svg", "<前缀>/AR/story-src/figures/<id>.mmd"], "<前缀>/AR/figures/publish/<id>.svg")`
+   - 无原生 `story_tool` 且获准执行命令时：
+   ```text
+   node "<ext>/devops/base/hooks/blueprint/story-tool.mjs" --output-root "<前缀>" --input "<前缀>/AR/story-src/figures/<id>.svg" --input "<前缀>/AR/story-src/figures/<id>.mmd" --output "<前缀>/AR/figures/publish/<id>.svg" --allowed-write "<前缀>/AR/figures/publish/<id>.svg"
+   ```
+2. **可选分支（确需同宽查看件且本地 `sharp` 可用时，附加同版 PNG 输出）**：在上面的输出列表中增加 `<前缀>/AR/story-src/views/<id>.png`（命令模式下同步追加 `--output` 与 `--allowed-write`）。缺本地渲染器时不下载依赖、不写占位 PNG，改为仅执行默认分支并交代未实看范围。
 
 把原图和新图放在相同阅读宽度，带着同一个问题逐支实看。对照邻文，核角色、起点、箭头落点、例外、交叉、标签遮挡、裁切和回切后的可编辑性。增益不足就保留更清楚的形态。不能渲染或只看到部分图时，逐处说明已核的源码和仍看不到的分支或画面，不能宣称视觉改善。
 
@@ -44,11 +56,7 @@
 
 - `inline` 表示普通围栏可读，图号为拟用值。只查看到此即止。首次增强先按[更新方法](../phases/update.md)用 `inputs` 留存本轮写前实物，再把查询命令中的 `status` 换成 `prepare --id <图号>` 建立标记和源镜像。不能先 `prepare` 再补备份。
 - 已准备且只需切换时，核对图号、授权与同版绑定，用同一命令换成 `svg --id <图号>` 或 `mermaid --id <图号>`（`toggle` 在两种形态间切换）。遇 `source-drift`（正文与镜像不一致）时，普通 `prepare --id` 仅报双方差异与写集、**绝不静默覆盖人改镜像**；先核双方内容与摘要，再显式用 `prepare --id <图号> --sync story` 或 `--sync mirror`（可附 `--expected-story-sha` / `--expected-mirror-sha` 防并发改写）同步，且旧 SVG 自动标为 `svg-stale` 不得沿用或归档。缺少同版源绑定的旧图会标为 `svg-unbound`（均保留旧图供对照且不能自动切入），须生成同版显示件后再切换。
-- 独立维护中实际改图或重制同版显示件时，先将需要落盘的显示件与查看件列入本轮 `update inputs` 的 `targets`，再从工程根运行同一本地工具脚本（把 `status` 的 `feature_dir` 与图号 `<id>` 代入，仅对本次获准 `targets` 内的确切落盘文件逐一传 `--allowed-write`），一次产出带同版图源绑定的正式显示 SVG 与 PNG 查看件，同宽对读后再切入 `svg`：
-
-```text
-node "<ext>/devops/base/hooks/blueprint/story-tool.mjs" --output-root "<feature_dir>" --input "<feature_dir>/AR/story-src/figures/<id>.svg" --input "<feature_dir>/AR/story-src/figures/<id>.mmd" --output "<feature_dir>/AR/figures/publish/<id>.svg" --output "<feature_dir>/AR/story-src/views/<id>.png" --allowed-write "<feature_dir>/AR/figures/publish/<id>.svg" --allowed-write "<feature_dir>/AR/story-src/views/<id>.png"
-```
+- 独立维护中实际改图或重制同版显示件时，先将需要落盘的显示件（以及确需且可渲染时的查看件）列入本轮 `update inputs` 的 `targets`，再按上方[工具分支示范](#工具分支示范)的命令分支执行，核实后切入 `svg`。
 
 - `source-conflict` 或图号失效时保住现场，重查 `status`，核实文件归属和本次写集。块内容损坏时普通 `prepare --id` 不擅自覆盖正文；仅在核实镜像且取得明确恢复许可后带 `--recover-mirror` 重建。
 - 校验单个 SVG 结构可从工程根代入 `status` 的 `feature_dir`、`paths.svg` 和 `id`，运行：

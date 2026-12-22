@@ -44,3 +44,66 @@ export function markdownTarget(file) {
   const s = String(file ?? '').replace(/[%#?<>]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
   return /[\s()]/.test(s) ? `<${s}>` : s;
 }
+
+/**
+ * 统一遮蔽不可见 Markdown 区域（围栏行、单行/多行 HTML 注释，及可选的行内代码段），
+ * 逐行保持原始行号与列偏移，避免注释、围栏或行内示例产生假标题、假链接或假验收覆盖。
+ */
+export function maskNonVisibleLines(lines, fencedSet = new Set(), { maskInlineCode = true } = {}) {
+  const out = [];
+  let inComment = false;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = String(lines[i] ?? '');
+    if (fencedSet?.has?.(i)) {
+      out.push(' '.repeat(raw.length));
+      continue;
+    }
+    const chars = raw.split('');
+    let idx = 0;
+    while (idx < raw.length) {
+      if (inComment) {
+        const end = raw.indexOf('-->', idx);
+        if (end < 0) {
+          for (let k = idx; k < raw.length; k++) chars[k] = ' ';
+          idx = raw.length;
+        } else {
+          for (let k = idx; k < end + 3; k++) chars[k] = ' ';
+          inComment = false;
+          idx = end + 3;
+        }
+        continue;
+      }
+      if (raw[idx] === '`') {
+        let ticks = 1;
+        while (raw[idx + ticks] === '`') ticks++;
+        const delim = '`'.repeat(ticks);
+        const close = raw.indexOf(delim, idx + ticks);
+        if (close >= 0) {
+          const end = close + ticks;
+          if (maskInlineCode) {
+            for (let k = idx; k < end; k++) chars[k] = ' ';
+          }
+          idx = end;
+          continue;
+        }
+        idx += ticks;
+        continue;
+      }
+      if (raw.startsWith('<!--', idx)) {
+        const end = raw.indexOf('-->', idx + 4);
+        if (end < 0) {
+          for (let k = idx; k < raw.length; k++) chars[k] = ' ';
+          inComment = true;
+          idx = raw.length;
+        } else {
+          for (let k = idx; k < end + 3; k++) chars[k] = ' ';
+          idx = end + 3;
+        }
+        continue;
+      }
+      idx += 1;
+    }
+    out.push(chars.join(''));
+  }
+  return out;
+}

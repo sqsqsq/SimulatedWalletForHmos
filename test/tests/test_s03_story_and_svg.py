@@ -1071,6 +1071,125 @@ class StoryDraft(unittest.TestCase):
             self.assertTrue(pc_json["numbering"]["changed"])
             self.assertEqual(1, len(pc_json["numbering"]["gaps"]))
 
+    def test_s04_r04_r10_r12_visible_text_duplicate_numbering_ambiguous_candidates_and_svg_first_guide(self):
+        """S04/R04/R10/R12：同层重复编号无跳级、图题改序与唯一内链、注释与行内假链/假标题/假验收、同名子节歧义候选及单处 SVG-first 示范。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+
+            # 1) R12：工具分支示范仅保留在 reference/svg.md 一处，默认仅产出正式 SVG，不把 PNG 写成完成增强的唯一前提
+            write_md = (root / "doc/extensions/devops/base/skills/story/phases/story-write.md").read_text(encoding="utf8")
+            svg_md = (root / "doc/extensions/devops/base/skills/story/reference/svg.md").read_text(encoding="utf8")
+            self.assertIn("../reference/svg.md#工具分支示范", write_md)
+            self.assertNotIn("views/flow.png", write_md, "story-write.md 不应重复强制 SVG+PNG 成对调用示例")
+            self.assertIn("## 工具分支示范", svg_md)
+            self.assertIn("无 `sharp` 亦可交付", svg_md)
+            self.assertIn("仅产出带同版图源绑定的正式 SVG", svg_md)
+
+            # 2) R04/R10：同层重复编号（无跳级）、图题顺序改序、注释/行内代码/ASCII 内假标题与假链接、自然业务数字、跨章同名节候选列表
+            story_md = (
+                "# 测试故事\n"
+                "## 5. 业务流程\n"
+                "正向参考 [重试说明](#51-重试流程) 与 [二号流程](#54-回查流程)，以及同名 [异常处理](#异常处理)。\n"
+                "<!-- 多行注释内的假内容：\n"
+                "### 5.9 注释伪标题\n"
+                "假链 [勿改](#54-回查流程) 与假断链 [坏链](missing-in-comment.md)\n"
+                "![图 9-9 注释伪图](figures/ghost.svg)\n"
+                "-->\n"
+                "行内代码示例 `[勿改行内](#54-回查流程)` 与 `[假文件](missing-in-code.md)` 不得被改写。\n"
+                "### 5.1 提交申请\n"
+                "#### 异常处理\n"
+                "### 5.1 重试流程\n"
+                "```text\n"
+                "### 5.1 ASCII 内伪标题\n"
+                "图 5-9 ASCII 假图\n"
+                "```\n"
+                "### 5.4 回查流程\n"
+                "**图 5-4 核验流程**\n"
+                "```mermaid\n"
+                "flowchart LR\n"
+                "A-->B\n"
+                "```\n"
+                "![图 5-1 总览图](figures/publish/overview.svg)\n"
+                "### 5G切换说明\n"
+                "## 6. 功能说明\n"
+                "#### 异常处理\n"
+                "### 6.2 实际首节\n"
+                "## 8. 验收\n"
+                "<!-- AC-HIDDEN-IN-COMMENT -->\n"
+                "可见验收项：`AC-VISIBLE`。\n"
+            )
+            acc_draft = DRAFT.replace("AC-001", "<!-- AC-HIDDEN-IN-COMMENT -->\n<!-- [坏链](missing-in-comment.md) -->\n`[假文件](missing-in-code.md)`\n可见验收项：`AC-VISIBLE`。")
+            res = native(root, r"""
+              const { pathToFileURL } = require('node:url');
+              (async () => {
+                const docMod = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/story-doc.mjs')).href);
+                const chkMod = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/story-check.mjs')).href);
+                const r = docMod.renumberStory(args[0]);
+                const parsed = docMod.parseDocument(args[0]);
+                const chkHidden = chkMod.checkStoryInMemory({
+                  storyText: args[1],
+                  storyPath: 'AR/story.md',
+                  providedFiles: new Map(),
+                  applicableIds: ['AC-HIDDEN-IN-COMMENT', 'AC-VISIBLE'],
+                });
+                console.log(JSON.stringify({ r, headings: parsed.headings.map(h => h.raw), chkHidden }));
+              })().catch(e => { console.error(e); process.exitCode = 1; });
+            """, story_md, acc_draft)
+            r = res["r"]
+            out = r["text"]
+            # 注释与 ASCII 伪标题均不进入 headings
+            self.assertNotIn("5.9 注释伪标题", res["headings"])
+            self.assertNotIn("5.1 ASCII 内伪标题", res["headings"])
+            # 同层重复 5.1（无跳级）被确定性检出并重排为 5.2，5.4 -> 5.3，5G 保留
+            self.assertIn("### 5.1 提交申请", out)
+            self.assertIn("### 5.2 重试流程", out)
+            self.assertIn("### 5.3 回查流程", out)
+            self.assertIn("### 5.4 5G切换说明", out)
+            self.assertIn("### 6.1 实际首节", out)
+            self.assertTrue(any(c["kind"] == "heading" and "5.2 重试流程" in c["after"] for c in r["changes"]), r["changes"])
+            # 图题按实际可见顺序重排：Mermaid 为图 5-1，图片为图 5-2；注释内假图与 ASCII 假图均不动
+            self.assertIn("**图 5-1 核验流程**", out)
+            self.assertIn("![图 5-2 总览图](figures/publish/overview.svg)", out)
+            self.assertIn("![图 9-9 注释伪图](figures/ghost.svg)", out)
+            self.assertIn("图 5-9 ASCII 假图", out)
+            # 可见正文唯一内链同步；注释内与行内代码假链绝不改写；同名歧义内链保留并附候选位置
+            self.assertIn("[重试说明](#52-重试流程)", out)
+            self.assertIn("[二号流程](#53-回查流程)", out)
+            self.assertIn("假链 [勿改](#54-回查流程)", out)
+            self.assertIn("`[勿改行内](#54-回查流程)`", out)
+            self.assertIn("[异常处理](#异常处理)", out)
+            self.assertEqual(2, len(r["updated_links"]), r["updated_links"])
+            # 第 6 章的 #### 异常处理 缺 H3 父节（跳级 gap），第 5 章的 #### 异常处理 变成 5.1.1 异常处理
+            # 且注释/行内代码的假链接不被 checkStoryInMemory 误报为缺文件或断链
+            unv_targets = {u["target"] for u in res["chkHidden"]["unverified_not_in_input"]}
+            self.assertNotIn("missing-in-comment.md", unv_targets)
+            self.assertNotIn("missing-in-code.md", unv_targets)
+            # 注释里的 AC-HIDDEN-IN-COMMENT 不算验收覆盖，可见行内代码 `AC-VISIBLE` 算有效覆盖
+            probs = res["chkHidden"]["problems"]
+            self.assertTrue(any("AC-HIDDEN-IN-COMMENT" in p for p in probs), probs)
+            self.assertFalse(any("AC-VISIBLE" in p for p in probs), probs)
+
+            # 3) 跨章两个合法同名子节（无跳级）-> ambiguous_links 报告原行与两个候选，绝不跨章一律替换
+            amb_md = (
+                "## 5. 流程\n"
+                "查看 [通用异常](#异常处理)。\n"
+                "### 异常处理\n"
+                "## 6. 功能\n"
+                "### 异常处理\n"
+            )
+            amb_res = native(root, r"""
+              const { pathToFileURL } = require('node:url');
+              import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/story-doc.mjs')).href)
+                .then(({ renumberStory }) => console.log(JSON.stringify(renumberStory(args[0]))));
+            """, amb_md)
+            self.assertEqual([], amb_res["gaps"])
+            self.assertIn("### 5.1 异常处理", amb_res["text"])
+            self.assertIn("### 6.1 异常处理", amb_res["text"])
+            self.assertIn("[通用异常](#异常处理)", amb_res["text"], "跨章同名歧义锚点不得被跨章自动替换")
+            self.assertEqual(1, len(amb_res["ambiguous_links"]), amb_res["ambiguous_links"])
+            self.assertEqual(2, len(amb_res["ambiguous_links"][0]["candidates"]), amb_res["ambiguous_links"])
+
     def test_s05_story_validate_protocol_coordinator_entries_and_dependency_invalidation(self):
         """S05：story.validate@1 生产动作、entries --purpose validation、bound/none/from_sources、counterexample vs missing_evidence、依赖改版失效与协调器真闭环。"""
         with tempfile.TemporaryDirectory() as tmp:
