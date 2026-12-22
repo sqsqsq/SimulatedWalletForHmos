@@ -1428,6 +1428,58 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
             self.assertEqual([("s1", "text_mention_only"), ("s2", "text_mention_only")],
                              [(f["call_id"], f["access"]) for f in iso["mentions_only"]], iso)
 
+    def test_s08_native_invocations_dedup_waiting_not_passed_and_no_unknown_as_zero(self) -> None:
+        """S08：原生出版/design-result 调用按 (request_file, role, invoke_id) 去重，分开派发/启动/有效终答/末版签收/独立会话/重复交回；两轮 waiting 不计通过；缺证/损坏为未知不填 0。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+
+            # 1) 同会话不同调用 + 重复日志 + 发出未收 + 两轮 waiting 不计通过
+            run1 = base / "run-1"
+            pub_dir = run1 / "native-requests" / "req-a"
+            pub_dir.mkdir(parents=True)
+            (pub_dir / "publication.json").write_text(json.dumps({
+                "decision": {"required": True},
+                "draft": {"status": "waiting", "document": {"path": "AR/story.md", "sha256": "a" * 64}},
+                "author": {"invoke_id": "inv-a1", "provider_session_id": "sess-shared"},
+                "review": {"invoke_id": "inv-v1", "provider_session_id": "sess-v", "verdict": {"status": "needs_revision", "findings": []}},
+                "invocations": [
+                    {"role": "design-publication-author", "invoke_id": "inv-a1", "provider_session_id": "sess-shared", "status": "waiting"},
+                    {"role": "design-publication-author", "invoke_id": "inv-a2", "provider_session_id": "sess-shared", "status": "waiting"},
+                ],
+            }, ensure_ascii=False), encoding="utf-8")
+            events = [
+                {"type": "agent_invoke_start", "request_file": "req-a", "role": "design-publication-author", "invoke_id": "inv-a1", "provider_session_id": "sess-shared"},
+                {"type": "agent_invoke_start", "request_file": "req-a", "role": "design-publication-author", "invoke_id": "inv-a3", "provider_session_id": "sess-shared"},
+            ]
+            d1 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run1, events=events)["delegations"]
+            n1 = d1["native_invocations"]
+            self.assertEqual("known", n1["status"], n1)
+            self.assertEqual(4, n1["dispatched"], f"inv-a1/a2/a3 + inv-v1 共 4 个不同调用：{n1}")
+            self.assertEqual(2, n1["unique_sessions"], f"同会话 3 次调用仍仅计 1 个作者会话 + 1 个审读会话：{n1}")
+            self.assertGreaterEqual(n1["duplicate_deliveries"], 2, "重复日志与同调用回件须单列重复次数")
+            self.assertEqual(0, n1["accepted_final"], "两轮 waiting 与 needs_revision 绝不计末版签收通过")
+            self.assertEqual(1, n1["final_replies"], "仅 inv-v1 交回了有效终答(needs_revision)，inv-a3 发出未收不计终答")
+
+            # 2) 明确无义务 (required=false) -> not_applicable
+            run2 = base / "run-2"
+            p2 = run2 / "native-requests" / "req-none"
+            p2.mkdir(parents=True)
+            (p2 / "publication.json").write_text(json.dumps({"decision": {"required": False}}), encoding="utf-8")
+            d2 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run2)["delegations"]
+            self.assertEqual("not_applicable", d2["native_invocations"]["status"])
+
+            # 3) 采集失败 / 损坏 JSON -> status=unknown 且计数全为 None（不填 0）
+            run3 = base / "run-3"
+            p3 = run3 / "native-requests" / "req-bad"
+            p3.mkdir(parents=True)
+            (p3 / "publication.json").write_text("{corrupt json", encoding="utf-8")
+            d3 = measure_run.native_delegations({"present": False, "read": [], "problems": []}, run_dir=run3)["delegations"]
+            n3 = d3["native_invocations"]
+            self.assertEqual("unknown", n3["status"], n3)
+            self.assertIsNone(n3["dispatched"])
+            self.assertIsNone(n3["accepted_final"])
+            self.assertTrue(n3["problems"])
+
 
 if __name__ == "__main__":
     unittest.main()

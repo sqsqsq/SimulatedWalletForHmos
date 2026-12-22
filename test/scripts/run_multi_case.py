@@ -7668,42 +7668,62 @@ def write_case_observation_record(suite: dict[str, Any],
                 else:
                     lines.append(f"- 隔离越界：未检出外部访问（仅提及路径文字 {len(iso.get('mentions_only') or [])} 条）")
             deleg = m.get("delegations")
+            def _fmt_cnt(val: Any) -> str:
+                return "未知" if val is None else str(val)
             if deleg is None:
                 lines.append("- 派审统计：未知（未保全原生会话原件，不按 0 记）")
-            elif deleg.get("delegation_counts_known") is False and not deleg.get("items"):
-                probs = list(deleg.get("problems") or [])
-                why = "；".join(probs[:3]) if probs else "仅余 manifest.json，缺少可读父会话原件"
-                lines.append(f"- 派审统计：未知（原生父会话不可读或缺失，不按 0 记：{why}）")
             else:
-                q_unk = int(deleg.get("questioning_unknown_settled") or 0)
-                s_unk = int(deleg.get("story_review_unknown_settled") or 0)
-                st_cnt = int(deleg.get("stage_verifier_dispatches") or 0)
-                st_set = int(deleg.get("stage_verifier_settled") or 0)
-                unres = int(deleg.get("unresolved_dispatches") or 0)
-                probs = list(deleg.get("problems") or [])
-                q_part = f"蓝图质询派发 {deleg.get('questioning_dispatches', 0)} 次（收尾 {deleg.get('questioning_settled', 0)}"
-                if q_unk:
-                    q_part += f"，未确认收尾 {q_unk}"
-                q_part += "）"
-                s_part = (
-                    f"Story 独审派发 {deleg.get('story_review_dispatches', 0)} 次、不同对象 {deleg.get('story_review_objects', 0)} 个、"
-                    f"预期报告 {deleg.get('story_review_expected_reports', 0)} 份、实际已核报告 {deleg.get('story_review_actual_reports', 0)} 份、"
-                    f"已收尾 {deleg.get('story_review_settled', 0)} 次、完整可核回复 {deleg.get('story_review_full_replies', 0)} 份"
-                )
-                if s_unk:
-                    s_part += f"、未确认收尾 {s_unk} 次"
-                extra = []
-                if deleg.get("delegation_counts_known") is False:
-                    extra.append("部分父会话不可读，计数仅含已读会话")
-                if st_cnt:
-                    extra.append(f"阶段审查 {st_cnt} 次（收尾 {st_set}）")
-                if unres:
-                    extra.append(f"未识别派发 {unres} 次（保留原件不确定性）")
-                if deleg.get("non_dispatch_messages"):
-                    extra.append(f"忽略非派发通信 {len(deleg.get('non_dispatch_messages') or [])} 条")
-                if probs:
-                    extra.append(f"原件问题 {len(probs)} 项")
-                lines.append(f"- 派审统计：{q_part}；{s_part}" + (f"（{'；'.join(extra)}）" if extra else ""))
+                ninv = deleg.get("native_invocations")
+                if isinstance(ninv, dict):
+                    nst = ninv.get("status")
+                    if nst == "unknown":
+                        n_why = "；".join((ninv.get("problems") or [])[:3]) or "原生请求原件损坏或缺失"
+                        lines.append(f"- 原生调用统计：未知（不按 0 记：{n_why}）")
+                    elif nst == "not_applicable":
+                        lines.append("- 原生调用统计：不适用（原请求明确无成文或委派义务）")
+                    else:
+                        lines.append(
+                            f"- 原生调用统计：派发 {_fmt_cnt(ninv.get('dispatched'))} 次、"
+                            f"启动 {_fmt_cnt(ninv.get('started'))} 次、"
+                            f"有效终答 {_fmt_cnt(ninv.get('final_replies'))} 份、"
+                            f"末版签收 {_fmt_cnt(ninv.get('accepted_final'))} 份、"
+                            f"独立会话 {_fmt_cnt(ninv.get('unique_sessions'))} 个、"
+                            f"重复交回 {_fmt_cnt(ninv.get('duplicate_deliveries'))} 次"
+                        )
+                if deleg.get("delegation_counts_known") is False and not deleg.get("items"):
+                    probs = list(deleg.get("problems") or [])
+                    why = "；".join(probs[:3]) if probs else "缺少可读历史父会话原件"
+                    lines.append(f"- 历史派审统计：未知（原生父会话不可读或缺失，不按 0 记：{why}）")
+                else:
+                    q_unk = deleg.get("questioning_unknown_settled")
+                    s_unk = deleg.get("story_review_unknown_settled")
+                    st_cnt = deleg.get("stage_verifier_dispatches")
+                    st_set = deleg.get("stage_verifier_settled")
+                    unres = deleg.get("unresolved_dispatches")
+                    probs = list(deleg.get("problems") or [])
+                    q_part = f"蓝图质询派发 {_fmt_cnt(deleg.get('questioning_dispatches'))} 次（收尾 {_fmt_cnt(deleg.get('questioning_settled'))}"
+                    if q_unk:
+                        q_part += f"，未确认收尾 {q_unk}"
+                    q_part += "）"
+                    s_part = (
+                        f"Story 独审派发 {_fmt_cnt(deleg.get('story_review_dispatches'))} 次、不同对象 {_fmt_cnt(deleg.get('story_review_objects'))} 个、"
+                        f"预期报告 {_fmt_cnt(deleg.get('story_review_expected_reports'))} 份、实际已核报告 {_fmt_cnt(deleg.get('story_review_actual_reports'))} 份、"
+                        f"已收尾 {_fmt_cnt(deleg.get('story_review_settled'))} 次、完整可核回复 {_fmt_cnt(deleg.get('story_review_full_replies'))} 份"
+                    )
+                    if s_unk:
+                        s_part += f"、未确认收尾 {s_unk} 次"
+                    extra = []
+                    if deleg.get("delegation_counts_known") is False:
+                        extra.append("部分父会话不可读，计数仅含已读会话")
+                    if st_cnt:
+                        extra.append(f"阶段审查 {st_cnt} 次（收尾 {_fmt_cnt(st_set)}）")
+                    if unres:
+                        extra.append(f"未识别派发 {unres} 次（保留原件不确定性）")
+                    if deleg.get("non_dispatch_messages"):
+                        extra.append(f"忽略非派发通信 {len(deleg.get('non_dispatch_messages') or [])} 条")
+                    if probs:
+                        extra.append(f"原件问题 {len(probs)} 项")
+                    lines.append(f"- 派审统计：{q_part}；{s_part}" + (f"（{'；'.join(extra)}）" if extra else ""))
         except Exception as exc:  # noqa: BLE001
             lines.extend(["", "## 隔离边界与审阅观测（只读回放）", "", f"- 回放失败（保留现场）：`{exc}`"])
     lines.extend([

@@ -101,6 +101,7 @@ def observe_native(
     feature: str | None = None,
     run_id: str | None = None,
     source_requests: tuple[str, ...] = (),
+    publication_requests: tuple[str, ...] = (),
     story_initiated: bool = False,
     expected_results: list[str] | tuple[str, ...] | None = None,
 ) -> dict:
@@ -112,6 +113,8 @@ def observe_native(
         extra.extend(["--run-id", run_id])
     for request in source_requests:
         extra.extend(["--source-request", request])
+    for request in publication_requests:
+        extra.extend(["--publication-request", request])
     if story_initiated:
         extra.append("--story-initiated")
     if expected_results:
@@ -471,9 +474,11 @@ def _init_source(root: Path, features_dir: str, cmd: list[str], feature: str,
     direct = (explicit == locator if explicit else
               "/" in locator or (not locator.startswith("AR") and (root / locator).exists()))
     subject = (root / locator).resolve().name if direct else locator
+    output = _argument(cmd, "--out")
     if not data:
         raise ValueError(f"缺少 init {locator} 的完整回件")
-    if subject != feature or data.get("feature") != feature:
+    dir_only_with_out = bool(direct and not explicit and output and data.get("feature") is None)
+    if subject != feature or (not dir_only_with_out and data.get("feature") != feature):
         raise ValueError(f"本次 init 身份不符：实参 {locator}，回件 {data.get('feature')}，本单 {feature}")
     if data.get("locator", locator).replace("\\", "/") != locator:
         raise ValueError("取件回件来源与实参不符")
@@ -485,7 +490,6 @@ def _init_source(root: Path, features_dir: str, cmd: list[str], feature: str,
     if data.get("mode") != mode:
         raise ValueError("取件渠道与本次指认不符")
     source = (root / directory if directory else root / features_dir / feature / "inbox").resolve()
-    output = _argument(cmd, "--out")
     return mode, (root / output).resolve() if output else None, source
 
 
@@ -835,19 +839,22 @@ def observe(
     product_work_remaining, unknown, available_next, blueprint_id, blueprint, units, delivery?, materials?}`。"""
     blueprint = blueprint_of(root, features_dir, feature, case)
     phases = responsible_phases(end_at, start_phase)
-    requests = []
+    source_requests: list[str] = []
+    publication_requests: list[str] = []
     for cmd, data in batches or ():
         ref = data.get("request_file")
         if not isinstance(ref, str) or not (root / ref).resolve().is_relative_to(root.resolve()):
             continue
+        norm_ref = (root / ref).resolve().relative_to(root.resolve()).as_posix()
         if "--deliver-publication" in cmd:
-            if end_at["kind"] in ("story", "delivery") and not run_id:
-                requests.append((root / ref).resolve().relative_to(root.resolve()).as_posix())
+            if not run_id:
+                publication_requests.append(norm_ref)
         elif end_at["kind"] == "source_only":
-            requests.append(ref)
+            source_requests.append(norm_ref)
     native = observe_native(
         root, blueprint or "", phases, settle=settle, feature=feature, run_id=run_id,
-        source_requests=tuple(requests),
+        source_requests=tuple(source_requests),
+        publication_requests=tuple(publication_requests),
         story_initiated=end_at["kind"] == "story",
     )
     if assembly is not None and any(not assembly.get(k) or assembly[k] != (native.get("framework_pin") or {}).get(k)

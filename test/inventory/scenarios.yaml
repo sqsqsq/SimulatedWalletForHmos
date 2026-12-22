@@ -80,6 +80,7 @@ scenarios:
   layer: L2
   nodes:
   - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_car_key_sharing_local_acquire_docx_media_and_init_stop
+  - test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_r8_2_materialization_origin_standalone_images_and_split_fidelity
   - test_material_delivery.py::MarkdownKeepsItsPictures::test_a_new_picture_reaches_the_top_of_the_reading_chain
   - test_material_delivery.py::SupplementForImagesOnlyLeavesTheTextAlone::test_the_text_is_not_adopted_the_figure_lands_and_version_moves
 - id: S1-4
@@ -245,6 +246,9 @@ scenarios:
   - test_s06_update_and_usage.py::Update::test_edition_inputs_and_request_boundaries
   - test_s03_story_and_svg.py::StoryDraft::test_full_design_uses_its_own_admitted_acceptance
   - test_s03_story_and_svg.py::StoryDraft::test_only_this_requests_formal_ids_reach_the_local_check
+  - test_s03_story_and_svg.py::StoryDraft::test_r8_1_check_reuses_detail_and_distinguishes_standalone_unreviewed_verified_drift_ambiguous
+  - test_s03_story_and_svg.py::StoryDraft::test_r8_3_8_4_chapters_guides_and_story_tool_scratch_helpers
+  - test_s03_story_and_svg.py::StoryDraft::test_s05_story_validate_protocol_coordinator_entries_and_dependency_invalidation
 - id: S7-2
   stage: S7
   title: 图的损坏、失鲜与阅读态
@@ -324,6 +328,7 @@ scenarios:
   - test_s04_review_and_publish.py::NativePublication::test_verified_receipt_and_pending_recovery
   - test_s04_review_and_publish.py::ChannelBoundary::test_backup_failure_identical_and_absent
   - test_s04_review_and_publish.py::ChannelBoundary::test_feedback_transfers_original_message
+  - test_s04_review_and_publish.py::ChannelBoundary::test_7_6_archive_story_preserves_safe_recovery_adapter_missing_reason
 - id: S11-2
   stage: S11
   title: 恢复与冲突
@@ -353,6 +358,8 @@ scenarios:
   nodes:
   - test_usage_entries.py::StoryCommandsRecordUse::test_an_update_round_runs_from_inputs_begin_to_closing
   - test_usage_entries.py::StoryCommandsRecordUse::test_late_settlement_keeps_completion_version_and_last_actor
+  - test_usage.py::WriteProtection::test_7_5_real_producer_reports_strict_r05_and_no_settlement_clock
+  - test_usage.py::WriteProtection::test_s07_update_completion_preserved_when_start_missing_and_unattributable_rejected
 - id: S12-2
   stage: S12
   title: 写保护与失败收敛
@@ -382,6 +389,7 @@ scenarios:
   - test_multi_case_cli.py::S07NeutralObservationAndUserChoiceTests::test_s01_cases_zero_leak_and_phase_state_and_measure_run_31_events
   - test_run_measurement.py::GateConclusionsAreCountedByKind::test_gate_conclusions_are_counted_by_kind_and_unknown_when_truncated
   - test_run_measurement.py::S07DelegationAndObservationTests::test_s16_progress_query_with_paths_and_damaged_or_manifest_only_parent_unknown
+  - test_run_measurement.py::S01MeasurementAndAttributionTests::test_s08_native_invocations_dedup_waiting_not_passed_and_no_unknown_as_zero
 - id: S13-2
   stage: S13
   title: 隔离与越界归因

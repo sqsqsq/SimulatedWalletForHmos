@@ -156,7 +156,9 @@ rules:
       - "extensions/devops/base/skills/story/scripts/core/docx-svg.py"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
       - "extensions/devops/base/skills/story/scripts/core/update.mjs"
+      - "extensions/devops/base/hooks/shared/usage-entry.md"
       - "extensions/devops/base/skills/story/scripts/core/usage.mjs"
+      - "extensions/devops/base/hooks/shared/story-update-entry.md"
       - "extensions/devops/base/skills/story/phases/meeting-read.md"
       - "extensions/devops/base/skills/story/phases/update.md"
       - "extensions/devops/base/skills/story/rules/"
@@ -179,6 +181,7 @@ rules:
       - "extensions/devops/base/skills/story/scripts/core/story-check.mjs"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
       - "extensions/devops/base/skills/story/phases/story-write.md"
+      - "extensions/devops/base/skills/story/phases/story-review.md"
       - "extensions/devops/base/skills/story/reference/svg.md"
       - "extensions/devops/base/hooks/shared/reader-review-task.mjs"
       - "extensions/devops/base/rules/story-reader-rules.yaml"
@@ -192,6 +195,7 @@ rules:
   - id: usage-and-stats
     description: "使用记录采集与 /story stats 统计"
     paths:
+      - "extensions/devops/base/hooks/shared/usage-entry.md"
       - "extensions/devops/base/skills/story/scripts/core/usage.mjs"
       - "extensions/devops/base/skills/story/contracts/usage.json"
       - "extensions/devops/base/skills/story-stats/"

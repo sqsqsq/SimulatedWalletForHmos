@@ -1206,10 +1206,10 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             info = json.loads(run_js.stdout.strip().splitlines()[-1])
             self.assertEqual("local", info["res"]["status"], info)
 
-            # 1) observe_target.mjs 在无蓝图且原话无 local/archive 字面时仍须解析直接请求与出版态
+            # 1) observe_target.mjs 在无蓝图且原话无 local/archive 字面时仍须解析直接请求与出版态（走独立 publication_requests 参数）
             with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
                 obs = end_target.observe_native(
-                    root, "", (), feature="AR-R07-OBS", source_requests=(info["rf"],), story_initiated=True,
+                    root, "", (), feature="AR-R07-OBS", publication_requests=(info["rf"],), story_initiated=True,
                 )
             self.assertTrue(obs["framework_verified"], obs)
             sp = obs.get("story_publication") or {}
@@ -1231,15 +1231,62 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
 
             # 4) 对照：把 publication.json 改为 archived 但缺有效独立审读判词时，archived 不得反推 review_verified=True
             pub_path = (root / info["rf"]).parent / "publication.json"
-            pub_doc = json.loads(pub_path.read_text(encoding="utf8"))
+            orig_pub_bytes = pub_path.read_bytes()
+            pub_doc = json.loads(orig_pub_bytes.decode("utf8"))
             pub_doc["review"] = {"verdict": {"status": "needs_revision", "findings": []}}
             pub_doc["delivery"] = {"status": "archived"}
             pub_path.write_text(json.dumps(pub_doc, ensure_ascii=False, indent=2), encoding="utf8")
             with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
                 obs_arch_unrev = end_target.observe_native(
-                    root, "", (), feature="AR-R07-OBS", source_requests=(info["rf"],), story_initiated=True,
+                    root, "", (), feature="AR-R07-OBS", publication_requests=(info["rf"],), story_initiated=True,
                 )
             self.assertFalse((obs_arch_unrev.get("story_publication") or {}).get("review_verified"), obs_arch_unrev)
+
+            # 5) S08 观察分流：完整 delivery 误走 --deliver-publication（无 run_id）走 publication_requests，不误进 source_only 核验，
+            #    同时展示 publish_state 稿件现状与工程未达（reached=False）；多出版候选不选最近一个
+            pub_path.write_bytes(orig_pub_bytes)
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                deliv_obs = end_target.observe(
+                    root, "doc/features", "AR-R07-OBS", {"kind": "delivery"},
+                    case=None, story_build=cli_rel,
+                    batches=[(["check-component-blueprint.ts", "--deliver-publication", "--request-file", info["rf"]],
+                              {"request_file": info["rf"]})],
+                )
+            self.assertFalse(deliv_obs["reached"], "仅有直接出版回件无工程 run 时不得判 delivery 到达")
+            self.assertFalse(any("仅取本单" in m for m in deliv_obs["missing"]), deliv_obs["missing"])
+            self.assertEqual("known", deliv_obs["publish_state"]["state"], deliv_obs["publish_state"])
+            self.assertEqual("local_reviewed", deliv_obs["publish_state"]["publication_state"])
+
+            with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                amb_obs = end_target.observe_native(
+                    root, "", (), feature="AR-R07-OBS",
+                    publication_requests=(info["rf"], "doc/reports/request/other/component-design/request.json"),
+                    story_initiated=True,
+                )
+            self.assertEqual("unreadable", (amb_obs.get("story_publication") or {}).get("state"), amb_obs)
+            self.assertIn("多份独立交稿请求", (amb_obs.get("story_publication") or {}).get("error", ""))
+
+            # 6) S08 _source_index ES 模块直读（替代失效的 --action blueprint CLI）与编译缓存外置不遮蔽真实业务/受保护文件变化
+            idx, bp_ref, why = rc._source_index("AR-R07-OBS", project_root=root)
+            self.assertIsNotNone(idx, (bp_ref, why))
+            self.assertTrue(any(f["path"] == info["rf"] for f in idx.get("projectFiles", [])), idx)
+
+            out_dir = Path(tmp) / "case-out"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            cli_env = rc.build_cli_env(out_dir, "claude", workspace=root)
+            for k in ("NODE_COMPILE_CACHE", "V8_COMPILE_CACHE_CACHE_DIR", "TS_NODE_CACHE_DIRECTORY"):
+                cache_p = Path(cli_env[k]).resolve()
+                self.assertFalse(cache_p.is_relative_to(root.resolve()), f"{k} 必须位于工作区外：{cache_p}")
+            before_ws = _tree_snapshot(root)
+            # 无模型 Node 子进程写入编译缓存目录 -> 工作区零变化；修改 framework.local.json 或业务源码 -> 保持可见
+            p_cache = subprocess.run(
+                ["node", "-e", "const fs=require('fs'),p=require('path'); fs.writeFileSync(p.join(process.env.V8_COMPILE_CACHE_CACHE_DIR,'probe.bin'),'c');"],
+                cwd=str(root), env={**os.environ, **cli_env}, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, p_cache.returncode, p_cache.stderr)
+            self.assertEqual(before_ws, _tree_snapshot(root), "外置编译缓存写入不得改变工作区正式输入")
+            (root / "framework.local.json").write_text('{"probe":true}\n', encoding="utf8")
+            self.assertNotEqual(before_ws, _tree_snapshot(root), "受保护文件 framework.local.json 的变化必须保持可见")
 
 
 if __name__ == "__main__":

@@ -2169,3 +2169,482 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 返修 1 R05/R06 对照
     scenario: S14-1
+  test_cu_knowledge_chain.py::DesignEvidence::test_s03_preselection_methods_review_defects_and_verifier_evidence_controls:
+    group: D
+    clauses:
+    - D3
+    - D4
+    - D7
+    stage: S6
+    capability: 工程阶段方法预选、知识缺陷路由与独核举证边界
+    guard: coding/ut/testing 知识与 review.defects 未送达真实角色，或 UT/testing 未先核适用依据
+    entry: Maison loadInstanceExtensions + workUnitKnowledgeBasePhases + parseQualityReview
+    upstream: 隔离消费仓与固定 Maison 3.1.0 运行时
+    consequence: 验证 coding/ut/testing 钩子含知识核对前置、单条件反转、五态断言与设备/模拟边界，parseQualityReview 精确校验 review.defects 与蓝图引用
+    legal_variant: 未选 UT/testing 时不混入无关阶段知识
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S03 对照
+    scenario: X3-1
+  test_figure_view.py::ExistingFigures::test_s02_story_tool_paths_native_authorization_matrix:
+    group: A
+    clauses:
+    - A2
+    - A4
+    - B7
+    stage: S7
+    capability: story_tool 真实宿主授权路径矩阵
+    guard: 未授权 SR 或 JSON 字符串假数组绕过原生 storyToolPaths 边界
+    entry: Maison design-publication.ts storyToolPaths
+    upstream: 隔离消费仓与已签发 Story 写域
+    consequence: 正文、请求、蓝图与已签材料通过授权，未签 SR 路径被原样拒绝
+    legal_variant: 单文件与多文件数组在授权集合内均可通过
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S02 对照
+    scenario: S1-5
+  test_figure_view.py::ExistingFigures::test_s05_source_drift_protection_human_mirror_sync_and_stale_svg:
+    group: B
+    clauses:
+    - B3
+    - B7
+    - E4
+    stage: S7
+    capability: 图源 source-drift 人改镜像保护与显式双向同步
+    guard: 正文未动而人改镜像时普通 prepare 静默覆盖人改，或同步后旧 SVG 仍被当成同版
+    entry: story-cli view --mode status / prepare / --sync story|mirror
+    upstream: 隔离消费仓与已登记 Mermaid/SVG 图源
+    consequence: source-drift 返回 drift_diff，普通 prepare 拒覆盖，错写前摘要拒写，显式 --sync mirror 写回正文并保持旧 SVG 为 svg-stale
+    legal_variant: --sync story 带正确写前摘要可按正文覆盖镜像
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S05 对照
+    scenario: S7-1
+  test_in_place_adapt_and_distribution.py::S42LegacyCleanupNativeInstallAndRetiredFlagsTests::test_s07_adapter_contract_bridge_dedup_purpose_and_demo_fetch:
+    group: H
+    clauses:
+    - H1
+    - H2
+    - H3
+    - H4
+    stage: S0
+    capability: 宿主桥去重、用途透传、对接静态合同与真实 demo 取件
+    guard: 桥路径重复计数、未知 --purpose 回退、旧/空对接放行、未确认旧知识自动 enabled:true 或真实 demo story.js 拒收 --batch-dir
+    entry: entries.mjs / adapt-scan.mjs / story-cli init (demo story.js)
+    upstream: 隔离消费仓与主仓 demo 对接脚本
+    consequence: present_bridges 去重保 bridge_adapters、未知 purpose 退出 2、旧/空脚本被拦截、旧登记保 false 与顺序、demo story.js 实跑 AR90006 取件成功
+    legal_variant: 空仓首次 --apply 写入 entries:[] 正常通过
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 闭环 S07 对照
+    scenario: S0-3
+  test_knowledge_task.py::InstalledKnowledge::test_s03_verifier_knowledge_direct_binding_and_revision_invalidation:
+    group: D
+    clauses:
+    - D2
+    - D3
+    - D8
+    stage: X3
+    capability: 独核直收共享知识与修订失效边界
+    guard: 独核依赖二次摘要文件而非共享协议原件，或蓝图/知识换版后旧结论复用
+    entry: Maison readExtensionVerifierKnowledge + assembleKnowledge
+    upstream: 隔离消费仓与已登记业务知识
+    consequence: 独核按阶段直收共享知识协议与原始登记知识，缺登记、越权或换版时结论失效
+    legal_variant: 仅选定阶段与适用知识送达对应角色
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S03 对照
+    scenario: X3-1
+  test_knowledge_task.py::InstalledKnowledge::test_s03_yaml_category_propagation_empty_disabled_corrupt_and_duplicate_rule_ids:
+    group: D
+    clauses:
+    - D1
+    - D2
+    - D9
+    stage: X3
+    capability: YAML 错误分类贯穿与知识清单边界校验
+    guard: 环境缺解析器与知识语法错误混为一类、停用条目误加载或重复编号漏报
+    entry: knowledge.mjs + knowledge-task.mjs
+    upstream: 隔离消费仓与多形态知识清单
+    consequence: environment 报 yaml_parser_unavailable，syntax 报 yaml_syntax_error，空/停用清单合法返回，重复规则 ID 明确检出
+    legal_variant: 合法空知识清单零错误返回
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S03 对照
+    scenario: X3-1
+  test_multi_case_cli.py::Batch2ObservationClockAndWaitingTests::test_delivery_observe_preserves_direct_request_pub_state_and_host_wait_diagnosis:
+    group: G
+    clauses:
+    - G1
+    - G3
+    stage: S9
+    capability: 完整交付观测保留直接出版态与宿主等待诊断
+    guard: 观测端丢弃直接请求出版状态或将宿主 waiting 误判完成
+    entry: end_target.observe
+    upstream: 模拟原生观测回件与运行目录
+    consequence: 同时展示稿件出版态与宿主等待原因，未完成工程绝不判 reached
+    legal_variant: 完整受管投影完成后正常返回 reached=True
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 补齐未映射测试节点
+    scenario: S9-1
+  test_multi_case_cli.py::Batch2ObservationClockAndWaitingTests::test_phase_state_separates_draft_seen_from_official_story_done_at:
+    group: G
+    clauses:
+    - G1
+    - G3
+    stage: S9
+    capability: 阶段状态区分见稿与正式完成时点
+    guard: 将见草稿时刻误当正式 Story 完成时点
+    entry: run_multi_case 阶段投影与观测摘要
+    upstream: 模拟阶段事件与交付事实
+    consequence: 见稿与正式收口分开记录，未收口不写正式完成时间
+    legal_variant: 正式收口后正常填充完成时点
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 补齐未映射测试节点
+    scenario: S9-1
+  test_multi_case_cli.py::Batch2ObservationClockAndWaitingTests::test_story_submitted_rejects_channel_extra_and_missing_local_original:
+    group: F
+    clauses:
+    - F2
+    - F4
+    stage: S11
+    capability: 送审终态拒绝渠道多报附件与缺失本地原件
+    guard: 渠道多报未授权附件混入应传集，或缺失本地原件回退渠道摘要
+    entry: end_target.story_submitted
+    upstream: 模拟需求系统与 publish.json
+    consequence: 渠道额外附件被明确拒收，缺失本地原件报缺口不放行
+    legal_variant: 声明与本地原件、远端读回三方一致时通过
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 补齐未映射测试节点
+    scenario: S11-1
+  test_multi_scenario_cases.py::Batch1RolePreflightAndRuntimeCacheTests::test_7_2_role_preflight_blocks_start_before_cleanup_and_uses_native_verifier:
+    group: G
+    clauses:
+    - G1
+    - G4
+    stage: X2
+    capability: 角色预检阻断清理前启动并复用原生核验器
+    guard: 未过角色预检即清工作区起跑
+    entry: run_multi_case 角色预检入口
+    upstream: 隔离多 Case 工作区
+    consequence: 预检不通过前保护原工作区不启动，并复用原生核验入口
+    legal_variant: 预检通过后正常进入启动流
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 补齐未映射测试节点
+    scenario: X2-1
+  test_multi_scenario_cases.py::Batch1RolePreflightAndRuntimeCacheTests::test_7_2_runtime_cache_isolation_avoids_write_boundary_false_fail_and_catches_real_violation:
+    group: G
+    clauses:
+    - G1
+    - G4
+    stage: X2
+    capability: 运行期编译缓存外置隔离与真实越界可见性
+    guard: 编译缓存污染工作区写域快照，或缓存隔离把真实业务改动一并忽略
+    entry: run_case._cli_env 与工作区快照对比
+    upstream: 隔离中性工作区
+    consequence: 外置缓存不触发写域误报，真实业务文件改动仍被精确捕获
+    legal_variant: 多 CLI 名称下缓存目录均外置隔离
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 补齐未映射测试节点
+    scenario: X2-1
+  test_neutral_knowledge.py::ActiveKnowledge::test_7_4_story_policy_rule_refs_four_arrival_points:
+    group: B
+    clauses:
+    - B1
+    - D3
+    stage: S7
+    capability: story-policy 规则引用四类落点核验
+    guard: 策略规则引用缺失、锚点错位或与现行条款脱节
+    entry: story-policy.mjs 与规则引用加载
+    upstream: 隔离消费仓与策略绑定
+    consequence: 四类落点均指向实际在场规则文件与有效区段
+    legal_variant: 停用 story-policy 时不伪造策略通过
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 补齐未映射测试节点
+    scenario: S7-1
+  test_publish_to_demo.py::APublishTargetInGitMustBeClean::test_cli_main_dry_run_and_isolated_upgrade_binding_controls:
+    group: H
+    clauses:
+    - H1
+    - H2
+    stage: S0
+    capability: publish_to_demo CLI dry-run 与隔离升级绑定启停控制
+    guard: dry-run 写入目标仓，或升级擅开停用绑定
+    entry: publish_to_demo.py CLI main
+    upstream: 临时 Git 目标仓
+    consequence: dry-run 零写入，升级仅按显式授权开启新增项并保留停用项
+    legal_variant: 干净目标仓无冲突正常安装
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 补齐未映射测试节点
+    scenario: S0-4
+  test_s01_cli_and_adaptation.py::S01EntryRoutingAndVerifierIsolationTests::test_s01_entry_routes_four_toggle_states_verifier_isolation_and_upgrade:
+    group: H
+    clauses:
+    - H1
+    - H2
+    - C1
+    stage: S0
+    capability: 项目入口边界页四态切换、独核隔离与升级兼容
+    guard: 新单开发误走更新页、入口与更新页混用、独核读到错误路由或升级丢失既有开关
+    entry: Maison renderExtensionKnowledgeRoutes + loadInstanceExtensions
+    upstream: 隔离消费仓与四种绑定启停组合
+    consequence: 四态切换下各入口精确送达与隔离，story-update-entry 与 usage-entry 边界清晰
+    legal_variant: 全部启用或局部停用时各自保持职责分离
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 闭环 S01 对照
+    scenario: S0-1
+  test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_r8_2_materialization_origin_standalone_images_and_split_fidelity:
+    group: A
+    clauses:
+    - A2
+    - A3
+    - A4
+    stage: S1
+    capability: 物化原件溯源、独立图片与长文分片保真
+    guard: 长文分片丢失尾部或独立图片失去原件摘要映射
+    entry: materials.mjs readBatch / acquire 与 fetch-source.mjs
+    upstream: 含长文本与独立图片的本地材料目录
+    consequence: 物化清单完整保留 origin、分片顺序与图片摘要，长文拼接逐字节还原
+    legal_variant: 短文本不分片与无图批次均正常物化
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: S08 补齐的五项历史未映射节点之一
+    scenario: S1-3
+  test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s02_inventory_failfast_retire_meeting_tamper_and_sanitized_errors:
+    group: A
+    clauses:
+    - A2
+    - A3
+    - E4
+    stage: S1
+    capability: 只读盘点、导入两阶段失败前移、原子撤件、会议防篡改与错误脱敏
+    guard: 坏文件半导入污染台账、非法撤件损坏历史、会议篡改漏检或回件泄漏绝对路径/凭据
+    entry: story-cli status / import / retire / meeting-corrections
+    upstream: 隔离消费仓与多形态收件箱夹具
+    consequence: 盘点零写盘，坏件整批原子拒退，撤件写前校验，会议篡改拦截，系统取件错误脱敏
+    legal_variant: 合法多格式与子目录原件一次导入成功
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 闭环 S02 对照
+    scenario: S1-2
+  test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s02_same_turn_three_channel_binding_refresh_local_ticket_and_excluded_image:
+    group: A
+    clauses:
+    - A1
+    - A2
+    - A4
+    stage: S1
+    capability: 同轮三通道绑定、显式刷新、本地票据与排除图片缺口检测
+    guard: 同轮重复拉取、跨会话误复用、确认后原件被篡改仍放行或引用已排除图片漏报
+    entry: fetch-source.mjs + story-cli status
+    upstream: 隔离消费仓与模拟需求系统
+    consequence: 同轮单次拉取复用，跨会话不复用，确认后改件报 source_changed_after_confirmation，三通道互不交叉，引用排除图报 excluded_image_referenced
+    legal_variant: 显式刷新标志触发重新拉取并更新批次
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 闭环 S02 对照
+    scenario: S1-1
+  test_s03_story_and_svg.py::StoryDraft::test_r8_1_check_reuses_detail_and_distinguishes_standalone_unreviewed_verified_drift_ambiguous:
+    group: B
+    clauses:
+    - B6
+    - B8
+    stage: S7
+    capability: story-cli check 复用宿主详情并区分五种审读与漂移状态
+    guard: 本地结构检查冒充同版已审，或混淆独立稿、未审、已审、改后漂移与多候选歧义
+    entry: story-cli check --json
+    upstream: 隔离消费仓与受管/独立 Story 正文
+    consequence: 清晰输出 check_scope=local_structure_only 及 host_review_verified/draft_sha256_matches/unverified_scope
+    legal_variant: 无受管请求的纯本地稿明确标出未关联受管原请求
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: S08 补齐的五项历史未映射节点之一
+    scenario: S7-1
+  test_s03_story_and_svg.py::StoryDraft::test_r8_3_8_4_chapters_guides_and_story_tool_scratch_helpers:
+    group: B
+    clauses:
+    - B1
+    - B5
+    stage: S7
+    capability: 十章引导合同与 story-tool 临时辅助读写界
+    guard: 章节合同失真或 story-tool 写穿正式正文
+    entry: story-tool.mjs (prewrite.md / precheck.json)
+    upstream: 隔离消费仓与物化输入
+    consequence: prewrite.md 与 precheck.json 仅写 scratch 目录，正式正文零改动
+    legal_variant: 多分片输入缺末片时在 prewrite.md 明确提示不得定尾部例外
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: S08 补齐的五项历史未映射节点之一
+    scenario: S7-1
+  test_s03_story_and_svg.py::StoryDraft::test_s04_chapters_ascii_and_deterministic_renumbering:
+    group: B
+    clauses:
+    - B1
+    - B3
+    - B5
+    stage: S7
+    capability: 统一七类附录、ASCII 选型边界与确定性编号重排
+    guard: 附录新旧结构并存、ASCII 被误登记为可切换图、跳级标题被静默捏造父级或重排不幂等
+    entry: story-chapters.json + story-doc.mjs renumberStory + story-tool.mjs
+    upstream: 隔离消费仓与混合换行/含数字前缀标题/ASCII 与 Mermaid 围栏的正文
+    consequence: H3-H6 按 H2 确定性顺序重编号、单位前缀受保护、跳级记缺口不捏造父级、唯一内部锚点同步、ASCII 围栏不登记图号、重排严格幂等且保 CRLF
+    legal_variant: 无小节或自然业务标题正文保持零改动通过
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S04 对照
+    scenario: S7-1
+  test_s03_story_and_svg.py::StoryDraft::test_s05_story_validate_protocol_coordinator_entries_and_dependency_invalidation:
+    group: B
+    clauses:
+    - B6
+    - B8
+    - H2
+    stage: S7
+    capability: story.validate@1 生产动作、entries validation 用途与协调器真闭环
+    guard: 默认开启专业校验、未知 purpose 回退、漏非 AC 前缀编号、from_sources 反推表格或改依赖不令旧校验失效
+    entry: Maison selectStoryValidation / storyValidationMaterial / runDesignExtensionAction / parseStoryValidationResult / deliverDesignPublication + entries.mjs
+    upstream: 隔离消费仓与固定 Maison 3.1.0 协调器
+    consequence: 默认关闭未选零次，无身份替身先被拒，坏稿反例自动退回修正后过独审，同反例无进展暂停，bound/none/from_sources 分流准确，修改 validation_inputs 立即令 scope_sha256 失效
+    legal_variant: 无蓝图微型稿（acceptance.kind=none）不造编号直接通过
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 闭环 S05 对照
+    scenario: S7-1
+  test_s04_review_and_publish.py::ChannelBoundary::test_7_6_archive_story_preserves_safe_recovery_adapter_missing_reason:
+    group: F
+    clauses:
+    - F1
+    - F3
+    - F4
+    stage: S11
+    capability: 受管归档缺失对接时保留安全恢复原因
+    guard: 对接脚本缺失时抛未分类异常或破坏远端安全恢复基线
+    entry: archive-story.mjs 与 publish.mjs
+    upstream: 缺对接脚本的隔离消费仓
+    consequence: 返回结构化 waiting 原因并保护原稿与远端状态零写入
+    legal_variant: 对接齐备且获准时走正常归档读回
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: S08 补齐的五项历史未映射节点之一
+    scenario: S11-1
+  test_s06_update_and_usage.py::Update::test_s06_readonly_status_inventory_no_draft_path_and_concurrent_resume:
+    group: E
+    clauses:
+    - E1
+    - E2
+    - E5
+    stage: S10
+    capability: 无编号只读盘点、无稿路径与多在途续办差异
+    guard: 无记录报错或偷偷建目录、无稿强建空稿或记账、多在途按时间猜单、缺基线误报未变
+    entry: story-cli update --feature <F> --action status
+    upstream: 隔离消费仓（含收件箱、多在途记录、仅图变、fetched.json 及无稿需求）
+    consequence: 零写盘盘点在途与待导入件，单在途给 resume_point、多在途列差异，无稿返回 no_draft_inventory 且零空稿/零记账
+    legal_variant: 具名查询不存在 update-id 仍精确报错
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S06 对照
+    scenario: S10-1
+  test_s06_update_and_usage.py::Update::test_s06_retained_decision_binding_four_way_and_accepted_preserved:
+    group: E
+    clauses:
+    - E2
+    - E3
+    - E4
+    stage: S10
+    capability: retained/equivalent 意见版本与段落绑定及异段人改保护
+    guard: 保留决定后同段被改写或锚点消失仍放行关闭，或把异段人改认领进 ownedAfter 被 restore 抹除
+    entry: story-cli update inputs / prepare / feedback / close / restore
+    upstream: 隔离消费仓与四路对照正文
+    consequence: 原貌与异段人改保留有效（异段人改无 kept 拒认领、带 kept 进 preservedExternal 且 restore 不抹除），同段改动/锚点消失/歧义立即失效，accepted 改写正常放行
+    legal_variant: 正常 accepted 采纳改稿并标明本地关闭不等于平台签收
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S06 对照
+    scenario: S10-1
+  test_usage.py::WriteProtection::test_7_5_real_producer_reports_strict_r05_and_no_settlement_clock:
+    group: I
+    clauses:
+    - I1
+    - I2
+    - I4
+    - I8
+    stage: S12
+    capability: 真实无模型生产者报告严格 R05 归属与禁猜结算时钟
+    guard: 手拼 JSON 或纯验证冒充完成、同作者会话误归因、无原时间按结算时刻建 .usage-id
+    entry: Maison runCompile / generateRequestScriptReport + story-cli usage --finalize --direct
+    upstream: 隔离消费仓与真实无模型编译/请求检查报告
+    consequence: 真实生产者报告唯一归属且幂等，无目标/无改动/中大型借 direct/缺原时间均零写入拒收
+    legal_variant: 新内容指纹的真实修改正常累计耗时与步骤
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: S08 补齐的五项历史未映射节点之一
+    scenario: S12-1
+  test_usage.py::WriteProtection::test_s07_update_completion_preserved_when_start_missing_and_unattributable_rejected:
+    group: I
+    clauses:
+    - I1
+    - I2
+    - I5
+    stage: S12
+    capability: 已关闭可归属更新缺起点保完成轮次与 stats 计时缺失区分
+    guard: 缺起点丢弃已关闭更新的完成事实与轮次，或伪造 spent=0，或无身份猜钟
+    entry: usage.mjs recordUsage + story-stats/scripts/stats.py collect
+    upstream: 隔离消费仓（含既有 .usage-id 缺起点记录与无身份对照）
+    consequence: 有 .usage-id 时保留 rounds=1、不填 spent、重入幂等，stats 报 completed=1/timed=0/rounds_total=1；既无 .usage-id 又缺起点拒猜钟
+    legal_variant: 正常起止时间更新同时累计 rounds 与 spent
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S07 对照
+    scenario: S12-1
+  test_run_measurement.py::S01MeasurementAndAttributionTests::test_s08_native_invocations_dedup_waiting_not_passed_and_no_unknown_as_zero:
+    group: G
+    clauses:
+    - G1
+    - G2
+    - G3
+    stage: S13
+    capability: 原生出版与设计调用按 invoke_id 去重及未知不按零计数
+    guard: 按旧委派名统计归零、同会话多调用混作多独立会话、两轮 waiting 计通过或损坏原件填 0
+    entry: measure_run.native_delegations + _collect_native_request_invocations
+    upstream: 模拟原生 publication.json 与事件流夹具
+    consequence: 精确分开派发/启动/有效终答/末版签收/独立会话/重复交回，两轮 waiting 签收为 0，required=false 报 not_applicable，损坏 JSON 报 unknown 且计数为 None
+    legal_variant: 正常 ready 判词与交付态计入 accepted_final
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 闭环 S08 对照
+    scenario: S13-1

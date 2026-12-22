@@ -3422,14 +3422,260 @@ def _child_calls_role(child: dict | None) -> tuple[str | None, str | None]:
     return None, None
 
 
+def _collect_native_request_invocations(run_dir: Path | None, events: list[dict] | None = None) -> dict | None:
+    """优先从本单请求目录（native-requests/ 或 run_dir 下保全的 publication.json、design-result.json、request.json 与原生事件）
+    按 (request_file, role, invoke_id) 合并统计派发、启动、有效终答、独立会话、重复交回与末版签收；
+    两轮 waiting 不计通过，采集失败/原件损坏返回 status=unknown 且计数为 None（不填 0）。"""
+    records: dict[tuple[str, str, str], dict[str, Any]] = {}
+    problems: list[str] = []
+    duplicate_deliveries = 0
+    not_applicable_requests = 0
+    found_any_native_source = False
+
+    def _upsert(req_key: str, role: str, inv_id: str, *, started: bool = False,
+                final_reply: bool = False, accepted: bool = False, waiting: bool = False,
+                session_id: str | None = None, source: str = "native") -> None:
+        nonlocal duplicate_deliveries
+        key = (req_key, role, inv_id)
+        ex = records.get(key)
+        if ex is None:
+            ex = {
+                "request_file": req_key, "role": role, "invoke_id": inv_id,
+                "started": False, "final_reply": False, "accepted_final": False,
+                "waiting": False, "sessions": set(), "sources": set(), "deliveries": 0,
+            }
+            records[key] = ex
+        else:
+            duplicate_deliveries += 1
+        ex["deliveries"] += 1
+        if started:
+            ex["started"] = True
+        if final_reply:
+            ex["final_reply"] = True
+        if accepted:
+            ex["accepted_final"] = True
+        if waiting:
+            ex["waiting"] = True
+        if session_id and str(session_id).strip():
+            ex["sessions"].add(str(session_id).strip())
+        ex["sources"].add(source)
+
+    # 1) 扫描原生保全目录中的 publication.json / design-result.json
+    roots: list[Path] = []
+    if run_dir is not None:
+        for cand in (run_dir / "native-requests", run_dir / "reports", run_dir):
+            if cand.is_dir() and cand not in roots:
+                roots.append(cand)
+    seen_files: set[Path] = set()
+    for base in roots:
+        for fname in ("publication.json", "design-result.json"):
+            for fp in sorted(base.rglob(fname)):
+                resolved = fp.resolve()
+                if resolved in seen_files:
+                    continue
+                seen_files.add(resolved)
+                found_any_native_source = True
+                rel_req = str(fp.parent.relative_to(base)).replace("\\", "/")
+                try:
+                    doc = json.loads(fp.read_text(encoding="utf-8"))
+                    if not isinstance(doc, dict):
+                        raise ValueError("顶层不是 JSON 对象")
+                except (OSError, ValueError) as exc:
+                    problems.append(f"{rel_req}/{fname} 不可读或损坏：{exc}")
+                    continue
+                if fname == "publication.json":
+                    dec = doc.get("decision") if isinstance(doc.get("decision"), dict) else {}
+                    if dec.get("required") is False and not doc.get("author") and not doc.get("review"):
+                        not_applicable_requests += 1
+                        continue
+                    draft_doc = doc.get("draft") if isinstance(doc.get("draft"), dict) else {}
+                    author = doc.get("author") if isinstance(doc.get("author"), dict) else {}
+                    if author.get("invoke_id"):
+                        a_inv = str(author["invoke_id"])
+                        a_status = str(draft_doc.get("status") or "").lower()
+                        is_wait = a_status in ("waiting", "needs_owner")
+                        has_doc = bool((draft_doc.get("document") or {}).get("sha256")) and not is_wait
+                        _upsert(rel_req, "design-publication-author", a_inv, started=True,
+                                final_reply=has_doc, accepted=has_doc and doc.get("delivery", {}).get("status") in ("local", "archived"),
+                                waiting=is_wait, session_id=author.get("provider_session_id"), source="publication.json")
+                    rev = doc.get("review") if isinstance(doc.get("review"), dict) else {}
+                    if rev.get("invoke_id"):
+                        r_inv = str(rev["invoke_id"])
+                        verdict = str(((rev.get("verdict") or {}).get("status")) or "").lower()
+                        is_wait = verdict in ("waiting", "needs_owner", "needs_revision", "")
+                        is_ready = verdict == "ready"
+                        _upsert(rel_req, "design-publication-verifier", r_inv, started=True,
+                                final_reply=verdict in ("ready", "needs_revision", "needs_owner"),
+                                accepted=is_ready, waiting=is_wait,
+                                session_id=rev.get("provider_session_id"), source="publication.json")
+                    # 处理历史尝试列表（如 attempts / invocations）
+                    for att in (doc.get("invocations") or doc.get("attempts") or []):
+                        if not isinstance(att, dict) or not att.get("invoke_id"):
+                            continue
+                        role = str(att.get("role") or "design-publication-author")
+                        st = str(att.get("status") or "").lower()
+                        is_wait = st in ("waiting", "needs_owner", "needs_revision", "failed", "error")
+                        _upsert(rel_req, role, str(att["invoke_id"]),
+                                started=att.get("started") is not False,
+                                final_reply=st in ("ready", "passed", "satisfied", "completed", "needs_revision", "needs_owner"),
+                                accepted=st in ("ready", "passed", "satisfied", "completed"),
+                                waiting=is_wait, session_id=att.get("provider_session_id"), source="publication.json")
+                elif fname == "design-result.json":
+                    inv_id = doc.get("invoke_id") or doc.get("invocation_id")
+                    if inv_id:
+                        st = str(doc.get("status") or "").lower()
+                        is_wait = st in ("waiting", "needs_owner", "failed", "error")
+                        _upsert(rel_req, str(doc.get("role") or "blueprint-author"), str(inv_id),
+                                started=True, final_reply=st in ("ready", "completed", "admitted", "needs_owner"),
+                                accepted=st in ("ready", "completed", "admitted"),
+                                waiting=is_wait, session_id=doc.get("provider_session_id"), source="design-result.json")
+
+    # 2) 合并原生事件流中的 agent_invoke_start / agent_invoke_end（按 invoke_id 去重）
+    for ev in events or []:
+        if not isinstance(ev, dict):
+            continue
+        etype = str(ev.get("type") or ev.get("event") or "")
+        if etype not in ("agent_invoke_start", "agent_invoke_end"):
+            continue
+        inv_id = str(ev.get("invoke_id") or ev.get("invokeId") or "").strip()
+        if not inv_id:
+            continue
+        found_any_native_source = True
+        role = str(ev.get("role") or ev.get("phase") or "unknown").strip()
+        req_key = str(ev.get("request_file") or ev.get("feature") or "run").strip()
+        sess = ev.get("provider_session_id") or ev.get("providerSessionId")
+        if etype == "agent_invoke_start":
+            _upsert(req_key, role, inv_id, started=True, session_id=sess, source="event_start")
+        else:
+            st = str(ev.get("status") or "").lower()
+            is_wait = st in ("waiting", "needs_owner", "needs_revision", "failed", "error", "timeout") or ev.get("ok") is False
+            is_final = st in ("ready", "passed", "completed", "satisfied", "needs_revision", "needs_owner") and ev.get("ok") is not False
+            is_acc = st in ("ready", "passed", "completed", "satisfied") and ev.get("ok") is not False
+            _upsert(req_key, role, inv_id, started=True, final_reply=is_final,
+                    accepted=is_acc, waiting=is_wait, session_id=sess, source="event_end")
+
+    if not found_any_native_source:
+        return None
+    if problems and not records:
+        return {
+            "status": "unknown",
+            "dispatched": None,
+            "started": None,
+            "final_replies": None,
+            "accepted_final": None,
+            "unique_sessions": None,
+            "duplicate_deliveries": None,
+            "by_role": None,
+            "problems": problems,
+            "items": [],
+        }
+    if not records and not_applicable_requests > 0:
+        return {
+            "status": "not_applicable",
+            "dispatched": 0,
+            "started": 0,
+            "final_replies": 0,
+            "accepted_final": 0,
+            "unique_sessions": 0,
+            "duplicate_deliveries": 0,
+            "by_role": {},
+            "problems": problems,
+            "items": [],
+        }
+    all_sessions: set[str] = set()
+    by_role: dict[str, dict[str, Any]] = {}
+    items: list[dict[str, Any]] = []
+    for row in sorted(records.values(), key=lambda r: (r["request_file"], r["role"], r["invoke_id"])):
+        all_sessions.update(row["sessions"])
+        rb = by_role.setdefault(row["role"], {
+            "dispatched": 0, "started": 0, "final_replies": 0, "accepted_final": 0,
+            "waiting_only": 0, "unique_sessions": set(),
+        })
+        rb["dispatched"] += 1
+        if row["started"]:
+            rb["started"] += 1
+        if row["final_reply"]:
+            rb["final_replies"] += 1
+        if row["accepted_final"]:
+            rb["accepted_final"] += 1
+        elif row["waiting"]:
+            rb["waiting_only"] += 1
+        rb["unique_sessions"].update(row["sessions"])
+        items.append({
+            "request_file": row["request_file"],
+            "role": row["role"],
+            "invoke_id": row["invoke_id"],
+            "started": row["started"],
+            "final_reply": row["final_reply"],
+            "accepted_final": row["accepted_final"],
+            "waiting": row["waiting"],
+            "sessions": sorted(row["sessions"]),
+            "deliveries": row["deliveries"],
+            "sources": sorted(row["sources"]),
+        })
+    for rb in by_role.values():
+        rb["unique_sessions"] = len(rb["unique_sessions"])
+    return {
+        "status": "partial" if problems else "known",
+        "dispatched": len(items),
+        "started": sum(1 for r in items if r["started"]),
+        "final_replies": sum(1 for r in items if r["final_reply"]),
+        "accepted_final": sum(1 for r in items if r["accepted_final"]),
+        "unique_sessions": len(all_sessions),
+        "duplicate_deliveries": duplicate_deliveries,
+        "by_role": by_role,
+        "problems": problems,
+        "items": items,
+    }
+
+
 def native_delegations(sessions: dict, children: dict[Path, dict] | None = None, *,
                        review_lifecycle: dict | None = None, run_dir: Path | None = None,
                        events: list[dict] | None = None) -> dict:
     """原生会话里的委派与派审：仅真正发出任务才计派发（进度询问不建任务、不占用收尾）；
     区分预期报告路径与可绑定实际报告原件；收尾通知关联不唯一时留 unknown。没有保全原件或无可读取父会话时计未知、不伪造 0。"""
     children = children or {}
+    native_inv = _collect_native_request_invocations(run_dir, events)
     if not sessions["present"]:
-        return {"delegations": None}
+        if native_inv is None:
+            return {"delegations": None}
+        return {"delegations": {
+            "delegation_counts_known": False,
+            "unknown_reason": "legacy_sessions_absent_native_only",
+            "native_invocations": native_inv,
+            "observed_intervals": [],
+            "by_role": None,
+            "questioning_dispatches": None,
+            "questioning_settled": None,
+            "questioning_unknown_settled": None,
+            "questioning_valid_receipts": None,
+            "questioning_product_received": None,
+            "story_review_tasks": None,
+            "story_review_dispatches": None,
+            "story_review_settled": None,
+            "story_review_unknown_settled": None,
+            "story_review_replies": None,
+            "story_review_valid_receipts": None,
+            "story_review_full_replies": None,
+            "story_review_reports_unknown": None,
+            "story_review_objects": None,
+            "story_review_expected_reports": None,
+            "story_review_actual_reports": None,
+            "story_review_unique_reports": None,
+            "story_review_by_object": {},
+            "story_review_conclusions": {},
+            "story_review_modes": {},
+            "stage_verifier_dispatches": None,
+            "stage_verifier_settled": None,
+            "unresolved_dispatches": None,
+            "unresolved_settled": None,
+            "product_receive_calls": None,
+            "admit_calls": None,
+            "admitted": "unknown",
+            "non_dispatch_messages": [],
+            "items": [],
+            "problems": list(native_inv.get("problems") or []),
+        }}
     rows, problems = [], list(sessions.get("problems") or [])
     if sessions.get("manifest_error"):
         problems.append(str(sessions["manifest_error"]))
@@ -3438,6 +3684,7 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
         return {"delegations": {
             "delegation_counts_known": False,
             "unknown_reason": unknown_reason,
+            **({"native_invocations": native_inv} if native_inv is not None else {}),
             "observed_intervals": [],
             "by_role": None,
             "questioning_dispatches": None,
@@ -3878,6 +4125,7 @@ def native_delegations(sessions: dict, children: dict[Path, dict] | None = None,
 
     return {"delegations": {
         "delegation_counts_known": not problems,
+        **({"native_invocations": native_inv} if native_inv is not None else {}),
         "observed_intervals": observed,
         "by_role": dict(Counter(r["role"] for r in rows)),
         "questioning_dispatches": len(questionings),

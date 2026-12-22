@@ -2647,13 +2647,15 @@ def build_cli_env(out_dir: Path, cli_name: str | None = None, model: str | None 
     java_tmp = runtime_cache / "java-tmp"
     node_cache = runtime_cache / "node-compile-cache"
     v8_cache = runtime_cache / "v8-compile-cache"
-    for d in (runtime_cache, java_tmp, node_cache, v8_cache):
+    ts_node_cache = runtime_cache / "ts-node-cache"
+    for d in (runtime_cache, java_tmp, node_cache, v8_cache, ts_node_cache):
         d.mkdir(parents=True, exist_ok=True)
     _grant_private_tmp_ownership_rights(runtime_cache)
     existing_java_opts = env.get("JAVA_TOOL_OPTIONS") or os.environ.get("JAVA_TOOL_OPTIONS") or ""
     env["JAVA_TOOL_OPTIONS"] = _merge_java_tool_options(existing_java_opts, java_tmp)
     env["NODE_COMPILE_CACHE"] = str(node_cache)
     env["V8_COMPILE_CACHE_CACHE_DIR"] = str(v8_cache)
+    env["TS_NODE_CACHE_DIRECTORY"] = str(ts_node_cache)
     if cli_name != "opencode":
         return env
     env["XDG_CONFIG_HOME"] = str(out_dir / "opencode-xdg-config")
@@ -5314,21 +5316,53 @@ def cmd_checkpoint(case_id: str, point: str, *, native_sessions_dir: str | None 
 ACCESS_REL = ("doc", "extensions", "devops", "base", "hooks", "shared", "framework-access.mjs")
 
 
-def _source_index(feature: str) -> tuple[dict | None, dict | None, str | None]:
-    """同根蓝图此刻的来源索引与蓝图引用；读不到时给原因（还没有蓝图也是原因，不当失败）。"""
-    access = REPO_ROOT.joinpath(*ACCESS_REL)
+def _source_index(feature: str, project_root: Path | None = None) -> tuple[dict | None, dict | None, str | None]:
+    """同根原生读取当前蓝图来源索引与正式请求来源（经 ES 模块导入 framework-access.mjs，不再调用已失效的 --action blueprint CLI）。"""
+    root = (project_root or REPO_ROOT).resolve()
+    access = root.joinpath(*ACCESS_REL)
     if not access.is_file():
         return None, None, f"工作区没有 {'/'.join(ACCESS_REL)}"
-    proc = subprocess.run(["node", str(access), "--project-root", str(REPO_ROOT), "--action", "blueprint",
-                           "--blueprint", feature, "--purpose", "draft", "--consume", feature, "--summary"],
-                          capture_output=True, text=True, encoding="utf-8", errors="replace")
+    probe = (
+        "import { pathToFileURL } from 'node:url';\n"
+        "import * as fs from 'node:fs';\n"
+        "import * as path from 'node:path';\n"
+        "const [accessFile, projRoot, feat] = process.argv.slice(1);\n"
+        "const mod = await import(pathToFileURL(accessFile).href);\n"
+        "const read = mod.readBlueprint(projRoot, feat, 'draft', feat);\n"
+        "const reqs = typeof mod.findManagedDesignRequests === 'function' ? mod.findManagedDesignRequests(projRoot, { feature: feat }) : [];\n"
+        "const extraFiles = [];\n"
+        "for (const row of reqs) {\n"
+        "  if (row.request_file) extraFiles.push({ path: row.request_file, role: 'managed_request', use: 'request' });\n"
+        "  const pubFile = path.posix.join(path.posix.dirname(row.request_file || ''), 'publication.json');\n"
+        "  if (row.request_file && fs.existsSync(path.join(projRoot, ...pubFile.split('/')))) {\n"
+        "    extraFiles.push({ path: pubFile, role: 'managed_publication', use: 'publication' });\n"
+        "  }\n"
+        "}\n"
+        "console.log(JSON.stringify({ status: read.status, source_index: read.source_index ?? null, blueprint_ref: read.blueprint_ref ?? null, extra_files: extraFiles }));\n"
+    )
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", probe, str(access), str(root), feature],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+    )
     try:
         read = json.loads(proc.stdout)
     except json.JSONDecodeError:
         return None, None, f"读来源索引失败：{(proc.stderr or proc.stdout).strip()[:400]}"
+    extra = [f for f in (read.get("extra_files") or []) if isinstance(f, dict) and f.get("path")]
     if read.get("status") != "ok":
+        if extra:
+            return {"status": "ok", "authorityFiles": [], "projectFiles": extra}, None, f"同根蓝图原生读取 {read.get('status')}"
         return None, None, f"同根蓝图原生读取 {read.get('status')}"
-    return read.get("source_index"), read.get("blueprint_ref"), None
+    idx = read.get("source_index")
+    if isinstance(idx, dict) and extra:
+        proj_files = list(idx.get("projectFiles") or [])
+        seen = {str(x.get("path") or "") for x in proj_files if isinstance(x, dict)}
+        for ef in extra:
+            if ef["path"] not in seen:
+                proj_files.append(ef)
+                seen.add(ef["path"])
+        idx = {**idx, "projectFiles": proj_files}
+    return idx, read.get("blueprint_ref"), None
 
 
 def _freeze_dependencies(case_id: str, feature: str, tree_digest: str, dest: Path, kind: str) -> dict:

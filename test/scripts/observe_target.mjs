@@ -15,12 +15,14 @@ const [rootArg = '', blueprintId = '', phaseList = ''] = rawArgs;
 const root = path.resolve(rootArg || '.');
 let targetFeature = '';
 const sourceRequests = [];
+const publicationRequests = [];
 let storyInitiated = false;
 let explicitRunId = '';
 for (let i = 3; i < rawArgs.length; i += 1) {
   if (rawArgs[i] === '--feature') { targetFeature = String(rawArgs[i + 1] ?? '').trim(); i += 1; }
   else if (rawArgs[i] === '--run-id') { explicitRunId = String(rawArgs[i + 1] ?? '').trim(); i += 1; }
   else if (rawArgs[i] === '--source-request') sourceRequests.push(rawArgs[++i]);
+  else if (rawArgs[i] === '--publication-request') publicationRequests.push(rawArgs[++i]);
   else if (rawArgs[i] === '--expected-results') { i += 1; }
   else if (rawArgs[i] === '--story-initiated') storyInitiated = true;
 }
@@ -256,8 +258,8 @@ try {
   process.exit(0);
 }
 
-// 只取外部材料也有原生受理文件和用户原话，没有工程运行。用固定包复核原件与辅助件。
-for (const rel of new Set(storyInitiated ? [] : sourceRequests)) {
+// 明确传 --source-request 的仅取件请求才核 source_only 与 publication=unspecified；不再按 storyInitiated 猜测集合归属。
+for (const rel of new Set(sourceRequests)) {
   try {
     const requestFile = path.resolve(root, rel);
     const request = JSON.parse(fs.readFileSync(requestFile, 'utf8'));
@@ -396,14 +398,18 @@ function resolveStoryRequest({ allowDiscoverDirect = false } = {}) {
   if (explicitRunId) {
     return { ok: false, gap: '当前运行缺少可核实的原设计请求' };
   }
-  const candidates = sourceRequests.length
-    ? [...new Set(sourceRequests)]
+  const explicitPubs = [...new Set(publicationRequests)];
+  if (explicitPubs.length > 1) {
+    return { ok: false, gap: '本次有多份独立交稿请求，无法唯一定位原件' };
+  }
+  const candidates = explicitPubs.length
+    ? explicitPubs
     : (allowDiscoverDirect ? discoverDirectDesignRequests() : []);
   if (!candidates.length) {
     return { ok: false, gap: null };
   }
   if (candidates.length !== 1) {
-    return { ok: false, gap: '本次有多份独立交稿请求，无法唯一定位原件' };
+    return { ok: false, gap: '存在多份同主体独立请求，无法唯一定位原件，请显式指定 --publication-request' };
   }
   const util = name => native.module('scripts/utils/' + name + '.ts');
   const options = {
@@ -434,7 +440,7 @@ function storyAcceptance(reqState) {
   if (explicitRunId && (!storyRequest || out.delivery_projection?.feature !== feature)) {
     return { gap: '当前运行缺少可核实的原设计请求' };
   }
-  if (!explicitRunId && sourceRequests.length && !storyRequest) {
+  if (!explicitRunId && publicationRequests.length && !storyRequest) {
     return { gap: reqState?.gap || '本次独立交稿的原请求不可核' };
   }
   if (source?.intake.policy.blueprint === 'compact') {
@@ -461,10 +467,10 @@ function storyAcceptance(reqState) {
   return ids.size ? { ids: [...ids], source: read.canonical_path } : { gap: '正式设计未列可核的验收编号' };
 }
 
-const shouldObserveDirectPub = storyInitiated || !out.delivery_projection;
+const shouldObserveDirectPub = storyInitiated || publicationRequests.length > 0 || !out.delivery_projection;
 if (shouldObserveDirectPub) {
   let reqState = { ok: false, gap: null };
-  try { reqState = resolveStoryRequest({ allowDiscoverDirect: !storyInitiated && !out.delivery_projection }); }
+  try { reqState = resolveStoryRequest({ allowDiscoverDirect: !storyInitiated && !publicationRequests.length && !out.delivery_projection }); }
   catch (error) { reqState = { ok: false, gap: '原请求不可核 ' + error.message }; }
 
   try {

@@ -582,7 +582,7 @@ class NativePublication(unittest.TestCase):
         # R07: end_target.story_submitted 逐件核对附件，远端删掉 f2.svg 时即使正文一致也必须报错
         with unittest.mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
             obs_sub = end_target.observe_native(
-                root, "", (), feature="AR18", source_requests=(rev["requestFile"],), story_initiated=True,
+                root, "", (), feature="AR18", publication_requests=(rev["requestFile"],), story_initiated=True,
             )
         pub_sub = obs_sub.get("story_publication")
         self.assertEqual([], end_target.story_submitted(root, "doc/features", "AR18", sys_dir, story_build=CLI, native_publication=pub_sub))
