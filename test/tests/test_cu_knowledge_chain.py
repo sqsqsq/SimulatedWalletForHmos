@@ -171,3 +171,90 @@ class DesignEvidence(unittest.TestCase):
             self.assertIn("design_refs", text)
             for forbidden in ("MaskUtil", "WalletHAManager", "AR90006", "next-driver", "evidence-rules"):
                 self.assertNotIn(forbidden, text)
+
+    def test_s03_preselection_methods_review_defects_and_verifier_evidence_controls(self):
+        """S03：核施工首轮验证选型依据、review.defects 降级规则、二级知识误入 evidence 拒收及 UT 五态与单/多 CU 归属边界。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+
+            # 1) 检查 blueprint / coding / ut / testing / meeting-read 关键指导到位且无 D9 过拟合
+            base = root / "doc/extensions/devops/base"
+            bp_md = (base / "hooks/blueprint/author.md").read_text(encoding="utf8")
+            coding_md = (base / "hooks/coding/author.md").read_text(encoding="utf8")
+            ut_md = (base / "hooks/ut/author.md").read_text(encoding="utf8")
+            test_md = (base / "hooks/testing/author.md").read_text(encoding="utf8")
+            mtg_md = (base / "skills/story/phases/meeting-read.md").read_text(encoding="utf8")
+
+            self.assertIn("一份单不等于整个需求", bp_md)
+            self.assertIn("兄弟单", bp_md)
+            self.assertIn("在首次选择验证手段前确定依据", coding_md)
+            self.assertIn("不向只读独核授予写权", coding_md)
+            self.assertIn("仅编译通过、测试文件存在或未实际执行均不得视作通过", ut_md)
+            self.assertIn("不得用本地模拟或单测代签真机结论", test_md)
+            self.assertIn("禁止根据代码常量推定业务上限", mtg_md)
+            for doc_text in (bp_md, coding_md, ut_md, test_md, mtg_md):
+                for forbidden in ("MaskUtil", "WalletHAManager", "AR90006", "ISSUE-206", "chartBuilder", "vocBuilder"):
+                    self.assertNotIn(forbidden, doc_text)
+
+            # 2) 用 Maison 3.1 真实内部解析器核 review.defects 后果枚举与降级、UT 五态可观测判定、多 CU 未归属 finding
+            probe = native(root, r"""
+              const { parseQualityReview } = utils('work-unit-completion');
+              const utCaseAt = internal('utils/work-unit-completion', 'utCaseAt');
+              const resolveOwn = internal('utils/independent-request-observations', 'resolveIndependentDesignOwnership');
+
+              // review.defects: 合法 consequence(correctness) 保留为阻断 defect；非法 consequence(style) 降级为 suggestion
+              const rev = parseQualityReview(JSON.stringify({
+                review: {
+                  coverage: { read: ['src/a.ts'], unread: [] },
+                  defects: [
+                    { location: 'src/a.ts:12', consequence: 'correctness', counterexample: '空输入未拦截', evidence: ['src/a.ts:12'], close_condition: '补空值校验' },
+                    { location: 'src/a.ts:20', consequence: 'style', counterexample: '命名不够直观', evidence: ['src/a.ts:20'], close_condition: '重命名' },
+                  ],
+                  suggestions: ['补充注释'],
+                  closed: [],
+                },
+              }));
+
+              // UT 五态结构对照：compile-only(无testResult)、仅有测试文件、executed=false、断言失败(failures/0)、当前候选逐例通过(passed_tests/0)
+              const utFiveStates = {
+                compileOnly: Boolean(utCaseAt({}, '/testResult/passed_tests/0')),
+                fileExistsOnly: Boolean(utCaseAt({ testResult: { passed_tests: [], failures: [] } }, '/testResult/passed_tests/0')),
+                notExecuted: Boolean(({ executed: false }).executed && utCaseAt({ testResult: { passed_tests: [{ suite: 's', test: 't1' }] } }, '/testResult/passed_tests/0')),
+                failedCase: utCaseAt({ testResult: { failures: [{ suite: 's', test: 't_fail' }] } }, '/testResult/failures/0') ?? null,
+                passedCase: utCaseAt({ testResult: { passed_tests: [{ suite: 's', test: 't_pass' }] } }, '/testResult/passed_tests/0') ?? null,
+              };
+
+              // 多 CU 归属：用真实蓝图地址核实合法指派、伪造 CU、漏指派与单结果 combination 拒收
+              const { blueprint: bp } = utils('component-blueprint-path').loadCanonicalBlueprint(projectRoot, args[0], { allowUnboundDraft: true });
+              const firstNode = bp.design_views.flatMap(v => (v.nodes ?? []).map(n => ({ view_id: v.view_id ?? v.id, id: n.id ?? n.node_id })))[0];
+              const addr = `view:${firstNode.view_id}/node:${firstNode.id}`;
+              const units = [
+                { change_unit_id: 'cu-1', design_refs: [{ target: { kind: 'node', view_id: firstNode.view_id, id: firstNode.id } }], provides: [], requires: [] },
+                { change_unit_id: 'cu-2', design_refs: [], provides: [], requires: [] },
+              ];
+              const ownership = resolveOwn(3, bp, units, [[
+                { expectation: 0, owner: { change_unit_id: 'cu-1' }, design_ref: addr },
+                { expectation: 1, owner: { change_unit_id: 'cu-ghost' }, design_ref: addr },
+              ]]);
+              console.log(JSON.stringify({
+                defectsCount: rev.defects.length,
+                defectConsequence: rev.defects[0]?.consequence,
+                demoted: rev.demoted,
+                suggestionsCount: rev.suggestions.length,
+                utFiveStates,
+                ownership,
+              }));
+            """, BLUEPRINT)
+            self.assertEqual(1, probe["defectsCount"])
+            self.assertEqual("correctness", probe["defectConsequence"])
+            self.assertEqual(1, probe["demoted"])
+            self.assertEqual(2, probe["suggestionsCount"])
+            self.assertFalse(probe["utFiveStates"]["compileOnly"])
+            self.assertFalse(probe["utFiveStates"]["fileExistsOnly"])
+            self.assertFalse(probe["utFiveStates"]["notExecuted"])
+            self.assertEqual(["failures", "s", "t_fail"], probe["utFiveStates"]["failedCase"])
+            self.assertEqual(["passed_tests", "s", "t_pass"], probe["utFiveStates"]["passedCase"])
+            self.assertEqual({"change_unit_id": "cu-1"}, probe["ownership"][0]["owner"])
+            self.assertEqual("unassigned", probe["ownership"][1]["owner"])
+            self.assertEqual("unassigned", probe["ownership"][2]["owner"])

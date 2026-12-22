@@ -35,10 +35,15 @@ const EXECUTORS = ['模型', '构建', '实机', '人工'];
 /** 探针列的前缀：知识作者声明「这个形态本身就是要求」。不带它的探针只是取证线索。 */
 const BLOCKING_MARK = '阻断：';
 
-class KnowledgeError extends Error {}
+class KnowledgeError extends Error {
+  constructor(message, category = null) {
+    super(message);
+    if (category) this.category = category;
+  }
+}
 
-function fail(msg) {
-  throw new KnowledgeError(msg);
+function fail(msg, category = null) {
+  throw new KnowledgeError(msg, category);
 }
 
 /** 切 frontmatter 与正文。无 frontmatter 时 fm 为空字符串。 */
@@ -57,8 +62,11 @@ function frontmatterOf(fm, projectRoot = null) {
   try {
     value = parseYaml(fm, projectRoot ? { projectRoot } : undefined);
   } catch (e) {
-    if (e?.name !== 'YAMLParseError') throw e;
-    fail(`frontmatter 不是合法 YAML（${e.message.split(/\r?\n/)[0]}）——frontmatter 按 YAML 读成映射，kind、form、name、applies_when 从中取值`);
+    if (e?.category === 'environment') fail(e.message, 'environment');
+    if (e?.category === 'syntax' || e?.name === 'YAMLParseError') {
+      fail(`frontmatter 不是合法 YAML（${e.message.split(/\r?\n/)[0]}）——frontmatter 按 YAML 读成映射，kind、form、name、applies_when 从中取值`, 'syntax');
+    }
+    throw e;
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) fail('frontmatter 读出来不是「键: 值」映射——kind、form、name、applies_when 按键从这个映射取值');
   return value;
@@ -359,7 +367,8 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
   }
   let doc;
   try { doc = parseYaml(raw, { filePath: manifestPath, projectRoot }); } catch (e) {
-    fail(`${relDisplay(projectRoot, manifestPath)}：业务知识清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`);
+    if (e?.category === 'environment') fail(e.message, 'environment');
+    fail(`${relDisplay(projectRoot, manifestPath)}：业务知识清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`, e?.category ?? 'syntax');
   }
   if (!doc || typeof doc !== 'object' || Array.isArray(doc) || !Array.isArray(doc.entries)) {
     fail(`${relDisplay(projectRoot, manifestPath)} 须为对象且含 entries 列表（每项 {path, enabled}）`);
@@ -444,7 +453,8 @@ function knowledgeRegistrations(projectRoot) {
   }
   let manifest;
   try { manifest = parseYaml(raw, { filePath: manifestPath, projectRoot }); } catch (e) {
-    fail(`${relDisplay(projectRoot, manifestPath)}：激活清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`);
+    if (e?.category === 'environment') fail(e.message, 'environment');
+    fail(`${relDisplay(projectRoot, manifestPath)}：激活清单解析失败（${e.message}）——清单按 YAML 读，解析失败不当作空清单`, e?.category ?? 'syntax');
   }
   if (manifest?.kind === 'host' && fs.existsSync(path.join(root, 'devops', 'manifest.yaml'))) {
     return readBizKnowledgeManifest(projectRoot, root, bizManifest);
@@ -459,7 +469,10 @@ export function knowledgeSource(root, file, projectRoot = null) {
   const { frontmatter, body } = splitFrontmatter(text);
   let fm;
   try { fm = frontmatterOf(frontmatter, projectRoot); }
-  catch (error) { fail(file + ' 的 ' + error.message); }
+  catch (error) {
+    if (error?.category === 'environment') fail(error.message, 'environment');
+    fail(file + ' 的 ' + error.message, error?.category ?? null);
+  }
   const kind = fmText(fm.kind), form = fmText(fm.form);
   if (!KNOWLEDGE_KINDS.includes(kind)) fail(file + ' 的 kind 缺失或不支持 ' + kind);
   if (!FORMS[kind].includes(form)) fail(file + ' 的 kind 与 form 不匹配 ' + kind + '/' + form);

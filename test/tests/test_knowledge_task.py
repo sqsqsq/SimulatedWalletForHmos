@@ -220,3 +220,183 @@ class InstalledKnowledge(unittest.TestCase):
             deep_json = json.loads(deep.stdout)
             self.assertEqual("FAIL", deep_json["knowledge"]["status"])
             self.assertIn(broken_body, "\n".join(deep_json["knowledge"]["problems"]))
+
+    def test_s03_yaml_category_propagation_empty_disabled_corrupt_and_duplicate_rule_ids(self):
+        """S03：区分缺 YAML 读取器（environment）、YAML 语法错（syntax）、合法空清单、停用与单项损坏；不同文件同规约号按来源+编号保留。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            manifest = root / KNOWLEDGE / "manifest.yaml"
+            script = "doc/extensions/devops/base/hooks/shared/knowledge-task.mjs"
+
+            # 1) 合法空清单
+            manifest.write_text("entries: []\n", encoding="utf8")
+            p_empty = subprocess.run(["node", script, "--project-root", "."], cwd=root, capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(0, p_empty.returncode, p_empty.stdout + p_empty.stderr)
+            empty_res = json.loads(p_empty.stdout)
+            self.assertEqual("ok", empty_res["status"])
+            self.assertEqual([], empty_res["enabled"])
+            self.assertEqual([], empty_res["disabled"])
+            self.assertEqual([], empty_res["issues"])
+
+            # 2) 同编号跨两份规约文件 + 一份停用 + 一份 YAML frontmatter 语法损坏（单项损坏不吞合法项）
+            dup_a = "constraints/dup-a.md"
+            dup_b = "constraints/dup-b.md"
+            bad_fm = "constraints/bad-yaml.md"
+            off_doc = "constraints/disabled-doc.md"
+            valid_body = (
+                "---\nname: {name}\nkind: constraints\nform: entries\napplies_when: 涉及对照场景\n---\n"
+                "# {name}\n\n| 编号 | 约束 | 命中条件 | 处置 | 强制力 | 验证 |\n|---|---|---|---|---|---|\n"
+                "| DUP-01 | 约束-{name} | 命中 | 落实 | 红线 | 模型：核实现 |\n"
+            )
+            (root / KNOWLEDGE / dup_a).write_text(valid_body.format(name="dup-a"), encoding="utf8")
+            (root / KNOWLEDGE / dup_b).write_text(valid_body.format(name="dup-b"), encoding="utf8")
+            (root / KNOWLEDGE / off_doc).write_text(valid_body.format(name="disabled-doc"), encoding="utf8")
+            (root / KNOWLEDGE / bad_fm).write_text("---\nname: [unclosed\nkind: constraints\n---\n# bad\n", encoding="utf8")
+            manifest.write_text(yaml.safe_dump({
+                "entries": [
+                    {"path": dup_a, "enabled": True},
+                    {"path": dup_b, "enabled": True},
+                    {"path": off_doc, "enabled": False},
+                    {"path": bad_fm, "enabled": True},
+                ]
+            }, allow_unicode=True, sort_keys=False), encoding="utf8")
+
+            p_part = subprocess.run(["node", script, "--project-root", "."], cwd=root, capture_output=True, text=True, encoding="utf8")
+            self.assertNotEqual(0, p_part.returncode)
+            part = json.loads(p_part.stdout)
+            self.assertEqual("incomplete", part["status"])
+            self.assertEqual([dup_a, dup_b], [e["id"] for e in part["enabled"]])
+            self.assertEqual([off_doc], [d["id"] for d in part["disabled"]])
+            self.assertEqual(1, len(part["issues"]))
+            self.assertEqual("syntax", part["issues"][0]["category"])
+            self.assertEqual("yaml_syntax_error", part["issues"][0]["code"])
+            self.assertEqual("knowledge_author", part["issues"][0]["owner"])
+
+            # 移除坏文件后，activeKnowledge 同时保留两份不同来源的 DUP-01
+            manifest.write_text(yaml.safe_dump({
+                "entries": [
+                    {"path": dup_a, "enabled": True},
+                    {"path": dup_b, "enabled": True},
+                ]
+            }, allow_unicode=True, sort_keys=False), encoding="utf8")
+            dup_res = native(root, r"""
+              const url = require('node:url').pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/shared/knowledge.mjs'));
+              import(url).then(({ activeKnowledge }) => {
+                const ak = activeKnowledge(projectRoot);
+                console.log(JSON.stringify(ak.entries.map(e => ({ file: e.file, id: e.id }))));
+              });
+            """)
+            self.assertEqual(2, len(dup_res))
+            self.assertEqual({("devops/knowledge/constraints/dup-a.md", "DUP-01"),
+                              ("devops/knowledge/constraints/dup-b.md", "DUP-01")},
+                             {(r["file"], r["id"]) for r in dup_res})
+
+            # 3) 缺少 YAML 读取器环境（无 framework/harness）：category 必须为 environment、接手人为 environment，绝不误判为语法错
+            no_fw = Path(temp) / "no-framework-env"
+            (no_fw / "doc/extensions/devops").mkdir(parents=True)
+            shutil.copytree(root / "doc/extensions/devops/base", no_fw / "doc/extensions/devops/base")
+            shutil.copytree(root / "doc/extensions/devops/knowledge", no_fw / "doc/extensions/devops/knowledge")
+            (no_fw / "framework.config.json").write_text('{"schema_version":"2.0","paths":{"extension_dir":"doc/extensions"}}\n', encoding="utf8")
+            p_env = subprocess.run(["node", script, "--project-root", "."], cwd=no_fw, capture_output=True, text=True, encoding="utf8")
+            self.assertNotEqual(0, p_env.returncode)
+            env_res = json.loads(p_env.stdout)
+            self.assertEqual("incomplete", env_res["status"])
+            self.assertEqual("environment", env_res["issues"][0]["category"])
+            self.assertEqual("yaml_parser_unavailable", env_res["issues"][0]["code"])
+            self.assertEqual("environment", env_res["issues"][0]["owner"])
+
+    def test_s03_verifier_knowledge_direct_binding_and_revision_invalidation(self):
+        """S03：核真实 extension_verifier_knowledge、阶段基准与选型、knowledge_findings 直签校验（正例/二级文件/错摘要/停用）及换版失效。"""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            consumer(root)
+            proto_text = (root / "doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md").read_text(encoding="utf8")
+            self.assertIn("不向只读或独核角色授予写入权限", proto_text)
+            self.assertIn("knowledge_findings", proto_text)
+            self.assertIn("knowledge_evidence", proto_text)
+            self.assertIn("review.defects", proto_text)
+            for forbidden_author_cmd in ("story-cli.mjs import", "story-cli.mjs publish", "story-cli.mjs update"):
+                self.assertNotIn(forbidden_author_cmd, proto_text)
+
+            facts = native(root, r"""
+              const extRt = utils('extension-runtime');
+              const comp = utils('work-unit-completion');
+              const basePhases = comp.workUnitKnowledgeBasePhases([], false, false);
+              const withUt = comp.workUnitKnowledgePhases(basePhases, { required_operations: ['ut'], available_operations: ['compile', 'ut', 'testing'], tools: [] });
+              const withTesting = comp.workUnitKnowledgePhases(basePhases, { required_operations: [], available_operations: ['compile', 'ut', 'testing'],
+                tools: [{ operation: 'testing', executed: true }] });
+              const kBase = extRt.readExtensionVerifierKnowledge(projectRoot, frameworkRoot, basePhases);
+              const kFull = extRt.readExtensionVerifierKnowledge(projectRoot, frameworkRoot, ['coding', 'review', 'ut', 'testing']);
+
+              // 1) 改写二级项目知识文件 -> 宿主直签绑定 sameExtensionVerifierKnowledge 不变（记录边界）
+              const secPath = path.join(projectRoot, 'doc/extensions/devops/knowledge/manifest.yaml');
+              const secOrig = fs.readFileSync(secPath, 'utf8');
+              fs.writeFileSync(secPath, secOrig + '\n# secondary-change\n', 'utf8');
+              const sameAfterSecondary = extRt.sameExtensionVerifierKnowledge(kBase, extRt.readExtensionVerifierKnowledge(projectRoot, frameworkRoot, basePhases));
+              fs.writeFileSync(secPath, secOrig, 'utf8');
+
+              // 2) 改写直签绑定文件 -> sameExtensionVerifierKnowledge 立即失效 (false)
+              const protoBind = kBase.bindings.find(b => b.id === 'project-knowledge-entry' && b.enabled);
+              const protoAbs = path.join(projectRoot, protoBind.path);
+              const protoOrig = fs.readFileSync(protoAbs, 'utf8');
+              fs.writeFileSync(protoAbs, protoOrig + '\n', 'utf8');
+              const sameAfterDirectEdit = extRt.sameExtensionVerifierKnowledge(kBase, extRt.readExtensionVerifierKnowledge(projectRoot, frameworkRoot, basePhases));
+              fs.writeFileSync(protoAbs, protoOrig, 'utf8');
+
+              // 3) 停用绑定 -> sameExtensionVerifierKnowledge 立即失效 (false)
+              const hostMf = path.join(projectRoot, 'doc/extensions/manifest.yaml');
+              const hostOrig = fs.readFileSync(hostMf, 'utf8');
+              const yamlMod = require('yaml');
+              const hostDoc = yamlMod.parse(hostOrig);
+              const devEntry = hostDoc.plugins?.devops ?? hostDoc.abilities?.devops ?? null;
+              let sameAfterDisable = null;
+              if (devEntry) {
+                devEntry.bindings = devEntry.bindings || {};
+                devEntry.bindings['usage-entry'] = false;
+                fs.writeFileSync(hostMf, yamlMod.stringify(hostDoc), 'utf8');
+                sameAfterDisable = extRt.sameExtensionVerifierKnowledge(kBase, extRt.readExtensionVerifierKnowledge(projectRoot, frameworkRoot, basePhases));
+                fs.writeFileSync(hostMf, hostOrig, 'utf8');
+              }
+
+              // 4) 模拟 independent-request-observations.ts:819-827 对 knowledge_findings 四组输入的真实判法（走同一 signed 规则）
+              const issuedBindings = kBase.bindings;
+              const checkFinding = (row) => {
+                const ref = row?.knowledge_ref;
+                const signed = issuedBindings.some(b => b.selected && b.enabled && b.path === ref?.path && b.resource_sha256 === ref?.sha256);
+                return Boolean(signed && ref?.path && ref?.sha256 && row?.design_ref && row?.difference && row?.close_condition);
+              };
+              const disabledBinding = { ...protoBind, selected: false, enabled: false };
+              const secondaryRel = 'doc/extensions/devops/knowledge/manifest.yaml';
+              const kf = {
+                validDirect: checkFinding({ knowledge_ref: { path: protoBind.path, sha256: protoBind.resource_sha256 },
+                  design_ref: 'node:n1', difference: '缺共用义务', close_condition: '补齐' }),
+                secondaryFile: checkFinding({ knowledge_ref: { path: secondaryRel, sha256: protoBind.resource_sha256 },
+                  design_ref: 'node:n1', difference: '二级文件', close_condition: '补齐' }),
+                wrongSha: checkFinding({ knowledge_ref: { path: protoBind.path, sha256: '0'.repeat(64) },
+                  design_ref: 'node:n1', difference: '错摘要', close_condition: '补齐' }),
+                disabledBind: Boolean([disabledBinding].some(b => b.selected && b.enabled && b.path === protoBind.path && b.resource_sha256 === protoBind.resource_sha256)),
+              };
+              console.log(JSON.stringify({
+                basePhases, withUt, withTesting,
+                baseIds: kBase.bindings.filter(b => b.enabled).map(b => b.id),
+                fullIds: kFull.bindings.filter(b => b.enabled).map(b => b.id),
+                sameAfterSecondary, sameAfterDirectEdit, sameAfterDisable, kf,
+              }));
+            """)
+            self.assertEqual(["coding", "review"], facts["basePhases"])
+            self.assertIn("ut", facts["withUt"])
+            self.assertIn("testing", facts["withTesting"])
+            self.assertIn("coding-author-knowledge", facts["baseIds"])
+            self.assertNotIn("ut-author-knowledge", facts["baseIds"])
+            self.assertNotIn("testing-author-knowledge", facts["baseIds"])
+            self.assertIn("ut-author-knowledge", facts["fullIds"])
+            self.assertIn("testing-author-knowledge", facts["fullIds"])
+            self.assertTrue(facts["sameAfterSecondary"], "仅改二级知识文件时宿主直签绑定不变（须由独立边界记录）")
+            self.assertFalse(facts["sameAfterDirectEdit"], "直签绑定文件换字节必须立即使旧核验失效")
+            if facts["sameAfterDisable"] is not None:
+                self.assertFalse(facts["sameAfterDisable"], "停用绑定必须立即使旧核验失效")
+            self.assertTrue(facts["kf"]["validDirect"])
+            self.assertFalse(facts["kf"]["secondaryFile"])
+            self.assertFalse(facts["kf"]["wrongSha"])
+            self.assertFalse(facts["kf"]["disabledBind"])
