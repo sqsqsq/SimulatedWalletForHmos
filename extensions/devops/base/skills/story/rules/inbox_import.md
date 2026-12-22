@@ -32,21 +32,31 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 | 仅抽图且可说明正文由哪份定稿承接或明确不采用 | `IMAGES`，按实际转换结果核提取的图片 | 给含图 Word；按正文承担者判定，无须为用户已放入的文件另问能否解析。先核全文，仍有独立规则或例外须保留正文去向，禁止把过期旧正文并入正式要求；无图不能当作抽图成功 |
 | 带发言与来回讨论的会议 | `MEETING`，按原始 Word 版本留原文和行号 | 在[读会页](../phases/meeting-read.md)处理纠偏与权威，普通受管会议不要求先建导入记录 |
 
-## 4. 登记分类、执行导入与撤出旧件
+## 4. 本轮确认交接、执行导入与撤出旧件
 
-用户在本轮材料确认答“已放入”或给出明确整理委托后，模型直接预览并按内容归类，在 `<单目录>/inbox/.classify.json` 写入 JSON 对象；若该文件已存在，只并入新增人工件，保留其他有效选择。键必须是**相对 `inbox/` 的完整 POSIX 路径**（正斜杠，不含 `inbox/` 前缀），值为上表六类之一。下例仅展示最小结构，实际类别必须由执行时读到的原件内容决定：
+按单开发或更新办理材料确认时，先保留发起委托的原生 `--session-ref`（最后一个 `#` 后为消息 ID）：
+- **AR 首轮取件**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" init <原单> --session-ref "<起始引用>" --json`（保留返回的 `batch_receipt_path`）；非 AR 不联网。
+- **只读盘点与下一步参数**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" status --feature <原单> --session-ref "<起始引用>" [--receipt "<回执路径>"] --json`，从 `confirmation_handoff` 取得已到件、缺项与可直接复用的 `next_import_args`。
+
+用户答“已放入”后，模型预览并按内容归类人工件，在 `<单目录>/inbox/.classify.json` 写入新增键（相对 `inbox/` 的完整 POSIX 路径，不含 `inbox/` 前缀，保留其他有效选择）：
 
 ```json
 {
-  "a/说明.md": "RR",
-  "b/说明.md": "SR"
+  "说明/原始诉求.md": "RR",
+  "接口/交互时序.md": "SR"
 }
 ```
 
-登记完成后，在工程根运行导入命令（需要将本轮系统原件与人工补件合入同一确认选择时，附可选 `--data <JSON或文件>` 传 `locator`、`session_ref`、`user_id`、`items` 及本单系统回执相对路径 `receipt`，不在导入阶段用 `--scope` 提前生成蓝图物化件）：
+随后执行最短完整导入命令（AR 收件箱为空且答不补时同样运行本命令，脚本直接按已核回执与盘点填充路径、摘要与版本，无需手工抄录摘要或放空文件）：
 
 ```text
-node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> [--data <选择JSON或文件>] --json
+node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> --session-ref "<起始引用>" [--receipt "<回执路径>"] --json
+```
+
+仅当存在非默认用途、明确排除或图片处置差异时，附加 `--data` 表达差异即可（下例将 `参考.md` 标为仅出版查阅并排除 `旧稿.md`）；普通独立整理可不传 `--session-ref` 与 `--data`：
+
+```text
+node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> --session-ref "<起始引用>" --data '{"overrides":[{"path":"参考.md","usage":"publication_only"}],"excluded":["旧稿.md"]}' --json
 ```
 
 明确以新件替代收件箱中的旧原件后，才执行撤出命令将其移至 `.backups/local/inbox/` 并移除该键（保留历史版本与其他分类，不自动变更正式采用结论）：

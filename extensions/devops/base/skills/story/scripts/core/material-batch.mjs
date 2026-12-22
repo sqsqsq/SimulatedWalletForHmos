@@ -10,9 +10,18 @@ import {
   normalizeRemoteAttachments, plainFeatureRoot, relDisplay, resolveAuthorizedPath, sha256Hex,
 } from '../../../../hooks/shared/paths.mjs';
 import {
-  IMG_EXTS, MD_EXTS, MaterialError, SYS_ROLES, derivedName, fileDigest, isLocalRef, isTextUtf8,
+  IMG_EXTS, MD_EXTS, MaterialError, SYS_ROLES, cmpStr, derivedName, fileDigest, isLocalRef, isTextUtf8,
   nowIso, posix, relinkMd, runDocxSvg, scanInbox, storedName,
 } from './material-inventory.mjs';
+
+/** 从原生 session_ref 解析最后一个 `#` 后的消息 ID；无效返回 null。 */
+export function parseSessionUserId(sessionRef) {
+  const raw = String(sessionRef ?? '').trim();
+  const hashIdx = raw.lastIndexOf('#');
+  if (hashIdx <= 0 || hashIdx >= raw.length - 1) return null;
+  const uid = raw.slice(hashIdx + 1).trim();
+  return uid || null;
+}
 
 function saveBatchFile(root, dir, name, bytes) {
   const ref = suffix => resolveAuthorizedPath(root, [dir], path.join(dir, suffix));
@@ -262,11 +271,25 @@ export function acquire(source, destination, options = null) {
     if (!raw || /[A-Za-z]:\\|\/Users\/|\/home\/|Bearer\s|token|secret|password|authorization/i.test(raw)) return fallback;
     return raw.length <= 160 ? raw : `${raw.slice(0, 157)}...`;
   };
+  const receiptStatusRows = [];
   for (const row of receipt.items) {
     const { role, name, status, saved, sha256 } = row;
     if (!name || path.basename(name) !== name || name === '..') throw new MaterialError('请渠道提供批次内的原件名');
     if (status === 'absent' || status === 'failed') {
-      if (role || status === 'failed') missing.push({ kind: role || name, reason: safeRemoteReason(row, status), status });
+      const reason = safeRemoteReason(row, status);
+      if (role || status === 'failed') missing.push({ kind: role || name, reason, status });
+      receiptStatusRows.push({
+        role: role ?? null,
+        name,
+        origin: name,
+        status,
+        saved: null,
+        sha256: null,
+        ticket: row.ticket ?? null,
+        note: reason,
+        review: Boolean(row.review),
+        ...(row.delivery_return !== undefined ? { delivery_return: Boolean(row.delivery_return) } : {}),
+      });
       continue;
     }
     if (!['fetched', 'same'].includes(status) || !saved || !row.ticket || !/^[a-f0-9]{64}$/.test(sha256)) {
@@ -277,21 +300,39 @@ export function acquire(source, destination, options = null) {
     resolveAuthorizedPath(projectRoot, [projectRoot], file);
     const bytes = fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(file) : null;
     if (!bytes || sha256Hex(bytes) !== sha256) {
-      missing.push({ kind: role || name, status: 'failed', reason: name + ' 与本次渠道摘要不一致，须重新取得原件' });
+      const reason = name + ' 与本次渠道摘要不一致，须重新取得原件';
+      missing.push({ kind: role || name, status: 'failed', reason });
+      receiptStatusRows.push({
+        role: role ?? null, name, origin: name, status: 'failed', saved: null, sha256: null,
+        ticket: row.ticket ?? null, note: reason, review: Boolean(row.review),
+      });
       continue;
     }
     const stored = status === 'same' ? saveBatchFile(projectRoot, destAbs, 'originals/' + name, bytes)
       : { path: relDisplay(projectRoot, file), sha256, bytes: bytes.length };
     if (row.review) {
-      reviews.push({ origin: name, ...stored, ticket: row.ticket, status, delivery_return: Boolean(row.delivery_return) });
+      const revEntry = {
+        origin: name,
+        name,
+        ...stored,
+        saved: stored.path,
+        ticket: row.ticket,
+        status,
+        review: true,
+        ...(row.delivery_return !== undefined ? { delivery_return: Boolean(row.delivery_return) } : {}),
+      };
+      reviews.push(revEntry);
       continue;
     }
     if (!SYS_ROLES.has(role) || row.ticket !== ({ AR: ticket, SR: receipt.parentNo, RR: receipt.rrNo })[role]) {
       throw new MaterialError('正文与本次需求系统关联单不符：' + name);
     }
     const revision = typeof row.revision === 'string' ? row.revision.trim() || null : null;
-    files.push({ origin: name, bytes, stored, id: 'system:' + role + ':' + row.ticket, kind: 'system', role, ticket: row.ticket,
-      title: row.title, revision, authority: row.authority, source_kind: row.source_kind || role, reused: status === 'same', fetch_status: status });
+    files.push({
+      origin: name, bytes, stored, id: 'system:' + role + ':' + row.ticket, kind: 'system', role, ticket: row.ticket,
+      title: row.title, revision, authority: row.authority, source_kind: row.source_kind || role,
+      reused: status === 'same', fetch_status: status, saved: stored.path,
+    });
     if (role === 'AR' && revision && bytes.length) {
       if (receipt.remote_attachments_complete === true) {
         const normalizedAtts = normalizeRemoteAttachments(receipt.remote_attachments);
@@ -310,22 +351,30 @@ export function acquire(source, destination, options = null) {
   if (!batch.remote_baseline && !batch.baseline_gap) batch.baseline_gap = '本次未取得可核的本单远端正文和版本，不具备覆盖依据';
   const result = readBatch(projectRoot, destAbs, files, { ...batch, fetched_at: receipt.fetchedAt,
     parent_no: receipt.parentNo, rr_no: receipt.rrNo });
-  if (options?.saveBatchReceipt && result.ok) {
+
+  const sessionRef = typeof options?.sessionRef === 'string' && options.sessionRef.trim() ? options.sessionRef.trim() : null;
+  const userId = sessionRef ? parseSessionUserId(sessionRef) : null;
+  if (sessionRef) {
+    result.session_ref = sessionRef;
+    if (userId) result.user_id = userId;
+  }
+
+  if (options?.saveBatchReceipt) {
     const receiptAbs = resolveAuthorizedPath(projectRoot, [destAbs], path.join(destAbs, '.batch-receipt.json'));
-    const batchReceipt = {
-      schema: 1,
-      mode: 'system',
-      reqNo: ticket,
-      parentNo: receipt.parentNo ?? null,
-      rrNo: receipt.rrNo ?? null,
-      fetchedAt: receipt.fetchedAt ?? acquiredAt,
-      acquired_at: acquiredAt,
-      remote_baseline: result.remote_baseline ?? null,
-      remote_attachments: result.remote_attachments ?? null,
-      baseline_gap: result.baseline_gap ?? null,
-      items: (result.items ?? []).map(it => ({
+    const hasFailed = missing.some(row => row.status === 'failed');
+    const reviewOutRel = typeof receipt.review_out === 'string' && receipt.review_out.trim()
+      ? (() => {
+        try { return relDisplay(projectRoot, resolveAuthorizedPath(projectRoot, [projectRoot], receipt.review_out)); } catch { return null; }
+      })()
+      : null;
+    const savedItems = [
+      ...(result.items ?? []).map(it => ({
         origin: it.origin,
+        name: it.origin,
         role: it.role ?? null,
+        status: it.fetch_status ?? (it.reused ? 'same' : 'fetched'),
+        saved: it.original_path,
+        sha256: it.original_sha256,
         ticket: it.ticket ?? null,
         title: it.title ?? null,
         revision: it.revision ?? null,
@@ -336,16 +385,178 @@ export function acquire(source, destination, options = null) {
         readable_path: it.readable_path,
         readable_sha256: it.readable_sha256,
       })),
-      reviews: (result.reviews ?? []).map(rv => ({
-        origin: rv.origin,
-        path: rv.path,
-        sha256: rv.sha256,
-        ticket: rv.ticket ?? null,
-        review: true,
-      })),
+      ...receiptStatusRows.filter(r => !r.review),
+    ];
+    const batchReceipt = {
+      schema: 1,
+      mode: 'system',
+      ok: result.ok && !hasFailed,
+      status: hasFailed ? 'partial_failed' : result.status,
+      reqNo: ticket,
+      parentNo: receipt.parentNo ?? null,
+      rrNo: receipt.rrNo ?? null,
+      fetchedAt: receipt.fetchedAt ?? acquiredAt,
+      acquired_at: acquiredAt,
+      batch_dir: relDisplay(projectRoot, destAbs),
+      ...(sessionRef ? { session_ref: sessionRef } : {}),
+      ...(userId ? { user_id: userId } : {}),
+      remote_baseline: hasFailed ? null : (result.remote_baseline ?? null),
+      remote_attachments: hasFailed ? null : (result.remote_attachments ?? null),
+      baseline_gap: hasFailed ? '本次系统取件存在失败项，不刷新成功基线' : (result.baseline_gap ?? null),
+      ...(reviewOutRel ? { review_out: reviewOutRel } : {}),
+      ...(receipt.delivery_return !== undefined ? { delivery_return: receipt.delivery_return } : {}),
+      items: savedItems,
+      reviews: [
+        ...(result.reviews ?? []).map(rv => ({
+          origin: rv.origin,
+          name: rv.origin,
+          path: rv.path,
+          saved: rv.path,
+          sha256: rv.sha256,
+          ticket: rv.ticket ?? null,
+          status: rv.status ?? 'fetched',
+          review: true,
+          ...(rv.delivery_return !== undefined ? { delivery_return: Boolean(rv.delivery_return) } : {}),
+        })),
+        ...receiptStatusRows.filter(r => r.review),
+      ],
+      missing: result.missing ?? [],
     };
     atomicWriteJson(receiptAbs, batchReceipt, { root: projectRoot, allowedRoots: [destAbs] });
     result.batch_receipt_path = relDisplay(projectRoot, receiptAbs);
   }
   return result;
+}
+
+/** 读取并核验指定批次回执（严格只读、校验授权边界、单号与所有已取得原件字节摘要）。 */
+export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, receiptPath) {
+  const recRaw = String(receiptPath ?? '').trim();
+  if (!recRaw) return { ok: false, error: '回执路径为空' };
+  let recAbs;
+  try {
+    const fromProj = path.resolve(projectRoot, recRaw);
+    recAbs = fs.existsSync(fromProj)
+      ? resolveAuthorizedPath(projectRoot, [featureDir], fromProj)
+      : resolveAuthorizedPath(featureDir, [featureDir], recRaw);
+  } catch (err) {
+    return { ok: false, error: `系统回执路径越界或不可读（${recRaw}）：${err.message}` };
+  }
+  if (!fs.existsSync(recAbs) || !fs.statSync(recAbs).isFile()) {
+    return { ok: false, error: `系统回执不存在：${recRaw}` };
+  }
+  let recDoc;
+  try {
+    recDoc = JSON.parse(fs.readFileSync(recAbs, 'utf-8').replace(/^\uFEFF/, ''));
+  } catch (err) {
+    return { ok: false, error: `系统回执非合法 JSON（${recRaw}）：${err.message}` };
+  }
+  if (!recDoc || typeof recDoc !== 'object' || (recDoc.mode !== 'fetch' && recDoc.mode !== 'system')) {
+    return { ok: false, error: `系统回执格式无效：${recRaw}` };
+  }
+  if (recDoc.reqNo && recDoc.reqNo !== feature) {
+    return { ok: false, error: `系统回执单号（${recDoc.reqNo}）与当前单号（${feature}）不符` };
+  }
+  const recDir = path.dirname(recAbs);
+  const recItems = [];
+  const absentOrFailed = [];
+  const problems = [];
+  for (const it of recDoc.items ?? []) {
+    if (it?.review) continue;
+    if (it?.status === 'absent' || it?.status === 'failed') {
+      absentOrFailed.push({
+        origin: it.origin ?? it.name ?? null,
+        role: it.role ?? null,
+        status: it.status,
+        note: it.note ?? it.status,
+      });
+      continue;
+    }
+    const relOrig = typeof it?.original_path === 'string' ? it.original_path : (typeof it?.saved === 'string' ? it.saved : null);
+    const wantSha = it?.original_sha256 ?? it?.sha256 ?? null;
+    if (!relOrig || !/^[a-f0-9]{64}$/.test(String(wantSha ?? ''))) continue;
+    let origAbs;
+    try {
+      const fromProj = path.resolve(projectRoot, relOrig);
+      origAbs = fs.existsSync(fromProj)
+        ? resolveAuthorizedPath(projectRoot, [featureDir], fromProj)
+        : resolveAuthorizedPath(featureDir, [featureDir], path.resolve(recDir, relOrig));
+    } catch (err) {
+      problems.push(`系统回执原件路径越界（${relOrig}）：${err.message}`);
+      continue;
+    }
+    const actualSha = fileDigest(origAbs);
+    if (!actualSha || actualSha !== wantSha) {
+      problems.push(`系统回执原件 ${relOrig} 缺失或字节已变化，不可复用`);
+      continue;
+    }
+    recItems.push({
+      origin: it.origin ?? it.name ?? path.basename(origAbs),
+      role: it.role ?? null,
+      status: it.status ?? 'fetched',
+      ticket: it.ticket ?? null,
+      title: it.title ?? null,
+      revision: it.revision ?? null,
+      authority: it.authority ?? null,
+      source_kind: it.source_kind ?? it.role ?? null,
+      original_path: relDisplay(projectRoot, origAbs),
+      original_sha256: actualSha,
+      readable_path: it.readable_path ?? null,
+      readable_sha256: it.readable_sha256 ?? null,
+    });
+  }
+  if (problems.length) return { ok: false, error: problems.join('；'), problems };
+  return {
+    ok: true,
+    receipt: {
+      path: relDisplay(featureDir, recAbs),
+      project_path: relDisplay(projectRoot, recAbs),
+      sha256: sha256Hex(fs.readFileSync(recAbs)),
+      reqNo: recDoc.reqNo ?? feature,
+      parentNo: recDoc.parentNo ?? null,
+      rrNo: recDoc.rrNo ?? null,
+      fetched_at: recDoc.fetchedAt ?? recDoc.fetched_at ?? null,
+      acquired_at: recDoc.acquired_at ?? null,
+      session_ref: recDoc.session_ref ?? null,
+      user_id: recDoc.user_id ?? null,
+      status: recDoc.status ?? (recDoc.ok === false ? 'partial_failed' : 'complete'),
+      ok: recDoc.ok !== false,
+      remote_baseline: recDoc.remote_baseline ?? null,
+      remote_attachments: recDoc.remote_attachments ?? null,
+      baseline_gap: recDoc.baseline_gap ?? null,
+      review_out: recDoc.review_out ?? null,
+      delivery_return: recDoc.delivery_return ?? null,
+      items: recItems,
+      absent_or_failed: absentOrFailed,
+      reviews: Array.isArray(recDoc.reviews) ? recDoc.reviews : [],
+      missing: Array.isArray(recDoc.missing) ? recDoc.missing : [],
+    },
+  };
+}
+
+/** 在本单 `materials/` 下只读查找与起始 `session_ref` 精确匹配的批次回执（无身份的独立 init 永不自动匹配）。 */
+export function findMatchingBatchReceipts(projectRoot, featureDir, feature, sessionRef) {
+  const want = String(sessionRef ?? '').trim();
+  if (!want) return { matches: [], invalid: [] };
+  const matDir = path.join(featureDir, 'materials');
+  if (!fs.existsSync(matDir) || !fs.statSync(matDir).isDirectory()) return { matches: [], invalid: [] };
+  const matches = [];
+  const invalid = [];
+  const entries = fs.readdirSync(matDir, { withFileTypes: true }).sort((a, b) => cmpStr(a.name, b.name));
+  for (const ent of entries) {
+    if (!ent.isDirectory() || ent.isSymbolicLink()) continue;
+    const candAbs = path.join(matDir, ent.name, '.batch-receipt.json');
+    if (!fs.existsSync(candAbs) || !fs.statSync(candAbs).isFile()) continue;
+    let raw;
+    try {
+      raw = JSON.parse(fs.readFileSync(candAbs, 'utf-8').replace(/^\uFEFF/, ''));
+    } catch (err) {
+      invalid.push({ path: relDisplay(projectRoot, candAbs), reason: `JSON 无效：${err.message}` });
+      continue;
+    }
+    if (String(raw?.session_ref ?? '').trim() !== want) continue;
+    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, relDisplay(projectRoot, candAbs));
+    if (checked.ok) matches.push(checked.receipt);
+    else invalid.push({ path: relDisplay(projectRoot, candAbs), reason: checked.error });
+  }
+  return { matches, invalid };
 }

@@ -5,7 +5,7 @@ import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, relDisplay, sha
 import { resolveInitTarget, resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
 import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
 import { MaterialError, inspectInboxInventory } from './material-inventory.mjs';
-import { acquire } from './material-batch.mjs';
+import { acquire, findMatchingBatchReceipts, parseSessionUserId, readVerifiedBatchReceipt } from './material-batch.mjs';
 import { resolveAdoptedMaterials } from './material-adoption.mjs';
 import { importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
@@ -15,9 +15,9 @@ import { recordUsage, finalizeUsage } from './usage.mjs';
 import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
 
 const COMMANDS = {
-  init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>]',
-  status: '--feature <编号> [--request-file <原请求>]（只读，含真实输出根、已登记会议、引用版本和缺件）',
-  import: '--feature <编号> [--data <JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
+  init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>] [--session-ref <起始引用>]',
+  status: '--feature <编号> [--request-file <原请求>] [--session-ref <起始引用>] [--receipt <回执路径>]（只读，含真实输出根、盘点与本轮确认定位）',
+  import: '--feature <编号> [--session-ref <起始引用>] [--receipt <回执路径>] [--request-file <原请求>] [--data <差异JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
   view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--sync story|mirror]',
   update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
@@ -27,7 +27,7 @@ const COMMANDS = {
 };
 
 const VALUE_FLAGS = new Set([
-  '--project-root', '--feature', '--source-dir', '--out',
+  '--project-root', '--feature', '--source-dir', '--out', '--session-ref', '--receipt',
   '--preview', '--meeting', '--retire', '--scope', '--blueprint', '--component',
   '--acceptance', '--mode', '--id', '--sync', '--expected-story-sha', '--expected-mirror-sha', '--update-id', '--action', '--request', '--data',
   '--text', '--sha256', '--selection-sha256', '--confirm-remote', '--archive-id', '--cancel-conflict', '--request-file',
@@ -126,12 +126,27 @@ function resolveFeedbackHandoff(projectRoot, rawMessage) {
   };
 }
 
+function readRequestSessionRef(projectRoot, requestFile) {
+  const raw = String(requestFile ?? '').trim();
+  if (!raw) return null;
+  try {
+    const abs = resolveAuthorizedPath(projectRoot, [projectRoot], raw);
+    if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
+    const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+    const ref = doc?.intake_context?.session_ref ?? doc?.intake_context?.design_intent?.evidence?.session_ref ?? null;
+    return typeof ref === 'string' && ref.trim() ? ref.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function handleInit(projectRoot, feature, values, jsonMode) {
   const target = resolveInitTarget(projectRoot, {
     locator: feature,
     sourceDir: values.get('--source-dir') || null,
     outDir: values.get('--out') || null,
   });
+  const sessionRef = values.get('--session-ref') || null;
   const res = acquire(
     {
       projectRoot,
@@ -141,7 +156,7 @@ function handleInit(projectRoot, feature, values, jsonMode) {
       ...(target.sourceDir ? { sourceDir: target.sourceDir } : {}),
     },
     target.destDir,
-    { allowedRoots: [projectRoot], saveBatchReceipt: target.kind !== 'local' },
+    { allowedRoots: [projectRoot], saveBatchReceipt: target.kind !== 'local', sessionRef },
   );
   emit(res, jsonMode, formatInitText(res, target.feature ?? target.locator));
   return res.ok ? 0 : 1;
@@ -165,8 +180,10 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
     return 0;
   }
   const selectionData = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : null;
+  const sessionRef = values.get('--session-ref') || (values.get('--request-file') ? readRequestSessionRef(projectRoot, values.get('--request-file')) : null);
+  const receiptPath = values.get('--receipt') || null;
   try {
-    return importSources(projectRoot, feature, { selectionData });
+    return importSources(projectRoot, feature, { selectionData, sessionRef, receiptPath });
   } catch (error) {
     if (error instanceof MaterialError && error.details?.rule === 'import_classification_required') {
       const classifyPath = relDisplay(projectRoot, path.join(paths.featureRoot, 'inbox', '.classify.json'));
@@ -199,6 +216,43 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
     status.candidates = ctx.candidates;
   } else {
     status.inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
+    const reqSessionRef = values?.get('--session-ref')
+      || (values?.get('--request-file') ? readRequestSessionRef(projectRoot, values.get('--request-file')) : null)
+      || (ctx?.detail?.request_file ? readRequestSessionRef(projectRoot, ctx.detail.request_file) : null);
+    const explicitReceipt = values?.get('--receipt') || null;
+    if (reqSessionRef || explicitReceipt) {
+      let receiptInfo = null;
+      let receiptError = null;
+      let receiptCandidates = null;
+      if (explicitReceipt) {
+        const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt);
+        if (checked.ok) receiptInfo = checked.receipt;
+        else receiptError = checked.error;
+      } else if (reqSessionRef) {
+        const found = findMatchingBatchReceipts(projectRoot, paths.featureRoot, feature, reqSessionRef);
+        if (found.matches.length === 1) receiptInfo = found.matches[0];
+        else if (found.matches.length > 1) receiptCandidates = found.matches.map(m => m.project_path);
+        else if (found.invalid.length) receiptError = found.invalid.map(i => `${i.path}（${i.reason}）`).join('；');
+      }
+      const nextArgs = ['import', '--feature', feature];
+      if (reqSessionRef) nextArgs.push('--session-ref', reqSessionRef);
+      if (receiptInfo?.project_path) nextArgs.push('--receipt', receiptInfo.project_path);
+      nextArgs.push('--json');
+      status.confirmation_handoff = {
+        session_ref: reqSessionRef,
+        user_id: reqSessionRef ? parseSessionUserId(reqSessionRef) : null,
+        inbox_rel: `${paths.featureRel}/inbox`,
+        receipt_path: receiptInfo?.project_path ?? null,
+        ...(receiptCandidates ? { receipt_ambiguous: receiptCandidates } : {}),
+        ...(receiptError ? { receipt_error: receiptError } : {}),
+        arrived_system: (receiptInfo?.items ?? []).map(it => ({ origin: it.origin, role: it.role, ticket: it.ticket, revision: it.revision, sha256: it.original_sha256, status: it.status })),
+        inbox_items: status.inventory.items,
+        pending: status.inventory.items.filter(it => it.state === 'pending'),
+        excluded: status.inventory.items.filter(it => it.state === 'excluded'),
+        missing: [...(receiptInfo?.missing ?? []), ...status.inventory.missing, ...status.inventory.gaps],
+        next_import_args: nextArgs,
+      };
+    }
   }
   const explicitRequest = values?.get('--request-file') || null;
   const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));

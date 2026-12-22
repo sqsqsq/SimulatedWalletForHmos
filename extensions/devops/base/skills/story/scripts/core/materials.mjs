@@ -1,9 +1,9 @@
-/** 材料唯一写入者：收件箱导入、版本登记、会议更正、撤件与 `--scope` 材料信封物化。 */
+/** 材料唯一写入者：收件箱导入、版本登记、会议更正、撤件与 `--scope` 公开单模式材料信封物化。 */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { markdownLinks } from './story-check.mjs';
-import { loadNative } from '../../../../hooks/shared/framework-access.mjs';
-import { featureRoot as resolveFeatureRoot, resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
+import { featureRoot as resolveFeatureRoot } from '../../../../hooks/shared/feature-paths.mjs';
 import {
   atomicWriteJson, canonicalJson, isReadableUtf8Text, readJsonOrNull, relDisplay,
   resolveAuthorizedPath, sha256Hex,
@@ -14,6 +14,9 @@ import {
   keptPath, nowIso, posix, readMaterialManifest, readPath, relinkMd, reroot, runDocxSvg,
   safeLabel, scanInbox, storedName, writeOnce,
 } from './material-inventory.mjs';
+import {
+  findMatchingBatchReceipts, parseSessionUserId, readVerifiedBatchReceipt,
+} from './material-batch.mjs';
 
 function uniqueLabel(items, id, base, planned) {
   const existing = items.find(it => it.id === id);
@@ -155,136 +158,217 @@ function missingMdImageProblems(key, full, keyMap, manifestItems) {
   return problems;
 }
 
-function verifySelectionInput(projectRoot, feature, featureDir, selectionData, keyMap, receipts, problems) {
-  if (!selectionData) return null;
-  if (typeof selectionData !== 'object' || Array.isArray(selectionData)) {
+const VALID_USAGES = new Set(['engineering', 'publication_only', 'images_only', 'excluded']);
+
+function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionData = null, sessionRef: cliSessionRef = null, receiptPath: cliReceiptPath = null }, keyMap, receipts, classify, problems) {
+  const hasSelectionIntent = Boolean(selectionData || cliSessionRef || cliReceiptPath);
+  if (!hasSelectionIntent) return null;
+  if (selectionData !== null && (typeof selectionData !== 'object' || Array.isArray(selectionData))) {
     problems.push('--data 选择参数必须是 JSON 对象');
     return null;
   }
-  const sessionRef = typeof selectionData.session_ref === 'string' && selectionData.session_ref.trim() ? selectionData.session_ref.trim() : '';
-  const userId = typeof selectionData.user_id === 'string' && selectionData.user_id.trim() ? selectionData.user_id.trim() : '';
-  const locator = typeof selectionData.locator === 'string' && selectionData.locator.trim() ? selectionData.locator.trim() : feature;
+  const data = selectionData ?? {};
+  const sessionRef = String(cliSessionRef ?? data.session_ref ?? '').trim();
+  const derivedUserId = parseSessionUserId(sessionRef);
+  const explicitUserId = typeof data.user_id === 'string' && data.user_id.trim() ? data.user_id.trim() : '';
+  const userId = derivedUserId || explicitUserId;
+  const locator = typeof data.locator === 'string' && data.locator.trim() ? data.locator.trim() : feature;
   if (!sessionRef || !userId) {
-    problems.push('--data 来源选择缺少真实起始消息的 session_ref 或 user_id');
+    problems.push('本轮来源确认缺少真实起始消息的 --session-ref（须含 #<消息ID>）');
+  } else if (derivedUserId && explicitUserId && derivedUserId !== explicitUserId) {
+    problems.push(`--data.user_id（${explicitUserId}）与起始引用解析的消息 ID（${derivedUserId}）不一致`);
   }
   if (!locator.startsWith('local:') && locator !== feature) {
-    problems.push(`--data 来源选择单号（${locator}）与当前单号（${feature}）不符`);
+    problems.push(`来源确认单号（${locator}）与当前单号（${feature}）不符`);
   }
+
   let verifiedReceipt = null;
-  if (selectionData.receipt) {
-    const recRaw = String(selectionData.receipt).trim();
-    try {
-      const fromProj = path.resolve(projectRoot, recRaw);
-      const recAbs = fs.existsSync(fromProj)
-        ? resolveAuthorizedPath(projectRoot, [featureDir], fromProj)
-        : resolveAuthorizedPath(featureDir, [featureDir], recRaw);
-      const recDoc = JSON.parse(fs.readFileSync(recAbs, 'utf-8').replace(/^\uFEFF/, ''));
-      if (!recDoc || typeof recDoc !== 'object' || (recDoc.mode !== 'fetch' && recDoc.mode !== 'system')) {
-        problems.push(`--data 指向的系统回执格式无效：${recRaw}`);
-      } else if (recDoc.reqNo && recDoc.reqNo !== feature) {
-        problems.push(`--data 指向的系统回执单号（${recDoc.reqNo}）与当前单号（${feature}）不符`);
-      } else {
-        const recDir = path.dirname(recAbs);
-        const recItems = [];
-        for (const it of recDoc.items ?? []) {
-          if (it?.review) continue;
-          const relOrig = typeof it?.original_path === 'string' ? it.original_path : (typeof it?.saved === 'string' ? it.saved : null);
-          const wantSha = it?.original_sha256 ?? it?.sha256 ?? null;
-          if (!relOrig || !/^[a-f0-9]{64}$/.test(String(wantSha ?? ''))) continue;
-          const origAbs = fs.existsSync(path.resolve(projectRoot, relOrig))
-            ? resolveAuthorizedPath(projectRoot, [featureDir], path.resolve(projectRoot, relOrig))
-            : resolveAuthorizedPath(featureDir, [featureDir], path.resolve(recDir, relOrig));
-          const actualSha = fileDigest(origAbs);
-          if (!actualSha || actualSha !== wantSha) {
-            problems.push(`系统回执原件 ${relOrig} 缺失或字节已变化，不可复用`);
-          } else {
-            recItems.push({
-              origin: it.origin ?? it.name ?? path.basename(origAbs),
-              role: it.role ?? null,
-              ticket: it.ticket ?? null,
-              title: it.title ?? null,
-              revision: it.revision ?? null,
-              authority: it.authority ?? null,
-              source_kind: it.source_kind ?? it.role ?? null,
-              original_path: relDisplay(projectRoot, origAbs),
-              original_sha256: actualSha,
-            });
-          }
-        }
-        verifiedReceipt = {
-          path: relDisplay(featureDir, recAbs),
-          sha256: sha256Hex(fs.readFileSync(recAbs)),
-          reqNo: recDoc.reqNo ?? feature,
-          parentNo: recDoc.parentNo ?? null,
-          rrNo: recDoc.rrNo ?? null,
-          fetched_at: recDoc.fetchedAt ?? recDoc.fetched_at ?? null,
-          remote_baseline: recDoc.remote_baseline ?? null,
-          remote_attachments: recDoc.remote_attachments ?? null,
-          baseline_gap: recDoc.baseline_gap ?? null,
-          items: recItems,
-        };
-      }
-    } catch (err) {
-      problems.push(`--data 系统回执不可读或越界（${recRaw}）：${err.message}`);
+  const explicitRec = String(cliReceiptPath ?? data.receipt ?? '').trim();
+  if (explicitRec) {
+    const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, explicitRec);
+    if (!checked.ok) problems.push(checked.error);
+    else verifiedReceipt = checked.receipt;
+  } else if (sessionRef) {
+    const found = findMatchingBatchReceipts(projectRoot, featureDir, feature, sessionRef);
+    if (found.matches.length === 1) {
+      verifiedReceipt = found.matches[0];
+    } else if (found.matches.length > 1) {
+      problems.push(`起始引用匹配到多份本单系统回执（${found.matches.map(m => m.project_path).join('、')}），请显式传入 --receipt`);
+    } else if (found.invalid.length) {
+      problems.push(`匹配的系统回执不可用：${found.invalid.map(i => `${i.path}（${i.reason}）`).join('；')}`);
     }
   }
-  const declaredItems = Array.isArray(selectionData.items) ? selectionData.items : [];
-  const normalizedSelected = [];
-  for (const entry of declaredItems) {
-    const rawKey = typeof entry === 'string' ? entry : entry?.path;
+
+  // 解析显式排除列表（同时支持字符串与 {path, sha256, reason}，可用于本地件或系统回执件）
+  const excludedMap = new Map();
+  const recordExcluded = (rawEntry, fallbackReason = '本轮明确排除') => {
+    const rawKey = typeof rawEntry === 'string' ? rawEntry : rawEntry?.path;
     const key = posix(String(rawKey ?? '').trim()).replace(/^inbox\//, '');
-    if (!key) { problems.push('--data.items 包含空路径'); continue; }
-    const usage = typeof entry === 'object' && entry?.usage ? String(entry.usage).trim() : 'engineering';
-    if (!['engineering', 'publication_only', 'images_only', 'excluded'].includes(usage)) {
-      problems.push(`--data.items[${key}] 用途非法：${usage}`);
-      continue;
-    }
+    if (!key) return;
     const full = keyMap.get(key);
-    if (!full) {
-      const inReceipt = verifiedReceipt?.items?.find(it => it.origin === key || it.original_path.endsWith(`/${key}`));
-      if (!inReceipt) {
-        problems.push(`--data.items 引用的来源不在当前单收件箱或已核系统回执内：${key}`);
-        continue;
-      }
-      if (typeof entry === 'object' && entry?.sha256 && entry.sha256 !== inReceipt.original_sha256) {
-        problems.push(`--data.items[${key}] 摘要与已核系统回执不一致`);
-        continue;
-      }
-      normalizedSelected.push({ path: key, sha256: inReceipt.original_sha256, usage, reason: entry?.reason ?? null, from_receipt: true });
-      continue;
+    const inRec = !full ? verifiedReceipt?.items?.find(it => it.origin === key || it.original_path.endsWith(`/${key}`)) : null;
+    const diskSha = full ? sha256Hex(fs.readFileSync(full)) : (inRec?.original_sha256 ?? null);
+    const wantSha = typeof rawEntry === 'object' && rawEntry?.sha256 ? String(rawEntry.sha256) : null;
+    if (wantSha && diskSha && wantSha !== diskSha) {
+      problems.push(`排除项「${key}」摘要与当前原件不一致（原件已变更，请重新确认）`);
+      return;
     }
-    const actualSha = sha256Hex(fs.readFileSync(full));
-    if (typeof entry === 'object' && entry?.sha256 && entry.sha256 !== actualSha) {
-      problems.push(`--data.items[${key}] 摘要与当前收件箱原件不一致（原件已变更，请重新确认）`);
-      continue;
-    }
-    normalizedSelected.push({ path: key, sha256: actualSha, usage, reason: entry?.reason ?? null, from_receipt: false });
-  }
-  const excluded = [];
-  for (const ex of Array.isArray(selectionData.excluded) ? selectionData.excluded : []) {
-    const rawKey = typeof ex === 'string' ? ex : ex?.path;
-    const key = posix(String(rawKey ?? '').trim()).replace(/^inbox\//, '');
-    if (!key) continue;
-    const full = keyMap.get(key);
-    excluded.push({
+    excludedMap.set(key, {
       path: key,
-      sha256: (typeof ex === 'object' && ex?.sha256) || (full ? sha256Hex(fs.readFileSync(full)) : null),
-      reason: (typeof ex === 'object' && ex?.reason) ? String(ex.reason) : '本轮明确排除',
+      sha256: diskSha ?? wantSha,
+      reason: (typeof rawEntry === 'object' && rawEntry?.reason) ? String(rawEntry.reason) : fallbackReason,
+      ...(inRec ? { from_receipt: true, id: inRec.role && inRec.ticket ? `system:${inRec.role}:${inRec.ticket}` : null } : {}),
     });
+  };
+  for (const ex of Array.isArray(data.excluded) ? data.excluded : []) recordExcluded(ex);
+
+  const normalizedSelected = [];
+  const resolveEntrySource = (rawKey, wantSha = null) => {
+    const key = posix(String(rawKey ?? '').trim()).replace(/^inbox\//, '');
+    if (!key) return { error: '包含空路径' };
+    const full = keyMap.get(key);
+    const inRec = verifiedReceipt?.items?.find(it => it.origin === key || it.original_path.endsWith(`/${key}`));
+    // 若同时存在同名本地件和系统件，显式前缀 `system:` 或 `receipt:` 指系统件，普通相对键指收件箱本地件
+    const forceSystem = key.startsWith('system:') || key.startsWith('receipt:');
+    if (forceSystem) {
+      const stripped = key.replace(/^(?:system|receipt):/, '');
+      const recMatch = verifiedReceipt?.items?.find(it =>
+        it.origin === stripped || `${it.role}:${it.ticket}` === stripped || it.ticket === stripped || it.original_path.endsWith(`/${stripped}`));
+      if (!recMatch) return { error: `引用的系统来源不在已核回执内：${key}` };
+      if (wantSha && wantSha !== recMatch.original_sha256) return { error: `「${key}」摘要与已核系统回执不一致` };
+      return { key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch };
+    }
+    if (full) {
+      const actualSha = sha256Hex(fs.readFileSync(full));
+      if (wantSha && wantSha !== actualSha) return { error: `「${key}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` };
+      return { key, sha256: actualSha, from_receipt: false, receipt_item: null };
+    }
+    if (inRec) {
+      if (wantSha && wantSha !== inRec.original_sha256) return { error: `「${key}」摘要与已核系统回执不一致` };
+      return { key: inRec.origin, sha256: inRec.original_sha256, from_receipt: true, receipt_item: inRec };
+    }
+    return { error: `引用的来源不在当前单收件箱或已核系统回执内：${key}` };
+  };
+
+  if (Array.isArray(data.items)) {
+    // 显式全量/指定列表模式（兼容显式 items: [] 全排除）
+    const explicitReceiptOrigins = new Set();
+    for (const entry of data.items) {
+      const rawKey = typeof entry === 'string' ? entry : entry?.path;
+      const usage = typeof entry === 'object' && entry?.usage ? String(entry.usage).trim() : 'engineering';
+      if (!VALID_USAGES.has(usage)) {
+        problems.push(`--data.items[${rawKey}] 用途非法：${usage}`);
+        continue;
+      }
+      const wantSha = typeof entry === 'object' && entry?.sha256 ? String(entry.sha256) : null;
+      const resolved = resolveEntrySource(rawKey, wantSha);
+      if (resolved.error) { problems.push(`--data.items ${resolved.error}`); continue; }
+      if (resolved.from_receipt) explicitReceiptOrigins.add(resolved.key);
+      if (usage === 'excluded') {
+        recordExcluded({ path: resolved.key, sha256: resolved.sha256, reason: entry?.reason ?? '本轮明确排除' });
+        continue;
+      }
+      if (excludedMap.has(resolved.key)) continue;
+      normalizedSelected.push({
+        path: resolved.key,
+        sha256: resolved.sha256,
+        usage,
+        reason: entry?.reason ?? null,
+        from_receipt: resolved.from_receipt,
+        receipt_item: resolved.receipt_item,
+      });
+    }
+    // 若存在已核系统回执且未在 items 中显式指定全部系统件：当且仅当 items 非空且未将所有系统件排除时，补入未排除的回执件（保证历史仅列本地件的 --data 兼容，同时保留全排除 items:[] 语义）
+    if (verifiedReceipt && data.items.length > 0) {
+      for (const recIt of verifiedReceipt.items) {
+        if (explicitReceiptOrigins.has(recIt.origin) || excludedMap.has(recIt.origin)) continue;
+        normalizedSelected.push({
+          path: recIt.origin,
+          sha256: recIt.original_sha256,
+          usage: 'engineering',
+          reason: null,
+          from_receipt: true,
+          receipt_item: recIt,
+        });
+      }
+    }
+  } else {
+    // 默认/差异模式：由脚本从已核系统回执和已归类收件箱自动装配，--data 只表达 overrides / excluded / image_decisions 差异
+    const overrideMap = new Map();
+    const rawOverrides = Array.isArray(data.overrides) ? data.overrides : [];
+    for (const ov of rawOverrides) {
+      const rawKey = typeof ov === 'string' ? ov : ov?.path;
+      const usage = typeof ov === 'object' && ov?.usage ? String(ov.usage).trim() : null;
+      if (!rawKey || !usage || !VALID_USAGES.has(usage)) {
+        problems.push(`--data.overrides 条目无效：${JSON.stringify(ov)}`);
+        continue;
+      }
+      const wantSha = typeof ov === 'object' && ov?.sha256 ? String(ov.sha256) : null;
+      const resolved = resolveEntrySource(rawKey, wantSha);
+      if (resolved.error) { problems.push(`--data.overrides ${resolved.error}`); continue; }
+      const mapKey = `${resolved.from_receipt ? 'receipt' : 'local'}:${resolved.key}`;
+      overrideMap.set(mapKey, { usage, reason: ov?.reason ?? null });
+      if (usage === 'excluded') {
+        recordExcluded({ path: resolved.key, sha256: resolved.sha256, reason: ov?.reason ?? '本轮明确排除' });
+      }
+    }
+    if (data.usage_overrides && typeof data.usage_overrides === 'object' && !Array.isArray(data.usage_overrides)) {
+      for (const [rawKey, usageRaw] of Object.entries(data.usage_overrides)) {
+        const usage = String(usageRaw ?? '').trim();
+        if (!VALID_USAGES.has(usage)) { problems.push(`--data.usage_overrides[${rawKey}] 用途非法：${usage}`); continue; }
+        const resolved = resolveEntrySource(rawKey, null);
+        if (resolved.error) { problems.push(`--data.usage_overrides ${resolved.error}`); continue; }
+        const mapKey = `${resolved.from_receipt ? 'receipt' : 'local'}:${resolved.key}`;
+        overrideMap.set(mapKey, { usage, reason: null });
+        if (usage === 'excluded') recordExcluded({ path: resolved.key, sha256: resolved.sha256, reason: '本轮明确排除' });
+      }
+    }
+    // 1) 已核系统回执件
+    for (const recIt of verifiedReceipt?.items ?? []) {
+      const ov = overrideMap.get(`receipt:${recIt.origin}`);
+      const usage = ov?.usage ?? 'engineering';
+      if (usage === 'excluded' || excludedMap.has(recIt.origin)) continue;
+      normalizedSelected.push({
+        path: recIt.origin,
+        sha256: recIt.original_sha256,
+        usage,
+        reason: ov?.reason ?? null,
+        from_receipt: true,
+        receipt_item: recIt,
+      });
+    }
+    // 2) 收件箱已核本地/系统文件（未归类已在前面被 problems 拦截，绝不默认放行未判断材料）
+    for (const [key, full] of [...keyMap.entries()].sort((a, b) => cmpStr(a[0], b[0]))) {
+      const ov = overrideMap.get(`local:${key}`);
+      const r = receipts[key];
+      const cls = r?.role ?? classify[key] ?? null;
+      const defaultUsage = cls === 'IMAGES' ? 'images_only' : 'engineering';
+      const usage = ov?.usage ?? defaultUsage;
+      if (usage === 'excluded' || excludedMap.has(key)) continue;
+      normalizedSelected.push({
+        path: key,
+        sha256: sha256Hex(fs.readFileSync(full)),
+        usage,
+        reason: ov?.reason ?? null,
+        from_receipt: false,
+        receipt_item: null,
+      });
+    }
   }
+
   return {
     locator,
     session_ref: sessionRef,
     user_id: userId,
-    confirmed_at: typeof selectionData.confirmed_at === 'string' && selectionData.confirmed_at.trim() ? selectionData.confirmed_at.trim() : nowIso(),
+    confirmed_at: typeof data.confirmed_at === 'string' && data.confirmed_at.trim() ? data.confirmed_at.trim() : nowIso(),
     receipt: verifiedReceipt,
     selected_entries: normalizedSelected,
-    excluded,
-    image_decisions: Array.isArray(selectionData.image_decisions) ? selectionData.image_decisions : [],
+    excluded: [...excludedMap.values()],
+    image_decisions: Array.isArray(data.image_decisions) ? data.image_decisions : [],
   };
 }
 
-export function importSources(projectRoot, feature, { featureDir: explicitDir = null, selectionData = null } = {}) {
+export function importSources(projectRoot, feature, { featureDir: explicitDir = null, selectionData = null, sessionRef = null, receiptPath = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
   const manifest = readMaterialManifest(featureDir) ?? { schema: 1, feature, digest: null, items: [], drafts: {}, notes: {} };
   const inbox = path.join(featureDir, 'inbox'), { sources, receipts, classify } = scanInbox(inbox);
@@ -330,7 +414,11 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     }
     if (cls !== 'MEETING' && MD_EXTS.has(path.extname(full).toLowerCase())) problems.push(...missingMdImageProblems(key, full, keyMap, manifest.items));
   }
-  const verifiedSelection = verifySelectionInput(projectRoot, feature, featureDir, selectionData, keyMap, receipts, problems);
+  const verifiedSelection = resolveSelectionAssembly(
+    projectRoot, feature, featureDir,
+    { selectionData, sessionRef, receiptPath },
+    keyMap, receipts, classify, problems,
+  );
   if (problems.length) {
     throw new MaterialError(
       problems.join('\n'),
@@ -338,7 +426,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     );
   }
 
-  // 第一阶段（零写盘）：前置全部转换、仅图校验、会议完整性检查与写前冲突检查，避免首件已落盘而尾件失败留脏副本
+  // 第一阶段（零写盘）：前置全部转换、仅图校验、会议完整性检查与写前冲突检查
   const stagedDocx = new Map();
   const sortedEntries = [...keyMap.entries()].sort((a, b) => cmpStr(a[0], b[0]));
   const prePlanned = new Map();
@@ -591,11 +679,18 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
       const byInboxPath = new Map(manifest.items.filter(it => it.source?.inbox_path).map(it => [it.source.inbox_path, it]));
       const selectedItems = verifiedSelection.selected_entries.map(ent => {
         if (ent.from_receipt) {
-          const recIt = verifiedSelection.receipt?.items?.find(it => it.origin === ent.path || it.original_path.endsWith(`/${ent.path}`));
+          const recIt = ent.receipt_item ?? verifiedSelection.receipt?.items?.find(it => it.origin === ent.path || it.original_path.endsWith(`/${ent.path}`));
           return {
             path: ent.path,
+            kind: 'system',
             id: recIt?.role && recIt?.ticket ? `system:${recIt.role}:${recIt.ticket}` : `receipt:${ent.path}`,
             version: 1,
+            role: recIt?.role ?? null,
+            ticket: recIt?.ticket ?? null,
+            title: recIt?.title ?? null,
+            revision: recIt?.revision ?? null,
+            authority: recIt?.authority ?? null,
+            source_kind: recIt?.source_kind ?? recIt?.role ?? null,
             original_path: recIt?.original_path ?? null,
             original_sha256: ent.sha256,
             usage: ent.usage,
@@ -607,6 +702,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
         const effectiveUsage = it?.class === 'IMAGES' ? 'images_only' : ent.usage;
         return {
           path: ent.path,
+          kind: it?.kind ?? 'local',
           id: it?.id ?? `local:${ent.path}`,
           version: it?.version ?? 1,
           class: it?.class ?? null,
@@ -617,6 +713,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
           assets: (it?.assets ?? []).map(a => ({ path: relDisplay(projectRoot, path.join(featureDir, ...a.path.split('/'))), sha256: a.sha256 })),
           usage: effectiveUsage,
           ...(ent.reason ? { reason: ent.reason } : {}),
+          from_receipt: false,
         };
       });
       manifest.notes = manifest.notes && typeof manifest.notes === 'object' ? manifest.notes : {};
@@ -840,6 +937,51 @@ function fillScopeItems(featureDir, projectRoot, wanted) {
   });
 }
 
+function runPublicMaterializationCheck(projectRoot, blueprintId, candidateAbs) {
+  const root = path.resolve(projectRoot);
+  const harnessDir = path.join(root, 'framework', 'harness');
+  if (!fs.existsSync(path.join(harnessDir, 'package.json'))) {
+    throw new MaterialError('缺少 framework/harness/package.json，无法执行公开来源物化校验');
+  }
+  const npmArgs = [
+    'run', '--silent', 'check:component-blueprint', '--',
+    '--project-root', root,
+    '--blueprint', String(blueprintId),
+    '--materialization', candidateAbs,
+    '--json',
+  ];
+  const nodeDir = path.dirname(process.execPath);
+  const npmCliCandidates = [
+    path.join(nodeDir, 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+    path.resolve(nodeDir, '..', 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ];
+  const npmCli = npmCliCandidates.find(p => fs.existsSync(p)) ?? null;
+  const proc = npmCli
+    ? spawnSync(process.execPath, [npmCli, ...npmArgs], { cwd: harnessDir, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000 })
+    : spawnSync('npm', npmArgs, { cwd: harnessDir, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, timeout: 120_000 });
+  if (proc.error) {
+    throw new MaterialError(`公开来源检查进程启动失败：${proc.error.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(String(proc.stdout ?? '').trim());
+  } catch {
+    throw new MaterialError(`公开来源检查未返回可解析 JSON（退出码 ${proc.status}）：${String(proc.stderr || proc.stdout || '').trim().slice(0, 240)}`);
+  }
+  const modes = Array.isArray(parsed?.host_seam_modes) ? parsed.host_seam_modes : [];
+  if (parsed?.blueprint_id !== String(blueprintId) || !modes.includes('requirement-source-materialization') || !Array.isArray(parsed?.issues)) {
+    throw new MaterialError('公开来源检查回件主体或模式不匹配，保留原件未覆盖');
+  }
+  const blockers = parsed.issues.filter(i => i?.severity === 'BLOCKER');
+  if (proc.status !== 0 || parsed.status !== 'PASS' || blockers.length) {
+    const detail = blockers.length
+      ? blockers.map(b => `${b.id}(${b.path}): ${b.message}`).join('；')
+      : `status=${parsed.status}，退出码=${proc.status}`;
+    throw new MaterialError(`原生来源检查未通过：${detail}`);
+  }
+  return parsed.issues;
+}
+
 export function materializeScope(projectRoot, feature, wanted, { blueprintId = feature, componentId = null, featureDir: explicitDir = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
   const manifest = readMaterialManifest(featureDir);
@@ -847,25 +989,32 @@ export function materializeScope(projectRoot, feature, wanted, { blueprintId = f
   const filled = fillScopeItems(featureDir, projectRoot, wanted), items = filled.map(f => f.entry);
   const hasSystem = filled.some(({ row }) => row.kind === 'system' || (row.components ?? []).some(c => String(c).startsWith('system:')));
   if (!hasSystem && !componentId) return { ok: true, current_scope_items: items };
-  const paths = resolveProjectPaths(projectRoot, feature);
-  if (explicitDir) {
-    paths.featureRoot = featureDir;
-    paths.srcDir = path.join(featureDir, 'AR', 'story-src');
-    paths.materialsPath = path.join(paths.srcDir, 'materials.json');
-    paths.materializationPath = path.join(featureDir, 'blueprint', 'requirement-source-materialization.json');
-  }
-  const seams = loadNative(projectRoot).module('scripts/utils/blueprint-host-seams.ts');
-  const bpFile = path.join(featureDir, 'blueprint', 'component-blueprint.yaml');
+  const bpDir = path.join(featureDir, 'blueprint');
+  const bpFile = path.join(bpDir, 'component-blueprint.yaml');
   const owner = fs.existsSync(bpFile) ? (/^component_id:\s*["']?([^"'\s#]+)/m.exec(fs.readFileSync(bpFile, 'utf-8'))?.[1] ?? null) : null;
   if (owner && componentId && owner !== componentId) throw new MaterialError(`蓝图 ${blueprintId} 归属组件 ${owner}，不是 --component 给的 ${componentId}`);
   const finalComp = owner || componentId;
   if (!finalComp) throw new MaterialError('条目来自需求系统，蓝图尚未建立时需传入 --component <组件标识>');
   const envelope = { artifact: 'requirement-source-materialization@1', blueprint_id: blueprintId, component_id: finalComp, producer: { provider_id: 'story-cli', materialized_at: nowIso() }, items };
-  const issues = seams.validateRequirementSourceMaterialization(envelope, { projectRoot, blueprintId });
-  const blockers = issues.filter(i => i.severity === 'BLOCKER');
-  if (blockers.length) throw new MaterialError(`原生来源检查未通过：${blockers.map(b => `${b.id}(${b.path}): ${b.message}`).join('；')}`);
-  const dest = path.join(featureDir, 'blueprint', 'requirement-source-materialization.json'), prev = readJsonOrNull(dest);
+
+  // 先在授权 blueprint 目录写临时候选文件，经公开单模式 check:component-blueprint 校验通过后才原子替换；失败保留原件并清临时件
+  const dest = resolveAuthorizedPath(projectRoot, [featureDir], path.join(bpDir, 'requirement-source-materialization.json'));
+  const prev = readJsonOrNull(dest);
   const core = d => d && canonicalJson({ artifact: d.artifact, blueprint_id: d.blueprint_id, component_id: d.component_id, items: d.items });
-  if (core(prev) !== core(envelope)) atomicWriteJson(dest, envelope);
+  const candidateAbs = resolveAuthorizedPath(
+    projectRoot,
+    [featureDir],
+    path.join(bpDir, `.requirement-source-materialization.${process.pid}.${Date.now()}.candidate.json`),
+  );
+  let issues = [];
+  try {
+    atomicWriteJson(candidateAbs, envelope, { root: projectRoot, allowedRoots: [featureDir] });
+    issues = runPublicMaterializationCheck(projectRoot, blueprintId, candidateAbs);
+    if (core(prev) !== core(envelope)) {
+      fs.renameSync(candidateAbs, dest);
+    }
+  } finally {
+    try { if (fs.existsSync(candidateAbs)) fs.unlinkSync(candidateAbs); } catch {}
+  }
   return { ok: true, materialization: posix(path.relative(projectRoot, dest)), current_scope_items: items, issues };
 }
