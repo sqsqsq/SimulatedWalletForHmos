@@ -161,6 +161,7 @@ rules:
       - "extensions/devops/base/skills/story/scripts/core/docx-svg.py"
       - "extensions/devops/base/skills/story/scripts/core/publish.mjs"
       - "extensions/devops/base/skills/story/scripts/core/update.mjs"
+      - "extensions/devops/base/skills/story/scripts/core/update-comparison.mjs"
       - "extensions/devops/base/hooks/shared/usage-entry.md"
       - "extensions/devops/base/skills/story/scripts/core/usage.mjs"
       - "extensions/devops/base/hooks/shared/story-update-entry.md"

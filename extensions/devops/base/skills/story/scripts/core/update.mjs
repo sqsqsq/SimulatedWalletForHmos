@@ -3,14 +3,15 @@ import os from 'node:os';
 import { parseYaml } from '../../../../hooks/shared/yaml.mjs';
 import { spawnSync } from 'node:child_process';
 import { figureAssets, figureReferences, figureFiles, validateDraftFigureSources } from './figures.mjs';
-import { fenceRanges } from './story-doc.mjs';
+import { fenceRanges, renumberStory } from './story-doc.mjs';
 import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
+import { compareUpdateBaseline, snapshotProcessedMaterials } from './update-comparison.mjs';
 import path from 'node:path';
 import { atomicWriteJson, canonicalJson, resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 
 export function updateRecord(paths, id) {
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id ?? '')) throw new Error('请提供本轮 --update-id');
-  resolveAuthorizedPath(paths.root,[paths.root],paths.featureRoot);
+  resolveAuthorizedPath(paths.root, [paths.root], paths.featureRoot);
   const dir = path.join(paths.srcDir, 'updates', id);
   const file = resolveAuthorizedPath(paths.root, [paths.featureRoot], path.join(dir, 'record.json'));
   const record = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
@@ -19,16 +20,7 @@ export function updateRecord(paths, id) {
 }
 
 const STORY = 'AR/story.md';
-const {update_files: {editable}} = JSON.parse(fs.readFileSync(new URL('../../contracts/story-chapters.json',import.meta.url),'utf8'));
-
-function readJsonChecked(file) {
-  if (!fs.existsSync(file)) return { ok: false, missing: true, doc: null, error: null };
-  try {
-    return { ok: true, missing: false, doc: JSON.parse(fs.readFileSync(file, 'utf8')), error: null };
-  } catch (e) {
-    return { ok: false, missing: false, doc: null, error: String(e?.message ?? e) };
-  }
-}
+const { update_files: { editable } } = JSON.parse(fs.readFileSync(new URL('../../contracts/story-chapters.json', import.meta.url), 'utf8'));
 
 function listUpdateRecords(paths) {
   const dir = path.join(paths.srcDir, 'updates');
@@ -121,158 +113,10 @@ function locateAnchor(storyText, anchor) {
   return matches;
 }
 
-function compareUpdateBaseline(paths, { lastClosedRecord = null, currentRecord = null, storyExists = false, storyText = '', inventory = null } = {}) {
-  const changed = [];
-  const unchanged = [];
-  const missingEvidence = [];
-  const currentStorySha = storyExists ? sha256Hex(Buffer.from(storyText, 'utf8')) : null;
-
-  let currentAssets = [];
-  if (storyExists) {
-    try { currentAssets = figureAssets(paths.featureRoot, storyText); }
-    catch (e) { missingEvidence.push(`当前正文引用图核查受阻：${e.message}`); }
-  }
-
-  let baselineInfo = { exists: false, update_id: null, closed_at: null, story_sha256: null };
-  if (lastClosedRecord) {
-    const baseStoryEntry = lastClosedRecord.ownedAfter?.[STORY] ?? lastClosedRecord.before?.[STORY] ?? null;
-    const baseStorySha = hash(baseStoryEntry);
-    baselineInfo = {
-      exists: true,
-      update_id: lastClosedRecord.update_id ?? null,
-      closed_at: lastClosedRecord.closed_at ?? null,
-      story_sha256: baseStorySha,
-    };
-    if (storyExists && baseStorySha) {
-      if (currentStorySha === baseStorySha) unchanged.push({ kind: 'story', path: STORY, sha256: currentStorySha });
-      else changed.push({ kind: 'story', path: STORY, reason: '正文较上次已关闭更新已变化', before_sha256: baseStorySha, current_sha256: currentStorySha });
-    } else if (!storyExists && baseStorySha) {
-      changed.push({ kind: 'story', path: STORY, reason: '原正文在当前工作区缺失', before_sha256: baseStorySha, current_sha256: null });
-    }
-    let baseAssets = [];
-    if (baseStoryEntry?.bytes) {
-      const baseRefs = new Map();
-      for (const a of lastClosedRecord.originalAssets ?? []) if (a?.path) baseRefs.set(a.path, a.sha256);
-      for (const [rel, entry] of Object.entries(lastClosedRecord.ownedAfter ?? {})) {
-        if (rel === STORY) continue;
-        if (entry?.sha256) baseRefs.set(rel, entry.sha256);
-        else baseRefs.delete(rel);
-      }
-      baseAssets = [...baseRefs.entries()].map(([p, s]) => ({ path: p, sha256: s }));
-    }
-    const baseMap = new Map(baseAssets.map(a => [a.path, a.sha256]));
-    const curMap = new Map(currentAssets.map(a => [a.path, a.sha256]));
-    for (const [p, curSha] of curMap) {
-      const prevSha = baseMap.get(p);
-      if (!prevSha) changed.push({ kind: 'figure', path: p, reason: '新增引用图或资源', before_sha256: null, current_sha256: curSha });
-      else if (prevSha !== curSha) changed.push({ kind: 'figure', path: p, reason: '引用图或资源内容已变化', before_sha256: prevSha, current_sha256: curSha });
-      else unchanged.push({ kind: 'figure', path: p, sha256: curSha });
-    }
-    for (const [p, prevSha] of baseMap) {
-      if (!curMap.has(p)) changed.push({ kind: 'figure', path: p, reason: '原引用图已移除或不再引用', before_sha256: prevSha, current_sha256: null });
-    }
-  } else {
-    missingEvidence.push('无历史已关闭更新基线（不得将缺基线或首次盘点误判为未变）');
-  }
-
-  if (currentRecord?.before) {
-    for (const [rel, beforeEntry] of Object.entries(currentRecord.before)) {
-      let curSha = null;
-      try { curSha = hash(snapshot(target(paths, rel))); } catch { curSha = null; }
-      const bSha = hash(beforeEntry);
-      if (bSha !== curSha) {
-        changed.push({ kind: 'in_progress_target', path: rel, reason: '本轮冻结后目标文件已变化', before_sha256: bSha, current_sha256: curSha });
-      }
-    }
-  }
-
-  const materialsRead = readJsonChecked(paths.materialsPath);
-  const materialsDoc = materialsRead.ok ? materialsRead.doc : null;
-  const materialsItems = Array.isArray(materialsDoc?.items) ? materialsDoc.items : [];
-  if (materialsRead.error) {
-    missingEvidence.push(`AR/story-src/materials.json 读取失败：${materialsRead.error}`);
-  } else if (!materialsDoc) {
-    missingEvidence.push('未发现 AR/story-src/materials.json 材料台账');
-  } else if (lastClosedRecord?.closed_at) {
-    const baseTime = Date.parse(lastClosedRecord.closed_at);
-    for (const it of materialsItems) {
-      const at = Date.parse(it.imported_at ?? it.updated_at ?? '');
-      if (!Number.isNaN(baseTime) && !Number.isNaN(at) && at > baseTime) {
-        changed.push({
-          kind: 'material',
-          path: it.source?.path ?? it.key ?? 'unknown',
-          reason: '上次更新关闭后新导入或更新的材料',
-          before_sha256: null,
-          current_sha256: it.source?.sha256 ?? null,
-        });
-      }
-    }
-  }
-
-  const fetchedRead = readJsonChecked(path.join(paths.srcDir, 'fetched.json'));
-  const fetchedDoc = fetchedRead.ok ? fetchedRead.doc : null;
-  if (fetchedRead.error) {
-    missingEvidence.push(`AR/story-src/fetched.json 读取失败：${fetchedRead.error}`);
-  }
-  let systemFetch = null;
-  if (fetchedDoc && Array.isArray(fetchedDoc.items)) {
-    const byStatus = { fetched: [], same: [], absent: [], failed: [] };
-    for (const it of fetchedDoc.items) {
-      const st = byStatus[it.status] ? it.status : 'failed';
-      byStatus[st].push({ name: it.name, ticket: it.ticket ?? null, saved: it.saved ?? null, sha256: it.sha256 ?? null, note: it.note ?? null });
-    }
-    systemFetch = {
-      fetched_at: fetchedDoc.fetchedAt ?? null,
-      delivery_return: fetchedDoc.delivery_return === true,
-      review_out: fetchedDoc.review_out ?? null,
-      ...byStatus,
-    };
-    for (const f of byStatus.failed) {
-      missingEvidence.push(`系统件取得失败：${f.name}（${f.note ?? '原因未知'}）`);
-    }
-    for (const item of byStatus.fetched) {
-      changed.push({
-        kind: fetchedDoc.delivery_return && item.name === 'AR-design.md' ? 'delivery_return' : 'system_fetch',
-        path: item.saved ?? item.name,
-        reason: fetchedDoc.delivery_return && item.name === 'AR-design.md' ? '系统交付回流稿' : '系统最新取材件',
-        before_sha256: null,
-        current_sha256: item.sha256 ?? null,
-      });
-    }
-  }
-
-  const invItems = Array.isArray(inventory?.items) ? inventory.items : [];
-  const pendingInbox = invItems.filter(it => it?.state === 'pending');
-  for (const p of pendingInbox) {
-    changed.push({ kind: 'pending_inbox', path: p.path, reason: p.previous_sha256 ? '收件箱已有原件内容已变化，待导入' : '收件箱待导入新件', before_sha256: p.previous_sha256 ?? null, current_sha256: p.sha256 ?? null });
-  }
-  for (const u of invItems.filter(it => it?.state === 'unknown')) {
-    missingEvidence.push(`收件箱条目不可读或状态未知：${u.path}（${u.reason ?? '未知原因'}）`);
-  }
-  for (const m of Array.isArray(inventory?.missing) ? inventory.missing : []) {
-    missingEvidence.push(`已登记原件当前不在收件箱：${m.path}（${m.reason ?? '未推断删除'}）`);
-  }
-  for (const g of Array.isArray(inventory?.gaps) ? inventory.gaps : []) {
-    missingEvidence.push(`收件箱盘点缺口：${g.path ?? ''} ${g.reason ?? ''}`.trim());
-  }
-
-  return {
-    baseline: baselineInfo,
-    has_prior_closed_baseline: baselineInfo.exists,
-    current_story_sha256: currentStorySha,
-    current_figures: currentAssets.map(a => ({ id: a.id, path: a.path, sha256: a.sha256 })),
-    materials_count: materialsItems.length,
-    system_fetch: systemFetch,
-    pending_inbox: pendingInbox,
-    changed,
-    unchanged,
-    missing_evidence: missingEvidence,
-  };
-}
-
-export function updateStatusInventory(paths, { inventory = null, hostContext = null, adoptedMaterials = null } = {}) {
+export function updateStatusInventory(paths, { inventory = null, hostContext = null, adoptedMaterials = null, receiptPath = null, sessionRef = null } = {}) {
   const all = listUpdateRecords(paths);
   const open = all.filter(r => r.status === 'open');
+  // 仅以有效且未被撤回的关闭记录作基线（restored 与 corrupt 不作为基线）
   const closed = all.filter(r => r.status === 'closed').sort((a, b) => String(a.closed_at ?? '').localeCompare(String(b.closed_at ?? '')) || a.update_id.localeCompare(b.update_id));
   const corrupt = all.filter(r => r.status === 'corrupt');
   const lastClosed = closed.at(-1) ?? null;
@@ -284,6 +128,8 @@ export function updateStatusInventory(paths, { inventory = null, hostContext = n
     storyExists,
     storyText,
     inventory,
+    receiptPath,
+    sessionRef,
   });
 
   const stripRecord = ({ record: _r, ...meta }) => meta;
@@ -350,86 +196,122 @@ export function updateStatusInventory(paths, { inventory = null, hostContext = n
 }
 
 function target(paths, rel) {
-  if (typeof rel !== 'string' || /[\\:]/.test(rel) || rel.split('/').some(part=>!part || part==='.' || part==='..')
-      || !editable.some(rule=>rule.endsWith('/**') ? rel.startsWith(rule.slice(0,-2)) : rule === rel))
+  if (typeof rel !== 'string' || /[\\:]/.test(rel) || rel.split('/').some(part => !part || part === '.' || part === '..')
+      || !editable.some(rule => rule.endsWith('/**') ? rel.startsWith(rule.slice(0, -2)) : rule === rel))
     throw new Error('不在单次更新可编辑范围内 ' + rel);
   const abs = path.join(paths.featureRoot, rel);
-  const real = resolveAuthorizedPath(paths.root,[paths.featureRoot],abs);
-  if (path.relative(fs.realpathSync(paths.featureRoot),real).split(path.sep).join('/') !== rel)
+  const real = resolveAuthorizedPath(paths.root, [paths.featureRoot], abs);
+  if (path.relative(fs.realpathSync(paths.featureRoot), real).split(path.sep).join('/') !== rel)
     throw new Error('写入路径存在链接或别名 ' + rel);
   return real;
+}
+
+function resolveCandidateFile(paths, updateId, rawRef, mustExist = true) {
+  if (typeof rawRef !== 'string' || !rawRef.trim() || /[\\:]/.test(rawRef)) {
+    throw new Error('author_candidate 必须为本轮工作目录内的相对 POSIX 路径');
+  }
+  const candDirAbs = resolveAuthorizedPath(paths.root, [paths.featureRoot], path.join(paths.srcDir, 'updates', updateId, 'candidates'));
+  const norm = path.posix.normalize(rawRef.trim().replace(/^\/+/, ''));
+  const candidateAbs = path.isAbsolute(rawRef)
+    ? resolveAuthorizedPath(paths.root, [candDirAbs], rawRef)
+    : (() => {
+      const fromFeature = path.resolve(paths.featureRoot, ...norm.split('/'));
+      const fromRoot = path.resolve(paths.root, ...norm.split('/'));
+      const inside = p => {
+        const r = path.relative(candDirAbs, p);
+        return Boolean(r && !r.startsWith('..') && !path.isAbsolute(r));
+      };
+      const chosen = inside(fromFeature) ? fromFeature : (inside(fromRoot) ? fromRoot : fromFeature);
+      return resolveAuthorizedPath(paths.root, [candDirAbs], chosen);
+    })();
+  if (mustExist) {
+    const st = fs.lstatSync(candidateAbs, { throwIfNoEntry: false });
+    if (!st || st.isSymbolicLink() || !st.isFile()) {
+      throw new Error(`本轮作者候选文件不存在或非普通文件：${rawRef}`);
+    }
+  }
+  return {
+    abs: candidateAbs,
+    rel: path.relative(paths.featureRoot, candidateAbs).split(path.sep).join('/'),
+    candDirAbs,
+  };
 }
 
 function snapshot(file) {
   if (!fs.existsSync(file)) return null;
   const bytes = fs.readFileSync(file);
-  return {sha256:sha256Hex(bytes),bytes:bytes.toString('base64')};
+  return { sha256: sha256Hex(bytes), bytes: bytes.toString('base64') };
+}
+function snapshotBytes(buf) {
+  return { sha256: sha256Hex(buf), bytes: buf.toString('base64') };
 }
 const hash = entry => entry?.sha256 ?? null;
 const textOf = entry => Buffer.from(entry?.bytes ?? '', 'base64').toString('utf8');
-const hashes = files => Object.fromEntries(Object.entries(files).map(([rel,v])=>[rel,hash(v)]));
-const capture = (paths,files) => Object.fromEntries(files.map(rel=>[rel,snapshot(target(paths,rel))]));
-const source = (paths,ref) => snapshot(resolveAuthorizedPath(paths.root,[paths.root],ref));
+const hashes = files => Object.fromEntries(Object.entries(files).map(([rel, v]) => [rel, hash(v)]));
+const capture = (paths, files) => Object.fromEntries(files.map(rel => [rel, snapshot(target(paths, rel))]));
+const source = (paths, ref) => snapshot(resolveAuthorizedPath(paths.root, [paths.root], ref));
 
 // 采纳依据必须是另一份原件。路径经真实目录解析，硬链接按同一文件认，原话可以相同。
-function decisionSource(paths,change,authority) {
-  if (typeof authority!=='string' || !authority.trim()) throw new Error('缺原决定方的独立依据');
-  const resolve = ref=>resolveAuthorizedPath(paths.root,[paths.root],ref);
-  const file=resolve(authority);
-  const stat=fs.statSync(file,{bigint:true,throwIfNoEntry:false});
-  if (!stat?.isFile() || !stat.size) throw new Error('决定原件缺失或为空 '+authority);
-  const exclude=[
-    ...Object.keys(change.before).map(rel=>target(paths,rel)),
+function decisionSource(paths, change, authority) {
+  if (typeof authority !== 'string' || !authority.trim()) throw new Error('缺原决定方的独立依据');
+  const resolve = ref => resolveAuthorizedPath(paths.root, [paths.root], ref);
+  const file = resolve(authority);
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isFile() || !stat.size) throw new Error('决定原件缺失或为空 ' + authority);
+  const exclude = [
+    ...Object.keys(change.before).map(rel => target(paths, rel)),
     ...change.input.sources, change.input.base,
-    path.join(paths.srcDir,'updates',change.update_id,'record.json')
+    path.join(paths.srcDir, 'updates', change.update_id, 'record.json'),
   ];
   for (const ref of exclude.filter(Boolean)) {
-    const other=resolve(ref);
-    const identity=fs.statSync(other,{bigint:true,throwIfNoEntry:false});
-    if (file===other || (identity && stat.ino!==0n && identity.ino===stat.ino && identity.dev===stat.dev))
-      throw new Error('决定依据 '+authority+' 指向本轮目标、记录、来稿或被评版，请引用原决定方的独立原件');
+    const other = resolve(ref);
+    const identity = fs.statSync(other, { bigint: true, throwIfNoEntry: false });
+    if (file === other || (identity && stat.ino !== 0n && identity.ino === stat.ino && identity.dev === stat.dev))
+      throw new Error('决定依据 ' + authority + ' 指向本轮目标、记录、来稿或被评版，请引用原决定方的独立原件');
   }
-  return {authority_path:path.relative(paths.root,file).split(path.sep).join('/'),authority_sha256:sha256Hex(fs.readFileSync(file))};
+  return { authority_path: path.relative(paths.root, file).split(path.sep).join('/'), authority_sha256: sha256Hex(fs.readFileSync(file)) };
 }
 
-export function updateInputs(paths,id,request,data={}) {
-  const {file,record} = updateRecord(paths,id);
-  const {targets=[STORY],sources=[],opinions=[],base=null} = data;
-  const input = {request,targets,sources,opinions,base,actor:data.actor ?? null};
+export function updateInputs(paths, id, request, data = {}) {
+  const { file, record } = updateRecord(paths, id);
+  const { targets = [STORY], sources = [], opinions = [], base = null } = data;
+  const input = { request, targets, sources, opinions, base, actor: data.actor ?? null };
   if (record) {
-    if (canonicalJson(input)!==canonicalJson(record.input)) {
+    if (canonicalJson(input) !== canonicalJson(record.input)) {
       const hasOwned = Object.keys(record.ownedAfter ?? {}).length > 0;
       throw new Error(hasOwned ? '更新编号已有写后归属，绝不接受换输入覆盖，请另选编号' : '更新编号已用于其他输入，请另选编号');
     }
-    return updatePrepare(paths,record);
+    return updatePrepare(paths, record);
   }
-  if (!request?.trim() || !Array.isArray(targets) || !targets.length || new Set(targets.map(t=>String(t).toLowerCase())).size!==targets.length || !Array.isArray(sources) || !Array.isArray(opinions))
+  if (!request?.trim() || !Array.isArray(targets) || !targets.length || new Set(targets.map(t => String(t).toLowerCase())).size !== targets.length || !Array.isArray(sources) || !Array.isArray(opinions))
     throw new Error('请提供更新原话和目标清单');
-  const before = capture(paths,[...new Set([STORY,...targets])]);
+  const before = capture(paths, [...new Set([STORY, ...targets])]);
   if (!before[STORY]) throw new Error('当前稿缺失 ' + STORY + '（无稿路径请先用不带 --update-id 的只读 status 盘点并沿原请求/设计入口承接，不得造空稿开轮）');
   for (const row of opinions) {
-    if (row.targets?.some(ref=>!targets.includes(ref))) throw new Error('意见目标未纳入本轮快照');
-    if (!row.text?.trim() || !row.anchor?.trim() || !['wording','behavior'].includes(row.kind))
+    if (row.targets?.some(ref => !targets.includes(ref))) throw new Error('意见目标未纳入本轮快照');
+    if (!row.text?.trim() || !row.anchor?.trim() || !['wording', 'behavior'].includes(row.kind))
       throw new Error('每条意见须有原话、被评位置和影响类型');
   }
-  const originalAssets = figureAssets(paths.featureRoot,textOf(before[STORY]));
-  const incoming = Object.fromEntries(sources.map(ref=>[ref,source(paths,ref)]));
-  const change = {feature:paths.feature,update_id:id,input,started_at:new Date().toISOString(),
-    before,originalAssets,reviewed:base ? source(paths,base) : null,incoming,decisions:[],ownedAfter:{}};
-  atomicWriteJson(file,change);
-  return updatePrepare(paths,change);
+  const originalAssets = figureAssets(paths.featureRoot, textOf(before[STORY]));
+  const incoming = Object.fromEntries(sources.map(ref => [ref, source(paths, ref)]));
+  const change = {
+    feature: paths.feature, update_id: id, input, started_at: new Date().toISOString(),
+    before, originalAssets, reviewed: base ? source(paths, base) : null, incoming, decisions: [], ownedAfter: {},
+  };
+  atomicWriteJson(file, change);
+  return updatePrepare(paths, change);
 }
 
-export function updatePrepare(paths,change) {
+export function updatePrepare(paths, change, options = {}) {
   if (!change) throw new Error('本轮尚未保留原件，请先办理 inputs');
-  const {input,before,ownedAfter,reviewed,incoming,decisions} = change;
-  const current = capture(paths,Object.keys(before));
+  const { input, before, ownedAfter, reviewed, incoming, decisions } = change;
+  const current = capture(paths, Object.keys(before));
   const issues = [];
-  const sources = Object.entries(incoming).map(([ref,raw])=>{
-    if (!raw || hash(source(paths,ref))!==hash(raw)) issues.push('来源缺失或已换版 ' + ref);
-    return {path:ref,sha256:hash(raw),status:!raw?'missing':'acquired'};
+  const sources = Object.entries(incoming).map(([ref, raw]) => {
+    if (!raw || hash(source(paths, ref)) !== hash(raw)) issues.push('来源缺失或已换版 ' + ref);
+    return { path: ref, sha256: hash(raw), status: !raw ? 'missing' : 'acquired' };
   });
-  const opinions = input.opinions.map((row,index)=>{
+  const opinions = input.opinions.map((row, index) => {
     const hasExternalBase = Boolean(input.base || row.external);
     const base = reviewed ?? (!hasExternalBase ? before[STORY] : null);
     const originalMatches = base ? locateAnchor(textOf(base), row.anchor) : [];
@@ -439,11 +321,10 @@ export function updatePrepare(paths,change) {
       ? '外来批注缺被评版底稿或被评版本摘要不符'
       : originalMatches.length !== 1 || localMatches.length !== 1 || originalMatches[0].text !== localMatches[0].text ? '定位不唯一或同段已改' : null;
     const decision = decisions[index];
-    let pending = !decision || decision.outcome==='pending';
+    let pending = !decision || decision.outcome === 'pending';
     let effectiveConflict = decision ? decision.conflict : liveConflict;
-    let needsDecision = row.kind==='behavior' || Boolean(effectiveConflict);
+    let needsDecision = row.kind === 'behavior' || Boolean(effectiveConflict);
     if (!pending && !change.status) {
-      // 核对决策绑定条件：retained/equivalent 须复核锚点与同段未被改写或消失；被评版变化时一律失效
       if (decision.evaluated_base_sha256 && hash(base) !== decision.evaluated_base_sha256) {
         pending = true;
         effectiveConflict = '被评底稿已在裁定后变化';
@@ -469,45 +350,105 @@ export function updatePrepare(paths,change) {
       }
       if (!pending && needsDecision) {
         try {
-          const actual=decisionSource(paths,change,decision.authority);
-          if (actual.authority_sha256!==decision.authority_sha256 || actual.authority_path!==decision.authority_path)
-            throw new Error('裁定依据已变 '+decision.authority);
+          const actual = decisionSource(paths, change, decision.authority);
+          if (actual.authority_sha256 !== decision.authority_sha256 || actual.authority_path !== decision.authority_path)
+            throw new Error('裁定依据已变 ' + decision.authority);
         } catch (error) {
-          pending=true;
-          issues.push('意见 '+index+' '+error.message+'，请按现有原件重新 feedback');
+          pending = true;
+          issues.push('意见 ' + index + ' ' + error.message + '，请按现有原件重新 feedback');
         }
       }
     }
-    return {...row,index,route:needsDecision?'original_request':'author',conflict:effectiveConflict,
-      decision:decision ?? null,pending};
+    return {
+      ...row, index, route: needsDecision ? 'original_request' : 'author', conflict: effectiveConflict,
+      decision: decision ?? null, pending,
+    };
   });
   const priorClosed = listUpdateRecords(paths)
     .filter(r => r.status === 'closed' && r.update_id !== change.update_id)
     .sort((a, b) => String(a.closed_at ?? '').localeCompare(String(b.closed_at ?? '')) || a.update_id.localeCompare(b.update_id))
     .at(-1) ?? null;
+  const storyText = current[STORY] ? textOf(current[STORY]) : '';
   const comparison = compareUpdateBaseline(paths, {
     lastClosedRecord: priorClosed?.record ?? null,
     currentRecord: change,
     storyExists: Boolean(current[STORY]),
-    storyText: current[STORY] ? textOf(current[STORY]) : '',
+    storyText,
+    receiptPath: options?.receiptPath ?? null,
+    sessionRef: options?.sessionRef ?? null,
   });
-  const links = textOf(current[STORY]).split(/\r?\n/).flatMap((line,i)=>
-    /^#{2,4} |!\[|^\||^(?:~~~|```)mermaid/.test(line) ? [{line:i+1,text:line}] : []);
-  return {feature:change.feature,update_id:change.update_id,request:input.request,
-    status:change.status ?? 'open',before:hashes(before),current:hashes(current),ownedAfter:hashes(ownedAfter),
-    reviewed:hash(reviewed),sources,opinions,issues,targets:input.targets,inspect:links,
+  const numbering = renumberStory(storyText);
+  const candidateDir = `AR/story-src/updates/${change.update_id}/candidates`;
+
+  // 显式 --renumber 仅在未结案轮次、本轮授权候选目录内应用确定性编号差异（绝不改正式正文或已关闭轮次）
+  let renumberApplied = null;
+  if (options?.renumber === true) {
+    if (change.status && change.status !== 'open') {
+      throw new Error(`更新 ${change.update_id} 已处于 ${change.status} 状态，禁止执行 --renumber`);
+    }
+    const candRel = options.candidatePath || `${candidateDir}/story.md`;
+    const cand = resolveCandidateFile(paths, change.update_id, candRel, false);
+    const seedText = fs.existsSync(cand.abs) ? fs.readFileSync(cand.abs, 'utf8') : textOf(before[STORY]);
+    const candNum = renumberStory(seedText);
+    if (candNum.gaps.length || candNum.ambiguous_links.length) {
+      renumberApplied = {
+        applied: false,
+        candidate_path: cand.rel,
+        base_sha256: hash(before[STORY]),
+        sha256: sha256Hex(Buffer.from(seedText, 'utf8')),
+        reason: '存在跳级缺口或歧义旧锚点，未自动改写候选文件，请先核对 gaps 与 ambiguous_links',
+        changes: candNum.changes,
+        updated_links: candNum.updated_links,
+        ambiguous_links: candNum.ambiguous_links,
+        gaps: candNum.gaps,
+      };
+    } else {
+      const nextBuf = Buffer.from(candNum.text, 'utf8');
+      fs.mkdirSync(path.dirname(cand.abs), { recursive: true });
+      fs.writeFileSync(cand.abs, nextBuf);
+      renumberApplied = {
+        applied: true,
+        candidate_path: cand.rel,
+        base_sha256: hash(before[STORY]),
+        sha256: sha256Hex(nextBuf),
+        changed: candNum.changed,
+        changes: candNum.changes,
+        updated_links: candNum.updated_links,
+        ambiguous_links: [],
+        gaps: [],
+      };
+    }
+  }
+
+  const links = storyText.split(/\r?\n/).flatMap((line, i) =>
+    /^#{2,4} |!\[|^\||^(?:~~~|```)mermaid/.test(line) ? [{ line: i + 1, text: line }] : []);
+  return {
+    feature: change.feature, update_id: change.update_id, request: input.request,
+    status: change.status ?? 'open', before: hashes(before), current: hashes(current), ownedAfter: hashes(ownedAfter),
+    candidate_dir: candidateDir,
+    reviewed: hash(reviewed), sources, opinions, issues, targets: input.targets, inspect: links,
+    numbering: {
+      changed: numbering.changed,
+      error_count: numbering.gaps.length + numbering.changes.filter(c => c.error).length,
+      changes: numbering.changes,
+      updated_links: numbering.updated_links,
+      ambiguous_links: numbering.ambiguous_links,
+      gaps: numbering.gaps,
+    },
+    ...(renumberApplied ? { renumber_applied: renumberApplied } : {}),
     comparison,
     ...(change.preservedExternal ? { preservedExternal: change.preservedExternal } : {}),
-    pending:change.pending ?? [],started_at:change.started_at,closed_at:change.closed_at};
+    pending: change.pending ?? [], started_at: change.started_at, closed_at: change.closed_at,
+  };
 }
 
-export function updateFeedback(paths,id,data) {
-  const {file,record} = updateRecord(paths,id);
-  const prep = updatePrepare(paths,record);
-  const {index,outcome,reason,authority} = data;
+export function updateFeedback(paths, id, data) {
+  const { file, record } = updateRecord(paths, id);
+  const prep = updatePrepare(paths, record);
+  const { index, outcome, reason, authority } = data;
   const row = prep.opinions[index];
-  if (prep.status!=='open' || !Number.isInteger(index) || !row || !reason?.trim()
-      || !['accepted','equivalent','retained','pending'].includes(outcome))
+  if (prep.status !== 'open' || !Number.isInteger(index) || !row || !reason?.trim()
+      || !['accepted', 'equivalent', 'retained', 'pending'].includes(outcome))
     throw new Error('只处理本轮未结束的意见，按原序号给出决定和处理依据');
   const currentStory = snapshot(target(paths, STORY));
   const localMatches = currentStory ? locateAnchor(textOf(currentStory), row.anchor) : [];
@@ -526,115 +467,41 @@ export function updateFeedback(paths,id,data) {
     anchor_section: localMatches.length === 1 ? localMatches[0].section : null,
     condition: { kind: row.kind, route: row.route, had_conflict: Boolean(row.conflict) },
   };
-  if (outcome!=='pending' && row.route==='original_request')
-    Object.assign(decision,{authority},decisionSource(paths,record,authority));
-  record.decisions[index]=decision;
-  record.pending=[];
-  atomicWriteJson(file,record);
-  return updatePrepare(paths,record);
+  if (outcome !== 'pending' && row.route === 'original_request')
+    Object.assign(decision, { authority }, decisionSource(paths, record, authority));
+  record.decisions[index] = decision;
+  record.pending = [];
+  atomicWriteJson(file, record);
+  return updatePrepare(paths, record);
 }
 
 // 在业务完成时取本次能确认的事实。锁超时或坏账不得把版本采集推迟到补记时。
-function completedBy(root,actor) {
-  const text=value=>typeof value==='string' && value.trim() || null;
-  const gaps=[];
-  const version=(file,name)=>{
+function completedBy(root, actor) {
+  const text = value => typeof value === 'string' && value.trim() || null;
+  const gaps = [];
+  const version = (file, name) => {
     try {
-      const raw=fs.readFileSync(file,'utf8');
-      const parsed=String(file).endsWith('.json') ? JSON.parse(raw) : parseYaml(raw,{projectRoot:root});
-      const value=text(parsed?.version);
-      if (!value) gaps.push(name+' 缺版本');
+      const raw = fs.readFileSync(file, 'utf8');
+      const parsed = String(file).endsWith('.json') ? JSON.parse(raw) : parseYaml(raw, { projectRoot: root });
+      const value = text(parsed?.version);
+      if (!value) gaps.push(name + ' 缺版本');
       return value;
     } catch (error) {
-      gaps.push(name+' 版本未取得 '+error.message);
+      gaps.push(name + ' 版本未取得 ' + error.message);
       return null;
     }
   };
-  return {agent:text(actor?.agent),model:text(actor?.model),
-    ext:version(new URL('../../../../../manifest.yaml',import.meta.url),'Extension'),
-    fw:version(path.join(root,'framework/package.json'),'Framework'),gaps};
+  return {
+    agent: text(actor?.agent), model: text(actor?.model),
+    ext: version(new URL('../../../../../manifest.yaml', import.meta.url), 'Extension'),
+    fw: version(path.join(root, 'framework/package.json'), 'Framework'), gaps,
+  };
 }
 
-export function updateClose(paths,id,results) {
-  const {file,record} = updateRecord(paths,id);
-  const prep = updatePrepare(paths,record);
-  if (prep.status==='restored') throw new Error('本轮已撤回');
-  if (prep.status==='closed') return prep;
-  const pending = [...prep.issues,...prep.opinions.filter(r=>r.pending).map(r=>'意见 '+r.index+' 未决')];
-  for (const rel of prep.targets) {
-    const item = snapshot(target(paths,rel));
-    const result = results?.[rel];
-    if (Object.hasOwn(record.ownedAfter,rel)) {
-      const ownedHash = hash(record.ownedAfter[rel]);
-      const currentHash = hash(item);
-      if (currentHash!==ownedHash) {
-        pending.push(rel+' 已确认写后像与现场分叉（已确认 '+(ownedHash ?? '已删除')+'，现场 '+(currentHash ?? '已删除')+'），保留原归属与现场待核');
-      } else if (result && result.sha256!==undefined && result.sha256!==ownedHash) {
-        pending.push(rel+' 传入摘要与已确认写后像不符');
-      }
-      continue;
-    }
-    if (result && result.sha256===hash(item) && (item?.bytes || (rel!==STORY && result.deleted===true))) {
-      if (hash(record.before[rel])===hash(item)) {
-        if (!result.kept?.trim()) pending.push(rel+' 未变，请说明保留依据');
-      } else if (result.kept?.trim()) {
-        // 本轮声明保留原样但文件发生异段/外部人改：保护外部人改，绝不认领进 ownedAfter
-        record.preservedExternal ??= {};
-        record.preservedExternal[rel] = {
-          before_sha256: hash(record.before[rel]),
-          observed_sha256: hash(item),
-          kept: result.kept.trim(),
-        };
-      } else if (rel === STORY && prep.opinions.length > 0
-        && prep.opinions.every(o => o.decision && (o.decision.outcome === 'retained' || o.decision.outcome === 'equivalent'))) {
-        pending.push(rel+' 本轮无已采纳改稿意见却发生变化，传入现件摘要不能代替写后归属；如为异段人改请带 kept 说明保留且不认领该改动，或核清来源后再关闭');
-      } else {
-        record.ownedAfter[rel]=item;
-      }
-    } else {
-      pending.push(rel+' 缺本轮写后实物或摘要不符');
-    }
-  }
-  for (const row of prep.opinions.filter(r=>r.decision?.outcome==='accepted')) {
-    for (const rel of row.targets ?? [STORY]) {
-      if (!Object.hasOwn(record.ownedAfter,rel)) pending.push('已采纳意见 '+row.index+' 尚无对应实物 '+rel);
-    }
-  }
-  if (!pending.length) {
-    try {
-      const storyText = fs.readFileSync(paths.storyPath,'utf8');
-      figureAssets(paths.featureRoot, storyText);
-      const figCheck = validateDraftFigureSources(paths.featureRoot, storyText);
-      if (!figCheck.ok) pending.push(...figCheck.problems);
-    } catch (error) { pending.push(error.message); }
-  }
-  // 原已引用资产发生未纳入本轮写集的变化时，不能关成可撤回，先列出真实冲突并保留前像与人改
-  const targetSet = new Set(prep.targets);
-  for (const asset of record.originalAssets ?? []) {
-    if (!asset?.path || targetSet.has(asset.path)) continue;
-    try {
-      const cur = snapshot(resolveAuthorizedPath(paths.root, [paths.featureRoot], path.resolve(paths.featureRoot, asset.path)));
-      if (!cur || cur.sha256 !== asset.sha256) {
-        pending.push(`原已引用资产 ${asset.path} 在本轮写集之外发生变化（写前 ${String(asset.sha256).slice(0, 12)}，现件 ${cur?.sha256 ? cur.sha256.slice(0, 12) : '缺失'}），保留前像与人改，不能关成可撤回`);
-      }
-    } catch (error) {
-      pending.push(`原已引用资产 ${asset.path} 不可核实（${error.message}）`);
-    }
-  }
-  record.pending=pending;
-  if (!pending.length) {
-    record.status='closed';
-    record.closed_at=new Date().toISOString();
-    record.completed_by=completedBy(paths.root,record.input.actor);
-  }
-  atomicWriteJson(file,record);
-  return {...updatePrepare(paths,record),ok:!pending.length};
-}
-
-function verifiedBytes(entry,rel) {
+function verifiedBytes(entry, rel) {
   if (!entry) return null;
-  const buf = Buffer.from(entry.bytes,'base64');
-  if (sha256Hex(buf)!==entry.sha256) throw new Error('备份摘要不符 '+rel);
+  const buf = Buffer.from(entry.bytes, 'base64');
+  if (sha256Hex(buf) !== entry.sha256) throw new Error('备份摘要不符 ' + rel);
   return buf;
 }
 
@@ -661,6 +528,341 @@ function splitStoryParagraphs(text) {
   return parts;
 }
 
+function mergeStoryThreeWay(oursText, baseText, theirsText, tempDir) {
+  const files = [oursText, baseText, theirsText].map((txt, i) => {
+    const file = path.join(tempDir, `m3-${i}-${Math.random().toString(16).slice(2, 8)}`);
+    const parts = splitStoryParagraphs(txt);
+    fs.writeFileSync(file, parts.filter(Boolean).map(p => JSON.stringify(p) + '\n\n').join(''));
+    return file;
+  });
+  const merge = spawnSync('git', ['merge-file', '-p', ...files], { encoding: 'utf8', maxBuffer: 16777216 });
+  if (merge.status !== 0) {
+    const at = merge.stdout?.split(/\r?\n/).findIndex(line => line.startsWith('<<<<<<<')) ?? -1;
+    return {
+      ok: false,
+      conflictParagraph: at < 0 ? null : 1 + Math.floor(at / 2),
+      error: merge.error?.message || merge.stderr || '',
+    };
+  }
+  const mergedText = merge.stdout.trimEnd().split(/\r?\n/).filter(Boolean).map(v => JSON.parse(v)).join('');
+  return { ok: true, text: mergedText, bytes: Buffer.from(mergedText, 'utf8') };
+}
+
+/**
+ * 核实作者候选 A（起点 B）是否已无冲突落入现场 L，并拆出纯他人改动底稿 H：
+ * 满足 merge3(ours=L, base=A, theirs=B) = H 且 merge3(ours=H, base=B, theirs=A) == L。
+ */
+function verifyAuthorCandidateLanded(beforeText, authorText, liveText) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'story-own-'));
+  try {
+    const rev = mergeStoryThreeWay(liveText, authorText, beforeText, temp);
+    if (!rev.ok) return { ok: false, reason: `作者候选与现场存在同段冲突（段落 ${rev.conflictParagraph ?? '未知'}）` };
+    const fwd = mergeStoryThreeWay(rev.text, beforeText, authorText, temp);
+    if (!fwd.ok || fwd.text !== liveText) {
+      return { ok: false, reason: '作者候选无法与现场三方还原匹配，无法确认作者改动已无损落入现场' };
+    }
+    return { ok: true, humanBaseText: rev.text, humanBaseSha256: sha256Hex(rev.bytes) };
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+function lcsMatches(a, b) {
+  const m = a.length, n = b.length;
+  const dp = Array.from({ length: m + 1 }, () => new Int32Array(n + 1));
+  for (let i = m - 1; i >= 0; i--) {
+    for (let j = n - 1; j >= 0; j--) {
+      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const pairs = [];
+  let i = 0, j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) { pairs.push([i, j]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+  return pairs;
+}
+
+/**
+ * 简单就地改稿无独立候选时：若本轮登记了已采纳且在 B 中唯一可定位的意见，
+ * 尝试仅取这些受采纳锚点所在段落的差异从 B 合成作者输出 A，把非目标段人改留在 preservedExternal。
+ */
+function synthesizeAuthorFromAcceptedAnchors(beforeText, liveText, acceptedOpinions) {
+  const bParts = splitStoryParagraphs(beforeText);
+  const lParts = splitStoryParagraphs(liveText);
+  const acceptedIndices = new Set();
+  for (const op of acceptedOpinions) {
+    const hits = [];
+    for (let i = 0; i < bParts.length; i++) {
+      if (bParts[i].includes(op.anchor)) hits.push(i);
+    }
+    if (hits.length !== 1) return { ok: false, ambiguous: true, reason: `采纳意见 ${op.index} 锚点在冻结前像中不唯一，请提供 author_candidate 独立候选` };
+    acceptedIndices.add(hits[0]);
+  }
+  if (!acceptedIndices.size) return { ok: false, ambiguous: true, reason: '无已采纳锚点可拆分归属' };
+
+  // 快速路径：段落数相同且仅检查哪些段落变化
+  if (bParts.length === lParts.length) {
+    const changed = [];
+    for (let i = 0; i < bParts.length; i++) if (bParts[i] !== lParts[i]) changed.push(i);
+    const touchedAccepted = changed.filter(i => acceptedIndices.has(i));
+    const touchedExternal = changed.filter(i => !acceptedIndices.has(i));
+    if (!touchedAccepted.length) {
+      return { ok: false, notApplied: true, reason: '已采纳意见的目标段落未见实质改动，仅非目标段发生变化，禁止把他人改动认领为作者输出' };
+    }
+    if (!touchedExternal.length) {
+      return { ok: true, pureAuthor: true, authorText: liveText, hasExternal: false };
+    }
+    const synth = bParts.map((p, i) => (acceptedIndices.has(i) ? lParts[i] : p)).join('');
+    const check = verifyAuthorCandidateLanded(beforeText, synth, liveText);
+    if (!check.ok) return { ok: false, ambiguous: true, reason: check.reason };
+    return { ok: true, pureAuthor: false, authorText: synth, hasExternal: true, humanBaseSha256: check.humanBaseSha256 };
+  }
+
+  // 段落数不同（例如人在异段追加或删除了整段）：通过未变段落 LCS 唯一框定每个采纳锚点段在 L 中的对应片
+  const pairs = lcsMatches(bParts, lParts);
+  const matchedB = new Set(pairs.map(([bi]) => bi));
+  const replacements = new Map();
+  let anyAcceptedChanged = false;
+  for (const bi of acceptedIndices) {
+    if (matchedB.has(bi)) continue;
+    anyAcceptedChanged = true;
+    // 找 bi 前后最近的一对精确匹配段落
+    let prevB = -1, prevL = -1;
+    let nextB = bParts.length, nextL = lParts.length;
+    for (const [mb, ml] of pairs) {
+      if (mb < bi) { prevB = mb; prevL = ml; }
+      else if (mb > bi) { nextB = mb; nextL = ml; break; }
+    }
+    // 框内 B 侧不得夹带其他未匹配的非采纳段落，否则无法唯一区分作者改动与人改
+    for (let k = prevB + 1; k < nextB; k++) {
+      if (k !== bi && !acceptedIndices.has(k)) {
+        return { ok: false, ambiguous: true, reason: '目标段邻近存在未匹配的非目标段变化，无法唯一拆分归属，请提供 author_candidate 独立作者候选' };
+      }
+    }
+    if (prevB + 1 !== bi || nextB !== bi + 1) {
+      return { ok: false, ambiguous: true, reason: '多个变化段相邻无法唯一拆分，请提供 author_candidate 独立作者候选' };
+    }
+    replacements.set(bi, lParts.slice(prevL + 1, nextL).join(''));
+  }
+  if (!anyAcceptedChanged) {
+    return { ok: false, notApplied: true, reason: '已采纳意见的目标段落未见实质改动，禁止把异段人改认领为作者输出' };
+  }
+  const synth = bParts.map((p, i) => (replacements.has(i) ? replacements.get(i) : p)).join('');
+  if (synth === liveText) {
+    return { ok: true, pureAuthor: true, authorText: liveText, hasExternal: false };
+  }
+  const check = verifyAuthorCandidateLanded(beforeText, synth, liveText);
+  if (!check.ok) return { ok: false, ambiguous: true, reason: check.reason };
+  return { ok: true, pureAuthor: false, authorText: synth, hasExternal: true, humanBaseSha256: check.humanBaseSha256 };
+}
+
+export function updateClose(paths, id, results) {
+  const { file, record } = updateRecord(paths, id);
+  const prep = updatePrepare(paths, record);
+  if (prep.status === 'restored') throw new Error('本轮已撤回');
+  if (prep.status === 'closed') return prep;
+  const pending = [...prep.issues, ...prep.opinions.filter(r => r.pending).map(r => '意见 ' + r.index + ' 未决')];
+  const acceptedStoryOpinions = prep.opinions.filter(r =>
+    r.decision?.outcome === 'accepted' && (!r.targets || r.targets.includes(STORY)));
+  // 暂存本轮新提交的写后归属与外部人改保护记录，须待单文件自身正文/图/编号校验通过后再落盘锁态，避免拒收草稿提前锁死 ownedAfter
+  const provisionalOwned = {};
+  const provisionalPreserved = {};
+
+  for (const rel of prep.targets) {
+    const item = snapshot(target(paths, rel));
+    const result = results?.[rel];
+    if (Object.hasOwn(record.ownedAfter, rel)) {
+      const ownedHash = hash(record.ownedAfter[rel]);
+      const expectedLiveHash = record.preservedExternal?.[rel]?.observed_sha256 ?? ownedHash;
+      const currentHash = hash(item);
+      if (currentHash !== expectedLiveHash) {
+        pending.push(rel + ' 已确认写后像与现场分叉（已确认 ' + (expectedLiveHash ?? '已删除') + '，现场 ' + (currentHash ?? '已删除') + '），保留原归属与现场待核');
+      } else if (result && result.sha256 !== undefined && result.sha256 !== expectedLiveHash && result.sha256 !== ownedHash) {
+        pending.push(rel + ' 传入摘要与已确认写后像不符');
+      }
+      continue;
+    }
+
+    // 路径 1：显式提供本轮授权工作目录内的独立作者候选 author_candidate
+    if (result && typeof result.author_candidate === 'string' && result.author_candidate.trim()) {
+      let candInfo;
+      try {
+        candInfo = resolveCandidateFile(paths, id, result.author_candidate, true);
+      } catch (err) {
+        pending.push(`${rel} ${err.message}`);
+        continue;
+      }
+      const bSha = hash(record.before[rel]);
+      if (result.base_sha256 && result.base_sha256 !== bSha) {
+        pending.push(`${rel} author_candidate 的 base_sha256 与冻结前像不符（必须以本轮冻结前像为起点，禁止复制现场冒充作者输出）`);
+        continue;
+      }
+      const candSnap = snapshot(candInfo.abs);
+      if (result.sha256 !== undefined && result.sha256 !== hash(item) && result.sha256 !== hash(candSnap)) {
+        pending.push(`${rel} 传入摘要与现场及作者候选均不符`);
+        continue;
+      }
+      if (hash(candSnap) === bSha) {
+        if (!result.kept?.trim()) {
+          pending.push(`${rel} 作者候选与冻结前像相同（未改），请说明保留依据 kept`);
+        } else if (hash(item) !== bSha) {
+          provisionalPreserved[rel] = {
+            before_sha256: bSha,
+            author_sha256: bSha,
+            observed_sha256: hash(item),
+            kept: result.kept.trim(),
+            mode: 'candidate_unchanged_external_preserved',
+          };
+        }
+        continue;
+      }
+      if (!item?.bytes) {
+        pending.push(`${rel} 现场文件缺失，无法确认作者候选已落盘`);
+        continue;
+      }
+      if (hash(item) === bSha) {
+        pending.push(`${rel} 作者候选（${candInfo.rel}）尚未写入现场，close 不代写现场；请由有权作者核现场未变后应用并读回再关闭`);
+        continue;
+      }
+      if (hash(item) === hash(candSnap)) {
+        provisionalOwned[rel] = candSnap;
+        continue;
+      }
+      if (rel === STORY) {
+        const landed = verifyAuthorCandidateLanded(textOf(record.before[STORY]), textOf(candSnap), textOf(item));
+        if (!landed.ok) {
+          pending.push(`${rel} ${landed.reason}，保留现场待核`);
+          continue;
+        }
+        provisionalOwned[rel] = candSnap;
+        provisionalPreserved[rel] = {
+          before_sha256: bSha,
+          author_sha256: hash(candSnap),
+          observed_sha256: hash(item),
+          human_base_sha256: landed.humanBaseSha256,
+          candidate_path: candInfo.rel,
+          mode: 'merged_with_human_edits',
+        };
+        continue;
+      }
+      pending.push(`${rel} 非正文文件与作者候选字节不一致（现场已被他人修改），保留现场待核`);
+      continue;
+    }
+
+    // 路径 2：就地改稿（无 author_candidate）
+    if (result && result.sha256 === hash(item) && (item?.bytes || (rel !== STORY && result.deleted === true))) {
+      if (hash(record.before[rel]) === hash(item)) {
+        if (!result.kept?.trim()) pending.push(rel + ' 未变，请说明保留依据');
+      } else if (result.kept?.trim()) {
+        // 本轮声明保留原样但文件发生异段/外部人改：保护外部人改，绝不认领进 ownedAfter
+        provisionalPreserved[rel] = {
+          before_sha256: hash(record.before[rel]),
+          observed_sha256: hash(item),
+          kept: result.kept.trim(),
+          mode: 'kept_external_preserved',
+        };
+      } else if (rel === STORY && prep.opinions.length > 0
+        && prep.opinions.every(o => o.decision && (o.decision.outcome === 'retained' || o.decision.outcome === 'equivalent'))) {
+        pending.push(rel + ' 本轮无已采纳改稿意见却发生变化，传入现件摘要不能代替写后归属；如为异段人改请带 kept 说明保留且不认领该改动，或核清来源后再关闭');
+      } else if (rel === STORY && acceptedStoryOpinions.length > 0) {
+        const synth = synthesizeAuthorFromAcceptedAnchors(textOf(record.before[STORY]), textOf(item), acceptedStoryOpinions);
+        if (!synth.ok) {
+          pending.push(`${rel} ${synth.reason}`);
+        } else if (synth.pureAuthor) {
+          provisionalOwned[rel] = item;
+        } else {
+          const authorSnap = snapshotBytes(Buffer.from(synth.authorText, 'utf8'));
+          provisionalOwned[rel] = authorSnap;
+          provisionalPreserved[rel] = {
+            before_sha256: hash(record.before[STORY]),
+            author_sha256: hash(authorSnap),
+            observed_sha256: hash(item),
+            human_base_sha256: synth.humanBaseSha256,
+            mode: 'synthesized_from_accepted_anchor',
+          };
+        }
+      } else {
+        provisionalOwned[rel] = item;
+      }
+    } else {
+      pending.push(rel + ' 缺本轮写后实物或摘要不符');
+    }
+  }
+
+  let finalStorySha = null;
+  let finalFigures = null;
+  const storyErrors = [];
+  if (Object.hasOwn(provisionalOwned, STORY) || !pending.length) {
+    try {
+      const storyBuf = fs.readFileSync(paths.storyPath);
+      finalStorySha = sha256Hex(storyBuf);
+      const storyText = storyBuf.toString('utf8');
+      const assets = figureAssets(paths.featureRoot, storyText);
+      finalFigures = assets.map(a => ({ id: a.id, path: a.path, sha256: a.sha256 }));
+      const figCheck = validateDraftFigureSources(paths.featureRoot, storyText);
+      if (!figCheck.ok) storyErrors.push(...figCheck.problems);
+      // 关闭前核对最终正文确定性编号与图题（只读报位置与预期值，绝不静默改稿）
+      const numCheck = renumberStory(storyText);
+      for (const gap of numCheck.gaps) {
+        storyErrors.push(`正文编号跳级：${gap.reason}`);
+      }
+      for (const chg of numCheck.changes) {
+        if (!chg.error) continue;
+        storyErrors.push(`正文第 ${chg.line} 行编号/图题/内链失序：当前「${chg.before.trim()}」，预期「${chg.after.trim()}」（可在作者候选上执行 prepare --renumber 后合并重交）`);
+      }
+    } catch (error) { storyErrors.push(error.message); }
+  }
+  if (storyErrors.length) {
+    pending.push(...storyErrors);
+    // 正文自身图源或确定性编号未通过时，不提前锁死 AR/story.md 归属，以便作者修订或经 author_candidate 重交
+    delete provisionalOwned[STORY];
+    delete provisionalPreserved[STORY];
+  }
+
+  // 合并通过单件自身校验的新归属与外部人改保护记录
+  for (const [rel, snap] of Object.entries(provisionalOwned)) {
+    record.ownedAfter[rel] = snap;
+  }
+  for (const [rel, ext] of Object.entries(provisionalPreserved)) {
+    record.preservedExternal ??= {};
+    record.preservedExternal[rel] = ext;
+  }
+
+  for (const row of prep.opinions.filter(r => r.decision?.outcome === 'accepted')) {
+    for (const rel of row.targets ?? [STORY]) {
+      if (!Object.hasOwn(record.ownedAfter, rel)) pending.push('已采纳意见 ' + row.index + ' 尚无对应实物 ' + rel);
+    }
+  }
+
+  // 原已引用资产发生未纳入本轮写集的变化时，不能关成可撤回，先列出真实冲突并保留前像与人改
+  const targetSet = new Set(prep.targets);
+  for (const asset of record.originalAssets ?? []) {
+    if (!asset?.path || targetSet.has(asset.path)) continue;
+    try {
+      const cur = snapshot(resolveAuthorizedPath(paths.root, [paths.featureRoot], path.resolve(paths.featureRoot, asset.path)));
+      if (!cur || cur.sha256 !== asset.sha256) {
+        pending.push(`原已引用资产 ${asset.path} 在本轮写集之外发生变化（写前 ${String(asset.sha256).slice(0, 12)}，现件 ${cur?.sha256 ? cur.sha256.slice(0, 12) : '缺失'}），保留前像与人改，不能关成可撤回`);
+      }
+    } catch (error) {
+      pending.push(`原已引用资产 ${asset.path} 不可核实（${error.message}）`);
+    }
+  }
+  record.pending = pending;
+  if (!pending.length) {
+    record.status = 'closed';
+    record.closed_at = new Date().toISOString();
+    record.closed_story_sha256 = finalStorySha;
+    record.closed_figures = finalFigures ?? [];
+    record.closed_materials = snapshotProcessedMaterials(paths);
+    record.completed_by = completedBy(paths.root, record.input.actor);
+  }
+  atomicWriteJson(file, record);
+  return { ...updatePrepare(paths, record), ok: !pending.length };
+}
+
 function ordinaryLinkReferences(story) {
   const lines = String(story ?? '').split(/\r?\n/);
   const fenced = new Set();
@@ -683,40 +885,38 @@ function ordinaryLinkReferences(story) {
   return refs;
 }
 
-function retainedStory(before,owned,current,temp) {
+function retainedStory(before, owned, current, temp, hasPreservedExternal = false) {
   if (!current) throw new Error('现场正文不存在，先核对后续删除');
-  if (!owned || hash(before)===hash(current)) return verifiedBytes(current,STORY);
-  if (hash(owned)===hash(current)) return verifiedBytes(before,STORY);
-  const files = [current,owned,before].map((entry,i)=>{
-    const file = path.join(temp,String(i));
-    const parts = splitStoryParagraphs(verifiedBytes(entry,STORY).toString('utf8'));
-    fs.writeFileSync(file,parts.filter(Boolean).map(p=>JSON.stringify(p)+'\n\n').join(''));
-    return file;
-  });
-  const merge = spawnSync('git',['merge-file','-p',...files],{encoding:'utf8',maxBuffer:16777216});
-  if (merge.status!==0) {
-    const at = merge.stdout?.split(/\r?\n/).findIndex(line=>line.startsWith('<<<<<<<')) ?? -1;
-    throw new Error(STORY+' 人改冲突或无法合并，段落 '+(at<0?'未知':1+Math.floor(at/2))+' '+(merge.error?.message || merge.stderr || ''));
+  if (!owned || hash(before) === hash(current)) return verifiedBytes(current, STORY);
+  if (hash(owned) === hash(current) && !hasPreservedExternal) return verifiedBytes(before, STORY);
+  const res = mergeStoryThreeWay(
+    verifiedBytes(current, STORY).toString('utf8'),
+    verifiedBytes(owned, STORY).toString('utf8'),
+    verifiedBytes(before, STORY).toString('utf8'),
+    temp,
+  );
+  if (!res.ok) {
+    throw new Error(STORY + ' 人改冲突或无法合并，段落 ' + (res.conflictParagraph ?? '未知') + ' ' + res.error);
   }
-  return Buffer.from(merge.stdout.trimEnd().split(/\r?\n/).filter(Boolean).map(v=>JSON.parse(v)).join(''));
+  return res.bytes;
 }
 
-function writeAsset(dest,bytes) {
-  if (bytes===null) { fs.rmSync(dest,{force:true}); return; }
-  fs.mkdirSync(path.dirname(dest),{recursive:true});
-  const tmp = dest+'.'+process.pid+'.tmp';
-  fs.writeFileSync(tmp,bytes,{flag:'wx'});
-  try { fs.renameSync(tmp,dest); }
-  finally { fs.rmSync(tmp,{force:true}); }
+function writeAsset(dest, bytes) {
+  if (bytes === null) { fs.rmSync(dest, { force: true }); return; }
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  const tmp = dest + '.' + process.pid + '.tmp';
+  fs.writeFileSync(tmp, bytes, { flag: 'wx' });
+  try { fs.renameSync(tmp, dest); }
+  finally { fs.rmSync(tmp, { force: true }); }
 }
 
-export function updateRestore(paths,id) {
-  const {file,record} = updateRecord(paths,id);
+export function updateRestore(paths, id) {
+  const { file, record } = updateRecord(paths, id);
   if (!record) throw new Error('没有本轮更新原件');
-  if (record.status==='restored') return updatePrepare(paths,record);
-  const {before,ownedAfter,originalAssets} = record;
+  if (record.status === 'restored') return updatePrepare(paths, record);
+  const { before, ownedAfter, originalAssets } = record;
   if (!before[STORY]?.bytes) throw new Error('缺少本轮写前正文');
-  const current = capture(paths,Object.keys(before));
+  const current = capture(paths, Object.keys(before));
   // 逐件比较 before、可证 ownedAfter 与现件：未触碰件不挡其他项；任一已变目标缺少可证 ownedAfter 时一律阻断，不能标整轮已撤回
   const perFile = Object.keys(before).map(rel => {
     const bSha = hash(before[rel]);
@@ -725,7 +925,7 @@ export function updateRestore(paths,id) {
     let ownership;
     if (bSha === cSha) ownership = 'unchanged';
     else if (!Object.hasOwn(ownedAfter, rel)) ownership = 'unknown_unowned';
-    else if (cSha === oSha) ownership = 'owned_match';
+    else if (cSha === oSha && !record.preservedExternal?.[rel]) ownership = 'owned_match';
     else ownership = 'owned_human_edited';
     return { path: rel, before_sha256: bSha, owned_after_sha256: oSha, current_sha256: cSha, ownership };
   });
@@ -743,91 +943,91 @@ export function updateRestore(paths,id) {
       files: perFile,
     };
   }
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(),'story-restore-'));
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'story-restore-'));
   try {
-    const story = retainedStory(before[STORY],ownedAfter[STORY],current[STORY],temp);
+    const story = retainedStory(before[STORY], ownedAfter[STORY], current[STORY], temp, Boolean(record.preservedExternal?.[STORY]));
     const retained = story.toString('utf8');
     const planned = new Map(), keep = new Set();
-    const mirror = path.join(temp,'feature');
+    const mirror = path.join(temp, 'feature');
     fs.mkdirSync(mirror);
-    const stage = (rel,bytes) => {
-      const dest = resolveAuthorizedPath(mirror,[mirror],path.resolve(mirror,rel));
-      writeAsset(dest,bytes);
+    const stage = (rel, bytes) => {
+      const dest = resolveAuthorizedPath(mirror, [mirror], path.resolve(mirror, rel));
+      writeAsset(dest, bytes);
     };
     // 原图按写前字节暂存。仍有人工引用的图则用现场解析，不能先把共享依赖换成旧版。
-    const existing = rel => snapshot(resolveAuthorizedPath(paths.root,[paths.featureRoot],path.resolve(paths.featureRoot,rel)));
-    for (const [rel,owned] of Object.entries(ownedAfter)) {
-      if (rel===STORY) continue;
-      target(paths,rel);
-      if (!Object.hasOwn(before,rel)) throw new Error('缺少写前快照 '+rel);
-      if (hash(current[rel])===hash(before[rel])) continue;
-      if (hash(current[rel])!==hash(owned)) throw new Error('后续人改与撤回争用 '+rel);
-      planned.set(rel,verifiedBytes(before[rel],rel));
+    const existing = rel => snapshot(resolveAuthorizedPath(paths.root, [paths.featureRoot], path.resolve(paths.featureRoot, rel)));
+    for (const [rel, owned] of Object.entries(ownedAfter)) {
+      if (rel === STORY) continue;
+      target(paths, rel);
+      if (!Object.hasOwn(before, rel)) throw new Error('缺少写前快照 ' + rel);
+      if (hash(current[rel]) === hash(before[rel])) continue;
+      if (hash(current[rel]) !== hash(owned)) throw new Error('后续人改与撤回争用 ' + rel);
+      planned.set(rel, verifiedBytes(before[rel], rel));
     }
-    for (const {path:rel,sha256} of originalAssets) {
-      const bytes=planned.has(rel) ? planned.get(rel) : verifiedBytes(existing(rel),rel);
-      if (!bytes || sha256Hex(bytes)!==sha256) throw new Error('原图或依赖缺少同版备份 '+rel);
-      stage(rel,bytes);
+    for (const { path: rel, sha256 } of originalAssets) {
+      const bytes = planned.has(rel) ? planned.get(rel) : verifiedBytes(existing(rel), rel);
+      if (!bytes || sha256Hex(bytes) !== sha256) throw new Error('原图或依赖缺少同版备份 ' + rel);
+      stage(rel, bytes);
     }
-    const oldRefs=figureReferences(textOf(before[STORY]));
-    const wanted=new Map();
+    const oldRefs = figureReferences(textOf(before[STORY]));
+    const wanted = new Map();
     for (const ref of figureReferences(retained)) {
-      const match=oldRefs.findIndex(old=>old.path===ref.path && old.id===ref.id);
-      if (match>=0) oldRefs.splice(match,1);
-      const from=match<0 ? paths.featureRoot : mirror;
-      for (const asset of figureFiles(from,ref)) {
-        const prior=wanted.get(asset.path);
-        if (prior && prior.sha256!==asset.sha256)
-          throw new Error('图版本冲突 '+prior.owner+' 与 '+ref.path+' 需要不同版本的 '+asset.path+'，请分开引用后再撤回');
-        wanted.set(asset.path,{owner:ref.path,sha256:asset.sha256,retain:match<0 || prior?.retain});
+      const match = oldRefs.findIndex(old => old.path === ref.path && old.id === ref.id);
+      if (match >= 0) oldRefs.splice(match, 1);
+      const from = match < 0 ? paths.featureRoot : mirror;
+      for (const asset of figureFiles(from, ref)) {
+        const prior = wanted.get(asset.path);
+        if (prior && prior.sha256 !== asset.sha256)
+          throw new Error('图版本冲突 ' + prior.owner + ' 与 ' + ref.path + ' 需要不同版本的 ' + asset.path + '，请分开引用后再撤回');
+        wanted.set(asset.path, { owner: ref.path, sha256: asset.sha256, retain: match < 0 || prior?.retain });
       }
     }
-    const oldLinks=ordinaryLinkReferences(textOf(before[STORY]));
+    const oldLinks = ordinaryLinkReferences(textOf(before[STORY]));
     for (const ref of ordinaryLinkReferences(retained)) {
-      const match=oldLinks.findIndex(old=>old.path===ref.path);
-      if (match>=0) oldLinks.splice(match,1);
-      const from=match<0 ? paths.featureRoot : (fs.existsSync(path.resolve(mirror,ref.path)) ? mirror : paths.featureRoot);
-      const filePath=path.resolve(from,ref.path);
+      const match = oldLinks.findIndex(old => old.path === ref.path);
+      if (match >= 0) oldLinks.splice(match, 1);
+      const from = match < 0 ? paths.featureRoot : (fs.existsSync(path.resolve(mirror, ref.path)) ? mirror : paths.featureRoot);
+      const filePath = path.resolve(from, ref.path);
       if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) continue;
-      const assets=/\.svg$/i.test(ref.path)
-        ? figureFiles(from,ref)
-        : [{id:ref.id,path:ref.path,sha256:sha256Hex(fs.readFileSync(filePath))}];
+      const assets = /\.svg$/i.test(ref.path)
+        ? figureFiles(from, ref)
+        : [{ id: ref.id, path: ref.path, sha256: sha256Hex(fs.readFileSync(filePath)) }];
       for (const asset of assets) {
-        const prior=wanted.get(asset.path);
-        if (prior && prior.sha256!==asset.sha256)
-          throw new Error('图版本冲突 '+prior.owner+' 与 '+ref.path+' 需要不同版本的 '+asset.path+'，请分开引用后再撤回');
-        wanted.set(asset.path,{owner:ref.path,sha256:asset.sha256,retain:match<0 || prior?.retain});
+        const prior = wanted.get(asset.path);
+        if (prior && prior.sha256 !== asset.sha256)
+          throw new Error('图版本冲突 ' + prior.owner + ' 与 ' + ref.path + ' 需要不同版本的 ' + asset.path + '，请分开引用后再撤回');
+        wanted.set(asset.path, { owner: ref.path, sha256: asset.sha256, retain: match < 0 || prior?.retain });
       }
     }
-    for (const [rel,need] of wanted) {
+    for (const [rel, need] of wanted) {
       if (!need.retain) continue;
-      const bytes=verifiedBytes(existing(rel),rel);
-      if (!bytes || sha256Hex(bytes)!==need.sha256) throw new Error('人改图或依赖在比较期间变化 '+rel);
-      stage(rel,bytes);
+      const bytes = verifiedBytes(existing(rel), rel);
+      if (!bytes || sha256Hex(bytes) !== need.sha256) throw new Error('人改图或依赖在比较期间变化 ' + rel);
+      stage(rel, bytes);
       if (planned.delete(rel)) keep.add(rel);
     }
-    const required=figureAssets(mirror,retained);
-    if (canonicalJson(hashes(current))!==canonicalJson(hashes(capture(paths,Object.keys(before)))))
+    const required = figureAssets(mirror, retained);
+    if (canonicalJson(hashes(current)) !== canonicalJson(hashes(capture(paths, Object.keys(before)))))
       throw new Error('比较期间现场发生变化，请重新检查');
-    if (sha256Hex(story)!==hash(current[STORY])) planned.set(STORY,story);
+    if (sha256Hex(story) !== hash(current[STORY])) planned.set(STORY, story);
     const applied = [];
     try {
-      for (const [rel,bytes] of [...planned].sort((a,b)=>Number(!a[1])-Number(!b[1]))) {
-        writeAsset(target(paths,rel),bytes);
+      for (const [rel, bytes] of [...planned].sort((a, b) => Number(!a[1]) - Number(!b[1]))) {
+        writeAsset(target(paths, rel), bytes);
         applied.push(rel);
       }
       const check = fs.readFileSync(paths.storyPath);
-      if (!check.equals(story) || canonicalJson(figureAssets(paths.featureRoot,check.toString('utf8')))!==canonicalJson(required))
+      if (!check.equals(story) || canonicalJson(figureAssets(paths.featureRoot, check.toString('utf8'))) !== canonicalJson(required))
         throw new Error('撤回后图文与预期不符');
-      record.status='restored';
-      record.restored_at=new Date().toISOString();
-      atomicWriteJson(file,record);
+      record.status = 'restored';
+      record.restored_at = new Date().toISOString();
+      atomicWriteJson(file, record);
     } catch (error) {
-      for (const rel of applied.reverse()) writeAsset(target(paths,rel),verifiedBytes(current[rel],rel));
+      for (const rel of applied.reverse()) writeAsset(target(paths, rel), verifiedBytes(current[rel], rel));
       throw error;
     }
-    return {status:'restored',restored:applied,kept:[...keep],story_sha256:sha256Hex(story)};
+    return { status: 'restored', restored: applied, kept: [...keep], story_sha256: sha256Hex(story) };
   } finally {
-    fs.rmSync(temp,{recursive:true,force:true});
+    fs.rmSync(temp, { recursive: true, force: true });
   }
 }

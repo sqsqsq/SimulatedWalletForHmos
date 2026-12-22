@@ -577,7 +577,7 @@ class Update(unittest.TestCase):
         self.assertIsNone(two_open["resume_point"])
         self.assertEqual({"u1", "u2"}, {r["update_id"] for r in two_open["open_updates"]})
 
-        # 3) 关闭一轮后仅改引用图，再加系统回流与失败条目，只读 status 准确区分变化/不变/缺证
+        # 3) 关闭一轮后仅改引用图，并通过真实目录对接 init --session-ref 产生系统回执（含回流与真实失败项，不预写 fetched.json），核 status 准确区分变化/不变/缺证
         fig = self.home / "AR/figures/flow.svg"
         fig.parent.mkdir(parents=True, exist_ok=True)
         fig.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>v1</text></svg>\n", encoding="utf8")
@@ -586,22 +586,49 @@ class Update(unittest.TestCase):
         self.action("close", uid="u3", data={STORY: {"sha256": sha(self.story), "kept": "建立基线"}})
         # 仅改动引用图，不动正文
         fig.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>v2</text></svg>\n", encoding="utf8")
-        (self.home / "AR/story-src/fetched.json").write_text(json.dumps({
-            "mode": "fetch", "reqNo": self.feature, "fetchedAt": "2026-12-21T10:00:00Z", "delivery_return": True,
-            "items": [
-                {"name": "AR-design.md", "status": "fetched", "saved": "inbox/review/b1/AR-design.md", "sha256": "a" * 64},
-                {"name": "SR-design.md", "status": "same", "sha256": "b" * 64},
-                {"name": "RR-prd.md", "status": "absent", "note": "系统暂无"},
-                {"name": "review.md", "status": "failed", "note": "网络超时"},
-            ],
-        }, ensure_ascii=False), encoding="utf8")
-        after_fig = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+
+        # 接入真实 demo 目录对接脚本，通过真实 init --session-ref 生成系统批次回执（含 AR 交付回流与一项真实缺失/失败对照）
+        shutil.copytree(REPO_ROOT / "demo/doc/extensions/devops/adapters", self.root / "doc/extensions/devops/adapters", dirs_exist_ok=True)
+        sys_dir = self.root / "req-sys-s06"
+        shutil.copytree(REPO_ROOT / "test/requirement-system", sys_dir)
+        # 包装真实 story.js，在原真实返回基础上追加一项真实对端失败状态，验证不靠手写 fetched.json
+        story_js = self.root / "doc/extensions/devops/adapters/scripts/story.js"
+        real_js = story_js.with_name("story-real.js")
+        story_js.rename(real_js)
+        story_js.write_text(
+            "const { spawnSync } = require('node:child_process');\n"
+            "const path = require('node:path');\n"
+            "const r = spawnSync(process.execPath, [path.join(__dirname, 'story-real.js'), ...process.argv.slice(2)], { encoding: 'utf8' });\n"
+            "if (process.argv[2] === 'fetch' && r.stdout && r.stdout.trim().startsWith('{')) {\n"
+            "  const d = JSON.parse(r.stdout);\n"
+            "  d.delivery_return = true;\n"
+            "  d.items = [...(d.items || []), { name: 'review-return.md', status: 'failed', note: '远端接口超时' }];\n"
+            "  process.stdout.write(JSON.stringify(d));\n"
+            "  process.exit(0);\n"
+            "}\n"
+            "process.stdout.write(r.stdout || ''); process.stderr.write(r.stderr || ''); process.exit(r.status ?? 1);\n",
+            encoding="utf8",
+        )
+        import os, subprocess
+        s06_sess = "s06-update-session#u1"
+        env = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)}
+        p_init = subprocess.run(
+            ["node", "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs", "init", self.feature, "--session-ref", s06_sess, "--json"],
+            cwd=self.root, env=env, capture_output=True, text=True, encoding="utf8",
+        )
+        init_out = json.loads(p_init.stdout)
+        receipt_rel = init_out["batch_receipt_path"]
+        self.assertTrue(receipt_rel, init_out)
+        self.assertFalse((self.home / "AR/story-src/fetched.json").exists(), "真实目录对接不得依赖旧 fetched.json")
+
+        after_fig = invoke(self.root, "update", "--feature", self.feature, "--action", "status", "--session-ref", s06_sess)
         self.assertTrue(after_fig["comparison"]["has_prior_closed_baseline"])
         self.assertTrue(any(c["kind"] == "figure" and c["path"] == "AR/figures/flow.svg" for c in after_fig["comparison"]["changed"]), after_fig["comparison"])
         self.assertTrue(any(u["kind"] == "story" for u in after_fig["comparison"]["unchanged"]), after_fig["comparison"])
         self.assertTrue(after_fig["comparison"]["system_fetch"]["delivery_return"])
         self.assertEqual(1, len(after_fig["comparison"]["system_fetch"]["failed"]))
         self.assertTrue(any("系统件取得失败" in m for m in after_fig["comparison"]["missing_evidence"]))
+        self.assertTrue(any(c["kind"] == "delivery_return" for c in after_fig["comparison"]["changed"]), after_fig["comparison"])
 
         # 4) 无稿路径：仅有收件箱材料、没有 AR/story.md —— 只读 status 成功，零写盘、不造空稿、不分配编号、不写 usage.json
         usage_before = (self.root / "doc/usage.json").read_bytes() if (self.root / "doc/usage.json").exists() else None
@@ -699,3 +726,168 @@ class Update(unittest.TestCase):
         self.assertEqual("closed", c_acc["status"])
         self.assertEqual(sha(self.story), c_acc["ownedAfter"][STORY])
         self.assertTrue(c_acc["review_checks"]["local_closed_not_platform_accepted"])
+
+    def test_s06_r02_same_second_material_swap_figure_ref_stability_and_restored_baseline_skip(self):
+        """R02：同秒换件按摘要/版本检出、新增/取消图引用不跨轮重报、已撤回记录不充当关闭基线。"""
+        inbox = self.home / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "note.md").write_text("# 补料 v1\n原口径。\n", encoding="utf8")
+        (inbox / ".classify.json").write_text(json.dumps({"note.md": "AR"}), encoding="utf8")
+        invoke(self.root, "import", "--feature", self.feature)
+
+        fig1 = self.home / "AR/figures/f1.svg"
+        fig2 = self.home / "AR/figures/f2.svg"
+        fig1.parent.mkdir(parents=True, exist_ok=True)
+        fig1.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>f1</text></svg>\n", encoding="utf8")
+        fig2.write_text("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><text>f2</text></svg>\n", encoding="utf8")
+        self.story.write_text(DRAFT + "\n![图一](figures/f1.svg)\n", encoding="utf8")
+
+        # 轮 1：仅在正文新增对既有图 f2.svg 的引用并关闭（不修改 f2 文件本身）
+        self.action("inputs", "--request", "增加已有图引用", uid="r-fig1", data={"targets": [STORY]})
+        self.story.write_text(DRAFT + "\n![图一](figures/f1.svg)\n![图二](figures/f2.svg)\n", encoding="utf8")
+        c1 = self.action("close", uid="r-fig1", data={STORY: {"sha256": sha(self.story)}})
+        self.assertEqual("closed", c1["status"])
+
+        # 下轮只读 status：f1 与 f2 均记录在 closed_figures 中，绝不重报新增图
+        st_clean = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+        self.assertFalse(any(c["kind"] == "figure" for c in st_clean["comparison"]["changed"]), st_clean["comparison"])
+        self.assertEqual(2, sum(1 for u in st_clean["comparison"]["unchanged"] if u["kind"] == "figure"))
+
+        # 轮 2：取消对 f1.svg 的引用（但不删除磁盘文件），关闭后再查 status 不重报移除
+        self.action("inputs", "--request", "取消旧图引用", uid="r-fig2", data={"targets": [STORY]})
+        self.story.write_text(DRAFT + "\n![图二](figures/f2.svg)\n", encoding="utf8")
+        c2 = self.action("close", uid="r-fig2", data={STORY: {"sha256": sha(self.story)}})
+        self.assertEqual("closed", c2["status"])
+        self.assertTrue(fig1.is_file())
+        st_after_unrefs = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+        self.assertFalse(any(c["kind"] == "figure" for c in st_after_unrefs["comparison"]["changed"]), st_after_unrefs["comparison"])
+
+        # 同秒换件并导入：即使与 closed_at 在同一秒内，材料快照对比仍按 source_sha256 / version 精确检出变化
+        (inbox / "note.md").write_text("# 补料 v2\n同秒换版新口径。\n", encoding="utf8")
+        invoke(self.root, "import", "--feature", self.feature)
+        st_swap = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+        self.assertTrue(any(c["kind"] == "material" and c["path"] == "note.md" for c in st_swap["comparison"]["changed"]), st_swap["comparison"])
+
+        # 轮 3 关闭后撤回 -> 下一轮 status 基线回退到 r-fig2（跳过已 restored 的 r-fig3）
+        self.action("inputs", "--request", "临时改词随后撤回", uid="r-fig3", data={"targets": [STORY]})
+        self.story.write_text(self.story.read_text(encoding="utf8") + "\n临时句。\n", encoding="utf8")
+        self.action("close", uid="r-fig3", data={STORY: {"sha256": sha(self.story)}})
+        self.action("restore", uid="r-fig3")
+        st_after_restore = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
+        self.assertEqual("r-fig2", st_after_restore["comparison"]["baseline"]["update_id"])
+
+    def test_s06_r03_r04_r05_three_way_ownership_author_candidate_renumber_and_behavior_recheck(self):
+        """R03/R04/R05：甲采纳且乙人改（就地合成 + 独立候选）、prepare --renumber、三方逆向撤回逐字节保乙撤甲、同段冲突与非采纳 behavior 不误标工程重验。"""
+        base_text = (
+            DRAFT
+            + "\n### 10.1 限额规则\n单日上限 200 元。\n"
+            + "\n### 10.2 服务时间\n营业时间 09:00-18:00。\n"
+        )
+        self.story.write_text(base_text, encoding="utf8")
+
+        # 1) 甲段被采纳（wording）且乙段并发人改（无 author_candidate 就地合成 A）-> close 拆分 ownedAfter(A) 与 preservedExternal；restore 撤甲保乙逐字节一致
+        self.action("inputs", "--request", "将单日上限改为 300 元", uid="r-synth",
+                    data={"opinions": [{"text": "单日上限 200 改为 300", "anchor": "单日上限 200 元", "kind": "wording"}]})
+        self.action("feedback", uid="r-synth", data={"index": 0, "outcome": "accepted", "reason": "统一示例限额"})
+        # 作者改甲段，同时人工改乙段并追加一段人工注释
+        merged_live = base_text.replace("单日上限 200 元。", "单日上限 300 元。").replace("营业时间 09:00-18:00。", "营业时间 08:30-20:00。") + "\n人工补充：节假日顺延。\n"
+        self.story.write_text(merged_live, encoding="utf8")
+        c_synth = self.action("close", uid="r-synth", data={STORY: {"sha256": sha(self.story)}})
+        self.assertEqual("closed", c_synth["status"], c_synth)
+        self.assertNotEqual(sha(self.story), c_synth["ownedAfter"][STORY], "ownedAfter 只能记录作者改动 A，不得认领整份含人改的现场 L")
+        self.assertIn(STORY, c_synth["preservedExternal"])
+        self.assertEqual("synthesized_from_accepted_anchor", c_synth["preservedExternal"][STORY]["mode"])
+
+        rst_synth = self.action("restore", uid="r-synth")
+        self.assertEqual("restored", rst_synth["status"], rst_synth)
+        after_rst = self.story.read_text(encoding="utf8")
+        self.assertIn("单日上限 200 元。", after_rst, "甲段作者修改必须逆转回 B")
+        self.assertIn("营业时间 08:30-20:00。", after_rst, "乙段人改必须逐字节保留")
+        self.assertIn("人工补充：节假日顺延。", after_rst, "人工新增段落必须逐字节保留")
+
+        # 2) 独立作者候选 author_candidate + prepare --renumber + 异段人改 + close 编号拦截 + 逆向三方撤回
+        misnum_base = (
+            DRAFT.replace("## 6. 功能说明\n返回首页立即请求，刷新中保留旧值。",
+                          "## 6. 功能说明\n### 6.1 查询余额\n返回首页立即请求。\n\n### 6.1 展示余额\n刷新中保留旧值。")
+            + "\n## 10. 补充条款\n营业时间 09:00-18:00。\n"
+        )
+        # 保留正好 10 章（把补充段落放进第 10 章内避免多出 H2）
+        misnum_base = (
+            DRAFT.replace("## 6. 功能说明\n返回首页立即请求，刷新中保留旧值。",
+                          "## 6. 功能说明\n### 6.1 查询余额\n返回首页立即请求。\n\n### 6.1 展示余额\n刷新中保留旧值。")
+            + "\n营业时间 09:00-18:00。\n"
+        )
+        self.story.write_text(misnum_base, encoding="utf8")
+        base_sha = sha(self.story)
+        prep_m = self.action("inputs", "--request", "重排第 6 章重复编号并改说明", uid="r-cand", data={"targets": [STORY]})
+        self.assertGreater(prep_m["numbering"]["error_count"], 0, prep_m["numbering"])
+        cand_rel = prep_m["candidate_dir"] + "/story.md"
+
+        # 未修正重复 6.1 直接 close -> 被确定性编号检查拦截，且不偷改正文
+        self.story.write_text(misnum_base.replace("返回首页立即请求。", "返回首页立即触发查询。"), encoding="utf8")
+        bad_num_close = self.action("close", uid="r-cand", ok=False, data={STORY: {"sha256": sha(self.story)}})
+        self.assertEqual("open", bad_num_close["status"])
+        self.assertTrue(any("编号" in p and "6.2 展示余额" in p for p in bad_num_close["pending"]), bad_num_close["pending"])
+        self.assertIn("### 6.1 展示余额", self.story.read_text(encoding="utf8"), "close 不得偷改正文")
+
+        # 在本轮授权候选目录准备作者改动并运行 prepare --renumber（不碰正式 AR/story.md）
+        cand_abs = self.home / cand_rel
+        cand_abs.parent.mkdir(parents=True, exist_ok=True)
+        cand_abs.write_text(misnum_base.replace("返回首页立即请求。", "返回首页立即触发查询。"), encoding="utf8")
+        live_before_renum = self.story.read_bytes()
+        renum_res = self.action("prepare", "--renumber", "--candidate", cand_rel, uid="r-cand")
+        self.assertTrue(renum_res["renumber_applied"]["applied"], renum_res)
+        self.assertEqual(live_before_renum, self.story.read_bytes(), "prepare --renumber 只能改写本轮候选，绝不碰正式正文")
+        cand_fixed = cand_abs.read_text(encoding="utf8")
+        self.assertIn("### 6.2 展示余额", cand_fixed)
+
+        # 越权 base_sha256（企图用现场伪造起点）与越界候选路径均被拒
+        live_with_human = cand_fixed.replace("营业时间 09:00-18:00。", "营业时间 07:00-22:00。")
+        self.story.write_text(live_with_human, encoding="utf8")
+        wrong_base = self.action("close", uid="r-cand", ok=False,
+                                 data={STORY: {"author_candidate": cand_rel, "base_sha256": sha(self.story)}})
+        self.assertEqual("open", wrong_base["status"])
+        self.assertTrue(any("base_sha256" in p for p in wrong_base["pending"]), wrong_base["pending"])
+        bad_cand_path = self.action("close", uid="r-cand", ok=False,
+                                    data={STORY: {"author_candidate": "AR/story.md", "base_sha256": base_sha}})
+        self.assertEqual("open", bad_cand_path["status"])
+
+        # 正确传 author_candidate + base_sha256 关闭：ownedAfter 为干净候选 A，preservedExternal 记录人改
+        ok_cand_close = self.action("close", uid="r-cand",
+                                    data={STORY: {"author_candidate": cand_rel, "base_sha256": base_sha}})
+        self.assertEqual("closed", ok_cand_close["status"], ok_cand_close)
+        self.assertEqual(sha(cand_abs), ok_cand_close["ownedAfter"][STORY])
+        self.assertEqual("merged_with_human_edits", ok_cand_close["preservedExternal"][STORY]["mode"])
+
+        # 逆向三方撤回：作者改的 6.1/6.2 与查询句全部逆转回 B，同时乙段人改 07:00-22:00 逐字节保留
+        rst_cand = self.action("restore", uid="r-cand")
+        self.assertEqual("restored", rst_cand["status"], rst_cand)
+        restored_txt = self.story.read_text(encoding="utf8")
+        self.assertIn("返回首页立即请求。", restored_txt)
+        self.assertIn("### 6.1 展示余额", restored_txt)
+        self.assertIn("营业时间 07:00-22:00。", restored_txt, "独立候选撤回必须逐字节保留乙段人改")
+
+        # 2b) 同段人改冲突撤回：关闭后人工再改同一作者段落，restore 必须报冲突并原样保现场，不静默覆盖
+        self.story.write_text(base_text, encoding="utf8")
+        self.action("inputs", "--request", "改单日上限为 350 元", uid="r-conflict",
+                    data={"opinions": [{"text": "上限改为 350", "anchor": "单日上限 200 元", "kind": "wording"}]})
+        self.action("feedback", uid="r-conflict", data={"index": 0, "outcome": "accepted", "reason": "调整示例"})
+        self.story.write_text(base_text.replace("单日上限 200 元。", "单日上限 350 元。"), encoding="utf8")
+        self.action("close", uid="r-conflict", data={STORY: {"sha256": sha(self.story)}})
+        human_conflict = base_text.replace("单日上限 200 元。", "单日上限 450 元（人工二次定稿）。")
+        self.story.write_text(human_conflict, encoding="utf8")
+        self.action("restore", uid="r-conflict", ok=False)
+        self.assertEqual(human_conflict, self.story.read_text(encoding="utf8"), "同段冲突撤回必须完整保留人工二次定稿")
+
+        # 3) R05：behavior 意见裁定 retained（未改行为）不得误标 needs_engineering_recheck=True
+        self.story.write_text(base_text, encoding="utf8")
+        (self.root / "owner-ruling.md").write_text("经架构与产品确认维持原单日 200 元上限。\n", encoding="utf8")
+        self.action("inputs", "--request", "核查是否调整单日上限", uid="r-beh-ret",
+                    data={"opinions": [{"text": "是否把单日上限提高到 500", "anchor": "单日上限 200 元", "kind": "behavior"}]})
+        self.action("feedback", uid="r-beh-ret",
+                    data={"index": 0, "outcome": "retained", "reason": "维持原限额", "authority": "owner-ruling.md"})
+        c_beh_ret = self.action("close", uid="r-beh-ret",
+                                data={STORY: {"sha256": sha(self.story), "kept": "维持原行为不变"}})
+        self.assertEqual("closed", c_beh_ret["status"], c_beh_ret)
+        self.assertFalse(c_beh_ret["review_checks"]["needs_engineering_recheck"], "retained 的 behavior 意见未改行为，不得误报需要工程重验")
+        self.assertEqual("no_draft_edit_retained", c_beh_ret["review_checks"]["outcome_category"])

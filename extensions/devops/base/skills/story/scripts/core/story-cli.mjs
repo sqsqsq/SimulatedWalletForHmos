@@ -20,7 +20,7 @@ const COMMANDS = {
   import: '--feature <编号> [--session-ref <起始引用>] [--receipt <回执路径>] [--request-file <原请求>] [--data <差异JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
   view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--sync story|mirror]',
-  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|close|restore [--request <原话>] [--data <JSON或文件>]',
+  update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|close|restore [--session-ref <起始引用>] [--receipt <回执路径>] [--renumber] [--candidate <候选路径>] [--request <原话>] [--data <JSON或文件>]',
   feedback: '--text <原话> 或标准输入（无需单号，定位目标仓反馈 Skill）',
   publish: '--feature <编号> --status|--archive [--request-file <原请求>] [--sha256 <摘要>] [--selection-sha256 <集合摘要>] [--confirm-remote <JSON>]|--restore [--request-file <原请求>] [--archive-id <归档号>] [--cancel-conflict <版本>]',
   usage: '--finalize (--feature <编号> --run-id <运行号> | --request-file <原请求> | --direct (--request-file <原请求>|--feature <编号>) --evidence <检查结果>) [--candidate <路径>]',
@@ -345,39 +345,44 @@ function buildUpdateHostContext(projectRoot, feature, paths, ctx) {
   };
 }
 
-function handleUpdate(projectRoot, feature, paths, values, ctx = null) {
+function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
   const id = values.get('--update-id');
   const action = values.get('--action');
+  const receiptPath = values.get('--receipt') || null;
+  const sessionRef = values.get('--session-ref') || null;
+  const renumber = Boolean(flags?.has('--renumber'));
+  const candidatePath = values.get('--candidate') || null;
   const data = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : {};
   switch (action) {
     case 'inputs': return updateInputs(paths, id, values.get('--request'), data);
-    case 'prepare': return updatePrepare(paths, updateRecord(paths, id).record);
+    case 'prepare': return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, renumber, candidatePath });
     case 'status': {
-      if (id) return updatePrepare(paths, updateRecord(paths, id).record);
+      if (id) return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef });
       const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
       const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
       let adoptedMaterials = null;
       if (fs.existsSync(paths.materialsPath)) {
         const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : null;
-        try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { storyText }); } catch { adoptedMaterials = null; }
+        try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { storyText, featureRoot: paths.featureRoot }); } catch { adoptedMaterials = null; }
       }
-      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials });
+      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef });
     }
     case 'feedback': return updateFeedback(paths, id, data);
     case 'restore': return updateRestore(paths, id);
     case 'close': {
       const result = updateClose(paths, id, data);
       const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
-      const hasBehavior = (result.opinions ?? []).some(o => o.kind === 'behavior');
+      const hasEffectiveBehaviorChange = (result.opinions ?? []).some(o =>
+        o.kind === 'behavior' && (o.decision?.outcome === 'accepted' || o.pending || Boolean(o.conflict && o.decision?.outcome !== 'retained' && o.decision?.outcome !== 'equivalent')));
       const storyModified = Boolean(result.ownedAfter && Object.hasOwn(result.ownedAfter, 'AR/story.md'));
       const figuresModified = Object.keys(result.ownedAfter ?? {}).some(k => k !== 'AR/story.md');
       const reviewChecks = {
-        needs_engineering_recheck: hasBehavior,
+        needs_engineering_recheck: hasEffectiveBehaviorChange,
         needs_story_recheck: Boolean((storyModified || figuresModified) && hostContext.host_review_verified !== true),
         local_closed_not_platform_accepted: true,
         outcome_category: result.status !== 'closed'
           ? 'open_pending'
-          : hasBehavior
+          : hasEffectiveBehaviorChange
             ? 'behavior_updated_recheck_required'
             : (!storyModified && !figuresModified)
               ? 'no_draft_edit_retained'
@@ -564,7 +569,7 @@ async function run() {
         });
     return { feature_dir: paths.featureRel, ...result };
   }
-  if (cmd === 'update') return handleUpdate(projectRoot, feature, paths, values, ctx);
+  if (cmd === 'update') return handleUpdate(projectRoot, feature, paths, values, flags, ctx);
   if (flags.has('--status')) return await publicationStatus(paths, values);
   return publish(paths, flags, values);
 }
