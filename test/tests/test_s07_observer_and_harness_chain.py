@@ -1254,6 +1254,22 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             self.assertTrue(sd["ok"] and sd["structure_ok"] and sd["native_accepted"] and sd["review_verified"], sd)
             self.assertEqual(info["rf"], sd["request_file"])
 
+            # 2b) S20 跨步联验：只读 story-cli status --request-file 回传版本标识、三段式问答交接与受管完成态，零写盘
+            before_ro = _tree_snapshot(root)
+            st_cli = subprocess.run(
+                ["node", str(root / cli_rel), "status", "--feature", "AR-R07-OBS", "--request-file", info["rf"], "--json"],
+                cwd=str(root), env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, st_cli.returncode, st_cli.stdout + st_cli.stderr)
+            st_doc = json.loads(st_cli.stdout)
+            self.assertTrue(st_doc.get("edition_id") and (st_doc.get("edition") or {}).get("edition_id") == st_doc.get("edition_id"), st_doc)
+            req_rows = (st_doc.get("managed") or {}).get("requests") or []
+            self.assertEqual(1, len(req_rows), st_doc)
+            self.assertTrue((req_rows[0].get("completion") or {}).get("complete") is True, req_rows[0])
+            self.assertEqual("local", ((req_rows[0].get("completion") or {}).get("result") or {}).get("status"), req_rows[0])
+            self.assertIn("1. 材料已放进 ", (st_doc.get("confirmation_handoff") or {}).get("user_prompt", ""))
+            self.assertEqual(before_ro, _tree_snapshot(root), "只读 story-cli status 不得写盘")
+
             # 3) 对照：无宿主 native_publication 时记 unobserved_native / review_verified=False（绝不拿插件自报替代）
             sd_unobs = end_target.story_delivery(root, "doc/features", "AR-R07-OBS", cli_rel, None, native_publication=None)
             self.assertEqual("missing", sd_unobs["review_status"])

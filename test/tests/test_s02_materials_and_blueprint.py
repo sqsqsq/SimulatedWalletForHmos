@@ -1895,7 +1895,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             self.assertEqual(0, rc_none)
             self.assertEqual("invalid_locator", res_none["reason"], (bad_loc, res_none))
 
-        # Step 8: 明确排除的图片仍被 Story 正文引用 -> resolveAdoptedMaterials 报告 excluded_image_referenced
+        # Step 8: 明确排除的图片经真实 story-cli import --data 登记，仍被 Story 正文引用 -> resolveAdoptedMaterials 报告 excluded_image_referenced
         ex_fid = "EXIMG-1"
         ex_inbox = ws / "doc/features" / ex_fid / "inbox"
         ex_inbox.mkdir(parents=True)
@@ -1906,10 +1906,22 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         mat_file = ws / "doc/features" / ex_fid / "AR/story-src/materials.json"
         mat_json = json.loads(mat_file.read_text(encoding="utf-8"))
         img_rel = mat_json["items"][0]["assets"][0]["path"]
-        mat_json.setdefault("notes", {})["source_selection"] = {
-            "image_decisions": [{"path": img_rel, "disposition": "excluded", "reason": "旧版原型已作废"}]
-        }
-        mat_file.write_text(json.dumps(mat_json, ensure_ascii=False, indent=2), encoding="utf-8")
+        p_ex_sel = _run([
+            "node", str(cli), "import", "--feature", ex_fid,
+            "--session-ref", "s-ex#u1",
+            "--data", json.dumps({
+                "decision": {"basis": "reply", "choice": "no_supplement", "quote": "现有材料就是全部，旧版原型图排除"},
+                "image_decisions": [{"path": img_rel, "disposition": "excluded", "reason": "旧版原型已作废"}],
+            }, ensure_ascii=False),
+            "--json",
+        ], ws)
+        self.assertEqual(0, p_ex_sel.returncode, p_ex_sel.stdout + p_ex_sel.stderr)
+        mat_after = json.loads(mat_file.read_text(encoding="utf-8"))
+        self.assertEqual(
+            [{"path": img_rel, "disposition": "excluded", "reason": "旧版原型已作废"}],
+            (mat_after.get("notes") or {}).get("source_selection", {}).get("image_decisions"),
+            mat_after.get("notes"),
+        )
         story_md = ws / "doc/features" / ex_fid / "AR/story.md"
         story_md.write_text(f"# 故事\n\n![误引旧图](../{img_rel})\n", encoding="utf-8")
         p_ex_st = _run(["node", str(cli), "status", "--feature", ex_fid, "--json"], ws)

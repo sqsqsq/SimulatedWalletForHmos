@@ -2799,3 +2799,84 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 返修 2 S07 对照（内部依赖边界）
     scenario: S12-1
+  test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s13_local_ticket_direct_originals_alias_normalization_and_review_relpaths:
+    group: A
+    clauses:
+    - A1
+    - A2
+    - A3
+    - A4
+    - A8
+    stage: S1
+    capability: 本地单无收件箱初态、DIRECT 直放原稿合选、单目录别名归一与回稿相对路径保护
+    guard: "本地单缺 inbox 报 invalid_locator、DIRECT 漏入 selected_items、local: 绕过按单确认或回稿同 basename 覆写"
+    entry: fetch-source.mjs + story-cli import --data
+    upstream: 隔离消费仓、无 inbox/ 本地单夹具、直放 SR/design.md 与嵌套异目录同名回稿
+    consequence: "本地单无 inbox 合法待确认、DIRECT 进入 selected_items 与正式材料、既有单目录 local: 归回按单确认、异目录同名回稿独立留存不覆盖"
+    legal_variant: "独立普通本地目录 local: 直读仍正常放行且不强开按单确认"
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 修订 5 S13 对照（#03/#06/#07/#08）
+    scenario: S1-2
+  test_s04_review_and_publish.py::NativePublication::test_s16_public_publication_status_ref_evidence_error_and_blueprint_admission:
+    group: G
+    clauses:
+    - G1
+    - G2
+    - G3
+    - I8
+    stage: S7
+    capability: 公开 publication-status 单请求查稿、蓝图准入三态区分与归档引用核验异常不吞错
+    guard: "无 BLOCKER 外推 admitted:true、归档引用核验异常静默降级或未沿 837623e0 公开查稿口判定 review.current"
+    entry: framework-access.mjs + story-cli status --request-file + Maison check-component-blueprint.ts --publication-status
+    upstream: 隔离消费仓、已审受管出版请求与损坏归档引用夹具
+    consequence: 未准入但结构无 BLOCKER 报 structural_ok_unadmitted、单请求走公开 --publication-status 返回 review.current 与 edition_id、异常抛未核阻断不静默 false
+    legal_variant: 已通过蓝图准入与有效独审的单请求正确报告 admitted 与 review.current=true
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10 修订 5 S16 对照（#19–#22/#52）
+    scenario: S7-2
+  test_s06_update_and_usage.py::Update::test_s14_inventory_three_part_prompt_decision_gate_and_update_prewrite_guards:
+    group: C
+    clauses:
+    - A5
+    - A6
+    - C1
+    - C2
+    - C3
+    - E1
+    - E2
+    stage: S3
+    capability: 三段式取材盘点问答、decision 强校验门禁、五类时间线边界与更新空 sources 防早冻
+    guard: 裸 --session-ref 代签、跳过盘点问答、空 sources 未确认早冻或 updatePrepare/status 漏传 inventory/designRead
+    entry: story-cli init / import --mode inventory / import --data / update inputs / prepare / status
+    upstream: 隔离消费仓、AR/本地单初态与五类答复时间线夹具
+    consequence: 盘点产出含真实 inbox 路径的固定两项编号选项与推荐行，缺 decision 或空 quote 阻断，有待导入件时阻断空 sources 早冻，updatePrepare 与 status 完整暴露待导入件与 adopted_materials
+    legal_variant: 原话已明示范围或明确纯措辞修改可合法直通而零新建旧状态机文件
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 修订 5 S14 对照（#01–#05/#09/#37–#39）
+    scenario: S3-1
+  test_usage.py::WriteProtection::test_s19_direct_usage_governance_and_legacy_alias_dedup:
+    group: I
+    clauses:
+    - I1
+    - I2
+    - I4
+    - I6
+    - I8
+    stage: S12
+    capability: 无请求 --direct --feature 双分支防旁路、cu-* 拒绝与旧账 workKey 兼容去重
+    guard: 省略 --request-file 借 --direct --feature 绕过活动受管运行或完整交付阻断、或升级后对旧账重复记账
+    entry: story-cli usage finalize --direct --feature / --request-file --evidence
+    upstream: 隔离消费仓、活动受管运行、未结算中大型完整请求、已终结历史单与旧版 workKey 账本
+    consequence: 活动 RUNNING 与未结算完整单在 --feature 分支同样拒写且账本零变，cu-* 被拒，已终结历史单允许新独立微改，旧账别名命中零重复加轮
+    legal_variant: 合法独立微改携带结构化 compile-report.json 正常记账并幂等重入
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10 修订 5 S19 对照（#48/#49）
+    scenario: S12-1
