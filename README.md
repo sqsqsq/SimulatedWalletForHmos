@@ -1,6 +1,6 @@
-# Story Extension 使用指南
+# DevOps — Maison Story Extension 项目导览
 
-Story Extension 把同一份需求交给两类读者。业务人员从 Story 看懂用户会遇到什么，工程师依据已确认的需求、设计与验收条件开发和验证。
+DevOps 是 Maison 的 Story Extension：它让消费模型在作决定前拿到本案材料与目标仓项目知识，让工程师按正式设计与验收依据施工核验，并在需要交付 Story 时为业务读者生成能独立阅读和查证的稿件（免写稿场景同样兑现工程承诺）。
 
 | 你要做什么 | 从哪里开始 |
 |---|---|
@@ -12,86 +12,81 @@ Story Extension 把同一份需求交给两类读者。业务人员从 Story 看
 
 ## 项目资料索引
 
-**[打开交付判断图](doc/project/maintenance/交付判断图.html)**　下载后可离线切换条件。它用同一项工作演示哪些部分可以继续、哪些需要补证。只需核对单个结论，可直接查下表。
+**[打开交付判断图](doc/project/maintenance/交付判断图.html)**　本地直接用浏览器打开即可离线切换条件，查看同一项工作中哪些部分可以继续推进、哪些需要补齐证据。
 
-先找用户期待的结果，再分别查实现和验收。
-
+本仓项目资料按**两层主干 + 支撑与过程层**分工维护。**同一事实或机制只在唯一负责的位置详细展开，其他文件只引用锚点。**
 
 ```mermaid
 flowchart TD
-    U["用户诉求与真实工作"] --> T["设计目标｜行为与产物"]
-    T --> A["架构全景｜分工与依赖"]
-    A --> I["软件实现设计｜接口与协作"]
-    T --> C["评价标准｜判据与证据"]
-    I --> P["需求方案｜取舍与替换"]
-    C -->|约定怎样辨别效果| P
-    P --> R["实际选择、产物与成本"]
-    R --> E["独立评价｜定位第一次偏离"]
-    C --> E
-    E -.->|生效或实现偏差| I
-    E -.->|职责缺口| A
+    subgraph L1["第一层：入口与治理层"]
+        AG["AGENTS.md｜维护工程契约、角色权限与基准门禁"]
+        RM["README.md｜项目简介与全仓资料职责路由"]
+    end
+
+    subgraph L2["第二层：五组项目核心基准（单一事实源）"]
+        U["1. 原始诉求｜用户原话、裁定与废止项"]
+        T["2a. 设计目标｜功能、行为与产物总纲"]
+        C["2b. 评价标准｜分域判据、证据与评分"]
+        A["3. 架构全景｜四方所有权与九组能力分工"]
+        F["4. 全流程推演｜横向动态时序、角色交接与失效链"]
+        I["5. 软件实现设计｜纵向模块契约、写权与任务装配"]
+    end
+
+    AG --> RM --> U
+    U --> T --> A
+    T --> C
+    A --> F & I
+    F <-->|"动态交接 vs 静态契约（互链不重抄）"| I
+    L1 & L2 --> Q{"方案与改码前<br/>核五组第二层基准"}
+    Q -->|"基准自洽（或实物无批准偏离，按基准修代码）"| P["制定本次 Spec / Plan（含五项依据段）"]
+    Q -->|"基准缺漏、冲突或宿主前提已变"| Fix["停写依赖方案：先提《基准修订议题》<br/>或写权内修纯说明滞后"]
+    Fix --> L2
+    P --> R["实施、验证、独立评审与交回核对"]
+    R -.->|"已验证且获准的长期变化回写"| L2
     classDef source fill:#e2f5ed,stroke:#207263,color:#163e38
-    class T,C source
+    classDef gate fill:#fff4e5,stroke:#b86e00,color:#4d2c00
+    class U,T,C,A,F,I source
+    class Q,Fix gate
 ```
 
-**新会话从[当前维护](doc/spec/版本规划.md#当前维护)找到唯一在办需求。** 先用用户结果确定要查的职责，再沿本次进入的模块读到第一个实际接收者。以补料为例，几份资料分别回答以下问题。
+### 第一层与第二层：现行项目基准
 
-| 谁在做什么决定 | 怎样用资料 | 什么会改变决定 |
+五组第二层基准的推导顺序为 **原始诉求 → 设计目标／评价标准 → 架构全景 → 全流程推演 ↔ 软件实现设计**（原始诉求以原话和最近明确裁定为准，旧状态标记不作依据）。核对中遇到上层推不出下层、基准冲突或实物与实现设计不符时，严格按 [AGENTS.md · 反向发现先于方案](AGENTS.md#反向发现先于-plan) 分流处置。
+
+| 层级与资料域 | 总览入口 | 分维度子目录（详细展开处） | 唯一职责边界（管什么 / 不管什么） |
+|---|---|---|---|
+| **第一层 · 维护契约** | [AGENTS.md](AGENTS.md) | 单文件 | 角色权限、设计原则、八项工作、[双向推导](AGENTS.md#双向推导)、[反向先修基准](AGENTS.md#反向发现先于-plan)、[退化重实现原则](AGENTS.md#退化功能按-2x-重新实现)与验证红线；不维护具体业务模块接口 |
+| **第一层 · 项目导览** | 本页（`README.md`） | 单文件 | 版本线入口、两层资料分工总表与查证路由；不重复规定维护门禁细则 |
+| **第二层 1 · 用户原始诉求** | [DevOps原始诉求.md](doc/DevOps原始诉求.md) | [doc/原始诉求/](doc/原始诉求/)（产品诉求、维护协作诉求、演变冲突、核对台账） | 只记用户原话（`H-01..H-70`）、演变裁定（`E-01..E-15`）与废止项；不写技术实现方案 |
+| **第二层 2 · 设计目标与评价标准** | [DevOps设计目标.md](doc/DevOps设计目标.md)（单页总纲）<br/>[DevOps评价标准.md](doc/DevOps评价标准.md)（标准导览） | [doc/评价标准/](doc/评价标准/)（判定方法、A/C/E、B 十章、D 与 Spec/Plan、F/G/H/I） | 目标定消费模型基准与 `Goal A–I` 应有行为；评价标准定 `extension-acceptance@63`（第 63 版验收基线）稳定条款、证据门槛与三轴判法 |
+| **第二层 3 · 架构全景图** | [DevOps能力与架构全景.md](doc/DevOps能力与架构全景.md) · [放大总图](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) | 单文件 + 全景 SVG | 只定 Maison、DevOps、目标仓、外部平台四方职责边界与九组能力版图；不展开脚本参数与单步代码分支 |
+| **第二层 4 · 需求开发全流程推演** | [DevOps需求开发全流程推演.md](doc/DevOps需求开发全流程推演.md) | [doc/需求开发全流程推演/](doc/需求开发全流程推演/)（角色与失效链、第一至四幕时序、全局可达性反查） | **横向动态视图**：谁在何条件下触发谁、交什么才算接收、换版如何跨阶段失效、能力是否有真实触发者与消费者；不重抄模块静态 schema，不夹带单次运行事故长文 |
+| **第二层 5 · 软件实现设计** | [DevOps软件实现设计.md](doc/DevOps软件实现设计.md) | [doc/软件实现设计/](doc/软件实现设计/)（目录分层、绑定与 CLI、取材与知识、成文与图形、更新归档与结算、共同验收、[模型任务装配](doc/软件实现设计/07-模型任务装配与签发设计.md)） | **纵向静态契约**：目标目录、分层依赖、扩展绑定与 CLI 接口、持久化状态、写权围栏、首次签发任务包组成、[方案确认前核对](doc/软件实现设计/06-任务交接接口接通与跨功能共同验收-G.md#方案确认前)；不重复叙述端到端长故事线 |
+
+### 支撑与过程记录层（受第二层约束，不充当现行产品基准）
+
+| 类别 | 维护位置 | 用途与使用边界 |
 |---|---|---|
-| 设计者定范围 | 从[原始要求](doc/DevOps原始诉求.md)和[目标 A](doc/DevOps设计目标.md#goal-a)识别办理需求单与无单直改的差别 | 非 AR 本地单也要办理。普通文本微改没有单据，不凭空建单 |
-| 设计者定交接 | 从[架构分工](doc/DevOps能力与架构全景.md#本次委托走到哪里)定位主会话，再看[调用](doc/DevOps软件实现设计.md#独立操作的调用与回件)和[首次输入](doc/project/maintenance/软件实现设计/模型任务设计.md#最终交给模型的任务由什么组成) | 只给后置作者补料说明，主会话可能已经分析了错误的版本。先改实际选路处 |
-| 实现者接手 | 用当次规格和负责步骤定位现有源码，再从安装后的项目入口和真实权限走一次 | 开关未选、给错角色、文件换版分别处理。旧逻辑承担的用途在接收端有据才退出 |
-| 评审者独立判断 | 先用[A5](doc/DevOps评价标准.md#a5-材料充分性)建立预期，再对照首次决定、正式接收与未证部分 | 预填分类跳过了用户首次选择，只能说明后段。换成已答复、不补和只取件，判断能否适时停止 |
+| **受控术语** | [GLOSSARY.md](GLOSSARY.md) | 统一维护者与原生协作概念的读法，消除同词异义 |
+| **版本进度与当次增量** | [版本规划](doc/spec/版本规划.md) · [需求规格](doc/spec/) · [实施方案](doc/plan/) | 新会话从[当前维护](doc/spec/版本规划.md#当前维护)找唯一在办需求。`Spec/Plan` 只写相对第二层的**本次增量差异、替换与验证**，结案后长期变更必须回写第二层 |
+| **实跑诊断与问题核定** | [全流程问题三类四分核定与 Maison 诉求](doc/diagnosis/2026-12-22-全流程问题三类四分核定与Maison诉求清单.md) · [全流程问题清单](doc/diagnosis/2026-12-22-DevOps需求开发全流程问题清单.md) · [诊断目录](doc/diagnosis/) | 只读保存实跑取证、受控复现与问题归类；不直接代替第二层正式设计 |
+| **演进记录与维护经验** | [EVOLUTION.md](doc/EVOLUTION.md) 及 [doc/演进记录/](doc/演进记录/) · [LESSONS.md](doc/LESSONS.md) · [历史归档](doc/archive/README.md) | 记录历次长期架构取舍、退出原因与历史漏判经验；**不得把历史做法当作现行接口要求** |
+| **验证、实装与跨宿主协作** | [测试规程](test/TEST.md) · [维护操作与实装发布](doc/release/维护操作.md) · [发布记录](doc/release/) · [DSH 与双设计者协作](tools/collaboration/README.md) | 取证口径、预算计量、候选同步与 DSH 并发调查操作规程 |
+| **上游 Maison 协作** | [依赖 Maison 问题独立自审与待提 Issue 核定](doc/project/collaboration/2026-12-22-依赖Maison问题独立自审与待提Issue核定.md) · [Maison Issue 协作](doc/project/collaboration/Maison-Issue协作.md) · [固定包协议](demo/framework/docs/evolution/extension-protocol-v1.md) · [联验问题与请求](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) | 对齐宿主公开契约与已自审待确认的上游诉求边界 |
 
-原话与有效裁定决定目标，目标决定分工与判据。接口变化修实现设计，投递变化修任务设计，版本方案只写本次差距、替换和验证。测试规程负责取证。历史回件用来解释曾经漏判的原因，不作为另一个执行入口。
+### 历史专题研究（非现行基准）
 
-| 读者要解决的问题 | 维护位置 |
-|---|---|
-| 用户的原始要求 | [原话、补充和演变](doc/DevOps原始诉求.md)。按对象与时间查证，有冲突时以最近的明确决定为准，整理意见不自动成为要求 |
-| 设计目标 | [功能、产物与消费模型行为](doc/DevOps设计目标.md) |
-| 架构设计 | [DevOps 能力与架构全景](doc/DevOps能力与架构全景.md) · [放大总图](doc/project/maintenance/2026-12-18-全景图/DevOps交付全景.svg) |
-| 软件实现设计 | [目标目录](doc/DevOps软件实现设计.md#目标目录) · [分层与业务对象](doc/DevOps软件实现设计.md#运行结构) · [按流程查接口](doc/DevOps软件实现设计.md#从请求到交回的文件调用表) · [模型任务详设](doc/project/maintenance/软件实现设计/模型任务设计.md) · [24 项事故逐项推演](doc/project/maintenance/2026-12-18-24项事故反事实推演.md) |
-| 知识怎样进入需求和工程 | [规格与方案的实际载体](doc/DevOps软件实现设计.md#规格和实施方案怎样进到-cu) · [看到、理解、应用、传递](doc/DevOps软件实现设计.md#同一条知识如何穿过各角色) |
-| 设计基础和跨功能退化 | [总体复核与取舍](doc/project/maintenance/Maison-3.1-适配研究/2026-12-18-项目设计基准复核.md) · [跨功能设计基准](doc/DevOps软件实现设计.md#devops-能力之间怎样共同验收) · [签发组成](doc/project/maintenance/软件实现设计/模型任务设计.md#最终交给模型的任务由什么组成) · [同轮评价](doc/DevOps评价标准.md#怎样判断局部优化是否稳定) |
-| 评价标准 | [Story 十章](doc/DevOps评价标准.md#b2-完整业务与用户旅程) · [Spec 和 Plan](doc/DevOps评价标准.md#四工程规格与实施方案的内容标准) · [图文与阅读质量](doc/DevOps评价标准.md#图文与阅读质量) · [模型行为与三轴评价](doc/DevOps评价标准.md#二判定与证据) |
-| 当前做到哪里，有哪些实际限制 | [版本规划](doc/spec/版本规划.md) · [发布记录](doc/release/) · [诊断](doc/diagnosis/) |
-| 为什么作出这些选择 | [演进记录](doc/EVOLUTION.md) · [维护经验](doc/LESSONS.md) · [历史归档](doc/archive/README.md) |
-| 怎样向 Maison 对齐能力 | [Maison Issue 协作](doc/project/collaboration/Maison-Issue协作.md) · [给 Maison 作者的五项联验结论](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) · [当时的接入协议](doc/project/collaboration/2026-12-04-上游资料与接入协议/) · [当前固定包协议](demo/framework/docs/evolution/extension-protocol-v1.md) |
-| 如何分工和发行 | [共建方案](doc/project/collaboration/2026-10-20-Maison共建讨论/README.md) · [演进汇报](doc/project/collaboration/2026-10-15-Framework与Extension演进/README.md) · [协作资料](doc/project/collaboration/) |
-| 查早期用户诉求、能力和方法 | [1.x 目标态](doc/project/maintenance/2026-12-15-1.x目标态.md) · [历版功能来源](doc/project/maintenance/2026-11-23-历版功能来源与待裁定清单.md) · [维护资料](doc/project/maintenance/) · [三版问卷](doc/project/survey/2026-11-01-问卷调查/) |
+以下材料保留特定时点的调查、事故复盘与早期适配推演，供回溯背景，**不作为现行设计、判据或派工授权依据**：
+- **早期能力与问卷回溯**：[1.x 目标态](doc/project/maintenance/2026-12-15-1.x目标态.md) · [历版功能来源与待裁定清单](doc/project/maintenance/2026-11-23-历版功能来源与待裁定清单.md) · [三版问卷](doc/project/survey/2026-11-01-问卷调查/)
+- **2.0.9 事故与 3.1 早期适配研究**：[24 项事故反事实推演](doc/project/maintenance/2026-12-18-24项事故反事实推演.md) · [项目设计基准复核](doc/project/maintenance/Maison-3.1-适配研究/2026-12-18-项目设计基准复核.md) · [Maison 3.1 适配研究目录](doc/project/maintenance/Maison-3.1-适配研究/README.md)（含[入口与交付边界](doc/project/maintenance/Maison-3.1-适配研究/2026-12-17-需求入口与交付边界讨论.md)、[资料迁移与取证记录](doc/project/maintenance/Maison-3.1-适配研究/2026-12-17-资料迁移与取证记录.md)）
 
 ## 维护者入口
 
-从[八项维护工作](AGENTS.md#八项维护工作)选择本次要交的结果。设计者先定[关键决定](AGENTS.md#维护设计者)，实现者[核实真实路径](AGENTS.md#维护实现者)，评审者[独立判断](AGENTS.md#独立评审)。
+维护工作的角色权限、门禁条件与回写要求统一由 [AGENTS.md](AGENTS.md) 单点规定（见[八项维护工作](AGENTS.md#八项维护工作)、[双向推导](AGENTS.md#双向推导)、[反向发现先于方案](AGENTS.md#反向发现先于-plan)、[退化功能按 2.x 重新实现](AGENTS.md#退化功能按-2x-重新实现)与[发现不一致与交回回写](AGENTS.md#发现不一致与交回回写)）。按委托目标直接查证对应基准入口：
 
-| 现在要解决什么 | 在哪一步作决定 | 从哪里取证 |
+| 现在要解决什么 | 对应工作与门禁 | 查证与回写路由 |
 |---|---|---|
-| 需求说得很笼统，或双方对同一个词理解不同 | `start` 调查，`ask` 澄清 | [原始诉求](doc/DevOps原始诉求.md)、[术语](GLOSSARY.md)、[历史经验](doc/LESSONS.md) |
-| 确定该交什么、谁负责和怎样验收 | `spec`、`plan` | [需求规格](doc/spec/)、[实施方案](doc/plan/)和[项目设计核对](doc/DevOps软件实现设计.md#方案确认前) |
-| 接续工作、质疑方案或交回成果 | `exec`、`handback` | [当前任务与裁定](doc/spec/版本规划.md#当前维护)、[实际收件](tools/collaboration/README.md) |
-| 判断能否通过、收口或发布 | `review`、`release` | [评价标准](doc/DevOps评价标准.md)、[测试规程](test/TEST.md)、[候选与发布](doc/release/维护操作.md#7-候选实装与发布) |
-
-```mermaid
-flowchart TB
-    A["原委托与有效决定"] --> P["用户应得到什么"]
-    B["目标、架构与评价标准"] --> P
-    C["本次规格与方案"] --> Q{"对照预期<br/>最早在哪里偏离？"}
-    P --> Q
-    D["实际安装与接收结果"] --> Q
-    Q -->|决定漏项| E["修需求、设计或方案"]
-    Q -->|实现偏离| F["改出错的实现"]
-    Q -->|验证失真| G["修验法，保留有效证据"]
-    Q -->|等价可用| H["沿用成果"]
-    E & F & G --> J["按权限修正<br/>复验原错和合法例外"]
-    classDef expect fill:#e7f1ff,stroke:#3569ac,color:#15365c
-    classDef keep fill:#e1f4e9,stroke:#28825a,color:#16452d
-    class P,Q expect
-    class H keep
-```
-
-按[项目依据](AGENTS.md#怎样使用项目依据)核事实。若只是说明过时，在写权内更新说明。缺证只暂停相关判断，缺权就把原件、影响和改法交给负责人。
-
-| 需要进一步查证的事实 | 入口 |
-|---|---|
-| Maison 3.1 哪些能力已有、哪些待对接 | [适配研究](doc/project/maintenance/Maison-3.1-适配研究/README.md) · [入口与交付边界](doc/project/maintenance/Maison-3.1-适配研究/2026-12-17-需求入口与交付边界讨论.md) · [资料迁移与取证记录](doc/project/maintenance/Maison-3.1-适配研究/2026-12-17-资料迁移与取证记录.md) |
-| 什么时候找 Carbon、DSH 或 Neon，怎样在原会话接回结果 | [跨宿主协作与收件](tools/collaboration/README.md) |
+| 需求笼统、术语歧义或需澄清边界 | `start` 调查、`ask` 澄清 | 查[原始诉求](doc/DevOps原始诉求.md)、[术语](GLOSSARY.md)、[维护经验](doc/LESSONS.md)；确认的长期决定写回原始诉求与目标 |
+| 新增特性或修复缺陷 | 按[双向推导](AGENTS.md#双向推导)与[反向先修基准](AGENTS.md#反向发现先于-plan)进 `spec`、`plan` | 沿[全流程推演](doc/DevOps需求开发全流程推演.md)定位最早失效的交接控制点，按[软件实现设计](doc/DevOps软件实现设计.md)与[方案确认前](doc/软件实现设计/06-任务交接接口接通与跨功能共同验收-G.md#方案确认前)定增量方案 |
+| 解决相对 `1.9.9` 的功能退化 | 按[退化功能按 2.x 重新实现](AGENTS.md#退化功能按-2x-重新实现)定性与设计 | 查[设计目标](doc/DevOps设计目标.md)与[评价标准](doc/DevOps评价标准.md)确认应保住的用户结果，在最新 2.x 负责模块内重新实现 |
+| 接续在途工作、交回、独审或发布 | `exec`、`handback`、`review`、`release` | 核[当前维护](doc/spec/版本规划.md#当前维护)、[协作收件](tools/collaboration/README.md)、[测试规程](test/TEST.md)与[候选实装](doc/release/维护操作.md#7-候选实装与发布)；交回按契约附基准影响核对（回写子文件或待裁定议题） |
