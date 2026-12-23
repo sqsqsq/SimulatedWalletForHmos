@@ -107,7 +107,70 @@ export function readMaterialManifest(featureDir) {
     throw new MaterialError(`materials.json 非法 JSON（${err.message}）`);
   }
   if (d?.schema === 1 && Array.isArray(d.items)) return d;
-  throw new MaterialError(`AR/story-src/materials.json schema=${d?.schema ?? '缺失'}，本版仅支持 schema 1（旧版需求请在旧版收口或重新 init）`);
+  throw new MaterialError(`AR/story-src/materials.json schema=${d?.schema ?? '缺失'}，仅支持 schema 1`);
+}
+
+function collectGeneratedDigests(manifest) {
+  const draftShas = new Set(), derivedShas = new Set();
+  if (!manifest || typeof manifest !== 'object') return { draftShas, derivedShas };
+  for (const d of Object.values(manifest.drafts ?? {})) {
+    if (typeof d?.sha256 === 'string' && d.sha256) draftShas.add(d.sha256);
+    for (const v of d?.versions ?? []) {
+      if (v?.current_sha256) draftShas.add(v.current_sha256);
+      if (v?.readable?.sha256) draftShas.add(v.readable.sha256);
+    }
+  }
+  const addDerived = (val) => {
+    if (!val) return;
+    if (typeof val === 'string') derivedShas.add(val);
+    else if (Array.isArray(val)) val.forEach(addDerived);
+    else if (typeof val === 'object' && typeof val.sha256 === 'string' && val.sha256) derivedShas.add(val.sha256);
+  };
+  for (const it of manifest.items ?? []) {
+    for (const h of [...(it.history ?? []), it]) {
+      const srcSha = h?.source?.sha256 ?? null;
+      if (h?.adopted?.stable_sha256) draftShas.add(h.adopted.stable_sha256);
+      addDerived(h?.derived);
+      if (h?.reading?.sha256 && h.reading.sha256 !== srcSha) derivedShas.add(h.reading.sha256);
+      if (h?.evidence?.sha256 && h.evidence.sha256 !== srcSha) derivedShas.add(h.evidence.sha256);
+    }
+  }
+  return { draftShas, derivedShas };
+}
+
+/** 判定给定原件字节是否属于插件生成聚合稿或已登记阅读派生稿（禁止回灌或冒充直放业务原稿）。 */
+export function detectGeneratedArtifact(buf, manifest = null, { ownSourceSha = null } = {}) {
+  if (!Buffer.isBuffer(buf)) return null;
+  if (isTextUtf8(buf) && buf.toString('utf8').replace(/^\uFEFF/, '').trimStart().startsWith(GEN_MARK)) {
+    return { code: 'generated_combined_draft', reason: '含插件生成聚合标记，属于派生聚合稿，禁止作为独立原件二次认领' };
+  }
+  if (!manifest) return null;
+  const sha = sha256Hex(buf), { draftShas, derivedShas } = collectGeneratedDigests(manifest);
+  if (draftShas.has(sha)) return { code: 'generated_draft_digest', reason: '字节摘要命中已登记生成聚合稿，禁止作为独立原件二次认领' };
+  if (derivedShas.has(sha) && sha !== ownSourceSha) return { code: 'registered_derived_digest', reason: '字节摘要命中已登记阅读派生稿，禁止作为独立原件二次认领' };
+  return null;
+}
+
+/** 扫描单据目录下 DIRECT 直放业务原稿（零写盘，自动排除插件生成聚合稿与已登记派生阅读稿）。 */
+export function scanDirectOriginals(featureDir, manifest = null, { collectErrors = false } = {}) {
+  const entries = [], errors = [];
+  const fail = (err) => { if (collectErrors) errors.push(err); else throw new MaterialError(`「${err.path}」${err.reason}`); };
+  for (const [rel, cls] of Object.entries(DIRECT)) {
+    const full = path.join(featureDir, ...rel.split('/'));
+    const st = fs.lstatSync(full, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (st.isSymbolicLink()) { fail({ path: rel, kind: 'direct', class: cls, reason: '直放原稿不允许符号链接' }); continue; }
+    if (!st.isFile()) continue;
+    let buf;
+    try { buf = fs.readFileSync(full); } catch (e) { fail({ path: rel, kind: 'direct', class: cls, reason: `无法读取直放原稿：${e.message}` }); continue; }
+    const sha = sha256Hex(buf);
+    if (!isTextUtf8(buf)) { fail({ path: rel, kind: 'direct', class: cls, sha256: sha, reason: '不是可读 UTF-8 文本' }); continue; }
+    const reg = (manifest?.items ?? []).find(it => it.kind === 'direct' && (it.id === `direct:${rel}` || it.source?.direct_path === rel));
+    if (detectGeneratedArtifact(buf, manifest, { ownSourceSha: reg?.source?.sha256 ?? null })) continue;
+    entries.push({ rel, full, cls, sha, buf });
+  }
+  entries.sort((a, b) => cmpStr(a.rel, b.rel));
+  return { entries, errors };
 }
 
 export function scanInbox(inbox, { destination, filesOnly = false, excludeReviewDir = true, collectErrors = false } = {}) {
@@ -196,9 +259,9 @@ export function scanPendingInbox(featureRoot, items) {
 }
 
 /**
- * 严格只读盘点本单收件箱与已登记原件差异（供 status、导入与更新盘点共用，零写盘、不建目录）。
+ * 严格只读盘点本单收件箱、直放业务原稿与已登记原件差异（供 status、导入与更新盘点共用，零写盘、不建目录）。
  */
-export function inspectInboxInventory(projectRoot, feature, { featureDir: explicitDir = null } = {}) {
+export function inspectInboxInventory(projectRoot, feature, { featureDir: explicitDir = null, receipt = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : plainFeatureRoot(projectRoot, feature);
   const inbox = path.join(featureDir, 'inbox');
   const exists = fs.existsSync(inbox) && fs.statSync(inbox).isDirectory();
@@ -219,24 +282,33 @@ export function inspectInboxInventory(projectRoot, feature, { featureDir: explic
 
   const registeredByKey = new Map();
   const registeredBySys = new Map();
+  const registeredByDirect = new Map();
   for (const it of manifest?.items ?? []) {
     const sha = it.source?.sha256 ?? null;
     if (it.source?.inbox_path) registeredByKey.set(it.source.inbox_path, { id: it.id, version: it.version, sha256: sha, class: it.class });
     if (it.kind === 'system' && it.id) registeredBySys.set(it.id, { id: it.id, version: it.version, sha256: sha, class: it.class });
+    if (it.kind === 'direct' && (it.source?.direct_path || it.source?.path)) {
+      const dRel = posix(it.source.direct_path ?? it.source.path);
+      registeredByDirect.set(dRel, { id: it.id, version: it.version, sha256: sha, class: it.class });
+    }
   }
   const excludedMap = new Map();
   for (const ex of [...(manifest?.notes?.source_selection?.excluded ?? []), ...(manifest?.notes?.excluded_inbox ?? [])]) {
     if (ex && typeof ex.path === 'string' && ex.path.trim()) {
-      excludedMap.set(posix(ex.path.trim()).replace(/^inbox\//, ''), { sha256: ex.sha256 ?? null, reason: ex.reason ?? '已明确排除' });
+      const p = posix(ex.path.trim()).replace(/^inbox\//, '');
+      const val = { sha256: ex.sha256 ?? null, reason: ex.reason ?? '已明确排除' };
+      if (ex.kind) excludedMap.set(`${ex.kind}:${p}`, val);
+      else excludedMap.set(`any:${p}`, val);
     }
   }
+  const findExcluded = (kind, key) => excludedMap.get(`${kind}:${key}`) ?? excludedMap.get(`any:${key}`) ?? null;
 
   const seenKeys = new Set();
   const items = [];
   for (const err of scan.errors) {
     if (!err.path || err.path.endsWith('.json')) continue;
     seenKeys.add(err.path);
-    items.push({ path: err.path, sha256: null, previous_sha256: registeredByKey.get(err.path)?.sha256 ?? null, state: 'unknown', reason: err.reason });
+    items.push({ path: err.path, kind: 'local', sha256: null, previous_sha256: registeredByKey.get(err.path)?.sha256 ?? null, state: 'unknown', reason: err.reason });
   }
   for (const full of scan.sources) {
     const key = posix(path.relative(inbox, full));
@@ -252,37 +324,67 @@ export function inspectInboxInventory(projectRoot, feature, { featureDir: explic
     } catch (err) {
       const reason = `无法读取原件：${err.message}`;
       gaps.push({ path: key, reason });
-      items.push({ path: key, sha256: null, previous_sha256: prevSha, state: 'unknown', ...(cls ? { class: cls } : {}), reason });
+      items.push({ path: key, kind: 'local', sha256: null, previous_sha256: prevSha, state: 'unknown', ...(cls ? { class: cls } : {}), reason });
       continue;
     }
     const sha = sha256Hex(rawBuf);
     if (ext !== '.docx' && !IMG_EXTS.has(ext) && !isTextUtf8(rawBuf)) {
       const reason = '不是可读 UTF-8 文本、.docx 或图片';
       gaps.push({ path: key, reason });
-      items.push({ path: key, sha256: sha, previous_sha256: prevSha, state: 'unknown', ...(cls ? { class: cls } : {}), reason });
+      items.push({ path: key, kind: 'local', sha256: sha, previous_sha256: prevSha, state: 'unknown', ...(cls ? { class: cls } : {}), reason });
       continue;
+    }
+    if (ext !== '.docx' && !IMG_EXTS.has(ext)) {
+      const gen = detectGeneratedArtifact(rawBuf, manifestBroken ? null : manifest, { ownSourceSha: prevSha });
+      if (gen) {
+        gaps.push({ path: key, code: gen.code, reason: gen.reason });
+        items.push({ path: key, kind: 'local', sha256: sha, previous_sha256: prevSha, state: 'unknown', generated: true, ...(cls ? { class: cls } : {}), reason: gen.reason });
+        continue;
+      }
     }
     if (manifestBroken) {
-      items.push({ path: key, sha256: sha, previous_sha256: null, state: 'unknown', ...(cls ? { class: cls } : {}), reason: 'materials.json 不可读，无法比较历史版本' });
+      items.push({ path: key, kind: 'local', sha256: sha, previous_sha256: null, state: 'unknown', ...(cls ? { class: cls } : {}), reason: 'materials.json 不可读，无法比较历史版本' });
       continue;
     }
-    const ex = excludedMap.get(key);
+    const ex = findExcluded(r ? 'system' : 'local', key);
     if (ex && (!ex.sha256 || ex.sha256 === sha)) {
-      items.push({ path: key, sha256: sha, previous_sha256: prevSha, state: 'excluded', ...(cls ? { class: cls } : {}), reason: ex.reason });
+      items.push({ path: key, kind: r ? 'system' : 'local', sha256: sha, previous_sha256: prevSha, state: 'excluded', ...(cls ? { class: cls } : {}), reason: ex.reason });
       continue;
     }
     const state = prevSha && prevSha === sha ? 'imported' : 'pending';
-    items.push({ path: key, sha256: sha, previous_sha256: prevSha, state, ...(cls ? { class: cls } : {}) });
+    items.push({ path: key, kind: r ? 'system' : 'local', sha256: sha, previous_sha256: prevSha, state, ...(cls ? { class: cls } : {}) });
   }
   items.sort((a, b) => cmpStr(a.path, b.path));
+
+  const directScan = scanDirectOriginals(featureDir, manifestBroken ? null : manifest, { collectErrors: true });
+  const directItems = [], seenDirect = new Set();
+  for (const err of directScan.errors) {
+    seenDirect.add(err.path);
+    gaps.push({ path: err.path, reason: err.reason });
+    directItems.push({ path: err.path, kind: 'direct', id: `direct:${err.path}`, class: err.class, sha256: err.sha256 ?? null, previous_sha256: registeredByDirect.get(err.path)?.sha256 ?? null, state: 'unknown', reason: err.reason });
+  }
+  for (const d of directScan.entries) {
+    seenDirect.add(d.rel);
+    const prevSha = registeredByDirect.get(d.rel)?.sha256 ?? null;
+    const base = { path: d.rel, kind: 'direct', id: `direct:${d.rel}`, class: d.cls, sha256: d.sha, previous_sha256: manifestBroken ? null : prevSha };
+    if (manifestBroken) { directItems.push({ ...base, state: 'unknown', reason: 'materials.json 不可读，无法比较历史版本' }); continue; }
+    const ex = findExcluded('direct', d.rel);
+    if (ex && (!ex.sha256 || ex.sha256 === d.sha)) directItems.push({ ...base, state: 'excluded', reason: ex.reason });
+    else directItems.push({ ...base, state: prevSha && prevSha === d.sha ? 'imported' : 'pending' });
+  }
+  directItems.sort((a, b) => cmpStr(a.path, b.path));
 
   const missing = [];
   if (!manifestBroken) {
     for (const [key, reg] of [...registeredByKey.entries()].sort((a, b) => cmpStr(a[0], b[0]))) {
-      if (!seenKeys.has(key)) {
-        missing.push({ path: key, source_id: reg.id, previous_sha256: reg.sha256, reason: '已登记原件当前不在 inbox 目录（未推断删除已获批准）' });
-      }
+      if (!seenKeys.has(key)) missing.push({ path: key, source_id: reg.id, previous_sha256: reg.sha256, reason: '已登记原件当前不在 inbox 目录（未推断删除已获批准）' });
+    }
+    for (const [rel, reg] of [...registeredByDirect.entries()].sort((a, b) => cmpStr(a[0], b[0]))) {
+      if (!seenDirect.has(rel) && !fs.existsSync(path.join(featureDir, ...rel.split('/')))) missing.push({ path: rel, kind: 'direct', source_id: reg.id, previous_sha256: reg.sha256, reason: '已登记直放原件当前缺失（未推断删除已获批准）' });
     }
   }
-  return { inbox: 'inbox', exists, items, missing, gaps };
+  const systemItems = Array.isArray(receipt?.items)
+    ? receipt.items.map(it => ({ path: it.origin, kind: 'system', id: it.role && it.ticket ? `system:${it.role}:${it.ticket}` : `system:${it.origin}`, role: it.role ?? null, ticket: it.ticket ?? null, revision: it.revision ?? null, sha256: it.original_sha256 ?? null, state: 'arrived' }))
+    : null;
+  return { inbox: 'inbox', exists, items, direct_items: directItems, ...(systemItems ? { system_items: systemItems } : {}), missing, gaps };
 }

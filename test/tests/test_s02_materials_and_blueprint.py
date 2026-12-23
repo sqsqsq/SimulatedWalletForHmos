@@ -401,14 +401,14 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             self.assertIsNone(CTRL_RE.search(cond), f"unlock_condition 含控制字符：{cond!r}")
             self.assertNotIn("materialization", res)
 
-        # 1) 300 KiB 纯文本 .md -> waiting / source_too_large
-        big_inbox = ws / "doc" / "features" / "BIG-300K" / "inbox"
+        # 1) 300 KiB 纯文本 .md -> waiting / source_too_large（使用单目录外的显式本地参考目录）
+        big_inbox = ws / "inputs" / "BIG-300K"
         big_inbox.mkdir(parents=True, exist_ok=True)
         (big_inbox / "oversized-prd.md").write_text("# 超长需求\n" + ("需求条目内容。" * 20000), encoding="utf-8")
         self.assertGreater((big_inbox / "oversized-prd.md").stat().st_size, 262144)
         (ws / "doc" / "features" / "BIG-300K" / "batch-1").mkdir(parents=True, exist_ok=True)
         code, res, err = _run_hook_fetch(ws, {
-            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/BIG-300K/inbox",
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:inputs/BIG-300K",
             "request_ref": "doc/features/BIG-300K/request.json",
             "blueprint_id": "BIG-300K", "component_id": "wallet-main",
             "material_dir": "doc/features/BIG-300K/batch-1",
@@ -417,12 +417,12 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         assert_valid_waiting(res, "source_too_large")
 
         # 2) 损坏 .docx -> waiting / source_unreadable（不拼空清单伪报 success）
-        bad_inbox = ws / "doc" / "features" / "BAD-DOCX" / "inbox"
+        bad_inbox = ws / "inputs" / "BAD-DOCX"
         bad_inbox.mkdir(parents=True, exist_ok=True)
         (bad_inbox / "corrupt.docx").write_bytes(b"not-a-valid-zip-docx-binary")
         (ws / "doc" / "features" / "BAD-DOCX" / "batch-1").mkdir(parents=True, exist_ok=True)
         code2, res2, err2 = _run_hook_fetch(ws, {
-            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/BAD-DOCX/inbox",
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:inputs/BAD-DOCX",
             "request_ref": "doc/features/BAD-DOCX/request.json",
             "blueprint_id": "BAD-DOCX", "component_id": "wallet-main",
             "material_dir": "doc/features/BAD-DOCX/batch-1",
@@ -431,10 +431,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         assert_valid_waiting(res2, "source_unreadable")
 
         # 3) 空来源目录 -> waiting / source_empty
-        (ws / "doc" / "features" / "EMPTY-1" / "inbox").mkdir(parents=True, exist_ok=True)
+        (ws / "inputs" / "EMPTY-1").mkdir(parents=True, exist_ok=True)
         (ws / "doc" / "features" / "EMPTY-1" / "batch-1").mkdir(parents=True, exist_ok=True)
         code3, res3, err3 = _run_hook_fetch(ws, {
-            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/EMPTY-1/inbox",
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:inputs/EMPTY-1",
             "request_ref": "doc/features/EMPTY-1/request.json",
             "blueprint_id": "EMPTY-1", "component_id": "wallet-main",
             "material_dir": "doc/features/EMPTY-1/batch-1",
@@ -444,7 +444,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
 
         # 4) 越界 material_dir（逃逸工程根） -> waiting / source_acquisition_error 且零落盘
         code4, res4, err4 = _run_hook_fetch(ws, {
-            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/EMPTY-1/inbox",
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:inputs/EMPTY-1",
             "request_ref": "doc/features/EMPTY-1/request.json",
             "blueprint_id": "EMPTY-1", "component_id": "wallet-main",
             "material_dir": "../outside-escape",
@@ -2195,6 +2195,304 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual(saved_bytes, formal_mat.read_bytes(), "校验失败必须保留原正式清单字节不变")
         leftover_temps = list(formal_mat.parent.glob(".*candidate*"))
         self.assertEqual([], leftover_temps, f"失败后不得遗留临时候选文件：{leftover_temps}")
+
+    def test_s13_local_ticket_direct_originals_alias_normalization_and_review_relpaths(self) -> None:
+        """S13：无 inbox 本地单起手识别、local: 单目录别名归一（禁联网与绕门）、DIRECT 合选与防合稿回灌、回稿完整相对路径保护。"""
+        ws = _make_workspace(self.root / "s13-direct-alias", with_adapters=True)
+        sys_dir = self.root / "s13-req-sys"
+        shutil.copytree(REQ_SYS_SRC, sys_dir)
+        git_init_excluding_framework(ws)
+        cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+
+        # 包装 story.js 记录真实远端请求次数
+        count_file = self.root / "s13-fetch-count.txt"
+        count_file.write_text("0", encoding="utf-8")
+        story_js = ws / "doc/extensions/devops/adapters/scripts/story.js"
+        real_js = story_js.with_name("story-real.js")
+        story_js.rename(real_js)
+        story_js.write_text(
+            "const fs = require('node:fs');\n"
+            "const { spawnSync } = require('node:child_process');\n"
+            "const path = require('node:path');\n"
+            f"const cf = {json.dumps(str(count_file))};\n"
+            "if (process.argv[2] === 'fetch') fs.writeFileSync(cf, String(Number(fs.readFileSync(cf, 'utf8')) + 1));\n"
+            "const r = spawnSync(process.execPath, [path.join(__dirname, 'story-real.js'), ...process.argv.slice(2)], { stdio: 'inherit' });\n"
+            "process.exit(r.status ?? 1);\n",
+            encoding="utf-8",
+        )
+        env = {"STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)}
+
+        # 1) 仅有 AR/detail.json + SR/design.md 且无 inbox/ 与 materials.json 的本地单：
+        #    fetch-source 必须识别为 local_ticket 并返回 source_selection_required（而非 invalid_locator），零建 inbox/
+        fid = "ISSUE-206"
+        f_root = ws / "doc/features" / fid
+        (f_root / "AR").mkdir(parents=True)
+        (f_root / "SR").mkdir(parents=True)
+        (f_root / "AR/detail.json").write_text(json.dumps({"id": fid, "title": "车钥匙分享"}), encoding="utf-8")
+        direct_body = "# 车钥匙本地技术原件\n\n蓝牙配对超时固定 30 秒。\n"
+        (f_root / "SR/design.md").write_text(direct_body, encoding="utf-8")
+
+        sess = "sess-s13#u1"
+        req_file = f_root / "req-s13.json"
+        req_file.write_text(json.dumps({
+            "intake_context": {"session_ref": sess, "user": {"id": "u1", "text": "开发 ISSUE-206"}}
+        }), encoding="utf-8")
+
+        rc0, res0, err0 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": fid,
+            "request_ref": f"doc/features/{fid}/req-s13.json",
+            "blueprint_id": fid, "component_id": fid,
+            "material_dir": f"doc/features/{fid}/batch-0",
+        }, env=env)
+        self.assertEqual(0, rc0, err0)
+        self.assertEqual("waiting", res0.get("status"), res0)
+        self.assertEqual("source_selection_required", res0.get("reason"), res0)
+        self.assertFalse((f_root / "inbox").exists(), "盘点与等待期不得预建 inbox 目录")
+
+        # 偶然空目录（无 detail.json、无 DIRECT、无 inbox、无 materials.json）仍返回 invalid_locator
+        (ws / "doc/features/EMPTY-TRACE").mkdir(parents=True)
+        rc_empty, res_empty, _ = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "EMPTY-TRACE",
+            "blueprint_id": "EMPTY-TRACE", "component_id": "EMPTY-TRACE",
+            "material_dir": "doc/features/EMPTY-TRACE/batch-0",
+        }, env=env)
+        self.assertEqual(0, rc_empty)
+        self.assertEqual("invalid_locator", res_empty.get("reason"), res_empty)
+
+        # 只读 status 盘点可见 direct_items 且不建 inbox/
+        p_st0 = _run(["node", str(cli), "status", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        self.assertEqual(0, p_st0.returncode, p_st0.stdout + p_st0.stderr)
+        st0 = json.loads(p_st0.stdout)
+        self.assertFalse(st0["inventory"]["exists"])
+        self.assertFalse((f_root / "inbox").exists())
+        direct_paths = [d["path"] for d in st0["inventory"].get("direct_items", [])]
+        self.assertEqual(["SR/design.md"], direct_paths, st0["inventory"])
+
+        # 确认导入（仍无 inbox/）-> selected_items 含 direct:SR/design.md 且不拼 inbox/ -> fetch-source 交付 direct/SR/design.md
+        p_imp0 = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        self.assertEqual(0, p_imp0.returncode, p_imp0.stdout + p_imp0.stderr)
+        imp0 = json.loads(p_imp0.stdout)
+        sel0 = imp0["source_selection"]["selected_items"]
+        d_ent = next((it for it in sel0 if it.get("kind") == "direct"), None)
+        self.assertIsNotNone(d_ent, sel0)
+        self.assertEqual("SR/design.md", d_ent["path"])
+        self.assertEqual(f"doc/features/{fid}/SR/design.md", d_ent["original_path"])
+        self.assertNotIn("inbox/", d_ent["original_path"])
+
+        rc1, res1, err1 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": fid,
+            "request_ref": f"doc/features/{fid}/req-s13.json",
+            "blueprint_id": fid, "component_id": fid,
+            "material_dir": f"doc/features/{fid}/batch-1",
+        }, env=env)
+        self.assertEqual(0, rc1, err1)
+        self.assertEqual("success", res1.get("status"), res1)
+        mat1 = json.loads((ws / res1["materialization"]).read_text(encoding="utf-8"))
+        self.assertEqual(["direct/SR/design.md"], [it["origin"]["name"] for it in mat1["items"]])
+        self.assertIn("蓝牙配对超时固定 30 秒", (ws / mat1["items"][0]["source_ref"]).read_text(encoding="utf-8"))
+
+        # 2) local: 单目录别名归一：
+        # 2a) 未确认的本地单通过 local:doc/features/ALIAS-1/inbox 别名不得绕过确认门，也不得扫入 inbox/review/
+        alias_root = ws / "doc/features/ALIAS-1"
+        (alias_root / "inbox/review").mkdir(parents=True)
+        (alias_root / "inbox/spec.md").write_text("# 别名本地单\n\n正文内容。\n", encoding="utf-8")
+        (alias_root / "inbox/review/fb.md").write_text("# 外部回流\n\n绝不能当需求正文。\n", encoding="utf-8")
+        alias_sess = "sess-alias#a1"
+        (alias_root / "req-alias.json").write_text(json.dumps({
+            "intake_context": {"session_ref": alias_sess, "user": {"id": "a1", "text": "开发 ALIAS-1"}}
+        }), encoding="utf-8")
+        rc_al0, res_al0, _ = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/ALIAS-1/inbox",
+            "request_ref": "doc/features/ALIAS-1/req-alias.json",
+            "blueprint_id": "ALIAS-1", "component_id": "ALIAS-1",
+            "material_dir": "doc/features/ALIAS-1/b0",
+        }, env=env)
+        self.assertEqual(0, rc_al0)
+        self.assertEqual("source_selection_required", res_al0.get("reason"), res_al0)
+
+        # 确认 ALIAS-1 后，外层仍传原生 locator="local:doc/features/ALIAS-1/inbox" 必须能正常匹配 sel.locator="ALIAS-1" 并排除 inbox/review/
+        (alias_root / "inbox/.classify.json").write_text(json.dumps({"spec.md": "RR"}), encoding="utf-8")
+        p_al_imp = _run(["node", str(cli), "import", "--feature", "ALIAS-1", "--session-ref", alias_sess, "--json"], ws, env=env)
+        self.assertEqual(0, p_al_imp.returncode, p_al_imp.stdout + p_al_imp.stderr)
+        rc_al1, res_al1, err_al1 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/ALIAS-1/inbox",
+            "request_ref": "doc/features/ALIAS-1/req-alias.json",
+            "blueprint_id": "ALIAS-1", "component_id": "ALIAS-1",
+            "material_dir": "doc/features/ALIAS-1/b1",
+        }, env=env)
+        self.assertEqual(0, rc_al1, err_al1)
+        self.assertEqual("success", res_al1.get("status"), res_al1)
+        al_mat = json.loads((ws / res_al1["materialization"]).read_text(encoding="utf-8"))
+        al_origins = [it["origin"]["name"] for it in al_mat["items"]]
+        self.assertEqual(["local-supplements/spec.md"], al_origins)
+
+        # 2b) 显式 local: 目录名像 AR（含 doc/features/AR90006/inbox 与根外 local:AR90006）绝不联网
+        (ws / "doc/features/AR90006/inbox").mkdir(parents=True, exist_ok=True)
+        (ws / "doc/features/AR90006/inbox/note.md").write_text("# 本地笔记\n\n正文。\n", encoding="utf-8")
+        rc_ar_al, res_ar_al, _ = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/AR90006/inbox",
+            "blueprint_id": "AR90006", "component_id": "AR90006",
+            "material_dir": "doc/features/AR90006/b-alias",
+        }, env=env)
+        self.assertEqual(0, rc_ar_al)
+        self.assertEqual("source_selection_required", res_ar_al.get("reason"), res_ar_al)
+        self.assertEqual("0", count_file.read_text(encoding="utf-8"), "local: 单目录别名绝不触发远端拉取")
+
+        # 2c) 显式普通参考目录（含目录名像 AR 的单目录外路径）仍直通且零联网
+        (ws / "docs/ref-spec").mkdir(parents=True)
+        (ws / "docs/ref-spec/guide.md").write_text("# 参考规范\n\n可直读参考。\n", encoding="utf-8")
+        (ws / "AR99999").mkdir(parents=True)
+        (ws / "AR99999/local-only.md").write_text("# 根外同名 AR 目录\n\n仅本地。\n", encoding="utf-8")
+        for ref_loc, b_dir in (("local:docs/ref-spec", "ref-b1"), ("local:AR99999", "ref-b2")):
+            rc_ref, res_ref, err_ref = _run_hook_fetch(ws, {
+                "project_root": str(ws), "plugin_id": "devops", "locator": ref_loc,
+                "blueprint_id": "REF-1", "component_id": "REF-1", "material_dir": b_dir,
+            }, env=env)
+            self.assertEqual(0, rc_ref, err_ref)
+            self.assertEqual("success", res_ref.get("status"), (ref_loc, res_ref))
+        self.assertEqual("0", count_file.read_text(encoding="utf-8"), "显式 local: 目录即使像 AR 也绝不联网")
+
+        # 3) 既有 DIRECT 原稿 + 两份新补件同批入选、明确排除 direct:SR/design.md、GEN_MARK 合稿与派生阅读件不回灌、选后篡改原稿触发失配
+        inbox = f_root / "inbox"
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "sup-a.md").write_text("# 补件 A\n\n补充条款 A。\n", encoding="utf-8")
+        (inbox / "sup-b.md").write_text("# 补件 B\n\n补充条款 B。\n", encoding="utf-8")
+        (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR"}), encoding="utf-8")
+        p_imp_all = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        self.assertEqual(0, p_imp_all.returncode, p_imp_all.stdout + p_imp_all.stderr)
+        rc2, res2, err2 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": fid,
+            "request_ref": f"doc/features/{fid}/req-s13.json",
+            "blueprint_id": fid, "component_id": fid,
+            "material_dir": f"doc/features/{fid}/batch-2",
+        }, env=env)
+        self.assertEqual(0, rc2, err2)
+        self.assertEqual("success", res2.get("status"), res2)
+        mat2 = json.loads((ws / res2["materialization"]).read_text(encoding="utf-8"))
+        origins2 = {it["origin"]["name"] for it in mat2["items"]}
+        self.assertEqual({"direct/SR/design.md", "local-supplements/sup-a.md", "local-supplements/sup-b.md"}, origins2)
+
+        # 生成的 RR/prd.md 含 GEN_MARK，不得在二次盘点/导入时被认领为 direct:RR/prd.md，拷进 inbox 也必须拦截
+        self.assertTrue((f_root / "RR/prd.md").is_file())
+        st_after = json.loads(_run(["node", str(cli), "status", "--feature", fid, "--json"], ws, env=env).stdout)
+        self.assertEqual(["SR/design.md"], [d["path"] for d in st_after["inventory"].get("direct_items", [])],
+                         "含 GEN_MARK 的聚合稿 RR/prd.md 不得进入 direct_items")
+        (inbox / "copied-gen.md").write_bytes((f_root / "RR/prd.md").read_bytes())
+        (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR", "copied-gen.md": "RR"}), encoding="utf-8")
+        p_gen_refeed = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        self.assertNotEqual(0, p_gen_refeed.returncode, "插件生成聚合稿拷入 inbox 必须拦截禁止回灌")
+        (inbox / "copied-gen.md").unlink()
+
+        # 已登记 .docx 转换阅读派生稿拷入 inbox 同样拦截禁止二次认领回灌
+        sample_docx = sorted(CAR_KEY_SUPP.glob("*.docx"))[0]
+        shutil.copy2(sample_docx, inbox / "doc-src.docx")
+        (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR", "doc-src.docx": "AR"}), encoding="utf-8")
+        p_docx_imp = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        self.assertEqual(0, p_docx_imp.returncode, p_docx_imp.stdout + p_docx_imp.stderr)
+        mat_now = json.loads((f_root / "AR/story-src/materials.json").read_text(encoding="utf-8"))
+        docx_reading_rel = next(it["reading"]["path"] for it in mat_now["items"] if it["id"] == "local:doc-src.docx")
+        (inbox / "derived-copy.md").write_bytes((f_root / docx_reading_rel).read_bytes())
+        (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR", "doc-src.docx": "AR", "derived-copy.md": "AR"}), encoding="utf-8")
+        p_drv_refeed = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        self.assertNotEqual(0, p_drv_refeed.returncode, "已登记阅读派生稿拷入 inbox 必须拦截禁止回灌")
+        (inbox / "derived-copy.md").unlink()
+        (inbox / "doc-src.docx").unlink()
+
+        # 同名 direct 与 local（SR/design.md 与 inbox/SR/design.md）裸名排除报歧义要求显式前缀
+        (inbox / "SR").mkdir(parents=True, exist_ok=True)
+        (inbox / "SR/design.md").write_text("# 收件箱同名设计\n\n本地补件。\n", encoding="utf-8")
+        (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR", "SR/design.md": "SR"}), encoding="utf-8")
+        p_bare_amb = _run([
+            "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
+            "--data", json.dumps({"excluded": ["SR/design.md"]}, ensure_ascii=False), "--json",
+        ], ws, env=env)
+        self.assertNotEqual(0, p_bare_amb.returncode, f"direct 与 local 同名裸键必须报错要求显式前缀：{p_bare_amb.stdout}")
+        self.assertIn("direct:SR/design.md", p_bare_amb.stdout)
+        self.assertIn("local:SR/design.md", p_bare_amb.stdout)
+        (inbox / "SR/design.md").unlink()
+        (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR"}), encoding="utf-8")
+
+        # 明确排除 direct:SR/design.md -> 不进入 materialization
+        p_ex_dir = _run([
+            "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
+            "--data", json.dumps({"excluded": [{"path": "direct:SR/design.md", "reason": "本轮排除旧直放稿"}]}, ensure_ascii=False),
+            "--json",
+        ], ws, env=env)
+        self.assertEqual(0, p_ex_dir.returncode, p_ex_dir.stdout + p_ex_dir.stderr)
+        rc3, res3, err3 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": fid,
+            "request_ref": f"doc/features/{fid}/req-s13.json",
+            "blueprint_id": fid, "component_id": fid,
+            "material_dir": f"doc/features/{fid}/batch-3",
+        }, env=env)
+        self.assertEqual(0, rc3, err3)
+        self.assertEqual("success", res3.get("status"), res3)
+        mat3 = json.loads((ws / res3["materialization"]).read_text(encoding="utf-8"))
+        self.assertEqual({"local-supplements/sup-a.md", "local-supplements/sup-b.md"}, {it["origin"]["name"] for it in mat3["items"]})
+
+        # 重新入选 direct:SR/design.md 后篡改原稿 -> 触发 source_changed_after_confirmation
+        p_reinc = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        self.assertEqual(0, p_reinc.returncode, p_reinc.stdout + p_reinc.stderr)
+        (f_root / "SR/design.md").write_text(direct_body + "\n擅自修改。\n", encoding="utf-8")
+        rc4, res4, err4 = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": fid,
+            "request_ref": f"doc/features/{fid}/req-s13.json",
+            "blueprint_id": fid, "component_id": fid,
+            "material_dir": f"doc/features/{fid}/batch-4",
+        }, env=env)
+        self.assertEqual(0, rc4, err4)
+        self.assertEqual("waiting", res4.get("status"), res4)
+        self.assertEqual("source_changed_after_confirmation", res4.get("reason"), res4)
+
+        # 4) 不同子目录同名 review 回稿同时保留完整相对路径，字节冲突写入 missing_materials 告警
+        rv_fid = "AR90006"
+        rv_root = ws / "doc/features" / rv_fid
+        rv_sess = "sess-rv#r1"
+        p_rv_init = _run(["node", str(cli), "init", rv_fid, "--session-ref", rv_sess, "--json"], ws, env=env)
+        self.assertEqual(0, p_rv_init.returncode, p_rv_init.stdout + p_rv_init.stderr)
+        rv_rec_rel = json.loads(p_rv_init.stdout)["batch_receipt_path"]
+        rv_rec_abs = ws / rv_rec_rel
+        rv_rec = json.loads(rv_rec_abs.read_text(encoding="utf-8"))
+        rv_dir_a = rv_root / "inbox/review/team-a"
+        rv_dir_b = rv_root / "inbox/review/team-b"
+        rv_dir_a.mkdir(parents=True, exist_ok=True)
+        rv_dir_b.mkdir(parents=True, exist_ok=True)
+        rv_a_bytes = "# A 组评审\n\n建议补充熔断。\n".encode("utf-8")
+        rv_b_bytes = "# B 组评审\n\n建议保留手工降级。\n".encode("utf-8")
+        rv_dup_bytes = "# 冲突回稿\n\n与 A 组同路径异字节。\n".encode("utf-8")
+        (rv_dir_a / "comment.md").write_bytes(rv_a_bytes)
+        (rv_dir_b / "comment.md").write_bytes(rv_b_bytes)
+        (rv_dir_b / "dup-conflict.md").write_bytes(rv_dup_bytes)
+        rv_rec["reviews"] = [
+            {"origin": "team-a/comment.md", "path": f"doc/features/{rv_fid}/inbox/review/team-a/comment.md",
+             "sha256": hashlib.sha256(rv_a_bytes).hexdigest(), "review": True, "status": "fetched"},
+            {"origin": "team-b/comment.md", "path": f"doc/features/{rv_fid}/inbox/review/team-b/comment.md",
+             "sha256": hashlib.sha256(rv_b_bytes).hexdigest(), "review": True, "status": "fetched"},
+            {"origin": "team-a/comment.md", "path": f"doc/features/{rv_fid}/inbox/review/team-b/dup-conflict.md",
+             "sha256": hashlib.sha256(rv_dup_bytes).hexdigest(), "review": True, "status": "fetched"},
+        ]
+        rv_rec_abs.write_text(json.dumps(rv_rec, ensure_ascii=False, indent=2), encoding="utf-8")
+        # 清掉先前放的 inbox/note.md 避免未分类阻断
+        if (rv_root / "inbox/note.md").exists():
+            (rv_root / "inbox/note.md").unlink()
+        p_rv_imp = _run(["node", str(cli), "import", "--feature", rv_fid, "--session-ref", rv_sess, "--receipt", rv_rec_rel, "--json"], ws, env=env)
+        self.assertEqual(0, p_rv_imp.returncode, p_rv_imp.stdout + p_rv_imp.stderr)
+        (rv_root / "req-rv.json").write_text(json.dumps({
+            "intake_context": {"session_ref": rv_sess, "user": {"id": "r1", "text": "开发 AR90006"}}
+        }), encoding="utf-8")
+        rc_rv, res_rv, err_rv = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": rv_fid,
+            "request_ref": f"doc/features/{rv_fid}/req-rv.json",
+            "blueprint_id": rv_fid, "component_id": rv_fid,
+            "material_dir": f"doc/features/{rv_fid}/batch-rv",
+        }, env=env)
+        self.assertEqual(0, rc_rv, err_rv)
+        self.assertEqual("success", res_rv.get("status"), res_rv)
+        rv_batch = ws / f"doc/features/{rv_fid}/batch-rv"
+        self.assertEqual(rv_a_bytes, (rv_batch / "reviews/team-a/comment.md").read_bytes())
+        self.assertEqual(rv_b_bytes, (rv_batch / "reviews/team-b/comment.md").read_bytes())
+        self.assertTrue(any("team-a/comment.md" in str(m.get("kind", "")) or "team-a/comment.md" in str(m.get("reason", ""))
+                            for m in res_rv.get("missing_materials") or []), res_rv)
 
 
 if __name__ == "__main__":
