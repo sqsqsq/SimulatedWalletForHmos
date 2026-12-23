@@ -5,6 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { figureAssets, figureReferences, figureFiles, validateDraftFigureSources } from './figures.mjs';
 import { fenceRanges, renumberStory } from './story-doc.mjs';
 import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
+import { inspectInboxInventory, readMaterialManifest, validateSelectionDecision } from './material-inventory.mjs';
+import { readVerifiedBatchReceipt } from './material-batch.mjs';
 import { compareUpdateBaseline, snapshotProcessedMaterials } from './update-comparison.mjs';
 import path from 'node:path';
 import { atomicWriteJson, canonicalJson, resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
@@ -113,7 +115,9 @@ function locateAnchor(storyText, anchor) {
   return matches;
 }
 
-export function updateStatusInventory(paths, { inventory = null, hostContext = null, adoptedMaterials = null, receiptPath = null, sessionRef = null } = {}) {
+export function updateStatusInventory(paths, {
+  inventory = null, hostContext = null, adoptedMaterials = null, receiptPath = null, sessionRef = null, confirmationHandoff = null,
+} = {}) {
   const all = listUpdateRecords(paths);
   const open = all.filter(r => r.status === 'open');
   // 仅以有效且未被撤回的关闭记录作基线（restored 与 corrupt 不作为基线）
@@ -188,6 +192,7 @@ export function updateStatusInventory(paths, { inventory = null, hostContext = n
     last_closed_update: lastClosed ? stripRecord(lastClosed) : null,
     corrupt_updates: corrupt.map(stripRecord),
     inventory,
+    ...(confirmationHandoff ? { confirmation_handoff: confirmationHandoff } : {}),
     adopted_materials: adoptedMaterials,
     comparison,
     pending,
@@ -269,7 +274,10 @@ function decisionSource(paths, change, authority) {
   return { authority_path: path.relative(paths.root, file).split(path.sep).join('/'), authority_sha256: sha256Hex(fs.readFileSync(file)) };
 }
 
-export function updateInputs(paths, id, request, data = {}) {
+export function updateInputs(paths, id, request, data = {}, options = {}) {
+  if (options?.hostContext?.ambiguous_request) {
+    throw new Error('目标存在多个受管原请求，请先传 --request-file 明确目标后再办理 inputs');
+  }
   const { file, record } = updateRecord(paths, id);
   const { targets = [STORY], sources = [], opinions = [], base = null } = data;
   const input = { request, targets, sources, opinions, base, actor: data.actor ?? null };
@@ -288,7 +296,7 @@ export function updateInputs(paths, id, request, data = {}) {
       throw new Error(hasOwned ? '更新编号已有写后归属，绝不接受换输入覆盖，请另选编号' : '更新编号已用于其他输入，请另选编号');
     }
     initCandidate(record.before?.[STORY]);
-    return updatePrepare(paths, record);
+    return updatePrepare(paths, record, options);
   }
   if (!request?.trim() || !Array.isArray(targets) || !targets.length || new Set(targets.map(t => String(t).toLowerCase())).size !== targets.length || !Array.isArray(sources) || !Array.isArray(opinions))
     throw new Error('请提供更新原话和目标清单');
@@ -299,6 +307,42 @@ export function updateInputs(paths, id, request, data = {}) {
     if (!row.text?.trim() || !row.anchor?.trim() || !['wording', 'behavior'].includes(row.kind))
       throw new Error('每条意见须有原话、被评位置和影响类型');
   }
+
+  // 写前同源盘点与早冻门禁：纯改词（wording only 且无取材委托）不被无关待处理件阻断，其余情形拦截未导入件、缺口或未确认当轮选择
+  const inv = options?.inventory ?? inspectInboxInventory(paths.root, paths.feature, { featureDir: paths.featureRoot });
+  const isPureWording = opinions.length > 0
+    && opinions.every(o => o.kind === 'wording')
+    && !sources.length
+    && data.material_intake !== true
+    && !options?.sessionRef
+    && !options?.receiptPath;
+  if (!isPureWording) {
+    const pendingInbox = (inv.items ?? []).filter(it => it.state === 'pending');
+    if (pendingInbox.length) {
+      throw new Error(`收件箱尚有 ${pendingInbox.length} 份未导入待处理件（${pendingInbox.map(p => p.path).join('、')}），请先完成本轮材料确认与导入后再冻结 inputs`);
+    }
+    const unknownItems = (inv.items ?? []).filter(it => it.state === 'unknown');
+    if (unknownItems.length || (inv.gaps ?? []).length) {
+      const reasons = [...unknownItems.map(u => `${u.path}（${u.reason ?? '不可读'}）`), ...(inv.gaps ?? []).map(g => `${g.path ?? ''} ${g.reason ?? ''}`.trim())];
+      throw new Error(`收件箱盘点存在阻塞缺口（${reasons.join('；')}），请先核实修复后再冻结 inputs`);
+    }
+  }
+  if (options?.sessionRef || options?.receiptPath || data.material_intake === true) {
+    if (options?.receiptPath) {
+      const recCheck = readVerifiedBatchReceipt(paths.root, paths.featureRoot, paths.feature, options.receiptPath, { expectedSessionRef: options.sessionRef || null });
+      if (!recCheck.ok) throw new Error(`指定系统回执不可核实：${recCheck.error}`);
+    }
+    let manifest = null;
+    try { manifest = readMaterialManifest(paths.featureRoot); } catch (err) { throw new Error(`材料索引不可读：${err.message}`); }
+    const sel = manifest?.notes?.source_selection ?? null;
+    if (!sel || !validateSelectionDecision(sel.decision).ok) {
+      throw new Error('本轮更新尚未完成当轮材料盘点与用户确认，请先完成盘点问答并登记本轮选择后再冻结 inputs');
+    }
+    if (options?.sessionRef && sel.session_ref !== options.sessionRef) {
+      throw new Error('本单已存在的材料确认记录不属于当前更新会话，请在本轮重新盘点确认后再冻结 inputs');
+    }
+  }
+
   const originalAssets = figureAssets(paths.featureRoot, textOf(before[STORY]));
   const incoming = Object.fromEntries(sources.map(ref => [ref, source(paths, ref)]));
   const change = {
@@ -307,7 +351,7 @@ export function updateInputs(paths, id, request, data = {}) {
   };
   atomicWriteJson(file, change);
   initCandidate(before[STORY]);
-  return updatePrepare(paths, change);
+  return updatePrepare(paths, change, { ...options, inventory: inv });
 }
 
 export function updatePrepare(paths, change, options = {}) {
@@ -377,11 +421,13 @@ export function updatePrepare(paths, change, options = {}) {
     .sort((a, b) => String(a.closed_at ?? '').localeCompare(String(b.closed_at ?? '')) || a.update_id.localeCompare(b.update_id))
     .at(-1) ?? null;
   const storyText = current[STORY] ? textOf(current[STORY]) : '';
+  const inventory = options?.inventory ?? inspectInboxInventory(paths.root, paths.feature, { featureDir: paths.featureRoot });
   const comparison = compareUpdateBaseline(paths, {
     lastClosedRecord: priorClosed?.record ?? null,
     currentRecord: change,
     storyExists: Boolean(current[STORY]),
     storyText,
+    inventory,
     receiptPath: options?.receiptPath ?? null,
     sessionRef: options?.sessionRef ?? null,
   });

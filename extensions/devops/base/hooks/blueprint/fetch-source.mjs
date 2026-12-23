@@ -17,7 +17,7 @@ import {
 } from '../shared/paths.mjs';
 import { acquire, readBatch } from '../../skills/story/scripts/core/material-batch.mjs';
 import {
-  DIRECT, IMG_EXTS, detectGeneratedArtifact, readMaterialManifest, runDocxSvg,
+  DIRECT, IMG_EXTS, detectGeneratedArtifact, readMaterialManifest, runDocxSvg, validateSelectionDecision,
 } from '../../skills/story/scripts/core/material-inventory.mjs';
 
 const MAX_READABLE_BYTES = 262144; // 256 KiB 单件可读正文上限
@@ -299,13 +299,13 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
     ? manifest.notes.source_selection
     : null;
 
-  if (!sel) {
+  if (!sel || !validateSelectionDecision(sel.decision).ok) {
     return {
       error: makeWaiting(
         'source_selection_required',
         source.sourceKind === 'system_ticket'
-          ? `需求单 ${source.feature} 尚未完成本轮材料取件与范围确认，未直接发起外部拉取；请先运行 story-cli import 完成本轮盘点与确认。`
-          : `本地单 ${source.feature} 尚未完成本轮材料盘点与确认，未扫描整目录；请先运行 story-cli import 完成本轮盘点与确认。`,
+          ? `需求单 ${source.feature} 尚未完成本轮材料盘点与用户确认，未直接发起外部拉取；请先执行材料盘点、向用户展示确认选项并登记本轮选择。`
+          : `本地单 ${source.feature} 尚未完成本轮材料盘点与用户确认，未扫描整目录；请先执行材料盘点、向用户展示确认选项并登记本轮选择。`,
       ),
     };
   }

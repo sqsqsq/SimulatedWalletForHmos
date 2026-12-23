@@ -1,7 +1,7 @@
 /**
  * 独立更新基线只读比较器（零写盘、零联网）。
- * 按已保存的上一有效关闭记录快照（正文、最终引用图、已处理材料身份/版本/摘要）与 S02 已核系统批次回执比较，
- * 不再依赖 fetched.json、文件时间戳（imported_at/updated_at）或写前图集推定。
+ * 按已保存的上一有效关闭记录快照（正文、最终引用图、已处理材料身份/版本/摘要）与已核系统批次回执比较，
+ * 不依赖文件时间戳或写前图集推定。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -318,7 +318,7 @@ export function compareUpdateBaseline(paths, {
     }
   }
 
-  // 4) 本轮已核系统取材回执对比（来自真实 init/acquire 产生的 .batch-receipt.json，不再读 fetched.json）
+  // 4) 本轮已核系统取材回执对比（来自真实 init/acquire 产生的 .batch-receipt.json）
   const { systemFetch, missing: receiptMissing } = resolveSystemBatchReceipt(paths, { receiptPath, sessionRef });
   missingEvidence.push(...receiptMissing);
   if (systemFetch) {
@@ -352,7 +352,7 @@ export function compareUpdateBaseline(paths, {
     }
   }
 
-  // 5) 收件箱待导入与缺口
+  // 5) 收件箱与本地直放原稿待导入与缺口
   const invItems = Array.isArray(inventory?.items) ? inventory.items : [];
   const pendingInbox = invItems.filter(it => it?.state === 'pending');
   for (const p of pendingInbox) {
@@ -364,8 +364,18 @@ export function compareUpdateBaseline(paths, {
       current_sha256: p.sha256 ?? null,
     });
   }
-  for (const u of invItems.filter(it => it?.state === 'unknown')) {
-    missingEvidence.push(`收件箱条目不可读或状态未知：${u.path}（${u.reason ?? '未知原因'}）`);
+  const directItems = Array.isArray(inventory?.direct_items) ? inventory.direct_items : [];
+  for (const d of directItems.filter(it => it?.state === 'pending')) {
+    changed.push({
+      kind: 'pending_direct',
+      path: d.path,
+      reason: d.previous_sha256 ? '本地直放原稿内容已变化，待确认导入' : '新增本地直放原稿，待确认导入',
+      before_sha256: d.previous_sha256 ?? null,
+      current_sha256: d.sha256 ?? null,
+    });
+  }
+  for (const u of [...invItems, ...directItems].filter(it => it?.state === 'unknown')) {
+    missingEvidence.push(`材料条目不可读或状态未知：${u.path}（${u.reason ?? '未知原因'}）`);
   }
   for (const m of Array.isArray(inventory?.missing) ? inventory.missing : []) {
     missingEvidence.push(`已登记原件当前不在收件箱：${m.path}（${m.reason ?? '未推断删除'}）`);

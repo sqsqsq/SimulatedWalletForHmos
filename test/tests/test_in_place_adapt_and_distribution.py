@@ -548,8 +548,8 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         delivered = json.loads(selected.stdout)
         self.assertEqual({"plugin_id": "devops", "locator": "AR90006"}, delivered["source"])
         self.assertIn("base/hooks/shared/story-update-entry.md", delivered["routes"])
-        self.assertIn("先查原运行", delivered["routes"])
-        self.assertIn("完整开发继续原请求", delivered["routes"])
+        self.assertIn("先查原请求与运行", delivered["routes"])
+        self.assertIn("材料确认段盘点问答后继续原请求", delivered["routes"])
         self.assertNotIn("base/skills/story/phases/update.md", delivered["routes"])
         from test_knowledge_task import project_knowledge
         guide,actual_manifest=project_knowledge(repo,delivered["routes"])
@@ -674,7 +674,10 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual(0, p_upg_init.returncode, p_upg_init.stdout + p_upg_init.stderr)
         upg_handoff = json.loads(p_upg_init.stdout)["confirmation_handoff"]
         p_upg_imp = subprocess.run(
-            ["node", str(cli_upg), *upg_handoff["next_import_args"]],
+            [
+                "node", str(cli_upg), *upg_handoff["next_import_args"],
+                "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "现有材料就是全部"}}, ensure_ascii=False),
+            ],
             cwd=str(repo), env=env_upg, capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(0, p_upg_imp.returncode, p_upg_imp.stdout + p_upg_imp.stderr)

@@ -92,6 +92,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
                     "inbox": "inbox",
                     "exists": False,
                     "items": [],
+                    "direct_items": [],
                     "missing": [],
                     "gaps": [],
                 },
@@ -386,18 +387,19 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             self.assertIn("base/skills/story/reference/knowledge/protocol.md", routes_on)
             self.assertNotIn("base/skills/story/phases/update.md", routes_on)
             self.assertNotIn("base/skills/story/SKILL.md", routes_on)
-            self.assertIn("开发或更新一张需求单，先查原运行", routes_on)
-            self.assertIn("材料确认段取件盘点", routes_on)
-            self.assertIn("完整开发继续原请求，只有单独取件才到此结束", routes_on)
+            self.assertIn("开发或更新一张需求单，先查原请求与运行", routes_on)
+            self.assertIn("新开发直接走宿主原生受理", routes_on)
+            self.assertIn("材料确认段盘点问答后继续原请求", routes_on)
             self.assertIn("按已装 Story Skill 的使用记录段结算", routes_on)
 
-            # 核已装 SKILL.md 覆盖五类入口分流且导入细节仅留 rules/inbox_import.md
+            # 核已装 SKILL.md 覆盖五类入口分流、首屏直通原生受理与 1.9.9 三段式问答，导入命令仅留 rules/inbox_import.md
             skill_text = (repo / "doc" / "extensions" / "devops" / "base" / "skills" / "story" / "SKILL.md").read_text(encoding="utf-8")
             for required_clause in (
                 "已有运行沿原请求接续",
                 "保留发起委托时的原生引用",
                 "无单日常微改",
                 "只有明确单号或明确目录才走单据盘点与补料确认",
+                "--prepare-source",
                 "--prepare-run --run-mode attended",
                 "rules/inbox_import.md",
                 "只取材料，交本批即止",
@@ -441,8 +443,8 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             self._toggle_binding(repo, "disable", "story-update-entry")
             only_usg = self._inspect_entry_and_verifier(repo)
             self.assertNotIn("story-update-entry.md", only_usg["routes"])
-            self.assertNotIn("材料确认段取件盘点", only_usg["routes"])
-            self.assertNotIn("先查原运行", only_usg["routes"])
+            self.assertNotIn("材料确认段盘点问答", only_usg["routes"])
+            self.assertNotIn("先查原请求与运行", only_usg["routes"])
             self.assertIn("usage-entry.md", only_usg["routes"])
             vk_only_usg = {b["id"]: b for b in only_usg["vk"]["bindings"] if b["ability"] == "devops"}
             self.assertFalse(vk_only_usg["story-update-entry"]["selected"])
@@ -490,9 +492,10 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             self.assertIn("framework/docs/operations/project-entry.md", skill_text)
             self.assertIn("framework/skills/project/goal-mode/SKILL.md", skill_text)
             self.assertIn("--prepare-run --run-mode attended", skill_text)
-            self.assertIn("已放入，请导入", skill_text)
-            self.assertIn("现有材料就是全部，开始分析", skill_text)
-            self.assertIn("已放入，请导入", update_text)
+            self.assertIn("材料已放进 `<本单实际 inbox 相对路径>/`，请导入", skill_text)
+            self.assertIn("现有材料就是全部，开始需求分析", skill_text)
+            self.assertIn("材料已放进 `<实际单目录>/inbox/`，请导入", update_text)
+            self.assertIn("现有材料就是全部，开始对比与修订", update_text)
             self.assertIn("rules/inbox_import.md", bp_author_text)
 
 

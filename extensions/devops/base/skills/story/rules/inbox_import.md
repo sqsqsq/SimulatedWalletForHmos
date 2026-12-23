@@ -32,13 +32,22 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 | 仅抽图且可说明正文由哪份定稿承接或明确不采用 | `IMAGES`，按实际转换结果核提取的图片 | 给含图 Word；按正文承担者判定，无须为用户已放入的文件另问能否解析。先核全文，仍有独立规则或例外须保留正文去向，禁止把过期旧正文并入正式要求；无图不能当作抽图成功 |
 | 带发言与来回讨论的会议 | `MEETING`，按原始 Word 版本留原文和行号 | 在[读会页](../phases/meeting-read.md)处理纠偏与权威，普通受管会议不要求先建导入记录 |
 
-## 4. 本轮确认交接、执行导入与撤出旧件
+## 4. 本轮盘点问答、明确确认导入与撤出旧件
 
-按单开发或更新办理材料确认时，先保留发起委托的原生 `--session-ref`（最后一个 `#` 后为消息 ID）：
-- **AR 首轮取件**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" init <原单> --session-ref "<起始引用>" --json`；回件中的 `confirmation_handoff` 直接给出本批 `receipt_path`、已到件、缺项与可直接复用的 `next_import_args`，无需再补查一次 `status`。非 AR 不联网。
-- **非 AR 首轮盘点或续办复核**：`node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" status --feature <原单> [--request-file "<原请求>"] --session-ref "<起始引用>" [--receipt "<回执路径>"] --json`，同样从 `confirmation_handoff` 取盘点与 `next_import_args`。
+按单开发收到原生 `waiting(source_selection_required)` 或独立更新需要确认本轮材料时，使用同一套 `import` 命令（受管开发优先传原请求的 `--request-file`，脚本直接读取原请求起始引用；无开发请求的独立更新由主会话显式传本次更新委托的 `--session-ref`，取最后一个 `#` 后为消息 ID，绝不借用历史开发旧引用）：
 
-用户答“已放入”后，模型预览并按内容归类人工件，在 `<单目录>/inbox/.classify.json` 写入新增键（相对 `inbox/` 的完整 POSIX 路径，不含 `inbox/` 前缀，保留其他有效选择）：
+1. **当轮盘点与交接（只盘点，不签确认）**：
+
+```text
+node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> [--request-file "<原请求>"] [--session-ref "<起始引用>"] --data '{"operation":"inventory"}' --json
+```
+
+   独立更新在 `--data` 中加 `"mode":"update"`。AR 系统单仅在尚无同轮已核批次回执时由脚本内部单次取件并复用回执（绝不二次拉取）；非 AR 本地单零联网且不创建空 `inbox/`。回件 `confirmation_handoff` 直接返回 `user_prompt`（含盘点结论、两项编号选项与推荐行）、`options`、`recommend`、`inbox_rel`、`receipt_path` 与不含 `decision` 的 `next_import_args`。
+
+2. **向用户展示一次三段式问答**（宿主有确认组件优先用组件，无组件原样展示 `user_prompt`，不暴露内部命令、路径或判据名）。用户答 `1`/`2`、选项文字或含义清楚的自然语言同等有效；未答先停等，答稍后保留现场。
+
+3. **按明确 `decision` 执行导入**：
+   - 用户选 1 / 答“已放入”：先预览新增人工件，将新增键写入 `<单目录>/inbox/.classify.json`（相对 `inbox/` 的完整 POSIX 路径，不含 `inbox/` 前缀，保留其他有效选择）：
 
 ```json
 {
@@ -47,17 +56,16 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 }
 ```
 
-随后执行最短完整导入命令（AR 收件箱为空且答不补时同样运行本命令，脚本直接按已核回执与盘点填充路径、摘要与版本，无需手工抄录摘要或放空文件）：
+     然后沿 `next_import_args` 附加 `decision` 执行导入（新增件可晚于盘点；确实未见新件时报告实际 `<inbox_rel>/` 与缺口）：
 
 ```text
-node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> --session-ref "<起始引用>" [--receipt "<回执路径>"] --json
+node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> [--request-file "<原请求>"] [--session-ref "<起始引用>"] [--receipt "<回执路径>"] --data '{"decision":{"basis":"reply","choice":"added","quote":"<用户原话>"}}' --json
 ```
 
-仅当存在非默认用途、明确排除或图片处置差异时，附加 `--data` 表达差异即可（下例将 `参考.md` 标为仅出版查阅并排除 `旧稿.md`）；普通独立整理可不传 `--session-ref` 与 `--data`：
-
-```text
-node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> --session-ref "<起始引用>" --data '{"overrides":[{"path":"参考.md","usage":"publication_only"}],"excluded":["旧稿.md"]}' --json
-```
+   - 用户选 2 / 答“现有材料就是全部 / 不补”：沿同一 `next_import_args` 传 `{"decision":{"basis":"reply","choice":"no_supplement","quote":"<用户原话>"}}`（不再等新件，问前已有待处理件仍须处理，有效直放原稿与系统件自动保留）。
+   - 发起原话已明确限定材料范围（免补问直通）：传 `{"decision":{"basis":"origin","choice":"use_current"|"subset","quote":"<原句>"}}`。
+   - 需要非默认用途、明确排除或图片处置差异时，与 `decision` 合并在同一 `--data` 对象中（例如 `{"decision":{"basis":"reply","choice":"subset","quote":"<原话>"},"overrides":[{"path":"参考.md","usage":"publication_only"}],"excluded":["旧稿.md"]}`）。
+   - **仅整理收件箱**（非当轮开发/更新确认）：不传 `--session-ref` 与 `decision`，运行 `import --feature <原单> --json`；未传有效 `decision` 绝不形成或刷新 `notes.source_selection`。
 
 明确以新件替代收件箱中的旧原件后，才执行撤出命令将其移至 `.backups/local/inbox/` 并移除该键（保留历史版本与其他分类，不自动变更正式采用结论）：
 

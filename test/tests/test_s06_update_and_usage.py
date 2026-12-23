@@ -1106,3 +1106,217 @@ class Update(unittest.TestCase):
         self.assertEqual("closed", c_beh_ret["status"], c_beh_ret)
         self.assertFalse(c_beh_ret["review_checks"]["needs_engineering_recheck"], "retained 的 behavior 意见未改行为，不得误报需要工程重验")
         self.assertEqual("no_draft_edit_retained", c_beh_ret["review_checks"]["outcome_category"])
+
+    def test_s14_inventory_three_part_prompt_decision_gate_and_update_prewrite_guards(self):
+        """S14：import operation:inventory 三段式问答、decision 强校验、短答无须 user_messages、updatePrepare/status 参数补齐与早冻门禁。"""
+        import os, subprocess
+        cli = self.root / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+
+        # 1) 本地单（无 inbox/）经 import --data '{"operation":"inventory"}' 盘点：零建目录、返回 1.9.9 三段式选项与推荐行且绝不预填 decision
+        fid = "LOC-DEMO"
+        f_root = self.root / "doc/features" / fid
+        (f_root / "SR").mkdir(parents=True)
+        (f_root / "SR/design.md").write_text("# 车钥匙本地原稿\n\n超时 30 秒。\n", encoding="utf8")
+        sess = "sess-s14#m1"
+
+        inv_dev = invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
+                         "--data", json.dumps({"operation": "inventory"}))
+        self.assertEqual("inventory", inv_dev.get("operation"), inv_dev)
+        self.assertFalse((f_root / "inbox").exists(), "inventory 绝不预建空 inbox")
+        ho_dev = inv_dev["confirmation_handoff"]
+        self.assertEqual(f"doc/features/{fid}/inbox", ho_dev["inbox_rel"])
+        self.assertEqual(["SR/design.md"], [d["path"] for d in ho_dev.get("direct_items", [])])
+        self.assertNotIn("--data", ho_dev["next_import_args"])
+        prompt_dev = ho_dev["user_prompt"]
+        self.assertIn(f"1. 材料已放进 doc/features/{fid}/inbox/，请导入", prompt_dev)
+        self.assertIn("2. 现有材料就是全部，开始需求分析", prompt_dev)
+        self.assertRegex(prompt_dev, r"(?m)^推荐：[12]（.+）$")
+        for forbidden in ("story-cli", ".mjs", "operation", "A5", "S14"):
+            self.assertNotIn(forbidden, prompt_dev)
+        self.assertEqual(2, ho_dev["recommend"]["number"], "有直放原稿且无缺口时应推荐 2")
+
+        # 独立更新 mode:update -> 第 2 项改为“开始对比与修订”
+        inv_upd = invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
+                         "--data", json.dumps({"operation": "inventory", "mode": "update"}))
+        self.assertIn("2. 现有材料就是全部，开始对比与修订", inv_upd["confirmation_handoff"]["user_prompt"])
+
+        # 互斥与未知 operation 写前硬拒
+        for bad_data in (
+            {"operation": "unknown_op"},
+            {"operation": "inventory", "decision": {"basis": "reply", "choice": "no_supplement", "quote": "2"}},
+            {"operation": "inventory", "excluded": ["SR/design.md"]},
+        ):
+            invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
+                   "--data", json.dumps(bad_data, ensure_ascii=False), ok=False)
+        invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
+               "--preview", f"doc/features/{fid}/SR/design.md",
+               "--data", json.dumps({"operation": "inventory"}), ok=False)
+        invoke(self.root, "import", "--feature", fid, "--request-file", "doc/features/NOPE/request.json",
+               "--data", json.dumps({"operation": "inventory"}), ok=False)
+
+        # 2) 裸 import --session-ref（未传 decision）不得自动代签 notes.source_selection；非法 decision 硬拒；短答不进 user_messages 仍可续办
+        bare_imp = invoke(self.root, "import", "--feature", fid, "--session-ref", sess)
+        self.assertNotIn("source_selection", bare_imp)
+        mat_bare = json.loads((f_root / "AR/story-src/materials.json").read_text(encoding="utf8"))
+        self.assertNotIn("source_selection", mat_bare.get("notes") or {})
+
+        for bad_dec in (
+            {"decision": {"basis": "origin", "choice": "added", "quote": "非法组合"}},
+            {"decision": {"basis": "reply", "choice": "use_current", "quote": "非法组合"}},
+            {"decision": {"basis": "reply", "choice": "no_supplement", "quote": "   "}},
+            {"overrides": [{"path": "direct:SR/design.md", "usage": "publication_only"}]},
+        ):
+            invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
+                   "--data", json.dumps(bad_dec, ensure_ascii=False), ok=False)
+
+        # 缺 --session-ref 传 decision 同样拒落盘确认
+        invoke(self.root, "import", "--feature", fid,
+               "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "2"}}, ensure_ascii=False),
+               ok=False)
+
+        # 短答 "2" 不在 request.json 的 user_messages 中，fetch-source 仍能按 decision 正常续办
+        ok_imp = invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
+                        "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "2"}}, ensure_ascii=False))
+        self.assertEqual("no_supplement", ok_imp["source_selection"]["decision"]["choice"])
+        req_f = f_root / "req-short.json"
+        req_f.write_text(json.dumps({
+            "intake_context": {
+                "session_ref": sess,
+                "user": {"id": "m1", "text": "开发 S14LOC"},
+                "user_messages": [{"id": "m1", "text": "开发 S14LOC"}],
+            }
+        }, ensure_ascii=False), encoding="utf8")
+        hook_runner = self.root / "framework/harness/scripts/hook-runner.mjs"
+        fetch_script = self.root / "doc/extensions/devops/base/hooks/blueprint/fetch-source.mjs"
+        p_fetch = subprocess.run(
+            ["node", str(hook_runner), str(fetch_script)],
+            cwd=self.root,
+            input=json.dumps({
+                "project_root": str(self.root), "plugin_id": "devops", "locator": fid,
+                "request_ref": f"doc/features/{fid}/req-short.json",
+                "blueprint_id": fid, "component_id": fid, "material_dir": f"doc/features/{fid}/b-short",
+            }),
+            capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertEqual(0, p_fetch.returncode, p_fetch.stderr)
+        fetch_res = json.loads(p_fetch.stdout)
+        self.assertEqual("success", fetch_res.get("status"), fetch_res)
+
+        # 3) 独立更新：updateInputs 未完成当轮确认/收件箱有未导入件时阻断早冻（空 sources 不得推定纯改词），
+        #    纯改词意见在有无关待导入件时照常放行且不扩写权，updatePrepare 可见冻结后新入收件箱文件
+        upd_fid = "UPD-DEMO"
+        upd_root = self.root / "doc/features" / upd_fid
+        (upd_root / "AR").mkdir(parents=True)
+        (upd_root / STORY).write_text(DRAFT + "\n单日上限 200 元。\n", encoding="utf8")
+        (upd_root / "inbox").mkdir(parents=True)
+        (upd_root / "inbox/extra.md").write_text("# 新增需求\n\n支持跨行转账。\n", encoding="utf8")
+
+        # 3a) 非纯改词（空 sources、空 opinions）遇到收件箱待处理件 -> 写前阻断，零建 updates 目录
+        invoke(self.root, "update", "--feature", upd_fid, "--update-id", "u-early",
+               "--action", "inputs", "--request", "同步新材料更新需求",
+               "--data", json.dumps({"targets": [STORY], "sources": []}), ok=False)
+        self.assertFalse((upd_root / "AR/story-src/updates/u-early").exists())
+
+        # 3b) 带本轮 --session-ref 但未确认材料（即使空 sources）-> 写前阻断
+        invoke(self.root, "update", "--feature", upd_fid, "--session-ref", "upd-sess#u9",
+               "--update-id", "u-unconf", "--action", "inputs", "--request", "按最新材料更新",
+               "--data", json.dumps({"targets": [STORY], "sources": []}), ok=False)
+        self.assertFalse((upd_root / "AR/story-src/updates/u-unconf").exists())
+
+        # 3c) 纯改词意见（wording only、无 sources、无 session-ref）：无关待处理件不拦纯改词且不扩写权
+        wording_prep = invoke(self.root, "update", "--feature", upd_fid, "--update-id", "u-word",
+                              "--action", "inputs", "--request", "把单日上限改为每日上限",
+                              "--data", json.dumps({
+                                  "targets": [STORY],
+                                  "opinions": [{"text": "改称每日上限", "anchor": "单日上限", "kind": "wording"}],
+                              }, ensure_ascii=False))
+        self.assertEqual([STORY], wording_prep["targets"])
+        self.assertEqual([], wording_prep["sources"])
+
+        # 3d) 冻结后向收件箱新增新文件 -> updatePrepare 通过同一盘点检出 pending_inbox 变化
+        (upd_root / "inbox/later-after-freeze.md").write_text("# 冻结后补件\n\n新增约束。\n", encoding="utf8")
+        prep_after = invoke(self.root, "update", "--feature", upd_fid, "--update-id", "u-word", "--action", "prepare")
+        self.assertTrue(
+            any(p["path"] == "later-after-freeze.md" for p in prep_after["comparison"]["pending_inbox"]),
+            prep_after["comparison"],
+        )
+
+        # 3e) 同轮完成盘点、归类、带 decision 导入后，带 --session-ref 调用 update --action inputs 正常放行
+        upd_sess = "upd-sess#u10"
+        (upd_root / "inbox/.classify.json").write_text(
+            json.dumps({"extra.md": "RR", "later-after-freeze.md": "AR"}, ensure_ascii=False), encoding="utf8"
+        )
+        imp_upd = invoke(self.root, "import", "--feature", upd_fid, "--session-ref", upd_sess,
+                         "--data", json.dumps({"decision": {"basis": "reply", "choice": "added", "quote": "已放入两份补件"}}, ensure_ascii=False))
+        self.assertEqual("added", imp_upd["source_selection"]["decision"]["choice"])
+        ok_upd_in = invoke(self.root, "update", "--feature", upd_fid, "--session-ref", upd_sess,
+                           "--update-id", "u-confirmed", "--action", "inputs", "--request", "合并两份新材料更新",
+                           "--data", json.dumps({"targets": [STORY], "sources": []}, ensure_ascii=False))
+        self.assertEqual([STORY], ok_upd_in["targets"])
+
+        # 4) AR 单经 import operation:"inventory" 仅在缺同轮回执时拉取一次，再次同会话 inventory 直接复用零二次拉取，
+        #    同会话用户改口重提有效 decision 时按当前磁盘原件重核摘要覆盖，且 choice:"added" 空 inbox 硬拒
+        shutil.copytree(REPO_ROOT / "demo/doc/extensions/devops/adapters", self.root / "doc/extensions/devops/adapters", dirs_exist_ok=True)
+        sys_dir = self.root / "req-sys-s14"
+        shutil.copytree(REPO_ROOT / "test/requirement-system", sys_dir)
+        cnt_f = self.root / "s14-fetch-count.txt"
+        cnt_f.write_text("0", encoding="utf8")
+        story_js = self.root / "doc/extensions/devops/adapters/scripts/story.js"
+        real_js = story_js.with_name("story-real.js")
+        story_js.rename(real_js)
+        story_js.write_text(
+            "const fs = require('node:fs'), path = require('node:path');\n"
+            "const { spawnSync } = require('node:child_process');\n"
+            f"const cf = {json.dumps(str(cnt_f))};\n"
+            "if (process.argv[2] === 'fetch') fs.writeFileSync(cf, String(Number(fs.readFileSync(cf, 'utf8')) + 1));\n"
+            "const r = spawnSync(process.execPath, [path.join(__dirname, 'story-real.js'), ...process.argv.slice(2)], { stdio: 'inherit' });\n"
+            "process.exit(r.status ?? 1);\n",
+            encoding="utf8",
+        )
+        env = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir)}
+        ar_sess = "ar-inv-sess#a1"
+        p_inv1 = subprocess.run(
+            ["node", str(cli), "import", "--feature", "AR90006", "--session-ref", ar_sess,
+             "--data", json.dumps({"operation": "inventory"}), "--json"],
+            cwd=self.root, env=env, capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertEqual(0, p_inv1.returncode, p_inv1.stdout + p_inv1.stderr)
+        inv1 = json.loads(p_inv1.stdout)
+        self.assertEqual("1", cnt_f.read_text(encoding="utf8"), "首次 AR inventory 应拉取一次")
+        rec1 = inv1["confirmation_handoff"]["receipt_path"]
+        self.assertTrue(rec1, inv1["confirmation_handoff"])
+
+        p_inv2 = subprocess.run(
+            ["node", str(cli), "import", "--feature", "AR90006", "--session-ref", ar_sess,
+             "--data", json.dumps({"operation": "inventory"}), "--json"],
+            cwd=self.root, env=env, capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertEqual(0, p_inv2.returncode, p_inv2.stdout + p_inv2.stderr)
+        inv2 = json.loads(p_inv2.stdout)
+        self.assertEqual("1", cnt_f.read_text(encoding="utf8"), "同轮再次 AR inventory 必须复用已核回执、零二次拉取")
+        self.assertEqual(rec1, inv2["confirmation_handoff"]["receipt_path"])
+
+        # choice:"added" 且 inbox 为空且无新直放件 -> 硬拒并指向真实 inbox_rel
+        p_empty_add = subprocess.run(
+            ["node", str(cli), *inv2["confirmation_handoff"]["next_import_args"],
+             "--data", json.dumps({"decision": {"basis": "reply", "choice": "added", "quote": "已放入"}}, ensure_ascii=False)],
+            cwd=self.root, env=env, capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertNotEqual(0, p_empty_add.returncode, p_empty_add.stdout)
+        self.assertIn("doc/features/AR90006/inbox/", p_empty_add.stdout + p_empty_add.stderr)
+
+        # origin/use_current 先确认，再改口重提（且修改原稿字节）-> 重核当前磁盘摘要覆盖
+        (f_root / "SR/design.md").write_text("# 车钥匙本地原稿 v2\n\n超时改为 45 秒。\n", encoding="utf8")
+        re_imp = invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
+                        "--data", json.dumps({"decision": {"basis": "origin", "choice": "use_current", "quote": "就按现有本地设计做"}}, ensure_ascii=False))
+        self.assertEqual("origin", re_imp["source_selection"]["decision"]["basis"])
+        self.assertEqual(sha(f_root / "SR/design.md"), re_imp["source_selection"]["selected_items"][0]["original_sha256"])
+
+        # 5) update --action status 传同版 designRead 给 resolveAdoptedMaterials，且不将蓝图写入更新 record.json
+        st_upd = invoke(self.root, "update", "--feature", upd_fid, "--action", "status", "--session-ref", upd_sess)
+        self.assertIn("confirmation_handoff", st_upd)
+        self.assertIn("2. 现有材料就是全部，开始对比与修订", st_upd["confirmation_handoff"]["user_prompt"])
+        self.assertIn("adopted_materials", st_upd)
+        rec_upd = json.loads((upd_root / "AR/story-src/updates/u-confirmed/record.json").read_text(encoding="utf8"))
+        self.assertNotIn("blueprint", rec_upd)
+        self.assertNotIn("designRead", rec_upd)

@@ -150,7 +150,10 @@ class NativePublication(unittest.TestCase):
         self.assertEqual(0, p_init.returncode, p_init.stdout + p_init.stderr)
         handoff = json.loads(p_init.stdout)["confirmation_handoff"]
         p_imp = subprocess.run(
-            ["node", str(cli), *handoff["next_import_args"]],
+            [
+                "node", str(cli), *handoff["next_import_args"],
+                "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "现有材料就是全部"}}, ensure_ascii=False),
+            ],
             cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
         )
         self.assertEqual(0, p_imp.returncode, p_imp.stdout + p_imp.stderr)

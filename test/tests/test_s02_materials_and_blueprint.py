@@ -229,7 +229,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
             r_in = _run(["node", str(tcli), "init", "AR90006", "--session-ref", sref, "--json"], target_ws, env=env)
             self.assertEqual(0, r_in.returncode, r_in.stdout + r_in.stderr)
             handoff = json.loads(r_in.stdout)["confirmation_handoff"]
-            r_im = _run(["node", str(tcli), *handoff["next_import_args"]], target_ws, env=env)
+            r_im = _run([
+                "node", str(tcli), *handoff["next_import_args"],
+                "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "现有材料就是全部"}}, ensure_ascii=False),
+            ], target_ws, env=env)
             self.assertEqual(0, r_im.returncode, r_im.stdout + r_im.stderr)
 
         # 完成本轮仅系统件确认后再向本地 inbox 放入未确认的后续补件，验证 fetch-source 绝不混入未确认补件
@@ -1618,6 +1621,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertFalse((ws / "doc/features/AR90006/AR/story-src/materials.json").exists(), "status 必须保持只读")
 
         diff_data = {
+            "decision": {"basis": "reply", "choice": "added", "quote": "材料已放进 inbox，请导入"},
             "overrides": [{"path": "ref-guide.md", "usage": "publication_only"}],
             "excluded": [{"path": "skip.md", "reason": "用户明确排除"}],
         }
@@ -1861,7 +1865,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         p_loc_st = _run(["node", str(cli), "status", "--feature", "ISSUE-206", "--session-ref", loc_sess, "--json"], ws, env=env)
         self.assertEqual(0, p_loc_st.returncode, p_loc_st.stdout + p_loc_st.stderr)
         loc_handoff = json.loads(p_loc_st.stdout)["confirmation_handoff"]
-        p_loc_imp = _run(["node", str(cli), *loc_handoff["next_import_args"]], ws, env=env)
+        p_loc_imp = _run([
+            "node", str(cli), *loc_handoff["next_import_args"],
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "added", "quote": "材料已放进 inbox，请导入"}}, ensure_ascii=False),
+        ], ws, env=env)
         self.assertEqual(0, p_loc_imp.returncode, p_loc_imp.stdout + p_loc_imp.stderr)
 
         rc_loc, res_loc, err_loc = _run_hook_fetch(ws, {
@@ -1951,7 +1958,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual(0, p_st2.returncode, p_st2.stdout + p_st2.stderr)
         handoff2 = json.loads(p_st2.stdout)["confirmation_handoff"]
         self.assertEqual(json.loads(p_init2.stdout)["batch_receipt_path"], handoff2["receipt_path"])
-        p_imp2 = _run(["node", str(cli), *handoff2["next_import_args"]], ws, env=env)
+        p_imp2 = _run([
+            "node", str(cli), *handoff2["next_import_args"],
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "现有材料就是全部"}}, ensure_ascii=False),
+        ], ws, env=env)
         self.assertEqual(0, p_imp2.returncode, p_imp2.stdout + p_imp2.stderr)
 
         req_empty = ws / "doc/features/AR90006/req-empty.json"
@@ -1973,7 +1983,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         # 3) 全排除：显式 items=[] -> fetch-source 返回 waiting(source_all_excluded)，不回退宽扫描
         p_ex_all = _run([
             "node", str(cli), *handoff2["next_import_args"],
-            "--data", json.dumps({"items": [], "excluded": [{"path": "AR90006", "reason": "本轮暂不采用"}]}, ensure_ascii=False),
+            "--data", json.dumps({
+                "decision": {"basis": "reply", "choice": "subset", "quote": "本轮暂不采用任何材料"},
+                "items": [],
+                "excluded": [{"path": "AR90006", "reason": "本轮暂不采用"}],
+            }, ensure_ascii=False),
         ], ws, env=env)
         self.assertEqual(0, p_ex_all.returncode, p_ex_all.stdout + p_ex_all.stderr)
         rc_ex, res_ex, err_ex = _run_hook_fetch(ws, {
@@ -1994,7 +2008,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         (inbox / ".classify.json").write_text(json.dumps({"local-eng.md": "AR"}), encoding="utf-8")
         p_sys_pub = _run([
             "node", str(cli), *handoff2["next_import_args"],
-            "--data", json.dumps({"overrides": [{"path": "system:AR90006", "usage": "publication_only"}]}, ensure_ascii=False),
+            "--data", json.dumps({
+                "decision": {"basis": "reply", "choice": "added", "quote": "已放入本地规格，系统 AR 仅出版查阅"},
+                "overrides": [{"path": "system:AR90006", "usage": "publication_only"}],
+            }, ensure_ascii=False),
         ], ws, env=env)
         self.assertEqual(0, p_sys_pub.returncode, p_sys_pub.stdout + p_sys_pub.stderr)
         rc_sp, res_sp, err_sp = _run_hook_fetch(ws, {
@@ -2056,7 +2073,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         (inbox / ".classify.json").write_text(json.dumps(cls_map, ensure_ascii=False), encoding="utf-8")
         p_amb = _run([
             "node", str(cli), *handoff2["next_import_args"],
-            "--data", json.dumps({"excluded": ["AR-design.md"]}, ensure_ascii=False),
+            "--data", json.dumps({
+                "decision": {"basis": "reply", "choice": "subset", "quote": "排除 AR-design.md"},
+                "excluded": ["AR-design.md"],
+            }, ensure_ascii=False),
         ], ws, env=env)
         self.assertNotEqual(0, p_amb.returncode, f"同名本地与系统件裸名排除必须报歧义：{p_amb.stdout}")
         self.assertIn("local:AR-design.md", p_amb.stdout)
@@ -2064,7 +2084,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
 
         p_dis = _run([
             "node", str(cli), *handoff2["next_import_args"],
-            "--data", json.dumps({"excluded": ["local:AR-design.md"]}, ensure_ascii=False),
+            "--data", json.dumps({
+                "decision": {"basis": "reply", "choice": "subset", "quote": "仅排除本地 AR-design.md"},
+                "excluded": ["local:AR-design.md"],
+            }, ensure_ascii=False),
         ], ws, env=env)
         self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
         rc_dis, res_dis, err_dis = _run_hook_fetch(ws, {
@@ -2094,6 +2117,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         p_imgs = _run([
             "node", str(cli), *handoff2["next_import_args"],
             "--data", json.dumps({
+                "decision": {"basis": "reply", "choice": "added", "quote": "已放入两张原型图与旧稿，只取图"},
                 "excluded": ["local:AR-design.md"],
                 "overrides": [
                     {"path": "dirA/pic.png", "usage": "images_only"},
@@ -2122,8 +2146,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         # 仅出版单选 -> waiting(source_empty)
         p_pub_only = _run([
             "node", str(cli), *handoff2["next_import_args"],
-            "--data", json.dumps({"items": [{"path": "local:local-eng.md", "usage": "publication_only"}],
-                                  "excluded": ["system:AR:AR90006", "system:SR:SR90006", "system:RR:RR90006"]}, ensure_ascii=False),
+            "--data", json.dumps({
+                "decision": {"basis": "reply", "choice": "subset", "quote": "只选本地件作出版查阅"},
+                "items": [{"path": "local:local-eng.md", "usage": "publication_only"}],
+                "excluded": ["system:AR:AR90006", "system:SR:SR90006", "system:RR:RR90006"],
+            }, ensure_ascii=False),
         ], ws, env=env)
         self.assertEqual(0, p_pub_only.returncode, p_pub_only.stdout + p_pub_only.stderr)
         rc_po, res_po, err_po = _run_hook_fetch(ws, {
@@ -2165,7 +2192,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         sd_ho = json.loads(p_sd_in.stdout)["confirmation_handoff"]
         p_sd_im = _run([
             "node", str(sd_cli), *sd_ho["next_import_args"],
-            "--data", json.dumps({"overrides": [{"path": "system:AR:AR90006", "usage": "images_only"}]}, ensure_ascii=False),
+            "--data", json.dumps({
+                "decision": {"basis": "origin", "choice": "subset", "quote": "AR 仅取图，以 SR 为工程正文"},
+                "overrides": [{"path": "system:AR:AR90006", "usage": "images_only"}],
+            }, ensure_ascii=False),
         ], ws_sysdoc)
         self.assertEqual(0, p_sd_im.returncode, p_sd_im.stdout + p_sd_im.stderr)
         sd_req = ws_sysdoc / "doc/features/AR90006/sd-req.json"
@@ -2269,7 +2299,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual(["SR/design.md"], direct_paths, st0["inventory"])
 
         # 确认导入（仍无 inbox/）-> selected_items 含 direct:SR/design.md 且不拼 inbox/ -> fetch-source 交付 direct/SR/design.md
-        p_imp0 = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        p_imp0 = _run([
+            "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "现有材料就是全部"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=env)
         self.assertEqual(0, p_imp0.returncode, p_imp0.stdout + p_imp0.stderr)
         imp0 = json.loads(p_imp0.stdout)
         sel0 = imp0["source_selection"]["selected_items"]
@@ -2312,7 +2346,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
 
         # 确认 ALIAS-1 后，外层仍传原生 locator="local:doc/features/ALIAS-1/inbox" 必须能正常匹配 sel.locator="ALIAS-1" 并排除 inbox/review/
         (alias_root / "inbox/.classify.json").write_text(json.dumps({"spec.md": "RR"}), encoding="utf-8")
-        p_al_imp = _run(["node", str(cli), "import", "--feature", "ALIAS-1", "--session-ref", alias_sess, "--json"], ws, env=env)
+        p_al_imp = _run([
+            "node", str(cli), "import", "--feature", "ALIAS-1", "--session-ref", alias_sess,
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "added", "quote": "已放入 inbox"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=env)
         self.assertEqual(0, p_al_imp.returncode, p_al_imp.stdout + p_al_imp.stderr)
         rc_al1, res_al1, err_al1 = _run_hook_fetch(ws, {
             "project_root": str(ws), "plugin_id": "devops", "locator": "local:doc/features/ALIAS-1/inbox",
@@ -2358,7 +2396,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         (inbox / "sup-a.md").write_text("# 补件 A\n\n补充条款 A。\n", encoding="utf-8")
         (inbox / "sup-b.md").write_text("# 补件 B\n\n补充条款 B。\n", encoding="utf-8")
         (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR"}), encoding="utf-8")
-        p_imp_all = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        p_imp_all = _run([
+            "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "added", "quote": "两份补件已放入"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=env)
         self.assertEqual(0, p_imp_all.returncode, p_imp_all.stdout + p_imp_all.stderr)
         rc2, res2, err2 = _run_hook_fetch(ws, {
             "project_root": str(ws), "plugin_id": "devops", "locator": fid,
@@ -2387,7 +2429,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         sample_docx = sorted(CAR_KEY_SUPP.glob("*.docx"))[0]
         shutil.copy2(sample_docx, inbox / "doc-src.docx")
         (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR", "doc-src.docx": "AR"}), encoding="utf-8")
-        p_docx_imp = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        p_docx_imp = _run([
+            "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "added", "quote": "已放入 Word"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=env)
         self.assertEqual(0, p_docx_imp.returncode, p_docx_imp.stdout + p_docx_imp.stderr)
         mat_now = json.loads((f_root / "AR/story-src/materials.json").read_text(encoding="utf-8"))
         docx_reading_rel = next(it["reading"]["path"] for it in mat_now["items"] if it["id"] == "local:doc-src.docx")
@@ -2404,7 +2450,7 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         (inbox / ".classify.json").write_text(json.dumps({"sup-a.md": "RR", "sup-b.md": "AR", "SR/design.md": "SR"}), encoding="utf-8")
         p_bare_amb = _run([
             "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
-            "--data", json.dumps({"excluded": ["SR/design.md"]}, ensure_ascii=False), "--json",
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "subset", "quote": "排除 SR/design.md"}, "excluded": ["SR/design.md"]}, ensure_ascii=False), "--json",
         ], ws, env=env)
         self.assertNotEqual(0, p_bare_amb.returncode, f"direct 与 local 同名裸键必须报错要求显式前缀：{p_bare_amb.stdout}")
         self.assertIn("direct:SR/design.md", p_bare_amb.stdout)
@@ -2415,7 +2461,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         # 明确排除 direct:SR/design.md -> 不进入 materialization
         p_ex_dir = _run([
             "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
-            "--data", json.dumps({"excluded": [{"path": "direct:SR/design.md", "reason": "本轮排除旧直放稿"}]}, ensure_ascii=False),
+            "--data", json.dumps({
+                "decision": {"basis": "reply", "choice": "subset", "quote": "排除直放旧稿"},
+                "excluded": [{"path": "direct:SR/design.md", "reason": "本轮排除旧直放稿"}],
+            }, ensure_ascii=False),
             "--json",
         ], ws, env=env)
         self.assertEqual(0, p_ex_dir.returncode, p_ex_dir.stdout + p_ex_dir.stderr)
@@ -2431,7 +2480,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual({"local-supplements/sup-a.md", "local-supplements/sup-b.md"}, {it["origin"]["name"] for it in mat3["items"]})
 
         # 重新入选 direct:SR/design.md 后篡改原稿 -> 触发 source_changed_after_confirmation
-        p_reinc = _run(["node", str(cli), "import", "--feature", fid, "--session-ref", sess, "--json"], ws, env=env)
+        p_reinc = _run([
+            "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "保留全部现有材料"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=env)
         self.assertEqual(0, p_reinc.returncode, p_reinc.stdout + p_reinc.stderr)
         (f_root / "SR/design.md").write_text(direct_body + "\n擅自修改。\n", encoding="utf-8")
         rc4, res4, err4 = _run_hook_fetch(ws, {
@@ -2475,7 +2528,11 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         # 清掉先前放的 inbox/note.md 避免未分类阻断
         if (rv_root / "inbox/note.md").exists():
             (rv_root / "inbox/note.md").unlink()
-        p_rv_imp = _run(["node", str(cli), "import", "--feature", rv_fid, "--session-ref", rv_sess, "--receipt", rv_rec_rel, "--json"], ws, env=env)
+        p_rv_imp = _run([
+            "node", str(cli), "import", "--feature", rv_fid, "--session-ref", rv_sess, "--receipt", rv_rec_rel,
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "用现有回执"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=env)
         self.assertEqual(0, p_rv_imp.returncode, p_rv_imp.stdout + p_rv_imp.stderr)
         (rv_root / "req-rv.json").write_text(json.dumps({
             "intake_context": {"session_ref": rv_sess, "user": {"id": "r1", "text": "开发 AR90006"}}

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 import path from 'node:path';
-import { extensionRoot, isValidFeatureId, resolveAuthorizedPath, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
+import { extensionRoot, isSystemRequirement, isValidFeatureId, resolveAuthorizedPath, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 import { resolveInitTarget, resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
 import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
 import { MaterialError, inspectInboxInventory } from './material-inventory.mjs';
@@ -140,8 +140,9 @@ function readRequestSessionRef(projectRoot, requestFile) {
   }
 }
 
-function buildConfirmationHandoff(projectRoot, feature, paths, { sessionRef = null, explicitReceipt = null, inventory = null, initMissing = [] } = {}) {
-  const inv = inventory ?? inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
+function buildConfirmationHandoff(projectRoot, feature, paths, {
+  sessionRef = null, explicitReceipt = null, requestFile = null, inventory = null, initMissing = [], mode = 'dev',
+} = {}) {
   let receiptInfo = null;
   let receiptError = null;
   let receiptCandidates = null;
@@ -155,23 +156,77 @@ function buildConfirmationHandoff(projectRoot, feature, paths, { sessionRef = nu
     else if (found.matches.length > 1) receiptCandidates = found.matches.map(m => m.project_path);
     else if (found.invalid.length) receiptError = found.invalid.map(i => `${i.path}（${i.reason}）`).join('；');
   }
+  const inv = inventory ?? inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot, receipt: receiptInfo });
+  const directItems = Array.isArray(inv.direct_items) ? inv.direct_items : [];
+  const inboxItems = Array.isArray(inv.items) ? inv.items : [];
+  const arrivedSystem = (receiptInfo?.items ?? []).map(it => ({
+    origin: it.origin, role: it.role, ticket: it.ticket, revision: it.revision, sha256: it.original_sha256, status: it.status,
+  }));
+  const pending = [...inboxItems.filter(it => it.state === 'pending'), ...directItems.filter(it => it.state === 'pending')];
+  const excluded = [...inboxItems.filter(it => it.state === 'excluded'), ...directItems.filter(it => it.state === 'excluded')];
+  const receiptMissing = receiptInfo?.missing ?? initMissing ?? [];
+  const absentOrFailed = receiptInfo?.absent_or_failed ?? [];
+  const missing = [...receiptMissing, ...inv.missing, ...inv.gaps];
+
+  const inboxRel = `${paths.featureRel}/inbox`;
+  const isUpdate = mode === 'update';
+  const opt1 = `材料已放进 ${inboxRel}/，请导入`;
+  const opt2 = isUpdate ? '现有材料就是全部，开始对比与修订' : '现有材料就是全部，开始需求分析';
+  const options = [
+    { number: 1, key: 'added', label: opt1 },
+    { number: 2, key: 'no_supplement', label: opt2 },
+  ];
+
+  const usableDirect = directItems.filter(it => it.state !== 'excluded' && it.state !== 'unknown');
+  const usableInbox = inboxItems.filter(it => it.state !== 'excluded' && it.state !== 'unknown');
+  const unknownItems = [...inboxItems, ...directItems].filter(it => it.state === 'unknown');
+  const hasGaps = missing.length > 0 || absentOrFailed.length > 0 || unknownItems.length > 0 || Boolean(receiptError);
+  const totalUsable = arrivedSystem.length + usableDirect.length + usableInbox.length;
+  const needSupplement = hasGaps || totalUsable === 0;
+  const gapSummaryParts = [];
+  if (totalUsable === 0) gapSummaryParts.push('当前尚无可用业务原件');
+  if (absentOrFailed.length) gapSummaryParts.push(`系统缺项 ${absentOrFailed.map(x => x.role || x.origin).filter(Boolean).join('、')}`);
+  if (receiptMissing.length) gapSummaryParts.push(`取材缺口 ${receiptMissing.length} 项`);
+  if (inv.missing.length) gapSummaryParts.push(`已登记原件缺失 ${inv.missing.length} 项`);
+  if (inv.gaps.length || unknownItems.length) gapSummaryParts.push(`待核不可读或异常件 ${Math.max(inv.gaps.length, unknownItems.length)} 项`);
+  if (receiptError) gapSummaryParts.push('系统回执待核');
+
+  const recommend = needSupplement
+    ? { number: 1, key: 'added', reason: gapSummaryParts.join('，') || '存在材料缺口，建议补充后导入' }
+    : { number: 2, key: 'no_supplement', reason: pending.length ? '现有材料已齐备，导入待处理件后即可直接进入下一步' : '现有材料已齐备且无缺口，可直接进入下一步' };
+
+  const arrivedParts = [];
+  if (arrivedSystem.length) arrivedParts.push(`系统件 ${arrivedSystem.length} 份（${arrivedSystem.map(x => x.origin).join('、')}）`);
+  if (usableDirect.length) arrivedParts.push(`本地直放原稿 ${usableDirect.length} 份（${usableDirect.map(x => x.path).join('、')}）`);
+  if (usableInbox.length) {
+    const inboxPend = usableInbox.filter(x => x.state === 'pending').length;
+    arrivedParts.push(`收件箱 ${usableInbox.length} 份${inboxPend ? `（含待导入 ${inboxPend} 份）` : ''}`);
+  }
+  const summaryLine = `${feature} 材料盘点：${arrivedParts.length ? `已发现${arrivedParts.join('，')}` : '当前未发现可用业务材料'}；${hasGaps ? `缺口：${gapSummaryParts.join('；')}。` : '当前未见阻断缺口。'}`;
+  const userPrompt = `${summaryLine}\n\n1. ${opt1}\n2. ${opt2}\n\n推荐：${recommend.number}（${recommend.reason}）`;
+
   const nextArgs = ['import', '--feature', feature];
+  if (requestFile) nextArgs.push('--request-file', requestFile);
   if (sessionRef) nextArgs.push('--session-ref', sessionRef);
   if (receiptInfo?.project_path) nextArgs.push('--receipt', receiptInfo.project_path);
   nextArgs.push('--json');
-  const receiptMissing = receiptInfo?.missing ?? initMissing ?? [];
+
   return {
     session_ref: sessionRef,
     user_id: sessionRef ? parseSessionUserId(sessionRef) : null,
-    inbox_rel: `${paths.featureRel}/inbox`,
+    inbox_rel: inboxRel,
     receipt_path: receiptInfo?.project_path ?? null,
     ...(receiptCandidates ? { receipt_ambiguous: receiptCandidates } : {}),
     ...(receiptError ? { receipt_error: receiptError } : {}),
-    arrived_system: (receiptInfo?.items ?? []).map(it => ({ origin: it.origin, role: it.role, ticket: it.ticket, revision: it.revision, sha256: it.original_sha256, status: it.status })),
-    inbox_items: inv.items,
-    pending: inv.items.filter(it => it.state === 'pending'),
-    excluded: inv.items.filter(it => it.state === 'excluded'),
-    missing: [...receiptMissing, ...inv.missing, ...inv.gaps],
+    arrived_system: arrivedSystem,
+    direct_items: directItems,
+    inbox_items: inboxItems,
+    pending,
+    excluded,
+    missing,
+    options,
+    recommend,
+    user_prompt: userPrompt,
     next_import_args: nextArgs,
   };
 }
@@ -213,25 +268,121 @@ function handleInit(projectRoot, feature, values, jsonMode) {
   return res.ok ? 0 : 1;
 }
 
-function handleImport(projectRoot, feature, paths, flags, values, jsonMode) {
+const INVENTORY_ALLOWED_KEYS = new Set(['operation', 'mode', 'locator', 'session_ref', 'receipt']);
+
+function handleInventoryOperation(projectRoot, feature, paths, { data, flags, values, explicitRequest }) {
+  if (flags.has('--meeting-corrections') || values.has('--retire') || values.has('--scope') || values.has('--preview')) {
+    return fail('conflicting_import_operation', 'operation:"inventory" 不可与 --preview / --retire / --meeting-corrections / --scope 同时使用');
+  }
+  const extraKeys = Object.keys(data).filter(k => !INVENTORY_ALLOWED_KEYS.has(k));
+  if (extraKeys.length) {
+    return fail('conflicting_import_operation', `operation:"inventory" 仅执行盘点，不得携带选用或确认字段：${extraKeys.join('、')}`);
+  }
+  const mode = data.mode ?? 'dev';
+  if (mode !== 'dev' && mode !== 'update') {
+    return fail('invalid_import_operation', `operation:"inventory" 的 mode 仅支持 dev 或 update，收到：${mode}`);
+  }
+  const reqSessionRef = explicitRequest ? readRequestSessionRef(projectRoot, explicitRequest) : null;
+  const cliSessionRef = values.get('--session-ref') || (typeof data.session_ref === 'string' && data.session_ref.trim() ? data.session_ref.trim() : null);
+  if (reqSessionRef && cliSessionRef && reqSessionRef !== cliSessionRef) {
+    return fail('session_ref_mismatch', `--session-ref（${cliSessionRef}）与原请求起始引用（${reqSessionRef}）不一致`);
+  }
+  const sessionRef = reqSessionRef || cliSessionRef || null;
+  if (sessionRef && !parseSessionUserId(sessionRef)) {
+    return fail('invalid_session_ref', `起始引用格式无效（须含 #<消息ID>）：${sessionRef}`);
+  }
+  let explicitReceipt = values.get('--receipt') || (typeof data.receipt === 'string' && data.receipt.trim() ? data.receipt.trim() : null);
+  let verifiedReceipt = null;
+  let acqMissing = [];
+
+  if (isSystemRequirement(feature)) {
+    if (explicitReceipt) {
+      const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt, { expectedSessionRef: sessionRef });
+      if (!checked.ok) return fail('invalid_receipt', checked.error, explicitReceipt);
+      verifiedReceipt = checked.receipt;
+    } else if (sessionRef) {
+      const found = findMatchingBatchReceipts(projectRoot, paths.featureRoot, feature, sessionRef);
+      if (found.invalid.length) {
+        return fail('invalid_receipt', `匹配的系统回执不可用：${found.invalid.map(i => `${i.path}（${i.reason}）`).join('；')}`);
+      }
+      if (found.matches.length === 1) {
+        verifiedReceipt = found.matches[0];
+        explicitReceipt = verifiedReceipt.project_path;
+      } else if (found.matches.length > 1) {
+        return fail('receipt_ambiguous', `当前会话存在多份本单系统回执（${found.matches.map(m => m.project_path).join('、')}），请显式传 --receipt 指定`);
+      } else {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const destAbs = resolveAuthorizedPath(projectRoot, [projectRoot], path.join(paths.featureRoot, 'materials', `batch-${stamp}`));
+        const acqRes = acquire(
+          { projectRoot, feature, locator: feature, kind: 'system' },
+          destAbs,
+          { allowedRoots: [projectRoot], saveBatchReceipt: true, sessionRef },
+        );
+        acqMissing = acqRes.missing ?? [];
+        if (acqRes.batch_receipt_path) {
+          explicitReceipt = acqRes.batch_receipt_path;
+          const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt, { expectedSessionRef: sessionRef });
+          if (checked.ok) verifiedReceipt = checked.receipt;
+        } else if (!acqRes.ok) {
+          return fail(acqRes.reason || 'source_fetch_failed', acqRes.unlock_condition || '外部取材失败', '', {
+            operation: 'inventory',
+            feature,
+            reason: acqRes.reason || 'source_fetch_failed',
+            unlock_condition: acqRes.unlock_condition || '外部取材失败',
+          });
+        }
+      }
+    }
+  }
+
+  const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot, receipt: verifiedReceipt });
+  const confirmation_handoff = buildConfirmationHandoff(projectRoot, feature, paths, {
+    sessionRef,
+    explicitReceipt,
+    requestFile: explicitRequest,
+    inventory,
+    initMissing: acqMissing,
+    mode,
+  });
+  return { ok: true, operation: 'inventory', feature, inventory, confirmation_handoff };
+}
+
+function handleImport(projectRoot, feature, paths, flags, values, jsonMode, explicitRequest = null) {
   if (values.has('--caption-image') || flags.has('--caption-image') || values.has('--caption') || values.has('--unused') || flags.has('--used')) {
     throw new MaterialError('import 不支持 --caption-image / --caption / --unused / --used 参数：原型行为与范围归属由设计与采用来源体现');
   }
+  const selectionData = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : null;
+  if (selectionData !== null && (typeof selectionData !== 'object' || Array.isArray(selectionData))) {
+    return fail('invalid_data', '--data 参数必须是 JSON 对象');
+  }
+  if (selectionData && Object.hasOwn(selectionData, 'operation')) {
+    if (selectionData.operation !== 'inventory') {
+      return fail('invalid_import_operation', `不支持的 import operation：${selectionData.operation}`);
+    }
+    return handleInventoryOperation(projectRoot, feature, paths, { data: selectionData, flags, values, explicitRequest });
+  }
   if (flags.has('--meeting-corrections')) {
+    if (selectionData) return fail('conflicting_import_operation', '--meeting-corrections 不可与 --data 同时使用');
     emit(applyMeetingCorrections(projectRoot, feature, { meeting: values.get('--meeting') || null }), jsonMode);
     return 0;
   }
   if (values.get('--retire')) {
+    if (selectionData) return fail('conflicting_import_operation', '--retire 不可与 --data 同时使用');
     emit(retireSource(projectRoot, feature, values.get('--retire')), jsonMode);
     return 0;
   }
   if (values.get('--scope')) {
+    if (selectionData) return fail('conflicting_import_operation', '--scope 不可与 --data 同时使用');
     const wanted = readJsonArg(values.get('--scope'), projectRoot);
     emit(materializeScope(projectRoot, feature, wanted, { blueprintId: values.get('--blueprint') || feature, componentId: values.get('--component') || null }), jsonMode);
     return 0;
   }
-  const selectionData = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : null;
-  const sessionRef = values.get('--session-ref') || (values.get('--request-file') ? readRequestSessionRef(projectRoot, values.get('--request-file')) : null);
+  const reqSessionRef = explicitRequest ? readRequestSessionRef(projectRoot, explicitRequest) : null;
+  const cliSessionRef = values.get('--session-ref') || null;
+  if (reqSessionRef && cliSessionRef && reqSessionRef !== cliSessionRef) {
+    return fail('session_ref_mismatch', `--session-ref（${cliSessionRef}）与原请求起始引用（${reqSessionRef}）不一致`);
+  }
+  const sessionRef = cliSessionRef || reqSessionRef;
   const receiptPath = values.get('--receipt') || null;
   try {
     return importSources(projectRoot, feature, { selectionData, sessionRef, receiptPath });
@@ -334,7 +485,7 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
   return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead?.admitted === true };
 }
 
-function buildUpdateHostContext(projectRoot, feature, paths, ctx) {
+function readUpdateHostBundle(projectRoot, feature, paths, ctx) {
   let designRead = null;
   if (fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'))) {
     try { designRead = readBlueprint(projectRoot, feature, 'draft'); } catch { designRead = null; }
@@ -351,7 +502,7 @@ function buildUpdateHostContext(projectRoot, feature, paths, ctx) {
   const sameEditionVerified = Boolean(
     pub?.review_required === true && comp?.complete === true && draftMatches === true && reviewStatus === 'ready',
   );
-  return {
+  const hostContext = {
     request_file: reqFile,
     subject_id: ctx?.row?.subject_id ?? ctx?.subject_id ?? feature,
     ambiguous_request: ctx?.ok === false && ctx?.reason === 'ambiguous_request',
@@ -368,6 +519,7 @@ function buildUpdateHostContext(projectRoot, feature, paths, ctx) {
     recorded_draft_sha256: recordedDocSha,
     draft_sha256_matches: draftMatches,
   };
+  return { hostContext, designRead };
 }
 
 function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
@@ -379,22 +531,34 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
   const candidatePath = values.get('--candidate') || null;
   const data = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : {};
   switch (action) {
-    case 'inputs': return updateInputs(paths, id, values.get('--request'), data);
-    case 'prepare': return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, renumber, candidatePath });
-    case 'status': {
-      if (id) return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef });
-      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
+    case 'inputs': {
+      const { hostContext } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
       const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
+      return updateInputs(paths, id, values.get('--request'), data, { hostContext, inventory, receiptPath, sessionRef });
+    }
+    case 'prepare': {
+      const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
+      return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, renumber, candidatePath, inventory });
+    }
+    case 'status': {
+      const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
+      if (id) return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, inventory });
+      const { hostContext, designRead } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
       let adoptedMaterials = null;
       if (fs.existsSync(paths.materialsPath)) {
         const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : null;
-        try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { storyText, featureRoot: paths.featureRoot }); } catch { adoptedMaterials = null; }
+        try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText, featureRoot: paths.featureRoot }); } catch { adoptedMaterials = null; }
       }
-      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef });
+      const confirmationHandoff = (sessionRef || receiptPath)
+        ? buildConfirmationHandoff(projectRoot, feature, paths, {
+          sessionRef, explicitReceipt: receiptPath, requestFile: values.get('--request-file') || null, inventory, mode: 'update',
+        })
+        : null;
+      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef, confirmationHandoff });
     }
     case 'feedback': return updateFeedback(paths, id, data);
     case 'apply': {
-      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
+      const { hostContext } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
       return updateApply(paths, id, {
         candidatePath: candidatePath || data.author_candidate || null,
         baseSha: data.base_sha256 || null,
@@ -404,7 +568,7 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
     case 'restore': return updateRestore(paths, id);
     case 'close': {
       const result = updateClose(paths, id, data);
-      const hostContext = buildUpdateHostContext(projectRoot, feature, paths, ctx);
+      const { hostContext } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
       const hasEffectiveBehaviorChange = (result.opinions ?? []).some(o =>
         o.kind === 'behavior' && (o.decision?.outcome === 'accepted' || o.pending || Boolean(o.conflict && o.decision?.outcome !== 'retained' && o.decision?.outcome !== 'equivalent')));
       const storyModified = Boolean(result.ownedAfter && Object.hasOwn(result.ownedAfter, 'AR/story.md'));
@@ -484,6 +648,9 @@ async function run() {
     });
   }
   if (cmd === 'import' && values.has('--preview')) {
+    if (values.has('--data') || flags.has('--meeting-corrections') || values.has('--retire') || values.has('--scope')) {
+      return fail('conflicting_import_operation', '--preview 不可与 --data / --retire / --meeting-corrections / --scope 同时使用');
+    }
     return previewSource(path.resolve(projectRoot, values.get('--preview')));
   }
   if (!feature) return fail('missing_feature', '请指定 --feature 或取件目录');
@@ -503,7 +670,7 @@ async function run() {
     if (fs.existsSync(paths.legacyFlowPath)) {
       return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
     }
-    return handleImport(projectRoot, feature, paths, flags, values, jsonMode);
+    return handleImport(projectRoot, feature, paths, flags, values, jsonMode, explicitRequest);
   }
 
   const explicitRequest = values.get('--request-file') || null;

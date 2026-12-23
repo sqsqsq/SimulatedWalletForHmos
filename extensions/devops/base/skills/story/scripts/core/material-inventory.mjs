@@ -20,6 +20,31 @@ export const DIRECT = { 'RR/prd.md': 'RR', 'SR/design.md': 'SR', 'AR/design.md':
 export const DRAFT_CLS = { 'RR/prd.md': 'RR', 'SR/design.md': 'SR', 'AR/design.md': 'AR', 'AR/story-src/upstream.md': 'AR', 'assets/ux/README.md': 'UX' };
 export const GEN_MARK = '<!-- 本文件由 story-cli import 按收件箱与已取得的系统材料生成；直接改了它，导入时登记为直接原文、不再覆盖 -->';
 
+const DECISION_CHOICES = {
+  origin: new Set(['use_current', 'subset']),
+  reply: new Set(['added', 'no_supplement', 'subset']),
+};
+
+/** 校验本轮材料范围确认决策（固定 schema：{ basis: "origin"|"reply", choice, quote }）。 */
+export function validateSelectionDecision(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, error: 'decision 必须是包含 basis、choice、quote 的 JSON 对象' };
+  }
+  const basis = typeof raw.basis === 'string' ? raw.basis.trim() : '';
+  const choice = typeof raw.choice === 'string' ? raw.choice.trim() : '';
+  const quote = typeof raw.quote === 'string' ? raw.quote.trim() : '';
+  if (!Object.hasOwn(DECISION_CHOICES, basis)) {
+    return { ok: false, error: `decision.basis 非法（${basis || '缺失'}），仅允许 origin 或 reply` };
+  }
+  if (!DECISION_CHOICES[basis].has(choice)) {
+    return { ok: false, error: `decision.choice（${choice || '缺失'}）与 basis=${basis} 不匹配（允许 ${[...DECISION_CHOICES[basis]].join(' / ')}）` };
+  }
+  if (!quote) {
+    return { ok: false, error: 'decision.quote 不能为空，请填写用户确认原话' };
+  }
+  return { ok: true, decision: { basis, choice, quote } };
+}
+
 export class MaterialError extends Error {
   constructor(message, details = null) {
     super(message);

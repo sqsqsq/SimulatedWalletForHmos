@@ -12,7 +12,7 @@ import {
   CLASSES, DIRECT, DRAFT_CLS, GEN_MARK, IMG_EXTS, MD_EXTS, MaterialError, SYS_ROLES,
   cmpStr, computeMaterialBasisFromDoc, demote, derivedName, detectGeneratedArtifact, fileDigest, isLocalRef, isTextUtf8,
   keptPath, nowIso, posix, readMaterialManifest, readPath, relinkMd, reroot, runDocxSvg,
-  safeLabel, scanDirectOriginals, scanInbox, storedName, writeOnce,
+  safeLabel, scanDirectOriginals, scanInbox, storedName, validateSelectionDecision, writeOnce,
 } from './material-inventory.mjs';
 import {
   findMatchingBatchReceipts, parseSessionUserId, readVerifiedBatchReceipt,
@@ -160,21 +160,43 @@ function missingMdImageProblems(key, full, keyMap, manifestItems) {
 
 const VALID_USAGES = new Set(['engineering', 'publication_only', 'images_only', 'excluded']);
 
+const SELECTION_FIELDS = ['items', 'overrides', 'usage_overrides', 'excluded', 'image_decisions', 'locator', 'user_id', 'confirmed_at'];
+
 function resolveSelectionAssembly(
   projectRoot,
   feature,
   featureDir,
   { selectionData = null, sessionRef: cliSessionRef = null, receiptPath: cliReceiptPath = null },
-  { keyMap, directMap, receipts, classify },
+  { keyMap, directMap, receipts, classify, manifest },
   problems,
 ) {
-  const hasSelectionIntent = Boolean(selectionData || cliSessionRef || cliReceiptPath);
-  if (!hasSelectionIntent) return null;
   if (selectionData !== null && (typeof selectionData !== 'object' || Array.isArray(selectionData))) {
     problems.push('--data 选择参数必须是 JSON 对象');
     return null;
   }
   const data = selectionData ?? {};
+  const hasDecision = Object.hasOwn(data, 'decision');
+  const hasSelectionFields = SELECTION_FIELDS.some(k => Object.hasOwn(data, k));
+  if (!hasDecision && !hasSelectionFields) {
+    if (cliReceiptPath) {
+      const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, String(cliReceiptPath).trim(), {
+        expectedSessionRef: cliSessionRef ? String(cliSessionRef).trim() : null,
+      });
+      if (!checked.ok) problems.push(checked.error);
+    }
+    // 未传 decision 时普通整理绝不形成或刷新 notes.source_selection（裸 --session-ref 不代签）
+    return null;
+  }
+  if (!hasDecision) {
+    problems.push('确认本轮材料范围必须显式提供 --data.decision（{ basis: "origin"|"reply", choice, quote }）');
+    return null;
+  }
+  const decCheck = validateSelectionDecision(data.decision);
+  if (!decCheck.ok) {
+    problems.push(`--data.${decCheck.error}`);
+    return null;
+  }
+  const decision = decCheck.decision;
   const sessionRef = String(cliSessionRef ?? data.session_ref ?? '').trim();
   const derivedUserId = parseSessionUserId(sessionRef);
   const explicitUserId = typeof data.user_id === 'string' && data.user_id.trim() ? data.user_id.trim() : '';
@@ -187,6 +209,16 @@ function resolveSelectionAssembly(
   }
   if (!locator.startsWith('local:') && locator !== feature) {
     problems.push(`来源确认单号（${locator}）与当前单号（${feature}）不符`);
+  }
+  if (decision.choice === 'added' && keyMap.size === 0) {
+    const hasNewDirect = [...directMap.entries()].some(([rel, d]) => {
+      const cur = (manifest?.items ?? []).find(it => it.id === `direct:${rel}`);
+      return !cur || cur.source?.sha256 !== d.sha;
+    });
+    if (!hasNewDirect) {
+      const inboxRel = `${relDisplay(projectRoot, featureDir)}/inbox`;
+      problems.push(`用户选择已放入新材料，但 ${inboxRel}/ 中未发现待导入文件；请核实文件已放入该目录或按实际意愿选择“现有材料就是全部”`);
+    }
   }
 
   let verifiedReceipt = null;
@@ -402,6 +434,7 @@ function resolveSelectionAssembly(
     locator,
     session_ref: sessionRef,
     user_id: userId,
+    decision,
     confirmed_at: typeof data.confirmed_at === 'string' && data.confirmed_at.trim() ? data.confirmed_at.trim() : nowIso(),
     receipt: verifiedReceipt,
     selected_entries: normalizedSelected,
@@ -468,7 +501,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
   const verifiedSelection = resolveSelectionAssembly(
     projectRoot, feature, featureDir,
     { selectionData, sessionRef, receiptPath },
-    { keyMap, directMap, receipts, classify },
+    { keyMap, directMap, receipts, classify, manifest },
     problems,
   );
   if (problems.length) {
@@ -805,6 +838,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
         locator: verifiedSelection.locator,
         session_ref: verifiedSelection.session_ref,
         user_id: verifiedSelection.user_id,
+        decision: verifiedSelection.decision,
         confirmed_at: verifiedSelection.confirmed_at,
         ...(verifiedSelection.receipt ? { receipt: verifiedSelection.receipt } : {}),
         selected_items: selectedItems,
@@ -820,7 +854,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     return {
       ok: true, feature, digest: manifest.digest, material_basis: materialBasis, inventory_path: inventoryPath,
       imported, reused, meetings, drafts, held, ...(heldDetails.length ? { held_details: heldDetails } : {}), direct,
-      ...(manifest.notes?.source_selection ? { source_selection: manifest.notes.source_selection } : {}),
+      ...(verifiedSelection && manifest.notes?.source_selection ? { source_selection: manifest.notes.source_selection } : {}),
     };
   } catch (err) {
     if (err instanceof MaterialError) {
