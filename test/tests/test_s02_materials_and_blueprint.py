@@ -1058,22 +1058,23 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertNotEqual(0, p_reclass.returncode, "--retire 后不得借同键强改类别")
         self.assertIn("已作为 RR 导入", p_reclass.stdout)
 
-        # 7) feature-paths.mjs resolveBusinessRoot 将受管 output_root 与单号分开并拦截越界与联接逃逸
+        # 7) feature-paths.mjs resolveProjectPaths + resolveAuthorizedPath 将受管 output_root 与单号分开并拦截越界与联接逃逸（resolveBusinessRoot 与 fetchedPath 已退场）
         paths_mjs = (ws / "doc/extensions/devops/base/hooks/shared/feature-paths.mjs").resolve().as_uri()
         probe = (
-            "const { resolveBusinessRoot } = await import(process.argv[1]);"
+            "const fp = await import(process.argv[1]);"
             "const root = process.argv[2];"
-            "const direct = resolveBusinessRoot(root, { feature: 'AR1', outputRoot: 'doc/reports/direct-req-1' });"
+            "const direct = fp.resolveProjectPaths(root, 'AR1', { outputRoot: 'doc/reports/direct-req-1' });"
             "let escaped = false, junctionEscaped = false;"
-            "try { resolveBusinessRoot(root, { feature: 'AR1', outputRoot: '../outside' }); } catch { escaped = true; }"
-            "try { resolveBusinessRoot(root, { feature: 'AR1', outputRoot: 'framework/harness/reports/req-1' }); } catch { junctionEscaped = true; }"
-            "console.log(JSON.stringify({ kind: direct.kind, rel: direct.businessRel, escaped, junctionEscaped }));"
+            "try { fp.resolveProjectPaths(root, 'AR1', { outputRoot: '../outside' }); } catch { escaped = true; }"
+            "try { fp.resolveProjectPaths(root, 'AR1', { outputRoot: 'framework/harness/reports/req-1' }); } catch { junctionEscaped = true; }"
+            "console.log(JSON.stringify({ rel: direct.featureRel, hasRetiredFn: 'resolveBusinessRoot' in fp, hasFetched: 'fetchedPath' in direct || 'fetchedRel' in direct, escaped, junctionEscaped }));"
         )
         p_bus = _run(["node", "--input-type=module", "-e", probe, paths_mjs, str(ws)], ws)
         self.assertEqual(0, p_bus.returncode, p_bus.stdout + p_bus.stderr)
         bus = json.loads(p_bus.stdout)
-        self.assertEqual("output_root", bus["kind"])
         self.assertEqual("doc/reports/direct-req-1", bus["rel"])
+        self.assertFalse(bus["hasRetiredFn"], "零生产调用的 resolveBusinessRoot 必须退场")
+        self.assertFalse(bus["hasFetched"], "零消费的 fetchedPath/fetchedRel 必须退场")
         self.assertTrue(bus["escaped"])
         self.assertTrue(bus["junctionEscaped"])
 

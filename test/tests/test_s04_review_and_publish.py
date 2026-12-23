@@ -703,6 +703,307 @@ class NativePublication(unittest.TestCase):
         finally:
             adapter_file.write_bytes(adapter_backup)
 
+    def test_s16_public_publication_status_ref_evidence_error_and_blueprint_admission(self):
+        """S16：蓝图准入三态区分、#fragment 整文件摘要、引用证据异常不吞错与 [text][ref] 识别、M-5 公开 --publication-status 接线与换图阻断。"""
+        from test_figure_view import svg
+        from test_knowledge_task import BLUEPRINT
+        import yaml
+
+        root, sys_dir, tdir, home, session = self._setup_system_repo("AR19", b"Remote Original S16")
+        env = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(sys_dir), "CLAUDE_CONFIG_DIR": str(home)}
+        svg1 = svg()
+        self._set_binding(root, "story-policy", True)
+        self._confirm_ar(root, "AR19", f"{session}#m_local_1", env)
+
+        # 1) 建立带 [图1][fig1] 引用式链接的已审本地稿
+        harness = root / "framework" / "harness"
+        build_script = r"""
+          const auto = utils('automatic-request');
+          const pub = utils('design-publication');
+          const wb = utils('phase-write-boundary');
+          const cfg = JSON.parse(args[0]);
+          (async () => {
+            const prep = await auto.prepareDesignRequestWithSource({
+              projectRoot, frameworkRoot, blueprintId: 'AR19',
+              sessionRef: cfg.session + '#m_local_1',
+              fixedScale: 'trivial',
+              designIntent: { user_id: 'm_local_1', publication: 'local', source: { plugin_id: 'devops', locator: 'AR19' } },
+            });
+            const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');
+            const runtimeDir = path.join(projectRoot, 'doc', 'reports', 'rt-s16');
+            const makeInv = (role, output, guard) => {
+              const id = `${role}-${Date.now()}-${Math.random().toString(16).slice(2,6)}`;
+              const rdir = path.join(runtimeDir, 'phases', role, id); fs.mkdirSync(rdir, { recursive: true });
+              const rep = path.join(rdir, 'report.md'); fs.writeFileSync(rep, output, 'utf8');
+              const postSnapshot = wb.capturePhaseInvocationSnapshot(guard.resolution, guard.options);
+              return { ok: true, started: true, output, invokeId: id, providerSessionId: `sess-${role}`,
+                reportRef: path.relative(projectRoot, rep).split(path.sep).join('/'),
+                preSnapshot: guard.pre, postSnapshot };
+            };
+            let w = null;
+            const author = async (_i, guard) => {
+              const outRoot = path.resolve(projectRoot, guard.storyScope.outputRoot);
+              const pubDir = path.join(outRoot, 'AR', 'figures', 'publish');
+              const srcDir = path.join(outRoot, 'AR', 'story-src', 'figures');
+              fs.mkdirSync(pubDir, { recursive: true }); fs.mkdirSync(srcDir, { recursive: true });
+              fs.writeFileSync(path.join(pubDir, 'f1.svg'), cfg.svg1, 'utf8');
+              fs.writeFileSync(path.join(srcDir, 'f1.svg'), cfg.svg1, 'utf8');
+              const storyFile = path.resolve(projectRoot, guard.storyScope.document);
+              fs.mkdirSync(path.dirname(storyFile), { recursive: true });
+              fs.writeFileSync(storyFile, cfg.draft + '\n\n参考图如下：![主流程][fig1]\n\n[fig1]: figures/publish/f1.svg\n', 'utf8');
+              const rel = p => path.relative(projectRoot, p).split(path.sep).join('/');
+              w = { doc: guard.storyScope.document, f1: rel(path.join(pubDir, 'f1.svg')), s1: rel(path.join(srcDir, 'f1.svg')) };
+              return makeInv('design-publication-author', JSON.stringify({
+                status: 'ready', document: w.doc,
+                resources: [w.f1],
+                editor_sources: [{ resource: w.f1, source: w.s1 }],
+                view_paths: [w.f1],
+              }), guard);
+            };
+            const verifier = async (_i, guard) => makeInv('design-publication-verifier', JSON.stringify({
+              status: 'ready', findings: [],
+              observations: [
+                { subject: w.doc + '#mermaid-1', basis: 'source', evidence: [w.doc + '#mermaid-1'], finding: '核对 Mermaid 源正确。' },
+                { subject: w.f1, basis: 'source', evidence: [w.f1, w.s1], finding: '核对 f1.svg 与同版图源正确。' },
+              ],
+            }), guard);
+            const res = await pub.deliverDesignPublication({ projectRoot, frameworkRoot, blueprintId: 'AR19', requestFile: rf }, 'direct', author, runtimeDir, verifier);
+            console.log(JSON.stringify({ res, requestFile: rf, f1: w.f1, doc: w.doc }));
+          })();
+        """
+        p_build = subprocess.run(
+            ["node", "-r", "ts-node/register/transpile-only", "-e",
+             "const [projectRoot, ...args] = process.argv.slice(1);"
+             "const frameworkRoot = projectRoot + '/framework';"
+             "const fs = require('node:fs'), path = require('node:path');"
+             "const utils = name => require('./scripts/utils/' + name + '.ts');\n" + build_script,
+             str(root), json.dumps({"session": str(session), "draft": DRAFT, "svg1": svg1})],
+            cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, p_build.returncode, p_build.stdout + p_build.stderr)
+        built = json.loads(p_build.stdout.strip().splitlines()[-1])
+        self.assertEqual("local", built["res"]["status"], built)
+        rf = built["requestFile"]
+        doc_abs = root / built["doc"]
+        f1_abs = root / built["f1"]
+
+        # 2) M-5 公开 --publication-status 同版通过 & [text][ref] 引用式资源被 storyRequiresArchiveReferenceEvidence 准确识别
+        fa_url = (root / "doc/extensions/devops/base/hooks/shared/framework-access.mjs").resolve().as_uri()
+        p_ok_probe = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const fa = await import(process.argv[1]);"
+             "const root = process.argv[2], rf = process.argv[3];"
+             "const m = fa.readManagedDesignRequest(root, { blueprintId: 'AR19', requestFile: rf });"
+             "const ps = fa.readPublicPublicationStatus(root, { requestFile: rf, blueprintId: 'AR19', fresh: true });"
+             "console.log(JSON.stringify({ reqRef: m.requires_reference_evidence, refErr: m.reference_evidence_error, ps }));",
+             fa_url, str(root), rf],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+        )
+        self.assertEqual(0, p_ok_probe.returncode, p_ok_probe.stdout + p_ok_probe.stderr)
+        ok_probe = json.loads(p_ok_probe.stdout)
+        self.assertTrue(ok_probe["reqRef"], "引用式链接 [主流程][fig1] 必须被识别为需要引用证据")
+        self.assertIsNone(ok_probe["refErr"])
+        self.assertTrue(ok_probe["ps"]["ok"], ok_probe["ps"])
+        self.assertTrue(ok_probe["ps"]["publication"]["review"]["required"])
+        self.assertTrue(ok_probe["ps"]["publication"]["review"]["current"])
+        self.assertTrue(ok_probe["ps"]["publication"]["complete"])
+
+        p_chk_ok = subprocess.run(
+            ["node", CLI, "check", "--feature", "AR19", "--request-file", rf, "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        chk_ok = json.loads(p_chk_ok.stdout)
+        self.assertTrue(chk_ok["host_review_verified"], chk_ok)
+        self.assertTrue(chk_ok["host_accepted"], chk_ok)
+
+        # 3) 同名图换版（历史 review.verdict 仍为 ready 但 review.current 变为 false）-> 独立归档阻断、check 标未通过
+        orig_f1 = f1_abs.read_bytes()
+        f1_abs.write_text(svg1.replace("400", "460"), encoding="utf8")
+        try:
+            p_pub_chg = subprocess.run(
+                ["node", CLI, "publish", "--feature", "AR19", "--archive", "--request-file", rf, "--json"],
+                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertNotEqual(0, p_pub_chg.returncode, p_pub_chg.stdout)
+            pub_chg = json.loads(p_pub_chg.stdout)
+            self.assertEqual("review_required", pub_chg["reason"], pub_chg)
+            self.assertEqual(b"Remote Original S16", (tdir / "design.md").read_bytes(), "换图未重审严禁外写远端")
+
+            p_chk_chg = subprocess.run(
+                ["node", CLI, "check", "--feature", "AR19", "--request-file", rf, "--json"],
+                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            chk_chg = json.loads(p_chk_chg.stdout)
+            self.assertEqual("ready", chk_chg["host_review_status"], chk_chg)
+            self.assertFalse(chk_chg["host_review_verified"], chk_chg)
+        finally:
+            f1_abs.write_bytes(orig_f1)
+
+        # 4) 归档前篡改磁盘 AR/story.md 触发 storyRequiresArchiveReferenceEvidence 异常 -> 返回 null + error（严禁吞错为 false）且阻断归档
+        orig_doc = doc_abs.read_bytes()
+        doc_abs.write_bytes(orig_doc + b"\n# tampered before archive\n")
+        try:
+            p_err_probe = subprocess.run(
+                ["node", "--input-type=module", "-e",
+                 "const fa = await import(process.argv[1]);"
+                 "const m = fa.readManagedDesignRequest(process.argv[2], { blueprintId: 'AR19', requestFile: process.argv[3] });"
+                 "console.log(JSON.stringify({ reqRef: m.requires_reference_evidence, refErr: m.reference_evidence_error }));",
+                 fa_url, str(root), rf],
+                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, p_err_probe.returncode, p_err_probe.stderr)
+            err_probe = json.loads(p_err_probe.stdout)
+            self.assertIsNone(err_probe["reqRef"], "异常绝不可吞错成 false")
+            self.assertTrue(err_probe["refErr"], err_probe)
+
+            p_pub_tamper = subprocess.run(
+                ["node", CLI, "publish", "--feature", "AR19", "--archive", "--request-file", rf, "--json"],
+                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertNotEqual(0, p_pub_tamper.returncode)
+            self.assertIn(json.loads(p_pub_tamper.stdout)["reason"], ("review_required", "reference_evidence_unverified"))
+            self.assertEqual(b"Remote Original S16", (tdir / "design.md").read_bytes())
+        finally:
+            doc_abs.write_bytes(orig_doc)
+
+        # 5) 损坏 request.json -> readPublicPublicationStatus 返回 ok:false, status:'FAIL'
+        req_abs = root / rf
+        orig_req = req_abs.read_bytes()
+        req_abs.write_text("{corrupt-json", encoding="utf8")
+        try:
+            p_fail_ps = subprocess.run(
+                ["node", "--input-type=module", "-e",
+                 "const fa = await import(process.argv[1]);"
+                 "console.log(JSON.stringify(fa.readPublicPublicationStatus(process.argv[2], { requestFile: process.argv[3], fresh: true })));",
+                 fa_url, str(root), rf],
+                cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, p_fail_ps.returncode, p_fail_ps.stderr)
+            fail_ps = json.loads(p_fail_ps.stdout)
+            self.assertFalse(fail_ps["ok"], fail_ps)
+            self.assertEqual("FAIL", fail_ps["status"], fail_ps)
+        finally:
+            req_abs.write_bytes(orig_req)
+
+        # 6) readBlueprint 三态准入（已准入完整蓝图=true、未评审完整蓝图=false、合法短蓝图=null 且 delivery 不误判 not_admitted）与 #fragment 整文件摘要
+        note_abs = root / "doc/s16-frag-note.md"
+        note_bytes = "# 外部规约\n\n关键条款：单日限额 200 元。\n".encode("utf8")
+        note_abs.write_bytes(note_bytes)
+        note_sha = "sha256:" + hashlib.sha256(note_bytes).hexdigest()
+
+        bp_path = root / "doc/features" / BLUEPRINT / "blueprint/component-blueprint.yaml"
+        bp_orig_text = bp_path.read_text(encoding="utf8")
+
+        # 补齐 module-catalog 并以宿主原生指纹计算一份真实零 BLOCKER 已准入完整蓝图（保留原未对齐夹具用于反证假 pass）
+        shutil.copy2(REPO_ROOT / "demo/doc/module-catalog.yaml", root / "doc/module-catalog.yaml")
+        p_fp = subprocess.run(
+            ["node", "-r", "ts-node/register/transpile-only", "-e",
+             "const [projectRoot, bpId] = process.argv.slice(1);"
+             "const check = require('./scripts/check-component-blueprint.ts');"
+             "const fs = require('node:fs'), path = require('node:path'), YAML = require('yaml');"
+             "const bpFile = path.join(projectRoot, 'doc/features', bpId, 'blueprint/component-blueprint.yaml');"
+             "const res = check.checkCanonicalComponentBlueprint(projectRoot, bpId, {});"
+             "const fpIssue = (res.issues || []).find(i => i.id === 'blueprint_source_fingerprint_mismatch');"
+             "const m = fpIssue && String(fpIssue.message || '').match(/computed=(sha256:[0-9a-f]{64})/);"
+             "const bp = YAML.parse(fs.readFileSync(bpFile, 'utf8'));"
+             "if (m) bp.source_fingerprint = m[1];"
+             "fs.writeFileSync(bpFile, YAML.stringify(bp), 'utf8');"
+             "console.log(JSON.stringify({ updated: Boolean(m), fp: bp.source_fingerprint }));",
+             str(root), BLUEPRINT],
+            cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+        )
+        self.assertEqual(0, p_fp.returncode, p_fp.stdout + p_fp.stderr)
+
+        # 构造一份移除 review_summary.admission 的未评审完整蓝图，并附含合法/缺失 #fragment 的工程文件引用核整文件摘要
+        unrev_bp = yaml.safe_load(bp_orig_text)
+        unrev_bp["blueprint_id"] = "bp-unreviewed"
+        unrev_bp.get("review_summary", {}).pop("admission", None)
+        unrev_bp.setdefault("discovery", {}).setdefault("conflicts", []).append({
+            "sources": ["doc/s16-frag-note.md#关键条款", "doc/s16-frag-note.md#不存在片段"],
+        })
+        unrev_bp_path = root / "doc/features/bp-unreviewed/blueprint/component-blueprint.yaml"
+        unrev_bp_path.parent.mkdir(parents=True, exist_ok=True)
+        unrev_bp_path.write_text(yaml.safe_dump(unrev_bp, allow_unicode=True, sort_keys=False), encoding="utf8")
+
+        p_bp_probe = subprocess.run(
+            ["node", "--input-type=module", "-e",
+             "const fa = await import(process.argv[1]);"
+             "const root = process.argv[2], bpId = process.argv[3];"
+             "const fullOk = fa.readBlueprint(root, bpId, 'delivery');"
+             "const fullUnrev = fa.readBlueprint(root, 'bp-unreviewed', 'delivery');"
+             "const pf = fullUnrev.source_index.projectFiles.find(x => x.path === 'doc/s16-frag-note.md');"
+             "const badFrag = fullUnrev.source_index.problems.some(p => p.includes('#不存在片段'));"
+             "console.log(JSON.stringify({"
+             "  fullOk: { status: fullOk.status, admitted: fullOk.admitted, blocking: fullOk.blocking_issues, adm: fullOk.admission_status },"
+             "  fullUnrev: { status: fullUnrev.status, admitted: fullUnrev.admitted, blocking: fullUnrev.blocking_issues, adm: fullUnrev.admission_status },"
+             "  pf, badFrag"
+             "}));",
+             fa_url, str(root), BLUEPRINT],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+        )
+        self.assertEqual(0, p_bp_probe.returncode, p_bp_probe.stdout + p_bp_probe.stderr)
+        bp_probe = json.loads(p_bp_probe.stdout)
+        self.assertEqual({"status": "ok", "admitted": True, "blocking": 0, "adm": "pass"}, bp_probe["fullOk"])
+        self.assertEqual("not_admitted", bp_probe["fullUnrev"]["status"])
+        self.assertIs(False, bp_probe["fullUnrev"]["admitted"])
+        self.assertGreater(bp_probe["fullUnrev"]["blocking"], 0)
+        self.assertIsNotNone(bp_probe["pf"], bp_probe)
+        self.assertEqual(note_sha, bp_probe["pf"]["sha256"], "#fragment 必须返回整文件 sha256 而非片段哈希")
+        self.assertTrue(bp_probe["badFrag"], "缺失 #fragment 必须记录解析失败问题")
+
+        # 6b) 合法小型/短蓝图（compact-blueprint.yaml，无 review_summary.admission）-> admitted===null, delivery 不误判 not_admitted, story-cli status 不谎报 design_admitted=true
+        compact_sess = home / "projects/compact-s16.jsonl"
+        compact_sess.write_text(json.dumps({
+            "type": "user", "uuid": "c1", "sessionId": "compact-s16", "cwd": str(root),
+            "timestamp": "2026-12-22T10:00:00Z",
+            "message": {"role": "user", "content": "修改标题文案为空时兜底默认标题，按小型档执行"},
+        }, ensure_ascii=False) + "\n", encoding="utf8")
+        p_compact = subprocess.run(
+            ["node", "-r", "ts-node/register/transpile-only", "-e",
+             "const [projectRoot, sessPath, faUrl] = process.argv.slice(1);"
+             "const frameworkRoot = projectRoot + '/framework';"
+             "const fs = require('node:fs'), path = require('node:path'), YAML = require('yaml');"
+             "const utils = n => require('./scripts/utils/' + n + '.ts');"
+             "(async () => {"
+             "  const feat = 'compact-s16';"
+             "  const prep = await utils('automatic-request').prepareDesignRequestWithSource({"
+             "    projectRoot, frameworkRoot, blueprintId: feat, sessionRef: sessPath + '#c1',"
+             "    designIntent: { user_id: 'c1', publication: 'local' }"
+             "  });"
+             "  if (prep.originGap) throw new Error(prep.originGap);"
+             "  const reqRel = path.relative(projectRoot, prep.requestFile).split(path.sep).join('/');"
+             "  const bp = YAML.parse(fs.readFileSync(path.join(frameworkRoot, 'harness/schemas/examples/compact-blueprint.yaml'), 'utf8'));"
+             "  bp.blueprint_id = feat;"
+             "  const item = prep.currentScopeItems[0];"
+             "  bp.discovery.inputs.current_scope_items = prep.currentScopeItems;"
+             "  bp.discovery.requirement_traceability[0].item_id = item.item_id;"
+             "  bp.design_views[0].nodes[0].provenance.source_ref = item.source_ref;"
+             "  bp.source_fingerprint = utils('blueprint-discovery').fingerprintBlueprintSources(bp);"
+             "  const bpFile = path.join(projectRoot, 'doc/features', feat, 'blueprint/component-blueprint.yaml');"
+             "  fs.mkdirSync(path.dirname(bpFile), { recursive: true });"
+             "  fs.writeFileSync(bpFile, YAML.stringify(bp), 'utf8');"
+             "  const fa = await import(faUrl);"
+             "  const res = fa.readBlueprint(projectRoot, feat, 'delivery', null, { requestFile: reqRel });"
+             "  console.log(JSON.stringify({ reqRel, status: res.status, admitted: res.admitted, blocking: res.blocking_issues, adm: res.admission_status, issues: res.issues }));"
+             "})().catch(e => { console.error(e); process.exitCode = 1; });",
+             str(root), str(compact_sess), fa_url],
+            cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+        )
+        self.assertEqual(0, p_compact.returncode, p_compact.stdout + p_compact.stderr)
+        comp_out = json.loads(p_compact.stdout.strip().splitlines()[-1])
+        self.assertEqual("ok", comp_out["status"], comp_out)
+        self.assertIsNone(comp_out["admitted"], "合法短蓝图无 review_summary.admission 时 admitted 必须为 null")
+        self.assertEqual(0, comp_out["blocking"])
+        self.assertIsNone(comp_out["adm"])
+
+        p_st_comp = subprocess.run(
+            ["node", CLI, "status", "--feature", "compact-s16", "--request-file", comp_out["reqRel"], "--json"],
+            cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=60,
+        )
+        self.assertEqual(0, p_st_comp.returncode, p_st_comp.stdout + p_st_comp.stderr)
+        st_comp = json.loads(p_st_comp.stdout)
+        self.assertIsNot(True, st_comp.get("design_admitted"), f"短蓝图 status 不得谎报 design_admitted=true：{st_comp}")
+
 
 class ChannelBoundary(unittest.TestCase):
     def setUp(self):

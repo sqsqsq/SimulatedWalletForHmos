@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { extensionRoot, isSystemRequirement, isValidFeatureId, resolveAuthorizedPath, relDisplay, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 import { resolveInitTarget, resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
-import { findManagedDesignRequests, readBlueprint, readManagedDesignRequest, resolveStoryContext } from '../../../../hooks/shared/framework-access.mjs';
+import {
+  findManagedDesignRequests, readBlueprint, readManagedDesignRequest, readPublicPublicationStatus, resolveStoryContext,
+} from '../../../../hooks/shared/framework-access.mjs';
 import { MaterialError, inspectInboxInventory } from './material-inventory.mjs';
 import { acquire, findMatchingBatchReceipts, parseSessionUserId, readVerifiedBatchReceipt } from './material-batch.mjs';
 import { resolveAdoptedMaterials } from './material-adoption.mjs';
@@ -475,47 +477,62 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
     }
   }
 
-  const designRead = hasFramework && fs.existsSync(paths.blueprintPath) ? readBlueprint(projectRoot, feature) : null;
-  if (designRead) status.design_admitted = designRead.admitted === true;
+  const bpReqFile = ctx?.row?.request_file ?? status.managed?.requests?.[0]?.request_file ?? explicitRequest ?? null;
+  const designRead = hasFramework && fs.existsSync(paths.blueprintPath)
+    ? readBlueprint(projectRoot, feature, 'draft', null, bpReqFile ? { requestFile: bpReqFile } : null)
+    : null;
+  if (designRead) status.design_admitted = designRead.status === 'ok' ? designRead.admitted : false;
 
   // 2) 独立导入索引仅在存在 AR/story-src/materials.json 时读取，与受管状态严格分开
   if (!fs.existsSync(paths.materialsPath)) return status;
   const storyText = storyExists ? fs.readFileSync(paths.storyPath, 'utf8') : null;
   const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText, featureRoot: paths.featureRoot });
-  return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead?.admitted === true };
+  return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead ? (designRead.status === 'ok' ? designRead.admitted : false) : false };
 }
 
-function readUpdateHostBundle(projectRoot, feature, paths, ctx) {
-  let designRead = null;
-  if (fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'))) {
-    try { designRead = readBlueprint(projectRoot, feature, 'draft'); } catch { designRead = null; }
-  }
+function readUpdateHostBundle(projectRoot, feature, paths, ctx, { queryPublicationStatus = false } = {}) {
   const detail = ctx?.detail ?? null;
   const reqFile = ctx?.row?.request_file ?? detail?.request_file ?? null;
+  let designRead = null;
+  if (fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'))) {
+    try { designRead = readBlueprint(projectRoot, feature, 'draft', null, reqFile ? { requestFile: reqFile } : null); } catch { designRead = null; }
+  }
   const pub = detail?.publication ?? null;
   const comp = detail?.completion ?? null;
   const pubDoc = detail?.publication_doc ?? null;
   const recordedDocSha = pubDoc?.draft?.document?.sha256 ?? null;
   const diskStorySha = fs.existsSync(paths.storyPath) ? sha256Hex(fs.readFileSync(paths.storyPath)) : null;
   const draftMatches = recordedDocSha && diskStorySha ? diskStorySha === recordedDocSha : null;
-  const reviewStatus = pubDoc?.review?.verdict?.status ?? null;
-  const sameEditionVerified = Boolean(
-    pub?.review_required === true && comp?.complete === true && draftMatches === true && reviewStatus === 'ready',
-  );
+  const subjectId = ctx?.row?.subject_id ?? ctx?.subject_id ?? feature;
+  const pubQuery = (queryPublicationStatus && reqFile && detail)
+    ? readPublicPublicationStatus(projectRoot, { requestFile: reqFile, blueprintId: ctx?.row?.subject_id ?? null })
+    : null;
+  const reviewRequired = pubQuery
+    ? (pubQuery.ok ? pubQuery.publication.review.required : null)
+    : (typeof pub?.review_required === 'boolean' ? pub.review_required : null);
+  const reviewStatus = pubQuery
+    ? (pubQuery.ok ? pubQuery.publication.review.verdict : null)
+    : (pubDoc?.review?.verdict?.status ?? null);
+  const sameEditionVerified = pubQuery
+    ? Boolean(pubQuery.ok && pubQuery.publication.review.required === true && pubQuery.publication.review.current === true)
+    : Boolean(pub?.review_required === true && comp?.complete === true && draftMatches === true && reviewStatus === 'ready');
   const hostContext = {
     request_file: reqFile,
-    subject_id: ctx?.row?.subject_id ?? ctx?.subject_id ?? feature,
+    subject_id: subjectId,
     ambiguous_request: ctx?.ok === false && ctx?.reason === 'ambiguous_request',
     candidates: ctx?.candidates ?? null,
     design_status: designRead?.status ?? 'absent',
-    design_admitted: designRead?.status === 'ok' ? designRead.admitted === true : null,
+    design_admitted: designRead?.status === 'ok' ? designRead.admitted : null,
     canonical_cu_ids: Array.isArray(designRead?.units) ? designRead.units.map(u => u.id ?? u.change_unit_id).filter(Boolean) : [],
     origin_request: detail?.origin_request ?? ctx?.row?.origin_request ?? null,
     publication_mode: pub?.mode ?? null,
-    publication_required: typeof pub?.required === 'boolean' ? pub.required : null,
-    host_review_required: typeof pub?.review_required === 'boolean' ? pub.review_required : null,
+    publication_required: pubQuery
+      ? (pubQuery.ok ? pubQuery.publication.required : null)
+      : (typeof pub?.required === 'boolean' ? pub.required : null),
+    host_review_required: reviewRequired,
     host_review_status: reviewStatus,
     host_review_verified: reqFile && detail ? sameEditionVerified : null,
+    ...(pubQuery ? { publication_status_query: pubQuery } : {}),
     recorded_draft_sha256: recordedDocSha,
     draft_sha256_matches: draftMatches,
   };
@@ -543,7 +560,7 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
     case 'status': {
       const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
       if (id) return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, inventory });
-      const { hostContext, designRead } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
+      const { hostContext, designRead } = readUpdateHostBundle(projectRoot, feature, paths, ctx, { queryPublicationStatus: true });
       let adoptedMaterials = null;
       if (fs.existsSync(paths.materialsPath)) {
         const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : null;
@@ -568,7 +585,7 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
     case 'restore': return updateRestore(paths, id);
     case 'close': {
       const result = updateClose(paths, id, data);
-      const { hostContext } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
+      const { hostContext } = readUpdateHostBundle(projectRoot, feature, paths, ctx, { queryPublicationStatus: true });
       const hasEffectiveBehaviorChange = (result.opinions ?? []).some(o =>
         o.kind === 'behavior' && (o.decision?.outcome === 'accepted' || o.pending || Boolean(o.conflict && o.decision?.outcome !== 'retained' && o.decision?.outcome !== 'equivalent')));
       const storyModified = Boolean(result.ownedAfter && Object.hasOwn(result.ownedAfter, 'AR/story.md'));
@@ -715,30 +732,42 @@ async function run() {
     const recordedDocSha = recordedDraft?.document?.sha256 ?? null;
     const recordedDocPath = recordedDraft?.document?.path ?? null;
     const draftShaMatches = recordedDocSha && diskStorySha ? (diskStorySha === recordedDocSha) : null;
-    const reviewVerdictStatus = pubDoc?.review?.verdict?.status ?? null;
+    const pubQuery = (reqFile && detail)
+      ? readPublicPublicationStatus(projectRoot, { requestFile: reqFile, blueprintId: ctx.row?.subject_id ?? null })
+      : null;
+    const hostReviewRequired = pubQuery
+      ? (pubQuery.ok ? pubQuery.publication.review.required : null)
+      : (typeof pub?.review_required === 'boolean' ? pub.review_required : null);
+    const reviewVerdictStatus = pubQuery
+      ? (pubQuery.ok ? pubQuery.publication.review.verdict : null)
+      : (pubDoc?.review?.verdict?.status ?? null);
     const sameEditionVerified = Boolean(
-      pub?.review_required === true
-      && comp?.complete === true
-      && draftShaMatches === true
-      && reviewVerdictStatus === 'ready',
+      pubQuery?.ok === true
+      && pubQuery.publication.review.required === true
+      && pubQuery.publication.review.current === true,
     );
-    const hostAccepted = typeof comp?.complete === 'boolean'
-      ? Boolean(comp.complete && (draftShaMatches !== false) && (pub?.review_required !== true || sameEditionVerified))
+    const hostAccepted = pubQuery
+      ? Boolean(pubQuery.ok && pubQuery.publication.complete && (!pubQuery.publication.review.required || pubQuery.publication.review.current))
       : null;
     const unverifiedScope = ['本地结构检查不替代独立业务语义与视觉实看'];
     if (!reqFile || !detail) {
       unverifiedScope.push('未关联受管原请求：未核宿主成文决定、独立审读与正式接收');
     } else {
       if (detail.origin_gap) unverifiedScope.push(`原请求存在来源缺口：${detail.origin_gap}`);
+      if (pubQuery && !pubQuery.ok) {
+        unverifiedScope.push(`宿主公开出版状态查询未通过：${pubQuery.error}`);
+      }
       if (!recordedDocPath) {
         unverifiedScope.push('已找到原请求但尚未形成宿主已签发草稿（请求存在不等于正式签发）');
       } else if (draftShaMatches === false) {
         unverifiedScope.push('当前磁盘正文摘要与宿主已记录草稿不一致（正文已换版，既有审读与接收不再适用）');
       }
-      if (pub?.review_required === true && !sameEditionVerified) {
-        unverifiedScope.push(reviewVerdictStatus
-          ? `本单要求独立审读，当前同版审读未通过（记录结论：${reviewVerdictStatus}）`
-          : '本单要求独立审读，尚未取得同版独立通过判词');
+      if (hostReviewRequired === true && !sameEditionVerified) {
+        unverifiedScope.push(pubQuery?.publication?.review?.reason
+          ? `本单要求独立审读，当前同版审读未通过（${pubQuery.publication.review.reason}）`
+          : (reviewVerdictStatus
+            ? `本单要求独立审读，当前同版审读未通过（记录结论：${reviewVerdictStatus}）`
+            : '本单要求独立审读，尚未取得同版独立通过判词'));
       }
     }
     const context = {
@@ -748,15 +777,18 @@ async function run() {
       request_signed: Boolean(reqFile && recordedDocPath),
       subject_id: ctx.row?.subject_id ?? ctx.subject_id ?? feature,
       publication_mode: pub?.mode ?? null,
-      publication_required: typeof pub?.required === 'boolean' ? pub.required : null,
+      publication_required: pubQuery
+        ? (pubQuery.ok ? pubQuery.publication.required : null)
+        : (typeof pub?.required === 'boolean' ? pub.required : null),
       publication_issued: Boolean(recordedDocPath),
       story_sha256: diskStorySha,
       recorded_draft_sha256: recordedDocSha,
       draft_sha256_matches: draftShaMatches,
-      host_review_required: typeof pub?.review_required === 'boolean' ? pub.review_required : null,
+      host_review_required: hostReviewRequired,
       host_review_status: reviewVerdictStatus,
       host_review_verified: reqFile && detail ? sameEditionVerified : null,
       host_accepted: reqFile && detail ? hostAccepted : null,
+      ...(pubQuery ? { publication_status_query: pubQuery } : {}),
       host_receipt: comp?.result?.receipt ?? null,
       unverified_scope: unverifiedScope,
     };

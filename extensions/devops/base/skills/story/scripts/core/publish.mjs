@@ -7,7 +7,7 @@ import {
 } from '../../../../hooks/shared/paths.mjs';
 import { resolveProjectPaths } from '../../../../hooks/shared/feature-paths.mjs';
 import {
-  findManagedDesignRequests, readManagedDesignRequest, resolveStoryContext, validateReviewProjection,
+  findManagedDesignRequests, readManagedDesignRequest, readPublicPublicationStatus, resolveStoryContext, validateReviewProjection,
 } from '../../../../hooks/shared/framework-access.mjs';
 import { evaluateDevopsEntries } from '../../../story-adaptation/scripts/entries.mjs';
 import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
@@ -327,6 +327,9 @@ export async function publicationStatus(paths, values = null) {
             ? computeSelectionSha256(loc, detail.request_file, doc, detail.attachments)
             : null;
           const baseline = findExpectedStandaloneBaseline(paths.root, loc, outRootAbs, detail);
+          const pubQuery = (explicitRequest || rows.length === 1)
+            ? readPublicPublicationStatus(paths.root, { requestFile: detail.request_file, blueprintId: row.subject_id ?? null })
+            : null;
           return {
             request_file: detail.request_file,
             subject_id: row.subject_id,
@@ -337,7 +340,14 @@ export async function publicationStatus(paths, values = null) {
             attachments: detail.attachments,
             selection_sha256: selectionSha,
             baseline,
-            review_required: detail.publication?.review_required ?? null,
+            review_required: pubQuery
+              ? (pubQuery.ok ? pubQuery.publication.review.required : null)
+              : (detail.publication?.review_required ?? null),
+            review_current: pubQuery ? (pubQuery.ok ? pubQuery.publication.review.current : false) : null,
+            review_verdict: pubQuery ? (pubQuery.ok ? pubQuery.publication.review.verdict : null) : (detail.publication_doc?.review?.verdict?.status ?? null),
+            publication_complete: pubQuery ? (pubQuery.ok ? pubQuery.publication.complete : false) : (detail.completion?.complete ?? null),
+            ...(pubQuery && !pubQuery.ok ? { publication_status_error: pubQuery.error } : {}),
+            ...(detail.reference_evidence_error ? { reference_evidence_error: detail.reference_evidence_error } : {}),
             bindings_ready: detail.publication?.bindings_ready ?? null,
             mode: detail.publication?.mode ?? null,
             completion: detail.completion,
@@ -723,6 +733,7 @@ export async function managedArchive(input) {
     if (hasFramework(root)) {
       try {
         const m = readManagedDesignRequest(root, { blueprintId: subject_id, requestFile: request_file });
+        if (m.requires_reference_evidence === null || m.reference_evidence_error) return unknown();
         needsRef = Boolean(m.requires_reference_evidence);
       } catch {}
     }
@@ -795,20 +806,28 @@ export async function managedArchive(input) {
       recordUnsent();
       return waiting('review_required', '无法读取本单原生请求与同版独立审读记录，保留原件，未发送。');
     }
+    const pubQuery = readPublicPublicationStatus(root, { requestFile: request_file, blueprintId: subject_id || null, fresh: true });
+    if (!pubQuery.ok) {
+      recordUnsent();
+      return waiting('publication_status_failed', `宿主公开出版状态查询未通过（${pubQuery.error}），保留原件，未发送。`);
+    }
     const draft = managed.publication_doc?.draft;
-    const review = managed.publication_doc?.review;
     const reviewOk = Boolean(
       !managed.stale
       && !managed.origin_gap
       && managed.publication?.bindings_ready === true
-      && managed.publication?.review_required === true
+      && pubQuery.publication.review.required === true
+      && pubQuery.publication.review.current === true
       && draft?.document?.sha256 === document.sha256
-      && review?.verdict?.status === 'ready'
       && canonicalJson(managed.attachments) === canonicalJson(attachments),
     );
     if (!reviewOk) {
       recordUnsent();
-      return waiting('review_required', '当前稿件或附件尚未取得同版原生独立审读通过结论，保留原件，未发送。');
+      return waiting('review_required', pubQuery.publication.review.reason || '当前稿件或附件尚未取得同版原生独立审读通过结论，保留原件，未发送。');
+    }
+    if (managed.requires_reference_evidence === null || managed.reference_evidence_error) {
+      recordUnsent();
+      return waiting('reference_evidence_unverified', `归档前正文或引用证据义务核查失败（${managed.reference_evidence_error ?? '引用证据状态未知'}），保留原件，未发送。`);
     }
   } else {
     recordUnsent();
@@ -990,11 +1009,21 @@ export async function publish(paths, flags, values) {
     const pub = managed.publication;
     const comp = managed.completion;
     const draft = managed.publication_doc?.draft;
-    if (!pub?.bindings_ready || pub.review_required !== true) {
+    const pubQuery = readPublicPublicationStatus(root, { requestFile: managed.request_file, blueprintId: ctx.subject_id || null, fresh: true });
+    if (!pubQuery.ok) {
+      return { ok: false, ...waiting('publication_status_failed', `宿主公开出版状态查询未通过（${pubQuery.error}），保留现场，未发送。`) };
+    }
+    if (!pub?.bindings_ready || pubQuery.publication.review.required !== true) {
       return { ok: false, ...waiting('review_required', '当前本单未落实有效独立审读义务（review_required 不成立），保留现场，未发送。') };
     }
-    if (!comp?.required || !comp?.complete || !['local', 'archived'].includes(comp.result?.status)) {
-      return { ok: false, ...waiting('review_required', '当前稿件尚未通过同版原生独立审读或已换版未审，保留现场，未发送。') };
+    if (pubQuery.publication.review.current !== true || pubQuery.publication.complete !== true || !['local', 'archived'].includes(comp?.result?.status)) {
+      return {
+        ok: false,
+        ...waiting('review_required', pubQuery.publication.review.reason || pubQuery.publication.reason || '当前稿件尚未通过同版原生独立审读或已换版未审，保留现场，未发送。'),
+      };
+    }
+    if (managed.requires_reference_evidence === null || managed.reference_evidence_error) {
+      return { ok: false, ...waiting('reference_evidence_unverified', `归档前正文或引用证据义务核查失败（${managed.reference_evidence_error ?? '引用证据状态未知'}），保留现场，未发送。`) };
     }
     if (!draft?.document?.path || !HEX64.test(String(draft.document.sha256 ?? ''))) {
       return { ok: false, ...waiting('document_missing', '出版记录缺少已核正文路径与摘要，保留现场，未发送。') };

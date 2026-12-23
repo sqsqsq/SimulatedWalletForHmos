@@ -1,13 +1,82 @@
 /**
  * 只读对接原生宿主：身份解析、蓝图与独立采用读取、受管请求与出版查询、受管运行只读投影。
  */
+import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import * as path from 'node:path';
-import { sha256Hex } from './paths.mjs';
+import { readConfig, resolveAuthorizedPath, sha256Hex } from './paths.mjs';
 import { markdownLinks } from './markdown-links.mjs';
 
 const loaded = new Map();
+const pubStatusCache = new Map();
+const SAFE_BP_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function readFeaturesDir(projectRoot) {
+  const raw = readConfig(projectRoot)?.paths?.features_dir;
+  return typeof raw === 'string' && raw.trim()
+    ? raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')
+    : 'doc/features';
+}
+
+function safeBlueprintSubpath(projectRoot, blueprintId, filename) {
+  const id = String(blueprintId ?? '').trim();
+  if (!SAFE_BP_SEGMENT.test(id) || id === '.' || id === '..') {
+    throw new Error(`blueprint_id=${JSON.stringify(blueprintId)} 非法；只允许单个安全路径段`);
+  }
+  const root = path.resolve(projectRoot);
+  const featuresDir = readFeaturesDir(root);
+  return resolveAuthorizedPath(root, [root], path.join(root, ...featuresDir.split('/'), id, 'blueprint', filename));
+}
+
+function resolveNpmSpawn() {
+  const dir = path.dirname(process.execPath);
+  for (const c of [path.join(dir, 'node_modules/npm/bin/npm-cli.js'), path.join(dir, '../lib/node_modules/npm/bin/npm-cli.js')]) {
+    if (fs.existsSync(c)) return { cmd: process.execPath, prefix: [c] };
+  }
+  return { cmd: 'npm', prefix: [] };
+}
+
+/** 公开只读 CLI（check:component-blueprint -- --publication-status --json），无 shell 拼接，单进程按 (root, reqFile, bpId) 缓存。 */
+export function readPublicPublicationStatus(projectRoot, { requestFile, blueprintId = null, timeoutMs = 30000, fresh = false } = {}) {
+  const root = path.resolve(projectRoot || '.');
+  const failRes = (error, req = requestFile ?? null, issues = [], status = 'FAIL') =>
+    ({ ok: false, status, request_file: req, blueprint_id: blueprintId ?? null, publication: null, issues, error });
+  if (typeof requestFile !== 'string' || !requestFile.trim()) return failRes('缺少 --request-file', null);
+  let safeReqRel;
+  try { safeReqRel = rel(root, resolveAuthorizedPath(root, [root], path.resolve(root, requestFile))); }
+  catch (err) { return failRes(String(err?.message ?? err)); }
+  const cacheKey = `${root}\0${safeReqRel}\0${blueprintId ?? ''}`;
+  if (!fresh && pubStatusCache.has(cacheKey)) return pubStatusCache.get(cacheKey);
+  if (!fs.existsSync(path.join(root, 'framework', 'harness', 'package.json'))) return failRes('当前工程未接入 Framework harness', safeReqRel);
+  const { cmd, prefix } = resolveNpmSpawn();
+  const proc = spawnSync(cmd, [
+    ...prefix, '--prefix', path.join('framework', 'harness'), 'run', '--silent', 'check:component-blueprint', '--',
+    '--project-root', root, '--request-file', safeReqRel, ...(blueprintId ? ['--blueprint', String(blueprintId)] : []), '--publication-status', '--json',
+  ], { cwd: root, encoding: 'utf8', timeout: timeoutMs, windowsHide: true });
+  let parsed = null;
+  const rawOut = String(proc.stdout ?? '').trim();
+  if (rawOut) {
+    try { parsed = JSON.parse(rawOut); } catch {
+      const s = rawOut.indexOf('{'), e = rawOut.lastIndexOf('}');
+      if (s >= 0 && e > s) { try { parsed = JSON.parse(rawOut.slice(s, e + 1)); } catch {} }
+    }
+  }
+  const pub = parsed?.publication;
+  const ok = Boolean(proc.status === 0 && !proc.error && parsed?.status === 'OK'
+    && typeof pub?.required === 'boolean' && typeof pub?.complete === 'boolean'
+    && typeof pub?.review?.required === 'boolean' && typeof pub?.review?.current === 'boolean');
+  const result = ok
+    ? { ok: true, status: 'OK', request_file: parsed.request_file ?? safeReqRel, blueprint_id: parsed.blueprint_id ?? blueprintId ?? null, publication: pub, issues: [], error: null }
+    : failRes(
+      proc.error ? `公开出版状态查询执行失败：${proc.error.message}`
+        : (Array.isArray(parsed?.issues) && parsed.issues.length ? parsed.issues.map(i => i?.message || i?.id || String(i)).join('；')
+          : (String(proc.stderr ?? '').trim() || `公开出版状态查询失败（退出码 ${proc.status}）`)),
+      safeReqRel, Array.isArray(parsed?.issues) ? parsed.issues : [], parsed?.status ?? 'FAIL',
+    );
+  pubStatusCache.set(cacheKey, result);
+  return result;
+}
 
 /**
  * 内部宿主加载器（不对外导出）：仅限本接入模块按具名只读能力调用原生固定包。
@@ -50,24 +119,48 @@ function blueprintRef(loadedBp, blueprintId) {
 
 /**
  * 只读检查蓝图：draft 可返回未准入草稿与原生 issues，delivery 要求已准入。
- * 前后两次核对 artifactSha256 防读取期间被改写（stale），不重演原生契约权威检查或私有 consumption 判定。
+ * 显式区分 blocking_issues 与 review_summary.admission.status（仅 pass 且零 BLOCKER 为 true；合法短蓝图无 admission 为 null）。
  */
-export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consume = null) {
+export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consume = null, options = null) {
   const native = loadNative(projectRoot);
   const paths = native.module('scripts/utils/component-blueprint-path.ts');
   const check = native.module('scripts/check-component-blueprint.ts');
+  let validationCtx = options?.context ?? {};
+  if (!options?.context && options?.requestFile) {
+    try {
+      const autoReq = native.module('scripts/utils/automatic-request.ts');
+      const prep = autoReq.prepareDesignRequest({
+        projectRoot: native.root,
+        frameworkRoot: native.frameworkRoot,
+        blueprintId,
+        requestFile: options.requestFile,
+        readonly: true,
+      });
+      validationCtx = {
+        requestIntake: prep.intake,
+        requestSourceItems: prep.currentScopeItems,
+        requestExternalSource: Boolean(prep.externalSource),
+        replacedSourceItems: prep.replacedSourceItems,
+      };
+    } catch {}
+  }
   let first;
   let checked;
   try {
     first = paths.loadCanonicalBlueprint(native.root, blueprintId);
-    checked = check.checkCanonicalComponentBlueprint(native.root, blueprintId);
+    checked = check.checkCanonicalComponentBlueprint(native.root, blueprintId, validationCtx);
   } catch (e) {
     return failure(e?.code === 'component_blueprint_missing' ? 'missing' : 'invalid', e);
   }
   if (checked.artifactSha256 !== first.artifactSha256) {
     return { status: 'stale', issues: [{ code: 'blueprint_changed_while_reading', message: '读取期间蓝图被改写，重新读取' }] };
   }
-  const admitted = !(checked.issues ?? []).some(i => i?.severity === 'BLOCKER');
+  const blockingCount = (checked.issues ?? []).filter(i => i?.severity === 'BLOCKER').length;
+  const rawAdm = checked.blueprint?.review_summary?.admission?.status;
+  const admissionStatus = (rawAdm === 'pass' || rawAdm === 'blocker') ? rawAdm : null;
+  const admitted = (blockingCount > 0 || admissionStatus === 'blocker')
+    ? false
+    : (admissionStatus === 'pass' ? true : null);
   let last;
   try {
     last = paths.loadCanonicalBlueprint(native.root, blueprintId);
@@ -81,12 +174,13 @@ export function readBlueprint(projectRoot, blueprintId, purpose = 'draft', consu
   const sourceIndex = sourcesOf(native, checked.blueprint, requirement, { canonicalPath: checked.canonicalPath });
   const out = {
     status: 'ok', canonical_path: rel(native.root, checked.canonicalPath), blueprint: checked.blueprint,
-    blueprint_ref: blueprintRef(checked, blueprintId), admitted, issues: checked.issues ?? [],
+    blueprint_ref: blueprintRef(checked, blueprintId), admitted, blocking_issues: blockingCount,
+    admission_status: admissionStatus, issues: checked.issues ?? [],
     projection: readProjection(native, checked, blueprintId),
-    units: admitted ? activeUnits(native, projectRoot, blueprintId) : [],
+    units: admitted === true ? activeUnits(native, projectRoot, blueprintId) : [],
     source_index: sourceIndex,
   };
-  if (purpose === 'delivery' && !admitted) out.status = 'not_admitted';
+  if (purpose === 'delivery' && admitted === false) out.status = 'not_admitted';
   return out;
 }
 
@@ -112,10 +206,11 @@ export function inspectHostExtension(projectRoot, ability = 'devops') {
   return { root: native.root, frameworkRoot: native.frameworkRoot, inspect };
 }
 
-function inspectBlueprintReviewProjection(native, blueprintId) {
-  const revMod = native.module('scripts/utils/blueprint-review-materialization.ts');
+function inspectBlueprintReviewProjection(native, blueprintId, canonicalPath = null) {
   const seamsMod = native.module('scripts/utils/blueprint-host-seams.ts');
-  const projPath = revMod.blueprintReviewPath(native.root, String(blueprintId));
+  const projPath = canonicalPath
+    ? path.join(path.dirname(canonicalPath), 'component-blueprint.review.md')
+    : safeBlueprintSubpath(native.root, blueprintId, 'component-blueprint.review.md');
   const projRel = rel(native.root, projPath);
   if (!fs.existsSync(projPath) || !fs.statSync(projPath).isFile()) {
     return { ok: false, exists: false, status: 'missing', path: projRel, sha256: null, issues: [] };
@@ -132,17 +227,16 @@ function inspectBlueprintReviewProjection(native, blueprintId) {
   };
 }
 
-function readProjection(native, _checked, blueprintId) {
-  const res = inspectBlueprintReviewProjection(native, blueprintId);
+function readProjection(native, checked, blueprintId) {
+  const res = inspectBlueprintReviewProjection(native, blueprintId, checked?.canonicalPath ?? null);
   return { path: res.path, status: res.status, issues: res.issues };
 }
 
 function resolveIdentityParts(native, feature) {
   const identity = native.module('scripts/utils/feature-identity.js');
-  const { loadFrameworkConfig } = native.module('config.ts');
   const kind = identity.classifyFeatureId(feature);
   const relPath = identity.featureRelativePath(feature);
-  const featuresDir = loadFrameworkConfig(native.root).paths?.features_dir ?? 'doc/features';
+  const featuresDir = readFeaturesDir(native.root);
   const dir = path.join(native.root, ...featuresDir.split('/'), ...String(relPath).split('/'));
   return { kind, relPath, featuresDir, dir };
 }
@@ -272,12 +366,35 @@ function refsOf(blueprint) {
 }
 
 function projectFile(native, ref) {
+  const raw = String(ref ?? '').split('#')[0].trim().replace(/\\/g, '/');
+  if (!raw || raw.includes('\0') || path.isAbsolute(raw) || /^[A-Za-z]:/.test(raw)) return null;
+  const parts = raw.split('/');
+  if (parts.some(p => p === '..')) return null;
   try {
-    return path.posix.normalize(native.module('scripts/utils/project-relative-path.ts')
-      .validateProjectRelativePath(native.root, String(ref ?? '').split('#')[0], 'source_ref'));
+    const abs = resolveAuthorizedPath(native.root, [native.root], path.resolve(native.root, raw));
+    const normalized = path.posix.normalize(rel(native.root, abs));
+    return normalized && !normalized.startsWith('..') && normalized !== '.' ? normalized : null;
   } catch {
     return null;
   }
+}
+
+function resolveCurrentScopeSourceLocal(projectRoot, sourceRef) {
+  const raw = String(sourceRef ?? '');
+  const hashAt = raw.indexOf('#');
+  const relPath = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+  const fragment = hashAt >= 0 ? raw.slice(hashAt + 1) : '';
+  const safePath = projectFile({ root: projectRoot }, relPath);
+  if (!safePath) throw new Error(`current-scope 来源路径非法：${sourceRef}`);
+  const abs = path.resolve(projectRoot, ...safePath.split('/'));
+  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+    throw new Error(`current-scope 来源不存在：${sourceRef}`);
+  }
+  const bytes = fs.readFileSync(abs);
+  if (hashAt >= 0 && (!fragment.trim() || !bytes.toString('utf8').includes(fragment))) {
+    throw new Error(`current-scope source fragment 无法解析：${sourceRef}`);
+  }
+  return { bytes, fragment, source_sha256: `sha256:${sha256Hex(bytes)}` };
 }
 
 const withScheme = ref => /^[A-Za-z][A-Za-z0-9+.-]*:/.test(String(ref ?? ''));
@@ -287,12 +404,15 @@ function sourcesOf(native, blueprint, requirement, checked) {
     status: 'ok', sources: [], support: [], conflicts: [], projectFiles: [],
     authorityFiles: [], authorityIssues: [], requirements: [], problems: [],
   };
-  const featuresDir = native.module('config.ts').loadFrameworkConfig(native.root).paths?.features_dir ?? 'doc/features';
+  const featuresDir = readFeaturesDir(native.root);
   const root = `${path.posix.normalize(featuresDir)}/${requirement}`;
   const fileAt = ref => projectFile(native, ref);
   const designDir = checked.canonicalPath ? `${path.posix.dirname(rel(native.root, checked.canonicalPath))}/` : null;
   const designRecord = (r, file) => Boolean(r.design && designDir && file?.startsWith(designDir));
-  for (const item of native.module('scripts/utils/blueprint-requirement-traceability.ts').currentScopeItems(blueprint)) {
+  const rawScopeItems = Array.isArray(blueprint?.discovery?.inputs?.current_scope_items)
+    ? blueprint.discovery.inputs.current_scope_items.filter(it => it && typeof it === 'object')
+    : [];
+  for (const item of rawScopeItems) {
     if (!fileAt(item.source_ref)) {
       out.problems.push(`蓝图条目 ${item.item_id} 的来源 ${item.source_ref} 不是工程内路径——设计负责方处理`);
       continue;
@@ -309,7 +429,6 @@ function sourcesOf(native, blueprint, requirement, checked) {
   out.support = refs.support;
   out.conflicts = refs.conflicts;
 
-  const resolve = native.module('scripts/utils/blueprint-requirement-traceability.ts').resolveCurrentScopeSource;
   const exists = file => { try { return fs.statSync(path.join(native.root, ...file.split('/'))).isFile(); } catch { return false; } };
   const design = new Set();
   for (const [use, list] of [['support', refs.support], ['conflict', refs.conflicts]]) {
@@ -325,7 +444,7 @@ function sourcesOf(native, blueprint, requirement, checked) {
         continue;
       }
       try {
-        const got = resolve(native.root, r.path);
+        const got = resolveCurrentScopeSourceLocal(native.root, r.path);
         if (!inRoot(file)) out.projectFiles.push({ path: file, sha256: got.source_sha256, role: 'project_file', use, where: r.where });
         else if (record) out.projectFiles.push({ path: file, sha256: got.source_sha256, role: 'design_file', use, where: r.where });
       } catch (e) {
@@ -491,8 +610,7 @@ function resolveBlueprintIdFromTarget(native, targetPath, featuresDir) {
   if (!m) return null;
   const candidate = m[1];
   try {
-    const bpPathMod = native.module('scripts/utils/component-blueprint-path.ts');
-    const expected = bpPathMod.componentBlueprintPath(native.root, candidate);
+    const expected = safeBlueprintSubpath(native.root, candidate, 'component-blueprint.yaml');
     if (path.resolve(native.root, norm) === path.resolve(expected)) return candidate;
   } catch {}
   return null;
@@ -506,9 +624,8 @@ function resolveBlueprintIdFromTarget(native, targetPath, featuresDir) {
 export function findManagedDesignRequests(projectRoot, { feature = null, locator = null, requestFile = null, includeMismatched = false } = {}) {
   const native = loadNative(projectRoot);
   const autoReq = native.module('scripts/utils/automatic-request.ts');
-  const { loadFrameworkConfig } = native.module('config.ts');
-  const cfg = loadFrameworkConfig(native.root);
-  const featuresDir = cfg?.paths?.features_dir ?? 'doc/features';
+  const cfg = readConfig(native.root);
+  const featuresDir = readFeaturesDir(native.root);
   const candidates = [];
   if (requestFile) {
     if (path.isAbsolute(requestFile)) {
@@ -634,10 +751,21 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
   } else if (pubDoc?.draft?.resources) {
     attachments = (pubDoc.draft.resources ?? []).filter(r => r?.remote_name && r?.sha256);
   }
-  const requiresRefEvidence = Boolean(
-    pubDoc?.draft && typeof artifactsMod?.storyRequiresArchiveReferenceEvidence === 'function'
-      && (() => { try { return artifactsMod.storyRequiresArchiveReferenceEvidence(native.root, pubDoc.draft); } catch { return false; } })(),
-  );
+  let requiresRefEvidence = false;
+  let refEvidenceError = null;
+  if (pubDoc?.draft) {
+    if (typeof artifactsMod?.storyRequiresArchiveReferenceEvidence !== 'function') {
+      requiresRefEvidence = null;
+      refEvidenceError = '宿主 storyRequiresArchiveReferenceEvidence 接口不可用，无法核清归档引用证据义务';
+    } else {
+      try {
+        requiresRefEvidence = Boolean(artifactsMod.storyRequiresArchiveReferenceEvidence(native.root, pubDoc.draft));
+      } catch (err) {
+        requiresRefEvidence = null;
+        refEvidenceError = String(err?.message ?? err);
+      }
+    }
+  }
   const outputRoot = pubDoc?.output_root ?? publication?.output_root ?? null;
   const documentPath = completion?.result?.document ?? pubDoc?.draft?.document?.path ?? publication?.document ?? null;
   let outputRootMismatch = false;
@@ -669,6 +797,7 @@ export function readManagedDesignRequest(projectRoot, { blueprintId = null, requ
     publication_doc: pubDoc,
     attachments,
     requires_reference_evidence: requiresRefEvidence,
+    reference_evidence_error: refEvidenceError,
   };
 }
 
@@ -1031,8 +1160,7 @@ export function extractWorkUnitAcceptedActivities(projectRoot, {
  */
 export function readManagedRunState(projectRoot, { feature = null, runId = null, requestFile = null } = {}) {
   const native = loadNative(projectRoot);
-  const { loadFrameworkConfig } = native.module('config.ts');
-  const featuresDir = loadFrameworkConfig(native.root).paths?.features_dir ?? 'doc/features';
+  const featuresDir = readFeaturesDir(native.root);
   if (runId && feature) {
     const gm = native.module('scripts/utils/goal-manifest.ts');
     const origin = native.module('scripts/utils/delivery-origin.ts');
