@@ -57,8 +57,14 @@ export function checkSvgInMemory(relPath, text, { storyDir = '', providedFiles =
       problems.push(`SVG 资源 ${relPath} 的 viewBox 宽高须为正数`);
     }
   }
-  if (/<script\b/i.test(raw) || /\bon[a-z]{2,}\s*=/i.test(raw) || /javascript:/i.test(raw)) {
-    problems.push(`SVG 资源 ${relPath} 含有禁止的脚本或事件处理器`);
+  const hasForbiddenElement = /<(?:[a-z_][\w.-]*:)?(?:script|foreignobject|iframe|object|embed)\b/i.test(raw);
+  const openTags = raw.match(/<[^!?/][^>]*>/g) ?? [];
+  const hasEventAttr = openTags.some(tag => /\s(?:[a-z_][\w.-]*:)?on[a-z]{2,}\s*=/i.test(tag));
+  const hasJsSchemeInTag = openTags.some(tag => /\bjavascript\s*:/i.test(tag));
+  const styleBlocks = raw.match(/<(?:[a-z_][\w.-]*:)?style\b[^>]*>[\s\S]*?<\/(?:[a-z_][\w.-]*:)?style>/gi) ?? [];
+  const hasJsSchemeInStyle = styleBlocks.some(block => /\bjavascript\s*:/i.test(block));
+  if (hasForbiddenElement || hasEventAttr || hasJsSchemeInTag || hasJsSchemeInStyle) {
+    problems.push(`SVG 资源 ${relPath} 含有禁止的脚本、嵌入容器或事件处理器`);
   }
 
   const svgDir = path.posix.dirname(normPosix(relPath));

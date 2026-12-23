@@ -993,6 +993,24 @@ function parseDirectProducerEvidence(projectRoot, evDoc) {
 const ACTIVE_RUN_STATUSES = new Set(['RUNNING', 'WAITING', 'PENDING', 'IN_PROGRESS']);
 const VALID_FEATURE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
+function isRequestLevelCompleted(projectRoot, reqRel, reqAbs, detail = null) {
+  const sumPath = path.join(path.dirname(reqAbs), 'summary.json');
+  if (!fs.existsSync(sumPath) || !fs.statSync(sumPath).isFile()) return false;
+  try {
+    const sum = JSON.parse(fs.readFileSync(sumPath, 'utf8'));
+    if (!sum || typeof sum !== 'object' || sum.verdict !== 'PASS') return false;
+    if ((sum.fail ?? 0) !== 0 || (sum.blockers ?? 0) !== 0) return false;
+    if (sum.request_file && String(sum.request_file).trim().replace(/\\/g, '/').replace(/^\.\//, '') !== reqRel) return false;
+    if (sum.request_sha256 && !detail) {
+      const actualSha = sha256Hex(fs.readFileSync(reqAbs));
+      if (String(sum.request_sha256).replace(/^sha256:/i, '').trim().toLowerCase() !== actualSha) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function inspectSubjectManagedGovernance(projectRoot, feature, {
   canonicalReqRel = null,
   reqDoc = null,
@@ -1002,7 +1020,7 @@ function inspectSubjectManagedGovernance(projectRoot, feature, {
   const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
   const identityDir = resolveProjectPaths(projectRoot, feature).featureRoot;
 
-  // 1) 检查主体 goal-runs（含 initial_design_delivery 的所有 runs[] 子运行）：任何活动/无有效终态/损坏运行均阻断
+  // 1) 检查主体 goal-runs（含 initial_design_delivery 的所有 runs[] 子运行）：任何活动/无有效终态/缺 manifest/损坏运行均阻断
   const goalRunsDir = path.join(identityDir, 'goal-runs');
   const completedGoalManifests = new Set();
   if (fs.existsSync(goalRunsDir)) {
@@ -1020,7 +1038,14 @@ function inspectSubjectManagedGovernance(projectRoot, feature, {
       if (!ent.isDirectory()) continue;
       const runDir = path.join(goalRunsDir, ent.name);
       const manifestPath = path.join(runDir, 'manifest.json');
-      if (!fs.existsSync(manifestPath)) continue;
+      if (!fs.existsSync(manifestPath)) {
+        return {
+          blocked: true,
+          reason: 'active_managed_run',
+          detail_reason: 'managed_state_unreadable',
+          message: `主体 ${feature} 的受管运行目录 ${ent.name} 缺少 manifest.json，无法核实运行状态，拒绝走 --direct，零写入`,
+        };
+      }
       let runId = ent.name;
       try {
         const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
@@ -1075,11 +1100,16 @@ function inspectSubjectManagedGovernance(projectRoot, feature, {
           message: `主体 ${feature} 存在尚未终结的受管运行 ${runId}（status=${parentStatus || 'RUNNING'}），不得借 --direct 直接结算，请沿原运行收口`,
         };
       }
-      completedGoalManifests.add(path.relative(projectRoot, manifestPath).split(path.sep).join('/'));
+      const allChildrenCompleted = (state.runs ?? []).every(r =>
+        String(r?.run_end?.status ?? '').trim().toUpperCase() === 'COMPLETED',
+      );
+      if (parentStatus === 'COMPLETED' && state.complete === true && allChildrenCompleted) {
+        completedGoalManifests.add(path.relative(projectRoot, manifestPath).split(path.sep).join('/'));
+      }
     }
   }
 
-  // 2) 检查同主体受管设计请求：未结算的中大型/完整蓝图/成文独审请求禁止借 --direct 旁路
+  // 2) 双分支统一扫描同主体受管设计请求：未正式完结的中大型/完整蓝图/成文独审单，或同委托完整单均禁止借 --direct 旁路
   const isFullManagedReq = (doc, detail) => {
     const scale = doc?.intake_context?.policy?.selected ?? detail?.policy?.selected ?? null;
     const bpPolicy = doc?.intake_context?.policy?.blueprint ?? detail?.policy?.blueprint ?? null;
@@ -1088,22 +1118,10 @@ function inspectSubjectManagedGovernance(projectRoot, feature, {
     return ['medium', 'complex'].includes(scale) || bpPolicy === 'full' || hasOrigin || pubReq;
   };
 
-  if (hasExplicitRequest && reqDoc) {
-    let explicitDetail = null;
-    if (hasFramework && canonicalReqRel) {
-      try { explicitDetail = readManagedRunState(projectRoot, { requestFile: canonicalReqRel, feature }); } catch {}
-    }
-    if (isFullManagedReq(reqDoc, explicitDetail)) {
-      return {
-        blocked: true,
-        reason: 'full_delivery_cannot_use_direct',
-        message: '中大型完整交付、成文独审或受原生运行管理的请求不得借 --direct 直接微改结算，请沿原运行或完整交付收口',
-      };
-    }
-    return { blocked: false, openRequests: canonicalReqRel ? [canonicalReqRel] : [] };
+  const candidates = new Map();
+  if (hasExplicitRequest && canonicalReqRel && reqDoc) {
+    candidates.set(canonicalReqRel, { request_file: canonicalReqRel, doc: reqDoc });
   }
-
-  const openRequests = [];
   if (hasFramework) {
     let rows = [];
     try {
@@ -1117,41 +1135,70 @@ function inspectSubjectManagedGovernance(projectRoot, feature, {
       };
     }
     for (const row of rows) {
-      let doc = null;
-      let detail = null;
+      const normRel = String(row.request_file).replace(/\\/g, '/').replace(/^\.\//, '');
+      if (!candidates.has(normRel)) candidates.set(normRel, { request_file: normRel, doc: null });
+    }
+  }
+
+  const openRequests = [];
+  for (const [reqRel, entry] of candidates) {
+    let abs;
+    let doc = entry.doc;
+    try {
+      abs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, reqRel));
+      if (!doc) doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+    } catch (err) {
+      return {
+        blocked: true,
+        reason: 'active_managed_run',
+        detail_reason: 'managed_state_unreadable',
+        message: `主体 ${feature} 受管请求 ${reqRel} 不可读（${err?.message ?? err}），拒绝走 --direct，零写入`,
+      };
+    }
+    let detail = null;
+    if (hasFramework && doc?.phase === 'component-design') {
       try {
-        const abs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, row.request_file));
-        doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+        detail = readManagedRunState(projectRoot, { requestFile: reqRel, feature });
       } catch (err) {
         return {
           blocked: true,
           reason: 'active_managed_run',
           detail_reason: 'managed_state_unreadable',
-          message: `主体 ${feature} 受管请求 ${row.request_file} 不可读（${err?.message ?? err}），拒绝走 --direct，零写入`,
+          message: `主体 ${feature} 受管请求 ${reqRel} 状态不可读（${err?.message ?? err}），拒绝走 --direct，零写入`,
         };
       }
-      try { detail = readManagedRunState(projectRoot, { requestFile: row.request_file, feature }); } catch {}
-      const originRef = typeof doc?.origin_request === 'string' ? doc.origin_request.trim().replace(/\\/g, '/') : null;
-      const originDone = Boolean(originRef && completedGoalManifests.has(originRef));
-      const pubDone = detail?.publication?.required ? detail?.completion?.complete === true : false;
-      const sameDelegation = Boolean(
-        evIntake?.session_id && evIntake?.user?.id
-        && doc?.intake_context?.session_id === evIntake.session_id
-        && doc?.intake_context?.user?.id === evIntake.user.id,
-      );
-      if (isFullManagedReq(doc, detail)) {
-        // 同一委托直接归属完整单，或存在尚未终结/未完成出版的中大型完整交付单 -> 阻断；已终结历史单不挡后续独立新微改
-        if (sameDelegation || (!originDone && !pubDone)) {
-          return {
-            blocked: true,
-            reason: 'full_delivery_cannot_use_direct',
-            request_file: row.request_file,
-            message: `主体 ${feature} 存在未结算的完整交付/受管成文请求（${row.request_file}），不得借 --direct 直接微改结算，请沿原受管交付入口收口`,
-          };
-        }
-      } else if (!originDone && !pubDone) {
-        openRequests.push(row.request_file);
+    }
+    const originRef = typeof doc?.origin_request === 'string' && doc.origin_request.trim()
+      ? doc.origin_request.trim().replace(/\\/g, '/') : null;
+    const originDone = Boolean(originRef && completedGoalManifests.has(originRef));
+    const pubRequired = Boolean(detail?.publication?.required);
+    const pubDone = pubRequired ? detail?.completion?.complete === true : false;
+    const reqReportDone = (!originRef && !pubRequired) ? isRequestLevelCompleted(projectRoot, reqRel, abs, detail) : false;
+    const fullDone = originRef
+      ? (originDone && (!pubRequired || pubDone))
+      : (pubRequired ? pubDone : reqReportDone);
+
+    const docSid = doc?.intake_context?.session_id ?? null;
+    const docUid = doc?.intake_context?.user?.id ?? null;
+    const evSid = evIntake?.session_id ?? null;
+    const evUid = evIntake?.user?.id ?? null;
+    const hasDistinctNewDelegation = Boolean(docSid && docUid && evSid && evUid && (docSid !== evSid || docUid !== evUid));
+    const sameDelegation = Boolean(
+      (evSid && evUid && docSid === evSid && docUid === evUid)
+      || (hasExplicitRequest && reqRel === canonicalReqRel && !hasDistinctNewDelegation),
+    );
+
+    if (isFullManagedReq(doc, detail)) {
+      if (sameDelegation || !fullDone) {
+        return {
+          blocked: true,
+          reason: 'full_delivery_cannot_use_direct',
+          request_file: reqRel,
+          message: `主体 ${feature} 存在未正式完结或同委托的完整交付/受管成文请求（${reqRel}），不得借 --direct 直接微改结算，请沿原受管交付入口收口`,
+        };
       }
+    } else if (!fullDone) {
+      openRequests.push(reqRel);
     }
   }
   return { blocked: false, openRequests };
@@ -1233,10 +1280,25 @@ function finalizeDirectMicroEdit(projectRoot, options) {
         resolvedLocator = found[0].locator;
       }
     } catch {}
-    const inferredFeature = resolvedSubject
-      || reqDoc.blueprint?.ref?.blueprint_id
-      || reqDoc.blueprint?.blueprint_id
-      || reqDoc.intake_context?.design_intent?.blueprint_id
+    const explicitSubjectCandidates = [
+      resolvedSubject,
+      reqDoc.blueprint?.ref?.blueprint_id,
+      reqDoc.blueprint?.blueprint_id,
+      reqDoc.intake_context?.design_intent?.blueprint_id,
+      reqDoc.change_unit_id,
+      reqDoc.feature,
+    ].filter(v => typeof v === 'string' && v.trim());
+    const cuSubject = explicitSubjectCandidates.find(v => /^cu-/i.test(v.trim()));
+    if (cuSubject) {
+      return {
+        ok: false,
+        recorded: false,
+        changed: false,
+        reason: 'invalid_feature_id',
+        message: `原受理文件指向变更单元编码主体（${cuSubject}），不得走 --direct 直接微改结算，请沿受管运行结算`,
+      };
+    }
+    const inferredFeature = explicitSubjectCandidates[0]
       || resolvedLocator
       || reqDoc.external_source?.locator
       || null;

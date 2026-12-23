@@ -34,7 +34,7 @@ function resolveNpmSpawn() {
   for (const c of [path.join(dir, 'node_modules/npm/bin/npm-cli.js'), path.join(dir, '../lib/node_modules/npm/bin/npm-cli.js')]) {
     if (fs.existsSync(c)) return { cmd: process.execPath, prefix: [c] };
   }
-  return { cmd: 'npm', prefix: [] };
+  return { cmd: process.platform === 'win32' ? 'npm.cmd' : 'npm', prefix: [] };
 }
 
 /** 公开只读 CLI（check:component-blueprint -- --publication-status --json），无 shell 拼接，单进程按 (root, reqFile, bpId) 缓存。 */

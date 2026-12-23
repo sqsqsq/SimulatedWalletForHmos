@@ -119,9 +119,10 @@ function extractSubjectIdFromRequest(reqFile) {
   if (!reqFile?.ok) return null;
   try {
     const doc = JSON.parse(reqFile.bytes.toString('utf8').replace(/^\uFEFF/, ''));
-    return doc?.blueprint?.blueprint_id
-      ?? doc?.blueprint_id
+    return doc?.blueprint?.ref?.blueprint_id
+      ?? doc?.blueprint?.blueprint_id
       ?? doc?.intake_context?.design_intent?.blueprint_id
+      ?? doc?.blueprint_id
       ?? doc?.external_source?.locator
       ?? null;
   } catch {

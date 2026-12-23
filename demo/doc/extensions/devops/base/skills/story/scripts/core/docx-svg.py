@@ -241,8 +241,8 @@ def check_svg(svg: Path, fid: str | None = None) -> tuple[list[str], list[str], 
         return [], out + [f"根元素是 {root.tag}，{hint}"], base
     for elem in root.iter():
         local_tag = elem.tag.split("}", 1)[-1].lower()
-        if local_tag == "script":
-            out.append("SVG 含禁止的 <script> 元素")
+        if local_tag in ("script", "foreignobject", "iframe", "object", "embed"):
+            out.append(f"SVG 含禁止的 <{local_tag}> 元素")
             break
         for attr in elem.attrib:
             attr_name = attr.split("}", 1)[-1].lower()

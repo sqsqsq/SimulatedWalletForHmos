@@ -129,18 +129,28 @@ function resolveFeedbackHandoff(projectRoot, rawMessage) {
   };
 }
 
-function readRequestSessionRef(projectRoot, requestFile) {
+function readRequestJsonSafe(projectRoot, requestFile) {
   const raw = String(requestFile ?? '').trim();
   if (!raw) return null;
   try {
     const abs = resolveAuthorizedPath(projectRoot, [projectRoot], raw);
     if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) return null;
-    const doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
-    const ref = doc?.intake_context?.session_ref ?? doc?.intake_context?.design_intent?.evidence?.session_ref ?? null;
-    return typeof ref === 'string' && ref.trim() ? ref.trim() : null;
+    return JSON.parse(fs.readFileSync(abs, 'utf8'));
   } catch {
     return null;
   }
+}
+
+function readRequestSessionRef(projectRoot, requestFile) {
+  const doc = readRequestJsonSafe(projectRoot, requestFile);
+  const ref = doc?.intake_context?.session_ref ?? doc?.intake_context?.design_intent?.evidence?.session_ref ?? null;
+  return typeof ref === 'string' && ref.trim() ? ref.trim() : null;
+}
+
+function readRequestSourceLocator(projectRoot, requestFile) {
+  const doc = readRequestJsonSafe(projectRoot, requestFile);
+  const loc = doc?.external_source?.locator ?? doc?.intake_context?.design_intent?.source?.locator ?? null;
+  return typeof loc === 'string' && loc.trim() ? loc.trim() : null;
 }
 
 function buildConfirmationHandoff(projectRoot, feature, paths, {
@@ -297,8 +307,14 @@ function handleInventoryOperation(projectRoot, feature, paths, { data, flags, va
   let explicitReceipt = values.get('--receipt') || (typeof data.receipt === 'string' && data.receipt.trim() ? data.receipt.trim() : null);
   let verifiedReceipt = null;
   let acqMissing = [];
+  const reqLocator = explicitRequest ? readRequestSourceLocator(projectRoot, explicitRequest) : null;
+  const dataLocator = typeof data.locator === 'string' && data.locator.trim() ? data.locator.trim() : null;
+  const isLocalLocator = Boolean(
+    (reqLocator && reqLocator.startsWith('local:'))
+    || (dataLocator && dataLocator.startsWith('local:')),
+  );
 
-  if (isSystemRequirement(feature)) {
+  if (!isLocalLocator && isSystemRequirement(feature)) {
     if (explicitReceipt) {
       const checked = readVerifiedBatchReceipt(projectRoot, paths.featureRoot, feature, explicitReceipt, { expectedSessionRef: sessionRef });
       if (!checked.ok) return fail('invalid_receipt', checked.error, explicitReceipt);
@@ -575,17 +591,24 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
   const data = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : {};
   switch (action) {
     case 'inputs': {
-      const { hostContext } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
+      const { hostContext, designRead } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
       const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
-      return updateInputs(paths, id, values.get('--request'), data, { hostContext, inventory, receiptPath, sessionRef });
+      const basisIdentity = buildBasisIdentity(paths, { reqFile: hostContext.request_file, designRead });
+      return updateInputs(paths, id, values.get('--request'), data, { hostContext, inventory, receiptPath, sessionRef, basisIdentity });
     }
     case 'prepare': {
+      const { hostContext, designRead } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
       const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
-      return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, renumber, candidatePath, inventory });
+      const basisIdentity = buildBasisIdentity(paths, { reqFile: hostContext.request_file, designRead });
+      return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, renumber, candidatePath, inventory, basisIdentity });
     }
     case 'status': {
       const inventory = inspectInboxInventory(projectRoot, feature, { featureDir: paths.featureRoot });
-      if (id) return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, inventory });
+      if (id) {
+        const { hostContext, designRead } = readUpdateHostBundle(projectRoot, feature, paths, ctx);
+        const basisIdentity = buildBasisIdentity(paths, { reqFile: hostContext.request_file, designRead });
+        return updatePrepare(paths, updateRecord(paths, id).record, { receiptPath, sessionRef, inventory, basisIdentity });
+      }
       const { hostContext, designRead } = readUpdateHostBundle(projectRoot, feature, paths, ctx, { queryPublicationStatus: true });
       let adoptedMaterials = null;
       if (fs.existsSync(paths.materialsPath)) {

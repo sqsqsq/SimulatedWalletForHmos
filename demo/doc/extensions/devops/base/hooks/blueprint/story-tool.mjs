@@ -142,7 +142,8 @@ function classifyScratchInputs(inputs, { projectRoot, docRel, reqRel }) {
         if (obj?.artifact === 'requirement-source-materialization@1' && Array.isArray(obj.items)) {
           base.role = 'materialization';
         } else if ((reqRel && comparable(inp.rel) === comparable(reqRel))
-          || (obj && typeof obj === 'object' && !Array.isArray(obj) && ('intake' in obj || 'external_source' in obj || 'blueprint_binding' in obj))) {
+          || (obj && typeof obj === 'object' && !Array.isArray(obj)
+            && ('intake_context' in obj || 'intake' in obj || 'external_source' in obj || 'blueprint' in obj || 'blueprint_binding' in obj))) {
           base.role = 'request';
         } else if (obj && typeof obj === 'object' && !Array.isArray(obj) && ('design_views' in obj || 'discovery' in obj)) {
           base.role = 'blueprint';
@@ -184,12 +185,16 @@ function classifyScratchInputs(inputs, { projectRoot, docRel, reqRel }) {
 
 function resolveScratchAcceptance(classified) {
   const reqEntry = classified.find(c => c.role === 'request' && c.parsed) ?? null;
-  const boundIds = Array.isArray(reqEntry?.parsed?.blueprint_binding?.acceptance_ids)
-    ? reqEntry.parsed.blueprint_binding.acceptance_ids : [];
+  const boundIds = Array.isArray(reqEntry?.parsed?.blueprint?.acceptance_ids)
+    ? reqEntry.parsed.blueprint.acceptance_ids
+    : (Array.isArray(reqEntry?.parsed?.blueprint_binding?.acceptance_ids)
+      ? reqEntry.parsed.blueprint_binding.acceptance_ids : []);
   if (boundIds.length) {
     return resolveApplicableAcceptance({ mode: 'bound', boundIds, partialInput: true });
   }
-  const subjectId = reqEntry?.parsed?.blueprint?.blueprint_id
+  const subjectId = reqEntry?.parsed?.blueprint?.ref?.blueprint_id
+    ?? reqEntry?.parsed?.blueprint?.blueprint_id
+    ?? reqEntry?.parsed?.intake_context?.design_intent?.blueprint_id
     ?? reqEntry?.parsed?.blueprint_id
     ?? reqEntry?.parsed?.external_source?.locator
     ?? null;
@@ -425,9 +430,10 @@ function buildPrewriteScratchMarkdown(classified, { projectRoot, docRel, outputR
     } else if (entry.role === 'request' && entry.parsed) {
       const req = entry.parsed;
       lines.push('', `## 原请求（\`${entry.rel}\`）`, '');
-      if (req.blueprint_id) lines.push(`- blueprint_id: \`${req.blueprint_id}\``);
+      const reqBpId = req.blueprint?.ref?.blueprint_id ?? req.blueprint?.blueprint_id ?? req.blueprint_id ?? null;
+      if (reqBpId) lines.push(`- blueprint_id: \`${reqBpId}\``);
       if (req.external_source?.locator) lines.push(`- external_source.locator: \`${req.external_source.locator}\``);
-      const accIds = req.blueprint_binding?.acceptance_ids ?? [];
+      const accIds = req.blueprint?.acceptance_ids ?? req.blueprint_binding?.acceptance_ids ?? [];
       if (accIds.length) lines.push(`- 绑定验收编号：${accIds.map(id => `\`${id}\``).join('、')}`);
       const matRef = req.external_source?.materialization;
       if (matRef) {
@@ -531,13 +537,14 @@ function buildPrecheckScratchJson(classified, docEntry, { projectRoot }) {
   const accRes = resolveScratchAcceptance(classified);
   const applicableIds = accRes.ids;
   const storyText = docEntry.bytes.toString('utf8');
+  const contract = loadContractForRenumber(classified);
   const check = checkStoryInMemory({
     storyText,
     storyPath: docEntry.rel,
+    chapters: contract.chapters,
     providedFiles,
     applicableIds,
   });
-  const contract = loadContractForRenumber(classified);
   const numbering = renumberStory(storyText, contract);
   const verifySecond = renumberStory(numbering.text, contract);
   const idempotentVerified = !verifySecond.changed && verifySecond.text === numbering.text;
@@ -682,8 +689,13 @@ export default async function runStoryLocalTool(payload = {}) {
   // 情况 1：同号 [SVG, MMD] 增强交付，或单/多 SVG 校验与渲染（拒绝无用途的多输入错配）
   if (isSvgPairWithMmd || isPureSvg) {
     if (isSvgPairWithMmd) {
-      const svgStem = path.basename(svgInputs[0].rel, '.svg');
-      const mmdStem = path.basename(mmdInputs[0].rel, '.mmd');
+      const stemOf = rel => {
+        const base = path.posix.basename(rel);
+        const ext = path.posix.extname(base);
+        return ext ? base.slice(0, -ext.length) : base;
+      };
+      const svgStem = stemOf(svgInputs[0].rel);
+      const mmdStem = stemOf(mmdInputs[0].rel);
       if (svgStem !== mmdStem) {
         return waiting('figure_id_mismatch', `SVG 与 Mermaid 源图号不一致：${svgInputs[0].rel} vs ${mmdInputs[0].rel}`);
       }
