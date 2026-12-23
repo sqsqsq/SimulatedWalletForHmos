@@ -1255,6 +1255,166 @@ class StoryDraft(unittest.TestCase):
             self.assertTrue(ch6_mixed[0]["error"], ch6_mixed)
             self.assertEqual("mixed_numbering", ch6_mixed[0]["error_kind"], ch6_mixed)
 
+            # 5) S17：第 9 章存量可达路径、第 10 章三类观测要素及 story-tool 纯签入内存派生（材料组/图去向/内联契约/开关/知识摘要，零越权读 materials.json）
+            contract = json.loads((root / "doc/extensions/devops/base/skills/story/contracts/story-chapters.json").read_text(encoding="utf8"))
+            ch9 = next(c for c in contract["chapters"] if c["id"] == "09-rollout")
+            ch10 = next(c for c in contract["chapters"] if c["id"] == "10-appendix")
+            self.assertEqual(10, len(contract["chapters"]))
+            self.assertEqual(7, len(ch10["starter"]["sections"]))
+            self.assertNotIn("subsections", ch10)
+            for field in (ch9["guide"], ch9["questions"][2], ch9["starter"]["sections"][1]["hint"]):
+                self.assertIn("存量与在途用户仍可到达的查看、撤销、续办路径", field)
+            for field in (ch10["questions"][2], ch10["starter"]["sections"][5]["hint"]):
+                self.assertIn("诊断日志、运维上报、业务统计", field)
+                self.assertIn("跨日与去重", field)
+            review_md = (root / "doc/extensions/devops/base/skills/story/phases/story-review.md").read_text(encoding="utf8")
+            self.assertIn("存量与在途用户仍可到达的查看、撤销、续办路径", review_md)
+            self.assertIn("诊断日志、运维上报、业务统计", review_md)
+            self.assertIn("诊断日志、运维上报、业务统计", write_md)
+            self.assertIn("存量与在途用户仍可到达的查看、撤销、续办路径", write_md)
+            self.assertIn("三级至六级独立子节", write_md)
+
+            # 构造纯受管签入集合（无 AR/story-src/materials.json，且放一份未传入图验证不扫盘）
+            import yaml
+            s17_batch = root / "doc/reports/request/S17T/external-source/batch-1"
+            (s17_batch / "readable").mkdir(parents=True)
+            (s17_batch / "originals").mkdir(parents=True)
+            p1_rel = "doc/reports/request/S17T/external-source/batch-1/readable/prd.part1.md"
+            p2_rel = "doc/reports/request/S17T/external-source/batch-1/readable/prd.part2.md"
+            img_emb_rel = "doc/reports/request/S17T/external-source/batch-1/originals/emb-flow.png"
+            img_std_rel = "doc/reports/request/S17T/external-source/batch-1/originals/ui-detail.png"
+            pub_src_rel = "doc/reports/request/S17T/external-source/batch-1/originals/pub-wireframe.png"
+            (root / p1_rel).write_text("# 产品需求 第一片\n正文\n", encoding="utf8")
+            (root / p2_rel).write_text("# 产品需求 第二片\n尾部例外\n", encoding="utf8")
+            (root / img_emb_rel).write_bytes(b"\x89PNG\r\n\x1a\nemb")
+            (root / img_std_rel).write_bytes(b"\x89PNG\r\n\x1a\nstd")
+            (root / pub_src_rel).write_bytes(b"\x89PNG\r\n\x1a\npub")
+            mat17_rel = "doc/reports/request/S17T/external-source/batch-1/requirement-source-materialization.json"
+            (root / mat17_rel).write_text(json.dumps({
+                "artifact": "requirement-source-materialization@1",
+                "blueprint_id": "S17T", "component_id": "S17T",
+                "items": [
+                    {
+                        "item_id": "i-1", "source_ref": p1_rel, "source_revision": "r2",
+                        "source_sha256": "sha256:" + "1" * 64,
+                        "origin": {
+                            "name": "prd.docx", "sha256": "sha256:" + "a" * 64, "part": 1, "total_parts": 2,
+                            "images": [{"source": "emb-flow.png", "path": img_emb_rel, "sha256": "sha256:" + "b" * 64}],
+                        },
+                    },
+                    {
+                        "item_id": "i-2", "source_ref": p2_rel, "source_revision": "r2",
+                        "source_sha256": "sha256:" + "2" * 64,
+                        "origin": {"name": "prd.docx", "sha256": "sha256:" + "a" * 64, "part": 2, "total_parts": 2},
+                    },
+                ],
+                "standalone_images": [
+                    {"source": "ui-detail.png", "path": img_std_rel, "sha256": "sha256:" + "c" * 64},
+                ],
+            }, ensure_ascii=False), encoding="utf8")
+            req17_rel = "doc/reports/request/S17T/component-design/request.json"
+            (root / req17_rel).parent.mkdir(parents=True)
+            (root / req17_rel).write_text(json.dumps({
+                "blueprint_id": "S17T",
+                "blueprint_binding": {"acceptance_ids": ["AC-001"]},
+                "external_source": {
+                    "locator": "S17T",
+                    "materialization": mat17_rel,
+                    "publication_sources": [{"path": pub_src_rel, "sha256": "sha256:" + "d" * 64}],
+                },
+            }, ensure_ascii=False), encoding="utf8")
+            bp17_rel = "doc/features/S17T/blueprint/component-blueprint.yaml"
+            (root / bp17_rel).parent.mkdir(parents=True)
+            (root / bp17_rel).write_text(yaml.safe_dump({
+                "blueprint_id": "S17T", "component_id": "S17T",
+                "app_lens": {"feature_flags": {"disposition": "applicable", "flags": ["wallet_nfc_v2"]}},
+                "contracts": [{
+                    "contract_id": "nfc-enable-api",
+                    "owner": "wallet-team",
+                    "operation": {"operation_id": "enableNfcCard", "direction": "outbound", "version": "v1"},
+                    "request_dto": {"fields": [{"field_id": "cardNo", "type": "string", "required": True, "nullable": False}]},
+                    "response_dto": {"fields": [{"field_id": "status", "type": "string", "required": True, "nullable": False}]},
+                    "errors": {"codes": ["ERR_LOCKED"]},
+                    "provenance": {"source_kind": "external_contract"},
+                }],
+                "design_views": [{
+                    "view_id": "development",
+                    "nodes": [{
+                        "node_id": "nfc-node", "owner": "wallet-team",
+                        "acceptance": {
+                            "criteria": [{"id": "AC-001", "description": "开关关闭后存量可撤销", "expected_result": "显示终止凭据"}],
+                            "boundaries": [{"id": "BD-001", "condition": "回退旧版无入口"}],
+                        },
+                    }],
+                }],
+                "decisions_and_gaps": {"gaps": [{"gap_id": "GAP-1", "summary": "运营补偿时限待确认"}]},
+            }, allow_unicode=True, sort_keys=False), encoding="utf8")
+            # 确认无 AR/story-src/materials.json，且放一份同名误导文件验证不按 basename 猜
+            self.assertFalse((root / "doc/features/S17T/AR/story-src/materials.json").exists())
+            story17_rel = "doc/features/S17T/AR/story.md"
+            (root / story17_rel).parent.mkdir(parents=True)
+            # 正例：正文引用 emb-flow.png，附录链接 prd.part1.md 并标明 ui-detail.png 与 pub-wireframe.png 摘要
+            story17_ok = (
+                DRAFT
+                + f"\n![内嵌流图](../../../{img_emb_rel})\n"
+                + f"\n- [prd.docx](../../../{p1_rel})（orig=`{'a'*12}`）\n"
+                + f"- 仅取图/未贴入说明：`{img_std_rel}`（sha256:{'c'*12}）、`{pub_src_rel}`（sha256:{'d'*12}）。\n"
+            )
+            (root / story17_rel).write_text(story17_ok, encoding="utf8")
+            scratch17 = "doc/reports/request/S17T/scratch"
+            km_rel = "doc/extensions/devops/knowledge/manifest.yaml"
+            km_obj = yaml.safe_load((root / km_rel).read_text(encoding="utf8"))
+            en_k_rel = "doc/extensions/devops/knowledge/" + next(r["path"] for r in km_obj["entries"] if r.get("enabled"))
+            s17_res = native(root, r"""
+              const url = require('node:url').pathToFileURL(path.join(projectRoot,
+                'doc/extensions/devops/base/hooks/blueprint/story-tool.mjs'));
+              import(url).then(async ({ default: runTool }) => {
+                const baseInputs = JSON.parse(args[0]);
+                const pw = await runTool({
+                  project_root: projectRoot, output_root: 'doc/features/S17T', document: args[1],
+                  request_file: args[2], scratch_dir: args[3],
+                  input: baseInputs, output: [args[3] + '/prewrite.md'], allowed_writes: [],
+                });
+                const pcOk = await runTool({
+                  project_root: projectRoot, output_root: 'doc/features/S17T', document: args[1],
+                  request_file: args[2], scratch_dir: args[3],
+                  input: [args[1], ...baseInputs], output: [args[3] + '/precheck-ok.json'], allowed_writes: [],
+                });
+                // 反例：拿掉 ui-detail.png 的路径与摘要，仅写裸文件名 ui-detail.png -> 必须命中 unaccounted_images
+                const badText = fs.readFileSync(path.join(projectRoot, args[1]), 'utf8')
+                  .replace(args[4], '仅提裸文件名 ui-detail.png');
+                fs.writeFileSync(path.join(projectRoot, args[1]), badText, 'utf8');
+                const pcBad = await runTool({
+                  project_root: projectRoot, output_root: 'doc/features/S17T', document: args[1],
+                  request_file: args[2], scratch_dir: args[3],
+                  input: [args[1], ...baseInputs], output: [args[3] + '/precheck-bad.json'], allowed_writes: [],
+                });
+                console.log(JSON.stringify({ pw, pcOk, pcBad }));
+              });
+            """, json.dumps([mat17_rel, p1_rel, img_emb_rel, req17_rel, bp17_rel, km_rel, en_k_rel]),
+               story17_rel, req17_rel, scratch17, f"`{img_std_rel}`（sha256:{'c'*12}）")
+            self.assertEqual("success", s17_res["pw"]["status"], s17_res["pw"])
+            self.assertEqual("success", s17_res["pcOk"]["status"], s17_res["pcOk"])
+            self.assertEqual("success", s17_res["pcBad"]["status"], s17_res["pcBad"])
+            pw17 = (root / scratch17 / "prewrite.md").read_text(encoding="utf8")
+            self.assertIn("prd.docx", pw17)
+            self.assertIn("nfc-enable-api", pw17)
+            self.assertIn("wallet_nfc_v2", pw17)
+            self.assertIn("GAP-1", pw17)
+            self.assertIn("设计契约", pw17)
+            self.assertIn("待决", pw17)
+            self.assertIn("publication_sources", pw17)
+            self.assertIn("末片未传入，不得定尾部例外", pw17)
+            self.assertIn("unverified_not_in_input", pw17)
+            pc_ok = json.loads((root / scratch17 / "precheck-ok.json").read_text(encoding="utf8"))
+            self.assertEqual([], pc_ok["material_ledger"]["unaccounted_groups"], pc_ok["material_ledger"])
+            self.assertEqual([], pc_ok["material_ledger"]["unaccounted_images"], pc_ok["material_ledger"])
+            self.assertEqual(1, len(pc_ok["blueprint_summary"]["contracts"]))
+            self.assertEqual("cardNo", pc_ok["blueprint_summary"]["contracts"][0]["request_fields"][0]["field_id"])
+            self.assertTrue(pc_ok["blueprint_summary"]["enabled_knowledge"])
+            pc_bad = json.loads((root / scratch17 / "precheck-bad.json").read_text(encoding="utf8"))
+            self.assertIn(img_std_rel, pc_bad["material_ledger"]["unaccounted_images"], "仅提裸文件名不得替代规范路径或摘要")
+
     def test_s05_story_validate_protocol_coordinator_entries_and_dependency_invalidation(self):
         """S05：story.validate@1 生产动作、entries --purpose validation、bound/none/from_sources、counterexample vs missing_evidence、依赖改版失效与协调器真闭环。"""
         with tempfile.TemporaryDirectory() as tmp:

@@ -8,8 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
 import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
-import { markdownTarget } from '../shared/markdown-links.mjs';
-import { renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
+import { markdownLinks, markdownTarget, maskNonVisibleLines } from '../shared/markdown-links.mjs';
+import { parseDocument, renumberStory, storySections } from '../../skills/story/scripts/core/story-doc.mjs';
 import { extractAcceptanceFromBlueprint, resolveApplicableAcceptance } from '../../skills/story/scripts/core/story-acceptance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -200,9 +200,328 @@ function relLinkFrom(storyDir, targetRel) {
   return markdownTarget(rel || path.posix.basename(clean));
 }
 
-function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
+function resolveVisibleStoryRefs(storyText, storyDir) {
+  const doc = parseDocument(String(storyText ?? ''));
+  const sections = storySections(doc.text);
+  const appendix = sections.find(s => s.chapterId === '10-appendix') ?? (sections.length === 10 ? sections[9] : null);
+  const collectLinks = (rawText) => {
+    const sub = parseDocument(String(rawText ?? ''));
+    const masked = maskNonVisibleLines(sub.lines, sub.fenced, { maskInlineCode: true });
+    const all = new Set();
+    const images = new Set();
+    for (let i = 0; i < masked.length; i++) {
+      if (sub.fenced.has(i)) continue;
+      for (const link of markdownLinks(masked[i]).links) {
+        const raw = String(link.target ?? '').trim();
+        if (!raw || /^(?:https?:|data:|mailto:|#)/i.test(raw)) continue;
+        const filePart = raw.split(/[?#]/, 1)[0];
+        if (!filePart) continue;
+        let dec;
+        try { dec = decodeURIComponent(filePart); } catch { continue; }
+        if (!dec || path.isAbsolute(dec) || /^[A-Za-z]:/.test(dec)) continue;
+        const resolved = storyDir && storyDir !== '.'
+          ? path.posix.normalize(`${storyDir}/${dec.replace(/\\/g, '/')}`)
+          : path.posix.normalize(dec.replace(/\\/g, '/'));
+        if (!resolved || resolved === '..' || resolved.startsWith('../')) continue;
+        all.add(comparable(resolved));
+        if (link.image) images.add(comparable(resolved));
+      }
+    }
+    const plain = maskNonVisibleLines(sub.lines, sub.fenced, { maskInlineCode: false }).join('\n');
+    return { all, images, plain };
+  };
+  return {
+    full: collectLinks(doc.text),
+    appendix: appendix ? collectLinks(appendix.text) : { all: new Set(), images: new Set(), plain: '' },
+  };
+}
+
+function shortSha(sha) {
+  const clean = String(sha ?? '').replace(/^sha256:/i, '').trim().toLowerCase();
+  return clean.length >= 12 ? clean.slice(0, 12) : '';
+}
+
+function textMentionsSha(text, sha) {
+  const s = shortSha(sha);
+  return Boolean(s && String(text ?? '').toLowerCase().includes(s));
+}
+
+function deriveMaterialLedger(classified, { storyPath, storyText = null }) {
+  const storyDir = path.posix.dirname(storyPath || 'AR/story.md');
+  const inputMap = new Map(classified.map(c => [comparable(c.rel), c]));
+  const statusOf = (p) => {
+    const clean = normPosix(String(p ?? '').split('#', 1)[0]);
+    const hit = clean ? inputMap.get(comparable(clean)) : null;
+    return hit
+      ? { path: clean, verified_in_input: true, sha256: hit.sha256, rel_link: relLinkFrom(storyDir, clean), status: `verified_in_input (${hit.sha256.slice(0, 12)})` }
+      : { path: clean, verified_in_input: false, sha256: null, rel_link: null, status: 'unverified_not_in_input' };
+  };
+  const storyRefs = storyText !== null ? resolveVisibleStoryRefs(storyText, storyDir) : null;
+  const groupsMap = new Map();
+  const images = [];
+  const seenImages = new Set();
+  const pushImage = (img, originGroup) => {
+    const clean = normPosix(String(img?.path ?? '').split('#', 1)[0]);
+    if (!clean) return;
+    const key = `${comparable(clean)}|${String(img?.sha256 ?? '')}`;
+    if (seenImages.has(key)) return;
+    seenImages.add(key);
+    const st = statusOf(clean);
+    const entry = {
+      source: String(img?.source ?? path.posix.basename(clean)),
+      path: clean,
+      sha256: img?.sha256 ? String(img.sha256) : st.sha256,
+      origin_group: originGroup,
+      verified_in_input: st.verified_in_input,
+      rel_link: st.rel_link,
+      status: st.status,
+    };
+    if (storyRefs) {
+      const refInStory = storyRefs.full.all.has(comparable(clean));
+      const inAppendix = storyRefs.appendix.all.has(comparable(clean))
+        || storyRefs.appendix.plain.includes(clean)
+        || textMentionsSha(storyRefs.appendix.plain, entry.sha256);
+      entry.referenced_in_story = refInStory;
+      entry.appendix_noted = inAppendix;
+      entry.disposition = refInStory ? 'referenced_in_story' : (inAppendix ? 'appendix_noted' : 'pending_disposition');
+    }
+    images.push(entry);
+  };
+
+  for (const entry of classified) {
+    if (entry.role !== 'materialization' || !entry.parsed) continue;
+    const mat = entry.parsed;
+    for (const it of mat.items ?? []) {
+      const orig = it?.origin ?? {};
+      const ref = normPosix(String(it?.source_ref ?? ''));
+      const originName = String(orig.name ?? (ref ? path.posix.basename(ref) : it?.item_id ?? ''));
+      const originSha = String(orig.sha256 ?? it?.source_sha256 ?? '');
+      const gKey = `${originName}|${originSha}`;
+      const grp = groupsMap.get(gKey) ?? {
+        origin_name: originName,
+        origin_sha256: originSha || null,
+        revisions: [],
+        total_parts: orig.total_parts ? Number(orig.total_parts) : null,
+        received_parts: [],
+        missing_parts: [],
+        readable_refs: [],
+        images: [],
+      };
+      if (it?.source_revision && !grp.revisions.includes(String(it.source_revision))) {
+        grp.revisions.push(String(it.source_revision));
+      }
+      if (ref) {
+        const st = statusOf(ref);
+        grp.readable_refs.push({
+          item_id: String(it?.item_id ?? ''),
+          part: orig.part ? Number(orig.part) : null,
+          source_sha256: it?.source_sha256 ? String(it.source_sha256) : st.sha256,
+          ...st,
+        });
+        if (orig.part && orig.total_parts) {
+          if (st.verified_in_input) grp.received_parts.push(Number(orig.part));
+          else grp.missing_parts.push(Number(orig.part));
+        }
+      }
+      for (const img of orig.images ?? []) {
+        pushImage(img, originName);
+        if (img?.path) grp.images.push(normPosix(img.path));
+      }
+      groupsMap.set(gKey, grp);
+    }
+    for (const img of Array.isArray(mat.standalone_images) ? mat.standalone_images : []) {
+      pushImage(img, 'standalone_images');
+    }
+  }
+
+  const publicationSources = [];
+  for (const entry of classified) {
+    if (entry.role !== 'request' || !entry.parsed) continue;
+    for (const ps of entry.parsed.external_source?.publication_sources ?? []) {
+      const rawPath = typeof ps === 'string' ? ps : ps?.path;
+      const clean = normPosix(String(rawPath ?? '').split('#', 1)[0]);
+      if (!clean) continue;
+      const st = statusOf(clean);
+      const sha = (typeof ps === 'object' && ps?.sha256) ? String(ps.sha256) : st.sha256;
+      const item = { path: clean, sha256: sha, verified_in_input: st.verified_in_input, rel_link: st.rel_link, status: st.status };
+      if (storyRefs) {
+        item.referenced_in_story = storyRefs.full.all.has(comparable(clean));
+        item.appendix_noted = storyRefs.appendix.all.has(comparable(clean))
+          || storyRefs.appendix.plain.includes(clean)
+          || textMentionsSha(storyRefs.appendix.plain, sha);
+      }
+      publicationSources.push(item);
+      if (/\.(?:png|jpe?g|webp|gif|bmp|svg)$/i.test(clean)) {
+        pushImage({ source: path.posix.basename(clean), path: clean, sha256: sha }, 'publication_sources');
+      }
+    }
+  }
+
+  const groups = [...groupsMap.values()].map((grp) => {
+    const out = {
+      ...grp,
+      tail_missing: Boolean(grp.total_parts && grp.missing_parts.includes(grp.total_parts)),
+    };
+    if (storyRefs) {
+      const linked = grp.readable_refs.some(r => storyRefs.appendix.all.has(comparable(r.path)));
+      const mentionedWithSha = Boolean(
+        grp.origin_name && storyRefs.appendix.plain.includes(grp.origin_name)
+        && (textMentionsSha(storyRefs.appendix.plain, grp.origin_sha256)
+          || grp.readable_refs.some(r => textMentionsSha(storyRefs.appendix.plain, r.source_sha256))),
+      );
+      out.appendix_linked = linked;
+      out.appendix_accounted = linked || mentionedWithSha;
+    }
+    return out;
+  });
+
+  return {
+    groups,
+    images,
+    publication_sources: publicationSources,
+    unaccounted_groups: storyRefs ? groups.filter(g => !g.appendix_accounted).map(g => g.origin_name) : [],
+    unaccounted_images: storyRefs ? images.filter(img => img.disposition === 'pending_disposition').map(img => img.path) : [],
+  };
+}
+
+function parseFrontmatterInMemory(bytes, absPath, projectRoot) {
+  const text = Buffer.isBuffer(bytes) ? bytes.toString('utf8') : String(bytes ?? '');
+  const m = text.replace(/^\uFEFF/, '').match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!m) return null;
+  try {
+    const obj = parseYaml(m[1], { filePath: absPath, projectRoot });
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : null;
+  } catch {
+    return null;
+  }
+}
+
+function summarizeFields(dto) {
+  const fields = Array.isArray(dto?.fields) ? dto.fields : [];
+  return fields.map(f => ({
+    field_id: String(f?.field_id ?? f?.name ?? ''),
+    type: String(f?.type ?? ''),
+    required: f?.required ?? null,
+    nullable: f?.nullable ?? null,
+    semantics: String(f?.semantics ?? f?.description ?? ''),
+  })).filter(f => f.field_id);
+}
+
+function deriveBlueprintAndKnowledgeSummary(classified, { projectRoot, storyDir }) {
+  const inputMap = new Map(classified.map(c => [comparable(c.rel), c]));
+  const contracts = [];
+  const featureFlags = [];
+  const acceptanceCriteria = [];
+  const acceptanceBoundaries = [];
+  const gaps = [];
+
+  for (const entry of classified) {
+    if (entry.role !== 'blueprint' || !entry.parsed) continue;
+    const bp = entry.parsed;
+    for (const c of Array.isArray(bp.contracts) ? bp.contracts : []) {
+      if (!c || typeof c !== 'object') continue;
+      const srcKind = String(c?.provenance?.source_kind ?? '');
+      const statusLabel = srcKind === 'code' ? '同版实现' : (String(c?.status ?? '').includes('pending') ? '待决' : '设计契约');
+      const op = typeof c.operation === 'string'
+        ? c.operation
+        : [c.operation?.operation_id, c.operation?.direction, c.operation?.version].filter(Boolean).join(' / ');
+      contracts.push({
+        source: entry.rel,
+        contract_id: String(c.contract_id ?? ''),
+        operation: op,
+        owner: String(c.owner ?? ''),
+        authority_label: statusLabel,
+        request_fields: summarizeFields(c.request_dto ?? c.request),
+        response_fields: summarizeFields(c.response_dto ?? c.response),
+        errors: c.errors ?? null,
+      });
+    }
+    for (const view of Array.isArray(bp.design_views) ? bp.design_views : []) {
+      for (const node of Array.isArray(view?.nodes) ? view.nodes : []) {
+        for (const iface of Array.isArray(node?.contracts?.interfaces) ? node.contracts.interfaces : []) {
+          const methods = Array.isArray(iface?.methods)
+            ? iface.methods.map(m => `${m?.name ?? ''}(${Array.isArray(m?.params) ? m.params.join(', ') : ''}) -> ${m?.return ?? ''}`)
+            : [];
+          contracts.push({
+            source: entry.rel,
+            contract_id: `${iface?.module ?? node?.module ?? ''}:${iface?.class ?? node?.node_id ?? ''}`,
+            operation: methods.join('; '),
+            owner: String(node?.owner ?? ''),
+            authority_label: String(node?.provenance?.source_kind ?? '') === 'code' ? '同版实现' : '设计契约',
+            request_fields: [],
+            response_fields: [],
+            errors: null,
+          });
+        }
+        for (const cr of Array.isArray(node?.acceptance?.criteria) ? node.acceptance.criteria : []) {
+          if (cr?.id) acceptanceCriteria.push({ id: String(cr.id), description: String(cr.description ?? ''), expected_result: String(cr.expected_result ?? '') });
+        }
+        for (const bd of Array.isArray(node?.acceptance?.boundaries) ? node.acceptance.boundaries : []) {
+          if (bd?.id) acceptanceBoundaries.push({ id: String(bd.id), condition: String(bd.condition ?? bd.description ?? '') });
+        }
+      }
+      for (const flow of Array.isArray(view?.runtime_data_flows) ? view.runtime_data_flows : []) {
+        for (const cr of Array.isArray(flow?.acceptance?.criteria) ? flow.acceptance.criteria : []) {
+          if (cr?.id) acceptanceCriteria.push({ id: String(cr.id), description: String(cr.description ?? ''), expected_result: String(cr.expected_result ?? '') });
+        }
+        for (const bd of Array.isArray(flow?.acceptance?.boundaries) ? flow.acceptance.boundaries : []) {
+          if (bd?.id) acceptanceBoundaries.push({ id: String(bd.id), condition: String(bd.condition ?? bd.description ?? '') });
+        }
+      }
+    }
+    if (bp.app_lens?.feature_flags !== undefined) {
+      featureFlags.push({ source: entry.rel, feature_flags: bp.app_lens.feature_flags });
+    }
+    for (const g of Array.isArray(bp.decisions_and_gaps?.gaps) ? bp.decisions_and_gaps.gaps : []) {
+      gaps.push({
+        source: entry.rel,
+        gap_id: String(g?.gap_id ?? g?.id ?? ''),
+        summary: String(g?.summary ?? g?.description ?? (typeof g === 'string' ? g : '')),
+        authority_label: '待决',
+      });
+    }
+  }
+
+  const enabledKnowledge = [];
+  for (const entry of classified) {
+    if (entry.role !== 'knowledge_manifest' || !entry.parsed) continue;
+    const manifestDir = path.posix.dirname(entry.rel);
+    for (const row of entry.parsed.entries ?? []) {
+      if (!row?.enabled) continue;
+      const relPath = normPosix(path.posix.join(manifestDir, String(row.path ?? '')));
+      const hit = inputMap.get(comparable(relPath)) ?? null;
+      const fm = hit ? parseFrontmatterInMemory(hit.bytes, hit.abs, projectRoot) : null;
+      enabledKnowledge.push({
+        path: relPath,
+        entry: String(row.path ?? ''),
+        verified_in_input: Boolean(hit),
+        rel_link: hit ? relLinkFrom(storyDir, relPath) : null,
+        kind: fm?.kind ? String(fm.kind) : null,
+        form: fm?.form ? String(fm.form) : null,
+        applies_when: fm?.applies_when ?? null,
+        status: hit ? `verified_in_input (${hit.sha256.slice(0, 12)})` : 'unverified_not_in_input',
+      });
+    }
+  }
+
+  return {
+    contracts,
+    feature_flags: featureFlags,
+    acceptance: { criteria: acceptanceCriteria, boundaries: acceptanceBoundaries },
+    gaps,
+    enabled_knowledge: enabledKnowledge,
+  };
+}
+
+function buildPrewriteScratchMarkdown(classified, { projectRoot, docRel, outputRoot }) {
   const storyPath = docRel || (outputRoot ? normPosix(`${outputRoot}/AR/story.md`) : 'AR/story.md');
   const storyDir = path.posix.dirname(storyPath);
+  const docEntry = classified.find(c => c.role === 'story_document') ?? null;
+  const ledger = deriveMaterialLedger(classified, {
+    storyPath,
+    storyText: docEntry ? docEntry.bytes.toString('utf8') : null,
+  });
+  const bpSummary = deriveBlueprintAndKnowledgeSummary(classified, { projectRoot, storyDir });
   const inputMap = new Map(classified.map(c => [comparable(c.rel), c]));
   const statusOf = (p) => {
     const clean = normPosix(String(p ?? '').split('#', 1)[0]);
@@ -227,52 +546,27 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
   for (const entry of classified) {
     if (entry.role === 'materialization' && entry.parsed) {
       const mat = entry.parsed;
-      lines.push('', `## 物化清单（\`${entry.rel}\`）`, '');
+      lines.push('', `## 物化清单与材料组（\`${entry.rel}\`）`, '');
       lines.push(`- blueprint_id: \`${mat.blueprint_id ?? ''}\`，component_id: \`${mat.component_id ?? ''}\`，条目数：${(mat.items ?? []).length}`);
-      lines.push('', '| item_id | 原件名与分片 | 版本或摘要 | 相对链接（仅已传入给已核链接） | 状态 |', '|---|---|---|---|---|');
-      for (const it of mat.items ?? []) {
-        const ref = String(it.source_ref ?? '');
-        const st = statusOf(ref);
-        const orig = it.origin ?? {};
-        const partLabel = orig.part ? `（${orig.part}/${orig.total_parts}）` : '';
-        const origLabel = orig.name ? `${orig.name}${partLabel}` : ref;
-        const verLabel = [it.source_revision ? `rev=${it.source_revision}` : null, orig.sha256 ? `orig=${String(orig.sha256).slice(0, 19)}` : null, it.source_sha256 ? `read=${String(it.source_sha256).slice(0, 19)}` : null].filter(Boolean).join(' / ');
-        const linkCell = st.verified ? `[${origLabel}](${st.link})` : `\`${ref}\`（未传入）`;
-        lines.push(`| \`${it.item_id ?? ''}\` | ${origLabel} | ${verLabel} | ${linkCell} | \`${st.label}\` |`);
-        for (const img of orig.images ?? []) {
-          const ist = statusOf(img.path);
-          const ilink = ist.verified ? `[${img.source || img.path}](${ist.link})` : `\`${img.path}\`（未传入）`;
-          lines.push(`| \`${it.item_id ?? ''}#img\` | ${img.source || img.path} | \`${String(img.sha256 ?? '').slice(0, 19)}\` | ${ilink} | \`${ist.label}\` |`);
-        }
+      lines.push('', '| 原件组 | 固定版本或摘要 | 可读相对链接（仅已传入给已核链接） | 关联材料图 | 状态与去向 |', '|---|---|---|---|---|');
+      for (const g of ledger.groups) {
+        const ver = [g.revisions.map(r => `rev=${r}`).join(','), g.origin_sha256 ? `orig=${String(g.origin_sha256).slice(0, 19)}` : null].filter(Boolean).join(' / ');
+        const links = g.readable_refs.map(r => (r.verified_in_input
+          ? `[${g.origin_name}${r.part ? `（${r.part}/${g.total_parts}）` : ''}](${r.rel_link})`
+          : `\`${r.path}\`（未传入）`)).join('；');
+        const stCol = g.readable_refs.map(r => `\`${r.status}\``).join('；');
+        const disp = docEntry ? (g.appendix_accounted ? '；附录已覆盖' : '；待在附录链接或标明摘要') : '';
+        const imgCol = g.images.length ? g.images.map(p => `\`${p}\``).join('、') : '无';
+        lines.push(`| \`${g.origin_name}\` | ${ver || '—'} | ${links || '—'} | ${imgCol} | ${stCol}${disp} |`);
       }
-      const shardGroups = new Map();
-      for (const it of mat.items ?? []) {
-        const orig = it.origin ?? {};
-        if (orig.part && orig.total_parts && orig.name) {
-          const gKey = `${orig.name}|${orig.sha256 ?? ''}`;
-          const grp = shardGroups.get(gKey) ?? { name: orig.name, sha256: orig.sha256 ?? '', total: orig.total_parts, received: [], missing: [] };
-          const st = statusOf(String(it.source_ref ?? ''));
-          if (st.verified) grp.received.push({ part: orig.part, ref: String(it.source_ref ?? '') });
-          else grp.missing.push({ part: orig.part, ref: String(it.source_ref ?? '') });
-          shardGroups.set(gKey, grp);
-        }
-      }
-      if (shardGroups.size) {
+      const shardGroups = ledger.groups.filter(g => g.total_parts);
+      if (shardGroups.length) {
         lines.push('', '### 分片材料核对（须确认末片再定尾部例外）', '');
-        for (const grp of shardGroups.values()) {
-          const gotParts = grp.received.map(x => `${x.part}/${grp.total}`).join('、') || '无';
-          const missParts = grp.missing.map(x => `${x.part}/${grp.total}（\`${x.ref}\`）`).join('、');
-          const tailNote = grp.missing.some(x => x.part === grp.total) ? '；**末片未传入，不得定尾部例外**' : '';
-          lines.push(`- \`${grp.name}\`（总 ${grp.total} 片，orig=${String(grp.sha256).slice(0, 19)}）：已传入 [${gotParts}]${missParts ? `；未传入 [${missParts}]（unverified_not_in_input）` : '；全部已传入'}${tailNote}`);
-        }
-      }
-      const standalone = Array.isArray(mat.standalone_images) ? mat.standalone_images : [];
-      if (standalone.length) {
-        lines.push('', '### 独立图片（`standalone_images`）', '', '| 来源 | 路径与链接 | 摘要 | 状态 |', '|---|---|---|---|');
-        for (const img of standalone) {
-          const ist = statusOf(img.path);
-          const ilink = ist.verified ? `[${img.source || img.path}](${ist.link})` : `\`${img.path}\`（未传入）`;
-          lines.push(`| ${img.source || ''} | ${ilink} | \`${String(img.sha256 ?? '').slice(0, 19)}\` | \`${ist.label}\` |`);
+        for (const grp of shardGroups) {
+          const gotParts = grp.received_parts.map(p => `${p}/${grp.total_parts}`).join('、') || '无';
+          const missParts = grp.readable_refs.filter(r => !r.verified_in_input && r.part).map(r => `${r.part}/${grp.total_parts}（\`${r.path}\`）`).join('、');
+          const tailNote = grp.tail_missing ? '；**末片未传入，不得定尾部例外**' : '';
+          lines.push(`- \`${grp.origin_name}\`（总 ${grp.total_parts} 片，orig=${String(grp.origin_sha256 ?? '').slice(0, 19)}）：已传入 [${gotParts}]${missParts ? `；未传入 [${missParts}]（unverified_not_in_input）` : '；全部已传入'}${tailNote}`);
         }
       }
     } else if (entry.role === 'request' && entry.parsed) {
@@ -290,6 +584,10 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
       for (const ms of req.external_source?.material_sources ?? []) {
         const st = statusOf(ms);
         lines.push(`- 辅助材料：${st.verified ? `[${ms}](${st.link})` : `\`${ms}\``}（\`${st.label}\`）`);
+      }
+      for (const ps of ledger.publication_sources) {
+        const shaNote = ps.sha256 ? `，sha=${String(ps.sha256).slice(0, 19)}` : '';
+        lines.push(`- 出版来源（publication_sources）：${ps.verified_in_input ? `[${ps.path}](${ps.rel_link})` : `\`${ps.path}\``}（\`${ps.status}\`${shaNote}）`);
       }
       for (const gap of req.external_source?.missing_materials ?? []) {
         lines.push(`- 缺件记录：${gap.kind ?? 'unknown'} — ${gap.reason ?? ''}`);
@@ -317,10 +615,65 @@ function buildPrewriteScratchMarkdown(classified, { docRel, outputRoot }) {
       }
     }
   }
+
+  if (ledger.images.length) {
+    lines.push('', '## 签入材料图去向（不强制全贴正文，须就近引用或在附录写明仅取图/未采用原因）', '');
+    lines.push('| 图源 | 归属 | 摘要 | 相对链接 | 状态与去向 |', '|---|---|---|---|---|');
+    for (const img of ledger.images) {
+      const linkCell = img.verified_in_input ? `[${img.source}](${img.rel_link})` : `\`${img.path}\`（unverified_not_in_input）`;
+      const disp = docEntry ? ` / ${img.disposition}` : '';
+      lines.push(`| ${img.source} | \`${img.origin_group}\` | \`${String(img.sha256 ?? '').slice(0, 19)}\` | ${linkCell} | \`${img.status}\`${disp} |`);
+    }
+  }
+
+  if (bpSummary.contracts.length || bpSummary.feature_flags.length || bpSummary.acceptance.criteria.length || bpSummary.acceptance.boundaries.length || bpSummary.gaps.length || bpSummary.enabled_knowledge.length) {
+    lines.push('', '## 附录契约、开关、验收与启用规约对照摘要（区分设计契约 / 同版实现 / 待决）', '');
+    if (bpSummary.contracts.length) {
+      lines.push('### 契约与接口', '', '| 契约标识 | 来源分类 | 操作与字段（请求/响应） | 错误/说明 |', '|---|---|---|---|');
+      for (const c of bpSummary.contracts) {
+        const reqF = c.request_fields.map(f => `${f.field_id}:${f.type}${f.required ? '*' : ''}${f.nullable ? '?' : ''}`).join(', ');
+        const resF = c.response_fields.map(f => `${f.field_id}:${f.type}${f.required ? '*' : ''}${f.nullable ? '?' : ''}`).join(', ');
+        const detail = [c.operation, reqF ? `req=[${reqF}]` : null, resF ? `res=[${resF}]` : null].filter(Boolean).join('；');
+        const errTxt = c.errors ? JSON.stringify(c.errors) : '—';
+        lines.push(`| \`${c.contract_id}\` | ${c.authority_label} | ${detail || '—'} | ${errTxt} |`);
+      }
+    }
+    if (bpSummary.feature_flags.length) {
+      lines.push('', '### 特性开关（`app_lens.feature_flags`）', '');
+      for (const ff of bpSummary.feature_flags) {
+        lines.push(`- \`${ff.source}\`：${JSON.stringify(ff.feature_flags)}`);
+      }
+    }
+    if (bpSummary.acceptance.criteria.length || bpSummary.acceptance.boundaries.length) {
+      lines.push('', '### 验收条款与边界', '');
+      for (const cr of bpSummary.acceptance.criteria) {
+        lines.push(`- \`${cr.id}\`（条款）：${cr.description}${cr.expected_result ? ` → ${cr.expected_result}` : ''}`);
+      }
+      for (const bd of bpSummary.acceptance.boundaries) {
+        lines.push(`- \`${bd.id}\`（边界）：${bd.condition}`);
+      }
+    }
+    if (bpSummary.gaps.length) {
+      lines.push('', '### 待决缺口（待决）', '');
+      for (const g of bpSummary.gaps) {
+        lines.push(`- \`${g.gap_id || 'gap'}\`（${g.authority_label}）：${g.summary}`);
+      }
+    }
+    if (bpSummary.enabled_knowledge.length) {
+      lines.push('', '### 已启用知识条目摘要', '');
+      for (const k of bpSummary.enabled_knowledge) {
+        const link = k.verified_in_input ? `[${k.entry}](${k.rel_link})` : `\`${k.path}\``;
+        const meta = k.verified_in_input
+          ? `kind=${k.kind ?? '—'}, form=${k.form ?? '—'}, applies_when=${JSON.stringify(k.applies_when ?? '')}`
+          : k.status;
+        lines.push(`- ${link}：${meta}`);
+      }
+    }
+  }
   return `${lines.join('\n')}\n`;
 }
 
-function buildPrecheckScratchJson(classified, docEntry) {
+function buildPrecheckScratchJson(classified, docEntry, { projectRoot }) {
   const providedFiles = new Map(classified.map(c => [c.rel, c.bytes]));
   const accRes = resolveScratchAcceptance(classified);
   const applicableIds = accRes.ids;
@@ -332,6 +685,11 @@ function buildPrecheckScratchJson(classified, docEntry) {
     applicableIds,
   });
   const numbering = renumberStory(storyText);
+  const ledger = deriveMaterialLedger(classified, { storyPath: docEntry.rel, storyText });
+  const bpSummary = deriveBlueprintAndKnowledgeSummary(classified, {
+    projectRoot,
+    storyDir: path.posix.dirname(docEntry.rel),
+  });
   const unverifiedScope = [
     '临时自查不进入正式交付清单，也不替代宿主收件与独立审读',
     '自查后若修改正文、图或依据，旧 checked_document_sha256 即失效，须重新核对',
@@ -357,6 +715,8 @@ function buildPrecheckScratchJson(classified, docEntry) {
     acceptance_ids_checked: applicableIds,
     acceptance_gap: check.acceptance_gap,
     checked_links: check.checked_links,
+    material_ledger: ledger,
+    blueprint_summary: bpSummary,
     numbering: {
       changed: numbering.changed,
       changes: numbering.changes,
@@ -428,7 +788,7 @@ export default async function runStoryLocalTool(payload = {}) {
           '交前结构自查必须显式传入本次签发正文路径（与签发 document 一致），不按普通文件名猜测正文身份。',
         );
       }
-      const report = buildPrecheckScratchJson(classified, docEntry);
+      const report = buildPrecheckScratchJson(classified, docEntry, { projectRoot });
       const reportBuf = Buffer.from(`${JSON.stringify(report, null, 2)}\n`, 'utf8');
       const sha = writeVerifiedBytes(outputs[0].abs, reportBuf);
       observations.push(
@@ -445,7 +805,7 @@ export default async function runStoryLocalTool(payload = {}) {
         '写前定位视图需要至少传入一份已识别的物化清单、原请求、正式设计或知识清单（禁止按文件名猜身份）。',
       );
     }
-    const mdText = buildPrewriteScratchMarkdown(classified, { docRel, outputRoot });
+    const mdText = buildPrewriteScratchMarkdown(classified, { projectRoot, docRel, outputRoot });
     const mdBuf = Buffer.from(mdText, 'utf8');
     const sha = writeVerifiedBytes(outputs[0].abs, mdBuf);
     observations.push(
