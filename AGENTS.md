@@ -25,7 +25,7 @@ DevOps 是 Maison 的 Story Extension。它让消费模型在需要作决定时�
 从本次委托和[版本规划](doc/spec/版本规划.md)认清角色、工作树、在途改动、允许动作和停点。续办时核生效的需求规格（Spec）、实施方案（Plan）、最新裁定和实际交回。分支头、交回记录和被验候选可能是三个提交。
 
 - **分工。** Astra、Carbon 可独立设计、主笔和互审。具体需求的开发、测试实现、返修和提交只交获准工程与会话内的 Neon。Neon 默认使用 High，用户另指档位时按当次授权执行。资格不代表本轮派工。指定执行者暂不可达时保留原会话与现场，只停依赖交接的部分。
-- **协作。** Astra 和 Carbon 在分工前都先读[跨宿主协作与收件](tools/collaboration/README.md)。两位设计者地位对等，各自有权重新定义问题、提出完整替代方案、主笔和质疑对方。共同设计先交换用户要解决的问题与约束，不预先规定对方的结论、分析路线、篇幅或问题数量。两位设计者都直接使用 DSH。复杂任务在通读全仓或长日志前先看[哪些工作交给助手](tools/collaboration/README.md#哪些工作交给助手)，复用同版调查，把独立查源、备选路径、反证和试读并行交出。设计者亲核改变结论的证据，负责取舍和终审。详见[两位设计者如何交接](tools/collaboration/README.md#两位设计者如何交接)。默认不开 Codex、AntiGravity 原生子代理，例外须用户当次明确批准。内网成果、源码、文档、日志和凭据不外传。
+- **协作。** Astra 和 Carbon 在分工前都先读[跨宿主协作与收件](tools/collaboration/README.md)。两位设计者地位对等，各自有权重新定义问题、提出完整替代方案、主笔和质疑对方。共同设计先交换用户要解决的问题与约束，不预先规定对方的结论、分析路线、篇幅或问题数量。两位设计者都直接使用 DSH（默认允许以 `read-only` 在仓库根直查源码与工程文档，严禁读取凭据、密钥、认证配置与个人隐私文件）。复杂任务在通读全仓或长日志前先看[哪些工作交给助手](tools/collaboration/README.md#哪些工作交给助手)，复用同版调查，把独立查源、备选路径、反证和试读并行交出。设计者亲核改变结论的证据，负责取舍和终审。详见[两位设计者如何交接](tools/collaboration/README.md#两位设计者如何交接)。默认不开 Codex、AntiGravity 原生子代理，例外须用户当次明确批准。内网成果、源码、文档、日志和凭据不外传。
 - **现场。** 只维护 interactive。按[固定包](test/config/framework-under-test.json)和[宿主配置](test/config/test.yaml)分别查[开发源](extensions/devops/)与[实际安装](demo/)。根目录不挂 Framework 钩子，`demo/framework/` 只读。接入或核版本差异时按 [Framework 接入协议](doc/release/维护操作.md#5-framework-接入操作流程)办。
 
 <a id="3-不变量"></a>

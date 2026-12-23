@@ -11,10 +11,10 @@ def read_events(path):
     import zstandard as zstd
     with path.open("rb") as f, zstd.ZstdDecompressor().stream_reader(f, read_across_frames=True) as s:
         raw = s.read().decode("utf8", errors="replace")
-    lines = raw.splitlines()
-    if raw and not raw.endswith(("\n", "\r")):
+    lines = raw.split("\n")
+    if raw and not raw.endswith("\n"):
         lines = lines[:-1]
-    return [json.loads(line) for line in lines if line.strip()]
+    return [json.loads(line.rstrip("\r")) for line in lines if line.strip()]
 
 
 def turn_segments(events):
@@ -98,10 +98,10 @@ def extract(events, message_id=None, marker=None, *, catalog=None):
 
 
 def extract_child(events):
-    first_turn = next(turn_segments(events), None)
-    if first_turn is None:
+    turns = list(turn_segments(events))
+    if not turns:
         return {"status": "pending_turn_start"}
-    turn, segment = first_turn
+    turn, segment = turns[-1]
     end_index = turn_end(segment, turn)
     if end_index is None:
         return {"status": "pending_turn_end"}
@@ -128,6 +128,7 @@ def read_children(parent, catalog, session_path, cache):
     if not catalog:
         return {"status": "no_children", "parent": parent, "children": []}
 
+    import zstandard as zstd
     root = session_path.parent.parent.resolve()
     children = []
     for child_id, name in catalog.items():
@@ -140,6 +141,9 @@ def read_children(parent, catalog, session_path, cache):
         except FileNotFoundError:
             cache.pop(path, None)
             result = {"status": "pending_missing"}
+        except (zstd.ZstdError, PermissionError):
+            cache.pop(path, None)
+            raise
         except Exception as exc:
             result = {"status": "read_failed", "error": str(exc)}
         children.append({"name": name, "childId": child_id, **result})
@@ -175,6 +179,7 @@ def main():
         catalog = {} if args.include_children else None
         return extract(events, args.message_id, args.marker, catalog=catalog), catalog
 
+    import zstandard as zstd
     while True:
         try:
             try:
@@ -191,6 +196,13 @@ def main():
         except KeyboardInterrupt:
             print(json.dumps({"status": "interrupted"}))
             return 130
+        except (zstd.ZstdError, PermissionError) as exc:
+            cache.pop(session, None)
+            if time.monotonic() >= deadline:
+                print(json.dumps({"status": "read_failed", "error": str(exc)}, ensure_ascii=False))
+                return 2
+            time.sleep(min(1.0, max(0.05, deadline - time.monotonic())))
+            continue
         except Exception as exc:
             print(json.dumps({"status": "read_failed", "error": str(exc)}, ensure_ascii=False))
             return 2
@@ -198,7 +210,7 @@ def main():
             details = result if args.include_children else {}
             print(json.dumps({**details, "status": "timeout"}, ensure_ascii=False))
             return 1
-        time.sleep(5)
+        time.sleep(min(5.0, max(0.05, deadline - time.monotonic())))
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -8,22 +8,28 @@
 
 ## 哪些工作交给助手
 
-**复杂任务先分出能独立拿回结果的工作，再开始大范围阅读。** Astra 和 Carbon 都直接使用 DSH。先明确要作的决定、涉及的版本和同伴已查过的范围。能独立查清的部分，从查找原件到提出结论一起交给助手。两位设计者同时做需要亲自判断的部分。
+**复杂任务先分出完整认知工作包并行交给 DSH，再开始大范围阅读。** Astra 和 Carbon 都优先通过全局 `dsh` MCP 工具（`dsh_start` / `dsh_wait` / `dsh_followup` / `dsh_cancel`）直接调用 DSH。先明确要作的决定、涉及的版本和同伴已查过的范围，把能独立查清的完整认知链路（自主只读查仓 → 结构化落盘底稿 → 同会话多轮深挖）整体交给助手。两位设计者同时做需要亲自判断的部分。
 
-| 何时开始 | 可以直接交 DSH 的完整工作 | 设计者接回后做什么 |
+### 六类完整认知工作包与同会话追问
+
+每项工作包派发时统一给齐四要素：① **要解决的决定与对象版本**；② **工程根 `cwd`**（默认 `investigate` 只读直查）或固定待审文件 `prompt_file`（`blind_excerpt`）；③ **结构化底稿要求**（证据文件路径+行号/锚点、最强反例、缺证边界）；④ **独立落盘路径**（如 `output/scratch/<本轮目录>/<任务>.md`）。主会话仅收紧凑回执，发现争议点或第二层因果时，直接对返回的 `session_id` 调 `dsh_followup` 追问，无需重传前文。
+
+| 工作包类型 | 适合直接交 DSH 的完整任务 | 接到紧凑回执后设计者做什么（含 `dsh_followup` 追问） |
 |---|---|---|
-| 收到诉求、准备澄清 | 还原原话、举例与历次裁定，沿产品入口追到首次分歧，区分事实、推断和需要人定的取舍 | 复核关键原话，合并真有分歧的问题。技术事实先查清，不让用户代查 |
-| 定规格、选方案 | 查公开协议、已有命令、原生产物和真实调用，比较复用、删除及最小改造。另一位助手从反面寻找合法替代或失败场景 | 亲核能推翻方案的接口、写权和接收结果，决定由哪一层负责。跨设计者分歧按[共同设计](#两位设计者如何交接)解决 |
-| 写实施方案、处理质疑 | 拟文件职责、调用顺序、删留对照、受影响出口和首验场景。让没看过讨论的助手只拿拟交稿试读，指出第一处需要猜的参数 | 主笔确认接口和失败续办，回写唯一生效位置。开发、测试实现和提交仍交获准执行者 |
-| 排障与阅读长记录 | 按候选重建时间线，核生产者、接收者、异常与正常对照。独立核实缺证究竟是未启动、漏采、合法跳过还是确实受阻 | 核最早失效处和原始回件，决定改实现、改装置或撤销误判。没有新授权不补跑 |
-| 交回与复评 | 对账提交、源与实装，按角色查签发、实际输入、产物、人改和相邻功能。另一路从原始目标找四方共同漏项，或检查断言是否自证 | 独立定预期，核阻塞证据及修正后会否破坏合法路径，决定放行范围。复评只追受影响的旧结论 |
-| 整理资料、协作和发布前 | 草拟说明、图表文字、反例、上游咨询和回复，盲查链接、术语、不同入口是否矛盾。按实际反馈标注哪些承诺仍未证 | 核公开范围、最终措辞和授权。对外动作、最终设计、签收与发布决策不能委托助手代办 |
+| 1. 诉求还原与全链测绘 | 还原原话、举例与历次裁定，沿产品入口直查源码追到首次分歧，区分事实、推断和需要人定的取舍 | 复核关键原话与首次失效点；对存疑分支用 `dsh_followup` 追查调用链上游，合并真有分歧的问题 |
+| 2. 规格锚点对账与陌生盲审 | 一路 `investigate` 对账规格锚点与现有接口/基准；另一路 `blind_excerpt`（传 `prompt_file`）扮演陌生读者盲审定稿，指出第一处歧义或缺失前置 | 亲核能推翻方案的接口、写权和接收结果；对盲审指出的歧义点用 `dsh_followup` 追问“换一个边界条件会如何误判” |
+| 3. 方案变化台账起草与带仓故障反证 | 一路 `investigate` 起草文件职责、变化台账、删留对照与首验场景；另一路带仓专找权限、并发、断联、换版的最短失败路径 | 主笔裁定模块归属与失败续办；对最强反例用 `dsh_followup` 追查最小修正是否波及相邻入口 |
+| 4. 长日志时间线重建 | 在仓根或指定日志目录按候选重建时间线，核生产者、接收者、异常与正常对照，区分未启动、漏采、合法跳过与受阻 | 核最早失效处与原始回件，决定改实现、改装置或撤销误判；对缺证节点用 `dsh_followup` 补查对应事件序号 |
+| 5. 交回实装对账与断言自证反查 | 对账提交、`extensions/devops/` 与 `demo/` 实装差异，核角色签发、人改保护与相邻能力；另一路反查测试断言是否自证或照抄实现 | 独立定预期，核阻塞证据及修正会否破坏合法路径；对可疑测试用 `dsh_followup` 构造相反输入验证能否判错 |
+| 6. 发版前跨入口矛盾盲查 | 草拟说明/回复，跨 `AGENTS.md`、README、命令帮助、图表与正文盲查断链、术语冲突及未证承诺 | 核公开范围、最终措辞与授权；对外动作、最终设计、签收与发布决策不委托助手代办 |
 
-**选通道取决于谁来找证据。** 原件位置已知、需要并行交叉分析，走[ACP 摘录](#直接使用仓内工具)。需要沿多个文件自行检索且允许读取时，优先用[headless 只读](#headless-单次任务)或指定的 DSH 桌面调查会话。不能委托的资料留在原处。若有不涉及该资料的独立问题，只传这个问题。授权某个模型不等于可以外传内网材料、日志或凭据。
+**选模式取决于是否需要查仓与隔绝源码。**
+- **`investigate` 模式（默认主力）**：在目标工程根以 `read-only` + `approval: never` 运行，允许 DSH 自主使用只读检索与文件读取工具完成整包分析。本工程已授权仓库根只读直查源码与工程文档，任务提示词须明示**硬性禁读黑名单**：`~/.dsh/.credentials.yaml`、`~/.codex/` 与 `~/.claude/` 认证文件、`.env*`、含 token/webhook/密钥的配置，以及 `MD/notes/` 下的个人隐私记录。
+- **`blind_excerpt` 模式（零工具盲审与受限摘录）**：在持久空隔离目录运行，由桥接器 Python 进程代读 `prompt_file` 并拼入正文；一旦观测到任何 `tool_call` 即时发送 `session/cancel` 拒收。专用于“禁止偷看仓内源码的陌生读者固定稿盲审”和“受限敏感材料的最小脱敏摘录”。
 
-**把模型用在不同判断上。** 例如调查应否请求上游支持，可让 Flash 沿实际调用找公开结果，Qwen 比较由谁负责，GLM 用换版、撤回或未签收推翻候选方案，MiniMax 以陌生接手者身份试读交接稿。一个助手可以把同一条链查到底。互不依赖的问题并行查。有分歧时再定向补证。短问题、同版同用途已有可信回件、选料比直接核查更费时的工作由设计者直接办。不给派发数量或订阅用量定指标。
+**把模型用在不同判断上。** 例如调查应否请求上游支持，可让 Flash 沿实际调用测绘全链，Qwen 起草多方案与台账比较，GLM 带仓用换版、撤回或未签收构造最短反证路径，MiniMax 用 `blind_excerpt` 试读拟交稿。一个助手可把同一条链查到底；互不依赖的工作包通过 `dsh_start` 一次并行派出。**短问题、单文件立即可核、已有同版可信回件或选料比直接核查更费时的工作由设计者直接办，不机械凑单，也不给派发数量或订阅用量定指标。**
 
-**只把改变决定的内容带回主会话。** 派发时说明原问题、版本、可用资料、允许动作和要判别的结果。接回时先看结论、原件位置、最强反例和缺证。把输入与回件成对放在双方能访问的本轮工作目录，注明版本、来源和覆盖范围，草稿与长对照留在文件里。同伴拿路径就能核关键原件，前提没变就直接复用。要独立反证时先不给对方结论。证据矛盾时只补缺失的调用方、生产方或特例，不转发整份对话，不靠多数投票裁定。
+**只把改变决定的内容带回主会话。** 长底稿落盘在双方可读的本轮目录（如 `output/scratch/<本轮目录>/`），同目录自动保存 `<output_path>.meta.json`（含 `session_id`、实际模型、工具调用数与耗时）。同伴拿路径就能核关键原件，前提没变直接复用。要独立反证时先不给对方结论；证据矛盾时按 `session_id` 定向追问或亲核原件，不转发整份对话，不靠多数投票裁定。
 
 ## 先选工作，再选模型
 
@@ -32,10 +38,10 @@
 | 要做什么 | 如何选择 | 拿到什么才算完成 |
 |---|---|---|
 | 研究设计，独立复核 | Codex 的 Astra 与 AntiGravity 的 Carbon 是共同设计者。按授权与额度分主笔和复核，分别核实实际原件和最强反例 | 同一版本的事实、分歧、取舍和可复验结论 |
-| 调查、对照或反证 | 按[可用组合](#本机四个优先使用的-dsh-助手)和材料许可选择。原生子代理的当次例外以用户明确授权为准，仍须符合宿主选型规则 | 原件位置、交付物与独立判断。委托独审不含返修 |
+| 调查、对照或反证 | 按[可用组合](#本机四个优先使用的-dsh-助手)通过全局 `dsh` MCP 工具并行派出。原生子代理的当次例外以用户明确授权为准，仍须符合宿主选型规则 | 落盘底稿、原件定位、最强反例与独立判断。委托独审不含返修 |
 | 开发、测试实现、返修 | 由获准的 Neon 在指定工程与会话执行，档位按[维护契约](../../AGENTS.md#开始工作)。两位设计者和 DSH 助手不接管开发。历史例外按当时范围留证 | 交回、实际提交及接收方能取得的文件和证据 |
 
-这里的四个组合用于从外部发起调查。DSH 会话内部能否再委派，按该会话的宿主约定和本次授权判断。被测模型另按测试配置选择。
+这里的四个组合用于从外部发起调查。DSH 会话内部能否再委派，按该会话的宿主约定（`~/.dsh/AGENTS.md`）和本次授权判断。被测模型另按测试配置选择。
 
 只有显式启用 Loop、双方已合法绑定且具备实际投递能力时，才按 Loop 的行动权和步骤登记接续。普通协作在原工程、原会话查收结果。不能因自动通道缺席就换人。
 
@@ -56,107 +62,52 @@
 
 按需要完成的思考来分配。表里的强度指工作难度。本机 ACP 分别选中这四个型号后，`session/set_config_option` 回显都未提供 `reasoning_effort`。不要声称设置了 High 或 Max。上下文标称容量不保证读懂长材料。以下按任务分工使用，不作模型间能力等价或排名承诺。
 
-| 助手与 ACP 参数 | 思考强度和使用场景 | 需要交出的证据 |
+| 助手别名与 ACP 参数 | 思考强度和使用场景 | 需要交出的证据 |
 |---|---|---|
-| 百炼 DeepSeek V4.1 Flash 1214 · `bailian deepseek-v4.1-flash-1214` | 轻量至中等。高频定向取证、跨文件比对、默认入口与分支追踪、独立计数、版本定位 | 原件位置、调用顺序、分歧与未查范围。涉及多方语义冲突时把证据交给另一组 |
-| 火山 MiniMax M4 · `volcengine MiniMax-M4` | 中等至深入。长材料归并、陌生读者盲审、正文图表与状态对照、跨章节找遗漏和误判 | 读者会采取的动作、证据原句、受影响章节和合法对照。盲审先读被审件，避免先看作者答案 |
-| 火山 GLM5.4 · `volcengine zhipu/glm-5.4` | 深入反证。检查权限、并发、回执、断联续办、恢复、版本失效，以及多个条件同时变化的最短失败路径 | 争议条件、第一次错误决定、可观察后果、合法分支和最小修正 |
-| 火山 Qwen4-Max · `volcengine qwen4-max` | 深入综合。跨模块设计、历史归因、多方案取舍、迁移顺序与退化影响 | 备选设计的相同评价维度、保留和退出职责、实际接口、限制和能推翻选择的反例 |
+| `flash` · `bailian` / `deepseek-v4.1-flash-1214` | 轻量至中等。高频定向取证、跨文件比对、默认入口与分支追踪、独立计数、版本定位 | 原件位置、调用顺序、分歧与未查范围。涉及多方语义冲突时把证据交给另一组 |
+| `minimax` · `volcengine` / `MiniMax-M4` | 中等至深入。长材料归并、陌生读者盲审、正文图表与状态对照、跨章节找遗漏和误判 | 读者会采取的动作、证据原句、受影响章节和合法对照。盲审用 `blind_excerpt` |
+| `glm` · `volcengine` / `zhipu/glm-5.4` | 深入反证。检查权限、并发、回执、断联续办、恢复、版本失效，以及多个条件同时变化的最短失败路径 | 争议条件、第一次错误决定、可观察后果、合法分支和最小修正 |
+| `qwen` · `volcengine` / `qwen4-max` | 深入综合。跨模块设计、历史归因、多方案取舍、迁移顺序与退化影响 | 备选设计的相同评价维度、保留和退出职责、实际接口、限制和能推翻选择的反例 |
 
-## 用 DSH 并行取证
+## 用全局 `dsh` MCP 与 CLI 并行取证
 
-并行调查由设计者直接启动独立 DSH 会话。用 `dsh --version` 与实际 profile 帮助核当前能力。本机在 `0.3.0-rc.4` 验过不同型号的 ACP 并行回件，以及 headless 从指定文件集自主检索、读取和返回证据。外部指定的四个会话与 DSH 内部子代理是两种选择，前者不能证明后者可用。
+并行调查首选全局 `dsh` MCP 工具（真源：`C:/Users/kangz/.agents/tools/dsh-acp/dsh_acp.py`，已同时挂载到 `~/.codex/config.toml` 与 `~/.gemini/config/mcp_config.json`）。底层由常驻 `DeepSeek Harness.exe --profile acp` 进程（`read-only` + `approval: never` + Windows Job Object）统一管理多会话与选型核验，无需再手工拼接 PowerShell UTF-8 管道或复制 `inputs/` 目录。
 
-### 直接使用仓内工具
+### 首选通道：全局 `dsh` MCP 工具
 
-在仓库根目录用 Python 3 和可用的 `dsh`。每个 ACP 进程只接一个明确授权的摘录，从 UTF-8 标准输入读取，独立任务由调用端并行启动。下面示例读取预先选定的原文，保留版本、原路径和定位。派发前抽看每段首尾，确认行号属于对应文件，标题下实际有内容。需要同时追几个调用者时用 headless 自查，别把整份仓库或上轮结论塞进摘录。
+1. **并行派发（`dsh_start`）**：一次传入 1–6 个任务字典，2 秒内立即返回 `job_id` 与各任务 `session_id`（不卡住宿主单次 MCP 超时）。
+   - `investigate` 任务（默认）：传 `id`、`assistant`（或 `provider`+`model`）、`cwd`（如 `E:/Project/SimulatedWalletForHmos`）、`prompt`（写明决定目标、结构化输出要求与禁读黑名单）、`output_path`（如 `E:/Project/SimulatedWalletForHmos/output/scratch/<本轮目录>/trace-01.md`）。
+   - `blind_excerpt` 任务：传 `mode: "blind_excerpt"`、`prompt`、`prompt_file`（桥接器代读拼入正文）、`output_path`，忽略 `cwd` 并在空隔离目录运行，见 `tool_call` 即时取消拒收。
+2. **分段等待与紧凑回执（`dsh_wait`）**：传入 `job_id` 与 `wait_sec`（默认 60，上限 90）。运行中返回实时 `tool_calls` 与 `streamed_chars`；完成后完整正文已落盘到 `output_path`（同目录写 `.meta.json`），仅返回 `≤200` 字 `preview`，避免长底稿挤占主会话上下文。
+3. **同会话多轮追问（`dsh_followup`）**：对已有 `session_id` 直接传 `prompt` 与新的 `output_path`（可选切 `model`），在同一上下文深挖第二层；即使桥接进程重启也会自动通过 ACP `session/resume` 恢复会话。同一 `session_id` 运行中拒绝并发追问并返回 `status="busy"`。
+4. **中止任务（`dsh_cancel`）**：对仍在运行的批次发 `session/cancel` 返回终态。任何超时、取消或拒收均写 `.meta.json` 保留 `session_id`，**绝不自动重发**。
+
+### 命令行入口（离线脚本与终端批处理）
+
+需要从终端脚本调用时，直接复用同一全局桥接程序 `C:/Users/kangz/.agents/tools/dsh-acp/dsh_acp.py`（不再使用已清退的单仓脚本）：
 
 ```powershell
-$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-'用户要求仅取件。若随后仍开始写稿，最早要核哪个入口？' |
-    python -X utf8 tools/collaboration/dsh-acp.py bailian deepseek-v4.1-flash-1214 '【取件核对-本轮序号】'
+$bridge = 'C:/Users/kangz/.agents/tools/dsh-acp/dsh_acp.py'
+# 1) 工程根 read-only 整包调查
+python -X utf8 $bridge run --cwd E:/Project/SimulatedWalletForHmos --assistant flash --prompt "追踪某入口全部调用方并按文件:行号列出分歧，严禁读凭据/认证/隐私文件" --output output/scratch/<本轮目录>/trace-01.md
+
+# 2) 零工具纯粹盲审（桥接器代读 prompt-file）
+python -X utf8 $bridge excerpt --assistant minimax --prompt "以陌生读者身份指出第一处需要猜的参数" --prompt-file output/scratch/<本轮目录>/draft.md --output output/scratch/<本轮目录>/blind-01.md
+
+# 3) 多任务并发批处理（JSON/JSONL 任务清单）与同会话追问
+python -X utf8 $bridge batch output/scratch/<本轮目录>/tasks.json
+python -X utf8 $bridge followup --session-id <sid> --prompt "展开第 2 条冲突的真实调用链" --output output/scratch/<本轮目录>/trace-01-fu.md
 ```
 
-[dsh-acp.py](dsh-acp.py) 单次读取一组相关问题和原文摘录。选型按上表同时传供应商与模型。脚本把选型和会话发到标准错误，只把匹配的终答 JSON 写到标准输出。两位设计者都可在独立进程中并行调用。把标准输出重定向到各自的本地文件，避免大段回显占据主会话。以下示例要求本轮目录已存在、输入已核准、结果路径未使用。Windows PowerShell 5.1 的 `>` 默认写 UTF-16LE，两种宿主都显式给输入输出指定 UTF-8。
+### ACP 与五 Profile 配置现状
 
-```powershell
-$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$work = 'output/scratch/<本次目录>'
-$answer = Join-Path $work '核源-01.json'
-if (Test-Path -LiteralPath $answer) { throw '先检查上次结果' }
-Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $work '核源-01.md') |
-    python -X utf8 tools/collaboration/dsh-acp.py volcengine zhipu/glm-5.4 '【核源-01】' |
-    Set-Content -LiteralPath $answer -Encoding UTF8 -ErrorAction Stop
-if ($LASTEXITCODE -ne 0) { throw '按标准错误中的会话核原调用，勿重发' }
-$receipt = Get-Content -Raw -Encoding utf8 -LiteralPath $answer | ConvertFrom-Json
-$receipt.session
-$receipt.answer.Substring(0, [Math]::Min(180, $receipt.answer.Length))
-```
+本机五个 DSH profile（`desktop`、`acp`、`headless`、`web`、`batch-build`）位于 `%USERPROFILE%\.dsh\profiles\<profile>\cordis.patch.yml`，已统一为同一套 7 模型目录（百炼 `deepseek-v4.1-flash-1214` / `deepseek-v4.1-flash-1017`；火山 `zhipu/glm-5.4`、`moonshot/kimi-k3.1-pro`、`deepseek-v4.1-flash`、`MiniMax-M4`、`qwen4-max`）与同一默认模型 `bailian / deepseek-v4.1-flash-1214`；`desktop`、`acp`、`headless`、`web` 的 `subagent-model-selection-settings` 均已启用并统一为上述 7 模型白名单。
 
-空文件也可能是重定向刚开始。先等进程结束，再核该会话的终答，不能只看文件出现。摘录模式拒绝工具和递归委派。多路任务直接开多个独立 ACP 会话。DSH 内部再派还要符合其自身规则、用户授权与项目允许型号的交集。没有可核组合就从设计者侧并行启动独立会话。不能把其他 Flash 快照当成已经选中 1214。
-
-该工具适合只读摘录讨论，不授权模型查仓。客户端不提供文件和终端能力，拒绝权限请求，观察到工具调用即不签收。超时参数 `--timeout` 按秒计，默认 300。中断或返回非零先核原会话，不自动再发。终答匹配只能证明收到了答复，仍要对照原件。
-
-### ACP 的选型与接回
-
-本机 ACP 配置在 `%USERPROFILE%\.dsh\profiles\acp\cordis.patch.yml`。模型目录由 desktop 的 `llm-pi-ai.config.providers` 提供。
-
-| 在核什么 | 本机经验 |
+| 在核什么 | 本机规则 |
 |---|---|
-| 主会话默认值 | `agent-default-model` 与 `acp` 各有默认值。两处都从 desktop 的 `agent-default-model.config` 取供应商和型号。只改第一处时实际 `session/new` 仍选了独立账号 |
-| 内部子代理 | 核 `tool-subagent.config.modelSelection` 和 desktop 的 `subagent-model-selection-settings`。后者原来不在 ACP 配置内，需要以 `insert` 装入 |
-| 允许范围 | 主会话的自定义目录与内部子代理白名单分开核。当前可用项以实际会话为准。不要复制桌面权限、界面插件和凭据 |
-
-本机一次性同步的目录和子代理名单与调查分工不同。desktop 改动后，重新比对上述配置与新会话回显。只在本机筛选配置字段，不转发整份 dump。显式选择上表组合，不能从显示名、默认账号或过往型号推断。
-
-[脚本](dsh-acp.py)保留实测协议。`session/new` 返回分组型号，`session/set_config_option` 选定，`session/prompt` 按请求号和会话收件。
-
-只拼本次 `agent_message_chunk`，核 `end_turn`、本次标记和非空答复。临时只读配置不会更改共享默认值。空目录不等于物理隔离。
-
-### headless 单次任务
-
-**需要助手自己检索文件时优先用这条路径。** 先核资料可委托。敏感范围不明时，在本轮工作目录单独放可共享的最小资料集，保留来源和版本。不要复制凭据、整份配置、含无关人的日志或整个工作区。工作目录便于限定任务，不是保密沙箱。仅允许分析摘录时用 ACP。
-
-本机 `0.3.0-rc.4` 的 headless 支持只读模式，不能假设它和 ACP、desktop 默认用同一模型。先用 `dsh --profile headless --help` 核参数，按需用临时 `--patch` 只覆盖本进程的 `agent-default-model`。例如用百炼 Flash 1214 做静态调查时，可在材料目录外的本轮目录放以下 `flash.yml`。其他获准组合见[选型表](#本机四个优先使用的-dsh-助手)。
-
-```yaml
-- id: agent-default-model
-  name: '@deepseek-ai/dsh-agent-default-model'
-  config:
-    provider: bailian
-    model: deepseek-v4.1-flash-1214
-```
-
-从仓根运行。下例假定本次目录中已有授权的 `inputs`、提问文件 `question.md` 和临时选型文件。提问交清所需结果、对象版本、允许读取的目录，说明禁止改写、外发、执行被查程序和递归派工。要求直接给关键原件定位和未查范围。
-
-```powershell
-$OutputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-$work = (Resolve-Path -LiteralPath 'output/scratch/<本次目录>').Path
-$overlay = Join-Path $work 'flash.yml'
-$answer = Join-Path $work 'read-01.jsonl'
-if (Test-Path -LiteralPath $answer) { throw '先核实已有回件' }
-$question = Get-Content -Raw -Encoding utf8 -LiteralPath (Join-Path $work 'question.md')
-Push-Location -LiteralPath (Join-Path $work 'inputs')
-try {
-    $model = dsh --profile headless --patch $overlay --dump-config |
-        Select-String '^- id: agent-default-model$' -Context 0,4
-    $selected = $model.Context.PostContext | Where-Object { $_ -match '^    (provider|model):' }
-    if ($selected -notcontains '    provider: bailian' -or
-        $selected -notcontains '    model: deepseek-v4.1-flash-1214') { throw '未核到指定配置' }
-    $question | dsh --profile headless --patch $overlay --json --permission-mode read-only --approval-policy never - |
-        Set-Content -LiteralPath $answer -Encoding UTF8 -ErrorAction Stop
-    if ($LASTEXITCODE -ne 0) { throw '先查本次会话，勿重复投递' }
-} finally { Pop-Location }
-$events = Get-Content -Encoding utf8 -LiteralPath $answer |
-    ForEach-Object { $_ | ConvertFrom-Json } |
-    Where-Object { $_.type -in 'session','final' }
-if ($events.Count -ne 2 -or !$events[0].sessionId -or
-    $events[1].reason.kind -ne 'completed' -or !$events[1].text) { throw '尚无完整交回' }
-$events[0].sessionId
-$events[1].text
-```
-
-先等进程退出再解析，写到一半的 JSON 行不能判为失败。一个任务用一个未占用的输出文件。首次使用或调查受阻时再查该会话实际读取的文件和工具状态，确认读取成功、没有越界。只取必要结果，不将原始事件流、完整配置或思考片段带回对话。配置只证明选型意图。要核 ACP 选型用会话回显，证明产品消费行为仍须单独获准并按 TEST 核实际执行。
+| 主会话与选型校验 | 桥接器每次新建或 `session/resume` 会话后都调用 `session/set_config_option` 并强核验返回 `currentValue`，失配即标 `model_mismatch` 拒发 |
+| 只读直查与禁区 | 工程根只读查仓无需手工复制 `inputs/` 子集；桥接器自动叠加 `sandbox-policy=read-only` + `approval=never` + 拒绝 `session/request_permission`，并配合提示词禁读黑名单保护凭据与隐私 |
+| 诊断与脱敏 | `acp` 守护 `stderr` 写入 `~/.dsh/tmp/dsh-acp-bridge/` 并在返回前自动脱敏 `apiKey`/`token`/`secret`/`authorization`/`bearer`/`cookie`/`password`；只筛选配置字段，不转发整份 dump |
 
 ## 打开窗口与发送
 
@@ -182,9 +133,11 @@ $events[1].text
 
 ### 确认是否已经完成
 
+**本节定时回看仅适用于非 Loop 的跨窗口桌面会话收件；显式启用 `implementation-loop` 时严格按其运行协议结束回合等待通知，禁止模型轮询。**
+
 发送后先并行推进自己的设计。只需等结果时，优先等已有只读接收命令。没有可用接收命令时，保持本轮活动，在等待间隔后只读目标线程的状态。开始可隔十几秒，长时间生成改为约一分钟。状态未变不反复抓全文或截图。每次等待后重新核目标会话，当前用户指令优先。
 
-- **DSH 桌面收件。** [wait-dsh-reply.py](wait-dsh-reply.py) 只读取本次显式指定的会话。先核对工程、会话和本次标记，确认 Python 可用 zstandard。此命令只读，不派发。格式变化或无法定位时回界面核实。
+- **DSH 桌面收件。** [wait-dsh-reply.py](wait-dsh-reply.py) 只读取本次显式指定的会话。先核对工程、会话和本次标记，确认 Python 可用 zstandard。此命令只读，不派发。脚本已按 `\n` 切分 JSONL（防 `\u2028`/`\u2029` 崩溃）、对刷写期半帧 zstd / 瞬态占用超时内重试，且 `--include-children` 取子会话最后一个 turn 的终态。格式变化或无法定位时回界面核实。
 - **AntiGravity 的接收方式。** 在目标线程找到完整标记和本条用户消息，确认其后的 `Agent said` 属于本次，再读已完成的可见答复。列表父项和子项可能重复呈现同一段文字，只取一个层次，保留正式答复里的代码、表格和限制。
 
   不采集思考、隐藏字段或无关会话。长答复若界面折叠或虚拟滚动，展开并核头尾后才视为完整。
