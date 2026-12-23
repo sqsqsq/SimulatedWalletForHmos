@@ -7,7 +7,7 @@ import { fenceRanges, renumberStory } from './story-doc.mjs';
 import { markdownLinks } from '../../../../hooks/shared/markdown-links.mjs';
 import { inspectInboxInventory, readMaterialManifest, validateSelectionDecision } from './material-inventory.mjs';
 import { readVerifiedBatchReceipt } from './material-batch.mjs';
-import { compareUpdateBaseline, snapshotProcessedMaterials } from './update-comparison.mjs';
+import { buildStoryEdition, compareUpdateBaseline, snapshotProcessedMaterials } from './update-comparison.mjs';
 import path from 'node:path';
 import { atomicWriteJson, canonicalJson, resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 
@@ -116,7 +116,7 @@ function locateAnchor(storyText, anchor) {
 }
 
 export function updateStatusInventory(paths, {
-  inventory = null, hostContext = null, adoptedMaterials = null, receiptPath = null, sessionRef = null, confirmationHandoff = null,
+  inventory = null, hostContext = null, adoptedMaterials = null, receiptPath = null, sessionRef = null, confirmationHandoff = null, basisIdentity = null,
 } = {}) {
   const all = listUpdateRecords(paths);
   const open = all.filter(r => r.status === 'open');
@@ -134,6 +134,7 @@ export function updateStatusInventory(paths, {
     inventory,
     receiptPath,
     sessionRef,
+    basisIdentity,
   });
 
   const stripRecord = ({ record: _r, ...meta }) => meta;
@@ -818,7 +819,7 @@ export function updateApply(paths, id, options = {}) {
   }
 }
 
-export function updateClose(paths, id, results) {
+export function updateClose(paths, id, results, options = {}) {
   const { file, record } = updateRecord(paths, id);
   const prep = updatePrepare(paths, record);
   if (prep.status === 'restored') throw new Error('本轮已撤回');
@@ -1020,6 +1021,15 @@ export function updateClose(paths, id, results) {
     record.closed_story_sha256 = finalStorySha;
     record.closed_figures = finalFigures ?? [];
     record.closed_materials = snapshotProcessedMaterials(paths);
+    const closeBasis = (options?.basisIdentity && typeof options.basisIdentity === 'object' && Object.keys(options.basisIdentity).length)
+      ? options.basisIdentity
+      : (record.closed_materials?.digest ? { materials_digest: record.closed_materials.digest } : { local_story_only: true });
+    const closeStoryBytes = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath) : null;
+    record.closed_edition = buildStoryEdition({
+      storyBytes: closeStoryBytes,
+      figureAssets: record.closed_figures,
+      basisIdentity: closeBasis,
+    });
     record.completed_by = completedBy(paths.root, record.input.actor);
   }
   atomicWriteJson(file, record);

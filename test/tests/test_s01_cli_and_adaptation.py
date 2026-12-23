@@ -336,6 +336,109 @@ class S01IsolatedInstallAnd1xMigrationTests(unittest.TestCase):
             finally:
                 cfg_path.write_text(cfg_orig, encoding="utf-8")
 
+            # S19：① 启用知识缺件报错不静默参算摘要；② entries 核 validation_inputs 四态（unrecorded/mismatch）；
+            #      ③ adapt-scan 对 present 输出「适配器脚本在场（连通未实核）」绝不报「对接已核」；
+            #      ④ 非默认 extension_dir 相对执行模拟反馈；⑤ describeEdition 在正文/图/依据变化时驱动 edition_id；⑥ D9 清零
+            # (1) 启用知识缺件 -> parseBizKnowledgeManifest / computeEnabledKnowledgeDigest / entries 均明拒
+            missing_k_manifest = biz_manifest_path.read_text(encoding="utf-8")
+            try:
+                biz_manifest_path.write_text(
+                    missing_k_manifest.rstrip() + '\n  - {path: "facts/absent-doc.md", enabled: true}\n',
+                    encoding="utf-8",
+                )
+                r_ent_kmiss = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+                self.assertEqual(1, r_ent_kmiss.returncode, r_ent_kmiss.stdout + r_ent_kmiss.stderr)
+                self.assertEqual("corrupt_manifest", json.loads(r_ent_kmiss.stdout)["status"])
+                k_mod = (ext / "devops/base/hooks/shared/knowledge.mjs").resolve().as_uri()
+                r_dig = _run(["node", "--input-type=module", "-e",
+                              "const k = await import(process.argv[1]);"
+                              "try { k.computeEnabledKnowledgeDigest(process.argv[2], [{path:'facts/absent-doc.md', enabled:true}]); console.log('UNEXPECTED'); }"
+                              "catch (e) { console.log('REJECTED:' + e.message); }",
+                              k_mod, str(ext)], repo)
+                self.assertIn("REJECTED:", r_dig.stdout)
+            finally:
+                biz_manifest_path.write_text(missing_k_manifest, encoding="utf-8")
+
+            # (2) 启用 story-validation 后核 validation_inputs 的 unrecorded 与 mismatch 均报 binding_drift
+            harness = repo / "framework" / "harness"
+            ts_reg = str(harness / "node_modules" / "ts-node" / "register" / "transpile-only.js")
+            r_en_val = _run(["node", "-r", ts_reg, str(harness / "scripts" / "extension.ts"),
+                             "enable", "--project-root", str(repo), "--ability", "devops", "--binding", "story-validation"], harness)
+            self.assertEqual(0, r_en_val.returncode, r_en_val.stdout + r_en_val.stderr)
+            host_mf_path = ext / "manifest.yaml"
+            host_mf_orig = host_mf_path.read_text(encoding="utf-8")
+            try:
+                hm_doc = yaml.safe_load(host_mf_orig)
+                dep_key = "base/skills/story/scripts/core/story-check.mjs"
+                self.assertIn(dep_key, hm_doc["plugins"]["devops"]["files"])
+                del hm_doc["plugins"]["devops"]["files"][dep_key]
+                host_mf_path.write_text(yaml.safe_dump(hm_doc, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                r_unrec = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check", "--purpose", "validation"], repo)
+                self.assertEqual(1, r_unrec.returncode, r_unrec.stdout + r_unrec.stderr)
+                unrec_doc = json.loads(r_unrec.stdout)
+                self.assertEqual("binding_drift", unrec_doc["status"], unrec_doc)
+                self.assertTrue(any("未登记" in m and "story-check.mjs" in m for m in unrec_doc["broken_bindings"]), unrec_doc)
+            finally:
+                host_mf_path.write_text(host_mf_orig, encoding="utf-8")
+
+            # (3) adapt-scan --check 对 present 适配器绝不报「对接已核」，且清零 2.0 维护文案
+            r_chk_ok = _run(["node", str(scan), "--check", "--target", str(repo)], repo)
+            self.assertEqual(0, r_chk_ok.returncode, r_chk_ok.stdout + r_chk_ok.stderr)
+            self.assertIn("适配器脚本在场（连通未实核）", r_chk_ok.stdout)
+            self.assertNotIn("对接（present）已核", r_chk_ok.stdout)
+            self.assertNotIn("2.0 插件布局", r_chk_ok.stdout)
+
+            # (4) demo 模拟反馈 SKILL.md 不硬编码 doc/extensions/devops/，复制到自定义 extension_dir 后相对执行成功
+            import os
+            fb_skill = (REPO_ROOT / "demo/doc/extensions/devops/adapters/skills/feedback/SKILL.md").read_text(encoding="utf-8")
+            self.assertNotIn("node doc/extensions/devops/", fb_skill)
+            custom_fb_dir = Path(td) / "custom-ext-root" / "my-ext" / "devops" / "adapters" / "skills" / "feedback"
+            shutil.copytree(REPO_ROOT / "demo/doc/extensions/devops/adapters/skills/feedback", custom_fb_dir)
+            fb_tmp = Path(td) / "custom-ext-root" / ".tmp-fb"
+            fb_tmp.mkdir(parents=True)
+            r_fb = subprocess.run(
+                ["node", str(custom_fb_dir / "record-mock.mjs"), "--text", "自定义目录模拟反馈"],
+                cwd=str(Path(td) / "custom-ext-root"),
+                env={**os.environ, "TMP": str(fb_tmp), "TEMP": str(fb_tmp)},
+                capture_output=True, text=True, encoding="utf-8",
+            )
+            self.assertEqual(0, r_fb.returncode, r_fb.stdout + r_fb.stderr)
+            fb_out = json.loads(r_fb.stdout)
+            self.assertFalse(fb_out["sent"])
+            self.assertTrue(Path(fb_out["saved_to"]).is_file())
+
+            # (5) describeEdition 接入 story-cli status：正文、图或材料依据任一变化均驱动 edition_id 变化
+            ed_story = repo / "doc/features/ED19/AR/story.md"
+            ed_fig = repo / "doc/features/ED19/AR/figures/publish/f1.svg"
+            ed_fig.parent.mkdir(parents=True, exist_ok=True)
+            ed_fig.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50"/></svg>\n', encoding="utf-8")
+            ed_story.write_text("# ED19\n\n![图1](figures/publish/f1.svg)\n", encoding="utf-8")
+            cli_repo = ext / "devops/base/skills/story/scripts/core/story-cli.mjs"
+            st1 = json.loads(_run(["node", str(cli_repo), "status", "--feature", "ED19", "--project-root", str(repo), "--json"], repo).stdout)
+            self.assertTrue(st1.get("edition_id"), st1)
+            ed_fig.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 50"><rect width="120" height="50"/></svg>\n', encoding="utf-8")
+            st2 = json.loads(_run(["node", str(cli_repo), "status", "--feature", "ED19", "--project-root", str(repo), "--json"], repo).stdout)
+            self.assertNotEqual(st1["edition_id"], st2["edition_id"], "引用图变化必须改变 edition_id")
+            mat_p = repo / "doc/features/ED19/AR/story-src/materials.json"
+            mat_p.parent.mkdir(parents=True, exist_ok=True)
+            mat_p.write_text(json.dumps({"schema": 1, "feature": "ED19", "digest": "a" * 64, "items": []}), encoding="utf-8")
+            st3 = json.loads(_run(["node", str(cli_repo), "status", "--feature", "ED19", "--project-root", str(repo), "--json"], repo).stdout)
+            self.assertNotEqual(st2["edition_id"], st3["edition_id"], "正式依据变化必须改变 edition_id")
+            ed_story.write_text("# ED19 v2\n\n![图1](figures/publish/f1.svg)\n", encoding="utf-8")
+            st4 = json.loads(_run(["node", str(cli_repo), "status", "--feature", "ED19", "--project-root", str(repo), "--json"], repo).stdout)
+            self.assertNotEqual(st3["edition_id"], st4["edition_id"], "正文变化必须改变 edition_id")
+
+            # (6) D9 核查：发布包与 demo 适配器清退维护残留，同时保留业务合法措辞
+            for rel_check, forbidden in (
+                (DEV_EXT / "base/skills/story-adaptation/scripts/adapt-scan.mjs", "s40-knowledge-digest"),
+                (DEV_EXT / "base/skills/story-adaptation/scripts/entries.mjs", "2.0 插件清单"),
+                (DEV_EXT / "base/hooks/shared/knowledge.mjs", "2.0 私有"),
+                (REPO_ROOT / "demo/doc/extensions/devops/adapters/scripts/restore.js", "候选 S04/S08"),
+                (REPO_ROOT / "demo/doc/extensions/devops/adapters/skills/feedback/record-mock.mjs", "Case runner"),
+            ):
+                self.assertNotIn(forbidden, rel_check.read_text(encoding="utf-8"), f"{rel_check} 残留 D9 文本 {forbidden}")
+            self.assertIn("退回无入口旧版", (DEV_EXT / "base/skills/story/contracts/story-chapters.json").read_text(encoding="utf-8"))
+
 
 class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
     """S01：首屏入口路由、四态开关对照、readExtensionVerifierKnowledge 隔离与升级保留。"""

@@ -1,5 +1,5 @@
 /**
- * restore.js（候选 S04/S08 模拟版）— 按 AR/story-src/publish.json.restore.items['AR-design.md'] 还原覆盖前备份，
+ * restore.js — 按 AR/story-src/publish.json.restore.items['AR-design.md'] 还原覆盖前备份，
  * 核对备份与当前远端 SHA 后写入，写入返回后记 written_at，同件读回一致记 readback。
  */
 'use strict';

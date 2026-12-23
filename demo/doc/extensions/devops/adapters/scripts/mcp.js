@@ -31,7 +31,7 @@ const REQUIREMENT_URL = 'local://requirement';
 const ATTACHMENT_URL = 'local://attachment';
 
 const SYSTEM_DIR_ENV = 'STORY_REQUIREMENT_SYSTEM_DIR';
-const DEFAULT_SYSTEM_DIR = path.join('test', 'story', 'requirement-system');
+const DEFAULT_SYSTEM_DIR = '.requirement-system';
 
 function systemRoot() {
   const configured = String(process.env[SYSTEM_DIR_ENV] ?? '').trim();

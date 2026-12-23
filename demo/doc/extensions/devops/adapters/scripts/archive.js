@@ -2,7 +2,7 @@
  * archive.js — 按 AR/story-src/publish.json（schema: 1）的 archive.items 逐件写入并同件读回：
  * - 正文（AR-design.md）走文本通道，其余本次授权附件均走二进制安全通道（Buffer）
  * - 覆盖前写 .backups/cloud/ 备份并核 SHA-256，支持自定义业务根（featureRoot）
- * - 提供 readRemoteScope 计算与 Maison 3.1.0 对齐的远端受管范围组合摘要
+ * - 提供 readRemoteScope 计算远端受管范围组合摘要
  */
 'use strict';
 const fs = require('node:fs');

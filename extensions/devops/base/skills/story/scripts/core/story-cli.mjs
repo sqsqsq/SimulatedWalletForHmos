@@ -11,7 +11,8 @@ import { acquire, findMatchingBatchReceipts, parseSessionUserId, readVerifiedBat
 import { resolveAdoptedMaterials } from './material-adoption.mjs';
 import { importSources, previewSource, applyMeetingCorrections, retireSource, materializeScope } from './materials.mjs';
 import { checkFile } from './story-check.mjs';
-import { readingWork, switchView, structureSource } from './figures.mjs';
+import { figureAssets, readingWork, switchView, structureSource } from './figures.mjs';
+import { buildStoryEdition, snapshotProcessedMaterials } from './update-comparison.mjs';
 import { publicationStatus, publish } from './publish.mjs';
 import { recordUsage, finalizeUsage } from './usage.mjs';
 import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateApply, updateClose, updateRestore, updateStatusInventory } from './update.mjs';
@@ -482,12 +483,37 @@ function handleStatus(projectRoot, feature, paths, values, ctx = null) {
     ? readBlueprint(projectRoot, feature, 'draft', null, bpReqFile ? { requestFile: bpReqFile } : null)
     : null;
   if (designRead) status.design_admitted = designRead.status === 'ok' ? designRead.admitted : false;
+  const statusEdition = attachStoryEdition(paths, storyExists, buildBasisIdentity(paths, { reqFile: bpReqFile, designRead }));
+  if (statusEdition) {
+    status.edition_id = statusEdition.edition_id;
+    status.edition = statusEdition;
+  }
 
   // 2) 独立导入索引仅在存在 AR/story-src/materials.json 时读取，与受管状态严格分开
   if (!fs.existsSync(paths.materialsPath)) return status;
   const storyText = storyExists ? fs.readFileSync(paths.storyPath, 'utf8') : null;
   const { meetings, adopted_gaps, conflictFiles } = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText, featureRoot: paths.featureRoot });
   return { ...status, meetings, adopted_gaps, conflictFiles, design_admitted: designRead ? (designRead.status === 'ok' ? designRead.admitted : false) : false };
+}
+
+function buildBasisIdentity(paths, { reqFile = null, designRead = null, materials = null } = {}) {
+  const basis = {};
+  if (reqFile) basis.request_file = reqFile;
+  if (designRead?.blueprint_ref?.artifact_sha256) basis.blueprint_sha256 = designRead.blueprint_ref.artifact_sha256;
+  const mat = materials ?? snapshotProcessedMaterials(paths);
+  if (mat?.digest) basis.materials_digest = mat.digest;
+  return Object.keys(basis).length ? basis : { local_story_only: true };
+}
+
+function attachStoryEdition(paths, storyExists, basisIdentity) {
+  if (!storyExists || !fs.existsSync(paths.storyPath)) return null;
+  try {
+    const storyBytes = fs.readFileSync(paths.storyPath);
+    const assets = figureAssets(paths.featureRoot, storyBytes.toString('utf8'));
+    return buildStoryEdition({ storyBytes, figureAssets: assets, basisIdentity });
+  } catch {
+    return null;
+  }
 }
 
 function readUpdateHostBundle(projectRoot, feature, paths, ctx, { queryPublicationStatus = false } = {}) {
@@ -571,7 +597,8 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
           sessionRef, explicitReceipt: receiptPath, requestFile: values.get('--request-file') || null, inventory, mode: 'update',
         })
         : null;
-      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef, confirmationHandoff });
+      const basisIdentity = buildBasisIdentity(paths, { reqFile: hostContext.request_file, designRead });
+      return updateStatusInventory(paths, { inventory, hostContext, adoptedMaterials, receiptPath, sessionRef, confirmationHandoff, basisIdentity });
     }
     case 'feedback': return updateFeedback(paths, id, data);
     case 'apply': {
@@ -584,8 +611,9 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
     }
     case 'restore': return updateRestore(paths, id);
     case 'close': {
-      const result = updateClose(paths, id, data);
-      const { hostContext } = readUpdateHostBundle(projectRoot, feature, paths, ctx, { queryPublicationStatus: true });
+      const { hostContext, designRead } = readUpdateHostBundle(projectRoot, feature, paths, ctx, { queryPublicationStatus: true });
+      const basisIdentity = buildBasisIdentity(paths, { reqFile: hostContext.request_file, designRead });
+      const result = updateClose(paths, id, data, { basisIdentity });
       const hasEffectiveBehaviorChange = (result.opinions ?? []).some(o =>
         o.kind === 'behavior' && (o.decision?.outcome === 'accepted' || o.pending || Boolean(o.conflict && o.decision?.outcome !== 'retained' && o.decision?.outcome !== 'equivalent')));
       const storyModified = Boolean(result.ownedAfter && Object.hasOwn(result.ownedAfter, 'AR/story.md'));

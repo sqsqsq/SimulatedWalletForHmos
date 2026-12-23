@@ -1,6 +1,6 @@
 /**
  * fetch.js — 取单据：取件只写授权批次，更新另登记需求目录和评审件。
- * `publishedBefore` 与 `delivery_return` 仅从 AR/story-src/publish.json（schema: 1）与 publish-history/*.json 推导，退出 .backups/published/story.md 第二份副本准入要求。
+ * `publishedBefore` 与 `delivery_return` 仅从 AR/story-src/publish.json（schema: 1）与 publish-history/*.json 推导。
  */
 'use strict';
 const fs = require('node:fs');
@@ -83,7 +83,7 @@ function publishedBefore(root, reqNo) {
     }
   }
 
-  // 按操作单调序号 seq（兼容老记录退回时间戳）找出最新一次已读回的正文恢复界；界前归档义务结束
+  // 按操作单调序号 seq（缺 seq 时按时间戳）找出最新一次已读回的正文恢复界；界前归档义务结束
   const opRank = (op, rec, times) => ({
     seq: Number.isInteger(op?.seq) ? op.seq : (Number.isInteger(rec?.seq) ? rec.seq : null),
     ms: maxMs(times),

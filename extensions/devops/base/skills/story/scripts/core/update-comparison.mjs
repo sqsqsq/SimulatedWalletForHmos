@@ -6,6 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { figureAssets } from './figures.mjs';
+import { describeEdition } from './story-doc.mjs';
 import { findMatchingBatchReceipts, readVerifiedBatchReceipt } from './material-batch.mjs';
 import { resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
 
@@ -166,7 +167,29 @@ function resolveSystemBatchReceipt(paths, { receiptPath = null, sessionRef = nul
 }
 
 /**
- * 只读基线对比：严格按上一有效未撤回关闭记录（正文、最终引用图、已处理材料快照）与已核系统回执对比。
+ * 基于正文、引用图与正式依据身份计算统一版次摘要（委托 describeEdition）。
+ * 无受管请求/材料清单的独立本地稿回退确定性非空 `{ local_story_only: true }`。
+ */
+export function buildStoryEdition({ storyBytes, figureAssets: assets = [], basisIdentity = null } = {}) {
+  if (!storyBytes?.length) return null;
+  const basis = (basisIdentity && typeof basisIdentity === 'object' && Object.keys(basisIdentity).length)
+    ? basisIdentity
+    : { local_story_only: true };
+  try {
+    const ed = describeEdition({ storyBytes, figureAssets: assets, basisIdentity: basis });
+    return {
+      edition_id: ed.edition_id,
+      story_sha256: ed.story_sha256,
+      figures_digest: ed.figures_digest,
+      basis_digest: ed.basis_digest,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 只读基线对比：严格按上一有效未撤回关闭记录（正文、最终引用图、已处理材料快照与版次摘要）与已核系统回执对比。
  */
 export function compareUpdateBaseline(paths, {
   lastClosedRecord = null,
@@ -176,20 +199,23 @@ export function compareUpdateBaseline(paths, {
   inventory = null,
   receiptPath = null,
   sessionRef = null,
+  basisIdentity = null,
 } = {}) {
   const changed = [];
   const unchanged = [];
   const missingEvidence = [];
-  const currentStorySha = storyExists ? sha256Hex(Buffer.from(storyText, 'utf8')) : null;
+  const storyBytes = storyExists ? Buffer.from(storyText, 'utf8') : null;
+  const currentStorySha = storyBytes ? sha256Hex(storyBytes) : null;
 
   let currentAssets = [];
+  let figuresReadable = true;
   if (storyExists) {
     try { currentAssets = figureAssets(paths.featureRoot, storyText); }
-    catch (e) { missingEvidence.push(`当前正文引用图核查受阻：${e.message}`); }
+    catch (e) { figuresReadable = false; missingEvidence.push(`当前正文引用图核查受阻：${e.message}`); }
   }
 
   // 1) 正文与最终引用图基线比较（优先使用关闭时保存的 closed_story_sha256 与 closed_figures）
-  let baselineInfo = { exists: false, update_id: null, closed_at: null, story_sha256: null };
+  let baselineInfo = { exists: false, update_id: null, closed_at: null, story_sha256: null, edition_id: null };
   if (lastClosedRecord) {
     const baseStorySha = lastClosedRecord.closed_story_sha256
       ?? lastClosedRecord.preservedExternal?.[STORY]?.observed_sha256
@@ -201,6 +227,7 @@ export function compareUpdateBaseline(paths, {
       update_id: lastClosedRecord.update_id ?? null,
       closed_at: lastClosedRecord.closed_at ?? null,
       story_sha256: baseStorySha,
+      edition_id: lastClosedRecord.closed_edition?.edition_id ?? null,
     };
     if (storyExists && baseStorySha) {
       if (currentStorySha === baseStorySha) unchanged.push({ kind: 'story', path: STORY, sha256: currentStorySha });
@@ -224,7 +251,7 @@ export function compareUpdateBaseline(paths, {
         if (!curMap.has(p)) changed.push({ kind: 'figure', path: p, reason: '原引用图已移除或不再引用', before_sha256: prevSha, current_sha256: null });
       }
     } else if (Array.isArray(lastClosedRecord.originalAssets) && closedStoryEqBefore && noAssetOwnedAfter) {
-      // 兼容旧版未保存 closed_figures 且可证明关闭正文相对写前未变、无相关资产写后变更的历史记录：仅用其可证明的 originalAssets
+      // 未保存 closed_figures 且可证明关闭正文相对写前未变、无相关资产写后变更的历史记录：仅用可证明的 originalAssets
       const baseMap = new Map(lastClosedRecord.originalAssets.filter(a => a?.path).map(a => [a.path, a.sha256]));
       const curMap = new Map(currentAssets.map(a => [a.path, a.sha256]));
       for (const [p, curSha] of curMap) {
@@ -384,10 +411,28 @@ export function compareUpdateBaseline(paths, {
     missingEvidence.push(`收件箱盘点缺口：${g.path ?? ''} ${g.reason ?? ''}`.trim());
   }
 
+  const effectiveBasis = (basisIdentity && typeof basisIdentity === 'object' && Object.keys(basisIdentity).length)
+    ? basisIdentity
+    : (currentMaterials?.digest ? { materials_digest: currentMaterials.digest } : { local_story_only: true });
+  const currentEdition = (storyExists && figuresReadable)
+    ? buildStoryEdition({ storyBytes, figureAssets: currentAssets, basisIdentity: effectiveBasis })
+    : null;
+  if (baselineInfo.edition_id && currentEdition?.edition_id && baselineInfo.edition_id !== currentEdition.edition_id
+    && !changed.some(c => c.kind === 'story' || c.kind === 'figure' || c.kind === 'material')) {
+    changed.push({
+      kind: 'edition_basis',
+      path: STORY,
+      reason: '正式依据身份较上次关闭版次已变化',
+      before_edition_id: baselineInfo.edition_id,
+      current_edition_id: currentEdition.edition_id,
+    });
+  }
+
   return {
     baseline: baselineInfo,
     has_prior_closed_baseline: baselineInfo.exists,
     current_story_sha256: currentStorySha,
+    current_edition: currentEdition,
     current_figures: currentAssets.map(a => ({ id: a.id, path: a.path, sha256: a.sha256 })),
     materials_count: materialsItems.length,
     system_fetch: systemFetch,

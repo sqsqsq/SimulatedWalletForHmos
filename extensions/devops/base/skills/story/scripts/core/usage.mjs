@@ -22,8 +22,7 @@ const UPDATE = 'story update';
 const NODE_FIELDS = ['ext', 'fw', 'agent', 'model', 'steps'];
 const STAMP_RE = /^\d{8}T\d{6}\.\d{3}Z$/;
 const KEY_RE = /^(.+)-(\d{8}T\d{6}\.\d{3}Z)$/;
-const OLD_MSG = '旧合同的使用记录（编号直作键，或含 name/version/features、start/verdict/completed/last_result）：'
-  + '本版不支持，也不自动转换——旧版进行中的需求在旧版收口，或从 init 重起；原文件不改写';
+const OLD_MSG = '使用记录仅支持 schema 1（不兼容编号直作键或含 name/version/features、start/verdict/completed/last_result 的历史格式，且不自动转换；原文件不改写）';
 const LOCK_WAIT_MS = Number(process.env.USAGE_LOCK_WAIT_MS || 10000);
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 const sleepMs = ms => Atomics.wait(SLEEP_BUF, 0, 0, ms);
@@ -548,7 +547,7 @@ function recordFinalizedActivities(outcome) {
       }
     }
 
-    // 2) 去重筛选本次新增活动（不改写 story update）
+    // 2) 去重筛选本次新增活动（不改写 story update；支持 aliases 兼容历史已结账旧格式 ID）
     const seenInBatch = new Set();
     const added = [];
     const reused = [];
@@ -556,8 +555,9 @@ function recordFinalizedActivities(outcome) {
       if (!act || !STEPS.includes(act.step) || act.step === UPDATE) continue;
       if (seenInBatch.has(act.id)) continue;
       seenInBatch.add(act.id);
-      if (confirmedSet.has(act.id)) {
-        reused.push({ id: act.id, step: act.step });
+      const matchedAlias = Array.isArray(act.aliases) ? act.aliases.find(a => confirmedSet.has(a)) : null;
+      if (confirmedSet.has(act.id) || matchedAlias) {
+        reused.push({ id: matchedAlias || act.id, step: act.step });
         continue;
       }
       if (act.timing_gap) timingGaps.push(act.timing_gap);
@@ -990,6 +990,173 @@ function parseDirectProducerEvidence(projectRoot, evDoc) {
   };
 }
 
+const ACTIVE_RUN_STATUSES = new Set(['RUNNING', 'WAITING', 'PENDING', 'IN_PROGRESS']);
+const VALID_FEATURE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+function inspectSubjectManagedGovernance(projectRoot, feature, {
+  canonicalReqRel = null,
+  reqDoc = null,
+  evIntake = null,
+  hasExplicitRequest = false,
+} = {}) {
+  const hasFramework = fs.existsSync(path.join(projectRoot, 'framework', 'harness', 'package.json'));
+  const identityDir = resolveProjectPaths(projectRoot, feature).featureRoot;
+
+  // 1) 检查主体 goal-runs（含 initial_design_delivery 的所有 runs[] 子运行）：任何活动/无有效终态/损坏运行均阻断
+  const goalRunsDir = path.join(identityDir, 'goal-runs');
+  const completedGoalManifests = new Set();
+  if (fs.existsSync(goalRunsDir)) {
+    let entries;
+    try { entries = fs.readdirSync(goalRunsDir, { withFileTypes: true }); }
+    catch (err) {
+      return {
+        blocked: true,
+        reason: 'active_managed_run',
+        detail_reason: 'managed_state_unreadable',
+        message: `无法读取主体 ${feature} 的受管运行目录（${err?.message ?? err}），拒绝走 --direct 旁路，零写入`,
+      };
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const runDir = path.join(goalRunsDir, ent.name);
+      const manifestPath = path.join(runDir, 'manifest.json');
+      if (!fs.existsSync(manifestPath)) continue;
+      let runId = ent.name;
+      try {
+        const mf = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+        if (typeof mf?.run_id === 'string' && mf.run_id.trim()) runId = mf.run_id.trim();
+      } catch (err) {
+        return {
+          blocked: true,
+          reason: 'active_managed_run',
+          detail_reason: 'managed_state_unreadable',
+          message: `主体 ${feature} 的受管运行清单损坏不可读（${ent.name}：${err?.message ?? err}），拒绝走 --direct，零写入`,
+        };
+      }
+      if (!hasFramework) {
+        return {
+          blocked: true,
+          reason: 'active_managed_run',
+          detail_reason: 'managed_state_unreadable',
+          message: `检测到主体 ${feature} 的受管运行 ${runId} 但缺少宿主运行时，无法确认运行已终结，零写入`,
+        };
+      }
+      let state;
+      try {
+        state = readManagedRunState(projectRoot, { feature, runId });
+      } catch (err) {
+        return {
+          blocked: true,
+          reason: 'active_managed_run',
+          detail_reason: 'managed_state_unreadable',
+          message: `无法核实主体 ${feature} 受管运行 ${runId} 状态（${err?.message ?? err}），拒绝走 --direct，零写入`,
+        };
+      }
+      if (state.child_read_error) {
+        return {
+          blocked: true,
+          reason: 'active_managed_run',
+          detail_reason: 'managed_state_unreadable',
+          message: `主体 ${feature} 受管运行 ${runId} 子运行不可读（${state.child_read_error}），拒绝走 --direct，零写入`,
+        };
+      }
+      const parentStatus = String(state.status ?? state.run_end?.status ?? '').trim().toUpperCase();
+      const parentActive = !parentStatus || ACTIVE_RUN_STATUSES.has(parentStatus)
+        || (state.kind === 'initial_design_delivery' && !state.complete && !state.run_end?.status);
+      const childActive = (state.runs ?? []).some(r => {
+        const st = String(r?.run_end?.status ?? '').trim().toUpperCase();
+        return !st || ACTIVE_RUN_STATUSES.has(st);
+      });
+      if (parentActive || childActive) {
+        return {
+          blocked: true,
+          reason: 'active_managed_run',
+          run_id: runId,
+          message: `主体 ${feature} 存在尚未终结的受管运行 ${runId}（status=${parentStatus || 'RUNNING'}），不得借 --direct 直接结算，请沿原运行收口`,
+        };
+      }
+      completedGoalManifests.add(path.relative(projectRoot, manifestPath).split(path.sep).join('/'));
+    }
+  }
+
+  // 2) 检查同主体受管设计请求：未结算的中大型/完整蓝图/成文独审请求禁止借 --direct 旁路
+  const isFullManagedReq = (doc, detail) => {
+    const scale = doc?.intake_context?.policy?.selected ?? detail?.policy?.selected ?? null;
+    const bpPolicy = doc?.intake_context?.policy?.blueprint ?? detail?.policy?.blueprint ?? null;
+    const hasOrigin = typeof doc?.origin_request === 'string' && doc.origin_request.trim().length > 0;
+    const pubReq = Boolean(detail?.publication?.required && detail?.publication?.review_required);
+    return ['medium', 'complex'].includes(scale) || bpPolicy === 'full' || hasOrigin || pubReq;
+  };
+
+  if (hasExplicitRequest && reqDoc) {
+    let explicitDetail = null;
+    if (hasFramework && canonicalReqRel) {
+      try { explicitDetail = readManagedRunState(projectRoot, { requestFile: canonicalReqRel, feature }); } catch {}
+    }
+    if (isFullManagedReq(reqDoc, explicitDetail)) {
+      return {
+        blocked: true,
+        reason: 'full_delivery_cannot_use_direct',
+        message: '中大型完整交付、成文独审或受原生运行管理的请求不得借 --direct 直接微改结算，请沿原运行或完整交付收口',
+      };
+    }
+    return { blocked: false, openRequests: canonicalReqRel ? [canonicalReqRel] : [] };
+  }
+
+  const openRequests = [];
+  if (hasFramework) {
+    let rows = [];
+    try {
+      rows = findManagedDesignRequests(projectRoot, { feature });
+    } catch (err) {
+      return {
+        blocked: true,
+        reason: 'active_managed_run',
+        detail_reason: 'managed_state_unreadable',
+        message: `检索主体 ${feature} 受管设计请求失败（${err?.message ?? err}），拒绝走 --direct，零写入`,
+      };
+    }
+    for (const row of rows) {
+      let doc = null;
+      let detail = null;
+      try {
+        const abs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, row.request_file));
+        doc = JSON.parse(fs.readFileSync(abs, 'utf8'));
+      } catch (err) {
+        return {
+          blocked: true,
+          reason: 'active_managed_run',
+          detail_reason: 'managed_state_unreadable',
+          message: `主体 ${feature} 受管请求 ${row.request_file} 不可读（${err?.message ?? err}），拒绝走 --direct，零写入`,
+        };
+      }
+      try { detail = readManagedRunState(projectRoot, { requestFile: row.request_file, feature }); } catch {}
+      const originRef = typeof doc?.origin_request === 'string' ? doc.origin_request.trim().replace(/\\/g, '/') : null;
+      const originDone = Boolean(originRef && completedGoalManifests.has(originRef));
+      const pubDone = detail?.publication?.required ? detail?.completion?.complete === true : false;
+      const sameDelegation = Boolean(
+        evIntake?.session_id && evIntake?.user?.id
+        && doc?.intake_context?.session_id === evIntake.session_id
+        && doc?.intake_context?.user?.id === evIntake.user.id,
+      );
+      if (isFullManagedReq(doc, detail)) {
+        // 同一委托直接归属完整单，或存在尚未终结/未完成出版的中大型完整交付单 -> 阻断；已终结历史单不挡后续独立新微改
+        if (sameDelegation || (!originDone && !pubDone)) {
+          return {
+            blocked: true,
+            reason: 'full_delivery_cannot_use_direct',
+            request_file: row.request_file,
+            message: `主体 ${feature} 存在未结算的完整交付/受管成文请求（${row.request_file}），不得借 --direct 直接微改结算，请沿原受管交付入口收口`,
+          };
+        }
+      } else if (!originDone && !pubDone) {
+        openRequests.push(row.request_file);
+      }
+    }
+  }
+  return { blocked: false, openRequests };
+}
+
 function finalizeDirectMicroEdit(projectRoot, options) {
   const { requestFile, feature: featureArg, evidencePath, candidates = [], actor = null } = options;
   if (!evidencePath || !String(evidencePath).trim()) {
@@ -1032,10 +1199,21 @@ function finalizeDirectMicroEdit(projectRoot, options) {
     };
   }
   const canonicalReqRel = parsedEv.requestFile || normalizedCliReq || null;
-  let feature = featureArg || null;
+  let feature = featureArg ? String(featureArg).trim() : null;
+  if (feature && (/^cu-/i.test(feature) || !VALID_FEATURE_ID_RE.test(feature))) {
+    return {
+      ok: false,
+      recorded: false,
+      changed: false,
+      reason: 'invalid_feature_id',
+      message: `无效或变更单元编码主体（${feature}）不得走 --direct 直接微改结算，请核对原主体或沿受管运行结算`,
+    };
+  }
+
   let reqDoc = null;
   let reqAbs = null;
   const candidatePaths = [...candidates, ...parsedEv.targets];
+  const evIntake = evDoc.intake_context && typeof evDoc.intake_context === 'object' ? evDoc.intake_context : null;
 
   if (canonicalReqRel) {
     reqAbs = resolveAuthorizedPath(projectRoot, [projectRoot], path.resolve(projectRoot, canonicalReqRel));
@@ -1045,16 +1223,6 @@ function finalizeDirectMicroEdit(projectRoot, options) {
     reqDoc = JSON.parse(fs.readFileSync(reqAbs, 'utf8'));
     if (reqDoc.verification_only === true || reqDoc.requested_result === 'verification') {
       return { ok: false, recorded: false, changed: false, reason: 'verification_only', message: '原请求为纯验证请求，不记开发完成' };
-    }
-    const reqScale = reqDoc.intake_context?.policy?.selected ?? null;
-    if (['medium', 'complex'].includes(reqScale) || (typeof reqDoc.origin_request === 'string' && reqDoc.origin_request.trim())) {
-      return {
-        ok: false,
-        recorded: false,
-        changed: false,
-        reason: 'full_delivery_cannot_use_direct',
-        message: '中大型完整交付或受原生运行管理的请求不得借 --direct 直接微改结算，请沿原运行或完整交付收口',
-      };
     }
     let resolvedSubject = null;
     let resolvedLocator = null;
@@ -1101,23 +1269,82 @@ function finalizeDirectMicroEdit(projectRoot, options) {
       }
     }
   } else {
-    const intakeFeature = evDoc.intake_context?.design_intent?.blueprint_id ?? null;
+    const intakeFeature = evIntake?.design_intent?.blueprint_id ?? null;
     if (feature && intakeFeature && feature !== intakeFeature) {
       return { ok: false, recorded: false, changed: false, reason: 'request_subject_mismatch', message: `检查报告主体（${intakeFeature}）与指定主体（${feature}）不符，不记账` };
     }
     feature = feature || intakeFeature;
   }
 
-  if (!feature) {
-    return { ok: false, recorded: false, changed: false, reason: 'missing_identity', message: '直接微改结算需要可核原主体（无法从原请求或 --feature 确定同一工作）' };
+  if (!feature || /^cu-/i.test(feature) || !VALID_FEATURE_ID_RE.test(feature)) {
+    return { ok: false, recorded: false, changed: false, reason: feature ? 'invalid_feature_id' : 'missing_identity', message: '直接微改结算需要合法的非 cu-* 原主体（无法从原请求或 --feature 确定同一工作）' };
   }
 
-  // 同一工作无论经 --request-file 还是 --feature 定位，均固定落在同一主体身份目录与去重键
+  // 双分支统一反查同主体受管运行与受管完整交付请求（严禁经 --feature 绕过）
+  const gov = inspectSubjectManagedGovernance(projectRoot, feature, {
+    canonicalReqRel,
+    reqDoc,
+    evIntake,
+    hasExplicitRequest: Boolean(canonicalReqRel),
+  });
+  if (gov.blocked) {
+    return {
+      ok: false,
+      recorded: false,
+      changed: false,
+      reason: gov.reason,
+      ...(gov.detail_reason ? { detail_reason: gov.detail_reason } : {}),
+      ...(gov.run_id ? { run_id: gov.run_id } : {}),
+      ...(gov.request_file ? { request_file: gov.request_file } : {}),
+      message: gov.message,
+    };
+  }
+
+  // 按实际委托确定性构造 originKey 与 workKey，并兼容历史已结账旧格式 ID
+  const evSid = typeof evIntake?.session_id === 'string' && evIntake.session_id.trim() ? evIntake.session_id.trim() : null;
+  const evUid = typeof evIntake?.user?.id === 'string' && evIntake.user.id.trim() ? evIntake.user.id.trim() : null;
+  const reqSid = typeof reqDoc?.intake_context?.session_id === 'string' && reqDoc.intake_context.session_id.trim()
+    ? reqDoc.intake_context.session_id.trim() : null;
+  const reqUid = typeof reqDoc?.intake_context?.user?.id === 'string' && reqDoc.intake_context.user.id.trim()
+    ? reqDoc.intake_context.user.id.trim() : null;
+  if (evSid && evUid && reqSid && reqUid && (evSid !== reqSid || evUid !== reqUid)) {
+    return {
+      ok: false,
+      recorded: false,
+      changed: false,
+      reason: 'evidence_origin_mismatch',
+      message: '检查报告的会话/用户身份与原受理请求不一致，不记完成',
+    };
+  }
+  let originKey;
+  if (evSid && evUid) {
+    originKey = sha256Hex(`${evSid}\n${evUid}`).slice(0, 16);
+  } else if (canonicalReqRel) {
+    originKey = sha256Hex(canonicalReqRel).slice(0, 16);
+  } else if (gov.openRequests.length > 1) {
+    return {
+      ok: false,
+      recorded: false,
+      changed: false,
+      reason: 'ambiguous_managed_requests',
+      message: `主体 ${feature} 存在多份未决请求（${gov.openRequests.join('、')}）且检查报告缺少会话身份，请显式传 --request-file 归属`,
+    };
+  } else if (gov.openRequests.length === 1) {
+    originKey = sha256Hex(gov.openRequests[0]).slice(0, 16);
+  } else {
+    originKey = 'standalone';
+  }
+
   const identityDir = resolveProjectPaths(projectRoot, feature).featureRoot;
-  const workKey = `direct:${feature}:${parsedEv.step}:${sha256Hex(canonicalJson({
-    request_file: canonicalReqRel,
+  const workKey = `direct:${feature}:${originKey}:${parsedEv.step}:${sha256Hex(canonicalJson({
     change: parsedEv.changeFingerprint,
   })).slice(0, 16)}`;
+  const legacyReqCandidates = [...new Set([canonicalReqRel, null])];
+  const aliases = legacyReqCandidates.map(rf => `direct:${feature}:${parsedEv.step}:${sha256Hex(canonicalJson({
+    request_file: rf,
+    change: parsedEv.changeFingerprint,
+  })).slice(0, 16)}`);
+
   const stampAnchor = reqDoc?.created_at ?? reqDoc?.intake_context?.user?.at ?? reqDoc?.intake_context?.user?.timestamp ?? parsedEv.originTimestamp ?? null;
   const pendingPath = path.join(identityDir, 'AR', 'story-src', 'usage-pending.json');
   const legacyJournalPath = path.join(identityDir, 'AR', 'story-src', 'usage-settlements.json');
@@ -1131,6 +1358,7 @@ function finalizeDirectMicroEdit(projectRoot, options) {
       legacyJournalPath,
       activities: [{
         id: workKey,
+        aliases,
         step: parsedEv.step,
         spent: parsedEv.spent,
         timing_gap: parsedEv.timingGap,

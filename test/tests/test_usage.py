@@ -848,3 +848,133 @@ class WriteProtection(unittest.TestCase):
             self.assertEqual("unattributed", res["actDup"][0]["kind"])
             self.assertIsNone(res["actDup"][0]["invoke_id"])
             self.assertTrue(res["actDup"][0].get("timing_gap"))
+
+    def test_s19_direct_usage_governance_and_legacy_alias_dedup(self):
+        """S19：--direct 双分支拦截活动运行与未结完整单、拒 cu-*、历史终结后新微改放行、同改动不同委托不吞并、同报告双入口去重与旧账 alias 兼容。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            consumer(root)
+            ledger = root / "doc/usage.json"
+            src_f = root / "src/app.ts"
+            src_f.parent.mkdir(parents=True, exist_ok=True)
+            src_f.write_text("export const v = 1;\n", encoding="utf8")
+            fp1 = hashlib.sha256(src_f.read_bytes()).hexdigest()
+
+            def write_comp(rel, sid, uid, fp, dur=12000, req_file=None):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                doc = {
+                    "checks": [{"id": "coding_compile", "status": "PASS", "severity": "BLOCKER"}],
+                    "execution": {"executed": True, "exitCode": 0, "durationMs": dur},
+                    "timestamp": "2026-12-22T10:05:00Z",
+                    "intake_context": {
+                        "session_id": sid,
+                        "user": {"id": uid, "timestamp": "2026-12-22T10:00:00Z"},
+                        "targets": ["src/app.ts"],
+                        "content_fingerprint": fp,
+                    },
+                }
+                if req_file:
+                    doc["request_file"] = req_file
+                    doc["targets"] = ["src/app.ts"]
+                    doc["content_fingerprint"] = fp
+                p.write_text(json.dumps(doc), encoding="utf8")
+                return rel
+
+            # 1) 拒绝 cu-* 编码主体走 --direct
+            ev_cu = write_comp("rep-cu.json", "s-cu", "u-cu", fp1)
+            r_cu = invoke(root, "usage", "--finalize", "--direct", "--feature", "cu-wallet-01", "--evidence", ev_cu, ok=False)
+            self.assertEqual("invalid_feature_id", r_cu["reason"], r_cu)
+            self.assertFalse(ledger.exists())
+
+            # 2) 活动受管运行（RUNNING / 缺 run_end）走 --direct --feature（不传 --request-file）-> active_managed_run 零写入
+            run_dir = root / "doc/features/RUN-LIVE/goal-runs/run-active-1"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "manifest.json").write_text(json.dumps({
+                "schema_version": "1.0", "run_id": "run-active-1", "feature": "RUN-LIVE",
+                "report_dir": "doc/features/RUN-LIVE/goal-runs/run-active-1",
+                "created_at": "2026-12-22T09:00:00Z",
+            }), encoding="utf8")
+            (run_dir / "events.jsonl").write_text(json.dumps({"type": "run_start", "ts": "2026-12-22T09:00:00Z"}) + "\n", encoding="utf8")
+            ev_live = write_comp("rep-live.json", "s-live", "u-live", fp1)
+            r_live = invoke(root, "usage", "--finalize", "--direct", "--feature", "RUN-LIVE", "--evidence", ev_live, ok=False)
+            self.assertEqual("active_managed_run", r_live["reason"], r_live)
+            self.assertFalse(ledger.exists())
+
+            # 3) 未结算的中型受管交付请求走 --direct --feature（不传 --request-file）-> full_delivery_cannot_use_direct 零写入
+            med_req = root / "doc/reports/request/MED-BYPASS/component-design/request.json"
+            med_req.parent.mkdir(parents=True, exist_ok=True)
+            med_req.write_text(json.dumps({
+                "schema_version": "1.0", "phase": "component-design",
+                "created_at": "2026-12-22T09:30:00Z",
+                "design_target": "doc/features/MED-BYPASS/blueprint/component-blueprint.yaml",
+                "intake_context": {
+                    "session_id": "s-med", "user": {"id": "u-med", "timestamp": "2026-12-22T09:30:00Z"},
+                    "policy": {"selected": "medium", "blueprint": "full"},
+                    "targets": ["src/app.ts"],
+                },
+            }), encoding="utf8")
+            ev_med = write_comp("rep-med.json", "s-med-other", "u-med-other", fp1)
+            r_med = invoke(root, "usage", "--finalize", "--direct", "--feature", "MED-BYPASS", "--evidence", ev_med, ok=False)
+            self.assertEqual("full_delivery_cannot_use_direct", r_med["reason"], r_med)
+            self.assertFalse(ledger.exists())
+
+            # 4) 历史受管运行已终结（COMPLETED）后，同主体新独立微改正常放行记账
+            done_dir = root / "doc/features/DONE-HIST/goal-runs/run-done-1"
+            done_dir.mkdir(parents=True, exist_ok=True)
+            (done_dir / "manifest.json").write_text(json.dumps({
+                "schema_version": "1.0", "run_id": "run-done-1", "feature": "DONE-HIST",
+                "report_dir": "doc/features/DONE-HIST/goal-runs/run-done-1",
+                "created_at": "2026-12-21T09:00:00Z",
+            }), encoding="utf8")
+            (done_dir / "events.jsonl").write_text(
+                json.dumps({"type": "run_start", "ts": "2026-12-21T09:00:00Z"}) + "\n"
+                + json.dumps({"type": "run_end", "status": "COMPLETED", "ts": "2026-12-21T09:10:00Z"}) + "\n",
+                encoding="utf8",
+            )
+            ev_hist = write_comp("rep-hist.json", "s-new", "u-new", fp1, dur=15000)
+            r_hist = invoke(root, "usage", "--finalize", "--direct", "--feature", "DONE-HIST", "--evidence", ev_hist)
+            self.assertTrue(r_hist["recorded"] and r_hist["changed"], r_hist)
+
+            # 5) 同单同改动指纹（fp1）在不同委托（s-A/u1 vs s-B/u2）下均计入（不吞并），且同一报告经 --request-file 与 --feature 双入口只记一次
+            req_small_rel = "doc/reports/request/DUAL-19/component-design/request.json"
+            req_small_abs = root / req_small_rel
+            req_small_abs.parent.mkdir(parents=True, exist_ok=True)
+            req_small_abs.write_text(json.dumps({
+                "schema_version": "1.0", "phase": "component-design",
+                "created_at": "2026-12-22T10:00:00Z",
+                "design_target": "doc/features/DUAL-19/blueprint/component-blueprint.yaml",
+                "intake_context": {
+                    "session_id": "sess-A", "user": {"id": "u1", "timestamp": "2026-12-22T10:00:00Z"},
+                    "policy": {"selected": "trivial", "blueprint": "none"},
+                    "targets": ["src/app.ts"],
+                },
+            }), encoding="utf8")
+            ev_a = write_comp("rep-dual-a.json", "sess-A", "u1", fp1, dur=10000)
+            ev_b = write_comp("rep-dual-b.json", "sess-B", "u2", fp1, dur=20000)
+            r_a1 = invoke(root, "usage", "--finalize", "--direct", "--request-file", req_small_rel, "--evidence", ev_a)
+            self.assertTrue(r_a1["changed"], r_a1)
+            r_a2 = invoke(root, "usage", "--finalize", "--direct", "--feature", "DUAL-19", "--evidence", ev_a)
+            self.assertFalse(r_a2["changed"], "同一报告先后经 --request-file 与 --feature 调用必须去重零增量")
+            r_b1 = invoke(root, "usage", "--finalize", "--direct", "--feature", "DUAL-19", "--evidence", ev_b)
+            self.assertTrue(r_b1["changed"], "同改动指纹的不同独立委托不得被误吞并")
+            led_doc = json.loads(ledger.read_text(encoding="utf8"))
+            self.assertEqual(30, led_doc["requirements"][r_a1["key"]]["steps"]["coding"]["spent"])
+
+            # 6) 历史旧格式 confirmed_ids 通过 aliases 识别为 reused，不重复累加且不改写旧账
+            leg_feat = "LEGACY-ALIAS-19"
+            leg_ev = write_comp("rep-leg.json", "sess-leg", "u-leg", fp1, dur=25000)
+            leg_r1 = invoke(root, "usage", "--finalize", "--direct", "--feature", leg_feat, "--evidence", leg_ev)
+            self.assertTrue(leg_r1["changed"], leg_r1)
+            pend_path = root / "doc/features" / leg_feat / "AR/story-src/usage-pending.json"
+            pend_doc = json.loads(pend_path.read_text(encoding="utf8"))
+            # 把 confirmed_ids 替换成旧版（无 originKey）格式 ID，模拟升级前已结账历史记录
+            legacy_id = "direct:" + leg_feat + ":coding:" + hashlib.sha256(
+                json.dumps({"change": fp1, "request_file": None}, separators=(",", ":")).encode("utf8")
+            ).hexdigest()[:16]
+            pend_doc["confirmed_ids"] = [legacy_id]
+            pend_path.write_text(json.dumps(pend_doc), encoding="utf8")
+            before_leg_ledger = ledger.read_bytes()
+            leg_r2 = invoke(root, "usage", "--finalize", "--direct", "--feature", leg_feat, "--evidence", leg_ev)
+            self.assertFalse(leg_r2["changed"], f"旧格式 confirmed_ids 必须经 aliases 识别为 reused：{leg_r2}")
+            self.assertEqual(before_leg_ledger, ledger.read_bytes())
