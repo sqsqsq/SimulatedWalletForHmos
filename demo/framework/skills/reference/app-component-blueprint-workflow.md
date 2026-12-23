@@ -240,7 +240,7 @@ checker 无 BLOCKER、当前切片可施工，P1 派生结果与当前 revision/
 
 同一 providers[] 必有静态 optional component-assets 卡。冻结 authority_rule = `Source is component fact authority; curation is human selection guidance.`，source_rule = `Selection evidence cites the configured component index or catalog; component_ref identifies the asset.`。definition=共享 UI 资产输入，consumer=builder/lens/questioning，provider=静态 index/catalog reader；missing_behavior=诚实 unknown/degraded/not_applicable，replacement_behavior=同源重扫并使相关 P1 结果过期，exit_behavior=丢临时检索保留 provenance，conflict_behavior=源码优先且保留策展冲突，writes=[canonical_blueprint_input]。
 
-无 UI 维度可 not_applicable；有 UI 缺索引必须 unknown|degraded + unknown gap（verification_refs 含 provider:component-assets），owner/needed_by/unlock_condition 齐全。远期 open_decision 可继续，当前切片依赖则 blocker，不伪造选型。依赖预检复用 componentDependencyAllowed；顺序换选>plan 声明下沉>用户批新边。无人值守原需求内由设计方静默裁决新边并经原配置 writer 重签；有人在场保持原确认。真实授权未成立时保留 open_decision/blocker 及原因。Story publication 由同一 renderer 输出四个选型字段并跑 --projection。
+无 UI 维度可 not_applicable；有 UI 缺索引必须 unknown|degraded + unknown gap（verification_refs 含 provider:component-assets），owner/needed_by/unlock_condition 齐全。远期 open_decision 可继续，当前切片依赖则 blocker，不伪造选型。依赖预检复用 componentDependencyPermission（项目未启用架构约束时只核两端模块，不核层许可）；顺序换选>plan 声明下沉>用户批新边。无人值守原需求内由设计方静默裁决新边并经原配置 writer 重签；有人在场保持原确认。真实授权未成立时保留 open_decision/blocker 及原因。Story publication 由同一 renderer 输出四个选型字段并跑 --projection。
 
 无人值守时 evolution_candidate.human_decision 仍用原字段和值域，由设计责任方依据原请求和事实填写，provenance 不伪称用户逐项确认。typed UI 与独立节点消费同一选型事实；带 asset_resolution 的类型错写在设计期指出，普通业务 kind 不封闭成枚举。
 

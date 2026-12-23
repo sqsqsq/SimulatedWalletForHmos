@@ -89,7 +89,7 @@ modules: []
 | 字段 | 如何填 |
 |------|--------|
 | `name` | 严格与 profile 识别出的包名或目录名一致 |
-| `layer` | 从路径前缀推出 |
+| `layer` | 项目启用架构约束时取 `architecture.outer_layers[].id` 之一，以架构文档或已核目录为据；没有启用时不写 |
 | `sub_layer` | architecture.md 标注"顶层/中间/底层"则填，否则 null |
 | `format` | 根据 profile 声明的模块格式枚举填写 |
 | `one_liner` | **一句话**核心价值，优先复制 architecture.md 原文 |
@@ -99,6 +99,7 @@ modules: []
 | `easily_confused_with` | 字面相似语义不同的兄弟模块，`module` + `disambiguation` |
 | `key_exports` | 主要公开符号，≤ 10 个 |
 | `entry_file` | 模块入口相对路径 |
+| `package_path` | 可选，包根相对路径。构建声明已给出位置时不填；没有可用声明，或同名包需要指明是哪一个时才写 |
 
 **禁止**：瞎编 `NOT_responsible_for` 和 `easily_confused_with`。没有证据就填 `[]`，不要凭字面相似硬造。
 
@@ -106,7 +107,7 @@ modules: []
 
 ```
 [ ] 1. name 与目录名 / profile 包描述中的名称一致
-[ ] 2. layer 的前缀与物理路径一致
+[ ] 2. 项目启用架构约束时 layer 是已声明的层且有依据；没有启用时不写
 [ ] 3. format 与 profile 声明的模块格式来源一致
 [ ] 4. one_liner 不是"xxx 模块"这类空话
 [ ] 5. responsibilities 每条都能在代码 / 架构文档里找到依据
@@ -126,7 +127,8 @@ CREATE 模式展示格式（示例）：
 ```
 📦 <ModuleName>（新建）  草稿位置：doc/catalog-staging/<ModuleName>.yaml
 ──────────────────────────────────────────────────
-Layer / Sub-layer:   <Layer> / <Sub-layer>
+Package:             <包根路径>
+Layer / Sub-layer:   <Layer> / <Sub-layer>（没写层时略去本行）
 One-liner:           <一句话职责，领域中立>
 Responsibilities:    1. <能力1> 2. <能力2> …
 NOT_responsible_for: 1. <不归本模块的事项>（归 <SiblingModule>）…
@@ -189,7 +191,7 @@ CREATE 下 `y`=追加到 catalog，`q`=删 staging 模块继续缺档；UPDATE �
 | 某模块职责大幅重写 | `responsibility_rewrite` | 该模块「一句话职责」+ 架构级变更记录追加一行 |
 | 仅新增能力项，职责未变 | 非架构级 | **不改** architecture.md |
 
-只维护极简模块清单（模块名 + 所属外层 + 一句话职责 + 链到 catalog），不复制 catalog 完整字段——`doc/module-catalog.yaml` 是唯一 SSOT。准入条件与触发时机以 [plan · Step 12](../feature/plan/SKILL.md) 为准；事件格式：`| YYYY-MM-DD | module_set_change \| responsibility_rewrite | <具体变化> |`。若变化由某 feature 的 design 驱动且已声明 `architecture_impact != none`，在 plan · Step 12 统一处理，本 Skill 不重复追加。
+只维护极简模块清单（模块名 + 所属外层（启用架构约束时）+ 一句话职责 + 链到 catalog），不复制 catalog 完整字段——`doc/module-catalog.yaml` 是唯一 SSOT。准入条件与触发时机以 [plan · Step 12](../feature/plan/SKILL.md) 为准；事件格式：`| YYYY-MM-DD | module_set_change \| responsibility_rewrite | <具体变化> |`。若变化由某 feature 的 design 驱动且已声明 `architecture_impact != none`，在 plan · Step 12 统一处理，本 Skill 不重复追加。
 
 ### Step 7. 按请求补全 `easily_confused_with`
 

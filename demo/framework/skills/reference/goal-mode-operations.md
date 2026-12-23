@@ -73,7 +73,7 @@ run-control.json 的 epoch、原 request、invoke_id、accepted report 与进程
 
 显式选择通过 manifest 的 `adapter_model_pin: {adapter,value,provider?,reasoning_effort?,config_source?,route_identity?}` 或 `--adapter-model <完整ID> --adapter-provider <路由> [--adapter-reasoning <设置>] [--adapter-model-config <原生配置路径>]` 转交。模型 ID 中的斜杠保持原样。DSH 无显式模型参数时，从前台 agent shell 的 `DSH_SESSION_ID/DSH_HOME/DSH_PROFILE_DIR` 自动定位准确会话，复用启动时最后一个 `request/header` 及实际 profile 的 `cordis.patch.yml`；不要求人工猜测 seq，不默认取 desktop。三个 `--frontend-request-*` 参数保留为覆盖手段，原生配置来源须准确；Codex 请求 ID 为 turn_id。缺准确来源时保全等待，不从 lastUsed、最近会话、模型自称或后台默认值补齐。
 
-DSH 非秘密来源声明摘要保存在既有 pin 的 `route_identity`，最终 dump-config 必须与它一致；同路径 endpoint 改变也不可静默接受。补绑在锁内重读 manifest，既有截止时间等身份漂移须先处置；本次只授权模型字段。历史替代来源不授权新调用。
+DSH 非秘密来源声明摘要保存在既有 pin 的 `route_identity`，最终 dump-config 必须与它一致；同路径 endpoint 改变也不可静默接受；被 home 级覆盖的旧声明或无关模型改变不影响既有任务。补绑在锁内重读 manifest，既有截止时间等身份漂移须先处置；本次只授权模型字段。历史替代来源不授权新调用。
 
 DSH 内置 `deepseek-official/deepseek-account` 未在 profile 声明时，以实际 DSH 版本、provider、model 和生效的非秘密 endpoint 计算同一 pin 的路由身份；原生选择、版本与请求核对仍生效。profile 自定义路由继续核对来源声明。detach 子进程保留父进程已经捕获的 pin，当前配置只供核对，不重新授权 endpoint。视觉新建/接回统一裁决，显式改选可在同一锁内与主 pin 一起更新；OpenCode 的前台导出配置目录是来源定位参数，不是要求重复型号的改选参数。
 
@@ -81,8 +81,8 @@ DSH 内置 `deepseek-official/deepseek-account` 未在 profile 声明时，以�
 
 主模型唯一真源是 manifest.adapter_model_pin。作者、质询、核验、格式修复、重试与恢复均消费自己的冻结绑定。仅 UI 改选不改变任务；任务明确改选沿既有 --override-manifest 入口，保留成果，重新签发尚未执行的旧绑定请求，排除旧 provider/推理设置的 SID 和能力缓存。原生辅助小模型保留前台原行为。
 
-DSH 以 headless 启动，先加载前台模型来源配置层，再施加框架权限及模型补丁。付费前以最终 --dump-config 核对 provider/model、baseURL/apiKeyEnv/contextWindow/input。凭据由 DSH 原生读取，框架不复制凭据；MISSING_CREDENTIAL 按既有硬失败交回。approved_models 已停用，每次启动提示一次后忽略任何旧值，不自动替代、不重探候选。
+DSH 以 headless 启动，后台模型来源与前台最终生效值一致：同名声明以 home 级 `cordis.patch.yml` 为准，前台 profile 的其他配置照常加载，再施加框架权限及模型补丁。付费前以最终 --dump-config 核对 provider/model、baseURL/apiKeyEnv/contextWindow/input。凭据由 DSH 原生读取，框架不复制凭据；MISSING_CREDENTIAL 按既有硬失败交回。approved_models 已停用，每次启动提示一次后忽略任何旧值，不自动替代、不重探候选。
 
 当前原生能力不足或无法准确回放时，在付费前等待；实际同类原生主模型字段失配时立即取消并停止后续派发。启动参数、配置核对和请求身份观察分别报告；只有响应后可见的身份不能保证此前零误扣。
 
-原生来源路径约定：DSH 为 `DSH_HOME/profiles/<profile>/cordis.patch.yml`，Codex 为 `CODEX_HOME/config.toml`，Claude 为 `CLAUDE_CONFIG_DIR/settings.json`，OpenCode 当前为 `<home>/.config/opencode`。OpenCode 可从准确 session 的原生 export JSON 读取指定消息 ID 的 provider/model/variant；需同时提供前台原生配置目录。额外配置层无法准确绑定时先等待。独立视觉 pin 可在原有 `adapter/model` 中补充 `provider/reasoning_effort/config_source`，运输复用同一组字段，不继承主模型的路由。
+原生来源路径约定：DSH 为 `DSH_HOME/profiles/<profile>/cordis.patch.yml`（`config_source` 只填这个前台 profile 文件，同一 home 下的 `DSH_HOME/cordis.patch.yml` 由框架按原生优先级一并读取），Codex 为 `CODEX_HOME/config.toml`，Claude 为 `CLAUDE_CONFIG_DIR/settings.json`，OpenCode 当前为 `<home>/.config/opencode`。OpenCode 可从准确 session 的原生 export JSON 读取指定消息 ID 的 provider/model/variant；需同时提供前台原生配置目录。额外配置层无法准确绑定时先等待。独立视觉 pin 可在原有 `adapter/model` 中补充 `provider/reasoning_effort/config_source`，运输复用同一组字段，不继承主模型的路由。

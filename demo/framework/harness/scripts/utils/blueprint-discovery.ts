@@ -131,11 +131,11 @@ export function terminologyFacts(blueprint: BlueprintRecord, projectRoot: string
   return readTerminology(blueprint, projectRoot).terms;
 }
 
-export function validateTerminologyFacts(blueprint: BlueprintRecord, projectRoot?: string, architecture?: import('../../config').ArchitectureDsl): BlueprintIssue[] {
+export function validateTerminologyFacts(blueprint: BlueprintRecord, projectRoot?: string, architecture?: import('../../config').ArchitectureDsl | null): BlueprintIssue[] {
   return readTerminology(blueprint, projectRoot, architecture).issues;
 }
 
-function readTerminology(blueprint: BlueprintRecord, projectRoot?: string, architecture?: import('../../config').ArchitectureDsl): {
+function readTerminology(blueprint: BlueprintRecord, projectRoot?: string, architecture?: import('../../config').ArchitectureDsl | null): {
   terms: TermFact[]; issues: BlueprintIssue[];
 } {
   const group = asRecord(blueprint.decisions_and_gaps);

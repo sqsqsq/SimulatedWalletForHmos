@@ -47,13 +47,15 @@ structure_checks:
   term_required_fields:
     description: >
       每条 term 必须包含以下必填字段：
-      term / canonical_module / owner_layer / aliases / easily_confused_with
+      term / canonical_module / aliases / easily_confused_with；
+      项目启用架构约束（framework.config.json 有 architecture）时还须有 owner_layer。
     severity: BLOCKER
     rule:
+      required_when_architecture_configured:
+        - "owner_layer"
       required_fields:
         - "term"
         - "canonical_module"
-        - "owner_layer"
         - "aliases"
         - "easily_confused_with"
 
@@ -75,9 +77,10 @@ structure_checks:
 
   owner_layer_value_valid:
     description: >
-      owner_layer 必须是 framework.config.json 中
+      项目启用架构约束时，owner_layer 必须是 framework.config.json 中
       architecture.outer_layers[].id 声明的合法值之一，
       与 catalog.modules[].layer 保持同一取值域。
+      没有 architecture 时本项报「未启用」，不要求 owner_layer，也不算核验通过。
     severity: BLOCKER
     rule:
       field: "owner_layer"
@@ -125,6 +128,7 @@ traceability_checks:
     description: >
       term.owner_layer 必须与 catalog 中对应 module.layer 相等。
       不一致通常是手填术语时选错了层。
+      没有 architecture 时只核对两边都写明的值：没写的不要求补，写了却矛盾仍须更正。
     severity: BLOCKER
     rule:
       cross_check:

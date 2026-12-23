@@ -67,6 +67,8 @@ export interface PhaseWriteDomain {
   source: string;
   /** Prefix domains may exclude a more specific producer (coding excludes UT). */
   excludedPrefixes?: string[];
+  /** The producer is known, but the original request keeps this path closed: attribution, never a write grant. */
+  attributionOnly?: true;
 }
 
 export interface PhaseWriteBoundaryResolution {
@@ -104,7 +106,6 @@ export interface ResolvePhaseWriteBoundaryOptions {
   phaseOrder: readonly string[];
   track: FeatureTrack;
   profileDir: string;
-  productLayerDirs: readonly string[];
   executionRole?: 'author' | 'verifier';
   verifierResultPath?: string;
   /** Already-resolved construction authority for research attribution, not a write grant. */
@@ -120,7 +121,7 @@ export interface ResolvePhaseWriteBoundaryOptions {
 export function workUnitWriteDomains(domains: readonly PhaseWriteDomain[], scope?: ExecutionScope): PhaseWriteDomain[] {
   const sourceOwners = new Set(scope?.obligations.filter(obligation => obligation.applicability === 'required'
     && (obligation.kind === 'implementation' || obligation.kind === 'unit-evidence')).map(obligation => obligation.owner_phase) ?? []);
-  return domains.filter(domain => domain.kind !== 'source' || sourceOwners.has(domain.owner));
+  return domains.filter(domain => !domain.attributionOnly && (domain.kind !== 'source' || sourceOwners.has(domain.owner)));
 }
 
 export function workUnitExtensionControlRoot(projectRoot: string): string {
@@ -303,7 +304,8 @@ export function readRepairResponsibilityContracts(
   // Existing project sources have a producer before a construction input is ready.
   // That attribution does not replace the coding entry's strict bound-input check.
   const implementation = resolveImplementationScope(options.projectRoot, options.feature, predictedScope.modules, options.runId, options.originalRequirement);
-  const codingScope = { modules: implementation.modules, prefixes: implementation.allowedPrefixes, diagnostics: predictedScope.diagnostics };
+  const codingScope = { modules: implementation.modules, prefixes: implementation.allowedPrefixes, diagnostics: [...predictedScope.diagnostics, ...implementation.diagnostics,
+    ...implementation.unmapped.map(name => `original request Scope names ${name}, which has no single established place; not widened`)] };
   diagnostics.push(...codingScope.diagnostics);
   const codingContract = contracts.get('coding')?.phase;
   const codingProducesSource =
@@ -319,9 +321,12 @@ export function readRepairResponsibilityContracts(
   const utRoots = options.resolveUtSourceRoots
     ? options.resolveUtSourceRoots(options.projectRoot, codingScope.modules)
     : (tryLoadUtSourceRootResolver(options.profileDir)?.(options.projectRoot, codingScope.modules) ?? []);
-  if (utProducesSource && utRoots.length === 0) {
+  // Every module's tests keep their producer; the request decides, as for coding, which of them may be written.
+  const openUtRoots = utRoots.filter(root => implementation.allows(normalizeResponsibilityPath(options.projectRoot, root)));
+  if (utProducesSource && openUtRoots.length === 0) {
     unresolvedSourcePhases.add('ut');
-    diagnostics.push('ut source producer has no profile UT root resolution; read-only');
+    diagnostics.push(utRoots.length ? 'original request leaves no UT source root open; read-only'
+      : 'ut source producer has no profile UT root resolution; read-only');
   }
   for (const root of utRoots) {
     addDomain(domains, seen, options.projectRoot, {
@@ -330,6 +335,7 @@ export function readRepairResponsibilityContracts(
       match: 'prefix',
       path: root,
       source: `profile:${path.basename(options.profileDir)} UT source-root resolver`,
+      ...(openUtRoots.includes(root) ? { excludedPrefixes: implementation.excludedPrefixes } : { attributionOnly: true as const }),
     });
   }
 
@@ -343,7 +349,7 @@ export function readRepairResponsibilityContracts(
       match: 'prefix',
       path: prefix,
       source: 'project source modules + original request constraints; stage owns implementation',
-      excludedPrefixes: utRoots,
+      excludedPrefixes: [...utRoots, ...implementation.excludedPrefixes],
     });
   }
 
@@ -369,7 +375,7 @@ export function readRepairResponsibilityContracts(
   const protectedRoots = [
     featureDir(options.projectRoot, options.feature),
     ...(fs.existsSync(path.join(options.projectRoot, 'framework')) ? [path.join(options.projectRoot, 'framework')] : []),
-    ...options.productLayerDirs.map((dir) => path.join(options.projectRoot, dir)),
+    ...implementation.sourceRoots,
     ...['oh-package.json5', 'build-profile.json5', 'hvigorfile.ts', 'AppScope']
       .map((rel) => path.join(options.projectRoot, rel))
       .filter((abs) => fs.existsSync(abs)),
@@ -617,7 +623,6 @@ export function repairResponsibilityContext(input: RepairResponsibilityContext):
   const contracts = input.contracts ?? readRepairResponsibilityContracts({ projectRoot: input.projectRoot, frameworkRoot: input.frameworkRoot,
     feature: input.feature, runId: input.runId, executionScope: scope, pendingOwnerPhase: input.currentPhase, authorityReaders: input.authorityReaders, executionRole: input.executionRole ?? 'author',
     phaseOrder: workflow.artifacts.map(artifact => artifact.id), track: 'full', profileDir: profile.profileDir,
-    productLayerDirs: (config.architecture?.outer_layers ?? []).map(layer => layer.id),
     resolveUtSourceRoots: tryLoadUtSourceRootResolver(profile.profileDir) ?? undefined });
   return { ...input, workflow, executionScope: scope, contracts, skillContracts, profile };
 }

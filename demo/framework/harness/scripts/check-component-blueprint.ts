@@ -16,14 +16,14 @@ import { parseUserDeadlineAt } from './utils/goal-manifest';
 import { enumerateCanonicalChangeUnitIds } from './utils/change-unit-path';
 import { currentScopeItems, sameCurrentScopeItem, type CurrentScopeItem } from './utils/blueprint-requirement-traceability';
 import { loadEventsJsonlStrict } from './utils/goal-runner-phase';
-import { realProjectPath } from './utils/project-relative-path';
+import { realProjectPath, validateProjectRelativePath } from './utils/project-relative-path';
 import { resolveProbeFrameworkRoot } from '../repo-layout';
 import { deriveContentImpact } from './utils/content-impact';
 import { selectBlueprintRequestContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
 import { prepareDesignExtensions, renderDesignExtensionPreparation } from './utils/design-extension-preparation';
 import { inspectBlueprintReview, materializeBlueprintReview } from './utils/blueprint-review-materialization';
-import { describeDesignPublication, designPublicationSummary, prepareDesignPublication, type PublicationResponse } from './utils/design-publication';
+import { describeDesignPublication, designPublicationSummary, prepareDesignPublication, readPublicationStatus, type PublicationResponse } from './utils/design-publication';
 import { deliverDirectDesignPublication } from './utils/direct-design-publication';
 import {
   validateBlueprintReviewFeedback,
@@ -59,6 +59,7 @@ interface CliArgs {
   'prepare-source'?: boolean;
   'questioning-output'?: string;
   'deliver-publication'?: boolean;
+  'publication-status'?: boolean;
   'publication-response'?: string;
   'publication-before-construction'?: boolean;
 }
@@ -287,13 +288,88 @@ function preparedDesignBlueprintId(projectRoot: string, request?: BlueprintRecor
   return blueprintId;
 }
 
-async function main(): Promise<void> {
-  const rawArgs = process.argv.slice(2);
+function publicationStatusRequest(projectRoot: string, frameworkRoot: string, requestFile: string, expectedBlueprint?: string) {
+  const relativeRequest = validateProjectRelativePath(projectRoot, requestFile, 'request-file');
+  const actual = realProjectPath(projectRoot, relativeRequest, '原 component-design request');
+  if (path.basename(actual) !== 'request.json' || path.relative(path.resolve(projectRoot, relativeRequest), actual) !== '') {
+    throw new Error('--request-file 须指向本单真实原 component-design request.json。');
+  }
+  if (!fs.statSync(actual).isFile()) throw new Error('原 component-design request 须为可读文件。');
+  const request = asRecord(JSON.parse(fs.readFileSync(actual, 'utf8')));
+  if (!request || request.schema_version !== '1.0' || request.phase !== 'component-design') {
+    throw new Error('所给文件不是本项目原 component-design 请求。');
+  }
+  if (request.blueprint !== undefined && asRecord(request.blueprint)?.ref === undefined) throw new Error('原 request 的蓝图绑定无效。');
+  const blueprintId = preparedDesignBlueprintId(projectRoot, request);
+  if (!blueprintId) throw new Error('原 request 缺少已绑定蓝图 ref 或合法 design_target，无法确定主体。');
+  if (request.design_target !== undefined && preparedDesignBlueprintId(projectRoot, { design_target: request.design_target }) !== blueprintId) {
+    throw new Error('原 request 的蓝图绑定与 design_target 不一致。');
+  }
+  const intent = asRecord(asRecord(request.intake_context)?.design_intent);
+  if (intent && intent.blueprint_id !== blueprintId) throw new Error('原 request 的已受理意图与蓝图主体不一致。');
+  if (expectedBlueprint !== undefined && expectedBlueprint !== blueprintId) throw new Error('--blueprint 与原 request 的主体不一致。');
+  if (request.origin_request !== undefined) {
+    if (typeof request.origin_request !== 'string') throw new Error('原 request 的 Goal 来源无效。');
+    const origin = readDesignGoalOrigin(projectRoot, request.origin_request);
+    const { initialDesignRequestOptions } = require('./utils/initial-design-delivery') as typeof import('./utils/initial-design-delivery');
+    const original = initialDesignRequestOptions(projectRoot, frameworkRoot, origin.manifest);
+    if (origin.manifest.feature !== blueprintId || path.relative(path.resolve(projectRoot, original.requestFile), actual) !== '') {
+      throw new Error('所给文件与原 Goal 的 component-design 请求不一致。');
+    }
+  }
+  return { blueprintId, requestFile: path.relative(projectRoot, actual).replace(/\\/g, '/') };
+}
+
+function runPublicationStatusCli(rawArgs: string[]): void {
+  const modeError = '--publication-status 是独立只读查询，只接受 --request-file、--project-root、--framework-root、--blueprint 和 --json。';
+  let json = rawArgs.includes('--json') || rawArgs.includes('--json=true');
+  try {
+    // Refuse other option names before minimist can treat dotted names as nested properties of boolean options.
+    const allowedOption = /^--(?:(?:publication-status|json|project-root|framework-root|request-file|blueprint)(?:=.*)?|no-json|no-publication-status)$/;
+    if (rawArgs.some(arg => arg.startsWith('-') && !allowedOption.test(arg))) throw new Error(modeError);
+    const args = minimist<CliArgs>(rawArgs, {
+      string: ['project-root', 'framework-root', 'request-file', 'blueprint'], boolean: ['publication-status', 'json'],
+      default: { 'project-root': process.cwd(), json: false },
+    });
+    json = args.json === true;
+    if (args['publication-status'] !== true || args._.length) throw new Error(modeError);
+    for (const key of ['project-root', 'framework-root', 'request-file', 'blueprint'] as const) {
+      const value = args[key];
+      if (value !== undefined && (typeof value !== 'string' || !value.trim())) throw new Error(`--${key} 须为单个非空参数。`);
+    }
+    if (!args['request-file']) throw new Error('--publication-status 必须指定一个 --request-file。');
+    const projectRoot = fs.realpathSync(args['project-root']!);
+    if (!fs.statSync(projectRoot).isDirectory()) throw new Error('--project-root 须为项目目录。');
+    const frameworkRoot = args['framework-root'] ?? resolveProbeFrameworkRoot(projectRoot, __dirname);
+    const { blueprintId, requestFile } = publicationStatusRequest(projectRoot, frameworkRoot, args['request-file'], args.blueprint);
+    const publication = readPublicationStatus({ projectRoot, frameworkRoot, blueprintId, requestFile });
+    if (json) console.log(JSON.stringify({ status: 'OK', request_file: requestFile, blueprint_id: blueprintId, publication }, null, 2));
+    else console.log([`本单 Story 状态：${requestFile}`, `蓝图主体：${blueprintId}`, `成文义务：${publication.required ? '有' : '无'}`,
+      `整体交付：${publication.complete ? '已满足' : '未满足'}`, publication.reason && `交付说明：${publication.reason}`,
+      `独审义务：${publication.review.required ? '有' : '无'}`, `历史独审判词：${publication.review.verdict ?? '无记录'}`,
+      `当前稿件是否适用独审通过结论：${publication.review.current ? '是' : '否'}`, publication.review.reason && `独审说明：${publication.review.reason}`].filter(Boolean).join('\n'));
+    process.exitCode = 0;
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException;
+    const code = error instanceof ComponentBlueprintResolutionError ? error.code : 'component_blueprint_check_failed';
+    const message = error instanceof SyntaxError ? '原请求或出版记录的 JSON 损坏。'
+      : failure.syscall && failure.code ? `无法读取本单原请求或必要原件（${failure.code}）。` : (error as Error).message;
+    if (json) console.log(JSON.stringify({ status: 'FAIL', issues: [{ id: code, severity: 'BLOCKER', path: '$', message }] }, null, 2));
+    else console.error(`❌ ${code}: ${message}`);
+    process.exitCode = 1;
+  }
+}
+
+export async function runComponentBlueprintCli(rawArgs: string[]): Promise<void> {
+  if (rawArgs.some(arg => arg === '--publication-status' || arg.startsWith('--publication-status=') || arg === '--no-publication-status')) {
+    runPublicationStatusCli(rawArgs);
+    return;
+  }
   if (rawArgs.includes('--story-tool')) {
     await (await import('./utils/story-local-tool')).runStoryToolCli(rawArgs);
     return;
   }
-  const args = minimist<CliArgs>(process.argv.slice(2), {
+  const args = minimist<CliArgs>(rawArgs, {
     alias: { 'material-source': 'ux-source' },
     string: ['project-root', 'blueprint', 'ref', 'materialization', 'projection', 'feedback', 'session-ref', 'request-file', 'report-dir', 'framework-root', 'requirement-source', 'target', 'material-source', 'skip-extension-action', 'design-intent', 'external-source', 'user-deadline-at', 'questioning-output',
       'adapter', 'adapter-model', 'adapter-provider', 'adapter-reasoning', 'adapter-model-config', 'frontend-request-file', 'frontend-session-id', 'frontend-request-id', 'publication-response'],
@@ -305,6 +381,7 @@ async function main(): Promise<void> {
       + ' [--session-ref <native>#<user-id> | --request-file <component-design request>] [--report-dir <host-relative-dir>] [--target <file>] [--requirement-source <file>] [--prepare-source [--design-intent <json>] [--external-source <plugin-id>:<locator>]]'
       + ' [--design-knowledge | --write-review | --deliver-publication [--publication-before-construction] [--publication-response <json>] | --materialization <path> | --projection <path> | --feedback <path>] [--json]');
     console.error('设计前准备：--prepare-design [--blueprint <blueprint-id>] [--session-ref <native>#<user-id> | --request-file <已准备请求>] [--requirement-source <path>] [--material-source <path>] [--skip-extension-action <能力ID:绑定ID>]');
+    console.error('业务稿只读查询：--publication-status --request-file <原 component-design request> [--project-root <root>] [--framework-root <root>] [--blueprint <仅校对>] [--json]');
     process.exit(2);
   }
   let prepared: ReturnType<typeof prepareDesignRequest> | undefined;
@@ -581,4 +658,4 @@ async function main(): Promise<void> {
   }
 }
 
-if (require.main === module) void main();
+if (require.main === module) void runComponentBlueprintCli(process.argv.slice(2));

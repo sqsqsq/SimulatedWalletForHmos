@@ -2,11 +2,17 @@
 
 import type { InitTaskPlan } from './init-task-planner';
 
-export type SyncTemplateEffect = 'created' | 'updated' | 'unchanged' | 'delegated' | 'blocked';
+/** conflict = 和新版模板不同，又没有依据说它没人改过：原样保留，等用户决定。 */
+export type SyncTemplateEffect = 'created' | 'updated' | 'unchanged' | 'delegated' | 'blocked' | 'conflict';
 
 export interface SyncTemplateResult {
   targetRel: string;
   effect: SyncTemplateEffect;
+  /** conflict / blocked 时说明原因和差异；其它情况可不填。 */
+  reason?: string;
+  diff?: string;
+  /** 换掉了用户同意替换的内容时，原文件的备份位置。 */
+  backup?: string;
 }
 
 export interface FileEffects {
@@ -16,6 +22,8 @@ export interface FileEffects {
   delegated: number;
   /** structured_upsert 目标非法（JSON/schema）拒绝改写（plan e8f5a2c7 G1b 第七轮 P1-2） */
   blocked: number;
+  /** 保留原样、等用户决定的文件数；没有就不出现 */
+  conflict?: number;
 }
 
 export interface CleanupResult {
@@ -68,7 +76,7 @@ export function buildOwnedByTaskSet(plan: InitTaskPlan): Set<string> {
 export function aggregateFileEffects(results: readonly SyncTemplateResult[]): FileEffects {
   const effects: FileEffects = { created: 0, updated: 0, unchanged: 0, delegated: 0, blocked: 0 };
   for (const r of results) {
-    effects[r.effect]++;
+    effects[r.effect] = (effects[r.effect] ?? 0) + 1;
   }
   return effects;
 }
@@ -80,13 +88,14 @@ export function mergeFileEffects(a: FileEffects, b: FileEffects): FileEffects {
     unchanged: a.unchanged + b.unchanged,
     delegated: a.delegated + b.delegated,
     blocked: (a.blocked ?? 0) + (b.blocked ?? 0),
+    ...(a.conflict || b.conflict ? { conflict: (a.conflict ?? 0) + (b.conflict ?? 0) } : {}),
   };
 }
 
 export function formatFileEffectsCounts(effects: FileEffects): string {
   const base = `created ${effects.created} / updated ${effects.updated} / unchanged ${effects.unchanged} / delegated ${effects.delegated}`;
   // 第八轮 codex P1-1：blocked 必须可见（structured_upsert 目标非法拒绝改写）
-  return (effects.blocked ?? 0) > 0 ? `${base} / blocked ${effects.blocked}` : base;
+  return base + (effects.blocked ? ` / blocked ${effects.blocked}` : '') + (effects.conflict ? ` / conflict ${effects.conflict}` : '');
 }
 
 export function formatBundleSyncMessage(adapterName: string, effects: FileEffects): string {

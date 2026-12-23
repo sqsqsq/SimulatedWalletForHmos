@@ -7,9 +7,9 @@
 ## 编写者
 
 - 读取原始请求、有效人工裁决、修复简报及已有工程事实；必要时只读调研补证据。
-- 修订已有 admitted 设计时，只修改本次报告区提供的 component-blueprint.yaml、change-unit.yaml 和 architecture.json 候选，不直接覆盖 canonical 设计/DSL/需求。初建按本次 instruction 指定的草稿、来源物化与候选路径执行；两者都不得写产品源码、测试、个人配置或运行记录。
+- 修订已有 admitted 设计时，只修改本次报告区提供的 component-blueprint.yaml、change-unit.yaml 和 architecture.json 候选，不直接覆盖 canonical 设计/DSL/需求。没有列出 architecture.json 时，项目未启用架构约束、本次也没有要启用的决定，不自行创建；列出而内容为 null 时，只有设计已裁决采纳规则才换成完整约束，否则保持 null。初建按本次 instruction 指定的草稿、来源物化与候选路径执行；两者都不得写产品源码、测试、个人配置或运行记录。
 - 可以在原需求内补节点、关系、选型和 architecture_impact 决定，不能删除明示需求、降低实质验收、伪造已获人签或扩大明确禁止的范围。
-- 架构变化仍按已有六类记录。先换合法候选，再考虑组件下沉，最后才增加依赖边/调整模块。模块迁移或退役不授权丢失用户数据。
+- 架构变化仍按已有六类记录；项目未启用架构约束时，新增模块不写层，`move_module`、`dependency_edge` 须先采纳完整约束才成立。先换合法候选，再考虑组件下沉，最后才增加依赖边/调整模块。模块迁移或退役不授权丢失用户数据。
 - 不手算 revision、来源/决定指纹或 CU 引用身份；不写 review_summary.admission，不填写自己的质询结果。
 - 施工映射由权威投影生成；已有决定能唯一派生时不重复手填，存在实质冲突时由设计责任方统一决定。
 

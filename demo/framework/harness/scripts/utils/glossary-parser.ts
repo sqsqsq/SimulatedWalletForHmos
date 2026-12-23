@@ -29,7 +29,8 @@ export interface GlossaryConfusionEntry {
 export interface GlossaryTerm {
   term: string;
   canonical_module: string;
-  owner_layer: string;
+  /** 归属层。没写就没有这一项；是否必填由 check-glossary 按项目是否启用架构约束判定。 */
+  owner_layer?: string;
   aliases: string[];
   sample_usage?: string;
   confidence_hint?: string;
@@ -112,14 +113,14 @@ export function loadGlossary(
     const term = typeof t.term === 'string' ? t.term : '';
     const canonical_module =
       typeof t.canonical_module === 'string' ? t.canonical_module : '';
-    const owner_layer = typeof t.owner_layer === 'string' ? t.owner_layer : '';
+    const owner_layer = t.owner_layer ?? undefined;
 
-    if (!term || !canonical_module) {
+    if (!term || !canonical_module || owner_layer !== undefined && typeof owner_layer !== 'string') {
       return {
         ok: false,
         error: {
           kind: 'invalid_schema',
-          message: `terms[${i}] missing term or canonical_module`,
+          message: term && canonical_module ? `terms[${i}].owner_layer must be a string` : `terms[${i}] missing term or canonical_module`,
         },
       };
     }
@@ -127,7 +128,7 @@ export function loadGlossary(
     terms.push({
       term,
       canonical_module,
-      owner_layer,
+      ...(owner_layer?.trim() ? { owner_layer } : {}),
       aliases: toStringArray(t.aliases),
       sample_usage: typeof t.sample_usage === 'string' ? t.sample_usage : undefined,
       confidence_hint: typeof t.confidence_hint === 'string' ? t.confidence_hint : undefined,

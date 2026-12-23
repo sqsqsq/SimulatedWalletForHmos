@@ -41,13 +41,15 @@ required_fields:
         type: string
         description: |
           生成到实例工程根的相对路径，例如 "AGENTS.md" / "CLAUDE.md"。
-          **同一个工程一次只能激活一个 adapter**，因此 target_path 不能和其它 adapter
-          的已落地产物冲突——若切换 adapter，初始化 Skill 必须先清理旧产物。
+          多个 adapter 可以共用同一个入口文件（例如 AGENTS.md），内容由同一份模板渲染。
+          Maison 的内容放在自己的标记段里，文件里其余内容属于宿主，初始化不改。
       update_policy:
         type: string | optional
         description: >
-          UPDATE 模式下若将入口文件也纳入模板扫描策略时使用（少见）。
-          缺省或未写等价于 prompt_if_changed（与其它段一致）。
+          更新时文件和新版模板不同怎么办，各段含义相同。
+          auto_overwrite：框架独占的机制文件，先备份再换成新版，不询问。
+          prompt_if_changed（缺省）：能确认没人改过（和旧发布件的模板一致）就更新；
+          对不上的保持原样，列为冲突等用户决定。入口文件只更新标记段。
         enum: ["auto_overwrite", "prompt_if_changed"]
 
 optional_fields:
@@ -80,8 +82,7 @@ optional_fields:
           update_policy:
             type: string | optional
             description: >
-              UPDATE 体检第 3 项：POPULATED 时是否免 y/n 自动对齐模板。
-              auto_overwrite=机制代码（hooks/settings 等）；缺省或未写=prompt_if_changed（与用户入口一致，需 diff + y）。
+              auto_overwrite 或 prompt_if_changed（缺省），含义见 agent_entry_file.update_policy。
             enum: ["auto_overwrite", "prompt_if_changed"]
       update_policy:
         type: string | optional
@@ -107,8 +108,7 @@ optional_fields:
       update_policy:
         type: string | optional
         description: >
-          UPDATE 体检第 3 项：POPULATED 时是否免 y/n 自动对齐模板。
-          auto_overwrite=机制代码；缺省或未写=prompt_if_changed。
+          auto_overwrite 或 prompt_if_changed（缺省），含义见 agent_entry_file.update_policy。
         enum: ["auto_overwrite", "prompt_if_changed"]
 
   skill_bridge:
@@ -136,7 +136,7 @@ optional_fields:
       update_policy:
         type: string | optional
         enum: ["auto_overwrite", "prompt_if_changed"]
-        description: UPDATE 模式下 POPULATED 时对 Cursor 跳板是否自动覆盖模板（默认 prompt_if_changed）。
+        description: auto_overwrite 或 prompt_if_changed（缺省），含义见 agent_entry_file.update_policy。
 
   rules:
     type: object | null
@@ -153,7 +153,7 @@ optional_fields:
       update_policy:
         type: string | optional
         enum: ["auto_overwrite", "prompt_if_changed"]
-        description: UPDATE 模式下 POPULATED 时对 rules 是否自动覆盖（默认 prompt_if_changed）。
+        description: auto_overwrite 或 prompt_if_changed（缺省），含义见 agent_entry_file.update_policy。
 
   settings_file:
     type: object | null
@@ -174,7 +174,7 @@ optional_fields:
       update_policy:
         type: string | optional
         enum: ["auto_overwrite", "prompt_if_changed"]
-        description: UPDATE 模式下 POPULATED 时的对齐策略。Hook 注册表自动对齐时仅合并自有注册（默认 prompt_if_changed）。
+        description: auto_overwrite 或 prompt_if_changed（缺省），含义见 agent_entry_file.update_policy。和 hooks 配套时只合并自有注册。
 
   hooks:
     type: object | null
@@ -195,7 +195,7 @@ optional_fields:
         type: string | optional
         enum: ["auto_overwrite", "prompt_if_changed"]
         description: >
-          UPDATE 模式下 POPULATED 时 hooks 是否与 framework 模板自动对齐；
+          auto_overwrite 或 prompt_if_changed（缺省），含义见 agent_entry_file.update_policy。
           Claude Code 等对 hook 协议敏感时应声明 auto_overwrite。
 
   hooks_config:
@@ -456,7 +456,7 @@ placeholders:
   AGENT_ENTRY_FILE:
     source: 当前 adapter.agent_entry_file.target_path
   ARCHITECTURE_SUMMARY:
-    source: 由初始化 Skill 根据 architecture DSL 渲染的摘要
+    source: 由初始化 Skill 根据 architecture DSL 渲染的摘要；没有声明时写明未启用
   FEATURES_DIR:
     source: framework.config.json → paths.features_dir
     # 阶段 9 合并：原 FEATURE_DOCS_DIR / FEATURE_SPECS_DIR 已收敛到本占位符。

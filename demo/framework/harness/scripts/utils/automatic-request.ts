@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import * as crypto from 'crypto';
-import { acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, readBuiltCandidateInstallationGrant, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake } from './request-intake';
+import { acceptDesignIntent, parseDesignIntent, readRequestIntake, resolveRequestSessionReference, intakeIdentity, readBuiltCandidateInstallationGrant, type AcceptedDesignIntent, type DesignIntentProposal, type RequestIntake, type PublicationReviewReadScope } from './request-intake';
 import { compareRequestContent, deriveContentImpact, type RequestComparison } from './content-impact';
 import { designRequestOwner, namedStepReportDir, standaloneReportDir } from './standalone-report-dir';
 import { realProjectPath } from './project-relative-path';
@@ -110,11 +110,15 @@ export function applyDesignGoalControl(intake: RequestIntake, controls: readonly
 }
 
 export function resumeAcceptedDesignIntake(projectRoot: string, submitted: RequestIntake | undefined,
-  origin: ReturnType<typeof readDesignGoalOrigin>): RequestIntake | undefined {
+  origin: ReturnType<typeof readDesignGoalOrigin>, publicationReviewScope?: PublicationReviewReadScope): RequestIntake | undefined {
   if (!submitted || submitted.design_intent) return undefined;
   const verified = origin.controls.find(source => source.session_ref === submitted.session_ref && source.user?.id === submitted.user?.id
     && source.user.text === submitted.user.text);
   if (!verified?.user || !submitted.session_id || typeof submitted.session_ref !== 'string') return undefined;
+  if (publicationReviewScope && (submitted.user_messages ?? []).some(message =>
+    !origin.controls.some(source => source.user?.id === message.id && source.user.text === message.text))) {
+    publicationReviewScope.sourceGaps.push('本单部分已受理原生用户原件尚不可核实。');
+  }
   const { resolveDeliveryPolicy } = require('./execution-scope') as typeof import('./execution-scope');
   const facts = Object.fromEntries(Object.keys(submitted.facts).map(key => [key,
     { value: 'unknown', reason: '继续已受理的工作流选择', sources: [] }])) as unknown as RequestIntake['facts'];
@@ -186,6 +190,7 @@ export interface DesignRequestOptions {
   externalSource?: ExternalDesignSource;
   userDeadlineAt?: string;
   publicationSources?: boolean;
+  publicationReviewScope?: PublicationReviewReadScope;
 }
 export interface PreparedDesignRequest {
   requestFile: string; reportDir: string; intake?: RequestIntake;
@@ -219,6 +224,7 @@ export async function prepareDesignRequestWithSource(options: DesignRequestOptio
   externalSourceTransport?: string; deadline?: string; signal?: AbortSignal;
   allowExternalAcquisition?: boolean;
 }): Promise<PreparedDesignRequest> {
+  if (options.publicationReviewScope) throw new Error('已受理独审范围仅可用于原请求只读查询。');
   options = { ...options, userDeadlineAt: earliestDesignDeadline(options.userDeadlineAt, options.deadline) };
   const located = prepareDesignRequest({ ...options, readonly: true });
   const managed = require('../../../agents/shared/goal-execution-signal.cjs').hasGoalExecutionSignal(process.env)
@@ -282,6 +288,7 @@ export function prepareDesignRequest(options: DesignRequestOptions): PreparedDes
 
 function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: AcceptedDesignIntent): PreparedDesignRequest {
   const root = fs.realpathSync(options.projectRoot);
+  if (options.publicationReviewScope && !options.readonly) throw new Error('已受理独审范围仅可用于原请求只读查询。');
   const existingFile = options.requestFile ? realProjectPath(root, options.requestFile, 'design request') : undefined;
   let previous = existingFile && fs.existsSync(existingFile) ? JSON.parse(fs.readFileSync(existingFile, 'utf8')) as Record<string, unknown> : undefined;
   const publish = options.write ?? atomicText;
@@ -292,7 +299,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   if (previous && options.readonly) {
     const { prepareRequestInput } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
     const parsed = prepareRequestInput({ projectRoot: root, frameworkRoot: options.frameworkRoot, phase: 'component-design', requestFile: path.relative(root, existingFile!),
-      reportDir: options.reportDir ?? path.relative(root, path.dirname(existingFile!)) });
+      reportDir: options.reportDir ?? path.relative(root, path.dirname(existingFile!)), publicationReviewScope: options.publicationReviewScope });
     if (options.sessionRef === undefined && options.targets === undefined) readonlyIntake = parsed.intake_context;
   }
   const sessionRef = options.sessionRef ?? (previous?.intake_context as RequestIntake | undefined)?.session_ref;
@@ -301,7 +308,8 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
   if (location.sessionRef) try {
     intake = readonlyIntake?.session_ref === location.sessionRef ? readonlyIntake : readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: location.sessionRef,
       explicitTargets: options.targets ?? (previous?.intake_context as RequestIntake | undefined)?.explicit_targets ?? (!previous?.intake_context ? (previous?.targets as { files?: string[] } | undefined)?.files : undefined),
-      previous: previous?.intake_context as RequestIntake | undefined, relatedUserAllowed: origin?.relatedUserAllowed });
+      previous: previous?.intake_context as RequestIntake | undefined, relatedUserAllowed: origin?.relatedUserAllowed,
+      publicationReviewScope: options.publicationReviewScope });
   } catch (error) { originGap = String(error); }
   const fallbackId = crypto.createHash('sha256').update(options.blueprintId).digest('hex').slice(0, 16);
   const requestedDir = options.reportDir ?? (existingFile ? path.relative(root, path.dirname(existingFile)) : `doc/reports/request/${origin ? 'goal-' + crypto.createHash('sha256').update(origin.reference).digest('hex').slice(0, 16) : intake ? intakeIdentity(intake) : 'unverified-' + fallbackId}/component-design`);
@@ -315,13 +323,13 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     if (intake && retained) {
       intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: intake.session_ref,
         explicitTargets: options.targets ?? retained.explicit_targets,
-        previous: retained, relatedUserAllowed: origin?.relatedUserAllowed });
+         previous: retained, relatedUserAllowed: origin?.relatedUserAllowed, publicationReviewScope: options.publicationReviewScope });
     }
   }
   if (!origin && typeof previous?.origin_request === 'string') origin = readDesignGoalOrigin(root, previous.origin_request);
   if (origin && previous?.origin_request && previous.origin_request !== origin.reference) throw new Error('design request belongs to another original Goal');
   if (origin && !intake) {
-    intake = resumeAcceptedDesignIntake(root, previous?.intake_context as RequestIntake | undefined, origin);
+    intake = resumeAcceptedDesignIntake(root, previous?.intake_context as RequestIntake | undefined, origin, options.publicationReviewScope);
     if (intake || !location.sessionRef && !previous?.intake_context && !options.externalSource) originGap = undefined;
   } else if (intake && origin) intake = applyDesignGoalControl(intake, origin.controls);
   if (intake && accepted) intake = { ...intake, design_intent: accepted };
@@ -335,7 +343,7 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     intake = { ...intake, policy: { ...intake.policy, selected: 'small', blueprint: 'compact' } };
   }
   const sourceRefs: string[] = [];
-  const sourceGaps: string[] = [];
+  const sourceGaps: string[] = [...options.publicationReviewScope?.sourceGaps ?? []];
   if (retainedIntentUnverified) sourceGaps.push(`已受理意图的原生用户原件暂不可核，保留原请求：${originGap ?? '原话不可用'}`);
   const nativeUsers = intake ? intake.user_messages ?? [intake.user] : [];
   const nativeSourceName = (message: RequestIntake['user']) => `user-${crypto.createHash('sha256').update(message.id + '\n' + message.text).digest('hex').slice(0, 24)}.txt`;
@@ -373,6 +381,8 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
     const [sourcePath, ...fragment] = source.split('#');
     const file = realProjectPath(root, sourcePath, 'requirement source');
     const relative = path.relative(root, file).replace(/\\/g, '/') + (fragment.length ? '#' + fragment.join('#') : '');
+    if (options.publicationReviewScope && !origin && !isInsideReport(reportDir, file)
+      && nativeUsers.some(message => path.basename(file) === nativeSourceName(message))) throw new Error('本单已受理的稳定用户原文不属于当前原请求目录。');
     const generated = isInsideReport(reportDir, file) && path.basename(file).startsWith('user-');
     if (generated && path.basename(file) === correctionName) continue;
     const nativeInput = generated ? nativeUsers.find(message => path.basename(file) === nativeSourceName(message)) : undefined;

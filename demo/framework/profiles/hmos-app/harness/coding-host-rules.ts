@@ -1,5 +1,6 @@
 import { tryParseCuFeatureId } from '../../../harness/scripts/utils/feature-identity';
-import { implementationFiles, projectImplementationModules } from '../../../harness/scripts/utils/diff-scope';
+import { implementationFiles } from '../../../harness/scripts/utils/diff-scope';
+import { readProjectStructure } from '../../../harness/scripts/utils/project-structure';
 // hmos-app / ArkTS 宿主：coding 阶段结构/追溯中与工具链绑定的规则（根 check-coding 仅编排）。
 
 import { createHash } from 'node:crypto';
@@ -7,10 +8,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { CheckContext, CheckResult, ContractsSpec } from '../../../harness/scripts/utils/types';
 import { CHECK_NOT_APPLICABLE_MARKER } from '../../../harness/scripts/utils/types';
-import { AstAnalyzer, type FileAnalysis } from '../../../harness/scripts/utils/ast-analyzer';
+import { AstAnalyzer, openSourceReferences, type FileAnalysis } from './ast-analyzer';
 import { diffChangedFiles, diffChangedFilesWithStatus, resolveEffectiveDiffBaseline, readFileAtRef } from '../../../harness/scripts/utils/git-diff';
 import type { ProfileCodingHost, ProjectCompileContext, ProjectCompileResult } from '../../../harness/profile-host-loader';
-import { loadFrameworkConfig } from '../../../harness/config';
+import { loadArchitectureDsl } from '../../../harness/config';
 import { realProjectPath } from '../../../harness/scripts/utils/project-relative-path';
 import {
   isCapabilitySkipped,
@@ -32,6 +33,7 @@ import {
 } from './product-selection';
 import {
   parseJson5,
+  DEFAULT_EXPORTS_FILE,
   isCrossModuleExportFileStem,
   isLibraryFormat,
   readOhPackageField,
@@ -53,7 +55,7 @@ const HARNESS_ROOT = path.resolve(__dirname, '../../..', 'harness');
 type HarExportResolver = (
   projectRoot: string,
   mod: Pick<ContractsSpec['modules'][number], 'name' | 'package_path'>,
-  indexFileName: string,
+  exportsFile: string | undefined,
 ) => {
   relPath: string;
   source: string;
@@ -200,15 +202,14 @@ function checkProjectExportEntries(ctx: Pick<CheckContext, 'projectRoot' | 'phas
     ];
   }
 
-  const cfg = loadFrameworkConfig(ctx.projectRoot);
-  const indexFileName = cfg.architecture.cross_module_exports_file;
+  const exportsFile = loadArchitectureDsl(ctx.projectRoot)?.cross_module_exports_file;
 
   const missing: string[] = [];
   const warnings: string[] = [];
   const invalidEntries: string[] = [];
   let ohPackageMainCount = 0;
   for (const mod of libraryModules) {
-    const entry = resolveHarExportEntryPath(ctx.projectRoot, mod, indexFileName);
+    const entry = resolveHarExportEntryPath(ctx.projectRoot, mod, exportsFile);
     if (entry.source === 'oh-package.json5 main') ohPackageMainCount += 1;
     if (entry.warning) warnings.push(entry.warning);
     if (entry.error) invalidEntries.push(entry.error);
@@ -219,7 +220,8 @@ function checkProjectExportEntries(ctx: Pick<CheckContext, 'projectRoot' | 'phas
     const sourceDetails =
       ohPackageMainCount > 0
         ? `其中 ${ohPackageMainCount} 个模块按 oh-package.json5 main 定位入口。`
-        : `均按 framework.config.json 的 architecture.cross_module_exports_file=${indexFileName} 默认路径定位。`;
+        : exportsFile ? `均按 framework.config.json 的 architecture.cross_module_exports_file=${exportsFile} 默认路径定位。`
+          : `均按平台缺省出口 ${DEFAULT_EXPORTS_FILE} 定位。`;
     return [
       {
         id: 'har_index_export',
@@ -253,7 +255,9 @@ function checkProjectExportEntries(ctx: Pick<CheckContext, 'projectRoot' | 'phas
         .filter(Boolean)
         .join('\n\n'),
       affected_files: [...missing, ...invalidEntries],
-      suggestion: `HAR/HSP 库模块入口文件名必须是 ${indexFileName}。oh-package.json5 的 main 可以指向模块根目录或 src/main/ets 下的 ${indexFileName}；未声明 main 时，默认检查 src/main/ets/${indexFileName}。`,
+      suggestion: exportsFile
+        ? `HAR/HSP 库模块入口文件名必须是 ${exportsFile}。oh-package.json5 的 main 可以指向模块根目录或 src/main/ets 下的 ${exportsFile}；未声明 main 时，默认检查 src/main/ets/${exportsFile}。`
+        : `让 oh-package.json5 的 main 指向真实存在的出口文件；未声明 main 时，平台检查模块根目录或 src/main/ets 下的 ${DEFAULT_EXPORTS_FILE}。`,
     },
   ];
 }
@@ -345,7 +349,7 @@ function checkModuleConfigRegistered(ctx: CheckContext): CheckResult[] {
       details: `${missing.length} 个新增模块未在 build-profile.json5 注册：${missing.join(', ')}`,
       affected_files: ['build-profile.json5'],
       suggestion:
-        '请在 build-profile.json5 的 modules[] 中添加缺失模块，srcPath 格式为 "./{layer_dir}/{ModuleName}"。',
+        '请在 build-profile.json5 的 modules[] 中添加缺失模块，srcPath 写该模块的实际目录（如 "./packages/checkout"）。',
     },
   ];
 }
@@ -511,14 +515,16 @@ function checkPageRegistration(ctx: CheckContext): CheckResult[] {
   const registered = new Set<string>();
   const failures: string[] = [];
   const unresolved: string[] = [];
-  for (const module of projectImplementationModules(ctx.projectRoot, contracts?.modules)) {
+  const structure = readProjectStructure(ctx.projectRoot, { frameworkRoot: ctx.frameworkRoot, hints: contracts?.modules });
+  for (const module of structure.modules) {
+    const holds = (file: string): boolean => structure.ownerOf(file)?.package_path === module.package_path;
     const metaFile = path.join(ctx.projectRoot, module.package_path, 'src/main/module.json5');
-    if (!fs.existsSync(metaFile)) { if (pages.some(page => page.startsWith(module.package_path + '/'))) unresolved.push(...pages.filter(page => page.startsWith(module.package_path + '/'))); continue; }
+    if (!fs.existsSync(metaFile)) { unresolved.push(...pages.filter(holds)); continue; }
     let activeConfig = metaFile;
     try {
       const meta = (parseJson5(fs.readFileSync(metaFile, 'utf8')) as { module?: { routerMap?: string; pages?: string } }).module;
       const refs = [meta?.routerMap, meta?.pages].filter((ref): ref is string => typeof ref === 'string' && ref.startsWith('$profile:'));
-      for (const page of pages.filter(page => page.startsWith(module.package_path + '/'))) {
+      for (const page of pages.filter(holds)) {
         if (!entryPages.has(page) && !meta?.routerMap?.startsWith('$profile:')) unresolved.push(page);
         if (entryPages.has(page) && !meta?.pages?.startsWith('$profile:')) failures.push(page + ' 的模块未配置 main_pages');
       }
@@ -528,7 +534,7 @@ function checkPageRegistration(ctx: CheckContext): CheckResult[] {
         const doc = JSON.parse(fs.readFileSync(activeConfig, 'utf8')) as { routerMap?: Array<{ name: string; pageSourceFile: string; buildFunction: string }>; src?: string[] };
         for (const route of doc.routerMap ?? []) {
           const page = path.posix.normalize(path.posix.join(module.package_path, route.pageSourceFile));
-          if (!pages.includes(page) && !changes.some(entry => entry.path.startsWith(module.package_path + '/'))) continue;
+          if (!pages.includes(page) && !changes.some(entry => holds(entry.path))) continue;
           const source = stripStringsAndComments(fs.readFileSync(path.join(ctx.projectRoot, page), 'utf8'));
           if (!route.buildFunction || !new RegExp('\\bfunction\\s+' + route.buildFunction.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\s*\\(').test(source)) failures.push(page + ' 的注册 builder 不存在：' + route.buildFunction);
           else registered.add(page);
@@ -539,7 +545,7 @@ function checkPageRegistration(ctx: CheckContext): CheckResult[] {
         }
       }
     } catch (error) {
-      if (pages.some(page => page.startsWith(module.package_path + '/')) || changes.some(entry => entry.path.startsWith(module.package_path + '/'))) failures.push(path.relative(ctx.projectRoot, activeConfig) + ' 路由配置不可读：' + String(error));
+      if (pages.some(holds) || changes.some(entry => holds(entry.path))) failures.push(path.relative(ctx.projectRoot, activeConfig) + ' 路由配置不可读：' + String(error));
     }
   }
   for (const page of pages) if (fs.existsSync(path.join(ctx.projectRoot, page)) && !registered.has(page) && !unresolved.includes(page)) failures.push(page + ' 未在实际 module.json5 引用的路由配置中注册');
@@ -554,8 +560,7 @@ function checkNamingConventions(ctx: CheckContext, analyses: FileAnalysis[]): Ch
   const affectedFiles: string[] = [];
   const pascalRe = /^[A-Z][a-zA-Z0-9]*$/;
   const snakeRe = /^[a-z][a-z0-9_]*$/;
-  const cfg = loadFrameworkConfig(ctx.projectRoot);
-  const crossExports = cfg.architecture.cross_module_exports_file ?? 'index.ets';
+  const crossExports = loadArchitectureDsl(ctx.projectRoot)?.cross_module_exports_file ?? DEFAULT_EXPORTS_FILE;
 
   for (const a of analyses) {
     const fileName = path.basename(a.filePath, '.ets');
@@ -1409,16 +1414,17 @@ function constructionModules(ctx: CheckContext): ContractsSpec['modules'] {
   // The bound CU contract already includes the owners of its frozen construction files.
   if (tryParseCuFeatureId(ctx.feature)) return contracts?.modules ?? [];
   const files = implementationFiles(ctx.projectRoot, ctx.feature, contracts, process.env.MAISON_GOAL_RUN_ID?.trim());
-  return projectImplementationModules(ctx.projectRoot, contracts?.modules)
-    .filter(module => contracts?.modules?.some(hint => hint.package_path === module.package_path)
-      || files.some(file => file.startsWith(module.package_path + '/')))
+  const structure = readProjectStructure(ctx.projectRoot, { frameworkRoot: ctx.frameworkRoot, hints: contracts?.modules });
+  const touched = new Set(files.map(file => structure.ownerOf(file)?.package_path));
+  return structure.modules
+    .filter(module => contracts?.modules?.some(hint => hint.package_path === module.package_path) || touched.has(module.package_path))
     .map(module => {
       const declared = contracts?.modules?.find(hint => hint.package_path === module.package_path);
       if (declared) return declared;
       const meta = readFileIfExists(path.join(ctx.projectRoot, module.package_path, 'src/main/module.json5'));
       let kind: string | undefined;
       try { kind = meta ? (parseJson5(meta) as { module?: { type?: string } }).module?.type : undefined; } catch { /* original build/config checks retain the error */ }
-      return { ...module, layer: module.package_path.split('/')[0], change_type: 'modify',
+      return { ...module, change_type: 'modify',
         format: kind === 'entry' || kind === 'feature' ? 'HAP' : kind === 'shared' ? 'HSP' : kind === 'har' ? 'HAR' : '' };
     });
 }
@@ -1603,14 +1609,17 @@ export const profileCodingHost: ProfileCodingHost = {
   runTraceabilityChecks,
   checkCodingCompile,
   compileProject,
+  openSourceReferences,
   checkProjectArchitecture(ctx) {
-    const modules = projectImplementationModules(ctx.projectRoot)
-      .filter(module => ctx.files.some(file => file.startsWith(module.package_path + '/')))
+    const structure = readProjectStructure(ctx.projectRoot, { frameworkRoot: ctx.frameworkRoot });
+    const touched = new Set(ctx.files.map(file => structure.ownerOf(file)?.package_path));
+    const modules = structure.modules
+      .filter(module => touched.has(module.package_path))
       .map(module => {
         const meta = readFileIfExists(path.join(ctx.projectRoot, module.package_path, 'src/main/module.json5'));
         let kind: string | undefined;
         try { kind = meta ? (parseJson5(meta) as { module?: { type?: string } }).module?.type : undefined; } catch { /* The original config/build checker reports malformed config. */ }
-        return { ...module, layer: module.package_path.split('/')[0], change_type: 'modify',
+        return { ...module, change_type: 'modify',
           format: kind === 'shared' ? 'HSP' : kind === 'har' ? 'HAR' : 'HAP' };
       });
     return modules.length ? checkProjectExportEntries({ ...ctx, modules }) : [];

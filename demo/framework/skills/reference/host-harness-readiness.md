@@ -5,7 +5,7 @@
 - **Tier_1**：核心部分（`ts-node`/`@types/node`/`package.json`）与 `project_profile` 无关——只要跑 framework harness，就必须满足；v2.5+ 新增 OCR 就绪度子项按 **active profile 是否具备 OCR 工具链**条件化（见下）。
 - **Tier_2**：与具体宿主（IDE / 编译 / 设备）有关——**不在本文展开**，只指向 profile addendum 与各阶段 Skill。
 
-与 [`framework-init`](../framework-init/SKILL.md) **S3 `harness-install`** 中 Tier_1 部分 **等价**；init 流程在 S3 **执行** `npm install`（`harness-install` 任务），全局 phase 由 `run-global-phases` 任务完成。本文是日常克隆与独立拉起某 Skill 时的交叉引用锚点。
+[`framework-init`](../project/framework-init/SKILL.md) 在 S1 之前按本文准备依赖；已经装好时 S3 的 `harness-install` 直接跳过，不会装两遍。日常克隆和独立拉起某个 Skill 时也按本文检查。
 
 ---
 
@@ -33,7 +33,7 @@ cd framework/harness && node scripts/init-readiness.mjs
 - 若 `ok=true` → Tier_1 已满足（除非后续报错表明损坏，见故障分流）。
 - 若 `ok=false`：`missing[]` 里 `tesseract.js` 缺失仍走 `recommended_command`（`npm install`）；
   **`chi_sim.traineddata` 缺失不是 npm 依赖问题**——tessdata 随 framework 发布件分发，
-  缺失代表发布件集成不完整，需重新取得并解压同一已验证发布件而非 `npm install`
+  缺失代表 `framework/` 不完整，需从工程外重新部署同一份发布件（见 framework-init「部署发布件」）而非 `npm install`
   （对应 `missing[]` 条目自带此区分说明）。其余情形（ts-node/@types/node/package.json 缺失）
   必须在 `<repo-root>/framework/harness/` 执行 `recommended_command`（`npm install`）后再跑 harness CLI。
 
@@ -47,8 +47,6 @@ cd framework/harness && npm install
 - **不要**擅自追加 `--registry` 或写入 `.npmrc` 绕过企业策略；尊重用户/CI 已有 npm 配置。
 
 ### `npm install` 失败时（三点排查）
-
-细节与话术见 **framework-init S3 `harness-install`**。摘要：
 
 1. `npm config get registry` 在当前网络是否可达。
 2. 代理环境变量 `HTTP_PROXY` / `HTTPS_PROXY` 是否正确。

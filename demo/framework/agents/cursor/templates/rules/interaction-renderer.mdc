@@ -33,13 +33,14 @@ alwaysApply: true
 
 ## Init / Setup 编排特例（BLOCKER）
 
-项目级 **framework-init** 与个人级 **setup**（阶段 `--ensure` 内联）须用 AskQuestion + registry 枚举；**禁止** Q1=y 自由文本或对话收安装路径字符串。
+项目级 **framework-init** 与个人级 **setup**（阶段 `--ensure` 内联）的选择题用 AskQuestion + registry 选项；**禁止** Q1=y 逐项打字，**禁止**让用户在对话里打安装路径。
 
-- S1：只读 planner → 渲染 `InitTaskPlan` JSON（含 **`adapter_catalog[]`** 候选）
-- S2：`init.task_plan` + `init.materialized_adapters`；手动模式用 `init.task_decision`
+- S1 只读运行 `init-orchestrate.ts`，向用户说明平台、客户端、`changes`（会改动的文件）和 `questions`（要回答的事），不写盘
+- S2 **只问 `questions` 里列出的**：`init.project_profile`、`init.materialized_adapters`、`init.task_decision`。`init.task_plan` 只在用户主动要求逐项控制时用；客户端选项 = S1 `adapter_catalog[]` 原样渲染
+- 用户已经说过的平台、工程名、客户端和目录直接采用，不反问；用户要求的更新没有待答问题时，说明后直接执行
 - **`init.materialized_adapters` widget 上限（BLOCKER）**：当 `adapter_catalog.length` > `CURSOR_ASKQUESTION_MULTISELECT_MAX`（见 user-confirmation-ux §4.1）时，**以 portable 编号多选为主**（`1..N` 逗号分隔）；同轮附完整编号菜单；widget **须分页**（每页 ≤`CURSOR_ASKQUESTION_MULTISELECT_MAX`）或省略
 - S2 registry 回答即批准记录；决策复述后直接进入 S3，禁止再追加「确认后进入 S3？」等二次 yes/no 确认
-- S3：枚举 decision JSON → `executeInitPlan`
+- S3 默认 `--execute --smart-auto`；逐项控制时把选择写成枚举 decision JSON 交 `executeInitPlan`
 - S4：`buildRunSummary` 结构化摘要；`/framework-init` 摘要字段以 Skill/CLI 输出为准（含 `run_log` / `summary`）
 - **S4 已闭环**：`buildRunSummary` 汇报完成后 **禁止**再附 portable 编号菜单脚注（含 `init.task_plan` / `init.materialized_adapters`）；`portable_required` 仅适用于 S2 等同轮提问
 - setup：`setup.adapter` / `setup.deveco_path`；只写 `framework.local.json`

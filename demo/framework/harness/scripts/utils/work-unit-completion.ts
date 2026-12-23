@@ -32,6 +32,8 @@ import type { CheckResult } from './types';
 import { applicableContinuationSources, continuationSourceBindings, imageRequirementReplacement, sourcesForIssuedUserBindings,
   type ContinuationImpact, type ExpectationCorrection, type IndependentDesignComparison, type IndependentRequestExpectation, type RequestSource } from './independent-request-observations';
 import type { ExpectationChallenge, OwnerVerification } from './work-unit-construction';
+import { EXCLUDED_DIR_NAMES } from './product-source-files';
+import { isProgramSource, readProjectStructure } from './project-structure';
 import { rebuildableSource, requestBuildInputRoots } from './request-execution-inputs';
 import { isProductTarget } from './request-intake';
 import { readSignedExtensionVerifierKnowledge, type ExtensionVerifierKnowledge } from './knowledge-context';
@@ -244,7 +246,7 @@ function candidateInputs(projectRoot: string, feature: string): { paths: string[
 }
 
 /** Hash product bytes and test inputs the actual unit can change. The built/install object remains in tool evidence. */
-function singleRequestProductRoots(projectRoot: string, roots: string[]): string[] | undefined {
+function singleRequestProductRoots(projectRoot: string, roots: string[], flat: boolean, product: (file: string) => boolean): string[] | undefined {
   // Ignored build outputs are not candidate bytes: a tool's own build must not change the candidate it is checking.
   const listed = (...roots: string[]) => {
     const git = spawnSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', ...roots], {
@@ -252,9 +254,9 @@ function singleRequestProductRoots(projectRoot: string, roots: string[]): string
     });
     return git.status === 0 ? git.stdout.split('\0').filter(Boolean) : undefined;
   };
-  const productDirs = roots.some(root => fs.statSync(path.resolve(projectRoot, root), { throwIfNoEntry: false })?.isDirectory());
+  const productDirs = !flat && roots.some(root => fs.statSync(path.resolve(projectRoot, root), { throwIfNoEntry: false })?.isDirectory());
   if (productDirs) return listed(...roots) ?? roots;
-  return listed()?.filter(file => roots.includes(file) || isProductTarget(projectRoot, resolveProbeFrameworkRoot(projectRoot), file));
+  return listed()?.filter(product);
 }
 
 function readCandidate(projectRoot: string, feature: string, runId: string, plannedInputs: readonly string[] = [],
@@ -273,12 +275,19 @@ function readCandidate(projectRoot: string, feature: string, runId: string, plan
     ...testInputDirs.map(dir => `${dir}/trace.json`)];
   const runDir = featureFilePath(projectRoot, feature, `goal-runs/${runId}`);
   const framework = resolveProbeFrameworkRoot(projectRoot);
-  const declared = requestBuildInputRoots(projectRoot, framework);
-  const productRoots = unit ? [...unit.paths, ...declared.filter(file => !fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory())]
-    : singleRequestProductRoots(projectRoot, declared);
-  const product = (file: string) => declared.some(root => file === root || file.startsWith(root + '/')) || isProductTarget(projectRoot, framework, file);
+  const structure = readProjectStructure(projectRoot, { frameworkRoot: framework });
+  const declared = requestBuildInputRoots(projectRoot, framework, structure);
   const events = eventsForRun(runDir);
-  const observedProduct = unit ? [] : authorChanges(projectRoot, events).map(write => write.path).filter(product);
+  const changed = unit ? [] : authorChanges(projectRoot, events).map(write => write.path);
+  // Source the author was allowed to change is part of the delivery wherever it lies. A project that does not say where
+  // its source is has every source file checked. Both only make the candidate stricter; neither opens a write.
+  const unplaced = !declared.some(file => structure.holds(file));
+  const product = (file: string) => declared.some(root => file === root || file.startsWith(root + '/'))
+    || isProductTarget(projectRoot, framework, file, isProgramSource(file) && (changed.includes(file)
+      || unplaced && !file.split('/').some(part => EXCLUDED_DIR_NAMES.has(part))) ? [file] : [], structure);
+  const productRoots = unit ? [...unit.paths, ...declared.filter(file => !fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory())]
+    : singleRequestProductRoots(projectRoot, declared, structure.flat, product);
+  const observedProduct = changed.filter(product);
   const tests = featureDeviceTestPaths(projectRoot, feature);
   const rel = (file: string) => path.relative(projectRoot, file).replace(/\\/g, '/');
   const standardPlans = new Set([rel(tests.topPlan.actualPath), rel(tests.topPlan.canonicalPath), rel(tests.stableDerivedPlan)]);

@@ -221,19 +221,23 @@ semantic_checks:
 
   five_layer_compliance:
     description: >
-      所有模块必须放在 framework.config.json 中声明的合法 outer layer 里，
-      且依赖方向遵循 architecture.outer_layers[].can_depend_on 矩阵；
+      仅在项目启用架构约束（framework.config.json 有 architecture）时适用；
+      没有时报「不适用：未启用架构约束」，不判失败，也不写成架构合规。
+      所有模块必须归属 architecture.outer_layers 声明的合法层，
+      且依赖方向遵循 outer_layers[].can_depend_on 矩阵；
       同层内依赖按 intra_layer_deps 模式（forbid / dag / sublayer）裁决。
       具体层名与方向由实例工程声明；framework 只守"DAG、无自指、引用已声明层"
-      等元规则。
+      等元规则。逻辑层以模块卡/契约写明的 layer 为准，不从目录名猜。
     severity: BLOCKER
     ai_prompt_hint: >
-      审查模块架构图和依赖关系：(1) 每个模块是否在 outer_layers 声明的合法层里；
+      先看 framework.config.json 有没有 architecture，没有则按不适用说明并结束。
+      审查模块架构图和依赖关系：(1) 每个模块是否归属 outer_layers 声明的合法层；
       (2) 依赖箭头是否满足 can_depend_on 矩阵（自上而下或实例工程显式允许的方向）；
       (3) 同层依赖是否符合 intra_layer_deps 的模式要求。
 
   module_internal_layer_compliance:
     description: >
+      仅在项目启用架构约束时适用，未启用时按不适用说明。
       每个模块的文件路径必须落在 framework.config.json 中
       architecture.module_inner_layers 声明的内层之一；依赖方向按 upward
       规则（索引大的层可依赖索引小的层）。参考实例默认
@@ -283,6 +287,7 @@ semantic_checks:
     description: >
       plan.md 中涉及的分层归属、跨模块依赖边、出口约定（cross_module_exports_file，如 index.ets）
       必须与 doc/architecture.md 声明的外层 / 内层 / cross_module_exports_file 一致；
+      项目没有启用架构约束时只核对两边都写明的内容，不要求补分层；
       模块清单的行级一致性由 doc/module-catalog.yaml 承担，本规则不再校验。
       若分层归属 / 依赖边 / 出口约定存在不一致且未在文档中说明差异原因，判为 FAIL。
     severity: MAJOR

@@ -20,7 +20,8 @@ signals_used:
 # ----------------------------------------------------------------------------
 module:
   name: "<ModuleName>"
-  layer: "01-Product | 02-Feature | 03-CommonBusiness | 04-BusinessBase | 05-SystemBase"
+  # 仅当 framework.config.json 声明了 architecture 时必填，取其 outer_layers[].id 之一；没有声明就删掉本行
+  layer: "<outer_layer_id>"
   sub_layer: null
   format: "HAR"  # HAP | HAR | HSP | AtomicService
   one_liner: "<一句话描述该模块的对外核心价值>"
@@ -36,4 +37,5 @@ module:
     - "<业务术语 2>"
   easily_confused_with: []
   key_exports: []
-  entry_file: "<layer_dir>/<ModuleName>/<从 oh-package.json5 main 解析，或 cross_module_exports_file>"
+  entry_file: "<包根>/<从 oh-package.json5 main 解析，缺省 index.ets>"
+  # package_path: "<包根相对路径>"  # 可选：构建声明给不出位置，或同名包需要指明是哪一个时才写

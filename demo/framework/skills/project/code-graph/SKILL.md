@@ -42,7 +42,7 @@
 
 用户传入 `/code-graph <ModuleName>` 或对话指定模块名。复用 catalog 的模块映射或用户明确的源码 package-path；二者都没有时报告该模块身份缺口。
 
-记录 `package_path = <layer>/<name>`（catalog 卡片）与落盘路径 `paths.module_graphs_dir`（默认 `<module>/code-graph.yaml`）。
+记录模块在工程中的实际包目录 `package_path`（构建声明优先，其次模块卡；同名多处或找不到时用 `--package-path` 指明）与落盘路径 `paths.module_graphs_dir`（默认 `<module>/code-graph.yaml`）。
 
 ### Step 2. 刷新派生层（bootstrap）
 
@@ -104,7 +104,7 @@ cd framework/harness && npx ts-node harness-runner.ts --phase module-graph --mod
 
 | 产出 | 路径 |
 |------|------|
-| Code Graph YAML | `<layer>/<Module>/code-graph.yaml`（由 `paths.module_graphs_dir` 解析） |
+| Code Graph YAML | `<package_path>/code-graph.yaml`（由 `paths.module_graphs_dir` 解析） |
 | 派生层 `derived` | 同上（bootstrap 刷新） |
 | 策展层 `nodes` | 同上（人工确认后） |
 

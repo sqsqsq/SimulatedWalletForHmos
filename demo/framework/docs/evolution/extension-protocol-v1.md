@@ -502,6 +502,56 @@ Maison 按当前成稿、实际必要资源和可查看原件签发独立角色�
 
 用户有效撤回可选成文义务且已采用规则无冲突时，本单旧 Story 反馈保留为历史记录，停止因此引起的作者、读者和责任方调用。已经由工程的独立核验确认的未满足义务仍沿原工程责任和事实处理。
 
+### 原请求 Story 只读状态查询
+
+插件或宿主主 Agent 已持有本单原请求的 `request_file` 时，可直接查询当前 Story 是否仍适用原独审通过结论。在宿主工程根执行：
+
+```sh
+npm --prefix framework/harness run --silent check:component-blueprint -- --project-root "<宿主工程绝对路径>" --request-file "<项目相对的原请求路径>" --publication-status --json
+```
+
+此独立只读模式由原请求核定实际主体，即使微型请求没有物理蓝图，亦无需预知蓝图 ID、Feature、Goal 或模型。可传已有 `--framework-root` 指定框架位置、`--blueprint` 校对主体。`--blueprint` 不能改变原请求归属。单次须指定一个实际属于本项目的 component-design `request.json`，它的 `--request-file` 参数为项目相对路径，不含 `..` 段；不得与取材、准备、交付、生成设计评审稿、补答、更新材料或专业工具等其它模式混合调用。原请求及其必要原生来源须在当前宿主环境可核实，归属不一致、非法路径或原件不可读按实际情况报告。
+
+成功查询退出码为 0，JSON 标准输出为一个对象。例如同单原查看件被同名旧版替换，而历史独审判词仍为 `ready`：
+
+```json
+{
+  "status": "OK",
+  "request_file": "doc/reports/request/example/component-design/request.json",
+  "blueprint_id": "example",
+  "publication": {
+    "required": true,
+    "complete": false,
+    "reason": "当前稿件缺少适用的独审通过结论。",
+    "review": {
+      "required": true,
+      "verdict": "ready",
+      "current": false,
+      "reason": "当前稿件或审读依据与上次通过的范围不一致。"
+    }
+  }
+}
+```
+
+`request_file` 为核定的实际项目相对原请求路径，`blueprint_id` 为从原请求绑定或合法设计目标核出的主体。无 Goal 时也按该原请求读取，不查找其它运行。
+
+| 字段 | 用法 |
+|---|---|
+| `publication.required` | 原请求当前已受理范围有无 Story 交付义务。 |
+| `publication.complete` | 当前本地可核的整份 Story 交付是否完成，计入适用的正式校验、独审及已授权归档的本地读回回执。已核实免稿时可为 `true`。 |
+| `publication.review.required` | 本单成文范围内是否有已生效的整稿独审义务。 |
+| `publication.review.verdict` | 已保存的最后独立判词，`ready`、`needs_owner`、`waiting` 或无记录的 `null`，包括尚不完整的历史 `ready`。 |
+| `publication.review.current` | 本单确须独审且已有完整通过结论能够直接适用于当前已受理整稿时为 `true`。 |
+| 两层 `reason` | 分别说明整体未完成和独审当前不能复用的实际原因，能核明具体文件时给项目相对路径，有效通过可省略。 |
+
+判断“还是审过的那一版吗”使用 `publication.review.current`，并根据 `review.required` 说明本单是否需要独审。已核实免稿或成文无需独审时均为 `current:false`；旧 `ready`、不完整回件、缺证及原件变化也均不能作为当前通过。同版字节和其它有效依据恢复时可恢复原结论的适用性。只缺归档回执或适用的正式校验需重新核对时，可能有 `review.current:true` 同时 `publication.complete:false`。
+
+合法原请求尚无 `publication.json` 时，若已受理的成文与独审义务能够确定，仍可返回实际待办或免稿状态，历史独审为 `null`。已经确定的义务遇到规则依据过期时保留该义务和可核的历史判词，提示当前待核；需要作规则决定或无法确定义务的请求按查询失败报告。
+
+问话及同一会话中尚未受理的后来相关消息不纳入本次独审范围，原因中注明实际查询范围。已受理来源和内容仍须按原生证据核验，缺失或变更不得当作未受理而跳过。真正的业务更正须经原办理入口受理后再核当前适用性，`complete` 始终按原正式交付读口判定，尚未受理的补充也可能令其暂未完成。查询不改变现有请求意图、决定或授权。
+
+状态未完成、独审失效或可解释的证据缺口仍是有效查询结果。如果原请求身份、已有出版记录或交付义务无法可靠确定，查询失败退出 1，开启 `--json` 时返回原命令的 `FAIL` 与 `issues`，每个 issue 有 `id`、`severity`、`path` 和 `message`。无 `--json` 时返回同义的人读结果。公开状态输出只包含当前查询所需字段和必要说明，不输出整份内部办理记录、用户全文、模型日志或平台凭据。查询只读当前本地原件，不派作者或读者，不执行规则脚本、专业校验、工具、取材、归档、对账、Goal 推进或生成设计评审文件，无需模型预检或平台写凭据。该状态只说明本次读取的本单 Story，正式续办及外写仍须走原入口、原授权和当前核验。
+
 安装及检视反映声明和绑定选择。取材必须由本请求校验来源，归档必须从本次协调器和回执核对读回。完整运行与原生入口示例见 [宿主适配指南](../operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
 
 ## 4. 生命周期里谁执行，怎样退出？

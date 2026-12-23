@@ -29,8 +29,7 @@ export function storyReviewCapability(adapter: string, binding?: string): Capabi
   try {
     const pin = parseAdapterModelBinding(adapter, binding);
     if (!pin?.config_source || !pin.route_identity) return 'unknown';
-    dshModelHome(pin);
-    const source = dshSourceMetadata(pin.config_source, pin);
+    const source = dshSourceMetadata(pin);
     if (source.builtin || dshRouteIdentity(source.provider, source.model) !== pin.route_identity) return 'unknown';
     const input: unknown = source.model.input;
     if (!Array.isArray(input) || !input.length || !input.every(mode => typeof mode === 'string')) return 'unknown';

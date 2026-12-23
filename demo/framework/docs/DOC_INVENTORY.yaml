@@ -217,7 +217,7 @@ docs:
       - framework/profiles/hmos-app/harness/hvigor-runner.ts
       - framework/profiles/hmos-app/harness/hdc-runner.ts
       - framework/profiles/hmos-app/harness/coding-host-rules.ts
-      - framework/harness/scripts/check-coding.ts
+      - framework/harness/scripts/compile.ts
       - framework/harness/scripts/check-ut.ts
       - framework/specs/phase-rules/coding-rules.yaml
       - framework/specs/phase-rules/ut-rules.yaml
@@ -242,7 +242,7 @@ docs:
       - framework/harness/scripts/check-glossary.ts
       - framework/harness/scripts/check-component-blueprint.ts
       - framework/harness/scripts/goal-mode-entry.ts
-      - framework/harness/scripts/check-coding.ts
+      - framework/harness/scripts/compile.ts
       - framework/harness/scripts/check-review.ts
       - framework/harness/scripts/check-ut.ts
       - framework/harness/scripts/check-device-request.ts

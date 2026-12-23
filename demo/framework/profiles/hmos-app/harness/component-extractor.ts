@@ -118,12 +118,12 @@ export function componentSourceSymbols(source: string): string[] {
 }
 
 export const extractComponents: ComponentExtractor = (root, card, arch, readSource) => {
-  const packagePath = validateProjectRelativePath(root, `${card.layer}/${card.name}`, 'module-catalog module');
+  const packagePath = validateProjectRelativePath(root, card.package_path, 'module-catalog module');
   const read = readSource ?? ((file: string) => {
     const abs = path.join(root, validateProjectRelativePath(root, file, 'component source'));
     return fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : null;
   });
-  const resolved = resolveHarExportEntryPath(root, { name: card.name, package_path: packagePath }, arch.cross_module_exports_file, readSource);
+  const resolved = resolveHarExportEntryPath(root, { name: card.name, package_path: packagePath }, arch?.cross_module_exports_file, readSource);
   if (resolved.error) throw new Error(resolved.error);
   const entry = validateProjectRelativePath(root, resolved.relPath, 'component export');
   if (!entry.startsWith(`${packagePath}/`)) throw new Error('组件出口必须位于所属模块内');

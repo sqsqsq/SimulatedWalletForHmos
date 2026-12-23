@@ -7,8 +7,7 @@ export const DEFAULT_ACTIVE_WORKFLOW = 'obligation-driven';
 //
 //   1. 架构 DSL（outer_layers / module_inner_layers / …），供 harness 的
 //      check-*.ts 在运行时决定「什么是合法的 layer / 哪些依赖合法 / 模块内
-//      四层的方向」。原本硬编码在 check-catalog.ts / check-coding.ts /
-//      ast-analyzer.ts 里的「五层 + 模块内四层」从这里统一产出。
+//      各层的方向」。可以没有；framework 不认识也不代填任何具体层名。
 //   2. 可覆盖路径：features_dir / module_catalog / glossary / glossary_seed /
 //      architecture_md。以前散落在 harness-runner.ts 与各 check-*.ts 里的硬
 //      编码前缀（"doc/features"、"doc/module-catalog.yaml" 等）全部收敛到
@@ -26,14 +25,13 @@ export const DEFAULT_ACTIVE_WORKFLOW = 'obligation-driven';
 //   - `can_depend_on` 只能指向其他已声明的 layer（不得凭空出现）。
 //   - `module_inner_layers` 的数组顺序即依赖顺序（upward：索引小的层可被
 //     索引大的层 import，反之禁止）。方向只支持 "upward"。
-//   - `cross_module_exports_file` 必须是非空字符串（默认 "index.ets"），
+//   - `cross_module_exports_file` 必须是非空字符串；启用约束后
 //     framework 始终强制「跨模块访问只能通过该文件」。
 //
-// 读取顺序：
-//   ./framework.config.json（实例工程根）→ 未提供时回退到 LEGACY_DEFAULT_DSL
-//   （保留首个参考实例的 5 外层 + 4 内层，作为向后兼容的 defaults；
-//   具体 layer / sublayer id 仅作为示例，新工程应通过 framework.config.json
-//   自行声明）。
+// 读取约定（readArchitectureDsl）：
+//   ./framework.config.json 没有 `architecture` 键 = 项目未启用架构约束；
+//   键存在 = 一套完整、有效、已采纳的约束。null、空对象、错误类型、缺字段都是
+//   配置错误，不解释为未启用，也不从 profile 或示例补出任何层。
 // ============================================================================
 
 import * as fs from 'fs';
@@ -92,7 +90,7 @@ export interface ArchitectureDsl {
   module_inner_layers: string[];
   /** 当前版本仅支持 'upward'——按 module_inner_layers 顺序单向依赖 */
   inner_dependency_direction: 'upward';
-  /** 跨模块唯一合法导出入口文件（默认 index.ets） */
+  /** 跨模块唯一合法导出入口文件 */
   cross_module_exports_file: string;
 }
 
@@ -394,7 +392,8 @@ export interface FrameworkConfig {
    * 个人 active adapter 见 framework.local.json。
    */
   materialized_adapters?: string[];
-  architecture: ArchitectureDsl;
+  /** 缺省 = 项目未启用架构约束；存在 = 一套完整、有效、已采纳的约束。 */
+  architecture?: ArchitectureDsl;
   paths: FrameworkPaths;
   /**
    * 工具链配置（v2.3 起）。
@@ -463,59 +462,6 @@ export interface FrameworkIntegrityConfig {
   /** @deprecated plan a6c4e9f2 D5：放行语义已退役，读取即忽略（保留仅为存量配置不报错）。 */
   drift_allowlist?: Array<string | DriftApprovalEntry>;
 }
-
-// --------------------------------------------------------------------------
-// 参考实例默认 DSL（向后兼容：无 framework.config.json 时以此为准）
-//
-// 以 HarmonyOS 应用常见的 5 外层 + 4 内层作为示例，仅保证历史 feature 在无
-// config 时可继续跑通；新工程应通过 framework.config.json 显式声明自己的
-// 架构 DSL，不要依赖这里的具体 id。
-// --------------------------------------------------------------------------
-
-export const LEGACY_DEFAULT_DSL: ArchitectureDsl = {
-  outer_layers: [
-    {
-      id: '01-Product',
-      can_depend_on: ['02-Feature', '03-CommonBusiness', '04-BusinessBase', '05-SystemBase'],
-      intra_layer_deps: 'forbid',
-    },
-    {
-      id: '02-Feature',
-      can_depend_on: ['03-CommonBusiness', '04-BusinessBase', '05-SystemBase'],
-      intra_layer_deps: 'forbid',
-    },
-    {
-      id: '03-CommonBusiness',
-      can_depend_on: ['04-BusinessBase', '05-SystemBase'],
-      intra_layer_deps: 'dag',
-    },
-    {
-      id: '04-BusinessBase',
-      can_depend_on: ['05-SystemBase'],
-      intra_layer_deps: 'forbid',
-    },
-    {
-      id: '05-SystemBase',
-      can_depend_on: [],
-      intra_layer_deps: 'sublayer',
-      sublayers: [
-        {
-          id: 'CommUI',
-          members_pattern_or_list: ['CommUI'],
-          can_depend_on_sublayers: ['CommFunc'],
-        },
-        {
-          id: 'CommFunc',
-          members_pattern_or_list: ['CommFunc'],
-          can_depend_on_sublayers: [],
-        },
-      ],
-    },
-  ],
-  module_inner_layers: ['shared', 'data', 'domain', 'presentation'],
-  inner_dependency_direction: 'upward',
-  cross_module_exports_file: 'index.ets',
-};
 
 /**
  * M5A t4 proof 12（P2 spec “Custom features_dir is honored end to end… no path
@@ -743,7 +689,6 @@ function loadFrameworkConfigInternal(projectRoot: string): ConfigCacheEntry {
   const local = loadLocalConfig(projectRoot);
   const { config: merged, status } = applyLocalMerge(config, projectRaw, local);
 
-  validateArchitectureDsl(merged.architecture);
   if (merged.state_machine) {
     validateStateMachine(merged.state_machine);
   }
@@ -768,7 +713,7 @@ let warnedMissingProjectProfile = false;
 /**
  * 加载 framework 配置。读取顺序：
  *   1. `<projectRoot>/framework.config.json`（若存在且合法）
- *   2. 回退到 LEGACY_DEFAULT_DSL + DEFAULT_PATHS 组装的默认配置
+ *   2. 回退到 DEFAULT_PATHS 与 profile 结构默认组装的配置（不含架构约束）
  *
  * 每次调用时针对 projectRoot 做一次内存缓存，避免 check-*.ts 互相调用
  * 时反复读盘。若同一进程内需要切换项目根（测试场景），可调用
@@ -778,8 +723,8 @@ export function loadFrameworkConfig(projectRoot: string): FrameworkConfig {
   return loadFrameworkConfigInternal(projectRoot).config;
 }
 
-/** 方便外层调用——多数 check-*.ts 只关心架构 DSL */
-export function loadArchitectureDsl(projectRoot: string): ArchitectureDsl {
+/** 项目已采纳的架构约束；undefined = 未启用。 */
+export function loadArchitectureDsl(projectRoot: string): ArchitectureDsl | undefined {
   return loadFrameworkConfig(projectRoot).architecture;
 }
 
@@ -803,9 +748,6 @@ function buildDefaultConfig(profileName = 'hmos-app'): FrameworkConfig {
     profileDefaults.project_profile && typeof profileDefaults.project_profile === 'object'
       ? (profileDefaults.project_profile as ProjectProfileConfig)
       : { name: profileName };
-  const architectureDefault = profileDefaults.architecture
-    ? normalizeArchitecture(profileDefaults.architecture as Partial<ArchitectureDsl>, LEGACY_DEFAULT_DSL)
-    : cloneDsl(LEGACY_DEFAULT_DSL);
   const pathsDefault = applyDefaults(profileDefaults.paths ?? {}, DEFAULT_PATHS) as FrameworkPaths;
   const agentAdapter = 'generic';
   return {
@@ -818,7 +760,6 @@ function buildDefaultConfig(profileName = 'hmos-app'): FrameworkConfig {
     },
     agent_adapter: agentAdapter,
     materialized_adapters: [agentAdapter],
-    architecture: architectureDefault,
     paths: mergeAgentBundlePathDefaults({ ...pathsDefault }, agentAdapter),
     state_machine: { ...DEFAULT_STATE_MACHINE },
     active_workflow: DEFAULT_ACTIVE_WORKFLOW,
@@ -948,9 +889,7 @@ export function normalizeConfig(raw: Partial<FrameworkConfig>): FrameworkConfig 
     project_profile,
     agent_adapter: raw.agent_adapter ?? fallback.agent_adapter,
     materialized_adapters: normalizeMaterializedAdapters(raw, fallback),
-    architecture: raw.architecture
-      ? normalizeArchitecture(raw.architecture, fallback.architecture)
-      : fallback.architecture,
+    architecture: readArchitectureDsl(raw.architecture),
     paths: mergeAgentBundlePathDefaults(
       deriveDefaultPatternsFromFeaturesDir(
         { ...fallback.paths, ...(raw.paths ?? {}) },
@@ -982,7 +921,6 @@ export function normalizeConfig(raw: Partial<FrameworkConfig>): FrameworkConfig 
  */
 export function validateFrameworkConfigWriteCandidate(raw: Partial<FrameworkConfig>): FrameworkConfig {
   const config = normalizeConfig(raw);
-  validateArchitectureDsl(config.architecture);
   if (config.state_machine) {
     validateStateMachine(config.state_machine);
   }
@@ -1124,35 +1062,60 @@ function normalizeHvigorOptions(raw: HvigorOptionsConfig | undefined): HvigorOpt
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-function normalizeArchitecture(
-  raw: Partial<ArchitectureDsl>,
-  fallback: ArchitectureDsl = LEGACY_DEFAULT_DSL,
-): ArchitectureDsl {
-  return {
-    outer_layers: raw.outer_layers
-      ? raw.outer_layers.map((l) => ({
-          id: l.id,
-          can_depend_on: [...(l.can_depend_on ?? [])],
-          intra_layer_deps: l.intra_layer_deps ?? 'forbid',
-          sublayers: l.sublayers
-            ? l.sublayers.map((s) => ({
-                id: s.id,
-                members_pattern_or_list: [...(s.members_pattern_or_list ?? [])],
-                can_depend_on_sublayers: [...(s.can_depend_on_sublayers ?? [])],
-              }))
-            : undefined,
-        }))
-      : cloneDsl(fallback).outer_layers,
-    module_inner_layers: raw.module_inner_layers
-      ? [...raw.module_inner_layers]
-      : [...fallback.module_inner_layers],
-    inner_dependency_direction: raw.inner_dependency_direction ?? fallback.inner_dependency_direction,
-    cross_module_exports_file: raw.cross_module_exports_file ?? fallback.cross_module_exports_file,
-  };
+/** `architecture` 键的唯一读法：缺键 = 未启用；键存在就必须完整、有效，否则抛错。 */
+export function readArchitectureDsl(raw: unknown): ArchitectureDsl | undefined {
+  if (raw === undefined) return undefined;
+  const arch = normalizeArchitecture(raw);
+  validateArchitectureDsl(arch);
+  return arch;
 }
 
-function cloneDsl(dsl: ArchitectureDsl): ArchitectureDsl {
-  return JSON.parse(JSON.stringify(dsl)) as ArchitectureDsl;
+function architectureError(message: string): Error {
+  return new Error(`[framework/config.ts] ${message} 架构约束须完整声明；不启用时删除整个 architecture 键。`);
+}
+
+function recordAt(value: unknown, at: string): Record<string, unknown> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw architectureError(`${at} 必须是对象。`);
+  return value as Record<string, unknown>;
+}
+
+function recordsAt(value: unknown, at: string): Record<string, unknown>[] {
+  if (!Array.isArray(value)) throw architectureError(`${at} 必须是数组。`);
+  return value.map((item, i) => recordAt(item, `${at}[${i}]`));
+}
+
+function namesAt(value: unknown, at: string): string[] {
+  if (!Array.isArray(value) || value.some(item => typeof item !== 'string' || !item.trim())) {
+    throw architectureError(`${at} 必须是非空字符串数组。`);
+  }
+  return [...value] as string[];
+}
+
+/** 只归一格式允许省略的叶子（均取最严的值）；层、内层与出口没有可代填的默认。 */
+function normalizeArchitecture(value: unknown): ArchitectureDsl {
+  const raw = recordAt(value, 'architecture');
+  const missing = ['outer_layers', 'module_inner_layers', 'cross_module_exports_file'].filter(key => raw[key] === undefined);
+  if (missing.length) throw architectureError(`architecture 缺少 ${missing.join('、')}。`);
+  return {
+    outer_layers: recordsAt(raw.outer_layers, 'architecture.outer_layers').map((layer, i) => {
+      const at = `architecture.outer_layers[${i}]`;
+      return {
+        id: layer.id as string,
+        can_depend_on: namesAt(layer.can_depend_on ?? [], `${at}.can_depend_on`),
+        intra_layer_deps: (layer.intra_layer_deps ?? 'forbid') as IntraLayerDepsMode,
+        sublayers: layer.sublayers !== undefined && layer.sublayers !== null
+          ? recordsAt(layer.sublayers, `${at}.sublayers`).map((sub, j) => ({
+              id: sub.id as string,
+              members_pattern_or_list: namesAt(sub.members_pattern_or_list ?? [], `${at}.sublayers[${j}].members_pattern_or_list`),
+              can_depend_on_sublayers: namesAt(sub.can_depend_on_sublayers ?? [], `${at}.sublayers[${j}].can_depend_on_sublayers`),
+            }))
+          : undefined,
+      };
+    }),
+    module_inner_layers: namesAt(raw.module_inner_layers, 'architecture.module_inner_layers'),
+    inner_dependency_direction: (raw.inner_dependency_direction ?? 'upward') as 'upward',
+    cross_module_exports_file: raw.cross_module_exports_file as string,
+  };
 }
 
 // --------------------------------------------------------------------------
@@ -1171,9 +1134,9 @@ function cloneDsl(dsl: ArchitectureDsl): ArchitectureDsl {
  * 任一失败均抛异常——配置错了就别启动，避免后续 check-*.ts 拿到半残的 DSL
  * 得出误报结论。
  */
-export function validateArchitectureDsl(arch: ArchitectureDsl): void {
-  if (!Array.isArray(arch.outer_layers) || arch.outer_layers.length === 0) {
-    throw new Error('[framework/config.ts] architecture.outer_layers 不能为空。');
+function validateArchitectureDsl(arch: ArchitectureDsl): void {
+  if (arch.outer_layers.length === 0) {
+    throw architectureError('architecture.outer_layers 不能为空。');
   }
 
   const seenIds = new Set<string>();
@@ -1205,6 +1168,11 @@ export function validateArchitectureDsl(arch: ArchitectureDsl): void {
       }
     }
 
+    if (!['forbid', 'dag', 'sublayer'].includes(layer.intra_layer_deps)) {
+      throw new Error(
+        `[framework/config.ts] outer layer "${layer.id}".intra_layer_deps 只支持 forbid / dag / sublayer，收到 "${layer.intra_layer_deps}"。`,
+      );
+    }
     if (layer.intra_layer_deps === 'sublayer') {
       if (!layer.sublayers || layer.sublayers.length === 0) {
         throw new Error(
@@ -1213,7 +1181,7 @@ export function validateArchitectureDsl(arch: ArchitectureDsl): void {
       }
       const subIds = new Set<string>();
       for (const sub of layer.sublayers) {
-        if (!sub.id) {
+        if (!sub.id || typeof sub.id !== 'string') {
           throw new Error(
             `[framework/config.ts] outer layer "${layer.id}".sublayers[].id 必须非空。`,
           );
@@ -1262,14 +1230,11 @@ export function validateArchitectureDsl(arch: ArchitectureDsl): void {
     'architecture.outer_layers',
   );
 
-  if (!Array.isArray(arch.module_inner_layers) || arch.module_inner_layers.length === 0) {
-    throw new Error('[framework/config.ts] architecture.module_inner_layers 不能为空。');
+  if (arch.module_inner_layers.length === 0) {
+    throw architectureError('architecture.module_inner_layers 不能为空。');
   }
   const innerSeen = new Set<string>();
   for (const l of arch.module_inner_layers) {
-    if (!l || typeof l !== 'string') {
-      throw new Error('[framework/config.ts] module_inner_layers 元素必须为非空字符串。');
-    }
     if (innerSeen.has(l)) {
       throw new Error(
         `[framework/config.ts] module_inner_layers 中存在重复层名 "${l}"。`,
@@ -1284,10 +1249,8 @@ export function validateArchitectureDsl(arch: ArchitectureDsl): void {
     );
   }
 
-  if (!arch.cross_module_exports_file || typeof arch.cross_module_exports_file !== 'string') {
-    throw new Error(
-      '[framework/config.ts] architecture.cross_module_exports_file 必须是非空字符串（例如 "index.ets"）。',
-    );
+  if (typeof arch.cross_module_exports_file !== 'string' || !arch.cross_module_exports_file.trim()) {
+    throw architectureError('architecture.cross_module_exports_file 必须是非空字符串。');
   }
 }
 
@@ -1325,53 +1288,10 @@ function detectCycle(
 // 架构 DSL 消费辅助函数
 // --------------------------------------------------------------------------
 
-/** outer layer id → 在 outer_layers 数组中的索引（便于"索引小的 = 上层"这种判断） */
-export function buildOuterLayerIndex(arch: ArchitectureDsl): Map<string, number> {
-  const idx = new Map<string, number>();
-  arch.outer_layers.forEach((l, i) => idx.set(l.id, i));
-  return idx;
-}
-
-/** inner layer 名 → 在 module_inner_layers 数组中的索引 */
-export function buildInnerLayerIndex(arch: ArchitectureDsl): Map<string, number> {
-  const idx = new Map<string, number>();
-  arch.module_inner_layers.forEach((l, i) => idx.set(l, i));
-  return idx;
-}
-
-/**
- * 判断"from 模块内层"是否可以 import "to 模块内层"。
- *
- * 在 upward 方向下：
- *   - 自身可依赖自身；
- *   - 索引大的层（如 presentation）可依赖索引小的层（如 shared / data / domain）；
- *   - 索引小的层不得反向依赖索引大的层。
- */
-export function isInnerDepAllowed(arch: ArchitectureDsl, from: string, to: string): boolean {
-  const idx = buildInnerLayerIndex(arch);
-  const fi = idx.get(from);
-  const ti = idx.get(to);
-  if (fi === undefined || ti === undefined) return true;
-  return fi >= ti;
-}
-
 /** 返回内层被禁止 import 的其他内层（即 from 不能向上依赖的那些层） */
 export function getForbiddenInnerImports(arch: ArchitectureDsl, from: string): string[] {
-  const idx = buildInnerLayerIndex(arch);
-  const fi = idx.get(from);
-  if (fi === undefined) return [];
-  return arch.module_inner_layers.filter((_, i) => i > fi);
-}
-
-/** 判断"from outer layer"是否允许依赖"to outer layer" */
-export function isOuterDepAllowed(arch: ArchitectureDsl, from: string, to: string): boolean {
-  if (from === to) {
-    // 同层：由 check-*.ts 在模块/子层粒度另行判定，这里直接返回 true
-    return true;
-  }
-  const fromLayer = arch.outer_layers.find((l) => l.id === from);
-  if (!fromLayer) return true;
-  return fromLayer.can_depend_on.includes(to);
+  const own = arch.module_inner_layers.indexOf(from);
+  return own < 0 ? [] : arch.module_inner_layers.slice(own + 1);
 }
 
 /** 返回所有 outer layer id（按声明顺序） */
@@ -1391,6 +1311,55 @@ export function findSublayerOf(
     if (sub.members_pattern_or_list.includes(moduleName)) return sub.id;
   }
   return undefined;
+}
+
+/**
+ * 架构约束对一条模块依赖的结论。
+ * `unconfigured` = 项目没有规则可判；`unresolved` = 有规则，但端点的层没核实清楚。
+ * 后两种既不是许可，也不证明禁止已经生效，调用方须分别处理，不能按真假值使用。
+ */
+export interface DependencyPermission {
+  state: 'allowed' | 'forbidden' | 'unconfigured' | 'unresolved';
+  reason: string;
+}
+
+/** 一次判断使用的约束：不传 = 当前配置；null = 这份候选明确没有约束，不回退到配置里的旧规则。 */
+export function resolveArchitecture(projectRoot: string, candidate?: ArchitectureDsl | null): ArchitectureDsl | undefined {
+  return candidate === undefined ? loadArchitectureDsl(projectRoot) : candidate ?? undefined;
+}
+
+/** 依赖架构约束的检查在项目没有声明时统一这样说明；这不是通过。 */
+export const ARCHITECTURE_UNCONFIGURED = '项目未启用架构约束（framework.config.json 没有 architecture）';
+
+/**
+ * 跨层看 can_depend_on，同层看 intra_layer_deps。这里只判单条边：dag 模式放行一条边不等于整图无环。
+ */
+export function moduleDependencyPermission(
+  arch: ArchitectureDsl | undefined,
+  from: { module: string; layer?: string },
+  to: { module: string; layer?: string },
+): DependencyPermission {
+  if (!arch) return { state: 'unconfigured', reason: ARCHITECTURE_UNCONFIGURED };
+  const [source, target] = [from, to].map((end) => arch.outer_layers.find((l) => l.id === end.layer));
+  if (!source || !target) {
+    const unknown = source ? to : from;
+    return { state: 'unresolved', reason: unknown.layer
+      ? `${unknown.module} 的层 ${unknown.layer} 不在 architecture.outer_layers`
+      : `${unknown.module} 没有可核实的逻辑层` };
+  }
+  const judge = (allowed: boolean, rule: string): DependencyPermission => ({ state: allowed ? 'allowed' : 'forbidden', reason: rule });
+  if (source !== target) {
+    return judge(source.can_depend_on.includes(target.id), `${source.id} 的 can_depend_on=[${source.can_depend_on.join(', ')}]，目标层 ${target.id}`);
+  }
+  if (from.module === to.module) return judge(true, '同一模块');
+  if (source.intra_layer_deps !== 'sublayer') {
+    return judge(source.intra_layer_deps === 'dag', `${source.id} 同层策略为 ${source.intra_layer_deps}`);
+  }
+  // 子层规则只约束列入子层的模块；没列入的模块不受它限制。
+  const [fromSub, toSub] = [from, to].map((end) => findSublayerOf(arch, source.id, end.module));
+  if (!fromSub || !toSub || fromSub === toSub) return judge(true, `${source.id} 的子层规则未限制这条依赖`);
+  const deps = source.sublayers!.find((s) => s.id === fromSub)!.can_depend_on_sublayers;
+  return judge(deps.includes(toSub), `子层 ${fromSub} 的 can_depend_on_sublayers=[${deps.join(', ')}]，目标子层 ${toSub}`);
 }
 
 /** 与 `scripts/utils/types` 中 GLOBAL_FEATURE_SENTINEL（`_global`）一致；不 import types 以防环依赖 */
@@ -2308,38 +2277,4 @@ export function resolveHylyreToolConfig(projectRoot: string): HylyreToolConfig {
           )
         : undefined,
   };
-}
-
-/**
- * 判断在某个 outer layer 内，from 模块能否 import to 模块（同层内）：
- *   - forbid 模式：一律禁止；
- *   - dag 模式：允许（环路由调用方自己扫，DSL 只给许可）；
- *   - sublayer 模式：看 from 所在子层的 can_depend_on_sublayers 是否覆盖
- *     to 所在子层。
- */
-export function isIntraLayerDepAllowed(
-  arch: ArchitectureDsl,
-  outerLayerId: string,
-  fromModule: string,
-  toModule: string,
-): boolean {
-  const layer = arch.outer_layers.find((l) => l.id === outerLayerId);
-  if (!layer) return true;
-  if (fromModule === toModule) return true;
-
-  switch (layer.intra_layer_deps) {
-    case 'forbid':
-      return false;
-    case 'dag':
-      return true;
-    case 'sublayer': {
-      if (!layer.sublayers) return true;
-      const fromSub = findSublayerOf(arch, outerLayerId, fromModule);
-      const toSub = findSublayerOf(arch, outerLayerId, toModule);
-      if (!fromSub || !toSub) return true; // 未声明的模块不强行拦
-      if (fromSub === toSub) return true;
-      const fromSpec = layer.sublayers.find((s) => s.id === fromSub)!;
-      return fromSpec.can_depend_on_sublayers.includes(toSub);
-    }
-  }
 }

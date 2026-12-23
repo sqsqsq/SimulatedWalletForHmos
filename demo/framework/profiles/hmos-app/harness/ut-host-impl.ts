@@ -38,7 +38,6 @@ import {
   resolveUtBuildTask,
   isHvigorBuildSuccessful,
   moduleDeclaresOhosTestTarget,
-  listBuildProfileModules,
 } from './hvigor-runner';
 import { computeHvigorInvocationFingerprint } from './toolchain-probe';
 import { featurePhaseReportsDir } from '../../../harness/config';
@@ -72,7 +71,7 @@ import {
 } from './ut-hvigor-test-failure';
 import { EXCLUDED_SEGMENTS } from '../../../harness/scripts/utils/product-source-snapshot';
 import { executedUtChecks } from '../../../harness/scripts/utils/ut-execution-evidence';
-import { projectImplementationModules } from '../../../harness/scripts/utils/diff-scope';
+import { readProjectStructure } from '../../../harness/scripts/utils/project-structure';
 import {
   evaluateSuiteRatchet,
   suiteFailureKey,
@@ -372,8 +371,7 @@ function utModuleSelectionProblem(ctx: CheckContext, modules: Array<{ name: stri
   const frozenMissed = frozen.size > 0 && !scoped.some(file => frozen.has(file.path.replace(/\\/g, '/')))
     && (!!partition?.scopeSources.includes('fallback:all') || undiscovered.some(file => frozen.has(file)));
   if (modules.length && !frozenMissed) return null;
-  const project = [...new Map([...listBuildProfileModules(ctx.projectRoot).map(module => ({ name: module.name, package_path: module.srcPath })),
-    ...projectImplementationModules(ctx.projectRoot)].map(module => [module.package_path, module])).values()];
+  const project = readProjectStructure(ctx.projectRoot, { frameworkRoot: ctx.frameworkRoot }).modules;
   const withUt = project.filter(module => fs.existsSync(path.join(ctx.projectRoot, module.package_path, 'src/ohosTest')));
   const paths = [...new Set([...frozen, ...undiscovered, ...scoped.map(file => file.path)])];
   const targets = frozen.size ? [...frozen] : paths;

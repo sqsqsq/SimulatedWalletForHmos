@@ -199,7 +199,7 @@ m.typical_business_terms 中是否有某项 === <T>?
 | 字段 | 填法 |
 |------|------|
 | `term` | 原始 `<T>`（不做大小写 / 繁简转换） |
-| `owner_layer` | 必须等于 `catalog[canonical_module].layer`（不一致就是 bug） |
+| `owner_layer` | 等于 `catalog[canonical_module].layer`；卡片没有写层（项目未启用架构约束）时不写 |
 | `aliases` | 若种子清单里有多个术语指向同一 canonical_module，可作为 aliases（但保持保守，宁缺勿滥） |
 | `sample_usage` | 若在 catalog / architecture.md 里找到该术语的使用例句就复制；否则留 `""` 让用户补 |
 | `confidence_hint` | 记录你的判定依据，例如："匹配位置：TaskFeature.typical_business_terms[2]"；或用户修正时的规则 |

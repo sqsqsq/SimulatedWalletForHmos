@@ -59,7 +59,10 @@ notes: |
   - 主模型由 adapter_model_pin 绑定独立 provider、完整 model ID 和适用推理设置；不拆分含斜杠 ID。
     启动轮从原生 shell 的 DSH_SESSION_ID/DSH_HOME/DSH_PROFILE_DIR 自动捕获，按准确 SID 取最后一个请求头；
     来源使用实际 profile，非秘密路由摘要保存在同一 pin，不能因路径相同而接受 endpoint 漂移。
-    headless 加载前台模型来源配置层后施加框架补丁，每次调用前以最终 --dump-config 核对来源；不自动替代模型。
+    模型来源按原生优先级读取 profile 级及可选的 home 级 cordis.patch.yml。headless 启动已自动加载 home，
+    前台 profile 追加后会反盖 home；仅当模型来源行因此改变时，才用 home-priority-*-patch.yaml 保住 home 的声明，
+    profile 其余配置照常加载。home 只含覆盖且改写了 profile 新增的 provider 行时，在 profile 之后再加载一次 home。
+    每次调用前以最终 --dump-config 核对来源与认证声明，值只在内存比对；不自动替代模型。
     已签受管作者及独审仍使用标准 headless；前台来源与原生自动加载文件为同一物理文件时仅加载一次。
     若前台来源是另一 profile，则在其前后精确覆盖已知子代理模型选择 settings；角色和读取守卫补丁各加载一次。
     已知 settings 在受管会话禁用，子会话继承本次模型，普通 headless 仍使用宿主原设置。

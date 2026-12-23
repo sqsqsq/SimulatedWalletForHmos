@@ -4,7 +4,8 @@
 
 import * as fs from 'fs';
 import { mask } from './component-extractor';
-import { implementationFiles, projectImplementationModules } from '../../../harness/scripts/utils/diff-scope';
+import { implementationFiles } from '../../../harness/scripts/utils/diff-scope';
+import { readProjectStructure } from '../../../harness/scripts/utils/project-structure';
 import * as path from 'path';
 import type { CheckContext } from '../../../harness/scripts/utils/types';
 import type { UiSpecComponentNode } from '../../../harness/scripts/utils/ui-spec-shared';
@@ -34,8 +35,9 @@ export function scanFeatureSourceTree(
   const etsFiles: string[] = [];
 
   const actualFiles = implementationFiles(projectRoot, contracts.feature ?? '', contracts, process.env.MAISON_GOAL_RUN_ID?.trim());
-  const modules = [...new Map([...(contracts.modules ?? []), ...projectImplementationModules(projectRoot, contracts.modules)
-    .filter(module => actualFiles.some(file => file.startsWith(module.package_path + '/')))].map(module => [module.package_path, module])).values()];
+  const structure = readProjectStructure(projectRoot, { hints: contracts.modules });
+  const touched = new Set(actualFiles.map(file => structure.ownerOf(file)?.package_path));
+  const modules = [...new Map([...(contracts.modules ?? []), ...structure.modules.filter(module => touched.has(module.package_path))].map(module => [module.package_path, module])).values()];
   for (const mod of modules) {
     const etsRoot = path.join(projectRoot, mod.package_path, 'src', 'main', 'ets');
     const scanDirs = [

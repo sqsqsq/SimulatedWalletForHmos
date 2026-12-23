@@ -79,7 +79,7 @@ export function assembleGoalBrief(projectRoot: string, feature: string, opts: { 
 
   let outOfScope: string[] = [];
   try {
-    outOfScope = parseScope(requirementText).scope?.out_of_scope_modules ?? [];
+    outOfScope = parseScope(requirementText).stated?.out_of_scope_modules ?? [];
   } catch { /* spec 不可读 → 无出范围模块 */ }
   if (outOfScope.length > 0) brief.exclusions = { out_of_scope_modules: outOfScope };
 

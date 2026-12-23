@@ -823,6 +823,29 @@ flowchart LR
 
 收到具体问题后，作者在已有权限内可连续查证、修正或提出有据异议，修后机器核实际成稿、必要校验及独立审读是否适用。同一稿件及问题没有变化时，实际处理一次后即可暂停。稿件虽有变化，但两次实际处理仍无真实净改善或相关新事实时，机器返修沿原无进展处置。例如始终缺图，仅反复改标题或将坏图链接改为另一个也不存在的文件名，均不增加新的处理机会；三张缺图逐步补齐，则可持续核剩余实物。收件与正式校验交替、现场交回或重新打开原请求时保留已有处理事实。等待结果保留原作者调用 ID、具体 findings 和续办条件，原稿或有效事实出现实际变化后可沿原请求恢复。直接办理沿原交付命令继续，已有 Goal 沿原工作循环继续。确实需要原责任方处理并交回明确 `needs_owner` 时，才使用对应责任方的实证答复。
 
+### 7.6 原请求同版独审与交付状态查询
+
+插件若需要回答“当前这份 Story 还是独立审读过的那一版吗”，保留本次准备时返回的原 `request_file` 即可。无需自行读取 `publication.json`、重算内部摘要或导入内部 TypeScript。即使原请求没有 Goal 或物理蓝图，也从本单请求进入同一个公开只读命令。在宿主工程根运行：
+
+```sh
+npm --prefix framework/harness run --silent check:component-blueprint -- --project-root "<宿主工程绝对路径>" --request-file "<项目相对的原请求路径>" --publication-status --json
+```
+
+以实际原请求路径替换占位符；传 `--project-root` 绝对路径避免 npm 改变子进程工作目录。可选 `--framework-root` 及 `--blueprint`，后者只核对原请求主体。查询与 `--prepare-source`、`--deliver-publication`、`--write-review`、`--publication-response`、`--story-tool` 等实际办理操作互斥。已有 Goal 时仍只读本单 Story，不驱动工程流程。原生用户来源、已经受理的实际补充及本单其它必要原件仍须在查询环境可核实。
+
+程序先检查退出码及 JSON 外层 `status`。成功查询为退出 0、`status: OK`，可直接读 `publication.review.current`，并结合 `review.required` 判断独审适用性。历史判词位于 `review.verdict`，整份 Story 的当前交付完成度位于 `publication.complete`，两者的不同组合有各自业务含义。
+
+| 本地隔离对照 | 应取得的状态及含义 |
+|---|---|
+| 当前整稿与通过独审的原件、必要查看件及有效依据均相符，其他应交义务已满足 | `review.required:true`，`review.verdict:ready`，`review.current:true`，`complete:true` |
+| 只将一张必要查看件换成同名旧版，正文和历史独审记录保持 | 历史 `review.verdict:ready`，`review.current:false`，`complete:false`；原因报告当前适用范围差异，恢复原同版字节且其余依据仍有效后可恢复适用 |
+| 已获准归档且稿件仍为原审过的版本，只缺本地归档读回回执 | `review.current:true`，`complete:false`；查询不向远端对账或补回执 |
+| 必审但还未有独立记录，或读者缺证、发现反例、回件仍不全 | `review.current:false`；历史 `verdict` 据实为 `null`、`waiting`、`needs_owner` 或不完整的 `ready` |
+| 已核实无成文义务 | `publication.required:false`，`complete:true`，`review.required:false`，`review.current:false`；说明免稿 |
+| 仅问状态，同一原生会话有尚未受理的新问话或更正 | `review.current` 仍按已受理范围核，`reason` 提示未计入的后续消息，不返回其原文。正式整体 `complete` 仍可能待核 |
+
+输入非法、无法核定原请求、已有出版记录损坏或义务不可判定时，退出非零并返回 `FAIL` 及 `issues`。相关义务已明确的普通缺件或失效仍可作为查询结果说明原因。查询不修改原请求、稿件、独审结论、状态或回执，不执行脚本、作者、读者、远端动作或 Goal。后续确实要纠正稿件、受理较新业务事实、补证或交付时，再沿原办理入口推进。本次查询结果不能作为下次交付或外写的缓存。[外层结果及字段契约](../evolution/extension-protocol-v1.md#原请求-story-只读状态查询)
+
 发布件内另附 [design-notes](samples/design-notes/) 验证 `before_discovery` 的既有作者知识和动作，以及 [extension-m7-manifest.yaml](samples/extension-m7-manifest.yaml) 演示 MCP 材料与评审反馈声明。两份样例分别对应各自消费者。
 
 ---
@@ -854,6 +877,7 @@ flowchart LR
 - [ ] 仅改本地图或临时产物不触发无关工程重验或新外写；应传附件变化时核新版本；写后中断先恢复原操作，撤回、旧回执、第三方改变或读回缺项不误放行
 - [ ] 本单明确要求独审时，纯正文旧回报可用，内嵌 Mermaid 的业务关系能由最终表达证实时可核源并注明未实看；明确适用显示义务、当前实际派生图和画面独有信息须核相应对象和同版依据。裸 `ready` 或部分图未核不签收、不首次外写；真实错分支与缺证并存时一次交齐
 - [ ] 可信纯缺证保持现稿、同缺口续办不重复派读者，恢复当前查看材料或真实补证后能重核；含图通过回件不全只自动续问一次，仍不全保留原回件等待，明确从原入口恢复可再次补交；同版有效结果可复用，正文、实际图、有效依据或适用显示范围变化后重核
+- [ ] 仅凭本单 `request_file` 的只读查询分别报告历史独审判词、当前适用性与整份 Story 交付状态；同名旧图换版、恢复及缺归档回执均按实际结果反映，未受理的问话不加入独审依据；只读查询不派发角色、触发动作或改文件
 - [ ] 直接和受管办理时半稿可交回具体依据或工程问题，准确传到原责任方；补事实、解释或实际修正后同单自动续写/复核。受管原工程已完成或某 CU 已完成时，新增真实差距仍送原有权方并重核相应项，其他有效结果保留
 - [ ] Story 可独立阅读；后续设计和施工从正式蓝图、验收与 CU 投影读取依据
 - [ ] 反馈清单通过 `--feedback` 校验（正例 PASS）
@@ -908,5 +932,7 @@ npm run check:component-closure -- --project-root <root> --blueprint <id>
 本文不涉及任何内网敏感实现。内网单据的格式和关联规则、访问 token、URL、真实归档接口和平台权限机制由宿主维护。Maison 运输不透明定位符并核对本单交付证据。
 
 组件库存接入沿 [组件资产 SSOT](../concepts/component-assets.md)：所有蓝图增加静态 optional component-assets Seam Card，changed development 的 UI 节点经五级选型 decision 接入原 CU design_refs。宿主只提供可选 index/catalog 输入，不另建 provider registry；无资产时按 UI 维度和 needed_by 如实保留 unknown/gap。
+
+项目的 `architecture` 可以不配置：不配置时蓝图、目录和术语都不要求写层，`add_module` 只需名字和决策依据；`move_module`、`dependency_edge` 改的是架构规则，须先有完整约束。宿主若曾依赖框架代填的五层，升级后需自行写明，见 [MIGRATION](../../MIGRATION.md)。
 
 development 节点的模块身份：3.1.0 起 `applicable` + `changed` 的 development 视图中每个节点都须填 `module`（module-catalog 模块，或本蓝图 `architecture_impact` 的 add_module / move_module / retire_module 决策声明的模块；`owner` 仍只表示责任方）。宿主在途蓝图升级后须补该字段，否则 P1 报 `blueprint_node_module_missing`（填了但不是获准模块报 `blueprint_node_module_unadmitted`）。CU 的可修改模块集合由 `touches` 指向节点的 `module` 派生，spec/plan 只投影。

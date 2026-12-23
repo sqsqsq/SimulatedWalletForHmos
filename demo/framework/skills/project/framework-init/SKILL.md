@@ -18,242 +18,195 @@
 
 ## 前置声明
 
-- **项目级 init**：在实例工程根生成/升级 `framework.config.json`、`materialized_adapters[]` 物化产物、架构与 catalog/glossary 骨架；**不写** personal `framework.local.json`。
-- **个人 active adapter** 由各阶段入口 `check-personal-setup.ts --json --ensure` 内联完成（过程见 [personal-setup-gate](../../reference/personal-setup-gate.md)）。
-- 执行前 **`<repo-root>/framework/harness/harness-runner.ts` 必须存在**；否则 S1 只读探测后停下，提示先集成 Maison 已验证发布件；架构 DSL 契约见 [framework/harness/config.ts](../../../harness/config.ts)（`validateArchitectureDsl`）。
+- **项目级 init**：在工程根生成或更新 `framework.config.json`、选定客户端的团队入口和必要的 `doc/` 骨架；**不写** `framework.local.json`。
+- **个人设置**（本机用哪个客户端、开发工具路径、设备）由各阶段入口 `check-personal-setup.ts --json --ensure` 准备，见 [personal-setup-gate](../../reference/personal-setup-gate.md)。
+- 执行前 **`<repo-root>/framework/harness/harness-runner.ts` 必须存在**。没有，或者要换成新的发布件，先做下面的「部署发布件」。
+- 架构约束是可选的。用户没有提出时不写 `architecture`，也不为它提问。
 
 ## 概述
 
-在**已有真实代码树**的工程里实例化 `framework/` 资产：**只读探测 → 计划批准 → 确定性执行 → 结构化摘要**。交互须 registry enum/checkbox（[confirmation-registry.yaml](../../reference/confirmation-registry.yaml) · [user-confirmation-ux.md](../../reference/user-confirmation-ux.md)），**禁止** Q1=y / 自由路径字符串。**产物写在实例工程根**；adapter 模板来自 `framework/agents/<name>/`，不写回 framework 本体。
+**只读探测 → 计划批准 → 确定性执行 → 结构化摘要**。能从工程读出来的不问，已经定过的沿用，内容相同的不写。只问 S1 `questions` 里列出的事，选项来自 [confirmation-registry.yaml](../../reference/confirmation-registry.yaml)，提问方式见 [user-confirmation-ux.md](../../reference/user-confirmation-ux.md)。产物写在工程根，不写回 `framework/` 本体。
+
+| 用户要做的 | 走法 |
+|------|------|
+| 第一次接入 | 部署发布件 → readiness → S1–S4 |
+| 换成新的发布件 | 部署发布件 → readiness → S1–S4，沿用已有平台、客户端、目录和自定义内容 |
+| 改配置、增减客户端 | readiness → S1–S4 |
+| 拉取了同事已经初始化的工程 | readiness → 个人设置，见「团队成员拉取工程后」 |
+| 只更新插件 | 用 [`/extension`](../extension/SKILL.md)，不需要部署或初始化 |
+
+---
+
+## 部署发布件
+
+发行方提供 ZIP 和同批的 `framework-<版本>.manifest.json`。查询新版本、下载和核对来源由发行方的工具负责，本 Skill 从拿到这两个文件开始。用户已经手工换好 `framework/` 时跳过本节。
+
+1. 把 ZIP 解压到工程之外的一个**空目录**。
+2. 从解压目录里运行，只看不写（只用 Node，不需要先装依赖）：
+
+   ```bash
+   node <解压目录>/framework/harness/scripts/init-deploy.mjs \
+     --project-root <repo-root> --manifest <同批清单> --zip <发布件.zip>
+   ```
+
+3. 把输出里的版本、构建和替换范围告诉用户。输出列出旧目录里自己改过或多出来的文件时，说明它们会留在备份里、不会自动并回，等用户同意；没有这类文件，而用户已经要求部署的，直接继续。
+4. 同一条命令加 `--execute`。
+
+- 要不要替换看清单和实际内容，不看版本号。版本号相同但内容不同照样替换；内容一致就不动。
+- 旧目录整个移到 `.framework-backup/<时间>/framework`。配置、客户端入口、需求资料和插件都不动，备份区里其它内容也不动。
+- 退出码不是 0 就没有部署成功，原因在输出里。处理后再运行同一条命令；换到一半中断的，它会先把旧目录放回再重做。
+- 完成后**另起进程**，用新目录里的脚本继续 readiness。放好 `framework/` 不等于初始化完成；后面哪一步失败，修好后从那一步重入，不用重新部署。
 
 ---
 
 ## 进入 S1 前：Tier_1 readiness（BLOCKER）
 
-> `npm install` 会写 `framework/harness/node_modules`，**不属于** S1 只读探测；见 [host-harness-readiness.md](../../reference/host-harness-readiness.md) Tier_1。
-
-在 `framework/harness` 下运行机器探测（**不**自动安装）：
+`npm install` 会写 `framework/harness/node_modules`，**不属于** S1 只读探测。依赖要求见 [host-harness-readiness.md](../../reference/host-harness-readiness.md) Tier_1。
 
 ```bash
 cd framework/harness && node scripts/init-readiness.mjs
 ```
 
-- 解析 stdout JSON：`ok` / `missing` / `recommended_command` / `recommended_cwd` / `recommended_executable` / `recommended_args` / `harness_root`。
-- 须同时满足：`node_modules/ts-node/package.json`、`node_modules/@types/node/package.json`、`package.json` 存在，且 cwd 为 `framework/harness`。
-- 若 `ok=false`：优先用 `recommended_cwd` + `recommended_executable` + `recommended_args` 构造安装命令（避免 cwd 已在 `framework/harness` 时再次 `cd framework/harness`）；亦可执行 `recommended_command`（`cd framework/harness && npm install`），成功后再进入 S1。
-- **`ok=false` 之前禁止**裸跑 `npx ts-node scripts/init-orchestrate.ts`（`npx` cache 回落会掩盖未安装，导致 TypeScript 编译失败）。
-- `ok=true` 后，所有 harness CLI 须在 `framework/harness` 下用 `npx ts-node scripts/...`。
-
-**Shell cwd（BLOCKER）** — 见 [harness-cli-cwd.md](../../reference/harness-cli-cwd.md) §2：
-
-- `npm install` 完成后 shell cwd **已在** `framework/harness` 时，**禁止**再次 `cd framework/harness && ...`（会拼成 `framework/harness/framework/harness/...`）。
-- 合法接续：直接 `node scripts/init-readiness.mjs`；或 `cd <repo-root>` 后用根相对路径；或用 stdout 的 `harness_root` 构造绝对路径命令。
-- Agent 调用 `npm install` 建议 timeout ≥ 5m；**超时后必须**重跑 `init-readiness.mjs` 验证 `ok`，不可假设失败。
+- `ok=true`：进入 S1，S3 不会再装一遍。
+- `ok=false`：先说明缺什么，再用输出的 `recommended_cwd`、`recommended_executable`、`recommended_args` 安装，装完重跑本命令，`ok=true` 才继续。只装在 `framework/harness`，这是用户要求的初始化的一部分；用户只要预览时停在这里。
+- `ok=false` 时**禁止**运行 `npx ts-node`。它会改用 npx 缓存，掩盖没装好的依赖。
+- `npm install` 至少留 5 分钟。超时后重跑本命令看结果，不要假定失败。
+- 工作目录规则见 [harness-cli-cwd.md](../../reference/harness-cli-cwd.md)。已经在 `framework/harness` 时不要再 `cd framework/harness`。
 
 ---
 
 ## S1. 探测（只读 · BLOCKER）
 
-> Shell 调用 harness 须遵守 [reference/harness-cli-cwd.md](../../reference/harness-cli-cwd.md)。
-
-### S1.1 环境
-
-- 无 `framework/` → **STOP**，提示从 Maison 发布渠道取得并解压已验证发布件到工程根。
-- 读 [prompts/scan-project.md](prompts/scan-project.md) 扫描工程（模块清单、目录层命名、已有 doc 资产）；输出**一屏人话摘要**。
-- config 输入只有当前磁盘 `framework.config.json`、模板/backfill/migration 默认值与 S2 批准 payload；磁盘缺失按 CREATE/迁移契约处理，**不从任何 SCM 历史、index、stash 或 ref 恢复**。
-
-### S1.2 Planner（零写盘）
-
 ```bash
-cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
-  --scope project --project-root <repo-root>
+cd framework/harness && npx ts-node scripts/init-orchestrate.ts --scope project --project-root <repo-root>
 ```
 
-解析 stdout **`InitTaskPlan` JSON**（含 `mode: create|update`、`tasks[]`）。**禁止**在 S1 做 adapter 拷贝、config 写入或 `check-init` 非 skip 副作用。
+解析 stdout **`InitTaskPlan` JSON**。这一步不写任何文件。报错时按原因定点修复再重跑；配置文件坏了就修配置，**禁止**当成新工程覆盖。
 
-### S1.3 渲染任务表
+| 字段 | 内容 |
+|------|------|
+| `project_profile` / `project_name` | 本轮采用的平台和工程名，`source`、`reason` 是依据 |
+| `profile_catalog` / `adapter_catalog` | 可选的平台和客户端，来自当前 `framework/` |
+| `questions` | 必须由用户回答的事，空数组就是没有 |
+| `changes` | 这一轮会改动的文件：`create`、`update`、`conflict`（默认保持原样，附差异）、`remove`（先备份再移除）。空数组就是已经一致 |
+| `tasks` | S3 的任务、依赖和默认动作 |
 
-向用户展示 planner 任务表（id / title / status / deps）。`POPULATED`/`drift` 行附 harness 诊断摘要；**不得**口头编造 MISSING/EMPTY/POPULATED（init-diff Hallucination Ban）。
+- 平台依次取用户指定、已有配置、唯一命中的平台标志文件，都定不下来才问。工程名取用户指定、已有配置、平台元数据或 `package.json`，最后用根目录名，从不提问。
+- 用户已经说过的直接带上，不反问：`--profile <平台>`、`--sub-variant <子型>`、`--project-name <名字>`、`--materialized-adapters <客户端,…>`。
+- 平台或客户端还没定时 `changes` 是空的。有了答案，带上参数再探测一次。
+- 定下平台后读 `framework/profiles/<平台>/skills/framework-init/profile-addendum.md`（若存在）。
+- 没有 `framework.config.json` 就按新工程处理，**不从任何 SCM 历史、index、stash 或 ref 恢复**。不按目录名推断架构分层。
 
 ---
 
-## S2. 计划批准（enum · BLOCKER）
+## S2. 计划批准（BLOCKER）
 
-### S2.1 收集项目元数据（写入 `configWritePayload`，供 S3）
+向用户说明：采用的平台、工程名和客户端及依据；`changes` 里会新建、更新、移除和保持原样的文件；`questions` 里的问题。只转述 S1 的结果，不编造。
 
-在批准计划前完成（registry 见下表）。**S3 落盘**由 harness [`config-builder.ts`](../../../harness/scripts/utils/config-builder.ts) 确定性合成完整 `framework.config.json`（`prepareConfigWriteForTask`）；AI **只提供结构化输入**，**不要**在 `configWritePayload` 里手写框架结构默认字段。
+### S2.1 什么算批准
 
-| 主题 | Registry / 参考 | 写入 `configWritePayload` |
-|------|-----------------|---------------------------|
-| `project_profile` | `init.project_profile`（registry 编号选 preset） | `{ name, sub_variant? }` |
-| `project_name` | S1 探测 / 用户确认 | 字符串（**必填**） |
-| 架构 DSL | `init.architecture_preset` + `init.intra_layer_deps` + [prompts/architecture-presets.md](prompts/architecture-presets.md) | `architecture` 对象（**必填**） |
-| 物化 adapter 清单 | `init.materialized_adapters`（多选 checkbox） | `materialized_adapters[]` |
-| paths 覆盖（可选） | 仅当实例目录结构偏离默认 | `paths` 子集 |
-| `project_scale`（可选） | `init.project_scale`——catalog 模块数 ≤3 时建议 `small`（术语消歧降为一次性确认、module-graph 默认禁用），用户确认后写入；红线不受影响 | `project_scale` / `phases_disabled` |
+- 用户这次要求的就是初始化或更新，改动没有超出它，`questions` 也没有待答的：说明之后直接执行。
+- 第一次接入，或用户要先看再定：说明和问题合成**一次**确认，答完就执行，不再追加「是否进入 S3」。
+- 用户只要预览：停在这里。看过计划不等于同意写入。
+- 换平台、减客户端、启用或修改架构约束，用户没有提出就不做。
 
-**由 builder 自动注入（勿写入 payload）**：`schema_version`、`state_machine.*`、`toolchain.hvigor.*`、`active_workflow`、`lifecycle_hooks_enabled`、默认 `paths.*`（未覆盖项）、profile-owned `tools.*`（仅 hmos-app 等 profile 的 config-defaults）。参考 [framework.config.template.json](../../../templates/framework.config.template.json) 作对照，非手写清单。
+### S2.2 只问 `questions` 里列出的
 
-非标架构 → **STOP → 手动编辑 config 后重跑**（见 architecture-presets 选项 D）。
-
-**`generic` adapter**（两段式，**禁止**因缺省 bundle 路径而 STOP 或从 `materialized_adapters` 剔除）：
-- **默认**：无自定义需求时，将 template 默认 `paths.agent_bundle_root: ".agents"`、`agent_bundle_skill_mode: "bridge"` 写入 `configWritePayload`，并继续物化 `generic`（harness 探测亦回退 `.agents`/bridge）。
-- **例外**：仅当用户**显式要求**非标 `agent_bundle_root` 时，**STOP → 手动编辑 `framework.config.json` 后重跑**（禁止对话收路径字符串）。
-
-读 `framework/profiles/<profile>/skills/framework-init/profile-addendum.md`（若存在）；**工具链 installPath 不在本 Skill 写**——走 personal setup。
-
-**product 确认**（仅多候选且未确认时出现；单候选零新增交互）：
-S1 `InitTaskPlan.product_selection` 与 S4 摘要列出当前 `preferredProduct` 值 / 确认状态 / 全部候选（`listAvailableProducts` 真实枚举）。`preferredProduct` **只能**经 registry `init.product_selection` 显式选择后由专用机器路径写盘（`npx ts-node framework/harness/scripts/record-product-selection.ts --project-root <repo-root> --product <候选值>`，同一次操作写 config 与 local、失败回滚），**禁止**写入 `configWritePayload`（t2b 白名单拒绝）；config 值 且 local 确认值逐字相等才是可信来源（`explicit_config`），其余按未验证处理——多候选构建停止并要求确认，**不替宿主猜测编译形态**。
-
-### S2.2 决策模式与任务批准
-
-1. **`init.task_plan`**（gate）：智能模式 / 手动模式 / 跳过可跳过项。
+| 问题 | 什么时候出现 | 答案怎么带回 |
+|------|--------------|--------------|
+| `init.project_profile` | 没有平台标志文件命中，或命中不止一个 | `--profile <平台>` |
+| **`init.materialized_adapters`** | 团队还没有登记过客户端 | `--materialized-adapters <客户端,…>` |
+| **`init.task_decision`** | 有文件和新版模板不同，也分不清有没有人改过 | 默认保持原样；用户同意替换的写进 `--overwrite <路径,…>` |
 
 <!-- adapter-candidates:start -->
-2. **`init.materialized_adapters`**（**BLOCKER · 每轮必问**）：至少 1 项。**选项 = S1 `InitTaskPlan.adapter_catalog[]` 原样渲染**（`value` / `label` / `portable`；禁止写死成员名）。**即使** `framework.config.json` 已有 `materialized_adapters`，UPDATE / 跨会话仍须在本轮经 registry **`init.materialized_adapters`** 多选收到本轮清单；**禁止**「当前已物化 X，无需新增」后跳过。
-- **Widget**：`adapter_catalog` 每项映射为 checkbox / 多选 option（label 逐字来自 catalog）；仅当 `adapter_catalog.length` ≤ `CURSOR_ASKQUESTION_MULTISELECT_MAX` 时单次 widget 承载全部项。
-- **Portable fallback（BLOCKER）**：当 `adapter_catalog.length` > `CURSOR_ASKQUESTION_MULTISELECT_MAX`（SSOT：`harness/scripts/utils/adapter-catalog.ts`；见 user-confirmation-ux §4.1）时，**以编号多选为主**（`1..N` 对应 catalog 顺序，逗号分隔如 `1,3,5`）；同轮仍附完整编号菜单；widget **须分页**（每页 ≤`CURSOR_ASKQUESTION_MULTISELECT_MAX`）或省略 widget。
+`init.materialized_adapters` 是多选，至少 1 项。**选项 = S1 `InitTaskPlan.adapter_catalog[]` 原样渲染**（`value` / `label` / `portable`；禁止写死成员名）。问的是团队要用哪些客户端，不从本机装了什么推断。已经登记过的沿用，不重复询问；用户要增减时，参数里给出完整的新清单。
+- **Portable fallback**：`adapter_catalog.length` > `CURSOR_ASKQUESTION_MULTISELECT_MAX`（SSOT：`harness/scripts/utils/adapter-catalog.ts`；见 user-confirmation-ux §4.1）时以编号多选为主，`1..N` 对应 catalog 顺序，逗号分隔；widget 分页或省略。
 <!-- adapter-candidates:end -->
-   - **同轮合并（推荐）**：当 `init.task_plan` 不改变 `init.materialized_adapters` 的选项列表（无前后依赖）时，可在**一次** registry 交互中同时发出两题；**两 registry 的 answer 仍须各自独立记录**（不得合并语义或只记一项）。
-3. **手动模式**：对每个 `drift` 任务用 **`init.task_decision`**（覆盖 / 保留），**禁止** Q1=y 逐项打字。
-4. 选择 S3 路径：
-   - **智能 UPDATE 快捷路径（推荐）**：当 `plan.mode === "update"`、决策模式为 smart、且无需额外 `docWritePayload` 时，不写 OS staging 文件；S3 直接使用 `--smart-auto --materialized-adapters <S2 多选逗号分隔>`。推荐显式传 `--smart-auto`；CLI 对漏写 `--smart-auto` 的自动推断仅作兼容容错，Agent 不得长期依赖隐式改道。
-   - **通用 staging 路径**：CREATE、手动模式、或需要 `docWritePayload` 时，序列化为 **`InitRunDecision` JSON** + **`context.json`**，写入 **OS 临时目录**（一次性 staging，非项目资产）。
-   - POSIX：`$TMPDIR/framework-init-<stamp>/decision.json` 与 `context.json`
-   - Windows：`%TEMP%\framework-init-<stamp>\decision.json` 与 `context.json`
-   - **禁止**落在 `framework/harness/` 或实例工程根内持久路径
-   - `--decision-file` / `--context-file` **须为绝对路径**（OS 临时目录）；CLI 会拒绝相对路径与 `framework/harness` 内路径
-   - `decision.json` **必须**含非空 `materialized_adapters`（机器门禁；与 context 清单集合一致）
-   - `context.json` **禁止**含 `projectRoot` / `harnessRoot` / `plan`；示例见 [templates/staging-schema-example.md](templates/staging-schema-example.md)
-   - 生成待补全骨架：`cd framework/harness && npx ts-node scripts/init-orchestrate.ts --emit-staging-template --scope project --project-root <repo-root> --materialized-adapters <S2 多选逗号分隔>`（**不带** `--context-file`）；stdout 拆分写两文件。**UPDATE** 时 stdout `context` 已含磁盘 configWritePayload（**完整磁盘 baseline**，与写盘授权同源；仍须 S2 多选写入 `decision.materialized_adapters`）
-   - **通用路径预览 SSOT（BLOCKER）**：若本轮走通用 staging 路径，`init.materialized_adapters` 多选**之后**，须运行上述 `--emit-staging-template --materialized-adapters ...`；per-task action 必须来自 stdout `decision.tasks[].action`（harness `resolveTemplateAction`），**禁止** Agent 自行推导。类别级摘要（下表）仅作面向用户的结构化复述。
-   - 禁止沿用旧结构 `mode` / `task_decisions` / 根级无 `schema_version` 的 staging
 
-`auto_overwrite` 机制段由 planner 标为 `sync-auto-overwrite:*`，智能模式下自动执行，不进手动逐项菜单。
+### S2.3 用户主动提出时才做
 
-### S2.3 决策复述
+- **逐项控制**：用户想逐个任务决定时，用 **`init.task_plan`** 选方式，再按 S3 的「逐项执行」。
+- **自定义目录**：用户给出的目录直接采用，写进 `configWritePayload.paths`（如 `features_dir`、`extension_dir`、`agent_bundle_root`），按「逐项执行」。不用停下来让用户手改配置。
+- **架构约束**：按 [prompts/architecture-presets.md](prompts/architecture-presets.md) 起草整套约束，用户看过再写。
+- **规模与阶段**：`project_scale`、`phases_disabled` 沿用已有的值，不因为目录还空就降级或关阶段。
 
-写入或进入 S3 前须结构化复述（user-confirmation-ux §3.6）：mode、materialized_adapters、决策模式，并按**任务类别**说明动作（**禁止**写「drift 全部 overwrite」）：
+### S2.4 留到用时再处理
 
-registry `init.task_plan` / `init.materialized_adapters` / `init.task_decision` 的选择即为 S2 批准记录；复述完成后直接进入 S3，**禁止**再追加「确认后进入 S3？」等二次 yes/no 确认。
-
-| 类别 | 智能模式动作说明 |
-|------|------------------|
-| config / adapter 机制项（drift） | overwrite 或 run |
-| doc drift（POPULATED 且 default skip） | skip（保留磁盘） |
-| satisfied | skip |
-| required mechanism | run |
+- Product、编译工具和设备由各阶段入口在第一次用到时处理，初始化不问。多个 Product 都没确认过时走 `init.product_selection`，由 `record-product-selection.ts` 写入；`preferredProduct` **禁止**写进 `configWritePayload`。
+- 模块卡、术语和架构说明按后续任务补。初始化只建最小骨架，已有资料不动。
 
 ---
 
 ## S3. 执行（harness 确定性）
 
-### S3 通用方式（CREATE / 手动模式 / 需 docWritePayload）
+第一次接入和更新都用这条：
 
 ```bash
 cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
-  --scope project \
-  --project-root <repo-root> \
-  --execute \
-  --decision-file <abs-temp-dir>/decision.json \
-  --context-file <abs-temp-dir>/context.json
+  --scope project --project-root <repo-root> --execute --smart-auto \
+  [--profile <平台>] [--materialized-adapters <客户端,…>] [--overwrite <路径,…>]
 ```
 
-### S3 智能模式快捷（UPDATE + 智能模式 + 无额外 docWritePayload）
+- 没有差异的跳过，会盖掉用户内容的保持原样，其余照写。平台或客户端没有答案时，它列出问题并退出，不写任何文件。
+- 替换和移除之前都先备份到 `.framework-backup/<时间>/`。入口文件只更新 Maison 标记的段落，Hook 注册只合并自己的条目，其余内容保留。
+- `--overwrite` 只接受初始化管理的具体路径。用户同意哪个写哪个。
+- `framework.config.json` 只由 [`config-builder.ts`](../../../harness/scripts/utils/config-builder.ts) 写：以磁盘现有内容为底，只改允许的字段，没提到的和不认识的字段原样保留。
+
+**逐项执行**，用于逐项控制、自定义目录、架构约束，或用户自己提供文档内容。先生成 `decision.json` 与 `context.json`，放进 OS 临时目录改好，再执行：
 
 ```bash
-cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
-  --scope project \
-  --project-root <repo-root> \
-  --smart-auto \
-  --materialized-adapters <S2 多选结果逗号分隔>
+npx ts-node scripts/init-orchestrate.ts --scope project --project-root <repo-root> \
+  --emit-staging-template --materialized-adapters <客户端,…>
+npx ts-node scripts/init-orchestrate.ts --scope project --project-root <repo-root> --execute \
+  --decision-file <abs-temp-dir>/decision.json --context-file <abs-temp-dir>/context.json
 ```
 
-内部自动探测、预检并执行，stdout 即 S4 摘要。逐文件探测默认使用本轮清单首项，也可用清单中的 `--adapter <名称>` 指定。执行使用计划记录的模板归属，批量同步只写本轮选中的包。
-
-> 通用方式中的 `<abs-temp-dir>` = S2 写入的 OS 临时目录绝对路径（见 S2.2 第 4 步）。须用绝对路径，因 shell cwd 在 `framework/harness`。
-
-- S3 执行器：`executeInitPlan` → `init-task-executor.ts`（config merge、adapter 物化、deprecated cleanup、npm install、全局 phase 等）。
-- S3 **preflight**：`init-orchestrate.ts` 在写盘前校验 decision 结构与 config/doc payload；违规时**除 harness 审计 run-log 外零项目写盘**，写 blocked run-log 后 `exit 1`。
-- **`configWritePayload` / `docWritePayload`**：CREATE 须在 S2 写入 `context.json`；**UPDATE** 可依赖 emit 预填或 S2 显式 payload（= 磁盘完整 baseline 深拷贝），execute 阶段 harness 亦会从磁盘派生同一 baseline（S2 显式优先）。写类 doc 任务（`run`）缺 payload → preflight 原子阻断。
-- preflight 与 executor **共用**同一归一化 `finalContext`（先 cross-check raw adapter，再 sync decision SSOT）。
-- doc 骨架（`write-architecture` / catalog / glossary）若 planner 标记为 needed 且 context 未带内容 → 按 [profiles/.../doc-skeletons/](../../../profiles/) 或用户确认稿本写入后再重跑 S3，或在 S2 决策 **skip** 并在 S4 说明。
-- **失败任务**：摘要中列出；不静默吞掉 `failed` 条目。
+执行前整体预检，不合格时除审计记录外不写任何文件。格式见 [templates/staging-schema-example.md](templates/staging-schema-example.md)。
 
 ---
 
 ## S4. 摘要（harness 生成）
 
-- S3 执行命令的 **stdout** 即为 `buildRunSummary` 摘要（**无需额外 CLI 调用**）；摘要必须包含 `run_log` 与 `summary` 路径，同时 harness 写入 `harness/reports/_global/init-orchestrate/*/run-log.json` 与 `summary.md`。
-- **清理 staging**：通用 staging 路径无论 S3 成功或 preflight/执行失败，**均删除** S2 的 OS 临时目录（`<abs-temp-dir>`），并在 S4 汇报“已清理”；顺带 sweep 并删除 `framework/harness/` 根下可能误落的残留 staging（`decision.json` / `context.json` / `init-decision.json` / `init-context.json`），并在摘要汇报；仅调试需要时可汇报“保留用于调试：<abs-temp-dir>”。`--smart-auto` 路径应汇报“未创建外部 staging 目录”。
-- 汇报：跳过项、migration/backfill 结果、物化 adapter 列表、全局 phase 结果。
-- **UPDATE 全 adapter 退役清理**：`cleanup-deprecated` 检查发布件全部 adapter（包括已退出 `materialized_adapters` 的历史残留），备份删除已登记的旧产物与旧 skill/command 跳板（如 `prd-design`、`requirement-design` 及已撤下的 `app-component-blueprint` 设计入口，覆盖 Cursor command/Skill、Claude/Codeagent command、Codex/Chrys/OpenCode Skill 与 generic 配置 bundle 的 Skill 跳板），并按 `hook_configs` 移除退役脚本注册；按已退役 Maison 模板的内容识别旧 `spec`、`plan` 入口并备份清理对应文件；同名宿主自有文件及内容已经改写的入口保留给宿主处理。保留 `component-design`、`coding` 等现行入口、产物与宿主其他配置。若 S3 执行了该任务，摘要须引用 run-log 中 `cleanup_effects.backup_deleted` 与 `hook_configs_updated` 计数；有备份时注明 `.framework-backup/<timestamp>/` 路径（S1 probe 仅提示「将清理」，以 S3 run-log 为准）。**跳过**该任务则旧入口仍留在实例根，必须如实披露，不能宣称已收敛；"无 deprecated"不等于磁盘无任何未登记残留。
-- **S4 已闭环（BLOCKER）**：`buildRunSummary` 汇报完成后 init 编排结束；**禁止**在摘要或下一步之后另附 **编号菜单 (portable)**、`init.task_plan` / `init.materialized_adapters` 等 S2 registry 脚注（`portable_required` 仅适用于**同轮仍在提问**的交互，不适用于已执行完的 S4）。
-- **下一步（MUST verbatim）**：harness `buildRunSummary` / `summary.md` 在任务表与合计行之后输出 **「必须处理」** 与/或 **「可选下一步」** 分节（由 `run-log.json` 的 `next_steps` 经 `renderNextStepsMarkdown` 生成）。Agent **MUST** 原样复述这两节，**禁止**自行编造固定 phase 列表。
-- **禁止**在 init 摘要末尾询问「是否现在进入 catalog-bootstrap / spec」等默认推进话术；须等待用户明确选择下一阶段。
-- UPDATE 且改了 `paths.receipt_dir_pattern` 或 `paths.reports_dir_pattern` 时：advisory 扫描 legacy receipt / report 路径（`reconcile-receipt-paths.ts` dry-run）。
+- S3 的 **stdout** 就是 `buildRunSummary` 摘要，含 `run_log` 与 `summary` 路径，不需要另外运行命令。
+- 向用户说清：本轮部署了哪个构建（有部署时）；初始化写了、保持了、移除了哪些文件；还有哪些冲突等用户决定；备份在哪里，失败的从哪一步继续。都以 run-log 为准。
+- `npm install` 失败，或 `run-global-phases` 的 catalog、glossary、docs 检查有失败，**不得**宣称初始化完成。说明已经写下什么，修好后重新执行 S3，一致的内容不会重写。
+- `cleanup-deprecated` 备份并移除新版不再使用的入口和 Hook 注册，检查范围是发布件里的全部客户端；宿主自己写的同名文件不动。跳过它时如实说明旧入口还在。
+- **「必须处理」和「可选下一步」**两节由 harness 输出，原样复述，不自己编。提示某个源码目录没有归属时（例如 `server/`），照它给的办法说明一次：在模块卡里登记 `package_path`，或由平台 Profile 读取构建声明。说明之前，后续阶段不会把那里当成产品源码。
+- 改了 `paths.receipt_dir_pattern` 或 `paths.reports_dir_pattern` 时，用 `reconcile-receipt-paths.ts` 预览旧目录里还有哪些报告。
+- 逐项执行用过的 OS 临时目录要删除并说明；默认方式没有创建外部临时文件。
+- **S4 已闭环（BLOCKER）**：`buildRunSummary` 汇报后 init 编排结束。**禁止**再附编号菜单或 S2 的 registry 脚注，也**禁止**追问「是否现在进入 catalog-bootstrap / spec」。
 
 ---
 
-## Config 写盘模型（UPDATE 必读）
+## 团队成员拉取工程后
 
-| 场景 | 写盘路径 | 机制 |
-|------|----------|------|
-| CREATE | `ensure-config run` | config-builder 合成（BACKFILL 默认 + S2 payload，payload **仅限白名单字段**） |
-| UPDATE overwrite | `ensure-config overwrite` | t2a 无损基底：磁盘 raw 完整深拷贝 + BACKFILL 补缺 + **白名单定点覆盖**，normalize 仅影子校验；AI 越权字段（toolchain/state_machine 等）被拒 |
-| UPDATE keep | 跳过 ensure-config | merge-framework-config 三 pass（backfill / migrate / confirm） |
+工程已有 `framework.config.json` 和团队入口时，只准备本机：
 
-关键约束：
+1. 跑 readiness，按需在 `framework/harness` 安装依赖。
+2. 在 `framework/harness` 运行 `npx ts-node scripts/check-personal-setup.ts --json --ensure --project-root <repo-root>`。有多个客户端可选时用 `setup.adapter` 问一次，加 `--select-adapter <客户端>` 重跑。
 
-- overwrite **不经过** merge-framework-config，但 overwrite 后 `backfill-config` / `migrate-config` 仍按 DAG 顺序执行。
-- **默认值变更不得覆盖显式配置**：UPDATE 以磁盘 baseline 为基底，未知顶层及任意嵌套扩展字段原样保留；框架默认值变更仅通过 BACKFILL（补缺）+ MIGRATION（modernize 已知旧默认）推进。
+结果只写进 `framework.local.json`。不改团队配置，不刷新团队入口。
 
-## 核心设计原则
-
-1. **探测 → 批准 → 执行 → 摘要**；Side effects 仅在 S3 批准后。
-2. **双 adapter 概念**：`materialized_adapters[]`（项目，提交） vs personal `agent_adapter`（local，setup）。
-3. **提交产物隔离**：物化每个 adapter 时 render-env 用**该 adapter**，不用 local active adapter。
-4. **宿主 SCM 无关**：init 不读取、诊断、创建或修改宿主 `.gitignore` 等 SCM 配置；运行时产物边界由 `framework/specs/runtime-artifact-policy.json` 与各 writer 的路径契约保证。
-5. **`profile-skill-asset:`** 占位符按 [Profile skill asset protocol](../../README.md#profile-skill-asset-protocol) 解析。
-
-## UPDATE 模式要点
-
-1. **改 DSL**：S2 重新确认 `init.intra_layer_deps`；提醒 harness 行为变化。
-2. **增删 materialized adapter**：S2 **每轮**经 `init.materialized_adapters` 多选确认清单（与 profile-addendum §5.6.3 installPath 同等纪律）；旧 adapter 遗留目录**列给用户**，不自动删除。
-3. **config 升级**：planner 自动挂 `backfill-config` / `migrate-config`（含 personal 外迁 migration）。
-4. **显式 skip satisfied 依赖**：对已 `status: satisfied` 的依赖任务（如 `harness-install`）可标 `skip`，preflight 不因依赖闭包误阻。
+用 Codex 的成员再跑一次 S1。`.codex/hooks.json` 里是本机绝对路径，换了位置就会列为更新。`changes` 里除它和空目录外没有别的，就执行 S3 生成本机这一份，并说明不要提交它，还要在 Codex 里重新确认信任。还有别的改动说明团队入口和当前 `framework/` 不一致，告诉用户，由负责更新的人处理。
 
 ---
 
-## 阻塞与上报（BLOCKER）
+## 不能做的（BLOCKER）
 
-- 无法通过 `validateArchitectureDsl` → 不得写入 config（S3 preflight 会原子阻断）。
-- 写类 doc/config 任务缺对应 `docWritePayload` / `configWritePayload` → S3 preflight **原子阻断、零项目写盘**；须注入内容或在 S2 决策 skip。
-- S1 写盘 / 口头编造体检结果 → 严禁。
-- 未经 S2 批准执行 S3 → 严禁。
-- 覆盖 POPULATED 的 `doc/module-catalog.yaml` / `doc/glossary.yaml` / `doc/glossary-seed.txt` / 用户迭代的 `doc/architecture.md` → 除非 S2 显式 overwrite。
-- CREATE 命中大量 POPULATED 且用户拒绝降级 → 终止 init。
-- S3 `harness-install` 的 `npm install` 失败 → 不得宣称 init 完成。
-- S3 `run-global-phases` 失败（catalog/glossary/docs 任一 FAIL）→ 不得宣称 init 完成。
-- 消费者完成 init 后可 `cd framework/harness && npm test`（= `check:global`）验证元数据完整性。
-- **禁止** Q1=y、裸 `y/好/继续` 作为多任务批准。
-- **禁止** init/setup 对话收集 architecture DSL / 自定义 paths / 模块名字符串数组；仅 preset、磁盘快照、`init.intra_layer_deps` enum/matrix，或 STOP 后手动编辑 config（见 [templates/custom-architecture-questionnaire.md](templates/custom-architecture-questionnaire.md)）。
-- **禁止**把 UPDATE 中保留的既有 `architecture` / `intra_layer_deps` 复述为 profile 默认 preset；应表述为“沿用已有 architecture DSL”。仅当 S2 明确选择预设时，才可使用 preset 说法。
-- **禁止**因 harness 已提供默认值的可选字段（如 generic 的 `paths.agent_bundle_root`）缺失，而将用户已在 `init.materialized_adapters` 中选中的 adapter STOP 或剔除；personal active adapter 与项目物化清单无关。
-
----
+- 没有 S2 批准就执行 S3；在 S1 写文件；编造探测或执行结果。
+- 覆盖宿主已有的 `doc/` 资料、自定义文本、Hook 或配置，除非用户点名同意。
+- 平台缺失、重名或读不成时换一个平台顶替。
+- 把没有通过 `validateArchitectureDsl` 的 `architecture` 写进配置；把沿用的约束说成平台默认值。
+- 在工程根安装 framework 的依赖；读取、诊断、创建或修改宿主 `.gitignore` 等 SCM 配置。
+- 把「好」「继续」当成对多个问题的回答，或让用户用 Q1=y 逐项打字。
 
 ## 关联文件
 
 | 类型 | 路径 |
 |------|------|
-| 编排 CLI | [framework/harness/scripts/init-orchestrate.ts](../../../harness/scripts/init-orchestrate.ts) |
-| 任务执行器 | [framework/harness/scripts/utils/init-task-executor.ts](../../../harness/scripts/utils/init-task-executor.ts) |
-| Adapter 协议 | [framework/agents/adapter-schema.yaml](../../../agents/adapter-schema.yaml) |
-| Config 模板 | [framework/templates/framework.config.template.json](../../../templates/framework.config.template.json) |
-| 扫描 / 架构 | [prompts/scan-project.md](prompts/scan-project.md)、[prompts/architecture-presets.md](prompts/architecture-presets.md) |
-| Staging 示例 | [templates/staging-schema-example.md](templates/staging-schema-example.md) |
-| Personal setup | [personal-setup-gate/SKILL.md](../../reference/personal-setup-gate.md) |
-| Trace schema | [framework/harness/trace/trace.schema.json](../../../harness/trace/trace.schema.json)（phase 可记 `framework-init`） |
+| 部署 / 编排 / 执行 | [init-deploy.mjs](../../../harness/scripts/init-deploy.mjs)、[init-orchestrate.ts](../../../harness/scripts/init-orchestrate.ts)、[init-task-executor.ts](../../../harness/scripts/utils/init-task-executor.ts) |
+| 平台与客户端协议 | [profile-schema.yaml](../../../profiles/profile-schema.yaml)、[adapter-schema.yaml](../../../agents/adapter-schema.yaml) |
+| 配置字段说明 | [framework.config.template.json](../../../templates/framework.config.template.json) |
+| 平台专属模板 | `profile-skill-asset:` 占位符按 [Profile skill asset protocol](../../README.md#profile-skill-asset-protocol) 解析 |
 
 **中文输出。**

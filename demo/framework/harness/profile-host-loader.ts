@@ -6,10 +6,10 @@
 // 不硬编码宿主路径、扩展名或工具链名词。
 // ============================================================================
 
+import * as fs from 'fs';
 import * as path from 'path';
 import type { GraphExtractor } from './graph-extractor/types';
 import type { CheckContext, CheckResult } from './scripts/utils/types';
-import type { FileAnalysis } from './scripts/utils/ast-analyzer';
 
 export type ProjectCompileContext = Pick<CheckContext, 'projectRoot' | 'frameworkRoot' | 'harnessRoot' | 'resolvedProfile'> & {
   feature?: string;
@@ -28,17 +28,37 @@ export interface ProjectCompileResult {
   };
 }
 
+/** 源码里的一条实际引用。指向 SDK、第三方依赖等工程外内容的没有 targetFile。 */
+export interface SourceImport {
+  importedNames: string[];
+  modulePath: string;
+  lineNumber: number;
+  /** 指向的工程内文件；文件不在但位置确定时，是它应在的位置。 */
+  targetFile?: string;
+  /** 没有找到目标文件；连位置也说不出时没有 targetFile。 */
+  unresolved: boolean;
+}
+
+/** 平台对源码的读取：谁引用了哪个文件、一个包的出口在哪。逻辑层和许可由公共检查判断。 */
+export interface SourceReferenceReader {
+  /** 只返回本平台能分析的文件；没有返回的程序源码按没有核对处理。 */
+  read(files: readonly string[]): Array<{ filePath: string; imports: SourceImport[] }>;
+  entryFile(module: { name: string; package_path: string }): string;
+}
+
 /** ArkTS / 其它宿主下由 profile 贡献的源码后缀列表（不含点也可，调用方 normalize） */
 export type ProfileCodingHost = {
   readonly sourceFileSuffixes: readonly string[];
   /** Whether the author-window bytes are a rebuildable generated source. */
   isRebuildableSourceWrite?(projectRoot: string, file: string, postSha256: string): boolean;
-  runStructureChecks(ctx: CheckContext, analyses: FileAnalysis[]): CheckResult[];
+  runStructureChecks(ctx: CheckContext, analyses: unknown[]): CheckResult[];
   runTraceabilityChecks(ctx: CheckContext): CheckResult[];
   /** 真实编译闭环（工具链与失败归因文案由 profile 承担；根 check-coding 仅编排） */
   checkCodingCompile(ctx: CheckContext): CheckResult[];
   /** 工程级构建与恢复；独立调用必须传宿主报告目录，不依赖 Feature 契约。 */
   compileProject?(ctx: ProjectCompileContext): ProjectCompileResult;
+  /** 本平台的引用读取；未实现时公共检查按 TS/JS/ArkTS 的通用语法读取。 */
+  openSourceReferences?(projectRoot: string): SourceReferenceReader;
   /** Existing profile architecture/export predicates with actual files, without Feature identity. */
   checkProjectArchitecture?(ctx: ProjectCompileContext & { files: string[]; phaseRule: CheckContext['phaseRule'] }): CheckResult[];
   /**
@@ -103,6 +123,19 @@ export type UtHostImpl = {
   collectHarnessPollutionExtras?(ctx: CheckContext): string[];
 };
 
+/**
+ * What a platform establishes from its own build files (`project-structure`, optional). Paths are project-relative.
+ * `modules` are packages with a formal identity, `sourceRoots` directories worth observing; neither grants a write.
+ * A declaration that exists but cannot be read must throw, not answer empty.
+ */
+export type ProjectStructureProvider = (projectRoot: string) => {
+  modules: Array<{ name: string; package_path: string }>;
+  sourceRoots: string[];
+};
+
+/** Optional beside it, `scanSourceDirectories`: every directory that physically holds this platform's source, declared or not. */
+export type SourceDirectoryScan = (projectRoot: string) => string[];
+
 export type UtSourceRootResolver = (
   projectRoot: string,
   modules: ReadonlyArray<{ name: string; package_path: string }>,
@@ -130,6 +163,13 @@ export function tryLoadProfileHarnessModule<T>(profileDir: string, baseName: str
     process.stderr.write(`[profile-host-loader] require failed: ${baseName}: ${message}\n`);
     return null;
   }
+}
+
+/** A profile without this module answers undefined; one that ships it but cannot load it answers null. */
+export function tryLoadOptionalProfileHarnessModule<T>(profileDir: string, baseName: string): T | null | undefined {
+  // Loaded by its real path: Node remembers what a linked framework directory pointed at, even after it is replaced.
+  return ['.ts', '.js'].some(ext => fs.existsSync(path.join(profileDir, 'harness', baseName + ext)))
+    ? tryLoadProfileHarnessModule<T>(fs.realpathSync(profileDir), baseName) : undefined;
 }
 
 export function tryLoadProfileCodingHost(profileDir: string): ProfileCodingHost | null {

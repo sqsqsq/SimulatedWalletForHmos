@@ -177,10 +177,10 @@ import { EntryRepo, LedgerRow } from '@hw/LedgerDemo'
 // ❌ 错：用 npm 风格版本号
 { "dependencies": { "@hw/LedgerDemo": "^1.0.0" } }
 
-// ❌ 错：路径少了层目录前缀
+// ❌ 错：路径没有指到目标模块实际所在的目录
 { "dependencies": { "@hw/LedgerDemo": "file:./LedgerDemo" } }
 
-// ✅ 对：file: 协议 + 层目录前缀，相对路径相对于当前 oh-package.json5
+// ✅ 对：file: 协议 + 目标模块实际目录，相对路径相对于当前 oh-package.json5
 // 位于 01-Product/Phone/oh-package.json5
 {
   "dependencies": {
@@ -329,7 +329,7 @@ AppStorage.SetOrCreate<UserInfo>('currentUser', { id: 'x', name: 'foo' })
 
 ## 15. 公共组件不要跨模块直接 import 内部路径
 
-**症状**：Feature 层模块 import 到 05-SystemBase 模块的 `src/main/ets/presentation/...` 内部文件，破坏模块边界。Harness 的 `inter_module_dependency` / `layer_compliance` 报 BLOCKER。
+**症状**：Feature 层模块 import 到 05-SystemBase 模块的 `src/main/ets/presentation/...` 内部文件，破坏模块边界。项目声明了 `architecture` 时，Harness 的 `inter_module_dependency` / `layer_compliance` 报 BLOCKER。
 
 ```ts
 // ❌ 错：跨模块 import 内部路径

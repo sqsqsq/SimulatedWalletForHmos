@@ -19,6 +19,7 @@ import { computeAnchorContentHash } from '../code-graph/anchor-hash';
 import type { CodeGraphDerived, CodeGraphFile, CodeGraphNode } from '../code-graph/types';
 import { loadFrameworkConfig } from '../config';
 import { loadResolvedProfile } from '../profile-loader';
+import { resolveProbeFrameworkRoot } from '../repo-layout';
 import { tryLoadGraphExtractor } from '../profile-host-loader';
 import type { ModuleCard } from './utils/catalog-parser';
 import type { GraphExtractResult, GraphSymbolSignature } from '../graph-extractor/types';
@@ -139,7 +140,7 @@ function main(): void {
 
   const cfg = loadFrameworkConfig(projectRoot);
   const profileName = cfg.project_profile?.name ?? 'hmos-app';
-  const resolved = loadResolvedProfile(projectRoot, cfg);
+  const resolved = loadResolvedProfile(projectRoot, cfg, resolveProbeFrameworkRoot(projectRoot));
   const graphExtractor = tryLoadGraphExtractor(resolved.profileDir);
   if (!graphExtractor) {
     console.error(

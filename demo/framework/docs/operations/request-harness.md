@@ -6,6 +6,8 @@
 
 有架构配置时 compile 默认对相关实际文件执行原依赖方向/跨模块出口检查；`--architecture-only` 只执行同一架构判据，不构建，也不要求 Feature 专用蓝图/CU 文档。`--target <项目相对路径>` 可重复限定显式目标，不能据此隐藏本请求其它实际影响。
 
+检查逐个读取相关源码中的引用（`import` / `export … from`、`require`、动态 `import()`），先定位到真实模块再核对它的层。引用的目标说不出来（变量拼出的路径，`require.context`、`import.meta.glob` 这类批量引用）、源码没有分析器可读、文件不属于已知模块、模块没有可核实的层，或同层 `dag` 走到的模块引用没有全部查清时，结果写明“无法判定”并列出文件，不算通过：正常编译不因此中断，`--architecture-only` 不报通过。没有架构配置时显示“项目未启用架构约束”，同样不算合规。
+
 ```powershell
 cd framework/harness
 npm run compile -- --project-root <host> --session-ref '<绝对transcript>#<原始user消息ID>' --json

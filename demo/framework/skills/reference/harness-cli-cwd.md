@@ -12,6 +12,7 @@
 | **A′ — 根相对 ts-node** | `npx ts-node framework/harness/scripts/<name>.ts` | **实例工程根** |
 | **B — harness 内聚入口** | `cd framework/harness && npx ts-node harness-runner.ts …` | 命令自带 `cd`，已安全 |
 | **B′ — harness npm 脚本** | `cd framework/harness && npm run …` / `npm test` | 命令自带 `cd`，已安全 |
+| **C — 部署发布件** | `node <解压目录>/framework/harness/scripts/init-deploy.mjs --project-root <工程根> --manifest <同批清单>` | 任意目录，但不要停在目标工程的 `framework/` 里。Windows 会因此占用旧目录，换不掉 |
 
 **脚本加载成功后**：多数 `.ts` 主体用 `__dirname` 推算 `<repo-root>`，与 cwd 无关。事故几乎都发生在 **Node 找不到入口文件**（在错误 cwd 下拼接了 `framework/harness/framework/harness/...`）。
 

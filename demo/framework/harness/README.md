@@ -16,7 +16,8 @@ cd framework/harness && npm install
 |------|------|
 | 源码仓根目录 `npm test` | 一次 typecheck，并行运行全部 unit、profile、有效 fixture 和根工具测试 |
 | 源码仓根目录 `npm test -- --filter <套件名>` | 本地按套件名的字面子串排错，零命中报错 |
-| `npm run compile -- --project-root <宿主根> --json` | 工程编译。`--architecture-only` 只核架构 |
+| 源码仓根目录 `npm test -- --profile <平台>` | 该平台目录下的全部单测和 fixture，不算全量 |
+| `npm run compile -- --project-root <宿主根> --json` | 工程编译。`--architecture-only` 只核 `architecture` 声明的规则，没有声明时显示未启用 |
 | `npm run check:review -- --project-root <宿主根> --target <文件> --prepare-request` | 准备具名审查 |
 | `npm run check:ut -- --project-root <宿主根> --test-target <测试文件> --prepare-request` | 准备具名单测 |
 | `npm run check:testing -- --project-root <宿主根> --target <项目内源码> --cases <项目内用例说明> --test-plan <项目内执行计划> --prepare-request` | 准备具名真机检查 |

@@ -10,6 +10,7 @@ import {
 import { loadInstanceExtensions } from '../../extension-loader';
 import { inferRepoLayout, type RepoLayout } from '../../repo-layout';
 import { parseCodeGraphFile } from '../../code-graph/file-schema';
+import { readProjectStructure } from './project-structure';
 import { resolveGraphModule } from '../../code-graph/module-graph-probe';
 import { loadCatalog, findModulesByTerm } from './catalog-parser';
 import { loadGlossary, allKnownTerms, lookupTerm } from './glossary-parser';
@@ -319,9 +320,10 @@ export function assembleKnowledge(context: KnowledgeContext, only?: 'design-know
     }
   } else out.notices.push('术语候选不可用：' + glossary.error.kind + '；继续按索引/源码探索。');
   if (catalog.ok) {
+    const structure = readProjectStructure(root, { hints: context.contracts?.modules });
+    const touched = new Set(files.map(file => structure.ownerOf(file.replace(/\\/g, '/'))?.package_path));
     for (const card of catalog.catalog.modules) {
-      const prefix = `${card.layer}/${card.name}/`;
-      if (files.some(file => file.replace(/\\/g, '/').startsWith(prefix)) || card.typical_business_terms.some(term => term && query.includes(term))) modules.add(card.name);
+      if (structure.locate(card.name).some(dir => touched.has(dir)) || card.typical_business_terms.some(term => term && query.includes(term))) modules.add(card.name);
     }
     for (const term of terms) {
       const hits = findModulesByTerm(catalog.catalog, term);
@@ -336,7 +338,7 @@ export function assembleKnowledge(context: KnowledgeContext, only?: 'design-know
     }
     for (const name of modules) {
       try {
-        const selected = resolveGraphModule(root, name, context.contracts?.modules.find(module => module.name === name)?.package_path, catalog);
+        const selected = resolveGraphModule(root, name, context.contracts?.modules.find(module => module.name === name)?.package_path, catalog, structure);
         add('code-graph', selected.graphPath, '相关模块节点导航，core 只高亮；无图/无命中回源码 ' + selected.packagePath);
         try { fs.statSync(selected.graphPath); }
         catch (error) {

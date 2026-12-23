@@ -4,7 +4,7 @@
   "title": "framework.config.json",
   "description": "实例工程根目录 framework.config.json 的结构化描述（project_name 为实例名）；权威解析与默认合并逻辑见 framework/harness/config.ts",
   "type": "object",
-  "required": ["schema_version", "project_name", "architecture", "paths"],
+  "required": ["schema_version", "project_name", "paths"],
   "properties": {
     "schema_version": {
       "type": "string",
@@ -34,7 +34,11 @@
       "items": { "type": "string" },
       "description": "Project-level list of adapter artifacts to materialize (claude, cursor, generic)"
     },
-    "architecture": { "type": "object" },
+    "architecture": {
+      "type": "object",
+      "description": "可选。省略整个键 = 未启用架构约束，不由 profile 或示例补出；写出就必须是一套完整有效的约束（读取与校验见 harness/config.ts readArchitectureDsl）。",
+      "required": ["outer_layers", "module_inner_layers", "cross_module_exports_file"]
+    },
     "paths": {
       "type": "object",
       "properties": {

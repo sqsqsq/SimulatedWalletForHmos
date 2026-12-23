@@ -1,6 +1,6 @@
 # 领域填充实例（中性示例 · `generic` profile）
 
-> 仅供演示 **catalog / glossary 字段怎么写**。模块名与业务词请替换为你自己工程的真实命名；外层 `layer` 必须能在 `framework.config.json > architecture.outer_layers[].id` 中找到。
+> 仅供演示 **catalog / glossary 字段怎么写**。模块名与业务词请替换为你自己工程的真实命名；项目启用了架构约束时，`layer` 必须能在 `framework.config.json > architecture.outer_layers[].id` 中找到；没有启用时不写。
 
 ## CREATE 模式展示示例（节选）
 

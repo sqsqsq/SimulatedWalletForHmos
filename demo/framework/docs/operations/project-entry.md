@@ -69,6 +69,20 @@ npm --prefix framework/harness run check:component-blueprint -- --project-root "
 
 `--publication-before-construction` 仅与 `--deliver-publication` 一起使用，对应协调器的 `construction` 调用。已有前置放行只在相应真实授权内复用。普通最终交付命令仍按当前有效依据核实实物及适用独审、归档读回。已有 Goal 时，直接命令返回原 Goal 的接续入口，由其负责协调。
 
+### Story 同版状态只读查询
+
+用户只问“这份 Story 还是独立审读过的那一版吗”或当前交付状态时，用原请求位置进行一次查询。无需重新取材、办理交付、续跑 Goal 或生成设计评审稿。即使原请求是没有蓝图的微型，也可从宿主根直接运行：
+
+```sh
+npm --prefix framework/harness run --silent check:component-blueprint -- --project-root "<宿主工程绝对路径>" --request-file "<项目相对的原请求路径>" --publication-status --json
+```
+
+命令自动核原请求所属主体。`--blueprint` 可省略，若传入仅用于核对。查询模式只允许单个原请求路径、宿主和框架根、可选主体校对及 `--json`，不能同时准备、生成、交付、提交答复或调用工具。插件按自身持有的本单 `request_file` 调用，当前环境仍须能核实本单实际来源。
+
+取得 `status: OK` 且退出 0 表示查询成功，即使状态尚未完成。看 `publication.review.current` 判断独审是否仍适用，结合 `review.required` 说明是否有独审义务；`review.verdict` 是已保存的历史判词。`publication.complete` 另表示整个 Story 在当前本地依据及回执上的交付完成度。缺读回回执可能使整体未完成，而同版独审仍有效。查询不访问远端，也不表示 Goal 或工程全部完成。非法原请求或无法可靠判定时返回非零、`FAIL` 及 `issues`。
+
+仅问状态不受理新原话，后续尚未受理的相关消息不会改变本次独审依据，并在原因中说明范围。真正的更正或撤权仍须由有权角色经原入口受理后按新事实判断。查询不改稿件、状态或原授权，也不重新派发角色。[字段及示例](../evolution/extension-protocol-v1.md#原请求-story-只读状态查询)
+
 ### Story 问题交回与续办
 
 业务稿作者在本单写域内可以继续调查、修稿、生成并查看实际资源。遇到必须由原责任方处理的正式依据矛盾或工程问题时，可以保留半稿交回具体问题及原件。独立读者的反例或必要缺证也随本次实际判断返回。
@@ -230,7 +244,7 @@ compile/request 准备上下文时按最终实际内容派生专项，不新增�
 
 | Skill / global phase | 本次输入与原生入口 | 产出与停止点 |
 |---|---|---|
-| framework-init / init | 现有 config、安装版本、选中 adapters；`init-orchestrate.ts` | 只完成明确安装/更新/配置；UPDATE 保留无关知识，next-steps 是建议 |
+| framework-init / init | 发布件与同批清单、现有 config、选中 adapters；`init-deploy.mjs`、`init-orchestrate.ts` | 只完成明确安装/更新/配置；UPDATE 保留无关知识，next-steps 是建议 |
 | catalog-bootstrap / catalog | 请求模块、当前源码与已有 catalog；`harness-runner.ts --phase catalog --module <name>` | 合并该模块画像，保留其他条目；不继续 glossary/Graph |
 | catalog-bootstrap / glossary | 请求词条、上下文、已有术语与 semantic owner；`--phase glossary --term <term>`（可按 `--module` 选择） | 合并选中词条；跨条目消歧仍校验，不要求整个 catalog 完整 |
 | code-graph / module-graph | 模块源码、有效 catalog 或显式 package-path；`bootstrap-code-graph.ts --project-root <root> --module <name> [--package-path <path>]` | 只刷新该模块 derived、保留 nodes；仅策展请求进入策展确认，完成不启动 UT |

@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
-import { DEFAULT_PROJECT_PROFILE_SUB_VARIANT_DISPLAY, DEFAULT_PATHS } from '../../config';
+import { DEFAULT_PROJECT_PROFILE_SUB_VARIANT_DISPLAY, DEFAULT_PATHS, readArchitectureDsl } from '../../config';
 import {
   formatExtensionSkillSectionMarkdown,
   loadReservedBridgeIds,
@@ -48,6 +48,7 @@ export function assertNoUnreplacedPlaceholders(rendered: string, context?: strin
 
 /** DSL 引用风格架构摘要（不内联 cross_module_exports_file 字面值） */
 export function buildArchitectureSummary(arch: unknown): string {
+  if (arch === undefined) return '未启用架构约束；模块依赖以源码、模块声明和构建为准';
   if (!arch || typeof arch !== 'object') return '<待生成>';
   const a = arch as Record<string, unknown>;
   const layers = Array.isArray(a.outer_layers) ? a.outer_layers : [];
@@ -62,6 +63,51 @@ export function buildArchitectureSummary(arch: unknown): string {
   const innerPart =
     inner.length === 0 ? '模块内 0 层' : `模块内 ${inner.length} 层 ${inner.join('→')}`;
   return `${layerPart}，${innerPart}，跨模块出口见 DSL \`cross_module_exports_file\``;
+}
+
+/** architecture.md 骨架里的约束小节：只写项目真实声明的规则，没有就写明没有。 */
+export function renderArchitectureRules(raw: unknown): string {
+  let arch: ReturnType<typeof readArchitectureDsl>;
+  try {
+    arch = readArchitectureDsl(raw);
+  } catch (error) {
+    return `## 架构约束\n\n\`framework.config.json\` 的 \`architecture\` 需要修正：${(error as Error).message}`;
+  }
+  if (!arch) {
+    return [
+      '## 架构约束',
+      '',
+      '当前没有启用架构约束（`framework.config.json` 没有 `architecture`）。模块依赖以源码、模块声明和构建结果为准；需要框架核对层间依赖时，再写入一份完整的 `architecture`。',
+    ].join('\n');
+  }
+  const { outer_layers: layers } = arch;
+  const node = (id: string) => `L${layers.findIndex(layer => layer.id === id) + 1}["${id}"]`;
+  return [
+    '## 外层架构（outer_layers）',
+    '',
+    '依赖方向以 `framework.config.json` → `architecture.outer_layers` 为准：**仅允许声明过的层间依赖**。',
+    '',
+    '```mermaid',
+    'graph TD',
+    ...layers.flatMap(layer => layer.can_depend_on.length ? layer.can_depend_on.map(to => `  ${node(layer.id)} --> ${node(to)}`) : [`  ${node(layer.id)}`]),
+    '```',
+    '',
+    '### 层间依赖表',
+    '',
+    '| 外层 id | 允许依赖的其它外层（can_depend_on） | 同层策略（intra_layer_deps） |',
+    '|---------|--------------------------------------|------------------------------|',
+    ...layers.map(layer => `| ${layer.id} | ${layer.can_depend_on.join('、') || '无'} | ${layer.intra_layer_deps} |`),
+    '',
+    '---',
+    '',
+    '## 模块内分层（module_inner_layers）',
+    '',
+    '模块代码目录内部采用以下分层（**数组顺序 = upward 依赖方向**，索引小的可被索引大的 import）：',
+    '',
+    `\`${arch.module_inner_layers.join(' / ')}\``,
+    '',
+    `跨模块引用必须通过各模块根目录下的 **\`${arch.cross_module_exports_file}\`** 导出，禁止深路径 import 到其它模块内部实现。`,
+  ].join('\n');
 }
 
 export function loadProfileAgentsPartial(
@@ -93,7 +139,8 @@ export function effectiveProjectType(config: Record<string, unknown>): string {
   const sub =
     typeof pp.sub_variant === 'string' && pp.sub_variant.trim() !== '' ? pp.sub_variant.trim() : '';
   if (sub === 'element-service') return 'atomic_service';
-  return 'app';
+  const profile = typeof pp.name === 'string' && pp.name.trim() ? pp.name.trim() : 'hmos-app';
+  return profile === 'hmos-app' ? 'app' : sub || profile;
 }
 
 function projectTypeLabel(kind: string): string {
@@ -172,7 +219,7 @@ export function buildAgentsTemplateVars(
     PROJECT_PROFILE_SUB_VARIANT:
       typeof pp.sub_variant === 'string' && pp.sub_variant.trim()
         ? pp.sub_variant.trim()
-        : DEFAULT_PROJECT_PROFILE_SUB_VARIANT_DISPLAY,
+        : profileName === 'hmos-app' ? DEFAULT_PROJECT_PROFILE_SUB_VARIANT_DISPLAY : '未指定',
     ARCHITECTURE_SUMMARY: summary,
     PROFILE_AGENT_SSOT_ROWS: loadProfileAgentsPartial(
       opts.frameworkRoot,
@@ -222,8 +269,7 @@ export interface LegacyRenderEnv {
   component_index_path?: string;
   component_catalog_path?: string;
   features_dir: string;
-  module_inner_layers_csv: string;
-  cross_module_exports_file: string;
+  architecture_rules: string;
   profile_agent_ssot_rows: string;
   profile_agent_guardrails: string;
   extension_skill_section?: string;
@@ -251,8 +297,7 @@ export function legacyRenderEnvToTemplateVars(env: LegacyRenderEnv): TemplateVar
     FEATURES_DIR: env.features_dir,
     EXTENSION_SKILL_SECTION: env.extension_skill_section ?? '',
     COMPONENT_DESIGN_KNOWLEDGE: env.component_design_knowledge ?? '',
-    MODULE_INNER_LAYERS_CSV: env.module_inner_layers_csv,
-    CROSS_MODULE_EXPORTS_FILE: env.cross_module_exports_file,
+    ARCHITECTURE_RULES: env.architecture_rules,
   };
 }
 

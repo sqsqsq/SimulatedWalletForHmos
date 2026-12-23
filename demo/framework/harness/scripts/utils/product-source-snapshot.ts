@@ -7,7 +7,7 @@
 // （旧文件还混入过真实 NUL 字节。）
 //
 // 快照三个集合（v23 F2 冻结范围）：
-//   ① 产品源码层目录（architecture outer_layers）；
+//   ① 产品源码目录（调用方按 readProjectStructure 的 sourceRoots 给出）；
 //   ② 当前 feature 的需求 SSOT 六文件（经 resolveFeatureArtifact 定位 canonical/legacy
 //      真实路径）：acceptance.yaml / contracts.yaml / ui-spec.yaml / spec.md / plan.md /
 //      use-cases.yaml；
@@ -32,8 +32,8 @@ import { resolveFeatureArtifact } from '../../config';
 
 /** 无法核实哨兵——消费点见此值一律 fail-closed（不得当作"无变化"，也不得调 agent） */
 export const PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE = 'unverifiable';
-/** 无产品层声明（framework.config 未配 outer_layers）——同属不可核实，单列便于报文 */
-export const PRODUCT_SOURCE_SNAPSHOT_NO_LAYERS = 'no-layers';
+/** 工程没有给出任何产品源码目录——没有可快照的对象，与"目录在但读不出"分开写，便于报文 */
+export const PRODUCT_SOURCE_SNAPSHOT_NO_SOURCE_DIRS = 'no-source-dirs';
 
 /** 需求 SSOT 六文件（v23 F2 冻结清单；经 resolveFeatureArtifact 定位真实路径） */
 export const REQUIREMENT_SSOT_FILES: readonly string[] = [
@@ -67,7 +67,7 @@ export function __testing_setSnapshotReadFile(fn: ((abs: string) => Buffer) | nu
 export type SnapshotEntryKind = 'file' | 'symlink' | 'dir-symlink';
 
 export interface ProductSourceSnapshotDetail {
-  /** 64 hex，或 unverifiable / no-layers 哨兵 */
+  /** 64 hex，或 unverifiable / no-source-dirs 哨兵 */
   sha256: string;
   /** 参与计算的文件数（哨兵时为 0） */
   fileCount: number;
@@ -171,43 +171,43 @@ function sentinel(sha: string, reason: string | null): ProductSourceSnapshotDeta
  * 计算 invocation 快照（三集合并、稳定排序、整体 SHA-256）。
  *
  * fail-closed 语义：
- * - 产品层未声明 → `no-layers`；
- * - 所有声明层都缺失，或已有根类型错误、不可枚举、不可读取 → `unverifiable`；
+ * - 没有产品源码目录 → `no-source-dirs`；
+ * - 给出的目录全部缺失，或已有根类型错误、不可枚举、不可读取 → `unverifiable`；
  * - SSOT/根配置文件**不存在是合法态**（新 feature 可能还没写 contracts.yaml）——不存在
  *   就不进快照，之后"凭空出现"会作为新增条目被 diff 捕获。
  */
 export function computeProductSourceSnapshotDetail(
   projectRoot: string,
-  layerDirs: string[],
+  sourceDirs: string[],
   feature?: string,
 ): ProductSourceSnapshotDetail {
-  if (layerDirs.length === 0) return sentinel(PRODUCT_SOURCE_SNAPSHOT_NO_LAYERS, '产品层未声明（outer_layers 为空）');
+  if (sourceDirs.length === 0) return sentinel(PRODUCT_SOURCE_SNAPSHOT_NO_SOURCE_DIRS, '工程没有给出产品源码目录');
 
   const entries: Array<{ path: string; kind: SnapshotEntryKind; sha256: string }> = [];
 
-  // ① Git 不保存空目录。每次快照仍遍历完整声明，以便捕获后来新增或删除的文件。
-  let hasLayer = false;
-  for (const dir of layerDirs) {
+  // ① Git 不保存空目录。每次快照仍遍历完整清单，以便捕获后来新增或删除的文件。
+  let found = false;
+  for (const dir of sourceDirs) {
     const abs = path.join(projectRoot, dir);
-    let layer: fs.Stats;
+    let stat: fs.Stats;
     try {
-      layer = fs.lstatSync(abs);
+      stat = fs.lstatSync(abs);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `lstat 失败：${dir}（${(error as Error).message}）`);
     }
-    if (layer.isSymbolicLink()) {
+    if (stat.isSymbolicLink()) {
       // Check the target type without walking it. collectRoot still records only the link.
-      try { layer = fs.statSync(abs); }
-      catch (error) { return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `产品层链接目标不可访问：${dir}（${(error as Error).message}）`); }
+      try { stat = fs.statSync(abs); }
+      catch (error) { return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `产品源码目录的链接目标不可访问：${dir}（${(error as Error).message}）`); }
     }
-    if (!layer.isDirectory()) return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `配置声明的产品层路径不是目录：${dir}`);
+    if (!stat.isDirectory()) return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `产品源码路径不是目录：${dir}`);
     const fail = collectRoot(projectRoot, abs, entries);
     if (fail) return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, fail.reason);
-    hasLayer = true;
+    found = true;
   }
-  if (!hasLayer) {
-    return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `配置声明的产品层目录全部不存在：${layerDirs.join('、')}`);
+  if (!found) {
+    return sentinel(PRODUCT_SOURCE_SNAPSHOT_UNVERIFIABLE, `产品源码目录全部不存在：${sourceDirs.join('、')}`);
   }
 
   // ② 需求 SSOT（有 feature 时）：canonical 与 legacy 两个候选路径都看——agent 写哪个都算。
@@ -257,10 +257,10 @@ export function computeProductSourceSnapshotDetail(
 /** 只要 64 hex 身份时的便捷入口 */
 export function computeProductSourceSnapshotSha256(
   projectRoot: string,
-  layerDirs: string[],
+  sourceDirs: string[],
   feature?: string,
 ): string {
-  return computeProductSourceSnapshotDetail(projectRoot, layerDirs, feature).sha256;
+  return computeProductSourceSnapshotDetail(projectRoot, sourceDirs, feature).sha256;
 }
 
 /**

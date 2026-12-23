@@ -32,6 +32,8 @@ import {
   type SkillIndexInitNextStep,
 } from './skills-index-init-steps';
 import { loadSkillsIndex } from './resolve-skill-path';
+import { EXCLUDED_DIR_NAMES } from './product-source-files';
+import { isProgramSource, readProjectStructure } from './project-structure';
 import { resolveMaterializedBuiltinSkillEntryRel } from './instance-skill-bridge';
 import { isClaudeKernelAdapter } from './types';
 
@@ -238,6 +240,37 @@ function synthesizeModuleGraphRepairStep(mg: ModuleGraphReadiness): InitNextStep
     kind: 'optional',
     priority: 5,
     message: `${subject} ${qualifier}：${mg.error ?? '未知错误'}。\n\n${MODULE_GRAPH_REPAIR_FOOTER}`,
+  };
+}
+
+/**
+ * 工程里还没有任何构建声明或模块卡说明源码在哪，而 src、app 之外又有程序源码（例如 server/）。
+ * 后续阶段不会把那些目录当成产品源码，所以请用户指认一次；只提示，不拦初始化。
+ */
+function synthesizeUnlocatedSource(projectRoot: string): InitNextStep | undefined {
+  const structure = readProjectStructure(projectRoot);
+  if (!structure.flat) return undefined;
+  const entries = (rel: string) => fs.readdirSync(path.join(projectRoot, rel), { withFileTypes: true })
+    .filter(entry => !entry.name.startsWith('.') && !EXCLUDED_DIR_NAMES.has(entry.name));
+  const firstSource = (dir: string): string | undefined => {
+    for (const entry of entries(dir)) {
+      const rel = `${dir}/${entry.name}`;
+      const found = entry.isDirectory() ? firstSource(rel) : entry.isFile() && isProgramSource(rel) && !structure.holds(rel) ? rel : undefined;
+      if (found) return found;
+    }
+    return undefined;
+  };
+  const found = entries('.').filter(entry => entry.isDirectory()).flatMap(entry => firstSource(entry.name) ?? []);
+  if (!found.length) return undefined;
+  const dir = found[0].split('/')[0];
+  return {
+    step_id: 'source-location',
+    source: 'harness',
+    when: 'source_unlocated',
+    kind: 'optional',
+    priority: 1,
+    message: `下面这些目录里有程序源码，但工程没有说明它们归谁，后续阶段不会把它们当成产品源码：${found.map(file => `\`${file.split('/')[0]}/\`（如 ${file}）`).join('、')}。`
+      + `是产品源码的话，任选一种说明一次：运行 catalog-bootstrap，在模块卡里写 \`package_path: ${dir}\` 并提交；或者由平台 Profile 的 \`harness/project-structure.ts\` 读取构建声明给出。工具脚本不用处理。`,
   };
 }
 
@@ -492,6 +525,8 @@ export function deriveInitNextSteps(
   }
 
   let steps = evaluateIndexSteps(ctx);
+  const unlocated = synthesizeUnlocatedSource(ctx.projectRoot);
+  if (unlocated) steps.unshift(unlocated);
 
   const { steps: filtered, suppressedOptional } = filterIndexStepsByEntryAvailability(ctx, steps);
   steps = filtered;

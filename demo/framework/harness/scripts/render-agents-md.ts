@@ -13,11 +13,8 @@ import { detectRepoLayout } from '../repo-layout';
 import { emitInstanceSkillBridge } from './utils/instance-skill-bridge';
 import { loadInstanceExtensions } from '../extension-loader';
 import { pendingExtensionUpgrades } from './utils/extension-lifecycle';
-import {
-  assertNoUnreplacedPlaceholders,
-  buildAgentsTemplateVars,
-  renderAgentsTemplate,
-} from './utils/template-renderer';
+import { mergeEntry, renderEntry, type EntryMerge } from './utils/managed-entry';
+import { buildAgentsTemplateVars } from './utils/template-renderer';
 
 const SCRIPT_DIR = __dirname;
 const layout = detectRepoLayout(SCRIPT_DIR);
@@ -156,22 +153,21 @@ function main(): void {
     frameworkRoot: FRAMEWORK_DIR,
     architectureSummary: args['--summary'],
   });
-  const rendered = renderAgentsTemplate(tpl, vars);
-
+  const outPath = path.resolve(REPO_ROOT, args['--out']);
+  let merged: EntryMerge;
   try {
-    assertNoUnreplacedPlaceholders(rendered, 'render-agents-md CLI');
+    merged = mergeEntry(fs.existsSync(outPath) ? fs.readFileSync(outPath, 'utf8') : undefined, renderEntry(tpl, vars));
   } catch (e) {
     fail((e as Error).message);
   }
-
-  const outPath = path.resolve(REPO_ROOT, args['--out']);
-  fs.mkdirSync(path.dirname(outPath), { recursive: true });
-  fs.writeFileSync(outPath, rendered, 'utf8');
-
-  const lineCount = rendered.split('\n').length;
-  process.stdout.write(
-    `[render-agents-md] wrote ${outPath} (${rendered.length} chars, ${lineCount} lines)\n`,
-  );
+  if (merged.effect === 'conflict') {
+    fail(`${args['--out']} 保持原样：${merged.reason}。同意换成新版时，用 framework-init 的 --overwrite ${args['--out']}，会先备份。`);
+  }
+  if (merged.effect !== 'unchanged') {
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    fs.writeFileSync(outPath, merged.content, 'utf8');
+  }
+  process.stdout.write(`[render-agents-md] ${merged.effect} ${outPath}\n`);
 
   if (!args['--no-instance-bridge'] && bundle.manifestUsable) {
     let adapters: string[];

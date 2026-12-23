@@ -18,7 +18,7 @@ import { validateChangeUnitDesign } from './change-unit-design-gate';
 import { blueprintRefAddress } from './change-unit-model';
 import { currentScopeItems, requirementTraceability, resolveCurrentScopeSource } from './blueprint-requirement-traceability';
 import { validateChangeUnit } from './change-unit-validator';
-import { checkChangeUnitFeatureProjection, validateChangeUnitFeatureProjection, changeUnitMappingIssues } from './change-unit-feature-projection';
+import { checkChangeUnitFeatureProjection, validateChangeUnitFeatureProjection, changeUnitMappingIssues, relevantArchitectureImpactDecisions } from './change-unit-feature-projection';
 import { completeModuleFields, resolveCuConstructionModules } from './cu-construction-modules';
 import { projectComponentSelections, resolveComponentSelectionProjection } from './component-selection-check';
 import { resolveContractFileReferences, findUnplannedContractFileReferences, CONTRACT_FILE_REFERENCE_FIELDS } from './contract-reference-closure';
@@ -605,7 +605,7 @@ export function blueprintSourceRefFiles(projectRoot: string, blueprint: unknown,
  * 不拿待比较的 use-cases.yaml 反向判定设计权威是否有效。
  */
 export function deriveBlueprintSkillInput(projectRoot: string, feature: string, frameworkRoot: string, kind: BlueprintProjectionKind, authorityReaders?: IdentityNeutralDigestReaders,
-  candidateArchitecture?: ArchitectureDsl, authoredMapping?: ChangeUnitConstructionMapping, candidateBinding = false): BlueprintSkillProjection {
+  candidateArchitecture?: ArchitectureDsl | null, authoredMapping?: ChangeUnitConstructionMapping, candidateBinding = false): BlueprintSkillProjection {
   const dependencies: ResolutionDependency[] = [];
   const depend = (file: string): void => {
     if (dependencies.some(dep => dep.path === file)) return;
@@ -721,7 +721,7 @@ export function deriveBlueprintSkillInput(projectRoot: string, feature: string, 
     const artifacts: Record<string, unknown> = { ...(acceptance ? { 'acceptance@1': acceptance } : {}), ...(construction ? { 'contracts@1': construction } : {}), ...(useCases ? { 'use-cases@1': useCases } : {}) };
     const parsed = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadFeatureSpec(feature, {
       context: { schema_version: '1.1', subject: { feature }, obligations: {}, required_outputs: [] }, phase: 'plan', values: {}, artifacts,
-    }, contracts => attempt(() => resolveCuConstructionModules(projectRoot, frameworkRoot, contracts, cu, resolveRef, depend)));
+    }, contracts => attempt(() => resolveCuConstructionModules(projectRoot, frameworkRoot, contracts, cu, resolveRef, depend, candidateArchitecture)));
     for (const issue of parsed.shape_issues ?? []) {
       fail('authority_projection_shape_invalid', issue, [], !!authoredMapping && issue.includes('$.change_unit'));
     }
@@ -811,7 +811,7 @@ export function blueprintCandidateAuthorityFindings(projectRoot: string, bluepri
 
 /** Current unpublished content diagnostics through the same consumer; never an input binding or publication. */
 export function deriveBlueprintCandidateSkillInput(projectRoot: string, feature: string, frameworkRoot: string, kind: BlueprintProjectionKind,
-  candidate: { blueprint: BlueprintRecord; changeUnit: ChangeUnitArtifact; architecture?: ArchitectureDsl; constructionMapping?: ChangeUnitConstructionMapping;
+  candidate: { blueprint: BlueprintRecord; changeUnit: ChangeUnitArtifact; architecture?: ArchitectureDsl | null; constructionMapping?: ChangeUnitConstructionMapping;
     blueprintSource?: ReturnType<typeof loadCanonicalBlueprint> }): BlueprintSkillProjection {
   const readers = createIdentityNeutralDigestReaders();
   const canonicalPath = changeUnitPath(projectRoot, candidate.changeUnit.blueprint_id, candidate.changeUnit.change_unit_id);
@@ -822,6 +822,8 @@ export function deriveBlueprintCandidateSkillInput(projectRoot: string, feature:
   readers.loadChangeUnit = (root, blueprint, unit) => blueprint === candidate.changeUnit.blueprint_id && unit === candidate.changeUnit.change_unit_id
     ? { ...originalUnit, changeUnit: { ...candidate.changeUnit } } : loadCanonicalChangeUnit(root, blueprint, unit);
   readers.blueprint = (_root, value) => resolveBlueprintCandidateRefFromLoaded(originalBlueprint, candidate.blueprint, value);
+  readers.architecture = (root, blueprint, modifiable, designDecisionIds) =>
+    relevantArchitectureImpactDecisions(root, blueprint, modifiable, designDecisionIds, candidate.architecture);
   readers.changeUnitIssues = (root, loaded) => validateChangeUnit(loaded.changeUnit,
     { projectRoot: root, canonicalPath: loaded.canonicalPath, resolveBlueprintRef: readers.blueprint });
   return deriveBlueprintSkillInput(projectRoot, feature, frameworkRoot, kind, readers, candidate.architecture, candidate.constructionMapping, true);

@@ -9,11 +9,11 @@ import {
   issue,
   nonEmptyString,
 } from './component-blueprint-model';
-import { isUiComponent, isBlueprintUiTarget, blueprintUiComponents, blueprintComponentDecisions, blueprintTargetComponents, selectionShapeIssues, readComponentIndex, readComponentCatalog, componentDependencyAllowed, resolveAdmittedModules, AdmittedModules } from './component-assets';
-import { relComponentIndex, relComponentCatalog, loadArchitectureDsl, type ArchitectureDsl } from '../../config';
+import { isUiComponent, isBlueprintUiTarget, blueprintUiComponents, blueprintComponentDecisions, blueprintTargetComponents, selectionShapeIssues, readComponentIndex, readComponentCatalog, componentDependencyPermission, resolveAdmittedModules, AdmittedModules } from './component-assets';
+import { ARCHITECTURE_UNCONFIGURED, relComponentIndex, relComponentCatalog, resolveArchitecture, type ArchitectureDsl } from '../../config';
 import { isChangedView } from './blueprint-views';
 
-/** plan a3c7e9d1 t3：architecture_impact 一条决策一个变化项；change → 条件字段。 */
+/** plan a3c7e9d1 t3：architecture_impact 一条决策一个变化项；change → 条件字段（add_module 的 layer 只在项目启用架构约束时必填）。 */
 export const ARCHITECTURE_IMPACT_FIELDS: Record<string, string[]> = {
   add_module: ['module', 'layer'],
   retire_module: ['module'],
@@ -28,11 +28,12 @@ function validateArchitectureImpacts(
   development: BlueprintRecord | undefined,
   projectRoot: string | undefined,
   admitted: AdmittedModules | undefined,
-  architecture?: ArchitectureDsl,
+  architecture?: ArchitectureDsl | null,
 ): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const decisions = asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions);
-  const layers = projectRoot ? new Set((architecture ?? loadArchitectureDsl(projectRoot)).outer_layers.map(l => l.id)) : undefined;
+  const dsl = projectRoot ? resolveArchitecture(projectRoot, architecture) : undefined;
+  const layers = dsl && new Set(dsl.outer_layers.map(l => l.id));
   decisions.forEach((decision, index) => {
     if (decision.kind !== 'architecture_impact') return;
     const base = `$.decisions_and_gaps.decisions[${index}]`;
@@ -40,18 +41,21 @@ function validateArchitectureImpacts(
     const change = String(decision.change ?? '');
     const fields = ARCHITECTURE_IMPACT_FIELDS[change];
     if (!fields) bad(`change 必须是 ${Object.keys(ARCHITECTURE_IMPACT_FIELDS).join('|')}；一条决策只表达一个变化项。`);
-    for (const field of fields ?? []) if (!nonEmptyString(decision[field])) bad(`${change} 必须有 ${field}。`);
+    for (const field of fields ?? []) {
+      if (field === 'layer' && projectRoot && !layers) continue;
+      if (!nonEmptyString(decision[field])) bad(`${change} 必须有 ${field}。`);
+    }
+    if (change === 'move_module' && projectRoot && !layers) bad(`move_module 改的是模块的逻辑层，而${ARCHITECTURE_UNCONFIGURED}：只搬目录时用源/目标引用和修改范围表达；确要约定逻辑层，先由设计责任方采纳完整的架构约束。`);
     if (change === 'dependency_edge' && !['add', 'remove'].includes(String(decision.direction))) bad('dependency_edge.direction 只能是 add|remove。');
     if (change === 'dsl_other' && asStrings(decision.affected_items).length === 0) bad('dsl_other 必须列出 affected_items。');
     if (!nonEmptyString(decision.rationale)) bad('architecture_impact 必须有 rationale。');
     if (!nonEmptyString(decision.owner) || asStrings(decision.verification_refs).length === 0) bad('architecture_impact 必须有 owner 与 verification_refs。');
     if (development?.evolution_impact === 'verified_unchanged') out.push(issue('blueprint_view_unchanged_masks_change', base, 'verified_unchanged development 不得产生 architecture_impact 决策。'));
-    if (!layers) return;
     for (const field of change === 'add_module' ? ['layer'] : change === 'move_module' ? ['from_layer', 'to_layer'] : []) {
-      if (nonEmptyString(decision[field]) && !layers.has(decision[field])) bad(`${field}=${decision[field]} 不在当前 DSL outer_layers。`);
+      if (layers && nonEmptyString(decision[field]) && !layers.has(decision[field])) bad(`${field}=${decision[field]} 不在当前 DSL outer_layers。`);
     }
     // 退役归位（closure 后从 catalog 删除）是合法终态，只提示核对拼写，不阻断蓝图 / closure 复核。
-    if (change === 'retire_module' && admitted?.catalogOk && nonEmptyString(decision.module) && admitted.modules.get(decision.module) === '') out.push(issue('blueprint_architecture_impact_invalid', base, `retire_module 的 ${decision.module} 已不在 module-catalog：若已按 closure 归位则无需处理，否则核对模块名。`, 'WARN'));
+    if (change === 'retire_module' && admitted?.catalogOk && nonEmptyString(decision.module) && admitted.retired.has(decision.module)) out.push(issue('blueprint_architecture_impact_invalid', base, `retire_module 的 ${decision.module} 已不在 module-catalog：若已按 closure 归位则无需处理，否则核对模块名。`, 'WARN'));
     if (change === 'responsibility_rewrite' && admitted && nonEmptyString(decision.module) && !admitted.modules.has(decision.module)) bad(`responsibility_rewrite 的 ${decision.module} 不是获准模块。`);
   });
   if (projectRoot && admitted && development && isChangedView(development)) {
@@ -66,7 +70,7 @@ function validateArchitectureImpacts(
   return out;
 }
 
-export function validateEvolutionDecisions(blueprint: BlueprintRecord, projectRoot?: string, architecture?: ArchitectureDsl): BlueprintIssue[] {
+export function validateEvolutionDecisions(blueprint: BlueprintRecord, projectRoot?: string, architecture?: ArchitectureDsl | null): BlueprintIssue[] {
   const out: BlueprintIssue[] = [];
   const decisions = asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions);
   const development = asRecords(blueprint.design_views).find(v => v.view_id === 'development');
@@ -118,10 +122,13 @@ export function validateEvolutionDecisions(blueprint: BlueprintRecord, projectRo
       }
       const asset = index?.components.find(c => c.id === decision.component_ref);
       if (decision.component_ref !== undefined && !asset) out.push(issue('blueprint_asset_ref_missing', `${base}.component_ref`, 'component_ref 不在索引内。'));
-      if (asset && node && !componentDependencyAllowed(projectRoot, String(node.module ?? ''), asset.module, admitted?.declared, architecture)) {
-        if (!['open_decision', 'blocker'].includes(String(decision.status))) out.push(issue('blueprint_asset_dependency_illegal', base, '依赖不合法：换选 > plan 声明下沉 > 交设计 owner 依当前请求授权裁决新边；未批准不得施工。'));
+      const permission = asset && node ? componentDependencyPermission(projectRoot, String(node.module ?? ''), asset.module, admitted?.declared, architecture) : undefined;
+      if (permission?.state === 'forbidden' || permission?.state === 'unresolved') {
+        if (!['open_decision', 'blocker'].includes(String(decision.status))) out.push(issue('blueprint_asset_dependency_illegal', base, permission.state === 'unresolved'
+          ? `依赖无法核实：${permission.reason}；先补齐模块归属（module-catalog，或本蓝图 add_module 声明）再选型，不得当作许可。`
+          : `依赖不合法（${permission.reason}）：换选 > plan 声明下沉 > 交设计 owner 依当前请求授权裁决新边；未批准不得施工。`));
         const gap = asRecords(asRecord(blueprint.decisions_and_gaps)?.gaps).find(g => asStrings(g.verification_refs).includes(`decision:${decision.decision_id}`));
-        if (!gap) out.push(issue('blueprint_asset_dependency_gap_missing', base, '非法依赖必须有带 owner/needed_by 的 gap，verification_refs 引用该 decision。'));
+        if (!gap) out.push(issue('blueprint_asset_dependency_gap_missing', base, '不合法或无法核实的依赖必须有带 owner/needed_by 的 gap，verification_refs 引用该 decision。'));
       }
     }
   }

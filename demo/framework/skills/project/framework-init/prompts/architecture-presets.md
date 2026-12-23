@@ -1,33 +1,30 @@
-# 架构 DSL 预设策略
+# 架构约束（可选）
 
-在写入 `framework.config.json` 的 `architecture` 段前，通过 registry **`init.architecture_preset`** + **`init.intra_layer_deps`** 确认；**禁止**对话问卷收集 DSL 字段。
+`framework.config.json` 的 `architecture` 是一整套可选约束：有哪些外层、谁能依赖谁、模块内怎么分层、跨模块从哪个文件导入。没有这个键就是没启用，框架不会代填。模块放在哪个目录、入口文件是什么，由平台和模块卡给出，和它无关。
 
-## 选项 A：参考实例 — 5 外层 + 子层（`preset_5_layer`）
+**只在用户主动要启用或修改时使用本页。** 初始化不为它提问，也不按目录名猜。
 
-- **何时用**：扫描到 `01-Product`～`05-SystemBase` 式目录，或用户明确要「与 harness LEGACY 默认一致」。
-- **怎样做**：S2 选 `init.architecture_preset=preset_5_layer`；将 `` `profile-skill-asset:framework-init/preset_5_layer_sample` `` 解析得到的 `architecture` 合并进 `configWritePayload`（并补全 `project_name`、`paths` 等模板字段）。
-- **同层策略（BLOCKER）**：合并前须 `init.intra_layer_deps` gate；gate=1 等价每层「按默认」。见 [intra-layer-deps-confirm.template.md](../../../../templates/intra-layer-deps-confirm.template.md)。
-- **说明**：`05-SystemBase` 的 sublayer 示例若与工程不符 → **STOP**，改走选项 D 手动编辑 JSON，**不得**在对话改 `members_pattern_or_list`。
+## 启用或修改
 
-## 选项 B：极简三外层（`preset_minimal_3`）
+1. 弄清要约束什么。用户说的话和已有架构文档算依据，目录长得像分层不算。
+2. 按工程里真实的模块起草**整套** `architecture`。它必须完整，缺字段、空分层、引用不存在的层、依赖成环都会报错，不能先写一半。
+3. 把整套内容和影响一起给用户看：现在有哪些代码会违反它，哪些检查以后会不通过。用 registry **`init.architecture_preset`** 确认一次。
+4. 用户采用后写进 `configWritePayload.architecture`，按 [SKILL.md](../SKILL.md) S3 的「逐项执行」写入，写入前会完整校验。用户自己改好了 `framework.config.json` 的，直接重跑初始化，校验相同。
+5. 看现有代码是否符合：在 `framework/harness` 运行 `npm run compile -- --project-root <repo-root> --architecture-only --target <源码文件>`。路径相对工程根，`--target` 可以重复，挑跨模块引用多的文件。
+6. `doc/architecture.md` 写了分层的，同步改。
 
-- **何时用**：新工程、目录简单、希望少层级。
-- **怎样做**：S2 选 `init.architecture_preset=preset_minimal_3`；将 [preset-minimal-3-layer.sample.json](../templates/preset-minimal-3-layer.sample.json) 中的对象作为 `architecture` 段。
-- **同层策略（BLOCKER）**：须 `init.intra_layer_deps` 逐层确认（registry matrix），不得静默代入。
-- **说明**：外层 id 为示例名；若需重命名 → 选项 D 手动编辑 `can_depend_on` 与整图 DAG。
+不再需要约束时，从配置里删掉整个 `architecture` 键再重跑初始化。写成 `null` 或空对象会报错，不等于没启用。
 
-## 选项 C：沿用磁盘已有 architecture（`keep_existing` · UPDATE）
+## 字段
 
-- **何时用**：`framework.config.json` 已存在且 `architecture` 可解析；或 S1 recovered 快照。
-- **怎样做**：S2 选 `keep_existing`；仅经 `init.intra_layer_deps` 确认是否调整同层策略；**不**在对话改外层结构。
+| 字段 | 含义 |
+|------|------|
+| `outer_layers[].id` | 外层名称，模块卡的 `layer` 用它 |
+| `outer_layers[].can_depend_on` | 可以依赖哪些外层，整体不能成环 |
+| `outer_layers[].intra_layer_deps` | 同一外层的模块之间：`forbid` 不能互相导入；`dag` 可以，但不能成环；`sublayer` 再分子层 |
+| `outer_layers[].sublayers[]` | 只在 `sublayer` 时填写，要写全 `id`、`members_pattern_or_list`、`can_depend_on_sublayers` |
+| `module_inner_layers` | 模块内的分层，从被依赖的一端写起，后面的可以导入前面的 |
+| `inner_dependency_direction` | 目前只支持 `upward` |
+| `cross_module_exports_file` | 跨模块只能从这个文件导入 |
 
-## 选项 D：手动编辑后重跑（`manual_edit_stop`）
-
-- **何时用**：A/B/C 均不适用，或需 sublayer / 外层结构超出 preset。
-- **怎样做**：**STOP** 本轮 S3 config 写入；指引 [architecture-manual-edit 指引](../../../../templates/custom-architecture-questionnaire.md)（手工改 `framework.config.json`）；`validateArchitectureDsl` 通过后重跑 UPDATE init。
-
-## 通用约束
-
-- `validateArchitectureDsl`（`framework/harness/config.ts`）必须通过。
-- `inner_dependency_direction` 当前仅支持 `"upward"`。
-- `outer_layers[*].intra_layer_deps` 须来自 `init.intra_layer_deps` gate/matrix 的显式选择（`按默认` / `dag` / `forbid` / `sublayer`）；选 `sublayer` 时 **preset 须已含完整 `sublayers[]`**，否则走选项 D。
+各平台的完整示例取 `` `profile-skill-asset:framework-init/preset_5_layer_sample` ``。示例只说明写法，不是默认值，不要原样写进工程。

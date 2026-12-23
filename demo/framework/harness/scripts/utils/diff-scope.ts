@@ -3,10 +3,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { createHash } from 'crypto';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
-import { loadFrameworkConfig, getOuterLayerIds } from '../../config';
-import { loadCatalog, findModule } from './catalog-parser';
+import { loadFrameworkConfig } from '../../config';
+import { isWithin, readProjectStructure, type ProjectStructure } from './project-structure';
 import { diffChangedFilesWithStatus, readFileAtRef, type StatusDiffEntry } from './git-diff';
-import { parseScope } from './scope-parser';
+import { parseScope, type StatedModules } from './scope-parser';
 import { isInsideProjectRoot, validateProjectRelativePath } from './project-relative-path';
 import type { ContractsSpec, ContextFileEntry, FeatureSpec } from './types';
 import type { ResolvedPhaseInputs } from './capability-resolution';
@@ -15,12 +15,9 @@ import type { ResolvedPhaseInputs } from './capability-resolution';
 // 层级前缀与分类
 // --------------------------------------------------------------------------
 
-/**
- * "架构层级目录前缀"由 framework.config.json 的 outer_layers[].id 推导，
- * 每个 layer id 被追加 "/" 作为顶层目录前缀。
- */
-export function layerDirPrefixes(projectRoot: string): string[] {
-  return getOuterLayerIds(loadFrameworkConfig(projectRoot).architecture).map(id => `${id}/`);
+/** 观察产品变化的目录前缀（含尾随 "/"），来自工程结构；只用于分类，不表示可写。 */
+export function sourceDirPrefixes(projectRoot: string): string[] {
+  return readProjectStructure(projectRoot).sourceRoots.map(toDirPrefix);
 }
 
 export function isUnderLayerDir(relPath: string, prefixes: string[]): boolean {
@@ -70,110 +67,79 @@ function toDirPrefix(p: string): string {
 export interface ModulePrefixResolution {
   /** 已解析出的 in_scope 模块目录前缀（正斜杠、含尾随 /） */
   allowedPrefixes: string[];
-  /** 无法映射到路径前缀的模块名（fail-closed 判定的证据） */
+  /** 找不到或同名多处、无法唯一定位的模块名（fail-closed 判定的证据） */
   unmapped: string[];
   /** moduleName → 目录前缀（已解析成功的模块） */
   prefixByModule: Map<string, string>;
-  /** moduleName → 映射来源描述（contracts / catalog.entry_file / layer-dir） */
-  sources: Map<string, string>;
+  /** 没有采用的声明及原因 */
+  diagnostics: string[];
 }
 
 /**
- * 把 in_scope 模块名解析为目录前缀，三级回退：
- *   1. contracts.yaml modules[].package_path
- *   2. module-catalog.yaml modules[].entry_file 的 dirname（catalog 是模块画像 SSOT）
- *   3. `<layer>/<name>/` 目录在磁盘上真实存在（catalog 有卡片但缺 entry_file 时的
- *      保守回退——目录不存在则不猜，计入 unmapped）
- * 全部失败 → 计入 unmapped，由调用方按 fail-closed 语义处置。
+ * 把模块名解析为目录前缀。位置以工程结构为准（见 project-structure）；`contractsModules` 只作线索：
+ * 可在同名包里指明一个，或给出尚未创建的新模块，不能改写已有包的位置。
+ * 解析不到唯一位置 → 计入 unmapped，由调用方按 fail-closed 语义处置。
  */
 export function resolveModulePathPrefixes(
   projectRoot: string,
   moduleNames: string[],
   contractsModules?: Array<{ name?: string; package_path?: string }>,
 ): ModulePrefixResolution {
-  const allowedPrefixes: string[] = [];
-  const unmapped: string[] = [];
+  const structure = readProjectStructure(projectRoot, { hints: contractsModules });
   const prefixByModule = new Map<string, string>();
-  const sources = new Map<string, string>();
-
-  const addMapping = (name: string, prefix: string, source: string): void => {
-    allowedPrefixes.push(prefix);
-    prefixByModule.set(name, prefix);
-    sources.set(name, source);
-  };
-
-  const contractsByName = new Map<string, string>();
-  for (const mod of contractsModules ?? []) {
-    if (mod?.name && mod.package_path) contractsByName.set(mod.name, mod.package_path);
-  }
-
-  const catalogLoad = loadCatalog(projectRoot);
-  const catalog = catalogLoad.ok ? catalogLoad.catalog : null;
-
+  const unmapped: string[] = [];
   for (const name of moduleNames) {
-    const fromContracts = contractsByName.get(name);
-    if (fromContracts) {
-      addMapping(name, toDirPrefix(fromContracts), `contracts.yaml package_path=${fromContracts}`);
-      continue;
-    }
-
-    const card = catalog ? findModule(catalog, name) : undefined;
-    if (card?.entry_file) {
-      const dir = path.posix.dirname(card.entry_file.replace(/\\/g, '/'));
-      if (dir && dir !== '.') {
-        addMapping(name, toDirPrefix(dir), `catalog entry_file=${card.entry_file}`);
-        continue;
-      }
-    }
-    if (card?.layer) {
-      const guess = `${card.layer}/${name}`;
-      if (fs.existsSync(path.join(projectRoot, guess))) {
-        addMapping(name, toDirPrefix(guess), `layer-dir ${guess}/（磁盘存在性验证）`);
-        continue;
-      }
-    }
-
-    unmapped.push(name);
+    const found = structure.locate(name);
+    if (found.length === 1) prefixByModule.set(name, toDirPrefix(found[0]));
+    else unmapped.push(name);
   }
-
-  return { allowedPrefixes, unmapped, prefixByModule, sources };
+  return { allowedPrefixes: [...new Set(prefixByModule.values())], unmapped, prefixByModule, diagnostics: structure.diagnostics };
 }
 
 /** Project source domains are not the predicted set of modules for one implementation. */
 export function projectImplementationModules(projectRoot: string,
   hints: Array<{ name?: string; package_path?: string }> = []): Array<{ name: string; package_path: string }> {
-  const modules = new Map<string, { name: string; package_path: string }>();
-  const add = (name: string, rel: string): void => {
-    const safe = validateProjectRelativePath(projectRoot, rel, 'implementation module');
-    const physical = fs.existsSync(path.join(projectRoot, safe)) ? fs.realpathSync(path.join(projectRoot, safe)) : path.resolve(projectRoot, safe);
-    const relative = path.relative(fs.realpathSync(projectRoot), physical).split(path.sep).join('/');
-    const identity = process.platform === 'win32' ? relative.toLowerCase() : relative;
-    if (identity === 'framework' || identity.startsWith('framework/')) return;
-    if (!modules.has(safe)) modules.set(safe, { name, package_path: safe });
-  };
-  for (const mod of hints) if (mod.name && mod.package_path) add(mod.name, mod.package_path);
-  for (const prefix of layerDirPrefixes(projectRoot)) {
-    const dir = path.join(projectRoot, prefix);
-    if (!fs.existsSync(dir)) continue;
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      if (entry.isDirectory() && !entry.name.startsWith('.')) add(entry.name, prefix + entry.name);
-    }
-  }
-  return [...modules.values()].sort((a, b) => a.package_path.localeCompare(b.package_path));
+  return readProjectStructure(projectRoot, { hints }).modules;
 }
 
-/** Only a Scope in the original request is an explicit machine-readable restriction. */
+/**
+ * Only a Scope in the original request is an explicit machine-readable restriction. A name it lists that does not
+ * resolve to one package stays unmapped; it never falls back to the whole project.
+ */
 export function resolveImplementationScope(projectRoot: string, feature: string,
   hints: Array<{ name?: string; package_path?: string }> = [], runId?: string, originalRequirement?: string) {
-  const modules = projectImplementationModules(projectRoot, hints);
+  const structure = readProjectStructure(projectRoot, { hints });
   const { collectCurrentRequirementText } = require('./request-intake') as typeof import('./request-intake');
   const requirement = originalRequirement ?? collectCurrentRequirementText(projectRoot, feature,
     loadFrameworkConfig(projectRoot).paths?.features_dir ?? 'doc/features', runId);
-  const explicit = parseScope(requirement).scope;
-  const selected = explicit ? modules.filter(module => explicit.in_scope_modules.includes(module.name)
-    && !explicit.out_of_scope_modules.includes(module.name)) : modules;
-  return { modules, sourcePrefixes: [...new Set([...layerDirPrefixes(projectRoot), ...modules.map(module => toDirPrefix(module.package_path))])], allowedPrefixes: selected.map(module => toDirPrefix(module.package_path)),
-    explicit, requirement };
+  const explicit = requestedScope(requirement);
+  return { ...limitToScope(structure, explicit), modules: structure.modules,
+    sourceRoots: structure.sourceRoots, diagnostics: structure.diagnostics, explicit, requirement };
+}
+
+/** The modules an original request limits itself to. A declaration that is incomplete or unreadable still limits. */
+export function requestedScope(requirement: string): StatedModules | null {
+  return parseScope(requirement).stated ?? null;
+}
+
+/** The part of the project a request leaves open. A package nested in a chosen one belongs to itself. */
+export function limitToScope(structure: ProjectStructure, explicit: StatedModules | null) {
+  const { in_scope_modules: only, out_of_scope_modules: ruledOut }: StatedModules = explicit ?? { out_of_scope_modules: [] };
+  const packages = structure.modules.map(module => module.package_path);
+  const inside = (file: string, roots: readonly string[]): boolean => roots.some(root => isWithin(file, root));
+  const excluded = ruledOut.flatMap(name => structure.locate(name));
+  // The names that decide what may change need a place: the listed modules, or the exclusions when nothing else is written.
+  const unmapped = only ? only.filter(name => structure.locate(name).length !== 1) : ruledOut.filter(name => !structure.locate(name).length);
+  /** Only what is chosen is open. Otherwise everything is, except what is ruled out. */
+  const bounded = !!only || unmapped.length > 0;
+  const chosen = only ? [...new Set(only.filter(name => !unmapped.includes(name)).flatMap(name => structure.locate(name)))].filter(rel => !excluded.includes(rel))
+    : bounded ? [] : [...packages,
+      // Source that no package holds is still this project's: a flat layout has nothing else.
+      ...structure.sourceRoots.filter(root => !packages.some(rel => isWithin(rel, root)))].filter(rel => !inside(rel, excluded));
+  const closed = [...new Set([...excluded.filter(rel => !chosen.some(root => isWithin(root, rel))),
+    ...packages.filter(rel => !chosen.includes(rel) && inside(rel, chosen))])];
+  return { unmapped, bounded, allowedPrefixes: chosen.map(toDirPrefix), excludedPrefixes: closed.map(toDirPrefix),
+    allows: (file: string): boolean => (!bounded || inside(file, chosen)) && !inside(file, closed) };
 }
 
 /** Default to HEAD against current bytes; the frozen run start is a historical reference. */
@@ -249,7 +215,7 @@ export function implementationFiles(projectRoot: string, _feature: string, contr
   const inScope = implementationPathSelector(projectRoot, contracts);
   const reviewRefs = new Set(reviewReferences);
   const modules = implementationPathSelector(projectRoot, undefined, undefined, contracts?.modules);
-  const fallback = !contracts?.files?.length && !contracts?.modules?.length ? layerDirPrefixes(projectRoot) : [];
+  const fallback = !contracts?.files?.length && !contracts?.modules?.length ? sourceDirPrefixes(projectRoot) : [];
   const relevant = (file: string) => explicitReview || inScope(file) || reviewRefs.has(file) || modules(file) || isUnderLayerDir(file, fallback);
 
   const files = new Set(contracts?.files ?? []);
@@ -283,7 +249,7 @@ export function readImplementationReviewChanges(projectRoot: string, feature: st
     const inScope = implementationPathSelector(projectRoot, contracts, options.resolvedInputs, modules);
     const references = new Set(implementationReviewReferences(projectRoot, feature, { featureSpec }));
     const moduleChanges = implementationPathSelector(projectRoot, undefined, undefined, modules);
-    const legacyPrefixes = !contracts?.files?.length && !modules.length ? layerDirPrefixes(projectRoot) : [];
+    const legacyPrefixes = !contracts?.files?.length && !modules.length ? sourceDirPrefixes(projectRoot) : [];
     const scopedHistory = !options.runId && diff.baseRef !== 'HEAD';
     const used = (file: string) => inScope(file) || references.has(file) || isUnderLayerDir(file, legacyPrefixes)
       || scopedHistory && moduleChanges(file);

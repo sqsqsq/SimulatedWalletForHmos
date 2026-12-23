@@ -7,7 +7,7 @@
 
 ## 输入信号采集顺序
 
-对指定模块 `<ModuleName>`（设其物理路径为 `<LAYER_DIR>/<ModuleName>/`），按下列**优先级**采集输入：
+对指定模块 `<ModuleName>`（设其包根为 `<PACKAGE_DIR>/`：先看构建声明，再看已有卡片的 `package_path`，都没有时用实际找到的目录，不按层名去拼），按下列**优先级**采集输入：
 
 ### 1. 架构文档锚点（最高优先级）
 
@@ -17,7 +17,7 @@ Read doc/architecture.md
 
 搜索 `<ModuleName>` 关键字，提取：
 - 该模块的"一句话职责"（通常就在模块清单表格里）
-- 它所处的"层"和"子层"（顶层/中间/底层）
+- 它所处的"层"和"子层"（若文档有写）
 - 它与兄弟模块的依赖关系描述
 
 **如果 architecture.md 里有 `<ModuleName>` 的原文描述**：
@@ -30,7 +30,7 @@ Read doc/architecture.md
 ### 2. 模块 README
 
 ```
-Read <LAYER_DIR>/<ModuleName>/README.md  (若存在)
+Read <PACKAGE_DIR>/README.md  (若存在)
 ```
 
 作为辅锚点，补充 architecture.md 未覆盖的内容。
@@ -38,18 +38,18 @@ Read <LAYER_DIR>/<ModuleName>/README.md  (若存在)
 ### 3. oh-package.json5（必读）
 
 ```
-Read <LAYER_DIR>/<ModuleName>/oh-package.json5
+Read <PACKAGE_DIR>/oh-package.json5
 ```
 
 提取：
 - `name` 字段 → 用来校验 `<ModuleName>` 拼写
-- `dependencies` 字段 → 推断该模块依赖哪些下层模块（辅助判断它属于哪一层）
+- `dependencies` 字段 → 该模块依赖哪些模块（只作事实记录，不能反推它属于哪一层）
 - 模块类型（若有 `module.type`，`entry` → HAP，`har` → HAR；否则看根目录 `build-profile.json5` 里该模块条目）
 
 ### 4. Index.ets（必读）
 
 ```
-Read <LAYER_DIR>/<ModuleName>/Index.ets  (若存在)
+Read <PACKAGE_DIR>/Index.ets  (若存在)
 ```
 
 提取所有 `export { ... }` / `export class X` / `export function y` / `export interface Z`：
@@ -57,11 +57,11 @@ Read <LAYER_DIR>/<ModuleName>/Index.ets  (若存在)
 - 写到 `key_exports` 数组
 - 这些符号本身就是"对外核心能力"的强提示，可以反推 `responsibilities`
 
-**HAP 模块（01-Product）通常没有 Index.ets**，改读 `EntryAbility.ets`，`key_exports` 填 `[]`。
+**HAP 模块通常没有 Index.ets**，改读 `EntryAbility.ets`，`key_exports` 填 `[]`。
 
 ### 5. 目录树（必读，只看结构不看内容）
 
-用 `Glob` / `ls` 列出 `<LAYER_DIR>/<ModuleName>/src/main/ets/` 下**深度 ≤ 3** 的目录结构，识别：
+用 `Glob` / `ls` 列出 `<PACKAGE_DIR>/src/main/ets/` 下**深度 ≤ 3** 的目录结构，识别：
 
 - 有 `shared/` `data/` `domain/` `presentation/` 四层 → 是业务 HAR 模块
 - 有 `pages/` `components/` → Feature 层的 UI 承载模块
@@ -90,13 +90,13 @@ Read <LAYER_DIR>/<ModuleName>/Index.ets  (若存在)
 
 ### `layer`
 
-1. 读取 `framework.config.json > architecture.outer_layers[].id`，得到**合法外层 id 全集**。
-2. 用 `doc/architecture.md` 中该模块所在行 / 依赖说明，对照其物理路径首段目录名（或其他工程约定的定位键），选定**恰好一个**外层 id。
-3. 若在文档与 DSL 中对不上（例如重构中目录尚未迁完），**停下来向用户求证**，禁止猜测或沿用旧仓库习惯叫法。
+`framework.config.json` 没有 `architecture` 时，项目没有启用分层约束：不填，也不要按目录名猜一个；`doc/architecture.md` 对该模块有明确的层次说法时可以照抄。
+
+已启用时必须填 `architecture.outer_layers[].id` 中的一个。依据依次为 `doc/architecture.md` 中该模块的归属说明、模块所在的层目录（层名就是工程顶层目录时）。层名与目录名无关、文档与约束对不上，或匹配到多个时，在草稿里写明缺口并报告给用户，不要猜；不需要修改本 prompt。
 
 ### `sub_layer`
 
-仅当 DSL 中为该外层声明 `sublayers` 或与 `architecture.md` 明示「顶层/中间/底层」时使用；若无则填 `null`。
+仅当架构约束为该外层声明了 `sublayers`，或 `architecture.md` 明示「顶层/中间/底层」时使用；若无则填 `null`。
 
 ### `format`
 
@@ -128,7 +128,7 @@ Read <LAYER_DIR>/<ModuleName>/Index.ets  (若存在)
 3~6 条，每条都要能回答"这个模块**对外**提供什么？**独占**持有什么数据？"：
 
 - 不要写实现细节（"调用了 X 接口"）
-- 不要写通用技术能力（"提供日志"← 这是 05 层的事）
+- 不要写通用技术能力（"提供日志"← 这是基础能力模块的事）
 - 要写对外契约（"提供 TaskRepository：统一草稿 CRUD 与最近一次提交状态缓存"）
 
 ### `NOT_responsible_for`（**最重要的字段**）
@@ -203,8 +203,12 @@ for each term in typical_business_terms:
 
 ### `entry_file`
 
-- HAP → `01-Product/<ModuleName>/src/main/ets/entryability/EntryAbility.ets`（或该工程实际路径）
-- HAR → `<LAYER_DIR>/<ModuleName>/src/main/ets/Index.ets`
+- HAP → `<PACKAGE_DIR>/src/main/ets/entryability/EntryAbility.ets`（或该工程实际路径）
+- HAR → `<PACKAGE_DIR>/src/main/ets/Index.ets`
+
+### `package_path`（可选）
+
+包根的工程相对路径。构建声明已给出位置时不填；没有可用声明，或同名包需要指明是哪一个时才写。只写实际存在的包根，不用层名、入口文件的父目录去推。
 
 ---
 

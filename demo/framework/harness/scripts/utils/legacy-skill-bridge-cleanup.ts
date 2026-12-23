@@ -72,6 +72,8 @@ export interface LegacySkillBridgeCleanupOptions {
   mode: InitMode;
   config: FrameworkConfig;
   backupSession?: BackupSession;
+  /** 只列出会动哪些，不写盘 */
+  dryRun?: boolean;
 }
 
 export interface LegacySkillBridgePath {
@@ -260,6 +262,10 @@ export function applyLegacySkillBridgeCleanup(
   for (const entry of collectLegacySkillBridgePaths(opts)) {
     const absPath = assertSafeProjectRelativePath(opts.projectRoot, entry.relPosix);
     if (!matchesLegacyArtifact(entry, absPath)) continue;
+    if (opts.dryRun) {
+      cleaned.push({ path: entry.relPosix, kind: 'legacy_skill_bridge', adapter: entry.adapter, legacy_id: entry.legacyId });
+      continue;
+    }
 
     if (session) {
       backupRelDir = ensureBackupDir(opts.projectRoot, session);

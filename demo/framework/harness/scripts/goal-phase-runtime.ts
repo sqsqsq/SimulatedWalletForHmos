@@ -62,7 +62,7 @@ import { writeCanonicalComponentClosure } from './check-component-closure';
 import { isInitialDesignManifest,loadGoalRunManifestFromRun,hasBuildInstallVerificationPhase,verificationInstallSwitchPresent,type InitialDesignGoalManifest,type GoalRunManifest } from './utils/goal-manifest';
 import { loadCanonicalBlueprint,componentBlueprintPath } from './utils/component-blueprint-path';
 import { stableAddressIndex } from './utils/blueprint-addressing';
-import { asRecord } from './utils/component-blueprint-model';
+import { asRecord, asRecords } from './utils/component-blueprint-model';
 import { blueprintReviewPath,materializeBlueprintReview,verifiedBlueprintReviewPreimage } from './utils/blueprint-review-materialization';
 import {
 REQUEST_EXPECTATIONS_PHASE,DESIGN_COMPARISON_PHASE,independentRequestSources,independentExpectationsInstruction,independentExpectationProblems,
@@ -112,6 +112,8 @@ import { deliveryToolExclusions, isProductTarget, namedRequestPaths, readInstall
 import { phaseRequiresDevice } from './utils/phase-device-requirement';
 import type { ToolSubject } from './utils/work-unit-tools';
 import { requestBuildInputRoots } from './utils/request-execution-inputs';
+import { readProjectStructure } from './utils/project-structure';
+import { limitToScope, requestedScope } from './utils/diff-scope';
 import { collectDeviceScopeIds, collectUnitScopeIds } from './utils/acceptance-layering';
 import { BlueprintContentError, selectBlueprintRequestContent, selectBlueprintSkillContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
@@ -202,15 +204,6 @@ import { capturePhaseInvocationSnapshot, classifyPhaseInvocationChanges, phaseWr
 // plan f4c8d2b7 t6：ut 阶段 prompt 注入机器产物格式契约（路径解析自 skill-assets SSOT）
 import { renderUtFormatContractLines } from './utils/ut-template-paths';
 
-/** 产品源码层目录（architecture.outer_layers）——快照范围；配置不可读 → 空集（消费点 fail-closed） */
-function productLayerDirsOf(projectRoot: string): string[] {
-  try {
-    return (loadFrameworkConfig(projectRoot).architecture?.outer_layers ?? []).map(l => l.id);
-  } catch {
-    return [];
-  }
-}
-
 /**
  * A single result the user asked to have delivered, without naming files, writes the product layer minus protected
  * paths; a CU, a verification-only or design-only request and one that names its files keep the original boundary
@@ -241,10 +234,20 @@ function workUnitControlPaths(projectRoot: string): string[] {
     ...agentInstructionFiles, ...(configuredBundle ? [configuredBundle] : [])];
 }
 
-function authorRequestPaths(projectRoot: string, text: string) {
+/** The paths a request names for its author, and what its Scope leaves open. The design may place a module that does not exist yet. */
+function authorRequestPaths(projectRoot: string, frameworkRoot: string, text: string, blueprintId: string) {
   const named = [...namedRequestPaths(projectRoot, text)];
-  return { excluded: named.filter(([, item]) => item.write === 'excluded').map(([file]) => file),
-    only: named.filter(([, item]) => item.write === 'only').map(([file]) => file) };
+  const stated = requestedScope(text);
+  const designedModules = () => {
+    try {
+      return asRecords(selectBlueprintRequestContent(loadCanonicalBlueprint(projectRoot, blueprintId).blueprint,
+        () => { /* Unreadable design content names no place. */ }).contracts?.modules);
+    } catch { return []; }
+  };
+  const scope = stated && limitToScope(readProjectStructure(projectRoot, { frameworkRoot, hints: designedModules() }), stated);
+  return { excluded: [...named.filter(([, item]) => item.write === 'excluded').map(([file]) => file),
+    ...(scope?.excludedPrefixes ?? []).map(dir => dir.replace(/\/$/, ''))],
+  only: named.filter(([, item]) => item.write === 'only').map(([file]) => file), scope };
 }
 
 interface BacktrackProcessLocations {
@@ -2566,7 +2569,8 @@ export class GoalPhaseRuntime {
     const source = argv.manifest ? loadGoalManifestFile(String(argv.manifest), projectRoot) : prior ?? undefined;
     const { adapter, pin } = resolveDesignLaunchModel(argv, projectRoot, source);
     if (argv['dry-run']) {
-      console.log(JSON.stringify({ ...next, adapter, ...(pin ? { adapter_model_pin: pin } : {}) }, null, 2));
+      const adapter_model_pin = freezeModelPin(pin, projectRoot);
+      console.log(JSON.stringify({ ...next, adapter, ...(adapter_model_pin ? { adapter_model_pin } : {}) }, null, 2));
       return 0;
     }
     const prepared = prepareInitialDesignRun({ projectRoot, frameworkRoot, feature, adapter, requirement,
@@ -3474,8 +3478,8 @@ ${handback}` : instruction,
           try { boundBlueprint = initialDesignRevisionBound(projectRoot, manifest.feature, asRecord(YAML.parse(beforeBlueprint))?.revision); }
           catch (error) { if (!(error instanceof YAML.YAMLParseError)) throw error; }
         }
-        const userPaths = authorRequestPaths(projectRoot, (observed.request?.prepared.intake?.user_messages ?? []).map(message => message.text)
-          .concat(manifest.requirement ?? '').join('\n'));
+        const userPaths = authorRequestPaths(projectRoot, frameworkRoot, (observed.request?.prepared.intake?.user_messages ?? []).map(message => message.text)
+          .concat(manifest.requirement ?? '').join('\n'), path.basename(path.dirname(path.dirname(observed.blueprintPath))));
         let originalFiles = (manifest.requirement_source_files ?? []).map(file => file.split('#', 1)[0]);
         try { originalFiles = [...new Set([...originalFiles, ...requestSourceFiles(projectRoot, independentRequestSources(projectRoot, manifest))])]; }
         catch { /* Explicitly recorded sources still remain protected if broader intake cannot currently be read. */ }
@@ -4239,9 +4243,9 @@ ${handback}` : instruction,
     const phases = original?.initial_design.requested_phases ?? scope?.phase_chain ?? manifest.phase_chain ?? [];
     const userTexts = sources?.flatMap(source => !source.continuation && source.text ? [source.text] : []);
     const userText = userTexts?.join('\n') ?? (original ?? manifest).requirement ?? '';
-    const userPaths = authorRequestPaths(projectRoot, userText);
+    const userPaths = authorRequestPaths(projectRoot, frameworkRoot, userText, rootName);
     const continuationText = sources?.flatMap(source => source.continuation && source.text ? [source.text] : []).join('\n');
-    if (continuationText) userPaths.excluded.push(...authorRequestPaths(projectRoot, continuationText).excluded);
+    if (continuationText) userPaths.excluded.push(...authorRequestPaths(projectRoot, frameworkRoot, continuationText, rootName).excluded);
     // A verification-only queue can belong to a delivery whose implementation is already satisfied or temporarily blocked.
     const completionPhases = scope ? executionCompletionPhases(scope) : phases;
     const verifyOnly = combination || (completionPhases.length > 0
@@ -4256,27 +4260,42 @@ ${handback}` : instruction,
     const installedTarget = verifyInstalled ? readInstalledVerificationTarget([original.requirement ?? '', ...userTexts ?? []]) : undefined;
     const repairAuthorized = !verifyOnly;
     const intake = request?.intake;
-    const productRoots = requestBuildInputRoots(projectRoot, frameworkRoot).map(rel);
-    const layerDirs = [...new Set([...productLayerDirsOf(projectRoot).map(rel), ...productRoots.filter(file =>
-      fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isDirectory())])];
+    const structure = readProjectStructure(projectRoot, { frameworkRoot });
+    const productRoots = requestBuildInputRoots(projectRoot, frameworkRoot, structure).map(rel);
+    // Exclusions on their own are paths the user ruled out; only what a Scope opens also bounds everything else.
+    const limited = userPaths.scope, scoped = limited?.bounded ? limited : undefined;
+    if (scoped && (scoped.unmapped.length || !scoped.allowedPrefixes.length)) {
+      const places = scoped.unmapped.map(name => `${name}（${structure.locate(name).join('、') || '未找到'}）`).join('；');
+      return { status: 'wait' as const, detail: `原请求的 Scope 限定了模块，但${places ? `${places} 在工程中没有唯一位置` : '其声明不可读或没有留下可改的模块'}。请更正 Scope，或在设计契约、模块卡写明 package_path 后重派；此前不放开其它目录。` };
+    }
+    // What the build reads (productRoots) takes part in the candidate and its evidence; that alone opens nothing for writing.
+    const sourceDirs = (scoped?.allowedPrefixes ?? structure.sourceRoots).map(rel);
+    // A whole delivery may adjust the project's own build files, never the config that says which directories are product.
+    const deliveryRoots = productRoots.filter(file => file !== 'framework.config.json');
     const comparable = (file: string) => process.platform === 'win32' ? file.toLowerCase() : file;
     const pathWithin = (file: string, parent: string) => comparable(file) === comparable(parent) || comparable(file).startsWith(comparable(parent) + '/');
     const positiveTargets = (intake?.targets ?? []).map(rel).filter(file => !userPaths.excluded.some(excluded => pathWithin(file, excluded)));
     const explicitlyNamed = [...new Set([...intake?.explicit_targets ?? [], ...positiveTargets, ...userPaths.only].map(rel))];
-    const released = releasesProductLayer({ unit: !!unit, original: !!original, verifyOnly, phases,
+    const wholeDelivery = releasesProductLayer({ unit: !!unit, original: !!original, verifyOnly, phases,
       intake: { ...intake, targets: explicitlyNamed } });
+    const released = wholeDelivery && !scoped;
     const unrestrictedDelivery = released ? { requirementsRoot: relFeaturesDir(projectRoot), currentRequirement: rel(featureDir(projectRoot, manifest.feature)) } : undefined;
     const previous = unit && history().find(event => event.type === 'agent_invoke_start' && event.phase === CONSTRUCTION_AUTHOR && !!event.invoke_id);
     const allocated = previous && readExecutionRequestOriginal(runDir, previous.invoke_id)?.request.write_boundary?.domains
       .filter(domain => domain.kind === 'source' && domain.source === 'current authorized work unit').map(domain => domain.path);
     const scopedUnit = allocated ?? unitRoots.map(rel).filter(file => productRoots.some(root => pathWithin(file, root))
-      || isProductTarget(projectRoot, frameworkRoot, file, explicitlyNamed));
+      || isProductTarget(projectRoot, frameworkRoot, file, explicitlyNamed, structure));
     const explicitTestWrites = !unit && !verifyOnly && request ? initialRequestTestWrites(projectRoot, frameworkRoot, request).map(rel) : [];
-    const requested = unit ? scopedUnit : verifyOnly ? explicitlyNamed.length ? explicitlyNamed : layerDirs
-      : released ? [...layerDirs, ...productRoots] : observation ? initialRequestWriteTargets(projectRoot, frameworkRoot, observation, explicitTestWrites) : [...positiveTargets, ...layerDirs];
-    const limits = userPaths.only.length ? userPaths.only : explicitlyNamed;
-    const targetFiles = [...new Set([...requested.map(rel), ...unit ? [] : userPaths.only].flatMap(file => !limits.length ? [file]
-      : limits.flatMap(limit => pathWithin(file, limit) ? [file] : pathWithin(limit, file) ? [limit] : [])))];
+    const requested = unit ? scopedUnit : verifyOnly ? explicitlyNamed.length ? explicitlyNamed : sourceDirs
+      : released ? [...sourceDirs, ...deliveryRoots] : wholeDelivery ? sourceDirs
+        : observation ? initialRequestWriteTargets(projectRoot, frameworkRoot, observation, explicitTestWrites) : [...positiveTargets, ...sourceDirs];
+    const limits = userPaths.only.length ? userPaths.only : explicitlyNamed.length ? explicitlyNamed : scoped ? sourceDirs : [];
+    const within = (files: string[], bounds: string[]) => !bounds.length ? files
+      : files.flatMap(file => bounds.flatMap(bound => pathWithin(file, bound) ? [file] : pathWithin(bound, file) ? [bound] : []));
+    const targetFiles = [...new Set(within(within([...requested.map(rel), ...unit ? [] : userPaths.only], limits), scoped ? sourceDirs : []))];
+    if (limited && unit && !verifyOnly && scopedUnit.length && !targetFiles.some(file => !userPaths.excluded.some(excluded => pathWithin(file, excluded)))) {
+      return { status: 'wait' as const, detail: `当前 CU 登记的改动位置（${unitRoots.join('、')}）都不在原请求 Scope 许可的模块内。请修订 CU，或更正 Scope 后重派。` };
+    }
     const direct = !verifyOnly && observation?.request?.frame === 'trivial';
     const execution = workUnitExecutionInputs(manifest, undefined, projectRoot);
     const currentProjection = () => {
@@ -4351,10 +4370,10 @@ ${handback}` : instruction,
     // A request that asks for UT gives the author its test files (user ruling 2026-12-08); derived per launch, outside the authority basis.
     // A released single result already holds its test locations inside the product layer.
     const mandatory = requiredTools();
-    const testWrites = released || verifyOnly || !mandatory.includes('ut') ? [] : explicitTestWrites.length
-      ? explicitTestWrites.filter(file => !protectedPaths.some(protectedPath => pathWithin(file, protectedPath))
-        && (!userPaths.only.length || userPaths.only.some(limit => pathWithin(file, limit)))).map(file => ({ path: file, match: 'exact' as const }))
-      : userPaths.only.length ? [] : requestedUnitTestWrites(projectRoot, frameworkRoot, unitModules(), isTest, mandatory);
+    const testWrites = (released || verifyOnly || !mandatory.includes('ut') ? [] : explicitTestWrites.length
+      ? explicitTestWrites.filter(file => !userPaths.only.length || userPaths.only.some(limit => pathWithin(file, limit))).map(file => ({ path: file, match: 'exact' as const }))
+      : userPaths.only.length ? [] : requestedUnitTestWrites(projectRoot, frameworkRoot, unitModules(), isTest, mandatory))
+      .filter(item => !protectedPaths.some(protectedPath => pathWithin(item.path, protectedPath)) && (!scoped || sourceDirs.some(dir => pathWithin(item.path, dir))));
     const testOnly = /(?:只|仅)(?:需|允许)?\s*(?:运行|执行|跑|测试|核验|验证)|\b(?:only\s+(?:run|execute|test|verify)|(?:run|execute|test|verify)\s+only)\b/iu;
     const testOnlyClauses = userText.split(/[。！？；;!?\r\n]/u).flatMap(clause => {
       const limit = testOnly.exec(clause);
@@ -4479,7 +4498,7 @@ ${handback}` : instruction,
             ...(author ? { observeNewPaths: !limits.length, observedWritePaths: derivedWrites,
               excludedWritePaths: [manifest.report_dir, relFeatureFile(projectRoot, manifest.feature, 'goal-runs')],
               unrestrictedDelivery } : {}),
-            domains: author ? constructionAuthorDomains(projectRoot, label, writeTargets, layerDirs, testWrites, unrestrictedDelivery?.requirementsRoot) : [],
+            domains: author ? constructionAuthorDomains(projectRoot, label, writeTargets, sourceDirs, testWrites, unrestrictedDelivery?.requirementsRoot) : [],
           };
           const snapshotOptions = { wholeProject: true, runtimeExcluded, includeFiles: immutableInputPaths, strictRead: true };
           const pre = capturePhaseInvocationSnapshot(resolution, snapshotOptions);

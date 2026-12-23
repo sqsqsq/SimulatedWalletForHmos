@@ -55,8 +55,8 @@ term:
   # **必须**是 doc/module-catalog.yaml 中存在的模块名
   canonical_module: "<ModuleName>"
 
-  # 必须与 catalog[canonical_module].layer 一致
-  owner_layer: "01-Product | 02-Feature | 03-CommonBusiness | 04-BusinessBase | 05-SystemBase"
+  # 与 catalog[canonical_module].layer 一致；卡片没有写层时删掉本行
+  owner_layer: "<outer_layer_id>"
 
   # 同义词 / 别名（如"工作台"和"首页入口壳"）
   aliases: []

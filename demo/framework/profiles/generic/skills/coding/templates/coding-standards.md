@@ -4,7 +4,8 @@
 
 ## 必读 SSOT
 
-- 模块边界与依赖方向：**只承认** `framework.config.json > architecture` 与 `doc/architecture.md`。
+- 模块边界：构建声明、模块卡（`doc/module-catalog.yaml`）与 `doc/architecture.md`。
+- 依赖方向：**只承认** `framework.config.json > architecture`；没有声明时项目未启用分层约束，下面三条不适用，不自行假设分层。
 - 宿主语言、lint、产物扩展名、coding overlay：以切换到目标 profile（如 `hmos-app`）后的 addendum + `phase-rules-overlays` 为准。
 
 ## 最小约定

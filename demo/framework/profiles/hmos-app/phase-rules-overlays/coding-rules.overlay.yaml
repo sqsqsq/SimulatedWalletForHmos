@@ -15,7 +15,7 @@
 
 phase: coding
 version: "1.0"
-applies_to: "{layer_dir}/{ModuleName}/src/main/ets/**/*.ets"
+applies_to: "{package_path}/src/main/ets/**/*.ets"
 
 # --------------------------------------------------------------------------
 # 结构约束 — 脚本 Harness 可自动检测
@@ -36,11 +36,13 @@ structure_checks:
       architecture.module_inner_layers 声明的依赖方向（upward：索引大的层
       可依赖索引小的层，反之禁止）。实例工程通过修改 module_inner_layers
       来调整层集合与顺序；framework 本身不认识具体层名。
+      有源码没能分析、或引用去向说不出来时报「无法判定」（WARN）并列出文件；
+      没有 architecture 时本项报「未启用」。两种情况都不算核验通过。
     severity: BLOCKER
     rule:
       source: "framework.config.json > architecture.module_inner_layers"
       for_each_file:
-        layer: "infer_from_path"
+        layer: "directory_inside_module_package"
         imports: "extract_import_paths"
         forbidden: "derived_from_dsl"
 
@@ -48,15 +50,19 @@ structure_checks:
     description: >
       模块间 import 必须遵循 framework.config.json 中
       architecture.outer_layers[].can_depend_on 声明的许可矩阵；同层内
-      依赖按 intra_layer_deps 模式（forbid / dag / sublayer）裁决。
+      依赖按 intra_layer_deps 模式（forbid / dag / sublayer）裁决，dag 沿真实
+      引用查回路。每条引用（import / export … from、require、import()）先认出
+      两端的模块，再查模块卡写明的 layer。源码没能分析、端点或层不明、同层 dag
+      走到的模块引用没有全部查清时报「无法判定」（WARN）并列出文件；
+      没有 architecture 时本项报「未启用」。两种情况都不算核验通过。
       framework 只在启动时校验元规则（DAG、无自指、引用已声明层），
       具体层名由实例工程声明。
     severity: BLOCKER
     rule:
       source: "framework.config.json > architecture.outer_layers"
       for_each_import:
-        source_module: "infer_from_file_path"
-        target_module: "infer_from_import_path"
+        source_module: "package_that_holds_the_file"
+        target_module: "package_that_holds_the_resolved_import"
         validate: "layer_dependency_matrix_from_dsl"
 
   no_hardcoded_strings:
@@ -78,35 +84,36 @@ structure_checks:
 
   har_index_export:
     description: >
-      每个 HAR / HSP 库模块必须存在由 framework.config.json 的
-      architecture.cross_module_exports_file 声明的跨模块导出入口文件
-      （实例默认通常为 index.ets）。入口物理路径以各模块 oh-package.json5 的
-      main 字段为准（可为模块根 index.ets 或 src/main/ets/index.ets 等）；
-      文件名 stem 须与 cross_module_exports_file 一致（大小写不敏感）。
+      每个 HAR / HSP 库模块必须存在跨模块导出入口文件。入口物理路径以各模块
+      oh-package.json5 的 main 字段为准（可为模块根 index.ets 或
+      src/main/ets/index.ets 等）；没有 main 时按平台缺省 index.ets 查找。
+      项目启用架构约束时，文件名 stem 须与
+      architecture.cross_module_exports_file 一致（大小写不敏感）。
       对外暴露的 class/interface/function 应在该文件中 export。
     severity: BLOCKER
     rule:
-      source: "framework.config.json > architecture.cross_module_exports_file"
+      source: "oh-package.json5 > main; framework.config.json > architecture.cross_module_exports_file"
       for_each_har_module:
-        expect_file_exists: "$cross_module_exports_file"
+        expect_file_exists: "$module_entry_file"
         validate: "public_api_exported"
 
   module_config_registered:
     description: >
       每个新增模块必须在根目录 build-profile.json5 的 modules[] 中注册，
-      srcPath 使用层目录前缀格式（如 "./05-SystemBase/CommFunc"）
+      srcPath 写该模块的实际目录（如 "./packages/checkout" 或 "./05-SystemBase/CommFunc"）
     severity: BLOCKER
     rule:
       source: "plan.md > 模块变更摘要"
       filter: 'change_type in ["新增"]'
       validate:
         - "build_profile_has_entry"
-        - src_path_format: "./{layer_dir}/{ModuleName}"
+        - src_path_format: "./{module_package_path}"
 
   oh_package_dependencies:
     description: >
-      模块的 oh-package.json5 中声明的依赖必须与五层架构依赖规则一致，
-      依赖路径使用层目录相对路径。Harness 匹配时除模块名外，亦认可
+      模块的 oh-package.json5 必须声明契约中的模块依赖，file: 路径指向目标
+      模块的实际目录（依赖方向由 inter_module_dependency 核对）。
+      Harness 匹配时除模块名外，亦认可
       ohpm 包名（如 @wallet/common-functions）与 file: 相对路径指向
       目标模块目录的声明。
     severity: BLOCKER
@@ -114,10 +121,10 @@ structure_checks:
       for_each_module:
         file: "oh-package.json5"
         validate:
-          - "dependencies_match_layer_rules"
+          - "contract_dependencies_declared"
           - path_format_any_of:
-              - "file:../{layer_dir}/{ModuleName}"
-              - "file:./{layer_dir}/{ModuleName}"
+              - "file:../{module_package_path}"
+              - "file:./{module_package_path}"
 
   page_registration:
     description: >

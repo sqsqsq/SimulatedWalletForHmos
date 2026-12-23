@@ -39,6 +39,8 @@ cd <repo-root> && node framework/harness/scripts/render-agents-md.mjs \
   --no-instance-bridge
 ```
 
+入口文件只更新 Maison 标记的段落，其余内容保留。旧入口没有标记、又对不上旧发布件的模板时不写文件，退出码为 1，并给出差异。
+
 使用 `--all-materialized-adapters` 时只读项目级 `materialized_adapters[]`，为所有 adapter 刷新桥接；
 不读取个人 `agent_adapter`。入口只物化启用且已登记插件的 `provides.skills` 路径映射。与内置 slash/跳板
 同名时用 **`ext-` 前缀** + stderr 告警。

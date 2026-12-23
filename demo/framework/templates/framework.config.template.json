@@ -4,21 +4,21 @@
     "source": "framework/templates/framework.config.template.json",
     "consumed_by": [
       "framework/skills/project/framework-init/SKILL.md",
-      "framework/harness/config.ts (loadFrameworkConfig / validateArchitectureDsl)"
+      "framework/harness/config.ts (loadFrameworkConfig / readArchitectureDsl)"
     ],
     "field_notes": {
       "schema_version": "模板顶层 schema_version；与 framework/specs/framework.config.schema.json 对齐，当前为 \"1.1\"；由 config-builder 写盘时注入，勿在 S2 configWritePayload 手写。",
       "active_workflow": "workflow id，指向 framework/workflows/<id>.workflow.yaml；默认 \"obligation-driven\"。",
       "lifecycle_hooks_enabled": "布尔；false 时 harness-runner 跳过 lifecycle hook 派发（框架/profile/extension 三层均不执行）。",
-      "project_name": "项目名；初始化 Skill 从 oh-package.json5 的 name 字段推断，缺失时回退到仓库目录名。",
+      "project_name": "项目名；初始化时从平台标志文件或 package.json 的 name 读取，都没有则用工程目录名。",
       "project_type": "枚举：\"app\" | \"atomic_service\"。阶段 7 仅作扩展位预留——\"atomic_service\" 合法但不触发差异化规则；未来议题（首包大小、分包、免安装入口等）落地路线见 framework/docs/atomic-service-roadmap.md。",
       "project_profile": "工程类型模板，与 agent_adapter 正交。`name` 对应 `framework/profiles/<name>/`（如 hmos-app、generic）。可选 `sub_variant`（如与鸿蒙元服务对齐的 element-service）。未在 JSON 中声明时由 config 归一为 `{ \"name\": \"hmos-app\" }`。",
-      "agent_adapter": "合法值为 `framework/agents/` 下某子目录名（该目录须含 `adapter.yaml` 的 `adapter_name`）。一次只能激活一个；切换需由初始化 Skill 走 UPDATE 模式；各目录含义见 framework/agents/README.md。",
-      "architecture": "架构 DSL；字段语义与元规则见 framework/harness/config.ts 的 ArchitectureDsl + validateArchitectureDsl。",
+      "agent_adapter": "合法值为 `framework/agents/` 下某子目录名（该目录须含 `adapter.yaml` 的 `adapter_name`）。个人设置，记在各自的 framework.local.json；写在团队配置里的旧值由初始化移过去。团队生成哪些客户端入口由 materialized_adapters 决定。各目录含义见 framework/agents/README.md。",
+      "architecture": "可选的架构约束。省略整个键 = 未启用，框架不会代填任何分层；写出就必须完整有效（outer_layers / module_inner_layers / cross_module_exports_file），null、空对象或缺字段都是配置错误。字段语义见 framework/harness/config.ts 的 ArchitectureDsl + readArchitectureDsl；写法与示例见 framework/skills/project/framework-init/prompts/architecture-presets.md。",
       "architecture.outer_layers[].intra_layer_deps": "枚举：\"forbid\" | \"dag\" | \"sublayer\"。\"sublayer\" 时必须填 sublayers 子数组。",
       "architecture.module_inner_layers": "模块内层名数组；索引小的层可被索引大的层 import（upward 方向）。",
       "architecture.inner_dependency_direction": "当前版本仅支持 \"upward\"。",
-      "architecture.cross_module_exports_file": "跨模块唯一合法导出入口文件名，默认 \"index.ets\"。",
+      "architecture.cross_module_exports_file": "跨模块唯一合法导出入口文件名，例如 \"index.ets\"；没有默认值。",
       "paths": "各产物路径，均相对于实例工程根。初始化 Skill 不鼓励偏离默认值，除非实例已有既定目录结构。",
       "paths.conventions": "可选工程惯例知识资产；默认 doc/conventions.md。文件存在即启用；仅由 /conventions-bootstrap 创建，UPDATE-keep 不回填。",
       "paths.extension_dir": "实例业务扩展根目录，保存宿主清单和各插件子目录；默认 \"doc/extensions\"。详见 framework/docs/concepts/extensibility.md。",
@@ -65,19 +65,6 @@
     "sub_variant": "app"
   },
   "materialized_adapters": ["claude", "cursor"],
-
-  "architecture": {
-    "outer_layers": [
-      {
-        "id": "<outer-layer-id>",
-        "can_depend_on": [],
-        "intra_layer_deps": "forbid"
-      }
-    ],
-    "module_inner_layers": ["shared", "data", "domain", "presentation"],
-    "inner_dependency_direction": "upward",
-    "cross_module_exports_file": "index.ets"
-  },
 
   "paths": {
     "features_dir": "doc/features",

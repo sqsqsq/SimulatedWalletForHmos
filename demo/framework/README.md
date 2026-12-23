@@ -10,15 +10,17 @@ AgentMaison 帮助 AI 在你的工程里完成软件需求。你可以交给它�
 
 ## 第一次接入
 
-1. 将经过校验的 AgentMaison 发布 ZIP 解压到工程根目录。包里已包含 `framework/`，解压后应能看到 `framework/skills/` 和 `framework/harness/`。已有旧版时先按[升级指南](MIGRATION.md)处理。
-2. 用 AI 客户端打开**工程根目录**，在对话中发送下面这句话。
+1. 取得 AgentMaison 发布 ZIP 和同批的 `framework-<版本>.manifest.json`，把 ZIP 解压到工程之外的一个空目录。已有旧版时先看[升级指南](MIGRATION.md)。
+2. 用 AI 客户端打开**工程根目录**，把下面这句话里的三个位置换成实际路径后发送。
 
-   > 请阅读并执行 `framework/skills/project/framework-init/SKILL.md`，先说明将为这个工程生成或修改哪些文件。
+   > 请阅读并执行 `<解压目录>/framework/skills/project/framework-init/SKILL.md`，用 `<ZIP 路径>` 和 `<清单路径>` 把它接入当前工程，先说明将生成或修改哪些文件。
 
-3. 确认工程类型、客户端和写入范围。初始化会生成或更新 `framework.config.json`、`doc/` 下的项目资料和客户端入口。查看摘要中的依赖安装和项目检查结果。需要手动安装 Maison 运行依赖时，只在 `framework/harness/` 下执行 `npm install`。
+3. 说明团队使用哪些客户端，确认写入范围。工程类型和名称能从工程里认出来时不用回答。初始化会生成 `framework.config.json`、`doc/` 下的最小资料骨架和客户端入口，已有内容保留。查看摘要中的依赖安装和项目检查结果。需要手动安装 Maison 运行依赖时，只在 `framework/harness/` 下执行 `npm install`。
 4. 试着说“只编译工程，失败时给出第一处错误，不改代码”。核对返回的工程、命令和结果。
 
 目前提供 `hmos-app` 和 `generic` 两种[工程配置](profiles/README.md)。工程配置决定可用的构建和测试能力，[客户端适配器](agents/README.md)决定怎样调用 Skill、怎样接续会话。项目自身的工具链需要另外准备。
+
+团队要自己开发平台、构建内部使用的 Framework 时，用同批的开发包 `framework-devkit-<版本>.zip`，步骤见包内 `DEVKIT.md`。只在工程里使用 Maison 不需要它。
 
 如果想从命令行核对编译结果，在工程根目录执行下面的命令。将占位符替换为工程根目录的绝对路径。
 

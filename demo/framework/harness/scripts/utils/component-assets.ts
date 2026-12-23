@@ -1,10 +1,11 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
-import { ArchitectureDsl, componentIndexPath, componentCatalogPath, loadFrameworkConfig, loadArchitectureDsl, isOuterDepAllowed, isIntraLayerDepAllowed } from '../../config';
+import { ArchitectureDsl, DependencyPermission, componentIndexPath, componentCatalogPath, loadFrameworkConfig, loadArchitectureDsl, moduleDependencyPermission, resolveArchitecture } from '../../config';
 import { loadResolvedProfile } from '../../profile-loader';
 import { tryLoadProfileHarnessModule } from '../../profile-host-loader';
 import { ModuleCard, loadCatalog } from './catalog-parser';
+import { readProjectStructure, type ProjectStructure } from './project-structure';
 import { validateProjectRelativePath } from './project-relative-path';
 import { asRecord, asRecords, asStrings, nonEmptyString, type BlueprintRecord } from './component-blueprint-model';
 
@@ -66,7 +67,7 @@ export interface CuratedComponent {
 export interface ComponentCatalog { schema_version: '1.0'; components: CuratedComponent[] }
 export type SourceReader = (relativePath: string) => string | null;
 export interface ComponentScan { index: ComponentIndex; warnings: string[]; exportFiles: Map<string, string> }
-export type ComponentExtractor = (root: string, card: ModuleCard, arch: ArchitectureDsl, read?: SourceReader) => { components: ComponentAsset[]; warnings: string[]; exportFile: string };
+export type ComponentExtractor = (root: string, card: ModuleCard & { package_path: string }, arch: ArchitectureDsl | undefined, read?: SourceReader) => { components: ComponentAsset[]; warnings: string[]; exportFile: string };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -177,6 +178,15 @@ export function selectionShapeIssues(value: unknown): string[] {
   return errors;
 }
 
+/** The one place a component module lives; its IDs are relative to it. */
+function componentPackage(structure: ProjectStructure, card: ModuleCard): string {
+  const places = structure.locate(card.name);
+  // An index is a record and can outlive the directory it describes: a card that names only its layer still says where that was.
+  if (!places.length && card.layer && !card.package_path && !card.entry_file) return `${card.layer}/${card.name}`;
+  if (places.length !== 1) throw new Error(`组件模块 ${card.name} 在工程中没有唯一位置（${places.join('、') || '未找到'}）；请更正构建声明，或在模块卡写明 package_path`);
+  return places[0];
+}
+
 export function readComponentIndex(root: string): ComponentIndex | null {
   const file = componentIndexPath(root);
   if (!fs.existsSync(file)) return null;
@@ -188,6 +198,7 @@ export function parseComponentIndex(root: string, value: unknown): ComponentInde
     || Object.keys(value).some(k => !['schema_version', 'components'].includes(k))) throw new Error('component-index 根结构非法');
   const catalog = loadCatalog(root);
   if (!catalog.ok) throw new Error('component-index 无法读取 module-catalog');
+  const structure = readProjectStructure(root);
   const ids = new Set<string>();
   for (const item of value.components) {
     if (!isRecord(item) || !isComponentId(item.id) || !nonempty(item.module) || !nonempty(item.file) || !nonempty(item.symbol)
@@ -199,7 +210,7 @@ export function parseComponentIndex(root: string, value: unknown): ComponentInde
     const mod = catalog.catalog.modules.find(m => m.name === item.module);
     if (!mod || !['HAR', 'HSP'].includes(String(mod.format).toUpperCase())) throw new Error(`组件模块不在 HAR/HSP catalog：${item.module}`);
     const rel = validateProjectRelativePath(root, item.file, 'component-index.file');
-    const prefix = `${mod.layer}/${mod.name}/`;
+    const prefix = `${componentPackage(structure, mod)}/`;
     if (!rel.startsWith(prefix) || item.id !== `${mod.name}/${rel.slice(prefix.length)}#${item.symbol}`) throw new Error(`组件稳定 ID 与定义位置不一致：${item.id}`);
     if (ids.has(item.id)) throw new Error(`组件 ID 重复：${item.id}`);
     ids.add(item.id);
@@ -238,12 +249,13 @@ export function scanComponentIndex(root: string, read?: SourceReader): Component
   if (!host?.extractComponents) throw new Error(`profile ${profile.name} 缺少 component extractor`);
   const catalog = loadCatalog(root);
   if (!catalog.ok) throw new Error('无法读取 module-catalog');
+  const structure = readProjectStructure(root);
   const components: ComponentAsset[] = [];
   const warnings: string[] = [];
   const exportFiles = new Map<string, string>();
   for (const card of catalog.catalog.modules) {
     if (!['HAR', 'HSP'].includes(String(card.format).toUpperCase())) continue;
-    const extracted = host.extractComponents(root, card, loadArchitectureDsl(root), read);
+    const extracted = host.extractComponents(root, { ...card, package_path: componentPackage(structure, card) }, loadArchitectureDsl(root), read);
     components.push(...extracted.components); warnings.push(...extracted.warnings);
     exportFiles.set(card.name, extracted.exportFile);
   }
@@ -257,54 +269,56 @@ export function serializeComponentIndex(index: ComponentIndex): string {
 export interface AdmittedModules {
   /** module-catalog 可读；不可读时 modules 只含本蓝图声明的新模块。 */
   catalogOk: boolean;
-  /**
-   * 获准模块 name → layer：catalog 当前模块 ∪ declared（declared 覆盖 move 的新层）∪ 本蓝图 retire_module
-   * 声明的模块（退役中沿用 catalog 层；已按 closure 归位移出 catalog 的层为 ''，仍是获准身份但不参与依赖判定）。
-   */
-  modules: Map<string, string>;
-  /** 本蓝图 architecture_impact add_module / move_module 声明的目标模块 name → layer（layer ∈ 当前 DSL）。 */
-  declared: Map<string, string>;
+  /** 获准模块：catalog 当前模块 ∪ declared ∪ retired。值是逻辑层（declared 覆盖 move 的新层），没写就是 undefined。 */
+  modules: Map<string, string | undefined>;
+  /** 本蓝图 architecture_impact add_module / move_module 声明的目标模块 → 逻辑层；启用架构约束时层必须合法。 */
+  declared: Map<string, string | undefined>;
+  /** 本蓝图 retire_module 声明且已移出 catalog 的模块：仍是获准身份，不参与依赖判定。 */
+  retired: Set<string>;
 }
 
 /**
- * plan a3c7e9d1 t2：获准模块唯一解析（P1 节点 module、术语 canonical_module、componentDependencyAllowed
+ * plan a3c7e9d1 t2：获准模块唯一解析（P1 节点 module、术语 canonical_module、componentDependencyPermission
  * 三处同源）。catalog 保持当前态语义（蓝图期不改），声明的新模块只作施工期获准目标。
+ * 是否获准、归哪一层、是否退役是三件事：没有层不影响获准，也不表示退役。
  */
-export function resolveAdmittedModules(root: string, blueprint: Record<string, unknown>, architecture?: ArchitectureDsl): AdmittedModules {
-  const layers = new Set((architecture ?? loadArchitectureDsl(root)).outer_layers.map(l => l.id));
+export function resolveAdmittedModules(root: string, blueprint: Record<string, unknown>, architecture?: ArchitectureDsl | null): AdmittedModules {
+  const arch = resolveArchitecture(root, architecture);
+  const layers = arch && new Set(arch.outer_layers.map(l => l.id));
   const gaps = isRecord(blueprint.decisions_and_gaps) ? blueprint.decisions_and_gaps : {};
-  const declared = new Map<string, string>();
-  const retired: string[] = [];
+  const declared = new Map<string, string | undefined>();
+  const retiring: string[] = [];
   for (const d of Array.isArray(gaps.decisions) ? gaps.decisions.filter(isRecord) : []) {
-    if (d.kind !== 'architecture_impact') continue;
-    if (d.change === 'retire_module' && nonempty(d.module)) retired.push(d.module);
-    const layer = d.change === 'add_module' ? d.layer : d.change === 'move_module' ? d.to_layer : undefined;
-    if (nonempty(d.module) && nonempty(layer) && layers.has(layer)) declared.set(d.module, layer);
+    if (d.kind !== 'architecture_impact' || !nonempty(d.module)) continue;
+    if (d.change === 'retire_module') retiring.push(d.module);
+    if (d.change !== 'add_module' && d.change !== 'move_module') continue;
+    const target = d.change === 'add_module' ? d.layer : d.to_layer;
+    const layer = nonempty(target) ? target : undefined;
+    // 没有架构约束时新模块只需名字；move_module 改的是逻辑层，没有规则就无从生效。
+    if (layers ? layer !== undefined && layers.has(layer) : d.change === 'add_module') declared.set(d.module, layer);
   }
   const catalog = loadCatalog(root);
-  const modules = new Map(catalog.ok ? catalog.catalog.modules.map(m => [m.name, m.layer] as [string, string]) : []);
+  const modules = new Map<string, string | undefined>(catalog.ok ? catalog.catalog.modules.map(m => [m.name, m.layer] as const) : []);
   for (const [name, layer] of declared) modules.set(name, layer);
-  for (const name of retired) if (!modules.has(name)) modules.set(name, '');
-  return { catalogOk: catalog.ok, modules, declared };
+  const retired = new Set(retiring.filter(name => !modules.has(name)));
+  for (const name of retired) modules.set(name, undefined);
+  return { catalogOk: catalog.ok, modules, declared, retired };
 }
 
 /**
- * 依赖许可按当前 DSL 判定。端点为模块名（catalog 或 declared 覆盖）或外层 id；`declared` 由调用方传入
- * （蓝图侧=architecture_impact 声明，plan 侧=contracts.modules name→layer），新模块作 consumer 时按声明 layer 判定。
+ * 一条依赖按架构约束的结论。端点为模块名（catalog 或 declared）或外层 id，先核实它确实存在，再看规则；
+ * `declared` 由调用方传入（蓝图侧=architecture_impact 声明，plan 侧=contracts.modules name→layer），新模块按声明的层判定。
  */
-export function componentDependencyAllowed(root: string, consumer: string, provider: string, declared?: Map<string, string>, architecture?: ArchitectureDsl): boolean {
+export function componentDependencyPermission(root: string, consumer: string, provider: string,
+  declared?: ReadonlyMap<string, string | undefined>, architecture?: ArchitectureDsl | null): DependencyPermission {
+  const arch = resolveArchitecture(root, architecture);
   const catalog = loadCatalog(root);
-  const arch = architecture ?? loadArchitectureDsl(root);
-  const layerOf = (name: string): string | undefined => declared?.get(name)
-    ?? (catalog.ok ? catalog.catalog.modules.find(m => m.name === name)?.layer : undefined)
-    ?? (arch.outer_layers.some(l => l.id === name) ? name : undefined);
-  const from = layerOf(consumer);
-  const to = layerOf(provider);
-  if (!from || !to) return false;
-  if (!arch.outer_layers.some(l => l.id === from) || !arch.outer_layers.some(l => l.id === to)) return false;
-  return from === to
-    ? isIntraLayerDepAllowed(arch, from, consumer, provider)
-    : isOuterDepAllowed(arch, from, to);
+  const cards = new Map(catalog.ok ? catalog.catalog.modules.map(m => [m.name, m.layer] as const) : []);
+  const known = (name: string) => declared?.has(name) || cards.has(name) || arch?.outer_layers.some(l => l.id === name);
+  const unknown = [consumer, provider].filter(name => !known(name));
+  if (unknown.length) return { state: 'unresolved', reason: `${unknown.map(name => name || '（未填模块）').join('、')} 不是已建档模块、已声明的新模块或外层 id${catalog.ok ? '' : '（module-catalog 当前不可读）'}` };
+  const end = (name: string) => ({ module: name, layer: declared?.get(name) ?? cards.get(name) ?? (arch?.outer_layers.some(l => l.id === name) ? name : undefined) });
+  return moduleDependencyPermission(arch, end(consumer), end(provider));
 }
 
 /** staging 不携带确认状态；confirmedIds 来自调用者本轮逐条 y，检查成功前不写盘。 */

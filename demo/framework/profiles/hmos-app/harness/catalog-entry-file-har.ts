@@ -4,7 +4,8 @@
 
 import type { CheckContext, CheckResult } from '../../../harness/scripts/utils/types';
 import type { ModuleCatalog } from '../../../harness/scripts/utils/catalog-parser';
-import { loadFrameworkConfig, relCatalog } from '../../../harness/config';
+import { loadArchitectureDsl, relCatalog } from '../../../harness/config';
+import { readProjectStructure } from '../../../harness/scripts/utils/project-structure';
 import { normalizeRelativePath, resolveHarExportEntryPath, isLibraryFormat } from './har-export-resolve';
 
 function ruleDesc(ctx: CheckContext, id: string): string {
@@ -16,20 +17,24 @@ export function checkEntryFileMatchesOhPackageMain(
   ctx: CheckContext,
   catalog: ModuleCatalog,
 ): CheckResult[] {
-  const cfg = loadFrameworkConfig(ctx.projectRoot);
-  const indexFileName = cfg.architecture.cross_module_exports_file;
+  const exportsFile = loadArchitectureDsl(ctx.projectRoot)?.cross_module_exports_file;
   const mismatches: string[] = [];
   const affected = new Set<string>([relCatalog(ctx.projectRoot)]);
+  const structure = readProjectStructure(ctx.projectRoot, { frameworkRoot: ctx.frameworkRoot });
 
   for (const m of catalog.modules) {
     if (!isLibraryFormat(m.format)) continue;
     if (!m.entry_file) continue;
 
-    const packagePath = `${m.layer}/${m.name}`;
+    const places = structure.locate(m.name);
+    if (places.length !== 1) {
+      mismatches.push(`${m.name}: 工程中没有唯一对应的包（${places.join('、') || '未找到'}），未能核对 entry_file`);
+      continue;
+    }
     const resolved = resolveHarExportEntryPath(
       ctx.projectRoot,
-      { name: m.name, package_path: packagePath },
-      indexFileName,
+      { name: m.name, package_path: places[0] },
+      exportsFile,
     );
     const expected = normalizeRelativePath(resolved.relPath);
     const actual = normalizeRelativePath(m.entry_file);

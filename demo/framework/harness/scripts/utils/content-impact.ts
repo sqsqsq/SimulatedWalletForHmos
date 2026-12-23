@@ -3,7 +3,7 @@ import * as path from 'path';
 import * as ts from 'typescript';
 import { execFileSync } from 'child_process';
 import { diffChangedFilesWithStatus } from './git-diff';
-import { extractExportSurface } from './ast-analyzer';
+import { extractExportSurface } from './export-surface';
 import { parseJson5 } from '../../../profiles/hmos-app/harness/har-export-resolve';
 import { stableStringify } from './evidence-bytes';
 import type { RequestIntake } from './request-intake';

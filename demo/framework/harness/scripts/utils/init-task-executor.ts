@@ -5,15 +5,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spawnSync } from 'child_process';
+import { isDeepStrictEqual } from 'util';
 
-import { clearFrameworkConfigCache, loadFrameworkConfigWithSources, validateArchitectureDsl } from '../../config';
+import { clearFrameworkConfigCache, loadFrameworkConfigWithSources, type FrameworkConfig } from '../../config';
 import { __testing as checkInitTesting } from '../check-init';
 import { detectScan } from '../detect-deveco';
 import { ensurePersonalSetup } from './personal-setup-gate';
 import { resolveAllPersonalPrerequisites } from './phase-personal-prerequisites';
-import { prepareConfigWriteForTask } from './config-builder';
+import { prepareConfigWriteForTask, readExistingConfigFromDisk } from './config-builder';
 import {
-  mergeFrameworkConfig,
+  applyConfirmFields,
+  applyMigrations,
+  mergeBackfillFields,
   detectMissingBackfillFields,
   detectPendingMigrations,
   buildLocalFromProjectLegacy,
@@ -28,8 +31,10 @@ import { computeHooksConfigFileUpsert } from './hooks-config-upsert';
 import { resolveMaterializedAdaptersForCleanup } from './materialized-adapters-resolve';
 import type { CleanupEffects, CleanupResult } from './init-sync-telemetry';
 import { detectRepoLayout } from '../../repo-layout';
-import { renderBridgeSkillStubMarkdown } from './materialize-agent-bundle-skills';
+import { materializeInlineSkillMarkdown, renderBridgeSkillStubMarkdown } from './materialize-agent-bundle-skills';
+import { mergeEntry, renderEntry } from './managed-entry';
 import { resolveSkillPath } from './resolve-skill-path';
+import { legacyRenderEnvToTemplateVars } from './template-renderer';
 import {
   aggregateFileEffects,
   buildOwnedByTaskSet,
@@ -49,6 +54,7 @@ const {
   buildRenderEnv,
   renderTemplate,
   compareTextArtifact,
+  unifiedDiffSummary,
   applyDeprecatedArtifactsCleanup,
   applyInitMechanismSync,
   applyGenericAdapterBundle,
@@ -62,13 +68,15 @@ export interface InitExecutionContext {
   /** 项目 init 物化/渲染用的 adapter（非 personal active） */
   adapterName?: string;
   materializedAdapters?: string[];
+  /** 用户已同意换成新版的冲突文件（工程根相对路径），替换前先备份 */
+  overwritePaths?: string[];
   /** personal setup */
   activeAdapter?: string;
   devecoInstallPath?: string;
   confirmAnswers?: Record<string, boolean>;
   /** CREATE 模式 ensure-config：整文件 JSON（由 Skill 在 S2 收集后注入） */
   configWritePayload?: Record<string, unknown>;
-  /** doc 骨架内容（Skill S2 注入；缺则 doc 任务 failed 而非假 executed） */
+  /** 文档内容（Skill S2 注入）。模块清单和术语表不给就写空的；架构说明和术语种子不给就不能写 */
   docWritePayload?: {
     architecture_md?: string;
     module_catalog?: string;
@@ -77,6 +85,12 @@ export interface InitExecutionContext {
   };
 }
 
+/** 模块清单和术语表空着也能用，由框架直接给；架构说明和术语种子要有真实内容才写，不塞占位文档。 */
+export const EMPTY_DOC: Readonly<Record<string, string>> = {
+  'ensure-catalog': 'schema_version: "1.0"\nmodules: []',
+  'ensure-glossary': 'schema_version: "1.0"\nterms: []',
+};
+
 function configPath(projectRoot: string): string {
   return path.join(projectRoot, 'framework.config.json');
 }
@@ -84,25 +98,41 @@ function configPath(projectRoot: string): string {
 /** Design publication uses the same validated config payload, backup and write path as init. */
 export function publishArchitectureRevision(projectRoot: string, architecture: Record<string, unknown>): void {
   const prepared = prepareConfigWriteForTask({ projectRoot, configWritePayload: { architecture } }, 'overwrite');
-  validateArchitectureDsl(prepared.architecture as Parameters<typeof validateArchitectureDsl>[0]);
   writePreparedConfig(projectRoot, prepared);
 }
 
-function writePreparedConfig(projectRoot: string, prepared: Record<string, unknown>): void {
+/** 内容没变就不写，也不留一份没有意义的备份。 */
+function writePreparedConfig(projectRoot: string, prepared: Record<string, unknown>): boolean {
   const cfgP = configPath(projectRoot);
-  if (fs.existsSync(cfgP)) backupConfig(projectRoot);
+  if (fs.existsSync(cfgP)) {
+    if (isDeepStrictEqual(readExistingConfigFromDisk(projectRoot), JSON.parse(JSON.stringify(prepared)))) return false;
+    backupFile(projectRoot, 'framework.config.json');
+  }
   fs.writeFileSync(cfgP, `${JSON.stringify(prepared, null, 2)}\n`, 'utf-8');
   clearFrameworkConfigCache();
+  return true;
 }
 
-function backupConfig(projectRoot: string): string {
-  const src = configPath(projectRoot);
+function backupFile(projectRoot: string, rel: string): string {
   const stamp = new Date().toISOString().replace(/[:T]/g, '-').replace(/\.\d+Z$/, 'Z');
-  const backupRoot = path.join(projectRoot, '.framework-backup', stamp);
-  fs.mkdirSync(backupRoot, { recursive: true });
-  const dst = path.join(backupRoot, 'framework.config.json');
-  fs.copyFileSync(src, dst);
+  const dst = path.join(projectRoot, '.framework-backup', stamp, rel);
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
+  // 同一秒内再次备份同一个文件时，先存下的才是用户的原件
+  if (!fs.existsSync(dst)) fs.copyFileSync(path.join(projectRoot, rel), dst);
   return path.relative(projectRoot, dst).replace(/\\/g, '/');
+}
+
+/** 旧配置把个人设置写在项目里，改写前先移到本机文件。本机已有的值才是正在用的，不覆盖。 */
+function keepPersonalFields(projectRoot: string, projectConfig: unknown): boolean {
+  const legacy = buildLocalFromProjectLegacy(projectConfig);
+  if (!legacy) return false;
+  const deveco = legacy.toolchain?.devEcoStudio;
+  updateLocalConfig(projectRoot, (cur): FrameworkLocalConfig => ({
+    ...cur,
+    ...(legacy.agent_adapter && !cur.agent_adapter ? { agent_adapter: legacy.agent_adapter } : {}),
+    ...(deveco ? { toolchain: { ...cur.toolchain, devEcoStudio: { ...deveco, ...cur.toolchain?.devEcoStudio } } } : {}),
+  }));
+  return true;
 }
 
 function resolvePrimaryAdapter(ctx: InitExecutionContext): string {
@@ -193,8 +223,9 @@ export function preflightValidateHooksConfigTargets(
   }
 }
 
-function loadInspectorEnv(ctx: InitExecutionContext, adapterName: string) {
-  const rawCfg = loadRawFrameworkConfig(ctx.projectRoot);
+/** planned：还没写盘的配置，S1 试算时用它代替磁盘内容。 */
+function loadInspectorEnv(ctx: InitExecutionContext, adapterName: string, planned?: Record<string, unknown>) {
+  const rawCfg = loadRawFrameworkConfig(ctx.projectRoot, planned);
   const adapter = loadAdapter(adapterName);
   if (adapter.name === 'generic') {
     const bundle = resolveBundleForInitInspect('generic', rawCfg, ctx.projectRoot);
@@ -248,13 +279,15 @@ function syncResultToMessage(result: SyncTemplateResult): string {
   switch (result.effect) {
     case 'created':
     case 'updated':
-      return `已写入 ${result.targetRel}`;
+      return `已写入 ${result.targetRel}${result.backup ? `（原文件备份 ${result.backup}）` : ''}`;
     case 'unchanged':
       return `${result.targetRel} 已对齐，跳过`;
     case 'delegated':
       return `${result.targetRel} 由 per-file 任务管理，跳过`;
     case 'blocked':
       return `${result.targetRel} 目标不可安全合并，已拒绝改写`;
+    case 'conflict':
+      return `${result.targetRel} 保持原样：${result.reason}`;
     default:
       return result.targetRel;
   }
@@ -268,15 +301,36 @@ function executionFromSyncResult(result: SyncTemplateResult): InitTaskExecutionR
   };
 }
 
+/** 换包时留在 .framework-backup 里的旧 framework，新的在前。它们能证明一份旧文件没人改过。 */
+function formerFrameworkRoots(projectRoot: string): string[] {
+  const dir = path.join(projectRoot, '.framework-backup');
+  if (!fs.existsSync(dir)) return [];
+  return fs.readdirSync(dir).sort().reverse()
+    .map(name => path.join(dir, name, 'framework'))
+    .filter(root => fs.existsSync(path.join(root, 'agents')));
+}
+
+/** 同一个文件由各份旧 framework 生成时的样子（当时它就在 framework/）；旧包里没有这份模板就略过。 */
+function formerContents(projectRoot: string, render: (root: string) => string): string[] {
+  return formerFrameworkRoots(projectRoot).flatMap(root => {
+    const kept = path.relative(projectRoot, root).split(path.sep).join('/');
+    try { return [render(root).split(kept).join('framework')]; } catch { return []; }
+  });
+}
+
+/**
+ * 把一个模板落到工程里。dryRun 只回答会发生什么。
+ * 和新版不同、又对不上任何一份旧模板的文件算 conflict：原样保留，除非用户已同意替换（替换前先备份）。
+ */
 function syncTemplateTarget(
   ctx: InitExecutionContext,
-  adapter: ReturnType<typeof loadAdapter>,
-  renderEnv: ReturnType<typeof buildRenderEnv>,
+  env: ReturnType<typeof loadInspectorEnv>,
   targetRel: string,
-  options?: { ownedByTask?: Set<string> },
+  options: { ownedByTask?: Set<string>; dryRun?: boolean; overwrite?: boolean } = {},
 ): SyncTemplateResult {
+  const { adapter, rawCfg, renderEnv } = env;
   const norm = normalizeTargetRel(targetRel);
-  if (options?.ownedByTask?.has(norm)) {
+  if (options.ownedByTask?.has(norm)) {
     return { targetRel: norm, effect: 'delegated' };
   }
 
@@ -293,79 +347,134 @@ function syncTemplateTarget(
   if (!fs.existsSync(tplAbs)) {
     throw new Error(`模板缺失: ${file.templateRel}`);
   }
-  const tplBuf = fs.readFileSync(tplAbs);
+  const overwrite = options.overwrite || ctx.overwritePaths?.some(rel => normalizeTargetRel(rel) === norm);
+  const write = (content: string, replacesUserContent = false): string | undefined => {
+    if (options.dryRun) return undefined;
+    const backup = replacesUserContent ? backupFile(ctx.projectRoot, norm) : undefined;
+    fs.mkdirSync(path.dirname(tgAbs), { recursive: true });
+    fs.writeFileSync(tgAbs, content, 'utf-8');
+    return backup;
+  };
 
   // 第十轮 codex P1：materialize-adapter(-file) 任务也经本函数写盘——structured_upsert
   // 目标必须走结构化合并（与 applyInitMechanismSync 同语义），否则 secondary adapter
   // 物化时宿主共享 hooks.json 会被当普通字节整文件覆盖。
   if (file.kind === 'structured_upsert') {
-    const upsert = computeHooksConfigFileUpsert(tgAbs, tplBuf.toString('utf-8'), ctx.projectRoot);
+    const upsert = computeHooksConfigFileUpsert(tgAbs, fs.readFileSync(tplAbs, 'utf-8'), ctx.projectRoot);
     if (upsert.status === 'invalid_json' || upsert.status === 'invalid_schema') {
-      return { targetRel: norm, effect: 'blocked' };
+      return { targetRel: norm, effect: 'blocked', reason: upsert.note ?? upsert.status };
     }
-    if (upsert.status === 'unchanged') {
-      return { targetRel: norm, effect: 'unchanged' };
-    }
-    fs.mkdirSync(path.dirname(tgAbs), { recursive: true });
-    fs.writeFileSync(tgAbs, upsert.nextText!, 'utf-8');
-    return { targetRel: norm, effect: upsert.status === 'created' ? 'created' : 'updated' };
+    if (upsert.status !== 'unchanged') write(upsert.nextText!);
+    return { targetRel: norm, effect: upsert.status };
   }
 
-  let payload: Buffer;
+  const current = fs.existsSync(tgAbs) ? fs.readFileSync(tgAbs, 'utf-8') : undefined;
   if (file.kind === 'rendered') {
     if (!renderEnv) {
       throw new Error('CREATE 模式缺少 renderEnv，无法渲染模板');
     }
-    payload = Buffer.from(renderTemplate(tplBuf.toString('utf-8'), renderEnv), 'utf-8');
-  } else if (file.kind === 'materialized' && file.skillDir) {
-    const { materializeInlineSkillMarkdown } = require('./materialize-agent-bundle-skills') as {
-      materializeInlineSkillMarkdown: (
-        fw: string,
-        skillDir: string,
-        ctx?: { projectRoot: string; stubTargetRelPosix: string },
-      ) => string;
-    };
-    payload = Buffer.from(
-      materializeInlineSkillMarkdown(fwRoot, file.skillDir, {
-        projectRoot: ctx.projectRoot,
-        stubTargetRelPosix: norm,
-      }),
-      'utf-8',
-    );
-  } else if (
-    file.origin.includes('skill_bridge') &&
-    norm.replace(/\\/g, '/').endsWith('goal-mode/SKILL.md')
-  ) {
-    const resolved = resolveSkillPath(fwRoot, 'goal-mode');
-    payload = Buffer.from(
-      renderBridgeSkillStubMarkdown(
-        'goal-mode',
-        norm,
-        resolved.skillMdRepoRel,
-        fwRoot,
-      ),
-      'utf-8',
-    );
-  } else {
-    payload = tplBuf;
+    const rendered = renderEntry(fs.readFileSync(tplAbs, 'utf-8'), legacyRenderEnvToTemplateVars(renderEnv));
+    const merged = mergeEntry(current, rendered, {
+      overwrite,
+      former: () => formerContents(ctx.projectRoot, root => renderTemplate(
+        fs.readFileSync(path.join(root, file.templateRel), 'utf-8'),
+        buildRenderEnv(rawCfg, adapter, ctx.projectRoot, root)!,
+      )),
+    });
+    if (merged.effect === 'conflict') {
+      return { targetRel: norm, effect: 'conflict', reason: merged.reason, diff: unifiedDiffSummary(rendered, current!) };
+    }
+    const backup = merged.effect === 'unchanged' ? undefined : write(merged.content, merged.replaced);
+    return { targetRel: norm, effect: merged.effect, ...(backup ? { backup } : {}) };
   }
 
-  if (!fs.existsSync(tgAbs)) {
-    fs.mkdirSync(path.dirname(tgAbs), { recursive: true });
-    fs.writeFileSync(tgAbs, payload);
+  const render = (root: string): string => {
+    if (file.kind === 'materialized' && file.skillDir) {
+      return materializeInlineSkillMarkdown(root, file.skillDir, { projectRoot: ctx.projectRoot, stubTargetRelPosix: norm });
+    }
+    if (file.origin.includes('skill_bridge') && norm.endsWith('goal-mode/SKILL.md')) {
+      return renderBridgeSkillStubMarkdown('goal-mode', norm, resolveSkillPath(root, 'goal-mode').skillMdRepoRel, root);
+    }
+    return fs.readFileSync(path.join(root, file.templateRel), 'utf-8');
+  };
+  const wanted = render(fwRoot);
+  if (current === undefined) {
+    write(wanted);
     return { targetRel: norm, effect: 'created' };
   }
-
-  const cmp = compareTextArtifact(payload, fs.readFileSync(tgAbs));
-  if (cmp.kind === 'byte_equal' || cmp.kind === 'eol_only') {
+  const same = (content: string): boolean => compareTextArtifact(content, current).kind !== 'content_different';
+  if (same(wanted)) {
     return { targetRel: norm, effect: 'unchanged' };
   }
-
-  fs.mkdirSync(path.dirname(tgAbs), { recursive: true });
-  fs.writeFileSync(tgAbs, payload);
-  return { targetRel: norm, effect: 'updated' };
+  const untouched = formerContents(ctx.projectRoot, render).some(same);
+  if (!untouched && file.update_policy !== 'auto_overwrite' && !overwrite) {
+    return { targetRel: norm, effect: 'conflict', reason: '和新版模板不同，也对不上旧模板，可能有人改过', diff: unifiedDiffSummary(wanted, current) };
+  }
+  const backup = write(wanted, !untouched);
+  return { targetRel: norm, effect: 'updated', ...(backup ? { backup } : {}) };
 }
 
+/** S1 用：按将要写入的配置，把所选客户端的每个文件都算一遍，不落盘。共用同一个入口文件的客户端只算一次。 */
+export function previewTemplateWrites(
+  ctx: InitExecutionContext,
+  adapters: readonly string[],
+  config: Record<string, unknown>,
+): Map<string, SyncTemplateResult> {
+  const results = new Map<string, SyncTemplateResult>();
+  for (const name of adapters) {
+    const env = loadInspectorEnv(ctx, name, config);
+    for (const file of [env.adapter.entryFile, ...env.adapter.templateFiles]) {
+      const rel = file && normalizeTargetRel(file.targetRel);
+      if (rel && !results.has(rel)) results.set(rel, syncTemplateTarget(ctx, env, rel, { dryRun: true }));
+    }
+  }
+  return results;
+}
+
+/** 移除新版不再使用的入口和脚本，先备份。dryRun 只列出会动哪些，不写盘。 */
+export function cleanupRetired(
+  projectRoot: string,
+  config: FrameworkConfig,
+  adapters: readonly string[],
+  backupSession: BackupSession,
+  dryRun = false,
+): CleanupResult[] {
+  const results: CleanupResult[] = [];
+  for (const name of adapters) {
+    try {
+      const { cleaned, blocked, warnings } = applyDeprecatedArtifactsCleanup(
+        projectRoot, loadAdapter(name), 'update',
+        { backupSession, dryRun, targetRoot: name === 'generic' ? config.paths.agent_bundle_root : undefined },
+      );
+      for (const item of cleaned) {
+        results.push({
+          path: item.path, backup_path: item.backup_path ?? undefined,
+          kind: item.action === 'remove_hook_registration' ? 'hook_registration' : 'deprecated_artifact',
+          adapter: name,
+        });
+      }
+      for (const item of blocked) {
+        results.push({ path: item.path, kind: 'deprecated_artifact', adapter: name, status: 'blocked', message: item.reason });
+      }
+      for (const item of warnings) {
+        results.push({ path: item.path, kind: 'deprecated_artifact', adapter: name, status: 'warning', message: item.reason });
+      }
+    } catch (e) {
+      results.push({ path: name, kind: 'deprecated_artifact', adapter: name, status: 'failed', message: (e as Error).message });
+    }
+    // 一个 adapter 的注册配置损坏，不妨碍其旧跳板或其他 adapter 的安全清理。
+    try {
+      results.push(...applyLegacySkillBridgeCleanup({
+        projectRoot, materializedAdapters: [name], mode: 'update', config, backupSession, dryRun,
+      }).cleaned);
+    } catch (e) {
+      results.push({ path: name, kind: 'legacy_skill_bridge', adapter: name, status: 'failed', message: (e as Error).message });
+    }
+  }
+  return results;
+}
+
+/** 只做 passes 点名的那几步。补缺时顺手做了迁移，个人设置就会从项目配置里消失却没写进个人配置。 */
 function writeConfigMerge(
   projectRoot: string,
   confirmAnswers: Record<string, boolean>,
@@ -377,11 +486,12 @@ function writeConfigMerge(
   }
   const raw = JSON.parse(fs.readFileSync(cfgP, 'utf-8'));
   const profileName = resolveProfileNameFromRaw(raw);
-  const { merged, backfillReport, migrationReport, confirmReport } = mergeFrameworkConfig(
-    raw,
-    confirmAnswers,
-    profileName,
-  );
+  const { merged: filled, report: backfillReport } = passes.backfill
+    ? mergeBackfillFields(raw, profileName) : { merged: raw, report: { appliedFields: [] } };
+  const { merged: migrated, report: migrationReport } = passes.migration
+    ? applyMigrations(filled) : { merged: filled, report: { appliedMigrations: [] } };
+  const { merged, report: confirmReport } = passes.confirm
+    ? applyConfirmFields(migrated, confirmAnswers) : { merged: migrated, report: { appliedFields: [] } };
   const mergedText = `${JSON.stringify(merged, null, 2)}\n`;
   const onDisk = fs.readFileSync(cfgP, 'utf-8');
   if (onDisk === mergedText) {
@@ -391,7 +501,7 @@ function writeConfigMerge(
   if (passes.backfill) parts.push(`backfill=${backfillReport.appliedFields.length}`);
   if (passes.migration) parts.push(`migration=${migrationReport.appliedMigrations.length}`);
   if (passes.confirm) parts.push(`confirm=${confirmReport.appliedFields.length}`);
-  const backupRel = backupConfig(projectRoot);
+  const backupRel = backupFile(projectRoot, 'framework.config.json');
   fs.writeFileSync(cfgP, mergedText, 'utf-8');
   clearFrameworkConfigCache();
   return `已 merge 写回 framework.config.json（${parts.join(', ')}；备份 ${backupRel}）`;
@@ -426,7 +536,8 @@ function runGlobalPhases(harnessRoot: string, projectRoot: string): string {
       },
     );
     if (r.status !== 0) {
-      throw new Error(`全局 phase ${phase} 失败（exit ${r.status}）`);
+      const tail = `${r.stdout ?? ''}\n${r.stderr ?? ''}`.split(/\r?\n/).filter(line => line.trim()).slice(-12).join('\n');
+      throw new Error(`全局 phase ${phase} 失败（exit ${r.status}）${tail ? `：\n${tail}` : ''}`);
     }
     notes.push(phase);
   }
@@ -434,7 +545,7 @@ function runGlobalPhases(harnessRoot: string, projectRoot: string): string {
 }
 
 function assertAdapterMaterialized(projectRoot: string, adapterName: string): string {
-  const { adapter } = loadInspectorEnv({ projectRoot, harnessRoot: '', plan: {} as InitTaskPlan }, adapterName);
+  const adapter = loadAdapter(adapterName);
   if (!adapter.entryFile) {
     throw new Error(`adapter ${adapterName} 无 entryFile 定义`);
   }
@@ -475,8 +586,8 @@ export function executeInitTask(
       } catch (e) {
         throw new Error(`ensure-config：config 校验失败：${(e as Error).message}`);
       }
-      writePreparedConfig(ctx.projectRoot, toWrite);
-      return { message: '已写入 framework.config.json' };
+      keepPersonalFields(ctx.projectRoot, readExistingConfigFromDisk(ctx.projectRoot));
+      return { message: writePreparedConfig(ctx.projectRoot, toWrite) ? '已写入 framework.config.json' : 'framework.config.json 内容没有变化，未改动' };
     }
     case 'backfill-config': {
       const raw = JSON.parse(fs.readFileSync(configPath(ctx.projectRoot), 'utf-8'));
@@ -497,32 +608,13 @@ export function executeInitTask(
       if (detectPendingMigrations(raw).length === 0) {
         return { message: '无 pending migration' };
       }
-      const legacyLocal = buildLocalFromProjectLegacy(raw);
+      const moved = keepPersonalFields(ctx.projectRoot, raw);
       const mergeMsg = writeConfigMerge(ctx.projectRoot, ctx.confirmAnswers ?? {}, {
         backfill: true,
         migration: true,
         confirm: false,
       });
-      if (legacyLocal) {
-        // 无损回写（t1）：只定向合并 `agent_adapter` 与 `toolchain.devEcoStudio` 两个目标字段，
-        // 不得展开整个 legacyLocal 覆盖顶层——否则会删掉 cur.toolchain.probe 与既有 hvigorBin。
-        updateLocalConfig(ctx.projectRoot, (cur) => {
-          const next: FrameworkLocalConfig = { ...cur };
-          if (legacyLocal.agent_adapter) next.agent_adapter = legacyLocal.agent_adapter;
-          if (legacyLocal.toolchain?.devEcoStudio) {
-            next.toolchain = {
-              ...cur.toolchain,
-              devEcoStudio: {
-                ...cur.toolchain?.devEcoStudio,
-                ...legacyLocal.toolchain.devEcoStudio,
-              },
-            };
-          }
-          return next;
-        });
-        return { message: `${mergeMsg}；已外迁 personal 字段到 framework.local.json` };
-      }
-      return { message: mergeMsg };
+      return { message: moved ? `${mergeMsg}；已外迁 personal 字段到 framework.local.json` : mergeMsg };
     }
     case 'confirm-fields':
       return {
@@ -545,46 +637,7 @@ export function executeInitTask(
         stamp: new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z'),
       };
 
-      const cleanupResults: CleanupResult[] = [];
-
-      for (const name of adapters) {
-        try {
-          const adapter = loadAdapter(name);
-          const { cleaned, blocked, warnings } = applyDeprecatedArtifactsCleanup(
-            ctx.projectRoot, adapter, mode,
-            { backupSession, targetRoot: name === 'generic' ? config.paths.agent_bundle_root : undefined },
-          );
-          for (const item of cleaned) {
-            cleanupResults.push({
-              path: item.path, backup_path: item.backup_path ?? undefined,
-              kind: item.action === 'remove_hook_registration' ? 'hook_registration' : 'deprecated_artifact',
-              adapter: name,
-            });
-          }
-          for (const item of blocked) {
-            cleanupResults.push({ path: item.path, kind: 'deprecated_artifact', adapter: name,
-              status: 'blocked', message: item.reason });
-          }
-          for (const item of warnings) {
-            cleanupResults.push({ path: item.path, kind: 'deprecated_artifact', adapter: name,
-              status: 'warning', message: item.reason });
-          }
-        } catch (e) {
-          cleanupResults.push({ path: name, kind: 'deprecated_artifact', adapter: name,
-            status: 'failed', message: (e as Error).message });
-        }
-        // 一个 adapter 的注册配置损坏，不妨碍其旧跳板或其他 adapter 的安全清理。
-        try {
-          const legacy = applyLegacySkillBridgeCleanup({
-            projectRoot: ctx.projectRoot, materializedAdapters: [name], mode, config, backupSession,
-          });
-          cleanupResults.push(...legacy.cleaned);
-        } catch (e) {
-          cleanupResults.push({ path: name, kind: 'legacy_skill_bridge', adapter: name,
-            status: 'failed', message: (e as Error).message });
-        }
-      }
-
+      const cleanupResults = cleanupRetired(ctx.projectRoot, config, adapters, backupSession);
       const backupRelDir = backupSession.backupRelDir ?? null;
       const issues = cleanupResults.filter(item => item.status);
       const successes = cleanupResults.filter(item => !item.status);
@@ -703,15 +756,15 @@ export function executeInitTask(
 
   if (task.id.startsWith('materialize-adapter-file:')) {
     const targetRel = task.id.slice('materialize-adapter-file:'.length);
-    const { adapter, renderEnv } = loadInspectorEnv(ctx, adapterName);
-    const result = syncTemplateTarget(ctx, adapter, renderEnv, targetRel);
+    const result = syncTemplateTarget(ctx, loadInspectorEnv(ctx, adapterName), targetRel, { overwrite: action === 'overwrite' });
     throwIfBlocked([result]);
     return executionFromSyncResult(result);
   }
 
   if (task.id.startsWith('materialize-adapter:')) {
     const name = task.id.slice('materialize-adapter:'.length);
-    const { adapter, renderEnv } = loadInspectorEnv(ctx, name);
+    const env = loadInspectorEnv(ctx, name);
+    const { adapter } = env;
     // 批量写盘前先验 structured_upsert 目标可合并——blocked 时整任务零写盘（第十一轮 P2）
     assertStructuredUpsertTargetsMergeable(ctx, adapter);
     const ownedByTask = buildOwnedByTaskSet(ctx.plan);
@@ -719,7 +772,7 @@ export function executeInitTask(
 
     if (adapter.entryFile) {
       fileResults.push(
-        syncTemplateTarget(ctx, adapter, renderEnv, adapter.entryFile.targetRel, { ownedByTask }),
+        syncTemplateTarget(ctx, env, adapter.entryFile.targetRel, { ownedByTask }),
       );
     }
     // D8（plan 7b2e9d4c）：auto_overwrite 文件改走 applyInitMechanismSync——已存在且内容不同时
@@ -728,7 +781,7 @@ export function executeInitTask(
     // 物化直接 syncTemplateTarget 覆盖宿主手写文件、无备份。ownedByTask 语义两条链一致。
     for (const f of adapter.templateFiles) {
       if (f.update_policy === 'auto_overwrite' && f.kind !== 'materialized') continue;
-      fileResults.push(syncTemplateTarget(ctx, adapter, renderEnv, f.targetRel, { ownedByTask }));
+      fileResults.push(syncTemplateTarget(ctx, env, f.targetRel, { ownedByTask }));
     }
     const mechanism = applyInitMechanismSync(ctx.projectRoot, adapter, { ownedByTask });
     fileResults.push(...mechanism.results);
@@ -751,20 +804,18 @@ export function executeInitTask(
     task.id === 'ensure-glossary-seed' ||
     task.id === 'ensure-features-dir'
   ) {
-    const payloadKeyMap: Record<string, keyof NonNullable<InitExecutionContext['docWritePayload']>> = {
-      'write-architecture': 'architecture_md',
-      'ensure-catalog': 'module_catalog',
-      'ensure-glossary': 'glossary_yaml',
-      'ensure-glossary-seed': 'glossary_seed',
+    // [内容字段, 配置里的路径字段, 默认位置]
+    const docs: Record<string, [keyof NonNullable<InitExecutionContext['docWritePayload']>, string, string]> = {
+      'write-architecture': ['architecture_md', 'architecture_md', 'doc/architecture.md'],
+      'ensure-catalog': ['module_catalog', 'module_catalog', 'doc/module-catalog.yaml'],
+      'ensure-glossary': ['glossary_yaml', 'glossary', 'doc/glossary.yaml'],
+      'ensure-glossary-seed': ['glossary_seed', 'glossary_seed', 'doc/glossary-seed.txt'],
     };
+    // 目录可能就是这一轮改的，以已写好的配置为准，不用 S1 时的位置
+    const paths = loadRawFrameworkConfig(ctx.projectRoot).raw?.paths as Record<string, unknown> | undefined;
+    const configured = (key: string): string | undefined => typeof paths?.[key] === 'string' ? paths[key] as string : undefined;
     if (task.id === 'ensure-features-dir') {
-      const cfg = loadRawFrameworkConfig(ctx.projectRoot);
-      const featuresRel =
-        typeof cfg.raw?.paths === 'object' &&
-        cfg.raw.paths &&
-        typeof (cfg.raw.paths as Record<string, unknown>).features_dir === 'string'
-          ? ((cfg.raw.paths as Record<string, unknown>).features_dir as string)
-          : 'doc/features';
+      const featuresRel = configured('features_dir') ?? 'doc/features';
       const featuresAbs = path.join(ctx.projectRoot, featuresRel);
       if (!fs.existsSync(featuresAbs)) {
         fs.mkdirSync(featuresAbs, { recursive: true });
@@ -772,26 +823,26 @@ export function executeInitTask(
       }
       return { message: `${featuresRel}/ 已存在，跳过` };
     }
-    const key = payloadKeyMap[task.id]!;
-    const content = ctx.docWritePayload?.[key]?.trim();
+    const [key, pathKey, fallback] = docs[task.id]!;
+    const planned = task.target_path ?? fallback;
+    const rel = configured(pathKey) ?? planned;
+    const abs = path.join(ctx.projectRoot, rel);
+    const provided = ctx.docWritePayload?.[key]?.trim();
+    const exists = fs.existsSync(abs);
+    // 空骨架只用来新建；S1 没看过的位置已有文件，说明用户还不知道会替换它
+    if (exists && (!provided || normalizeTargetRel(rel) !== normalizeTargetRel(planned))) {
+      return { message: `${rel} 已有内容，保留不动` };
+    }
+    const content = provided || EMPTY_DOC[task.id];
     if (!content) {
       throw new Error(
         `${task.id}：context.docWritePayload.${key} 缺失；须由 Skill S2 注入内容，或在 S2 决策 skip`,
       );
     }
-    const rel =
-      task.target_path ??
-      (task.id === 'write-architecture'
-        ? 'doc/architecture.md'
-        : task.id === 'ensure-catalog'
-          ? 'doc/module-catalog.yaml'
-          : task.id === 'ensure-glossary'
-            ? 'doc/glossary.yaml'
-            : 'doc/glossary-seed.txt');
-    const abs = path.join(ctx.projectRoot, rel);
+    const backup = exists ? backupFile(ctx.projectRoot, rel) : undefined;
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     fs.writeFileSync(abs, content.endsWith('\n') ? content : `${content}\n`, 'utf-8');
-    return { message: `已写入 ${rel}` };
+    return { message: `已写入 ${rel}${backup ? `（原文件备份到 ${backup}）` : ''}` };
   }
 
   return { message: `任务已登记（无 executor 实现：${task.title}）` };

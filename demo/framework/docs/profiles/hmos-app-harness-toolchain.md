@@ -19,7 +19,7 @@
 | ut      | `ut_no_src_mutation`  | 按本次已审材料及实际依赖复核变化。缺历史对照只披露该缺口，实跑结果独立保留。确定越权、削弱断言和实跑失败按共同处置处理 |
 | testing | `device_test.build` / `install` / `run` | 经 **`capability-registry.ts`** 调度 profile provider；Hylyre vendor 发布件（源码树 `src/`；代码层兼容 legacy wheel 布局）+ venv；报告默认 `doc/features/<feature>/testing/reports/<ts>/hylyre/` |
 
-根 `check-coding` / `check-ut` / `check-device-request` 只做编排；宿主实现见 `profiles/hmos-app/harness/providers/`。
+根 `compile` / `check-ut` / `check-device-request` 只做编排；宿主实现见 `profiles/hmos-app/harness/providers/`。
 
 ---
 

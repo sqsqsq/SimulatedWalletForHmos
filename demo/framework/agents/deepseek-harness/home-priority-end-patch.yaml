@@ -1,0 +1,7 @@
+# 加在前台 profile 之后，清空占位组；未使用的组由 DSH 提示并跳过。
+- id: maison-home-priority-llm-pi-ai
+  config: []
+- id: maison-home-priority-llm-deepseek
+  config: []
+- id: maison-home-priority-llm-deepseek-account
+  config: []

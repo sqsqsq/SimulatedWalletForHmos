@@ -286,7 +286,8 @@ function editedPaths(tools, candidates = false) {
   return [...files];
 }
 
-function productTarget(projectRoot, frameworkRoot, filePath, roots = [], explicit = false) {
+/** `known` is the caller's verified project source or a target the user named; the exclusions here still come first. */
+function productTarget(projectRoot, frameworkRoot, filePath, known = false) {
   const abs = path.resolve(projectRoot, filePath);
   const rel = path.relative(projectRoot, abs).replace(/\\/g, '/');
   const framework = path.relative(projectRoot, frameworkRoot).replace(/\\/g, '/');
@@ -296,9 +297,7 @@ function productTarget(projectRoot, frameworkRoot, filePath, roots = [], explici
   if (rel.startsWith('../') || path.isAbsolute(rel) || rel === framework || rel.startsWith(framework + '/')
     || rel === featureRoot || rel.startsWith(featureRoot + '/') || /^(?:\.git|\.cursor|\.codex|\.claude|\.cac|\.opencode)\//.test(rel)) return false;
   if (/^(?:doc\/reports|doc\/runs)\//.test(rel)) return false;
-  if (explicit) return true;
-  const configured = (config.architecture?.outer_layers ?? []).map(layer => layer.id);
-  return [...configured, ...roots].some(root => rel === root || rel.startsWith(root.replace(/\/$/, '') + '/'))
+  return known
     || /(?:^|\/)(?:src|res|resources|assets)\//.test(rel)
     || /(?:^|\/)(?:package|oh-package|module|build-profile|app)\.json5?$/.test(rel);
 }

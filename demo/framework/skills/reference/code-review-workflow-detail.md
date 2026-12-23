@@ -33,7 +33,7 @@ review 只能建议将重复意见升格为惯例，写入仍由 `/conventions-b
 
 ## Step 2 审查子维度完整检查项
 
-**2.1 架构与资源**：按适用 architecture/profile 核查 import/模块依赖与内部分层，核对真实出口和资源 key。正式范围另对照 `contracts.files`；已有机器结果可复用，未编译只能给静态结论。
+**2.1 架构与资源**：按适用 architecture/profile 核查 import/模块依赖与内部分层，核对真实出口和资源 key。项目没有声明 `architecture` 时不自拟分层，用户点名的架构规则按项目说明、lint 和源码逐处判断，缺依据的列为缺证。正式范围另对照 `contracts.files`；已有机器结果可复用，未编译只能给静态结论。
 
 **2.2 接口与数据一致性**：沿调用者核对字段、可空性、类型/enum、方法签名、异步返回和组件 Props，检查错误传播、旧消费者兼容及持久数据影响。有适用 `data_models` / `interfaces` / `components` 契约时再逐项对照。
 

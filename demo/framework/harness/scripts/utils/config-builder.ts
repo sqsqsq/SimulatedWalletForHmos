@@ -10,7 +10,7 @@ import {
   type FrameworkConfig,
   validateFrameworkConfigWriteCandidate,
 } from '../../config';
-import { applyDefaults, loadProfileConfigDefaults } from '../../profile-loader';
+import { applyDefaults, loadProfileConfigDefaults, readProfile } from '../../profile-loader';
 import {
   getEffectiveBackfillFields,
   mergeBackfillFields,
@@ -264,7 +264,8 @@ const CANONICAL_EXPORTS_FILE_ALIASES: Record<string, string> = {
  *   | agent_adapter='generic'                | ✗                 | 不落盘：personal 字段，写盘 sanitizer 剥离 |
  *   | materialized_adapters=['generic']      | ✗                 | 不落盘：decision SSOT + project scope preflight 强制非空 |
  *   | project_profile={name}                 | ✗                 | **保留专门覆盖**：缺失时以 profileName 兜底（与 CREATE 同口径） |
- *   | architecture 缺叶（module_inner_layers / inner_dependency_direction / cross_module_exports_file） | ✗ | **保留专门覆盖**：缺失叶从 profile config-defaults 补齐（等价 normalizeArchitecture 的 fallback 语义；outer_layers 不臆造，缺失由 assertRequiredForProfile 拒绝） |
+ *   | architecture 整段缺失                  | ✗                 | 不落盘：缺键 = 未启用架构约束，原样保持 |
+ *   | architecture 缺字段                    | ✗                 | 不代补：存在即须完整，影子校验（readArchitectureDsl）报出缺哪几项，由使用方补齐 |
  *   | paths.agent_bundle_root / agent_bundle_skill_mode | ✗ | **保留专门覆盖**：镜像 config.ts mergeAgentBundlePathDefaults（inline→bridge 是落盘单点收口契约，见 config.ts 注释；generic 缺根补 '.agents'） |
  *
  * 全部「保留专门覆盖」项均只作用于**缺失/非法遗留**，不对既有合法值覆写——与 BACKFILL
@@ -281,18 +282,6 @@ function applyUpdateCanonicalization(
     const exportsFile = arch.cross_module_exports_file;
     if (typeof exportsFile === 'string' && CANONICAL_EXPORTS_FILE_ALIASES[exportsFile] !== undefined) {
       arch.cross_module_exports_file = CANONICAL_EXPORTS_FILE_ALIASES[exportsFile]!;
-    }
-    const defaults = loadProfileConfigDefaults(profileName).architecture;
-    if (isPlainObject(defaults)) {
-      for (const key of [
-        'module_inner_layers',
-        'inner_dependency_direction',
-        'cross_module_exports_file',
-      ]) {
-        if (!hasOwn(arch, key) && defaults[key] !== undefined) {
-          arch[key] = deepClone(defaults[key]);
-        }
-      }
     }
   }
   if (!isPlainObject(merged.project_profile)) {
@@ -377,23 +366,26 @@ function buildFrameworkWriteDefaults(profileName: string): Record<string, unknow
   return nestedObjectFromBackfillFields(getEffectiveBackfillFields(profileName));
 }
 
+/** undefined = 还没有配置。文件在却读不成就抛出：当成新工程重建会盖掉团队已有的设置。 */
 export function readExistingConfigFromDisk(projectRoot: string): Record<string, unknown> | undefined {
   const cfgPath = path.join(projectRoot, 'framework.config.json');
   if (!fs.existsSync(cfgPath)) return undefined;
+  let problem: string;
   try {
     const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as unknown;
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return parsed as Record<string, unknown>;
     }
-  } catch {
-    return undefined;
+    problem = '顶层不是 JSON 对象';
+  } catch (error) {
+    problem = (error as Error).message;
   }
-  return undefined;
+  throw new Error(`[config-builder] framework.config.json 存在但读不成 JSON 对象：${problem}。请先修好 ${cfgPath} 再继续；它不会被当成新工程重建。`);
 }
 
 /**
- * 落盘前断言：effective 结构默认叶子 + project_name + architecture 四个 DSL 顶层字段
- *（outer_layers、module_inner_layers、inner_dependency_direction、cross_module_exports_file）。
+ * 落盘前断言：effective 结构默认叶子 + project_name。
+ * architecture 可以没有；写了就由 validateFrameworkConfigWriteCandidate 按完整约束校验。
  */
 export function assertRequiredForProfile(
   payload: Record<string, unknown>,
@@ -407,30 +399,11 @@ export function assertRequiredForProfile(
   if (typeof payload.project_name !== 'string' || !payload.project_name.trim()) {
     throw new Error('[config-builder] 落盘对象缺少 project_name（须由 S2 inputs 或旧 config 提供）');
   }
-  const arch = payload.architecture;
-  if (!arch || typeof arch !== 'object' || Array.isArray(arch)) {
-    throw new Error('[config-builder] 落盘对象缺少 architecture');
-  }
-  const layers = (arch as Record<string, unknown>).outer_layers;
-  if (!Array.isArray(layers) || layers.length === 0) {
-    throw new Error('[config-builder] architecture.outer_layers 不能为空');
-  }
-  const innerLayers = (arch as Record<string, unknown>).module_inner_layers;
-  if (!Array.isArray(innerLayers) || innerLayers.length === 0) {
-    throw new Error('[config-builder] architecture.module_inner_layers 不能为空');
-  }
-  const direction = (arch as Record<string, unknown>).inner_dependency_direction;
-  if (typeof direction !== 'string' || !direction.trim()) {
-    throw new Error('[config-builder] architecture.inner_dependency_direction 缺失');
-  }
-  const exportsFile = (arch as Record<string, unknown>).cross_module_exports_file;
-  if (typeof exportsFile !== 'string' || !exportsFile.trim()) {
-    throw new Error('[config-builder] architecture.cross_module_exports_file 缺失');
-  }
 }
 
 /**
- * 确定性合成写盘 config：framework 结构默认 + profile 默认（仅作 architecture 等回退）+ inputs 优先。
+ * 确定性合成写盘 config：framework 结构默认 + profile 结构默认 + inputs 优先。
+ * architecture 只来自 inputs 或已有 config，不由 profile 代填。
  */
 export function buildProjectConfigForWrite(
   inputs: Record<string, unknown>,
@@ -457,7 +430,7 @@ export function buildProjectConfigForWrite(
     ) {
       merged.project_name = existing.project_name;
     }
-    if (!merged.architecture && existing.architecture) {
+    if (merged.architecture === undefined && existing.architecture !== undefined) {
       merged.architecture = existing.architecture;
     }
     if (!merged.project_profile && existing.project_profile) {
@@ -465,9 +438,6 @@ export function buildProjectConfigForWrite(
     }
   }
 
-  if (!merged.architecture && profileDefaults.architecture) {
-    merged.architecture = profileDefaults.architecture;
-  }
   if (!merged.project_profile && profileDefaults.project_profile) {
     merged.project_profile = applyDefaults(
       (merged.project_profile as Record<string, unknown> | undefined) ?? {},
@@ -514,10 +484,10 @@ export function prepareConfigWriteForTask(
   }
   const sanitized = sanitizeProjectConfigForInitWrite(ctx.configWritePayload);
   const existingConfig = readExistingConfigFromDisk(ctx.projectRoot);
-  if (!existingConfig) {
-    assertConfigWriteChangesWhitelisted(sanitized, {}, 'create');
-    return buildProjectConfigForWrite(sanitized, {});
+  if (!existingConfig && !readPathValue(sanitized, 'project_profile.name')) {
+    throw new Error('[config-builder] 首次写入须明确 project_profile.name；不替工程选默认平台。');
   }
-  assertConfigWriteChangesWhitelisted(sanitized, existingConfig, 'update');
-  return buildUpdateConfigForWrite(sanitized, existingConfig);
+  readProfile(resolveEffectiveProfileName(sanitized, { existingConfig })); // 平台用不了就停在写入之前，把原因说清
+  assertConfigWriteChangesWhitelisted(sanitized, existingConfig ?? {}, existingConfig ? 'update' : 'create');
+  return existingConfig ? buildUpdateConfigForWrite(sanitized, existingConfig) : buildProjectConfigForWrite(sanitized, {});
 }

@@ -7,7 +7,10 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { prepareConfigWriteForTask, readExistingConfigFromDisk } from './utils/config-builder';
+import { formatFrameworkPackageIdentity, type FrameworkPackageIdentity } from './utils/framework-integrity';
+import { initConfigPayload } from './utils/init-project-facts';
 import {
+  EMPTY_DOC,
   executeInitTask,
   preflightValidateHooksConfigTargets,
   type InitExecutionContext,
@@ -22,6 +25,7 @@ import { formatFileEffectsCounts } from './utils/init-sync-telemetry';
 import {
   type InitTask,
   type InitTaskPlan,
+  type PlanProbeOptions,
   prepareInitExecutionPlanWithStaleIds,
   probeInitTaskPlan,
   probeProductSelectionDiagnostic,
@@ -57,6 +61,8 @@ export type InitRunLogSkipReason =
   | 'drift_default_keep'
   | 'decision_skip'
   | 'keep'
+  | 'conflict'
+  | 'on_demand'
   | 'preflight_blocked'
   | 'dependency_blocked';
 
@@ -80,6 +86,7 @@ export interface InitRunLogAuditMeta {
   plan_generated_at?: string;
   project_root?: string;
   materialized_adapters?: string[];
+  framework_identity?: FrameworkPackageIdentity;
 }
 
 export interface InitRunLog extends InitRunLogAuditMeta {
@@ -147,27 +154,30 @@ function pickFirstAllowedAction(
   );
 }
 
+/** 没人逐项决定时怎么做：没事可做的跳过；会盖掉用户内容的保持原样；其余照计划写。 */
 function resolveSmartImplicitAction(task: InitTask): TaskDecision['action'] {
-  if (task.status === 'satisfied' && task.allowed_actions.includes('skip')) return 'skip';
-  if (task.status === 'drift') {
-    return pickFirstAllowedAction(task, ['overwrite', 'keep', 'skip']);
-  }
-  if (task.default_action === 'skip' && task.allowed_actions.includes('skip')) return 'skip';
-  return pickFirstAllowedAction(task, ['run', 'overwrite', 'keep', 'skip']);
+  const leave = task.status !== 'needed' || task.default_action === 'skip';
+  return pickFirstAllowedAction(task, leave ? ['skip', 'keep', 'run'] : ['run', 'overwrite', 'keep', 'skip']);
 }
 
 function buildSkippedEntry(
   task: InitTask,
   action: TaskDecision['action'],
 ): Pick<InitRunLogEntry, 'message' | 'reason'> {
-  if (action === 'keep') {
-    return { message: '保留当前磁盘内容', reason: 'keep' };
+  if (task.conflict) {
+    return { message: `保持原样：${task.conflict.reason}`, reason: 'conflict' };
   }
   if (task.status === 'satisfied') {
     return { message: '已满足，跳过', reason: 'satisfied' };
   }
+  if (action === 'keep') {
+    return { message: '保留当前磁盘内容', reason: 'keep' };
+  }
+  if (task.status === 'needed' && task.default_action === 'skip') {
+    return { message: '默认不写，有实际内容时再补', reason: 'on_demand' };
+  }
   if (task.status === 'drift' && task.default_action === 'skip' && action === 'skip') {
-    return { message: 'drift 默认保留，跳过', reason: 'drift_default_keep' };
+    return { message: '已有内容，保留不动', reason: 'drift_default_keep' };
   }
   return { message: '决策 skip，未执行', reason: 'decision_skip' };
 }
@@ -183,6 +193,7 @@ export function buildRunLogAuditMeta(options: {
     plan_generated_at: options.decision.plan_generated_at,
     ...(options.projectRoot ? { project_root: options.projectRoot } : {}),
     ...(adapters.length ? { materialized_adapters: adapters } : {}),
+    ...(options.plan.framework_identity ? { framework_identity: options.plan.framework_identity } : {}),
   };
 }
 
@@ -259,48 +270,29 @@ function withInitContextDefaults(
   return cloned;
 }
 
-function resolveTemplateAction(task: InitTask): TaskDecision['action'] {
-  if (task.status === 'satisfied' && task.allowed_actions.includes('skip')) return 'skip';
-  if (task.status === 'drift') {
-    if (task.allowed_actions.includes('overwrite')) return 'overwrite';
-    if (task.allowed_actions.includes('keep')) return 'keep';
-    if (task.allowed_actions.includes('skip')) return 'skip';
-  }
-  if (task.default_action === 'skip' && task.allowed_actions.includes('skip')) return 'skip';
-  if (task.allowed_actions.includes('run')) return 'run';
-  if (task.allowed_actions.includes('overwrite')) return 'overwrite';
-  if (task.allowed_actions.includes('keep')) return 'keep';
-  if (task.allowed_actions.includes('skip')) return 'skip';
-  throw new Error(`[init-orchestrate] 无法为任务生成 staging action: ${task.id}`);
-}
-
 /**
- * UPDATE：从磁盘 config 派生 staging/执行 payload（plan a7c3f9e2 t2a ⑦⑧）。
+ * S2 没有另给配置内容时，由计划里已确定的平台、工程名和客户端得出（plan a7c3f9e2 t2a ⑦⑧）。
  *
- * 薄包装，不保留第二套 baseline 真源：payload = 磁盘 `framework.config.json` 原始对象的
- * **完整深拷贝**，与 `prepareConfigWriteForTask` 写盘授权共用 `readExistingConfigFromDisk`
- * 同一来源——"AI 看到的"与"授权基准"逐字同源。旧 9 字段投影会丢 `active_workflow` /
- * `lifecycle_hooks_enabled` / `schema_version` 等顶层键（review 2 实锤现存缺陷），故废弃。
+ * 已有配置取磁盘 `framework.config.json` 原始对象的**完整深拷贝**，与 `prepareConfigWriteForTask`
+ * 写盘授权共用 `readExistingConfigFromDisk` 同一来源——"AI 看到的"与"授权基准"逐字同源。
  * sanitize / BACKFILL / canonicalize 一律收敛在写盘侧（config-builder），不在派生侧放大差异。
+ * materializedAdapters 只在调用方明确给出时替换，否则保留配置里已登记的。
  */
-export function deriveUpdateConfigWritePayload(
+export function deriveConfigWritePayload(
   projectRoot: string,
   materializedAdapters: string[],
+  plan?: Pick<InitTaskPlan, 'project_profile' | 'project_name'>,
 ): Record<string, unknown> | undefined {
   const existing = readExistingConfigFromDisk(projectRoot);
-  if (!existing) return undefined;
-
-  const payload = JSON.parse(JSON.stringify(existing)) as Record<string, unknown>;
-
-  // 仅当调用方显式传入 decision adapters（execute SSOT）时写入 payload；
-  // emit 预填不得从磁盘带入 materialized_adapters，否则会与 S2 decision 冲突触发 cross-check。
   const adapters = materializedAdapters
     .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
     .map(x => x.trim());
-  if (adapters.length) {
-    payload.materialized_adapters = [...new Set(adapters)];
+  if (plan?.project_profile && plan.project_name) {
+    return initConfigPayload(existing, { project_profile: plan.project_profile, project_name: plan.project_name }, adapters);
   }
-
+  if (!existing) return undefined;
+  const payload = JSON.parse(JSON.stringify(existing)) as Record<string, unknown>;
+  if (adapters.length) payload.materialized_adapters = [...new Set(adapters)];
   return payload;
 }
 
@@ -344,16 +336,15 @@ export function deriveBaseContextForPlanning(
   };
 }
 
-/** Phase 2：plan 已知 mode 后补 configWritePayload（S2 显式优先） */
+/** Phase 2：S2 没给 configWritePayload 时按 plan 补上 */
 export function deriveContextForExecution(
   baseContext: Omit<InitExecutionContext, 'projectRoot' | 'harnessRoot' | 'plan'>,
   plan: InitTaskPlan,
   projectRoot: string,
   decisionAdapters: string[],
 ): Omit<InitExecutionContext, 'projectRoot' | 'harnessRoot' | 'plan'> {
-  if (plan.mode !== 'update') return baseContext;
   if (baseContext.configWritePayload) return baseContext;
-  const derived = deriveUpdateConfigWritePayload(projectRoot, decisionAdapters);
+  const derived = deriveConfigWritePayload(projectRoot, decisionAdapters, plan);
   if (!derived) return baseContext;
   return { ...baseContext, configWritePayload: derived };
 }
@@ -365,16 +356,13 @@ export function buildInitStagingTemplate(
   projectRoot?: string,
 ): InitStagingTemplate {
   let normalizedContext = withInitContextDefaults(context);
-  if (
-    plan.mode === 'update' &&
-    projectRoot?.trim() &&
-    !normalizedContext.configWritePayload
-  ) {
-    const derived = deriveUpdateConfigWritePayload(projectRoot.trim(), []);
+  if (projectRoot?.trim() && !normalizedContext.configWritePayload) {
+    const derived = deriveConfigWritePayload(projectRoot.trim(), [], plan);
     if (derived) {
       normalizedContext = { ...normalizedContext, configWritePayload: derived };
     }
   }
+  const clientsUnknown = plan.questions?.some(question => question.id === 'init.materialized_adapters');
   return {
     decision: {
       schema_version: '1.0',
@@ -383,10 +371,10 @@ export function buildInitStagingTemplate(
       plan_generated_at: plan.generated_at,
       tasks: plan.tasks.map(task => ({
         task_id: task.id,
-        action: resolveTemplateAction(task),
+        action: resolveSmartImplicitAction(task),
       })),
-      /** 待补全模板：须由 S2 init.materialized_adapters 替换为非空数组，否则 preflight 阻断 */
-      materialized_adapters: [],
+      /** 沿用项目配置里的清单；还没选过客户端时留空，由 S2 init.materialized_adapters 补上，否则 preflight 阻断 */
+      materialized_adapters: clientsUnknown ? [] : plan.materialized_adapters ?? [],
     },
     context: normalizedContext,
   };
@@ -481,9 +469,8 @@ function checkWriteTaskPayload(
   if (task.id === 'ensure-config') {
     if (!context?.configWritePayload) {
       return (
-        'ensure-config：context.configWritePayload 缺失；须由 Skill S2 注入 JSON，或在 S2 决策 skip。' +
-        ' UPDATE 模式下可重跑：cd framework/harness && npx ts-node scripts/init-orchestrate.ts ' +
-        '--emit-staging-template --scope project --project-root <repo-root>（输出含磁盘 config 预填的 configWritePayload）'
+        'ensure-config：context.configWritePayload 缺失，通常是平台还没定。用 --profile <平台> 指定，或重新导出模板：' +
+        'cd framework/harness && npx ts-node scripts/init-orchestrate.ts --emit-staging-template --scope project --project-root <repo-root>'
       );
     }
     if (!projectRoot?.trim()) {
@@ -501,7 +488,7 @@ function checkWriteTaskPayload(
   }
 
   const docKey = DOC_PAYLOAD_KEY_BY_TASK[task.id];
-  if (docKey) {
+  if (docKey && !EMPTY_DOC[task.id]) {
     const content = context?.docWritePayload?.[docKey]?.trim();
     if (!content) {
       return `${task.id}：context.docWritePayload.${docKey} 缺失；须由 Skill S2 注入内容，或在 S2 决策 skip`;
@@ -845,7 +832,7 @@ export function resolveTaskAction(
   if (taskRequiresExplicitManualDecision(task)) {
     throw new Error(`[init-orchestrate] manual 模式缺少显式决策：${task.id}`);
   }
-  return 'run';
+  return pickFirstAllowedAction(task, ['run', 'overwrite']);
 }
 
 export interface RunSummaryOptions {
@@ -951,9 +938,24 @@ function buildCategorySummaryLines(entries: InitRunLogEntry[]): string[] {
   return lines;
 }
 
+/** 一句话说清结果。有失败就不说完成；没动项目文件也直说。 */
+function outcomeLine(log: InitRunLog, pending: SyncTemplateResult[]): string {
+  const failed = log.entries.filter(entry => entry.status === 'failed').length;
+  if (failed) return `**没有完成**：${failed} 项失败。先处理表里写明的原因，再执行同一条命令；已经写好的文件不会重写。`;
+  if (pending.length) return `**已完成**，${pending.length} 个文件保持原样，等你决定（见“待处理冲突”）。`;
+  const wrote = log.entries.some(entry => entry.status === 'executed' && (
+    entry.category === 'config' || entry.category === 'docs' || entry.category === 'personal'
+    || Boolean(entry.file_effects && entry.file_effects.created + entry.file_effects.updated)
+    || Boolean(entry.cleanup_effects && entry.cleanup_effects.backup_deleted + (entry.cleanup_effects.hook_configs_updated ?? 0))));
+  return wrote ? '**已完成**。' : '**已经和当前 framework 一致**，没有改动项目文件。';
+}
+
 export function buildRunSummary(log: InitRunLog, options: RunSummaryOptions = {}): string {
+  const pending = log.entries.flatMap(entry => entry.file_results ?? []).filter(result => result.effect === 'conflict');
   const lines: string[] = [
     `# Framework Init 执行摘要`,
+    ``,
+    outcomeLine(log, pending),
     ``,
     `- scope: ${log.scope}`,
     `- decision_mode: ${log.decision_mode}`,
@@ -961,6 +963,7 @@ export function buildRunSummary(log: InitRunLog, options: RunSummaryOptions = {}
     `- finished: ${log.finished_at}`,
   ];
   if (log.mode) lines.push(`- mode: ${log.mode}`);
+  if (log.framework_identity) lines.push(`- ${formatFrameworkPackageIdentity(log.framework_identity)}`);
   if (log.project_root) lines.push(`- project_root: ${log.project_root}`);
   if (log.materialized_adapters?.length) {
     lines.push(`- materialized_adapters: ${JSON.stringify(log.materialized_adapters)}`);
@@ -1001,6 +1004,10 @@ export function buildRunSummary(log: InitRunLog, options: RunSummaryOptions = {}
   const failed = log.entries.filter(e => e.status === 'failed').length;
   lines.push('');
   lines.push(`合计：executed=${executed} skipped=${skipped} failed=${failed}`);
+  if (pending.length) {
+    lines.push('', '## 待处理冲突', '', ...pending.map(item => `- \`${item.targetRel}\`：${item.reason ?? '和新版模板不同'}`), '',
+      '保持原样不影响这次初始化。要换成新版，就把同意替换的路径加到 `--overwrite <路径,…>` 再执行一次，替换前会先备份。');
+  }
   if (log.next_steps !== undefined) {
     lines.push('');
     lines.push(
@@ -1118,6 +1125,7 @@ export function executeInitPlan(options: ExecuteOptions): InitRunLog {
         category: task.category,
         title: task.title,
         ...(task.target_path ? { target_path: task.target_path } : {}),
+        ...(task.conflict && task.target_path ? { file_results: [{ targetRel: task.target_path, effect: 'conflict' as const, ...task.conflict }] } : {}),
       });
       continue;
     }
@@ -1211,7 +1219,7 @@ export function writeRunLog(
   return artifacts.runLogPath;
 }
 
-function parseMaterializedAdaptersCsv(csv: string): string[] {
+function parseCsv(csv: string): string[] {
   return [
     ...new Set(
       csv
@@ -1265,6 +1273,10 @@ function parseArgs(argv: string[]): {
   decisionFile?: string;
   contextFile?: string;
   materializedAdapters?: string[];
+  overwritePaths?: string[];
+  profile?: string;
+  subVariant?: string;
+  projectName?: string;
 } {
   let projectRoot = process.cwd();
   let harnessRoot = path.resolve(__dirname, '..');
@@ -1279,6 +1291,8 @@ function parseArgs(argv: string[]): {
   let decisionFileRaw: string | undefined;
   let contextFileRaw: string | undefined;
   let materializedAdapters: string[] | undefined;
+  let overwritePaths: string[] | undefined;
+  const choices: { profile?: string; subVariant?: string; projectName?: string } = {};
   for (let i = 2; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--scope' && argv[i + 1]) {
@@ -1297,7 +1311,15 @@ function parseArgs(argv: string[]): {
       smartAuto = true;
       execute = true;
     } else if (a === '--materialized-adapters' && argv[i + 1]) {
-      materializedAdapters = parseMaterializedAdaptersCsv(argv[++i]);
+      materializedAdapters = parseCsv(argv[++i]);
+    } else if (a === '--overwrite' && argv[i + 1]) {
+      overwritePaths = parseCsv(argv[++i]).map(rel => path.posix.normalize(rel.replace(/\\/g, '/')));
+    } else if (a === '--profile' && argv[i + 1]) {
+      choices.profile = argv[++i];
+    } else if (a === '--sub-variant' && argv[i + 1]) {
+      choices.subVariant = argv[++i];
+    } else if (a === '--project-name' && argv[i + 1]) {
+      choices.projectName = argv[++i];
     } else if (a === '--decision-mode' && argv[i + 1]) {
       const mode = argv[++i];
       if (mode === 'smart' || mode === 'manual') decisionMode = mode;
@@ -1327,6 +1349,8 @@ function parseArgs(argv: string[]): {
     decisionFile,
     contextFile,
     materializedAdapters,
+    overwritePaths,
+    ...choices,
   };
 }
 
@@ -1372,6 +1396,11 @@ function readContextFileOptional(
 
 if (require.main === module) {
   const opts = parseArgs(process.argv);
+  const probeOptions: PlanProbeOptions = {
+    projectRoot: opts.projectRoot, scope: opts.scope, adapter: opts.adapter,
+    profile: opts.profile, subVariant: opts.subVariant, projectName: opts.projectName,
+    materializedAdapters: opts.materializedAdapters, overwritePaths: opts.overwritePaths,
+  };
   if (!opts.execute) {
     const rawContext = readContextFileOptional(opts.contextFile, { allowMissing: true });
     let executionContext = rawContext ? withInitContextDefaults(rawContext) : undefined;
@@ -1390,14 +1419,7 @@ if (require.main === module) {
       executionContext = injectCliMaterializedAdaptersIntoContext(executionContext, cliAdapters);
     }
     if (opts.emitStagingTemplate) {
-      const planResult = prepareInitExecutionPlanWithStaleIds(
-        {
-          projectRoot: opts.projectRoot,
-          scope: opts.scope,
-          adapter: opts.adapter,
-        },
-        executionContext,
-      );
+      const planResult = prepareInitExecutionPlanWithStaleIds(probeOptions, executionContext);
       const template = buildInitStagingTemplate(
         planResult.plan,
         executionContext,
@@ -1410,15 +1432,10 @@ if (require.main === module) {
       console.log(JSON.stringify(template, null, 2));
     } else {
       try {
-        const plan = probeInitTaskPlan({
-          projectRoot: opts.projectRoot,
-          scope: opts.scope,
-          adapter: opts.adapter,
-        });
-        console.log(JSON.stringify(plan, null, 2));
+        console.log(JSON.stringify(probeInitTaskPlan(probeOptions), null, 2));
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        failCli(`[init-orchestrate] adapter catalog 损坏，S1 中止: ${msg}`);
+        failCli(`[init-orchestrate] 探测中止，没有写任何文件：${msg}`);
       }
     }
     process.exit(0);
@@ -1450,30 +1467,20 @@ if (require.main === module) {
     let smartPlan: ReturnType<typeof prepareInitExecutionPlanWithStaleIds> | undefined;
 
     if (opts.smartAuto) {
-      const adapters = opts.materializedAdapters ?? [];
-      if (opts.scope === 'project' && !adapters.length) {
-        failCli(
-          '[init-orchestrate] --smart-auto（project）须配合非空 --materialized-adapters（逗号分隔）\n' +
-            '示例：npx ts-node scripts/init-orchestrate.ts --execute --smart-auto --scope project --project-root <repo-root> --materialized-adapters claude,generic',
-        );
+      const plan = probeInitTaskPlan(probeOptions);
+      // 冲突有默认做法（保持原样）；平台和客户端没有，不替用户选
+      const unanswered = (plan.questions ?? []).filter(question => question.id !== 'init.task_decision');
+      if (unanswered.length) {
+        failCli([
+          '[init-orchestrate] 还有问题没有答案，没有写任何文件：',
+          ...unanswered.map(question => `- ${question.ask}可选：${(question.options ?? []).join('；')}`),
+          '用 --profile <平台>、--materialized-adapters <客户端,…> 给出答案后再执行。',
+        ].join('\n'));
       }
-      const planningContext = injectCliMaterializedAdaptersIntoContext(undefined, adapters);
-      smartPlan = prepareInitExecutionPlanWithStaleIds({
-        projectRoot: opts.projectRoot,
-        scope: opts.scope,
-        adapter: opts.adapter,
-      }, planningContext);
-      const staging = buildInitStagingTemplate(
-        smartPlan.plan,
-        undefined,
-        opts.decisionMode,
-        opts.projectRoot,
-      );
-      decision = assertDecisionStructure({
-        ...staging.decision,
-        materialized_adapters: adapters.length ? adapters : staging.decision.materialized_adapters,
-      });
-      rawContext = injectCliMaterializedAdaptersIntoContext(staging.context, adapters);
+      smartPlan = { plan, staleMaterializeTaskIds: [] };
+      const staging = buildInitStagingTemplate(plan, undefined, opts.decisionMode, opts.projectRoot);
+      decision = assertDecisionStructure(staging.decision);
+      rawContext = injectCliMaterializedAdaptersIntoContext(staging.context, opts.materializedAdapters ?? []);
     } else {
       decision = assertDecisionStructure(readJsonFile<unknown>(opts.decisionFile!, '决策'));
       rawContext = readContextFileOptional(opts.contextFile, { allowMissing: false });
@@ -1482,14 +1489,8 @@ if (require.main === module) {
       stripContextReservedFields(rawContext),
       decision,
     );
-    const planResult = smartPlan ?? prepareInitExecutionPlanWithStaleIds(
-      {
-        projectRoot: opts.projectRoot,
-        scope: opts.scope,
-        adapter: opts.adapter,
-      },
-      baseContext,
-    );
+    if (opts.overwritePaths?.length) baseContext.overwritePaths = opts.overwritePaths;
+    const planResult = smartPlan ?? prepareInitExecutionPlanWithStaleIds(probeOptions, baseContext);
     const reconciledDecision = reconcileInitRunDecisionForPlan(planResult.plan, decision, {
       staleMaterializeTaskIds: planResult.staleMaterializeTaskIds,
     });

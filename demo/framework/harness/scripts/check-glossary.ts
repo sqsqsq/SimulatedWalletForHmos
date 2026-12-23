@@ -33,6 +33,7 @@ import {
   findModule,
 } from './utils/catalog-parser';
 import {
+  ARCHITECTURE_UNCONFIGURED,
   loadArchitectureDsl,
   getOuterLayerIds,
   glossarySeedPath,
@@ -45,18 +46,10 @@ import {
 // Helpers
 // --------------------------------------------------------------------------
 
-/**
- * 合法 owner_layer 候选集来自 framework.config.json 的 architecture.outer_layers[].id。
- * 原本硬编码 5 层已迁到 DSL，framework 不再认识具体层名。
- */
-function getAllowedLayers(projectRoot: string): string[] {
-  return getOuterLayerIds(loadArchitectureDsl(projectRoot));
-}
-
+/** `owner_layer` 只在项目启用架构约束时必填。 */
 const REQUIRED_TERM_FIELDS: Array<keyof GlossaryTerm> = [
   'term',
   'canonical_module',
-  'owner_layer',
   'aliases',
   'easily_confused_with',
 ];
@@ -117,8 +110,9 @@ function checkTermsIsList(ctx: CheckContext, glossary: Glossary): CheckResult[] 
 
 function checkTermRequiredFields(ctx: CheckContext, glossary: Glossary): CheckResult[] {
   const missing: string[] = [];
+  const required = loadArchitectureDsl(ctx.projectRoot) ? [...REQUIRED_TERM_FIELDS, 'owner_layer' as const] : REQUIRED_TERM_FIELDS;
   for (const t of glossary.terms) {
-    for (const field of REQUIRED_TERM_FIELDS) {
+    for (const field of required) {
       const v = (t as unknown as Record<string, unknown>)[field];
       const isEmpty =
         v === undefined ||
@@ -202,10 +196,20 @@ function checkAliasUniqueAcrossTerms(ctx: CheckContext, glossary: Glossary, univ
 }
 
 function checkOwnerLayerValueValid(ctx: CheckContext, glossary: Glossary): CheckResult[] {
-  const allowed = getAllowedLayers(ctx.projectRoot);
+  const arch = loadArchitectureDsl(ctx.projectRoot);
+  if (!arch) {
+    return [{
+      id: 'owner_layer_value_valid', category: 'structure',
+      description: ruleDesc(ctx, 'structure_checks', 'owner_layer_value_valid'),
+      severity: 'BLOCKER', status: 'SKIP',
+      details: `${ARCHITECTURE_UNCONFIGURED}，本项未核验。`,
+      structured: { applicability: 'not_applicable' },
+    }];
+  }
+  const allowed = getOuterLayerIds(arch);
   const invalid = glossary.terms
-    .filter(t => !allowed.includes(t.owner_layer))
-    .map(t => `${t.term}:"${t.owner_layer}"`);
+    .filter(t => !allowed.includes(t.owner_layer ?? ''))
+    .map(t => `${t.term}:"${t.owner_layer ?? '(missing)'}"`);
 
   if (invalid.length === 0) {
     return [{
@@ -361,11 +365,14 @@ function checkOwnerLayerMatchesCatalog(
   catalog: ModuleCatalog,
 ): CheckResult[] {
   const mismatches: string[] = [];
+  const configured = loadArchitectureDsl(ctx.projectRoot) !== undefined;
   for (const t of glossary.terms) {
     const m = findModule(catalog, t.canonical_module);
     if (!m) continue; // 已由上一个检查覆盖
+    // 没启用架构约束时层可以不写；两边都写了却不同，仍是矛盾。
+    if (!configured && (!m.layer || !t.owner_layer)) continue;
     if (m.layer !== t.owner_layer) {
-      mismatches.push(`${t.term} (owner_layer=${t.owner_layer}, catalog.layer=${m.layer})`);
+      mismatches.push(`${t.term} (owner_layer=${t.owner_layer ?? '未写'}, catalog.layer=${m.layer ?? '未写'})`);
     }
   }
   if (mismatches.length === 0) {
@@ -373,7 +380,7 @@ function checkOwnerLayerMatchesCatalog(
       id: 'owner_layer_matches_catalog', category: 'traceability',
       description: ruleDesc(ctx, 'traceability_checks', 'owner_layer_matches_catalog'),
       severity: 'BLOCKER', status: 'PASS',
-      details: `全部 owner_layer 与 catalog 中对应 module.layer 一致。`,
+      details: configured ? '全部 owner_layer 与 catalog 中对应 module.layer 一致。' : '已写明的 owner_layer 与 catalog 没有矛盾；项目未启用架构约束，没写的不要求补。',
     }];
   }
   return [{

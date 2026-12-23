@@ -19,7 +19,7 @@
 | 维度 | SSOT 文件 | 说明 |
 |------|----------|------|
 | 架构与模块划分 | [{{ARCHITECTURE_MD_PATH}}]({{ARCHITECTURE_MD_PATH}}) | 层级划分+依赖矩阵。任何冲突设计一律以本文为准 |
-| 架构 DSL（机器可读） | [framework.config.json](framework.config.json) → `architecture` | 修改必过 `/framework-init`（UPDATE 模式） |
+| 架构 DSL（机器可读） | [framework.config.json](framework.config.json) → `architecture` | 可选，没有该键即未启用；修改必过 `/framework-init`（UPDATE 模式） |
 | 模块画像（Catalog） | [{{MODULE_CATALOG_PATH}}]({{MODULE_CATALOG_PATH}}) | 职责/`NOT_responsible_for`/`easily_confused_with`。Scope 防错源头 |
 | 业务术语表（Glossary） | [{{GLOSSARY_PATH}}]({{GLOSSARY_PATH}}) | 自然语言业务名词 ↔ 权威模块映射 |
 | 组件资产（可选·若存在） | [{{COMPONENT_INDEX_PATH}}]({{COMPONENT_INDEX_PATH}}) / [{{COMPONENT_CATALOG_PATH}}]({{COMPONENT_CATALOG_PATH}}) | 源码派生索引与人确认台账；`/component-catalog-bootstrap` |
@@ -32,7 +32,7 @@
 
 | # | 红线 | 判据一句话 | enforced_by |
 |---|------|-----------|-------------|
-| 1 | 架构守门 | 层间/模块内依赖方向按 `architecture` DSL；跨模块经出口文件，禁深路径 import | check-coding |
+| 1 | 架构守门 | 声明了 `architecture` 时，层间/模块内依赖方向按其 DSL，跨模块经出口文件，禁深路径 import | check-coding |
 | 2 | 核实术语与职责 | 从原请求和当前工程核对术语、模块及实际依赖 | Catalog 与蓝图 |
 | 3 | 原请求授权 | 按真实用户授权、指定范围和排除项施工 | 原请求与当前工作单元 |
 | 4 | 宿主 toolchain 守门 | {{PROFILE_AGENT_GUARDRAILS}} | compile capabilities |

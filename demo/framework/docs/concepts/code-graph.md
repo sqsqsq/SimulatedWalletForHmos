@@ -50,7 +50,7 @@ flowchart LR
 | 语境 | 含义 | 与 Code Graph 关系 |
 |------|------|-------------------|
 | business-ut **flow DAG** | 需求级 UT 场景流 YAML | 不同对象；默认 ephemeral |
-| coding **DAG 合规性** | 模块依赖无环（架构 DSL） | 架构约束，非功能图谱 |
+| coding **DAG 合规性** | 同层模块依赖无环（架构 DSL 声明 `dag` 时） | 架构约束，非功能图谱 |
 | DSL **`intra_layer_deps: dag`** | 同层模块允许 DAG 型依赖策略 | 配置策略名，非 UT 产物 |
 
 ---
@@ -91,7 +91,7 @@ npm run bootstrap:code-graph -- --project-root <宿主根> --module <模块名> 
 - 写入路径：`paths.module_graphs_dir`（默认 `<module>/code-graph.yaml`）。
 - 已存在 YAML 时：**只刷新 `derived`**，保留已有 `nodes[]`（避免覆盖策展层）。
 - `--seed-from-catalog`：仅在 `nodes` 为空时，用 catalog 的 `entry_file` / `key_exports` 生成**草稿**节点（`core: false`，须人工改 intent 并标 3–5 个 `core: true`）。
-- `--dry-run`：预览统计不写盘；包路径不对时用 `--package-path <layer>/<name>` 覆盖。
+- `--dry-run`：预览统计不写盘；包目录取自构建声明或模块卡；同名多处或找不到时用 `--package-path <源码目录>` 指明。
 
 漂移评估：`evaluateCodeGraphDrift()`；日常维护入口已落地——**`code-graph` Skill** + harness `--phase module-graph`（见 `openspec/changes/code-graph-entrypoints`）。
 

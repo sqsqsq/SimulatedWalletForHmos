@@ -17,6 +17,8 @@
 
 ## 架构守门（BLOCKER）
 
+以下三条在 `framework.config.json` 声明了 `architecture` 时生效；没有声明即项目未启用，不自行假设分层，模块边界仍按构建声明、模块卡和源码核对。
+
 1. 层间依赖方向严格按 `framework.config.json` → `architecture.outer_layers` 声明，任何反向依赖一律拒绝。
 2. 模块内依赖方向按 `architecture.module_inner_layers` + `inner_dependency_direction` 声明，禁止反向依赖。
 3. 跨模块访问必须通过 `architecture.cross_module_exports_file` 声明的出口文件（实例配置为准），禁止深路径 import。

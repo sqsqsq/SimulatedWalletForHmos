@@ -25,6 +25,10 @@
 
 先看[如何选择扩展方式](concepts/extensibility.md)。已有插件包时，直接查看[安装与管理](../skills/project/extension/SKILL.md)。需要开发插件时，参考[扩展接入协议](evolution/extension-protocol-v1.md)和[Story 宿主接入示例](operations/component-design-host-adaptation.md#7-story-类扩展的职责映射)。
 
+## 维护自己的平台
+
+团队要支持官方没有提供的平台，或统一构建内部使用的 Framework，从[新增平台](../profiles/README.md#新增平台)开始。开发在官方开发包里进行，不改业务工程里的 `framework/`。
+
 ## 深入了解
 
 [执行架构](architecture.md)解释作者、工具、独立核验方和协调器各自负责什么。[Skill 索引](../skills/README.md)可用于查找具体操作和模板。[文档清单](DOC_INVENTORY.yaml)记录文档与实现的关联。

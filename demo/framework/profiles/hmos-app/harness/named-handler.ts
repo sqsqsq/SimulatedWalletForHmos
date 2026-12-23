@@ -13,13 +13,9 @@ import * as path from 'path';
 import { CheckContext, UseCasesSpec } from '../../../harness/scripts/utils/types';
 import { resolveArtifactContent } from '../../../harness/scripts/utils/artifact-content';
 import type { NamedHandlerScanResult } from '../../../harness/scripts/utils/named-handler';
-import { deriveNamedHandlerSearchRoots } from '../../../harness/scripts/utils/ut-business-src-scope';
+import { readProjectStructure } from '../../../harness/scripts/utils/project-structure';
 
 export type { NamedHandlerScanResult };
-
-function searchRootsForProject(projectRoot: string): string[] {
-  return deriveNamedHandlerSearchRoots(projectRoot);
-}
 
 /**
  * 剥离 `//` 单行注释与 `/* ... *\/` 块注释，避免在注释里**提到** `function foo`
@@ -74,7 +70,7 @@ export function scanNamedBusinessHandler(ctx: CheckContext): NamedHandlerScanRes
     }
   }
 
-  const roots = searchRootsForProject(ctx.projectRoot)
+  const roots = readProjectStructure(ctx.projectRoot, { frameworkRoot: ctx.frameworkRoot }).sourceRoots
     .map(r => path.join(ctx.projectRoot, r))
     .filter(p => fs.existsSync(p));
 

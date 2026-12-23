@@ -34,8 +34,6 @@ const INIT_MATERIALIZED_ADAPTERS_ID = 'init.materialized_adapters';
 
 const MENU_CANDIDATE_SCAN_FILES = [
   ['skills', 'project', 'framework-init', 'SKILL.md'],
-  ['skills', 'project', 'framework-init', 'prompts', 'adapter-selection.md'],
-  ['skills', 'project', 'framework-init', 'templates', 'adapter-widget-options.md'],
   ['agents', 'claude', 'templates', 'commands', 'framework-init.md'],
   // codeagent 自有 commands 副本（plan c7a9e2f4）：与 claude 版同携 adapter-candidates 锚点，
   // 同样纳入硬编码扫描，防止副本漂移出菜单口径。
@@ -55,7 +53,6 @@ export const WIDGET_GATE_SSOT_SYMBOL = 'CURSOR_ASKQUESTION_MULTISELECT_MAX';
 const WIDGET_GATE_DOC_FILES = [
   ['skills', 'reference', 'user-confirmation-ux.md'],
   ['skills', 'project', 'framework-init', 'SKILL.md'],
-  ['skills', 'project', 'framework-init', 'templates', 'adapter-widget-options.md'],
   ['agents', 'cursor', 'templates', 'rules', 'interaction-renderer.mdc'],
   ['agents', 'claude', 'templates', 'rules', 'interaction-renderer.md'],
   ['agents', 'claude', 'templates', 'commands', 'framework-init.md'],

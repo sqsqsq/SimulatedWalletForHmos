@@ -219,9 +219,6 @@ const INIT_SETUP_REGISTRY_IDS = new Set([
   'init.materialized_adapters',
   'init.project_profile',
   'init.architecture_preset',
-  'init.intra_layer_deps',
-  'init.intra_layer_deps.matrix',
-  'init.create_downgrade',
   'setup.adapter',
   'setup.deveco_path',
 ]);
@@ -230,7 +227,7 @@ const INIT_SETUP_PROMPT_TEMPLATE_FORBIDDEN: Array<{ id: string; re: RegExp; mess
   {
     id: 'init_setup_fully_custom',
     re: /完全自定义/,
-    message: 'init/setup 禁止「完全自定义」对话分支；改用手动编辑 framework.config.json',
+    message: 'init/setup 禁止「完全自定义」对话分支；改为起草整套内容给用户看',
   },
   {
     id: 'init_setup_collect_fields',
@@ -687,22 +684,6 @@ function lintOneFile(rel: string, content: string): CheckResult[] {
         '添加链接 framework/skills/reference/user-confirmation-ux.md 或 `registry.id`',
       ));
     }
-  }
-
-  // naked typing without gate — exclude reference docs
-  const nakedTyping = /(?:逐行.*(?:明确)?回复|请按以下格式回复)/.test(content);
-  const hasGate =
-    /请选择（回复编号/.test(content) ||
-    content.includes('user-confirmation-ux.md') ||
-    /Q1=/.test(content) ||
-    /1=.*2=/.test(content);
-
-  if (nakedTyping && !hasGate && rel.includes('intra-layer-deps-confirm')) {
-    results.push(blocker(
-      'no_naked_typing_menu',
-      `${rel} 仍要求逐行打字且无 gate/编号菜单`,
-      [rel],
-    ));
   }
 
   return results;

@@ -20,8 +20,8 @@ signals_used:
 # ----------------------------------------------------------------------------
 module:
   name: "<ModuleName>"
-  # 必须是 framework.config.json → architecture.outer_layers[].id 之一
-  layer: "<outer_layer_id_from_dsl>"
+  # 仅当 framework.config.json 声明了 architecture 时必填，取其 outer_layers[].id 之一；没有声明就删掉本行
+  layer: "<outer_layer_id>"
   sub_layer: null
   format: "<ModuleFormat枚举由 profile 声明，如 lib / jar / hap 等>"
   one_liner: "<一句话描述该模块的对外核心价值>"
@@ -38,3 +38,4 @@ module:
   easily_confused_with: []
   key_exports: []
   entry_file: "<宿主约定的导出入口路径，以实现侧为准>"
+  # package_path: "<包根相对路径>"  # 可选：构建声明给不出位置，或同名包需要指明是哪一个时才写

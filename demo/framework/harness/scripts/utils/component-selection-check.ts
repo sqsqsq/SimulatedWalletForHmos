@@ -1,8 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { componentIndexPath, featurePhaseReportsDir, resolveFeatureArtifact, relComponentIndex, relComponentCatalog } from '../../config';
+import { componentIndexPath, featurePhaseReportsDir, loadArchitectureDsl, resolveFeatureArtifact, relComponentIndex, relComponentCatalog } from '../../config';
 import { CheckContext, CheckResult, ContractsSpec } from './types';
-import { blueprintComponentDecisions, blueprintTargetComponents, blueprintUiComponents, componentLocation, componentDependencyAllowed, isUiComponent, readComponentIndex, readComponentCatalog, resolveAdmittedModules, scanComponentIndex, selectionShapeIssues } from './component-assets';
+import { blueprintComponentDecisions, blueprintTargetComponents, blueprintUiComponents, componentLocation, componentDependencyPermission, isUiComponent, readComponentIndex, readComponentCatalog, resolveAdmittedModules, scanComponentIndex, selectionShapeIssues } from './component-assets';
 import { asChangeUnitArtifact, loadCanonicalChangeUnit, parseChangeUnitFeatureId } from './change-unit-path';
 import { componentResult } from './component-catalog-check';
 import { listFilesAtRef, readFileAtRef, readTraceStartCommit } from './git-diff';
@@ -14,6 +14,7 @@ import { ChangeUnitArtifact, sameBlueprintIdentity, sameBlueprintTarget } from '
 import { stableAddressIndex } from './blueprint-addressing';
 import { loadCatalog } from './catalog-parser';
 import { validateProjectRelativePath } from './project-relative-path';
+import { readProjectStructure } from './project-structure';
 import { resolveGoalRunBaseline } from './goal-run-baseline';
 
 type ContractComponent = ContractsSpec['components'][number];
@@ -170,8 +171,8 @@ export function checkComponentSelections(ctx: CheckContext): CheckResult[] {
     const fail = (message: string) => result.push(componentResult('component_asset_selection', 'FAIL', message));
     const planFile = resolveFeatureArtifact(ctx.projectRoot, ctx.feature, 'plan.md');
     const scope = planFile.exists ? parseScope(fs.readFileSync(planFile.actualPath, 'utf8')).scope : null;
-    let declared: Map<string, string> | undefined;
-    const layerDeclarations = (): Map<string, string> => {
+    let declared: Map<string, string | undefined> | undefined;
+    const layerDeclarations = (): Map<string, string | undefined> => {
       if (declared) return declared;
       if (ctx.feature.startsWith('cu-')) {
         // CU-bound：层级只认 canonical 蓝图获准模块（同 P1 的 resolveAdmittedModules，含已批准 move 的新层）；contracts 手写层级与之不一致即拒。
@@ -180,15 +181,17 @@ export function checkComponentSelections(ctx: CheckContext): CheckResult[] {
         const admitted = resolveAdmittedModules(ctx.projectRoot, resolveComponentBlueprintRef(ctx.projectRoot, cu.component_blueprint_ref).blueprint);
         for (const m of contracts.modules ?? []) {
           const layer = admitted.modules.get(m.name);
-          if (layer && layer !== m.layer) fail(`contracts.modules ${m.name} layer=${m.layer} 与蓝图获准层级 ${layer} 不一致；改层只经蓝图 architecture_impact move_module 决策授权`);
+          // 没启用架构约束时合同可以不写层；写了就不能和蓝图矛盾。
+          if (layer && layer !== m.layer && (m.layer || loadArchitectureDsl(ctx.projectRoot))) fail(`contracts.modules ${m.name} layer=${m.layer} 与蓝图获准层级 ${layer} 不一致；改层只经蓝图 architecture_impact move_module 决策授权`);
         }
         return (declared = admitted.declared);
       }
       // 非 CU-bound：只让 catalog 外的新模块按 contracts.modules 声明 layer 判定；既有模块层级仍以 catalog 为准，不给 plan 改层绕过 DSL 的口子。
       const catalog = loadCatalog(ctx.projectRoot);
       return (declared = new Map((contracts.modules ?? []).filter(m => !(catalog.ok && catalog.catalog.modules.some(c => c.name === m.name)))
-        .map(m => [m.name, m.layer] as [string, string])));
+        .map(m => [m.name, m.layer] as const)));
     };
+    let unconfigured = '';
     for (const component of contracts.components ?? []) {
       const selection = component.asset_selection;
       if (!selection) { if (isUiComponent(component)) fail(`${component.name}: 已启用 index，页面/UI 组件必须有 asset_selection`); continue; }
@@ -197,7 +200,10 @@ export function checkComponentSelections(ctx: CheckContext): CheckResult[] {
       if (selection.component_ref) {
         const asset = index.components.find(c => c.id === selection.component_ref);
         if (!asset) { fail(`${component.name}: component_ref 不存在：${selection.component_ref}`); continue; }
-        if (!componentDependencyAllowed(ctx.projectRoot, component.module, asset.module, layerDeclarations())) fail(`${component.name}: ${component.module} → ${asset.module} 依赖非法；换合法候选 > plan 声明组件下沉 > 交设计 owner 正式裁决新边（无人值守原需求内自动，有人在场保留确认）`);
+        const permission = componentDependencyPermission(ctx.projectRoot, component.module, asset.module, layerDeclarations());
+        if (permission.state === 'unconfigured') unconfigured = permission.reason;
+        if (permission.state === 'unresolved') fail(`${component.name}: ${component.module} → ${asset.module} 的依赖无法核实：${permission.reason}；先补齐模块归属再选型，不得当作许可`);
+        if (permission.state === 'forbidden') fail(`${component.name}: ${component.module} → ${asset.module} 依赖非法（${permission.reason}）；换合法候选 > plan 声明组件下沉 > 交设计 owner 正式裁决新边（无人值守原需求内自动，有人在场保留确认）`);
         // Provider changes are reviewed against the real API and DSL, not a predicted module list.
       }
     }
@@ -232,7 +238,7 @@ export function checkComponentSelections(ctx: CheckContext): CheckResult[] {
       const id = component.asset_selection?.component_ref;
       if (id && !curated.has(id)) result.push(componentResult('component_uncurated', 'WARN', `${id}: uncurated；按需增量策展`));
     }
-    return result.length ? result : [componentResult('component_asset_selection', 'PASS', '选型与依赖预检通过')];
+    return result.length ? result : [componentResult('component_asset_selection', 'PASS', unconfigured ? `选型预检通过；层间依赖许可未核验：${unconfigured}` : '选型与依赖预检通过')];
   } catch (error) { return [componentResult('component_asset_selection', 'FAIL', (error as Error).message)]; }
 }
 
@@ -244,7 +250,6 @@ export function componentReviewContext(root: string): Array<{ label: string; con
   const curated = new Map(catalog.components.map(card => [card.id, card]));
   const calls = new Map(index.components.map(c => [c.id, [] as string[]]));
   const sourceFiles = new Set(index.components.map(component => component.file));
-  const modules = loadCatalog(root);
   const visit = (rel: string) => {
     const dir = path.join(root, validateProjectRelativePath(root, rel, 'component live usage'));
     if (!fs.existsSync(dir)) return;
@@ -266,7 +271,7 @@ export function componentReviewContext(root: string): Array<{ label: string; con
       }
     }
   };
-  if (modules.ok) for (const module of modules.catalog.modules) visit(`${module.layer}/${module.name}`);
+  for (const dir of readProjectStructure(root).sourceRoots) visit(dir);
   return [
     { label: '(组件静态未确认)', content: index.components.filter(component => Object.values(component.static_checks).includes('unknown'))
       .map(component => `${component.id}: ${Object.entries(component.static_checks).filter(([, value]) => value === 'unknown').map(([key]) => key).join('、')} 未确认；核真实组件源码，适用交互/视觉交 testing，不能当作 PASS 或不适用。`).join('\n') },

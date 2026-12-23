@@ -2,7 +2,7 @@
 
 > 适用于 HarmonyOS 应用工程，基于**模块间 DAG + 模块内 4 层架构**的通用规范。
 >
-> **模板说明**：下方目录 / 模块名 / 代码占位（`entry_app`、`feature_demo`、`@scope/<module>` 等）仅作结构演示；实际以本工程 `architecture` / catalog 为准替换。
+> **模板说明**：下方目录 / 模块名 / 代码占位（`entry_app`、`feature_demo`、`@scope/<module>` 等）仅作结构演示；实际以本工程的构建声明、catalog 和 `architecture` 为准替换。§2 的模块内四层是推荐写法；`framework.config.json` 声明了 `architecture` 时，以其 `module_inner_layers` 和依赖方向为准并由门禁核对，没有声明时沿用工程现有目录，不为此搬动文件。
 
 ---
 
@@ -93,7 +93,7 @@ shared_platform (HAR)
 └── Index.ets                       # HAR/HSP 库模块导出入口
 ```
 
-### 层间依赖规则（绝对禁令）
+### 层间依赖规则（采用四层时）
 
 ```
 presentation → 可引用 → domain, data, shared
@@ -102,7 +102,7 @@ data         → 可引用 → shared
 shared       → 可引用 → 无（本模块内无依赖；可依赖下层 Module 的导出）
 ```
 
-**反向依赖 = BLOCKER**。例如 data 层 import presentation 层的文件，必须修正。
+`architecture` 声明了内层时，**反向依赖 = BLOCKER**。例如 data 层 import presentation 层的文件，必须修正。
 
 ---
 

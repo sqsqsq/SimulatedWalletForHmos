@@ -3,12 +3,11 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { preProcessFile } from 'typescript';
 import { loadFrameworkConfig } from '../../config';
-import { tryLoadProfileCodingHost, tryLoadProfileHarnessModule } from '../../profile-host-loader';
+import { tryLoadOptionalProfileHarnessModule, tryLoadProfileCodingHost } from '../../profile-host-loader';
 import { loadResolvedProfile } from '../../profile-loader';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
 import { sha256File } from './evidence-bytes';
-import { projectImplementationModules, resolveModulePathPrefixes } from './diff-scope';
-import { loadCatalog } from './catalog-parser';
+import { isWithin, readProjectStructure } from './project-structure';
 import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
 
 export type RequestExecutionPhase = 'compile' | 'ut' | 'testing';
@@ -27,12 +26,7 @@ type ProfileRequestInputs = {
   opaqueRequestBuildInputs?(projectRoot: string): { patterns: string[]; files: string[] };
 };
 
-function profileRequestInputs(profileDir: string): ProfileRequestInputs | null | undefined {
-  const reader = 'request-build-inputs';
-  if (['.ts', '.js'].some(ext => fs.existsSync(path.join(profileDir, 'harness', reader + ext)))) {
-    return tryLoadProfileHarnessModule<ProfileRequestInputs>(profileDir, reader);
-  }
-}
+const profileRequestInputs = (profileDir: string) => tryLoadOptionalProfileHarnessModule<ProfileRequestInputs>(profileDir, 'request-build-inputs');
 
 export function readRequestCompileHap(projectRoot: string, profileDir: string): RequestBuildArtifact | null {
   try { return profileRequestInputs(profileDir)?.readRequestCompileHap?.(projectRoot) ?? null; }
@@ -42,10 +36,11 @@ export function readRequestCompileHap(projectRoot: string, profileDir: string): 
 const projectInputs = ['framework.config.json', 'package.json', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock',
   'tsconfig.json', 'jsconfig.json'];
 
-export function requestBuildInputRoots(projectRoot: string, frameworkRoot: string): string[] {
-  const config = loadFrameworkConfig(projectRoot);
-  const profile = loadResolvedProfile(projectRoot, config, frameworkRoot);
-  return [...new Set([...config.architecture.outer_layers.map(layer => layer.id), ...projectInputs,
+/** Source and build inputs of the whole project. What a build reads is not thereby writable. */
+export function requestBuildInputRoots(projectRoot: string, frameworkRoot: string, structure = readProjectStructure(projectRoot, { frameworkRoot })): string[] {
+  const profile = loadResolvedProfile(projectRoot, loadFrameworkConfig(projectRoot), frameworkRoot);
+  const source = [...structure.sourceRoots, ...structure.flat ? fs.readdirSync(projectRoot).filter(file => structure.holds(file)) : []];
+  return [...new Set([...source, ...projectInputs,
     ...profileRequestInputs(profile.profileDir)?.requestBuildInputRoots?.(projectRoot) ?? []])];
 }
 
@@ -127,14 +122,11 @@ export function readRequestExecutionInputs(projectRoot: string, frameworkRoot: s
     const host = profileRequestInputs(profile.profileDir);
     if (host?.readRequestBuildInputs) return withRelativeSourceInputs(root, known, host.readRequestBuildInputs(root, frameworkRoot, phase, known));
     if (host === null) return null;
-    const catalog = loadCatalog(root);
-    const named = catalog.ok ? catalog.catalog.modules.map(module => module.name) : [];
-    const catalogRoots = resolveModulePathPrefixes(root, named).prefixByModule;
-    const modules = projectImplementationModules(root, [...catalogRoots].map(([name, prefix]) => ({ name, package_path: prefix.replace(/\/$/, '') })));
+    const structure = readProjectStructure(root, { frameworkRoot });
     const scope = new Set<string>();
     for (const file of known) {
-      const module = modules.filter(item => file.startsWith(item.package_path + '/')).sort((left, right) => right.package_path.length - left.package_path.length)[0];
-      if (module) scope.add(module.package_path);
+      const source = structure.ownerOf(file)?.package_path ?? structure.sourceRoots.find(dir => isWithin(file, dir)) ?? (structure.holds(file) ? file : undefined);
+      if (source) scope.add(source);
       else if (!projectInputs.includes(file)) return null;
     }
     if (!scope.size) return null;

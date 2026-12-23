@@ -9,6 +9,7 @@ import { buildChildEnv, describeHvigorEnvironment, discoverAppHapArtifacts, dete
   listBuildProfileModules, parseProductJson5, resolveDevEcoInstallRoot, type HapDiscoveryCandidate } from './hvigor-runner';
 import { resolveDeviceTestBuildMode } from './testing-build-conventions';
 import { isInsideProjectRoot } from '../../../harness/scripts/utils/project-relative-path';
+import { readProjectStructure } from '../../../harness/scripts/utils/project-structure';
 import { computeHapSha256Full } from './build-fingerprint';
 import { isRebuildableHarBuildProfile, isRebuildableOhosTestIntermediate } from './generated-source-classifier';
 
@@ -68,11 +69,6 @@ export const DEVICE_TEST_BUILD_RESULT = 'device-test-build.result.json';
 function envForceBuild(): boolean {
   const v = process.env.HARNESS_DEVICE_TEST_FORCE_BUILD?.trim().toLowerCase();
   return v === '1' || v === 'true' || v === 'yes';
-}
-
-function outerLayerRoots(projectRoot: string): string[] {
-  return (loadFrameworkConfig(projectRoot).architecture?.outer_layers ?? [])
-    .map(layer => layer.id?.trim()).filter(Boolean).map(id => path.join(projectRoot, id));
 }
 
 export const ROOT_BUILD_INPUTS = ['AppScope', 'build-profile.json5', 'hvigorfile.ts', 'hvigorfile.js', 'hvigor',
@@ -281,7 +277,7 @@ export function snapshotDeviceTestBuildInputs(projectRoot: string, product: stri
         files.set(`signing:${property}`, createHash('sha256').update(fs.readFileSync(real)).digest('hex'));
       }
     }
-    const roots = selectedRoots ?? [...moduleRoots.keys(), ...outerLayerRoots(root)];
+    const roots = selectedRoots ?? [...moduleRoots.keys(), ...readProjectStructure(root).sourceRoots.map(dir => path.join(root, dir))];
     for (const entry of new Set([...ROOT_BUILD_INPUTS.map(p => path.join(root, p)), ...roots])) {
       if (entry === root || !entry.startsWith(root + path.sep)) return null;
       walk(entry, true);

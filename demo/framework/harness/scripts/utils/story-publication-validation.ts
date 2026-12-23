@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
 import * as YAML from 'yaml';
 import { asRecord } from './component-blueprint-model';
 import { stableStringify } from './evidence-bytes';
-import { realProjectPath } from './project-relative-path';
+import { projectRootDriveSpellings, realProjectPath } from './project-relative-path';
 import { STORY_VALIDATE_TIMING, resolveDesignExtensionBindings, storyValidationInputs } from './design-extension-action';
 import type { ExtensionBinding } from './types';
 import type { StoryDraft, StoryFile } from './story-publication-artifacts';
@@ -77,14 +77,17 @@ export function storyValidationMaterial(root: string, binding: ExtensionBinding,
   const implementation = storyValidationImplementation(root, binding);
   const { document, resources, editor_sources, views, actualViews } = storyArtifactMaterial(root, draft);
   const payload = { ...material, document, resources, editor_sources, view_paths: actualViews, validation_inputs: implementation.validation_inputs };
-  const scope_sha256 = hash(stableStringify({ payload, implementation, draft_basis: draft.basis, views, rule }));
+  const fingerprint = (project_root: string) => hash(stableStringify({ payload: { ...payload, project_root }, implementation, draft_basis: draft.basis, views, rule }));
+  const scope_sha256 = fingerprint(payload.project_root);
+  const matchesScope = (recorded: string) => recorded === scope_sha256 || projectRootDriveSpellings(payload.project_root).slice(1)
+    .some(spelling => fingerprint(spelling) === recorded);
   const input = { ...payload, scope_sha256 };
   const inputFiles = [...new Set([material.request_file, ...material.sources.map(file => file.path),
     ...material.rule_refs.map(file => file.path.split('#', 1)[0]), ...implementation.validation_inputs.map(file => file.path),
     implementation.script.path, document.path, ...resources.map(file => file.path),
     ...editor_sources.map(relation => relation.source.split('#', 1)[0]), ...views.map(file => file.path)])];
   const evidenceFiles = new Set(inputFiles.filter(file => file !== implementation.script.path));
-  return { input, inputFiles, evidenceFiles, implementation, scope_sha256 };
+  return { input, inputFiles, evidenceFiles, implementation, scope_sha256, matchesScope };
 }
 
 export function parseStoryValidationResult(result: Record<string, unknown>, material: ReturnType<typeof storyValidationMaterial>): StoryValidationResult | undefined {

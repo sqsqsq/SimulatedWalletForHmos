@@ -29,9 +29,9 @@ description: Create or continue component design using the unified request envel
 - 新建需要设计的需求：先消费下方统一前门；短设计沿原请求完成，获准完整交付且需要完整设计时，沿原蓝图准入、首次 CU 分解与 readiness。
 - 已有草稿未 admitted：继续未完成的来源、设计和检查；用户只要求局部操作时到此结束。
 - 查看、解释、检查或评审：读取当前设计，复用 P1 质询与既有 publication/feedback 接缝。**只读请求不修改 canonical 设计**，发现问题先报告；不得因已有蓝图就自动执行调和。
+- 仅查询业务 Story 是否仍是独立审读过的版本或当前交付状态：持有本单 `request_file` 时，在 `framework/harness` 执行 `npm run --silent check:component-blueprint -- --project-root "<宿主绝对路径>" --request-file "<项目相对原请求路径>" --publication-status --json`。按 `publication.review.current` 及 `review.required` 回答独审适用性，整体完成度另读 `publication.complete`。不执行准备、交付或 Goal 续跑，不受理新的问话为本单更正。[只读查询入口](../../../docs/operations/project-entry.md#story-同版状态只读查询)
 - 仅刷新评审稿：按蓝图及有效 CU 用 `check:component-blueprint --write-review --json` 重建成稿并实际打开。图题沿图 `label` 润色，真实变化返回负责的原字段并按原流程修订核验。
-- 仅重入、查看或重跑 checker **不增加 revision**。新事实、被接受的权威裁决或冲突解决才按
-  P1 调和规则形成正式修订；意见、建议与未接受反馈不自动升 revision。下游由各自权责重新派生。
+- 仅重入、查看或重跑 checker **不增加 revision**。新事实、被接受的权威裁决或冲突解决才按 P1 调和规则形成正式修订；意见、建议与未接受反馈不自动升 revision。下游由各自权责重新派生。
 - 用户要求完成设计交接且蓝图已 admitted：0 CU 从第 3 步首次分解；已有 CU 复用并在第 4 步
   派生 readiness，**不重复创建 CU**。仅指针漂移由框架原位升版；同一未完成活动 CU 无运行或已停住时经 consumer 同 ID 内容修订，running 返回 busy；完成后新增工作或拆分/合并/迁移才新建 ID。
 

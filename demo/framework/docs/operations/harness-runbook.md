@@ -25,7 +25,7 @@ npx ts-node harness-runner.ts --project-root <宿主根> --phase ut --request-fi
 npx ts-node harness-runner.ts --project-root <宿主根> --phase testing --request-file <请求文件> --report-dir <报告目录>
 ```
 
-可追加 `--architecture-only` 只执行架构检查。准备专项时先检查明确的目标、测试载体与实际写域。沿返回的同一 request 执行，查原生工具产出的报告和日志。实机结果应对应当前包、用例、工具步骤、断言及可取得的快照。具名操作交回工具事实，版式由发起方核实。[专项请求与示例](request-harness.md)
+可追加 `--architecture-only` 只执行架构检查（项目声明了 `architecture` 才有规则可核，没有声明时如实显示未启用）。准备专项时先检查明确的目标、测试载体与实际写域。沿返回的同一 request 执行，查原生工具产出的报告和日志。实机结果应对应当前包、用例、工具步骤、断言及可取得的快照。具名操作交回工具事实，版式由发起方核实。[专项请求与示例](request-harness.md)
 
 ## 报告与恢复
 

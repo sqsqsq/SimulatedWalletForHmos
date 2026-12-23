@@ -1,3 +1,4 @@
+<!-- agent-maison:entry 63dd1617a8f67db8e5459841d6b222236c938b6752c748fd180a92621355a0a1 -->
 # AGENTS.md — Wallet（应用工程）全局指令
 
 > 由 `framework/skills/project/framework-init` 基于 `framework/templates/AGENTS.md.template` 实例化生成，是本工程所有 AI coding agent 的**全局系统指令**。每次对话开始：先读完这里的全局约束，再按当前任务跳到对应 Skill 执行。**这里只列清单，不复述细节**——展开文本见 [framework/skills/reference/agents-entry-detail.md](framework/skills/reference/agents-entry-detail.md)（条件加载：需要某条红线的完整判据文本时读）。
@@ -19,7 +20,7 @@
 | 维度 | SSOT 文件 | 说明 |
 |------|----------|------|
 | 架构与模块划分 | [doc/architecture.md](doc/architecture.md) | 层级划分+依赖矩阵。任何冲突设计一律以本文为准 |
-| 架构 DSL（机器可读） | [framework.config.json](framework.config.json) → `architecture` | 修改必过 `/framework-init`（UPDATE 模式） |
+| 架构 DSL（机器可读） | [framework.config.json](framework.config.json) → `architecture` | 可选，没有该键即未启用；修改必过 `/framework-init`（UPDATE 模式） |
 | 模块画像（Catalog） | [doc/module-catalog.yaml](doc/module-catalog.yaml) | 职责/`NOT_responsible_for`/`easily_confused_with`。Scope 防错源头 |
 | 业务术语表（Glossary） | [doc/glossary.yaml](doc/glossary.yaml) | 自然语言业务名词 ↔ 权威模块映射 |
 | 组件资产（可选·若存在） | [doc/component-index.yaml](doc/component-index.yaml) / [doc/component-catalog.yaml](doc/component-catalog.yaml) | 源码派生索引与人确认台账；`/component-catalog-bootstrap` |
@@ -33,12 +34,12 @@
 
 | # | 红线 | 判据一句话 | enforced_by |
 |---|------|-----------|-------------|
-| 1 | 架构守门 | 层间/模块内依赖方向按 `architecture` DSL；跨模块经出口文件，禁深路径 import | check-coding |
+| 1 | 架构守门 | 声明了 `architecture` 时，层间/模块内依赖方向按其 DSL，跨模块经出口文件，禁深路径 import | check-coding |
 | 2 | 核实术语与职责 | 从原请求和当前工程核对术语、模块及实际依赖 | Catalog 与蓝图 |
 | 3 | 原请求授权 | 按真实用户授权、指定范围和排除项施工 | 原请求与当前工作单元 |
 | 4 | 宿主 toolchain 守门 | 1. 写 `.ets` 文件**前**先扫一眼 [arkts-pitfalls.md（profile）](framework/profiles/hmos-app/skills/coding/reference/arkts-pitfalls.md) 相关条目（其它 `project_profile` 以其 addendum / 宿主约定为准）。
 2. **逐文件闭环**：写一个文件 → 立刻 `ReadLints` → 零 error 才能写下一个。**严禁批量生成多文件后再统一 lint**。
-3. 不允许出现 `any`、硬编码字符串、未定义资源 key、以及在跨模块导出入口文件（由实例 `architecture.cross_module_exports_file` 指定文件名）中遗漏本应导出的符号。 | compile capabilities |
+3. 不允许出现 `any`、硬编码字符串、未定义资源 key、以及在跨模块导出入口文件（以模块清单的入口为准；声明了 `architecture` 时用其 `cross_module_exports_file`）中遗漏本应导出的符号。 | compile capabilities |
 | 5 | 同一设计 | 验收、契约与用例从当前蓝图取得，局部专项可用用户明确提供的输入 | 当前设计或具名请求 |
 | 6 | 实际证据 | 保留原始工具结果和独立核验，以实际可观察结果收口 | Goal 与专项报告 |
 | 7 | Agent 行为规约 | Research First / Minimum Viable / Surgical / Verify Before Proceed 四原则 | agent-behavioral-principles + Layer 2 量化门禁 |
@@ -84,7 +85,6 @@
 | CU 推进 / 部件闭环 | [change-unit-progression](framework/skills/project/change-unit-progression/SKILL.md) · [component-closure](framework/skills/project/component-closure/SKILL.md) |
 | 原请求设计与完整交付 | [component-design 和 goal-mode](framework/docs/operations/project-entry.md) |
 | 局部实现、审查、业务 UT、真机 | [coding、code-review、business-ut、device-testing](framework/docs/operations/request-harness.md) |
-
 
 <!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION 850956cf8131cd7a534d65ce854d46cfab79de41e4ab2e483dc75b9d0250304f -->
 ### 实例扩展 Skill
@@ -144,3 +144,4 @@
 - Skill 索引：[framework/skills/README.md](framework/skills/README.md)
 - 功能需求产物目录：[doc/features](doc/features)
 - catalog-bootstrap 全局阶段命令（无 `--feature`）：`cd framework/harness && npx ts-node harness-runner.ts --phase catalog`（或 `--phase glossary`）
+<!-- /agent-maison:entry -->

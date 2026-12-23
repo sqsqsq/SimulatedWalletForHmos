@@ -1305,26 +1305,29 @@ export interface BuildProfileModuleEntry {
   srcPath: string;
 }
 
-/**
- * 读取 build-profile.json5 > modules[]（相对路径去掉 `./`），用于扫描主应用 HAP 产物目录。
- */
+/** build-profile.json5 > modules[]（相对路径去掉 `./`）。没有该文件即没有声明；文件读不出时抛错，不当作空工程。 */
+export function readBuildProfileModules(projectRoot: string): BuildProfileModuleEntry[] {
+  const buildProfile = path.join(projectRoot, 'build-profile.json5');
+  if (!fs.existsSync(buildProfile)) {
+    return [];
+  }
+  const raw = fs.readFileSync(buildProfile, 'utf-8');
+  const obj = parseProductJson5(raw) as {
+    modules?: Array<{ name?: string; srcPath?: string }>;
+  };
+  const mods = obj?.modules ?? [];
+  return mods
+    .map((m) => ({
+      name: typeof m?.name === 'string' ? m.name.trim() : '',
+      srcPath: typeof m?.srcPath === 'string' ? m.srcPath.replace(/^\.\//, '').trim() : '',
+    }))
+    .filter((m) => m.name.length > 0 && m.srcPath.length > 0);
+}
+
+/** 同一解析，读不出时按无模块处理，用于扫描主应用 HAP 产物目录。 */
 export function listBuildProfileModules(projectRoot: string): BuildProfileModuleEntry[] {
   try {
-    const buildProfile = path.join(projectRoot, 'build-profile.json5');
-    if (!fs.existsSync(buildProfile)) {
-      return [];
-    }
-    const raw = fs.readFileSync(buildProfile, 'utf-8');
-    const obj = parseProductJson5(raw) as {
-      modules?: Array<{ name?: string; srcPath?: string }>;
-    };
-    const mods = obj?.modules ?? [];
-    return mods
-      .map((m) => ({
-        name: typeof m?.name === 'string' ? m.name.trim() : '',
-        srcPath: typeof m?.srcPath === 'string' ? m.srcPath.replace(/^\.\//, '').trim() : '',
-      }))
-      .filter((m) => m.name.length > 0 && m.srcPath.length > 0);
+    return readBuildProfileModules(projectRoot);
   } catch {
     return [];
   }

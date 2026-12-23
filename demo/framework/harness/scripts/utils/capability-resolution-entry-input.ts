@@ -104,7 +104,8 @@ export function requestProtectedPaths(root: string, frameworkRoot: string): stri
   });
 }
 
-export function prepareRequestInput(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean; authorCheck?: boolean }): PreparedRequestInput {
+export function prepareRequestInput(options: { projectRoot: string; frameworkRoot: string; phase: string; requestFile: string; reportDir: string; allowPlannedTargets?: boolean; authorCheck?: boolean;
+  publicationReviewScope?: import('./request-intake').PublicationReviewReadScope }): PreparedRequestInput {
   const root = fs.realpathSync(options.projectRoot);
   const requestFile = realRequestPath(root, options.requestFile, 'request-file');
   const raw = JSON.parse(fs.readFileSync(requestFile, 'utf8')) as Record<string, unknown>;
@@ -116,14 +117,17 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   let submitted: import('./request-intake').RequestIntake | undefined;
   let originGap = raw.origin_gap as string | undefined;
   const design = options.phase === 'component-design';
+  if (options.publicationReviewScope && !design) throw new Error('本单独审只读范围仅用于原 component-design 请求。');
   const originalDesign = design && typeof raw.origin_request === 'string'
     ? (require('./automatic-request') as typeof import('./automatic-request')).readDesignGoalOrigin(root, raw.origin_request) : undefined;
   if (raw.intake_context !== undefined) {
     submitted = object(raw.intake_context, 'intake_context') as unknown as import('./request-intake').RequestIntake;
+    if (options.publicationReviewScope && (typeof submitted.session_ref !== 'string' || !submitted.session_ref.trim())) throw new Error('本单原生用户定位不可核实。');
     const { readRequestIntake } = require('./request-intake') as typeof import('./request-intake');
     try {
       intake = readRequestIntake({ projectRoot: root, frameworkRoot: options.frameworkRoot, sessionRef: submitted.session_ref,
-        explicitTargets: submitted.explicit_targets, previous: submitted, relatedUserAllowed: originalDesign?.relatedUserAllowed });
+        explicitTargets: submitted.explicit_targets, previous: submitted, relatedUserAllowed: originalDesign?.relatedUserAllowed,
+        publicationReviewScope: options.publicationReviewScope });
     } catch (error) {
       if (!/ENOENT|暂不可读|没有可读原件定位|不在已配置客户端的原生存储内|项目身份|定位的真实 user/i.test(String(error))) throw error;
       originGap = `原生用户原件暂不可用：${String(error)}`;
@@ -162,9 +166,19 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   const { resolveCurrentScopeSource } = require('./blueprint-requirement-traceability') as typeof import('./blueprint-requirement-traceability');
   if (!Array.isArray(raw.requirement_sources ?? [])) throw new Error('requirement_sources must be a source array');
   const requirementSources = (raw.requirement_sources ?? []) as string[];
+  const unavailableReviewSources = new Set<string>();
   for (const source of requirementSources) {
     if (typeof source !== 'string') throw new Error('requirement_sources must contain source references');
-    resolveCurrentScopeSource(root, source);
+    try { resolveCurrentScopeSource(root, source); }
+    catch (error) {
+      if (!options.publicationReviewScope) throw error;
+      const [file, ...fragment] = source.split('#');
+      const physical = realRequestPath(root, file, '本单需求原件');
+      if (fragment.length && !fragment.join('#').trim()) throw error;
+      // A physically legal source may have disappeared or lost its recorded anchor; retain the request's evidence gap.
+      unavailableReviewSources.add(source);
+      options.publicationReviewScope.sourceGaps.push(`本单已受理需求原件不可核实：${path.relative(root, physical).replace(/\\/g, '/')}`);
+    }
   }
   if (new Set(requirementSources).size !== requirementSources.length) throw new Error('requirement_sources: duplicate source');
   let originRequest: string | undefined;
@@ -183,7 +197,7 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
       goalBacked = true;
       if (raw.requested_result !== origin.manifest.requirement) throw new Error('design request must retain the original Goal requirement');
       if (intake) intake = applyDesignGoalControl(intake, origin.controls);
-      else if ((intake = resumeAcceptedDesignIntake(root, submitted, origin))) originGap = undefined;
+      else if ((intake = resumeAcceptedDesignIntake(root, submitted, origin, options.publicationReviewScope))) originGap = undefined;
     } else {
       const origin = prepareRequestInput({ ...options, phase: 'component-design', requestFile: path.relative(root, originRequest), reportDir: path.relative(root, path.dirname(originRequest)) });
       if (process.env.MAISON_WORK_UNIT_TOOL) {
@@ -252,10 +266,15 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   if (blueprint && !managed?.managed && !fullOrigin) {
     const { loadCanonicalBlueprint } = require('./component-blueprint-path') as typeof import('./component-blueprint-path');
     const { readBlueprintToolContent } = require('./blueprint-skill-projection') as typeof import('./blueprint-skill-projection');
-    const current = loadCanonicalBlueprint(root, blueprint.ref.blueprint_id);
-    if (current.artifactSha256 === blueprint.ref.artifact_sha256) {
-      const files = readBlueprintToolContent(current.blueprint).contractFiles;
-      requestedTargets.files = [...new Set([...requestedTargets.files, ...files.filter(file => !testSet.has(file))])].sort();
+    try {
+      const current = loadCanonicalBlueprint(root, blueprint.ref.blueprint_id);
+      if (current.artifactSha256 === blueprint.ref.artifact_sha256) {
+        const files = readBlueprintToolContent(current.blueprint).contractFiles;
+        requestedTargets.files = [...new Set([...requestedTargets.files, ...files.filter(file => !testSet.has(file))])].sort();
+      }
+    } catch (error) {
+      if (!options.publicationReviewScope) throw error;
+      options.publicationReviewScope.sourceGaps.push('当前已绑定的正式设计依据不可核实。');
     }
   }
   if (allowed.length && options.phase !== 'ut') throw new Error('only UT requests may authorize test writes');
@@ -368,7 +387,8 @@ export function prepareRequestInput(options: { projectRoot: string; frameworkRoo
   const normalized = { schema_version: '1.0', phase: options.phase, requested_result: raw.requested_result.trim(),
     targets: requestedTargets, baseline, inputs: Object.fromEntries(Object.entries(inputs).map(([id, file]) => [id, path.relative(root, file).replace(/\\/g, '/')])),
     allowed_test_writes: allowed,
-    ...(requirementSources.length ? { requirement_sources: requirementSources.map(file => ({ path: file, sha256: crypto.createHash('sha256').update(fs.readFileSync(realRequestPath(root, file.split('#')[0], 'requirement source'))).digest('hex') })) } : {}),
+    ...(requirementSources.length ? { requirement_sources: requirementSources.map(file => ({ path: file, sha256: unavailableReviewSources.has(file) ? null
+      : crypto.createHash('sha256').update(fs.readFileSync(realRequestPath(root, file.split('#')[0], 'requirement source'))).digest('hex') })) } : {}),
     ...(externalSource ? { external_source: externalSource } : {}),
     ...(userDeadlineAt ? { user_deadline_at: userDeadlineAt } : {}),
     ...(originRequest ? { origin_request: path.relative(root, originRequest).replace(/\\/g, '/') } : {}), ...(blueprint ? { blueprint } : {}) };
@@ -665,7 +685,7 @@ function resolveFactsWriteBoundary(options: { projectRoot: string; frameworkRoot
     authorityReaders: options.authorityReaders, executionScope: scope, executionRole: 'author', pendingOwnerPhase: options.phase, phaseOrder: [...new Set([...executionCompletionPhases(scope),
       ...(constructionModules ? scope.obligations.filter(obligation => obligation.applicability === 'required').map(obligation => obligation.owner_phase) : [])])], track: 'full',
     ...(constructionModules ? { constructionModules } : {}),
-    profileDir: profile.profileDir, productLayerDirs: (config.architecture?.outer_layers ?? []).map(layer => layer.id),
+    profileDir: profile.profileDir,
     resolveUtSourceRoots: tryLoadUtSourceRootResolver(profile.profileDir) ?? undefined });
 }
 

@@ -11,7 +11,7 @@ RDB 访问应收敛到哪个入口、公共接口应如何复用。它不复制�
 
 | 资产 | 回答的问题 | 一致性方式 |
 |---|---|---|
-| `framework.config.json > architecture` | 哪些层/模块可以依赖 | harness 依赖门禁 |
+| `framework.config.json > architecture`（可选） | 哪些层/模块可以依赖 | harness 依赖门禁；没有声明即未启用 |
 | `doc/architecture.md` | 层与模块怎样划分 | 架构影响事件同步 |
 | `doc/module-catalog.yaml` | 单个模块负责什么 | catalog 校验与确认 |
 | `<module>/code-graph.yaml` | 模块有哪些功能/符号 | 源码 anchor 与 drift |

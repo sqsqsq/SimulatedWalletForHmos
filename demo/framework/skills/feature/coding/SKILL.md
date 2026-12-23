@@ -16,4 +16,4 @@
 npm run compile -- --project-root <宿主根> --json
 ```
 
-只核架构时加 `--architecture-only`，可重复指定 `--target <项目相对路径>`。真实工具链准备、编译、架构及其报告见 [专项手册](../../../docs/operations/request-harness.md)。按实际日志区分产品错误、配置缺口和外部工具失败。报告已完成的改动、验证结果与仍需补齐的条件。
+只核架构时加 `--architecture-only`，可重复指定 `--target <项目相对路径>`。项目没有声明 `architecture` 时它只说明未启用。用户要求核对某条架构规则，就读项目说明、lint 配置和实际引用逐处判断，缺规则或证据的那条列为缺证。真实工具链准备、编译、架构及其报告见 [专项手册](../../../docs/operations/request-harness.md)。按实际日志区分产品错误、配置缺口和外部工具失败。报告已完成的改动、验证结果与仍需补齐的条件。

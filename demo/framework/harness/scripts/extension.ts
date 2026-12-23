@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { createHash } from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { parseArgs } from 'util';
@@ -17,7 +16,8 @@ import {
   type ExtensionLifecycleResult,
 } from './utils/extension-lifecycle';
 import { extensionTrackedTextEol, ordinaryFile, relativeExtensionPath, writeExtensionFileAtomic, type ObserveExtensionWrite } from './utils/extension-files';
-import { assertNoUnreplacedPlaceholders, buildAgentsTemplateVars, renderAgentsTemplate } from './utils/template-renderer';
+import { ENTRY_SECTIONS, entryWithSection, renderEntry, type EntrySections } from './utils/managed-entry';
+import { buildAgentsTemplateVars } from './utils/template-renderer';
 
 const ACTIONS = ['init', 'inspect', 'materialize', 'verify', 'install', 'enable', 'disable', 'uninstall', 'prepare-skill'] as const;
 type Action = (typeof ACTIONS)[number];
@@ -36,59 +36,6 @@ export function initExtension(projectRoot: string, frameworkDir: string, observe
   }
   if (maintainExtensionIgnore(root, [], observeWrite)) written.push(relativeExtensionPath(projectRoot, path.join(root, '.gitignore')));
   return written;
-}
-
-const ENTRY_SECTIONS = ['EXTENSION_SKILL_SECTION', 'COMPONENT_DESIGN_KNOWLEDGE'] as const;
-type EntrySection = (typeof ENTRY_SECTIONS)[number];
-type EntrySections = Record<EntrySection, string>;
-const entryDigest = (text: string): string => createHash('sha256').update(text).digest('hex');
-
-function entryStart(key: EntrySection): string {
-  return `<!-- agent-maison:instance-extension:${key} `;
-}
-
-function entryEnd(key: EntrySection): string {
-  return `<!-- /agent-maison:instance-extension:${key} -->`;
-}
-
-const entryLf = (body: string) => body.replace(/\r\n/g, '\n');
-
-function markedEntry(key: EntrySection, body: string, eol = '\n'): string {
-  const lf = entryLf(body);
-  return `${entryStart(key)}${entryDigest(lf)} -->\n${lf}\n${entryEnd(key)}`.replace(/\n/g, eol);
-}
-
-function entryWithSection(current: string, key: EntrySection, previous: string, body: string, checkoutCrlf: boolean): string | undefined {
-  const prefix = entryStart(key);
-  const suffix = entryEnd(key);
-  const start = current.indexOf(prefix);
-  if (start >= 0) {
-    const headerEnd = current.indexOf('\n', start);
-    if (headerEnd < 0) return undefined;
-    const contentStart = headerEnd + 1;
-    const end = current.indexOf('\n' + suffix, contentStart);
-    if (end < 0) return undefined;
-    const eol = current[headerEnd - 1] === '\r' ? '\r\n' : '\n';
-    const footerEol = current[end - 1] === '\r' ? '\r\n' : '\n';
-    const header = current.slice(start, contentStart - eol.length);
-    const old = current.slice(contentStart, end + 1 - footerEol.length);
-    const canonical = entryLf(old);
-    const signed = (value: string) => header === `${prefix}${entryDigest(value)} -->`;
-    if (footerEol !== eol || old !== canonical.replace(/\n/g, eol) || (!signed(canonical) && !signed(old))) {
-      return undefined;
-    }
-    if (canonical === entryLf(body)) return current;
-    return current.slice(0, start) + markedEntry(key, body, eol) + current.slice(end + suffix.length + 1);
-  }
-  const eol = /\r?\n/.exec(current)?.[0] ?? '\n';
-  const previousInFile = checkoutCrlf ? entryLf(previous).replace(/\n/g, '\r\n') : previous;
-  const position = previousInFile ? current.indexOf(previousInFile) : -1;
-  if (position >= 0 && position === current.lastIndexOf(previousInFile)) {
-    return current.slice(0, position) + markedEntry(key, body, eol) + current.slice(position + previousInFile.length);
-  }
-  return body && (key === 'EXTENSION_SKILL_SECTION' || previous !== body)
-    ? current + (current.endsWith('\n') ? eol : eol + eol) + markedEntry(key, body, eol) + eol
-    : current;
 }
 
 function materializeEntryFiles(projectRoot: string, frameworkDir: string, adapters: string[], priorSections?: EntrySections, observeWrite?: ObserveExtensionWrite) {
@@ -111,9 +58,7 @@ function materializeEntryFiles(projectRoot: string, frameworkDir: string, adapte
     const current = fs.existsSync(abs) ? fs.readFileSync(abs, 'utf8') : undefined;
     let rendered = current;
     if (current === undefined) {
-      for (const key of ENTRY_SECTIONS) vars[key] = markedEntry(key, vars[key].trim());
-      rendered = renderAgentsTemplate(template, vars);
-      assertNoUnreplacedPlaceholders(rendered, '/extension materialize');
+      rendered = renderEntry(template, vars);
     } else {
       rendered = current;
       const checkoutCrlf = current.includes('\r\n') && checkoutEol(target) === 'crlf';

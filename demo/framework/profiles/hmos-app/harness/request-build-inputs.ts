@@ -24,7 +24,9 @@ export function readRequestBuildInputs(projectRoot: string, _frameworkRoot: stri
   const registered = modulePaths(projectRoot);
   if (targets.some(file => !registered.some(module => file.startsWith(module + '/'))
     && !ROOT_BUILD_INPUTS.some(input => file === input || file.startsWith(input + '/')))) return null;
-  const scope = [...new Set(registered.filter(module => phase !== 'ut' || targets.some(file => file.startsWith(module + '/'))))].sort();
+  // A nested package is its own test object: its files do not select the package around it.
+  const owner = (file: string) => registered.filter(module => file.startsWith(module + '/')).sort((left, right) => right.length - left.length)[0];
+  const scope = [...new Set(phase === 'ut' ? targets.map(owner).filter(Boolean) : registered)].sort();
   if (!scope.length) return null;
   const mode = phase === 'ut' ? 'test' : resolveDeviceTestBuildMode();
   const snapshot = snapshotDeviceTestBuildInputs(projectRoot, selection.product, mode, scope);

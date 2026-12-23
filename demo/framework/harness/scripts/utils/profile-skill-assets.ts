@@ -6,6 +6,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import { loadFrameworkConfig } from '../../config';
+import { tryLoadOptionalProfileHarnessModule } from '../../profile-host-loader';
 import {
   frameworkAbs,
   frameworkLogicalRelPath,
@@ -633,6 +634,11 @@ export function validateProfileSkillAssetsForProject(
       }
       ks.add(key);
     }
+  }
+
+  // 组件目录 Skill 只支持提供组件发现的平台，其他平台不必备它的模板。
+  if (tryLoadOptionalProfileHarnessModule(frameworkAbs(L, 'profiles', profileName), 'component-extractor') === undefined) {
+    seenRefs.delete('component-catalog-bootstrap');
   }
 
   for (const [skillId, keys] of seenRefs) {

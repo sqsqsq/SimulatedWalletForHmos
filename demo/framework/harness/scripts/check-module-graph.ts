@@ -17,6 +17,7 @@ import {
   CheckResult,
 } from './utils/types';
 import { loadCatalog, describeCatalogError } from './utils/catalog-parser';
+import { readProjectStructure } from './utils/project-structure';
 import { resolveGraphModule } from '../code-graph/module-graph-probe';
 
 function ruleDesc(
@@ -96,10 +97,13 @@ const checker: PhaseChecker = {
       }];
     }
 
+    const structure = ctx.packagePath ? undefined : readProjectStructure(ctx.projectRoot);
     const graphPaths: Array<{ rel: string; abs: string; moduleName: string }> = [];
     for (const card of ctx.module ? [{ name: ctx.module }] : catalogResult.ok ? catalogResult.catalog.modules : []) {
+      // A card without a package on disk has no graph to check; a module asked for by name still has to resolve.
+      if (!ctx.module && !structure?.locate(card.name).length) continue;
       let abs: string;
-      try { abs = resolveGraphModule(ctx.projectRoot, card.name, ctx.packagePath, catalogResult).graphPath; }
+      try { abs = resolveGraphModule(ctx.projectRoot, card.name, ctx.packagePath, catalogResult, structure).graphPath; }
       catch (error) { return [{ id: 'module_source_resolved', category: 'structure', description: '模块来源可解析', severity: 'BLOCKER', status: 'FAIL', details: (error as Error).message, suggestion: '修复 details 指明的来源，或提供该模块真实 --package-path；不要补全无关模块。' }]; }
       if (ctx.module && !fs.existsSync(abs)) return [{ id: 'requested_graph_present', category: 'structure', description: '请求图谱存在', severity: 'BLOCKER', status: 'FAIL', details: abs, suggestion: '使用同一 --module/--package-path 运行 bootstrap:code-graph，再校验该图谱。' }];
       if (fs.existsSync(abs)) {

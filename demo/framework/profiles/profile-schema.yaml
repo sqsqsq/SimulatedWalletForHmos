@@ -12,7 +12,7 @@ required_fields:
     description: 目录名，与 framework/profiles/<name>/ 一致
   display_name:
     type: string
-    description: 初始化/文档展示用短名
+    description: 初始化选项和文档里显示的短名
 
 optional_fields:
   parent:
@@ -23,7 +23,10 @@ optional_fields:
     description: 子变体（如 element-service），每项含 name 与 overrides_dir
   detect:
     type: object
-    description: init 阶段启发式（signature_files 等）
+    description: |
+      首次初始化怎样认出这个平台。signature_files 列出工程根下的标志文件，存在任意一个就算命中。
+      只有一个 Profile 命中时直接采用；没有命中或不止一个命中时由用户选择。
+      标志文件里顶层的 name 会用作默认工程名。
   phases_disabled:
     type: array
     description: 整阶段跳过脚本 harness（仍出 PASS 级摘要）；如 generic 禁用 coding/ut/testing

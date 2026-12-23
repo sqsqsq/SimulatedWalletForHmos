@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import minimist from 'minimist';
-import { loadFrameworkConfig } from '../config';
+import { loadArchitectureDsl, loadFrameworkConfig } from '../config';
 import { isCapabilitySkipped } from '../capability-registry';
 import { preparePhaseExtensionInputs } from './utils/extension-runtime';
 import { loadResolvedProfile } from '../profile-loader';
@@ -14,7 +14,7 @@ import { compareRequestContent, deriveContentImpact } from './utils/content-impa
 import { readDesignVerificationRequest, requestTestingScope } from './utils/automatic-request';
 import { selectBlueprintRequestContent } from './utils/blueprint-skill-projection';
 import type { AcceptanceSpec } from './utils/types';
-import { checkArchitectureFiles } from './utils/architecture-checks';
+import { architectureResults, judgeArchitecture } from './utils/architecture-checks';
 import { SpecLoader } from './utils/spec-loader';
 import { loadPhaseRuleWithOverlays } from '../profile-loader';
 import { isBlockingCheck, isRequiredCheckGap } from './utils/check-disposition';
@@ -61,7 +61,7 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   // keeps what it had, such as the whole released layer an author that changed nothing hands over (plan 0dad87e7).
   const changed = design?.managed && comparison.executed ? new Set(comparison.entries.map(entry => entry.path)) : undefined;
   const architectureFiles = changed ? files.filter(file => changed.has(file)) : files;
-  const architectureAnalyzed = architectureFiles.filter(file => /\.(?:ets|[cm]?[jt]sx?)$/.test(file) && fs.existsSync(path.resolve(projectRoot, file)) && fs.statSync(path.resolve(projectRoot, file)).isFile()).length;
+  let architectureAnalyzed = 0;
   if (intake?.control.excluded.includes(options.architectureOnly ? 'architecture' : 'compile')) throw new Error('用户已明确排除此能力；本次未执行');
   const stamp = `${new Date().toISOString().replace(/[:.]/g, '-')}-${process.pid}`;
   // A managed execution writes into its own request's step directory, already pinned to the signed execution.
@@ -88,7 +88,9 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   const result: ProjectCompileResult = options.architectureOnly ? { checks: [], execution: { executed: false } } : host!.compileProject!(context);
   if (architectureFiles.length && !intake?.control.excluded.includes('architecture')) {
     const phaseRule = loadPhaseRuleWithOverlays('coding', new SpecLoader(projectRoot, undefined, undefined, frameworkRoot).loadPhaseRule('coding'), resolvedProfile);
-    result.checks.push(...checkArchitectureFiles(projectRoot, architectureFiles, phaseRule), ...(host?.checkProjectArchitecture?.({ ...context, files: architectureFiles, phaseRule }) ?? []));
+    const judged = judgeArchitecture(projectRoot, architectureFiles, host?.openSourceReferences && (() => host.openSourceReferences!(projectRoot)));
+    architectureAnalyzed = judged?.analyzed.length ?? 0;
+    result.checks.push(...architectureResults(judged, phaseRule), ...(host?.checkProjectArchitecture?.({ ...context, files: architectureFiles, phaseRule }) ?? []));
   }
   if (options.architectureOnly && !files.length) throw new Error('架构检查需要本请求实际文件或显式 --target，不签空集通过');
   if (requestTargetFingerprint(projectRoot, files) !== contentFingerprint) {
@@ -112,7 +114,9 @@ export function runCompile(options: { projectRoot: string; reportDir?: string; f
   const acceptance = design?.managed ? design.acceptance
     : design?.blueprint && selectBlueprintRequestContent(design.blueprint).acceptance as unknown as AcceptanceSpec | undefined;
   const device = acceptance && requestTestingScope(projectRoot, intake, acceptance, design!.binding!.acceptance_ids, design?.baseline);
-  const families = new Set(contentImpact?.filter(impact => !impact.excluded_by_user).map(impact => impact.verification_family));
+  // Without a declared architecture there is no rule left to run after this compile: the build itself covered the dependency.
+  const families = new Set(contentImpact?.filter(impact => !impact.excluded_by_user && (impact.verification_family !== 'architecture' || loadArchitectureDsl(projectRoot)))
+    .map(impact => impact.verification_family));
   if (device?.required) families.add('testing');
   const next = intake && !intake.control.exempt ? [...families].map(family => {
     const project = `--project-root ${JSON.stringify(projectRoot)}`;
@@ -149,10 +153,13 @@ export function main(argv = process.argv.slice(2)): number {
     });
     const ok = (args['architecture-only'] ? result.architectureAnalyzed > 0 && result.checks.some(check => check.status === 'PASS') && !result.checks.some(check => check.status === 'WARN') : result.execution?.executed === true)
       && result.checks.length > 0 && !result.checks.some(check => isBlockingCheck(check) || isRequiredCheckGap(check));
-    const check = result.checks.find(item => isBlockingCheck(item) || isRequiredCheckGap(item)) ?? result.checks.find(item => item.id === 'coding_compile') ?? result.checks[0];
+    // No rule to check is neither a pass nor a product failure; the exit code still says the check did not take place.
+    const unconfigured = args['architecture-only'] && result.checks.every(check => check.status === 'SKIP') && !loadArchitectureDsl(projectRoot);
+    const check = result.checks.find(item => isBlockingCheck(item) || isRequiredCheckGap(item)) ?? result.checks.find(item => item.id === 'coding_compile')
+      ?? result.checks.find(item => item.status === 'WARN') ?? result.checks[0];
     const run = result.execution;
     const summary = {
-      target: 'project', status: ok ? 'PASS' : 'FAIL', executed: run?.executed === true,
+      target: 'project', status: ok ? 'PASS' : unconfigured ? 'SKIP' : 'FAIL', executed: run?.executed === true,
       exitCode: run?.exitCode, command: run?.command, durationMs: run?.durationMs,
       logPath: run?.logPath, metaPath: run?.metaPath, reportDir: result.reportDir,
       failure_kind: check?.failure_kind, message: check?.details.split('\n')[0], suggestion: check?.suggestion,

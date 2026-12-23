@@ -9,7 +9,7 @@ import { isSmallBlueprintRequest, validateComponentBlueprint } from './component
 import { currentScopeItems } from './blueprint-requirement-traceability';
 import { validateBlueprintReviewPublication } from './blueprint-host-seams';
 import { blueprintReviewPath, materializeBlueprintReview } from './blueprint-review-materialization';
-import { isInsideProjectRoot, realProjectPath } from './project-relative-path';
+import { isInsideProjectRoot, projectRootDriveSpellings, realProjectPath } from './project-relative-path';
 import { DESIGN_PUBLICATION_TIMING, STORY_PUBLICATION_REQUIREMENT_TIMING, STORY_LOCAL_TOOL_TIMING, STORY_REVIEW_TIMING, resolveDesignExtensionBindings, runDesignExtensionAction } from './design-extension-action';
 import { releaseLock, tryAcquireLock } from './goal-run-lock';
 import { managedDshPreflightDetail } from './invocation-completion';
@@ -17,7 +17,7 @@ import { capturePhaseInvocationSnapshot, diffPhaseInvocationSnapshots, phaseWrit
 import type { DesignRepairInvocationGuard, DesignRepairInvokeOutcome } from './design-repair-unattended';
 import { stableStringify } from './evidence-bytes';
 import { selectBlueprintRequestContent } from './blueprint-skill-projection';
-import type { RequestIntake } from './request-intake';
+import type { RequestIntake, PublicationReviewReadScope } from './request-intake';
 import type { ExternalDesignSource } from './design-source-acquisition';
 import type { ExtensionBinding } from './types';
 import { designIntentHasUnquotedToken, isRequirementReferenceImage, namedRequestPaths, requestWritePaths } from './request-intake';
@@ -155,7 +155,7 @@ function readPublicationState(file: string): PublicationState {
   return fs.existsSync(file) ? readObject(file) : {};
 }
 
-function readOriginal(input: DesignPublicationRequest) {
+function readOriginal(input: DesignPublicationRequest, publicationReviewScope?: PublicationReviewReadScope) {
   const requestFile = realProjectPath(input.projectRoot, input.requestFile, '原设计请求');
   if (!fs.existsSync(requestFile)) return undefined;
   const carrier = readObject(requestFile);
@@ -163,7 +163,7 @@ function readOriginal(input: DesignPublicationRequest) {
     || typeof carrier.origin_request === 'string' && readObject(realProjectPath(input.projectRoot, carrier.origin_request, '原 Goal')).feature !== input.blueprintId) {
     throw new Error('本单出版入口与原请求主体不一致。');
   }
-  const prepared = prepareDesignRequest({ ...input, sessionRef: undefined, userDeadlineAt: input.deadline, readonly: true });
+  const prepared = prepareDesignRequest({ ...input, sessionRef: undefined, userDeadlineAt: input.deadline, readonly: true, publicationReviewScope });
   if (input.sessionRef && input.sessionRef !== prepared.intake?.session_ref) {
     throw new Error('请先沿本单原请求受理真实用户更正，再续办归档。');
   }
@@ -231,16 +231,18 @@ function publicationDecisionInput(input: DesignPublicationRequest, original: Ori
   const bindingKeys = candidates.map(binding => ({ plugin: binding.ability, id: binding.id, enabled: binding.enabled,
     ref: binding.ref, script: binding.absPath && fs.existsSync(binding.absPath) ? sha(fileData(binding.absPath)) : null,
     manifest: fs.existsSync(path.join(binding.rootDir, 'manifest.yaml')) ? sha(fileData(path.join(binding.rootDir, 'manifest.yaml'))) : null }));
-  const fingerprint = (refs: RuleReference[]) => sha(stableStringify({ payload,
-    sources: [...fileHashes([...payload.source_refs, ...payload.material_sources]), ...publicationIdentities], bindings: bindingKeys, refs }));
-  return { requested, payload, fingerprint, refHashes, gap: originals.gap };
+  const fingerprints = (refs: RuleReference[]) => {
+    const sources = [...fileHashes([...payload.source_refs, ...payload.material_sources]), ...publicationIdentities];
+    return projectRootDriveSpellings(root).map(project_root => sha(stableStringify({ payload: { ...payload, project_root }, sources, bindings: bindingKeys, refs })));
+  };
+  return { requested, payload, fingerprints, refHashes, gap: originals.gap };
 }
 
 async function decidePublication(input: DesignPublicationRequest, original: Original, state: PublicationState, candidates: ExtensionBinding[]): Promise<PublicationDecision | undefined> {
   const { prepared, intent, source } = original;
   const intake = prepared.intake;
   if (!intake || intake.control.exempt || intent?.source_only) return undefined;
-  const { requested, payload, fingerprint, refHashes, gap } = publicationDecisionInput(input, original, candidates, state);
+  const { requested, payload, fingerprints, refHashes, gap } = publicationDecisionInput(input, original, candidates, state);
   const mode: Mode = requested === 'archive' || requested === 'local' ? requested : 'none';
   const selected = candidates.length === 1 ? candidates[0] : undefined;
   const root = input.projectRoot;
@@ -249,9 +251,9 @@ async function decidePublication(input: DesignPublicationRequest, original: Orig
   // already adopted obligation. Re-evaluate after the original has been recovered.
   if (old?.mode !== undefined && old.mode !== 'none' && (requested === 'unspecified' || requested === old.mode)
     && gap) return old;
-  const inputHash = fingerprint(refHashes(old?.rule ?? null));
-  if (old && old.input_sha256 === inputHash && (!old.reason || old.reason.startsWith('本单明确不要稿'))) return old;
-  const result: PublicationDecision = { input_sha256: inputHash, mode, review_required: intent?.review_required === true, rule: null };
+  const inputHashes = fingerprints(refHashes(old?.rule ?? null));
+  if (old && inputHashes.includes(old.input_sha256) && (!old.reason || old.reason.startsWith('本单明确不要稿'))) return old;
+  const result: PublicationDecision = { input_sha256: inputHashes[0], mode, review_required: intent?.review_required === true, rule: null };
   const problem = (reason: string, unlock_condition: string): PublicationDecision => ({ ...result,
     // A previously established obligation remains visible during a temporary dependency failure.
     mode: mode === 'none' && old?.mode === 'local' ? 'local' as const : mode, rule: old?.rule ?? null, reason, unlock_condition });
@@ -284,7 +286,7 @@ async function decidePublication(input: DesignPublicationRequest, original: Orig
     const manifest = fileData(path.join(selected.rootDir, 'manifest.yaml'));
     const version = asRecord(YAML.parse(manifest.toString('utf8')))?.version;
     if (typeof version !== 'string' || !version.trim()) throw new Error('本单规则提供方版本不可核实。');
-    result.input_sha256 = fingerprint(refs);
+    result.input_sha256 = fingerprints(refs)[0];
     result.rule = { plugin: selected.ability, binding: selected.id, version, manifest_sha256: sha(manifest), script_sha256: sha(fileData(selected.absPath)), required: response.required,
       review_required: response.review_required, ...(typeof response.display_required === 'boolean' ? { display_required: response.display_required } : {}),
       reason: response.reason, rule_refs: refs };
@@ -952,7 +954,7 @@ function currentStoryValidation(input: DesignPublicationRequest, original: Origi
 function currentValidationResult(state: PublicationState, validation: NonNullable<ReturnType<typeof currentStoryValidation>>) {
   return state.validation && equal(state.validation.adopted, validation.adopted)
     && !!state.author && state.author.invoke_id === state.draft?.author_invocation && publicationEvidenceCurrent(validation.input.project_root, state.author)
-    && state.validation.result?.scope_sha256 === validation.scope_sha256 && equal(state.validation.result.implementation, validation.implementation)
+    && state.validation.result && validation.matchesScope(state.validation.result.scope_sha256) && equal(state.validation.result.implementation, validation.implementation)
     ? state.validation.result : undefined;
 }
 
@@ -977,10 +979,36 @@ function publicationDraftBasis(input: DesignPublicationRequest, original: Origin
     rule_sources: rulePaths.map(file => [file, sha(fileData(realProjectPath(root, file, 'Story 已采用规则')))]) }));
 }
 
-export function readPublicationCompletion(input: DesignPublicationRequest): { required: boolean; complete: boolean; result?: DesignPublicationResult } {
+function publicationDecisionCurrent(input: DesignPublicationRequest, original: Original, state: PublicationState,
+  candidates = ruleCandidates(input, original.prepared)): boolean {
+  if (!state.decision) return !candidates.length;
+  const { fingerprints, refHashes } = publicationDecisionInput(input, original, candidates, state);
+  return fingerprints(refHashes(state.decision.rule)).includes(state.decision.input_sha256);
+}
+
+function publicationReadCandidate(input: DesignPublicationRequest, original: Original, state: PublicationState, stateFile: string,
+  mode: Mode, knowledge: ExtensionBinding) {
+  const root = input.projectRoot;
+  const current = publicationBasis(input, original, false);
+  const outputRoot = publicationOutputRoot(input, original, state);
+  const rulePaths = state.decision?.rule?.rule_refs.map(ref => ref.path.split('#', 1)[0]) ?? [];
+  const response = currentPublicationResponse(root, state.feedback);
+  const sources = [...new Set([...current.sources, relative(root, knowledge.absPath!), ...rulePaths,
+    ...publicationResponsePaths(root, outputRoot, knowledge, state.feedback, response)])];
+  const protectedInputs = publicationProtectedInputs(root, stateFile, state);
+  const restrictions = publicationPathRestrictions(root, outputRoot, original);
+  const scope = resolveStoryWriteScope(root, outputRoot, knowledge, DESIGN_PUBLICATION_AUTHOR, sources, restrictions.excluded, restrictions.only, protectedInputs);
+  const basis = publicationDraftBasis(input, original, mode, state.decision, scope);
+  return { current, scope, basis };
+}
+
+export function readPublicationCompletion(input: DesignPublicationRequest, details?: { reason?: string }): { required: boolean; complete: boolean; result?: DesignPublicationResult } {
   const optional = { required: false, complete: true };
   let rolePending: DesignPublicationResult | undefined;
-  const pending = (result?: DesignPublicationResult) => ({ required: true, complete: false, result: result ?? rolePending });
+  const pending = (result?: DesignPublicationResult, reason = '本单当前交付条件尚未核实。') => {
+    if (details) details.reason = reason;
+    return { required: true, complete: false, result: result ?? rolePending };
+  };
   let state: PublicationState = {};
   try {
     const root = input.projectRoot;
@@ -989,15 +1017,15 @@ export function readPublicationCompletion(input: DesignPublicationRequest): { re
     const stateFile = publicationRecord(root, file);
     state = readPublicationState(stateFile);
     const original = readOriginal(input);
-    if (!original || original.prepared.originGap) return state.decision?.mode && state.decision.mode !== 'none' ? pending() : optional;
+    if (!original || original.prepared.originGap) return state.decision?.mode && state.decision.mode !== 'none' ? pending(undefined, '本单原请求或业务依据尚不可核实。') : optional;
     if (!original.prepared.intake || original.prepared.intake.control.exempt || original.intent?.source_only) return optional;
     const selected = designPublicationSummary(original.prepared, state.decision);
     if (!selected) return optional;
     const mode = selected.mode;
-    if (selected.reason) return pending(waiting(input, selected.reason, selected.unlock_condition ?? '核本单出版决定。'));
+    if (selected.reason) return pending(waiting(input, selected.reason, selected.unlock_condition ?? '核本单出版决定。'), '本单出版决定尚待核实。');
     if (mode !== 'none') {
       const gap = publicationReferenceInputs(input, original, state).gap;
-      if (gap) return pending(publicationSourceWaiting(input, original, gap));
+      if (gap) return pending(publicationSourceWaiting(input, original, gap), '本单已受理业务或参考原件尚不可核实。');
     }
     if (mode !== 'none' && state.feedback && !state.feedback.closed) {
       const response = currentPublicationResponse(root, state.feedback);
@@ -1007,38 +1035,24 @@ export function readPublicationCompletion(input: DesignPublicationRequest): { re
       if (state.correction) {
         const correction = correctionWaiting(input, state.correction);
         const current = result.status === 'needs_owner' ? result : correction;
-        return pending({ ...current, findings: [...state.feedback.findings, ...state.correction.findings] });
+        return pending({ ...current, findings: [...state.feedback.findings, ...state.correction.findings] }, '本单尚有未关闭的反馈及修正事项。');
       }
       const lastValidation = state.validation?.result?.validation;
       if (result.status === 'needs_owner' || !state.review?.incomplete && (lastValidation?.status !== 'findings'
-        || lastValidation.findings.some(finding => finding.kind === 'counterexample'))) return pending(result);
+        || lastValidation.findings.some(finding => finding.kind === 'counterexample'))) return pending(result, '本单尚有未关闭的反馈事项。');
       // A role's earlier actual findings remain open. If this same candidate also has a
       // current professional evidence gap, show both rather than reassigning either one.
       rolePending = result;
     }
-    if (mode !== 'none' && state.correction) return pending(correctionWaiting(input, state.correction));
-    if (mode !== 'none' && !state.draft) return pending();
-    const candidates = ruleCandidates(input, original.prepared);
-    if (!state.decision && candidates.length) return pending();
-    if (state.decision) {
-      const { fingerprint, refHashes } = publicationDecisionInput(input, original, candidates, state);
-      if (fingerprint(refHashes(state.decision.rule)) !== state.decision.input_sha256) return pending();
-    }
+    if (mode !== 'none' && state.correction) return pending(correctionWaiting(input, state.correction), '本单当前稿件尚有待修正差距。');
+    if (mode !== 'none' && !state.draft) return pending(undefined, '本单尚无正式收件的 Story 稿件。');
+    if (!publicationDecisionCurrent(input, original, state)) return pending(undefined, '本单出版决定与当前依据不一致或尚未核定。');
     if (mode === 'none') return optional;
-    if (state.feedback?.response && !currentPublicationResponse(root, state.feedback)) return pending();
+    if (state.feedback?.response && !currentPublicationResponse(root, state.feedback)) return pending(undefined, '本单有效答复原件尚不可核实。');
     const choice = selectBindings(input, mode, original.source, state.decision?.rule?.plugin, original.prepared);
-    if (!choice.ready || !choice.knowledge?.absPath || !choice.knowledge.document) return pending();
-    const current = publicationBasis(input, original, false);
-    const outputRoot = publicationOutputRoot(input, original, state);
-    const rulePaths = state.decision?.rule?.rule_refs.map(ref => ref.path.split('#', 1)[0]) ?? [];
-    const response = currentPublicationResponse(root, state.feedback);
-    const sources = [...new Set([...current.sources, relative(root, choice.knowledge.absPath), ...rulePaths,
-      ...publicationResponsePaths(root, outputRoot, choice.knowledge, state.feedback, response)])];
-    const protectedInputs = publicationProtectedInputs(root, stateFile, state);
-    const restrictions = publicationPathRestrictions(root, outputRoot, original);
-    const scope = resolveStoryWriteScope(root, outputRoot, choice.knowledge, DESIGN_PUBLICATION_AUTHOR, sources, restrictions.excluded, restrictions.only, protectedInputs);
-    const basis = publicationDraftBasis(input, original, mode, state.decision, scope);
-    if (!state.draft || !currentStoryDraft(scope, basis, state.draft)) return pending();
+    if (!choice.ready || !choice.knowledge?.absPath || !choice.knowledge.document) return pending(undefined, '本单已采用的成文或归档绑定不可核实。');
+    const { current, scope, basis } = publicationReadCandidate(input, original, state, stateFile, mode, choice.knowledge);
+    if (!state.draft || !currentStoryDraft(scope, basis, state.draft)) return pending(undefined, '当前正文或正式成果与原收件版本不一致。');
     try {
       const validation = currentStoryValidation(input, original, state, choice.knowledge.ability, () => current, state.draft);
       if (!validationCurrent(state, validation)) {
@@ -1046,32 +1060,187 @@ export function readPublicationCompletion(input: DesignPublicationRequest): { re
         if (checked?.status === 'findings' && checked.findings.every(finding => finding.kind === 'missing_evidence')) {
           const gap = validationEvidenceWaiting(input, checked.findings);
           return pending(rolePending ? { ...gap, feedback_invoke_id: rolePending.feedback_invoke_id,
-            findings: [...rolePending.findings ?? [], ...checked.findings] } : gap);
+            findings: [...rolePending.findings ?? [], ...checked.findings] } : gap, '本单正式专业校验尚缺必要证据。');
         }
-        return pending();
+        return pending(undefined, '当前稿件缺少适用的正式专业校验通过结果。');
       }
     } catch (error) {
-      return pending(rolePending ?? waiting(input, (error as Error).message, '恢复本单已采用的正式校验及实际输入后继续。'));
+      return pending(rolePending ?? waiting(input, (error as Error).message, '恢复本单已采用的正式校验及实际输入后继续。'), '本单已采用的正式专业校验或输入不可核实。');
     }
     if (selected.review_required) {
       const knowledge = reviewKnowledge(input, choice.knowledge.ability);
-      if (!knowledge) return pending();
+      if (!knowledge) return pending(undefined, '本单已采用的独审知识不可核实。');
       const material = storyReviewScope(root, state.draft, knowledge, original, state, current);
       if (state.review?.incomplete && state.review.scope_sha256 === material.scope_sha256 && publicationEvidenceCurrent(root, state.review)) {
         const incomplete = incompleteReviewWaiting(input, state.review, state.feedback);
         return pending(rolePending && rolePending.feedback_invoke_id !== incomplete.feedback_invoke_id
-          ? { ...incomplete, findings: distinctPublicationFindings([...rolePending.findings ?? [], ...incomplete.findings ?? []]) } : incomplete);
+          ? { ...incomplete, findings: distinctPublicationFindings([...rolePending.findings ?? [], ...incomplete.findings ?? []]) } : incomplete, '当前独审回件尚未补齐。');
       }
-      if (!currentReviewReady(root, state.review, material)) return pending();
+      if (!currentReviewReady(root, state.review, material)) return pending(undefined, '当前稿件缺少适用的独审通过结论。');
     }
-    if (rolePending) return pending();
+    if (rolePending) return pending(undefined, '本单尚有未关闭的反馈事项。');
     if (mode === 'local') return { required: true, complete: true, result: { status: 'local', document: scope.document } };
     if (!choice.action || !state.success || state.pending || original.intent?.publication !== 'archive'
       || !matchesArchiveTarget(state.success, input, original.source) || state.success.archive_binding !== archiveBindingIdentity(choice.action)
       || !sameRemoteContent(state.success.payload, state.draft) || !readReceipt(root, state.success)
-      || original.intent.archive_override && (original.intent.archive_evidence ?? original.intent.evidence).user_id !== state.applied_correction) return pending();
+      || original.intent.archive_override && (original.intent.archive_evidence ?? original.intent.evidence).user_id !== state.applied_correction) return pending(undefined,
+        state.pending ? '本单已有归档动作尚待核对本地回执。' : '本单当前已授权归档缺少适用的本地回执或确认。');
     return { required: true, complete: true, result: { status: 'archived', document: scope.document, receipt: state.success.receipt } };
-  } catch { return state.decision && state.decision.mode !== 'none' ? pending() : optional; }
+  } catch { return state.decision && state.decision.mode !== 'none' ? pending(undefined, '本单当前原件或已采用的交付依据不可核实。') : optional; }
+}
+
+export interface PublicationStatus {
+  required: boolean;
+  complete: boolean;
+  reason?: string;
+  review: { required: boolean; verdict: PublicationVerdict['status'] | null; current: boolean; reason?: string };
+}
+
+function statusPublicationState(file: string): PublicationState {
+  const state = readPublicationState(file);
+  const decision = state.decision;
+  const review = state.review;
+  if (decision !== undefined && (!asRecord(decision) || !['none', 'local', 'archive'].includes(decision.mode)
+    || !isHash(decision.input_sha256) || typeof decision.review_required !== 'boolean'
+    || decision.rule !== null && (!asRecord(decision.rule) || typeof decision.rule.required !== 'boolean'
+      || typeof decision.rule.review_required !== 'boolean' || !Array.isArray(decision.rule.rule_refs)))) {
+    throw new Error('本单出版决定记录格式无效。');
+  }
+  if (review !== undefined && (!asRecord(review) || !isHash(review.scope_sha256) || typeof review.invoke_id !== 'string'
+    || !asRecord(review.verdict) || !['ready', 'needs_owner', 'waiting'].includes(review.verdict.status) || !Array.isArray(review.verdict.findings))) {
+    throw new Error('本单独审记录格式无效。');
+  }
+  return state;
+}
+
+/** Determine the already accepted obligations without running a new rule or interpreting a new user message. */
+function acceptedPublicationObligation(input: DesignPublicationRequest, original: Original, state: PublicationState) {
+  const intake = original.prepared.intake;
+  const retained = state.decision;
+  if (!intake) {
+    if (retained && retained.mode !== 'none') return { mode: retained.mode, reviewRequired: retained.review_required, decided: false };
+    throw new Error('本单已受理的原生用户依据不可核实，无法确定成文及独审义务。');
+  }
+  if (intake.control.exempt || original.intent?.source_only) return { mode: 'none' as const, reviewRequired: false, decided: true };
+  const intent = original.intent;
+  const explicitMode: Mode = intent?.publication === 'local' || intent?.publication === 'archive' ? intent.publication : 'none';
+  const explicitReview = explicitMode !== 'none' && intent?.review_required === true;
+  let candidates: ExtensionBinding[] | undefined;
+  let decided = false;
+  try {
+    candidates = ruleCandidates(input, original.prepared);
+    decided = publicationDecisionCurrent(input, original, state, candidates) && !retained?.reason && !original.prepared.originGap;
+  } catch { /* An unavailable rule or source is not a new decision. */ }
+  if (decided) {
+    const selected = designPublicationSummary(original.prepared, retained)!;
+    return { mode: selected.mode, reviewRequired: selected.mode !== 'none' && selected.review_required, decided };
+  }
+  // Without an applicable project rule the actual accepted intent itself establishes the obligations.
+  if (candidates?.length === 0 && !retained?.rule?.required && !(retained?.rule?.review_required && explicitMode !== 'none')) {
+    return { mode: explicitMode, reviewRequired: explicitReview, decided: false };
+  }
+  // A previously adopted, definite obligation remains visible while its dependencies are pending.
+  if (retained?.rule && retained.mode !== 'none') {
+    return { mode: retained.mode, reviewRequired: retained.review_required || explicitReview, decided: false };
+  }
+  if (explicitMode !== 'none' && explicitReview) return { mode: explicitMode, reviewRequired: true, decided: false };
+  throw new Error('本单出版规则尚未取得有效决定，无法确定成文及独审义务。');
+}
+
+function publicationResponseGapReason(root: string, feedback?: StoryPublicationFeedback): string {
+  const generic = '本单有效答复原件缺失或已变化。';
+  const response = feedback?.response;
+  if (!response || typeof response.feedback_invoke_id !== 'string' || !response.feedback_invoke_id.trim()
+    || typeof response.explanation !== 'string' || !response.explanation.trim() || !Array.isArray(response.evidence_refs)
+    || !Array.isArray(feedback?.response_evidence)) return generic;
+  const changed = new Set<string>();
+  for (const item of feedback.response_evidence) {
+    if (typeof item?.ref !== 'string' || !isHash(item.sha256) || !response.evidence_refs.includes(item.ref)) continue;
+    const file = item.ref.split('#', 1)[0];
+    if (/[\x00-\x1f\x7f]/.test(file)) continue;
+    try { realProjectPath(root, file, '本单答复原件'); } catch { continue; }
+    const safePath = relative(root, path.resolve(root, file));
+    try {
+      const [actual] = publicationResponseEvidence(root, { ...response, evidence_refs: [item.ref] });
+      if (actual.sha256 === item.sha256) continue;
+    } catch { /* A signed local evidence reference is no longer readable. */ }
+    changed.add(safePath);
+  }
+  return changed.size ? `本单有效答复原件缺失或已变化：${[...changed].join('、')}。` : generic;
+}
+
+/** Read the current independent conclusion separately from the ordinary delivery result. */
+export function readPublicationStatus(input: DesignPublicationRequest): PublicationStatus {
+  let root: string;
+  let file: string;
+  let stateFile: string;
+  let state: PublicationState;
+  try {
+    root = fs.realpathSync(input.projectRoot);
+    file = realProjectPath(root, input.requestFile, '原设计请求');
+    const carrier = readObject(file);
+    const intake = asRecord(carrier.intake_context);
+    if (carrier.phase !== 'component-design' || carrier.schema_version !== '1.0'
+      || !carrier.origin_request && (typeof intake?.session_ref !== 'string' || !intake.session_ref.trim())) {
+      throw new Error('invalid request');
+    }
+    stateFile = publicationRecord(root, file);
+    state = statusPublicationState(stateFile);
+  } catch {
+    throw new Error('本单原设计请求或已有出版记录无法识别或读取。');
+  }
+  const acceptedScope: PublicationReviewReadScope = { omittedRelated: false, sourceGaps: [] };
+  let original: Original;
+  try {
+    const prepared = readOriginal(input, acceptedScope);
+    if (!prepared) throw new Error('invalid request');
+    original = prepared;
+  } catch {
+    throw new Error('本单原设计请求主体或已受理的原生用户依据不可核实。');
+  }
+  const obligation = acceptedPublicationObligation(input, original, state);
+  const required = obligation.mode !== 'none';
+  const verdict = state.review?.verdict.status ?? null;
+  const review: PublicationStatus['review'] = { required: obligation.reviewRequired, verdict, current: false };
+  if (!review.required) review.reason = required ? '本单已受理范围无需独审。' : '本单已受理范围无成文义务。';
+  else if (original.prepared.originGap || original.prepared.publicationMaterialGap || acceptedScope.sourceGaps.length) {
+    review.reason = acceptedScope.sourceGaps[0] ?? '本单已受理的原请求或业务原件尚不可核实。';
+  } else if (!obligation.decided) review.reason = '本单已采用的出版决定与当前依据不一致或尚未核实。';
+  else if (verdict === null) review.reason = '本单尚无已保存的独审结论。';
+  else if (state.review?.incomplete) review.reason = '本单最近的独审通过回件尚未完整补齐。';
+  else if (verdict !== 'ready') review.reason = verdict === 'waiting' ? '本单独审尚缺必要证据。' : '本单独审仍有未关闭反例。';
+  else if (!publicationEvidenceCurrent(root, state.review!)) review.reason = '上次独审实际交回报告缺失或已变化。';
+  else if (state.feedback?.response && !currentPublicationResponse(root, state.feedback)) review.reason = publicationResponseGapReason(root, state.feedback);
+  else if (!state.draft) review.reason = '本单当前无正式收件的 Story 稿件。';
+  else try {
+    const choice = selectBindings(input, obligation.mode, original.source, state.decision?.rule?.plugin, original.prepared);
+    if (!choice.knowledge?.absPath || !choice.knowledge.document) review.reason = '本单当前成文知识或正文声明不可核实。';
+    else {
+      const { scope, basis, current } = publicationReadCandidate(input, original, state, stateFile, obligation.mode, choice.knowledge);
+      if (!currentStoryDraft(scope, basis, state.draft)) review.reason = '当前正文或实际正式成果与原收件版本不一致。';
+      else {
+        const knowledge = reviewKnowledge(input, choice.knowledge.ability);
+        if (!knowledge) review.reason = '本单已采用的独审知识不可核实。';
+        else {
+          const material = storyReviewScope(root, state.draft, knowledge, original, state, current);
+          review.current = currentReviewReady(root, state.review, material);
+          if (!review.current) review.reason = state.review?.scope_sha256 === material.scope_sha256
+            ? '上次独审回件缺少支持当前通过结论的实际观察依据。' : '当前稿件或审读依据与上次通过的范围不一致。';
+        }
+      }
+    }
+  } catch { review.reason = '本单当前业务原件、设计或正式稿件依据不可核实。'; }
+  if (acceptedScope.omittedRelated) review.reason = [review.reason, '仅核本单已受理范围，后续相关消息未计入。'].filter(Boolean).join(' ');
+
+  // Deliberately use the actual ordinary completion read; the filtered review scope cannot become execution authority.
+  const completionDetails: { reason?: string } = {};
+  const completion = readPublicationCompletion(input, completionDetails);
+  const complete = completion.complete && (!required || completion.required);
+  const reason = complete ? undefined : acceptedScope.omittedRelated && review.current
+    ? '尚有后续相关消息未受理，按当前正式原请求尚不能确认整体交付完成。'
+    : [completionDetails.reason ?? (obligation.decided ? '本单当前交付条件尚未满足。' : '本单出版决定或依据尚待核实。'),
+      ...(acceptedScope.omittedRelated ? ['尚有后续相关消息未受理。'] : [])].join(' ');
+  return { required, complete, ...(reason ? { reason } : {}), review };
 }
 
 function reviewGuard(input: DesignPublicationRequest, scope: StoryWriteScope, draft: StoryDraft,
@@ -1408,8 +1577,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           if (!effective || effective.prepared.originGap) return false;
           const candidates = ruleCandidates(input, effective.prepared);
           if (!state.decision) return !candidates.length;
-          const { fingerprint, refHashes } = publicationDecisionInput(input, effective, candidates, state);
-          return fingerprint(refHashes(state.decision.rule)) === state.decision.input_sha256;
+          return publicationDecisionCurrent(input, effective, state, candidates);
         };
         const deliveryCurrent = () => {
           try {
@@ -1429,7 +1597,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
         const correction = state.correction;
         if (correction && !publicationEvidenceCurrent(root, correction.author)) return waiting(input, '本单机器差距关联的实际作者交回原件不可核实。', '恢复本次作者的实际交回原件后继续。');
         const priorValidation = existingDraft && correction?.source === 'validator' ? validationFor(state.draft!) : undefined;
-        const validationCorrection = correction?.source === 'validator' && (!existingDraft || priorValidation?.scope_sha256 === correction.scope_sha256);
+        const validationCorrection = correction?.source === 'validator' && (!existingDraft || priorValidation?.matchesScope(correction.scope_sha256));
         const authorFeedback = !!activeFeedback && (activeFeedback.target === 'author' || activeFeedback.target === 'owner' && !!response);
         if (authorFeedback || !existingDraft || correction?.source === 'collector' || validationCorrection) {
           const guard = publicationWriteGuard(input, scope, protectedInputs, restrictions.excluded, runtimeDir, storyTools, lock.ownerId);
@@ -1437,7 +1605,7 @@ export async function deliverDesignPublication(input: DesignPublicationRequest, 
           if (guard.pre.failureReason) return waiting(input, '写作前的授权文件范围不可核实。', '恢复本单材料的可读性后重试。');
           if (correction?.paused && (correction.source === 'collector' && correction.ready
             && receiptCorrectionScope(basis, scope, correction.ready, guard.pre, correctionResponse) === correction.scope_sha256
-            || correction.source === 'validator' && priorValidation?.scope_sha256 === correction.scope_sha256)) return correctionWaiting(input, correction);
+            || correction.source === 'validator' && priorValidation?.matchesScope(correction.scope_sha256))) return correctionWaiting(input, correction);
           const writable = scope.declarations.length ? `本单获准写入：${documentPath}\n${scope.declarations.map(item => `- ${item.path}${item.match === 'directory' ? '/' : ''}（${item.purpose}，${item.delivery}${item.required || item.delivery === 'archive' && item.match === 'exact' ? '，必需' : ''}${item.editor_source_required ? '，须交唯一实际编辑源关系' : ''}）`).join('\n')}` : `唯一可写文件：${documentPath}`;
           const instruction = [`你是本单专用业务 Story 写作者。${writable}。正式输入摘要：${basis}。`,
             `先完整读取包的业务写作指引：${knowledgePath}。使用其模板和文体。`,

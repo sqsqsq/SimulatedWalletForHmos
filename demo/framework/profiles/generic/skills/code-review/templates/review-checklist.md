@@ -6,6 +6,8 @@
 
 ## 一、架构合规性（BLOCKER）
 
+1.1、1.2 和 1.3 在项目声明了 `framework.config.json > architecture` 时核对；没有声明时标为不适用，只核对模块边界、真实依赖与循环，不另立分层。
+
 ### 1.1 外层依赖矩阵
 
 - [ ] 逐文件检查跨模块 import / package 依赖是否只指向下层：以 `framework.config.json > architecture.outer_layers[].can_depend_on` 为准

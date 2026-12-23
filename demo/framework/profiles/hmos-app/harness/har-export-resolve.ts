@@ -92,12 +92,17 @@ function resolveFallbackEntryPath(
   return candidates[0];
 }
 
+/** 项目没有约定跨模块出口时，鸿蒙库模块的缺省出口文件名。 */
+export const DEFAULT_EXPORTS_FILE = 'index.ets';
+
+/** `exportsFile` 是项目约定的出口文件名；没有约定时以 oh-package.json5 的 main 为准，不再要求它叫什么。 */
 export function resolveHarExportEntryPath(
   projectRoot: string,
   mod: Pick<{ name: string; package_path: string }, 'name' | 'package_path'>,
-  indexFileName: string,
+  exportsFile: string | undefined,
   read?: (relativePath: string) => string | null,
 ): HarExportEntryResolution {
+  const indexFileName = exportsFile ?? DEFAULT_EXPORTS_FILE;
   const packagePath = normalizeRelativePath(mod.package_path);
   const ohPackagePath = path.join(projectRoot, packagePath, 'oh-package.json5');
   const ohPackageContent = read ? read(`${packagePath}/oh-package.json5`) : readFileIfExists(ohPackagePath);
@@ -109,7 +114,7 @@ export function resolveHarExportEntryPath(
       if (main) {
         const normalizedMain = normalizeRelativePath(main);
         const mainStem = path.parse(path.posix.basename(normalizedMain)).name;
-        if (!isCrossModuleExportFileStem(mainStem, indexFileName)) {
+        if (exportsFile && !isCrossModuleExportFileStem(mainStem, exportsFile)) {
           return {
             relPath: `${packagePath}/${normalizedMain}`,
             source: 'oh-package.json5 main',

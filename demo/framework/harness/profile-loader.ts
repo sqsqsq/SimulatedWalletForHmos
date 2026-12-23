@@ -104,18 +104,75 @@ export function mergePhaseRuleSpec(base: PhaseRuleSpec, overlay: Partial<PhaseRu
   return merged;
 }
 
-function readProfileYaml(name: string, frameworkRoot = FRAMEWORK_DIR): ProfileYamlStub {
-  const dir = profileDir(name, frameworkRoot);
-  const filePath = path.join(dir, 'profile.yaml');
+interface LoadedProfile {
+  yaml: ProfileYamlStub;
+  capabilities: HarnessResolvedProfile['capabilities'];
+  personalPrerequisites: HarnessResolvedProfile['personalPrerequisites'];
+}
+
+/** 声明了就必须读得出来。读不出时说清哪一份、哪里不对，不换成别的平台继续。 */
+export function readProfile(name: string, frameworkRoot = FRAMEWORK_DIR): LoadedProfile {
+  const label = `profiles/${name}/profile.yaml`;
+  const filePath = path.join(profileDir(name, frameworkRoot), 'profile.yaml');
   if (!fs.existsSync(filePath)) {
-    throw new Error(`[profile-loader] 缺少 ${filePath}`);
+    const known = profileDirNames(frameworkRoot);
+    throw new Error(`[profile-loader] 平台 "${name}" 不可用：当前 framework 里没有 ${label}。`
+      + `可用的平台目录：${known.join('、') || '（无）'}。请改正 project_profile.name，或装回提供它的发布件。`);
   }
-  const raw = fs.readFileSync(filePath, 'utf-8');
-  const parsed = YAML.parse(raw) as ProfileYamlStub;
-  if (!parsed?.name || parsed.name !== name) {
-    throw new Error(`[profile-loader] profile.yaml name 与目录不一致: ${filePath}`);
+  let yaml: ProfileYamlStub;
+  try {
+    yaml = YAML.parse(fs.readFileSync(filePath, 'utf-8')) as ProfileYamlStub;
+  } catch (error) {
+    throw new Error(`[profile-loader] 平台 "${name}" 不可用：${label} 解析失败：${(error as Error).message}`);
   }
-  return parsed;
+  if (yaml?.name !== name) {
+    const clash = typeof yaml?.name === 'string' && fs.existsSync(path.join(profileDir(yaml.name, frameworkRoot), 'profile.yaml'));
+    throw new Error(`[profile-loader] 平台 "${name}" 不可用：${label} 的 name 是 "${yaml?.name ?? '（未写）'}"，与目录名不一致`
+      + `${clash ? `，并与 profiles/${yaml.name}/ 重名` : ''}`);
+  }
+  return {
+    yaml,
+    capabilities: normalizeCapabilitiesMap(yaml.capabilities as Partial<Record<string, ProfileCapabilitySpec>>),
+    personalPrerequisites: normalizePersonalPrerequisitesMap(yaml.personal_prerequisites, yaml.name),
+  };
+}
+
+/** 编译、测试是不是走 DevEco 工具链。DevEco 路径、hvigor 参数和 Product 都只跟它有关，别的平台不该看到。 */
+export function usesDevecoToolchain(profile: Pick<LoadedProfile, 'personalPrerequisites'>): boolean {
+  return Object.values(profile.personalPrerequisites ?? {}).some(ids => ids?.includes('deveco_toolchain'));
+}
+
+function profileDirNames(frameworkRoot: string): string[] {
+  const dir = path.join(frameworkRoot, 'profiles');
+  return fs.existsSync(dir) ? fs.readdirSync(dir, { withFileTypes: true })
+    .filter(entry => entry.isDirectory() && !entry.name.startsWith('.')).map(entry => entry.name).sort() : [];
+}
+
+export interface ProfileCatalogEntry {
+  name: string;
+  display_name: string;
+  sub_variants: string[];
+  signature_files: string[];
+}
+
+/** 包里有哪些平台可选。目录即名单，坏的一份列出原因，不影响其余平台。 */
+export function listProfiles(frameworkRoot = FRAMEWORK_DIR): { profiles: ProfileCatalogEntry[]; issues: string[] } {
+  const profiles: ProfileCatalogEntry[] = [];
+  const issues: string[] = [];
+  const strings = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string' && !!item.trim()).map(item => item.trim()) : [];
+  for (const name of profileDirNames(frameworkRoot)) {
+    try {
+      const { yaml } = readProfile(name, frameworkRoot);
+      profiles.push({
+        name,
+        display_name: yaml.display_name?.trim() || name,
+        sub_variants: strings((Array.isArray(yaml.sub_variants) ? yaml.sub_variants : []).map(item => isRecord(item) ? item.name : undefined)),
+        signature_files: strings(isRecord(yaml.detect) ? yaml.detect.signature_files : undefined),
+      });
+    } catch (error) { issues.push((error as Error).message); }
+  }
+  return { profiles, issues };
 }
 
 function normalizePhaseDisabled(raw: string[] | undefined): Set<Phase> {
@@ -194,27 +251,9 @@ function mergeOverlayFromDir(current: PhaseRuleSpec, overlayPath: string): Phase
 }
 
 export function loadResolvedProfile(projectRoot: string, cfg: FrameworkConfig, frameworkRoot = FRAMEWORK_DIR, bundle?: ExtensionBundle): HarnessResolvedProfile {
-  const name = cfg.project_profile.name;
   const sub = cfg.project_profile.sub_variant?.trim();
-
-  let yaml: ProfileYamlStub;
-  try {
-    yaml = readProfileYaml(name, frameworkRoot);
-  } catch {
-    console.warn(`[profile-loader] 无法加载 profile "${name}"，回退 hmos-app`);
-    yaml = readProfileYaml('hmos-app', frameworkRoot);
-  }
-
+  const { yaml, capabilities, personalPrerequisites } = readProfile(cfg.project_profile.name, frameworkRoot);
   const profileDirPath = profileDir(yaml.name, frameworkRoot);
-
-  const capabilities = normalizeCapabilitiesMap(
-    yaml.capabilities as Partial<Record<string, ProfileCapabilitySpec>>,
-  );
-
-  const personalPrerequisites = normalizePersonalPrerequisitesMap(
-    yaml.personal_prerequisites,
-    yaml.name,
-  );
 
   // C4 exploration-scale：实例级 config.phases_disabled 与 profile 声明取并集（任一侧禁用即禁用）。
   const mergedPhasesDisabled = [...(yaml.phases_disabled ?? []), ...(cfg.phases_disabled ?? [])];

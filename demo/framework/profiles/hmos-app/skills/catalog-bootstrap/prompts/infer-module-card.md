@@ -7,7 +7,7 @@
 
 ## 输入信号采集顺序
 
-对指定模块 `<ModuleName>`（设其物理路径为 `<LAYER_DIR>/<ModuleName>/`），按下列**优先级**采集输入：
+对指定模块 `<ModuleName>`（设其包根为 `<PACKAGE_DIR>/`：先看构建声明，再看已有卡片的 `package_path`，都没有时用实际找到的目录，不按层名去拼），按下列**优先级**采集输入：
 
 ### 1. 架构文档锚点（最高优先级）
 
@@ -17,7 +17,7 @@ Read doc/architecture.md
 
 搜索 `<ModuleName>` 关键字，提取：
 - 该模块的"一句话职责"（通常就在模块清单表格里）
-- 它所处的"层"和"子层"（顶层/中间/底层）
+- 它所处的"层"和"子层"（若文档有写）
 - 它与兄弟模块的依赖关系描述
 
 **如果 architecture.md 里有 `<ModuleName>` 的原文描述**：
@@ -30,7 +30,7 @@ Read doc/architecture.md
 ### 2. 模块 README
 
 ```
-Read <LAYER_DIR>/<ModuleName>/README.md  (若存在)
+Read <PACKAGE_DIR>/README.md  (若存在)
 ```
 
 作为辅锚点，补充 architecture.md 未覆盖的内容。
@@ -38,19 +38,19 @@ Read <LAYER_DIR>/<ModuleName>/README.md  (若存在)
 ### 3. oh-package.json5（必读）
 
 ```
-Read <LAYER_DIR>/<ModuleName>/oh-package.json5
+Read <PACKAGE_DIR>/oh-package.json5
 ```
 
 提取：
 - `name` 字段 → 用来校验 `<ModuleName>` 拼写
-- `dependencies` 字段 → 推断该模块依赖哪些下层模块（辅助判断它属于哪一层）
+- `dependencies` 字段 → 该模块依赖哪些模块（只作事实记录，不能反推它属于哪一层）
 
 **不要**从 `oh-package.json5` 推断 `format`；`format` 见 Step 3.5 / Step 3.6 兜底。
 
 ### 3.5 module.json5（判定 `format` 时必读，若存在）
 
 ```
-Read <LAYER_DIR>/<ModuleName>/src/main/module.json5
+Read <PACKAGE_DIR>/src/main/module.json5
 ```
 
 若文件存在，读取 `module.type`，按下表映射 `format`（**优先于** build-profile 兜底）：
@@ -76,22 +76,22 @@ Read 工程根 build-profile.json5
 ### 4. 导出入口文件（必读）
 
 ```
-Read <LAYER_DIR>/<ModuleName>/oh-package.json5
+Read <PACKAGE_DIR>/oh-package.json5
 ```
 
 - 读取 `main` 字段确定 HAR/HSP 库模块导出入口相对路径（常见 `index.ets` 在模块根，或 `src/main/ets/index.ets`）
-- 再 Read `<LAYER_DIR>/<ModuleName>/{main}` 指向的文件（若存在）
+- 再 Read `<PACKAGE_DIR>/{main}` 指向的文件（若存在）
 
 提取所有 `export { ... }` / `export class X` / `export function y` / `export interface Z`：
 - 保留 ≤ 10 个最主要的符号
 - 写到 `key_exports` 数组
 - 这些符号本身就是"对外核心能力"的强提示，可以反推 `responsibilities`
 
-**HAP 模块（01-Product）通常没有库模块导出入口**，改读 `EntryAbility.ets`，`key_exports` 填 `[]`。**HSP 与 HAR 一样**有 Index.ets 导出入口。
+**HAP 模块通常没有库模块导出入口**，改读 `EntryAbility.ets`，`key_exports` 填 `[]`。**HSP 与 HAR 一样**有 Index.ets 导出入口。
 
 ### 5. 目录树（必读，只看结构不看内容）
 
-用 `Glob` / `ls` 列出 `<LAYER_DIR>/<ModuleName>/src/main/ets/` 下**深度 ≤ 3** 的目录结构，识别：
+用 `Glob` / `ls` 列出 `<PACKAGE_DIR>/src/main/ets/` 下**深度 ≤ 3** 的目录结构，识别：
 
 - 有 `shared/` `data/` `domain/` `presentation/` 四层 → 是业务库模块（HAR/HSP，`format` 以 `module.json5` / `build-profile` 推断结果为准）
 - 有 `pages/` `components/` → Feature 层的 UI 承载模块
@@ -120,22 +120,13 @@ Read <LAYER_DIR>/<ModuleName>/oh-package.json5
 
 ### `layer`
 
-1. 读取 `framework.config.json > architecture.outer_layers[].id`（合法层名全集，harness `check-catalog` 按它校验 `layer`），取与模块物理路径首段目录匹配的那个。
-2. 架构配置未声明外层时，按下表默认的 5 层前缀推：
+`framework.config.json` 没有 `architecture` 时，项目没有启用分层约束：不填，也不要按目录名猜一个；`doc/architecture.md` 对该模块有明确的层次说法时可以照抄。
 
-| 路径前缀 | layer |
-|---------|-------|
-| `01-Product/` | `01-Product` |
-| `02-Feature/` | `02-Feature` |
-| `03-CommonBusiness/` | `03-CommonBusiness` |
-| `04-BusinessBase/` | `04-BusinessBase` |
-| `05-SystemBase/` | `05-SystemBase` |
-
-若仍无法唯一定位（路径不匹配任何已声明层名，或匹配到多个），在草稿里写明缺口并报告给用户，不要猜；不需要修改本 prompt。
+已启用时必须填 `architecture.outer_layers[].id` 中的一个。依据依次为 `doc/architecture.md` 中该模块的归属说明、模块所在的层目录（层名就是工程顶层目录时）。层名与目录名无关、文档与约束对不上，或匹配到多个时，在草稿里写明缺口并报告给用户，不要猜；不需要修改本 prompt。
 
 ### `sub_layer`
 
-只有 `02-Feature` 和 `03-CommonBusiness` 层会有子层级（architecture.md 会标"顶层/中间/底层"）。
+只在 architecture.md 明确标注（如"顶层/中间/底层"）时填写。
 - 有明确标注 → 填对应值
 - 无标注 → 填 `null`
 
@@ -145,14 +136,14 @@ Read <LAYER_DIR>/<ModuleName>/oh-package.json5
 
 **推断顺序（强制，不可跳步）：**
 
-1. **Step 3.5**：Read `<LAYER_DIR>/<ModuleName>/src/main/module.json5`（若存在）→ 取 `module.type` 映射：
+1. **Step 3.5**：Read `<PACKAGE_DIR>/src/main/module.json5`（若存在）→ 取 `module.type` 映射：
    - `entry` / `feature` → `HAP`
    - `har` → `HAR`
    - `shared` → `HSP`
 2. **Step 3.6 兜底**：Step 3.5 无文件或无可用 `type` 时，Read 工程根 `build-profile.json5`，在 `modules[]` 找该模块条目，按相同映射取 `type`。
-3. **层级弱提示（仅辅助，不可单独决定 format）**：`01-Product` 下多为 `HAP`；其他层多为 `HAR` 或 `HSP` 库模块。
+3. 两处都没有时留空并在草稿里写明缺口。
 
-**禁止**：仅凭目录结构（如四层 shared/data/domain/presentation）或 oh-package.json5 直接写 `format`。
+**禁止**：仅凭所在目录、目录结构（如四层 shared/data/domain/presentation）或 oh-package.json5 直接写 `format`。
 
 ### `one_liner`
 
@@ -176,7 +167,7 @@ Read <LAYER_DIR>/<ModuleName>/oh-package.json5
 3~6 条，每条都要能回答"这个模块**对外**提供什么？**独占**持有什么数据？"：
 
 - 不要写实现细节（"调用了 X 接口"）
-- 不要写通用技术能力（"提供日志"← 这是 05 层的事）
+- 不要写通用技术能力（"提供日志"← 这是基础能力模块的事）
 - 要写对外契约（"提供 CardRepository 统一增删改查卡片数据"）
 
 ### `NOT_responsible_for`（**最重要的字段**）
@@ -252,8 +243,12 @@ for each term in typical_business_terms:
 
 ### `entry_file`
 
-- HAP → `01-Product/<ModuleName>/src/main/ets/entryability/EntryAbility.ets`（或该工程实际路径）
-- HAR / HSP → `<LAYER_DIR>/<ModuleName>/{oh-package.json5 main}`；无 `main` 时 fallback `<LAYER_DIR>/<ModuleName>/{cross_module_exports_file}`（通常 `index.ets`）
+- HAP → `<PACKAGE_DIR>/src/main/ets/entryability/EntryAbility.ets`（或该工程实际路径）
+- HAR / HSP → `<PACKAGE_DIR>/{oh-package.json5 main}`；无 `main` 时用 `<PACKAGE_DIR>/index.ets`；项目启用了架构约束时用其 `cross_module_exports_file` 指定的文件名
+
+### `package_path`（可选）
+
+包根的工程相对路径。构建声明已给出位置时不填；没有可用声明，或同名包需要指明是哪一个时才写。只写实际存在的包根，不用层名、入口文件的父目录去推。
 
 ---
 

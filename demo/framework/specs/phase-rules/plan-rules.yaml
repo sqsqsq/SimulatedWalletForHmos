@@ -58,7 +58,7 @@ traceability_checks:
     description: CU-bound contracts.modules 必须 ⊆ 蓝图可修改模块集合（只由 CU touches 解析到 development 节点 module）；越界回 /component-design 调和
     severity: BLOCKER
   cu_architecture_impact_not_effective:
-    description: 相关 architecture_impact（add_module/move_module/dependency_edge）须已裁决且与当前 DSL 一致；dependency_edge 按 add/remove 核对目标许可
+    description: 相关 architecture_impact（add_module/move_module/dependency_edge）须已裁决且与当前 DSL 一致；dependency_edge 按 add/remove 核对目标许可，没有启用架构约束或端点不明时不算生效
     severity: BLOCKER
   cu_architecture_dsl_other:
     description: architecture_impact dsl_other 只登记不机检，提示人工核对已经权威批准落盘

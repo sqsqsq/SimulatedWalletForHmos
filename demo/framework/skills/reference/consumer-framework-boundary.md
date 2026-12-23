@@ -1,6 +1,6 @@
 # 消费者工程 · framework 发布件边界（BLOCKER）
 
-> 适用：集成 Maison **发布件**的实例工程（非 agent-maison 维护仓）。Maison 构建并校验 zip，宿主解压到工程根 `framework/`。它不是 Git submodule；宿主是否使用 Git、tracked/staged/committed/clean 与 Maison 无关。
+> 适用：集成 Maison **发布件**的实例工程（非 agent-maison 维护仓）。Maison 构建并校验 zip，宿主用包内 `harness/scripts/init-deploy.mjs` 放到工程根 `framework/`。它不是 Git submodule；宿主是否使用 Git、tracked/staged/committed/clean 与 Maison 无关。
 
 ## 写权限来自哪里
 

@@ -21,12 +21,13 @@
 
 ## Init / Setup 编排特例
 
-项目 init / 个人 setup **禁止自由输入**（无 Q1=y、无自定义路径字符串）：
+项目 init / 个人 setup 的选择题一律给编号选项，**禁止** Q1=y 逐项打字：
 
-- S1 只读 planner → 渲染任务计划 JSON
-- S2 用 registry：`init.task_plan`、`init.materialized_adapters`、`init.task_decision`（手动）
+- S1 只读运行 `init-orchestrate.ts`，向用户说明平台、客户端、`changes`（会改动的文件）和 `questions`（要回答的事），不写盘
+- S2 **只问 `questions` 里列出的**：`init.project_profile`、`init.materialized_adapters`、`init.task_decision`。`init.task_plan` 只在用户主动要求逐项控制时用
+- 用户已经说过的平台、工程名、客户端和目录直接采用，不反问；用户要求的更新没有待答问题时，说明后直接执行
 - S2 registry 回答即批准记录；决策复述后直接进入 S3，禁止再追加「确认后进入 S3？」等二次 yes/no 确认
-- S3 枚举 decision JSON 交 `executeInitPlan`
+- S3 默认 `--execute --smart-auto`；逐项控制时把选择写成枚举 decision JSON 交 `executeInitPlan`
 - S4 用 harness `buildRunSummary`；`/framework-init` 摘要字段以 Skill/CLI 输出为准（含 `run_log` / `summary`）
 - **S4 已闭环**：`buildRunSummary` 汇报完成后 **禁止**再附 portable 编号菜单（含 `init.task_plan` / `init.materialized_adapters` 速查）
 - setup 用 `setup.adapter` / `setup.deveco_path`，只写 `framework.local.json`

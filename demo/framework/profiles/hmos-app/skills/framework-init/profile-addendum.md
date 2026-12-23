@@ -1,6 +1,6 @@
 # `hmos-app` · Skill `framework-init` profile addendum
 
-本 profile 初始化时预期落地 **宿主 ArkTS/HarmonyOS 风格**的工程元数据：`architecture` 五外层 + 模块内四层、`paths` 指向 `doc/` 下 SSOT、harness toolchain 段落常含 **DevEco / hvigor** 占位。
+适用于工程根有 `build-profile.json5` 或 `oh-package.json5` 的 HarmonyOS 工程，初始化据此自动选用本 profile。模块名、位置和入口文件从构建配置读取，不需要用户填写。元服务用子型 `element-service`，由用户说明；标准应用不用填。`architecture` 默认不写，五层结构只是示例。
 
 ## 权威资产清单
 
@@ -18,9 +18,7 @@
 
 ### 示例（仅在 hmos-app 下）
 
-根 `framework/skills/project/framework-init/SKILL.md` 为保持 profile-neutral 已不在正文展开的 **宿主 IDE / hvigor 路径、`preset-5-layer` 宿主 shaped 示例** 等，均以本 addendum **「Personal setup · DevEco 路径（hmos-app）」** 与上表 **权威资产清单** 为准；**工具链路径改由阶段 `--ensure` 内联 personal setup 写入 `framework.local.json`**（registry `setup.deveco_path`）。
-
-`/framework-init`：**S3 写入 `framework.config.json` 须早于 adapter 拷贝与 `render-agents-md`** —— config 落盘后 `render-agents-md.mjs` 才能读取磁盘 JSON 与 partial 对齐。模板侧仍须走 `render-agents-md.mjs`，使 partial 与生成的入口 Markdown 对齐。
+用户主动要启用五层架构约束时，写法参照 `preset-5-layer` 示例，流程见 [架构约束说明](../../../../skills/project/framework-init/prompts/architecture-presets.md)。DevEco 路径由阶段入口的 `--ensure` 写入 `framework.local.json`（registry `setup.deveco_path`），见下文。
 
 ---
 

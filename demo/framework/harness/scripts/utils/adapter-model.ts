@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as YAML from 'yaml';
 import crossSpawn from 'cross-spawn';
-import { parseEnv } from 'node:util';
+import { isDeepStrictEqual, parseEnv } from 'node:util';
 import { createHash } from 'crypto';
 import { pathToFileURL } from 'node:url';
 import { resolveHeadlessBinary } from './headless-binary-resolve';
@@ -98,7 +98,8 @@ export function decodeDshSession(bytes: Buffer, allowIncompleteTail = false): st
   return dshNative.decodeDshSession(bytes, allowIncompleteTail);
 }
 export function parseDshConfiguration(text: string): any[] {
-  const value = YAML.parse(text, { customTags });
+  const document = YAML.parseDocument(text, { customTags });
+  const value = document.errors.length || document.warnings.length ? undefined : document.toJS();
   if (!Array.isArray(value)) throw modelSelectionWait('DSH 配置不是原生 entry list');
   return value;
 }
@@ -106,6 +107,11 @@ export function dshEntries(entries: any[], activeOnly = false): any[] {
   return entries.flatMap(entry => activeOnly && entry.disabled === true ? [] : [
     entry, ...(entry.group && Array.isArray(entry.config) ? dshEntries(entry.config, activeOnly) : []),
   ]);
+}
+/** Rows as the native loader sees them: a repeated ID in one list keeps its first position and last content; a group's `disabled` covers its children. */
+function mountedDshEntries(entries: any[]): any[] {
+  return [...new Map(entries.map(row => [row.id ?? Symbol(), row])).values()].flatMap(row => [row,
+    ...(row.group && Array.isArray(row.config) ? mountedDshEntries(row.config.map((child: any) => ({ ...child, disabled: child.disabled || row.disabled }))) : [])]);
 }
 export function dshModelSource(pin: AdapterModelPin, env: NodeJS.ProcessEnv = process.env): string {
   if (pin.config_source) return pin.config_source;
@@ -121,7 +127,7 @@ export function dshModelHome(pin: AdapterModelPin): string {
   return path.dirname(path.dirname(path.dirname(file)));
 }
 
-export function dshModelSourceIsHeadless(pin: AdapterModelPin): boolean {
+function dshModelSourceIsHeadless(pin: AdapterModelPin): boolean {
   const source = dshModelSource(pin);
   const headless = path.join(dshModelHome(pin), 'profiles', 'headless', 'cordis.patch.yml');
   if (nativeRequest.samePath(source, headless)) return true;
@@ -192,34 +198,157 @@ export function assertClaudeModelRoute(pin: AdapterModelPin, cwd: string, env: N
     throw modelSelectionWait('Claude 前台配置来源与冻结 provider 不一致，不能将现有凭据改投另一 endpoint');
   }
 }
-export function dshSourceMetadata(file: string, pin: AdapterModelPin): { provider: any; model: any; candidates: string[]; builtin?: boolean; baseURL?: unknown } {
-  const entries = dshEntries(parseDshConfiguration(fs.readFileSync(file, 'utf8')));
-  const entry = entries.find(row => row.id === 'llm-pi-ai');
-  const providers = entry?.config?.providers;
-  const provider = providers?.[pin.provider ?? ''];
-  const candidates = Object.entries(providers ?? {}).flatMap(([id, value]: [string, any]) =>
-    (value.models ?? []).map((model: any) => `${id}: ${model.id}`));
-  const model = provider?.models?.find((row: any) => row.id === pin.value);
-  if (!Object.prototype.hasOwnProperty.call(providers ?? {}, pin.provider ?? '') && ['deepseek-official', 'deepseek-account'].includes(pin.provider ?? '')) return { provider, model, candidates, builtin: true, baseURL: builtinConfiguredURL(entries, pin) };
-  if (!provider || !model) throw modelSelectionWait(`DSH 正式 ID 未精确匹配 ${pin.provider ?? '(缺 provider)'}/${pin.value}；候选：${candidates.join(', ')}`);
-  const unresolved = (value: any): boolean => !!value && typeof value === 'object'
-    && ('__jsExpr' in value || Object.values(value).some(unresolved));
-  if ([provider.api, provider.baseURL, provider.apiKeyEnv, model.contextWindow, model.input].some(unresolved)) {
-    throw modelSelectionWait('DSH 模型来源含尚未求值的动态表达式，无法证明最终有效路由和输入声明');
-  }
-  return { provider, model, candidates };
+const DSH_PROVIDER_ADAPTER = '@deepseek-ai/dsh-llm-pi-ai';
+const DSH_PROVIDER_ROW = `${DSH_PROVIDER_ADAPTER}/provider`;
+/** Native base rows that carry model routes; user layers override them or insert provider rows. */
+const DSH_MODEL_ROWS = [
+  { id: 'llm-pi-ai', name: DSH_PROVIDER_ADAPTER },
+  { id: 'llm-deepseek', name: '@deepseek-ai/dsh-llm-deepseek-api-key' },
+  { id: 'llm-deepseek-account', name: '@deepseek-ai/dsh-llm-deepseek-account' },
+];
+
+/** `detail` is fixed wording, so managed callers may return it without candidates, paths or parser output. */
+function dshSourceWait(detail: string, context = ''): Error {
+  return Object.assign(modelSelectionWait(`DSH ${detail}${context}`), { dshSourceDetail: detail });
 }
 
-/** Freeze only non-secret provider/model declarations inside the existing pin. */
+const dshHomeLayer = (pin: AdapterModelPin): string => path.join(dshModelHome(pin), 'cordis.patch.yml');
+
+/** Native lookup order: the foreground profile layer, then the optional higher-priority home layer. */
+function dshModelLayers(pin: AdapterModelPin): { profile?: any[]; home?: any[] } {
+  const read = (file: string, label: string): any[] | undefined => {
+    let text: string;
+    try { text = fs.readFileSync(file, 'utf8'); }
+    catch (error) {
+      // Both native files are optional; an unknown profile directory is still a wrong source.
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && fs.existsSync(path.dirname(file))) return undefined;
+      throw dshSourceWait(`${label}配置文件无法读取`);
+    }
+    try { return parseDshConfiguration(text); }
+    catch { throw dshSourceWait(`${label}配置无法解析为原生 entry list`); }
+  };
+  return { profile: read(dshModelSource(pin), 'profile 级'), home: read(dshHomeLayer(pin), 'home 级') };
+}
+
+/** The native patch rules, applied only to the rows that carry model routes. */
+function composeDshModelRows(...layers: any[][]): any[] {
+  const data: any[] = structuredClone(DSH_MODEL_ROWS);
+  const rows = new Map<string, any>();
+  const mount = (list: any[]) => { for (const row of dshEntries(list)) if (row.id) rows.set(row.id, row); };
+  mount(data);
+  for (const { id, insert, name, ...fields } of structuredClone(layers.flat())) {
+    const target = rows.get(id);
+    if (insert) {
+      if (id && !target?.group) continue;
+      if (target && !Array.isArray(target.config)) target.config = [];
+      (target ? target.config : data).push(...insert);
+      mount(insert);
+    } else if (target && (!name || name === target.name)) {
+      if ('config' in fields) for (const row of dshEntries([target]).slice(1)) rows.delete(row.id);
+      Object.assign(target, fields);
+      if ('config' in fields) mount(dshEntries([target]).slice(1));
+    }
+  }
+  return data;
+}
+
+/** `config` is the builtin row's own settings; `repeated` means several rows declare the route and the last one wins. */
+interface DshModelDeclaration { provider?: any; model?: any; candidates: string[]; builtin?: boolean; config?: any; repeated?: boolean; problem?: string }
+
+/** Effective declaration in a composed entry list; used for both the source layers and the native dump. */
+function dshDeclaredModel(entries: any[], pin: AdapterModelPin): DshModelDeclaration {
+  const expression = (value: any): boolean => !!value && typeof value === 'object' && '__jsExpr' in value;
+  const dynamic = (value: any): boolean => expression(value) || !!value && typeof value === 'object' && Object.values(value).some(dynamic);
+  const rows = mountedDshEntries(entries);
+  const dynamicSource = '模型来源含尚未求值的动态表达式，无法证明最终有效路由、认证和输入声明';
+  // Loader IDs are unique per tree, so the same ID in two groups has no defined content.
+  const unusable = (row: any): string | undefined => row?.id && rows.filter(other => other.id === row.id).length > 1 ? '模型来源组件的 ID 在不同分组中重复，原生装载结果不确定'
+    : row?.disabled === true ? '该模型来源组件已被禁用' : [row?.disabled, row?.config].some(expression) ? dynamicSource : undefined;
+  const adapter = rows.find(row => row.id === 'llm-pi-ai');
+  const routes = new Map<unknown, { profile: any; row?: any }>();
+  let unknown = expression(adapter?.config?.providers), repeated = false;
+  const declare = (id: unknown, route: { profile: any; row?: any }) => { repeated ||= id === pin.provider && routes.has(id); routes.set(id, route); };
+  // Native routing takes the last declaration in list order; the dictionary sits at its adapter row.
+  for (const row of adapter ? rows : []) {
+    if (row === adapter) for (const [id, profile] of Object.entries(row.config?.providers ?? {})) declare(id, { profile });
+    if (row.name !== DSH_PROVIDER_ROW || row.disabled === true) continue;
+    if (expression(row.config) || expression(row.config?.provider)) unknown = true;
+    else declare(row.config?.provider, { profile: row.config, row });
+  }
+  const candidates = [...routes].flatMap(([id, { profile }]) => Array.isArray(profile?.models) ? profile.models.map((model: any) => `${id}: ${model?.id}`) : []);
+  const route = routes.get(pin.provider);
+  if (!route && ['deepseek-official', 'deepseek-account'].includes(pin.provider ?? '')) {
+    const row = rows.find(row => row.id === (pin.provider === 'deepseek-account' ? 'llm-deepseek-account' : 'llm-deepseek'));
+    return { candidates, builtin: true, config: row?.config, problem: unusable(row) ?? ([row?.config?.baseURL, row?.config?.apiKeyEnv].some(expression) ? dynamicSource : undefined) };
+  }
+  const provider = route?.profile;
+  const model = Array.isArray(provider?.models) ? provider.models.find((row: any) => row?.id === pin.value) : undefined;
+  const problem = unusable(adapter) ?? unusable(route?.row) ?? (unknown || [provider, provider?.models].some(expression)
+    || [provider?.api, provider?.baseURL, provider?.apiKeyEnv, provider?.headers, model?.contextWindow, model?.input].some(dynamic) ? dynamicSource
+    : !provider ? '未声明该 provider' : !model ? '已声明该 provider，但其中没有该模型' : undefined);
+  return { provider, model, candidates, repeated, problem };
+}
+
+/**
+ * Names of the fields in which the background declaration departs from the foreground's. Compared in memory
+ * right before launch: headers and fields unknown to Maison may hold credentials, so values never leave here.
+ */
+function dshDeclarationDifference(source: DshModelDeclaration, final: DshModelDeclaration): string | undefined {
+  const fields = ({ builtin, config, provider, model }: DshModelDeclaration): Record<string, unknown> => {
+    if (builtin) return config ?? {};
+    const { provider: _route, models: _others, ...declared } = provider;
+    return { ...declared, contextWindow: model.contextWindow, input: model.input, model };
+  };
+  const [expected, actual] = [fields(source), fields(final)];
+  const different = Object.keys({ ...expected, ...actual }).filter(key => !isDeepStrictEqual(expected[key], actual[key]));
+  const named = ['api', 'baseURL', 'apiKeyEnv', 'headers', 'contextWindow', 'input'].filter(key => different.includes(key));
+  return different.length ? named.join('、') || '其他声明' : undefined;
+}
+
+/** The foreground's effective declaration: profile layer overridden by the home layer, as DSH composes them. */
+export function dshSourceMetadata(pin: AdapterModelPin): DshModelDeclaration {
+  const { profile, home } = dshModelLayers(pin);
+  const declared = dshDeclaredModel(composeDshModelRows(profile ?? [], home ?? []), pin);
+  if (!declared.problem) return declared;
+  const own = dshDeclaredModel(composeDshModelRows(profile ?? []), pin);
+  const overridden = home && !own.problem && (!own.builtin || own.config);
+  const absent = (layer?: any[]) => layer ? '' : '（无此文件）';
+  throw dshSourceWait(`已读取 profile 级${absent(profile)}与 home 级${absent(home)}配置，${overridden ? 'profile 级声明已被 home 级覆盖（同名项整体替换），' : ''}${declared.problem}`,
+    `；正式 ID 未精确匹配 ${pin.provider ?? '(缺 provider)'}/${pin.value}；候选：${declared.candidates.join(', ')}`);
+}
+
+/**
+ * Foreground layer for a `--profile headless` launch. The launcher already loads headless and home, so a
+ * re-added profile would override home. Where that changes a model row, published patches put a placeholder
+ * with the same ID in a group just before the profile, so its older declaration lands there, and empty that
+ * group right after it: the final tree keeps home's row and no repeated ID.
+ * `split`: one layer adds a provider row that the other overrides, and home came first. A home layer made only
+ * of overrides is applied again, which restores the foreground order; an insert would mount its rows twice.
+ */
+function dshForegroundLayer(pin: AdapterModelPin): { args: string[]; split?: boolean } {
+  if (dshModelSourceIsHeadless(pin)) return { args: [] };
+  const { profile, home = [] } = dshModelLayers(pin);
+  if (!profile) return { args: [] };
+  const [foreground, background] = [[profile, home], [home, profile]].map(layers => mountedDshEntries(composeDshModelRows(...layers)));
+  const differs = (id: string) => !isDeepStrictEqual(foreground.find(row => row.id === id), background.find(row => row.id === id));
+  const source = ['--patch', dshModelSource(pin)];
+  const split = [...foreground, ...background].some(row => row.name === DSH_PROVIDER_ROW && row.id && differs(row.id));
+  if (split && !home.some(row => row.insert)) return { args: [...source, '--patch', dshHomeLayer(pin)] };
+  const patch = (name: string) => ['--patch', path.resolve(__dirname, `../../../agents/deepseek-harness/home-priority-${name}-patch.yaml`)];
+  const shields = DSH_MODEL_ROWS.filter(({ id }) => differs(id)).flatMap(({ id }) => patch(id));
+  return { args: [...shields, ...source, ...(shields.length ? patch('end') : [])], split };
+}
+export function dshForegroundPatchArgs(pin: AdapterModelPin): string[] {
+  try { return dshForegroundLayer(pin).args; }
+  catch { return ['--patch', dshModelSource(pin)]; } // The replay check before launch reports why the source is unusable.
+}
+
+/** Freeze only non-secret provider/model declarations inside the existing pin; of the headers, only their names. */
 export function dshRouteIdentity(provider: any, model: any): string {
   return createHash('sha256').update(JSON.stringify({ api: provider?.api, baseURL: provider?.baseURL,
-    apiKeyEnv: provider?.apiKeyEnv, contextWindow: model?.contextWindow, input: model?.input })).digest('hex');
+    apiKeyEnv: provider?.apiKeyEnv, contextWindow: model?.contextWindow, input: model?.input,
+    headers: provider?.headers ? Object.keys(provider.headers).sort() : undefined })).digest('hex');
 }
-function builtinConfiguredURL(entries: any[], pin: AdapterModelPin): unknown {
-  const id = pin.provider === 'deepseek-account' ? 'llm-deepseek-account' : 'llm-deepseek';
-  return entries.filter(row => row.id === id && Object.prototype.hasOwnProperty.call(row.config ?? {}, 'baseURL')).at(-1)?.config.baseURL;
-}
-
 function builtinEndpoint(configured: unknown, env: NodeJS.ProcessEnv, cwd: string, home: string): string {
   let value = configured ?? env.DEEPSEEK_BASE_URL;
   for (const dir of [cwd, home]) {
@@ -237,17 +366,17 @@ function builtinEndpoint(configured: unknown, env: NodeJS.ProcessEnv, cwd: strin
   } catch { throw modelSelectionWait('无法确认 DSH 内置 provider 的非秘密 endpoint'); }
 }
 
-function dshBuiltinRouteIdentity(pin: AdapterModelPin, configured: unknown, binary?: string, env = process.env, cwd = process.cwd(), deadline = Infinity): string {
+function dshBuiltinRouteIdentity(pin: AdapterModelPin, config: any, binary?: string, env = process.env, cwd = process.cwd(), deadline = Infinity): string {
   const executable = binary ?? resolveHeadlessBinary(['dsh'])?.path;
   if (!executable) throw modelSelectionWait('DSH 内置路由缺少可核实的 CLI 版本');
   const version = readNativeModelMetadata(executable, ['--version'], env, cwd, deadline).trim();
-  return createHash('sha256').update(JSON.stringify({ version, provider: pin.provider, model: pin.value, endpoint: builtinEndpoint(configured, env, cwd, dshModelHome(pin)) })).digest('hex');
+  return createHash('sha256').update(JSON.stringify({ version, provider: pin.provider, model: pin.value, endpoint: builtinEndpoint(config?.baseURL, env, cwd, dshModelHome(pin)), apiKeyEnv: config?.apiKeyEnv })).digest('hex');
 }
 export function freezeModelPin(pin: AdapterModelPin | undefined, cwd = process.cwd(), env = process.env, deadline = Infinity): AdapterModelPin | undefined {
   if (!pin || pin.adapter !== 'deepseek-harness' || pin.route_identity) return pin;
   const config_source = dshModelSource(pin);
-  const { provider, model, builtin, baseURL } = dshSourceMetadata(config_source, pin);
-  const route_identity = builtin ? dshBuiltinRouteIdentity({ ...pin, config_source }, baseURL, undefined, env, cwd, deadline) : dshRouteIdentity(provider, model);
+  const { provider, model, builtin, config } = dshSourceMetadata({ ...pin, config_source });
+  const route_identity = builtin ? dshBuiltinRouteIdentity({ ...pin, config_source }, config, undefined, env, cwd, deadline) : dshRouteIdentity(provider, model);
   return { ...pin, config_source, route_identity };
 }
 
@@ -774,7 +903,9 @@ function dshManagedRefusal(readonly: boolean, details: string): string {
 export function dshManagedPreflightFailure(role: 'author' | 'verifier', error: unknown): string {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   let detail = '模型选择尚未确定或不能准确回放；请核对正式 provider/model、推理设置、原生 profile 来源及冻结路由身份。';
-  if (/私密输入范围/.test(message)) detail = '无法核对本项目的私密输入范围，请恢复本单已签材料与项目控制资料的读取边界。';
+  if (error instanceof Error && 'dshSourceDetail' in error) {
+    detail = `原生模型来源配置无法核实：${error.dshSourceDetail}；请核对前台 profile 级与 home 级配置中的 provider/model 及文件可读性。`;
+  } else if (/私密输入范围/.test(message)) detail = '无法核对本项目的私密输入范围，请恢复本单已签材料与项目控制资料的读取边界。';
   else if (/permission options|permission patch|non-interactive|readonly invocation|visual readonly patch|启动参数/.test(message)) {
     detail = '受管角色启动参数或授权不符；请核对标准 headless、对应角色补丁、非交互审批及原签发权限。';
   } else if (/CLI 版本|内置 provider|原生配置子进程|原生模型配置或清单读取|CLI 身份/.test(message)) {
@@ -909,8 +1040,7 @@ export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: 
   readonlyInvocation = false, managedExecutionOnly = false): string | undefined {
   const role = readonlyInvocation ? 'verifier' : 'author';
   const mismatch = (reason: string, recovery: string) => managedExecutionOnly
-    ? dshManagedRefusal(readonlyInvocation, `的${reason}。${recovery}`) : reason;
-  const routeRecovery = '请核对原生 headless/home 级覆盖与冻结前台 profile 的模型路由及输入声明，按原来源契约对齐。';
+    ? dshManagedRefusal(readonlyInvocation, `的${reason}。${recovery}`) : `${reason}。${recovery}`;
   let config: string;
   try {
     assertModelReplay(pin, cwd, env, deadline);
@@ -925,7 +1055,7 @@ export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: 
   try {
     const parsed = parseDshConfiguration(config);
     const entries = dshEntries(parsed, readonlyInvocation || managedExecutionOnly);
-    const selection = entries.find(row => row.id === 'agent-default-model')?.config;
+    const selection = mountedDshEntries(parsed).find(row => row.id === 'agent-default-model')?.config;
     const expected = { provider: pin.provider, model: pin.value, reasoningEffort: pin.reasoning_effort };
     const expr = (key: string) => `JSON.parse(process.env.MAISON_GOAL_MODEL_PIN).${key}`;
     const differentSelection = Object.entries(expected).filter(([key, value]) => {
@@ -933,23 +1063,18 @@ export function verifyDshModelConfig(argv: string[], pin: AdapterModelPin, env: 
       return selection?.[key]?.__jsExpr !== expr(configKey) && selection?.[key] !== value;
     }).map(([key]) => key);
     if (differentSelection.length) return mismatch(`DSH 最终模型配置 ${managedExecutionOnly ? differentSelection.join('、') : differentSelection[0]} 与冻结绑定不同`, '请核对 agent-default-model 中的正式 provider/model 及推理设置，恢复与本次 pin 一致的绑定。');
-    const source = dshSourceMetadata(dshModelSource(pin, env), pin);
-    const provider = entries.find(row => row.id === 'llm-pi-ai')?.config?.providers?.[pin.provider!];
-    const model = provider?.models?.find((row: any) => row.id === pin.value);
-    if (source.builtin) {
-      if (dshBuiltinRouteIdentity(pin, builtinConfiguredURL(entries, pin), argv[0], env, cwd, deadline) !== pin.route_identity) return mismatch('DSH 内置路由版本或 endpoint 与冻结身份不同', '请核对原生 CLI 精确版本与冻结路由。' + routeRecovery);
-    } else {
-      if (managedExecutionOnly) {
-        if (!provider || !model) return mismatch('DSH 最终 provider/model 未匹配冻结来源声明', routeRecovery);
-        const different = ['api', 'baseURL', 'apiKeyEnv'].filter(key => JSON.stringify(provider?.[key]) !== JSON.stringify(source.provider[key]));
-        different.push(...['contextWindow', 'input'].filter(key => JSON.stringify(model?.[key]) !== JSON.stringify(source.model[key])));
-        if (different.length) return mismatch(`DSH 最终有效来源字段 ${different.join('、')} 与冻结路由身份不同`, routeRecovery);
-      }
-      if (dshRouteIdentity(provider, model) !== pin.route_identity) return mismatch('DSH 最终有效来源与冻结路由身份不同', routeRecovery);
-      for (const key of ['api', 'baseURL', 'apiKeyEnv']) if (JSON.stringify(provider?.[key]) !== JSON.stringify(source.provider[key])) return `DSH 来源 ${key} 不一致`;
-      for (const key of ['contextWindow', 'input']) if (JSON.stringify(model?.[key]) !== JSON.stringify(source.model[key])) return `DSH 模型来源 ${key} 不一致`;
-      if (!model) return 'DSH 模型来源未生效';
+    const source = dshSourceMetadata(pin);
+    const final = dshDeclaredModel(parsed, pin);
+    const routeRecovery = final.repeated ? '同一路由在 headless、home 或前台 profile 级有多处独立声明，请只保留一处。'
+      : dshForegroundLayer(pin).split ? '同一 provider 行的新增与覆盖分写在 profile 级和 home 级，后台先加载 home 级，无法还原前台次序；请将该行完整写在同一级。'
+        : '请核对原生 headless/home 级覆盖与前台 profile 的模型路由及输入声明，按原来源契约对齐。';
+    if (final.problem) return mismatch(`后台最终配置${final.problem}，与前台生效来源不同`, routeRecovery);
+    if (source.builtin && final.builtin && dshBuiltinRouteIdentity(pin, final.config, argv[0], env, cwd, deadline) !== pin.route_identity) {
+      return mismatch('DSH 内置路由版本、endpoint 或 apiKeyEnv 与冻结身份不同', '请核对原生 CLI 精确版本与冻结路由。' + routeRecovery);
     }
+    const different = !source.builtin !== !final.builtin ? '路由类型' : dshDeclarationDifference(source, final)
+      ?? (!source.builtin && dshRouteIdentity(final.provider, final.model) !== pin.route_identity ? '路由声明' : undefined);
+    if (different) return mismatch(`后台最终模型来源的 ${different} 与前台生效来源及冻结身份不同`, routeRecovery);
     if (managedExecutionOnly) return verifyDshManagedConfig(entries, dshEntries(parsed), cwd, readonlyInvocation);
     if (readonlyInvocation) return verifyDshReadonlyConfig(entries);
     if (entries.find(row => row.id === 'permission')?.config?.defaultPreset !== 'danger-full-access') return 'DSH 框架权限补丁未生效';

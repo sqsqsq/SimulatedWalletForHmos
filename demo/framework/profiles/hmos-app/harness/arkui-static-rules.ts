@@ -5,7 +5,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { CheckContext, CheckResult } from '../../../harness/scripts/utils/types';
-import type { FileAnalysis } from '../../../harness/scripts/utils/ast-analyzer';
+import type { FileAnalysis } from './ast-analyzer';
 
 const ALLOW_RE = /arkui-lint:allow\s+(\S+)/;
 

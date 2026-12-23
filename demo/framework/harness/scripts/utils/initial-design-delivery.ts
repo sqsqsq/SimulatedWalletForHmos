@@ -64,7 +64,7 @@ export function prepareInitialDesignDraft(input: {
   requestSourceItems?: PreparedDesignRequest['currentScopeItems'];
   replacedSourceItems?: PreparedDesignRequest['replacedSourceItems'];
   beforeBlueprint?: string;
-  architecture?: import('../../config').ArchitectureDsl;
+  architecture?: import('../../config').ArchitectureDsl | null;
 }): { blueprintPath: string; blueprint?: BlueprintRecord; written: boolean } {
   const blueprintPath = componentBlueprintPath(input.projectRoot, input.blueprintId);
   const before = fs.existsSync(blueprintPath) ? fs.readFileSync(blueprintPath, 'utf8') : '';

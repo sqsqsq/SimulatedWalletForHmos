@@ -4,19 +4,9 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
-import * as YAML from 'yaml';
-import { loadFrameworkConfig } from '../../config';
+import { readProjectStructure } from './project-structure';
 import { parseScope } from './scope-parser';
 import { SpecLoader } from './spec-loader';
-
-interface CatalogModule {
-  name?: string;
-  layer?: string;
-}
-
-interface CatalogFile {
-  modules?: CatalogModule[];
-}
 
 function readInScopeModules(projectRoot: string, feature: string, frameworkRoot?: string): string[] {
   const loader = new SpecLoader(projectRoot, undefined, undefined, frameworkRoot);
@@ -26,22 +16,10 @@ function readInScopeModules(projectRoot: string, feature: string, frameworkRoot?
   return scope?.in_scope_modules ?? [];
 }
 
-function loadCatalogModules(projectRoot: string): CatalogModule[] {
-  const catalogPath = path.join(projectRoot, 'doc', 'module-catalog.yaml');
-  if (!fs.existsSync(catalogPath)) return [];
-  try {
-    const parsed = YAML.parse(fs.readFileSync(catalogPath, 'utf-8')) as CatalogFile;
-    return parsed.modules ?? [];
-  } catch {
-    return [];
-  }
-}
-
-function resolvePackageImportToken(projectRoot: string, moduleName: string, layer?: string): string[] {
+function resolvePackageImportToken(projectRoot: string, moduleName: string, packagePaths: string[]): string[] {
   const tokens: string[] = [moduleName];
-  if (layer) {
-    const moduleRoot = path.join(projectRoot, layer, moduleName);
-    const ohPkg = path.join(moduleRoot, 'oh-package.json5');
+  for (const packagePath of packagePaths) {
+    const ohPkg = path.join(projectRoot, packagePath, 'oh-package.json5');
     if (fs.existsSync(ohPkg)) {
       try {
         const raw = fs.readFileSync(ohPkg, 'utf-8');
@@ -87,7 +65,7 @@ function countImportReferences(content: string, tokens: string[]): number {
 
 /**
  * 返回 in-scope 模块的最大 fan-out（被其它 .ets 文件 import 的次数估计）。
- * 扫描 architecture outer_layers 下全部源码；无 catalog 时仅用模块名匹配。
+ * 扫描工程的源码目录；包位置不明时仅用模块名匹配。估算只作探索深度的线索。
  */
 export function computeMaxDependencyFanOut(
   projectRoot: string,
@@ -98,30 +76,19 @@ export function computeMaxDependencyFanOut(
   const inScope = inScopeOverride ?? readInScopeModules(projectRoot, feature, frameworkRoot);
   if (inScope.length === 0) return 0;
 
-  const catalog = loadCatalogModules(projectRoot);
-  const catalogByName = new Map(catalog.map(m => [String(m.name ?? ''), m]));
-
-  const cfg = loadFrameworkConfig(projectRoot);
-  const outerLayers = (cfg.architecture?.outer_layers ?? []) as Array<{ id?: string }>;
-  const scanRoots = outerLayers
-    .map(l => path.join(projectRoot, String(l.id ?? '')))
-    .filter(p => fs.existsSync(p));
-
-  if (scanRoots.length === 0) {
-    scanRoots.push(projectRoot);
-  }
-
-  const allEts = scanRoots.flatMap(r => listEtsFiles(r));
+  const structure = readProjectStructure(projectRoot, { frameworkRoot });
+  const scanRoots = structure.sourceRoots.length ? structure.sourceRoots : [''];
+  const allEts = scanRoots.flatMap(dir => listEtsFiles(path.join(projectRoot, dir)))
+    .map(file => ({ file, owner: structure.ownerOf(path.relative(projectRoot, file).replace(/\\/g, '/'))?.package_path ?? '' }));
   let maxFanOut = 0;
 
   for (const moduleName of inScope) {
-    const meta = catalogByName.get(moduleName);
-    const tokens = resolvePackageImportToken(projectRoot, moduleName, meta?.layer);
+    const packages = structure.locate(moduleName);
+    const tokens = resolvePackageImportToken(projectRoot, moduleName, packages);
     let moduleFanOut = 0;
-    const moduleRoot = meta?.layer ? path.join(projectRoot, meta.layer, moduleName) : '';
 
-    for (const file of allEts) {
-      if (moduleRoot && file.startsWith(moduleRoot + path.sep)) continue;
+    for (const { file, owner } of allEts) {
+      if (packages.includes(owner)) continue;
       try {
         const content = fs.readFileSync(file, 'utf-8');
         moduleFanOut += countImportReferences(content, tokens);
@@ -147,15 +114,13 @@ export function computeMaxInScopeModuleLoc(
   const inScope = inScopeOverride ?? readInScopeModules(projectRoot, feature, frameworkRoot);
   if (inScope.length === 0) return 0;
 
-  const catalog = loadCatalogModules(projectRoot);
-  const catalogByName = new Map(catalog.map(m => [String(m.name ?? ''), m]));
-
+  const structure = readProjectStructure(projectRoot, { frameworkRoot });
   let maxLoc = 0;
   for (const moduleName of inScope) {
-    const meta = catalogByName.get(moduleName);
-    if (!meta?.layer) continue;
-    const moduleRoot = path.join(projectRoot, meta.layer, moduleName);
-    const etsFiles = listEtsFiles(moduleRoot);
+    const packages = structure.locate(moduleName);
+    if (packages.length !== 1) continue; // Unknown, not zero lines: the other dimensions still decide.
+    const etsFiles = listEtsFiles(path.join(projectRoot, packages[0]))
+      .filter(file => structure.ownerOf(path.relative(projectRoot, file).replace(/\\/g, '/'))?.package_path === packages[0]);
     let loc = 0;
     for (const f of etsFiles) {
       try {

@@ -32,6 +32,7 @@ goal-mode 的 local-first 解析与需要 `--select-adapter` 的条件见 [goal-
 - **本过程是个人级、一次性（可重复校准）配置**：写入 `<repo-root>/framework.local.json`（个人级本地配置；是否纳入宿主 SCM 由宿主自行决定），**不修改** `framework.config.json`、`.claude/`、`.cursor/` 或任何项目级 adapter 产物。
 - **前置**：工程根已有 `framework/`；项目级 init 已物化至少一个 adapter（见 `framework.config.json` → `materialized_adapters`）。
 - 若用户想要的 adapter **不在** `materialized_adapters` 或磁盘产物缺失 → **停下**，引导执行 `/framework-init` 更新物化清单并物化，**不得**在本过程内写项目文件。
+- **拉取了同事已初始化的工程**：先按 [host-harness-readiness.md](./host-harness-readiness.md) 在 `framework/harness` 装好依赖，再跑上面的 `--ensure`。只准备本机，不刷新团队入口。DevEco 路径只在工程用的平台需要它时探测。
 - **单一物化 adapter**：由 `check-personal-setup.ts --ensure` 确定性自写 local，**无需**进入下列交互。
 
 ### 触发条件（内联）

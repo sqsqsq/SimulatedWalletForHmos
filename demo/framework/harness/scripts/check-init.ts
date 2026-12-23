@@ -29,12 +29,15 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import * as YAML from 'yaml';
 
-import { DEFAULT_PROJECT_PROFILE_SUB_VARIANT_DISPLAY, DEFAULT_PATHS as FRAMEWORK_DEFAULT_PATHS } from '../config';
+import { DEFAULT_PROJECT_PROFILE_SUB_VARIANT_DISPLAY, DEFAULT_PATHS as FRAMEWORK_DEFAULT_PATHS, readArchitectureDsl } from '../config';
 import { frameworkLogicalRelPath } from '../repo-layout';
 import { loadGoalCapability } from './utils/goal-adapter-capability';
+import { mergeEntry, renderEntry } from './utils/managed-entry';
 import {
   buildAgentsTemplateVars,
+  legacyRenderEnvToTemplateVars,
   type LegacyRenderEnv,
+  renderArchitectureRules,
   renderFromLegacyEnv,
 } from './utils/template-renderer';
 import {
@@ -107,7 +110,7 @@ export interface Inspection {
    */
   confirm_keys?: string[] | null;
   /**
-   * 第 1 项专用：用户必填字段不完整（project_name / architecture），须 Skill 交互修复。
+   * 第 1 项专用：须 Skill 交互修复的字段（project_name 缺失，或写了 architecture 但不完整/不合法）。
    * 与「文件空壳」类 EMPTY 不同：不得被 planner 当作 satisfied/skip。
    */
   config_user_required_gap?: boolean;
@@ -260,7 +263,7 @@ function unifiedDiffSummary(a: string, b: string, maxLines = 50): string {
 
 // --------------------------------------------------------------------------
 // framework.config.json 解析（独立于 framework/harness/config.ts，
-// 因为后者会回退到 LEGACY 默认值，会污染"是否真的已 init"的判定）
+// 因为后者会补结构默认值，会污染"是否真的已 init"的判定）
 // --------------------------------------------------------------------------
 
 interface RawFrameworkConfig {
@@ -272,7 +275,8 @@ interface RawFrameworkConfig {
     state_file?: string;
     receipt_dir_pattern?: string;
   };
-  outerLayersLen: number;
+  /** 写了 architecture 但不完整/不合法时的原因；没写或有效时为 null。 */
+  architectureError: string | null;
   agentAdapter: string | null;
   toolchainInstallPath: string | null;
   localDevecoInstallPath: string | null;
@@ -286,15 +290,16 @@ interface RawFrameworkConfig {
   missingConfirmFields: PendingConfirmEntry[];
 }
 
-function loadRawFrameworkConfig(projectRoot: string): RawFrameworkConfig {
+/** planned：还没写盘的配置；给了就按它读，磁盘内容不参与。 */
+function loadRawFrameworkConfig(projectRoot: string, planned?: Record<string, unknown>): RawFrameworkConfig {
   const cfgPath = path.join(projectRoot, 'framework.config.json');
-  const txt = safeReadText(cfgPath);
+  const txt = planned ? JSON.stringify(planned) : safeReadText(cfgPath);
   if (txt === null) {
     return {
       exists: false,
       parseable: false,
       paths: { ...DEFAULT_PATHS },
-      outerLayersLen: 0,
+      architectureError: null,
       agentAdapter: null,
       toolchainInstallPath: null,
       localDevecoInstallPath: null,
@@ -312,7 +317,7 @@ function loadRawFrameworkConfig(projectRoot: string): RawFrameworkConfig {
       parseable: false,
       parseError: (e as Error).message,
       paths: { ...DEFAULT_PATHS },
-      outerLayersLen: 0,
+      architectureError: null,
       agentAdapter: null,
       toolchainInstallPath: null,
       localDevecoInstallPath: null,
@@ -325,7 +330,12 @@ function loadRawFrameworkConfig(projectRoot: string): RawFrameworkConfig {
     ...DEFAULT_PATHS,
     ...((raw && typeof raw.paths === 'object') ? raw.paths : {}),
   };
-  const outerLayers = raw?.architecture?.outer_layers;
+  let architectureError: string | null = null;
+  try {
+    readArchitectureDsl(raw?.architecture);
+  } catch (e) {
+    architectureError = (e as Error).message;
+  }
   const installPath = raw?.toolchain?.devEcoStudio?.installPath;
   let localDevecoInstallPath: string | null = null;
   try {
@@ -340,7 +350,7 @@ function loadRawFrameworkConfig(projectRoot: string): RawFrameworkConfig {
     parseable: true,
     raw,
     paths,
-    outerLayersLen: Array.isArray(outerLayers) ? outerLayers.length : 0,
+    architectureError,
     agentAdapter: typeof raw?.agent_adapter === 'string' ? raw.agent_adapter : null,
     toolchainInstallPath: typeof installPath === 'string' && installPath.length > 0 ? installPath : null,
     localDevecoInstallPath,
@@ -541,7 +551,7 @@ export function applyDeprecatedArtifactsCleanup(
   projectRoot: string,
   adapter: AdapterDescriptor,
   mode: InitMode,
-  options?: { backupSession?: DeprecatedCleanupBackupSession; targetRoot?: string },
+  options?: { backupSession?: DeprecatedCleanupBackupSession; targetRoot?: string; /** 只列出会动哪些，不写盘 */ dryRun?: boolean },
 ): { cleaned: NonNullable<CheckInitReport['deprecated_artifacts_cleaned']>; blocked: Array<{ path: string; reason: string }>; warnings: Array<{ path: string; reason: string }>; backupRelDir: string | null } {
   const cleaned: NonNullable<CheckInitReport['deprecated_artifacts_cleaned']> = [];
   const blocked: Array<{ path: string; reason: string }> = [];
@@ -560,6 +570,7 @@ export function applyDeprecatedArtifactsCleanup(
   let backupRelDir: string | null = session?.backupRelDir ?? null;
   const backup = (relPath: string): string => {
     const source = assertSafeProjectRelativePath(projectRoot, relPath);
+    if (options?.dryRun) return '';
     if (!backupRelDir) {
       backupRelDir = `.framework-backup/${session?.stamp ?? nowStamp()}`;
       if (session) session.backupRelDir = backupRelDir;
@@ -610,7 +621,7 @@ export function applyDeprecatedArtifactsCleanup(
   });
   for (const rewrite of rewrites) {
     const backupPath = backup(rewrite.relPath);
-    fs.writeFileSync(rewrite.absPath, rewrite.nextText, 'utf-8');
+    if (!options?.dryRun) fs.writeFileSync(rewrite.absPath, rewrite.nextText, 'utf-8');
     cleaned.push({ path: rewrite.relPath, action: 'remove_hook_registration',
       reason: '移除退役脚本注册，保留宿主其余配置', backup_path: backupPath });
   }
@@ -622,19 +633,21 @@ export function applyDeprecatedArtifactsCleanup(
     if (!fs.existsSync(absPath)) continue;
 
     const backupPath = backup(`${root}/${relPath}`);
-    removePathRecursive(absPath);
-    // 仅移除清空的 hooks 目录；不递归清空 adapter 根或宿主自有文件。
-    const parent = path.dirname(absPath);
-    if (path.posix.dirname(relPath) === 'hooks' && fs.readdirSync(parent).length === 0) fs.rmdirSync(parent);
+    if (!options?.dryRun) {
+      removePathRecursive(absPath);
+      // 仅移除清空的 hooks 目录；不递归清空 adapter 根或宿主自有文件。
+      const parent = path.dirname(absPath);
+      if (path.posix.dirname(relPath) === 'hooks' && fs.readdirSync(parent).length === 0) fs.rmdirSync(parent);
+      process.stderr.write(
+        `[check-init] deprecated artifact backup_delete: ${root}/${relPath} → ${backupRelDir}/${root}/${relPath}\n`,
+      );
+    }
     cleaned.push({
       path: toPosix(path.join(root, relPath)),
       action: entry.action,
       reason: entry.reason,
       backup_path: toPosix(backupPath),
     });
-    process.stderr.write(
-      `[check-init] deprecated artifact backup_delete: ${root}/${relPath} → ${backupRelDir}/${root}/${relPath}\n`,
-    );
   }
   return { cleaned, blocked, warnings, backupRelDir };
 }
@@ -1011,20 +1024,14 @@ function buildRenderEnv(
   cfg: RawFrameworkConfig,
   adapter: AdapterDescriptor | null,
   projectRoot?: string,
+  frameworkRoot = FRAMEWORK_ROOT,
 ): RenderEnv | null {
   if (!cfg.parseable || !cfg.raw || !adapter || !adapter.entryFile) return null;
   const raw = cfg.raw;
-  const pp =
-    raw.project_profile && typeof raw.project_profile === 'object'
-      ? (raw.project_profile as Record<string, unknown>)
-      : {};
-  let profileName = 'hmos-app';
-  if (typeof pp.name === 'string' && pp.name.trim() !== '') profileName = pp.name.trim();
-
   const vars = buildAgentsTemplateVars(raw, {
     entryFile: adapter.entryFile.targetRel,
     projectRoot: projectRoot ?? process.cwd(),
-    frameworkRoot: FRAMEWORK_ROOT,
+    frameworkRoot,
     agentAdapter: typeof raw.agent_adapter === 'string' ? raw.agent_adapter : adapter.name,
     paths: {
       architecture_md: cfg.paths.architecture_md,
@@ -1035,7 +1042,6 @@ function buildRenderEnv(
     },
   });
 
-  const arch = raw.architecture as Record<string, unknown> | undefined;
   return {
     agent_entry_file: vars.AGENT_ENTRY_FILE,
     project_name: vars.PROJECT_NAME,
@@ -1053,13 +1059,7 @@ function buildRenderEnv(
     component_catalog_path: vars.COMPONENT_CATALOG_PATH,
     component_design_knowledge: vars.COMPONENT_DESIGN_KNOWLEDGE,
     features_dir: vars.FEATURES_DIR,
-    module_inner_layers_csv: Array.isArray(arch?.module_inner_layers)
-      ? (arch.module_inner_layers as string[]).join(' / ')
-      : 'shared / data / domain / presentation',
-    cross_module_exports_file:
-      typeof arch?.cross_module_exports_file === 'string'
-        ? arch.cross_module_exports_file
-        : 'index.ets',
+    architecture_rules: renderArchitectureRules(raw.architecture),
     profile_agent_ssot_rows: vars.PROFILE_AGENT_SSOT_ROWS,
     profile_agent_guardrails: vars.PROFILE_AGENT_GUARDRAILS,
     extension_skill_section: vars.EXTENSION_SKILL_SECTION,
@@ -1217,7 +1217,7 @@ function inspect01(env: InspectorEnv): Inspection {
       config_user_required_gap: true,
     };
   }
-  if (env.cfg.outerLayersLen === 0) {
+  if (env.cfg.architectureError) {
     return {
       index: 1,
       target_path: target,
@@ -1227,7 +1227,7 @@ function inspect01(env: InspectorEnv): Inspection {
       hash_target: null,
       diff_summary: null,
       planned_strategy: strategyText(1, 'EMPTY'),
-      diagnosis: 'architecture.outer_layers 为空',
+      diagnosis: env.cfg.architectureError,
       missing_keys: null,
       migration_keys: null,
       confirm_keys: null,
@@ -1239,7 +1239,10 @@ function inspect01(env: InspectorEnv): Inspection {
   const missingPaths = env.cfg.missingBackfillFields.map(f => f.path);
   const migrationIds = env.cfg.pendingMigrations.map(m => m.id);
   const confirmKeys = env.cfg.missingConfirmFields.map(c => c.confirmKey);
-  const baseDiag = `outer_layers.length=${env.cfg.outerLayersLen}，已配置`;
+  const layers = (env.cfg.raw as { architecture?: { outer_layers: unknown[] } }).architecture?.outer_layers;
+  const baseDiag = layers
+    ? `outer_layers.length=${layers.length}，已配置`
+    : '未启用架构约束（没有 architecture）；早先版本会按 Profile 默认分层隐式检查，现在不再补出，需要时按示例写入完整声明';
   const parts = [baseDiag];
   if (missingPaths.length > 0) {
     parts.push(
@@ -1339,9 +1342,10 @@ function inspect02(env: InspectorEnv): Inspection {
       diagnosis: 'CREATE 模式无法渲染默认骨架，记为 POPULATED 等待用户确认',
     };
   }
-  const rendered = renderTemplate(tplText, env.renderEnv);
+  // 只看 Maison 受管的那一段；段外是工程自己的内容，不算差异。
+  const rendered = renderEntry(tplText, legacyRenderEnvToTemplateVars(env.renderEnv));
   const comparison = compareTextArtifact(rendered, targetBuf);
-  if (comparison.kind === 'byte_equal' || comparison.kind === 'eol_only') {
+  if (mergeEntry(comparison.targetText, rendered).effect === 'unchanged') {
     return {
       index: 2,
       target_path: adapter.entryFile.targetRel,
@@ -1349,11 +1353,10 @@ function inspect02(env: InspectorEnv): Inspection {
       status: 'EMPTY',
       hash_template: comparison.templateHash,
       hash_target: comparison.targetHash,
-      diff_summary: comparison.kind === 'byte_equal' ? 'no diff' : eolOnlyDiffSummary(),
+      diff_summary: comparison.targetText.includes('\r\n') ? eolOnlyDiffSummary() : 'no diff',
       planned_strategy: strategyText(2, 'EMPTY'),
-      diagnosis: comparison.kind === 'byte_equal'
-        ? '与按当前 DSL 渲染的默认骨架字节相等'
-        : '与按当前 DSL 渲染的默认骨架仅换行符不同，已忽略',
+      diagnosis: comparison.targetText.includes('\r\n') ? '受管段与按当前配置渲染的内容仅换行符不同，已忽略'
+        : '受管段与按当前配置渲染的内容一致，段外内容不参与比较',
     };
   }
   return {
@@ -2145,7 +2148,7 @@ function prepareAdapterForProbe(
 /** 纯只读 init 探测：10 项 inspection，零项目根写盘（副作用仅 init-orchestrate S3 任务） */
 export function runInitProbe(options: InitProbeOptions): InitProbeResult {
   const cfg = loadRawFrameworkConfig(options.projectRoot);
-  const mode: InitMode = cfg.exists && cfg.parseable ? 'update' : 'create';
+  const mode: InitMode = cfg.exists ? 'update' : 'create'; // 读不成的配置也是已有配置，不能按新工程处理
   const adapterPick = resolveAdapterPick(cfg, options.adapterHint);
   const adapter = prepareAdapterForProbe(adapterPick, cfg, options.projectRoot);
   const renderEnv = buildRenderEnv(cfg, adapter, options.projectRoot);

@@ -43,9 +43,9 @@ entries:
     skill: "framework-init"
     class: artifact_checkbox
     ssot_anchor: "user-confirmation-ux.md §3.4"
-    skill_step: "S2 计划批准"
+    skill_step: "S2 团队还没登记过客户端时"
     portable_menu: "多选 adapter 目录名（候选见 S1 InitTaskPlan.adapter_catalog）；须至少 1 项"
-    notes: "项目级物化清单；写入 framework.config.json materialized_adapters[]。generic/chrys 默认 `.agents` bridge bundle 字节一致、可幂等共存；opencode 用自有 `.opencode/skill` bundle（AGENTS.md 共享，像 cursor 各用各目录）；codex 默认 `.codex` bundle；差异仅在 headless 运行器与 skill 落盘目录。仅 generic 配非默认 agent_bundle_root 时为独立产物。generic 恒 bridge，无 inline 选项。"
+    notes: "只在 S1 questions 列出时问，已登记过的沿用；用户要增减时给出完整新清单。项目级物化清单；写入 framework.config.json materialized_adapters[]。generic/chrys 默认 `.agents` bridge bundle 字节一致、可幂等共存；opencode 用自有 `.opencode/skill` bundle（AGENTS.md 共享，像 cursor 各用各目录）；codex 默认 `.codex` bundle；差异仅在 headless 运行器与 skill 落盘目录。仅 generic 配非默认 agent_bundle_root 时为独立产物。generic 恒 bridge，无 inline 选项。"
     options:
       - value: claude
         label: "claude — 物化 Claude Code 入口与 .claude/ 产物"
@@ -76,15 +76,15 @@ entries:
     skill: "framework-init"
     class: gate
     ssot_anchor: "user-confirmation-ux.md §3.1"
-    skill_step: "S2 计划批准"
+    skill_step: "S2 用户主动要求逐项控制时"
     portable_menu: "1=智能模式按默认动作 2=手动模式逐项 3=全部跳过可跳过项"
-    notes: "决策 JSON 须通过 init-orchestrate validateDecisionJson；不可跳过非 skippable 任务"
+    notes: "平时不问，直接按智能模式执行。决策 JSON 须通过 init-orchestrate validateDecisionJson；不可跳过非 skippable 任务"
     options:
       - value: smart_run
-        label: "智能模式 — 按任务默认动作执行；机制项自动同步，doc drift 默认保留，一次性批准"
+        label: "智能模式 — 没有差异的跳过，会盖掉现有内容的保持原样，其余照写"
         portable: "1=智能模式"
       - value: manual_review
-        label: "手动模式 — 漂移任务逐项 init.task_decision（覆盖/保留）"
+        label: "手动模式 — 和新版不同的文件逐个决定保持原样还是换新版"
         portable: "2=手动模式"
       - value: skip_skippable
         label: "跳过可跳过项 — 仅执行不可跳过任务（依赖闭包校验）"
@@ -94,17 +94,16 @@ entries:
     skill: "framework-init"
     class: enum
     ssot_anchor: "user-confirmation-ux.md §3.2"
-    skill_step: "S2 手动模式 / S3 执行"
-    parent: init.task_plan
-    portable_menu: "1=覆盖 2=保留"
-    notes: "纯枚举；禁止 Q1=y 自由文本逐项"
+    skill_step: "S2 S1 questions 列出冲突文件时 / 手动模式"
+    portable_menu: "1=保持原样 2=备份后换成新版"
+    notes: "先给出文件和差异再问；同意替换的文件逐个写进 --overwrite。纯枚举；禁止 Q1=y 逐项打字"
     options:
-      - value: overwrite
-        label: "覆盖 — 按 harness 任务执行写入/同步"
-        portable: "1=覆盖"
       - value: keep
-        label: "保留 — 保持磁盘当前内容，跳过本任务"
-        portable: "2=保留"
+        label: "保持原样 — 继续用文件现在的内容"
+        portable: "1=保持原样"
+      - value: overwrite
+        label: "备份后换成新版 — 原文件先存进 .framework-backup/"
+        portable: "2=备份后换成新版"
 
   - id: setup.adapter
     skill: "_personal_setup"
@@ -180,45 +179,39 @@ entries:
     skill: "framework-init"
     class: enum
     ssot_anchor: "user-confirmation-ux.md §3.2"
-    skill_step: "S2 项目元数据"
-    portable_menu: "1=generic 2=hmos-app"
-    notes: "仅从已发布 profile 编号选择；禁止对话收自定义 name 字符串"
+    skill_step: "S2 S1 定不下平台时"
+    portable_menu: "从 S1 profile_catalog 编号选择"
+    notes: "选项以 S1 InitTaskPlan.profile_catalog 为准（当前 framework/ 里的每个 profiles/*/profile.yaml），不写死名单；只在 S1 questions 列出时问"
     options:
-      - value: generic
-        label: "generic — 通用宿主 profile"
-        portable: "1=generic"
-      - value: hmos-app
-        label: "hmos-app — HarmonyOS 应用 profile"
-        portable: "2=hmos-app"
+      - value: from_catalog
+        label: "从平台列表选择 — 编号对应 S1 profile_catalog 条目"
+        portable: "1=从平台列表选"
 
   - id: init.architecture_preset
     skill: "framework-init"
     class: enum
     ssot_anchor: "user-confirmation-ux.md §3.2"
-    skill_step: "S2 架构 preset"
-    portable_menu: "1=preset_5 2=preset_3 3=keep 4=manual_stop"
-    notes: "禁止对话收集 architecture DSL；manual_edit_stop 须 STOP 写盘并指引编辑 framework.config.json"
+    skill_step: "用户主动要启用或修改架构约束时"
+    portable_menu: "1=采用这套约束 2=保持现状 3=先讨论"
+    notes: "先展示起草好的整套 architecture 和它对现有代码的影响，见 framework-init/prompts/architecture-presets.md。平时不问，也不按目录名推荐"
     options:
-      - value: preset_5_layer
-        label: "选项 A — 5 外层 + 子层 preset"
-        portable: "1=preset_5_layer"
-      - value: preset_minimal_3
-        label: "选项 B — 极简三外层"
-        portable: "2=preset_minimal_3"
+      - value: apply_draft
+        label: "采用这套约束 — 写入 framework.config.json，以后的检查按它判断"
+        portable: "1=采用这套约束"
       - value: keep_existing
-        label: "选项 C — 沿用磁盘已有 architecture"
-        portable: "3=keep_existing"
-      - value: manual_edit_stop
-        label: "选项 D — STOP，手动编辑 config 后重跑"
-        portable: "4=manual_edit_stop"
+        label: "保持现状 — 沿用已有约束，没有写过就继续不启用"
+        portable: "2=保持现状"
+      - value: discuss
+        label: "先讨论 — 说明各项约束会影响哪些代码"
+        portable: "3=先讨论"
 
   - id: init.project_scale
     skill: "framework-init"
     class: enum
     ssot_anchor: "user-confirmation-ux.md §3.2"
-    skill_step: "S2.1 项目元数据"
+    skill_step: "用户主动要求调整时"
     portable_menu: "1=small 2=standard"
-    notes: "C4 exploration-scale：catalog 模块数 ≤3 时建议 small（术语消歧降为一次性确认、module-graph 默认禁用）；红线（diff_within_scope/Scope 声明）不受影响。"
+    notes: "已有的值一律沿用，不因为目录还空或模块少而主动建议。C4 exploration-scale：small 时术语消歧降为一次性确认、module-graph 默认禁用；红线（diff_within_scope/Scope 声明）不受影响。"
     options:
       - value: small
         label: "small — 小工程裁剪（模块数 ≤3 或估算代码量小）"
@@ -227,63 +220,11 @@ entries:
         label: "standard — 保持现状（缺省）"
         portable: "2=standard"
 
-  - id: init.intra_layer_deps
-    skill: "framework-init"
-    class: gate
-    ssot_anchor: "user-confirmation-ux.md §3.1"
-    skill_step: "Step 3.x"
-    portable_menu: "1=全部按默认 2=调整某层 3=讨论语义"
-    batch_shorthand: ["全部按默认", "all=default", "1"]
-    options:
-      - value: all_default
-        label: "全部维持「当前值」列所示策略（等价于每层「按默认」）"
-        portable: "1=全部按默认"
-      - value: adjust_layers
-        label: "我要调整某几层（进入 matrix 子菜单）"
-        portable: "2=调整某层"
-      - value: discuss
-        label: "先讨论 forbid / dag / sublayer 语义"
-        portable: "3=讨论语义"
-
-  - id: init.intra_layer_deps.matrix
-    skill: "framework-init"
-    class: matrix
-    ssot_anchor: "user-confirmation-ux.md §3.3"
-    skill_step: "Step 3.x.1"
-    parent: init.intra_layer_deps
-    matrix_options:
-      - value: default
-        label: "按默认（当前值）"
-        portable: "1=按默认"
-      - value: dag
-        label: "dag"
-        portable: "2=dag"
-      - value: forbid
-        label: "forbid"
-        portable: "3=forbid"
-      - value: sublayer
-        label: "sublayer（须 preset/磁盘已含 sublayers[]）"
-        portable: "4=sublayer"
-
-  - id: init.create_downgrade
-    skill: "framework-init"
-    class: enum
-    ssot_anchor: "user-confirmation-ux.md §3.2"
-    skill_step: "CREATE→UPDATE 降级"
-    portable_menu: "1=继续 UPDATE 2=保持 CREATE"
-    options:
-      - value: continue_update
-        label: "继续 UPDATE — 已有 config，走升级模式"
-        portable: "1=继续 UPDATE"
-      - value: keep_create
-        label: "保持 CREATE — 仍按首次落地处理"
-        portable: "2=保持 CREATE"
-
   - id: init.product_selection
     skill: "framework-init"
     class: enum
     ssot_anchor: "user-confirmation-ux.md §3.2"
-    skill_step: "S1 诊断 / S2 项目元数据（多候选且未确认时出现）"
+    skill_step: "第一次用到 Product 时（多候选且未确认）"
     portable_menu: "候选编号见 harness listAvailableProducts 枚举；另含 暂不确认"
     notes: >-
       仅多候选工程且 toolchain.preferredProduct 未在本机（framework.local.json）确认时出现；

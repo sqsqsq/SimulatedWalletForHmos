@@ -6,22 +6,19 @@
 
 ## 一、架构合规性（BLOCKER 级）
 
-### 1.1 五层架构依赖
+1.1、1.2 以 `framework.config.json > architecture` 的声明为准；项目没有声明时标为不适用，不按常见分层另立规则，只核对模块边界、真实依赖与循环。
 
-- [ ] 逐文件检查 import 语句中引用的模块是否遵循五层依赖矩阵
-- [ ] 01-Product 只能依赖下层（02-05）
-- [ ] 02-Feature 不能依赖 01-Product；Feature 内部遵循子层级规则
-- [ ] 03-CommonBusiness 不能依赖 01/02 层
-- [ ] 04-BusinessBase 只能依赖 05-SystemBase
-- [ ] 05-SystemBase 内部仅 CommUI → CommFunc 单向
+### 1.1 模块间依赖
+
+- [ ] 逐文件检查 import 语句中引用的模块：跨层只允许 `outer_layers[].can_depend_on` 列出的方向
+- [ ] 同层模块符合 `intra_layer_deps`（`forbid` / `dag` / `sublayer`），`sublayer` 只允许 `can_depend_on_sublayers` 声明的边
+- [ ] 跨模块引用经 `cross_module_exports_file` 指定的出口
 
 **依据**: `framework/specs/phase-rules/coding-rules.yaml > inter_module_dependency`
 
-### 1.2 模块内四层分层
+### 1.2 模块内分层
 
-- [ ] shared 层文件不 import data/domain/presentation 层
-- [ ] data 层文件不 import domain/presentation 层
-- [ ] domain 层文件不 import presentation 层
+- [ ] import 方向符合 `module_inner_layers` 与 `inner_dependency_direction`
 - [ ] 每个文件是否放在正确的层级目录
 
 **依据**: `framework/specs/phase-rules/coding-rules.yaml > layer_compliance`
@@ -150,12 +147,12 @@
 ### 6.1 模块注册
 
 - [ ] 新增模块已在根 `build-profile.json5` 注册
-- [ ] `srcPath` 使用层目录前缀格式
+- [ ] `srcPath` 指向模块实际所在的目录
 
 ### 6.2 依赖声明
 
-- [ ] 模块 `oh-package.json5` 中的依赖与五层架构规则一致
-- [ ] 依赖路径使用层目录相对路径
+- [ ] 模块 `oh-package.json5` 中的依赖与 1.1 的结论一致
+- [ ] 依赖路径是从本模块到目标模块实际目录的相对路径
 
 ### 6.3 HAR/HSP 库模块导出
 

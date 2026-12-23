@@ -5,8 +5,7 @@
 
 ## 仍带 App/ArkTS 偏置的配置与约定
 
-- `architecture.module_inner_layers` 默认含 `presentation` 等业务层名。
-- `architecture.cross_module_exports_file` 默认 `index.ets`。
+- 可选架构示例的 `module_inner_layers` 含 `presentation` 等业务层名（框架不再代填 `architecture`）。
 - `toolchain.devEcoStudio` / `hvigor` 等与 DevEco 编译链紧耦合。
 - `project_type`: `app` | `atomic_service` 等枚举尚未区分「云侧 / 库 / 纯文档仓」等形态。
 

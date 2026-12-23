@@ -1,0 +1,10 @@
+# home 级已覆盖 llm-deepseek 时，加在前台 profile 之前：profile 的同 ID 旧声明落到占位行。
+# 占位组必须由 home-priority-end-patch.yaml 紧接着清空，原生条目 ID 在整棵树内唯一。
+- insert:
+    - id: maison-home-priority-llm-deepseek
+      name: cordis:group
+      group: true
+      disabled: true
+      config:
+        - id: llm-deepseek
+          name: '@deepseek-ai/dsh-llm-deepseek-api-key'

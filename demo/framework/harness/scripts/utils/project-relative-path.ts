@@ -37,6 +37,14 @@ export function isInsideProjectRoot(root: string, abs: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${path.sep}`);
 }
 
+/** A verified Windows project can have either drive-letter spelling in an already recorded input. */
+export function projectRootDriveSpellings(root: string): string[] {
+  if (process.platform !== 'win32' || !/^[A-Za-z]:[\\/]/.test(root)) return [root];
+  const letter = root[0];
+  const alternate = letter === letter.toUpperCase() ? letter.toLowerCase() : letter.toUpperCase();
+  return [root, alternate + root.slice(1)];
+}
+
 const toSlash = (p: string): string => p.replace(/\\/g, '/');
 const isRecordedAbsolute = (p: string): boolean => /^(?:[A-Za-z]:)?\//.test(toSlash(p));
 

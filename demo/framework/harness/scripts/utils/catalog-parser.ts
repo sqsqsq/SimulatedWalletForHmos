@@ -28,7 +28,8 @@ export interface EasilyConfusedEntry {
 
 export interface ModuleCard {
   name: string;
-  layer: string;
+  /** 逻辑层。没写就没有这一项；是否必填由 check-catalog 按项目是否启用架构约束判定。 */
+  layer?: string;
   sub_layer: string | null;
   format?: string;
   one_liner: string;
@@ -38,6 +39,8 @@ export interface ModuleCard {
   easily_confused_with: EasilyConfusedEntry[];
   key_exports: string[];
   entry_file: string;
+  /** 包根，只在构建声明给不出位置或需要消歧时填写，语义同 contracts.modules[].package_path。 */
+  package_path?: string;
 }
 
 export interface ModuleCatalog {
@@ -60,9 +63,9 @@ export type CatalogLoadError =
  */
 export const CATALOG_RELATIVE_PATH = 'doc/module-catalog.yaml';
 
-export function loadCatalog(
-  projectRoot: string,
-): { ok: true; catalog: ModuleCatalog } | { ok: false; error: CatalogLoadError } {
+type CatalogLoadResult = { ok: true; catalog: ModuleCatalog } | { ok: false; error: CatalogLoadError };
+
+export function loadCatalog(projectRoot: string): CatalogLoadResult {
   const fullPath = catalogPath(projectRoot);
   const relPath = relCatalog(projectRoot);
 
@@ -76,7 +79,10 @@ export function loadCatalog(
   } catch (err) {
     return { ok: false, error: { kind: 'file_not_found', path: relPath } };
   }
+  return parseCatalog(raw);
+}
 
+export function parseCatalog(raw: string): CatalogLoadResult {
   let parsed: unknown;
   try {
     parsed = YAML.parse(raw);
@@ -118,22 +124,22 @@ export function loadCatalog(
     }
 
     const name = typeof m.name === 'string' ? m.name : '';
-    const layer = typeof m.layer === 'string' ? m.layer : '';
+    const layer = m.layer ?? undefined;
     const one_liner = typeof m.one_liner === 'string' ? m.one_liner : '';
 
-    if (!name || !layer) {
+    if (!name || layer !== undefined && typeof layer !== 'string') {
       return {
         ok: false,
         error: {
           kind: 'invalid_schema',
-          message: `modules[${i}] missing name or layer`,
+          message: name ? `modules[${i}].layer must be a string` : `modules[${i}] missing name`,
         },
       };
     }
 
     normalized.push({
       name,
-      layer,
+      ...(layer?.trim() ? { layer } : {}),
       sub_layer: (m.sub_layer as string | null | undefined) ?? null,
       format: typeof m.format === 'string' ? m.format : undefined,
       one_liner,
@@ -143,6 +149,7 @@ export function loadCatalog(
       easily_confused_with: toEasilyConfusedArray(m.easily_confused_with),
       key_exports: toStringArray(m.key_exports),
       entry_file: typeof m.entry_file === 'string' ? m.entry_file : '',
+      ...(typeof m.package_path === 'string' && m.package_path.trim() ? { package_path: m.package_path } : {}),
     });
   }
 

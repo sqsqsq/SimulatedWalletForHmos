@@ -53,9 +53,9 @@ cd framework/harness && npx ts-node harness-runner.ts --phase glossary --term <t
 
 | 检查 | 判据 | 失败处置 |
 |---|---|---|
-| catalog 结构/交叉引用 | schema/字段完整/layer 合法/name 不重复；`easily_confused_with.module` 存在；`entry_file` 落地（WARN）；`key_exports` 与 profile 导出同步（WARN 漂移） | 见 `catalog-rules.yaml`；BLOCKER 修正后重跑 |
+| catalog 结构/交叉引用 | schema/字段完整/name 不重复；启用架构约束时 `layer` 合法；`easily_confused_with.module` 存在；`entry_file` 落地（WARN）且在本模块包内；`key_exports` 与 profile 导出同步（WARN 漂移） | 见 `catalog-rules.yaml`；BLOCKER 修正后重跑 |
 | catalog `feature_scope_integrity` | 各 feature Scope 声明引用的模块须在 catalog 存在 | WARN 提前告警——否则该 feature 跑 spec/plan 会在 `scope_matches_catalog` BLOCKER |
-| glossary 结构/交叉引用 | schema/字段完整/term 不重复；`canonical_module` 存在于 catalog；`owner_layer` 一致；`easily_confused_with.module` 存在于 catalog | 见 `glossary-rules.yaml`；BLOCKER 修正后重跑 |
+| glossary 结构/交叉引用 | schema/字段完整/term 不重复；`canonical_module` 存在于 catalog；写了 `owner_layer` 须与卡片一致；`easily_confused_with.module` 存在于 catalog | 见 `glossary-rules.yaml`；BLOCKER 修正后重跑 |
 
 完整检查项：`framework/specs/phase-rules/catalog-rules.yaml` / `glossary-rules.yaml`；脚本：`check-catalog.ts` / `check-glossary.ts`。
 

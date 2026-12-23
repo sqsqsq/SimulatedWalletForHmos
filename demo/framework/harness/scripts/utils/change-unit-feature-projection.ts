@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { featureDeviceTestPaths, featureFilePath, featuresDirPath, HYLYRE_DERIVED_PLAN_FILENAME, loadArchitectureDsl, type ArchitectureDsl } from '../../config';
-import { AdmittedModules, componentDependencyAllowed, resolveAdmittedModules } from './component-assets';
+import { ARCHITECTURE_UNCONFIGURED, featureDeviceTestPaths, featureFilePath, featuresDirPath, HYLYRE_DERIVED_PLAN_FILENAME, resolveArchitecture, type ArchitectureDsl } from '../../config';
+import { AdmittedModules, componentDependencyPermission, resolveAdmittedModules } from './component-assets';
 import { TermFact, terminologyFacts } from './blueprint-discovery';
 import {
   BlueprintRecord,
@@ -35,7 +35,7 @@ import { validateChangeUnitDesign } from './change-unit-design-gate';
 import { validateProjectRelativePath } from './project-relative-path';
 import { checkComponentSelections, resolveComponentSelectionProjection } from './component-selection-check';
 import { normalizeContractFilePath } from './contract-reference-closure';
-import { projectImplementationModules } from './diff-scope';
+import { readProjectStructure } from './project-structure';
 
 type ProjectionPhase = 'plan' | 'coding' | 'review' | 'ut';
 
@@ -514,17 +514,17 @@ export function acceptedChangeUnitPlannedOutputPaths(projectRoot: string, featur
     resolveComponentBlueprintRefFromLoaded(parent, cu.component_blueprint_ref);
     const normalize = (file: string) => normalizeContractFilePath(projectRoot, file, 'CU planned output');
     const files = (contracts.files ?? []).map(normalize);
-    const modules = projectImplementationModules(projectRoot, contracts.modules);
+    const structure = readProjectStructure(projectRoot, { hints: contracts.modules });
     const touches = cu.touches.filter(touch => touch.design_ref.target.kind === 'node' && touch.design_ref.target.view_id === 'development');
     const allowedModules = new Set(deriveModifiableModules(projectRoot, { ...cu, touches }, (_root, ref) => resolveComponentBlueprintRefFromLoaded(parent, ref)));
-    const packages = modules.filter(module => allowedModules.has(module.name)).map(module => module.package_path);
+    const packages = new Set([...allowedModules].flatMap(name => structure.locate(name).length === 1 ? structure.locate(name) : []));
     for (const touch of touches) {
       for (const write of touch.write_refs) {
         const raw = write.replace(/^planned:/, '').split('#')[0];
         if (raw.includes(':')) continue;
         const declared = normalize(raw);
         for (const file of files) {
-          if ((!modules.length || packages.some(pkg => file.startsWith(pkg + '/')))
+          if ((!structure.modules.length || packages.has(structure.ownerOf(file)?.package_path ?? ''))
             && (file === declared || file.startsWith(declared + '/'))) outputs.add(file);
         }
       }
@@ -547,7 +547,7 @@ export function relevantArchitectureImpactDecisions(
   blueprint: BlueprintRecord,
   modifiable: string[],
   designDecisionIds: string[] = [],
-  architecture?: ArchitectureDsl,
+  architecture?: ArchitectureDsl | null,
 ): BlueprintRecord[] {
   const admitted = resolveAdmittedModules(projectRoot, blueprint, architecture);
   const touched = new Set([...modifiable, ...modifiable.map(name => admitted.modules.get(name)).filter((l): l is string => Boolean(l))]);
@@ -564,7 +564,8 @@ export function selectRelevantArchitectureImpactDecisions(blueprint: BlueprintRe
 /**
  * plan a3c7e9d1 t3：与本 CU 相关的 architecture_impact 决策在施工前必须已生效——
  * add_module / move_module / dependency_edge 已裁决（decided_with_authority）且与当前 DSL 一致；
- * dependency_edge 按操作核对当前许可（add 须已允许、remove 须已不允许）；dsl_other 只登记，返回 WARN 文案。
+ * dependency_edge 按操作核对当前许可（add 须明确允许、remove 须明确禁止；没有规则或端点不明都不算生效）；
+ * dsl_other 只登记，返回 WARN 文案。
  * 相关 = `relevantArchitectureImpactDecisions`。
  */
 export function architectureImpactIssues(
@@ -572,12 +573,13 @@ export function architectureImpactIssues(
   blueprint: BlueprintRecord,
   modifiable: string[],
   designDecisionIds: string[] = [],
-  architecture: ArchitectureDsl = loadArchitectureDsl(projectRoot),
+  architecture?: ArchitectureDsl | null,
 ): { issues: ChangeUnitProjectionIssue[]; warnings: string[] } {
   const issues: ChangeUnitProjectionIssue[] = [];
   const warnings: string[] = [];
   const admitted = resolveAdmittedModules(projectRoot, blueprint, architecture);
-  const layers = new Set(architecture.outer_layers.map(layer => layer.id));
+  const dsl = resolveArchitecture(projectRoot, architecture);
+  const layers = new Set(dsl?.outer_layers.map(layer => layer.id));
   const fail = (id: string, message: string) => issues.push(issue('cu_architecture_impact_not_effective', `decision:${id} ${message}`, 'reconcile_blueprint'));
   for (const decision of asRecords(asRecord(blueprint.decisions_and_gaps)?.decisions)) {
     if (decision.kind === 'architecture_impact' && decision.change === 'dsl_other') {
@@ -592,14 +594,20 @@ export function architectureImpactIssues(
       fail(id, `status=${String(decision.status)}：架构影响未裁决（open_decision），当前 CU 不得施工；回 /component-design 取得权威裁决。`);
       continue;
     }
-    if (change === 'add_module' && !layers.has(String(decision.layer))) fail(id, `layer=${String(decision.layer)} 不在当前 DSL outer_layers。`);
-    if (change === 'move_module' && (!layers.has(String(decision.from_layer)) || !layers.has(String(decision.to_layer)))) fail(id, 'from_layer/to_layer 不在当前 DSL outer_layers。');
+    if (change === 'add_module' && dsl && !layers.has(String(decision.layer))) fail(id, `layer=${String(decision.layer)} 不在当前 DSL outer_layers。`);
+    if (change === 'move_module' && !dsl) fail(id, `move_module 无从生效：${ARCHITECTURE_UNCONFIGURED}；只搬目录时改用源/目标引用和修改范围表达，确要约定逻辑层先采纳完整的架构约束。`);
+    else if (change === 'move_module' && (!layers.has(String(decision.from_layer)) || !layers.has(String(decision.to_layer)))) fail(id, 'from_layer/to_layer 不在当前 DSL outer_layers。');
     if (change !== 'dependency_edge') continue;
+    if (!dsl) {
+      fail(id, `${endpoints[0]} → ${endpoints[1]} 的许可变更无从生效：${ARCHITECTURE_UNCONFIGURED}。dependency_edge 只表达规则变化；只增删实际 import 时去掉这条决策，按源码、模块声明和构建核对；确要立规则先由设计责任方采纳完整的架构约束。`);
+      continue;
+    }
     const unresolved = endpoints.filter(name => !admitted.modules.has(name) && !layers.has(name));
     if (unresolved.length > 0) { fail(id, `端点无法解析为获准模块或外层 id：${unresolved.join('、')}。`); continue; }
-    const allowed = componentDependencyAllowed(projectRoot, endpoints[0], endpoints[1], admitted.declared, architecture);
-    if (decision.direction === 'add' && !allowed) fail(id, `${endpoints[0]} → ${endpoints[1]} 当前 DSL 不允许；先经 设计 owner 的正式 DSL 修订通道（无人值守原需求内自动修订）改 DSL，plan 不是 DSL writer。`);
-    if (decision.direction === 'remove' && allowed) fail(id, `${endpoints[0]} → ${endpoints[1]} 已批准删除但当前 DSL 仍允许（删除未生效）；先经 framework-init 获准路径改 DSL。`);
+    const { state, reason } = componentDependencyPermission(projectRoot, endpoints[0], endpoints[1], admitted.declared, architecture);
+    if (state === 'unresolved') fail(id, `${endpoints[0]} → ${endpoints[1]} 的许可无法判定：${reason}；先补齐归属，不得当作已允许或已禁止。`);
+    if (decision.direction === 'add' && state === 'forbidden') fail(id, `${endpoints[0]} → ${endpoints[1]} 当前 DSL 不允许；先经 设计 owner 的正式 DSL 修订通道（无人值守原需求内自动修订）改 DSL，plan 不是 DSL writer。`);
+    if (decision.direction === 'remove' && state === 'allowed') fail(id, `${endpoints[0]} → ${endpoints[1]} 已批准删除但当前 DSL 仍允许（删除未生效）；先经 framework-init 获准路径改 DSL。`);
   }
   return { issues, warnings };
 }
@@ -656,7 +664,7 @@ export function validateChangeUnitFeatureProjection(
   useCasesPresent: boolean,
   phase: ProjectionPhase,
   dags: DagProjectionLike[] = [],
-  options: { changeUnitOverride?: ChangeUnitArtifact; designOnly?: boolean; resolveBlueprintRef?: typeof resolveComponentBlueprintRef; architecture?: ArchitectureDsl } = {},
+  options: { changeUnitOverride?: ChangeUnitArtifact; designOnly?: boolean; resolveBlueprintRef?: typeof resolveComponentBlueprintRef; architecture?: ArchitectureDsl | null } = {},
 ): ChangeUnitProjectionResult {
   const section = asRecord(contracts?.change_unit);
   if (!section && !options.designOnly) {

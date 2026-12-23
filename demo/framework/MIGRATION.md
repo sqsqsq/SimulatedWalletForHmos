@@ -10,29 +10,54 @@
 
 ## 替换发布件并刷新入口
 
-1. 对照同批外侧清单核实 ZIP。备份工程配置、客户端自定义入口及旧 `framework/`，把旧目录移出工程。将新 ZIP 解压到工程根，避免新旧文件混用或多出一层 `framework/`。
-2. 在工程根打开客户端，要求“请按 `framework/skills/project/framework-init/SKILL.md` 执行 UPDATE，保留项目自定义入口，报告备份位置及检查结果”。确认本次需要刷新的客户端。
-3. 核对依赖安装、入口更新和全局检查。需要手动补装时，仅在 `framework/harness/` 下运行 `npm install`。原生 hook 的信任由你按客户端提示决定。
-4. 用一项不改代码的请求检查入口，例如“只编译当前工程”。核对实际调用、目标和输出。如果需要重做旧需求，由你确认已留存记录，清理**对应的旧 Feature 目录**，用原始需求在新版重新发起。
+1. 从你信任的发布渠道取得 ZIP 和同批的 `framework-3.1.0.manifest.json`，把 ZIP 解压到工程之外的一个**空目录**。
+2. 从解压目录里运行部署工具。它只用 Node，不需要先装依赖。不加 `--execute` 时只看不写：
+
+   ```bash
+   node <解压目录>/framework/harness/scripts/init-deploy.mjs --project-root <工程根> --manifest <同批清单> --zip <发布件.zip>
+   ```
+
+   输出列出现有构建和新构建的身份、内容差异，以及旧 `framework/` 里你自己改过或多出来的文件。
+3. 确认后加 `--execute` 再运行一次。旧目录整个移到 `.framework-backup/<时间>/framework`，你自己的改动也在里面，需要的请自行并回。配置、客户端入口、需求资料、插件和备份区里的其它内容都不动。
+4. 在工程根打开客户端，要求“请按 `framework/skills/project/framework-init/SKILL.md` 更新这个工程”。已有的平台、客户端、目录和架构约束会沿用，只处理有差异的文件。分不清有没有人改过的文件保持原样，并列出差异由你决定。
+5. 核对摘要里的依赖安装、改动、待处理冲突、备份位置和全局检查。需要手动补装时，仅在 `framework/harness/` 下运行 `npm install`。原生 hook 的信任由你按客户端提示决定。
+6. 用一项不改代码的请求检查入口，例如“只编译当前工程”。核对实际调用、目标和输出。如果需要重做旧需求，由你确认已留存记录，清理**对应的旧 Feature 目录**，用原始需求在新版重新发起。
 
 ### 同版本更新及身份核对
 
-旧开发包也可能标为 3.1.0。使用本次获准使用的 ZIP 和同批外侧清单，按 ZIP SHA-256、包内 manifest SHA-256 和 `source_commit` 三个值识别已获准发布件。包内 `RELEASE-MANIFEST.json` 的 `source_commit` 来自实际打包源仓。
+旧开发包也可能标为 3.1.0。要不要替换看清单和实际内容，不看版本号：内容不同照样替换，内容一致就不动，只有换行符不同不算改动。
 
-例如在 Windows 消费者工程根，用 PowerShell 在备份/替换前比对 ZIP；替换后比对本次包内 manifest 并显示来源提交。
+部署工具会核对 ZIP、外侧清单、包内清单和逐个文件，任何一处对不上都不写入工程。它不判断发布渠道是否可信。输出里的来源提交（`source_commit`）请和发布方提供的信息核对。初始化 S1 的 `framework_identity` 也会显示当前 `framework/` 的版本、来源提交和构建时间。
 
-```powershell
-$releaseDir = '<已确认的发布文件目录>'
-$expected = Get-Content (Join-Path $releaseDir 'framework-3.1.0.manifest.json') -Raw | ConvertFrom-Json
-(Get-FileHash -Algorithm SHA256 (Join-Path $releaseDir 'framework-3.1.0.zip')).Hash -eq $expected.sha256
-# 完整替换 framework/ 后
-(Get-FileHash -Algorithm SHA256 'framework/RELEASE-MANIFEST.json').Hash -eq $expected.inZipManifest.sha256
-(Get-Content 'framework/RELEASE-MANIFEST.json' -Raw | ConvertFrom-Json).source_commit
-```
+下面几种情况会停下并说明原因，工程保持原样。处理后再运行同一条命令：
 
-两个摘要均须一致，显示的来源提交须与发布方提供的来源信息一致。已有可读取的 `framework.config.json` 即可进入 UPDATE，版本号相同也适用。初始化 S1 的 `framework_identity` 会显示版本、来源提交、构建时间及包内 sidecar 的 manifest 摘要。该显示用于身份核对，摘要比对仍以实际文件字节为准。
+- `framework/` 正被终端或编辑器占用，或还有任务在跑。
+- 工程用的平台或客户端不在新包里。
+- `framework.config.json` 读不成，或 `framework/` 是链接、不是 Maison 的目录。
 
-UPDATE 按 S2 实际选择的 adapters 刷新入口，并按已识别的受管旧模板备份清理。确认 S3 的依赖安装、入口物化和全局检查结果，S4 的摘要及备份路径有原件可查。保留内容有差别的宿主自定义入口，按其实际所有权处理；原生 hook 的信任仍由所用 adapter 及用户确认。
+换到一半被中断时，再运行一次会先把旧目录放回，再重新替换。部署成功但后面的初始化失败时，修好原因再运行初始化，不用重新部署。已经手工换好 `framework/` 的工程，直接从第 4 步开始。
+
+团队其他成员拉取更新后只需准备本机：在 `framework/harness/` 安装依赖。常用客户端和 DevEco 路径由各入口提示，写进自己的 `framework.local.json`，不改团队配置。用 Codex 的成员还要让客户端按 framework-init 生成本机的 `.codex/hooks.json`。里面是本机路径，不要提交。
+
+### 初始化只问定不下来的事
+
+| 以前的做法 | 升级后 |
+|---|---|
+| 平台固定从 `generic` 和 `hmos-app` 里选 | 选项来自发布件里的全部 Profile，按工程根的标志文件识别。没有命中或不止一个命中才问 |
+| 每次都重选执行模式和客户端 | 沿用已登记的客户端。增减时直接说明 |
+| 先选三层或五层架构预设，再逐层确认 | 不问。需要约束时说明要约束什么，见下面的“架构约束改为可选” |
+| 更新时整份替换 `AGENTS.md`、`CLAUDE.md` | 只更新 Maison 标记的段落，你写的内容保留 |
+| 和模板不同的文件按默认动作覆盖 | 能确认没人改过的才更新，其余保持原样并列为冲突。同意换成新版的先备份 |
+| 用自定义目录要停下来手改配置 | 直接说明目录，由初始化写入 |
+| 退役入口清理后才知道删了什么 | 执行前就列出要移除的文件，先备份再移除 |
+
+早先没有写平台的配置会补上 `hmos-app`，那时只支持它。写在团队配置里的 `agent_adapter` 和 DevEco 路径会移到 `framework.local.json`，本机已经有的值优先。
+
+### 自己加过平台的工程
+
+部署会整体替换 `framework/`。直接放进 `framework/profiles/` 的自有平台会随旧目录进备份区，工程正在用的平台不在新包里时，部署会停下，不写入工程。往发布 ZIP 里追加文件再转发也会因清单对不上被拒绝。
+
+请改用同批的开发包 `framework-devkit-3.1.0.zip`：放进自己的 Git 仓，加入平台，构建出带清单的 Framework 再分发。步骤见包内 `DEVKIT.md`。业务插件仍单独分发，不用并进 Framework。
 
 ## 调整日常用法
 
@@ -47,6 +72,23 @@ UPDATE 按 S2 实际选择的 adapters 刷新入口，并按已识别的受管�
 同一新版内恢复已有任务时，沿原始需求、原授权和有效 run，复用当前候选及对应证据继续办理。
 
 [项目请求入口](docs/operations/project-entry.md) · [运行与恢复](docs/operations/goal-mode-runbook.md) · [专项检查](docs/operations/request-harness.md)
+
+### 架构约束改为可选，不再代填默认分层
+
+`framework.config.json` 的 `architecture` 现在只有两种状态。没有这个键，表示项目未启用架构约束。写了这个键，就要完整有效。早先版本会在缺少时按 Profile 默认分层隐式检查，鸿蒙为五层，通用为单层 `app`。3.1.0 不再这样做，UPDATE 也不会替你写入。
+
+| 你的配置 | 升级后的表现 | 需要做什么 |
+|---|---|---|
+| 完整的 `architecture` | 层间、同层和模块内方向继续按声明检查 | 无需改动 |
+| 没有 `architecture`，也不依赖分层检查 | 架构检查显示“未启用”，不算合规通过。编译、授权范围和真实依赖照常核对 | 无需改动 |
+| 没有 `architecture`，但一直靠默认分层把关 | 初始化检查会提示约束已不再生效 | 写入完整声明。鸿蒙可参照[五层示例](profiles/hmos-app/skills/framework-init/templates/preset-5-layer.sample.json)，按工程实际调整。示例与旧默认只差一处：`02-Feature` 同层依赖旧默认为 `dag`（允许但不得成环），示例为 `forbid` |
+| 只写了一部分，靠框架补齐其余字段 | 读取和写入配置都会报错，并列出缺少的字段 | 补齐 `outer_layers`、`module_inner_layers`、`cross_module_exports_file`，或删除整个键 |
+
+未启用时，模块卡的 `layer` 和术语的 `owner_layer` 可以不写，已有的值保留为说明。启用时，需求涉及的模块要能核实到所属层。
+
+架构检查现在读取 `import`、`export … from`、`require` 和动态 `import()`，先认出引用的是哪个模块，再看它的层。原先没有查到的违规可能因此出现。引用目标、模块归属或所属层说不清时，结果写明“无法判定”和文件位置。正常编译不受影响，但单独运行 `compile --architecture-only` 不会报通过。
+
+模块位置先看构建声明，再看模块卡，两者都没有时才沿用 `<层名>/<模块名>` 目录。放在其他位置的模块，请在模块卡写明 `package_path`。三者都没有的工程，`src`、`app` 和工程根下的源码照常识别，但不再把 `app/` 的子目录自动当作模块。原始需求要按模块限定范围时，同样写明 `package_path`。
 
 ## 3.1.0 实例扩展按插件组织与手工接入
 
@@ -345,15 +387,15 @@ generic 未登记（共享规则被物化不等于运行时会读取）。未登
 | 步 | 动作 |
 |----|------|
 | **S1 探测** | `init-orchestrate.ts --scope project` 只读产出 `InitTaskPlan`（**零写盘**） |
-| **S2 计划批准** | `init.task_plan` + `init.materialized_adapters` 多选；手动模式用 `init.task_decision`（**禁止 Q1=y**） |
-| **S3 执行** | 枚举 decision JSON + context JSON（OS 临时目录绝对路径）→ `init-orchestrate --execute` → preflight + `executeInitPlan` |
+| **S2 计划批准** | 说明会改动的文件，只问 S1 `questions` 列出的事（**禁止 Q1=y**） |
+| **S3 执行** | `init-orchestrate --execute --smart-auto`；逐项控制、自定义目录或架构约束改用 decision JSON + context JSON |
 | **S4 摘要** | `buildRunSummary(run-log)` |
 
 要点：
 
-1. **项目 config 变更**（架构 DSL、`materialized_adapters`、paths 等）在 S2 收集进 `configWritePayload`，S3 由 executor 写入。
+1. **项目 config 变更**（架构约束、`materialized_adapters`、paths 等）由 S3 写入，没提到的字段原样保留。
 2. **个人 `agent_adapter` 与宿主 IDE 路径**不在项目 init 配置——首次跑 catalog/spec 等阶段时 `check-personal-setup.ts --json --ensure` 内联写入个人级 `framework.local.json`（多 adapter 见 [`personal-setup-gate`](skills/reference/personal-setup-gate.md)）。
-3. **增删物化 adapter** 时更新 `materialized_adapters[]` 并重跑 S3；旧 adapter 目录可能残留，列给用户手工处理，**不自动强删**。
+3. **增删物化 adapter** 时用 `--materialized-adapters` 给出完整的新清单；旧 adapter 目录可能残留，列给用户手工处理，**不自动强删**。
 
 日常 framework 版本跟进应走上述 UPDATE 编排，而不是手工散落改多份文件。
 
@@ -756,14 +798,14 @@ attended（session owner 在场、走 executor bridge）的 phase prompt 不再�
 
 ## 把 framework 发布件集成到目标工程
 
-Maison 只交付已经过 pack/release verify 的 `framework-<semver>.zip`。在目标工程根解压，得到 `<repo-root>/framework/`；升级时用新发布件镜像覆盖旧目录。不要从源仓直接挑文件复制，也不要采用第二种 Git 布局。
+Maison 只交付已经过 pack/release verify 的 `framework-<semver>.zip` 和同批清单。解压到工程外的空目录，再用包内 `harness/scripts/init-deploy.mjs` 放进 `<repo-root>/framework/`，新装和升级相同，步骤见[替换发布件并刷新入口](#替换发布件并刷新入口)。不要从源仓直接挑文件复制，也不要采用第二种 Git 布局。
 
 集成完成后，在工程根跑 **`/framework-init`**（S1–S4 编排）。mechanism 任务在 **S3 批准后**由 executor 执行。宿主的 SCM 状态与配置都不参与 init/catalog/其它 phase 裁决：init **不读取、不诊断、不创建、也不修改**宿主 `.gitignore`，也不从 SCM 历史恢复 `framework.config.json`。
 
 | 阶段 | 做的事 |
 |------|--------|
 | **S1** | 只读 `InitTaskPlan`（`init-orchestrate.ts --scope project`） |
-| **S2** | 确认元数据 / 架构 DSL / **`materialized_adapters` 多选**；生成 decision + context JSON |
+| **S2** | 说明会改动的文件，只问定不下来的平台、客户端和冲突 |
 | **S3** | executor：config merge/写入、adapter 物化、harness-install、全局 phase 等 |
 | **S4** | 结构化摘要 + 提醒团队成员跑 **`check-personal-setup --json --ensure（阶段前置门控）`** |
 
@@ -1340,7 +1382,7 @@ check-personal-setup --json --ensure（阶段前置门控）  # 每位开发者�
 
 **framework 侧变更**（约 8 源文件）：
 
-1. 新建 [skills/project/framework-init/templates/adapter-widget-options.md](skills/project/framework-init/templates/adapter-widget-options.md) — 4 条固定 label + UPDATE 1/4 等价脚注 + 反模式。
+1. 新建 `skills/project/framework-init/templates/adapter-widget-options.md`（3.1.0 已移除，文案以 registry 为准）— 4 条固定 label + UPDATE 1/4 等价脚注 + 反模式。
 2. [skills/project/framework-init/SKILL.md](skills/project/framework-init/SKILL.md) §0.2.5.1 **BLOCKER** 逐字引用 SSOT，禁止自造路径。
 3. [agents/claude/templates/commands/framework-init.md](agents/claude/templates/commands/framework-init.md) frontmatter label 与 SSOT 对齐。
 4. [confirmation-registry.yaml](skills/reference/confirmation-registry.yaml) `init.adapter` 增 `widget_options_ref`；`widget_hint` 改为 `AskUserQuestion | AskQuestion`。

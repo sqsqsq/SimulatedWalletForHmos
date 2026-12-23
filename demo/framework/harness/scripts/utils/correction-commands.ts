@@ -16,8 +16,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as YAML from 'yaml';
 import {
+  ARCHITECTURE_UNCONFIGURED,
   featureDir,
   featurePhaseReportsDir,
+  loadArchitectureDsl,
   loadFrameworkConfig,
   resolveReceiptFilePath,
   statefilePath,
@@ -25,12 +27,12 @@ import {
 import { resolveWorkflowSpec } from '../../workflow-loader';
 import { loadResolvedProfile, loadPhaseRuleWithOverlays } from '../../profile-loader';
 import { SpecLoader } from './spec-loader';
-import { AstAnalyzer } from './ast-analyzer';
-import type { CheckContext, CheckResult } from './types';
+import { judgeArchitecture } from './architecture-checks';
+import { CHECK_NOT_APPLICABLE_MARKER, type CheckContext, type CheckResult } from './types';
 import { isCapabilitySkipped } from '../../capability-registry';
 import { tryLoadProfileCodingHost } from '../../profile-host-loader';
 import { diffChangedFilesWithStatus } from './git-diff';
-import { layerDirPrefixes, resolveModulePathPrefixes } from './diff-scope';
+import { isProgramSource, isWithin, readProjectStructure } from './project-structure';
 import { loadCatalog } from './catalog-parser';
 import {
   classifyCorrection,
@@ -267,18 +269,17 @@ function reverseLookupTouchedModules(projectRoot: string, changedFiles: string[]
   matched: string[];
 } {
   const catalog = loadCatalog(projectRoot);
-  const modules = catalog.ok ? catalog.catalog.modules.map(module => module.name) : [];
-  const prefixes = [...resolveModulePathPrefixes(projectRoot, modules).prefixByModule]
-    .sort(([, left], [, right]) => right.length - left.length);
-  const layers = layerDirPrefixes(projectRoot);
+  const structure = readProjectStructure(projectRoot);
+  const cards = new Map((catalog.ok ? catalog.catalog.modules : []).map(card => [structure.locate(card.name), card.name] as const)
+    .flatMap(([found, name]) => found.length === 1 ? [[found[0], name] as const] : []));
   const touched = new Set<string>();
   const matched: string[] = [];
   const unattributed: string[] = [];
   for (const file of changedFiles) {
-    if (!layers.some(layer => file.startsWith(layer))) continue;
-    const hit = prefixes.find(([, prefix]) => file.startsWith(prefix));
-    if (hit) {
-      touched.add(hit[0]);
+    if (!structure.sourceRoots.some(root => isWithin(file, root))) continue;
+    const name = cards.get(structure.ownerOf(file)?.package_path ?? '');
+    if (name) {
+      touched.add(name);
       matched.push(file);
     } else unattributed.push(file);
   }
@@ -460,25 +461,25 @@ export async function runAdhocCorrection(
   const missingArchitecture = (details: string, affected_files?: string[]): void => {
     results.push({ id: 'adhoc_architecture_rules', ...declaration, severity: 'BLOCKER', status: 'SKIP', failure_kind: 'capability_missing', details, affected_files });
   };
-  if (!host) {
+  if (!loadArchitectureDsl(projectRoot)) {
+    results.push({ id: 'adhoc_architecture_rules', ...declaration, severity: 'MINOR', status: 'SKIP', details: `${ARCHITECTURE_UNCONFIGURED}，本项未核验。`,
+      structured: { applicability: CHECK_NOT_APPLICABLE_MARKER } });
+  } else if (!host) {
     if (architectureRequired) missingArchitecture('当前 profile 未提供架构检查所需的源码类型。');
     else results.push({ id: 'adhoc_architecture_rules', ...declaration, severity: 'MINOR', status: 'SKIP', details: '当前修正未涉及编码且没有源码分析能力。' });
   } else {
     const suffixes = host.sourceFileSuffixes.map(suffix => suffix.startsWith('.') ? suffix : `.${suffix}`);
     const candidates = explicitTargets.length ? explicitTargets : lookup.matched;
-    const sources = [...new Set(candidates.filter(file => suffixes.some(suffix => file.endsWith(suffix))))];
+    const sources = [...new Set(candidates.filter(file => suffixes.some(suffix => file.endsWith(suffix)) || isProgramSource(file)))];
     try {
       const present = sources.filter(file => fs.statSync(path.resolve(projectRoot, file), { throwIfNoEntry: false })?.isFile());
-      if (present.length === 0) {
-        if (architectureRequired) missingArchitecture('本次修正的架构检查缺少可核验的源码目标。编译和 lint 结果单独保留。', sources);
-        else results.push({ id: 'adhoc_architecture_rules', ...declaration, severity: 'MINOR', status: 'SKIP', details: '该修正没有需要检查的源码改动。' });
+      const { analyzed, inner, modules, unread, unresolved: undecided } = judgeArchitecture(projectRoot, present, host.openSourceReferences && (() => host.openSourceReferences!(projectRoot)))!;
+      if (analyzed.length === 0) {
+        if (architectureRequired) missingArchitecture(['本次修正的架构检查缺少可核验的源码目标。编译和 lint 结果单独保留。', ...unread].join('\n'), sources);
+        else results.push({ id: 'adhoc_architecture_rules', ...declaration, severity: 'MINOR', status: 'SKIP', details: unread.join('\n') || '该修正没有需要检查的源码改动。' });
       } else {
-        const analyzer = new AstAnalyzer(projectRoot, loadFrameworkConfig(projectRoot).architecture);
-        const analyses = analyzer.analyzeFiles(present);
-        const violations = analyses.flatMap(source => [
-          ...analyzer.checkInternalLayerCompliance(source), ...analyzer.checkArchLayerCompliance(source),
-        ]);
-        const missing = sources.filter(file => !analyses.some(source => source.filePath === file));
+        const violations = [...inner, ...modules];
+        const missing = sources.filter(file => !present.includes(file));
         const affected = [...new Set([...violations.map(violation => violation.file), ...missing])];
         const detail = violations.slice(0, 10).map(violation => violation.message).join('\n');
         if (violations.length && explicitTargets.length) {
@@ -492,9 +493,11 @@ export async function runAdhocCorrection(
           if (architectureRequired || explicitTargets.length) missingArchitecture(unresolved, affected);
           else results.push({ id: 'adhoc_architecture_rules', ...declaration, severity: 'MAJOR', status: 'WARN', details: unresolved, affected_files: affected });
         } else {
-          results.push({ id: 'adhoc_architecture_rules', ...declaration, severity: 'BLOCKER', status: 'PASS',
-            details: `已核验 ${analyses.length} 个${explicitTargets.length ? '本次目标' : '可映射候选'}源码文件。`,
-            affected_files: analyses.map(source => source.filePath) });
+          const scope = `${analyzed.length} 个${explicitTargets.length ? '本次目标' : '可映射候选'}源码文件`;
+          const open = [...unread, ...undecided];
+          results.push({ id: 'adhoc_architecture_rules', ...declaration, severity: 'BLOCKER', affected_files: analyzed, ...(open.length
+            ? { status: 'WARN' as const, details: `已核验 ${scope}，以下内容无法判定，不能证明符合架构规则：\n${open.slice(0, 10).join('\n')}` }
+            : { status: 'PASS' as const, details: `已核验 ${scope}。` }) });
         }
       }
     } catch (error) {

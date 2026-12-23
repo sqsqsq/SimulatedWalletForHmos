@@ -10,7 +10,7 @@
 
 ## 包路径与落盘
 
-- 默认包路径：`catalog.modules[].layer` + `/` + `name`（如 `02-Feature/WalletHome`）。
+- 默认包路径：`build-profile.json5` 里该模块的 `srcPath`；没有构建声明时取模块卡的 `package_path`、`entry_file` 所在包，或旧分层目录 `<layer>/<name>`（如 `02-Feature/WalletHome`）。
 - 落盘：`paths.module_graphs_dir` 默认 `<module>/code-graph.yaml`（与模块根 `index.ets` 同级）。
 
 ## 策展建议（hmos-app）

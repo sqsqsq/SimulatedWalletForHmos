@@ -19,7 +19,8 @@
 //
 // 严格约束（Pass 1）：
 //   1. 只补"老 config 完全没有"的 key；已有 key（哪怕值不同于默认）一律保留。
-//   2. 不动用户必填字段（project_name / architecture / agent_adapter）—— 走 Skill 交互。
+//   2. 不动用户自己决定的字段（project_name / architecture / agent_adapter）—— 走 Skill 交互；
+//      architecture 可以没有，缺失不是待补项。
 //   3. profile 结构默认（tools / spec / coding 等）由 config-defaults.json + BACKFILL 自动补缺；legacy `prd` 段走 MIGRATION_RULES。
 //   4. 不动 toolchain.devEcoStudio.installPath —— 由 business-ut.6 detect-deveco 单独处理。
 //
@@ -34,7 +35,7 @@ import {
   DEFAULT_PATHS,
   DEFAULT_STATE_MACHINE,
 } from '../../config';
-import { loadProfileConfigDefaults } from '../../profile-loader';
+import { loadProfileConfigDefaults, readProfile, usesDevecoToolchain } from '../../profile-loader';
 import {
   LOCAL_SCHEMA_VERSION,
   type FrameworkLocalConfig,
@@ -57,7 +58,7 @@ export interface BackfillField {
 
 /**
  * 框架通用结构默认字段（所有 profile 共享；不含 profile-owned tools.*）。
- * 不补 project_name / architecture —— 用户必填，走 probe 阻断或 builder inputs。
+ * 不补 project_name（用户必填，走 probe 阻断或 builder inputs）与 architecture（可选，缺失 = 未启用架构约束）。
  */
 export const FRAMEWORK_GENERIC_BACKFILL_FIELDS: ReadonlyArray<BackfillField> = [
   {
@@ -151,8 +152,13 @@ export const FRAMEWORK_GENERIC_BACKFILL_FIELDS: ReadonlyArray<BackfillField> = [
     defaultValue: DEFAULT_STATE_MACHINE.schema_version,
     note: 'state_machine.schema_version 缺失：回填 1.1',
   },
+];
 
-  // toolchain.hvigor.* —— 与模板 framework.config.template.json 默认值一致
+/**
+ * hvigor 参数：只有走 DevEco 工具链的平台才补，别的平台的配置里不该出现它们。
+ * 默认值与模板 framework.config.template.json 一致。
+ */
+const HVIGOR_BACKFILL_FIELDS: ReadonlyArray<BackfillField> = [
   // 不补 toolchain.devEcoStudio（personal setup / detect-deveco 独立处理）。
   // 不补 toolchain.hmosDevice（仅 migrate 外迁或用户 opt-in；见 config-field-ownership HMOS_DEVICE_TUNING_KEYS）。
   {
@@ -177,7 +183,7 @@ export const FRAMEWORK_GENERIC_BACKFILL_FIELDS: ReadonlyArray<BackfillField> = [
   },
 ];
 
-/** profile-owned 结构默认顶层键（从 config-defaults.json 派生；排除 project_profile / architecture）。 */
+/** profile-owned 结构默认顶层键（从 config-defaults.json 派生；不含 project_profile）。 */
 const PROFILE_OWNED_DEFAULT_ROOT_KEYS = ['tools', 'spec', 'coding'] as const;
 
 function flattenProfileOwnedDefaultsToBackfill(
@@ -217,8 +223,11 @@ function deriveProfileOwnedBackfillFields(profileName: string): BackfillField[] 
 export function getEffectiveBackfillFields(profileName: string): ReadonlyArray<BackfillField> {
   const name = profileName.trim() || 'hmos-app';
   const profileFields = deriveProfileOwnedBackfillFields(name);
-  const seen = new Set(FRAMEWORK_GENERIC_BACKFILL_FIELDS.map(f => f.path));
-  const merged: BackfillField[] = [...FRAMEWORK_GENERIC_BACKFILL_FIELDS];
+  const merged: BackfillField[] = [
+    ...FRAMEWORK_GENERIC_BACKFILL_FIELDS,
+    ...(usesDevecoToolchain(readProfile(name)) ? HVIGOR_BACKFILL_FIELDS : []),
+  ];
+  const seen = new Set(merged.map(f => f.path));
   for (const f of profileFields) {
     if (!seen.has(f.path)) {
       merged.push(f);
@@ -238,11 +247,6 @@ export function resolveProfileNameFromRaw(raw: unknown): string {
   }
   return 'hmos-app';
 }
-
-/**
- * Legacy alias：hmos-app 有效补缺集。新代码请用 getEffectiveBackfillFields(profileName)。
- */
-export const BACKFILL_FIELDS: ReadonlyArray<BackfillField> = getEffectiveBackfillFields('hmos-app');
 
 // --------------------------------------------------------------------------
 // Pass 2 — MIGRATION_RULES（modernize 已有 key，安全等价于 runtime normalize）
@@ -364,26 +368,6 @@ export const MIGRATION_RULES: ReadonlyArray<MigrationRule> = [
           ? `project_type=${String(projectType)} → project_profile.sub_variant=${String(pp.sub_variant)}，已删除 project_type`
           : 'project_type 已迁移',
       };
-    },
-  },
-  {
-    id: 'default_sub_variant_app',
-    note: '补全 project_profile.sub_variant=app（无 legacy project_type 且缺 sub_variant 时）',
-    detect: raw => {
-      if (Object.prototype.hasOwnProperty.call(raw, 'project_type')) return false;
-      const pp = raw.project_profile;
-      if (!pp || typeof pp !== 'object' || Array.isArray(pp)) return false;
-      const name = (pp as Record<string, unknown>).name;
-      if (typeof name !== 'string' || name.trim().length === 0) return false;
-      return !hasNonEmptySubVariant(pp as Record<string, unknown>);
-    },
-    apply: base => {
-      const pp = ensureProjectProfileObject(base);
-      if (hasNonEmptySubVariant(pp)) {
-        return { applied: false, summary: 'project_profile.sub_variant 已存在' };
-      }
-      pp.sub_variant = 'app';
-      return { applied: true, summary: '补全 project_profile.sub_variant=app' };
     },
   },
   {

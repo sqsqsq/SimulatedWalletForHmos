@@ -488,8 +488,7 @@ export interface FilterBusinessSourceOpts {
 
 /**
  * 基于一组"受保护目录前缀"过滤出落入保护范围的变更文件。
- * 典型 protectedPrefixes：`deriveBusinessSourcePathPrefixes(projectRoot)` 产出（或由调用方传入），
- * 每个值为 `architecture.outer_layers[].id` 规范化为目录前缀；无配置时退回历史默认。
+ * protectedPrefixes 由调用方传入，取工程结构（`readProjectStructure`）的源码目录加尾部 `/`。
  *
  * **测试工作区排除**由 `excludeTestPathRegexes` 提供（见各 project_profile 的
  * `harness/profile-path-conventions`）；根目录不再硬编码具体宿主路径。

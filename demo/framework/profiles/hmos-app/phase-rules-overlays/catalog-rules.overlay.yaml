@@ -52,14 +52,16 @@ structure_checks:
   module_required_fields:
     description: >
       每个 module 必须包含全部必填字段：
-      name / layer / format / one_liner / responsibilities /
+      name / format / one_liner / responsibilities /
       NOT_responsible_for / typical_business_terms / easily_confused_with /
-      key_exports / entry_file
+      key_exports / entry_file；
+      项目启用架构约束（framework.config.json 有 architecture）时还须有 layer。
     severity: BLOCKER
     rule:
+      required_when_architecture_configured:
+        - "layer"
       required_fields:
         - "name"
-        - "layer"
         - "format"
         - "one_liner"
         - "responsibilities"
@@ -71,9 +73,10 @@ structure_checks:
 
   layer_value_valid:
     description: >
-      layer 字段必须是 framework.config.json 中
+      项目启用架构约束时，layer 字段必须是 framework.config.json 中
       architecture.outer_layers[].id 声明的合法值之一。
       具体层集合由实例工程声明；framework 只保证候选集非空且互相无环。
+      没有 architecture 时本项报「未启用」，不要求 layer，也不算核验通过。
     severity: BLOCKER
     rule:
       field: "layer"
@@ -181,19 +184,21 @@ traceability_checks:
 
   entry_file_on_disk:
     description: >
-      每个 entry_file 指向的相对路径应在项目磁盘上真实存在。
-      不存在时降级为 MAJOR（有可能是路径拼写错误或模块尚未创建）。
+      每个 entry_file 指向的相对路径应在项目磁盘上真实存在，且落在该模块
+      自己的包内（包的位置以构建声明等工程事实为准）。
+      不符时为 MAJOR（有可能是路径拼写错误或模块尚未创建）。
     severity: MAJOR
     rule:
       field: "entry_file"
       must_be_existing_file: true
+      must_be_inside_module_package: true
 
   layer_matches_path:
     description: >
-      entry_file 的路径前缀（第一层目录）应与 module.layer 一致。
-      候选层目录集合由 framework.config.json > architecture.outer_layers[].id
-      决定（每个 id 同时作为顶层目录前缀）。不一致通常意味着层级标错或
-      模块放错位置。
+      工程用层名作顶层目录时，entry_file 的首段目录应与 module.layer 一致；
+      不一致通常意味着层级标错或模块放错位置。
+      层名与目录名无关的工程以卡片的 layer 为准，本项不从路径推断；
+      没有 architecture 时本项报「未启用」。
     severity: MAJOR
     rule:
       field: "entry_file"

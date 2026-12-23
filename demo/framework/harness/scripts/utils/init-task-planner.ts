@@ -3,11 +3,13 @@
 // ============================================================================
 
 import * as path from 'path';
+import { isDeepStrictEqual } from 'util';
 
 import {
   loadFrameworkConfigWithSources,
   type FrameworkConfigWithSources,
 } from '../../config';
+import { readProfile, usesDevecoToolchain } from '../../profile-loader';
 import {
   runInitProbe,
   type Inspection,
@@ -21,18 +23,24 @@ import {
   resolveMaterializedAdaptersForCleanup,
   resolveProjectMaterializedAdapters,
 } from './materialized-adapters-resolve';
+import { prepareConfigWriteForTask, readExistingConfigFromDisk } from './config-builder';
+import { mergeFrameworkConfig } from './config-field-merger';
+import { initConfigPayload, readInitProjectFacts, type InitProjectChoices, type InitProjectFacts } from './init-project-facts';
+import { cleanupRetired, EMPTY_DOC, previewTemplateWrites } from './init-task-executor';
+import { resolveAllPersonalPrerequisites } from './phase-personal-prerequisites';
 import {
   buildAdapterCatalogOrThrow,
   type AdapterCatalogEntry,
 } from './adapter-catalog';
 import { resolveProbeFrameworkRoot } from '../../repo-layout';
-import { normalizeTargetRel } from './init-sync-telemetry';
+import { normalizeTargetRel, type SyncTemplateResult } from './init-sync-telemetry';
 
 export { resolveProjectMaterializedAdapters } from './materialized-adapters-resolve';
 export type { MaterializedAdaptersContext } from './materialized-adapters-resolve';
 
 export type TaskScope = 'project' | 'personal';
-export type TaskStatus = 'satisfied' | 'needed' | 'drift' | 'skippable';
+/** satisfied=没有要做的事；needed=要写，且不会盖掉用户内容；drift=已有内容和新版不同，用户没同意前保留。 */
+export type TaskStatus = 'satisfied' | 'needed' | 'drift';
 export type TaskDefaultAction = 'run' | 'skip' | 'prompt';
 
 export interface InitTask {
@@ -49,6 +57,25 @@ export interface InitTask {
   params?: Record<string, unknown>;
   inspection_index?: number;
   target_path?: string;
+  /** 写下去会盖掉用户内容，或现在写不了：原因和差异 */
+  conflict?: { reason: string; diff?: string };
+}
+
+/** 这一轮实际会改动的文件。空数组就是已经和当前 framework 一致。 */
+export interface InitChange {
+  path: string;
+  /** conflict 默认保持原样；remove 先备份再移除 */
+  action: 'create' | 'update' | 'conflict' | 'remove';
+  reason?: string;
+  diff?: string;
+}
+
+/** 必须由用户回答的事。没有列出来的都不用问。 */
+export interface InitQuestion {
+  id: string;
+  ask: string;
+  options?: string[];
+  paths?: string[];
 }
 
 export type { AdapterCatalogEntry } from './adapter-catalog';
@@ -58,7 +85,14 @@ export interface InitTaskPlan {
   scope: TaskScope;
   mode: InitMode;
   generated_at: string;
+  /** project scope：平台、工程名及其依据，本轮客户端，要问的和要写的。可选以免破坏手写 plan fixture */
+  project_profile?: InitProjectFacts['project_profile'];
+  project_name?: InitProjectFacts['project_name'];
+  materialized_adapters?: string[];
+  questions?: InitQuestion[];
+  changes?: InitChange[];
   tasks: InitTask[];
+  profile_catalog?: InitProjectFacts['profile_catalog'];
   /** project scope 运行时由 probe 填充；type 可选避免破坏手写 plan fixture */
   adapter_catalog?: AdapterCatalogEntry[];
   /** t7（f3a8c6d2）：framework 发布包身份（S1 探测输出携带；可选避免破坏手写 fixture） */
@@ -84,25 +118,42 @@ function inspectionToStatus(ins: Inspection): TaskStatus {
   return 'drift';
 }
 
-function ensureConfigTaskFields(ins: Inspection): Pick<
+/** 将要写入的配置，以及它和磁盘的关系。issue = 现在写不了的原因。 */
+interface PlannedConfig {
+  effective?: Record<string, unknown>;
+  changed: boolean;
+  issue?: string;
+}
+
+function planConfig(projectRoot: string, existing: Record<string, unknown> | undefined, payload: Record<string, unknown> | undefined): PlannedConfig {
+  if (!payload) return { changed: !existing };
+  try {
+    const prepared = prepareConfigWriteForTask({ projectRoot, configWritePayload: payload }, 'overwrite');
+    return { effective: mergeFrameworkConfig(existing ? payload : prepared).merged, changed: !isDeepStrictEqual(payload, existing) };
+  } catch (error) {
+    return { changed: true, issue: (error as Error).message };
+  }
+}
+
+function ensureConfigTaskFields(mode: InitMode, config: PlannedConfig): Pick<
   InitTask,
-  'status' | 'default_action' | 'skippable' | 'allowed_actions' | 'decision_class'
+  'status' | 'default_action' | 'skippable' | 'allowed_actions' | 'decision_class' | 'conflict'
 > {
-  if (ins.config_user_required_gap) {
+  if (config.issue && mode === 'update') {
     return {
       status: 'needed',
       default_action: 'prompt',
       skippable: false,
       allowed_actions: ['overwrite'],
       decision_class: 'init.task_decision',
+      conflict: { reason: config.issue },
     };
   }
   return {
-    status: ins.status === 'MISSING' ? 'needed' : ins.status === 'POPULATED' ? 'drift' : 'satisfied',
-    default_action: ins.status === 'MISSING' ? 'run' : ins.status === 'POPULATED' ? 'prompt' : 'skip',
-    skippable: ins.status !== 'MISSING',
-    allowed_actions: ins.status === 'POPULATED' ? ['overwrite', 'keep'] : ['run', 'skip'],
-    decision_class: ins.status === 'POPULATED' ? 'init.task_decision' : undefined,
+    status: config.changed ? 'needed' : 'satisfied',
+    default_action: config.changed ? 'run' : 'skip',
+    skippable: mode === 'update',
+    allowed_actions: mode === 'update' ? ['overwrite', 'keep'] : ['run', 'skip'],
   };
 }
 
@@ -111,13 +162,14 @@ function buildProjectTasks(
   mode: InitMode,
   materializedAdapters: string[],
   adapterName: string,
+  config: PlannedConfig,
 ): InitTask[] {
   const tasks: InitTask[] = [];
   const add = (t: InitTask) => tasks.push(t);
 
   const ins1 = inspections.find(i => i.index === 1);
   if (ins1) {
-    const cfgFields = ensureConfigTaskFields(ins1);
+    const cfgFields = ensureConfigTaskFields(mode, config);
     add({
       id: 'ensure-config',
       title: 'framework.config.json',
@@ -171,6 +223,34 @@ function buildProjectTasks(
         decision_class: 'init.task_decision',
       });
     }
+  }
+
+  // 排在入口之前：入口会写明这些资料在不在，先建好就不用下一次再刷新
+  const docIndices = [4, 5, 6, 7, 8];
+  for (const idx of docIndices) {
+    const ins = inspections.find(i => i.index === idx);
+    if (!ins) continue;
+    const idMap: Record<number, string> = {
+      4: 'write-architecture',
+      5: 'ensure-catalog',
+      6: 'ensure-glossary',
+      7: 'ensure-glossary-seed',
+      8: 'ensure-features-dir',
+    };
+    add({
+      id: idMap[idx]!,
+      title: ins.target_path,
+      category: 'docs',
+      scope: 'project',
+      deps: ['ensure-config'],
+      status: inspectionToStatus(ins),
+      // 架构说明和术语种子没有真实内容就不写，等具体任务用到再补
+      default_action: ins.status === 'MISSING' && (idx === 8 || EMPTY_DOC[idMap[idx]!]) ? 'run' : 'skip',
+      skippable: true,
+      allowed_actions: ['run', 'skip'],
+      inspection_index: idx,
+      target_path: ins.target_path,
+    });
   }
 
   for (const ins of inspections.filter(i => i.index === 2)) {
@@ -231,32 +311,6 @@ function buildProjectTasks(
     add(task);
   }
 
-  const docIndices = [4, 5, 6, 7, 8];
-  for (const idx of docIndices) {
-    const ins = inspections.find(i => i.index === idx);
-    if (!ins) continue;
-    const idMap: Record<number, string> = {
-      4: 'write-architecture',
-      5: 'ensure-catalog',
-      6: 'ensure-glossary',
-      7: 'ensure-glossary-seed',
-      8: 'ensure-features-dir',
-    };
-    add({
-      id: idMap[idx]!,
-      title: ins.target_path,
-      category: 'docs',
-      scope: 'project',
-      deps: ['ensure-config'],
-      status: inspectionToStatus(ins),
-      default_action: ins.status === 'MISSING' ? 'run' : 'skip',
-      skippable: true,
-      allowed_actions: ['run', 'skip'],
-      inspection_index: idx,
-      target_path: ins.target_path,
-    });
-  }
-
   add({
     id: 'cleanup-deprecated',
     title: 'deprecated adapter artifacts backup_delete',
@@ -298,8 +352,8 @@ function buildProjectTasks(
   return tasks;
 }
 
-function buildPersonalTasks(materializedAdapters: string[]): InitTask[] {
-  return [
+function buildPersonalTasks(materializedAdapters: string[], needsDeveco: boolean): InitTask[] {
+  const tasks: InitTask[] = [
     {
       id: 'assert-active-adapter-materialized',
       title: '只读校验 active adapter 产物已物化',
@@ -348,12 +402,19 @@ function buildPersonalTasks(materializedAdapters: string[]): InitTask[] {
       allowed_actions: ['run', 'skip'],
     },
   ];
+  return needsDeveco ? tasks : tasks.filter(task => !task.id.includes('deveco'));
 }
 
-export interface PlanProbeOptions {
+export interface PlanProbeOptions extends InitProjectChoices {
   projectRoot: string;
   scope: TaskScope;
   adapter?: string;
+  /** 这次明确选定的客户端；不给就沿用项目配置里的清单 */
+  materializedAdapters?: string[];
+  /** 用户已同意换成新版的冲突文件 */
+  overwritePaths?: string[];
+  /** S2 已经定下的配置内容；给了就按它试算 */
+  configWritePayload?: Record<string, unknown>;
 }
 
 /** 项目 init 探测/物化 adapter hint：禁止 personal local 覆盖 */
@@ -407,30 +468,6 @@ export function resolveMaterializedAdaptersFromExecutionContext(
   return resolveMaterializedAdaptersFromContext(ctx);
 }
 
-/** 用 S2 选定的 adapter 清单替换 plan 中的 materialize-adapter:* 任务 */
-function applyMaterializedAdaptersToProjectPlan(
-  plan: InitTaskPlan,
-  materializedAdapters: string[],
-): InitTaskPlan {
-  if (plan.scope !== 'project') return plan;
-  const bundleTasks = buildMaterializeAdapterTasks(materializedAdapters);
-  if (bundleTasks.length === 0) return plan;
-
-  const withoutBundle = plan.tasks.filter(t => !t.id.startsWith('materialize-adapter:'));
-  const insertBeforeIdx = withoutBundle.findIndex(
-    t => t.id.startsWith('write-architecture') || t.id === 'harness-install' || t.category === 'docs',
-  );
-  const idx = insertBeforeIdx >= 0 ? insertBeforeIdx : withoutBundle.length;
-  return {
-    ...plan,
-    tasks: [
-      ...withoutBundle.slice(0, idx),
-      ...bundleTasks,
-      ...withoutBundle.slice(idx),
-    ],
-  };
-}
-
 function materializeAdapterTaskIds(plan: InitTaskPlan): string[] {
   return plan.tasks
     .filter(t => t.category.startsWith('adapter-'))
@@ -455,15 +492,17 @@ export function prepareInitExecutionPlanWithStaleIds(
   }
 
   const adapters = resolveMaterializedAdaptersFromExecutionContext(executionContext);
-  if (!adapters?.length) {
+  const configWritePayload = executionContext?.configWritePayload;
+  if (!adapters?.length && !configWritePayload) {
     return { plan: probeInitTaskPlan(options), staleMaterializeTaskIds: [] };
   }
 
   const s1Plan = probeInitTaskPlan(options);
-  const hint = options.adapter?.trim();
-  const adapter = hint && adapters.includes(hint) ? hint : adapters[0];
-  const probedForExec = probeInitTaskPlan({ ...options, adapter });
-  const plan = applyMaterializedAdaptersToProjectPlan(probedForExec, adapters);
+  const plan = probeInitTaskPlan({
+    ...options,
+    ...(adapters?.length ? { materializedAdapters: adapters } : {}),
+    ...(configWritePayload ? { configWritePayload } : {}),
+  });
   const s3Ids = new Set(materializeAdapterTaskIds(plan));
   const staleMaterializeTaskIds = materializeAdapterTaskIds(s1Plan).filter(id => !s3Ids.has(id));
 
@@ -481,40 +520,141 @@ export function prepareInitExecutionPlan(
   return prepareInitExecutionPlanWithStaleIds(options, executionContext).plan;
 }
 
+/** 把试算结果落到对应任务上：没有差异就跳过，能安全写的直接写，会盖掉用户内容的留给用户决定。 */
+function withPreview(task: InitTask, preview: Map<string, SyncTemplateResult>): InitTask {
+  const result = task.target_path ? preview.get(normalizeTargetRel(task.target_path)) : undefined;
+  if (!result) return task;
+  const { decision_class: _asked, ...rest } = task;
+  const mechanism = task.category === 'adapter-template-sync';
+  if (result.effect === 'unchanged') return { ...rest, status: 'satisfied', default_action: mechanism ? 'run' : 'skip' };
+  if (result.effect === 'created' || result.effect === 'updated') return { ...rest, status: 'needed', default_action: 'run' };
+  return {
+    ...task, status: 'drift', default_action: mechanism ? 'run' : 'prompt',
+    conflict: { reason: result.reason ?? result.effect, ...(result.diff ? { diff: result.diff } : {}) },
+  };
+}
+
+function describeChanges(
+  tasks: InitTask[],
+  preview: Map<string, SyncTemplateResult>,
+  config: PlannedConfig,
+  inspection: Inspection | undefined,
+): InitChange[] {
+  const cfg = tasks.find(task => task.id === 'ensure-config');
+  const merges = [
+    ...(inspection?.missing_keys?.length ? [`补缺 ${inspection.missing_keys.join('、')}`] : []),
+    ...(inspection?.migration_keys?.length ? [`迁移 ${inspection.migration_keys.join('、')}`] : []),
+  ];
+  const changes: InitChange[] = [];
+  if (config.issue) changes.push({ path: 'framework.config.json', action: 'conflict', reason: config.issue });
+  else if (config.changed || merges.length) {
+    changes.push({ path: 'framework.config.json', action: cfg?.skippable ? 'update' : 'create', ...(merges.length ? { reason: merges.join('；') } : {}) });
+  }
+  for (const [rel, result] of preview) {
+    if (result.effect === 'unchanged' || result.effect === 'delegated') continue;
+    changes.push({
+      path: rel,
+      action: result.effect === 'created' ? 'create' : result.effect === 'updated' ? 'update' : 'conflict',
+      ...(result.reason ? { reason: result.reason } : {}),
+      ...(result.diff ? { diff: result.diff } : {}),
+    });
+  }
+  for (const task of tasks) {
+    if (task.category === 'docs' && task.default_action === 'run' && task.target_path) changes.push({ path: task.target_path, action: 'create' });
+  }
+  return changes;
+}
+
 /** 纯只读探测：不调用 mechanism sync / deprecated cleanup；不读写宿主 SCM 配置 */
 export function probeInitTaskPlan(options: PlanProbeOptions): InitTaskPlan {
   const { projectRoot, scope } = options;
+  const existing = readExistingConfigFromDisk(projectRoot); // 配置读不成就停在这里，不当成新工程
+  const probeFrameworkRoot = resolveProbeFrameworkRoot(projectRoot, path.join(__dirname, '..', '..'));
+  const facts = scope === 'project' ? readInitProjectFacts(projectRoot, probeFrameworkRoot, existing, options) : undefined;
   const cfgSources = loadFrameworkConfigWithSources(projectRoot);
+  const chosen = options.materializedAdapters?.length ? [...new Set(options.materializedAdapters)] : undefined;
+  const hint = options.adapter?.trim();
   const adapterHint =
     scope === 'personal'
-      ? options.adapter?.trim() ||
+      ? hint ||
         cfgSources.config.agent_adapter ||
         (typeof cfgSources.projectRaw?.agent_adapter === 'string'
           ? cfgSources.projectRaw.agent_adapter.trim()
           : '') ||
         'generic'
-      : resolveProjectInitAdapterHint(cfgSources, options.adapter);
+      : chosen
+        ? hint && chosen.includes(hint) ? hint : chosen[0]!
+        : resolveProjectInitAdapterHint(cfgSources, options.adapter);
 
   const probe = runInitProbe({ projectRoot, adapterHint });
   const { mode, inspections, framework_identity } = probe;
+  const base = { schema_version: '1.0' as const, scope, mode, generated_at: new Date().toISOString() };
 
-  const materialized =
-    scope === 'personal'
-      ? cfgSources.config.materialized_adapters?.length
-        ? cfgSources.config.materialized_adapters
-        : [adapterHint]
-      : resolveProjectMaterializedAdapters(cfgSources, adapterHint);
+  if (!facts) {
+    const materialized = cfgSources.config.materialized_adapters?.length ? cfgSources.config.materialized_adapters : [adapterHint];
+    return {
+      ...base,
+      tasks: buildPersonalTasks(materialized, resolveAllPersonalPrerequisites(projectRoot).has('deveco_toolchain')),
+      framework_identity,
+    };
+  }
 
-  const probeFrameworkRoot = resolveProbeFrameworkRoot(projectRoot, path.join(__dirname, '..', '..'));
-  let tasks =
-    scope === 'personal'
-      ? buildPersonalTasks(materialized)
-      : buildProjectTasks(inspections, mode, materialized, adapterHint);
+  const adapterCatalog = buildAdapterCatalogOrThrow(probeFrameworkRoot);
+  const materialized = chosen ?? resolveProjectMaterializedAdapters(cfgSources, adapterHint);
+  const unknown = (chosen ?? []).filter(name => !adapterCatalog.some(entry => entry.value === name));
+  if (unknown.length) throw new Error(`没有这个客户端：${unknown.join('、')}。可选：${adapterCatalog.map(entry => entry.value).join('、')}`);
 
-  if (scope === 'project' && mode === 'update') {
+  const payload = options.configWritePayload ?? initConfigPayload(existing, facts, chosen ?? (existing ? [] : materialized));
+  const questions: InitQuestion[] = [];
+  if (!payload) {
+    questions.push({
+      id: 'init.project_profile', ask: `这个工程用哪个平台？${facts.project_profile.reason}。`,
+      options: facts.profile_catalog.profiles.map(entry => `${entry.name}：${entry.display_name}`),
+    });
+  }
+  const recorded = resolveMaterializedAdaptersFromContext({ configWritePayload: payload }) ?? (typeof existing?.agent_adapter === 'string' && existing.agent_adapter.trim());
+  if (!chosen && (!existing || !recorded) && !options.configWritePayload) {
+    questions.push({
+      id: 'init.materialized_adapters', ask: '要给哪些客户端生成团队入口？可以多选。',
+      options: adapterCatalog.map(entry => entry.value),
+    });
+  }
+
+  const config = planConfig(projectRoot, existing, payload);
+  let tasks = buildProjectTasks(inspections, mode, materialized, adapterHint, config);
+  // 平台或客户端还没定时列不出准确的写入范围，答完再探测一次
+  let changes: InitChange[] = [];
+  if (questions.length === 0) {
+    const preview = config.effective ? previewTemplateWrites({
+      projectRoot, harnessRoot: path.join(probeFrameworkRoot, 'harness'), plan: { ...base, tasks },
+      overwritePaths: options.overwritePaths,
+    }, materialized, config.effective) : new Map<string, SyncTemplateResult>();
+    const stray = config.effective ? (options.overwritePaths ?? []).filter(rel => !preview.has(normalizeTargetRel(rel))) : [];
+    if (stray.length) throw new Error(`--overwrite 里的路径不归初始化管理：${stray.join('、')}。只能写 changes 里列为 conflict 的文件。`);
+    tasks = tasks.map(task => withPreview(task, preview));
+    changes = describeChanges(tasks, preview, config, inspections.find(ins => ins.index === 1));
+    const conflicts = [...preview.values()].filter(result => result.effect === 'conflict').map(result => result.targetRel);
+    if (conflicts.length) {
+      questions.push({
+        id: 'init.task_decision', paths: conflicts,
+        ask: '这些文件和新版模板不同，也分不清有没有人改过。默认保持原样；要换成新版的，替换前会先备份。',
+        options: ['保持原样', '备份后换成新版'],
+      });
+    }
+  }
+
+  if (mode === 'update') {
     const cleanupAdapters = resolveMaterializedAdaptersForCleanup(
       { materializedAdapters: materialized }, cfgSources.config, cfgSources, probeFrameworkRoot,
     );
+    if (questions.every(question => question.id === 'init.task_decision')) {
+      for (const item of cleanupRetired(projectRoot, cfgSources.config, cleanupAdapters, { stamp: '' }, true)) {
+        if (item.status || changes.some(change => change.path === item.path)) continue;
+        changes.push(item.kind === 'hook_registration'
+          ? { path: item.path, action: 'update', reason: '移除退役脚本的注册，其余配置不动' }
+          : { path: item.path, action: 'remove', reason: '新版不再使用' });
+      }
+    }
     const presence = detectLegacySkillBridgePresence(projectRoot, cfgSources.config, cleanupAdapters);
     const hints = [
       ...(presence.count > 0 ? [`发现 ${presence.count} 处，S3 将 backup_delete`] : []),
@@ -529,30 +669,33 @@ export function probeInitTaskPlan(options: PlanProbeOptions): InitTaskPlan {
     }
   }
 
-  const plan: InitTaskPlan = {
-    schema_version: '1.0',
-    scope,
-    mode,
-    generated_at: new Date().toISOString(),
+  const productSelection = facts.project_profile.name ? probeProductSelectionDiagnostic(projectRoot, facts.project_profile.name) : undefined;
+  return {
+    ...base,
+    project_profile: facts.project_profile,
+    project_name: facts.project_name,
+    ...(questions.some(question => question.id === 'init.materialized_adapters') ? {} : { materialized_adapters: materialized }),
+    questions,
+    changes,
     tasks,
     framework_identity,
+    profile_catalog: facts.profile_catalog,
+    adapter_catalog: adapterCatalog,
+    ...(productSelection ? { product_selection: productSelection } : {}),
   };
-
-  if (scope === 'project') {
-    plan.adapter_catalog = buildAdapterCatalogOrThrow(probeFrameworkRoot);
-    plan.product_selection = probeProductSelectionDiagnostic(projectRoot);
-  }
-
-  return plan;
 }
 
 /**
  * t3（plan a7c3f9e2）：product 认可诊断（尽力而为——candidates 解析/profile 支持缺失时
  * 返回 null，由调用方省略该字段，不得阻塞 init 流程）。
  */
-export function probeProductSelectionDiagnostic(projectRoot: string): InitProductSelectionDiagnostic | undefined {
+export function probeProductSelectionDiagnostic(projectRoot: string, profileName?: string): InitProductSelectionDiagnostic | undefined {
   let candidates: string[];
   try {
+    // Product 只属于 DevEco 工具链；别的平台不列，免得出现一个无关的选择
+    const needsProduct = profileName ? usesDevecoToolchain(readProfile(profileName))
+      : resolveAllPersonalPrerequisites(projectRoot).has('deveco_toolchain');
+    if (!needsProduct) return undefined;
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const runner = require('./hvigor-runner') as { listAvailableProducts?: (root: string) => string[] };
     if (typeof runner.listAvailableProducts !== 'function') return undefined;
@@ -585,7 +728,7 @@ export function probeProductSelectionDiagnostic(projectRoot: string): InitProduc
 }
 
 export function planTasksNeedingPrompt(plan: InitTaskPlan): InitTask[] {
-  return plan.tasks.filter(t => t.default_action === 'prompt' || t.status === 'drift');
+  return plan.tasks.filter(t => t.default_action === 'prompt');
 }
 
 export { inspectionsForInit034Prompt };

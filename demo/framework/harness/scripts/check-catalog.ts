@@ -32,6 +32,7 @@ import {
   ModuleCatalog,
 } from './utils/catalog-parser';
 import {
+  ARCHITECTURE_UNCONFIGURED,
   loadArchitectureDsl,
   getOuterLayerIds,
   relCatalog,
@@ -39,27 +40,18 @@ import {
 } from '../config';
 import { getCatalogAllowedModuleFormats } from '../profile-loader';
 import { checkComponentCatalog } from './utils/component-catalog-check';
+import { isWithin, readProjectStructure } from './utils/project-structure';
 
 // --------------------------------------------------------------------------
 // Helpers
 // --------------------------------------------------------------------------
 
 /**
- * 合法 layer 值列表来自 framework.config.json 的 architecture.outer_layers[].id。
- * 原本硬编码 5 层（01-Product … 05-SystemBase）已迁到实例工程的 DSL 声明；
- * framework 这里只根据 DSL 构造候选集，不再写死层名。
- */
-function getAllowedLayers(projectRoot: string): string[] {
-  return getOuterLayerIds(loadArchitectureDsl(projectRoot));
-}
-
-/**
- * 模块卡片必选字段（与 catalog-rules / module-card 模板对齐）。
+ * 模块卡片必选字段（与 catalog-rules / module-card 模板对齐）。`layer` 只在项目启用架构约束时必填。
  * `format` 合法取值由 project_profile → `getCatalogAllowedModuleFormats` 校验，不在此列表重复声明。
  */
 const REQUIRED_MODULE_FIELDS: Array<keyof ModuleCard> = [
   'name',
-  'layer',
   'format',
   'one_liner',
   'responsibilities',
@@ -128,8 +120,9 @@ function checkModulesIsList(ctx: CheckContext, catalog: ModuleCatalog): CheckRes
 
 function checkModuleRequiredFields(ctx: CheckContext, catalog: ModuleCatalog): CheckResult[] {
   const missing: string[] = [];
+  const required = loadArchitectureDsl(ctx.projectRoot) ? [...REQUIRED_MODULE_FIELDS, 'layer' as const] : REQUIRED_MODULE_FIELDS;
   for (const m of catalog.modules) {
-    for (const field of REQUIRED_MODULE_FIELDS) {
+    for (const field of required) {
       const value = (m as unknown as Record<string, unknown>)[field];
       const isEmpty =
         value === undefined ||
@@ -163,10 +156,20 @@ function checkModuleRequiredFields(ctx: CheckContext, catalog: ModuleCatalog): C
 }
 
 function checkLayerValueValid(ctx: CheckContext, catalog: ModuleCatalog): CheckResult[] {
-  const allowed = getAllowedLayers(ctx.projectRoot);
+  const arch = loadArchitectureDsl(ctx.projectRoot);
+  if (!arch) {
+    return [{
+      id: 'layer_value_valid', category: 'structure',
+      description: ruleDesc(ctx, 'structure_checks', 'layer_value_valid'),
+      severity: 'BLOCKER', status: 'SKIP',
+      details: `${ARCHITECTURE_UNCONFIGURED}，本项未核验。`,
+      structured: { applicability: 'not_applicable' },
+    }];
+  }
+  const allowed = getOuterLayerIds(arch);
   const invalid = catalog.modules
-    .filter(m => !allowed.includes(m.layer))
-    .map(m => `${m.name}:"${m.layer}"`);
+    .filter(m => !allowed.includes(m.layer ?? ''))
+    .map(m => `${m.name}:"${m.layer ?? '(missing)'}"`);
 
   if (invalid.length === 0) {
     return [{
@@ -539,6 +542,8 @@ function checkEasilyConfusedSymmetric(
 
 function checkEntryFileOnDisk(ctx: CheckContext, catalog: ModuleCatalog): CheckResult[] {
   const missing: string[] = [];
+  const outside: string[] = [];
+  const structure = readProjectStructure(ctx.projectRoot, { frameworkRoot: ctx.frameworkRoot });
 
   for (const m of catalog.modules) {
     if (!m.entry_file) continue;
@@ -546,6 +551,23 @@ function checkEntryFileOnDisk(ctx: CheckContext, catalog: ModuleCatalog): CheckR
     if (!fs.existsSync(full)) {
       missing.push(`${m.name} → ${m.entry_file}`);
     }
+    const roots = structure.locate(m.name);
+    const entry = path.posix.normalize(m.entry_file.replace(/\\/g, '/'));
+    if (roots.length > 0 && !roots.some(root => isWithin(entry, root))) {
+      outside.push(`${m.name} → ${m.entry_file}（该模块在 ${roots.join('、')}）`);
+    }
+  }
+
+  if (outside.length > 0) {
+    return [{
+      id: 'entry_file_on_disk', category: 'traceability',
+      description: ruleDesc(ctx, 'traceability_checks', 'entry_file_on_disk'),
+      severity: 'MAJOR', status: 'FAIL',
+      details: `${outside.length} 个 entry_file 不在该模块的实际包内：${outside.join('、')}`
+        + (missing.length > 0 ? `；另有 ${missing.length} 个在磁盘上未找到：${missing.join('、')}` : ''),
+      suggestion: '把 entry_file 改成该模块自己的入口；若记录的模块位置已过期，先更正构建声明或卡片的 package_path。',
+      affected_files: [relCatalog(ctx.projectRoot)],
+    }];
   }
 
   if (missing.length === 0) {
@@ -553,7 +575,7 @@ function checkEntryFileOnDisk(ctx: CheckContext, catalog: ModuleCatalog): CheckR
       id: 'entry_file_on_disk', category: 'traceability',
       description: ruleDesc(ctx, 'traceability_checks', 'entry_file_on_disk'),
       severity: 'MAJOR', status: 'PASS',
-      details: `全部 entry_file 路径在磁盘上真实存在。`,
+      details: `全部 entry_file 路径在磁盘上真实存在，且没有落在别的包里。`,
     }];
   }
   return [{
@@ -567,13 +589,25 @@ function checkEntryFileOnDisk(ctx: CheckContext, catalog: ModuleCatalog): CheckR
 }
 
 function checkLayerMatchesPath(ctx: CheckContext, catalog: ModuleCatalog): CheckResult[] {
-  const allowed = getAllowedLayers(ctx.projectRoot);
+  const arch = loadArchitectureDsl(ctx.projectRoot);
+  if (!arch) {
+    return [{
+      id: 'layer_matches_path', category: 'traceability',
+      description: ruleDesc(ctx, 'traceability_checks', 'layer_matches_path'),
+      severity: 'MAJOR', status: 'SKIP',
+      details: `${ARCHITECTURE_UNCONFIGURED}，本项未核验。`,
+      structured: { applicability: 'not_applicable' },
+    }];
+  }
+  // 两边的层名都是工程里的顶层目录时，路径才说明归属；层名与目录名无关的工程以卡片为准。
+  const layerDirs = new Set(getOuterLayerIds(arch)
+    .filter(id => fs.statSync(path.join(ctx.projectRoot, id), { throwIfNoEntry: false })?.isDirectory()));
   const mismatches: string[] = [];
   for (const m of catalog.modules) {
-    if (!m.entry_file) continue;
+    if (!m.entry_file || !m.layer) continue;
     const norm = m.entry_file.replace(/\\/g, '/');
     const firstSeg = norm.split('/')[0];
-    if (allowed.includes(firstSeg) && firstSeg !== m.layer) {
+    if (layerDirs.has(firstSeg) && layerDirs.has(m.layer) && firstSeg !== m.layer) {
       mismatches.push(`${m.name} (layer=${m.layer}, path 前缀=${firstSeg})`);
     }
   }
@@ -583,7 +617,7 @@ function checkLayerMatchesPath(ctx: CheckContext, catalog: ModuleCatalog): Check
       id: 'layer_matches_path', category: 'traceability',
       description: ruleDesc(ctx, 'traceability_checks', 'layer_matches_path'),
       severity: 'MAJOR', status: 'PASS',
-      details: `全部 entry_file 路径前缀与 layer 一致。`,
+      details: layerDirs.size > 0 ? '按层目录存放的模块，entry_file 路径前缀与 layer 一致。' : '工程没有用层名作目录，归属以卡片的 layer 为准。',
     }];
   }
   return [{

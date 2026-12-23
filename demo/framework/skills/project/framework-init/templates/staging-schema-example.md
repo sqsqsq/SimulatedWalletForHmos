@@ -1,80 +1,62 @@
-# Init staging JSON 示例（S2 → S3 通用方式）
+# 逐项执行用的两个 JSON（S2 → S3）
 
-> **智能 UPDATE 推荐**：`plan.mode === "update"`、S2 选择 smart、且无需额外 `docWritePayload` 时，优先显式使用 `--smart-auto --materialized-adapters <list>`；该路径不写 OS 临时 staging 文件。CLI 对漏写 `--smart-auto` 的自动推断仅作兼容容错。本文件仅描述 CREATE、手动模式、或需要 `docWritePayload` 的通用 staging 方式。
+只在逐项控制、自定义目录、架构约束，或用户自己提供文档内容时使用。其它情况直接用 `--execute --smart-auto`，不产生外部临时文件。
 
-> **待补全模板**：未传 `--materialized-adapters` 时，`--emit-staging-template` 输出的 `decision.materialized_adapters` 默认为 `[]`，须用 S2 `init.materialized_adapters` 多选结果替换为非空数组，否则 preflight 阻断。推荐命令直接传入 `--materialized-adapters <list>`。
->
-> **UPDATE 预填**：`plan.mode === update` 时，emit 的 `context.configWritePayload` 由 harness 从磁盘 `framework.config.json` 预填**完整 baseline 深拷贝**（与写盘授权同源；`active_workflow` / `state_machine` / `toolchain` 等未变更字段原样保留，AI 仅可改白名单字段——t2b 会按磁盘 baseline diff 授权并拒绝越权变更）。**不得**手工把 `preferredProduct` 等 toolchain 字段写进 payload。execute 时 `decision.materialized_adapters` 为 SSOT，经 `deriveUpdateConfigWritePayload(..., decisionAdapters)` 写入 `configWritePayload.materialized_adapters`。
->
-> **context 禁止**包含 `projectRoot`、`harnessRoot`、`plan`（由 CLI `--project-root` / harness 目录注入）。
->
-> **可选 staging 元数据**：`schema_version`、`scope` 可写在 `context.json` 便于人工审计；`normalizeStagingContext` 会在 S3 前剥离，**不**进入执行上下文。
+## 1. 生成骨架
 
-## decision.json（project · schema 1.0）
+```bash
+cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
+  --scope project --project-root <repo-root> \
+  --emit-staging-template --materialized-adapters <客户端,…> [--profile <平台>]
+```
+
+stdout 是 `{ "decision": {...}, "context": {...} }`，分别存成 `decision.json` 和 `context.json`，放进 OS 临时目录 `<tmpdir>/framework-init-<stamp>/`。平台、工程名和已有配置已经填好，每个任务的动作也按 S1 的默认动作填好，只改要改的地方。
+
+## 2. decision.json
 
 ```json
 {
   "schema_version": "1.0",
   "scope": "project",
   "decision_mode": "smart",
-  "plan_generated_at": "<来自 S1 InitTaskPlan.generated_at>",
+  "plan_generated_at": "<S1 InitTaskPlan.generated_at>",
   "materialized_adapters": ["claude"],
   "tasks": [
-    { "task_id": "ensure-config", "action": "keep" },
-    { "task_id": "backfill-config", "action": "run" },
-    { "task_id": "materialize-adapter:claude", "action": "run" },
-    { "task_id": "harness-install", "action": "run" },
-    { "task_id": "run-global-phases", "action": "run" },
-    { "task_id": "write-architecture", "action": "skip" }
+    { "task_id": "ensure-config", "action": "run" },
+    { "task_id": "write-architecture", "action": "skip" },
+    { "task_id": "materialize-adapter:claude", "action": "run" }
   ]
 }
 ```
 
-## context.json（仅 S2 收集的结构化输入；结构默认由 config-builder 注入）
+- `materialized_adapters` 必须非空，并和 `context.json` 里的一致。
+- 动作只能取该任务 `allowed_actions` 里的值：新内容是 `run` / `skip`，已有文件是 `overwrite` / `keep`。
+
+## 3. context.json
 
 ```json
 {
   "materializedAdapters": ["claude"],
   "configWritePayload": {
-    "project_name": "<实例工程名>",
+    "project_name": "<工程名>",
+    "project_profile": { "name": "<平台>" },
     "materialized_adapters": ["claude"],
-    "project_profile": { "name": "hmos-app", "sub_variant": "app" },
-    "architecture": {
-      "outer_layers": [{ "id": "01-Product", "can_depend_on": [], "intra_layer_deps": "forbid" }],
-      "module_inner_layers": ["shared", "data", "domain", "presentation"],
-      "inner_dependency_direction": "upward",
-      "cross_module_exports_file": "index.ets"
-    }
+    "paths": { "features_dir": "docs/requirements" }
   }
 }
 ```
 
-勿在 payload 中写 `schema_version` / `state_machine` / `toolchain.hvigor` / 默认 `paths.*`；S3 `prepareConfigWriteForTask` 会按 profile 合成完整 `framework.config.json`。
+- 已有配置时，`configWritePayload` 是磁盘配置的完整副本，直接在上面改，没改的字段原样保留。
+- 能改的顶层字段：`project_name`、`project_profile`、`materialized_adapters`、`paths`、`architecture`、`project_scale`、`phases_disabled`、`spec`。改动其它字段会被拒绝，包括 `toolchain.preferredProduct`。
+- 用户提供的文档内容放 `docWritePayload`：`architecture_md`、`module_catalog`、`glossary_yaml`、`glossary_seed`，按 `paths` 里的位置写。没给内容时已有文件保留不动。给了内容就先备份再换；目录是这一轮才改的、新位置又已有文件时同样保留。
+- 不要写 `projectRoot`、`harnessRoot`、`plan`，它们由命令行给出。
 
-## 生成骨架命令（emit）
-
-```bash
-cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
-  --scope project \
-  --project-root <repo-root> \
-  --emit-staging-template \
-  --materialized-adapters <S2 多选结果逗号分隔>
-```
-
-将 stdout 解析为 `{ "decision": {...}, "context": {...} }`，分别写入 OS 临时目录的 `decision.json` 与 `context.json`；**不要**在 emit 时附带不存在的 `--context-file`。
-
-`--decision-file` / `--context-file` 执行时**须为绝对路径**（推荐 `<tmpdir>/framework-init-<stamp>/`）；CLI 拒绝相对路径与 `framework/harness` 内路径。
-
-补全 `decision.materialized_adapters` 后，`context.materializedAdapters` / `configWritePayload.materialized_adapters` 须与 decision **集合一致**（cross-check 在 sync 前基于 raw context 检测冲突）。
-
-## 推荐：CLI `--smart-auto`（智能 UPDATE 快捷路径）
+## 4. 执行
 
 ```bash
 cd framework/harness && npx ts-node scripts/init-orchestrate.ts \
-  --scope project \
-  --project-root <repo-root> \
-  --smart-auto \
-  --materialized-adapters claude,generic
+  --scope project --project-root <repo-root> --execute \
+  --decision-file <abs-temp-dir>/decision.json --context-file <abs-temp-dir>/context.json
 ```
 
-内部仍走同一套 preflight → `executeInitPlan`；**不**替代 S2 registry 多选纪律（须显式传 `--materialized-adapters`），且不创建外部 OS staging 目录。Agent 应显式传 `--smart-auto`；自动推断只用于兼容历史命令。
+两个文件都要用绝对路径，不能放在 `framework/harness` 里。执行完删除这个临时目录。

@@ -22,7 +22,7 @@ import { MAISON_GOAL_HEADLESS_ENV, MAISON_GOAL_MODEL_PIN_ENV, applyGoalModelPinE
 import { deleteEnvKeyCaseInsensitive, sanitizeSpawnEnv, stripTrustAnchorEnv } from './process-integrity';
 import { createDshUsageCapture, deriveInvokeUsage, type AgentInvokeUsage, type UsageCaptureMethod } from './usage-capture';
 import { extractClaudeFinalResultText, extractCursorFinalResultText, parseEnvelopeLine } from './claude-envelope';
-import { parseAdapterModelBinding, assertModelReplay, dshModelSource, dshModelHome, dshModelSourceIsHeadless, dshManagedPreflightFailure, openCodeModelHome, verifyOpenCodeModelConfig, verifyNativeModelCatalogue, nativeOpenCodeModelMismatch, assertClaudeModelRoute, modelMismatch, observedMainModel, verifyDshModelConfig, nativeDshModelMismatch, nativeCodexSessionFile, nativeCodexModelMismatch } from './adapter-model';
+import { parseAdapterModelBinding, assertModelReplay, dshForegroundPatchArgs, dshModelHome, dshManagedPreflightFailure, openCodeModelHome, verifyOpenCodeModelConfig, verifyNativeModelCatalogue, nativeOpenCodeModelMismatch, assertClaudeModelRoute, modelMismatch, observedMainModel, verifyDshModelConfig, nativeDshModelMismatch, nativeCodexSessionFile, nativeCodexModelMismatch } from './adapter-model';
 import { realProjectPath } from './project-relative-path';
 import { sha256File } from './evidence-bytes';
 import type { HandoffReference } from './session-execution-handoff';
@@ -546,14 +546,14 @@ export function withInvocationAuthorization(plan: HeadlessInvokePlan, options: A
         throw new Error('provider_authorization_unsupported: 受管执行限定需要标准 DSH headless 启动参数');
       }
       const pin = parseAdapterModelBinding('deepseek-harness', plan.modelBinding);
-      if (!pin || argv[3] !== '--patch' || argv[4] !== dshModelSource(pin)) {
+      const foreground = pin ? dshForegroundPatchArgs(pin) : [];
+      if (!pin || foreground.some((argument, index) => argv[3 + index] !== argument)) {
         throw new Error('provider_authorization_unsupported: 受管执行限定需要准确的 DSH 前台模型来源');
       }
       const subagentPatch = path.resolve(__dirname, '../../../agents/deepseek-harness/managed-subagent-model-patch.yaml');
       // The native headless profile already loads its own patch. A different source
       // can insert the same settings ID again, so disable it on both sides of that layer.
-      if (dshModelSourceIsHeadless(pin)) argv.splice(3, 2);
-      else argv.splice(3, 0, '--patch', subagentPatch);
+      if (foreground.length) argv.splice(3, 0, '--patch', subagentPatch);
       argv.splice(argv.indexOf('--json'), 0,
         ...(!readonly ? ['--patch', path.resolve(__dirname, '../../../agents/deepseek-harness/managed-author-patch.yaml')] : []),
         '--patch', subagentPatch,
@@ -839,7 +839,7 @@ export function defaultHeadlessInvokePlan(
   modelPin = pin?.value;
   if (adapterName === 'deepseek-harness') {
     const plan = attachResolvedBinary(
-      ['dsh', '--profile', 'headless', ...(pin ? ['--patch', dshModelSource(pin)] : []), '--patch',
+      ['dsh', '--profile', 'headless', ...(pin ? dshForegroundPatchArgs(pin) : []), '--patch',
         path.resolve(__dirname, '../../../agents/deepseek-harness/headless-patch.yaml'), '--json'],
       DEEPSEEK_HARNESS_BINARY_CANDIDATES,
       'dsh --profile headless --patch … (stdin)', resolvedBinary,

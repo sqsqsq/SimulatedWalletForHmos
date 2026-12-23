@@ -108,12 +108,14 @@ schema、组合约束与 fallback 以 [`adapter-schema.yaml`](./adapter-schema.y
 
 ## Init Skill：编排流（framework-init · S1–S4）
 
-项目级 **`/framework-init`** 不再逐步 Q1=y；流程为：
+项目级 **`/framework-init`** 的流程：
 
-1. **S1** — `init-orchestrate.ts --scope project` 只读产出 `InitTaskPlan`
-2. **S2** — `init.task_plan` + `init.materialized_adapters` + `init.task_decision`（手动）
-3. **S3** — `--execute --decision-file` + `context.json`（OS 临时目录绝对路径；含 `configWritePayload`）→ preflight + `executeInitPlan`
+1. **S1** — `init-orchestrate.ts --scope project` 只读产出 `InitTaskPlan`：采用的平台和工程名、`changes`（会改动的文件）、`questions`（必须由用户回答的事）
+2. **S2** — 说明改动，只问 `questions` 里列出的。平台、客户端已经定过的沿用
+3. **S3** — `--execute --smart-auto`：没有差异的跳过，会盖掉用户内容的保持原样，其余照写。逐项控制、自定义目录或架构约束改用 `--decision-file` + `context.json`
 4. **S4** — `buildRunSummary(run-log)`
+
+换发布件由 `harness/scripts/init-deploy.mjs` 完成，见 [framework-init Skill](../skills/project/framework-init/SKILL.md)。
 
 个人 setup 无独立 slash：各阶段入口 `--ensure` 写 `framework.local.json`（多 adapter 时 `setup.adapter`）；feature/catalog/glossary phase 前须完成（harness-runner 在 `fallback` 时阻断）。
 
@@ -156,7 +158,7 @@ S1 探测任务表（`materialize-adapter-file:*` 驱动）必须 **逐文件** 
 | CodeAgent 实例 | `["codeagent"]`（`.cac/` 产物；Claude Code 内核，可与 claude 共存各写各目录） |
 | 其它自定义 bundle | `["generic"]`（默认 `.agents`/bridge 零配置；仅非标 bundle 根须显式配置 `paths.agent_bundle_root`） |
 
-切换/增删 adapter：UPDATE init 更新 `materialized_adapters` 并重跑物化；**旧 adapter 目录可能残留**，列给用户手工处理，不自动 `rm -rf`。
+增减 adapter：用户提出后，在 UPDATE init 里用 `--materialized-adapters` 给出完整的新清单；没有提出就沿用已登记的，不从本机装了什么推断。**减掉的 adapter 目录会留下**，列给用户手工处理，不自动 `rm -rf`。
 
 实例扩展的安装、单项启停、卸载和检视共用 [extension Skill](../skills/project/extension/SKILL.md)。
 Claude Code、Cursor、CodeAgent 可经项目的命令入口传递具名动词或自然语言。Codex、DeepSeek Harness、OpenCode 经
@@ -182,8 +184,8 @@ Claude Code、Cursor、CodeAgent 可经项目的命令入口传递具名动词�
 - **工具名**：`AskUserQuestion`（Claude-kernel 家族——claude / codeagent，同名同签名，codeagent 侧 2026-07-29 宿主实证真实渲染；见 `.claude|.cac/rules/interaction-renderer.md`）。
 - **会话规则**：`.claude/rules/interaction-renderer.md` 与 `.cac/rules/interaction-renderer.md`（同一份共享模板，各自 adapter `rules` 段下发，与入口 Markdown 同优先级）——**BLOCKER**：所有用户选择须 AskUserQuestion + portable 脚注；选项文案 SSOT 在 [confirmation-registry.yaml](../skills/reference/confirmation-registry.yaml)。
 - **slash 强约束**：各 `.claude/commands/*.md` 与 `.cac/commands/*.md` 含一句 AskUserQuestion BLOCKER，链 interaction-renderer。
-- **init BLOCKER**：framework-init S2 — `init.task_plan` / `init.materialized_adapters` / `init.task_decision`；personal — framework-initb `setup.*`。
-- **实例下发**：vendor 升级后用户自行 `/framework-init` UPDATE；check-init UPDATE 会自动 `backup_delete` 废弃的 `confirmation-ux.md` / `widget-options/`。
+- **init BLOCKER**：framework-init S2 只问 S1 `questions` 列出的 `init.project_profile` / `init.materialized_adapters` / `init.task_decision`；personal — `setup.*`。
+- **实例下发**：换发布件后由用户运行 `/framework-init` UPDATE；check-init UPDATE 会自动 `backup_delete` 废弃的 `confirmation-ux.md` / `widget-options/`。
 - **Cursor 对称**：`.cursor/rules/interaction-renderer.mdc`（AskQuestion）。
 
 ## 内部 agent（Chrys / OpenCode / Codemate 等）
@@ -205,14 +207,6 @@ DeepSeek Harness 使用 `deepseek-harness` adapter、自有 `.dsh/skills` 和共
 默认模型、环境凭据、权限覆盖和实测范围见
 [Goal runbook · DeepSeek Harness](../docs/operations/goal-mode-runbook.md#deepseek-harnessdsh)。
 独立视觉使用单独的只读 patch 与公共模型绑定；开发全权限和视觉只读的接线、锁定版本实测及限制见同节。
-
-## 工程指纹与 adapter 推测（承接 scan-project）
-
-以下为**只读启发**，不能替代用户对 `adapter_name` 的显式选定：
-
-- 存在 `.claude/commands/` → 用户可能期望 **claude** adapter。
-- 存在 `.cursor/skills/` → 可能期望 **cursor** adapter。
-- 仅有某一种入口 Markdown（由各 adapter 定义的 `agent_entry_file.target_path`）→ 记下当前文件名，切换 adapter 时避免静默覆盖。
 
 ## 新增 adapter 步骤
 

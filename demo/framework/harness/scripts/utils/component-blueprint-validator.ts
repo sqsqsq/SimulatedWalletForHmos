@@ -33,8 +33,8 @@ import { ACCEPTANCE_ID_PATTERN, inspectAcceptanceItem, inspectPerformanceItem, i
 export interface ComponentBlueprintValidationContext {
   projectRoot?: string;
   canonicalPath?: string;
-  /** Candidate DSL for pre-publication checks; never a persisted authority. */
-  architecture?: import('../../config').ArchitectureDsl;
+  /** Candidate DSL for pre-publication checks; never a persisted authority. null = the candidate has none. */
+  architecture?: import('../../config').ArchitectureDsl | null;
   /** Only a canonical reader may supply already-read authority sources. */
   sourceCache?: Map<string, unknown>;
   /** Fresh A request parsing only; never copied from a blueprint's self-declared depth. */

@@ -288,7 +288,8 @@ export interface ContractsSpec {
   version: string;
   modules: Array<{
     name: string;
-    layer: string;
+    /** 逻辑层。工程没有层规则时没有这一项，不由目录名代填。 */
+    layer?: string;
     format: string;
     change_type: string;
     package_path: string;
@@ -321,7 +322,7 @@ export interface ContractsSpec {
   }>;
   interfaces: Array<{
     module: string;
-    layer: string;
+    layer?: string;
     file: string;
     class: string;
     methods: Array<{

@@ -675,7 +675,7 @@ struct Index {
   [ ] 根目录 build-profile.json5 已注册模块
   [ ] 根目录 oh-package.json5 已添加依赖（需要时）
 
-分层完整性
+分层完整性（采用四层目录的工程；否则按工程现有目录）
   [ ] shared/ 目录及子目录已创建
   [ ] data/ 目录及子目录已创建
   [ ] domain/ 目录及子目录已创建

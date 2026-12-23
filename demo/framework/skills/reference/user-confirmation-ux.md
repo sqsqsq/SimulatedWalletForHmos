@@ -34,11 +34,11 @@
 
 ## 3. 展示模板（复制时替换 `{…}`）
 
-### 3.1 Gate（registry: `init.intra_layer_deps` 等）
+### 3.1 Gate（registry: `init.task_plan` / `spec.terminology` 等）
 
 ```text
 请选择（回复编号；支持 widget 时可直接选，同轮仍附下列编号）：
-1. {全部维持摘要 — 等价于每层「按默认」}
+1. {全部维持的摘要}
 2. 我要调整某几项（进入 matrix）
 3. 先讨论语义 / 看说明
 ```
@@ -56,14 +56,13 @@
 
 `design.formality_routing` 先读原用户用途和已验证的材料。原用户明确说用本单做设计时沿该用途，保留上游 `unspecified`。仅向用户确认仍影响范围或交付的实际缺口。
 
-### 3.3 Matrix 子菜单（逐层 / 逐行）
+### 3.3 Matrix 子菜单（逐行）
 
 ```text
-外层 {layer-id} — 请选择：
-1. 按默认（当前值：{value}）
-2. dag
-3. forbid
-4. sublayer（须 preset/磁盘已含 sublayers[]；否则 STOP，手动编辑 config 后重跑）
+{行名} — 请选择：
+1. 保持当前值（{value}）
+2. {选项 A}
+3. {选项 B}
 ```
 
 ### 3.4 Artifact + portable（registry: `spec.terminology`）
@@ -113,7 +112,7 @@ Cursor **结构化 widget 多选**上限以 `CURSOR_ASKQUESTION_MULTISELECT_MAX`
 | `adapter_catalog.length` ≤ `CURSOR_ASKQUESTION_MULTISELECT_MAX` | Widget 多选 + 同轮 portable 编号菜单 |
 | `adapter_catalog.length` > `CURSOR_ASKQUESTION_MULTISELECT_MAX` | **Portable 编号多选为主**（`1..N` 对应 S1 catalog 顺序，逗号分隔）；同轮附完整编号菜单；widget **须分页**（每页 ≤`CURSOR_ASKQUESTION_MULTISELECT_MAX`）或省略 |
 
-S1 **`InitTaskPlan.adapter_catalog[]`** 为唯一程序化候选源；registry `options` 为 label/portable 文案 SSOT（lint 排除区）。
+只在 S1 `questions` 列出它，或用户要增减客户端时使用；已经登记过的沿用。S1 **`InitTaskPlan.adapter_catalog[]`** 为唯一程序化候选源；registry `options` 为 label/portable 文案 SSOT（lint 排除区）。
 
 | registry id | widget 选项（示意） | portable | canonical |
 |-------------|---------------------|----------|-----------|
@@ -123,8 +122,8 @@ S1 **`InitTaskPlan.adapter_catalog[]`** 为唯一程序化候选源；registry `
 | registry id | widget 选项（示意） | portable | canonical |
 |-------------|---------------------|----------|-----------|
 | `setup.adapter` | 从已物化列表选 | `1` | from_materialized |
-| `init.intra_layer_deps` | 全部维持 / 调整 / 讨论 | `1`/`2`/`3` | 每层 `按默认` 或具体 enum |
-| `init.task_decision` | 覆盖 / 保留 | `1`/`2` | overwrite / keep |
+| `init.project_profile` | S1 `profile_catalog[]` 每项 | 编号 `1..N` | 平台目录名 |
+| `init.task_decision` | 保持原样 / 备份后换成新版 | `1`/`2` | keep / overwrite |
 | `catalog.staging` | y / e / s / q | `1`/`2`/`3`/`4` | 同左 |
 | `spec.terminology` | 全部 high / 逐行 / 修改 | `1`/`2`/`3` | 蓝图 `terminology_mapping` 决定的 `user_confirmed`（非 CU-bound：spec 表 `[x]`） |
 
@@ -151,7 +150,8 @@ S1 **`InitTaskPlan.adapter_catalog[]`** 为唯一程序化候选源；registry `
 
 ## 6. 反模式（BLOCKER）
 
-- ❌ init/setup matrix 选 `sublayer` 后在对话追问子层 id / members（须 preset 或磁盘 JSON 预置完整 `sublayers[]`）
+- ❌ 用户已经说明或工程里读得出来的内容再问一遍；framework-init 问 S1 `questions` 之外的事
+- ❌ 逐字段问架构约束（须先起草整套内容再确认一次）
 - ❌ 仅展示 Markdown 表让用户逐行打字，无 gate/enum
 - ❌ widget 可用却仅给表格
 - ❌ widget option 的 label/description **自造路径**或未逐字引用 registry `options`（如 `init.materialized_adapters` → [confirmation-registry.yaml](./confirmation-registry.yaml)）
@@ -223,4 +223,4 @@ assess/NEXT 是共同当前事实的展示，不授予写权或重新派工。�
 
 - Registry：[confirmation-registry.yaml](./confirmation-registry.yaml)
 - Lint：`framework/harness/scripts/check-skills-confirmation-ux.ts`
-- Init/setup 编排：`init.task_plan` + `init.task_decision` + `init.architecture_preset`（**禁止** legacy `Q1=y` / `all=y` 与 architecture 对话问卷）
+- Init 编排：只问 S1 `questions` 列出的 `init.project_profile` / `init.materialized_adapters` / `init.task_decision`；`init.task_plan`、`init.architecture_preset`、`init.project_scale` 只在用户主动提出时使用（**禁止** legacy `Q1=y` / `all=y`）

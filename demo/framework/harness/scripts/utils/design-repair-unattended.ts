@@ -50,7 +50,7 @@ import { evaluateChangeUnitCarryForward } from './change-unit-reconciliation';
 import { validateChangeUnit } from './change-unit-validator';
 import { isComponentId, parseComponentIndex, scanComponentIndex, serializeComponentIndex, type ComponentAsset } from './component-assets';
 import { publishArchitectureRevision } from './init-task-executor';
-import { clearFrameworkConfigCache, validateArchitectureDsl, catalogPath, glossaryPath, architectureMdPath, conventionsPath, componentCatalogPath, componentIndexPath, type ArchitectureDsl } from '../../config';
+import { clearFrameworkConfigCache, readArchitectureDsl, catalogPath, glossaryPath, architectureMdPath, conventionsPath, componentCatalogPath, componentIndexPath, type ArchitectureDsl } from '../../config';
 import { fingerprintBlueprintSources, prepareBlueprintDesignDraft, prepareBlueprintSourceItems } from './blueprint-discovery';
 import { blueprintSourceRefs } from './blueprint-provenance';
 import { currentScopeItems } from './blueprint-requirement-traceability';
@@ -1512,7 +1512,7 @@ function authorPrompt(input: UnattendedDesignRepairInput, draftFile: string, can
     `run ${input.runId} · ${input.feature} · ${input.phase} 的设计权威门报告了${input.requirement ? '原需求内需设计责任方处理的' : 'B1 类'}缺口。按下面的修复简报修订并重签。`,
     '',
     `草稿文件（蓝图候选；完整可写集合如下）：${draftFile}`,
-    `本次唯一可写候选集合（列表穷尽；如列有architecture.json，其内容仅为目标architecture对象）：\n${draftFiles.map(file => `- ${file}`).join('\n')}`,
+    `本次唯一可写候选集合（列表穷尽；如列有architecture.json，其内容仅为目标architecture对象；内容为 null 表示项目未启用架构约束，只有本设计已裁决采纳架构规则时才换成完整声明，否则保持 null）：\n${draftFiles.map(file => `- ${file}`).join('\n')}`,
     ...(knowledgeAssets.length ? [
       `## 原资产 writer 归位 → P1 owner reconciliation\n当前原请求已批准结论的知识归位差额由原资产 writer 与 P1 owner 按顺序处理；本次额外可写的既有知识资产（列表穷尽）：\n${knowledgeAssets.map(file => `- ${file}`).join('\n')}`,
       '先按各资产原职责和当前内容归位对应已批准稳定结论，再由P1 owner在蓝图候选中补真实、可解析的knowledge_refs。不能新建平行知识文件，不能只插无语义标记、伪造授权或改未涉及的原有结论；架构/职责变化仍须已有语义授权。不能把候选引用写成已完成或自行升CU指针；随后由原design preparation处理。',
@@ -1541,7 +1541,7 @@ function authorPrompt(input: UnattendedDesignRepairInput, draftFile: string, can
       renderGoalBrief(assembleGoalBrief(input.projectRoot, input.feature, { runId: input.runId }), { requirementInContext: true }),
       ...renderDesignAuthorityBoundary('author'),
       '设计修改仅落到前述实际准备的候选集合；不修改任何canonical文件。',
-      '架构修改须有对应 architecture_impact 决定；保留原需求、显式禁止与数据完整性。需要改变原需求/验收或缺真实授权时保持 blocker，说明具体缺口。',
+      '架构修改须有对应 architecture_impact 决定；项目未启用架构约束时，新增模块、改实际依赖或搬目录都不需要补建分层；保留原需求、显式禁止与数据完整性。需要改变原需求/验收或缺真实授权时保持 blocker，说明具体缺口。',
       '不要手算 revision、指纹或CU引用身份，框架负责重签；检查字段与质询结果不由作者填写。'] : []),
   ].join('\n');
 }
@@ -1645,7 +1645,7 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
     ...(usable.unavailable ? ['上次质询未交回可用对象，请按既有格式返回。'] : []),
     ...(input.requirement ? ['', '## 原始请求与候选一致性', input.requirement,
       renderGoalBrief(assembleGoalBrief(input.projectRoot, input.feature, { runId: input.runId }), { requirementInContext: true }),
-      ...(auxiliaryDrafts.length ? [`同时只读本事务实际候选：${auxiliaryDrafts.join('；')}。`] : []),
+      ...(auxiliaryDrafts.length ? [`同时只读本事务实际候选：${auxiliaryDrafts.join('；')}。如列有 architecture.json 且内容为 null，表示项目未启用架构约束。`] : []),
       ...renderDesignAuthorityBoundary('questioning')] : []),
   ];
   const historical = publicContext.map(entry => `${entry.label}\n${entry.content}`);
@@ -1657,6 +1657,31 @@ function questioningPrompt(input: UnattendedDesignRepairInput, draftFile: string
  * 一次无人值守 B1 修复尝试。调用方负责前提（无人值守、B1、预授权、签名未尝试过）与之后的续跑判断。
  * 取不到锁 → `not_dispatched`，不写 attempted、不调用 adapter。
  */
+/** 带授权、改的是架构规则本身的决定。新增或退役模块、改写职责都不需要规则，不能当成启用约束的依据。 */
+function decidesArchitectureRules(blueprint: BlueprintRecord | undefined): boolean {
+  return asRecords(asRecord(blueprint?.decisions_and_gaps)?.decisions).some(decision => decision.kind === 'architecture_impact'
+    && decision.status === 'decided_with_authority' && ['dependency_edge', 'move_module', 'dsl_other'].includes(String(decision.change)));
+}
+
+/**
+ * 架构候选（design-repair/architecture.json）唯一的存在条件：创建、列出、解析、比较、回放、重试和发布都看它。
+ * 事务基线的配置已有约束时从原内容开始；没有时，只有基线蓝图已带授权决定改变架构规则才给出，初值 null 表示仍不启用。
+ */
+function architectureCandidate(transaction: { baseline: string; config?: string }): { original: unknown } | undefined {
+  if (!transaction.config) return undefined;
+  const text = (value: string): string => Buffer.from(value, 'base64').toString('utf8');
+  const { architecture } = JSON.parse(text(transaction.config)) as { architecture?: unknown };
+  if (architecture !== undefined) return { original: architecture };
+  return decidesArchitectureRules(asRecord(YAML.parse(text(transaction.baseline)))) ? { original: null } : undefined;
+}
+
+/** 候选内容 → 判定用的约束。只有原配置本来没有约束时 null 才成立；其余都须是完整声明。 */
+function candidateDsl(candidate: { original: unknown }, value: unknown): ArchitectureDsl | null {
+  if (value === null && candidate.original === null) return null;
+  try { return readArchitectureDsl(value) ?? null; }
+  catch (error) { throw new AttemptFailure('architecture', (error as Error).message); }
+}
+
 export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInput): Promise<UnattendedDesignRepairResult> {
   const { projectRoot, frameworkRoot } = input;
   const target = input.designTarget ?? designRepairTarget(projectRoot, input.feature);
@@ -1777,12 +1802,14 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       && latestRepair.failed_step === 'questioning' && fs.existsSync(draftFile)) try {
       const attempted = [...transactionEvents.slice(0, transactionEvents.indexOf(latestRepair as GoalRunEvent))].reverse().find(event => event.type === 'design_authority_repair'
         && (event as Record<string, unknown>).blueprint_id === blueprintId && (event as Record<string, unknown>).stage === 'attempted') as Record<string, unknown> | undefined;
-      const priorBaseline = attempted?.handoff_context && readHandoffMaterial<{ baseline: string }>(runDir, attempted.handoff_context as HandoffReference).baseline;
+      const priorTransaction = attempted?.handoff_context
+        ? readHandoffMaterial<{ baseline: string; config?: string }>(runDir, attempted.handoff_context as HandoffReference) : undefined;
+      const priorBaseline = priorTransaction?.baseline;
       const question = repairRoleStart(transactionEvents, 'questioning');
       const saved = question && questioningOriginal(runDir, question, transactionEvents);
       const current = asRecord(YAML.parse(fs.readFileSync(draftFile, 'utf8')));
       const result = saved && current && reusableDesignQuestioning({ ...saved, projectRoot, blueprintPath: draftFile, blueprint: current });
-      const files = [draftFile, ...(input.requirement ? [architectureDraftFile, ...(changeUnitId ? [cuDraftFile] : []), ...(batchDraftFile ? [batchDraftFile] : [])] : [])];
+      const files = [draftFile, ...(priorTransaction && architectureCandidate(priorTransaction) ? [architectureDraftFile] : []), ...(input.requirement ? [...(changeUnitId ? [cuDraftFile] : []), ...(batchDraftFile ? [batchDraftFile] : [])] : [])];
       const reviewed = saved && files.slice(1).every(file => {
         const pre = saved.preSnapshot?.entries.find(entry => entry.kind === 'file' && entry.path === path.relative(projectRoot, file).replace(/\\/g, '/'));
         return !!pre && fs.existsSync(file) && pre.sha256 === sha256Hex(fs.readFileSync(file));
@@ -1818,6 +1845,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         handoff_context: { path: path.relative(runDir, file).replace(/\\/g, '/'), sha256: sha256Hex(Buffer.from(bytes)) } });
     }
     const baseline = Buffer.from(original.baseline, 'base64');
+    const architecture = architectureCandidate(original);
     const retryRestoredAuthor = restoredAuthor && priorAttempt && transactionEvents.slice(transactionEvents.indexOf(priorAttempt as GoalRunEvent) + 1)
       .some(event => event.type === 'agent_invoke_start' && event.invoke_id === restoredAuthor);
     if (!priorAttempt || retryRestoredAuthor) {
@@ -1826,7 +1854,8 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       if (resetDrafts) fs.writeFileSync(draftFile, baseline);
       if (original.cu && (resetDrafts || !fs.existsSync(cuDraftFile))) fs.writeFileSync(cuDraftFile, Buffer.from(original.cu, 'base64'));
       if (batchDraftFile && (resetDrafts || !fs.existsSync(batchDraftFile))) fs.writeFileSync(batchDraftFile, original.pendingCandidates ? Buffer.from(original.pendingCandidates, 'base64') : '[]\n');
-      if (original.config && (resetDrafts || !fs.existsSync(architectureDraftFile))) fs.writeFileSync(architectureDraftFile, JSON.stringify(JSON.parse(Buffer.from(original.config, 'base64').toString('utf8')).architecture, null, 2) + '\n');
+      if (!architecture) fs.rmSync(architectureDraftFile, { force: true });
+      else if (resetDrafts || !fs.existsSync(architectureDraftFile)) fs.writeFileSync(architectureDraftFile, JSON.stringify(architecture.original, null, 2) + '\n');
     }
     const baseDoc = YAML.parse(baseline.toString('utf8')) as BlueprintRecord;
     const publishedQuestion = publishedQuestioningBaseline(projectRoot, canonicalPath, baseDoc, family?.runs);
@@ -1843,7 +1872,6 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       bytes: Buffer.from(original.cu, 'base64'), artifactSha256: `sha256:${sha256Hex(Buffer.from(original.cu, 'base64'))}`,
       changeUnit: YAML.parse(Buffer.from(original.cu, 'base64').toString('utf8')) as ReturnType<typeof loadCanonicalChangeUnit>['changeUnit'] } : undefined;
     const configBaseline = original.config ? Buffer.from(original.config, 'base64') : undefined;
-    const originalArchitecture = configBaseline ? JSON.parse(configBaseline.toString('utf8')).architecture : undefined;
     if (batchDraftFile && !fs.existsSync(batchDraftFile)) fs.writeFileSync(batchDraftFile, original.pendingCandidates ? Buffer.from(original.pendingCandidates, 'base64') : '[]\n');
     const pendingInputs: ChangeUnitCandidateInput[] = original.pendingCandidates ? JSON.parse(Buffer.from(original.pendingCandidates, 'base64').toString('utf8')) : [];
     const pendingCandidates = pendingInputs.map(expandChangeUnitCandidate);
@@ -1853,10 +1881,11 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     const mayEditPending = (id: string) => input.brief.items.some(finding => finding.artifacts.includes(
       path.relative(projectRoot, changeUnitPath(projectRoot, blueprintId, id)).replace(/\\/g, '/')));
     const pendingDecomposition = pendingIds.size > 0 && !allChangeUnits.length && [...pendingIds].every(id => !mayEditPending(id));
-    const auxiliaryDrafts = [...(originalCu ? [cuDraftFile] : []), ...(batchDraftFile ? [batchDraftFile] : []), ...(configBaseline ? [architectureDraftFile] : [])];
+    const auxiliaryDrafts = [...(originalCu ? [cuDraftFile] : []), ...(batchDraftFile ? [batchDraftFile] : []), ...(architecture ? [architectureDraftFile] : [])];
     const authorDrafts = [draftFile, ...auxiliaryDrafts];
     const repairWorkFiles = [...authorDrafts, ...knowledgeAssets, ...(original.pendingCandidates && pendingCandidatesFile ? [pendingCandidatesFile] : [])];
-    if (configBaseline) context.architecture = JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8')) as ArchitectureDsl;
+    // 没有架构候选就是这份设计明确没有约束，不回头读别处的规则。
+    if (configBaseline) context.architecture = architecture ? candidateDsl(architecture, JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8'))) : null;
     let candidateEditsOutsideBrief = false;
     const readBatchCandidates = (): ChangeUnitCandidate[] => {
       if (!batchDraftFile) return [];
@@ -2280,7 +2309,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       const priorArchitecture = context.architecture;
       try {
         const originalArchitectureInput = saved.additionalInputs[architectureDraftFile];
-        if (originalArchitectureInput) context.architecture = JSON.parse(originalArchitectureInput) as ArchitectureDsl;
+        if (architecture) context.architecture = candidateDsl(architecture, originalArchitectureInput ? JSON.parse(originalArchitectureInput) : architecture.original);
         const doc = asRecord(YAML.parse(saved.beforeBlueprint));
         if (!doc) continue;
         const result = reusableDesignQuestioning({ ...saved, additionalInputs: {}, projectRoot, blueprintPath: draftFile, blueprint: doc });
@@ -2305,6 +2334,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
     let batchCandidates: ChangeUnitCandidate[] = [];
     let authorInputPreimage: ReturnType<typeof capturePhaseInvocationSnapshot> | undefined;
     let architectureChanged = false;
+    let proposedArchitecture: unknown;
     let questioned: BlueprintRecord = baseDoc;
     let text = '';
     let authorPreimage = structuredClone(baseDoc);
@@ -2514,17 +2544,15 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
         }
       }
       architectureChanged = false;
-      if (configBaseline) {
-        const architecture = asRecord(JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8')));
-        if (!architecture) throw new AttemptFailure('architecture', '目标 architecture 不是对象');
-        validateArchitectureDsl(architecture as unknown as ArchitectureDsl);
-        context.architecture = architecture as unknown as ArchitectureDsl;
-        architectureChanged = canon(architecture) !== canon(originalArchitecture);
-        if (architectureChanged && !asRecords(asRecord(authored.decisions_and_gaps)?.decisions).some(d => d.kind === 'architecture_impact' && d.status === 'decided_with_authority')) {
-          throw new AttemptFailure('architecture', '架构配置变化没有已裁决的 architecture_impact 依据');
-        }
-        refreshBlueprintFingerprints(authored);
+      if (architecture) {
+        proposedArchitecture = JSON.parse(fs.readFileSync(architectureDraftFile, 'utf8'));
+        context.architecture = candidateDsl(architecture, proposedArchitecture);
+        architectureChanged = canon(proposedArchitecture) !== canon(architecture.original);
+        const authorized = architecture.original === null ? decidesArchitectureRules(authored)
+          : asRecords(asRecord(authored.decisions_and_gaps)?.decisions).some(d => d.kind === 'architecture_impact' && d.status === 'decided_with_authority');
+        if (architectureChanged && !authorized) throw new AttemptFailure('architecture', '架构配置变化没有已裁决的 architecture_impact 依据');
       }
+      if (configBaseline) refreshBlueprintFingerprints(authored);
       // 派生结论只从基线派生，作者对它的改动不采信（与上方"运行时覆盖"的豁免一致）：旧结论按既有规则标 stale、保留原输入版本。
       if (Array.isArray(baseDoc.derived_results)) {
         authored.derived_results = reconcileP1DerivedResults(asRecords(baseDoc.derived_results), revision, String(authored.source_fingerprint), String(authored.decision_fingerprint));
@@ -2550,7 +2578,7 @@ export async function runUnattendedDesignRepair(input: UnattendedDesignRepairInp
       [id, sha256Hex(loadCanonicalChangeUnit(projectRoot, blueprintId, id).bytes)]));
     if (architectureChanged && !alreadyPublished) {
       if (!fs.readFileSync(configFile).equals(configBaseline!)) throw new AttemptFailure('publish', '架构配置在尝试期间被别处修改，不发布');
-      publishArchitectureRevision(projectRoot, context.architecture as unknown as Record<string, unknown>);
+      publishArchitectureRevision(projectRoot, proposedArchitecture as Record<string, unknown>);
       const writtenConfig = fs.readFileSync(configFile);
       restoreUnpublishedArchitecture = () => {
         if (!fs.readFileSync(configFile).equals(writtenConfig)) throw new Error('架构配置又被修改，不能覆盖恢复');
