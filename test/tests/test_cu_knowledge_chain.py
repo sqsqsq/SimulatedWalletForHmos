@@ -163,8 +163,12 @@ class DesignEvidence(unittest.TestCase):
               console.log(JSON.stringify({ path: entry.path, text: entry.content ?? read(entry.path) }));
             """)
             text = assembled["text"]
-            self.assertIn('knowledge-task.mjs" --project-root "."', text)
-            self.assertIn("manifest.yaml", text)
+            self.assertIn("skills/story/reference/knowledge/protocol.md", text)
+            self.assertNotIn("knowledge-task.mjs", text)
+            self.assertNotIn("knowledge/manifest.yaml", text)
+            proto_txt = (base / "skills/story/reference/knowledge/protocol.md").read_text(encoding="utf8")
+            self.assertIn('knowledge-task.mjs" --project-root "."', proto_txt)
+            self.assertIn("manifest.yaml", proto_txt)
             self.assertIn("真实调用、入参、返回和接收者", text)
             self.assertIn("外方负责建设", text)
             self.assertIn("微型单", text)

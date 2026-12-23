@@ -154,16 +154,24 @@ class InstalledKnowledge(unittest.TestCase):
             for page in pages:
                 prefix,sep,_ = page["path"].partition("/devops/base/")
                 self.assertEqual(("pkg","/devops/base/"),(prefix,sep))
-                # 按签发路径代入入口，实际打开清单并执行脚本，不用开发源兜底。
-                body=page["body"].replace("<ext>",prefix)
-                paths=re.findall(r'\x60(?:node )?"?([^"\x60\n ]+/devops/(?:knowledge/manifest\.yaml|base/hooks/shared/knowledge-task\.mjs))"?(?:\s+--project-root\s+"?[^"\x60\n]+"?)?\x60',body)
-                manifests=[root/ref for ref in paths if ref.endswith(".yaml")]
-                self.assertTrue(manifests,page["phase"])
-                for manifest in manifests:
-                    entries=yaml.safe_load(manifest.read_bytes())["entries"]
-                    self.assertTrue(all((manifest.parent/row["path"]).is_file() for row in entries if row["enabled"]))
-                if page["phase"] not in ("ut","testing"):
+                if page["phase"] == "project":
+                    # 唯一知识协议页持有 <ext> 路径与脚本入口，不用开发源兜底。
+                    body=page["body"].replace("<ext>",prefix)
+                    paths=re.findall(r'\x60(?:node )?"?([^"\x60\n ]+/devops/(?:knowledge/manifest\.yaml|base/hooks/shared/knowledge-task\.mjs))"?(?:\s+--project-root\s+"?[^"\x60\n]+"?)?\x60',body)
+                    manifests=[root/ref for ref in paths if ref.endswith(".yaml")]
+                    self.assertTrue(manifests,page["phase"])
+                    for manifest in manifests:
+                        entries=yaml.safe_load(manifest.read_bytes())["entries"]
+                        self.assertTrue(all((manifest.parent/row["path"]).is_file() for row in entries if row["enabled"]))
                     scripts.add(next(ref for ref in paths if ref.endswith(".mjs") and (root/ref).is_file()))
+                else:
+                    # 四阶段作者页去重，统一通过相对链接指向唯一协议页 protocol.md，不重复抄录 manifest/script 套话
+                    m_proto = re.search(r"\]\(([^)]+protocol\.md)\)", page["body"])
+                    self.assertIsNotNone(m_proto, f"{page['phase']} 缺少指向 protocol.md 的链接")
+                    resolved_proto = ((root / page["path"]).parent / m_proto.group(1)).resolve()
+                    self.assertTrue(resolved_proto.samefile(root / protocol), f"{page['phase']} 链接未落到当前安装 protocol.md")
+                    self.assertNotIn("knowledge/manifest.yaml", page["body"], f"{page['phase']} 不得重复抄录清单套话")
+                    self.assertNotIn("knowledge-task.mjs", page["body"], f"{page['phase']} 不得重复抄录脚本套话")
             self.assertEqual(1,len(scripts))
             script=scripts.pop()
             def query():
@@ -313,6 +321,8 @@ class InstalledKnowledge(unittest.TestCase):
             consumer(root)
             proto_text = (root / "doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md").read_text(encoding="utf8")
             self.assertIn("不向只读或独核角色授予写入权限", proto_text)
+            self.assertIn("sameExtensionVerifierKnowledge", proto_text)
+            self.assertIn("严禁把命中路径列表直接冒充", proto_text)
             self.assertIn("knowledge_findings", proto_text)
             self.assertIn("knowledge_evidence", proto_text)
             self.assertIn("review.defects", proto_text)
