@@ -1,9 +1,311 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAuthorizedPath, sha256Hex } from '../../../../hooks/shared/paths.mjs';
-import { markdownLinks, maskNonVisibleLines } from '../../../../hooks/shared/markdown-links.mjs';
+import { markdownLinks, markdownTarget, maskNonVisibleLines } from '../../../../hooks/shared/markdown-links.mjs';
 import { parseDocument, storySections, placeholderProblems, pendingChapters } from './story-doc.mjs';
 import { validateDraftFigureSources, validateDraftFigureSourcesInMemory } from './figures.mjs';
+
+const normPosix = p => String(p ?? '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+const comparablePath = p => (process.platform === 'win32' ? p.toLowerCase() : p);
+const withinPosixDir = (fileRel, dirRel) => {
+  const f = comparablePath(normPosix(fileRel));
+  const d = comparablePath(normPosix(dirRel));
+  if (!d || d === '.') return Boolean(f && !f.startsWith('..'));
+  return f === d || f.startsWith(`${d}/`);
+};
+
+function shortHexSha(sha) {
+  const clean = String(sha ?? '').replace(/^sha256:/i, '').trim().toLowerCase();
+  return /^[0-9a-f]{64}$/.test(clean) ? clean : '';
+}
+
+function textMentionsSha(text, sha) {
+  const clean = String(sha ?? '').replace(/^sha256:/i, '').trim().toLowerCase();
+  return Boolean(clean.length >= 12 && String(text ?? '').toLowerCase().includes(clean.slice(0, 12)));
+}
+
+function extractSvgReferences(raw) {
+  const refs = [];
+  for (const m of raw.matchAll(/\b(?:xlink:)?href\s*=\s*["']([^"']+)["']/gi)) refs.push(m[1].trim());
+  for (const m of raw.matchAll(/<image\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) refs.push(m[1].trim());
+  for (const m of raw.matchAll(/url\(\s*["']?([^"')]+?)["']?\s*\)/gi)) refs.push(m[1].trim());
+  for (const m of raw.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/gi)) refs.push(m[1].trim());
+  return refs.filter(Boolean);
+}
+
+/**
+ * 纯内存 SVG 结构、安全与交付范围引用校验（零外部子进程）：
+ * - 允许片内 `#fragment`、合法白名单位图 `data:image/(png|jpeg|jpg|webp|gif);base64,` 与交付范围内声明的同版相对资源；
+ * - 硬拒 `<script>`、`on*` 事件、`javascript:`、`data:image/svg+xml`、外链与越界引用。
+ */
+export function checkSvgInMemory(relPath, text, { storyDir = '', providedFiles = null } = {}) {
+  const problems = [];
+  const raw = String(text ?? '');
+  if (!/<svg\b/i.test(raw)) {
+    problems.push(`SVG 资源 ${relPath} 缺少 <svg> 根元素`);
+    return problems;
+  }
+  if (!/xmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/i.test(raw)) {
+    problems.push(`SVG 资源 ${relPath} 缺少标准 SVG 命名空间声明`);
+  }
+  const vb = /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(raw);
+  if (!vb) {
+    problems.push(`SVG 资源 ${relPath} 缺少 viewBox 属性`);
+  } else {
+    const nums = vb[1].trim().split(/[\s,]+/).map(Number);
+    if (nums.length !== 4 || nums.some(n => !Number.isFinite(n)) || nums[2] <= 0 || nums[3] <= 0) {
+      problems.push(`SVG 资源 ${relPath} 的 viewBox 宽高须为正数`);
+    }
+  }
+  if (/<script\b/i.test(raw) || /\bon[a-z]{2,}\s*=/i.test(raw) || /javascript:/i.test(raw)) {
+    problems.push(`SVG 资源 ${relPath} 含有禁止的脚本或事件处理器`);
+  }
+
+  const svgDir = path.posix.dirname(normPosix(relPath));
+  const seenRefs = new Set();
+  for (const ref of extractSvgReferences(raw)) {
+    if (seenRefs.has(ref)) continue;
+    seenRefs.add(ref);
+    if (ref.startsWith('#')) continue;
+    if (/^(?:https?:|ftp:|file:|\/\/)/i.test(ref)) {
+      problems.push(`SVG 资源 ${relPath} 含有禁止的外部网络或协议引用：${ref}`);
+      continue;
+    }
+    if (/^javascript:/i.test(ref)) {
+      problems.push(`SVG 资源 ${relPath} 含有禁止的脚本引用：${ref}`);
+      continue;
+    }
+    if (/^data:/i.test(ref)) {
+      if (/^data:\s*image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(ref)) continue;
+      problems.push(`SVG 资源 ${relPath} 含有不受支持的 data URI 引用`);
+      continue;
+    }
+    const filePart = ref.split(/[?#]/, 1)[0];
+    let decoded;
+    try {
+      decoded = decodeURIComponent(filePart);
+    } catch {
+      problems.push(`SVG 资源 ${relPath} 引用路径无法解码：${ref}`);
+      continue;
+    }
+    if (!decoded || decoded.startsWith('/') || /^[A-Za-z]:/.test(decoded)) {
+      problems.push(`SVG 资源 ${relPath} 外部依赖必须为交付范围内相对路径：${ref}`);
+      continue;
+    }
+    const joined = normPosix(path.posix.normalize(svgDir && svgDir !== '.' ? `${svgDir}/${decoded}` : decoded));
+    if (!joined || joined === '..' || joined.startsWith('../') || (storyDir && !withinPosixDir(joined, storyDir))) {
+      problems.push(`SVG 资源 ${relPath} 引用了越出当前交付范围（${storyDir || 'AR'}）的资源：${ref}（解析为 ${joined}）`);
+      continue;
+    }
+    if (providedFiles && !providedFiles.has(joined)) {
+      problems.push(`SVG 资源 ${relPath} 引用的相对依赖未随本次交付声明或不可读：${ref}（${joined}）`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * 纯内存派生已签物化材料组、签入材料图与出版来源的定位及正文/附录去向账本（零工作区读盘）。
+ * 供 story-tool.mjs 与 story-validate.mjs 共用。
+ */
+export function deriveMaterialLedger({
+  storyPath = 'AR/story.md',
+  storyText = null,
+  materializations = [],
+  requests = [],
+  providedFiles = new Map(),
+} = {}) {
+  const normStory = normPosix(storyPath || 'AR/story.md');
+  const storyDir = path.posix.dirname(normStory);
+  const byComp = new Map();
+  for (const [k, v] of providedFiles.entries()) {
+    const nk = normPosix(k);
+    const buf = Buffer.isBuffer(v) ? v : Buffer.from(String(v ?? ''), 'utf8');
+    byComp.set(comparablePath(nk), { rel: nk, bytes: buf, sha256: sha256Hex(buf) });
+  }
+  const relLink = (targetRel) => {
+    const clean = normPosix(String(targetRel ?? '').split('#', 1)[0]);
+    if (!clean) return '';
+    const r = path.posix.relative(storyDir || '.', clean);
+    return markdownTarget(r || path.posix.basename(clean));
+  };
+  const statusOf = (p) => {
+    const clean = normPosix(String(p ?? '').split('#', 1)[0]);
+    const hit = clean ? byComp.get(comparablePath(clean)) : null;
+    return hit
+      ? { path: clean, verified_in_input: true, sha256: hit.sha256, rel_link: relLink(clean), status: `verified_in_input (${hit.sha256.slice(0, 12)})` }
+      : { path: clean, verified_in_input: false, sha256: null, rel_link: null, status: 'unverified_not_in_input' };
+  };
+
+  let storyRefs = null;
+  if (storyText !== null) {
+    const doc = parseDocument(String(storyText));
+    const sections = storySections(doc.text);
+    const appendix = sections.find(s => s.chapterId === '10-appendix') ?? (sections.length === 10 ? sections[9] : null);
+    const collect = (rawText) => {
+      const sub = parseDocument(String(rawText ?? ''));
+      const masked = maskNonVisibleLines(sub.lines, sub.fenced, { maskInlineCode: true });
+      const all = new Set();
+      const linkedShas = new Set();
+      for (let i = 0; i < masked.length; i++) {
+        if (sub.fenced.has(i)) continue;
+        for (const link of markdownLinks(masked[i]).links) {
+          const dec = decodeLinkPath(link.target);
+          if (dec.external || dec.invalid || !dec.path || path.isAbsolute(dec.path) || /^[A-Za-z]:/.test(dec.path)) continue;
+          const resolved = normPosix(storyDir && storyDir !== '.'
+            ? path.posix.normalize(`${storyDir}/${dec.path.replace(/\\/g, '/')}`)
+            : path.posix.normalize(dec.path.replace(/\\/g, '/')));
+          if (!resolved || resolved === '..' || resolved.startsWith('../')) continue;
+          const ck = comparablePath(resolved);
+          all.add(ck);
+          const provided = byComp.get(ck);
+          if (provided) linkedShas.add(provided.sha256);
+        }
+      }
+      const plain = maskNonVisibleLines(sub.lines, sub.fenced, { maskInlineCode: false }).join('\n');
+      return { all, linkedShas, plain };
+    };
+    storyRefs = {
+      full: collect(doc.text),
+      appendix: appendix ? collect(appendix.text) : { all: new Set(), linkedShas: new Set(), plain: '' },
+    };
+  }
+
+  const groupsMap = new Map();
+  const images = [];
+  const seenImages = new Set();
+  const pushImage = (img, originGroup, sourceManifestRel) => {
+    const clean = normPosix(String(img?.path ?? '').split('#', 1)[0]);
+    if (!clean) return;
+    const rawSha = img?.sha256 ? String(img.sha256) : '';
+    const key = `${comparablePath(clean)}|${rawSha}`;
+    if (seenImages.has(key)) return;
+    seenImages.add(key);
+    const st = statusOf(clean);
+    const effSha = rawSha || st.sha256 || null;
+    const hexSha = shortHexSha(effSha);
+    const entry = {
+      source: String(img?.source ?? path.posix.basename(clean)),
+      path: clean,
+      sha256: effSha,
+      has_definite_identity: Boolean(clean && hexSha),
+      origin_group: originGroup,
+      source_manifest_rel: sourceManifestRel || null,
+      verified_in_input: st.verified_in_input,
+      rel_link: st.rel_link,
+      status: st.status,
+    };
+    if (storyRefs) {
+      const byExactPath = storyRefs.full.all.has(comparablePath(clean));
+      const byExactCopySha = Boolean(hexSha && storyRefs.full.linkedShas.has(hexSha));
+      const refInStory = byExactPath || byExactCopySha;
+      const inAppendix = storyRefs.appendix.all.has(comparablePath(clean))
+        || storyRefs.appendix.plain.includes(clean)
+        || textMentionsSha(storyRefs.appendix.plain, effSha);
+      entry.referenced_in_story = refInStory;
+      entry.appendix_noted = inAppendix;
+      entry.disposition = refInStory ? 'referenced_in_story' : (inAppendix ? 'appendix_noted' : 'pending_disposition');
+    }
+    images.push(entry);
+  };
+
+  for (const mEntry of materializations) {
+    const mat = mEntry?.doc;
+    if (!mat || !Array.isArray(mat.items)) continue;
+    for (const it of mat.items) {
+      const orig = it?.origin ?? {};
+      const ref = normPosix(String(it?.source_ref ?? ''));
+      const originName = String(orig.name ?? (ref ? path.posix.basename(ref) : it?.item_id ?? ''));
+      const originSha = String(orig.sha256 ?? it?.source_sha256 ?? '');
+      const gKey = `${originName}|${originSha}`;
+      const grp = groupsMap.get(gKey) ?? {
+        origin_name: originName,
+        origin_sha256: originSha || null,
+        source_manifest_rel: mEntry.rel || null,
+        revisions: [],
+        total_parts: orig.total_parts ? Number(orig.total_parts) : null,
+        received_parts: [],
+        missing_parts: [],
+        readable_refs: [],
+        images: [],
+      };
+      if (it?.source_revision && !grp.revisions.includes(String(it.source_revision))) {
+        grp.revisions.push(String(it.source_revision));
+      }
+      if (ref) {
+        const st = statusOf(ref);
+        grp.readable_refs.push({
+          item_id: String(it?.item_id ?? ''),
+          part: orig.part ? Number(orig.part) : null,
+          source_sha256: it?.source_sha256 ? String(it.source_sha256) : st.sha256,
+          ...st,
+        });
+        if (orig.part && orig.total_parts) {
+          if (st.verified_in_input) grp.received_parts.push(Number(orig.part));
+          else grp.missing_parts.push(Number(orig.part));
+        }
+      }
+      for (const img of orig.images ?? []) {
+        pushImage(img, originName, mEntry.rel);
+        if (img?.path) grp.images.push(normPosix(img.path));
+      }
+      groupsMap.set(gKey, grp);
+    }
+    for (const img of Array.isArray(mat.standalone_images) ? mat.standalone_images : []) {
+      pushImage(img, 'standalone_images', mEntry.rel);
+    }
+  }
+
+  const publicationSources = [];
+  for (const rEntry of requests) {
+    const req = rEntry?.doc;
+    for (const ps of req?.external_source?.publication_sources ?? []) {
+      const rawPath = typeof ps === 'string' ? ps : ps?.path;
+      const clean = normPosix(String(rawPath ?? '').split('#', 1)[0]);
+      if (!clean) continue;
+      const st = statusOf(clean);
+      const sha = (typeof ps === 'object' && ps?.sha256) ? String(ps.sha256) : st.sha256;
+      const item = { path: clean, sha256: sha, verified_in_input: st.verified_in_input, rel_link: st.rel_link, status: st.status };
+      if (storyRefs) {
+        const hexSha = shortHexSha(sha);
+        item.referenced_in_story = storyRefs.full.all.has(comparablePath(clean)) || Boolean(hexSha && storyRefs.full.linkedShas.has(hexSha));
+        item.appendix_noted = storyRefs.appendix.all.has(comparablePath(clean))
+          || storyRefs.appendix.plain.includes(clean)
+          || textMentionsSha(storyRefs.appendix.plain, sha);
+      }
+      publicationSources.push(item);
+      if (/\.(?:png|jpe?g|webp|gif|bmp|svg)$/i.test(clean)) {
+        pushImage({ source: path.posix.basename(clean), path: clean, sha256: sha }, 'publication_sources', rEntry.rel);
+      }
+    }
+  }
+
+  const groups = [...groupsMap.values()].map((grp) => {
+    const out = {
+      ...grp,
+      tail_missing: Boolean(grp.total_parts && grp.missing_parts.includes(grp.total_parts)),
+    };
+    if (storyRefs) {
+      const linked = grp.readable_refs.some(r => storyRefs.appendix.all.has(comparablePath(r.path)));
+      const mentionedWithSha = Boolean(
+        grp.origin_name && storyRefs.appendix.plain.includes(grp.origin_name)
+        && (textMentionsSha(storyRefs.appendix.plain, grp.origin_sha256)
+          || grp.readable_refs.some(r => textMentionsSha(storyRefs.appendix.plain, r.source_sha256))),
+      );
+      out.appendix_linked = linked;
+      out.appendix_accounted = linked || mentionedWithSha;
+    }
+    return out;
+  });
+
+  return {
+    groups,
+    images,
+    publication_sources: publicationSources,
+    unaccounted_groups: storyRefs ? groups.filter(g => !g.appendix_accounted).map(g => g.origin_name) : [],
+    unaccounted_images: storyRefs ? images.filter(img => img.disposition === 'pending_disposition').map(img => img.path) : [],
+  };
+}
 
 function escapeRegex(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

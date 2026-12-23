@@ -14,7 +14,7 @@ function classifyKnowledgeIssue(targetPath, error) {
   return { path: targetPath, code: 'knowledge_unavailable', category: error?.category ?? 'content', message: error.message };
 }
 
-export function listKnowledge(projectRoot, subject) {
+export function listKnowledge(projectRoot) {
   const root = extensionRoot(projectRoot);
   const manifest = relDisplay(projectRoot, path.join(root, BIZ_KNOWLEDGE_MANIFEST));
   const result = { manifest_path: manifest, enabled: [], disabled: [], issues: [] };

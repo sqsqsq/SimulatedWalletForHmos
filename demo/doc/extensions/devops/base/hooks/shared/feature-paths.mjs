@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { featureIdentity } from './framework-access.mjs';
 import {
-  CU_PREFIX, isSystemRequirement, isValidFeatureId, readConfig, relDisplay, resolveAuthorizedPath,
+  CU_PREFIX, isSystemRequirement, isValidFeatureId, readConfig, resolveAuthorizedPath,
 } from './paths.mjs';
 
 /**
@@ -27,28 +27,6 @@ export function featureRoot(projectRoot, feature) {
     throw new Error(`Feature ${feature} 的原生身份认不出${why ? `（${why}）` : ''}`);
   }
   return ident.dir;
-}
-
-/**
- * 解析本次实际业务根与读写边界：将实际业务根（受管 `output_root` / `material_dir` 或独立 Feature 目录）与原单号分开。
- * 直接微型单可落在请求报告下，不强拼 Feature 目录；所有结果均经 `resolveAuthorizedPath` 校验防逃逸。
- */
-export function resolveBusinessRoot(projectRoot, { feature = null, outputRoot = null, materialDir = null, allowedRoots = null } = {}) {
-  const root = path.resolve(projectRoot || '.');
-  const bounds = allowedRoots?.length ? allowedRoots : [root];
-  if (materialDir) {
-    const abs = resolveAuthorizedPath(root, bounds, materialDir);
-    return { root, kind: 'material_dir', feature: feature || null, businessRoot: abs, businessRel: relDisplay(root, abs) };
-  }
-  if (outputRoot) {
-    const abs = resolveAuthorizedPath(root, bounds, outputRoot);
-    return { root, kind: 'output_root', feature: feature || null, businessRoot: abs, businessRel: relDisplay(root, abs) };
-  }
-  if (!isValidFeatureId(feature)) {
-    throw new Error(`无效需求编号「${feature ?? ''}」：请提供合法单号或显式 outputRoot / materialDir`);
-  }
-  const abs = resolveAuthorizedPath(root, bounds, featureRoot(root, feature));
-  return { root, kind: 'feature', feature, businessRoot: abs, businessRel: relDisplay(root, abs) };
 }
 
 /**
@@ -119,7 +97,7 @@ export function resolveProjectPaths(projectRoot, feature, { outputRoot = null } 
   const featDir = outputRoot
     ? resolveAuthorizedPath(root, [root], outputRoot)
     : featureRoot(root, feature);
-  const fRel = relDisplay(root, featDir);
+  const fRel = path.relative(root, featDir).split(path.sep).join('/');
   const srcDir = path.join(featDir, 'AR', 'story-src');
   return {
     root, feature, source: isSystemRequirement(feature) ? 'system' : 'local', featuresDir, extensionDir,
@@ -128,7 +106,6 @@ export function resolveProjectPaths(projectRoot, feature, { outputRoot = null } 
     inboxDir: path.join(featDir, 'inbox'), inboxReadmePath: path.join(featDir, 'inbox', 'README.md'),
     legacyFlowPath: path.join(srcDir, 'story-flow.json'), legacyFlowRel: `${fRel}/AR/story-src/story-flow.json`,
     materialsPath: path.join(srcDir, 'materials.json'), materialsRel: `${fRel}/AR/story-src/materials.json`,
-    fetchedPath: path.join(srcDir, 'fetched.json'), fetchedRel: `${fRel}/AR/story-src/fetched.json`,
     materializationPath: path.join(featDir, 'blueprint', 'requirement-source-materialization.json'),
     blueprintPath: path.join(featDir, 'blueprint', 'component-blueprint.yaml'),
     reviewProjectionPath: path.join(featDir, 'blueprint', 'component-blueprint.review.md'),

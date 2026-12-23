@@ -1,7 +1,7 @@
 schema_version: "2.0"
 kind: plugin
 name: devops
-version: "2.0.10-rc.8"
+version: "2.0.10-rc.9"
 description: Story 独立操作、三类知识路由与 Maison 3.1 原生设计生命周期扩展插件
 provides:
   skills:
@@ -11,7 +11,7 @@ bindings:
     at: project.entry@1
     kind: knowledge
     ref: base/hooks/shared/story-update-entry.md
-    summary: "开发或更新一张需求单，先查原运行。首次绑定前按已装 Story 的材料确认段取件盘点，已有本轮答复直接用。完整开发继续原请求，只有单独取件才到此结束。"
+    summary: "开发或更新一张需求单，先查原请求与运行。新开发直接走宿主原生受理，遇材料待确认按已装 Story 材料确认段盘点问答后继续原请求；既有单更新与独立操作按已装 Story 对应入口办理，只做所托终点。"
     enabled_by_default: true
     required: true
   project-knowledge-entry:

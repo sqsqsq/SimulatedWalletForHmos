@@ -13,10 +13,12 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   atomicWriteJson, CU_PREFIX, isSystemRequirement, isValidFeatureId, plainFeatureRoot,
-  relDisplay, resolveAuthorizedPath, sha256Hex,
+  readConfig, relDisplay, resolveAuthorizedPath, sha256Hex,
 } from '../shared/paths.mjs';
 import { acquire, readBatch } from '../../skills/story/scripts/core/material-batch.mjs';
-import { IMG_EXTS, runDocxSvg } from '../../skills/story/scripts/core/material-inventory.mjs';
+import {
+  DIRECT, IMG_EXTS, detectGeneratedArtifact, readMaterialManifest, runDocxSvg, validateSelectionDecision,
+} from '../../skills/story/scripts/core/material-inventory.mjs';
 
 const MAX_READABLE_BYTES = 262144; // 256 KiB 单件可读正文上限
 const REASON_RE = /^[a-z][a-z0-9_-]{0,63}$/;
@@ -62,8 +64,47 @@ function makeStableItemId(item, index, used) {
   return id;
 }
 
-/** 严格区分显式独立目录（local:）、系统单（AR*）与普通本地单；拒绝 CU 编码冒充外部定位符。 */
-function resolveAcquireSource(ctx, projectRoot) {
+/** 反查本地路径是否正好指向 `<features_dir>/<id>` 或 `<features_dir>/<id>/inbox` 单据目录别名。 */
+function matchTicketDirAlias(projectRoot, absTarget) {
+  const cfgRel = readConfig(projectRoot)?.paths?.features_dir;
+  const dirRel = typeof cfgRel === 'string' && cfgRel.trim() ? cfgRel.trim() : 'doc/features';
+  const featBaseAbs = resolveAuthorizedPath(projectRoot, [projectRoot], path.join(projectRoot, ...dirRel.split(/[\\/]/).filter(Boolean)));
+  const norm = p => (process.platform === 'win32' ? p.toLowerCase() : p);
+  const relLower = posix(path.relative(norm(featBaseAbs), norm(absTarget)));
+  if (!relLower || relLower === '.' || relLower.startsWith('..') || path.isAbsolute(relLower)) return null;
+  const segs = relLower.split('/').filter(Boolean);
+  if (segs.length !== 1 && !(segs.length === 2 && segs[1] === 'inbox')) return null;
+  const ticketDirAbs = segs.length === 2 ? path.dirname(absTarget) : absTarget;
+  const id = path.basename(ticketDirAbs);
+  if (!isValidFeatureId(id) || id.startsWith(CU_PREFIX)) return null;
+  return { id, featureRoot: plainFeatureRoot(projectRoot, id) };
+}
+
+/** 核实本地单目录存在真实单据痕迹（inbox/、materials.json、AR/detail.json 或非插件生成 DIRECT 原稿）。 */
+function hasLocalTicketTrace(fRoot) {
+  const st = fs.lstatSync(fRoot, { throwIfNoEntry: false });
+  if (!st || st.isSymbolicLink() || !st.isDirectory()) return false;
+  const inboxSt = fs.lstatSync(path.join(fRoot, 'inbox'), { throwIfNoEntry: false });
+  if (inboxSt && !inboxSt.isSymbolicLink() && inboxSt.isDirectory()) return true;
+  if (fs.existsSync(path.join(fRoot, 'AR', 'story-src', 'materials.json'))) return true;
+  const detailSt = fs.lstatSync(path.join(fRoot, 'AR', 'detail.json'), { throwIfNoEntry: false });
+  if (detailSt && !detailSt.isSymbolicLink() && detailSt.isFile()) return true;
+  let manifest = null;
+  try { manifest = readMaterialManifest(fRoot); } catch { manifest = null; }
+  for (const rel of Object.keys(DIRECT)) {
+    const full = path.join(fRoot, ...rel.split('/'));
+    const dSt = fs.lstatSync(full, { throwIfNoEntry: false });
+    if (!dSt || dSt.isSymbolicLink() || !dSt.isFile()) continue;
+    try {
+      const buf = fs.readFileSync(full);
+      if (!detectGeneratedArtifact(buf, manifest)) return true;
+    } catch { /* 忽略不可读文件 */ }
+  }
+  return false;
+}
+
+/** 严格区分显式独立目录（local:）、系统单（AR*）与普通本地单；拒绝 CU 编码与单目录别名绕过。 */
+function resolveAcquireSource(ctx, projectRoot, reqIdentity = null) {
   const locator = String(ctx?.locator ?? '').trim();
   const blueprintId = String(ctx?.blueprint_id ?? '').trim();
   if (!locator) {
@@ -72,6 +113,24 @@ function resolveAcquireSource(ctx, projectRoot) {
   if (locator.startsWith('local:')) {
     const rel = locator.slice('local:'.length).trim();
     const abs = resolveAuthorizedPath(projectRoot, [projectRoot], rel);
+    if (reqIdentity?.source_only !== true) {
+      const alias = matchTicketDirAlias(projectRoot, abs);
+      if (alias) {
+        const isSys = isSystemRequirement(alias.id);
+        return {
+          source: {
+            sourceKind: isSys ? 'system_ticket' : 'local_ticket',
+            projectRoot,
+            feature: alias.id,
+            locator,
+            kind: isSys ? 'system' : 'local',
+            featureRoot: alias.featureRoot,
+            allowNetwork: false,
+            normalizedFromLocalAlias: true,
+          },
+        };
+      }
+    }
     return {
       source: {
         sourceKind: 'explicit_dir',
@@ -103,9 +162,7 @@ function resolveAcquireSource(ctx, projectRoot) {
   }
   if (isValidFeatureId(locator)) {
     const fRoot = plainFeatureRoot(projectRoot, locator);
-    const inboxDir = path.join(fRoot, 'inbox');
-    const materialsPath = path.join(fRoot, 'AR', 'story-src', 'materials.json');
-    if (fs.existsSync(inboxDir) || fs.existsSync(materialsPath)) {
+    if (hasLocalTicketTrace(fRoot)) {
       return {
         source: {
           sourceKind: 'local_ticket',
@@ -175,8 +232,10 @@ function buildExcludedMatcher(sel) {
   const ids = new Set();
   const addEntry = (ent) => {
     if (!ent) return;
-    const p = posix(String(ent.path ?? '').trim()).replace(/^inbox\//, '');
     const kind = ent.kind ?? (ent.from_receipt ? 'system' : null);
+    const p = kind === 'direct'
+      ? posix(String(ent.path ?? '').trim()).replace(/^\.\//, '')
+      : posix(String(ent.path ?? '').trim()).replace(/^inbox\//, '');
     if (p && kind) scopedKeys.add(`${kind}:${p}`);
     else if (p) scopedKeys.add(`any:${p}`);
     if (ent.id) ids.add(String(ent.id));
@@ -189,13 +248,30 @@ function buildExcludedMatcher(sel) {
     size: scopedKeys.size + ids.size,
     has(item) {
       if (!item) return false;
-      const p = posix(String(item.path ?? item.origin ?? '').trim()).replace(/^inbox\//, '');
-      const kind = (item.from_receipt || item.kind === 'system') ? 'system' : 'local';
+      const kind = item.kind ?? (item.from_receipt ? 'system' : 'local');
+      const p = kind === 'direct'
+        ? posix(String(item.path ?? item.origin ?? '').trim()).replace(/^\.\//, '')
+        : posix(String(item.path ?? item.origin ?? '').trim()).replace(/^inbox\//, '');
       if (item.id && ids.has(String(item.id))) return true;
       if (p && (scopedKeys.has(`${kind}:${p}`) || scopedKeys.has(`any:${p}`))) return true;
       return false;
     },
   };
+}
+
+function normalizeReviewRelKey(rv, rvRel, featureRoot, projectRoot) {
+  const featRel = posix(relDisplay(projectRoot, featureRoot));
+  let raw = posix(String(rv?.origin ?? '').trim());
+  if (!raw) {
+    raw = posix(String(rvRel ?? '').trim()).replace(/^\.\//, '');
+    if (featRel && raw.startsWith(`${featRel}/`)) raw = raw.slice(featRel.length + 1);
+    raw = raw.replace(/^inbox\/review\//, '').replace(/^inbox\//, '').replace(/^reviews\//, '');
+  }
+  const norm = path.posix.normalize(raw).replace(/^\/+/, '').replace(/^\.\//, '');
+  if (!norm || norm === '.' || norm === '..' || norm.startsWith('../') || /^[A-Za-z]:/.test(norm)) {
+    return null;
+  }
+  return norm;
 }
 
 /**
@@ -206,7 +282,7 @@ function buildExcludedMatcher(sel) {
  */
 function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdentity) {
   if (source.sourceKind === 'explicit_dir') return { mode: 'direct_acquire' };
-  if (source.sourceKind === 'system_ticket' && reqIdentity?.source_only === true) {
+  if (source.sourceKind === 'system_ticket' && reqIdentity?.source_only === true && source.allowNetwork !== false) {
     return { mode: 'direct_acquire' };
   }
 
@@ -223,18 +299,25 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
     ? manifest.notes.source_selection
     : null;
 
-  if (!sel) {
+  if (!sel || !validateSelectionDecision(sel.decision).ok) {
     return {
       error: makeWaiting(
         'source_selection_required',
         source.sourceKind === 'system_ticket'
-          ? `需求单 ${source.feature} 尚未完成本轮材料取件与范围确认，未直接发起外部拉取；请先运行 story-cli init/import 完成本轮确认。`
-          : `本地单 ${source.feature} 尚未完成本轮材料盘点与确认，未扫描整目录；请先运行 story-cli status/import 确认本次范围。`,
+          ? `需求单 ${source.feature} 尚未完成本轮材料盘点与用户确认，未直接发起外部拉取；请先执行材料盘点、向用户展示确认选项并登记本轮选择。`
+          : `本地单 ${source.feature} 尚未完成本轮材料盘点与用户确认，未扫描整目录；请先执行材料盘点、向用户展示确认选项并登记本轮选择。`,
       ),
     };
   }
 
-  const sameLocator = sel.locator === source.locator;
+  const selAlias = typeof sel.locator === 'string' && sel.locator.startsWith('local:')
+    ? (() => {
+      try { return matchTicketDirAlias(projectRoot, resolveAuthorizedPath(projectRoot, [projectRoot], sel.locator.slice('local:'.length).trim())); } catch { return null; }
+    })()
+    : null;
+  const sameLocator = sel.locator === source.locator
+    || (Boolean(source.normalizedFromLocalAlias) && sel.locator === source.feature)
+    || Boolean(selAlias && selAlias.id === source.feature);
   const exactSession = Boolean(reqIdentity?.session_ref && sel.session_ref === reqIdentity.session_ref);
   const exactUser = Boolean(reqIdentity?.user_id && sel.user_id === reqIdentity.user_id);
   if (!exactSession || !exactUser || !sameLocator) {
@@ -257,7 +340,7 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
   }
 
   const batchMeta = {
-    mode: source.kind === 'system' ? 'system' : 'local',
+    mode: (source.kind === 'system' && source.allowNetwork !== false) ? 'system' : 'local',
     feature: source.feature,
     resumable_feature: source.feature,
     locator: source.locator,
@@ -279,9 +362,12 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
   for (const ent of sel.selected_items ?? []) {
     if (!ent || excluded.has(ent) || ent.usage === 'excluded') continue;
     const isSystem = Boolean(ent.from_receipt || ent.kind === 'system');
-    const itemKind = isSystem ? 'system' : 'local';
+    const isDirect = !isSystem && ent.kind === 'direct';
+    const itemKind = isSystem ? 'system' : (isDirect ? 'direct' : 'local');
     const usage = ent.class === 'IMAGES' ? 'images_only' : (ent.usage || 'engineering');
-    const relKey = posix(String(ent.path ?? '').replace(/^inbox\//, ''));
+    const relKey = isDirect
+      ? posix(String(ent.path ?? '').trim()).replace(/^\.\//, '')
+      : posix(String(ent.path ?? '').replace(/^inbox\//, ''));
     if (!relKey) continue;
     const recIt = isSystem ? (receiptItemsByOrigin.get(relKey) ?? null) : null;
     const wantSha = ent.original_sha256 ?? recIt?.original_sha256 ?? null;
@@ -294,6 +380,9 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
           return { error: makeWaiting('source_changed_after_confirmation', `系统回执项缺少原件路径或摘要：${relKey}`) };
         }
         abs = resolveAuthorizedPath(projectRoot, [source.featureRoot], origPath);
+      } else if (isDirect) {
+        const directAbs = path.join(source.featureRoot, ...relKey.split('/'));
+        abs = resolveAuthorizedPath(projectRoot, [source.featureRoot], directAbs);
       } else {
         const inboxAbs = path.join(source.featureRoot, 'inbox', ...relKey.split('/'));
         abs = fs.existsSync(inboxAbs)
@@ -381,6 +470,14 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
         source_kind: ent.source_kind ?? recIt?.source_kind ?? recIt?.role ?? 'system',
         reused: true,
       });
+    } else if (isDirect) {
+      files.push({
+        origin: `direct/${relKey}`,
+        bytes: rawBytes,
+        id: ent.id || `direct:${relKey}`,
+        kind: 'direct',
+        source_kind: 'local_document',
+      });
     } else {
       files.push({
         origin: `local-supplements/${relKey}`,
@@ -407,13 +504,26 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
     for (const rv of sel.receipt.reviews ?? []) {
       const rvRel = rv?.path ?? rv?.saved;
       if (!rvRel || !rv?.sha256) continue;
+      const reviewKey = normalizeReviewRelKey(rv, rvRel, source.featureRoot, projectRoot);
+      if (!reviewKey) {
+        batchMeta.missing.push({ kind: `review:${rvRel}`, reason: `回稿相对路径非法：${rvRel}` });
+        continue;
+      }
       try {
         const rvAbs = resolveAuthorizedPath(projectRoot, [source.featureRoot], rvRel);
-        if (fs.existsSync(rvAbs) && fs.statSync(rvAbs).isFile()) {
-          const copied = copyBatchFile(projectRoot, materialDirAbs, `reviews/${path.posix.basename(rv.origin ?? rvRel)}`, rvAbs, rv.sha256);
-          if (copied) batchMeta.reviews.push({ origin: rv.origin ?? path.posix.basename(rvRel), path: copied.path, sha256: copied.sha256 });
+        if (!fs.existsSync(rvAbs) || !fs.statSync(rvAbs).isFile()) {
+          batchMeta.missing.push({ kind: `review:${reviewKey}`, reason: `回稿原件缺失：${rvRel}` });
+          continue;
         }
-      } catch { /* 回流件仅作隔离留存，不阻断正式材料 */ }
+        const copied = copyBatchFile(projectRoot, materialDirAbs, `reviews/${reviewKey}`, rvAbs, rv.sha256);
+        if (!copied) {
+          batchMeta.missing.push({ kind: `review:${reviewKey}`, reason: `回稿摘要不符或目标路径存在异字节冲突：${reviewKey}` });
+          continue;
+        }
+        batchMeta.reviews.push({ origin: reviewKey, path: copied.path, sha256: copied.sha256 });
+      } catch (err) {
+        batchMeta.missing.push({ kind: `review:${reviewKey}`, reason: `回稿读取受阻：${err?.message ?? err}` });
+      }
     }
   }
 
@@ -531,10 +641,10 @@ export default async function fetchSource(ctx) {
     const materialDirAbs = resolveAuthorizedPath(projectRoot, [projectRoot], materialDirRaw);
     fs.mkdirSync(materialDirAbs, { recursive: true });
 
-    const resolved = resolveAcquireSource(ctx, projectRoot);
+    const reqIdentity = readRequestIdentity(projectRoot, ctx?.request_ref);
+    const resolved = resolveAcquireSource(ctx, projectRoot, reqIdentity);
     if (resolved.error) return resolved.error;
 
-    const reqIdentity = readRequestIdentity(projectRoot, ctx?.request_ref);
     const sameTurn = resolveSameTurnSelection(projectRoot, materialDirAbs, resolved.source, reqIdentity);
     if (sameTurn.error) return sameTurn.error;
     const batch = sameTurn.mode === 'handled'

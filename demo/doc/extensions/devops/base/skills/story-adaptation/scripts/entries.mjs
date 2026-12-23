@@ -74,7 +74,7 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
   const pluginManifestPath = pluginDir ? path.join(pluginDir, 'manifest.yaml') : null;
   if (!extDir || !pluginManifestPath || !fs.existsSync(pluginManifestPath)) {
     const dirErr = (inspect.manifestErrors ?? []).find(e => e.code === 'extension_dir_path')?.message;
-    throw new Error(dirErr ?? `未检测到 2.0 插件清单 ${extDir ?? 'doc/extensions'}/devops/manifest.yaml：请由 Framework 原生 extension.ts install 安装正式插件`);
+    throw new Error(dirErr ?? `未检测到插件清单 ${extDir ?? 'doc/extensions'}/devops/manifest.yaml：请由 Framework 原生 extension.ts install 安装正式插件`);
   }
 
   const hostManifestPath = path.join(nativeRoot, ...extDir.split('/'), 'manifest.yaml');
@@ -136,14 +136,24 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
   };
   const purposeRequired = requiredIdsForPurpose();
 
+  const inspectManagedFile = (relPath) => {
+    const norm = typeof relPath === 'string' ? relPath.trim().replace(/\\/g, '/') : '';
+    const abs = norm ? path.join(pluginDir, ...norm.split('/')) : null;
+    if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+      return { state: 'missing', sha256: null, recorded_sha256: null, matches: false };
+    }
+    const sha = sha256Hex(fs.readFileSync(abs));
+    const rec = typeof hostFiles[norm] === 'string' && hostFiles[norm].trim() ? hostFiles[norm].trim() : null;
+    if (!rec) return { state: 'unrecorded', sha256: sha, recorded_sha256: null, matches: false };
+    return { state: sha === rec ? 'match' : 'mismatch', sha256: sha, recorded_sha256: rec, matches: sha === rec };
+  };
+
   for (const [id, decl] of Object.entries(declaredBindings)) {
     const selected = hostBindings[id] === true;
     const ref = typeof decl?.ref === 'string' ? decl.ref : null;
-    const absRef = ref ? path.join(pluginDir, ...ref.split('/')) : null;
-    const exists = Boolean(absRef && fs.existsSync(absRef) && fs.statSync(absRef).isFile());
-    const fileSha = exists ? sha256Hex(fs.readFileSync(absRef)) : null;
-    const recordedSha = ref && typeof hostFiles[ref] === 'string' ? hostFiles[ref] : null;
-    const digestMatchesHost = recordedSha ? fileSha === recordedSha : null;
+    const refCheck = inspectManagedFile(ref);
+    const fileSha = refCheck.sha256;
+    const digestMatchesHost = refCheck.state === 'match' ? true : (refCheck.state === 'unrecorded' ? null : false);
     const rowStatus = bindingRows.find(row => row.bindingId === id)?.status ?? null;
     const scheduled = scheduledSet.has(id);
     const enableCmd = `extension.ts enable --ability devops --binding ${id}`;
@@ -159,6 +169,7 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
       selected,
       scheduled,
       file_sha256: fileSha,
+      digest_state: refCheck.state,
       digest_matches_host: digestMatchesHost,
     });
     if (inst?.state !== 'enabled') continue;
@@ -175,19 +186,23 @@ export function evaluateDevopsEntries(root, adaptation = null, options = null) {
       if (purposeRequired.has(id)) {
         missingForPurpose.push(note);
       }
-    } else if (!exists) {
+    } else if (refCheck.state === 'missing') {
       bindingDigestProblems.push(`已选绑定 ${id} 引用的文件缺失：${ref}`);
-    } else if (!digestMatchesHost) {
+    } else if (refCheck.state === 'unrecorded') {
+      bindingDigestProblems.push(`已选绑定 ${id} 文件未登记在宿主受管摘要中：${ref}`);
+    } else if (refCheck.state === 'mismatch') {
       bindingDigestProblems.push(`已选绑定 ${id} 文件摘要与宿主受管记录不一致：${ref}`);
     } else if (!scheduled) {
       brokenSelected.push(`${id} 已选但未调度，请核对绑定与宿主时点：${rowStatus ?? ref}`);
     } else if (Array.isArray(decl?.validation_inputs)) {
       for (const dep of decl.validation_inputs) {
         const depRef = typeof dep === 'string' ? dep.trim().replace(/\\/g, '/') : '';
-        const depAbs = depRef ? path.join(pluginDir, ...depRef.split('/')) : null;
-        if (!depAbs || !fs.existsSync(depAbs) || !fs.statSync(depAbs).isFile()) {
+        const depCheck = inspectManagedFile(depRef);
+        if (depCheck.state === 'missing') {
           bindingDigestProblems.push(`已选校验绑定 ${id} 声明的依赖缺失：${depRef}`);
-        } else if (typeof hostFiles[depRef] === 'string' && sha256Hex(fs.readFileSync(depAbs)) !== hostFiles[depRef]) {
+        } else if (depCheck.state === 'unrecorded') {
+          bindingDigestProblems.push(`已选校验绑定 ${id} 声明的依赖未登记在宿主受管摘要中：${depRef}`);
+        } else if (depCheck.state === 'mismatch') {
           bindingDigestProblems.push(`已选校验绑定 ${id} 声明的依赖摘要与宿主受管记录不一致：${depRef}`);
         }
       }

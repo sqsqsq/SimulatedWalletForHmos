@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { evaluateDevopsEntries, readAdaptation } from './entries.mjs';
 import { evaluateAdapterContract, formatAdapterGap, VALID_PURPOSES } from './adapter-contract.mjs';
 import { parseYaml } from '../../../hooks/shared/yaml.mjs';
-import { BIZ_KNOWLEDGE_MANIFEST, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
+import { BIZ_KNOWLEDGE_MANIFEST, computeEnabledKnowledgeDigest, parseBizKnowledgeManifest, parsePackageVersion } from '../../../hooks/shared/knowledge.mjs';
 
 const shellArg = s => (process.platform === 'win32'
   ? `"${String(s).replace(/"/g, '\\"')}"`
@@ -218,19 +218,16 @@ function adapterGap(ad = adaptersStatus(PURPOSE), purpose = PURPOSE) {
   return formatAdapterGap(ad, purpose);
 }
 
+function adapterStatusLabel(ad) {
+  if (!ad) return '未知';
+  if (ad.status === 'present') return '适配器脚本在场（连通未实核）';
+  if (ad.status === 'partial') return '部分适配器脚本在场（连通未实核）';
+  if (ad.status === 'missing') return '未配置';
+  return `${ad.status}（${ad.verification ?? 'unverified'}）`;
+}
+
 function knowledgeDigest(entries) {
-  const h = createHash('sha256');
-  h.update('s40-knowledge-digest-v1\0');
-  for (const e of entries) {
-    const norm = e.path ?? e.file;
-    const enabled = Boolean(e.enabled);
-    h.update(`${enabled ? '1' : '0'}:${norm}\0`);
-    if (enabled) {
-      const abs = join(TDIR, ...(e.file ?? norm).split('/'));
-      h.update(existsSync(abs) ? lf(read(abs)) : '').update('\0');
-    }
-  }
-  return `sha256:${h.digest('hex').slice(0, 16)}`;
+  return computeEnabledKnowledgeDigest(TDIR, entries);
 }
 
 async function validateReviewContent(content, digest, files) {
@@ -606,7 +603,7 @@ function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdapta
       ? (otherBlocked
         ? `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；先解决入口/对接待办，再执行 adapt-scan.mjs --check 与 --mark-adapted 更新游标至 ${PKG_VERSION}`
         : `复用本机同摘要有效独审报告（${REVIEW_REL}，摘要 ${f.check.digest}），无需重审；直接执行 adapt-scan.mjs --check 与 --mark-adapted 更新游标至 ${PKG_VERSION}`)
-      : '完成知识审查与对接核验后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标与持久摘要');
+      : '完成知识审查与对接核验（文件在场检查，连通须由实际运行证实）后执行 adapt-scan.mjs --mark-adapted 写入当前版本游标与持久摘要');
   } else if (f.check.digest && reviewedDigest !== f.check.digest) {
     reuseLocalReview = canReuseLocalReview;
     pendingReasons.push(`reviewed_knowledge_digest:${reviewedDigest}!=${f.check.digest}`);
@@ -837,7 +834,7 @@ async function printFollowUp() {
   const adGap = adapterGap(f.adapters), rGap = reviewGap(f), kItems = f.items.知识 ?? [], kFiles = f.check.files ?? [];
   const hasDiffs = Object.values(f.items).some(l => l.length);
   const kState = adaptation.error ? '清单损坏' : (evalRes.knowledgeReady || evalRes.reuseLocalReview) ? '知识可用' : (kFiles.length && f.check.status !== 'PASS' ? '知识加载失败' : '知识待写');
-  console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / 入口 ${entryEval.status} / ${kState}（登记 ${kFiles.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${f.adapters.status}`);
+  console.log(`[adapt-scan] 状态：机制已安装（${PKG_VERSION}） / 入口 ${entryEval.status} / ${kState}（登记 ${kFiles.length} 份，可读 ${kFiles.length} 份，校验 ${f.check.status}） / 对接 ${adapterStatusLabel(f.adapters)}`);
   if (!evalRes.complete) {
     if (entryEval.problems.length) console.log(`[adapt-scan] 宿主入口问题：${entryEval.problems.join('；')}`);
     if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示：${entryEval.warnings.join('；')}`);
@@ -872,7 +869,7 @@ async function printFollowUp() {
       console.log(`[adapt-scan] 下一步：${branch}；确认获准后改动目标仓；选中的知识（含独审）与对接适配交回后跑 --mark-adapted 记 adapted_for 与 reviewed_knowledge_digest`);
     }
   } else {
-    console.log(`[adapt-scan] 目标已按包的版本适配，入口、知识与对接（${f.adapters.status}）已核，adapted_for 已为 ${PKG_VERSION}`);
+    console.log(`[adapt-scan] 目标已按包的版本适配，入口与知识已核，对接状态：${adapterStatusLabel(f.adapters)}，adapted_for 已为 ${PKG_VERSION}`);
     if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示（不影响已完成宿主的适配）：${entryEval.warnings.join('；')}`);
   }
   console.log(`[adapt-scan] 当前差异与状态：${JSON.stringify({ ...f, entries: entryEval, adaptation_complete: evalRes.complete, pending_reasons: evalRes.pendingReasons })}`);
@@ -932,7 +929,7 @@ if (mode === '--mark-adapted') {
   if (adGap) die(`${adGap}；适配未完成，adapted_for 不写`, 2);
   const w = writeBizManifestCursor(f.check.digest, preManifestBuf, preReviewBuf);
   if (entryEval.warnings.length) console.log(`[adapt-scan] 宿主入口限制提示：${entryEval.warnings.join('；')}`);
-  console.log(`[adapt-scan] 目标知识读回与本机独审通过，对接文件状态 ${f.adapters.status}（契约验证：${f.adapters.verification}，${f.adapters.dir}；adapted_for 仅记录版本与知识适配游标，不代表外部脚本契约已验证），${w.changed ? '已写入' : '已一致零写入'} ${BIZ_KNOWLEDGE_MANIFEST}（adapted_for=${PKG_VERSION}，reviewed_knowledge_digest=${f.check.digest}）`);
+  console.log(`[adapt-scan] 目标知识读回与本机独审通过，对接状态：${adapterStatusLabel(f.adapters)}（契约验证：${f.adapters.verification}，${f.adapters.dir}；adapted_for 仅记录版本与知识适配游标，不代表外部脚本契约已验证），${w.changed ? '已写入' : '已一致零写入'} ${BIZ_KNOWLEDGE_MANIFEST}（adapted_for=${PKG_VERSION}，reviewed_knowledge_digest=${f.check.digest}）`);
   process.exit(0);
 }
 
@@ -965,7 +962,7 @@ if (mode === '--apply') {
     written.push('devops/.adapt/.gitignore');
   }
   const usage = await ensureUsage();
-  console.log(written.length ? `[adapt-scan] 2.0 业务适配完成：写入 ${written.length} 个文件（${written.join('、')}）` : '[adapt-scan] 2.0 业务适配无变更（幂等重入，零写入）');
+  console.log(written.length ? `[adapt-scan] 业务适配完成：写入 ${written.length} 个文件（${written.join('、')}）` : '[adapt-scan] 业务适配无变更（幂等重入，零写入）');
   if (kSync.cleaned.length) console.log(`[adapt-scan] 已验证并清理已迁入旧源 ${kSync.cleaned.length} 项（${kSync.cleaned.join('、')}）`);
   usage.lines.forEach(l => console.log(l));
   const followOk = await printFollowUp();
@@ -1010,5 +1007,5 @@ if (bad.length) {
   bad.forEach(b => console.error(`  ${b}`));
   process.exit(1);
 }
-console.log(`[adapt-scan] 核对通过（仅核安装结构、知识可读、无待登记旧知识与当前用途 ${PURPOSE} 所需对接文件在场；不含游标签收，也不代表外部脚本运行契约已验证）：2.0 插件布局与宿主入口成立 / 使用记录合法 / 目标知识可读 / 对接 ${ad.status}（契约验证：${ad.verification}，${ad.dir}）`);
+console.log(`[adapt-scan] 核对通过（仅核安装结构、知识可读、无待登记旧知识与当前用途 ${PURPOSE} 所需对接文件在场；不含游标签收，也不代表外部脚本运行契约已验证）：插件布局与宿主入口成立 / 使用记录合法 / 目标知识可读 / 对接 ${adapterStatusLabel(ad)}（${ad.dir}）`);
 process.exit(0);

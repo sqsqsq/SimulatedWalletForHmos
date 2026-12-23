@@ -10,9 +10,9 @@ import {
 } from '../../../../hooks/shared/paths.mjs';
 import {
   CLASSES, DIRECT, DRAFT_CLS, GEN_MARK, IMG_EXTS, MD_EXTS, MaterialError, SYS_ROLES,
-  cmpStr, computeMaterialBasisFromDoc, demote, derivedName, fileDigest, isLocalRef, isTextUtf8,
+  cmpStr, computeMaterialBasisFromDoc, demote, derivedName, detectGeneratedArtifact, fileDigest, isLocalRef, isTextUtf8,
   keptPath, nowIso, posix, readMaterialManifest, readPath, relinkMd, reroot, runDocxSvg,
-  safeLabel, scanInbox, storedName, writeOnce,
+  safeLabel, scanDirectOriginals, scanInbox, storedName, validateSelectionDecision, writeOnce,
 } from './material-inventory.mjs';
 import {
   findMatchingBatchReceipts, parseSessionUserId, readVerifiedBatchReceipt,
@@ -160,14 +160,43 @@ function missingMdImageProblems(key, full, keyMap, manifestItems) {
 
 const VALID_USAGES = new Set(['engineering', 'publication_only', 'images_only', 'excluded']);
 
-function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionData = null, sessionRef: cliSessionRef = null, receiptPath: cliReceiptPath = null }, keyMap, receipts, classify, problems) {
-  const hasSelectionIntent = Boolean(selectionData || cliSessionRef || cliReceiptPath);
-  if (!hasSelectionIntent) return null;
+const SELECTION_FIELDS = ['items', 'overrides', 'usage_overrides', 'excluded', 'image_decisions', 'locator', 'user_id', 'confirmed_at'];
+
+function resolveSelectionAssembly(
+  projectRoot,
+  feature,
+  featureDir,
+  { selectionData = null, sessionRef: cliSessionRef = null, receiptPath: cliReceiptPath = null },
+  { keyMap, directMap, receipts, classify, manifest },
+  problems,
+) {
   if (selectionData !== null && (typeof selectionData !== 'object' || Array.isArray(selectionData))) {
     problems.push('--data 选择参数必须是 JSON 对象');
     return null;
   }
   const data = selectionData ?? {};
+  const hasDecision = Object.hasOwn(data, 'decision');
+  const hasSelectionFields = SELECTION_FIELDS.some(k => Object.hasOwn(data, k));
+  if (!hasDecision && !hasSelectionFields) {
+    if (cliReceiptPath) {
+      const checked = readVerifiedBatchReceipt(projectRoot, featureDir, feature, String(cliReceiptPath).trim(), {
+        expectedSessionRef: cliSessionRef ? String(cliSessionRef).trim() : null,
+      });
+      if (!checked.ok) problems.push(checked.error);
+    }
+    // 未传 decision 时普通整理绝不形成或刷新 notes.source_selection（裸 --session-ref 不代签）
+    return null;
+  }
+  if (!hasDecision) {
+    problems.push('确认本轮材料范围必须显式提供 --data.decision（{ basis: "origin"|"reply", choice, quote }）');
+    return null;
+  }
+  const decCheck = validateSelectionDecision(data.decision);
+  if (!decCheck.ok) {
+    problems.push(`--data.${decCheck.error}`);
+    return null;
+  }
+  const decision = decCheck.decision;
   const sessionRef = String(cliSessionRef ?? data.session_ref ?? '').trim();
   const derivedUserId = parseSessionUserId(sessionRef);
   const explicitUserId = typeof data.user_id === 'string' && data.user_id.trim() ? data.user_id.trim() : '';
@@ -180,6 +209,16 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
   }
   if (!locator.startsWith('local:') && locator !== feature) {
     problems.push(`来源确认单号（${locator}）与当前单号（${feature}）不符`);
+  }
+  if (decision.choice === 'added' && keyMap.size === 0) {
+    const hasNewDirect = [...directMap.entries()].some(([rel, d]) => {
+      const cur = (manifest?.items ?? []).find(it => it.id === `direct:${rel}`);
+      return !cur || cur.source?.sha256 !== d.sha;
+    });
+    if (!hasNewDirect) {
+      const inboxRel = `${relDisplay(projectRoot, featureDir)}/inbox`;
+      problems.push(`用户选择已放入新材料，但 ${inboxRel}/ 中未发现待导入文件；请核实文件已放入该目录或按实际意愿选择“现有材料就是全部”`);
+    }
   }
 
   let verifiedReceipt = null;
@@ -203,54 +242,56 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
   const matchReceiptItems = (spec) => (verifiedReceipt?.items ?? []).filter(it =>
     it.origin === spec || it.original_path === spec || `${it.role}:${it.ticket}` === spec || it.ticket === spec);
 
+  const makeDirectHit = (d, label, wantSha) => (wantSha && wantSha !== d.sha
+    ? { error: `「${label}」摘要与当前直放原稿不一致（原件已变更，请重新确认）` }
+    : { kind: 'direct', id: `direct:${d.rel}`, key: d.rel, sha256: d.sha, from_receipt: false, receipt_item: null, direct_item: d });
+  const makeLocalHit = (key, full, label, wantSha) => {
+    const sha = sha256Hex(fs.readFileSync(full));
+    return wantSha && wantSha !== sha
+      ? { error: `「${label}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` }
+      : { kind: 'local', id: `local:${key}`, key, sha256: sha, from_receipt: false, receipt_item: null, direct_item: null };
+  };
+  const makeSystemHit = (recMatch, label, wantSha) => (wantSha && wantSha !== recMatch.original_sha256
+    ? { error: `「${label}」摘要与已核系统回执不一致` }
+    : { kind: 'system', id: receiptKeyOf(recMatch), key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch, direct_item: null });
+
   const resolveEntrySource = (rawKey, wantSha = null) => {
     const raw = posix(String(rawKey ?? '').trim());
     if (!raw) return { error: '包含空路径' };
+    if (raw.startsWith('direct:')) {
+      const d = directMap.get(raw.slice('direct:'.length).replace(/^\.\//, ''));
+      return d ? makeDirectHit(d, raw, wantSha) : { error: `引用的直放原稿不在当前单目录内：${raw}`, not_found: true };
+    }
     if (raw.startsWith('local:')) {
       const localKey = raw.slice('local:'.length).replace(/^inbox\//, '');
       const full = keyMap.get(localKey);
-      if (!full) return { error: `引用的本地来源不在当前单收件箱内：${raw}` };
-      const actualSha = sha256Hex(fs.readFileSync(full));
-      if (wantSha && wantSha !== actualSha) return { error: `「${raw}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` };
-      return { kind: 'local', id: `local:${localKey}`, key: localKey, sha256: actualSha, from_receipt: false, receipt_item: null };
+      return full ? makeLocalHit(localKey, full, raw, wantSha) : { error: `引用的本地来源不在当前单收件箱内：${raw}`, not_found: true };
     }
     if (raw.startsWith('system:') || raw.startsWith('receipt:')) {
-      const stripped = raw.replace(/^(?:system|receipt):/, '');
-      const matches = matchReceiptItems(stripped);
-      if (!matches.length) return { error: `引用的系统来源不在已核回执内：${raw}` };
-      if (matches.length > 1) {
-        return { error: `系统来源「${raw}」匹配到多项（${matches.map(receiptKeyOf).join('、')}），请使用明确来源键` };
-      }
-      const recMatch = matches[0];
-      if (wantSha && wantSha !== recMatch.original_sha256) return { error: `「${raw}」摘要与已核系统回执不一致` };
-      return { kind: 'system', id: receiptKeyOf(recMatch), key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch };
+      const matches = matchReceiptItems(raw.replace(/^(?:system|receipt):/, ''));
+      if (!matches.length) return { error: `引用的系统来源不在已核回执内：${raw}`, not_found: true };
+      if (matches.length > 1) return { error: `系统来源「${raw}」匹配到多项（${matches.map(receiptKeyOf).join('、')}），请使用明确来源键` };
+      return makeSystemHit(matches[0], raw, wantSha);
     }
-    const key = raw.replace(/^inbox\//, '');
-    const full = keyMap.get(key);
-    const recMatches = matchReceiptItems(key);
-    if (full && recMatches.length) {
-      const sysHints = recMatches.map(receiptKeyOf).join('、');
-      return { error: `存在同名本地件与系统回执件「${key}」，请使用明确来源键 local:${key} 或 ${sysHints}` };
-    }
-    if (full) {
-      const actualSha = sha256Hex(fs.readFileSync(full));
-      if (wantSha && wantSha !== actualSha) return { error: `「${key}」摘要与当前收件箱原件不一致（原件已变更，请重新确认）` };
-      return { kind: 'local', id: `local:${key}`, key, sha256: actualSha, from_receipt: false, receipt_item: null };
-    }
-    if (recMatches.length === 1) {
-      const recMatch = recMatches[0];
-      if (wantSha && wantSha !== recMatch.original_sha256) return { error: `「${key}」摘要与已核系统回执不一致` };
-      return { kind: 'system', id: receiptKeyOf(recMatch), key: recMatch.origin, sha256: recMatch.original_sha256, from_receipt: true, receipt_item: recMatch };
-    }
-    if (recMatches.length > 1) {
-      return { error: `来源「${key}」匹配到多项系统回执（${recMatches.map(receiptKeyOf).join('、')}），请使用明确来源键` };
-    }
-    return { error: `引用的来源不在当前单收件箱或已核系统回执内：${raw}`, not_found: true };
+    const bare = raw.replace(/^\.\//, ''), localKey = bare.replace(/^inbox\//, '');
+    const directHit = !bare.startsWith('inbox/') ? (directMap.get(bare) ?? null) : null;
+    const localFull = keyMap.get(localKey) ?? null;
+    const recMatches = matchReceiptItems(localKey);
+    const candidates = [
+      ...(directHit ? [`direct:${directHit.rel}`] : []),
+      ...(localFull ? [`local:${localKey}`] : []),
+      ...recMatches.map(receiptKeyOf),
+    ];
+    if (candidates.length > 1) return { error: `存在同名来源冲突「${raw}」，请使用明确来源键 ${candidates.join(' 或 ')}` };
+    if (directHit) return makeDirectHit(directHit, bare, wantSha);
+    if (localFull) return makeLocalHit(localKey, localFull, localKey, wantSha);
+    if (recMatches.length === 1) return makeSystemHit(recMatches[0], localKey, wantSha);
+    return { error: `引用的来源不在当前单直放原稿、收件箱或已核系统回执内：${raw}`, not_found: true };
   };
 
-  // 解析显式排除列表（按明确来源身份键区分本地与系统同名件）
+  // 解析显式排除列表（按明确来源身份键区分 direct / local / system 同名件）
   const excludedMap = new Map();
-  const excludedSlot = (kind, key) => `${kind === 'system' ? 'system' : 'local'}:${key}`;
+  const slotOf = (kind, key) => `${kind}:${key}`;
   const recordExcluded = (rawEntry, fallbackReason = '本轮明确排除') => {
     const rawKey = typeof rawEntry === 'string' ? rawEntry : rawEntry?.path;
     const trimmed = posix(String(rawKey ?? '').trim());
@@ -263,9 +304,11 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
         problems.push(`排除项 ${resolved.error}`);
         return;
       }
-      const fallbackKey = trimmed.replace(/^(?:local:|system:|receipt:)/, '').replace(/^inbox\//, '');
-      const fallbackKind = trimmed.startsWith('system:') || trimmed.startsWith('receipt:') ? 'system' : 'local';
-      excludedMap.set(excludedSlot(fallbackKind, fallbackKey), {
+      const fallbackKind = trimmed.startsWith('direct:')
+        ? 'direct'
+        : ((trimmed.startsWith('system:') || trimmed.startsWith('receipt:')) ? 'system' : 'local');
+      const fallbackKey = trimmed.replace(/^(?:direct:|local:|system:|receipt:)/, '').replace(/^inbox\//, '');
+      excludedMap.set(slotOf(fallbackKind, fallbackKey), {
         kind: fallbackKind,
         id: `${fallbackKind}:${fallbackKey}`,
         path: fallbackKey,
@@ -274,7 +317,7 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
       });
       return;
     }
-    excludedMap.set(excludedSlot(resolved.kind, resolved.key), {
+    excludedMap.set(slotOf(resolved.kind, resolved.key), {
       kind: resolved.kind,
       id: resolved.id,
       path: resolved.key,
@@ -288,7 +331,6 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
   const normalizedSelected = [];
 
   if (Array.isArray(data.items)) {
-    // 显式全量/指定列表模式（兼容显式 items: [] 全排除，支持同一源拆成多个非冲突用途）
     const explicitReceiptOrigins = new Set();
     for (const entry of data.items) {
       const rawKey = typeof entry === 'string' ? entry : entry?.path;
@@ -308,33 +350,35 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
           recordExcluded({ path: `${resolved.kind}:${resolved.key}`, sha256: resolved.sha256, reason: entry?.reason ?? '本轮明确排除' });
           continue;
         }
-        if (excludedMap.has(excludedSlot(resolved.kind, resolved.key))) continue;
+        if (excludedMap.has(slotOf(resolved.kind, resolved.key))) continue;
         normalizedSelected.push({
+          kind: resolved.kind,
           path: resolved.key,
           sha256: resolved.sha256,
           usage,
           reason: entry?.reason ?? null,
           from_receipt: resolved.from_receipt,
           receipt_item: resolved.receipt_item,
+          direct_item: resolved.direct_item,
         });
       }
     }
-    // 若存在已核系统回执且 items 非空：补入未显式列出的未排除系统件（保留全排除 items:[] 语义）
     if (verifiedReceipt && data.items.length > 0) {
       for (const recIt of verifiedReceipt.items) {
-        if (explicitReceiptOrigins.has(recIt.origin) || excludedMap.has(excludedSlot('system', recIt.origin))) continue;
+        if (explicitReceiptOrigins.has(recIt.origin) || excludedMap.has(slotOf('system', recIt.origin))) continue;
         normalizedSelected.push({
+          kind: 'system',
           path: recIt.origin,
           sha256: recIt.original_sha256,
           usage: 'engineering',
           reason: null,
           from_receipt: true,
           receipt_item: recIt,
+          direct_item: null,
         });
       }
     }
   } else {
-    // 默认/差异模式：由脚本从已核系统回执和已归类收件箱自动装配，--data 只表达 overrides / excluded / image_decisions 差异
     const overrideMap = new Map();
     const recordOverride = (rawKey, usageList, wantSha, reason, label) => {
       if (!rawKey || !usageList.length || usageList.some(u => !VALID_USAGES.has(u))) {
@@ -343,7 +387,7 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
       }
       const resolved = resolveEntrySource(rawKey, wantSha);
       if (resolved.error) { problems.push(`${label} ${resolved.error}`); return; }
-      const mapKey = excludedSlot(resolved.kind, resolved.key);
+      const mapKey = slotOf(resolved.kind, resolved.key);
       overrideMap.set(mapKey, { usages: usageList, reason });
       if (usageList.includes('excluded')) {
         recordExcluded({ path: `${resolved.kind}:${resolved.key}`, sha256: resolved.sha256, reason: reason ?? '本轮明确排除' });
@@ -366,45 +410,23 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
         recordOverride(rawKey, usageList, null, null, `--data.usage_overrides[${rawKey}]`);
       }
     }
-    // 1) 已核系统回执件
+    const pushDefaultSelected = (kind, key, sha, defaultUsage, extra) => {
+      const slot = slotOf(kind, key);
+      if (excludedMap.has(slot)) return;
+      const ov = overrideMap.get(slot);
+      for (const usage of ov?.usages ?? [defaultUsage]) {
+        if (usage !== 'excluded') normalizedSelected.push({ kind, path: key, sha256: sha, usage, reason: ov?.reason ?? null, ...extra });
+      }
+    };
     for (const recIt of verifiedReceipt?.items ?? []) {
-      const slot = excludedSlot('system', recIt.origin);
-      const ov = overrideMap.get(slot);
-      const usages = ov?.usages ?? ['engineering'];
-      if (excludedMap.has(slot)) continue;
-      for (const usage of usages) {
-        if (usage === 'excluded') continue;
-        normalizedSelected.push({
-          path: recIt.origin,
-          sha256: recIt.original_sha256,
-          usage,
-          reason: ov?.reason ?? null,
-          from_receipt: true,
-          receipt_item: recIt,
-        });
-      }
+      pushDefaultSelected('system', recIt.origin, recIt.original_sha256, 'engineering', { from_receipt: true, receipt_item: recIt, direct_item: null });
     }
-    // 2) 收件箱已核本地/系统文件（未归类已在前面被 problems 拦截，绝不默认放行未判断材料）
+    for (const [dRel, dEntry] of [...directMap.entries()].sort((a, b) => cmpStr(a[0], b[0]))) {
+      pushDefaultSelected('direct', dRel, dEntry.sha, 'engineering', { from_receipt: false, receipt_item: null, direct_item: dEntry });
+    }
     for (const [key, full] of [...keyMap.entries()].sort((a, b) => cmpStr(a[0], b[0]))) {
-      const slot = excludedSlot('local', key);
-      const ov = overrideMap.get(slot);
-      const r = receipts[key];
-      const cls = r?.role ?? classify[key] ?? null;
-      const defaultUsage = cls === 'IMAGES' ? 'images_only' : 'engineering';
-      const usages = ov?.usages ?? [defaultUsage];
-      if (excludedMap.has(slot)) continue;
-      const fileSha = sha256Hex(fs.readFileSync(full));
-      for (const usage of usages) {
-        if (usage === 'excluded') continue;
-        normalizedSelected.push({
-          path: key,
-          sha256: fileSha,
-          usage,
-          reason: ov?.reason ?? null,
-          from_receipt: false,
-          receipt_item: null,
-        });
-      }
+      const cls = receipts[key]?.role ?? classify[key] ?? null;
+      pushDefaultSelected('local', key, sha256Hex(fs.readFileSync(full)), cls === 'IMAGES' ? 'images_only' : 'engineering', { from_receipt: false, receipt_item: null, direct_item: null });
     }
   }
 
@@ -412,6 +434,7 @@ function resolveSelectionAssembly(projectRoot, feature, featureDir, { selectionD
     locator,
     session_ref: sessionRef,
     user_id: userId,
+    decision,
     confirmed_at: typeof data.confirmed_at === 'string' && data.confirmed_at.trim() ? data.confirmed_at.trim() : nowIso(),
     receipt: verifiedReceipt,
     selected_entries: normalizedSelected,
@@ -432,7 +455,13 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     const actualSha = sha256Hex(rawBuf);
     const r = receipts[key];
     const cls = r?.role ?? (CLASSES.includes(classify[key]) ? classify[key] : null);
-    if (ext !== '.docx' && !IMG_EXTS.has(ext) && !isTextUtf8(rawBuf)) problems.push(`「${key}」不是可读 UTF-8 文本、.docx 或图片`);
+    if (ext !== '.docx' && !IMG_EXTS.has(ext) && !isTextUtf8(rawBuf)) {
+      problems.push(`「${key}」不是可读 UTF-8 文本、.docx 或图片`);
+    } else if (ext !== '.docx' && !IMG_EXTS.has(ext)) {
+      const existing = manifest.items.find(it => (r ? it.id === `system:${r.role}:${r.ticket}` : it.source?.inbox_path === key));
+      const gen = detectGeneratedArtifact(rawBuf, manifest, { ownSourceSha: existing?.source?.sha256 ?? null });
+      if (gen) problems.push(`「${key}」${gen.reason}`);
+    }
     if (r) {
       const expectedTicket = ({ AR: feature, SR: r.parentNo, RR: r.rrNo })[r.role];
       if (!r.reqNo || r.reqNo !== feature) {
@@ -466,10 +495,14 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     }
     if (cls !== 'MEETING' && MD_EXTS.has(path.extname(full).toLowerCase())) problems.push(...missingMdImageProblems(key, full, keyMap, manifest.items));
   }
+  const directScan = scanDirectOriginals(featureDir, manifest, { collectErrors: true });
+  for (const dErr of directScan.errors) problems.push(`「${dErr.path}」${dErr.reason}`);
+  const directMap = new Map(directScan.entries.map(d => [d.rel, d]));
   const verifiedSelection = resolveSelectionAssembly(
     projectRoot, feature, featureDir,
     { selectionData, sessionRef, receiptPath },
-    keyMap, receipts, classify, problems,
+    { keyMap, directMap, receipts, classify, manifest },
+    problems,
   );
   if (problems.length) {
     throw new MaterialError(
@@ -560,6 +593,12 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
         stageCheckWriteOnce(readPath(cls, label, ver, ext || '.md'), blob);
       }
     }
+  }
+  for (const [rel, d] of directMap.entries()) {
+    const id = `direct:${rel}`, cur = manifest.items.find(it => it.id === id);
+    if (cur?.source?.sha256 === d.sha) continue;
+    const label = uniqueLabel(manifest.items, id, `${path.posix.basename(rel, '.md')}-直接`, prePlanned);
+    stageCheckWriteOnce(readPath(d.cls, label, (cur?.version ?? 0) + 1, '.md'), d.buf);
   }
   if (problems.length) {
     throw new MaterialError(problems.join('\n'));
@@ -715,22 +754,27 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
       imported.push(m.key);
     }
     const direct = [];
-    for (const [rel, cls] of Object.entries(DIRECT)) {
-      const full = path.join(featureDir, ...rel.split('/'));
-      if (!fs.existsSync(full) || !fs.statSync(full).isFile()) continue;
-      const buf = fs.readFileSync(full), sha = sha256Hex(buf), id = `direct:${rel}`, cur = manifest.items.find(it => it.id === id);
-      if (manifest.drafts[rel]?.versions?.at(-1)?.current_sha256 === sha || cur?.source?.sha256 === sha) continue;
-      const label = uniqueLabel(manifest.items, id, `${path.posix.basename(rel, '.md')}-直接`, planned), ver = (cur?.version ?? 0) + 1, readRel = readPath(cls, label, ver, '.md');
-      safeWriteOnce(readRel, buf);
-      manifest.items = [...manifest.items.filter(it => it.id !== id), { id, kind: 'direct', class: cls, label, version: ver, dir: `${label}-v${ver}`, sha256: sha, acquired_at: nowIso(), source: { path: rel, direct_path: rel, sha256: sha }, reading: { path: readRel, sha256: sha }, assets: [], history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [] }];
+    for (const [rel, d] of directMap.entries()) {
+      const id = `direct:${rel}`, cur = manifest.items.find(it => it.id === id);
+      if (cur?.source?.sha256 === d.sha) {
+        if (cur.reading?.path && fileDigest(path.join(featureDir, ...cur.reading.path.split('/'))) !== cur.reading.sha256) {
+          safeWriteOnce(cur.reading.path, d.buf);
+        }
+        continue;
+      }
+      const label = uniqueLabel(manifest.items, id, `${path.posix.basename(rel, '.md')}-直接`, planned), ver = (cur?.version ?? 0) + 1, readRel = readPath(d.cls, label, ver, '.md');
+      safeWriteOnce(readRel, d.buf);
+      manifest.items = [...manifest.items.filter(it => it.id !== id), { id, kind: 'direct', class: d.cls, label, version: ver, dir: `${label}-v${ver}`, sha256: d.sha, acquired_at: nowIso(), source: { path: rel, direct_path: rel, sha256: d.sha }, reading: { path: readRel, sha256: d.sha }, assets: [], history: cur ? [...(cur.history ?? []), { ...cur, history: undefined }] : [] }];
       direct.push(rel);
     }
     const { written: drafts, held, heldDetails } = writeCombinedDrafts(featureDir, manifest);
     manifest.items.sort((a, b) => cmpStr(a.id, b.id));
     if (verifiedSelection) {
       const byInboxPath = new Map(manifest.items.filter(it => it.source?.inbox_path).map(it => [it.source.inbox_path, it]));
+      const byDirectPath = new Map(manifest.items.filter(it => it.kind === 'direct' && it.source?.direct_path).map(it => [it.source.direct_path, it]));
+      const featureRel = relDisplay(projectRoot, featureDir);
       const selectedItems = verifiedSelection.selected_entries.map(ent => {
-        if (ent.from_receipt) {
+        if (ent.kind === 'system' || ent.from_receipt) {
           const recIt = ent.receipt_item ?? verifiedSelection.receipt?.items?.find(it => it.origin === ent.path);
           return {
             path: ent.path,
@@ -751,6 +795,24 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
             usage: ent.usage,
             ...(ent.reason ? { reason: ent.reason } : {}),
             from_receipt: true,
+          };
+        }
+        if (ent.kind === 'direct') {
+          const it = byDirectPath.get(ent.path) ?? null;
+          return {
+            path: ent.path,
+            kind: 'direct',
+            id: it?.id ?? `direct:${ent.path}`,
+            version: it?.version ?? 1,
+            class: it?.class ?? ent.direct_item?.cls ?? DIRECT[ent.path] ?? null,
+            original_path: `${featureRel}/${ent.path}`,
+            original_sha256: it?.source?.sha256 ?? ent.sha256,
+            reading_path: it?.reading?.path ? relDisplay(projectRoot, path.join(featureDir, ...it.reading.path.split('/'))) : null,
+            reading_sha256: it?.reading?.sha256 ?? null,
+            assets: [],
+            usage: ent.usage,
+            ...(ent.reason ? { reason: ent.reason } : {}),
+            from_receipt: false,
           };
         }
         const it = byInboxPath.get(ent.path) ?? null;
@@ -776,6 +838,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
         locator: verifiedSelection.locator,
         session_ref: verifiedSelection.session_ref,
         user_id: verifiedSelection.user_id,
+        decision: verifiedSelection.decision,
         confirmed_at: verifiedSelection.confirmed_at,
         ...(verifiedSelection.receipt ? { receipt: verifiedSelection.receipt } : {}),
         selected_items: selectedItems,
@@ -791,7 +854,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     return {
       ok: true, feature, digest: manifest.digest, material_basis: materialBasis, inventory_path: inventoryPath,
       imported, reused, meetings, drafts, held, ...(heldDetails.length ? { held_details: heldDetails } : {}), direct,
-      ...(manifest.notes?.source_selection ? { source_selection: manifest.notes.source_selection } : {}),
+      ...(verifiedSelection && manifest.notes?.source_selection ? { source_selection: manifest.notes.source_selection } : {}),
     };
   } catch (err) {
     if (err instanceof MaterialError) {
@@ -942,7 +1005,7 @@ export function applyMeetingCorrections(projectRoot, feature, { meeting = null, 
 
 function registeredLookup(manifest) {
   if (!manifest || manifest.schema !== 1 || !Array.isArray(manifest.items)) {
-    throw new MaterialError(`AR/story-src/materials.json schema=${manifest?.schema ?? '缺失'}，本版仅支持 schema 1`);
+    throw new MaterialError(`AR/story-src/materials.json schema=${manifest?.schema ?? '缺失'}，仅支持 schema 1`);
   }
   const byPath = new Map(), acquired = new Map();
   for (const it of manifest.items) {

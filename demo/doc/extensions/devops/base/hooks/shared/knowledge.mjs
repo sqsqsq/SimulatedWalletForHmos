@@ -1,4 +1,5 @@
 /** 知识发现与适配共享登记和头部解析。正文结构问题在适配时集中报告。 */
+import crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { extensionRoot, lines, readTextOrNull, relDisplay } from './paths.mjs';
@@ -348,16 +349,63 @@ function knowledgeFiles(projectRoot) {
   return knowledgeRegistrations(projectRoot).map(r => r.file);
 }
 
-/** 2.0 私有业务知识清单相对扩展根的路径（`devops/knowledge/manifest.yaml`）。 */
+/** 业务知识清单相对扩展根的路径（`devops/knowledge/manifest.yaml`）。 */
 export const BIZ_KNOWLEDGE_MANIFEST = 'devops/knowledge/manifest.yaml';
 const PKG_VERSION_RE = /^(\d+(?:\.\d+)+)(?:-rc\.([1-9]\d*))?$/;
 const BIZ_DIGEST_RE = /^sha256:[a-f0-9]{16}$/;
+const UTF8_STRICT = new TextDecoder('utf-8', { fatal: true });
 
 /** 解析数字扩展版本或 `-rc.N` 联验版本；非法格式返回 null。 */
 export function parsePackageVersion(value) {
   if (typeof value !== 'string') return null;
   const m = PKG_VERSION_RE.exec(value);
   return m ? { core: m[1].split('.').map(Number), rc: m[2] ? Number(m[2]) : null } : null;
+}
+
+function classifyBizEntryIssue(targetPath, error) {
+  if (error?.category === 'environment') {
+    return { path: targetPath, code: 'yaml_parser_unavailable', category: 'environment', owner: 'environment', message: error.message };
+  }
+  if (error?.category === 'syntax') {
+    return { path: targetPath, code: 'yaml_syntax_error', category: 'syntax', owner: 'knowledge_author', message: error.message };
+  }
+  return { path: targetPath, code: error?.code ?? 'knowledge_unavailable', category: error?.category ?? 'content', message: error.message };
+}
+
+/**
+ * 计算当前业务知识清单与已启用知识正文的确定性集合指纹（中性域分隔符；缺失或不可读文件显式抛错，绝不以空串静默参算）。
+ */
+export function computeEnabledKnowledgeDigest(extRootDir, entries) {
+  const h = crypto.createHash('sha256');
+  h.update('devops-knowledge-digest-v1\0');
+  for (const e of entries ?? []) {
+    const norm = String(e?.path ?? e?.file ?? '').replace(/\\/g, '/');
+    const enabled = Boolean(e?.enabled);
+    h.update(`${enabled ? '1' : '0'}:${norm}\0`);
+    if (enabled) {
+      const relFile = String(e?.file ?? `devops/knowledge/${norm}`).replace(/\\/g, '/');
+      const abs = path.join(extRootDir, ...relFile.split('/'));
+      if (!fs.existsSync(abs)) {
+        fail(`已启用业务知识文件缺失，无法计算知识摘要：${relFile}`);
+      }
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        fail(`已启用业务知识文件不是普通文件，无法计算知识摘要：${relFile}`);
+      }
+      const buf = fs.readFileSync(abs);
+      if (!buf.length || buf.includes(0)) {
+        fail(`已启用业务知识文件为空或含二进制字节，无法计算知识摘要：${relFile}`);
+      }
+      let decoded;
+      try { decoded = UTF8_STRICT.decode(buf); }
+      catch { fail(`已启用业务知识文件不是有效 UTF-8 文本，无法计算知识摘要：${relFile}`); }
+      if (!decoded.trim()) {
+        fail(`已启用业务知识文件内容为空白，无法计算知识摘要：${relFile}`);
+      }
+      h.update(decoded.replace(/\r\n/g, '\n')).update('\0');
+    }
+  }
+  return `sha256:${h.digest('hex').slice(0, 16)}`;
 }
 
 export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(projectRoot), manifestPath = path.join(root, ...BIZ_KNOWLEDGE_MANIFEST.split('/')), issues = null) {
@@ -404,23 +452,61 @@ export function parseBizKnowledgeManifest(projectRoot, root = extensionRoot(proj
     const key = norm.toLowerCase();
     if (seen.has(key)) fail(`${disp} 重复登记路径「${norm}」`);
     seen.add(key);
+    const relFile = `devops/knowledge/${norm}`;
     if (item.enabled) {
       const abs = path.join(knowRoot, ...norm.split('/'));
-      if (fs.existsSync(abs)) {
-        const st = fs.lstatSync(abs);
-        if (st.isSymbolicLink() || !st.isFile()) fail(`${disp} 启用的「${norm}」不是普通文件（拒绝链接或目录）`);
-        const realKnow = fs.realpathSync(knowRoot);
-        const realAbs = fs.realpathSync(abs);
-        if (!realAbs.startsWith(`${realKnow}${path.sep}`)) fail(`${disp} 启用的「${norm}」越出知识树目录`);
+      const itemDisp = relDisplay(projectRoot, abs);
+      if (!fs.existsSync(abs)) {
+        const err = new Error(`${disp} 启用的「${norm}」不存在（${itemDisp}）`);
+        err.targetPath = itemDisp;
+        throw err;
+      }
+      const st = fs.lstatSync(abs);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        const err = new Error(`${disp} 启用的「${norm}」不是普通文件（拒绝链接或目录）`);
+        err.targetPath = itemDisp;
+        throw err;
+      }
+      const realKnow = fs.realpathSync(knowRoot);
+      const realAbs = fs.realpathSync(abs);
+      const cmp = p => (process.platform === 'win32' ? p.toLowerCase() : p);
+      if (!cmp(realAbs).startsWith(`${cmp(realKnow)}${path.sep}`)) {
+        const err = new Error(`${disp} 启用的「${norm}」越出知识树目录`);
+        err.targetPath = itemDisp;
+        throw err;
+      }
+      const buf = fs.readFileSync(abs);
+      if (!buf.length || buf.includes(0)) {
+        const err = new Error(`${disp} 启用的「${norm}」为空文件或含二进制字节`);
+        err.targetPath = itemDisp;
+        throw err;
+      }
+      let decoded;
+      try { decoded = UTF8_STRICT.decode(buf); }
+      catch {
+        const err = new Error(`${disp} 启用的「${norm}」不是有效 UTF-8 文本`);
+        err.targetPath = itemDisp;
+        throw err;
+      }
+      if (!decoded.trim()) {
+        const err = new Error(`${disp} 启用的「${norm}」内容为空白`);
+        err.targetPath = itemDisp;
+        throw err;
+      }
+      try {
+        knowledgeSource(root, relFile, projectRoot);
+      } catch (headerErr) {
+        headerErr.targetPath = itemDisp;
+        throw headerErr;
       }
     }
-    out.push({ path: norm, file: `devops/knowledge/${norm}`, enabled: item.enabled });
+    out.push({ path: norm, file: relFile, enabled: item.enabled });
   }
   for (const [idx, item] of doc.entries.entries()) {
     try { register(item, idx); }
     catch (error) {
       if (!issues) throw error;
-      issues.push({ path: disp, code: 'invalid_entry', message: error.message });
+      issues.push(classifyBizEntryIssue(error?.targetPath ?? disp, error));
     }
   }
   return {
@@ -437,7 +523,7 @@ function readBizKnowledgeManifest(projectRoot, root, manifestPath) {
 }
 
 /**
- * 激活清单的每一行：只认 2.0 业务知识清单 `devops/knowledge/manifest.yaml`（`entries: [{path, enabled}]`）。
+ * 激活清单的每一行：按业务知识清单 `devops/knowledge/manifest.yaml`（`entries: [{path, enabled}]`）读取。
  *
  * @returns {{file: string, summary: string|null, audience: 'global'|string[]|null}[]} 按清单顺序
  */

@@ -167,12 +167,6 @@ function diagrams(lines,blocks) {
   });
 }
 
-export function formalFigures(storyText) {
-  const lines=String(storyText ?? '').split(/\r?\n/);
-  return diagrams(lines,markPairs(lines,FIGURE_MARK,'图块').spans)
-    .map(({id,source,from,prepared})=>({id,source,line:from+1,prepared}));
-}
-
 function svgGap(featureRoot, id, expectedMmd = null) {
   const loc = resolveSvgLocation(featureRoot, id);
   if (loc.conflict) return { state: 'svg-invalid', reason: loc.conflict };
@@ -375,26 +369,6 @@ export function switchView(featureRoot,mode,{id='',figureEligibility=null,recove
   out.counts.mermaid=fenceRanges(lines).filter(f=>f.closed && f.lang==='mermaid').length;
   out.counts.svg=markPairs(lines,FIGURE_MARK,'图块').spans.filter(b=>formOf(b)==='svg').length;
   return out;
-}
-
-export function imagesIn(manifest) {
-  const fix = '——这份清单由 `story-cli import` 生成';
-  if (manifest === null || typeof manifest !== 'object') return { images: [], gap: `AR/story-src/materials.json：读不出材料清单${fix}` };
-  if (manifest.invalidSchema || (manifest.schema !== undefined && manifest.schema !== 1)) {
-    return { images: [], gap: `AR/story-src/materials.json：仅支持 schema 1（当前 ${manifest.schema ?? '缺失'}）${fix}` };
-  }
-  if (manifest.schema === 1 && Array.isArray(manifest.items)) {
-    const bySha = new Map();
-    for (const it of manifest.items) {
-      if (it.kind === 'answer') continue;
-      for (const a of it.assets ?? []) {
-        if (!bySha.has(a.sha256)) bySha.set(a.sha256, new Set());
-        bySha.get(a.sha256).add(a.path);
-      }
-    }
-    return { images: [...bySha.entries()].map(([sha, ps]) => ({ kind: 'image', sha256: sha, paths: [...ps].sort() })), gap: null };
-  }
-  return { images: [], gap: `AR/story-src/materials.json：没有合法 \`items\` 数组${fix}` };
 }
 
 /** 保留每个引用者，重复的实际路径可能同时被原稿和人改使用。 */
