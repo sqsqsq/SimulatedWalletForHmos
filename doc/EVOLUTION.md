@@ -2,6 +2,12 @@
 
 当前范围与运行许可查[版本规划](spec/版本规划.md#当前维护)。这里按当时的环境记下为什么选择、保住什么、后来哪件事改变了决定。历史中的“当前”指该条记录写成的时间。
 
+## 2026-12-22　story-2.0 更新 Maison 3.1.0 固定输入
+
+从 `Br_release_3.1.0@837623e0dfac63a9bb2650603062fb7a9ff8ce56` 官方脚本构建并验证，安装提交 `999e6be74`，Framework 树 `4b607474b50fbaee903d81ec23b9df2db3d893d4`。1,151 个清单内文件与两份发布元文件同源，无本地补丁。原生 UPDATE 后 8 个客户端选择不变，入口 ready，插件仍为 RC.8。固定测试装配仍选 deepseek-harness。
+
+新包有只读查稿命令。本轮没有跑消费模型。离线 npm test 总判通过，仍有 doc_freshness 非阻断失败、key_exports_fresh_vs_index 及两项 registry_skill_path 警告。历史 RC.8 实跑仍按旧源 f9d1757f 解释，不能记成新版验证。
+
 ## 2026-12-22　按 Maison 版本线分出 story-2.0
 
 用户决定将两条上游版本线分开：`story-2.0` 从当前 `story` 头分出，承接 2.x，配套 Maison 3.1.0（`Br_release_3.1.0`）继续适配；`story` 作为 Story 3.0 演进线，配套 Maison 主干 `main`（3.2.0）。两线各自对所属 Framework 取件、装配和验收，不能把 3.1.0 的实跑或候选算给 3.2.0 线，也不能把主干变化带进 2.x 线。代价是每次改动先认所属分支与 Framework，版本号之外的来源仍按提交核对。
