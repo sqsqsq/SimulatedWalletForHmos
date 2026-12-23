@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
-import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
+import { checkStoryInMemory, checkSvgInMemory, deriveMaterialLedger } from '../../skills/story/scripts/core/story-check.mjs';
 import { markdownLinks, maskNonVisibleLines } from '../shared/markdown-links.mjs';
 import { parseDocument, renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
 import { resolveApplicableAcceptance } from '../../skills/story/scripts/core/story-acceptance.mjs';
@@ -11,13 +11,6 @@ import { resolveApplicableAcceptance } from '../../skills/story/scripts/core/sto
 const waiting = (reason, unlock_condition) => ({ status: 'waiting', reason, unlock_condition });
 const normRel = p => String(p ?? '').replace(/\\/g, '/').replace(/^\/+/, '');
 const unique = list => [...new Set(list.filter(Boolean))];
-const comparable = p => (process.platform === 'win32' ? p.toLowerCase() : p);
-const withinDir = (fileRel, dirRel) => {
-  const f = comparable(normRel(fileRel).replace(/\/+$/, ''));
-  const d = comparable(normRel(dirRel).replace(/\/+$/, ''));
-  if (!d || d === '.') return Boolean(f && !f.startsWith('..'));
-  return f === d || f.startsWith(`${d}/`);
-};
 
 function slugify(text) {
   return String(text ?? '')
@@ -46,86 +39,6 @@ function readSignedFile(projectRoot, relPath, expectedSha = null) {
     return { ok: false, rel, drift: true, reason: `文件摘要漂移（期望 ${expectedSha.slice(0, 12)}，实际 ${actualSha.slice(0, 12)}）` };
   }
   return { ok: true, rel, abs, bytes, sha256: actualSha };
-}
-
-function extractSvgReferences(raw) {
-  const refs = [];
-  for (const m of raw.matchAll(/\b(?:xlink:)?href\s*=\s*["']([^"']+)["']/gi)) refs.push(m[1].trim());
-  for (const m of raw.matchAll(/<image\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)) refs.push(m[1].trim());
-  for (const m of raw.matchAll(/url\(\s*["']?([^"')]+?)["']?\s*\)/gi)) refs.push(m[1].trim());
-  for (const m of raw.matchAll(/@import\s+(?:url\(\s*)?["']([^"']+)["']/gi)) refs.push(m[1].trim());
-  return refs.filter(Boolean);
-}
-
-/**
- * 纯内存 SVG 结构、安全与交付范围引用校验（零外部子进程，不启动 Python 或渲染器）：
- * - 仅允许片内 `#fragment` 引用与交付范围（`storyDir`）内已声明的同版相对资源；
- * - 越出交付范围、未在本次签入资源中声明或外部网络/脚本引用均按 counterexample 拒收。
- */
-function checkSvgInMemory(relPath, text, { storyDir = '', providedFiles = new Map() } = {}) {
-  const problems = [];
-  const raw = String(text ?? '');
-  if (!/<svg\b/i.test(raw)) {
-    problems.push(`SVG 资源 ${relPath} 缺少 <svg> 根元素`);
-    return problems;
-  }
-  if (!/xmlns\s*=\s*["']http:\/\/www\.w3\.org\/2000\/svg["']/i.test(raw)) {
-    problems.push(`SVG 资源 ${relPath} 缺少标准 SVG 命名空间声明`);
-  }
-  const vb = /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(raw);
-  if (!vb) {
-    problems.push(`SVG 资源 ${relPath} 缺少 viewBox 属性`);
-  } else {
-    const nums = vb[1].trim().split(/[\s,]+/).map(Number);
-    if (nums.length !== 4 || nums.some(n => !Number.isFinite(n)) || nums[2] <= 0 || nums[3] <= 0) {
-      problems.push(`SVG 资源 ${relPath} 的 viewBox 宽高须为正数`);
-    }
-  }
-  if (/<script\b/i.test(raw) || /\bon[a-z]{2,}\s*=/i.test(raw) || /javascript:/i.test(raw)) {
-    problems.push(`SVG 资源 ${relPath} 含有禁止的脚本或事件处理器`);
-  }
-
-  const svgDir = path.posix.dirname(normRel(relPath));
-  const seenRefs = new Set();
-  for (const ref of extractSvgReferences(raw)) {
-    if (seenRefs.has(ref)) continue;
-    seenRefs.add(ref);
-    if (ref.startsWith('#')) continue; // 片内片段引用合法
-    if (/^(?:https?:|ftp:|file:|\/\/)/i.test(ref)) {
-      problems.push(`SVG 资源 ${relPath} 含有禁止的外部网络或协议引用：${ref}`);
-      continue;
-    }
-    if (/^javascript:/i.test(ref)) {
-      problems.push(`SVG 资源 ${relPath} 含有禁止的脚本引用：${ref}`);
-      continue;
-    }
-    if (/^data:/i.test(ref)) {
-      if (/^data:\s*image\/(?:png|jpeg|jpg|webp|gif);base64,/i.test(ref)) continue;
-      problems.push(`SVG 资源 ${relPath} 含有不受支持的 data URI 引用`);
-      continue;
-    }
-    const filePart = ref.split(/[?#]/, 1)[0];
-    let decoded;
-    try {
-      decoded = decodeURIComponent(filePart);
-    } catch {
-      problems.push(`SVG 资源 ${relPath} 引用路径无法解码：${ref}`);
-      continue;
-    }
-    if (!decoded || decoded.startsWith('/') || /^[A-Za-z]:/.test(decoded)) {
-      problems.push(`SVG 资源 ${relPath} 外部依赖必须为交付范围内相对路径：${ref}`);
-      continue;
-    }
-    const joined = normRel(path.posix.normalize(svgDir && svgDir !== '.' ? `${svgDir}/${decoded}` : decoded));
-    if (!joined || joined === '..' || joined.startsWith('../') || (storyDir && !withinDir(joined, storyDir))) {
-      problems.push(`SVG 资源 ${relPath} 引用了越出当前交付范围（${storyDir || 'AR'}）的资源：${ref}（解析为 ${joined}）`);
-      continue;
-    }
-    if (!providedFiles.has(joined)) {
-      problems.push(`SVG 资源 ${relPath} 引用的相对依赖未随本次交付声明或不可读：${ref}（${joined}）`);
-    }
-  }
-  return problems;
 }
 
 function checkInternalAnchors(storyText) {
@@ -278,13 +191,13 @@ export default async function validateStory(payload = {}) {
 
   const acc = payload.acceptance ?? { kind: 'none', ids: [] };
   const subjectId = extractSubjectIdFromRequest(reqFile);
+  const parsedSources = parseSourceDescriptors(projectRoot, srcLoad.loaded);
   const accRes = resolveApplicableAcceptance({
     mode: acc.kind ?? 'none',
     boundIds: acc.ids ?? [],
     subjectId,
     basis: payload.basis ?? null,
-    sources: acc.kind === 'from_sources' ? parseSourceDescriptors(projectRoot, srcLoad.loaded) : [],
-    scopeItems: Array.isArray(payload.current_scope_items) ? payload.current_scope_items : null,
+    sources: acc.kind === 'from_sources' ? parsedSources : [],
     partialInput: false,
   });
 
@@ -323,8 +236,55 @@ export default async function validateStory(payload = {}) {
       close_condition: `在当前获准写域内修正 ${docRead.rel}（及受影响的图源/资源）以消除该项结构或编号问题`,
     });
   }
+  for (const unv of mem.unverified_not_in_input) {
+    if (unv.kind === 'figure_source') continue;
+    findings.push({
+      kind: 'missing_evidence',
+      problem: `${docRead.rel} 第 ${unv.line} 行引用的本地${unv.kind === 'image' ? '图片' : '文件'}「${unv.target}」（解析为 ${unv.resolved}）不在本次签入集合中，未读盘核验`,
+      evidence: [docRead.rel],
+      close_condition: `将 ${unv.resolved} 纳入本次签入材料/资源集合，或修正 ${docRead.rel} 第 ${unv.line} 行的相对引用路径后重核`,
+    });
+  }
 
-  // 确定性编号、图题与唯一内链反例校验（严格只读）：跳级缺口与确定性编号/图题/内链错误均交 counterexample
+  // 已签物化材料组附录覆盖与已签材料图去向核查（无外部物化清单与出版来源时自动跳过，零误报）
+  const materializations = parsedSources.filter(s => s.doc?.artifact === 'requirement-source-materialization@1' && Array.isArray(s.doc?.items));
+  let reqDoc = null;
+  if (reqFile?.ok) {
+    try { reqDoc = JSON.parse(reqFile.bytes.toString('utf8').replace(/^\uFEFF/, '')); } catch {}
+  }
+  const requests = reqDoc ? [{ rel: reqFile.rel, doc: reqDoc }] : [];
+  if (materializations.length || requests.some(r => r.doc?.external_source?.publication_sources?.length)) {
+    checked.push('material_adoption');
+    const ledger = deriveMaterialLedger({
+      storyPath: docRead.rel,
+      storyText,
+      materializations,
+      requests,
+      providedFiles,
+    });
+    for (const grp of ledger.groups) {
+      if (grp.appendix_accounted) continue;
+      const ev = unique([docRead.rel, grp.source_manifest_rel]).filter(p => evidencePool.has(p));
+      findings.push({
+        kind: 'counterexample',
+        problem: `已签物化材料组「${grp.origin_name}」${grp.origin_sha256 ? `（${String(grp.origin_sha256).slice(0, 19)}）` : ''}在第 10 章附录缺少指向已签阅读件的相对链接或原件名与固定摘要登记`,
+        evidence: ev.length ? ev : [docRead.rel],
+        close_condition: `在 ${docRead.rel} 第 10 章附录采用材料清单中为「${grp.origin_name}」建立已签 source_ref 相对链接或显式写明原件名与固定摘要`,
+      });
+    }
+    for (const img of ledger.images) {
+      if (!img.has_definite_identity || img.disposition !== 'pending_disposition') continue;
+      const ev = unique([docRead.rel, img.source_manifest_rel]).filter(p => evidencePool.has(p));
+      findings.push({
+        kind: 'counterexample',
+        problem: `已签材料图「${img.source}」（${img.path}，${String(img.sha256).slice(0, 19)}）在正文未见定位引用，且第 10 章附录未写明仅取图或未采用原因`,
+        evidence: ev.length ? ev : [docRead.rel],
+        close_condition: `在 ${docRead.rel} 正文就近引用该图（或经同字节副本引用），或在第 10 章附录以规范路径或固定摘要写明仅取图/未采用原因`,
+      });
+    }
+  }
+
+  // 确定性编号、图题与唯一内链反例校验（严格只读）：跳级缺口、错误编号与已识别章下 H3–H6 整组无号均交 counterexample
   const numbering = renumberStory(storyText, { chapters: contractChapters, headingCounters });
   for (const gap of numbering.gaps) {
     findings.push({
@@ -335,9 +295,15 @@ export default async function validateStory(payload = {}) {
     });
   }
   for (const chg of numbering.changes) {
-    if (!chg.error) continue;
+    if (!chg.error && chg.error_kind !== 'unnumbered_style') continue;
     const label = chg.kind === 'heading'
-      ? (chg.error_kind === 'duplicate_number' ? '同层重复编号' : chg.error_kind === 'mixed_numbering' ? '同章混用编号与无编号小节' : '小节编号错序')
+      ? (chg.error_kind === 'duplicate_number'
+        ? '同层重复编号'
+        : chg.error_kind === 'mixed_numbering'
+          ? '同章混用编号与无编号小节'
+          : chg.error_kind === 'unnumbered_style'
+            ? '子节缺少章内层次编号'
+            : '小节编号错序')
       : (chg.kind === 'figure_caption' || chg.kind === 'figure_alt' ? '图题编号错序' : '可确定同步的文内旧锚点');
     findings.push({
       kind: 'counterexample',

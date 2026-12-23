@@ -37,10 +37,16 @@ class ExistingFigures(unittest.TestCase):
             result = native(root, """
               const url = require('node:url').pathToFileURL(path.join(projectRoot,
                   'doc/extensions/devops/base/skills/story/scripts/core/figures.mjs'));
-              import(url).then(api=>console.log(JSON.stringify(api.formalFigures(read('doc/features/VIEW/AR/story.md')))));
+              import(url).then(api=>console.log(JSON.stringify({
+                work: api.readingWork(path.join(projectRoot, 'doc/features/VIEW')),
+                hasFormalFigures: 'formalFigures' in api,
+                hasImagesIn: 'imagesIn' in api,
+              })));
             """)
-            self.assertEqual(1,len(result))
-            self.assertIn("返回首页",result[0]["source"])
+            self.assertEqual(1, len(result["work"]["figures"]))
+            self.assertEqual("inline", result["work"]["figures"][0]["state"])
+            self.assertFalse(result["hasFormalFigures"], "零生产调用的 formalFigures 必须已清退")
+            self.assertFalse(result["hasImagesIn"], "零生产调用的 imagesIn 必须已清退")
             view("status")
             self.assertEqual([file],list(ar.rglob("*")))
             view("prepare")

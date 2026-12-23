@@ -38,7 +38,7 @@ flowchart LR
 |---|---|
 |AC-001|返回首页后显示最新余额|
 ## 9. 交付与上线
-### 交付物
+### 9.1 交付物
 |交付物|给谁|用途|
 |---|---|---|
 |首页|账户用户|查看余额|
@@ -1355,9 +1355,8 @@ class StoryDraft(unittest.TestCase):
             (root / story17_rel).parent.mkdir(parents=True)
             # 正例：正文引用 emb-flow.png，附录链接 prd.part1.md 并标明 ui-detail.png 与 pub-wireframe.png 摘要
             story17_ok = (
-                DRAFT
-                + f"\n![内嵌流图](../../../{img_emb_rel})\n"
-                + f"\n- [prd.docx](../../../{p1_rel})（orig=`{'a'*12}`）\n"
+                DRAFT.replace("返回首页立即请求", f"返回首页立即请求\n\n![内嵌流图](../../../../{img_emb_rel})\n")
+                + f"\n- [prd.docx](../../../../{p1_rel})（orig=`{'a'*12}`）\n"
                 + f"- 仅取图/未贴入说明：`{img_std_rel}`（sha256:{'c'*12}）、`{pub_src_rel}`（sha256:{'d'*12}）。\n"
             )
             (root / story17_rel).write_text(story17_ok, encoding="utf8")
@@ -1937,6 +1936,205 @@ class StoryDraft(unittest.TestCase):
             # R12 SVG-only 分支不依赖 sharp 即可生成带图源绑定的正式 SVG
             self.assertEqual("success", probe["svgOnly"]["status"], probe["svgOnly"])
             self.assertTrue(probe["svgHasBinding"])
+
+            # 4) S18：整组无号 H3/H4 硬报 + story-tool normalized_text 幂等采纳、混合复制恶意 .SVG 零落盘、
+            #    已签材料组与已签材料图确定性终检（同字节副本与附录说明放行、同名异源/漏交代拦截）、
+            #    unverified_not_in_input 本地缺失引用报 missing_evidence（Mermaid 镜像放行）及关键接口/运行路径零误报
+            unnum_rel = "doc/features/FLOWBP/AR/story-unnum.md"
+            unnum_story = good_story.replace(
+                "## 6. 功能说明\n返回首页立即请求，刷新中保留旧值。",
+                "## 6. 功能说明\n"
+                "### 余额查询接口\n"
+                "#### 正常返回\n"
+                "接口签名：`refreshBalance(cardId: string): Promise<BalanceDto>`；运行期缓存位于 `/data/storage/el2/base/haps/wallet/cache`。\n"
+                "```text\n"
+                "### ASCII 围栏内伪标题不受编号检查影响\n"
+                "A --> B\n"
+                "```\n"
+                "> ### 引用块内伪标题也不受编号检查影响\n",
+            )
+            (root / unnum_rel).write_text(unnum_story, encoding="utf8")
+
+            # 构造已签物化材料与两张已签材料图（图1经同字节副本贴入正文，图2在附录按固定摘要说明仅取图/未贴入）
+            import hashlib
+            s18_batch = root / "doc/reports/request/FLOWBP/external-source/batch-1"
+            (s18_batch / "readable").mkdir(parents=True, exist_ok=True)
+            (s18_batch / "originals").mkdir(parents=True, exist_ok=True)
+            prd18_rel = "doc/reports/request/FLOWBP/external-source/batch-1/readable/prd.md"
+            (root / prd18_rel).write_text("# 产品需求\n详情。\n", encoding="utf8")
+            img1_bytes = b"\x89PNG\r\n\x1a\n" + b"IMG1_EXACT_BYTES"
+            img2_bytes = b"\x89PNG\r\n\x1a\n" + b"IMG2_EXACT_BYTES"
+            img1_sha = hashlib.sha256(img1_bytes).hexdigest()
+            img2_sha = hashlib.sha256(img2_bytes).hexdigest()
+            img1_orig_rel = "doc/reports/request/FLOWBP/external-source/batch-1/originals/proto1.png"
+            img2_orig_rel = "doc/reports/request/FLOWBP/external-source/batch-1/originals/proto2.png"
+            (root / img1_orig_rel).write_bytes(img1_bytes)
+            (root / img2_orig_rel).write_bytes(img2_bytes)
+            # 同字节副本放入 AR/attachments/proto1-copy.png；同名异源假图放入 AR/attachments/proto2.png（字节不同！）
+            copy1_rel = "doc/features/FLOWBP/AR/attachments/proto1-copy.png"
+            fake2_rel = "doc/features/FLOWBP/AR/attachments/proto2.png"
+            (root / copy1_rel).write_bytes(img1_bytes)
+            (root / fake2_rel).write_bytes(b"\x89PNG\r\n\x1a\n" + b"DIFFERENT_CONTENT_SAME_BASENAME")
+            mat18_rel = "doc/reports/request/FLOWBP/external-source/batch-1/requirement-source-materialization.json"
+            (root / mat18_rel).write_text(json.dumps({
+                "artifact": "requirement-source-materialization@1",
+                "blueprint_id": "FLOWBP", "component_id": "FLOWBP",
+                "items": [{
+                    "item_id": "m-1", "source_ref": prd18_rel,
+                    "source_sha256": "sha256:" + hashlib.sha256((root / prd18_rel).read_bytes()).hexdigest(),
+                    "origin": {
+                        "name": "prd.docx", "sha256": "sha256:" + "9" * 64,
+                        "images": [{"source": "proto1.png", "path": img1_orig_rel, "sha256": "sha256:" + img1_sha}],
+                    },
+                }],
+                "standalone_images": [
+                    {"source": "proto2.png", "path": img2_orig_rel, "sha256": "sha256:" + img2_sha},
+                ],
+            }, ensure_ascii=False), encoding="utf8")
+
+            # 混合多输入复制的恶意 .SVG 与合法带 base64 PNG 截图的原型 .svg
+            mixed_png_rel = "doc/reports/request/FLOWBP/external-source/batch-1/originals/safe-shot.png"
+            (root / mixed_png_rel).write_bytes(img1_bytes)
+            bad_svg_rel = "doc/reports/request/FLOWBP/external-source/batch-1/originals/evil.SVG"
+            (root / bad_svg_rel).write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60" onload="alert(1)"><script>x()</script></svg>\n',
+                encoding="utf8",
+            )
+            bad_data_svg_rel = "doc/reports/request/FLOWBP/external-source/batch-1/originals/bad-data.svg"
+            (root / bad_data_svg_rel).write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60"><image href="data:image/svg+xml;base64,PHN2Zz4="/></svg>\n',
+                encoding="utf8",
+            )
+            good_proto_svg_rel = "doc/reports/request/FLOWBP/external-source/batch-1/originals/proto-shot.svg"
+            (root / good_proto_svg_rel).write_text(
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">'
+                '<image href="data:image/png;base64,iVBORw0KGgo=" width="10" height="10"/></svg>\n',
+                encoding="utf8",
+            )
+
+            s18_probe = native(root, r"""
+              const crypto = require('node:crypto');
+              const valMod = utils('story-publication-validation');
+              const actMod = utils('design-extension-action');
+              const { pathToFileURL } = require('node:url');
+              const sha = rel => crypto.createHash('sha256').update(fs.readFileSync(path.join(projectRoot, rel))).digest('hex');
+
+              (async () => {
+                const sel = valMod.selectStoryValidation(projectRoot, frameworkRoot, 'devops');
+                const toolFn = (await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/blueprint/story-tool.mjs')).href)).default;
+                const [reqRel, bpRel, unnumRel, mat18Rel, prd18Rel, copy1Rel, fake2Rel, mixedPngRel, badSvgRel, badDataSvgRel, goodProtoSvgRel] = args;
+                const bpSha = sha(bpRel);
+                const runVal = async (docPath, resources, extraSources = [], basis = null, acc = null) => {
+                  const draft = { basis: 'b1', document: { path: docPath, sha256: sha(docPath) }, resources: resources.map(r => ({ path: r, sha256: sha(r) })), editor_sources: [], view_paths: [] };
+                  const mat = valMod.storyValidationMaterial(projectRoot, sel.binding, {
+                    project_root: projectRoot, plugin_id: 'devops', request_file: reqRel,
+                    basis: basis ?? { kind: 'full', sha256: 'bf1', design: { revision: 1, sha256: bpSha } },
+                    rule_refs: [],
+                    sources: basis ? extraSources : [{ path: bpRel, sha256: bpSha }, ...extraSources],
+                    acceptance: acc ?? { kind: 'from_sources', ids: [] },
+                  }, draft, null);
+                  const raw = await actMod.runDesignExtensionAction(projectRoot, sel.binding, mat.input, {
+                    frameworkRoot, expectedSha256: mat.implementation.script.sha256,
+                    expectedValidationInputs: mat.implementation.validation_inputs,
+                  });
+                  return valMod.parseStoryValidationResult(raw, mat);
+                };
+
+                // (A) 整组无号 H3/H4 -> story-validate 报 counterexample；应用 story-tool normalized_text 后重验通过
+                const vUnnum = await runVal(unnumRel, []);
+                const scratchRel = 'doc/reports/request/FLOWBP/scratch';
+                const preUnnum = await toolFn({
+                  project_root: projectRoot, output_root: 'doc/features/FLOWBP', document: unnumRel, request_file: reqRel,
+                  scratch_dir: scratchRel, input: [unnumRel, bpRel], output: [scratchRel + '/unnum-precheck.json'], allowed_writes: [],
+                });
+                const preJson = JSON.parse(fs.readFileSync(path.join(projectRoot, scratchRel, 'unnum-precheck.json'), 'utf8'));
+                const fixedRel = 'doc/features/FLOWBP/AR/story-unnum-fixed.md';
+                fs.writeFileSync(path.join(projectRoot, fixedRel), preJson.numbering.normalized_text, 'utf8');
+                const vFixed = await runVal(fixedRel, []);
+
+                // (B) 混合多输入复制含恶意 .SVG 与 data:image/svg+xml -> 零写盘拦截；合法 base64 PNG 原型 .svg 放行
+                const outPngRel = 'doc/features/FLOWBP/AR/attachments/should-not-exist.png';
+                const outBadSvgRel = 'doc/features/FLOWBP/AR/attachments/evil.SVG';
+                const mixBlocked = await toolFn({
+                  project_root: projectRoot, output_root: 'doc/features/FLOWBP',
+                  input: [mixedPngRel, badSvgRel], output: [outPngRel, outBadSvgRel],
+                  allowed_writes: [{ path: 'doc/features/FLOWBP/AR/attachments', match: 'prefix' }],
+                });
+                const mixDataBlocked = await toolFn({
+                  project_root: projectRoot, output_root: 'doc/features/FLOWBP',
+                  input: [mixedPngRel, badDataSvgRel], output: [outPngRel, 'doc/features/FLOWBP/AR/attachments/bad-data.svg'],
+                  allowed_writes: [{ path: 'doc/features/FLOWBP/AR/attachments', match: 'prefix' }],
+                });
+                const mixGood = await toolFn({
+                  project_root: projectRoot, output_root: 'doc/features/FLOWBP',
+                  input: [mixedPngRel, goodProtoSvgRel],
+                  output: ['doc/features/FLOWBP/AR/attachments/safe-shot.png', 'doc/features/FLOWBP/AR/attachments/proto-shot.svg'],
+                  allowed_writes: [{ path: 'doc/features/FLOWBP/AR/attachments', match: 'prefix' }],
+                });
+
+                // (C) 已签材料组、已签材料图（同字节副本/附录说明/同名异源反例）与未签本地图片 missing_evidence
+                const baseFixed = preJson.numbering.normalized_text;
+                const matSources = [{ path: mat18Rel, sha256: sha(mat18Rel) }, { path: prd18Rel, sha256: sha(prd18Rel) }];
+                // 反例：漏附录材料组 + 用同名异源 fake2_rel 冒充 proto2 + 引用未签入本地图片 absent-local.png
+                const badMatRel = 'doc/features/FLOWBP/AR/story-mat-bad.md';
+                fs.writeFileSync(path.join(projectRoot, badMatRel),
+                  baseFixed + '\n![同名异源假图](attachments/proto2.png)\n![未签本地图](attachments/absent-local.png)\n', 'utf8');
+                const vMatBad = await runVal(badMatRel, [fake2Rel], matSources);
+
+                // 正例：正文引用同字节副本 attachments/proto1-copy.png，附录链接 prd.md 并以固定摘要交代 proto2.png 未贴入原因
+                const okMatRel = 'doc/features/FLOWBP/AR/story-mat-ok.md';
+                const img2Short = sha('doc/reports/request/FLOWBP/external-source/batch-1/originals/proto2.png').slice(0, 12);
+                fs.writeFileSync(path.join(projectRoot, okMatRel),
+                  baseFixed
+                  + '\n![同字节原型副本](attachments/proto1-copy.png)\n'
+                  + '\n- [产品需求 prd.docx](../../../../' + prd18Rel + ')\n'
+                  + '- 仅取图/未贴入正文说明：proto2.png（sha256:' + img2Short + '，仅参考静态页未单插）\n',
+                  'utf8');
+                const vMatOk = await runVal(okMatRel, [copy1Rel], matSources);
+
+                // 无外部物化的 trivial 稿件：跳过材料组检查直接 pass
+                const vTrivial = await runVal(fixedRel, [], [], { kind: 'trivial', sha256: 't18' }, { kind: 'none', ids: [] });
+
+                console.log(JSON.stringify({
+                  vUnnum, preOk: preUnnum.status === 'success', adoptable: preJson.numbering.adoptable,
+                  idempotent: preJson.numbering.idempotent_verified, vFixed,
+                  mixBlocked, mixDataBlocked, mixGood,
+                  outPngExists: fs.existsSync(path.join(projectRoot, outPngRel)),
+                  outBadSvgExists: fs.existsSync(path.join(projectRoot, outBadSvgRel)),
+                  vMatBad, vMatOk, vTrivial,
+                }));
+              })().catch(e => { console.error(e); process.exitCode = 1; });
+            """, req_rel, bp_rel, unnum_rel, mat18_rel, prd18_rel, copy1_rel, fake2_rel,
+               mixed_png_rel, bad_svg_rel, bad_data_svg_rel, good_proto_svg_rel)
+
+            # 验证 (A)
+            self.assertEqual("findings", s18_probe["vUnnum"]["status"], s18_probe["vUnnum"])
+            unnum_probs = [f["problem"] for f in s18_probe["vUnnum"]["findings"]]
+            self.assertTrue(any("子节缺少章内层次编号" in p and "6.1 余额查询接口" in p for p in unnum_probs), unnum_probs)
+            self.assertTrue(any("子节缺少章内层次编号" in p and "6.1.1 正常返回" in p for p in unnum_probs), unnum_probs)
+            self.assertFalse(any("ASCII" in p or "引用块" in p for p in unnum_probs), unnum_probs)
+            self.assertTrue(s18_probe["preOk"] and s18_probe["adoptable"] and s18_probe["idempotent"])
+            self.assertEqual("pass", s18_probe["vFixed"]["status"], s18_probe["vFixed"])
+
+            # 验证 (B)
+            self.assertEqual("waiting", s18_probe["mixBlocked"]["status"])
+            self.assertEqual("invalid_svg_source", s18_probe["mixBlocked"]["reason"])
+            self.assertEqual("waiting", s18_probe["mixDataBlocked"]["status"])
+            self.assertEqual("invalid_svg_source", s18_probe["mixDataBlocked"]["reason"])
+            self.assertFalse(s18_probe["outPngExists"], "混合复制因恶意 SVG 拦截时必须零写盘")
+            self.assertFalse(s18_probe["outBadSvgExists"])
+            self.assertEqual("success", s18_probe["mixGood"]["status"], s18_probe["mixGood"])
+
+            # 验证 (C)
+            self.assertEqual("findings", s18_probe["vMatBad"]["status"], s18_probe["vMatBad"])
+            bad_f = s18_probe["vMatBad"]["findings"]
+            self.assertTrue(any(f["kind"] == "counterexample" and "prd.docx" in f["problem"] for f in bad_f), bad_f)
+            self.assertTrue(any(f["kind"] == "counterexample" and "proto1.png" in f["problem"] for f in bad_f), bad_f)
+            self.assertTrue(any(f["kind"] == "counterexample" and "proto2.png" in f["problem"] for f in bad_f), bad_f)
+            self.assertTrue(any(f["kind"] == "missing_evidence" and "absent-local.png" in f["problem"] for f in bad_f), bad_f)
+            self.assertTrue(all("#L" not in ev for f in bad_f for ev in f["evidence"]), "findings.evidence 严禁拼 #L 行号")
+            self.assertEqual("pass", s18_probe["vMatOk"]["status"], s18_probe["vMatOk"])
+            self.assertEqual("pass", s18_probe["vTrivial"]["status"], s18_probe["vTrivial"])
 
     def test_s05_r09_per_figure_observations_and_acceptance_boundaries(self):
         """S05/R09（f9d1757f）：无图最小回件、三图漏一张拦截、沿原 feedback_invoke_id 补齐、无进展复用不循环、只改查看件重审、必要显示缺证拒收、CU 缺 bound 不猜范围。"""

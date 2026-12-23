@@ -1673,11 +1673,10 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 const [core, hooks, root, feature, op, a, b] = process.argv.slice(1);
 const mod = async (base, rel) => import(pathToFileURL(path.join(base, rel)).href);
-const {storySections, parseChapter} = await mod(core, 'story-doc.mjs');
+const {storySections, parseDocument} = await mod(core, 'story-doc.mjs');
 const {imageLinks} = fs.existsSync(path.join(hooks, 'markdown-links.mjs'))
   ? await mod(hooks, 'markdown-links.mjs')
   : await mod(core, 'story-check.mjs');
-const {imagesIn} = await mod(core, 'figures.mjs');
 const ar = path.join(root,'doc/features',feature,'AR');
 const contract = JSON.parse(fs.readFileSync(path.join(core,'../../contracts/story-chapters.json'),'utf8'));
 const out = [];
@@ -1686,14 +1685,23 @@ const links = text => text.split(/\\r?\\n/).flatMap(line=>imageLinks(line).image
 if (op === 'appendix') {
   const def = contract.chapters.at(-1);
   const appendix = sections.find(sec=>sec.title===def.title);
-  const view = parseChapter(appendix.text);
+  const doc = parseDocument(appendix.text);
   const allowed = (def.starter?.sections ?? []).map(s => s.title);
-  for(const sub of view.sections) if(!allowed.includes(sub.name)) out.push(sub.name+' 不是合同约定的节');
-  if(view.fences.some(f=>f.lang!=='mermaid')) out.push('附录有非图示围栏块');
+  for(const h of doc.headings.filter(x=>x.level===3)) if(!allowed.includes(h.name)) out.push(h.name+' 不是合同约定的节');
+  if(doc.fences.some(f=>f.lang!=='mermaid')) out.push('附录有非图示围栏块');
   if(links(appendix.text).length) out.push('附录含 '+links(appendix.text).length+' 张图（正文未承接）');
 } else {
-  const {images,gap} = imagesIn(JSON.parse(fs.readFileSync(path.join(ar,'story-src/materials.json'),'utf8')));
-  if(gap) throw new Error(gap);
+  const manifest = JSON.parse(fs.readFileSync(path.join(ar,'story-src/materials.json'),'utf8'));
+  if(manifest?.schema !== 1 || !Array.isArray(manifest?.items)) throw new Error('AR/story-src/materials.json 仅支持 schema 1 且须含 items 数组');
+  const bySha = new Map();
+  for(const it of manifest.items) {
+    if(it?.kind === 'answer') continue;
+    for(const a of it?.assets ?? []) {
+      if(!bySha.has(a.sha256)) bySha.set(a.sha256, new Set());
+      bySha.get(a.sha256).add(a.path);
+    }
+  }
+  const images = [...bySha.entries()].map(([sha256, ps]) => ({sha256, paths: [...ps].sort()}));
   const seen = new Map();
   for(const img of sections.flatMap(sec=>links(sec.text))) {
     const rel = path.relative(path.dirname(ar),path.resolve(ar,img.path)).split(path.sep).join('/');

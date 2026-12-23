@@ -117,20 +117,6 @@ export function markPairs(lines, mark, noun) {
   return { spans, problems };
 }
 
-export function parseChapter(text) {
-  const doc = parseDocument(text), h3s = doc.headings.filter(h => h.level === 3);
-  const sections = h3s.map((h, k) => {
-    const to = h3s[k + 1]?.at ?? doc.lines.length;
-    return {
-      raw: h.raw, name: h.name, from: h.at, to,
-      body: doc.lines.slice(h.at + 1, to).filter((_, j) => !doc.fenced.has(h.at + 1 + j)),
-      subs: doc.headings.filter(x => x.level === 4 && x.at > h.at && x.at < to).map(x => ({ raw: x.raw, name: x.name, at: x.at })),
-    };
-  });
-  const tables = doc.tables.map(t => ({ header: t.header.map(c => norm(c.replace(/[`*]/g, ''))), rows: t.rows, line: t.line }));
-  return { text: doc.text, lines: doc.lines, fenced: doc.fenced, fences: doc.fences, sections, tables };
-}
-
 function normalizeHeading(title) {
   return String(title ?? '').trim().replace(NUMBER_PREFIX, '').trim();
 }

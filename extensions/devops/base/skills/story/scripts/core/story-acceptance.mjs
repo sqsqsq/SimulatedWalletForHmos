@@ -119,7 +119,6 @@ export function resolveApplicableAcceptance({
   subjectId = null,
   basis = null,
   sources = [],
-  scopeItems = null,
   partialInput = false,
 } = {}) {
   if (mode === 'bound') {

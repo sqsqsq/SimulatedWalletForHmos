@@ -7,9 +7,9 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
-import { checkStoryInMemory } from '../../skills/story/scripts/core/story-check.mjs';
-import { markdownLinks, markdownTarget, maskNonVisibleLines } from '../shared/markdown-links.mjs';
-import { parseDocument, renumberStory, storySections } from '../../skills/story/scripts/core/story-doc.mjs';
+import { checkStoryInMemory, checkSvgInMemory, deriveMaterialLedger } from '../../skills/story/scripts/core/story-check.mjs';
+import { markdownTarget } from '../shared/markdown-links.mjs';
+import { renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
 import { extractAcceptanceFromBlueprint, resolveApplicableAcceptance } from '../../skills/story/scripts/core/story-acceptance.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -34,6 +34,17 @@ function checkSvgFile(absPath) {
     return { ok: false, problems: [r.error?.message || r.stderr?.trim() || r.stdout?.trim() || 'SVG 检查执行失败'] };
   }
   return { ok: false, problems: ['当前环境缺少 python/python3，无法执行 SVG 安检'] };
+}
+
+/** 统一写前 SVG 安全闸门：覆盖全部大小写不敏感 `.svg` 输出路径。 */
+function validateSvgBeforeWrite(absPath, outRel, rawBytes) {
+  const memProblems = checkSvgInMemory(outRel, rawBytes.toString('utf8'), { storyDir: '', providedFiles: null });
+  if (memProblems.length) return { ok: false, problems: memProblems };
+  const fileCheck = checkSvgFile(absPath);
+  if (!fileCheck.ok || fileCheck.problems?.length) {
+    return { ok: false, problems: fileCheck.problems?.length ? fileCheck.problems : ['SVG 结构安检未通过'] };
+  }
+  return { ok: true, problems: [] };
 }
 
 function loadLocalSharp(projectRoot) {
@@ -200,188 +211,30 @@ function relLinkFrom(storyDir, targetRel) {
   return markdownTarget(rel || path.posix.basename(clean));
 }
 
-function resolveVisibleStoryRefs(storyText, storyDir) {
-  const doc = parseDocument(String(storyText ?? ''));
-  const sections = storySections(doc.text);
-  const appendix = sections.find(s => s.chapterId === '10-appendix') ?? (sections.length === 10 ? sections[9] : null);
-  const collectLinks = (rawText) => {
-    const sub = parseDocument(String(rawText ?? ''));
-    const masked = maskNonVisibleLines(sub.lines, sub.fenced, { maskInlineCode: true });
-    const all = new Set();
-    const images = new Set();
-    for (let i = 0; i < masked.length; i++) {
-      if (sub.fenced.has(i)) continue;
-      for (const link of markdownLinks(masked[i]).links) {
-        const raw = String(link.target ?? '').trim();
-        if (!raw || /^(?:https?:|data:|mailto:|#)/i.test(raw)) continue;
-        const filePart = raw.split(/[?#]/, 1)[0];
-        if (!filePart) continue;
-        let dec;
-        try { dec = decodeURIComponent(filePart); } catch { continue; }
-        if (!dec || path.isAbsolute(dec) || /^[A-Za-z]:/.test(dec)) continue;
-        const resolved = storyDir && storyDir !== '.'
-          ? path.posix.normalize(`${storyDir}/${dec.replace(/\\/g, '/')}`)
-          : path.posix.normalize(dec.replace(/\\/g, '/'));
-        if (!resolved || resolved === '..' || resolved.startsWith('../')) continue;
-        all.add(comparable(resolved));
-        if (link.image) images.add(comparable(resolved));
-      }
-    }
-    const plain = maskNonVisibleLines(sub.lines, sub.fenced, { maskInlineCode: false }).join('\n');
-    return { all, images, plain };
-  };
-  return {
-    full: collectLinks(doc.text),
-    appendix: appendix ? collectLinks(appendix.text) : { all: new Set(), images: new Set(), plain: '' },
-  };
+function buildLedgerFromClassified(classified, { storyPath, storyText = null }) {
+  const providedFiles = new Map(classified.map(c => [c.rel, c.bytes]));
+  const materializations = classified.filter(c => c.role === 'materialization' && c.parsed).map(c => ({ rel: c.rel, doc: c.parsed }));
+  const requests = classified.filter(c => c.role === 'request' && c.parsed).map(c => ({ rel: c.rel, doc: c.parsed }));
+  return deriveMaterialLedger({ storyPath, storyText, materializations, requests, providedFiles });
 }
 
-function shortSha(sha) {
-  const clean = String(sha ?? '').replace(/^sha256:/i, '').trim().toLowerCase();
-  return clean.length >= 12 ? clean.slice(0, 12) : '';
-}
-
-function textMentionsSha(text, sha) {
-  const s = shortSha(sha);
-  return Boolean(s && String(text ?? '').toLowerCase().includes(s));
-}
-
-function deriveMaterialLedger(classified, { storyPath, storyText = null }) {
-  const storyDir = path.posix.dirname(storyPath || 'AR/story.md');
-  const inputMap = new Map(classified.map(c => [comparable(c.rel), c]));
-  const statusOf = (p) => {
-    const clean = normPosix(String(p ?? '').split('#', 1)[0]);
-    const hit = clean ? inputMap.get(comparable(clean)) : null;
-    return hit
-      ? { path: clean, verified_in_input: true, sha256: hit.sha256, rel_link: relLinkFrom(storyDir, clean), status: `verified_in_input (${hit.sha256.slice(0, 12)})` }
-      : { path: clean, verified_in_input: false, sha256: null, rel_link: null, status: 'unverified_not_in_input' };
-  };
-  const storyRefs = storyText !== null ? resolveVisibleStoryRefs(storyText, storyDir) : null;
-  const groupsMap = new Map();
-  const images = [];
-  const seenImages = new Set();
-  const pushImage = (img, originGroup) => {
-    const clean = normPosix(String(img?.path ?? '').split('#', 1)[0]);
-    if (!clean) return;
-    const key = `${comparable(clean)}|${String(img?.sha256 ?? '')}`;
-    if (seenImages.has(key)) return;
-    seenImages.add(key);
-    const st = statusOf(clean);
-    const entry = {
-      source: String(img?.source ?? path.posix.basename(clean)),
-      path: clean,
-      sha256: img?.sha256 ? String(img.sha256) : st.sha256,
-      origin_group: originGroup,
-      verified_in_input: st.verified_in_input,
-      rel_link: st.rel_link,
-      status: st.status,
+function loadContractForRenumber(classified) {
+  const signed = classified.find(c => normPosix(c.rel).endsWith('/contracts/story-chapters.json') && c.parsed);
+  if (signed?.parsed && Array.isArray(signed.parsed.chapters)) {
+    return {
+      chapters: signed.parsed.chapters,
+      headingCounters: Array.isArray(signed.parsed.heading_counters) ? signed.parsed.heading_counters : [],
     };
-    if (storyRefs) {
-      const refInStory = storyRefs.full.all.has(comparable(clean));
-      const inAppendix = storyRefs.appendix.all.has(comparable(clean))
-        || storyRefs.appendix.plain.includes(clean)
-        || textMentionsSha(storyRefs.appendix.plain, entry.sha256);
-      entry.referenced_in_story = refInStory;
-      entry.appendix_noted = inAppendix;
-      entry.disposition = refInStory ? 'referenced_in_story' : (inAppendix ? 'appendix_noted' : 'pending_disposition');
-    }
-    images.push(entry);
-  };
-
-  for (const entry of classified) {
-    if (entry.role !== 'materialization' || !entry.parsed) continue;
-    const mat = entry.parsed;
-    for (const it of mat.items ?? []) {
-      const orig = it?.origin ?? {};
-      const ref = normPosix(String(it?.source_ref ?? ''));
-      const originName = String(orig.name ?? (ref ? path.posix.basename(ref) : it?.item_id ?? ''));
-      const originSha = String(orig.sha256 ?? it?.source_sha256 ?? '');
-      const gKey = `${originName}|${originSha}`;
-      const grp = groupsMap.get(gKey) ?? {
-        origin_name: originName,
-        origin_sha256: originSha || null,
-        revisions: [],
-        total_parts: orig.total_parts ? Number(orig.total_parts) : null,
-        received_parts: [],
-        missing_parts: [],
-        readable_refs: [],
-        images: [],
-      };
-      if (it?.source_revision && !grp.revisions.includes(String(it.source_revision))) {
-        grp.revisions.push(String(it.source_revision));
-      }
-      if (ref) {
-        const st = statusOf(ref);
-        grp.readable_refs.push({
-          item_id: String(it?.item_id ?? ''),
-          part: orig.part ? Number(orig.part) : null,
-          source_sha256: it?.source_sha256 ? String(it.source_sha256) : st.sha256,
-          ...st,
-        });
-        if (orig.part && orig.total_parts) {
-          if (st.verified_in_input) grp.received_parts.push(Number(orig.part));
-          else grp.missing_parts.push(Number(orig.part));
-        }
-      }
-      for (const img of orig.images ?? []) {
-        pushImage(img, originName);
-        if (img?.path) grp.images.push(normPosix(img.path));
-      }
-      groupsMap.set(gKey, grp);
-    }
-    for (const img of Array.isArray(mat.standalone_images) ? mat.standalone_images : []) {
-      pushImage(img, 'standalone_images');
-    }
   }
-
-  const publicationSources = [];
-  for (const entry of classified) {
-    if (entry.role !== 'request' || !entry.parsed) continue;
-    for (const ps of entry.parsed.external_source?.publication_sources ?? []) {
-      const rawPath = typeof ps === 'string' ? ps : ps?.path;
-      const clean = normPosix(String(rawPath ?? '').split('#', 1)[0]);
-      if (!clean) continue;
-      const st = statusOf(clean);
-      const sha = (typeof ps === 'object' && ps?.sha256) ? String(ps.sha256) : st.sha256;
-      const item = { path: clean, sha256: sha, verified_in_input: st.verified_in_input, rel_link: st.rel_link, status: st.status };
-      if (storyRefs) {
-        item.referenced_in_story = storyRefs.full.all.has(comparable(clean));
-        item.appendix_noted = storyRefs.appendix.all.has(comparable(clean))
-          || storyRefs.appendix.plain.includes(clean)
-          || textMentionsSha(storyRefs.appendix.plain, sha);
-      }
-      publicationSources.push(item);
-      if (/\.(?:png|jpe?g|webp|gif|bmp|svg)$/i.test(clean)) {
-        pushImage({ source: path.posix.basename(clean), path: clean, sha256: sha }, 'publication_sources');
-      }
-    }
-  }
-
-  const groups = [...groupsMap.values()].map((grp) => {
-    const out = {
-      ...grp,
-      tail_missing: Boolean(grp.total_parts && grp.missing_parts.includes(grp.total_parts)),
+  try {
+    const raw = JSON.parse(fs.readFileSync(new URL('../../skills/story/contracts/story-chapters.json', import.meta.url), 'utf8').replace(/^\uFEFF/, ''));
+    return {
+      chapters: Array.isArray(raw?.chapters) ? raw.chapters : null,
+      headingCounters: Array.isArray(raw?.heading_counters) ? raw.heading_counters : [],
     };
-    if (storyRefs) {
-      const linked = grp.readable_refs.some(r => storyRefs.appendix.all.has(comparable(r.path)));
-      const mentionedWithSha = Boolean(
-        grp.origin_name && storyRefs.appendix.plain.includes(grp.origin_name)
-        && (textMentionsSha(storyRefs.appendix.plain, grp.origin_sha256)
-          || grp.readable_refs.some(r => textMentionsSha(storyRefs.appendix.plain, r.source_sha256))),
-      );
-      out.appendix_linked = linked;
-      out.appendix_accounted = linked || mentionedWithSha;
-    }
-    return out;
-  });
-
-  return {
-    groups,
-    images,
-    publication_sources: publicationSources,
-    unaccounted_groups: storyRefs ? groups.filter(g => !g.appendix_accounted).map(g => g.origin_name) : [],
-    unaccounted_images: storyRefs ? images.filter(img => img.disposition === 'pending_disposition').map(img => img.path) : [],
-  };
+  } catch {
+    return { chapters: null, headingCounters: [] };
+  }
 }
 
 function parseFrontmatterInMemory(bytes, absPath, projectRoot) {
@@ -517,7 +370,7 @@ function buildPrewriteScratchMarkdown(classified, { projectRoot, docRel, outputR
   const storyPath = docRel || (outputRoot ? normPosix(`${outputRoot}/AR/story.md`) : 'AR/story.md');
   const storyDir = path.posix.dirname(storyPath);
   const docEntry = classified.find(c => c.role === 'story_document') ?? null;
-  const ledger = deriveMaterialLedger(classified, {
+  const ledger = buildLedgerFromClassified(classified, {
     storyPath,
     storyText: docEntry ? docEntry.bytes.toString('utf8') : null,
   });
@@ -684,8 +537,12 @@ function buildPrecheckScratchJson(classified, docEntry, { projectRoot }) {
     providedFiles,
     applicableIds,
   });
-  const numbering = renumberStory(storyText);
-  const ledger = deriveMaterialLedger(classified, { storyPath: docEntry.rel, storyText });
+  const contract = loadContractForRenumber(classified);
+  const numbering = renumberStory(storyText, contract);
+  const verifySecond = renumberStory(numbering.text, contract);
+  const idempotentVerified = !verifySecond.changed && verifySecond.text === numbering.text;
+  const adoptable = numbering.gaps.length === 0 && numbering.ambiguous_links.length === 0 && idempotentVerified;
+  const ledger = buildLedgerFromClassified(classified, { storyPath: docEntry.rel, storyText });
   const bpSummary = deriveBlueprintAndKnowledgeSummary(classified, {
     projectRoot,
     storyDir: path.posix.dirname(docEntry.rel),
@@ -723,6 +580,9 @@ function buildPrecheckScratchJson(classified, docEntry, { projectRoot }) {
       updated_links: numbering.updated_links,
       ambiguous_links: numbering.ambiguous_links,
       gaps: numbering.gaps,
+      adoptable,
+      idempotent_verified: idempotentVerified,
+      normalized_text: adoptable ? numbering.text : null,
     },
     unverified_not_in_input: check.unverified_not_in_input,
     unverified_scope: unverifiedScope,
@@ -842,11 +702,11 @@ export default async function runStoryLocalTool(payload = {}) {
 
     const verifiedSvgs = new Map();
     for (const inp of svgInputs) {
-      const check = checkSvgFile(inp.abs);
+      const rawBytes = fs.readFileSync(inp.abs);
+      const check = validateSvgBeforeWrite(inp.abs, inp.rel, rawBytes);
       if (!check.ok || check.problems?.length) {
         return waiting('invalid_svg_source', `SVG 安检未通过（${inp.rel}）：${(check.problems ?? ['结构无效']).join('；')}`);
       }
-      const rawBytes = fs.readFileSync(inp.abs);
       verifiedSvgs.set(inp.rel, boundMmdSha ? stampSourceBinding(rawBytes, boundMmdSha) : rawBytes);
     }
 
@@ -916,11 +776,11 @@ export default async function runStoryLocalTool(payload = {}) {
     return { status: 'success', outputs: produced, observations };
   }
 
-  // 情况 2：授权原件同字节复制（如原型图、评审原件副本进入 attachments / original）
+  // 情况 2：授权原件同字节复制（如原型图、评审原件副本进入 attachments / original；任何 .svg/.SVG 输出须先全量过安检再写盘）
   if (inputs.length !== outputs.length) {
     return waiting('io_count_mismatch', `非 SVG 原件复制要求 input 与 output 数量一致（当前 ${inputs.length} vs ${outputs.length}）。`);
   }
-  const produced = [];
+  const plannedCopies = [];
   for (let i = 0; i < inputs.length; i++) {
     const inp = inputs[i], out = outputs[i];
     if (path.extname(inp.rel).toLowerCase() !== path.extname(out.rel).toLowerCase()) {
@@ -928,6 +788,16 @@ export default async function runStoryLocalTool(payload = {}) {
     }
     const bytes = fs.readFileSync(inp.abs);
     if (!bytes.length) return waiting('empty_input', `输入原件为空文件：${inp.rel}`);
+    if (out.rel.toLowerCase().endsWith('.svg')) {
+      const svgGate = validateSvgBeforeWrite(inp.abs, out.rel, bytes);
+      if (!svgGate.ok || svgGate.problems?.length) {
+        return waiting('invalid_svg_source', `SVG 安检未通过（${inp.rel}）：${svgGate.problems.join('；')}`);
+      }
+    }
+    plannedCopies.push({ inp, out, bytes });
+  }
+  const produced = [];
+  for (const { inp, out, bytes } of plannedCopies) {
     const sha = writeVerifiedBytes(out.abs, bytes);
     produced.push(out.rel);
     observations.push(`${out.rel}：已从 ${inp.rel} 同字节复制并核验读回（sha256:${sha.slice(0, 16)}）`);
