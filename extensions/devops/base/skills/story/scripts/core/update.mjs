@@ -152,8 +152,14 @@ export function updateStatusInventory(paths, {
     pending.push(`存在 ${openSummaries.length} 个并发在途更新（${openSummaries.map(o => o.update_id).join('、')}），请按差异明确指定 --update-id`);
     nextActions.push('按 open_updates 差异列表显式指定 --update-id 续办目标更新，禁止按文件修改时间猜单');
   }
+  const pendingDirect = comparison.pending_direct ?? (inventory?.direct_items ?? []).filter(it => it?.state === 'pending');
   if (comparison.pending_inbox.length) {
     pending.push(`收件箱尚有 ${comparison.pending_inbox.length} 份待导入件`);
+  }
+  if (pendingDirect.length) {
+    pending.push(`本地直放原稿尚有 ${pendingDirect.length} 份待确认导入（${pendingDirect.map(d => d.path).join('、')}）`);
+  }
+  if (comparison.pending_inbox.length || pendingDirect.length) {
     nextActions.push('先确认本轮材料范围并对待导入件执行 import，复盘无剩余待导入件后再比较与决定下一步');
   }
   if (!storyExists) {
@@ -165,7 +171,7 @@ export function updateStatusInventory(paths, {
     } else {
       nextActions.push('先完成材料导入并沿原生需求受理或设计入口承接，不得先调用 update inputs 造空稿开轮');
     }
-  } else if (!openSummaries.length && !comparison.pending_inbox.length) {
+  } else if (!openSummaries.length && !comparison.pending_inbox.length && !pendingDirect.length) {
     nextActions.push('本轮材料确认无待导入件后，仅在需要编辑既有稿时再以最终 sources/targets/opinions 调用一次 --action inputs 冻结写集');
   }
 
@@ -309,26 +315,34 @@ export function updateInputs(paths, id, request, data = {}, options = {}) {
       throw new Error('每条意见须有原话、被评位置和影响类型');
   }
 
-  // 写前同源盘点与早冻门禁：纯改词（wording only 且无取材委托）不被无关待处理件阻断，其余情形拦截未导入件、缺口或未确认当轮选择
+  // 写前同源盘点与早冻门禁：纯改词（wording only 且无新来源/回执/取材标记，与是否携 --session-ref 无关）免盘点门禁；其余情形同步拦截 inbox/DIRECT 待处理件、不可读件、缺件与未确认当轮选择
   const inv = options?.inventory ?? inspectInboxInventory(paths.root, paths.feature, { featureDir: paths.featureRoot });
   const isPureWording = opinions.length > 0
     && opinions.every(o => o.kind === 'wording')
     && !sources.length
     && data.material_intake !== true
-    && !options?.sessionRef
     && !options?.receiptPath;
   if (!isPureWording) {
     const pendingInbox = (inv.items ?? []).filter(it => it.state === 'pending');
-    if (pendingInbox.length) {
-      throw new Error(`收件箱尚有 ${pendingInbox.length} 份未导入待处理件（${pendingInbox.map(p => p.path).join('、')}），请先完成本轮材料确认与导入后再冻结 inputs`);
+    const pendingDirect = (inv.direct_items ?? []).filter(it => it.state === 'pending');
+    if (pendingInbox.length || pendingDirect.length) {
+      const parts = [];
+      if (pendingInbox.length) parts.push(`收件箱 ${pendingInbox.length} 份（${pendingInbox.map(p => p.path).join('、')}）`);
+      if (pendingDirect.length) parts.push(`本地直放原稿 ${pendingDirect.length} 份（${pendingDirect.map(d => d.path).join('、')}）`);
+      throw new Error(`尚有未导入待处理件：${parts.join('；')}，请先完成本轮材料确认与导入后再冻结 inputs`);
     }
-    const unknownItems = (inv.items ?? []).filter(it => it.state === 'unknown');
-    if (unknownItems.length || (inv.gaps ?? []).length) {
-      const reasons = [...unknownItems.map(u => `${u.path}（${u.reason ?? '不可读'}）`), ...(inv.gaps ?? []).map(g => `${g.path ?? ''} ${g.reason ?? ''}`.trim())];
-      throw new Error(`收件箱盘点存在阻塞缺口（${reasons.join('；')}），请先核实修复后再冻结 inputs`);
+    const unknownItems = [...(inv.items ?? []), ...(inv.direct_items ?? [])].filter(it => it.state === 'unknown');
+    const missingItems = inv.missing ?? [];
+    if (unknownItems.length || missingItems.length || (inv.gaps ?? []).length) {
+      const reasons = [
+        ...unknownItems.map(u => `${u.path}（${u.reason ?? '不可读'}）`),
+        ...missingItems.map(m => `${m.path}（${m.reason ?? '已登记原件缺失'}）`),
+        ...(inv.gaps ?? []).map(g => `${g.path ?? ''} ${g.reason ?? ''}`.trim()),
+      ];
+      throw new Error(`材料盘点存在阻塞缺口（${reasons.join('；')}），请先核实修复后再冻结 inputs`);
     }
   }
-  if (options?.sessionRef || options?.receiptPath || data.material_intake === true) {
+  if (!isPureWording && (options?.sessionRef || options?.receiptPath || data.material_intake === true)) {
     if (options?.receiptPath) {
       const recCheck = readVerifiedBatchReceipt(paths.root, paths.featureRoot, paths.feature, options.receiptPath, { expectedSessionRef: options.sessionRef || null });
       if (!recCheck.ok) throw new Error(`指定系统回执不可核实：${recCheck.error}`);
@@ -431,6 +445,7 @@ export function updatePrepare(paths, change, options = {}) {
     inventory,
     receiptPath: options?.receiptPath ?? null,
     sessionRef: options?.sessionRef ?? null,
+    basisIdentity: options?.basisIdentity ?? null,
   });
   const numbering = renumberStory(storyText);
   const candidateDir = `AR/story-src/updates/${change.update_id}/candidates`;

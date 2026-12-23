@@ -901,19 +901,39 @@ class WriteProtection(unittest.TestCase):
             self.assertEqual("active_managed_run", r_live["reason"], r_live)
             self.assertFalse(ledger.exists())
 
+            def write_cd_req(rel, feat, sid, uid, policy, *, origin_request=None, requested_result="开发变更", extra=None):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                doc = {
+                    "schema_version": "1.0",
+                    "phase": "component-design",
+                    "requested_result": requested_result,
+                    "targets": {"files": ["src/app.ts"], "tests": []},
+                    "baseline": {"head": "WORKTREE"},
+                    "inputs": {},
+                    "allowed_test_writes": [],
+                    "requirement_sources": [],
+                    "design_target": f"doc/features/{feat}/blueprint/component-blueprint.yaml",
+                    "intake_context": {
+                        "session_id": sid,
+                        "session_ref": f"{sid}#{uid}",
+                        "user": {"id": uid, "timestamp": "2026-12-22T09:30:00Z"},
+                        "policy": policy,
+                        "targets": ["src/app.ts"],
+                    },
+                }
+                if origin_request:
+                    doc["origin_request"] = origin_request
+                if extra:
+                    doc.update(extra)
+                p.write_text(json.dumps(doc, ensure_ascii=False), encoding="utf8")
+                return p
+
             # 3) 未结算的中型受管交付请求走 --direct --feature（不传 --request-file）-> full_delivery_cannot_use_direct 零写入
-            med_req = root / "doc/reports/request/MED-BYPASS/component-design/request.json"
-            med_req.parent.mkdir(parents=True, exist_ok=True)
-            med_req.write_text(json.dumps({
-                "schema_version": "1.0", "phase": "component-design",
-                "created_at": "2026-12-22T09:30:00Z",
-                "design_target": "doc/features/MED-BYPASS/blueprint/component-blueprint.yaml",
-                "intake_context": {
-                    "session_id": "s-med", "user": {"id": "u-med", "timestamp": "2026-12-22T09:30:00Z"},
-                    "policy": {"selected": "medium", "blueprint": "full"},
-                    "targets": ["src/app.ts"],
-                },
-            }), encoding="utf8")
+            write_cd_req(
+                "doc/reports/request/MED-BYPASS/component-design/request.json",
+                "MED-BYPASS", "s-med", "u-med", {"selected": "medium", "blueprint": "full"},
+            )
             ev_med = write_comp("rep-med.json", "s-med-other", "u-med-other", fp1)
             r_med = invoke(root, "usage", "--finalize", "--direct", "--feature", "MED-BYPASS", "--evidence", ev_med, ok=False)
             self.assertEqual("full_delivery_cannot_use_direct", r_med["reason"], r_med)
@@ -938,18 +958,7 @@ class WriteProtection(unittest.TestCase):
 
             # 5) 同单同改动指纹（fp1）在不同委托（s-A/u1 vs s-B/u2）下均计入（不吞并），且同一报告经 --request-file 与 --feature 双入口只记一次
             req_small_rel = "doc/reports/request/DUAL-19/component-design/request.json"
-            req_small_abs = root / req_small_rel
-            req_small_abs.parent.mkdir(parents=True, exist_ok=True)
-            req_small_abs.write_text(json.dumps({
-                "schema_version": "1.0", "phase": "component-design",
-                "created_at": "2026-12-22T10:00:00Z",
-                "design_target": "doc/features/DUAL-19/blueprint/component-blueprint.yaml",
-                "intake_context": {
-                    "session_id": "sess-A", "user": {"id": "u1", "timestamp": "2026-12-22T10:00:00Z"},
-                    "policy": {"selected": "trivial", "blueprint": "none"},
-                    "targets": ["src/app.ts"],
-                },
-            }), encoding="utf8")
+            write_cd_req(req_small_rel, "DUAL-19", "sess-A", "u1", {"selected": "trivial", "blueprint": "none"})
             ev_a = write_comp("rep-dual-a.json", "sess-A", "u1", fp1, dur=10000)
             ev_b = write_comp("rep-dual-b.json", "sess-B", "u2", fp1, dur=20000)
             r_a1 = invoke(root, "usage", "--finalize", "--direct", "--request-file", req_small_rel, "--evidence", ev_a)
@@ -978,3 +987,99 @@ class WriteProtection(unittest.TestCase):
             leg_r2 = invoke(root, "usage", "--finalize", "--direct", "--feature", leg_feat, "--evidence", leg_ev)
             self.assertFalse(leg_r2["changed"], f"旧格式 confirmed_ids 必须经 aliases 识别为 reused：{leg_r2}")
             self.assertEqual(before_leg_ledger, ledger.read_bytes())
+
+            # 7) R04 回归：FAILED/HALTED 运行不视作 originDone、缺 manifest.json 与损坏 request.json fail-closed、--request-file 拒 cu-* 并统一扫同主体未结完整单、已完结纯工程完整单放行新独立微改
+            # 7a) 真实 goal-mode-entry.ts 创建的 initial-design Goal 运行停在 HALTED + 关联完整单 -> originDone=false -> full_delivery_cannot_use_direct 零写盘
+            halt_feat = "HALT-FULL-19"
+            if not (root / ".git").exists():
+                subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+                subprocess.run(["git", "add", "src/app.ts"], cwd=root, check=True)
+                subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=root, check=True)
+            harness_dir = root / "framework/harness"
+            p_prep = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "scripts/goal-mode-entry.ts",
+                 "--prepare-run", "--run-mode", "attended", "--project-root", str(root),
+                 "--feature", halt_feat, "--requirement", "HALT 完整单开发", "--adapter", "claude"],
+                cwd=harness_dir, capture_output=True, text=True, encoding="utf8", timeout=60,
+            )
+            self.assertEqual(0, p_prep.returncode, p_prep.stdout + p_prep.stderr)
+            prep_doc = json.loads(p_prep.stdout)
+            halt_run = Path(prep_doc["run_dir"])
+            halt_mf_rel = (halt_run / "manifest.json").relative_to(root).as_posix()
+            with (halt_run / "events.jsonl").open("a", encoding="utf8") as fh:
+                fh.write(json.dumps({"type": "run_end", "status": "HALTED", "ts": "2026-12-22T09:05:00Z"}) + "\n")
+            write_cd_req(
+                f"doc/reports/request/{halt_feat}/component-design/request.json",
+                halt_feat, "s-halt", "u-halt", {"selected": "medium", "blueprint": "full"},
+                origin_request=halt_mf_rel, requested_result="HALT 完整单开发",
+            )
+            ev_halt = write_comp("rep-halt.json", "s-halt-new", "u-halt-new", fp1)
+            before_r04 = ledger.read_bytes()
+            r_halt = invoke(root, "usage", "--finalize", "--direct", "--feature", halt_feat, "--evidence", ev_halt, ok=False)
+            self.assertEqual("full_delivery_cannot_use_direct", r_halt["reason"], r_halt)
+            self.assertEqual(before_r04, ledger.read_bytes())
+
+            # 7b) goal-runs 子目录缺失 manifest.json 与非法损坏 request.json -> active_managed_run + managed_state_unreadable 零写盘
+            miss_mf_feat = "BROKEN-RUN-19"
+            (root / "doc/features" / miss_mf_feat / "goal-runs/broken-dir").mkdir(parents=True, exist_ok=True)
+            ev_bm = write_comp("rep-bm.json", "s-bm", "u-bm", fp1)
+            r_bm = invoke(root, "usage", "--finalize", "--direct", "--feature", miss_mf_feat, "--evidence", ev_bm, ok=False)
+            self.assertEqual("active_managed_run", r_bm["reason"], r_bm)
+            self.assertEqual("managed_state_unreadable", r_bm.get("detail_reason"), r_bm)
+            self.assertEqual(before_r04, ledger.read_bytes())
+
+            bad_req_feat = "BAD-REQ-19"
+            bad_req_p = root / "doc/reports/request" / bad_req_feat / "component-design/request.json"
+            bad_req_p.parent.mkdir(parents=True, exist_ok=True)
+            bad_req_p.write_text(json.dumps({
+                "schema_version": "1.0", "phase": "component-design", "unknown_corrupt_field": 1,
+                "design_target": f"doc/features/{bad_req_feat}/blueprint/component-blueprint.yaml",
+            }), encoding="utf8")
+            ev_br = write_comp("rep-br.json", "s-br", "u-br", fp1)
+            r_br = invoke(root, "usage", "--finalize", "--direct", "--feature", bad_req_feat, "--evidence", ev_br, ok=False)
+            self.assertEqual("active_managed_run", r_br["reason"], r_br)
+            self.assertEqual("managed_state_unreadable", r_br.get("detail_reason"), r_br)
+            self.assertEqual(before_r04, ledger.read_bytes())
+
+            # 7c) --request-file 指向 cu-* 主体 -> invalid_feature_id 零写盘
+            cu_req_rel = "doc/reports/request/cu-req-19/component-design/request.json"
+            (root / cu_req_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / cu_req_rel).write_text(json.dumps({
+                "schema_version": "1.0", "phase": "component-design",
+                "blueprint": {"ref": {"blueprint_id": "cu-AR90006--c1"}},
+                "intake_context": {"session_id": "s-cu-r", "user": {"id": "u-cu-r", "timestamp": "2026-12-22T09:00:00Z"}, "targets": ["src/app.ts"]},
+            }), encoding="utf8")
+            r_cu_req = invoke(root, "usage", "--finalize", "--direct", "--request-file", cu_req_rel, "--evidence", ev_cu, ok=False)
+            self.assertEqual("invalid_feature_id", r_cu_req["reason"], r_cu_req)
+            self.assertEqual(before_r04, ledger.read_bytes())
+
+            # 7d) 传小型 --request-file 但同主体存在另一份未结 medium 完整单 -> 统一扫描拦截 full_delivery_cannot_use_direct
+            triv_req_rel = "doc/reports/request/MED-BYPASS-triv/component-design/request.json"
+            write_cd_req(triv_req_rel, "MED-BYPASS", "s-med-triv", "u-med-triv", {"selected": "trivial", "blueprint": "none"})
+            ev_triv_med = write_comp("rep-triv-med.json", "s-med-triv", "u-med-triv", fp1)
+            r_triv_med = invoke(root, "usage", "--finalize", "--direct", "--request-file", triv_req_rel, "--evidence", ev_triv_med, ok=False)
+            self.assertEqual("full_delivery_cannot_use_direct", r_triv_med["reason"], r_triv_med)
+            self.assertEqual(before_r04, ledger.read_bytes())
+
+            # 7e) 无 Goal 无需出版的纯工程 medium 完整单已有匹配 summary.json(PASS) -> 同委托仍阻断，新独立委托在双分支下均合法放行
+            done_eng_feat = "ENG-DONE-19"
+            done_eng_rel = f"doc/reports/request/{done_eng_feat}/component-design/request.json"
+            done_eng_abs = write_cd_req(
+                done_eng_rel, done_eng_feat, "s-eng-orig", "u-eng-orig", {"selected": "medium", "blueprint": "full"},
+            )
+            (done_eng_abs.parent / "summary.json").write_text(json.dumps({
+                "subject": "request", "phase": "component-design", "requested_result": "开发变更",
+                "verdict": "PASS", "fail": 0, "blockers": 0,
+                "request_file": done_eng_rel,
+            }, ensure_ascii=False), encoding="utf8")
+            ev_eng_same = write_comp("rep-eng-same.json", "s-eng-orig", "u-eng-orig", fp1)
+            r_eng_same = invoke(root, "usage", "--finalize", "--direct", "--feature", done_eng_feat, "--evidence", ev_eng_same, ok=False)
+            self.assertEqual("full_delivery_cannot_use_direct", r_eng_same["reason"], r_eng_same)
+
+            micro_eng_rel = f"doc/reports/request/{done_eng_feat}-micro/component-design/request.json"
+            write_cd_req(micro_eng_rel, done_eng_feat, "s-eng-micro", "u-eng-micro", {"selected": "trivial", "blueprint": "none"})
+            ev_eng_new = write_comp("rep-eng-new.json", "s-eng-micro", "u-eng-micro", fp1, dur=11000)
+            r_eng_rf = invoke(root, "usage", "--finalize", "--direct", "--request-file", micro_eng_rel, "--evidence", ev_eng_new)
+            self.assertTrue(r_eng_rf["recorded"] and r_eng_rf["changed"], r_eng_rf)
+            r_eng_feat = invoke(root, "usage", "--finalize", "--direct", "--feature", done_eng_feat, "--evidence", ev_eng_new)
+            self.assertFalse(r_eng_feat["changed"], "双分支对同一已完结历史单后的新独立微改报告去重零增量")

@@ -1320,3 +1320,71 @@ class Update(unittest.TestCase):
         rec_upd = json.loads((upd_root / "AR/story-src/updates/u-confirmed/record.json").read_text(encoding="utf8"))
         self.assertNotIn("blueprint", rec_upd)
         self.assertNotIn("designRead", rec_upd)
+
+        # 6) R03 回归：SKILL.md 含明确 --design-intent、带 --session-ref 纯改词放行、DIRECT 待导入与缺件阻断、local:AR* 盘点零联网
+        skill_text = (self.root / "doc/extensions/devops/base/skills/story/SKILL.md").read_text(encoding="utf8")
+        self.assertIn('--design-intent \'{"user_id":"<起始消息ID>","source":{"locator":"<单号>"},"publication":"unspecified"}\'', skill_text)
+
+        # 6a) 新增未导入 DIRECT 原稿 -> status 报告 pending_direct，非纯改词 inputs 阻断，带 --session-ref 纯改词 inputs 正常放行
+        (upd_root / "SR").mkdir(parents=True, exist_ok=True)
+        (upd_root / "SR/design.md").write_text("# 新增直放原稿\n\n单日限额 500 元。\n", encoding="utf8")
+        st_direct = invoke(self.root, "update", "--feature", upd_fid, "--action", "status")
+        self.assertTrue(any("本地直放原稿" in p for p in st_direct.get("pending") or []), st_direct.get("pending"))
+        invoke(self.root, "update", "--feature", upd_fid, "--update-id", "u-direct-block",
+               "--action", "inputs", "--request", "同步直放原稿",
+               "--data", json.dumps({"targets": [STORY], "sources": []}), ok=False)
+        self.assertFalse((upd_root / "AR/story-src/updates/u-direct-block").exists())
+
+        wording_with_sess = invoke(
+            self.root, "update", "--feature", upd_fid, "--session-ref", "upd-wording-sess#w1",
+            "--update-id", "u-word-sess", "--action", "inputs", "--request", "微调措辞",
+            "--data", json.dumps({
+                "targets": [STORY],
+                "opinions": [{"text": "改称每日上限", "anchor": "单日上限", "kind": "wording"}],
+            }, ensure_ascii=False),
+        )
+        self.assertEqual([STORY], wording_with_sess["targets"])
+        self.assertEqual([], wording_with_sess["sources"])
+
+        # 6b) 已有登记原件从 inbox 移除（inv.missing 非空）-> 非纯改词 inputs 阻断
+        (upd_root / "SR/design.md").unlink()
+        (upd_root / "inbox/extra.md").unlink()
+        invoke(self.root, "update", "--feature", upd_fid, "--update-id", "u-miss-block",
+               "--action", "inputs", "--request", "缺件同步",
+               "--data", json.dumps({"targets": [STORY], "sources": []}), ok=False)
+        self.assertFalse((upd_root / "AR/story-src/updates/u-miss-block").exists())
+
+        # 6c) local:doc/features/AR90006/inbox 别名盘点（通过 data.locator 与 --request-file 双路径）均零联网（fetch 计数保持 1）
+        p_loc_inv = subprocess.run(
+            ["node", str(cli), "import", "--feature", "AR90006", "--session-ref", "ar-local-alias#l1",
+             "--data", json.dumps({"operation": "inventory", "locator": "local:doc/features/AR90006/inbox"}), "--json"],
+            cwd=self.root, env=env, capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertEqual(0, p_loc_inv.returncode, p_loc_inv.stdout + p_loc_inv.stderr)
+        self.assertEqual("1", cnt_f.read_text(encoding="utf8"), "data.locator=local:* 的 AR 盘点严禁联网拉取")
+
+        ar_loc_req = self.root / "doc/reports/request/ar-local-alias/component-design/request.json"
+        ar_loc_req.parent.mkdir(parents=True, exist_ok=True)
+        ar_loc_req.write_text(json.dumps({
+            "schema_version": "1.0",
+            "phase": "component-design",
+            "requested_result": "按本地别名目录盘点 AR90006",
+            "targets": {"files": [], "tests": []},
+            "baseline": {"head": "WORKTREE"},
+            "inputs": {},
+            "allowed_test_writes": [],
+            "requirement_sources": [],
+            "design_target": "doc/features/AR90006/blueprint/component-blueprint.yaml",
+            "intake_context": {
+                "session_ref": "ar-local-alias#l2",
+                "design_intent": {"blueprint_id": "AR90006", "source": {"locator": "local:doc/features/AR90006/inbox"}},
+            },
+        }, ensure_ascii=False), encoding="utf8")
+        p_loc_req_inv = subprocess.run(
+            ["node", str(cli), "import", "--feature", "AR90006",
+             "--request-file", "doc/reports/request/ar-local-alias/component-design/request.json",
+             "--data", json.dumps({"operation": "inventory"}), "--json"],
+            cwd=self.root, env=env, capture_output=True, text=True, encoding="utf8",
+        )
+        self.assertEqual(0, p_loc_req_inv.returncode, p_loc_req_inv.stdout + p_loc_req_inv.stderr)
+        self.assertEqual("1", cnt_f.read_text(encoding="utf8"), "原请求含 local:* locator 的 AR 盘点严禁联网拉取")

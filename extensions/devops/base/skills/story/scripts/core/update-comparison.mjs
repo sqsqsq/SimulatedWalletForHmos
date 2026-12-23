@@ -392,7 +392,8 @@ export function compareUpdateBaseline(paths, {
     });
   }
   const directItems = Array.isArray(inventory?.direct_items) ? inventory.direct_items : [];
-  for (const d of directItems.filter(it => it?.state === 'pending')) {
+  const pendingDirect = directItems.filter(it => it?.state === 'pending');
+  for (const d of pendingDirect) {
     changed.push({
       kind: 'pending_direct',
       path: d.path,
@@ -437,6 +438,7 @@ export function compareUpdateBaseline(paths, {
     materials_count: materialsItems.length,
     system_fetch: systemFetch,
     pending_inbox: pendingInbox,
+    pending_direct: pendingDirect,
     changed,
     unchanged,
     missing_evidence: missingEvidence,

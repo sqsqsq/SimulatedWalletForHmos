@@ -10,7 +10,7 @@ description: /story 独立操作入口：只拉取转换材料（init）、整�
 - **首次办理与材料确认**：
   1. 先按当前安装的 `framework/harness/scripts/goal-mode-entry.ts` 帮助核同单已有请求与运行；已有运行沿原请求接续，能从原请求取得定位时不再查一次 `status`，已有专用任务先核已发未收，不遍历用户会话目录查入口。
   2. 按 `framework/docs/operations/project-entry.md` 保留发起委托时的原生引用（取最后一个 `#` 后的消息 ID，补料回复不替代起始消息）。只有明确单号或明确目录才走单据盘点与补料确认；无单日常微改、局部修辞、只查状态、现稿直接操作、纯取件或用户明确只依据指定工程文件时，不创建假单、不追问补料。
-  3. 受理新需求开发直接走宿主原生受理：单步来源准备走 `--prepare-source`，满足宿主 Goal 启动条件时按 `framework/skills/project/goal-mode/SKILL.md` 走 `--prepare-run --run-mode attended` 并带相同来源指认。无特别成稿指令时传 `{"user_id":"<起始消息ID>","source":{"locator":"<单号>"},"publication":"unspecified"}`，其余按用户真实原意选 `none`、`local` 或 `archive`；不可把“没有要求写稿”理解成无需来源。按原生返回领取 `--next`、执行 `execute_command` 与 `next_command`；仅有 `--prepare-source`、蓝图校验或本地稿件时，不得主会话自行编码或签完整交付。需要 Story 成文时随 Maison 原生设计完成节点执行，缺权限返回等待条件。
+  3. 受理新需求开发直接走宿主原生受理：单步来源准备走 `--prepare-source`，满足宿主 Goal 启动条件时按 `framework/skills/project/goal-mode/SKILL.md` 走 `--prepare-run --run-mode attended` 并带相同来源指认。无特别成稿指令时传 `--design-intent '{"user_id":"<起始消息ID>","source":{"locator":"<单号>"},"publication":"unspecified"}'`，其余按用户真实原意选 `none`、`local` 或 `archive`；不可把“没有要求写稿”理解成无需来源。按原生返回领取 `--next`、执行 `execute_command` 与 `next_command`；仅有 `--prepare-source`、蓝图校验或本地稿件时，不得主会话自行编码或签完整交付。需要 Story 成文时随 Maison 原生设计完成节点执行，缺权限返回等待条件。
   4. 收到原生 `waiting(source_selection_required)`（或独立更新需确认材料）时，按[本地导入方法](rules/inbox_import.md)执行 `operation:"inventory"` 盘点并向用户展示一次三段式问答（宿主有确认组件优先用组件，否则同轮原样展示，不暴露内部命令、脚本路径或判据名；起始原话已明确限定范围或本轮已答时直接沿 `decision` 办理，不重复询问）：
      > `<一句盘点结论与缺口>`
      >

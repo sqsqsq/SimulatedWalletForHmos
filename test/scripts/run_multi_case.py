@@ -5566,7 +5566,11 @@ try {
     };
 
     try {
-      am.dshSourceMetadata(input.config_source, pin);
+      if (am.dshSourceMetadata.length <= 1) {
+        am.dshSourceMetadata(pin);
+      } else {
+        am.dshSourceMetadata(input.config_source, pin);
+      }
       result.foreground_model_ok = true;
     } catch (err) {
       result.foreground_model_ok = false;

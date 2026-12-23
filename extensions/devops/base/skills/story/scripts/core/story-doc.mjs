@@ -74,7 +74,7 @@ export function parseDocument(text, chapters = []) {
     const vis = visibleLines[i];
     const t = vis.trim();
     if (!t) { table = null; return; }
-    const h = /^(#{1,6})\s+(.+?)\s*$/.exec(t);
+    const h = /^ {0,3}(#{1,6})\s+(.+?)\s*$/.exec(vis);
     if (h) { headings.push({ level: h[1].length, raw: h[2].trim(), name: normalizeHeading(h[2]), at: i }); table = null; return; }
     if (!t.startsWith('|')) { table = null; return; }
     if (table) { if (!isSeparatorRow(t)) table.rows.push(tableCells(t)); return; }

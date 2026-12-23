@@ -2133,6 +2133,117 @@ class StoryDraft(unittest.TestCase):
             self.assertTrue(any(f["kind"] == "counterexample" and "proto2.png" in f["problem"] for f in bad_f), bad_f)
             self.assertTrue(any(f["kind"] == "missing_evidence" and "absent-local.png" in f["problem"] for f in bad_f), bad_f)
             self.assertTrue(all("#L" not in ev for f in bad_f for ev in f["evidence"]), "findings.evidence 严禁拼 #L 行号")
+
+            # R05 回归：SVG <text>onError = 1</text> 正例、<foreignObject>/<svg:script> 反例、大写 .SVG+.mmd 同号、4空格代码块 ### 与 837623e0 标准 request.json
+            text_on_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><text x="4" y="20">onError = 1; online = true</text></svg>'
+            fo_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><foreignObject width="100" height="30"><div xmlns="http://www.w3.org/1999/xhtml">x</div></foreignObject></svg>'
+            ns_script_svg = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><s:script>alert(1)</s:script></svg>'
+            evt_attr_svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><rect width="10" height="10" onclick="alert(1)"/></svg>'
+
+            upper_svg_rel = "doc/reports/request/FLOWBP/r05/FLOW-UPPER.SVG"
+            upper_mmd_rel = "doc/reports/request/FLOWBP/r05/FLOW-UPPER.mmd"
+            fo_svg_rel = "doc/reports/request/FLOWBP/r05/fo.svg"
+            (root / upper_svg_rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / upper_svg_rel).write_text(text_on_svg, encoding="utf8")
+            (root / upper_mmd_rel).write_text("flowchart LR\n  A-->B\n", encoding="utf8")
+            (root / fo_svg_rel).write_text(fo_svg, encoding="utf8")
+
+            # docx-svg.py 对 <text>onError = 1</text> 放行、对 <foreignObject> 拦阻
+            import sys
+            docx_svg_py = root / "doc/extensions/devops/base/skills/story/scripts/core/docx-svg.py"
+            p_py_ok = subprocess.run([sys.executable, str(docx_svg_py), "--check-svg", str(root / upper_svg_rel)],
+                                     capture_output=True, text=True, encoding="utf8")
+            self.assertEqual(0, p_py_ok.returncode, p_py_ok.stdout + p_py_ok.stderr)
+            p_py_fo = subprocess.run([sys.executable, str(docx_svg_py), "--check-svg", str(root / fo_svg_rel)],
+                                     capture_output=True, text=True, encoding="utf8")
+            self.assertNotEqual(0, p_py_fo.returncode, p_py_fo.stdout + p_py_fo.stderr)
+
+            # 含 4 空格缩进代码块与 Tab 缩进代码块的 Story 草稿，以及标准 837623e0 request.json（仅含 intake_context + blueprint.ref/acceptance_ids）
+            indented_rel = "doc/features/FLOWBP/AR/story-r05-indent.md"
+            indented_draft = (
+                s18_probe["vFixed"] and (root / "doc/features/FLOWBP/AR/story-unnum-fixed.md").read_text(encoding="utf8")
+            ) + "\n    ### 缩进代码块里的注释不是子标题\n\t### Tab代码块里的注释也不是子标题\n"
+            (root / indented_rel).write_text(indented_draft, encoding="utf8")
+
+            std_req_rel = "doc/reports/request/FLOWBP/r05/std-request.json"
+            (root / std_req_rel).write_text(json.dumps({
+                "phase": "component-design",
+                "intake_context": {"session_ref": "s#1", "design_intent": {"blueprint_id": "FLOWBP"}},
+                "blueprint": {"ref": {"blueprint_id": "FLOWBP"}, "acceptance_ids": ["BD-BOUNDARY-1"]},
+            }), encoding="utf8")
+
+            r05_probe = native(root, r"""
+              const { pathToFileURL } = require('node:url');
+              const [upperSvgRel, upperMmdRel, indentedRel, stdReqRel, bpRel, textOnSvg, foSvg, nsScriptSvg, evtAttrSvg] = args;
+              (async () => {
+                const checkMod = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/story-check.mjs')).href);
+                const docMod = await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/skills/story/scripts/core/story-doc.mjs')).href);
+                const toolFn = (await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/blueprint/story-tool.mjs')).href)).default;
+                const valFn = (await import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/blueprint/story-validate.mjs')).href)).default;
+                const sha = rel => require('node:crypto').createHash('sha256').update(fs.readFileSync(path.join(projectRoot, rel))).digest('hex');
+
+                const pTextOn = checkMod.checkSvgInMemory('a.svg', textOnSvg);
+                const pFo = checkMod.checkSvgInMemory('fo.svg', foSvg);
+                const pNsScript = checkMod.checkSvgInMemory('ns.svg', nsScriptSvg);
+                const pEvt = checkMod.checkSvgInMemory('evt.svg', evtAttrSvg);
+
+                // 大写 .SVG + .mmd 配对不报 figure_id_mismatch 且 <text>onError = 1</text> 放行
+                const outUpperSvg = 'doc/features/FLOWBP/AR/figures/publish/FLOW-UPPER.svg';
+                const upperPairRes = await toolFn({
+                  project_root: projectRoot, output_root: 'doc/features/FLOWBP',
+                  input: [upperSvgRel, upperMmdRel], output: [outUpperSvg],
+                  allowed_writes: [{ path: 'doc/features/FLOWBP/AR/figures/publish', match: 'prefix' }],
+                });
+
+                // 4 空格 / Tab 缩进 ### 不识别为标题，且 renumberStory 原样保留缩进
+                const indText = fs.readFileSync(path.join(projectRoot, indentedRel), 'utf8');
+                const parsedInd = docMod.parseDocument(indText);
+                const renumInd = docMod.renumberStory(indText);
+
+                // 标准 837623e0 request.json 被 story-tool 识别并提取 blueprint.acceptance_ids（BD-BOUNDARY-1），且 checkStoryInMemory 拿到 chapters
+                const scr = 'doc/reports/request/FLOWBP/r05/scratch';
+                const preStd = await toolFn({
+                  project_root: projectRoot, output_root: 'doc/features/FLOWBP', document: indentedRel, request_file: stdReqRel,
+                  scratch_dir: scr, input: [indentedRel, stdReqRel, bpRel], output: [scr + '/std-precheck.json'], allowed_writes: [],
+                });
+                const preStdDoc = JSON.parse(fs.readFileSync(path.join(projectRoot, scr, 'std-precheck.json'), 'utf8'));
+
+                // story-validate 读标准 blueprint.ref.blueprint_id 与 4 空格代码块草稿 -> 正常通过
+                const chRel = 'doc/extensions/devops/base/skills/story/contracts/story-chapters.json';
+                const valStd = await valFn({
+                  project_root: projectRoot, scope_sha256: 'r05-scope',
+                  request_file: stdReqRel,
+                  document: { path: indentedRel, sha256: sha(indentedRel) },
+                  validation_inputs: [{ path: chRel, sha256: sha(chRel) }],
+                  sources: [{ path: bpRel, sha256: sha(bpRel) }],
+                  acceptance: { kind: 'from_sources', ids: [] },
+                });
+
+                console.log(JSON.stringify({
+                  pTextOn, pFo, pNsScript, pEvt, upperPairRes,
+                  indHasFakeHeading: parsedInd.headings.some(h => h.raw.includes('缩进代码块') || h.raw.includes('Tab代码块')),
+                  indPreserved: renumInd.text.includes('    ### 缩进代码块里的注释不是子标题') && renumInd.text.includes('\t### Tab代码块里的注释也不是子标题'),
+                  preStdOk: preStd.status === 'success',
+                  preStdIds: preStdDoc.acceptance_ids_checked,
+                  preStdRoles: preStdDoc.checked_inputs.map(x => [x.path, x.role]),
+                  valStd,
+                }));
+              })().catch(e => { console.error(e); process.exitCode = 1; });
+            """, upper_svg_rel, upper_mmd_rel, indented_rel, std_req_rel, bp_rel, text_on_svg, fo_svg, ns_script_svg, evt_attr_svg)
+
+            self.assertEqual([], r05_probe["pTextOn"], f"<text>onError = 1</text> 不得误杀：{r05_probe['pTextOn']}")
+            self.assertTrue(r05_probe["pFo"], "<foreignObject> 必须被拦阻")
+            self.assertTrue(r05_probe["pNsScript"], "<s:script> 必须被拦阻")
+            self.assertTrue(r05_probe["pEvt"], "开标签内 onclick 属性必须被拦阻")
+            self.assertEqual("success", r05_probe["upperPairRes"]["status"], r05_probe["upperPairRes"])
+            self.assertFalse(r05_probe["indHasFakeHeading"], "4 空格/Tab 缩进代码块内 ### 不得识别为标题")
+            self.assertTrue(r05_probe["indPreserved"], "renumberStory 必须原样保留 4 空格/Tab 缩进代码块")
+            self.assertTrue(r05_probe["preStdOk"])
+            self.assertEqual(["BD-BOUNDARY-1"], r05_probe["preStdIds"], r05_probe["preStdRoles"])
+            self.assertIn([std_req_rel, "request"], r05_probe["preStdRoles"])
+            self.assertEqual("success", r05_probe["valStd"]["status"], r05_probe["valStd"])
+            self.assertEqual("pass", r05_probe["valStd"]["validation"]["status"], r05_probe["valStd"])
+            self.assertEqual(["BD-BOUNDARY-1", "FL-BOUND-2", "FL-FLOW-1"], sorted(r05_probe["valStd"]["validation"]["applicable_acceptance_ids"]))
             self.assertEqual("pass", s18_probe["vMatOk"]["status"], s18_probe["vMatOk"])
             self.assertEqual("pass", s18_probe["vTrivial"]["status"], s18_probe["vTrivial"])
 

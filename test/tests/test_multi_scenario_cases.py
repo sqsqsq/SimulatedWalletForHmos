@@ -1033,7 +1033,6 @@ class Batch1RolePreflightAndRuntimeCacheTests(unittest.TestCase):
         override = os.environ.get("STORY_TEST_FRAMEWORK_ROOT", "").strip()
         candidates = [
             Path(override) if override else None,
-            ROOT / "output" / "scratch" / "s16-1adf" / "demo" / "framework",
             ROOT / "demo" / "framework",
         ]
         for cand in candidates:
