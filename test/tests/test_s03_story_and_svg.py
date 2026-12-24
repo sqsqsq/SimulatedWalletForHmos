@@ -2468,3 +2468,199 @@ class StoryDraft(unittest.TestCase):
                 self.assertTrue(any("实际显示" in str(f.get("problem")) for f in res["rDispWait"].get("findings") or []), res["rDispWait"])
                 # 4) story-acceptance.mjs 对 cu- 主体无 bound 时明报 missing_evidence，不猜单元范围
                 self.assertEqual("missing_evidence", res["cuFromSrc"]["status"], res["cuFromSrc"])
+
+    def test_s23_story_tool_knowledge_grant_scope_deep_headings_and_readability_guides(self):
+        """S23：真实 story-policy → publicationToolGrant.read_paths → story-tool 知识读域对照（完整/撤回/换版/深层标题/尾部例外/未签文件不读）及四级表达与能力式审读。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+
+            # 1) 写/审/图面指引核查：四级表达优先级、无固定行退稿、svg 连通、能力式看图与第 4/5 章反查
+            base_story = root / "doc/extensions/devops/base/skills/story"
+            write_md = (base_story / "phases/story-write.md").read_text(encoding="utf8")
+            review_md = (base_story / "phases/story-review.md").read_text(encoding="utf8")
+            svg_md = (base_story / "reference/svg.md").read_text(encoding="utf8")
+            self.assertIn("四级表达优先级", write_md)
+            self.assertIn("不按固定段落行数硬判退稿", write_md)
+            self.assertIn("语义重排", svg_md)
+            self.assertIn("../reference/svg.md", review_md)
+            self.assertIn("具备视觉能力且同版画面可读时", review_md)
+            self.assertIn("第 4 章", review_md)
+            self.assertIn("第 5 章", review_md)
+            self.assertIn("禁止要求或放任作者自行编造工程事实", review_md)
+
+            # 2) 准备受控业务知识：1 个启用规约（含条目表、深层 H3/H4 标题与落法附注）、1 个启用事实、1 个停用项、1 个未授权秘密文件
+            know_dir = root / "doc/extensions/devops/knowledge"
+            (know_dir / "constraints/s23-rule.md").write_text(
+                "---\nname: s23-rule\nkind: constraints\nform: entries\napplies_when: 涉及限额与并发控制时\n---\n\n"
+                "# 限额与并发\n\n## 条目\n\n"
+                "| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证（执行体） |\n"
+                "|---|---|---|---|---|---|\n"
+                "| LIM-01 | 单笔上限须按配置校验 | 红线 | 涉及金额 | 按配置拦 | 模型：核边界 |\n\n"
+                "## 落法附注\n\n### 深层细分场景\n\n#### 四级例外说明\n\n"
+                "- **LIM-01**：离线演示模式不覆盖正式上限。\n"
+                "- 全域通则：禁止吞掉并发冲突。\n",
+                encoding="utf8",
+            )
+            (know_dir / "facts/s23-fact.md").write_text(
+                "---\nname: s23-fact\nkind: facts\nform: facets\napplies_when: 核工程接口边界时\n---\n\n"
+                "# 工程接口\n\n## 1. 调用链\n\n### 深层调用细节\n\n正文。\n",
+                encoding="utf8",
+            )
+            (know_dir / "facts/s23-disabled.md").write_text(
+                "---\nname: s23-disabled\nkind: facts\nform: facets\napplies_when: 停用项\n---\n\n# 停用\n\n## 1. 无效\n\n不应出现。\n",
+                encoding="utf8",
+            )
+            (know_dir / "manifest.yaml").write_text(
+                "entries:\n"
+                "  - {path: constraints/s23-rule.md, enabled: true}\n"
+                "  - {path: facts/s23-fact.md, enabled: true}\n"
+                "  - {path: facts/s23-disabled.md, enabled: false}\n",
+                encoding="utf8",
+            )
+            secret_file = root / "doc/secret-ungranted.md"
+            secret_file.write_text("# 未授权机密\n\nSECRET_CANARY_S23\n", encoding="utf8")
+
+            # 启用 story-policy 并运行真实 Maison 出版准备 + publicationToolGrant
+            harness = root / "framework/harness"
+            ts_reg = str(harness / "node_modules/ts-node/register/transpile-only.js")
+            subprocess.run(
+                ["node", "-r", ts_reg, str(harness / "scripts/extension.ts"),
+                 "enable", "--project-root", str(root), "--ability", "devops", "--binding", "story-policy"],
+                cwd=str(harness), capture_output=True, text=True, encoding="utf8", check=True,
+            )
+            home = Path(tmp) / "host"
+            session = home / "projects/s23.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text(json.dumps({
+                "type": "user", "uuid": "u1", "sessionId": "s23", "cwd": str(root),
+                "timestamp": "2026-12-24T02:00:00Z",
+                "message": {"role": "user", "content": "按特别简单流程处理 AR23001，交付一份本地 Story。"},
+            }, ensure_ascii=False) + "\n", encoding="utf8")
+
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                res = native(root, r"""
+                  const { pathToFileURL } = require("node:url");
+                  const api = utils("automatic-request");
+                  const pub = utils("design-publication");
+                  const arts = utils("story-publication-artifacts");
+                  const pubGrant = internal("utils/design-publication", "publicationToolGrant");
+                  const selectB = internal("utils/design-publication", "selectBindings");
+                  const readOrig = internal("utils/design-publication", "readOriginal");
+                  const readSt = internal("utils/design-publication", "readPublicationState");
+                  const pubRec = internal("utils/design-publication", "publicationRecord");
+                  const bpId = "AR23001";
+                  (async () => {
+                    const prep = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: bpId, sessionRef: args[0] + "#u1",
+                      designIntent: { user_id: "u1", publication: "local" },
+                    });
+                    const rf = path.relative(projectRoot, prep.requestFile).split(path.sep).join("/");
+                    await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf });
+                    const st = readSt(pubRec(projectRoot, prep.requestFile));
+                    const orig = readOrig({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf });
+                    const sel = selectB({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf }, "local", orig.source, st.decision?.rule?.plugin, orig.prepared);
+                    const rulePaths = (st.decision?.rule?.rule_refs ?? []).map(r => r.path.split("#", 1)[0]);
+                    const outRoot = path.join(projectRoot, "doc/features", bpId);
+                    const scope = arts.resolveStoryWriteScope(
+                      projectRoot, outRoot, sel.knowledge, "design-publication-author",
+                      [...new Set([rf, ...rulePaths])], [], [],
+                    );
+                    const grant = pubGrant({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf }, sel.knowledge, scope);
+                    const { default: runTool } = await import(pathToFileURL(path.join(projectRoot, "doc/extensions/devops/base/hooks/blueprint/story-tool.mjs")).href);
+                    const scratchRel = "doc/reports/request/s23-scratch";
+                    fs.mkdirSync(path.join(projectRoot, scratchRel), { recursive: true });
+
+                    const mfRel = "doc/extensions/devops/knowledge/manifest.yaml";
+                    const ruleRel = "doc/extensions/devops/knowledge/constraints/s23-rule.md";
+                    const factRel = "doc/extensions/devops/knowledge/facts/s23-fact.md";
+                    const storyRel = scope.document;
+                    fs.mkdirSync(path.dirname(path.join(projectRoot, storyRel)), { recursive: true });
+                    fs.writeFileSync(path.join(projectRoot, storyRel), args[1], "utf8");
+
+                    // 1) 完整获准输入 -> prewrite.md 与 precheck.json 均见深层标题、条目编号、尾部例外、disabled 区分与章问题
+                    const rFull = await runTool({
+                      project_root: projectRoot, output_root: scope.outputRoot, document: storyRel, request_file: rf,
+                      scratch_dir: scratchRel, input: [rf, mfRel, ruleRel, factRel],
+                      output: [scratchRel + "/prewrite-full.md"], allowed_writes: [],
+                    });
+                    const pwFull = fs.readFileSync(path.join(projectRoot, scratchRel, "prewrite-full.md"), "utf8");
+                    const rChkFull = await runTool({
+                      project_root: projectRoot, output_root: scope.outputRoot, document: storyRel, request_file: rf,
+                      scratch_dir: scratchRel, input: [storyRel, rf, mfRel, ruleRel, factRel],
+                      output: [scratchRel + "/precheck-full.json"], allowed_writes: [],
+                    });
+                    const pcFull = JSON.parse(fs.readFileSync(path.join(projectRoot, scratchRel, "precheck-full.json"), "utf8"));
+
+                    // 2) 撤去 ruleRel 传入 -> 立即标 unverified_not_in_input，绝不扫盘读回 LIM-01
+                    const rWithdraw = await runTool({
+                      project_root: projectRoot, output_root: scope.outputRoot, document: storyRel, request_file: rf,
+                      scratch_dir: scratchRel, input: [rf, mfRel, factRel],
+                      output: [scratchRel + "/prewrite-withdraw.md"], allowed_writes: [],
+                    });
+                    const pwWithdraw = fs.readFileSync(path.join(projectRoot, scratchRel, "prewrite-withdraw.md"), "utf8");
+
+                    // 3) 启用项换版（新增 LIM-02 与新深层标题）-> 刷新决定并再次运行，摘要变化且检出新条目
+                    const ruleAbs = path.join(projectRoot, ruleRel);
+                    fs.writeFileSync(ruleAbs, fs.readFileSync(ruleAbs, "utf8").replace(
+                      "| LIM-01 | 单笔上限须按配置校验 | 红线 | 涉及金额 | 按配置拦 | 模型：核边界 |",
+                      "| LIM-01 | 单笔上限须按配置校验 | 红线 | 涉及金额 | 按配置拦 | 模型：核边界 |\n| LIM-02 | 跨日额度零点重置 | 基线 | 跨日 | 按自然日算 | 模型：核时区 |"
+                    ) + "\n### 换版新增深层标题\n\n新例外说明。\n", "utf8");
+                    await pub.prepareDesignPublication({ projectRoot, frameworkRoot, blueprintId: bpId, requestFile: rf });
+                    const stV2 = readSt(pubRec(projectRoot, prep.requestFile));
+                    const rV2 = await runTool({
+                      project_root: projectRoot, output_root: scope.outputRoot, document: storyRel, request_file: rf,
+                      scratch_dir: scratchRel, input: [storyRel, rf, mfRel, ruleRel, factRel],
+                      output: [scratchRel + "/precheck-v2.json"], allowed_writes: [],
+                    });
+                    const pcV2 = JSON.parse(fs.readFileSync(path.join(projectRoot, scratchRel, "precheck-v2.json"), "utf8"));
+
+                    console.log(JSON.stringify({
+                      readPaths: grant.read_paths,
+                      ruleRefsV1: st.decision.rule.rule_refs,
+                      ruleRefsV2: stV2.decision.rule.rule_refs,
+                      rFull, pwFull, rChkFull, pcFull, rWithdraw, pwWithdraw, rV2, pcV2,
+                    }));
+                  })().catch(e => { console.error(e); process.exitCode = 1; });
+                """, str(session), DRAFT)
+
+                read_paths = res["readPaths"]
+                self.assertIn("doc/extensions/devops/knowledge/manifest.yaml", read_paths)
+                self.assertIn("doc/extensions/devops/knowledge/constraints/s23-rule.md", read_paths)
+                self.assertIn("doc/extensions/devops/knowledge/facts/s23-fact.md", read_paths)
+                self.assertNotIn("doc/extensions/devops/knowledge/facts/s23-disabled.md", read_paths, "停用知识不得进入 read_paths")
+                self.assertNotIn("doc/secret-ungranted.md", read_paths, "未签文件不得进入 read_paths")
+
+                # 完整传入：深层标题、表内条目、尾部例外、disabled 区分、章问题在位，未抄全章规则或未授权机密
+                self.assertEqual("success", res["rFull"]["status"])
+                pw_full = res["pwFull"]
+                self.assertIn("LIM-01", pw_full)
+                self.assertIn("H3:深层细分场景", pw_full)
+                self.assertIn("H4:四级例外说明", pw_full)
+                self.assertIn("#落法附注", pw_full)
+                self.assertIn("disabled", pw_full)
+                self.assertIn("按章待答问题与可打开出处", pw_full)
+                self.assertNotIn("SECRET_CANARY_S23", pw_full)
+                self.assertNotIn("开篇从同一角色的一次动作交代旧困难", pw_full, "prewrite 不得抄录整段章规则 guide")
+
+                ek_full = {e["entry"]: e for e in res["pcFull"]["blueprint_summary"]["enabled_knowledge"]}
+                self.assertTrue(ek_full["constraints/s23-rule.md"]["verified_in_input"])
+                self.assertEqual(["LIM-01"], ek_full["constraints/s23-rule.md"]["entry_ids"])
+                self.assertTrue(any(h["level"] == 4 and h["text"] == "四级例外说明" for h in ek_full["constraints/s23-rule.md"]["deep_headings"]))
+                self.assertTrue(any(t["anchor"] == "落法附注" for t in ek_full["constraints/s23-rule.md"]["tail_exceptions"]))
+                self.assertEqual(["facts/s23-disabled.md"], [d["entry"] for d in res["pcFull"]["blueprint_summary"]["disabled_knowledge"]])
+
+                # 撤去传入：必须标 unverified_not_in_input 且零扫盘
+                self.assertEqual("success", res["rWithdraw"]["status"])
+                self.assertIn("unverified_not_in_input", res["pwWithdraw"])
+                self.assertNotIn("LIM-01", res["pwWithdraw"], "撤去输入后不得从磁盘扫出 LIM-01")
+                self.assertNotIn("四级例外说明", res["pwWithdraw"])
+
+                # 启用项换版：规则引用 sha256 更新、precheck 立刻检出 LIM-02 与新深层标题
+                sha_v1 = next(r["sha256"] for r in res["ruleRefsV1"] if r["path"].endswith("s23-rule.md"))
+                sha_v2 = next(r["sha256"] for r in res["ruleRefsV2"] if r["path"].endswith("s23-rule.md"))
+                self.assertNotEqual(sha_v1, sha_v2)
+                ek_v2 = {e["entry"]: e for e in res["pcV2"]["blueprint_summary"]["enabled_knowledge"]}
+                self.assertEqual(["LIM-01", "LIM-02"], ek_v2["constraints/s23-rule.md"]["entry_ids"])
+                self.assertTrue(any(h["text"] == "换版新增深层标题" for h in ek_v2["constraints/s23-rule.md"]["deep_headings"]))

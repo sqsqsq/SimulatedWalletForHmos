@@ -1007,6 +1007,172 @@ class NativePublication(unittest.TestCase):
         st_comp = json.loads(p_st_comp.stdout)
         self.assertIsNot(True, st_comp.get("design_admitted"), f"短蓝图 status 不得谎报 design_admitted=true：{st_comp}")
 
+    def test_s23_decision_tracing_removed_branch_swapped_figure_and_omitted_constraint(self):
+        """S23：同一决定在原件/蓝图/人读稿/图源三对照——移除分支与错换图退回作者修订，蓝图漏登适用约束上交原责任方（needs_owner）。"""
+        from ext_workspace import git_init_excluding_framework
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            self._set_binding(root, "story-policy", True)
+            home = Path(tmp) / "host"
+            session = home / "projects/s23-trace.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text(
+                "\n".join(json.dumps({
+                    "type": "user", "uuid": uid, "sessionId": "s23-trace", "cwd": str(root),
+                    "timestamp": f"2026-12-24T03:0{idx}:00Z",
+                    "message": {"role": "user", "content": msg},
+                }, ensure_ascii=False) for idx, (uid, msg) in enumerate((
+                    ("u_branch", "按特别简单流程处理 AR23101，交本地 Story：取消分支必须停在原页并保留草稿。"),
+                    ("u_fig", "按特别简单流程处理 AR23102，交本地 Story：流程图需与正文一致。"),
+                    ("u_owner", "按特别简单流程处理 AR23103，交本地 Story：按项目安全约束决定脱敏范围。"),
+                ))) + "\n",
+                encoding="utf8",
+            )
+            with patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(home)}):
+                res = native(root, r"""
+                  const api = utils("automatic-request");
+                  const pub = utils("design-publication");
+                  const pwb = utils("phase-write-boundary");
+                  const runtimeDir = path.join(projectRoot, "doc/reports/s23-rt");
+                  const writeRep = (role, id, obj) => {
+                    const p = path.join(runtimeDir, "phases", role, id, "report.md");
+                    fs.mkdirSync(path.dirname(p), { recursive: true });
+                    const txt = typeof obj === "string" ? obj : JSON.stringify(obj);
+                    fs.writeFileSync(p, txt, "utf8");
+                    return path.relative(projectRoot, p).split(path.sep).join("/");
+                  };
+                  (async () => {
+                    // 1) 移除一个分支：初稿缺“取消分支”，独审退回作者（needs_revision / counterexample），作者补齐后独审放行 local（不找原责任方）
+                    const p1 = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: "AR23101", sessionRef: args[0] + "#u_branch",
+                      designIntent: { user_id: "u_branch", publication: "local" },
+                    });
+                    const rf1 = path.relative(projectRoot, p1.requestFile).split(path.sep).join("/");
+                    let a1 = 0, v1 = 0;
+                    const resBranch = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "AR23101", requestFile: rf1 },
+                      "direct",
+                      async (_ins, g) => {
+                        a1++;
+                        const docAbs = path.join(projectRoot, g.resolution.domains[0].path);
+                        fs.mkdirSync(path.dirname(docAbs), { recursive: true });
+                        fs.writeFileSync(docAbs, a1 === 1 ? args[1] : args[1] + "\n取消分支：停留原页并保留草稿。\n", "utf8");
+                        const out = '{"status":"ready"}';
+                        return { ok: true, started: true, invokeId: "b-a" + a1, providerSessionId: "s-a1",
+                          reportRef: writeRep("design-publication-author", "b-a" + a1, out), output: out,
+                          preSnapshot: g.pre, postSnapshot: pwb.capturePhaseInvocationSnapshot(g.resolution, g.options) };
+                      },
+                      runtimeDir,
+                      async (_ins, g) => {
+                        v1++;
+                        const docRel = g.storyScope.document;
+                        const text = fs.readFileSync(path.join(projectRoot, docRel), "utf8");
+                        const hasCancel = text.includes("取消分支");
+                        const verdict = hasCancel
+                          ? { status: "ready", findings: [], observations: [{ subject: docRel + "#mermaid-1", basis: "source", evidence: [docRel + "#mermaid-1"], finding: "核对图源分支与取消路径一致；无视觉能力，未目视。" }] }
+                          : { status: "needs_owner", findings: [{ kind: "counterexample", problem: "第5章移除取消分支，与原话不符", evidence: [docRel + "#5"], close_condition: "补齐取消分支去向" }] };
+                        const out = JSON.stringify(verdict);
+                        return { ok: true, started: true, invokeId: "b-v" + v1, providerSessionId: "s-v1",
+                          reportRef: writeRep("design-publication-verifier", "b-v" + v1, out), output: out,
+                          preSnapshot: g.pre, postSnapshot: pwb.capturePhaseInvocationSnapshot(g.resolution, g.options) };
+                      },
+                    );
+
+                    // 2) 替换一张不匹配图源的图：独审检出图源与正文矛盾并退作者改图后通过
+                    const p2 = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: "AR23102", sessionRef: args[0] + "#u_fig",
+                      designIntent: { user_id: "u_fig", publication: "local" },
+                    });
+                    const rf2 = path.relative(projectRoot, p2.requestFile).split(path.sep).join("/");
+                    let a2 = 0, v2 = 0;
+                    const resFig = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "AR23102", requestFile: rf2 },
+                      "direct",
+                      async (_ins, g) => {
+                        a2++;
+                        const docAbs = path.join(projectRoot, g.resolution.domains[0].path);
+                        fs.mkdirSync(path.dirname(docAbs), { recursive: true });
+                        const body = a2 === 1 ? args[1].replace("A[返回首页] --> B[刷新余额]", "X[错误入口] --> WRONG[无关结果]") : args[1];
+                        fs.writeFileSync(docAbs, body, "utf8");
+                        const out = '{"status":"ready"}';
+                        return { ok: true, started: true, invokeId: "f-a" + a2, providerSessionId: "s-a2",
+                          reportRef: writeRep("design-publication-author", "f-a" + a2, out), output: out,
+                          preSnapshot: g.pre, postSnapshot: pwb.capturePhaseInvocationSnapshot(g.resolution, g.options) };
+                      },
+                      runtimeDir,
+                      async (_ins, g) => {
+                        v2++;
+                        const docRel = g.storyScope.document;
+                        const text = fs.readFileSync(path.join(projectRoot, docRel), "utf8");
+                        const wrongFig = text.includes("WRONG[无关结果]");
+                        const verdict = wrongFig
+                          ? { status: "needs_owner", findings: [{ kind: "counterexample", problem: "图源被替换为无关流向 WRONG[无关结果]", evidence: [docRel + "#mermaid-1"], close_condition: "恢复与正文一致的 A[返回首页] --> B[刷新余额] 图源" }] }
+                          : { status: "ready", findings: [], observations: [{ subject: docRel + "#mermaid-1", basis: "source", evidence: [docRel + "#mermaid-1"], finding: "核对图源 A[返回首页] --> B[刷新余额] 与正文一致；无视觉能力，未目视。" }] };
+                        const out = JSON.stringify(verdict);
+                        return { ok: true, started: true, invokeId: "f-v" + v2, providerSessionId: "s-v2",
+                          reportRef: writeRep("design-publication-verifier", "f-v" + v2, out), output: out,
+                          preSnapshot: g.pre, postSnapshot: pwb.capturePhaseInvocationSnapshot(g.resolution, g.options) };
+                      },
+                    );
+
+                    // 3) 蓝图/原决定漏登适用安全约束：独审交回 needs_owner，作者严禁自行编造工程事实而同步上交原责任方
+                    const p3 = await api.prepareDesignRequestWithSource({
+                      projectRoot, frameworkRoot, blueprintId: "AR23103", sessionRef: args[0] + "#u_owner",
+                      designIntent: { user_id: "u_owner", publication: "local" },
+                    });
+                    const rf3 = path.relative(projectRoot, p3.requestFile).split(path.sep).join("/");
+                    let a3 = 0, v3 = 0;
+                    const resOwner = await pub.deliverDesignPublication(
+                      { projectRoot, frameworkRoot, blueprintId: "AR23103", requestFile: rf3 },
+                      "direct",
+                      async (_ins, g) => {
+                        a3++;
+                        const docAbs = path.join(projectRoot, g.resolution.domains[0].path);
+                        if (a3 === 1) {
+                          fs.mkdirSync(path.dirname(docAbs), { recursive: true });
+                          fs.writeFileSync(docAbs, args[1], "utf8");
+                          const out = '{"status":"ready"}';
+                          return { ok: true, started: true, invokeId: "o-a1", providerSessionId: "s-a3",
+                            reportRef: writeRep("design-publication-author", "o-a1", out), output: out,
+                            preSnapshot: g.pre, postSnapshot: pwb.capturePhaseInvocationSnapshot(g.resolution, g.options) };
+                        }
+                        const esc = {
+                          status: "needs_owner",
+                          findings: [{ kind: "counterexample", problem: "原设计与蓝图未裁定适用约束 SEC-01 脱敏范围，作者无权自定", evidence: [g.storyScope.document], close_condition: "由原责任方补裁脱敏范围" }],
+                        };
+                        const out = JSON.stringify(esc);
+                        return { ok: true, started: true, invokeId: "o-a2", providerSessionId: "s-a3",
+                          reportRef: writeRep("design-publication-author", "o-a2", out), output: out,
+                          preSnapshot: g.pre, postSnapshot: pwb.capturePhaseInvocationSnapshot(g.resolution, g.options) };
+                      },
+                      runtimeDir,
+                      async (_ins, g) => {
+                        v3++;
+                        const out = JSON.stringify({
+                          status: "needs_owner",
+                          findings: [{ kind: "counterexample", problem: "原请求未载明适用约束 SEC-01 脱敏范围，需原责任方裁定", evidence: [g.storyScope.document], close_condition: "原责任方补充正式脱敏决定" }],
+                        });
+                        return { ok: true, started: true, invokeId: "o-v" + v3, providerSessionId: "s-v3",
+                          reportRef: writeRep("design-publication-verifier", "o-v" + v3, out), output: out,
+                          preSnapshot: g.pre, postSnapshot: pwb.capturePhaseInvocationSnapshot(g.resolution, g.options) };
+                      },
+                    );
+
+                    console.log(JSON.stringify({ resBranch, a1, v1, resFig, a2, v2, resOwner, a3, v3 }));
+                  })().catch(e => { console.error(e); process.exitCode = 1; });
+                """, str(session), DRAFT)
+
+                self.assertEqual("local", res["resBranch"]["status"], res["resBranch"])
+                self.assertEqual((2, 2), (res["a1"], res["v1"]), "移除分支应由独审退回作者修订一次后直接放行")
+                self.assertEqual("local", res["resFig"]["status"], res["resFig"])
+                self.assertEqual((2, 2), (res["a2"], res["v2"]), "错换图源应退回作者改图后直接放行")
+                self.assertEqual("needs_owner", res["resOwner"]["status"], res["resOwner"])
+                self.assertTrue(res["resOwner"].get("feedback_invoke_id"), res["resOwner"])
+                self.assertTrue(any("SEC-01" in str(f.get("problem")) for f in res["resOwner"].get("findings") or []), res["resOwner"])
+
 
 class ChannelBoundary(unittest.TestCase):
     def setUp(self):
