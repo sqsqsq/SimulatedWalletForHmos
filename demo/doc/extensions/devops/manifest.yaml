@@ -1,7 +1,7 @@
 schema_version: "2.0"
 kind: plugin
 name: devops
-version: "2.0.10-rc.11"
+version: "2.0.10-rc.10"
 description: Story 独立操作、三类知识路由与 Maison 3.1 原生设计生命周期扩展插件
 provides:
   skills:
@@ -11,7 +11,7 @@ bindings:
     at: project.entry@1
     kind: knowledge
     ref: base/hooks/shared/story-update-entry.md
-    summary: "开发或更新一张需求单，先查原请求与运行；新开发直接走宿主原生受理（沿公开项目入口带真实起始引用、来源定位与出版意图），遇材料待确认按已装 Story 材料确认段盘点问答后继续原请求，未获用户答复前停等回复；既有单更新与独立操作按已装 Story 对应入口办理，只做所托终点。"
+    summary: "开发或更新一张需求单，先查原请求与运行。新开发直接走宿主原生受理，遇材料待确认按已装 Story 材料确认段盘点问答后继续原请求；既有单更新与独立操作按已装 Story 对应入口办理，只做所托终点。"
     enabled_by_default: true
     required: true
   project-knowledge-entry:
@@ -37,7 +37,7 @@ bindings:
     at: component-design.before_discovery@1
     kind: knowledge
     ref: base/hooks/blueprint/author.md
-    summary: 发现与设计前读本页：先核本轮材料确认与启用知识原文，按规模交正式决定、contracts/acceptance 落点与权威知识精确引用；独核从启用清单反查漏项与未落点决定
+    summary: 按启用原件和实际调用决定设计与验收
     enabled_by_default: true
     required: true
   story-policy:
@@ -94,7 +94,7 @@ bindings:
     phase: coding
     kind: knowledge
     ref: base/hooks/coding/author.md
-    summary: 施工选型前读本页：先读正式蓝图尾部全局约束/决定（勿仅读截断投影），按 CU design_refs 或单结果回源查全语义与全部读写出口，并在首轮即定单测/实测手段；独核按同版原件反查实际出口与遗漏
+    summary: 沿原请求和设计落实实现与例外
     enabled_by_default: true
     required: true
   ut-author-knowledge:
@@ -102,7 +102,7 @@ bindings:
     phase: ut
     kind: knowledge
     ref: base/hooks/ut/author.md
-    summary: 单测编写与核验前读本页：经公开接口驱动真实候选并作单条件翻转，核实收值、次数、失败后状态与缺席；禁用早退替身或源码匹配绕过分支
+    summary: 从确认的行为查调用方实得
     enabled_by_default: true
     required: true
   testing-author-knowledge:
@@ -110,6 +110,6 @@ bindings:
     phase: testing
     kind: knowledge
     ref: base/hooks/testing/author.md
-    summary: 环境与真机验证前读本页：仅覆盖本地单测不能证明的真机显示、账号、权限与真实回调，分开交代实测与模拟；缺环境如实报 missing_evidence，禁以静态读码或编译代签
+    summary: 区分实测与模拟边界
     enabled_by_default: true
     required: true

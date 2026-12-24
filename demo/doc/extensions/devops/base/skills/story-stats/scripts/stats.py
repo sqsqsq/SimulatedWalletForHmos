@@ -29,8 +29,8 @@ CONTRACT = json.loads(CONTRACT_FILE.read_text(encoding="utf-8"))
 SCHEMA, STEPS, UPDATE = CONTRACT["schema"], CONTRACT["steps"], "story update"
 NODE_FIELDS = ("ext", "fw", "agent", "model", "steps")
 KEY_RE = re.compile(r"(.+)-(\d{8}T\d{6}\.\d{3}Z)")
-UNSUPPORTED_FORMAT_MSG = ("不符合 schema 1 字段合同的使用记录（需求键须为 <主体>-<UTC时间戳>，"
-                          "节点仅含 ext/fw/agent/model/steps，步骤行仅含合同允许字段），不自动转换且不改写原文件")
+OLD_CONTRACT = ("旧合同的使用记录（编号直作键，或含 name/version/features、start/verdict/completed/last_result）："
+                "本版不支持，也不自动转换——旧版进行中的需求在旧版收口，或从 init 重起；原文件不改写")
 
 
 class UsageError(Exception):
@@ -86,7 +86,7 @@ def _parse_usage(raw: bytes, name: str) -> dict:
         raise UsageError(f"{name} 不是 schema {SCHEMA} 的使用记录：不支持的格式不改写")
     old, bad = _shape_problems(data["requirements"])
     if old:
-        raise UsageError(f"{name} 是{UNSUPPORTED_FORMAT_MSG}")
+        raise UsageError(f"{name} 是{OLD_CONTRACT}")
     if bad:
         raise UsageError(f"{name} 的节点不合合同（{'；'.join(bad[:5])}{' 等' if len(bad) > 5 else ''}）："
                          f"字段合同见 {CONTRACT_FILE.as_posix()}，修好后重跑，原文件不改写")

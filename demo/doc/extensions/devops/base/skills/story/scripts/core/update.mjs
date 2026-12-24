@@ -315,12 +315,11 @@ export function updateInputs(paths, id, request, data = {}, options = {}) {
       throw new Error('每条意见须有原话、被评位置和影响类型');
   }
 
-  // 写前同源盘点与早冻门禁：纯改词且无材料/图片变化保留直改；遇新件、只补图、待导入/缺件或本单有材料登记时先完成当轮确认再冻结 inputs
+  // 写前同源盘点与早冻门禁：纯改词（wording only 且无新来源/回执/取材标记，与是否携 --session-ref 无关）免盘点门禁；其余情形同步拦截 inbox/DIRECT 待处理件、不可读件、缺件与未确认当轮选择
   const inv = options?.inventory ?? inspectInboxInventory(paths.root, paths.feature, { featureDir: paths.featureRoot });
   const isPureWording = opinions.length > 0
     && opinions.every(o => o.kind === 'wording')
     && !sources.length
-    && targets.every(t => t === STORY)
     && data.material_intake !== true
     && !options?.receiptPath;
   if (!isPureWording) {
@@ -343,8 +342,7 @@ export function updateInputs(paths, id, request, data = {}, options = {}) {
       throw new Error(`材料盘点存在阻塞缺口（${reasons.join('；')}），请先核实修复后再冻结 inputs`);
     }
   }
-  const hasMaterialInventory = (inv.items?.length ?? 0) > 0 || (inv.direct_items?.length ?? 0) > 0 || fs.existsSync(paths.materialsPath);
-  if (!isPureWording && (options?.sessionRef || options?.receiptPath || data.material_intake === true || hasMaterialInventory)) {
+  if (!isPureWording && (options?.sessionRef || options?.receiptPath || data.material_intake === true)) {
     if (options?.receiptPath) {
       const recCheck = readVerifiedBatchReceipt(paths.root, paths.featureRoot, paths.feature, options.receiptPath, { expectedSessionRef: options.sessionRef || null });
       if (!recCheck.ok) throw new Error(`指定系统回执不可核实：${recCheck.error}`);
@@ -352,16 +350,8 @@ export function updateInputs(paths, id, request, data = {}, options = {}) {
     let manifest = null;
     try { manifest = readMaterialManifest(paths.featureRoot); } catch (err) { throw new Error(`材料索引不可读：${err.message}`); }
     const sel = manifest?.notes?.source_selection ?? null;
-    const decCheck = sel
-      ? validateSelectionDecision(sel.decision, {
-        feature: paths.feature,
-        originText: request,
-        selectedItems: Array.isArray(sel.selected_items) ? sel.selected_items : [],
-        explicitSpecs: Array.isArray(sel.explicit_specs) ? sel.explicit_specs : null,
-      })
-      : { ok: false };
-    if (!sel || !decCheck.ok) {
-      throw new Error(decCheck.error || '本轮更新尚未完成当轮材料盘点与用户确认，请先完成盘点问答并登记本轮选择后再冻结 inputs');
+    if (!sel || !validateSelectionDecision(sel.decision).ok) {
+      throw new Error('本轮更新尚未完成当轮材料盘点与用户确认，请先完成盘点问答并登记本轮选择后再冻结 inputs');
     }
     if (options?.sessionRef && sel.session_ref !== options.sessionRef) {
       throw new Error('本单已存在的材料确认记录不属于当前更新会话，请在本轮重新盘点确认后再冻结 inputs');

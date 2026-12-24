@@ -104,6 +104,7 @@ export function resolveProjectPaths(projectRoot, feature, { outputRoot = null } 
     cliCommand: `node ${extensionDir}/devops/base/skills/story/scripts/core/story-cli.mjs`,
     configError, featureRel: fRel, featureRoot: featDir, outputRoot: featDir, srcDir,
     inboxDir: path.join(featDir, 'inbox'), inboxReadmePath: path.join(featDir, 'inbox', 'README.md'),
+    legacyFlowPath: path.join(srcDir, 'story-flow.json'), legacyFlowRel: `${fRel}/AR/story-src/story-flow.json`,
     materialsPath: path.join(srcDir, 'materials.json'), materialsRel: `${fRel}/AR/story-src/materials.json`,
     materializationPath: path.join(featDir, 'blueprint', 'requirement-source-materialization.json'),
     blueprintPath: path.join(featDir, 'blueprint', 'component-blueprint.yaml'),

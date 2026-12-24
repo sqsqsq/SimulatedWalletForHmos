@@ -25,61 +25,8 @@ const DECISION_CHOICES = {
   reply: new Set(['added', 'no_supplement', 'subset']),
 };
 
-const CONFIRM_GUIDE_MSG = '当前选择依据不能证明用户已明确本轮材料范围，未登记确认；请先执行材料盘点（operation:"inventory"），向用户展示盘点结论与两项确认选项并结束当前回合等待用户回复';
-
-function stripEdgePunct(text) {
-  return String(text ?? '').trim().replace(/^[\s\p{P}\p{S}]+|[\s\p{P}\p{S}]+$/gu, '').replace(/\s+/g, ' ').trim();
-}
-
-function escapeRegExp(text) {
-  return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-function containsIdToken(text, token) {
-  const id = String(token ?? '').trim();
-  if (!id) return false;
-  return new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(id)}(?![A-Za-z0-9_-])`, 'i').test(String(text ?? ''));
-}
-
-function extractFeatureTokens(feature, locator = null) {
-  const out = new Set();
-  for (const raw of [feature, locator]) {
-    const stripped = String(raw ?? '').trim().replace(/^local:/i, '').replace(/\\/g, '/').replace(/\/+$/, '').trim();
-    if (!stripped) continue;
-    out.add(stripped);
-    if (stripped.includes('/')) {
-      const seg = stripped.split('/').filter(Boolean).pop();
-      if (seg) out.add(seg);
-    }
-  }
-  return [...out];
-}
-
-function matchesSubsetProvenance(originText, spec, { featureTokens = [], isWholeOriginQuote = false } = {}) {
-  const src = String(originText ?? '');
-  if (!src || !spec || typeof spec !== 'object') return false;
-  const relPath = posix(String(spec.path ?? '').trim()).replace(/^\.\//, '');
-  if (relPath && src.includes(relPath)) return true;
-  if (relPath) {
-    const base = path.posix.basename(relPath);
-    if (base && src.includes(base)) return true;
-    const ext = path.posix.extname(base);
-    const stem = ext ? base.slice(0, -ext.length) : base;
-    if (stem && stem.length >= 2 && containsIdToken(src, stem)) return true;
-  }
-  const role = typeof spec.role === 'string' && spec.role.trim() ? spec.role.trim() : null;
-  if (role && containsIdToken(src, role)) return true;
-  const ticket = typeof spec.ticket === 'string' && spec.ticket.trim() ? spec.ticket.trim() : null;
-  if (ticket && containsIdToken(src, ticket)) {
-    if (!isWholeOriginQuote || !featureTokens.some(t => t.toLowerCase() === ticket.toLowerCase())) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/** 校验本轮材料范围确认决策（固定 schema：{ basis: "origin"|"reply", choice, quote }，结合单号与可得原话拦截代选）。 */
-export function validateSelectionDecision(raw, context = null) {
+/** 校验本轮材料范围确认决策（固定 schema：{ basis: "origin"|"reply", choice, quote }）。 */
+export function validateSelectionDecision(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { ok: false, error: 'decision 必须是包含 basis、choice、quote 的 JSON 对象' };
   }
@@ -92,55 +39,10 @@ export function validateSelectionDecision(raw, context = null) {
   if (!DECISION_CHOICES[basis].has(choice)) {
     return { ok: false, error: `decision.choice（${choice || '缺失'}）与 basis=${basis} 不匹配（允许 ${[...DECISION_CHOICES[basis]].join(' / ')}）` };
   }
-  const normQuote = stripEdgePunct(quote);
-  if (!quote || !normQuote) {
+  if (!quote) {
     return { ok: false, error: 'decision.quote 不能为空，请填写用户确认原话' };
   }
-  const featureTokens = extractFeatureTokens(context?.feature, context?.locator);
-  const originText = typeof context?.originText === 'string' && context.originText.trim() ? context.originText.trim() : null;
-  const normOrigin = originText ? stripEdgePunct(originText) : null;
-  const isWholeOriginQuote = Boolean(normOrigin && normQuote === normOrigin);
-
-  if (basis === 'origin' && choice === 'use_current') {
-    if (featureTokens.some(tok => containsIdToken(quote, tok))) {
-      return { ok: false, code: 'origin_use_current_rejected', error: CONFIRM_GUIDE_MSG };
-    }
-    if (originText && (!originText.includes(quote) || isWholeOriginQuote)) {
-      return { ok: false, code: 'origin_use_current_rejected', error: CONFIRM_GUIDE_MSG };
-    }
-  } else if (basis === 'origin' && choice === 'subset') {
-    if (originText && !originText.includes(quote)) {
-      return { ok: false, code: 'origin_subset_rejected', error: CONFIRM_GUIDE_MSG };
-    }
-    if (Array.isArray(context?.selectedItems) && context.selectedItems.length === 0) {
-      return { ok: false, code: 'origin_subset_empty', error: CONFIRM_GUIDE_MSG };
-    }
-    const specs = Array.isArray(context?.explicitSpecs) ? context.explicitSpecs : null;
-    if (specs !== null) {
-      if (specs.length === 0) {
-        return { ok: false, code: 'origin_subset_missing_specs', error: CONFIRM_GUIDE_MSG };
-      }
-      if (originText) {
-        const missingProv = specs.filter(sp => !matchesSubsetProvenance(originText, sp, { featureTokens, isWholeOriginQuote }));
-        if (missingProv.length) {
-          return { ok: false, code: 'origin_subset_provenance_missing', error: CONFIRM_GUIDE_MSG };
-        }
-      }
-    }
-  } else if (basis === 'reply') {
-    if (originText && isWholeOriginQuote) {
-      return { ok: false, code: 'reply_repeats_origin', error: CONFIRM_GUIDE_MSG };
-    }
-  }
-  return {
-    ok: true,
-    decision: { basis, choice, quote },
-    verification: {
-      structure_checked: true,
-      origin_text_checked: Boolean(originText),
-      semantic_verified_offline: false,
-    },
-  };
+  return { ok: true, decision: { basis, choice, quote } };
 }
 
 export class MaterialError extends Error {
@@ -186,7 +88,7 @@ export function writeOnce(featureDir, rel, buf) {
 
 export function runDocxSvg(args) {
   const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-  const run = spawnSync(py, ['-B', DOCX_SVG, ...args], { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024 });
+  const run = spawnSync(py, [DOCX_SVG, ...args], { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024 });
   if (run.error) throw run.error;
   if (!run.stdout) throw new MaterialError('文档转换失败：' + run.stderr.trim());
   const out = JSON.parse(run.stdout);

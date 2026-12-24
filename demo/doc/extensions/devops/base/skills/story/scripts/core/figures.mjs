@@ -46,7 +46,7 @@ function resolveSvgLocation(featureRoot, id) {
       if (!fs.readFileSync(pubAbs).equals(fs.readFileSync(legAbs))) {
         return {
           rel: pubRel, ref: `figures/publish/${id}.svg`, abs: pubAbs, exists: true, legacy: false,
-          conflict: `同时存在 ${pubRel} 与 ${legRel} 且内容不同：请保留唯一确认图文件后重试`,
+          conflict: `同时存在新版 ${pubRel} 与旧版 ${legRel} 且内容不同：请保留确认版本后重试`,
         };
       }
     } catch {}
@@ -70,7 +70,7 @@ function svgFacts(featureRoot, id, file = resolveSvgLocation(featureRoot, id).ab
 }
 
 const ID_RE = /^[A-Za-z0-9][\w-]*$/;
-const UNSUPPORTED_SLOT = /^<!--\s*story-(?!figure:|build:)[a-z0-9-]+:(?:begin|end)\b[^>]*-->$/;
+const OLD_SLOT = /^<!-- story-reading:[A-Za-z0-9][\w-]*:(begin|end) -->$/;
 const rowsOf = x => Array.from({ length: x.to - x.from + 1 }, (_, k) => x.from + k);
 
 function parseFigureImageLine(line, blockId) {
@@ -113,9 +113,9 @@ function inspect(featureRoot, rawOverride = undefined, storyRel = 'AR/story.md')
   const lines = raw.split(/\r?\n/);
   const { spans: blocks, problems } = markPairs(lines, FIGURE_MARK, '图块');
   const fenced = new Set(fenceRanges(lines).flatMap(rowsOf));
-  const badSlot = lines.findIndex((l, i) => !fenced.has(i) && UNSUPPORTED_SLOT.test(l.trim()));
-  if (badSlot >= 0) {
-    problems.push(`第 ${badSlot + 1} 行存在当前合同不支持的标记：仅支持同号图块（story-figure），请移除后再继续`);
+  const old = lines.findIndex((l, i) => !fenced.has(i) && OLD_SLOT.test(l.trim()));
+  if (old >= 0) {
+    problems.push(`第 ${old + 1} 行存在不受支持的补充阅读槽标记：当前仅支持同号图块（story-figure），请先在原版本收口或移除后再继续`);
   }
   for (const b of blocks) {
     b.form = formOf(b);
@@ -496,9 +496,9 @@ export function validateDraftFigureSourcesInMemory(storyText, providedFiles = ne
   const { spans: blocks, problems: markProblems } = markPairs(lines, FIGURE_MARK, '图块');
   problems.push(...markProblems);
   const fenced = new Set(fenceRanges(lines).flatMap(rowsOf));
-  const badSlot = lines.findIndex((l, i) => !fenced.has(i) && UNSUPPORTED_SLOT.test(l.trim()));
-  if (badSlot >= 0) {
-    problems.push(`第 ${badSlot + 1} 行存在当前合同不支持的标记：仅支持同号图块（story-figure），请移除后再继续`);
+  const old = lines.findIndex((l, i) => !fenced.has(i) && OLD_SLOT.test(l.trim()));
+  if (old >= 0) {
+    problems.push(`第 ${old + 1} 行存在不受支持的补充阅读槽标记：当前仅支持同号图块（story-figure），请先在原版本收口或移除后再继续`);
   }
   const cleanDir = String(storyDirRel || 'AR').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
   const joinStoryDir = rel => (cleanDir && cleanDir !== '.' ? `${cleanDir}/${rel}` : rel);
