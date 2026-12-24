@@ -440,7 +440,7 @@ export function acquire(source, destination, options = null) {
 
 /** 读取并核验指定批次回执（严格只读、校验授权边界、批次目录、期望会话、单号与所有已取得原件字节摘要）。 */
 export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, receiptPath, options = null) {
-  const { expectedSessionRef = null, allowHistorical = false } = options ?? {};
+  const { expectedSessionRef = null } = options ?? {};
   const recRaw = String(receiptPath ?? '').trim();
   if (!recRaw) return { ok: false, error: '回执路径为空' };
   let recAbs;
@@ -481,7 +481,7 @@ export function readVerifiedBatchReceipt(projectRoot, featureDir, feature, recei
   }
   const wantSession = typeof expectedSessionRef === 'string' && expectedSessionRef.trim() ? expectedSessionRef.trim() : null;
   const recSession = typeof recDoc.session_ref === 'string' && recDoc.session_ref.trim() ? recDoc.session_ref.trim() : null;
-  if (wantSession && !allowHistorical) {
+  if (wantSession) {
     if (!recSession) {
       return { ok: false, error: `系统回执缺少发起会话引用（独立 init 取件），不可冒充本轮系统取件（期望 ${wantSession}）` };
     }

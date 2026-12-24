@@ -197,13 +197,53 @@ function activeUnits(native, projectRoot, blueprintId) {
 }
 
 /**
- * 只读读取固定包原生扩展检查结果（`extension-inspect.ts`，零写盘副作用，不调用带清理动作的 extension.ts CLI）。
+ * 经宿主公开零写盘 CLI（`extension -- inspect <ability> --project-root <root> --readonly --json`）只读获取扩展检查结果。
+ * 复用 `resolveNpmSpawn()` 参数数组传入，不拼 shell、不跨安装缓存、绝不静默降级为无 `--readonly` 的命令。
  */
-export function inspectHostExtension(projectRoot, ability = 'devops') {
-  const native = loadNative(projectRoot);
-  const inspect = native.module('scripts/utils/extension-inspect.ts')
-    .inspectInstanceExtensions(native.root, native.frameworkRoot, { ability });
-  return { root: native.root, frameworkRoot: native.frameworkRoot, inspect };
+export function inspectHostExtension(projectRoot, ability = 'devops', { timeoutMs = 60000 } = {}) {
+  const root = path.resolve(projectRoot || '.');
+  const frameworkRoot = path.join(root, 'framework');
+  const harnessDir = path.join(frameworkRoot, 'harness');
+  if (!fs.existsSync(path.join(harnessDir, 'package.json'))) {
+    throw new Error(`${root} 没有接入 Framework（缺 framework/harness/package.json）`);
+  }
+  const { cmd, prefix } = resolveNpmSpawn();
+  const cliArgs = [
+    ...prefix, '--prefix', harnessDir, 'run', '--silent', 'extension', '--',
+    'inspect', ...(ability ? [String(ability)] : []), '--project-root', root, '--readonly', '--json',
+  ];
+  const proc = spawnSync(cmd, cliArgs, {
+    cwd: root,
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    maxBuffer: 16 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (proc.error) {
+    throw new Error(`公开扩展只读检视执行失败：${proc.error.message}`);
+  }
+  if (proc.status !== 0) {
+    const detail = String(proc.stderr ?? '').trim() || String(proc.stdout ?? '').trim() || `退出码 ${proc.status}`;
+    throw new Error(`公开扩展只读检视返回非零（${proc.status}）：${detail}`);
+  }
+  const rawOut = String(proc.stdout ?? '').trim();
+  let parsed = null;
+  if (rawOut) {
+    try { parsed = JSON.parse(rawOut); } catch {
+      const s = rawOut.indexOf('{'), e = rawOut.lastIndexOf('}');
+      if (s >= 0 && e > s) { try { parsed = JSON.parse(rawOut.slice(s, e + 1)); } catch {} }
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)
+    || parsed.action !== 'inspect'
+    || !Array.isArray(parsed.cleaned)
+    || !parsed.inspection || typeof parsed.inspection !== 'object' || Array.isArray(parsed.inspection)) {
+    throw new Error('公开扩展只读检视返回无效 JSON 结构（须含 action="inspect"、cleaned[] 与 inspection 对象）');
+  }
+  if (parsed.cleaned.length > 0) {
+    throw new Error(`公开扩展只读检视意外报告清理动作（cleaned=${parsed.cleaned.length}），拒绝采信`);
+  }
+  return { root, frameworkRoot, inspect: parsed.inspection };
 }
 
 function inspectBlueprintReviewProjection(native, blueprintId, canonicalPath = null) {

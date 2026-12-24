@@ -86,7 +86,7 @@
 | 原请求设计与完整交付 | [component-design 和 goal-mode](framework/docs/operations/project-entry.md) |
 | 局部实现、审查、业务 UT、真机 | [coding、code-review、business-ut、device-testing](framework/docs/operations/request-harness.md) |
 
-<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION 3cef30b7ab35a6dba46b289c15e8016171608c4291a4276b60284f0be155a4cf -->
+<!-- agent-maison:instance-extension:EXTENSION_SKILL_SECTION 1b863ed5bdd632645773f079074adf65862e84cb5ef705a94c20a2437580ea6b -->
 ### 实例扩展 Skill
 
 调用对应桥接入口先准备本工作区，再读取插件 Skill。
@@ -100,7 +100,7 @@
 
 | 插件 | 路径 | 摘要 |
 |---|---|---|
-| devops | [doc/extensions/devops/base/hooks/shared/story-update-entry.md](<doc/extensions/devops/base/hooks/shared/story-update-entry.md>) | 开发或更新一张需求单，先查原请求与运行。新开发直接走宿主原生受理，遇材料待确认按已装 Story 材料确认段盘点问答后继续原请求；既有单更新与独立操作按已装 Story 对应入口办理，只做所托终点。 |
+| devops | [doc/extensions/devops/base/hooks/shared/story-update-entry.md](<doc/extensions/devops/base/hooks/shared/story-update-entry.md>) | 开发或更新一张需求单，先查原请求与运行；新开发直接走宿主原生受理（沿公开项目入口带真实起始引用、来源定位与出版意图），遇材料待确认按已装 Story 材料确认段盘点问答后继续原请求，未获用户答复前停等回复；既有单更新与独立操作按已装 Story 对应入口办理，只做所托终点。 |
 | devops | [doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md](<doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md>) | 在决定或直改前打开本行指引，按适用范围直接以 UTF-8 读启用原文与末尾例外（只读角色用获准文件读取工具）；取 `/devops/base/` 前目录代入 `<ext>/devops/knowledge/manifest.yaml` |
 | devops | [doc/extensions/devops/base/hooks/shared/usage-entry.md](<doc/extensions/devops/base/hooks/shared/usage-entry.md>) | 正式交付或相关提交前由主会话按已装 Story Skill 的使用记录段结算。 |
 <!-- /agent-maison:instance-extension:EXTENSION_SKILL_SECTION -->
