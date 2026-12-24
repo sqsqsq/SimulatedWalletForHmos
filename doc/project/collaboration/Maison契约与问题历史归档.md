@@ -5,7 +5,17 @@
 
 ---
 
-## 一、`2.0.10-rc.10`（配套 `Maison 3.1.0@837623e0` · 2026-12-23）
+## 一、`2.0.10-rc.11`（配套 `Maison 3.1.0@b0396522` · 2026-12-24）
+
+### 1.1 本期已完成同版复验并正式关单的跨仓事项
+
+| 原编号 / 远端 Issue | 原始记录文件 | 关闭性质 | 修复提交与本仓同版复验证据 |
+|---|---|---|---|
+| **M-4① / [Issue #7](https://github.com/sqsqsq/agent-maison/issues/7)**（扩展只读查询实例启停、绑定与桥状态零清理） | [2026-12-22-扩展实例只读检查.md](2026-12-22-扩展实例只读检查.md) | **已解决并关单**（[回传评论](https://github.com/sqsqsq/agent-maison/issues/7#issuecomment-8023784172)，`closed / completed`） | 上游 `b0396522cfa6dee18d5e6607269c81cd948c7a75` 新增 `extension -- inspect [<ability>] --readonly --json`；本仓 `be35db880` 同步 `demo/framework`，`5eb193d81` / `81f1098ca`（实装 `11624e776`）将 `framework-access.mjs:inspectHostExtension` 切换至公开只读 CLI 并彻底删除对内部 `extension-inspect.ts` 的加载；`test_s01::test_s24_public_readonly_inspect_issue7_five_scenarios_and_zero_cleanup` 及主仓 `demo` 实测残留目录零清理（`cleaned: []`）、全量与指定插件绑定一致、正常/停用/单绑定停用/桥损坏四现场全部通过 |
+
+---
+
+## 二、`2.0.10-rc.10`（配套 `Maison 3.1.0@837623e0` · 2026-12-23）
 
 ### 1.1 已退场契约基线快照
 - **框架身份**：`Maison 3.1.0`，`source_commit: 837623e0dfac63a9bb2650603062fb7a9ff8ce56`（本仓集成提交 `999e6be74`，子树 `4b607474`，固定记录 `f213f3cdc`）。

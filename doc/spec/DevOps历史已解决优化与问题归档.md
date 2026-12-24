@@ -8,7 +8,32 @@
 
 ---
 
-## 一、`2.0.10-rc.10`（2026-12-23 · 开发源 `9a3adf468` / 实装 `7d6bdd577`）
+## 一、`2.0.10-rc.11`（2026-12-24 · 开发源 `81f1098ca` / 实装 `11624e776`，配套 `Maison 3.1.0@b0396522`）
+
+- **正向优化 `OPT` 与退化重实现 `REG` 归档数**：**`0` 项**（全部 21 项 `OPT-*` 与 9 项 `REG-*` 已完成 `S21–S25` + `R1–R4` 代码与离线正反回归验证，按关闭权限硬分离原则保留在现状 Checklist，仅限用户本人审阅真实 Flash 实跑效果后授权关闭）。
+- **已验证关闭的上游协同项 `UP`（1 项）**：
+  - **`UP-02`（`M-4①` / [Maison Issue #7](https://github.com/sqsqsq/agent-maison/issues/7)）**：`5eb193d81` / `81f1098ca` 切换至公开零写盘 `extension -- inspect <ability> --project-root <root> --readonly --json` 并删除 `extension-inspect.ts` 内部加载，五场景离线复验与主仓 `demo/` 实检全绿，已获用户授权[回帖并正式关单](https://github.com/sqsqsq/agent-maison/issues/7#issuecomment-8023784172)。
+- **设计者独立评审核实已关闭 `BUG`（13 项，详见 [RC.11 独立评审](../plan/2.0.10/2026-12-21-需求受理与交付闭环/评审意见/2026-12-24-RC11第10批S21至S25独立评审.md)）**：
+
+| 原问题编号 | 缺陷简述 | 修复提交与独立核验证据 | 关闭人 |
+|---|---|---|---|
+| **BUG-01** | `story-cli.mjs` 与 `adapt-scan.mjs` 残留 `RETIRED_COMMANDS / RETIRED_FLAGS` 及旧参数专名枚举（违反 `D9`） | `5eb193d81` 删除退役专名表，改为写前现行允许参数白名单硬拒；53 个发布文件全扫零命中，`test_in_place_adapt_and_distribution.py` 与 `test_neutral_knowledge.py` 通过 | 设计者（Carbon 独审关闭） |
+| **BUG-02** | 发布包多处夹带 `OLD_MSG / OLD_CONTRACT`、`story-flow.json / story-reading`、`inspectInstanceExtensions` 及维护者括号批注（违反 `D9`） | `5eb193d81`、`9571973f6`、`81f1098ca`（含 `R3` `entries.mjs` 与 `publish.mjs:462`）全交付树清零，改用现行合同 `unsupported_src_state`；53 文件地毯式扫描零命中，`failure-modes` `W01` 通过 | 设计者（Carbon 独审关闭） |
+| **BUG-03** | `material-batch.mjs` 未公开放宽参数 `allowHistorical` 及 `usage.mjs` 测试环境锁等待覆盖 `USAGE_LOCK_WAIT_MS` | `5eb193d81` 删除 `allowHistorical` 与 `USAGE_LOCK_WAIT_MS`，`test_usage.py` 改为真实 10s 持锁超时对照，同时保留有真实预检消费者的 `adapt-scan --dry-run` | 设计者（Carbon 独审关闭） |
+| **BUG-04** | `story/SKILL.md` 硬编码宿主内部脚本路径 `goal-mode-entry.ts`（违反 `H-07`） | `20591097d` 清退内部 `.ts` 硬编码，改指公开 `project-entry.md` 与 `goal-mode` Skill 并保留 `--design-intent` 参数样例；`test_s01 / test_s06` 通过 | 设计者（Carbon 独审关闭） |
+| **BUG-05** | 工程知识入口摘要空泛、阶段页缺蓝图尾部定位、`protocol.md` `knowledge_ref` 键名歧义、`knowledge.mjs` 多条带子标题附注漏归属 | `2f9daab17`、`81f1098ca`（`R2`）重写四阶段摘要与双视角阶段页、落地 `coding/author.md` 蓝图三步定位法、对齐 `component-closure-knowledge.ts` 精确锚点与 `{ path, sha256 }`、`SEC-01/COMPAT-02` 附注完整合并归属；`test_s03 / test_s05` 通过 | 设计者（Carbon 独审关闭） |
+| **BUG-06** | `story-tool.mjs` 写前定位未输出章合同 `questions`、深层标题、表条目与尾部例外分流 | `ee59c74ad`、`81f1098ca` 纯内存 `parseKnowledgeText`（零额外全盘扫描）输出章 `questions`、深层标题、表条目、尾部例外及 `verified_in_input / unverified_not_in_input / disabled` 分流；`test_s03 / test_s04` 通过 | 设计者（Carbon 独审关闭） |
+| **BUG-07** | `story-review.md` 未链 `svg.md`、将能力式看图错写为“存在显示要求才看”且漏第 4/5 章反查 | `ee59c74ad` 补 `svg.md` 链接、修正为能力式看图规则（`display / source / waiting`）并补齐八类反查；`test_s03 / test_s04` 通过 | 设计者（Carbon 独审关闭） |
+| **BUG-08** | `story-cli.mjs import` `--retire` 在 `--scope` 前分发，冲突组合可能先触发撤件 | `20591097d` 在任何读写分发前统一执行 `checkImportOpConflict` 五类子操作互斥校验，保留 `materializeScope`；`test_s02` 通过 | 设计者（Carbon 独审关闭） |
+| **BUG-09** | `framework-access.mjs` 直载宿主内部 `extension-inspect.ts` | `5eb193d81`、`81f1098ca` 切换至公开 `extension -- inspect --readonly --json` 并删除内部加载；五场景零清理测试全绿 | 设计者（Carbon 独审关闭） |
+| **BUG-10** | `measure_run.py` 把非维护仓父目录 `glob` 等正常探索误判为 `confirmed_access` 污染 | `401512e73` 按规范化真实 `REPO_ROOT` 与实际返回内容判定，在 `035800` 原始运行目录实测事件 118/120 准确归入 `external_non_repo`（`contaminated=False`，原日志零修改） | 设计者（Carbon 独审关闭） |
+| **BUG-11** | `run_multi_case.py` 文档与源码回流门禁不统一、回流缺事件/异常 fail-open、`status` 写 `native-sessions/`、缺污染归因字段 | `401512e73`、`81f1098ca`（`R4`）统一文档与源码回流门禁并 fail-closed、`status` 传 `readonly=True` 严格零写盘、`resolve-isolation` 增 `--cause / --leak-vector`；`test_multi_scenario_cases.py` 与 `test_s07` 全绿 | 设计者（Carbon 独审关闭） |
+| **BUG-12** | `test_s02` 缺裸单号/短子串 `origin` 自签反例及 `test_s06` 存量 `origin` 更新对偶断言、`test_run_measurement` 停在旧污染口径、`node-map.yaml` 未映射新节点 | `20591097d`、`401512e73`、`81f1098ca`（`R1/R4`）补齐正反对偶测试并完成 `node-map.yaml` 全量映射（`170/170 mapped, unmapped=0`）；`verify.py handback` 全绿 | 设计者（Carbon 独审关闭） |
+| **BUG-13** | 子进程调用 Python 可能生成 `.pyc` 缓存及测试扫描工作区共享缓存误报 | `5eb193d81`、`9571973f6` 统一传 `python -B`，核实 `extensions/devops` 与 `demo/doc/extensions/devops` 53 文件零 `.pyc` | 设计者（Carbon 独审关闭） |
+
+---
+
+## 二、`2.0.10-rc.10`（2026-12-23 · 开发源 `9a3adf468` / 实装 `7d6bdd577`）
 
 - **正向优化 `OPT` 与退化重实现 `REG` 归档数**：**`0` 项**（`REG-02` 无 `inbox` 起手、`REG-03` `DIRECT` 原稿物化签入、`OPT-C01` 根入口零业务知识列表注入已在 `rc.10` 实跑初步达成，按权限规则保留在现状 Checklist 待用户整单验收授权关闭）。
 - **设计者核实已关闭 `BUG`（5 项，源自 [RC9 独立评审](../../doc/plan/2.0.10/2026-12-21-需求受理与交付闭环/评审意见/2026-12-23-020000-RC9四批八步独立评审.md) 并在 `rc.10` 按原交回限定范围记载，其他用户目标仍开放）**：

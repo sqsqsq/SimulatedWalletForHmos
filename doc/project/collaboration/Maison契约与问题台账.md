@@ -28,9 +28,8 @@
 
 | 台账 ID | 远端 Issue | 发现版本 | 问题简述 | 当前状态（`b0396522`） | 关闭条件（达标后迁入历史归档） |
 |---|---|---|---|---|---|
-| **M-1** | **[Issue #6](https://github.com/sqsqsq/agent-maison/issues/6)**（open） | `2.0.10-rc.8`（`rc.10` 复现） | attended Goal `--next` 待配对命令刷改 `request.json` 摘要，致同候选重复编译且 `work-unit-verifier` 反例回件（如 `rc.10` `i7` 的 2 条反例）因工具调用号失配被丢弃 | **上游 `7e2886e4` 已修，本仓 `demo/framework` 已同步** | 在 `2.0.10-rc.11` DSH 有人值守实跑中确认：① 同候选编译仅执行 1 次；② 独核反例只产 1 次 `work_unit_evidence` 并回派 `work-unit-author`；③ 无设备仍报缺证 → 获用户授权回帖关闭 #6 |
-| **M-4①** | **[Issue #7](https://github.com/sqsqsq/agent-maison/issues/7)**（open） | `2.0.10-rc.9` | `extension inspect` 伴随残留清理写盘副作用，扩展自检与适配缺零副作用公开只读检视入口 | **上游 `b0396522` 已修并已同步 `demo`**（本地实测 `extension -- inspect devops --readonly --json` `exit=0`） | 在 `2.0.10-rc.11` 将 `framework-access.mjs` / `adapt-scan.mjs` 的内部模块直载替换为公开 `--readonly --json`、离线验证残留零清理 → 获准回帖关闭 #7 |
-| **M-5** | **[Issue #5](https://github.com/sqsqsq/agent-maison/issues/5)**（open） | `2.0.10-rc.5` | 受管 Story 独审区分图义核验（`basis:"source"`）与视觉呈现（`basis:"display"`），以及无 Goal 按 `request_file` 只读查询出版审读适用性（`--publication-status`） | **上游 `f8e98461` + `b5d5fc02/89f21e39` 已实装进 `demo`**（`rc.10` 因前置阻断未走到成文） | 在 `2.0.10-rc.11` 跑通受管 Story 写作、纯文本读者 `basis:"source"` 逐图审读与 `--publication-status` 同版查稿 → 获准在 #5 原帖回传收口 |
+| **M-1** | **[Issue #6](https://github.com/sqsqsq/agent-maison/issues/6)**（open） | `2.0.10-rc.8`（`rc.10` 复现） | attended Goal `--next` 待配对命令刷改 `request.json` 摘要，致同候选重复编译且 `work-unit-verifier` 反例回件（如 `rc.10` `i7` 的 2 条反例）因工具调用号失配被丢弃 | **上游 `7e2886e4` 已修，本仓 `demo/framework` 已同步**（离线已验追加待配对 `tool_use` 不改 `request.json` 摘要） | 在 `2.0.10-rc.11` DSH 有人值守实跑中确认：① 同候选编译仅执行 1 次；② 独核反例只产 1 次 `work_unit_evidence` 并回派 `work-unit-author`；③ 无设备仍报缺证 → 获用户授权回帖关闭 #6 |
+| **M-5** | **[Issue #5](https://github.com/sqsqsq/agent-maison/issues/5)**（open） | `2.0.10-rc.5` | 受管 Story 独审区分图义核验（`basis:"source"`）与视觉呈现（`basis:"display"`），以及无 Goal 按 `request_file` 只读查询出版审读适用性（`--publication-status`） | **上游 `f8e98461` + `b5d5fc02/89f21e39` 已实装进 `demo`**（`rc.10` 因前置阻断未走到成文） | 在 `2.0.10-rc.11` 跑通受管 Story 写作、纯文本/视觉读者逐图审读与 `--publication-status` 同版查稿 → 获准在 #5 原帖回传收口 |
 
 ### 2.2 本仓已锁定、`b0396522` 仍存在 · 已外发咨询或待裁定协同项
 
