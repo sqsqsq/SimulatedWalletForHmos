@@ -959,85 +959,73 @@ total:
   approved_by: 用户于 2026-11-28 批准 2.0.8 整版实施方案修订 2 及预算 G1082/X1340
   reason: 2.0.8 批准峰值及期末预计；2.0.7 对应峰值 19608、期末 19326。
 
-# 需求受理与交付闭环修订 3。从主树已集成的新框架 a7d6bbc88 起算。
-# 修订 2 的原估与实绩保存在 9852c0fdf 第 04 批交回 §6，需求起点 5333c89ec。
-# S02 退出重复分派，S06 退出归属猜测，S07 退出静态源码解释。估计为机制行数，非验收硬门。
-# 复改按实际步前分列，S08 测量装置、S09 实装单列，保留测试原错与相反输入。
+# 修订 6 送审估算（第 10 批 S21–S25），步前起点为已同步 Maison b0396522 的 RC.10 基线 be35db880（16,530 有效行；需求起点 bac523724 为 14,930 有效行，S13–S20 实投 endpoint G2162/X562 已随 RC.9..RC.10 记入历史）。
 active_review:
-  base: "a7d6bbc88"
+  base: "be35db880"
   source: "doc/plan/2.0.10/2026-12-21-需求受理与交付闭环/00-实施方案.md"
   steps:
-    S01:
+    S21:
       paths:
         - devops/manifest.yaml
-        - devops/base/skills/story/SKILL.md
+        - devops/base/skills/story/scripts/core/material-inventory.mjs
         - devops/base/hooks/shared/story-update-entry.md
-        - devops/base/hooks/shared/usage-entry.md
-      G: [4, 20]
-      X: [6, 28]
-      first: test/tests/test_s01_cli_and_adaptation.py
-    S02:
-      paths:
-        - devops/base/hooks/blueprint/fetch-source.mjs
-        - devops/base/skills/story/scripts/core/materials.mjs
+        - devops/base/skills/story/SKILL.md
         - devops/base/skills/story/rules/inbox_import.md
+        - devops/base/skills/story/phases/update.md
+        - devops/base/skills/story/scripts/core/materials.mjs
         - devops/base/skills/story/scripts/core/story-cli.mjs
-        - devops/base/skills/story/scripts/core/material-*.mjs
-        - devops/base/hooks/shared/paths.mjs
-        - devops/base/hooks/shared/feature-paths.mjs
-      G: [72, 176]
-      X: [170, 350]
-      first: test/tests/test_s02_materials_and_blueprint.py
-    S03:
+        - devops/base/skills/story/scripts/core/update.mjs
+        - devops/base/hooks/blueprint/fetch-source.mjs
+      G: [45, 95]
+      X: [30, 70]
+      first: test/tests/test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s03_materials_import_and_resolve_adopted_without_state_json
+    S22:
       paths:
+        - devops/manifest.yaml
         - devops/base/hooks/blueprint/author.md
         - devops/base/hooks/coding/author.md
         - devops/base/hooks/ut/author.md
         - devops/base/hooks/testing/author.md
-        - devops/base/hooks/shared/knowledge*.mjs
+        - devops/base/hooks/shared/knowledge.mjs
+        - devops/base/hooks/shared/knowledge-task.mjs
         - devops/base/skills/story/reference/knowledge/protocol.md
-        - devops/base/skills/story/phases/meeting-read.md
-        - devops/base/hooks/shared/framework-access.mjs
-      G: [8, 34]
-      X: [25, 82]
-      first: test/tests/test_cu_knowledge_chain.py
-    S04:
+        - devops/base/skills/story-adaptation/reference/knowledge-adaptation.md
+      G: [30, 65]
+      X: [25, 55]
+      first: test/tests/test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_all_methods_reach_one_author
+    S23:
       paths:
-        - devops/base/skills/story/phases/story-write.md
         - devops/base/skills/story/contracts/story-chapters.json
-        - devops/base/skills/story/scripts/core/story-doc.mjs
-      G: [12, 44]
-      X: [12, 55]
-      first: test/tests/test_s03_story_and_svg.py
-    S05:
-      paths:
-        - devops/base/hooks/blueprint/story-validate.mjs
-        - devops/base/hooks/blueprint/story-tool.mjs
-        - devops/base/skills/story/scripts/core/story-check.mjs
-        - devops/base/skills/story/scripts/core/figures.mjs
-        - devops/base/skills/story/reference/svg.md
+        - devops/base/skills/story/phases/story-write.md
         - devops/base/skills/story/phases/story-review.md
-        - devops/base/skills/story/scripts/core/story-acceptance.mjs
-        - devops/base/hooks/shared/markdown-links.mjs
-      G: [18, 76]
-      X: [40, 130]
-      first: test/tests/test_figure_view.py
-    S06:
+        - devops/base/skills/story/reference/svg.md
+        - devops/base/hooks/blueprint/story-tool.mjs
+      G: [45, 95]
+      X: [25, 55]
+      first: test/tests/test_s03_story_and_svg.py::StoryDraft::test_s04_r04_r10_r12_visible_text_duplicate_numbering_ambiguous_candidates_and_svg_first_guide
+    S24:
       paths:
-        - devops/base/skills/story/phases/update.md
-        - devops/base/skills/story/scripts/core/update.mjs
-        - devops/base/skills/story/scripts/core/update-comparison.mjs
-      G: [65, 165]
-      X: [115, 235]
-      first: test/tests/test_s06_update_and_usage.py
-    S07:
-      paths:
+        - devops/base/skills/story/scripts/core/story-cli.mjs
+        - devops/base/skills/story/scripts/core/materials.mjs
+        - devops/base/hooks/blueprint/author.md
+        - devops/base/hooks/shared/framework-access.mjs
+        - devops/base/hooks/shared/feature-paths.mjs
+        - devops/base/hooks/blueprint/story-policy.mjs
         - devops/base/skills/story-adaptation/SKILL.md
         - devops/base/skills/story-adaptation/scripts/adapt-scan.mjs
         - devops/base/skills/story-adaptation/scripts/entries.mjs
+        - devops/base/skills/story/scripts/core/material-batch.mjs
+        - devops/base/skills/story/scripts/core/figures.mjs
         - devops/base/skills/story/scripts/core/usage.mjs
+        - devops/base/skills/story/scripts/core/publish.mjs
+        - devops/base/skills/story/scripts/core/docx-svg.py
         - devops/base/skills/story-stats/scripts/stats.py
-        - devops/base/skills/story-adaptation/scripts/adapter-contract.mjs
-      G: [45, 125]
-      X: [390, 520]
-      first: test/tests/test_in_place_adapt_and_distribution.py
+      G: [40, 90]
+      X: [150, 380]
+      first: test/tests/test_s01_cli_and_adaptation.py::S01IsolatedInstallAnd1xMigrationTests::test_new_install_1x_migration_conflict_protection_and_reentry
+    S25:
+      paths:
+        - devops/manifest.yaml
+      G: [1, 3]
+      X: [1, 3]
+      first: test/tests/test_multi_scenario_cases.py::S10NeutralWorkspaceAndHostRoutingTest::test_s38_host_isolation_flows_through_measure_checkpoint_promote_and_retry

@@ -2,6 +2,12 @@
 
 当前范围与运行许可查[版本规划](spec/版本规划.md#当前维护)。这里按当时的环境记下为什么选择、保住什么、后来哪件事改变了决定。历史中的“当前”指该条记录写成的时间。
 
+## 2026-12-23　story-2.0 同步 Maison 3.1.0@b0396522（合入 Issue #6 / #7）
+
+制定 `2.0.10-rc.11` 收敛方案前在线核查远端 `Br_release_3.1.0`，从 `b0396522cfa6dee18d5e6607269c81cd948c7a75` 用官方 `scripts/pack-release.mjs` 构建并经 `init-deploy.mjs --execute` 与 `framework-init` UPDATE 部署至 `demo/framework/`，安装提交 `be35db880`，Framework 树 `e339202ced93636501d7bbf076ed4c14f71a5342`。1,151 个清单文件与两份发布元文件同源，零本地框架补丁。8 个客户端物化与已装 `2.0.10-rc.10` 插件桥保持 ready。
+
+本次同步纳入上游对 [Issue #6](https://github.com/sqsqsq/agent-maison/issues/6)（`7e2886e4`，分离实时工具诊断以恢复同候选续办独核回交）与 [Issue #7](https://github.com/sqsqsq/agent-maison/issues/7)（`b0396522`，新增 `extension -- inspect [<id>] --readonly --json` 零清理只读检视，已在 `demo` 实测 `exit=0`）的修复，以及 `d91fb72d` Scope 更正授权恢复与 `fafacf8d` Windows 子进程路径修复。离线 `npm test` 总判 PASS（保留同上轮非阻断 `doc_freshness` 与两项警告）。历史 `RC.10` 车钥匙实跑（`story-suite-20261223-035800`）仍绑定旧基线 `837623e0` 解释。
+
 ## 2026-12-22　story-2.0 更新 Maison 3.1.0 固定输入
 
 从 `Br_release_3.1.0@837623e0dfac63a9bb2650603062fb7a9ff8ce56` 官方脚本构建并验证，安装提交 `999e6be74`，Framework 树 `4b607474b50fbaee903d81ec23b9df2db3d893d4`。1,151 个清单内文件与两份发布元文件同源，无本地补丁。原生 UPDATE 后 8 个客户端选择不变，入口 ready，插件仍为 RC.8。固定测试装配仍选 deepseek-harness。

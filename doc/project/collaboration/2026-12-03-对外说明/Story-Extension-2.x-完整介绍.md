@@ -1,3 +1,6 @@
+> [!NOTE]
+> **[部分快照说明滞后提示]** 文中“尚未接通同版正式独审收件”反映 2026-12-03 旧快照；当前 `Maison 3.1.0@b0396522` 已接通 `story.review@1`、`story.validate@1` 与 `--publication-status`，最新契约基线见 [Maison契约与问题台账](../Maison契约与问题台账.md)。
+
 # Story Extension 2.x 使用与接入
 
 [用交付判断图对照不同委托](../../maintenance/交付判断图.html)　·　[查阅完整流程](需求交付流程.md)

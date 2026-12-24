@@ -1,3 +1,6 @@
+> [!NOTE]
+> **[已解决关闭 · 归入 `2.0.10-rc.5..rc.7` 历史归档]** 上游已在 `8961d130+` 通过 `managed-subagent-model-patch.yaml` 解决并在 `RC.8 / RC.10` 实跑验证通过。现行台账见 [Maison契约与问题台账](../Maison契约与问题台账.md)。
+
 # 受管执行在 DSH 0.3.0-rc.2 上被宿主 profile 的一处设置拦住
 
 Maison 团队好，

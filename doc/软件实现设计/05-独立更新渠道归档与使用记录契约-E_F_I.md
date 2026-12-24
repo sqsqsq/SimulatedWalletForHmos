@@ -108,8 +108,8 @@ sequenceDiagram
 #### 独立归档如何核对原稿
 
 1. `SKILL.md` 先调 `story-cli.mjs publish --feature <AR> --status`。据原单与用户指定版本，找出原 `request_file`、实际正文与操作历史。只有一份与目标、稿件及有效来源相符时才能选定。直接微型的根可以在请求报告下。多个候选不按修改时间选。认出受管在途操作时只查原结果，不能抢写。
-2. `framework-access.mjs` 用已有 `loadNative` 读取候选 `scripts/utils/design-publication.ts`。同一输入包含 `projectRoot / frameworkRoot / blueprintId / requestFile`，主体从原请求核实，不能拿外部单号充当内部标识。`describeDesignPublication` 确认来源、实际路径、选中绑定及 `review_required`。`readPublicationCompletion` 同时确认 `required && complete` 和同一正式 `result.document`。`publicationArchivePending` 判断原生待办。原请求的 `mode=archive` 可能正等首次写入，不能要求它先完成上传才可上传。此时由原生动作接手，独立命令只查进展。未要求独审的 `local` 也可能完成，不能据此认定已审。无效、缺件或换版只报告缺口，独立命令不派作者或代签审查。
-3. 同一版的 `publication.json` 提供 `draft`。`readPublicationCompletion` 证明正式生效，不能当成实物清单。只读原生 `storyArchiveAttachments` 与当前正文引用、被点名资产及实际来源。若需正式评审附件，按原生 `blueprintReviewPath` 读有效投影并核字节，不能因独立操作缺受管载荷就传空依据。没有蓝图不造投影。
+2. `framework-access.mjs` 以唯一原请求定位（主体从原请求核实，不拿外部单号充当内部标识）：在已装 `837623e0+`（当前基线 `b0396522`）上通过宿主[公开只读查稿命令](../../demo/framework/docs/operations/project-entry.md#L74)（`check:component-blueprint --publication-status --request-file <原请求> --json`）判定 `publication.required`、`publication.complete` 及 `publication.review.{required, verdict, current, reason}`（`review.current` 确认同版独审当前有效，区别于历史 `verdict` 与待渠道读回导致的 `complete:false`）；并用只读请求准备与 `publicationArchivePending` 识别原生受管归档待办（原请求 `mode=archive` 正等首次写入时由原生动作接手，独立命令只查进展不抢写）。未要求独审的 `local` 完成不能冒充已审。无效、缺件或换版只报告缺口，独立命令不派作者或代签审查。
+3. 同一版的 `publication.json` 提供 `draft`。公开完成态不能代替实物清单：通过宿主 `story-publication-artifacts.ts` 的 `storyArchiveAttachments` 与 `storyRequiresArchiveReferenceEvidence` 重核正式正文字节未漂移及真实链接/附件引用（读取或校验异常按未核清阻断，绝不转成 `false`）。若需正式评审附件，从已加载规范蓝图同目录定位 `component-blueprint.review.md` 并经 `validateBlueprintReviewPublication` 核字节，不能因独立操作缺受管载荷就传空依据。没有蓝图不造投影。
 4. 两个入口只在资格和最终回件格式上分开。独立操作按外部授权、已审稿和指定集合办理。受管动作按原生待办和签发许可办理，它本身是完成归档的必要一步，不能反过来要求已经归档。共用一次写前选择、同范围基线、渠道条件写和实际读回。独立上传不重派、不得写原生出版记录。
 
 #### 受管归档如何接收载荷

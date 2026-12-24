@@ -1,3 +1,6 @@
+> [!WARNING]
+> **[已废弃 · 历史协议快照（对应 Maison 3.1.0 早期 `69589216`，缺全部 Story 专章）]** 现行协议唯一以 `demo/framework/docs/evolution/extension-protocol-v1.md` 与 [Maison契约与问题台账](../Maison契约与问题台账.md) 为准，严禁引用本件作为设计或评审依据。
+
 # Extension 接入协议
 
 > 2026-12-04 收到的上游协议存档。当前固定版的接口见本仓 [Maison 扩展接入协议](../../../../demo/framework/docs/evolution/extension-protocol-v1.md)。

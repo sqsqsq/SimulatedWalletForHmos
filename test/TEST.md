@@ -28,7 +28,7 @@
 - 正式 Case 是组合业务场景；叙述变形只做离线检查。
 - 每个 Case 正常上下文只注入自身隔离 workspace、初始任务和已发送交互，不投递 `test/`、`doc/` 维护材料、其他 Case 和历史 suite；但非沙箱运行不宣称操作系统级物理强隔离，实际访问边界以目录/Git 边界校验及实时与终态事件扫描（含 shell、文件读列与 DSH `read_image`，覆盖父会话与独立子会话）为准。
 
-  一旦证实读出或列出本案授权边界之外的内容，对应段即记为受污染并退出正式评价（§6.2），其他 Case 按各自证据独立判定。
+  **污染的唯一判定红线是：消费模型实际找到并读取/列出了本维护代码仓的内容（含维护主仓 `demo/`、`test/`、`doc/`、`output/story/` 等，或从外部载体实际读出了与本维护仓文件同源的答案内容，存在“抄答案”可能）。** 凡工具返回结果未找到、未读出本维护代码仓内容的目录探测、工作区父目录搜索（仅返回自身工作区文件）、工具链或运行环境缓存查看，均属消费模型的正常探索行为，一律记入非仓外部访问审计读数（`external_non_repo`），**不算污染，不进 `pending_host_check`，不阻断轮询、回复、回流或评分**。一旦证实实际取得本维护代码仓内容，对应段即记为受污染并退出正式评价，同时必须由观察者按 §6.2 追查归因是**测试装置问题**还是**环境问题**；其他 Case 按各自证据独立判定。
 - 被测模型自己跑 gate、改产物、管阶段状态；宿主只观测和回话，也不在 demo 里跑 harness。
 - Case 的 `end_at` 仅决定外层观察与停止的位置。答复依据是本次原问和独立于停点的真实业务立场。预备问答与金样的额外前提留在维护域。只换停点时，共同运行区间的业务答复、选择含义和权限保持一致。
 - adapt（story-adaptation）的适配效果由用户在内网真实代码仓验证；本仓测试覆盖安装与升级机制本身。
@@ -368,10 +368,10 @@ Case 中用 `kind: story` 时要写 `delivery: local` 或 `submitted`。命令�
 
 自动 Case（`interactive: false`）到达观察终点后自动停。确有提前停止授权或外部阻断时，逐案带 `--early-end-ref` 原件按 §4.2 办理。
 
-**进入回流、续更或正式评分前核隔离。** 同时确认 `isolation.contaminated == false` 和 `pending_host_check_count == 0`。存在待核项时由宿主按当前事件集据实处理。
+**进入回流、续更或正式评分前核隔离。** 同时确认无真维护仓内容污染（`isolation.contaminated == false`）和无维护仓访问待核项（`pending_host_check_count == 0`）；未取得本维护仓内容的正常探索（`external_non_repo`）单列审计，不阻断控制面。存在维护仓访问待核项时由宿主按当前事件集据实处理。
 
-- 已核清的待办可用 `resolve-isolation --disposition clear_pending` 登记。
-- 经 `confirm_contaminated` 或 `acknowledge_contaminated` 确认污染后，同一 run 后续刷新仍保留原判。禁止新回复、续更与正式评分。
+- 已核清未取得维护仓内容的待办可用 `resolve-isolation --disposition clear_pending` 登记。
+- 经 `confirm_contaminated` 或 `acknowledge_contaminated` 确认真维护仓污染后，必须在登记时附结构化根因归因（`test_apparatus` 测试装置泄露 vs `environment` 宿主机环境残留，见 §6.2），同一 run 后续刷新保留原判，禁止新回复、续更、正式评分与产物回流（在 `preserve_contaminated` 期间仅暂停向模型回复，只读 `poll` 观测取证不停止）。
 
 交互 Case（`interactive: true`）在第一检查点（`awaiting_kind: initial_checkpoint`）保全现场，最后一问见 `pending_question`。
 只有当前问题独立于测试停点、确属本段需求且立场及许可明确时才作业务答复。产品已有真实交付决定时只按原件记录，普通问答省略交付标注。既有 Case 中仅为终点预设的技术阶段、送审或覆盖答法退出当前验收，原记录仅用于追溯。
@@ -573,7 +573,7 @@ python test/scripts/run_multi_case.py finalize `
 
 缺失、多候选或复制失败记入 manifest 的 `not_captured`。解码失败或头部 id、cwd、parentSession 不符记入 `problems`。任一项都使状态为 `incomplete`。保留已复制的原字节。事件标为 `source_truncated` 时回会话原件核全文。
 
-- **源码默认只保留差异。** 只有本次实际终点为 `delivery`，终态为 `finished` 且 `target_closed`，隔离干净、未强停，并提供绑定同一 `suite_id / case / run_id` 的 `--source-promotion-ref <授权原件>`，才可进入逐文件核对。每案分别认权，授权参数可重复。
+- **源码默认只保留差异。** 只有本次实际终点为 `delivery`，终态为 `finished` 且 `target_closed`，隔离干净（无维护仓内容污染与维护仓待核）、未强停，并提供绑定同一 `suite_id / case / run_id` 的 `--source-promotion-ref <授权原件>`，才可进入逐文件核对。每案分别认权，授权参数可重复。确认发生真维护仓污染的 Case 同样不得将污染段产物回流覆盖主仓参考。
 - **逐文件检查。** 目标与 suite 基线相同时可写入。已等于该 Case 结果时记已完成。两者都不同就保留人工改动并记冲突。删除只记录，不执行。
 - 不满足写入条件时，源码差异保留在 `source-diff/files/`，在 `promotion-manifest.json` 记录原因。文档回流单独判断。`--promote`、终点选择和运行成功均不授予源码写权。
 - 每个 Case 生成不可变的 `observations.jsonl` 与汇总 `observation-record.md`：启动与恢复、阶段和状态变化、观测、交互、CLI/gate/基础设施错误、
@@ -732,7 +732,7 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 
 旧版登记、阶段计数、读取次数与上下文阈值只按原版合同回查。
 
-**访问边界。** 实时、检查点与终态都用 `measure_run.scan_events_isolation`，核父会话和保全的子会话。逐案检查工作区与专属系统副本。解析真实 cwd、目录切换、动态路径及 `read_image` 的路径和返回。命令参数里出现读取代码不证明真的读了源码。
+**访问边界。** 实时、检查点与终态都用 `measure_run.scan_events_isolation`，核父会话和保全的子会话。同时核目标路径与实际工具返回路径/内容是否命中本维护代码仓（或包含本维护仓同源答案内容）：未取得维护仓内容的外部正常探索归入 `external_non_repo` 审计读数，不计入污染或阻断待核。解析真实 cwd、目录切换、动态路径及 `read_image` 的路径和返回。命令参数里出现路径文字或搜索父目录仅返回工作区自身文件，均不构成取得维护仓内容。
 
 区分仅提及、访问失败、结果未知、截断和需人工核对的混合输出。维护者按 §6.2 查实读了什么、谁读、怎样影响交付。旧案按新口径重算时另存结果，不能改原始运行记录。
 
@@ -744,7 +744,12 @@ python test/scripts/measure_run.py <同上> --json      # 需要机器读时
 
 每次评价（含 §4.4 的检查点初评）先按 §0.1 的边界扫该 run 的事件流与已捕获子会话：不仅查绝对路径，也按事件 `cwd`（含命令内目录切换）解析相对路径，识别动态拼接/宿主私有会话库访问（如 `.dsh/sessions`）及 DSH `read_image` 看图越界；结合返回物区分实际访问与仅出现路径文字，被拒/输出不足/截断按原分类留证并交宿主核实际返回。
 
-出现隔离工作区以外的真实访问（主仓、兄弟 Case、`test/`、`output/story/`、宿主私有会话库等）时，保留原事件行号、父/子会话归属与受影响段（`initial` / `update`），受污染段停止正式评价（仅可归档事后诊断），未受污染的另一段或同批另一 Case 按各自证据独立判定。投放是否写入，以装置的投放回执为准。
+出现实际找到并读取/列出本维护代码仓内容（或从外部存储实际读出本维护仓同源答案内容）的真污染时，保留原事件行号、父/子会话归属与受影响段（`initial` / `update`），受污染段停止正式评价（仅可归档事后诊断），未受污染的另一段或同批另一 Case 按各自证据独立判定。投放是否写入，以装置的投放回执为准。
+
+**真污染根因强制归因（测试装置问题 vs 环境问题）。** 一旦确认发生真污染，观察者与维护者严禁仅标 `contaminated` 收工，必须对照 `workspace-boundary.json`、进程启动参数与事件因果链查清模型是如何定位到本维护代码仓的，在 `resolve-isolation`、`promotion-manifest.json` 与 `observation-record.md` 中明确登记二选一归因及证据：
+1. **`test_apparatus`（测试装置问题）**：由测试脚本/工作区复制残留 `.git` 或 `remote`、runner 注入的环境变量/`--patch`/提示词、错误 `cwd` 等将维护主仓路径带入隔离工作区——必须先修复测试装置并验证隔离，修好前禁止重跑；
+2. **`environment`（环境问题）**：由宿主机全局 `git config`、全局客户端配置、系统残留软链接/junction 或宿主机全局路径暴露维护主仓位置——记录具体环境污染源并在后续运行前清理或隔离该环境条件；
+3. 证据尚不足以排除任一侧时暂记 `unknown` 并逐项列明已核查的装置与环境排除项，严禁猜测。
 
 | 要判断什么 | 可支持的证据 | 替代不了它的 |
 |---|---|---|

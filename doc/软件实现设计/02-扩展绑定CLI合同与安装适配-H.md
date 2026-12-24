@@ -22,7 +22,7 @@ DevOps 交出本单成文决定和自己的实际结果。Maison 核对每项真
 |---|---|---|
 | 取件、正式来源绑定或更新 → `material-batch.acquire(source, destination, options)` | 真实来源、可写批次目录 → 原件、可读稿、版本、缺项、读取结果。外部来源按可得事实附上基线 | 未访问远端不可报刷新。凭据缺失交环境，原件不足交使用该项的责任人。不得启动设计或上传 |
 | 设计方 → `resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText })` | 本批条目、已确认的采用范围及有效答复 → 采用原件位置、贡献和排除依据 | 同名不同内容按版本分开。作者解释冲突，脚本不选最新版本替人定案 |
-| 设计或工程作者 → `listKnowledge(projectRoot, subject)` | 项目根与当前用途 → 启用项、条件和原文位置。进一步按选定原件读取完整的适用段 | 未启用与原件损坏分开。已知约束不得因查询失败而消失。无脚本权限时直接按同一清单读 |
+| 设计或工程作者 → `listKnowledge(projectRoot)` | 项目根 → 启用项、条件和原文位置。进一步按选定原件读取完整的适用段 | 未启用与原件损坏分开。已知约束不得因查询失败而消失。无脚本权限时直接按同一清单读 |
 | Maison → `story-policy.mjs` | 本次来源、档位和原意 → 必交布尔值、是否独审、理由及非空依据 | 规则缺件返回待续。由 Maison 合并真实意图、处理冲突和权限 |
 | 正文处理 → `parseDocument(text, chapters)`、`formalFigures(storyText)`（RC.8 调用状态见[符号反查](../需求开发全流程推演/05-第四幕与反查-更新归档结算与可达性索引.md#912-符号级调用反查按-6c4ae5068-基线核实)） | 当前文本、章合同 → 各章范围、正式图源、实际引用。`figureAssets` 对照同图的源文件、显示件和依赖 | 断链和图号冲突一次列明。解析不改变文档，只有获权配套动作可写资源 |
 | 协调者 → `checkFile(paths, applicableIds, display)` | 读取同版稿与章合同，核本地图片、当前展示结构和已传编号，交结构结果、核对范围与问题 | 脚本不修稿，不给语义通过。缺正式编号时核真实依据，不造空编号。通过后独审仍单独成立 |
@@ -41,8 +41,8 @@ DevOps 交出本单成文决定和自己的实际结果。Maison 核对每项真
 | 调用方要做的事 | 命令与关键输入 | 必须读到的结果与写入范围 |
 |---|---|---|
 | 只要本批原件 | `init <编号或目录>`，可指定 `--source-dir / --out` | `acquire` 交批次、实际目录、原件、图、缺口和可用的远端基线。只写本批，不派作者 |
-| 盘点 | `status --feature <单号>`，沿用已定位的实际单根 | 在原回件增 `inventory`，不加命令。无稿、无既有导入记录也能读。仅查本地，不拉远端、不建目录、不补登记 |
-| 导入 | `import --feature <单号>`。先用 `--preview <文件>` 查人工件，独立整理可省选择，按单来源定位见[确认与导入](03-受理取材人工决定与知识工程契约-A_C_D.md#新开发和-story-更新共用的材料确认)，正式范围物化用 `--scope`，明确撤件用 `--retire`，会议更正用 `--meeting-corrections --meeting` | 预览不作采纳。缺分类时返回 `import_classification_required`、未分类键与读法。写入后按版本查原件、阅读稿和图，失败仍能从原件接续 |
+| 只读查看盘点 | `status --feature <单号>`，沿用已定位的实际单根 | 在原回件增 `inventory`，不加命令。无稿、无既有导入记录也能读。仅查本地，不拉远端、不建目录、不补登记 |
+| 取材盘点与导入 | `import --feature <单号>`。本轮取材与补料盘点传 `--data '{"operation":"inventory"}'`（AR 缺同轮回执时单次取件，非 AR 只读本地，产出 `confirmation_handoff` 问法，与写入/撤件互斥）；人工件先用 `--preview <文件>` 查看，确认后携 `decision` 导入，见[确认与导入](03-受理取材人工决定与知识工程契约-A_C_D.md#新开发和-story-更新共用的材料确认)；正式范围物化用 `--scope`，撤件用 `--retire`，会议更正用 `--meeting-corrections --meeting` | 预览与 `inventory` 均不落确认。缺分类返回 `import_classification_required`、未分类键与读法。确认导入后按版本查原件、阅读稿和图，失败仍能从原件接续 |
 | 查本版稿 | `check`，可用 `--acceptance` 作本地对照 | 只读问题、正文同版性、宿主完成和独读结果。外给编号不改变正式分母 |
 | 看图或切图 | `view --mode status/prepare/mermaid/svg/toggle`，指定图用 `--id` | status 只读源与显示件，写动作按图号、写权和源一致性准备或切换。结果给实际文件与未核范围 |
 | 查看变化或改稿 | `update --action status` 可省轮号。其余操作用 `--update-id`，inputs 取 `--request / --data`，prepare 读冻结件并按授权处理候选，apply 显式合入，feedback、close 取处置和实物，restore 恢复本轮 | 无轮号只读列候选，不自动选最后一轮。无稿走盘点。有稿按[改稿合同](05-独立更新渠道归档与使用记录契约-E_F_I.md#impl-e)先核输入再写，只撤销能证明归属的内容 |
@@ -111,9 +111,7 @@ DevOps 交出本单成文决定和自己的实际结果。Maison 核对每项真
 
 按实际操作核同版输入与输出，不另造凭据台账。受控目录回件只证明该组合同，真实操作按本次授权、真实收件与读回判断。换脚本、改入口或换环境后不复用旧结论。安装游标不能豁免当次操作的核对。
 
-**适配。** `entries.mjs` 只读安装、启用选择、实际加载的桥和资源。沿用 `inspectInstanceExtensions` 的检查语义，替换旧内部访问层前先核公开入口能否返回同样的只读结果。
-
-当前 [CLI 的 inspect 路径](../../demo/framework/harness/scripts/extension.ts)可能先做清理，[prepare-skill 的准备过程](../../demo/framework/harness/scripts/utils/extension-lifecycle.ts)也可能写盘。两者不能作为适配检查的替换实现。缺公开等价结果时保留现有只读调用，单独标出该依赖。明确停用、选中却缺桥、已装却未适配分别返回。
+**适配。** `entries.mjs` 只读安装、启用选择、实际加载的桥和资源。已装 Maison `b0396522` 起，通过 `framework-access.mjs:inspectHostExtension` 调用公开零写盘 CLI `extension -- inspect devops --project-root <root> --readonly --json`（`cleaned: []`）取得同构 `inspection` 结果，清退对内部 `scripts/utils/extension-inspect.ts` 的直接模块加载。不带 `--readonly` 的 `extension inspect` 与 `prepare-skill` 的准备过程仍可能写盘或清理，严禁作为只读检查调用。明确停用、选中却缺桥、已装却未适配分别返回。首次空仓适配起草或核验起步知识时，`adapt-scan.mjs` 按知识原件实际格式（`entries / halves / facets`）核每份起步知识的高影响业务条目数 `<= 3`（不按章节数、上下篇或标题数硬切，也不误拦存量升级），防止首装堆砌低信噪比大百科（`H-31`）。
 
 **安装前核版本。** 安装前读取实际版本、受管文件摘要、已有选择和独立资产。同号异内容不能原位替换。中间步的功能试验用新的隔离根，升级试验使用递增的真实候选号，不在已装工程手改内容或清空选择。
 

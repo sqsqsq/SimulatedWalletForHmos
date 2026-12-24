@@ -68,11 +68,11 @@ flowchart TD
 | 类别 | 维护位置 | 用途与使用边界 |
 |---|---|---|
 | **受控术语** | [GLOSSARY.md](GLOSSARY.md) | 统一维护者与原生协作概念的读法，消除同词异义 |
-| **版本进度与当次增量** | [版本规划](doc/spec/版本规划.md) · [需求规格](doc/spec/) · [实施方案](doc/plan/) | 新会话从[当前维护](doc/spec/版本规划.md#当前维护)找唯一在办需求。`Spec/Plan` 只写相对第二层的**本次增量差异、替换与验证**，结案后长期变更必须回写第二层 |
+| **版本进度与当次增量** | [版本规划](doc/spec/版本规划.md) · [现状优化与问题 Checklist](doc/spec/DevOps现状优化与问题Checklist.md) · [已解决历史归档](doc/spec/DevOps历史已解决优化与问题归档.md) · [需求规格](doc/spec/) · [实施方案](doc/plan/) | 新会话从[当前维护](doc/spec/版本规划.md#当前维护)与现状 Checklist 找全部未关闭诉求与缺陷（已关闭项按版本/RC 迁入历史归档；优化与退化仅用户授权可关闭，Bug 由设计者关闭）。`Spec/Plan` 只写相对第二层的**本次增量差异、替换与验证**，结案后长期变更必须回写第二层 |
 | **实跑诊断与问题核定** | [全流程问题三类四分核定与 Maison 诉求](doc/diagnosis/2026-12-22-全流程问题三类四分核定与Maison诉求清单.md) · [全流程问题清单](doc/diagnosis/2026-12-22-DevOps需求开发全流程问题清单.md) · [诊断目录](doc/diagnosis/) | 只读保存实跑取证、受控复现与问题归类；不直接代替第二层正式设计 |
 | **演进记录与维护经验** | [EVOLUTION.md](doc/EVOLUTION.md) 及 [doc/演进记录/](doc/演进记录/) · [LESSONS.md](doc/LESSONS.md) · [历史归档](doc/archive/README.md) | 记录历次长期架构取舍、退出原因与历史漏判经验；**不得把历史做法当作现行接口要求** |
 | **验证、实装与跨宿主协作** | [测试规程](test/TEST.md) · [维护操作与实装发布](doc/release/维护操作.md) · [发布记录](doc/release/) · [DSH 与双设计者协作](tools/collaboration/README.md) | 取证口径、预算计量、候选同步与 DSH 并发调查操作规程 |
-| **上游 Maison 协作** | [依赖 Maison 问题独立自审与待提 Issue 核定](doc/project/collaboration/2026-12-22-依赖Maison问题独立自审与待提Issue核定.md) · [Maison Issue 协作](doc/project/collaboration/Maison-Issue协作.md) · [固定包协议](demo/framework/docs/evolution/extension-protocol-v1.md) · [联验问题与请求](doc/project/collaboration/2026-12-18-Maison-3.1-交付协作/给Maison作者的DevOps接入问题与能力请求.md) | 对齐宿主公开契约与已自审待确认的上游诉求边界 |
+| **上游 Maison 协作** | [Maison 现行契约与问题台账](doc/project/collaboration/Maison契约与问题台账.md) · [契约与问题历史归档](doc/project/collaboration/Maison契约与问题历史归档.md) · [Maison Issue 协作](doc/project/collaboration/Maison-Issue协作.md) · [现行固定包协议](demo/framework/docs/evolution/extension-protocol-v1.md) | 唯一现行契约与未关闭跨仓问题统一由现状台账维护（旧协议快照与已解决/已撤回项按版本/RC 归入历史归档）；写 `Plan` 前必先核台账并同步上游已修复框架包 |
 
 ### 历史专题研究（非现行基准）
 

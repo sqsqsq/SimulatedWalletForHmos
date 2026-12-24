@@ -53,4 +53,4 @@ flowchart TD
     V3 -->|"必审范围齐全且同版通过"| Done["阶段 14：宿主签收 publication.json<br/>（mode=archive 且启用受管归档时转调 archive-story.mjs）"]
 ```
 
-- **视觉与纯文本读者的能力分流**：在 Maison `f9d1757f`（`story-review-observations.ts:300–321`）与 `story-review.md:13–14` 下，无显式 `display_required` 且交付对象为 Mermaid／文本图／有源 SVG 时，纯文本消费模型可合法凭 `basis: "source"` 核清业务图义签收；仅位图或有目检要求时才强制 `basis: "display"`，缺实看能力时如实停在 `waiting`（关于 RC.8 `story-validate` 只读漏号与材料覆盖校验退化的核定见 [问题核定 #32–#36](../diagnosis/2026-12-22-全流程问题三类四分核定与Maison诉求清单.md)）。
+- **视觉与纯文本读者的能力分流**：自 Maison `f9d1757f` 起（当前已装 `b0396522`，`story-review-observations.ts:300–321`）宿主接收层区分图义与画面观察：当独立读者具备视觉能力且图像或查看件在本次可读范围内时，按 [独立读稿契约](../软件实现设计/04b-Story写域图形增强与独立读稿契约-B2.md#先选读法再决定图形和审查方式) 必须实看同版画面并填报 `basis: "display"`；当角色仅有纯文本能力（或该图仅有 Mermaid/SVG 文本源而无可读画面文件）且无显式 `display_required` 时，凭 `basis: "source"` 核清业务图义并如实注明未目视范围；位图或有目检义务却缺实看条件时如实停在 `waiting`（关于 RC.8 `story-validate` 只读漏号与材料覆盖校验退化的核定见 [问题核定 #32–#36](../diagnosis/2026-12-22-全流程问题三类四分核定与Maison诉求清单.md)）。

@@ -1,3 +1,6 @@
+> [!WARNING]
+> **[已废弃 · 2026-11-29 早期 `4656115d` 历史缺口记录]** 三项均已解决或改口径归入 [Maison契约与问题历史归档](../collaboration/Maison契约与问题历史归档.md)，不作为现行问题依据。
+
 # AgentMaison 3.1.0 接入 `devops` 扩展包的具体问题清单
 
 **2026-11-30 接入更新。** 下文保留 4656115d 的历史复现。70249c20 支持 provides.skills 的 ID 到包内路径映射；DevOps 的四个 base/skills 入口已实测可用。旧桥改为按冲突文件核对并显式覆盖，默认保留；不带 host 的旧知识根仍需处理。安装后可自动执行清单声明的 activation 命令，DevOps 的完整模型适配仍由 /story adapt 发起。见[当前协议](../../../demo/framework/docs/evolution/extension-protocol-v1.md)与[本次隔离核验](../../../output/evidence/maison-70249-devops/README.md)。

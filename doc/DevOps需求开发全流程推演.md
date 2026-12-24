@@ -14,7 +14,7 @@
 | 维度 | 本文锁定的核验对象 | 排除范围 |
 |---|---|---|
 | **应然参考** | 当前项目资料（含在途修订稿）：[AGENTS.md](../AGENTS.md)、[README.md](../README.md)、[DevOps原始诉求.md](DevOps原始诉求.md)、[DevOps设计目标.md](DevOps设计目标.md)、[DevOps能力与架构全景.md](DevOps能力与架构全景.md)、[DevOps软件实现设计.md](DevOps软件实现设计.md)（含收编后的[模型任务装配与签发设计](软件实现设计/07-模型任务装配与签发设计.md)）、[DevOps评价标准.md](DevOps评价标准.md) | 本次用现行项目稿和 @63 评审稿查差异。后补要求不能倒推实现者交回时已违规 |
-| **实装可达（现状）** | `story-2.0` 基线提交 `6c4ae5068` 下的 `extensions/devops/` 与目标工程 `demo/` 已装插件（`2.0.10-rc.8`），配对 `demo/framework/`（`Maison 3.1.0`，固定源 `f9d1757f`） | 工作树中 `extensions/devops/` 与 `test/` 下未提交的产品在途修改不计入现状 |
+| **审计与当前版本** | RC.8 实跑为 Maison `f9d1757f`。当前 `story-2.0` 已安装 `837623e0`，公开查稿见[当前合同](../demo/framework/docs/operations/project-entry.md#L74)。DevOps 产品源仍为 RC.8 | 旧运行不证明新版模型已通过，S13–S20 尚未实施 |
 | **实跑实得与受控复现** | 消费模型基准（DSH `DeepSeek V4.1 Flash`）在 RC.8 的实跑记录与同版公开命令受控复现：[RC8首次取材会诊与重测依据](diagnosis/2026-12-22-RC8首次取材会诊与重测依据.md)、[动作钩子发放与Story流程未走全的设计反馈](diagnosis/2026-12-22-动作钩子发放与Story流程未走全的设计反馈.md)、[RC8历史能力实收核查](diagnosis/2026-12-22-RC8历史能力实收核查.md)、[原请求续办使同版编译失效](project/collaboration/2026-12-22-原请求续办使同版编译失效.md) | 单次案例仅作机制路径取证，不升格为通用业务规则 |
 | **未证** | RC.8 实跑因前置停等而未抵达、或当前环境无真实外部平台/真机/多模态视觉输入而尚未取得消费模型实证的环节 | 不得为实跑未抵达的步骤编造运行表现 |
 

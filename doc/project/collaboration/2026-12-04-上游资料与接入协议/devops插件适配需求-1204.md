@@ -1,3 +1,6 @@
+> [!WARNING]
+> **[已废弃 · 2026-12-04 早期改造背景]** 现行完整 Story 扩展契约与问题状态唯一见 `demo/framework/docs/evolution/extension-protocol-v1.md` 与 [Maison契约与问题台账](../Maison契约与问题台账.md)。
+
 # devops 插件适配 Maison 3.1.0 的改动需求
 
 对象：devops（原 story）插件的开发人员。
