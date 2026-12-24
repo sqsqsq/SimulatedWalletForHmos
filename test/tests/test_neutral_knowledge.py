@@ -452,18 +452,22 @@ applies_when: 提交
             self.assertEqual("already_adapted", sl3["basis"])
             self.assertEqual([], sl3["exceeded"])
 
-            # D9 交付树洁净核查：零退役专名/历史比较/死参数/私有检视直载/未清 .pyc
-            from ext_workspace import DEV_EXT
-            self.assertEqual([], list(DEV_EXT.rglob("*.pyc")), "开发源交付树不得携带 .pyc 字节码缓存")
+            # D9 交付树洁净核查：按实际发布集合与新装产物核零 .pyc，并核零退役专名/历史比较/死参数/私有检视直载
+            from ext_workspace import DEV_EXT, DEV_SOURCE
+            import publish_to_demo
+            release_files = publish_to_demo.enumerate_source(DEV_SOURCE / "devops")
+            self.assertEqual([], [r for r in release_files if r.endswith((".pyc", ".pyo"))], "实际发布文件集不得携带 .pyc")
+            self.assertEqual([], list((root / "doc" / "extensions" / "devops").rglob("*.pyc")), "原生安装产物不得携带 .pyc")
             forbidden_tokens = (
                 "RETIRED_COMMANDS", "RETIRED_FLAGS", "OLD_MSG", "OLD_CONTRACT",
                 "allowHistorical", "USAGE_LOCK_WAIT_MS", "extension-inspect.ts",
                 "story-reading", "story-flow.json", "legacy_2x_flow_unsupported",
                 "原版本收口", "属于旧运行", "不补造已退阶段文件",
             )
-            for p in DEV_EXT.rglob("*"):
+            for rel in release_files:
+                p = DEV_EXT / rel
                 if not p.is_file() or p.suffix.lower() not in (".mjs", ".js", ".py", ".md", ".yaml", ".json"):
                     continue
                 txt = p.read_text(encoding="utf8")
                 for tok in forbidden_tokens:
-                    self.assertNotIn(tok, txt, f"交付树 {p.relative_to(DEV_EXT)} 仍含 D9 禁用痕迹：{tok}")
+                    self.assertNotIn(tok, txt, f"交付树 {rel} 仍含 D9 禁用痕迹：{tok}")

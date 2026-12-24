@@ -1662,7 +1662,7 @@ def w01_non_story_invisible(root: Path, ctx: Ctx) -> Outcome:
     folders = set(feat.rglob("*"))
     run = _query(root, "status")
     if run.returncode:
-        return Outcome(False, run.stdout[:200], infra="legacy_2x_flow_unsupported" not in run.stdout)
+        return Outcome(False, run.stdout[:200], infra="unsupported_src_state" not in run.stdout)
     noop = folders == set(feat.rglob("*")) and not json.loads(run.stdout)["story"]
     return Outcome(noop, "未生成 Story 资料" if noop else "普通请求出现额外写入")
 
