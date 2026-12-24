@@ -8,7 +8,7 @@ description: /story 独立操作入口：只拉取转换材料（init）、整�
 先核用户真实意图、同单原运行与本次行动权。已有运行沿原请求接续，不新建第二份；独立 `init`、现稿归档与免稿工程各自止于所托终点。
 
 - **首次办理与材料确认（按步推进，一步一核）**：
-  1. **核现有运行与保留起始引用**：先按当前安装的 `framework/docs/operations/project-entry.md` 与 `framework/skills/project/goal-mode/SKILL.md` 核同单已有请求与运行；已有运行沿原请求接续，能从原请求取得定位时不再查一次 `status`，已有专用任务先核已发未收，不遍历用户会话目录查入口。按 `project-entry.md` 保留发起委托时的原生引用（取最后一个 `#` 后的消息 ID，后续补料回复不替代起始消息）。只有明确单号或明确单目录才走单据盘点与补料确认；无单日常微改、局部修辞、只查状态、现稿直接操作、纯取件或用户明确只依据指定工程文件时，不创建假单、不追问补料。
+  1. **核现有运行与保留起始引用**：先按当前安装的 `framework/docs/operations/project-entry.md` 与 `framework/skills/project/goal-mode/SKILL.md` 核同单已有请求与运行；已有运行沿原请求接续，能从原请求取得定位时不再查一次 `status`，已有专用任务先核已发未收，不遍历用户会话目录查入口。按 `project-entry.md` 保留发起委托时的原生引用（取最后一个 `#` 后的消息 ID，后续补料回复不替代起始消息）。只有明确单号或明确目录才走单据盘点与补料确认；无单日常微改、局部修辞、只查状态、现稿直接操作、纯取件或用户明确只依据指定工程文件时，不创建假单、不追问补料。
   2. **新单沿宿主公开入口受理**：受理新需求开发直接走宿主公开项目入口（单步来源准备走 `--prepare-source`，满足宿主 Goal 启动条件时按已物化 `goal-mode` Skill 走 `--prepare-run --run-mode attended` 并带相同来源指认）。无特别成稿指令时传 `--design-intent '{"user_id":"<起始消息ID>","source":{"locator":"<单号>"},"publication":"unspecified"}'`，其余按用户真实原意选 `none`、`local` 或 `archive`；不可把“没有要求写稿”理解成无需来源。仅有 `--prepare-source`、蓝图校验或本地稿件时，不得主会话自行编码或签完整交付。
   3. **收到 `waiting(source_selection_required)` 时盘点并停等**：按[本地导入方法](rules/inbox_import.md)执行 `operation:"inventory"` 盘点（开发传 `--request-file <原请求>`，独立更新传当轮 `--session-ref` 与 `"mode":"update"`）。直接按回件 `confirmation_handoff.user_prompt` 向用户展示三段式问答（宿主有交互确认组件时优先用组件呈同一顺序两项；不暴露内部命令、脚本路径或判据名）：
      > `<一句盘点结论与缺口>`

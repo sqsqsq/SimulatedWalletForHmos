@@ -41,8 +41,28 @@ const FORBIDDEN_USAGE_FLAGS = new Set([
   '--spent', '--duration', '--seconds', '--success', '--author', '--committer', '--steps', '--elapsed',
 ]);
 
-const RETIRED_COMMANDS = new Set(['next', 'decide', 'project', 'review', 'dispatch']);
 const VALID_CLASSES = ['RR', 'SR', 'AR', 'UX', 'IMAGES', 'MEETING'];
+const IMPORT_ALLOWED_FLAGS = new Set([
+  '--feature', '--project-root', '--request-file', '--session-ref', '--receipt',
+  '--data', '--preview', '--retire', '--scope', '--blueprint', '--component',
+  '--meeting-corrections', '--meeting', '--json', '--help',
+]);
+const ALLOWED_SRC_JSON = new Set(['materials.json', 'publish.json', 'usage-pending.json', 'usage-settlements.json', 'fetched.json']);
+
+function findUnsupportedSrcState(paths) {
+  if (!fs.existsSync(paths.srcDir)) return null;
+  for (const ent of fs.readdirSync(paths.srcDir, { withFileTypes: true })) {
+    if (!ent.isFile() || !ent.name.endsWith('.json') || ALLOWED_SRC_JSON.has(ent.name)) continue;
+    try {
+      const doc = JSON.parse(fs.readFileSync(path.join(paths.srcDir, ent.name), 'utf8').replace(/^\uFEFF/, ''));
+      if (doc && typeof doc === 'object' && !Array.isArray(doc)
+        && Number.isInteger(doc.schema) && (typeof doc.status === 'string' || Array.isArray(doc.rounds))) {
+        return `${paths.featureRel}/AR/story-src/${ent.name}`;
+      }
+    } catch {}
+  }
+  return null;
+}
 
 function fail(rule, observed, file = '', extra = {}) {
   return { ok: false, error: { rule, observed, path: file }, deliverable: false, problems: [observed], ...extra };
@@ -394,11 +414,12 @@ function checkImportOpConflict(flags, values) {
 }
 
 function handleImport(projectRoot, feature, paths, flags, values, jsonMode, explicitRequest = null) {
+  const unknownImportOpt = [...flags, ...values.keys()].find(opt => !IMPORT_ALLOWED_FLAGS.has(opt));
+  if (unknownImportOpt) {
+    return fail('unknown_option', `import 不支持参数 ${unknownImportOpt}，请按 import --help 用法传参`);
+  }
   const conflict = checkImportOpConflict(flags, values);
   if (conflict) return conflict;
-  if (values.has('--caption-image') || flags.has('--caption-image') || values.has('--caption') || values.has('--unused') || flags.has('--used')) {
-    throw new MaterialError('import 不支持 --caption-image / --caption / --unused / --used 参数：原型行为与范围归属由设计与采用来源体现');
-  }
   const selectionData = values.has('--data') ? readJsonArg(values.get('--data'), projectRoot) : null;
   if (selectionData !== null && (typeof selectionData !== 'object' || Array.isArray(selectionData))) {
     return fail('invalid_data', '--data 参数必须是 JSON 对象');
@@ -727,7 +748,7 @@ async function run() {
     return 0;
   }
   if (!Object.hasOwn(COMMANDS, cmd)) {
-    return fail(RETIRED_COMMANDS.has(cmd) ? 'retired_command' : 'unknown_command', `不支持命令 ${cmd}，请按当前原生请求续办`);
+    return fail('unknown_command', `不支持命令 ${cmd}，请按 --help 用法或原生请求入口办理`);
   }
   if (cmd === 'feedback') {
     const text = values.has('--text') ? values.get('--text') : fs.readFileSync(0, 'utf8');
@@ -777,8 +798,9 @@ async function run() {
       outputRoot = impCtx.output_root;
     }
     const paths = resolveProjectPaths(projectRoot, feature, outputRoot ? { outputRoot } : {});
-    if (fs.existsSync(paths.legacyFlowPath)) {
-      return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
+    const badStateRel = findUnsupportedSrcState(paths);
+    if (badStateRel) {
+      return fail('unsupported_src_state', `${badStateRel} 不在当前 AR/story-src 允许的状态文件合同内，原文件保持不变`, badStateRel);
     }
     return handleImport(projectRoot, feature, paths, flags, values, jsonMode, explicitRequest);
   }
@@ -809,8 +831,9 @@ async function run() {
     });
   }
   const paths = resolveProjectPaths(projectRoot, feature, { outputRoot: ctx.output_root });
-  if (fs.existsSync(paths.legacyFlowPath)) {
-    return fail('legacy_2x_flow_unsupported', `${paths.legacyFlowRel} 属于旧运行，请在原版本收口或另行取件`, paths.legacyFlowRel);
+  const badStateRel = findUnsupportedSrcState(paths);
+  if (badStateRel) {
+    return fail('unsupported_src_state', `${badStateRel} 不在当前 AR/story-src 允许的状态文件合同内，原文件保持不变`, badStateRel);
   }
   if (cmd === 'status') return handleStatus(projectRoot, feature, paths, values, ctx);
   if (cmd === 'check') {

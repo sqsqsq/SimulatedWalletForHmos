@@ -66,7 +66,7 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
             self.assertLessEqual(len(h_sub.stdout.splitlines()), 20, sub)
         for args, rule in (
             (["status", "--project-root", str(self.root), "--json"], "missing_feature"),
-            (["next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], "retired_command"),
+            (["next", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], "unknown_command"),
             (["frobnicate", "--feature", "LOCAL-17", "--project-root", str(self.root), "--json"], "unknown_command"),
             (["status", "--feature", "bad id", "--project-root", str(self.root), "--json"], "invalid_feature_id"),
         ):
@@ -111,8 +111,9 @@ class StoryCliStatusAndNextTests(unittest.TestCase):
         self.assertEqual(1, r_leg.returncode, r_leg.stdout + r_leg.stderr)
         err = json.loads(r_leg.stdout)
         self.assertFalse(err["ok"])
-        self.assertEqual("legacy_2x_flow_unsupported", err["error"]["rule"])
+        self.assertEqual("unsupported_src_state", err["error"]["rule"])
         self.assertEqual("doc/features/LEGACY-1/AR/story-src/story-flow.json", err["error"]["path"])
+        self.assertNotIn("旧运行", err["error"]["observed"])
         # check --deliver 同样统一经过 loadStateForFeature，不走旧 fallback 并点名 story-flow.json
         (self.root / "doc" / "features" / "LEGACY-1" / "AR" / "story.md").write_text("# LEGACY-1 旧稿\n", encoding="utf-8")
         r_chk_del = _run(["node", str(CLI), "check", "--deliver", "--feature", "LEGACY-1", "--project-root", str(self.root), "--json"], self.root)
@@ -610,6 +611,133 @@ class S01EntryRoutingAndVerifierIsolationTests(unittest.TestCase):
             self.assertIn("材料已放进 `<实际单目录>/inbox/`，请导入", update_text)
             self.assertIn("现有材料就是全部，开始对比与修订", update_text)
             self.assertIn("rules/inbox_import.md", bp_author_text)
+
+    def test_s24_public_readonly_inspect_issue7_five_scenarios_and_zero_cleanup(self) -> None:
+        """S24 / Issue #7 五场景复验：残留目录零清理、正常安装、主动停用、单条绑定停用、桥损坏、全量与指定插件绑定一致及失败不降级。"""
+        with tempfile.TemporaryDirectory(prefix="s24-issue7-") as td:
+            repo = Path(td) / "proj"
+            repo.mkdir()
+            (repo / "framework.config.json").write_text(json.dumps({
+                "schema_version": "2.0", "project_name": "S24Issue7", "profile": "hmos-app", "workflow": "full",
+                "materialized_adapters": ["deepseek-harness"],
+                "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+            }, indent=2) + "\n", encoding="utf-8")
+            _init_git(repo)
+            link_framework(repo)
+            res_inst = publish_to_demo.install_extension(DEV_SOURCE, repo)
+            self.assertEqual("installed", res_inst.status, res_inst.problems)
+            (repo / "doc/extensions/devops/knowledge").mkdir(parents=True, exist_ok=True)
+            (repo / "doc/extensions/devops/knowledge/manifest.yaml").write_text("entries: []\n", encoding="utf-8")
+
+            fa_url = (repo / "doc/extensions/devops/base/hooks/shared/framework-access.mjs").resolve().as_uri()
+            entries_mjs = repo / "doc/extensions/devops/base/skills/story-adaptation/scripts/entries.mjs"
+            scan_mjs = repo / "doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs"
+            ext_ts = repo / "framework/harness/scripts/extension.ts"
+
+            def call_inspect_host(target_dir: Path, ability: str = "devops") -> subprocess.CompletedProcess:
+                code = (
+                    "const [url, root, ab] = process.argv.slice(1);\n"
+                    "const { inspectHostExtension } = await import(url);\n"
+                    "const out = inspectHostExtension(root, ab);\n"
+                    "process.stdout.write(JSON.stringify(out));\n"
+                )
+                return _run(["node", "--input-type=module", "-e", code, fa_url, str(target_dir), ability], target_dir)
+
+            def call_public_cli(*extra: str) -> dict:
+                p = _run([
+                    "npm.cmd" if sys.platform == "win32" else "npm",
+                    "--prefix", str(repo / "framework/harness"),
+                    "run", "--silent", "extension", "--", *extra,
+                    "--project-root", str(repo), "--readonly", "--json",
+                ], repo)
+                self.assertEqual(0, p.returncode, p.stdout + p.stderr)
+                return json.loads(p.stdout)
+
+            # 场景 1：布置残留未跟踪目录与样本字节 -> 公开 inspect --readonly --json、inspectHostExtension、entries.mjs、adapt-scan.mjs 全部零清理零写入
+            res_dir = repo / "doc/extensions/.deleted-residual"
+            res_dir.mkdir(parents=True, exist_ok=True)
+            res_file = res_dir / "sample.bin"
+            sample_bytes = b"ISSUE7-RESIDUAL-SAMPLE-BYTES-0123456789\n"
+            res_file.write_bytes(sample_bytes)
+            ghost_dir = repo / "doc/extensions/ghost-untracked"
+            ghost_dir.mkdir(parents=True, exist_ok=True)
+            ghost_file = ghost_dir / "keep.txt"
+            ghost_bytes = b"KEEP-ME-UNTOUCHED\n"
+            ghost_file.write_bytes(ghost_bytes)
+
+            ext_dir_before = {p.relative_to(repo / "doc/extensions").as_posix(): p.read_bytes()
+                              for p in (repo / "doc/extensions").rglob("*") if p.is_file()}
+            raw_devops = call_public_cli("inspect", "devops")
+            self.assertEqual("inspect", raw_devops["action"])
+            self.assertEqual([], raw_devops["cleaned"], "只读检视必须零清理")
+            self.assertTrue(res_file.is_file() and res_file.read_bytes() == sample_bytes)
+            self.assertTrue(ghost_file.is_file() and ghost_file.read_bytes() == ghost_bytes)
+
+            # 全量与指定插件查询绑定一致
+            raw_all = call_public_cli("inspect")
+            self.assertEqual([], raw_all["cleaned"])
+            all_dev_rows = [r for r in raw_all["inspection"]["rows"] if r.get("ability") == "devops"]
+            spec_dev_rows = [r for r in raw_devops["inspection"]["rows"] if r.get("ability") == "devops"]
+            self.assertEqual(all_dev_rows, spec_dev_rows, "全量与指定 devops 查询的绑定行必须一致")
+
+            # 场景 2：正常安装下 inspectHostExtension + entries.mjs + adapt-scan.mjs 准确读取选中项且零写盘
+            p_fa = call_inspect_host(repo, "devops")
+            self.assertEqual(0, p_fa.returncode, p_fa.stdout + p_fa.stderr)
+            fa_out = json.loads(p_fa.stdout)
+            inst_row = next(i for i in fa_out["inspect"]["installations"] if i["ability"] == "devops")
+            self.assertEqual("enabled", inst_row["state"])
+            p_ent = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+            self.assertEqual(0, p_ent.returncode, p_ent.stdout + p_ent.stderr)
+            self.assertEqual("not_adapted", json.loads(p_ent.stdout)["status"])
+            p_st = _run(["node", str(scan_mjs), "--status", "--target", str(repo)], repo)
+            self.assertEqual(0, p_st.returncode, p_st.stdout + p_st.stderr)
+            self.assertTrue(json.loads(p_st.stdout)["target"]["installed"])
+            ext_dir_after = {p.relative_to(repo / "doc/extensions").as_posix(): p.read_bytes()
+                             for p in (repo / "doc/extensions").rglob("*") if p.is_file()}
+            self.assertEqual(ext_dir_before, ext_dir_after, "公开只读检视与下游消费必须严格零写盘")
+
+            # 场景 3：单条绑定停用（usage-entry）
+            self._toggle_binding(repo, "disable", "usage-entry")
+            p_ent_one_off = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+            self.assertEqual(0, p_ent_one_off.returncode, p_ent_one_off.stdout + p_ent_one_off.stderr)
+            d_one_off = json.loads(p_ent_one_off.stdout)
+            usage_b = next(b for b in d_one_off["selected_bindings"] if b["id"] == "usage-entry")
+            self.assertFalse(usage_b["selected"])
+            self.assertFalse(usage_b["scheduled"])
+            self.assertTrue(res_file.is_file() and res_file.read_bytes() == sample_bytes)
+
+            # 场景 4：主动停用整插件（disable devops）
+            p_dis = _run([
+                "node", "-r", str(repo / "framework/harness/node_modules/ts-node/register/transpile-only"),
+                str(ext_ts), "disable", "--project-root", str(repo), "--ability", "devops",
+            ], repo / "framework/harness")
+            self.assertEqual(0, p_dis.returncode, p_dis.stdout + p_dis.stderr)
+            p_ent_dis = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+            self.assertEqual(1, p_ent_dis.returncode)
+            self.assertEqual("disabled", json.loads(p_ent_dis.stdout)["status"])
+            # 重新启用后再测场景 5：桥损坏
+            p_en = _run([
+                "node", "-r", str(repo / "framework/harness/node_modules/ts-node/register/transpile-only"),
+                str(ext_ts), "enable", "--project-root", str(repo), "--ability", "devops",
+            ], repo / "framework/harness")
+            self.assertEqual(0, p_en.returncode, p_en.stdout + p_en.stderr)
+            bridge_file = repo / ".dsh/skills/story/SKILL.md"
+            self.assertTrue(bridge_file.is_file())
+            bridge_file.unlink()
+            p_ent_brk = _run(["node", str(entries_mjs), "--project-root", str(repo), "--action", "check"], repo)
+            self.assertEqual(1, p_ent_brk.returncode)
+            self.assertEqual("missing_bridge", json.loads(p_ent_brk.stdout)["status"])
+            self.assertTrue(res_file.is_file() and res_file.read_bytes() == sample_bytes, "桥损坏只读检视不得清理残留目录")
+
+            # 场景 6：缺框架时清晰报错、绝不降级触发清理
+            no_fw = Path(td) / "no-fw"
+            no_fw.mkdir()
+            (no_fw / "doc/extensions/.deleted-residual").mkdir(parents=True)
+            (no_fw / "doc/extensions/.deleted-residual/keep.bin").write_bytes(sample_bytes)
+            p_nofw = call_inspect_host(no_fw, "devops")
+            self.assertNotEqual(0, p_nofw.returncode)
+            self.assertIn("framework/harness/package.json", p_nofw.stderr)
+            self.assertEqual(sample_bytes, (no_fw / "doc/extensions/.deleted-residual/keep.bin").read_bytes())
 
 
 if __name__ == "__main__":

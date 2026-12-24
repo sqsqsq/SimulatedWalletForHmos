@@ -32,8 +32,11 @@ class WriteProtection(unittest.TestCase):
                 commands.append(["node",CLI,*args,"close","--data",data])
             held=ledger.with_name("usage.json.lock.held")
             held.write_bytes(b"")
-            stopped=subprocess.run(commands[0],cwd=root,env={**os.environ,"USAGE_LOCK_WAIT_MS":"100"},
-                                   capture_output=True,check=True,timeout=40)
+            import time
+            t0=time.monotonic()
+            stopped=subprocess.run(commands[0],cwd=root,capture_output=True,check=True,timeout=40)
+            waited=time.monotonic()-t0
+            self.assertGreaterEqual(waited,9.0,"生产持锁超时保护应等待约 10 秒而非立即退回")
             self.assertFalse(json.loads(stopped.stdout)["usage"]["recorded"])
             self.assertFalse(ledger.exists())
             held.unlink()
@@ -376,9 +379,11 @@ class WriteProtection(unittest.TestCase):
 
     def test_7_5_real_producer_reports_strict_r05_and_no_settlement_clock(self):
         """7.5：用固定包真实无模型生产路径产出 compile-report.json 与 summary.json，验严格 R05 唯一归属、无目标/无改动/中大型阻断/缺原时间均零写入。"""
+        from ext_workspace import git_init_excluding_framework
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             consumer(root)
+            git_init_excluding_framework(root)
             ledger = root / "doc/usage.json"
             src_w = root / "src/widget.ts"
             src_w.parent.mkdir(parents=True, exist_ok=True)

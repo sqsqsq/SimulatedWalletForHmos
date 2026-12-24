@@ -92,9 +92,9 @@ class BothSidesOfCoreJudgeTheSame(unittest.TestCase):
             self.assertEqual(0, code, err)
             self.assertEqual("system", st["source"])
             self.assertEqual(before_status, snapshot(root), "只读 status 写了盘")
-            code, retired_next, _ = core("next", "--feature", "AR90006")
+            code, unknown_next, _ = core("next", "--feature", "AR90006")
             self.assertEqual(1, code)
-            self.assertEqual("retired_command", retired_next["error"]["rule"])
+            self.assertEqual("unknown_command", unknown_next["error"]["rule"])
             code, out, err = run_story("fetch", "AR90006", "--out", "doc/features/AR90006/inbox/fetch-1",
                                        "--project-root", str(root), system=system)
             self.assertEqual(0, code, err)

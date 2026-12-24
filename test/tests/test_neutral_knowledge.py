@@ -361,3 +361,109 @@ applies_when: 提交
             self.assertEqual("waiting", res_broken_manifest["status"], res_broken_manifest)
             self.assertEqual("policy_reference_unreadable", res_broken_manifest["reason"])
             self.assertIn("manifest.yaml", res_broken_manifest["unlock_condition"])
+
+    def test_s24_starter_limit_three_controls_and_d9_clean_tree(self):
+        """S24：空仓起草四项需收敛（halves 不按标题硬切）、无游标但已有存量人改不误拦、已有游标升级不误拦；交付树零 D9 违规与零 .pyc。"""
+        four_rules = (
+            "---\nname: four-rules\nkind: constraints\nform: entries\napplies_when: 测试首装上限\n---\n\n"
+            "# 规约\n\n## 条目\n\n"
+            "| 编号 | 约束 | 强制力 | 命中条件 | 处置 | 验证 |\n|---|---|---|---|---|---|\n"
+            "| TR-01 | 规则一 | 红线 | 条件一 | 动作一 | 模型：核一 |\n"
+            "| TR-02 | 规则二 | 基线 | 条件二 | 动作二 | 模型：核二 |\n"
+            "| TR-03 | 规则三 | 基线 | 条件三 | 动作三 | 模型：核三 |\n"
+            "| TR-04 | 规则四 | 建议 | 条件四 | 动作四 | 模型：核四 |\n"
+        )
+        four_facets = (
+            "---\nname: four-facets\nkind: facts\nform: facets\napplies_when: 测试分面上限\n---\n\n"
+            "# 事实\n\n## 1. 面一\n内容\n## 2. 面二\n内容\n## 3. 面三\n内容\n## 4. 面四\n内容\n"
+        )
+        rich_halves = (
+            "---\nname: rich-pattern\nkind: patterns\nform: halves\nroles: [A, B]\napplies_when: 编排\n---\n\n"
+            "# 上篇 · 选型\n## 1. 问题\n正文\n## 2. 不该用\n正文\n"
+            "# 下篇 · 落地\n## 3. 角色\n正文\n## 4. 骨架\n正文\n## 5. 约定\n正文\n## 6. 反模式\n正文\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            link_framework(root)
+            shutil.copytree(installed_package() / "doc/extensions", root / "doc/extensions")
+            (root / "framework.config.json").write_text(json.dumps({
+                "schema_version": "2.0", "project_name": "S24Starter", "profile": "hmos-app", "workflow": "full",
+                "materialized_adapters": ["deepseek-harness"],
+                "paths": {"extension_dir": "doc/extensions", "features_dir": "doc/features"},
+            }), encoding="utf8")
+            git_init_excluding_framework(root)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "add", "framework.config.json"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "empty knowledge baseline"], cwd=root, check=True, capture_output=True)
+            # 先以空知识目录建基线 HEAD
+            folder = root / KNOWLEDGE
+            folder.mkdir(parents=True, exist_ok=True)
+            manifest = folder / "manifest.yaml"
+            scan = root / "doc/extensions/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs"
+
+            def run_status():
+                p = subprocess.run(["node", str(scan), "--status", "--target", str(root)], cwd=root, capture_output=True, text=True, encoding="utf8")
+                self.assertTrue(p.stdout.strip(), p.stderr)
+                return json.loads(p.stdout)
+
+            # 对照 1：空仓基线新起草四项 -> 仅 constraints(4) 与 facts×facets(4) 被报告，patterns×halves（6 个 H2）不误切
+            (folder / "four-rules.md").write_text(four_rules, encoding="utf8")
+            (folder / "four-facets.md").write_text(four_facets, encoding="utf8")
+            (folder / "rich-pattern.md").write_text(rich_halves, encoding="utf8")
+            manifest.write_text(
+                "entries:\n"
+                "  - {path: four-rules.md, enabled: true}\n"
+                "  - {path: four-facets.md, enabled: true}\n"
+                "  - {path: rich-pattern.md, enabled: true}\n",
+                encoding="utf8",
+            )
+            st1 = run_status()
+            sl1 = st1["knowledge"]["starter_limit"]
+            self.assertTrue(sl1["applies"], sl1)
+            self.assertEqual("empty_git_baseline", sl1["basis"])
+            exceeded_files = {x["file"] for x in sl1["exceeded"]}
+            self.assertEqual({"devops/knowledge/four-rules.md", "devops/knowledge/four-facets.md"}, exceeded_files)
+            self.assertNotIn("devops/knowledge/rich-pattern.md", exceeded_files, "halves 不按章节/标题数硬切")
+            self.assertTrue(any("首装起步收敛" in a for a in st1["next_actions"]), st1["next_actions"])
+
+            # 对照 2：无 adapted_for 游标但知识已在基线中存在（模拟无游标成熟仓/人改）-> 不适用起步上限，零误报
+            subprocess.run(["git", "add", "doc/extensions/devops/knowledge"], cwd=root, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "existing human knowledge without cursor"], cwd=root, check=True, capture_output=True)
+            st2 = run_status()
+            sl2 = st2["knowledge"]["starter_limit"]
+            self.assertFalse(sl2["applies"], sl2)
+            self.assertEqual("preexisting_knowledge_in_baseline", sl2["basis"])
+            self.assertEqual([], sl2["exceeded"])
+
+            # 对照 3：已有游标 adapted_for 的升级 -> 不适用起步上限，零误报
+            manifest.write_text(
+                'adapted_for: "2.0.10-rc.10"\n'
+                "entries:\n"
+                "  - {path: four-rules.md, enabled: true}\n"
+                "  - {path: four-facets.md, enabled: true}\n"
+                "  - {path: rich-pattern.md, enabled: true}\n",
+                encoding="utf8",
+            )
+            st3 = run_status()
+            sl3 = st3["knowledge"]["starter_limit"]
+            self.assertFalse(sl3["applies"], sl3)
+            self.assertEqual("already_adapted", sl3["basis"])
+            self.assertEqual([], sl3["exceeded"])
+
+            # D9 交付树洁净核查：零退役专名/历史比较/死参数/私有检视直载/未清 .pyc
+            from ext_workspace import DEV_EXT
+            self.assertEqual([], list(DEV_EXT.rglob("*.pyc")), "开发源交付树不得携带 .pyc 字节码缓存")
+            forbidden_tokens = (
+                "RETIRED_COMMANDS", "RETIRED_FLAGS", "OLD_MSG", "OLD_CONTRACT",
+                "allowHistorical", "USAGE_LOCK_WAIT_MS", "extension-inspect.ts",
+                "story-reading", "story-flow.json", "legacy_2x_flow_unsupported",
+                "原版本收口", "属于旧运行", "不补造已退阶段文件",
+            )
+            for p in DEV_EXT.rglob("*"):
+                if not p.is_file() or p.suffix.lower() not in (".mjs", ".js", ".py", ".md", ".yaml", ".json"):
+                    continue
+                txt = p.read_text(encoding="utf8")
+                for tok in forbidden_tokens:
+                    self.assertNotIn(tok, txt, f"交付树 {p.relative_to(DEV_EXT)} 仍含 D9 禁用痕迹：{tok}")

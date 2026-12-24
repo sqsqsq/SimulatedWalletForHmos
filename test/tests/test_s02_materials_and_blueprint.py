@@ -181,10 +181,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         git_init_excluding_framework(ws)
         self.assert_native_sources(ws, "ISSUE-206", init_res["items"], with_media)
 
-        # 4) 已退出 next 子命令明拒
+        # 4) 未知子命令明拒且零写入
         p_next = _run(["node", str(cli), "next", "--feature", "ISSUE-206", "--project-root", str(ws), "--json"], ws)
         self.assertEqual(1, p_next.returncode)
-        self.assertEqual("retired_command", json.loads(p_next.stdout)["error"]["rule"])
+        self.assertEqual("unknown_command", json.loads(p_next.stdout)["error"]["rule"])
 
     def test_s03_auto_topup_external_fetch_source_and_maison_31_validation(self) -> None:
         """S03 §5.2：auto-topup（AR90006）外部系统快照经原生 hook-runner -> fetch-source.mjs 拉取并通过 Maison 3.1 校验。"""

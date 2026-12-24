@@ -186,7 +186,7 @@ export function writeOnce(featureDir, rel, buf) {
 
 export function runDocxSvg(args) {
   const py = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
-  const run = spawnSync(py, [DOCX_SVG, ...args], { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024 });
+  const run = spawnSync(py, ['-B', DOCX_SVG, ...args], { encoding: 'utf-8', maxBuffer: 32 * 1024 * 1024 });
   if (run.error) throw run.error;
   if (!run.stdout) throw new MaterialError('文档转换失败：' + run.stderr.trim());
   const out = JSON.parse(run.stdout);
