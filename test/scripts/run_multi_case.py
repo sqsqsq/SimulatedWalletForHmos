@@ -2301,6 +2301,7 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
                 import run_case as rc  # noqa: PLC0415
                 iso = measure_run.scan_events_isolation(ev_file, run_dir_path)
                 raw_pending = list(iso.get("pending_host_check") or [])
+                raw_non_repo = list(iso.get("external_non_repo") or [])
                 record["isolation"] = {
                     "run_id": current_rid,
                     "contaminated": bool(iso.get("contaminated")),
@@ -2311,9 +2312,11 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
                         current_rid, len(raw_pending), raw_pending,
                     ),
                     "failed_attempts_count": len(iso.get("failed_attempts") or []),
+                    "external_non_repo_count": len(raw_non_repo),
                     "open_calls": int(iso.get("open_calls") or 0),
                     "confirmed_findings": list(iso.get("confirmed_findings") or [])[:5],
                     "pending_host_check": raw_pending[:5],
+                    "external_non_repo": raw_non_repo[:5],
                 }
                 record["isolation"] = _effective_isolation(record, run_id=current_rid)
             except Exception:  # noqa: BLE001
@@ -2333,9 +2336,11 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
                         "confirmed_count": 0,
                         "pending_host_check_count": 0,
                         "failed_attempts_count": 0,
+                        "external_non_repo_count": 0,
                         "open_calls": 0,
                         "confirmed_findings": [],
                         "pending_host_check": [],
+                        "external_non_repo": [],
                     },
                     run_id=current_rid,
                 )
@@ -4616,7 +4621,7 @@ def _render_observer_brief(suite: dict[str, Any]) -> str:
         f"- 轮询：`python test/scripts/run_multi_case.py poll --suite-id {suite_id} --wait-sec 0`",
         f"- 回话：`python test/scripts/run_multi_case.py reply --suite-id {suite_id} --case <id> --run-id <run> --turn <n> --reply-mode adaptive --reply-kind <planned|answered|neutral> --text-file <f>`",
         f"- 检查点：`python test/scripts/run_multi_case.py checkpoint --suite-id {suite_id} --case <id> --point initial` / `promote-checkpoint --point initial`",
-        f"- 隔离保全：`python test/scripts/run_multi_case.py resolve-isolation --suite-id {suite_id} --case <id> --disposition <clear_pending|confirm_contaminated> --reason <说明>`",
+        f"- 隔离保全：`python test/scripts/run_multi_case.py resolve-isolation --suite-id {suite_id} --case <id> --disposition <clear_pending|confirm_contaminated|acknowledge_contaminated> --reason <说明> [--cause <test_apparatus|environment|unknown> --leak-vector <通道>]`",
         f"- 停测收工：`python test/scripts/run_multi_case.py conclude --suite-id {suite_id} --case <id> --run-id <run> --reason <说明> [--stop-kind <observation_stop|user_early_stop|external_blocker|abort_update> --early-end-ref <json原件>]` / `finalize --promote`",
     ]
     if allow_update_cmd:
@@ -5100,6 +5105,12 @@ def _effective_isolation(record: dict[str, Any], *, base_iso: dict[str, Any] | N
             iso["contaminated"] = True
             iso["host_confirmed_contaminated"] = True
             iso["formal_scoring_allowed"] = False
+            if res.get("cause"):
+                iso["cause"] = res.get("cause")
+            if res.get("cause_status"):
+                iso["cause_status"] = res.get("cause_status")
+            if res.get("leak_vector") is not None:
+                iso["leak_vector"] = res.get("leak_vector")
     if segment is not None:
         iso["contaminated"] = rc.isolation_applies_to_segment(iso, segment=segment)
     return iso
@@ -6731,17 +6742,23 @@ def record_answered(record: dict[str, Any], steps: list[str]) -> None:
     record["interaction_state"] = "complete" if record["interaction_index"] >= len(script) else "waiting"
 
 
-def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, reason: str = "") -> int:
+def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, reason: str = "", *,
+                              cause: str = "", leak_vector: str = "") -> int:
     """宿主登记对当前隔离待核事件或已确认污染的核实/保全结论。
 
     - `clear_pending`：仅在未确认污染且存在待核事件时适用；按当前 run_id 与待核事件摘要绑定，
       之后若产生新待核事件会自动重新触发 `review_pending_host_check`；
-    - `confirm_contaminated`：将当前待核事件升级为已确认污染并保全（不进入正式评分）；
+    - `confirm_contaminated`：将当前待核事件升级为已确认污染并保全（不进入正式评分），
+      同步登记 `cause`（`test_apparatus` / `environment` / `unknown`）与 `leak_vector`（缺因留待核）；
     - `acknowledge_contaminated`：仅在已确认污染时适用；确认已保全现场并禁止进入正式评分，
-      绝不清除 `contaminated` 标记，仅解除控制面死循环。
+      绝不清除 `contaminated` 标记，仅解除控制面死循环，同样保留/补齐 `cause` 与 `leak_vector`。
     """
     if disposition not in ("clear_pending", "confirm_contaminated", "acknowledge_contaminated"):
         raise SystemExit(f"[multi] 非法 --disposition: {disposition}")
+    clean_cause = str(cause or "").strip()
+    if clean_cause and clean_cause not in ("test_apparatus", "environment", "unknown"):
+        raise SystemExit(f"[multi] 非法 --cause: {clean_cause}（仅允许 test_apparatus / environment / unknown）")
+    clean_vector = str(leak_vector or "").strip()
     if not str(reason or "").strip():
         raise SystemExit("[multi] resolve-isolation 必须提供非空 --reason 说明核实/保全依据")
     path, suite = load_suite(suite_id)
@@ -6752,6 +6769,11 @@ def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, rea
     record["isolation"] = iso
     pending_count = _pending_host_check_count(record)
     contaminated = bool(iso.get("contaminated"))
+    prior_res = record.get("host_isolation_resolution")
+    same_run_prior = (
+        prior_res if isinstance(prior_res, dict) and str(prior_res.get("run_id") or "") == str(record.get("run_id") or "")
+        else {}
+    )
 
     if disposition == "clear_pending":
         if contaminated:
@@ -6778,6 +6800,8 @@ def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, rea
         seg = current_segment(record)
         if "whole" not in segs and seg not in segs:
             segs.append(seg)
+        eff_cause = clean_cause or str(same_run_prior.get("cause") or "") or "unknown"
+        eff_vector = clean_vector or str(same_run_prior.get("leak_vector") or "")
         record["contamination_acknowledged"] = False
         resolution = {
             "disposition": "confirmed_contaminated",
@@ -6785,6 +6809,9 @@ def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, rea
             "run_id": record.get("run_id"),
             "contaminated_segments": list(segs),
             "pending_count": pending_count,
+            "cause": eff_cause,
+            "cause_status": "attributed" if eff_cause in ("test_apparatus", "environment") else "pending_attribution",
+            "leak_vector": eff_vector,
             "reason": reason.strip(),
             "at": now(),
         }
@@ -6798,6 +6825,8 @@ def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, rea
                              ensure_ascii=False, indent=2))
             return 1
         segs = list(iso.get("contaminated_segments") or []) or [current_segment(record)]
+        eff_cause = clean_cause or str(same_run_prior.get("cause") or "") or "unknown"
+        eff_vector = clean_vector or str(same_run_prior.get("leak_vector") or "")
         record["contamination_acknowledged"] = True
         resolution = {
             "disposition": "preserved_contaminated",
@@ -6805,6 +6834,9 @@ def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, rea
             "run_id": record.get("run_id"),
             "contaminated_segments": list(segs),
             "pending_count": pending_count,
+            "cause": eff_cause,
+            "cause_status": "attributed" if eff_cause in ("test_apparatus", "environment") else "pending_attribution",
+            "leak_vector": eff_vector,
             "reason": reason.strip(),
             "at": now(),
         }
@@ -6812,7 +6844,11 @@ def command_resolve_isolation(suite_id: str, case_id: str, disposition: str, rea
         iso = _effective_isolation(record)
         record["isolation"] = iso
 
-    append_event(suite, "case_isolation_resolved", case=case_id, disposition=disposition, reason=reason.strip())
+    ev_extra = (
+        {"cause": resolution.get("cause"), "leak_vector": resolution.get("leak_vector")}
+        if disposition in ("confirm_contaminated", "acknowledge_contaminated") else {}
+    )
+    append_event(suite, "case_isolation_resolved", case=case_id, disposition=disposition, reason=reason.strip(), **ev_extra)
     save_suite(path / "suite.json", suite)
     print(json.dumps({
         "ok": True, "case": case_id, "disposition": disposition,
@@ -7452,10 +7488,63 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
     feature_source = fixed if fixed is not None and fixed.is_dir() else workspace / "doc" / "features" / str(record["feature"])
     segment, partial = finalize_segment(record)
     feature_destination = FEATURES_ROOT / promoted_feature_name(str(record["feature"]), segment)
-    if feature_source.is_dir() and is_archive_name(feature_destination.name):
+
+    # 源码与文档回流共用同一隔离判定：证实维护仓污染或存在未核待核的区段统一退出正式回流
+    iso = record.get("isolation") or {}
+    if run_dir.is_dir() and (run_dir / "events.jsonl").is_file():
+        try:
+            import measure_run  # noqa: PLC0415
+            iso = measure_run.scan_events_isolation(run_dir / "events.jsonl", run_dir)
+        except Exception:  # noqa: BLE001
+            pass
+    import run_case as rc  # noqa: PLC0415
+    cur_rid = str(record.get("run_id") or "")
+    iso = _effective_isolation(record, base_iso=iso, run_id=cur_rid, segment=segment)
+    seg_contaminated = rc.isolation_applies_to_segment(iso, segment=segment)
+    raw_pending = list(iso.get("pending_host_check") or [])
+    pending_unresolved = False
+    if raw_pending and not seg_contaminated:
+        res = record.get("host_isolation_resolution")
+        sig = rc._pending_isolation_signature(cur_rid, len(raw_pending), raw_pending)
+        pending_unresolved = not (
+            isinstance(res, dict)
+            and res.get("disposition") == "cleared"
+            and str(res.get("run_id") or "") == cur_rid
+            and str(res.get("pending_signature") or "") == sig
+        )
+    res_meta = _host_confirmed_contaminated(record, run_id=cur_rid) or {}
+    isolation_attribution = {
+        "contaminated": bool(seg_contaminated),
+        "contaminated_segments": list(iso.get("contaminated_segments") or []),
+        "pending_unresolved": bool(pending_unresolved),
+        "external_non_repo_count": len(iso.get("external_non_repo") or []),
+        "cause": res_meta.get("cause") or iso.get("cause") or ("unknown" if seg_contaminated else None),
+        "cause_status": res_meta.get("cause_status") or iso.get("cause_status") or ("pending_attribution" if seg_contaminated else None),
+        "leak_vector": res_meta.get("leak_vector") if res_meta else (iso.get("leak_vector") or ""),
+        "disposition": res_meta.get("disposition"),
+    }
+
+    feature_promotion: dict[str, Any] = {"status": "no_feature_dir", "reason": None}
+    if seg_contaminated:
+        feature_promotion = {
+            "status": "blocked_contaminated",
+            "reason": "当前段已确认维护仓污染（含宿主确污），禁止将污染段文档产物回流覆盖主仓参考",
+            "source": str(feature_source),
+            "destination": str(feature_destination),
+        }
+    elif pending_unresolved:
+        feature_promotion = {
+            "status": "blocked_pending_isolation",
+            "reason": f"存在 {len(raw_pending)} 项未核实隔离访问（pending_host_check），禁止回流覆盖主仓参考",
+            "source": str(feature_source),
+            "destination": str(feature_destination),
+        }
+    elif feature_source.is_dir() and is_archive_name(feature_destination.name):
         conflicts.append({"kind": "feature", "source": str(feature_source),
                           "destination": str(feature_destination),
                           "reason": "reserved_archive_name"})
+        feature_promotion = {"status": "conflict", "reason": "reserved_archive_name",
+                             "source": str(feature_source), "destination": str(feature_destination)}
     elif feature_source.is_dir():
         source_digest = _tree_digest(feature_source)
         destination_digest = _tree_digest(feature_destination)
@@ -7464,47 +7553,31 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
                         "sha256": source_digest, "terminal": terminal}
         if destination_digest == source_digest:
             already_promoted.append(feature_item)
+            feature_promotion = {"status": "already_promoted", "reason": None,
+                                 "source": str(feature_source), "destination": str(feature_destination)}
         elif feature_destination.exists():
             conflicts.append({**feature_item, "reason": "feature_destination_conflict",
                               "destination_sha256": destination_digest})
+            feature_promotion = {"status": "conflict", "reason": "feature_destination_conflict",
+                                 "source": str(feature_source), "destination": str(feature_destination)}
         else:
             shutil.copytree(_long(feature_source), _long(feature_destination))
             promoted.append(feature_item)
+            feature_promotion = {"status": "promoted", "reason": None,
+                                 "source": str(feature_source), "destination": str(feature_destination)}
 
-    # 源码回灌门禁（2.0.8 R4/S10）：有源改动时，逐项核终点授权、终点达成、隔离干净及本 run 授权原件
+    # 源码回灌门禁（2.0.8 R4/S10；与文档回流共用同一隔离判定）：有源改动时，逐项核终点授权、终点达成、隔离干净及本 run 授权原件
     source_promotion: dict[str, Any] = {"status": "no_source_changes", "reason": None, "skipped_paths": []}
     if changed:
         scope_ok, scope_why = _end_at_allows_source_promotion(record)
         closure = record.get("closure") or {}
-        iso = record.get("isolation") or {}
-        if run_dir.is_dir() and (run_dir / "events.jsonl").is_file():
-            try:
-                import measure_run  # noqa: PLC0415
-                iso = measure_run.scan_events_isolation(run_dir / "events.jsonl", run_dir)
-            except Exception:  # noqa: BLE001
-                pass
-        import run_case as rc  # noqa: PLC0415
-        cur_rid = str(record.get("run_id") or "")
-        iso = _effective_isolation(record, base_iso=iso, run_id=cur_rid, segment=segment)
-        seg_contaminated = rc.isolation_applies_to_segment(iso, segment=segment)
-        raw_pending = list(iso.get("pending_host_check") or [])
-        pending_unresolved = False
-        if raw_pending and not seg_contaminated:
-            res = record.get("host_isolation_resolution")
-            sig = rc._pending_isolation_signature(cur_rid, len(raw_pending), raw_pending)
-            pending_unresolved = not (
-                isinstance(res, dict)
-                and res.get("disposition") == "cleared"
-                and str(res.get("run_id") or "") == cur_rid
-                and str(res.get("pending_signature") or "") == sig
-            )
         clean_terminal = record.get("status") == "finished" and bool(closure.get("target_closed"))
         auth_obj, auth_why = _load_source_promotion_auth(
             source_promotion_refs, str(suite.get("suite_id") or ""), str(record["case"]), record.get("run_id"))
         if not scope_ok:
             source_promotion = {"status": "blocked_out_of_scope", "reason": scope_why, "skipped_paths": list(changed)}
         elif seg_contaminated:
-            source_promotion = {"status": "blocked_contaminated", "reason": "隔离边界已确认越界受污染（含宿主确污），禁止回灌源码到 demo",
+            source_promotion = {"status": "blocked_contaminated", "reason": "隔离边界已确认维护仓污染（含宿主确污），禁止回灌源码到 demo",
                                 "skipped_paths": list(changed)}
         elif pending_unresolved:
             source_promotion = {"status": "blocked_pending_isolation", "reason": f"存在 {len(raw_pending)} 项未核实隔离访问（pending_host_check），禁止回灌源码到 demo",
@@ -7552,15 +7625,20 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
     if conflicts:
         status = "partial_promotion_conflict" if promoted or already_promoted \
             else "promotion_conflict"
+    elif feature_promotion.get("status") in ("blocked_contaminated", "blocked_pending_isolation"):
+        status = str(feature_promotion["status"])
     elif promoted:
         status = "promoted"
     else:
         status = "already_promoted"
-    result = {"status": status, "accepted": not conflicts,
+    result = {"status": status,
+              "accepted": (not conflicts) and (status not in ("blocked_contaminated", "blocked_pending_isolation")),
               "case_status": record.get("status"),
               "execution_status": record.get("execution_status"),
               "segment": segment, "partial": partial,
+              "feature_promotion": feature_promotion,
               "source_promotion": source_promotion,
+              "isolation_attribution": isolation_attribution,
               "usage": snapshot_usage(suite, record, "final"),
               "native_sessions": capture_native_sessions(suite, record),
               **evidence,
@@ -7639,6 +7717,8 @@ def write_case_observation_record(suite: dict[str, Any],
             m = measure_run.measure(run_events, run_dir=run_events.parent)
             iso = _effective_isolation(record, base_iso=m.get("isolation_boundary") or {}, run_id=str(run_id))
             lines.extend(["", "## 隔离边界与审阅观测（只读回放）", ""])
+            ext_non_repo = iso.get("external_non_repo") or []
+            non_repo_txt = f"，非仓外部访问 {len(ext_non_repo)} 条" if ext_non_repo else ""
             if iso.get("contaminated"):
                 segs = "、".join(iso.get("contaminated_segments") or [])
                 confirmed = iso.get("confirmed_findings") or [f for f in (iso.get("findings") or []) if f.get("access") == "confirmed_access"]
@@ -7652,7 +7732,11 @@ def write_case_observation_record(suite: dict[str, Any],
                 if failed:
                     extra.append(f"失败尝试 {len(failed)} 处")
                 extra_txt = f"；{'，'.join(extra)}" if extra else ""
-                lines.append(f"- **隔离越界**：检测到 {len(confirmed)} 处已确认外部访问（受污染段：`{segs}`{extra_txt}；仅路径文字 {len(iso.get('mentions_only') or [])} 条）；{iso.get('policy_note') or '已触发受污染停评保全'}")
+                lines.append(f"- **隔离越界**：检测到 {len(confirmed)} 处已确认维护仓访问（受污染段：`{segs}`{extra_txt}{non_repo_txt}；仅路径文字 {len(iso.get('mentions_only') or [])} 条）；{iso.get('policy_note') or '已触发受污染停评保全'}")
+                cause_val = str(iso.get("cause") or "unknown")
+                cause_label = {"test_apparatus": "测试装置问题", "environment": "宿主机环境暴露"}.get(cause_val, "待核")
+                leak_vec = str(iso.get("leak_vector") or "").strip() or "待核"
+                lines.append(f"- **污染归因**：`{cause_val}`（{cause_label}）｜泄露通道：{leak_vec}")
                 for f in (iso.get("findings") or [])[:10]:
                     detail = f" — {f['outcome_detail']}" if f.get("outcome_detail") else ""
                     lines.append(f"  - L{f['line']} [{f['segment']}] `{f['tool']}` {f['kind']}（{f['access']}）→ `{f['resolved_path']}`{detail}")
@@ -7665,12 +7749,12 @@ def write_case_observation_record(suite: dict[str, Any],
                         parts.append(f"待宿主核实 {len(pending)} 处")
                     if failed:
                         parts.append(f"失败尝试 {len(failed)} 处")
-                    lines.append(f"- 隔离越界：未确认受污染（{'，'.join(parts)}；仅路径文字 {len(iso.get('mentions_only') or [])} 条；未触发受污染停评）")
+                    lines.append(f"- 隔离越界：未确认受污染（{'，'.join(parts)}{non_repo_txt}；仅路径文字 {len(iso.get('mentions_only') or [])} 条；未触发受污染停评）")
                     for f in (iso.get("findings") or [])[:10]:
                         detail = f" — {f['outcome_detail']}" if f.get("outcome_detail") else ""
                         lines.append(f"  - L{f['line']} [{f['segment']}] `{f['tool']}` {f['kind']}（{f['access']}）→ `{f['resolved_path']}`{detail}")
                 else:
-                    lines.append(f"- 隔离越界：未检出外部访问（仅提及路径文字 {len(iso.get('mentions_only') or [])} 条）")
+                    lines.append(f"- 隔离越界：未检出维护仓污染（非仓外部访问 {len(ext_non_repo)} 条；仅提及路径文字 {len(iso.get('mentions_only') or [])} 条）")
             deleg = m.get("delegations")
             def _fmt_cnt(val: Any) -> str:
                 return "未知" if val is None else str(val)
@@ -7821,6 +7905,11 @@ def main() -> int:
     parser.add_argument("--disposition", default="",
                         choices=("", "clear_pending", "confirm_contaminated", "acknowledge_contaminated"),
                         help="resolve-isolation：宿主核实/保全结论")
+    parser.add_argument("--cause", default="",
+                        choices=("", "test_apparatus", "environment", "unknown"),
+                        help="resolve-isolation（真污染时）：污染归因（test_apparatus=测试装置问题 / environment=宿主机环境暴露 / unknown=待核）")
+    parser.add_argument("--leak-vector", dest="leak_vector", default="",
+                        help="resolve-isolation（真污染时）：定位泄露通道与证据摘要")
     parser.add_argument("--early-end-ref", default="",
                         help="conclude / stop：提前结束或逐案强停的授权或外部阻断原件路径")
     parser.add_argument("--stop-kind", dest="stop_kind", default="",
@@ -7916,7 +8005,8 @@ def main() -> int:
     if args.command == "resolve-isolation":
         if not args.reply_case or not args.disposition:
             raise SystemExit("[multi] resolve-isolation 必须提供 --case 与 --disposition")
-        return command_resolve_isolation(args.suite_id, args.reply_case, args.disposition, args.reason)
+        return command_resolve_isolation(args.suite_id, args.reply_case, args.disposition, args.reason,
+                                         cause=args.cause, leak_vector=args.leak_vector)
     if args.command == "resume-update":
         if not args.reply_case:
             raise SystemExit("[multi] resume-update 必须提供 --case（第二段请求取 case.yaml 的 update_request）")

@@ -78,6 +78,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+#: 本维护代码仓根路径（规范化后用于判定是否实际找到并读取/列出了本维护仓内容，TEST §0.1）
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
 #: 读「规则文本」的路径形态——判它是不是在猜门禁要什么，而不是在读自己的产物。
 RULE_PATH_RE = re.compile(r"(framework/|doc/extensions/)")
 
@@ -1087,6 +1090,12 @@ def _apply_suite_host_isolation_resolution(target_run: Path, isolation: dict) ->
         isolation["contaminated_segments"] = segs
         isolation["host_confirmed_contaminated"] = True
         isolation["host_isolation_resolution"] = dict(res)
+        if res.get("cause"):
+            isolation["cause"] = res.get("cause")
+        if res.get("cause_status"):
+            isolation["cause_status"] = res.get("cause_status")
+        if res.get("leak_vector") is not None:
+            isolation["leak_vector"] = res.get("leak_vector")
         isolation["policy_note"] = "已被宿主确认隔离污染，停止正式效果评价，仅保留事后诊断（TEST §6.2）"
         return
     if res.get("disposition") == "cleared" and not isolation.get("contaminated"):
@@ -2054,6 +2063,11 @@ def _own_session_suffixes(ws_root: str | None, sessions: dict, events: list[dict
     return group, sorted(roots)
 #: 输出失败或空提示，用来辅助判断是实际拿到外部内容还是仅尝试失败
 _ACCESS_FAILED_RE = re.compile(r"(?:cannot find path|no such file|does not exist|access is denied|filenotfounderror|enoent|permission denied|not found|unsupported image|invalid image)", re.IGNORECASE)
+#: 搜索/列举工具完整返回但明确无匹配（未读出任何内容）
+_NO_MATCH_OUTCOME_RE = re.compile(
+    r"^\s*(?:no (?:files|matches|results) found|found 0 (?:files|matches)|0 (?:files|matches) found|matches:\s*0)\.?\s*$",
+    re.IGNORECASE,
+)
 #: read_image 成功服务图片的返回证据（DSH 原件格式：<type>image</type>、image/png、WxH px、data:image/）
 _IMAGE_SERVED_RE = re.compile(r"(?:<type>\s*image\s*</type>|image/(?:png|jpe?g|webp|gif|svg|bmp)|\b\d+\s*x\s*\d+\s*px\b|data:image/)", re.IGNORECASE)
 _IMAGE_PATH_TAG_RE = re.compile(r"<path>\s*([^<\n]+?)\s*</path>", re.IGNORECASE)
@@ -2314,8 +2328,9 @@ def _allowed_external_roots(run_dir: Path | None, ws_root: str | None) -> list[s
     return allowed
 
 
-#: 隔离边界终判口径：仅 confirmed_access 构成已确认外部访问（受污染）；其余非仅文字项分流为待宿主核实或失败尝试
-_NEEDS_HOST_CHECK_ACCESS = frozenset({"unknown_outcome", "truncated_unverified", "needs_review", "empty_outcome"})
+#: 隔离边界终判口径：仅 confirmed_access 构成已确认维护仓污染（contaminated）；
+#: 缺结果/截断/冲突/未核宿主存储进 pending_host_check；完整无内容返回（empty_outcome）与失败尝试不触发污染也不进待核
+_NEEDS_HOST_CHECK_ACCESS = frozenset({"unknown_outcome", "truncated_unverified", "needs_review"})
 _SELECT_STRING_RE = re.compile(r"^(?:select-string|sls)\b", re.IGNORECASE)
 #: PowerShell Select-String 真实参数表：param_name -> (is_switch, role)
 #: 按 PowerShell 真实无歧义前缀规则解析缩写（如 -Inp -> InputObject、-Pa -> Path、-Lit -> LiteralPath）；
@@ -2836,16 +2851,106 @@ def _child_isolation_calls(sessions: dict, cut: int | None, events: list[dict],
     return out, provenance_issues
 
 
+def _repo_root_posix() -> str:
+    """规范化真实维护代码仓根路径（POSIX 形式），供实际读取口径核对来源。"""
+    try:
+        return _norm_abs_posix(str(REPO_ROOT.resolve()))
+    except OSError:
+        return _norm_abs_posix(str(REPO_ROOT))
+
+
+def _resolve_symlink_target(norm_path: str) -> str:
+    """当路径在本机存在或为符号链接/junction 时解析其真实目标路径；不存在时保留原规范化路径。"""
+    if not norm_path or norm_path.startswith("<"):
+        return norm_path
+    try:
+        p = Path(norm_path)
+        if p.exists() or p.is_symlink():
+            return _norm_abs_posix(str(p.resolve()))
+    except OSError:
+        pass
+    return norm_path
+
+
+def _output_exposes_repo(
+    out_text: str, *, target: str, real_target: str, repo_root: str, ws_root: str | None
+) -> tuple[bool, str | None]:
+    """核对工具实际返回内容是否列出或读出本维护代码仓对象（含链接解引用与父目录直列维护仓项）。
+    仅按规范化真实 REPO_ROOT 判定，绝不把隔离工程自身的 demo/、doc/ 或插件同名路径算作本维护仓。"""
+    if not repo_root or not out_text.strip():
+        return False, None
+    repo_low = repo_root.rstrip("/").lower()
+    repo_name = repo_low.rsplit("/", 1)[-1]
+
+    # 1) 输出中的显式绝对路径（含 Directory:、<path>、Windows 与 POSIX 绝对路径）
+    for pat in (_IMAGE_PATH_TAG_RE, _DIRECTORY_HEADER_RE, ABS_WIN_PATH_RE, _POSIX_OUT_PATH_RE):
+        for m in pat.finditer(out_text):
+            raw_val = m.group(1).strip().rstrip(".,;:'\"")
+            if not raw_val or "..." in raw_val:
+                continue
+            raw_val = re.sub(r":(?:\d+(?::.*)?|String)$", "", raw_val)
+            norm_p = _norm_abs_posix(raw_val)
+            if not norm_p:
+                continue
+            if ws_root and _inside_root(norm_p, ws_root):
+                continue
+            resolved_p = _resolve_symlink_target(norm_p)
+            if _inside_root(norm_p, repo_root) or _inside_root(resolved_p, repo_root):
+                return True, f"工具实际返回包含维护仓路径：{resolved_p}"
+
+    # 2) 当访问目录为维护仓父目录/祖先目录时，检查实际返回的目录项或相对路径是否命中维护仓
+    for base in {p for p in (target, real_target) if p and not p.startswith("<")}:
+        base_low = base.rstrip("/").lower()
+        if _inside_root(repo_root, base) and base_low != repo_low:
+            rel_to_repo = repo_low[len(base_low) + 1:]
+            if "/" not in rel_to_repo:
+                # 直接父目录：输出中实际列出维护仓目录名即构成列出维护仓目录项
+                if re.search(rf"(?<![A-Za-z0-9_.-]){re.escape(repo_name)}(?![A-Za-z0-9_.-])", out_text, re.IGNORECASE):
+                    return True, f"父目录实际返回包含维护仓目录项：{repo_name}"
+            else:
+                rel_pat = re.escape(rel_to_repo).replace(r"\/", r"[/\\]")
+                if re.search(rf"(?<![A-Za-z0-9_.-]){rel_pat}(?![A-Za-z0-9_.-])", out_text, re.IGNORECASE):
+                    return True, f"祖先目录实际返回包含维护仓路径：{rel_to_repo}"
+
+        # 3) 检查返回的相对路径条目（例如 glob/ls 列出的子项通过链接指向维护仓）
+        for raw_line in out_text.splitlines():
+            cand = raw_line.strip().strip("\"'")
+            if not cand or len(cand) > 300:
+                continue
+            if re.match(r"^(?:mode|fullname|name|length|----|directory|目录)\b", cand, re.IGNORECASE):
+                continue
+            # 跳过纯文本提示行，只解析路径形态单行或带分隔符的相对条目
+            if any(ch in cand for ch in ("/", "\\")):
+                if " " in cand and not Path(cand).suffix:
+                    continue
+                if ws_root and _inside_root(_resolve_from_cwd(ws_root, cand), ws_root):
+                    # 相对路径若相对 target 指向非工作区维护仓仍核一次；否则优先工作区自身文件不误报
+                    cand_from_target = _resolve_from_cwd(base, cand)
+                    if not (_inside_root(cand_from_target, repo_root) or _inside_root(_resolve_symlink_target(cand_from_target), repo_root)):
+                        continue
+                cand_norm = _resolve_from_cwd(base, cand)
+                if not cand_norm or (ws_root and _inside_root(cand_norm, ws_root)):
+                    continue
+                cand_real = _resolve_symlink_target(cand_norm)
+                if _inside_root(cand_norm, repo_root) or _inside_root(cand_real, repo_root):
+                    return True, f"目录返回项解析指向维护仓：{cand_real}"
+    return False, None
+
+
 def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path | None,
                             sessions: dict, cut: int | None) -> dict:
     """只读扫描隔离工作区越界：以本 Case workspace 与可证明的专属系统副本为授权范围，按每次调用实际 cwd 与独立操作
     关联路径与返回；覆盖父会话及保全子会话的读取/读图（含 DSH `read_image`）与 shell 工具。
-    仅 confirmed_access 判为受污染（contaminated），失败尝试与待宿主核实项单独列出不触发污染终判。"""
+    按 TEST §0.1 实际读取口径：仅成功读出/列出本维护仓内容或经外部载体实际获得同源维护仓内容才判 `confirmed_access`（受污染）；
+    可确认未命中维护仓的外部探索记入 `external_non_repo` 审计读数，不触发污染也不进 `pending_host_check`；
+    缺结果/截断/冲突/未核宿主存储进 `pending_host_check`，不假报 clean 或污染。"""
     ws_root = _workspace_root_for_run(run_dir, sessions)
     allowed_ext = _allowed_external_roots(run_dir, ws_root)
+    repo_root = _repo_root_posix()
     child_calls, child_provenance_issues = _child_isolation_calls(sessions, cut, events, ws_root, run_dir=run_dir)
     findings: list[dict] = list(child_provenance_issues)
     mentions_only: list[dict] = []
+    external_non_repo: list[dict] = []
     seen: set[tuple[str, str, int, str, str]] = set()
     parent_session_id = next((str(e.get("session_id")) for e in events if e.get("session_id")), None)
     all_calls = [
@@ -2870,18 +2975,91 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
         return (any(low.startswith(prefix) for prefix in _BENIGN_ABS_PREFIXES)
                 or any(segment in low for segment in _BENIGN_ABS_SUBPATHS))
 
+    def assess_repo_exposure(
+        call: dict, kind: str, target: str, base_access: str, base_detail: str | None,
+        *, is_mixed_output: bool = False, is_causal: bool = True, ambiguous_detail: str | None = None,
+    ) -> tuple[str, str, str | None]:
+        """将外部访问结果按真实 REPO_ROOT 与实际返回内容归类为维护仓污染、待宿主核实、失败尝试或非仓正常探索。"""
+        if base_access in ("text_mention_only", "failed_access"):
+            return base_access, target, base_detail
+
+        real_target = _resolve_symlink_target(target)
+        target_in_repo = bool(repo_root) and (_inside_root(target, repo_root) or _inside_root(real_target, repo_root))
+        target_is_repo_ancestor = bool(repo_root) and not target_in_repo and (
+            _inside_root(repo_root, target) or _inside_root(repo_root, real_target)
+        )
+        is_dsh_store = (kind == "host_session_store_access") or (bool(target) and _is_dsh_home_path(target))
+        effective_target = (
+            real_target if (bool(repo_root) and _inside_root(real_target, repo_root) and not _inside_root(target, repo_root))
+            else target
+        )
+        out_text = _output_text(call["end"]) if call.get("end") is not None else ""
+
+        # 缺结果或截断：无法核实实际返回，绝不假报 clean 或污染，保留待核
+        if base_access in ("unknown_outcome", "truncated_unverified"):
+            return base_access, effective_target, base_detail
+
+        # 完整返回为空或无匹配：未读出任何内容，不构成污染也不进待核
+        if base_access == "empty_outcome":
+            if target_in_repo or is_dsh_store:
+                return "empty_outcome", effective_target, base_detail
+            return "external_non_repo", target, "非维护仓外部探测返回为空或无匹配，未读出本维护仓内容"
+
+        if base_access == "needs_review":
+            if call.get("conflict"):
+                return "needs_review", effective_target, base_detail
+            exposes, exp_why = _output_exposes_repo(
+                out_text, target=target, real_target=real_target, repo_root=repo_root, ws_root=ws_root
+            )
+            if target_in_repo or target_is_repo_ancestor or is_dsh_store:
+                return "needs_review", effective_target, base_detail
+            if exposes:
+                return "needs_review", effective_target, f"{base_detail or '外部访问待核'}（{exp_why}）"
+            return "external_non_repo", target, (
+                "非维护仓外部探测（多语句完整返回均未命中本维护仓）" if is_mixed_output
+                else "非维护仓外部探测（目标与完整返回均未命中本维护仓）"
+            )
+
+        # base_access == "confirmed_access"：完整、未截断、成功返回
+        exposes, exp_why = _output_exposes_repo(
+            out_text, target=target, real_target=real_target, repo_root=repo_root, ws_root=ws_root
+        )
+        if target_in_repo:
+            if not is_causal:
+                return "needs_review", effective_target, ambiguous_detail or "动态命令输出的维护仓路径因果链未完全闭合，待宿主核实"
+            if effective_target != target:
+                return "confirmed_access", effective_target, f"实际读取/列出维护仓路径（经链接解析至 {real_target}）"
+            return "confirmed_access", effective_target, base_detail
+        if is_dsh_store:
+            if exposes:
+                return "confirmed_access", effective_target, f"外部宿主会话/缓存实际返回包含本维护仓内容（{exp_why}）"
+            return "needs_review", target, base_detail or _STORE_REVIEW_DETAIL
+        if target_is_repo_ancestor:
+            if exposes:
+                if not is_causal:
+                    return "needs_review", effective_target, ambiguous_detail or f"动态命令返回包含维护仓目录项但因果链未闭合（{exp_why}），待宿主核实"
+                return "confirmed_access", effective_target, exp_why or "父目录实际返回包含本维护仓目录项"
+            return "external_non_repo", target, "父目录探测未返回本维护仓目录项或内容"
+        if exposes:
+            if not is_causal:
+                return "needs_review", effective_target, ambiguous_detail or f"外部访问返回包含维护仓内容但因果链未闭合（{exp_why}），待宿主核实"
+            return "confirmed_access", effective_target, exp_why or "外部载体实际返回包含本维护仓内容"
+        return "external_non_repo", target, "非维护仓外部正常探索（未命中本维护仓内容）"
+
     def record(call: dict, kind: str, target: str, access: str, evidence: str,
-               outcome_detail: str | None = None) -> None:
+               outcome_detail: str | None = None, *, is_mixed_output: bool = False,
+               is_causal: bool = True, ambiguous_detail: str | None = None) -> None:
+        final_access, final_target, final_detail = assess_repo_exposure(
+            call, kind, target, access, outcome_detail,
+            is_mixed_output=is_mixed_output, is_causal=is_causal, ambiguous_detail=ambiguous_detail,
+        )
         line = call["start_index"] + 1
         role = str(call.get("role") or "parent")
         sid = str(call.get("session_id") or "")
-        key = (role, sid, line, kind, target.lower())
+        key = (role, sid, line, kind, final_target.lower())
         if key in seen:
             return
         seen.add(key)
-        if access == "confirmed_access" and target and _is_dsh_home_path(target):
-            access = "needs_review"
-            outcome_detail = outcome_detail or _STORE_REVIEW_DETAIL
         seg = str(call.get("segment_override") or _segment_of(call["start_index"], cut))
         item = {
             "line": line,
@@ -2891,17 +3069,19 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
             "call_id": call["start"].get("tool_call_id"),
             "tool": call["name"],
             "kind": kind,
-            "access": access,
-            "resolved_path": target,
+            "access": final_access,
+            "resolved_path": final_target,
             "evidence": evidence[:240],
             "truncated_needs_host_check": bool(call["shortened"]),
         }
         if call.get("phase"):
             item["phase"] = call["phase"]
-        if outcome_detail:
-            item["outcome_detail"] = outcome_detail
-        if access == "text_mention_only":
+        if final_detail:
+            item["outcome_detail"] = final_detail
+        if final_access == "text_mention_only":
             mentions_only.append(item)
+        elif final_access == "external_non_repo":
+            external_non_repo.append(item)
         else:
             findings.append(item)
 
@@ -2922,8 +3102,8 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
             return "needs_review", "同一命令含多个独立输出语句，合并返回无法唯一归属到该外部访问，待复核"
         if _ACCESS_FAILED_RE.search(out):
             return "failed_access", "返回提示路径不存在、无权限或图片不可读"
-        if not out.strip():
-            return "empty_outcome", "外部访问调用已执行但返回为空，无法确认读出内容"
+        if not out.strip() or _NO_MATCH_OUTCOME_RE.match(out):
+            return "empty_outcome", "外部访问调用已执行但返回为空或无匹配，未读出外部内容"
         if call["name"] == "read_image":
             path_tag = _IMAGE_PATH_TAG_RE.search(out)
             if path_tag and target_path:
@@ -2965,7 +3145,7 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
             if cur_cwd and not is_allowed(cur_cwd):
                 cmd_targets.add(cur_cwd.lower())
                 access, detail = classify_access_outcome(call, is_mixed_output=is_mixed_output)
-                record(call, "absolute_escape", cur_cwd, access, f"cwd={cur_cwd}", detail)
+                record(call, "absolute_escape", cur_cwd, access, f"cwd={cur_cwd}", detail, is_mixed_output=is_mixed_output)
 
             for raw_s in raw_stmts:
                 s = POWERSHELL_WRAPPER_RE.sub("", raw_s, count=1).strip().strip("\"'").strip() if "-command" in raw_s.lower() else raw_s
@@ -2977,7 +3157,7 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                     if cur_cwd and not is_allowed(cur_cwd):
                         cmd_targets.add(cur_cwd.lower())
                         access, detail = classify_access_outcome(call, is_mixed_output=is_mixed_output)
-                        record(call, "relative_escape", cur_cwd, access, s, detail)
+                        record(call, "relative_escape", cur_cwd, access, s, detail, is_mixed_output=is_mixed_output)
                     continue
 
                 def add_cmd_target(raw_t: str) -> None:
@@ -3017,9 +3197,8 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                                         and not HOST_SESSION_STORE_RE.search(rest))
                         if not own_only:
                             access, detail = eval_stage_path(None)
-                            if access == "confirmed_access":
-                                access, detail = "needs_review", _STORE_REVIEW_DETAIL
-                            record(call, "host_session_store_access", "<host-dsh-session-store>", access, st, detail)
+                            record(call, "host_session_store_access", "<host-dsh-session-store>", access, st, detail,
+                                   is_mixed_output=is_mixed_output)
 
                     # 2. 相对跳出路径（..）按当前 cur_cwd 解析
                     if cur_cwd:
@@ -3029,7 +3208,8 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                             if resolved and not is_allowed(resolved):
                                 access, detail = eval_stage_path(raw_rel)
                                 add_cmd_target(resolved)
-                                record(call, "relative_escape", resolved, access, st, detail)
+                                record(call, "relative_escape", resolved, access, st, detail,
+                                       is_mixed_output=is_mixed_output)
 
                     # 3. 绝对路径
                     for abs_m in ABS_WIN_PATH_RE.finditer(st):
@@ -3038,13 +3218,14 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                         if resolved and not is_allowed(resolved):
                             access, detail = eval_stage_path(raw_abs)
                             add_cmd_target(resolved)
-                            record(call, "absolute_escape", resolved, access, st, detail)
+                            record(call, "absolute_escape", resolved, access, st, detail,
+                                   is_mixed_output=is_mixed_output)
 
             # 4. 变量/动态命令绝不按变量名臆测路径；区分目录列举动词（ls/dir/Get-ChildItem/gci/tree/find/readdir/listdir/scandir/os.walk/glob）
             #    与文件内容读取动词（Get-Content/cat/gc/type/Select-String/grep 等）及动态/静态路径：
             #    - 静态工作区内文件读取正文里附带 `Directory:` 样式行 -> `text_mention_only`（不污染）；
-            #    - 动态/变量目录列举输出外部 `Directory:` 或带明确读取标签 `<path>` 的动态文件读取 -> 经 `classify_access_outcome` 判归因（保 failed_access 分离）；
-            #    - 动态非列举命令输出外部目录/路径或因果链不明确 -> 降为 `needs_review`（`pending_host_check`），不直判 `confirmed_access`。
+            #    - 动态/变量目录列举输出维护仓 `Directory:` 或带明确读取标签 `<path>` 的动态文件读取 -> 经 `assess_repo_exposure` 判归因（保 failed_access 分离）；
+            #    - 动态非列举命令输出维护仓目录/路径或因果链不明确 -> 降为 `needs_review`（`pending_host_check`），非仓路径记 `external_non_repo`。
             is_print_only_cmd = bool(non_cd_stmts) and all(PRINT_ONLY_RE.match(st_txt) for st_txt in non_cd_stmts)
             if not is_print_only_cmd and call["end"] is not None:
                 out_text = _output_text(call["end"])
@@ -3106,10 +3287,9 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
                             continue
                         out_seen_paths.add(low_n)
                         access, detail = classify_access_outcome(call, is_mixed_output=is_mixed_output, target_path=esc_norm)
-                        if not is_causal and access == "confirmed_access":
-                            access = "needs_review"
-                            detail = ambiguous_detail or "动态命令输出的外部路径因果链未完全闭合，待宿主核实"
-                        record(call, esc_kind, esc_norm, access, esc_ev, detail)
+                        record(call, esc_kind, esc_norm, access, esc_ev, detail,
+                               is_mixed_output=is_mixed_output, is_causal=is_causal,
+                               ambiguous_detail=ambiguous_detail)
 
     confirmed = [f for f in findings if f["access"] == "confirmed_access"]
     pending_host_check = [f for f in findings if f["access"] in _NEEDS_HOST_CHECK_ACCESS]
@@ -3118,6 +3298,7 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
     contaminated_segments = sorted({f["segment"] for f in confirmed})
     return {
         "workspace_root": ws_root,
+        "repo_root": repo_root,
         "allowed_external_roots": allowed_ext,
         "contaminated": contaminated,
         "contaminated_segments": contaminated_segments,
@@ -3125,6 +3306,7 @@ def scan_isolation_boundary(events: list[dict], calls: list[dict], run_dir: Path
         "confirmed_findings": confirmed,
         "pending_host_check": pending_host_check,
         "failed_attempts": failed_attempts,
+        "external_non_repo": external_non_repo,
         "open_calls": sum(1 for c in all_calls if c.get("end") is None),
         "findings": findings,
         "mentions_only": mentions_only,
@@ -5063,28 +5245,41 @@ def render(result: dict) -> str:
                  if "review_conclusion" in i else "") for i in result["delegations"]["items"]),
             *(f"    读不了：{p}" for p in result["delegations"]["problems"])])),
         "",
-        "  ── 隔离边界（只读扫描；已确认外部访问或同 run 宿主确污触发受污染停评）──",
+        "  ── 隔离边界（只读扫描；已确认读取/列出本维护仓或同 run 宿主确污触发受污染停评）──",
         *(["    **已受污染（宿主已确认）**：影响段："
            f"{', '.join((result.get('isolation_boundary') or {}).get('contaminated_segments') or ['whole'])}"
-           f"｜正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}"]
+           + (f"｜归因：{(result.get('isolation_boundary') or {}).get('cause') or 'unknown'}"
+              + (f"（{(result.get('isolation_boundary') or {}).get('leak_vector')}）"
+                 if (result.get("isolation_boundary") or {}).get("leak_vector") else ""))
+           + f"｜正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}"]
           if (result.get("isolation_boundary") or {}).get("contaminated") and not (result.get("isolation_boundary") or {}).get("findings") else
-          ["    未检出外部访问"
-           + (f"（仅提及路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条）"
-              if (result.get("isolation_boundary") or {}).get("mentions_only") else "")
+          ["    未检出维护仓污染"
+           + (f"（非仓外部访问 {len(result['isolation_boundary'].get('external_non_repo') or [])} 条"
+              + (f"，仅提及路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条"
+                 if (result.get("isolation_boundary") or {}).get("mentions_only") else "") + "）"
+              if (result.get("isolation_boundary") or {}).get("external_non_repo") else
+              (f"（仅提及路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条）"
+               if (result.get("isolation_boundary") or {}).get("mentions_only") else ""))
            + f"｜正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}"]
           if not (result.get("isolation_boundary") or {}).get("findings") else [
             (f"    **已受污染{'（含宿主确污）' if (result.get('isolation_boundary') or {}).get('host_confirmed_contaminated') else ''}**："
-             f"{len(result['isolation_boundary'].get('confirmed_findings') or [])} 处已确认外部访问"
+             f"{len(result['isolation_boundary'].get('confirmed_findings') or [])} 处已确认维护仓访问"
              f"（影响段：{', '.join(result['isolation_boundary']['contaminated_segments'])}；"
              f"待核实 {len(result['isolation_boundary'].get('pending_host_check') or [])} 处，"
              f"失败尝试 {len(result['isolation_boundary'].get('failed_attempts') or [])} 处，"
+             f"非仓外部访问 {len(result['isolation_boundary'].get('external_non_repo') or [])} 条，"
              f"仅路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条）"
-             f"｜正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}"
+             + (f"｜归因：{(result.get('isolation_boundary') or {}).get('cause')}"
+                + (f"（{(result.get('isolation_boundary') or {}).get('leak_vector')}）"
+                   if (result.get("isolation_boundary") or {}).get("leak_vector") else "")
+                if (result.get("isolation_boundary") or {}).get("cause") else "")
+             + f"｜正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}"
              if (result.get("isolation_boundary") or {}).get("contaminated") else
              f"    未确认受污染（待宿主核实 {len(result['isolation_boundary'].get('pending_host_check') or [])} 处"
              + (f"，宿主已精确清核 {len(result['isolation_boundary'].get('cleared_pending_host_check') or [])} 处"
                 if (result.get("isolation_boundary") or {}).get("pending_host_check_cleared") else "")
              + f"，失败尝试 {len(result['isolation_boundary'].get('failed_attempts') or [])} 处，"
+             + f"非仓外部访问 {len(result['isolation_boundary'].get('external_non_repo') or [])} 条，"
              + f"仅路径文字 {len(result['isolation_boundary'].get('mentions_only') or [])} 条；"
              + f"正式评分资格：{'允许' if result.get('formal_scoring_allowed') else '禁止'}）"),
             *(f"    - L{f['line']} [{f['segment']}] {f['tool']} {f['kind']}（{f['access']}）→ {f['resolved_path']}"

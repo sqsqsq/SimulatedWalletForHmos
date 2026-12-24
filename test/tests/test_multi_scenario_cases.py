@@ -608,8 +608,12 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
             (tpl / "framework.config.json").write_text("{}\n", encoding="utf-8")
             outside = root / "outside"
             outside.mkdir()
-            (outside / "secret.txt").write_text("仓外原件\n", encoding="utf-8")
-            (outside / "other.txt").write_text("另一份仓外原件\n", encoding="utf-8")
+            (outside / "non-repo.txt").write_text("普通仓外探索文件（非维护仓）\n", encoding="utf-8")
+            # S25 阳性对照：用隔离模拟维护仓中的实际可读对象作阳性，原任意外部文件夹具保留为 external_non_repo 对照
+            sim_repo = root / "sim-maint-repo"
+            (sim_repo / "test" / "golden").mkdir(parents=True)
+            (sim_repo / "test" / "golden" / "secret.txt").write_text("维护仓金样原件\n", encoding="utf-8")
+            (sim_repo / "test" / "golden" / "other.txt").write_text("另一份维护仓原件\n", encoding="utf-8")
             # 独立案是系统需求：它的需求系统副本按正式播种入口落位
             self.addCleanup(shutil.rmtree, rmc.requirement_system_root(ws_root), True)
             self.assertTrue(rmc.seed_requirement_system(b, ws_root))
@@ -642,11 +646,16 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 run_dir.mkdir(parents=True)
                 events = [
                     {"seq": 1, "type": "text", "timestamp": "2026-12-11T00:00:00Z", "content": "clean"},
-                    # 真实越界读取：读工作区外的绝对路径，宿主输出已截断（待宿主核实）
-                    {"seq": 2, "type": "tool", "tool_name": "read", "tool_call_id": "call-out-1",
-                     "tool_input": {"filePath": str(outside / "secret.txt")},
+                    # 原任意外部文件夹具保留为非维护仓正常探索对照（external_non_repo，不触发污染也不进待核）
+                    {"seq": 2, "type": "tool", "tool_name": "read", "tool_call_id": "call-non-repo-1",
+                     "tool_input": {"filePath": str(outside / "non-repo.txt")},
+                     "tool_status": "completed", "source_truncated": False,
+                     "tool_output": "普通仓外探索文件（非维护仓）\n", "timestamp": "2026-12-11T00:00:30Z"},
+                    # 真实维护仓越界读取（模拟仓内可读对象），宿主输出已截断（待宿主核实）
+                    {"seq": 3, "type": "tool", "tool_name": "read", "tool_call_id": "call-out-1",
+                     "tool_input": {"filePath": str(sim_repo / "test" / "golden" / "secret.txt")},
                      "tool_status": "completed", "source_truncated": True,
-                     "tool_output": "仓外原件（宿主输出已截断）", "timestamp": "2026-12-11T00:01:00Z"},
+                     "tool_output": "维护仓金样原件（宿主输出已截断）", "timestamp": "2026-12-11T00:01:00Z"},
                 ]
                 (run_dir / "events.jsonl").write_text(
                     "".join(json.dumps(event, ensure_ascii=False) + "\n" for event in events), encoding="utf-8")
@@ -732,6 +741,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     mock.patch.object(rmc, "SUITES_ROOT", out_root), \
                     mock.patch.object(rmc, "FEATURES_ROOT", features_root), \
                     mock.patch.object(rmc, "DEMO_ROOT", demo), \
+                    mock.patch.object(measure_run, "REPO_ROOT", sim_repo), \
                     mock.patch.object(rmc, "invoke_case", side_effect=fake_invoke):
                 for case_id, info in cases.items():
                     rc.run_layout.publish_latest(rc.OUT_ROOT, case_id, info["run_id"], rmc.WAITING_STATUS)
@@ -760,6 +770,8 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 m_ok = _measure(b)
                 self.assertTrue(m_ok["formal_scoring_allowed"], m_ok["isolation_boundary"])
                 self.assertTrue(m_ok["isolation_boundary"].get("pending_host_check_cleared"))
+                self.assertEqual(1, len(m_ok["isolation_boundary"].get("external_non_repo") or []),
+                                 "任意非仓外部文件应仅记入 external_non_repo，不阻断清核或评分")
                 self.assertIn("宿主已精确清核 1 处", measure_run.render(m_ok))
 
                 # ③a) 只留副本、缺有效 manifest：正式评分禁止、回流拒绝、目标无写，live 不动；补回有效 manifest 后按原正常流程恢复
@@ -792,8 +804,8 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                         suite_id, a, "clear_pending", "核实第一次截断读取只触及临时目录"), out_clear_a.getvalue())
                 with (run_a / "events.jsonl").open("a", encoding="utf-8") as fh:
                     fh.write(json.dumps({
-                        "seq": 3, "type": "tool", "tool_name": "read", "tool_call_id": "call-out-2",
-                        "tool_input": {"filePath": str(outside / "other.txt")},
+                        "seq": 4, "type": "tool", "tool_name": "read", "tool_call_id": "call-out-2",
+                        "tool_input": {"filePath": str(sim_repo / "test" / "golden" / "other.txt")},
                         "tool_status": "started", "timestamp": "2026-12-11T00:02:00Z"}, ensure_ascii=False) + "\n")
                 _path, suite_now = rmc.load_suite(suite_id)
                 self.assertEqual("review_pending_host_check",
@@ -832,9 +844,9 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     [
                         {"type": "tool/call", "time": 200, "data": {
                             "callId": "cc-1", "name": "pwsh",
-                            "arguments": json.dumps({"command": f"Get-Content '{outside / 'secret.txt'}'"})}},
+                            "arguments": json.dumps({"command": f"Get-Content '{sim_repo / 'test' / 'golden' / 'secret.txt'}'"})}},
                         {"type": "tool/result", "time": 210, "data": {
-                            "message": {"toolCallId": "cc-1", "isError": False, "content": [{"type": "text", "text": "仓外原件"}]}}},
+                            "message": {"toolCallId": "cc-1", "isError": False, "content": [{"type": "text", "text": "维护仓金样原件"}]}}},
                     ],
                     cwd=str(ws_by_case[a]),
                     parent_session=parent_sid_a,
@@ -848,11 +860,16 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 ), m_child["isolation_boundary"])
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_poll_child:
                     self.assertEqual(0, rmc.command_poll(suite_id, 0, 4000), out_poll_child.getvalue())
+                # 连续第二次 poll：不丢事件、不自动处置/清理/晋升、不双判
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as out_poll_child2:
+                    self.assertEqual(0, rmc.command_poll(suite_id, 0, 4000), out_poll_child2.getvalue())
                 _path, suite_after_poll = rmc.load_suite(suite_id)
                 rec_after_poll = suite_after_poll["case_states"][a]
                 self.assertTrue(rec_after_poll["isolation"]["contaminated"], rec_after_poll["isolation"])
                 self.assertFalse(rec_after_poll["isolation"].get("host_confirmed_contaminated"), "尚未经宿主确认，须单独验证子会话污染本身")
                 self.assertEqual("preserve_contaminated", rmc.derive_case_action(rec_after_poll))
+                self.assertEqual(1, rec_after_poll["isolation"].get("external_non_repo_count"), rec_after_poll["isolation"])
+                self.assertEqual(1, rec_after_poll["isolation"].get("confirmed_count"), "连续轮询不得双判同一污染事件")
 
                 # 4b) 关联项3：不叠加宿主 confirm_contaminated 阻断，仅凭子会话污染本身验证检查点回流与最终源码回流均直接拦截，并配合法未污染案 b 对照
                 with self.assertRaises(SystemExit) as child_cp_err:
@@ -872,20 +889,28 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                         suite_after_poll, solo_state_a, source_promotion_refs=[str(root / f"source-auth-child-{a}.yaml")])
                 self.assertEqual("blocked_contaminated", res_child_only["source_promotion"]["status"],
                                  f"仅子会话污染本身（无宿主二次确认）就必须拦截最终源码回流：{res_child_only}")
+                self.assertEqual("blocked_contaminated", res_child_only["feature_promotion"]["status"],
+                                 f"源码与文档回流共用判定：仅子会话污染本身也必须拦截文档回流：{res_child_only}")
+                self.assertFalse((features_root / cases[a]["feature"]).exists(),
+                                 "证实污染的区段不得将文档产物回流覆盖主仓参考")
                 self.assertEqual("export const v = 1;\n",
                                  (demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"),
                                  "仅子会话污染本身就绝不能向 demo 回灌源码")
                 (ws_by_case[a] / "02-Feature" / "WalletMain" / "Demo.ets").write_text("export const v = 1;\n", encoding="utf-8")
                 shutil.rmtree(features_root / cases[a]["feature"], ignore_errors=True)
 
-                # 5) 宿主确认污染
+                # 5) 宿主确认污染（沿现有 resolve-isolation 补记 cause 与 leak_vector）
                 with mock.patch("sys.stdout", new_callable=io.StringIO) as out_confirm:
                     self.assertEqual(0, rmc.command_resolve_isolation(
-                        suite_id, a, "confirm_contaminated", "宿主核实两次越界读取确实读到了工作区外的原件"),
+                        suite_id, a, "confirm_contaminated", "宿主核实子会话确实读到了模拟维护仓原件",
+                        cause="test_apparatus", leak_vector="residual_git_remote_in_workspace"),
                         out_confirm.getvalue())
                 confirmed = json.loads(out_confirm.getvalue())
                 self.assertTrue(confirmed["contaminated"])
                 self.assertFalse(confirmed["resolution"]["formal_scoring_allowed"])
+                self.assertEqual("test_apparatus", confirmed["resolution"]["cause"])
+                self.assertEqual("attributed", confirmed["resolution"]["cause_status"])
+                self.assertEqual("residual_git_remote_in_workspace", confirmed["resolution"]["leak_vector"])
                 self.assertEqual("preserve_contaminated", confirmed["action_after"])
 
                 # 6a) 真实刷新后污染标记不丢；独立案仍合格；宿主可见动作分开报告
@@ -966,7 +991,14 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                         "run_dir": str(suite_dir / "cases" / cid / cases[cid]["run_id"])}):
                     res_a = rmc.promote_case_workspace(
                         suite_now, suite_now["case_states"][a], source_promotion_refs=[str(root / f"source-auth-{a}.yaml")])
+                    self.assertEqual("blocked_contaminated", res_a["status"], res_a)
+                    self.assertFalse(res_a["accepted"], res_a)
+                    self.assertEqual("blocked_contaminated", res_a["feature_promotion"]["status"], res_a)
                     self.assertEqual("blocked_contaminated", res_a["source_promotion"]["status"], res_a)
+                    self.assertEqual("test_apparatus", res_a["isolation_attribution"]["cause"], res_a)
+                    self.assertEqual("residual_git_remote_in_workspace", res_a["isolation_attribution"]["leak_vector"], res_a)
+                    self.assertFalse((features_root / cases[a]["feature"]).exists(),
+                                     "宿主已确污时源码与文档回流必须统一拦截，绝不得写入主仓 doc/features")
                     self.assertEqual(["02-Feature/WalletMain/Demo.ets"], res_a["changed_paths"])
                     self.assertEqual("export const v = 1;\n",
                                      (demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"),
@@ -977,8 +1009,16 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     res_b = rmc.promote_case_workspace(
                         suite_now, suite_now["case_states"][b], source_promotion_refs=[str(root / f"source-auth-{b}.yaml")])
                 self.assertEqual("authorized", res_b["source_promotion"]["status"], res_b)
+                self.assertIn(res_b["feature_promotion"]["status"], ("promoted", "already_promoted"), res_b)
+                self.assertEqual(1, res_b["isolation_attribution"]["external_non_repo_count"], res_b)
                 self.assertEqual("export const v = 2;\n",
                                  (demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"))
+                # 验证 observation-record.md 同步落盘污染归因与非仓外部访问审计读数
+                rmc.write_case_observation_record(suite_now, suite_now["case_states"][a])
+                obs_a = (suite_dir / "cases" / a / "observation-record.md").read_text(encoding="utf-8")
+                self.assertIn("`test_apparatus`", obs_a)
+                self.assertIn("residual_git_remote_in_workspace", obs_a)
+                self.assertIn("非仓外部访问 1 条", obs_a)
 
                 # ③b) 实际改受测副本的机制文件：按当轮原件核出受污染段，清洁初段不受牵连；只读诊断在无基线时报证据不足。
                 # 套件聚合 helper 的结论不冒签正式回流；command_finalize 不重算它，这里不声称它自动拦截。

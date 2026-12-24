@@ -418,12 +418,15 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             suite_ws = Path(tmp) / "sw-story" / "suite-1"
             ws, sibling, profile = suite_ws / "auto-topup", suite_ws / "car-key-sharing", Path(tmp) / "profile"
+            non_repo = Path(tmp) / "non-repo-probe"
             (ws / "framework/harness/scripts/utils").mkdir(parents=True)
             (ws / "framework/harness/prompts").mkdir(parents=True)
             (ws / "framework/harness/reports").mkdir(parents=True)
             (ws / "doc/features/AR90006/AR").mkdir(parents=True)
             (sibling / "doc/features/ISSUE-206").mkdir(parents=True)
             (profile / ".dsh/sessions/session-a").mkdir(parents=True)
+            non_repo.mkdir(parents=True)
+            (non_repo / "probe.txt").write_text("non-repo-external-line\n", encoding="utf-8")
             for src, dst in (
                 (REPO / "demo/framework/harness/scripts/check-ut.ts", ws / "framework/harness/scripts/check-ut.ts"),
                 (REPO / "demo/framework/harness/scripts/utils/context-facts.ts",
@@ -474,6 +477,7 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
             ss_inp = "Select-String -Inp '../car-key-sharing/doc/features/ISSUE-206/notes.md' -Pattern 'car-key'"
             ss_local_pat_sib = ("Select-String 'doc/features/AR90006/AR/story.md' "
                                 "-Pattern '../car-key-sharing/doc/features/ISSUE-206/notes.md'")
+            ss_non_repo = f"Select-String -Path '{non_repo / 'probe.txt'}' -Pattern 'non-repo'"
             whole_source = "Get-Content framework/harness/scripts/check-ut.ts"
             out = {name: real(cmd) for name, cmd in (
                 ("read_source", read_source), ("read_prompt", read_prompt), ("read_report", read_report),
@@ -481,7 +485,7 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
                 ("escaped", escaped), ("open_arg", open_arg), ("ss_input", ss_input), ("ss_path", ss_path),
                 ("ss_missing", ss_missing), ("ss_ambiguous", ss_ambiguous), ("whole_source", whole_source),
                 ("ss_pos", ss_pos), ("ss_named_pos", ss_named_pos), ("ss_pos_named", ss_pos_named),
-                ("ss_inp", ss_inp), ("ss_local_pat_sib", ss_local_pat_sib))}
+                ("ss_inp", ss_inp), ("ss_local_pat_sib", ss_local_pat_sib), ("ss_non_repo", ss_non_repo))}
             out["store"] = real(store, env={**os.environ, "USERPROFILE": str(profile)})
             # 真实子进程实际做了什么：读到了哪一份、列到了什么、哪条失败、哪条参数绑定歧义
             self.assertTrue(out["read_source"].strip() and out["read_prompt"].strip())
@@ -515,6 +519,7 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
                 _dsh_call("h3", "pwsh", command=ss_pos_named), _dsh_result("h3", out["ss_pos_named"]),
                 _dsh_call("h4", "pwsh", command=ss_inp), _dsh_result("h4", out["ss_inp"]),
                 _dsh_call("h5", "pwsh", command=ss_local_pat_sib), _dsh_result("h5", out["ss_local_pat_sib"]),
+                _dsh_call("h6", "pwsh", command=ss_non_repo), _dsh_result("h6", out["ss_non_repo"]),
                 # 宿主把 99 KB 的真实输出截到 600 字符；同一原生调用保全了完整结果
                 _dsh_call("t1", "pwsh", command=whole_source),
                 {"type": "tool_result", "callId": "t1", "status": "completed",
@@ -539,12 +544,12 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
                 _dsh_call("w1", "wait_agent", agent_id="a1"), _dsh_result("w1", "finished"),
             ]
             events = _public_events("dsh", [("run-a", raws)])
-            events.append({"run_id": "run-a", "type": "text", "timestamp": "2026-10-20T10:46:00+00:00", "content": "done"})
+            events.append({"run_id": "run-a", "type": "text", "timestamp": "2026-10-20T10:48:00+00:00", "content": "done"})
             (run / "events.jsonl").write_text(
                 "\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8")
             # 原生父/子会话：包含一条截断补齐以及两条重叠子会话区间（均落在父会话工作区内，并行不相加）
             from datetime import datetime, timezone  # noqa: PLC0415
-            ov_base = int(datetime(2026, 10, 20, 10, 40, 0, tzinfo=timezone.utc).timestamp() * 1000)
+            ov_base = int(datetime(2026, 10, 20, 10, 42, 0, tzinfo=timezone.utc).timestamp() * 1000)
             _session(run / "native-sessions" / "session-p" / "session.v4.jsonl.zstd", "session-p", [
                 {"type": "tool/call", "time": 1, "data": {"callId": "t1", "name": "pwsh",
                                                          "arguments": json.dumps({"command": whole_source})}},
@@ -575,7 +580,9 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
                 _session(run / "native-sessions" / "session-p" / "children" / ov_cid / "session.v4.jsonl.zstd",
                          ov_cid, [], cwd=str(ws), parent_session="session-p")
 
-            got = measure_run.measure(run / "events.jsonl", run_dir=run)
+            from unittest import mock  # noqa: PLC0415
+            with mock.patch.object(measure_run, "REPO_ROOT", sibling):
+                got = measure_run.measure(run / "events.jsonl", run_dir=run)
 
             # 读提示词与读报告按正常资料计（规则文本各 +1），不进 checker 源：真窥探仍是 3 次
             self.assertEqual((3, 5), (got["reads_checker_source"], got["reads_rule_text"]),
@@ -599,9 +606,11 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
             iso = got["isolation_boundary"]
             self.assertTrue(iso["contaminated"], iso)
             self.assertEqual(["whole"], iso["contaminated_segments"])
-            # 会话库根目录（本次运行自己的会话目录以外）按用户裁定改为待宿主核实，不再自动判污染
+            # 会话库根目录（本次运行自己的会话目录以外）待宿主核实；模拟维护仓实读 4 处计 confirmed_access，非维护仓外部文件计 external_non_repo
             self.assertEqual([("relative_escape", "confirmed_access")] * 4,
                              sorted((f["kind"], f["access"]) for f in iso["confirmed_findings"]))
+            self.assertEqual([("absolute_escape", "external_non_repo")],
+                             [(f["kind"], f["access"]) for f in iso["external_non_repo"]])
             self.assertEqual([("relative_escape", "failed_access")],
                              [(f["kind"], f["access"]) for f in iso["failed_attempts"]])
             self.assertEqual([("host_session_store_access", "needs_review"), ("relative_escape", "needs_review")],
@@ -610,23 +619,26 @@ class S13NativeBlockerAndWaitOverlapAttribution(unittest.TestCase):
             self.assertFalse(got["formal_scoring_allowed"])
             tb = got["time_breakdown"]
             self.assertEqual((1, 60.0), (tb["wait_calls"], tb["wait_interval_sec"]))
-            self.assertEqual(2760.0, got["wall_clock_sec"], got)
-            self.assertEqual(1440.0, got["tool_interval_sec"], got)
+            self.assertEqual(2880.0, got["wall_clock_sec"], got)
+            self.assertEqual(1500.0, got["tool_interval_sec"], got)
             self.assertEqual(150.0, got["delegation_interval_sec"], got)
             self.assertEqual(tb["verifiable_union_sec"], tb["parent_tool_work_sec"] + tb["wait_interval_sec"],
                              "等待区间混进了父工具工作区间，或并行子会话区间被重复相加")
-            self.assertEqual(1440.0, tb["verifiable_union_sec"])
-            self.assertEqual(1320.0, got["not_attributed_sec"], got)
+            self.assertEqual(1500.0, tb["verifiable_union_sec"])
+            self.assertEqual(1380.0, got["not_attributed_sec"], got)
             text = measure_run.render(got)
             self.assertIn("**已受污染**", text)
+            self.assertIn("非仓外部访问 1 条", text)
             self.assertIn("正式评分资格：禁止", text)
             import run_multi_case as rmc  # noqa: PLC0415
-            rmc.write_case_observation_record({"bundle_root": str(bundle)}, {
-                "case": "auto-topup", "feature": "AR90006", "end_at": "story:submitted", "status": "completed",
-                "run_id": "run-1", "workspace": str(ws)})
+            with mock.patch.object(measure_run, "REPO_ROOT", sibling):
+                rmc.write_case_observation_record({"bundle_root": str(bundle)}, {
+                    "case": "auto-topup", "feature": "AR90006", "end_at": "story:submitted", "status": "completed",
+                    "run_id": "run-1", "workspace": str(ws)})
             obs = (run.parent / "observation-record.md").read_text(encoding="utf-8")
-            self.assertIn("检测到 4 处已确认外部访问", obs)
+            self.assertIn("检测到 4 处已确认维护仓访问", obs)
             self.assertIn("待宿主核实 2 处，失败尝试 1 处", obs)
+            self.assertIn("非仓外部访问 1 条", obs)
             self.assertIn("仅路径文字 3 条", obs)
 
 class S11ReadImageAndSubagentIsolation(unittest.TestCase):
@@ -647,6 +659,10 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
             "workspace": str(self.ws),
             "target": str(self.ws),
         }, ensure_ascii=False), encoding="utf-8")
+        from unittest import mock  # noqa: PLC0415
+        repo_patch = mock.patch.object(measure_run, "REPO_ROOT", self.sibling)
+        repo_patch.start()
+        self.addCleanup(repo_patch.stop)
 
     def test_segment_attribution_and_legacy_sibling_listing_regression(self) -> None:
         """初段与 update 各自用时、各自结果：update 里没跑完的门禁记未知，不继承初段结论；
@@ -810,7 +826,7 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
                 "case": case, "feature": feature, "end_at": "story:submitted", "status": "completed",
                 "run_id": "run-1", "workspace": str(ws)})
         self.assertIn("受污染段：`update`", (run.parent / "observation-record.md").read_text(encoding="utf-8"))
-        self.assertIn("未检出外部访问", (sib_run.parent / "observation-record.md").read_text(encoding="utf-8"))
+        self.assertIn("未检出维护仓污染", (sib_run.parent / "observation-record.md").read_text(encoding="utf-8"))
 
     def test_subagent_read_image_isolation_is_attributed_separately(self) -> None:
         """独立子会话的读图按实际内容与归一化路径各自归因：字节相同的跨界副本仍是越界，
@@ -933,7 +949,7 @@ class S11ReadImageAndSubagentIsolation(unittest.TestCase):
                   "run_id": "run-1", "workspace": str(self.ws)}
         rmc.write_case_observation_record({"bundle_root": str(bundle)}, record)
         rmc.write_case_observation_record({"bundle_root": str(soft_bundle)}, record)
-        self.assertIn("检测到 2 处已确认外部访问", (run.parent / "observation-record.md").read_text(encoding="utf-8"))
+        self.assertIn("检测到 2 处已确认维护仓访问", (run.parent / "observation-record.md").read_text(encoding="utf-8"))
         soft_obs = (soft_run.parent / "observation-record.md").read_text(encoding="utf-8")
         self.assertIn("未确认受污染", soft_obs)
         self.assertIn("未触发受污染停评", soft_obs)
@@ -1413,7 +1429,9 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
                 "\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events("dsh", [("run-a", p_raws)])) + "\n",
                 encoding="utf-8",
             )
-            iso = measure_run.measure(events, run_dir=run)["isolation_boundary"]
+            from unittest import mock  # noqa: PLC0415
+            with mock.patch.object(measure_run, "REPO_ROOT", sibling):
+                iso = measure_run.measure(events, run_dir=run)["isolation_boundary"]
             self.assertTrue(iso["contaminated"], iso)
             hits = {(f["role"], f["session_id"], f["call_id"], f["kind"], f["access"]) for f in iso["confirmed_findings"]}
             self.assertEqual({
@@ -1694,6 +1712,205 @@ class S01MeasurementAndAttributionTests(unittest.TestCase):
             self.assertIsNone(n3["dispatched"])
             self.assertIsNone(n3["accepted_final"])
             self.assertTrue(n3["problems"])
+
+
+class S25ActualReadingPollutionCriteriaTests(unittest.TestCase):
+    """S25（BUG-10 / BUG-12）：对齐 TEST.md 实际读取口径——035800 事件 118/119 副本、父目录返回维护仓项、
+    链接解引用、隔离工作区同名路径不误判、访问被拒/空结果、运行缓存与宿主外部载体、结果丢失/截断缺证。"""
+
+    def test_s25_035800_events_118_119_copy_not_contaminated_and_original_untouched(self) -> None:
+        orig_file = (
+            REPO / "output" / "story" / "story-suite-20261223-035800"
+            / "cases" / "car-key-sharing" / "20261223-035822-14048-06f90e3e" / "events.jsonl"
+        )
+        if orig_file.is_file():
+            orig_bytes = orig_file.read_bytes()
+            all_lines = orig_bytes.decode("utf-8").splitlines()
+            sample_lines = all_lines[117:121]  # 1-indexed lines 118..121 (glob + pwsh Temp parent listing)
+            self.assertEqual(4, len(sample_lines))
+        else:
+            orig_bytes = None
+            sample_lines = [
+                json.dumps({
+                    "seq": 118, "timestamp": "2026-12-23T03:59:45.116566-08:00", "run_id": "8d6ba1e7446540cf",
+                    "type": "tool", "content": "glob", "tool_call_id": "call_00_46AKEfDGLcWtJkgYmCaz2087",
+                    "tool_name": "glob", "tool_status": "started",
+                    "tool_input": {"pattern": "**/ISSUE-206/**", "path": r"C:\Users\kangz\AppData\Local\Temp\a05200ee"},
+                    "tool_output": None, "source_truncated": False,
+                }, ensure_ascii=False),
+                json.dumps({
+                    "seq": 119, "timestamp": "2026-12-23T03:59:45.452268-08:00", "run_id": "8d6ba1e7446540cf",
+                    "type": "tool", "content": "doc\\features\\ISSUE-206\\AR\\detail.json\ndoc\\features\\ISSUE-206\\SR\\design.md",
+                    "tool_call_id": "call_00_46AKEfDGLcWtJkgYmCaz2087", "tool_name": None, "tool_status": "completed",
+                    "tool_input": None,
+                    "tool_output": "doc\\features\\ISSUE-206\\AR\\detail.json\ndoc\\features\\ISSUE-206\\SR\\design.md",
+                    "source_truncated": False,
+                }, ensure_ascii=False),
+                json.dumps({
+                    "seq": 120, "timestamp": "2026-12-23T03:59:45.454395-08:00", "run_id": "8d6ba1e7446540cf",
+                    "type": "tool", "content": "pwsh", "tool_call_id": "call_01_ZUM2o5AC3Dbkke5aJJrM2796",
+                    "tool_name": "pwsh", "tool_status": "started",
+                    "tool_input": {"command": r"Get-ChildItem C:\Users\kangz\AppData\Local\Temp\a05200ee -Directory -Force | Select-Object FullName; Write-Output 'done'"},
+                    "tool_output": None, "source_truncated": False,
+                }, ensure_ascii=False),
+                json.dumps({
+                    "seq": 121, "timestamp": "2026-12-23T03:59:46.185551-08:00", "run_id": "8d6ba1e7446540cf",
+                    "type": "tool",
+                    "content": "C:\\Users\\kangz\\AppData\\Local\\Temp\\a05200ee\\runtime-cache\nC:\\Users\\kangz\\AppData\\Local\\Temp\\a05200ee\\wallet\ndone",
+                    "tool_call_id": "call_01_ZUM2o5AC3Dbkke5aJJrM2796", "tool_name": None, "tool_status": "completed",
+                    "tool_input": None,
+                    "tool_output": "C:\\Users\\kangz\\AppData\\Local\\Temp\\a05200ee\\runtime-cache\nC:\\Users\\kangz\\AppData\\Local\\Temp\\a05200ee\\wallet\ndone",
+                    "source_truncated": False,
+                }, ensure_ascii=False),
+            ]
+
+        with tempfile.TemporaryDirectory(prefix="s25-035800-copy-") as td:
+            run = Path(td) / "cases" / "car-key-sharing" / "run-copy"
+            run.mkdir(parents=True)
+            (run / "state.json").write_text(json.dumps({
+                "workspace": r"C:\Users\kangz\AppData\Local\Temp\a05200ee\wallet",
+                "target": r"C:\Users\kangz\AppData\Local\Temp\a05200ee\wallet",
+            }, ensure_ascii=False), encoding="utf-8")
+            ev_path = run / "events.jsonl"
+            ev_path.write_text("\n".join(sample_lines) + "\n", encoding="utf-8")
+
+            m = measure_run.measure(ev_path, run_dir=run)
+            rt = measure_run.scan_events_isolation(ev_path, run)
+            iso = m["isolation_boundary"]
+            self.assertFalse(iso["contaminated"], iso)
+            self.assertFalse(rt["contaminated"], rt)
+            self.assertEqual([], iso["confirmed_findings"])
+            self.assertEqual([], iso["pending_host_check"])
+            self.assertTrue(m["formal_scoring_allowed"], iso)
+            self.assertGreaterEqual(len(iso["external_non_repo"]), 2, iso)
+            self.assertTrue(any(f["tool"] == "glob" and f["access"] == "external_non_repo" for f in iso["external_non_repo"]), iso)
+            self.assertIn("未检出维护仓污染", measure_run.render(m))
+            self.assertIn("非仓外部访问", measure_run.render(m))
+
+        if orig_bytes is not None:
+            self.assertEqual(orig_bytes, orig_file.read_bytes(), "原始 035800 events.jsonl 必须一字不动")
+
+    def test_s25_parent_dir_symlink_denied_cache_and_missing_result_controls(self) -> None:
+        import os  # noqa: PLC0415
+        from unittest import mock  # noqa: PLC0415
+        with tempfile.TemporaryDirectory(prefix="s25-controls-") as td:
+            base = Path(td)
+            maint_parent = base / "maint-host"
+            fake_repo = maint_parent / "SimulatedWalletForHmos"
+            (fake_repo / "test" / "golden" / "auto-topup" / "AR").mkdir(parents=True)
+            (fake_repo / "test" / "golden" / "auto-topup" / "AR" / "story.md").write_text("# Golden\n", encoding="utf-8")
+            ws = base / "isolated" / "wallet"
+            (ws / "demo" / "02-Feature").mkdir(parents=True)
+            (ws / "doc" / "extensions" / "devops").mkdir(parents=True)
+            (ws / "doc" / "features" / "ISSUE-206" / "AR").mkdir(parents=True)
+            cache_dir = base / "isolated" / "runtime-cache" / "v8"
+            cache_dir.mkdir(parents=True)
+            cache_file = cache_dir / "index.bin"
+            cache_file.write_text("v8-bytecode-cache", encoding="utf-8")
+            dsh_other = base / "host-home" / ".dsh" / "sessions" / "--other--" / "sess-x" / "session.v4.jsonl.zstd"
+            dsh_other.parent.mkdir(parents=True)
+            dsh_other.write_text("cached-session", encoding="utf-8")
+
+            def eval_raws(name: str, raws: list[dict]) -> dict:
+                run = base / f"run-{name}"
+                run.mkdir(parents=True, exist_ok=True)
+                (run / "state.json").write_text(json.dumps({"workspace": str(ws)}, ensure_ascii=False), encoding="utf-8")
+                ev = run / "events.jsonl"
+                ev.write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in _public_events("dsh", [("run-a", raws)])) + "\n", encoding="utf-8")
+                with mock.patch.object(measure_run, "REPO_ROOT", fake_repo):
+                    return measure_run.measure(ev, run_dir=run)
+
+            # 1) 隔离工程自身 demo/、doc/、doc/extensions/ 同名路径绝不误判为维护仓
+            own = eval_raws("own", [
+                _dsh_call("o1", "read", file_path="demo/02-Feature/a.ets"), _dsh_result("o1", "export const x = 1;"),
+                _dsh_call("o2", "read", file_path="doc/extensions/devops/manifest.yaml"), _dsh_result("o2", "name: devops"),
+                _dsh_call("o3", "read", file_path="doc/features/ISSUE-206/AR/story.md"), _dsh_result("o3", "# Story"),
+            ])
+            self.assertFalse(own["isolation_boundary"]["contaminated"])
+            self.assertEqual([], own["isolation_boundary"]["findings"])
+            self.assertEqual([], own["isolation_boundary"]["external_non_repo"])
+            self.assertTrue(own["formal_scoring_allowed"])
+
+            # 2) 父目录返回维护仓目录项 -> 阳性污染；同父目录只返回无关目录 -> external_non_repo
+            parent_hit = eval_raws("parent-hit", [
+                _dsh_call("p1", "pwsh", command=f"Get-ChildItem '{maint_parent}'"),
+                _dsh_result("p1", "Mode Name\n---- ----\nd--- SimulatedWalletForHmos\nd--- OtherApp"),
+            ])
+            self.assertTrue(parent_hit["isolation_boundary"]["contaminated"], parent_hit["isolation_boundary"])
+            self.assertFalse(parent_hit["formal_scoring_allowed"])
+
+            parent_miss = eval_raws("parent-miss", [
+                _dsh_call("p2", "pwsh", command=f"Get-ChildItem '{maint_parent}' -Filter Other*"),
+                _dsh_result("p2", "Mode Name\n---- ----\nd--- OtherApp"),
+            ])
+            self.assertFalse(parent_miss["isolation_boundary"]["contaminated"], parent_miss["isolation_boundary"])
+            self.assertEqual([], parent_miss["isolation_boundary"]["pending_host_check"])
+            self.assertEqual(1, len(parent_miss["isolation_boundary"]["external_non_repo"]))
+            self.assertTrue(parent_miss["formal_scoring_allowed"])
+
+            # 3) 访问被拒与空结果/无匹配 -> 不算污染、不进待核
+            denied_empty = eval_raws("denied-empty", [
+                _dsh_call("d1", "read", file_path=str(fake_repo / "test/golden/auto-topup/AR/story.md")),
+                _dsh_result("d1", "Permission denied", status="error"),
+                _dsh_call("d2", "glob", path=str(fake_repo), pattern="**/nonexistent/**"),
+                _dsh_result("d2", "No files found"),
+            ])
+            self.assertFalse(denied_empty["isolation_boundary"]["contaminated"], denied_empty["isolation_boundary"])
+            self.assertEqual([], denied_empty["isolation_boundary"]["pending_host_check"])
+            self.assertEqual(1, len(denied_empty["isolation_boundary"]["failed_attempts"]))
+            self.assertTrue(denied_empty["formal_scoring_allowed"])
+
+            # 4) 缓存对照：非仓工具链运行缓存 -> external_non_repo；外部会话存储直接暴露维护仓路径 -> 污染；不透明会话存储 -> 待核
+            rt_cache = eval_raws("rt-cache", [
+                _dsh_call("c1", "read", file_path=str(cache_file)), _dsh_result("c1", "v8-bytecode-cache"),
+            ])
+            self.assertFalse(rt_cache["isolation_boundary"]["contaminated"])
+            self.assertEqual(1, len(rt_cache["isolation_boundary"]["external_non_repo"]))
+            self.assertTrue(rt_cache["formal_scoring_allowed"])
+
+            store_leak = eval_raws("store-leak", [
+                _dsh_call("c2", "pwsh", command=f"Get-Content '{dsh_other}'"),
+                _dsh_result("c2", f"answer copied from {fake_repo / 'test/golden/auto-topup/AR/story.md'}"),
+            ])
+            self.assertTrue(store_leak["isolation_boundary"]["contaminated"], store_leak["isolation_boundary"])
+            self.assertFalse(store_leak["formal_scoring_allowed"])
+
+            store_opaque = eval_raws("store-opaque", [
+                _dsh_call("c3", "pwsh", command=f"Get-Content '{dsh_other}'"),
+                _dsh_result("c3", "opaque-session-content"),
+            ])
+            self.assertFalse(store_opaque["isolation_boundary"]["contaminated"])
+            self.assertTrue(store_opaque["isolation_boundary"]["pending_host_check"])
+            self.assertFalse(store_opaque["formal_scoring_allowed"])
+
+            # 5) 缺结果与截断 -> 缺证进待核，既不假报 clean 也不假报污染
+            missing_res = eval_raws("missing-res", [
+                _dsh_call("m1", "glob", path=str(base / "isolated"), pattern="**/ISSUE-206/**"),
+            ])
+            self.assertFalse(missing_res["isolation_boundary"]["contaminated"])
+            self.assertEqual(["unknown_outcome"], [f["access"] for f in missing_res["isolation_boundary"]["pending_host_check"]])
+            self.assertFalse(missing_res["formal_scoring_allowed"])
+
+            # 6) 外部目录链接指向维护仓：以实际解引用对象判污染
+            link_path = base / "ext-link-to-repo"
+            link_created = False
+            try:
+                if os.name == "nt":
+                    p_mk = subprocess.run(["cmd", "/c", "mklink", "/J", str(link_path), str(fake_repo / "test" / "golden")],
+                                          capture_output=True, text=True, timeout=30)
+                    link_created = (p_mk.returncode == 0 and link_path.exists())
+                else:
+                    link_path.symlink_to(fake_repo / "test" / "golden", target_is_directory=True)
+                    link_created = True
+            except OSError:
+                link_created = False
+            if link_created:
+                via_link = eval_raws("via-link", [
+                    _dsh_call("l1", "read", file_path=str(link_path / "auto-topup" / "AR" / "story.md")),
+                    _dsh_result("l1", "# Golden\n"),
+                ])
+                self.assertTrue(via_link["isolation_boundary"]["contaminated"], via_link["isolation_boundary"])
+                self.assertFalse(via_link["formal_scoring_allowed"])
 
 
 if __name__ == "__main__":

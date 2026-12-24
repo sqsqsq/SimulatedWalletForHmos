@@ -1334,6 +1334,134 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             (root / "framework.local.json").write_text('{"probe":true}\n', encoding="utf8")
             self.assertNotEqual(before_ws, _tree_snapshot(root), "受保护文件 framework.local.json 的变化必须保持可见")
 
+    def test_s25_issue6_request_stability_issue7_readonly_and_status_readonly_cause_attribution(self) -> None:
+        """S25：实行为验证 #6（待配对实时工具事件不刷改 request.json 摘要）、#7（公开 --readonly --json 检视零清理）、
+        status 严格只读与 resolve-isolation 缺因留待核/归因继承。"""
+        from test_knowledge_task import consumer
+        from ext_workspace import git_init_excluding_framework
+
+        with tempfile.TemporaryDirectory(prefix="s25-up67-") as tmp:
+            root = Path(tmp) / "proj"
+            consumer(root)
+            git_init_excluding_framework(root)
+            harness = root / "framework" / "harness"
+            home = Path(tmp) / "host"
+            session = home / "projects" / "offline-s25.jsonl"
+            session.parent.mkdir(parents=True)
+            session.write_text(
+                json.dumps({
+                    "type": "user", "uuid": "u_s25", "sessionId": "offline-s25", "cwd": str(root),
+                    "timestamp": "2026-12-24T01:00:00Z",
+                    "message": {"role": "user", "content": "开发 AR-S25-CHECK 测试单，只改一处说明"},
+                }, ensure_ascii=False) + "\n",
+                encoding="utf8",
+            )
+            env = {**os.environ, "CLAUDE_CONFIG_DIR": str(home)}
+            prep_js = (
+                "const [projectRoot, sessionRef] = process.argv.slice(1);"
+                "const frameworkRoot = projectRoot + '/framework';"
+                "const auto = require('./scripts/utils/automatic-request.ts');"
+                "(async () => {"
+                "  const p = await auto.prepareDesignRequestWithSource({ projectRoot, frameworkRoot, blueprintId: 'AR-S25-CHECK', sessionRef, fixedScale: 'trivial', designIntent: { user_id: 'u_s25', publication: 'none' } });"
+                "  console.log(JSON.stringify({ requestFile: p.requestFile }));"
+                "})();"
+            )
+            r1 = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e", prep_js, str(root), f"{session}#u_s25"],
+                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, r1.returncode, r1.stdout + r1.stderr)
+            req_path = Path(json.loads(r1.stdout.strip().splitlines()[-1])["requestFile"])
+            # 第二次稳态调用固定基线字节（首建后复调）
+            r1b = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e", prep_js, str(root), f"{session}#u_s25"],
+                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, r1b.returncode, r1b.stdout + r1b.stderr)
+            req_bytes_1 = req_path.read_bytes()
+            req_json_1 = json.loads(req_bytes_1.decode("utf8"))
+            self.assertNotIn("source_results", req_json_1.get("intake_context") or {}, "Issue #6：request.json 不得持久化易变 source_results")
+
+            # 模拟 attended --next 期间原生会话新增待配对工具调用（未返回结果），重跑同请求不得刷改 request.json 字节
+            with session.open("a", encoding="utf8") as fh:
+                fh.write(json.dumps({
+                    "type": "assistant", "uuid": "a_pending_next", "sessionId": "offline-s25", "cwd": str(root),
+                    "timestamp": "2026-12-24T01:00:05Z",
+                    "message": {"role": "assistant", "content": [
+                        {"type": "tool_use", "id": "tu_next_1", "name": "pwsh", "input": {"command": "npm run goal -- --next"}}
+                    ]},
+                }, ensure_ascii=False) + "\n")
+            r2 = subprocess.run(
+                ["node", "-r", "ts-node/register/transpile-only", "-e", prep_js, str(root), f"{session}#u_s25"],
+                cwd=str(harness), env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, r2.returncode, r2.stdout + r2.stderr)
+            self.assertEqual(req_bytes_1, req_path.read_bytes(), "Issue #6：待配对实时工具事件不得改变已签 request.json 字节")
+            self.assertNotIn("source_results", json.loads(req_path.read_text(encoding="utf8")).get("intake_context") or {})
+
+            # Issue #7：公开 --readonly --json 检视对残留目录零清理，且与安装声明一致
+            leftover = root / "doc" / "extensions" / ".extension-install" / "leftover-s25" / "keep.txt"
+            leftover.parent.mkdir(parents=True, exist_ok=True)
+            leftover.write_text("keep-s25", encoding="utf8")
+            npm_bin = "npm.cmd" if sys.platform == "win32" else "npm"
+            insp = subprocess.run(
+                [npm_bin, "--prefix", str(harness), "run", "--silent", "extension", "--",
+                 "inspect", "devops", "--project-root", str(root), "--readonly", "--json"],
+                cwd=str(root), capture_output=True, text=True, encoding="utf8", timeout=80,
+            )
+            self.assertEqual(0, insp.returncode, insp.stdout + insp.stderr)
+            insp_doc = json.loads(insp.stdout)
+            self.assertEqual("inspect", insp_doc.get("action"))
+            self.assertEqual([], insp_doc.get("cleaned"))
+            self.assertEqual("keep-s25", leftover.read_text(encoding="utf8"), "Issue #7：--readonly 检视必须零清理残留文件")
+
+            # status 严格只读 + resolve-isolation 缺因留待核（unknown）且确认收到不清除污染
+            suites_dir = Path(tmp) / "suites"
+            sid = "suite-s25-ro"
+            sdir = suites_dir / sid
+            sdir.mkdir(parents=True)
+            suite_file = sdir / "suite.json"
+            suite_file.write_text(json.dumps({
+                "suite_id": sid, "status": "running", "bundle_root": str(sdir), "jobs": 1, "scheduler": {},
+                "case_states": {
+                    "car-key-sharing": {
+                        "case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "r-s25",
+                        "status": rmc.WAITING_STATUS, "end_at": "delivery", "effective_end_at": "delivery",
+                        "isolation": {"run_id": "r-s25", "contaminated": True, "contaminated_segments": ["whole"],
+                                      "confirmed_count": 1, "pending_host_check": [], "pending_host_check_count": 0},
+                    },
+                },
+                "events": [],
+            }, ensure_ascii=False, indent=2), encoding="utf8")
+            before_suite = suite_file.read_bytes()
+            buf_st = io.StringIO()
+            with mock.patch.dict(os.environ, {
+                    rc.run_layout.RUN_BUNDLE_ENV: str(sdir),
+                    rc.run_layout.BUNDLE_ALLOWED_ROOT_ENV: str(suites_dir),
+                }), \
+                    mock.patch.object(rmc, "SUITES_ROOT", suites_dir), \
+                    mock.patch.object(rmc, "OUT_ROOT", suites_dir), \
+                    contextlib.redirect_stdout(buf_st):
+                self.assertEqual(0, rmc.command_status(sid))
+            self.assertEqual(before_suite, suite_file.read_bytes(), "status 必须严格只读不改写 suite.json")
+            self.assertTrue(json.loads(buf_st.getvalue()).get("read_only"))
+
+            buf_ack = io.StringIO()
+            with mock.patch.dict(os.environ, {
+                    rc.run_layout.RUN_BUNDLE_ENV: str(sdir),
+                    rc.run_layout.BUNDLE_ALLOWED_ROOT_ENV: str(suites_dir),
+                }), \
+                    mock.patch.object(rmc, "SUITES_ROOT", suites_dir), \
+                    mock.patch.object(rmc, "OUT_ROOT", suites_dir), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    contextlib.redirect_stdout(buf_ack):
+                self.assertEqual(0, rmc.command_resolve_isolation(
+                    sid, "car-key-sharing", "acknowledge_contaminated", "保全现场待后续核查泄露通道"))
+            ack_doc = json.loads(buf_ack.getvalue())
+            self.assertTrue(ack_doc["contaminated"], "acknowledge_contaminated 不得清除污染")
+            self.assertEqual("unknown", ack_doc["resolution"]["cause"])
+            self.assertEqual("pending_attribution", ack_doc["resolution"]["cause_status"])
+
 
 if __name__ == "__main__":
     unittest.main()
