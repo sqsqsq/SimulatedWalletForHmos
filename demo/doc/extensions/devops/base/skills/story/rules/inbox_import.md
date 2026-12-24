@@ -42,9 +42,9 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> [--request-file "<原请求>"] [--session-ref "<起始引用>"] --data '{"operation":"inventory"}' --json
 ```
 
-   独立更新在 `--data` 中加 `"mode":"update"`。AR 系统单仅在尚无同轮已核批次回执时由脚本内部单次取件并复用回执（绝不二次拉取）；非 AR 本地单严格只读、零联网且不创建空 `inbox/` 或额外状态文件。回件 `confirmation_handoff` 直接返回 `user_prompt`（含盘点结论、两项编号选项与推荐行）、`options`、`recommend`、`inbox_rel`、`receipt_path` 与仅带定位、不含 `decision` 的 `next_import_args`。
+   独立更新在 `--data` 中加 `"mode":"update"`。AR 系统单仅在尚无同轮已核批次回执时由脚本内部单次取件并复用回执（绝不二次拉取）；非 AR 本地单零联网且不创建空 `inbox/`。回件 `confirmation_handoff` 直接返回 `user_prompt`（含盘点结论、两项编号选项与推荐行）、`options`、`recommend`、`inbox_rel`、`receipt_path` 与不含 `decision` 的 `next_import_args`。
 
-2. **向用户展示一次三段式问答并停等回复**（宿主有确认组件优先用组件，无组件原样展示 `user_prompt`，不暴露内部命令、路径或判据名）。当发起原话仅提单号、名称与开发动作、尚未限定材料范围时，展示问答并结束当前回合等待用户回复即完成本步；用户答 `1`/`2`、选项文字或含义清楚的自然语言同等有效，未答先停等，答稍后保留现场。
+2. **向用户展示一次三段式问答**（宿主有确认组件优先用组件，无组件原样展示 `user_prompt`，不暴露内部命令、路径或判据名）。用户答 `1`/`2`、选项文字或含义清楚的自然语言同等有效；未答先停等，答稍后保留现场。
 
 3. **按明确 `decision` 执行导入**：
    - 用户选 1 / 答“已放入”：先预览新增人工件，将新增键写入 `<单目录>/inbox/.classify.json`（相对 `inbox/` 的完整 POSIX 路径，不含 `inbox/` 前缀，保留其他有效选择）：
@@ -56,20 +56,18 @@ node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --featur
 }
 ```
 
-     然后沿 `next_import_args` 附加 `decision` 执行导入（导入时重扫本轮实际文件，允许空箱盘点后新增；确实未见新件时报告实际 `<inbox_rel>/` 与缺口）：
+     然后沿 `next_import_args` 附加 `decision` 执行导入（新增件可晚于盘点；确实未见新件时报告实际 `<inbox_rel>/` 与缺口）：
 
 ```text
 node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> [--request-file "<原请求>"] [--session-ref "<起始引用>"] [--receipt "<回执路径>"] --data '{"decision":{"basis":"reply","choice":"added","quote":"<用户原话>"}}' --json
 ```
 
    - 用户选 2 / 答“现有材料就是全部 / 不补”：沿同一 `next_import_args` 传 `{"decision":{"basis":"reply","choice":"no_supplement","quote":"<用户原话>"}}`（不再等新件，问前已有待处理件仍须处理，有效直放原稿与系统件自动保留）。
-   - 发起原话**本身已明确限定材料范围**（免补问直通）：
-     - 限定现有全部材料：传 `{"decision":{"basis":"origin","choice":"use_current","quote":"<限定范围的原话子句>"}}`（仅引用限定范围的子句，严禁把发起开发的整句或仅提单号的原话填入 `quote`）。
-     - 限定部分子集或用途分流：传 `{"decision":{"basis":"origin","choice":"subset","quote":"<限定子集的原话>"}}` 并同时在 `--data` 中提供对应的非空选件/覆盖/排除项（同名冲突只问歧义，用 `direct:`/`local:`/`system:` 明确来源键）。
+   - 发起原话已明确限定材料范围（免补问直通）：传 `{"decision":{"basis":"origin","choice":"use_current"|"subset","quote":"<原句>"}}`。
    - 需要非默认用途、明确排除或图片处置差异时，与 `decision` 合并在同一 `--data` 对象中（例如 `{"decision":{"basis":"reply","choice":"subset","quote":"<原话>"},"overrides":[{"path":"参考.md","usage":"publication_only"}],"excluded":["旧稿.md"]}`）。
    - **仅整理收件箱**（非当轮开发/更新确认）：不传 `--session-ref` 与 `decision`，运行 `import --feature <原单> --json`；未传有效 `decision` 绝不形成或刷新 `notes.source_selection`。
 
-明确以新件替代收件箱中的旧原件后，才执行撤出命令将其移至 `.backups/local/inbox/` 并移除该键（保留历史版本与其他分类，不自动变更正式采用结论）；`--scope` 仅用于将已导入登记项物化为正式范围条目或来源信封，不能用于确认选材，且 `--preview` / `--data`（含 `inventory`） / `--retire` / `--meeting-corrections` / `--scope` 彼此互斥，禁止组合传入：
+明确以新件替代收件箱中的旧原件后，才执行撤出命令将其移至 `.backups/local/inbox/` 并移除该键（保留历史版本与其他分类，不自动变更正式采用结论）：
 
 ```text
 node "<ext>/devops/base/skills/story/scripts/core/story-cli.mjs" import --feature <原单> --retire "<相对inbox的POSIX键>" --json

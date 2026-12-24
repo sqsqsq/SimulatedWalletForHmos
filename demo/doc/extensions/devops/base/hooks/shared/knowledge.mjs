@@ -245,17 +245,11 @@ function parseConstraintFile(body, fm, rel, bad) {
   // 子项并成一行）；其余顶层项是整域通则。送到判断骨架与审查任务书，读它的是判命中的作者与审查者。
   const noteOf = new Map();
   const general = [];
-  const notesAt = body.match(/^(#+)\s*落法附注\s*$/m);
+  const notesAt = body.match(/^#+\s*落法附注\s*$/m);
   if (notesAt) {
-    const notesLevel = notesAt[1].length;
     let append = null;
     for (const line of lines(body.slice(notesAt.index + notesAt[0].length))) {
-      const hm = /^(#+)\s/.exec(line);
-      if (hm) {
-        if (hm[1].length <= notesLevel) break;
-        append = null;
-        continue;
-      }
+      if (/^#+\s/.test(line)) break;
       if (!line.trim()) continue;
       const item = line.match(/^-\s+(.*)$/);
       if (!item) { if (append) append(line.trim().replace(/^[-*]\s+/, '')); continue; }
@@ -552,91 +546,6 @@ function knowledgeRegistrations(projectRoot) {
     return readBizKnowledgeManifest(projectRoot, root, bizManifest);
   }
   fail(`${relDisplay(projectRoot, manifestPath)}：不支持当前根清单格式——业务知识唯一真源为 devops/knowledge/manifest.yaml，请先运行 story adapt 迁移`);
-}
-
-/** 纯内存解析单份知识文本（零读盘，复用条目/分篇/分面语义、完整 H1–H6 标题层级与末尾例外/附注定位）。 */
-export function parseKnowledgeText(text, rel = '', projectRoot = null) {
-  const raw = String(text ?? '').replace(/^\uFEFF/, '');
-  const { frontmatter, body } = splitFrontmatter(raw);
-  const issues = [];
-  let fm;
-  try { fm = frontmatter ? frontmatterOf(frontmatter, projectRoot) : null; }
-  catch (error) {
-    return { ok: false, error: String(error?.message ?? error), headings: [], entries: [], units: [], tail_exceptions: [], issues: [String(error?.message ?? error)] };
-  }
-  const headings = [];
-  let inFence = false;
-  let fenceChar = '';
-  for (const line of lines(body)) {
-    const trimmed = line.trim();
-    const fence = /^(`{3,}|~{3,})/.exec(trimmed);
-    if (fence) {
-      if (!inFence) { inFence = true; fenceChar = fence[1][0]; }
-      else if (trimmed.startsWith(fenceChar.repeat(3))) { inFence = false; fenceChar = ''; }
-      continue;
-    }
-    if (inFence) continue;
-    const hm = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(trimmed);
-    if (hm) headings.push({ level: hm[1].length, text: hm[2].trim() });
-  }
-  if (!fm) {
-    return { ok: false, error: '缺少 YAML frontmatter', headings, entries: [], units: [], tail_exceptions: [], issues: ['缺少 YAML frontmatter'] };
-  }
-  const kind = fmText(fm.kind), form = fmText(fm.form), name = fmText(fm.name);
-  const appliesWhen = typeof fm.applies_when === 'string' ? fm.applies_when.trim() : '';
-  if (!KNOWLEDGE_KINDS.includes(kind)) issues.push(`${rel} kind 缺失或不支持 ${kind}`);
-  if (KNOWLEDGE_KINDS.includes(kind) && !FORMS[kind].includes(form)) issues.push(`${rel} kind/form 不匹配 ${kind}/${form}`);
-  let entries = [];
-  let units = [];
-  let generalNotes = [];
-  let roles = [];
-  if (!issues.length) {
-    try {
-      if (kind === 'constraints') {
-        const parsed = parseConstraintFile(body, fm, rel, issues);
-        entries = parsed.entries.map(e => ({
-          id: e.id, force: e.force, constraint: e.constraint, when: e.when,
-          reviewAction: e.reviewAction, executors: e.executors, note: e.note || '',
-        }));
-        units = entries.map(e => e.id);
-        generalNotes = parsed.general ?? [];
-      } else if (kind === 'patterns') {
-        const parsed = parsePatternFile(body, fm, rel, issues);
-        units = parsed.units ?? [];
-        roles = parsed.roles ?? [];
-      } else {
-        const parsed = parseFactFile(body, fm, rel, form, issues);
-        units = parsed.units ?? [];
-      }
-    } catch (error) {
-      issues.push(String(error?.message ?? error));
-    }
-  }
-  const tailRe = /(?:落法附注|附注|例外|不该用|反模式|边界|豁免|禁忌|注意)/;
-  const tailHeadings = headings.filter(h => tailRe.test(h.text)).map(h => h.text);
-  const tailExceptions = [
-    ...entries.filter(e => e.note).map(e => ({ anchor: '落法附注', item: e.id, summary: e.note })),
-    ...generalNotes.map(g => ({ anchor: '落法附注', item: null, summary: g })),
-  ];
-  for (const th of tailHeadings) {
-    if (!tailExceptions.some(t => t.anchor === th)) {
-      tailExceptions.push({ anchor: th, item: null, summary: `见「#${th}」节` });
-    }
-  }
-  return {
-    ok: issues.length === 0,
-    name: name || null,
-    kind: kind || null,
-    form: form || null,
-    applies_when: appliesWhen || null,
-    headings,
-    deep_headings: headings.filter(h => h.level >= 3).map(h => ({ level: h.level, text: h.text })),
-    entries,
-    units,
-    roles,
-    tail_exceptions: tailExceptions,
-    issues,
-  };
 }
 
 /** 发现与完整适配共读一个头部。正文约束只在适配自检解析。 */

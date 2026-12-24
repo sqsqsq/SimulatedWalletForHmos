@@ -198,9 +198,8 @@ function readRequestIdentity(projectRoot, requestRef) {
   const intake = doc?.intake_context ?? {};
   const sessionRef = intake.session_ref ?? intake.design_intent?.evidence?.session_ref ?? null;
   const userId = intake.user?.id ?? intake.design_intent?.evidence?.user_id ?? null;
-  const userText = typeof intake.user?.text === 'string' && intake.user.text.trim() ? intake.user.text.trim() : null;
   const sourceOnly = intake.design_intent?.source_only === true || doc?.design_intent?.source_only === true;
-  return { session_ref: sessionRef, user_id: userId, user_text: userText, source_only: sourceOnly };
+  return { session_ref: sessionRef, user_id: userId, source_only: sourceOnly };
 }
 
 function copyBatchFile(projectRoot, materialDirAbs, relInsideBatch, srcAbs, expectedSha = null) {
@@ -300,45 +299,13 @@ function resolveSameTurnSelection(projectRoot, materialDirAbs, source, reqIdenti
     ? manifest.notes.source_selection
     : null;
 
-  const derivedSpecs = sel && Array.isArray(sel.explicit_specs)
-    ? sel.explicit_specs
-    : (sel?.decision?.basis === 'origin' && sel?.decision?.choice === 'subset'
-      ? [
-        ...(sel.selected_items ?? []).map(it => ({
-          kind: it?.kind ?? (it?.from_receipt ? 'system' : 'local'),
-          path: it?.path ?? '',
-          id: it?.id ?? '',
-          role: it?.role ?? it?.class ?? null,
-          ticket: it?.ticket ?? null,
-          usage: it?.usage ?? 'engineering',
-        })),
-        ...(sel.excluded ?? []).map(ex => ({
-          kind: ex?.kind ?? 'local',
-          path: ex?.path ?? '',
-          id: ex?.id ?? '',
-          role: null,
-          ticket: null,
-          usage: 'excluded',
-        })),
-      ]
-      : null);
-  const decCheck = sel
-    ? validateSelectionDecision(sel.decision, {
-      feature: source.feature,
-      locator: sel.locator || source.locator,
-      originText: reqIdentity?.user_text ?? null,
-      selectedItems: Array.isArray(sel.selected_items) ? sel.selected_items : [],
-      explicitSpecs: derivedSpecs,
-    })
-    : { ok: false };
-
-  if (!sel || !decCheck.ok) {
+  if (!sel || !validateSelectionDecision(sel.decision).ok) {
     return {
       error: makeWaiting(
         'source_selection_required',
         source.sourceKind === 'system_ticket'
-          ? `需求单 ${source.feature} 尚未完成本轮材料盘点与用户确认，未直接发起外部拉取；请先执行材料盘点（operation:"inventory"），向用户展示盘点结论与两项确认选项并停等回复，收到答复后再登记本轮选择。`
-          : `本地单 ${source.feature} 尚未完成本轮材料盘点与用户确认，未扫描整目录；请先执行材料盘点（operation:"inventory"），向用户展示盘点结论与两项确认选项并停等回复，收到答复后再登记本轮选择。`,
+          ? `需求单 ${source.feature} 尚未完成本轮材料盘点与用户确认，未直接发起外部拉取；请先执行材料盘点、向用户展示确认选项并登记本轮选择。`
+          : `本地单 ${source.feature} 尚未完成本轮材料盘点与用户确认，未扫描整目录；请先执行材料盘点、向用户展示确认选项并登记本轮选择。`,
       ),
     };
   }
