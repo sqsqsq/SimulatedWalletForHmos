@@ -32,13 +32,14 @@ export interface ExtensionActivationContext {
 
 interface ExtensionStepState {
   id: string;
-  status: 'ready' | 'pending' | 'applied' | 'undone' | 'failed';
+  status: 'ready' | 'pending' | 'applied' | 'undone' | 'failed' | 'unverified';
   outputs: string[];
   failure?: string;
 }
 
 export interface ExtensionActivationResult {
-  status: 'enabled' | 'disabled' | 'failed';
+  /** `unverified` only comes from a read-only inspection: nothing failed, but a declared check program was not run. */
+  status: 'enabled' | 'disabled' | 'failed' | 'unverified';
   steps: ExtensionStepState[];
   failure?: string;
   residuals?: PhaseInvocationChange[];
@@ -216,8 +217,8 @@ function protectedLocalOutputs(
 }
 
 function checkStep(
-  context: ExtensionActivationContext, step: ExtensionActivationStep,
-): { failure?: string; violation?: true; residuals: PhaseInvocationChange[] } {
+  context: ExtensionActivationContext, step: ExtensionActivationStep, readonly = false,
+): { failure?: string; violation?: true; unverified?: true; residuals: PhaseInvocationChange[] } {
   for (const output of managedOutputs(context, step)) {
     const stat = fs.lstatSync(output, { throwIfNoEntry: false });
     if (!stat || (!stat.isDirectory() && (!stat.isFile() || stat.nlink !== 1))) {
@@ -225,6 +226,8 @@ function checkStep(
     }
   }
   if ('check' in step.ready) {
+    // A plugin program can change anything it can reach, so a read-only inspection leaves its answer open.
+    if (readonly) return { unverified: true, residuals: [] };
     return invoke(context, instanceId(context), step, 'check', [], step.ready.check);
   }
   const relative = step.ready.version_file;
@@ -241,19 +244,20 @@ function checkStep(
 }
 
 export function inspectExtensionActivation(
-  context: ExtensionActivationContext, steps: readonly ExtensionActivationStep[],
+  context: ExtensionActivationContext, steps: readonly ExtensionActivationStep[], readonly = false,
 ): ExtensionActivationResult {
   const rows: ExtensionStepState[] = [];
   for (const step of steps) {
     try {
-      const { failure } = checkStep(context, step);
-      rows.push({ id: step.id, status: failure ? 'pending' : 'ready', outputs: step.outputs, ...(failure ? { failure } : {}) });
+      const { failure, unverified } = checkStep(context, step, readonly);
+      rows.push({ id: step.id, status: failure ? 'pending' : unverified ? 'unverified' : 'ready', outputs: step.outputs, ...(failure ? { failure } : {}) });
     } catch (error) {
       rows.push({ id: step.id, status: 'failed', outputs: step.outputs, failure: (error as Error).message });
     }
   }
   const failure = rows.find(step => step.failure)?.failure;
-  return { status: failure ? 'failed' : 'enabled', steps: rows, ...(failure ? { failure } : {}) };
+  const status = failure ? 'failed' : rows.some(step => step.status === 'unverified') ? 'unverified' : 'enabled';
+  return { status, steps: rows, ...(failure ? { failure } : {}) };
 }
 
 function removeLocalOutputs(context: ExtensionActivationContext, step: ExtensionActivationStep, prune = false): void {

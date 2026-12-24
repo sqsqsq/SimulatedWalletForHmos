@@ -140,15 +140,30 @@ function list(value: unknown): string[] {
   if (values.some(item => typeof item !== 'string' || !item.trim())) throw new Error('request targets must be nonempty paths');
   return values as string[];
 }
-function atomicJson(file: string, value: unknown): void {
-  atomicText(file, JSON.stringify(value, null, 2) + '\n');
-}
 function atomicText(file: string, value: string): void {
   const temporary = `${file}.${process.pid}.tmp`;
   try { fs.writeFileSync(temporary, value, { flag: 'wx' }); fs.renameSync(temporary, file); }
   finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
 }
 export type DesignPreparationWrite = (file: string, text: string) => void;
+/**
+ * Request files are signed inputs of the checks that read them. Live native tool state (`source_results`) stays in memory
+ * and in reports. Identical bytes are not written. A failed publication or check puts back only what this call wrote.
+ */
+function writeRequest(file: string, request: Record<string, any>, check?: () => void, publish: DesignPreparationWrite = atomicText): void {
+  const text = JSON.stringify({ ...request, intake_context: request.intake_context && { ...request.intake_context, source_results: undefined } }, null, 2) + '\n';
+  const read = () => fs.existsSync(file) ? fs.readFileSync(file) : undefined;
+  const bytes = Buffer.from(text), old = read(), same = old?.equals(bytes);
+  try {
+    if (!same) publish(file, text);
+    check?.();
+  } catch (error) {
+    const now = read();
+    // An interrupted publication leaves the beginning of `text`; any other content was not written here.
+    if (!same && (now ? now.equals(bytes.subarray(0, now.length)) : old)) { if (old) fs.writeFileSync(file, old); else fs.unlinkSync(file); }
+    throw error;
+  }
+}
 /** One synchronous checker call: retain only its request/source/canonical write preimages. */
 export function createDesignPreparationWrite(): { write: DesignPreparationWrite; commit(): void; rollback(): void } {
   const originals = new Map<string, Buffer | undefined>();
@@ -460,12 +475,9 @@ function prepareDesignRequestInternal(options: DesignRequestOptions, accepted?: 
       ...(userDeadlineAt ? { user_deadline_at: userDeadlineAt } : {}),
       ...(intake ? { intake_context: intake } : origin && !originGap ? {} : { origin_gap: originGap ?? '原生用户来源未核' }),
       ...(previous?.blueprint ? { blueprint: previous.blueprint } : {}) };
-    const old = fs.existsSync(requestFile) ? fs.readFileSync(requestFile) : undefined;
-    try {
-      publish(requestFile, JSON.stringify(raw, null, 2) + '\n');
-      const { prepareRequestInput } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
-      prepareRequestInput({ projectRoot: root, frameworkRoot: options.frameworkRoot, phase: 'component-design', requestFile: path.relative(root, requestFile), reportDir: path.relative(root, reportDir) });
-    } catch (error) { if (old) fs.writeFileSync(requestFile, old); else if (fs.existsSync(requestFile)) fs.unlinkSync(requestFile); throw error; }
+    const { prepareRequestInput } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
+    writeRequest(requestFile, raw, () => prepareRequestInput({ projectRoot: root, frameworkRoot: options.frameworkRoot, phase: 'component-design',
+      requestFile: path.relative(root, requestFile), reportDir: path.relative(root, reportDir) }), publish);
   } else if (!previous) originGap = originGap ?? '原component-design request尚不存在';
   const items = [...verifiedExternal?.items ?? [], ...localItems];
   return { requestFile, reportDir, intake, sourceRefs: [...new Set([...verifiedExternal?.items.map(item => item.source_ref) ?? [], ...sourceRefs])], publicationSourceRefs,
@@ -509,7 +521,7 @@ export function bindDesignRequestBlueprint(options: { projectRoot: string; frame
   if (!ids.length || ids.some(id => !available.includes(id))) throw new Error('blueprint request must bind actual acceptance IDs');
   const binding = { ref, acceptance_ids: [...new Set(ids)] };
   if (JSON.stringify(raw.blueprint) !== JSON.stringify(binding)) {
-    (options.write ?? atomicText)(prepared.requestFile, JSON.stringify({ ...raw, blueprint: binding }, null, 2) + '\n');
+    writeRequest(prepared.requestFile, { ...raw, blueprint: binding }, undefined, options.write);
   }
   return binding;
 }
@@ -544,12 +556,9 @@ export function prepareAutomaticRequest(projectRoot: string, frameworkRoot: stri
       const old = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (!old.origin_gap || JSON.stringify(old.targets) !== JSON.stringify(request.targets)) throw new Error('报告目录不属于相同的局部显式目标');
     }
-    const old = fs.existsSync(file) ? fs.readFileSync(file) : undefined;
-    try {
-      atomicJson(file, request);
-      const { prepareExplicitRequest } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
-      prepareExplicitRequest({ projectRoot, frameworkRoot, phase, requestFile: path.relative(projectRoot, file), reportDir: path.relative(projectRoot, reportDir) });
-    } catch (error) { if (old) fs.writeFileSync(file, old); else if (fs.existsSync(file)) fs.unlinkSync(file); throw error; }
+    const { prepareExplicitRequest } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
+    writeRequest(file, request, () => prepareExplicitRequest({ projectRoot, frameworkRoot, phase,
+      requestFile: path.relative(projectRoot, file), reportDir: path.relative(projectRoot, reportDir) }));
     return { requestFile: path.relative(projectRoot, file).replace(/\\/g, '/'), reportDir: path.relative(projectRoot, reportDir).replace(/\\/g, '/') };
   }
   const phase = String(args.phase);
@@ -601,14 +610,8 @@ export function prepareAutomaticRequest(projectRoot: string, frameworkRoot: stri
   // Check path/write/baseline/carrier rules before publishing the derived request.
   const { prepareExplicitRequest } = require('./capability-resolution-entry-input') as typeof import('./capability-resolution-entry-input');
   fs.mkdirSync(reportDir, { recursive: true });
-  const old = fs.existsSync(file) ? fs.readFileSync(file) : undefined;
-  try {
-    atomicJson(file, request);
-    prepareExplicitRequest({ projectRoot, frameworkRoot, phase, requestFile: path.relative(projectRoot, file), reportDir: path.relative(projectRoot, reportDir), allowPlannedTargets: args['prepare-request'] === true });
-  } catch (error) {
-    if (old) fs.writeFileSync(file, old); else if (fs.existsSync(file)) fs.unlinkSync(file);
-    throw error;
-  }
+  writeRequest(file, request, () => prepareExplicitRequest({ projectRoot, frameworkRoot, phase, requestFile: path.relative(projectRoot, file),
+    reportDir: path.relative(projectRoot, reportDir), allowPlannedTargets: args['prepare-request'] === true }));
   return { requestFile: path.relative(projectRoot, file).replace(/\\/g, '/'), reportDir: path.relative(projectRoot, reportDir).replace(/\\/g, '/') };
 }
 
@@ -806,7 +809,7 @@ export function prepareDesignVerificationRequest(projectRoot: string, frameworkR
       ...(intake ? { intake_context: intake } : {}),
     };
     fs.mkdirSync(reportDir, { recursive: true });
-    atomicJson(requestFile, request);
+    writeRequest(requestFile, request);
     return { requestFile: relative(requestFile), reportDir: relative(reportDir) };
   }
   if (!intake) throw new Error('原设计请求缺少已核实的用户来源');

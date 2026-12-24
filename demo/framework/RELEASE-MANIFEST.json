@@ -1,8 +1,8 @@
 {
   "schema_version": "1.0",
   "version": "3.1.0",
-  "source_commit": "837623e0dfac63a9bb2650603062fb7a9ff8ce56",
-  "built_at": "2026-12-23T06:30:05.987Z",
+  "source_commit": "b0396522cfa6dee18d5e6607269c81cd948c7a75",
+  "built_at": "2026-12-24T01:49:04.519Z",
   "files": [
     {
       "path": "MIGRATION.md",
@@ -530,7 +530,7 @@
     },
     {
       "path": "docs/evolution/extension-protocol-v1.md",
-      "sha256": "728d121d73c8fbb1fa059741f73cc6a8d1910a74648a3e1d369efdcf84987c30"
+      "sha256": "faf6e71a38dda74fff5a6ab625796398fbd36a366c2a21a8a574498ba2520e65"
     },
     {
       "path": "docs/modality-framework-roadmap.md",
@@ -558,7 +558,7 @@
     },
     {
       "path": "docs/operations/project-entry.md",
-      "sha256": "b2fadd00c696c95cff58f908787cc307f69e3a38ef967426a29413c2e7f57c92"
+      "sha256": "dfef78b06a34f64457be6dff706000a1bb8398b3b5e28a2143afcbe5d5f58a01"
     },
     {
       "path": "docs/operations/release-checklist.md",
@@ -890,7 +890,7 @@
     },
     {
       "path": "harness/scripts/extension.ts",
-      "sha256": "e20752d2858688e604e26c9fda3e38318eb92b912a1382a06761e1fba86eccaa"
+      "sha256": "476ab098f20cb0d1fa1111f0fa2cb781626ecacb1506b0686ce3cc6eecc85516"
     },
     {
       "path": "harness/scripts/goal-mode-entry.ts",
@@ -902,7 +902,7 @@
     },
     {
       "path": "harness/scripts/goal-phase-runtime.ts",
-      "sha256": "267b6ea57272cd23e6907b281e3a84e7194b317341dd2a656024c3989d658e41"
+      "sha256": "0cd255906419785eca3fa8831c99ec960f1a0885b914fc8b6eb13d33a4f96de5"
     },
     {
       "path": "harness/scripts/goal-runner.ts",
@@ -1066,7 +1066,7 @@
     },
     {
       "path": "harness/scripts/utils/automatic-request.ts",
-      "sha256": "4bd305306637703759f7f694a37e4b4d7932068e9f21cdb55cde77d168bf0f4c"
+      "sha256": "9b4319098acaebcec890f4c3881f1fe27f6e0b2eece81c976b6156e2ba222852"
     },
     {
       "path": "harness/scripts/utils/await-confirm-guidance.ts",
@@ -1538,7 +1538,7 @@
     },
     {
       "path": "harness/scripts/utils/extension-activation.ts",
-      "sha256": "290ebe4df49913d7e9ad3aafce7fdc73fbea67305441bf5342d28215e1f640e1"
+      "sha256": "855bb8bf278358c7b4b103ede858a7451c847c506d36dec14cd391c5a97832e2"
     },
     {
       "path": "harness/scripts/utils/extension-author-issuance.ts",
@@ -1550,7 +1550,7 @@
     },
     {
       "path": "harness/scripts/utils/extension-inspect.ts",
-      "sha256": "e12908ec9b63fc8917137bd535a1fb294d1fb43dbd1350b861079ce69e852611"
+      "sha256": "8327eadddcabd032ea3d9e2c525817a88b85d6e83ab3182f7678d58d83790c8e"
     },
     {
       "path": "harness/scripts/utils/extension-lifecycle.ts",
@@ -1558,7 +1558,7 @@
     },
     {
       "path": "harness/scripts/utils/extension-requests.ts",
-      "sha256": "3e2e4fd39afb1eba1b3aea9d44529ed7ffbc73b90a3cd1caf569d42304c3c926"
+      "sha256": "2b23fee066ec47796c1dd588215c2a33fb5cae3d3db1450c5dda1897a2948b22"
     },
     {
       "path": "harness/scripts/utils/extension-runtime.ts",
@@ -4310,7 +4310,7 @@
     },
     {
       "path": "skills/project/extension/SKILL.md",
-      "sha256": "035b59d2e67f7c6268b0a0263a88bb46806334fef67cf2d19ef55097bbc7a453"
+      "sha256": "d60ebe3bc0515ba30d2151bbc7b6d2e438c2471a91242dc7b06fecb9ef591287"
     },
     {
       "path": "skills/project/extension/templates/extension-skeleton/manifest.yaml.template",

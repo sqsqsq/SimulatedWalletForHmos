@@ -115,7 +115,7 @@ function main(): void {
     ability: { type: 'string' }, binding: { type: 'string' }, request: { type: 'string' }, json: { type: 'boolean' },
     plugin: { type: 'string' }, skill: { type: 'string' }, overwrite: { type: 'string', multiple: true },
     'no-enable': { type: 'boolean' }, at: { type: 'string' }, phase: { type: 'string' },
-    'tool-visible': { type: 'string' }, 'tool-missing': { type: 'string' },
+    'tool-visible': { type: 'string' }, 'tool-missing': { type: 'string' }, readonly: { type: 'boolean' },
   }, allowPositionals: true });
   const values = argv.values;
   const positional = [...argv.positionals];
@@ -128,7 +128,7 @@ function main(): void {
   if (positional.length || (action === 'prepare-skill' ? !values.plugin || !values.skill || !!ability : values.plugin || values.skill) || (source && action !== 'install') || (binding && action !== 'enable' && action !== 'disable')
     || (values['no-enable'] && action !== 'install') || (values.overwrite && action !== 'materialize')
     || ((values.at !== undefined || values.phase !== undefined) && (action !== 'enable' || !binding))
-    || (values.request && action !== 'inspect') || (ability && ['init', 'materialize', 'verify'].includes(action))) {
+    || ((values.request || values.readonly) && action !== 'inspect') || (ability && ['init', 'materialize', 'verify'].includes(action))) {
     throw new Error('extension 操作参数与用法不匹配');
   }
 
@@ -158,8 +158,8 @@ function main(): void {
     noEnable: values['no-enable'], at: values.at, phase: values.phase,
   };
   if (action === 'install' && !fs.existsSync(extensionLocation(projectRoot, frameworkDir).root)) preflightExtensionInstall(changeOptions);
-  let cleaned = action === 'install' || overwrite.length ? [] : cleanupDeletedExtensionPlugins(projectRoot, frameworkDir);
-  const inspectOptions = { toolVisibility: toolVisibility(values['tool-visible'], values['tool-missing']), ability };
+  let cleaned = action === 'install' || overwrite.length || values.readonly ? [] : cleanupDeletedExtensionPlugins(projectRoot, frameworkDir);
+  const inspectOptions = { toolVisibility: toolVisibility(values['tool-visible'], values['tool-missing']), ability, readonly: values.readonly };
   let mutation: (Record<string, unknown> & Pick<ExtensionLifecycleResult, 'upgrade'> & { retryCommand?: string }) | undefined;
   if (action === 'init') mutation = withExtensionWrite(projectRoot, frameworkDir, () => ({ filesWritten: initExtension(projectRoot, frameworkDir) }));
   if (action === 'materialize') {

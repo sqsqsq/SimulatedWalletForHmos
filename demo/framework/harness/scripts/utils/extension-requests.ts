@@ -154,7 +154,7 @@ export function registerExtensionActionUse(pluginRoot: string, ability: string, 
   return () => releaseLock(file, lock.ownerId);
 }
 
-function extensionActionUses(projectRoot: string, ability: string, bindingId?: string): string[] {
+function extensionActionUses(projectRoot: string, ability: string, bindingId?: string, readonly = false): string[] {
   const root = path.join(projectRoot, loadFrameworkConfig(projectRoot).paths.extension_dir ?? 'doc/extensions');
   if (!fs.existsSync(root)) return [];
   const prefix = `${actionLockPrefix}${ability}.${bindingId === undefined ? '' : bindingId + '.'}`;
@@ -165,7 +165,7 @@ function extensionActionUses(projectRoot: string, ability: string, bindingId?: s
     if (!lock) return [];
     if (isLockStale(lock)) {
       // Each file is written once and never reused by another invocation.
-      releaseLock(file, lock.ownerId);
+      if (!readonly) releaseLock(file, lock.ownerId);
       return [];
     }
     return [`action:${name.slice(actionLockPrefix.length)}`];
@@ -178,7 +178,7 @@ function extensionRequestUsage(active: AuthorRequest[], inactiveRequests: Inacti
   return { requestIds: [...new Set(requestIds)].sort(), inactiveRequests };
 }
 
-export function extensionRequestsUsingAbility(projectRoot: string, ability: string, bindingId?: string): ExtensionRequestUsage {
+export function extensionRequestsUsingAbility(projectRoot: string, ability: string, bindingId?: string, readonly = false): ExtensionRequestUsage {
   const active: AuthorRequest[] = [];
   const inactive: InactiveExtensionRequest[] = [];
   for (const request of issuedExtensionRequests(projectRoot, undefined, true)) {
@@ -188,7 +188,7 @@ export function extensionRequestsUsingAbility(projectRoot: string, ability: stri
     else active.push(request);
   }
   const usage = extensionRequestUsage(active, inactive);
-  usage.requestIds.push(...extensionActionUses(projectRoot, ability, bindingId));
+  usage.requestIds.push(...extensionActionUses(projectRoot, ability, bindingId, readonly));
   usage.requestIds.sort();
   return usage;
 }

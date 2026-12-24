@@ -563,9 +563,39 @@ npm --prefix framework/harness run --silent check:component-blueprint -- --proje
 | `disable <插件ID> [绑定ID]` | 停止目标的新投递。整包撤下手动入口并按逆序退出，单条保留其他选择及共用依赖。 |
 | `uninstall <插件ID>` | 停止新投递并退出，按归属和指纹清理受管副本及入口。宿主改写、自有来源及已交付业务产物保留。 |
 | `materialize [--overwrite <项目相对路径>]…` | 按项目已接入的 adapter 刷新入口。仅覆盖维护者明确指定且通过预检的冲突文件。 |
-| `inspect [插件ID]` | 查看团队选择、磁盘就绪、按插件归属的桥及提示、在途占用和请求证据。此操作可清理已删除包的本地残留。 |
+| `inspect [插件ID]` | 管理检查。查看团队选择、磁盘就绪、按插件归属的桥及提示、在途占用和请求证据。此操作可清理已删除包的本地残留，并执行插件声明的就绪检查程序。 |
+| `inspect [插件ID] --readonly` | 只读查询。返回同一结构的实例状态，宿主工程保持原样，不执行插件程序。见[只读查询实例状态](#只读查询实例状态)。 |
 
 停用、卸载、替换或重新准备资源时，按插件 ID 核对受管蓝图或 CU 作者的有效在途请求。单独操作绑定时还按绑定 ID 核对。签发中的来源记录保留供追溯，已有资源路径的占用检查继续生效。有效请求仍占用时，管理命令列出请求 ID 和可重试的原命令，原资源保留到交回。升级等待回执的 JSON 可读取 `mutation.requestIds` 和 `mutation.outcomes[].pending.command`。例如从 B 安装时，在途请求交回后重试回执中指向 B 的安装命令。
+
+### 只读查询实例状态
+
+扩展需要向维护者说明当前安装、启停、绑定、客户端桥和异常时，从宿主根运行：
+
+```bash
+npm --prefix framework/harness run --silent extension -- inspect --readonly --json
+npm --prefix framework/harness run --silent extension -- inspect <插件ID> --readonly --json
+```
+
+标准输出是一个 JSON 对象，状态在 `inspection` 中，结构与普通 `inspect --json` 相同，`cleaned` 恒为空数组。能取得结果时退出码为 0，扩展自身的异常列在结果里。参数错误或宿主无法读取时退出码非 0，原因写到标准错误。
+
+| 要回答的问题 | 读取位置 |
+| --- | --- |
+| 当前安装根和宿主清单 | `inspection.extensionRoot`、`inspection.manifest`，没有时为 `null` |
+| 插件是启用、停用还是异常 | `inspection.installations[].state`。`enabled` 为已启用，`installed` 为已安装但整包停用，`failed` 为启用后产物未就绪，`pending_cleanup` 为待升级或仍被在途请求占用，`unverified` 见下文 |
+| 绑定是否已调度 | `inspection.rows[]` 中带 `bindingId` 的行。`state` 为 `scheduled` 表示已调度，`available` 表示未启用或不可用，原因在 `status`。插件为 `failed` 时，它的绑定、动作、能力、阶段规则和 Skill 资产都不会报 `scheduled` |
+| 客户端桥是否完好 | `type` 为 `bridge` 的行，`status` 为 `present`、`missing`、`stale`、`drifted`、`unowned`、`orphan` 或 `unsafe` |
+| 当前异常 | `inspection.manifestErrors` 和 `inspection.findings`，用 `code` 区分类别 |
+
+只读查询与普通检视的区别只有三处。
+
+- 不清理已删除插件的本地残留。残留目录不属于已安装插件，不会出现在结果里。
+- 不删除持有进程已经退出的动作占用记录，这类记录也不计入在途占用。
+- 不执行 `ready.check` 程序。产物缺失、`ready.version_file` 版本不符等可以直接读出的问题仍给出确定结论。产物齐备而就绪只能由程序证明时，对应步骤、`activation.status` 和安装 `state` 为 `unverified`，该插件原本会报 `scheduled` 的绑定、动作、能力、阶段规则和 Skill 资产也为 `unverified`。
+
+`unverified` 表示宿主已选择启用、就绪未核实，不能当作已就绪、已失败或已调度。需要确定结论时，由维护者运行普通 `inspect`。希望只读查询也能给出确定结论的提供方，可改用 `ready.version_file`。
+
+`--readonly` 只用于 `inspect`，可与 `--request`、`--tool-visible` 和 `--tool-missing` 同用。业务渠道是否可用由扩展自己判断。
 
 ### 从任意本地目录重装或升级导入包
 
@@ -648,7 +678,7 @@ writeFileSync(join(root, 'knowledge/index.json'), JSON.stringify({
 
 维护者通过安装和启用入口授权成品包。命令运行前会展示步骤，JSON 模式将预告写到 stderr。涉及共享文件、非文件或项目级效果时，用 `scope: repo`，提供就绪检查以及只撤销当前实例效果的可重复 `undo`。包内输出用 `outputs`，扩展根外的项目相对输出用 `project_outputs`。这些效果由维护者显式执行和退出。脚本可用 `MAISON_EXTENSION_PROJECT_ROOT` 和 `MAISON_EXTENSION_INSTANCE_ID` 定位其宿主及实例。由裸 Skill 描述提议的命令需先展示参数、工作目录、产物及退出方式，得到对具体提议的确认后写入清单并启用。
 
-提交宿主登记、插件清单、源文件、锁文件、共享产物和扩展根 `.gitignore`。管理入口维护忽略文件的框架段，宿主可保留自己的规则。已跟踪文件、来源和宿主手工资料受保护。其他 clone 拉到整包停用后，下次正式准备会撤下无在途占用的受管本地产物。插件被删除后，本地产物仍受忽略。已删除包只剩可识别的受管忽略文件时，下次管理操作（含查看）或正式准备请求会清理目录并报告结果。合法安装同名插件时，也可先清理符合上述条件的本机残留再导入，结果列在回执的 `cleaned` 中。含跟踪文件、手工资料、宿主改写或有效在途引用的目录保留。
+提交宿主登记、插件清单、源文件、锁文件、共享产物和扩展根 `.gitignore`。管理入口维护忽略文件的框架段，宿主可保留自己的规则。已跟踪文件、来源和宿主手工资料受保护。其他 clone 拉到整包停用后，下次正式准备会撤下无在途占用的受管本地产物。插件被删除后，本地产物仍受忽略。已删除包只剩可识别的受管忽略文件时，下次管理操作（含普通查看，`inspect --readonly` 除外）或正式准备请求会清理目录并报告结果。合法安装同名插件时，也可先清理符合上述条件的本机残留再导入，结果列在回执的 `cleaned` 中。含跟踪文件、手工资料、宿主改写或有效在途引用的目录保留。
 
 ## 5. 怎么自己验证？
 
@@ -670,7 +700,7 @@ npx ts-node scripts/extension.ts disable design-notes --project-root "<宿主根
 npm run check:component-blueprint -- --project-root "<宿主根>" --blueprint demo --requirement-source design-notes-requirement.md --prepare-design --json
 ```
 
-再次准备应撤下两条绑定，旧笔记仍在。动态版本可以移走一份本地产物，再发一次正式准备请求核对是否恢复。只读校验报告当前状态，查看还可报告残留目录清理。检视中的 `available`、`scheduled` 和 `evidenced` 分别表示资源可用、配置已调度和已有实际证据。
+再次准备应撤下两条绑定，旧笔记仍在。动态版本可以移走一份本地产物，再发一次正式准备请求核对是否恢复。`inspect --readonly` 只报告当前状态，普通查看还可报告残留目录清理。检视中的 `available`、`scheduled` 和 `evidenced` 分别表示资源可用、配置已调度和已有实际证据。
 
 ## 版本与存量接入
 
