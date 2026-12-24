@@ -1415,17 +1415,24 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
             self.assertEqual([], insp_doc.get("cleaned"))
             self.assertEqual("keep-s25", leftover.read_text(encoding="utf8"), "Issue #7：--readonly 检视必须零清理残留文件")
 
-            # status 严格只读 + resolve-isolation 缺因留待核（unknown）且确认收到不清除污染
+            # status 严格只读（对 suite.json 与 <run_dir>/native-sessions/ 均零写入）+ resolve-isolation 缺因留待核（unknown）且确认收到不清除污染
             suites_dir = Path(tmp) / "suites"
             sid = "suite-s25-ro"
             sdir = suites_dir / sid
             sdir.mkdir(parents=True)
+            ro_run_dir = sdir / "cases" / "car-key-sharing" / "r-s25"
+            ro_run_dir.mkdir(parents=True, exist_ok=True)
+            (ro_run_dir / "events.jsonl").write_text("", encoding="utf8")
+            (ro_run_dir / "state.json").write_text(json.dumps({
+                "run_id": "r-s25", "status": rmc.WAITING_STATUS, "run_dir": str(ro_run_dir),
+            }, ensure_ascii=False), encoding="utf8")
             suite_file = sdir / "suite.json"
             suite_file.write_text(json.dumps({
                 "suite_id": sid, "status": "running", "bundle_root": str(sdir), "jobs": 1, "scheduler": {},
                 "case_states": {
                     "car-key-sharing": {
                         "case": "car-key-sharing", "feature": "ISSUE-206", "run_id": "r-s25",
+                        "workspace": str(root),
                         "status": rmc.WAITING_STATUS, "end_at": "delivery", "effective_end_at": "delivery",
                         "isolation": {"run_id": "r-s25", "contaminated": True, "contaminated_segments": ["whole"],
                                       "confirmed_count": 1, "pending_host_check": [], "pending_host_check_count": 0},
@@ -1434,6 +1441,7 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 "events": [],
             }, ensure_ascii=False, indent=2), encoding="utf8")
             before_suite = suite_file.read_bytes()
+            live_capture_calls: list[Path] = []
             buf_st = io.StringIO()
             with mock.patch.dict(os.environ, {
                     rc.run_layout.RUN_BUNDLE_ENV: str(sdir),
@@ -1441,8 +1449,18 @@ class S01ObserverBriefAndAttributionTests(unittest.TestCase):
                 }), \
                     mock.patch.object(rmc, "SUITES_ROOT", suites_dir), \
                     mock.patch.object(rmc, "OUT_ROOT", suites_dir), \
+                    mock.patch.object(rmc, "run_pointer_state", return_value={
+                        "run_id": "r-s25", "status": rmc.WAITING_STATUS, "run_dir": str(ro_run_dir),
+                    }), \
+                    mock.patch.object(rmc, "_refresh_live_native_sessions",
+                                      side_effect=lambda rd, rec: live_capture_calls.append(rd) or {"status": "captured"}), \
                     contextlib.redirect_stdout(buf_st):
                 self.assertEqual(0, rmc.command_status(sid))
+                self.assertEqual([], live_capture_calls, "command_status 只读模式严禁触发 _refresh_live_native_sessions 写盘")
+                self.assertFalse((ro_run_dir / "native-sessions").exists())
+                # 对照：poll/默认非只读 refresh_record 仍正常捕获实时原生会话
+                rmc.refresh_record(json.loads(suite_file.read_text(encoding="utf8"))["case_states"]["car-key-sharing"])
+                self.assertEqual([ro_run_dir], live_capture_calls, "默认 refresh_record 必须保留原生会话捕获能力")
             self.assertEqual(before_suite, suite_file.read_bytes(), "status 必须严格只读不改写 suite.json")
             self.assertTrue(json.loads(buf_st.getvalue()).get("read_only"))
 

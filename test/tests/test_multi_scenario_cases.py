@@ -1013,6 +1013,30 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                 self.assertEqual(1, res_b["isolation_attribution"]["external_non_repo_count"], res_b)
                 self.assertEqual("export const v = 2;\n",
                                  (demo / "02-Feature" / "WalletMain" / "Demo.ets").read_text(encoding="utf-8"))
+
+                # R4 fail-closed 对照：已绑定运行在扫描抛出异常或缺失 events.jsonl 时，promote_case_workspace 必须阻断回流（blocked_pending_isolation），严禁静默 fail-open
+                import measure_run as _mr  # noqa: PLC0415
+                rec_b_fc = json.loads(json.dumps(suite_now["case_states"][b]))
+                with mock.patch.object(rmc, "run_pointer_state", side_effect=lambda cid, rid=None: {
+                        "run_dir": str(suite_dir / "cases" / cid / cases[cid]["run_id"])}), \
+                        mock.patch.object(_mr, "scan_events_isolation", side_effect=RuntimeError("corrupt-events-boom")):
+                    res_fc_err = rmc.promote_case_workspace(
+                        suite_now, rec_b_fc, source_promotion_refs=[str(root / f"source-auth-{b}.yaml")])
+                self.assertEqual("blocked_pending_isolation", res_fc_err["status"], res_fc_err)
+                self.assertFalse(res_fc_err["accepted"], res_fc_err)
+                self.assertEqual("blocked_pending_isolation", res_fc_err["feature_promotion"]["status"], res_fc_err)
+                self.assertEqual("blocked_pending_isolation", res_fc_err["source_promotion"]["status"], res_fc_err)
+                self.assertIn("corrupt-events-boom", res_fc_err["isolation_attribution"].get("scan_error") or "")
+
+                missing_run_dir = suite_dir / "cases" / b / "missing-events-run"
+                missing_run_dir.mkdir(parents=True, exist_ok=True)
+                with mock.patch.object(rmc, "run_pointer_state", side_effect=lambda cid, rid=None: {
+                        "run_dir": str(missing_run_dir)}):
+                    res_fc_miss = rmc.promote_case_workspace(
+                        suite_now, rec_b_fc, source_promotion_refs=[str(root / f"source-auth-{b}.yaml")])
+                self.assertEqual("blocked_pending_isolation", res_fc_miss["status"], res_fc_miss)
+                self.assertFalse(res_fc_miss["accepted"], res_fc_miss)
+                self.assertIn("缺失隔离审计原件", res_fc_miss["isolation_attribution"].get("scan_error") or "")
                 # 验证 observation-record.md 同步落盘污染归因与非仓外部访问审计读数
                 rmc.write_case_observation_record(suite_now, suite_now["case_states"][a])
                 obs_a = (suite_dir / "cases" / a / "observation-record.md").read_text(encoding="utf-8")

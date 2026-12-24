@@ -2664,3 +2664,29 @@ class StoryDraft(unittest.TestCase):
                 ek_v2 = {e["entry"]: e for e in res["pcV2"]["blueprint_summary"]["enabled_knowledge"]}
                 self.assertEqual(["LIM-01", "LIM-02"], ek_v2["constraints/s23-rule.md"]["entry_ids"])
                 self.assertTrue(any(h["text"] == "换版新增深层标题" for h in ek_v2["constraints/s23-rule.md"]["deep_headings"]))
+
+                # R2：protocol.md 写明 knowledge_ref 字段名为 { path, sha256 }；knowledge.mjs 正确归属并合并带子标题的多条落法附注（如 demo/security-privacy.md 的 SEC-01 与 compatibility-checklist.md 的 COMPAT-02）
+                proto_txt = (root / "doc/extensions/devops/base/skills/story/reference/knowledge/protocol.md").read_text(encoding="utf8")
+                self.assertIn("`{ path, sha256 }`", proto_txt)
+                self.assertIn("`sha256` 取该绑定的 `resource_sha256`", proto_txt)
+                sec_raw = (REPO_ROOT / "demo/doc/extensions/devops/knowledge/constraints/security-privacy.md").read_text(encoding="utf8")
+                compat_raw = (REPO_ROOT / "demo/doc/extensions/devops/knowledge/constraints/compatibility-checklist.md").read_text(encoding="utf8")
+                parsed_notes = native(root, r"""
+                  const { pathToFileURL } = require('node:url');
+                  import(pathToFileURL(path.join(projectRoot, 'doc/extensions/devops/base/hooks/shared/knowledge.mjs')).href)
+                    .then(({ parseKnowledgeText }) => {
+                      const sec = parseKnowledgeText(args[0], 'constraints/security-privacy.md', projectRoot);
+                      const compat = parseKnowledgeText(args[1], 'constraints/compatibility-checklist.md', projectRoot);
+                      console.log(JSON.stringify({ sec, compat }));
+                    });
+                """, sec_raw, compat_raw)
+                self.assertTrue(parsed_notes["sec"]["ok"], parsed_notes["sec"])
+                sec_entry = next(e for e in parsed_notes["sec"]["entries"] if e["id"] == "SEC-01")
+                for sub_lbl in ("业务处理：", "展示与观察性输出：", "跨重启存储：", "缺依据："):
+                    self.assertIn(sub_lbl, sec_entry["note"], sec_entry)
+                self.assertIn("；", sec_entry["note"])
+                for gen_item in [t for t in parsed_notes["sec"]["tail_exceptions"] if t["item"] is None]:
+                    self.assertNotIn("SEC-01", gen_item["summary"], "带子标题的 SEC-01 附注不得漏进 general")
+                self.assertTrue(parsed_notes["compat"]["ok"], parsed_notes["compat"])
+                compat_entry = next(e for e in parsed_notes["compat"]["entries"] if e["id"] == "COMPAT-02")
+                self.assertIn("的「改动」包含纯新增：", compat_entry["note"], compat_entry)

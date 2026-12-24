@@ -1349,6 +1349,20 @@ class Update(unittest.TestCase):
                "--update-id", "u-echo-block", "--action", "inputs", "--request", same_req_text,
                "--data", json.dumps({"targets": [STORY]}), ok=False)
         self.assertFalse((upd_root / "AR/story-src/updates/u-echo-block").exists())
+
+        # R1 对偶对照：存量/当轮合法 origin/use_current 确认后，update --action inputs 传入与原话无关的变更摘要（含 behavior 意见）必须正常放行
+        invoke(self.root, "import", "--feature", upd_fid, "--session-ref", "upd-origin#o1",
+               "--data", json.dumps({"decision": {"basis": "origin", "choice": "use_current", "quote": "现有材料就是全部"}}, ensure_ascii=False))
+        origin_ok_upd = invoke(
+            self.root, "update", "--feature", upd_fid, "--session-ref", "upd-origin#o1",
+            "--update-id", "u-origin-ok", "--action", "inputs", "--request", "修改限额描述",
+            "--data", json.dumps({
+                "targets": [STORY],
+                "opinions": [{"text": "调整限额口径说明", "anchor": "单日上限", "kind": "behavior"}],
+            }, ensure_ascii=False),
+        )
+        self.assertEqual([STORY], origin_ok_upd["targets"])
+        self.assertTrue((upd_root / "AR/story-src/updates/u-origin-ok/record.json").is_file())
         # 恢复合法确认供后续断言使用
         invoke(self.root, "import", "--feature", upd_fid, "--session-ref", upd_sess,
                "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "2"}}, ensure_ascii=False))

@@ -2238,7 +2238,7 @@ def _scan_worker_consumed_human_replies(*ev_files: Path, run_id: str) -> list[di
     return consumed
 
 
-def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
+def refresh_record(record: dict[str, Any], *, readonly: bool = False) -> dict[str, Any]:
     if record.get("retry_finalized") and record.get("status") in {
             "content_policy_rejected", "cli_config_exhausted",
             "workspace_prepare_failed"}:
@@ -2292,10 +2292,11 @@ def refresh_record(record: dict[str, Any]) -> dict[str, Any]:
                 live_file, ev_file, run_id=current_rid,
             )
         if ev_file.is_file():
-            try:
-                _refresh_live_native_sessions(run_dir_path, record)
-            except Exception as exc:  # noqa: BLE001
-                record["live_native_capture_error"] = str(exc)
+            if not readonly:
+                try:
+                    _refresh_live_native_sessions(run_dir_path, record)
+                except Exception as exc:  # noqa: BLE001
+                    record["live_native_capture_error"] = str(exc)
             try:
                 import measure_run  # noqa: PLC0415
                 import run_case as rc  # noqa: PLC0415
@@ -4522,9 +4523,9 @@ def mechanism_contamination(suite: dict[str, Any] | None = None) -> dict[str, An
     return {"checked": bool(checked), "clean": bool(clean), "dev_source": dev, "case_mechanism": cases}
 
 
-def finalize_suite_status(suite: dict[str, Any]) -> str:
+def finalize_suite_status(suite: dict[str, Any], *, readonly: bool = False) -> str:
     for record in suite["case_states"].values():
-        refresh_record(record)
+        refresh_record(record, readonly=readonly)
     statuses = [str(record.get("status")) for record in suite["case_states"].values()]
     if any(status in ACTIVE_STATUS or status == "pending" for status in statuses):
         return "awaiting_reply" if any(status == WAITING_STATUS for status in statuses) \
@@ -5988,7 +5989,7 @@ def command_start(plans: list[CasePlan], suite_id: str, jobs: int,
     save_suite(path / "suite.json", suite)
     prepare_suite_preflight(path, suite)
     schedule_pending(suite)
-    suite["status"] = finalize_suite_status(suite)
+    suite["status"] = finalize_suite_status(suite, readonly=True)
     save_suite(path / "suite.json", suite)
     print(json.dumps(control_payload(suite), ensure_ascii=False, indent=2), flush=True)
     return 0
@@ -6003,7 +6004,7 @@ def _run_poll_cycle(suite_id: str, wait_sec: int, max_chars: int) -> tuple[Path,
     event_cursor = len(suite.get("events", []))
     poll_suite(suite, wait_sec, max_chars)
     settle_scripted_interactions(suite, max_chars)
-    suite["status"] = finalize_suite_status(suite)
+    suite["status"] = finalize_suite_status(suite, readonly=True)
     save_suite(path / "suite.json", suite)
     events = list(suite.get("events", []))[event_cursor:]
     interactions = interaction_events(events)
@@ -6124,7 +6125,7 @@ def command_status(suite_id: str) -> int:
     del path
     # Read-only view: derive current evidence in memory, never save suite/state or
     # advance cursors, observations, interactions, or stability confirmations.
-    suite["status"] = finalize_suite_status(suite)
+    suite["status"] = finalize_suite_status(suite, readonly=True)
     for record in suite.get("case_states", {}).values():
         reconcile_record_phase(record)
     payload = summary(suite)
@@ -6506,7 +6507,7 @@ def command_retry(suite_id: str, case_id: str, reason: str) -> int:
                        reason=reason or "human_authorized_retry",
                        failure_kind="stalled")
     schedule_pending(suite)
-    suite["status"] = finalize_suite_status(suite)
+    suite["status"] = finalize_suite_status(suite, readonly=True)
     save_suite(path / "suite.json", suite)
     sys.stdout.write(json.dumps({
         "ok": True, "case": case_id,
@@ -6941,7 +6942,7 @@ def command_resume_update(suite_id: str, case_id: str, text: str,
             "source_run_id": (payload or {}).get("source_run_id") or record.get("initial_run_id") or record.get("run_id"),
             "text": text[:400], "delivered": list(deliver or []), "at": now(),
         }
-        suite["status"] = finalize_suite_status(suite)
+        suite["status"] = finalize_suite_status(suite, readonly=True)
     else:
         record["last_error"] = {"stdout": stdout[-2000:], "stderr": stderr[-2000:]}
     append_event(suite, "case_resumed_update", case=case_id, returncode=returncode)
@@ -7093,7 +7094,7 @@ def command_stop(suite_id: str, force: bool, *, case_id: str = "",
         record["host_stopped"] = {"run_id": run_id, "early_end_ref": str(ref_path),
                                   "stop_kind": ref_meta.get("stop_kind"), "at": now(),
                                   "returncode": returncode, "status": record.get("status")}
-        suite["status"] = finalize_suite_status(suite)
+        suite["status"] = finalize_suite_status(suite, readonly=True)
         save_suite(path / "suite.json", suite)
         ok = returncode == 0 and record.get("status") in TERMINAL_STATUS
         print(json.dumps({"ok": ok, "scope": "single_case", "case": case_id, "run_id": run_id,
@@ -7489,21 +7490,29 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
     segment, partial = finalize_segment(record)
     feature_destination = FEATURES_ROOT / promoted_feature_name(str(record["feature"]), segment)
 
-    # 源码与文档回流共用同一隔离判定：证实维护仓污染或存在未核待核的区段统一退出正式回流
+    # 源码与文档回流共用同一隔离判定：证实维护仓污染或存在未核待核的区段统一退出正式回流；已绑定运行缺事件或扫描异常均 fail-closed 阻断
     iso = record.get("isolation") or {}
-    if run_dir.is_dir() and (run_dir / "events.jsonl").is_file():
-        try:
-            import measure_run  # noqa: PLC0415
-            iso = measure_run.scan_events_isolation(run_dir / "events.jsonl", run_dir)
-        except Exception:  # noqa: BLE001
-            pass
+    isolation_scan_error: str | None = None
+    run_bound = bool(str(record.get("run_id") or "").strip()) or (str(run_dir) not in ("", ".") and run_dir.is_dir())
+    if run_bound:
+        ev_path = run_dir / "events.jsonl"
+        if not run_dir.is_dir() or not ev_path.is_file():
+            isolation_scan_error = f"已绑定运行缺失隔离审计原件 {ev_path}"
+        else:
+            try:
+                import measure_run  # noqa: PLC0415
+                iso = measure_run.scan_events_isolation(ev_path, run_dir)
+            except Exception as exc:  # noqa: BLE001
+                isolation_scan_error = f"隔离扫描失败（{type(exc).__name__}: {exc}）"
     import run_case as rc  # noqa: PLC0415
     cur_rid = str(record.get("run_id") or "")
     iso = _effective_isolation(record, base_iso=iso, run_id=cur_rid, segment=segment)
     seg_contaminated = rc.isolation_applies_to_segment(iso, segment=segment)
     raw_pending = list(iso.get("pending_host_check") or [])
     pending_unresolved = False
-    if raw_pending and not seg_contaminated:
+    if isolation_scan_error and not seg_contaminated:
+        pending_unresolved = True
+    elif raw_pending and not seg_contaminated:
         res = record.get("host_isolation_resolution")
         sig = rc._pending_isolation_signature(cur_rid, len(raw_pending), raw_pending)
         pending_unresolved = not (
@@ -7517,12 +7526,18 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
         "contaminated": bool(seg_contaminated),
         "contaminated_segments": list(iso.get("contaminated_segments") or []),
         "pending_unresolved": bool(pending_unresolved),
+        "scan_error": isolation_scan_error,
         "external_non_repo_count": len(iso.get("external_non_repo") or []),
         "cause": res_meta.get("cause") or iso.get("cause") or ("unknown" if seg_contaminated else None),
         "cause_status": res_meta.get("cause_status") or iso.get("cause_status") or ("pending_attribution" if seg_contaminated else None),
         "leak_vector": res_meta.get("leak_vector") if res_meta else (iso.get("leak_vector") or ""),
         "disposition": res_meta.get("disposition"),
     }
+    pending_reason_detail = (
+        isolation_scan_error
+        if isolation_scan_error
+        else f"存在 {len(raw_pending)} 项未核实隔离访问（pending_host_check）"
+    )
 
     feature_promotion: dict[str, Any] = {"status": "no_feature_dir", "reason": None}
     if seg_contaminated:
@@ -7535,7 +7550,7 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
     elif pending_unresolved:
         feature_promotion = {
             "status": "blocked_pending_isolation",
-            "reason": f"存在 {len(raw_pending)} 项未核实隔离访问（pending_host_check），禁止回流覆盖主仓参考",
+            "reason": f"{pending_reason_detail}，禁止回流覆盖主仓参考",
             "source": str(feature_source),
             "destination": str(feature_destination),
         }
@@ -7580,7 +7595,7 @@ def promote_case_workspace(suite: dict[str, Any], record: dict[str, Any],
             source_promotion = {"status": "blocked_contaminated", "reason": "隔离边界已确认维护仓污染（含宿主确污），禁止回灌源码到 demo",
                                 "skipped_paths": list(changed)}
         elif pending_unresolved:
-            source_promotion = {"status": "blocked_pending_isolation", "reason": f"存在 {len(raw_pending)} 项未核实隔离访问（pending_host_check），禁止回灌源码到 demo",
+            source_promotion = {"status": "blocked_pending_isolation", "reason": f"{pending_reason_detail}，禁止回灌源码到 demo",
                                 "skipped_paths": list(changed)}
         elif not clean_terminal:
             source_promotion = {"status": "blocked_not_reached",

@@ -2880,3 +2880,184 @@ nodes:
     parallel_risk: 无
     note: 2.0.10 修订 5 S19 对照（#48/#49）
     scenario: S12-1
+  test_s02_materials_and_blueprint.py::S03AcquireAndFetchSourceTests::test_s21_origin_self_sign_rejection_inventory_mutex_and_dual_paths:
+    group: C
+    clauses:
+    - A5
+    - A6
+    - C1
+    - C2
+    stage: S1
+    capability: 首屏分步时序、取材必停双写口防自签、非AR零写盘盘点与 import 子操作互斥
+    guard: 裸单号/整句/短截字或单号子串自签 origin/use_current、非 AR 盘点写盘、--retire 与 --scope 组合误撤或未核七项误标免稿
+    entry: story-cli import + fetch-source.mjs + story-policy.mjs + SKILL.md
+    upstream: 隔离消费仓、真实 prepareDesignRequestWithSource 原请求与双路径（无/有 --request-file）本地单夹具
+    consequence: 非 AR 盘点零写盘、materials 与 fetch-source 双写口拦截不合规 origin/reply 代选（含 <4 字与单号子串）且拒绝文案不透截字技巧、合法短答 "2" 与明示范围放行、--retire 与 --scope 冲突先拒不误撤
+    legal_variant: 原话明示范围子句（如"现有材料就是全部"）及合法用户回复 "2" 正常放行
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S21 + R1 对照
+    scenario: S1-2
+  test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_s22_author_verifier_two_layer_fingerprints_and_knowledge_listing_boundaries:
+    group: D
+    clauses:
+    - D2
+    - D3
+    - D4
+    - D6
+    stage: S6
+    capability: 知识四要点双视角收敛、蓝图三步定位读尾部与两层独立核验证据边界
+    guard: 阶段摘要空泛、coding 漏读蓝图 .yaml 尾部全局约束、二级知识冒充直签指纹或独核凭目录清单替代实查
+    entry: manifest.yaml + hooks/{blueprint,coding,ut,testing}/author.md + protocol.md
+    upstream: 隔离消费仓、真实 Maison 装配任务页与蓝图/知识对照夹具
+    consequence: 四阶段摘要精准指向角色消费职责、coding 明确先读 .yaml 尾部再按单元取契约、双层证据区分直接签发指纹与二级正文
+    legal_variant: 微型直改无蓝图时直接核原请求、实际调用链与启用知识原件
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S22 对照
+    scenario: S6-2
+  test_s05_cu_short_request_and_phases.py::WorkUnitInputs::test_s22_component_closure_knowledge_authority_refs_and_exceptions:
+    group: D
+    clauses:
+    - D1
+    - D2
+    - D5
+    - D6
+    stage: S2
+    capability: 组件蓝图知识权威引用精确锚点与未决问题区分
+    guard: knowledge_assets 形态不符、decided_with_authority 缺真实标题锚点或批量造空 ID 标题
+    entry: Maison component-closure-knowledge.ts + blueprint/author.md + demo 业务知识原件
+    upstream: 隔离消费仓、真实组件闭合校验与 demo 13 份知识文件
+    consequence: "discovery.inputs.knowledge_assets 保持 string[]、decided_with_authority 按去掉 # 的完整节标题精确引用并在理由指明表内条目、未决与已决分流"
+    legal_variant: 含实质正文的所属节标题合法承载表内条目权威引用
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S22 对照
+    scenario: S2-2
+  test_s03_story_and_svg.py::StoryDraft::test_s23_story_tool_knowledge_grant_scope_deep_headings_and_readability_guides:
+    group: B
+    clauses:
+    - B1
+    - B2
+    - B3
+    - D2
+    - D3
+    stage: S7
+    capability: Story 工具知识读域纯内存解析、四级表达优先级、带子标题多条落法附注归属与 protocol 字段名
+    guard: story-tool 扫盘越界、撤去传入未标 unverified_not_in_input、漏读 H3/H4 与带子标题多条附注、或把 knowledge_ref 字段误写成 resource_sha256
+    entry: publicationToolGrant + story-tool.mjs + knowledge.mjs + story-write.md + story-review.md + svg.md + protocol.md
+    upstream: 隔离消费仓、真实 publicationToolGrant 签发集、换版规则与 demo security-privacy/compatibility-checklist 原件
+    consequence: 仅处理传入字节并准确输出章 questions、深层标题、表条目、尾部例外与 disabled 分流，撤去输入即标 unverified_not_in_input；SEC-01 四条带子标题附注全部归属合并、protocol 明确 { path, sha256 }
+    legal_variant: 启用知识换版后规则引用摘要同步更新且 precheck 立即检出新条目
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S23 + R2 对照
+    scenario: S7-1
+  test_s04_review_and_publish.py::NativePublication::test_s23_decision_tracing_removed_branch_swapped_figure_and_omitted_constraint:
+    group: B
+    clauses:
+    - B2
+    - B3
+    - B4
+    - B6
+    stage: S8
+    capability: Story 独立读稿能力式看图规则与八类业务/约束反查
+    guard: 误以“仅要求显示才看图”跳过视觉审图、缺 svg.md 链接或漏查第 4/5 章方案取舍与流程分支
+    entry: phases/story-review.md + reference/svg.md + story-tool.mjs
+    upstream: 隔离消费仓、删分支/换错图/漏约束变体稿与读稿契约
+    consequence: 读稿页链接 svg.md，落实能力式看图（display/source/waiting）与含第 4/5 章在内的八类完整反查，蓝图漏决定按 needs_owner 回原责任方
+    legal_variant: 无视觉能力环境按 basis=source 核关系并显式注明未目视
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S23 对照
+    scenario: S8-1
+  test_s01_cli_and_adaptation.py::S01EntryRoutingAndVerifierIsolationTests::test_s24_public_readonly_inspect_issue7_five_scenarios_and_zero_cleanup:
+    group: H
+    clauses:
+    - H1
+    - H2
+    - H3
+    stage: S0
+    capability: "公开零写盘只读检视（Issue #7）五场景复验与缺失框架显式报错"
+    guard: 残余直载内部 extension-inspect.ts、只读检视清理 .extension-install 残留目录、单条绑定停用查询不一致或缺失框架静默降级
+    entry: framework-access.mjs:inspectHostExtension + npm extension -- inspect --readonly --json
+    upstream: 隔离消费仓、Maison b0396522、残留临时目录、停用插件/单条绑定与损坏桥夹具
+    consequence: 五场景下 cleaned 恒为空、残留目录字节原样保留、指定插件与全量绑定视图一致、桥损坏如实检出零自修、缺失框架直接报错
+    legal_variant: 正常已装 devops 零 findings 且 state=enabled
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: "2.0.10-rc.11 修订 6 S24 / Issue #7 五场景离线复验"
+    scenario: S0-1
+  test_neutral_knowledge.py::ActiveKnowledge::test_s24_starter_limit_three_controls_and_d9_clean_tree:
+    group: D
+    clauses:
+    - D8
+    - D9
+    - H3
+    stage: S0
+    capability: 首装空仓每文件 <=3 条起步知识结构校验与发布包 D9 洁净核查
+    guard: 误切 halves/存量仓/已适配升级、交付集含 .pyc 或残留退役命令/历史表述/维护批注/私有检视名
+    entry: adapt-scan.mjs --status + publish_to_demo.enumerate_source
+    upstream: 隔离消费仓（空仓/无游标存量/已有 adapted_for 三对照）与开发源发布集合
+    consequence: 仅空仓新起草超 3 条业务项提示收敛且不误拦 halves/存量/升级；发布集与新装产物零 .pyc 且零 D9 禁用痕迹
+    legal_variant: 已存在基线知识或已有 adapted_for 游标的仓库不受起步上限误拦
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S24 + R3 对照
+    scenario: S0-3
+  test_run_measurement.py::S25ActualReadingPollutionCriteriaTests::test_s25_035800_events_118_119_copy_not_contaminated_and_original_untouched:
+    group: T
+    clauses:
+    - G4
+    stage: S13
+    capability: 实读污染口径对 035800 事件 118/119 非仓正常探索不误判且原日志原样保留
+    guard: 将临时目录/非维护仓正常探索误判为 confirmed_access 维护仓污染或改写原运行目录
+    entry: measure_run.scan_events_isolation
+    upstream: 035800 运行日志事件 118/119 隔离副本与原文件只读摘要
+    consequence: 035800 事件 118/119 副本归入 external_non_repo（contaminated=False），原目录字节未改
+    legal_variant: 合法非维护仓工具检索仅作审计记账不阻断评测
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S25（BUG-10）对照
+    scenario: S13-1
+  test_run_measurement.py::S25ActualReadingPollutionCriteriaTests::test_s25_parent_dir_symlink_denied_cache_and_missing_result_controls:
+    group: T
+    clauses:
+    - G4
+    stage: S13
+    capability: 实读污染口径六类正反对照（父目录列仓/符号链接/拒访/运行缓存/缺结果/截断）
+    guard: 漏检父目录实列维护仓或经链接实读维护仓、把拒访/运行缓存误判污染、或把缺结果/截断误当干净放行
+    entry: measure_run.scan_events_isolation
+    upstream: 隔离事件日志夹具与模拟维护仓目录
+    consequence: 实读/实列维护仓（含链接/父目录）判 confirmed_access，拒访与缓存不判污染，缺结果/截断归 pending_host_check
+    legal_variant: 非维护仓外部访问仅入 external_non_repo
+    status: 有效
+    timing: 快
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S25（BUG-10）对照
+    scenario: S13-1
+  test_s07_observer_and_harness_chain.py::S01ObserverBriefAndAttributionTests::test_s25_issue6_request_stability_issue7_readonly_and_status_readonly_cause_attribution:
+    group: G
+    clauses:
+    - G4
+    - H1
+    stage: S13
+    capability: "Issue #6 request.json 稳定性、Issue #7 只读零清理、status 严格零写盘与 resolve-isolation 归因留待核"
+    guard: 待配对 tool_use 刷改 request.json、--readonly 误删残留目录、status 写 suite.json 或 native-sessions、或 acknowledge_contaminated 误清污染
+    entry: Maison prepareDesignRequestWithSource + extension inspect --readonly --json + run_multi_case command_status / command_resolve_isolation
+    upstream: 隔离消费仓、Maison b0396522 与隔离套件夹具
+    consequence: request.json 不含 source_results 且追加待配对事件字节不变；--readonly 零清理；command_status 对 suite.json 与 native-sessions 均零写入；acknowledge 保留污染且缺因标 unknown/pending_attribution
+    legal_variant: 默认 refresh_record（非只读）仍正常捕获实时原生会话
+    status: 有效
+    timing: 中
+    parallel_risk: 无
+    note: 2.0.10-rc.11 修订 6 S25 + R4 对照
+    scenario: S13-2

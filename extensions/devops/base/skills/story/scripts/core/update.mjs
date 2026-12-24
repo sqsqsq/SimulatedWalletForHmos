@@ -352,10 +352,14 @@ export function updateInputs(paths, id, request, data = {}, options = {}) {
     let manifest = null;
     try { manifest = readMaterialManifest(paths.featureRoot); } catch (err) { throw new Error(`材料索引不可读：${err.message}`); }
     const sel = manifest?.notes?.source_selection ?? null;
+    const checkOriginText = sel?.decision?.basis === 'reply'
+      && (!options?.sessionRef || sel.session_ref === options.sessionRef)
+      ? request
+      : null;
     const decCheck = sel
       ? validateSelectionDecision(sel.decision, {
         feature: paths.feature,
-        originText: request,
+        originText: checkOriginText,
         selectedItems: Array.isArray(sel.selected_items) ? sel.selected_items : [],
         explicitSpecs: Array.isArray(sel.explicit_specs) ? sel.explicit_specs : null,
       })

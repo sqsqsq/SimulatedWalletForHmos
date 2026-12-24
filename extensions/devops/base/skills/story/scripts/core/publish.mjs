@@ -459,7 +459,7 @@ function checkLocalArtifacts(root, featureRoot, document, attachments, basis, op
       return {
         ok: false,
         reason: 'unapproved_attachment',
-        message: `附件 ${att.path}（${att.remote_name}）未被当前正文引用；当前原生请求合同尚无非正文点名副本的授权载体（需上游提供带身份与用途声明的正式授权字段），保留现状且未自动上传`,
+        message: `附件 ${att.path}（${att.remote_name}）未被当前正文引用；当前原生请求无非正文独立附件上传授权，保留现状且未自动上传`,
       };
     }
     authorizedAttachmentReal.add(attReal);

@@ -102,7 +102,16 @@ export function validateSelectionDecision(raw, context = null) {
   const isWholeOriginQuote = Boolean(normOrigin && normQuote === normOrigin);
 
   if (basis === 'origin' && choice === 'use_current') {
-    if (featureTokens.some(tok => containsIdToken(quote, tok))) {
+    const compactQuote = normQuote.replace(/\s+/g, '');
+    const lowerNorm = normQuote.toLowerCase();
+    const lowerCompact = compactQuote.toLowerCase();
+    if (
+      compactQuote.length < 4
+      || featureTokens.some(tok => {
+        const lowerTok = tok.toLowerCase();
+        return containsIdToken(quote, tok) || lowerTok.includes(lowerNorm) || lowerTok.includes(lowerCompact);
+      })
+    ) {
       return { ok: false, code: 'origin_use_current_rejected', error: CONFIRM_GUIDE_MSG };
     }
     if (originText && (!originText.includes(quote) || isWholeOriginQuote)) {

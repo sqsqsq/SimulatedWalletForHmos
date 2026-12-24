@@ -461,6 +461,7 @@ applies_when: 提交
             forbidden_tokens = (
                 "RETIRED_COMMANDS", "RETIRED_FLAGS", "OLD_MSG", "OLD_CONTRACT",
                 "allowHistorical", "USAGE_LOCK_WAIT_MS", "extension-inspect.ts",
+                "inspectInstanceExtensions", "需上游提供带身份",
                 "story-reading", "story-flow.json", "legacy_2x_flow_unsupported",
                 "原版本收口", "属于旧运行", "不补造已退阶段文件",
             )

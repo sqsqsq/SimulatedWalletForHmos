@@ -259,11 +259,14 @@ function parseConstraintFile(body, fm, rel, bad) {
       if (!line.trim()) continue;
       const item = line.match(/^-\s+(.*)$/);
       if (!item) { if (append) append(line.trim().replace(/^[-*]\s+/, '')); continue; }
-      const head = item[1].match(/^\*\*([A-Z][A-Z0-9]{1,7}-\d{2})\*\*\s*[：:]?\s*(.*)$/);
+      const head = item[1].match(/^\*\*([A-Z][A-Z0-9]{1,7}-\d{2})(?:\s+([^*]+?))?\*\*\s*[：:]?\s*(.*)$/);
       if (head) {
         const id = head[1];
         if (!entries.some(e => e.id === id)) bad.push(`${rel} 的落法附注里有「${id}」，条目表里没有这个编号——以 **<编号>** 起头的附注项附在同编号条目上送达`);
-        noteOf.set(id, head[2].trim());
+        const sub = (head[2] ?? '').trim();
+        const bodyText = head[3].trim();
+        const piece = sub ? (bodyText ? `${sub}：${bodyText}` : sub) : bodyText;
+        noteOf.set(id, noteOf.has(id) ? `${noteOf.get(id)}；${piece}` : piece);
         append = (t) => noteOf.set(id, `${noteOf.get(id)} ${t}`.trim());
       } else {
         general.push(item[1].trim());

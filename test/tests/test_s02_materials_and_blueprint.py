@@ -2605,6 +2605,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         for bad_quote, bad_loc in (
             ("请开发 ISSUE-206 数字车钥匙分享需求。", None),
             ("开发 ISSUE-206", f"local:doc/features/{fid}"),
+            ("车", None),
+            ("需求", None),
+            ("206", None),
+            ("ISSUE", None),
         ):
             payload = {"decision": {"basis": "origin", "choice": "use_current", "quote": bad_quote}}
             if bad_loc:
@@ -2687,9 +2691,13 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertNotEqual(0, p_mismatch.returncode)
         self.assertEqual("session_ref_mismatch", json.loads(p_mismatch.stdout)["error"]["rule"], p_mismatch.stdout)
 
-        # 4b) 有原请求时：捏造不在原话中的 origin/use_current、无出处 origin/subset、整句复用原话的 reply 全部拒绝
+        # 4b) 有原请求时：捏造不在原话中的 origin/use_current、极短单字/两字或单号子串截字、无出处 origin/subset、整句复用原话的 reply 全部拒绝
         for bad_data in (
             {"decision": {"basis": "origin", "choice": "use_current", "quote": "现有材料就是全部"}},
+            {"decision": {"basis": "origin", "choice": "use_current", "quote": "车"}},
+            {"decision": {"basis": "origin", "choice": "use_current", "quote": "需求"}},
+            {"decision": {"basis": "origin", "choice": "use_current", "quote": "206"}},
+            {"decision": {"basis": "origin", "choice": "use_current", "quote": "ISSUE"}},
             {"decision": {"basis": "origin", "choice": "subset", "quote": "数字车钥匙分享需求"}, "items": ["direct:SR/design.md"]},
             {"decision": {"basis": "origin", "choice": "subset", "quote": bare_origin}},
             {"decision": {"basis": "reply", "choice": "no_supplement", "quote": "请开发 ISSUE-206 数字车钥匙分享需求"}},
