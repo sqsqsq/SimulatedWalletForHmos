@@ -186,7 +186,7 @@ class S10ControlSurfacePromptSegmentStopAndSourceGuard(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {}, clear=False), \
                     mock.patch.object(run_multi_case, "SUITES_ROOT", root / "suites"), \
-                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r, **_kw: r), \
                     mock.patch.object(run_multi_case, "invoke_case", side_effect=fake_invoke), \
                     mock.patch("builtins.print"):
                 # 错 run-id 被拒且零调用
@@ -379,7 +379,7 @@ class S33ReworkFullChainTests(unittest.TestCase):
                     with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
                             mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
                             mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
-                            mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+                            mock.patch.object(rmc, "refresh_record", side_effect=lambda r, **_kw: r):
                         with self.assertRaises(SystemExit) as cm_p:
                             rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
                         self.assertIn(comp_label, str(cm_p.exception))
@@ -404,7 +404,7 @@ class S33ReworkFullChainTests(unittest.TestCase):
                 with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
                         mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
                         mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
-                        mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+                        mock.patch.object(rmc, "refresh_record", side_effect=lambda r, **_kw: r):
                     pb = io.StringIO()
                     with contextlib.redirect_stdout(pb):
                         pr_rc = rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
@@ -493,7 +493,7 @@ class S36PreReadOwnershipGateTests(unittest.TestCase):
                     with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
                             mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
                             mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
-                            mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                            mock.patch.object(rmc, "refresh_record", side_effect=lambda r, **_kw: r), \
                             mock.patch.object(rmc, "_promote_tree", side_effect=AssertionError("归属失败绝不得调用 _promote_tree")) as m_pt:
                         with self.assertRaises(SystemExit):
                             rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
@@ -532,7 +532,7 @@ class S36PreReadOwnershipGateTests(unittest.TestCase):
             with mock.patch.object(rmc, "OUT_ROOT", root / "suites"), \
                     mock.patch.object(rmc, "SUITES_ROOT", root / "suites"), \
                     mock.patch.object(rmc, "FEATURES_ROOT", promo_root), \
-                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r, **_kw: r), \
                     mock.patch.object(rmc, "_promote_tree", side_effect=AssertionError("bundle_root 漂移绝不得回流")) as m_pt:
                 with self.assertRaises(SystemExit) as cm:
                     rmc.command_promote_checkpoint(ctx["suite_id"], ctx["case_id"], "initial")
@@ -903,7 +903,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                         mock.patch.object(rc, "_source_index", return_value=(None, None, "同根蓝图原生读取 missing")), \
                         mock.patch.object(rc, "reading_facts", return_value={"state": "complete", "items": []}), \
                         mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
-                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r, **_kw: r), \
                         mock.patch.object(run_multi_case, "invoke_case", side_effect=fake_cp_and_conclude_invoke), \
                         mock.patch.object(rc, "_load_case", return_value=(
                             {"id": car, "feature": cases[car]["feature"], "end_at": {"kind": "design_handoff"}},
@@ -944,7 +944,7 @@ class S07NeutralObservationAndUserChoiceTests(unittest.TestCase):
                         mock.patch.object(rc, "REPO_ROOT", ws_car), \
                         mock.patch.object(rc, "reading_facts", return_value={"state": "complete", "items": []}), \
                         mock.patch.object(rc, "reconcile_worker_state", side_effect=lambda _o, s: s), \
-                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r: r), \
+                        mock.patch.object(run_multi_case, "refresh_record", side_effect=lambda r, **_kw: r), \
                         mock.patch.object(run_multi_case, "invoke_case", side_effect=fake_cp_and_conclude_invoke):
                     suite_tmp = run_multi_case.load_suite(suite_id)[1]
                     suite_tmp["case_states"][car]["closure"] = closure_rem

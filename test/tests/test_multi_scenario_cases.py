@@ -226,7 +226,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
                     return s_dir, json.loads(s_json.read_text(encoding="utf-8"))
 
                 with mock.patch.object(rmc, "load_suite", side_effect=_load_copy), \
-                        mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r):
+                        mock.patch.object(rmc, "refresh_record", side_effect=lambda r, **_kw: r):
                     # 2a) auto-topup 登记 clear_pending 后解除待核阻塞
                     with mock.patch("sys.stdout", new_callable=io.StringIO) as out_clear:
                         ret_c = rmc.command_resolve_isolation(
@@ -429,7 +429,7 @@ class S10NeutralWorkspaceAndHostRoutingTest(unittest.TestCase):
             with mock.patch.dict(rmc.os.environ, bundle_env), \
                     mock.patch.object(rmc, "OUT_ROOT", s_dir), \
                     mock.patch.object(rmc, "load_suite", side_effect=_load_s), \
-                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r: r), \
+                    mock.patch.object(rmc, "refresh_record", side_effect=lambda r, **_kw: r), \
                     mock.patch.object(rmc, "FEATURES_ROOT", promoted_dir), \
                     mock.patch.object(rmc, "invoke_case", side_effect=fake_invoke):
                 # 3a) 真实 checkpoint 生成带签名 initial + initial.dependencies + initial.review/events.jsonl

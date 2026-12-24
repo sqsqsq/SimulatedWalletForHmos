@@ -4525,7 +4525,10 @@ def mechanism_contamination(suite: dict[str, Any] | None = None) -> dict[str, An
 
 def finalize_suite_status(suite: dict[str, Any], *, readonly: bool = False) -> str:
     for record in suite["case_states"].values():
-        refresh_record(record, readonly=readonly)
+        if readonly:
+            refresh_record(record, readonly=True)
+        else:
+            refresh_record(record)
     statuses = [str(record.get("status")) for record in suite["case_states"].values()]
     if any(status in ACTIVE_STATUS or status == "pending" for status in statuses):
         return "awaiting_reply" if any(status == WAITING_STATUS for status in statuses) \
