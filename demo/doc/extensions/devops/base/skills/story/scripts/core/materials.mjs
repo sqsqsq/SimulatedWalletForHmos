@@ -166,7 +166,7 @@ function resolveSelectionAssembly(
   projectRoot,
   feature,
   featureDir,
-  { selectionData = null, sessionRef: cliSessionRef = null, receiptPath: cliReceiptPath = null },
+  { selectionData = null, sessionRef: cliSessionRef = null, receiptPath: cliReceiptPath = null, originText = null, expectedUserId = null },
   { keyMap, directMap, receipts, classify, manifest },
   problems,
 ) {
@@ -191,7 +191,8 @@ function resolveSelectionAssembly(
     problems.push('确认本轮材料范围必须显式提供 --data.decision（{ basis: "origin"|"reply", choice, quote }）');
     return null;
   }
-  const decCheck = validateSelectionDecision(data.decision);
+  const locator = typeof data.locator === 'string' && data.locator.trim() ? data.locator.trim() : feature;
+  const decCheck = validateSelectionDecision(data.decision, { feature, locator, originText });
   if (!decCheck.ok) {
     problems.push(`--data.${decCheck.error}`);
     return null;
@@ -201,11 +202,13 @@ function resolveSelectionAssembly(
   const derivedUserId = parseSessionUserId(sessionRef);
   const explicitUserId = typeof data.user_id === 'string' && data.user_id.trim() ? data.user_id.trim() : '';
   const userId = derivedUserId || explicitUserId;
-  const locator = typeof data.locator === 'string' && data.locator.trim() ? data.locator.trim() : feature;
   if (!sessionRef || !userId) {
     problems.push('本轮来源确认缺少真实起始消息的 --session-ref（须含 #<消息ID>）');
   } else if (derivedUserId && explicitUserId && derivedUserId !== explicitUserId) {
     problems.push(`--data.user_id（${explicitUserId}）与起始引用解析的消息 ID（${derivedUserId}）不一致`);
+  }
+  if (expectedUserId && userId && expectedUserId !== userId) {
+    problems.push(`确认用户标识（${userId}）与原请求起始用户（${expectedUserId}）不一致`);
   }
   if (!locator.startsWith('local:') && locator !== feature) {
     problems.push(`来源确认单号（${locator}）与当前单号（${feature}）不符`);
@@ -291,6 +294,18 @@ function resolveSelectionAssembly(
 
   // 解析显式排除列表（按明确来源身份键区分 direct / local / system 同名件）
   const excludedMap = new Map();
+  const explicitSpecs = [];
+  const pushSpec = (resolved, usage) => {
+    if (!resolved) return;
+    explicitSpecs.push({
+      kind: resolved.kind,
+      path: resolved.key,
+      id: resolved.id,
+      role: resolved.receipt_item?.role ?? resolved.direct_item?.cls ?? null,
+      ticket: resolved.receipt_item?.ticket ?? null,
+      usage,
+    });
+  };
   const slotOf = (kind, key) => `${kind}:${key}`;
   const recordExcluded = (rawEntry, fallbackReason = '本轮明确排除') => {
     const rawKey = typeof rawEntry === 'string' ? rawEntry : rawEntry?.path;
@@ -315,6 +330,7 @@ function resolveSelectionAssembly(
         sha256: wantSha,
         reason,
       });
+      explicitSpecs.push({ kind: fallbackKind, path: fallbackKey, id: `${fallbackKind}:${fallbackKey}`, role: null, ticket: null, usage: 'excluded' });
       return;
     }
     excludedMap.set(slotOf(resolved.kind, resolved.key), {
@@ -325,6 +341,7 @@ function resolveSelectionAssembly(
       reason,
       ...(resolved.from_receipt ? { from_receipt: true } : {}),
     });
+    pushSpec(resolved, 'excluded');
   };
   for (const ex of Array.isArray(data.excluded) ? data.excluded : []) recordExcluded(ex);
 
@@ -350,6 +367,7 @@ function resolveSelectionAssembly(
           recordExcluded({ path: `${resolved.kind}:${resolved.key}`, sha256: resolved.sha256, reason: entry?.reason ?? '本轮明确排除' });
           continue;
         }
+        pushSpec(resolved, usage);
         if (excludedMap.has(slotOf(resolved.kind, resolved.key))) continue;
         normalizedSelected.push({
           kind: resolved.kind,
@@ -389,6 +407,7 @@ function resolveSelectionAssembly(
       if (resolved.error) { problems.push(`${label} ${resolved.error}`); return; }
       const mapKey = slotOf(resolved.kind, resolved.key);
       overrideMap.set(mapKey, { usages: usageList, reason });
+      pushSpec(resolved, usageList.join(','));
       if (usageList.includes('excluded')) {
         recordExcluded({ path: `${resolved.kind}:${resolved.key}`, sha256: resolved.sha256, reason: reason ?? '本轮明确排除' });
       }
@@ -430,11 +449,33 @@ function resolveSelectionAssembly(
     }
   }
 
+  let finalVerification = decCheck.verification;
+  if (!problems.length && decision.choice === 'subset') {
+    if (!explicitSpecs.length) {
+      problems.push('--data.decision.choice=subset 必须提供明确的 items、overrides、usage_overrides 或 excluded');
+    } else if (decision.basis === 'origin') {
+      const subsetCheck = validateSelectionDecision(data.decision, {
+        feature,
+        locator,
+        originText,
+        selectedItems: normalizedSelected,
+        explicitSpecs,
+      });
+      if (!subsetCheck.ok) {
+        problems.push(`--data.${subsetCheck.error}`);
+      } else {
+        finalVerification = subsetCheck.verification;
+      }
+    }
+  }
+
   return {
     locator,
     session_ref: sessionRef,
     user_id: userId,
     decision,
+    verification: finalVerification,
+    explicit_specs: explicitSpecs,
     confirmed_at: typeof data.confirmed_at === 'string' && data.confirmed_at.trim() ? data.confirmed_at.trim() : nowIso(),
     receipt: verifiedReceipt,
     selected_entries: normalizedSelected,
@@ -443,7 +484,7 @@ function resolveSelectionAssembly(
   };
 }
 
-export function importSources(projectRoot, feature, { featureDir: explicitDir = null, selectionData = null, sessionRef = null, receiptPath = null } = {}) {
+export function importSources(projectRoot, feature, { featureDir: explicitDir = null, selectionData = null, sessionRef = null, receiptPath = null, originText = null, expectedUserId = null } = {}) {
   const featureDir = explicitDir ? path.resolve(explicitDir) : resolveFeatureRoot(projectRoot, feature);
   const manifest = readMaterialManifest(featureDir) ?? { schema: 1, feature, digest: null, items: [], drafts: {}, notes: {} };
   const inbox = path.join(featureDir, 'inbox'), { sources, receipts, classify } = scanInbox(inbox);
@@ -500,7 +541,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
   const directMap = new Map(directScan.entries.map(d => [d.rel, d]));
   const verifiedSelection = resolveSelectionAssembly(
     projectRoot, feature, featureDir,
-    { selectionData, sessionRef, receiptPath },
+    { selectionData, sessionRef, receiptPath, originText, expectedUserId },
     { keyMap, directMap, receipts, classify, manifest },
     problems,
   );
@@ -843,6 +884,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
         ...(verifiedSelection.receipt ? { receipt: verifiedSelection.receipt } : {}),
         selected_items: selectedItems,
         excluded: verifiedSelection.excluded,
+        ...(verifiedSelection.explicit_specs?.length ? { explicit_specs: verifiedSelection.explicit_specs } : {}),
         ...(verifiedSelection.image_decisions.length ? { image_decisions: verifiedSelection.image_decisions } : {}),
       };
     }
@@ -854,7 +896,7 @@ export function importSources(projectRoot, feature, { featureDir: explicitDir = 
     return {
       ok: true, feature, digest: manifest.digest, material_basis: materialBasis, inventory_path: inventoryPath,
       imported, reused, meetings, drafts, held, ...(heldDetails.length ? { held_details: heldDetails } : {}), direct,
-      ...(verifiedSelection && manifest.notes?.source_selection ? { source_selection: manifest.notes.source_selection } : {}),
+      ...(verifiedSelection && manifest.notes?.source_selection ? { source_selection: manifest.notes.source_selection, selection_verification: verifiedSelection.verification } : {}),
     };
   } catch (err) {
     if (err instanceof MaterialError) {

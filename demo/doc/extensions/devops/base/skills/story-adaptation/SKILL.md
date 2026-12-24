@@ -71,4 +71,4 @@ node <ext>/devops/base/skills/story-adaptation/scripts/adapt-scan.mjs --mark-ada
 
 - 脚本不覆盖目标已有 `<ext>/devops/knowledge/` 与 `<ext>/devops/adapters/`、不改动 `framework/`；
 - 不自动 stash / commit 用户工作区；
-- 不迁移旧版在途需求现场（旧版按旧版收口，普通需求开发走原生受理入口，仅取材料走 `/story init`）。
+- 不改动既有需求目录（`doc/features/`）；普通需求开发走原生受理入口，仅取材料走 `/story init`。

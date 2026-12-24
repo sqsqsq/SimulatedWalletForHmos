@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { resolveAuthorizedPath, sha256Hex } from '../shared/paths.mjs';
 import { parseYaml } from '../shared/yaml.mjs';
+import { parseKnowledgeText } from '../shared/knowledge.mjs';
 import { checkStoryInMemory, checkSvgInMemory, deriveMaterialLedger } from '../../skills/story/scripts/core/story-check.mjs';
 import { markdownTarget } from '../shared/markdown-links.mjs';
 import { renumberStory } from '../../skills/story/scripts/core/story-doc.mjs';
@@ -273,9 +274,24 @@ function deriveBlueprintAndKnowledgeSummary(classified, { projectRoot, storyDir 
   const acceptanceBoundaries = [];
   const gaps = [];
 
+  const knowledgeAssets = [];
+  const decisions = [];
   for (const entry of classified) {
     if (entry.role !== 'blueprint' || !entry.parsed) continue;
     const bp = entry.parsed;
+    for (const ka of Array.isArray(bp.discovery?.inputs?.knowledge_assets) ? bp.discovery.inputs.knowledge_assets : []) {
+      if (typeof ka === 'string' && ka.trim()) knowledgeAssets.push({ source: entry.rel, path: normPosix(ka.trim()) });
+    }
+    for (const d of Array.isArray(bp.decisions_and_gaps?.decisions) ? bp.decisions_and_gaps.decisions : []) {
+      if (!d || typeof d !== 'object') continue;
+      decisions.push({
+        source: entry.rel,
+        decision_id: String(d.decision_id ?? d.id ?? ''),
+        status: String(d.status ?? ''),
+        summary: String(d.decision ?? d.summary ?? d.rationale ?? ''),
+        knowledge_refs: Array.isArray(d.knowledge_refs) ? d.knowledge_refs.map(String) : [],
+      });
+    }
     for (const c of Array.isArray(bp.contracts) ? bp.contracts : []) {
       if (!c || typeof c !== 'object') continue;
       const srcKind = String(c?.provenance?.source_kind ?? '');
@@ -341,24 +357,49 @@ function deriveBlueprintAndKnowledgeSummary(classified, { projectRoot, storyDir 
   }
 
   const enabledKnowledge = [];
+  const disabledKnowledge = [];
+  const seenKnowledgePaths = new Set();
+  const buildKnowledgeRecord = (relPath, entryLabel, hit) => {
+    const parsed = hit ? parseKnowledgeText(hit.bytes.toString('utf8'), relPath, projectRoot) : null;
+    const fm = hit ? parseFrontmatterInMemory(hit.bytes, hit.abs, projectRoot) : null;
+    return {
+      path: relPath,
+      entry: entryLabel,
+      verified_in_input: Boolean(hit),
+      rel_link: hit ? relLinkFrom(storyDir, relPath) : null,
+      name: parsed?.name ?? (fm?.name ? String(fm.name) : null),
+      kind: parsed?.kind ?? (fm?.kind ? String(fm.kind) : null),
+      form: parsed?.form ?? (fm?.form ? String(fm.form) : null),
+      applies_when: parsed?.applies_when ?? fm?.applies_when ?? null,
+      headings: parsed?.headings ?? [],
+      deep_headings: parsed?.deep_headings ?? [],
+      entry_ids: (parsed?.entries ?? []).map(e => e.id),
+      units: parsed?.units ?? [],
+      tail_exceptions: parsed?.tail_exceptions ?? [],
+      parse_issues: parsed?.issues ?? [],
+      status: hit ? `verified_in_input (${hit.sha256.slice(0, 12)})` : 'unverified_not_in_input',
+    };
+  };
   for (const entry of classified) {
     if (entry.role !== 'knowledge_manifest' || !entry.parsed) continue;
     const manifestDir = path.posix.dirname(entry.rel);
     for (const row of entry.parsed.entries ?? []) {
-      if (!row?.enabled) continue;
-      const relPath = normPosix(path.posix.join(manifestDir, String(row.path ?? '')));
+      const relPath = normPosix(path.posix.join(manifestDir, String(row?.path ?? '')));
+      seenKnowledgePaths.add(comparable(relPath));
+      if (!row?.enabled) {
+        disabledKnowledge.push({ path: relPath, entry: String(row?.path ?? ''), status: 'disabled' });
+        continue;
+      }
       const hit = inputMap.get(comparable(relPath)) ?? null;
-      const fm = hit ? parseFrontmatterInMemory(hit.bytes, hit.abs, projectRoot) : null;
-      enabledKnowledge.push({
-        path: relPath,
-        entry: String(row.path ?? ''),
-        verified_in_input: Boolean(hit),
-        rel_link: hit ? relLinkFrom(storyDir, relPath) : null,
-        kind: fm?.kind ? String(fm.kind) : null,
-        form: fm?.form ? String(fm.form) : null,
-        applies_when: fm?.applies_when ?? null,
-        status: hit ? `verified_in_input (${hit.sha256.slice(0, 12)})` : 'unverified_not_in_input',
-      });
+      enabledKnowledge.push(buildKnowledgeRecord(relPath, String(row.path ?? ''), hit));
+    }
+  }
+  const standaloneKnowledge = [];
+  for (const entry of classified) {
+    if (entry.role !== 'material' || entry.ext !== '.md' || seenKnowledgePaths.has(comparable(entry.rel))) continue;
+    const fm = parseFrontmatterInMemory(entry.bytes, entry.abs, projectRoot);
+    if (fm && ['constraints', 'facts', 'patterns'].includes(String(fm.kind ?? '').trim())) {
+      standaloneKnowledge.push(buildKnowledgeRecord(entry.rel, entry.rel, entry));
     }
   }
 
@@ -366,8 +407,12 @@ function deriveBlueprintAndKnowledgeSummary(classified, { projectRoot, storyDir 
     contracts,
     feature_flags: featureFlags,
     acceptance: { criteria: acceptanceCriteria, boundaries: acceptanceBoundaries },
+    knowledge_assets: knowledgeAssets,
+    decisions,
     gaps,
     enabled_knowledge: enabledKnowledge,
+    disabled_knowledge: disabledKnowledge,
+    standalone_knowledge: standaloneKnowledge,
   };
 }
 
@@ -469,7 +514,9 @@ function buildPrewriteScratchMarkdown(classified, { projectRoot, docRel, outputR
       for (const row of entry.parsed.entries ?? []) {
         const relPath = normPosix(path.posix.join(manifestDir, String(row?.path ?? '')));
         const st = statusOf(relPath);
-        const linkCell = st.verified ? `[${row.path}](${st.link})` : `\`${relPath}\`（\`${st.label}\`）`;
+        const linkCell = !row?.enabled
+          ? `\`${relPath}\`（\`disabled\`）`
+          : (st.verified ? `[${row.path}](${st.link})` : `\`${relPath}\`（\`${st.label}\`）`);
         lines.push(`| \`${row?.path ?? ''}\` | ${row?.enabled ? 'enabled' : 'disabled'} | ${linkCell} |`);
       }
     }
@@ -485,7 +532,7 @@ function buildPrewriteScratchMarkdown(classified, { projectRoot, docRel, outputR
     }
   }
 
-  if (bpSummary.contracts.length || bpSummary.feature_flags.length || bpSummary.acceptance.criteria.length || bpSummary.acceptance.boundaries.length || bpSummary.gaps.length || bpSummary.enabled_knowledge.length) {
+  if (bpSummary.contracts.length || bpSummary.feature_flags.length || bpSummary.acceptance.criteria.length || bpSummary.acceptance.boundaries.length || bpSummary.gaps.length || bpSummary.enabled_knowledge.length || bpSummary.disabled_knowledge.length || bpSummary.standalone_knowledge.length) {
     lines.push('', '## 附录契约、开关、验收与启用规约对照摘要（区分设计契约 / 同版实现 / 待决）', '');
     if (bpSummary.contracts.length) {
       lines.push('### 契约与接口', '', '| 契约标识 | 来源分类 | 操作与字段（请求/响应） | 错误/说明 |', '|---|---|---|---|');
@@ -518,15 +565,43 @@ function buildPrewriteScratchMarkdown(classified, { projectRoot, docRel, outputR
         lines.push(`- \`${g.gap_id || 'gap'}\`（${g.authority_label}）：${g.summary}`);
       }
     }
-    if (bpSummary.enabled_knowledge.length) {
-      lines.push('', '### 已启用知识条目摘要', '');
+    if (bpSummary.enabled_knowledge.length || bpSummary.disabled_knowledge.length || bpSummary.standalone_knowledge.length) {
+      lines.push('', '### 项目知识定位（区分已传入核验 / 未传入 / 已停用）', '');
       for (const k of bpSummary.enabled_knowledge) {
         const link = k.verified_in_input ? `[${k.entry}](${k.rel_link})` : `\`${k.path}\``;
-        const meta = k.verified_in_input
-          ? `kind=${k.kind ?? '—'}, form=${k.form ?? '—'}, applies_when=${JSON.stringify(k.applies_when ?? '')}`
-          : k.status;
-        lines.push(`- ${link}：${meta}`);
+        if (!k.verified_in_input) {
+          lines.push(`- ${link}：\`${k.status}\`（如需核其正文与末尾例外，请将该已授权文件一并传入 inputs）`);
+          continue;
+        }
+        const parts = [`kind=${k.kind ?? '—'}/${k.form ?? '—'}`, `applies_when=${JSON.stringify(k.applies_when ?? '')}`];
+        if (k.entry_ids.length) parts.push(`条目=[${k.entry_ids.join(', ')}]`);
+        else if (k.units.length) parts.push(`单元=[${k.units.join(', ')}]`);
+        if (k.deep_headings.length) parts.push(`深层标题=${k.deep_headings.slice(0, 4).map(h => `H${h.level}:${h.text}`).join(' / ')}`);
+        if (k.tail_exceptions.length) {
+          const anchors = [...new Set(k.tail_exceptions.map(t => `#${t.anchor}`))];
+          parts.push(`尾部例外锚点=[${anchors.join(', ')}]（${k.tail_exceptions.length}项）`);
+        }
+        lines.push(`- ${link}（\`${k.status}\`）：${parts.join('；')}`);
       }
+      for (const dk of bpSummary.disabled_knowledge) {
+        lines.push(`- \`${dk.path}\`：\`disabled\`（清单已停用，本单不采用）`);
+      }
+      for (const sk of bpSummary.standalone_knowledge) {
+        lines.push(`- [${sk.entry}](${sk.rel_link})（\`${sk.status}\`；未同时传入 \`knowledge/manifest.yaml\`，启用态待核）：kind=${sk.kind ?? '—'}/${sk.form ?? '—'}`);
+      }
+    }
+  }
+  const contract = loadContractForRenumber(classified);
+  if (Array.isArray(contract.chapters) && contract.chapters.length) {
+    const verifiedRefs = classified.filter(c => ['blueprint', 'materialization', 'request', 'material'].includes(c.role))
+      .slice(0, 6).map(c => `[${path.posix.basename(c.rel)}](${relLinkFrom(storyDir, c.rel)})`);
+    lines.push('', '## 按章待答问题与可打开出处（仅列当前问题与未决项，不抄全章规则或知识正文）', '');
+    if (verifiedRefs.length) lines.push(`- 本轮可打开出处：${verifiedRefs.join('、')}`);
+    if (bpSummary.gaps.length) lines.push(`- 当前未决项：${bpSummary.gaps.map(g => `${g.gap_id || 'gap'}:${g.summary}`).join('；')}`);
+    for (const ch of contract.chapters) {
+      const qs = Array.isArray(ch.questions) ? ch.questions : [];
+      if (!qs.length) continue;
+      lines.push(`- **${ch.title}**（\`${ch.id}\`）：${qs.join(' ｜ ')}`);
     }
   }
   return `${lines.join('\n')}\n`;

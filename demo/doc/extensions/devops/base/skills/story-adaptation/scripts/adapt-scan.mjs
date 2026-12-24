@@ -29,16 +29,38 @@ const shellArg = s => (process.platform === 'win32'
   : `'${String(s).replace(/'/g, "'\\''")}'`);
 
 const MODES = ['--apply', '--check', '--mark-adapted', '--status'];
-const RETIRED_FLAGS = ['--prepare-init', '--check-base', '--source-base', '--package'];
+const VALUE_OPTS = new Set(['--target', '--purpose']);
 const KNOWLEDGE = 'knowledge';
 const DIGEST_RE = /^sha256:[a-f0-9]{16}$/;
 const REVIEW_DIMENSIONS = ['granularity', 'fact_use', 'duplication', 'coding_boundary'];
 const REVIEW_VERDICTS = ['PASS', 'WARN', 'FAIL', 'UNKNOWN', 'SKIP'];
 const KNOWLEDGE_FORMS = { facts: ['facets', 'halves'], constraints: ['entries'], patterns: ['halves'] };
+const STARTER_MAX_ITEMS = 3;
 
 const argv = process.argv.slice(2);
-const mode = MODES.find(m => argv.includes(m));
-const opt = (k) => { const i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : null; };
+const parsedModes = [];
+const parsedOpts = new Map();
+let flagDryRun = false;
+let unknownArg = null;
+let missingOptVal = null;
+for (let i = 0; i < argv.length; i += 1) {
+  const tok = argv[i];
+  if (MODES.includes(tok)) {
+    parsedModes.push(tok);
+  } else if (VALUE_OPTS.has(tok)) {
+    const next = argv[i + 1];
+    if (next === undefined || next.startsWith('--')) { missingOptVal = tok; break; }
+    parsedOpts.set(tok, next);
+    i += 1;
+  } else if (tok === '--dry-run') {
+    flagDryRun = true;
+  } else {
+    unknownArg = tok;
+    break;
+  }
+}
+const mode = parsedModes[0] ?? null;
+const opt = k => (parsedOpts.has(k) ? parsedOpts.get(k) : null);
 const rawPurpose = opt('--purpose');
 const PURPOSE = rawPurpose === null ? 'general' : String(rawPurpose).trim();
 const die = (msg, code = 2, category = 'input') => {
@@ -47,11 +69,19 @@ const die = (msg, code = 2, category = 'input') => {
   process.exit(code);
 };
 
-const retiredHit = RETIRED_FLAGS.find(f => argv.includes(f));
-if (retiredHit) {
-  die(`不支持参数 ${retiredHit}：插件安装与升级由 Framework 原生 extension.ts install 承担，本脚本仅支持 --apply / --check / --mark-adapted / --status。目标零写入`, 2, 'retired');
+if (unknownArg !== null) {
+  die(`不支持参数 ${unknownArg}：本脚本仅支持 --apply [--dry-run] / --check / --mark-adapted / --status [--target <工程根>] [--purpose <用途>]。目标零写入`, 2, 'input');
+}
+if (missingOptVal !== null) {
+  die(`参数 ${missingOptVal} 缺少取值。目标零写入`, 2, 'input');
+}
+if (parsedModes.length > 1) {
+  die(`模式参数互斥，不可同时指定：${parsedModes.join(' / ')}。目标零写入`, 2, 'input');
 }
 if (!mode) die(`缺模式：${MODES.join(' | ')}`);
+if (flagDryRun && mode !== '--apply') {
+  die(`不支持参数 --dry-run（仅 --apply 模式允许）。目标零写入`, 2, 'input');
+}
 if (!VALID_PURPOSES.has(PURPOSE)) {
   die(`不支持的 --purpose「${PURPOSE}」：有效值为 ${[...VALID_PURPOSES].join('|')}`, 2, 'input');
 }
@@ -290,7 +320,44 @@ async function knowledgeReview(digest, files, persistedDigest = null) {
   return { ...base, ...res, source: 'local', local_present: true, local_status: res.status, sha256: sha256Buf(readFileSync(file)) };
 }
 
-async function knowledgeCheck() {
+function inspectStarterLimit(parsedBiz, k, kMig = null) {
+  const base = { applies: false, basis: 'unverifiable_no_baseline', max_items_per_file: STARTER_MAX_ITEMS, exceeded: [] };
+  if (parsedBiz?.adapted_for) return { ...base, basis: 'already_adapted' };
+  if (parsedBiz?.reviewed_knowledge_digest) return { ...base, basis: 'already_reviewed' };
+  if ((kMig?.pending?.length ?? 0) > 0 || (kMig?.conflicts?.length ?? 0) > 0) return { ...base, basis: 'migration_present' };
+  const ri = repoInfo(TARGET);
+  if (!ri.ok || !git(TARGET, ['rev-parse', '--verify', 'HEAD']).ok) return base;
+  const ed = extDir(TARGET).replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const prefix = ri.prefix ? `${ri.prefix}/` : '';
+  const lsRes = git(ri.gitTop, ['ls-tree', '-r', '--name-only', 'HEAD', '--', `${prefix}${ed}/devops/knowledge`, `${prefix}${ed}/knowledge`]);
+  if (!lsRes.ok) return base;
+  const trackedMd = lsRes.out.split(/\r?\n/).map(s => s.trim()).filter(s => s.endsWith('.md'));
+  if (trackedMd.length > 0) return { ...base, basis: 'preexisting_knowledge_in_baseline' };
+
+  const exceeded = [];
+  for (const c of k.constraints ?? []) {
+    const count = Array.isArray(c.entries) ? c.entries.length : 0;
+    if (count > STARTER_MAX_ITEMS) {
+      exceeded.push({
+        file: c.file, kind: 'constraints', form: c.form, count, max: STARTER_MAX_ITEMS,
+        message: `首装起步知识 ${c.file}（constraints × entries）包含 ${count} 项规约条目，超过每文件 <= ${STARTER_MAX_ITEMS} 项的起步上限，请先按高影响决定收敛`,
+      });
+    }
+  }
+  for (const f of k.facts ?? []) {
+    if (f.form !== 'facets') continue;
+    const count = Array.isArray(f.units) ? f.units.length : 0;
+    if (count > STARTER_MAX_ITEMS) {
+      exceeded.push({
+        file: f.file, kind: 'facts', form: f.form, count, max: STARTER_MAX_ITEMS,
+        message: `首装起步知识 ${f.file}（facts × facets）包含 ${count} 个分面，超过每文件 <= ${STARTER_MAX_ITEMS} 项的起步上限，请先按高影响决定收敛`,
+      });
+    }
+  }
+  return { applies: true, basis: 'empty_git_baseline', max_items_per_file: STARTER_MAX_ITEMS, exceeded };
+}
+
+async function knowledgeCheck(kMig = null) {
   try {
     const api = await import(pathToFileURL(join(BASE_DIR, 'hooks', 'shared', 'knowledge.mjs')).href);
     const parsedBiz = api.parseBizKnowledgeManifest(TARGET, TDIR, BIZ_MANIFEST);
@@ -312,10 +379,12 @@ async function knowledgeCheck() {
       .map(([appliesWhen, list]) => ({ appliesWhen, files: list }));
     const digest = knowledgeDigest(entries);
     const persistedDigest = parsedBiz?.reviewed_knowledge_digest ?? null;
+    const starter_limit = inspectStarterLimit(parsedBiz, k, kMig);
     return {
       status: 'PASS', counts, digest, files,
       review: await knowledgeReview(digest, files, persistedDigest),
       sameUse: { note: '同用途声明候选，须语义核对', groups: sameUse },
+      starter_limit,
     };
   } catch (e) {
     return { status: 'FAIL', problems: [String(e?.message ?? e)] };
@@ -547,12 +616,13 @@ function pendingKnowledgeState(preParsedEntries = null) {
 async function followUp(adaptation = targetAdaptation(), preMigration = null) {
   const since = adaptation.doc.adapted_for ?? null;
   const adapters = adaptersStatus();
-  const check = await knowledgeCheck();
   const kMig = preMigration ?? pendingKnowledgeState(adaptation.entries ?? null);
+  const check = await knowledgeCheck(kMig);
   const items = { 知识: [], 对接层: [] };
   if (check.status !== 'PASS') {
     for (const p of check.problems ?? []) items.知识.push(p);
   }
+  for (const ex of check.starter_limit?.exceeded ?? []) items.知识.push(ex.message);
   for (const c of kMig.conflicts ?? []) items.知识.push(`待迁冲突：${c}`);
   for (const p of kMig.pending ?? []) items.知识.push(`待登记旧知识：${p}`);
   const adGap = adapterGap(adapters);
@@ -569,6 +639,9 @@ function evaluateCompletion(f, kMig, entryEval = null, adaptation = targetAdapta
   if (f.check.status !== 'PASS') {
     pendingReasons.push(`knowledge_check:${f.check.status}`);
     nextActions.push('补齐或修正 devops/knowledge/ 私有知识清单与知识正文并重跑 --check');
+  }
+  if (f.check.starter_limit?.exceeded?.length) {
+    nextActions.push(`首装起步收敛：${f.check.starter_limit.exceeded.map(x => `${x.file}（${x.count}>${x.max}）`).join('、')}，按高影响决定收敛至每文件 <= ${STARTER_MAX_ITEMS} 项`);
   }
   if (kMig.conflicts.length) {
     pendingReasons.push(`knowledge_migration_conflicts:${kMig.conflicts.length}`);
@@ -991,9 +1064,12 @@ if (existsSync(join(TDIR, 'devops', '.adapt'))) {
 }
 const u = await usageWriter(BASE_DIR, 'inspect');
 if (!u.ok) bad.push(`④ 使用记录：${(u.errors ?? []).join('；')}——缺了跑 --apply 建立；坏了修好后重验，不重置成空表`);
-const kc = await knowledgeCheck();
-if (kc.status !== 'PASS') bad.push(`⑤ 目标知识不可读：${kc.problems.join('；')}`);
 const kMig = pendingKnowledgeState(adaptation.entries);
+const kc = await knowledgeCheck(kMig);
+if (kc.status !== 'PASS') bad.push(`⑤ 目标知识不可读：${kc.problems.join('；')}`);
+if (kc.starter_limit?.exceeded?.length) {
+  console.log(`[adapt-scan] 首装起步收敛提示：${kc.starter_limit.exceeded.map(x => x.message).join('；')}`);
+}
 if (kMig.conflicts.length) bad.push(`⑤ 待迁旧知识或业务清单异常：${kMig.conflicts.join('；')}`);
 if (kMig.pending.length) {
   bad.push(`⑤ 仍有 ${kMig.pending.length} 项合法旧知识未在 devops/knowledge/manifest.yaml 登记（${kMig.pending.join('、')}）——完成登记或显式停用后重跑 --apply 与 --check`);
