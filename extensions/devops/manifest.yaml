@@ -11,7 +11,7 @@ bindings:
     at: project.entry@1
     kind: knowledge
     ref: base/hooks/shared/story-update-entry.md
-    summary: "开发或更新一张需求单，先查原请求与运行。新开发直接走宿主原生受理，遇材料待确认按已装 Story 材料确认段盘点问答后继续原请求；既有单更新与独立操作按已装 Story 对应入口办理，只做所托终点。"
+    summary: "开发或更新需求单先查原请求与运行；新单沿宿主公开项目入口带真实起始引用、来源定位与出版意图受理，遇材料待确认按已装 Story 材料确认段盘点问答并停等回复，收到答复后再续原请求；既有单更新与独立操作按已装 Story 对应入口办理，只做所托终点。"
     enabled_by_default: true
     required: true
   project-knowledge-entry:

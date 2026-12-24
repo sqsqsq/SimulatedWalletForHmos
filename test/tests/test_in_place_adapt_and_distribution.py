@@ -549,7 +549,8 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         self.assertEqual({"plugin_id": "devops", "locator": "AR90006"}, delivered["source"])
         self.assertIn("base/hooks/shared/story-update-entry.md", delivered["routes"])
         self.assertIn("先查原请求与运行", delivered["routes"])
-        self.assertIn("材料确认段盘点问答后继续原请求", delivered["routes"])
+        self.assertIn("材料确认段盘点问答", delivered["routes"])
+        self.assertIn("停等回复", delivered["routes"])
         self.assertNotIn("base/skills/story/phases/update.md", delivered["routes"])
         from test_knowledge_task import project_knowledge
         guide,actual_manifest=project_knowledge(repo,delivered["routes"])
@@ -668,7 +669,10 @@ class S42LegacyCleanupNativeInstallAndRetiredFlagsTests(_S42LegacyCleanupBase):
         cli_upg = ext / "base/skills/story/scripts/core/story-cli.mjs"
         env_upg = {**os.environ, "STORY_REQUIREMENT_SYSTEM_DIR": str(REPO_ROOT / "test/requirement-system")}
         p_upg_init = subprocess.run(
-            ["node", str(cli_upg), "init", "AR90006", "--session-ref", "upgrade#request", "--json"],
+            [
+                "node", str(cli_upg), "import", "--feature", "AR90006", "--session-ref", "upgrade#request",
+                "--data", json.dumps({"operation": "inventory"}), "--json",
+            ],
             cwd=str(repo), env=env_upg, capture_output=True, text=True, encoding="utf-8",
         )
         self.assertEqual(0, p_upg_init.returncode, p_upg_init.stdout + p_upg_init.stderr)

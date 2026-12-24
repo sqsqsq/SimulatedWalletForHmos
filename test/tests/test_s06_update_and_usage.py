@@ -580,9 +580,18 @@ class Update(unittest.TestCase):
         # 具名查询不存在编号仍精确报错
         invoke(self.root, "update", "--feature", self.feature, "--update-id", "absent-id", "--action", "status", ok=False)
 
-        # 2) 先导入补料再一次 inputs 冻结，单在途给出 resume_point；多在途列差异且不猜单
+        # 2) 未登记当轮确认（裸 import 无 decision）即使省略 --session-ref 也不得直接 inputs；完成盘点确认并导入后再一次 inputs 冻结，单在途给出 resume_point；多在途列差异且不猜单
         (self.home / "inbox" / ".classify.json").write_text(json.dumps({"patch-note.md": "AR"}, ensure_ascii=False), encoding="utf8")
-        imp = invoke(self.root, "import", "--feature", self.feature)
+        imp_bare = invoke(self.root, "import", "--feature", self.feature)
+        self.assertTrue(imp_bare.get("ok", True), imp_bare)
+        self.action("inputs", "--request", "合并补料", uid="u-unconf", data={"targets": [STORY]}, ok=False)
+        self.assertFalse((self.home / "AR/story-src/updates/u-unconf").exists())
+        s06_conf = "s06-status-sess#c1"
+        inv_s06 = invoke(self.root, "import", "--feature", self.feature, "--session-ref", s06_conf,
+                         "--data", json.dumps({"operation": "inventory", "mode": "update", "locator": f"local:doc/features/{self.feature}/inbox"}))
+        self.assertEqual("inventory", inv_s06["operation"])
+        imp = invoke(self.root, "import", "--feature", self.feature, "--session-ref", s06_conf,
+                     "--data", json.dumps({"decision": {"basis": "reply", "choice": "added", "quote": "补料已放入收件箱，请导入"}}, ensure_ascii=False))
         self.assertTrue(imp.get("ok", True), imp)
         self.action("inputs", "--request", "合并补料", uid="u1", data={"targets": [STORY]})
         one_open = invoke(self.root, "update", "--feature", self.feature, "--action", "status")
@@ -751,7 +760,11 @@ class Update(unittest.TestCase):
         inbox.mkdir(parents=True, exist_ok=True)
         (inbox / "note.md").write_text("# 补料 v1\n原口径。\n", encoding="utf8")
         (inbox / ".classify.json").write_text(json.dumps({"note.md": "AR"}), encoding="utf8")
-        invoke(self.root, "import", "--feature", self.feature)
+        r02_sess = "s06-r02-sess#r1"
+        invoke(self.root, "import", "--feature", self.feature, "--session-ref", r02_sess,
+               "--data", json.dumps({"operation": "inventory", "mode": "update", "locator": f"local:doc/features/{self.feature}/inbox"}))
+        invoke(self.root, "import", "--feature", self.feature, "--session-ref", r02_sess,
+               "--data", json.dumps({"decision": {"basis": "reply", "choice": "added", "quote": "材料已放入收件箱，请导入"}}, ensure_ascii=False))
 
         fig1 = self.home / "AR/figures/f1.svg"
         fig2 = self.home / "AR/figures/f2.svg"
@@ -1305,12 +1318,40 @@ class Update(unittest.TestCase):
         self.assertNotEqual(0, p_empty_add.returncode, p_empty_add.stdout)
         self.assertIn("doc/features/AR90006/inbox/", p_empty_add.stdout + p_empty_add.stderr)
 
-        # origin/use_current 先确认，再改口重提（且修改原稿字节）-> 重核当前磁盘摘要覆盖
+        # origin/use_current 带单号自签拒绝；有效范围子句确认后改口重提（且修改原稿字节）-> 重核当前磁盘摘要覆盖
+        invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
+               "--data", json.dumps({"decision": {"basis": "origin", "choice": "use_current", "quote": f"请开发 {fid} 需求"}}, ensure_ascii=False),
+               ok=False)
         (f_root / "SR/design.md").write_text("# 车钥匙本地原稿 v2\n\n超时改为 45 秒。\n", encoding="utf8")
         re_imp = invoke(self.root, "import", "--feature", fid, "--session-ref", sess,
                         "--data", json.dumps({"decision": {"basis": "origin", "choice": "use_current", "quote": "就按现有本地设计做"}}, ensure_ascii=False))
         self.assertEqual("origin", re_imp["source_selection"]["decision"]["basis"])
         self.assertEqual(sha(f_root / "SR/design.md"), re_imp["source_selection"]["selected_items"][0]["original_sha256"])
+
+        # S21：独立更新只补图（targets 含非正文图且收件箱仍有待处理件）必须先确认，不能走纯改词豁免；同时校验 reply 整句复用更新原话被 updateInputs 拦截
+        (upd_root / "inbox/new-diagram.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        invoke(self.root, "update", "--feature", upd_fid, "--update-id", "u-fig-block",
+               "--action", "inputs", "--request", "仅补一张新流程示意图",
+               "--data", json.dumps({
+                   "targets": [STORY, "AR/figures/new-diagram.png"],
+                   "opinions": [{"text": "补充附图说明", "anchor": "单日上限", "kind": "wording"}],
+               }, ensure_ascii=False), ok=False)
+        self.assertFalse((upd_root / "AR/story-src/updates/u-fig-block").exists())
+        (upd_root / "inbox/new-diagram.png").unlink()
+
+        same_req_text = "按最新材料更新限额"
+        self.assertEqual(0, subprocess.run(
+            ["node", str(cli), "import", "--feature", upd_fid, "--session-ref", "upd-echo#e1",
+             "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": same_req_text}}, ensure_ascii=False), "--json"],
+            cwd=self.root, capture_output=True, text=True, encoding="utf8",
+        ).returncode)
+        invoke(self.root, "update", "--feature", upd_fid, "--session-ref", "upd-echo#e1",
+               "--update-id", "u-echo-block", "--action", "inputs", "--request", same_req_text,
+               "--data", json.dumps({"targets": [STORY]}), ok=False)
+        self.assertFalse((upd_root / "AR/story-src/updates/u-echo-block").exists())
+        # 恢复合法确认供后续断言使用
+        invoke(self.root, "import", "--feature", upd_fid, "--session-ref", upd_sess,
+               "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "2"}}, ensure_ascii=False))
 
         # 5) update --action status 传同版 designRead 给 resolveAdoptedMaterials，且不将蓝图写入更新 record.json
         st_upd = invoke(self.root, "update", "--feature", upd_fid, "--action", "status", "--session-ref", upd_sess)

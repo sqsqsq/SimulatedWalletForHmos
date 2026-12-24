@@ -144,7 +144,10 @@ class NativePublication(unittest.TestCase):
     def _confirm_ar(self, root, ticket, session_ref, env):
         cli = root / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
         p_init = subprocess.run(
-            ["node", str(cli), "init", ticket, "--session-ref", session_ref, "--json"],
+            [
+                "node", str(cli), "import", "--feature", ticket, "--session-ref", session_ref,
+                "--data", json.dumps({"operation": "inventory"}), "--json",
+            ],
             cwd=root, env=env, capture_output=True, text=True, encoding="utf8", timeout=80,
         )
         self.assertEqual(0, p_init.returncode, p_init.stdout + p_init.stderr)

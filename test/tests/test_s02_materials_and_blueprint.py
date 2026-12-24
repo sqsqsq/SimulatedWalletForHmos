@@ -226,7 +226,10 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         def confirm_ar(target_ws: Path, sess_path: Path) -> None:
             tcli = target_ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
             sref = f"{sess_path}#input"
-            r_in = _run(["node", str(tcli), "init", "AR90006", "--session-ref", sref, "--json"], target_ws, env=env)
+            r_in = _run([
+                "node", str(tcli), "import", "--feature", "AR90006", "--session-ref", sref,
+                "--data", json.dumps({"operation": "inventory"}), "--json",
+            ], target_ws, env=env)
             self.assertEqual(0, r_in.returncode, r_in.stdout + r_in.stderr)
             handoff = json.loads(r_in.stdout)["confirmation_handoff"]
             r_im = _run([
@@ -2563,6 +2566,248 @@ class S03AcquireAndFetchSourceTests(unittest.TestCase):
         self.assertEqual(rv_b_bytes, (rv_batch / "reviews/team-b/comment.md").read_bytes())
         self.assertTrue(any("team-a/comment.md" in str(m.get("kind", "")) or "team-a/comment.md" in str(m.get("reason", ""))
                             for m in res_rv.get("missing_materials") or []), res_rv)
+
+    def test_s21_origin_self_sign_rejection_inventory_mutex_and_dual_paths(self) -> None:
+        """S21：原错自签拦截（无/有 request-file 双写口）、非 AR 零写盘盘点、先空后添与选 2 仍处理待导入件、--retire/--scope 互斥零副作用与入口解耦。"""
+        ws = _make_workspace(self.root / "s21-gates", with_adapters=True)
+        git_init_excluding_framework(ws)
+        cli = ws / "doc/extensions/devops/base/skills/story/scripts/core/story-cli.mjs"
+
+        # 1) BUG-04：SKILL.md 与 story-update-entry.md 清退宿主内部脚本路径 goal-mode-entry.ts，保留公开入口与 --design-intent 样例
+        skill_md = (ws / "doc/extensions/devops/base/skills/story/SKILL.md").read_text(encoding="utf-8")
+        entry_md = (ws / "doc/extensions/devops/base/hooks/shared/story-update-entry.md").read_text(encoding="utf-8")
+        self.assertNotIn("goal-mode-entry.ts", skill_md)
+        self.assertNotIn("goal-mode-entry.ts", entry_md)
+        self.assertIn("framework/docs/operations/project-entry.md", skill_md)
+        self.assertIn("framework/skills/project/goal-mode/SKILL.md", skill_md)
+        self.assertIn('--design-intent \'{"user_id":"<起始消息ID>","source":{"locator":"<单号>"},"publication":"unspecified"}\'', skill_md)
+
+        # 2) 非 AR 本地单无 inbox 盘点：严格零写盘（不建 inbox、不写 materials.json 或侧车状态文件）
+        fid = "ISSUE-206"
+        f_root = ws / "doc/features" / fid
+        (f_root / "SR").mkdir(parents=True)
+        design_body = "# 车钥匙本地原稿\n\n蓝牙钥匙默认共享有效期 24 小时。\n"
+        (f_root / "SR/design.md").write_text(design_body, encoding="utf-8")
+        sess = "sess-s21#u1"
+
+        snap_before = {p.relative_to(f_root).as_posix(): p.read_bytes() for p in f_root.rglob("*") if p.is_file()}
+        p_inv = _run([
+            "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
+            "--data", json.dumps({"operation": "inventory"}), "--json",
+        ], ws)
+        self.assertEqual(0, p_inv.returncode, p_inv.stdout + p_inv.stderr)
+        self.assertEqual(snap_before, {p.relative_to(f_root).as_posix(): p.read_bytes() for p in f_root.rglob("*") if p.is_file()})
+        self.assertFalse((f_root / "inbox").exists())
+        self.assertFalse((f_root / "AR/story-src/materials.json").exists())
+
+        # 3) 035800 原错对偶反例（路径 A：只传 --session-ref、不传 --request-file）
+        #    把发起开发原句 "请开发 ISSUE-206 数字车钥匙分享需求。" 填成 origin/use_current 必须被拒绝且零副作用，报错不提示怎样截字过关
+        for bad_quote, bad_loc in (
+            ("请开发 ISSUE-206 数字车钥匙分享需求。", None),
+            ("开发 ISSUE-206", f"local:doc/features/{fid}"),
+        ):
+            payload = {"decision": {"basis": "origin", "choice": "use_current", "quote": bad_quote}}
+            if bad_loc:
+                payload["locator"] = bad_loc
+            p_bad = _run([
+                "node", str(cli), "import", "--feature", fid, "--session-ref", sess,
+                "--data", json.dumps(payload, ensure_ascii=False), "--json",
+            ], ws)
+            self.assertNotEqual(0, p_bad.returncode, f"裸单号原句不得通过 origin/use_current：{p_bad.stdout}")
+            bad_err = json.loads(p_bad.stdout)["error"]["observed"]
+            self.assertIn('operation:"inventory"', bad_err)
+            self.assertNotIn("去掉单号", bad_err)
+            self.assertNotIn("截", bad_err)
+            self.assertFalse((f_root / "AR/story-src/materials.json").exists(), "被拒后不得落盘 materials.json")
+
+        # 短数字单号边界不误伤子串：单号 206，引文 "仅用现有 2060 字设计" 放行
+        short_root = ws / "doc/features/206"
+        (short_root / "SR").mkdir(parents=True)
+        (short_root / "SR/design.md").write_text("# 短号单\n内容。\n", encoding="utf-8")
+        p_short_ok = _run([
+            "node", str(cli), "import", "--feature", "206", "--session-ref", "sess-short#s1",
+            "--data", json.dumps({"decision": {"basis": "origin", "choice": "use_current", "quote": "仅用现有 2060 字设计"}}, ensure_ascii=False),
+            "--json",
+        ], ws)
+        self.assertEqual(0, p_short_ok.returncode, p_short_ok.stdout + p_short_ok.stderr)
+
+        # 4) 路径 B：真实 Maison prepareDesignRequestWithSource 生成的 --request-file（intake_context.user.text 为真实起始消息）
+        host_home = self.root / "s21-host"
+        session_file = host_home / "projects/s21-session.jsonl"
+        session_file.parent.mkdir(parents=True, exist_ok=True)
+        bare_origin = "请开发 ISSUE-206 数字车钥匙分享需求。"
+        origin_all_text = "请开发 ISSUE-206 数字车钥匙分享需求，现有材料就是全部。"
+        origin_sub_text = "请开发 ISSUE-206，仅使用 SR/design.md"
+        session_file.write_text(
+            "\n".join(json.dumps({
+                "type": "user", "uuid": uid, "sessionId": "s21-session", "cwd": str(ws),
+                "timestamp": f"2026-12-24T01:0{idx}:00Z",
+                "message": {"role": "user", "content": txt},
+            }, ensure_ascii=False) for idx, (uid, txt) in enumerate((
+                ("u1", bare_origin),
+                ("u2", origin_all_text),
+                ("u3", origin_sub_text),
+            ))) + "\n",
+            encoding="utf-8",
+        )
+        host_env = {"CLAUDE_CONFIG_DIR": str(host_home)}
+
+        def _prep_real_req(uid: str, bp_id: str) -> tuple[str, dict]:
+            p_prep = _run([
+                "node", "-r", "ts-node/register/transpile-only", "-e",
+                "const path = require('node:path');"
+                "const [projectRoot, bpId, sessionRef, userId] = process.argv.slice(1);"
+                "const api = require('./scripts/utils/automatic-request');"
+                "api.prepareDesignRequestWithSource({"
+                "  projectRoot, frameworkRoot: path.join(projectRoot, 'framework'),"
+                "  blueprintId: bpId, sessionRef,"
+                "  designIntent: { user_id: userId, source: { locator: bpId }, publication: 'unspecified' },"
+                "}).then(res => console.log(JSON.stringify({"
+                "  requestFile: path.relative(projectRoot, res.requestFile).split(path.sep).join('/'),"
+                "  waitingReason: res.externalSource?.waiting?.reason ?? null,"
+                "  unlockCondition: res.externalSource?.waiting?.unlock_condition ?? null,"
+                "})));",
+                str(ws), bp_id, f"{session_file}#{uid}", uid,
+            ], ws / "framework/harness", env=host_env)
+            self.assertEqual(0, p_prep.returncode, p_prep.stdout + p_prep.stderr)
+            info = json.loads(p_prep.stdout)
+            return info["requestFile"], info
+
+        req_rel, prep_info = _prep_real_req("u1", fid)
+        self.assertEqual("source_selection_required", prep_info["waitingReason"], prep_info)
+        self.assertIn('operation:"inventory"', prep_info["unlockCondition"] or "", prep_info)
+        real_sess = f"{session_file}#u1"
+
+        # 4a) 错轮引用（--session-ref 与原请求不一致）-> session_ref_mismatch 零写入
+        p_mismatch = _run([
+            "node", str(cli), "import", "--feature", fid, "--request-file", req_rel, "--session-ref", "other-sess#x9",
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "2"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=host_env)
+        self.assertNotEqual(0, p_mismatch.returncode)
+        self.assertEqual("session_ref_mismatch", json.loads(p_mismatch.stdout)["error"]["rule"], p_mismatch.stdout)
+
+        # 4b) 有原请求时：捏造不在原话中的 origin/use_current、无出处 origin/subset、整句复用原话的 reply 全部拒绝
+        for bad_data in (
+            {"decision": {"basis": "origin", "choice": "use_current", "quote": "现有材料就是全部"}},
+            {"decision": {"basis": "origin", "choice": "subset", "quote": "数字车钥匙分享需求"}, "items": ["direct:SR/design.md"]},
+            {"decision": {"basis": "origin", "choice": "subset", "quote": bare_origin}},
+            {"decision": {"basis": "reply", "choice": "no_supplement", "quote": "请开发 ISSUE-206 数字车钥匙分享需求"}},
+        ):
+            p_r = _run([
+                "node", str(cli), "import", "--feature", fid, "--request-file", req_rel,
+                "--data", json.dumps(bad_data, ensure_ascii=False), "--json",
+            ], ws, env=host_env)
+            self.assertNotEqual(0, p_r.returncode, f"有原请求时应拒绝代选 {bad_data}：{p_r.stdout}")
+
+        # 4c) 双写口拦截：即使外部手工在 materials.json 塞入不合规 origin/use_current 或整句复用的 reply，fetch-source 同样拒收返回 source_selection_required
+        mat_path = f_root / "AR/story-src/materials.json"
+        mat_path.parent.mkdir(parents=True, exist_ok=True)
+        for bad_sel_dec in (
+            {"basis": "origin", "choice": "use_current", "quote": bare_origin},
+            {"basis": "reply", "choice": "no_supplement", "quote": bare_origin},
+        ):
+            mat_path.write_text(json.dumps({
+                "schema": 1, "feature": fid, "items": [], "drafts": {},
+                "notes": {"source_selection": {
+                    "locator": fid, "session_ref": real_sess, "user_id": "u1",
+                    "decision": bad_sel_dec,
+                    "selected_items": [{"path": "SR/design.md", "kind": "direct", "id": "direct:SR/design.md", "usage": "engineering"}],
+                    "excluded": [],
+                }},
+            }, ensure_ascii=False), encoding="utf-8")
+            rc_fs, res_fs, err_fs = _run_hook_fetch(ws, {
+                "project_root": str(ws), "plugin_id": "devops", "locator": fid,
+                "request_ref": req_rel, "blueprint_id": fid, "component_id": fid,
+                "material_dir": f"doc/features/{fid}/b-bad",
+            }, env=host_env)
+            self.assertEqual(0, rc_fs, err_fs)
+            self.assertEqual("waiting", res_fs.get("status"), (bad_sel_dec, res_fs))
+            self.assertEqual("source_selection_required", res_fs.get("reason"), (bad_sel_dec, res_fs))
+        mat_path.unlink()
+
+        # 4d) 合法短答 "2"（恰在单号 ISSUE-206 内含数字 2）不被误伤；且先空箱盘点后，用户选 2 但箱内已有待导入件时仍正常导入
+        inbox = f_root / "inbox"
+        inbox.mkdir(parents=True)
+        (inbox / "extra-rule.md").write_text("# 待导入补充\n\n离线解锁最多 3 次。\n", encoding="utf-8")
+        (inbox / ".classify.json").write_text(json.dumps({"extra-rule.md": "RR"}), encoding="utf-8")
+        p_opt2 = _run([
+            "node", str(cli), "import", "--feature", fid, "--request-file", req_rel,
+            "--data", json.dumps({"decision": {"basis": "reply", "choice": "no_supplement", "quote": "2"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=host_env)
+        self.assertEqual(0, p_opt2.returncode, p_opt2.stdout + p_opt2.stderr)
+        opt2_doc = json.loads(p_opt2.stdout)
+        self.assertIn("extra-rule.md", opt2_doc["imported"], "选 2 不补仍必须导入已有待处理件")
+        self.assertTrue(opt2_doc["selection_verification"]["origin_text_checked"])
+        rc_ok, res_ok, err_ok = _run_hook_fetch(ws, {
+            "project_root": str(ws), "plugin_id": "devops", "locator": fid,
+            "request_ref": req_rel, "blueprint_id": fid, "component_id": fid,
+            "material_dir": f"doc/features/{fid}/b-opt2",
+        }, env=host_env)
+        self.assertEqual(0, rc_ok, err_ok)
+        self.assertEqual("success", res_ok.get("status"), res_ok)
+        mat_ok = json.loads((ws / res_ok["materialization"]).read_text(encoding="utf-8"))
+        self.assertEqual({"direct/SR/design.md", "local-supplements/extra-rule.md"}, {it["origin"]["name"] for it in mat_ok["items"]})
+
+        # 4e) 首句明示全部（origin/use_current）与首句明示子集（origin/subset）合法放行，夹带未提及件拒绝
+        req_all_rel, _ = _prep_real_req("u2", fid)
+        p_orig_all = _run([
+            "node", str(cli), "import", "--feature", fid, "--request-file", req_all_rel,
+            "--data", json.dumps({"decision": {"basis": "origin", "choice": "use_current", "quote": "现有材料就是全部"}}, ensure_ascii=False),
+            "--json",
+        ], ws, env=host_env)
+        self.assertEqual(0, p_orig_all.returncode, p_orig_all.stdout + p_orig_all.stderr)
+
+        req_sub_rel, _ = _prep_real_req("u3", fid)
+        p_sub_ok = _run([
+            "node", str(cli), "import", "--feature", fid, "--request-file", req_sub_rel,
+            "--data", json.dumps({"decision": {"basis": "origin", "choice": "subset", "quote": "仅使用 SR/design.md"}, "items": ["direct:SR/design.md"]}, ensure_ascii=False),
+            "--json",
+        ], ws, env=host_env)
+        self.assertEqual(0, p_sub_ok.returncode, p_sub_ok.stdout + p_sub_ok.stderr)
+        p_sub_sneak = _run([
+            "node", str(cli), "import", "--feature", fid, "--request-file", req_sub_rel,
+            "--data", json.dumps({"decision": {"basis": "origin", "choice": "subset", "quote": "仅使用 SR/design.md"}, "items": ["direct:SR/design.md", "local:extra-rule.md"]}, ensure_ascii=False),
+            "--json",
+        ], ws, env=host_env)
+        self.assertNotEqual(0, p_sub_sneak.returncode, "origin/subset 夹带原话未提及文件必须拒绝")
+
+        # 5) BUG-08：--retire 与 --scope / --meeting-corrections / --preview / --data 互斥，拒绝在前且保留原件不被误撤
+        extra_bytes = (inbox / "extra-rule.md").read_bytes()
+        scope_arg = json.dumps([{"item_id": "sr-1", "kind": "requirement", "source": f"doc/features/{fid}/SR/design.md", "authority": {"owner": "技术", "formality": "unspecified"}}], ensure_ascii=False)
+        for conflict_args in (
+            ["--retire", "extra-rule.md", "--scope", scope_arg],
+            ["--retire", "extra-rule.md", "--meeting-corrections"],
+            ["--scope", scope_arg, "--meeting-corrections"],
+            ["--preview", f"doc/features/{fid}/inbox/extra-rule.md", "--retire", "extra-rule.md"],
+        ):
+            p_conf = _run(["node", str(cli), "import", "--feature", fid, *conflict_args, "--json"], ws)
+            self.assertNotEqual(0, p_conf.returncode, f"互斥组合必须拒绝：{conflict_args}")
+            self.assertEqual("conflicting_import_operation", json.loads(p_conf.stdout)["error"]["rule"])
+            self.assertTrue((inbox / "extra-rule.md").is_file(), "冲突拒绝前不得执行 --retire 误撤文件")
+            self.assertEqual(extra_bytes, (inbox / "extra-rule.md").read_bytes())
+
+        # 单独 --scope 保持正式物化职责
+        p_scope_ok = _run(["node", str(cli), "import", "--feature", fid, "--scope", scope_arg, "--json"], ws)
+        self.assertEqual(0, p_scope_ok.returncode, p_scope_ok.stdout + p_scope_ok.stderr)
+        self.assertEqual(1, len(json.loads(p_scope_ok.stdout)["current_scope_items"]))
+
+        # 6) UP-04 对照：导入与物化成功不等于宿主已核定七项规模（未核定规模时 publication_required 为 null/waiting，不得记作免稿；核定 medium 时 publication 切为 local）
+        p_pol = _run([
+            "node", "-e",
+            "import('./doc/extensions/devops/base/hooks/blueprint/story-policy.mjs').then(async m => {"
+            "const unk = await m.default({project_root: process.cwd(), subject_id:'ISSUE-206', scale:'unknown', intent:{publication:'unspecified'}});"
+            "const med = await m.default({project_root: process.cwd(), subject_id:'ISSUE-206', scale:'medium', intent:{publication:'unspecified'}});"
+            "console.log(JSON.stringify({unk, med}));"
+            "});",
+        ], ws)
+        self.assertEqual(0, p_pol.returncode, p_pol.stdout + p_pol.stderr)
+        pol_res = json.loads(p_pol.stdout)
+        self.assertEqual("waiting", pol_res["unk"]["status"])
+        self.assertEqual("scale_unknown", pol_res["unk"]["reason"], "规模未核定必须等待，不得当作免稿")
+        self.assertEqual("success", pol_res["med"]["status"])
+        self.assertTrue(pol_res["med"]["required"], "核定 medium 应启用本地 Story 义务")
 
 
 if __name__ == "__main__":

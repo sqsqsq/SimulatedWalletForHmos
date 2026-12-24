@@ -20,7 +20,7 @@ import { updateInputs, updateRecord, updatePrepare, updateFeedback, updateApply,
 const COMMANDS = {
   init: '<编号或目录> [--source-dir <目录>] [--out <批次目录>] [--session-ref <起始引用>]',
   status: '--feature <编号> [--request-file <原请求>] [--session-ref <起始引用>] [--receipt <回执路径>]（只读，含真实输出根、盘点与本轮确认定位）',
-  import: '--feature <编号> [--session-ref <起始引用>] [--receipt <回执路径>] [--request-file <原请求>] [--data <差异JSON或文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <JSON>]',
+  import: '--feature <编号> [--session-ref <起始引用>] [--receipt <回执路径>] [--request-file <原请求>] [--data <盘点或确认JSON/文件> | --retire <相对键> | --meeting-corrections --meeting <路径> | --preview <文件> | --scope <已导入范围物化JSON>]（五类子操作互斥，--scope 仅物化已导入项，不确认选材）',
   check: '--feature <编号> [--request-file <原请求>] [--acceptance <JSON>]',
   view: '--feature <编号> [--request-file <原请求>] --mode status|prepare|mermaid|svg|toggle [--id <图号>] [--candidate <候选正文>] [--sync story|mirror]',
   update: '--feature <编号> [--request-file <原请求>] [--update-id <本轮编号>] --action status|inputs|prepare|feedback|apply|close|restore [--session-ref <起始引用>] [--receipt <回执路径>] [--renumber] [--candidate <候选路径>] [--request <原话>] [--data <JSON或文件>]',
@@ -141,16 +141,28 @@ function readRequestJsonSafe(projectRoot, requestFile) {
   }
 }
 
-function readRequestSessionRef(projectRoot, requestFile) {
+function readRequestOriginContext(projectRoot, requestFile) {
   const doc = readRequestJsonSafe(projectRoot, requestFile);
-  const ref = doc?.intake_context?.session_ref ?? doc?.intake_context?.design_intent?.evidence?.session_ref ?? null;
-  return typeof ref === 'string' && ref.trim() ? ref.trim() : null;
+  if (!doc) return null;
+  const intake = doc.intake_context ?? {};
+  const sessionRef = intake.session_ref ?? intake.design_intent?.evidence?.session_ref ?? null;
+  const userId = intake.user?.id ?? intake.design_intent?.evidence?.user_id ?? null;
+  const userText = typeof intake.user?.text === 'string' && intake.user.text.trim() ? intake.user.text.trim() : null;
+  const locator = doc.external_source?.locator ?? intake.design_intent?.source?.locator ?? null;
+  return {
+    sessionRef: typeof sessionRef === 'string' && sessionRef.trim() ? sessionRef.trim() : null,
+    userId: typeof userId === 'string' && userId.trim() ? userId.trim() : null,
+    userText,
+    locator: typeof locator === 'string' && locator.trim() ? locator.trim() : null,
+  };
+}
+
+function readRequestSessionRef(projectRoot, requestFile) {
+  return readRequestOriginContext(projectRoot, requestFile)?.sessionRef ?? null;
 }
 
 function readRequestSourceLocator(projectRoot, requestFile) {
-  const doc = readRequestJsonSafe(projectRoot, requestFile);
-  const loc = doc?.external_source?.locator ?? doc?.intake_context?.design_intent?.source?.locator ?? null;
-  return typeof loc === 'string' && loc.trim() ? loc.trim() : null;
+  return readRequestOriginContext(projectRoot, requestFile)?.locator ?? null;
 }
 
 function buildConfirmationHandoff(projectRoot, feature, paths, {
@@ -366,7 +378,24 @@ function handleInventoryOperation(projectRoot, feature, paths, { data, flags, va
   return { ok: true, operation: 'inventory', feature, inventory, confirmation_handoff };
 }
 
+const IMPORT_EXCLUSIVE_OPTS = ['--preview', '--data', '--meeting-corrections', '--retire', '--scope'];
+
+function checkImportOpConflict(flags, values) {
+  const active = IMPORT_EXCLUSIVE_OPTS.filter(opt => values.has(opt) || flags.has(opt));
+  if (active.length > 1) {
+    return fail('conflicting_import_operation', `import 子操作互斥，不可同时传入：${active.join(' 与 ')}`);
+  }
+  for (const valOpt of ['--preview', '--data', '--retire', '--scope']) {
+    if (flags.has(valOpt) && !values.has(valOpt)) {
+      return fail('missing_option_value', `${valOpt} 缺少参数值`);
+    }
+  }
+  return null;
+}
+
 function handleImport(projectRoot, feature, paths, flags, values, jsonMode, explicitRequest = null) {
+  const conflict = checkImportOpConflict(flags, values);
+  if (conflict) return conflict;
   if (values.has('--caption-image') || flags.has('--caption-image') || values.has('--caption') || values.has('--unused') || flags.has('--used')) {
     throw new MaterialError('import 不支持 --caption-image / --caption / --unused / --used 参数：原型行为与范围归属由设计与采用来源体现');
   }
@@ -381,30 +410,38 @@ function handleImport(projectRoot, feature, paths, flags, values, jsonMode, expl
     return handleInventoryOperation(projectRoot, feature, paths, { data: selectionData, flags, values, explicitRequest });
   }
   if (flags.has('--meeting-corrections')) {
-    if (selectionData) return fail('conflicting_import_operation', '--meeting-corrections 不可与 --data 同时使用');
     emit(applyMeetingCorrections(projectRoot, feature, { meeting: values.get('--meeting') || null }), jsonMode);
     return 0;
   }
   if (values.get('--retire')) {
-    if (selectionData) return fail('conflicting_import_operation', '--retire 不可与 --data 同时使用');
     emit(retireSource(projectRoot, feature, values.get('--retire')), jsonMode);
     return 0;
   }
   if (values.get('--scope')) {
-    if (selectionData) return fail('conflicting_import_operation', '--scope 不可与 --data 同时使用');
     const wanted = readJsonArg(values.get('--scope'), projectRoot);
     emit(materializeScope(projectRoot, feature, wanted, { blueprintId: values.get('--blueprint') || feature, componentId: values.get('--component') || null }), jsonMode);
     return 0;
   }
-  const reqSessionRef = explicitRequest ? readRequestSessionRef(projectRoot, explicitRequest) : null;
+  const reqOrigin = explicitRequest ? readRequestOriginContext(projectRoot, explicitRequest) : null;
+  const reqSessionRef = reqOrigin?.sessionRef ?? null;
   const cliSessionRef = values.get('--session-ref') || null;
+  const dataSessionRef = typeof selectionData?.session_ref === 'string' && selectionData.session_ref.trim() ? selectionData.session_ref.trim() : null;
   if (reqSessionRef && cliSessionRef && reqSessionRef !== cliSessionRef) {
     return fail('session_ref_mismatch', `--session-ref（${cliSessionRef}）与原请求起始引用（${reqSessionRef}）不一致`);
+  }
+  if (reqSessionRef && dataSessionRef && reqSessionRef !== dataSessionRef) {
+    return fail('session_ref_mismatch', `--data.session_ref（${dataSessionRef}）与原请求起始引用（${reqSessionRef}）不一致`);
   }
   const sessionRef = cliSessionRef || reqSessionRef;
   const receiptPath = values.get('--receipt') || null;
   try {
-    return importSources(projectRoot, feature, { selectionData, sessionRef, receiptPath });
+    return importSources(projectRoot, feature, {
+      selectionData,
+      sessionRef,
+      receiptPath,
+      originText: reqOrigin?.userText ?? null,
+      expectedUserId: reqOrigin?.userId ?? null,
+    });
   } catch (error) {
     if (error instanceof MaterialError && error.details?.rule === 'import_classification_required') {
       const classifyPath = relDisplay(projectRoot, path.join(paths.featureRoot, 'inbox', '.classify.json'));
@@ -615,7 +652,13 @@ function handleUpdate(projectRoot, feature, paths, values, flags, ctx = null) {
         const storyText = fs.existsSync(paths.storyPath) ? fs.readFileSync(paths.storyPath, 'utf8') : null;
         try { adoptedMaterials = resolveAdoptedMaterials(projectRoot, feature, { designRead, storyText, featureRoot: paths.featureRoot }); } catch { adoptedMaterials = null; }
       }
-      const confirmationHandoff = (sessionRef || receiptPath)
+      const needConfirmHandoff = Boolean(
+        sessionRef
+        || receiptPath
+        || (inventory?.items ?? []).some(it => it?.state === 'pending')
+        || (inventory?.direct_items ?? []).some(it => it?.state === 'pending'),
+      );
+      const confirmationHandoff = needConfirmHandoff
         ? buildConfirmationHandoff(projectRoot, feature, paths, {
           sessionRef, explicitReceipt: receiptPath, requestFile: values.get('--request-file') || null, inventory, mode: 'update',
         })
@@ -715,10 +758,9 @@ async function run() {
       actor,
     });
   }
-  if (cmd === 'import' && values.has('--preview')) {
-    if (values.has('--data') || flags.has('--meeting-corrections') || values.has('--retire') || values.has('--scope')) {
-      return fail('conflicting_import_operation', '--preview 不可与 --data / --retire / --meeting-corrections / --scope 同时使用');
-    }
+  if (cmd === 'import' && (values.has('--preview') || flags.has('--preview'))) {
+    const conflict = checkImportOpConflict(flags, values);
+    if (conflict) return conflict;
     return previewSource(path.resolve(projectRoot, values.get('--preview')));
   }
   if (!feature) return fail('missing_feature', '请指定 --feature 或取件目录');
