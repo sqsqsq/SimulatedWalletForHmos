@@ -1,6 +1,6 @@
 # DevOps 现状全量优化诉求与问题点 Checklist（现状）
 
-- **当前在研版本与基线**：`story-2.0` 分支 · 已测候选 `2.0.10-rc.10`（开发源 `9a3adf468` / 旧实装 `7d6bdd577`），当前目标候选 **`2.0.10-rc.11`**（配套已同步的 `Maison 3.1.0@b0396522`）
+- **当前在研版本与基线**：`story-2.0` 分支 · 已测候选 `2.0.10-rc.10`（开发源 `9a3adf468` / 旧实装 `7d6bdd577`），已实施离线证毕候选 **`2.0.10-rc.11`**（开发源 `9571973f6` / 主仓实装 `73de4a0f3`，配套已同步的 `Maison 3.1.0@b0396522`，交回单见 [2026-12-24-S21至S25实施与rc11候选交回.md](../plan/2.0.10/2026-12-21-需求受理与交付闭环/10-批次-RC11全量优化与问题一次收敛/实施反馈/2026-12-24-S21至S25实施与rc11候选交回.md)，待独立评审与用户实跑授权）
 - **配对历史归档**：所有已按权限正式关闭的条目按版本（含 RC 号）迁入 [DevOps历史已解决优化与问题归档.md](DevOps历史已解决优化与问题归档.md)，**本文件只保留当前尚未关闭的在办项，杜绝已解决历史问题堆积**。
 
 > [!IMPORTANT]
@@ -80,19 +80,19 @@
 
 | ID | 发现版本 | 精确位置 | 缺陷事实与违反条款 | `2.0.10-rc.11` 承接步骤 | 关闭权限 |
 |---|---|---|---|---|---|
-| **BUG-01** | `2.0.10-rc.10` [复发自 `rc.9` D9 漏扫] | `story-cli.mjs:44,370-371,687`、`adapt-scan.mjs:32,50-52` | 残留 `RETIRED_COMMANDS`（`next/decide/project/review/dispatch` 旧步骤卡专名）、`RETIRED_FLAGS` 及已退参数 `--caption-image/--used/--unused` 枚举，违反 `D9 / H-68` | **S24**（删除全部退役命令/参数专名表，统一按未知子命令/未知参数报现行用法） | **设计者** |
-| **BUG-02** | `2.0.10-rc.10` [复发自 `rc.9` D9 漏扫] | `usage.mjs:25`、`stats.py:32-33`、`figures.mjs:49,73,499`、`story-cli.mjs:738,770`、`feature-paths.mjs:107`、`blueprint/author.md:13`、`story-adaptation/SKILL.md:74` | 夹带 `OLD_MSG/OLD_CONTRACT`、“新版/旧版”、“story-reading / story-flow.json 属于旧运行请在原版本收口”、“不补造已退阶段文件”等历史演进描述，违反 `D9 / H-68` | **S24**（全部改写为纯现行格式合同报错与现行职责表述，零历史概念） | **设计者** |
-| **BUG-03** | `2.0.10-rc.10` | material-batch.mjs、usage.mjs、adapt-scan.mjs | allowHistorical 可放宽当轮核验。等待覆盖和零写预检有测试消费者，不能一并判死代码 | S24 清退无主放宽项，迁移持锁对照，保留真实预检 | **设计者** |
-| **BUG-04** | `2.0.10-rc.10` | `extensions/devops/base/skills/story/SKILL.md:11,13` | 硬编码宿主内部脚本路径 `framework/harness/scripts/goal-mode-entry.ts`，违反 `H-07` 弱依赖 | **S21**（改为指向宿主公开入口说明 `project-entry.md` 与已物化 `goal-mode` Skill） | **设计者** |
-| **BUG-05** | `2.0.10-rc.10` | `hooks/` 工程知识入口及蓝图引用 | 受管独核看到索引不等于已读正文。已裁定结论缺精确知识引用，未证知识对全部工程出口生效 | S22 按本次选择和写点验证。不得凭签发、空标题或命中总数判通过 | 设计者 |
-| **BUG-06** | `2.0.10-rc.10` | story-tool.mjs 的输入、清单与章节定位 | 已能按传入路径关联启用知识、解析元数据。未传入才会标 unverified_not_in_input，不能反推不支持。实际签发、章节问题和真实条目可达性须分别核实 | S23 保留已有解析，只改实际断点，不凭手填输入签通过 | **设计者** |
-| **BUG-07** | `2.0.10-rc.10` | `phases/story-review.md:11-17` | `story-review.md` 未链接 `svg.md`，且将“有视觉能力即实看图”错写为“存在显示要求才看”，与 `H-14` / `B3` 冲突 | **S23**（修正为能力式看图规则并补齐第 4/5 章反查项） | **设计者** |
-| **BUG-08** | `2.0.10-rc.10` | story-cli.mjs 的 import 分发与 materials.mjs 的 materializeScope | --scope 有正式物化职责。--retire 在它之前分发，组合时可能先执行撤件 | S21 保留物化，在执行前拒绝冲突组合并补清用途 | **设计者** |
-| **BUG-09** | `2.0.10-rc.10` | `hooks/shared/framework-access.mjs`、`adapt-scan.mjs` | `demo/framework` 已同步 `b0396522`，仍保留对宿主扩展检视内部模块的过渡直载 | **S24**（切换至公开 `extension -- inspect devops --readonly --json` 并删内部直载） | **设计者** |
-| **BUG-10** | `2.0.10-rc.10` [复发自 `rc.8` 扫描器误判] | `test/scripts/measure_run.py:2857-3131` | 未落地“仅实际找到并读取本维护代码仓内容才算污染”口径，把 `Temp\<id>` 父目录 `glob` 等正常探索误判为 `confirmed_access` 污染 | **S25**（按返回路径/内容校验是否取得维护仓内容，非仓正常探索归 `external_non_repo`） | **设计者** |
-| **BUG-11** | `2.0.10-rc.10` | `test/scripts/run_multi_case.py:5108,6734-6823,7452` | 观察、保全、处置与回流需按实际污染事实区分。poll 有读进度与保存游标职责，不能把派生动作误作持久化字段。 | S25 保留观察进度，隔离处置沿用现行入口，补齐归因和两类回流对照 | **设计者** |
-| **BUG-12** | `2.0.10-rc.10` | `test/tests/test_s02_materials_and_blueprint.py`、`test_run_measurement.py` | ① `S02` 缺“普通按单原话禁止 `origin` 自签绕过盘点问答”的反例门禁；② `test_run_measurement.py:599` 仍断言旧宽口径污染规则 | **S21 / S25**（补正反离线门禁并更新测量单测） | **设计者** |
-| **BUG-13** | `2.0.10-rc.10` | 本地 Python 缓存和真实发行文件集 | 工作区可见缓存，Git 受管插件不含 .pyc。仅能证明存在本地残留，未证打包泄露。 | S24 按实际发布集合和安装产物核对，不扫描个人缓存后判产品失败 | **设计者** |
+| **BUG-01** | `2.0.10-rc.10` [复发自 `rc.9` D9 漏扫] | `story-cli.mjs:44,370-371,687`、`adapt-scan.mjs:32,50-52` | 残留 `RETIRED_COMMANDS`（`next/decide/project/review/dispatch` 旧步骤卡专名）、`RETIRED_FLAGS` 及已退参数 `--caption-image/--used/--unused` 枚举，违反 `D9 / H-68` | **S24 已实施·待设计者核闭**（`5eb193d81`：删退役表改白名单拒绝；`test_in_place_adapt_and_distribution.py`、`test_neutral_knowledge.py::test_s24_*` 与 `verify.py handback` 全绿） | **设计者** |
+| **BUG-02** | `2.0.10-rc.10` [复发自 `rc.9` D9 漏扫] | `usage.mjs:25`、`stats.py:32-33`、`figures.mjs:49,73,499`、`story-cli.mjs:738,770`、`feature-paths.mjs:107`、`blueprint/author.md:13`、`story-adaptation/SKILL.md:74` | 夹带 `OLD_MSG/OLD_CONTRACT`、“新版/旧版”、“story-reading / story-flow.json 属于旧运行请在原版本收口”、“不补造已退阶段文件”等历史演进描述，违反 `D9 / H-68` | **S24 已实施·待设计者核闭**（`5eb193d81`、`9571973f6`：全交付树清零历史表述、改现行合同 `unsupported_src_state`；`test_neutral_knowledge.py::test_s24_*` 与 `failure-modes` `W01` 通过） | **设计者** |
+| **BUG-03** | `2.0.10-rc.10` | material-batch.mjs、usage.mjs、adapt-scan.mjs | allowHistorical 可放宽当轮核验。等待覆盖和零写预检有测试消费者，不能一并判死代码 | **S24 已实施·待设计者核闭**（`5eb193d81`：删 `allowHistorical`、退 `USAGE_LOCK_WAIT_MS` 改 `test_usage.py` 真实 10s 持锁超时对照、保留 `adapt-scan --dry-run` 真实预检） | **设计者** |
+| **BUG-04** | `2.0.10-rc.10` | `extensions/devops/base/skills/story/SKILL.md:11,13` | 硬编码宿主内部脚本路径 `framework/harness/scripts/goal-mode-entry.ts`，违反 `H-07` 弱依赖 | **S21 已实施·待设计者核闭**（`20591097d`：清退内部 `.ts` 路径，改指公开 `project-entry.md` 与 `goal-mode` Skill 并保留 `--design-intent` 样例；`test_s01`/`test_s06` 通过） | **设计者** |
+| **BUG-05** | `2.0.10-rc.10` | `hooks/` 工程知识入口及蓝图引用 | 受管独核看到索引不等于已读正文。已裁定结论缺精确知识引用，未证知识对全部工程出口生效 | **S22 已实施·待设计者核闭**（`2f9daab17`：四阶段摘要与作者/独核双视角收敛、蓝图三步读尾部、对齐 `component-closure-knowledge.ts` 精确锚点与两层证据；`test_s05` 8/8 通过，真实消费效果另待 Flash 实跑） | **设计者** |
+| **BUG-06** | `2.0.10-rc.10` | story-tool.mjs 的输入、清单与章节定位 | 已能按传入路径关联启用知识、解析元数据。未传入才会标 unverified_not_in_input，不能反推不支持。实际签发、章节问题和真实条目可达性须分别核实 | **S23 已实施·待设计者核闭**（`ee59c74ad`：保留既有解析，补纯内存 `parseKnowledgeText`、深层 H3/H4 与表条目/尾部例外定位、章 `questions` 输出与读域分流；`test_s03`/`test_s04` 通过） | **设计者** |
+| **BUG-07** | `2.0.10-rc.10` | `phases/story-review.md:11-17` | `story-review.md` 未链接 `svg.md`，且将“有视觉能力即实看图”错写为“存在显示要求才看”，与 `H-14` / `B3` 冲突 | **S23 已实施·待设计者核闭**（`ee59c74ad`：补 `svg.md` 链接、改能力式看图规则 `display`/`source`/`waiting` 并补齐第 4/5 章反查；`test_s03`/`test_s04` 通过） | **设计者** |
+| **BUG-08** | `2.0.10-rc.10` | story-cli.mjs 的 import 分发与 materials.mjs 的 materializeScope | --scope 有正式物化职责。--retire 在它之前分发，组合时可能先执行撤件 | **S21 已实施·待设计者核闭**（`20591097d`：分发前互斥拦截 `--retire` 与 `--scope`/`--preview`/`--data`/`--meeting-corrections` 组合并保留 `materializeScope`；`test_s02::test_s21_*` 通过） | **设计者** |
+| **BUG-09** | `2.0.10-rc.10` | `hooks/shared/framework-access.mjs`、`adapt-scan.mjs` | `demo/framework` 已同步 `b0396522`，仍保留对宿主扩展检视内部模块的过渡直载 | **S24 已实施·待设计者核闭**（`5eb193d81`：切换公开 `extension -- inspect --readonly --json` 并删 `extension-inspect.ts` 加载；`test_s01::test_s24_*` 五场景零清理复验通过） | **设计者** |
+| **BUG-10** | `2.0.10-rc.10` [复发自 `rc.8` 扫描器误判] | `test/scripts/measure_run.py:2857-3131` | 未落地“仅实际找到并读取本维护代码仓内容才算污染”口径，把 `Temp\<id>` 父目录 `glob` 等正常探索误判为 `confirmed_access` 污染 | **S25 已实施·待设计者核闭**（`401512e73`：按规范化 `REPO_ROOT` 与实际返回判污染，非仓正常探索归 `external_non_repo`；`test_run_measurement.py::S25ActualReadingPollutionCriteriaTests` 全绿） | **设计者** |
+| **BUG-11** | `2.0.10-rc.10` | `test/scripts/run_multi_case.py:5108,6734-6823,7452` | 观察、保全、处置与回流需按实际污染事实区分。poll 有读进度与保存游标职责，不能把派生动作误作持久化字段。 | **S25 已实施·待设计者核闭**（`401512e73`：保留 `status` 只读与 `poll` 游标推进、`resolve-isolation` 补 `--cause`/`--leak-vector`、统一文档与源码回流门禁；`test_multi_scenario_cases.py` 与 `test_s07` 全绿） | **设计者** |
+| **BUG-12** | `2.0.10-rc.10` | `test/tests/test_s02_materials_and_blueprint.py`、`test_run_measurement.py` | ① `S02` 缺“普通按单原话禁止 `origin` 自签绕过盘点问答”的反例门禁；② `test_run_measurement.py:599` 仍断言旧宽口径污染规则 | **S21/S25 已实施·待设计者核闭**（`20591097d`、`401512e73`：补 S02 正反门禁、对齐 `test_run_measurement.py` 与 `test_multi_scenario_cases.py` 模拟维护仓阳性与非仓对照；`verify.py handback` 169 passed） | **设计者** |
+| **BUG-13** | `2.0.10-rc.10` | 本地 Python 缓存和真实发行文件集 | 工作区可见缓存，Git 受管插件不含 .pyc。仅能证明存在本地残留，未证打包泄露。 | **S24/S25 已实施·待设计者核闭**（`5eb193d81`、`9571973f6`：`material-inventory.mjs` 调 Python 传 `-B`、清本地残留、按实际发布文件集与新装产物核零 `.pyc`；`test_neutral_knowledge.py::test_s24_*` 通过） | **设计者** |
 
 ---
 
