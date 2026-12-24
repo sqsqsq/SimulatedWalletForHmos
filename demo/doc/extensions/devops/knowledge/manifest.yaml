@@ -12,5 +12,5 @@ entries:
   - {path: facts/component-profile.md, enabled: true}
   - {path: facts/engineering-capabilities.md, enabled: true}
   - {path: facts/event-tracking.md, enabled: true}
-adapted_for: "2.0.10-rc.10"
+adapted_for: "2.0.10-rc.11"
 reviewed_knowledge_digest: "sha256:409c06a4c85e5014"

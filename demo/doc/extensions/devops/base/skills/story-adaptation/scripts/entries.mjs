@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 纯只读 inspectInstanceExtensions，按用途区分未选择、已选但损坏/未调度、本次需要而缺失。零写盘。
+// 纯只读 extension -- inspect --readonly --json，按用途区分未选择、已选但损坏/未调度、本次需要而缺失。零写盘。
 import { parseBizKnowledgeManifest } from '../../../hooks/shared/knowledge.mjs';
 import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
@@ -60,7 +60,7 @@ function readPriorHostManifest(projectRoot, extDir, currentHostText) {
 }
 
 /**
- * 通过 Framework 原生纯只读 `inspectInstanceExtensions` 核启用态、待升状态、已选绑定、宿主桥与 findings（零写盘）。
+ * 通过 Framework 原生纯只读 `extension -- inspect --readonly --json` 核启用态、待升状态、已选绑定、宿主桥与 findings（零写盘）。
  * 分开三类状态：
  * - `unselected_bindings`：未启用/默认关闭/主动停用的项（如停用归档、默认关闭的成文规则），不令通用安装或本地取件全局失败；
  * - `broken_bindings`：已选但磁盘缺件、摘要漂移或未调度；
