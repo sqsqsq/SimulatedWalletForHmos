@@ -4,4 +4,4 @@
 
 结果依赖真实回调或远端统计时，区分本端发出、对端收到与最终计入；缺哪一段就说明还需哪一方提供什么观察条件。
 
-环境实测核对规约例外时，按[知识读取协议](../../skills/story/reference/knowledge/protocol.md)查本仓启用原件。
+**独核反查实测边界**：核实证据是否对应当前候选与真实设备/外部环境，缺设备时保留 `missing_evidence` 而非误判通过或以模拟件顶替；核对规约例外时按[知识读取协议](../../skills/story/reference/knowledge/protocol.md)直读同版启用原件。
