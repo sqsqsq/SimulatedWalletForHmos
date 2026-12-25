@@ -35,7 +35,7 @@
 |---|---|---|---|
 | **M-2**（扩展只读核实锚点后本轮用户短答接口咨询） | `2026-12-22-扩展核实本轮用户答复.md`、`2026-12-22-依赖Maison问题独立自审与待提Issue核定.md`（拟稿 B） | **正式撤回** | 用户于 2026-12-22 拍板沿用 `1.9.9` 主会话盘点三段式问答交互，不要求宿主开放私有会话读取口；自审稿中拟稿 B 作废 |
 | **#02**（按单开发主会话漏传 `--design-intent` 时的来源回问诉求） | `2026-12-22-按单开发的来源选择.md`、`doc/diagnosis/2026-12-22-RC8首次取材会诊与重测依据.md:108-112` | **自审证伪撤回** | 查核 `RC.8` 事件流证实系 DevOps 旧 `fetch-source.mjs` 对无 `inbox/` 单报 `invalid_locator` 诱发模型绕行；`2.0.10-rc.10` 修好 `#03` 后模型已自主传对 `--design-intent` |
-| **联验疑点 1**（Goal 完成蓝图后未立即发 Story 及 `i2` 未手跑 `fetch-source`） | `2026-12-20-Maison受管执行与DSH配置/1222-DevOps联验回交-rc8实跑.md:49-57` | **时点误读排除** | 核 `goal-phase-runtime.ts:3305-3333` 与 `design-source-acquisition.ts:49,320` 确认：本地完整交付本在施工完 `closeout` 才发 Story，`before_source_binding@1` 由受理期管道直调 |
+| **联验疑点 1**（Goal 完成蓝图后未立即发 Story 及 `i2` 未手跑 `fetch-source`） | `2026-12-20-Maison受管执行与DSH配置/1222-DevOps联验回交-rc8实跑.md:49-57` | **后半确认（`i2` 取材）、前半重开（见现状台账 `M-10` / [Issue #9](https://github.com/sqsqsq/agent-maison/issues/9)）** | `before_source_binding@1` 确由受理期管道直调；但“本地完整交付排到施工完 `closeout` 才发 Story”于 2026-12-24 经用户权威纠偏（`H-71`）判定为时序缺陷，已在现状台账重立 **`M-10`（[Issue #9](https://github.com/sqsqsq/agent-maison/issues/9)）** 推动移回蓝图完成后、编码开始前 |
 
 ---
 

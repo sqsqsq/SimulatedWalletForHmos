@@ -24,11 +24,11 @@ flowchart TD
     J -->|实质反例| H
     J -->|缺证| K["保留原稿，补所缺证据"]
     K --> J
-    J -->|通过| L["Maison 接收本版结果"]
+    J -->|通过| L["Maison 接收本版结果（蓝图后、编码前完成）"]
     I -->|否| L
-    L --> M{"已获同单归档许可？"}
-    M -->|否| N["本地交付，不写远端"]
-    M -->|是| P["核指定稿、基线和应传子集"]
+    L --> M{"外部 AR* 首次成文（0 历史归档且 0 update 轮次）或已获本次归档确认？"}
+    M -->|非 AR 单，或 update 更新后尚未获用户确认| N["本地交付（AR* update 主动提示用户确认是否归档）"]
+    M -->|是| P["DevOps 内部覆盖前备份、上传归档与逐件读回（远端冲突问人）"]
 ```
 
 #### 主会话、受管作者和独立读者如何交接
@@ -42,45 +42,44 @@ flowchart TD
 | 读者开始核验 | 先用当前稿与画面判断能否独立做决定，再从真实原件独立取关键条件及相反例外，沿正文、图、验收、附录核同一结论。实际启用项仅用于定位。独立读者能按本次签发权限取得原件和知识才可判断适用性。缺件或未实看时交具体范围，不能让作者的取舍替读者缩小分母 |
 | 角色返回 | 主会话分别交代已有文件、实际受理的稿、独审、工程和验证结果，以及阻塞与下一动作。程序只读宿主现有状态，不建第二套通过标记。计时区分首次见文件、同版接收与最终交付 |
 
-#### 本地成文和远端授权分开处理
+<a id="本地成文和远端授权分开处理"></a>
+#### 本地成文与 DevOps 内部首次静默归档／需求更新人工确认边界
 
-已明确的本地成文要求和独立的远端写入授权分别保留。用户没提写稿时，企业成文规则仍由 DevOps 按原单和实际规模判断。
+本地成文义务与远端归档许可按单据来源和阶段清晰分界，且**远端写权由渠道写口（`publish.mjs`）凭权威状态文件机械把关，人和 Maison 均无需感知外部单首次静默归档**：用户正常开发需求时无需指定阶段终点、是否写 Story 或是否归档，企业成文规则由 DevOps 按原单和实际规模自动判断；凡有成文义务的单据（含首次开发与 `/story update` 需求更新）统一在**蓝图准入后、编码前**完成成文与独审。外部系统单（`AR*`）首次成文在同版独审通过（`review.current === true`）后，直接由 DevOps 内部调用 `publish --archive --initial-silent`，由 `publish.mjs` 写口机械核验 `publish-history` 无在先已确认归档且 `AR/story-src/updates/` 无更新轮次、摘要匹配后，静默完成覆盖前备份、上传归档与读回（缺渠道适配器时明报缺口待办，不静默跳过；仅远端存在第三方冲突修改时停等问人）；非 `AR` 本地单写口硬拒外写；后续 `/story update` 需求更新产出的新版 Story 经独审落本地后，`--initial-silent` 被写口硬拒，由主会话提示用户人工确认后才执行归档。
 
-**成文决定走一次。** Maison 先保留原消息。未提或只说“不上传”传 `unspecified`，明确不要稿传 `none`，明确要本地稿传 `local`，同单授权归档传 `archive` 和对应 `archive_locator`。同单后续更正沿原 `request_file`，不改写早先的原话。外部单取已核 `source.locator`。本地请求用 `subject_id` 找对应原单号，按原话中该对象的真实大小写识别 `AR` 前缀。宿主可能已把标识转成小写，不能把 `area-picker` 当 AR，也不能因无数字丢掉 `ARX`。引用别单、CU 名或标题不作判定。若无法唯一定位且会改变决定，交原请求核实。
+**成文决定走一次。** Maison 先保留原消息。正常开发与 `/story update` 需求增量更新统一传 `publication: "unspecified"`（同单显式要求归档传 `archive` 和对应 `archive_locator`）。同单后续更正沿原 `request_file` 或 `--supersede` 后继运行，不改写早先的原话。外部单取已核 `source.locator`。本地请求用 `subject_id` 找对应原单号，按原话中该对象的真实大小写识别 `AR` 前缀。宿主可能已把标识转成小写，不能把 `area-picker` 当 AR，也不能因无数字丢掉 `ARX`。引用别单、CU 名或标题不作判定。若无法唯一定位且会改变决定，交原请求核实。
 
-`story-policy.mjs` 作为默认导出，读取本次 `subject_id/source/scale/intent/user_messages/source_refs/material_sources`。沿用 `story-doc.mjs` 的纯业务判断，但接口只回答项目义务。把旧 `micro` 输入改为真实的 `trivial`。返回 `status:success`、`required`、`review_required`、`reason`、非空 `rule_refs`。规则首次关闭，项目明确启用才生效。规则拿不到实际依据就返回待续，不能写项目、发起归档或重判规模。已核原单和本单决策由 Maison 持有，多个 CU 共用。
+`story-policy.mjs` 作为默认导出，读取本次 `subject_id/source/scale/intent/user_messages/source_refs/material_sources`。沿用 `story-doc.mjs` 的纯业务判断，但接口只回答项目义务。把旧 `micro` 输入改为真实的 `trivial`。按现行协议返回 `status:success`、`required`、`review_required`、`reason`、非空 `rule_refs`（无需新增宿主自动归档字段）。规则首次关闭，项目明确启用才生效。规则拿不到实际依据就返回待续，不能写项目、直接发起渠道写入或重判规模。已核原单和本单决策由 Maison 持有，多个 CU 共用。
 
-外部单只按 `source.locator` 判身份。本地没有单号、只有用户给出的目标时按本地需求处理，不为普通直改追问 AR 号。不能用标题、合成目录或随文举例推定外部单。`intent` 在规则动作里只提供 `publication` 和实际具备的审读、仅设计控制，归档目标和许可由原请求持有。
+外部单只按 `source.locator` 判身份。本地没有单号、只有用户给出的目标时按本地需求处理，不为普通直改追问 AR 号。不能用标题、合成目录或随文举例推定外部单。`intent` 在规则动作里只提供 `publication` 和实际具备的审读、仅设计控制，归档目标和许可由渠道写口按单据身份、首次／更新状态及用户显式命令界定。
 
-| 输入 | 本地稿 | 远端动作 |
+| 真实用户委托场景 | 本地稿（蓝图准入后、编码前） | 远端动作（`publish.mjs` 写口执行） |
 |---|---|---|
-| “开发 AR-123”，任何档位 | 应写，按原需求交一份，微型不升档 | 无 |
-| 未点名文稿的非 AR 开发 | 微型、小型可免，中型和复杂写 | 无 |
-| “只给 ISSUE-206 一份本地 Story” | 用已确认依据写，达到所托终点即停 | 无 |
-| “把 AR-123 的这份 Story 归档” | 指定现稿按 F 查原操作、版本及受支持的路径，不能改作新的写稿委托 | 明确的同单归档许可不含改稿权 |
-| 明确拒稿与企业规则冲突 | DevOps 仍返回必交和出处，Maison 沿原请求处理冲突 | 不推定授权 |
+| “请开发 AR-123 <需求>”，任何档位 | 应写，按原需求交一份，微型不升档 | **首次成文同版独审通过后由 DevOps 内部直接静默备份+归档读回**（远端第三方冲突时问人） |
+| “请开发 ISSUE-206 <非 AR 需求>” | 微型、小型免写，中型和复杂写一份 | 无（非 `AR` 本地单无远端单据，写口硬拒外写） |
+| `/story init AR-123`（只取材料） | 不生成蓝图与 Story，交本批原件与缺口即止 | 仅只读拉取远端单据，零远端写入 |
+| `/story update AR-123`（需求更新） | 先触发 Maison 按新材料增量修蓝图，蓝图后编码前同步更新 Story 并过独审，随后自然触发编码测试 | **不静默上传（`--initial-silent` 硬拒），主动提示用户人工确认后才备份并归档** |
+| `/story archive AR-123` 或“把 AR-123 现稿归档” | 不重写 Story，只读核验当版已过同版独审（`review.current === true`）的现稿 | 凭用户本次明确归档指令直接先备份远端原文、再上传读回 |
 
-只有明确采纳的规则才代表项目义务。授权正常办理的企业单需要正式审读。可免写但点名正式稿或归档时也要求独审。独立读者知识已装入不等于本单要求独审。未取得有效分档且决定依赖规模时明确缺口。是否免写看原请求真实结论。
+只有明确采纳的规则才代表项目义务。授权正常办理的企业单需要正式审读。可免写但显式要稿或归档时也要求独审。独立读者知识已装入不等于本单要求独审。未取得有效分档且决定依赖规模时明确缺口。是否免写看原请求真实结论。
 
 
 ##### `story-policy.mjs` 全维度判定矩阵
 
-`story-chapters.json#publication` 定义 `required_prefixes: ["AR"]`、`required_scales: ["medium", "complex"]`、`exempt_scales: ["trivial", "small"]`、`review_required_when_published: true`。结合用户受理意图 `intent.publication`（`unspecified / local / archive / none`），实际返回如下：
+`story-chapters.json#publication` 定义 `required_prefixes: ["AR"]`、`required_scales: ["medium", "complex"]`、`exempt_scales: ["trivial", "small"]`、`review_required_when_published: true`。结合宿主协议传入的 `intent.publication`（常态开发与需求更新均为 `unspecified`，显式命令或协议边界见下表），实际返回如下：
 
-| 单号/定位符前缀 | 核定规模 `scale` | 用户成文意图 `intent` | `required` | 插件是否按成文准备依据（`willPublish`） | `review_required` | `rule_refs` 附加行为与特殊等待 |
+| 单号/定位符前缀 | 核定规模 `scale` | 协议传入 `intent` | `required` | 插件是否按成文准备依据（`willPublish`） | `review_required` | `rule_refs` 附加行为与特殊等待 |
 |---|---|---|---|---|---|---|
-| **`AR*`（命中必交前缀）** | `trivial / small / medium / complex / unknown` | `unspecified / local / archive` | **`true`** | **`true`**（`AR` 微型也必交稿） | **`true`** | 附加 `knowledge/manifest.yaml` + **全部 `enabled: true` 知识文件路径** |
-| **`AR*`（命中必交前缀）** | 任意规模 | `none`（用户明示不要稿） | **`true`**（企业规则必交） | **`true`** | **`true`** | 附加全量启用知识 `rule_refs`。宿主 `design-publication.ts:293-296` 检出 `requested === 'none' && required` 后登记冲突阻塞（“本单明确不要稿，与已采用的必交规则冲突”），要求取得有权豁免（`intake.control.exempt`）或更正 |
-| **非 `AR`（本地单或无单）** | `medium / complex` | `unspecified / local / archive` | **`true`** | **`true`** | **`true`** | 附加 `knowledge/manifest.yaml` + 全部启用知识路径 |
-| **非 `AR`（本地单或无单）** | `medium / complex` | `none`（用户明示不要稿） | **`true`**（未按 `intent:'none'` 豁免） | **`true`**（`willPublishStory` 实现为 `Boolean(required \|\| ...)`） | **`true`** | 同上。因 `required` 仍为 `true`，宿主 `design-publication.ts:293-296` 同样把用户的免稿指示判为规则冲突阻塞，未裁定时不能签免稿或擅自成文 |
+| **`AR*`（命中必交前缀）** | `trivial / small / medium / complex / unknown` | `unspecified / local / archive` | **`true`** | **`true`**（`AR` 微型也必交稿） | **`true`** | 附加 `knowledge/manifest.yaml` + **全部 `enabled: true` 知识文件路径**；`design-publication.ts:294` 对 `unspecified` 置为 `mode: "local"`，同版独审通过（`review.current===true`）且满足首次未归档条件（`0` 已确认归档、`0` `updates/` 轮次）时，由 DevOps 内部 `publish --archive --initial-silent` 直接静默备份归档（`#9` 合入后在编码前交回触发，合入前对已完成同版独审的 `local` 稿触发） |
+| **`AR*`（命中必交前缀）** | 任意规模 | `none`（协议边界：传入禁用成文） | **`true`**（企业规则必交） | **`true`** | **`true`** | 附加全量启用知识 `rule_refs`。宿主 `design-publication.ts:295-298` 检出 `requested === 'none' && required` 后按协议阻断，不静默免稿 |
+| **非 `AR`（本地单或无单）** | `medium / complex` | `unspecified / local / archive` | **`true`** | **`true`** | **`true`** | 附加 `knowledge/manifest.yaml` + 全部启用知识路径（非 `AR` 单不外写远端） |
+| **非 `AR`（本地单或无单）** | `medium / complex` | `none`（协议边界：传入禁用成文） | **`true`**（未按 `intent:'none'` 豁免） | **`true`**（`willPublishStory` 实现为 `Boolean(required \|\| ...)`） | **`true`** | 同上。宿主 `design-publication.ts:295-298` 按协议阻断，不静默签免稿 |
 | **非 `AR`（本地单或无单）** | `trivial / small` | `unspecified / none` | **`false`** | **`false`（免交 Story）** | **`false`** | **不绑定**项目知识清单，仅返回两项基础 `rule_refs` |
-| **非 `AR`（本地单或无单）** | `trivial / small` | `local / archive`（用户明示要稿或归档） | **`false`** | **`true`** | **`true`** | 附加 `knowledge/manifest.yaml` + 全部启用知识路径 |
-| **非 `AR`（本地单或无单）** | `unknown` | 任意合法值 | — | — | — | 返回 `waiting(scale_unknown)`，要求先核定规模 |
+| **非 `AR`（本地单或无单）** | `trivial / small` | `local / archive`（显式要稿） | **`false`** | **`true`** | **`true`** | 附加 `knowledge/manifest.yaml` + 全部启用知识路径 |
+| **非 `AR`（本地单或无单）** | `unknown` | 任意合法值 | — | — | — | 插件侧返回 `waiting(scale_unknown)`；注意外部单在宿主 `design-publication.ts:266` 遇 `policy.selected === 'unknown'` 时会先被置为 `mode: "none"` 等待规模核定（待 [#8](https://github.com/sqsqsq/agent-maison/issues/8)） |
 | 任意 | 任意 | 意图或来源不合法，或本次需要的规则依据不可用 | 依失败点 | 依失败点 | 依失败点 | 区分意图、定位和读取依据的错误。免稿未加载的知识不能一概视为本次出版的失败原因 |
 
-**规则和实例的两个边界**：
-1. **默认开关协议与 `demo` 实装配置的边界**：宿主协议 `demo/framework/docs/evolution/extension-protocol-v1.md:134, 377` 禁止扩展包将 `story.validate@1` 设为默认开启。DevOps 包清单 `manifest.yaml` 遵守该协议将 `story-policy` 与 `story-validation` 均设为 `enabled_by_default: false`，而目标仓 `demo/doc/extensions/manifest.yaml:19, 24` 显式将两者设为 `true`。
-2. **必交与明确拒稿冲突。** [B7](../评价标准/03-人读交付与Story十章标准-B.md#b7-统一story业务交付)规定非 AR 中型和复杂需求交一份，冲突先核裁决。`willPublishStory` 为真只说明插件按成文准备依据。 [宿主判定](../../demo/framework/harness/scripts/utils/design-publication.ts#L293)返回冲突原因和解除条件。不能据此认定宿主已写稿、强制覆盖用户原意或违反 B7。
+**规则和实例的边界**：宿主协议 `demo/framework/docs/evolution/extension-protocol-v1.md:134, 377` 禁止扩展包将 `story.validate@1` 设为默认开启。DevOps 包清单 `manifest.yaml` 遵守该协议将 `story-policy` 与 `story-validation` 均设为 `enabled_by_default: false`；目标实例（如 `demo/doc/extensions/manifest.yaml:19, 24`）将 `story-policy` 与 `story-validation` 显式启用为 `true`（外部 `AR*` 单首次静默归档与 `/story update` 后确认归档均直走 DevOps `story-cli.mjs publish --archive`，不依赖 `story-archive-action` 开关）。
 
 | 时点、负责人 | 接口与输入 | 输出和后继动作 |
 |---|---|---|
@@ -88,7 +87,7 @@ flowchart TD
 | 受限写作者 | `story-write.md` 与 `story-chapters.json` 接本单采用原件、有效决定、适用设计和验收、目标路径与写权。按[十章读者任务](../评价标准/03-人读交付与Story十章标准-B.md#b2-完整业务与用户旅程)表达同一份需求 | 先读已有稿及本轮差异，保留人改。无法判断归属时保住原件，交原请求处理。默认只写 `AR/story.md`，已有配套授权时按下表处理。不创建审查任务、不登记阶段、不调用归档。每个 CU 不重复产稿 |
 | 图源与同图切换 | `figures.mjs` 提供同一图号、正式图块、源、显示件和实际依赖的定位。受管作者使用 `story-tool.mjs` 和签发范围。独立编辑才使用 `view / update` | 先核图义和原件，再核同宽实际画面。展示不能代替编辑源。没有关系需要表达时不造图 |
 | 结构检查 | `checkFile` 与 `storySections` 用已核根、章标记或顺序识别章节和验收区，仅核当前可见编号、引用与必须的结构 | 不能把标题字面、图数或代码示例当作语义。独审核十章与全篇的用户结果，宿主只收一份正式结论 |
-| 交付前独审 | `story.review@1` 提供读法，Maison 签发实际整稿与同版资源并核独立身份 | 完整意见回给原作者或原决定方。原生接收合格结果后才可正式交付 |
+| 交付前独审 | `story.review@1` 提供读法，Maison 签发实际整稿与同版资源并核独立身份 | 意见先回原作者；作者核实确属上游设计依据冲突再交原决定方（见 `design-publication.ts:1848`）。原生接收合格结果后才可正式交付（外部 `AR*` 首次成文接续静默归档） |
 
 #### 从十章到全稿
 
@@ -127,7 +126,7 @@ Maison 将这些路径列入签发和版本计算。作者和读者先从本单�
 
 先让第一次读的人顺着一件事走到真实结果。**全篇遵循四级表达优先级：`图（含 ASCII 短图、Mermaid 与语义重排增强 SVG） > 结构化表格 > 短列表 > 短段落`**——凡涉及跨方/多时点因果、同页多去向、多条件优先级或状态对比的内容，优先用图和表承载，严禁堆砌超过 4 行的流水账大段文字或把同一矩阵再用散文复述一遍。开篇给现状、改变与判定，不展示机器请求头。需要多方或多个时点才能理解的关系，用图解释。第 5 章提供整条业务旅程的入口，指向前文同一张时序或状态图，补齐触发、参与方、受理与生效、未知和退出。用户可见的页面只承担其中一段。每个独立意图有可配对的反馈、下一步和反例。原型或来源图放在解释该动作的地方，附录按业务名接回同一决定。只用一种形式就能讲清的内容不再重抄。
 
-正式设计允许时，用签名、关键参数、开关或极短片段解释普通文字无法区分的选择。施工前标设计契约，不编造实现。施工后仅以已核同版工程证据说明实际调用和差异，标明适用版本与位置。不暴露私有内容，不用演示常量替代业务要求。没有授权原件就保留契约或标缺口。实际代码与设计不一致交工程责任方，不能让稿件改字消除反例。
+正式设计允许时，用签名、关键参数、开关或极短片段解释普通文字无法区分的选择。首次成文位于施工编码前，只依据已准入设计契约表达，不编造尚未施工的实现细节；施工后 `/story update` 改稿或换版复核时，仅以已核同版工程证据说明实际调用和差异，标明适用版本与位置。不暴露私有内容，不用演示常量替代业务要求。没有授权原件就保留契约或标缺口。实际代码与设计不一致交工程责任方，不能让稿件改字消除反例。
 
 **编号与链接。** `story-doc.mjs` 在同一解析树中计算各章之下的三级至六级标题、图题与受影响内链，跳过围栏、代码示例、已有业务编号和无关人工内容。按同一父级的兄弟标题判混用。同层独立小节全部无号也要产生可处理的差异。短章自然段不补造小节。来源截图、原型、附件不挤占业务图顺序。先恢复真实父子关系，不凭空补空节。初稿和重排由有权作者在交稿前采用同一解析结果，按允许的写法落到正文与内链，再读回实际文件。若本角色只可读，向原作者交同版差异及可采用的完整改写行。正式校验只读，核全组漏号、缺父级、同级重复或错序、图题与可确定的内链差异，引用无法唯一确定时交作者辨认。注释、行内代码、文本图与示例不计正文，章节身份标记仍可作结构依据。校验只读，由原作者改正重交。独立更新在已有获准写入事务中应用同一纯函数，保护人改、锚点、旧图和撤回关系。已签收后不改字节。
 
@@ -244,7 +243,7 @@ Maison 将这些路径列入签发和版本计算。作者和读者先从本单�
 #### 第 8 章：验收（`08-acceptance`）
 - **合同身份与边界**：`id: "08-acceptance"`，`title: "验收"`，合同带 `"acceptance": true` 专用标记。推荐按主路、边界与恢复、专项与环境分组或拆表（表头：`编号与来源 | 前置与可达状态 | 动作 | 应见及禁见 | 通过证据与观察点 | 责任与环境`。编号形状 `AC-[A-Z]?\d+`、`BD-[A-Z]?\d+`）。**职责边界**：业务规则本身的定义留在第 5、6、7 章，本章只写可直接判对错的可执行验收条款。
 - **读者要作的判断**：让测试、独立核验与需求验收人能够**不靠猜前置条件、不混用模拟与真机**地逐条复现并判别通过或失败。核心要求：① 每条必须写到**真能到达声称状态的准备条件**、具体动作、**正向应见与反向禁见**、通过证据观察点及真实责任方与环境（端侧单测 / 跨端联调 / 实机硬件 / 运营后台）。② **不得以单侧返回成功冒充跨端联合成功，不得把编译通过或模拟常量当成真机设备效果或业务上限**。③ **完整保留上游或正式蓝图的原始验收编号**（补充的衍生情形可共享原号并单列来源，微型无编号单仍须写成可判对错的条目）。
-- **追溯依据**：`story-acceptance.mjs` 解析的三类正式分母——完整蓝图全部视图节点与运行流的 `acceptance.criteria` + `acceptance.boundaries`（`from_sources`，绝不把 `verification_refs` 混作验收号）、短设计显式绑定的 `blueprint_binding.acceptance_ids`（`bound`），或微型无蓝图单的原始需求与会议要求（`none`）。叠加工程 `ut` / `testing` 实证边界。
+- **追溯依据**：`story-acceptance.mjs` 解析的三类正式分母——完整蓝图全部视图节点与运行流的 `acceptance.criteria` + `acceptance.boundaries`（`from_sources`，绝不把 `verification_refs` 混作验收号）、短设计显式绑定的 `blueprint_binding.acceptance_ids`（`bound`），或微型无蓝图单的原始需求与会议要求（`none`）。编码前首次成文写设计契约与待验环境范围，施工后 `/story update` 改稿可补充 `ut / testing` 实证边界。
 - **图文表达**：以分组结构化验收表为主（不画装饰图）。
 - **跨章核对**：覆盖第 1 章目标、第 3 章本端联调责任、第 5 章主支路、第 6 章临界值与旧回件隔离、第 7 章四类副作用恢复及第 10 章规约/观测验法。
 - **机械校验与独立读者反查（含 `6c4ae5068` 校验盲区）**：
@@ -254,7 +253,7 @@ Maison 将这些路径列入签发和版本计算。作者和读者先从本单�
 #### 第 9 章：交付与上线（`09-rollout`）
 - **合同身份与边界**：`id: "09-rollout"`，`title: "交付与上线"`，`review_status` 是合同中出现的名称，不能由此认定独审已运行或通过。推荐子节为“交付物”（`交付物 | 接收方 | 用途与确认办法 | 时点与前提`）与“启用门槛、存量与回退”（`对象 | 默认与放开门槛 | 停止新增或回退后在途与存量处置 | 不可逆边界与接手方`）。**职责边界**：单功能规则归第 6 章，单笔操作运行期报错恢复归第 7 章。
 - **读者要作的判断**：让发布经理、运维、协作团队与业务方清楚**谁在什么前提与时点接手什么实物，现在处于有限演示模拟还是具备生产放开资格，以及紧急关停或回退旧版时在途与存量业务由谁兜底**。核心禁令：① 外部联调或真机验证尚未通过、当前仅靠模拟替身跑通时，**不得写成默认开放或已具备生产上线条件**。② 不同交付物有不同前置条件时不得笼统全写“本轮交付”。③ 必须按**新增、在途、存量**三类对象分别交代停止新增或退回无入口旧版后的履行接手方，并点明哪些外部已生效动作不可逆。
-- **追溯依据**：蓝图部署与协作决定、联调与环境缺证记录（`testing` 阶段保留的未验边界）、启用规约中的 `deliverables.md` / `compatibility-checklist.md` / `env-exceptions.md`。
+- **追溯依据**：蓝图部署与协作决定、环境前置与待验边界（编码前首次成文按设计前置声明，施工后改稿可补 `testing` 阶段保留的未验记录）、启用规约中的 `deliverables.md` / `compatibility-checklist.md` / `env-exceptions.md`。
 - **图文表达**：以交付物表和门槛/存量回退表为主。**仅当多方交付或开关放开存在明确先后依赖顺序时**才画开放顺序依赖图（Mermaid `flowchart LR` 或 SVG，不得因排版先后虚构日历排期）。
 - **跨章核对**：与第 3 章未就绪外部依赖、第 8 章未执行真机/联调环境项、第 10 章配置默认开关及工程依赖兼容边界严格一致。
 - **程序检查与独立读稿**：独立读者将其列为六大必核第四项（“联调放开与回退”），严查演示模拟是否被包装成生产放开、各接收方前提是否分列、关停回退后的在途/存量接手方与不可逆动作是否交代清楚。

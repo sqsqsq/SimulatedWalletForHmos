@@ -83,7 +83,7 @@ DevOps 交出本单成文决定和自己的实际结果。Maison 核对每项真
 | 主 Skill 识别到的操作 | 执行位置与终点 |
 |---|---|
 | `/story init` 或只取这张单 | 唯一改变的命令语义。只取材料，交本批即止 |
-| `/story update` 或按业务意见更新 | `update.md` 与 `update.mjs` 同步受影响成果，修改决定按原权威处理 |
+| `/story update` 或按新材料／意见更新需求 | `update.md` 先盘点确认材料并记录更新前像；涉及材料或需求变化时调 Maison `--prepare-source -> --prepare-run [--supersede]` 依次修正蓝图、编码前更新 Story（`AR*` 问人确认是否归档）并推进编码测试；仅零行为变化的纯措辞润色走 `update.mjs` 本地局部改稿 |
 | `/story archive` 或“把这份现稿上传” | 按 [F](05-独立更新渠道归档与使用记录契约-E_F_I.md#impl-f) 先查 `publish --status`，核本次委托后走独立 `publish --archive`。若已有受管归档在途，只续原操作 |
 | `/story restore` 或把备份恢复到需求系统 | `publish --restore` 调用 F，使用对应的本地备份 |
 | `/story adapt`、`/story stats`、`/story feedback` 及同义请求 | 分别转适配 Skill、统计 Skill、环境已有反馈入口。保持原有职责 |
@@ -97,13 +97,13 @@ DevOps 交出本单成文决定和自己的实际结果。Maison 核对每项真
 | `project.entry@1` 的 `usage-entry` | `base/hooks/shared/usage-entry.md` 只陈述工作身份和结算归属。两份索引页独立启停，均不把操作步骤交给独核 | 摘要注明交付或相关提交前由主会话按已装 Story Skill 使用记录段办理。分别验两项全开、各开其一与全关的物化索引和独核实收。关闭一项，另一项不得重新带入该动作。独立 Skill 按用户显式委托仍可用 |
 | `component-design.before_source_binding@1` | action → `hooks/blueprint/fetch-source.mjs` | 目标仓取件和本批来源。只处理被选中的外部单 |
 | `component-design.before_discovery@1` | knowledge → `hooks/blueprint/author.md` | 设计作者在发现前取得读法和可直接打开的清单位置 |
-| `story.publication_requirement@1` | action → `hooks/blueprint/story-policy.mjs`，初装关闭，项目明确启用 | 只读，不接平台凭据。返回 `required / review_required / reason / rule_refs` |
-| `component-design.after_design_completion@1` | knowledge → `skills/story/phases/story-write.md`，只有该绑定声明 `document: AR/story.md` 和 `write_paths` | 本单写作与返修在签发范围内完成。多份可用写作知识会造成歧义 |
+| `story.publication_requirement@1` | action → `hooks/blueprint/story-policy.mjs`，初装关闭，项目明确启用 | 只读，不接平台凭据。现行协议（`extension-protocol-v1.md`）消费 `required / review_required / reason / rule_refs`（不新增宿主自动归档字段，外部 `AR*` 单首次静默归档由 DevOps 内部机制直接完成） |
+| `component-design.after_design_completion@1` | knowledge → `skills/story/phases/story-write.md`，只有该绑定声明 `document: AR/story.md` 和 `write_paths` | 【目标合同】对应**设计准入完成后、施工编码开始前**（覆盖首次需求开发与 `--supersede` 需求增量更新）；本单写作与返修在签发范围内完成。多份可用写作知识会造成歧义（`b0396522` 下 `mode==='local'` 编码前触发待 [#9](https://github.com/sqsqsq/agent-maison/issues/9)） |
 | `story.local_tool@1` | action → `hooks/blueprint/story-tool.mjs` | 在当前作者调用、有效截止与授权写域内处理源和显示文件，或从已传输入生成临时查阅与自查视图，返回实际输出 |
 | `story.validate@1` | action → `hooks/blueprint/story-validate.mjs` | 在原生收件后只读检查末稿，未显式选择时不执行 |
 | `story.review@1` | knowledge → `skills/story/phases/story-review.md` | 由原始要求或已采用规则触发。启用说明本身不产生独审义务 |
-| `component-design.after_design_completion@1` | action → `hooks/blueprint/archive-story.mjs`，不带文档声明 | 只在获准的同单归档或原操作查询时调用，纯本地可以关闭 |
-| `feature.before_phase_work@1` | [实际受管作者](../../demo/framework/harness/scripts/goal-phase-runtime.ts)使用 `hooks/coding/author.md`，依本次必需工具再取 `ut`、`testing` 对应页 | 撤出没有本次消费者的 `review/author.md` 绑定。编码时对其他出口的自查随 `coding` 到达，独立判定仍由 Maison 持有。没有独立作者调用时走主模型的项目入口 |
+| `component-design.after_design_completion@1` | action → `hooks/blueprint/archive-story.mjs`，不带文档声明 | 仅在原请求显式 `mode==='archive'` 且实例启用该绑定时由宿主调用；**外部 `AR*` 单正常开发首次成文（`mode==='local'`，`review.current===true`）的静默归档不依赖此绑定，直接由 DevOps 内部 `story-cli.mjs publish --archive --initial-silent` 完成备份与上传读回** |
+| `feature.before_phase_work@1` | [实际受管作者](../../demo/framework/harness/scripts/goal-phase-runtime.ts)使用 `hooks/coding/author.md` 并依本次必需工具取 `ut`、`testing` 对应页；[独立工程核验者（`work-unit-verifier`）](../../demo/framework/harness/scripts/utils/work-unit-completion.ts#L996-L1003)连同 `project.entry@1` 的 `protocol.md` 一起，在常规整单元施工核验取 `coding`（加实际 `ut/testing`），在仅跑 `ut/testing`（`verifyOnly`）或多 CU `combination` 核验取 `ut/testing` | **不新增独立的 `phase: review` 绑定 ID**（既避免存量升级默认停用新 ID，也避免常规独核多读一份文件）：直接修正既有 `project-knowledge-entry` 与 `coding/ut/testing-author-knowledge` 的索引 `summary` 及正文核验段，让只读独核在首屏索引即识别开卷义务并按原承诺映射关系分流 `results[]` 与 `review.defects`。没有独立作者调用时走主模型的项目入口 |
 
 实际安装必须同时核可用绑定、启用选择、桥、规则文件和工具。能返回退出码 0 只说明安装命令运行过。旧选择保留，缺新入口就按本次许可明确启用，不为迁移清空业务知识或覆盖目标适配器。
 
