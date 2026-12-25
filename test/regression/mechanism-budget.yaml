@@ -923,7 +923,18 @@ packages:
     source: "doc/plan/3.0.0/2026-12-23-三层架构与需求交付/00-实施方案.md#cost"
     # 原估 G 1,700–2,220、X 3,350–3,970、期末约 13,200 行，分步区间见下方 active_review。
     # 整包裁定须绑定已审交付的提交。工作区实测和设计复核见 07 §9.1。
-    confirmations: []
+    confirmations:
+      - band: ">150%"
+        scope: package
+        decision: approved
+        at_ref: "3f95f174d1317808a149f037a3e9a10cd1134dce"
+        by: "维护设计者 Codex（受用户委托）"
+        date: "2026-12-25"
+        actual_invested_g: 4276
+        confirmed_overrun_g: 2326
+        pending_confirmation_g: 0
+        reason: "按首轮估算 G1950 复核，累计 G4276/X7874，现有 11332 行。确认第 1–7 步开发源的投入，保留原估算。第 8 步实装与联验另验。"
+        source: "doc/plan/3.0.0/2026-12-23-三层架构与需求交付/07-验证装置与追溯.md#budget-3f95f174"
 
 # 2.x 需求、分类、总量和末次分步配置原文见 ab30f4bd:test/regression/mechanism-budget.yaml 第 919 行起。
 # 本轮只切换 story 上的在途需求。原发布控制数和历史包分别保留在 release 与 packages 中。
