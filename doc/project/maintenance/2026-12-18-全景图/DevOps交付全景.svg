@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1440" height="1490" viewBox="0 0 1440 1490" role="img" aria-labelledby="title desc">
   <title id="title">DevOps 能力与架构全景</title>
-  <desc id="desc">中央为 DevOps 的九组目标职责。上方是 Maison 的协作接口，两侧是人、目标工程、读者与需求系统。资源接入后分成知识、材料、成稿、交付和使用记录。字母与设计目标和项目标准对应，箭头表示交接，不代表阶段顺序。</desc>
+  <desc id="desc">DevOps 是可选插件。外网基础包提供通用方法，企业层随完整包交付，项目知识在宿主生成。中央九组职责对应设计目标和评价标准，上方为 Maison，左右为事实来源与接收者。连线表示协作关系。</desc>
   <defs>
     <marker id="end" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#436781"/></marker>
     <marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#ac5620"/></marker>
@@ -30,20 +30,20 @@
   <rect width="1440" height="1490" rx="20" fill="#f5f8fa"/>
   <path d="M0 20Q0 0 20 0H1420Q1440 0 1440 20V121H0Z" fill="#102e43"/>
   <text x="42" y="58" class="title">DevOps 能力与架构全景</text>
-  <text x="44" y="98" class="subtitle">从业务原义到可评审的稿件、可落实的约束和可追溯的交付</text>
+  <text x="44" y="98" class="subtitle">取材与理解、工程知识、Story 专业交付和企业接入可组合使用</text>
   <text x="1395" y="50" text-anchor="end" class="subtitle bold">A–I 对应九组设计目标、实现职责与评价标准</text>
   <text x="1395" y="88" text-anchor="end" class="subtitle">连线表示交接关系，行次不代表执行顺序</text>
   <rect x="266" y="147" width="908" height="92" rx="14" fill="#e4ecf5" stroke="#aabed0" stroke-width="2"/>
   <text x="720" y="183" class="actor" text-anchor="middle">协作方　Maison</text>
-  <text x="720" y="216" class="line" text-anchor="middle">接受原始委托，判定工作规模，派发已选任务，接收正式结果</text>
+  <text x="720" y="216" class="line" text-anchor="middle">持有原请求、权限与正式依据，按条件签发、核验和接收结果</text>
   <path d="M350 239v66" class="wire"/><path d="M1090 306v-65" class="wire"/>
-  <text x="367" y="279" class="note bold">原需求号、实际档位、授权</text>
+  <text x="367" y="279" class="note bold">原请求、实际范围和授权</text>
   <text x="1074" y="279" text-anchor="end" class="note bold">成文决定、采用依据、结果与缺口</text>
   <rect x="266" y="308" width="908" height="1037" rx="23" fill="#dfefec" stroke="#09675f" stroke-width="3"/>
   <path d="M266 332Q266 308 290 308H1150Q1174 308 1174 332V399H266Z" fill="#07564f"/>
   <text x="296" y="365" class="title">DevOps</text>
-  <text x="1142" y="346" class="actor white" text-anchor="end">业务职责与交付接口</text>
-  <text x="1142" y="378" class="note mint" text-anchor="end">规则由插件维护，项目原件留在目标工程</text>
+  <text x="1142" y="346" class="actor white" text-anchor="end">一个可选插件，三层归属</text>
+  <text x="1142" y="378" class="note mint" text-anchor="end">base 交通用方法　·　adapters 随企业包　·　knowledge 归项目</text>
   <text x="32" y="379" class="axis">项目资源与外部系统</text>
   <text x="1217" y="379" class="axis">使用者与接收者</text>
   <g id="handoff">
@@ -60,18 +60,18 @@
     <rect x="312" y="575" width="40" height="37" rx="8" fill="#1c7281"/>
     <text x="332" y="602" class="label">H</text>
     <text x="366" y="603" class="module">安装与知识适配</text>
-    <text x="313" y="647" class="line">核真实入口、能力与启用选择</text>
-    <text x="313" y="685" class="note">保留项目知识、对接和人工修改</text>
+    <text x="313" y="647" class="line">按需安装，适配可稍后办理</text>
+    <text x="313" y="685" class="note">受管文件随包更新，保留人改与选择</text>
     <rect x="768" y="575" width="40" height="37" rx="8" fill="#1c7281"/>
     <text x="788" y="602" class="label">D</text>
     <text x="822" y="603" class="module">知识选用与传递</text>
-    <text x="769" y="647" class="line">插件列举，作者核条件与例外</text>
-    <text x="769" y="685" class="note">核实际调用、接收结果与验收</text>
+    <text x="769" y="647" class="line">查企业与项目两处原件</text>
+    <text x="769" y="685" class="note">核适用条件、例外、实际调用与验收</text>
     <path d="M692 640h52" class="wire"/>
     <rect x="30" y="576" width="192" height="126" rx="12" class="out"/>
     <text x="126" y="613" text-anchor="middle" class="actor">目标工程</text>
     <text x="126" y="648" text-anchor="middle" class="note">代码与依赖</text>
-    <text x="126" y="679" text-anchor="middle" class="note">知识与实际配置</text>
+    <text x="126" y="679" text-anchor="middle" class="note">项目知识与配置</text>
     <path d="M222 640h65" class="wire"/>
     <rect x="1218" y="576" width="192" height="126" rx="12" class="out"/>
     <text x="1314" y="613" text-anchor="middle" class="actor">工程团队</text>
@@ -85,8 +85,8 @@
     <rect x="312" y="759" width="40" height="37" rx="8" fill="#006b5e"/>
     <text x="332" y="786" class="label">A</text>
     <text x="366" y="787" class="module green">取材与采用</text>
-    <text x="313" y="831" class="line">取件盘点，确认补料后分析</text>
-    <text x="313" y="869" class="note">只取件到此结束，不自动启动开发</text>
+    <text x="313" y="831" class="line">盘点与核实，充分后再判档</text>
+    <text x="313" y="869" class="note">只取件交本批即止，已有答复不重问</text>
     <rect x="768" y="759" width="40" height="37" rx="8" fill="#006b5e"/>
     <text x="788" y="786" class="label">C</text>
     <text x="822" y="787" class="module green">裁决与反馈</text>
@@ -110,8 +110,8 @@
     <rect x="312" y="943" width="40" height="37" rx="8" fill="#405497"/>
     <text x="332" y="970" class="label">B</text>
     <text x="366" y="971" class="module indigo">成文与独立读稿</text>
-    <text x="313" y="1015" class="line">核需求号、规模和要稿意图</text>
-    <text x="313" y="1052" class="note">核每章、图义和全篇一致性</text>
+    <text x="313" y="1015" class="line">按委托和生效政策判成文</text>
+    <text x="313" y="1052" class="note">核同版图文与独审，施工另核许可</text>
     <rect x="768" y="943" width="40" height="37" rx="8" fill="#405497"/>
     <text x="788" y="970" class="label">E</text>
     <text x="822" y="971" class="module indigo">需求更新</text>
@@ -136,14 +136,14 @@
     <rect x="312" y="1134" width="40" height="37" rx="8" fill="#a55121"/>
     <text x="332" y="1161" class="label">F</text>
     <text x="366" y="1162" class="module warm">需求归档</text>
-    <text x="313" y="1205" class="line">查原操作，核新写权限</text>
-    <text x="313" y="1241" class="note">指定稿与有效独审必须同版</text>
+    <text x="313" y="1205" class="line">查原操作，核本次授权与版本</text>
+    <text x="313" y="1241" class="note">分清应传件和实际引用</text>
     <text x="313" y="1282" class="note bold warm">覆盖先备份，写后逐件读回</text>
     <rect x="768" y="1134" width="40" height="37" rx="8" fill="#a55121"/>
     <text x="788" y="1161" class="label">I</text>
     <text x="822" y="1162" class="module warm">使用记录与统计</text>
-    <text x="769" y="1205" class="line">按真实工作和有效结果记账</text>
-    <text x="769" y="1241" class="note">区分首次工作、复用、等待和返修</text>
+    <text x="769" y="1205" class="line">按真实归属只记已采信工作</text>
+    <text x="769" y="1241" class="note">预览不计正式成文，复用不重复记</text>
     <text x="769" y="1282" class="note bold warm">缺失项单列，查询不重复计时</text>
     <path d="M490 1095v18" class="wire"/>
     <rect x="30" y="1147" width="192" height="134" rx="12" class="out"/>

@@ -2,6 +2,8 @@
 
 两案均为维护设计者验收的完整理想态参照。十章 Story、正文可见的界面原型与增强业务图、同一 CU 的 Spec 与 Plan 供读者阅读、知识承接和施工深度对照。独立可视化作者和正式候选的实际接续均按运行原件取证。[现行评价标准 G4](../../doc/DevOps评价标准.md#g4-证据身份与金样差距归因)
 
+本页编号和样件沿用形成时的 2.x 语境。用作后续产品评价时，只对照实际适用的阅读质量、工程约束和可观察结果。样件的企业单号、上报方式、项目调用与文件布局都不能变成通用方法的默认答案，旧编号不对应新规格的同号条款。
+
 | 参照 | 范围与入口 |
 |---|---|
 | [交通卡自动充值](auto-topup/README.md) | [初段 Story](auto-topup/AR/story.md)及[更新后 Story](auto-topup/update/AR/story.md)、[CU Spec](auto-topup/cu-auto-topup/spec/spec.md)、[CU Plan](auto-topup/cu-auto-topup/plan/plan.md)。真实 Case 以送审及同会话续更取证。施工正文依 [300 元更新蓝图](auto-topup/update/blueprint/component-blueprint.yaml)对照验收、接口、规约和施工方法。 |
